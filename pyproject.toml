@@ -79,7 +79,7 @@ dev = [
     "pytest>=8.0",
     "pytest-asyncio>=0.24.0",
     "pytest-cov>=6.0",
-    # Local runs only (`-n 6 --dist loadfile`); CI stays serial.
+    # Local runs only (`-n auto --dist loadfile`; never a fixed worker count); CI stays serial.
     "pytest-xdist>=3.8",
     "ruff>=0.8.0",
     "mypy>=1.13.0",

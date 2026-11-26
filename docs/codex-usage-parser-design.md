@@ -62,4 +62,4 @@ apply 消费已核对的计划，要求新备份和新 journal。BEGIN IMMEDIATE
 
 文件 SQLite 测试跨连接验证首次写入、子 agent 二次增长、路径和测量时刻的 CAS、Python/SQL 两层 harness 守卫、幂等、重复身份及并发回采保护。关键守卫须经撤回变异：删除判据时对应测试变红，恢复后变绿。
 
-完整验收包括 Homebrew Python3.12 下的相关测试、项目全量 `python3 -m pytest tests/ -n 6 --dist loadfile` 和 `bash scripts/check_invariants.sh`。结果和会话级恢复记录保存到任务报告，不写入产品规格。
+完整验收包括 Homebrew Python3.12 下的相关测试、项目全量 `python3 -m pytest tests/ -n auto --dist loadfile` 和 `bash scripts/check_invariants.sh`。结果和会话级恢复记录保存到任务报告，不写入产品规格。
