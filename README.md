@@ -655,12 +655,12 @@ With the updated API and SessionStart hooks installed, Codex and Claude Code can
 | Tool | Description |
 |------|-------------|
 | `task_run` | Create a team task with parent/dependency links and waiting state; does not launch execution |
-| `task_status` | Query task execution status |
+| `task_status` | Query a task's full record; its memo history comes as a count plus the latest memo |
 | `task_create` | Create a project task with parent/dependency links; `auto_start` changes status only, and the retired `task_type` remains a no-op |
 | `task_create_batch` | Atomically create 1-100 tasks with local `@key` references and an idempotency key |
 | `task_update` | Update or clear fields, reparent tasks, record waiting, and check revisions; completion validates children and unlocks dependencies |
-| `task_memo_add` | Add an execution memo to a task |
-| `task_memo_read` | Read task history memos |
+| `task_memo_add` | Add an execution memo to a task; returns a short receipt, not the content |
+| `task_memo_read` | Read task memos, newest first, filtered by type or time and paged on the server |
 | `task_list_project` | List all tasks under a project |
 
 See the [MCP argument guide](docs/task-wall-mcp-guide.md) and

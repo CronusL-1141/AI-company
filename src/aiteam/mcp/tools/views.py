@@ -1,4 +1,4 @@
-"""列表类工具返回体的精简投影视图（表示层，不动 API 路由与数据层）。
+"""工具返回体的精简投影视图（表示层，不动 API 路由与数据层）：列表行、单任务详情与写回执。
 
 设计规格见 docs/tool-loading-design.md §4。要点（基准任务 4267426d 实测背书）：
 
@@ -73,25 +73,35 @@ def compact_task_row(task: dict[str, Any]) -> dict[str, Any]:
         "tags": task.get("tags") or [],
         "desc": excerpt(task.get("description"), 80),
     }
-    # 选择相关的稀疏信号：有值才带，保持默认行体量最小
+    # Sparse selection signals ride along only when they say something (null, [] and
+    # false mean "none"). The task-management signals follow the same rule: on a
+    # measured 23-row wall their always-present empty values outweighed the text.
     if task.get("result"):
         row["result"] = excerpt(task.get("result"), 80)
-    if task.get("depends_on"):
-        row["depends_on"] = task["depends_on"]
     if task.get("subtasks"):
         row["subtask_count"] = len(task["subtasks"])
-    for key in ("parent_id", "parent_title", "stage_name", "agent_template"):
+    for key in ("depends_on", "parent_id", "parent_title", "stage_name", "agent_template",
+                "waiting_on", "block_reason", "waiting_user", "waiting_user_subtasks",
+                "executor_stopped", "management_hints"):
         if task.get(key):
             row[key] = task[key]
+    progress = task.get("subtask_progress")
+    if isinstance(progress, dict) and progress.get("total"):
+        row["subtask_progress"] = progress
     # Open rows from the project wall carry the digest's activity: a running task
     # quiet past the stale threshold is flagged, with its idle days.
     if task.get("stale"):
         row["stale"] = True
         row["idle_days"] = int(task.get("idle_days") or 0)
-    for key in ("revision", "waiting_on", "block_reason", "status_note", "subtask_progress",
-                "latest_progress", "waiting_user", "waiting_user_subtasks", "executor_stopped", "management_hints"):
-        if key in task:
-            row[key] = task[key]
+    # The concurrency key for expected_revision: revision 0 is a value, not an absence.
+    if "revision" in task:
+        row["revision"] = task["revision"]
+    # Free text a writer can make any length degrades to the same excerpt as desc.
+    if task.get("status_note"):
+        row["status_note"] = excerpt(task["status_note"], 80)
+    latest = task.get("latest_progress")
+    if isinstance(latest, dict):
+        row["latest_progress"] = {**latest, "content": excerpt(latest.get("content"), 80)}
     return row
 
 
@@ -113,6 +123,52 @@ def compact_task_write_response(result: dict[str, Any]) -> dict[str, Any]:
     elif isinstance(data, dict):
         data = project(data)
     return {**result, "data": data, "view": "compact", "hint": "精简写回执；完整任务用 task_status 查询"}
+
+
+def compact_memo_row(memo: dict[str, Any]) -> dict[str, Any]:
+    """A memo as its keys plus an 80-char preview of the content."""
+    return {
+        "id": memo.get("id"),
+        "timestamp": memo.get("timestamp"),
+        "author": memo.get("author"),
+        "type": memo.get("type"),
+        "preview": excerpt(memo.get("content"), 80),
+    }
+
+
+def compact_memo_receipt(result: dict[str, Any]) -> dict[str, Any]:
+    """task_memo_add receipt: the caller already holds the content it just wrote.
+
+    The id (for a later supersedes) and the timestamp (a since cursor) stay whole;
+    echoing a 1,500-char memo back doubled every write in the caller's context.
+    """
+    data = result.get("data") if result.get("success") else None
+    if not isinstance(data, dict):
+        return result
+    return {**result, "data": compact_memo_row(data), "view": "compact", "hint": MEMO_RECEIPT_HINT}
+
+
+def fold_task_memos(result: dict[str, Any]) -> dict[str, Any]:
+    """task_status projection: config.memo folds to memo_summary (count + the latest memo).
+
+    config.memo is the task_memos table's valid rows hydrated back into the task,
+    oldest first, for in-process readers (completion check, failure diagnosis,
+    replay); over the API it made task_status a second full copy of
+    task_memo_read (a 42-memo task measured ~20k chars, 19k of them memos).
+    """
+    data = result.get("data") if result.get("success") else None
+    if not isinstance(data, dict):
+        return result
+    config = data.get("config")
+    memos = config.get("memo") if isinstance(config, dict) else None
+    memos = [m for m in memos if isinstance(m, dict)] if isinstance(memos, list) else []
+    summary: dict[str, Any] = {"count": len(memos)}
+    if memos:
+        summary["latest"] = compact_memo_row(memos[-1])
+    folded = {**data, "memo_summary": summary}
+    if isinstance(config, dict) and "memo" in config:
+        folded["config"] = {key: value for key, value in config.items() if key != "memo"}
+    return {**result, "data": folded, "hint": TASK_STATUS_HINT}
 
 
 _EVENT_SUMMARY_KEYS = (
@@ -385,9 +441,15 @@ def page(rows: list[Any], limit: int, offset: int, cap: int = ROSTER_FETCH_LIMIT
 TASK_WALL_HINT = (
     "精简视图（非字段缺失）：digest 是全墙统计与最近 5 条、最优先 5 条；"
     "wall 只是一页待办（limit 只管待办，not_shown 是没列出的条数）加全部进行中、阻塞；"
+    "行内空值字段不列出，长文本截为 80 字；"
     "单任务全量用 task_status(task_id)、"
     '历史进展用 task_memo_read(task_id)；本工具 fields="all" 返回全字段'
 )
+TASK_STATUS_HINT = (
+    "memo 历史已折叠为 memo_summary（条数 + 最近 1 条预览）：读 memo 用 task_memo_read(task_id)，"
+    "可按条数、时间、类型取；本工具 include_memos=True 把全文放回 config.memo"
+)
+MEMO_RECEIPT_HINT = '精简回执（不回显 content）；要回显全文用 fields="all"'
 EVENT_HINT = (
     "精简视图（非字段缺失）：summary 由事件 payload 派生；"
     '完整 payload 用 fields="all"'

@@ -8,14 +8,17 @@
 
 from __future__ import annotations
 
+from aiteam.mcp._error_recovery import get_task_conflict_recovery
 from aiteam.mcp.tools.views import (
     ECO_LIST_HINT,
     EVENT_HINT,
     TASK_WALL_HINT,
     compact_event_row,
+    compact_memo_receipt,
     compact_profile_row,
     compact_task_row,
     excerpt,
+    fold_task_memos,
     resolve_view,
 )
 
@@ -105,6 +108,83 @@ class TestCompactTaskRow:
 
     def test_empty_tags_normalised(self):
         assert compact_task_row(self._task(tags=None))["tags"] == []
+
+    def test_status_note_and_latest_progress_excerpted(self):
+        progress = {"content": "进展" * 80, "author": "builder", "timestamp": "2026-11-25T20:00:00+00:00"}
+        row = compact_task_row(self._task(status_note="说明" * 100, latest_progress=progress))
+        assert row["status_note"].startswith("说明") and len(row["status_note"]) == 81
+        assert len(row["latest_progress"]["content"]) == 81
+        assert row["latest_progress"]["author"] == "builder"
+        assert row["latest_progress"]["timestamp"] == progress["timestamp"]
+        assert len(progress["content"]) == 160  # the source row is not mutated
+
+    def test_empty_management_signals_are_left_out(self):
+        row = compact_task_row(self._task(
+            revision=0, status_note="", latest_progress=None, waiting_on=None, block_reason=None,
+            waiting_user=False, waiting_user_subtasks=[], executor_stopped=False, management_hints=[],
+            subtask_progress={"completed": 0, "total": 0},
+        ))
+        assert row["revision"] == 0
+        for key in ("status_note", "latest_progress", "waiting_on", "block_reason", "waiting_user",
+                    "waiting_user_subtasks", "executor_stopped", "management_hints", "subtask_progress"):
+            assert key not in row, key
+
+    def test_management_signals_that_say_something_are_kept(self):
+        waiting = {"kind": "user", "target_id": None, "reason": "等拍板"}
+        row = compact_task_row(self._task(
+            waiting_on=waiting, block_reason="waiting", waiting_user=True, executor_stopped=True,
+            management_hints=["等用户：等拍板"], subtask_progress={"completed": 1, "total": 2},
+        ))
+        assert row["waiting_on"] == waiting and row["block_reason"] == "waiting"
+        assert row["waiting_user"] is True and row["executor_stopped"] is True
+        assert row["management_hints"] == ["等用户：等拍板"]
+        assert row["subtask_progress"] == {"completed": 1, "total": 2}
+
+
+class TestTaskMemoProjections:
+    MEMOS = [
+        {"id": "m1", "timestamp": "2026-11-25T01:00:00+00:00", "author": "a",
+         "content": "旧" * 300, "type": "decision"},
+        {"id": "m2", "timestamp": "2026-11-25T02:00:00+00:00", "author": "b",
+         "content": "新" * 300, "type": "progress"},
+    ]
+
+    def test_task_status_fold_keeps_count_and_latest_only(self):
+        task = {"id": "t1", "description": "描述" * 200,
+                "config": {"memo": self.MEMOS, "task_management": {"revision": 3}}}
+        folded = fold_task_memos({"success": True, "data": task})
+        assert folded["data"]["config"] == {"task_management": {"revision": 3}}
+        assert folded["data"]["description"] == task["description"]
+        assert folded["data"]["memo_summary"]["count"] == 2
+        latest = folded["data"]["memo_summary"]["latest"]
+        assert (latest["id"], latest["author"], latest["type"]) == ("m2", "b", "progress")
+        assert len(latest["preview"]) == 81
+        assert "memo" in task["config"]  # the API result is not mutated
+
+    def test_task_status_fold_without_memos_or_on_error(self):
+        empty = fold_task_memos({"success": True, "data": {"id": "t2", "config": {}}})
+        assert empty["data"]["memo_summary"] == {"count": 0}
+        error = {"success": False, "error": "HTTP 404: Not Found"}
+        assert fold_task_memos(error) is error
+
+    def test_memo_receipt_drops_the_content(self):
+        receipt = compact_memo_receipt({"success": True, "data": self.MEMOS[1]})
+        assert receipt["data"] == {"id": "m2", "timestamp": self.MEMOS[1]["timestamp"], "author": "b",
+                                   "type": "progress", "preview": "新" * 80 + "…"}
+        assert receipt["view"] == "compact" and 'fields="all"' in receipt["hint"]
+        refused = {"success": False, "safety": {"category": "invisible_unicode"}}
+        assert compact_memo_receipt(refused) is refused
+
+
+class TestTaskConflictRecovery:
+    def test_each_blocking_key_names_its_way_out(self):
+        assert "depends_on=[]" in get_task_conflict_recovery({"blocked_by": ["t1"], "waiting_on": None})
+        assert "waiting_on={}" in get_task_conflict_recovery({"blocked_by": [], "waiting_on": {"kind": "user"}})
+        assert 'parent_id=""' in get_task_conflict_recovery({"open_subtasks": [{"id": "c1"}]})
+        assert "expected_revision" in get_task_conflict_recovery({"current_revision": 0})
+
+    def test_nothing_named_gives_no_recovery(self):
+        assert get_task_conflict_recovery({"message": "x", "blocked_by": [], "waiting_on": None}) == ""
 
 
 class TestCompactEventRow:

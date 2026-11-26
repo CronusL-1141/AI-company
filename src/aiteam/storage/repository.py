@@ -606,6 +606,13 @@ def _task_memo_to_legacy(memo: TaskMemo) -> dict[str, Any]:
     }
 
 
+def _memo_write_order(*, newest_first: bool = False) -> tuple[Any, ...]:
+    """A task's memos in write order; rowid breaks ties between same-instant writes."""
+    if newest_first:
+        return TaskMemoModel.created_at.desc(), text("rowid DESC")
+    return TaskMemoModel.created_at.asc(), text("rowid")
+
+
 # The task wall's open statuses (aiteam.loop.task_wall_engine.OPEN_STATUSES).
 _OPEN_TASK_STATUSES = (
     TaskStatus.PENDING.value, TaskStatus.RUNNING.value, TaskStatus.BLOCKED.value, TaskStatus.FAILED.value,
@@ -2989,9 +2996,42 @@ class StorageRepository:
             stmt = select(TaskMemoModel).where(TaskMemoModel.task_id == task_id)
             if not include_invalidated:
                 stmt = stmt.where(TaskMemoModel.invalid_at.is_(None))
-            stmt = stmt.order_by(TaskMemoModel.created_at.asc(), text("rowid"))
+            stmt = stmt.order_by(*_memo_write_order())
             result = await session.execute(stmt)
             return [r.to_pydantic() for r in result.scalars().all()]
+
+    async def page_task_memos(
+        self,
+        task_id: str,
+        *,
+        memo_types: Collection[str] = (),
+        since: datetime | None = None,
+        newest_first: bool = False,
+        limit: int | None = None,
+        offset: int = 0,
+    ) -> tuple[list[TaskMemo], int]:
+        """One page of a task's valid memos, filtered and cut in SQL, plus how many match.
+
+        ``since`` is exclusive, so passing back the newest timestamp already read
+        returns only what came after it. Only the page leaves the database: serving
+        the latest few entries of a long history never loads the whole history.
+        """
+        conditions = [TaskMemoModel.task_id == task_id, TaskMemoModel.invalid_at.is_(None)]
+        if memo_types:
+            conditions.append(TaskMemoModel.memo_type.in_(list(memo_types)))
+        if since is not None:
+            conditions.append(TaskMemoModel.created_at > since)
+        stmt = (
+            select(TaskMemoModel).where(*conditions)
+            .order_by(*_memo_write_order(newest_first=newest_first))
+            .offset(offset).limit(limit)
+        )
+        async with get_session(self._db_url) as session:
+            page = [r.to_pydantic() for r in (await session.execute(stmt)).scalars().all()]
+            if limit is None and not offset:
+                return page, len(page)
+            total = await session.scalar(select(func.count()).select_from(TaskMemoModel).where(*conditions))
+            return page, int(total or 0)
 
     async def list_task_memos_by_author(self, author: str, limit: int = 2000) -> list[TaskMemo]:
         """Valid memos written by *author* across all tasks, newest first."""
@@ -3033,7 +3073,7 @@ class StorageRepository:
                 stmt = stmt.where(TaskMemoModel.invalid_at.is_(None))
             if scope_path is not None:
                 stmt = stmt.where(TaskMemoModel.scope_path == scope_path)
-            stmt = stmt.order_by(TaskMemoModel.created_at.asc(), text("rowid"))
+            stmt = stmt.order_by(*_memo_write_order())
             result = await session.execute(stmt)
             return [r.to_pydantic() for r in result.scalars().all()]
 
@@ -3329,7 +3369,7 @@ class StorageRepository:
                 TaskMemoModel.task_id.in_(ids),
                 TaskMemoModel.invalid_at.is_(None),
             )
-            .order_by(TaskMemoModel.created_at.asc(), text("rowid"))
+            .order_by(*_memo_write_order())
         )
         rows = (await session.execute(stmt)).scalars().all()
         grouped: dict[str, list[dict[str, Any]]] = {}

@@ -37,8 +37,9 @@ description: AI团队任务管理 — 查看任务墙、创建任务、看任务
 
 ### 查看模式：任务详情
 
-1. `task_status(task_id)` — 状态、归属、依赖、结果。
-2. `task_memo_read(task_id)` — 历史进展记录（接手前必读）。
+1. `task_status(task_id)` — 状态、归属、依赖、结果；memo 只给条数和最近一条。
+2. `task_memo_read(task_id)` — 历史进展记录（接手前必读）：默认最近 10 条、最新在前；
+   长任务先 `memo_types=["decision", "summary"]` 看关键节点，翻更早的用 `offset`。
 3. 想看完整时间线：`task_execution_trace(task_id)`；要连带耗时/步数统计就
    `task_execution_trace(task_id, include_stats=True)`。
 

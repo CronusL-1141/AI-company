@@ -8,15 +8,17 @@ Provides task memo read and append functionality for recording task progress, de
 from __future__ import annotations
 
 import logging
+from datetime import datetime
+from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
 from aiteam.api.deps import get_repository, get_scoped_repository
 from aiteam.api.schemas import MemoEntry
 from aiteam.api.task_edge import try_record_worked_on
 from aiteam.api.task_ids import TaskId
 from aiteam.storage.repository import StorageRepository, _task_memo_to_legacy
-from aiteam.types import RouteSurface
+from aiteam.types import MemoType, RouteSurface
 
 logger = logging.getLogger(__name__)
 
@@ -39,14 +41,29 @@ ROUTE_SURFACE = RouteSurface.shared(offline_ok=True)
 @router.get("/api/tasks/{task_id}/memo")
 async def get_task_memo(
     task_id: TaskId,
+    limit: int | None = Query(None, ge=1, description="At most this many memos; omitted returns every match"),
+    offset: int = Query(0, ge=0, description="Skip this many matches in the chosen order"),
+    order: Literal["asc", "desc"] = Query("asc", description="asc: oldest first; desc: newest first"),
+    since: datetime | None = Query(
+        None, description="Only memos written strictly after this ISO 8601 instant (no offset reads as UTC)",
+    ),
+    memo_types: list[MemoType] = Query([], alias="type", description="Keep only these memo types (repeatable)"),
     repo: StorageRepository = Depends(get_scoped_repository),
 ) -> dict:
-    """Get task memo record list（直查 task_memos 表，默认只返回有效条目）。"""
+    """List a task's valid memos; filters, order and the page cut run in SQL.
+
+    Without parameters this is the whole valid history, oldest first (what the
+    Dashboard and the subagent-context hook read). ``total`` counts every match,
+    so ``has_more`` says whether the page left any out.
+    """
     task = await repo.get_task(task_id)
     if task is None:
         raise HTTPException(status_code=404, detail=f"任务 {task_id} 不存在")
-    memos = await repo.list_task_memos(task_id)
-    return {"success": True, "data": [_task_memo_to_legacy(m) for m in memos]}
+    memos, total = await repo.page_task_memos(
+        task_id, memo_types=memo_types, since=since, newest_first=order == "desc", limit=limit, offset=offset,
+    )
+    return {"success": True, "data": [_task_memo_to_legacy(m) for m in memos], "total": total,
+            "has_more": offset + len(memos) < total}
 
 
 @router.post("/api/tasks/{task_id}/memo")

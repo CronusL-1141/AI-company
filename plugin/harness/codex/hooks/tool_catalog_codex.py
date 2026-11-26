@@ -27,7 +27,7 @@ CORE_TOOLS = (
     ("task_list_project", "查看项目任务墙", "List the project task wall"),
     ("task_run", "创建团队任务，不启动执行", "Create a team task; does not execute it"),
     ("task_memo_add", "向授权任务追加进展记录", "Append progress to an authorized task"),
-    ("task_memo_read", "读取任务memo，长历史可能较大", "Read task memos; long histories can be large"),
+    ("task_memo_read", "读取任务memo，默认最近10条", "Read task memos; the latest 10 by default"),
     ("task_execution_trace", "查询任务执行轨迹", "Read a task execution trace"),
     ("memory_search", "搜索指定作用域的方向层记忆", "Search direction memories in one scope"),
     ("memory_list", "审阅当前上下文的方向层记忆", "Review direction memories for this context"),

@@ -109,6 +109,36 @@ P4 首批只覆盖了 task-wall / events / ecosystem 三族，**名册类工具�
 
 **新增正交规则**：名册类工具的 `fields` 只管**行有多宽**，`include_offline` 只管**收哪些行**——`fields="all"` 不等于"不过滤"。否则逃生舱自己就超上限（实测 `fields="all" + include_offline=True` = 72,550 字符），等于没有逃生舱。默认 offline 折成 `{count, recent[5]}`，判据是 offline = 已终止进程（不可 SendMessage、不可派活、current_task 已失真），每字节决策价值最低；**agents 行禁删是硬纪律**，折叠只是显示策略，`include_offline=True` 与 `agent_reuse_recommend` 都在 hint 里指路。
 
+## 1.7 P4 补投——任务单体、memo 读写与墙行管理字段（2026-11-25，跨项目使用反馈）
+
+来源是其他项目会话的真实使用反馈（任务 20e712b4）。P4 首批只投影了列表，单任务详情与 memo 读写原样透传，长任务上同一份 memo 历史会在上下文里出现好几份。
+
+**实测**（反馈来源项目的真实任务行只读导出到 `.schema` 建的临时库，经 MCP 工具取回的文本字符数；改前为底座 8e910e80）：
+
+| 工具 | 对象 | 改前 | 改后 |
+|---|---|---:|---:|
+| `task_status` | 38425bd9（42 条 memo） | 23,503 | 2,114 |
+| `task_status` | f3d4b9fe（17 条） | 13,364 | 1,648 |
+| `task_memo_read` 默认 | 38425bd9 | 20,708 | 4,785（最近 10 条） |
+| `task_memo_read` 默认 | f3d4b9fe | 11,746 | 7,872 |
+| `task_memo_read` 默认 | fcf27cf5（14 条） | 7,832 | 6,121 |
+| `task_list_project` compact | 23 条未关 | 28,139 | 20,073 |
+| `task_memo_add` | 1,502 字 memo | 1,709 | 362 |
+
+按需读法的实测：f3d4b9fe `limit=3` 3,602；38425bd9 `memo_types=["decision","summary"]` 5,394（12 条）；`limit=0` 取全部 20,763，与改前全量相当。
+
+**落点：投影在 MCP 层，过滤与分页在 API 层。**
+- `GET /api/tasks/{id}` 不动。它的 HTTP 消费方只有 Dashboard 的任务详情（不读 `config.memo`，memo 走 `/memo`）与 Codex 适配器的任务核验（只读 id 与 project_id）；完成校验、失败诊断、replay、墙面读 `config['memo']` 视图都在进程内经 `repo.get_task`，不走 HTTP。`task_status` 在 MCP 层把 `config.memo` 折成 `memo_summary`（条数 + 最近一条的 id/type/作者与 80 字预览），`include_memos=True` 原样返回。
+- `GET /api/tasks/{id}/memo` 加可选查询参数 `limit`/`offset`/`order`/`since`/`type`，过滤与截取在 SQL 里做，返回 `total` 与 `has_more`。不带参数时仍是全部有效 memo、最早在前，Dashboard 与子 agent 注入 hook 的读法不变。`type` 复用 `MemoType` 枚举校验，`since` 由 FastAPI 解析，非法值 422。
+- `task_memo_read` 默认 `limit=10`、`order="desc"`（最新在前）。理由：接手时先要的是最近进展；`since` 与 `offset` 都按同一顺序往下接（把读到的最新 timestamp 原样传回就是增量读）；截断必自曝，`total`/`has_more` 加 hint 写明下一页的 `offset`。长任务的早期决策用 `memo_types=["decision","summary"]` 一次拿全程关键节点，`limit=0` 是逃生舱。
+- `task_memo_add` 默认 `fields="compact"`，与任务写工具默认 `all` 不同，是有意的：任务写回执带的是服务端算出来的状态（revision、解锁的下游、警告），memo 回执里唯一多出来的是调用方刚交给它的正文。回执保留 id（后续 `supersedes` 用）与 timestamp（`since` 游标），`fields="all"` 回显全文。
+
+**墙行**：`status_note` 与 `latest_progress.content` 按 desc 同规截到 80 字只省了约 7%；实测大头是每行恒在的空管理字段（`waiting_on: null`、`waiting_user: false`、`management_hints: []`、`subtask_progress: {0, 0}` 等，加上 MCP 文本是带缩进的 JSON）。这些字段改按首批「稀疏信号有值才带」的规则只在有内容时出现，`revision` 照旧恒带（0 也是值）。两项合计 28,139 → 20,073。
+
+**写冲突的解法写进 `_recovery`**：409 的 detail 里出现 `blocked_by`/`waiting_on`/`open_subtasks`/`current_revision` 时，`_recovery` 换成对应解法（依赖已不成立就在同一次调用里传 `depends_on=[]`，等待已解除传 `waiting_on={}`，子任务先完成或解绑，版本冲突按 `current_revision` 重试），取代原来只说「先查询当前状态」的通用句。
+
+**留给后续**：`GET /api/tasks/{id}` 对 38425bd9 实测 30,393 字节，Codex 适配器任务核验的响应上限是 65,536 字节，memo 继续增长的任务会让核验失败（静默按未核验处理）；`/memo` 路由的存在性检查经 `repo.get_task` 顺带把整段 memo 读进进程；子 agent 注入 hook 取最近 3 条仍是拉全量再切。三处都不在本批。
+
 ## 2. 明确不做
 
 | 不做 | 依据 |

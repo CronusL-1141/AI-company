@@ -113,3 +113,29 @@ def get_business_recovery(response_body: str) -> str:
         if keyword.lower() in lowered:
             return category
     return ""
+
+
+# A refused task write (409 from aiteam.task_management) names what blocked it in
+# its detail; each key maps to the way past it. The generic 409 text above only
+# says "look again", which left callers to discover depends_on=[] by trial.
+TASK_CONFLICT_RECOVERY: dict[str, str] = {
+    "blocked_by": (
+        "blocked_by 是未完成的依赖：依赖已不成立，就在同一次调用里传 depends_on=[]"
+        "（或只留仍成立的 ID）解除；仍成立就先完成这些任务"
+    ),
+    "waiting_on": "任务仍在等待：等待已解除，就在同一次调用里传 waiting_on={} 清除",
+    "open_subtasks": (
+        "open_subtasks 是未完成的子任务：先完成它们，"
+        '或对不再属于本任务的子任务调 task_update(parent_id="") 解绑'
+    ),
+    "current_revision": "任务已被更新：按 current_task 核对后，带 expected_revision=current_revision 只重试本次修改",
+}
+
+
+def get_task_conflict_recovery(detail: dict) -> str:
+    """Next steps for a refused task write, from the keys its detail carries; "" when none.
+
+    An empty blocked_by or a null waiting_on names nothing; revision 0 still counts.
+    """
+    return "；".join(text for key, text in TASK_CONFLICT_RECOVERY.items()
+                    if detail.get(key) not in (None, [], {}))

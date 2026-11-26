@@ -22,6 +22,8 @@ from aiteam.api.event_bus import EventBus
 from aiteam.api.hook_translator import HookTranslator
 from aiteam.api.routes import hooks
 from aiteam.api.ws.manager import ConnectionManager
+from aiteam.memory.store import MemoryStore
+from aiteam.orchestrator.team_manager import TeamManager
 from aiteam.storage.connection import get_engine
 from aiteam.storage.repository import StorageRepository
 
@@ -65,14 +67,22 @@ def hook_server(tmp_path, monkeypatch):
         await repo.init_db()
         bus = EventBus(repo=repo)
         translator = HookTranslator(repo=repo, event_bus=bus)
+        # Every singleton that holds a repository is swapped as a set; a route reading
+        # through the manager (GET /api/tasks/{id}) would otherwise fail on a missing one.
+        memory = MemoryStore(repository=repo)
+        manager = TeamManager(repository=repo, memory=memory)
         app.dependency_overrides.update({
             deps.get_repository: lambda: repo,
             deps.get_event_bus: lambda: bus,
             deps.get_hook_translator: lambda: translator,
+            deps.get_memory_store: lambda: memory,
+            deps.get_manager: lambda: manager,
         })
         monkeypatch.setattr(deps, "_repository", repo)
         monkeypatch.setattr(deps, "_event_bus", bus)
         monkeypatch.setattr(deps, "_hook_translator", translator)
+        monkeypatch.setattr(deps, "_memory_store", memory)
+        monkeypatch.setattr(deps, "_manager", manager)
         try:
             yield
         finally:

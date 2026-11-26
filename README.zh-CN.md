@@ -657,13 +657,13 @@ OS 只展示能归属的证据。原生元数据缺失时保持未知，工具�
 | 工具 | 说明 |
 |------|------|
 | `task_run` | 创建团队任务，支持父子、依赖与等待状态；不启动执行 |
-| `task_status` | 查询任务执行状态 |
+| `task_status` | 查询任务完整记录；memo 历史折叠为条数加最近一条 |
 | `task_create` | 创建项目任务，支持父子与依赖；`auto_start` 只改状态，已退役的 `task_type` 保留但不产生作用 |
 | `task_create_batch` | 原子创建 1–100 个任务，支持本批 `@key` 引用和幂等键 |
 | `task_update` | 更新或清空字段、改挂父任务、记录等待及校验版本；完成时检查子任务并解除依赖阻塞 |
 | `task_list_project` | 列出项目下所有任务 |
-| `task_memo_add` | 为任务添加执行备忘记录 |
-| `task_memo_read` | 读取任务历史备忘 |
+| `task_memo_add` | 为任务添加执行备忘记录；回执只给 ID 与预览，不回显全文 |
+| `task_memo_read` | 读取任务备忘，默认最新在前，可按类型、时间过滤并在服务端分页 |
 
 字段清空、冲突处理、等待和完成规则见[日常 MCP 入参指南](docs/task-wall-mcp-guide.md)
 与[任务生命周期及用量证据契约](docs/task-usage-implementation-design.md)。

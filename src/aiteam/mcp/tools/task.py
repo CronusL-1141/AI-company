@@ -4,14 +4,17 @@ from __future__ import annotations
 
 import json
 import urllib.parse
-from typing import Any
+from typing import Any, Literal
 
 from aiteam.mcp._base import _api_call, _resolve_project_id
+from aiteam.mcp._error_recovery import get_task_conflict_recovery
 from aiteam.mcp.tools.views import (
     FIELDS_ERROR,
     TASK_WALL_HINT,
+    compact_memo_receipt,
     compact_task_row,
     compact_task_write_response,
+    fold_task_memos,
     resolve_view,
 )
 from aiteam.types import MemoType
@@ -37,6 +40,8 @@ def _write_call(method, path, payload, fields):
             for key in ("current_revision", "current_task", "open_subtasks", "blocked_by", "waiting_on"):
                 if key in detail:
                     result[key] = detail[key]
+            if recovery := get_task_conflict_recovery(detail):
+                result["_recovery"] = recovery
             if view == "compact" and isinstance(result.get("current_task"), dict):
                 projected = compact_task_write_response({"success": True, "data": result["current_task"]})["data"]
                 result["current_task"] = projected
@@ -188,20 +193,24 @@ def register(mcp):
         return result
 
     @mcp.tool()
-    def task_status(task_id: str) -> dict[str, Any]:
-        """Get one task's full record (every task field, not a trimmed row).
+    def task_status(task_id: str, include_memos: bool = False) -> dict[str, Any]:
+        """Get one task's full record; its memo history comes as a count plus the latest memo.
 
-        Includes status, result, description, tags, dependencies, and
-        timestamps. task_list_project returns the wall as trimmed rows;
-        task_memo_read returns the task's memo history.
+        Every task field (status, result, description, tags, dependencies,
+        revision, timestamps), not a trimmed row. The memo history is folded
+        into memo_summary (count + the latest memo's id, type and 80-char
+        preview); read memos with task_memo_read, which pages and filters them.
 
         Args:
             task_id: Task ID
+            include_memos: True puts the whole memo history back in config.memo
+                (oldest first)
 
         Returns:
-            Task details including status, result, etc.
+            Task details with memo_summary; config.memo only with include_memos
         """
-        return _api_call("GET", f"/api/tasks/{task_id}")
+        result = _api_call("GET", f"/api/tasks/{task_id}")
+        return result if include_memos else fold_task_memos(result)
 
     @mcp.tool()
     def task_update(
@@ -389,16 +398,51 @@ def register(mcp):
         return out
 
     @mcp.tool()
-    def task_memo_read(task_id: str) -> dict[str, Any]:
-        """Read all memo records for a task — read before picking up a task to understand historical progress.
+    def task_memo_read(
+        task_id: str,
+        limit: int = 10,
+        offset: int = 0,
+        order: Literal["desc", "asc"] = "desc",
+        since: str = "",
+        memo_types: list[MemoType] | None = None,
+    ) -> dict[str, Any]:
+        """Read a task's memos, newest first, 10 per call by default.
+
+        Read before picking up a task. Filtering and paging run in the API, so a
+        long history costs only the page asked for; total and has_more say what
+        the page left out.
 
         Args:
             task_id: Task ID
+            limit: Memos per call (default 10); 0 returns every match
+            offset: Skip this many matches in the chosen order; the next page
+                is offset + the rows already read
+            order: "desc" (default, newest first) / "asc" (oldest first)
+            since: Only memos written strictly after this ISO 8601 instant; pass
+                back the newest timestamp already read to get only what follows
+            memo_types: Keep only these types, e.g. ["decision", "summary"] for
+                the milestones of a long history
 
         Returns:
-            Memo record list in chronological order
+            data (memos in the chosen order), total (every match), has_more,
+            order; a hint names the next page when this one left matches out
         """
-        return _api_call("GET", f"/api/tasks/{task_id}/memo")
+        params: list[tuple[str, Any]] = [("order", order), ("offset", offset)]
+        if limit > 0:
+            params.append(("limit", limit))
+        if since:
+            params.append(("since", since))
+        params.extend(("type", memo_type) for memo_type in memo_types or ())
+        query = urllib.parse.urlencode(params, quote_via=urllib.parse.quote)
+        result = _api_call("GET", f"/api/tasks/{task_id}/memo?{query}")
+        if not result.get("success"):
+            return result
+        result["order"] = order
+        if result.get("has_more"):
+            shown = len(result.get("data") or [])
+            result["hint"] = (f"共 {result.get('total')} 条匹配，本页 {shown} 条；"
+                              f"下一页 offset={offset + shown}，全部用 limit=0")
+        return result
 
     @mcp.tool()
     def task_memo_add(
@@ -407,6 +451,7 @@ def register(mcp):
         memo_type: MemoType = "progress",
         author: str = "leader",
         supersedes: str | None = None,
+        fields: str = "compact",
     ) -> dict[str, Any]:
         """Add a memo record to a task — for tracking progress, recording decisions, marking issues.
 
@@ -420,10 +465,15 @@ def register(mcp):
                 only in the leader session.
             supersedes: Optional memo ID this entry replaces; the old memo is
                 marked invalid (Zep 失效语义，不删除)
+            fields: "compact" (default) receipt without the content you just
+                wrote / "all" echoes the whole stored memo
 
         Returns:
-            Added memo record
+            Receipt: id, timestamp, author, type and an 80-char preview
         """
+        view = resolve_view(fields)
+        if view is None:
+            return {"success": False, "error": FIELDS_ERROR}
         body: dict[str, Any] = {
             "content": content,
             "type": memo_type,
@@ -431,11 +481,8 @@ def register(mcp):
         }
         if supersedes:
             body["supersedes"] = supersedes
-        return _api_call(
-            "POST",
-            f"/api/tasks/{task_id}/memo",
-            body,
-        )
+        result = _api_call("POST", f"/api/tasks/{task_id}/memo", body)
+        return compact_memo_receipt(result) if view == "compact" else result
 
     @mcp.tool()
     def task_execution_trace(task_id: str, include_stats: bool = False) -> dict[str, Any]:

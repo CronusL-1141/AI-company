@@ -98,7 +98,8 @@ def test_published_database_upgrade_preserves_project_task_memo_and_creates_usag
             current_task = client.get(f"/api/tasks/{task['id']}").json()["data"]
             assert current_task["title"] == task["title"]
             assert current_task["created_at"] == task["created_at"]
-            assert client.get(f"/api/tasks/{task['id']}/memo").json() == memo
+            # The memo rows survive the upgrade; the envelope may grow keys (total, has_more).
+            assert client.get(f"/api/tasks/{task['id']}/memo").json()["data"] == memo["data"]
             accounts = client.get("/api/account-usage")
             accounts.raise_for_status()
             assert accounts.json()["data"]["accounts"] == []

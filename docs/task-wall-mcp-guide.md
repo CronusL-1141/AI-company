@@ -14,9 +14,9 @@
 | task_create_batch | tasks、idempotency_key | project_id=""、fields="all" |
 | task_update | task_id | status=null、assigned_to=null、result=null、priority=null、tags=null、title=null、description=null、horizon=null、parent_id=null、depends_on=null、waiting_on=null、status_note=null、expected_revision=null、fields="all" |
 | task_list_project | 无 | project_id=""、team_id=""、horizon=""、priority=""、limit=50、offset=0、include_completed=false、status=""、fields="compact" |
-| task_status | task_id | 无 |
-| task_memo_add | task_id、content | memo_type="progress"、author="leader"、supersedes=null |
-| task_memo_read | task_id | 无 |
+| task_status | task_id | include_memos=false |
+| task_memo_add | task_id、content | memo_type="progress"、author="leader"、supersedes=null、fields="compact" |
+| task_memo_read | task_id | limit=10（0为全部）、offset=0、order="desc"、since=""、memo_types=null |
 | task_execution_trace | task_id | include_stats=false |
 | verify_completion | task_id | 无 |
 | unified_search | query（1–200字符） | limit=10（1–50）、project_id="" |
@@ -24,7 +24,7 @@
 
 其他查询：link_query(kind,id,direction="both",limit=50)；link_trace(kind,id,depth=2,limit=50)。引用边不是父子或依赖。
 
-枚举：status=pending/running/blocked/completed/failed；priority=critical/high/medium/low；horizon=short/mid/long；memo_type=progress/decision/issue/summary；fields=compact/all（兼容full）。写入默认all，日常可用compact缩小回执。
+枚举：status=pending/running/blocked/completed/failed；priority=critical/high/medium/low；horizon=short/mid/long；memo_type=progress/decision/issue/summary；fields=compact/all（兼容full）。任务写入默认all，日常可用compact缩小回执；task_memo_add默认compact，回执只有id/timestamp/author/type与80字预览，要回显全文用fields="all"。
 
 ## 创建、关系与等待
 
@@ -61,7 +61,7 @@ task_create_batch(project_id="<项目 UUID>", idempotency_key="p2-acceptance-v1"
 
 只传本次实际修改的字段。MCP省略/null保持原值；description/result/status_note/assigned_to的空字符串清空对应内容，tags=[]和depends_on=[]清空数组；parent_id=""解绑、waiting_on={}解除等待。HTTP中parent_id/waiting_on对应显式null。title不能为空，priority/horizon/status不接受空字符串。
 
-先task_status读revision，写时带expected_revision。409返回current_revision/current_task；重读核对后只重试本次修改，不把旧全字段覆盖新记录。不传revision兼容旧调用，但没有冲突保护。内部解锁和状态更新也递增版本；旧记录首次有效更新才建立版本元数据。
+先task_status读revision，写时带expected_revision。409返回current_revision/current_task；重读核对后只重试本次修改，不把旧全字段覆盖新记录。被拒的写入在_recovery里按冲突对象给出解法：blocked_by是未完成依赖，依赖已不成立就在同一次调用里传depends_on=[]（或只留仍成立的ID）；waiting_on未清除就同一次调用传waiting_on={}；open_subtasks先完成或用parent_id=""解绑。不传revision兼容旧调用，但没有冲突保护。内部解锁和状态更新也递增版本；旧记录首次有效更新才建立版本元数据。
 
 ```text
 task_status(task_id="<任务 UUID>")
@@ -73,7 +73,7 @@ task_update(task_id="<任务 UUID>", horizon="short", assigned_to="", descriptio
 
 ## 看墙与收尾
 
-task_status是全字段详情和revision，不是子任务列表。task_list_project默认compact；fields=all可读取父卡片subtasks。墙/摘要新增subtask_progress、latest_progress、waiting_user、executor_stopped及management_hints；执行者停止不自动完成任务。
+task_status是全字段详情和revision，不是子任务列表；memo历史折叠为memo_summary（条数+最近一条的id/type/作者与80字预览），include_memos=true才把全文放回config.memo。task_memo_read在服务端过滤与分页：默认最近10条、最新在前，返回total与has_more；since取严格晚于该时刻的记录（不带时区按UTC，把读到的timestamp原样传回即可增量读），memo_types按类型筛（长任务先看decision/summary），offset翻更早的页，limit=0取全部。task_list_project默认compact：status_note与latest_progress.content截为80字，等待、阻塞、提示等管理字段为空或false时不列出；fields=all可读取全文与父卡片subtasks。墙/摘要新增subtask_progress、latest_progress、waiting_user、executor_stopped及management_hints；执行者停止不自动完成任务。
 
 项目墙limit只限制pending行，running/blocked/failed全返；stats/digest覆盖全项目任务，包含子任务，每个任务计一次。子任务按自己的状态、期限和优先级显示，附parent_id/parent_title；父任务仍保留subtasks与进度。近7天、最近动静与完成列表同样包含子任务。team_id非空则读团队墙，忽略project_id；团队stats包含本队子任务。团队墙用真实UUID，没有task_run的队名解析。完成筛选仍需include_completed=true；MCP尚未暴露HTTP completed_limit/offset，不能把limit当完成记录分页。
 
