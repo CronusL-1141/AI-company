@@ -4176,3 +4176,301 @@ class SyncNodes(BaseModel):
     node_id: str = ""
     nodes: list[str] = Field(default_factory=list)
     center_url: str = ""
+
+
+# ============================================================
+# Subagent execution lanes (docs/subagent-execution-lanes-design.md §6)
+# ============================================================
+
+
+class DispatchKind(enum.StrEnum):
+    """What one dispatch record marks on an agent's lane."""
+
+    DISPATCH = "dispatch"  # an agent was sent off (CC Agent, Codex spawn_agent)
+    WAKE = "wake"  # an idle agent was resumed by a message (CC SendMessage receipt)
+    HANDBACK = "handback"  # an agent delivered its result (SubagentHandback, a foreground Agent call)
+
+
+class DispatchSource(enum.StrEnum):
+    """Who wrote a dispatch record: the tool-completion hook, or the history backfill script."""
+
+    HOOK = "hook"
+    BACKFILL = "backfill"
+
+
+DISPATCH_TITLE_CHARS = 200
+# Prompt and handback bodies are kept as a head only: the full text lives in the transcripts.
+DISPATCH_BODY_CHARS = 500
+
+
+class AgentDispatch(BaseModel):
+    """One dispatch, wake or handback, recorded when the tool call completes (append-only).
+
+    ``subject_host_id`` is the host's id of the agent the record marks: the agent
+    dispatched, woken, or handing back. It joins ``agents.cc_tool_use_id`` when read,
+    so the record does not depend on whether the receipt or the subagent's start
+    arrives first. None where the host gives no id (a Codex spawn): the read side then
+    pairs it with a child by time and says so.
+    """
+
+    id: str
+    # The node whose session wrote the row (multi-host sync); empty: not recorded.
+    origin_node: str = ""
+    session_id: str
+    kind: DispatchKind
+    call_id: str | None = None  # the host's tool call id (CC tool_use_id, Codex call id)
+    caller_agent_id: str | None = None  # OS agent id of the agent that made the call
+    subject_host_id: str | None = None
+    harness: HarnessId | None = None
+    title: str = ""
+    agent_type: str = ""
+    model: str = ""  # the model the host resolved for the dispatch; empty when it said none
+    body_head: str = ""
+    occurred_at: datetime
+    source: DispatchSource = DispatchSource.HOOK
+
+
+class LaneKind(enum.StrEnum):
+    LEADER = "leader"
+    SUBAGENT = "subagent"
+
+
+class LaneState(enum.StrEnum):
+    """Read-time state of a lane, derived from facts only; there is no "stuck" verdict (§6.1)."""
+
+    RUNNING = "running"  # busy, with tool activity within LANE_IDLE_AFTER_SECONDS
+    IDLE = "idle"  # busy (or a leader between turns) with no tool activity for longer
+    HANDED_BACK = "handed_back"  # the last mark is a handback, no wake after it
+    ENDED_UNREPORTED = "ended_unreported"  # stopped without a handback on a host that has one
+    ENDED = "ended"  # stopped, on a host with no handback tool (Codex), or a leader gone offline
+
+
+class LaneTitleSource(enum.StrEnum):
+    DISPATCH = "dispatch"  # the dispatch record names the agent
+    DISPATCH_TIME_PAIRED = "dispatch_time_paired"  # a dispatch without an agent id, paired by time
+    AGENT_NAME = "agent_name"  # no dispatch record: the agent's own name
+
+
+class LaneMarkerKind(enum.StrEnum):
+    DISPATCH = "dispatch"
+    WAKE = "wake"
+    HANDBACK = "handback"
+    COMPACT = "compact"  # the leader's context was compacted (session.compact_completed)
+
+
+# A busy agent with no tool call for this long shows "no activity for N minutes".
+LANE_IDLE_AFTER_SECONDS = 600
+LANE_MAX_BUCKETS = 96
+LANE_WINDOW_MAX_SECONDS = 24 * 3600
+LANE_DEFAULT_WINDOW_SECONDS = 6 * 3600
+LANE_PAGE_DEFAULT = 50
+LANE_PAGE_MAX = 200
+# Active time counts the minutes with at least one tool call, whatever the bucket length.
+LANE_ACTIVE_SLOT_SECONDS = 60
+
+
+class LaneWindow(BaseModel):
+    start: datetime
+    end: datetime
+    bucket_seconds: int
+    bucket_count: int
+    span_all: bool = False
+
+
+class LaneMarker(BaseModel):
+    at: datetime
+    kind: LaneMarkerKind
+
+
+class LaneSession(BaseModel):
+    session_id: str
+    project_id: str | None = None
+    team_id: str | None = None
+    leader_agent_id: str | None = None
+    leader_name: str = ""
+    harness: HarnessId | None = None
+    state: LaneState | None = None  # the leader's; None when the session has no leader row
+    idle_ms: int | None = None  # how long a quiet leader has had no tool call
+    lane_count: int = 0  # every lane of the session, in the window or not
+
+
+class Lane(BaseModel):
+    """One agent's lane: who it is, its activity buckets in the window, lifetime totals.
+
+    ``buckets`` and ``markers`` cover the window; ``active_ms``, ``tool_calls``,
+    ``failed_calls`` and the tokens are the lane's lifetime figures. Tokens are the
+    output layer only (usage_sum); None with ``tokens_measured`` false is "not
+    measured", never zero, and ``usage_unmeasurable`` says why when that is known.
+    Durations are milliseconds, like every duration a usage surface shows.
+    """
+
+    agent_id: str
+    session_id: str
+    parent_agent_id: str | None = None
+    kind: LaneKind
+    title: str
+    title_source: LaneTitleSource
+    agent_name: str
+    agent_type: str = ""
+    harness: HarnessId | None = None
+    model: str = ""
+    state: LaneState
+    idle_ms: int | None = None  # how long a quiet lane has had no tool call
+    last_tool: str | None = None
+    last_tool_running: bool = False
+    started_at: datetime
+    last_active_at: datetime | None = None
+    # Sparse [bucket index, calls, failed calls].
+    buckets: list[tuple[int, int, int]] = Field(default_factory=list)
+    markers: list[LaneMarker] = Field(default_factory=list)
+    active_ms: int = 0  # minutes with at least one tool call, as milliseconds
+    tool_calls: int = 0
+    failed_calls: int = 0
+    output_tokens: int | None = None
+    tokens_metric: TokenMetric = TokenMetric.USAGE_SUM
+    tokens_measured: bool = False
+    usage_unmeasurable: str | None = None
+    task_ids: list[str] = Field(default_factory=list)
+    resume_count: int = 0
+
+
+class LaneWorkflowRun(BaseModel):
+    """A workflow run of the session, drawn as one summary bar; its tokens are ``ctx_last``."""
+
+    wf_id: str
+    name: str = ""
+    status: str = ""
+    started_at: datetime | None = None
+    completed_at: datetime | None = None
+    agent_count: int = 0
+    tokens_metric: TokenMetric = TokenMetric.CTX_LAST
+
+
+class LaneTotals(BaseModel):
+    lanes_total: int = 0
+    lanes_in_window: int = 0
+    # Of the lanes in the window, those whose output is measured: the coverage of the
+    # output figures shown, so an unmeasured lane is never read as zero.
+    lanes_measured: int = 0
+    peak_concurrency: int = 0  # most lanes with a tool call in one bucket
+
+
+class ExecutionLanes(BaseModel):
+    """GET /api/execution/lanes. ``complete`` is false when a data source could not be read."""
+
+    window: LaneWindow
+    sessions: list[LaneSession] = Field(default_factory=list)
+    lanes: list[Lane] = Field(default_factory=list)
+    workflow_runs: list[LaneWorkflowRun] = Field(default_factory=list)
+    totals: LaneTotals = Field(default_factory=LaneTotals)
+    complete: bool = True
+    next_cursor: str | None = None
+
+
+class LaneSegment(BaseModel):
+    """A stretch of work from a dispatch or wake to the handback that closed it (None: open)."""
+
+    start: datetime
+    end: datetime | None = None
+    opened_by: LaneMarkerKind
+
+
+class LaneNote(BaseModel):
+    """A dispatch or handback as shown in the lane drawer."""
+
+    at: datetime
+    kind: DispatchKind
+    title: str = ""
+    body_head: str = ""
+    model: str = ""
+    caller_agent_id: str | None = None
+    caller_name: str = ""
+    paired_by_time: bool = False
+
+
+class LaneUsage(BaseModel):
+    """The four layers separately, output first (usage_sum); never a total, never priced (§6.6).
+
+    None is "not measured", with ``unmeasurable`` saying why when known. The ctx_*
+    fields are the context watermark (ctx_watermark), a level, not usage.
+    """
+
+    tokens_metric: TokenMetric = TokenMetric.USAGE_SUM
+    output_tokens: int | None = None
+    input_tokens: int | None = None
+    cache_creation_tokens: int | None = None
+    cache_read_tokens: int | None = None
+    reasoning_output_tokens: int | None = None
+    measured_at: datetime | None = None
+    source: str | None = None
+    unmeasurable: str | None = None
+    ctx_pct: float | None = None
+    ctx_tokens: int | None = None
+    ctx_window: int | None = None
+    ctx_measured_at: datetime | None = None
+
+
+class LaneDetail(BaseModel):
+    """GET /api/execution/lanes/{agent_id}: the lane over its whole life, plus the drawer."""
+
+    lane: Lane
+    window: LaneWindow
+    dispatch: LaneNote | None = None
+    handback: LaneNote | None = None
+    segments: list[LaneSegment] = Field(default_factory=list)
+    usage: LaneUsage
+    memo_calls: int = 0
+    report_calls: int = 0
+    complete: bool = True
+
+
+class SessionRunKind(enum.StrEnum):
+    SESSION = "session"  # a session container team (config.kind = session)
+    WORKFLOW = "workflow"  # a workflow run's team
+    TEAM = "team"  # any other team
+
+
+# A history row's activity strip, over the session's first-to-last activity.
+SESSION_STRIP_BUCKETS = 24
+SESSION_RUNS_PAGE_DEFAULT = 20
+SESSION_RUNS_PAGE_MAX = 100
+
+
+class SessionRunSummary(BaseModel):
+    """A history row's session summary; ``last_active_at`` is read off the members, never written back.
+
+    Leader and subagents are separate populations of usage (DispatchPopulation) and
+    are never added. Each output figure (usage_sum) is a sum over measured rows only,
+    so the subagent one comes with its denominator and the reasons for the rest:
+    ``dispatches_attributed`` + sum of ``unattributed_reasons`` == ``dispatches_total``
+    (the subagent count). ``leader_output_tokens`` is None until a leader row is measured.
+    """
+
+    session_id: str | None = None
+    dispatches_total: int = 0  # subagents of the session
+    dispatches_attributed: int = 0  # of which with measured usage
+    unattributed_reasons: dict[str, int] = Field(default_factory=dict)  # UnattributedReason -> subagents
+    subagent_output_tokens: int | None = None
+    leader_output_tokens: int | None = None
+    active_ms: int = 0  # minutes with a tool call of any lane, as milliseconds
+    started_at: datetime | None = None
+    last_active_at: datetime | None = None
+    strip: list[tuple[int, int]] = Field(default_factory=list)  # sparse [bucket index, tool calls]
+    strip_buckets: int = SESSION_STRIP_BUCKETS
+
+
+class SessionRun(BaseModel):
+    kind: SessionRunKind
+    team: Team
+    run: WorkflowRun | None = None
+    session: SessionRunSummary | None = None
+    has_subagents: bool = False
+
+
+class SessionRunsPage(BaseModel):
+    """GET /api/projects/{project_id}/session-runs: finished teams, newest first."""
+
+    items: list[SessionRun] = Field(default_factory=list)
+    total: int = 0
+    next_cursor: str | None = None
+    complete: bool = True

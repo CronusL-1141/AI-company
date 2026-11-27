@@ -24,6 +24,7 @@ so it must not import anything of this package.
 
 from __future__ import annotations
 
+import json
 import os
 import time
 import unicodedata
@@ -132,3 +133,20 @@ def content_id(kind: str, *parts: str) -> str:
     if not kind:
         raise ValueError("content_id needs a kind")
     return str(uuid.uuid5(_CONTENT_NAMESPACE, _KEY_SEPARATOR.join((kind, *parts))))
+
+
+def cc_tool_activity_id(session_id: str, tool_use_id: str) -> str:
+    """The agent_activities row of one Claude Code tool call, from the host's call id.
+
+    Both phases of the call (PreToolUse, completion) find the same row by it, in
+    either order and across restarts; whatever else keys on the call (a dispatch
+    record) derives from it too.
+    """
+    return str(uuid.uuid5(uuid.NAMESPACE_URL, json.dumps(
+        ["aiteam:cc-tool-activity:v1", session_id, tool_use_id], separators=(",", ":"))))
+
+
+def codex_tool_activity_id(agent_id: str, session_id: str, tool_call_id: str) -> str:
+    """The agent_activities row of one Codex tool call (keyed by the calling agent too)."""
+    return str(uuid.uuid5(uuid.NAMESPACE_URL, json.dumps(
+        ["aiteam:codex-tool-activity:v1", agent_id, session_id, tool_call_id], separators=(",", ":"))))

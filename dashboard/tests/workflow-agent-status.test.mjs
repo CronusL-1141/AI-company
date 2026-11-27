@@ -37,7 +37,7 @@ function pageBadge(relative, name) {
   return new Function('require', 'exports', 'useT', 'Badge', 'AgentStateBadge', code + `; return ${name};`)(
     require, {}, () => translations, Badge, AgentStateBadge);
 }
-const badges = [pageBadge('../src/pages/ProjectDetailPage.tsx', 'AgentStatusBadge')];
+const badges = [pageBadge('../src/components/projects/statusBadges.tsx', 'AgentStatusBadge')];
 
 {
   const expected = { error: 'error', failed: 'error', done: 'done', running: 'busy',

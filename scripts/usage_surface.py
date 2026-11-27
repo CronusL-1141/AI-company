@@ -674,6 +674,56 @@ PY_SURFACES: tuple[PySurface, ...] = (
             "byte_end": FieldSpec(NON_USAGE, note="Internal file cursor offset, not a usage dimension"),
         },
     ),
+    # Execution lanes (docs/subagent-execution-lanes-design.md §6.6): one lane per agent,
+    # the output layer only; None is "not measured", the reason in usage_unmeasurable.
+    PySurface(
+        model="Lane",
+        kind="row",
+        fields={
+            "output_tokens": FieldSpec("token", metric="usage_sum"),
+            "idle_ms": FieldSpec("duration_ms", note="How long a busy lane has had no tool call"),
+            "active_ms": FieldSpec("duration_ms", note="Minutes with a tool call, as milliseconds"),
+            "tool_calls": FieldSpec("count"),
+            "failed_calls": FieldSpec("count"),
+            "resume_count": FieldSpec("count", note="Wakes of the agent after a handback"),
+            "buckets": FieldSpec("count", note="Sparse [bucket index, tool calls, failed calls] of the window"),
+        },
+    ),
+    PySurface(
+        model="LaneUsage",
+        kind="row",
+        fields={
+            "output_tokens": FieldSpec("token", metric="usage_sum"),
+            "input_tokens": FieldSpec("token", metric="usage_sum"),
+            "cache_creation_tokens": FieldSpec("token", metric="usage_sum"),
+            "cache_read_tokens": FieldSpec("token", metric="usage_sum"),
+            "reasoning_output_tokens": FieldSpec("token", metric="usage_sum"),
+            "ctx_tokens": FieldSpec("token", metric="ctx_watermark"),
+            "ctx_window": FieldSpec("token", metric="ctx_watermark"),
+            "ctx_pct": FieldSpec("percent", metric="ctx_watermark"),
+        },
+    ),
+    # A workflow run drawn as one bar on a session's lanes: its tokens stay on the
+    # workflow page (ctx_last); only the agent count is carried.
+    PySurface(model="LaneWorkflowRun", kind="row", fields={"agent_count": FieldSpec("count")}),
+    # A history row sums output over a session's measured subagents: an aggregate, with
+    # its denominator and the unattributed reasons on the same level. The Leader's own
+    # output is a separate population, shown beside it and never added.
+    PySurface(
+        model="SessionRunSummary",
+        kind="aggregate",
+        fields={
+            "subagent_output_tokens": FieldSpec("token", metric="usage_sum"),
+            "leader_output_tokens": FieldSpec("token", metric="usage_sum"),
+            "dispatches_total": FieldSpec("count", note="Subagents of the session (the denominator)"),
+            "dispatches_attributed": FieldSpec("count", note="Subagents with measured usage"),
+            "unattributed_reasons": FieldSpec("count", note="Unmeasured subagents by reason, same unit as the total"),
+            "active_ms": FieldSpec("duration_ms", note="Minutes with a tool call of any lane, as milliseconds"),
+            "strip": FieldSpec("count", note="Sparse [bucket index, tool calls] over the session"),
+            "strip_buckets": FieldSpec(NON_USAGE, note="How many cells the history strip has, a layout size"),
+        },
+        coverage_fields=("dispatches_attributed", "dispatches_total", "unattributed_reasons"),
+    ),
     PySurface(model="ExternalExecReceipt", kind="row", fields={}),
     PySurface(model="ExternalExecFinish", kind="row", fields={
         "exit_code": FieldSpec(NON_USAGE, note="Native process exit status, not consumed resources"),
@@ -769,6 +819,15 @@ FRONTEND_SURFACES: tuple[str, ...] = (
     "dashboard/src/i18n/zh.ts",
     "dashboard/src/pages/AgentLivePage.tsx",
     "dashboard/src/pages/ProjectDetailPage.tsx",
+    # Execution lanes: the output layer per lane, its coverage beside it, and the
+    # drawer's four layers with the reason an unmeasured lane has none.
+    "dashboard/src/api/execution.ts",
+    "dashboard/src/components/execution/LaneDetailDrawer.tsx",
+    "dashboard/src/components/execution/LaneLedgerTable.tsx",
+    "dashboard/src/components/execution/LaneTimeline.tsx",
+    "dashboard/src/components/execution/laneFormat.ts",
+    # The active team card, split out of ProjectDetailPage: the context watermark bar.
+    "dashboard/src/components/projects/ActiveTeamCard.tsx",
     "dashboard/src/pages/WorkflowsPage.tsx",
     "dashboard/src/types/index.ts",
 )
@@ -796,6 +855,12 @@ FRONTEND_IDENTIFIERS: dict[str, str] = {
     "reasoning_output_tokens": "token",
     "tokens_without_complete_pricing": "count",  # displayed number of gap entries, not a token amount
     "formatTokenCount": "token",
+    # Execution lanes: the metric label and the measured flag that go with every
+    # output figure, and the history row's two populations, shown side by side.
+    "tokens_metric": "token",
+    "tokens_measured": "token",
+    "leader_output_tokens": "token",
+    "subagent_output_tokens": "token",
     # Native activity capacity is a separate metric, not a request usage sum.
     "estimated_total_tokens": "token",
     "delta_tokens": "token",

@@ -328,7 +328,8 @@ test('every sidebar page has its own header title', () => {
   const { pageTitle } = h.load('components/layout/Header.tsx');
   const nav = h.t.nav;
   const expected = {
-    '/': nav.overview, '/projects': nav.projects, '/projects/p1': nav.projects, '/tasks': nav.tasks,
+    '/': nav.overview, '/projects': nav.projects, '/projects/p1': nav.projects, '/sessions/s1': nav.projects,
+    '/tasks': nav.tasks,
     '/events': nav.events, '/meetings/m1': nav.meetings, '/analytics': nav.analytics, '/agents': nav.agents,
     '/agent-live': nav.agentLive, '/reports': nav.reports, '/briefings': nav.briefings,
     '/workflows/wf1': nav.workflows, '/failures': nav.failures, '/prompts': nav.prompts,

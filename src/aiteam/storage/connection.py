@@ -361,6 +361,20 @@ COLUMNS_TO_ENSURE: list[tuple[str, str, str]] = [
     ("sync_state", "registered_role", "VARCHAR(16) NOT NULL DEFAULT ''"),
     ("sync_state", "hardware_uuid", "VARCHAR(64) NOT NULL DEFAULT ''"),
     ("codex_usage_observations", "origin_seq", "INTEGER"),
+    # Subagent execution lanes (docs/subagent-execution-lanes-design.md §6.7): the
+    # dispatch record table is new and comes from create_all; its non-key columns are
+    # listed so a database that got an earlier shape of it is repaired, as for notices.
+    ("agent_dispatches", "kind", "VARCHAR(16) NOT NULL DEFAULT 'dispatch'"),
+    ("agent_dispatches", "call_id", "VARCHAR(100)"),
+    ("agent_dispatches", "caller_agent_id", "VARCHAR(36)"),
+    ("agent_dispatches", "subject_host_id", "VARCHAR(100)"),
+    ("agent_dispatches", "harness", "VARCHAR(20)"),
+    ("agent_dispatches", "title", "VARCHAR(200) NOT NULL DEFAULT ''"),
+    ("agent_dispatches", "agent_type", "VARCHAR(100) NOT NULL DEFAULT ''"),
+    ("agent_dispatches", "model", "VARCHAR(100) NOT NULL DEFAULT ''"),
+    ("agent_dispatches", "body_head", "TEXT NOT NULL DEFAULT ''"),
+    ("agent_dispatches", "occurred_at", "DATETIME NOT NULL DEFAULT '1970-01-01 00:00:00'"),
+    ("agent_dispatches", "source", "VARCHAR(16) NOT NULL DEFAULT 'hook'"),
 ]
 
 
@@ -432,6 +446,24 @@ INDEXES_TO_ENSURE: list[tuple[str, str, str]] = [
         "idx_channel_msgs_project_created",
         "channel_messages",
         "project_id, created_at",
+    ),
+    # Execution lanes: every read starts from a session's agents (aiteam.storage.lane_queries).
+    (
+        "ix_agents_session_id",
+        "agents",
+        "session_id",
+    ),
+    # Dispatch records (AgentDispatchModel): same names as the ORM indexes, for a
+    # database that got an earlier shape of the table.
+    (
+        "ix_agent_dispatches_session_time",
+        "agent_dispatches",
+        "session_id, occurred_at",
+    ),
+    (
+        "ix_agent_dispatches_subject_host_id",
+        "agent_dispatches",
+        "subject_host_id",
     ),
 ]
 
