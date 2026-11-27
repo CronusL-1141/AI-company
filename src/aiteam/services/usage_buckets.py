@@ -41,8 +41,6 @@ class CodexWindow:
     """What one window's response records give: buckets by owner thread, and what was left out."""
 
     buckets: dict[str, list[UsageBucket]] = field(default_factory=dict)
-    # Owner thread -> its parent thread, to resolve a project through the parent.
-    parents: dict[str, str | None] = field(default_factory=dict)
     skipped: Counter[str] = field(default_factory=Counter)
 
 
@@ -96,7 +94,6 @@ def codex_window_buckets(
         owner = value.session_id or value.thread_id or ""
         key = (bucket_of(value.occurred_at), value.model or "", value.service_tier or "")  # type: ignore[arg-type]
         tallies.setdefault(owner, BucketTally()).count(key, layers)
-        window.parents.setdefault(owner, value.parent_thread_id)
     window.buckets = {owner: as_buckets(tally.rows()) for owner, tally in tallies.items()}
     return window
 

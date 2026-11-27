@@ -8,7 +8,8 @@ Assertions read ``usage_time_buckets`` back from the database. What they pin:
   count a response twice, whichever runs first or again;
 * a response copied into a second file, and a fork's replayed history, count once,
   under the thread that made them;
-* the project comes from the thread's agents row, else its parent's;
+* the project comes from the thread's agents row, else its parent's; the parent is the
+  thread's own, asked of the whole journal, so no pass relabels what another one wrote;
 * the position advances only with the buckets: a failed pass leaves no gap;
 * on the center only its own facts are projected; another node's buckets come by sync.
 """
@@ -193,6 +194,42 @@ async def test_the_project_comes_from_the_threads_row_else_its_parents(ledger):
     assert {row[0]: row[10] for row in ledger.rows()} == {
         "parent": "proj-p", "child": "proj-p", "own": "proj-w", "stray": None,
     }
+
+
+def unparsable(path: Path, *rows: dict) -> None:
+    """Append a line the journal cannot parse, then ``rows``, which it reads without the file's context."""
+    with path.open("ab") as fh:
+        fh.write(b'{"type": "event_msg", "payload": \n')
+        fh.writelines(json.dumps(row).encode() + b"\n" for row in rows)
+
+
+@pytest.mark.asyncio
+async def test_a_thread_keeps_its_parents_project_after_its_records_lose_the_parent(ledger):
+    """After an unparsable line a file's records name their thread but neither session nor parent.
+
+    That parent is unknown there, not absent: the thread's project still comes through
+    its parent, whichever windows one pass recomputes together and however many passes
+    run (2026-11-27: the backfill left such threads unlabelled and relabelled them on
+    every run, as its last window of a thread happened to lack the parent).
+    """
+    team = await ledger.repo.create_team(name="codex-team", mode="coordinate")
+    lead = await ledger.repo.create_agent(team_id=team.id, name="lead", role="leader", source="hook",
+                                          session_id="parent", harness="codex")
+    await ledger.repo.update_agent(lead.id, project_id="proj-p")
+    await tick(ledger)
+    child = log(ledger.home, "child", [meta("child", parent="parent"), response("c1", 1, thread="child")])
+    await tick(ledger)
+    unparsable(child, response("c2", 20, thread="child"))
+    await tick(ledger)  # recomputes the later window only; its record names no parent
+
+    rows = ledger.rows()
+    assert {(row[0], row[1]): row[10] for row in rows} == {
+        ("child", window(1)): "proj-p", ("child", window(20)): "proj-p",
+    }
+    for windows in ([window(20)], [window(1)], [window(20)], [window(1), window(20)]):
+        again = await ledger.store.recompute_codex(windows, apply=True)
+        assert again.write.relabelled == 0 and again.write.inserted == again.write.updated == 0
+        assert ledger.rows() == rows  # measured_at too
 
 
 @pytest.mark.asyncio

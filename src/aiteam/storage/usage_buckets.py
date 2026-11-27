@@ -250,9 +250,8 @@ async def _recompute_codex_windows(
 ) -> CodexRecompute:
     result = CodexRecompute(windows=len(windows))
     tallied = {window: await _tally_window(session, window, result) for window in sorted(windows)}
-    projects = await _codex_projects(session, {
-        owner: parent for window in tallied.values() for owner, parent in window.parents.items()
-    })
+    owners = {owner for tally in tallied.values() for owner in tally.buckets}
+    projects = await _codex_projects(session, await _codex_parents(session, owners))
     for window, tally in tallied.items():
         for owner, buckets in tally.buckets.items():
             result.write += await write_source_buckets(
@@ -315,6 +314,28 @@ async def _ledger_sessions(session: AsyncSession, sessions: set[str]) -> set[str
         found.update((await session.scalars(select(_Obs.session_id).distinct().where(
             own(_Obs.origin_node), _Obs.kind == "ledger", _Obs.session_id.in_(ordered[offset:offset + _CHUNK]),
         ))).all())
+    return found
+
+
+async def _codex_parents(session: AsyncSession, owners: Collection[str]) -> dict[str, str | None]:
+    """Owner thread -> its parent thread, asked of every response record of the thread.
+
+    A log names its thread's parent on the same session line that names the session,
+    so a record carries both or, read after an unparsable line dropped the file's
+    context, neither: there the parent is unknown, not absent. Asking the whole
+    journal by session makes the answer the thread's own, the same in every pass
+    whichever windows it recomputes together. Should records disagree, the least wins.
+    """
+    parent = func.json_extract(type_coerce(_Obs.payload, Text), "$.parent_thread_id")
+    found: dict[str, str | None] = dict.fromkeys(owners)
+    ordered = sorted(owners)
+    for offset in range(0, len(ordered), _CHUNK):
+        found.update((await session.execute(
+            select(_Obs.session_id, func.min(parent))
+            .where(own(_Obs.origin_node), _Obs.kind == "ledger",
+                   _Obs.session_id.in_(ordered[offset:offset + _CHUNK]), parent.is_not(None))
+            .group_by(_Obs.session_id)
+        )).tuples().all())
     return found
 
 
