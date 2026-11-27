@@ -32,7 +32,7 @@ from __future__ import annotations
 
 import asyncio
 from collections import Counter
-from collections.abc import Collection, Iterable
+from collections.abc import Collection, Iterable, Iterator
 from dataclasses import dataclass, field
 from typing import NamedTuple
 
@@ -97,6 +97,13 @@ def _facts_of(row: Row | UsageBucket) -> tuple[int | None, ...]:
 
 def _key_of(row: Row | UsageBucket) -> tuple[int, str, str]:
     return row.bucket_epoch, row.model, row.service_tier
+
+
+def _id_chunks(ids: Iterable[str]) -> Iterator[list[str]]:
+    """``ids`` sorted and deduplicated, in slices short enough for one ``IN (...)`` list."""
+    ordered = sorted(set(ids))
+    for offset in range(0, len(ordered), _CHUNK):
+        yield ordered[offset:offset + _CHUNK]
 
 
 async def write_source_buckets(
@@ -269,10 +276,9 @@ async def _tally_window(session: AsyncSession, window: int, result: CodexRecompu
     result.unreadable += unreadable
     # Copies of these responses outside the window: usually none, so nothing to decode twice.
     occurrences = list(facts)
-    responses = sorted({value.response_id for _, value in facts if value.response_id})
-    for offset in range(0, len(responses), _CHUNK):
+    for chunk in _id_chunks(value.response_id for _, value in facts if value.response_id):
         found, _ = await _decoded(session, _ledger_rows(
-            _Obs.response_id.in_(responses[offset:offset + _CHUNK]),
+            _Obs.response_id.in_(chunk),
             or_(_Obs.occurred_at.is_(None), _Obs.occurred_at < start, _Obs.occurred_at >= end),
         ))
         occurrences += found
@@ -309,10 +315,9 @@ def _decode(rows: list) -> tuple[list[tuple[int, CodexUsageObservation]], int]:
 async def _ledger_sessions(session: AsyncSession, sessions: set[str]) -> set[str]:
     """The threads among ``sessions`` with at least one response record of this node."""
     found: set[str] = set()
-    ordered = sorted(sessions)
-    for offset in range(0, len(ordered), _CHUNK):
+    for chunk in _id_chunks(sessions):
         found.update((await session.scalars(select(_Obs.session_id).distinct().where(
-            own(_Obs.origin_node), _Obs.kind == "ledger", _Obs.session_id.in_(ordered[offset:offset + _CHUNK]),
+            own(_Obs.origin_node), _Obs.kind == "ledger", _Obs.session_id.in_(chunk),
         ))).all())
     return found
 
@@ -328,12 +333,11 @@ async def _codex_parents(session: AsyncSession, owners: Collection[str]) -> dict
     """
     parent = func.json_extract(type_coerce(_Obs.payload, Text), "$.parent_thread_id")
     found: dict[str, str | None] = dict.fromkeys(owners)
-    ordered = sorted(owners)
-    for offset in range(0, len(ordered), _CHUNK):
+    for chunk in _id_chunks(owners):
         found.update((await session.execute(
             select(_Obs.session_id, func.min(parent))
             .where(own(_Obs.origin_node), _Obs.kind == "ledger",
-                   _Obs.session_id.in_(ordered[offset:offset + _CHUNK]), parent.is_not(None))
+                   _Obs.session_id.in_(chunk), parent.is_not(None))
             .group_by(_Obs.session_id)
         )).tuples().all())
     return found
@@ -346,10 +350,8 @@ async def _codex_projects(session: AsyncSession, parents: dict[str, str | None])
     ``cc_tool_use_id`` (hook_translator ``_capture_codex_usage``). Of several rows
     for one thread, the oldest with a project wins.
     """
-    threads = sorted({*parents, *(parent for parent in parents.values() if parent)})
     by_thread: dict[str, str] = {}
-    for offset in range(0, len(threads), _CHUNK):
-        chunk = threads[offset:offset + _CHUNK]
+    for chunk in _id_chunks([*parents, *(parent for parent in parents.values() if parent)]):
         rows = (await session.execute(
             select(AgentModel.role, AgentModel.session_id, AgentModel.cc_tool_use_id, AgentModel.project_id)
             .where(
