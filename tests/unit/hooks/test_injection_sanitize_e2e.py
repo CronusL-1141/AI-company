@@ -27,8 +27,10 @@ from pathlib import Path
 import pytest
 from testlib import serve_in_background
 
+import aiteam
 from aiteam.api import compact_checkpoint
-from aiteam.loop.task_wall_engine import build_task_wall_digest, render_digest_text
+from aiteam.api.routes.context import ContextResolveResponse
+from aiteam.loop.task_wall_engine import build_task_wall_digest, digest_payload
 from aiteam.types import Task, TaskStatus
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -71,7 +73,9 @@ class _Api(BaseHTTPRequestHandler):
     def do_GET(self) -> None:  # noqa: N802 - name fixed by BaseHTTPRequestHandler
         path = self.path.split("?", 1)[0]
         text = type(self).text
-        if path == "/api/teams":
+        if path == "/api/health":
+            self._json({"status": "ok", "version": aiteam.__version__})
+        elif path == "/api/teams":
             self._json({"data": [{"id": "team-1", "name": text, "status": "active",
                                   "project_id": PROJ}]})
         elif path == "/api/projects":
@@ -89,11 +93,11 @@ class _Api(BaseHTTPRequestHandler):
             ]}, "stats": {"total": text, "completed_count": text,
                           "by_status": {"pending": text}}})
         elif path == f"/api/projects/{PROJ}/task-wall/digest":
-            # The production builder and renderer: the text is exactly what the API would serve.
+            # The production builder and renderer: the payload is exactly what the API would serve.
             now = datetime.now(UTC)
             tasks = [Task(title=text, status=status, created_at=now - timedelta(days=2))
                      for status in (TaskStatus.RUNNING, TaskStatus.PENDING)]
-            self._json({"text": render_digest_text(build_task_wall_digest(PROJ, tasks, [], now))})
+            self._json(digest_payload(build_task_wall_digest(PROJ, tasks, [], now)))
         elif path == "/api/hooks/compact-checkpoint":
             # The production renderer, so the text is exactly what the API would serve.
             self._json({"found": True, "text": compact_checkpoint.render({
@@ -124,7 +128,9 @@ class _Api(BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length", "0"))
         self.rfile.read(length)
         if self.path.split("?", 1)[0] == "/api/context/resolve":
-            self._json({"project_id": PROJ, "project": {"id": PROJ}})
+            # The production response: the project name is someone's text too (the brief quotes it).
+            self._json(ContextResolveResponse(project_id=PROJ, project_name=type(self).text,
+                                              root_path="/work", created=False).model_dump())
         else:
             # /api/notices/pending included: an API without the ledger, so the
             # channel hook renders the badge itself.

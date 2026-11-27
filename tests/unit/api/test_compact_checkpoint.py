@@ -136,12 +136,12 @@ class TestRender:
 
     def test_open_tasks_are_left_to_the_briefing_digest(self):
         """The snapshot's open_tasks were the newest 10 running rows, shown as if the whole
-        wall; the briefing injected with the checkpoint carries the live digest instead."""
+        wall; the brief injected with the checkpoint carries the live counts instead."""
         tasks_only = {"open_tasks": [{"status": "running", "title": "在跑的活", "assigned_to": "b"}]}
         assert compact_checkpoint.render(tasks_only) == ""
         text = compact_checkpoint.render({**tasks_only, "agents": [{"name": "b", "status": "busy"}]})
         assert "在跑的活" not in text and "未完成任务" not in text
-        assert "任务墙摘要" in text and "task_list_project" in text
+        assert "上方简报里的计数为准" in text and "task_list_project" in text
         # The tool the old closing line named never existed.
         assert "taskwall_view" not in text
 

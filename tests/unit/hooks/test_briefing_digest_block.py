@@ -1,20 +1,24 @@
-"""The session briefing's task-wall block when the API cannot give a usable digest.
+"""The session brief's task-wall block when the API cannot give the usable counts.
 
-The block is the API's rendered text (test_task_wall_digest_e2e pins the byte-for-
-byte case against a real server). Here the other side: an API without the
-endpoint (an old API behind a new hook), one too slow for the 2-second budget, and
-a server that sends raw, hostile or oversized lines. Each ends in one fallback
-line or in cleaned, bounded lines, never in a lost briefing.
+The block is the counts the API rendered (counts_text; test_task_wall_digest_e2e
+pins the byte-for-byte case against a real server). Here the other side: an API
+from before counts_text (its digest's first three lines stand in), an API without
+the endpoint (an old API behind a new hook), one too slow for the 2-second budget,
+and a server that sends raw, hostile or oversized lines. Each ends in the counts,
+one fallback line or cleaned, bounded lines, never in a lost brief.
 """
 
 from __future__ import annotations
 
 import time
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
 
 import aiteam.hooks.session_bootstrap as sb
+from aiteam.loop.task_wall_engine import build_task_wall_digest, digest_payload, render_digest_counts
+from aiteam.types import Task, TaskStatus
 
 from ._notice_fakes import FakeApi, hook_env, output, run_hook
 
@@ -23,7 +27,6 @@ FALLBACK = "任务墙摘要取不到，用 task_list_project 查看"
 
 def _serve(api: FakeApi, home: Path, digest=None) -> None:
     api.routes.update({
-        ("GET", "/api/teams"): lambda _: (200, {"data": [{"name": "core", "status": "active"}]}),
         ("GET", "/api/projects"): lambda _: (200, {"data": [{"id": "p1", "root_path": str(home)}]}),
         ("GET", "/api/leader-briefings"): lambda _: (200, {"items": [], "total": 0}),
         ("POST", "/api/context/resolve"): lambda _: (200, {"project_id": "p1", "project": {"id": "p1"}}),
@@ -52,7 +55,25 @@ def test_an_api_without_the_endpoint_gets_one_line(home):
         _serve(api, home)
         briefing = _briefing(home, api)
     assert FALLBACK in briefing.split("\n")
-    assert "Leader核心规则" in briefing, "the rest of the briefing is intact"
+    assert "协议：有可交接进展用 task_memo_add" in briefing, "the rest of the briefing is intact"
+
+
+def test_an_api_from_before_the_counts_lends_its_digest_count_lines(home):
+    """Version skew: a new hook on the last release's API, which sends the whole digest only.
+
+    The release's own renderer makes that text; the brief keeps its two count lines
+    under the counts header, never the old header that announces rows not shown.
+    """
+    now = datetime.now(UTC)
+    tasks = [Task(title="ROW-TITLE", status=status, created_at=now - timedelta(days=2))
+             for status in (TaskStatus.RUNNING, TaskStatus.PENDING)]
+    digest = build_task_wall_digest("p1", tasks, [], now)
+    old_api = {key: value for key, value in digest_payload(digest).items() if key != "counts_text"}
+    with FakeApi() as api:
+        _serve(api, home, lambda _: (200, old_api))
+        briefing = _briefing(home, api)
+    assert render_digest_counts(digest) in briefing, "what a current API would have sent"
+    assert "下列其中" not in briefing and "ROW-TITLE" not in briefing
 
 
 def test_a_digest_slower_than_the_budget_gets_one_line(home):

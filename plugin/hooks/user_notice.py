@@ -1485,62 +1485,135 @@ STARTING_SOURCES = frozenset({"startup", "resume", "fork"})
 # The cost: when the API really is down, E01 waits this long after the start.
 STARTING_GRACE_S = 60.0
 # Prompts that may run out of time delivering the owed start (a slow API) before
-# it is given up, so a slow API costs that many slow prompts, not every prompt.
+# it is put on hold, so a slow API costs that many slow prompts, not every prompt.
 OWED_ATTEMPTS = 2
+# An owed start on hold is tried again after this long. It is never dropped for
+# being slow: what it owes may be the only copy of the direction memories in this
+# context. While on hold, start_owed answers None, as for a settled start.
+OWED_RETRY_S = 120.0
 # Owed starts of sessions that never sent a prompt are dropped after this long.
 _OWED_MAX_AGE_S = 7 * 24 * 3600
+# A taken owed start (being delivered) whose hook died before settling it is owed
+# again after this long; any hook that delivers one is long gone by then.
+_TAKEN_STALE_S = 30.0
+
+
+def _session_key(host: str, session_id: str) -> str:
+    """What names a session's files: for Claude Code its config folder and id, as two config folders
+    can share one data directory and a copied transcript keeps its id. Codex keeps the id alone."""
+    if host != "cc":
+        return session_id
+    try:
+        return f"{cc_config_dir()}\n{session_id}"
+    except Exception:
+        return f"\n{session_id}"
+
+
+def _session_file(folder: str, host: str, session_id: str) -> Path:
+    """One small file per session in a folder of the data directory, named by its key's hash."""
+    digest = hashlib.sha256(_session_key(host, session_id).encode("utf-8", "replace")).hexdigest()[:24]
+    return os_data_dir() / folder / f"{host}.{digest}.json"
+
+
+def _open_session_folder(path: Path, max_age_s: float, now: float) -> None:
+    """Create the session file's folder, never the data directory itself, and drop its stale files.
+
+    The drop is done by each write, so no timer and no background sweep is needed.
+    Raises OSError (FileNotFoundError when the data directory does not exist).
+    """
+    path.parent.mkdir(exist_ok=True)
+    for old in path.parent.iterdir():
+        try:
+            if now - old.stat().st_mtime > max_age_s:
+                old.unlink()
+        except OSError:
+            pass
+
+
+def _replace_json(path: Path, data: dict) -> None:
+    """Write ``data`` atomically: a temporary file next to ``path``, then one rename. Raises OSError."""
+    temporary = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    temporary.write_text(json.dumps(data), encoding="utf-8")
+    os.replace(temporary, path)
+
+
+def _read_object(path: Path, session_id: str) -> dict | None:
+    """The object in ``path`` when it is ``session_id``'s; None when missing, unreadable or another session's."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, ValueError):
+        return None
+    return data if isinstance(data, dict) and data.get("session_id") == session_id else None
+
+
+_OWED_FOLDER = "start-owed"
 
 
 def _owed_path(host: str, session_id: str) -> Path:
-    digest = hashlib.sha256(session_id.encode("utf-8", "replace")).hexdigest()[:24]
-    return os_data_dir() / "start-owed" / f"{host}.{digest}.json"
+    return _session_file(_OWED_FOLDER, host, session_id)
 
 
-def mark_start_owed(host: str, session_id: str, source: str, *, grace: bool = False) -> None:
-    """Record that this session's start could not reach the API; the next prompt delivers it.
+def mark_start_owed(host: str, session_id: str, source: str, *, grace: bool = False,
+                    fill: bool = False) -> None:
+    """Record that this session's start is owed to the next prompt. Never raises.
 
-    One file per session, replaced by a later start of the same session. Never raises.
+    One file per session, replaced by a later start of the same session.
     ``grace`` is evidence from the start's local listener probe, not a new source
     or a sliding deadline: prompt attempts must retain this start's timestamp.
+    ``fill``: the start reached the API and showed what it could; only brief
+    sections it could not fetch are owed, never the start's notices again.
     """
     if not session_id:
         return
     try:
         path = _owed_path(host, session_id)
-        path.parent.mkdir(parents=True, exist_ok=True)
         now = time.time()
-        for old in path.parent.iterdir():
-            try:
-                if now - old.stat().st_mtime > _OWED_MAX_AGE_S:
-                    old.unlink()
-            except OSError:
-                pass
-        temporary = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+        _open_session_folder(path, _OWED_MAX_AGE_S, now)
         data = {"session_id": session_id, "source": source, "at": now}
         if grace:
             data["grace"] = True
-        temporary.write_text(json.dumps(data), encoding="utf-8")
-        os.replace(temporary, path)
+        if fill:
+            data["fill"] = True
+        _replace_json(path, data)
     except OSError as exc:
         _diag(f"owed start not recorded: {exc}")
 
 
+def _recover_taken(path: Path) -> None:
+    """Owe again a start whose delivery died after taking it (a taken file older than _TAKEN_STALE_S)."""
+    try:
+        for taken in path.parent.glob(f"{path.name}.taken.*"):
+            if time.time() - taken.stat().st_mtime > _TAKEN_STALE_S and not path.exists():
+                os.replace(taken, path)
+    except OSError:
+        pass
+
+
 def start_owed(host: str, session_id: str) -> dict | None:
-    """This session's owed start as {"source", "at"}, or None."""
+    """This session's owed start as {"source", "at"} (plus "grace", "fill"), or None.
+
+    None too while the start is on hold after slow prompts (OWED_RETRY_S).
+    """
     if not session_id:
         return None
     try:
-        data = json.loads(_owed_path(host, session_id).read_text(encoding="utf-8"))
-    except (OSError, UnicodeError, ValueError):
+        path = _owed_path(host, session_id)
+    except OSError:
         return None
-    if not isinstance(data, dict) or data.get("session_id") != session_id:
+    _recover_taken(path)
+    data = _read_object(path, session_id)
+    if data is None:
         return None
     source, at = data.get("source"), data.get("at")
     if not isinstance(source, str) or isinstance(at, bool) or not isinstance(at, (int, float)):
         return None
+    held_until = data.get("held_until")
+    if isinstance(held_until, (int, float)) and not isinstance(held_until, bool) and time.time() < held_until:
+        return None
     owed = {"source": source, "at": float(at)}
-    if data.get("grace") is True:
-        owed["grace"] = True
+    for flag in ("grace", "fill"):
+        if data.get(flag) is True:
+            owed[flag] = True
     return owed
 
 
@@ -1554,7 +1627,12 @@ def still_starting(owed: dict, now: float | None = None) -> bool:
 
 
 def claim_start_owed(host: str, session_id: str) -> bool:
-    """Settle the owed start: True for exactly one caller, which then delivers it."""
+    """Settle the owed start outright: True for exactly one caller.
+
+    For a start whose own output delivered it, and for cancelling it. A prompt
+    that delivers an owed start takes it first (take_start_owed) and settles it
+    only once its output is written.
+    """
     if not session_id:
         return False
     try:
@@ -1564,27 +1642,192 @@ def claim_start_owed(host: str, session_id: str) -> bool:
         return False
 
 
-def miss_start_owed(host: str, session_id: str) -> bool:
-    """Count a prompt that ran out of time delivering the owed start.
+def take_start_owed(host: str, session_id: str) -> Path | None:
+    """Take the owed start for delivery: the taken file for exactly one caller, else None. Never raises.
 
-    The OWED_ATTEMPTS-th miss gives the start up (True): later prompts are
-    ordinary ones again. Never raises.
+    Settle it (settle_taken_owed) once the output is written; give it back
+    (return_taken_owed) when the output failed. A hook that dies holding it is
+    owed again after _TAKEN_STALE_S.
+    """
+    if not session_id:
+        return None
+    try:
+        path = _owed_path(host, session_id)
+        taken = path.with_name(f"{path.name}.taken.{os.getpid()}")
+        os.rename(path, taken)
+        os.utime(taken)
+        return taken
+    except OSError:
+        return None
+
+
+def settle_taken_owed(taken: Path) -> None:
+    try:
+        taken.unlink()
+    except OSError:
+        pass
+
+
+def return_taken_owed(taken: Path) -> None:
+    """Owe a taken start again, unless a later start of the session is owed by now. Never raises."""
+    try:
+        original = taken.with_name(taken.name.split(".taken.", 1)[0])
+        if original.exists():
+            taken.unlink()
+        else:
+            os.replace(taken, original)
+    except OSError as exc:
+        _diag(f"owed start not given back: {exc}")
+
+
+def miss_start_owed(host: str, session_id: str) -> bool:
+    """Count a prompt that ran out of time (or got only part) delivering the owed start.
+
+    The OWED_ATTEMPTS-th miss puts the start on hold for OWED_RETRY_S (True):
+    later prompts are ordinary ones until then, and a single miss after the hold
+    puts it on hold again. It is never dropped. Never raises.
     """
     try:
         path = _owed_path(host, session_id)
-        data = json.loads(path.read_text(encoding="utf-8"))
-        attempts = data.get("attempts", 0) + 1
-        if attempts >= OWED_ATTEMPTS:
-            path.unlink()
-            _diag(f"owed start given up: {attempts} prompts ran out of time delivering it")
-            return True
+        data = _read_object(path, session_id)
+        if data is None:
+            return False
+        attempts = data.get("attempts", 0)
+        attempts = (attempts if isinstance(attempts, int) and not isinstance(attempts, bool) else 0) + 1
+        held = attempts >= OWED_ATTEMPTS
         data["attempts"] = attempts
-        temporary = path.with_name(f"{path.name}.{os.getpid()}.tmp")
-        temporary.write_text(json.dumps(data), encoding="utf-8")
-        os.replace(temporary, path)
-    except (OSError, UnicodeError, ValueError, TypeError, AttributeError) as exc:
+        if held:
+            data["held_until"] = time.time() + OWED_RETRY_S
+            _diag(f"owed start on hold for {OWED_RETRY_S:.0f}s: {attempts} prompts could not deliver it")
+        _replace_json(path, data)
+        return held
+    except OSError as exc:
         _diag(f"owed start miss not recorded: {exc}")
     return False
+
+
+# ---------------------------------------------------------------------------
+# Brief record: what this session's current context holds of the start brief
+# ---------------------------------------------------------------------------
+
+# A resume sends only the brief sections that changed since the copy its context
+# holds, and the first dispatch of a context gets one hint
+# (docs/session-brief-slim-design.md §4.2-4.3); the host's own deduplication is
+# not one to rely on. One record per session and host folder:
+#   {"v", "session_id", "gen", "at", "project", "sections"}
+# ``gen`` is the context generation. A new context (a start other than a resume,
+# a compaction) advances it and empties the record; a writer that read
+# generation g writes only while the record is still at g, so a resume never
+# writes back what a compaction took away. ``project`` is the project whose brief
+# head the context holds ("" for an unregistered directory; None: no brief yet).
+# ``sections`` maps each tracked section to the digest of the copy sent (None:
+# not delivered). A record of another version, or with no sections, says nothing.
+# Files not written for this long are dropped by the next write.
+BRIEF_RECORD_VERSION = 1
+_BRIEF_FOLDER = "brief-state"
+_BRIEF_MAX_AGE_S = 7 * 24 * 3600
+
+
+def _brief_path(host: str, session_id: str) -> Path:
+    return _session_file(_BRIEF_FOLDER, host, session_id)
+
+
+def brief_state(host: str, session_id: str) -> dict:
+    """What this session's context holds: {"gen", "project", "sections"}. Never raises.
+
+    ``gen`` is the generation to hand back to save_brief_state (None without a
+    readable record of this session). ``project`` None and ``sections`` {} mean
+    nothing is known to be in the context: a record of another version, with no
+    sections, or with a field missing.
+    """
+    state = {"gen": None, "project": None, "sections": {}}
+    if not session_id:
+        return state
+    try:
+        data = _read_object(_brief_path(host, session_id), session_id)
+    except OSError:
+        return state
+    if data is None:
+        return state
+    gen = data.get("gen")
+    state["gen"] = gen if isinstance(gen, int) and not isinstance(gen, bool) else None
+    project, sections = data.get("project"), data.get("sections")
+    if (data.get("v") != BRIEF_RECORD_VERSION or not isinstance(project, str)
+            or not isinstance(sections, dict) or not sections
+            or any(not (value is None or isinstance(value, str)) for value in sections.values())):
+        return state
+    state.update(project=project, sections=dict(sections))
+    return state
+
+
+def _write_brief(host: str, session_id: str, gen: int, project: str | None, sections: dict) -> None:
+    path = _brief_path(host, session_id)
+    now = time.time()
+    _open_session_folder(path, _BRIEF_MAX_AGE_S, now)
+    _replace_json(path, {"v": BRIEF_RECORD_VERSION, "session_id": session_id, "gen": gen, "at": now,
+                         "project": project, "sections": sections})
+
+
+def save_brief_state(host: str, session_id: str, *, gen: int | None, project: str,
+                     sections: dict) -> bool:
+    """Record what the context now holds, once the output that put it there is written. Never raises.
+
+    ``gen`` is what brief_state answered when the brief was built: when the
+    record has moved on since (a compaction, a new context), nothing is written
+    and the answer is False.
+    """
+    if not session_id:
+        return False
+    try:
+        if brief_state(host, session_id)["gen"] != gen:
+            return False
+        _write_brief(host, session_id, 1 if gen is None else gen, project, sections)
+        return True
+    except OSError as exc:
+        _diag(f"brief state not recorded: {exc}")
+        return False
+
+
+def reset_brief_state(host: str, session_id: str) -> None:
+    """A new context begins (a start other than a resume, or a compaction): nothing of the brief is in it.
+
+    Advances the generation, so a writer still holding the old one gives up.
+    Never raises; without a data directory there is nothing to reset.
+    """
+    if not session_id:
+        return
+    try:
+        gen = brief_state(host, session_id)["gen"] or 0
+        _write_brief(host, session_id, gen + 1, None, {})
+    except FileNotFoundError:
+        return
+    except OSError as exc:
+        _diag(f"brief state not reset: {exc}")
+
+
+def claim_dispatch_hint(host: str, session_id: str) -> Path | None:
+    """Take this context's dispatch hint: a marker for exactly one caller per context, else None.
+
+    Owed once a registered project's brief head is in the context. Give the
+    marker back (release_dispatch_hint) when the hint could not be written.
+    Never raises.
+    """
+    state = brief_state(host, session_id)
+    if not state["project"] or state["gen"] is None:
+        return None
+    try:
+        marker = _brief_path(host, session_id).with_suffix(f".g{state['gen']}.hint")
+        os.close(os.open(marker, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+        return marker
+    except OSError:
+        return None
+
+
+def release_dispatch_hint(marker: Path) -> None:
+    try:
+        marker.unlink()
+    except OSError:
+        pass
 
 
 # ---------------------------------------------------------------------------

@@ -24,7 +24,7 @@ AI Team OS is a shared operating layer for **Claude Code and Codex**. Keep tasks
 [![MCP](https://img.shields.io/badge/MCP-Protocol-orange)](https://modelcontextprotocol.io)
 [![Stars](https://img.shields.io/github/stars/CronusL-1141/AI-company?style=flat)](https://github.com/CronusL-1141/AI-company)
 
-**126** MCP tools · **274** REST endpoints · **25** dashboard pages · **25** agent templates · **42** ecosystem research tools · **33** machine-checked invariants
+**126** MCP tools · **274** REST endpoints · **25** dashboard pages · **25** agent templates · **42** ecosystem research tools · **34** machine-checked invariants
 
 ---
 
@@ -291,7 +291,7 @@ Claude Code's plugin and Codex's adapter feed the same OS through separate insta
 
 ```
 SessionStart     → auto_install.py, session_bootstrap.py, send_event.py
-                   - Auto-install deps + inject Leader briefing / core rules / team state
+                   - Auto-install deps + inject the session brief (protocol / task-wall counts / direction memories); a resume re-sends only what changed
                  → session_bootstrap.py resume-tick (resume/fork only)
                    - A stamp that differs on every start, so Claude Code keeps the notice line
 SubagentStart    → inject_subagent_context.py, send_event.py   - Inject sub-Agent OS rules (2-Action etc.)
@@ -524,7 +524,7 @@ Every active team on one screen, as the hooks recorded it: Claude Code teams, a 
 ![Command Center](docs/screenshots/dashboard-home-en.png)
 
 ### Task Board
-The task wall opens with the same digest that session briefings read: open work by horizon, stale and blocked counts, recent activity, the top five and what is stuck. Below it, the short-, mid- and long-term columns list running work by latest activity and the backlog by score.
+The task wall opens with the digest that `task_list_project` also leads with: open work by horizon, stale and blocked counts, recent activity, the top five and what is stuck. Session briefs carry only its counts. Below it, the short-, mid- and long-term columns list running work by latest activity and the backlog by score.
 ![Task Board](docs/screenshots/task-board-en.png)
 
 ### Unified Search

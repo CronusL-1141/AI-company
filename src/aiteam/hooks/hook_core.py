@@ -385,6 +385,71 @@ def main_chain_owner(data_dir: Path | None = None) -> dict:
     return legacy if legacy.get("installed_by") in CHAIN_OWNERS else {}
 
 
+# Marketplace plugin keys of AI Team OS in Claude Code's plugin registry.
+PLUGIN_KEY_PREFIX = "ai-team-os@"
+
+
+def enabled_plugin_installs(config: Path | None = None) -> dict[str, list[str]]:
+    """This config folder's installed, not-disabled AI Team OS plugins: {key: [install paths]}.
+
+    A key counts while it is in plugins/installed_plugins.json and settings.json
+    does not set it to false; a disabled key left by another marketplace does
+    not outvote an enabled one. Unreadable files count as empty.
+    """
+    config = cc_config_dir() if config is None else config
+    plugins = (_json_object(config / "plugins" / "installed_plugins.json") or {}).get("plugins")
+    enabled = (_json_object(config / "settings.json") or {}).get("enabledPlugins")
+    enabled = enabled if isinstance(enabled, dict) else {}
+    found: dict[str, list[str]] = {}
+    for key, entries in (plugins.items() if isinstance(plugins, dict) else ()):
+        if not isinstance(key, str) or not key.startswith(PLUGIN_KEY_PREFIX) or enabled.get(key) is False:
+            continue
+        roots = [entry.get("installPath") for entry in (entries if isinstance(entries, list) else [entries])
+                 if isinstance(entry, dict)]
+        found[key] = [root for root in roots if isinstance(root, str) and root.strip()]
+    return found
+
+
+def source_checkout() -> Path | None:
+    """The source checkout this installation came from: install_path.txt, else the package location."""
+    try:
+        candidate = Path((os_data_dir() / "install_path.txt").read_text(encoding="utf-8").strip())
+        if candidate.is_dir() and (candidate / ".git").exists():
+            return candidate
+    except (OSError, ValueError):
+        pass
+    candidate = Path(__file__).resolve().parent.parent.parent.parent  # src/aiteam/hooks/ -> the checkout
+    return candidate if (candidate / ".git").exists() else None
+
+
+def loop_prompt() -> Path | None:
+    """The installation's /loop maintenance prompt (loop.md), if one exists; nothing is installed here.
+
+    The plugin root this hook runs from, the plugin next to this file, every
+    enabled plugin install, the config folder, then the source checkout. A main
+    chain copy has no CLAUDE_PLUGIN_ROOT, hence the registry.
+    """
+    candidates = []
+    plugin_root = os.environ.get("CLAUDE_PLUGIN_ROOT", "").strip()
+    if plugin_root:
+        candidates.append(Path(plugin_root).expanduser() / "loop.md")
+    candidates.append(Path(__file__).resolve().parent.parent / "loop.md")
+    config = cc_config_dir()
+    candidates.extend(Path(root).expanduser() / "loop.md"
+                      for roots in enabled_plugin_installs(config).values() for root in roots)
+    candidates.append(config / "loop.md")
+    checkout = source_checkout()
+    if checkout is not None:
+        candidates.append(checkout / "plugin" / "loop.md")
+    for candidate in candidates:
+        try:
+            if candidate.is_file():
+                return candidate.resolve()
+        except OSError:
+            continue
+    return None
+
+
 def _utc_stamp() -> str:
     import time
 

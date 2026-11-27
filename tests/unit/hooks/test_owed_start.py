@@ -40,6 +40,8 @@ E01_ZH = ("[AI Team OS] \x1b[33m服务未启动，任务墙与记忆暂不可用
           "或对 Claude 说「重启 OS 服务」\x1b[39m")
 LINE = "[AI Team OS] \x1b[33m有 2 项等你决定，最新：测试。对 Claude 说「列出待决事项」\x1b[39m"
 MEMORY = "OWED-START-DIRECTION-MEMORY"
+# The brief's first line in a project whose resolve gives no name.
+BRIEF = "[AI Team OS] 协议：有可交接进展用 task_memo_add 回写任务"
 
 
 @pytest.fixture()
@@ -104,11 +106,10 @@ def test_cold_start_says_starting_and_the_first_prompt_brings_the_same_start(hom
     with FakeApi() as api:
         _serve_briefing(api, home)
         warm = _start(home, hook_env(home, api.url), session="warm")
-        assert "Leader简报" in _context(warm) and MEMORY in _context(warm)
+        assert BRIEF in _context(warm) and MEMORY in _context(warm)
         header, _ = _context(warm).split("\n\n", 1)
-        assert header.startswith("[AI Team OS] Session启动 — Leader简报\n以下是本会话的 OS 工作协议：")
-        assert all(tool in header for tool in ("task_memo_add", "report_save", "/os-help"))
-        assert "先核对当前宿主可用工具与参数" in header
+        assert header.startswith(BRIEF)
+        assert all(tool in header for tool in ("task_memo_add", "report_save", "task_list_project", "/os-help"))
         assert len(owed_starts(home)) == 1, "a reachable start owes nothing"
 
         prompt, elapsed = _prompt(home, hook_env(home, api.url))
@@ -124,7 +125,7 @@ def test_cold_start_says_starting_and_the_first_prompt_brings_the_same_start(hom
 
         again, _ = _prompt(home, hook_env(home, api.url))
         assert api.pending_bodies()[-1]["event"] == "UserPromptSubmit"
-        assert "Leader简报" not in _context(again), "delivered once"
+        assert BRIEF not in _context(again), "delivered once"
     (record,) = [r for r in local_records(home) if r["kind"] == "local_notice"]
     assert (record["catalog_id"], record["event"]) == ("api_starting", "SessionStart:startup")
 
@@ -145,7 +146,7 @@ def test_a_prompt_while_still_down_waits_out_the_grace_then_says_e01(home):
     with FakeApi() as api:
         _serve_briefing(api, home)
         recovered, _ = _prompt(home, hook_env(home, api.url))
-        assert "Leader简报" in _context(recovered) and MEMORY in _context(recovered)
+        assert BRIEF in _context(recovered) and MEMORY in _context(recovered)
     assert not owed_starts(home)
 
 
@@ -155,7 +156,7 @@ def test_a_start_that_reaches_the_api_is_unchanged_and_owes_nothing(home):
         env = hook_env(home, api.url)
         start = _start(home, env)
         assert start["systemMessage"] == LINE
-        assert _context(start).startswith("[AI Team OS] Session启动 — Leader简报")
+        assert _context(start).startswith(BRIEF)
         assert MEMORY in _context(start) and _context(start).endswith("\nNOTE")
         assert not owed_starts(home)
         prompt, _ = _prompt(home, env)
@@ -179,7 +180,7 @@ def test_clear_or_compaction_without_api_says_e01_and_owes_its_start(home, sourc
         _serve_briefing(api, home, checkpoint="\nCHECKPOINT-TEXT")
         prompt, _ = _prompt(home, hook_env(home, api.url))
         context = _context(prompt)
-        assert "Leader简报" in context and MEMORY in context
+        assert BRIEF in context and MEMORY in context
         assert ("CHECKPOINT-TEXT" in context) is (source == "compact")
         assert api.pending_bodies()[-1]["source"] == source
     assert not owed_starts(home)
@@ -191,10 +192,10 @@ def test_a_later_start_that_reaches_the_api_settles_the_owed_one(home):
         _serve_briefing(api, home)
         env = hook_env(home, api.url)
         cleared = _start(home, env, source="clear")
-        assert "Leader简报" in _context(cleared)
+        assert BRIEF in _context(cleared)
         assert not owed_starts(home)
         prompt, _ = _prompt(home, env)
-        assert "Leader简报" not in _context(prompt), "not a second time"
+        assert BRIEF not in _context(prompt), "not a second time"
         assert api.pending_bodies()[-1]["event"] == "UserPromptSubmit"
 
 
@@ -203,19 +204,23 @@ def _slow(routes: dict, seconds: float) -> None:
         routes[key] = lambda body, handler=handler: (time.sleep(seconds), handler(body))[1]
 
 
-def test_a_slow_api_gives_the_owed_briefing_up_after_a_few_prompts(home):
+def test_a_slow_api_puts_the_owed_briefing_on_hold_after_a_few_prompts(home):
     """A briefing that never fits the prompt budget costs a few slow prompts, not every prompt.
 
-    Each briefing request takes 1.2s (five in a row: never done inside the 3.5s
-    deadline); the notice fetch stays fast. Without the attempt limit every
-    prompt waits about 3.5s and its own notices are put off for good.
+    It is held for OWED_RETRY_S, never dropped: what it owes may be the context's
+    only copy of the direction memories.
+
+    Each briefing request takes 2.5s, past the 2s per-request timeout, so the
+    brief never gets built (the session cannot even be placed); the notice fetch
+    stays fast. Without the attempt limit every prompt waits for the brief and its
+    own notices are put off for good.
     """
     notice = sys.modules["user_notice"]
     assert _start(home, hook_env(home))["systemMessage"] == STARTING_ZH
     mention = "[AI Team OS] reviewer 在 project:p1 点名你（1 条新消息），已交给 Claude 处理"
     with FakeApi() as api:
         _serve_briefing(api, home)
-        _slow(api.routes, 1.2)
+        _slow(api.routes, 2.5)
         api.pending = [{"language": "zh", "user_text": LINE, "model_text": "NOTE", "delivery_ids": [f"d-{n}"]}
                        for n in range(notice.OWED_ATTEMPTS)]
         api.pending.append({"language": "zh", "user_text": mention, "model_text": "MENTION",
@@ -223,9 +228,9 @@ def test_a_slow_api_gives_the_owed_briefing_up_after_a_few_prompts(home):
         env = hook_env(home, api.url)
         for _ in range(notice.OWED_ATTEMPTS):
             late, _ = _prompt(home, env)
-            assert late["systemMessage"] == LINE and "Leader简报" not in _context(late), "the notices go now"
+            assert late["systemMessage"] == LINE and BRIEF not in _context(late), "the notices go now"
             assert api.pending_bodies()[-1]["event"] == "SessionStart"
-        assert not owed_starts(home), "given up"
+        assert len(owed_starts(home)) == 1, "held, not dropped"
 
         prompt, elapsed = _prompt(home, env)
         body = api.pending_bodies()[-1]
@@ -242,7 +247,7 @@ def test_the_briefing_is_owed_per_session(home):
     with FakeApi() as api:
         _serve_briefing(api, home)
         prompt, _ = _prompt(home, hook_env(home, api.url), session="a")
-        assert "Leader简报" in _context(prompt)
+        assert BRIEF in _context(prompt)
     assert len(owed_starts(home)) == 1, "session b still waits for its own prompt"
 
 
@@ -271,12 +276,13 @@ def test_a_briefing_that_runs_out_of_time_waits_for_the_next_prompt(monkeypatch,
         hook.main()
         return output(capsys.readouterr().out)
 
-    monkeypatch.setattr(start, "startup_context", lambda info, source: time.sleep(2) or "BRIEFING")
+    briefing = start.StartBrief("BRIEFING", None, True)
+    monkeypatch.setattr(start, "startup_context", lambda info, source: time.sleep(2) or briefing)
     late = run()
     assert late == {"systemMessage": LINE,
                     "hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": "NOTE"}}
     assert notice.start_owed("cc", "slow") is not None, "still owed"
 
-    monkeypatch.setattr(start, "startup_context", lambda info, source: "BRIEFING")
+    monkeypatch.setattr(start, "startup_context", lambda info, source: start.StartBrief("BRIEFING", None, True))
     assert _context(run()) == "BRIEFING\nNOTE"
     assert notice.start_owed("cc", "slow") is None

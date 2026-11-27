@@ -683,9 +683,10 @@ def test_the_first_reachable_prompt_brings_the_owed_start(tmp_path):
         assert fetches[-1]["event"] == "UserPromptSubmit", "delivered once"
 
 
-def test_a_slow_start_fetch_gives_the_owed_start_up_after_a_few_prompts(tmp_path):
+def test_a_slow_start_fetch_puts_the_owed_start_on_hold_after_a_few_prompts(tmp_path):
     """The start's fetch runs the start detectors and can stay slower than the prompt budget:
-    a few prompts try, then prompts are ordinary again instead of being put off for good."""
+    a few prompts try, then prompts are ordinary again instead of being put off for good. The
+    owed start is held, never dropped: it is tried again after OWED_RETRY_S."""
     notice = sys.modules["user_notice"]
     home = tmp_path / "home"
     audit = tmp_path / "audit.jsonl"
@@ -698,8 +699,8 @@ def test_a_slow_start_fetch_gives_the_owed_start_up_after_a_few_prompts(tmp_path
         for _ in range(notice.OWED_ATTEMPTS):
             slow, _ = run_hook(api.url, payload={"session_id": "cold"}, env=env)
             assert slow.stdout == "" and slow.stderr.endswith("http_deadline_exceeded\n")
-        assert "owed start given up" in slow.stderr
-        assert not owed_starts(home), "given up"
+        assert "owed start on hold" in slow.stderr
+        assert len(owed_starts(home)) == 1, "held, not dropped"
         back, elapsed = run_hook(api.url, payload={"session_id": "cold"}, env=env)
         assert api.pending_bodies()[-1]["event"] == "UserPromptSubmit"
         assert json.loads(back.stdout)["systemMessage"] == pending["user_text"]

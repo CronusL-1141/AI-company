@@ -16,6 +16,10 @@ description: 介绍 AI Team OS 能做什么，并按实际安装情况列出可�
 
 - OS 是**跨会话的持久化治理层**：CC 会话是临时的，任务、记忆、报告、观测记录跨会话长存。
 - **没有初始化这一步**：团队由 SubagentStart hook 在第一次派工时自动建。
+- **会话启动简报只给必达内容**：两行协议、任务墙计数、方向记忆，有待决事项时加上；恢复会话时没变就不重发。
+  任务墙明细用 `task_list_project`，团队与 Agent 用 `/os-status`。派工相关的规则（小活自己做、派出后不空等）
+  和 `/loop` 建议不在启动简报里，在一段上下文里第一次派工时由 hook 提示一次；`/loop` 每轮做什么写在安装目录的
+  `loop.md`；全部规则可从 `GET /api/system/rules` 取。
 - Dashboard 与 API **同端口**，端口在 OS 数据目录的 `api_port.txt`（`aiteam paths` 可查数据目录）。
 - 发版走技能 `/os-release`；跨 harness 给另一个 AI 留言走 `/os-channel`；开会走
   `/os-meeting` 与技能 meeting-facilitate；给 OS 维护者报 bug 或提建议走 `/os-feedback`。

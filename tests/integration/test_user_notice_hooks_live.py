@@ -44,6 +44,8 @@ HOOKS = ROOT / "plugin" / "hooks"
 RELEASE_API = "https://api.github.com/repos/CronusL-1141/AI-company/releases/latest"
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
 HEADER_ZH = "AI Team OS 刚在界面上向用户显示了以下提示"
+# In a registered project the brief opens with the project and this protocol.
+BRIEF = "协议：有可交接进展用 task_memo_add 回写任务"
 
 
 class LiveAPI:
@@ -427,7 +429,7 @@ def test_cold_start_race_the_first_prompt_brings_the_briefing_and_direction_memo
                                                       "content": "COLD-START-DIRECTION-MEMORY 冷启动回归用"})
     assert memory.json().get("success"), memory.text
     warm = live.start_hook("live-warm", "startup", project)
-    assert "Leader简报" in _context(warm) and "COLD-START-DIRECTION-MEMORY" in _context(warm)
+    assert BRIEF in _context(warm) and "COLD-START-DIRECTION-MEMORY" in _context(warm)
     live.stop()
 
     booting = threading.Thread(target=live.start)
@@ -435,17 +437,18 @@ def test_cold_start_race_the_first_prompt_brings_the_briefing_and_direction_memo
     start = live.start_hook("live-cold", "startup", project)
     booting.join()
     assert _lines(start) == ["[AI Team OS] OS 服务正在启动（MCP 会自动拉起，通常几秒）"]
-    assert "Leader简报" not in _context(start)
+    assert BRIEF not in _context(start)
 
     began = time.monotonic()
     first = live.prompt_hook("live-cold", project)
     elapsed = time.monotonic() - began
-    assert "Leader简报" in _context(first) and "COLD-START-DIRECTION-MEMORY" in _context(first)
-    assert _context(first).split("\n=== 自动唤醒 ===")[0] == _context(warm).split("\n=== 自动唤醒 ===")[0], (
+    assert BRIEF in _context(first) and "COLD-START-DIRECTION-MEMORY" in _context(first)
+    # The ledger's model notes follow the brief; each opens with "AI Team OS " (no bracket).
+    assert _context(first).split("\nAI Team OS ")[0] == _context(warm).split("\nAI Team OS ")[0], (
         "the same briefing a start that reached the API gives")
     assert elapsed < 5, f"the prompt hook's registered timeout is 5s; took {elapsed:.2f}s"
     second = live.prompt_hook("live-cold", project)
-    assert "Leader简报" not in _context(second), "delivered once"
+    assert BRIEF not in _context(second), "delivered once"
 
 
 def test_prompt_exit_passes_its_reader_and_shows_a_mention(live):

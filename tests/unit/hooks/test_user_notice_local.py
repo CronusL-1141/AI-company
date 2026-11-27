@@ -381,13 +381,38 @@ def test_a_damaged_or_foreign_owed_file_is_ignored_and_old_ones_are_swept(un):
     assert not path.exists(), "a week-old owed start of a session that never prompted is dropped"
 
 
-def test_an_owed_start_that_keeps_running_out_of_time_is_given_up(un):
+def test_an_owed_start_that_keeps_running_out_of_time_is_held_never_dropped(un):
     un.mark_start_owed("cc", "s1", "startup")
     for _ in range(un.OWED_ATTEMPTS - 1):
         assert un.miss_start_owed("cc", "s1") is False
         assert un.start_owed("cc", "s1") is not None
     assert un.miss_start_owed("cc", "s1") is True
-    assert un.start_owed("cc", "s1") is None, "later prompts are ordinary ones"
-    assert un.miss_start_owed("cc", "s1") is False, "nothing left to count"
+    assert un.start_owed("cc", "s1") is None, "later prompts are ordinary ones meanwhile"
+    path = un._owed_path("cc", "s1")
+    record = json.loads(path.read_text(encoding="utf-8"))
+    assert record["held_until"] > time.time(), "held for OWED_RETRY_S, still on disk"
+    path.write_text(json.dumps({**record, "held_until": time.time() - 1}), encoding="utf-8")
+    assert un.start_owed("cc", "s1") == {"source": "startup", "at": record["at"]}, "tried again after the hold"
+    assert un.miss_start_owed("cc", "s1") is True, "one more miss holds it again"
     un.mark_start_owed("cc", "s1", "compact")
     assert un.miss_start_owed("cc", "s1") is (un.OWED_ATTEMPTS == 1), "a new start owes afresh"
+
+
+def test_a_taken_owed_start_is_settled_or_given_back(un):
+    un.mark_start_owed("cc", "s1", "startup")
+    taken = un.take_start_owed("cc", "s1")
+    assert taken is not None and un.take_start_owed("cc", "s1") is None, "one taker"
+    assert un.start_owed("cc", "s1") is None
+    un.return_taken_owed(taken)
+    assert un.start_owed("cc", "s1")["source"] == "startup", "given back when the output failed"
+    un.settle_taken_owed(un.take_start_owed("cc", "s1"))
+    assert un.start_owed("cc", "s1") is None and not list(un._owed_path("cc", "s1").parent.iterdir())
+
+
+def test_a_taken_owed_start_whose_hook_died_is_owed_again(un):
+    un.mark_start_owed("cc", "s1", "resume")
+    taken = un.take_start_owed("cc", "s1")
+    assert un.start_owed("cc", "s1") is None, "being delivered"
+    stale = time.time() - un._TAKEN_STALE_S - 1
+    os.utime(taken, (stale, stale))
+    assert un.start_owed("cc", "s1")["source"] == "resume"

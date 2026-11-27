@@ -24,7 +24,7 @@ from pathlib import Path
 import pytest
 
 from ._notice_fakes import REFUSED_URL, FakeApi, age_owed_starts, hook_env, output
-from .test_owed_start import _serve_briefing, _start
+from .test_owed_start import BRIEF, _serve_briefing, _start
 
 ROOT = Path(__file__).resolve().parents[3]
 HOSTS = {
@@ -112,7 +112,7 @@ def test_cc_owed_start_outcomes_are_named(home, tmp_path):
         delivered = prompt("cc", home, api.url, audit=audit)
         ordinary = prompt("cc", home, api.url, audit=audit)
     assert quiet.stdout == ""
-    assert "Leader简报" in output(delivered.stdout)["hookSpecificOutput"]["additionalContext"]
+    assert BRIEF in output(delivered.stdout)["hookSpecificOutput"]["additionalContext"]
     assert [(row["reason"], row["output_chars"]) for row in outcomes(audit)] == [
         ("api_starting", 0),
         ("owed_start_delivered", len(delivered.stdout)),

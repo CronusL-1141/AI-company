@@ -5,7 +5,7 @@ SQLite file; then separate requests read the digest endpoint (JSON and text), th
 wall, the project summary, the task_list_project MCP tool (FastMCP, over HTTP as a
 host calls it) and the SessionStart hook (plugin/hooks/session_bootstrap.py as a
 subprocess). They must report one wall: the same counts, the same top of the
-backlog, and the briefing must carry the server's text byte for byte.
+backlog, and the briefing must carry the server's counts byte for byte.
 """
 
 from __future__ import annotations
@@ -131,14 +131,18 @@ def test_text_format_is_the_json_text(world):
     assert text == _http(api, "GET", f"/api/projects/{pid}/task-wall/digest?format=json")["text"]
 
 
-def test_briefing_carries_the_server_text_byte_for_byte(world):
+def test_briefing_carries_the_server_counts_byte_for_byte(world):
+    """The brief takes the digest's counts alone; the rows stay with task_list_project."""
     api, pid = world["api"], world["pid"]
-    before = _http(api, "GET", f"/api/projects/{pid}/task-wall/digest?format=text")
+    before = _http(api, "GET", f"/api/projects/{pid}/task-wall/digest")
     context = _bootstrap(api, world["home"], world["work"])
-    after = _http(api, "GET", f"/api/projects/{pid}/task-wall/digest?format=text")
-    assert before in context or after in context, context
-    for retired in ("任务墙Top5", "统计: 总", "=== 进行中任务 ==="):
-        assert retired not in context
+    after = _http(api, "GET", f"/api/projects/{pid}/task-wall/digest")
+    assert before["counts_text"] in context or after["counts_text"] in context, context
+    head, *counts = before["counts_text"].split("\n")
+    assert head.startswith("=== 任务墙：未关 12 条") and "task_list_project" in head
+    assert counts == before["text"].split("\n")[1:3], "the full text's count lines, byte for byte"
+    for retired in ("任务墙Top5", "统计: 总", "=== 进行中任务 ===", "最近动静 ", "待办最优先", "backlog 0"):
+        assert retired not in context, retired
 
 
 def test_only_status_changes_and_work_memos_move_a_task(world):
@@ -204,7 +208,7 @@ def test_subtask_counts_reach_mcp_and_the_live_briefing(world):
     assert mcp["digest"].split("\n")[:3] == digest["text"].split("\n")[:3]
     child_row = next(row for bucket in mcp["wall"].values() for row in bucket if row["id"] == child)
     assert child_row["parent_id"] == parent and child_row["parent_title"] == "running with a decision"
-    before = _http(api, "GET", f"/api/projects/{pid}/task-wall/digest?format=text")
+    before = _http(api, "GET", f"/api/projects/{pid}/task-wall/digest")["counts_text"]
     context = _bootstrap(api, world["home"], world["work"])
-    after = _http(api, "GET", f"/api/projects/{pid}/task-wall/digest?format=text")
+    after = _http(api, "GET", f"/api/projects/{pid}/task-wall/digest")["counts_text"]
     assert before in context or after in context

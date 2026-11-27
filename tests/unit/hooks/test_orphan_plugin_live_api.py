@@ -67,10 +67,10 @@ def _run(installed, api_url: str, *, source: str = "startup", session: str = "s1
 
 def _routes(api: FakeApi, home: Path):
     api.routes.update({
-        ("GET", "/api/teams"): lambda _: (200, {"data": []}),
         ("GET", "/api/projects"): lambda _: (200, {"data": [{"id": "project-1", "root_path": str(home)}]}),
         ("GET", "/api/leader-briefings"): lambda _: (200, {"items": [], "total": 0}),
-        ("POST", "/api/context/resolve"): lambda _: (200, {"project_id": ""}),
+        ("POST", "/api/context/resolve"): lambda _: (200, {"project_id": "project-1", "project_name": "p1",
+                                                          "root_path": str(home), "created": False}),
         ("GET", "/api/projects/project-1/task-wall/digest"): lambda _: (200, {"text": "TASK-WALL-CONTENT"}),
         ("GET", "/api/memories"): lambda _: (200, {"data": []}),
         ("GET", "/api/hooks/compact-checkpoint"): lambda _: (200, {"found": False}),
@@ -82,7 +82,7 @@ def _assert_orphan(result):
     assert E06 in doc.get("systemMessage", ""), result.stdout
     context = doc["hookSpecificOutput"]["additionalContext"]
     assert "uninstall_main_chain.py" in context
-    for absent in ("Leader简报", "task_memo_add", "report_save", "project_create", "服务未启动", "LEDGER-MCP-NOTE"):
+    for absent in ("协议：", "task_memo_add", "report_save", "project_create", "服务未启动", "LEDGER-MCP-NOTE"):
         assert absent not in result.stdout
 
 
@@ -150,10 +150,10 @@ def test_legitimate_owners_keep_their_online_briefing(installed, owner):
     with FakeApi() as api:
         _routes(api, home)
         result = _run(installed, api.url)
-        assert "Session启动 — Leader简报" in result.stdout
+        assert "协议：有可交接进展用 task_memo_add" in result.stdout
         assert "TASK-WALL-CONTENT" in result.stdout
         assert E06 not in result.stdout
-        assert "/api/teams" in api.paths() and "/api/notices/pending" in api.paths()
+        assert "/api/health" in api.paths() and "/api/notices/pending" in api.paths()
 
 
 def test_custom_claude_config_directory_is_used_for_orphan_detection(installed, tmp_path):
@@ -207,7 +207,7 @@ def test_a_stale_disabled_key_does_not_outvote_an_enabled_installed_plugin(insta
         _routes(api, home)
         api.pending = [{"language": "zh", "model_text": "LEDGER-MCP-NOTE"}]
         start = _run(installed, api.url)
-        assert "Session启动 — Leader简报" in start.stdout and E06 not in start.stdout
+        assert "协议：有可交接进展用 task_memo_add" in start.stdout and E06 not in start.stdout
         first_prompt = _run(installed, api.url, prompt=True)
         assert "LEDGER-MCP-NOTE" in first_prompt.stdout and E06 not in first_prompt.stdout
     assert not any(r.get("catalog_id") == "orphan_main_chain" for r in local_records(home))
