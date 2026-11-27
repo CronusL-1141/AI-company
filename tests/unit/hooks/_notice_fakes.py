@@ -20,6 +20,7 @@ from pathlib import Path
 
 from pydantic import ValidationError
 
+import aiteam
 from aiteam.types import PendingRequest, PendingResponse
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -35,6 +36,9 @@ class FakeApi:
     route is built in: ``pending`` is a list of PendingResponse keyword dicts,
     served in order (the last one repeats); ``pending_status`` overrides the
     status code; ``pending_delays`` holds it back by seconds per request event.
+    ``GET /api/health`` is a default route, as every API serves it (the session
+    start probes it): status and version, no data_dir, the answer of an API
+    that does not report its data directory. A test may replace it.
     """
 
     def __init__(self) -> None:
@@ -42,7 +46,9 @@ class FakeApi:
         self.pending: list[dict] = [{}]
         self.pending_status = 200
         self.pending_delays: dict[str, float] = {}
-        self.routes: dict[tuple[str, str], Callable[[object], tuple[int, object]]] = {}
+        self.routes: dict[tuple[str, str], Callable[[object], tuple[int, object]]] = {
+            ("GET", "/api/health"): lambda _: (200, {"status": "ok", "version": aiteam.__version__}),
+        }
         self._served = 0
         api = self
 

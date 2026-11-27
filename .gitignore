@@ -31,6 +31,8 @@ docs/*
 !docs/architecture.md
 # 任务墙摘要（digest）口径与五个入口的唯一规格来源，代码与测试都指回它
 !docs/task-wall-digest-design.md
+# 会话启动简报瘦身（段落分级、恢复不重发、brief-state 送达记录）的规格来源，hook 与测试都指回它
+!docs/session-brief-slim-design.md
 # README references the public task-management MCP argument guide
 !docs/task-wall-mcp-guide.md
 # README references the task lifecycle and external usage evidence contract

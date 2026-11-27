@@ -125,7 +125,11 @@ if health is None:
         assert "API" in result.stdout
 
     def test_resolve_project_root_from_install_path(self, tmp_path):
-        """_resolve_project_root reads install_path.txt if it points to a git repo."""
+        """hook_core.source_checkout reads install_path.txt if it points to a git repo.
+
+        It finds the /loop maintenance prompt of a source install (hook_core.loop_prompt),
+        which the first dispatch of a context names (workflow_reminder.py).
+        """
         import os
 
         # Create a fake git repo
@@ -137,18 +141,18 @@ if health is None:
         state_dir.mkdir(parents=True, exist_ok=True)
         (state_dir / "install_path.txt").write_text(str(fake_repo), encoding="utf-8")
 
-        hooks_file = HOOKS_DIR / "session_bootstrap.py"
+        hooks_file = HOOKS_DIR / "hook_core.py"
         script = f"""
 import sys, importlib.util, pathlib
 
 _orig_home = pathlib.Path.home
 pathlib.Path.home = staticmethod(lambda: pathlib.Path(r"{tmp_path}"))
 
-spec = importlib.util.spec_from_file_location("session_bootstrap", r"{hooks_file}")
+spec = importlib.util.spec_from_file_location("hook_core", r"{hooks_file}")
 mod = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(mod)
 
-root = mod._resolve_project_root()
+root = mod.source_checkout()
 sys.stdout.write(str(root) if root else "NONE")
 """
         result = subprocess.run(

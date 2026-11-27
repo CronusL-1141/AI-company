@@ -24,7 +24,7 @@ AI Team OS 是 **Claude Code 与 Codex 共享的工作底座**。任务、项目
 [![MCP](https://img.shields.io/badge/MCP-Protocol-orange)](https://modelcontextprotocol.io)
 [![Stars](https://img.shields.io/github/stars/CronusL-1141/AI-company?style=flat)](https://github.com/CronusL-1141/AI-company)
 
-**126** 个 MCP 工具 · **274** 个 REST 端点 · **25** 个 Dashboard 页面 · **25** 个 Agent 模板 · **42** 个生态研究工具 · **33** 项红线机检不变量
+**126** 个 MCP 工具 · **274** 个 REST 端点 · **25** 个 Dashboard 页面 · **25** 个 Agent 模板 · **42** 个生态研究工具 · **34** 项红线机检不变量
 
 ---
 
@@ -291,7 +291,7 @@ Claude Code 插件与 Codex 适配器通过独立的安装和授信面向同一�
 
 ```
 SessionStart     → auto_install.py, session_bootstrap.py, send_event.py
-                   - 自动安装依赖 + 注入 Leader 简报 / 核心规则 / 团队状态
+                   - 自动安装依赖 + 注入启动简报（协议 / 任务墙计数 / 方向记忆）；恢复时只补有变化的段落
                  → session_bootstrap.py resume-tick（仅 resume/fork）
                    - 每次启动都不同的时间戳，避免 Claude Code 连同提示行整批去重
 SubagentStart    → inject_subagent_context.py, send_event.py   - 注入子 Agent OS 规则（2-Action 等）
@@ -526,7 +526,7 @@ npm run dev
 ![指挥中心](docs/screenshots/dashboard-home.png)
 
 ### 任务看板
-任务墙开头是一份和会话简报共用的摘要：按期限分的未关任务、停滞与阻塞计数、最近动静、最优先 5 条和卡住的任务。下方按短期、中期、长期三栏排列，进行中按最近动静排序，待办按分数排序。
+任务墙开头是一份摘要，`task_list_project` 返回的开头也是它：按期限分的未关任务、停滞与阻塞计数、最近动静、最优先 5 条和卡住的任务。会话简报只带其中的计数。下方按短期、中期、长期三栏排列，进行中按最近动静排序，待办按分数排序。
 ![任务看板](docs/screenshots/task-board.png)
 
 ### 统一检索

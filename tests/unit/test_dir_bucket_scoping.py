@@ -123,21 +123,34 @@ def test_session_bootstrap_uses_project_id_when_registered(monkeypatch) -> None:
 _WORKBENCH_MARKERS = [
     "=== Leader核心规则",
     "任务墙Top5",
-    "个活跃",  # 团队状态行 "团队: N个活跃, M个已完成"
+    "=== 任务墙",
+    "协议：",
+    "个活跃",  # 旧团队状态行 "团队: N个活跃, M个已完成"
     "=== 自动唤醒",
     "=== 可用Skills",
     "=== 可用Agent模板",
     "=== 进行中任务",
 ]
+_UNREG_CWD = "/tmp/aiteam-unreg"
+
+
+def _unregistered_brief(monkeypatch, *, dismissed: bool, memories: list | None = None) -> tuple[str, list]:
+    """A start in an unregistered directory; returns its brief and the memory fetches it made."""
+    from aiteam.hooks import session_bootstrap as sb
+
+    fetches: list = []
+    monkeypatch.setattr(sb, "_api_get", lambda *a, **kw: None)
+    monkeypatch.setattr(sb, "_resolve_place", lambda cwd: sb._Place(cwd, "", "", dismissed))
+    monkeypatch.setattr(sb, "_fetch_direction_memories",
+                        lambda **kw: fetches.append(kw) or list(memories or []))
+    monkeypatch.setattr(sb.os, "getcwd", lambda: _UNREG_CWD)
+    return sb.startup_context({"session_id": ""}, "startup").text, fetches
 
 
 def test_unregistered_briefing_is_minimal(monkeypatch) -> None:
-    """未注册简报含注册引导，不含团队列表/Leader规则/任务墙/唤醒/skills 等工作台内容."""
-    from aiteam.hooks import session_bootstrap as sb
-
-    monkeypatch.setattr(sb, "_fetch_direction_memories", lambda **kw: [])
-    out = sb._build_unregistered_briefing("/tmp/aiteam-unreg", is_dismissed=False)
-
+    """未注册简报含注册引导，不含团队列表/协议/任务墙/唤醒/skills 等工作台内容."""
+    out, _ = _unregistered_brief(monkeypatch, dismissed=False)
+    assert "极简简报" in out
     # 含注册/忽略引导
     assert "project_create(" in out
     assert "dismiss_project_registration(" in out
@@ -148,42 +161,18 @@ def test_unregistered_briefing_is_minimal(monkeypatch) -> None:
 
 def test_unregistered_briefing_dismissed_suppresses_prompt(monkeypatch) -> None:
     """已忽略注册的目录：不再展示注册引导，仍保持极简（不灌工作台）."""
-    from aiteam.hooks import session_bootstrap as sb
-
-    monkeypatch.setattr(sb, "_fetch_direction_memories", lambda **kw: [])
-    out = sb._build_unregistered_briefing("/tmp/aiteam-unreg", is_dismissed=True)
-
+    out, _ = _unregistered_brief(monkeypatch, dismissed=True)
     assert "project_create(" not in out
     for marker in _WORKBENCH_MARKERS:
         assert marker not in out
 
 
 def test_unregistered_briefing_renders_global_memories(monkeypatch) -> None:
-    """未注册简报会渲染取回的 global/dir 桶方向记忆（合法全局纪律照常继承）."""
-    from aiteam.hooks import session_bootstrap as sb
-
-    monkeypatch.setattr(
-        sb,
-        "_fetch_direction_memories",
-        lambda **kw: [{"content": "所有输出使用中文", "kind": "constraint"}],
-    )
-    out = sb._build_unregistered_briefing("/tmp/aiteam-unreg", is_dismissed=False)
+    """未注册简报渲染按本目录取回的 global/dir 桶方向记忆（合法全局纪律照常继承，不串别的项目）."""
+    out, fetches = _unregistered_brief(
+        monkeypatch, dismissed=False, memories=[{"content": "所有输出使用中文", "kind": "constraint"}])
     assert "所有输出使用中文" in out
-
-
-def test_build_briefing_routes_unregistered_to_minimal(monkeypatch) -> None:
-    """_build_briefing 在未注册时路由到极简简报（不产出 Leader 工作台）."""
-    from aiteam.hooks import session_bootstrap as sb
-
-    monkeypatch.setattr(sb, "_api_get", lambda *a, **kw: None)
-    monkeypatch.setattr(
-        sb, "_check_project_registration", lambda *a, **kw: (False, False, {})
-    )
-    monkeypatch.setattr(sb, "_fetch_direction_memories", lambda **kw: [])
-
-    out = sb._build_briefing()
-    assert "极简简报" in out
-    assert "Leader核心规则" not in out
+    assert fetches == [{"project_dir": _UNREG_CWD}]
 
 
 if __name__ == "__main__":

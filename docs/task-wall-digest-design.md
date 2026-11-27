@@ -100,6 +100,8 @@ task_wall_engine.render_digest_text(...)      中文文本，≤1200 字
 
 ### 5.2 会话开场简报（`session_bootstrap.py`，两份副本同步）
 
+> 2026-11-25 起（任务 f6f3e59d，维护者裁定）简报只放 digest 的计数三行：同一端点 JSON 里的 `counts_text`（`render_digest_counts`，两行计数与整段 `text` 逐字节相同，标题指向 `task_list_project`），最近动静与最优先 5 条按需取。这是对 §2 裁定的减法，规格见 docs/session-brief-slim-design.md；下面几条按原样留作历史，取数、清洗、保险丝与取不到时的那一行照旧。
+
 - 删掉 `task-wall?limit=20` 的调用、Top5、「统计: 总…」一行和「=== 进行中任务 ===」段，原位放 digest 的文本。取数用 `GET .../task-wall/digest` 的 JSON，取其中 `text`（与 `format=text` 同一段；走已有的 `_api_get`，调用次数不变，2 秒超时）。
 - hook 逐行再过一遍 `_sanitize_inline`（I24 允许的清洗落点之一），保留每行的缩进，服务端文本逐字节原样进简报；每行截到 200 字，总量 1600 字保险丝。
 - 取不到（不可达、超时、旧 API 没有这个端点返回 404、响应里没有 text）只出一行「任务墙摘要取不到，用 task_list_project 查看」，简报其余部分照常。
@@ -108,7 +110,7 @@ task_wall_engine.render_digest_text(...)      中文文本，≤1200 字
 
 ### 5.3 压缩后回注（`compact_checkpoint.py`）
 
-压缩后的 SessionStart(compact) 注入的是「简报 + 检查点」，简报里已经带着实时的 digest。`render()` 不再输出「未完成任务」段（快照里的 `open_tasks` 照采留档，不删数据）；只有这一块时检查点整段不出；末句改为「任务墙以上方简报里的任务墙摘要为准」，`taskwall_view` 改成 `task_list_project`。
+压缩后的 SessionStart(compact) 注入的是「简报 + 检查点」，简报里已经带着实时的 digest。`render()` 不再输出「未完成任务」段（快照里的 `open_tasks` 照采留档，不删数据）；只有这一块时检查点整段不出；末句改为「任务墙以上方简报里的任务墙摘要为准」，`taskwall_view` 改成 `task_list_project`。2026-11-25 简报改放计数后，末句随之改为「任务墙条数以上方简报里的计数为准，明细用 task_list_project 现查」。
 
 ### 5.4 MCP `task_list_project`
 

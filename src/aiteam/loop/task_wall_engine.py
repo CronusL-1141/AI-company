@@ -6,8 +6,9 @@ by `GET /api/teams/{team_id}/task-wall`, `GET /api/projects/{id}/task-wall` and
 the task-wall MCP tool (task_list_project) — they never belonged to the loop phase machine.
 
 The digest (build_task_wall_digest + render_digest_text) is the one summary of a
-project's wall that the session briefing, the post-compaction briefing,
-task_list_project, the /loop patrol and the Dashboard all read. Its rules are in
+project's wall that task_list_project, the /loop patrol and the Dashboard read;
+the session brief, after a start and after a compaction, reads its counts alone
+(render_digest_counts, docs/session-brief-slim-design.md). Its rules are in
 docs/task-wall-digest-design.md; the docstrings below restate the ones a test pins.
 Its waiting_user list (waiting_user_items) is also served across projects by
 `GET /api/task-wall/waiting-user`.
@@ -416,7 +417,7 @@ async def load_waiting_user_items(repo: Any, now: datetime, project_id: str | No
     return waiting_user_items(await repo.list_waiting_user_tasks(project_id), now)
 
 
-# ── Digest text (the session briefing, task_list_project and /loop read this) ──
+# ── Digest text (task_list_project and /loop read the text, the session brief the counts) ──
 
 _STATUS_LABEL = {"pending": "待办", "running": "进行中", "blocked": "阻塞", "failed": "失败", "completed": "已关闭"}
 _HORIZON_SHORT = {"short": "短", "mid": "中", "long": "长"}
@@ -455,18 +456,8 @@ def _kind(item: DigestItem) -> str:
     return _KIND_LABEL[item.activity_kind]
 
 
-def _render(digest: TaskWallDigest, *, title_chars: int, rows: int, heads: bool) -> str:
-    now = digest.as_of
-    recent = digest.recent[:rows]
-    top = digest.top[:rows]
-    head_items = [(h, digest.heads[h]) for h in ("mid", "long") if h in digest.heads] if heads else []
-    listed = {item.id for item in (*recent, *top, *(item for _, item in head_items))
-              if item.status != TaskStatus.COMPLETED.value}
-
-    lines = [
-        f"=== 任务墙：未关 {digest.open_total} 条，下列其中 {len(listed)} 条；"
-        "全墙用 task_list_project（可按 status/horizon 筛） ==="
-    ]
+def _count_lines(digest: TaskWallDigest) -> list[str]:
+    """The two count lines under the digest header: open tasks by status and horizon, then the signals."""
     parts = []
     for status in _MATRIX_ORDER:
         total = digest.by_status.get(status, 0)
@@ -477,7 +468,6 @@ def _render(digest: TaskWallDigest, *, title_chars: int, rows: int, heads: bool)
             if n and h in _HORIZON_SHORT
         )
         parts.append(f"{_STATUS_LABEL[status]} {total}（{cells}）")
-    lines.append("  " + (" · ".join(parts) if parts else "墙上没有未关的任务"))
     stats = [f"近 7 天新建 {digest.created_7d}、关闭 {digest.closed_7d}"]
     if digest.waiting_user:
         stats.append(f"等用户 {len(digest.waiting_user)} 条")
@@ -487,8 +477,22 @@ def _render(digest: TaskWallDigest, *, title_chars: int, rows: int, heads: bool)
         stats.append(f"阻塞最久 {int(digest.blocked_oldest_days)} 天")
     if digest.dormant_pending:
         stats.append(f"待办 {digest.dormant_pending} 条超 {digest.dormant_days} 天没人碰")
-    lines.append("  " + " · ".join(stats))
+    return ["  " + (" · ".join(parts) if parts else "墙上没有未关的任务"), "  " + " · ".join(stats)]
 
+
+def _render(digest: TaskWallDigest, *, title_chars: int, rows: int, heads: bool) -> str:
+    now = digest.as_of
+    recent = digest.recent[:rows]
+    top = digest.top[:rows]
+    head_items = [(h, digest.heads[h]) for h in ("mid", "long") if h in digest.heads] if heads else []
+    listed = {item.id for item in (*recent, *top, *(item for _, item in head_items))
+              if item.status != TaskStatus.COMPLETED.value}
+
+    lines = [
+        f"=== 任务墙：未关 {digest.open_total} 条，下列其中 {len(listed)} 条；"
+        "全墙用 task_list_project（可按 status/horizon 筛） ===",
+        *_count_lines(digest),
+    ]
     if recent:
         lines.append(f"最近动静 {len(recent)}：")
         for item in recent:
@@ -539,10 +543,23 @@ def render_digest_text(digest: TaskWallDigest, *, max_chars: int = DIGEST_TEXT_M
     return "\n".join(lines)[:max_chars]
 
 
+def render_digest_counts(digest: TaskWallDigest) -> str:
+    """The digest's counts alone, three lines: the task-wall block of the session brief.
+
+    The two count lines are the full text's, byte for byte; the header says where
+    the rows the full text lists are. No quoted field, so nothing to clean.
+    """
+    return "\n".join([
+        f"=== 任务墙：未关 {digest.open_total} 条（明细、最近动静与最优先 {DIGEST_TOP} 条用 task_list_project） ===",
+        *_count_lines(digest),
+    ])
+
+
 def digest_payload(digest: TaskWallDigest) -> dict[str, Any]:
-    """JSON form served by the API: the digest plus its rendered text."""
+    """JSON form served by the API: the digest plus its rendered text and its counts alone."""
     payload = digest.model_dump(mode="json")
     payload["text"] = render_digest_text(digest)
+    payload["counts_text"] = render_digest_counts(digest)
     return payload
 
 

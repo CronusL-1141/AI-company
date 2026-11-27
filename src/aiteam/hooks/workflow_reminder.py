@@ -12,6 +12,9 @@ Two phases, in this order:
      verdict past Claude Code's 5s hook limit - a killed hook is a silent allow.
   2. Advisory reminders. Only the task-wall check on a named Agent dispatch asks
      the OS API (project resolve cached per cwd for 5 min in supervisor-state.json).
+     The first Agent or Workflow call of a context also gets the dispatch hint
+     (the rules the session brief no longer carries), claimed through the brief
+     record in user_notice.
 Prints nothing at all when there is nothing to say.
 
 Every block is a deny whose reason is one user line (user_notice.emit_block):
@@ -2386,6 +2389,50 @@ def _check_workflow_reminders(
     return warnings
 
 
+# ── First dispatch of a context ──────────────────────────────────────────────
+#
+# The session brief carries no Leader rules and no /loop suggestion any more
+# (docs/session-brief-slim-design.md §4.2): the rules about dispatching come with
+# the first Agent or Workflow call of a context, when they apply. Whether this
+# context had them is the brief record's to say (user_notice.claim_dispatch_hint);
+# nothing about it is kept in this file. A subagent's own dispatch (its payload
+# names the agent) is not the session starting to dispatch.
+_DISPATCH_TOOLS = frozenset({"Agent", "Workflow"})
+_DISPATCH_HINT = (
+    "[AI Team OS] 本会话开始派工：几次工具调用能做完的自己做，多文件实施与长调试派给成员；"
+    "派出后不空等，继续推进其他方向（最多 3 个）。"
+)
+
+
+def _render_dispatch_hint() -> str:
+    """The hint text; the /loop prompt's path (hook_core.loop_prompt) is quoted, so it is cleaned."""
+    finder = getattr(_hook_core(), "loop_prompt", None)
+    loop_prompt = finder() if finder is not None else None
+    path = _load_sanitizer()(str(loop_prompt))[:300] if loop_prompt is not None else ""
+    if not path:
+        return _DISPATCH_HINT + "要持续盯产出可运行一次 /loop。"
+    return _DISPATCH_HINT + f"要持续盯产出可运行一次 /loop（每轮做什么见 {path}）。"
+
+
+def _claim_dispatch_hint(payload: dict):
+    """(hint, marker) for the first dispatch of this context, the hint rendered before it is claimed.
+
+    ("", None) for any other call, and with a notice module from before the
+    hint (a half-updated install). Give the marker back when the output fails.
+    """
+    if payload.get("tool_name") not in _DISPATCH_TOOLS or payload.get("agent_id"):
+        return "", None
+    claim = getattr(_user_notice(), "claim_dispatch_hint", None)
+    if claim is None:
+        return "", None
+    try:
+        hint = _render_dispatch_hint()
+        marker = claim("cc", str(payload.get("session_id") or ""))
+    except Exception:
+        return "", None
+    return (hint, marker) if marker is not None else ("", None)
+
+
 # Keys earlier versions kept at the top level of supervisor-state.json for
 # reminders that no longer exist, or whose throttle moved into the per-session
 # bucket. Dropped on the next save so the shared file stops carrying them.
@@ -2495,6 +2542,10 @@ def _main() -> None:
         _save_supervisor_state(state, base)
 
     user_lines, notes = _branch_switch_lines(payload)
+    # Claimed last, right before the output, so a run killed in the API phase above keeps it owed.
+    hint, marker = _claim_dispatch_hint(payload)
+    if hint:
+        warnings.insert(0, hint)
 
     # Nothing to say -> print nothing. An empty hookSpecificOutput object on
     # every call only added a blank attachment to the transcript.
@@ -2506,8 +2557,10 @@ def _main() -> None:
         # Never fills permissionDecision here either (see below): emit only
         # carries the user line and the model-only reminders. Only a block
         # (_block) denies.
-        notice.emit("cc", "PreToolUse", user_text="\n".join(user_lines),
-                    model_text="\n".join(warnings + notes))
+        written = notice.emit("cc", "PreToolUse", user_text="\n".join(user_lines),
+                              model_text="\n".join(warnings + notes))
+        if marker is not None and not written:
+            notice.release_dispatch_hint(marker)  # the hint never reached the host: the next dispatch gets it
         return
 
     # 绝不填 permissionDecision（2026-07-27 用户裁定）：该字段是**可选**的表态位

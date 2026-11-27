@@ -1,4 +1,4 @@
-"""Registered-project Leader briefing emitted by the SessionStart hook.
+"""Registered-project brief emitted by the SessionStart hook.
 
 Pins four things:
 - the pending-decision section reads what GET /api/leader-briefings really
@@ -6,7 +6,8 @@ Pins four things:
 - briefings the permission-denied hook used to file do not count as pending
   decisions (tagged rows and untagged ones caught by its title prefix), other
   projects' decisions stay out, and the hook no longer files any;
-- the Top5 rules carry the current delegation and memo cadence wording;
+- the protocol lines carry the rules that hold for every session (memo cadence,
+  three failures, who decides); the Top5 block is gone (docs/session-brief-slim-design.md);
 - retired outputs stay retired: the teams-dir cleanup notice, the permanent
   member dispatch guide, and the sub-agent marker sweep.
 """
@@ -66,10 +67,9 @@ def api():
 
 def _registered_briefing(monkeypatch, api_get=lambda *a, **kw: None) -> str:
     monkeypatch.setattr(sb, "_api_get", api_get)
-    monkeypatch.setattr(sb, "_check_project_registration",
-                        lambda *a, **kw: (True, False, {"id": PROJECT}))
-    monkeypatch.setattr(sb, "_fetch_direction_memories", lambda *a, **kw: [])
-    return sb._build_briefing()
+    monkeypatch.setattr(sb, "_resolve_place", lambda cwd: sb._Place(cwd, PROJECT, "", False))
+    monkeypatch.setattr(sb, "_fetch_direction_memories", lambda **kw: [])
+    return sb.startup_context({"session_id": ""}, "startup").text
 
 
 def _file_denial_like_production(api, monkeypatch) -> None:
@@ -219,15 +219,16 @@ def test_no_pending_section_when_only_noise(api, monkeypatch, capsys):
     assert "Leader简报:" not in out
 
 
-def test_top5_rules_wording(monkeypatch):
+def test_protocol_lines_carry_the_rules_every_session_keeps(monkeypatch):
     out = _registered_briefing(monkeypatch)
-    rules = out[out.index("=== Leader核心规则 (Top5) ==="):]
-    rule1 = next(line for line in rules.splitlines() if line.startswith("1. "))
-    rule4 = next(line for line in rules.splitlines() if line.startswith("4. "))
-    assert "几次工具调用能做完的自己做" in rule1
-    assert "多文件实施、长时间调试这类会占住统筹面的活派给成员" in rule1
-    assert "有了可交接的进展" in rule4
-    assert "同一方法失败3次必须换思路或上报" in rule4
+    protocol, on_demand = out.split("\n")[:2]
+    assert protocol.startswith("[AI Team OS] 协议：有可交接进展用 task_memo_add 回写任务")
+    for rule in ("report_save", "同一方法失败 3 次换思路或上报", "战术自己定，项目方向与重大架构请示用户"):
+        assert rule in protocol, rule
+    assert "task_list_project" in on_demand and "/os-help" in on_demand
+    # The dispatch rules come with the first dispatch (workflow_reminder), not with the start.
+    for retired in ("Leader核心规则", "几次工具调用能做完的自己做", "/loop", "/api/system/rules"):
+        assert retired not in out, retired
     assert "team_name" not in out
     assert "每2个操作" not in out
 

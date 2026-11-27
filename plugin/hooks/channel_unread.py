@@ -8,8 +8,9 @@
 
 本会话的启动没连上 API（冷启动时 MCP 约晚 4 秒才拉起服务）时，启动欠着：这一轮改为补上
 那次启动本该给的输出（简报与方向记忆，由 session_bootstrap.startup_context 构造，同一份
-代码），本轮自己的提示顺延一轮。仍连不上时，启动后宽限期内不出声（启动已说「正在启动」），
-过了宽限期才出「服务未启动」。
+代码，恢复时也只补变了的段落），本轮自己的提示顺延一轮。恢复的会话上下文里已有简报、
+又没有变化时，只补一句「服务已就绪」给启动时那句「就绪后补上」一个了结。仍连不上时，
+启动后宽限期内不出声（启动已说「正在启动」），过了宽限期才出「服务未启动」。
 
 API 活着但还是不认账本的旧版本（插件已更新、服务未重启的那段窗口）时，退回下面这条
 旧路径，信道徽章照常可用：
@@ -261,6 +262,9 @@ _API_DOWN_SEEN_EVENTS = ("UserPromptSubmit", "SessionStart:startup")
 # this long after the hook began. Past it the briefing waits for the next prompt.
 _OWED_FETCH_TIMEOUT_SECS = 2.0
 _OWED_DEADLINE_SECS = 3.5
+# An owed resume whose context already holds the brief, with nothing changed since:
+# the start said what it could not inject comes once the service is up, so this closes it.
+_OWED_NOTHING_NEW = "[AI Team OS] 服务已就绪；本会话已有启动内容，无新增。"
 
 
 def _user_notice():
@@ -309,19 +313,57 @@ def _api_down(notice, payload: dict, cwd: str) -> int:
     return 0
 
 
-def _deliver_owed_start(notice, owed: dict, payload: dict, cwd: str, audit) -> str:
-    """Show this session's start that could not reach the API, as that start would have.
+def _take_owed(notice, session_id: str):
+    """Take the owed start for this delivery: a token for one caller, else None.
 
-    It takes this prompt's turn: the prompt's own notices wait one prompt. An
-    API still unreachable within the starting grace stays quiet (the start said
-    it is starting); after it, E01. The start stays owed until its briefing is
-    delivered, or until OWED_ATTEMPTS prompts ran out of time on a slow API.
+    A notice module from before taking (a half-updated install) settles it at
+    once instead, as it always did; its token is True and cannot be given back.
+    """
+    take = getattr(notice, "take_start_owed", None)
+    if take is None:
+        return True if notice.claim_start_owed("cc", session_id) else None
+    return take("cc", session_id)
+
+
+def _finish_owed(notice, taken, delivered: bool) -> None:
+    """Settle a taken owed start once its output reached the host, else owe it again."""
+    if taken is True or taken is None:
+        return
+    if delivered:
+        notice.settle_taken_owed(taken)
+    else:
+        notice.return_taken_owed(taken)
+
+
+def _brief_parts(built) -> tuple[str, bool]:
+    """(context text, complete) of what the start builder returned, this version's or an older one's."""
+    if isinstance(built, str):
+        return built, True
+    return str(getattr(built, "text", "") or ""), bool(getattr(built, "complete", True))
+
+
+def _deliver_owed_start(notice, owed: dict, payload: dict, cwd: str, audit, reader: str = "",
+                        explicit_project: str = "") -> str:
+    """Show what this session's owed start still owes, as that start would have.
+
+    A start that never reached the API owes all of it: this prompt's turn goes to
+    the start (its own notices wait one prompt). A start that reached it but
+    could not fetch a brief section owes only that (``fill``): it comes with this
+    prompt's own notices. An API still unreachable within the starting grace
+    stays quiet (the start said it is starting); after it, E01. The owed start is
+    taken before the output and settled once that output is written, given back
+    when it is not; a prompt that runs out of time, or still cannot fetch every
+    section, counts a miss (OWED_ATTEMPTS misses put it on hold, never drop it).
     Returns the audit reason, named as the Codex entry names it.
     """
     deadline = time.monotonic() + _OWED_DEADLINE_SECS
     session_id = str(payload.get("session_id") or "")
+    fill = owed.get("fill") is True
 
     def _fetch():
+        if fill:  # the start showed its notices; these are this prompt's own
+            return notice.fetch_pending("cc", "UserPromptSubmit", "", payload, reader=reader,
+                                        project_id=explicit_project, timeout=_PENDING_TIMEOUT_SECS)
         return notice.fetch_pending("cc", "SessionStart", owed["source"], payload,
                                     timeout=_OWED_FETCH_TIMEOUT_SECS)
 
@@ -343,25 +385,41 @@ def _deliver_owed_start(notice, owed: dict, payload: dict, cwd: str, audit) -> s
     built: list = []
     if start is not None:
         worker = threading.Thread(
-            target=lambda: built.append(start.startup_context(payload, owed["source"])), daemon=True,
+            target=lambda: built.append(start.startup_context(payload, "resume" if fill else owed["source"])),
+            daemon=True,
         )
         worker.start()
         worker.join(max(0.0, deadline - time.monotonic()))
-    delivered = bool(built) and notice.claim_start_owed("cc", session_id)
-    if delivered:
-        user_text, model_text, delivery_ids = start.with_notices(built[0], pending)
-    else:
-        if not built:
-            notice.miss_start_owed("cc", session_id)
+    brief = built[0] if built else None
+    if brief is None:  # out of time, or the API could not place the session yet
+        notice.miss_start_owed("cc", session_id)
         if pending is None:
             return "owed_start_deferred"
-        # No briefing this time (out of time, or another run delivered it): the notices go now.
-        user_text, model_text, delivery_ids = pending.user_text, pending.model_text, pending.delivery_ids
+        count = notice.emit("cc", "UserPromptSubmit", user_text=pending.user_text,
+                            model_text=pending.model_text, delivery_ids=pending.delivery_ids)
+        audit.update(output_chars=count)
+        return "notification_emitted" if count else "no_notice"
+    text, complete = _brief_parts(brief)
+    if not text and complete and not fill:
+        text = _OWED_NOTHING_NEW
+    taken = _take_owed(notice, session_id)
+    if taken is None:  # another prompt delivered it meanwhile: the notices go alone
+        text = ""
+    user_text, model_text, delivery_ids = start.with_notices(text, pending)
     count = notice.emit("cc", "UserPromptSubmit", user_text=user_text, model_text=model_text,
                         delivery_ids=delivery_ids)
     audit.update(output_chars=count)
-    if delivered:
-        return "owed_start_delivered"
+    written = bool(count) or not (user_text or model_text)
+    if taken is not None:
+        _finish_owed(notice, taken, written and (complete or not fill))
+        if written:
+            keep = getattr(start, "keep_brief", None)
+            if keep is not None:  # a whole brief short of a section owes the section as a fill
+                keep(notice, payload, brief, owe=not fill)
+            if not complete and fill:
+                notice.miss_start_owed("cc", session_id)
+            if text:
+                return "owed_start_delivered"
     return "notification_emitted" if count else "no_notice"
 
 
@@ -433,7 +491,7 @@ def _run(audit) -> str:
     audit.update(stage="fetch_pending")
     owed = notice.start_owed("cc", str(payload.get("session_id") or ""))
     if owed is not None:
-        return _deliver_owed_start(notice, owed, payload, cwd, audit)
+        return _deliver_owed_start(notice, owed, payload, cwd, audit, reader, explicit_project)
 
     def _fetch():
         return notice.fetch_pending("cc", "UserPromptSubmit", "", payload, reader=reader,

@@ -127,7 +127,7 @@ def render(snapshot: dict[str, Any]) -> str:
     名字、标题、意图都是 agent 写的文本，逐字段过 clean_text 压成单行、截到 _FIELD_CHARS 再拼：
     换行能伪造出额外的条目行，Unicode C 类字符（RLO、零宽字符）让看到的与读到的不一致。
 
-    任务墙不在这里渲染：同一次注入前面的会话简报带着实时的任务墙摘要。快照里的
+    任务墙不在这里渲染：同一次注入前面的会话简报带着实时的任务墙计数。快照里的
     open_tasks（新建倒序的前 10 条 running + pending，实际上全是最新的 running）照采
     留档，但当年渲染成「未完成任务（10）」读起来像全墙只有 10 条，已停用。
     """
@@ -161,7 +161,7 @@ def render(snapshot: dict[str, Any]) -> str:
             )
         lines.append("")
     lines.append(
-        "以上是压缩那一刻 OS 库里的实况，不是回忆；任务墙以上方简报里的任务墙摘要为准。"
-        "要细节请用 task_memo_read / briefing_list / task_list_project 现查，别凭这段摘要推断。"
+        "以上是压缩那一刻 OS 库里的实况，不是回忆；任务墙条数以上方简报里的计数为准，明细用 task_list_project 现查。"
+        "要细节请用 task_memo_read / briefing_list 现查，别凭这段摘要推断。"
     )
     return "\n".join(lines)

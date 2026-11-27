@@ -978,6 +978,40 @@ else
   fail I33 "scripts/check_workflow_assets.py 缺失 —— 工作流资产备份失去机检"
 fi
 
+# ── I34: 会话启动不取团队列表（事故: 启动简报逐个列出所有项目的活跃团队名 session-<id>，接手的
+#        会话拿它做不了任何事，还把别的项目有哪些会话在线告诉了当前会话；为它每次启动要把全部团队
+#        拉 2 到 3 次。2026-11-25 维护者裁定整段删除、不留数量，探活改走 /api/health；任务 f6f3e59d，
+#        设计见 docs/session-brief-slim-design.md §4.4）。会话启动 hook（Claude Code 两份副本与
+#        Codex 的启动入口）的字符串字面量里不得出现 /api/teams：不取，也就渲染不出来。
+#        边界：运行时拼出来的路径看不见，靠审查。──
+I34_OUT="$(python3 - <<'EOF'
+import ast, sys
+
+START_HOOKS = ("plugin/hooks/session_bootstrap.py", "src/aiteam/hooks/session_bootstrap.py",
+               "plugin/harness/codex/hooks/session_bootstrap_codex.py")
+problems = []
+for path in START_HOOKS:
+    try:
+        tree = ast.parse(open(path, encoding="utf-8").read(), filename=path)
+    except (OSError, SyntaxError, UnicodeError) as exc:
+        problems.append(f"{path}: 读不了或解析失败（{exc}）")
+        continue
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Constant) and isinstance(node.value, str) and "/api/teams" in node.value:
+            problems.append(f"{path}:{node.lineno}: 会话启动取了团队列表（{node.value[:60]!r}）")
+if problems:
+    print("\n".join(problems))
+    sys.exit(1)
+print(f"{len(START_HOOKS)} 个会话启动 hook 不取 /api/teams")
+EOF
+)"
+if [ $? -eq 0 ]; then
+  ok I34 "会话启动不取团队列表（${I34_OUT}）"
+else
+  fail I34 "会话启动 hook 又在取团队列表（启动简报不再列团队，探活用 /api/health）:
+$I34_OUT"
+fi
+
 echo
 if [ "$FAIL" -eq 1 ]; then
   echo "结论: ❌ 存在红线违规，禁止提交/发布。修复后重跑 bash scripts/check_invariants.sh"

@@ -11,6 +11,11 @@ session_bootstrap 原样递回给 Leader。快照内容由**服务端**从库里
 负责报信——这样 hook 保持纯 stdlib、单次 HTTP，也不会因为 hook 少查一样东西
 就把检查点做残。
 
+它还先让本会话的简报送达记录换代（user_notice.reset_brief_state）：压缩会把上下文里的
+简报一并压掉，压缩后的启动 hook 万一没跑成，记录也不能再说「已经发过」；换代而不是删
+文件，正在写回旧代的恢复 hook 才会放弃（docs/session-brief-slim-design.md §4.3）。这一步
+纯本地，不等 OS；旧版 user_notice（装了一半）没有这个函数时跳过，检查点照存。
+
 jsonl 保留为离线痕迹：OS 没起来时它是唯一的记录。它是 OS 写的东西，所以落在 OS
 数据目录（hook_core 路径段），不再写进宿主的配置目录；没有数据目录就不记（运行期
 不建目录）。同时补记 ``raw_bytes``——
@@ -45,6 +50,23 @@ def _hook_core():
         return module
     except Exception:
         sys.modules.pop("hook_core", None)
+        return None
+
+
+def _user_notice():
+    """Load the shared notice module next to this file (the brief record); None if it cannot load."""
+    module = sys.modules.get("user_notice")
+    if module is not None:
+        return module
+    try:
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "user_notice.py")
+        spec = importlib.util.spec_from_file_location("user_notice", path)
+        module = importlib.util.module_from_spec(spec)
+        sys.modules["user_notice"] = module
+        spec.loader.exec_module(module)
+        return module
+    except Exception:
+        sys.modules.pop("user_notice", None)
         return None
 
 
@@ -103,6 +125,9 @@ def main():
             except (json.JSONDecodeError, TypeError):
                 pass
 
+        reset = getattr(_user_notice(), "reset_brief_state", None)
+        if reset is not None and isinstance(session_id, str):
+            reset("cc", session_id)
         record["checkpoint_saved"] = _save_checkpoint(session_id, record["trigger"], cwd)
 
         # Offline trace: the only record when the OS is not running.

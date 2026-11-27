@@ -21,7 +21,7 @@ from pathlib import Path
 import pytest
 
 from ._notice_fakes import age_owed_starts, hook_env, local_records, owed_starts
-from .test_owed_start import E01_ZH, STARTING_ZH, _context, _load, _prompt, _start
+from .test_owed_start import BRIEF, E01_ZH, STARTING_ZH, _context, _load, _prompt, _start
 
 
 @pytest.fixture()
@@ -136,7 +136,7 @@ def test_slow_live_api_defers_start_and_next_prompt_restores_original_source(hom
     gate.unlink()
     prompt, elapsed = _prompt(home, env)
     assert elapsed < 5
-    assert 'Leader简报' in _context(prompt)
+    assert BRIEF in _context(prompt)
     assert 'SLOW-DIRECTION' in _context(prompt)
     assert ('SLOW-CHECKPOINT' in _context(prompt)) is (source == 'compact')
     assert prompt['systemMessage'] == '[AI Team OS] RECOVERED'
@@ -144,7 +144,7 @@ def test_slow_live_api_defers_start_and_next_prompt_restores_original_source(hom
     assert (body['event'], body['source']) == ('SessionStart', source)
     assert not owed_starts(home)
     again, _ = _prompt(home, env)
-    assert 'Leader简报' not in _context(again)
+    assert BRIEF not in _context(again)
     assert not any(row.get('catalog_id') == 'api_down' for row in local_records(home))
 
 
