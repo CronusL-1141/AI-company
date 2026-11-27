@@ -17,6 +17,15 @@ const session = (id, state, extra = {}) => ({ name: id, session_id: id, model: '
   started_at: '2026-10-01T10:00:00Z', last_active_at: '2026-10-13T10:00:00Z',
   in_flight_tasks: 0, in_flight_task_ids: [], ...extra });
 
+const finished = (team) => team.status === 'completed' || team.status === 'archived';
+const runKind = (team) => team.config?.kind === 'session' || /^session-[0-9a-f]{8}$/.test(team.name) ? 'session'
+  : team.config?.kind === 'workflow' || team.name.startsWith('workflow-') ? 'workflow' : 'team';
+function sessionRunsFrom(teams) {
+  const items = teams.filter((team) => team.project_id === project.id && finished(team))
+    .map((team) => ({ kind: runKind(team), team, run: null, session: null, has_subagents: false }));
+  return { items, total: items.length, next_cursor: null, complete: true };
+}
+
 function harness(options = {}) {
   const sessions = options.sessions ?? [session('current-codex-session', 'busy')];
   // Mirrors the summary route: leaders are the live busy sessions, sessions are capped
@@ -42,6 +51,12 @@ function harness(options = {}) {
     '@/api/projects': { useProject: () => result({ data: project }),
       useProjectSummary: () => ({ ...result(summary, options.error), isLoading: options.loading ?? false }) },
     '@/api/teams': { useTeams: () => result({ data: options.teams ?? [] }) },
+    // Finished teams come paged from /api/projects/{id}/session-runs; built here from
+    // the same team fixtures the page used to filter client-side.
+    '@/api/execution': { useProjectSessionRuns: (projectId, cursor, only) => {
+      calls.push(['session-runs', projectId, cursor ?? null, only]);
+      return result(options.sessionRuns ?? sessionRunsFrom(options.teams ?? []));
+    } },
     '@/api/workflows': { useWorkflows: () => result([]), useWorkflowAgents: () => result([]),
       useWorkflow: (wfId) => result(options.workflowRuns?.[wfId]) },
     '@/api/agents': { useAgents: () => result({ data: [] }), useDeleteAgent: () => mutation },
@@ -311,4 +326,53 @@ test('every status source the backend emits has its own evidence label', () => {
     const h = harness({ lang, sessions: [session('source-unrecognised', 'idle', { status_source: 'future_source' })] });
     assert.ok(h.render().includes(`${h.t.projectDetail.sessionStateSource}: ${h.t.projectDetail.sessionUnknown}`));
   }
+});
+
+// Finished sessions carry their summary from the server: subagent count, active time,
+// output (Leader and subagents never added), the strip, last activity (read off the
+// members, never "not recorded"), and the entry to the session's lanes.
+test('session history rows show the summary, last activity and the lane entry in both languages', () => {
+  const team = (id, sid) => ({ id, name: `session-${sid.slice(0, 8)}`, project_id: project.id, status: 'completed',
+    config: { kind: 'session', owner_session_id: sid }, created_at: '2026-11-15T03:01:00Z' });
+  const summary = (sid, count, extra = {}) => ({ session_id: sid, dispatches_total: count, active_ms: 11_520_000,
+    leader_output_tokens: 9_300, subagent_output_tokens: count ? 204_000 : null, dispatches_attributed: count,
+    unattributed_reasons: {},
+    started_at: '2026-11-15T03:01:00Z', last_active_at: '2026-11-15T09:44:00Z', strip: [[0, 3], [5, 9]],
+    strip_buckets: 24, ...extra });
+  const workflow = { id: 'hist-wf', name: 'workflow-observed-run', project_id: project.id, status: 'completed',
+    config: { kind: 'workflow' }, created_at: '2026-09-29T04:16:00Z' };
+  const sessionRuns = { total: 37, next_cursor: 'page-2', complete: true, items: [
+    { kind: 'session', team: team('hist-long', '0c0c0c0c-long'), run: null, session: summary('0c0c0c0c-long', 5),
+      has_subagents: true },
+    { kind: 'session', team: team('hist-short', '0d0d0d0d-short'), run: null,
+      session: summary('0d0d0d0d-short', 0, { active_ms: 720_000 }), has_subagents: false },
+    { kind: 'session', team: team('hist-unmeasured', '0e0e0e0e-unmeasured'), run: null,
+      session: summary('0e0e0e0e-unmeasured', 2, { subagent_output_tokens: null, dispatches_attributed: 0,
+        unattributed_reasons: { not_yet_measured: 2 } }),
+      has_subagents: true },
+    { kind: 'workflow', team: workflow, run: { wf_id: 'observed-run', status: 'completed', agent_count: 4,
+      duration_ms: 1_789_000, completed_at: '2026-09-29T04:45:00Z' }, session: null, has_subagents: true },
+  ] };
+  for (const lang of ['zh', 'en']) {
+    const h = harness({ lang, sessionRuns });
+    const html = h.render();
+    assert.ok(html.includes([h.t.execution.historySubagents(5), h.t.execution.historyActive('3h 12m'),
+      h.t.execution.historySubagentOutput('204.0K')].join(' · ')), lang);
+    assert.ok(html.includes([h.t.execution.historyNoSubagents, h.t.execution.historyActive('12m 0s'),
+      h.t.execution.historyLeaderOutput('9.3K')].join(' · ')), lang);
+    // An unmeasured sum is not zero, and says how much of it is measured.
+    assert.ok(html.includes(h.t.execution.historySubagentOutput(h.t.execution.notMeasured)
+      + h.t.execution.historyCoverage(0, 2)), lang);
+    assert.ok(!html.includes(h.t.execution.historyCoverage(5, 5)), 'full coverage needs no note');
+    for (const sid of ['0c0c0c0c-long', '0d0d0d0d-short']) assert.ok(html.includes(`href="/sessions/${sid}"`));
+    assert.ok(html.includes('href="/workflows/observed-run"'));
+    assert.ok(!html.includes(h.t.projectDetail.sessionTimeUnknownEnd));
+    assert.ok(html.includes(`title="${h.t.projectDetail.sessionTimeRangeHint}"`));
+    assert.ok(html.includes(h.t.projectDetail.historyTeamsTitle(37)));
+    assert.match(html, new RegExp(`${h.t.projectDetail.historyTeams}</span><span[^>]*>37 `));
+    assert.ok(html.includes(h.t.execution.onlyWithSubagents) && html.includes(h.t.execution.nextPage));
+  }
+  const queried = harness({ sessionRuns });
+  queried.render();
+  assert.deepEqual(queried.calls.filter((call) => call[0] === 'session-runs')[0], ['session-runs', project.id, null, false]);
 });

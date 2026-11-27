@@ -43,6 +43,8 @@ SESSION_TABLES = frozenset({
     # where the gh login is, mirrored to the center (a second copy of a record that
     # cannot be rebuilt), never routed through it (filing must not wait for the center).
     "feedback_submissions",
+    # Dispatches, wakes and handbacks of this node's sessions, append-only.
+    "agent_dispatches",
 })
 
 SHARED_TABLES = frozenset({

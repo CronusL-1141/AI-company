@@ -24,7 +24,7 @@ AI Team OS is a shared operating layer for **Claude Code and Codex**. Keep tasks
 [![MCP](https://img.shields.io/badge/MCP-Protocol-orange)](https://modelcontextprotocol.io)
 [![Stars](https://img.shields.io/github/stars/CronusL-1141/AI-company?style=flat)](https://github.com/CronusL-1141/AI-company)
 
-**126** MCP tools · **274** REST endpoints · **25** dashboard pages · **25** agent templates · **42** ecosystem research tools · **34** machine-checked invariants
+**126** MCP tools · **277** REST endpoints · **26** dashboard pages · **25** agent templates · **42** ecosystem research tools · **34** machine-checked invariants
 
 ---
 
@@ -276,7 +276,7 @@ The database holds project-scoped tasks, memory, reports, channels and observati
 ### Five-Layer Technical Architecture
 
 ```
-Layer 5: Web Dashboard    - React 19 + TypeScript + Shadcn UI (25 pages)
+Layer 5: Web Dashboard    - React 19 + TypeScript + Shadcn UI (26 pages)
 Layer 4: CLI + REST API   — Typer + FastAPI
 Layer 3: Team Orchestrator — LangGraph StateGraph (optional extra — CLI graph execution only)
 Layer 2: Memory Manager   — SQLite-backed store + pure-Python BM25 retrieval
@@ -965,7 +965,7 @@ events; the total limit remains five.
 - [x] 8 structured meeting templates with keyword auto-select
 - [x] 25 professional Agent templates (23 base + 2 debate roles) with recommendation engine
 - [x] 4-layer defense rule system (37 rules) + behavioral enforcement
-- [x] Dashboard Command Center (React 19) - 25 pages including the `/workflows` swimlane, Workflow detail, the Ecosystem suite, `/usage` token attribution, `/usage/accounts` plan capacity, and Settings with model governance
+- [x] Dashboard Command Center (React 19) - 26 pages including the `/workflows` swimlane, Workflow detail, the Ecosystem suite, `/usage` token attribution, `/usage/accounts` plan capacity, and Settings with model governance
 - [x] 126 MCP tools across 20 modules
 - [x] CC Workflow observability layer (auto-tracking + /workflows dashboard + workflow_list / workflow_get / workflow_reconcile)
 - [x] Knowledge layer — zero-LLM reference graph + unified 3-arm RRF search (v1.8.0)
@@ -1018,7 +1018,7 @@ events; the total limit remains five.
 ```
 ai-team-os/
 ├── src/aiteam/
-│   ├── api/           - FastAPI REST endpoints (274 routes)
+│   ├── api/           - FastAPI REST endpoints (277 routes)
 │   ├── mcp/
 │   │   ├── server.py  — MCP server entry point
 │   │   └── tools/     - 20 tool modules (126 MCP tools)
@@ -1039,7 +1039,7 @@ ai-team-os/
 │   ├── agents/        - 25 Claude Code Agent templates (.md)
 │   ├── harness/codex/ - Independent Codex adapter, hook manifest and helpers
 │   └── .claude-plugin/ - Claude Code plugin manifest
-├── dashboard/         - React 19 frontend (25 pages)
+├── dashboard/         - React 19 frontend (26 pages)
 ├── scripts/           — preflight + machine-checked invariants (incl. README number check)
 ├── docs/              — Design documents + ecosystem recipes
 ├── tests/             - Unit, integration and end-to-end checks

@@ -22,6 +22,7 @@ from uuid import UUID
 
 from sqlalchemy.exc import IntegrityError
 
+from aiteam import ids as row_ids
 from aiteam.api import agent_context, leader_usage, workflow_ingest
 from aiteam.api.always_load import normalize_tool_name
 from aiteam.api.event_bus import EventBus
@@ -29,7 +30,9 @@ from aiteam.clock import ensure_utc, utc_now
 from aiteam.services import codex_rollout_usage, token_attribution, transcript_path
 from aiteam.services.agent_identity import pick_reusable_row
 from aiteam.services.agent_liveness import automatic_offline_at, source_activity_time
+from aiteam.services.dispatch_capture import DISPATCH_TOOLS, dispatch_records
 from aiteam.single_flight import BackgroundJob, KeyedSingleFlight
+from aiteam.storage.agent_dispatches import AgentDispatchRepository
 from aiteam.storage.repository import StorageRepository
 from aiteam.text_safety import clean_text
 from aiteam.types import (
@@ -2280,6 +2283,7 @@ class HookTranslator:
         target_agent = await self._resolve_agent(cc_agent_id, agent_name, session_id)
 
         await self._observe_exec_launch(payload, target_agent)
+        await self._record_dispatches(payload, target_agent)
 
         liveness_reason = None
         if target_agent:
@@ -2332,6 +2336,33 @@ class HookTranslator:
         if liveness_reason:
             result["liveness_reason"] = liveness_reason
         return result
+
+    async def _record_dispatches(self, payload: dict, caller) -> None:
+        """Dispatch, wake and handback records of this tool call (services.dispatch_capture).
+
+        Idempotent by id, so a redelivered event adds nothing. A failure is logged
+        and swallowed: recording never holds up the hook's reply.
+        """
+        if payload.get("tool_name") not in DISPATCH_TOOLS:
+            return
+        # Keyed by the activity row of this call, which the backfill reads back as well.
+        session_id = payload.get("session_id", "")
+        activity_id = None
+        if cc_call := self._cc_tool_use_id(payload):
+            activity_id = row_ids.cc_tool_activity_id(session_id, cc_call)
+        elif caller and (codex_call := self._codex_tool_call_id(payload)):
+            activity_id = row_ids.codex_tool_activity_id(caller.id, session_id, codex_call)
+        try:
+            records = dispatch_records(
+                payload, caller_agent_id=caller.id if caller else None,
+                activity_id=activity_id, at=self._event_time(),
+            )
+            if records:
+                repository = AgentDispatchRepository(self.repo.db_url)
+                for record in records:
+                    await repository.record(record)
+        except Exception:  # noqa: BLE001 - observation never blocks the hook
+            logger.warning("dispatch record failed for %s", payload.get("tool_name"), exc_info=True)
 
     @staticmethod
     def _cc_tool_use_id(payload: dict) -> str | None:

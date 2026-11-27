@@ -24,7 +24,7 @@ AI Team OS 是 **Claude Code 与 Codex 共享的工作底座**。任务、项目
 [![MCP](https://img.shields.io/badge/MCP-Protocol-orange)](https://modelcontextprotocol.io)
 [![Stars](https://img.shields.io/github/stars/CronusL-1141/AI-company?style=flat)](https://github.com/CronusL-1141/AI-company)
 
-**126** 个 MCP 工具 · **274** 个 REST 端点 · **25** 个 Dashboard 页面 · **25** 个 Agent 模板 · **42** 个生态研究工具 · **34** 项红线机检不变量
+**126** 个 MCP 工具 · **277** 个 REST 端点 · **26** 个 Dashboard 页面 · **25** 个 Agent 模板 · **42** 个生态研究工具 · **34** 项红线机检不变量
 
 ---
 
@@ -276,7 +276,7 @@ Codex native agents       -> Codex MCP / hook adapter /       |
 ### 五层技术架构
 
 ```
-Layer 5: Web Dashboard    — React 19 + TypeScript + Shadcn UI（25 个页面）
+Layer 5: Web Dashboard    — React 19 + TypeScript + Shadcn UI（26 个页面）
 Layer 4: CLI + REST API   — Typer + FastAPI
 Layer 3: Team Orchestrator — LangGraph StateGraph（可选 extra — 仅 CLI 图执行需要）
 Layer 2: Memory Manager   — 内置 SQLite 存储 + 纯 Python BM25 检索
@@ -952,7 +952,7 @@ API 地址，支持非默认端口。
 - [x] 8 种结构化会议模板，支持关键词自动匹配
 - [x] 25 个专业 Agent 模板（23 基础 + 2 辩论角色），含推荐引擎
 - [x] 四层防线规则体系（37 条规则）+ 行为强制
-- [x] Dashboard 指挥中心（React 19）— 25 个页面，含 `/workflows` 泳道、Workflow 详情、Ecosystem 套件、`/usage` 用量归因、`/usage/accounts` 套餐可用量与模型治理 Settings
+- [x] Dashboard 指挥中心（React 19）— 26 个页面，含 `/workflows` 泳道、Workflow 详情、Ecosystem 套件、`/usage` 用量归因、`/usage/accounts` 套餐可用量与模型治理 Settings
 - [x] 126 个 MCP 工具，分布在 20 个模块中
 - [x] CC Workflow 观测层（自动追踪 + /workflows Dashboard + workflow_list / workflow_get / workflow_reconcile）
 - [x] 知识层——零 LLM 引用图谱 + 三臂 RRF 统一检索（v1.8.0）
@@ -1005,7 +1005,7 @@ API 地址，支持非默认端口。
 ```
 ai-team-os/
 ├── src/aiteam/
-│   ├── api/           — FastAPI REST 端点（274 条路由）
+│   ├── api/           — FastAPI REST 端点（277 条路由）
 │   ├── mcp/
 │   │   ├── server.py  — MCP 服务器入口
 │   │   └── tools/     — 20 个工具模块（共 126 个 MCP 工具）
@@ -1021,7 +1021,7 @@ ai-team-os/
 │   ├── agents/        — 25 个 Claude Code Agent 模板（.md）
 │   ├── harness/codex/ — 独立 Codex 适配器、Hook 清单与 helper
 │   └── .claude-plugin/ — Claude Code 插件清单
-├── dashboard/         — React 19 前端（25 个页面）
+├── dashboard/         — React 19 前端（26 个页面）
 ├── scripts/           — 预检 + 红线不变量机检（含 README 数字机检）
 ├── docs/              — 设计文档 + 生态集成配方
 ├── tests/             — 单测、集成与端到端检查

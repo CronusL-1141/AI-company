@@ -12,6 +12,8 @@ const TITLE_KEYS: Array<[string, Exclude<keyof NavTitles, 'label'>]> = [
   ['/usage/accounts', 'accountUsage'],
   ['/agent-live', 'agentLive'],
   ['/projects', 'projects'],
+  // A session's lanes are reached from its project (no global entry, by design).
+  ['/sessions', 'projects'],
   ['/tasks', 'tasks'],
   ['/events', 'events'],
   ['/meetings', 'meetings'],

@@ -29,6 +29,7 @@ from aiteam.sync.context import current_origin
 from aiteam.types import (
     Agent,
     AgentActivity,
+    AgentDispatch,
     AgentStatus,
     AttributionExclusion,
     ChannelMessage,
@@ -38,6 +39,8 @@ from aiteam.types import (
     DataSource,
     DataSourceKind,
     DemoResult,
+    DispatchKind,
+    DispatchSource,
     EcosystemDeepReview,
     EcosystemDeepReviewStatus,
     EcosystemIndexDiff,
@@ -280,6 +283,9 @@ class AgentModel(OriginNodeMixin, Base):
             sqlite_where=text("cc_tool_use_id IS NOT NULL AND cc_tool_use_id != ''"),
             postgresql_where=text("cc_tool_use_id IS NOT NULL AND cc_tool_use_id != ''"),
         ),
+        # The execution lanes start every read from a session's agents
+        # (aiteam.storage.lane_queries); existing databases get it from INDEXES_TO_ENSURE.
+        Index("ix_agents_session_id", "session_id"),
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
@@ -831,6 +837,54 @@ class AgentActivityModel(OriginNodeMixin, Base):
             status=activity.status,
             error=activity.error,
             turn_id=activity.turn_id,
+        )
+
+
+class AgentDispatchModel(OriginNodeMixin, Base):
+    """Dispatches, wakes and handbacks, one row per completed tool call (append-only).
+
+    Written by the tool-completion hook (aiteam.services.dispatch_capture) and, for
+    history, by scripts/backfill_agent_dispatches.py. Ids derive from the session,
+    the kind and the host's call id, so a redelivered hook event or a second backfill
+    run adds nothing. Never deleted, like the agent rows it describes.
+    See docs/subagent-execution-lanes-design.md §6.7.
+    """
+
+    __tablename__ = "agent_dispatches"
+    __table_args__ = (
+        Index("ix_agent_dispatches_session_time", "session_id", "occurred_at"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    session_id: Mapped[str] = mapped_column(String(100), nullable=False)
+    kind: Mapped[str] = mapped_column(String(16), nullable=False)
+    call_id: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    caller_agent_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    subject_host_id: Mapped[str | None] = mapped_column(String(100), nullable=True, index=True)
+    harness: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    title: Mapped[str] = mapped_column(String(200), nullable=False, default="")
+    agent_type: Mapped[str] = mapped_column(String(100), nullable=False, default="")
+    model: Mapped[str] = mapped_column(String(100), nullable=False, default="")
+    body_head: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    occurred_at: Mapped[datetime] = mapped_column(UtcDateTime, nullable=False)
+    source: Mapped[str] = mapped_column(String(16), nullable=False, default="hook")
+
+    def to_pydantic(self) -> AgentDispatch:
+        return AgentDispatch(
+            id=self.id,
+            origin_node=self.origin_node or "",
+            session_id=self.session_id,
+            kind=DispatchKind(self.kind),
+            call_id=self.call_id,
+            caller_agent_id=self.caller_agent_id,
+            subject_host_id=self.subject_host_id,
+            harness=HarnessId(self.harness) if self.harness else None,
+            title=self.title or "",
+            agent_type=self.agent_type or "",
+            model=self.model or "",
+            body_head=self.body_head or "",
+            occurred_at=self.occurred_at,
+            source=DispatchSource(self.source),
         )
 
 

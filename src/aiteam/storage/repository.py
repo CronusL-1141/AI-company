@@ -18,7 +18,7 @@ from collections.abc import Collection
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, NamedTuple
-from uuid import NAMESPACE_URL, uuid4, uuid5
+from uuid import uuid4
 
 from sqlalchemy import (
     Integer,
@@ -4202,9 +4202,7 @@ class StorageRepository:
         """
         if not agent_id or not session_id or not tool_call_id or not tool_name:
             raise ValueError("A Codex tool activity requires explicit call identity")
-        activity_id = str(uuid5(NAMESPACE_URL, json.dumps([
-            "aiteam:codex-tool-activity:v1", agent_id, session_id, tool_call_id,
-        ], separators=(",", ":"))))
+        activity_id = row_ids.codex_tool_activity_id(agent_id, session_id, tool_call_id)
         now = utc_now()
         conflict: IntegrityError | None = None
         try:
@@ -4278,9 +4276,7 @@ class StorageRepository:
             raise ValueError("A Claude Code tool activity requires explicit call identity")
         if phase not in ("start", "complete", "fail"):
             raise ValueError(f"Unknown tool activity phase: {phase!r}")
-        activity_id = str(uuid5(NAMESPACE_URL, json.dumps([
-            "aiteam:cc-tool-activity:v1", session_id, tool_use_id,
-        ], separators=(",", ":"))))
+        activity_id = row_ids.cc_tool_activity_id(session_id, tool_use_id)
         at = ensure_utc(at)
         finished = phase != "start"
         status = {"start": "running", "complete": "completed", "fail": "error"}[phase]

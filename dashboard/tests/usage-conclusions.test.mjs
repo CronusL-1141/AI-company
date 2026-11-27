@@ -34,6 +34,7 @@ for (const lang of ['zh', 'en']) {
       '@/lib/datetime': { formatDateTimeCompact: (value) => value },
       '@/i18n': { useT: () => dictionary },
       '@/api/usage': usage,
+      './unattributedReasons': compile('../src/components/usage/unattributedReasons.ts'),
     });
     const ref = { path: 'leader_session', harness: 'codex' };
     const refusal = 'codex_parser_rejected:identity_mismatch';

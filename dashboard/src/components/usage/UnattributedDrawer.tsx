@@ -4,6 +4,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { cn } from '@/lib/utils';
 import { formatDateTimeCompact } from '@/lib/datetime';
 import { useT } from '@/i18n';
+import { unattributedReasonLabel } from './unattributedReasons';
 import {
   coverageRowKey,
   harnessLabelNeeded,
@@ -70,26 +71,6 @@ export function UnattributedDrawer({ report, samples, focus, onFocusChange }: Un
   // 默认全部展开：这一块的价值在于被读到，折叠起来等于没有。
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
 
-  const label: Record<Exclude<UnattributedCode, `codex_parser_rejected:${string}`>, { name: string; hint: string }> = {
-    no_transcript_path: { name: t.usage.reasonNoPath, hint: t.usage.reasonNoPathHint },
-    transcript_gone: { name: t.usage.reasonGone, hint: t.usage.reasonGoneHint },
-    not_yet_measured: { name: t.usage.reasonNotMeasured, hint: t.usage.reasonNotMeasuredHint },
-    by_design: { name: t.usage.reasonByDesign, hint: t.usage.reasonByDesignHint },
-    self_report_absent: {
-      name: t.usage.reasonSelfReportAbsent,
-      hint: t.usage.reasonSelfReportAbsentHint,
-    },
-    multi_task_unsplittable: { name: t.usage.reasonMultiTask, hint: t.usage.reasonMultiTaskHint },
-    harness_unsupported: {
-      name: t.usage.reasonHarnessUnsupported,
-      hint: t.usage.reasonHarnessUnsupportedHint,
-    },
-    transcript_archived: { name: t.usage.reasonArchived, hint: t.usage.reasonArchivedHint },
-    in_flight: { name: t.usage.reasonInFlight, hint: t.usage.reasonInFlightHint },
-    api_error_only: { name: t.usage.reasonApiErrorOnly, hint: t.usage.reasonApiErrorOnlyHint },
-    no_usage_lines: { name: t.usage.reasonNoUsageLines, hint: t.usage.reasonNoUsageLinesHint },
-    codex_rollout_not_found: { name: t.usage.reasonRolloutNotFound, hint: t.usage.reasonRolloutNotFoundHint },
-  };
   const recoverLabel: Record<Recoverability, string> = {
     recoverable: t.usage.recoverable,
     unrecoverable: t.usage.unrecoverable,
@@ -154,9 +135,7 @@ export function UnattributedDrawer({ report, samples, focus, onFocusChange }: Un
           const count = counts[code] ?? 0;
           const refused = code.startsWith('codex_parser_rejected:');
           const kind = refused ? 'investigate' : RECOVERABILITY[code as keyof typeof RECOVERABILITY] ?? 'unrecoverable';
-          const reasonLabel = refused
-            ? { name: t.usage.reasonParserRejected(code.slice('codex_parser_rejected:'.length)), hint: t.usage.reasonParserRejectedHint }
-            : label[code as keyof typeof label];
+          const reasonLabel = unattributedReasonLabel(t, code);
           const rows = drillable ? (samples?.samples?.[code] ?? []) : [];
           const open = !collapsed[code];
           return (

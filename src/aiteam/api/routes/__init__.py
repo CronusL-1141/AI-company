@@ -15,6 +15,7 @@ from aiteam.api.routes.context import router as context_router
 from aiteam.api.routes.decisions import router as decisions_router
 from aiteam.api.routes.ecosystem import router as ecosystem_router
 from aiteam.api.routes.events import router as events_router
+from aiteam.api.routes.execution import router as execution_router
 from aiteam.api.routes.external_exec import router as external_exec_router
 from aiteam.api.routes.feedback import router as feedback_router
 from aiteam.api.routes.fleet import router as fleet_router
@@ -96,6 +97,7 @@ ROUTERS: tuple[APIRouter, ...] = (
     watchdog_router,
     ecosystem_router,
     workflows_router,
+    execution_router,
     tools_router,
     usage_router,
     pricing_router,

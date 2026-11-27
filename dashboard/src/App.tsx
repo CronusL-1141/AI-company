@@ -6,6 +6,7 @@ import { ErrorBoundary } from '@/components/shared/ErrorBoundary';
 import { DashboardPage } from '@/pages/DashboardPage';
 import { ProjectsPage } from '@/pages/ProjectsPage';
 import { ProjectDetailPage } from '@/pages/ProjectDetailPage';
+import { SessionLanesPage } from '@/pages/SessionLanesPage';
 import { TasksPage } from '@/pages/TasksPage';
 import { EventsPage } from '@/pages/EventsPage';
 import { MeetingsPage } from '@/pages/MeetingsPage';
@@ -50,6 +51,7 @@ function AppWithLanguage() {
               <Route index element={<ErrorBoundary><DashboardPage /></ErrorBoundary>} />
               <Route path="projects" element={<ErrorBoundary><ProjectsPage /></ErrorBoundary>} />
               <Route path="projects/:projectId" element={<ErrorBoundary><ProjectDetailPage /></ErrorBoundary>} />
+              <Route path="sessions/:sessionId" element={<ErrorBoundary><SessionLanesPage /></ErrorBoundary>} />
               <Route path="tasks" element={<ErrorBoundary><TasksPage /></ErrorBoundary>} />
               <Route path="events" element={<ErrorBoundary><EventsPage /></ErrorBoundary>} />
               <Route path="meetings" element={<ErrorBoundary><MeetingsPage /></ErrorBoundary>} />
