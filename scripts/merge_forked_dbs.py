@@ -129,6 +129,7 @@ CLEARED = {
     "account_plan_summaries": "派生缓存，各节点首次读取时按自己的分区重建",
     "account_plan_cycle_requests": "派生缓存，随额度汇总一起重建",
     "governance_lease": "某个 API 进程的治理租约，启动时重新认领",
+    "usage_projection_cursors": "按合并前各库的事实编号记的投影位置，合并后编号重排；启动时从当前末尾重新起算",
 }
 
 # Sync bookkeeping that must be empty on both sides: a database that already took part

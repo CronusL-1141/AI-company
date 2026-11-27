@@ -2859,6 +2859,49 @@ class CodexUsageSourceCursorModel(Base):
     payload: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
 
 
+class UsageTimeBucketModel(OriginNodeMixin, Base):
+    """The time-bucketed usage ledger (types.UsageBucket; docs/usage-overview-design.md §4).
+
+    A ledger, not a cache: once the host deletes a Claude Code transcript, its rows
+    here are the only record of when that usage happened. Nothing deletes or zeroes
+    a row; a writer compares and inserts or overwrites (aiteam.storage.usage_buckets).
+    ``source_id`` is the agents row for Claude Code and the thread for Codex.
+    ``harness`` and ``project_id`` are copied from the source when written.
+    """
+
+    __tablename__ = "usage_time_buckets"
+    __table_args__ = (Index("ix_usage_time_buckets_bucket_epoch", "bucket_epoch"),)
+
+    source_id: Mapped[str] = mapped_column(String(256), primary_key=True)
+    bucket_epoch: Mapped[int] = mapped_column(Integer, primary_key=True)
+    model: Mapped[str] = mapped_column(String(256), primary_key=True)
+    service_tier: Mapped[str] = mapped_column(String(256), primary_key=True)
+    input_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    output_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    cache_creation_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    cache_read_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    requests: Mapped[int] = mapped_column(Integer, nullable=False)
+    harness: Mapped[str] = mapped_column(String(20), nullable=False)
+    project_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    measured_at: Mapped[datetime] = mapped_column(UtcDateTime, nullable=False)
+
+
+class UsageProjectionCursorModel(Base):
+    """How far a projection into usage_time_buckets has consumed its journal, by name.
+
+    The Codex projection reads ``codex_usage_observations`` by ``seq`` and commits
+    this position with the buckets it wrote, so a fact is projected once even across
+    a crash. ``seq`` numbers facts in this database only, so the position never
+    leaves the node.
+    """
+
+    __tablename__ = "usage_projection_cursors"
+
+    name: Mapped[str] = mapped_column(String(32), primary_key=True)
+    seq: Mapped[int] = mapped_column(Integer, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(UtcDateTime, nullable=False)
+
+
 class TaskCreateBatchModel(OriginNodeMixin, Base):
     """An atomic task batch's idempotency receipt, separate from mutable project config."""
 

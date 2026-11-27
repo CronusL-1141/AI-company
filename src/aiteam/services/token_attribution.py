@@ -15,6 +15,10 @@ agents 表此前只有"上下文水位"口径（ctx_tokens/ctx_pct），**没有
 回写 model 字段**（2026-07-07 铁律：未知就空着，不写死型号）。
 
 累加算法是本模块唯一容易做错的地方，单独说明见 :func:`parse_transcript_usage`。
+
+同一遍解析还按 15 分钟的 UTC 桶分出用量（分时账本，docs/usage-overview-design.md §4.3）：
+结果里的 ``buckets`` 是 :data:`aiteam.usage_tally.BucketRow` 的列表，各桶之和与四层
+累计逐列相等（没有时间戳的请求除外，另计在 ``unbucketed_requests``）。
 """
 
 from __future__ import annotations
@@ -23,13 +27,14 @@ import json
 import logging
 import os
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 # 合成行标记的**唯一**定义在 session_probe —— 它是最早正确处理这件事的地方
 # （read_session_model 一直显式跳过）。这里刻意 import 而不是再抄一份常量：
 # 一个字面量抄成两份，就会在其中一份忘记跳过时长出两种"模型识别"行为，而这
 # 恰好就是本函数被 §1.3 点名的那个缺陷。
 from aiteam.api.session_probe import SYNTHETIC_MODEL
+from aiteam.usage_tally import BucketKey, BucketTally, Layers, bucket_of_text
 
 logger = logging.getLogger(__name__)
 
@@ -105,12 +110,20 @@ _PREFILTER_TOKENS = (b'"usage"', b'"assistant"')
 _ANCHOR_BYTES = 64
 
 
-def _usage_row(raw: bytes) -> tuple[str, tuple[int, int, int, int], str] | None:
-    """One JSONL line -> ``(requestId, usage snapshot, real model)``, or None.
+class _UsageLine(NamedTuple):
+    """One billed assistant line: what the sums and the time buckets need from it."""
 
-    整份解析与增量游标共用的**唯一**行级判定，两条路径不可能各长各的。返回的
-    requestId 可能为空串（由调用方按字节偏移兜底成独立分组）；model 已剔除合成行
-    占位符，空串表示本行不更新型号。
+    request_id: str  # may be empty: the caller falls back to the line's byte offset
+    layers: Layers  # usage snapshot, in _USAGE_MAP order (= types.TOKEN_LAYERS)
+    model: str  # synthetic placeholder removed; empty = this line names no model
+    bucket: int | None  # the bucket of the line's timestamp, None when it has none
+    service_tier: str  # observed usage.service_tier, empty when absent
+
+
+def _usage_row(raw: bytes) -> _UsageLine | None:
+    """One JSONL line -> its :class:`_UsageLine`, or None.
+
+    整份解析与增量游标共用的**唯一**行级判定，两条路径不可能各长各的。
     """
     if not all(token in raw for token in _PREFILTER_TOKENS):
         return None
@@ -140,7 +153,14 @@ def _usage_row(raw: bytes) -> tuple[str, tuple[int, int, int, int], str] | None:
         return None
     model = str(raw_model) if raw_model else ""
     snapshot = tuple(int(usage.get(src) or 0) for src in _USAGE_MAP)
-    return str(row.get("requestId") or ""), snapshot, model  # type: ignore[return-value]
+    tier = usage.get("service_tier")
+    return _UsageLine(
+        request_id=str(row.get("requestId") or ""),
+        layers=snapshot,  # type: ignore[arg-type]
+        model=model,
+        bucket=bucket_of_text(row.get("timestamp")),
+        service_tier=tier if isinstance(tier, str) else "",
+    )
 
 
 def unmeasurable_reason(path: str | Path) -> str | None:
@@ -197,6 +217,8 @@ class TranscriptUsageCursor:
       到一半）不消费，下次从它的行首重读；
     * 每个 requestId 的末快照 + 四层累计：同一 requestId 的后续行（流式递增的
       output）跨两次推进也能正确替换，而不是相加；
+    * 分时桶：每个 requestId 在第一次出现时定下所在的桶（时间、型号、档位），之后的
+      快照只在原桶里替换数值（理由见 :mod:`aiteam.usage_tally`）；
     * 偏移前 64 字节的锚点：推进前核对，内容变了就整份重解析。
 
     判据的局限：文件被**原地改写**、长度没有变短、且锚点那 64 字节恰好没变时检测不
@@ -207,7 +229,7 @@ class TranscriptUsageCursor:
     非线程安全：同一个游标同时只能有一个调用方（调用方负责串行化）。
     """
 
-    __slots__ = ("_ident", "_offset", "_anchor", "_snapshots", "_totals", "_model")
+    __slots__ = ("_ident", "_offset", "_anchor", "_snapshots", "_totals", "_model", "_tally", "_unbucketed")
 
     def __init__(self) -> None:
         self._reset(None)
@@ -216,10 +238,12 @@ class TranscriptUsageCursor:
         self._ident = ident
         self._offset = 0
         self._anchor = b""
-        # requestId（或 _off<字节偏移>）-> 该次调用的最后一条 usage 快照
-        self._snapshots: dict[str, tuple[int, int, int, int]] = {}
+        # requestId（或 _off<字节偏移>）-> (该次调用所在的桶, 最后一条 usage 快照)
+        self._snapshots: dict[str, tuple[BucketKey | None, Layers]] = {}
         self._totals = [0, 0, 0, 0]
         self._model = ""
+        self._tally = BucketTally()
+        self._unbucketed = 0  # requests none of whose lines so far carried a timestamp
 
     @property
     def offset(self) -> int:
@@ -264,23 +288,33 @@ class TranscriptUsageCursor:
         return fh.read(len(self._anchor)) == self._anchor
 
     def _ingest(self, raw: bytes, offset: int) -> None:
-        parsed = _usage_row(raw)
-        if parsed is None:
+        line = _usage_row(raw)
+        if line is None:
             return
-        request_id, snapshot, model = parsed
         # 无 requestId 时退回**绝对字节偏移**，保证每行自成一组。不用行号：增量
         # 推进分批读，行号要么得额外持久化，要么在两批之间撞键、把两次调用误合并。
-        key = request_id or f"_off{offset}"
-        previous = self._snapshots.get(key)
+        key = line.request_id or f"_off{offset}"
+        snapshot = line.layers
         totals = self._totals
+        bucket, previous = self._snapshots.get(key, (None, None))
         if previous is not None:
             for i, value in enumerate(previous):
                 totals[i] -= value
         for i, value in enumerate(snapshot):
             totals[i] += value
-        self._snapshots[key] = snapshot
-        if model:
-            self._model = model
+        if bucket is not None:
+            self._tally.replace(bucket, previous, snapshot)  # type: ignore[arg-type]
+        elif line.bucket is not None:
+            # First line of this request that carries a time: that fixes its bucket.
+            bucket = (line.bucket, line.model, line.service_tier)
+            self._tally.count(bucket, snapshot)
+            if previous is not None:
+                self._unbucketed -= 1
+        elif previous is None:
+            self._unbucketed += 1
+        self._snapshots[key] = (bucket, snapshot)
+        if line.model:
+            self._model = line.model
 
     def _result(self) -> dict[str, Any] | None:
         if not self._snapshots:
@@ -296,6 +330,9 @@ class TranscriptUsageCursor:
         totals["model"] = self._model
         # 记下型号是怎么来的：transcript 定真 vs 别名兜底，事后可审计。
         totals["model_source"] = "transcript" if self._model else "unknown"
+        # 分时账本：同一遍解析分出的桶（usage_tally.BucketRow，纯值，能原样跨进程）。
+        totals["buckets"] = self._tally.rows()
+        totals["unbucketed_requests"] = self._unbucketed
         return totals
 
 

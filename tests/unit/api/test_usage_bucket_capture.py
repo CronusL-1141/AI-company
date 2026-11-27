@@ -1,0 +1,333 @@
+"""The time-bucketed usage ledger written by the live capture (docs/usage-overview-design.md §7 step 2).
+
+Every case goes through a production entry: the hook route (``POST /api/hooks/event``,
+real middleware and HookTranslator over a temporary SQLite file) for the main session
+and SubagentStop, and the reaper's re-measure cycle (its real parse child) for rows
+SubagentStop missed. Assertions read the SQLite file directly, across the persistence
+boundary. What they pin:
+
+* the buckets of a source add up to its agents row, layer by layer;
+* repeating a capture ten times, or after a restart (a new translator, whose cursor
+  starts from nothing), changes no row, not even ``measured_at``;
+* a streamed reply whose last line comes in a later capture counts once;
+* rows stay when the transcript is gone;
+* a project change relabels every row of the source.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import sqlite3
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import httpx
+import pytest
+import pytest_asyncio
+
+from aiteam.api import agent_context, debug_log, deps, middleware
+from aiteam.api import app as app_module
+from aiteam.api import event_bus as event_bus_module
+from aiteam.api.event_bus import EventBus
+from aiteam.api.hook_translator import HookTranslator
+from aiteam.api.routes import hooks
+from aiteam.api.state_reaper import StateReaper
+from aiteam.api.ws.manager import ConnectionManager
+from aiteam.clock import utc_now
+from aiteam.storage.connection import get_engine
+from aiteam.storage.repository import StorageRepository
+from aiteam.types import TOKEN_LAYERS
+from aiteam.usage_tally import bucket_epoch
+
+T0 = datetime(2026, 11, 20, 18, 0, tzinfo=UTC)
+COLUMNS = ("source_id", "bucket_epoch", "model", "service_tier", *TOKEN_LAYERS, "requests",
+           "harness", "project_id", "origin_node", "measured_at")
+
+
+def assistant(req: str, minute: float, *, out: int, inp: int = 3, cc: int = 50, cr: int = 900,
+              model: str = "claude-test-1") -> dict:
+    return {
+        "type": "assistant", "requestId": req,
+        "timestamp": (T0 + timedelta(minutes=minute)).isoformat().replace("+00:00", "Z"),
+        "message": {"role": "assistant", "model": model, "usage": {
+            "input_tokens": inp, "output_tokens": out, "cache_creation_input_tokens": cc,
+            "cache_read_input_tokens": cr, "service_tier": "standard",
+        }},
+    }
+
+
+def append(path: Path, *rows: dict) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a", encoding="utf-8") as fh:
+        fh.writelines(json.dumps(row) + "\n" for row in rows)
+    return path
+
+
+def epoch(minute: float) -> int:
+    return bucket_epoch((T0 + timedelta(minutes=minute)).timestamp())
+
+
+def bucket_rows(database: Path, source_id: str) -> list[tuple]:
+    with sqlite3.connect(database) as conn:
+        return conn.execute(
+            f"SELECT {', '.join(COLUMNS)} FROM usage_time_buckets WHERE source_id = ? "
+            "ORDER BY bucket_epoch, model, service_tier", (source_id,),
+        ).fetchall()
+
+
+def facts(rows: list[tuple]) -> dict[int, tuple]:
+    """bucket_epoch -> (four layers, requests) for single-model rows."""
+    return {row[1]: row[4:9] for row in rows}
+
+
+def row_layers(database: Path, agent_id: str) -> tuple:
+    with sqlite3.connect(database) as conn:
+        return conn.execute(
+            f"SELECT {', '.join(TOKEN_LAYERS)} FROM agents WHERE id = ?", (agent_id,),
+        ).fetchone()
+
+
+def assert_adds_up(database: Path, agent_id: str) -> None:
+    rows = bucket_rows(database, agent_id)
+    assert rows, "no buckets"
+    sums = tuple(sum(row[4 + i] for row in rows) for i in range(len(TOKEN_LAYERS)))
+    assert sums == row_layers(database, agent_id)
+
+
+class Stack:
+    """The production HTTP stack over one SQLite file; ``restart`` swaps in a fresh translator."""
+
+    def __init__(self, app, repo: StorageRepository, database: Path) -> None:
+        self.app, self.repo, self.database = app, repo, database
+        self.client = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test")
+        self.translator: HookTranslator | None = None
+        self.restart()
+
+    def restart(self) -> None:
+        """What a process restart does to the capture: every in-memory cursor and throttle is new."""
+        bus = EventBus(repo=self.repo)
+        self.translator = HookTranslator(repo=self.repo, event_bus=bus)
+        self.app.dependency_overrides.update({
+            deps.get_repository: lambda: self.repo,
+            deps.get_event_bus: lambda: bus,
+            deps.get_hook_translator: lambda: self.translator,
+        })
+
+    async def post(self, **payload) -> None:
+        response = await self.client.post("/api/hooks/event", json=payload)
+        assert response.status_code == 200, response.text
+        assert await self.translator.drain(timeout=30)
+
+
+@pytest_asyncio.fixture
+async def stack(tmp_path, monkeypatch):
+    monkeypatch.setattr(debug_log, "setup_debug_log", lambda: None)
+    monkeypatch.setattr(app_module, "_get_mcp_http_app", lambda: None)
+    monkeypatch.setattr(event_bus_module, "ws_manager", ConnectionManager())
+    monkeypatch.setattr(event_bus_module.cfg, "SLACK_WEBHOOK_URL", "")
+    monkeypatch.setattr(middleware, "_slow_hook_log", middleware._SlowHookLog())
+    monkeypatch.delenv(hooks.HOOK_RAW_DUMP_ENV, raising=False)
+    database = tmp_path / "buckets.sqlite"
+    url = f"sqlite+aiosqlite:///{database}"
+    repo = StorageRepository(db_url=url)
+    await repo.init_db()
+    app = app_module.create_app()
+    built = Stack(app, repo, database)
+    monkeypatch.setattr(deps, "_repository", repo)
+    try:
+        yield built
+    finally:
+        await built.translator.drain(timeout=10)
+        await built.client.aclose()
+        app.dependency_overrides.clear()
+        await get_engine(url).dispose()
+
+
+async def leader(repo: StorageRepository, session_id: str, *, project_id: str | None = "proj-a"):
+    agent = await repo.create_agent(team_id="team-leader", name="Leader", role="leader", source="hook",
+                                    session_id=session_id)
+    await repo.update_agent(agent.id, status="busy", project_id=project_id)
+    return agent
+
+
+def main_session(tmp_path: Path, session_id: str) -> Path:
+    return append(
+        tmp_path / f"{session_id}.jsonl",
+        {"type": "user", "message": {"role": "user", "content": "go"}},
+        assistant("req_a", 2, out=5),
+        assistant("req_a", 2.2, out=120),  # streamed: the later snapshot replaces the first
+        assistant("req_b", 9, out=300),
+        assistant("req_c", 17, out=40),
+    )
+
+
+def capture(session_id: str, transcript: Path, event: str = "Stop") -> dict:
+    return {"hook_event_name": event, "session_id": session_id, "transcript_path": str(transcript),
+            "cwd": str(transcript.parent)}
+
+
+# ------------------------------------------------------------------ main session
+
+
+@pytest.mark.asyncio
+async def test_main_session_capture_writes_buckets_that_add_up_to_the_row(stack, tmp_path):
+    row = await leader(stack.repo, "sess-buckets")
+    transcript = main_session(tmp_path, "sess-buckets")
+
+    await stack.post(**capture("sess-buckets", transcript))
+
+    rows = bucket_rows(stack.database, row.id)
+    assert facts(rows) == {epoch(0): (6, 420, 100, 1800, 2), epoch(15): (3, 40, 50, 900, 1)}
+    assert {(r[2], r[3], r[9], r[10], r[11]) for r in rows} == {
+        ("claude-test-1", "standard", "claude-code", "proj-a", ""),
+    }
+    assert_adds_up(stack.database, row.id)
+
+
+@pytest.mark.asyncio
+async def test_repeated_and_restarted_captures_change_no_row(stack, tmp_path):
+    row = await leader(stack.repo, "sess-repeat")
+    transcript = main_session(tmp_path, "sess-repeat")
+    await stack.post(**capture("sess-repeat", transcript))
+    first = bucket_rows(stack.database, row.id)
+    assert first
+
+    for i in range(10):
+        await stack.post(**capture("sess-repeat", transcript, ("SessionEnd", "PostCompact")[i % 2]))
+    assert bucket_rows(stack.database, row.id) == first  # measured_at included
+
+    stack.restart()  # the new cursor parses the whole file from the start
+    await stack.post(**capture("sess-repeat", transcript, "SessionStart"))
+    assert bucket_rows(stack.database, row.id) == first
+    assert_adds_up(stack.database, row.id)
+
+
+@pytest.mark.asyncio
+async def test_a_reply_finished_in_a_later_capture_counts_once(stack, tmp_path):
+    row = await leader(stack.repo, "sess-stream")
+    transcript = append(tmp_path / "sess-stream.jsonl", assistant("req_x", 14.9, out=3))
+    await stack.post(**capture("sess-stream", transcript))
+    assert facts(bucket_rows(stack.database, row.id)) == {epoch(0): (3, 3, 50, 900, 1)}
+
+    # The reply's last line is written after that capture, stamped in the next bucket.
+    append(transcript, assistant("req_x", 15.2, out=777), assistant("req_y", 16, out=8))
+    await stack.post(**capture("sess-stream", transcript, "PostCompact"))
+
+    assert facts(bucket_rows(stack.database, row.id)) == {
+        epoch(0): (3, 777, 50, 900, 1),
+        epoch(15): (3, 8, 50, 900, 1),
+    }
+    assert_adds_up(stack.database, row.id)
+
+
+@pytest.mark.asyncio
+async def test_rows_stay_when_the_transcript_is_gone(stack, tmp_path):
+    row = await leader(stack.repo, "sess-gone")
+    transcript = main_session(tmp_path, "sess-gone")
+    await stack.post(**capture("sess-gone", transcript))
+    kept = bucket_rows(stack.database, row.id)
+
+    transcript.unlink()
+    await stack.post(**capture("sess-gone", transcript, "SessionEnd"))
+    stack.restart()
+    await stack.post(**capture("sess-gone", transcript, "SessionStart"))
+
+    assert bucket_rows(stack.database, row.id) == kept
+
+
+@pytest.mark.asyncio
+async def test_a_project_change_relabels_every_row_of_the_source(stack, tmp_path):
+    row = await leader(stack.repo, "sess-move")
+    transcript = main_session(tmp_path, "sess-move")
+    await stack.post(**capture("sess-move", transcript))
+    await stack.repo.update_agent(row.id, project_id="proj-b")
+
+    append(transcript, assistant("req_d", 40, out=1))
+    await stack.post(**capture("sess-move", transcript, "SessionEnd"))
+
+    rows = bucket_rows(stack.database, row.id)
+    assert len(rows) == 3 and {r[10] for r in rows} == {"proj-b"}
+
+
+# ------------------------------------------------------------------ sub-agents
+
+
+@pytest.mark.asyncio
+async def test_subagent_stop_writes_the_sub_agents_buckets(stack, tmp_path):
+    team = await stack.repo.create_team(name="team-sub", mode="coordinate")
+    agent = await stack.repo.create_agent(team_id=team.id, name="worker", role="worker", source="hook",
+                                          session_id="sess-parent", cc_tool_use_id="cc-sub-1")
+    await stack.repo.update_agent(agent.id, project_id="proj-a")
+    transcript = append(tmp_path / "sess-parent" / "subagents" / "agent-cc-sub-1.jsonl",
+                        assistant("s1", 1, out=10), assistant("s2", 20, out=20), assistant("s2", 20.1, out=25))
+
+    await stack.post(hook_event_name="SubagentStop", session_id="sess-parent", agent_id="cc-sub-1",
+                     agent_type="worker", agent_transcript_path=str(transcript), cwd=str(tmp_path))
+
+    assert facts(bucket_rows(stack.database, agent.id)) == {
+        epoch(0): (3, 10, 50, 900, 1),
+        epoch(15): (3, 25, 50, 900, 1),
+    }
+    assert_adds_up(stack.database, agent.id)
+
+
+@pytest.fixture()
+def projects(tmp_path, monkeypatch):
+    base = tmp_path / "projects"
+    base.mkdir()
+    monkeypatch.setattr(agent_context, "_projects_dir", lambda: base)
+    return base
+
+
+async def offline_subagent(repo, projects: Path, cc_id: str):
+    team = await repo.create_team(name=f"team-{cc_id}", mode="coordinate")
+    path = append(projects / "-work" / "sess-r" / "subagents" / f"agent-{cc_id}.jsonl",
+                  assistant("r1", 1, out=10), assistant("r2", 31, out=30))
+    old = (utc_now() - timedelta(minutes=5)).timestamp()
+    os.utime(path, (old, old))
+    agent = await repo.create_agent(team_id=team.id, name=cc_id, role="worker", source="hook",
+                                    session_id="sess-r", cc_tool_use_id=cc_id, transcript_path=str(path))
+    await repo.update_agent(agent.id, status="offline", last_active_at=utc_now() - timedelta(hours=1),
+                            project_id="proj-r")
+    return agent
+
+
+async def reaper_cycle(reaper: StateReaper, repo) -> None:
+    await reaper._remeasure_subagent_usage(repo)
+    if reaper._usage_batch is not None:
+        await asyncio.wait({reaper._usage_batch[1]}, timeout=120)
+
+
+@pytest.mark.asyncio
+async def test_the_reapers_re_measure_writes_buckets_with_the_row(stack, projects):
+    agent = await offline_subagent(stack.repo, projects, "cc-missed")
+    reaper = StateReaper(stack.repo, EventBus(repo=stack.repo))
+    try:
+        await reaper_cycle(reaper, stack.repo)  # picks the row; its child parses
+        await reaper_cycle(reaper, stack.repo)  # lands the result
+    finally:
+        await reaper.stop()
+
+    assert facts(bucket_rows(stack.database, agent.id)) == {
+        epoch(0): (3, 10, 50, 900, 1),
+        epoch(30): (3, 30, 50, 900, 1),
+    }
+    assert {r[10] for r in bucket_rows(stack.database, agent.id)} == {"proj-r"}
+    assert_adds_up(stack.database, agent.id)
+
+
+@pytest.mark.asyncio
+async def test_a_re_measure_the_row_outran_writes_no_buckets(stack, projects):
+    agent = await offline_subagent(stack.repo, projects, "cc-raced")
+    reaper = StateReaper(stack.repo, EventBus(repo=stack.repo))
+    try:
+        await reaper_cycle(reaper, stack.repo)
+        # A newer measurement lands before the reaper's result: the guarded write drops it.
+        await stack.repo.update_agent(agent.id, tokens_measured_at=utc_now())
+        await reaper_cycle(reaper, stack.repo)
+    finally:
+        await reaper.stop()
+
+    assert bucket_rows(stack.database, agent.id) == []

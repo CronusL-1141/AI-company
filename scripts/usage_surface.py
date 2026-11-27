@@ -674,6 +674,20 @@ PY_SURFACES: tuple[PySurface, ...] = (
             "byte_end": FieldSpec(NON_USAGE, note="Internal file cursor offset, not a usage dimension"),
         },
     ),
+    PySurface(
+        # The time-bucketed usage ledger (docs/usage-overview-design.md §4): one row is
+        # one source's facts in one bucket, so it is a row surface, not an aggregate.
+        model="UsageBucket",
+        kind="row",
+        fields={
+            "bucket_epoch": FieldSpec(NON_USAGE, note="UTC epoch second the bucket starts at; a time key"),
+            "input_tokens": FieldSpec("token", metric="usage_sum"),
+            "output_tokens": FieldSpec("token", metric="usage_sum"),
+            "cache_creation_tokens": FieldSpec("token", metric="usage_sum"),
+            "cache_read_tokens": FieldSpec("token", metric="usage_sum"),
+            "requests": FieldSpec("count", note="Billed replies in the bucket, each request id once"),
+        },
+    ),
     PySurface(model="ExternalExecReceipt", kind="row", fields={}),
     PySurface(model="ExternalExecFinish", kind="row", fields={
         "exit_code": FieldSpec(NON_USAGE, note="Native process exit status, not consumed resources"),

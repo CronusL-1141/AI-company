@@ -532,10 +532,7 @@ def _parse(
         present_creation = all("cache_write_input_tokens" in event[3] for event in legacy)
         present_reasoning = all("reasoning_output_tokens" in event[3] for event in legacy)
     return {
-        "input_tokens": values[0] - values[1] - values[2],
-        "output_tokens": values[3],
-        "cache_read_tokens": values[1],
-        "cache_creation_tokens": values[2] if present_creation else None,
+        **local.usage_layers(values, cache_write_present=present_creation),
         "reasoning_output_tokens": values[4] if present_reasoning else None,
         "api_calls": calls,
         "session_id": session_id,

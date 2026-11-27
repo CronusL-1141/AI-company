@@ -59,6 +59,7 @@ docs/*
 !docs/wake-layer-relocation-design.md
 # 数据目录与宿主配置目录的路径模型（解析器、创建权、data_dir_* 通知、I30 机检）的规格来源，代码与机检注释指回它
 !docs/config-dir-compat-design.md
+!docs/usage-overview-design.md
 
 # Node (Dashboard)
 dashboard/node_modules/
