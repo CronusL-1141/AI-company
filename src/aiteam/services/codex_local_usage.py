@@ -237,6 +237,21 @@ def _usage(value: object, *, ledger: bool = False) -> _Usage:
     return usage
 
 
+def usage_layers(values: tuple[int, ...], *, cache_write_present: bool = True) -> dict[str, int | None]:
+    """Native counters, in ``_FIELDS`` order, as the four ``usage_sum`` layers (types.TOKEN_LAYERS).
+
+    Codex counts cached and cache-write input inside ``input_tokens``; the layers keep
+    them apart, so the input layer is what remains. A cache-write counter the source
+    never reported is None, not 0.
+    """
+    return {
+        "input_tokens": values[0] - values[1] - values[2],
+        "output_tokens": values[3],
+        "cache_creation_tokens": values[2] if cache_write_present else None,
+        "cache_read_tokens": values[1],
+    }
+
+
 def _open_directory(path: Path) -> int:
     """Open every component without following links, including ancestors."""
     path = path.expanduser().absolute()

@@ -105,6 +105,7 @@ from aiteam.storage.models import (
     WorkflowAgentModel,
     WorkflowRunModel,
 )
+from aiteam.storage.usage_buckets import write_source_buckets
 from aiteam.storage.utc_type import UtcDateTime
 from aiteam.surrogates import json_dumps
 from aiteam.sync import context as sync_context
@@ -174,6 +175,7 @@ from aiteam.types import (
     TokenMetric,
     TokenSource,
     UnattributedReason,
+    UsageBucket,
     UsageCoverageReport,
     UsageCoverageRow,
     WakeSession,
@@ -3853,6 +3855,7 @@ class StorageRepository:
 
     async def update_remeasured_usage(
         self, agent_id: str, *, measured_at: datetime | None, values: dict[str, object],
+        buckets: list[UsageBucket] | None = None,
     ) -> bool:
         """Write a re-measured sub-agent's usage only over the state it was picked in.
 
@@ -3860,6 +3863,11 @@ class StorageRepository:
         tokens_measured_at, checked in the UPDATE itself: a Stop measurement or a
         wake-up landing in between wins, and this write is dropped (False). Records
         the same agent.updated event as :meth:`update_agent`.
+
+        ``buckets``, the same parse split into the time-bucketed ledger, are written
+        in the same transaction and only when the row is: a dropped write must not
+        leave an older parse's buckets over a newer one's. A failure there is logged
+        and leaves the row's own update standing (savepoint).
         """
         current = (
             AgentModel.tokens_measured_at.is_(None)
@@ -3877,6 +3885,15 @@ class StorageRepository:
             if row is None:
                 return False
             updated = row.to_pydantic()
+            if buckets is not None:
+                try:
+                    async with session.begin_nested():
+                        await write_source_buckets(
+                            session, source_id=agent_id, harness=HarnessId.CLAUDE_CODE,
+                            project_id=updated.project_id, buckets=buckets,
+                        )
+                except Exception:  # noqa: BLE001 - the ledger must not cost the row its usage
+                    logger.warning("usage buckets not written (agent=%s)", agent_id[:8], exc_info=True)
         await self.create_event(
             event_type="agent.updated",
             source="repository",

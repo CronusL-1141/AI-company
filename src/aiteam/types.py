@@ -30,6 +30,7 @@ from aiteam.clock import utc_now
 from aiteam.ids import new_id
 from aiteam.surrogates import has_lone_surrogate, replace_lone_surrogates
 from aiteam.text_safety import clean_text, scan_invisible, strip_invisible
+from aiteam.usage_tally import USAGE_BUCKET_SECONDS
 
 # Request field types for text other people will read (write-side rules, see
 # aiteam.text_safety). A single-line field is cleaned on the way in; long text with
@@ -3007,6 +3008,28 @@ class CodexUsageTokens(BaseModel):
     output_tokens: int | None = Field(default=None, strict=True, ge=0)
     reasoning_output_tokens: int | None = Field(default=None, strict=True, ge=0)
     total_tokens: int | None = Field(default=None, strict=True, ge=0)
+
+
+class UsageBucket(BaseModel):
+    """One source's ``usage_sum`` in one UTC bucket, for one observed model and service tier.
+
+    The time-bucketed usage ledger's row (docs/usage-overview-design.md §4; bucket
+    arithmetic in aiteam.usage_tally). ``bucket_epoch`` is the UTC epoch second the
+    bucket starts at. The four layers
+    stay apart and there is no total (TOKEN_LAYERS); a layer the harness does not
+    measure is None, never 0. ``requests`` counts billed replies, each request id
+    once. Model and tier are the observed identifiers, empty when unknown.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    bucket_epoch: int = Field(strict=True, ge=0, multiple_of=USAGE_BUCKET_SECONDS)
+    model: str = Field(default="", max_length=256)
+    service_tier: str = Field(default="", max_length=256)
+    input_tokens: int | None = Field(default=None, strict=True, ge=0)
+    output_tokens: int | None = Field(default=None, strict=True, ge=0)
+    cache_creation_tokens: int | None = Field(default=None, strict=True, ge=0)
+    cache_read_tokens: int | None = Field(default=None, strict=True, ge=0)
+    requests: int = Field(strict=True, ge=1)
 
 
 # External exec retains minimal native observations, independently of account billing.

@@ -45,6 +45,9 @@ SESSION_TABLES = frozenset({
     "feedback_submissions",
     # Dispatches, wakes and handbacks of this node's sessions, append-only.
     "agent_dispatches",
+    # The time-bucketed usage ledger: written by the node that measured the session
+    # (its transcripts, its Codex journal), never projected again on the center.
+    "usage_time_buckets",
 })
 
 SHARED_TABLES = frozenset({
@@ -104,6 +107,7 @@ LOCAL_TABLES: dict[str, str] = {
     "account_plan_summaries": "derived cache, rebuilt from the snapshots on each node",
     "account_plan_cycle_requests": "derived cache, rebuilt from the snapshots on each node",
     "codex_usage_source_cursors": "read positions in this machine's files",
+    "usage_projection_cursors": "positions in this database's own numbering of usage facts",
     "asset_root_state": "the comparison list of this machine's config folders (size, mtime, last stored hash)",
     "asset_restore_plans": "restores of this machine's config folders, written and run by this node",
 }

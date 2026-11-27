@@ -22,7 +22,8 @@ pure-Python work), launched and awaited from a task the reaper owns: the child
 spends a second or more just importing, and a batch that has to fit into one
 reaper step budget would be killed on a loaded machine before it measured
 anything. The results are written the next cycle, through the same row update as
-SubagentStop (full re-parse, overwrite).
+SubagentStop (full re-parse, overwrite), with the same parse's time buckets in the
+same transaction (the time-bucketed usage ledger).
 
 A result is written only when the file did not change while it was parsed and
 still has that content, and - checked in the UPDATE itself - the row is still
@@ -61,9 +62,10 @@ from aiteam.api import agent_context
 from aiteam.api.usage_parse_child import unbilled
 from aiteam.clock import from_timestamp
 from aiteam.config.settings import REAPER_CHECK_INTERVAL
+from aiteam.services.usage_buckets import as_buckets
 from aiteam.services.usage_coverage import is_in_flight
 from aiteam.storage.repository import StorageRepository, UsageRemeasureCandidate
-from aiteam.types import AgentStatus, TokenSource, UnattributedReason
+from aiteam.types import AgentStatus, TokenSource, UnattributedReason, UsageBucket
 
 logger = logging.getLogger(__name__)
 
@@ -252,6 +254,15 @@ async def run_batch(jobs: list[RemeasureJob]) -> list[RemeasureResult]:
         raise RemeasureChildError(f"usage parse returned a malformed result: {exc}") from exc
 
 
+def _buckets(job: RemeasureJob, usage: dict[str, Any]) -> list[UsageBucket] | None:
+    """The child's bucket rows, validated; None (the row is written without them) if malformed."""
+    try:
+        return as_buckets(usage.get("buckets") or ())
+    except (ValueError, TypeError, IndexError):  # ValidationError is a ValueError
+        logger.warning("Usage re-measure returned malformed buckets for %s", job.path, exc_info=True)
+        return None
+
+
 def file_signature(path: str) -> tuple[int, int] | None:
     """(size, mtime_ns) of a file, None when it cannot be stat'ed."""
     try:
@@ -317,7 +328,9 @@ async def land_results(
             updates["transcript_path"] = job.path
         if row.usage_unmeasurable is not None:
             updates["usage_unmeasurable"] = None  # billed calls now: the verdict no longer holds
-        if await repo.update_remeasured_usage(job.agent_id, measured_at=job.measured_at, values=updates):
+        if await repo.update_remeasured_usage(
+            job.agent_id, measured_at=job.measured_at, values=updates, buckets=_buckets(job, usage),
+        ):
             ledger.written(job.agent_id)
             written += 1
     return written

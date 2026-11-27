@@ -49,11 +49,11 @@ from aiteam.services.codex_local_usage import (
     _provider_aliases,
     _Session,
     _Usage,
-    _usage,
     _verify_provider_config,
     in_codex_home,
 )
 from aiteam.services.codex_usage_journal import source_namespace
+from aiteam.services.codex_usage_rules import child_record, inherited_copy, ledger_usage, unanchored_child
 from aiteam.storage.codex_usage_journal import CodexUsageJournalRepository, JournalRow
 from aiteam.types import (
     CodexLaunchTierEvidence,
@@ -262,19 +262,6 @@ async def _read(rows: Awaitable[list[JournalRow]]) -> list[_Fact]:
     return (await asyncio.to_thread(_parse, await rows))[0]
 
 
-def _inherited(value: CodexUsageObservation) -> bool:
-    return bool(value.thread_id and value.session_id and value.thread_id != value.session_id)
-
-
-def _child(value: CodexUsageObservation) -> bool:
-    return bool(value.parent_thread_id) or value.session_child is True
-
-
-def _unanchored(value: CodexUsageObservation, ledger_sessions: set[str]) -> bool:
-    """A child response without its owner thread cannot be told apart from replayed history."""
-    return _child(value) and value.thread_id is None and value.parent_thread_id not in ledger_sessions
-
-
 def _launch_candidate(value: CodexUsageObservation) -> bool:
     return (value.kind == "ledger" and value.session_source == "exec" and value.service_tier is None
             and value.service_tier_present is False and value.occurred_at is not None)
@@ -341,15 +328,6 @@ def _project(
     return tokens, entries, tally
 
 
-def _ledger_usage(tokens: CodexUsageTokens | None) -> _Usage | None:
-    if tokens is None:
-        return None
-    try:
-        return _usage(tokens.model_dump(exclude_none=True), ledger=True)
-    except CodexLocalUsageError:
-        return None
-
-
 def _identity(value: CodexUsageObservation) -> tuple:
     """What two copies of one response must agree on to be the same priced request."""
     return (value.occurred_at, value.usage, value.provider, value.thread_id,
@@ -368,11 +346,11 @@ def _project_ledger(
             continue
         # A copied response keeps its original owner; its replay time and the
         # copying child's provider must not conflict with the owner's record.
-        if _inherited(value):
+        if inherited_copy(value):
             tally.counts["inherited_response_records_skipped"] += 1
             continue
         provider = _provider(value.provider, value.provider_evidence_at, value.occurred_at, aliases, tally)
-        usage = _ledger_usage(value.usage)
+        usage = ledger_usage(value.usage)
         if value.response_id is None or value.occurred_at is None or usage is None:
             tally.counts["invalid_ledger_records"] += 1
             if provider == "openai":
@@ -380,7 +358,7 @@ def _project_ledger(
             continue
         earlier = counted.get(value.response_id) or next((
             item for item in lookups.earlier.get(value.response_id, ())
-            if not _inherited(item) and not _unanchored(item, lookups.ledger_sessions)
+            if not inherited_copy(item) and not unanchored_child(item, lookups.ledger_sessions)
         ), None)
         if earlier is not None:
             tally.counts["duplicate_response_records"] += 1
@@ -389,7 +367,7 @@ def _project_ledger(
                 if provider == "openai":
                     tally.gap("pricing_conflicting_responses")
             continue
-        if _unanchored(value, lookups.ledger_sessions):
+        if unanchored_child(value, lookups.ledger_sessions):
             tally.counts["unanchored_child_response_records_skipped"] += 1
             if provider == "openai":
                 tally.gap("pricing_unidentified_events")
@@ -560,7 +538,7 @@ def _legacy_stream(rows: list[_Fact], aliases: _Aliases, tally: _Tally) -> _Lega
     for key in ("duplicate_cumulative_snapshots", "unanchored_legacy_events_skipped"):
         tally.counts[key] += budget.counts[key]
     first = ordered[0].value
-    return _LegacyStream(first.parent_thread_id, _child(first), first.session_started_at, increments)
+    return _LegacyStream(first.parent_thread_id, child_record(first), first.session_started_at, increments)
 
 
 def _replay_free(session: str, stream: _LegacyStream, streams: dict, tally: _Tally) -> list | None:

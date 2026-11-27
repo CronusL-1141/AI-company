@@ -63,6 +63,7 @@ docs/*
 !docs/config-dir-compat-design.md
 # 子 agent 执行泳道（展示单位、读模型接口、派工记录采集、与 workflow 泳道的兼容）的规格来源
 !docs/subagent-execution-lanes-design.md
+!docs/usage-overview-design.md
 
 # Node (Dashboard)
 dashboard/node_modules/

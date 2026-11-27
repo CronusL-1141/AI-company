@@ -13,10 +13,11 @@ import os
 import re
 import time
 from collections import defaultdict
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from functools import cached_property
 from pathlib import Path
 from uuid import UUID
 
@@ -31,9 +32,11 @@ from aiteam.services import codex_rollout_usage, token_attribution, transcript_p
 from aiteam.services.agent_identity import pick_reusable_row
 from aiteam.services.agent_liveness import automatic_offline_at, source_activity_time
 from aiteam.services.dispatch_capture import DISPATCH_TOOLS, dispatch_records
+from aiteam.services.usage_buckets import as_buckets
 from aiteam.single_flight import BackgroundJob, KeyedSingleFlight
 from aiteam.storage.agent_dispatches import AgentDispatchRepository
 from aiteam.storage.repository import StorageRepository
+from aiteam.storage.usage_buckets import UsageBucketStore
 from aiteam.text_safety import clean_text
 from aiteam.types import (
     AgentStatus,
@@ -43,6 +46,7 @@ from aiteam.types import (
     UnattributedReason,
     WorkflowRun,
 )
+from aiteam.usage_tally import BucketRow
 
 # Agent standardized prompt template path
 _TEMPLATE_PATH = (
@@ -1346,6 +1350,7 @@ class HookTranslator:
                 before = _file_signature(tpath)
                 usage = await self._parse_in_thread(token_attribution.parse_transcript_usage, tpath)
                 if usage:
+                    await self._record_usage_buckets(agent_id, usage["buckets"])
                     updates: dict = {
                         "input_tokens": usage["input_tokens"],
                         "output_tokens": usage["output_tokens"],
@@ -2895,6 +2900,7 @@ class HookTranslator:
                         reason,
                     )
                 return
+            await self._record_usage_buckets(leader_id, snapshot.buckets)
             await self.repo.update_agent(leader_id, **snapshot.as_agent_updates())
         except Exception as exc:  # noqa: BLE001 — 记账绝不影响 hook 语义
             reason = f"error:{type(exc).__name__}"
@@ -2906,6 +2912,25 @@ class HookTranslator:
                 exc_info=True,
             )
             await self._emit_leader_usage_failure(session_id, force, f"{reason}: {exc}")
+
+    @cached_property
+    def _usage_buckets(self) -> UsageBucketStore:
+        """The time-bucketed usage ledger, over the repository's database."""
+        return UsageBucketStore(self.repo.db_url)
+
+    async def _record_usage_buckets(self, agent_id: str, rows: Iterable[BucketRow]) -> None:
+        """Write a Claude Code agent's buckets (the parse's rows) ahead of its agents row.
+
+        Ahead, so a crash in between leaves the row unmeasured and the next measurement
+        (a later Stop, or the reaper's re-measure of a row whose file is newer than its
+        measurement) writes both again. A failure here is logged and does not stop the
+        row's own update: the ledger is new, the row's usage is what attribution reads.
+        """
+        try:
+            buckets = as_buckets(rows)
+            await self._usage_buckets.write_agent(agent_id, harness=HarnessId.CLAUDE_CODE, buckets=buckets)
+        except Exception:  # noqa: BLE001 - see above
+            logger.warning("usage buckets not written (agent=%s)", agent_id[:8], exc_info=True)
 
     async def _emit_leader_usage_failure(self, session_id: str, forced: bool, reason: str) -> None:
         """Leave a durable, queryable trace of a capture that threw.
