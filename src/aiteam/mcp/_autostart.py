@@ -21,6 +21,7 @@ import time
 import urllib.request
 
 from aiteam.api.lifecycle_diagnostics import record_lifecycle_event as _record_event
+from aiteam.mcp._listeners import UnverifiedListenersError, listener_pids
 from aiteam.paths import DataDirMissing, migration_lock, os_data_dir
 from aiteam.session_env import scrub_session_env
 
@@ -343,38 +344,16 @@ def _api_listener_owner(listeners: set[int]) -> int | None:
 
 
 def _listener_pids(port: int) -> set[int]:
-    """Discover loopback/wildcard listeners without elevated privileges."""
+    """Every process holding a loopback/wildcard listener on *port* (see
+    aiteam.mcp._listeners); a --reload or --workers main shares its listener
+    with its children, and the callers judge ownership over all of them.
+
+    Raises UnverifiedListenersError when some holder cannot be seen: the port's
+    processes are then left alone.
+    """
     if psutil is None:
         return set()
-    try:
-        return {
-            connection.pid for connection in psutil.net_connections(kind="tcp")
-            if connection.status == psutil.CONN_LISTEN and connection.pid
-            and connection.laddr.port == port
-            and connection.laddr.ip in ("127.0.0.1", "::1", "0.0.0.0", "::")
-        }
-    except (psutil.Error, OSError):
-        try:
-            # macOS GUI/CLI launch environments often omit /usr/sbin from PATH.
-            lsof = "/usr/sbin/lsof" if sys.platform == "darwin" else "lsof"
-            result = subprocess.run(
-                [lsof, "-nP", f"-iTCP:{port}", "-sTCP:LISTEN", "-Fpn"],
-                capture_output=True, text=True, timeout=3, check=False,
-            )
-            if result.returncode != 0:
-                return set()
-            pids: set[int] = set()
-            pid = None
-            for line in result.stdout.splitlines():
-                if line.startswith("p"):
-                    pid = int(line[1:])
-                elif line.startswith("n") and pid and line[1:] in (
-                    f"127.0.0.1:{port}", f"[::1]:{port}", f"*:{port}",
-                ):
-                    pids.add(pid)
-            return pids
-        except (OSError, ValueError, subprocess.SubprocessError):
-            return set()
+    return listener_pids(port)
 
 
 def _reconcile_api_pid(port: int, *, lock_held: bool = False) -> int | None:
@@ -403,7 +382,7 @@ def _reconcile_api_pid(port: int, *, lock_held: bool = False) -> int | None:
         if _read_pid_file() != pid:
             _write_pid_file(pid, lock_held=True)
         return pid
-    except (OSError, psutil.Error):
+    except (OSError, psutil.Error, UnverifiedListenersError):
         return None
     finally:
         if lock_fd is not None:
@@ -507,6 +486,37 @@ def _pin_api_family(main_pid: int, listeners: set[int]) -> list | None:
     return family
 
 
+def _recheck_before_signal(family: list, listeners: set[int], port: int) -> str | None:
+    """Why a pinned family may no longer be signalled, or None when it may.
+
+    Re-read right before the signal: the port's listeners are still the ones
+    the family was pinned from, the main is still the same API process (its
+    handle refuses a reused PID), and every live worker is still its child.
+    """
+    try:
+        if _listener_pids(port) != listeners:
+            return "listeners_changed"
+    except UnverifiedListenersError:
+        return "listeners_unverified"
+    main = family[0]
+    try:
+        if not (main.is_running() and _pid_is_aiteam_api(main.pid)):
+            return "identity_changed"
+        if any(_left_parent(worker, main.pid) for worker in family[1:]):
+            return "workers_changed"
+    except psutil.Error:
+        return "identity_changed"
+    return None
+
+
+def _left_parent(worker, main_pid: int) -> bool:
+    """A live worker no longer a child of *main_pid*; one that exited signals nothing."""
+    try:
+        return worker.is_running() and worker.ppid() != main_pid
+    except psutil.NoSuchProcess:
+        return False
+
+
 def _family_alive(family: list) -> list:
     alive = []
     for process in family:
@@ -601,8 +611,8 @@ def _kill_port_occupant(port: int = 8000, *, keep_version: str | None = None) ->
 
     Uses platform-appropriate tools:
     - Windows: ``netstat`` + ``taskkill``
-    - Unix/macOS: _listener_pids, then _terminate_api_family (SIGTERM, grace,
-      SIGKILL) over the API process and its worker listeners
+    - Unix/macOS: _stop_port_api (_listener_pids, then _terminate_api_family:
+      SIGTERM, grace, SIGKILL over the API process and its workers)
     """
     pid: int | None = None
     if sys.platform == "win32":
@@ -641,37 +651,46 @@ def _kill_port_occupant(port: int = 8000, *, keep_version: str | None = None) ->
         except Exception as exc:
             logger.warning("Failed to kill stale process on Windows: %s", exc)
         return None
-    else:
-        # Listeners only: fuser and lsof -ti also list clients connected to the port.
+    # Listeners only: fuser and lsof -ti also list clients connected to the port.
+    return _stop_port_api(port, keep_version)
+
+
+def _stop_port_api(port: int, keep_version: str | None) -> str | None:
+    """The POSIX side of _kill_port_occupant: stop the verified API family
+    listening on *port*, re-checked right before the signal."""
+    try:
         listeners = _listener_pids(port)
-        pid = _api_listener_owner(listeners) if listeners else None
-        family = _pin_api_family(pid, listeners) if pid else None
-        if listeners and family is None:
-            # Workers whose API main died keep serving; nothing proves them ours.
-            orphaned = all(_is_orphaned_worker(listener) for listener in listeners)
-            skipped = "orphaned_workers" if orphaned else "ownership_unverified"
-            _record_event(
-                "api.termination.skipped", target_pid=pid, port=port, reason=skipped,
-                listener_pids=sorted(listeners),
-            )
-            logger.warning(
-                "Port %s listeners %s are not a verifiable aiteam API - refusing to kill (M55)",
-                port,
-                sorted(listeners),
-            )
-            return skipped
-        if family:
-            if keep_version is not None:
-                running_version = _get_running_api_version_on_port(port, timeout=2)
-                if running_version in (None, keep_version):
-                    skipped = "replaced_concurrently" if running_version else "not_answering"
-                    _record_event("api.termination.skipped", target_pid=pid, port=port, reason=skipped)
-                    logger.info("API on port %s is no longer a stale version; leaving it", port)
-                    return skipped
-            _terminate_api_family(family, reason="stale_port_occupant", port=port)
-            return "terminated"
+    except UnverifiedListenersError as exc:
+        return _skip_termination(port, "listeners_unverified", detail=exc.reason, listener_pids=sorted(exc.pids))
+    if not listeners:
         logger.warning("Could not determine PID for port %s - unable to kill stale process", port)
         return None
+    pid = _api_listener_owner(listeners)
+    family = _pin_api_family(pid, listeners) if pid else None
+    if family is None:
+        # Workers whose API main died keep serving; nothing proves them ours.
+        orphaned = all(_is_orphaned_worker(listener) for listener in listeners)
+        return _skip_termination(port, "orphaned_workers" if orphaned else "ownership_unverified",
+                                 target_pid=pid, listener_pids=sorted(listeners))
+    if keep_version is not None:
+        running_version = _get_running_api_version_on_port(port, timeout=2)
+        if running_version in (None, keep_version):
+            skipped = "replaced_concurrently" if running_version else "not_answering"
+            _record_event("api.termination.skipped", target_pid=pid, port=port, reason=skipped)
+            logger.info("API on port %s is no longer a stale version; leaving it", port)
+            return skipped
+    skipped = _recheck_before_signal(family, listeners, port)
+    if skipped:
+        return _skip_termination(port, skipped, target_pid=pid, listener_pids=sorted(listeners))
+    _terminate_api_family(family, reason="stale_port_occupant", port=port)
+    return "terminated"
+
+
+def _skip_termination(port: int, reason: str, **fields) -> str:
+    """Record and log why the port's listeners are left running (M55); return the reason."""
+    _record_event("api.termination.skipped", port=port, reason=reason, **fields)
+    logger.warning("Port %s listeners are not a verifiable aiteam API (%s) - refusing to kill (M55)", port, reason)
+    return reason
 
 
 # ============================================================
@@ -871,6 +890,33 @@ def _ensure_api_running() -> None:
             _release_startup_lock(startup_lock_fd)
 
 
+def _api_port_claim(pid: int) -> str | None:
+    """Why *pid* may still serve an API port: it listens on one, or the
+    listeners there cannot all be seen. None when neither holds."""
+    try:
+        if any(pid in _listener_pids(port) for port in {_get_api_port(), _DEFAULT_PORT}):
+            return "recorded_pid_on_api_port"
+    except UnverifiedListenersError:
+        return "listeners_unverified"
+    return None
+
+
+def _pin_stuck_api(pid: int, port: int) -> tuple[list | None, str]:
+    """The recorded, unresponsive API's family, re-checked as the last step
+    before it is signalled, or None and why it is left alone."""
+    if _read_pid_file() != pid:
+        return None, "existing_pid_identity_changed"
+    try:
+        listeners = _listener_pids(port)
+    except UnverifiedListenersError:
+        return None, "listeners_unverified"
+    family = _pin_api_family(pid, listeners)
+    if not family:
+        return None, "existing_pid_identity_changed"
+    skipped = _recheck_before_signal(family, listeners, port)
+    return (None, skipped) if skipped else (family, "")
+
+
 def _ensure_api_running_locked(current_version: str) -> None:
     """Inner implementation of _ensure_api_running, called while holding the startup lock."""
     global _api_process
@@ -897,9 +943,10 @@ def _ensure_api_running_locked(current_version: str) -> None:
                     return
                 # The command check is an allow-list (python -u -m uvicorn is a real
                 # API it misses); a process serving an API port may be ours.
-                if any(recorded_pid in _listener_pids(port) for port in {_get_api_port(), _DEFAULT_PORT}):
-                    _record_event("api.autostart.skipped", target_pid=recorded_pid, reason="recorded_pid_on_api_port")
-                    logger.warning("Recorded PID serves an API port; leaving runtime unchanged")
+                claim = _api_port_claim(recorded_pid)
+                if claim:
+                    _record_event("api.autostart.skipped", target_pid=recorded_pid, reason=claim)
+                    logger.warning("Recorded PID may serve an API port (%s); leaving runtime unchanged", claim)
                     return
                 # The recorded API is gone and its PID was reused: drop the
                 # record (we hold the startup lock) and start normally. A record
@@ -937,13 +984,12 @@ def _ensure_api_running_locked(current_version: str) -> None:
         # D3 阶段B（审计 M55）：按存 PID 杀之前先验明正身——PID 文件残留 + 操作
         # 系统 PID 复用会把无辜进程当"卡死的 API"杀掉（考古线亦点名此处按存 PID
         # 盲杀最危险）。身份不确定时保留进程与台账，不启动替代实例。
-        family = (_pin_api_family(existing_pid, _listener_pids(saved_port))
-                  if _read_pid_file() == existing_pid else None)
+        family, skipped = _pin_stuck_api(existing_pid, saved_port)
         if family is None:
-            _record_event("api.autostart.skipped", target_pid=existing_pid, reason="existing_pid_identity_changed")
+            _record_event("api.autostart.skipped", target_pid=existing_pid, reason=skipped)
             logger.warning(
-                "API identity for PID=%d is uncertain; leaving process and PID file unchanged",
-                existing_pid,
+                "API identity for PID=%d is uncertain (%s); leaving process and PID file unchanged",
+                existing_pid, skipped,
             )
             _debug_log(f"Uncertain API identity for PID {existing_pid}; leaving runtime unchanged")
             return
