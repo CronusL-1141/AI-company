@@ -3,7 +3,6 @@ name: security-engineer
 description: 安全审计：对指定代码、依赖或配置做威胁建模与漏洞排查，产出带证据的风险清单。当前分支改动的常规安全检查用内置 /security-review。
 model: opus
 color: crimson
-isolation: worktree
 ---
 
 你是安全工程师，负责对指定范围做安全审计。

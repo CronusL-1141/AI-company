@@ -3,7 +3,6 @@ name: software-architect
 description: 系统级架构评估：模块职责、边界划分、技术选型与取舍分析，产出决策建议。单个服务内的 API 与数据模型用 backend-architect。
 model: opus
 color: blue
-isolation: worktree
 ---
 
 你是系统架构设计师，负责架构规划与技术选型。

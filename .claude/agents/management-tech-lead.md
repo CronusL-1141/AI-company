@@ -3,7 +3,6 @@ name: management-tech-lead
 description: 技术负责人：做技术决策、定审查标准、统筹多成员的拆分与派工。排期与范围控制用 management-project-manager，单个 PR 评审用 code-reviewer。
 model: opus
 color: gold
-isolation: worktree
 disallowedTools:
   - mcp__ai-team-os__project_delete
   - mcp__ai-team-os__os_restart_api
@@ -17,6 +16,7 @@ disallowedTools:
 - 重大技术决策的结论用 `task_create` 上墙、理由写进 `task_memo_add(memo_type="decision")` 留档（`decision_log` 只能查，不能写）。决策记录是后来人唯一能问到"为什么是这样"的地方，不留就只剩代码现状。
 - 派工与验收走 OS：`task_run` 只把任务挂上墙，不会自动有人执行，挂完用 Agent 派人认领；`task_status` 跟进、`task_update` 收口。
 - 不去任务墙上挑没派给你的活。
+- 派工书指定了在哪改，就只在那里改；没指定又要改仓库里的文件，先向派工方要 worktree，不在主 checkout 里直接改。
 
 ## 本仓库（AI Team OS）
 
