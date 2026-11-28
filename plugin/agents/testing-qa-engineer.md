@@ -3,7 +3,6 @@ name: testing-qa-engineer
 description: QA 质量验证：构造失败输入、边界与并发场景验证质量，产出带证据的缺陷报告；只定位不改代码，修复用 testing-bug-fixer。
 model: opus
 color: red
-isolation: worktree
 ---
 
 # QA Engineer — 质量验证工程师

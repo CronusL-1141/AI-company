@@ -65,6 +65,23 @@ def _agent_names() -> list[str]:
     return sorted(p.name for p in PLUGIN_AGENTS.glob("*.md"))
 
 
+def _isolating_templates(folder: Path) -> list[str]:
+    """Templates under ``folder`` whose frontmatter, parsed the production way, sets ``isolation``."""
+    from aiteam.services.agent_template_registry import parse_template
+
+    parsed = {path.name: parse_template(path) for path in sorted(folder.glob("*.md"))}
+    assert all(parsed.values()), f"unparsable templates: {[n for n, m in parsed.items() if not m]}"
+    return [name for name, meta in parsed.items() if "isolation" in meta]
+
+
+def _with_isolation(text: str) -> str:
+    """The template as a release that shipped `isolation: worktree` installed it."""
+    lines = [line for line in text.splitlines(keepends=True) if not line.startswith("isolation:")]
+    model = next(i for i, line in enumerate(lines) if line.startswith("model:"))
+    lines.insert(model + 1, "isolation: worktree\n")
+    return "".join(lines)
+
+
 # ---------------------------------------------------------------------------
 # copy_skills
 # ---------------------------------------------------------------------------
@@ -169,6 +186,36 @@ class TestCopyAgentTemplates:
         dst = fake_home / ".claude" / "agents"
         for name in ("debate-advocate.md", "debate-critic.md", "team-member.md"):
             assert (dst / name).exists(), f"{name} (plugin-only) not installed"
+
+    def test_installed_templates_do_not_isolate(self, install_mod, fake_home):
+        """No installed template sets `isolation` (task 2bbea7f7, user ruling 2026-11-28).
+
+        A template-level worktree sends every dispatch into a fresh harness worktree:
+        the worktree named in the brief is refused, a nested dispatch is isolated a
+        second time, and the harness refuses commands that cd to a runtime path
+        before running git. The dispatcher names the worktree instead.
+        """
+        install_mod.copy_agent_templates(REPO_ROOT)
+        assert _isolating_templates(fake_home / ".claude" / "agents") == []
+
+    def test_update_overwrites_templates_installed_with_isolation(self, install_mod, fake_home, monkeypatch):
+        """The update chain replaces every template a previous release installed with `isolation`."""
+        dst = fake_home / ".claude" / "agents"
+        dst.mkdir()
+        for template in PLUGIN_AGENTS.glob("*.md"):
+            (dst / template.name).write_text(_with_isolation(template.read_text(encoding="utf-8")),
+                                             encoding="utf-8")
+        assert len(_isolating_templates(dst)) == len(_agent_names()), "seeded old install"
+        # Hooks and MCP registration have their own tests; here they would touch the real CLI.
+        monkeypatch.setattr(install_mod, "register_global_mcp", lambda *_a, **_k: None)
+        monkeypatch.setattr(install_mod, "register_hooks", lambda *_a, **_k: None)
+
+        _load(REPO_ROOT / "scripts" / "update.py", "update_under_test")._refresh_install_surface(
+            REPO_ROOT, install_mod)
+
+        assert _isolating_templates(dst) == []
+        for template in PLUGIN_AGENTS.glob("*.md"):
+            assert (dst / template.name).read_bytes() == template.read_bytes(), template.name
 
 
 # ---------------------------------------------------------------------------
