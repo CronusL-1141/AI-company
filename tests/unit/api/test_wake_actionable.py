@@ -31,7 +31,7 @@ def _run(status, session_id="sid", updated_at=None, wf_id="wf_x"):
 
 
 class FakeRepo:
-    """只实现 compute_actionable 用到的 6 个方法。"""
+    """只实现 compute_actionable 用到的仓库方法。"""
 
     def __init__(
         self,
@@ -42,6 +42,7 @@ class FakeRepo:
         team_project="proj-1",
         mentions_since=0,
         memo_authors=None,
+        session_leaders=None,
     ):
         self._agents = agents or []
         self._runs = runs or []
@@ -52,6 +53,8 @@ class FakeRepo:
         self._briefings = briefings
         self._team_project = team_project
         self._mentions_since = mentions_since
+        # {session_id: [leader project_id or None, ...]}, oldest leader first
+        self._session_leaders = session_leaders or {}
 
     async def get_team(self, team_id):
         return SimpleNamespace(project_id=self._team_project)
@@ -61,6 +64,13 @@ class FakeRepo:
 
     async def find_agents_by_session(self, session_id):
         return list(self._agents)
+
+    async def find_session_leaders(self, session_id):
+        # Same contract as production: leader rows of exactly this session, oldest first.
+        return [
+            SimpleNamespace(role="leader", session_id=session_id, project_id=project)
+            for project in self._session_leaders.get(session_id, [])
+        ]
 
     async def list_workflow_runs(self, project_id="", limit=50):
         return list(self._runs)
@@ -112,6 +122,7 @@ async def test_empty_not_actionable():
     for k in (
         "reasons", "terminal_runs_since", "finished_agents_since",
         "new_memos_since", "pending_briefings", "watermark", "project_id",
+        "warning", "deaf",
     ):
         assert k in v
 
@@ -256,6 +267,105 @@ class TestSignalSelection:
         repo = FakeRepo()
         v = await _compute(repo, reader="leader-cc", signals_raw="mentions,memos")
         assert set(v["signals"]) == {"mentions", "memos"}
+
+
+# ---- 项目解析：没给 team 时按会话找（任务 20e574a2）------------------------
+# 收件箱实录：watcher 只给了 session_id 与 reader，服务端只会从 team 反查项目，于是
+# project_id 恒为空，点名、memo、简报三类按项目统计的信号静默为 0；watcher 挂了
+# 25 分钟，对端点名它也一直报 benign。会话归属的项目记在本会话 Leader 行上
+# （出生即按会话 cwd 绑定），这里按它补上第三档。
+class TestProjectResolution:
+    @pytest.mark.asyncio
+    async def test_session_leader_project_is_used_without_team(self):
+        repo = FakeRepo(mentions_since=1, session_leaders={"sid": ["proj-s"]})
+        v = await _compute(repo, team_id="", reader="leader-cc", signals_raw="mentions")
+        assert v["project_id"] == "proj-s"
+        assert v["new_mentions_since"] == 1
+        assert v["actionable"] is True
+        assert v["warning"] == ""
+        assert v["deaf"] is False
+
+    @pytest.mark.asyncio
+    async def test_team_without_project_falls_back_to_session(self):
+        repo = FakeRepo(team_project=None, session_leaders={"sid": ["proj-s"]})
+        v = await _compute(repo)
+        assert v["project_id"] == "proj-s"
+
+    @pytest.mark.asyncio
+    async def test_explicit_beats_team_beats_session(self):
+        repo = FakeRepo(team_project="proj-t", session_leaders={"sid": ["proj-s"]})
+        assert (await _compute(repo, project_id="proj-x"))["project_id"] == "proj-x"
+        assert (await _compute(repo))["project_id"] == "proj-t"
+
+    @pytest.mark.asyncio
+    async def test_unbound_leader_row_is_skipped(self):
+        repo = FakeRepo(session_leaders={"sid": [None, "proj-s"]})
+        v = await _compute(repo, team_id="")
+        assert v["project_id"] == "proj-s"
+
+    @pytest.mark.asyncio
+    async def test_another_sessions_leader_is_never_borrowed(self):
+        repo = FakeRepo(session_leaders={"other-session": ["proj-o"]})
+        v = await _compute(repo, team_id="")
+        assert v["project_id"] == ""
+
+    @pytest.mark.asyncio
+    async def test_session_lookup_failure_degrades_to_unresolved(self):
+        class Boom(FakeRepo):
+            async def find_session_leaders(self, session_id):
+                raise RuntimeError("db gone")
+
+        v = await _compute(Boom(), team_id="")
+        assert v["project_id"] == ""
+        assert v["warning"]
+
+
+# ---- 解析不出项目时要说出来，不能静默报 0 ----------------------------------
+class TestUnresolvedProjectWarning:
+    @pytest.mark.asyncio
+    async def test_mentions_only_watcher_is_deaf_and_told_why(self):
+        repo = FakeRepo(mentions_since=3)
+        v = await _compute(repo, team_id="", reader="leader-cc", signals_raw="mentions")
+        assert v["project_id"] == ""
+        assert v["new_mentions_since"] == 0
+        assert v["actionable"] is False
+        assert v["deaf"] is True, "requested signals can never fire without a project"
+        assert "project_id" in v["warning"]
+        assert "mentions" in v["warning"]
+
+    @pytest.mark.asyncio
+    async def test_warning_survives_the_watchers_sed_extraction(self):
+        """os-watch.sh pulls the warning out with sed: no quote or backslash in it."""
+        v = await _compute(FakeRepo(), team_id="", signals_raw="memos,mentions")
+        assert v["warning"]
+        assert '"' not in v["warning"]
+        assert "\\" not in v["warning"]
+
+    @pytest.mark.asyncio
+    async def test_default_signals_warn_but_are_not_deaf(self):
+        """agents/runs still work off the session, so the watcher keeps watching."""
+        v = await _compute(FakeRepo(), team_id="")
+        assert v["warning"]
+        assert v["deaf"] is False
+
+    @pytest.mark.asyncio
+    async def test_no_project_scoped_signal_requested_means_no_warning(self):
+        v = await _compute(FakeRepo(), team_id="", signals_raw="agents,runs")
+        assert v["warning"] == ""
+        assert v["deaf"] is False
+
+    @pytest.mark.asyncio
+    async def test_resolved_project_carries_no_warning(self):
+        v = await _compute(FakeRepo(), signals_raw="mentions", reader="leader-cc")
+        assert v["project_id"] == "proj-1"
+        assert v["warning"] == ""
+        assert v["deaf"] is False
+
+    @pytest.mark.asyncio
+    async def test_briefings_are_not_counted_across_every_project(self):
+        """Unscoped list_briefings with no project returns every project's items."""
+        v = await _compute(FakeRepo(briefings=2), team_id="")
+        assert v["pending_briefings"] == 0
 
 
 @pytest.mark.asyncio

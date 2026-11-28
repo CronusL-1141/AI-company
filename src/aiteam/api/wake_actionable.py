@@ -13,7 +13,8 @@ Python（可单测），bash watcher 只当哑轮询器（零 SQL）。
 - agents 按 team_id（Leader 会话团队，子 agent 挂其下）
 - workflow_runs 按 session_id（WorkflowRun.session_id = 启动的 Leader 会话；run 自带
   workflow-<id> 团队 ≠ Leader 团队，故绝不能按 team_id 过滤 runs）
-- task_memos / briefings 按 project_id（从 team 解析）
+- task_memos / 信道点名 / briefings 按 project_id：调用方显式给的优先，否则依次取 team 的
+  项目、本会话 Leader 行的项目；都解析不出就无从统计，响应的 warning 说明原因
 
 时间口径：全系统统一 UTC（见 aiteam/clock.py）。watermark 返回
 ``utc_now().isoformat()``，即带 ``+00:00`` 偏移的自描述串；watcher 原样回传形成
@@ -44,6 +45,8 @@ _MAX_REASONS = 12
 # 可作为唤醒触发的四类信号。计数**永远全部返回**，这里只决定哪些参与 actionable
 # 判定——把"发生了什么"和"我要为什么醒"分开，前者是观测，后者是武装者的声明。
 SIGNAL_NAMES: frozenset[str] = frozenset({"agents", "runs", "memos", "mentions"})
+# Signals counted per project: without a resolved project they cannot fire at all.
+PROJECT_SCOPED_SIGNALS: frozenset[str] = frozenset({"memos", "mentions"})
 
 
 def parse_signals(raw: str | None) -> frozenset[str]:
@@ -57,6 +60,7 @@ def parse_signals(raw: str | None) -> frozenset[str]:
         return SIGNAL_NAMES
     picked = {part.strip().lower() for part in raw.split(",")} & SIGNAL_NAMES
     return frozenset(picked) if picked else SIGNAL_NAMES
+
 
 # task_memo_add 的默认 author。Leader 多数 memo 不显式署名，走的就是这个值，所以
 # 只排除 reader 本身治不了自唤醒的常见形态。子 agent 若也用默认值署名，其 memo 会
@@ -109,17 +113,62 @@ def _after(ts: datetime | None, since: datetime | None) -> bool:
         return False
 
 
-async def _resolve_project_id(repo: Any, team_id: str, project_id: str) -> str:
-    """project_id 缺省时从 team 解析。失败返回空串（memo/briefing 信号将降级为 0）。"""
+async def _resolve_project_id(repo: Any, project_id: str, team_id: str, session_id: str) -> str:
+    """The explicit project, else the team's, else this session's Leader's; "" when none.
+
+    A watcher armed without a team (the usual way to wait for a peer's reply) used to
+    get "" here, and every project-scoped signal silently counted 0 (task 20e574a2).
+    """
     if project_id:
         return project_id
+    return await _team_project(repo, team_id) or await _session_project(repo, session_id)
+
+
+async def _team_project(repo: Any, team_id: str) -> str:
     if not team_id:
         return ""
     try:
         team = await repo.get_team(team_id)
         return (team.project_id or "") if team else ""
     except Exception:  # noqa: BLE001
+        logger.warning("wake_actionable: team project lookup failed", exc_info=True)
         return ""
+
+
+async def _session_project(repo: Any, session_id: str) -> str:
+    """Project bound to this session's Leader row; another session's row is never borrowed.
+
+    The row is bound to the project of the session's cwd when it is born and healed at
+    SessionStart (hook_translator), the same source new agents of the session take
+    their project from. A session outside every registered project has no Leader row.
+    """
+    if not session_id:
+        return ""
+    try:
+        leaders = await repo.find_session_leaders(session_id)
+    except Exception:  # noqa: BLE001
+        logger.warning("wake_actionable: session project lookup failed", exc_info=True)
+        return ""
+    return next((leader.project_id for leader in leaders if leader.project_id), "")
+
+
+def _unresolved_project_warning(signals: frozenset[str]) -> tuple[str, bool]:
+    """(warning, deaf) for a request whose project could not be resolved.
+
+    deaf: every requested signal needs the project, so this request can never be
+    actionable; a watcher armed with it would wait forever. The text goes through
+    os-watch.sh's sed extraction, so it carries no double quote or backslash.
+    """
+    blind = sorted(signals & PROJECT_SCOPED_SIGNALS)
+    if not blind:
+        return "", False
+    deaf = signals <= PROJECT_SCOPED_SIGNALS
+    consequence = "；所请求的信号全都依赖项目，这样武装永远等不到唤醒" if deaf else "，这几类事件不会唤醒你"
+    warning = (
+        "项目未解析（没给 project_id，team_id 与 session_id 也查不到所属项目）："
+        f"{'、'.join(blind)} 与 pending_briefings 无从统计，恒为 0{consequence}。补传 project_id 即可。"
+    )
+    return warning, deaf
 
 
 async def _agent_signals(
@@ -227,7 +276,13 @@ async def _new_mentions(
 
 
 async def _pending_briefings(repo: Any, project_id: str) -> int:
-    """待决简报数——面向用户的信号，仅展示，不触发 Leader 自身唤醒（design §7.2）。"""
+    """待决简报数——面向用户的信号，仅展示，不触发 Leader 自身唤醒（design §7.2）。
+
+    No project, no count: listing with an empty project on this unscoped repository
+    returns every project's pending items.
+    """
+    if not project_id:
+        return 0
     try:
         briefings = await repo.list_briefings(status="pending", project_id=project_id)
         return len(briefings)
@@ -254,6 +309,10 @@ async def compute_actionable(
     new_mentions_since 是跨 harness 通信的唤醒信号：对端在信道里点名叫你，而你正
     在等用户开口——没有这一项，那条消息要躺到下次有人跟你说话才被看见（实测躺过
     半小时）。仅在调用方显式传 reader 时参与判定：没自报身份就不替它猜谁在叫它。
+
+    warning: non-empty when the project stays unresolved and a requested signal is
+    counted per project; deaf: every requested signal is, so the request can never be
+    actionable (see _unresolved_project_warning).
     """
     since = parse_since(since_raw)
     # watermark 必须在**任何扫描之前**取。放在返回时取会开一个漏报窗口：扫描结束后、
@@ -262,7 +321,8 @@ async def compute_actionable(
     # briefings 阶段插一条，连查两轮 actionable 均 false。
     # 先取的代价是同一条消息可能被相邻两轮各报一次；重复唤醒是噪音，漏报是消息丢失。
     watermark = utc_now().isoformat()
-    resolved_project = await _resolve_project_id(repo, team_id, project_id)
+    signals = parse_signals(signals_raw)
+    resolved_project = await _resolve_project_id(repo, project_id, team_id, session_id)
 
     busy_agents, finished_agents, agent_reasons = await _agent_signals(
         repo, team_id, session_id, since
@@ -281,13 +341,14 @@ async def compute_actionable(
         reasons.append(f"{new_mentions} 条信道消息点名 {reader}（对端在等你）")
 
     # 计数照报，只有参与判定的那几类才决定 actionable
-    signals = parse_signals(signals_raw)
-    actionable = (
-        ("agents" in signals and finished_agents > 0)
-        or ("runs" in signals and terminal_runs > 0)
-        or ("memos" in signals and new_memos > 0)
-        or ("mentions" in signals and new_mentions > 0)
-    )
+    trigger_counts = {
+        "agents": finished_agents,
+        "runs": terminal_runs,
+        "memos": new_memos,
+        "mentions": new_mentions,
+    }
+    actionable = any(trigger_counts[name] > 0 for name in signals)
+    warning, deaf = ("", False) if resolved_project else _unresolved_project_warning(signals)
 
     return {
         "actionable": actionable,
@@ -301,5 +362,7 @@ async def compute_actionable(
         "new_mentions_since": new_mentions,
         "pending_briefings": pending_briefings,
         "project_id": resolved_project,
+        "warning": warning,
+        "deaf": deaf,
         "watermark": watermark,
     }
