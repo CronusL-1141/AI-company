@@ -1,6 +1,6 @@
 ---
 name: os-release
-description: 发布 AI Team OS 新版本的完整清单——预检、版本七处锁步、中英双语 CHANGELOG、双份 dist 构建、私有术语扫描、commit/tag、双仓推送、建 GitHub Release 条目并核对 latest 徽章、事后核对。当准备发版、补建漏掉的 Release 条目、或核对已发版本的线上状态时使用。
+description: 发布 AI Team OS 新版本的完整清单——预检、版本七处锁步、中英双语 CHANGELOG、双份 dist 构建、私有术语扫描、commit、CI 全绿后打 tag、双仓推送、建 GitHub Release 条目并核对 latest 徽章、事后核对。当准备发版、补建漏掉的 Release 条目、或核对已发版本的线上状态时使用。
 ---
 
 # OS Release — 发版清单
@@ -19,6 +19,7 @@ description: 发布 AI Team OS 新版本的完整清单——预检、版本七�
 | --- | --- |
 | 1–6 准备与校验 | Leader 全权 |
 | 7 commit · 8 tag | Leader 执行，但**先把 `git diff --stat` 与拟好的 message 交用户批准** |
+| 7b 推私有仓 master、核对 CI | 推送**用户执行**；CI 结论 Leader 只读核对 |
 | 9 双仓推送 · 10 建 Release 条目 | **用户执行**。Leader 只把命令准备好打印出来 |
 | 11 事后核对 | Leader（只读） |
 
@@ -223,25 +224,81 @@ message 用中文，**不附任何 agent 署名**（禁止 `Co-Authored-By:` 之
 
 先把 `git diff --stat` 和拟好的 message 给用户看，批准后再 commit。
 
-## 8. tag
+commit 之后立刻**冻结它的 SHA**：`git rev-parse HEAD` 取完整 40 位，`git show --stat <sha>`
+核对就是获批的那份改动，把这个 SHA 写进交给用户的汇报。7b 到 9 的每条命令都显式用它，
+不用 `HEAD` 或分支名：等 CI 的时候换了 worktree、或者 master 上多了别的提交，`HEAD` 和
+`master` 都会悄悄指向另一个提交，推、查、打 tag 就各对着不同的提交。
+
+## 7b. 发版提交的 CI 全绿才打 tag
+
+第 1 步的预检跑在开发机上，CI 跑在 Ubuntu 上，只在 Linux 现形的问题开发机测不出来：
+v1.15.0 到 v1.17.1 六个版本都是带着红 CI 发布的，两个月没人发现。
+
+用户先只把冻结的提交推到私有仓的 master（不带 tag，公开仓也先不推）：
 
 ```bash
-git tag -a v<x.y.z> -m "<与 commit 标题同义的一行>"
+SHA=<第 7 步冻结的完整 SHA>
+git push origin "$SHA:refs/heads/master"
 ```
 
-用 annotated tag（`-a`），不用 lightweight。
+Leader 只读核对这个提交在私有仓上的 CI，每个由 master push 触发的 workflow 单独查：
+
+```bash
+SHA=<第 7 步冻结的完整 SHA>; REPO=$(git remote get-url origin)
+gh run list -R "$REPO" -b master -c "$SHA" -e push -w "AI Team OS CI"
+gh run list -R "$REPO" -b master -c "$SHA" -e push -w Lint
+gh run watch <run-id> -R "$REPO" --exit-status          # 还没跑完就等它结束，退出码非 0 即红
+gh run view <run-id> -R "$REPO" --log-failed            # 红了看失败用例
+```
+
+每条查询都要有一行 `completed  success`，这个 workflow 才算过；一行都没有，说明还没推上去
+或 CI 还没触发，等它出现，不能当作通过。`-b master -e push` 不能省：定时任务也挂在 master
+的最新提交上，不过滤时一排绿的定时任务会把 CI 那一行挤出默认条数，看着全绿，其实没看到
+CI。以后新增由 master push 触发的 workflow，这里就加一条查询。
+
+红了就修：修复提交回到第 7 步，重新批准、重新冻结 SHA，再走 7b。**不许带红打 tag。**
+
+## 8. tag
+
+7b 全绿之后，打在冻结的提交上：
+
+```bash
+SHA=<第 7 步冻结的完整 SHA>
+git tag -a v<x.y.z> "$SHA" -m "<与 commit 标题同义的一行>" \
+  && TAG=$(git rev-parse "refs/tags/v<x.y.z>") \
+  && test "$(git cat-file -t "$TAG")" = tag \
+  && test "$(git rev-parse "$TAG^{commit}")" = "$SHA" \
+  && echo "TAG=$TAG"
+```
+
+用 annotated tag（`-a`），不用 lightweight。打 tag、取 tag 对象的 SHA、校验连成一条命令：
+`git tag -a` 失败（比如已有同名 lightweight tag）整条就停，不会把提交 SHA 当成 tag 冻结下来；
+冻结的对象必须是 tag 对象（`git cat-file -t` 为 `tag`），且解引用后是冻结的提交。最后一行
+没打出 `TAG=` 就是没过，查明原因再重来。打出的 tag 对象 SHA 和第 7 步的 SHA 一起写进交给
+用户的汇报：之后两个远端推的都是这个对象，不再按本地 tag 名取值。
 
 ## 9. 双仓推送（**用户执行**）
 
 ```bash
-git push origin master        # origin = 私有仓（日常推送）
-git push origin v<x.y.z>
-git push public master        # public = 公开仓（发版同步 + tag）
-git push public v<x.y.z>
+SHA=<第 7 步冻结的完整 SHA>; TAG=<第 8 步冻结的 tag 对象 SHA>
+git push origin "$TAG:refs/tags/v<x.y.z>" \
+  && git push public "$SHA:refs/heads/master" \
+  && git push public "$TAG:refs/tags/v<x.y.z>"
 ```
 
-双仓策略：v1.8.0 起公开仓同步完整版。推完两个 remote 的 master 应停在同一 commit
-（`git log --oneline -1 origin/master public/master` 两行相同）。
+origin 是私有仓，master 在 7b 已推到 `$SHA`；public 是公开仓（发版同步 + tag）。三步用 `&&`
+连成一条：任何一步失败就整条停下，尤其公开仓分支没推上去时不会接着推 tag。查明原因后从
+失败的那一步重来。
+
+双仓策略：v1.8.0 起公开仓同步完整版。推完由 Leader 只读核对两个远端：
+
+```bash
+SHA=<第 7 步冻结的完整 SHA>
+for remote in origin public; do git ls-remote "$remote" refs/heads/master "refs/tags/v<x.y.z>^{}"; done
+```
+
+四行左边都必须等于 `$SHA`（`^{}` 那行是 annotated tag 解引用后指向的提交）。本地的
+`origin/master` 这类远端跟踪分支只在 fetch 时更新，拿它比对证明不了远端现在的指向。
 
 `--verify-tag`（下一步）校验的是**远端**有没有这个 tag，所以 tag 必须先推上去。
 

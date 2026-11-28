@@ -5,6 +5,7 @@ import signal
 import subprocess
 import sys
 import time
+from contextlib import contextmanager
 from unittest.mock import Mock
 
 import psutil
@@ -87,7 +88,8 @@ def test_ensure_reconciles_real_listener_only_with_api_identity(isolated, monkey
         proc.wait(timeout=5)
 
 
-@pytest.mark.parametrize("failure", ["multiple", "unknown", "unhealthy", "reused", "rebound", "denied"])
+@pytest.mark.parametrize("failure", ["multiple", "unknown", "unhealthy", "reused", "rebound", "denied",
+                                     "unverified_first", "unverified_recheck"])
 def test_reconcile_ambiguity_never_writes(isolated, monkeypatch, failure):
     (isolated / "api.pid").write_text("111")
     listener = Mock(return_value={222})
@@ -105,9 +107,129 @@ def test_reconcile_ambiguity_never_writes(isolated, monkeypatch, failure):
         listener.side_effect = [{222}, {333}]
     elif failure == "denied":
         monkeypatch.setattr(api, "_write_pid_file", Mock(side_effect=PermissionError))
+    elif failure == "unverified_first":
+        listener.side_effect = api.UnverifiedListenersError(8000, "hidden holder", {222})
+    elif failure == "unverified_recheck":
+        listener.side_effect = [{222}, api.UnverifiedListenersError(8000, "hidden holder", {222})]
     assert api._reconcile_api_pid(8000) is None
     assert (isolated / "api.pid").read_text() == "111"
     assert not (isolated / "startup.lock").exists()
+
+
+# Stop or keep: how the listener lookup ran up to the signal decides.
+_STOP_CASES = {
+    "unchanged": ([{111, 222}, {111, 222}], True, 111, "terminated"),
+    "unverified_first": ([api.UnverifiedListenersError(8000, "hidden holder", {111})], True, 111,
+                         "listeners_unverified"),
+    "unverified_recheck": ([{111, 222}, api.UnverifiedListenersError(8000, "hidden holder", {111, 222})],
+                           True, 111, "listeners_unverified"),
+    "listeners_changed": ([{111, 222}, {111, 222, 333}], True, 111, "listeners_changed"),
+    "identity_changed": ([{111, 222}, {111, 222}], False, 111, "identity_changed"),
+    "workers_changed": ([{111, 222}, {111, 222}], True, 1, "workers_changed"),
+}
+
+
+@pytest.mark.parametrize("case", list(_STOP_CASES))
+def test_port_api_is_signalled_only_while_its_listeners_stay_verified(isolated, monkeypatch, case):
+    """Listeners that cannot all be seen, and listeners, identity or worker
+    parentage that change before the signal, leave the whole family running."""
+    lookups, still_ours, worker_parent, expected = _STOP_CASES[case]
+    main = Mock(pid=111)
+    main.is_running.return_value = True
+    worker = Mock(pid=222)
+    worker.is_running.return_value = True
+    worker.ppid.return_value = worker_parent
+
+    def lookup(port):
+        answer = lookups.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(api, "_listener_pids", lookup)
+    monkeypatch.setattr(api, "_api_listener_owner", lambda listeners: 111)
+    monkeypatch.setattr(api, "_pin_api_family", lambda pid, listeners: [main, worker])
+    monkeypatch.setattr(api, "_pid_is_aiteam_api", lambda pid: still_ours)
+    terminate = Mock()
+    monkeypatch.setattr(api, "_terminate_api_family", terminate)
+    events = _capture_events(monkeypatch)
+    assert api._stop_port_api(8000, None) == expected
+    if expected == "terminated":
+        terminate.assert_called_once_with([main, worker], reason="stale_port_occupant", port=8000)
+    else:
+        terminate.assert_not_called()
+        assert (events[-1]["event"], events[-1]["reason"]) == ("api.termination.skipped", expected)
+
+
+@pytest.mark.parametrize("path", ["recorded_pid", "stuck_api"])
+def test_unverified_listeners_leave_the_recorded_api_alone(isolated, monkeypatch, path):
+    """A recorded PID that may serve the API port, or a stuck API whose port
+    listeners cannot all be seen: nothing is signalled, cleared or started."""
+    (isolated / "api.pid").write_text("4242")
+    monkeypatch.setattr(api, "_read_pid_file", Mock(return_value=None if path == "recorded_pid" else 4242))
+    monkeypatch.setattr(api, "_process_exists", lambda pid: True)
+    monkeypatch.setattr(api, "_classify_api_process", lambda pid: (api._NOT_OURS, None))
+    monkeypatch.setattr(api, "_is_api_healthy_on_port", lambda *a, **kw: False)
+    monkeypatch.setattr(api.time, "sleep", lambda seconds: None)
+    monkeypatch.setattr(api, "_listener_pids", Mock(side_effect=api.UnverifiedListenersError(8000, "hidden holder")))
+    monkeypatch.setattr(api, "_terminate_api_family", Mock(side_effect=AssertionError("signalled")))
+    monkeypatch.setattr(api.subprocess, "Popen", Mock(side_effect=AssertionError("started an API")))
+    events = _capture_events(monkeypatch)
+    api._ensure_api_running_locked(aiteam.__version__)
+    assert (events[-1]["event"], events[-1]["reason"]) == ("api.autostart.skipped", "listeners_unverified")
+    assert (isolated / "api.pid").read_text() == "4242"
+
+
+_STUCK_CASES = {
+    "unchanged": ([{4242}, {4242}], True, None),
+    "listeners_changed": ([{4242}, {4242, 999}], True, "listeners_changed"),
+    "listeners_unverified": ([{4242}, api.UnverifiedListenersError(8000, "hidden holder", {4242})],
+                             True, "listeners_unverified"),
+    "identity_changed": ([{4242}, {4242}], False, "identity_changed"),
+}
+
+
+@pytest.mark.parametrize("case", list(_STUCK_CASES))
+def test_stuck_api_listeners_are_reread_right_before_the_signal(isolated, monkeypatch, case):
+    """The recorded, unresponsive API is signalled only if its port's listeners
+    and its identity still hold when the signal is due, as for a replaced API."""
+    lookups, still_ours, skipped = _STUCK_CASES[case]
+    main = Mock(pid=4242)
+    main.is_running.return_value = True
+    pins = []
+
+    def lookup(port):
+        answer = lookups.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    def pin(pid, listeners):
+        pins.append(pid)
+        return [main]
+
+    (isolated / "api.pid").write_text("4242")
+    monkeypatch.setattr(api, "_read_pid_file", Mock(return_value=4242))
+    monkeypatch.setattr(api, "_is_api_healthy_on_port", lambda *a, **kw: False)
+    monkeypatch.setattr(api.time, "sleep", lambda seconds: None)
+    monkeypatch.setattr(api, "_listener_pids", lookup)
+    monkeypatch.setattr(api, "_pin_api_family", pin)
+    monkeypatch.setattr(api, "_pid_is_aiteam_api", lambda pid: still_ours)
+    terminate = Mock()
+    monkeypatch.setattr(api, "_terminate_api_family", terminate)
+    monkeypatch.setattr(api.subprocess, "Popen", Mock(side_effect=OSError("isolated spawn boundary")))
+    monkeypatch.setattr(api, "_debug_log_dir", lambda: str(isolated))
+    monkeypatch.setattr(api, "_api_stderr_log", lambda: str(isolated / "stderr.log"))
+    events = _capture_events(monkeypatch)
+    api._ensure_api_running_locked(aiteam.__version__)
+    assert lookups == [] and pins == [4242]
+    if skipped is None:
+        terminate.assert_called_once_with([main], reason="existing_pid_health_timeout", port=api._get_api_port())
+    else:
+        terminate.assert_not_called()
+        skips = [event for event in events if event["event"] == "api.autostart.skipped"]
+        assert [event["reason"] for event in skips] == [skipped]
+        assert (isolated / "api.pid").read_text() == "4242"
 
 
 def test_existing_lock_prevents_reconcile(isolated, monkeypatch):
@@ -724,8 +846,9 @@ def test_reconcile_rejects_listener_outside_api_family(isolated, monkeypatch):
 
 # A minimal ASGI stand-in for aiteam.api.app so real uvicorn can run it alone or
 # with --reload / --workers (children then hold the listening socket as well).
-# Its lifespan shutdown takes FAKE_API_SHUTDOWN_SECONDS, like the API's lease
-# release under a held lock, and then leaves a released-<pid> marker.
+# Each serving process leaves a ready-<pid> marker once its lifespan startup is
+# complete. Its lifespan shutdown takes FAKE_API_SHUTDOWN_SECONDS, like the API's
+# lease release under a held lock, and then leaves a released-<pid> marker.
 _FAKE_API_APP = (
     "import asyncio, json, os, pathlib\n"
     f"VERSION = {aiteam.__version__!r}\n"
@@ -737,6 +860,7 @@ _FAKE_API_APP = (
     "                message = await receive()\n"
     "                if message['type'] == 'lifespan.startup':\n"
     "                    await send({'type': 'lifespan.startup.complete'})\n"
+    "                    pathlib.Path(f'ready-{os.getpid()}').touch()\n"
     "                elif message['type'] == 'lifespan.shutdown':\n"
     "                    await asyncio.sleep(SHUTDOWN_SECONDS)\n"
     "                    pathlib.Path(f'released-{os.getpid()}').touch()\n"
@@ -748,61 +872,112 @@ _FAKE_API_APP = (
     "                    'body': json.dumps({'version': VERSION, 'total': 0}).encode()})\n"
     "    return app\n"
 )
-_LISTENERS = {"aiteam_up": 1, "single": 1, "reload": 2, "workers": 3}
+# Per form, once up: processes holding the listening socket, and processes whose
+# lifespan startup is complete (the workers in multi-process forms, the root in
+# a single one; the aiteam up stand-in has no lifespan).
+_TREE = {"aiteam_up": (1, 0), "single": (1, 1), "reload": (2, 1), "workers": (3, 2)}
 
 
-def _start_api_form(root, form: str, shutdown_seconds: float = 0) -> tuple[subprocess.Popen, int]:
-    """Start a real process tree in *form* and wait until every listener is up."""
-    port = api._find_free_port()
-    env = {**os.environ, "PYTHONPATH": str(root), "FAKE_API_SHUTDOWN_SECONDS": str(shutdown_seconds)}
+def _form_command(root, form: str, port: int) -> list[str]:
+    """Write the stand-in for *form* under *root* and return its command line."""
     if form == "aiteam_up":
         (root / "aiteam").write_text(_SERVE_ON_PORT_FLAG)
-        args = [sys.executable, str(root / "aiteam"), "up", "--api-port", str(port)]
-    else:
-        package = root / "aiteam" / "api"
-        package.mkdir(parents=True)
-        (root / "aiteam" / "__init__.py").write_text("")
-        (package / "__init__.py").write_text("")
-        (package / "app.py").write_text(_FAKE_API_APP)
-        (root / "watch").mkdir()
-        extra = {"single": [], "reload": ["--reload", "--reload-dir", str(root / "watch")],
-                 "workers": ["--workers", "2"]}[form]
-        args = [sys.executable, "-m", "uvicorn", "aiteam.api.app:create_app", "--factory",
-                "--host", "127.0.0.1", "--port", str(port), *extra]
-    proc = subprocess.Popen(args, cwd=root, env=env, stdout=subprocess.DEVNULL,
-                            stderr=subprocess.DEVNULL)
+        return [sys.executable, str(root / "aiteam"), "up", "--api-port", str(port)]
+    package = root / "aiteam" / "api"
+    package.mkdir(parents=True)
+    (root / "aiteam" / "__init__.py").write_text("")
+    (package / "__init__.py").write_text("")
+    (package / "app.py").write_text(_FAKE_API_APP)
+    (root / "watch").mkdir()
+    extra = {"single": [], "reload": ["--reload", "--reload-dir", str(root / "watch")],
+             "workers": ["--workers", "2"]}[form]
+    return [sys.executable, "-m", "uvicorn", "aiteam.api.app:create_app", "--factory",
+            "--host", "127.0.0.1", "--port", str(port), *extra]
+
+
+def _connections(process) -> list:
+    """Process.net_connections() since psutil 6.0, connections() before (5.9.8 is supported)."""
+    return (getattr(process, "net_connections", None) or process.connections)(kind="tcp")
+
+
+def _tree_state(proc: subprocess.Popen, port: int, root) -> tuple[int, int]:
+    """(processes of the tree listening on *port*, serving processes marked ready).
+
+    Each process is asked for its own sockets, independently of the lookup
+    under test, so a lookup that misses holders fails its test, not the fixture.
+    """
+    members = _api_tree(proc)
+    listening = sum(any(connection.status == psutil.CONN_LISTEN and connection.laddr.port == port
+                        for connection in _connections(member))
+                    for member in members)
+    ready = sum((root / f"ready-{member.pid}").exists() for member in members[1:] or members[:1])
+    return listening, ready
+
+
+def _wait_until_up(proc: subprocess.Popen, port: int, root, form: str) -> None:
+    state = (0, 0)
     for _ in range(300):
-        if (api._is_api_healthy_on_port(port, timeout=0.2)
-                and len(api._listener_pids(port)) == _LISTENERS[form]):
-            return proc, port
+        try:
+            state = _tree_state(proc, port, root)
+        except psutil.NoSuchProcess:
+            state = (0, 0)  # a member exited between listing and asking
+        if state == _TREE[form] and api._is_api_healthy_on_port(port, timeout=0.2):
+            return
         if proc.poll() is not None:
             break
         time.sleep(0.1)
-    proc.kill()
-    proc.wait(timeout=5)
-    pytest.fail(f"{form} fixture did not start ({len(api._listener_pids(port))} listeners)")
+    pytest.fail(f"{form} fixture did not start ({state[0]} listening, {state[1]} ready processes)")
 
 
-def _stop_api_form(proc: subprocess.Popen, family: list) -> None:
-    """Stop the root and any listener captured earlier; psutil refuses reused PIDs."""
+@contextmanager
+def _api_form(root, form: str, shutdown_seconds: float = 0):
+    """A real process tree in *form* once every listener and lifespan is up;
+    yields (proc, port, family), the family's root first.
+
+    The tree runs in its own process group. From the spawn on, leaving the
+    block kills that group, after a graceful stop once the tree was up: workers
+    outlive their main, and those it orphaned are no longer its children.
+    """
+    port = api._find_free_port()
+    env = {**os.environ, "PYTHONPATH": str(root), "FAKE_API_SHUTDOWN_SECONDS": str(shutdown_seconds)}
+    proc = subprocess.Popen(_form_command(root, form, port), cwd=root, env=env,
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    family: list = []
+    try:
+        _wait_until_up(proc, port, root, form)
+        family = _api_tree(proc)
+        yield proc, port, family
+    finally:
+        try:
+            if family:
+                _stop_gracefully(proc, family)
+        finally:
+            _kill_process_group(proc)
+
+
+def _stop_gracefully(proc: subprocess.Popen, family: list) -> None:
+    """The root and the workers captured earlier get their graceful exit; psutil
+    refuses reused PIDs."""
     if proc.poll() is None:
         proc.terminate()
     try:
         proc.wait(timeout=10)
     except subprocess.TimeoutExpired:
-        proc.kill()
-        proc.wait(timeout=5)
+        pass
     for member in family:
         try:
             member.terminate()
         except psutil.NoSuchProcess:
             pass
-    _, alive = psutil.wait_procs(family, timeout=10)
-    for member in alive:
-        try:
-            member.kill()
-        except psutil.NoSuchProcess:
-            pass
+    psutil.wait_procs(family, timeout=10)
+
+
+def _kill_process_group(proc: subprocess.Popen) -> None:
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass  # nothing left in the group (macOS refuses a group of zombies)
+    proc.wait(timeout=5)
 
 
 def _api_tree(proc: subprocess.Popen) -> list:
@@ -817,9 +992,18 @@ def _released(root, family: list) -> set[int]:
     return {member.pid for member in family if (root / f"released-{member.pid}").exists()}
 
 
+def _seen_listeners(port: int) -> set[int] | None:
+    """The port's listeners, or None while a holder that exited between reading
+    the listen table and its descriptors leaves them unverified."""
+    try:
+        return api._listener_pids(port)
+    except api.UnverifiedListenersError:
+        return None
+
+
 def _port_freed(port: int) -> bool:
     for _ in range(100):
-        if not api._listener_pids(port):
+        if _seen_listeners(port) == set():
             return True
         time.sleep(0.1)
     return False
@@ -833,13 +1017,70 @@ def _capture_events(monkeypatch) -> list[dict]:
     return events
 
 
+def _tree_with_helpers(proc: subprocess.Popen) -> list:
+    main = psutil.Process(proc.pid)
+    return [main, *main.children(recursive=True)]
+
+
+def _left_running(members: list) -> list[int]:
+    """PIDs of *members* still running after a short grace; zombies hold nothing."""
+    _, alive = psutil.wait_procs(members, timeout=5)
+    running = []
+    for member in alive:
+        try:
+            if member.status() != psutil.STATUS_ZOMBIE:
+                running.append(member.pid)
+        except psutil.NoSuchProcess:
+            pass
+    return running
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX process trees")
+def test_fixture_start_failure_leaves_no_process(isolated, monkeypatch):
+    """A main that dies once its workers are up fails the fixture, and the
+    failure path still stops the workers and helpers it orphaned."""
+    started: list = []
+    tree_state = _tree_state
+
+    def main_dies_once_up(proc, port, root):
+        state = tree_state(proc, port, root)
+        if state == _TREE["workers"] and not started:
+            started.extend(_tree_with_helpers(proc))
+            os.kill(proc.pid, signal.SIGKILL)
+            proc.wait(timeout=5)
+        return (0, 0) if started else state
+
+    monkeypatch.setattr(sys.modules[__name__], "_tree_state", main_dies_once_up)
+    with pytest.raises(pytest.fail.Exception, match="workers fixture did not start"):
+        with _api_form(isolated, "workers"):
+            pass
+    assert len(started) >= _TREE["workers"][0]
+    assert _left_running(started) == []
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX process trees")
+def test_failing_test_and_failing_stop_leave_no_process(isolated, monkeypatch):
+    """However the block ends, the group is killed: here the test body fails
+    and the graceful stop fails after it."""
+    monkeypatch.setattr(sys.modules[__name__], "_stop_gracefully",
+                        Mock(side_effect=psutil.AccessDenied(0, msg="graceful stop failed")))
+    members: list = []
+    with pytest.raises(psutil.AccessDenied):
+        with _api_form(isolated, "workers") as (proc, port, family):
+            members.extend(_tree_with_helpers(proc))
+            raise RuntimeError("test body failed")
+    assert len(members) >= _TREE["workers"][0]
+    assert _left_running(members) == []
+
+
 @pytest.mark.skipif(os.name != "posix", reason="POSIX process trees")
 @pytest.mark.parametrize("form", ["aiteam_up", "reload", "workers"])
 def test_health_check_verifies_product_launch_forms(isolated, monkeypatch, form):
     """aiteam up and a multi-process uvicorn are verified and adopted as the API."""
-    proc, port = _start_api_form(isolated, form)
-    family = _api_tree(proc)
-    try:
+    with _api_form(isolated, form) as (proc, port, family):
+        # The main and its workers share one listening socket; each is a listener
+        # (psutil on Linux attributes a socket to one of its holders).
+        assert api._listener_pids(port) == {member.pid for member in family}
         tools = {}
         registrar = Mock()
         registrar.tool.side_effect = lambda **kwargs: lambda fn: tools.setdefault(fn.__name__, fn)
@@ -853,8 +1094,6 @@ def test_health_check_verifies_product_launch_forms(isolated, monkeypatch, form)
         assert (isolated / "api.pid").read_text() == str(proc.pid)
         # os_restart_api reads its old_pid through the same record.
         assert api._read_pid_file() == proc.pid
-    finally:
-        _stop_api_form(proc, family)
 
 
 # Lifespan shutdowns that run past the old SIGTERM-to-SIGKILL gap (none on the
@@ -866,10 +1105,8 @@ _SLOW_SHUTDOWN_SECONDS = 3.0
 @pytest.mark.parametrize("form", ["single", "reload", "workers"])
 def test_port_occupant_is_terminated_gently_with_its_workers(isolated, monkeypatch, form):
     """The replaced API finishes its exit (lease release); the whole family is gone."""
-    proc, port = _start_api_form(isolated, form, shutdown_seconds=_SLOW_SHUTDOWN_SECONDS)
-    family = _api_tree(proc)
     monkeypatch.setattr(api, "_TERMINATE_GRACE_SECONDS", 60.0)
-    try:
+    with _api_form(isolated, form, shutdown_seconds=_SLOW_SHUTDOWN_SECONDS) as (proc, port, family):
         api._kill_port_occupant(port)
         # uvicorn replays the SIGTERM it handled once its shutdown is complete.
         assert proc.wait(timeout=5) in (0, -signal.SIGTERM)
@@ -878,18 +1115,14 @@ def test_port_occupant_is_terminated_gently_with_its_workers(isolated, monkeypat
         serving = family[1:] or family[:1]
         assert _released(isolated, serving) == {member.pid for member in serving}
         assert not any(member.is_running() for member in family)
-    finally:
-        _stop_api_form(proc, family)
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX process trees")
 @pytest.mark.parametrize("form", ["single", "workers"])
 def test_stuck_api_is_terminated_gently_with_its_workers(isolated, monkeypatch, form):
     """15s without health: the recorded API gets SIGTERM and the exit grace, workers included."""
-    proc, port = _start_api_form(isolated, form, shutdown_seconds=_SLOW_SHUTDOWN_SECONDS)
-    family = _api_tree(proc)
     real_sleep = time.sleep
-    try:
+    with _api_form(isolated, form, shutdown_seconds=_SLOW_SHUTDOWN_SECONDS) as (proc, port, family):
         api._save_api_port(port)
         monkeypatch.setattr(api, "_DEFAULT_PORT", port)
         monkeypatch.setattr(api, "_debug_log_dir", lambda: str(isolated))
@@ -912,8 +1145,6 @@ def test_stuck_api_is_terminated_gently_with_its_workers(isolated, monkeypatch, 
         assert _released(isolated, serving) == {member.pid for member in serving}
         assert not (isolated / "api.pid").exists()
         spawn.assert_called_once()
-    finally:
-        _stop_api_form(proc, family)
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX process trees")
@@ -950,11 +1181,9 @@ def test_escalation_stops_the_workers_of_a_hung_main(isolated, monkeypatch):
     """A main that cannot stop its workers is killed; its workers, pinned as its
     children even when the listener lookup saw only the main, get their own
     SIGTERM and finish their exit (lease release) before anything is killed."""
-    proc, port = _start_api_form(isolated, "workers", shutdown_seconds=0.5)
-    family = _api_tree(proc)
     listeners = api._listener_pids
     real_sleep = time.sleep
-    try:
+    with _api_form(isolated, "workers", shutdown_seconds=0.5) as (proc, port, family):
         os.kill(proc.pid, signal.SIGSTOP)  # hung: SIGTERM stays pending
         api._save_api_port(port)
         monkeypatch.setattr(api, "_DEFAULT_PORT", port)
@@ -973,19 +1202,14 @@ def test_escalation_stops_the_workers_of_a_hung_main(isolated, monkeypatch):
         events = _capture_events(monkeypatch)
         api._ensure_api_running_locked(aiteam.__version__)
         assert proc.wait(timeout=5) == -signal.SIGKILL
-        for _ in range(100):
-            if not listeners(port):
-                break
-            real_sleep(0.05)
-        assert listeners(port) == set()
+        monkeypatch.setattr(api, "_listener_pids", listeners)
+        assert _port_freed(port)
         workers = family[1:]
         assert _released(isolated, workers) == {member.pid for member in workers}
         signals = [(event["target_pid"], event["signal"]) for event in events
                    if event["event"] == "api.termination.requested"]
         assert signals == [(proc.pid, "SIGTERM"), (proc.pid, "SIGKILL"),
                            *((member.pid, "SIGTERM") for member in workers)]
-    finally:
-        _stop_api_form(proc, family)
 
 
 def test_signals_go_through_pinned_handles_only(monkeypatch):
@@ -1011,14 +1235,12 @@ def test_signals_go_through_pinned_handles_only(monkeypatch):
 @pytest.mark.skipif(os.name != "posix", reason="POSIX process trees")
 @pytest.mark.parametrize("form", ["workers", "reload"])
 def test_orphaned_workers_are_reported_not_killed(isolated, monkeypatch, form):
-    proc, port = _start_api_form(isolated, form)
-    family = _api_tree(proc)
-    try:
+    with _api_form(isolated, form) as (proc, port, family):
         proc.kill()
         proc.wait(timeout=5)
         workers = family[1:]
         for _ in range(100):
-            if api._listener_pids(port) == {member.pid for member in workers}:
+            if _seen_listeners(port) == {member.pid for member in workers}:
                 break
             time.sleep(0.05)
         else:
@@ -1028,8 +1250,6 @@ def test_orphaned_workers_are_reported_not_killed(isolated, monkeypatch, form):
         assert events[-1]["event"] == "api.termination.skipped"
         assert events[-1]["reason"] == "orphaned_workers"
         assert all(member.is_running() for member in workers)
-    finally:
-        _stop_api_form(proc, family)
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX process trees")

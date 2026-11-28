@@ -124,13 +124,16 @@ def _api_port(autostart) -> int | None:
         return None
 
 
-def kill_api_process(dry_run: bool) -> None:
+def kill_api_process(dry_run: bool) -> str | None:
     """Stop the AI Team OS API on its port, and nothing else.
 
     Same checks as the MCP autostart: only processes listening on the port
     count (clients connected to it do not), the listener must be this user's
     API process, and it gets SIGTERM with a grace period before SIGKILL
     (on Windows both are TerminateProcess). Anything unverifiable is left running.
+
+    Returns why the API may still be running when the port's listeners could
+    not all be verified, before or after the stop; None otherwise.
     """
     print("[STEP 1] Stop API server")
     try:
@@ -147,7 +150,12 @@ def kill_api_process(dry_run: bool) -> None:
         print(f"[WARN]   psutil is not installed, so the process on port {port} cannot be verified; "
               "nothing stopped")
         return
-    listeners = _autostart._listener_pids(port)
+    try:
+        listeners = _autostart._listener_pids(port)
+    except _autostart.UnverifiedListenersError as exc:
+        print(f"[SKIP]   Not every process listening on port {port} can be seen ({_unverified(exc)}); "
+              "nothing stopped")
+        return _unverified(exc)
     if not listeners:
         print(f"[SKIP]   No process listening on port {port}")
         return
@@ -160,15 +168,65 @@ def kill_api_process(dry_run: bool) -> None:
     print(f"[STOP]   AI Team OS API PID {owner} on port {port}")
     if dry_run:
         return
+    changed = _autostart._recheck_before_signal(family, listeners, port)
+    if changed:
+        print(f"[SKIP]   Port {port} changed before the stop ({changed}); nothing stopped")
+        return changed
     _autostart._terminate_api_family(family, reason="uninstall", port=port)
     # Write the termination record now, before a --purge-data removal of its directory.
     flush_diagnostics()
-    remaining = _autostart._listener_pids(port)
+    try:
+        remaining = _autostart._listener_pids(port)
+    except _autostart.UnverifiedListenersError as exc:
+        print(f"[WARN]   Cannot confirm port {port} is free ({_unverified(exc)})")
+        return _unverified(exc)
     if remaining:
         pids = ", ".join(str(pid) for pid in sorted(remaining))
         print(f"[WARN]   Port {port} is still held by PID {pids}")
     else:
         print("[OK]     API stopped")
+    return None
+
+
+def purge_blocker() -> str | None:
+    """Why the data directory may not be deleted now, or None.
+
+    The one gate before a --purge-data deletion: the API port must be known
+    to have no listener at all, whoever it belongs to. Any listener, or a port
+    whose listeners cannot all be seen, may be an API still using the database.
+    """
+    try:
+        from aiteam.mcp import _autostart
+    except ImportError as exc:
+        return f"the API port cannot be checked ({exc})"
+    port = _api_port(_autostart)
+    if port is None:
+        return None  # AITEAM_API_URL names another host: no local API uses this data
+    if _autostart.psutil is None:
+        return f"port {port} cannot be checked without psutil"
+    try:
+        listeners = _autostart._listener_pids(port)
+    except _autostart.UnverifiedListenersError as exc:
+        return f"not every process listening on port {port} can be seen ({_unverified(exc)})"
+    if listeners:
+        return f"PID {_pid_list(listeners)} still listening on port {port}"
+    return None
+
+
+def _pid_list(pids) -> str:
+    return ", ".join(str(pid) for pid in sorted(pids))
+
+
+def _unverified(exc) -> str:
+    """An unverified lookup's reason, with the listeners it did see."""
+    return f"{exc.reason}; PID {_pid_list(exc.pids)} seen listening" if exc.pids else exc.reason
+
+
+def _abort_purge(purge: Path, reason: str) -> None:
+    """Leave the data directory and stop the uninstall with exit code 1."""
+    print(f"[ABORT]  {purge} is not deleted: {reason}.")
+    print("         Stop the API (or close the sessions using it) and run the uninstaller again.")
+    sys.exit(1)
 
 
 def remove_hooks_dir(dry_run: bool) -> None:
@@ -516,7 +574,10 @@ def main() -> None:
     # Asked before anything is removed, so a "no" leaves an uninstall that keeps the data.
     purge = choose_purge_target(args.dry_run) if args.purge_data else None
 
-    kill_api_process(args.dry_run)
+    unverified = kill_api_process(args.dry_run)
+    if purge is not None and unverified:
+        # Stop before anything is removed; the gate before the deletion below decides.
+        _abort_purge(purge, f"the API on its port may still be running ({unverified})")
     remove_hooks_dir(args.dry_run)
     remove_hooks_from_settings(args.dry_run)
     remove_mcp_from_claude_json(args.dry_run)
@@ -524,6 +585,12 @@ def main() -> None:
     remove_skills(args.dry_run)
     remove_commands(args.dry_run)
     remove_loop_md(args.dry_run)
+    if purge is not None:
+        blocker = purge_blocker()
+        if blocker and args.dry_run:
+            print(f"[CHECK]  Now {blocker}; the real run deletes {purge} only once the port is free")
+        elif blocker:
+            _abort_purge(purge, blocker)
     remove_data_dirs(args.dry_run, purge)
     pip_uninstall(args.dry_run)
 
