@@ -4,6 +4,8 @@
 #
 # 用法: bash scripts/os-watch.sh <session_id> [team_id] [reader]
 #   （由 Leader 在 ACTIVE 态用 run_in_background 起，不要前台 &）
+#   环境变量: OS_WATCH_PROJECT=<项目 id> 显式指定项目；OS_WATCH_SIGNALS 见下文；
+#   OS_WATCH_POLL / OS_WATCH_MAX 等调参项见各自定义处
 #
 # 语义:
 #   - 轮询 GET /api/wake/actionable（bash 零 SQL，判据集中在 API）
@@ -13,11 +15,16 @@
 #   - reader 给了才把信道点名算作唤醒信号。它是角色标识（leader-cc / leader-codex），
 #     不是 session_id。这一项让"对端发消息时把你叫醒"成立——没有它，消息要躺到
 #     下次有人跟你说话才被看见（实测躺过半小时）
-#   - 1h 硬超时防僵尸；会话作用域（随会话进程消亡），绝非常驻件
+#   - 项目：点名、memo、简报按项目统计。OS_WATCH_PROJECT 给了就用它，否则启动时按
+#     当前目录问 /api/context/resolve；都没有时服务端再按 team、session 找。仍找不到，
+#     响应带 warning：还有信号能守就打印一次 WARNING、此后每轮记 STATUS degraded；
+#     所请求的信号全都依赖项目（如 OS_WATCH_SIGNALS=mentions）就以 5 退出，不空等
+#   - 会话作用域（父进程消亡即自判孤儿退出），另有 12h 硬超时兜底（OS_WATCH_MAX），绝非常驻件
 #   - 运行期维护 wake-state/<sid>.armed（供 turn-end guard 判"watcher 已武装"），
 #     退出即清除（trap）——guard 与 watcher 各占独立文件，无读改写竞态
 #
-# 退出码: 0=actionable命中 / 2=API不可达 / 3=硬超时
+# 退出码: 0=actionable命中 / 2=API不可达 / 3=硬超时 / 4=会话已消亡（孤儿）/
+#         5=所请求的信号全都依赖项目，而项目解析不出（永远等不到唤醒）
 set -uo pipefail
 
 SID="${1:?usage: os-watch.sh <session_id> [team_id] [reader]}"
@@ -67,7 +74,6 @@ mkdir -p "$STATE_DIR"
 # 时间口径: UTC，且**带 +00:00 偏移**——全库统一 UTC 后水位串自描述，两端不再靠
 # 各自的约定对齐。首个 SINCE 由本脚本生成，此后一律沿用 API 回传的 watermark。
 SINCE="$(date -u +%Y-%m-%dT%H:%M:%S+00:00)"
-START="$(date +%s)"
 
 cleanup() { rm -f "$ARMED_FILE"; }
 # EXIT 只清理；INT/TERM 清理并退出（否则 trap 后循环会继续，进程不随信号消亡）。
@@ -84,10 +90,34 @@ arm() { echo "$(( $(date +%s) + 2 * POLL ))" > "$ARMED_FILE"; }
 # OS_WATCH_SIGNALS=mentions 起，只有点名你的信道消息才叫醒你。
 SIGNALS="${OS_WATCH_SIGNALS:-}"
 
+# API 回的 JSON 只取几个简单字段（值里没有引号与反斜杠）。用 here-string 而非管道：
+# pipefail 下 grep -q 提前退出会让写端吃 SIGPIPE，把"命中"翻成失败。
+json_str() { sed -n "s/.*\"$1\"[[:space:]]*:[[:space:]]*\"\([^\"]*\)\".*/\1/p" <<< "$2"; }
+json_true() { grep -q "\"$1\"[[:space:]]*:[[:space:]]*true" <<< "$2"; }
+
+# 项目归属。点名、memo、简报都按项目统计，不带项目时服务端只会从 team 反查；没给 team
+# 的 watcher（等对端回话的标准用法）因此三类信号恒为 0，对端点名了 25 分钟它一直报
+# benign（任务 20e574a2）。显式给的优先，否则按当前目录解析：会话在哪个项目目录里干活，
+# watcher 就在哪里被起。解析不出就不带，交给服务端按 team、session 兜底。
+PROJECT="${OS_WATCH_PROJECT:-}"
+if [ -z "$PROJECT" ]; then
+  RESOLVE_BODY="$(python3 -c 'import json, sys; print(json.dumps({"cwd": sys.argv[1]}))' "$PWD")"
+  PROJECT="$(json_str project_id "$(curl -fsS --max-time "$CURL_TIMEOUT" -X POST \
+      -H 'Content-Type: application/json' --data-binary "$RESOLVE_BODY" \
+      "${BASE}/api/context/resolve" 2>/dev/null)")"
+fi
+PROJECT_HINT="（os-watch：在项目目录里起，或设 OS_WATCH_PROJECT=<项目 id>）"
+LAST_WARNING=""
+
 QS="session_id=${SID}"
 [ -n "$TID" ] && QS="${QS}&team_id=${TID}"
 [ -n "$RDR" ] && QS="${QS}&reader=${RDR}"
 [ -n "$SIGNALS" ] && QS="${QS}&signals=${SIGNALS}"
+[ -n "$PROJECT" ] && QS="${QS}&project_id=${PROJECT}"
+
+# 存活从守望开始算，启动阶段（解析数据目录与项目）不占寿命；SINCE 反而要取在启动之前，
+# 启动期间到达的事件才不漏。
+START="$(date +%s)"
 
 # query string 里 '+' 是空格的编码。时间戳的 "+00:00" 不编码就会在服务端变成空格、
 # 解析失败、退化成"不设下界"——于是每一轮都判 actionable，watcher 一起来就退出。
@@ -134,13 +164,28 @@ while :; do
   fi
   FAILS=0
   BUSY=0
-  if printf '%s' "$RESP" | grep -q '"actionable"[[:space:]]*:[[:space:]]*true'; then
+  if json_true actionable "$RESP"; then
     echo "ACTIONABLE ${RESP}"
     exit 0
   fi
-  # 良性：滚动 watermark（单调水位，同一事件不重复报），继续睡
-  NEW_SINCE="$(printf '%s' "$RESP" | sed -n 's/.*"watermark"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')"
+  # 项目解析不出时服务端会说哪些信号聋了。全聋就退出把话交给 Leader：后台里打印没人看，
+  # 守下去只会把"永远不会醒"伪装成"暂时没事"。
+  WARNING="$(json_str warning "$RESP")"
+  if json_true deaf "$RESP"; then
+    echo "WATCHER_DEAF ${WARNING}${PROJECT_HINT}"
+    exit 5
+  fi
+  if [ -n "$WARNING" ] && [ "$WARNING" != "$LAST_WARNING" ]; then
+    echo "WARNING ${WARNING}${PROJECT_HINT}"
+    LAST_WARNING="$WARNING"
+  fi
+  # 滚动 watermark（单调水位，同一事件不重复报），继续睡；带 warning 是降级守望，不算良性
+  NEW_SINCE="$(json_str watermark "$RESP")"
   [ -n "$NEW_SINCE" ] && SINCE="$NEW_SINCE"
-  echo "STATUS benign next=${POLL}s"
+  if [ -n "$WARNING" ]; then
+    echo "STATUS degraded next=${POLL}s"
+  else
+    echo "STATUS benign next=${POLL}s"
+  fi
   sleep "$POLL"
 done

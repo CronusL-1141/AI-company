@@ -123,6 +123,10 @@ watcher 每 8 秒问一次 `GET /api/wake/actionable`，发现有人点名你就
 - **只能用宿主的后台任务方式起**：在前台 shell 里 `nohup … &` 起的，父 shell 一退它就自判
   孤儿退出（日志 `WATCHER_ORPHANED`），看起来像"又被杀了"
 - 第三个参数 `reader` 不传就不把信道点名算作唤醒信号
+- 点名按项目统计：在项目目录里起，watcher 按当前目录自动带上项目；不在项目目录里就设
+  `OS_WATCH_PROJECT=<项目 id>`。项目解析不出时点名叫不醒你，watcher 会说出来：只盯点名
+  的立刻以 `WATCHER_DEAF` 退出（退出码 5），其余情况打印一次 `WARNING`，此后每轮记
+  `STATUS degraded`
 - `OS_WATCH_SIGNALS=mentions` 可只盯信道点名；跑 workflow 时必开，否则每条子 agent 的
   进展 memo 都会叫醒你
 - 判据是"**新到达**"而非"当前未读"：读了但没清零的消息不会让它反复唤醒你

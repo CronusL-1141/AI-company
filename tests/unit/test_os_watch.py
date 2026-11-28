@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
@@ -34,15 +35,47 @@ def _make_curl_stub(bindir: Path, body: str, exit_code: int = 0) -> None:
     stub.chmod(0o755)
 
 
-def _run(bindir: Path, home: Path, env_extra: dict | None = None, timeout: int = 15):
+def _make_routing_stub(bindir: Path, capture: Path, wake_body: str | list[str],
+                       resolve_body: str = '{"project_id":"p-cwd","project_name":"p",'
+                                           '"root_path":"/p","created":false}') -> None:
+    """curl stub answering /api/context/resolve with resolve_body and the wake polls in turn.
+
+    A list of wake bodies answers the n-th poll with the n-th body, the last one repeating.
+    Every call's arguments go to capture; the resolve request body goes to capture.body.
+    """
+    bodies = [wake_body] if isinstance(wake_body, str) else wake_body
+    arms = "".join(f"  {i}) cat <<'JSON'\n{body}\nJSON\n  ;;\n" for i, body in enumerate(bodies[:-1]))
+    arms += f"  *) cat <<'JSON'\n{bodies[-1]}\nJSON\n  ;;\n"
+    stub = bindir / "curl"
+    stub.write_text(
+        "#!/usr/bin/env bash\n"
+        f'printf "%s\\n" "$*" >> {capture}\n'
+        'prev=""\n'
+        'for a in "$@"; do\n'
+        f'  [ "$prev" = "--data-binary" ] && printf "%s" "$a" > {capture}.body\n'
+        '  prev="$a"\n'
+        'done\n'
+        'case "$*" in\n'
+        f"  */api/context/resolve*) cat <<'JSON'\n{resolve_body}\nJSON\n  exit 0 ;;\n"
+        "esac\n"
+        f"n=$(cat {capture}.n 2>/dev/null || echo 0)\n"
+        f"echo $((n + 1)) > {capture}.n\n"
+        f'case "$n" in\n{arms}esac\n'
+    )
+    stub.chmod(0o755)
+
+
+def _run(bindir: Path, home: Path, env_extra: dict | None = None, timeout: int = 15, *,
+         cwd: Path | None = None, args: tuple[str, ...] = ("sess-1", "team-1")):
     (home / ".aiteam").mkdir(parents=True, exist_ok=True)  # an installed machine's data directory
     env = os.environ.copy()
     env["PATH"] = f"{bindir}:{env['PATH']}"
     env["HOME"] = str(home)
+    env.pop("OS_WATCH_PROJECT", None)
     env.update(env_extra or {})
     return subprocess.run(
-        ["bash", str(SCRIPT), "sess-1", "team-1"],
-        capture_output=True, text=True, env=env, timeout=timeout,
+        ["bash", str(SCRIPT), *args],
+        capture_output=True, text=True, env=env, cwd=cwd, timeout=timeout,
     )
 
 
@@ -68,16 +101,31 @@ def test_api_unreachable_exits_two(tmp_path):
     assert "WATCHER_API_UNREACHABLE" in r.stdout
 
 
-def test_benign_then_hard_timeout_exits_three(tmp_path):
+# 这两条只数轮次、不掐时间：寿命按整秒计，旧写法拿 1 秒上限去等"至少一轮良性"，机器
+# 一忙，首轮之前跨过一个秒边界就直接超时，一轮都没有。
+
+
+def test_benign_rounds_are_absorbed(tmp_path):
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    home = tmp_path / "home"
+    home.mkdir()
+    benign = '{"actionable":false,"watermark":"2026-07-14T12:00:00"}'
+    _make_routing_stub(bindir, tmp_path / "args.txt", [benign, benign, '{"actionable":true}'])
+    r = _run(bindir, home, {"OS_WATCH_POLL": "1", "OS_WATCH_MAX": "60"})
+    assert r.returncode == 0, r.stdout
+    assert r.stdout.count("STATUS benign") == 2, r.stdout
+
+
+def test_hard_timeout_exits_three(tmp_path):
     bindir = tmp_path / "bin"
     bindir.mkdir()
     home = tmp_path / "home"
     home.mkdir()
     _make_curl_stub(bindir, '{"actionable":false,"watermark":"2026-07-14T12:00:00"}')
-    r = _run(bindir, home, {"OS_WATCH_POLL": "1", "OS_WATCH_MAX": "1"})
+    r = _run(bindir, home, {"OS_WATCH_POLL": "1", "OS_WATCH_MAX": "0"})
     assert r.returncode == 3
     assert "WATCHER_TIMEOUT" in r.stdout
-    assert "STATUS benign" in r.stdout  # 良性信号被吸收过至少一轮
 
 
 def test_armed_file_lifecycle(tmp_path):
@@ -169,17 +217,6 @@ def test_timeout_run_reports_the_hiccups(tmp_path):
 # ── 信号选择：只等对端回话时别被别人的 memo 轰下岗 ──────────────
 
 
-def _make_url_recording_stub(bindir: Path, capture: Path, body: str) -> None:
-    """curl 桩：把收到的参数写进 capture，再输出 body。"""
-    stub = bindir / "curl"
-    stub.write_text(
-        "#!/usr/bin/env bash\n"
-        f'printf "%s\\n" "$*" >> {capture}\n'
-        f"cat <<'JSON'\n{body}\nJSON\n"
-    )
-    stub.chmod(0o755)
-
-
 def test_signals_env_is_passed_through(tmp_path):
     """OS_WATCH_SIGNALS 要真的进到查询串里。
 
@@ -191,7 +228,7 @@ def test_signals_env_is_passed_through(tmp_path):
     home = tmp_path / "home"
     home.mkdir()
     capture = tmp_path / "args.txt"
-    _make_url_recording_stub(bindir, capture, '{"actionable":true}')
+    _make_routing_stub(bindir, capture, '{"actionable":true}')
     _run(bindir, home, {"OS_WATCH_POLL": "1", "OS_WATCH_MAX": "5",
                         "OS_WATCH_SIGNALS": "mentions"})
     assert "signals=mentions" in capture.read_text()
@@ -204,7 +241,7 @@ def test_signals_absent_by_default(tmp_path):
     home = tmp_path / "home"
     home.mkdir()
     capture = tmp_path / "args.txt"
-    _make_url_recording_stub(bindir, capture, '{"actionable":true}')
+    _make_routing_stub(bindir, capture, '{"actionable":true}')
     _run(bindir, home, {"OS_WATCH_POLL": "1", "OS_WATCH_MAX": "5"})
     assert "signals=" not in capture.read_text()
 
@@ -223,3 +260,85 @@ def test_missing_data_directory_exits_two_and_creates_nothing(tmp_path):
     r = subprocess.run(["bash", str(SCRIPT), "sess-1"], capture_output=True, text=True, env=env, timeout=15)
     assert r.returncode == 2 and "data directory not found" in r.stdout
     assert list(home.iterdir()) == []
+
+
+# ── 项目归属：按 cwd 自动带 project_id，也可显式指定（任务 20e574a2）──────────
+#
+# 收件箱实录：watcher 从不传 project_id，服务端只会从 team 反查项目；没给 team 时点名、
+# memo、简报三类按项目统计的信号静默为 0，对端点名了 25 分钟，watcher 一直报 benign。
+
+
+def _run_in(bindir: Path, home: Path, cwd: Path, env_extra: dict):
+    """Armed the way a session waits for a peer: no team, a reader."""
+    return _run(bindir, home, env_extra, cwd=cwd, args=("sess-1", "", "leader-cc"))
+
+
+def _wake_queries(capture: Path) -> list[str]:
+    return [line for line in capture.read_text().splitlines() if "/api/wake/actionable" in line]
+
+
+@pytest.fixture()
+def watch_dirs(tmp_path):
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    home = tmp_path / "home"
+    home.mkdir()
+    cwd = tmp_path / "proj dir 项目"
+    cwd.mkdir()
+    return bindir, home, cwd, tmp_path / "args.txt"
+
+
+def test_project_resolved_from_cwd_goes_into_every_query(watch_dirs):
+    bindir, home, cwd, capture = watch_dirs
+    _make_routing_stub(bindir, capture, '{"actionable":true}')
+    r = _run_in(bindir, home, cwd, {"OS_WATCH_POLL": "1", "OS_WATCH_MAX": "5"})
+    assert r.returncode == 0, r.stdout
+    assert json.loads(Path(f"{capture}.body").read_text())["cwd"] == str(cwd)
+    queries = _wake_queries(capture)
+    assert queries and all("project_id=p-cwd" in q for q in queries)
+
+
+def test_explicit_project_wins_and_skips_resolution(watch_dirs):
+    bindir, home, cwd, capture = watch_dirs
+    _make_routing_stub(bindir, capture, '{"actionable":true}')
+    r = _run_in(bindir, home, cwd, {"OS_WATCH_POLL": "1", "OS_WATCH_MAX": "5",
+                                     "OS_WATCH_PROJECT": "p-env"})
+    assert r.returncode == 0, r.stdout
+    assert "/api/context/resolve" not in capture.read_text()
+    assert all("project_id=p-env" in q for q in _wake_queries(capture))
+
+
+def test_unregistered_cwd_sends_no_project(watch_dirs):
+    """cwd outside every project: leave it to the server's team/session fallback."""
+    bindir, home, cwd, capture = watch_dirs
+    _make_routing_stub(bindir, capture, '{"actionable":true}',
+                       resolve_body='{"project_id":"","project_name":"","root_path":"","created":false}')
+    _run_in(bindir, home, cwd, {"OS_WATCH_POLL": "1", "OS_WATCH_MAX": "5"})
+    assert all("project_id=" not in q for q in _wake_queries(capture))
+
+
+_WARNING = "项目未解析：mentions 恒报 0"
+
+
+def test_warning_is_printed_once_and_polls_are_not_benign(watch_dirs):
+    bindir, home, cwd, capture = watch_dirs
+    degraded = ('{"actionable":false,"deaf":false,'
+                f'"warning":"{_WARNING}","watermark":"2026-07-14T12:00:00"}}')
+    _make_routing_stub(bindir, capture, [degraded, degraded, '{"actionable":true}'])
+    r = _run_in(bindir, home, cwd, {"OS_WATCH_POLL": "1", "OS_WATCH_MAX": "60"})
+    assert r.returncode == 0, r.stdout
+    assert r.stdout.count("STATUS degraded") == 2, r.stdout
+    assert r.stdout.count(f"WARNING {_WARNING}") == 1, r.stdout
+    assert "STATUS benign" not in r.stdout
+
+
+def test_deaf_watcher_exits_at_once_with_the_reason(watch_dirs):
+    """Every requested signal needs the missing project: waiting could never end."""
+    bindir, home, cwd, capture = watch_dirs
+    _make_routing_stub(bindir, capture, '{"actionable":false,"deaf":true,'
+                       f'"warning":"{_WARNING}","watermark":"2026-07-14T12:00:00"}}')
+    r = _run_in(bindir, home, cwd, {"OS_WATCH_POLL": "1", "OS_WATCH_MAX": "30"})
+    assert r.returncode == 5, r.stdout
+    assert "WATCHER_DEAF" in r.stdout and _WARNING in r.stdout
+    assert "OS_WATCH_PROJECT" in r.stdout, "the exit line must say how to fix it"
+    assert len(_wake_queries(capture)) == 1
