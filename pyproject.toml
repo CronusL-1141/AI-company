@@ -76,7 +76,8 @@ dev = [
     # Packaging regression tests exercise the same backend range as release builds
     # (keep it equal to [build-system] requires).
     "hatchling>=1.32,<2",
-    "pytest>=8.0",
+    # Keep equal to minversion under [tool.pytest.ini_options].
+    "pytest>=9.2",
     "pytest-asyncio>=0.24.0",
     "pytest-cov>=6.0",
     # Local runs only (`-n auto --dist loadfile`; never a fixed worker count); CI stays serial.
@@ -137,6 +138,10 @@ select = ["E", "F", "I", "N", "W", "UP"]
 "src/aiteam/api/app.py" = ["E402"]
 
 [tool.pytest.ini_options]
+# pytest 9.1.0 and 9.1.1 drop a conftest's fixtures (autouse ones silently) for tests
+# reached after an explicit file list steps out to a parent directory and back in
+# (pytest-dev/pytest#14635); tests/unit/test_conftest_reach.py keeps that pattern covered.
+minversion = "9.2"
 testpaths = ["tests"]
 asyncio_mode = "auto"
 # src layout: make `import aiteam` work without pip install -e . (CI runs on bare deps)
