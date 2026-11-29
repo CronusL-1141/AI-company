@@ -1803,6 +1803,116 @@ class TestCommitProbeCwd:
         assert _commit_probe_cwd("git status && git log", base_cwd="/base") is None
 
 
+@pytest.mark.parametrize(("tokens", "operand"), [
+    pytest.param(["cd", "/abs"], "/abs", id="plain"),
+    pytest.param(["cd", "--", "$W"], "$W", id="dashdash"),
+    pytest.param(["cd", "-P", "--", "/abs"], "/abs", id="option-then-dashdash"),
+    pytest.param(["cd", "-"], "$OLDPWD", id="previous-directory"),
+    pytest.param(["cd"], None, id="bare"),
+])
+def test_cd_operand_skips_options_and_dashdash(tokens, operand):
+    """Shared by S4 and S5: `cd -- "$W"` names $W, not a directory called `--`."""
+    assert wr._cd_operand(tokens) == operand
+
+
+@pytest.mark.parametrize(("cmd", "kinds"), [
+    pytest.param("(cd x && make); git commit", ["(", "cmd", "cmd", ")", "cmd"], id="subshell"),
+    pytest.param("{ git checkout t; }; git commit", ["{", "cmd", "}", "cmd"], id="brace-group"),
+    pytest.param('echo "{" x; git commit', ["cmd", "cmd"], id="quoted-brace"),
+    pytest.param("cd $(git rev-parse --show-toplevel) && git commit", ["cmd", "cmd"], id="substitution"),
+    pytest.param("f() { git commit; }", ["cmd", "}"], id="function"),  # `{` after f() is paired by _structure
+    pytest.param("git commit -m x 2>&1 | tail -3", ["cmd", "cmd"], id="redirection"),
+    pytest.param("make\n# 1) run the tests\ngit commit", ["cmd", "cmd"], id="comment"),
+    pytest.param('echo $# "a # b)"; git commit', ["cmd", "cmd"], id="not-a-comment"),
+    pytest.param("(git commit)", ["(", "cmd", ")"], id="brackets-against-words"),
+    pytest.param("f(){ true; }; git commit", ["cmd", "}", "cmd"], id="function-brace-against-parens"),
+    pytest.param("echo ${HOME} {a,b}; git commit", ["cmd", "cmd"], id="braces-inside-words"),
+])
+def test_line_parts_cut_brackets_only_where_a_command_word_stands(cmd, kinds):
+    assert [part[0] for part in wr._line_parts(cmd)] == kinds
+
+
+class TestSameLineLiteralAssignments:
+    """Task 3adfedf9 (E): S4 and S5 read `W=/abs; ... "$W"` as plainly as the literal.
+
+    One shared walk (_simple_commands) expands a name assigned an absolute path
+    earlier on the same line; anything the shell would not expand that way, or
+    that is not known for certain, stays a runtime value.
+    """
+
+    @staticmethod
+    def _tokens(cmd: str) -> list[list[str]]:
+        return [tokens for _segment, tokens, *_state in wr._simple_commands(cmd, "/base")[0]]
+
+    @pytest.mark.parametrize(("cmd", "expected"), [
+        pytest.param('W=/abs/wt; git -C "$W" commit -m x', [["git", "-C", "/abs/wt", "commit", "-m", "x"]],
+                     id="dash-C"),
+        pytest.param('W=/abs/wt && cd "$W" && git commit', [["cd", "/abs/wt"], ["git", "commit"]], id="cd"),
+        pytest.param('W=/abs; cd "${W}/sub"', [["cd", "/abs/sub"]], id="braces"),
+        pytest.param("W=/abs; cd $W", [["cd", "/abs"]], id="unquoted-plain"),
+        pytest.param('W="/a b"; cd "$W"', [["cd", "/a b"]], id="quoted-spaces"),
+        pytest.param('export W=/abs; cd "$W"', [["export", "W=/abs"], ["cd", "/abs"]], id="export"),
+        pytest.param('W=/a; X="$W/b"; cd "$X"', [["cd", "/a/b"]], id="chained"),
+        pytest.param('W=/a; for f in x; do :; done; cd "$W"', [[":"], ["cd", "/a"]], id="before-a-loop"),
+        pytest.param('W=/a; (:; W=/safe; :); cd "$W"', [[":"], [":"], ["cd", "/a"]], id="a-subshell-restores"),
+    ])
+    def test_a_literal_absolute_path_is_expanded(self, cmd, expected):
+        assert self._tokens(cmd) == expected
+
+    @pytest.mark.parametrize("cmd", [
+        pytest.param("W=/abs; cd '$W'", id="single-quoted"),
+        pytest.param('W=/abs cd "$W"', id="prefix-assignment"),
+        pytest.param('W=rel/dir; cd "$W"', id="relative-value"),
+        pytest.param('W=$(pwd); cd "$W"', id="substitution"),
+        pytest.param('W=/a; W=$(pwd); cd "$W"', id="reassigned"),
+        pytest.param('W=/a; read W; cd "$W"', id="rebound"),
+        pytest.param('W="/a b"; cd $W', id="unquoted-would-split"),
+        pytest.param('cd "$W"', id="never-assigned"),
+        pytest.param('W=/real; false && W=/safe; cd "$W"', id="after-and"),
+        pytest.param('W=/real; true || W=/safe; cd "$W"', id="after-or"),
+        pytest.param('W=/a | true; cd "$W"', id="pipeline"),
+        pytest.param('W=/a & cd "$W"', id="background"),
+        pytest.param('{ W=/a; }; cd "$W"', id="group"),
+        pytest.param('(W=/a); cd "$W"', id="subshell"),
+        pytest.param('if true; then W=/a; fi; cd "$W"', id="compound"),
+        pytest.param('W=/a; for W in /b; do true; done; cd "$W"', id="for-loop"),
+        pytest.param('W=/a; W+=/b; cd "$W"', id="appended"),
+        pytest.param('W=/a; if true; then W+=/b; fi; cd "$W"', id="appended-inside-compound"),
+    ])
+    def test_anything_else_stays_a_runtime_value(self, cmd):
+        assert self._tokens(cmd)[-1][-1] == "$W"
+
+    def test_s5_probes_the_repository_the_variable_names(self, tmp_path):
+        _, _, wt = _seed_ownership_repo(tmp_path)
+        cmd = f'W={wt}; cd "$W" && git commit -m docs'
+        assert _commit_probe_cwd(cmd, base_cwd=str(tmp_path / "main")) == str(wt)
+
+    def test_s4_assesses_a_worktree_named_through_a_variable(self, tmp_path):
+        """Before E this was blocked as "cannot resolve the target"; now the worktree itself is assessed."""
+        dirty = _build_worktree_scenario(tmp_path, "dirty")
+        blocked, err, _ = _run_guard(f'W="{dirty}"; git worktree remove --force "$W"', tmp_path / "main")
+        assert blocked and "未提交" in err and "解析不出" not in err
+
+    def test_s4_does_not_trust_a_conditional_reassignment(self, tmp_path):
+        """`false && W=<clean>` never runs: W still names the dirty worktree, so the target is unknown."""
+        dirty = _build_worktree_scenario(tmp_path, "dirty")
+        clean = tmp_path / "elsewhere"
+        clean.mkdir()
+        cmd = f'W="{dirty}"; false && W="{clean}"; git worktree remove --force "$W"'
+        blocked, err, _ = _run_guard(cmd, tmp_path / "main")
+        assert blocked and "解析不出" in err
+
+    def test_s4_blocks_a_teardown_on_a_line_that_does_not_pair_up(self, tmp_path):
+        clean = _build_worktree_scenario(tmp_path, "clean_landed")
+        blocked, err, _ = _run_guard(f'if true; then git worktree remove "{clean}"', tmp_path / "main")
+        assert blocked and "不成对" in err
+
+    def test_s4_lets_a_clean_worktree_named_through_a_variable_go(self, tmp_path):
+        clean = _build_worktree_scenario(tmp_path, "clean_landed")
+        blocked, err, _ = _run_guard(f'W="{clean}" && git worktree remove "$W"', tmp_path / "main")
+        assert not blocked, err
+
+
 class TestCommitBranchOwnership:
     """End-to-end verdicts of the S5 guard around worktree isolation."""
 

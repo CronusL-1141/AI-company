@@ -591,7 +591,9 @@ def _assess_worktree_teardown(path: str) -> tuple[bool, str | None, str | None]:
 # So the command line is tokenized once and the teardown verbs are recognized on
 # tokens: any leading-dash token is a flag, `--` ends the flag section, every
 # operand is examined (not just the first), and an operand the tokenizer cannot
-# pin down (variable, command substitution) blocks instead of being skipped.
+# pin down (variable, command substitution) blocks instead of being skipped. A
+# variable assigned an absolute path earlier on the same line is pinned down: it
+# is expanded before the tokens are read (_simple_commands, shared with S5).
 
 _WORKTREES_MARKER = ".claude/worktrees"
 
@@ -638,12 +640,16 @@ def _split_shell_segments(cmd: str) -> list[str]:
     return cleaned
 
 
-def _shell_tokens(segment: str) -> list[str]:
-    """Tokenize one simple command, falling back to a quote-aware split."""
+def _shell_tokens(segment: str, comments: bool = True) -> list[str]:
+    """Tokenize one simple command, falling back to a quote-aware split.
+
+    `comments=False` for text whose comments are already gone (_line_parts): shlex
+    would also take a `#` inside a word (`/repo#1`) for one.
+    """
     import shlex
 
     try:
-        return shlex.split(segment, comments=True)
+        return shlex.split(segment, comments=comments)
     except ValueError:
         return [t.strip("'\"") for t in re.findall(r'"[^"]*"|\'[^\']*\'|\S+', segment)]
 
@@ -656,6 +662,326 @@ def _is_indeterminate_token(tok: str) -> bool:
     quietly skipped.
     """
     return "$" in tok or "`" in tok or "{}" in tok
+
+
+# Same-line literal assignments (task 3adfedf9): `W=/abs/path; git -C "$W" commit`
+# and `W=/abs/path && cd "$W"` name their directory as plainly as the literal does,
+# so S4 and S5 read them that way. A name is remembered only from a command that
+# certainly runs in this shell and assigns it an absolute path outright (plainly or
+# through an assigning builtin); after && it holds for the rest of that chain. Any
+# other word that may assign it - after ||, in a pipeline or background job, inside a
+# compound structure, as a prefix assignment or an append (+=) - forgets it, and so
+# does a command that can rebind names out of sight. A subshell restores the names
+# it was entered with. A reference the shell would word-split or glob is left alone.
+_ASSIGNMENT_RE = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)(\+?)=(.*)", re.S)
+_VAR_REF_RE = re.compile(r"\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))")
+_ASSIGNING_BUILTINS = frozenset({"export", "declare", "typeset", "readonly", "local"})
+_REBINDING_COMMANDS = frozenset({"eval", "source", ".", "read", "unset", "mapfile", "readarray", "getopts"})
+_NOT_LITERAL = frozenset("$`\\\"'\n")
+_SPLIT_OR_GLOB = frozenset(" \t*?[#")
+
+
+def _expand_known(segment: str, known: dict[str, str]) -> str:
+    """`segment` with references to `known` names expanded, outside single quotes."""
+    if not known or "$" not in segment:
+        return segment
+    out: list[str] = []
+    quote = ""
+    i = 0
+    while i < len(segment):
+        ch = segment[i]
+        if quote == "'":
+            quote = "" if ch == "'" else quote
+        elif ch == "\\":
+            out.append(segment[i : i + 2])
+            i += 2
+            continue
+        elif ch == '"':
+            quote = "" if quote else '"'
+        elif ch == "'" and not quote:
+            quote = "'"
+        elif ch == "$" and (ref := _VAR_REF_RE.match(segment, i)):
+            value = known.get(ref.group(1) or ref.group(2))
+            if value is not None and (quote or not _SPLIT_OR_GLOB & set(value)):
+                out.append(value)
+                i = ref.end()
+                continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _note_assignments(tokens: list[str], known: dict[str, str], certain: bool) -> tuple[bool, list[str]]:
+    """Update `known` from one simple command: (does it only assign, the names it remembered).
+
+    `certain`: the command runs, in this shell (not after ||, not in a pipeline or
+    background job, not inside a compound structure).
+    """
+    if tokens[0] in _REBINDING_COMMANDS:
+        known.clear()
+        return False, []
+    builtin = tokens[0] in _ASSIGNING_BUILTINS
+    assignments = [m for m in map(_ASSIGNMENT_RE.fullmatch, tokens[1:] if builtin else tokens) if m]
+    pure = not builtin and len(assignments) == len(tokens)
+    recorded = []
+    for m in assignments:
+        name, append, value = m.groups()
+        if certain and (pure or builtin) and not append and value.startswith("/") and not _NOT_LITERAL & set(value):
+            known[name] = value
+            recorded.append(name)
+        else:
+            known.pop(name, None)
+    return pure, recorded
+
+
+def _forget_assigned(tokens: list[str], known: dict[str, str]) -> None:
+    """Inside a compound structure nothing is tracked: every name a word may assign is forgotten."""
+    if _REBINDING_COMMANDS & set(tokens):
+        known.clear()
+    for tok in tokens:
+        assigned = _ASSIGNMENT_RE.fullmatch(tok)
+        if assigned:
+            known.pop(assigned.group(1), None)
+
+
+def _cd_operand(tokens: list[str]) -> str | None:
+    """The directory a `cd` names, as written: options and `--` skipped, `cd -` a runtime value.
+
+    None for a bare `cd`, which is left alone as it always was.
+    """
+    args = tokens[1:]
+    while args and args[0].startswith("-") and args[0] != "-":
+        if args.pop(0) == "--":
+            break
+    if not args:
+        return None
+    return "$OLDPWD" if args[0] == "-" else args[0]
+
+
+# Scopes (task 3adfedf9, Leader's ruling): compound syntax is paired, not parsed.
+# A subshell `( ... )` saves the directory and the known names on entry and restores
+# them at its `)`, so nothing inside leaks out. Inside any other compound structure
+# (if/while/until/for/select/case, `{ ... }`, a function body) a change of a name or
+# of the directory may or may not run, so it makes that name or the directory
+# unknown, and any `git checkout`/`git switch` there counts as a branch switch. At
+# depth 0 the line is read precisely again; a change after && holds for the rest of
+# its chain only. A line whose brackets or keywords do not pair up has an unknown target.
+_BODY_OPENERS = {"if": "if", "while": "loop", "until": "loop", "for": "loop", "select": "loop", "case": "case"}
+_BODY_MIDDLES = {"then": "if", "elif": "if", "else": "if", "do": "loop"}
+_BODY_CLOSERS = {"fi": "if", "done": "loop", "esac": "case"}
+_DIRECTORY_CHANGERS = frozenset({"cd", "pushd", "popd"})
+_MOVED_UNSURE = "复合结构或条件执行里换了目录"
+UNPAIRED = "命令行里的括号或复合语法关键词不成对"
+
+
+def _line_parts(cmd: str) -> list[tuple[str, str, str, str]]:
+    """The line as (kind, text, operator before, operator after) parts, in order.
+
+    kind "cmd" is a simple command; "(" / ")" a subshell bracket and "{" / "}" a brace
+    group, both only where a command word stands. Quotes, backticks and `$( ... )`
+    are never cut; `>&` and `&>` are redirections, not operators; a comment (an
+    unquoted `#` starting a word) is dropped up to the end of its line.
+    """
+    parts: list[tuple[str, str, str, str]] = []
+    buf: list[str] = []
+    before, quote, subst, word_parens = "", "", 0, 0
+
+    def flush(after: str) -> None:
+        nonlocal buf, before
+        text = "".join(buf).strip()
+        if text:
+            parts.append(("cmd", text, before, after))
+            before = ""
+        buf = []
+
+    i = 0
+    while i < len(cmd):
+        ch, nxt, at_word = cmd[i], cmd[i + 1 : i + 2], not "".join(buf).strip()
+        if ch == "\\" and quote != "'":
+            buf.append(cmd[i : i + 2])
+            i += 2
+            continue
+        if quote:
+            quote = "" if ch == quote else quote
+            buf.append(ch)
+        elif ch in "'\"`":
+            quote = ch
+            buf.append(ch)
+        elif subst:
+            subst += {"(": 1, ")": -1}.get(ch, 0)
+            buf.append(ch)
+        elif ch == "#" and (not buf or buf[-1] in (" ", "\t")):  # a word starts here (not after `\ `)
+            end = cmd.find("\n", i)
+            i = len(cmd) if end < 0 else end
+            continue
+        elif ch == "(" and buf and buf[-1] == "$":
+            subst = 1
+            buf.append(ch)
+        elif ch == "{" and "".join(buf).endswith("()"):  # `f(){`: the definition's brace stands apart
+            buf += [" ", ch]
+        elif ch in "({" and at_word and (ch == "(" or not nxt or nxt.isspace()):
+            parts.append((ch, ch, before, ""))
+            before, buf = "", []
+        elif ch == "(":  # not where a command word stands, e.g. `then (`: design §5 residual risk 10
+            word_parens += 1
+            buf.append(ch)
+        elif ch == ")" and word_parens:
+            word_parens -= 1
+            buf.append(ch)
+        elif ch == ")" or (ch == "}" and at_word and (not nxt or nxt.isspace() or nxt in ";&|)")):
+            flush(ch)
+            parts.append((ch, ch, "", ""))
+        elif ch == "&" and (nxt == ">" or (buf and buf[-1] in "<>")):
+            buf.append(ch)
+        elif ch in ";\n&|":
+            op = cmd[i : i + 2] if cmd[i : i + 2] in ("&&", "||") else ch
+            flush(op)
+            before = op  # a newline right after || replaces it: design §5 residual risk 12
+            i += len(op)
+            continue
+        else:
+            buf.append(ch)
+        i += 1
+    flush("")
+    return parts
+
+
+def _structure(tokens: list[str], raw: list[str], stack: list, known: dict[str, str]) -> tuple[list[str], bool]:
+    """Pair the compound-syntax words heading a command on `stack`: (the command left, paired so far).
+
+    Only unquoted words count (`raw` is the command as written). The header of a
+    for/select loop is no command (its variable becomes unknown); after `case WORD in`
+    and at each `pattern)` the command that follows is read.
+    """
+    paired, n = True, 0
+    while n < len(tokens):
+        tok = tokens[n]
+        if n >= len(raw) or raw[n] != tok:
+            break  # quoted, or past what can be lined up with the text: an ordinary word
+        if tok in _BODY_OPENERS:
+            stack.append(("body", _BODY_OPENERS[tok]))
+            if tok in ("for", "select"):
+                if n + 1 < len(tokens):
+                    known.pop(tokens[n + 1], None)
+                return [], paired
+            if tok == "case":
+                if "in" not in tokens[n:]:
+                    return [], paired
+                n = tokens.index("in", n)
+        elif tok in _BODY_MIDDLES:
+            paired = paired and bool(stack) and stack[-1] == ("body", _BODY_MIDDLES[tok])
+        elif tok in _BODY_CLOSERS or tok == "}":
+            if stack and stack[-1] == ("body", _BODY_CLOSERS.get(tok, "{")):
+                stack.pop()
+            else:
+                paired = False
+        elif tok == "{":
+            stack.append(("body", "{"))
+        elif tok == "function":
+            n += 1  # and its name
+        elif n + 1 < len(tokens) and tokens[n + 1] == "()" and raw[n + 1 : n + 2] == ["()"]:
+            n += 1  # `f () { ...` defines f
+        elif not (tok == "!" or tok.endswith("()") or (stack and stack[-1] == ("body", "case") and tok.endswith(")"))):
+            break
+        n += 1
+    return tokens[n:], paired
+
+
+def _track_unresolved(unresolved: str, raw: str) -> str:
+    """The runtime-only token a directory rests on after moving to `raw` ("" when none).
+
+    A variable or substitution makes it unknowable; a relative step keeps whatever
+    was unknown before; an absolute path starts over from known ground.
+    """
+    if _is_indeterminate_token(raw):
+        return raw
+    if os.path.isabs(os.path.expanduser(raw)):
+        return ""
+    return unresolved
+
+
+def _simple_commands(cmd: str, base_cwd: str = "") -> tuple[list[tuple[str, list[str], str, str, bool]], bool]:
+    """(segment, tokens, cwd, unresolved, in_body) for each simple command; whether the line pairs up.
+
+    The one walk S4 and S5 share, so the two read a command line identically.
+    `cwd` is where the command runs as far as the line tells, `unresolved` what
+    makes that unknown ("" when known), `in_body` whether it sits in a compound
+    structure other than a subshell. Same-line literals are expanded (see above);
+    a command that only assigns variables is left out.
+    """
+    cwd, unresolved, known, pending = base_cwd, "", {}, set()
+    stack: list = []
+    paired, commands, carried = True, [], ""
+    for kind, text, before, after in _line_parts(re.sub(r"\\[ \t]*\n", " ", cmd)):
+        before, carried = before or carried, (before if kind in "({" else "")  # `x && { ...` stays in x's chain
+        if kind == "(":
+            stack.append(("(", (cwd, unresolved, dict(known), set(pending))))
+            pending = set()  # an outer && change is not carried in: design §5 residual risk 11
+        elif kind == ")":
+            if stack and stack[-1][0] == "(":
+                cwd, unresolved, known, pending = stack.pop()[1]
+            elif not (stack and stack[-1] == ("body", "case")):  # else the `)` ending a case pattern
+                paired = False
+        elif kind in "{}":
+            words, ok = _structure([kind], [kind], stack, known)
+            paired = paired and ok
+        else:
+            if before not in ("&&", "|"):  # the && chain (whose elements may be pipelines) has ended
+                for name in pending:
+                    if name:
+                        known.pop(name, None)
+                    else:
+                        unresolved = _MOVED_UNSURE
+                pending = set()
+            words, ok = _structure(_shell_tokens(_expand_known(text, known), comments=False), _raw_words(text),
+                                   stack, known)
+            paired = paired and ok
+            if not words:
+                continue
+            in_body = any(frame[0] == "body" for frame in stack)
+            unsure = in_body or before in ("||", "|", "&") or after in ("|", "&")
+            if words[0] in _DIRECTORY_CHANGERS:
+                target = _cd_operand(words) if words[0] == "cd" and not unsure else None
+                if target is None:
+                    unresolved = _MOVED_UNSURE if (unsure or words[0] != "cd") else unresolved
+                else:
+                    unresolved = _track_unresolved(unresolved, target)
+                    cwd = cwd if _is_indeterminate_token(target) else _resolve_path(target, cwd)
+                    if before == "&&":
+                        pending.add("")  # "" stands for the directory
+            elif in_body:
+                _forget_assigned(words, known)
+            else:
+                only_assigns, recorded = _note_assignments(words, known, not unsure)
+                if before == "&&":
+                    pending.update(recorded)
+                if only_assigns:
+                    continue
+            commands.append((text, words, cwd, unresolved, in_body))
+    return commands, paired and not stack
+
+
+def _raw_words(segment: str) -> list[str]:
+    """The words of a command as written, quotes kept (a quoted word is never compound syntax)."""
+    words: list[str] = []
+    buf: list[str] = []
+    quote = ""
+    for ch in segment:
+        if quote:
+            buf.append(ch)
+            quote = "" if ch == quote else quote
+        elif ch in "'\"":
+            quote = ch
+            buf.append(ch)
+        elif ch.isspace():
+            if buf:
+                words.append("".join(buf))
+                buf = []
+        else:
+            buf.append(ch)
+    if buf:
+        words.append("".join(buf))
+    return words
 
 
 def _resolve_path(raw: str, cwd: str) -> str:
@@ -866,7 +1192,6 @@ def _check_worktree_teardown_guard(cmd: str, base_cwd: str) -> list[str]:
     # Backslash-newline is a continuation, not a command boundary.
     joined = re.sub(r"\\[ \t]*\n", " ", cmd)
 
-    cwd = base_cwd
     teardowns: list[tuple[str, str]] = []  # (directory, how it is being torn down)
     deletions: list[tuple[str, str]] = []  # (probe cwd, doomed refname)
     undetermined: list[tuple[str, str]] = []  # parse-level "cannot tell" -> block: (reason, target)
@@ -877,15 +1202,11 @@ def _check_worktree_teardown_guard(cmd: str, base_cwd: str) -> list[str]:
     # about the worktrees directory" is "cannot determine".
     mentions_worktrees = _WORKTREES_MARKER in joined.replace("\\", "/")
 
-    for segment in _split_shell_segments(joined):
+    # `cd x && git branch -D y` probes the repo at x, not the event cwd: the walk keeps each command's directory.
+    commands, paired = _simple_commands(cmd, base_cwd)
+    for segment, tokens, cwd, _unresolved, _in_body in commands:
         try:
-            tokens = _shell_tokens(segment)
-            if not tokens:
-                continue
-            if tokens[0] == "cd" and len(tokens) >= 2:
-                # `cd x && git branch -D y` probes the repo at x, not the event cwd.
-                if not _is_indeterminate_token(tokens[1]):
-                    cwd = _resolve_path(tokens[1], cwd)
+            if tokens[0] in _DIRECTORY_CHANGERS:
                 continue
 
             for flags, operands in _rm_invocations(tokens):
@@ -952,6 +1273,8 @@ def _check_worktree_teardown_guard(cmd: str, base_cwd: str) -> list[str]:
                     (f"解析这段命令时出错，无法确认它会删掉什么：{segment[:80]}", segment[:80])
                 )
 
+    if not paired and (teardowns or deletions):
+        undetermined.append((f"拆除 worktree 或分支：{UNPAIRED}，拆除目标判不出，请写成单独一条简单命令", "unpaired"))
     for reason, what in undetermined:
         _block(
             f"[OS BLOCK] 拒绝{reason}。"
@@ -1482,16 +1805,8 @@ def _commit_probe_cwd(cmd: str, base_cwd: str) -> str | None:
     `git`, so `_git_calls` never sees it. An indeterminate `cd $DIR` leaves the
     running cwd unchanged (same conservative choice as S4) rather than guessing.
     """
-    joined = re.sub(r"\\[ \t]*\n", " ", cmd)
-    cwd = base_cwd
-    for segment in _split_shell_segments(joined):
-        tokens = _shell_tokens(segment)
-        if not tokens:
-            continue
-        if tokens[0] == "cd" and len(tokens) >= 2:
-            if not _is_indeterminate_token(tokens[1]):
-                cwd = _resolve_path(tokens[1], cwd)
-            continue
+    commands, _paired = _simple_commands(cmd, base_cwd)
+    for _segment, tokens, cwd, _unresolved, _in_body in commands:
         for call_cwd, args in _git_calls(tokens, cwd):
             if args and args[0] == "commit":
                 return call_cwd
