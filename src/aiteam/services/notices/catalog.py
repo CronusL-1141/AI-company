@@ -685,11 +685,20 @@ CATALOG_ENTRIES: tuple[CatalogEntry, ...] = (
         kind=NoticeKind.BLOCKED, severity=NoticeSeverity.BLOCK,
         hosts=frozenset({"cc"}), render_at=frozenset({"immediate"}),
         dedup="per_session", clear="once", params={"branch": 20}, local=True, frame="raw",
-        variants={"": _t(
-            "已拦截提交：分支 {branch} 正被另一个会话使用，命令未执行",
-            "Blocked a commit: branch {branch} is in use by another session. The command did not run",
-            *_BLOCK_NOTE,
-        )},
+        variants={
+            "": _t(
+                "已拦截提交：分支 {branch} 正被另一个会话使用，命令未执行",
+                "Blocked a commit: branch {branch} is in use by another session. The command did not run",
+                *_BLOCK_NOTE,
+            ),
+            # The repository (`cd "$X"`, `git -C "$W"`) is known only at runtime, or a
+            # branch switch earlier on the line decides the branch: whose it is cannot be checked.
+            "unresolved": _t(
+                "已拦截提交：没能确定提交会落在哪个仓库或分支，命令未执行",
+                "Blocked a commit: could not tell which repository or branch it would land on. The command did not run",
+                *_BLOCK_NOTE,
+            ),
+        },
     ),
     CatalogEntry(
         id="blocked_dispatch_model",
