@@ -31,7 +31,7 @@ from aiteam.hooks.workflow_reminder import (
     _check_commit_branch_ownership,
     _check_dispatch_model_tier,
     _check_workflow_reminders,
-    _commit_probe_cwd,
+    _commit_targets,
 )
 
 # ---------------------------------------------------------------------------
@@ -1747,7 +1747,7 @@ class TestSafetyS1HeredocFalsePositive:
 
 
 # ---------------------------------------------------------------------------
-# S5: commit-time branch ownership — probe-cwd resolution
+# S5: commit-time branch ownership - which repository a commit runs in
 #
 # Regression root (2026-08-19, user-reported false block): the probe cwd was
 # found by a regex that only saw `git -C <dir> commit`. A `cd <wt> && git commit`
@@ -1755,16 +1755,17 @@ class TestSafetyS1HeredocFalsePositive:
 # an isolated worktree was judged against the main repo's HEAD and hard-blocked
 # as "landing on someone else's branch" - the exact isolation the guard tells
 # you to create. The fix resolves the running cwd through the same cd/`git -C`
-# machinery S4 uses; these tests pin both the unit resolver and the end-to-end
-# verdict so the regex can never creep back.
+# machinery S4 uses; these tests pin both the parser and the in-process verdict.
+# The claims themselves are tested through the real hook entry in
+# tests/unit/hooks/test_branch_claim.py.
 # ---------------------------------------------------------------------------
 
 
 def _seed_ownership_repo(tmp_path):
     """main repo on `feature/claimed`, plus a linked worktree on `my-own-branch`.
 
-    Returns (main_toplevel, wt_path). The caller seeds a claim under
-    main_toplevel to simulate another agent owning the main checkout's branch.
+    Returns (main_toplevel, main, wt_path). The caller seeds a claim under
+    main_toplevel to simulate another session owning the main checkout's branch.
     """
     main = tmp_path / "main"
     _init_repo(main)
@@ -1775,32 +1776,86 @@ def _seed_ownership_repo(tmp_path):
     return toplevel, main, wt
 
 
-class TestCommitProbeCwd:
-    """Unit: which directory a `git commit` on the line actually runs in."""
+def _commit_cwds(cmd: str, base_cwd: str) -> list[str]:
+    return [commit["cwd"] for commit in _commit_targets(cmd, base_cwd)]
+
+
+class TestCommitTargets:
+    """Unit: where each `git commit` on the line runs, and what about it is unknowable."""
 
     def test_cd_prefix_chain_resolves_to_worktree(self, tmp_path):
         _, _, wt = _seed_ownership_repo(tmp_path)
         cmd = f"cd {wt} && git add . && git commit -m docs"
-        assert _commit_probe_cwd(cmd, base_cwd=str(tmp_path / "main")) == str(wt)
+        assert _commit_cwds(cmd, base_cwd=str(tmp_path / "main")) == [str(wt)]
 
     def test_git_dash_c_resolves_to_worktree(self, tmp_path):
         _, _, wt = _seed_ownership_repo(tmp_path)
         cmd = f"git -C {wt} commit --allow-empty -m docs"
-        assert _commit_probe_cwd(cmd, base_cwd=str(tmp_path / "main")) == str(wt)
+        assert _commit_cwds(cmd, base_cwd=str(tmp_path / "main")) == [str(wt)]
 
     def test_subshell_cd_resolves_to_worktree(self, tmp_path):
         _, _, wt = _seed_ownership_repo(tmp_path)
         cmd = f"(cd {wt} && git commit --allow-empty -m docs)"
-        assert _commit_probe_cwd(cmd, base_cwd=str(tmp_path / "main")) == str(wt)
+        assert _commit_cwds(cmd, base_cwd=str(tmp_path / "main")) == [str(wt)]
+
+    def test_a_subshell_cd_does_not_leak_out(self, tmp_path):
+        _, _, wt = _seed_ownership_repo(tmp_path)
+        assert _commit_cwds(f"(cd {wt} && make); git commit -m x", base_cwd="/base") == ["/base"]
 
     def test_bare_commit_uses_base_cwd(self):
-        assert _commit_probe_cwd("git commit -m x", base_cwd="/base") == "/base"
+        assert _commit_targets("git commit -m x", base_cwd="/base") == [
+            {"cwd": "/base", "unresolved": "", "after_switch": False}]
 
     def test_quoted_literal_is_not_a_commit(self):
-        assert _commit_probe_cwd('echo "git commit -m x"', base_cwd="/base") is None
+        assert _commit_targets('echo "git commit -m x"', base_cwd="/base") == []
 
-    def test_no_commit_returns_none(self):
-        assert _commit_probe_cwd("git status && git log", base_cwd="/base") is None
+    def test_no_commit_returns_nothing(self):
+        assert _commit_targets("git status && git log", base_cwd="/base") == []
+
+    @pytest.mark.parametrize(("cmd", "token"), [
+        pytest.param('cd "$X" && git commit -m x', "$X", id="cd-variable"),
+        pytest.param('git -C "$W" commit -m x', "$W", id="dash-C-variable"),
+        pytest.param('cd "$X" && cd sub && git commit -m x', "$X", id="relative-step-keeps-it"),
+    ])
+    def test_a_runtime_directory_is_carried_as_unresolved(self, cmd, token):
+        assert [c["unresolved"] for c in _commit_targets(cmd, "/base")] == [token]
+
+    def test_an_absolute_cd_starts_over_from_known_ground(self):
+        assert _commit_targets('cd "$X"; cd /abs && git commit -m x', "/base")[0]["unresolved"] == ""
+
+    @pytest.mark.parametrize(("cmd", "cwd"), [
+        pytest.param("echo x\\ #1 && git commit -m x", "/base", id="hash-after-an-escaped-space"),
+        pytest.param("git -C /repo#1 commit -m x", "/repo#1", id="hash-inside-a-word"),
+    ])
+    def test_a_hash_that_does_not_start_a_word_is_no_comment(self, cmd, cwd):
+        assert _commit_cwds(cmd, "/base") == [cwd]
+
+    def test_a_directory_change_inside_compound_syntax_is_unknown(self):
+        commit = _commit_targets("if false; then cd /other; fi; git commit -m x", "/base")[0]
+        assert commit["unresolved"] and commit["cwd"] == "/base"
+
+    @pytest.mark.parametrize(("cmd", "cwd", "unresolved"), [
+        pytest.param('cd -- "$X" && git commit -m x', "/base", "$X", id="dashdash-variable"),
+        pytest.param("cd -- /abs && git commit -m x", "/abs", "", id="dashdash-literal"),
+        pytest.param("cd -P /abs && git commit -m x", "/abs", "", id="option"),
+        pytest.param("cd - && git commit -m x", "/base", "$OLDPWD", id="previous-directory"),
+    ])
+    def test_cd_options_and_dashdash_are_not_the_directory(self, cmd, cwd, unresolved):
+        assert _commit_targets(cmd, "/base") == [{"cwd": cwd, "unresolved": unresolved, "after_switch": False}]
+
+    @pytest.mark.parametrize(("cmd", "after_switch"), [
+        pytest.param("git checkout feature && git commit -m x", True, id="checkout"),
+        pytest.param("git switch -c topic; git commit -m x", True, id="switch"),
+        pytest.param("git checkout -- a.txt && git commit -m x", False, id="restore-files"),
+        pytest.param("git commit -m x && git checkout main", False, id="switch-after"),
+        pytest.param("git checkout -b topic -- && git commit -m x", True, id="dashdash-without-paths"),
+        pytest.param("git checkout main -- a.txt && git commit -m x", False, id="restore-from-a-tree"),
+        pytest.param("echo git checkout main && git commit -m x", False, id="printed-not-run"),
+        pytest.param("case t in t) git checkout t ;; esac; git commit -m x", True, id="inside-case"),
+        pytest.param("if true; then env git checkout t; fi; git commit -m x", True, id="not-headed-by-git-in-a-body"),
+    ])
+    def test_a_branch_switch_earlier_on_the_line_is_flagged(self, cmd, after_switch):
+        assert [c["after_switch"] for c in _commit_targets(cmd, "/base")] == [after_switch]
 
 
 @pytest.mark.parametrize(("tokens", "operand"), [
@@ -1830,6 +1885,15 @@ def test_cd_operand_skips_options_and_dashdash(tokens, operand):
 ])
 def test_line_parts_cut_brackets_only_where_a_command_word_stands(cmd, kinds):
     assert [part[0] for part in wr._line_parts(cmd)] == kinds
+
+
+@pytest.mark.parametrize("cmd", [
+    pytest.param("if true; then git commit -m x", id="if-without-fi"),
+    pytest.param("(cd /x; git commit -m x", id="open-paren"),
+    pytest.param("git commit -m x; done", id="stray-done"),
+])
+def test_a_line_that_does_not_pair_up_is_unknown(cmd):
+    assert _commit_targets(cmd, "/base")[0]["unresolved"] == wr.UNPAIRED
 
 
 class TestSameLineLiteralAssignments:
@@ -1885,7 +1949,8 @@ class TestSameLineLiteralAssignments:
     def test_s5_probes_the_repository_the_variable_names(self, tmp_path):
         _, _, wt = _seed_ownership_repo(tmp_path)
         cmd = f'W={wt}; cd "$W" && git commit -m docs'
-        assert _commit_probe_cwd(cmd, base_cwd=str(tmp_path / "main")) == str(wt)
+        assert _commit_targets(cmd, base_cwd=str(tmp_path / "main")) == [
+            {"cwd": str(wt), "unresolved": "", "after_switch": False}]
 
     def test_s4_assesses_a_worktree_named_through_a_variable(self, tmp_path):
         """Before E this was blocked as "cannot resolve the target"; now the worktree itself is assessed."""
@@ -1913,60 +1978,48 @@ class TestSameLineLiteralAssignments:
         assert not blocked, err
 
 
+@pytest.fixture()
+def claim_store(tmp_path, monkeypatch):
+    """An isolated OS data directory and Claude Code config folder for in-process S5 calls."""
+    data = tmp_path / "data"
+    data.mkdir()
+    monkeypatch.setenv("AITEAM_DATA_DIR", str(data))
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "claude"))
+    monkeypatch.delenv("CLAUDE_PID", raising=False)
+
+    def seed(toplevel: str, session: str, branch: str) -> None:
+        claim = {"branch": branch, "ts": time.time() - 7200, "host": None, "agent": ""}
+        (data / "branch-claims.json").write_text(json.dumps({"claims": {toplevel: {session: claim}}}))
+
+    return seed
+
+
 class TestCommitBranchOwnership:
-    """End-to-end verdicts of the S5 guard around worktree isolation."""
+    """In-process verdicts of the S5 guard around worktree isolation."""
 
-    @staticmethod
-    def _claim(toplevel, agent_id, branch, age_s):
-        return {"branch_ownership": {toplevel: {agent_id: {"branch": branch, "ts": time.time() - age_s}}}}
-
-    def test_worktree_commit_via_cd_not_blocked(self, tmp_path):
+    def test_worktree_commit_via_cd_not_blocked(self, tmp_path, claim_store):
         """The reported bug: cd into an isolated worktree, commit, get blocked."""
         toplevel, main, wt = _seed_ownership_repo(tmp_path)
-        state = self._claim(toplevel, "agent-OTHER", "feature/claimed", 7200)
+        claim_store(toplevel, "agent-OTHER", "feature/claimed")
         cmd = f"cd {wt} && git add . && git commit -m docs"
         # No SystemExit, no warning: the commit lands on my-own-branch, which
         # nobody else claims - structurally cannot touch feature/claimed.
-        assert _check_commit_branch_ownership({"session_id": "agent-ME"}, state, cmd, str(main)) == []
+        assert _check_commit_branch_ownership({"session_id": "agent-ME"}, cmd, str(main)) == []
 
-    def test_worktree_commit_via_git_dash_c_not_blocked(self, tmp_path):
+    def test_worktree_commit_via_git_dash_c_not_blocked(self, tmp_path, claim_store):
         toplevel, main, wt = _seed_ownership_repo(tmp_path)
-        state = self._claim(toplevel, "agent-OTHER", "feature/claimed", 7200)
+        claim_store(toplevel, "agent-OTHER", "feature/claimed")
         cmd = f"git -C {wt} commit --allow-empty -m docs"
-        assert _check_commit_branch_ownership({"session_id": "agent-ME"}, state, cmd, str(main)) == []
+        assert _check_commit_branch_ownership({"session_id": "agent-ME"}, cmd, str(main)) == []
 
-    def test_bare_commit_on_others_active_claim_blocks(self, tmp_path):
+    def test_bare_commit_on_others_claim_blocks(self, tmp_path, claim_store):
         """True positive preserved: committing straight onto the main checkout
-        whose branch another agent actively claims still hard-blocks."""
+        whose branch another session holds still hard-blocks."""
         toplevel, main, _ = _seed_ownership_repo(tmp_path)
-        state = self._claim(toplevel, "agent-OTHER", "feature/claimed", 7200)
+        claim_store(toplevel, "agent-OTHER", "feature/claimed")
         with pytest.raises(SystemExit) as exc:
-            _check_commit_branch_ownership({"session_id": "agent-ME"}, state, "git commit -m x", str(main))
+            _check_commit_branch_ownership({"session_id": "agent-ME"}, "git commit -m x", str(main))
         assert exc.value.code == 2
-
-    def test_bare_commit_on_others_stale_claim_warns_not_blocks(self, tmp_path):
-        """A claim older than ACTIVE_TTL degrades to a warning, never a block:
-        a dead agent must not fence off a branch a successor is picking up."""
-        toplevel, main, _ = _seed_ownership_repo(tmp_path)
-        stale = wr._BRANCH_OWNERSHIP_ACTIVE_TTL + 3600
-        state = self._claim(toplevel, "agent-OTHER", "feature/claimed", stale)
-        warnings = _check_commit_branch_ownership({"session_id": "agent-ME"}, state, "git commit -m x", str(main))
-        assert warnings and "已过期" in warnings[0]
-
-    def test_own_claim_refreshes_silently(self, tmp_path):
-        toplevel, main, _ = _seed_ownership_repo(tmp_path)
-        state = self._claim(toplevel, "agent-ME", "feature/claimed", 100)
-        before = state["branch_ownership"][toplevel]["agent-ME"]["ts"]
-        warnings = _check_commit_branch_ownership({"session_id": "agent-ME"}, state, "git commit -m x", str(main))
-        assert warnings == []
-        assert state["branch_ownership"][toplevel]["agent-ME"]["ts"] >= before
-
-    def test_first_commit_records_claim(self, tmp_path):
-        toplevel, main, _ = _seed_ownership_repo(tmp_path)
-        state: dict = {}
-        warnings = _check_commit_branch_ownership({"session_id": "agent-ME"}, state, "git commit -m x", str(main))
-        assert warnings == []
-        assert state["branch_ownership"][toplevel]["agent-ME"]["branch"] == "feature/claimed"
 
 
 # ===========================================================================

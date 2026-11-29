@@ -475,7 +475,7 @@ class TestS4Deadline:
         event = {"tool_name": "Bash", "cwd": str(repo), "hook_event_name": "PreToolUse",
                  "tool_input": {"command": f'git worktree remove "{wts[0]}"'}}
         with pytest.raises(SystemExit) as exc:
-            wr._check_local_guards(event, {})
+            wr._check_local_guards(event)
         assert exc.value.code == 2
         err = capsys.readouterr().err
         assert "超时" in err and _SINGLE_TARGET_HINT in err and "请分批" not in err
@@ -497,7 +497,7 @@ class TestS4Deadline:
         event = {"tool_name": "Bash", "cwd": str(repo), "hook_event_name": "PreToolUse",
                  "tool_input": {"command": cmd.format(wt=wts[0])}}
         with pytest.raises(SystemExit) as exc:
-            wr._check_local_guards(event, {})
+            wr._check_local_guards(event)
         assert exc.value.code == 2
         err = capsys.readouterr().err
         assert (_SINGLE_TARGET_HINT in err) is single, err
@@ -514,12 +514,12 @@ class TestS4Deadline:
         assert took < 1.0, f"probe ran {took:.2f}s past a 0.3s deadline (grandchild kept the pipe?)"
 
     def test_s5_under_an_expired_deadline_still_only_warns(self, tmp_path, monkeypatch):
-        """S5's contract is fail-loud, never block: the deadline must not change that."""
+        """Out of time, S5 warns and never blocks (maintainer ruling D4, task 3adfedf9)."""
         monkeypatch.setattr(wr, "_hook_deadline", time.monotonic() - 1)
         event = {"tool_name": "Bash", "cwd": str(tmp_path), "hook_event_name": "PreToolUse",
                  "session_id": "a1", "tool_input": {"command": "git commit -m x"}}
-        warnings = wr._check_local_guards(event, {})
-        assert any("未能执行" in w for w in warnings)
+        warnings = wr._check_local_guards(event)
+        assert any("检查未能完成，未拦截" in w for w in warnings)
 
 
 class TestDeadlineLifecycle:
@@ -633,7 +633,7 @@ class TestSharedStateConcurrency:
         assert result["bad"] == 0, f"{result['bad']} of {result['reads']} reads saw a half-written file"
         json.load(open(path))
 
-    def test_concurrent_hooks_keep_every_bucket_and_claim(self, tmp_path):
+    def test_concurrent_hooks_keep_every_bucket(self, tmp_path):
         home, proj = tmp_path / "home", tmp_path / "proj"
         home.mkdir()
         proj.mkdir()
@@ -642,8 +642,6 @@ class TestSharedStateConcurrency:
         now = time.time()
         seed = {
             "session_scoped": {f"s{i}": {"_ts": now, "workflow_reminder_shown": True} for i in range(300)},
-            "branch_ownership": {f"/repo/wt{i}": {"agent-x": {"branch": f"b{i}", "ts": now}}
-                                 for i in range(300)},
         }
         with open(path, "w") as f:
             json.dump(seed, f)
@@ -666,7 +664,6 @@ class TestSharedStateConcurrency:
             for t in threads:
                 t.join()
         final = json.load(open(path))
-        assert len(final["branch_ownership"]) == 300, "S5 claims were wiped"
         assert len([k for k in final["session_scoped"] if k.startswith("s")]) == 300
         # Every session saw its reminder, and (no lock file, so exactness is not
         # promised) nearly always exactly once: a lost save only means one more.
@@ -719,7 +716,7 @@ class TestSaveRace:
     def test_workflow_reminder_merges_again_instead_of_overwriting(self, tmp_path, monkeypatch):
         path, state, base = self._wr_setup(tmp_path, monkeypatch)
         other = {"session_scoped": {"a": {"_ts": 1.0}, "b": {"_ts": 3.0}},
-                 "branch_ownership": {"/r": {"a": {"branch": "b", "ts": 1}}}}
+                 "project_id_by_cwd": {"/r": {"id": "p", "at": 1.0}}}
 
         def on_dump(n):
             if n == 1:
@@ -729,7 +726,7 @@ class TestSaveRace:
         wr._save_supervisor_state(state, base)
         final = json.load(open(path))
         assert set(final["session_scoped"]) == {"a", "b", "mine"}, "the other save's bucket was overwritten"
-        assert "branch_ownership" in final
+        assert "project_id_by_cwd" in final
 
     def test_workflow_reminder_gives_up_rather_than_clobber_a_busy_file(self, tmp_path, monkeypatch):
         path, state, base = self._wr_setup(tmp_path, monkeypatch)
@@ -745,7 +742,7 @@ class TestSaveRace:
         assert spy.dumps_seen == wr._SAVE_ATTEMPTS
 
     def test_saves_leave_no_lock_or_temp_file(self, tmp_path, monkeypatch):
-        """Runtime lock files are ruled out for this state (see the S5 docstring)."""
+        """Runtime lock files are ruled out for this state (see the comment above _SAVE_ATTEMPTS)."""
         path, state, base = self._wr_setup(tmp_path, monkeypatch)
         wr._save_supervisor_state(state, base)
         assert sorted(os.listdir(tmp_path)) == ["supervisor-state.json"]
@@ -760,12 +757,12 @@ class TestMergeState:
         merged = wr._merge_state({"a": 1, "t": 1.0}, {"a": 1, "t": 1.0}, {"a": 3, "t": 2.0, "x": 1})
         assert merged == {"a": 3, "t": 2.0, "x": 1}
 
-    def test_nested_claims_from_both_sides_survive(self):
-        base = {"branch_ownership": {"/r": {"a1": {"branch": "x", "ts": 1.0}}}}
-        mine = {"branch_ownership": {"/r": {"a1": {"branch": "x", "ts": 1.0}, "a2": {"branch": "y", "ts": 2.0}}}}
-        theirs = {"branch_ownership": {"/r": {"a1": {"branch": "x", "ts": 1.0}, "a3": {"branch": "z", "ts": 3.0}}}}
+    def test_nested_entries_from_both_sides_survive(self):
+        base = {"session_scoped": {"a1": {"_ts": 1.0}}}
+        mine = {"session_scoped": {"a1": {"_ts": 1.0}, "a2": {"_ts": 2.0}}}
+        theirs = {"session_scoped": {"a1": {"_ts": 1.0}, "a3": {"_ts": 3.0}}}
         merged = wr._merge_state(base, mine, theirs)
-        assert set(merged["branch_ownership"]["/r"]) == {"a1", "a2", "a3"}
+        assert set(merged["session_scoped"]) == {"a1", "a2", "a3"}
 
     def test_delete_applies_only_if_nobody_else_changed_the_value(self):
         assert wr._merge_state({"k": 1}, {}, {"k": 1}) == {}
@@ -776,18 +773,18 @@ class TestMergeState:
         monkeypatch.setattr(wr, "_supervisor_state_file", lambda: path)
         os.makedirs(str(tmp_path), exist_ok=True)
         with open(path, "w") as f:
-            json.dump({"branch_ownership": {"/r": {"a1": {"branch": "x", "ts": 1}}}}, f)
+            json.dump({"project_id_by_cwd": {"/r1": {"id": "p1", "at": 1}}}, f)
         state = wr._load_supervisor_state()
         base = json.loads(json.dumps(state))
         state["session_scoped"] = {"mine": {"_ts": 5.0}}
         # another session writes while this call is still busy
         with open(path, "w") as f:
             json.dump({"session_scoped": {"theirs": {"_ts": 7.0}},
-                       "branch_ownership": {"/r": {"a1": {"branch": "x", "ts": 1}, "a2": {"branch": "y", "ts": 2}}}}, f)
+                       "project_id_by_cwd": {"/r1": {"id": "p1", "at": 1}, "/r2": {"id": "p2", "at": 2}}}, f)
         wr._save_supervisor_state(state, base)
         final = json.load(open(path))
         assert set(final["session_scoped"]) == {"mine", "theirs"}
-        assert set(final["branch_ownership"]["/r"]) == {"a1", "a2"}
+        assert set(final["project_id_by_cwd"]) == {"/r1", "/r2"}
 
     def test_unreadable_file_is_replaced_by_the_whole_state(self, tmp_path, monkeypatch):
         path = str(tmp_path / "supervisor-state.json")
@@ -797,69 +794,3 @@ class TestMergeState:
             f.write('{"half": ')
         wr._save_supervisor_state({"a": 1}, {})
         assert json.load(open(path)) == {"a": 1}
-
-
-class TestConcurrentFirstClaims:
-    """S5 under a race: two agents' first commits on one branch overlap.
-
-    Each call sees no claim and records its own. Merging both would leave each
-    agent finding its own claim first, so S5 would never block either again.
-    Exactly one claim must survive, like a serial run would leave it."""
-
-    _CK = "/repo/main"
-
-    def _setup(self, tmp_path, monkeypatch, on_disk: dict):
-        path = str(tmp_path / "supervisor-state.json")
-        monkeypatch.setattr(wr, "_supervisor_state_file", lambda: path)
-        os.makedirs(str(tmp_path), exist_ok=True)
-        with open(path, "w") as f:
-            json.dump({}, f)
-        state = wr._load_supervisor_state()
-        base = json.loads(json.dumps(state))
-        with open(path, "w") as f:  # the other agent's save lands first
-            json.dump(on_disk, f)
-        return path, state, base
-
-    def test_second_concurrent_claim_on_the_same_branch_is_dropped(self, tmp_path, monkeypatch, capsys):
-        other = {"branch_ownership": {self._CK: {"a1": {"branch": "feat", "ts": time.time()}}}}
-        path, state, base = self._setup(tmp_path, monkeypatch, other)
-        state["branch_ownership"] = {self._CK: {"a2": {"branch": "feat", "ts": time.time()}}}
-        wr._save_supervisor_state(state, base)
-        claims = json.load(open(path))["branch_ownership"][self._CK]
-        assert set(claims) == {"a1"}
-
-        # ...and a2's next commit on that branch meets a1's claim and is blocked.
-        event = {"tool_name": "Bash", "session_id": "a2", "cwd": self._CK,
-                 "hook_event_name": "PreToolUse", "tool_input": {"command": "git commit -m x"}}
-        with mock.patch.object(wr, "_run_git_readonly", return_value=(0, f"{self._CK}\nfeat")):
-            with pytest.raises(SystemExit) as exc:
-                wr._check_local_guards(event, wr._load_supervisor_state())
-        assert exc.value.code == 2
-        assert "分支所有权冲突" in capsys.readouterr().err
-
-    def test_claims_on_different_branches_both_survive(self, tmp_path, monkeypatch):
-        other = {"branch_ownership": {self._CK: {"a1": {"branch": "feat-1", "ts": time.time()}}}}
-        path, state, base = self._setup(tmp_path, monkeypatch, other)
-        state["branch_ownership"] = {self._CK: {"a2": {"branch": "feat-2", "ts": time.time()}}}
-        wr._save_supervisor_state(state, base)
-        assert set(json.load(open(path))["branch_ownership"][self._CK]) == {"a1", "a2"}
-
-    def test_an_expired_claim_does_not_evict_a_legal_successor(self, tmp_path, monkeypatch):
-        stale = time.time() - wr._BRANCH_OWNERSHIP_ACTIVE_TTL - 60
-        other = {"branch_ownership": {self._CK: {"a1": {"branch": "feat", "ts": stale}}}}
-        path, state, base = self._setup(tmp_path, monkeypatch, other)
-        state["branch_ownership"] = {self._CK: {"a2": {"branch": "feat", "ts": time.time()}}}
-        wr._save_supervisor_state(state, base)
-        assert "a2" in json.load(open(path))["branch_ownership"][self._CK]
-
-    def test_refreshing_an_existing_own_claim_is_not_a_new_claim(self, tmp_path, monkeypatch):
-        path = str(tmp_path / "supervisor-state.json")
-        monkeypatch.setattr(wr, "_supervisor_state_file", lambda: path)
-        os.makedirs(str(tmp_path), exist_ok=True)
-        with open(path, "w") as f:
-            json.dump({"branch_ownership": {self._CK: {"a2": {"branch": "feat", "ts": 1.0}}}}, f)
-        state = wr._load_supervisor_state()
-        base = json.loads(json.dumps(state))
-        state["branch_ownership"][self._CK]["a2"]["ts"] = time.time()
-        wr._save_supervisor_state(state, base)
-        assert json.load(open(path))["branch_ownership"][self._CK]["a2"]["ts"] > 1.0

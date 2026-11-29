@@ -408,9 +408,11 @@ def test_s4_block_on_unsaved_work_and_on_an_undeterminable_target(home, repo):
 
 
 def _seed_claims(home: Path, checkout: Path, claims: dict) -> None:
-    state = data_dir(home) / "supervisor-state.json"
-    state.parent.mkdir(parents=True, exist_ok=True)
-    state.write_text(json.dumps({"branch_ownership": {str(checkout): claims}}))
+    """S5 claims as branch_claim.py stores them (unverified: no host process recorded)."""
+    store = data_dir(home) / "branch-claims.json"
+    store.parent.mkdir(parents=True, exist_ok=True)
+    records = {sid: {**claim, "host": None, "agent": ""} for sid, claim in claims.items()}
+    store.write_text(json.dumps({"claims": {str(checkout): records}}))
 
 
 def test_s5_foreign_branch_block(home, repo):

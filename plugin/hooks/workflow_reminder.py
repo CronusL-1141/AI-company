@@ -49,6 +49,9 @@ import urllib.request
 # direct calls (tests, other importers) keep the per-call git timeouts alone.
 _HOOK_T0 = time.monotonic()
 _HOOK_BUDGET_S = 3.5
+# Test seam: a test sets this to take the machine's load out of a timing case
+# (a long budget) or to inject a timeout (a tiny one). Production leaves it unset.
+_BUDGET_ENV = "AITEAM_HOOK_BUDGET_S"
 _hook_deadline: float | None = None
 
 
@@ -58,21 +61,31 @@ _EVENT_CTX: dict = {"session_id": "", "cwd": ""}
 _BRANCH_SWITCHES: list = []
 
 
-def _hook_core():
-    """Load the shared hook core next to this file; None if it cannot load."""
-    module = sys.modules.get("hook_core")
+def _sibling(filename: str):
+    """Load a module file from next to this file, once per process; None if it cannot load.
+
+    Named by file ("user_notice.py") so the installer check (I22) sees which
+    siblings this hook needs shipped with it.
+    """
+    name = filename.removesuffix(".py")
+    module = sys.modules.get(name)
     if module is not None:
         return module
     try:
-        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "hook_core.py")
-        spec = importlib.util.spec_from_file_location("hook_core", path)
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), filename)
+        spec = importlib.util.spec_from_file_location(name, path)
         module = importlib.util.module_from_spec(spec)
-        sys.modules["hook_core"] = module
+        sys.modules[name] = module
         spec.loader.exec_module(module)
         return module
     except Exception:
-        sys.modules.pop("hook_core", None)
+        sys.modules.pop(name, None)
         return None
+
+
+def _hook_core():
+    """The shared hook core next to this file; None if it cannot load."""
+    return _sibling("hook_core.py")
 
 
 def _drop_quoted(text: str) -> str:
@@ -90,20 +103,8 @@ def _load_sanitizer():
 
 
 def _user_notice():
-    """Load the shared notice module next to this file; None if it cannot load."""
-    module = sys.modules.get("user_notice")
-    if module is not None:
-        return module
-    try:
-        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "user_notice.py")
-        spec = importlib.util.spec_from_file_location("user_notice", path)
-        module = importlib.util.module_from_spec(spec)
-        sys.modules["user_notice"] = module
-        spec.loader.exec_module(module)
-        return module
-    except Exception:
-        sys.modules.pop("user_notice", None)
-        return None
+    """The shared notice module next to this file; None if it cannot load."""
+    return _sibling("user_notice.py")
 
 
 def _block(message: str, catalog_id: str, params: dict, variant: str = "", key_variant: str = "") -> None:
@@ -142,6 +143,15 @@ def _teardown_variant(reason: str) -> str:
 def _arm_deadline(started_at: float, budget_s: float = _HOOK_BUDGET_S) -> None:
     global _hook_deadline
     _hook_deadline = started_at + budget_s
+
+
+def _hook_budget() -> float:
+    """_HOOK_BUDGET_S, or the test seam's value when it is a positive number of seconds."""
+    try:
+        budget = float(os.environ.get(_BUDGET_ENV, ""))
+    except ValueError:
+        return _HOOK_BUDGET_S
+    return budget if 0 < budget <= 600 else _HOOK_BUDGET_S
 
 
 def _disarm_deadline() -> None:
@@ -1010,33 +1020,44 @@ def _rm_invocations(tokens: list[str]) -> list[tuple[list[str], list[str]]]:
 
 
 def _git_calls(tokens: list[str], cwd: str) -> list[tuple[str, list[str]]]:
-    """Every `git ...` inside a token list, as (working directory, argument tokens).
+    """Every `git ...` inside a token list, as (working directory, argument tokens)."""
+    return [(call_cwd, args) for call_cwd, args, _dirs in _git_invocations(tokens, cwd)]
+
+
+def _git_invocations(tokens: list[str], cwd: str) -> list[tuple[str, list[str], list[str]]]:
+    """Every `git ...` inside a token list: (working directory, argument tokens, raw dir operands).
 
     `git -C <dir>` and `--git-dir=` are honoured: they are how an agent avoids a
     `cd`, and probing the wrong repository answers a question nobody asked -
-    measured as a full bypass of the branch-deletion guard.
+    measured as a full bypass of the branch-deletion guard. The operands of
+    -C/--work-tree/--git-dir come back as written, so a caller can tell a
+    directory that only exists at runtime (`git -C "$W"`) from a real one.
     """
-    calls: list[tuple[str, list[str]]] = []
+    calls: list[tuple[str, list[str], list[str]]] = []
     for idx, tok in enumerate(tokens):
         if _program_name(tok) != "git":
             continue
         call_cwd = cwd
+        dirs: list[str] = []
         i = idx + 1
         while i < len(tokens):
             t = tokens[i]
             if t in ("-C", "--work-tree") and i + 1 < len(tokens):
-                call_cwd = _resolve_path(tokens[i + 1], call_cwd)
+                dirs.append(tokens[i + 1])
+                call_cwd = _resolve_path(dirs[-1], call_cwd)
                 i += 2
                 continue
             if t.startswith("--work-tree="):
-                call_cwd = _resolve_path(t.split("=", 1)[1], call_cwd)
+                dirs.append(t.split("=", 1)[1])
+                call_cwd = _resolve_path(dirs[-1], call_cwd)
                 i += 1
                 continue
             if t == "--git-dir" and i + 1 < len(tokens):
                 t = f"--git-dir={tokens[i + 1]}"
                 i += 1
             if t.startswith("--git-dir="):
-                git_dir = _resolve_path(t.split("=", 1)[1], call_cwd)
+                dirs.append(t.split("=", 1)[1])
+                git_dir = _resolve_path(dirs[-1], call_cwd)
                 call_cwd = (
                     os.path.dirname(git_dir) if os.path.basename(git_dir) == ".git" else git_dir
                 )
@@ -1049,7 +1070,7 @@ def _git_calls(tokens: list[str], cwd: str) -> list[tuple[str, list[str]]]:
                 i += 1
                 continue
             break
-        calls.append((call_cwd, tokens[i:]))
+        calls.append((call_cwd, tokens[i:], dirs))
     return calls
 
 
@@ -1584,14 +1605,15 @@ def _load_supervisor_state() -> dict:
 # 这个文件是全机共享的：所有会话、所有子 agent 的 PreToolUse 都在读改写它。
 # 旧写法是 open("w") 截断后再写，别的进程恰好在这一瞬间
 # 读到空文件或半截 JSON，就当成 {}，然后把"空状态 + 自己这一次的改动"整份写回——
-# 计数器归零，会话节流桶和 S5 分支认领整批消失（并发实测：读侧大量见到半截文件，
-# 预置的 S5 认领被清空，计数器终值远低于调用次数）。
+# 计数器归零，会话节流桶和当时还存在这里的 S5 分支认领整批消失（并发实测：读侧
+# 大量见到半截文件，预置的 S5 认领被清空，计数器终值远低于调用次数）。S5 认领如今
+# 存在 branch_claim.py 自己的状态文件里，不再经过这里的合并。
 #
 # 现在三层：
 #   1. 原子替换：写到同目录临时文件再 os.replace，读者只可能看到旧的或新的整份。
 #   2. 保存时三方合并：load 时留一份 base，保存前一刻重读磁盘上的当前内容，
 #      只把"本次调用相对 base 改了的键"合进去。读改写窗口里夹着 HTTP（慢时数秒），
-#      整份覆盖会把这段时间里别的会话写下的会话节流记录和 S5 认领一起冲掉。
+#      整份覆盖会把这段时间里别的会话写下的会话节流记录一起冲掉。
 #   3. 替换前核对：合并结果写进临时文件后，os.replace 之前再 stat 一次，文件已不是
 #      刚才读的那份（inode/mtime/size 变了）就放弃这次写，随机退避后重读重合并。
 #      只靠第 2 层时"重读 → 替换"的窗口是整段解析 + 合并 + 序列化（空闲约 1.6ms，
@@ -1599,11 +1621,9 @@ def _load_supervisor_state() -> dict:
 #      rename 两个系统调用之间。_SAVE_ATTEMPTS 次都没抢到就放弃本次改动：丢的只是
 #      自己这一次的增量，强行写反而会冲掉刚抢到的那几方。
 #
-# 刻意不加文件锁：运行期新造文件锁被裁定禁止（S5 的认领合并正属于所有权仲裁，
-# 见 _check_commit_branch_ownership）。第 3 层是乐观重试，不留任何锁文件、进程
-# 死了也没有东西要清。代价是极端并发下仍会丢少量更新（stat 与 rename 之间的一瞬、
-# 或重试用尽）。丢的只是一条会话节流记录（最多让一条提醒多出一次）；S5 认领丢了，
-# 下次提交会重新认领；并发首认领仍恰好留下一条（见 _reconcile_branch_claims）。
+# 刻意不加文件锁：运行期新造文件锁被裁定禁止。第 3 层是乐观重试，不留任何锁文件、
+# 进程死了也没有东西要清。代价是极端并发下仍会丢少量更新（stat 与 rename 之间的一瞬、
+# 或重试用尽）。丢的只是一条会话节流记录（最多让一条提醒多出一次）。
 # 这里的状态里没有计数器：按调用次数取模的提醒已全部退役，它们的全局计数器正是
 # 多会话串计的来源，所以合并也不再为 int 做增量叠加。
 _SAVE_ATTEMPTS = 12
@@ -1619,8 +1639,7 @@ def _merge_state(base: object, mine: object, theirs: object) -> object:
     """
     if isinstance(mine, dict):
         if not isinstance(theirs, dict):
-            # A copy: _reconcile_branch_claims edits the merged result in place,
-            # and a save may merge the same `mine` again on retry.
+            # A copy: a save may merge the same `mine` again on retry.
             return copy.deepcopy(mine)
         b = base if isinstance(base, dict) else {}
         out = dict(theirs)
@@ -1634,50 +1653,6 @@ def _merge_state(base: object, mine: object, theirs: object) -> object:
             out[key] = _merge_state(b.get(key), mine[key], theirs.get(key))
         return out
     return mine
-
-
-def _reconcile_branch_claims(base: dict, mine: dict, merged: dict) -> None:
-    """Concurrent first commits on one branch: the claim already on disk wins.
-
-    S5 records a claim only when it saw no other agent's active claim on that
-    branch. Two calls that overlap can both see "nobody" and both record, and a
-    plain per-key merge would keep both - after which each agent finds its own
-    claim first and S5 never blocks either of them again. Run one after the
-    other, the second call would have been blocked and recorded nothing. So a
-    claim this call added is dropped when the file now holds another agent's
-    active claim on the same branch; that agent's next commit is then blocked as
-    usual. In the rare case the two saves themselves overlap past the
-    pre-replace check (see the block comment above), the later replace carries
-    only its own claim - the old whole-file overwrite's "last writer wins".
-    Either way exactly one claim survives, which is what keeps the conflict
-    visible.
-    """
-    mine_root = mine.get("branch_ownership")
-    merged_root = merged.get("branch_ownership")
-    if not isinstance(mine_root, dict) or not isinstance(merged_root, dict):
-        return
-    base_root = base.get("branch_ownership")
-    if not isinstance(base_root, dict):
-        base_root = {}
-    now = time.time()
-    for checkout, claims in mine_root.items():
-        out = merged_root.get(checkout)
-        if not isinstance(claims, dict) or not isinstance(out, dict):
-            continue
-        seen = base_root.get(checkout)
-        seen = seen if isinstance(seen, dict) else {}
-        for agent, rec in list(claims.items()):
-            if agent in seen or not isinstance(rec, dict):
-                continue  # not a claim this call created
-            for other, other_rec in out.items():
-                if (
-                    other != agent
-                    and isinstance(other_rec, dict)
-                    and other_rec.get("branch") == rec.get("branch")
-                    and now - other_rec.get("ts", 0) <= _BRANCH_OWNERSHIP_ACTIVE_TTL
-                ):
-                    out.pop(agent, None)
-                    break
 
 
 _ANY_FILE = object()
@@ -1738,7 +1713,6 @@ def _save_supervisor_state(state: dict, base: dict | None = None) -> None:
                 _atomic_write_json(path, state)
                 return
             merged = _merge_state(base, state, theirs)
-            _reconcile_branch_claims(base, state, merged)
             if _atomic_write_json(path, merged, identity):
                 return
         # Every attempt lost the race: drop this call's edits rather than
@@ -1774,187 +1748,129 @@ def _session_bucket(state: dict, session_id: str) -> dict:
     return bucket
 
 
-# A1'(S5) commit 期分支所有权断言的两条时间线（辩论 503e07f1 议题A 裁决）。
-# 刻意是两个不同的值，不是一个：
-#   ACTIVE — 认领在这个窗口内算"活人还在这条分支上"，别人撞上去硬拦。
-#   PRUNE  — 记录彻底删掉的线，必须显著长于 ACTIVE。若两者取同一个值，过期记录会在
-#            剪枝时一并消失，"他人记录过期→降为警告"就永远发不出来（静默放行），
-#            合法接手者也就失去了"你接的是别人手里的分支"这一句提示。
-_BRANCH_OWNERSHIP_ACTIVE_TTL = 24 * 3600
-_BRANCH_OWNERSHIP_PRUNE_TTL = 7 * 24 * 3600
+# ── S5: commit-time branch ownership ─────────────────────────────────────────
+#
+# Rationale (2026-07-10 incident): two CC sessions shared one checkout, one
+# switched branches, and the other's commits silently landed on that branch -
+# "code disappeared" until reflog recovery. The cheapest reliable moment to catch
+# this is the commit itself. This file reads the command line (the same walk S4
+# uses) and asks git which branch each commit lands on; whose branch that is, and
+# whether its owner is still there, is branch_claim.py's (task 3adfedf9), which
+# also carries the release command.
+#
+# The walk (_simple_commands) gives each commit its directory, unknown after a
+# change inside a compound structure or a conditional one, and unknown for the
+# whole line when its brackets or keywords do not pair up. Per commit on the line,
+# before anything is recorded:
+#   1. a repository known only at runtime (`cd "$X"`, `git -C "$W"`) blocks: the
+#      session cwd is not the commit's repository;
+#   2. a checkout/switch earlier on the line (a command headed by git) blocks:
+#      which branch the commit lands on is only known once the switch has happened
+#      (`git checkout [<tree>] -- <paths>` restores files and does not count);
+#   3. a git probe that fails, times out, or finds a detached HEAD neither blesses
+#      nor blocks: the advisory says the check could not finish, nothing is recorded.
+# The remaining steps (another live owner blocks, a lapsed one is taken over, my
+# own claim, a branch switched under me, a first claim) are branch_claim.check.
 
-def _commit_probe_cwd(cmd: str, base_cwd: str) -> str | None:
-    """The directory a `git commit` on this line actually runs in, or None.
+_UNRESOLVED_REPO_BLOCK = (
+    "[OS BLOCK] 目标仓库判不出，请改写成显式路径再提交：这条提交的仓库要到运行时才确定（{token}），"
+    "按会话目录判断会拿错仓库，分支归属无从核对。写成 cd /绝对路径 && git commit，或 git -C /绝对路径 commit"
+    "（同一行里先写 W=/绝对路径 再用 \"$W\" 也认）。不要原样重放这条被拦的命令。"
+)
+_SWITCH_THEN_COMMIT_BLOCK = (
+    "[OS BLOCK] 请把切分支和提交拆成两条命令：这条命令在提交之前切换了分支（git checkout/switch），"
+    "提交会落在哪条分支要等切换真的发生才知道，分支归属无从核对。先单独运行切分支那条，再单独提交。"
+    "不要原样重放这条被拦的命令。"
+)
 
-    Both ways an agent aims a commit at a worktree other than the session cwd
-    are honoured, and they compose: a leading `cd <dir> &&` chain and a per-call
-    `git -C <dir>`. This reuses the exact segment/token/cd/`_git_calls` machinery
-    the S4 teardown guard uses, so the two commit-time guards read one command
-    line identically instead of via a second, weaker regex.
 
-    Why this replaced a regex (2026-08-19, user-reported false block): the old
-    `_GIT_COMMIT_RE` only saw `git -C <dir> commit`; a `cd /tmp/wt && git commit`
-    left the probe on the session cwd (the main checkout), so a commit made
-    inside an isolated worktree was judged against the main repo's HEAD and hard-
-    blocked as "landing on someone else's branch" - the very isolation the guard
-    tells you to set up. Structurally that commit cannot reach the main branch;
-    the guard was answering a question about the wrong repository.
+def _is_branch_switch(args: list[str]) -> bool:
+    """`git checkout`/`git switch` moving HEAD; `git checkout [<tree>] -- <paths>` only restores files."""
+    if not args or args[0] not in ("checkout", "switch"):
+        return False
+    return args[0] == "switch" or "--" not in args[:-1]
 
-    The quoted-literal protection is preserved for free: `echo "git commit"`
-    tokenizes the quoted string into a single token whose program name is not
-    `git`, so `_git_calls` never sees it. An indeterminate `cd $DIR` leaves the
-    running cwd unchanged (same conservative choice as S4) rather than guessing.
+
+def _commit_targets(cmd: str, base_cwd: str) -> list[dict]:
+    """Every `git commit` on the line, in order: {"cwd", "unresolved", "after_switch"}.
+
+    `unresolved` is the runtime-only token the commit's directory rests on ("" when
+    none); `after_switch` says a checkout/switch came earlier on the line.
+
+    Both ways an agent aims a commit at a worktree other than the session cwd are
+    honoured, and they compose: a leading `cd <dir> &&` chain and a per-call
+    `git -C <dir>`. Why this is not a regex (2026-08-19, user-reported false block):
+    the old `_GIT_COMMIT_RE` only saw `git -C <dir> commit`, so `cd /tmp/wt && git
+    commit` was judged against the main checkout's HEAD and hard-blocked - the very
+    isolation the guard tells you to set up. `echo "git commit"` stays a literal:
+    the quoted string is one token whose program name is not `git`.
     """
-    commands, _paired = _simple_commands(cmd, base_cwd)
-    for _segment, tokens, cwd, _unresolved, _in_body in commands:
-        for call_cwd, args in _git_calls(tokens, cwd):
-            if args and args[0] == "commit":
-                return call_cwd
-    return None
+    commands, paired = _simple_commands(cmd, base_cwd)
+    switched = False
+    commits: list[dict] = []
+    for _segment, tokens, cwd, unresolved, in_body in commands:
+        head_is_git = _program_name(tokens[0]) == "git"
+        for n, (call_cwd, args, dirs) in enumerate(_git_invocations(tokens, cwd)):
+            if (in_body or (n == 0 and head_is_git)) and _is_branch_switch(args):
+                switched = True  # outside compound structures only a command headed by git switches
+            elif args and args[0] == "commit":
+                call_unresolved = unresolved
+                for raw in dirs:
+                    call_unresolved = _track_unresolved(call_unresolved, raw)
+                commits.append({"cwd": call_cwd, "unresolved": call_unresolved if paired else UNPAIRED,
+                                "after_switch": switched})
+    return commits
 
 
-def _ownership_bucket(state: dict, checkout: str) -> dict:
-    """Return (lazily create) the per-checkout ``{agent_id: {branch, ts}}`` claim map.
+def _s5_unfinished(why: str) -> str:
+    return f"[安全] 分支所有权检查未能完成，未拦截：{why}。请自己确认没有别的会话在这条分支上干活，再决定要不要提交。"
 
-    Prunes claims older than _BRANCH_OWNERSHIP_PRUNE_TTL on every access, same
-    shape as _session_bucket's TTL sweep - supervisor-state.json is a single
-    global file and every agent that ever committed would otherwise stay in it
-    forever.
+
+def _commit_branch(commit: dict) -> tuple[tuple[str, str] | None, str]:
+    """((checkout root, branch), "") for a commit, or (None, why the probe could not tell)."""
+    code, out = _run_git_readonly(["rev-parse", "--show-toplevel", "--abbrev-ref", "HEAD"], cwd=commit["cwd"])
+    lines = [line.strip() for line in out.splitlines()] if out else []
+    if code != 0 or len(lines) < 2 or not all(lines[:2]):
+        return None, f"git 探测失败或超时（cwd={commit['cwd']}），请自己 git rev-parse --abbrev-ref HEAD 确认当前分支"
+    if lines[1] == "HEAD":
+        return None, f"{lines[0]} 处于游离 HEAD（detached），没有分支名可比对，游离态提交不属于任何分支"
+    return (lines[0], lines[1]), ""
+
+
+def _check_commit_branch_ownership(event_data: dict, cmd: str, base_cwd: str) -> list[str]:
+    """S5 at PreToolUse: may the commits on this line land on the branches they would land on?
+
+    Returns advisories; blocks by exiting with code 2. Self-contained like S4: no
+    API call, no lock file.
     """
-    root = state.get("branch_ownership")
-    if not isinstance(root, dict):
-        root = {}
-        state["branch_ownership"] = root
-    now = time.time()
-    for ck in list(root.keys()):
-        claims = root.get(ck)
-        if not isinstance(claims, dict):
-            root.pop(ck, None)
-            continue
-        for aid in list(claims.keys()):
-            rec = claims.get(aid)
-            if not isinstance(rec, dict) or (now - rec.get("ts", 0)) > _BRANCH_OWNERSHIP_PRUNE_TTL:
-                claims.pop(aid, None)
-        if not claims and ck != checkout:
-            root.pop(ck, None)
-    bucket = root.get(checkout)
-    if not isinstance(bucket, dict):
-        bucket = {}
-        root[checkout] = bucket
-    return bucket
-
-
-def _check_commit_branch_ownership(
-    event_data: dict, state: dict, cmd: str, base_cwd: str
-) -> list[str]:
-    """S5: assert, at commit time, that HEAD still belongs to the committing agent.
-
-    Rationale (2026-07-10 incident): two CC sessions shared one checkout, one
-    switched branches, and the other's commits silently landed on that branch -
-    "code disappeared" until reflog recovery. The cheapest reliable moment to
-    catch this is the commit itself: one read-only `git rev-parse` says which
-    branch the commit is about to land on, and this hook's own state file says
-    who claimed it.
-
-    Deliberately self-contained: state lives in supervisor-state.json, no API
-    call, no lock file - that includes the save path, which also guards nothing
-    with a lock. Ownership arbitration through a new runtime lock file is
-    forbidden by the same ruling; a claim record is an observation, not a lock -
-    it never gates anything by itself, it only decides warn vs. block. When two
-    agents' first commits on one branch overlap, the save-time merge keeps
-    exactly one of the two claims (_reconcile_branch_claims), so the other
-    agent's next commit meets it and is blocked as in a serial run.
-
-    Semantics, in evaluation order:
-      * git probe fails / detached HEAD -> fail loud. Neither bless nor block:
-        the warning states outright that the check could not run, and nothing is
-        recorded (recording a branch we could not read would cement a wrong owner).
-      * HEAD == my own claim -> silent, claim refreshed. Refreshing matters: an
-        agent working a long stretch on its own branch must not age out and lose
-        the branch to whoever wanders in next.
-      * HEAD == another agent's claim, claim younger than ACTIVE_TTL -> exit(2).
-      * HEAD == another agent's claim, claim older than ACTIVE_TTL -> warn only.
-        A dead agent's stale claim must not permanently fence off a branch a
-        legitimate successor is picking up.
-      * HEAD != my claim (nobody else owns it) -> loud warning showing both the
-        recorded branch and current HEAD, never a block. Switching branches on
-        purpose is legal; doing it without noticing is the failure mode.
-      * no claim yet -> record (checkout, agent) -> branch + timestamp, silent.
-
-    The claim is written once, on first commit, and is never rewritten to a new
-    branch - so the self-switch warning keeps firing for as long as the mismatch
-    lasts, instead of going quiet after one commit. The cost is that a branch an
-    agent switched to is left unclaimed; that is the ruling's shape, and the
-    unclaimed side degrades to "no signal", never to a wrong block.
-    """
-    probe_cwd = _commit_probe_cwd(cmd, base_cwd)
-    if probe_cwd is None:
-        return []
-
-    agent_id = _safe_session_id(event_data.get("session_id", "")) or "unknown"
-
-    # One read-only call for both facts: repo root (the checkout identity - a cwd
-    # deep inside the tree must not fragment into its own key) and branch name.
-    code, out = _run_git_readonly(
-        ["rev-parse", "--show-toplevel", "--abbrev-ref", "HEAD"], cwd=probe_cwd
-    )
-    lines = out.splitlines() if out else []
-    if code != 0 or len(lines) < 2 or not lines[0].strip() or not lines[1].strip():
-        return [
-            f"[安全] 分支所有权检查未能执行：git 探测失败（cwd={probe_cwd}）。"
-            "本次提交既未放行也未拦截——请自己 git rev-parse --abbrev-ref HEAD "
-            "确认当前分支确实是你在用的那条，再决定要不要提交。"
-        ]
-
-    checkout, branch = lines[0].strip(), lines[1].strip()
-    if branch == "HEAD":
-        return [
-            f"[安全] 分支所有权检查未能执行：{checkout} 处于游离 HEAD（detached），"
-            "没有分支名可比对。本次提交既未放行也未拦截——游离态提交不属于任何分支，"
-            "请先确认这是你要的状态。"
-        ]
-
-    bucket = _ownership_bucket(state, checkout)
-    now = time.time()
+    commits = _commit_targets(cmd, base_cwd)
+    for commit in commits:
+        if commit["unresolved"]:
+            token = commit["unresolved"]
+            _block(_UNRESOLVED_REPO_BLOCK.format(token=token), "blocked_foreign_branch",
+                   {"branch": token[:20]}, "unresolved")
+        if commit["after_switch"]:
+            _block(_SWITCH_THEN_COMMIT_BLOCK, "blocked_foreign_branch", {"branch": "checkout"}, "unresolved")
     warnings: list[str] = []
-
-    mine = bucket.get(agent_id)
-    if isinstance(mine, dict) and mine.get("branch") == branch:
-        mine["ts"] = now
+    targets: list[tuple[str, str]] = []
+    for commit in commits:
+        target, why = _commit_branch(commit)
+        if target is None:
+            warnings.append(_s5_unfinished(why))
+        elif target not in targets:
+            targets.append(target)
+    if not targets:
         return warnings
-
-    for other_id, rec in bucket.items():
-        if other_id == agent_id or not isinstance(rec, dict) or rec.get("branch") != branch:
-            continue
-        age = now - rec.get("ts", 0)
-        age_h = age / 3600
-        if age <= _BRANCH_OWNERSHIP_ACTIVE_TTL:
-            _block(
-                f"[OS BLOCK] 分支所有权冲突：{checkout} 当前 HEAD 是「{branch}」，"
-                f"而这条分支由 agent {other_id} 在 {age_h:.1f} 小时前认领且仍在有效期内。"
-                "你正要把提交落到别人的分支上（2026-07-10 就是这样丢过代码）。"
-                "请先 git worktree add 开自己的隔离工作区，或与对方确认后由本人操作——"
-                "不要重放这条被拦的命令。",
-                "blocked_foreign_branch", {"branch": branch},
-            )
-        warnings.append(
-            f"[安全] 分支所有权提示：{checkout} 的分支「{branch}」原由 agent {other_id} 认领，"
-            f"但该记录已过期（{age_h:.1f} 小时前，超过 {_BRANCH_OWNERSHIP_ACTIVE_TTL // 3600}h）——"
-            "按合法接手处理，不拦。若对方其实还活着，请先确认再提交。"
-        )
-
-    if isinstance(mine, dict):
-        warnings.append(
-            f"[安全] 分支所有权警告：你在 {checkout} 首次提交时记录的分支是"
-            f"「{mine.get('branch')}」，当前 HEAD 却是「{branch}」。"
-            "分支在你没留意时被换过（同一 checkout 被多方共用的典型征兆）。"
-            "确认这就是你要提交的分支再继续；不是的话先 git checkout 回去。"
-        )
-        _BRANCH_SWITCHES.append((checkout, str(mine.get("branch") or ""), branch))
-    else:
-        bucket[agent_id] = {"branch": branch, "ts": now}
-
-    return warnings
+    session = _safe_session_id(str(event_data.get("session_id") or "")) or "unknown"
+    agent = _safe_session_id(str(event_data.get("agent_id") or ""))
+    try:
+        verdict = _sibling("branch_claim.py").check(session, agent, targets, deadline=_hook_deadline)
+    except Exception as exc:  # including a module that could not load (None has no check)
+        return [*warnings, _s5_unfinished(f"分支认领模块出错（{type(exc).__name__}）")]
+    if verdict["block"]:
+        _block(verdict["block"], "blocked_foreign_branch", {"branch": verdict["branch"]})
+    _BRANCH_SWITCHES.extend(verdict["switches"])
+    return [*warnings, *verdict["warnings"], *map(_s5_unfinished, verdict["unfinished"])]
 
 
 # ── S6: dispatch model tier gate ────────────────────────────────────────────
@@ -2409,7 +2325,7 @@ def _check_git_add_sensitive(cmd: str, base_cwd: str) -> list[str]:
     return warnings
 
 
-def _check_local_guards(event_data: dict, state: dict) -> list[str]:
+def _check_local_guards(event_data: dict) -> list[str]:
     """S3, S4, S5, S6 (blocking) and the S1 command warnings: no OS API needed.
 
     Runs before any HTTP this hook makes. Claude Code kills the hook at 5s and
@@ -2482,9 +2398,7 @@ def _check_local_guards(event_data: dict, state: dict) -> list[str]:
         # someone else's branch. PreToolUse only: asserting after the commit has
         # already been made answers a question nobody can act on any more.
         if event_data.get("hook_event_name") == "PreToolUse":
-            warnings.extend(
-                _check_commit_branch_ownership(event_data, state, cmd_for_s1, base_cwd)
-            )
+            warnings.extend(_check_commit_branch_ownership(event_data, cmd_for_s1, base_cwd))
 
     # S6: dispatch model tier gate - see the driver above.
     # PreToolUse only: a model argument checked after the agent already started
@@ -2647,7 +2561,7 @@ def _check_workflow_reminders(
     `http`: per-invocation GET memo, see _get_json_once.
     """
     if guard_warnings is None:
-        guard_warnings = _check_local_guards(event_data, state)
+        guard_warnings = _check_local_guards(event_data)
     if http is None:
         http = {}
     tool_name = event_data.get("tool_name", "")
@@ -2764,6 +2678,7 @@ _RETIRED_STATE_KEYS = (
     "last_dispatched_task_title",
     "workflow_reminder_at",
     "wall_match_reminder_at",
+    "branch_ownership",  # S5 claims before task 3adfedf9; voided on upgrade, now in branch-claims.json
 )
 
 
@@ -2775,7 +2690,7 @@ def main(started_at: float | None = None) -> None:
     deadline is disarmed on the way out (sys.exit included), so a later
     in-process caller never inherits an expired one.
     """
-    _arm_deadline(time.monotonic() if started_at is None else started_at)
+    _arm_deadline(time.monotonic() if started_at is None else started_at, _hook_budget())
     try:
         _main()
     finally:
@@ -2839,7 +2754,7 @@ def _main() -> None:
     # 1. Local guards first (S1 warnings, S3-S6): no HTTP may run ahead of a blocking
     #    verdict. Their advisories are handed to _check_workflow_reminders below
     #    so they keep their place in the output.
-    guard_warnings = _check_local_guards(payload, state)
+    guard_warnings = _check_local_guards(payload)
 
     # 2. Only the task-wall check on a named Agent dispatch needs the project
     #    (resolved once, cached per cwd); every other call makes no HTTP at all.

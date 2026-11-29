@@ -559,6 +559,22 @@ LOCAL_CATALOG = {
                     ),
                 },
             },
+            "unresolved": {
+                "user": {
+                    "zh": "已拦截提交：没能确定提交会落在哪个仓库或分支，命令未执行",
+                    "en": (
+                        "Blocked a commit: could not tell which repository or branch it would land on. "
+                        "The command did not run"
+                    ),
+                },
+                "model": {
+                    "zh": "拦截理由随工具结果送达，完整原因与下一步见同时送达的 [OS BLOCK] 说明。",
+                    "en": (
+                        "The block reason arrives with the tool result; the [OS BLOCK] note delivered "
+                        "with it gives the full cause and the next step."
+                    ),
+                },
+            },
         },
     },
     "blocked_dispatch_model": {

@@ -637,8 +637,13 @@ def record_local(host: str, kind: str, **fields) -> None: ...
 
 - 类别 blocked，红；宿主 cc；immediate；同 key 每会话一次。
 - key：`blocked_foreign_branch:<session>:<branch>`；参数 branch 不超过 20 字
-- zh：`[AI Team OS] 已拦截提交：分支 {branch} 正被另一个会话使用，命令未执行`（82 列）
-- en：`[AI Team OS] Blocked a commit: branch {branch} is in use by another session. The command did not run`（113 列）
+- 变体：缺省（分支被另一个仍在或无从核对的会话认领）、`unresolved`（提交的目标仓库要到运行时才确定，如 `cd "$X"`、`git -C "$W"`；或同一行里提交之前切换了分支，提交落在哪条分支要等切换发生才知道。分支归属都无从核对；参数 branch 填那段判不出的写法，切分支的情形填 checkout）
+- zh：
+  - 缺省：`[AI Team OS] 已拦截提交：分支 {branch} 正被另一个会话使用，命令未执行`（82 列）
+  - unresolved：`[AI Team OS] 已拦截提交：没能确定提交会落在哪个仓库或分支，命令未执行`（69 列）
+- en：
+  - 缺省：`[AI Team OS] Blocked a commit: branch {branch} is in use by another session. The command did not run`（113 列）
+  - unresolved：`[AI Team OS] Blocked a commit: could not tell which repository or branch it would land on. The command did not run`（114 列）
 - 输出与 model_note：同 E18。
 
 ### E21 `blocked_dispatch_model` 拦截：派工没写模型档位（S6）

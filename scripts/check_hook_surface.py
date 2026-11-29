@@ -53,6 +53,8 @@ CC_LIBRARY_FILES = {
     "hook_core.py": "共享事件处理与上下文清洗库，不是生命周期入口",
     "hook_delivery.py": "CC 事件分类投递与本机账本库，由入口调用",
     "user_notice.py": "用户提示单出口库，由入口调用",
+    "branch_claim.py": "分支认领（S5）的状态与存活判定库，由 workflow_reminder 调用；"
+                       "另带手动释放命令行，不注册为生命周期 hook",
 }
 CC_MANUAL_FILES = {
     "uninstall_main_chain.py": "卸载后遗留主链的手动预览/确认入口，不能注册为生命周期 hook",
