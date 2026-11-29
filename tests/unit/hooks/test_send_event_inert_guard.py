@@ -8,8 +8,10 @@ never reach the API.
 The two invariants worth a regression test:
   1. Tools the OS reacts to are never dropped (Read/Edit/Write/Bash are the
      hook_translator intent tools; Agent/Workflow drive team + workflow ingest).
-  2. The drop is symmetric across PreToolUse/PostToolUse — dropping only the Post
-     half would strand the Pre half's activity span in status="running" forever.
+  2. The drop is symmetric across PreToolUse/PostToolUse/PostToolUseFailure —
+     dropping only a closing half would strand the Pre half's activity span in
+     status="running" forever, and a failure whose start was dropped would be
+     placed by the server as an orphan row.
 """
 
 from __future__ import annotations
@@ -44,12 +46,12 @@ def _forwarded(result: subprocess.CompletedProcess) -> bool:
 
 @pytest.mark.parametrize("tool", ["Read", "Edit", "Write", "Bash", "Agent", "Workflow",
                                   "Grep", "mcp__ai-team-os__task_create"])
-@pytest.mark.parametrize("event", ["PreToolUse", "PostToolUse"])
+@pytest.mark.parametrize("event", ["PreToolUse", "PostToolUse", "PostToolUseFailure"])
 def test_signal_tools_are_always_forwarded(event, tool):
     assert _forwarded(_run(event, tool)), f"{event}/{tool} was dropped"
 
 
-@pytest.mark.parametrize("event", ["PreToolUse", "PostToolUse"])
+@pytest.mark.parametrize("event", ["PreToolUse", "PostToolUse", "PostToolUseFailure"])
 def test_inert_tools_are_dropped_symmetrically(event):
     result = _run(event, "TodoWrite")
     assert result.returncode == 0

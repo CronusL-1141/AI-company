@@ -667,6 +667,10 @@ ESSENTIAL_FIELDS = {
     "tool_use_id",
     "agent_id",
     "agent_type",
+    # A tool failure's reason, interrupt flag and duration; see send_event.py for why.
+    "error",
+    "is_interrupt",
+    "duration_ms",
 }
 
 
@@ -713,6 +717,88 @@ def _trim_payload(payload: dict) -> dict:
                 trimmed[k] = v[:200] + "...(truncated)"
 
     return trimmed
+
+
+# The API refuses a body over this with 413 (aiteam/api/middleware.py _MAX_BODY_BYTES;
+# tests/unit/hooks/test_hook_core_equivalence.py pins the two together). Stripping to
+# ESSENTIAL_FIELDS does not bound a body: tool_input is essential and passes whole, so a
+# large Write can still be refused - and then the start it closes stays "running".
+MAX_BODY_BYTES = 2 * 1024 * 1024
+FIT_MARGIN_BYTES = 4096    # a fitted body aims this far under the limit
+HEAD_BYTES = 2048          # how much of a replaced field's serialized text its placeholder keeps
+# Kept as they are when a body is fitted: the keys that pair an event with its start and
+# attribute it, the failure's flags and reason, and the strip markers.
+UNCUT_FIELDS = frozenset({
+    "hook_event_name", "session_id", "tool_use_id", "tool_name", "agent_id", "agent_type",
+    "cwd", "cc_team_name", "transcript_path", "agent_transcript_path", "trigger",
+    "is_interrupt", "duration_ms", "error", "_stripped", "_original_size",
+})
+# What is sent when the kept fields alone are over the limit: enough to close the activity.
+SKELETON_FIELDS = (
+    "hook_event_name", "session_id", "tool_use_id", "tool_name", "agent_id", "agent_type",
+    "is_interrupt", "duration_ms", "error", "_stripped", "_original_size",
+)
+
+
+def _replace_by_stub(holder: dict, key: object, text: str, size: int, now: int | None = None) -> int:
+    """Put a placeholder for ``holder[key]`` (serialized as ``text``, ``now`` bytes at present)
+    when that saves bytes; the body's new size."""
+    stub = {"_truncated": True, "bytes": len(text), "head": text[:HEAD_BYTES]}
+    saved = (len(text) if now is None else now) - len(json.dumps(stub))
+    if saved <= 0:
+        return size
+    holder[key] = stub
+    return size - saved
+
+
+def _fit_body(body: dict, event_name: str) -> bytes | None:
+    """``body`` serialized, fitted under MAX_BODY_BYTES; None when not even the skeleton fits.
+
+    A body within the limit comes back byte for byte. ``body`` has been through
+    _trim_payload, whose 50KB step already cut every top-level string to 200
+    characters, so the bulk can only sit in a container. Fields outside UNCUT_FIELDS
+    are taken largest first: inside a dict (tool_input, tool_response) the largest
+    sub-fields are replaced by a placeholder ({"_truncated", "bytes", "head"}) and the
+    small ones (file_path, command) stay; only when that is not enough does the whole
+    field go. Each top-level and second-level field is serialized once and the total
+    is kept by subtracting what each placeholder saves, until the body is
+    FIT_MARGIN_BYTES under the limit. If the kept fields alone are over it, the
+    SKELETON_FIELDS are sent instead, so the activity can still be closed.
+    """
+    data = json.dumps(body).encode("utf-8")
+    if len(data) <= MAX_BODY_BYTES:
+        return data
+    sys.stderr.write(
+        f"[aiteam-hook] {event_name}: body over the API limit "
+        f"({len(data)} bytes > {MAX_BODY_BYTES}), largest fields cut\n"
+    )
+    target = MAX_BODY_BYTES - FIT_MARGIN_BYTES
+    fitted, size = dict(body), len(data)
+    texts = {key: json.dumps(value) for key, value in fitted.items() if key not in UNCUT_FIELDS}
+    for key in sorted(texts, key=lambda k: len(texts[k]), reverse=True):
+        if size <= target:
+            break
+        if isinstance(fitted[key], dict):
+            inner, before = dict(fitted[key]), size
+            subtexts = {sub: json.dumps(value) for sub, value in inner.items()}
+            for sub in sorted(subtexts, key=lambda k: len(subtexts[k]), reverse=True):
+                if size <= target:
+                    break
+                size = _replace_by_stub(inner, sub, subtexts[sub], size)
+            fitted[key] = inner
+            if size > target:
+                size = _replace_by_stub(fitted, key, texts[key], size, len(texts[key]) - (before - size))
+        else:
+            size = _replace_by_stub(fitted, key, texts[key], size)
+    data = json.dumps(fitted).encode("utf-8")
+    if len(data) <= MAX_BODY_BYTES:
+        return data
+    data = json.dumps({key: fitted[key] for key in SKELETON_FIELDS if key in fitted}).encode("utf-8")
+    if len(data) <= MAX_BODY_BYTES:
+        sys.stderr.write(f"[aiteam-hook] {event_name}: the kept fields alone are over the limit, skeleton sent\n")
+        return data
+    sys.stderr.write(f"[aiteam-hook] {event_name}: even the skeleton is over the limit, event dropped\n")
+    return None
 
 
 class HookPostState(StrEnum):
@@ -798,7 +884,9 @@ def post_event_detailed(
                 f"[aiteam-hook] {event_name}: payload too large "
                 f"({len(data)} bytes > {MAX_PAYLOAD_BYTES}), stripped to essentials\n"
             )
-            data = json.dumps(stripped).encode("utf-8")
+            data = _fit_body(stripped, event_name)
+            if data is None:
+                return HookPostState.ERROR, "too_large"
         req = urllib.request.Request(
             f"{api_url}/api/hooks/event",
             data=data,

@@ -115,7 +115,7 @@ class _Api:
             server.should_exit = True
             thread.join(10)
 
-    def hook(self, event: str, payload: dict) -> subprocess.CompletedProcess:
+    def hook(self, event: str, payload: dict, check: bool = True) -> subprocess.CompletedProcess:
         env = {**os.environ, "AITEAM_API_URL": f"http://127.0.0.1:{self.port}",
                "HOME": str(self.home)}
         env.pop("CLAUDE_PLUGIN_ROOT", None)
@@ -123,8 +123,9 @@ class _Api:
             [sys.executable, str(SEND_EVENT), event], input=json.dumps(payload),
             capture_output=True, text=True, timeout=30, env=env, cwd=str(self.home),
         )
-        assert proc.returncode == 0, proc.stderr
-        assert "post_failed" not in proc.stderr, proc.stderr
+        if check:
+            assert proc.returncode == 0, proc.stderr
+            assert "post_failed" not in proc.stderr, proc.stderr
         return proc
 
     def rows(self, sql: str, *args) -> list[tuple]:
@@ -365,6 +366,154 @@ def test_interrupted_call_is_marked_so(api):
         api.hook("PostToolUseFailure", _tool(api, f"toolu_{m}", f"sleep 60 {m}", error="",
                                              is_interrupt=True))
     assert [(r[0], r[3]) for r in _activities(api, m)] == [("error", "interrupted")]
+
+
+# A tool_response send_event cannot shrink below its 32KB gate (list items are not
+# truncated), so the body is stripped to its essential fields on the way out.
+_HUGE_RESPONSE = {"lines": ["x" * 1000] * 50}
+
+
+def test_oversized_failure_keeps_its_error_and_interrupt_after_stripping(api):
+    """Task 9ea638b7: the stripped failure still says why it failed and that it was interrupted."""
+    with api.running():
+        _start_session(api)
+        m = _marker()
+        api.hook("PreToolUse", _tool(api, f"toolu_{m}", f"sleep 60 {m}"))
+        sent = api.hook("PostToolUseFailure", _tool(api, f"toolu_{m}", f"sleep 60 {m}", error="Exit code 137",
+                                                    is_interrupt=True, duration_ms=40,
+                                                    tool_response=_HUGE_RESPONSE))
+        assert "stripped to essentials" in sent.stderr
+    assert [(r[0], r[3]) for r in _activities(api, m)] == [("error", "interrupted: Exit code 137")]
+    failed = [json.loads(d) for (d,) in api.rows("SELECT data FROM events WHERE type = 'cc.tool_failed'")]
+    assert [(f["error"], f["interrupted"]) for f in failed] == [("interrupted: Exit code 137", True)]
+
+
+def test_oversized_failure_without_a_start_keeps_its_duration_after_stripping(api):
+    with api.running():
+        _start_session(api)
+        m = _marker()
+        sent = api.hook("PostToolUseFailure", _tool(api, f"toolu_{m}", f"exit 3 {m}", error="Exit code 3",
+                                                    duration_ms=40, tool_response=_HUGE_RESPONSE))
+        assert "stripped to essentials" in sent.stderr
+    status, _, _, error, duration, _started = _activities(api, m)[0]
+    assert (status, error, duration) == ("error", "Exit code 3", 40)
+
+
+def _send_event_module(monkeypatch):
+    """The entry's own payload processing, for sizing a body exactly as it will be sent."""
+    import importlib.util
+
+    monkeypatch.setenv("AITEAM_API_URL", "http://127.0.0.1:9")  # import must not read the data directory
+    spec = importlib.util.spec_from_file_location("send_event_under_test", SEND_EVENT)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _stripped_size(entry, event: str, payload: dict) -> int:
+    """Bytes of the essentials-only body the entry builds from an oversized payload, before any cut."""
+    trimmed = entry._trim_payload({**payload, "hook_event_name": event})
+    stripped = {k: v for k, v in trimmed.items() if k in entry.ESSENTIAL_FIELDS}
+    stripped.update(_stripped=True, _original_size=len(json.dumps(trimmed).encode("utf-8")))
+    return len(json.dumps(stripped).encode("utf-8"))
+
+
+def test_a_failure_just_over_the_api_size_limit_still_closes_its_start(api, monkeypatch):
+    """Codex review of 9ea638b7: keeping error/is_interrupt/duration_ms can push a stripped
+    failure past the API's 2 MiB cap; refused with 413, its start would stay "running".
+    tool_input is an essential field and passes whole, so a large Write gets there."""
+    entry = _send_event_module(monkeypatch)
+    limit = middleware_module._MAX_BODY_BYTES
+    m = _marker()
+    path = f"/tmp/fit-{m}.txt"
+
+    def write(event: str, content: str) -> dict:
+        payload = {"session_id": SESSION, "cwd": str(api.home), "tool_name": "Write",
+                   "tool_input": {"file_path": path, "content": content}, "tool_use_id": f"toolu_{m}"}
+        if event == "PostToolUseFailure":
+            payload.update(error="Exit code 1", is_interrupt=False, duration_ms=40)
+        return payload
+
+    content = "x" * 2_000_000
+    content += "x" * (limit - _stripped_size(entry, "PostToolUseFailure", write("PostToolUseFailure", content)) + 30)
+    assert _stripped_size(entry, "PreToolUse", write("PreToolUse", content)) <= limit
+    assert _stripped_size(entry, "PostToolUseFailure", write("PostToolUseFailure", content)) > limit
+
+    with api.running():
+        _start_session(api)
+        api.hook("PreToolUse", write("PreToolUse", content))
+        assert [r[0] for r in _activities(api, m)] == ["running"]
+        sent = api.hook("PostToolUseFailure", write("PostToolUseFailure", content), check=False)
+    assert [(r[0], r[3]) for r in _activities(api, m)] == [("error", "Exit code 1")], sent.stderr
+    assert sent.returncode == 0 and "post_failed" not in sent.stderr, sent.stderr
+    assert "largest fields cut" in sent.stderr
+
+
+def test_a_failure_over_the_limit_that_arrives_first_keeps_its_path(api, monkeypatch):
+    """Codex review 3 of 9ea638b7: the failure places the row when its start has not arrived, so the
+    fitted tool_input must still carry file_path (only the large content is replaced)."""
+    m = _marker()
+    path = f"/tmp/fit-{m}.txt"
+    payload = {"session_id": SESSION, "cwd": str(api.home), "tool_name": "Write", "tool_use_id": f"toolu_{m}",
+               "tool_input": {"file_path": path, "content": "x" * (middleware_module._MAX_BODY_BYTES + 100)},
+               "error": "Exit code 1", "is_interrupt": False, "duration_ms": 40}
+    with api.running():
+        _start_session(api)
+        sent = api.hook("PostToolUseFailure", payload)
+        assert "largest fields cut" in sent.stderr
+    assert [(r[0], r[1], r[3]) for r in _activities(api, m)] == [("error", path, "Exit code 1")]
+
+
+def test_a_failure_whose_kept_fields_are_over_the_limit_sends_its_skeleton(api):
+    """The kept fields alone are over 2 MiB (here a malformed cwd): the skeleton still closes the start."""
+    with api.running():
+        _start_session(api)
+        m = _marker()
+        api.hook("PreToolUse", _tool(api, f"toolu_{m}", f"exit 1 {m}"))
+        failure = _tool(api, f"toolu_{m}", f"exit 1 {m}", error="Exit code 1", duration_ms=40,
+                        cwd=["x" * 1000] * 2200)
+        sent = api.hook("PostToolUseFailure", failure, check=False)
+    assert [(r[0], r[3]) for r in _activities(api, m)] == [("error", "Exit code 1")], sent.stderr
+    assert "skeleton sent" in sent.stderr and "post_failed" not in sent.stderr
+
+
+def test_an_oversized_batch_of_short_escaped_strings_still_closes_its_start(api):
+    """Codex review 2 of 9ea638b7: nested short strings, mostly multibyte or needing escapes,
+    serialize to far more bytes than characters; every such string was skipped and the body
+    still got a 413. Both the start and the failure are over the limit here."""
+    m = _marker()
+    path = f"/tmp/fit-{m}.txt"
+    edits = [{"old_string": "\u00e9\"\\", "new_string": "\u00f1\t\u00fc"}] * 35_000
+
+    def multi_edit(event: str) -> dict:
+        payload = {"session_id": SESSION, "cwd": str(api.home), "tool_name": "MultiEdit",
+                   "tool_input": {"file_path": path, "edits": edits}, "tool_use_id": f"toolu_{m}"}
+        if event == "PostToolUseFailure":
+            payload.update(error="Exit code 1", is_interrupt=False, duration_ms=40)
+        return payload
+
+    body = json.dumps(multi_edit("PreToolUse"))
+    assert len(body) > middleware_module._MAX_BODY_BYTES > len(json.dumps(multi_edit("PreToolUse"), ensure_ascii=False))
+    with api.running():
+        _start_session(api)
+        started = api.hook("PreToolUse", multi_edit("PreToolUse"))
+        assert "largest fields cut" in started.stderr
+        assert [r[0] for r in _activities(api, m)] == ["running"]
+        sent = api.hook("PostToolUseFailure", multi_edit("PostToolUseFailure"), check=False)
+    assert [(r[0], r[3]) for r in _activities(api, m)] == [("error", "Exit code 1")], sent.stderr
+    assert sent.returncode == 0 and "post_failed" not in sent.stderr, sent.stderr
+
+
+def test_failure_of_an_inert_tool_is_dropped_like_its_start(api):
+    """The inert-tool guard drops PostToolUseFailure too: a start it dropped must not get a closing row."""
+    with api.running():
+        _start_session(api)
+        m = _marker()
+        for event in ("PreToolUse", "PostToolUseFailure"):
+            api.hook(event, {"session_id": SESSION, "cwd": str(api.home), "tool_name": "ToolSearch",
+                             "tool_input": {"query": m}, "tool_use_id": f"toolu_{m}", "error": "no match"})
+    assert api.rows("SELECT data FROM events WHERE type = 'cc.tool_failed'") == []
+    assert _activities(api, m) == []
 
 
 # ------------------------------------------------------------------ 旧客户端不退化
