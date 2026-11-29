@@ -32,6 +32,7 @@ import os
 import subprocess
 import sys
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
@@ -218,7 +219,7 @@ def test_extracted_blocks_are_still_verbatim():
     下"的血泪史（wf_id 提取、主会话 transcript 兜底），漂了就等于把理由弄丢了。
     """
     entry_source = HOOK.read_text(encoding="utf-8")
-    for func in (hook_core._get_api_url, hook_core._trim_payload):
+    for func in (hook_core._get_api_url, hook_core._trim_payload, hook_core._fit_body, hook_core._replace_by_stub):
         block = inspect.getsource(func)
         assert block in entry_source, f"{func.__name__} 与 send_event.py 里的原件已不同"
 
@@ -260,6 +261,77 @@ def test_extracted_constants_match_the_entry():
     assert hook_core.MAX_PAYLOAD_BYTES == send_event.MAX_PAYLOAD_BYTES
     assert hook_core.LARGE_FIELDS == send_event.LARGE_FIELDS
     assert hook_core.ESSENTIAL_FIELDS == send_event.ESSENTIAL_FIELDS
+    assert hook_core.MAX_BODY_BYTES == send_event.MAX_BODY_BYTES
+    assert hook_core.UNCUT_FIELDS == send_event.UNCUT_FIELDS
+    assert (hook_core.FIT_MARGIN_BYTES, hook_core.HEAD_BYTES, hook_core.SKELETON_FIELDS) == (
+        send_event.FIT_MARGIN_BYTES, send_event.HEAD_BYTES, send_event.SKELETON_FIELDS)
+
+
+@pytest.fixture()
+def small_limit(monkeypatch):
+    monkeypatch.setattr(hook_core, "MAX_BODY_BYTES", 3000)
+    monkeypatch.setattr(hook_core, "FIT_MARGIN_BYTES", 100)
+    monkeypatch.setattr(hook_core, "HEAD_BYTES", 40)
+
+
+def _failure(**fields) -> dict:
+    return {"hook_event_name": "PostToolUseFailure", "session_id": "s", "tool_use_id": "toolu_1",
+            "tool_name": "Write", "error": "E" * 150, "is_interrupt": True, "duration_ms": 7, "cwd": "/w", **fields}
+
+
+def test_fit_body_replaces_large_sub_fields_and_keeps_small_ones(small_limit):
+    body = _failure(tool_input={"file_path": "/x", "content": "\u00e9" * 800})
+    data = hook_core._fit_body(body, "PostToolUseFailure")
+    sent = json.loads(data)
+    assert len(data) <= 3000 - 100
+    assert {k: sent[k] for k in ("tool_use_id", "error", "is_interrupt", "duration_ms", "cwd")} == {
+        "tool_use_id": "toolu_1", "error": "E" * 150, "is_interrupt": True, "duration_ms": 7, "cwd": "/w"}
+    text = json.dumps("\u00e9" * 800)
+    assert sent["tool_input"] == {"file_path": "/x", "content": {"_truncated": True, "bytes": len(text),
+                                                                  "head": text[:40]}}
+    assert body["tool_input"]["content"] == "\u00e9" * 800, "the caller's body is never cut"
+
+
+def test_fit_body_replaces_a_whole_field_when_its_sub_fields_are_all_small(small_limit):
+    many = {f"k{i}": "x" * 60 for i in range(100)}
+    sent = json.loads(hook_core._fit_body(_failure(tool_input=many), "PostToolUseFailure"))
+    assert sent["tool_input"]["_truncated"] is True and sent["tool_input"]["bytes"] == len(json.dumps(many))
+
+
+def test_fit_body_sends_the_skeleton_when_kept_fields_alone_are_over(small_limit):
+    sent = json.loads(hook_core._fit_body(_failure(cwd=["x" * 100] * 50, tool_input={"file_path": "/x"}),
+                                          "PostToolUseFailure"))
+    assert set(sent) <= set(hook_core.SKELETON_FIELDS) and sent["tool_use_id"] == "toolu_1"
+    assert (sent["error"], sent["is_interrupt"], sent["duration_ms"]) == ("E" * 150, True, 7)
+
+
+def test_fit_body_drops_an_event_whose_skeleton_is_over(small_limit):
+    assert hook_core._fit_body(_failure(agent_type=["x" * 100] * 50), "PostToolUseFailure") is None
+
+
+def test_fit_body_leaves_a_body_within_the_limit_byte_for_byte():
+    body = {"hook_event_name": "PostToolUse", "session_id": "s", "tool_input": {"command": "\u00e9\"x"}}
+    assert hook_core._fit_body(body, "PostToolUse") == json.dumps(body).encode("utf-8")
+
+
+def test_fitting_short_escaped_strings_takes_little_time():
+    """Codex review 2 of 9ea638b7: ~2.13 MB of short strings needing escapes once took over 5 s."""
+    body = {"hook_event_name": "PostToolUseFailure", "session_id": "s", "tool_use_id": "toolu_1",
+            "tool_name": "MultiEdit", "error": "Exit code 1", "is_interrupt": False, "duration_ms": 40,
+            "tool_input": {"edits": ["\u00e9\"\\\u00f1"] * 107_000}}
+    assert len(json.dumps(body)) > 2_100_000
+    started = time.process_time()
+    data = hook_core._fit_body(body, "PostToolUseFailure")
+    took = time.process_time() - started
+    assert len(data) <= hook_core.MAX_BODY_BYTES and json.loads(data)["error"] == "Exit code 1"
+    assert took < 0.1, f"fitting took {took * 1000:.0f} ms of CPU"
+
+
+def test_body_limit_is_the_apis():
+    """A body the hook lets through at MAX_BODY_BYTES must not be one the API refuses with 413."""
+    from aiteam.api import middleware
+
+    assert hook_core.MAX_BODY_BYTES == middleware._MAX_BODY_BYTES
 
 
 def test_hook_core_stays_harness_neutral():
