@@ -64,6 +64,8 @@ docs/*
 # 子 agent 执行泳道（展示单位、读模型接口、派工记录采集、与 workflow 泳道的兼容）的规格来源
 !docs/subagent-execution-lanes-design.md
 !docs/usage-overview-design.md
+# worktree 拆除守卫（S4）的规格来源：判据、命令行读法、可再生清单格式，hook 与测试都指回它
+!docs/worktree-teardown-guard-design.md
 
 # Node (Dashboard)
 dashboard/node_modules/

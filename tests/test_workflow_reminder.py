@@ -26,6 +26,7 @@ import pytest
 # ---------------------------------------------------------------------------
 # Import the module under test
 # ---------------------------------------------------------------------------
+from aiteam.hooks import teardown_guard as tg
 from aiteam.hooks import workflow_reminder as wr
 from aiteam.hooks.workflow_reminder import (
     _check_commit_branch_ownership,
@@ -252,6 +253,16 @@ def _build_worktree_scenario(tmp_path, scenario: str) -> str:
         raise ValueError(f"unknown scenario: {scenario}")
 
     return str(wt_path)
+
+
+def _hook_teardown_guard():
+    """The teardown_guard module the hook itself loaded (its sibling, not the package import)."""
+    return wr._sibling("teardown_guard.py")
+
+
+def _orphan_commits(path: str, rev: str, **kwargs) -> tuple[bool, list[str]]:
+    """teardown_guard's reachability probe, run with the hook's own git runner."""
+    return tg.Assessment(wr._run_git_readonly).orphan_commits(path, rev, **kwargs)
 
 
 class _GuardExitError(Exception):
@@ -624,7 +635,6 @@ class TestSafetyS3GitAddSensitive:
         [
             pytest.param('git add "$SRC/app.py"', id="variable-dir-visible-name"),
             pytest.param('git add "$NAME.example"', id="variable-template"),
-            pytest.param('eval "$CMD"', id="eval-without-visible-git-add"),
             pytest.param("git add src/app.py", id="literal"),
         ],
     )
@@ -632,6 +642,13 @@ class TestSafetyS3GitAddSensitive:
         blocked, err, warnings = _run_guard(cmd, tmp_path)
         assert not blocked, err
         assert not any("运行时才确定" in w for w in warnings), warnings
+
+    def test_a_script_the_line_does_not_hold_is_a_program_of_its_own(self, tmp_path):
+        """`eval "$CMD"` runs a script that is not on the line: like `./cleanup.sh`, S3, S4 and S5 read only what
+        the line shows, and let it through (design §3.5, the channels; ruling of 11-30)."""
+        assert wr._check_git_add_sensitive('eval "$CMD"', str(tmp_path)) == []
+        blocked, err, _warnings = _run_guard('eval "$CMD"', tmp_path)
+        assert not blocked, err
 
     def test_git_add_credentials_produces_warning(self, tmp_path):
         """A credentials-looking name warns (a name is not proof), never blocks."""
@@ -1082,7 +1099,7 @@ class TestSafetyS4ReachabilityCriterion:
             "cwd": str(tmp_path / "main"),
             "tool_input": {"command": f'git worktree remove "{wt}"'},
         }
-        with patch.object(wr, "_orphan_commits", return_value=(False, [])):
+        with patch.object(_hook_teardown_guard().Assessment, "orphan_commits", return_value=(False, [])):
             with patch.object(sys, "exit") as mock_exit:
                 with patch.object(sys.stderr, "write") as mock_write:
                     _check_workflow_reminders(event, {})
@@ -1099,7 +1116,7 @@ class TestSafetyS4ReachabilityCriterion:
             "cwd": str(main_repo),
             "tool_input": {"command": "git branch -D worktree-scenario"},
         }
-        with patch.object(wr, "_orphan_commits", return_value=(False, [])):
+        with patch.object(_hook_teardown_guard().Assessment, "_unreached", return_value=(False, [])):
             with patch.object(sys, "exit") as mock_exit:
                 with patch.object(sys.stderr, "write") as mock_write:
                     _check_workflow_reminders(event, {})
@@ -1109,7 +1126,7 @@ class TestSafetyS4ReachabilityCriterion:
     def test_orphan_commits_reports_undetermined_on_non_repo(self, tmp_path):
         """The probe itself must say "undetermined" rather than "nothing found"
         when git cannot answer - that distinction is what makes fail-closed work."""
-        determined, orphans = wr._orphan_commits(str(tmp_path), "HEAD")
+        determined, orphans = _orphan_commits(str(tmp_path), "HEAD")
         assert determined is False
         assert orphans == []
 
@@ -1122,7 +1139,7 @@ class TestSafetyS4ReachabilityCriterion:
         head = _git_out(["rev-parse", "HEAD"], main_repo)
         for i in range(400):
             _git(["tag", f"very-long-tag-name-for-argv-pressure-{i:04d}"], main_repo)
-        determined, orphans = wr._orphan_commits(str(main_repo), head)
+        determined, orphans = _orphan_commits(str(main_repo), head)
         assert determined is True
         assert orphans == []
 
@@ -1323,7 +1340,7 @@ class TestSafetyS4AdversarialRound2:
         head = _commit_file(main_repo, "only-here.txt", "sole copy\n", "sole copy")
         _git(["checkout", "-q", "master"], main_repo)
 
-        determined, orphans = wr._orphan_commits(
+        determined, orphans = _orphan_commits(
             str(main_repo),
             "refs/heads/worktree-Wf_Case",
             exclude_refs=("refs/heads/worktree-wf_case",),
@@ -1501,7 +1518,7 @@ class TestSafetyS4AdversarialRound2:
         os.chmod(obj, 0o600)
         obj.unlink()
 
-        determined, orphans = wr._orphan_commits(
+        determined, orphans = _orphan_commits(
             str(repo), "refs/heads/worktree-risky", exclude_refs=("refs/heads/worktree-risky",)
         )
         assert determined is False
@@ -1802,9 +1819,9 @@ class TestCommitTargets:
         _, _, wt = _seed_ownership_repo(tmp_path)
         assert _commit_cwds(f"(cd {wt} && make); git commit -m x", base_cwd="/base") == ["/base"]
 
-    def test_bare_commit_uses_base_cwd(self):
-        assert _commit_targets("git commit -m x", base_cwd="/base") == [
-            {"cwd": "/base", "unresolved": "", "after_switch": False}]
+    def test_bare_commit_uses_base_cwd(self, tmp_path):
+        assert _commit_targets("git commit -m x", base_cwd=str(tmp_path)) == [
+            {"cwd": str(tmp_path), "unresolved": "", "after_switch": False}]
 
     def test_quoted_literal_is_not_a_commit(self):
         assert _commit_targets('echo "git commit -m x"', base_cwd="/base") == []
@@ -1820,8 +1837,8 @@ class TestCommitTargets:
     def test_a_runtime_directory_is_carried_as_unresolved(self, cmd, token):
         assert [c["unresolved"] for c in _commit_targets(cmd, "/base")] == [token]
 
-    def test_an_absolute_cd_starts_over_from_known_ground(self):
-        assert _commit_targets('cd "$X"; cd /abs && git commit -m x', "/base")[0]["unresolved"] == ""
+    def test_an_absolute_cd_starts_over_from_known_ground(self, tmp_path):
+        assert _commit_targets(f'cd "$X"; cd {tmp_path} && git commit -m x', "/base")[0]["unresolved"] == ""
 
     @pytest.mark.parametrize(("cmd", "cwd"), [
         pytest.param("echo x\\ #1 && git commit -m x", "/base", id="hash-after-an-escaped-space"),
@@ -1835,13 +1852,16 @@ class TestCommitTargets:
         assert commit["unresolved"] and commit["cwd"] == "/base"
 
     @pytest.mark.parametrize(("cmd", "cwd", "unresolved"), [
-        pytest.param('cd -- "$X" && git commit -m x', "/base", "$X", id="dashdash-variable"),
-        pytest.param("cd -- /abs && git commit -m x", "/abs", "", id="dashdash-literal"),
-        pytest.param("cd -P /abs && git commit -m x", "/abs", "", id="option"),
-        pytest.param("cd - && git commit -m x", "/base", "$OLDPWD", id="previous-directory"),
+        pytest.param('cd -- "$X" && git commit -m x', "{base}", "$X", id="dashdash-variable"),
+        pytest.param("cd -- {abs} && git commit -m x", "{abs}", "", id="dashdash-literal"),
+        pytest.param("cd -P {abs} && git commit -m x", "{abs}", "", id="option"),
+        pytest.param("cd - && git commit -m x", "{base}", "$OLDPWD", id="previous-directory"),
     ])
-    def test_cd_options_and_dashdash_are_not_the_directory(self, cmd, cwd, unresolved):
-        assert _commit_targets(cmd, "/base") == [{"cwd": cwd, "unresolved": unresolved, "after_switch": False}]
+    def test_cd_options_and_dashdash_are_not_the_directory(self, tmp_path, cmd, cwd, unresolved):
+        (tmp_path / "abs").mkdir()
+        where = {"base": str(tmp_path), "abs": str(tmp_path / "abs")}  # both there: only the reading is at stake
+        assert _commit_targets(cmd.format(**where), str(tmp_path)) == [
+            {"cwd": cwd.format(**where), "unresolved": unresolved, "after_switch": False}]
 
     @pytest.mark.parametrize(("cmd", "after_switch"), [
         pytest.param("git checkout feature && git commit -m x", True, id="checkout"),
@@ -1858,16 +1878,17 @@ class TestCommitTargets:
         assert [c["after_switch"] for c in _commit_targets(cmd, "/base")] == [after_switch]
 
 
-@pytest.mark.parametrize(("tokens", "operand"), [
-    pytest.param(["cd", "/abs"], "/abs", id="plain"),
-    pytest.param(["cd", "--", "$W"], "$W", id="dashdash"),
-    pytest.param(["cd", "-P", "--", "/abs"], "/abs", id="option-then-dashdash"),
-    pytest.param(["cd", "-"], "$OLDPWD", id="previous-directory"),
-    pytest.param(["cd"], None, id="bare"),
+@pytest.mark.parametrize(("tokens", "destination"), [
+    pytest.param(["cd", "/abs"], ("/abs", ""), id="plain"),
+    pytest.param(["cd", "--", "$W"], ("", "$W"), id="dashdash"),
+    pytest.param(["cd", "-P", "--", "/abs"], ("/abs", ""), id="option-then-dashdash"),
+    pytest.param(["cd", "-"], ("", "$OLDPWD"), id="previous-directory"),
+    pytest.param(["cd"], ("~", ""), id="bare-goes-home"),
+    pytest.param(["cd", "--"], ("~", ""), id="bare-after-dashdash"),
 ])
-def test_cd_operand_skips_options_and_dashdash(tokens, operand):
+def test_cd_destination_skips_options_and_dashdash(tokens, destination):
     """Shared by S4 and S5: `cd -- "$W"` names $W, not a directory called `--`."""
-    assert wr._cd_operand(tokens) == operand
+    assert wr._cd_destination(tokens, 0) == destination
 
 
 @pytest.mark.parametrize(("cmd", "kinds"), [
@@ -1899,14 +1920,14 @@ def test_a_line_that_does_not_pair_up_is_unknown(cmd):
 class TestSameLineLiteralAssignments:
     """Task 3adfedf9 (E): S4 and S5 read `W=/abs; ... "$W"` as plainly as the literal.
 
-    One shared walk (_simple_commands) expands a name assigned an absolute path
+    One shared walk (_readings) expands a name assigned an absolute path
     earlier on the same line; anything the shell would not expand that way, or
     that is not known for certain, stays a runtime value.
     """
 
     @staticmethod
     def _tokens(cmd: str) -> list[list[str]]:
-        return [tokens for _segment, tokens, *_state in wr._simple_commands(cmd, "/base")[0]]
+        return [command.tokens for reading in wr._readings(cmd, "/base") for command in reading.commands]
 
     @pytest.mark.parametrize(("cmd", "expected"), [
         pytest.param('W=/abs/wt; git -C "$W" commit -m x', [["git", "-C", "/abs/wt", "commit", "-m", "x"]],
@@ -1919,6 +1940,12 @@ class TestSameLineLiteralAssignments:
         pytest.param('W=/a; X="$W/b"; cd "$X"', [["cd", "/a/b"]], id="chained"),
         pytest.param('W=/a; for f in x; do :; done; cd "$W"', [[":"], ["cd", "/a"]], id="before-a-loop"),
         pytest.param('W=/a; (:; W=/safe; :); cd "$W"', [[":"], [":"], ["cd", "/a"]], id="a-subshell-restores"),
+        # Ruling D5 (task 8fd94cd7): a relative literal is a literal too, and a literal
+        # for loop leaves its variable at the last value, as the shell does.
+        pytest.param('W=rel/dir; cd "$W"', [["cd", "rel/dir"]], id="relative-value"),
+        pytest.param('W=/a; for W in /b; do true; done; cd "$W"', [["true"], ["cd", "/b"]], id="for-loop"),
+        # bash splits an unquoted value, zsh does not: the line is read both ways (design §3.5 table four)
+        pytest.param('W="/a b"; cd $W', [["cd", "/a", "b"], ["cd", "/a b"]], id="unquoted-read-by-bash-and-zsh"),
     ])
     def test_a_literal_absolute_path_is_expanded(self, cmd, expected):
         assert self._tokens(cmd) == expected
@@ -1926,11 +1953,9 @@ class TestSameLineLiteralAssignments:
     @pytest.mark.parametrize("cmd", [
         pytest.param("W=/abs; cd '$W'", id="single-quoted"),
         pytest.param('W=/abs cd "$W"', id="prefix-assignment"),
-        pytest.param('W=rel/dir; cd "$W"', id="relative-value"),
         pytest.param('W=$(pwd); cd "$W"', id="substitution"),
         pytest.param('W=/a; W=$(pwd); cd "$W"', id="reassigned"),
         pytest.param('W=/a; read W; cd "$W"', id="rebound"),
-        pytest.param('W="/a b"; cd $W', id="unquoted-would-split"),
         pytest.param('cd "$W"', id="never-assigned"),
         pytest.param('W=/real; false && W=/safe; cd "$W"', id="after-and"),
         pytest.param('W=/real; true || W=/safe; cd "$W"', id="after-or"),
@@ -1939,7 +1964,7 @@ class TestSameLineLiteralAssignments:
         pytest.param('{ W=/a; }; cd "$W"', id="group"),
         pytest.param('(W=/a); cd "$W"', id="subshell"),
         pytest.param('if true; then W=/a; fi; cd "$W"', id="compound"),
-        pytest.param('W=/a; for W in /b; do true; done; cd "$W"', id="for-loop"),
+        pytest.param('W=/a; for W in $X; do true; done; cd "$W"', id="for-loop-over-a-variable"),
         pytest.param('W=/a; W+=/b; cd "$W"', id="appended"),
         pytest.param('W=/a; if true; then W+=/b; fi; cd "$W"', id="appended-inside-compound"),
     ])
@@ -2010,6 +2035,24 @@ class TestCommitBranchOwnership:
         toplevel, main, wt = _seed_ownership_repo(tmp_path)
         claim_store(toplevel, "agent-OTHER", "feature/claimed")
         cmd = f"git -C {wt} commit --allow-empty -m docs"
+        assert _check_commit_branch_ownership({"session_id": "agent-ME"}, cmd, str(main)) == []
+
+    @pytest.mark.parametrize("cmd", [
+        pytest.param("mkdir sub && cd sub && git commit -m x", id="cd"),
+        pytest.param("mkdir sub && git -C sub commit -m x", id="dash-c"),
+    ])
+    def test_a_new_directory_inside_a_claimed_checkout_commits_into_it(self, tmp_path, claim_store, cmd):
+        """git finds the checkout above the new directory: its claim holds (task 8fd94cd7, final recheck)."""
+        toplevel, main, _ = _seed_ownership_repo(tmp_path)
+        claim_store(toplevel, "agent-OTHER", "feature/claimed")
+        with pytest.raises(SystemExit) as exc:
+            _check_commit_branch_ownership({"session_id": "agent-ME"}, cmd, str(main))
+        assert exc.value.code == 2
+
+    def test_a_repository_the_chain_initializes_is_nobodys(self, tmp_path, claim_store):
+        toplevel, main, _ = _seed_ownership_repo(tmp_path)
+        claim_store(toplevel, "agent-OTHER", "feature/claimed")
+        cmd = "mkdir sub && cd sub && git init -q && git commit -m x"
         assert _check_commit_branch_ownership({"session_id": "agent-ME"}, cmd, str(main)) == []
 
     def test_bare_commit_on_others_claim_blocks(self, tmp_path, claim_store):

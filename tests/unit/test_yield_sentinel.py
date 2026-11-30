@@ -271,10 +271,22 @@ class TestSentinelStaticGuards:
         """auto_install is the self-heal entry — it must never yield."""
         assert "_yield_if_superseded" not in (PLUGIN_HOOKS / "auto_install.py").read_text("utf-8")
 
+    # The one thing allowed ahead of the sentinel, and only in workflow_reminder: its watchdog's two
+    # statements (Leader's ruling, task 8fd94cd7). Claude Code kills a hook at 5 s and runs the tool; the
+    # sentinel reads settings.json, which can hang on a stalled disk, so the watchdog that answers for a
+    # guard still at work has to be armed, and handed the tool call, before that read (design §4.0). The
+    # two do no work and speak only on timeout; nothing else may come before the sentinel.
+    _WATCHDOG_PREAMBLE = {"workflow_reminder": ["_WATCHDOG.arm(_HOOK_T0 + _hook_budget() + _WATCHDOG_GRACE_S)",
+                                                "_WATCHDOG.raw = _read_stdin()"]}
+
     def test_call_is_first_statement_in_main(self):
         for name in BUSINESS_HOOKS:
             text = (PLUGIN_HOOKS / f"{name}.py").read_text("utf-8")
-            guard = text.index('if __name__ == "__main__":')
-            after = text[guard:]
-            first_stmt = after.split("\n")[1].strip()
+            *preambles, entry = text.split('if __name__ == "__main__":\n')[1:]
+            first_stmt = entry.split("\n")[0].strip()
             assert first_stmt == "_yield_if_superseded()", f"{name}: {first_stmt!r}"
+            allowed = self._WATCHDOG_PREAMBLE.get(name)
+            assert [[line.strip() for line in block.split("\n")[:len(allowed or [])]] for block in preambles] == (
+                [allowed] if allowed else []), f"{name}: something runs ahead of the sentinel"
+            for block in preambles:
+                assert block.split("\n")[len(allowed)].strip() == "", f"{name}: the preamble does more than arm"
