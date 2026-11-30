@@ -9,7 +9,7 @@ from pathlib import Path
 from aiteam.clock import utc_now
 from aiteam.services.notices import ledger, transcript
 
-from .conftest import StubDetector, finding, request, write_json
+from .conftest import StubDetector, finding, request, row_ids, write_json
 
 
 def _transcript(home: Path, records: list[dict], *, name="t.jsonl") -> Path:
@@ -65,7 +65,7 @@ async def test_missing_line_is_refired_once(repo, isolated_home):
     path = _transcript(isolated_home, [_shown("[AI Team OS] something else", now)])
     start, prompt = await _resume_then_prompt(repo, path, now)
     assert "v1" in prompt.user_text and "v1.15.0" in prompt.user_text
-    assert sorted(prompt.delivery_ids) == sorted(start.delivery_ids)
+    assert sorted(row_ids(prompt.delivery_ids)) == sorted(row_ids(start.delivery_ids))
     assert prompt.model_text.startswith("AI Team OS just showed the user")
     again = await ledger.pending(
         repo, request(event="UserPromptSubmit", emitted=prompt.delivery_ids).model_copy(
@@ -121,9 +121,10 @@ async def test_paths_outside_the_projects_folder_are_refused(isolated_home, tmp_
     escape.parent.mkdir(parents=True, exist_ok=True)
     (isolated_home / ".claude" / "secret.jsonl").write_text("{}\n")
     assert await transcript.displayed_messages(str(escape), since=utc_now()) is None
-    inside = _transcript(isolated_home, [_shown("[AI Team OS] hi", utc_now())])
-    assert await transcript.displayed_messages(str(inside), since=utc_now() - timedelta(minutes=1)) == [
-        "[AI Team OS] hi"]
+    stamp = utc_now()
+    inside = _transcript(isolated_home, [_shown("[AI Team OS] hi", stamp)])
+    shown = await transcript.displayed_messages(str(inside), since=stamp - timedelta(minutes=1))
+    assert [(item.hook, item.text) for item in shown] == [("SessionStart:resume", "[AI Team OS] hi")]
 
 
 async def test_claude_config_dir_moves_the_projects_folder(isolated_home, tmp_path, monkeypatch):
@@ -141,7 +142,23 @@ async def test_ansi_in_the_recorded_message_is_ignored(isolated_home):
     stamp = utc_now()
     path = _transcript(isolated_home, [_shown("[AI Team OS] \x1b[33mbody\x1b[39m", stamp)])
     messages = await transcript.displayed_messages(str(path), since=stamp)
-    assert transcript.was_displayed("[AI Team OS] body", messages)
+    assert transcript.shows(messages, "[AI Team OS] body", given_event="SessionStart:resume", given_at=stamp)
+
+
+async def test_a_record_counts_only_for_the_exit_and_the_giving_it_belongs_to(isolated_home):
+    """§17.1: written by the exit the line was given at, and not before that giving, with no slack."""
+    given = utc_now().replace(microsecond=123_456)
+    stamp = given.replace(microsecond=123_000)  # Claude Code's millisecond stamp of the same millisecond
+    path = _transcript(isolated_home, [_shown("[AI Team OS] body", stamp, source="startup")])
+    messages = await transcript.displayed_messages(str(path), since=given)
+    assert [item.at for item in messages] == [stamp], "read from the giving's millisecond on"
+
+    def shows(at, event="SessionStart:startup"):
+        return transcript.shows(messages, "[AI Team OS] body", given_event=event, given_at=at)
+
+    assert shows(given)
+    assert not shows(given, "SessionStart:compact"), "another exit wrote it"
+    assert not shows(given + timedelta(milliseconds=1)), "a display before this giving"
 
 
 async def test_only_the_tail_is_read(isolated_home):
@@ -150,7 +167,7 @@ async def test_only_the_tail_is_read(isolated_home):
     path = _transcript(isolated_home, [_shown("[AI Team OS] early", stamp)] + filler
                        + [_shown("[AI Team OS] late", stamp)])
     messages = await transcript.displayed_messages(str(path), since=stamp - timedelta(minutes=1))
-    assert messages == ["[AI Team OS] late"]
+    assert [item.text for item in messages] == ["[AI Team OS] late"]
 
 
 def _item_lines(response):
@@ -165,8 +182,8 @@ async def _prompt_with(repo, path, emitted, registry, now):
     )
 
 
-async def test_a_lost_action_line_is_refired_even_when_the_prompt_budget_is_spent(repo, isolated_home):
-    """Losing a line is worse than one line over budget; status lines still wait for budget."""
+async def test_lost_lines_are_given_again_even_when_the_prompt_budget_is_spent(repo, isolated_home):
+    """Giving a row again takes no budget (design §17.6): both lines the compaction lost come back."""
     now = utc_now()
     prompt_items = StubDetector("p", ["decisions_pending", "api_version_stale", "channel_mention"], [
         finding("decisions_pending", "d1", n=1, title="t"),
@@ -189,15 +206,16 @@ async def test_a_lost_action_line_is_refired_even_when_the_prompt_budget_is_spen
     assert len(compact.delivery_ids) == 2
 
     prompt = await _prompt_with(repo, path, compact.delivery_ids, [], now + timedelta(seconds=60))
-    assert len(_item_lines(prompt)) == 1 and "3 installed hook/skill copies" in prompt.user_text
-    assert "v1.15.0" not in prompt.user_text
+    assert len(_item_lines(prompt)) == 2
+    assert "3 installed hook/skill copies" in prompt.user_text and "v1.15.0" in prompt.user_text
+    assert sorted(row_ids(prompt.delivery_ids)) == sorted(row_ids(compact.delivery_ids)), "the same rows, given again"
     rows = {row.key: row for row in await repo.list_notice_deliveries(session_id="s1")}
     assert rows["installed_copy_stale:cc:aaaa"].refired_at is not None
-    assert rows["release_available:cc:1.15.0"].refired_at is None
+    assert rows["release_available:cc:1.15.0"].refired_at is not None
 
 
-async def test_a_refire_uses_the_budget_before_new_lines(repo, isolated_home):
-    """With one line of budget left, the lost line goes first even if a new one outranks it."""
+async def test_a_line_given_again_leaves_the_budget_to_new_lines(repo, isolated_home):
+    """One line of budget left: the new line takes it, the lost one comes back beside it for free."""
     now = utc_now()
     path = _transcript(isolated_home, [_shown("[AI Team OS] something else", now + timedelta(seconds=40))])
     versions = StubDetector("v", ["api_version_stale"], [
@@ -214,7 +232,12 @@ async def test_a_refire_uses_the_budget_before_new_lines(repo, isolated_home):
     versions.findings = [finding("api_version_stale", "5:6", old="v5", ver="v6")]  # outranks a decision
     prompt = await _prompt_with(repo, path, compact.delivery_ids, [versions], now + timedelta(seconds=60))
     lines = _item_lines(prompt)
-    assert len(lines) == 1 and "waiting for you" in lines[0] and "v5" not in prompt.user_text
+    assert len(lines) == 2 and "v5" in lines[0] and "waiting for you" in lines[1]
+    assert row_ids(compact.delivery_ids)[0] in row_ids(prompt.delivery_ids)
+    # The budget is spent now: a further new line waits, while nothing is lost.
+    versions.findings.append(finding("api_version_stale", "7:8", old="v7", ver="v8"))
+    later = await _prompt_with(repo, path, prompt.delivery_ids, [versions], now + timedelta(seconds=70))
+    assert "v7" not in later.user_text
 
 
 # ---------------------------------------------------------------------------
@@ -245,6 +268,8 @@ async def test_clear_record_on_the_default_renderer_proves_nothing(repo, isolate
     prompt, rows = await _clear_then_prompt(repo, isolated_home, utc_now())
     assert "v1" in prompt.user_text, "the action-level line is shown again"
     assert "v1.15.0" not in prompt.user_text, "a status line is not repeated on a guess"
+    # Unknown whether shown: the status line is left written and undelivered (no evidence for
+    # the other sessions of its range), the action line waits for its receipt.
     assert _states(rows) == {"api_version_stale": (False, True), "release_available": (False, False)}
 
 

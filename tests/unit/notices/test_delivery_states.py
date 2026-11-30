@@ -7,7 +7,7 @@ from datetime import timedelta
 from aiteam.clock import utc_now
 from aiteam.services.notices import ledger
 
-from .conftest import StubDetector, finding, request
+from .conftest import StubDetector, finding, request, row_ids
 
 
 def _stub():
@@ -23,7 +23,7 @@ async def test_unreported_claim_is_released_after_sixty_seconds(repo):
     assert soon.user_text == "", "a fresh claim still counts as delivered"
     late = await ledger.pending(repo, request(event="UserPromptSubmit"), registry=[stub],
                                 now=now + timedelta(seconds=61))
-    assert "v1" in late.user_text and late.delivery_ids == first.delivery_ids
+    assert "v1" in late.user_text and row_ids(late.delivery_ids) == row_ids(first.delivery_ids)
     row = (await repo.list_notice_deliveries(session_id="s1"))[0]
     assert row.event == "UserPromptSubmit" and row.emitted_at is None
 

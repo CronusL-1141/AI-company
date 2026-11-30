@@ -20,6 +20,8 @@ from aiteam.services.notices.detectors import registration
 from aiteam.storage.connection import close_db
 from aiteam.storage.repository import StorageRepository
 
+from .conftest import row_ids
+
 
 @asynccontextmanager
 async def _client(db_url: str):
@@ -78,7 +80,7 @@ async def test_claim_is_visible_to_a_new_client_and_repository(db_url, tmp_path)
         detail = (await client.get(f"/api/notices/{key}")).json()
         assert detail["notice"]["status"] == "active"
         assert [d["session_id"] for d in detail["deliveries"]] == ["s1"]
-        assert detail["deliveries"][0]["id"] == response["delivery_ids"][0]
+        assert detail["deliveries"][0]["id"] == row_ids(response["delivery_ids"])[0]
         assert detail["rendered"]["zh"]["user_line"].startswith("[AI Team OS] 此目录未登记")
         # Same session again in the new process: already delivered, nothing new.
         again = (await client.post("/api/notices/pending", json=_body(

@@ -127,13 +127,13 @@ def test_the_introduction_comes_after_news_of_the_same_severity() -> None:
     """The live start hook showed it in place of a release line: within its severity it yields."""
     from datetime import UTC, datetime
 
+    from aiteam.services.notices import delivery
     from aiteam.types import Notice
 
-    def pick(catalog_id: str, seen: datetime) -> ledger._Pick:
-        notice = Notice(key=catalog_id, catalog_id=catalog_id, first_seen_at=seen)
-        return ledger._Pick(notice=notice, entry=CATALOG[catalog_id])
+    def rank(catalog_id: str, seen: datetime) -> tuple:
+        return delivery.rank(CATALOG[catalog_id], Notice(key=catalog_id, catalog_id=catalog_id, first_seen_at=seen))
 
-    intro = pick("feedback_intro", datetime(2026, 1, 1, tzinfo=UTC))
-    release = pick("release_available", datetime(2026, 1, 2, tzinfo=UTC))
+    intro = rank("feedback_intro", datetime(2026, 1, 1, tzinfo=UTC))
+    release = rank("release_available", datetime(2026, 1, 2, tzinfo=UTC))
     assert CATALOG["feedback_intro"].severity == CATALOG["release_available"].severity
-    assert sorted([intro, release], key=ledger._Pick.rank) == [release, intro]
+    assert sorted([intro, release]) == [release, intro]
