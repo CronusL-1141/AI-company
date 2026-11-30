@@ -279,6 +279,242 @@ async def test_real_adapter_updates_keep_retired_notice_tracked(repo, codex_home
     assert (await repo.get_notice(declaration.key)).status == "cleared"
 
 
+# ---------------------------------------------------------------------------
+# Role files (task 0daeae48): the receipt's ``agents`` decide what is the adapter's
+# ---------------------------------------------------------------------------
+
+
+def _install_roles(home, root, **roles):
+    """Role files shipped by the adapter source and installed with a receipt entry, as the adapter does."""
+    source = root / copies.AGENT_SOURCE
+    source.mkdir(parents=True)
+    installed = home / copies.AGENTS_DIRNAME
+    installed.mkdir()
+    for name, content in roles.items():
+        (source / f"{name}.toml").write_bytes(content)
+        (installed / f"{name}.toml").write_bytes(content)
+    receipt_path = home / "hooks" / copies.OBSERVER_DIRNAME / copies.RECEIPT_NAME
+    receipt = json.loads(receipt_path.read_text())
+    receipt.update(agents={f"{name}.toml": hashlib.sha256(content).hexdigest() for name, content in roles.items()},
+                   retired_agents={})
+    write_json(receipt_path, receipt)
+    return source, installed
+
+
+async def _persisted(repo, detector):
+    await ledger.apply_runs(repo, await run_detectors(_context(repo), [detector]), utc_now(), host="cc")
+    rows, _ = await repo.list_notices(statuses=("active",), catalog_ids=detector.catalog_ids)
+    return {row.variant: row.params["n"] for row in rows}
+
+
+async def test_role_files_are_judged_by_the_receipt(repo, codex_home, tmp_path):
+    root = tmp_path / "adapter"
+    _install(codex_home, root)
+    source, installed = _install_roles(codex_home, root, reviewer=b"reviewer v1\n")
+    detector = copies.CodexCopiesDetector()
+    assert await detector.detect(_context(repo)) == []
+    (source / "reviewer.toml").write_bytes(b"reviewer v2\n")  # the adapter now ships a newer role
+    [stale] = await detector.detect(_context(repo))
+    assert stale.variant == "" and stale.params == {"n": 1}
+    assert await _persisted(repo, detector) == {"": 1}
+    (installed / "reviewer.toml").write_bytes(b"my own reviewer rules\n")
+    [modified] = await detector.detect(_context(repo))
+    assert modified.variant == "modified"
+    (installed / "reviewer.toml").unlink()
+    [missing] = await detector.detect(_context(repo))
+    assert missing.variant == "missing"
+    (installed / "reviewer.toml").symlink_to(tmp_path / "dotfiles-reviewer.toml")  # the user's arrangement
+    assert await detector.detect(_context(repo)) == []
+    (installed / "reviewer.toml").unlink()
+    (installed / "reviewer.toml").write_bytes(b"reviewer v2\n")
+    assert await _persisted(repo, detector) == {}  # cleared once the copy matches
+    (source / "builder.toml").write_bytes(b"builder v1\n")  # newly shipped, not installed yet
+    [added] = await detector.detect(_context(repo))
+    assert added.variant == "missing" and added.params == {"n": 1}
+    (installed / "builder.toml").write_bytes(b"the user's own builder\n")  # not in the receipt: the user's
+    (installed / "personal.toml").write_bytes(b"unrelated\n")
+    assert await detector.detect(_context(repo)) == []
+
+
+async def test_roles_in_a_linked_agents_folder_are_the_users_as_the_adapter_says(repo, codex_home, tmp_path):
+    """Review round 7: the adapter skips roles at or under a link, so E13 must not report them missing."""
+    root = tmp_path / "adapter"
+    _install(codex_home, root)
+    source, installed = _install_roles(codex_home, root, reviewer=b"reviewer v1\n")
+    shared = tmp_path / "dotfiles-agents"
+    os.rename(installed, shared)
+    installed.symlink_to(shared, target_is_directory=True)
+    (shared / "reviewer.toml").unlink()  # recorded, gone from the linked folder
+    (source / "builder.toml").write_bytes(b"builder v1\n")  # shipped, never installed there
+    assert await copies.CodexCopiesDetector().detect(_context(repo)) == []
+
+
+async def test_an_oversized_role_file_is_skipped_or_named_never_blanking_the_rest(repo, codex_home, tmp_path):
+    """Review round 8: one huge file under a role name must not turn the whole comparison into no data."""
+    root = tmp_path / "adapter"
+    source, _hooks = _install(codex_home, root)
+    roles_source, roles = _install_roles(codex_home, root, reviewer=b"reviewer v1\n")
+    (source / "hook.py").write_bytes(b"upstream\n")  # a stale hook the user must still hear about
+    (roles_source / "builder.toml").write_bytes(b"builder v1\n")
+    huge = b"#" * (copies._MAX_SCRIPT_BYTES + 1)
+    (roles / "builder.toml").write_bytes(huge)  # shipped name, never recorded: the user's, not read
+    found = {hit.variant: hit.params["n"] for hit in await copies.CodexCopiesDetector().detect(_context(repo))}
+    assert found == {"": 1}
+    (roles / "reviewer.toml").write_bytes(huge)  # recorded, replaced by something no role is: cannot be determined
+    found = {hit.variant: hit.params["n"] for hit in await copies.CodexCopiesDetector().detect(_context(repo))}
+    assert found == {"": 1, "unknown": 1}
+
+
+async def test_an_unreadable_role_is_named_and_the_hooks_are_still_compared(repo, codex_home, tmp_path):
+    """Final review: a recorded role file that cannot be read is named on its own; the hook copy that
+    drifted in the same round is still reported, instead of the whole comparison turning into no data."""
+    root = tmp_path / "adapter"
+    source, _hooks = _install(codex_home, root)
+    _roles_source, roles = _install_roles(codex_home, root, reviewer=b"reviewer v1\n")
+    (source / "hook.py").write_bytes(b"upstream\n")
+    (roles / "reviewer.toml").chmod(0)
+    try:
+        hits = await copies.CodexCopiesDetector().detect(_context(repo))
+    finally:
+        (roles / "reviewer.toml").chmod(0o644)
+    assert {hit.variant: hit.params["n"] for hit in hits} == {"": 1, "unknown": 1}
+    assert await _persisted(repo, copies.CodexCopiesDetector()) == {"": 1}  # readable again: only the hook
+
+
+async def test_every_copy_that_cannot_be_determined_is_named(repo, codex_home, tmp_path):
+    """The unknown variant names each file, not only how many: the user line one, the model note all."""
+    from aiteam.services.notices.catalog import CATALOG, render_entry
+
+    root = tmp_path / "adapter"
+    _source, hooks = _install(codex_home, root)
+    _roles_source, roles = _install_roles(codex_home, root, reviewer=b"reviewer v1\n")
+    unreadable = [roles / "reviewer.toml", hooks / "hook.py"]
+    for path in unreadable:
+        path.chmod(0)
+    try:
+        [hit] = [h for h in await copies.CodexCopiesDetector().detect(_context(repo)) if h.variant == "unknown"]
+    finally:
+        for path in unreadable:
+            path.chmod(0o644)
+    assert hit.params["n"] == 2 and sorted(hit.params["files"].split("\n")) == sorted(map(str, unreadable))
+    shown = render_entry(CATALOG["codex_copy_stale"], variant="unknown", language="zh", host="codex",
+                         params=hit.params, entrypoint="cli")
+    assert all(str(path) in shown.model for path in unreadable)
+    assert hit.params["file"][-12:] in shown.plain
+
+
+async def test_a_retired_role_still_installed_is_reported(repo, codex_home, tmp_path):
+    root = tmp_path / "adapter"
+    _install(codex_home, root)
+    source, installed = _install_roles(codex_home, root, reviewer=b"reviewer\n", sre=b"sre\n")
+    (source / "sre.toml").unlink()  # the adapter stopped shipping it; update keeps the copy
+    detector = copies.CodexCopiesDetector()
+    [retired] = await detector.detect(_context(repo))
+    assert retired.variant == "retired" and retired.params == {"n": 1}
+    (installed / "sre.toml").unlink()  # a role file has no registration: gone means done
+    assert await detector.detect(_context(repo)) == []
+
+
+@pytest.mark.parametrize("damage", ["not_a_dict", "unsafe_name", "bad_hash", "overlap"], ids=str)
+async def test_invalid_role_receipt_is_no_data(repo, codex_home, tmp_path, damage):
+    root = tmp_path / "adapter"
+    _, hooks = _install(codex_home, root)
+    _install_roles(codex_home, root, reviewer=b"reviewer\n")
+    path = hooks / copies.RECEIPT_NAME
+    receipt = json.loads(path.read_text())
+    if damage == "not_a_dict":
+        receipt["agents"] = ["reviewer.toml"]
+    elif damage == "unsafe_name":
+        receipt["agents"] = {"../reviewer.toml": "1" * 64}
+    elif damage == "bad_hash":
+        receipt["agents"] = {"reviewer.toml": "x"}
+    else:
+        receipt["retired_agents"] = dict(receipt["agents"])
+    write_json(path, receipt)
+    [run] = await run_detectors(_context(repo), [copies.CodexCopiesDetector()])
+    assert run.findings is None
+
+
+async def test_the_real_adapter_update_clears_a_stale_role(repo, codex_home, tmp_path):
+    """Install with the real adapter, ship a newer role, update: E13 reports it, then clears."""
+    import asyncio
+
+    root = Path(__file__).resolve().parents[3]
+    source = tmp_path / "real-adapter-source"
+    shutil.copytree(root / "plugin/harness/codex", source / "plugin/harness/codex",
+                    ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+    shutil.copy2(root / "pyproject.toml", source / "pyproject.toml")
+    spec = importlib.util.spec_from_file_location("notice_role_adapter", root / "scripts/codex_adapter.py")
+    adapter = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(adapter)
+    await asyncio.to_thread(adapter.install, source, codex_home, Path(sys.executable), dry_run=False, hooks_only=True)
+    detector = copies.CodexCopiesDetector()
+    assert await detector.detect(_context(repo)) == []
+    role = source / copies.AGENT_SOURCE / "reviewer.toml"
+    role.write_bytes(role.read_bytes() + b"# a newer release\n")
+    [stale] = await detector.detect(_context(repo))
+    assert stale.variant == "" and stale.params == {"n": 1}
+    preview = await asyncio.to_thread(adapter.preview_update, source, codex_home)
+    await asyncio.to_thread(adapter.apply_update, source, codex_home, expected_preview=preview)
+    assert (codex_home / "agents" / "reviewer.toml").read_bytes() == role.read_bytes()
+    assert await detector.detect(_context(repo)) == []
+
+
+async def test_a_receipt_replaced_mid_inspection_is_never_cached_as_current(repo, codex_home, tmp_path,
+                                                                            monkeypatch):
+    """An update lands right after the receipt was read: no result of the old receipt under the new one."""
+    root = tmp_path / "adapter"
+    _install(codex_home, root)
+    source, _installed = _install_roles(codex_home, root, reviewer=b"reviewer v1\n")
+    (source / "reviewer.toml").write_bytes(b"reviewer v2\n")  # old receipt: reviewer is behind
+    original = copies._receipt_at
+    landed = []
+
+    def read_then_update(path, signature):
+        receipt = original(path, signature)
+        if not landed:
+            landed.append(True)
+            write_json(path, {**receipt, "agents": {}})  # new receipt: the adapter claims no role
+        return receipt
+
+    read_then_update.cache_clear = original.cache_clear  # the fixture clears the cache at teardown
+    monkeypatch.setattr(copies, "_receipt_at", read_then_update)
+    detector = copies.CodexCopiesDetector()
+    [run] = await run_detectors(_context(repo), [detector])
+    assert run.findings is None, "observed mid-update: no data"
+    assert await detector.detect(_context(repo)) == [], "the new receipt claims no role: nothing to report"
+
+
+async def test_a_retired_role_shipped_again_keeps_the_receipt_tables_apart(repo, codex_home, tmp_path):
+    """Real adapter: retire a role, ship it again; agents and retired_agents never share a name."""
+    import asyncio
+
+    root = Path(__file__).resolve().parents[3]
+    source = tmp_path / "real-adapter-source"
+    shutil.copytree(root / "plugin/harness/codex", source / "plugin/harness/codex",
+                    ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+    shutil.copy2(root / "pyproject.toml", source / "pyproject.toml")
+    spec = importlib.util.spec_from_file_location("notice_reship_adapter", root / "scripts/codex_adapter.py")
+    adapter = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(adapter)
+    await asyncio.to_thread(adapter.install, source, codex_home, Path(sys.executable), dry_run=False, hooks_only=True)
+    role = source / copies.AGENT_SOURCE / "reviewer.toml"
+    shipped = role.read_bytes()
+    receipt_path = codex_home / "hooks" / copies.OBSERVER_DIRNAME / copies.RECEIPT_NAME
+    for step in ("retire", "ship again"):
+        if step == "retire":
+            role.unlink()
+        else:
+            role.write_bytes(shipped)
+        preview = await asyncio.to_thread(adapter.preview_update, source, codex_home)
+        await asyncio.to_thread(adapter.apply_update, source, codex_home, expected_preview=preview)
+        receipt = json.loads(receipt_path.read_text())
+        assert not set(receipt["agents"]) & set(receipt["retired_agents"]), step
+    assert "reviewer.toml" in receipt["agents"] and receipt["retired_agents"] == {}
+    [run] = await run_detectors(_context(repo), [copies.CodexCopiesDetector()])
+    assert run.findings == []
+
+
 @pytest.mark.parametrize("damage", ["bad_hash", "unsafe_name", "overlap", "wrong_type"], ids=str)
 async def test_invalid_retired_receipt_is_no_data(repo, codex_home, tmp_path, damage):
     _, installed = _install(codex_home, tmp_path / "adapter")
@@ -319,7 +555,7 @@ async def test_uncertain_retired_registration_cannot_clear_ledger(repo, codex_ho
 
 
 @pytest.mark.parametrize("damage", ["receipt_missing", "receipt_json", "receipt_schema", "traversal",
-                                    "source_empty", "installed_symlink"], ids=str)
+                                    "source_empty"], ids=str)
 async def test_missing_or_unsafe_evidence_never_means_healthy(repo, codex_home, tmp_path, damage):
     source, installed = _install(codex_home, tmp_path / "adapter")
     detector = copies.CodexCopiesDetector()
@@ -335,14 +571,23 @@ async def test_missing_or_unsafe_evidence_never_means_healthy(repo, codex_home, 
         else:
             receipt["files"] = ["../private.py"]
         write_json(receipt_path, receipt)
-    elif damage == "source_empty":
+    else:
         for path in source.iterdir():
             path.unlink()
-    else:
-        (installed / "hook.py").unlink()
-        (installed / "hook.py").symlink_to(source / "hook.py")
     [run] = await run_detectors(_context(repo), [detector])
     assert run.findings is None
+
+
+async def test_a_hook_replaced_by_a_link_is_the_users_and_the_rest_is_still_compared(repo, codex_home, tmp_path):
+    """Design §10.4 B: a linked hook is the user's arrangement (E13 does not report it, the update names it and
+    refuses); it no longer turns the whole comparison into no data, so a drifted hook beside it is reported."""
+    source, installed = _install(codex_home, tmp_path / "adapter")
+    (installed / "hook.py").unlink()
+    (installed / "hook.py").symlink_to(source / "hook.py")
+    assert await copies.CodexCopiesDetector().detect(_context(repo)) == []
+    (source / "hook_core.py").write_bytes(b"upstream\n")
+    found = {hit.variant: hit.params["n"] for hit in await copies.CodexCopiesDetector().detect(_context(repo))}
+    assert found == {"": 1}
 
 
 def test_trust_hash_normalizes_host_defaults_without_hashing_script_body():

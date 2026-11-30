@@ -55,7 +55,7 @@ def register(mcp):
         prompt improvement.
 
         Args:
-            template_name: Optional filter (e.g. "engineering-backend-architect").
+            template_name: Optional filter (e.g. "builder").
                            Leave empty to return stats for all templates.
 
         Returns:

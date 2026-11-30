@@ -4,7 +4,7 @@ Turn Claude Code into a multi-agent team operating system with persistent coordi
 
 ## What is AI Team OS?
 
-AI Team OS is a Claude Code plugin that adds full team orchestration capabilities to your AI workflow. It provides 155 MCP tools, 25 agent templates, and 14 hook scripts across 12 lifecycle events to coordinate multiple AI agents on complex projects — with persistent state, meeting systems, task walls, and a company-style loop engine.
+AI Team OS is a Claude Code plugin that adds full team orchestration capabilities to your AI workflow. It provides 155 MCP tools, 8 agent templates, and 14 hook scripts across 12 lifecycle events to coordinate multiple AI agents on complex projects, with persistent state, meeting systems, task walls, and a company-style loop engine.
 
 ## Installation
 
@@ -44,7 +44,7 @@ python3 install.py
 | Category | Details |
 |----------|---------|
 | MCP Tools | 155 tools across team, task, workflow, loop, meeting, memory, channel, git, guardrail, and debate domains |
-| Agent Templates | 25 pre-built agent roles (tech-lead, researcher, reviewer, debate roles, etc.) |
+| Agent Templates | 8 agent templates: builder, reviewer, researcher, architect, meeting and debate roles, team member; projects fill slots via `aiteam agents compose` |
 | Hook Events | 14 hook scripts wired across 12 lifecycle events: SessionStart, SubagentStart, SubagentStop, PreToolUse, PostToolUse, TaskCreated, TaskCompleted, SessionEnd, Stop, UserPromptSubmit, PermissionDenied, PreCompact |
 | Team Management | Create teams, register agents, assign roles, track status |
 | Task Wall | Decompose, assign, and monitor tasks across agents |

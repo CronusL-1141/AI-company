@@ -76,13 +76,15 @@ from types import ModuleType
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "src"))
 
-# 唯一时钟（I11 红线）：mtime 一律按 UTC 呈现，绝不贴宿主本地偏移。该模块只依赖标准库，
-# 从 ROOT 取而不是 --repo-root，被比对的那个仓换成谁都不影响本脚本自己的时钟。
+# 唯一时钟（I11 红线）：mtime 一律按 UTC 呈现，绝不贴宿主本地偏移。回执能不能用只由
+# codex_receipt 一处判定（设计 §10.4 B，适配器与 E13 用的同一条规则）。两个模块都只依赖标准库，
+# 从 ROOT 取而不是 --repo-root，被比对的那个仓换成谁都不影响本脚本自己的时钟与回执规则。
 # 只读到底：连解释器的 .pyc 副产物都不许落盘，导入完就把开关还回去，不留全局副作用。
 _PRIOR_BYTECODE_FLAG = sys.dont_write_bytecode
 sys.dont_write_bytecode = True
 try:
     from aiteam.clock import from_timestamp  # noqa: E402  — 必须在 sys.path 就位之后
+    from aiteam.services import codex_receipt  # noqa: E402
 finally:
     sys.dont_write_bytecode = _PRIOR_BYTECODE_FLAG
 
@@ -93,6 +95,10 @@ INSTALLED_RELPATHS = (
     ("hooks", "ai-team-os-observer"),
 )
 MANIFEST_RELPATH = ("hooks.json",)
+# Codex 角色文件（任务 0daeae48 第 4 批）：只看安装回执登记过的那几份，agents/ 里用户自己的角色不归这里管。
+AGENTS_RELPATH = ("agents",)
+AGENT_SOURCE_RELPATH = ("plugin", "harness", "codex", "agents")
+RECEIPT_RELPATH = ("hooks", "ai-team-os-observer", ".aiteam-codex-install.json")
 SOURCE_RELPATH = ("src", "aiteam", "hooks")
 ADAPTER_RELPATH = ("plugin", "harness", "codex", "hooks")
 
@@ -538,6 +544,39 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def recorded_roles(receipt: Path) -> tuple[dict[str, str], str]:
+    """(回执登记的角色 {文件名: 摘要}, 回执为什么不能用)；没有回执是 ({}, "")，不算问题。
+
+    能不能用只认 codex_receipt.parse（设计 §10.4 B）：不能用的回执等于没有回执，什么都证明不了，
+    与适配器、E13 同一结论。
+    """
+    try:
+        with receipt.open("rb") as handle:
+            raw = handle.read(codex_receipt.MAX_BYTES + 1)
+    except FileNotFoundError:
+        return {}, ""
+    except OSError as exc:
+        return {}, f"读不出（{exc}）"
+    value, problem = codex_receipt.parse(raw)
+    return value.get("agents", {}), problem
+
+
+def agent_rows(recorded: dict[str, str], codex_home: Path, repo_root: Path) -> list[tuple[str, str]]:
+    """(文件名, 状态)：回执登记过的角色文件对仓内生成物；仓里有、回执没登记的记为仅源侧。"""
+    source_dir, installed_dir = repo_root.joinpath(*AGENT_SOURCE_RELPATH), codex_home.joinpath(*AGENTS_RELPATH)
+    rows = []
+    for source in sorted(source_dir.glob("*.toml")) if source_dir.is_dir() else []:
+        installed = installed_dir / source.name
+        if source.name not in recorded:
+            rows.append((source.name, STATUS_SOURCE_ONLY))
+        elif not installed.is_file():
+            rows.append((source.name, MISSING))
+        else:
+            same = read_bytes(installed) == read_bytes(source)
+            rows.append((source.name, STATUS_SAME if same else STATUS_DRIFT))
+    return rows
+
+
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
 
@@ -593,9 +632,18 @@ def main(argv: list[str] | None = None) -> int:
     for note in notes:
         print(f"⚠️  清单解析: {note}")
 
+    receipt = codex_home.joinpath(*RECEIPT_RELPATH)
+    recorded, receipt_problem = recorded_roles(receipt)
+    if receipt_problem:
+        print(f"⚠️  安装回执{receipt_problem}；按没有回执处理（角色文件都不算适配器的）: {receipt}")
+    roles = agent_rows(recorded, codex_home, repo_root)
+    if roles:
+        print("角色文件（回执登记的 <codex-home>/agents/*.toml 对仓内生成物）: "
+              + "，".join(f"{name} {status}" for name, status in roles))
     print(summarize(rows))
 
     bad = sum(1 for r in rows if r.status in (STATUS_DRIFT, STATUS_INSTALLED_ONLY))
+    bad += sum(1 for _name, status in roles if status == STATUS_DRIFT)
     if bad:
         print(f"❌ {bad} 个已安装副本与仓内基准不一致（漂移或来路不明）—— 先看清楚再决定怎么同步，本脚本不代劳")
         return 1

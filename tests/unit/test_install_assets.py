@@ -4,8 +4,8 @@ Covers the skills/commands/agents distribution added so the independent
 (source) install path ships the same assets as the marketplace plugin.
 Regression guard for the 2026-07-22 gap: uninstalling the plugin dropped the
 /os-* skills and commands entirely because install.py never distributed them,
-and agents came from the 22-file .claude/agents instead of the 25-file
-plugin/agents superset.
+and agents came from the project-level .claude/agents instead of the shipped
+plugin/agents.
 
 HOME points at tmp_path (and CLAUDE_CONFIG_DIR is unset), so the installer and
 uninstaller resolve the default config folder there, through the same path
@@ -23,6 +23,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 PLUGIN_SKILLS = REPO_ROOT / "plugin" / "skills"
 PLUGIN_COMMANDS = REPO_ROOT / "plugin" / "commands"
 PLUGIN_AGENTS = REPO_ROOT / "plugin" / "agents"
+RELEASE_AGENTS = REPO_ROOT / "tests" / "fixtures" / "agent-templates-v1.17.1"
 PLUGIN_LOOP_MD = REPO_ROOT / "plugin" / "loop.md"
 
 
@@ -72,14 +73,6 @@ def _isolating_templates(folder: Path) -> list[str]:
     parsed = {path.name: parse_template(path) for path in sorted(folder.glob("*.md"))}
     assert all(parsed.values()), f"unparsable templates: {[n for n, m in parsed.items() if not m]}"
     return [name for name, meta in parsed.items() if "isolation" in meta]
-
-
-def _with_isolation(text: str) -> str:
-    """The template as a release that shipped `isolation: worktree` installed it."""
-    lines = [line for line in text.splitlines(keepends=True) if not line.startswith("isolation:")]
-    model = next(i for i, line in enumerate(lines) if line.startswith("model:"))
-    lines.insert(model + 1, "isolation: worktree\n")
-    return "".join(lines)
 
 
 # ---------------------------------------------------------------------------
@@ -171,7 +164,7 @@ class TestCopyCommands:
 
 
 # ---------------------------------------------------------------------------
-# copy_agent_templates — must use plugin/agents (25 superset)
+# copy_agent_templates - must use plugin/agents (the shipped set)
 # ---------------------------------------------------------------------------
 
 class TestCopyAgentTemplates:
@@ -198,14 +191,17 @@ class TestCopyAgentTemplates:
         install_mod.copy_agent_templates(REPO_ROOT)
         assert _isolating_templates(fake_home / ".claude" / "agents") == []
 
-    def test_update_overwrites_templates_installed_with_isolation(self, install_mod, fake_home, monkeypatch):
-        """The update chain replaces every template a previous release installed with `isolation`."""
+    def test_update_replaces_the_releases_isolating_templates(self, install_mod, fake_home, monkeypatch):
+        """The update chain replaces every template v1.17.1 installed with `isolation`.
+
+        v1.17.1 shipped 20 templates with `isolation: worktree`; their bytes are in the
+        template ledger, so the update retires or refreshes them all.
+        """
         dst = fake_home / ".claude" / "agents"
         dst.mkdir()
-        for template in PLUGIN_AGENTS.glob("*.md"):
-            (dst / template.name).write_text(_with_isolation(template.read_text(encoding="utf-8")),
-                                             encoding="utf-8")
-        assert len(_isolating_templates(dst)) == len(_agent_names()), "seeded old install"
+        for template in RELEASE_AGENTS.glob("*.md"):
+            (dst / template.name).write_bytes(template.read_bytes())
+        assert len(_isolating_templates(dst)) == 20, "seeded the release install"
         # Hooks and MCP registration have their own tests; here they would touch the real CLI.
         monkeypatch.setattr(install_mod, "register_global_mcp", lambda *_a, **_k: None)
         monkeypatch.setattr(install_mod, "register_hooks", lambda *_a, **_k: None)
@@ -214,6 +210,7 @@ class TestCopyAgentTemplates:
             REPO_ROOT, install_mod)
 
         assert _isolating_templates(dst) == []
+        assert sorted(p.name for p in dst.glob("*.md")) == _agent_names()
         for template in PLUGIN_AGENTS.glob("*.md"):
             assert (dst / template.name).read_bytes() == template.read_bytes(), template.name
 
@@ -317,9 +314,6 @@ class TestUninstall:
 # ---------------------------------------------------------------------------
 
 class TestDriftGuards:
-    def test_agent_list_matches_source(self, uninstall_mod):
-        assert sorted(uninstall_mod.AGENT_TEMPLATES) == _agent_names()
-
     def test_skill_list_matches_source(self, uninstall_mod):
         assert sorted(uninstall_mod.SKILL_NAMES) == _skill_names()
 

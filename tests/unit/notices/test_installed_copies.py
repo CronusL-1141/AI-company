@@ -273,3 +273,71 @@ async def test_without_an_owner_record_the_older_rule_decides(repo, source_insta
         (isolated_home / ".aiteam" / "install_path.txt").unlink()
     (config / "hooks" / "ai-team-os" / "send_event.py").write_text("old\n", encoding="utf-8")
     assert len(await InstalledCopiesDetector().detect(_ctx(repo))) == stale
+
+
+async def test_an_agent_template_the_user_owns_is_not_stale(repo, source_install):
+    """With a template ledger in the baseline, only OS-shipped older bytes count as a stale agent copy."""
+    import hashlib
+    import json
+
+    root, config = source_install
+    ledger_path = root / "plugin" / "config" / "agent-template-ledger.json"
+    ledger_path.parent.mkdir(parents=True)
+    versions = sorted(hashlib.sha256(text).hexdigest() for text in (b"member v1\n", b"member v2\n"))
+    ledger_path.write_text(json.dumps({"active": {"team-member.md": versions}, "retired": {}}), encoding="utf-8")
+    copy = config / "agents" / "team-member.md"
+    copy.write_text("member v1\n", encoding="utf-8")
+    assert [item.relative for item in copies.compare_sync().stale] == ["agents/team-member.md"]
+    copy.write_text("member v2, plus my own rule\n", encoding="utf-8")
+    _touch_newer(copy)
+    assert copies.compare_sync().stale == ()
+
+
+async def test_without_a_ledger_no_agent_template_is_offered_for_replacement(repo, source_install):
+    """Ownership cannot be proven without the ledger: an agent copy that differs is left out."""
+    _root, config = source_install
+    (config / "agents" / "team-member.md").write_text("my own team member\n", encoding="utf-8")
+    assert copies.compare_sync().stale == ()
+
+
+async def test_a_changed_ledger_invalidates_the_cache(repo, source_install):
+    import hashlib
+    import json
+
+    root, config = source_install
+    ledger_path = root / "plugin" / "config" / "agent-template-ledger.json"
+    ledger_path.parent.mkdir(parents=True)
+    v2 = hashlib.sha256(b"member v2\n").hexdigest()
+    ledger_path.write_text(json.dumps({"active": {"team-member.md": [v2]}, "retired": {}}), encoding="utf-8")
+    (config / "agents" / "team-member.md").write_text("member v1\n", encoding="utf-8")
+    assert copies.compare_sync().stale == (), "v1 is not a version the ledger knows: the user's"
+    v1 = hashlib.sha256(b"member v1\n").hexdigest()
+    ledger_path.write_text(json.dumps({"active": {"team-member.md": sorted([v1, v2])}, "retired": {}}),
+                           encoding="utf-8")
+    assert [item.relative for item in copies.compare_sync().stale] == ["agents/team-member.md"]
+
+
+@pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0, reason="permission bits are not enforced")
+async def test_an_unreadable_copy_is_not_offered_for_replacement(repo, source_install):
+    """A copy that cannot be read is "cannot be determined": left out of the plan, never replaced (design §10.4 B)."""
+    _root, config = source_install
+    copy = config / "hooks" / "ai-team-os" / "workflow_reminder.py"
+    copy.chmod(0)
+    try:
+        assert copies.compare_sync().stale == ()
+    finally:
+        copy.chmod(0o644)
+
+
+@pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0, reason="permission bits are not enforced")
+async def test_a_folder_that_cannot_be_searched_never_stops_the_comparison(repo, source_install):
+    """Looking for a link under a folder without search permission is a read error, not an exception."""
+    _root, config = source_install
+    (config / "commands" / "os-doctor.md").write_text("doctor v1\n", encoding="utf-8")
+    folder = config / "hooks" / "ai-team-os"
+    folder.chmod(0o600)
+    try:
+        diff = copies.compare_sync()
+    finally:
+        folder.chmod(0o755)
+    assert [item.relative for item in diff.stale] == ["commands/os-doctor.md"]

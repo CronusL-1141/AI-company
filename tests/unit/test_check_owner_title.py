@@ -1,7 +1,7 @@
-"""I27 (scripts/check_owner_title.py) keeps the internal owner title off src/ and plugin/.
+"""I27 (scripts/check_owner_title.py) keeps the internal owner title off src/, plugin/ and .claude/.
 
 Each case builds a scratch git repository holding a copy of the checker and a few
-small files under src/, plugin/ and the out-of-scope directories, injects one
+small files under src/, plugin/, .claude/ and the out-of-scope directories, injects one
 change and runs the checker there, so the real tree is never edited. Git runs with
 a scratch HOME so a global ignore file cannot hide an injected file. The title is
 built from code points here too, so this file carries neither it nor its escape text.
@@ -32,6 +32,7 @@ BASELINE = {
     "src/aiteam/sample.py": '"""Sample module."""\n\nGREETING = "用户"\n',
     "plugin/hooks/sample.py": "# sample hook\nprint('ok')\n",
     "plugin/config.json": '{"note": "\\u7528\\u6237"}\n',
+    ".claude/agent-slots/builder.md": "---\ntemplate: builder\n---\n\n## brief\n用户批准后合入。\n",
     "tests/unit/test_sample.py": "def test_ok():\n    assert True\n",
     "scripts/tool.py": "print('tool')\n",
     "docs/notes.md": "# notes\n",
@@ -77,6 +78,7 @@ def test_clean_tree_passes(tmp_path):
 
     assert result.returncode == 0, result.stdout + result.stderr
     assert "src/ 1 个文件" in result.stdout and "plugin/ 2 个文件" in result.stdout, result.stdout
+    assert ".claude/ 1 个文件" in result.stdout, result.stdout
 
 
 @pytest.mark.parametrize("path, text, where", [
@@ -87,8 +89,9 @@ def test_clean_tree_passes(tmp_path):
      "plugin/dashboard-dist/assets/index.js:1"),
     ("plugin/config.json", f'{{"who": "{_escaped()}"}}\n', "plugin/config.json:2"),
     ("src/aiteam/escaped.py", f'\n\nWHO = "{_escaped(upper=True)}"\n', "src/aiteam/escaped.py:3"),
+    (".claude/agent-slots/builder.md", f"- {TITLE}批准后合入\n", ".claude/agent-slots/builder.md:7"),
 ], ids=["tracked-src", "untracked-src", "tracked-plugin", "one-line-bundle",
-        "json-escape", "python-escape-upper-hex"])
+        "json-escape", "python-escape-upper-hex", "project-slot-fill"])
 def test_title_in_scope_fails_with_file_and_line(tmp_path, path, text, where):
     tree = _tree(tmp_path)
     _append(tree / path, text)
@@ -130,7 +133,7 @@ def test_title_out_of_scope_passes(tmp_path, path):
     assert result.returncode == 0, result.stdout + result.stderr
 
 
-@pytest.mark.parametrize("gone", ["src", "plugin"])
+@pytest.mark.parametrize("gone", ["src", "plugin", ".claude"])
 def test_empty_scope_fails(tmp_path, gone):
     """No scanned file is no data, not zero hits: a scope that lost its files must not pass."""
     tree = _tree(tmp_path)

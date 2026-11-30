@@ -4,6 +4,18 @@ Like ``check_codex_installed_hooks.py``, the observer directory only accepts
 the Codex adapter as its baseline, never the same-named Claude hook. The
 install receipt identifies that baseline and distinguishes an old, untouched
 copy from user edits. Missing evidence must not clear a persisted notice.
+
+Role files (``<codex-home>/agents/*.toml``, task 0daeae48) follow the adapter's
+own ownership rule: a role is the adapter's when the receipt's ``agents`` (or
+``retired_agents``) records it; any other file under a role name is the user's
+and is not reported, except that a shipped role missing altogether is, since an
+update installs it. The agents folder is shared with the user's own roles, so a
+role at or under a link below the Codex home (the file or the agents folder) or a
+folder under a role name is the user's arrangement: skipped, never reported
+missing, not no-data. Every hook copy and role file is judged by
+``managed_paths.inspect`` and ``copy_state`` with the receipt's rule, the adapter's
+own (design §10.4 B); one that cannot be determined (a read error, or larger than
+any file the adapter writes) is the ``unknown`` variant, never hashed.
 """
 
 from __future__ import annotations
@@ -19,14 +31,17 @@ import stat
 from functools import lru_cache
 from pathlib import Path
 
+from aiteam.services import codex_receipt, managed_paths
 from aiteam.services.notices.detectors import DetectContext, Finding, NoDataError, Scope
 
 OBSERVER_DIRNAME = "ai-team-os-observer"
 RECEIPT_NAME = ".aiteam-codex-install.json"
 ADAPTER_PATH = Path("plugin/harness/codex/hooks")
+AGENT_SOURCE = Path("plugin/harness/codex/agents")
+AGENTS_DIRNAME = "agents"
+_ROLE_RECORDS = ("agents", "retired_agents")
 _MAX_JSON_BYTES = 256 * 1024
 _MAX_SCRIPT_BYTES = 4 * 1024 * 1024
-_SHA256 = re.compile(r"[0-9a-f]{64}")
 
 
 def codex_home() -> Path:
@@ -48,9 +63,13 @@ def codex_home() -> Path:
 
 
 def file_signature(path: Path, *, missing_ok: bool = False) -> tuple[int, ...]:
-    """Cheap cache identity, including ctime to detect equal-size/mtime edits."""
+    """Cheap cache identity of a file this detector reads, including ctime to detect equal-size/mtime edits.
+
+    Reads may follow a link (design §10.4 B, the general rule): a receipt, hooks.json or
+    source file that is the user's link is identified, and then read, through it.
+    """
     try:
-        info = path.lstat()
+        info = path.stat()
     except FileNotFoundError as exc:
         if missing_ok:
             return ()
@@ -58,8 +77,7 @@ def file_signature(path: Path, *, missing_ok: bool = False) -> tuple[int, ...]:
     except OSError as exc:
         raise NoDataError from exc
     if not stat.S_ISREG(info.st_mode):
-        # A custom symlink is not an installer-owned file that OS can diagnose.
-        raise NoDataError
+        raise NoDataError  # a folder (or anything else) where a file is read: nothing to diagnose
     return info.st_mtime_ns, info.st_ctime_ns, info.st_size, info.st_ino
 
 
@@ -74,29 +92,20 @@ def read_bounded(path: Path, limit: int) -> bytes:
     return raw
 
 
+def _digest(path: Path) -> str:
+    return hashlib.sha256(read_bounded(path, _MAX_SCRIPT_BYTES)).hexdigest()
+
+
 @lru_cache(maxsize=8)
 def _receipt_at(path: Path, signature: tuple[int, ...]) -> dict:
-    try:
-        receipt = json.loads(read_bounded(path, _MAX_JSON_BYTES))
-    except (ValueError, UnicodeError) as exc:
-        raise NoDataError from exc
-    if not isinstance(receipt, dict) or receipt.get("schema") != 1:
-        raise NoDataError
-    names, hashes = receipt.get("files"), receipt.get("sha256")
-    if not isinstance(names, list) or not names or len(names) > 256 or not isinstance(hashes, dict):
-        raise NoDataError
-    retired = receipt.get("retired_files", [])
-    retired_hashes = receipt.get("retired_sha256", {})
-    if not isinstance(retired, list) or len(retired) > 256 or not isinstance(retired_hashes, dict):
-        raise NoDataError
-    for tracked, recorded in ((names, hashes), (retired, retired_hashes)):
-        for name in tracked:
-            if (not isinstance(name, str) or not name or Path(name).name != name
-                    or "\\" in name or Path(name).suffix not in {".py", ".sh"}
-                    or not isinstance(recorded.get(name), str) or not _SHA256.fullmatch(recorded[name])):
-                raise NoDataError
-    if (len(set(names + retired)) != len(names + retired)
-            or file_signature(path) != signature):
+    """The receipt at ``path``; no data when there is none or it cannot be used (``codex_receipt.parse``).
+
+    The adapter maps the same answer to "no receipt": nothing is the adapter's, so its
+    status proves no copy and judges none behind; E13 has nothing to compare against
+    (the receipt also names the source tree) and reports no data.
+    """
+    receipt, problem = codex_receipt.parse(read_bounded(path, codex_receipt.MAX_BYTES + 1))
+    if problem or file_signature(path) != signature:
         raise NoDataError
     return receipt
 
@@ -213,6 +222,89 @@ def _registered_retired(home: Path, names: set[str]) -> set[str]:
     return registered
 
 
+def _installed_signature(home: Path, path: Path) -> tuple:
+    """Cache identity of an installed hook or role; never raises (the judgment is ``_difference``'s)."""
+    return managed_paths.signature(home, path)
+
+
+def _role_signatures(home: Path, root: Path, receipt: dict) -> tuple[tuple[str, tuple[int, ...], tuple], ...]:
+    """(name, source signature or (), installed signature) of every shipped or recorded role file."""
+    source = root / AGENT_SOURCE
+    try:
+        shipped = {path.name for path in source.glob("*.toml")} if source.is_dir() else set()
+    except OSError as exc:
+        raise NoDataError from exc
+    names = sorted(shipped.union(*(receipt.get(key, {}) for key in _ROLE_RECORDS)))
+    return tuple((name, file_signature(source / name) if name in shipped else (),
+                  _installed_signature(home, home / AGENTS_DIRNAME / name)) for name in names)
+
+
+def _difference(home: Path, path: Path, label: str, recorded: str | None,
+                expected: str | None) -> tuple[str, tuple[str, str, str]] | None:
+    """(variant, row) for one installed hook or role by the receipt's rule (design §10.4 B), or None.
+
+    ``expected``: the digest the adapter ships now, None when retired. A link is the
+    user's and not reported; a file that cannot be determined is the ``unknown`` variant.
+    """
+    seen = managed_paths.inspect(home, path, limit=_MAX_SCRIPT_BYTES)
+    state = managed_paths.copy_state(seen, owned={recorded, expected} - {None}, current=expected,
+                                     digest=lambda data: hashlib.sha256(data).hexdigest())
+    wanted = expected or "removed"
+    if state in ("linked", "current") or (state == "missing" and expected is None):
+        return None
+    if state in ("missing", "unknown"):
+        return state, (label, state, wanted)
+    actual = hashlib.sha256(seen.data).hexdigest() if seen.kind == "file" else seen.kind
+    if state == "users":
+        return "modified", (label, actual, wanted)
+    return ("" if expected else "retired"), (label, actual, wanted)
+
+
+def _role_differences(home: Path, root: Path, receipt: dict,
+                      signatures: tuple[tuple[str, tuple[int, ...], tuple], ...],
+                      ) -> list[tuple[str, tuple[str, str, str]]]:
+    """(variant, row) for every role file that is not as the adapter would leave it."""
+    recorded = {**receipt.get("retired_agents", {}), **receipt.get("agents", {})}
+    found = []
+    for name, source_signature, _installed in signatures:
+        expected = _digest(root / AGENT_SOURCE / name) if source_signature else None
+        hit = _difference(home, home / AGENTS_DIRNAME / name, f"{AGENTS_DIRNAME}/{name}", recorded.get(name),
+                          expected)
+        if hit is not None and (name in recorded or hit[0] == "missing"):  # an unrecorded file is the user's
+            found.append(hit)
+    return found
+
+
+def _absent_retired(home: Path, installed: Path, names: list[str], source_names: frozenset[str]) -> set[str]:
+    """Retired hook names with nothing installed (``inspect``: no link on the way, nothing there)."""
+    return {name for name in names if name not in source_names
+            and managed_paths.inspect(home, installed / name, limit=_MAX_SCRIPT_BYTES).kind == "absent"}
+
+
+def _hook_differences(home: Path, source: Path, installed: Path, source_names: frozenset[str], receipt: dict,
+                      signatures: tuple, missing_retired: set[str],
+                      registered_retired: set[str]) -> list[tuple[str, tuple[str, str, str]]]:
+    """(variant, row) for every observer hook copy that is not as the adapter would leave it."""
+    known_hashes = {**receipt.get("retired_sha256", {}), **receipt["sha256"]}
+    found = []
+    for name, source_signature, _installed_signature in signatures:
+        if name in source_names and not source_signature:
+            seen = managed_paths.inspect(home, installed / name, limit=_MAX_SCRIPT_BYTES)
+            actual = hashlib.sha256(seen.data).hexdigest() if seen.kind == "file" else seen.kind
+            found.append(("source_missing", (name, actual, "source_missing")))
+            continue
+        if name in missing_retired:
+            if name in registered_retired:
+                found.append(("retired", (name, "still_registered", "removed")))
+            continue
+        expected = _digest(source / name) if name in source_names else None
+        label = (installed / name).relative_to(home).as_posix()  # like a role's: the path below the Codex home
+        hit = _difference(home, installed / name, label, known_hashes.get(name), expected)
+        if hit is not None:
+            found.append(hit)
+    return found
+
+
 class CodexCopiesDetector:
     name = "codex_copies"
     catalog_ids = ("codex_copy_stale",)
@@ -231,12 +323,16 @@ class CodexCopiesDetector:
 
     def _inspect(self) -> list[Finding]:
         home = codex_home()
-        receipt = read_receipt(home)
+        installed = home / "hooks" / OBSERVER_DIRNAME
+        # One signature both reads the receipt and keys the cache: a receipt replaced after
+        # the read fails the final check below instead of caching old results as current.
+        receipt_signature = file_signature(installed / RECEIPT_NAME)
+        receipt = _receipt_at(installed / RECEIPT_NAME, receipt_signature)
         root = receipt.get("repo_root")
         if not isinstance(root, str) or not Path(root).is_absolute():
             raise NoDataError
-        source = Path(root) / ADAPTER_PATH
-        installed = home / "hooks" / OBSERVER_DIRNAME
+        repo_root = Path(root)
+        source = repo_root / ADAPTER_PATH
         surface_path = source.parent / "surface.py"
         surface_signature = file_signature(surface_path)
         source_names = _distributed_names(surface_path, surface_signature)
@@ -245,44 +341,32 @@ class CodexCopiesDetector:
                 raise NoDataError
         except OSError as exc:
             raise NoDataError from exc
-        known_hashes = {**receipt.get("retired_sha256", {}), **receipt["sha256"]}
         known_names = set(receipt["files"]) | set(receipt.get("retired_files", []))
         names = sorted(source_names | known_names)
-        signatures = tuple((name, file_signature(source / name, missing_ok=True) if name in source_names else (),
-                            file_signature(installed / name, missing_ok=True)) for name in names)
-        missing_retired = {name for name, _, signature in signatures if name not in source_names and not signature}
+
+        def hook_signatures() -> tuple:
+            return tuple((name, file_signature(source / name, missing_ok=True) if name in source_names else (),
+                          _installed_signature(home, installed / name)) for name in names)
+
+        signatures = hook_signatures()
+        roles = _role_signatures(home, repo_root, receipt)
+        missing_retired = _absent_retired(home, installed, names, source_names)
         manifest_signature = file_signature(home / "hooks.json") if missing_retired else None
-        receipt_signature = file_signature(installed / RECEIPT_NAME)
-        identity = (str(home), str(source), receipt_signature, surface_signature, manifest_signature, signatures)
+        identity = (str(home), str(source), receipt_signature, surface_signature, manifest_signature, signatures,
+                    roles)
         if self._cache is not None and self._cache[0] == identity:
             return list(self._cache[1])
         registered_retired = _registered_retired(home, missing_retired) if missing_retired else set()
         differences: dict[str, list[tuple[str, str, str]]] = {
-            "": [], "missing": [], "modified": [], "source_missing": [], "retired": [],
+            "": [], "missing": [], "modified": [], "unknown": [], "source_missing": [], "retired": [],
         }
-        for name, source_signature, installed_signature in signatures:
-            if name in source_names and not source_signature:
-                actual = (hashlib.sha256(read_bounded(installed / name, _MAX_SCRIPT_BYTES)).hexdigest()
-                          if installed_signature else "missing")
-                differences["source_missing"].append((name, actual, "source_missing"))
-                continue
-            expected = (hashlib.sha256(read_bounded(source / name, _MAX_SCRIPT_BYTES)).hexdigest()
-                        if name in source_names else "removed")
-            if not installed_signature:
-                if name in source_names:
-                    differences["missing"].append((name, "missing", expected))
-                elif name in registered_retired:
-                    differences["retired"].append((name, "still_registered", "removed"))
-                continue
-            actual = hashlib.sha256(read_bounded(installed / name, _MAX_SCRIPT_BYTES)).hexdigest()
-            if actual == expected:
-                continue
-            variant = ("" if name in source_names else "retired") if actual == known_hashes.get(name) else "modified"
-            differences[variant].append((name, actual, expected))
-        after = tuple((name, file_signature(source / name, missing_ok=True) if name in source_names else (),
-                       file_signature(installed / name, missing_ok=True)) for name in names)
-        if (after != signatures or file_signature(installed / RECEIPT_NAME) != receipt_signature
+        for variant, row in (_hook_differences(home, source, installed, source_names, receipt, signatures,
+                                               missing_retired, registered_retired)
+                             + _role_differences(home, repo_root, receipt, roles)):
+            differences[variant].append(row)
+        if (hook_signatures() != signatures or file_signature(installed / RECEIPT_NAME) != receipt_signature
                 or file_signature(surface_path) != surface_signature
+                or _role_signatures(home, repo_root, receipt) != roles
                 or (missing_retired and file_signature(home / "hooks.json") != manifest_signature)):
             raise NoDataError  # never cache a partial update observed mid-copy
         hits = []
@@ -290,8 +374,12 @@ class CodexCopiesDetector:
             if rows:
                 payload = json.dumps([str(home), variant, rows], separators=(",", ":"))
                 digest = hashlib.sha256(payload.encode()).hexdigest()[:8]
+                params: dict[str, object] = {"n": len(rows)}
+                if variant == "unknown":  # named one by one: nothing else tells the user which files these are
+                    paths = [str(home / label) for label, _state, _wanted in rows]
+                    params.update(file=paths[0], files="\n".join(paths))
                 hits.append(Finding(catalog_id="codex_copy_stale", key=f"codex_copy_stale:{digest}",
-                                    variant=variant, params={"n": len(rows)}))
+                                    variant=variant, params=params))
         self._cache = identity, tuple(hits)
         return hits
 

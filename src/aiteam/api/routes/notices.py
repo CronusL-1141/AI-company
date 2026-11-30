@@ -110,6 +110,7 @@ def _summary(notice: Notice, language: str, host: str, last: NoticeDelivery | No
         "user_line": line,
         "action": action,
         "project_id": notice.project_id,
+        "folder": registration.scope_folder(notice.project_id),
         "session_id": notice.session_id,
         "host": notice.host,
         "source": notice.source,
@@ -367,6 +368,7 @@ async def get_notice(
     deliveries = await repo.list_notice_deliveries(keys=[key])
     return {
         "notice": notice.model_dump(mode="json"),
+        "folder": registration.scope_folder(notice.project_id),
         "design_number": DESIGN_NUMBER.get(notice.catalog_id, ""),
         "kind": entry.kind.value if entry else "",
         "color": entry.color.value if entry else "",

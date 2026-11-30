@@ -13,6 +13,12 @@ description: 诊断 AI Team OS 系统健康状态 — 运行时、待处理提�
      `hook_ingest` 是 API 侧入库结局（跨重启累计）。`body_lost` 大于 0 就是丢了事件；
      `client_gone` 只丢回执、是下界；`complete=false` 表示数字偏小：有进程没来得及落账
      （被强杀），或另有一个 API 实例在跑（本就不该出现，见下一条）。
+   - `agent_templates`：配置目录 `agents/` 里的模板按字节归属分类。`counts` 给出在发（current）、
+     落后（stale，OS 旧版本）、用户改过（modified，含用户自写的同名文件）、退役残留（retired，
+     已退役模板的 OS 原样字节）、退役但改过（retired_modified）与缺失（missing，源码安装才算）
+     各多少；每类需要处理的给出文件名与 `hint`，照 `hint` 告诉用户怎么做。用户改过的两类安装器
+     不会动，只列不修。有 `project_composed` 时，当前项目的合成版落后于已装的模板源，照提示重新合成。
+     `status` 为 attention 才算要处理。
    - 不健康：调 `os_restart_api`。连 MCP 工具都不可用时，请用户重启 Claude Code（服务随
      MCP 自动拉起）。**不要手动再起一个 uvicorn 实例**：它会和自动拉起的那份并存，共用
      同一个库、重复唤醒。

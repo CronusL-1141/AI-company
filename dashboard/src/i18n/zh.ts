@@ -794,6 +794,7 @@ export const zh = {
     source: '来源',
     host: '宿主',
     hostAll: '全部宿主',
+    folder: '目录',
     lastDelivery: (event: string, when: string) => `最近送达：${event}，${when}`,
     neverDelivered: '尚未在终端显示',
     kind: {

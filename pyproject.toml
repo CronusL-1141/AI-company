@@ -93,6 +93,15 @@ ai-team-os-serve = "aiteam.mcp.entry:main"
 [tool.hatch.build.targets.wheel]
 packages = ["src/aiteam"]
 
+# The shipped agent templates ride along in the wheel (docs/agent-templates-v2-design.md §10.4 A):
+# agent_template_registry.shipped() reads aiteam/_shipped/ inside a wheel, plugin/ beside a checkout.
+# Codex role files are not here: the Codex adapter runs only from a source checkout.
+[tool.hatch.build.targets.wheel.force-include]
+"plugin/agents" = "aiteam/_shipped/agents"
+"plugin/agent-templates" = "aiteam/_shipped/agent-templates"
+"plugin/config/agent-template-ledger.json" = "aiteam/_shipped/config/agent-template-ledger.json"
+"plugin/config/agent-template-aliases.json" = "aiteam/_shipped/config/agent-template-aliases.json"
+
 [tool.hatch.build.targets.sdist]
 # A source archive must be safe to build without .gitignore or local Git excludes.
 # Keep plugin/dashboard-dist: it is the committed marketplace distribution.

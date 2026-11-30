@@ -86,6 +86,7 @@ class TaskMatcher:
 
         # Build completion rate map (gracefully ignore errors)
         template_names = agent_template_registry.template_names()
+        predecessors = agent_template_registry.template_predecessors()
         try:
             completion_rates = await _get_template_completion_rates(self._repo, template_names)
         except Exception:
@@ -98,8 +99,10 @@ class TaskMatcher:
             best_score: float = 0.0
             for agent in idle_agents:
                 role = (agent.role or agent.name or "").lower()
-                # Base keyword match score
-                keyword_score = sum(1 for tag in task_tags if tag in role or role in tag)
+                # Base keyword match score: the role, and the names of the templates whose work
+                # its template took over (tasks are still tagged "backend" for a builder).
+                names = (role, *predecessors.get(agent_template_registry.plain_agent_name(role), ()))
+                keyword_score = sum(1 for tag in task_tags if any(tag in name or name in tag for name in names))
                 if keyword_score == 0:
                     continue
                 # Completion rate bonus: template with 80% rate adds 0.8 bonus

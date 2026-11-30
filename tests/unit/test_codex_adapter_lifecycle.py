@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import importlib.util
 import json
-import shutil
 import sys
 from pathlib import Path
 
@@ -83,9 +82,7 @@ def test_update_keeps_existing_observer_slot_and_does_not_reorder_foreign_group(
         "timeout": 5,
     }]})
     hooks_path.write_text(json.dumps(old), encoding="utf-8")
-    install_dir.mkdir(parents=True)
-    for name in module._owned_names(module._surface(ROOT)):
-        shutil.copy2(ROOT / "plugin/harness/codex/hooks" / name, install_dir / name)
+    install_dir.mkdir(parents=True)  # the registration survives; the copies are installed (no receipt claims any)
 
     assert module.install(ROOT, codex_home, Path(sys.executable), dry_run=False) == 0
     updated = json.loads(hooks_path.read_text(encoding="utf-8"))
@@ -145,7 +142,8 @@ def test_failed_install_rolls_back_files_and_registration(tmp_path, monkeypatch)
     with pytest.raises(OSError, match="injected"):
         module.install(ROOT, home, Path(sys.executable), dry_run=False)
     assert hooks.read_bytes() == before
-    assert not list((home / "hooks" / module.OBSERVER_DIRNAME).iterdir())
+    observer = home / "hooks" / module.OBSERVER_DIRNAME
+    assert not observer.exists() or not list(observer.iterdir()), "no file of the failed install is left"
     assert not (home / "config.toml").exists()
     assert not (home / "bin/aiteam-http-headers.py").exists()
 
@@ -167,15 +165,31 @@ def test_codex_home_environment_and_complete_bootstrap(tmp_path, monkeypatch):
     assert "ModuleNotFoundError" not in run.stderr
 
 
-def test_symlink_install_is_refused(tmp_path):
+def test_a_linked_codex_home_is_used_through_the_link(tmp_path):
+    """Maintainer ruling 2026-11-29 (task 0daeae48): the Codex home itself may be a link."""
     module = _module()
     real = tmp_path / "shared"
     real.mkdir()
     home = tmp_path / "codex"
     home.symlink_to(real, target_is_directory=True)
+    module.install(ROOT, home, Path(sys.executable), dry_run=False)
+    assert (real / "hooks" / module.OBSERVER_DIRNAME / module.META_NAME).is_file()
+    assert (real / "hooks.json").is_file() and (real / "config.toml").is_file()
+    assert module.uninstall(ROOT, home, Path(sys.executable), dry_run=False) == 0
+    assert not (real / "hooks" / module.OBSERVER_DIRNAME / module.META_NAME).exists()
+
+
+def test_a_link_below_the_codex_home_is_refused(tmp_path):
+    """The hook files, receipt and registration are one transaction: a linked level below the home stops it."""
+    module = _module()
+    home = tmp_path / "codex"
+    home.mkdir()
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (home / "hooks").symlink_to(elsewhere, target_is_directory=True)
     with pytest.raises(RuntimeError, match="符号链接"):
         module.main(["install", "--codex-home", str(home)])
-    assert list(real.iterdir()) == []
+    assert list(elsewhere.iterdir()) == []
 
 
 def test_fresh_command_quotes_apostrophe_and_space_in_install_path(tmp_path):

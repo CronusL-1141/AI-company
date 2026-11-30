@@ -154,7 +154,7 @@ def _build_dispatch_plan(
         # 三处修正（2026-07-27 CC 工具面对齐）：
         #   ① 去 team_name —— CC v2.1.219 标注 Deprecated 且忽略（会话单一隐式团队），
         #      OS 侧归属由 SubagentStart 自动收编负责；
-        #   ② 兜底模板 software-engineer 在 25 个 plugin/agents 模板里**不存在**，
+        #   ② 兜底模板 software-engineer 在 plugin/agents 里**不存在**，
         #      照此 spawn 必失败 —— 换 CC 内置的 general-purpose（一定可用）；
         #   ③ 显式写 model —— 不写则参会 agent 静默继承主会话模型。
         subagent_type = agent_template or FALLBACK_SUBAGENT_TYPE
@@ -198,7 +198,7 @@ def register(mcp):
         Supports two participant formats:
         1. Legacy (strings): participants=["arch-lead", "backend-arch"]
            Returns dispatch_plan with empty launch_call + deprecation warning.
-        2. Structured (dicts): participants=[{"name": "arch-lead", "agent_template": "software-architect",
+        2. Structured (dicts): participants=[{"name": "arch-lead", "agent_template": "architect",
            "role": "负责评估架构方案", "context_files": ["docs/arch.md"], "expected_output": "三段式"}]
            Returns dispatch_plan with fully populated launch_call.params ready to paste into Agent tool.
 
@@ -519,8 +519,8 @@ def register(mcp):
         file_path: str,
         change_description: str,
         team_id: str = "",
-        advocate: str = "backend-architect",
-        critic: str = "code-reviewer",
+        advocate: str = "debate-advocate",
+        critic: str = "debate-critic",
         judge: str = "",
     ) -> dict[str, Any]:
         """Start a debate-style code review for a specific file or change.
@@ -538,8 +538,8 @@ def register(mcp):
             file_path: Path to the file being reviewed (relative or absolute)
             change_description: Brief description of what changed and why
             team_id: Team ID or name (optional, auto-uses active team if empty)
-            advocate: Agent defending the implementation (default: backend-architect)
-            critic: Agent challenging the implementation (default: code-reviewer)
+            advocate: Agent defending the implementation (default: debate-advocate)
+            critic: Agent challenging the implementation (default: debate-critic)
             judge: Agent rendering the verdict (default: team-lead)
 
         Returns:

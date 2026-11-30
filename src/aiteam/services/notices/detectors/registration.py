@@ -55,9 +55,17 @@ def real_dir(cwd: str) -> str:
         return cwd.replace("\\", "/").rstrip("/") or "/"
 
 
+DIR_SCOPE_PREFIX = "dir:"
+
+
 def dir_scope(real: str) -> str:
-    """Pseudo project id for notices bound to an unregistered folder."""
-    return f"dir:{real}"
+    """Pseudo project id for notices bound to one folder (E07's unregistered folder)."""
+    return f"{DIR_SCOPE_PREFIX}{real}"
+
+
+def scope_folder(project_id: str) -> str:
+    """The folder a ``dir_scope`` project id stands for; "" for a real project id or none."""
+    return project_id[len(DIR_SCOPE_PREFIX):] if project_id.startswith(DIR_SCOPE_PREFIX) else ""
 
 
 def match_project(real: str, projects: list) -> str:

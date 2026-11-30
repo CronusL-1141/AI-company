@@ -35,24 +35,6 @@ if __name__ == "__main__":
 # The distribution name in pyproject.toml; the import package is aiteam.
 DIST_NAME = "ai-team-os"
 
-# The 25 agent templates installed by AI Team OS (mirrors plugin/agents/).
-# Keep in sync with plugin/agents/*.md - test_install_assets.py asserts parity.
-AGENT_TEMPLATES = [
-    "debate-advocate.md", "debate-critic.md",
-    "engineering-ai-engineer.md", "engineering-backend-architect.md",
-    "engineering-code-reviewer.md", "engineering-database-optimizer.md",
-    "engineering-devops-automator.md", "engineering-frontend-developer.md",
-    "engineering-git-workflow-master.md", "engineering-mcp-builder.md",
-    "engineering-mobile-developer.md", "engineering-rapid-prototyper.md",
-    "engineering-security-engineer.md", "engineering-software-architect.md",
-    "engineering-sre.md", "management-project-manager.md",
-    "management-tech-lead.md", "specialized-workflow-architect.md",
-    "support-meeting-facilitator.md", "support-technical-writer.md",
-    "team-member.md",
-    "testing-api-tester.md", "testing-bug-fixer.md",
-    "testing-performance-benchmarker.md", "testing-qa-engineer.md",
-]
-
 # The skill directories installed under ~/.claude/skills/ (mirrors plugin/skills/).
 # Keep in sync with plugin/skills/ - test_install_assets.py asserts parity.
 SKILL_NAMES = [
@@ -314,21 +296,30 @@ def remove_mcp_from_claude_json(dry_run: bool) -> None:
 
 
 def remove_agent_templates(dry_run: bool) -> None:
-    """Delete our agent templates from the config folder's agents/."""
+    """Delete our agent templates from the config folder's agents/: only bytes the OS shipped.
+
+    The template ledger (plugin/config/agent-template-ledger.json) says what the OS
+    ever shipped under each name, retired templates included. A file under one of
+    those names with other bytes was edited by the user, or is their own file with
+    that name: it is kept and named. Without a readable ledger nothing is removed.
+    """
     print("\n[STEP 5] Remove agent templates")
     agents_dir = _config_dir() / "agents"
-    if not agents_dir.exists():
-        print(f"[SKIP]   {agents_dir}/ (not found)")
+    ledgers = _installer()._template_ledger()
+    tree = ledgers.shipped_tree(ROOT / "plugin")  # the templates this uninstaller's own tree ships
+    try:
+        ledger = ledgers.load(tree.ledger)
+    except ledgers.LedgerError as exc:
+        print(f"[SKIP]   {agents_dir}/: {exc}; no template removed")
         return
-
-    removed = 0
-    for name in AGENT_TEMPLATES:
-        path = agents_dir / name
-        if path.exists():
-            if not dry_run:
-                path.unlink()
-            removed += 1
-    print(f"[REMOVE] {removed} agent template(s)")
+    copies = ledgers.classify(agents_dir, tree.agents, ledger, root=agents_dir.parent)
+    removed = [copy for copy in copies if copy.removable]  # design §10.4 B: current and stale go
+    for copy in removed:
+        if not dry_run:
+            ledgers.managed_paths.unlink(agents_dir.parent, copy.installed)
+    for tag, text in ledgers.kept_lines(copies):
+        print(f"[{tag}]   {text}")
+    print(f"[REMOVE] {len(removed)} agent template(s)")
 
 
 def remove_skills(dry_run: bool) -> None:

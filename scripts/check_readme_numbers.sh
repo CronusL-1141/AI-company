@@ -32,6 +32,13 @@
 #      总数一致不能证明明细一致；新增工具后曾漏改 default/task/analytics 三处。
 #   ⑨ 双语 INSTALL：完整 MCP 工具集数量 = 真实注册总数；每份必须有唯一声明锚点。
 #      分组/只读档是配置子集，不作为完整工具集总数的真相源。
+#   ⑩ Agent 模板数: "N agent templates" / "N 个 Agent 模板"（可带 "Claude Code"）
+#      = plugin/agents/*.md 文件数（硬等式），双语 README、plugin/README.md 与 plugin.json 的 description
+#      逐份核，每份至少一处。此前
+#      模板数没有任何机检，「25」在双语 README 里写了 12 处，模板集改版时全靠人找。
+#   ⑪ 声明最小权限的模板数: "M of the N agent templates declare least privilege" /
+#      "N 个 Agent 模板中有 M 个声明最小权限" 的 M = frontmatter 带 disallowedTools 的
+#      分发模板数（硬等式），双语 README 各至少一处。旧句子点名列模板，改版后名单与数字一起烂。
 #
 # 用法: bash scripts/check_readme_numbers.sh   （仓库根目录执行；CI 与本地通用）
 # 退出码: 0=全过, 1=有漂移
@@ -293,6 +300,48 @@ for path in ('README.md', 'README.zh-CN.md'):
     if not profile_found or table_defaults != DEFAULT_TOOLSETS:
         fails.append(f'{path}: toolset default markers/members are missing or differ from registry')
 
+# ⑩ ⑪ Agent 模板数与声明最小权限的模板数，真相源是 plugin/agents 本身（生产解析器读 frontmatter）。
+from aiteam.services.agent_template_registry import PLUGIN_AGENTS_DIR, parse_template
+
+shipped_templates = [parse_template(p) or {} for p in sorted(PLUGIN_AGENTS_DIR.glob('*.md'))]
+template_count = len(shipped_templates)
+restricted_count = sum(1 for meta in shipped_templates if meta.get('disallowedTools'))
+RE_TEMPLATES = re.compile(r'(\d[\d,]*)\**\s*(?:Claude Code\s+)?[Aa]gent\s+templates\b'
+                          r'|(\d[\d,]*)\**\s*个\s*(?:Claude Code\s*)?Agent\s*模板')
+RE_RESTRICTED = re.compile(r'(\d+)\**\s*of the\s*\**\d+\**\s*agent templates declare least privilege'
+                           r'|中有\s*\**(\d+)\**\s*个声明最小权限')
+# Each document carries its own claims: one README's anchor does not cover another that lost its own.
+TEMPLATE_DOCS = {'README.md': True, 'README.zh-CN.md': True, 'plugin/README.md': False}  # doc: has least-privilege line
+for path, wants_restricted in TEMPLATE_DOCS.items():
+    template_claims = restricted_claims = 0
+    for number, line in enumerate(Path(path).read_text(encoding='utf-8').splitlines(), 1):
+        for m in RE_TEMPLATES.finditer(line):
+            template_claims += 1
+            n = int((m.group(1) or m.group(2)).replace(',', ''))
+            if n != template_count:
+                fails.append(f'{path}:{number}: Agent 模板数声明 "{m.group(0).strip()}" ≠ '
+                             f'plugin/agents/*.md 实测 {template_count}')
+        for m in RE_RESTRICTED.finditer(line):
+            restricted_claims += 1
+            n = int(m.group(1) or m.group(2))
+            if n != restricted_count:
+                fails.append(f'{path}:{number}: 声明最小权限的模板数 "{m.group(0).strip()}" ≠ '
+                             f'带 disallowedTools 的分发模板实测 {restricted_count}')
+    if template_claims == 0:
+        fails.append(f'{path}: 找不到 "N agent templates" / "N 个 Agent 模板" 声明——模板数锚点丢失')
+    if wants_restricted and restricted_claims == 0:
+        fails.append(f'{path}: 找不到最小权限模板数声明（"M of the N agent templates declare least privilege"'
+                     f' / "N 个 Agent 模板中有 M 个声明最小权限"）——锚点丢失')
+
+# plugin.json's description is the marketplace page's line: the same template count, at least once.
+desc_claims = list(RE_TEMPLATES.finditer(plugin_desc))
+if not desc_claims:
+    fails.append('plugin/.claude-plugin/plugin.json: description 里找不到 "N agent templates" 声明——模板数锚点丢失')
+for m in desc_claims:
+    if int((m.group(1) or m.group(2)).replace(',', '')) != template_count:
+        fails.append(f'plugin/.claude-plugin/plugin.json: description 声明 "{m.group(0).strip()}" ≠ '
+                     f'plugin/agents/*.md 实测 {template_count}')
+
 if fails:
     for f in fails:
         print(f'❌ {f}')
@@ -306,5 +355,6 @@ print(f'✅ README / INSTALL 数字机检通过（双语）: 版本 v{version} �
       f' · 页面 {pages} · REST 端点 {rest if rest is not None else "?"}{skip_rest}'
       f' · 机检不变量 {invariants} · 规则 {rules if rules is not None else "?"}{skip_rules}'
       f' · 测试声明 ≤ {tests if tests is not None else "?"}{skip}'
-      f' · toolset {len(group_counts)}/{len(module_names)} modules/default {default_count}')
+      f' · toolset {len(group_counts)}/{len(module_names)} modules/default {default_count}'
+      f' · Agent 模板 {template_count}（最小权限 {restricted_count}）')
 PYEOF

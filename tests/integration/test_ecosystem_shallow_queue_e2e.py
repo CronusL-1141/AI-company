@@ -6,7 +6,7 @@ Walks a brand-new repo through the full chain:
      the on_new_profile hook (Scanner -> Worker bridge).
   2. The hook calls EcosystemShallowQueueWorker.enqueue_repo, which
      creates a deep_review row in RUNNING + builds a dispatch prompt.
-  3. We simulate the ai-engineer sub-agent finishing by directly
+  3. We simulate the researcher sub-agent finishing by directly
      calling the same code path the apply_summary MCP tool uses
      (update_profile_shallow_summary + update_deep_review_stage).
   4. Verify stage_status flips to SHALLOW_DONE and the summary is
@@ -149,7 +149,7 @@ async def test_stage0_e2e_new_repo_to_summary_completed(
     assert "anthropics/claude-code" in review.dispatch_prompt
     assert "200-400" in review.dispatch_prompt
 
-    # 3. Simulate the ai-engineer sub-agent producing a summary; this is
+    # 3. Simulate the researcher sub-agent producing a summary; this is
     #    the exact code path the apply_summary MCP tool / API endpoint
     #    invokes. We avoid spinning a TestClient by hitting the layer
     #    underneath (storage helpers + stage advance).

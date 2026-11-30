@@ -21,12 +21,13 @@ import re
 import shlex
 import shutil
 import socket
+import stat
 import subprocess
 import sys
-import tempfile
 import tomllib
 import types
 import urllib.request
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -40,39 +41,36 @@ if __name__ == "__main__":
 from aiteam.clock import utc_now  # noqa: E402
 
 
-def _load_session_env() -> types.ModuleType:
-    """The scrub function from this script's own tree, not from an installed aiteam.
+def _load_tree_module(relative: str, name: str) -> types.ModuleType:
+    """A module from this script's own tree, not from an installed aiteam.
 
-    The interpreter's installed aiteam may be another checkout or version; what a
-    launched API must not inherit is decided by the tree the script belongs to.
-    Compiled from source, so loading it leaves no __pycache__ in the tree.
+    The interpreter's installed aiteam may be another checkout or version: what a
+    launched API must not inherit (session_env), where the folders are (hook_core)
+    and how files land in them (managed_paths) are decided by the tree the script
+    belongs to. Compiled from source, so loading leaves no __pycache__ in the tree.
     """
-    path = ROOT / "src" / "aiteam" / "session_env.py"
-    module = types.ModuleType("aiteam_session_env")
-    module.__file__ = str(path)
-    exec(compile(path.read_bytes(), str(path), "exec"), module.__dict__)
-    return module
-
-
-scrub_session_env = _load_session_env().scrub_session_env
-
-
-def _load_paths() -> types.ModuleType:
-    """The path section (hook_core) from this script's own tree, for the same reason as above."""
-    path = ROOT / "src" / "aiteam" / "hooks" / "hook_core.py"
-    module = types.ModuleType("aiteam_adapter_hook_core")
+    path = ROOT / "src" / "aiteam" / relative
+    module = types.ModuleType(name)
     module.__file__ = str(path)
     sys.modules[module.__name__] = module
     exec(compile(path.read_bytes(), str(path), "exec"), module.__dict__)
     return module
 
 
-_paths = _load_paths()
+scrub_session_env = _load_tree_module("session_env.py", "aiteam_session_env").scrub_session_env
+_paths = _load_tree_module("hooks/hook_core.py", "aiteam_adapter_hook_core")
+# Every write, backup and delete under the Codex home goes through this: nothing at or under a link.
+_managed = _load_tree_module("services/managed_paths.py", "aiteam_adapter_managed_paths")
+# Whether the install receipt can be used: the one rule, shared with E13.
+_receipts = _load_tree_module("services/codex_receipt.py", "aiteam_adapter_codex_receipt")
 
 CODEX_DIR = ROOT / "plugin" / "harness" / "codex"
 OBSERVER_DIRNAME = "ai-team-os-observer"
 MANIFEST_NAME = "hooks.json"
 META_NAME = ".aiteam-codex-install.json"
+# Codex role files composed from the agent template sources (scripts/gen_agent_templates.py).
+AGENT_SOURCE = Path("plugin") / "harness" / "codex" / "agents"
+AGENTS_DIRNAME = "agents"
 
 
 def _surface(repo_root: Path):
@@ -99,34 +97,61 @@ def _sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def _atomic_json(path: Path, document: dict[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, temporary = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as stream:
-            json.dump(document, stream, ensure_ascii=False, indent=2)
-            stream.write("\n")
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.replace(temporary, path)
-    except BaseException:
-        try:
-            Path(temporary).unlink()
-        except OSError:
-            pass
-        raise
+def _atomic_json(root: Path, path: Path, document: dict[str, Any], mode: int | None = None) -> None:
+    _write_bytes(root, path, _json_bytes(document), mode)
 
 
-def _load_hooks(path: Path) -> dict[str, Any]:
-    if not path.exists():
-        return {"hooks": {}}
+def _refusal(path: Path, seen: Any) -> str:
+    """How a file the adapter cannot use as it is gets named (``seen``: what managed_paths.inspect saw)."""
+    where = f"在符号链接处或其下（用户自己的安排，{_managed.describe_link(seen.link)}）" if seen.link else ""
+    if seen.kind == "unknown":
+        return f"{where}无法判定（读不出），不读也不写: {path}"
+    if seen.kind == "other":
+        return f"{where}不是普通文件，不读也不写: {path}"
+    return f"{where}，OS 不往里写也不删: {path}"
+
+
+def _managed_file(codex_home: Path, path: Path) -> bytes | None:
+    """The bytes of one file the adapter keeps under the Codex home; None when nothing is there.
+
+    Design §10.4 B, the general rule: a read may follow a link, a write or delete never
+    does. So a file at or under the user's link is read through it here (``inspect``
+    with ``follow``); an unreadable file or a non-file raises RuntimeError naming it.
+    Whether the adapter may then write it is ``_writable``'s question.
+    """
+    seen = _managed.inspect(codex_home, path, follow=True)
+    if seen.kind in ("unknown", "other"):
+        raise RuntimeError(_refusal(path, seen))
+    return seen.data if seen.present else None
+
+
+def _user_link(codex_home: Path, path: Path) -> Any:
+    """What ``inspect`` sees at ``path`` when it is at or under the user's link (never written); else None."""
+    seen = _managed.inspect(codex_home, path)
+    return seen if seen.link is not None else None
+
+
+def _load_hooks(codex_home: Path) -> tuple[dict[str, Any], bytes | None]:
+    """(the parsed hooks.json, its bytes or None when there is none)."""
+    path = codex_home / MANIFEST_NAME
+    raw = _managed_file(codex_home, path)
+    if raw is None:
+        return {"hooks": {}}, None
     try:
-        document = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
-        raise RuntimeError(f"Codex hooks.json 无法读取: {path}: {exc}") from exc
+        document = json.loads(raw.decode("utf-8"))
+    except (UnicodeError, json.JSONDecodeError) as exc:
+        linked = _user_link(codex_home, path)
+        where = f"（{_managed.describe_link(linked.link)}）" if linked else ""
+        raise RuntimeError(f"Codex hooks.json 无法读取{where}: {path}: {exc}") from exc
     if not isinstance(document, dict) or not isinstance(document.get("hooks", {}), dict):
         raise RuntimeError(f"Codex hooks.json 结构无效: {path}")
-    return document
+    return document, raw
+
+
+def _config_toml(codex_home: Path) -> str:
+    """config.toml's text ("" when there is none), by the same reader."""
+    raw = _managed_file(codex_home, codex_home / "config.toml")
+    return raw.decode("utf-8") if raw is not None else ""
 
 
 def _installed_manifest(surface: Any, install_dir: Path, interpreter: Path) -> dict[str, list[dict[str, Any]]]:
@@ -160,9 +185,14 @@ def _command_files(group: dict[str, Any]) -> list[str]:
     return names
 
 
-def _is_owned(group: dict[str, Any], install_dir: Path, names: tuple[str, ...]) -> bool:
+def _is_owned(group: dict[str, Any], install_dir: Path) -> bool:
+    """Whether a hooks.json group (or one handler wrapped as one) runs a script of the adapter.
+
+    By the OS's own command signature (design §10.4 B): a handler is the adapter's when
+    its command runs a hook script in the observer folder, whatever its name (a
+    retired hook's registration included) and whether or not a receipt survives.
+    """
     marker = install_dir.resolve()
-    owned = set(names)
     for handler in group.get("hooks", []) if isinstance(group, dict) else []:
         command = handler.get("command") if isinstance(handler, dict) else None
         if not isinstance(command, str):
@@ -171,10 +201,8 @@ def _is_owned(group: dict[str, Any], install_dir: Path, names: tuple[str, ...]) 
             tokens = shlex.split(command)
         except ValueError:
             continue
-        for token in tokens:
-            path = Path(token)
-            if path.suffix == ".py" and path.name in owned and path.parent.resolve() == marker:
-                return True
+        if any(Path(token).suffix in (".py", ".sh") and Path(token).parent.resolve() == marker for token in tokens):
+            return True
     return False
 
 
@@ -190,54 +218,65 @@ def _groups_equivalent(left: list[dict[str, Any]], right: list[dict[str, Any]]) 
     return [_canonical_group(group) for group in left] == [_canonical_group(group) for group in right]
 
 
+def _withdraw(event: str, groups: list[dict[str, Any]], install_dir: Path) -> list[dict[str, Any]]:
+    """``groups`` without the adapter's handlers: only tails are trimmed, and only what the adapter emptied goes.
+
+    Removing an interior slot would move another command into the previous one's
+    position-based trust key, so that is refused. Groups (and so events) that were
+    empty before are the user's and stay as they are.
+    """
+    emptied: set[int] = set()
+    for index in reversed(range(len(groups))):
+        handlers = groups[index].get("hooks", [])
+        trimmed = False
+        while handlers and _is_owned({"hooks": [handlers[-1]]}, install_dir):
+            handlers.pop()
+            trimmed = True
+        if any(_is_owned({"hooks": [handler]}, install_dir) for handler in handlers):
+            raise RuntimeError(f"{event}: 无法安全卸载中间 handler；会移动第三方授信槽位。"
+                               "请先在 Codex 管理界面审阅注册")
+        if trimmed and not handlers:
+            emptied.add(index)
+    kept = len(groups)
+    while kept and kept - 1 in emptied:
+        kept -= 1
+    if any(index < kept for index in emptied):
+        raise RuntimeError(f"{event}: 无法安全卸载中间 group；会移动第三方授信槽位。"
+                           "请先在 Codex 管理界面审阅注册")
+    return groups[:kept]
+
+
 def _merge_hooks(
     document: dict[str, Any], desired: dict[str, list[dict[str, Any]]],
-    install_dir: Path, names: tuple[str, ...], *, remove: bool = False,
+    install_dir: Path, *, remove: bool = False,
 ) -> tuple[dict[str, Any], bool]:
+    """(hooks.json with the adapter's registration added, or withdrawn with ``remove``; whether it changed)."""
     result = copy.deepcopy(document)
     hooks = result.setdefault("hooks", {})
     for event, groups in hooks.items():
         if not isinstance(groups, list):
             raise RuntimeError(f"无效的 Hook 事件列表: {event}")
-        if remove:
-            # Only trim tails. Removing an interior slot transfers another
-            # command into the previous command's position-based trust key.
-            for group in reversed(groups):
-                handlers = group.get("hooks", [])
-                while handlers and _is_owned({"hooks": [handlers[-1]]}, install_dir, names):
-                    handlers.pop()
-                if any(_is_owned({"hooks": [handler]}, install_dir, names) for handler in handlers):
-                    raise RuntimeError(f"{event}: 无法安全卸载中间 handler；会移动第三方授信槽位。"
-                                       "请先在 Codex 管理界面审阅注册")
-            while groups and not groups[-1].get("hooks"):
-                groups.pop()
-            if any(not group.get("hooks") for group in groups):
-                raise RuntimeError(f"{event}: 无法安全卸载中间 group；会移动第三方授信槽位。"
-                                   "请先在 Codex 管理界面审阅注册")
     if remove:
-        result["hooks"] = {event: groups for event, groups in hooks.items() if groups}
-    else:
-        for event, groups in desired.items():
-            current = hooks.setdefault(event, [])
-            present = {name for group in current for handler in group.get("hooks", [])
-                       if _is_owned({"hooks": [handler]}, install_dir, names)
-                       for name in _command_files({"hooks": [handler]})}
-            for group in groups:
-                addition = copy.deepcopy(group)
-                addition["hooks"] = [handler for handler in addition["hooks"]
-                                     if not set(_command_files({"hooks": [handler]})) & present]
-                if addition["hooks"]:
-                    current.append(addition)
+        withdrawn = {event: _withdraw(event, groups, install_dir) for event, groups in hooks.items()}
+        result["hooks"] = {event: groups for event, groups in withdrawn.items() if groups or not hooks[event]}
+        return result, result != document
+    for event, groups in desired.items():
+        current = hooks.setdefault(event, [])
+        present = {name for group in current for handler in group.get("hooks", [])
+                   if _is_owned({"hooks": [handler]}, install_dir)
+                   for name in _command_files({"hooks": [handler]})}
+        for group in groups:
+            addition = copy.deepcopy(group)
+            addition["hooks"] = [handler for handler in addition["hooks"]
+                                 if not set(_command_files({"hooks": [handler]})) & present]
+            if addition["hooks"]:
+                current.append(addition)
     return result, result != document
 
 
-def _backup(path: Path) -> Path | None:
-    if not path.exists():
-        return None
+def _backup(root: Path, path: Path) -> Path | None:
     stamp = utc_now().strftime("%Y%m%dT%H%M%S%fZ")
-    target = path.with_name(f"{path.name}.bak-aiteam-{stamp}")
-    shutil.copy2(path, target)
-    return target
+    return _managed.backup(root, path, f".bak-aiteam-{stamp}")
 
 
 def _metadata(repo_root: Path, install_dir: Path, interpreter: Path, names: tuple[str, ...], *,
@@ -255,59 +294,109 @@ def _metadata(repo_root: Path, install_dir: Path, interpreter: Path, names: tupl
     }
 
 
-def _published_hashes(repo_root: Path, relative: str) -> set[str]:
-    """Recognize byte-identical released files without trusting a missing receipt."""
-    hashes = set()
-    published = repo_root / "plugin/harness/codex/legacy-installed-hashes.json"
-    if published.exists():
-        manifest = json.loads(published.read_text(encoding="utf-8"))
-        if manifest.get("schema") != 1:
-            raise RuntimeError("旧安装摘要清单版本不支持")
-        for release in manifest.get("releases", []):
-            digest = release.get("sha256", {}).get(relative)
-            if isinstance(digest, str) and re.fullmatch(r"[a-f0-9]{64}", digest):
-                hashes.add(digest)
-    try:
-        refs = subprocess.run(
-            ["git", "-C", str(repo_root), "for-each-ref", "--format=%(refname)",
-             "refs/tags", "refs/remotes/origin/master"], capture_output=True, text=True,
-        )
-    except OSError:
-        return hashes
-    for ref in refs.stdout.splitlines():
-        result = subprocess.run(["git", "-C", str(repo_root), "show", f"{ref}:{relative}"],
-                                capture_output=True)
-        if result.returncode == 0:
-            hashes.add(hashlib.sha256(result.stdout).hexdigest())
-    return hashes
-
-
 def _receipt(install_dir: Path) -> dict[str, Any]:
+    """The install receipt, the one proof of what the adapter wrote; ``install_dir`` is ``<home>/hooks/<observer>``.
+
+    Design §10.4 B: whether a receipt can be used is ``codex_receipt.parse``'s answer
+    (E13 takes the same one); one that cannot is no receipt: {} (named on stderr,
+    never mixed into a JSON preview), so nothing is proven the adapter's. Read through
+    the user's link if it is one (reads may follow).
+    """
     path = install_dir / META_NAME
-    value = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
-    if not isinstance(value, dict):
-        raise RuntimeError(f"Codex 安装回执结构无效: {path}")
-    return value
+    try:
+        raw = _managed_file(install_dir.parent.parent, path)
+    except RuntimeError as refused:
+        problem = str(refused)
+    else:
+        if raw is None:
+            return {}
+        value, problem = _receipts.parse(raw)
+        if not problem:
+            return value
+    print(f"安装回执{problem}；按没有回执处理（什么都证明不了）: {path}", file=sys.stderr)
+    return {}
+
+
+def _installed_hashes(receipt: dict[str, Any]) -> dict[str, str]:
+    """{hook file name: sha256} the receipt recorded, retired files included; {} without a receipt."""
+    return {**receipt.get("retired_sha256", {}), **receipt.get("sha256", {})}
 
 
 def _retired_metadata(receipt: dict[str, Any], names: tuple[str, ...]) -> dict[str, Any]:
     """Keep removed distribution entries as an audit ledger, never a delete plan."""
-    previous, retired = receipt.get("files", []), receipt.get("retired_files", [])
-    if not isinstance(previous, list) or not isinstance(retired, list):
-        raise RuntimeError("安装回执的文件/退役记录结构无效，未改动")
-    for name in (*previous, *retired):
-        if (not isinstance(name, str) or not name or Path(name).name != name or "\\" in name
-                or Path(name).suffix not in {".py", ".sh"}):
-            raise RuntimeError("安装回执含无效文件名，无法保留退役追踪，未改动")
-    active_hashes, retired_hashes = receipt.get("sha256", {}), receipt.get("retired_sha256", {})
-    if not isinstance(active_hashes, dict) or not isinstance(retired_hashes, dict):
-        raise RuntimeError("安装回执的摘要记录结构无效，未改动")
-    remaining = sorted((set(previous) | set(retired)) - set(names))
-    known = {**retired_hashes, **active_hashes}
-    for name in remaining:
-        if not isinstance(known.get(name), str) or not re.fullmatch(r"[a-f0-9]{64}", known[name]):
-            raise RuntimeError(f"退役文件缺少可信的原安装摘要，未改动: {name}")
+    known = _installed_hashes(receipt)
+    remaining = sorted({*receipt.get("files", []), *receipt.get("retired_files", [])} - set(names))
     return {"retired_files": remaining, "retired_sha256": {name: known[name] for name in remaining}}
+
+
+def _recorded_agents(receipt: dict[str, Any]) -> tuple[dict[str, str], dict[str, str]]:
+    """(installed, retired) role files the receipt says the adapter wrote: file name -> sha256."""
+    return dict(receipt.get("agents", {})), dict(receipt.get("retired_agents", {}))
+
+
+def _raw_sha256(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _copy_state(codex_home: Path, target: Path, owned: Iterable[str | None], shipped: str | None,
+                ) -> tuple[str, Any]:
+    """(state, what managed_paths.inspect saw) of one file the adapter writes (a hook copy or a role file).
+
+    ``managed_paths.inspect`` and ``copy_state`` (design §10.4 B): linked | missing |
+    unknown | users | current | stale. ``owned`` are the bytes that are the adapter's
+    (what the receipt recorded); update, status and uninstall map the state to an
+    action and never look at the file themselves.
+    """
+    seen = _managed.inspect(codex_home, target)
+    owned_set = {digest for digest in owned if digest}
+    return _managed.copy_state(seen, owned=owned_set, current=shipped, digest=_raw_sha256), seen
+
+
+def _agent_plan(repo_root: Path, codex_home: Path,
+                receipt: dict[str, Any]) -> tuple[dict[Path, bytes], dict[str, Any], list[str]]:
+    """(files to write, receipt fields, warnings) for the Codex role files, by byte ownership.
+
+    A role file is the adapter's when it is missing (it is installed) or still holds
+    the bytes the receipt recorded for that name (in ``agents``, or in
+    ``retired_agents`` for a role shipped again). Anything else under a shipped name
+    is the user's, even the shipped bytes the receipt never recorded: kept, named,
+    left out of the receipt. A role at or under a link (the file, or the agents
+    folder) is the user's arrangement: skipped and named, the rest of the update
+    goes on. A role the adapter no longer ships stays as an audit record
+    (``retired_agents``); update never deletes it, uninstall removes it only while
+    it still has the recorded bytes. The two tables never share a name.
+    """
+    installed, retired = _recorded_agents(receipt)
+    recorded = {**retired, **installed}
+    target_dir = codex_home / AGENTS_DIRNAME
+    pending: dict[Path, bytes] = {}
+    owned: dict[str, str] = {}
+    warnings: list[str] = []
+    linked: list[tuple[Path, Path]] = []
+    shipped = sorted((repo_root / AGENT_SOURCE).glob("*.toml"))
+    for source in shipped:
+        target, content = target_dir / source.name, source.read_bytes()
+        digest = hashlib.sha256(content).hexdigest()
+        state, seen = _copy_state(codex_home, target, [recorded.get(source.name)], digest)
+        if state == "linked":
+            linked.append((target, seen.link))
+        elif state == "unknown":
+            warnings.append(f"无法判定的 Codex 角色文件（读不出），本次不写、其余照常更新: {target}")
+            if source.name in recorded:
+                owned[source.name] = recorded[source.name]  # still tracked: judged again once it can be read
+        elif state == "users":
+            warnings.append(f"保留用户修改或来源未知的 Codex 角色文件，未覆盖: {target}")
+        else:
+            owned[source.name] = digest
+            if state != "current":
+                pending[target] = content
+    warnings += [f"保留在链接处或其下的 Codex 角色文件（用户自己的安排，{_managed.describe_link(link)}），未写入: "
+                 + ", ".join(str(path) for path in paths) for link, paths in _managed.group_links(linked).items()]
+    names = {source.name for source in shipped}
+    retired = {name: digest for name, digest in recorded.items() if name not in names}
+    warnings += [f"保留退役角色追踪: {target_dir / name}；update 不删除，卸载时只在字节仍等于回执时删除"
+                 for name in sorted(retired)]
+    return pending, {"agents": owned, "retired_agents": dict(sorted(retired.items()))}, warnings
 
 
 def _config_text(text: str, values: dict[str, Any], *, remove: set[str] | None = None) -> str:
@@ -369,7 +458,7 @@ def _mcp_plan(repo_root: Path, home: Path, interpreter: Path, explicit_url: str 
     if "startup_timeout_sec" not in server:
         updates["startup_timeout_sec"] = 45
     config = home / "config.toml"
-    original = config.read_text(encoding="utf-8") if config.exists() else ""
+    original = _config_toml(home)
     receipt = _receipt(home / "hooks" / OBSERVER_DIRNAME)
     prior_helper = receipt.get("mcp_installed", {}).get("http_headers_helper")
     if prior_helper and server.get("http_headers_helper") != prior_helper:
@@ -379,30 +468,39 @@ def _mcp_plan(repo_root: Path, home: Path, interpreter: Path, explicit_url: str 
         if key not in original_fields:
             original_fields[key] = {"present": key in server, "value": server.get(key)}
     content = (repo_root / "src/aiteam/mcp/http_headers.py").read_bytes()
-    if helper.exists():
-        installed_hash = _sha256(helper)
-        known = {receipt.get("helper_sha256"), hashlib.sha256(content).hexdigest()}
-        if installed_hash not in known and (
-            receipt or installed_hash not in _published_hashes(repo_root, "src/aiteam/mcp/http_headers.py")
-        ):
-            raise RuntimeError("检测到用户修改或来源未知的 MCP helper；保留并停止更新")
+    installed = _managed_file(home, helper)
+    if installed is not None and hashlib.sha256(installed).hexdigest() != receipt.get("helper_sha256"):
+        raise RuntimeError(f"MCP helper 不是回执记下的那一份（用户修改，或没有回执证明它是 OS 的）；"
+                           f"保留并停止更新: {helper}")
     return {config: _config_text(original, updates).encode(), helper: content}, {
         "mcp_before": original_fields, "mcp_installed": {**receipt.get("mcp_installed", {}), **updates},
         "helper_sha256": hashlib.sha256(content).hexdigest(), "runtime_dir": str(runtime),
     }
 
 
-def _write_bytes(path: Path, content: bytes) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, temporary = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
-    try:
-        with os.fdopen(fd, "wb") as stream:
-            stream.write(content)
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.replace(temporary, path)
-    finally:
-        Path(temporary).unlink(missing_ok=True)
+def _write_bytes(root: Path, path: Path, content: bytes, mode: int | None = None) -> None:
+    _managed.write_bytes(root, path, content, mode=mode)
+
+
+def _restore(root: Path, changed: list[Path], saved: dict[Path, bytes | None], error: BaseException,
+             modes: dict[Path, int] | None = None) -> None:
+    """Put back, item by item, only what a failed transaction did change (``changed``).
+
+    An item that cannot be restored (an I/O error, or now at or under a link) does
+    not stop the others: it is noted on ``error``, the failure being rolled back,
+    and printed, so the caller re-raises one error that names what is left.
+    """
+    for path in changed:
+        content = saved[path]
+        try:
+            if content is None:
+                _managed.unlink(root, path, missing_ok=True)
+            else:
+                _managed.write_bytes(root, path, content, mode=(modes or {}).get(path))
+        except OSError as exc:
+            note = f"回滚未能恢复 {path}: {exc}"
+            error.add_note(note)
+            print(note, file=sys.stderr)
 
 
 def _json_bytes(document: dict[str, Any]) -> bytes:
@@ -440,8 +538,7 @@ def _update_options(codex_home: Path, interpreter: Path | None = None, *,
         # Preserve an existing connection even if the invoking API has a different
         # AITEAM_API_URL. The environment is only a fresh-install fallback.
         if not chosen_url:
-            config = codex_home / "config.toml"
-            data = tomllib.loads(config.read_text(encoding="utf-8")) if config.exists() else {}
+            data = tomllib.loads(_config_toml(codex_home))
             chosen_url = data.get("mcp_servers", {}).get("ai-team-os", {}).get("url")
         chosen_url = _connection(codex_home, chosen_url)[0]
     return {
@@ -452,26 +549,92 @@ def _update_options(codex_home: Path, interpreter: Path | None = None, *,
     }
 
 
+_TRANSACTION = "Hook 副本、回执、注册与 MCP 配置是一个事务"
+
+
+def _check_transaction(codex_home: Path, paths: Iterable[Path]) -> None:
+    """Refuse the whole install or update when one transaction file cannot be read (design §10.4 B).
+
+    Reads follow links, so a file at the user's link is read through it; one that
+    cannot be read or is not a file stops the transaction before anything is planned.
+    Writes are ``_check_writes``'s question. Role files are judged one by one instead
+    (``_agent_plan``).
+    """
+    for path in paths:
+        seen = _managed.inspect(codex_home, path, follow=True)
+        if seen.kind in ("unknown", "other"):
+            raise RuntimeError(f"{_TRANSACTION}，其中一处{_refusal(path, seen)}；整批未写入。"
+                               "修好它的权限，或把它换回普通文件后重试")
+
+
+def _manual_registration(document: dict[str, Any], merged: dict[str, Any]) -> str:
+    """The handler groups the adapter would append to hooks.json, as JSON a user can add by hand."""
+    added = {event: groups[len(document.get("hooks", {}).get(event, [])):]
+             for event, groups in merged.get("hooks", {}).items()}
+    return json.dumps({"hooks": {event: groups for event, groups in added.items() if groups}},
+                      ensure_ascii=False, indent=2)
+
+
+def _check_writes(codex_home: Path, paths: Iterable[Path], *, manual: str = "") -> None:
+    """Refuse the whole transaction when a file it has to write is at or under the user's link.
+
+    The general rule: writes never follow a link. ``manual`` is what to add to
+    hooks.json by hand when that is the file (the registration the adapter would write).
+    """
+    for path in paths:
+        seen = _user_link(codex_home, path)
+        if seen is None:
+            continue
+        how = (f"要用这次的注册，请手动把下面这些组加到链接指向的文件里对应事件的末尾，再重新运行：\n{manual}"
+               if path.name == MANIFEST_NAME and manual else "请把它换回普通文件，或手动同步后重新运行")
+        raise RuntimeError(f"{_TRANSACTION}，要写的{path.name}{_refusal(path, seen)}；整批未写入。{how}")
+
+
+def _preview_targets(codex_home: Path, pending: dict[Path, bytes],
+                     sources: dict[Path, str]) -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
+    """(the files the preview changes, every pending file's before and after digest), read by ``_managed_file``."""
+    changes, state = [], []
+    for path, content in sorted(pending.items(), key=lambda item: str(item[0])):
+        present = _managed_file(codex_home, path)
+        before = hashlib.sha256(present).hexdigest() if present is not None else ""
+        after = hashlib.sha256(content).hexdigest()
+        state.append({"path": str(path), "before_sha256": before, "after_sha256": after})
+        if before != after:
+            changes.append({
+                "path": str(path), "action": "write" if present is not None else "create",
+                "before_sha256": before, "after_sha256": after,
+                "summary": f"{'更新' if present is not None else '创建'} Codex {path.name}",
+                "source": sources.get(path, ""),
+            })
+    return changes, state
+
+
 def _prepare_install(repo_root: Path, codex_home: Path, interpreter: Path, *,
                      api_url: str | None, runtime_dir: Path | None, hooks_only: bool,
                      installed_at: str | None = None,
-                     allow_modified: bool = False) -> tuple[dict[str, Any], dict[Path, bytes]]:
-    """Build a deterministic, complete file transaction without writing anything."""
+                     allow_modified: bool = False) -> tuple[dict[str, Any], dict[Path, bytes], list]:
+    """Build a deterministic, complete file transaction without writing anything.
+
+    Returns (preview, files to write, the physical Codex home the preview saw).
+    """
     surface = _surface(repo_root)
     names = _owned_names(surface)
     source_dir = repo_root / "plugin" / "harness" / "codex" / "hooks"
     install_dir = codex_home / "hooks" / OBSERVER_DIRNAME
     hooks_path = codex_home / MANIFEST_NAME
+    mcp_files = [] if hooks_only else [codex_home / "config.toml", codex_home / "bin/aiteam-http-headers.py"]
+    _check_transaction(codex_home, [*(install_dir / name for name in names), install_dir / META_NAME, hooks_path,
+                                    *mcp_files])
     desired = _installed_manifest(surface, install_dir, interpreter)
-    document = _load_hooks(hooks_path)
+    document, hooks_bytes = _load_hooks(codex_home)
     for groups in document.get("hooks", {}).values():
         for group in groups if isinstance(groups, list) else []:
             for handler in group.get("hooks", []):
                 item = {"hooks": [handler]}
-                if set(_command_files(item)) & set(names) and not _is_owned(item, install_dir, names):
+                if set(_command_files(item)) & set(names) and not _is_owned(item, install_dir):
                     raise RuntimeError("发现旧路径或另一安装目录的同名 Hook；请先在 Codex 管理界面核对，"
                                        "不会自动追加重复注册")
-    merged, registration_changed = _merge_hooks(document, desired, install_dir, names)
+    merged, registration_changed = _merge_hooks(document, desired, install_dir)
     missing = [name for name in names if not (source_dir / name).is_file()]
     if missing:
         raise RuntimeError(f"仓库缺少 Codex 文件: {', '.join(missing)}")
@@ -485,56 +648,47 @@ def _prepare_install(repo_root: Path, codex_home: Path, interpreter: Path, *,
                     ("mcp_before", "mcp_installed", "helper_sha256", "runtime_dir") if key in receipt}
     else:
         pending, mcp_meta = _mcp_plan(repo_root, codex_home, interpreter, api_url, runtime_dir)
-    targets = [install_dir / name for name in names] + [install_dir / META_NAME, hooks_path, *pending]
-    if any(parent.is_symlink() for path in targets for parent in (path, *path.parents)):
-        raise RuntimeError("拒绝写入符号链接安装面；请使用独立 Codex 目录")
-    previous = _installed_hashes(install_dir, source_dir, names)
+    agent_pending, agent_meta, agent_warnings = _agent_plan(repo_root, codex_home, receipt)
+    pending.update(agent_pending)
+    previous = _installed_hashes(receipt)
     modified = []
-    for name in names:
-        path = install_dir / name
-        if path.exists():
-            installed_hash = _sha256(path)
-            known = {previous.get(name), _sha256(source_dir / name)}
-            if installed_hash not in known and (
-                (install_dir / META_NAME).exists()
-                or installed_hash not in _published_hashes(repo_root, f"plugin/harness/codex/hooks/{name}")
-            ):
-                if not allow_modified:
-                    raise RuntimeError(f"检测到用户修改或来源未知的文件，保留并停止更新: {path}")
-                modified.append(str(path))
+    for name in names:  # the receipt alone proves a copy is the adapter's: without one, same bytes are the user's
+        path, shipped = install_dir / name, _sha256(source_dir / name)
+        state, _seen = _copy_state(codex_home, path, [previous.get(name)], shipped)
+        if state == "users":
+            if not allow_modified:
+                why = "安装回执没有记下这一份" if receipt else "没有可用的安装回执，字节相同也证明不了是 OS 装的"
+                raise RuntimeError(f"检测到用户修改或来源未知的文件（{why}），保留并停止更新: {path}。"
+                                   "要由 OS 接管，先把它移走再运行 update；或经对话授权确认预览后覆盖（会先备份）")
+            modified.append(str(path))
     baseline = _baseline(repo_root)
+    # The physical home (realpath, device, inode), bound into state_sha256 below: a home
+    # pointed elsewhere after the preview, even at a byte-equal copy, fails the approval.
+    physical_home = list(_managed.physical_root(codex_home) or ())
     metadata = _metadata(repo_root, install_dir, interpreter, names, baseline=baseline)
     # Updating must not change its preview merely because the clock advanced.
     # An undocumented legacy installation has an unknown installation time.
     metadata["installed_at"] = receipt.get("installed_at", installed_at or "")
     metadata.update(mcp_meta, hooks_only=hooks_only)
     metadata.update(retired_meta)
+    metadata.update(agent_meta)
     pending.update({install_dir / name: (source_dir / name).read_bytes() for name in names})
     pending[install_dir / META_NAME] = _json_bytes(metadata)
-    pending[hooks_path] = (_json_bytes(merged) if registration_changed or not hooks_path.exists()
-                           else hooks_path.read_bytes())
+    pending[hooks_path] = _json_bytes(merged) if registration_changed or hooks_bytes is None else hooks_bytes
     source_paths = {install_dir / name: str(source_dir / name) for name in names}
+    source_paths.update({path: str(repo_root / AGENT_SOURCE / path.name) for path in agent_pending})
     if codex_home / "bin/aiteam-http-headers.py" in pending:
         source_paths[codex_home / "bin/aiteam-http-headers.py"] = str(repo_root / "src/aiteam/mcp/http_headers.py")
-    changes, state = [], []
-    for path, content in sorted(pending.items(), key=lambda item: str(item[0])):
-        before = _sha256(path) if path.exists() else ""
-        after = hashlib.sha256(content).hexdigest()
-        state.append({"path": str(path), "before_sha256": before, "after_sha256": after})
-        if before != after:
-            changes.append({
-                "path": str(path), "action": "write" if path.exists() else "create",
-                "before_sha256": before, "after_sha256": after,
-                "summary": f"{'更新' if path.exists() else '创建'} Codex {path.name}",
-                "source": source_paths.get(path, ""),
-            })
+    changes, state = _preview_targets(codex_home, pending, source_paths)
+    _check_writes(codex_home, [Path(item["path"]) for item in changes], manual=_manual_registration(document, merged))
     options = {"python": str(interpreter), "api_url": api_url or "",
                "runtime_dir": str(runtime_dir or codex_home / "ai-team-os/runtime"), "hooks_only": hooks_only}
     # Also bind unchanged files and effective options: a third-party edit to an
     # otherwise unchanged hooks.json must invalidate an approved transaction.
     baseline["state_sha256"] = hashlib.sha256(json.dumps(
-        {"state": state, "options": options}, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
-    warnings = []
+        {"state": state, "options": options, "codex_home": physical_home},
+        sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+    warnings = list(agent_warnings)
     for name in metadata["retired_files"]:
         warnings.append(f"保留退役追踪: {install_dir / name}；普通 update 和确认更新均不会删除该副本"
                         "或其旧注册声明，请另行核查。")
@@ -553,46 +707,64 @@ def _prepare_install(repo_root: Path, codex_home: Path, interpreter: Path, *,
             "注册声明变化，需要重新授信。" if registration_changed else "注册声明未变化，无需重新授信。"),
         "nothing_to_do": not changes,
     }
-    return preview, {Path(item["path"]): pending[Path(item["path"])] for item in changes}
+    return preview, {Path(item["path"]): pending[Path(item["path"])] for item in changes}, physical_home
 
 
-def _apply_install(preview: dict[str, Any], pending: dict[Path, bytes]) -> dict[str, Any]:
-    saved = {path: path.read_bytes() if path.exists() else None for path in pending}
+def _pinned(codex_home: Path, recorded: list | None = None) -> tuple[Path, Any]:
+    """(the physical home, logical path -> path under it), fixed once for a whole batch.
+
+    The home may be a link (it is resolved here, once); every read, write, backup and
+    restore of the batch then goes to that one physical folder even if the link is
+    pointed elsewhere meanwhile. ``recorded`` is what the preview saw: a home that
+    resolves elsewhere now (a byte-equal copy included) stops the batch.
+    """
+    _managed.make_root(codex_home)  # a fresh install
+    physical = _managed.physical_root(codex_home)
+    if physical is None or (recorded and list(physical) != list(recorded)):
+        raise RuntimeError("Codex 目录在预览后指向了别处（即使内容相同）；请重新预览并确认")
+    root = Path(physical[0])
+    return root, lambda path: root / path.relative_to(codex_home)
+
+
+def _apply_install(codex_home: Path, preview: dict[str, Any], pending: dict[Path, bytes],
+                   recorded_home: list) -> dict[str, Any]:
+    root, physical = _pinned(codex_home, recorded_home)
+    pending = {physical(path): content for path, content in pending.items()}
+    seen = {path: _managed.inspect(root, path) for path in pending}  # judged again, as the preview did
+    for path, state in seen.items():
+        if state.kind not in ("file", "absent"):
+            raise RuntimeError(f"预览之后{_refusal(path, state)}；请重新预览")
+    saved = {path: state.data if state.kind == "file" else None for path, state in seen.items()}
     modes = {}
     for item in preview["targets"]:
-        path = Path(item["path"])
-        if any(parent.is_symlink() for parent in (path, *path.parents)):
-            raise RuntimeError("安装面变为符号链接；请重新预览")
+        path = physical(Path(item["path"]))
         current = hashlib.sha256(saved[path]).hexdigest() if saved[path] is not None else ""
         if current != item["before_sha256"]:
-            raise RuntimeError(f"文件在预览后变化，请重新预览: {path}")
-        mode_source = path if path.exists() else Path(item["source"]) if item["source"] else None
+            raise RuntimeError(f"文件在预览后变化，请重新预览: {item['path']}")
+        mode_source = path if saved[path] is not None else Path(item["source"]) if item["source"] else None
         modes[path] = mode_source.stat().st_mode & 0o7777 if mode_source else 0o600
     # Back up every overwritten file, before the first write. The API records
     # these exact paths in its decision event.
-    backups = {path: _backup(path) for path in pending}
+    backups = {path: _backup(root, path) for path in pending}
+    changed: list[Path] = []  # each write is atomic: a failed one left its file as it was
     try:
-        for path in pending:
-            path.parent.mkdir(parents=True, exist_ok=True)
         for path, content in pending.items():
             if path.name in {META_NAME, MANIFEST_NAME}:
-                _atomic_json(path, json.loads(content))
+                _atomic_json(root, path, json.loads(content), modes[path])
             else:
-                _write_bytes(path, content)
-            path.chmod(modes[path])
+                _write_bytes(root, path, content, modes[path])
+            changed.append(path)
         for item in preview["targets"]:
-            if _sha256(Path(item["path"])) != item["after_sha256"]:
+            if _sha256(physical(Path(item["path"]))) != item["after_sha256"]:
                 raise RuntimeError(f"写入结果与预览不符: {item['path']}")
-    except BaseException:
-        for path, content in saved.items():
-            if content is None:
-                path.unlink(missing_ok=True)
-            else:
-                path.write_bytes(content)
-                path.chmod(modes[path])
+    except BaseException as error:
+        _restore(root, changed, saved, error, modes)
         raise
+    # Reported where the approved paths are (the home as given): the API checks each
+    # backup next to its target, through the same root link the batch was pinned to.
     return {**preview, "mode": "applied", "targets": [
-        {**item, "backup": str(backups[Path(item["path"])]) if backups[Path(item["path"])] else ""}
+        {**item, "backup": str(codex_home / backup.relative_to(root))
+         if (backup := backups[physical(Path(item["path"]))]) else ""}
         for item in preview["targets"]],
     }
 
@@ -616,10 +788,10 @@ def apply_update(repo_root: Path, codex_home: Path, interpreter: Path | None = N
     """
     repo_root, codex_home = repo_root.expanduser().resolve(), codex_home.expanduser().absolute()
     options = _update_options(codex_home, interpreter, api_url=api_url, runtime_dir=runtime_dir, hooks_only=hooks_only)
-    preview, pending = _prepare_install(repo_root, codex_home, allow_modified=True, **options)
+    preview, pending, physical_home = _prepare_install(repo_root, codex_home, allow_modified=True, **options)
     if preview != expected_preview:
         raise RuntimeError("文件、参数或基线在预览后变化，请重新预览并确认")
-    return _apply_install(preview, pending)
+    return _apply_install(codex_home, preview, pending, physical_home)
 
 
 def _print_update(result: dict[str, Any], *, as_json: bool = False) -> None:
@@ -697,10 +869,10 @@ def _record_update(repo_root: Path, codex_home: Path, migration: dict[str, Any] 
 
 def install(repo_root: Path, codex_home: Path, interpreter: Path, *, dry_run: bool,
             api_url: str | None = None, runtime_dir: Path | None = None, hooks_only: bool = False) -> int:
-    preview, pending = _prepare_install(repo_root, codex_home, interpreter, api_url=api_url,
+    preview, pending, physical_home = _prepare_install(repo_root, codex_home, interpreter, api_url=api_url,
                                         runtime_dir=runtime_dir, hooks_only=hooks_only,
                                         installed_at=utc_now().isoformat())
-    _print_update(preview if dry_run else _apply_install(preview, pending))
+    _print_update(preview if dry_run else _apply_install(codex_home, preview, pending, physical_home))
     if not dry_run:
         _prepare_data_dir()
     return 0
@@ -791,137 +963,290 @@ def upgrade(repo_root: Path, codex_home: Path, interpreter: Path | None = None, 
     return 0
 
 
-def status(repo_root: Path, codex_home: Path, interpreter: Path) -> int:
-    surface = _surface(repo_root)
-    names = _owned_names(surface)
-    source_dir = repo_root / "plugin" / "harness" / "codex" / "hooks"
-    install_dir = codex_home / "hooks" / OBSERVER_DIRNAME
-    document = _load_hooks(codex_home / MANIFEST_NAME)
+def _name_aside(judged: list[tuple[str, Path, str, Any]], *, kept: bool) -> None:
+    """Print what status or uninstall (``kept``) leaves alone: one line per link, one per unreadable file.
+
+    ``judged``: (what, path, state, what managed_paths.inspect saw) from ``_copy_state``.
+    """
+    for link, paths in _managed.group_links(
+            (path, seen.link) for _what, path, state, seen in judged if state == "linked").items():
+        print(f"{'保留' if kept else ''}在链接处或其下的文件（用户自己的安排，{_managed.describe_link(link)}）: "
+              + ", ".join(str(path) for path in paths))
+    for what, path, state, _seen in judged:
+        if state == "unknown":
+            print(f"无法判定的{what}（读不出）{'，保留未删' if kept else ''}: {path}")
+
+
+def _registration_problems(surface: Any, codex_home: Path, install_dir: Path, interpreter: Path,
+                           names: tuple[str, ...]) -> tuple[list[str], list[str]]:
+    """(why the registration is not the adapter's, notes); no problems when it is.
+
+    hooks.json is read through ``_load_hooks``, following the user's link (reads may,
+    writes never do): a linked file with the full registration is fine and only noted;
+    one that lacks it is a problem, with the groups to add by hand. A command path
+    under the Codex home is read through ``managed_paths.inspect`` with ``follow``:
+    nothing there is a problem, and so is the user's link that leads nowhere (left as
+    it is, but Codex fails on every call of that hook).
+    """
+    try:
+        document, _raw = _load_hooks(codex_home)
+    except RuntimeError as refused:
+        return [f"注册文件{refused}"], []
+    linked = _user_link(codex_home, codex_home / MANIFEST_NAME)
+    notes = [f"注册文件是你的链接（{_managed.describe_link(linked.link)}），OS 只读不改写"] if linked else []
     desired = _installed_manifest(surface, install_dir, interpreter)
-    installed = [name for name in names if (install_dir / name).is_file()]
-    stale = [name for name in names if (install_dir / name).is_file()
-             and _sha256(source_dir / name) != _sha256(install_dir / name)]
-    missing = [name for name in names if not (install_dir / name).is_file()]
-    registered = any(
-        _is_owned(group, install_dir, names)
-        for groups in document.get("hooks", {}).values() if isinstance(groups, list)
-        for group in groups
-    )
-    current, _ = _merge_hooks(document, desired, install_dir, names)
-    broken = []
+    registered = any(_is_owned(group, install_dir) for groups in document.get("hooks", {}).values()
+                     if isinstance(groups, list) for group in groups)
+    merged = _merge_hooks(document, desired, install_dir)[0]
+    problems = [] if registered and merged == document else [
+        "注册声明不是适配器装的那一份（未登记，或少了 handler）" + (
+            f"；注册文件是你的链接，update 不改写它，请手动把下面这些组加到对应事件的末尾：\n"
+            f"{_manual_registration(document, merged)}" if linked else "；运行 update 补上")]
     for groups in document.get("hooks", {}).values():
         for group in groups if isinstance(groups, list) else []:
             for handler in group.get("hooks", []):
                 if not set(_command_files({"hooks": [handler]})) & set(names):
                     continue
                 for index, token in enumerate(shlex.split(handler["command"])):
-                    if index == 0 or token.endswith(".py"):
-                        if not Path(token).is_file() and not (index == 0 and shutil.which(token)):
-                            broken.append(token)
-    for path in broken:
-        print(f"Hook 命令路径不存在: {path}")
-    registration_ok = current == document and registered and not broken
+                    if not (index == 0 or token.endswith(".py")):
+                        continue
+                    path = Path(token)
+                    seen = (_managed.inspect(codex_home, path, follow=True)
+                            if path.is_absolute() and path.is_relative_to(codex_home) else None)
+                    if seen is not None and seen.link is not None and not seen.present:
+                        problems.append(f"注册的 hook 指向你的链接 {_managed.describe_link(seen.link)}，目标不存在："
+                                        "Codex 每次调用它都会出错。OS 不删也不改这个链接；把它指回存在的文件，"
+                                        "或自己删掉它后运行 update 装回 OS 的副本")
+                    elif (seen.kind == "absent" if seen is not None
+                          else not path.is_file() and not (index == 0 and shutil.which(token))):
+                        problems.append(f"Hook 命令路径不存在: {token}")
+    return problems, notes
+
+
+def status(repo_root: Path, codex_home: Path, interpreter: Path) -> int:
+    """Read-only check of hook copies, registration and role files by the action table (design §10.4 B).
+
+    Only what an update has to fix fails: a shipped hook copy or role that is missing,
+    and a registration that is not the adapter's. An older version, the user's bytes,
+    a link and a file that cannot be determined are counted and named.
+    """
+    surface = _surface(repo_root)
+    names = _owned_names(surface)
+    source_dir = repo_root / "plugin" / "harness" / "codex" / "hooks"
+    install_dir = codex_home / "hooks" / OBSERVER_DIRNAME
+    receipt = _receipt(install_dir)
+    recorded_hooks = _installed_hashes(receipt)
+    hooks = [(" hook 文件", install_dir / name, *_copy_state(codex_home, install_dir / name, [  # the receipt alone
+        recorded_hooks.get(name)], _sha256(source_dir / name))) for name in names]
+    states = [state for _what, _path, state, _seen in hooks]
+    _name_aside(hooks, kept=False)
+    problems, notes = _registration_problems(surface, codex_home, install_dir, interpreter, names)
+    for line in [*notes, *problems]:
+        print(line)
+    present = len(names) - states.count("missing") - states.count("linked")
+    drifted = states.count("stale") + states.count("users")
     print(f"安装目录: {'存在' if install_dir.is_dir() else '缺失'} {install_dir}")
-    print(f"文件: 存在 {len(installed)}/{len(names)}, "
-          f"哈希一致 {len(installed) - len(stale)}/{len(names)}, "
-          f"漂移 {len(stale)}, 缺失 {len(missing)}")
-    print(f"注册: {'已登记（保留定制声明）' if registration_ok else '需要安装或更新'}")
-    return 0 if not stale and not missing and registration_ok else 1
+    print(f"文件: 存在 {present}/{len(names)}, 哈希一致 {present - drifted}/{len(names)}, "
+          f"漂移 {drifted}, 缺失 {states.count('missing')}")
+    print(f"注册: {'需要安装或更新' if problems else '已登记（保留定制声明）'}")
+    installed_agents, retired_agents = _recorded_agents(receipt)
+    recorded = {**retired_agents, **installed_agents}
+    roles = [(" Codex 角色文件", codex_home / AGENTS_DIRNAME / source.name, *_copy_state(
+        codex_home, codex_home / AGENTS_DIRNAME / source.name, [recorded.get(source.name)], _sha256(source)))
+        for source in sorted((repo_root / AGENT_SOURCE).glob("*.toml"))]
+    role_states = [state for _what, _path, state, _seen in roles]
+    _name_aside(roles, kept=False)
+    print(f"角色: {role_states.count('current')}/{len(roles)} 与仓内一致, "
+          f"旧版 {role_states.count('stale')}（更新时刷新）, 用户的 {role_states.count('users')}（保留）, "
+          f"链接 {role_states.count('linked')}（用户自己的安排，跳过）, 无法判定 {role_states.count('unknown')}, "
+          f"缺失 {role_states.count('missing')}")
+    return 0 if "missing" not in states and not problems and "missing" not in role_states else 1
 
 
-def _installed_hashes(install_dir: Path, source_dir: Path, names: tuple[str, ...]) -> dict[str, str]:
-    metadata = install_dir / META_NAME
-    if metadata.exists():
-        data = json.loads(metadata.read_text(encoding="utf-8"))
-        if "sha256" in data:
-            return {**data.get("retired_sha256", {}), **data["sha256"]}
-    return {name: _sha256(source_dir / name) for name in names}
+def _withdrawn_config(codex_home: Path, receipt: dict[str, Any]) -> tuple[str, str] | None:
+    """(config.toml now, as uninstall leaves it): only fields the receipt says the adapter set, still at its value.
+
+    Read through the user's link if it is one (reads may follow); never written there:
+    the change is printed for the user to make, and the file stays as it is. None when
+    it cannot be read: kept, and the helper it may still name stays too.
+    """
+    try:
+        config_text = _config_toml(codex_home)
+    except RuntimeError as refused:
+        print(f"MCP 配置{refused}；保留，MCP helper 一并保留")
+        return None
+    before_fields, installed_fields = receipt.get("mcp_before", {}), receipt.get("mcp_installed", {})
+    if not installed_fields or not config_text:
+        return config_text, config_text
+    server = tomllib.loads(config_text).get("mcp_servers", {}).get("ai-team-os", {})
+    restore, remove = {}, set()
+    for key, value in installed_fields.items():
+        if server.get(key) != value or key not in before_fields:
+            continue
+        prior = before_fields[key]
+        if prior["present"]:
+            restore[key] = prior["value"]
+        else:
+            remove.add(key)
+    # A user-added field in a new server must not be stranded without URL.
+    if "url" in remove and set(server) - remove:
+        print("保留用户修改的 MCP 表及 helper；避免留下缺少连接地址的配置")
+        return config_text, config_text
+    rendered = _config_text(config_text, restore, remove=remove)
+    linked = _user_link(codex_home, codex_home / "config.toml")
+    if linked is not None and rendered != config_text:
+        print(f"MCP 配置{_refusal(codex_home / 'config.toml', linked)}；要撤掉 OS 的 MCP 条目，请手动在 "
+              f"[mcp_servers.ai-team-os] 里删掉 {', '.join(sorted(remove)) or '（无）'}"
+              + (f"，并改回 {json.dumps(restore, ensure_ascii=False)}" if restore else "") + "；MCP helper 一并保留")
+        return config_text, config_text
+    return config_text, rendered
+
+
+def _uninstall_files(repo_root: Path, codex_home: Path, names: tuple[str, ...], receipt: dict[str, Any],
+                     config: tuple[str, str] | None) -> tuple[list[Path], list[tuple[Path, str]]]:
+    """(the files uninstall removes, the files it keeps with why).
+
+    Removed: what the receipt recorded and is still there with those bytes. Every hook
+    copy (retired files included), role file (shipped names too) and the MCP helper is
+    judged by the receipt's rule (design §10.4 B); the rest (a link, the user's bytes,
+    a file that cannot be determined) stays and is named.
+    """
+    install_dir = codex_home / "hooks" / OBSERVER_DIRNAME
+    hashes = _installed_hashes(receipt)
+    installed_agents, retired_agents = _recorded_agents(receipt)
+    roles = {**retired_agents, **installed_agents}
+    role_names = sorted(set(roles) | {source.name for source in (repo_root / AGENT_SOURCE).glob("*.toml")})
+    retired = [name for name in receipt.get("retired_files", []) if isinstance(name, str) and name
+               and Path(name).name == name and "\\" not in name and Path(name).suffix in {".py", ".sh"}]  # as recorded
+    candidates = [(" hook 文件", install_dir / name, hashes.get(name)) for name in dict.fromkeys([*names, *retired])]
+    candidates += [(" Codex 角色文件", codex_home / AGENTS_DIRNAME / name, roles.get(name)) for name in role_names]
+    helper = codex_home / "bin/aiteam-http-headers.py"
+    kept: list[tuple[Path, str]] = []
+    if config is not None and str(helper) not in config[1]:  # the helper goes once nothing names it
+        candidates.append((" MCP helper", helper, receipt.get("helper_sha256")))
+    elif _managed.inspect(codex_home, helper).present:
+        kept.append((helper, "config.toml 仍引用它，或读不出"))
+    judged = [(what, path, *_copy_state(codex_home, path, [recorded], recorded)) for what, path, recorded in candidates]
+    why = {"users": "用户修改或来源未知", "unknown": "读不出"}
+    for what, path, state, seen in judged:
+        if state == "users":
+            print(f"保留用户修改或来源未知的{what}: {path}")
+        if state in why or (state == "linked" and seen.present):
+            kept.append((path, why.get(state) or f"在你的链接处，{_managed.describe_link(seen.link)}"))
+    _name_aside(judged, kept=True)
+    files = [path for _what, path, state, _seen in judged if state == "current"]
+    files += _bytecode_of(codex_home, install_dir, files)
+    receipt_path = install_dir / META_NAME
+    known = {path for _what, path, _recorded in candidates} | {receipt_path, *files}
+    for folder in (install_dir, install_dir / _BYTECODE):  # plain folders only: name what else is left there
+        if _managed.inspect(codex_home, folder) == _managed.Seen("other"):
+            kept += [(path, "回执里没有它，OS 证明不了是自己的") for path in sorted(folder.iterdir())
+                     if path not in known and path != install_dir / _BYTECODE]
+    seen = _managed.inspect(codex_home, receipt_path)
+    if seen.link is not None and seen.present:
+        kept.append((receipt_path, f"在你的链接处，{_managed.describe_link(seen.link)}"))
+    elif seen.kind == "file" and receipt:  # withdrawn with the registration
+        files.append(receipt_path)
+    elif seen.kind != "absent":
+        kept.append((receipt_path, "回执读不出或无效，什么都证明不了"))
+    return files, kept
+
+
+_BYTECODE = "__pycache__"
+
+
+def _bytecode_of(codex_home: Path, install_dir: Path, removed: list[Path]) -> list[Path]:
+    """Python's compiled caches of the hook scripts uninstall removes: derived from them, they go with them.
+
+    Codex runs the hooks with Python, which writes ``__pycache__/<stem>.<tag>.pyc``
+    next to the modules they import. Only plain files of a removed script's stem in a
+    plain ``__pycache__`` folder count; anything else there stays and is named.
+    """
+    folder = install_dir / _BYTECODE
+    if _managed.inspect(codex_home, folder) != _managed.Seen("other"):
+        return []
+    stems = {path.stem for path in removed if path.parent == install_dir and path.suffix == ".py"}
+    return [path for path in sorted(folder.iterdir()) if path.suffix == ".pyc" and path.name.split(".", 1)[0] in stems
+            and _managed.inspect(codex_home, path).kind == "file"]
+
+
+def _print_kept(kept: list[tuple[Path, str]], *, dry_run: bool) -> None:
+    """The files uninstall leaves behind, and how to remove them by hand."""
+    if not kept:
+        return
+    print(f"{'卸载后会保留' if dry_run else '保留下来'}的文件（{len(kept)} 个，OS 没有删）：")
+    for path, why in kept:
+        print(f"  {path}（{why}）")
+    print("不要了就手动删除（例如 rm <路径>）；在链接处的是你自己的安排，删链接本身还是它指向的文件由你决定")
 
 
 def uninstall(repo_root: Path, codex_home: Path, interpreter: Path, *, dry_run: bool) -> int:
-    surface = _surface(repo_root)
-    names = _owned_names(surface)
+    """Withdraw the registration, the MCP entry and every file the receipt proves is the adapter's.
+
+    Like the hook transaction, all or nothing on the registration: when hooks.json
+    cannot be read, or the OS registration has to come out of a hooks.json that is the
+    user's link (writes never follow one), the whole uninstall is refused with what to
+    do by hand, since removing the copies would leave a registration pointing at
+    nothing. Anything else that is not provably the adapter's stays and is listed at
+    the end; the rest goes on.
+    """
+    names = _owned_names(_surface(repo_root))
     install_dir = codex_home / "hooks" / OBSERVER_DIRNAME
     hooks_path = codex_home / MANIFEST_NAME
-    if any(path.is_symlink() for path in (codex_home, codex_home / "hooks", install_dir, hooks_path)):
-        raise RuntimeError("拒绝卸载符号链接安装面")
-    document = _load_hooks(hooks_path)
-    merged, changed = _merge_hooks(document, {}, install_dir, names, remove=True)
-    source_dir = repo_root / "plugin/harness/codex/hooks"
-    hashes = _installed_hashes(install_dir, source_dir, names)
-    files = []
-    for name in names:
-        path = install_dir / name
-        if path.is_file() and not path.is_symlink() and _sha256(path) == hashes.get(name):
-            files.append(path)
-        elif path.exists():
-            print(f"保留用户修改或来源未知的文件: {path}")
-    metadata = install_dir / META_NAME
+    try:
+        document, _raw = _load_hooks(codex_home)
+    except RuntimeError as refused:
+        raise RuntimeError(f"卸载要先撤掉注册，但{refused}；整批未改动。修好它的权限或内容后重新运行卸载，"
+                           f"或手动删掉其中命令指向 {install_dir} 的 handler 后再运行") from None
+    merged, changed = _merge_hooks(document, {}, install_dir, remove=True)
+    linked = _user_link(codex_home, hooks_path)
+    if changed and linked is not None:
+        commands = [handler["command"] for groups in document.get("hooks", {}).values() if isinstance(groups, list)
+                    for group in groups for handler in group.get("hooks", [])
+                    if _is_owned({"hooks": [handler]}, install_dir)]
+        raise RuntimeError(f"卸载要撤掉注册，但注册文件{_refusal(hooks_path, linked)}；整批未改动。请手动在链接指向的"
+                           f"文件里删掉下面这些 handler，再重新运行卸载：\n" + "\n".join(commands))
     receipt = _receipt(install_dir)
-    config = codex_home / "config.toml"
-    helper = codex_home / "bin/aiteam-http-headers.py"
-    config_text = config.read_text(encoding="utf-8") if config.exists() else ""
-    rendered = config_text
-    before_fields = receipt.get("mcp_before", {})
-    installed_fields = receipt.get("mcp_installed", {})
-    if installed_fields and config.exists():
-        server = tomllib.loads(config_text).get("mcp_servers", {}).get("ai-team-os", {})
-        restore, remove = {}, set()
-        for key, value in installed_fields.items():
-            if server.get(key) != value or key not in before_fields:
-                continue
-            prior = before_fields[key]
-            if prior["present"]:
-                restore[key] = prior["value"]
-            else:
-                remove.add(key)
-        # A user-added field in a new server must not be stranded without URL.
-        remaining = set(server) - remove
-        if "url" in remove and remaining:
-            print("保留用户修改的 MCP 表及 helper；避免留下缺少连接地址的配置")
-        else:
-            rendered = _config_text(config_text, restore, remove=remove)
-    if (helper.is_file() and not helper.is_symlink()
-            and _sha256(helper) == receipt.get("helper_sha256") and str(helper) not in rendered):
-        files.append(helper)
-    if any(parent.is_symlink() for path in (config, helper, metadata) for parent in (path, *path.parents)):
-        raise RuntimeError("拒绝卸载符号链接安装面")
-    if metadata.exists():
-        files.append(metadata)
+    config = _withdrawn_config(codex_home, receipt)
+    files, kept = _uninstall_files(repo_root, codex_home, names, receipt, config)
     print(f"将移除注册组: {'是' if changed else '否'}")
     print(f"将移除文件: {', '.join(str(path) for path in files) if files else '无'}")
     if dry_run:
+        _print_kept(kept, dry_run=True)
         return 0
-    targets = [hooks_path, config, *files]
-    saved = {path: path.read_bytes() if path.exists() else None for path in targets}
+    root, physical = _pinned(codex_home)  # the writes and deletes below stay in this one folder
+    hooks_file, config_file, doomed = (physical(hooks_path), physical(codex_home / "config.toml"),
+                                       [physical(path) for path in files])
+    targets = [hooks_file, config_file, *doomed]
+    saved = {path: (state.data if (state := _managed.inspect(root, path)).kind == "file" else None)
+             for path in targets}
+    modes = {path: stat.S_IMODE(path.stat().st_mode) for path in targets if saved[path] is not None}
+    done: list[Path] = []  # each write or delete is atomic: a failed one left its file as it was
     try:
         if changed:
-            backup = _backup(hooks_path)
-            _atomic_json(hooks_path, merged)
+            backup = _backup(root, hooks_file)
+            _atomic_json(root, hooks_file, merged)
+            done.append(hooks_file)
             print(f"已更新注册文件（备份: {backup or '无'}）")
-        if rendered != config_text:
-            _backup(config)
-            _write_bytes(config, rendered.encode())
-        for path in files:
-            path.unlink(missing_ok=True)
-    except BaseException:
-        for path, content in saved.items():
-            if content is None:
-                path.unlink(missing_ok=True)
-            else:
-                path.write_bytes(content)
+        if config is not None and config[1] != config[0]:
+            _backup(root, config_file)
+            _write_bytes(root, config_file, config[1].encode())
+            done.append(config_file)
+        for path in doomed:
+            _managed.unlink(root, path, missing_ok=True)
+            done.append(path)
+    except BaseException as error:
+        _restore(root, done, saved, error, modes)
         raise
-    try:
-        install_dir.rmdir()
-    except OSError:
-        pass
+    for folder in (install_dir / _BYTECODE, install_dir, codex_home / AGENTS_DIRNAME):
+        _managed.remove_empty_dir(root, physical(folder))  # only a plain folder with nothing of the user's left
     print("已移除 Codex 适配器文件与注册；共享 API、数据库和 Claude 文件未改动")
+    _print_kept(kept, dry_run=False)
     return 0
 
 
 def _connection(codex_home: Path, explicit_url: str | None) -> tuple[str, dict[str, Any]]:
-    config = codex_home / "config.toml"
-    data = tomllib.loads(config.read_text(encoding="utf-8")) if config.exists() else {}
+    data = tomllib.loads(_config_toml(codex_home))
     mcp = data.get("mcp_servers", {}).get("ai-team-os", {})
     url = explicit_url or os.environ.get("AITEAM_API_URL") or mcp.get("url")
     if not url:
@@ -1101,8 +1426,8 @@ def main(argv: list[str] | None = None) -> int:
         else:
             # A plain CLI update is not approval to overwrite user edits.
             resolved = _update_options(codex_home, interpreter, **options)
-            safe_preview, pending = _prepare_install(repo_root, codex_home, **resolved)
-            result = _apply_install(safe_preview, pending)
+            safe_preview, pending, physical_home = _prepare_install(repo_root, codex_home, **resolved)
+            result = _apply_install(codex_home, safe_preview, pending, physical_home)
             if not args.json:
                 _record_update(repo_root, codex_home, migration)
         _print_update(result, as_json=args.json)

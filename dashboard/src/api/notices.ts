@@ -32,6 +32,8 @@ export interface NoticeItem {
   user_line: string;
   action: string;
   project_id: string;
+  /** The folder a folder-scoped notice is about (E07); "" otherwise. */
+  folder?: string;
   session_id: string;
   host: '' | 'cc' | 'codex';
   source: string;

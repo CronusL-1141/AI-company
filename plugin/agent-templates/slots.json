@@ -1,0 +1,10 @@
+{
+  "_comment": "槽位 id 是项目填充文件依赖的接口：只增不删。新增槽位同批登记进 frozen；改名把旧名到新名登记进 aliases 并保留至少一个版本；删除是减法，要裁定。I35 核对。",
+  "frozen": {
+    "architect": ["brief", "rules", "handoff"],
+    "builder": ["brief", "worktree", "switches", "rules", "commit", "verify", "handoff"],
+    "researcher": ["brief", "rules", "handoff"],
+    "reviewer": ["brief", "probe", "basis", "verify", "switches", "checks", "handoff"]
+  },
+  "aliases": {}
+}

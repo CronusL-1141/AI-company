@@ -64,6 +64,8 @@ docs/*
 # 子 agent 执行泳道（展示单位、读模型接口、派工记录采集、与 workflow 泳道的兼容）的规格来源
 !docs/subagent-execution-lanes-design.md
 !docs/usage-overview-design.md
+# 分发 agent 模板 v2（模板集、小步重构口径、安装归属判定、Codex 生成）的规格来源
+!docs/agent-templates-v2-design.md
 
 # Node (Dashboard)
 dashboard/node_modules/
@@ -127,3 +129,6 @@ aiteam.db
 
 # in-repo git worktrees (multi-session isolation, see CLAUDE.md 多会话并行纪律)
 .worktrees/
+
+# Built into wheels only (pyproject force-include); never in a checkout.
+src/aiteam/_shipped/

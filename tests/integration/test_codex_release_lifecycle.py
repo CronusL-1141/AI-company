@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import importlib.util
 import io
 import json
@@ -133,12 +132,7 @@ def test_real_published_no_receipt_upgrade_keeps_custom_registration(sandbox, ar
     if revision.returncode:
         pytest.skip("release migration requires the local v1.13.1 Git tag")
     assert revision.stdout.strip() == RELEASE_SHA
-    manifest = json.loads((ROOT / "plugin/harness/codex/legacy-installed-hashes.json").read_text())
-    release = next(item for item in manifest["releases"] if item["version"] == "v1.13.1")
-    assert release["source_commit"] == RELEASE_SHA
-    for name, digest in release["sha256"].items():
-        content = subprocess.check_output(["git", "show", f"{RELEASE_SHA}:{name}"], cwd=ROOT)
-        assert hashlib.sha256(content).hexdigest() == digest
+    # The old copies and their manifest come from the release tag itself (no hash list ships any more).
     archive = subprocess.run(["git", "archive", RELEASE_SHA, "plugin/harness/codex"], cwd=ROOT,
                              capture_output=True, check=True).stdout
     old = info["tmp"] / "published-v1.13.1"
@@ -178,6 +172,17 @@ def test_real_published_no_receipt_upgrade_keeps_custom_registration(sandbox, ar
     options = ["--hooks-only"] if hooks_only else []
     before_hook = (observer / "session_bootstrap_codex.py").read_bytes()
     assert before_hook != (ROOT / "plugin/harness/codex/hooks/session_bootstrap_codex.py").read_bytes()
+    # Design §10.4 B: only a receipt proves a copy is the adapter's. The release's own bytes
+    # without one are kept as the user's: the update refuses as a whole and touches nothing.
+    copies = {path: path.read_bytes() for path in observer.iterdir()}
+    hooks_before = hooks.read_bytes()
+    refused = adapter(info, "update", *options)
+    assert refused.returncode != 0 and "没有可用的安装回执" in refused.stderr, refused.stderr
+    assert {path: path.read_bytes() for path in observer.iterdir()} == copies
+    assert hooks.read_bytes() == hooks_before and config.read_bytes() == config_before
+    # What the refusal says to do: move the copies aside, then update installs and records them.
+    aside = info["tmp"] / "moved-aside"
+    observer.rename(aside)
     result = adapter(info, "update", *options)
     assert result.returncode == 0, result.stderr
     assert json.loads(hooks.read_text()) == manifest

@@ -7,6 +7,7 @@ from aiteam import __version__
 from aiteam.cli.commands import (
     account_usage_cmd,
     agent_cmd,
+    agents_cmd,
     attribution_cmd,
     external_exec_cmd,
     init_cmd,
@@ -46,6 +47,7 @@ def main(
 app.add_typer(init_cmd.app, name="init", help="初始化项目，生成 aiteam.yaml 配置文件")
 app.add_typer(team_cmd.app, name="team", help="团队管理")
 app.add_typer(agent_cmd.app, name="agent", help="Agent管理")
+app.add_typer(agents_cmd.app, name="agents", help="Agent 模板：按项目的槽位填充合成项目级 agent")
 app.add_typer(task_cmd.app, name="task", help="任务管理")
 app.add_typer(status_cmd.app, name="status", help="查看团队和任务状态")
 app.add_typer(up_cmd.app, name="up", help="启动API服务器")

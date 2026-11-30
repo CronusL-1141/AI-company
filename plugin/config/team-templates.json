@@ -3,52 +3,50 @@
     {
       "id": "fullstack",
       "name": "Full-Stack Dev Team",
-      "description": "Frontend + backend + QA for standard development work",
+      "description": "Design, build and adversarial review for standard development work",
       "members": [
-        {"name": "frontend-dev", "role": "frontend-developer"},
-        {"name": "backend-dev", "role": "backend-architect"},
-        {"name": "qa-engineer", "role": "testing-qa-engineer"},
-        {"name": "bug-fixer", "role": "testing-bug-fixer"}
+        {"name": "architect", "role": "architect"},
+        {"name": "builder", "role": "builder"},
+        {"name": "reviewer", "role": "reviewer"}
       ]
     },
     {
       "id": "research",
       "name": "Research Team",
-      "description": "Multi-angle technical research and architecture design",
+      "description": "Sourced fact-finding and decision-ready design documents",
       "members": [
-        {"name": "architect", "role": "software-architect"},
-        {"name": "ai-engineer", "role": "ai-engineer"},
-        {"name": "tech-writer", "role": "technical-writer"},
-        {"name": "qa-engineer", "role": "testing-qa-engineer"}
+        {"name": "researcher", "role": "researcher"},
+        {"name": "architect", "role": "architect"},
+        {"name": "reviewer", "role": "reviewer"}
       ]
     },
     {
       "id": "bugfix",
       "name": "Bug Fix Team",
-      "description": "Focused problem diagnosis and resolution",
+      "description": "Reproduce, fix at the root cause, review the fix",
       "members": [
-        {"name": "bug-fixer", "role": "testing-bug-fixer"},
-        {"name": "qa-engineer", "role": "testing-qa-engineer"},
-        {"name": "code-reviewer", "role": "code-reviewer"}
+        {"name": "researcher", "role": "researcher"},
+        {"name": "builder", "role": "builder"},
+        {"name": "reviewer", "role": "reviewer"}
       ]
     },
     {
       "id": "devops",
       "name": "DevOps Team",
-      "description": "CI/CD, deployment, infrastructure, and reliability",
+      "description": "CI/CD and deployment changes, with incident evidence and a security-focused review",
       "members": [
-        {"name": "devops", "role": "engineering-devops-automator"},
-        {"name": "sre", "role": "sre"},
-        {"name": "security", "role": "security-engineer"}
+        {"name": "builder", "role": "builder"},
+        {"name": "researcher", "role": "researcher"},
+        {"name": "security-review", "role": "reviewer"}
       ]
     },
     {
       "id": "minimal",
       "name": "Minimal Team",
-      "description": "QA + Bug-fixer only, the permanent core",
+      "description": "Builder + reviewer only, the permanent core",
       "members": [
-        {"name": "qa-engineer", "role": "testing-qa-engineer"},
-        {"name": "bug-fixer", "role": "testing-bug-fixer"}
+        {"name": "builder", "role": "builder"},
+        {"name": "reviewer", "role": "reviewer"}
       ]
     }
   ]

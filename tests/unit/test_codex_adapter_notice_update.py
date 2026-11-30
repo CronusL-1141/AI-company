@@ -377,15 +377,74 @@ def test_failed_update_rolls_back_all_written_targets(adapter, repo, tmp_path, m
     before = {Path(item["path"]): Path(item["path"]).read_bytes() for item in preview["targets"]}
     original = adapter._write_bytes
 
-    def fail_after_receipt(path, content):
+    def fail_after_receipt(root, path, content, mode=None):
         if path.name == "hook_core.py":
             raise OSError("injected mid-transaction failure")
-        original(path, content)
+        original(root, path, content, mode)
 
     monkeypatch.setattr(adapter, "_write_bytes", fail_after_receipt)
     with pytest.raises(OSError, match="injected"):
         adapter.apply_update(repo, home, expected_preview=preview)
     assert {path: path.read_bytes() for path in before} == before
+
+
+def _failing_update(adapter, repo, home, monkeypatch, fail_on):
+    """Install, change two sources, and make the write of ``fail_on(preview)`` fail; returns (preview, written)."""
+    adapter.install(repo, home, Path(sys.executable), dry_run=False, hooks_only=True)
+    _change_source(repo)
+    _change_source(repo, "hook_core.py")
+    preview = adapter.preview_update(repo, home)
+    failing = fail_on(preview)
+    original, written = adapter._write_bytes, []
+
+    def write(root, path, content, mode=None):
+        if path == failing:
+            raise OSError("injected mid-transaction failure")
+        original(root, path, content, mode)
+        written.append(path)
+
+    monkeypatch.setattr(adapter, "_write_bytes", write)
+    return preview, written
+
+
+def test_rollback_rewrites_only_what_the_failed_update_changed(adapter, repo, tmp_path, monkeypatch):
+    """Review round 7: an item the update never reached keeps its inode (it is not rewritten)."""
+    home = tmp_path / "home/.codex"
+    preview, written = _failing_update(adapter, repo, home, monkeypatch,
+                                       lambda shown: Path(shown["targets"][1]["path"]))
+    targets = [Path(item["path"]) for item in preview["targets"]]
+    before = {path: (path.read_bytes(), path.stat().st_ino) for path in targets if path.exists()}
+    with pytest.raises(OSError, match="injected"):
+        adapter.apply_update(repo, home, expected_preview=preview)
+    assert written == targets[:1]
+    untouched = [path for path in targets[2:] if path in before]
+    assert untouched, "the test needs existing items after the failure"
+    assert {path: (path.read_bytes(), path.stat().st_ino) for path in untouched} == {
+        path: before[path] for path in untouched}
+    assert {path: path.read_bytes() for path in before} == {path: data for path, (data, _ino) in before.items()}
+
+
+def test_one_failed_restore_does_not_stop_the_rest(adapter, repo, tmp_path, monkeypatch):
+    """Review round 7: a single I/O error while rolling back is noted and the other items are still restored."""
+    home = tmp_path / "home/.codex"
+    preview, written = _failing_update(adapter, repo, home, monkeypatch,
+                                       lambda shown: Path(shown["targets"][-1]["path"]))
+    targets = [Path(item["path"]) for item in preview["targets"]]
+    before = {path: path.read_bytes() for path in targets if path.exists()}
+    stuck = next(path for path in targets if path in before)
+    managed_write = adapter._managed.write_bytes
+
+    def restore_write(root, path, content, **options):
+        if path == stuck and len(written) == len(targets) - 1:  # rolling back now
+            raise OSError("disk gone while restoring")
+        managed_write(root, path, content, **options)
+
+    monkeypatch.setattr(adapter._managed, "write_bytes", restore_write)
+    with pytest.raises(OSError, match="injected") as caught:
+        adapter.apply_update(repo, home, expected_preview=preview)
+    assert any(str(stuck) in note for note in getattr(caught.value, "__notes__", []))
+    others = {path: data for path, data in before.items() if path != stuck}
+    assert others and {path: path.read_bytes() for path in others} == others
 
 
 def test_upgrade_rejects_dirty_repo_without_running_mutations(adapter, repo, tmp_path, monkeypatch):
@@ -588,3 +647,89 @@ def test_upgrade_rechecks_branch_after_pull_before_pip(adapter, repo, tmp_path, 
     with pytest.raises(RuntimeError, match="detached HEAD"):
         adapter.upgrade(repo, home)
     assert len(mutations) == 1 and "pull" in mutations[0]
+
+
+def _linked_home(adapter, repo, tmp_path):
+    """A Codex home that is a link (allowed), installed, with a source change pending."""
+    real = tmp_path / "codex-real"
+    real.mkdir()
+    home = tmp_path / "home/.codex"
+    home.parent.mkdir(parents=True, exist_ok=True)
+    home.symlink_to(real, target_is_directory=True)
+    adapter.install(repo, home, Path(sys.executable), dry_run=False, hooks_only=True)
+    _change_source(repo)
+    _change_source(repo, "hook_core.py")
+    return real, home
+
+
+def _snapshot(folder):
+    return {p.relative_to(folder): p.read_bytes() for p in folder.rglob("*") if p.is_file()}
+
+
+def test_a_home_pointed_at_an_identical_copy_after_the_preview_voids_it(adapter, repo, tmp_path):
+    """Review round 9: the preview binds the physical home (realpath, device, inode), not only bytes."""
+    real, home = _linked_home(adapter, repo, tmp_path)
+    preview = adapter.preview_update(repo, home)
+    assert preview["targets"]
+    copy = tmp_path / "codex-copy"
+    shutil.copytree(real, copy, symlinks=True)
+    home.unlink()
+    home.symlink_to(copy, target_is_directory=True)
+    before = _snapshot(copy)
+    with pytest.raises(RuntimeError, match="预览"):
+        adapter.apply_update(repo, home, expected_preview=preview)
+    assert _snapshot(copy) == before
+
+
+def test_a_batch_stays_on_the_physical_home_it_started_with(adapter, repo, tmp_path, monkeypatch):
+    real, home = _linked_home(adapter, repo, tmp_path)
+    preview = adapter.preview_update(repo, home)
+    copy = tmp_path / "codex-copy"
+    shutil.copytree(real, copy, symlinks=True)
+    before_copy = _snapshot(copy)
+    original, repointed = adapter._write_bytes, []
+
+    def write(root, path, content, mode=None):
+        original(root, path, content, mode)
+        if not repointed:  # someone points the home elsewhere in the middle of the batch
+            repointed.append(path)
+            home.unlink()
+            home.symlink_to(copy, target_is_directory=True)
+
+    monkeypatch.setattr(adapter, "_write_bytes", write)
+    adapter.apply_update(repo, home, expected_preview=preview)
+    assert _snapshot(copy) == before_copy, "nothing of the batch landed in the other folder"
+    for item in preview["targets"]:
+        relative = Path(item["path"]).relative_to(home)
+        assert hashlib.sha256((real / relative).read_bytes()).hexdigest() == item["after_sha256"]
+
+
+def test_a_linked_home_update_is_reported_as_the_success_it_is(adapter, repo, tmp_path):
+    """Review round 10: the backups of a batch pinned to the physical home are reported where the API
+    looks for them (next to each approved path), so a successful update validates."""
+    from aiteam.services import codex_config_change
+
+    _real, home = _linked_home(adapter, repo, tmp_path)
+    preview = adapter.preview_update(repo, home)
+    result = adapter.apply_update(repo, home, expected_preview=preview)
+    assert any(item["backup"] for item in result["targets"])
+    codex_config_change._validate(result, repo, home, Path(result["options"]["python"]), applied=True)
+
+
+def test_one_unreadable_role_file_does_not_block_the_update(adapter, repo, tmp_path, capsys):
+    """Review round 10: it is skipped and named; the receipt keeps tracking it; everything else is updated."""
+    home = tmp_path / "home/.codex"
+    adapter.install(repo, home, Path(sys.executable), dry_run=False, hooks_only=True)
+    role = home / "agents" / "reviewer.toml"
+    recorded = json.loads((home / "hooks" / adapter.OBSERVER_DIRNAME / adapter.META_NAME).read_text())["agents"]
+    _change_source(repo)
+    role.chmod(0)
+    try:
+        preview = adapter.preview_update(repo, home)
+        result = adapter.apply_update(repo, home, expected_preview=preview)
+    finally:
+        role.chmod(0o644)
+    assert any("reviewer.toml" in warning and "无法判定" in warning for warning in result["warnings"])
+    assert any(item["path"].endswith("channel_unread_codex.py") for item in result["targets"])
+    receipt = json.loads((home / "hooks" / adapter.OBSERVER_DIRNAME / adapter.META_NAME).read_text())
+    assert receipt["agents"]["reviewer.toml"] == recorded["reviewer.toml"], "still tracked"
