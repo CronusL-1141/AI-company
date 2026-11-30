@@ -127,6 +127,9 @@ EXEMPT: dict[tuple[str, str, str], str] = {
         "S5 分支认领账本写在数据目录（os_data_dir）；配置目录只读 sessions 登记判宿主进程死活（3adfedf9）",
     ("src/aiteam/mcp/_listeners.py", "_link_target", "judge"):
         "读 /proc 下进程文件描述符的链接目标，找 API 的监听进程，不是受管目录（c064a433）",
+    ("*hooks/teardown_guard.py", "_link_note|_real_dir|_tally|_describe|_Holdings", "judge"):
+        "S4 评估要拆的 worktree 里有什么：软链接不算未保存的工作，被忽略内容按可再生清单归类；"
+        "判的是 worktree 内的文件，不是受管目录，只读不写（8fd94cd7）",
     ("src/aiteam/cli/commands/external_exec_cmd.py|src/aiteam/feedback/service.py|src/aiteam/mcp/tools/infra.py"
      "|src/aiteam/services/attribution_repair.py", "*", "write"):
         "写数据目录：外部执行的暂存、反馈草稿、重启日志、归因修复的备份与日志；"
