@@ -37,6 +37,45 @@ async def repo() -> StorageRepository:
     await close_db()
 
 
+@pytest.fixture()
+def catalogue(tmp_path, monkeypatch):
+    """Point the template catalogue at scratch user/plugin folders; returns a writer for (folder, stem, name)."""
+    import shutil
+    from pathlib import Path
+
+    user, plugin = tmp_path / "user-agents", tmp_path / "plugin" / "agents"
+    user.mkdir()
+    plugin.mkdir(parents=True)
+    shutil.copytree(Path(__file__).resolve().parents[2] / "plugin" / "config", plugin.parent / "config")
+    monkeypatch.delenv("CLAUDE_PLUGIN_ROOT", raising=False)
+    monkeypatch.setattr(agent_template_registry, "user_agents_dir", lambda: user)
+    monkeypatch.setattr(agent_template_registry, "PLUGIN_AGENTS_DIR", plugin)
+
+    def write(folder: str, stem: str, name: str) -> None:
+        base = user if folder == "user" else plugin
+        (base / f"{stem}.md").write_text(f"---\nname: {name}\ndescription: d\n---\nbody\n", encoding="utf-8")
+
+    return write
+
+
+NEW_SET = ("architect", "builder", "researcher", "reviewer", "support-meeting-facilitator", "team-member")
+
+
+async def _lessons_for_roles(repo: StorageRepository, *roles: str) -> None:
+    project = await repo.create_project(name="p", root_path="/tmp/role-lesson-proj")
+    team = await repo.create_team(name="t", mode="coordinate", project_id=project.id)
+    for role in roles:
+        agent = await repo.create_agent(team.id, name=f"{role}-1", role=role)
+        task = await repo.create_task(team.id, title=role, project_id=project.id, assigned_to=agent.id)
+        await repo.update_task(task.id, status="failed", result="boom")
+        await FailureAlchemist(repo).process_failure(task.id, team.id)
+
+
+async def _lesson_counts(repo: StorageRepository, template_name: str = "") -> dict[str, int]:
+    result = await prompt_registry.prompt_effectiveness(template_name=template_name, repo=repo)
+    return {e["template_name"]: e["failure_lesson_count"] for e in result["effectiveness"]}
+
+
 async def _failed_task(repo: StorageRepository, **task_kwargs):
     project = await repo.create_project(name="p", root_path="/tmp/failure-alchemy-proj")
     team = await repo.create_team(name="t", mode="coordinate", project_id=project.id)
@@ -200,12 +239,9 @@ async def test_diagnose_skips_the_alchemy_lesson(repo):
 
 
 @pytest.mark.asyncio()
-async def test_failure_lesson_count_attributes_by_assigned_role(repo, monkeypatch):
-    monkeypatch.setattr(
-        agent_template_registry,
-        "template_names",
-        lambda: ["engineering-backend-architect", "testing-qa-engineer"],
-    )
+async def test_failure_lesson_count_attributes_by_assigned_role(repo, catalogue):
+    catalogue("plugin", "engineering-backend-architect", "backend-architect")
+    catalogue("plugin", "testing-qa-engineer", "testing-qa-engineer")
     project = await repo.create_project(name="p", root_path="/tmp/failure-lesson-proj")
     team = await repo.create_team(name="t", mode="coordinate", project_id=project.id)
     agent = await repo.create_agent(team.id, name="api-worker", role="backend-architect")
@@ -220,4 +256,80 @@ async def test_failure_lesson_count_attributes_by_assigned_role(repo, monkeypatc
     result = await prompt_registry.prompt_effectiveness(template_name="", repo=repo)
 
     counts = {e["template_name"]: e["failure_lesson_count"] for e in result["effectiveness"]}
-    assert counts == {"engineering-backend-architect": 1, "testing-qa-engineer": 1}
+    # Keyed by the canonical (frontmatter) name CC dispatches by, not the file stem.
+    assert counts == {"backend-architect": 1, "testing-qa-engineer": 1}
+
+
+@pytest.mark.asyncio()
+async def test_retired_roles_keep_their_own_name(repo, catalogue):
+    """Activity of a retired template counts under its own name: not dropped, not given to a new template.
+
+    The 2026-11 template set replaced 21 job-title templates with builder / reviewer /
+    researcher / architect. Word overlap ("architect" in "backend-architect", "reviewer"
+    in "code-reviewer") must not move that history onto the new templates.
+    """
+    for stem in NEW_SET:
+        catalogue("plugin", stem, stem)
+    await _lessons_for_roles(repo, "backend-architect", "code-reviewer", "frontend-developer", "builder")
+    assert await _lesson_counts(repo) == {
+        "backend-architect": 1, "code-reviewer": 1, "frontend-developer": 1, "builder": 1}
+
+
+@pytest.mark.asyncio()
+async def test_retired_names_resolve_exactly_and_old_stems_still_query(repo, catalogue):
+    """A retired name is matched exactly before any word overlap; querying an old stem finds its history."""
+    for stem in NEW_SET:
+        catalogue("plugin", stem, stem)
+    await _lessons_for_roles(repo, "meeting-facilitator", "backend-architect")
+    assert await _lesson_counts(repo) == {"meeting-facilitator": 1, "backend-architect": 1}
+    assert await _lesson_counts(repo, "engineering-backend-architect") == {"backend-architect": 1}
+
+
+@pytest.mark.asyncio()
+async def test_plugin_prefixed_retired_role_is_not_a_current_template(repo, catalogue):
+    """``ai-team-os:meeting-facilitator`` (a plugin-installed agent) is the retired facilitator."""
+    for stem in NEW_SET:
+        catalogue("plugin", stem, stem)
+    await _lessons_for_roles(repo, "ai-team-os:meeting-facilitator", "ai-team-os:builder")
+    assert await _lesson_counts(repo) == {"meeting-facilitator": 1, "builder": 1}
+
+
+@pytest.mark.asyncio()
+async def test_querying_an_old_name_includes_its_aliases(repo, catalogue):
+    """``tech-lead`` was renamed ``management-tech-lead`` before both retired: one family."""
+    for stem in NEW_SET:
+        catalogue("plugin", stem, stem)
+    await _lessons_for_roles(repo, "tech-lead", "management-tech-lead")
+    assert await _lesson_counts(repo, "management-tech-lead") == {"tech-lead": 1, "management-tech-lead": 1}
+    assert await _lesson_counts(repo, "tech-lead") == {"tech-lead": 1, "management-tech-lead": 1}
+
+
+@pytest.mark.asyncio()
+async def test_leftover_old_file_reports_the_canonical_name(repo, catalogue):
+    """After an update the user folder may still hold engineering-backend-architect.md: key by its name."""
+    for stem in NEW_SET:
+        catalogue("plugin", stem, stem)
+    catalogue("user", "engineering-backend-architect", "backend-architect")
+    await _lessons_for_roles(repo, "backend-architect")
+    assert await _lesson_counts(repo) == {"backend-architect": 1}
+    assert await _lesson_counts(repo, "engineering-backend-architect") == {"backend-architect": 1}
+
+
+@pytest.mark.asyncio()
+async def test_wheel_install_finds_templates_and_aliases_where_compose_does(repo, tmp_path, monkeypatch):
+    """A wheel has no plugin/ beside the package: statistics read the assets the wheel carries (§10.4 A)."""
+    import shutil
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[2]
+    wheel = tmp_path / "site-packages" / "aiteam" / "_shipped"
+    shutil.copytree(root / "plugin" / "agents", wheel / "agents")
+    shutil.copytree(root / "plugin" / "config", wheel / "config")
+    user = tmp_path / "user-agents"
+    user.mkdir()
+    monkeypatch.setattr(agent_template_registry, "user_agents_dir", lambda: user)
+    monkeypatch.setattr(agent_template_registry, "WHEEL_ASSETS", wheel)
+    monkeypatch.setattr(agent_template_registry, "PLUGIN_AGENTS_DIR", tmp_path / "site-packages" / "plugin" / "agents")
+    await _lessons_for_roles(repo, "ai-team-os:meeting-facilitator", "builder-2", "tech-lead")
+    assert await _lesson_counts(repo) == {"meeting-facilitator": 1, "builder": 1, "tech-lead": 1}
+    assert await _lesson_counts(repo, "management-tech-lead") == {"tech-lead": 1}

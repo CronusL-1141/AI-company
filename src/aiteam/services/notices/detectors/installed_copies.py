@@ -13,13 +13,27 @@ copies, nor the other way round:
   baseline file of the same name; a hook the installer distributes (read from
   the baseline ``install.py`` without executing it) is stale when it is
   missing. Files that are not in the baseline (the user's own skills or hooks)
-  never take part.
+  never take part. The agent templates are the baseline's ``shipped_tree`` and
+  count only when the installers' own ownership rule
+  (``agent_template_ledger.classify``) says a copy is an older version the OS
+  shipped: an edited copy, the user's own file with a shipped name, a link or a
+  folder is kept by the installers and is not offered for replacement here either;
+  without a readable ledger no agent copy is offered (task 0daeae48). Every copy's
+  state is ``managed_paths.inspect``'s (design §10.4 B): one at or under a link below
+  the config folder (a folder on the way, or the copy; dangling or not) is the
+  user's arrangement and never takes part; it is listed in ``CopyDiff.skipped`` so
+  the preview can name it. One that cannot be determined (a read error) or is not
+  a file is not offered either. The config folder itself may be a link and is used
+  through it.
 * plugin install (``plugin_sync_failed``): auto_install re-syncs the global hook
   copies itself (E12); when that fails it records ``sync_failed`` in
   install-state.json, and this detector reports it.
 
-The comparison is cached on a stat signature (name, size, mtime of every file
-on both sides), so an unchanged install costs one stat pass per request.
+The comparison is cached on a stat signature: on the installed side the identity
+of every level from the config folder down (``managed_paths.chain_identity``) plus
+the copy's own size and mtime, never following a link; on the source side size and
+mtime. Moving a folder away and linking it back is therefore a change even though
+every file keeps its bytes. An unchanged install costs one stat pass per request.
 :func:`compare_sync` is shared with ``services.config_change``, which previews
 and applies the fix for the default variant.
 """
@@ -37,6 +51,7 @@ from pathlib import Path
 
 import aiteam
 from aiteam.paths import main_chain_owner
+from aiteam.services import agent_template_ledger, managed_paths
 from aiteam.services.notices import install_kind
 from aiteam.services.notices.detectors import DetectContext, Finding, NoDataError, Scope
 
@@ -60,6 +75,15 @@ class StaleCopy:
 
 
 @dataclass(frozen=True)
+class SkippedCopy:
+    """A copy at or under a link: the user's arrangement, never offered for replacement."""
+
+    relative: str
+    installed: Path
+    link: Path
+
+
+@dataclass(frozen=True)
 class Baseline:
     """Where the expected files come from."""
 
@@ -79,6 +103,7 @@ class CopyDiff:
     baseline: Baseline
     config_dir: Path
     stale: tuple[StaleCopy, ...] = field(default_factory=tuple)
+    skipped: tuple[SkippedCopy, ...] = field(default_factory=tuple)
 
     @property
     def digest(self) -> str:
@@ -178,7 +203,8 @@ def distributed_hooks(baseline: Baseline) -> frozenset[str] | None:
     return frozenset(names)
 
 
-def _pairs(baseline: Baseline, config_dir: Path) -> Iterable[tuple[str, Path, Path, bool]]:
+def _pairs(baseline: Baseline, templates: agent_template_ledger.Shipped,
+           config_dir: Path) -> Iterable[tuple[str, Path, Path, bool]]:
     """(relative path, installed file, baseline file, report when missing)."""
     plugin = baseline.plugin
     distributed = distributed_hooks(baseline) or frozenset()
@@ -188,8 +214,8 @@ def _pairs(baseline: Baseline, config_dir: Path) -> Iterable[tuple[str, Path, Pa
             continue
         yield (f"hooks/{RUNTIME_HOOKS_DIRNAME}/{source.name}", hooks_dir / source.name, source,
                source.name in distributed)
-    for folder in ("agents", "commands"):
-        for source in sorted((plugin / folder).glob("*.md")):
+    for folder, sources in (("agents", templates.agents), ("commands", plugin / "commands")):
+        for source in sorted(sources.glob("*.md")):
             yield f"{folder}/{source.name}", config_dir / folder / source.name, source, False
     skills = plugin / "skills"
     for source in sorted(skills.rglob("*")) if skills.is_dir() else ():
@@ -199,19 +225,51 @@ def _pairs(baseline: Baseline, config_dir: Path) -> Iterable[tuple[str, Path, Pa
         yield f"skills/{relative}", config_dir / "skills" / relative, source, False
 
 
-def _stat(path: Path) -> tuple[int, int] | None:
+def _identity(path: Path) -> tuple[int, ...] | None:
+    """Cache identity of a file E11 reads through any link (the ledger, a shipped source)."""
     try:
         info = path.stat()
     except OSError:
         return None
-    return info.st_size, info.st_mtime_ns
+    return info.st_mode, info.st_ino, info.st_size, info.st_mtime_ns
 
 
-def _same_bytes(first: Path, second: Path) -> bool:
+def _source_bytes(path: Path) -> bytes | None:
     try:
-        return first.read_bytes() == second.read_bytes()
+        return path.read_bytes()
     except OSError:
-        return False
+        return None
+
+
+def _agent_copies(templates: agent_template_ledger.Shipped,
+                  config_dir: Path) -> dict[str, agent_template_ledger.InstalledCopy]:
+    """The installers' own verdict on every agent template copy; {} without a readable ledger."""
+    try:
+        ledger = agent_template_ledger.load(templates.ledger)
+    except agent_template_ledger.LedgerError:  # classify itself never raises (design §10.4 B)
+        return {}
+    return {copy.name: copy for copy in agent_template_ledger.classify(
+        config_dir / "agents", templates.agents, ledger, root=config_dir)}
+
+
+def _judge(relative: str, installed: Path, source: Path, report_missing: bool, config_dir: Path,
+           agents: dict[str, agent_template_ledger.InstalledCopy]) -> StaleCopy | SkippedCopy | None:
+    """One pair by the action table's E11 column (design §10.4 B); None when it takes no part."""
+    state = agent_template_ledger.CopyState
+    if relative.startswith("agents/"):
+        copy = agents.get(installed.name)
+        if copy is not None and copy.state is state.LINKED:
+            return SkippedCopy(relative, installed, copy.link)
+        return StaleCopy(relative, installed, source) if copy is not None and copy.state is state.STALE else None
+    seen = managed_paths.inspect(config_dir, installed)
+    if seen.kind == "linked":
+        return SkippedCopy(relative, installed, seen.link)
+    if seen.kind == "absent":
+        return StaleCopy(relative, installed, source, missing=True) if report_missing else None
+    expected = _source_bytes(source)
+    if seen.kind == "file" and expected is not None and seen.data != expected:
+        return StaleCopy(relative, installed, source)
+    return None  # current, cannot be determined, or not a file: never offered
 
 
 def compare_sync(baseline: Baseline | None = None, config_dir: Path | None = None) -> CopyDiff | None:
@@ -220,22 +278,22 @@ def compare_sync(baseline: Baseline | None = None, config_dir: Path | None = Non
     if baseline is None:
         return None
     config_dir = config_dir or install_kind.cc_config_dir()
-    pairs = list(_pairs(baseline, config_dir))
-    signature = (str(baseline.root), str(config_dir), tuple(
-        (relative, _stat(installed), _stat(source)) for relative, installed, source, _report in pairs
+    templates = agent_template_ledger.shipped_tree(baseline.plugin)
+    pairs = list(_pairs(baseline, templates, config_dir))
+    signature = (str(baseline.root), str(config_dir), _identity(templates.ledger), tuple(
+        (relative, managed_paths.chain_identity(config_dir, installed), managed_paths.signature(config_dir, installed),
+         _identity(source))
+        for relative, installed, source, _report in pairs
     ))
-    if _cache.get("signature") == signature and isinstance(_cache.get("diff"), CopyDiff):
+    cached = _cache.get("diff")
+    if _cache.get("signature") == signature and isinstance(cached, CopyDiff):
         # The branch and version may change without touching a compared file.
-        return CopyDiff(baseline=baseline, config_dir=config_dir, stale=_cache["diff"].stale)  # type: ignore[union-attr]
-    stale: list[StaleCopy] = []
-    for relative, installed, source, report_missing in pairs:
-        if not installed.exists():
-            if report_missing:
-                stale.append(StaleCopy(relative, installed, source, missing=True))
-            continue
-        if not _same_bytes(installed, source):
-            stale.append(StaleCopy(relative, installed, source))
-    diff = CopyDiff(baseline=baseline, config_dir=config_dir, stale=tuple(stale))
+        return CopyDiff(baseline=baseline, config_dir=config_dir, stale=cached.stale, skipped=cached.skipped)
+    agents = _agent_copies(templates, config_dir)
+    judged = [_judge(*pair, config_dir, agents) for pair in pairs]
+    diff = CopyDiff(baseline=baseline, config_dir=config_dir,
+                    stale=tuple(item for item in judged if isinstance(item, StaleCopy)),
+                    skipped=tuple(item for item in judged if isinstance(item, SkippedCopy)))
     _cache.update(signature=signature, diff=diff)
     return diff
 

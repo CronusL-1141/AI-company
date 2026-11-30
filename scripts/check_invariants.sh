@@ -248,7 +248,7 @@ fi
 # ── I6: README 数字机检（事故: 2026-07 审计发现 18 页/631+ 测试/30+ 生态工具三处数字腐烂，全部源于手工维护）──
 I6_OUT="$(bash scripts/check_readme_numbers.sh 2>&1)"
 if [ $? -eq 0 ]; then
-  ok I6 "README 数字与实测一致（版本/MCP 工具/页面/REST 端点/规则/测试，双语）"
+  ok I6 "README 数字与实测一致（版本/MCP 工具/页面/REST 端点/规则/测试/Agent 模板，双语）"
 else
   fail I6 "README 数字漂移 —— 双语 README 与代码实测不符:
 $I6_OUT"
@@ -506,15 +506,16 @@ else
   fail I22 "scripts/check_user_notice_exit.py 缺失 —— 用户提示单出口失去机检"
 fi
 
-# ── I23: 项目级 agent 模板是分发版的前缀扩展（.claude/agents 在本仓库里整份顶替同名的
+# ── I23: 项目级 agent 恰为槽位填充的合成结果（.claude/agents 在本仓库里整份顶替同名的
 #        plugin/agents；分发版改了而项目级没跟上，本仓库派出去的永远是旧模板——这个目录
-#        曾因 22 份过期副本被整个删掉过一次）──
+#        曾因 22 份过期副本被整个删掉过一次）。判据于任务 0daeae48 由「前缀扩展」换成「逐字节
+#        等于 .claude/agent-slots 的合成结果、不许手写项目级 agent」（维护者 2026-11-28 裁定）──
 if [ -f scripts/check_project_agents.py ]; then
   I23_OUT="$(python3 scripts/check_project_agents.py 2>&1)"
   if [ $? -eq 0 ]; then
-    ok I23 "项目级 agent 模板（${I23_OUT#\[OK\] I23: }）"
+    ok I23 "项目级 agent（${I23_OUT#\[OK\] I23: }）"
   else
-    fail I23 "项目级 agent 模板缺失或与分发版漂移 —— 本仓库里派工会拿到过期模板:
+    fail I23 "项目级 agent 缺失、手写或与合成结果漂移 —— 本仓库里派工会拿到过期模板:
 $I23_OUT"
   fi
 else
@@ -832,13 +833,14 @@ fi
 #        实现在 scripts/check_owner_title.py：src/ 与 plugin/ 下的跟踪文件与未被忽略的未跟踪
 #        文件按字节扫原字与 \u 转义两种写法，命中打印「文件:行」，一律改为「用户」；脚本按码点
 #        拼出这个词，原字与转义写法都不出现在脚本里。范围沿用 v1.13.1 的口径，scripts、tests、
-#        docs 与 CLAUDE.md 里的旧出处不管。两个目录任一没有可扫描的文件即报红，免得范围失效时假绿。──
+#        docs 与 CLAUDE.md 里的旧出处不管；任务 0daeae48 起加上 .claude/（项目的 agent 槽位填充与
+#        合成版随公开仓发布）。任一目录没有可扫描的文件即报红，免得范围失效时假绿。──
 if [ -f scripts/check_owner_title.py ]; then
   I27_OUT="$(python3 scripts/check_owner_title.py 2>&1)"
   if [ $? -eq 0 ]; then
     ok I27 "分发面无内部称谓（${I27_OUT}）"
   else
-    fail I27 "src/ 或 plugin/ 出现指代仓库所有者的内部称谓，一律改为「用户」:
+    fail I27 "src/、plugin/ 或 .claude/ 出现指代仓库所有者的内部称谓，一律改为「用户」:
 $I27_OUT"
   fi
 else
@@ -1010,6 +1012,60 @@ if [ $? -eq 0 ]; then
 else
   fail I34 "会话启动 hook 又在取团队列表（启动简报不再列团队，探活用 /api/health）:
 $I34_OUT"
+fi
+
+# ── I35: 分发 agent 模板由模板源合成（任务 0daeae48）。plugin/agents 里带槽位的模板是
+#        plugin/agent-templates 按默认内容合成的产物：手改分发版下次生成就丢，改了模板源没重新
+#        生成就发不出去。builder 与 reviewer 的「代码健康」段逐字相同（两份审同一把尺）。槽位 id
+#        是各项目填充文件依赖的接口：只增不删，改名登记别名，删除是减法。
+#        实现在 scripts/check_agent_templates.py dist。──
+if [ -f scripts/check_agent_templates.py ]; then
+  I35_OUT="$(python3 scripts/check_agent_templates.py dist 2>&1)"
+  if [ $? -eq 0 ]; then
+    ok I35 "分发 agent 模板（${I35_OUT}）"
+  else
+    fail I35 "分发 agent 模板与模板源漂移、共用段分叉或冻结槽位丢失:
+$I35_OUT"
+  fi
+else
+  fail I35 "scripts/check_agent_templates.py 缺失 —— 分发模板与模板源的一致性失去机检"
+fi
+
+# ── I36: 模板账本覆盖在发字节（任务 0daeae48）。plugin/config/agent-template-ledger.json 记着
+#        plugin/agents 每个文件发布过的每个版本，安装器据此只动能证明是 OS 原样字节的已装副本，
+#        用户改过的保留。在发文件的当前字节不在账本里，装上去之后下一次更新就认不出它。
+#        实现在 scripts/check_agent_templates.py ledger。──
+if [ -f scripts/check_agent_templates.py ]; then
+  I36_OUT="$(python3 scripts/check_agent_templates.py ledger 2>&1)"
+  if [ $? -eq 0 ]; then
+    ok I36 "模板账本（${I36_OUT}）"
+  else
+    fail I36 "模板账本没覆盖在发字节，或在发与退役分组错乱:
+$I36_OUT"
+  fi
+else
+  fail I36 "scripts/check_agent_templates.py 缺失 —— 模板账本失去机检"
+fi
+
+# ── I37: 模板来源、受管文件的状态与写入只有一个判定者（任务 0daeae48，设计 §10.4）。模板在哪由
+#        agent_template_ledger.shipped_tree 回答（agent_template_registry.shipped 为运行中的包选树），
+#        受管目录里单个文件是什么状态由 managed_paths.inspect 与 copy_state 回答，写删只经 managed_paths。
+#        事故形态：同一个悬空目录链接，一个入口读成「不存在」，另一个读成「用户的」；面板保存写穿链接。
+#        是棘轮，不证明完整：审查或使用中发现一处漏网就加一处判据。扫整棵树的 Python 文件，抽象模块之外
+#        出现链接与状态原语、模板来源名，或在引用了配置目录、Codex home、项目 agents 路径函数的模块里
+#        （及经参数收到受管路径的别的模块的函数里）出现写原语，判红；别名、绑定到变量的字符串、getattr、
+#        按路径加载的模块都算。豁免按类别写明原因与任务号，备选项不再命中即红，只减不增。
+#        §10.4 的入口清单由本扫描生成，与文档不同也判红。实现在 scripts/check_single_judge.py。──
+if [ -f scripts/check_single_judge.py ]; then
+  I37_OUT="$(python3 scripts/check_single_judge.py 2>&1)"
+  if [ $? -eq 0 ]; then
+    ok I37 "模板来源、文件状态与写入唯一判定者（${I37_OUT}）"
+  else
+    fail I37 "抽象模块之外另有判定者或写入者，豁免表或入口清单过期:
+$I37_OUT"
+  fi
+else
+  fail I37 "scripts/check_single_judge.py 缺失 —— 唯一判定者失去机检"
 fi
 
 echo

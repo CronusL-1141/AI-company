@@ -39,6 +39,7 @@ def scratch_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         "src/aiteam/__init__.py",
         "dashboard/src/App.tsx",
         "plugin/.claude-plugin/plugin.json",
+        "plugin/README.md",
         "README.md",
         "README.zh-CN.md",
         "INSTALL.md",
@@ -126,3 +127,18 @@ def test_toolset_detail_drift_fails(scratch_repo, name, original, replacement):
     proc = _run(scratch_repo)
     assert proc.returncode == 1, proc.stdout + proc.stderr
     assert "toolset" in proc.stdout
+
+
+@pytest.mark.parametrize("doc, claim, label", [
+    ("plugin/README.md", "8 agent templates", "plugin/README.md"),
+    ("README.zh-CN.md", "8 个 Agent 模板中有 7 个声明最小权限", "README.zh-CN.md"),
+], ids=["template-count-missing-in-plugin-readme", "least-privilege-missing-in-zh"])
+def test_each_document_carries_its_own_template_claims(scratch_repo, doc, claim, label):
+    """One document's claim must not cover for another document that lost its own."""
+    path = scratch_repo / doc
+    text = path.read_text(encoding="utf-8")
+    assert claim in text
+    path.write_text(text.replace(claim, "agent templates"), encoding="utf-8")
+    proc = _run(scratch_repo)
+    assert proc.returncode == 1, proc.stdout
+    assert label in proc.stdout, proc.stdout

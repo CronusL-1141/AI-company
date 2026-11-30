@@ -241,3 +241,35 @@ async def test_a_queued_dismiss_is_imported_once_and_only_for_e07(db_url, tmp_pa
     async with _client(db_url) as (_client_, repository):
         assert (await repository.get_notice(_key(work))).status.value == "dismissed"
         assert (await repository.get_notice("branch_switched:x:a:b")).status.value == "active"
+
+
+# ---------------------------------------------------------------------------
+# Display: a notice about one folder says which (task 0daeae48)
+# ---------------------------------------------------------------------------
+
+
+async def test_the_folder_of_an_unregistered_folder_notice_is_shown_in_lists(db_url, folders, monkeypatch):
+    """E07's line does not name the folder; the list route, the detail and notice_list carry it."""
+    from aiteam.mcp.tools import notices as notice_tools
+
+    root, _sub, _other = folders
+    await _asked(db_url, root)
+    async with _client(db_url) as (client, _repository):
+        listed = (await client.get("/api/notices", params={"status": "all", "limit": 100})).json()
+        [item] = [row for row in listed["items"] if row["key"] == _key(root)]
+        detail = (await client.get(f"/api/notices/{item['key']}")).json()
+    assert item["folder"] == registration.real_dir(str(root)) == detail["folder"]
+
+    tools = {}
+
+    class _Collector:
+        def tool(self, *args, **kwargs):
+            def decorate(fn):
+                tools[fn.__name__] = fn
+                return fn
+            return decorate
+
+    notice_tools.register(_Collector())
+    monkeypatch.setattr(notice_tools, "_api_call", lambda *args, **kwargs: listed)
+    [row] = [row for row in tools["notice_list"](status="all")["items"] if row["key"] == item["key"]]
+    assert row["folder"] == item["folder"]

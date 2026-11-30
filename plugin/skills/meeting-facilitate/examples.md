@@ -18,15 +18,15 @@ result = meeting_create(
     team_name="repo-insight-arch",
     materials=["docs/v0.9-prompt-registry.md"],
     participants=[
-        {"name": "arch-lead", "agent_template": "software-architect",
+        {"name": "arch-lead", "agent_template": "architect",
          "role": "评估整体分层与可演进性",
          "context_files": ["docs/architecture.md"],
          "expected_output": "三段：分层评估 / 演进风险 / 评分 1-5"},
-        {"name": "backend-arch", "agent_template": "backend-architect",
+        {"name": "backend-arch", "agent_template": "reviewer",
          "role": "评估存储与 API 契约",
          "context_files": ["src/aiteam/storage/repository.py"],
          "expected_output": "存储方案 / 接口契约 / 评分 1-5"},
-        {"name": "ai-arch", "agent_template": "ai-engineer",
+        {"name": "ai-arch", "agent_template": "researcher",
          "role": "评估 prompt 版本化对模型行为的影响",
          "context_files": [],
          "expected_output": "效果保留性 / 回滚策略 / 评分 1-5"},
@@ -67,22 +67,20 @@ result = meeting_create(
     topic="决策辩论：BM25 选 Tantivy 还是 Whoosh",
     template="debate",
     participants=[
-        {"name": "perf-advocate", "agent_template": "backend-architect",
+        {"name": "perf-advocate", "agent_template": "debate-advocate",
          "role": "正方：主张 Tantivy（性能优先）",
          "context_files": ["benchmarks/bm25_compare.md"],
          "expected_output": "方案 + 数据 + 收益 + 局限"},
-        {"name": "simple-critic", "agent_template": "code-reviewer",
+        {"name": "simple-critic", "agent_template": "debate-critic",
          "role": "反方：质疑 Tantivy 引入 Rust 依赖的复杂度",
          "context_files": ["benchmarks/bm25_compare.md"],
          "expected_output": "引用正方原话 + 风险等级 + 替代方案"},
-        {"name": "team-lead", "agent_template": "team-lead",
-         "role": "裁决方",
-         "context_files": [],
-         "expected_output": "采纳点 / 最终结论 / Action Items"},
     ],
 )
 for item in result["dispatch_plan"]:
     Agent(**item["launch_call"]["params"])
+# 裁决方是主持会议的你自己，不派 agent：Round 4 用 meeting_send_message 发裁决
+# （采纳点 / 最终结论 / Action Items）。
 # ... 后续 Steps 4-7
 ```
 
@@ -96,11 +94,11 @@ result = meeting_create(
     template="retrospective",
     materials=["docs/m6-summary.md"],
     participants=[
-        {"name": "backend-dev", "agent_template": "backend-architect",
+        {"name": "backend-dev", "agent_template": "team-member",
          "role": "后端开发视角", "context_files": [], "expected_output": "4Ls 各 1 条"},
-        {"name": "frontend-dev", "agent_template": "frontend-developer",
+        {"name": "frontend-dev", "agent_template": "team-member",
          "role": "前端开发视角", "context_files": [], "expected_output": "4Ls 各 1 条"},
-        {"name": "qa", "agent_template": "qa-engineer",
+        {"name": "qa", "agent_template": "team-member",
          "role": "测试视角", "context_files": [], "expected_output": "4Ls 各 1 条"},
     ],
 )

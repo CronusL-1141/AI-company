@@ -368,6 +368,9 @@ function NoticeCard({ notice }: { notice: NoticeItem }) {
       <div className="grid grid-cols-1 gap-x-4 gap-y-0.5 text-xs text-muted-foreground sm:grid-cols-2">
         <span>{t.notices.source}: {notice.source || '-'}</span>
         <span>{t.notices.host}: {notice.host || t.notices.hostAll}</span>
+        {notice.folder && (
+          <span className="sm:col-span-2 break-all">{t.notices.folder}: {notice.folder}</span>
+        )}
         <span>{t.notices.firstSeen}: {formatDateTime(notice.first_seen_at)}</span>
         <span>{t.notices.lastSeen}: {formatDateTime(notice.last_seen_at)}</span>
         <span className="sm:col-span-2">

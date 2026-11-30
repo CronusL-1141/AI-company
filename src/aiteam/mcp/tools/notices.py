@@ -8,7 +8,8 @@ from typing import Any
 from aiteam.mcp._base import _api_call
 
 # Summary fields per list row; the rest (parameters, both model notes, every
-# delivery) comes from the detail call.
+# delivery) comes from the detail call. ``folder`` is added only for a notice about
+# one folder (E07), whose line does not name it.
 _LIST_FIELDS = ("key", "design_number", "kind", "status", "user_line", "action", "host", "source",
                 "last_seen_at")
 _STATUSES = ("active", "all", "cleared", "dismissed", "snoozed", "expired")
@@ -48,7 +49,8 @@ def register(mcp):
         result = _api_call("GET", f"/api/notices?status={status}&limit={limit}&fresh=1")
         if result.get("success") is False:
             return result
-        items = [{**{name: row.get(name) for name in _LIST_FIELDS}, "last_shown": _last_shown(row)}
+        items = [{**{name: row.get(name) for name in _LIST_FIELDS}, "last_shown": _last_shown(row),
+                  **({"folder": row["folder"]} if row.get("folder") else {})}
                  for row in result.get("items", [])]
         return {"items": items, "total": result.get("total", len(items)), "limit": limit,
                 "language": result.get("language", "")}

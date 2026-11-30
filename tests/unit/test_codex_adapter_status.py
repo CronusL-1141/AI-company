@@ -92,7 +92,8 @@ def test_status_counts_content_and_presence_without_writing(installed_tree, caps
 
     present = total - len(missing)
     equal = present - len(drifted)
-    out = _status_twice(installed_tree, capsys, 0 if state == "equal" else 1)
+    # design §10.4 B: only a missing copy fails status; drifted bytes (an older version or the user's) are counted
+    out = _status_twice(installed_tree, capsys, 0 if state in ("equal", "drifted") else 1)
     assert f"文件: 存在 {present}/{total}, 哈希一致 {equal}/{total}, 漂移 {len(drifted)}, 缺失 {len(missing)}" in out
     assert " 同步" not in out
     assert f"安装目录: {'缺失' if state == 'no-install-dir' else '存在'}" in out

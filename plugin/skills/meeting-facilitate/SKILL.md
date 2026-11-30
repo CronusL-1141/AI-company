@@ -51,7 +51,7 @@ meeting_create(
     participants=[
         {
             "name": "arch-lead",
-            "agent_template": "software-architect",
+            "agent_template": "architect",
             "role": "评估架构整体可行性与分层合理性",
             "context_files": ["docs/v0.9-prompt-registry.md"],
             "expected_output": "三段式：可行性 / 风险 / 建议",

@@ -33,15 +33,21 @@ def _write_template(directory: Path, stem: str, name: str | None, description: s
 
 @pytest.fixture
 def template_dirs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Path]:
-    """Isolate the three template sources under tmp_path."""
+    """Isolate the three template sources under tmp_path, swapped as a set.
+
+    The user folder is the agents/ of a scratch config folder (CLAUDE_CONFIG_DIR, so
+    reads and writes agree), no plugin root comes from the environment, and the
+    shipped source is a source tree's plugin/ beside the package.
+    """
     project_root = tmp_path / "proj"
     project = project_root / ".claude" / "agents"
-    user = tmp_path / "user-agents"
-    plugin = tmp_path / "plugin-agents"
+    user = tmp_path / "config" / "agents"
+    plugin = tmp_path / "plugin" / "agents"
     for d in (project, user, plugin):
         d.mkdir(parents=True, exist_ok=True)
     # The catalogue lives in the registry; the route is a thin caller.
-    monkeypatch.setattr(registry, "user_agents_dir", lambda: user)
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(user.parent))
+    monkeypatch.delenv("CLAUDE_PLUGIN_ROOT", raising=False)
     monkeypatch.setattr(registry, "PLUGIN_AGENTS_DIR", plugin)
     monkeypatch.delenv("CLAUDE_PROJECT_DIR", raising=False)
     return {
@@ -242,7 +248,9 @@ async def test_shipped_catalogue_stays_coarse_enough_to_browse() -> None:
     singletons = {k: len(v) for k, v in grouped.items() if k != "general" and len(v) < 2}
     assert not singletons, f"singleton family buckets leaked back in: {singletons}"
     assert len(grouped) <= 8, f"{payload['total']} templates scattered into {len(grouped)} buckets"
-    assert "engineering" in grouped, sorted(grouped)
+    assert "debate" in grouped, sorted(grouped)
+    general = {t["name"] for t in grouped.get("general", [])}
+    assert {"builder", "reviewer", "researcher", "architect"} <= general, sorted(general)
 
 
 async def test_shipped_templates_are_deduped_by_name() -> None:
@@ -271,3 +279,34 @@ def test_templates_in_subdirectories_are_collected(template_dirs: dict[str, Path
     assert templates[0]["source"] == "project"
     assert templates[0]["description"] == "nested project copy"
     assert report["project"]["found"] == 1
+
+
+@pytest.mark.parametrize("task_type, expected", [
+    ("backend", "builder"), ("frontend", "builder"), ("bugfix", "builder"),
+    ("security", "reviewer"), ("review", "reviewer"),
+    ("investigate", "researcher"), ("benchmark", "researcher"),
+    ("architecture", "architect"),
+])
+async def test_english_task_words_recommend_the_work_shape_template(
+    template_dirs: dict[str, Path], task_type: str, expected: str,
+) -> None:
+    """The shipped descriptions are Chinese; English task words still have to find a template."""
+    for shipped in sorted(registry.PLUGIN_AGENT_TEMPLATES_DIR.parent.joinpath("agents").glob("*.md")):
+        (template_dirs["plugin"] / shipped.name).write_bytes(shipped.read_bytes())
+    result = await at.recommend_template(task_type=task_type, keywords="", x_project_dir=None)
+    assert result["recommendations"], result
+    assert result["recommendations"][0]["name"] == expected, [r["name"] for r in result["recommendations"]]
+
+
+def test_a_template_with_an_unhashable_key_is_skipped_not_fatal(template_dirs: dict[str, Path]) -> None:
+    """One broken template is reported and skipped; the rest of the catalogue still lists."""
+    _write_template(template_dirs["plugin"], "good", "good")
+    broken = template_dirs["plugin"] / "broken.md"
+    broken.write_text("---\nname: broken\n[a, b]: x\n---\nbody\n", encoding="utf-8")
+
+    assert registry.parse_template(broken) is None
+    templates, report = registry.collect_templates(None)
+
+    assert [t["name"] for t in templates] == ["good"]
+    invalid = report["plugin"]["invalid"]
+    assert [entry["file"] for entry in invalid] == [str(broken)] and invalid[0]["error"]

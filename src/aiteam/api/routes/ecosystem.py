@@ -1538,7 +1538,7 @@ async def summary_health(
 
 
 class ApplyShallowSummaryBody(BaseModel):
-    """Payload from a Stage 0 ai-engineer sub-agent reporting its summary."""
+    """Payload from a Stage 0 researcher sub-agent reporting its summary."""
 
     repo_id: str
     shallow_summary: LongText = ""
@@ -1694,8 +1694,8 @@ class TriggerDebateBody(BaseModel):
 
     repo_ids: list[str] = Field(default_factory=list)
     research_goal: str = ""
-    suggested_advocate: str = "backend-architect"
-    suggested_critic: str = "code-reviewer"
+    suggested_advocate: str = "debate-advocate"
+    suggested_critic: str = "debate-critic"
     suggested_judge: str = "team-lead"
 
 
@@ -1757,7 +1757,7 @@ async def lifecycle_request_batch(
 ) -> dict[str, Any]:
     """Stage 1: queue a batch of deep_review rows for tag-filtered candidates.
 
-    Returns dispatch intents for backend-architect sub-agents. Leader is
+    Returns dispatch intents for researcher sub-agents. Leader is
     responsible for actually spawning each agent via the Agent tool.
     """
     service = _get_lifecycle_service(repo)

@@ -12,7 +12,7 @@ Design principle (用户决策 A): **ecosystem 不重做工作流，只触发现
 Service operations
 ------------------
 1. ``request_deep_review_batch`` — Stage 1 启动: 按 tags 拉候选 → 每仓建
-   ``EcosystemDeepReview`` row + 推进 stage_status=QUEUED → 返回 backend-architect
+   ``EcosystemDeepReview`` row + 推进 stage_status=QUEUED → 返回 researcher
    sub-agent 的 ``DispatchIntent`` 列表 (architecture_md 写回路径)。
 2. ``apply_architecture_md`` — agent 回写 architecture markdown 后推进
    ``stage_status=architecture_done``，记 ``architecture_completed_at``。
@@ -103,7 +103,7 @@ ECOSYSTEM_KEYWORDS: tuple[str, ...] = (
 # ============================================================
 
 ARCHITECTURE_AGENT_PROMPT = """\
-你是 ecosystem Stage 1 architecture-analysis sub-agent (backend-architect)。
+你是 ecosystem Stage 1 architecture-analysis sub-agent (researcher)。
 
 ## 目标仓
 - repo_full_name: {repo_full_name}
@@ -147,7 +147,7 @@ ecosystem_apply_architecture_md(
 class DeepReviewBatchIntent:
     """Stage 1 batch dispatch intent.
 
-    每个 entry 对应一个候选仓的 backend-architect agent dispatch。
+    每个 entry 对应一个候选仓的 researcher agent dispatch。
     """
 
     repo_id: str
@@ -171,8 +171,8 @@ class DebateDispatchIntent:
     repo_full_names: list[str]
     research_goal: str
     suggested_topic: str
-    suggested_advocate: str = "backend-architect"
-    suggested_critic: str = "code-reviewer"
+    suggested_advocate: str = "debate-advocate"
+    suggested_critic: str = "debate-critic"
     suggested_judge: str = "team-lead"
     project_id: str | None = None
 
@@ -269,7 +269,7 @@ class EcosystemLifecycleService:
 
         Returns:
             每个候选仓一个 ``DeepReviewBatchIntent``，调用方据此 spawn
-            backend-architect agent。
+            researcher agent。
 
         Raises:
             ValueError: tags 为空时。
@@ -436,8 +436,8 @@ class EcosystemLifecycleService:
         *,
         repo_ids: list[str],
         research_goal: str,
-        suggested_advocate: str = "backend-architect",
-        suggested_critic: str = "code-reviewer",
+        suggested_advocate: str = "debate-advocate",
+        suggested_critic: str = "debate-critic",
         suggested_judge: str = "team-lead",
     ) -> DebateDispatchIntent:
         """Stage 2 触发：拉 architecture_done 的 review，生成 debate dispatch payload。

@@ -10,7 +10,11 @@ files itself. It calls ``os_config_change`` twice:
 2. **Apply** (token + the user's own words): the preview is computed again; if
    anything changed the token no longer matches and the write is refused.
    Otherwise every existing file is backed up next to itself
-   (``<file>.bak-aiteam-<UTC time>``) and then replaced.
+   (``<file>.bak-aiteam-<UTC time>``) and then replaced, both through
+   ``services.managed_paths``: a target at or under a link by then (its folder
+   included) is never backed up, replaced or written through, and the apply stops
+   there. Each target carries its managed root and the identity of every level
+   from it, so the token also covers a folder moved away and linked back.
 
 The caller records a ``decision.user_config_write`` event with the data
 :func:`apply` returns (through the API, or the local record file when the API
@@ -27,13 +31,13 @@ import hmac
 import json
 import os
 import secrets
-import shutil
-import tempfile
 import time
 from collections.abc import Callable
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any
+
+from aiteam.services import managed_paths
 
 TOKEN_TTL_S = 600
 MAX_QUOTE_CHARS = 1000
@@ -64,6 +68,8 @@ class Target:
     after_sha256: str
     summary: str
     source: str = ""
+    root: str = ""           # the managed folder the write stays inside (managed_paths)
+    path_identity: str = ""  # digest of managed_paths.chain_identity(root, path) at planning time
 
 
 @dataclass(frozen=True)
@@ -76,6 +82,8 @@ class Plan:
     notice_key: str = ""
     summary: str = ""
     warnings: tuple[str, ...] = ()
+    # Copies left alone because they are at or under a link: {path, link, reason}.
+    skipped: tuple[dict[str, str], ...] = ()
     # The executor's own preview, handed back to ``apply_plan`` (for example the
     # Codex adapter's preview dict, which it compares again before writing).
     payload: dict[str, Any] = field(default_factory=dict)
@@ -86,6 +94,7 @@ class Plan:
             "targets": [asdict(target) for target in self.targets],
             "baseline": self.baseline,
             "notice_key": self.notice_key,
+            "skipped": list(self.skipped),
             "payload": self.payload,
         }
         return json.dumps(body, sort_keys=True, ensure_ascii=False).encode("utf-8")
@@ -115,6 +124,11 @@ def sha256_file(path: Path) -> str:
         return hashlib.sha256(path.read_bytes()).hexdigest()
     except OSError:
         return ""
+
+
+def path_identity(root: Path, path: Path) -> str:
+    """Digest of the identity of every level from ``root`` to ``path`` (managed_paths.chain_identity)."""
+    return hashlib.sha256(repr(managed_paths.chain_identity(root, path)).encode()).hexdigest()[:16]
 
 
 # ---------------------------------------------------------------------------
@@ -167,9 +181,19 @@ def _plan_own_installed_copies() -> Plan:
             after_sha256=sha256_file(item.source),
             summary=f"{verb} {item.relative} from {item.source}",
             source=str(item.source),
+            root=str(diff.config_dir),
+            path_identity=path_identity(diff.config_dir, item.installed),
         ))
     baseline = diff.baseline
+    skipped = tuple({"path": str(item.installed), "link": str(item.link),
+                     "reason": "at or under a link: the user's own arrangement, left as it is"}
+                    for item in diff.skipped)
     warnings = []
+    if skipped:
+        warnings.append(
+            f"{len(skipped)} copies are at or under a link and are left alone (see skipped): "
+            f"{', '.join(item.relative for item in diff.skipped[:5])}{', ...' if len(skipped) > 5 else ''}."
+        )
     if edited:
         warnings.append(
             f"{len(edited)} of these copies were modified on this machine after the source file "
@@ -196,6 +220,7 @@ def _plan_own_installed_copies() -> Plan:
         summary=(f"Replace {len(targets)} installed copies with the files from {baseline.root}. "
                  "No file is deleted." + (f" {restart[0].upper()}{restart[1:]}." if restart else "")),
         warnings=tuple(warnings),
+        skipped=skipped,
     )
 
 
@@ -207,16 +232,7 @@ def _newer(installed: Path, source: Path) -> bool:
 
 
 def _write_copy(target: Target) -> None:
-    destination = Path(target.path)
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    handle, temporary = tempfile.mkstemp(prefix=".aiteam-sync-", dir=destination.parent)
-    os.close(handle)
-    try:
-        shutil.copy2(target.source, temporary)
-        os.replace(temporary, destination)
-    except BaseException:
-        Path(temporary).unlink(missing_ok=True)
-        raise
+    managed_paths.copy_file(Path(target.root), Path(target.source), Path(target.path))
 
 
 CHANGES: dict[str, ChangeSpec] = {
@@ -296,6 +312,7 @@ def preview(change: str, *, now: float | None = None) -> dict[str, Any]:
         "warnings": list(plan.warnings),
         "notice_key": plan.notice_key,
         "targets": [asdict(target) for target in plan.targets],
+        "skipped": list(plan.skipped),
         "confirm_token": _sign(plan, issued) if plan.targets else "",
         "expires_in_s": TOKEN_TTL_S if plan.targets else 0,
         "nothing_to_do": not plan.targets,
@@ -342,14 +359,21 @@ def apply(change: str, confirm_token: str, user_quote: str, *, now: float | None
     if spec.write is None:
         raise ConfigChangeError(f"{change} has neither write nor apply_plan.")
     written: list[dict[str, Any]] = []
+    physical: dict[str, Path] = {}  # managed root -> the folder it resolved to when the batch began
     for target in plan.targets:
         path = Path(target.path)
         backup = ""
         try:
-            if path.exists():
-                backup = str(path) + suffix
-                shutil.copy2(path, backup)
-            spec.write(target)
+            if not target.root:
+                raise OSError(f"{path} names no managed folder; nothing is written outside one")
+            # The whole batch stays in the folder the root resolved to at its start, even if
+            # a root link is pointed elsewhere meanwhile (the token covered that folder).
+            root = physical.setdefault(target.root, Path(os.path.realpath(target.root)))
+            path = root / Path(target.path).relative_to(target.root)
+            managed_paths.check(root, path)  # the folder chain included, before any backup
+            copy = managed_paths.backup(root, path, suffix)
+            backup = str(copy) if copy else ""
+            spec.write(replace(target, root=str(root), path=str(path)))
             after = sha256_file(path)
             if after != target.after_sha256:
                 raise OSError(f"{path} does not match the previewed content after writing")

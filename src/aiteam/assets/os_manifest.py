@@ -15,6 +15,8 @@ backed up; the release it came from decides:
 
 The list is read from the source tree this process runs from, never written by
 hand: a template added to ``plugin/`` is OS's the moment it ships (machine-checked).
+The agent templates come from the one template lookup (design §10.4 A):
+``agent_template_registry.shipped`` for this process, ``shipped_tree`` for a given tree.
 Retired names, the loop marker, OS's MCP server name and which hook registrations
 are OS's come from ``install.py`` itself (``_is_our_hook``), loaded by path the way
 the installer loads the path section: one definition each.
@@ -32,8 +34,9 @@ from functools import cache
 from pathlib import Path
 from types import ModuleType
 
+from aiteam.services import agent_template_ledger, agent_template_registry
+
 # Installed by name into the folder of the same name.
-_FLAT_TEMPLATE_DIRS = ("agents", "commands")
 _TEMPLATE_SUFFIX = ".md"
 _SKILLS = "skills"
 _LOOP = "loop.md"
@@ -101,13 +104,14 @@ class OsManifest:
 
 
 def build_claude_manifest(root: Path | None = None) -> OsManifest:
-    """The manifest of the release in ``root`` (default: this checkout)."""
+    """The manifest of the release in ``root`` (default: this checkout, and the running package's templates)."""
+    templates = agent_template_ledger.shipped_tree(root / "plugin") if root else agent_template_registry.shipped()
     root = root or source_root()
     plugin = root / "plugin"
     files: dict[str, str] = {}
-    for name in _FLAT_TEMPLATE_DIRS:
-        for template in sorted((plugin / name).glob(f"*{_TEMPLATE_SUFFIX}")):
-            files[f"{name}/{template.name}"] = _sha256(template)
+    for installed_as, folder in (("agents", templates.agents), ("commands", plugin / "commands")):
+        for template in sorted(folder.glob(f"*{_TEMPLATE_SUFFIX}")):
+            files[f"{installed_as}/{template.name}"] = _sha256(template)
     skills = plugin / _SKILLS
     for path in sorted(skills.rglob("*")) if skills.is_dir() else ():
         if path.is_file() and "__pycache__" not in path.parts:

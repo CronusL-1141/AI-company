@@ -1,0 +1,63 @@
+{
+  "_comment": "退役模板的名字归一，供历史统计按规范名归属。retired：文件名（不含 .md）到规范名，规范名是它的 frontmatter name，也就是派工时用的 subagent_type。families：互为别名的规范名（同一模板改过名）。退役名只在退役名之间归并，不并到在发模板。I36 核对它覆盖账本里的每个退役文件。successors：v1.17.1 及更早发过的每个模板（文件名，不含 .md）由现在哪份模板接手，按设计文档 §6 的逐份处置；在发模板接手自己，null 是没有模板接手（统筹是主会话的职责）。任务自动匹配按它把旧标签对到新模板，本机 Codex 旧角色清理按它的键找文件。I36 核对它的键与值。",
+  "retired": {
+    "engineering-ai-engineer": "ai-engineer",
+    "engineering-backend-architect": "backend-architect",
+    "engineering-code-reviewer": "code-reviewer",
+    "engineering-database-optimizer": "database-optimizer",
+    "engineering-devops-automator": "engineering-devops-automator",
+    "engineering-frontend-developer": "frontend-developer",
+    "engineering-git-workflow-master": "git-workflow-master",
+    "engineering-mcp-builder": "engineering-mcp-builder",
+    "engineering-mobile-developer": "mobile-developer",
+    "engineering-rapid-prototyper": "rapid-prototyper",
+    "engineering-security-engineer": "security-engineer",
+    "engineering-software-architect": "software-architect",
+    "engineering-sre": "sre",
+    "management-project-manager": "management-project-manager",
+    "management-tech-lead": "management-tech-lead",
+    "meeting-facilitator": "meeting-facilitator",
+    "specialized-workflow-architect": "workflow-architect",
+    "support-technical-writer": "technical-writer",
+    "tech-lead": "tech-lead",
+    "testing-api-tester": "api-tester",
+    "testing-bug-fixer": "testing-bug-fixer",
+    "testing-performance-benchmarker": "performance-benchmarker",
+    "testing-qa-engineer": "testing-qa-engineer"
+  },
+  "families": [
+    [
+      "management-tech-lead",
+      "tech-lead"
+    ]
+  ],
+  "successors": {
+    "debate-advocate": "debate-advocate",
+    "debate-critic": "debate-critic",
+    "engineering-ai-engineer": "builder",
+    "engineering-backend-architect": "builder",
+    "engineering-code-reviewer": "reviewer",
+    "engineering-database-optimizer": "builder",
+    "engineering-devops-automator": "builder",
+    "engineering-frontend-developer": "builder",
+    "engineering-git-workflow-master": "builder",
+    "engineering-mcp-builder": "builder",
+    "engineering-mobile-developer": "builder",
+    "engineering-rapid-prototyper": "builder",
+    "engineering-security-engineer": "reviewer",
+    "engineering-software-architect": "architect",
+    "engineering-sre": "researcher",
+    "management-project-manager": null,
+    "management-tech-lead": null,
+    "meeting-facilitator": "support-meeting-facilitator",
+    "specialized-workflow-architect": "architect",
+    "support-meeting-facilitator": "support-meeting-facilitator",
+    "support-technical-writer": "builder",
+    "team-member": "team-member",
+    "tech-lead": null,
+    "testing-api-tester": "builder",
+    "testing-bug-fixer": "builder",
+    "testing-performance-benchmarker": "researcher",
+    "testing-qa-engineer": "reviewer"
+  }
+}

@@ -795,6 +795,7 @@ export const en: Translations = {
     source: 'Source',
     host: 'Host',
     hostAll: 'All hosts',
+    folder: 'Folder',
     lastDelivery: (event: string, when: string) => `Last shown: ${event}, ${when}`,
     neverDelivered: 'Not shown in a terminal yet',
     kind: {

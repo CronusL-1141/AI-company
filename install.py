@@ -40,6 +40,23 @@ def _hook_core():
     return module
 
 
+@functools.cache
+def _template_ledger():
+    """The agent template ledger module (src/aiteam/services/agent_template_ledger.py), by path.
+
+    Standard library only, like this installer: it decides which installed
+    templates are the OS's own bytes, so install, update and uninstall agree.
+    """
+    import importlib.util
+
+    path = Path(__file__).resolve().parent / "src" / "aiteam" / "services" / "agent_template_ledger.py"
+    spec = importlib.util.spec_from_file_location("_aiteam_install_template_ledger", path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module  # dataclasses resolve annotations through sys.modules
+    spec.loader.exec_module(module)
+    return module
+
+
 def _config_dir() -> Path:
     """The Claude Code config folder this run installs into (docs/config-dir-compat-design.md §4.2)."""
     return _hook_core().cc_config_dir()
@@ -421,43 +438,79 @@ def register_hooks(project_root: Path) -> None:
     print(f"[OK] Main chain owner recorded: source → {owner}")
 
 
-def copy_agent_templates(project_root: Path, overwrite: bool = False) -> None:
-    """Copy plugin/agents/*.md to the config folder's agents/.
+def copy_agent_templates(project_root: Path, overwrite: bool | None = None) -> list:
+    """Bring the config folder's agents/ in line with plugin/agents, touching only the OS's own bytes.
 
-    Source is plugin/agents (the plugin-mode superset: 25 templates, incl.
-    debate-advocate/debate-critic/team-member). Using the same source as the
-    plugin keeps independent-install parity with marketplace-install. Never
-    .claude/agents: those are project-level overrides carrying facts about
-    developing this repo only (I23 keeps them a prefix-extension of plugin/agents).
+    plugin/agents is the plugin's own set, so a source install and a plugin install
+    run the same templates; never .claude/agents, which holds this repo's composed
+    project versions. Ownership comes from the template ledger
+    (plugin/config/agent-template-ledger.json, every version the OS ever shipped):
 
-    Args:
-        project_root: Root directory of the ai-team-os project.
-        overwrite: When True (update mode), overwrite existing templates.
-                   When False (fresh install), skip existing files.
+    * shipped and missing: installed;
+    * an older shipped version: refreshed; the current one: left alone;
+    * a retired template still in the bytes the OS shipped: removed;
+    * any other bytes under a shipped or retired name (the user edited it, or wrote
+      their own file with that name): kept, and named in the output.
+
+    First install and update behave the same; ``overwrite`` is accepted and ignored
+    for the updaters of earlier releases (v1.17.1's update.py, still in memory when
+    it reloads this file after pulling, passes ``overwrite=True``). A link or a
+    folder under a template name is the user's and is never followed. Without a
+    readable ledger only missing templates are installed and nothing is replaced
+    or removed.
+    Returns the classified copies (aiteam.services.agent_template_ledger.InstalledCopy).
     """
-    src_agents = project_root / "plugin" / "agents"
-    dst_agents = _config_dir() / "agents"
+    ledgers = _template_ledger()
+    managed = ledgers.managed_paths  # every write and delete: nothing at or under a link
+    tree = ledgers.shipped_tree(project_root / "plugin")  # the templates this installer's own tree ships
+    config = _config_dir()
+    dst_agents = config / "agents"
+    if not tree.agents.is_dir():
+        print(f"[SKIP] No agent templates found in {tree.agents}/")
+        return []
+    try:
+        ledger = ledgers.load(tree.ledger)
+    except ledgers.LedgerError as exc:
+        print(f"[WARN] {exc}: installing missing templates only, replacing and removing nothing")
+        ledger = ledgers.Ledger({}, {})
+    copies = ledgers.classify(dst_agents, tree.agents, ledger, root=config)
+    state = ledgers.CopyState
+    for copy in copies:  # design §10.4 B: state to action, nothing else looked at here
+        if copy.state in (state.MISSING, state.STALE):
+            managed.copy_file(config, copy.shipped, copy.installed)
+        elif copy.state is state.RETIRED:
+            managed.unlink(config, copy.installed)
+    for tag, text in ledgers.kept_lines(copies):
+        print(f"[{tag}] {text}")
+    tally = ledgers.counts(copies)
+    print(f"[OK] Agent templates → {dst_agents}: {tally['missing']} installed, {tally['stale']} refreshed, "
+          f"{tally['current']} current, {tally['retired']} retired removed, "
+          f"{tally['modified'] + tally['retired_modified'] + tally['linked'] + tally['unknown']} left as they are")
+    return copies
 
-    if not src_agents.exists():
-        print("[SKIP] No agent templates found in plugin/agents/")
-        return
 
-    dst_agents.mkdir(parents=True, exist_ok=True)
-    copied = 0
-    skipped = 0
+def _template_check(project_root: Path, config: Path) -> tuple[str, bool, bool]:
+    """verify_installation's (label, ok, required) for agents/: the installer's own states (design §10.4 B).
 
-    for template in src_agents.glob("*.md"):
-        dst = dst_agents / template.name
-        if dst.exists() and not overwrite:
-            skipped += 1
-        else:
-            shutil.copy2(template, dst)
-            copied += 1
-
-    if overwrite:
-        print(f"[OK] Agent templates: {copied} refreshed → {dst_agents}")
-    else:
-        print(f"[OK] Agent templates: {copied} copied, {skipped} already existed (skipped)")
+    The tree's lookup (``shipped_tree``) says whether its own set is complete; an
+    incomplete one fails the install with that sentence. A shipped template that is
+    missing fails it too. One at the user's link or one that cannot be read is named
+    and only warned about: the installer left it alone, and a retry would do the same.
+    """
+    ledgers = _template_ledger()
+    tree = ledgers.shipped_tree(project_root / "plugin")
+    agents = config / "agents"
+    if tree.problem:
+        return f"{agents}/ templates: {tree.problem}", False, True
+    copies = [copy for copy in ledgers.classify(agents, tree.agents, ledgers.load(tree.ledger), root=config)
+              if copy.shipped is not None]
+    state = ledgers.CopyState
+    missing = sum(1 for copy in copies if copy.state is state.MISSING)
+    aside = [copy for copy in copies if copy.state in (state.LINKED, state.UNKNOWN)]
+    label = f"{agents}/ templates ({len(copies) - missing}/{len(copies)} present)"
+    if aside:
+        label += "; left alone: " + "; ".join(text for _tag, text in ledgers.kept_lines(aside))
+    return label, missing == 0, bool(missing) or not aside
 
 
 def copy_skills(project_root: Path, overwrite: bool = False) -> None:
@@ -731,8 +784,6 @@ def verify_installation(project_root: Path) -> bool:
 
     core = _hook_core()
     config = core.cc_config_dir()
-    agents_dir = config / "agents"
-    has_templates = agents_dir.exists() and any(agents_dir.glob("*.md"))
 
     # Skills / commands: derive expected names from the plugin source (source of
     # truth) and confirm each landed in the user-level dir. Deriving avoids a
@@ -782,7 +833,7 @@ def verify_installation(project_root: Path) -> bool:
         (f"Global MCP in {global_config}", has_global_mcp, not plugin_enabled),
         (mcp_source_label, one_mcp_source, False),
         ("Project .mcp.json (fallback)", has_project_mcp, False),
-        (f"{agents_dir}/ templates{_asset_suffix(agents_dir, '*.md')}", has_templates, True),
+        _template_check(project_root, config),
         (f"{config / 'skills'}/ ({skills_detail})", skills_ok, True),
         (f"{config / 'commands'}/ ({commands_detail})", commands_ok, True),
         (f"{config / 'loop.md'} (/loop prompt)", (config / "loop.md").exists(), True),
@@ -805,13 +856,6 @@ def verify_installation(project_root: Path) -> bool:
         print(f"  [INFO] {default_global} also registers ai-team-os (another config folder; harmless)")
 
     return all_ok
-
-
-def _asset_suffix(dst_dir: Path, pattern: str) -> str:
-    """Return a ' (N present)' suffix for a verify label, or '' if dir absent."""
-    if not dst_dir.exists():
-        return ""
-    return f" ({len(list(dst_dir.glob(pattern)))} present)"
 
 
 def _verify_assets_present(src_dir: Path, dst_dir: Path, list_expected, is_present):

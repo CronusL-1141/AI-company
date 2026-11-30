@@ -1011,3 +1011,28 @@ class TestPureFunctions:
         before = snapshot()
         run(capsys, codex_home, repo)
         assert snapshot() == before
+
+
+def test_receipt_registered_role_files_are_reconciled(tmp_path, capsys):
+    """Role files the adapter's receipt lists: same, drifted, or shipped but not installed (task 0daeae48)."""
+    body = "print('hi')\n"
+    codex_home, repo = make_tree(tmp_path, observer={"send_event.py": body}, adapter={"send_event.py": body})
+    shipped = repo.joinpath(*check.AGENT_SOURCE_RELPATH)
+    shipped.mkdir(parents=True)
+    for name in ("builder.toml", "reviewer.toml", "researcher.toml"):
+        (shipped / name).write_text(f'name = "{name[:-5]}"\n', encoding="utf-8")
+    agents = codex_home.joinpath(*check.AGENTS_RELPATH)
+    agents.mkdir()
+    (agents / "builder.toml").write_text('name = "builder"\n', encoding="utf-8")
+    (agents / "reviewer.toml").write_text('name = "reviewer"\n# edited\n', encoding="utf-8")
+    (agents / "my-role.toml").write_text('name = "mine"\n', encoding="utf-8")  # the user's: not ours to judge
+    receipt = codex_home.joinpath(*check.RECEIPT_RELPATH)
+    document = {"schema": 1, "files": ["send_event.py"], "sha256": {"send_event.py": "0" * 64},
+                "agents": {"builder.toml": "0" * 64, "reviewer.toml": "0" * 64}}
+    assert check.codex_receipt.problem(document) == ""  # a receipt the adapter would take
+    receipt.write_text(json.dumps(document), encoding="utf-8")
+    code, out = run(capsys, codex_home, repo)
+    roles = next(line for line in out.splitlines() if line.startswith("角色文件"))
+    assert f"builder.toml {check.STATUS_SAME}" in roles and f"reviewer.toml {check.STATUS_DRIFT}" in roles
+    assert f"researcher.toml {check.STATUS_SOURCE_ONLY}" in roles and "my-role" not in roles
+    assert code == 1

@@ -92,26 +92,42 @@ async def prompt_effectiveness(
     # dragged into Python purely to be counted).
     role_stats, error_samples = await repo.aggregate_activity_stats_by_role()
 
-    all_template_names = agent_template_registry.template_names()
-    _match_cache: dict[str, str] = {}
+    index = agent_template_registry.template_name_index()
+    # Fuzzy candidates, current templates first so they win a tie.
+    candidates = sorted(index.canonical.items(), key=lambda item: (item[1] not in index.current, item[0]))
+    wanted_family = index.family(template_name) if template_name else frozenset()
+    _match_cache: dict[str, tuple[str, str]] = {}
 
-    def _match_template(role: str) -> str:
-        """Match a role string to the best-matching template name (memoised)."""
+    def _resolve(role: str) -> tuple[str, str]:
+        """(key the role's history is counted under, canonical template it matched), or ("", "") (memoised).
+
+        The plugin namespace (``ai-team-os:``) is dropped first. A known spelling of a
+        template (file stem or frontmatter name, current or retired) resolves to its
+        canonical name outright. Otherwise current and retired templates compete on
+        the same word score (current wins a tie), and a role that lands on a retired
+        template keeps its own name as the key: its history is neither dropped nor
+        handed to a new template that merely shares a word.
+        """
         if role in _match_cache:
             return _match_cache[role]
-        role_lower = role.lower()
-        best: str = ""
-        best_score = 0
-        for tname in all_template_names:
-            # Score: count matching words
-            words = re.split(r"[\-_\s]+", tname.lower())
-            score = sum(1 for w in words if w and w in role_lower)
-            if score > best_score:
-                best_score = score
-                best = tname
-        matched = best if best_score > 0 else ""
-        _match_cache[role] = matched
-        return matched
+        plain = agent_template_registry.plain_agent_name(role)
+        resolved = ("", "")
+        if known := index.resolve(plain):
+            resolved = (known, known)
+        else:
+            role_lower, best_score, best = plain.lower(), 0, ""
+            for spelling, canonical in candidates:
+                score = sum(1 for w in re.split(r"[\-_\s]+", spelling.lower()) if w and w in role_lower)
+                if score > best_score:
+                    best_score, best = score, canonical
+            if best:
+                resolved = ((plain if best in index.retired else best), best)
+        _match_cache[role] = resolved
+        return resolved
+
+    def _wanted(key: str, matched: str) -> bool:
+        """Every key without a filter; with one, keys whose own or matched name is in its alias family."""
+        return bool(key) and (not template_name or key in wanted_family or matched in wanted_family)
 
     def _blank(name: str) -> dict[str, Any]:
         return {
@@ -127,10 +143,10 @@ async def prompt_effectiveness(
 
     stats: dict[str, dict[str, Any]] = {}
     for row in role_stats:
-        matched = _match_template(row["role"])
-        if not matched or (template_name and matched != template_name):
+        key, matched = _resolve(row["role"])
+        if not _wanted(key, matched):
             continue
-        s = stats.setdefault(matched, _blank(matched))
+        s = stats.setdefault(key, _blank(key))
         s["total_activities"] += row["total"]
         s["success_count"] += row["success"]
         s["failure_count"] += row["failure"]
@@ -138,10 +154,10 @@ async def prompt_effectiveness(
         s["duration_samples"] += row["duration_samples"]
 
     for role, error in error_samples:
-        matched = _match_template(role)
-        if not matched or matched not in stats:
+        key, _matched = _resolve(role)
+        if key not in stats:
             continue
-        reasons = stats[matched]["failure_reasons"]
+        reasons = stats[key]["failure_reasons"]
         if len(reasons) < 50:
             reasons.append(error[:100])
 
@@ -161,10 +177,13 @@ async def prompt_effectiveness(
         for mem in await repo.list_memories_by_metadata_type(FAILURE_ALCHEMY_META_TYPE)
     ]
     for explicit, role in lesson_keys:
-        tname = explicit or (_match_template(role) if role else "")
-        if not tname or (template_name and tname != template_name):
+        if explicit:
+            key = matched = index.resolve(explicit) or agent_template_registry.plain_agent_name(explicit)
+        else:
+            key, matched = _resolve(role) if role else ("", "")
+        if not _wanted(key, matched):
             continue
-        stats.setdefault(tname, _blank(tname))["failure_lesson_count"] += 1
+        stats.setdefault(key, _blank(key))["failure_lesson_count"] += 1
 
     # Build result list
     result_list: list[dict[str, Any]] = []
@@ -200,4 +219,6 @@ async def prompt_effectiveness(
         )
 
     result_list.sort(key=lambda x: x["total_activities"], reverse=True)
-    return {"success": True, "effectiveness": result_list, "total": len(result_list)}
+    response = {"success": True, "effectiveness": result_list, "total": len(result_list)}
+    # The template lookup's sentence (design §10.4 A): names may resolve short when the shipped tree is incomplete.
+    return {**response, "problem": index.problem} if index.problem else response

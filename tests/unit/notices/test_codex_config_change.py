@@ -53,6 +53,11 @@ def make_installation(tmp_path, monkeypatch, *, hooks_only=True):
     # ...and the homes from the one resolver (the path section of hook_core).
     (source / "src/aiteam/hooks").mkdir()
     shutil.copy2(ROOT / "src/aiteam/hooks/hook_core.py", source / "src/aiteam/hooks/hook_core.py")
+    # ...and every write under the Codex home through the one link rule (managed_paths).
+    (source / "src/aiteam/services").mkdir()
+    shutil.copy2(ROOT / "src/aiteam/services/managed_paths.py", source / "src/aiteam/services/managed_paths.py")
+    # ...and whether its install receipt can be used through the one rule it shares with E13.
+    shutil.copy2(ROOT / "src/aiteam/services/codex_receipt.py", source / "src/aiteam/services/codex_receipt.py")
     (source / "pyproject.toml").write_text('[project]\nname = "ai-team-os"\nversion = "8.7.6"\n')
     command = [sys.executable, "-I", "-B", str(source / "scripts/codex_adapter.py"), "install",
                "--repo-root", str(source), "--codex-home", str(codex), "--python", sys.executable,

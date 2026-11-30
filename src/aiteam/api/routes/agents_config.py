@@ -9,7 +9,8 @@ from typing import Any
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
-from aiteam.services.agent_template_registry import template_dirs, writable_user_agents_dir
+from aiteam.services import managed_paths
+from aiteam.services.agent_template_registry import shipped, template_dirs, writable_user_agents_dir
 from aiteam.types import RouteSurface
 
 router = APIRouter(prefix="/api/agents-config", tags=["agents-config"])
@@ -157,9 +158,22 @@ class AgentTemplateUpdate(BaseModel):
 
 @router.get("")
 async def list_agent_templates() -> dict[str, Any]:
-    """List all agent templates from the user's agents/ and plugin/agents/."""
-    templates = _scan_templates()
-    return {"data": templates}
+    """List all agent templates from the user's agents/ and the shipped ones.
+
+    ``problem``: the template lookup's sentence when the shipped tree is incomplete
+    (design §10.4 A, every reader reports it), "" otherwise.
+    """
+    return {"data": _scan_templates(), "problem": shipped().problem}
+
+
+def _refusal(target: Path, seen: managed_paths.Seen, content: str) -> HTTPException:
+    """Why an edit is not written (design §10.4 B: a write never follows a link), with the content to save by hand."""
+    if seen.link is not None:
+        reason = (f"{target} 在你自己的符号链接处或其下（{managed_paths.describe_link(seen.link)}），"
+                  "OS 不往里写；要保存这份修改，请把下面的内容手动写进链接指向的文件")
+    else:
+        reason = f"{target} 无法判定（读不出或不是普通文件），OS 不写；修好它后重试，或手动保存下面的内容"
+    return HTTPException(status_code=409, detail={"message": reason, "path": str(target), "content": content})
 
 
 @router.put("/{filename}")
@@ -169,16 +183,17 @@ async def update_agent_template(filename: str, body: AgentTemplateUpdate) -> dic
     if not re.match(r"^[\w\-]+\.md$", filename):
         raise HTTPException(status_code=400, detail="Invalid filename")
 
-    # Read existing file to preserve unknown frontmatter fields (skills, tools, etc.).
-    # The edit lands in the API's own config folder, never one a request named.
+    # The edit lands in the API's own config folder, never one a request named. Read the
+    # existing file (through a link: reads may follow) to keep unknown frontmatter fields.
     user_dir = writable_user_agents_dir()
     home_path = user_dir / filename
     plugin_path = template_dirs()[1] / filename
+    seen = managed_paths.inspect(user_dir.parent, home_path, follow=True)
 
     original_meta: dict = {}
-    if home_path.exists():
-        original_meta, _ = _parse_frontmatter(home_path.read_text(encoding="utf-8"))
-    elif plugin_path.exists():
+    if seen.data:
+        original_meta, _ = _parse_frontmatter(seen.data.decode("utf-8", errors="replace"))
+    elif not seen.present and plugin_path.exists():
         original_meta, _ = _parse_frontmatter(plugin_path.read_text(encoding="utf-8"))
 
     updates = {
@@ -189,9 +204,14 @@ async def update_agent_template(filename: str, body: AgentTemplateUpdate) -> dic
     }
     new_content = _build_content(original_meta, updates, body.prompt)
 
-    # Write only to the user's agents/ — plugin/agents/ is read-only source of defaults
-    user_dir.mkdir(parents=True, exist_ok=True)
-    home_path.write_text(new_content, encoding="utf-8")
+    # Write only to the user's agents/ (the shipped templates are read-only defaults), and
+    # never through a link or over what cannot be judged.
+    if seen.link is not None or seen.kind in ("unknown", "other"):
+        raise _refusal(home_path, seen, new_content)
+    try:
+        managed_paths.write_bytes(user_dir.parent, home_path, new_content.encode("utf-8"))
+    except managed_paths.LinkedPathError as exc:  # a link appeared after the look above
+        raise _refusal(home_path, managed_paths.Seen("linked", exc.link), new_content) from None
 
     return {
         "data": {

@@ -24,7 +24,7 @@ AI Team OS 是 **Claude Code 与 Codex 共享的工作底座**。任务、项目
 [![MCP](https://img.shields.io/badge/MCP-Protocol-orange)](https://modelcontextprotocol.io)
 [![Stars](https://img.shields.io/github/stars/CronusL-1141/AI-company?style=flat)](https://github.com/CronusL-1141/AI-company)
 
-**126** 个 MCP 工具 · **277** 个 REST 端点 · **26** 个 Dashboard 页面 · **25** 个 Agent 模板 · **42** 个生态研究工具 · **34** 项红线机检不变量
+**126** 个 MCP 工具 · **277** 个 REST 端点 · **26** 个 Dashboard 页面 · **8** 个 Agent 模板 · **42** 个生态研究工具 · **37** 项红线机检不变量
 
 ---
 
@@ -87,7 +87,7 @@ Claude Code 已安装的 Hook 可自动提供启动简报和方向层上下文�
 - **alwaysLoad 动态轮换**：会话启动期用一条 SQL 按 **7 天真实调用频率**重算高频工具白名单（跨天数 ≥2 挡时段性爆发 + 20% 迟滞防抖，硬顶 ≤5），CC 据此对它们豁免 ToolSearch。不叠加、不手调；统计失败静默降级为全 defer，每次名单落台账可审计。
 - **`AITEAM_TOOLSETS` 分组开关**：19 个能力域 toolset，启动期环境变量决定注册哪些模块。`default` 核心档 = task/team/memory/infra/reports/notices（30 工具，硬顶 ≤50），可 `default,ecosystem` 增量挂载——适配有工具数上限的非 CC 客户端。
 - **`AITEAM_READONLY` 只读档**：与分组正交叠加，按显式清单剔除全部写工具、只留读工具，适合审计 / 观察者会话。
-- **6 个 Claude Code 模板声明最小权限**：会议主持 / 辩论正反方 / 技术文档 / 项目经理 / 技术负责人挂 `disallowedTools`，只列毁灭性 OS 工具（删项目、删团队、重启 API）。Claude Code 2.1.281 对项目级与用户级定义都会强制执行（2026-09-25 实测）；更早的版本可能只把它当声明。Codex 使用自己的原生权限控制，不解释 CC 模板字段。
+- **8 个 Agent 模板中有 7 个声明最小权限**：builder、reviewer、researcher、architect 禁用删项目、重启 API 与改 Agent 状态三个 OS 工具（状态由 hook 生命周期流转），researcher 另禁 Edit / Write / NotebookEdit；会议主持与辩论正反方禁用前两个。Claude Code 2.1.281 对项目级与用户级定义都会强制执行（2026-09-25 实测）；更早的版本可能只把它当声明。Codex 使用自己的原生权限控制，不解释 CC 模板字段。
 
 ### 4. Claude Code Workflow / ultracode 观测（v1.7.0）
 
@@ -105,8 +105,8 @@ OS 不拦截 CC 内置的 **ultracode/Workflow**，而是做它的持久化治�
 
 项目隔离的**知识库**，研究产物随时间累加。每个仓走过 4 阶段（v1.5.0 起的渐进式漏斗），token 高效触发 + append-only 历史：
 
-- **Stage 0 — 入档即浅扫**：新入档仓自动派 `ai-engineer` 出 200-400 字总结（核心功能 / 定位 / 优势）。8 类失败处理 + **自学习挂载点**（同类失败 ≥ 3 仓经 `self_learning_pending` 暴露；队列留出 recorder/searcher 注入位，可接自己的经验库）
-- **Stage 1 — 按需架构分析**：用户挑研究方向（"memory_system"）→ 批量派 `backend-architect` 读架构关键文件
+- **Stage 0 — 入档即浅扫**：新入档仓自动派 `researcher` 出 200-400 字总结（核心功能 / 定位 / 优势）。8 类失败处理 + **自学习挂载点**（同类失败 ≥ 3 仓经 `self_learning_pending` 暴露；队列留出 recorder/searcher 注入位，可接自己的经验库）
+- **Stage 1 — 按需架构分析**：用户挑研究方向（"memory_system"）→ 批量派 `researcher` 读架构关键文件
 - **Stage 2 — 多角度辩论**：触发现有 `debate_start`（**不内建辩论引擎，复用会议系统**）
 - **Stage 3 — 参考 / 集成标记**：`mark_as_reference` 加 tag 便于未来快速召回；`start_integration` 触发现有 `task_create` 启动实际集成任务
 - **活跃/全量双视图**：数据**永不删除**。stars 跌出阈值的仓保留（仅 `is_active=False`）；涨回自动激活 + 重新入队 Stage 0
@@ -164,7 +164,7 @@ OS 将已记录事实与推断、缺失信息分开：
 
 协调原生 Agent 与并行 Leader，同时保留各自身份：
 
-- **25 个专业角色模板**（23 个基础 + 2 个辩论角色），含工程、测试、研究和管理推荐引擎。Claude Code 将其安装为原生模板；Codex 保留自己的原生 Agent 配置。
+- **8 个 Agent 模板**，按工作形态划分：builder、reviewer、researcher、architect，加上会议主持、两个辩论角色和通用团队成员。项目在模板的槽位里填自己的规则，`aiteam agents compose` 合成项目级版本。Claude Code 将其安装为原生模板；Codex 适配器把 builder、reviewer、researcher、architect 装成 Codex 角色。
 - **部门分组管理**——工程部/测试部/研究部，支持跨部门协作
 - **Channel 通讯系统**：`team:` / `project:` / `global` 三种频道 + `@mention` 支持
 - **跨宿主消息**：发信、读信和标记已读使用共享信道及不同的读者身份。Claude Code 与 Codex CLI/Desktop 均有开口时未读提示的实测记录；Codex 提示使用结构化 `additionalContext`，不是 Hook 的纯文本 stdout。
@@ -254,7 +254,7 @@ Claude Code 与 Codex 会话使用同一套任务记录和信道交换实现与�
 | **Workflow 可观测性** | CC Workflow 泳道时间线 + 逐 agent 遥测 + 离线对账 | 无 | 无 | 仅图内状态 | 无 |
 | **状态来源** | 宿主原生元数据 + 持久观测与 journal | Agent 自报 | Agent 自报 | 进程内状态 | 黑盒 |
 | **规则体系** | 四层防线（37 条规则）+ 行为强制 | 有限 | 有限 | 无 | 有限 |
-| **Agent 模板** | 25 个 Claude Code 模板 + 共享角色推荐 | 内置角色 | 内置角色 | 无 | 无 |
+| **Agent 模板** | 8 个 Agent 模板，带项目槽位 + 共享角色推荐 | 内置角色 | 内置角色 | 无 | 无 |
 | **Dashboard** | React 19 可视化 | 商业版 | 无 | 无 | 有 |
 | **开源** | MIT | Apache 2.0 | MIT | MIT | 否 |
 | **原生编程宿主** | Claude Code 与 Codex，接入路径独立 | 否 | 否 | 否 | 否 |
@@ -880,62 +880,37 @@ API 地址，支持非默认端口。
 
 ## Agent 模板库
 
-`plugin/agents/` 随包提供 25 个专业角色模板，并有共享目录与推荐工具。Claude Code 可将其安装为原生 Agent 定义，包括 Claude Code 配置目录 `agents/` 中的全局副本。Codex 可参考角色职责，但派工、姓名和权限保留原生方式；CC 模板 frontmatter 不是 Codex 的安装格式。
+`plugin/agents/` 随包提供 8 个 Agent 模板。其中四份按工作形态划分，不按岗位：派工书写任务与重点（安全、性能、某类输入），模板写每次都适用的规则。每份的 description 写明派工书要给什么、什么情况改用谁。
 
-### 工程部（13 个模板）
+| 模板 | 负责 | 派工书写 | 改用 |
+|------|------|---------|------|
+| `builder` | 在派工方指定的工作树里实现改动或修复缺陷，自测到可交审，改到的代码顺手整理 | 做什么、先查实什么、写集、点名要加的验证；可选「只做最小修复」或「这片代码的设计由你定」 | 只查不改：`reviewer` |
+| `reviewer` | 对指定提交、分支或范围做对抗审查：在隔离探针里复现，正确性与代码健康并列审，给出能否合入的结论 | 审查对象（提交，或作者工作树里未提交的改动，加上底座）、依据、作者自述与重点、要不要跑全量 | 要改代码：`builder` |
+| `researcher` | 只读取证：代码、数据、运行现场或外部资料，每条结论带来源，全文落报告库 | 要回答的问题、范围与已排除的方向、报告用途 | 只找代码位置：内置 Explore；出方案：`architect` |
+| `architect` | 可供拍板的设计文档：现状、选项与取舍、推荐、迁移与验收、待拍板清单 | 要解决的问题与用户原话、约束与既有决定、输入材料、文档落点 | 实现：`builder` |
+| `support-meeting-facilitator` | 主持一场多 Agent 会议，把结论上墙 | 议题与参会者 | |
+| `debate-advocate` / `debate-critic` | 结构化辩论的正反方；反方也可单独派作方案的对抗审查视角 | 待辩论的方案 | |
+| `team-member` | 执行单个任务的通用成员，收到会议邀请时按 `meeting-participate` 技能参会 | 任务 | |
 
-| 模板名 | 角色 | 适用场景 |
-|--------|------|---------|
-| `engineering-software-architect` | 软件架构师 | 系统设计、架构评审 |
-| `engineering-backend-architect` | 后端架构师 | API 设计、服务架构 |
-| `engineering-frontend-developer` | 前端开发工程师 | UI 实现、交互开发 |
-| `engineering-ai-engineer` | AI 工程师 | 模型集成、LLM 应用 |
-| `engineering-mcp-builder` | MCP 构建专家 | MCP 工具开发 |
-| `engineering-code-reviewer` | 代码审查工程师 | 代码质量审查、PR 审查 |
-| `engineering-database-optimizer` | 数据库优化师 | 查询优化、Schema 设计 |
-| `engineering-devops-automator` | DevOps 自动化工程师 | CI/CD、基础设施 |
-| `engineering-sre` | 站点可靠性工程师 | 可观测性、故障处理 |
-| `engineering-security-engineer` | 安全工程师 | 安全审查、漏洞分析 |
-| `engineering-rapid-prototyper` | 快速原型工程师 | MVP 验证、快速迭代 |
-| `engineering-mobile-developer` | 移动端开发工程师 | iOS/Android 开发 |
-| `engineering-git-workflow-master` | Git 工作流专家 | 分支策略、代码协作 |
+### 项目槽位
 
-### 测试部（4 个模板）
+`builder`、`reviewer`、`researcher`、`architect` 由 `plugin/agent-templates/` 下的模板源合成。模板源标出槽位：每个项目都有、但写法各不相同的那几段，比如工作树怎么建、用什么命令验证、提不提交、报告交到哪。项目只写这几段，放在 `.claude/agent-slots/<name>.md`：
 
-| 模板名 | 角色 | 适用场景 |
-|--------|------|---------|
-| `testing-qa-engineer` | QA 工程师 | 测试策略、质量保障 |
-| `testing-api-tester` | API 测试专家 | 接口测试、契约测试 |
-| `testing-bug-fixer` | Bug 修复专家 | 缺陷分析、根因排查 |
-| `testing-performance-benchmarker` | 性能基准测试师 | 性能分析、压测 |
+```markdown
+---
+template: builder
+---
 
-### 研究与支持（3 个模板）
+## commit
+- 不提交，改动留在工作树里，由派工方合入。
 
-| 模板名 | 角色 | 适用场景 |
-|--------|------|---------|
-| `specialized-workflow-architect` | 工作流架构师 | 流程设计、自动化编排 |
-| `support-technical-writer` | 技术文档工程师 | API 文档、用户指南 |
-| `support-meeting-facilitator` | 会议主持人 | 结构化讨论、决策推进 |
+## verify
+- 跑改动所在包的 `make test`，交卷前跑 `make lint`。
+```
 
-### 管理层（2 个模板）
+在项目根运行 `aiteam agents compose`，生成 `.claude/agents/<name>.md`：分发版的固定正文，槽位换成项目的内容，名字不变，于是在这个项目里顶替分发版。合成版与填充文件一起入库，新建的工作树也能拿到。`aiteam agents compose --check` 只比对不写，有差异返回非零，可以接进项目自己的提交前检查；OS 更新后重新运行 compose 拿到新的模板正文。compose 只在你运行时写，只覆盖自己生成的文件，遇到不认识或空的槽位、槽位里有三级及以下标题、目标位置是手写文件时报错，不猜。
 
-| 模板名 | 角色 | 适用场景 |
-|--------|------|---------|
-| `management-tech-lead` | 技术 Lead | 技术决策、团队协调 |
-| `management-project-manager` | 项目经理 | 进度管理、风险跟踪 |
-
-### 辩论角色（2 个模板）
-
-| 模板名 | 角色 | 适用场景 |
-|--------|------|---------|
-| `debate-advocate` | 辩论倡导者 | 在结构化辩论中提出和捍卫方案 |
-| `debate-critic` | 辩论评论者 | 挑战提案、发现弱点 |
-
-### 通用模板（1 个）
-
-| 模板名 | 角色 | 适用场景 |
-|--------|------|---------|
-| `team-member` | 通用团队成员 | 通用型任务的默认角色 |
+Claude Code 可将分发版安装为原生 Agent 定义，包括 Claude Code 配置目录 `agents/` 中的全局副本。安装、更新、卸载只替换或删除字节等于 OS 发布过的某个版本的副本（模板账本 `plugin/config/agent-template-ledger.json`）；你改过的模板、你自己写的同名文件一律保留，并在输出里点名；`/os-doctor` 报告哪些副本是最新、落后、你自己的或退役残留。Codex 适配器把同样四份按工作形态的模板装成 Codex 角色（`<codex-home>/agents/<name>.toml`，由同一份模板源生成），记入安装回执，你改过或自己写的同名角色保留不动；模型与权限仍由 Codex 自己管，CC 模板的 frontmatter 不是 Codex 的格式。
 
 ---
 
@@ -950,7 +925,7 @@ API 地址，支持非默认端口。
 - [x] 团队活记忆（知识查询 + 经验共享）
 - [x] What-If 分析器（多方案对比推荐）
 - [x] 8 种结构化会议模板，支持关键词自动匹配
-- [x] 25 个专业 Agent 模板（23 基础 + 2 辩论角色），含推荐引擎
+- [x] Agent 模板库与推荐引擎；2026-11 按工作形态改版为 8 个 Agent 模板，带项目槽位
 - [x] 四层防线规则体系（37 条规则）+ 行为强制
 - [x] Dashboard 指挥中心（React 19）— 26 个页面，含 `/workflows` 泳道、Workflow 详情、Ecosystem 套件、`/usage` 用量归因、`/usage/accounts` 套餐可用量与模型治理 Settings
 - [x] 126 个 MCP 工具，分布在 20 个模块中
@@ -1018,7 +993,8 @@ ai-team-os/
 │   ├── hooks/         — CC Hook 脚本（16 个生命周期事件）
 │   └── types.py       — 共享类型定义
 ├── plugin/
-│   ├── agents/        — 25 个 Claude Code Agent 模板（.md）
+│   ├── agents/        — 8 个 Claude Code Agent 模板（.md），带槽位的几份是生成物
+│   ├── agent-templates/ — 带项目槽位的模板源（aiteam agents compose）
 │   ├── harness/codex/ — 独立 Codex 适配器、Hook 清单与 helper
 │   └── .claude-plugin/ — Claude Code 插件清单
 ├── dashboard/         — React 19 前端（26 个页面）

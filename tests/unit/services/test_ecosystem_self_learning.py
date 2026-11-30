@@ -102,7 +102,7 @@ async def test_records_pattern_at_threshold(repo: StorageRepository) -> None:
     assert len(rec.calls) == 1
     payload = rec.calls[0]
     assert payload["task_type"] == "ecosystem-shallow-fetch"
-    assert payload["agent_template"] == "ai-engineer"
+    assert payload["agent_template"] == "researcher"
     assert "fetch_style" in payload["approach"]
     assert "lesson" in payload
     assert payload["lesson"]

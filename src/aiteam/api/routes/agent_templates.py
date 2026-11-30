@@ -18,11 +18,7 @@ from typing import Any
 
 from fastapi import APIRouter, Header
 
-from aiteam.services.agent_template_registry import (
-    collect_templates,
-    parse_template,
-    template_sources,
-)
+from aiteam.services.agent_template_registry import collect_templates, find_template, shipped
 from aiteam.types import RouteSurface
 
 router = APIRouter(tags=["agent-templates"])
@@ -31,6 +27,19 @@ ROUTE_SURFACE = RouteSurface.local()
 
 # Browse bucket for templates that carry no family prefix.
 GENERAL_BUCKET = "general"
+# English task words for the shipped work-shape templates, whose descriptions are
+# Chinese: without them an English task type ("backend", "security") matches nothing.
+# A task-word hit weighs more than a description hit, because each description also
+# names the other templates ("只查不改用 reviewer" is in builder's).
+TASK_WORD_WEIGHT = 2
+WORK_SHAPE_TASK_WORDS: dict[str, tuple[str, ...]] = {
+    "builder": ("backend", "frontend", "api", "implement", "feature", "fix", "bug", "bugfix",
+                "refactor", "build", "docs", "devops", "migration", "database"),
+    "reviewer": ("review", "audit", "security", "qa", "test", "testing", "verify"),
+    "researcher": ("research", "investigate", "investigation", "benchmark", "performance",
+                   "incident", "survey", "evidence"),
+    "architect": ("architecture", "design", "proposal", "plan", "rfc"),
+}
 # A leading stem segment counts as a family only once this many templates share it.
 MIN_FAMILY_MEMBERS = 2
 
@@ -97,8 +106,11 @@ async def recommend_template(
     templates, _sources = collect_templates(x_project_dir)
     matched: list[dict[str, Any]] = []
     for meta in templates:
-        desc = (str(meta.get("description", "")) + " " + str(meta.get("name", ""))).lower()
-        score = sum(1 for word in query.split() if word and word in desc)
+        name = str(meta.get("name", ""))
+        desc = (str(meta.get("description", "")) + " " + name).lower()
+        task_words = WORK_SHAPE_TASK_WORDS.get(name, ())
+        score = sum(int(word in desc) + TASK_WORD_WEIGHT * int(word in task_words)
+                    for word in query.split() if word)
         if score > 0:
             hit = dict(meta)
             hit["match_score"] = score
@@ -112,32 +124,14 @@ async def get_template(
     name: str,
     x_project_dir: str | None = Header(default=None, alias="X-Project-Dir"),
 ) -> dict[str, Any]:
-    """Get full content of a single template (first source that has it wins).
+    """Get full content of a single template (first source that has it wins; stem or frontmatter name).
 
-    ``name`` accepts either the frontmatter name the listing reports (the identity CC
-    resolves) or the filename stem. Matching the stem only would 404 on 15 of the 25
-    shipped templates, whose stem and declared name differ.
+    ``problem`` is the template lookup's sentence when the shipped tree is incomplete.
     """
     # Prevent path traversal
     if not re.match(r"^[\w\-]+$", name):
         return {"error": "无效的模板名称"}
-    for label, directory in template_sources(x_project_dir):
-        # Fast path: the stem matches.
-        path = directory / f"{name}.md"
-        if path.exists():
-            meta = parse_template(path) or {}
-            meta["source"] = label
-            return {"meta": meta, "content": path.read_text(encoding="utf-8"), "source": label}
-        # Fall back to the declared name, e.g. engineering-security-engineer.md
-        # answering to "security-engineer".
-        if directory.is_dir():
-            for candidate in sorted(directory.glob("*.md")):
-                meta = parse_template(candidate)
-                if meta and meta.get("name") == name:
-                    meta["source"] = label
-                    return {
-                        "meta": meta,
-                        "content": candidate.read_text(encoding="utf-8"),
-                        "source": label,
-                    }
-    return {"error": f"模板 {name} 不存在"}
+    found = find_template(name, x_project_dir)
+    response = {"error": f"模板 {name} 不存在"} if found is None else found
+    problem = shipped().problem  # the lookup's own sentence: every reader reports it (design §10.4 A)
+    return {**response, "problem": problem} if problem else response

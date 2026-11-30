@@ -263,7 +263,7 @@ async def test_trigger_debate_returns_intent(repo: StorageRepository) -> None:
     assert set(intent.repo_full_names) == {"owner/a", "owner/b"}
     assert "升级系统记忆功能" in intent.suggested_topic
     assert "owner/a" in intent.suggested_topic
-    assert intent.suggested_advocate == "backend-architect"
+    assert intent.suggested_advocate == "debate-advocate"
 
 
 async def test_trigger_debate_rejects_when_no_architecture_done(

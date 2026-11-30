@@ -159,6 +159,68 @@ def test_shipped_template_guard_counts_every_file() -> None:
     assert FALLBACK_SUBAGENT_TYPE in spawnable_subagent_types()
 
 
+class _ToolCapture:
+    """Stands in for FastMCP: keeps each registered tool function by name."""
+
+    def __init__(self) -> None:
+        self.tools: dict = {}
+
+    def tool(self, *_args, **_kwargs):
+        def register(fn):
+            self.tools[fn.__name__] = fn
+            return fn
+        return register
+
+
+def _defaults(fn, *names: str) -> list:
+    import inspect
+
+    params = inspect.signature(fn).parameters
+    return [params[name].default for name in names]
+
+
+def test_pinned_role_suggestions_are_shipped_templates() -> None:
+    """Role names this repo suggests by default must be templates it ships.
+
+    They are not launch_call params, so the guard above does not see them, and the
+    catalogue only warns on unknown names: a retired template left behind as a
+    default never fails, it just suggests an agent nobody can spawn. (The debate and
+    ecosystem defaults pointed at two of the 21 templates retired in task 0daeae48.)
+    The debate judge is the dispatching session itself, not a template.
+    """
+    import json
+    import re
+
+    from aiteam.api.routes.ecosystem import TriggerDebateBody
+    from aiteam.mcp.tools import ecosystem as ecosystem_tools
+    from aiteam.mcp.tools import meeting as meeting_tools
+    from aiteam.mcp.tools.agent import _PROJECT_TYPE_ROLES
+    from aiteam.services.ecosystem_lifecycle import DebateDispatchIntent, EcosystemLifecycleService
+
+    sides = ("suggested_advocate", "suggested_critic")
+    captured = _ToolCapture()
+    meeting_tools.register(captured)
+    ecosystem_tools.register(captured)
+    team_templates = json.loads((REPO_ROOT / "plugin" / "config" / "team-templates.json").read_text("utf-8"))
+    pinned = {
+        "debate_code_review": _defaults(captured.tools["debate_code_review"], "advocate", "critic"),
+        "ecosystem_trigger_debate": _defaults(captured.tools["ecosystem_trigger_debate"], *sides),
+        "EcosystemLifecycleService.trigger_debate": _defaults(EcosystemLifecycleService.trigger_debate, *sides),
+        "DebateDispatchIntent": [DebateDispatchIntent.__dataclass_fields__[f].default for f in sides],
+        "TriggerDebateBody": [TriggerDebateBody.model_fields[f].default for f in sides],
+        "_PROJECT_TYPE_ROLES": [r["template"] for seed in _PROJECT_TYPE_ROLES.values() for r in seed["roles"]],
+        "team-templates.json": [m["role"] for t in team_templates["templates"] for m in t["members"]],
+    }
+    # Skill examples are copied verbatim into meeting_create calls.
+    for skill_doc in sorted((REPO_ROOT / "plugin" / "skills").rglob("*.md")):
+        named = re.findall(r'"agent_template":\s*"([^"]+)"', skill_doc.read_text(encoding="utf-8"))
+        if named:
+            pinned[str(skill_doc.relative_to(REPO_ROOT))] = named
+    shipped = shipped_template_names()
+    stale = {where: sorted(set(names) - shipped) for where, names in pinned.items() if set(names) - shipped}
+    assert not stale, f"defaults naming templates that are not shipped: {stale}"
+
+
 # ============================================================
 # Runtime: check_subagent_types reports, never rewrites
 # ============================================================
@@ -166,17 +228,22 @@ def test_shipped_template_guard_counts_every_file() -> None:
 
 @pytest.fixture
 def only_known_template(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> str:
-    """Catalogue reduced to a single template, so 'unknown' is deterministic."""
-    plugin = tmp_path / "plugin-agents"
-    plugin.mkdir()
+    """Catalogue reduced to a single template, so 'unknown' is deterministic.
+
+    Swapped as a set: an empty scratch config folder (its agents/ is the user
+    folder), no plugin root from the environment, and a source tree's plugin/
+    beside the package as the one shipped source.
+    """
+    plugin = tmp_path / "plugin" / "agents"
+    plugin.mkdir(parents=True)
     (plugin / "engineering-code-reviewer.md").write_text(
         "---\nname: code-reviewer\ndescription: reviews code\nmodel: opus\n---\n\nbody\n",
         encoding="utf-8",
     )
-    empty_user = tmp_path / "empty-user"
-    empty_user.mkdir()
+    (tmp_path / "config" / "agents").mkdir(parents=True)
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "config"))
+    monkeypatch.delenv("CLAUDE_PLUGIN_ROOT", raising=False)
     monkeypatch.setattr(registry, "PLUGIN_AGENTS_DIR", plugin)
-    monkeypatch.setattr(registry, "user_agents_dir", lambda: empty_user)
     monkeypatch.delenv("CLAUDE_PROJECT_DIR", raising=False)
     return "code-reviewer"
 

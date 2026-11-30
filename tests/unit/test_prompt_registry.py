@@ -193,7 +193,8 @@ class TestPromptEffectiveness:
         # Should surface the template via failure lessons even with no activity records
         if result["total"] > 0:
             entry = result["effectiveness"][0]
-            assert entry["template_name"] == "engineering-backend-architect"
+            # Reported under the canonical name the old stem resolves to.
+            assert entry["template_name"] == "backend-architect"
             assert entry["failure_lesson_count"] >= 1
 
 

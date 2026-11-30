@@ -28,84 +28,82 @@ from aiteam.mcp.tools.views import (
 # 定位由"工具"降为"种子"：它是一张静态字典，回答不了"现在装了哪些模板"，
 # 独占一个工具名不值当。现在只在 agent_template_recommend(task_type=...) 命中
 # 项目类型时作为附加建议返回，真正的模板清单仍来自活体目录扫描。
-# 模板名已按活体列表核对（~/.claude/agents 25 个 + 项目级 .claude/agents），
-# 不再一律推 team-member 泛用模板——有专职模板就推专职的。
+# 模板按工作形态分（任务 0daeae48）：architect 出方案、builder 施工、reviewer 审查、
+# researcher 取证；同一模板按任务挂不同的重点，不再按岗位各开一份。
 _PROJECT_TYPE_ROLES: dict[str, dict[str, Any]] = {
     "web-app": {
         "description": "全栈Web应用项目",
         "roles": [
-            {"name": "tech-lead", "count": 1, "description": "架构设计、技术决策、代码审查",
-             "template": "management-tech-lead"},
-            {"name": "backend-engineer", "count": "1-2", "description": "API开发、数据库设计、业务逻辑",
-             "template": "engineering-backend-architect"},
-            {"name": "frontend-engineer", "count": "1-2", "description": "UI组件、页面交互、响应式布局",
-             "template": "engineering-frontend-developer"},
-            {"name": "qa-engineer", "count": 1, "description": "端到端测试、跨浏览器兼容性",
-             "template": "testing-qa-engineer"},
+            {"name": "architect", "count": 1, "description": "前后端边界、数据模型与接口形状",
+             "template": "architect"},
+            {"name": "builder", "count": "2-3", "description": "API、数据库与页面交互的施工，改了界面实际打开页面验证",
+             "template": "builder"},
+            {"name": "reviewer", "count": 1, "description": "合入前对抗审查，端到端与兼容性一并看",
+             "template": "reviewer"},
         ],
     },
     "api-service": {
         "description": "后端API服务项目",
         "roles": [
-            {"name": "tech-lead", "count": 1, "description": "API架构、接口规范、性能优化",
-             "template": "management-tech-lead"},
-            {"name": "backend-engineer", "count": "2-3", "description": "端点开发、中间件、数据持久化",
-             "template": "engineering-backend-architect"},
-            {"name": "api-tester", "count": 1, "description": "API测试、负载测试、契约测试",
-             "template": "testing-api-tester"},
+            {"name": "architect", "count": 1, "description": "API 架构、接口规范与失败行为",
+             "template": "architect"},
+            {"name": "builder", "count": "2-3", "description": "端点开发、中间件、数据持久化与契约测试",
+             "template": "builder"},
+            {"name": "reviewer", "count": 1, "description": "契约、边界、认证与错误路径的审查",
+             "template": "reviewer"},
         ],
     },
     "data-pipeline": {
         "description": "数据处理管道项目",
         "roles": [
-            {"name": "tech-lead", "count": 1, "description": "管道架构、数据流设计",
-             "template": "management-tech-lead"},
-            {"name": "data-engineer", "count": "1-2", "description": "ETL开发、查询与索引优化",
-             "template": "engineering-database-optimizer"},
-            {"name": "backend-engineer", "count": "1-2", "description": "调度接入、服务化封装",
-             "template": "engineering-backend-architect"},
-            {"name": "qa-engineer", "count": 1, "description": "数据质量验证、回归测试",
-             "template": "testing-qa-engineer"},
+            {"name": "architect", "count": 1, "description": "管道架构、数据流与中途失败的处理",
+             "template": "architect"},
+            {"name": "builder", "count": "1-2", "description": "ETL 开发、查询与索引优化、调度接入",
+             "template": "builder"},
+            {"name": "reviewer", "count": 1, "description": "数据质量与回归的审查",
+             "template": "reviewer"},
         ],
     },
     "library": {
         "description": "可复用库/SDK项目",
         "roles": [
             {"name": "architect", "count": 1, "description": "API设计、版本策略、兼容性",
-             "template": "engineering-software-architect"},
-            {"name": "developer", "count": "1-2", "description": "核心实现",
-             "template": "engineering-backend-architect"},
-            {"name": "technical-writer", "count": 1, "description": "文档与示例编写",
-             "template": "support-technical-writer"},
-            {"name": "qa-engineer", "count": 1, "description": "单元测试、集成测试、示例验证",
-             "template": "testing-qa-engineer"},
+             "template": "architect"},
+            {"name": "builder", "count": "1-2", "description": "核心实现、文档与示例（写进文档的命令先跑一遍）",
+             "template": "builder"},
+            {"name": "reviewer", "count": 1, "description": "兼容性与示例可运行性的审查",
+             "template": "reviewer"},
         ],
     },
     "refactor": {
         "description": "代码重构项目",
         "roles": [
-            {"name": "tech-lead", "count": 1, "description": "重构策略、影响分析、渐进式迁移",
-             "template": "management-tech-lead"},
-            {"name": "code-reviewer", "count": 1, "description": "代码迁移审查、规范一致性",
-             "template": "engineering-code-reviewer"},
-            {"name": "qa-engineer", "count": 1, "description": "回归测试、行为一致性验证",
-             "template": "testing-qa-engineer"},
+            {"name": "architect", "count": 1, "description": "重构策略、影响分析、渐进式迁移",
+             "template": "architect"},
+            {"name": "builder", "count": "1-2",
+             "description": "按切法分步施工，重构与行为改动分开（派工书可写「这片代码的设计由你定」）",
+             "template": "builder"},
+            {"name": "reviewer", "count": 1, "description": "行为一致性与代码健康的审查",
+             "template": "reviewer"},
         ],
     },
     "bugfix": {
         "description": "Bug修复项目",
         "roles": [
-            {"name": "bug-fixer", "count": "1-2", "description": "问题定位、最小化修复",
-             "template": "testing-bug-fixer"},
-            {"name": "qa-engineer", "count": 1, "description": "复现验证、回归测试",
-             "template": "testing-qa-engineer"},
+            {"name": "researcher", "count": "0-1", "description": "现场取证与根因定位（复杂问题才需要）",
+             "template": "researcher"},
+            {"name": "builder", "count": 1, "description": "先复现再修根因并补回归测试（热修可写「只做最小修复」）",
+             "template": "builder"},
+            {"name": "reviewer", "count": 1, "description": "复现验证与回归审查",
+             "template": "reviewer"},
         ],
     },
 }
 
 _TEAM_SHAPE_TIP = (
     "编制仅是起点，不必套用：subagent_type 可用现成模板名，也可用 general-purpose "
-    "配自定义 prompt 完全自组角色；人数按任务增删，模板文件本身也可随时改或新增。"
+    "配自定义 prompt 完全自组角色；人数按任务增删。项目专属规则写进 .claude/agent-slots/ "
+    "后运行 aiteam agents compose，合成与模板同名的项目版。"
 )
 
 

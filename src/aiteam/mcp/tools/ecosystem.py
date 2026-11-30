@@ -1383,7 +1383,7 @@ def register(mcp: Any) -> None:
 
         Pulls active+shallow_done profiles whose tag set covers ``tags`` (AND
         semantics), creates an ``EcosystemDeepReview`` row per candidate, and
-        returns a list of ``DispatchIntent`` payloads for backend-architect
+        returns a list of ``DispatchIntent`` payloads for researcher
         sub-agents. Leader is responsible for actually spawning each agent
         via the Agent tool. Each agent eventually calls
         ``ecosystem_apply_architecture_md`` to write back.
@@ -1467,8 +1467,8 @@ def register(mcp: Any) -> None:
     def ecosystem_trigger_debate(
         repo_ids: list[str] | None = None,
         research_goal: str = "",
-        suggested_advocate: str = "backend-architect",
-        suggested_critic: str = "code-reviewer",
+        suggested_advocate: str = "debate-advocate",
+        suggested_critic: str = "debate-critic",
         suggested_judge: str = "team-lead",
     ) -> dict[str, Any]:
         """Stage 2 — Build debate dispatch payload (Leader still calls debate_start).

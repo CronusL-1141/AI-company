@@ -313,13 +313,13 @@ project_create(name="my-fullstack-app", root_path="/path/to/project")
 
 # Step 2: 直接派 agent —— 队和成员行由 hook 链自动建立
 #   本会话的容器队在第一个 agent 出生时自动收编，无需手工建队/注册。
-Agent(subagent_type="frontend-developer", name="frontend-dev", model="opus",
+Agent(subagent_type="builder", name="frontend-dev", model="opus",
       prompt="开发 UI 组件……")
-Agent(subagent_type="backend-architect",  name="backend-dev",  model="opus",
+Agent(subagent_type="builder", name="backend-dev",  model="opus",
       prompt="开发 API 端点……")
-Agent(subagent_type="testing-qa-engineer", name="qa-engineer", model="opus",
-      prompt="补 E2E 覆盖……")
-Agent(subagent_type="engineering-devops-automator", name="devops", model="opus",
+Agent(subagent_type="reviewer", name="qa-engineer", model="opus",
+      prompt="审查改动，在探针里跑 E2E……")
+Agent(subagent_type="builder", name="devops", model="opus",
       prompt="打镜像与 CI……")
 
 # Step 3: 看看都有谁（可选）

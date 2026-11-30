@@ -75,6 +75,9 @@ VERBATIM_COPIES = {
 }
 
 _SOURCE_DIR_RE = re.compile(r'project_root\s*/\s*"plugin"\s*/\s*"([^"]+)"')
+# The agent templates come through the one template lookup (agent_template_ledger.shipped_tree,
+# design §10.4 A): what it installs from the tree is the tree's agents/ (its ledger is read-only evidence).
+_SHIPPED_TREE_RE = re.compile(r'shipped_tree\(\s*project_root\s*/\s*"plugin"\s*\)')
 
 
 def _load_surface():
@@ -130,7 +133,7 @@ def check_traversal_isolation(errors: list[str]) -> None:
         errors.append("缺 install.py —— 无法断言 CC 安装路径的取源面")
         return
     text = INSTALLER_PATH.read_text(encoding="utf-8")
-    found = set(_SOURCE_DIR_RE.findall(text))
+    found = set(_SOURCE_DIR_RE.findall(text)) | ({"agents"} if _SHIPPED_TREE_RE.search(text) else set())
     if not found:
         errors.append("install.py 里没解析出任何取源常量 —— 取源写法变了，本判据须同批更新")
         return

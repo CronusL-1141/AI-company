@@ -38,6 +38,16 @@ from aiteam.paths import DataDirMissing, migration_lock, os_data_dir
 from aiteam.session_env import scrub_session_env
 
 
+def _agent_templates_section() -> dict[str, Any]:
+    """The config folder's agent template copies by byte ownership (agent_template_registry)."""
+    from aiteam.services.agent_template_registry import installed_template_status
+
+    try:
+        return installed_template_status()
+    except Exception as exc:  # noqa: BLE001 - a health check must answer
+        return {"status": "unavailable", "reason": type(exc).__name__}
+
+
 def _json_integrity_section(rows: int | None = None) -> dict[str, Any]:
     """Lone surrogates stored in JSON columns, read-only from the local database.
 
@@ -630,6 +640,12 @@ def register(mcp, *, tool_surface=None):
             (API up only) sync: this node's multi-host sync role and link, with
             status red and the problems when it needs a person (an identity
             refused here, shared writes outside any operation on an edge).
+            agent_templates: the config folder's agents/ against the shipped
+            templates and their ledger (present whether or not the API is up):
+            counts of current / stale / modified / missing / retired /
+            retired_modified copies, the files behind each state that needs a
+            look, and a hint per state; status attention when copies are stale,
+            retired leftovers or missing.
 
         Args:
             json_scan_rows: Rows read per table by the json_integrity scan, newest
@@ -652,6 +668,7 @@ def register(mcp, *, tool_surface=None):
                 "hook_delivery": _hook_delivery_section(),
                 "json_integrity": _json_integrity_section(rows),
                 "mcp_tool_surface": surface,
+                "agent_templates": _agent_templates_section(),
             }
         from aiteam.mcp import _autostart
 
@@ -675,6 +692,7 @@ def register(mcp, *, tool_surface=None):
             "json_integrity": _json_integrity_section(rows),
             "mcp_tool_surface": surface,
             "sync": _sync_section(),
+            "agent_templates": _agent_templates_section(),
         }
 
     @mcp.tool()

@@ -479,3 +479,203 @@ def test_a_folder_bound_for_a_request_never_receives_copies(stale_install, tmp_p
         unbind_cc_config_dir(token)
     assert shown["targets"] and all(str(config) in target["path"] for target in shown["targets"])
     assert not any(str(victim) in target["path"] for target in shown["targets"])
+
+
+# ---------------------------------------------------------------------------
+# Links are the user's arrangement: E11 never offers or replaces one (task 0daeae48)
+# ---------------------------------------------------------------------------
+
+
+def _stale_agent_template(root, config):
+    """team-member.md installed as an older version the template ledger lists: E11 offers to refresh it."""
+    ledger_path = root / "plugin" / "config" / "agent-template-ledger.json"
+    ledger_path.parent.mkdir(parents=True, exist_ok=True)
+    versions = sorted(hashlib.sha256(text).hexdigest() for text in (b"member v1\n", b"member v2\n"))
+    ledger_path.write_text(json.dumps({"active": {"team-member.md": versions}, "retired": {}}), encoding="utf-8")
+    copy = config / "agents" / "team-member.md"
+    copy.write_text("member v1\n", encoding="utf-8")
+    return copy
+
+
+async def test_a_template_moved_away_and_linked_back_voids_the_token(stale_install, tmp_path, monkeypatch):
+    """The move keeps size and mtime, so only the link's own identity can tell the preview is out of date."""
+    import os
+
+    from aiteam.mcp.tools import infra
+
+    root, config = stale_install
+    copy = _stale_agent_template(root, config)
+    monkeypatch.setattr(infra, "_api_call", lambda *a, **k: {"success": False})
+    tool = _tools(infra)["os_config_change"]
+    shown = await tool("sync_installed_copies")
+    assert str(copy) in [target["path"] for target in shown["targets"]]
+
+    kept = tmp_path / "dotfiles" / "team-member.md"
+    kept.parent.mkdir()
+    os.rename(copy, kept)
+    copy.symlink_to(kept)
+    applied = await tool("sync_installed_copies", shown["confirm_token"], "同步 OS 装机面")
+    assert applied["success"] is False and "preview" in applied["error"]
+    assert copy.is_symlink() and copy.resolve() == kept.resolve()
+    assert kept.read_text(encoding="utf-8") == "member v1\n"
+    assert str(copy) not in [target["path"] for target in (await tool("sync_installed_copies"))["targets"]]
+
+
+def test_a_linked_copy_of_any_kind_is_never_offered(stale_install, tmp_path):
+    _root, config = stale_install
+    for relative in ("hooks/ai-team-os/send_event.py", "hooks/ai-team-os/user_notice.py", "commands/os-doctor.md"):
+        installed = config / relative
+        mine = tmp_path / "mine" / installed.name
+        mine.parent.mkdir(exist_ok=True)
+        mine.write_text("the user's own version\n", encoding="utf-8")
+        installed.unlink(missing_ok=True)
+        installed.symlink_to(mine)
+    (config / "hooks" / "ai-team-os" / "workflow_reminder.py").unlink()
+    (config / "hooks" / "ai-team-os" / "workflow_reminder.py").symlink_to(tmp_path / "gone.py")  # dangling
+    shown = config_change.preview("sync_installed_copies")
+    assert shown["nothing_to_do"] and shown["targets"] == []
+
+
+@pytest.mark.parametrize("level", ["file", "folder"])
+def test_apply_never_replaces_a_link_that_appears_after_the_plan(stale_install, tmp_path, monkeypatch, level):
+    import os
+
+    _root, config = stale_install
+    shown = config_change.preview("sync_installed_copies", now=1000)
+    real = config_change.CHANGES["sync_installed_copies"]
+    target = config / "commands" / "os-doctor.md"
+    kept = tmp_path / "doctor.md" if level == "file" else tmp_path / "commands" / "os-doctor.md"
+
+    def plan_then_link():
+        plan = real.plan()  # the apply's own fresh plan still matches the token
+        if level == "file":
+            os.rename(target, kept)
+            target.symlink_to(kept)
+        else:  # the folder moves away and is linked back: the file itself stays a plain file
+            os.rename(config / "commands", tmp_path / "commands")
+            (config / "commands").symlink_to(tmp_path / "commands", target_is_directory=True)
+        return plan
+
+    monkeypatch.setitem(config_change.CHANGES, "sync_installed_copies",
+                        config_change.ChangeSpec(real.name, real.description, plan_then_link, write=real.write))
+    with pytest.raises(ConfigChangeError, match="link") as caught:
+        config_change.apply("sync_installed_copies", shown["confirm_token"], "yes", now=1010)
+    assert caught.value.partial["failed_target"]["path"] == str(target)
+    assert kept.read_text(encoding="utf-8") == "old doctor\n"
+    assert not list(target.parent.glob("os-doctor.md.bak-aiteam-*"))
+    assert not list(tmp_path.rglob("os-doctor.md.bak-aiteam-*")), "no backup through the link either"
+
+
+async def test_a_folder_moved_away_and_linked_back_voids_the_token_and_is_named(stale_install, tmp_path,
+                                                                                monkeypatch):
+    """Every file keeps bytes, size and times; only the identity of the folder level shows the change."""
+    import os
+
+    from aiteam.mcp.tools import infra
+
+    _root, config = stale_install
+    monkeypatch.setattr(infra, "_api_call", lambda *a, **k: {"success": False})
+    tool = _tools(infra)["os_config_change"]
+    hooks = config / "hooks" / "ai-team-os"
+    shown = await tool("sync_installed_copies")
+    assert any(target["path"].startswith(str(hooks)) for target in shown["targets"])
+
+    moved = tmp_path / "dotfiles" / "ai-team-os"
+    moved.parent.mkdir()
+    os.rename(hooks, moved)
+    hooks.symlink_to(moved, target_is_directory=True)
+    before = {path.name: path.read_bytes() for path in moved.iterdir()}
+    applied = await tool("sync_installed_copies", shown["confirm_token"], "同步 OS 装机面")
+    assert applied["success"] is False and "preview" in applied["error"]
+    assert {path.name: path.read_bytes() for path in moved.iterdir()} == before, "nothing written or backed up"
+
+    again = await tool("sync_installed_copies")
+    assert not any(target["path"].startswith(str(hooks)) for target in again["targets"])
+    named = {item["path"]: item["link"] for item in again["skipped"]}
+    assert named and all(link == str(hooks) for link in named.values())
+    assert str(hooks / "send_event.py") in named
+
+
+def test_a_config_folder_that_is_a_link_is_synced_through_the_link(stale_install, tmp_path):
+    """Maintainer ruling 2026-11-29: the config folder itself may be a link; the copies are offered and written."""
+    import os
+
+    root, config = stale_install
+    real = tmp_path / "dotfiles" / "claude"
+    real.parent.mkdir()
+    os.rename(config, real)
+    config.symlink_to(real, target_is_directory=True)
+    copies._cache.clear()
+    shown = config_change.preview("sync_installed_copies", now=1000)
+    assert len(shown["targets"]) == 3 and shown["skipped"] == []
+    config_change.apply("sync_installed_copies", shown["confirm_token"], "yes", now=1010)
+    assert _md5(real / "hooks" / "ai-team-os" / "send_event.py") == _md5(root / "plugin" / "hooks" / "send_event.py")
+    assert config.is_symlink()
+
+
+def test_a_circular_link_is_named_in_the_preview_not_an_error(stale_install):
+    """Review round 9: a hooks folder that is a link to itself is skipped and named; the preview still works."""
+    import os
+
+    _root, config = stale_install
+    hooks = config / "hooks" / "ai-team-os"
+    for path in hooks.iterdir():
+        path.unlink()
+    hooks.rmdir()
+    os.symlink(hooks, hooks)  # a loop
+    copies._cache.clear()
+    shown = config_change.preview("sync_installed_copies", now=1000)
+    assert [target["path"] for target in shown["targets"]] == [str(config / "commands" / "os-doctor.md")]
+    assert shown["skipped"] and {item["link"] for item in shown["skipped"]} == {str(hooks)}
+
+
+def test_a_config_link_pointed_at_an_identical_copy_after_the_preview_voids_the_token(stale_install, tmp_path):
+    """Review round 9: the token binds the physical config folder, not only the bytes under it."""
+    import os
+    import shutil
+
+    _root, config = stale_install
+    real = tmp_path / "claude-real"
+    os.rename(config, real)
+    config.symlink_to(real, target_is_directory=True)
+    copies._cache.clear()
+    token = config_change.preview("sync_installed_copies", now=1000)["confirm_token"]
+    copy = tmp_path / "claude-copy"
+    shutil.copytree(real, copy, symlinks=True)
+    config.unlink()
+    config.symlink_to(copy, target_is_directory=True)
+    before = {p: p.read_bytes() for p in copy.rglob("*") if p.is_file()}
+    with pytest.raises(ConfigChangeError, match="changed since the preview"):
+        config_change.apply("sync_installed_copies", token, "yes", now=1010)
+    assert {p: p.read_bytes() for p in copy.rglob("*") if p.is_file()} == before
+
+
+def test_an_e11_batch_stays_on_the_physical_config_folder_it_started_with(stale_install, tmp_path, monkeypatch):
+    import os
+    import shutil
+
+    root, config = stale_install
+    real = tmp_path / "claude-real"
+    os.rename(config, real)
+    config.symlink_to(real, target_is_directory=True)
+    copies._cache.clear()
+    shown = config_change.preview("sync_installed_copies", now=1000)
+    copy = tmp_path / "claude-copy"
+    shutil.copytree(real, copy, symlinks=True)
+    before_copy = {p: p.read_bytes() for p in copy.rglob("*") if p.is_file()}
+    real_write = config_change.CHANGES["sync_installed_copies"].write
+    repointed = []
+
+    def write(target):
+        real_write(target)
+        if not repointed:  # the config link is pointed elsewhere in the middle of the batch
+            repointed.append(target.path)
+            config.unlink()
+            config.symlink_to(copy, target_is_directory=True)
+
+    spec = config_change.CHANGES["sync_installed_copies"]
+    monkeypatch.setitem(config_change.CHANGES, "sync_installed_copies",
+                        config_change.ChangeSpec(spec.name, spec.description, spec.plan, write=write))
+    config_change.apply("sync_installed_copies", shown["confirm_token"], "yes", now=1010)
+    assert {p: p.read_bytes() for p in copy.rglob("*") if p.is_file()} == before_copy
+    assert _md5(real / "hooks" / "ai-team-os" / "user_notice.py") == _md5(root / "plugin" / "hooks" / "user_notice.py")

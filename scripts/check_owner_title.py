@@ -7,8 +7,10 @@ and API messages, and from there it ships to every install and to the public
 repository. Product text says "用户" instead.
 
 Scope: tracked files and untracked, not ignored files under src/ and plugin/
-(the scope the first cleanup used). Old occurrences under scripts/, tests/,
-docs/ and the top-level documents are out of scope.
+(the scope the first cleanup used), plus .claude/: the project's agent slot fills
+and the agents composed from them ship with the public repository too. Old
+occurrences under scripts/, tests/, docs/ and the top-level documents are out of
+scope.
 
 Each file is scanned as bytes for the UTF-8 form of the title and for its
 \\uXXXX escape text (either hex case), the way JSON dumps with ensure_ascii and
@@ -35,7 +37,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-SCOPE = ("src", "plugin")
+SCOPE = ("src", "plugin", ".claude")
 # Built from code points: this file must carry neither the title nor its escape text,
 # both of which PATTERN matches.
 TITLE = "".join(map(chr, (0x7F14, 0x9020, 0x8005)))
@@ -78,7 +80,7 @@ def main() -> int:
     try:
         files = _scanned_files()
     except (OSError, subprocess.CalledProcessError) as exc:
-        print(f"git ls-files 失败，无法列出 src/ 与 plugin/ 的文件: {exc}")
+        print(f"git ls-files 失败，无法列出 {'、'.join(SCOPE)} 的文件: {exc}")
         return 1
 
     counts = dict.fromkeys(SCOPE, 0)

@@ -234,7 +234,7 @@ export function EcosystemResearchPage() {
                   <CheckCircle2 className="h-4 w-4 text-emerald-600 mt-0.5 shrink-0" aria-hidden="true" />
                   <div className="text-xs text-emerald-700 dark:text-emerald-300">
                     已派遣 {batchResult.dispatched} 个 deep_review intent，
-                    Leader 需通过 Agent 工具实际派遣 backend-architect。
+                    Leader 需通过 Agent 工具实际派遣 researcher。
                     {batchResult.repo_full_names.length > 0 && (
                       <p className="mt-1">候选仓: {batchResult.repo_full_names.join(', ')}</p>
                     )}

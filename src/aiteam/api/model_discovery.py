@@ -13,12 +13,12 @@ message.model（你真实用过的模型就是你可用的模型），零 API �
 from __future__ import annotations
 
 import json
-import os
 import re
 import time
 from pathlib import Path
 
 from aiteam.paths import cc_config_dir, own_cc_config_dir
+from aiteam.services import managed_paths
 
 _MODEL_RE = re.compile(rb'"model"\s*:\s*"([^"]{2,80})"')
 _TAIL_BYTES = 100_000
@@ -108,38 +108,34 @@ def read_default_model() -> str:
 def set_default_model(model: str) -> dict:
     """写 settings.json 顶层 model 键（空串=移除，恢复 CC 自身默认）。
 
-    三层写保护：只动 model 键 / 写前备份 .bak-aiteam / tmp+rename 原子写。
+    三层写保护：只动 model 键 / 写前备份 .bak-aiteam / 经 managed_paths 原子写。
+    settings.json 在用户自己的符号链接处时只读不写（设计 §10.4 B 总则：写不跟随链接），
+    回报链接与要手动写入的值。
     """
     model = (model or "").strip()
     sp = _settings_path()
+    seen = managed_paths.inspect(sp.parent, sp, follow=True)
+    if seen.kind in ("unknown", "other"):
+        return {"ok": False, "error": f"settings.json 读不出或不是普通文件，拒绝写入: {sp}"}
     try:
-        with open(sp, encoding="utf-8") as f:
-            settings = json.load(f)
-    except FileNotFoundError:
-        settings = {}
+        settings = json.loads(seen.data.decode("utf-8")) if seen.data else {}
     except Exception as exc:  # noqa: BLE001
         return {"ok": False, "error": f"settings.json 解析失败，拒绝写入: {exc}"}
-
-    # 备份（best-effort）
-    try:
-        if sp.exists():
-            backup = sp.with_name("settings.json.bak-aiteam")
-            backup.write_bytes(sp.read_bytes())
-    except OSError:
-        pass
+    if seen.link is not None:
+        where = managed_paths.describe_link(seen.link)
+        return {"ok": False, "error": f"settings.json 在你自己的符号链接处（{where}），OS 不往里写；"
+                                      f"请在链接指向的文件里手动把 model 设为 {model!r}（空串即删掉该键）"}
 
     prev = settings.get("model")
     if model:
         settings["model"] = model
     else:
         settings.pop("model", None)
-
-    tmp = sp.with_name("settings.json.tmp-aiteam")
+    content = (json.dumps(settings, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
     try:
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(settings, f, ensure_ascii=False, indent=2)
-            f.write("\n")
-        os.replace(tmp, sp)
+        if seen.present:
+            managed_paths.backup(sp.parent, sp, ".bak-aiteam")
+        managed_paths.write_bytes(sp.parent, sp, content)
     except OSError as exc:
         return {"ok": False, "error": f"写入失败: {exc}"}
     return {"ok": True, "previous": prev or "", "current": model}

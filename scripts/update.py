@@ -168,7 +168,7 @@ def _refresh_install_surface(project_root: Path, install_mod) -> None:
     print("[...] Copying and registering hooks ...")
     install_mod.register_hooks(project_root)
     print("[...] Refreshing agent templates, skills, commands and the /loop prompt ...")
-    install_mod.copy_agent_templates(project_root, overwrite=True)
+    install_mod.copy_agent_templates(project_root)  # same byte-ownership rules as a first install
     install_mod.copy_skills(project_root, overwrite=True)
     install_mod.copy_commands(project_root, overwrite=True)
     install_mod.install_loop_md(project_root)

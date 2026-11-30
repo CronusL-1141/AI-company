@@ -4,7 +4,7 @@ Implements the asynchronous queue + dispatcher described in
 ``docs/v1.5.0-progressive-deep-review-design.md`` §2.1 / §3:
 
 * Pulls active profiles whose ``shallow_summary`` is empty (or stale)
-  and dispatches an ``ai-engineer`` sub-agent to produce a 200-400 char
+  and dispatches a ``researcher`` sub-agent to produce a 200-400 char
   Chinese summary.
 * Honors a per-project ``shallow_concurrency`` ceiling (default 5).
 * Classifies failures into 8 categories (§3.1) and decides per-class
@@ -108,7 +108,7 @@ MAX_RETRY_BUDGET = 5
 # ============================================================
 
 SHALLOW_AGENT_PROMPT = """\
-你是 ecosystem 浅扫 Stage 0 sub-agent (ai-engineer)。
+你是 ecosystem 浅扫 Stage 0 sub-agent (researcher)。
 
 ## 目标仓
 - repo_full_name: {repo_full_name}
@@ -937,7 +937,7 @@ class EcosystemShallowQueueWorker:
         try:
             await self._pattern_recorder(
                 task_type="ecosystem-shallow-fetch",
-                agent_template="ai-engineer",
+                agent_template="researcher",
                 approach=f"Stage 0 浅扫遇到 {decision.failure_class} 类型问题",
                 error=decision.note or decision.failure_class,
                 lesson=(
