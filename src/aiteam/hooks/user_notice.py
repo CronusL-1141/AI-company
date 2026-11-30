@@ -77,12 +77,14 @@ _HOST_APP = {"cc": "Claude Code", "codex": "Codex"}
 # Per host and event, the output fields a hook may send. PreToolUse carries a
 # model-only context as well, so a warning and a user line fit one document; a
 # block adds the deny decision and its reason (emit_block). Stop carries its
-# reason for the model as additionalContext, never decision:block.
+# reason for the model as additionalContext, never decision:block. PostToolUse
+# carries a foreground sub-agent's watermark (agent_watermark.py) both ways.
 _CC_FIELDS = {
     "SessionStart": frozenset({"systemMessage", "additionalContext"}),
     "UserPromptSubmit": frozenset({"systemMessage", "additionalContext"}),
     "PreToolUse": frozenset({"systemMessage", "additionalContext", "permissionDecision",
                              "permissionDecisionReason"}),
+    "PostToolUse": frozenset({"systemMessage", "additionalContext"}),
     "Stop": frozenset({"systemMessage", "additionalContext"}),
 }
 # The fields above that live inside hookSpecificOutput rather than at the top level.

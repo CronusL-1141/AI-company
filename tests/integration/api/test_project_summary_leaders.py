@@ -18,6 +18,7 @@ import aiteam.mcp.tools.project as project_tools
 from aiteam.api import session_probe
 from aiteam.api.deps import get_repository
 from aiteam.api.routes import projects
+from aiteam.hooks import hook_core
 from aiteam.services import project_sessions as project_sessions_module
 from aiteam.storage.connection import get_engine
 from aiteam.storage.repository import StorageRepository
@@ -62,13 +63,14 @@ async def _project(client: httpx.AsyncClient, root: Path) -> str:
 
 
 def _transcript(root: Path, session_id: str, *, active_at: datetime, model: str,
-                registry_status: str | None = None) -> None:
+                registry_status: str | None = None, ctx_tokens: int = 110) -> None:
+    """A main-session transcript whose last assistant usage sums to ``ctx_tokens``."""
     directory = Path.home() / ".claude" / "projects" / session_probe.project_slug(str(root))
     directory.mkdir(parents=True, exist_ok=True)
     path = directory / f"{session_id}.jsonl"
     path.write_text(json.dumps({
         "type": "assistant",
-        "message": {"model": model, "usage": {"input_tokens": 100, "output_tokens": 10}},
+        "message": {"model": model, "usage": {"input_tokens": ctx_tokens - 10, "output_tokens": 10}},
     }) + "\n", encoding="utf-8")
     os.utime(path, (active_at.timestamp(), active_at.timestamp()))
     if registry_status:
@@ -126,6 +128,25 @@ async def test_old_cc_file_does_not_hide_current_registered_codex_leader(summary
     persisted = await repo.get_agent(codex.id)
     assert persisted is not None
     assert persisted.model_dump(mode="json") == before
+
+
+@pytest.mark.parametrize(("tokens", "tier"), [
+    pytest.param(hook_core.CTX_REUSE_MAX_TOKENS - 1, "reuse", id="reuse"),
+    pytest.param(hook_core.CTX_REUSE_MAX_TOKENS, "small_only", id="small-only"),
+    pytest.param(hook_core.CTX_HANDOFF_TOKENS, "handoff", id="handoff"),
+])
+async def test_a_session_row_carries_the_tier_of_its_watermark(summary_client, tokens, tier) -> None:
+    """The project page colours a session's watermark by ctx_tier; an unmeasured row has none."""
+    client, repo, tmp_path = summary_client
+    root = tmp_path / "project"
+    project_id = await _project(client, root)
+    _transcript(root, CC_SESSION, active_at=NOW, model="observed-cc-model", ctx_tokens=tokens)
+    await _leader(repo, project_id, CODEX_SESSION)
+
+    rows = {row["session_id"]: row for row in (await _summary(client, project_id))["sessions"]}
+    assert rows[CC_SESSION]["ctx_tokens"] == tokens
+    assert rows[CC_SESSION]["ctx_tier"] == tier
+    assert rows[CODEX_SESSION]["ctx_tokens"] is None and rows[CODEX_SESSION]["ctx_tier"] is None
 
 
 async def test_registered_active_sessions_are_complete_and_project_scoped(summary_client) -> None:

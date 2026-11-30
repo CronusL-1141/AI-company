@@ -202,8 +202,12 @@ HOOK_SURFACE: list[tuple[str, str, list[tuple[str, str, int]]]] = [
     ]),
     # workflow_reminder has no PostToolUse entry: it exits at once on that event,
     # so registering it there only spawned a process per tool call.
+    # agent_watermark post-tool: a foreground Agent result gets its context
+    # watermark line; inside a sub-agent, crossing the hand-off line gets one hint.
+    # Main-session calls of other tools exit before reading anything.
     ("PostToolUse", "*", [
         ("send_event.py", "PostToolUse", 5),
+        ("agent_watermark.py", "post-tool", 5),
     ]),
     # A failed or interrupted tool call gets this instead of PostToolUse; without it
     # the running activity row its PreToolUse opened was never closed.
@@ -246,6 +250,8 @@ HOOK_SURFACE: list[tuple[str, str, list[tuple[str, str, int]]]] = [
         ("channel_unread.py", "leader-cc", 5),
         # 用户在场标记：用户每次发言刷新 manual 窗口，Stop 守卫在窗口内不拦收工。
         ("turn_end_guard.py", "user-prompt", 5),
+        # 子 agent 交付（hand-back 消息、任务完成通知）那一轮标上水位与复用建议。
+        ("agent_watermark.py", "user-prompt", 5),
     ]),
     ("PermissionDenied", "", [
         ("permission_denied_recovery.py", "", 5),

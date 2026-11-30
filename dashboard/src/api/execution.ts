@@ -1,7 +1,7 @@
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import { apiFetch } from './client';
 import type { WorkflowRun } from './workflows';
-import type { Team } from '@/types';
+import type { CtxTier, Team } from '@/types';
 import { serverTimeMs } from '@/lib/datetime';
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -119,6 +119,7 @@ export interface LaneUsage {
   ctx_tokens: number | null;
   ctx_window: number | null;
   ctx_measured_at: string | null;
+  ctx_tier: CtxTier | null;
 }
 
 export interface LaneDetail {

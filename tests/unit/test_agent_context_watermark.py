@@ -349,37 +349,39 @@ def _big_tail_transcript(path: Path) -> int:
 
 
 class TestTailWindow:
+    """The single watermark reader lives in hook_core (hooks cannot import aiteam)."""
+
     def test_usage_line_beyond_64kb_is_found(self, tmp_path: Path):
-        from aiteam.api import workflow_ingest
+        from aiteam.hooks import hook_core
 
         transcript = tmp_path / "agent-big.jsonl"
         expected = _big_tail_transcript(transcript)
-        assert transcript.stat().st_size - 66_189 - 67_079 < workflow_ingest.WF_AGENT_TAIL_BYTES
+        assert transcript.stat().st_size - 66_189 - 67_079 < hook_core.CTX_TAIL_BYTES
 
-        assert workflow_ingest._last_assistant_ctx_tokens(transcript) == expected
+        assert hook_core.last_assistant_ctx_tokens(transcript) == expected
         assert agent_context.measure(transcript)["ctx_tokens"] == expected
 
     def test_search_stops_at_the_cap(self, tmp_path: Path, monkeypatch):
-        from aiteam.api import workflow_ingest
+        from aiteam.hooks import hook_core
 
-        monkeypatch.setattr(workflow_ingest, "WF_AGENT_TAIL_MAX_BYTES", 200_000)
+        monkeypatch.setattr(hook_core, "CTX_TAIL_MAX_BYTES", 200_000)
         transcript = tmp_path / "agent-capped.jsonl"
         _big_tail_transcript(transcript)
         with transcript.open("a", encoding="utf-8") as f:
             for _ in range(4):
                 f.write(_padded({"type": "attachment"}, 60_000) + "\n")
         # usage line now starts ~306KB from the end, past the 200KB cap
-        assert workflow_ingest._last_assistant_ctx_tokens(transcript) is None
+        assert hook_core.last_assistant_ctx_tokens(transcript) is None
 
     def test_line_split_by_a_block_boundary_is_read_whole(self, tmp_path: Path):
         """The first block starts mid-line; that fragment is re-joined, never parsed alone."""
-        from aiteam.api import workflow_ingest
+        from aiteam.hooks import hook_core
 
         transcript = tmp_path / "agent-split.jsonl"
         usage = {"input_tokens": 1, "output_tokens": 2}
         line = _padded({"type": "assistant", "message": {"usage": usage}}, 100_000)
         transcript.write_text(line + "\n", encoding="utf-8")
-        assert workflow_ingest._last_assistant_ctx_tokens(transcript) == 3
+        assert hook_core.last_assistant_ctx_tokens(transcript) == 3
 
 
 class TestPathLandsWithoutWatermark:

@@ -68,6 +68,8 @@ docs/*
 !docs/agent-templates-v2-design.md
 # worktree 拆除守卫（S4）的规格来源：判据、命令行读法、可再生清单格式，hook 与测试都指回它
 !docs/worktree-teardown-guard-design.md
+# 子 agent 上下文水位（交付时标记、复用三档阈值、交接 memo）的规格来源，hook、agent_reuse 与测试都指回它
+!docs/agent-reuse-watermark-design.md
 
 # Node (Dashboard)
 dashboard/node_modules/

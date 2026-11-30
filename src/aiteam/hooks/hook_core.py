@@ -48,7 +48,10 @@ entries with an explicit host so their state directories stay separate, and
 hook applies to text other people wrote (channel messages, memories, briefings,
 task memos) before it goes into a model's context. It lives here so no hook
 writes its own; ``scripts/check_invariants.sh`` (I24) fails if a second
-definition appears anywhere else.
+definition appears anywhere else. The watermark section at the end (how full a
+sub-agent's context is, and the two reuse thresholds) is not an extraction
+either: it is the single implementation, which package code imports from here
+because hooks cannot import the package.
 
 Not extracted on purpose (harness-specific, stays in each entry script):
 ``_INERT_TOOLS`` / ``_is_inert`` (the tool set differs per harness),
@@ -1028,3 +1031,204 @@ class InvocationAudit:
                 return
             finally:
                 os.close(fd)
+
+
+# ---------------------------------------------------------------------------
+# Context watermark (docs/agent-reuse-watermark-design.md §5)
+#
+# How full a sub-agent's context is, read from its transcript. Hooks cannot
+# import aiteam, so this is the single implementation: aiteam.api.workflow_ingest
+# and aiteam.api.agent_context import it from here.
+# ---------------------------------------------------------------------------
+
+# Tail window of a transcript: read the last 64KB first; when no assistant line
+# with usage is in it, extend backwards block by block (each twice the last)
+# until the cap. A single line is not always far below 64KB: wf-a7bf3e2641 ends
+# in a 66,188-byte attachment after a 67,078-byte assistant line, both outside a
+# 64KB window, so its watermark went unread (09-30 forensics). The 4MB cap covers
+# MB-sized tool results without reading a whole large transcript.
+CTX_TAIL_BYTES = 65536
+CTX_TAIL_MAX_BYTES = 4 * 1024 * 1024
+
+# Reuse advice is cut at two absolute context sizes (maintainer's ruling 11-29):
+# below CTX_REUSE_MAX_TOKENS an agent takes any follow-up; from there up to
+# CTX_HANDOFF_TOKENS small jobs only (one local change, a question); at or above
+# CTX_HANDOFF_TOKENS its work is handed over to a fresh agent. These are the only
+# spellings of the numbers: hooks and aiteam.api.agent_reuse read them here, and
+# memories, skills and templates do not repeat them.
+CTX_REUSE_MAX_TOKENS = 400_000
+CTX_HANDOFF_TOKENS = 600_000
+
+TIER_REUSE = "reuse"
+TIER_SMALL_ONLY = "small_only"
+TIER_HANDOFF = "handoff"
+
+# The tier text, in the two languages user lines come in (user_notice picks one;
+# model lines are Chinese). Per language: the band each tier names ({reuse} and
+# {handoff} are the thresholds as sizes), and per tier the advice every reader
+# gets with a gloss that only the full form adds. Mind the 160 columns a user
+# line has (tests/unit/hooks/test_agent_watermark.py pins the widest).
+_TIER_BAND = {
+    "zh": {TIER_REUSE: "低于 {reuse}", TIER_SMALL_ONLY: "{reuse}到 {handoff}", TIER_HANDOFF: "{handoff}及以上"},
+    "en": {TIER_REUSE: "below {reuse}", TIER_SMALL_ONLY: "{reuse} to {handoff}", TIER_HANDOFF: "{handoff} and above"},
+}
+_TIER_ADVICE = {
+    "zh": {
+        TIER_REUSE: ("可直接续用", ""),
+        TIER_SMALL_ONLY: ("只派小活，大活新开 agent", "小活指单处修改、回答问题"),
+        TIER_HANDOFF: ("不再续派，先让它写交接 memo，再新开 agent 承接", ""),
+    },
+    "en": {
+        TIER_REUSE: ("fine to reuse", ""),
+        TIER_SMALL_ONLY: ("small jobs only, big ones to a new agent", "a small job is one local change or a question"),
+        TIER_HANDOFF: ("do not reuse; have it write a handoff memo, then start a new agent", ""),
+    },
+}
+# '<size> token（<band>）：<advice>', and the advice with its gloss.
+_ADVICE_FORM = {"zh": ("{size} token（{band}）：{advice}", "{advice}（{gloss}）"),
+                "en": ("{size} tokens ({band}): {advice}", "{advice} ({gloss})")}
+
+
+def watermark_tier(tokens: int) -> str:
+    """The reuse tier of a context size: TIER_REUSE, TIER_SMALL_ONLY or TIER_HANDOFF."""
+    if tokens < CTX_REUSE_MAX_TOKENS:
+        return TIER_REUSE
+    if tokens < CTX_HANDOFF_TOKENS:
+        return TIER_SMALL_ONLY
+    return TIER_HANDOFF
+
+
+def wan(tokens: int) -> str:
+    """A token count in units of 10,000 (万), cut (not rounded) to one decimal, which is dropped when zero.
+
+    Cutting keeps a size on the side of the band it is in: 399,999 reads 39.9 万,
+    never "40 万（低于 40 万）". 169,000 -> '16.9 万', 400,000 -> '40 万'.
+    """
+    tenths = max(0, int(tokens)) // 1_000
+    return f"{tenths // 10} 万" if tenths % 10 == 0 else f"{tenths // 10}.{tenths % 10} 万"
+
+
+def kilo(tokens: int) -> str:
+    """A token count in thousands, cut like ``wan`` (same 1,000-token step): 399,999 -> '399k'."""
+    return f"{max(0, int(tokens)) // 1_000}k"
+
+
+_SIZE = {"zh": wan, "en": kilo}
+
+
+def watermark_advice(tokens: int, *, brief: bool = False, language: str = "zh") -> str:
+    """'<size> token（<band>）：<advice>（<gloss>）' for a context size; ``brief`` leaves the gloss out.
+
+    e.g. '52.3 万 token（40 万到 60 万）：只派小活，大活新开 agent（小活指单处修改、回答问题）',
+    or with language="en" '523k tokens (400k to 600k): small jobs only, big ones to a new agent (...)'.
+    The model reads the full Chinese form; a user line is the brief one in the user's language.
+    """
+    tier = watermark_tier(tokens)
+    size = _SIZE[language]
+    band = _TIER_BAND[language][tier].format(reuse=size(CTX_REUSE_MAX_TOKENS), handoff=size(CTX_HANDOFF_TOKENS))
+    advice, gloss = _TIER_ADVICE[language][tier]
+    whole, glossed = _ADVICE_FORM[language]
+    if gloss and not brief:
+        advice = glossed.format(advice=advice, gloss=gloss)
+    return whole.format(size=size(tokens), band=band, advice=advice)
+
+
+def _usage_int(value: object) -> int:
+    """str/int/float/None (snapshot numbers are often strings) to int; 0 when it does not convert."""
+    try:
+        if value is None or value == "":
+            return 0
+        return int(float(value))
+    except (ValueError, TypeError):
+        return 0
+
+
+def usage_ctx_tokens(usage: dict) -> int:
+    """The D1-ruled measure of one API usage block: input + cache_creation_input + cache_read_input + output.
+
+    Reconciled against the per-agent tokens of a finished wf_<id>.json (equal for
+    error agents, 3~12% high for done ones) and equal to the harness's own
+    ``subagent_tokens``. Summing across turns was rejected (cache_read counted
+    again each turn, ~445x).
+    """
+    return (
+        _usage_int(usage.get("input_tokens"))
+        + _usage_int(usage.get("cache_creation_input_tokens"))
+        + _usage_int(usage.get("cache_read_input_tokens"))
+        + _usage_int(usage.get("output_tokens"))
+    )
+
+
+def _assistant_usage(raw: bytes) -> tuple[str, int] | None:
+    """One jsonl line -> (message id, lastCtx) when it is an assistant line carrying message.usage."""
+    raw = raw.strip()
+    if not raw:
+        return None
+    try:
+        obj = json.loads(raw)
+    except Exception:  # noqa: BLE001 - a damaged line is skipped
+        return None
+    if not isinstance(obj, dict) or obj.get("type") != "assistant":
+        return None
+    msg = obj.get("message")
+    usage = msg.get("usage") if isinstance(msg, dict) else None
+    if not isinstance(usage, dict):
+        return None
+    return str(msg.get("id") or ""), usage_ctx_tokens(usage)
+
+
+def _tail_lines(path: Path):
+    """The lines of ``path`` from the end backwards, within the tail window; OSError propagates.
+
+    Reads ``CTX_TAIL_BYTES`` from the end first, then extends backwards block by
+    block (each twice the last) up to ``CTX_TAIL_MAX_BYTES`` in total. The head of
+    a block may be half a line; it is kept and joined with the next block, never
+    yielded alone, so a line cut by the cap is not yielded at all.
+    """
+    with path.open("rb") as f:
+        end = f.seek(0, os.SEEK_END)
+        block = CTX_TAIL_BYTES
+        read = 0
+        carry = b""  # head of the previous block: a line whose start is further back
+        while end > 0 and read < CTX_TAIL_MAX_BYTES:
+            start = max(0, end - min(block, CTX_TAIL_MAX_BYTES - read))
+            f.seek(start)
+            lines = (f.read(end - start) + carry).split(b"\n")
+            read += end - start
+            carry = lines.pop(0) if start > 0 else b""
+            yield from reversed(lines)
+            end = start
+            block *= 2
+
+
+def recent_assistant_ctx_tokens(path: Path, count: int) -> list[int]:
+    """lastCtx of the last ``count`` assistant messages of an agent jsonl, newest first.
+
+    One message written as several rows (one per content block) shares its id and
+    usage and counts once. Fewer than ``count`` when the tail window holds fewer;
+    empty when the read fails.
+    """
+    found: list[int] = []
+    last_id = None
+    try:
+        for raw in _tail_lines(path):
+            row = _assistant_usage(raw)
+            if row is None or (row[0] and row[0] == last_id):
+                continue
+            last_id = row[0]
+            found.append(row[1])
+            if len(found) >= count:
+                break
+    except OSError:
+        return []
+    return found
+
+
+def last_assistant_ctx_tokens(path: Path) -> int | None:
+    """lastCtx of the last assistant line with message.usage in an agent jsonl.
+
+    None when no assistant usage is within the tail window or the read fails
+    (callers keep the old value).
+    """
+    recent = recent_assistant_ctx_tokens(path, 1)
+    return recent[0] if recent else None

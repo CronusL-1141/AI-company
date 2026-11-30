@@ -287,7 +287,7 @@ Layer 1: Storage          — SQLite（WAL 日志）· PostgreSQL 支持在路�
 
 Claude Code 插件与 Codex 适配器通过独立的安装和授信面向同一个 OS 供数。Codex 适配器位于 `plugin/harness/codex/`，观测入口必须与匹配的 helper 模块一同安装。下方事件映射只描述 Claude Code 适配器。
 
-### Hook 系统（11 个脚本 / 16 个生命周期事件 - Claude Code 适配器）
+### Hook 系统（12 个脚本 / 16 个生命周期事件 - Claude Code 适配器）
 
 ```
 SessionStart     → auto_install.py, session_bootstrap.py, send_event.py
@@ -299,6 +299,7 @@ SubagentStop     → send_event.py                 - 记录子 Agent 生命周�
 PreToolUse       → workflow_reminder.py, send_event.py
                    - Workflow 追踪提醒 + 事件转发
 PostToolUse      → deep_review_link.py, send_event.py
+                 → agent_watermark.py post-tool  - 前台子 agent 返回时标上下文水位与复用建议；子 agent 越过交接线时提示它写交接 memo
 PostToolUseFailure → send_event.py               - 工具调用失败或被打断时收尾活动记录（状态记为 error）
 TaskCompleted    → send_event.py                 - 记录 CC 任务完成（只观测）
 TaskCreated      → send_event.py                 - 记录 CC 任务创建（只观测）
@@ -306,6 +307,7 @@ TeammateIdle     → send_event.py                 - CC 自己的队友空闲信
 UserPromptSubmit → context_tracker.py            - 上下文追踪
                  → channel_unread.py             - 信道未读徽章
                  → turn_end_guard.py             - 标记用户在场（user-prompt 模式）
+                 → agent_watermark.py user-prompt - 子 agent 交付报告时标上下文水位与复用建议
 SessionEnd       → send_event.py                 - 记录会话结束事件
 Stop             → send_event.py                 - 记录停止事件
                  → turn_end_guard.py             - 有活在飞却没武装 watcher 时让本轮继续

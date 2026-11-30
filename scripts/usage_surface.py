@@ -831,8 +831,8 @@ FRONTEND_SURFACES: tuple[str, ...] = (
     "dashboard/src/components/usage/PlanCapacityPanel.tsx",
     "dashboard/src/i18n/en.ts",
     "dashboard/src/i18n/zh.ts",
-    "dashboard/src/pages/AgentLivePage.tsx",
-    "dashboard/src/pages/ProjectDetailPage.tsx",
+    # AgentLivePage and ProjectDetailPage hand a whole row to ContextWatermarkBar
+    # (registered above) and name no token field themselves since task 04f7fab1.
     # Execution lanes: the output layer per lane, its coverage beside it, and the
     # drawer's four layers with the reason an unmeasured lane has none.
     "dashboard/src/api/execution.ts",

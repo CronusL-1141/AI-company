@@ -197,7 +197,7 @@ function AgentCard({ agent }: AgentCardProps) {
           <Clock className="h-3 w-3" />
           <span>{t.agentLive.cardLastActive}: {lastActive}</span>
         </div>
-        <ContextWatermarkBar pct={agent.ctx_pct} tokens={agent.ctx_tokens} />
+        <ContextWatermarkBar watermark={agent} />
       </CardContent>
     </Card>
   );

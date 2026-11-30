@@ -16,7 +16,7 @@ from aiteam.api import session_probe, session_registry
 from aiteam.clock import ensure_utc, from_timestamp
 from aiteam.storage.partition import is_own
 from aiteam.storage.repository import StorageRepository
-from aiteam.types import Agent, HarnessId, TaskStatus, Team
+from aiteam.types import Agent, HarnessId, TaskStatus, Team, ctx_tier_of
 
 _NATIVE_TAIL_BYTES = 200_000
 _NATIVE_HEADER_BYTES = 65_536
@@ -259,6 +259,7 @@ async def project_sessions(
         if row["activity_state"] == "busy" and not fresh:
             row["activity_state"] = "unknown"
         row["live"] = row["activity_state"] == "busy" and fresh
+        row["ctx_tier"] = ctx_tier_of(row["ctx_tokens"])
 
     # Only exact persisted identifiers carry attribution. A display label in
     # assigned_to and historical worked_on links cannot prove a current executor.

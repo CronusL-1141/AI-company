@@ -35,14 +35,26 @@ export interface Agent {
   cc_tool_use_id?: string | null; // CC内部agent ID
   current_task?: string | null;   // 当前正在执行的任务描述
   last_active_at?: string | null; // 最后活跃时间
-  // Sub-agent context watermark ledger (docs/agent-reuse-design.md section 4).
+  // Sub-agent context watermark ledger.
   // Populated on SubagentStop; agents with no capture yet leave these null.
   ctx_tokens?: number | null;
   ctx_window?: number | null;
   ctx_pct?: number | null;
+  ctx_tier?: CtxTier | null;
   transcript_path?: string | null;
   ctx_measured_at?: string | null;
   reuse_domain?: string | null;
+}
+
+/** A context watermark's reuse tier, decided by the API from its token count.
+ *  The thresholds live in the backend alone; the Dashboard maps the tier to a colour. */
+export type CtxTier = 'reuse' | 'small_only' | 'handoff';
+
+/** What a watermark bar reads from an agent, a session or a lane. */
+export interface ContextWatermark {
+  ctx_tokens?: number | null;
+  ctx_pct?: number | null;
+  ctx_tier?: CtxTier | null;
 }
 
 export interface TaskWaiting {

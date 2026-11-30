@@ -1,14 +1,14 @@
 """AI Team OS — agent reuse recommendation logic (P2 decision layer, batch 3B).
 
 Given a follow-up task's domain and the pool of prior sub-agents (each carrying a
-P1 context watermark), rank reuse candidates and recommend one of three actions:
-direct reuse / slim-then-reuse / spawn new. The tool only recommends; the Leader
-decides. See docs/agent-reuse-design.md section 5.
+P1 context watermark), rank reuse candidates and recommend one of four actions:
+direct reuse / small jobs only / hand off (slim then reuse) / spawn new. The tool
+only recommends; the Leader decides.
 
 Pure functions with no I/O so the decision tree and availability inference are
 directly unit-testable; the API route feeds them agent rows and the caller's
-session id. All decision thresholds are centralized below and are meant to be
-tuned once real watermark distributions are collected (open question, section 9).
+session id. The watermark tiers are the ones the hooks mark a delivery with, read
+from hook_core's watermark section (docs/agent-reuse-watermark-design.md §5).
 """
 
 from __future__ import annotations
@@ -17,26 +17,34 @@ import re
 from datetime import datetime, timedelta
 from typing import Any
 
-# ---------------------------------------------------------------------------
-# Tunable decision thresholds (calibration is an open question — see
-# docs/agent-reuse-design.md sections 5.3 and 9). Centralized here so they can be
-# adjusted from one place once real watermark distributions land. Percentage and
-# absolute-token limits are both applied, whichever trips first, so a mis-detected
-# context window cannot silently keep a bloated agent in the "reuse" bucket.
-# ---------------------------------------------------------------------------
+from aiteam.hooks.hook_core import (
+    CTX_HANDOFF_TOKENS,
+    CTX_REUSE_MAX_TOKENS,
+    TIER_HANDOFF,
+    TIER_REUSE,
+    TIER_SMALL_ONLY,
+    watermark_advice,
+    watermark_tier,
+)
+
 DOMAIN_MATCH_MIN = 0.5  # below this -> spawn new (cross-domain contamination guard)
-CTX_PCT_REUSE_MAX = 60.0  # below this (and token floor) -> direct reuse
-CTX_PCT_SLIM_MAX = 85.0  # below this -> slim then reuse; at/above -> spawn new
-CTX_TOKENS_REUSE_MAX = 120_000  # absolute floor guarding against window mis-detection
-CTX_TOKENS_SLIM_MAX = 180_000
 CLEANUP_WINDOW_DAYS = 30  # transcript retention (CC cleanupPeriodDays default)
 
 # Recommended actions.
 ACTION_REUSE = "reuse"
-ACTION_SLIM = "slim_then_reuse"
+ACTION_SMALL_ONLY = "reuse_small_only"
+ACTION_HANDOFF = "slim_then_reuse"  # hand off: it writes a summary, a fresh agent takes over (wire value kept)
 ACTION_NEW = "spawn_new"
 
-# Availability tiers (see section 5.4).
+# A same-domain, reachable candidate's action follows its watermark tier.
+_TIER_ACTION = {
+    TIER_REUSE: ACTION_REUSE,
+    TIER_SMALL_ONLY: ACTION_SMALL_ONLY,
+    TIER_HANDOFF: ACTION_HANDOFF,
+}
+_REUSABLE_ACTIONS = frozenset(_TIER_ACTION.values())
+
+# Availability tiers.
 AVAIL_LIVE = "live"  # same live session, busy/waiting -> SendMessage reaches it now
 AVAIL_RESUMABLE = "resumable"  # same session, offline but transcript fresh -> auto-resume
 AVAIL_CROSS_SESSION = "cross-session"  # another session -> needs claude --resume, not direct
@@ -100,7 +108,7 @@ def infer_availability(
     now: datetime,
     caller_session_id: str | None = None,
 ) -> str:
-    """Classify how reachable a candidate is (section 5.4).
+    """Classify how reachable a candidate is.
 
     - expired: transcript past the retention window (cannot resume at all).
     - cross-session: a different session than the caller's (visible but not
@@ -126,10 +134,9 @@ def recommend_action(
     *,
     dmatch: float,
     availability: str,
-    ctx_pct: float | None,
     ctx_tokens: int | None,
 ) -> tuple[str, str]:
-    """Apply the three-way decision tree (section 5.3). Returns (action, rationale)."""
+    """Domain and reachability first, then the watermark tier. Returns (action, rationale)."""
     if dmatch < DOMAIN_MATCH_MIN:
         return ACTION_NEW, (
             f"域匹配 {dmatch:.2f} < {DOMAIN_MATCH_MIN} — 跨域续用有上下文污染风险，建议新开"
@@ -141,15 +148,9 @@ def recommend_action(
             "候选在别的会话，当前会话不可直接寻址；建议新开，或 claude --resume 原会话后续用"
         )
     # Domain matches and the candidate is reachable (live / resumable).
-    pct = ctx_pct or 0.0
-    tokens = ctx_tokens or 0
-    unknown = ctx_tokens is None
-    note = "（水位未测，按低处理）" if unknown else f"（{pct:.0f}% / {tokens} tok）"
-    if pct < CTX_PCT_REUSE_MAX and tokens < CTX_TOKENS_REUSE_MAX:
-        return ACTION_REUSE, f"同域 + 水位低{note} — 直接续用，认知完整延续"
-    if pct < CTX_PCT_SLIM_MAX and tokens < CTX_TOKENS_SLIM_MAX:
-        return ACTION_SLIM, f"同域 + 水位中{note} — 先让其自总结再新开继承摘要"
-    return ACTION_NEW, f"同域但水位高{note} — 续用将很快触顶，建议新开"
+    if ctx_tokens is None:
+        return ACTION_REUSE, "同域，水位未测，按低处理 — 可直接续用"
+    return _TIER_ACTION[watermark_tier(ctx_tokens)], f"同域，上下文 {watermark_advice(ctx_tokens)}"
 
 
 def resume_hint(
@@ -179,7 +180,12 @@ def resume_hint(
             f"SendMessage(to='{ref}', summary='续用同域 agent', message='<后续任务>') "
             f"直接续用{fallback}"
         )
-    if action == ACTION_SLIM:
+    if action == ACTION_SMALL_ONLY:
+        return (
+            f"SendMessage(to='{ref}', summary='续用同域 agent', message='<单处修改或问题>') "
+            f"只派小活；大活新开同域 agent{fallback}"
+        )
+    if action == ACTION_HANDOFF:
         return (
             f"SendMessage(to='{ref}', summary='索取交接摘要', message='<请自总结交接>') "
             f"让其产出交接摘要 → report_save/task_memo_add → 新开同域 agent 承接摘要{fallback}"
@@ -247,9 +253,7 @@ def build_recommendations(
         )
         ctx_pct = getattr(a, "ctx_pct", None)
         ctx_tokens = getattr(a, "ctx_tokens", None)
-        action, rationale = recommend_action(
-            dmatch=dmatch, availability=availability, ctx_pct=ctx_pct, ctx_tokens=ctx_tokens
-        )
+        action, rationale = recommend_action(dmatch=dmatch, availability=availability, ctx_tokens=ctx_tokens)
         candidates.append(
             {
                 "agent_id": getattr(a, "id", None),
@@ -288,7 +292,7 @@ def build_recommendations(
         key=lambda c: (
             -c["domain_match"],
             _AVAIL_RANK.get(c["availability"], 9),
-            c["ctx_pct"] if c["ctx_pct"] is not None else 0.0,
+            c["ctx_tokens"] or 0,
         )
     )
     candidates = candidates[: max(1, limit)] if candidates else []
@@ -296,10 +300,8 @@ def build_recommendations(
     # Default = the top candidate's action when it is actually reusable; otherwise
     # spawn new. No viable same-domain reachable candidate -> spawn new.
     default = ACTION_NEW
-    if candidates:
-        top = candidates[0]
-        if top["recommended_action"] in (ACTION_REUSE, ACTION_SLIM):
-            default = top["recommended_action"]
+    if candidates and candidates[0]["recommended_action"] in _REUSABLE_ACTIONS:
+        default = candidates[0]["recommended_action"]
 
     return {
         "candidates": candidates,
@@ -307,10 +309,8 @@ def build_recommendations(
         "query": query_text,
         "thresholds": {
             "domain_match_min": DOMAIN_MATCH_MIN,
-            "ctx_pct_reuse_max": CTX_PCT_REUSE_MAX,
-            "ctx_pct_slim_max": CTX_PCT_SLIM_MAX,
-            "ctx_tokens_reuse_max": CTX_TOKENS_REUSE_MAX,
-            "ctx_tokens_slim_max": CTX_TOKENS_SLIM_MAX,
+            "ctx_tokens_reuse_max": CTX_REUSE_MAX_TOKENS,
+            "ctx_tokens_handoff": CTX_HANDOFF_TOKENS,
             "cleanup_window_days": CLEANUP_WINDOW_DAYS,
         },
     }

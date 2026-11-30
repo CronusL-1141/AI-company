@@ -135,11 +135,7 @@ function LeaderCard({ leaders }: { leaders: SummarySession[] }) {
                 </div>
               </div>
               <SessionEvidence session={leader} />
-              <ContextWatermarkBar
-                pct={leader.ctx_pct}
-                tokens={leader.ctx_tokens}
-                className="mt-3 max-w-xs"
-              />
+              <ContextWatermarkBar watermark={leader} className="mt-3 max-w-xs" />
             </div>
           );
         })}

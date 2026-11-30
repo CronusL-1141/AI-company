@@ -21,12 +21,14 @@ from pydantic import (
     Field,
     ValidationInfo,
     ValidatorFunctionWrapHandler,
+    computed_field,
     field_validator,
     model_validator,
 )
 from pydantic_core import PydanticCustomError
 
 from aiteam.clock import utc_now
+from aiteam.hooks.hook_core import watermark_tier
 from aiteam.ids import new_id
 from aiteam.surrogates import has_lone_surrogate, replace_lone_surrogates
 from aiteam.text_safety import clean_text, scan_invisible, strip_invisible
@@ -386,6 +388,17 @@ class TokenMetric(enum.StrEnum):
 # 三个口径互不相加。
 CTX_WATERMARK_METRIC = "ctx_watermark"
 
+
+def ctx_tier_of(ctx_tokens: int | None) -> str | None:
+    """The reuse tier of a measured context size (hook_core.watermark_tier); None when not measured.
+
+    "reuse" / "small_only" / "handoff". Every surface showing a watermark gets the
+    tier from here, so the two thresholds stay in hook_core alone: the Dashboard
+    colours by the tier and holds no number of its own.
+    """
+    return watermark_tier(ctx_tokens) if ctx_tokens is not None else None
+
+
 # Provider activity counters have their own scope and cannot be merged with
 # attributed request usage or context measurements.
 NATIVE_ACTIVITY_METRIC = "native_activity"
@@ -405,7 +418,7 @@ TOKEN_METRIC_SPECS: dict[str, tuple[str, str, str]] = {
     ),
     TokenMetric.CTX_LAST.value: (
         "末轮上下文水位",
-        "api/workflow_ingest._last_assistant_ctx_tokens → workflow_agents.tokens",
+        "hooks/hook_core.last_assistant_ctx_tokens（经 api/workflow_ingest）→ workflow_agents.tokens",
         "最后一条 assistant 消息的四字段和；是瞬时水位快照，不是消耗量。",
     ),
     CTX_WATERMARK_METRIC: (
@@ -936,6 +949,12 @@ class Agent(BaseModel):
     # 这些只记录观察结论，不代表零用量或永久不可恢复。与 attribution_exclusion 不同：
     # 这一行留在分母里，如实算未归因。
     usage_unmeasurable: UsageUnmeasurable | None = None
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def ctx_tier(self) -> str | None:
+        """Reuse tier of ctx_tokens (``ctx_tier_of``); output only, never stored."""
+        return ctx_tier_of(self.ctx_tokens)
 
 
 class TaskWaitingOn(BaseModel):
@@ -4441,6 +4460,12 @@ class LaneUsage(BaseModel):
     ctx_tokens: int | None = None
     ctx_window: int | None = None
     ctx_measured_at: datetime | None = None
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def ctx_tier(self) -> str | None:
+        """Reuse tier of ctx_tokens (``ctx_tier_of``); output only."""
+        return ctx_tier_of(self.ctx_tokens)
 
 
 class LaneDetail(BaseModel):

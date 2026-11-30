@@ -1,6 +1,6 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { apiFetch } from './client';
-import type { Project, Phase, APIResponse, APIListResponse } from '@/types';
+import type { Project, Phase, APIResponse, APIListResponse, CtxTier } from '@/types';
 
 export function useProjects() {
   return useQuery({
@@ -71,6 +71,7 @@ export interface SummaryLeader {
   ctx_tokens?: number | null;
   ctx_window?: number | null;
   ctx_pct?: number | null;
+  ctx_tier?: CtxTier | null;
   /** 可靠关联到该会话的 running 任务数；未知归属/统计失败为 null。 */
   in_flight_tasks?: number | null;
 }

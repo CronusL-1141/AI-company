@@ -28,8 +28,8 @@ def _doc(capsys) -> dict:
     return json.loads(out) if out else {}
 
 
-@pytest.mark.parametrize("event", ["SessionStart", "UserPromptSubmit"])
-def test_cc_prompt_and_start_carry_both_channels(un, capsys, event):
+@pytest.mark.parametrize("event", ["SessionStart", "UserPromptSubmit", "PostToolUse"])
+def test_cc_start_prompt_and_tool_result_carry_both_channels(un, capsys, event):
     un.emit("cc", event, user_text=LINE, model_text="note")
     assert _doc(capsys) == {
         "systemMessage": LINE,

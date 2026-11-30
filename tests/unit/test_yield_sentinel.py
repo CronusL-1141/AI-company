@@ -31,7 +31,7 @@ BUSINESS_HOOKS = [
     "send_event", "workflow_reminder", "session_bootstrap",
     "inject_subagent_context", "deep_review_link",
     "context_tracker", "permission_denied_recovery",
-    "pre_compact_save", "channel_unread",
+    "pre_compact_save", "channel_unread", "agent_watermark",
 ]
 
 DEAD_API = "http://127.0.0.1:9"  # discard port — POST fails fast → deterministic "ran"

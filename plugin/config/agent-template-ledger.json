@@ -2,10 +2,12 @@
   "_comment": "生成文件，勿手改：python3 scripts/gen_agent_templates.py。plugin/agents 每个文件发布过的每个版本的 sha256；安装器据此判断已装副本是不是 OS 的原样字节。只增不删。",
   "active": {
     "architect.md": [
+      "b30060520ba3ef80c363f2a556dae43dcc989eb3868b207364cb122469e2d320",
       "c7881759daaa249ccc3203dd40a996be491241ea906b051f512cbbc053b0be94"
     ],
     "builder.md": [
-      "32516f84520b3b6faf1d99df802da1097d4b59059a9aa7153e35d52cb5c72cde"
+      "32516f84520b3b6faf1d99df802da1097d4b59059a9aa7153e35d52cb5c72cde",
+      "aa573ad4b9fdd08562e26885196196a7668557e7255cddbe16da93a2d9a43c31"
     ],
     "debate-advocate.md": [
       "112a9367c5fa3d0e8c7e0c9a2180563649a108d5f04ff5f10bbd44b956a6db38",
@@ -34,10 +36,12 @@
       "ffd646085bfaef00ccd4908c9b1f0eab4129558d7f8d54a0a92e8f328ca0ddba"
     ],
     "researcher.md": [
+      "7dc6bae7d62e3c73d0d19b063ff35f334ccd62f6b3cab7e0378e16fb946d8a66",
       "8d857b24866b05f640c8c7d3252ef0c3f922a9fba79b665d4fccc839d736d8f3"
     ],
     "reviewer.md": [
-      "047c3b413c37da804803742767baf74aa990c0c6adbf081ec730efe8e9f26d7c"
+      "047c3b413c37da804803742767baf74aa990c0c6adbf081ec730efe8e9f26d7c",
+      "c1276bc3fd8b31e6eec6955952f983eefabc7d201e4c12661d99badd5d816a09"
     ],
     "support-meeting-facilitator.md": [
       "1b5770a6e747c70ca5b1e663ded66c3b2405dd6978bb4d76600ee15343876c15",

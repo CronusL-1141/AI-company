@@ -328,9 +328,11 @@ def register(mcp):
         For follow-up work (bug re-fix, deeper research, same-domain iteration),
         resuming a prior sub-agent preserves its accumulated context. This tool
         ranks prior sub-agents by same-domain match, reads their P1 context
-        watermark, infers reachability, and recommends one of three actions:
-        reuse (SendMessage resumes it) / slim_then_reuse (self-summarize then spawn
-        fresh with the summary) / spawn_new. It only recommends; the Leader decides.
+        watermark, infers reachability, and recommends one of four actions:
+        reuse (SendMessage resumes it) / reuse_small_only (resume for one local
+        change or a question only) / slim_then_reuse (it writes a handoff summary,
+        a fresh agent takes over) / spawn_new. The watermark tiers are the ones a
+        delivery is marked with. It only recommends; the Leader decides.
 
         Availability tiers: live (same session, reachable now) / resumable (same
         session, offline but transcript fresh) / cross-session (another session,
@@ -355,8 +357,9 @@ def register(mcp):
             fields: "compact" (default, trimmed projection) / "all" (full rows)
 
         Returns:
-            candidates (ranked), default_recommendation (reuse/slim_then_reuse/
-            spawn_new), query; compact view adds view + hint self-identification
+            candidates (ranked), default_recommendation (reuse/reuse_small_only/
+            slim_then_reuse/spawn_new), query; compact view adds view + hint
+            self-identification
         """
         view = resolve_view(fields)
         if view is None:

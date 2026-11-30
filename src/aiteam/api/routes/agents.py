@@ -241,8 +241,11 @@ async def reuse_recommend(
     Gathers prior sub-agents in scope (a project, or all teams when project_id is
     empty), scores same-domain match against the query, infers reachability from
     the P1 context watermark + session, and returns a ranked candidate list plus a
-    three-way default recommendation (reuse / slim-then-reuse / spawn new). The
-    tool only recommends; the Leader decides. See docs/agent-reuse-design.md §5.
+    four-way default recommendation: reuse (below the reuse line), reuse_small_only
+    (between the two lines: one local change or a question), slim_then_reuse (at or
+    above the hand-off line: it writes a handoff summary, a fresh agent takes over)
+    or spawn_new. The lines are hook_core's; the tool only recommends, the Leader
+    decides. See docs/agent-reuse-watermark-design.md §5.
     """
     if project_id:
         teams = await repo.list_teams_by_project(project_id)

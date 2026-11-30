@@ -8,14 +8,14 @@ usage percentage, and is reused by two call sites — the SubagentStop event
 (hook_translator) and the reaper backfill scan (state_reaper).
 
 Single source of truth for the token measure: this module delegates to
-``workflow_ingest._last_assistant_ctx_tokens`` (the D1-ruled formula:
+``hook_core.last_assistant_ctx_tokens`` (the D1-ruled formula:
 input + cache_creation + cache_read + output; reconciled against wf terminal
 per-agent tokens). No second token formula is introduced here.
 
 Window sizing mirrors context_tracker's dominant path: the CLAUDE_CONTEXT_SIZE
 env var is the override, otherwise default to 1M (Claude Code's platform-wide
 default window; under-reporting is less harmful than false high-usage alarms).
-See docs/agent-reuse-design.md section 4.
+See docs/agent-reuse-watermark-design.md section 5.
 """
 
 from __future__ import annotations
@@ -27,8 +27,8 @@ import time
 from pathlib import Path
 from typing import Any
 
-from aiteam.api import workflow_ingest
 from aiteam.clock import utc_now
+from aiteam.hooks.hook_core import last_assistant_ctx_tokens
 from aiteam.paths import cc_config_dir
 
 logger = logging.getLogger(__name__)
@@ -52,12 +52,12 @@ _index_cache: dict[str, Any] = {"root": None, "map": None, "built_at": 0.0}
 def read_ctx_tokens(transcript_path: str | Path) -> int | None:
     """Read the last assistant context token total from a sub-agent transcript.
 
-    Single source of truth: delegates to the D1-ruled reader in workflow_ingest
+    Single source of truth: delegates to the D1-ruled reader in hook_core
     (four-field sum). Returns None on read failure / no usage line, so the caller
     keeps the previously stored value.
     """
     try:
-        return workflow_ingest._last_assistant_ctx_tokens(Path(transcript_path))
+        return last_assistant_ctx_tokens(Path(transcript_path))
     except Exception:  # noqa: BLE001 — watermark reads must never raise
         return None
 

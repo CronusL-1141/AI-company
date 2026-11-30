@@ -80,7 +80,7 @@ function Usage({ detail, t }: { detail: LaneDetail; t: Translations }) {
       {usage.ctx_pct !== null && (
         <div>
           <p className="text-muted-foreground">{t.execution.contextWatermark}</p>
-          <ContextWatermarkBar pct={usage.ctx_pct} tokens={usage.ctx_tokens} className="mt-1 max-w-xs" />
+          <ContextWatermarkBar watermark={usage} className="mt-1 max-w-xs" />
         </div>
       )}
     </div>

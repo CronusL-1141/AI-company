@@ -143,7 +143,7 @@ function MemberCard({ agent, status, wfLabel, intent, onDelete }: MemberCardProp
             <span className="italic">{t.projectDetail.agentNoActivity}</span>
           )}
         </div>
-        <ContextWatermarkBar pct={agent.ctx_pct} tokens={agent.ctx_tokens} />
+        <ContextWatermarkBar watermark={agent} />
       </div>
     </div>
   );

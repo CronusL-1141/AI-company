@@ -87,7 +87,12 @@ ALIASES = ROOT / "plugin" / "config" / "agent-template-aliases.json"
 SHIPPED_PREFIX = "plugin/agents/"
 RELEASE_TAGS = "v[0-9]*"
 # Sections whose text must not drift between templates: (heading, templates).
-SHARED_SECTIONS = (("### 代码健康", ("builder", "reviewer")),)
+SHARED_SECTIONS = (
+    ("### 代码健康", ("builder", "reviewer")),
+    # The handoff memo every role writes when its context reaches the hand-off line
+    # (the hook's hint names the same five items; docs/agent-reuse-watermark-design.md §7).
+    ("### 交接", ("builder", "reviewer", "researcher", "architect")),
+)
 FIX = "运行 python3 scripts/gen_agent_templates.py"
 
 

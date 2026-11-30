@@ -1,9 +1,9 @@
 """Tests for agent reuse recommendation (P2 decision layer, batch 3B).
 
 Covers the pure decision logic (domain match, availability inference, the
-three-way action tree with its boundaries), the ranking/filtering in
+watermark tiers with their boundaries), the ranking/filtering in
 build_recommendations, the repo-scoped gather, and the compact projection.
-See docs/agent-reuse-design.md section 5.
+See docs/agent-reuse-watermark-design.md section 5.
 """
 
 from __future__ import annotations
@@ -14,6 +14,7 @@ import pytest
 
 from aiteam.api import agent_reuse as ar
 from aiteam.clock import utc_now
+from aiteam.hooks import hook_core
 from aiteam.mcp.tools.views import compact_reuse_candidate_row, resolve_view
 from aiteam.types import Agent, AgentStatus
 
@@ -137,68 +138,65 @@ class TestInferAvailability:
 
 
 # ============================================================
-# recommend_action — the three-way decision tree
+# recommend_action: domain and reachability, then the watermark tier
 # ============================================================
+
+REUSE_MAX = hook_core.CTX_REUSE_MAX_TOKENS
+HANDOFF = hook_core.CTX_HANDOFF_TOKENS
 
 
 class TestRecommendAction:
     def test_cross_domain_spawns_new(self):
-        action, _ = ar.recommend_action(
-            dmatch=0.4, availability=ar.AVAIL_LIVE, ctx_pct=10.0, ctx_tokens=5000
-        )
+        action, _ = ar.recommend_action(dmatch=0.4, availability=ar.AVAIL_LIVE, ctx_tokens=5000)
         assert action == ar.ACTION_NEW
 
     def test_expired_spawns_new(self):
-        action, _ = ar.recommend_action(
-            dmatch=0.9, availability=ar.AVAIL_EXPIRED, ctx_pct=10.0, ctx_tokens=5000
-        )
+        action, _ = ar.recommend_action(dmatch=0.9, availability=ar.AVAIL_EXPIRED, ctx_tokens=5000)
         assert action == ar.ACTION_NEW
 
     def test_cross_session_spawns_new(self):
         action, hint = ar.recommend_action(
-            dmatch=0.9, availability=ar.AVAIL_CROSS_SESSION, ctx_pct=10.0, ctx_tokens=5000
+            dmatch=0.9, availability=ar.AVAIL_CROSS_SESSION, ctx_tokens=5000
         )
         assert action == ar.ACTION_NEW
         assert "resume" in hint or "会话" in hint
 
-    def test_low_watermark_reuses(self):
-        action, _ = ar.recommend_action(
-            dmatch=0.9, availability=ar.AVAIL_LIVE, ctx_pct=30.0, ctx_tokens=50_000
-        )
-        assert action == ar.ACTION_REUSE
-
-    def test_mid_watermark_slims(self):
-        action, _ = ar.recommend_action(
-            dmatch=0.9, availability=ar.AVAIL_RESUMABLE, ctx_pct=70.0, ctx_tokens=130_000
-        )
-        assert action == ar.ACTION_SLIM
-
-    def test_high_pct_spawns_new(self):
-        action, _ = ar.recommend_action(
-            dmatch=0.9, availability=ar.AVAIL_LIVE, ctx_pct=90.0, ctx_tokens=100_000
-        )
-        assert action == ar.ACTION_NEW
-
-    def test_absolute_token_floor_trips_before_pct(self):
-        # Low pct but huge absolute tokens (window mis-detection guard) -> new.
-        action, _ = ar.recommend_action(
-            dmatch=0.9, availability=ar.AVAIL_LIVE, ctx_pct=20.0, ctx_tokens=200_000
-        )
-        assert action == ar.ACTION_NEW
-
-    def test_absolute_token_floor_mid_band_slims(self):
-        # Low pct, tokens between reuse and slim floors -> slim.
-        action, _ = ar.recommend_action(
-            dmatch=0.9, availability=ar.AVAIL_LIVE, ctx_pct=20.0, ctx_tokens=130_000
-        )
-        assert action == ar.ACTION_SLIM
+    # The maintainer's three tiers (11-29), boundaries included: below 400k reuse,
+    # 400k up to 600k small jobs only, 600k and above hand off.
+    @pytest.mark.parametrize(
+        ("tokens", "action"),
+        [
+            pytest.param(0, ar.ACTION_REUSE, id="empty"),
+            pytest.param(REUSE_MAX - 1, ar.ACTION_REUSE, id="just-below-reuse-max"),
+            pytest.param(REUSE_MAX, ar.ACTION_SMALL_ONLY, id="at-reuse-max"),
+            pytest.param(HANDOFF - 1, ar.ACTION_SMALL_ONLY, id="just-below-handoff"),
+            pytest.param(HANDOFF, ar.ACTION_HANDOFF, id="at-handoff"),
+            pytest.param(881_744, ar.ACTION_HANDOFF, id="observed-881k"),
+        ],
+    )
+    def test_each_tier_has_its_action(self, tokens, action):
+        for availability in (ar.AVAIL_LIVE, ar.AVAIL_RESUMABLE):
+            got, rationale = ar.recommend_action(dmatch=0.9, availability=availability, ctx_tokens=tokens)
+            assert got == action
+            assert hook_core.watermark_advice(tokens) in rationale
 
     def test_unknown_watermark_treated_low(self):
-        action, rationale = ar.recommend_action(
-            dmatch=0.9, availability=ar.AVAIL_LIVE, ctx_pct=None, ctx_tokens=None
-        )
+        action, rationale = ar.recommend_action(dmatch=0.9, availability=ar.AVAIL_LIVE, ctx_tokens=None)
         assert action == ar.ACTION_REUSE
         assert "未测" in rationale
+
+    def test_thresholds_are_hook_cores(self):
+        """One definition: the advice a delivery is marked with and the recommendation agree."""
+        thresholds = ar.build_recommendations(agents=[], query_text="x", now=NOW)["thresholds"]
+        assert thresholds["ctx_tokens_reuse_max"] == hook_core.CTX_REUSE_MAX_TOKENS
+        assert thresholds["ctx_tokens_handoff"] == hook_core.CTX_HANDOFF_TOKENS
+        assert not [name for name in vars(ar) if name.startswith(("CTX_PCT", "CTX_TOKENS"))]
+
+    @pytest.mark.parametrize("action", [ar.ACTION_REUSE, ar.ACTION_SMALL_ONLY, ar.ACTION_HANDOFF, ar.ACTION_NEW])
+    def test_every_action_has_its_own_hint(self, action):
+        hints = {a: ar.resume_hint(a, ar.AVAIL_LIVE, "acc1", "s1", "n") for a in
+                 (ar.ACTION_REUSE, ar.ACTION_SMALL_ONLY, ar.ACTION_HANDOFF, ar.ACTION_NEW)}
+        assert list(hints.values()).count(hints[action]) == 1
 
 
 # ============================================================
@@ -255,6 +253,24 @@ class TestBuildRecommendations:
             agents=agents, query_text="auth api bug", now=NOW, caller_session_id="s1"
         )
         assert "aXYZ" in out["candidates"][0]["resume_hint"]
+
+    def test_small_only_candidate_is_the_default(self):
+        agents = [_agent(name="ontopic", current_task="auth api bug", ctx_tokens=REUSE_MAX + 1)]
+        out = ar.build_recommendations(
+            agents=agents, query_text="auth api bug", now=NOW, caller_session_id="s1"
+        )
+        assert out["candidates"][0]["recommended_action"] == ar.ACTION_SMALL_ONLY
+        assert out["default_recommendation"] == ar.ACTION_SMALL_ONLY
+
+    def test_lower_watermark_ranks_first_among_equals(self):
+        agents = [
+            _agent(name="full", current_task="auth api bug", ctx_tokens=HANDOFF, ctx_pct=1.0),
+            _agent(name="light", current_task="auth api bug", ctx_tokens=10_000, ctx_pct=90.0),
+        ]
+        out = ar.build_recommendations(
+            agents=agents, query_text="auth api bug", now=NOW, caller_session_id="s1"
+        )
+        assert [c["name"] for c in out["candidates"]] == ["light", "full"]
 
     def test_no_reachable_candidate_defaults_new(self):
         # Cross-domain only -> no reuse-worthy candidate -> default spawn_new.

@@ -287,7 +287,7 @@ Layer 1: Storage          — SQLite (WAL journaling) · PostgreSQL support on t
 
 Claude Code's plugin and Codex's adapter feed the same OS through separate installation and trust surfaces. The Codex adapter lives in `plugin/harness/codex/`; its observation entry and matching helper modules must be installed together. The following event map describes the Claude Code adapter only.
 
-### Hook System (11 scripts across 16 Lifecycle Events - Claude Code Adapter)
+### Hook System (12 scripts across 16 Lifecycle Events - Claude Code Adapter)
 
 ```
 SessionStart     → auto_install.py, session_bootstrap.py, send_event.py
@@ -299,6 +299,7 @@ SubagentStop     → send_event.py                 - Record sub-Agent lifecycle 
 PreToolUse       → workflow_reminder.py, send_event.py
                    - Workflow tracking reminders + event forwarding
 PostToolUse      → deep_review_link.py, send_event.py
+                 → agent_watermark.py post-tool  - Mark a foreground sub-agent result with its context size and reuse advice; tell a sub-agent past the hand-off line to write a handoff memo
 PostToolUseFailure → send_event.py               - Close the activity of a failed or interrupted tool call (status error)
 TaskCompleted    → send_event.py                 - Record a CC task completion (observation only)
 TaskCreated      → send_event.py                 - Record a CC task creation (observation only)
@@ -306,6 +307,7 @@ TeammateIdle     → send_event.py                 - CC's own teammate-idle sign
 UserPromptSubmit → context_tracker.py            - Track context usage
                  → channel_unread.py             - Unread channel badge
                  → turn_end_guard.py             - Mark the user as present (user-prompt mode)
+                 → agent_watermark.py user-prompt - Mark a delivered sub-agent report with its context size and reuse advice
 SessionEnd       → send_event.py                 - Record session end event
 Stop             → send_event.py                 - Record stop event
                  → turn_end_guard.py             - Keep the turn going while work runs with no watcher armed
