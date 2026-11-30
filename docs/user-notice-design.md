@@ -634,7 +634,7 @@ def record_local(host: str, kind: str, **fields) -> None: ...
 ### E19 `blocked_teardown` 拦截：删除 worktree 或分支会丢工作（S4）
 
 - 类别 blocked，红；宿主 cc；immediate；同 key 每会话一次。
-- 变体：`unsaved`（覆盖 worktree remove、branch -d/-D、update-ref -d、rm -rf worktree 目录）、`timeout`（`_block_teardown_on_deadline`）。
+- 变体：`unsaved`（确有未保存的工作：未提交变更、只此一份的被忽略内容、孤立 commit；覆盖 worktree remove、branch -d/-D/-r、update-ref -d、rm -rf worktree 目录）、`unverified`（没能作答：git 不可用或探测失败、命令行里读不出拆除目标、评估模块出错）、`timeout`（评估预算用完，`Assessment.check_deadline`）。判据与命令行读法见 docs/worktree-teardown-guard-design.md。
 - key：`blocked_teardown:<session>:<sha8(目标)>`；参数 target 不超过 32 字，过长保留末尾
 - zh：
   - unsaved：`[AI Team OS] 已拦截删除：{target} 有未保存的工作，删了找不回，命令未执行`（97 列）
@@ -642,7 +642,7 @@ def record_local(host: str, kind: str, **fields) -> None: ...
 - en：
   - unsaved：`[AI Team OS] Blocked a deletion: {target} has unsaved work that would be lost. The command did not run`（127 列）
   - timeout：`[AI Team OS] Blocked a deletion: the safety check timed out before {target} was confirmed safe. The command did not run`（144 列）
-- 输出与 model_note：同 E18。
+- 输出与 model_note：同 E18。[OS BLOCK] 说明（任务 8fd94cd7）列出会丢的具体内容（status 行、被忽略条目的文件数与大小、软链接指向、孤立 commit）、读不出的变量及原因与改写形式、超时时的整机负载与各探测耗时；能确定目标的附一行用户可在自己终端执行的完整命令。这一行文案与三个变体不变。
 
 ### E20 `blocked_foreign_branch` 拦截：往别的会话认领的分支提交（S5）
 

@@ -437,10 +437,12 @@ _SINGLE_TARGET_HINT = "只拆一个目标仍然超时"
 
 
 class TestS4Deadline:
-    @pytest.mark.parametrize("n", [1, 3], ids=["one-worktree", "three-worktrees"])
-    def test_slow_git_blocks_inside_the_hook_limit_with_a_timeout_message(self, tmp_path, n):
+    # One worktree is assessed with two blocking probes (task 8fd94cd7), which a
+    # 1s-per-call git fits into the budget; 2s per call does not.
+    @pytest.mark.parametrize(("n", "seconds"), [(1, 2), (3, 1)], ids=["one-worktree", "three-worktrees"])
+    def test_slow_git_blocks_inside_the_hook_limit_with_a_timeout_message(self, tmp_path, n, seconds):
         repo, wts = _repo_with_clean_worktrees(tmp_path, n)
-        shim = _slow_git_shim(tmp_path, 1)
+        shim = _slow_git_shim(tmp_path, seconds)
         home = tmp_path / "home"
         home.mkdir()
         cmd = "; ".join(f'git worktree remove "{wt}"' for wt in wts)
@@ -469,7 +471,25 @@ class TestS4Deadline:
         assert rc == 0, err
         assert "超时" not in out + err
 
+    @staticmethod
+    def _deadline_passes_in_the_assessment(monkeypatch):
+        """The budget runs out once the line is read, while the targets are being probed."""
+        monkeypatch.setattr(wr, "_hook_deadline", time.monotonic() + 60)
+        monkeypatch.setattr(wr._sibling("teardown_guard.py").Assessment, "_remaining", lambda self: -1.0)
+
     def test_expired_deadline_blocks_teardown_in_process(self, tmp_path, monkeypatch, capsys):
+        repo, wts = _repo_with_clean_worktrees(tmp_path, 1)
+        self._deadline_passes_in_the_assessment(monkeypatch)
+        event = {"tool_name": "Bash", "cwd": str(repo), "hook_event_name": "PreToolUse",
+                 "tool_input": {"command": f'git worktree remove "{wts[0]}"'}}
+        with pytest.raises(SystemExit) as exc:
+            wr._check_local_guards(event)
+        assert exc.value.code == 2
+        err = capsys.readouterr().err
+        assert "超时" in err and _SINGLE_TARGET_HINT in err and "请分批" not in err
+
+    def test_a_deadline_gone_before_the_line_is_read_still_blocks(self, tmp_path, monkeypatch, capsys):
+        """Out of budget before the first disk read: the timeout block says it stopped reading the line."""
         repo, wts = _repo_with_clean_worktrees(tmp_path, 1)
         monkeypatch.setattr(wr, "_hook_deadline", time.monotonic() - 1)
         event = {"tool_name": "Bash", "cwd": str(repo), "hook_event_name": "PreToolUse",
@@ -478,7 +498,7 @@ class TestS4Deadline:
             wr._check_local_guards(event)
         assert exc.value.code == 2
         err = capsys.readouterr().err
-        assert "超时" in err and _SINGLE_TARGET_HINT in err and "请分批" not in err
+        assert "超时" in err and "卡在" in err
 
     @pytest.mark.parametrize(
         "cmd, single",
@@ -493,7 +513,7 @@ class TestS4Deadline:
         self, tmp_path, monkeypatch, capsys, cmd, single
     ):
         repo, wts = _repo_with_clean_worktrees(tmp_path, 2)
-        monkeypatch.setattr(wr, "_hook_deadline", time.monotonic() - 1)
+        self._deadline_passes_in_the_assessment(monkeypatch)
         event = {"tool_name": "Bash", "cwd": str(repo), "hook_event_name": "PreToolUse",
                  "tool_input": {"command": cmd.format(wt=wts[0])}}
         with pytest.raises(SystemExit) as exc:
@@ -520,6 +540,163 @@ class TestS4Deadline:
                  "session_id": "a1", "tool_input": {"command": "git commit -m x"}}
         warnings = wr._check_local_guards(event)
         assert any("检查未能完成，未拦截" in w for w in warnings)
+
+
+# The real hook script, with one kind of call made to hang for 10 s first (a listing
+# on a hung mount, a read on a stalled disk, an import from it): far past the 5 s
+# Claude Code allows. `open` covers pathlib's reads too; `open_code` is how modules load.
+# The import of the notice module is stalled by its file name; runpy has read the hook itself already.
+_STUCK_HOOK = textwrap.dedent("""\
+    import _io, builtins, io, os, runpy, sys, time
+    def stuck(real, ending):
+        def call(path=".", *args, **kwargs):
+            if isinstance(path, (str, os.PathLike)) and ending in os.fspath(path):
+                time.sleep(10)
+            return real(path, *args, **kwargs)
+        return call
+    os.listdir = stuck(os.listdir, {listdir!r})
+    builtins.open = io.open = stuck(io.open, {open!r})
+    io.open_code = _io.open_code = stuck(io.open_code, {open_code!r})  # the import system calls _io's
+    sys.argv = [{hook!r}, "PreToolUse"]
+    runpy.run_path({hook!r}, run_name="__main__")
+""")
+
+
+class TestWatchdog:
+    """One step stuck past the deadline still gets the guard's answer before Claude Code's limit.
+
+    The deadline is looked at between steps, so it cannot cut a system call that
+    blocks; the script entry's watchdog answers for the guard at work instead
+    (design §4.0). The budget is shortened through the test seam, so the answer
+    is due about a second after start rather than 3.75 s.
+    """
+
+    @staticmethod
+    def _run_stuck(tmp_path, payload: dict, cwd, listdir: str = "\0", open_: str = "\0", open_code: str = "\0",
+                   **extra_env: str):
+        script = tmp_path / "stuck_hook.py"
+        script.write_text(_STUCK_HOOK.format(listdir=listdir, open=open_, open_code=open_code, hook=HOOK))
+        home = tmp_path / "home"
+        home.mkdir(exist_ok=True)
+        env = dict(_env(home, "http://127.0.0.1:9"), **{wr._BUDGET_ENV: "1.0"}, **extra_env)
+        body = dict(payload, hook_event_name="PreToolUse", cwd=str(cwd))
+        t0 = time.perf_counter()
+        try:
+            proc = subprocess.run([sys.executable, str(script)], input=json.dumps(body).encode(),
+                                  capture_output=True, cwd=str(cwd), env=env, timeout=8)
+        except subprocess.TimeoutExpired:
+            pytest.fail("the hook waited out the stuck call: Claude Code kills it at 5 s and runs the tool")
+        return proc.returncode, proc.stdout.decode(), proc.stderr.decode(), time.perf_counter() - t0
+
+    def test_s4_stuck_listing_a_directory_still_blocks_in_time(self, tmp_path):
+        repo, _wts = _repo_with_clean_worktrees(tmp_path, 0)
+        (repo / ".worktrees").mkdir()
+        rc, out, err, took = self._run_stuck(tmp_path, _bash(f"rm -rf {repo}/.worktrees"), repo,
+                                             listdir=".worktrees")
+        assert rc == 2, (out, err)
+        assert json.loads(out)["hookSpecificOutput"]["permissionDecision"] == "deny"  # one document
+        assert "超时" in err and f"卡在：列出目录 {repo}/.worktrees" in err, err
+        assert took < 4.0, f"answered after {took:.2f}s"
+
+    def test_s5_stuck_reading_the_claims_still_only_warns_in_time(self, tmp_path):
+        """Out of time S5 warns and never blocks (maintainer ruling D4, task 3adfedf9), watchdog or not."""
+        repo, _wts = _repo_with_clean_worktrees(tmp_path, 0)
+        rc, out, err, took = self._run_stuck(tmp_path, _bash("git commit -m x"), repo, open_="branch-claims.json")
+        assert rc == 0, (out, err)
+        context = json.loads(out)["hookSpecificOutput"]
+        assert "permissionDecision" not in context, context
+        assert "未能完成，未拦截" in context["additionalContext"], context
+        assert "卡在：核对分支认领" in context["additionalContext"], context
+        assert took < 4.0, f"answered after {took:.2f}s"
+
+    def test_a_teardown_stuck_before_s4_reaches_it_still_blocks_in_time(self, tmp_path):
+        """Stuck reading the shared state, ahead of every guard: the line is a teardown, so S4 answers."""
+        repo, _wts = _repo_with_clean_worktrees(tmp_path, 0)
+        rc, out, err, took = self._run_stuck(tmp_path, _bash("git branch -D topic"), repo,
+                                             open_="supervisor-state.json")
+        assert rc == 2, (out, err)
+        assert json.loads(out)["hookSpecificOutput"]["permissionDecision"] == "deny"
+        assert "超时" in err and "卡在：开始评估之前" in err, err
+        assert took < 4.0, f"answered after {took:.2f}s"
+
+    def test_a_plugin_copy_stuck_reading_its_settings_still_blocks_in_time(self, tmp_path):
+        """The plugin copy reads settings.json to learn whether to yield: the watchdog is armed before."""
+        repo, _wts = _repo_with_clean_worktrees(tmp_path, 0)
+        claude = tmp_path / "claude"
+        claude.mkdir()
+        (claude / "settings.json").write_text('{"hooks": {}}')
+        rc, out, err, took = self._run_stuck(
+            tmp_path, _bash("git branch -D topic"), repo, open_="settings.json",
+            CLAUDE_PLUGIN_ROOT=os.path.dirname(os.path.dirname(HOOK)), CLAUDE_CONFIG_DIR=str(claude))
+        assert rc == 2, (out, err)
+        assert json.loads(out)["hookSpecificOutput"]["permissionDecision"] == "deny"
+        assert took < 4.0, f"answered after {took:.2f}s"
+
+    @pytest.mark.parametrize("stall", [
+        pytest.param({"open_": "wake_config.json"}, id="notice-records"),
+        pytest.param({"open_code": "user_notice"}, id="notice-module-import"),
+    ])
+    def test_a_block_stuck_while_it_is_rendered_is_still_written_in_time(self, tmp_path, stall):
+        """S4 blocks at once (a runtime operand), then rendering the deny hangs: the watchdog's static one goes out."""
+        repo, _wts = _repo_with_clean_worktrees(tmp_path, 0)
+        rc, out, err, took = self._run_stuck(tmp_path, _bash('git branch -D "$X"'), repo, **stall)
+        assert rc == 2, (out, err)
+        doc = json.loads(out)["hookSpecificOutput"]  # one document, whole
+        assert doc["permissionDecision"] == "deny" and "超时" in doc["additionalContext"], doc
+        assert took < 4.0, f"answered after {took:.2f}s"
+
+    @pytest.mark.parametrize(("cmd", "rc", "says"), [
+        pytest.param("git branch -D topic", 2, "超时（卡在：载入守卫代码）", id="teardown-blocks"),
+        pytest.param("git commit -m x", 0, "评估超时（卡在：载入守卫代码）", id="commit-warns"),
+        pytest.param("ls -la", 0, "", id="other-says-nothing"),
+    ])
+    def test_an_import_stuck_after_the_call_is_read_still_answers_in_time(self, tmp_path, cmd, rc, says):
+        """The tool call is read, then an import below the watchdog hangs: the guards are not defined yet, so the
+        watchdog answers from the words S4 and S5 need on the line (design §4.0). Once it said nothing, exit 0."""
+        repo, _wts = _repo_with_clean_worktrees(tmp_path, 0)
+        got, out, err, took = self._run_stuck(tmp_path, _bash(cmd), repo, open_code="urllib")
+        assert got == rc, (out, err)
+        if says:
+            assert says in json.loads(out)["hookSpecificOutput"]["additionalContext"], out
+        else:
+            assert out == "", out
+        assert took < 4.0, f"answered after {took:.2f}s"
+
+    def test_a_commit_whose_message_names_a_teardown_word_only_warns_when_stuck(self, tmp_path):
+        """The words of `-m` are no commands: stuck before the guards, the line is S5's, which never blocks."""
+        repo, _wts = _repo_with_clean_worktrees(tmp_path, 0)
+        rc, out, err, took = self._run_stuck(tmp_path, _bash('git commit -m "rm the branch, drop the worktree"'),
+                                             repo, open_="supervisor-state.json")
+        assert rc == 0, (out, err)
+        context = json.loads(out)["hookSpecificOutput"]
+        assert "permissionDecision" not in context and "未能完成，未拦截" in context["additionalContext"], context
+        assert took < 4.0, f"answered after {took:.2f}s"
+
+    @pytest.mark.skipif(sys.platform not in ("darwin", "linux"), reason="the process start is read on macOS and Linux")
+    def test_the_deadline_counts_from_the_process_start(self, tmp_path):
+        """The host's 5 s run from spawn; a start-up the machine's load stretches is part of them."""
+        probe = textwrap.dedent(f"""\
+            import sys, time
+            time.sleep(0.5)  # a slow start-up, before the hook file is even read
+            sys.path.insert(0, {_src_dir()!r})
+            import aiteam.hooks.workflow_reminder as wr
+            print(time.monotonic() - wr._HOOK_T0)
+        """)
+        age = float(subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True,
+                                   check=True, timeout=30).stdout)
+        assert 0.5 <= age < 5.0, age
+
+    def test_it_stands_down_once_the_guards_have_answered(self, tmp_path):
+        """The reminders after the guards may take longer than the budget: the watchdog leaves them be."""
+        home = tmp_path / "home"
+        home.mkdir()
+        with _FakeApi(delay=0.4, team_tasks=[]) as api:
+            env = dict(_env(home, api.url), **{wr._BUDGET_ENV: "0.1"})
+            rc, out, err, took = _run_hook("PreToolUse", TestAgentChainFetchesOnce._PAYLOAD, tmp_path, env)
+            asked = [r["path"] for r in api.log]
+        assert rc == 0, err
+        assert "permissionDecision" not in out
+        assert asked[-1] == "/api/projects/proj-A/task-wall", f"cut short after {took:.2f}s: {asked}"
 
 
 class TestDeadlineLifecycle:

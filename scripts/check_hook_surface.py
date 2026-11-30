@@ -55,6 +55,7 @@ CC_LIBRARY_FILES = {
     "user_notice.py": "用户提示单出口库，由入口调用",
     "branch_claim.py": "分支认领（S5）的状态与存活判定库，由 workflow_reminder 调用；"
                        "另带手动释放命令行，不注册为生命周期 hook",
+    "teardown_guard.py": "worktree/分支拆除评估（S4）库，由 workflow_reminder 调用，不注册为生命周期 hook",
 }
 CC_MANUAL_FILES = {
     "uninstall_main_chain.py": "卸载后遗留主链的手动预览/确认入口，不能注册为生命周期 hook",
