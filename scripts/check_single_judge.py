@@ -123,6 +123,10 @@ EXEMPT: dict[tuple[str, str, str], str] = {
     ("*hooks/user_notice.py|*hooks/permission_denied_recovery.py|*hooks/pre_compact_save.py"
      "|*hooks/workflow_reminder.py", "*", "write"):
         "hook 自己在数据目录里的状态文件；配置目录只读来报告会话属于哪个目录（0daeae48 划界）",
+    ("*hooks/branch_claim.py", "_replace_if_unchanged", "write"):
+        "S5 分支认领账本写在数据目录（os_data_dir）；配置目录只读 sessions 登记判宿主进程死活（3adfedf9）",
+    ("src/aiteam/mcp/_listeners.py", "_link_target", "judge"):
+        "读 /proc 下进程文件描述符的链接目标，找 API 的监听进程，不是受管目录（c064a433）",
     ("src/aiteam/cli/commands/external_exec_cmd.py|src/aiteam/feedback/service.py|src/aiteam/mcp/tools/infra.py"
      "|src/aiteam/services/attribution_repair.py", "*", "write"):
         "写数据目录：外部执行的暂存、反馈草稿、重启日志、归因修复的备份与日志；"
