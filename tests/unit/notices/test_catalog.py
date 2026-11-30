@@ -14,6 +14,7 @@ from aiteam.services.notices import render
 from aiteam.services.notices.catalog import (
     CATALOG,
     CATALOG_ENTRIES,
+    DEDUP,
     HOSTS,
     RENDER_AT,
     render_entry,
@@ -48,11 +49,19 @@ def test_thirty_two_entries_in_design_order():
     assert CATALOG_ENTRIES[31].id == "feedback_intro"
 
 
+def test_only_the_pending_decisions_are_said_again_in_every_context():
+    """Maintainer ruling 11-29 (design §17.2): per_context is for E08 alone this time.
+
+    Moving another entry to it is one word in the catalog, decided entry by entry.
+    """
+    assert [entry.id for entry in CATALOG_ENTRIES if entry.dedup == "per_context"] == ["decisions_pending"]
+
+
 @pytest.mark.parametrize("entry", CATALOG_ENTRIES, ids=ENTRY_IDS)
 def test_entry_fields_use_the_declared_vocabulary(entry):
     assert entry.hosts <= HOSTS and entry.hosts
     assert entry.render_at <= RENDER_AT and entry.render_at
-    assert entry.dedup in ("per_session", "once") or entry.cooldown_hours
+    assert entry.dedup in DEDUP or entry.cooldown_hours
     assert entry.clear in ("auto", "user_ack", "once", "superseded") or entry.ttl_seconds
     assert "" in entry.variants
     assert entry.local == bool(entry.render_at & {"local", "immediate"})

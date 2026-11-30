@@ -34,6 +34,9 @@ HOSTS = frozenset({"cc", "codex", "dashboard"})
 # "demand": never pushed to a session; listed only when the user looks
 # (notice_list, /os-doctor, the Dashboard).
 RENDER_AT = frozenset({"session_start", "prompt", "immediate", "local", "demand"})
+# Delivery units (docs/user-notice-design.md §17.2), besides "cooldown:<hours>":
+# once per context of a session, once per session, once per key on a host.
+DEDUP = frozenset({"per_context", "per_session", "once"})
 # Version parameters ("v1.14.0"): long enough for any release tag, short enough
 # that every line fits 160 columns without shrinking.
 VERSION_CHARS = 12
@@ -56,7 +59,7 @@ class CatalogEntry:
     severity: NoticeSeverity
     hosts: frozenset[str]
     render_at: frozenset[str]
-    dedup: str  # "per_session" / "cooldown:<hours>" / "once"
+    dedup: str  # one of DEDUP, or "cooldown:<hours>"
     clear: str  # "auto" / "user_ack" / "once" / "superseded" / "ttl:<seconds>"
     params: Mapping[str, int]
     variants: Mapping[str, Texts]
@@ -419,7 +422,8 @@ CATALOG_ENTRIES: tuple[CatalogEntry, ...] = (
         id="decisions_pending",
         kind=NoticeKind.DECISION, severity=NoticeSeverity.ACTION,
         hosts=frozenset({"cc", "codex"}), render_at=frozenset({"session_start", "prompt"}),
-        dedup="per_session", clear="superseded", params={"n": 4, "title": 16},
+        # Said again in every new context (startup, clear, compact, fork), not on resume.
+        dedup="per_context", clear="superseded", params={"n": 4, "title": 16},
         variants={"": _t(
             "有 {n} 项等你决定，最新：{title}。对 {assistant} 说「列出待决事项」",
             '{n} {n?decision is|decisions are} waiting for you, latest: {title}. '

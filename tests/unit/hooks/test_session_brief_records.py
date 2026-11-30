@@ -12,6 +12,7 @@ the record API in process (the user_notice copy the hooks load).
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -32,6 +33,7 @@ from .test_session_brief_slim import (
     _dispatch,
     _dispatch_payload,
     _env,
+    _pre_compact,
     _prompt,
     _record,
     _start,
@@ -60,6 +62,118 @@ def test_a_writer_of_an_older_generation_gives_up():
     notice.reset_brief_state("cc", "g")
     assert not notice.save_brief_state("cc", "g", gen=stale, project=PROJECT, sections={"memories": "a"})
     assert notice.brief_state("cc", "g") == {"gen": stale + 1, "project": None, "sections": {}}
+
+
+def _between_read_and_write(monkeypatch, then, *, every: bool = False) -> None:
+    """Run ``then`` when a brief record write has read the record and is writing it (once, or every time)."""
+    original = Path.write_text
+    state = {"fired": False, "busy": False}
+
+    def write_text(self, *args, **kwargs):
+        if self.parent.name == "brief-state" and not state["busy"] and (every or not state["fired"]):
+            state.update(fired=True, busy=True)
+            try:
+                then()
+            finally:
+                state["busy"] = False
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "write_text", write_text)
+
+
+def test_a_save_that_read_before_a_new_context_opened_gives_way(monkeypatch):
+    """Invariant two (docs/user-notice-design.md §17.8): an older generation never overwrites a newer one.
+
+    The new context opens between the save's read and its write: compare-and-swap
+    sees the record change, reads it again and finds the generation moved on.
+    """
+    notice = sys.modules["user_notice"]
+    assert notice.save_brief_state("cc", "cas", gen=None, project=PROJECT, sections={"memories": "a"})
+    _between_read_and_write(monkeypatch, lambda: notice.reset_brief_state("cc", "cas"))
+    assert not notice.save_brief_state("cc", "cas", gen=1, project=PROJECT, sections={"memories": "b"})
+    assert notice.brief_state("cc", "cas") == {"gen": 2, "project": None, "sections": {}}
+    assert notice.context_gen("cc", "cas").startswith("2:")
+
+
+def test_two_contexts_opened_at_once_are_two_generations(monkeypatch):
+    """Each reset counts from the record it ends up writing over: none is lost to the other."""
+    notice = sys.modules["user_notice"]
+    notice.reset_brief_state("cc", "two")
+    _between_read_and_write(monkeypatch, lambda: notice.reset_brief_state("cc", "two"))
+    notice.reset_brief_state("cc", "two")
+    assert notice.brief_state("cc", "two")["gen"] == 3
+
+
+def test_a_writer_that_keeps_losing_gives_up_after_five_tries(monkeypatch, capsys):
+    """Never a blind write: after five changed reads the writer leaves the record to the others."""
+    notice = sys.modules["user_notice"]
+    notice.reset_brief_state("cc", "busy")
+    _between_read_and_write(monkeypatch, lambda: notice.reset_brief_state("cc", "busy"), every=True)
+    notice.reset_brief_state("cc", "busy")
+    assert notice.brief_state("cc", "busy")["gen"] == 1 + 5, "five racing resets, none of its own"
+    assert "brief record not written" in capsys.readouterr().err
+
+
+def test_every_ledger_request_carries_the_context_it_is_asked_from(home, wall):
+    """Contract C3 (docs/user-notice-design.md §17.8): real hooks, one session, four contexts.
+
+    A new context (startup, clear, compaction) brings a new generation; a resume and
+    the prompts inside a context carry the one they are in. Old records without an
+    opening time still give their generation.
+    """
+    _start(home, wall, "startup")
+    _prompt(home, wall)
+    _start(home, wall, "clear")
+    _prompt(home, wall)
+    _start(home, wall, "resume")
+    _pre_compact(home, wall)
+    _start(home, wall, "compact")
+    _prompt(home, wall)
+    sent = [(body["event"], body.get("source", ""), body["context_gen"]) for body in wall.api.pending_bodies()]
+    assert [event for event, _, _ in sent] == ["SessionStart", "UserPromptSubmit"] * 2 + ["SessionStart"] * 2 + [
+        "UserPromptSubmit"]
+    gens = [gen for _, _, gen in sent]
+    assert all(re.fullmatch(r"\d+:\d{13}", gen) for gen in gens), gens
+    assert gens[0] == gens[1] and gens[2] == gens[3] == gens[4] and gens[5] == gens[6]
+    assert len({gens[0], gens[2], gens[5]}) == 3, "each new context its own generation"
+    record = _record(home)
+    assert gens[6] == f"{record['gen']}:{int(record['at'] * 1000)}", "what is on disk was sent"
+
+
+def test_a_context_keeps_its_key_through_every_write_within_it():
+    """``at`` is when the generation opened (session-context ``context.at``); writes within it keep it.
+
+    One definition per field: no ``opened`` time beside it (in session-context records
+    ``opened`` is a flag). A record written by the code before this one, whose ``at``
+    is its last write, keeps the key it already gave through a write of this code.
+    """
+    notice = sys.modules["user_notice"]
+    assert notice.context_gen("cc", "fresh") == "", "no record: no generation"
+    assert notice.save_brief_state("cc", "fresh", gen=None, project=PROJECT, sections={"memories": "a"})
+    opened = notice.context_gen("cc", "fresh")
+    assert re.fullmatch(r"1:\d{13}", opened)
+    assert notice.save_brief_state("cc", "fresh", gen=1, project=PROJECT, sections={"memories": "b"})
+    assert notice.context_gen("cc", "fresh") == opened, "a write within the context keeps its opening time"
+    notice.reset_brief_state("cc", "fresh")
+    moved = notice.context_gen("cc", "fresh")
+    assert moved.startswith("2:") and moved != opened
+    path = notice._brief_path("cc", "fresh")
+    record = json.loads(path.read_text(encoding="utf-8"))
+    assert set(record) == {"v", "session_id", "gen", "at", "project", "sections"}
+    assert moved == f"2:{int(record['at'] * 1000)}"
+
+    # Written by the code before: ``at`` is its last write, and nothing else.
+    record["at"] -= 300
+    path.write_text(json.dumps(record), encoding="utf-8")
+    earlier = notice.context_gen("cc", "fresh")
+    assert earlier == f"2:{int(record['at'] * 1000)}"
+    assert notice.save_brief_state("cc", "fresh", gen=2, project=PROJECT, sections={"memories": "c"})
+    assert notice.context_gen("cc", "fresh") == earlier, "the same context, the same key"
+    del record["at"]
+    path.write_text(json.dumps(record), encoding="utf-8")
+    assert notice.context_gen("cc", "fresh") == "2", "no time at all: the generation alone"
+    assert notice.save_brief_state("cc", "fresh", gen=2, project=PROJECT, sections={"memories": "d"})
+    assert notice.context_gen("cc", "fresh") == "2"
 
 
 def test_two_config_folders_never_share_a_record_or_an_owed_start(home, wall, tmp_path):

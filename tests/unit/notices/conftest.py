@@ -118,13 +118,20 @@ def finding(catalog_id: str, suffix: str = "x", **params) -> Finding:
     return Finding(catalog_id=catalog_id, key=f"{catalog_id}:{suffix}", params=params)
 
 
-def request(event="SessionStart", source="startup", session="s1", host="cc", **facts):
+def request(event="SessionStart", source="startup", session="s1", host="cc", context_gen="", **facts):
     from aiteam.types import PendingRequest
 
     body = {"entrypoint": "cli", "fallback_language": "en"}
     body.update(facts)
     return PendingRequest(host=host, event=event, source=source if event == "SessionStart" else "",
-                          session_id=session, facts=body)
+                          session_id=session, context_gen=context_gen, facts=body)
+
+
+def row_ids(delivery_ids) -> list[str]:
+    """The rows behind giving ids (``delivery.giving_id``): a row given again comes back under a new one."""
+    from aiteam.services.notices import delivery
+
+    return [delivery.parse_giving(item)[0] for item in delivery_ids]
 
 
 def write_json(path: Path, value) -> Path:

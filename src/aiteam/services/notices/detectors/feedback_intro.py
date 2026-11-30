@@ -8,8 +8,9 @@ Claude Code session's MCP server starts the API with its own environment. Under
 ``AITEAM_TOOLSETS=default`` or the read-only profile there is nothing to offer, so
 nothing is said and an open row clears.
 
-Once the line went out to a host, the detector stops returning it: the row clears and
-the notice lists stay free of it (``dedup=once`` already keeps it from being shown again).
+Once the line was delivered to a host (docs/user-notice-design.md §17.1), the detector
+stops returning it: the row clears and the notice lists stay free of it (``dedup=once``
+already keeps it from being shown again). A line written but not delivered stays.
 """
 
 from __future__ import annotations
@@ -47,6 +48,6 @@ class FeedbackIntroDetector:
         if not offered():
             return []
         told = await ctx.repo.list_notice_deliveries(host=ctx.host, keys=[key])
-        if any(row.emitted_at is not None for row in told):
+        if any(row.confirmed_at is not None for row in told):
             return []
         return [Finding(catalog_id=CATALOG_ID, key=key, host=ctx.host)]

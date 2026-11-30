@@ -1144,21 +1144,21 @@ class NoticeModel(Base):
 
 
 class NoticeDeliveryModel(Base):
-    """One claim of a notice by one host session.
+    """One key given to one host session in one context (docs/user-notice-design.md §17.3).
 
-    The unique index on (key, host, session_id) is the claim arbiter: two exit
-    hooks racing for the same notice both run ``INSERT OR IGNORE`` and only the
-    row that was actually inserted is returned to its caller. Created by
-    ``create_all``; columns registered in COLUMNS_TO_ENSURE like ``notices``,
-    and the unique index is re-asserted by the SQLite migration.
+    The give statement's guard (``StorageRepository.give_notice_delivery``)
+    arbitrates racers; the unique index on (key, host, session_id, context_gen)
+    backs it up. Created by ``create_all``; columns registered in
+    COLUMNS_TO_ENSURE like ``notices``, and the unique index is re-asserted (the
+    pre-context three-column one dropped) by the SQLite migration.
     """
 
     __tablename__ = "notice_deliveries"
     __table_args__ = (
         # A named unique *index* (not a table constraint) so that
-        # connection._ensure_notice_claim_index can repair a table created
+        # connection._ensure_notice_unit_index can repair a table created
         # without it using the very same name, idempotently.
-        Index("uq_notice_deliveries_claim", "key", "host", "session_id", unique=True),
+        Index("uq_notice_deliveries_unit", "key", "host", "session_id", "context_gen", unique=True),
         Index("ix_notice_deliveries_session", "host", "session_id"),
     )
 
@@ -1166,6 +1166,9 @@ class NoticeDeliveryModel(Base):
     key: Mapped[str] = mapped_column(String(512), nullable=False)
     host: Mapped[str] = mapped_column(String(16), nullable=False)
     session_id: Mapped[str] = mapped_column(String(256), nullable=False)
+    # A database default too, as COLUMNS_TO_ENSURE adds it: code rolled back to
+    # before this column inserts rows without it (docs/user-notice-design.md §17.10).
+    context_gen: Mapped[str] = mapped_column(String(64), nullable=False, default="", server_default="")
     event: Mapped[str] = mapped_column(String(64), nullable=False)
     channel_reliable: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     language: Mapped[str] = mapped_column(String(8), nullable=False, default="en")
@@ -1182,6 +1185,7 @@ class NoticeDeliveryModel(Base):
             key=self.key,
             host=self.host,  # type: ignore[arg-type]
             session_id=self.session_id,
+            context_gen=self.context_gen or "",
             event=self.event,
             channel_reliable=bool(self.channel_reliable),
             language=self.language if self.language in ("zh", "en") else "en",  # type: ignore[arg-type]

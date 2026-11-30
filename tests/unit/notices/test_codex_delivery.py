@@ -10,7 +10,7 @@ from aiteam.services.notices.render import display_width
 from aiteam.storage.connection import close_db
 from aiteam.storage.repository import StorageRepository
 
-from .conftest import StubDetector, finding, request
+from .conftest import StubDetector, finding, request, row_ids
 
 
 def candidates():
@@ -39,7 +39,7 @@ async def test_one_line_claims_only_one_and_carries_the_other_across_db_reopen(r
     assert not set(first.delivery_ids) & set(second.delivery_ids)
     rows = await reopened.list_notice_deliveries(host="codex", session_id="s1")
     assert len(rows) == 2
-    assert next(row for row in rows if row.id == first.delivery_ids[0]).emitted_at is not None
+    assert next(row for row in rows if row.id == row_ids(first.delivery_ids)[0]).emitted_at is not None
 
 
 async def test_resume_does_not_confirm_from_model_text_and_retries_action_only_once(repo, tmp_path):
@@ -51,7 +51,7 @@ async def test_resume_does_not_confirm_from_model_text_and_retries_action_only_o
     assert "tried to show" in first.model_text
     prompt = await ledger.pending(repo, request(host="codex", event="UserPromptSubmit",
                                   emitted=first.delivery_ids), registry=[stub], now=now+timedelta(seconds=1))
-    assert prompt.delivery_ids == first.delivery_ids
+    assert row_ids(prompt.delivery_ids) == row_ids(first.delivery_ids)
     await close_db()
     reopened = StorageRepository(db_url=repo._db_url)
     await reopened.init_db()
@@ -62,7 +62,12 @@ async def test_resume_does_not_confirm_from_model_text_and_retries_action_only_o
     assert row.refired_at is not None
 
 
-async def test_resume_unknown_status_is_not_refired_or_confirmed(repo):
+async def test_resume_unknown_status_is_not_given_again_and_not_delivered(repo):
+    """Codex has no transcript to check: an info-level row written at a resume stays as it is (§17.5).
+
+    Not given again in that session, and not delivered either: a guess is no
+    evidence for the rest of the entry's range.
+    """
     now = utc_now()
     stub = StubDetector("release", ("release_available",), [
         finding("release_available", "codex:v2", ver="v2", old="v1", url="")])
@@ -73,13 +78,16 @@ async def test_resume_unknown_status_is_not_refired_or_confirmed(repo):
     from aiteam.types import NoticeDelivery
     delivery = NoticeDelivery(key="channel_mention:codex:p:t", host="codex", session_id="s1",
                               event="SessionStart:resume", channel_reliable=False, language="en", claimed_at=now)
-    assert await repo.claim_notice_delivery(delivery, inflight_after=now-timedelta(seconds=60))
+    assert await repo.give_notice_delivery(delivery, refresh=None, unit_session=None, unit_context=None,
+                                           delivered_after=None, inflight_after=now - timedelta(seconds=60))
+    from aiteam.services.notices.delivery import giving_id
+
     prompt = await ledger.pending(repo, request(host="codex", event="UserPromptSubmit",
-                                  emitted=[delivery.id, *first.delivery_ids]),
+                                  emitted=[giving_id(delivery.id, now), *first.delivery_ids]),
                                   registry=[], now=now+timedelta(seconds=1))
-    assert delivery.id not in prompt.delivery_ids
+    assert delivery.id not in row_ids(prompt.delivery_ids)
     row = next(r for r in await repo.list_notice_deliveries(host="codex", session_id="s1") if r.id == delivery.id)
-    assert row.confirmed_at is None and row.refired_at is None
+    assert row.emitted_at is not None and row.confirmed_at is None and row.refired_at is None
 
 
 @pytest.mark.parametrize("language", ["zh", "en"])

@@ -13,6 +13,14 @@ is always written but only the fullscreen renderer paints the line (CC 2.1.281,
 0 of 17 on the default renderer), so a ``/clear`` record counts as shown only
 when that renderer is on (``clear_lines_visible``).
 
+A record is evidence for one giving only (docs/user-notice-design.md §17.1): it
+carries no id of the giving (its ``toolUseID`` is Claude Code's own, never given to
+the hook), so it is matched by the exit that wrote it (``hookName``) and by time.
+Claude Code makes the record after the hook wrote the line, and the line was given
+before the hook got it, all on this machine's clock: the record of a giving is never
+before that giving, to the millisecond, with no slack. An earlier context's display
+of the same line (a compacted session keeps one transcript) is before it.
+
 This module reads only the tail of the file, only inside the Claude Code
 projects folder, and always in a worker thread.
 """
@@ -22,7 +30,8 @@ from __future__ import annotations
 import asyncio
 import json
 import os
-from datetime import datetime, timedelta
+from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 
 from aiteam.clock import parse_utc
@@ -30,9 +39,20 @@ from aiteam.paths import cc_config_dir
 from aiteam.services.notices.render import strip_ansi
 
 TAIL_BYTES = 512 * 1024
-# Records a little older than the claim still count (hook and CC clocks are the
-# same machine, but the hook writes before CC stamps the record).
-CLOCK_SLACK = timedelta(seconds=120)
+
+
+def _to_ms(at: datetime) -> datetime:
+    """``at`` cut to the millisecond, the precision Claude Code stamps its records with."""
+    return at.replace(microsecond=at.microsecond - at.microsecond % 1000)
+
+
+@dataclass(frozen=True)
+class Shown:
+    """One hook message Claude Code recorded as displayed."""
+
+    at: datetime
+    hook: str  # hookName, "SessionStart:resume": the exit that wrote it
+    text: str  # ANSI stripped
 
 
 def projects_root() -> Path:
@@ -51,7 +71,7 @@ def _allowed(path: Path) -> Path | None:
     return resolved
 
 
-def _read_displayed(path_text: str, since: datetime, event: str) -> list[str] | None:
+def _read_displayed(path_text: str, since: datetime, event: str) -> list[Shown] | None:
     path = _allowed(Path(path_text)) if path_text else None
     if path is None:
         return None
@@ -66,7 +86,7 @@ def _read_displayed(path_text: str, since: datetime, event: str) -> list[str] | 
     lines = data.split(b"\n")
     if start > 0:
         lines = lines[1:]  # the first line is cut in the middle
-    shown: list[str] = []
+    shown: list[Shown] = []
     for raw in lines:
         if b"hook_system_message" not in raw:
             continue
@@ -83,18 +103,18 @@ def _read_displayed(path_text: str, since: datetime, event: str) -> list[str] | 
             stamp = parse_utc(str(record.get("timestamp") or ""))
         except (TypeError, ValueError):
             continue
-        if stamp is None or stamp < since - CLOCK_SLACK:
+        if stamp is None or stamp < _to_ms(since):
             continue
         content = attachment.get("content")
         if isinstance(content, str):
-            shown.append(strip_ansi(content))
+            shown.append(Shown(stamp, str(attachment.get("hookName") or ""), strip_ansi(content)))
     return shown
 
 
 async def displayed_messages(
     transcript_path: str, *, since: datetime, event: str = "SessionStart",
-) -> list[str] | None:
-    """Plain texts of hook messages displayed for ``event`` since ``since``.
+) -> list[Shown] | None:
+    """Hook messages displayed for ``event`` since ``since`` (oldest giving asked about).
 
     ``None`` means the transcript could not be read (missing path, outside the
     projects folder, unreadable); callers must treat that as "unknown", not as
@@ -103,9 +123,10 @@ async def displayed_messages(
     return await asyncio.to_thread(_read_displayed, transcript_path, since, event)
 
 
-def was_displayed(plain_line: str, messages: list[str]) -> bool:
-    """True when a displayed hook message contains the plain notice line."""
-    return any(plain_line in message.splitlines() or plain_line in message for message in messages)
+def shows(shown: list[Shown], plain_line: str, *, given_event: str, given_at: datetime) -> bool:
+    """True when a message of this giving holds the plain line: written by its exit, not before it (§17.1)."""
+    since = _to_ms(given_at)
+    return any(item.hook == given_event and item.at >= since and plain_line in item.text for item in shown)
 
 
 def _fullscreen(cwd: str, tui_env: str) -> bool:

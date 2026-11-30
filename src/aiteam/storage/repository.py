@@ -14,7 +14,7 @@ import hmac
 import itertools
 import json
 import logging
-from collections.abc import Collection
+from collections.abc import Collection, Mapping
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -403,6 +403,70 @@ def _mentions_hit(mentions: Any, candidates: frozenset[str]) -> bool:
     if not isinstance(mentions, list):
         return False
     return any(isinstance(m, str) and m in candidates for m in mentions)
+
+
+def _delivery_guard(
+    delivery: NoticeDelivery,
+    *,
+    unit_session: str | None,
+    unit_context: str | None,
+    delivered_after: datetime | None,
+    inflight_after: datetime,
+):
+    """No row of the unit is delivered or in flight: the SQL twin of the verdict's B and C.
+
+    Same definitions as ``services.notices.delivery.Unit.fills`` and ``in_flight``
+    (docs/user-notice-design.md §17.4); tests compare the two over every row state.
+    A delivered row fills the unit (a cool-down only within ``delivered_after``,
+    or in this session); an undelivered row given after ``inflight_after`` keeps
+    it in flight unless it is this session's and already written.
+    """
+    from sqlalchemy import exists
+
+    other = aliased(NoticeDeliveryModel)
+    unit = [other.key == delivery.key, other.host == delivery.host]
+    if unit_session is not None:
+        unit.append(other.session_id == unit_session)
+    if unit_context is not None:
+        unit.append(other.context_gen == unit_context)
+    delivered = other.confirmed_at.is_not(None)
+    if delivered_after is not None:
+        delivered = and_(delivered, or_(other.confirmed_at > delivered_after,
+                                        other.session_id == delivery.session_id))
+    in_flight = and_(
+        other.confirmed_at.is_(None),
+        other.claimed_at > inflight_after,
+        or_(other.session_id != delivery.session_id, other.emitted_at.is_(None)),
+    )
+    return ~exists().where(*unit, or_(delivered, in_flight))
+
+
+def _givings(givings: Collection[tuple[str, datetime]]):
+    """Rows whose latest giving is one of these, (row id, given at): what a receipt or a check settles."""
+    return tuple_(NoticeDeliveryModel.id, NoticeDeliveryModel.claimed_at).in_(list(givings))
+
+
+def _budget_guard(delivery: NoticeDelivery, *, at_exit: int, in_all: int):
+    """This context still has room for a new row: the SQL twin of ``delivery.budget_left``.
+
+    Counts the session's rows given in ``delivery.context_gen`` (local lines aside),
+    at the exit of ``delivery.event`` and in all, inside the write statement, so
+    exits of one context racing for the last line cannot both take it.
+    """
+    counted = aliased(NoticeDeliveryModel)
+    exit_name = delivery.event.split(":", 1)[0]
+    in_context = [
+        counted.host == delivery.host,
+        counted.session_id == delivery.session_id,
+        counted.context_gen == delivery.context_gen,
+        ~counted.event.startswith("local:", autoescape=True),
+    ]
+
+    def given(*where):
+        return select(func.count()).select_from(counted).where(*in_context, *where).scalar_subquery()
+
+    at_this_exit = given(or_(counted.event == exit_name, counted.event.startswith(f"{exit_name}:", autoescape=True)))
+    return and_(at_this_exit < at_exit, given() < in_all)
 
 
 def _first_line(content: str, limit: int = 80) -> str:
@@ -5333,73 +5397,70 @@ class StorageRepository:
             rows = (await session.execute(stmt)).scalars().all()
             return [row.to_pydantic() for row in rows], int(total)
 
-    async def claim_notice_delivery(
+    async def give_notice_delivery(
         self,
         delivery: NoticeDelivery,
         *,
+        refresh: str | None,
+        unit_session: str | None,
+        unit_context: str | None,
+        delivered_after: datetime | None,
         inflight_after: datetime,
-        cooldown_after: datetime | None = None,
-        once: bool = False,
+        budget: tuple[int, int] | None = None,
     ) -> bool:
-        """Atomically claim one delivery; True only for the caller whose row landed.
+        """Give one key to one session; True only when this giving landed (design §17.5).
 
-        One ``INSERT OR IGNORE ... SELECT ... WHERE NOT EXISTS`` statement: the
-        unique (key, host, session_id) index arbitrates racers for the same
-        session, and the ``NOT EXISTS`` guard (evaluated inside the same write
-        statement) keeps ``once`` / ``cooldown`` notices from being claimed by a
-        second session while another session holds a live delivery.
+        ``refresh`` is the id of this session's row in the unit, given again: its
+        exit, language and time are rewritten and its write is forgotten
+        (``emitted_at`` cleared) until this giving's receipt; a row that had been
+        written is being repeated, and its first repeat is kept in ``refired_at``
+        (the mark code before §17 reads, so never set for a row taken again after
+        a lost write: §17.10). Without one a new
+        row is inserted with ``delivery.context_gen``. Either way it is one write
+        statement whose guard (:func:`_delivery_guard`) is the verdict's "nothing
+        delivered, nothing in flight" over the unit: ``unit_session`` and
+        ``unit_context`` narrow it to one session and one context (None: any),
+        ``delivered_after`` is a cool-down window. A new row also needs room in
+        its context, ``budget`` = (lines at this exit, lines in all), counted in
+        the same statement (:func:`_budget_guard`, §17.6); giving a row again
+        takes none. SQLite has one writer at a time and the guards are read
+        inside the write, so of racing hooks one gives; the unique index backs
+        that up.
         """
-        from sqlalchemy import exists, insert, literal
+        from sqlalchemy import insert
 
         from aiteam.storage.utc_type import UtcDateTime
 
-        table = NoticeDeliveryModel.__table__
-        other = aliased(NoticeDeliveryModel)
-        guards = []
-        if once or cooldown_after is not None:
-            live = or_(
-                other.emitted_at.is_not(None),
-                other.claimed_at > inflight_after,
-            ) if once else or_(
-                other.confirmed_at > cooldown_after,
-                and_(other.emitted_at.is_(None), other.claimed_at > inflight_after),
+        guard = _delivery_guard(
+            delivery, unit_session=unit_session, unit_context=unit_context,
+            delivered_after=delivered_after, inflight_after=inflight_after,
+        )
+        given = literal(delivery.claimed_at, UtcDateTime())
+        if refresh is not None:
+            stmt = (
+                sa_update(NoticeDeliveryModel)
+                .where(NoticeDeliveryModel.id == refresh, guard)
+                .values(
+                    claimed_at=given, event=delivery.event, channel_reliable=delivery.channel_reliable,
+                    language=delivery.language, emitted_at=None,
+                    # SET expressions read the row as it was: emitted_at before this clears it.
+                    refired_at=func.coalesce(NoticeDeliveryModel.refired_at, case(
+                        (NoticeDeliveryModel.emitted_at.is_not(None), given), else_=None)),
+                )
             )
-            guards.append(~exists().where(other.key == delivery.key, other.host == delivery.host, live))
-        values = select(
-            literal(delivery.id, SAString()).label("id"),
-            literal(delivery.key, SAString()).label("key"),
-            literal(delivery.host, SAString()).label("host"),
-            literal(delivery.session_id, SAString()).label("session_id"),
-            literal(delivery.event, SAString()).label("event"),
-            literal(delivery.channel_reliable).label("channel_reliable"),
-            literal(delivery.language, SAString()).label("language"),
-            literal(delivery.claimed_at, UtcDateTime()).label("claimed_at"),
-        )
-        if guards:
-            values = values.where(*guards)
-        stmt = insert(table).prefix_with("OR IGNORE").from_select(
-            ["id", "key", "host", "session_id", "event", "channel_reliable", "language", "claimed_at"],
-            values,
-        )
+        else:
+            columns = ("id", "key", "host", "session_id", "context_gen", "event", "language")
+            room = _budget_guard(delivery, at_exit=budget[0], in_all=budget[1]) if budget is not None else None
+            values = select(
+                *(literal(getattr(delivery, name), SAString()).label(name) for name in columns),
+                literal(delivery.channel_reliable).label("channel_reliable"),
+                given.label("claimed_at"),
+            ).where(guard, *([room] if room is not None else []))
+            stmt = insert(NoticeDeliveryModel.__table__).prefix_with("OR IGNORE").from_select(
+                [*columns, "channel_reliable", "claimed_at"], values,
+            )
         async with get_session(self._db_url) as session:
             result = await session.execute(stmt)
-            return (result.rowcount or 0) == 1
-
-    async def reclaim_notice_delivery(
-        self, delivery_id: str, *, now: datetime, stale_before: datetime,
-        event: str, channel_reliable: bool, language: str,
-    ) -> bool:
-        """Take over a claim that was never reported as written (claimed too long ago)."""
-        async with get_session(self._db_url) as session:
-            result = await session.execute(
-                sa_update(NoticeDeliveryModel)
-                .where(
-                    NoticeDeliveryModel.id == delivery_id,
-                    NoticeDeliveryModel.emitted_at.is_(None),
-                    NoticeDeliveryModel.claimed_at <= stale_before,
-                )
-                .values(claimed_at=now, event=event, channel_reliable=channel_reliable, language=language)
-            )
             return (result.rowcount or 0) == 1
 
     async def list_notice_deliveries(
@@ -5434,7 +5495,7 @@ class StorageRepository:
 
         stmt = sqlite_insert(NoticeDeliveryModel).values(
             id=delivery.id, key=delivery.key, host=delivery.host, session_id=delivery.session_id,
-            event=delivery.event, channel_reliable=delivery.channel_reliable,
+            context_gen=delivery.context_gen, event=delivery.event, channel_reliable=delivery.channel_reliable,
             language=delivery.language, claimed_at=delivery.claimed_at,
             emitted_at=delivery.emitted_at, confirmed_at=delivery.confirmed_at,
         ).on_conflict_do_nothing()
@@ -5442,51 +5503,60 @@ class StorageRepository:
             result = await session.execute(stmt)
             return (result.rowcount or 0) == 1
 
-    async def mark_notice_deliveries_emitted(self, ids: Collection[str], now: datetime) -> int:
-        """Record that a hook wrote these deliveries to stdout.
+    async def mark_notice_deliveries_emitted(
+        self, receipts: Mapping[tuple[str, datetime], str], now: datetime,
+    ) -> int:
+        """Record hook receipts: (row id, given at) -> the exit event that wrote it ("" if not said).
 
-        A reliable channel counts as displayed once written, so it is confirmed in
-        the same step. So does a refired delivery: the refire goes out on a
-        prompt, a reliable exit, and its only report arrives after the refire
-        (the refire requires the first write to be reported already). Without
-        this the 24-hour cool-down, which counts confirmed deliveries only, would
-        never start for a line that needed the refire. Idempotent: an id already
-        marked keeps its first time.
+        A receipt is for one giving (design §17.5): it lands only while that
+        giving is the row's latest (``claimed_at`` unchanged), so a receipt sent
+        again after the row was given anew settles nothing. It sets
+        ``emitted_at`` (already set since this giving: kept) and, in the same
+        statement, ``confirmed_at`` when the exit was reliable (receipt table):
+        a prompt exit always; a session start only for a row given at
+        ``SessionStart:startup``; a receipt that does not say its exit, by the
+        row's ``channel_reliable``.
         """
-        if not ids:
+        if not receipts:
             return 0
-        id_list = list(ids)
+        by_exit: dict[str, list[tuple[str, datetime]]] = {"UserPromptSubmit": [], "SessionStart": [], "": []}
+        for giving, exit_event in receipts.items():
+            by_exit[exit_event if exit_event in by_exit else ""].append(giving)
+        row = NoticeDeliveryModel
+        from aiteam.storage.utc_type import UtcDateTime
+
+        stamp = literal(now, UtcDateTime())
+        reliable = or_(
+            _givings(by_exit["UserPromptSubmit"]),
+            and_(_givings(by_exit["SessionStart"]), row.event == "SessionStart:startup"),
+            and_(_givings(by_exit[""]), row.channel_reliable.is_(True)),
+        )
         async with get_session(self._db_url) as session:
             result = await session.execute(
-                sa_update(NoticeDeliveryModel)
-                .where(NoticeDeliveryModel.id.in_(id_list), NoticeDeliveryModel.emitted_at.is_(None))
-                .values(emitted_at=now)
-            )
-            await session.execute(
-                sa_update(NoticeDeliveryModel)
-                .where(
-                    NoticeDeliveryModel.id.in_(id_list),
-                    or_(
-                        NoticeDeliveryModel.channel_reliable.is_(True),
-                        NoticeDeliveryModel.refired_at.is_not(None),
-                    ),
-                    NoticeDeliveryModel.confirmed_at.is_(None),
+                sa_update(row)
+                .where(_givings(receipts))
+                .values(
+                    emitted_at=func.coalesce(row.emitted_at, stamp),
+                    confirmed_at=case((and_(row.confirmed_at.is_(None), reliable), stamp), else_=row.confirmed_at),
                 )
-                .values(confirmed_at=now)
             )
             return int(result.rowcount or 0)
 
-    async def update_notice_delivery(self, delivery_id: str, **values: Any) -> bool:
-        """Set confirmation, refire or loss times; refire only once per row."""
-        allowed = {"confirmed_at", "refired_at", "lost_at", "emitted_at"}
-        if not values or set(values) - allowed:
-            raise ValueError(f"unsupported delivery fields: {sorted(set(values) - allowed)}")
-        stmt = sa_update(NoticeDeliveryModel).where(NoticeDeliveryModel.id == delivery_id)
-        for name in values:
-            stmt = stmt.where(getattr(NoticeDeliveryModel, name).is_(None))
+    async def confirm_notice_deliveries(self, givings: Collection[tuple[str, datetime]], now: datetime) -> int:
+        """Record the givings the prompt check saw shown (design §17.5): ``confirmed_at``, set once.
+
+        Keyed like receipts, (row id, given at): a row given anew meanwhile is not
+        settled by the evidence of its earlier giving.
+        """
+        if not givings:
+            return 0
         async with get_session(self._db_url) as session:
-            result = await session.execute(stmt.values(**values))
-            return (result.rowcount or 0) == 1
+            result = await session.execute(
+                sa_update(NoticeDeliveryModel)
+                .where(_givings(givings), NoticeDeliveryModel.confirmed_at.is_(None))
+                .values(confirmed_at=now)
+            )
+            return int(result.rowcount or 0)
 
     async def mark_notice_deliveries_lost(self, *, claimed_before: datetime, now: datetime) -> int:
         """Flag claims never reported as written after the loss window (diagnostics)."""

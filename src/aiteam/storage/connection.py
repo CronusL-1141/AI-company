@@ -338,6 +338,9 @@ COLUMNS_TO_ENSURE: list[tuple[str, str, str]] = [
     ("notice_deliveries", "confirmed_at", "DATETIME"),
     ("notice_deliveries", "refired_at", "DATETIME"),
     ("notice_deliveries", "lost_at", "DATETIME"),
+    # Context generation a delivery row was first given in (docs/user-notice-design.md
+    # §17.10); old rows get "", the generation of a request that sends none.
+    ("notice_deliveries", "context_gen", "VARCHAR(64) NOT NULL DEFAULT ''"),
     # Codex usage journal: the recording order and the payload keys the prediction
     # looks facts up by. Existing rows are filled from their payloads by
     # _backfill_codex_usage_observations, which also creates the indexes.
@@ -532,10 +535,10 @@ def _sqlite_migrate(db_path: str) -> None:
         if _table_exists(con, "agents"):
             _ensure_agents_cc_tool_use_id_unique(con)
 
-        # Notice claims are arbitrated by this unique index (INSERT OR IGNORE);
-        # a table that lacks it would hand the same notice to every racer.
+        # Delivery identity (key, host, session, context generation): the unit index
+        # replaces the pre-context three-column one, which would refuse a second context.
         if _table_exists(con, "notice_deliveries"):
-            _ensure_notice_claim_index(con)
+            _ensure_notice_unit_index(con)
 
         # 压缩检查点读取的部分索引（INDEXES_TO_ENSURE 只支持整表索引，WHERE 须单写）。
         if _table_exists(con, "events"):
@@ -629,26 +632,33 @@ def _backfill_codex_usage_observations(con: object) -> None:
         logger.warning("Skip codex usage journal backfill: %s", exc)
 
 
-def _ensure_notice_claim_index(con: object) -> None:
-    """Re-assert the unique claim index on notice_deliveries (idempotent).
+def _ensure_notice_unit_index(con: object) -> None:
+    """Re-assert the unique delivery index on notice_deliveries, then drop the old one (idempotent).
 
     Same name as the ORM ``Index(..., unique=True)``, so on a database built by
-    create_all this is a no-op. Delivery rows are observation records, so
-    duplicates left by a table that lived without the index are never deleted
-    here: the index is skipped with a warning and the rows stay for inspection.
+    create_all the create is a no-op. The pre-context index
+    ``uq_notice_deliveries_claim`` (key, host, session_id) goes only once the new
+    one exists: where it exists the three columns hold no duplicates, so four
+    cannot either. Delivery rows are observation records, so duplicates left by
+    a table that lived without any index are never deleted here: the index is
+    skipped with a warning, the rows stay, and the give statement's guard alone
+    arbitrates (docs/user-notice-design.md §17.10).
     """
     import sqlite3
 
     if not isinstance(con, sqlite3.Connection):
         return  # pragma: no cover
+    if not _column_exists(con, "notice_deliveries", "context_gen"):
+        return  # its ALTER above was skipped; the next start retries
     try:
         con.execute(
-            "CREATE UNIQUE INDEX IF NOT EXISTS uq_notice_deliveries_claim "
-            "ON notice_deliveries (key, host, session_id)"
+            "CREATE UNIQUE INDEX IF NOT EXISTS uq_notice_deliveries_unit "
+            "ON notice_deliveries (key, host, session_id, context_gen)"
         )
+        con.execute("DROP INDEX IF EXISTS uq_notice_deliveries_claim")
         con.commit()
     except (sqlite3.OperationalError, sqlite3.IntegrityError) as exc:
-        logger.warning("Skip notice claim index: %s", exc)
+        logger.warning("Skip notice delivery index: %s", exc)
 
 
 def _ensure_ecosystem_perf_indexes(con: object) -> None:

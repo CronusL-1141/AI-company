@@ -54,10 +54,11 @@ async def test_cooldown_counts_only_confirmed_deliveries(repo):
     stub = StubDetector("r", ["release_available"], [finding(
         "release_available", "cc:1.15.0", ver="v1.15.0", old="v1.14.0", url="u")], timing=("session_start",))
     now = utc_now()
-    # A resume delivery (unreliable channel) that was written but never confirmed.
+    # A resume delivery (unreliable channel) that was written but never confirmed:
+    # reported by a tool event, so no prompt checked it (design §17.5).
     resumed = await _fetch(repo, [stub], source="resume", now=now)
     assert resumed.delivery_ids
-    await _report(repo, resumed, [stub], now=now + timedelta(seconds=5))
+    await _fetch(repo, [stub], event="PostToolUse", emitted=resumed.delivery_ids, now=now + timedelta(seconds=5))
     fresh = await _fetch(repo, [stub], session="s2", now=now + timedelta(minutes=2))
     assert "v1.15.0" in fresh.user_text, "an unconfirmed delivery must not start the cooldown"
     await _report(repo, fresh, [stub], session="s2", now=now + timedelta(minutes=3))
@@ -131,33 +132,50 @@ async def test_scope_limits_clearing_to_its_own_project(repo):
 CONCURRENCY = 48
 
 
-async def _race(repo, session="s1"):
-    delivery = lambda: NoticeDelivery(  # noqa: E731
-        key="api_version_stale:1:2", host="cc", session_id=session, event="SessionStart:startup",
+def _give(repo, session: str, *, once: bool = False, now=None):
+    """One giving of a fresh row through the production statement (no row of this session yet)."""
+    now = now or utc_now()
+    row = NoticeDelivery(key="api_version_stale:1:2", host="cc", session_id=session,
+                         event="SessionStart:startup", claimed_at=now)
+    return repo.give_notice_delivery(
+        row, refresh=None, unit_session=None if once else session, unit_context=None,
+        delivered_after=None, inflight_after=now - timedelta(seconds=60),
     )
-    now = utc_now()
-    results = await asyncio.gather(*(
-        repo.claim_notice_delivery(delivery(), inflight_after=now - timedelta(seconds=60))
-        for _ in range(CONCURRENCY)
-    ))
+
+
+async def _race(repo, session="s1"):
+    results = await asyncio.gather(*(_give(repo, session) for _ in range(CONCURRENCY)))
     return sum(results)
 
 
-async def test_forty_eight_concurrent_claims_win_exactly_once(repo):
+async def test_forty_eight_concurrent_gives_win_exactly_once(repo):
     assert await _race(repo) == 1
     rows = await repo.list_notice_deliveries(session_id="s1")
     assert len(rows) == 1
 
 
-async def test_race_has_teeth_without_the_unique_index(repo):
-    """Reverse check: drop the claim index and the same race hands out duplicates."""
+async def test_race_has_teeth_without_the_guard_and_the_unique_index(repo, monkeypatch):
+    """Reverse check: drop both arbiters and the same race hands out duplicates."""
+    from sqlalchemy import text, true
+
+    from aiteam.storage import repository
+    from aiteam.storage.connection import get_session
+
+    async with get_session(repo._db_url) as session:
+        await session.execute(text("DROP INDEX uq_notice_deliveries_unit"))
+    monkeypatch.setattr(repository, "_delivery_guard", lambda *args, **kwargs: true())
+    assert await _race(repo) > 1
+
+
+async def test_the_guard_alone_arbitrates_without_the_index(repo):
+    """A table that never got its unique index (§17.10) still gives once: the guard decides."""
     from sqlalchemy import text
 
     from aiteam.storage.connection import get_session
 
     async with get_session(repo._db_url) as session:
-        await session.execute(text("DROP INDEX uq_notice_deliveries_claim"))
-    assert await _race(repo) > 1
+        await session.execute(text("DROP INDEX uq_notice_deliveries_unit"))
+    assert await _race(repo) == 1
 
 
 async def test_forty_eight_concurrent_fetches_show_a_notice_once(repo):
@@ -167,16 +185,8 @@ async def test_forty_eight_concurrent_fetches_show_a_notice_once(repo):
     assert sum("v1" in response.user_text for response in responses) == 1
 
 
-async def test_once_claim_guard_is_atomic_across_sessions(repo):
-    now = utc_now()
-
-    async def claim(session):
-        return await repo.claim_notice_delivery(
-            NoticeDelivery(key="channel_mention:r:p:t", host="cc", session_id=session, event="UserPromptSubmit"),
-            inflight_after=now - timedelta(seconds=60), once=True,
-        )
-
-    results = await asyncio.gather(*(claim(f"s{i}") for i in range(CONCURRENCY)))
+async def test_once_guard_is_atomic_across_sessions(repo):
+    results = await asyncio.gather(*(_give(repo, f"s{i}", once=True) for i in range(CONCURRENCY)))
     assert sum(results) == 1
 
 

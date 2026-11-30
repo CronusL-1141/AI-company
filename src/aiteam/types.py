@@ -1334,12 +1334,19 @@ class Notice(BaseModel):
 
 
 class NoticeDelivery(BaseModel):
-    """One claim of a notice for one host session (unique per key, host, session)."""
+    """One key given to one host session in one context (docs/user-notice-design.md §17.3).
+
+    Unique per (key, host, session_id, context_gen). ``context_gen`` is the context
+    the row was first given in; ``event``, ``channel_reliable``, ``language``,
+    ``claimed_at`` and ``emitted_at`` describe its latest giving, ``confirmed_at``
+    its delivery (never changed once set).
+    """
 
     id: str = Field(default_factory=_new_id)
     key: str
     host: Literal["cc", "codex"]
     session_id: str
+    context_gen: str = ""
     event: str
     channel_reliable: bool = True
     language: Literal["zh", "en"] = "en"
@@ -1382,6 +1389,9 @@ class PendingRequest(SurrogateTolerantBody):
     project_id: str = Field(default="", max_length=64)
     reader: str = Field(default="", max_length=100)
     transcript_path: str = Field(default="", max_length=4096)
+    # The session's current context generation (hook user_notice.context_gen); ""
+    # from hooks older than it, and then per-context entries behave per session.
+    context_gen: str = Field(default="", max_length=64)
     facts: PendingFacts = Field(default_factory=PendingFacts)
 
 

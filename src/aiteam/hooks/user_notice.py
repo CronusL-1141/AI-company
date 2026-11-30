@@ -1546,20 +1546,55 @@ def _open_session_folder(path: Path, max_age_s: float, now: float) -> None:
             pass
 
 
-def _replace_json(path: Path, data: dict) -> None:
-    """Write ``data`` atomically: a temporary file next to ``path``, then one rename. Raises OSError."""
+def _write_temporary(path: Path, data: dict) -> Path:
+    """``data`` in a temporary file next to ``path``, for one rename onto it. Raises OSError."""
     temporary = path.with_name(f"{path.name}.{os.getpid()}.tmp")
     temporary.write_text(json.dumps(data), encoding="utf-8")
-    os.replace(temporary, path)
+    return temporary
+
+
+def _replace_json(path: Path, data: dict) -> None:
+    """Write ``data`` atomically: a temporary file next to ``path``, then one rename. Raises OSError."""
+    os.replace(_write_temporary(path, data), path)
+
+
+def _file_identity(stat: os.stat_result) -> tuple[int, int, int]:
+    return (stat.st_ino, stat.st_mtime_ns, stat.st_size)
+
+
+def _replace_if_unchanged(path: Path, data: dict, expect: tuple[int, int, int] | None) -> bool:
+    """Write ``data`` atomically, only while the file at ``path`` is still ``expect`` (None: still absent).
+
+    Compare-and-swap as in branch_claim.py: the temporary file is written first,
+    then the identity compared and the file renamed onto ``path``. Raises OSError.
+    """
+    temporary = _write_temporary(path, data)
+    try:
+        try:
+            current = _file_identity(os.stat(path))
+        except FileNotFoundError:
+            current = None
+        if current != expect:
+            return False
+        os.replace(temporary, path)
+        return True
+    finally:
+        try:
+            temporary.unlink()
+        except FileNotFoundError:
+            pass  # renamed onto path
+
+
+def _own_object(data: object, session_id: str) -> dict | None:
+    return data if isinstance(data, dict) and data.get("session_id") == session_id else None
 
 
 def _read_object(path: Path, session_id: str) -> dict | None:
     """The object in ``path`` when it is ``session_id``'s; None when missing, unreadable or another session's."""
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        return _own_object(json.loads(path.read_text(encoding="utf-8")), session_id)
     except (OSError, UnicodeError, ValueError):
         return None
-    return data if isinstance(data, dict) and data.get("session_id") == session_id else None
 
 
 _OWED_FOLDER = "start-owed"
@@ -1731,10 +1766,15 @@ def miss_start_owed(host: str, session_id: str) -> bool:
 # (docs/session-brief-slim-design.md §4.2-4.3); the host's own deduplication is
 # not one to rely on. One record per session and host folder:
 #   {"v", "session_id", "gen", "at", "project", "sections"}
-# ``gen`` is the context generation. A new context (a start other than a resume,
-# a compaction) advances it and empties the record; a writer that read
-# generation g writes only while the record is still at g, so a resume never
-# writes back what a compaction took away. ``project`` is the project whose brief
+# ``gen`` is the context generation and ``at`` the time it opened (``context.at``
+# of docs/session-brief-slim-design.md §10.1.2); writes within a generation keep
+# ``at``. A new context (a start other than a resume, a compaction) advances the
+# generation, opens it now and empties the record; a writer that read generation
+# g writes only while the record is still at g, so a resume never writes back
+# what a compaction took away. Every write goes through _change_brief, a
+# compare-and-swap that decides again on the record it replaces, so generations
+# only move forward (docs/user-notice-design.md §17.8). The ledger dedups
+# per-context notices by the two together (context_gen). ``project`` is the project whose brief
 # head the context holds ("" for an unregistered directory; None: no brief yet).
 # ``sections`` maps each tracked section to the digest of the copy sent (None:
 # not delivered). A record of another version, or with no sections, says nothing.
@@ -1742,10 +1782,51 @@ def miss_start_owed(host: str, session_id: str) -> bool:
 BRIEF_RECORD_VERSION = 1
 _BRIEF_FOLDER = "brief-state"
 _BRIEF_MAX_AGE_S = 7 * 24 * 3600
+# Reads of a record that keeps changing under a writer before it gives up.
+_BRIEF_WRITE_ATTEMPTS = 5
 
 
 def _brief_path(host: str, session_id: str) -> Path:
     return _session_file(_BRIEF_FOLDER, host, session_id)
+
+
+def _read_brief(path: Path, session_id: str) -> tuple[dict | None, tuple[int, int, int] | None]:
+    """The record in ``path`` if it is this session's, and the identity of the file read (None: no file).
+
+    Raises OSError other than a missing file.
+    """
+    try:
+        handle = open(path, "rb")
+    except FileNotFoundError:
+        return None, None
+    with handle:
+        identity = _file_identity(os.fstat(handle.fileno()))
+        raw = handle.read()
+    try:
+        return _own_object(json.loads(raw.decode("utf-8")), session_id), identity
+    except (UnicodeError, ValueError):
+        return None, identity
+
+
+def _brief_record(host: str, session_id: str) -> dict | None:
+    """This session's record as stored; None without one, unreadable, or another session's."""
+    if not session_id:
+        return None
+    try:
+        return _read_brief(_brief_path(host, session_id), session_id)[0]
+    except OSError:
+        return None
+
+
+def _generation(data: dict | None) -> int | None:
+    gen = data.get("gen") if data is not None else None
+    return gen if isinstance(gen, int) and not isinstance(gen, bool) else None
+
+
+def _opened_at(data: dict | None) -> float | None:
+    """When the record's generation opened (``at``); None without a usable time."""
+    at = data.get("at") if data is not None else None
+    return at if isinstance(at, (int, float)) and not isinstance(at, bool) else None
 
 
 def brief_state(host: str, session_id: str) -> dict:
@@ -1757,16 +1838,10 @@ def brief_state(host: str, session_id: str) -> dict:
     sections, or with a field missing.
     """
     state = {"gen": None, "project": None, "sections": {}}
-    if not session_id:
-        return state
-    try:
-        data = _read_object(_brief_path(host, session_id), session_id)
-    except OSError:
-        return state
+    data = _brief_record(host, session_id)
     if data is None:
         return state
-    gen = data.get("gen")
-    state["gen"] = gen if isinstance(gen, int) and not isinstance(gen, bool) else None
+    state["gen"] = _generation(data)
     project, sections = data.get("project"), data.get("sections")
     if (data.get("v") != BRIEF_RECORD_VERSION or not isinstance(project, str)
             or not isinstance(sections, dict) or not sections
@@ -1776,12 +1851,33 @@ def brief_state(host: str, session_id: str) -> dict:
     return state
 
 
-def _write_brief(host: str, session_id: str, gen: int, project: str | None, sections: dict) -> None:
+def _brief_fields(gen: int, at: float | None, project: str | None, sections: dict) -> dict:
+    """A record's own fields; ``at`` is when generation ``gen`` opened (None: left out, as the record had none)."""
+    return {"gen": gen, **({"at": at} if at is not None else {}), "project": project, "sections": sections}
+
+
+def _change_brief(host: str, session_id: str, change) -> bool:
+    """The one writer of the brief record: compare-and-swap (docs/user-notice-design.md §17.8). True once written.
+
+    ``change`` gets the record as just read (None: none of this session) and
+    answers its new fields (``_brief_fields``), or None to write nothing. The file
+    is replaced only while it is still the one read; otherwise it is read again and
+    ``change`` decides again, so a decision always rests on the record it replaces.
+    Gives up after _BRIEF_WRITE_ATTEMPTS reads. Raises OSError (FileNotFoundError
+    without a data directory).
+    """
     path = _brief_path(host, session_id)
-    now = time.time()
-    _open_session_folder(path, _BRIEF_MAX_AGE_S, now)
-    _replace_json(path, {"v": BRIEF_RECORD_VERSION, "session_id": session_id, "gen": gen, "at": now,
-                         "project": project, "sections": sections})
+    _open_session_folder(path, _BRIEF_MAX_AGE_S, time.time())
+    for _attempt in range(_BRIEF_WRITE_ATTEMPTS):
+        current, identity = _read_brief(path, session_id)
+        fields = change(current)
+        if fields is None:
+            return False
+        record = {"v": BRIEF_RECORD_VERSION, "session_id": session_id, **fields}
+        if _replace_if_unchanged(path, record, identity):
+            return True
+    _diag(f"brief record not written: it changed under this hook {_BRIEF_WRITE_ATTEMPTS} times")
+    return False
 
 
 def save_brief_state(host: str, session_id: str, *, gen: int | None, project: str,
@@ -1790,15 +1886,21 @@ def save_brief_state(host: str, session_id: str, *, gen: int | None, project: st
 
     ``gen`` is what brief_state answered when the brief was built: when the
     record has moved on since (a compaction, a new context), nothing is written
-    and the answer is False.
+    and the answer is False. A write within a generation keeps its opening time;
+    without a record, this write opens the first generation.
     """
     if not session_id:
         return False
+
+    def change(current: dict | None) -> dict | None:
+        if _generation(current) != gen:
+            return None
+        if gen is None:
+            return _brief_fields(1, time.time(), project, sections)
+        return _brief_fields(gen, _opened_at(current), project, sections)
+
     try:
-        if brief_state(host, session_id)["gen"] != gen:
-            return False
-        _write_brief(host, session_id, 1 if gen is None else gen, project, sections)
-        return True
+        return _change_brief(host, session_id, change)
     except OSError as exc:
         _diag(f"brief state not recorded: {exc}")
         return False
@@ -1807,18 +1909,40 @@ def save_brief_state(host: str, session_id: str, *, gen: int | None, project: st
 def reset_brief_state(host: str, session_id: str) -> None:
     """A new context begins (a start other than a resume, or a compaction): nothing of the brief is in it.
 
-    Advances the generation, so a writer still holding the old one gives up.
-    Never raises; without a data directory there is nothing to reset.
+    Advances the generation of the record it replaces and opens it now, so a
+    writer still holding the old one gives up. Never raises; without a data
+    directory there is nothing to reset.
     """
     if not session_id:
         return
     try:
-        gen = brief_state(host, session_id)["gen"] or 0
-        _write_brief(host, session_id, gen + 1, None, {})
+        _change_brief(host, session_id,
+                      lambda current: _brief_fields((_generation(current) or 0) + 1, time.time(), None, {}))
     except FileNotFoundError:
         return
     except OSError as exc:
         _diag(f"brief state not reset: {exc}")
+
+
+def context_gen(host: str, session_id: str) -> str:
+    """This session's current context as the ledger knows it: "<gen>:<at ms>", "" without a record.
+
+    Never reused within a session: the generation only grows, and a record swept
+    and rebuilt opens at another time. Stable within a generation: its writes
+    keep ``at`` (a record without one gives "<gen>"). Never raises: an
+    unreadable record is "" (per-context notices then go per session), never a
+    failed fetch.
+    """
+    try:
+        data = _brief_record(host, session_id)
+        gen = _generation(data)
+        if gen is None:
+            return ""
+        at = _opened_at(data)
+        return f"{gen}" if at is None else f"{gen}:{int(at * 1000)}"
+    except Exception as exc:  # the ledger request matters more than its generation
+        _diag(f"context generation not read: {exc}")
+        return ""
 
 
 def claim_dispatch_hint(host: str, session_id: str) -> Path | None:
@@ -2039,15 +2163,17 @@ def fetch_pending(host: str, event: str, source: str, payload: dict, *, reader: 
             if record.get("kind") == "emitted":
                 emitted.extend(str(i) for i in record.get("delivery_ids") or [] if i)
         cwd = payload.get("cwd") if isinstance(payload.get("cwd"), str) else ""
+        session_id = str(payload.get("session_id") or "")[:256]
         body = {
             "host": host,
             "event": event,
             "source": source or "",
-            "session_id": str(payload.get("session_id") or "")[:256],
+            "session_id": session_id,
             "cwd": cwd or os.getcwd(),
             "project_id": project_id or "",
             "reader": reader or "",
             "transcript_path": str(payload.get("transcript_path") or "")[:4096],
+            "context_gen": context_gen(host, session_id)[:64],
             "facts": {
                 "entrypoint": os.environ.get("CLAUDE_CODE_ENTRYPOINT", "") if host == "cc" else "",
                 "config_dir": _reported_config_dir() if host == "cc" else "",

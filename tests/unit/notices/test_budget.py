@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import timedelta
 
 from aiteam.clock import utc_now
-from aiteam.services.notices import ledger
+from aiteam.services.notices import delivery, ledger
 
 from .conftest import StubDetector, finding, request
 
@@ -71,7 +71,7 @@ async def test_prompt_budget_and_session_total(repo):
             repo, request(event="UserPromptSubmit", emitted=emitted), registry=[stub],
             now=now + timedelta(seconds=index + 1),
         )
-        assert len(response.delivery_ids) <= ledger.PER_OUTPUT
+        assert len(response.delivery_ids) <= delivery.PER_OUTPUT["cc"]
         shown += len(response.delivery_ids)
         emitted = response.delivery_ids
     assert shown == 5
