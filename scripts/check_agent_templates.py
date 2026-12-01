@@ -52,8 +52,14 @@ Without this repo's own git (a source archive) the committed and released
 lower bounds are skipped; a clone without tags skips the released one (the
 summary line says how many tags were checked). A tag that exists but cannot be
 read is red: the evidence of that release is missing, not absent.
-Fix: ``python3 scripts/gen_agent_templates.py`` regenerates the shipped templates and the ledger.
-Usage: python3 scripts/check_agent_templates.py dist|ledger
+``assets`` (I36b), ``plugin/config/asset-ledger.json`` does the same for the skills,
+commands and loop.md the installer copies to fixed paths (design D6 of
+docs/atomic-install-design.md), keyed by the path under the config folder: every
+shipped file's current sha256 is in ``active``, ``active`` names only shipped files,
+``retired`` none of them.
+
+Fix: ``python3 scripts/gen_agent_templates.py`` regenerates the shipped templates and both ledgers.
+Usage: python3 scripts/check_agent_templates.py dist|ledger|assets
 """
 
 from __future__ import annotations
@@ -85,6 +91,9 @@ SHIPPED = ROOT / "plugin" / "agents"
 LEDGER = ROOT / ledgers.LEDGER_RELATIVE
 ALIASES = ROOT / "plugin" / "config" / "agent-template-aliases.json"
 SHIPPED_PREFIX = "plugin/agents/"
+ASSET_LEDGER = ROOT / ledgers.ASSET_LEDGER_RELATIVE
+# The skills, commands and loop.md the installer copies to fixed paths (design D6), as git paths.
+ASSET_PREFIXES = ("plugin/skills/", "plugin/commands/", "plugin/loop.md")
 RELEASE_TAGS = "v[0-9]*"
 # Sections whose text must not drift between templates: (heading, templates).
 SHARED_SECTIONS = (
@@ -136,6 +145,21 @@ def shipped_blobs(root: Path, revision: str) -> dict[str, str]:
         name = path[len(SHIPPED_PREFIX):]
         if kind == "blob" and name.endswith(".md") and "/" not in name:
             blobs[name] = blob
+    return blobs
+
+
+def asset_blobs(root: Path, revision: str) -> dict[str, str]:
+    """{path under the config folder: blob id} of the skills, commands and loop.md at ``revision``."""
+    blobs: dict[str, str] = {}
+    listing = git(root, "ls-tree", "-r", revision, "--", *(prefix.rstrip("/") for prefix in ASSET_PREFIXES))
+    for entry in listing.decode("utf-8").splitlines():
+        meta, path = entry.split("\t", 1)
+        _mode, kind, blob = meta.split()
+        relative = path.removeprefix("plugin/")
+        if kind == "blob" and "__pycache__" not in relative.split("/") and (
+                relative.startswith("skills/") or relative == ledgers.LOOP
+                or (relative.startswith("commands/") and relative.endswith(".md") and relative.count("/") == 1)):
+            blobs[relative] = blob
     return blobs
 
 
@@ -309,6 +333,21 @@ def check_ledger() -> list[str]:
             + _alias_coverage(retired, active))
 
 
+def check_asset_ledger() -> list[str]:
+    """The asset ledger has the current bytes of every shipped skill file, command and loop.md (I36b)."""
+    try:
+        ledger = ledgers.load(ASSET_LEDGER)
+    except ledgers.LedgerError as exc:
+        return [f"{ASSET_LEDGER.relative_to(ROOT)}: {exc}（{FIX}）"]
+    current = {name: ledgers.file_sha256(path) for name, path in ledgers.shipped_assets(ROOT / "plugin").items()}
+    active, retired = ledger.active, ledger.retired
+    problems = [f"plugin/{name} 不在资产账本 active 里或当前字节没进账本（{FIX}）"
+                for name, digest in current.items() if digest not in active.get(name, ())]
+    problems += [f"资产账本 active 里的 {n} 已不在 plugin/（{FIX}）" for n in sorted(set(active) - set(current))]
+    problems += [f"资产账本 retired 里的 {n} 仍在 plugin/" for n in sorted(set(retired) & set(current))]
+    return problems
+
+
 def _alias_coverage(retired: dict, active: dict) -> list[str]:
     """Every retired file has a canonical name in the alias table, and families name known templates."""
     try:
@@ -381,14 +420,18 @@ def release_lower_bound(ledger: ledgers.Ledger, released: Releases | None) -> li
 
 
 def main(argv: list[str]) -> int:
-    if len(argv) != 2 or argv[1] not in ("dist", "ledger"):
+    if len(argv) != 2 or argv[1] not in ("dist", "ledger", "assets"):
         print(__doc__.strip().splitlines()[-1])
         return 2
-    problems = check_dist() if argv[1] == "dist" else check_ledger()
+    problems = {"dist": check_dist, "ledger": check_ledger, "assets": check_asset_ledger}[argv[1]]()
     if problems:
         print("\n".join(problems))
         return 1
-    if argv[1] == "dist":
+    if argv[1] == "assets":
+        ledger = ledgers.load(ASSET_LEDGER)
+        versions = sum(len(v) for v in ledger.all_versions().values())
+        print(f"资产账本覆盖在发 {len(ledger.active)} 个文件、退役 {len(ledger.retired)} 个，共 {versions} 个版本")
+    elif argv[1] == "dist":
         count = len(list(SOURCES.glob("*.md")))
         print(f"{count} 份模板源与分发版逐字节一致，共用段一致，冻结槽位齐全")
     else:

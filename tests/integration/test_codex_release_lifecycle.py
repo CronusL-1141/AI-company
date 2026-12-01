@@ -87,7 +87,8 @@ def test_empty_home_complete_install_http_call_update_and_uninstall(sandbox, arc
     assert not info["codex"].exists()
     server = install(info)
     assert not info["runtime"].exists(), "installation must not start a service"
-    assert (info["codex"] / "hooks/ai-team-os-observer/hook_core.py").is_file()
+    observer = info["codex"] / "hooks/ai-team-os-observer"
+    assert (observer / "versions" / (observer / "CURRENT").read_text().strip() / "hook_core.py").is_file()
     headers = helper(info, server)
     assert headers["X-Aiteam-Project-Dir"]
     with httpx.Client(base_url=info["url"], trust_env=False) as client:

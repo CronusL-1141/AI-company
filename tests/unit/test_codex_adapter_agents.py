@@ -137,7 +137,8 @@ def test_an_unreadable_hook_is_named_and_the_uninstall_preview_completes(adapter
     module, codex_home, run = adapter
     assert run("install") == 0
     observer = codex_home / "hooks" / module.OBSERVER_DIRNAME
-    hook = observer / "hook_core.py"
+    hook = observer / "session_bootstrap_codex.py"  # an entry stub at the root, judged by the receipt
+    running = observer / "versions" / (observer / "CURRENT").read_text().strip()
     hook.chmod(0)
     try:
         capsys.readouterr()
@@ -148,8 +149,8 @@ def test_an_unreadable_hook_is_named_and_the_uninstall_preview_completes(adapter
     finally:
         hook.chmod(0o644)
     assert f"无法判定的 hook 文件（读不出），保留未删: {hook}" in preview
-    assert str(observer / "user_notice.py") in preview
-    assert sorted(p.name for p in observer.iterdir()) == ["hook_core.py"], "the rest, receipt included, is gone"
+    assert str(observer / "send_event_codex.py") in preview and str(running / "user_notice.py") in preview
+    assert sorted(p.name for p in observer.iterdir()) == [hook.name], "the rest, receipt and versions included, is gone"
     assert str(observer) not in (codex_home / "hooks.json").read_text("utf-8"), "no OS registration is left"
     assert _roles(codex_home) == {}
 
@@ -273,8 +274,8 @@ def test_uninstall_drops_the_os_registration_and_keeps_a_linked_hook(adapter, tm
     module, codex_home, run = adapter
     assert run("install") == 0
     observer = codex_home / "hooks" / module.OBSERVER_DIRNAME
-    hook = observer / "hook_core.py"
-    mine = tmp_path / "dotfiles" / "hook_core.py"
+    hook = observer / "session_bootstrap_codex.py"  # an entry stub at the root
+    mine = tmp_path / "dotfiles" / "session_bootstrap_codex.py"
     mine.parent.mkdir()
     mine.write_bytes(hook.read_bytes())
     hook.unlink()

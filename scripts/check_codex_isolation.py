@@ -78,6 +78,11 @@ _SOURCE_DIR_RE = re.compile(r'project_root\s*/\s*"plugin"\s*/\s*"([^"]+)"')
 # The agent templates come through the one template lookup (agent_template_ledger.shipped_tree,
 # design §10.4 A): what it installs from the tree is the tree's agents/ (its ledger is read-only evidence).
 _SHIPPED_TREE_RE = re.compile(r'shipped_tree\(\s*project_root\s*/\s*"plugin"\s*\)')
+# The skills, commands and loop.md come through the asset ledger (design D6): the installers install
+# what agent_template_ledger.shipped_assets lists from the tree, so the top-level names of what it
+# lists are their source constants (were it to walk plugin/ whole, "harness" would show up here).
+_SHIPPED_ASSETS_RE = re.compile(r'classify_assets\([^)]*project_root\s*/\s*"plugin"')
+LEDGER_PATH = ROOT / "src" / "aiteam" / "services" / "agent_template_ledger.py"
 
 
 def _load_surface():
@@ -86,6 +91,17 @@ def _load_surface():
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+def _asset_sources() -> set[str]:
+    """The names under plugin/ that agent_template_ledger.shipped_assets takes the installed assets from."""
+    spec = importlib.util.spec_from_file_location("_i20_template_ledger", LEDGER_PATH)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module  # dataclasses resolve annotations through sys.modules
+    spec.loader.exec_module(module)
+    plugin = ROOT / "plugin"
+    return {source.relative_to(plugin).parts[0] for source in module.shipped_assets(plugin).values()}
 
 
 def _adapter_files() -> list[Path]:
@@ -134,6 +150,8 @@ def check_traversal_isolation(errors: list[str]) -> None:
         return
     text = INSTALLER_PATH.read_text(encoding="utf-8")
     found = set(_SOURCE_DIR_RE.findall(text)) | ({"agents"} if _SHIPPED_TREE_RE.search(text) else set())
+    if _SHIPPED_ASSETS_RE.search(text):
+        found |= _asset_sources()
     if not found:
         errors.append("install.py 里没解析出任何取源常量 —— 取源写法变了，本判据须同批更新")
         return

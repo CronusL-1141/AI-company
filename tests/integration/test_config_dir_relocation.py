@@ -205,10 +205,11 @@ class Machine:
         return json.loads(result.stdout) if result.stdout.strip() else {}
 
     def hook_data_dir(self, hooks: Path) -> str:
-        """The data directory as the hooks of this session resolve it."""
+        """The data directory as the hooks of this session resolve it (their hook_core: the version CURRENT names)."""
+        version = hooks / "versions" / (hooks / "CURRENT").read_text(encoding="utf-8").strip()
         code = ("import importlib.util,sys; spec=importlib.util.spec_from_file_location('hook_core', sys.argv[1]); "
                 "m=importlib.util.module_from_spec(spec); spec.loader.exec_module(m); print(m.os_data_dir())")
-        result = subprocess.run([sys.executable, "-c", code, str(hooks / "hook_core.py")], text=True,
+        result = subprocess.run([sys.executable, "-c", code, str(version / "hook_core.py")], text=True,
                                 capture_output=True, env=self.env, timeout=30)
         assert result.returncode == 0, result.stderr
         return result.stdout.strip()

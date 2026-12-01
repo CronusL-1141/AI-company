@@ -9,14 +9,18 @@ gone by then, so this script travels with the chain itself.
 Two steps, like every conversation-authorised write (docs/user-notice-design.md §5.9):
 
     python3 uninstall_main_chain.py
-        Preview (read-only): every settings.json hook entry whose command path
-        contains hooks/ai-team-os/, every file in that folder, and a token.
+        Preview (read-only): every settings.json hook entry that runs a script of
+        the chain, every file in the folder that goes and every one that stays,
+        and a token.
 
     python3 uninstall_main_chain.py --apply <token> --user-quote "<the user's words>"
         Recomputes the preview; refuses if anything changed or the token is
         older than 10 minutes. Backs up settings.json next to itself
-        (settings.json.bak-aiteam-<UTC time>), removes those entries, deletes
-        the folder, and records the consent for the OS ledger.
+        (settings.json.bak-aiteam-<UTC time>), removes those entries, then the
+        chain's files (every version folder by its manifest, the entry stubs,
+        CURRENT, the owner record; docs/atomic-install-design.md §3.6), and
+        records the consent for the OS ledger. Files in the folder the OS did not
+        write stay and are named, so the folder may stay with them.
 
 It removes only a chain the plugin installed: the owner record next to the
 copies (.chain-owner.json) says so, or for a chain installed before owner
@@ -24,7 +28,8 @@ records existed the older record in the OS data folder does (hook_core
 main_chain_owner). It refuses for a source install (scripts/uninstall.py in the
 checkout owns that chain) and for a chain nothing records an owner of, while
 the plugin is installed and enabled (nothing is orphaned), when settings.json
-cannot be parsed, and when the folder is a symbolic link.
+cannot be parsed, and when the folder is at or under a link (the user's own
+arrangement: managed_paths, the one link rule, writes and deletes nothing there).
 
 The token has no secret: it is a timestamp plus a hash of the previewed
 content, so it guarantees "what was previewed is what gets changed", not "the
@@ -40,21 +45,16 @@ import hashlib
 import importlib.util
 import json
 import os
-import shutil
 import sys
-import tempfile
 import time
 import urllib.request
 from pathlib import Path
 
 RUNTIME_HOOKS_DIRNAME = "ai-team-os"
-MARKER = f"hooks/{RUNTIME_HOOKS_DIRNAME}/"
 PLUGIN_KEY_PREFIX = "ai-team-os@"
 TOKEN_TTL_S = 600
 API_TIMEOUT_S = 2.0
 MAX_QUOTE_CHARS = 120  # CJK is 3 bytes each: the consent record must stay one 1KB line
-# Files the chain carries besides the registered hooks (and the owner record, hook_core.CHAIN_OWNER_FILE).
-SUPPORT_FILES = frozenset({"user_notice.py", "hook_core.py", "hook_delivery.py", "uninstall_main_chain.py"})
 
 
 def _notice():
@@ -96,6 +96,18 @@ def _path_core():
     if core is None:
         raise FileNotFoundError("hook_core.py next to this script could not be loaded")
     return core
+
+
+def _versions():
+    """The version store next to this file (hook_versions.py, with managed_paths); loaded before anything goes."""
+    module = sys.modules.get("hook_versions")
+    if module is None:
+        spec = importlib.util.spec_from_file_location("hook_versions", Path(__file__).resolve().with_name(
+            "hook_versions.py"))
+        module = importlib.util.module_from_spec(spec)
+        sys.modules["hook_versions"] = module
+        spec.loader.exec_module(module)
+    return module
 
 
 def cc_config_dir() -> Path:
@@ -143,8 +155,19 @@ def _sha256(path: Path) -> str:
         return ""
 
 
-def _is_chain_command(command: object) -> bool:
-    return isinstance(command, str) and MARKER in command.replace("\\", "/")
+def _chain_names(config: Path, chain: Path) -> set[str]:
+    """Every script name some version folder of the chain records: the registrations that are the chain's."""
+    versions = _versions()
+    return {file for name in versions.version_names(config, chain)
+            if (manifest := versions.read_manifest(config, chain, name)) for file in manifest.files}
+
+
+def _name_in(chain: Path, path: Path) -> str:
+    """How the preview names a file: relative to the chain folder (forward slashes), whether it goes or stays."""
+    try:
+        return path.relative_to(chain).as_posix()
+    except ValueError:
+        return str(path)
 
 
 def _plugin_state(config: Path) -> str:
@@ -160,55 +183,30 @@ def _plugin_state(config: Path) -> str:
     return "active"
 
 
-def _without_chain(settings: dict) -> tuple[dict, list[dict]]:
-    """settings with every chain hook entry removed, and the removed entries."""
-    removed = []
-    result = dict(settings)
-    hooks = settings.get("hooks")
-    if not isinstance(hooks, dict):
-        return result, removed
-    kept_events = {}
-    for event, groups in hooks.items():
-        if not isinstance(groups, list):
-            kept_events[event] = groups
-            continue
-        kept_groups = []
-        for group in groups:
-            if not isinstance(group, dict) or not isinstance(group.get("hooks"), list):
-                kept_groups.append(group)
-                continue
-            kept = []
-            for hook in group["hooks"]:
-                command = hook.get("command") if isinstance(hook, dict) else None
-                if _is_chain_command(command):
-                    removed.append({"event": event, "matcher": group.get("matcher", ""), "command": command})
-                else:
-                    kept.append(hook)
-            if kept:
-                kept_groups.append({**group, "hooks": kept} if len(kept) != len(group["hooks"]) else group)
-        if kept_groups:
-            kept_events[event] = kept_groups
-    if kept_events:
-        result["hooks"] = kept_events
-    else:
-        result.pop("hooks", None)
-    return result, removed
+def _without_chain(settings: dict, names: set[str]) -> tuple[dict, list[dict]]:
+    """settings with every hook entry that runs a chain script of ``names`` removed, and the removed entries."""
+    versions = _versions()
+    rest, _added, removed = versions.merge_registration(
+        settings, [], lambda command: versions.chain_script(command, RUNTIME_HOOKS_DIRNAME) in names)
+    return rest, removed
 
 
 def plan() -> dict:
     """Everything the preview shows; the token covers all of it."""
     config = cc_config_dir()
     settings_path = config / "settings.json"
-    chain_dir = config / "hooks" / RUNTIME_HOOKS_DIRNAME
+    chain_dir = _path_core().cc_main_chain_dir()
+    versions = _versions()
     refusal = ""
     settings, settings_error = _read_settings(settings_path)
+    seen = versions.managed_paths.inspect(config, chain_dir)
     if settings_error:
         # Without a readable settings.json the entries cannot be removed, and
         # deleting the folder alone would leave registrations pointing at nothing.
         refusal = settings_error
-    elif chain_dir.is_symlink():
-        refusal = (f"{chain_dir} is a symbolic link, not the folder the plugin created; remove or "
-                   "replace it by hand after checking where it points.")
+    elif seen.kind == "linked":
+        refusal = (f"{chain_dir} is at or under a symbolic link ({versions.managed_paths.describe_link(seen.link)}), "
+                   "not the folder the plugin created; remove or replace it by hand after checking where it points.")
     elif (data_dir := _data_dir()) is None:
         refusal = ("The OS data folder cannot be found, so it is unknown whether a source install owns "
                    "this chain; run aiteam paths --locate and sort that out first.")
@@ -222,22 +220,16 @@ def plan() -> dict:
     elif _plugin_state(config) == "active":
         refusal = ("The plugin is installed and enabled, so its chain is not left over; it would be "
                    "put back at the next session start.")
-    _rest, removed = _without_chain(settings)
-    referenced = {entry["command"].replace("\\", "/").split(MARKER, 1)[1].split('"')[0].split(" ")[0]
-                  for entry in removed}
-    support = SUPPORT_FILES | {_path_core().CHAIN_OWNER_FILE}
-    files = []
-    if chain_dir.is_dir():
-        for path in sorted(chain_dir.rglob("*")):
-            if path.is_file() and "__pycache__" not in path.parts:
-                relative = path.relative_to(chain_dir).as_posix()
-                files.append({"name": relative, "sha256": _sha256(path),
-                              "unrecognized": relative not in referenced and relative not in support})
-    unrecognized = [item["name"] for item in files if item["unrecognized"]]
+    names = _chain_names(config, chain_dir) if seen.kind != "linked" else set()
+    _rest, removed = _without_chain(settings, names)
+    removal = versions.removal(config, chain_dir) if seen.kind == "other" else versions.Removal()
+    files = [{"name": _name_in(chain_dir, path), "sha256": _sha256(path), "unrecognized": False}
+             for path in removal.files if "__pycache__" not in path.parts]
+    files += [{"name": _name_in(chain_dir, note.path), "sha256": "", "unrecognized": True} for note in removal.kept]
     warnings = []
-    if unrecognized:
-        warnings.append("These files in the folder are neither registered chain hooks nor its support "
-                        "modules and would be deleted too: " + ", ".join(unrecognized))
+    if removal.kept:
+        warnings.append("These are not files the OS wrote, so they stay (the folder too, with them): "
+                        + "; ".join(map(str, removal.kept)))
     return {
         "settings": str(settings_path),
         "settings_sha256": _sha256(settings_path),
@@ -264,18 +256,6 @@ def preview(now: float | None = None) -> dict:
             "expires_in_s": TOKEN_TTL_S if token else 0}
 
 
-def _write_json_atomic(path: Path, value: dict) -> None:
-    handle, temporary = tempfile.mkstemp(prefix=".aiteam-uninstall-", dir=path.parent)
-    try:
-        with os.fdopen(handle, "w", encoding="utf-8") as stream:
-            stream.write(json.dumps(value, indent=2, ensure_ascii=False))
-        shutil.copymode(path, temporary)
-        os.replace(temporary, path)
-    except BaseException:
-        Path(temporary).unlink(missing_ok=True)
-        raise
-
-
 def apply(token: str, user_quote: str, now: float | None = None) -> dict:
     quote = (user_quote or "").strip()
     if not quote:
@@ -294,32 +274,37 @@ def apply(token: str, user_quote: str, now: float | None = None) -> dict:
 
     settings_path = Path(current["settings"])
     stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime(moment))
-    _hook_core()  # load both before the folder (and the module files) goes away
+    _hook_core()  # load every module before the folder (and the module files) goes away
     notice = _notice()
+    versions = _versions()
     backup = ""
     error = ""
     settings_changed = False
     folder = Path(current["folder"])
+    config = settings_path.parent
+    removed_files = 0
     try:
-        if current["entries"]:
-            backup = f"{settings_path}.bak-aiteam-{stamp}"
-            shutil.copy2(settings_path, backup)
-            settings, settings_error = _read_settings(settings_path)
-            if settings_error:
-                raise OSError(settings_error)
-            rest, _removed = _without_chain(settings)
-            _write_json_atomic(settings_path, rest)
-            settings_changed = True
-        if folder.is_dir() and not folder.is_symlink():
-            shutil.rmtree(folder)
+        if current["entries"]:  # withdrawn first: no registration is left pointing at a removed stub
+            names = _chain_names(config, folder)
+            outcome = versions.update_json(config, settings_path, lambda settings: _without_chain(settings, names)[0],
+                                           key="hooks", backup=f".bak-aiteam-{stamp}")
+            if outcome.state not in ("written", "unchanged"):
+                raise OSError(outcome.reason)
+            backup = str(outcome.backup or "")
+            settings_changed = outcome.state == "written"
+        removed = versions.remove(config, folder, registration_file=settings_path)  # waits for the withdrawal
+        in_use = [note for note in removed.kept if note.state == "in_use" and note.path == folder]
+        if in_use:
+            raise OSError(str(in_use[0]))
+        removed_files = len([path for path in removed.files if "__pycache__" not in path.parts])
     except OSError as exc:
         error = f"{type(exc).__name__}: {exc}"
     data = {
         "change": "remove_main_chain", "notice_key": "orphan_main_chain", "host": "cc",
         "tool": "uninstall_main_chain.py", "settings": str(settings_path), "backup": backup,
         "settings_changed": settings_changed, "entries_removed": len(current["entries"]) if settings_changed else 0,
-        "folder_removed": str(folder) if not folder.exists() else "",
-        "files_removed": len(current["files"]) if not folder.exists() else 0,
+        "folder_removed": str(folder) if versions.managed_paths.inspect(config, folder).kind == "absent" else "",
+        "files_removed": removed_files,
         "user_quote": quote[:MAX_QUOTE_CHARS],
     }
     if error:

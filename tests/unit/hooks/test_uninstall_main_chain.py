@@ -1,8 +1,9 @@
 """uninstall_main_chain.py: preview, confirm, remove the left-over global chain (E06, design §5.9).
 
-Runs the script the way a user's session does: as a subprocess from inside the
-installed chain folder of a throwaway HOME, with the real user_notice.py next
-to it.
+Runs the script the way a user's session does: as a subprocess through the entry
+stub of a chain the plugin's own self-heal installed (auto_install._sync_main_chain
+from this tree's plugin/hooks) in a throwaway HOME: version folder, CURRENT, stubs,
+owner record and registration as a plugin user has them (docs/atomic-install-design.md §3.6).
 """
 
 from __future__ import annotations
@@ -18,47 +19,75 @@ from pathlib import Path
 
 import pytest
 
+from aiteam.hooks import hook_versions  # the same bytes as plugin/hooks/hook_versions.py (I1)
+
 REPO_ROOT = Path(__file__).resolve().parents[3]
 SCRIPT = REPO_ROOT / "plugin" / "hooks" / "uninstall_main_chain.py"
-CHAIN = '"/usr/bin/python3" "{home}/.claude/hooks/ai-team-os/{name}"'
+USERS_HOOK = "/usr/local/bin/my-own-hook"
+USERS_FILE = b"# someone else's hook\n"
+USERS_SETTINGS = {"model": "opus", "hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": USERS_HOOK}]}]}}
+
+
+def _chain(home: Path) -> Path:
+    return home / ".claude" / "hooks" / "ai-team-os"
+
+
+def _users_chain_hook(home: Path) -> str:
+    """The user's own hook, kept in the chain folder and registered there: never taken for the OS's."""
+    return f'"/usr/bin/python3" "{_chain(home)}/mail_reminder.py"'
+
+
+def _users_settings(home: Path) -> dict:
+    settings = json.loads(json.dumps(USERS_SETTINGS))
+    settings["hooks"]["Stop"] = [{"hooks": [{"type": "command", "command": _users_chain_hook(home)}]}]
+    return settings
+
+
+def _os_files(home: Path) -> set[str]:
+    """Every file the plugin wrote into the chain folder (relative): the running version by its manifest,
+    a stub per entry, CURRENT and the owner record."""
+    status = hook_versions.current(home / ".claude", _chain(home))
+    folder = f"versions/{status.name}"
+    return {".chain-owner.json", "CURRENT", *status.manifest.entries, f"{folder}/.manifest.json",
+            *(f"{folder}/{name}" for name in status.manifest.files)}
+
+
+def _commands(settings: dict) -> set[str]:
+    return {hook["command"] for groups in settings.get("hooks", {}).values() for group in groups
+            for hook in group["hooks"]}
+
+
+def _os_commands(home: Path, settings: dict) -> set[str]:
+    """The registrations the plugin's self-heal added: everything but the user's own."""
+    return _commands(settings) - _commands(_users_settings(home))
 
 
 @pytest.fixture()
-def home(tmp_path):
+def home(tmp_path, monkeypatch):
     home = tmp_path / "home"
-    chain = home / ".claude" / "hooks" / "ai-team-os"
-    chain.mkdir(parents=True)
-    for name in ("uninstall_main_chain.py", "user_notice.py", "hook_core.py"):
-        shutil.copy2(REPO_ROOT / "plugin" / "hooks" / name, chain / name)
-    for name in ("session_bootstrap.py", "send_event.py"):
-        (chain / name).write_text(f"# {name}\n", encoding="utf-8")
-    (chain / "mail_reminder.py").write_text("# someone else's hook\n", encoding="utf-8")
-    settings = {
-        "model": "opus",
-        "hooks": {
-            "SessionStart": [{"hooks": [
-                {"type": "command", "command": CHAIN.format(home=home, name="session_bootstrap.py"), "timeout": 15},
-                {"type": "command", "command": "/usr/local/bin/my-own-hook"},
-            ]}],
-            "PreToolUse": [{"matcher": "Bash", "hooks": [
-                {"type": "command", "command": CHAIN.format(home=home, name="send_event.py") + " PreToolUse"},
-            ]}],
-        },
-    }
-    (home / ".claude" / "settings.json").write_text(json.dumps(settings, indent=2), encoding="utf-8")
-    _own(home, "plugin")
-    (home / ".aiteam").mkdir(parents=True, exist_ok=True)
+    (home / ".claude").mkdir(parents=True)
+    (home / ".aiteam").mkdir()
+    (home / ".claude" / "settings.json").write_text(json.dumps(_users_settings(home), indent=2), encoding="utf-8")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    monkeypatch.setenv("CLAUDE_PLUGIN_ROOT", str(REPO_ROOT / "plugin"))
+    spec = importlib.util.spec_from_file_location("auto_install_for_removal", SCRIPT.with_name("auto_install.py"))
+    installer = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(installer)
+    assert installer._sync_main_chain(installer._hook_core(installer._user_notice())) > 0
+    monkeypatch.delenv("CLAUDE_PLUGIN_ROOT")  # the plugin is gone; its chain is left over
+    assert hook_versions.current(home / ".claude", _chain(home)).whole
+    (_chain(home) / "mail_reminder.py").write_bytes(USERS_FILE)
     return home
 
 
 def _own(home: Path, installed_by: str | None) -> None:
     """The owner record auto_install / install.py leave next to the copies (None: no record)."""
-    record = home / ".claude" / "hooks" / "ai-team-os" / ".chain-owner.json"
     if installed_by is None:
-        record.unlink(missing_ok=True)
+        (_chain(home) / ".chain-owner.json").unlink(missing_ok=True)
     else:
-        record.write_text(json.dumps({"installed_by": installed_by, "baseline": "/x", "version": "1"}),
-                          encoding="utf-8")
+        hook_versions.write_owner(home / ".claude", _chain(home),
+                                  {"installed_by": installed_by, "baseline": "/x", "version": "1"})
 
 
 DEAD_API = "http://127.0.0.1:9"  # nothing listens: never the real service on 8000
@@ -69,9 +98,10 @@ def run(home: Path, *args: str, api_url: str = DEAD_API) -> tuple[int, dict]:
            if not key.startswith(("CLAUDE_", "AITEAM_"))}
     env["HOME"] = str(home)
     env["AITEAM_API_URL"] = api_url
-    script = home / ".claude" / "hooks" / "ai-team-os" / "uninstall_main_chain.py"
+    script = _chain(home) / "uninstall_main_chain.py"  # the entry stub, as E06 tells the model to run it
     result = subprocess.run([sys.executable, str(script), *args], capture_output=True, text=True,
                             env=env, cwd=str(home), timeout=30)
+    assert result.stdout.strip(), f"exit {result.returncode}, no JSON document:\n{result.stderr}"
     return result.returncode, json.loads(result.stdout)
 
 
@@ -95,11 +125,10 @@ def test_preview_lists_entries_files_and_unrecognized_ones(home):
     before = _md5(home / ".claude" / "settings.json")
     code, shown = run(home)
     assert code == 0 and shown["mode"] == "preview" and shown["plugin"] == "removed"
-    assert [entry["event"] for entry in shown["entries"]] == ["SessionStart", "PreToolUse"]
-    assert {item["name"] for item in shown["files"]} == {
-        ".chain-owner.json", "hook_core.py", "mail_reminder.py", "send_event.py", "session_bootstrap.py",
-        "uninstall_main_chain.py", "user_notice.py",
-    }
+    settings = json.loads((home / ".claude" / "settings.json").read_text(encoding="utf-8"))
+    assert {entry["command"] for entry in shown["entries"]} == _os_commands(home, settings)
+    assert len(shown["entries"]) == len(_os_commands(home, settings)) > 0
+    assert {item["name"] for item in shown["files"] if not item["unrecognized"]} == _os_files(home)
     assert [item["name"] for item in shown["files"] if item["unrecognized"]] == ["mail_reminder.py"]
     assert "mail_reminder.py" in shown["warnings"][0]
     assert shown["confirm_token"] and _md5(home / ".claude" / "settings.json") == before
@@ -107,19 +136,22 @@ def test_preview_lists_entries_files_and_unrecognized_ones(home):
 
 def test_apply_removes_only_the_chain_backs_up_and_records_consent(home):
     original = (home / ".claude" / "settings.json").read_text(encoding="utf-8")
+    entries, files = len(_os_commands(home, json.loads(original))), len(_os_files(home))
     _code, shown = run(home)
     code, done = run(home, "--apply", shown["confirm_token"], "--user-quote", "清理 OS 残留，确认")
     assert code == 0 and done["success"] and done["consent_recorded"] == "local"
     settings = json.loads((home / ".claude" / "settings.json").read_text(encoding="utf-8"))
-    assert settings == {"model": "opus", "hooks": {"SessionStart": [{"hooks": [
-        {"type": "command", "command": "/usr/local/bin/my-own-hook"}]}]}}
+    assert settings == _users_settings(home), "only the OS's registrations go"
     assert Path(done["backup"]).read_text(encoding="utf-8") == original
-    assert not (home / ".claude" / "hooks" / "ai-team-os").exists()
+    # Every file the OS wrote is gone; the user's own file stays byte for byte, and the folder with it.
+    chain = _chain(home)
+    assert sorted(path.name for path in chain.iterdir()) == ["mail_reminder.py"]
+    assert (chain / "mail_reminder.py").read_bytes() == USERS_FILE and done["folder_removed"] == ""
     records = [json.loads(line) for line in
                (home / ".aiteam" / "notice-local.cc.jsonl").read_text().splitlines()]
     consent = next(record for record in records if record["kind"] == "consent")
     assert consent["change"] == "remove_main_chain" and consent["user_quote"] == "清理 OS 残留，确认"
-    assert consent["entries_removed"] == 2 and consent["files_removed"] == 7
+    assert consent["entries_removed"] == entries and consent["files_removed"] == files
     assert any(record["kind"] == "local_clear" and record["key"] == "orphan_main_chain" for record in records)
 
 
@@ -184,6 +216,7 @@ def test_a_source_owned_chain_is_refused_without_a_machine_wide_marker(home):
 def test_a_plugin_owned_chain_is_removable_while_another_folder_has_a_source_install(home):
     """owner=plugin: the machine's source install elsewhere (install_path.txt) does not own this folder."""
     (home / ".aiteam" / "install_path.txt").write_text("/src", encoding="utf-8")
+    (_chain(home) / "mail_reminder.py").unlink()  # nothing of the user's: the folder goes too
     _code, shown = run(home)
     assert shown["refusal"] == "" and shown["confirm_token"]
     code, applied = run(home, "--apply", shown["confirm_token"], "--user-quote", "remove it")
@@ -249,13 +282,14 @@ def test_symlinked_folder_is_refused(home, tmp_path):
 
 
 def test_folder_removal_failure_is_reported_and_recorded(home):
-    hooks = home / ".claude" / "hooks"
+    chain = _chain(home)
     _code, shown = run(home)
-    hooks.chmod(0o555)  # the chain folder cannot be unlinked from its parent
+    (version,) = (chain / "versions").iterdir()
+    version.chmod(0o555)  # the version folder's files cannot be unlinked
     try:
         code, done = run(home, "--apply", shown["confirm_token"], "--user-quote", "清理")
     finally:
-        hooks.chmod(0o755)
+        version.chmod(0o755)
     assert code == 1 and done["success"] is False and done["status"] == "partial"
     assert done["settings_changed"] and Path(done["backup"]).exists() and done["error"]
     assert done["folder_removed"] == "" and done["consent_recorded"] == "local"

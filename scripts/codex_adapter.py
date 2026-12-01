@@ -59,10 +59,15 @@ def _load_tree_module(relative: str, name: str) -> types.ModuleType:
 
 scrub_session_env = _load_tree_module("session_env.py", "aiteam_session_env").scrub_session_env
 _paths = _load_tree_module("hooks/hook_core.py", "aiteam_adapter_hook_core")
+# The observer folder's version folders, CURRENT and entry stubs (docs/atomic-install-design.md §3.6),
+# the one implementation the Claude Code installers use too; it brings the link rule.
+_versions = _load_tree_module("hooks/hook_versions.py", "aiteam_adapter_hook_versions")
 # Every write, backup and delete under the Codex home goes through this: nothing at or under a link.
-_managed = _load_tree_module("services/managed_paths.py", "aiteam_adapter_managed_paths")
+_managed = _versions.managed_paths
 # Whether the install receipt can be used: the one rule, shared with E13.
 _receipts = _load_tree_module("services/codex_receipt.py", "aiteam_adapter_codex_receipt")
+# What one observer release is (its files, its version): the one rule, shared with E13 and I28.
+_release_rule = _load_tree_module("services/codex_release.py", "aiteam_adapter_codex_release")
 
 CODEX_DIR = ROOT / "plugin" / "harness" / "codex"
 OBSERVER_DIRNAME = "ai-team-os-observer"
@@ -84,9 +89,20 @@ def _surface(repo_root: Path):
     return module
 
 
-def _owned_names(surface: Any) -> tuple[str, ...]:
-    return tuple(dict.fromkeys((*surface.CODEX_HOOK_SCRIPTS, *surface.CODEX_SUPPORT_MODULES,
-                               "hook_core.py", "user_notice.py")))
+def _hook_files(surface: Any) -> tuple[str, ...]:
+    """Every file of one observer version folder: the entries and the modules they load."""
+    return _release_rule.hook_files(surface.CODEX_HOOK_SCRIPTS, surface.CODEX_SUPPORT_MODULES)
+
+
+def _source_version(repo_root: Path) -> str:
+    project = repo_root / _release_rule.PROJECT
+    return _release_rule.project_version(project.read_text(encoding="utf-8")) if project.is_file() else ""
+
+
+def _release(repo_root: Path, surface: Any) -> Any:
+    """This checkout's observer hooks as one version (hook_versions.Release); the entries get stubs at the root."""
+    return _versions.Release.from_folder(repo_root / "plugin" / "harness" / "codex" / "hooks", _hook_files(surface),
+                                         surface.CODEX_HOOK_SCRIPTS, _source_version(repo_root) or "unknown")
 
 
 def _sha256(path: Path) -> str:
@@ -279,8 +295,10 @@ def _backup(root: Path, path: Path) -> Path | None:
     return _managed.backup(root, path, f".bak-aiteam-{stamp}")
 
 
-def _metadata(repo_root: Path, install_dir: Path, interpreter: Path, names: tuple[str, ...], *,
-              baseline: dict[str, str]) -> dict[str, Any]:
+def _metadata(repo_root: Path, interpreter: Path, entries: tuple[str, ...], *, baseline: dict[str, str],
+              version: str, previous: str | None) -> dict[str, Any]:
+    """The receipt: the root files are the entry stubs; each version folder is proven by its own manifest."""
+    stub = hashlib.sha256(_versions.stub_bytes()).hexdigest()
     return {
         "schema": 1,
         "installed_at": utc_now().isoformat(),
@@ -289,8 +307,10 @@ def _metadata(repo_root: Path, install_dir: Path, interpreter: Path, names: tupl
         "source_branch": baseline["branch"],
         "aiteam_version": baseline["version"],
         "python": str(interpreter),
-        "files": list(names),
-        "sha256": {name: _sha256(repo_root / "plugin/harness/codex/hooks" / name) for name in names},
+        "files": list(entries),
+        "sha256": dict.fromkeys(entries, stub),
+        "hook_version": version,
+        "previous_hook_version": previous,
     }
 
 
@@ -322,8 +342,13 @@ def _installed_hashes(receipt: dict[str, Any]) -> dict[str, str]:
     return {**receipt.get("retired_sha256", {}), **receipt.get("sha256", {})}
 
 
-def _retired_metadata(receipt: dict[str, Any], names: tuple[str, ...]) -> dict[str, Any]:
-    """Keep removed distribution entries as an audit ledger, never a delete plan."""
+def _retired_metadata(receipt: dict[str, Any], names: Iterable[str]) -> dict[str, Any]:
+    """Keep removed distribution entries as an audit ledger, never a delete plan.
+
+    ``names``: what is accounted for elsewhere (the files this release ships, and a flat
+    install's files, which move into a legacy version folder). A retired entry's stub
+    stays at the root with its registration, so it stays here.
+    """
     known = _installed_hashes(receipt)
     remaining = sorted({*receipt.get("files", []), *receipt.get("retired_files", [])} - set(names))
     return {"retired_files": remaining, "retired_sha256": {name: known[name] for name in remaining}}
@@ -484,13 +509,15 @@ def _write_bytes(root: Path, path: Path, content: bytes, mode: int | None = None
 
 def _restore(root: Path, changed: list[Path], saved: dict[Path, bytes | None], error: BaseException,
              modes: dict[Path, int] | None = None) -> None:
-    """Put back, item by item, only what a failed transaction did change (``changed``).
+    """Put back, item by item and last done first, only what a failed transaction did change (``changed``).
 
-    An item that cannot be restored (an I/O error, or now at or under a link) does
-    not stop the others: it is noted on ``error``, the failure being rolled back,
-    and printed, so the caller re-raises one error that names what is left.
+    Undone in reverse (design §3.5 lifetime rule 6): the registration goes back before
+    CURRENT, CURRENT before the stubs. An item that cannot be restored (an I/O error, or
+    now at or under a link) does not stop the others: it is noted on ``error``, the
+    failure being rolled back, and printed, so the caller re-raises one error that
+    names what is left.
     """
-    for path in changed:
+    for path in reversed(changed):
         content = saved[path]
         try:
             if content is None:
@@ -508,7 +535,7 @@ def _json_bytes(document: dict[str, Any]) -> bytes:
 
 
 def _baseline(repo_root: Path) -> dict[str, str]:
-    values = {"root": str(repo_root), "branch": "", "commit": "", "version": ""}
+    values = {"root": str(repo_root), "branch": "", "commit": "", "version": _source_version(repo_root)}
     for key, command in (("branch", ["branch", "--show-current"]), ("commit", ["rev-parse", "HEAD"])):
         try:
             result = subprocess.run(["git", "-C", str(repo_root), *command], capture_output=True,
@@ -516,10 +543,6 @@ def _baseline(repo_root: Path) -> dict[str, str]:
             values[key] = result.stdout.strip()
         except (OSError, subprocess.SubprocessError):
             pass
-    project = repo_root / "pyproject.toml"
-    if project.is_file():
-        version = tomllib.loads(project.read_text(encoding="utf-8")).get("project", {}).get("version", "")
-        values["version"] = version if isinstance(version, str) else ""
     return values
 
 
@@ -618,30 +641,32 @@ def _prepare_install(repo_root: Path, codex_home: Path, interpreter: Path, *,
     Returns (preview, files to write, the physical Codex home the preview saw).
     """
     surface = _surface(repo_root)
-    names = _owned_names(surface)
+    files, entries = _hook_files(surface), tuple(surface.CODEX_HOOK_SCRIPTS)
     source_dir = repo_root / "plugin" / "harness" / "codex" / "hooks"
     install_dir = codex_home / "hooks" / OBSERVER_DIRNAME
     hooks_path = codex_home / MANIFEST_NAME
     mcp_files = [] if hooks_only else [codex_home / "config.toml", codex_home / "bin/aiteam-http-headers.py"]
-    _check_transaction(codex_home, [*(install_dir / name for name in names), install_dir / META_NAME, hooks_path,
-                                    *mcp_files])
+    _check_transaction(codex_home, [*(install_dir / name for name in files), install_dir / META_NAME,
+                                    install_dir / _versions.CURRENT, hooks_path, *mcp_files])
     desired = _installed_manifest(surface, install_dir, interpreter)
     document, hooks_bytes = _load_hooks(codex_home)
+    registered: set[str] = set()  # the scripts the adapter's registrations run, retired ones included
     for groups in document.get("hooks", {}).values():
         for group in groups if isinstance(groups, list) else []:
             for handler in group.get("hooks", []):
                 item = {"hooks": [handler]}
-                if set(_command_files(item)) & set(names) and not _is_owned(item, install_dir):
+                if _is_owned(item, install_dir):
+                    registered.update(_command_files(item))
+                elif set(_command_files(item)) & set(files):
                     raise RuntimeError("发现旧路径或另一安装目录的同名 Hook；请先在 Codex 管理界面核对，"
                                        "不会自动追加重复注册")
     merged, registration_changed = _merge_hooks(document, desired, install_dir)
-    missing = [name for name in names if not (source_dir / name).is_file()]
+    missing = [name for name in files if not (source_dir / name).is_file()]
     if missing:
         raise RuntimeError(f"仓库缺少 Codex 文件: {', '.join(missing)}")
     if not interpreter.is_file():
         raise RuntimeError(f"Python 解释器不存在: {interpreter}")
     receipt = _receipt(install_dir)
-    retired_meta = _retired_metadata(receipt, names)
     if hooks_only:
         pending = {}
         mcp_meta = {key: receipt[key] for key in
@@ -650,32 +675,24 @@ def _prepare_install(repo_root: Path, codex_home: Path, interpreter: Path, *,
         pending, mcp_meta = _mcp_plan(repo_root, codex_home, interpreter, api_url, runtime_dir)
     agent_pending, agent_meta, agent_warnings = _agent_plan(repo_root, codex_home, receipt)
     pending.update(agent_pending)
-    previous = _installed_hashes(receipt)
-    modified = []
-    for name in names:  # the receipt alone proves a copy is the adapter's: without one, same bytes are the user's
-        path, shipped = install_dir / name, _sha256(source_dir / name)
-        state, _seen = _copy_state(codex_home, path, [previous.get(name)], shipped)
-        if state == "users":
-            if not allow_modified:
-                why = "安装回执没有记下这一份" if receipt else "没有可用的安装回执，字节相同也证明不了是 OS 装的"
-                raise RuntimeError(f"检测到用户修改或来源未知的文件（{why}），保留并停止更新: {path}。"
-                                   "要由 OS 接管，先把它移走再运行 update；或经对话授权确认预览后覆盖（会先备份）")
-            modified.append(str(path))
+    release = _release(repo_root, surface)
+    hook_pending, hook_sources, previous, modified, accounted = _hook_plan(
+        codex_home, install_dir, source_dir, release, receipt, registered, allow_modified=allow_modified)
+    pending.update(hook_pending)
     baseline = _baseline(repo_root)
     # The physical home (realpath, device, inode), bound into state_sha256 below: a home
     # pointed elsewhere after the preview, even at a byte-equal copy, fails the approval.
     physical_home = list(_managed.physical_root(codex_home) or ())
-    metadata = _metadata(repo_root, install_dir, interpreter, names, baseline=baseline)
+    metadata = _metadata(repo_root, interpreter, entries, baseline=baseline, version=release.name, previous=previous)
     # Updating must not change its preview merely because the clock advanced.
     # An undocumented legacy installation has an unknown installation time.
     metadata["installed_at"] = receipt.get("installed_at", installed_at or "")
     metadata.update(mcp_meta, hooks_only=hooks_only)
-    metadata.update(retired_meta)
+    metadata.update(_retired_metadata(receipt, accounted))
     metadata.update(agent_meta)
-    pending.update({install_dir / name: (source_dir / name).read_bytes() for name in names})
     pending[install_dir / META_NAME] = _json_bytes(metadata)
     pending[hooks_path] = _json_bytes(merged) if registration_changed or hooks_bytes is None else hooks_bytes
-    source_paths = {install_dir / name: str(source_dir / name) for name in names}
+    source_paths = dict(hook_sources)
     source_paths.update({path: str(repo_root / AGENT_SOURCE / path.name) for path in agent_pending})
     if codex_home / "bin/aiteam-http-headers.py" in pending:
         source_paths[codex_home / "bin/aiteam-http-headers.py"] = str(repo_root / "src/aiteam/mcp/http_headers.py")
@@ -710,6 +727,93 @@ def _prepare_install(repo_root: Path, codex_home: Path, interpreter: Path, *,
     return preview, {Path(item["path"]): pending[Path(item["path"])] for item in changes}, physical_home
 
 
+def _hook_plan(codex_home: Path, install_dir: Path, source_dir: Path, release: Any, receipt: dict[str, Any],
+               registered: set[str], *,
+               allow_modified: bool) -> tuple[dict[Path, bytes], dict[Path, str], str | None, list[str], set[str]]:
+    """(hook files to write, their sources, the version a rollback returns to, the user's files it overwrites,
+    the file names that leave the receipt's retired ledger: this release's files and a flat install's).
+
+    docs/atomic-install-design.md §3.6 and §5.2: the version folder is written whole
+    (manifest first) unless it is there byte for byte already; every entry at the
+    root holds the stub; CURRENT names the release. An install still flat (no CURRENT)
+    keeps the files its receipt proves the adapter's as a legacy version folder, the
+    rollback target, and their root copies stay until that version is pruned. The
+    receipt alone decides what is the adapter's: a file it cannot prove stops the
+    update as before (or, approved through the conversation, is backed up and replaced).
+    ``registered``: the scripts hooks.json runs from the observer folder. A flat entry
+    this release retires is still among them (Codex withdraws a registration only at
+    uninstall), so it becomes a stub too: it runs nothing, and stays when the legacy
+    version holding its old bytes is pruned, so no registration ever names a missing script.
+    """
+    stub = _versions.stub_bytes()
+    stub_digest = hashlib.sha256(stub).hexdigest()
+    pointer = install_dir / _versions.CURRENT
+    seen = _managed.inspect(codex_home, pointer)
+    if seen.link is not None:  # the observer folder (or CURRENT) is the user's link: never written there
+        raise RuntimeError(f"{_TRANSACTION}，Hook 链{_refusal(pointer, seen)}；整批未写入。"
+                           "请把它换回普通文件夹后重新运行")
+    running, problem = _versions.read_current(codex_home, install_dir)
+    if problem:
+        raise RuntimeError(f"{problem}；整批未写入。把它移走后重试")
+    recorded = _installed_hashes(receipt)
+    flat_names = [name for name in receipt.get("files", []) if name not in release.entries] if running is None else []
+    pending: dict[Path, bytes] = {}
+    sources: dict[Path, str] = {}
+    modified: list[str] = []
+    flat: dict[str, bytes] = {}
+    for name in dict.fromkeys([*release.entries, *flat_names]):
+        path, entry = install_dir / name, name in release.entries or name in registered
+        owned = [recorded.get(name), *(_versions.STUB_SHA256 if entry else ())]
+        state, seen = _copy_state(codex_home, path, owned, stub_digest if entry else None)
+        if state == "users":
+            if not allow_modified:
+                why = "安装回执没有记下这一份" if receipt else "没有可用的安装回执，字节相同也证明不了是 OS 装的"
+                raise RuntimeError(f"检测到用户修改或来源未知的文件（{why}），保留并停止更新: {path}。"
+                                   "要由 OS 接管，先把它移走再运行 update；或经对话授权确认预览后覆盖（会先备份）")
+            modified.append(str(path))
+        elif state == "stale" and running is None and _versions.sha256(seen.data) not in _versions.STUB_SHA256:
+            flat[name] = seen.data
+        if entry and state != "current":
+            pending[path], sources[path] = stub, str(Path(_versions.__file__).with_name(_versions.STUB_SOURCE))
+    entries = set(release.entries) | registered
+    legacy = _versions.Release(str(receipt.get("aiteam_version") or "unknown"), flat,
+                               tuple(sorted(set(flat) & entries)), legacy=True) if flat else None
+    for candidate in filter(None, (legacy, release)):
+        writes, refusal = _versions.lacking(codex_home, install_dir, candidate)
+        if refusal:
+            raise RuntimeError(f"{_TRANSACTION}：{refusal}；整批未写入")
+        for path, data in writes:
+            pending[path] = data
+            if path.name != _versions.MANIFEST:  # the permissions of the file it copies
+                sources[path] = str((install_dir if candidate.legacy else source_dir) / path.name)
+    if running != release.name:
+        pending[pointer] = f"{release.name}\n".encode()
+    previous = legacy.name if legacy else running if running not in (None, release.name) \
+        else receipt.get("previous_hook_version")
+    # A root file leaves the receipt's ledger only when this release ships it or a version folder now
+    # holds it (a flat install's files, kept as the legacy version). An entry this release no longer
+    # ships keeps its stub at the root and its registration: it stays tracked as retired.
+    retired = entries - set(release.entries)
+    return pending, sources, previous, modified, {*release.files, *(set(flat) - retired)}
+
+
+def _write_order(root: Path, path: Path, before: bytes | None) -> tuple:
+    """When one transaction file is written (design §3.5): version folders (manifest first), new stubs, CURRENT,
+    a flat install's entries turned into stubs (session_bootstrap last), the receipt, the registration, the rest."""
+    parts = path.relative_to(root).parts
+    if _versions.VERSIONS in parts:
+        return 0, str(path.parent), path.name != _versions.MANIFEST, path.name
+    observer = len(parts) == 3 and parts[:2] == ("hooks", OBSERVER_DIRNAME)
+    if observer and path.name == _versions.CURRENT:
+        return 2,
+    if observer and path.suffix == ".py":
+        fresh = before is None or _versions.sha256(before) in _versions.STUB_SHA256
+        return (1, path.name) if fresh else (3, "session_bootstrap" in path.name, path.name)
+    if observer and path.name == META_NAME:
+        return 4,
+    return (5,) if path.name == MANIFEST_NAME and len(parts) == 1 else (6, str(path))
+
+
 def _pinned(codex_home: Path, recorded: list | None = None) -> tuple[Path, Any]:
     """(the physical home, logical path -> path under it), fixed once for a whole batch.
 
@@ -728,7 +832,13 @@ def _pinned(codex_home: Path, recorded: list | None = None) -> tuple[Path, Any]:
 
 def _apply_install(codex_home: Path, preview: dict[str, Any], pending: dict[Path, bytes],
                    recorded_home: list) -> dict[str, Any]:
+    """Write the approved batch.
+
+    CURRENT moves through hook_versions.switch, the one switch of every installer: only
+    to a whole version folder. A failed batch is undone item by item (``_restore``).
+    """
     root, physical = _pinned(codex_home, recorded_home)
+    observer = physical(codex_home / "hooks" / OBSERVER_DIRNAME)
     pending = {physical(path): content for path, content in pending.items()}
     seen = {path: _managed.inspect(root, path) for path in pending}  # judged again, as the preview did
     for path, state in seen.items():
@@ -746,10 +856,13 @@ def _apply_install(codex_home: Path, preview: dict[str, Any], pending: dict[Path
     # Back up every overwritten file, before the first write. The API records
     # these exact paths in its decision event.
     backups = {path: _backup(root, path) for path in pending}
+    created = _new_folders(root, pending)
     changed: list[Path] = []  # each write is atomic: a failed one left its file as it was
     try:
-        for path, content in pending.items():
-            if path.name in {META_NAME, MANIFEST_NAME}:
+        for path, content in sorted(pending.items(), key=lambda item: _write_order(root, item[0], saved[item[0]])):
+            if path == observer / _versions.CURRENT:
+                _versions.switch(root, observer, content.decode("utf-8").strip())
+            elif path.name in {META_NAME, MANIFEST_NAME}:
                 _atomic_json(root, path, json.loads(content), modes[path])
             else:
                 _write_bytes(root, path, content, modes[path])
@@ -759,7 +872,10 @@ def _apply_install(codex_home: Path, preview: dict[str, Any], pending: dict[Path
                 raise RuntimeError(f"写入结果与预览不符: {item['path']}")
     except BaseException as error:
         _restore(root, changed, saved, error, modes)
+        for folder in created:  # a version folder the batch began is gone again; one with anything else stays
+            _managed.remove_empty_dir(root, folder)
         raise
+    _prune_versions(root, observer)
     # Reported where the approved paths are (the home as given): the API checks each
     # backup next to its target, through the same root link the batch was pinned to.
     return {**preview, "mode": "applied", "targets": [
@@ -767,6 +883,46 @@ def _apply_install(codex_home: Path, preview: dict[str, Any], pending: dict[Path
          if (backup := backups[physical(Path(item["path"]))]) else ""}
         for item in preview["targets"]],
     }
+
+
+def _new_folders(root: Path, paths: Iterable[Path]) -> list[Path]:
+    """The folders below ``root`` that writing ``paths`` creates (none exists yet), deepest first."""
+    folders = {parent for path in paths for parent in path.parents
+               if root in parent.parents and _managed.inspect(root, parent).kind == "absent"}
+    return sorted(folders, key=lambda folder: len(folder.parts), reverse=True)
+
+
+def _prune_versions(root: Path, install_dir: Path) -> None:
+    """Step 7 of §3.5 after a committed transaction: old version folders go, the stubs stay (only uninstall removes
+    them). A failure here leaves extra folders, never a broken chain."""
+    previous = _receipt(install_dir).get("previous_hook_version")
+    try:
+        removed = _versions.prune(root, install_dir, previous=previous if isinstance(previous, str) else None)
+    except OSError as error:
+        print(f"旧版本目录未清理（下次 update 再清）: {error}", file=sys.stderr)
+        return
+    for line in removed.kept:
+        print(f"保留: {line}", file=sys.stderr)
+
+
+def behind(repo_root: Path, codex_home: Path | None = None) -> str:
+    """Why this machine's observer install is behind ``repo_root`` (for the CC updater's hint); "" when it is not.
+
+    Nothing installed is not behind. The one comparison of design §3.10: the version
+    CURRENT names against this checkout's release name.
+    """
+    home = (codex_home or _paths.codex_home()).expanduser().absolute()
+    install_dir = home / "hooks" / OBSERVER_DIRNAME
+    if not _managed.inspect(home, install_dir / META_NAME).present:
+        return ""
+    surface = _surface(repo_root)
+    status = _versions.current(home, install_dir, known=_hook_files(surface))
+    expected = _release(repo_root, surface).name
+    if status.layout != "versioned":
+        return f"{status.layout} layout"
+    if status.name != expected:
+        return f"{status.name} -> {expected}"
+    return "; ".join(map(str, status.problems))
 
 
 def preview_update(repo_root: Path, codex_home: Path, interpreter: Path | None = None, *,
@@ -862,19 +1018,22 @@ def _record_update(repo_root: Path, codex_home: Path, migration: dict[str, Any] 
         if migration.get("ok") and migration.get("migrated_at"):
             record["data_migrated_at"] = migration["migrated_at"]
     try:
-        _paths.append_install_record(record)
+        _versions.append_install_record(_paths.os_data_dir(), record)
     except OSError as error:
         print(f"[WARN] 安装登记未写入：{error}")
 
 
 def install(repo_root: Path, codex_home: Path, interpreter: Path, *, dry_run: bool,
             api_url: str | None = None, runtime_dir: Path | None = None, hooks_only: bool = False) -> int:
-    preview, pending, physical_home = _prepare_install(repo_root, codex_home, interpreter, api_url=api_url,
-                                        runtime_dir=runtime_dir, hooks_only=hooks_only,
-                                        installed_at=utc_now().isoformat())
-    _print_update(preview if dry_run else _apply_install(codex_home, preview, pending, physical_home))
-    if not dry_run:
-        _prepare_data_dir()
+    options = {"api_url": api_url, "runtime_dir": runtime_dir, "hooks_only": hooks_only,
+               "installed_at": utc_now().isoformat()}
+    if dry_run:
+        _print_update(_prepare_install(repo_root, codex_home, interpreter, **options)[0])
+        return 0
+    preview, pending, physical_home = _prepare_install(repo_root, codex_home, interpreter, **options)
+    result = _apply_install(codex_home, preview, pending, physical_home)
+    _print_update(result)
+    _prepare_data_dir()
     return 0
 
 
@@ -1031,22 +1190,30 @@ def status(repo_root: Path, codex_home: Path, interpreter: Path) -> int:
     a link and a file that cannot be determined are counted and named.
     """
     surface = _surface(repo_root)
-    names = _owned_names(surface)
-    source_dir = repo_root / "plugin" / "harness" / "codex" / "hooks"
+    files, entries = _hook_files(surface), tuple(surface.CODEX_HOOK_SCRIPTS)
     install_dir = codex_home / "hooks" / OBSERVER_DIRNAME
     receipt = _receipt(install_dir)
     recorded_hooks = _installed_hashes(receipt)
-    hooks = [(" hook 文件", install_dir / name, *_copy_state(codex_home, install_dir / name, [  # the receipt alone
-        recorded_hooks.get(name)], _sha256(source_dir / name))) for name in names]
+    stub = hashlib.sha256(_versions.stub_bytes()).hexdigest()
+    hooks = [(" hook 入口", install_dir / name, *_copy_state(codex_home, install_dir / name, [  # the receipt alone
+        recorded_hooks.get(name), *_versions.STUB_SHA256], stub)) for name in entries]
     states = [state for _what, _path, state, _seen in hooks]
     _name_aside(hooks, kept=False)
-    problems, notes = _registration_problems(surface, codex_home, install_dir, interpreter, names)
+    problems, notes = _registration_problems(surface, codex_home, install_dir, interpreter, files)
     for line in [*notes, *problems]:
         print(line)
-    present = len(names) - states.count("missing") - states.count("linked")
+    chain = _versions.current(codex_home, install_dir, known=files)
+    expected = _release(repo_root, surface).name
+    incomplete = chain.layout == "versioned" and bool(chain.problems)
+    broken = any(problem.state == "missing" for problem in chain.problems)  # the rest is named, not a failure
+    present = len(entries) - states.count("missing") - states.count("linked")
     drifted = states.count("stale") + states.count("users")
     print(f"安装目录: {'存在' if install_dir.is_dir() else '缺失'} {install_dir}")
-    print(f"文件: 存在 {present}/{len(names)}, 哈希一致 {present - drifted}/{len(names)}, "
+    layout = {"flat": "平铺（未切到版本目录，update 迁移）", "absent": "未安装", "linked": "在你的链接处"}
+    print(f"Hook 链: {chain.name or layout.get(chain.layout, chain.layout)}；本仓库 {expected}"
+          + (f"；不完整: {'; '.join(map(str, chain.problems))}" if incomplete else "")
+          + "".join(f"；保留（用户的）: {note}" for note in chain.kept))
+    print(f"入口: 存在 {present}/{len(entries)}, 是在发的桩 {present - drifted}/{len(entries)}, "
           f"漂移 {drifted}, 缺失 {states.count('missing')}")
     print(f"注册: {'需要安装或更新' if problems else '已登记（保留定制声明）'}")
     installed_agents, retired_agents = _recorded_agents(receipt)
@@ -1060,7 +1227,7 @@ def status(repo_root: Path, codex_home: Path, interpreter: Path) -> int:
           f"旧版 {role_states.count('stale')}（更新时刷新）, 用户的 {role_states.count('users')}（保留）, "
           f"链接 {role_states.count('linked')}（用户自己的安排，跳过）, 无法判定 {role_states.count('unknown')}, "
           f"缺失 {role_states.count('missing')}")
-    return 0 if "missing" not in states and not problems and "missing" not in role_states else 1
+    return 0 if "missing" not in states and not problems and "missing" not in role_states and not broken else 1
 
 
 def _withdrawn_config(codex_home: Path, receipt: dict[str, Any]) -> tuple[str, str] | None:
@@ -1103,30 +1270,36 @@ def _withdrawn_config(codex_home: Path, receipt: dict[str, Any]) -> tuple[str, s
 
 
 def _uninstall_files(repo_root: Path, codex_home: Path, names: tuple[str, ...], receipt: dict[str, Any],
-                     config: tuple[str, str] | None) -> tuple[list[Path], list[tuple[Path, str]]]:
-    """(the files uninstall removes, the files it keeps with why).
+                     config: tuple[str, str] | None) -> tuple[list[Path], list[tuple[Path, str]], list[Path]]:
+    """(the files uninstall removes, the files it keeps with why, the folders it removes when empty).
 
-    Removed: what the receipt recorded and is still there with those bytes. Every hook
-    copy (retired files included), role file (shipped names too) and the MCP helper is
-    judged by the receipt's rule (design §10.4 B); the rest (a link, the user's bytes,
-    a file that cannot be determined) stays and is named.
+    Removed: what the receipt recorded and is still there with those bytes. Every root
+    hook file (the entry stubs, retired files included), role file (shipped names too)
+    and the MCP helper is judged by the receipt's rule (design §10.4 B), an entry stub
+    also by the stub ledger (hook_versions.STUB_SHA256, as update judges it); every
+    version folder by its own manifest, with CURRENT (hook_versions.removal); the rest
+    (a link, the user's bytes, a file that cannot be determined) stays and is named.
     """
     install_dir = codex_home / "hooks" / OBSERVER_DIRNAME
     hashes = _installed_hashes(receipt)
     installed_agents, retired_agents = _recorded_agents(receipt)
     roles = {**retired_agents, **installed_agents}
     role_names = sorted(set(roles) | {source.name for source in (repo_root / AGENT_SOURCE).glob("*.toml")})
-    retired = [name for name in receipt.get("retired_files", []) if isinstance(name, str) and name
-               and Path(name).name == name and "\\" not in name and Path(name).suffix in {".py", ".sh"}]  # as recorded
-    candidates = [(" hook 文件", install_dir / name, hashes.get(name)) for name in dict.fromkeys([*names, *retired])]
-    candidates += [(" Codex 角色文件", codex_home / AGENTS_DIRNAME / name, roles.get(name)) for name in role_names]
+    # As recorded: retired files, and every file of an install never switched to versions (its modules too).
+    on_record = [name for name in (*receipt.get("files", []), *receipt.get("retired_files", []))
+                 if isinstance(name, str) and name and Path(name).name == name and "\\" not in name
+                 and Path(name).suffix in {".py", ".sh"}]
+    # A root hook file is the adapter's by the receipt, and an entry stub by the stub ledger too (as update judges it).
+    candidates = [(" hook 文件", install_dir / name, [hashes.get(name), *_versions.STUB_SHA256])
+                  for name in dict.fromkeys([*names, *on_record])]
+    candidates += [(" Codex 角色文件", codex_home / AGENTS_DIRNAME / name, [roles.get(name)]) for name in role_names]
     helper = codex_home / "bin/aiteam-http-headers.py"
     kept: list[tuple[Path, str]] = []
     if config is not None and str(helper) not in config[1]:  # the helper goes once nothing names it
-        candidates.append((" MCP helper", helper, receipt.get("helper_sha256")))
+        candidates.append((" MCP helper", helper, [receipt.get("helper_sha256")]))
     elif _managed.inspect(codex_home, helper).present:
         kept.append((helper, "config.toml 仍引用它，或读不出"))
-    judged = [(what, path, *_copy_state(codex_home, path, [recorded], recorded)) for what, path, recorded in candidates]
+    judged = [(what, path, *_copy_state(codex_home, path, owned, owned[0])) for what, path, owned in candidates]
     why = {"users": "用户修改或来源未知", "unknown": "读不出"}
     for what, path, state, seen in judged:
         if state == "users":
@@ -1134,14 +1307,21 @@ def _uninstall_files(repo_root: Path, codex_home: Path, names: tuple[str, ...], 
         if state in why or (state == "linked" and seen.present):
             kept.append((path, why.get(state) or f"在你的链接处，{_managed.describe_link(seen.link)}"))
     _name_aside(judged, kept=True)
-    files = [path for _what, path, state, _seen in judged if state == "current"]
+    files = [path for _what, path, state, _seen in judged if state in ("current", "stale")]  # the adapter's bytes
     files += _bytecode_of(codex_home, install_dir, files)
+    versions = _versions.removal(codex_home, install_dir)
+    files += [path for path in versions.files if path not in files]
+    unproven = "回执里没有它，OS 证明不了是自己的"
+    kept += [(note.path, unproven if note.state == "users" else note.reason)  # the root is judged below
+             for note in versions.kept if install_dir / _versions.VERSIONS in note.path.parents]
     receipt_path = install_dir / META_NAME
-    known = {path for _what, path, _recorded in candidates} | {receipt_path, *files}
-    for folder in (install_dir, install_dir / _BYTECODE):  # plain folders only: name what else is left there
+    emptied = [install_dir, install_dir / _BYTECODE, *versions.folders]  # removed once nothing else is left
+    known = {path for _what, path, _recorded in candidates} | {receipt_path, *files, *emptied}
+    for folder in dict.fromkeys(emptied):  # plain folders only: name what else is left there
         if _managed.inspect(codex_home, folder) == _managed.Seen("other"):
-            kept += [(path, "回执里没有它，OS 证明不了是自己的") for path in sorted(folder.iterdir())
-                     if path not in known and path != install_dir / _BYTECODE]
+            named = {path for path, _why in kept}
+            kept += [(path, unproven) for path in sorted(folder.iterdir())
+                     if path not in known and path not in named]
     seen = _managed.inspect(codex_home, receipt_path)
     if seen.link is not None and seen.present:
         kept.append((receipt_path, f"在你的链接处，{_managed.describe_link(seen.link)}"))
@@ -1149,7 +1329,7 @@ def _uninstall_files(repo_root: Path, codex_home: Path, names: tuple[str, ...], 
         files.append(receipt_path)
     elif seen.kind != "absent":
         kept.append((receipt_path, "回执读不出或无效，什么都证明不了"))
-    return files, kept
+    return files, kept, [folder for folder in versions.folders if folder != install_dir]
 
 
 _BYTECODE = "__pycache__"
@@ -1180,6 +1360,15 @@ def _print_kept(kept: list[tuple[Path, str]], *, dry_run: bool) -> None:
     print("不要了就手动删除（例如 rm <路径>）；在链接处的是你自己的安排，删链接本身还是它指向的文件由你决定")
 
 
+# Codex sessions build their hook registry at start and never read hooks.json again (design §3.5 lifetime
+# rule 1): once the observer's files are gone, every tool call of a session still open is blocked by a hook.
+# One line per language, each within 160 columns.
+SESSIONS_HINT = ("提示：还开着的 Codex 会话不会重读 hooks.json，卸载后它们每次调用工具都会被 hook 拦下；"
+                 "请先重启或关掉这些会话。",
+                 "Note: open Codex sessions keep the old hooks.json; after uninstall a hook blocks each of their "
+                 "tool calls. Restart or close them first.")
+
+
 def uninstall(repo_root: Path, codex_home: Path, interpreter: Path, *, dry_run: bool) -> int:
     """Withdraw the registration, the MCP entry and every file the receipt proves is the adapter's.
 
@@ -1188,9 +1377,10 @@ def uninstall(repo_root: Path, codex_home: Path, interpreter: Path, *, dry_run: 
     user's link (writes never follow one), the whole uninstall is refused with what to
     do by hand, since removing the copies would leave a registration pointing at
     nothing. Anything else that is not provably the adapter's stays and is listed at
-    the end; the rest goes on.
+    the end; the rest goes on. Both the preview and the real run remind the user to
+    restart the Codex sessions still open (``SESSIONS_HINT``).
     """
-    names = _owned_names(_surface(repo_root))
+    names = tuple(_surface(repo_root).CODEX_HOOK_SCRIPTS)
     install_dir = codex_home / "hooks" / OBSERVER_DIRNAME
     hooks_path = codex_home / MANIFEST_NAME
     try:
@@ -1208,9 +1398,11 @@ def uninstall(repo_root: Path, codex_home: Path, interpreter: Path, *, dry_run: 
                            f"文件里删掉下面这些 handler，再重新运行卸载：\n" + "\n".join(commands))
     receipt = _receipt(install_dir)
     config = _withdrawn_config(codex_home, receipt)
-    files, kept = _uninstall_files(repo_root, codex_home, names, receipt, config)
+    files, kept, folders = _uninstall_files(repo_root, codex_home, names, receipt, config)
     print(f"将移除注册组: {'是' if changed else '否'}")
     print(f"将移除文件: {', '.join(str(path) for path in files) if files else '无'}")
+    if changed or any(install_dir in path.parents for path in files):
+        print("\n".join(SESSIONS_HINT))
     if dry_run:
         _print_kept(kept, dry_run=True)
         return 0
@@ -1238,7 +1430,7 @@ def uninstall(repo_root: Path, codex_home: Path, interpreter: Path, *, dry_run: 
     except BaseException as error:
         _restore(root, done, saved, error, modes)
         raise
-    for folder in (install_dir / _BYTECODE, install_dir, codex_home / AGENTS_DIRNAME):
+    for folder in (*folders, install_dir / _BYTECODE, install_dir, codex_home / AGENTS_DIRNAME):
         _managed.remove_empty_dir(root, physical(folder))  # only a plain folder with nothing of the user's left
     print("已移除 Codex 适配器文件与注册；共享 API、数据库和 Claude 文件未改动")
     _print_kept(kept, dry_run=False)

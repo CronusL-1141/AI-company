@@ -29,7 +29,17 @@ description: 诊断 AI Team OS 系统健康状态 — 运行时、待处理提�
    - `claude.config_dir` 是本会话的 Claude Code 配置目录（`CLAUDE_CONFIG_DIR`，未设时为默认目录），
      hook 注册面（`claude.settings`）、主链副本（`claude.main_chain_dir`）与主链归属
      （`claude.chain_owner`）都以它为准；`installs` 列出各配置目录最近一次安装的版本。
-3. **全量提示清单**：调 `notice_list(status="all", limit=100)`（会先重跑一遍全部检测）。
+3. **hook 链**：运行 `python3 -m aiteam.hooks.hook_versions`（只读，输出 JSON）。它给出本会话配置目录
+   主链现在跑的是哪一版，判定与安装器、E11 用的是同一个（`hook_versions.current`）：
+   - `layout`：`versioned` 正常；`flat` 是旧的平铺布局，下次 `install.py --update` 或插件自愈时迁移；
+     `absent` 是没装主链（只用插件自带的 hook 时正常）；`linked` 是主链目录在用户自己的链接处，OS 不写那里。
+   - `current` 是正在运行的版本目录，`previous` 是上一版（源码安装可用 `python3 install.py --rollback`
+     指回去，只动 hook 链）。
+   - `whole` 为 false 时逐条看 `problems`（路径与状态）：`missing` 下次更新会补上；`modified`、`unknown`
+     是版本目录里被改过或读不出的文件，更新会拒绝动它，先请用户看过，再把那个版本目录移走后重跑更新。
+   - `kept` 是用户放在入口名下的链接或文件：它会代替 OS 的 hook 运行。照实告诉用户，不算故障，不要替用户删。
+   - 是否落后于仓库或插件，以下一步里 E11（installed_copy_stale）的提示为准。
+4. **全量提示清单**：调 `notice_list(status="all", limit=100)`（会先重跑一遍全部检测）。
    逐条列出：编号（design_number）、状态、用户看到的那一行、上次在终端显示的
    时间与出口（`last_shown`，空表示还没显示过）。
    - 活动（active）或到期的暂缓（snoozed）条目，给出修复动作：以该条的动作句为准，要细节
@@ -38,11 +48,12 @@ description: 诊断 AI Team OS 系统健康状态 — 运行时、待处理提�
    - 要写用户配置或用户目录的修复（例如同步落后的装机副本），一律走 `os_config_change`：先
      预览，把预览原样给用户看，用户同意后再带 token 与用户原话应用。
    - 已清除（cleared）、已忽略（dismissed）的条目只列不修。
-4. **hook 注册面与装配面**：只在当前目录是 AI Team OS 仓库 checkout（同时有 `install.py`
+5. **hook 注册面与装配面**：只在当前目录是 AI Team OS 仓库 checkout（同时有 `install.py`
    与 `scripts/check_hook_surface.py`）时才做：
    - `python3 scripts/check_hook_surface.py`：校验 install.py、hooks.json 与双语 README 三方一致；
-   - `python3 scripts/check_codex_installed_hooks.py`：Codex 已装副本与仓内适配器逐字节对账，
-     漂移或仅装侧即退出码 1（严格版；总机检 I28 只警告，用户 2026-10-16 裁定）。退出码 1 时
+   - `python3 scripts/check_codex_installed_hooks.py`：Codex observer 的 Hook 链（当前版本目录对仓库这一版，
+     版本目录对它的清单）与根上入口桩（按回执）对账，不一致即退出码 1（严格版；总机检 I28 只警告，
+     用户 2026-10-16 裁定）。退出码 1 时
      把对账表给用户看，修复走 `os_config_change("update_codex_adapter")` 先预览、经用户同意再
      应用；输出 `[WARN]` 表示本机没装 Codex 适配器，照实说明，不算故障；
    - `bash scripts/preflight.sh --fast`。

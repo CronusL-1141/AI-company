@@ -215,8 +215,26 @@ def _core(ai):
 def _converged(ai) -> Path:
     ai._sync_main_chain(_core(ai))
     runtime = ai.test_home / ".claude" / "hooks" / "ai-team-os"
-    assert (runtime / "session_bootstrap.py").exists() and not (runtime / "auto_install.py").exists()
+    status = ai._hook_versions().current(ai.test_home / ".claude", runtime)
+    assert status.whole and "session_bootstrap.py" in status.manifest.entries
+    assert not (runtime / "auto_install.py").exists()
     return runtime
+
+
+def _running(ai, runtime: Path):
+    """What the chain runs now (hook_versions.current, the one judge)."""
+    return ai._hook_versions().current(ai.test_home / ".claude", runtime)
+
+
+def _rebuild_plugin(ai, name: str = "session_bootstrap.py", text: str = "# rebuilt\n") -> None:
+    """The plugin was updated: one of its hook files has other bytes, so the chain is behind."""
+    (ai.test_plugin / "hooks" / name).write_text(text)
+
+
+def _snapshot(folder: Path) -> dict[str, tuple[bytes, int]]:
+    """{relative path: (bytes, mtime_ns)} of every file under ``folder``."""
+    return {str(path.relative_to(folder)): (path.read_bytes(), path.stat().st_mtime_ns)
+            for path in sorted(folder.rglob("*")) if path.is_file()}
 
 
 def test_current_and_identical_is_silent(ai, monkeypatch, capsys):
@@ -230,22 +248,34 @@ def test_current_and_identical_is_silent(ai, monkeypatch, capsys):
 def test_an_outdated_copy_is_resynced_and_reported(ai, monkeypatch, capsys):
     _versions(ai, monkeypatch, installed="1.14.0")
     runtime = _converged(ai)
-    (runtime / "session_bootstrap.py").write_text("# stale\n")
-    (runtime / "user_notice.py").unlink()
+    before = _running(ai, runtime).name
+    # The plugin moved on: one hook rebuilt, one support module added.
+    _rebuild_plugin(ai, "session_bootstrap.py", "# session_bootstrap.py, rebuilt\n")
+    _rebuild_plugin(ai, "hook_delivery.py", "# hook_delivery.py\n")
     _next_run(ai, "s1")
     ai.main()
     assert _line(capsys) == "[AI Team OS] 已自动同步 2 个落后的 hook 副本，即刻生效"
-    assert (runtime / "session_bootstrap.py").read_text() == "# session_bootstrap.py\n"
-    assert (runtime / "user_notice.py").exists()
+    status = _running(ai, runtime)
+    assert status.whole and status.name != before and status.previous == before
+    assert (runtime / "versions" / status.name / "session_bootstrap.py").read_text() == \
+        "# session_bootstrap.py, rebuilt\n"
+    assert (runtime / "versions" / status.name / "hook_delivery.py").exists()
     # The owner record sits next to the copies; the machine-wide marker is no longer written.
     owner = json.loads((runtime / ".chain-owner.json").read_text())
     assert (owner["installed_by"], owner["baseline"], owner["version"]) == ("plugin", str(ai.test_plugin), "1.14.0")
+    assert owner["previous"] == before
     assert not (ai._user_notice().os_data_dir() / "main-chain.json").exists()
     [record] = json.loads((_core(ai).os_data_dir() / "installs.json").read_text())
     assert (record["host"], record["kind"], record["config_dir"]) == ("cc", "plugin", str(ai.test_home / ".claude"))
     _next_run(ai, "s2")
     ai.main()
     assert capsys.readouterr().out == "", "healed: silent again"
+    # A registered entry whose stub went missing is put back, and said so.
+    (runtime / "session_bootstrap.py").unlink()
+    _next_run(ai, "s3")
+    ai.main()
+    assert _line(capsys) == "[AI Team OS] 已自动同步 1 个落后的 hook 副本，即刻生效"
+    assert (runtime / "session_bootstrap.py").read_bytes() == ai._hook_versions().stub_bytes()
 
 
 @pytest.mark.parametrize("evidence", ["owner-record", "install-path-before-owner-records",
@@ -254,38 +284,56 @@ def test_a_source_install_keeps_its_own_copies(ai, monkeypatch, capsys, evidence
     """Ownership is hook_core.main_chain_owner's answer, the same rule as the orphan check."""
     _versions(ai, monkeypatch, installed="1.14.0")
     runtime = _converged(ai)
-    (runtime / "session_bootstrap.py").write_text("# from the source checkout\n")
     if evidence == "owner-record":
-        _core(ai).write_chain_owner("source", baseline="/somewhere/AI-company", version="1.14.0")
-    elif evidence == "install-path-before-owner-records":
-        (ai._user_notice().os_data_dir() / "install_path.txt").write_text("/somewhere/AI-company")
-    else:
-        (ai._user_notice().os_data_dir() / "main-chain.json").write_text('{"installed_by": "source"}')
+        ai._hook_versions().write_owner(ai.test_home / ".claude", runtime, {
+            "installed_by": "source", "baseline": "/somewhere/AI-company", "version": "1.14.0"})
+    else:  # a chain installed before owner records: only the data directory says who
+        (runtime / ".chain-owner.json").unlink()
+        if evidence == "install-path-before-owner-records":
+            (ai._user_notice().os_data_dir() / "install_path.txt").write_text("/somewhere/AI-company")
+        else:
+            (ai._user_notice().os_data_dir() / "main-chain.json").write_text('{"installed_by": "source"}')
+    _rebuild_plugin(ai)  # the plugin's chain is ahead of this one
+    before = _snapshot(ai.test_home / ".claude")
     ai.main()
     assert capsys.readouterr().out == ""
-    assert (runtime / "session_bootstrap.py").read_text() == "# from the source checkout\n"
+    assert _snapshot(ai.test_home / ".claude") == before, "the plugin wrote into a source install's chain"
 
 
 def test_the_owner_record_outranks_the_machine_wide_install_path(ai, monkeypatch, capsys):
     """A source install elsewhere on the machine (install_path.txt) does not own this folder's plugin chain."""
     _versions(ai, monkeypatch, installed="1.14.0")
     runtime = _converged(ai)
-    _core(ai).write_chain_owner("plugin", baseline=str(ai.test_plugin), version="1.14.0")
+    assert json.loads((runtime / ".chain-owner.json").read_text())["installed_by"] == "plugin"
     (ai._user_notice().os_data_dir() / "install_path.txt").write_text("/somewhere/AI-company")
-    (runtime / "session_bootstrap.py").write_text("# stale\n")
+    _rebuild_plugin(ai)
     ai.main()
     assert _line(capsys) == "[AI Team OS] 已自动同步 1 个落后的 hook 副本，即刻生效"
-    assert (runtime / "session_bootstrap.py").read_text() == "# session_bootstrap.py\n"
+    status = _running(ai, runtime)
+    assert (runtime / "versions" / status.name / "session_bootstrap.py").read_text() == "# rebuilt\n"
 
 
 def test_a_failed_resync_is_recorded_not_claimed(ai, monkeypatch, capsys):
     _versions(ai, monkeypatch, installed="1.14.0")
-    runtime = _converged(ai)
-    (runtime / "session_bootstrap.py").write_text("# stale\n")
-    monkeypatch.setattr(ai, "_sync_main_chain", lambda core: 0)  # copy blocked (permissions)
+    _converged(ai)
+    _rebuild_plugin(ai)
+    monkeypatch.setattr(ai, "_sync_main_chain", lambda core, owner="": 0)  # copy blocked (permissions)
     ai.main()
     assert capsys.readouterr().out == "", "no 'synced' line for a sync that did not happen"
     assert _state(ai)["sync_failed"]["files"] == ["session_bootstrap.py"]
+
+
+def test_a_changed_version_folder_is_kept_and_the_sync_recorded_as_failed(ai, monkeypatch, capsys):
+    """Design §3.11: a version folder never changes once written; one that did is left as it is, named."""
+    _versions(ai, monkeypatch, installed="1.14.0")
+    runtime = _converged(ai)
+    name = _running(ai, runtime).name
+    (runtime / "versions" / name / "session_bootstrap.py").write_text("# edited by hand\n")
+    before = _snapshot(ai.test_home / ".claude")
+    ai.main()
+    assert capsys.readouterr().out == "", "no 'synced' line for a sync that did not happen"
+    assert _snapshot(ai.test_home / ".claude") == before
+    assert _state(ai)["sync_failed"]["files"] == [f"versions/{name}/session_bootstrap.py"]  # the paths, as files
 
 
 def test_hooks_json_gives_pip_its_budget():

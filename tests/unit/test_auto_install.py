@@ -66,18 +66,23 @@ def fake_home(tmp_path, monkeypatch):
     return home
 
 
-def _seed_runtime_copies(home: Path, plugin: Path) -> None:
-    """Runtime copies byte-identical to the plugin's hooks, as a converged chain has them."""
-    runtime = home / ".claude" / "hooks" / "ai-team-os"
-    runtime.mkdir(parents=True, exist_ok=True)
-    for script in (plugin / "hooks").glob("*.py"):
-        if script.name != "auto_install.py":
-            (runtime / script.name).write_bytes(script.read_bytes())
-
-
 def _core(ai):
     """hook_core (the path section) as auto_install itself loads it."""
     return ai._hook_core(ai._user_notice())
+
+
+def _snapshot(folder: Path) -> dict[str, tuple[bytes, int, int]]:
+    """{relative path: (bytes, inode, mtime_ns)} of every file under ``folder``: equal only when nothing was written."""
+    return {str(path.relative_to(folder)): (path.read_bytes(), path.stat().st_ino, path.stat().st_mtime_ns)
+            for path in sorted(folder.rglob("*")) if path.is_file() and "__pycache__" not in path.parts}
+
+
+def _run_stub(home: Path, entry: Path) -> subprocess.CompletedProcess:
+    """Run one main-chain entry as its registration does (a stub at the folder root)."""
+    env = {**os.environ, "HOME": str(home)}
+    env.pop("CLAUDE_PLUGIN_ROOT", None)
+    return subprocess.run([sys.executable, str(entry)], input="{}", capture_output=True, text=True, timeout=60,
+                          env=env)
 
 
 def _hook_output(out: str) -> tuple[str, str]:
@@ -170,9 +175,14 @@ class TestSyncMainChain:
         assert all(c.startswith(f'"{sys.executable}" "{runtime}/') for c in cmds)
         assert not any("${CLAUDE_PLUGIN_ROOT}" in c for c in cmds)
         assert not any(c.startswith("python3 ") for c in cmds)
-        # scripts were copied to the runtime dir
-        assert (fake_home / ".claude" / "hooks" / "ai-team-os" / "send_event.py").exists()
-        assert not (fake_home / ".claude" / "hooks" / "ai-team-os" / "auto_install.py").exists()
+        # the plugin's hooks are one version folder; each registered name holds the entry stub
+        versions, runtime = ai._hook_versions(), fake_home / ".claude" / "hooks" / "ai-team-os"
+        status = versions.current(fake_home / ".claude", runtime)
+        assert status.whole and status.manifest.files["send_event.py"] == versions.sha256(
+            (plugin / "hooks" / "send_event.py").read_bytes())
+        assert (runtime / "send_event.py").read_bytes() == versions.stub_bytes()
+        assert not (runtime / "auto_install.py").exists()
+        assert "auto_install.py" not in status.manifest.files
 
     def test_covers_events_beyond_core(self, ai, fake_home, tmp_path, monkeypatch):
         plugin = _make_fake_plugin(tmp_path, "1.10.2")
@@ -273,6 +283,17 @@ def _previous_release_plugin(tmp_path: Path) -> Path:
     return plugin
 
 
+def _next_release_plugin(tmp_path: Path) -> Path:
+    """Today's plugin hooks with one support module rebuilt: the release after the current one."""
+    import shutil
+
+    plugin = tmp_path / "next-plugin"
+    shutil.copytree(REPO_ROOT / "plugin" / "hooks", plugin / "hooks", ignore=shutil.ignore_patterns("__pycache__"))
+    with (plugin / "hooks" / "user_notice.py").open("a", encoding="utf-8") as stream:
+        stream.write("# next build\n")
+    return plugin
+
+
 class TestRetirementsReachPluginUsers:
     FOREIGN_USER_HOOK = "/usr/local/bin/my-own-hook --flag"
 
@@ -294,18 +315,28 @@ class TestRetirementsReachPluginUsers:
         wr_group["hooks"].append({"type": "command", "command": self.FOREIGN_USER_HOOK})
         settings_path.write_text(json.dumps(cfg), encoding="utf-8")
         cmds = _all_commands(settings_path)
+        running = ai._hook_versions().current(fake_home / ".claude", runtime)
         for name in _RETIRED_ON_0923:
             assert any(name in c for c in cmds), f"seed must register {name}"
-            assert (runtime / name).exists(), f"seed must copy {name}"
+            assert name in running.manifest.files and (runtime / name).exists(), f"seed must install {name}"
         return runtime, foreign_runtime
 
-    def _assert_healed(self, fake_home, runtime: Path, foreign_runtime: str) -> None:
+    def _assert_healed(self, ai, fake_home, runtime: Path, foreign_runtime: str) -> None:
         settings_path = fake_home / ".claude" / "settings.json"
         hooks = json.loads(settings_path.read_text(encoding="utf-8"))["hooks"]
         cmds = _all_commands(settings_path)
+        versions = ai._hook_versions()
+        running = versions.current(fake_home / ".claude", runtime)
+        assert running.whole, running.problems
         for name in _RETIRED_ON_0923:
             assert not any(name in c for c in cmds), f"{name} still registered"
-            assert not (runtime / name).exists(), f"{name} copy left in the runtime dir"
+            assert name not in running.manifest.files, f"{name} is in the running version"
+            # The stub stays until the chain is removed (design §3.5 lifetime rule 2); it runs nothing:
+            # the version CURRENT names has no such entry.
+            if (runtime / name).exists():
+                assert (runtime / name).read_bytes() == versions.stub_bytes(), f"{name} is not the stub"
+                ran = _run_stub(fake_home, runtime / name)
+                assert (ran.returncode, ran.stdout, ran.stderr) == (0, "", ""), ran
         assert not any("workflow_reminder.py" in c and c.endswith("PostToolUse") for c in cmds)
         assert sum(c.endswith('workflow_reminder.py" PreToolUse') for c in cmds) == 1
         post_matchers = {g.get("matcher", "") for g in hooks["PostToolUse"]}
@@ -323,13 +354,24 @@ class TestRetirementsReachPluginUsers:
 
         monkeypatch.setenv("CLAUDE_PLUGIN_ROOT", str(REPO_ROOT / "plugin"))
         assert ai._sync_main_chain(_core(ai)) == 0, "nothing new to add, only retirements to drop"
-        self._assert_healed(fake_home, runtime, foreign_runtime)
+        self._assert_healed(ai, fake_home, runtime, foreign_runtime)
 
         # A further run is a byte-level no-op.
-        settings_path = fake_home / ".claude" / "settings.json"
-        before = settings_path.read_bytes()
+        before = _snapshot(fake_home / ".claude")
         assert ai._sync_main_chain(_core(ai)) == 0
-        assert settings_path.read_bytes() == before
+        assert _snapshot(fake_home / ".claude") == before
+
+        # The next release a day later: the version that still had the retired entries is no
+        # longer the previous one and goes; their stubs stay (only an uninstall removes stubs).
+        for folder in (runtime / "versions").iterdir():
+            os.utime(folder, (0, 0))
+        monkeypatch.setenv("CLAUDE_PLUGIN_ROOT", str(_next_release_plugin(tmp_path)))
+        assert ai._sync_main_chain(_core(ai)) == 0
+        self._assert_healed(ai, fake_home, runtime, foreign_runtime)
+        stub = ai._hook_versions().stub_bytes()
+        for name in _RETIRED_ON_0923:
+            assert (runtime / name).read_bytes() == stub, f"{name} stub removed by an update"
+        assert len(list((runtime / "versions").iterdir())) == 2, "the current and the previous version stay"
 
     def test_plugin_upgrade_session_start_heals(self, ai, fake_home, tmp_path, monkeypatch, capsys):
         """End to end through main(): a plugin upgrade is what triggers the sync."""
@@ -343,7 +385,7 @@ class TestRetirementsReachPluginUsers:
         ai.main()
         line, _ = _hook_output(capsys.readouterr().out)
         assert line == "[AI Team OS] 已升级到 v9.9.9（原 v1.0.0），重启 Claude Code 后生效"
-        self._assert_healed(fake_home, runtime, foreign_runtime)
+        self._assert_healed(ai, fake_home, runtime, foreign_runtime)
 
     def test_matches_source_install_result(self, ai, install_mod, fake_home, tmp_path, monkeypatch):
         """Plugin self-heal and source update leave the same set of hook commands."""
@@ -373,17 +415,49 @@ class TestMainFlow:
         plugin = _make_fake_plugin(tmp_path, "1.10.2")
         monkeypatch.setenv("CLAUDE_PLUGIN_ROOT", str(plugin))
         monkeypatch.setattr(ai, "_installed_version", lambda: "1.10.2")
-        # pre-register a converged main chain: registered, copies byte-identical
-        (fake_home / ".claude" / "settings.json").write_text(
-            json.dumps({"hooks": {"SessionStart": [{"hooks": [
-                {"type": "command", "command": '"/py" "/home/.claude/hooks/ai-team-os/send_event.py" SessionStart'}
-            ]}]}}), encoding="utf-8"
-        )
-        _seed_runtime_copies(fake_home, plugin)
+        monkeypatch.setattr(ai, "_self_heal_interpreter", lambda: None)
+        # a converged main chain: CURRENT names the plugin's version, every entry registered
+        assert ai._sync_main_chain(_core(ai)) > 0
+        before = _snapshot(fake_home / ".claude")
         # pip must never be called on the silent path
         monkeypatch.setattr(ai, "_pip_install", lambda upgrade: pytest.fail("pip called on silent path"))
         ai.main()
         assert capsys.readouterr().out == "", "expected zero output when fully ready"
+        assert _snapshot(fake_home / ".claude") == before, "nothing is written when the chain is current"
+
+    def test_a_flat_chain_from_an_older_release_is_migrated(self, ai, fake_home, tmp_path, monkeypatch, capsys):
+        """Design §5.2: the files a pre-versions release left at the root become the rollback target."""
+        plugin = _make_fake_plugin(tmp_path, "1.10.2")
+        monkeypatch.setenv("CLAUDE_PLUGIN_ROOT", str(plugin))
+        monkeypatch.setattr(ai, "_installed_version", lambda: "1.10.2")
+        monkeypatch.setattr(ai, "_self_heal_interpreter", lambda: None)
+        monkeypatch.setattr(ai, "_pip_install", lambda upgrade: pytest.fail("pip called"))
+        # What an older plugin's self-heal left: plain copies at the root, its registration, and
+        # a file of the user's own in the same folder.
+        runtime = fake_home / ".claude" / "hooks" / "ai-team-os"
+        runtime.mkdir(parents=True)
+        flat = {"send_event.py": b"# send_event, older release\n", "session_bootstrap.py": b"# bootstrap, older\n"}
+        for name, data in flat.items():
+            (runtime / name).write_bytes(data)
+        (runtime / "my_notes.txt").write_bytes(b"mine\n")
+        command = f'"{sys.executable}" "{_core(ai).cc_main_chain_command_dir()}/send_event.py" SessionStart'
+        settings = fake_home / ".claude" / "settings.json"
+        settings.write_text(json.dumps({"hooks": {"SessionStart": [{"hooks": [
+            {"type": "command", "command": command, "timeout": 2000}]}]}}), encoding="utf-8")
+        ai.main()
+        line, _ = _hook_output(capsys.readouterr().out)
+        assert line.startswith("[AI Team OS] 已自动同步 ") and line.endswith("个落后的 hook 副本，即刻生效"), line
+        versions = ai._hook_versions()
+        status = versions.current(fake_home / ".claude", runtime)
+        release, _surface = ai._plugin_chain(_core(ai), versions)
+        assert status.whole and status.name == release.name, status.problems
+        legacy = versions.read_manifest(fake_home / ".claude", runtime, status.previous)
+        assert legacy.legacy and legacy.files == {name: versions.sha256(data) for name, data in flat.items()}
+        for name, data in flat.items():
+            assert (runtime / "versions" / status.previous / name).read_bytes() == data
+            assert (runtime / name).read_bytes() == versions.stub_bytes()
+        assert (runtime / "my_notes.txt").read_bytes() == b"mine\n"
+        assert command in _all_commands(settings), "the registration command does not change"
 
     def test_behind_upgrades_and_emits_card(self, ai, fake_home, tmp_path, monkeypatch, capsys):
         plugin = _make_fake_plugin(tmp_path, "9.9.9")

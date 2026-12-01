@@ -513,7 +513,7 @@ CATALOG_ENTRIES: tuple[CatalogEntry, ...] = (
         id="installed_copy_stale",
         kind=NoticeKind.ACTION, severity=NoticeSeverity.ACTION,
         hosts=frozenset({"cc"}), render_at=frozenset({"session_start"}),
-        dedup="per_session", clear="auto", params={"n": 4},
+        dedup="per_session", clear="auto", params={"n": 4, "cur": 32, "base": 32},
         variants={
             "": _t(
                 "本机 {n} 个 hook/技能副本落后于安装源，部分规则未生效。对 {assistant} 说「同步 OS 装机面」",
@@ -526,6 +526,17 @@ CATALOG_ENTRIES: tuple[CatalogEntry, ...] = (
                 "the baseline comes from, and warn the user if it is not master; apply only after the "
                 "user confirms. Hooks take effect at once; skills, agents and commands need a Claude "
                 "Code restart.",
+            ),
+            "chain_behind": _t(
+                "hook 链落后：当前 {cur}，基线 {base}。对 {assistant} 说「同步 OS 装机面」",
+                'Hook chain is behind: running {cur}, baseline {base}. Tell {assistant} "sync OS install"',
+                "调用 os_config_change(\"sync_installed_copies\")：先预览，预览里写明基线来自哪个分支，"
+                "分支不是 master 时先提醒用户；用户确认后再应用。新版本目录写好核对后才切换，hook 下次运行即生效；"
+                "技能、agent、命令要重启 Claude Code 才生效。",
+                "Call os_config_change(\"sync_installed_copies\"): preview first, stating which branch "
+                "the baseline comes from, and warn the user if it is not master; apply only after the "
+                "user confirms. The new version folder is written and checked before the switch, and hooks "
+                "use it from their next run; skills, agents and commands need a Claude Code restart.",
             ),
             "plugin_sync_failed": _t(
                 "本机 {n} 个 hook 副本自动同步失败，部分规则未生效。对 {assistant} 说「诊断 OS 安装」",

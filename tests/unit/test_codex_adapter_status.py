@@ -31,24 +31,14 @@ def installed_tree(tmp_path, monkeypatch):
     shutil.copy2(ROOT / "plugin/harness/codex/surface.py", surface_dir / "surface.py")
     shutil.copytree(ROOT / "plugin/harness/codex/hooks", surface_dir / "hooks",
                     ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
-    surface = adapter._surface(repo)
-    names = adapter._owned_names(surface)
-    observer = codex_home / "hooks" / adapter.OBSERVER_DIRNAME
-    observer.mkdir(parents=True)
-    for name in names:
-        shutil.copy2(surface_dir / "hooks" / name, observer / name)
-    manifest = {"hooks": adapter._installed_manifest(surface, observer, Path(sys.executable))}
-    (codex_home / "hooks.json").write_text(json.dumps(manifest), encoding="utf-8")
+    # The real install (docs/atomic-install-design.md §3.2): version folder, CURRENT, an entry stub per entry.
+    adapter.install(repo, codex_home, Path(sys.executable), dry_run=False, hooks_only=True)
     (codex_home / "config.toml").write_text(
         'model = "keep-local-model"\n[mcp_servers.third-party]\ncommand = "keep-me"\n',
         encoding="utf-8",
     )
-    receipt = {
-        "schema": 1, "repo_root": str(repo), "python": sys.executable, "hooks_only": True,
-        "files": list(names), "sha256": {name: adapter._sha256(observer / name) for name in names},
-    }
-    (observer / adapter.META_NAME).write_text(json.dumps(receipt), encoding="utf-8")
-    return adapter, repo, codex_home, observer, names
+    observer = codex_home / "hooks" / adapter.OBSERVER_DIRNAME
+    return adapter, repo, codex_home, observer, tuple(adapter._surface(repo).CODEX_HOOK_SCRIPTS)
 
 
 def _snapshot(root):
@@ -81,7 +71,7 @@ def test_status_counts_content_and_presence_without_writing(installed_tree, caps
     assert total >= 3
     drifted = names if state == "drifted" else names[:1] if state == "mixed" else ()
     missing = names if state == "missing" else names[1:2] if state == "mixed" else ()
-    for name in drifted:
+    for name in drifted:  # the entry stubs at the root
         path = observer / name
         path.write_bytes(path.read_bytes() + b"\n# installed local drift\n")
     for name in missing:
@@ -92,11 +82,34 @@ def test_status_counts_content_and_presence_without_writing(installed_tree, caps
 
     present = total - len(missing)
     equal = present - len(drifted)
-    # design §10.4 B: only a missing copy fails status; drifted bytes (an older version or the user's) are counted
-    out = _status_twice(installed_tree, capsys, 0 if state in ("equal", "drifted") else 1)
-    assert f"文件: 存在 {present}/{total}, 哈希一致 {equal}/{total}, 漂移 {len(drifted)}, 缺失 {len(missing)}" in out
+    # design §10.4 B: only what is missing fails status (a stub, or a file of the chain); drifted bytes (an
+    # older stub, or the user's own file under an entry name, which hook_versions.current keeps) are named.
+    out = _status_twice(installed_tree, capsys, 1 if missing else 0)
+    assert f"入口: 存在 {present}/{total}, 是在发的桩 {equal}/{total}, 漂移 {len(drifted)}, 缺失 {len(missing)}" in out
     assert " 同步" not in out
     assert f"安装目录: {'缺失' if state == 'no-install-dir' else '存在'}" in out
+    if state == "no-install-dir":
+        assert "Hook 链: 未安装" in out
+    elif missing:
+        assert "；不完整: " in out
+    else:
+        assert "；不完整" not in out and (observer / "CURRENT").read_text().strip() in out
+    assert ("；保留（用户的）: " in out) == bool(drifted)
+
+
+@pytest.mark.parametrize("damage", ["modified", "missing"], ids=["version-file-modified", "version-file-missing"])
+def test_status_names_a_version_folder_off_its_manifest_and_fails_a_missing_file(installed_tree, capsys, damage):
+    """The chain CURRENT names is judged by hook_versions.current: a file off its manifest is named, and only
+    a missing one fails status (an update writes it; a modified one is the user's to look at first)."""
+    _, _, _, observer, _names = installed_tree
+    core = observer / "versions" / (observer / "CURRENT").read_text().strip() / "hook_core.py"
+    if damage == "modified":
+        core.write_bytes(core.read_bytes() + b"\n# edited in place\n")
+    else:
+        core.unlink()
+    out = _status_twice(installed_tree, capsys, 1 if damage == "missing" else 0)
+    assert "；不完整: " in out
+    assert ("hook_core.py was modified" if damage == "modified" else "hook_core.py is missing") in out
 
 
 @pytest.mark.parametrize("registration", ["custom", "absent", "partial", "broken-interpreter"],
@@ -122,7 +135,7 @@ def test_status_keeps_registration_checks_and_exit_codes(installed_tree, capsys,
 
     out = _status_twice(installed_tree, capsys, 0 if registration == "custom" else 1)
     total = len(names)
-    assert f"文件: 存在 {total}/{total}, 哈希一致 {total}/{total}, 漂移 0, 缺失 0" in out
+    assert f"入口: 存在 {total}/{total}, 是在发的桩 {total}/{total}, 漂移 0, 缺失 0" in out
     assert f"注册: {'已登记（保留定制声明）' if registration == 'custom' else '需要安装或更新'}" in out
     if registration == "broken-interpreter":
         assert f"Hook 命令路径不存在: {codex_home / 'missing-python'}" in out

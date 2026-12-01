@@ -4,7 +4,12 @@
 Removes the install surface of one Claude Code config folder (CLAUDE_CONFIG_DIR,
 else the default folder; ``--config-dir`` picks another): the API process,
 hooks, hook registrations, MCP registration, agent templates, skills, commands,
-loop.md, and the ai-team-os pip package. The OS data directory (aiteam.db,
+loop.md, and the ai-team-os pip package. Files go only when they hold bytes the
+OS shipped (by the ledgers and the hook version manifests); what the user changed
+or added, and anything at or under the user's own link, stays and is named. Hook
+registrations go by HOOK_MARKERS, before the hook files: a registration file that
+cannot be read, or is the user's link, is not written, keeps the hook files in
+place and ends the run with exit code 1. The OS data directory (aiteam.db,
 wherever the resolver finds it: ``aiteam paths`` shows it) and the unread hook
 audit under ~/.local/state/ai-team-os (or $XDG_STATE_HOME) are kept unless
 --purge-data is given; then the path, size and user_version of what would be
@@ -35,26 +40,9 @@ if __name__ == "__main__":
 # The distribution name in pyproject.toml; the import package is aiteam.
 DIST_NAME = "ai-team-os"
 
-# The skill directories installed under ~/.claude/skills/ (mirrors plugin/skills/).
-# Keep in sync with plugin/skills/ - test_install_assets.py asserts parity.
-SKILL_NAMES = [
-    "meeting-facilitate",
-    "meeting-participate", "os-channel", "os-release", "os-workflow",
-]
-
-# The slash-command files installed under ~/.claude/commands/ (mirrors plugin/commands/).
-# Keep in sync with plugin/commands/ - test_install_assets.py asserts parity.
-COMMAND_FILES = [
-    "os-doctor.md", "os-feedback.md", "os-help.md", "os-hooks.md", "os-meeting.md",
-    "os-status.md", "os-task.md", "os-up.md", "os-watcher.md",
-]
-
-# Commands retired from plugin/commands/ but possibly still present on machines
-# that installed an older version. Removed alongside COMMAND_FILES; mirrors
-# install.py RETIRED_COMMAND_FILES (test_install_assets.py asserts parity).
-RETIRED_COMMAND_FILES = [
-    "os-init.md",   # retired 2026-09-14: it wrote aiteam.yaml, which nothing reads
-]
+# What could not be done as needed (a registration file that cannot be read, or is the
+# user's link); the run goes on with the rest and ends with exit code 1, naming them.
+INCOMPLETE: list[str] = []
 
 HOOK_MARKERS = [
     "ai-team-os", "workflow_reminder", "send_event",
@@ -211,88 +199,131 @@ def _abort_purge(purge: Path, reason: str) -> None:
     sys.exit(1)
 
 
-def remove_hooks_dir(dry_run: bool) -> None:
-    """Remove the config folder's hooks/ai-team-os/ (the copies and their .chain-owner.json)."""
-    print("\n[STEP 2] Remove hook scripts")
-    hooks_dir = _core().cc_main_chain_dir()
-    if hooks_dir.exists():
-        print(f"[REMOVE] {hooks_dir}")
-        if not dry_run:
-            shutil.rmtree(hooks_dir)
+def _incomplete(problem: str) -> None:
+    print(f"[FAIL]   {problem}")
+    INCOMPLETE.append(problem)
+
+
+def _update_registration(root: Path, path: Path, change, dry_run: bool, *, by_hand: str, **options):
+    """Merge ``change`` into one JSON registration file by design §3.8 (``hook_versions.update_json``).
+
+    Read through a link; nothing to change, nothing written; otherwise one atomic
+    replace. A file that cannot be read is never rewritten, one at the user's link is
+    not written: either is named and makes the uninstall incomplete, and for a link
+    ``by_hand`` and the ``manual`` text say what to delete in the file it points to.
+    A dry run writes nothing and answers what the real run would do.
+    """
+    outcome = _installer()._hook_versions().update_json(root, path, change, create=False, preview=dry_run,
+                                                        **options)
+    if outcome.state in ("linked", "unknown"):
+        _incomplete(outcome.reason)
+        if outcome.manual:
+            print(f"         {by_hand}:\n{outcome.manual}")
+    return outcome
+
+
+def remove_hooks_from_settings(dry_run: bool) -> bool:
+    """Withdraw our hook entries from the config folder's settings.json; True when none is left registered there.
+
+    The write follows design §3.8 (``_update_registration``), with a backup first. The
+    match stays wide (``_is_our_hook``, design §8 follow-up 1): any command naming one
+    of HOOK_MARKERS is taken for ours.
+    """
+    print("\n[STEP 2] Clean settings.json")
+    versions = _installer()._hook_versions()
+    config = _config_dir()
+    dropped: list[dict] = []
+
+    def change(settings: dict) -> dict:
+        rest, _added, gone = versions.merge_registration(settings, [], _is_our_hook)
+        dropped[:] = gone
+        return rest
+
+    outcome = _update_registration(
+        config, config / "settings.json", change, dry_run, key="hooks", backup=versions.backup_suffix(),
+        manual=lambda _old, _new: json.dumps(dropped, indent=2, ensure_ascii=False),
+        by_hand="Delete these hook entries by hand in the file it points to, then run the uninstaller again")
+    if outcome.state == "unchanged":
+        print(f"[SKIP]   {outcome.path}: no AI Team OS hook registered")
+    elif outcome.state == "written":
+        backup = f" (backup {outcome.backup.name})" if outcome.backup else ""
+        print(f"[REMOVE] {len(dropped)} hook(s) from {outcome.path}{backup}")
+    return outcome.state in ("unchanged", "written")
+
+
+def remove_hooks_dir(dry_run: bool, withdrawn: bool) -> None:
+    """Remove the config folder's hook chain (hooks/ai-team-os/) once nothing runs it (design §3.5, W6).
+
+    ``hook_versions.remove`` waits until running sessions have picked up the withdrawal;
+    then, while settings.json still runs a file of the chain (or cannot be read),
+    nothing is removed; otherwise it removes every version folder by its manifest, the
+    entry stubs by the stub ledger, CURRENT and the owner record, and the files a flat
+    chain held by name (the installer's hook lists). Anything else stays and is named,
+    and so do the folders it is in. ``withdrawn`` is what the dry run previews.
+    """
+    print("\n[STEP 3] Remove hook scripts")
+    chain = _core().cc_main_chain_dir()
+    if dry_run and not withdrawn:
+        print(f"[KEEP]   {chain}: left in place, since settings.json may still register it (see above); "
+              "run the uninstaller again once that is sorted out")
+        return
+    installer = _installer()
+    versions = installer._hook_versions()
+    config = _config_dir()
+    known = (*installer.HOOK_SCRIPTS, *installer.HOOK_SUPPORT_MODULES, *installer.RETIRED_HOOK_SCRIPTS,
+             *installer.PLUGIN_CHAIN_FILES)
+    if dry_run:
+        removal = versions.removal(config, chain, known=known)
     else:
-        print(f"[SKIP]   {hooks_dir} (not found)")
-
-
-def remove_hooks_from_settings(dry_run: bool) -> None:
-    """Strip our hook entries from the config folder's settings.json."""
-    print("\n[STEP 3] Clean settings.json")
-    settings_path = _config_dir() / "settings.json"
-    if not settings_path.exists():
-        print(f"[SKIP]   {settings_path} (not found)")
+        print(f"[..]     Waiting up to {versions.settle_seconds():g} s for running sessions to drop the hooks ...")
+        removal = versions.remove(config, chain, registration_file=config / "settings.json", known=known)
+    if not (removal.files or removal.folders or removal.kept):
+        print(f"[SKIP]   {chain} (not found)")
         return
-
-    try:
-        settings = json.loads(settings_path.read_text(encoding="utf-8"))
-    except (json.JSONDecodeError, OSError) as exc:
-        print(f"[WARN]   Could not parse settings.json: {exc}")
-        return
-
-    hooks: dict = settings.get("hooks", {})
-    removed_count = 0
-    events_to_delete: list[str] = []
-
-    for event, groups in list(hooks.items()):
-        new_groups: list[dict] = []
-        for group in groups:
-            new_hook_list = [
-                h for h in group.get("hooks", [])
-                if not _is_our_hook(h.get("command", ""))
-            ]
-            removed_count += len(group.get("hooks", [])) - len(new_hook_list)
-            if new_hook_list:
-                new_groups.append({**group, "hooks": new_hook_list})
-        if new_groups:
-            hooks[event] = new_groups
-        else:
-            events_to_delete.append(event)
-
-    for event in events_to_delete:
-        del hooks[event]
-
-    # Clean empty hooks dict
-    if not hooks:
-        settings.pop("hooks", None)
-
-    print(f"[REMOVE] {removed_count} hook(s) from settings.json")
-    if not dry_run:
-        settings_path.write_text(
-            json.dumps(settings, indent=2, ensure_ascii=False), encoding="utf-8",
-        )
+    for line in removal.kept:
+        print(f"[KEEP]   {line}")
+    INCOMPLETE.extend(str(note) for note in removal.kept if note.state == "in_use")  # still registered: not done
+    if removal.files or removal.versions:
+        print(f"[REMOVE] {chain}: {len(removal.files)} file(s), version folders: "
+              f"{', '.join(removal.versions) or 'none'}")
 
 
 def remove_mcp_from_claude_json(dry_run: bool) -> None:
-    """Remove 'ai-team-os' from the mcpServers of the config folder's global config file."""
+    """Remove our server from ``mcpServers`` of the config folder's global config file (design §3.8)."""
     print("\n[STEP 4] Remove MCP registration")
-    claude_json_path = _core().cc_global_config()
-    if not claude_json_path.exists():
-        print(f"[SKIP]   {claude_json_path} (not found)")
-        return
+    global_config = _core().cc_global_config()
+    ours = _installer().MCP_SERVER_NAME
 
-    try:
-        data = json.loads(claude_json_path.read_text(encoding="utf-8"))
-    except (json.JSONDecodeError, OSError):
-        return
+    def change(document: dict) -> dict:
+        servers = document.get("mcpServers")
+        if isinstance(servers, dict) and ours in servers:
+            document["mcpServers"] = {name: entry for name, entry in servers.items() if name != ours}
+        return document
 
-    mcp_servers: dict = data.get("mcpServers", {})
-    if "ai-team-os" in mcp_servers:
-        print(f"[REMOVE] 'ai-team-os' from {claude_json_path} mcpServers")
-        if not dry_run:
-            del mcp_servers["ai-team-os"]
-            claude_json_path.write_text(
-                json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8",
-            )
-    else:
-        print("[SKIP]   Not found in mcpServers")
+    outcome = _update_registration(
+        global_config.parent, global_config, change, dry_run, key="mcpServers",
+        manual=lambda _old, _new: f'mcpServers -> "{ours}"',
+        by_hand="Delete this entry by hand in the file it points to")
+    if outcome.state == "unchanged":
+        print(f"[SKIP]   '{ours}' not registered in {outcome.path}")
+    elif outcome.state == "written":
+        print(f"[REMOVE] '{ours}' from {outcome.path} mcpServers")
+
+
+def _remove_copies(config: Path, copies: list, label: str, dry_run: bool) -> None:
+    """The uninstall column of design §10.4 B: delete the copies a ledger proves the OS's, name the ones left.
+
+    A folder a removed file leaves empty below its kind's folder (a skill's) goes with it.
+    """
+    ledgers = _installer()._template_ledger()
+    removed = [copy for copy in copies if copy.removable]
+    for copy in () if dry_run else removed:
+        ledgers.managed_paths.unlink(config, copy.installed)
+        for parent in copy.installed.relative_to(config).parents[:-2]:
+            ledgers.managed_paths.remove_empty_dir(config, config / parent)
+    for tag, text in ledgers.kept_lines(copies, label):
+        print(f"[{tag}]   {text}")
+    print(f"[REMOVE] {len(removed)} {label}")
 
 
 def remove_agent_templates(dry_run: bool) -> None:
@@ -304,82 +335,84 @@ def remove_agent_templates(dry_run: bool) -> None:
     that name: it is kept and named. Without a readable ledger nothing is removed.
     """
     print("\n[STEP 5] Remove agent templates")
-    agents_dir = _config_dir() / "agents"
+    config = _config_dir()
     ledgers = _installer()._template_ledger()
     tree = ledgers.shipped_tree(ROOT / "plugin")  # the templates this uninstaller's own tree ships
     try:
         ledger = ledgers.load(tree.ledger)
     except ledgers.LedgerError as exc:
-        print(f"[SKIP]   {agents_dir}/: {exc}; no template removed")
+        print(f"[SKIP]   {config / 'agents'}/: {exc}; no template removed")
         return
-    copies = ledgers.classify(agents_dir, tree.agents, ledger, root=agents_dir.parent)
-    removed = [copy for copy in copies if copy.removable]  # design §10.4 B: current and stale go
-    for copy in removed:
-        if not dry_run:
-            ledgers.managed_paths.unlink(agents_dir.parent, copy.installed)
-    for tag, text in ledgers.kept_lines(copies):
-        print(f"[{tag}]   {text}")
-    print(f"[REMOVE] {len(removed)} agent template(s)")
+    _remove_copies(config, ledgers.classify(config / "agents", tree.agents, ledger, root=config),
+                   "agent template(s)", dry_run)
+
+
+def _users_in_skill_folders(config: Path, copies: list) -> list[Path]:
+    """What else the OS skill folders of ``copies`` hold: the user's files, links and folders, outermost only.
+
+    The ledger lists only names the OS shipped; whatever else is in such a folder keeps
+    the folder from going and is named. A folder that is the user's link is named with
+    the copies (``kept_lines``) and not looked into.
+    """
+    managed = _installer()._template_ledger().managed_paths
+    listed = {copy.installed for copy in copies}
+    found: list[Path] = []
+    pending = sorted({config / "skills" / copy.name.split("/")[1] for copy in copies
+                      if copy.name.startswith("skills/")})
+    while pending:
+        folder = pending.pop()
+        if managed.inspect(config, folder).kind != "other" or not folder.is_dir():
+            continue
+        for path in sorted(folder.iterdir()):
+            if path in listed:
+                continue
+            if any(shipped.is_relative_to(path) for shipped in listed):
+                pending.append(path)  # an OS folder with something of the user's in it
+            else:
+                found.append(path)
+    return sorted(found)
+
+
+def _remove_assets(prefix: str, label: str, dry_run: bool) -> None:
+    """Delete the config folder's skills, commands or loop.md (``prefix``) that hold bytes the OS shipped.
+
+    Design D6 and §3.7 of docs/atomic-install-design.md, by the asset ledger
+    (plugin/config/asset-ledger.json): the current, an older and a retired version go,
+    file by file; anything else under a name the ledger lists (edited, a link, a folder,
+    unreadable) stays and is named, and so does whatever else the user put into an OS
+    skill folder, which then stays too. Files under names the ledger never listed are
+    not the OS's and are not touched. Without a readable ledger nothing is removed.
+    """
+    ledgers = _installer()._template_ledger()
+    config = _config_dir()
+    try:
+        ledger = ledgers.load(ROOT / "plugin" / ledgers.ASSET_LEDGER_IN_PLUGIN)
+    except ledgers.LedgerError as exc:
+        print(f"[SKIP]   {config / prefix}: {exc}; no {label} removed")
+        return
+    copies = [copy for copy in ledgers.classify_assets(config, ROOT / "plugin", ledger)
+              if copy.name.startswith(prefix)]
+    for path in _users_in_skill_folders(config, copies):
+        print(f"[KEEP]   {path}: not the OS's, left as it is (and so is the skill folder it is in)")
+    _remove_copies(config, copies, label, dry_run)
 
 
 def remove_skills(dry_run: bool) -> None:
-    """Delete our skill directories from the config folder's skills/.
-
-    Only removes the specific skill dirs we ship (SKILL_NAMES), never touching
-    unrelated user or third-party skills that live in the same directory.
-    """
+    """Delete the OS's skill files from the config folder's skills/, then the skill folders left empty."""
     print("\n[STEP 5b] Remove skills")
-    skills_dir = _config_dir() / "skills"
-    if not skills_dir.exists():
-        print(f"[SKIP]   {skills_dir}/ (not found)")
-        return
-
-    removed = 0
-    for name in SKILL_NAMES:
-        path = skills_dir / name
-        if path.exists():
-            if not dry_run:
-                shutil.rmtree(path, ignore_errors=True)
-            removed += 1
-    print(f"[REMOVE] {removed} skill(s)")
+    _remove_assets("skills/", "skill file(s)", dry_run)
 
 
 def remove_commands(dry_run: bool) -> None:
-    """Delete our slash-command files from the config folder's commands/."""
+    """Delete the OS's slash commands (retired ones included) from the config folder's commands/."""
     print("\n[STEP 5c] Remove commands")
-    commands_dir = _config_dir() / "commands"
-    if not commands_dir.exists():
-        print(f"[SKIP]   {commands_dir}/ (not found)")
-        return
-
-    removed = 0
-    for name in COMMAND_FILES + RETIRED_COMMAND_FILES:
-        path = commands_dir / name
-        if path.exists():
-            if not dry_run:
-                path.unlink()
-            removed += 1
-    print(f"[REMOVE] {removed} command(s)")
+    _remove_assets("commands/", "command(s)", dry_run)
 
 
 def remove_loop_md(dry_run: bool) -> None:
-    """Delete the config folder's loop.md, but only if it's our template (has the sentinel)."""
+    """Delete the config folder's loop.md when it holds a version of the OS's /loop prompt."""
     print("\n[STEP 5d] Remove /loop maintenance prompt")
-    loop_md = _config_dir() / "loop.md"
-    if not loop_md.exists():
-        print(f"[SKIP]   {loop_md} (not found)")
-        return
-    try:
-        text = loop_md.read_text(encoding="utf-8", errors="replace")
-    except OSError:
-        print(f"[SKIP]   {loop_md} (unreadable)")
-        return
-    if _installer().LOOP_TEMPLATE_SENTINEL not in text:
-        print(f"[SKIP]   {loop_md} looks user-customized - left untouched")
-        return
-    print(f"[REMOVE] {loop_md}")
-    if not dry_run:
-        loop_md.unlink(missing_ok=True)
+    _remove_assets("loop.md", "/loop prompt(s)", dry_run)
 
 
 def _tree_size(root: Path) -> int:
@@ -569,8 +602,8 @@ def main() -> None:
     if purge is not None and unverified:
         # Stop before anything is removed; the gate before the deletion below decides.
         _abort_purge(purge, f"the API on its port may still be running ({unverified})")
-    remove_hooks_dir(args.dry_run)
-    remove_hooks_from_settings(args.dry_run)
+    # The registration goes first: no session is left running a command whose file is gone (W6).
+    remove_hooks_dir(args.dry_run, withdrawn=remove_hooks_from_settings(args.dry_run))
     remove_mcp_from_claude_json(args.dry_run)
     remove_agent_templates(args.dry_run)
     remove_skills(args.dry_run)
@@ -589,10 +622,16 @@ def main() -> None:
     print("=" * 50)
     if args.dry_run:
         print("  Dry run complete - no changes made.")
+    elif INCOMPLETE:
+        print("  Uninstall incomplete: sort out what is named below, then run it again.")
     else:
         print("  Uninstall complete.")
         print("  *** Restart Claude Code to stop active hooks ***")
+    for problem in INCOMPLETE:
+        print(f"  - {problem}")
     print("=" * 50)
+    if INCOMPLETE:
+        sys.exit(1)
 
 
 if __name__ == "__main__":

@@ -6,25 +6,23 @@ the copies, or for a chain installed before owner records the older machine-wide
 rule), so a source install elsewhere on the machine does not claim a plugin's
 copies, nor the other way round:
 
-* source install (default variant): the source installer copied hooks, skills,
-  agents and commands under the Claude Code folder. The baseline is the source
-  tree of this API (its ``plugin/`` folder), falling back to the tree recorded
-  in ``install_path.txt``. A copy is stale when its bytes differ from the
-  baseline file of the same name; a hook the installer distributes (read from
-  the baseline ``install.py`` without executing it) is stale when it is
-  missing. Files that are not in the baseline (the user's own skills or hooks)
-  never take part. The agent templates are the baseline's ``shipped_tree`` and
-  count only when the installers' own ownership rule
-  (``agent_template_ledger.classify``) says a copy is an older version the OS
-  shipped: an edited copy, the user's own file with a shipped name, a link or a
-  folder is kept by the installers and is not offered for replacement here either;
-  without a readable ledger no agent copy is offered (task 0daeae48). Every copy's
-  state is ``managed_paths.inspect``'s (design §10.4 B): one at or under a link below
-  the config folder (a folder on the way, or the copy; dangling or not) is the
-  user's arrangement and never takes part; it is listed in ``CopyDiff.skipped`` so
-  the preview can name it. One that cannot be determined (a read error) or is not
-  a file is not offered either. The config folder itself may be a link and is used
-  through it.
+* source install (default variant): the source installer put a hook chain, skills,
+  agents, commands and loop.md under the Claude Code folder. The baseline is the
+  source tree of this API (its ``plugin/`` folder), falling back to the tree recorded
+  in ``install_path.txt``. The hook chain is compared once (docs/atomic-install-design.md
+  §3.10): the version its CURRENT names against the name the baseline's hook files
+  give (``hook_versions.Release``: the files the baseline ``install.py`` distributes,
+  read from its literals without executing it), and whether that version folder and
+  the entry stubs are whole (``hook_versions.current``, the one judge); a behind chain
+  is the ``chain_behind`` variant. The agent templates, skills, commands and loop.md
+  count only when the installers' own ownership rule (the template and asset ledgers,
+  ``agent_template_ledger.classify`` / ``classify_assets``) says a copy is an older
+  version the OS shipped: an edited copy, the user's own file with a shipped name, a
+  link or a folder is kept by the installers and is not offered for replacement here
+  either; without a readable ledger none of that kind is offered. A copy at or under a
+  link below the config folder is the user's arrangement and never takes part; it is
+  listed in ``CopyDiff.skipped`` so the preview can name it. The config folder itself
+  may be a link and is used through it.
 * plugin install (``plugin_sync_failed``): auto_install re-syncs the global hook
   copies itself (E12); when that fails it records ``sync_failed`` in
   install-state.json, and this detector reports it.
@@ -50,15 +48,13 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import aiteam
+from aiteam.hooks import hook_versions
 from aiteam.paths import main_chain_owner
 from aiteam.services import agent_template_ledger, managed_paths
 from aiteam.services.notices import install_kind
 from aiteam.services.notices.detectors import DetectContext, Finding, NoDataError, Scope
 
 RUNTIME_HOOKS_DIRNAME = "ai-team-os"
-# Hooks the plugin keeps to itself: the self-heal entry point, and the removal
-# script that only a plugin-installed chain carries.
-PLUGIN_ONLY_HOOKS = frozenset({"auto_install.py", "uninstall_main_chain.py"})
 _VERSION = re.compile(r"""^__version__\s*=\s*["']([^"']+)["']""", re.MULTILINE)
 _MAX_LISTED = 50
 _cache: dict[str, object] = {}
@@ -75,12 +71,29 @@ class StaleCopy:
 
 
 @dataclass(frozen=True)
+class StaleChain:
+    """The hook chain runs another version than the baseline gives (or is not whole)."""
+
+    relative: str   # "hooks/ai-team-os"
+    chain: Path
+    source: Path    # the baseline's plugin/hooks
+    current: str    # what CURRENT names ("none", or "flat" before the first switch)
+    expected: str   # the baseline's version name
+    problems: tuple[hook_versions.Note, ...] = ()
+
+
+LINKED_REASON = "at or under a link: the user's own arrangement, left as it is"
+
+
+@dataclass(frozen=True)
 class SkippedCopy:
-    """A copy at or under a link: the user's arrangement, never offered for replacement."""
+    """A copy the installers leave alone, never offered for replacement: at or under the user's link, or the
+    user's own file under a hook entry name (``hook_versions.current``'s ``kept``, as an install keeps it)."""
 
     relative: str
     installed: Path
-    link: Path
+    link: Path | None
+    reason: str = LINKED_REASON
 
 
 @dataclass(frozen=True)
@@ -104,10 +117,19 @@ class CopyDiff:
     config_dir: Path
     stale: tuple[StaleCopy, ...] = field(default_factory=tuple)
     skipped: tuple[SkippedCopy, ...] = field(default_factory=tuple)
+    chain: StaleChain | None = None
+
+    @property
+    def behind(self) -> int:
+        """How many things are behind: each stale copy, and the chain as one."""
+        return len(self.stale) + (self.chain is not None)
 
     @property
     def digest(self) -> str:
-        return hashlib.sha256("\n".join(item.relative for item in self.stale).encode()).hexdigest()[:8]
+        lines = [item.relative for item in self.stale]
+        if self.chain is not None:
+            lines.append(f"{self.chain.relative}:{self.chain.current}->{self.chain.expected}")
+        return hashlib.sha256("\n".join(lines).encode()).hexdigest()[:8]
 
     @property
     def key(self) -> str:
@@ -158,19 +180,19 @@ def _read_version(root: Path) -> str:
     return match.group(1) if match else ""
 
 
-def source_baseline() -> Baseline | None:
-    """Baseline for a source install: this API's tree, else the recorded install tree."""
-    root = _api_source_root() or _recorded_source_root()
-    if root is None:
-        return None
+def baseline_at(root: Path) -> Baseline:
+    """The baseline of the source tree at ``root``: its branch and version, read from files."""
     return Baseline(root=root, branch=git_branch(root), version=_read_version(root))
 
 
-def distributed_hooks(baseline: Baseline) -> frozenset[str] | None:
-    """Hook files the baseline ``install.py`` copies, read from its literals (never executed).
+def source_baseline() -> Baseline | None:
+    """Baseline for a source install: this API's tree, else the recorded install tree."""
+    root = _api_source_root() or _recorded_source_root()
+    return None if root is None else baseline_at(root)
 
-    None when the installer cannot be parsed; missing copies are then not reported.
-    """
+
+def _installer_literals(baseline: Baseline) -> dict[str, object] | None:
+    """The hook lists of the baseline ``install.py``, read from its literals (never executed); None when unreadable."""
     try:
         tree = ast.parse((baseline.root / "install.py").read_text(encoding="utf-8"))
     except (OSError, UnicodeError, SyntaxError, ValueError):
@@ -182,47 +204,60 @@ def distributed_hooks(baseline: Baseline) -> frozenset[str] | None:
             target = node.targets[0].id
         elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
             target = node.target.id
-        if target in ("HOOK_SURFACE", "HOOK_SUPPORT_MODULES") and node.value is not None:
+        if target in ("HOOK_SURFACE", "HOOK_SUPPORT_MODULES", "RETIRED_HOOK_SCRIPTS", "PLUGIN_CHAIN_FILES") \
+                and node.value is not None:
             try:
                 values[target] = ast.literal_eval(node.value)
             except ValueError:
                 return None
-    surface = values.get("HOOK_SURFACE")
+    return values
+
+
+def _names(value: object) -> tuple[str, ...]:
+    return tuple(str(name) for name in value) if isinstance(value, (tuple, list)) else ()
+
+
+def distributed_entries(baseline: Baseline) -> tuple[tuple[str, ...], tuple[str, ...]] | None:
+    """(the entries the baseline installer registers, the modules they load); None when unreadable."""
+    values = _installer_literals(baseline)
+    surface = (values or {}).get("HOOK_SURFACE")
     if not isinstance(surface, list):
         return None
-    names: set[str] = set()
+    entries: dict[str, None] = {}
     try:
-        for _event, _matcher, entries in surface:
-            for entry in entries:
-                names.add(str(entry[0]))
+        for _event, _matcher, rows in surface:
+            for row in rows:
+                entries[str(row[0])] = None
     except (TypeError, ValueError, IndexError):
         return None
-    support = values.get("HOOK_SUPPORT_MODULES", ())
-    if isinstance(support, (tuple, list)):
-        names.update(str(name) for name in support)
-    return frozenset(names)
+    return tuple(entries), _names(values.get("HOOK_SUPPORT_MODULES"))
+
+
+def baseline_release(baseline: Baseline) -> tuple[hook_versions.Release, tuple[str, ...], tuple[str, ...]] | None:
+    """(the hook chain the baseline installs, the other names a flat chain of it held, its retired entries).
+
+    None when it cannot be read.
+    """
+    found = distributed_entries(baseline)
+    if found is None:
+        return None
+    entries, support = found
+    values = _installer_literals(baseline) or {}
+    try:
+        release = hook_versions.Release.from_folder(baseline.plugin / "hooks", entries + support, entries,
+                                                    baseline.version or "unknown")
+    except OSError:
+        return None
+    return release, (*support, *_names(values.get("PLUGIN_CHAIN_FILES"))), _names(values.get("RETIRED_HOOK_SCRIPTS"))
 
 
 def _pairs(baseline: Baseline, templates: agent_template_ledger.Shipped,
-           config_dir: Path) -> Iterable[tuple[str, Path, Path, bool]]:
-    """(relative path, installed file, baseline file, report when missing)."""
-    plugin = baseline.plugin
-    distributed = distributed_hooks(baseline) or frozenset()
-    hooks_dir = config_dir / "hooks" / RUNTIME_HOOKS_DIRNAME
-    for source in sorted((plugin / "hooks").glob("*.py")):
-        if source.name in PLUGIN_ONLY_HOOKS:
-            continue
-        yield (f"hooks/{RUNTIME_HOOKS_DIRNAME}/{source.name}", hooks_dir / source.name, source,
-               source.name in distributed)
-    for folder, sources in (("agents", templates.agents), ("commands", plugin / "commands")):
-        for source in sorted(sources.glob("*.md")):
-            yield f"{folder}/{source.name}", config_dir / folder / source.name, source, False
-    skills = plugin / "skills"
-    for source in sorted(skills.rglob("*")) if skills.is_dir() else ():
-        if not source.is_file() or "__pycache__" in source.parts:
-            continue
-        relative = source.relative_to(skills).as_posix()
-        yield f"skills/{relative}", config_dir / "skills" / relative, source, False
+           config_dir: Path) -> Iterable[tuple[str, Path, Path]]:
+    """(relative path, installed file, baseline file) of every agent template, skill, command and loop.md."""
+    for source in sorted(templates.agents.glob("*.md")):
+        yield f"agents/{source.name}", config_dir / "agents" / source.name, source
+    for relative, source in agent_template_ledger.shipped_assets(baseline.plugin).items():
+        yield relative, config_dir / relative, source
 
 
 def _identity(path: Path) -> tuple[int, ...] | None:
@@ -241,35 +276,70 @@ def _source_bytes(path: Path) -> bytes | None:
         return None
 
 
-def _agent_copies(templates: agent_template_ledger.Shipped,
-                  config_dir: Path) -> dict[str, agent_template_ledger.InstalledCopy]:
-    """The installers' own verdict on every agent template copy; {} without a readable ledger."""
-    try:
+def _ledger_copies(baseline: Baseline, templates: agent_template_ledger.Shipped,
+                   config_dir: Path) -> dict[str, agent_template_ledger.InstalledCopy]:
+    """The installers' own verdict on every agent template, skill, command and loop.md, by relative path.
+
+    A kind whose ledger cannot be read is absent ({}: nothing of it is offered).
+    """
+    copies: dict[str, agent_template_ledger.InstalledCopy] = {}
+    try:  # classify itself never raises (design §10.4 B)
         ledger = agent_template_ledger.load(templates.ledger)
-    except agent_template_ledger.LedgerError:  # classify itself never raises (design §10.4 B)
-        return {}
-    return {copy.name: copy for copy in agent_template_ledger.classify(
-        config_dir / "agents", templates.agents, ledger, root=config_dir)}
+        copies.update({f"agents/{copy.name}": copy for copy in agent_template_ledger.classify(
+            config_dir / "agents", templates.agents, ledger, root=config_dir)})
+    except agent_template_ledger.LedgerError:
+        pass
+    try:
+        assets = agent_template_ledger.load(baseline.plugin / agent_template_ledger.ASSET_LEDGER_IN_PLUGIN)
+        copies.update({copy.name: copy for copy in agent_template_ledger.classify_assets(
+            config_dir, baseline.plugin, assets)})
+    except agent_template_ledger.LedgerError:
+        pass
+    return copies
 
 
-def _judge(relative: str, installed: Path, source: Path, report_missing: bool, config_dir: Path,
-           agents: dict[str, agent_template_ledger.InstalledCopy]) -> StaleCopy | SkippedCopy | None:
-    """One pair by the action table's E11 column (design §10.4 B); None when it takes no part."""
+def _judge(relative: str, installed: Path, source: Path,
+           copies: dict[str, agent_template_ledger.InstalledCopy]) -> StaleCopy | SkippedCopy | None:
+    """One copy by the action table's E11 column (design §10.4 B); None when it takes no part."""
     state = agent_template_ledger.CopyState
-    if relative.startswith("agents/"):
-        copy = agents.get(installed.name)
-        if copy is not None and copy.state is state.LINKED:
-            return SkippedCopy(relative, installed, copy.link)
-        return StaleCopy(relative, installed, source) if copy is not None and copy.state is state.STALE else None
-    seen = managed_paths.inspect(config_dir, installed)
-    if seen.kind == "linked":
-        return SkippedCopy(relative, installed, seen.link)
-    if seen.kind == "absent":
-        return StaleCopy(relative, installed, source, missing=True) if report_missing else None
-    expected = _source_bytes(source)
-    if seen.kind == "file" and expected is not None and seen.data != expected:
-        return StaleCopy(relative, installed, source)
-    return None  # current, cannot be determined, or not a file: never offered
+    copy = copies.get(relative)
+    if copy is not None and copy.state is state.LINKED:
+        return SkippedCopy(relative, installed, copy.link)
+    return StaleCopy(relative, installed, source) if copy is not None and copy.state is state.STALE else None
+
+
+def _chain_signature(config_dir: Path, chain: Path, source: Path) -> tuple:
+    """What a cached chain verdict must change with: CURRENT, its version's files, the stubs, the sources."""
+    name, _problem = hook_versions.read_current(config_dir, chain)
+    folder = chain / hook_versions.VERSIONS / (name or "-")
+    installed = [chain / hook_versions.CURRENT, folder / hook_versions.MANIFEST, *sorted(
+        path for path in (folder.iterdir() if name and folder.is_dir() else ())), *sorted(chain.glob("*.py"))]
+    return (managed_paths.chain_identity(config_dir, chain),
+            tuple((str(path), managed_paths.signature(config_dir, path)) for path in installed),
+            tuple((path.name, _identity(path)) for path in sorted(source.glob("*.py"))))
+
+
+def _judge_chain(baseline: Baseline, config_dir: Path) -> tuple[StaleChain | None, list[SkippedCopy]]:
+    """The hook chain against the baseline's version (``hook_versions.current``, the one judge).
+
+    (the chain when it is behind or not whole, else None; what the user keeps there: the
+    chain folder at their link, or their link or file under an entry name).
+    """
+    found = baseline_release(baseline)
+    if found is None:
+        return None, []
+    release, flat_names, retired = found
+    chain = config_dir / "hooks" / RUNTIME_HOOKS_DIRNAME
+    status = hook_versions.current(config_dir, chain, known=(*release.files, *flat_names, *retired))
+    relative = f"hooks/{RUNTIME_HOOKS_DIRNAME}"
+    if status.layout == "linked":
+        return None, [SkippedCopy(relative, chain, status.link)]
+    kept = [SkippedCopy(note.path.relative_to(config_dir).as_posix(), note.path, note.link,
+                        LINKED_REASON if note.state == "linked" else note.reason) for note in status.kept]
+    if status.whole and status.name == release.name:
+        return None, kept
+    current = status.name or ("flat" if status.layout == "flat" else "none")
+    return StaleChain(relative, chain, baseline.plugin / "hooks", current, release.name, tuple(status.problems)), kept
 
 
 def compare_sync(baseline: Baseline | None = None, config_dir: Path | None = None) -> CopyDiff | None:
@@ -280,20 +350,26 @@ def compare_sync(baseline: Baseline | None = None, config_dir: Path | None = Non
     config_dir = config_dir or install_kind.cc_config_dir()
     templates = agent_template_ledger.shipped_tree(baseline.plugin)
     pairs = list(_pairs(baseline, templates, config_dir))
-    signature = (str(baseline.root), str(config_dir), _identity(templates.ledger), tuple(
-        (relative, managed_paths.chain_identity(config_dir, installed), managed_paths.signature(config_dir, installed),
-         _identity(source))
-        for relative, installed, source, _report in pairs
-    ))
+    chain = config_dir / "hooks" / RUNTIME_HOOKS_DIRNAME
+    signature = (str(baseline.root), str(config_dir), baseline.version, _identity(templates.ledger),
+                 _identity(baseline.plugin / agent_template_ledger.ASSET_LEDGER_IN_PLUGIN),
+                 _identity(baseline.root / "install.py"),
+                 _chain_signature(config_dir, chain, baseline.plugin / "hooks"),
+                 tuple((relative, managed_paths.chain_identity(config_dir, installed),
+                        managed_paths.signature(config_dir, installed), _identity(source))
+                       for relative, installed, source in pairs))
     cached = _cache.get("diff")
     if _cache.get("signature") == signature and isinstance(cached, CopyDiff):
-        # The branch and version may change without touching a compared file.
-        return CopyDiff(baseline=baseline, config_dir=config_dir, stale=cached.stale, skipped=cached.skipped)
-    agents = _agent_copies(templates, config_dir)
-    judged = [_judge(*pair, config_dir, agents) for pair in pairs]
+        # The branch may change without touching a compared file.
+        return CopyDiff(baseline=baseline, config_dir=config_dir, stale=cached.stale, skipped=cached.skipped,
+                        chain=cached.chain)
+    copies = _ledger_copies(baseline, templates, config_dir)
+    judged = [_judge(*pair, copies) for pair in pairs]
+    stale_chain, kept = _judge_chain(baseline, config_dir)
     diff = CopyDiff(baseline=baseline, config_dir=config_dir,
                     stale=tuple(item for item in judged if isinstance(item, StaleCopy)),
-                    skipped=tuple(item for item in judged if isinstance(item, SkippedCopy)))
+                    skipped=(*(item for item in judged if isinstance(item, SkippedCopy)), *kept),
+                    chain=stale_chain)
     _cache.update(signature=signature, diff=diff)
     return diff
 
@@ -351,6 +427,9 @@ class InstalledCopiesDetector:
         diff = await asyncio.to_thread(compare_sync)
         if diff is None:
             raise NoDataError
+        if diff.chain is not None:
+            return [Finding(catalog_id="installed_copy_stale", key=diff.key, variant="chain_behind",
+                            params={"n": diff.behind, "cur": diff.chain.current, "base": diff.chain.expected})]
         if not diff.stale:
             return []
         return [Finding(

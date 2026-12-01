@@ -15,7 +15,7 @@
 | 决策点 | 结论 |
 |---|---|
 | 1. 数据目录 | 换到中性目录 `~/.aiteam`（`AITEAM_DATA_DIR` 可覆盖）。老用户的库由**用户显式触发的更新动作**（`install.py --update`、`scripts/update.py`、`codex_adapter.py update`）代为迁移：先过 §4.1 的七道安全闸才搬，任一不过就退回旧位置原地沿用、发 `data_dir_legacy` 说明原因与手动命令；插件路径（`auto_install.py` 在 SessionStart 里）没有资格停共享 API，只通知、给一键命令、不强迁；**运行期永不新建、永不搬动数据目录**，找不到就大声失败（no-data≠zero 的机检形态） |
-| 2. 多套 Claude 配置目录 | 安装器只装进**当前**配置目录（`CLAUDE_CONFIG_DIR`，否则 `~/.claude`；加 `--config-dir`）；hook 副本仍放在**该配置目录**的 `hooks/ai-team-os/`；settings.json 命令在 POSIX 上写成 `"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/hooks/ai-team-os/<脚本>"`，目录整体搬走也不失效 |
+| 2. 多套 Claude 配置目录 | 新装只装进**当前**配置目录（`CLAUDE_CONFIG_DIR`，否则 `~/.claude`；加 `--config-dir`）；`--update` 默认切换本检出装过的全部配置目录（先全部备好再连续切换），`--config-dir` 限定一个（`docs/atomic-install-design.md` D3）；hook 主链仍放在**每个配置目录**的 `hooks/ai-team-os/`，是版本目录布局：根上是 `CURRENT` 与入口桩，真文件在 `versions/<版本>-<摘要>/`（同上 §3.2）；settings.json 命令在 POSIX 上写成 `"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/hooks/ai-team-os/<脚本>"`，目录整体搬走也不失效 |
 | 3. 插件装法 vs 源码装法 | 主链归属标记从机器级 `main-chain.json` 改为**跟随主链**的 `<配置目录>/hooks/ai-team-os/.chain-owner.json`；缺标记 = 未知 ≠ 插件；orphan 只在「标记说插件装的 + 同一配置目录里插件已移除/停用」时报；/os-doctor 与各命令改为调用 `aiteam paths` 看会话实际解析的路径，不再在 Markdown 里拼写路径 |
 | 4. Codex 口径 | 与 Claude 侧共用 `hook_core.py` 的路径解析段（三份逐字节副本，I1 对钉）；`CODEX_HOME` 空串按未设置、非空按字面路径；Codex 侧只有 1 处真正写死、3 处空串读成当前目录，一并收口；两套安装只在 OS 数据目录这一处相交 |
 
@@ -156,7 +156,7 @@
 | ii. 枚举全部已知目录一起装 | 一次装齐 | 没有权威清单：多账号切换工具的账号目录布局是该工具的私有实现，猜目录结构等于把别家工具的实现细节写进安装器；装进用户不想装的目录是事故 |
 | iii. 每个账号单独装 | 等价于 i 跑多次 | 同 i |
 
-**推荐 i。** 附带一份只供查询的机器级登记 `~/.aiteam/installs.json`（每次安装追加 `{host, config_dir, kind, version, at}`），`scripts/update.py --all-profiles` 与 `/os-doctor` 用它列出「OS 装在哪几套、各是什么版本」；**任何运行期判断都不依赖它**（搬走的目录登记就过期了，过期登记只能提示不能裁决）。
+**推荐 i。** 附带一份只供查询的机器级登记 `~/.aiteam/installs.json`（每次安装追加 `{host, config_dir, kind, version, at}`），`scripts/update.py --all-profiles` 与 `/os-doctor` 用它列出「OS 装在哪几套、各是什么版本」；**任何运行期判断都不依赖它**（搬走的目录登记就过期了，过期登记只能提示不能裁决）。后来 `--update` 改为默认切换本检出装过的全部配置目录（`docs/atomic-install-design.md` D3）：候选取自这份登记，逐个用磁盘上的归属记录核实后才算数，登记仍不单独裁决；新装仍只装当前一个。
 
 **hook 副本放哪、命令怎么写**
 
@@ -242,10 +242,10 @@ codex_home(self_locate=False) -> Path
 
 ### 5.4 安装器
 
-- `install.py --config-dir PATH`（缺省读 `CLAUDE_CONFIG_DIR`）；开头打印「本次安装目标：配置目录 X、数据目录 Y（模式）」。
+- `install.py --config-dir PATH`（缺省读 `CLAUDE_CONFIG_DIR`）；开头打印「本次安装目标：配置目录 X、数据目录 Y（模式）」。`--update` 不带 `--config-dir` 时切换本检出装过的全部配置目录：先把每个目录的新版本目录都备好，再连续切换各自的 `CURRENT`（`docs/atomic-install-design.md` D3）。
 - 顺序：解析 → **迁移**（§4.1 七道闸；只在 `--update`、`scripts/update.py`、`codex_adapter.py update` 里做，`--no-migrate-data` 跳过；首次安装没有旧数据可迁）→ 装机面 → 自检。自检按迁移后的位置核对，并复述每道闸的结果；闸不过时安装不算失败，只是 legacy 原地沿用。
 - MCP：先 `claude mcp add-json --scope user`，子进程环境显式带上目标 `CLAUDE_CONFIG_DIR`；随后**读 `cc_global_config()` 验证**，没写到就直写该文件；自检同样读它，并在 `~/.claude.json` 也有条目时提示「另一套配置目录也注册了」（无害，只提示）。
-- hooks：副本到 `cc_main_chain_dir()`；命令按 §4.2 γ；写 `.chain-owner.json`；settings.json 写 `cc_config_dir()/settings.json`。
+- hooks：主链写到 `cc_main_chain_dir()`，按版本目录布局：真文件进 `versions/<版本>-<摘要>/`，根上是 `CURRENT` 与入口桩（`docs/atomic-install-design.md` §3.2、§3.5），注册命令不因此改变；命令按 §4.2 γ；写 `.chain-owner.json`；settings.json 写 `cc_config_dir()/settings.json`。
 - agents/skills/commands/loop.md：全部按 `cc_config_dir()`。
 - 第 5 步：按 §5.2 创建权规则；`install_path.txt` 写进数据目录；追加 `installs.json`。
 - `scripts/update.py`、`scripts/uninstall.py`、`plugin/hooks/auto_install.py` 同规则；`auto_install.py` 对 legacy 只通知不迁（§4.1 插件路径）；`uninstall.py --purge-data` 删的是解析出的数据目录并打印路径、大小与 `PRAGMA user_version` 让用户确认（§10 第 5 条）。
@@ -339,7 +339,7 @@ codex_home(self_locate=False) -> Path
 ## 11. 迁移后的残留（不在代码里处理）
 
 - 从「配置目录被整体搬走」的形态升级上来的机器，搬走后的配置目录里可能还留着旧的 `data/ai-team-os`（指向新位置的链接，或早期留下的空库）。`resolve_data_dir()` 会把它当作候选，一直报 conflict。确认数据已在新位置（`aiteam paths`）后，手工删掉它；`aiteam paths --locate` 会列出这类残留。
-- 搬走后的配置目录里没人引用的旧主链副本，在对该目录跑一次 `install.py --config-dir <该目录>` 时会被刷新，settings.json 也会指向它。
+- 搬走后的配置目录里没人引用的旧主链副本，在对该目录跑一次 `install.py --config-dir <该目录>` 时会被迁到版本目录布局（旧文件作上一版留在 legacy 版本目录，`docs/atomic-install-design.md` §5.2），settings.json 也会指向它。
 - 默认位置的全局配置 `~/.claude.json` 里的 MCP 条目，是给不设 `CLAUDE_CONFIG_DIR` 的会话用的，保留。
 - 第 2 批对维护者机器的真实迁移，走真实用户路径 `install.py --update`，不手工跑脚本；跑之前先停下其他会话对 API 的使用（第 3、4 闸会核实），输出里七道闸逐行留档，作为发版验收证据。
 

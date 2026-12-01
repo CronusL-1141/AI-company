@@ -38,16 +38,24 @@ def tree(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     (plugin / "config").mkdir()
     shutil.copy2(ROOT / "plugin" / "config" / "agent-template-ledger.json", plugin / "config")
     shutil.copy2(ROOT / "plugin" / "config" / "agent-template-aliases.json", plugin / "config")
+    shutil.copy2(ROOT / "plugin" / "config" / "asset-ledger.json", plugin / "config")
     check, gen = _load("check_agent_templates"), _load("gen_agent_templates")
     for module in (check, gen):
-        monkeypatch.setattr(module, "SOURCES", plugin / "agent-templates")
-        monkeypatch.setattr(module, "SHIPPED", plugin / "agents")
-        monkeypatch.setattr(module, "LEDGER", plugin / "config" / "agent-template-ledger.json")
+        _redirect_ledgers(monkeypatch, module, plugin)
     monkeypatch.setattr(check, "ALIASES", plugin / "config" / "agent-template-aliases.json")
     for module in (check, gen):  # tmp_path is no git repository: the source-archive case
         monkeypatch.setattr(module, "ROOT", tmp_path)
     monkeypatch.setattr(gen, "history_versions", lambda: None)  # history unreadable (shallow or no git)
     return plugin, check, gen
+
+
+def _redirect_ledgers(monkeypatch, module, plugin: Path) -> None:
+    """Point every path the generator writes into the copy: a constant left on the real tree gets rewritten
+    from the copy's sources (the asset ledger once lost every shipped entry that way)."""
+    monkeypatch.setattr(module, "SOURCES", plugin / "agent-templates")
+    monkeypatch.setattr(module, "SHIPPED", plugin / "agents")
+    monkeypatch.setattr(module, "LEDGER", plugin / "config" / "agent-template-ledger.json")
+    monkeypatch.setattr(module, "ASSET_LEDGER", plugin / "config" / "asset-ledger.json")
 
 
 def _edit(path: Path, old: str, new: str) -> None:
@@ -419,9 +427,7 @@ def test_a_source_archive_inside_another_git_tree_keeps_its_ledger(tmp_path, mon
     check, gen = _load("check_agent_templates"), _load("gen_agent_templates")
     for module in (check, gen):
         monkeypatch.setattr(module, "ROOT", pkg)
-        monkeypatch.setattr(module, "SOURCES", plugin / "agent-templates")
-        monkeypatch.setattr(module, "SHIPPED", plugin / "agents")
-        monkeypatch.setattr(module, "LEDGER", plugin / "config" / "agent-template-ledger.json")
+        _redirect_ledgers(monkeypatch, module, plugin)
     monkeypatch.setattr(check, "ALIASES", plugin / "config" / "agent-template-aliases.json")
     before = json.loads((plugin / "config" / "agent-template-ledger.json").read_text(encoding="utf-8"))
     assert gen.history_versions() is None

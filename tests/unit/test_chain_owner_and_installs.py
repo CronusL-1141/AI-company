@@ -1,9 +1,11 @@
-"""The installer side of the path section (hook_core): command spelling, owner record, install registry.
+"""The installer side of the path section: command spelling, owner record, install registry.
 
 docs/config-dir-compat-design.md §4.2 γ (the ``${CLAUDE_CONFIG_DIR:-...}`` command
 form and §7 U3, every matcher recognises both spellings), §4.3 (.chain-owner.json)
 and §4.2 / §5.3 (installs.json, whose last migration reason the data_dir_legacy
-notice quotes). HOME is a throwaway directory.
+notice quotes). hook_core spells the paths and reads both files; the installers write
+them through hook_versions (docs/atomic-install-design.md §3.4). HOME is a throwaway
+directory.
 """
 
 from __future__ import annotations
@@ -18,7 +20,7 @@ from pathlib import Path
 import pytest
 
 from aiteam import paths
-from aiteam.hooks import hook_core
+from aiteam.hooks import hook_core, hook_versions
 
 ROOT = Path(__file__).resolve().parents[2]
 SHELL_FORM = '"/py" "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/hooks/ai-team-os/send_event.py" Stop'
@@ -94,19 +96,22 @@ def test_owner_record_round_trip_and_what_does_not_count(home):
     for broken in ("{not json", json.dumps(["source"]), json.dumps({"installed_by": "someone"})):
         (chain / hook_core.CHAIN_OWNER_FILE).write_text(broken)
         assert paths.chain_owner() is None, broken
-    written = hook_core.write_chain_owner("source", baseline="/src/tree", version="1.15.2")
-    assert written == chain / ".chain-owner.json"
+    owner = {"installed_by": "source", "baseline": "/src/tree", "version": "1.15.2", "previous": None}
+    assert hook_versions.write_owner(hook_core.cc_config_dir(), chain, owner) is True
     record = paths.chain_owner()
     assert (record["installed_by"], record["baseline"], record["version"]) == ("source", "/src/tree", "1.15.2")
     assert record["installed_at"].endswith("Z")
     assert sorted(p.name for p in chain.iterdir()) == [".chain-owner.json"], "no temporary file left"
-    with pytest.raises(ValueError):
-        hook_core.write_chain_owner("someone", baseline="", version="")
+    before = (chain / ".chain-owner.json").read_bytes()
+    assert hook_versions.write_owner(hook_core.cc_config_dir(), chain, owner) is False, "only the time would change"
+    assert (chain / ".chain-owner.json").read_bytes() == before
 
 
 def test_owner_record_follows_the_config_folder(home, tmp_path, monkeypatch):
     hook_core.cc_main_chain_dir().mkdir(parents=True)
-    hook_core.write_chain_owner("source", baseline="/a", version="1")
+    hook_versions.write_owner(hook_core.cc_config_dir(), hook_core.cc_main_chain_dir(),
+                              {"installed_by": "source", "baseline": "/a", "version": "1"})
+    assert paths.chain_owner()["installed_by"] == "source"
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "profile"))
     assert paths.chain_owner() is None
 
@@ -116,12 +121,17 @@ def test_owner_record_follows_the_config_folder(home, tmp_path, monkeypatch):
 # ---------------------------------------------------------------------------
 
 
+def _record(record: dict) -> Path:
+    """What every installer does: the resolved data directory (raising when there is none), then one record."""
+    return hook_versions.append_install_record(hook_core.os_data_dir(), record)
+
+
 def test_install_records_are_stamped_bounded_and_survive_a_broken_file(home, monkeypatch):
     registry = home / ".aiteam" / "installs.json"
     registry.write_text("{broken")
     monkeypatch.setattr(hook_core, "INSTALLS_KEPT", 3)
     for index in range(5):
-        assert hook_core.append_install_record({"host": "cc", "n": index}) == registry
+        assert _record({"host": "cc", "n": index}) == registry
     records = json.loads(registry.read_text())
     assert [record["n"] for record in records] == [2, 3, 4]
     assert all(record["at"].endswith("Z") for record in records)
@@ -129,16 +139,16 @@ def test_install_records_are_stamped_bounded_and_survive_a_broken_file(home, mon
 
 def test_the_last_migration_attempt_is_the_newest_record_that_tried(home):
     assert paths.last_migration_attempt() is None
-    hook_core.append_install_record({"migration": {"reason": "locked"}})
-    hook_core.append_install_record({"migration": {"reason": "db_in_use"}})
-    hook_core.append_install_record({"kind": "source"})  # a later plain install tried nothing
+    _record({"migration": {"reason": "locked"}})
+    _record({"migration": {"reason": "db_in_use"}})
+    _record({"kind": "source"})  # a later plain install tried nothing
     assert paths.last_migration_attempt() == {"reason": "db_in_use"}
 
 
 def test_no_data_directory_no_registry(home):
     (home / ".aiteam").rmdir()
     with pytest.raises(hook_core.DataDirMissing):
-        hook_core.append_install_record({"host": "cc"})
+        _record({"host": "cc"})
     assert paths.last_migration_attempt() is None
     assert not (home / ".aiteam").exists(), "run time never creates it"
 

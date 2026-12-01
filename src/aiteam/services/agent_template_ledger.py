@@ -1,11 +1,14 @@
-"""The agent template ledger, and which installed copies are the OS's own bytes.
+"""The ledgers of installed copies, and which of them are the OS's own bytes.
 
-``plugin/config/agent-template-ledger.json`` records the sha256 of every version
-of every file ``plugin/agents`` ever shipped, split into ``active`` (still
-shipped) and ``retired``. An installed template is the OS's to refresh or remove
-only when its bytes are one of those versions; anything else under a shipped
-name is the user's (edited, or their own file that happens to share the name)
-and is kept.
+Two ledgers, one rule. ``plugin/config/agent-template-ledger.json`` records the
+sha256 of every version of every file ``plugin/agents`` ever shipped;
+``plugin/config/asset-ledger.json`` does the same for the skills, commands and
+``loop.md`` (keyed by the path under the Claude Code config folder,
+``skills/<name>/SKILL.md``, ``commands/<name>.md``, ``loop.md``; design D6 of
+docs/atomic-install-design.md). Each is split into ``active`` (still shipped) and
+``retired``. An installed copy is the OS's to refresh or remove only when its bytes
+are one of those versions; anything else under a shipped name is the user's
+(edited, or their own file that happens to share the name) and is kept.
 
 :func:`shipped_tree` is where a ``plugin/``-shaped tree keeps its template assets
 and whether they are complete: every reader of shipped templates goes through it
@@ -14,7 +17,7 @@ tree, the installers and E11 pass the tree they copy from).
 
 Standard library only: the installer and uninstaller load this file by path,
 before (or without) the aiteam package being importable, and then take the link
-rule (``managed_paths``) from the file beside it. The generator
+rule (``managed_paths``) from the hook folder of the same tree. The generator
 (scripts/gen_agent_templates.py), the I36 check and ``os_health_check`` import it
 as a module.
 """
@@ -33,13 +36,24 @@ from pathlib import Path
 from types import ModuleType
 
 
-def _sibling(filename: str, name: str) -> ModuleType:
-    """A module beside this file, by path (this file itself was loaded by path, outside the package)."""
+def _sibling(relative: str, name: str) -> ModuleType:
+    """A module of this tree by its path from here (this file itself was loaded by path, outside the package).
+
+    The copy already loaded under ``name`` from that very file is reused (the hook
+    version store loads the link rule under the same name), so an installer has one
+    ``managed_paths`` and one ``LinkedPathError``; another file under that name is
+    never taken for it.
+    """
+    path = (Path(__file__).parent / relative).resolve()
     module = sys.modules.get(name)
+    if module is not None and Path(getattr(module, "__file__", "") or "").resolve() == path:
+        return module
+    key = name if module is None else f"_aiteam_{name}_{hashlib.sha256(str(path).encode()).hexdigest()[:8]}"
+    module = sys.modules.get(key)
     if module is None:
-        spec = importlib.util.spec_from_file_location(name, Path(__file__).with_name(filename))
+        spec = importlib.util.spec_from_file_location(key, path)
         module = importlib.util.module_from_spec(spec)
-        sys.modules[name] = module
+        sys.modules[key] = module
         spec.loader.exec_module(module)
     return module
 
@@ -47,7 +61,7 @@ def _sibling(filename: str, name: str) -> ModuleType:
 if __package__ == "aiteam.services":
     from aiteam.services import managed_paths
 else:  # an installer loaded this file by path: the rule comes from the same tree
-    managed_paths = _sibling("managed_paths.py", "_aiteam_install_managed_paths")
+    managed_paths = _sibling("../hooks/managed_paths.py", "managed_paths")
 
 LEDGER_IN_PLUGIN = Path("config") / "agent-template-ledger.json"  # inside the shipped plugin/ folder
 LEDGER_RELATIVE = Path("plugin") / LEDGER_IN_PLUGIN                  # inside a source tree
@@ -55,6 +69,13 @@ LEDGER_RELATIVE = Path("plugin") / LEDGER_IN_PLUGIN                  # inside a 
 ALIASES_IN_PLUGIN = Path("config") / "agent-template-aliases.json"
 COMMENT = ("生成文件，勿手改：python3 scripts/gen_agent_templates.py。plugin/agents 每个文件发布过的"
            "每个版本的 sha256；安装器据此判断已装副本是不是 OS 的原样字节。只增不删。")
+# The skills, commands and loop.md (design D6): same shape, keyed by the path under the config folder.
+ASSET_LEDGER_IN_PLUGIN = Path("config") / "asset-ledger.json"
+ASSET_LEDGER_RELATIVE = Path("plugin") / ASSET_LEDGER_IN_PLUGIN
+ASSET_COMMENT = ("生成文件，勿手改：python3 scripts/gen_agent_templates.py。plugin 下技能、命令与 loop.md "
+                 "每个文件发布过的每个版本的 sha256，键是它装进 Claude Code 配置目录后的相对路径；"
+                 "安装器与卸载器据此判断已装副本是不是 OS 的原样字节。只增不删。")
+LOOP = "loop.md"
 _HEX = re.compile(r"^[0-9a-f]{64}$")
 
 
@@ -172,9 +193,9 @@ def build(versions: dict[str, set[str]], shipped: set[str]) -> Ledger:
                   {n: tuple(sorted(versions[n])) for n in sorted(versions) if n not in shipped})
 
 
-def dumps(ledger: Ledger) -> str:
+def dumps(ledger: Ledger, comment: str = COMMENT) -> str:
     """Deterministic JSON text of ``ledger`` (the generator's output)."""
-    document = {"_comment": COMMENT,
+    document = {"_comment": comment,
                 "active": {n: list(h) for n, h in ledger.active.items()},
                 "retired": {n: list(h) for n, h in ledger.retired.items()}}
     return json.dumps(document, ensure_ascii=False, indent=2) + "\n"
@@ -216,20 +237,47 @@ class InstalledCopy:
         return self.state in REMOVABLE
 
 
+def shipped_assets(plugin: Path) -> dict[str, Path]:
+    """{path under the config folder: source file} of the skills, commands and loop.md a ``plugin/`` tree ships."""
+    found: dict[str, Path] = {}
+    skills = plugin / "skills"
+    for path in sorted(skills.rglob("*")) if skills.is_dir() else ():
+        if path.is_file() and "__pycache__" not in path.parts:
+            found[f"skills/{path.relative_to(skills).as_posix()}"] = path
+    for path in sorted((plugin / "commands").glob("*.md")):
+        found[f"commands/{path.name}"] = path
+    if (plugin / LOOP).is_file():
+        found[LOOP] = plugin / LOOP
+    return found
+
+
 def classify(installed_dir: Path, shipped_dir: Path, ledger: Ledger, *, root: Path) -> list[InstalledCopy]:
-    """Every shipped template and every installed file under a ledger name, with its state.
+    """Every shipped agent template and every installed file under a ledger name, with its state.
 
     ``root`` is the config folder ``installed_dir`` belongs to (it may itself be a
-    link). Each path is judged by ``managed_paths.inspect`` and ``copy_state`` with
-    the ledger's rule, and nothing else: never raises, never follows a link. Files
-    whose names the ledger has never seen are the user's own and are not listed; a
-    retired name is listed only when something is there.
+    link). See :func:`classify_paths`.
+    """
+    return classify_paths(installed_dir, {path.name: path for path in sorted(shipped_dir.glob("*.md"))}, ledger,
+                          root=root)
+
+
+def classify_assets(config: Path, plugin: Path, ledger: Ledger) -> list[InstalledCopy]:
+    """The skills, commands and loop.md of the ``plugin/`` tree against the config folder, by the asset ledger."""
+    return classify_paths(config, shipped_assets(plugin), ledger, root=config)
+
+
+def classify_paths(base: Path, shipped: dict[str, Path], ledger: Ledger, *, root: Path) -> list[InstalledCopy]:
+    """Every shipped file (relative path under ``base``: its source) and every retired one present, with its state.
+
+    Each path is judged by ``managed_paths.inspect`` and ``copy_state`` with the
+    ledger's rule, and nothing else: never raises, never follows a link. Files whose
+    names the ledger has never seen are the user's own and are not listed; a retired
+    name is listed only when something is there.
     """
     copies: list[InstalledCopy] = []
-    shipped = {path.name: path for path in sorted(shipped_dir.glob("*.md"))}
     for name in [*shipped, *sorted(set(ledger.retired) - set(shipped))]:
         source = shipped.get(name)
-        installed = installed_dir / name
+        installed = base / name
         seen = managed_paths.inspect(root, installed)
         if source is None and not seen.present:
             continue
@@ -240,15 +288,15 @@ def classify(installed_dir: Path, shipped_dir: Path, ledger: Ledger, *, root: Pa
     return copies
 
 
-def _linked_line(link: Path, count: int) -> str:
-    return (f"{link} is your own link ({managed_paths.describe_link(link)}): {count} agent template(s) at or under "
+def _linked_line(link: Path, count: int, noun: str) -> str:
+    return (f"{link} is your own link ({managed_paths.describe_link(link)}): {count} {noun} at or under "
             "it were not installed, refreshed or removed. To have them managed, replace the link with a real "
-            "folder or file and run the installer again, or copy the templates you want there yourself")
+            "folder or file and run the installer again, or copy the files you want there yourself")
 
 
-def kept_lines(copies: list[InstalledCopy]) -> list[tuple[str, str]]:
+def kept_lines(copies: list[InstalledCopy], noun: str = "agent template(s)") -> list[tuple[str, str]]:
     """(tag, text) for every copy the installers leave alone: one line per link, one per other file."""
-    lines = [("SKIP", _linked_line(link, len(paths))) for link, paths in managed_paths.group_links(
+    lines = [("SKIP", _linked_line(link, len(paths), noun)) for link, paths in managed_paths.group_links(
         (copy.installed, copy.link) for copy in copies if copy.state is CopyState.LINKED).items()]
     reasons = {CopyState.MODIFIED: "not a version the OS shipped (edited, a folder, or your own file with this "
                                    "name), left as it is",

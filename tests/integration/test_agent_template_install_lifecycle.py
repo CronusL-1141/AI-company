@@ -15,6 +15,7 @@ import importlib.util
 import json
 import shutil
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -42,11 +43,19 @@ def machine(tmp_path, monkeypatch):
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(config))
     installer = _load(ROOT / "install.py", "_lifecycle_install")
     # Hooks and MCP registration have their own tests; here they would call the real CLI.
+    # (register_hooks is what v1.17.1's updater calls; switch_hook_chains is today's.)
     monkeypatch.setattr(installer, "register_global_mcp", lambda *_a, **_k: None)
     monkeypatch.setattr(installer, "register_hooks", lambda *_a, **_k: None)
+    monkeypatch.setattr(installer, "switch_hook_chains",  # every chain switched, nothing left to finish
+                        lambda _root, folders: {folder: SimpleNamespace(finish=lambda: None) for folder in folders})
     updater = _load(ROOT / "scripts" / "update.py", "_lifecycle_update")
     uninstaller = _load(ROOT / "scripts" / "uninstall.py", "_lifecycle_uninstall")
     return config / "agents", installer, updater, uninstaller
+
+
+def _update(updater, installer) -> None:
+    """The updater's install-surface step for this session's config folder (as with --config-dir)."""
+    updater._refresh_install_surface(ROOT, installer, [installer._hook_core().cc_config_dir()])
 
 
 def _seed_release(agents: Path) -> None:
@@ -74,7 +83,7 @@ def test_update_from_the_release_retires_refreshes_and_adds(machine, capsys) -> 
     agents, installer, updater, _uninstaller = machine
     _seed_release(agents)
     assert len(_on_disk(agents)) == 25
-    updater._refresh_install_surface(ROOT, installer)
+    _update(updater, installer)
     assert _on_disk(agents) == _shipped(), "21 retired removed, 4 kept refreshed, 4 new installed"
     assert "21 retired removed" in capsys.readouterr().out
 
@@ -87,7 +96,7 @@ def test_update_keeps_templates_the_user_edited(machine, capsys) -> None:
     for path in (edited_retired, edited_kept):
         path.write_bytes(path.read_bytes() + b"\n- My own rule.\n")
     before = {path.name: path.read_bytes() for path in (edited_retired, edited_kept)}
-    updater._refresh_install_surface(ROOT, installer)
+    _update(updater, installer)
     out = capsys.readouterr().out
     on_disk = _on_disk(agents)
     assert {name: on_disk[name] for name in before} == before
@@ -106,7 +115,7 @@ def test_the_users_own_same_name_template_is_never_overwritten(machine, capsys, 
     if entry == "install":
         installer.copy_agent_templates(ROOT)
     else:
-        updater._refresh_install_surface(ROOT, installer)
+        _update(updater, installer)
     assert mine.read_bytes() == before
     assert f"[KEEP] {mine}" in capsys.readouterr().out
     on_disk = _on_disk(agents)
@@ -176,7 +185,7 @@ def test_health_status_counts_each_state_and_clears_after_update(machine) -> Non
     assert before["modified"]["files"] == ["reviewer.md"]
     assert "install.py --update" in before["stale"]["hint"]
 
-    updater._refresh_install_surface(ROOT, installer)
+    _update(updater, installer)
     after = installed_template_status()
     assert after["status"] == "ok"
     assert after["counts"] == {"current": 7, "stale": 0, "modified": 1, "missing": 0,
@@ -232,7 +241,7 @@ def test_links_and_folders_are_the_users_and_never_followed(machine, tmp_path, c
     else:
         target.mkdir()
     before = elsewhere.read_bytes() if elsewhere.exists() else None
-    updater._refresh_install_surface(ROOT, installer)
+    _update(updater, installer)
     uninstaller.remove_agent_templates(dry_run=False)
     out = capsys.readouterr().out
     assert target.is_symlink() if kind != "folder" else target.is_dir()
@@ -293,7 +302,7 @@ def test_a_linked_agents_folder_is_the_users_for_install_update_and_uninstall(ma
     before = _on_disk(shared)
 
     installer.copy_agent_templates(ROOT)
-    updater._refresh_install_surface(ROOT, installer)
+    _update(updater, installer)
     uninstaller.remove_agent_templates(dry_run=False)
     assert _on_disk(shared) == before and agents.is_symlink()
     out = capsys.readouterr().out
@@ -310,7 +319,7 @@ def test_a_config_folder_that_is_a_link_installs_updates_and_uninstalls_normally
     config.rename(real)
     config.symlink_to(real, target_is_directory=True)
     _seed_release(agents)
-    updater._refresh_install_surface(ROOT, installer)
+    _update(updater, installer)
     assert _on_disk(real / "agents") == _shipped()
     uninstaller.remove_agent_templates(dry_run=False)
     assert _on_disk(real / "agents") == {}
@@ -322,7 +331,7 @@ def test_a_release_installed_with_crlf_line_endings_is_still_recognised(machine,
     agents.mkdir(parents=True, exist_ok=True)
     for template in RELEASE.glob("*.md"):
         (agents / template.name).write_bytes(template.read_bytes().replace(b"\n", b"\r\n"))
-    updater._refresh_install_surface(ROOT, installer)
+    _update(updater, installer)
     on_disk = _on_disk(agents)
     assert set(on_disk) == KEPT | NEW, "the 21 retired templates in CRLF were removed"
     assert {name: on_disk[name] for name in NEW} == {name: _shipped()[name] for name in NEW}

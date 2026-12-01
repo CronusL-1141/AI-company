@@ -4,9 +4,15 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
 
 import pytest
 
+from aiteam.hooks import hook_versions
 from aiteam.services import config_change
 from aiteam.services.config_change import ConfigChangeError
 from aiteam.services.notices import ledger
@@ -16,21 +22,21 @@ from aiteam.storage.repository import StorageRepository
 from aiteam.types import EventType
 
 from .conftest import api_client
-from .test_installed_copies import install_copies, make_source_tree
+from .test_installed_copies import CHAIN, install_copies, make_source_tree, rebuild, release_of
 
 CONFIG_WRITE = EventType.DECISION_USER_CONFIG_WRITE.value
+OLD_DOCTOR = "doctor v1\n"  # an older version the asset ledger lists: the OS's, offered for refreshing
 
 
 @pytest.fixture()
 def stale_install(isolated_home, tmp_path, monkeypatch):
+    """A source install behind its checkout: the hook chain runs an older version, one command is older."""
     root = make_source_tree(tmp_path / "checkout")
     monkeypatch.setattr(copies, "_api_source_root", lambda: root)
     copies._cache.clear()
     config = install_copies(isolated_home, root)
-    hooks = config / "hooks" / "ai-team-os"
-    (hooks / "send_event.py").write_text("old send_event\n", encoding="utf-8")
-    (hooks / "user_notice.py").unlink()
-    (config / "commands" / "os-doctor.md").write_text("old doctor\n", encoding="utf-8")
+    rebuild(root, "send_event.py")
+    (config / "commands" / "os-doctor.md").write_text(OLD_DOCTOR, encoding="utf-8")
     return root, config
 
 
@@ -38,36 +44,61 @@ def _md5(path) -> str:
     return hashlib.md5(path.read_bytes()).hexdigest()
 
 
+def _running(config) -> str | None:
+    """The version the config folder's hook chain runs (CURRENT)."""
+    return hook_versions.read_current(config, config / CHAIN)[0]
+
+
+def _snapshot(folder) -> dict[str, bytes]:
+    return {path.relative_to(folder).as_posix(): path.read_bytes()
+            for path in sorted(folder.rglob("*")) if path.is_file() and not path.is_symlink()}
+
+
 def test_preview_lists_every_file_and_apply_writes_with_backups(stale_install):
     root, config = stale_install
+    old, new = _running(config), release_of(root).name
     shown = config_change.preview("sync_installed_copies", now=1000)
     assert shown["baseline"] == {"root": str(root), "branch": "master", "version": "9.9.9"}
     assert shown["warnings"] == [] and shown["confirm_token"].startswith("1000.")
     actions = {target["path"].split("/.claude/", 1)[1]: target["action"] for target in shown["targets"]}
-    assert actions == {"commands/os-doctor.md": "write", "hooks/ai-team-os/send_event.py": "write",
-                       "hooks/ai-team-os/user_notice.py": "create"}
-    assert "restart" in shown["summary"] and "No file is deleted" in shown["summary"]
+    assert actions == {"commands/os-doctor.md": "write", f"{CHAIN}/CURRENT": "write"}
+    assert f"switch the hook chain {old} -> {new}" in shown["summary"].lower()
+    assert "restart" in shown["summary"] and "no other file is deleted" in shown["summary"]
 
     data = config_change.apply("sync_installed_copies", shown["confirm_token"], "好，同步吧", now=1100)
-    for name in ("send_event.py", "user_notice.py"):
-        assert _md5(config / "hooks" / "ai-team-os" / name) == _md5(root / "plugin" / "hooks" / name)
-    backup = config / "hooks" / "ai-team-os" / ("send_event.py" + data["backup_suffix"])
-    assert backup.read_text(encoding="utf-8") == "old send_event\n"
-    created = next(item for item in data["targets"] if item["action"] == "create")
-    assert created["backup"] == "" and created["before_sha256"] == ""
+    chain = config / CHAIN
+    assert _running(config) == new and hook_versions.current(config, chain).whole
+    assert _md5(chain / "versions" / new / "send_event.py") == _md5(root / "plugin" / "hooks" / "send_event.py")
+    assert (chain / "send_event.py").read_bytes() == hook_versions.stub_bytes()
+    assert hook_versions.owner_record(config, chain)["previous"] == old, "the previous version is the way back"
+    assert (chain / "versions" / old).is_dir()
+    switched = next(item for item in data["targets"] if item["path"].endswith("/CURRENT"))
+    assert switched["backup"] == "" and switched["before_sha256"] == hashlib.sha256(f"{old}\n".encode()).hexdigest()
+    backup = config / "commands" / ("os-doctor.md" + data["backup_suffix"])
+    assert backup.read_text(encoding="utf-8") == OLD_DOCTOR
+    assert _md5(config / "commands" / "os-doctor.md") == _md5(root / "plugin" / "commands" / "os-doctor.md")
     assert data["user_quote"] == "好，同步吧" and data["notice_key"].startswith("installed_copy_stale:cc:")
-    assert copies.compare_sync().stale == ()
+    diff = copies.compare_sync()
+    assert diff.stale == () and diff.chain is None
     assert (config / "skills" / "mine" / "SKILL.md").exists()  # nothing outside the plan touched
 
 
 def test_apply_refuses_when_files_changed_after_the_preview(stale_install):
-    _root, config = stale_install
+    root, config = stale_install
+    running = _running(config)
     token = config_change.preview("sync_installed_copies", now=1000)["confirm_token"]
-    target = config / "hooks" / "ai-team-os" / "send_event.py"
+    target = config / "commands" / "os-doctor.md"
     target.write_text("edited meanwhile\n", encoding="utf-8")
     with pytest.raises(ConfigChangeError, match="changed since the preview"):
         config_change.apply("sync_installed_copies", token, "yes", now=1010)
     assert target.read_text(encoding="utf-8") == "edited meanwhile\n"
+    assert _running(config) == running
+    # The checkout moving on after the preview changes the version the chain would switch to.
+    token = config_change.preview("sync_installed_copies", now=1000)["confirm_token"]
+    rebuild(root, "user_notice.py")
+    with pytest.raises(ConfigChangeError, match="changed since the preview"):
+        config_change.apply("sync_installed_copies", token, "yes", now=1010)
+    assert _running(config) == running
 
 
 @pytest.mark.parametrize(("quote", "delay", "match"), [
@@ -78,10 +109,11 @@ def test_apply_refuses_when_files_changed_after_the_preview(stale_install):
 ], ids=["empty-quote", "blank-quote", "expired", "future"])
 def test_apply_needs_the_quote_and_a_fresh_token(stale_install, quote, delay, match):
     _root, config = stale_install
+    before = _snapshot(config)
     token = config_change.preview("sync_installed_copies", now=1000)["confirm_token"]
     with pytest.raises(ConfigChangeError, match=match):
         config_change.apply("sync_installed_copies", token, quote, now=1000 + delay)
-    assert (config / "hooks" / "ai-team-os" / "send_event.py").read_text(encoding="utf-8") == "old send_event\n"
+    assert _snapshot(config) == before
 
 
 def test_token_from_another_process_or_forged_is_refused(stale_install, monkeypatch):
@@ -312,12 +344,12 @@ def test_a_failed_write_reports_what_was_already_done(stale_install, monkeypatch
     partial = caught.value.partial
     assert partial["status"] == "partial" and len(partial["targets"]) == 1
     assert partial["user_quote"] == "yes" and "disk full" in partial["error"]
-    from pathlib import Path
-
-    done = partial["targets"][0]
-    assert Path(done["path"]).exists() and (done["backup"] == "" or Path(done["backup"]).exists())
-    failed = partial["failed_target"]
-    assert failed["action"] == "create" and failed["backup"] == ""  # a missing copy has nothing to back up
+    done = partial["targets"][0]  # the chain switch went through; CURRENT is never backed up
+    assert done["path"].endswith("/CURRENT") and Path(done["path"]).exists() and done["backup"] == ""
+    failed = partial["failed_target"]  # the command was backed up and then not written
+    assert failed["action"] == "write" and failed["path"].endswith("os-doctor.md")
+    assert Path(failed["backup"]).read_text(encoding="utf-8") == OLD_DOCTOR
+    assert Path(failed["path"]).read_text(encoding="utf-8") == OLD_DOCTOR
 
 
 async def test_os_config_change_records_a_partial_write_and_the_codex_host(stale_install, monkeypatch):
@@ -334,7 +366,7 @@ async def test_os_config_change_records_a_partial_write_and_the_codex_host(stale
     assert result["event"]["recorded"] == "local"
     [record] = [json.loads(line) for line in infra._local_record_path("codex").read_text().splitlines()]
     assert record["status"] == "partial" and record["host"] == "codex" and record["target_count"] == 1
-    assert record["failed_path"].endswith("user_notice.py")
+    assert record["failed_path"].endswith("os-doctor.md")
 
 
 def test_preview_flags_copies_edited_on_this_machine(stale_install):
@@ -402,12 +434,11 @@ async def test_os_config_change_never_blocks_the_event_loop(stale_install, monke
 # (docs/config-dir-compat-design.md §4.3).
 
 def _own(config, installed_by: str | None) -> None:
-    record = config / "hooks" / "ai-team-os" / ".chain-owner.json"
     if installed_by is None:
-        record.unlink(missing_ok=True)
+        (config / CHAIN / ".chain-owner.json").unlink(missing_ok=True)
     else:
-        record.write_text(json.dumps({"installed_by": installed_by, "baseline": "/x", "version": "1"}),
-                          encoding="utf-8")
+        hook_versions.write_owner(config, config / CHAIN, {"installed_by": installed_by, "baseline": "/x",
+                                                           "version": "1"})
 
 
 def test_a_source_owner_record_is_enough_to_sync(stale_install, isolated_home):
@@ -415,17 +446,17 @@ def test_a_source_owner_record_is_enough_to_sync(stale_install, isolated_home):
     (isolated_home / ".aiteam" / "install_path.txt").unlink()
     _own(config, "source")
     shown = config_change.preview("sync_installed_copies")
-    assert shown["confirm_token"] and len(shown["targets"]) == 3
+    assert shown["confirm_token"] and len(shown["targets"]) == 2
 
 
 def test_a_plugin_owned_chain_is_never_overwritten_from_a_source_tree(stale_install):
     """A source install elsewhere on the machine (install_path.txt) does not own this folder's chain."""
     _root, config = stale_install
     _own(config, "plugin")
-    before = _md5(config / "hooks" / "ai-team-os" / "send_event.py")
+    before = _snapshot(config)
     with pytest.raises(ConfigChangeError, match="No source install"):
         config_change.preview("sync_installed_copies")
-    assert _md5(config / "hooks" / "ai-team-os" / "send_event.py") == before
+    assert _snapshot(config) == before
 
 
 @pytest.mark.parametrize("install_path", [True, False])
@@ -496,19 +527,98 @@ async def test_a_template_moved_away_and_linked_back_voids_the_token(stale_insta
     assert str(copy) not in [target["path"] for target in (await tool("sync_installed_copies"))["targets"]]
 
 
+def _chain_current(config, root) -> None:
+    """Bring the chain to the checkout's version (what a sync would do), leaving the rest as it is."""
+    hook_versions.apply(hook_versions.plan(config, config / CHAIN, release_of(root), installed_by="source"))
+    copies._cache.clear()
+
+
+def _link_to_mine(installed, tmp_path) -> None:
+    mine = tmp_path / "mine" / installed.name
+    mine.parent.mkdir(exist_ok=True)
+    mine.write_text("the user's own version\n", encoding="utf-8")
+    installed.unlink(missing_ok=True)
+    installed.symlink_to(mine)
+
+
 def test_a_linked_copy_of_any_kind_is_never_offered(stale_install, tmp_path):
-    _root, config = stale_install
-    for relative in ("hooks/ai-team-os/send_event.py", "hooks/ai-team-os/user_notice.py", "commands/os-doctor.md"):
-        installed = config / relative
-        mine = tmp_path / "mine" / installed.name
-        mine.parent.mkdir(exist_ok=True)
-        mine.write_text("the user's own version\n", encoding="utf-8")
-        installed.unlink(missing_ok=True)
-        installed.symlink_to(mine)
-    (config / "hooks" / "ai-team-os" / "workflow_reminder.py").unlink()
-    (config / "hooks" / "ai-team-os" / "workflow_reminder.py").symlink_to(tmp_path / "gone.py")  # dangling
+    root, config = stale_install
+    _chain_current(config, root)
+    _link_to_mine(config / "commands" / "os-doctor.md", tmp_path)
+    (config / "skills" / "os-release" / "SKILL.md").unlink()
+    (config / "skills" / "os-release" / "SKILL.md").symlink_to(tmp_path / "gone.md")  # dangling
     shown = config_change.preview("sync_installed_copies")
     assert shown["nothing_to_do"] and shown["targets"] == []
+    assert {item["path"] for item in shown["skipped"]} == {
+        str(config / "commands" / "os-doctor.md"), str(config / "skills" / "os-release" / "SKILL.md")}
+
+
+def test_an_entry_stub_the_user_linked_is_named_not_offered(stale_install, tmp_path):
+    """The user's link at an entry name runs instead of the OS hook (design §3.7, linked): named, not offered."""
+    root, config = stale_install
+    _chain_current(config, root)
+    (config / "commands" / "os-doctor.md").write_bytes((root / "plugin" / "commands" / "os-doctor.md").read_bytes())
+    _link_to_mine(config / CHAIN / "send_event.py", tmp_path)
+    (config / CHAIN / "workflow_reminder.py").unlink()
+    (config / CHAIN / "workflow_reminder.py").symlink_to(tmp_path / "gone.py")  # dangling
+    shown = config_change.preview("sync_installed_copies")
+    assert shown["nothing_to_do"] and shown["targets"] == [], shown["summary"]
+    assert {item["path"] for item in shown["skipped"]} == {
+        str(config / CHAIN / "send_event.py"), str(config / CHAIN / "workflow_reminder.py")}
+
+
+def _sync(now: int = 1000) -> dict:
+    shown = config_change.preview("sync_installed_copies", now=now)
+    return config_change.apply("sync_installed_copies", shown["confirm_token"], "同步", now=now + 10)
+
+
+def test_a_switch_never_removes_a_stub_the_registration_still_names(stale_install):
+    """E11 switches the chain but never rewrites settings.json, so it removes no entry stub (design §3.5:
+    a stub goes only after the registration naming it was withdrawn; a missing script exits 2, which blocks)."""
+    root, config = stale_install
+    chain = config / CHAIN
+    registered = chain / "workflow_reminder.py"  # settings.json keeps naming it: E11 leaves the registration
+    installer = root / "install.py"  # the next checkout retires workflow_reminder.py
+    installer.write_text(installer.read_text(encoding="utf-8").replace('("workflow_reminder.py", "", 5), ', ""),
+                         encoding="utf-8")
+    _sync()
+    for folder in (chain / "versions").iterdir():  # a day later, one more release
+        os.utime(folder, (0, 0))
+    rebuild(root, "session_bootstrap.py")
+    _sync(2000)
+    assert len(list((chain / "versions").iterdir())) == 2, "the version before the previous one was pruned"
+    assert registered.read_bytes() == hook_versions.stub_bytes()
+    ran = subprocess.run([sys.executable, str(registered)], input="{}", capture_output=True, text=True, timeout=60)
+    assert (ran.returncode, ran.stdout, ran.stderr) == (0, "", ""), "the stub of a retired entry runs nothing"
+
+
+def test_a_flat_chain_s_retired_entry_becomes_a_stub_that_outlives_the_legacy_version(isolated_home, tmp_path,
+                                                                                    monkeypatch):
+    """A flat chain migrates while an entry it still registers is retired (design D2, §5.2): E11 never
+    rewrites settings.json, so the retired entry must hold a stub after the switch, and keep it when the
+    legacy version holding its old bytes is pruned (a registered script that is missing exits 2)."""
+    root = make_source_tree(tmp_path / "checkout")
+    installer = root / "install.py"
+    installer.write_text(installer.read_text(encoding="utf-8") + 'RETIRED_HOOK_SCRIPTS = ("old_gate.py",)\n',
+                         encoding="utf-8")
+    monkeypatch.setattr(copies, "_api_source_root", lambda: root)
+    copies._cache.clear()
+    config = install_copies(isolated_home, root)
+    chain = config / CHAIN
+    shutil.rmtree(chain)  # the same files, as an older installer laid them out: flat, no CURRENT
+    chain.mkdir(parents=True)
+    for name in (*release_of(root).files, "old_gate.py"):
+        (chain / name).write_text(f"# {name} as installed flat\n", encoding="utf-8")
+    retired = chain / "old_gate.py"  # settings.json still registers it: E11 leaves the registration
+    _sync()
+    assert _running(config) and retired.read_bytes() == hook_versions.stub_bytes()
+    for folder in (chain / "versions").iterdir():  # a day later, one more release
+        os.utime(folder, (0, 0))
+    rebuild(root, "session_bootstrap.py")
+    _sync(2000)
+    assert not any("-legacy-" in folder.name for folder in (chain / "versions").iterdir()), "legacy pruned"
+    ran = subprocess.run([sys.executable, str(retired)], input="{}", capture_output=True, text=True, timeout=60)
+    assert (ran.returncode, ran.stdout, ran.stderr) == (0, "", ""), "the stub of a retired entry runs nothing"
 
 
 @pytest.mark.parametrize("level", ["file", "folder"])
@@ -536,7 +646,7 @@ def test_apply_never_replaces_a_link_that_appears_after_the_plan(stale_install, 
     with pytest.raises(ConfigChangeError, match="link") as caught:
         config_change.apply("sync_installed_copies", shown["confirm_token"], "yes", now=1010)
     assert caught.value.partial["failed_target"]["path"] == str(target)
-    assert kept.read_text(encoding="utf-8") == "old doctor\n"
+    assert kept.read_text(encoding="utf-8") == OLD_DOCTOR
     assert not list(target.parent.glob("os-doctor.md.bak-aiteam-*"))
     assert not list(tmp_path.rglob("os-doctor.md.bak-aiteam-*")), "no backup through the link either"
 
@@ -559,16 +669,15 @@ async def test_a_folder_moved_away_and_linked_back_voids_the_token_and_is_named(
     moved.parent.mkdir()
     os.rename(hooks, moved)
     hooks.symlink_to(moved, target_is_directory=True)
-    before = {path.name: path.read_bytes() for path in moved.iterdir()}
+    before = _snapshot(moved)
     applied = await tool("sync_installed_copies", shown["confirm_token"], "同步 OS 装机面")
     assert applied["success"] is False and "preview" in applied["error"]
-    assert {path.name: path.read_bytes() for path in moved.iterdir()} == before, "nothing written or backed up"
+    assert _snapshot(moved) == before, "nothing written or backed up"
 
     again = await tool("sync_installed_copies")
     assert not any(target["path"].startswith(str(hooks)) for target in again["targets"])
     named = {item["path"]: item["link"] for item in again["skipped"]}
-    assert named and all(link == str(hooks) for link in named.values())
-    assert str(hooks / "send_event.py") in named
+    assert named == {str(hooks): str(hooks)}, "the whole chain is the user's arrangement, named once"
 
 
 def test_a_config_folder_that_is_a_link_is_synced_through_the_link(stale_install, tmp_path):
@@ -582,9 +691,11 @@ def test_a_config_folder_that_is_a_link_is_synced_through_the_link(stale_install
     config.symlink_to(real, target_is_directory=True)
     copies._cache.clear()
     shown = config_change.preview("sync_installed_copies", now=1000)
-    assert len(shown["targets"]) == 3 and shown["skipped"] == []
+    assert len(shown["targets"]) == 2 and shown["skipped"] == []
     config_change.apply("sync_installed_copies", shown["confirm_token"], "yes", now=1010)
-    assert _md5(real / "hooks" / "ai-team-os" / "send_event.py") == _md5(root / "plugin" / "hooks" / "send_event.py")
+    new = release_of(root).name
+    assert (real / CHAIN / "CURRENT").read_text(encoding="utf-8") == f"{new}\n"
+    assert _md5(real / CHAIN / "versions" / new / "send_event.py") == _md5(root / "plugin" / "hooks" / "send_event.py")
     assert config.is_symlink()
 
 
@@ -594,9 +705,7 @@ def test_a_circular_link_is_named_in_the_preview_not_an_error(stale_install):
 
     _root, config = stale_install
     hooks = config / "hooks" / "ai-team-os"
-    for path in hooks.iterdir():
-        path.unlink()
-    hooks.rmdir()
+    shutil.rmtree(hooks)
     os.symlink(hooks, hooks)  # a loop
     copies._cache.clear()
     shown = config_change.preview("sync_installed_copies", now=1000)
@@ -653,4 +762,5 @@ def test_an_e11_batch_stays_on_the_physical_config_folder_it_started_with(stale_
                         config_change.ChangeSpec(spec.name, spec.description, spec.plan, write=write))
     config_change.apply("sync_installed_copies", shown["confirm_token"], "yes", now=1010)
     assert {p: p.read_bytes() for p in copy.rglob("*") if p.is_file()} == before_copy
-    assert _md5(real / "hooks" / "ai-team-os" / "user_notice.py") == _md5(root / "plugin" / "hooks" / "user_notice.py")
+    assert (real / CHAIN / "CURRENT").read_text(encoding="utf-8") == f"{release_of(root).name}\n"
+    assert _md5(real / "commands" / "os-doctor.md") == _md5(root / "plugin" / "commands" / "os-doctor.md")

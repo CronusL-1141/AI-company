@@ -16,8 +16,8 @@ if sys.version_info < (3, 11):  # noqa: UP036
 
 from pathlib import Path
 
-# Marker in the first line of plugin/loop.md. If the config folder's loop.md lacks
-# it, the file is treated as user-customized and never overwritten.
+# Marker in the first line of plugin/loop.md. The installer no longer decides by it (the
+# asset ledger does, design D6); the asset backup's manifest still reads it from here.
 LOOP_TEMPLATE_SENTINEL = "ai-team-os-loop-template"
 
 MCP_SERVER_NAME = "ai-team-os"
@@ -288,6 +288,8 @@ HOOK_SUPPORT_MODULES: tuple[str, ...] = (
     "hook_delivery.py",  # the one classified, ledgered POST to /api/hooks/event (I25)
     "branch_claim.py",   # S5 branch claims: their store, liveness and release command
     "teardown_guard.py",  # S4 teardown assessment: would tearing these targets down lose work
+    "managed_paths.py",   # the one link rule for every write and delete (design D8)
+    "hook_versions.py",   # version folders, CURRENT, stubs: what the chain removal runs from beside itself
 )
 
 # Hooks that were retired from the manifest. Their runtime copies and settings.json
@@ -306,61 +308,68 @@ RETIRED_HOOK_SCRIPTS: tuple[str, ...] = (
     "meeting_ecosystem_writeback.py",
 )
 
-# Slash commands retired from plugin/commands/. Same rule as retired hooks: the
-# copy under ~/.claude/commands/ is removed on install/update, otherwise a
-# command that no longer exists in the source keeps showing up in every
-# machine that ever installed it. scripts/uninstall.py carries the same list.
+# Slash commands retired from plugin/commands/. The installers no longer decide by this
+# list: the asset ledger (plugin/config/asset-ledger.json, design D6) records every
+# command ever shipped, and an install removes a retired one only while it holds bytes
+# the OS shipped. The asset backup's manifest still reads it from here.
 RETIRED_COMMAND_FILES: tuple[str, ...] = (
     "os-init.md",   # retired 2026-09-14: it wrote aiteam.yaml, which nothing reads
 )
 
 RUNTIME_HOOKS_DIRNAME = "ai-team-os"
 
+# Files a plugin-synced flat chain carried besides the source install's own: the removal
+# entry, and a stale copy of the self-heal entry some machines still hold (W4). Only the
+# first switch to version folders reads this (design D7: the flat root is taken over by name).
+PLUGIN_CHAIN_FILES: tuple[str, ...] = ("uninstall_main_chain.py", "auto_install.py")
+
+# Set when a step could not do its part (a registration file it may not or cannot write);
+# the run goes on with the rest and main() / the updater end with exit code 1.
+FAILED: list[str] = []
+
+
+@functools.cache
+def _hook_versions():
+    """The hook folders' version store (src/aiteam/hooks/hook_versions.py), by path; it brings managed_paths.
+
+    docs/atomic-install-design.md §3.4: version folders, CURRENT, entry stubs and the
+    registration merge have one implementation, shared with the plugin's self-heal,
+    E11 and the Codex adapter. Every write this installer makes goes through its
+    ``managed_paths``: nothing at or under the user's link is written or deleted.
+    """
+    import importlib.util
+
+    path = Path(__file__).resolve().parent / "src" / "aiteam" / "hooks" / "hook_versions.py"
+    spec = importlib.util.spec_from_file_location("_aiteam_install_hook_versions", path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def _managed():
+    return _hook_versions().managed_paths
+
+
+def _fail(message: str) -> None:
+    print(f"[FAIL] {message}")
+    FAILED.append(message)
+
 
 def _is_our_hook(command: str) -> bool:
-    """True only for hook commands this installer owns.
+    """True only for hook commands this installer owns: a current or retired script run from the main chain.
 
-    Both spellings of the runtime directory count: the absolute path older
-    installs (and Windows) write, and the ``${CLAUDE_CONFIG_DIR:-...}`` form POSIX
-    installs write now; both contain ``/hooks/ai-team-os/``. Deliberately
-    name-based rather than "is 'ai-team-os' in the path": the runtime dir also
-    hosts hooks shipped by other branches of this project (e.g. the channel
-    sentinel) and users add their own hooks next to ours. Purging by path
-    substring would silently delete them on every update.
+    Both spellings of the runtime directory count (the absolute path older installs and
+    Windows write, the ``${CLAUDE_CONFIG_DIR:-...}`` form POSIX installs write now); the
+    name decides, so a user's own hook in that folder is never taken for the OS's.
     """
-    marker = f"/hooks/{RUNTIME_HOOKS_DIRNAME}/"
-    normalized = command.replace("\\", "/")
-    if marker not in normalized:
-        return False
-    # Isolate the script name: '<py> "<dir>/send_event.py" PreToolUse' → send_event.py
-    name = normalized.split(marker, 1)[1].split('"')[0].split(" ")[0].strip()
-    return name in HOOK_SCRIPTS or name in RETIRED_HOOK_SCRIPTS
+    return _hook_versions().chain_script(command, RUNTIME_HOOKS_DIRNAME) in (*HOOK_SCRIPTS, *RETIRED_HOOK_SCRIPTS)
 
 
-def copy_hook_scripts(project_root: Path) -> int:
-    """Refresh the config folder's hooks/ai-team-os/ from plugin/hooks/ and drop retired copies."""
-    src_hooks_dir = project_root / "plugin" / "hooks"
-    installed_hooks_dir = _hook_core().cc_main_chain_dir()
-    installed_hooks_dir.mkdir(parents=True, exist_ok=True)
-
-    copied = 0
-    for fname in HOOK_SCRIPTS + HOOK_SUPPORT_MODULES:
-        src = src_hooks_dir / fname
-        if src.exists():
-            shutil.copy2(src, installed_hooks_dir / fname)
-            copied += 1
-        else:
-            print(f"[WARN] Hook source missing, skipped: {src}")
-
-    for fname in RETIRED_HOOK_SCRIPTS:
-        stale = installed_hooks_dir / fname
-        if stale.exists():
-            stale.unlink()
-            print(f"[OK] Removed retired hook: {stale.name}")
-
-    print(f"[OK] Hook scripts copied ({copied}/{len(HOOK_SCRIPTS) + len(HOOK_SUPPORT_MODULES)})"
-          f" → {installed_hooks_dir}")
-    return copied
+def hook_release(project_root: Path):
+    """The hook files this checkout installs as one version: the entries and the modules they load."""
+    return _hook_versions().Release.from_folder(project_root / "plugin" / "hooks", HOOK_SCRIPTS + HOOK_SUPPORT_MODULES,
+                                                HOOK_SCRIPTS, source_version(project_root))
 
 
 def _quoted(value: Path | str) -> str:
@@ -375,75 +384,191 @@ def hook_command(script: str, arg: str = "") -> str:
     spelled by the path section (``${CLAUDE_CONFIG_DIR:-...}`` on POSIX, the
     absolute path on Windows). Byte-identical to auto_install's commands, so the
     plugin self-heal path and this installer can never double-register the chain.
+    The commands never change with a version: the stub under each name runs the
+    version CURRENT names.
     """
     command = f"{_quoted(sys.executable)} {_quoted(_hook_core().cc_main_chain_command_dir() + '/' + script)}"
     return f"{command} {arg}" if arg else command
 
 
-def _drop_our_hooks(existing_hooks: dict) -> int:
-    """Remove every hook entry this installer owns (stale matchers/timeouts/retired hooks); returns how many."""
-    removed = 0
-    for event in list(existing_hooks):
-        surviving_groups = []
-        for group in existing_hooks.get(event) or []:
-            kept = [h for h in group.get("hooks", []) if not _is_our_hook(h.get("command", ""))]
-            removed += len(group.get("hooks", [])) - len(kept)
-            if kept:
-                surviving_groups.append({**group, "hooks": kept})
-        if surviving_groups:
-            existing_hooks[event] = surviving_groups
+class ChainUpdate:
+    """One config folder's hook chain on its way to this checkout's version (design §3.5)."""
+
+    def __init__(self, project_root: Path) -> None:
+        core = _hook_core()
+        self.config = core.cc_config_dir()
+        self.chain = core.cc_main_chain_dir()
+        self.release = hook_release(project_root)
+        self.owner = {"installed_by": "source", "baseline": str(project_root), "version": self.release.version}
+        self.plan = _hook_versions().plan(self.config, self.chain, self.release, installed_by="source",
+                                          known=(*HOOK_SUPPORT_MODULES, *PLUGIN_CHAIN_FILES),
+                                          retired=RETIRED_HOOK_SCRIPTS)
+        self.done = None
+
+    def prepare(self) -> bool:
+        """Steps 0 to 3: the version folder, the new stubs, the owner record; nothing that runs changes yet."""
+        if self.plan.refusal:
+            _fail(f"Hook chain not installed: {self.plan.refusal}")
+            return False
+        try:
+            self.done = _hook_versions().prepare(self.plan, owner=self.owner)
+        except (OSError, RuntimeError) as exc:
+            _fail(f"Hook chain not installed: {exc} (CURRENT was not switched; the previous version keeps running)")
+            return False
+        return True
+
+    def switch(self) -> bool:
+        """Step 4: CURRENT names the new version (one atomic replace); False when it was not switched."""
+        try:
+            _hook_versions().commit(self.plan, self.done)
+        except (OSError, RuntimeError) as exc:
+            _fail(f"Hook chain not switched: {exc} (the previous version keeps running)")
+            return False
+        files = len(self.release.files)
+        if self.plan.legacy is not None:
+            print(f"[OK] Migrated the hook chain to versioned layout: {len(self.plan.legacy.files)} existing "
+                  f"files kept as versions/{self.plan.legacy.name}/ (rollback target)")
+        if self.plan.switch:
+            print(f"[OK] Hook chain: {self.plan.current or 'none'} -> {self.plan.name} ({files} files"
+                  f"{'; previous kept' if self.plan.previous else ''}) in {self.chain}")
         else:
-            del existing_hooks[event]
-    return removed
+            print(f"[OK] Hook chain: {self.plan.name} already current ({files} files) in {self.chain}")
+        for line in self.done.kept:
+            print(f"[KEEP] {line}")
+        return True
+
+    def finish(self) -> None:
+        """Steps 5 and 7: the registration, then the old versions."""
+        if register_settings():
+            removed = _hook_versions().prune(self.config, self.chain)
+            for line in removed.kept:
+                print(f"[KEEP] {line}")
+            if removed.versions:
+                print(f"[OK] Removed {len(removed.versions)} old "
+                      f"version{'s' if len(removed.versions) > 1 else ''}: {', '.join(removed.versions)}")
+
+
+def _surface_commands() -> list[tuple[str, str, list[tuple[str, int]]]]:
+    return [(event, matcher, [(hook_command(script, arg), timeout) for script, arg, timeout in entries])
+            for event, matcher, entries in HOOK_SURFACE]
+
+
+def register_settings() -> bool:
+    """Step 5: rebuild this installer's entries in settings.json (§3.8); False when it was not written as needed.
+
+    Our own entries are rebuilt from HOOK_SURFACE on every run (a matcher or timeout
+    change lands, retired hooks disappear, absolute-path commands of older installs
+    become the ``${CLAUDE_CONFIG_DIR:-...}`` form); every hook we do not own stays where
+    it was. An unreadable settings.json is never rewritten; one at the user's link is
+    not written either, and what to add by hand is printed instead.
+    """
+    hv = _hook_versions()
+    config = _hook_core().cc_config_dir()
+    surface, counts = _surface_commands(), {}
+
+    def change(settings: dict) -> dict:
+        merged, counts["added"], dropped = hv.merge_registration(settings, surface, _is_our_hook)
+        counts["removed"] = len(dropped)
+        return merged
+
+    outcome = hv.update_json(config, config / "settings.json", change, key="hooks", backup=hv.backup_suffix(),
+                             manual=lambda _old, new: json.dumps({"hooks": new.get("hooks", {})}, indent=2,
+                                                                 ensure_ascii=False))
+    hooks = sum(len(entries) for _e, _m, entries in HOOK_SURFACE)
+    if outcome.state == "unchanged":
+        print(f"[OK] Registration unchanged ({hooks} hooks) in {outcome.path}")
+    elif outcome.state == "written":
+        print(f"[OK] Registered {hooks} hook(s) across {len({e for e, _m, _x in HOOK_SURFACE})} event(s) into "
+              f"{outcome.path} (replaced {counts['removed']} previous entr{'y' if counts['removed'] == 1 else 'ies'}"
+              f"{f'; backup {outcome.backup.name}' if outcome.backup else ''})")
+    elif outcome.state == "linked":
+        _fail(outcome.reason)
+        print("       Put this hooks section into the file it points to (replacing the ai-team-os entries):")
+        print(outcome.manual)
+        return False
+    else:
+        _fail(f"Hooks not registered: {outcome.reason}")
+        return False
+    return True
 
 
 def register_hooks(project_root: Path) -> None:
-    """Copy hook scripts to the config folder's hooks/ai-team-os/, register them, and record the owner.
+    """Install this checkout's hook chain into the config folder and register it (design §3.5, one root).
 
-    Our own entries are rebuilt from HOOK_SURFACE on every run (so a matcher or
-    timeout change actually lands, retired hooks disappear, and absolute-path
-    commands of older installs become the ``${CLAUDE_CONFIG_DIR:-...}`` form);
-    every hook we do not own is left exactly where it was. The chain is then
-    marked as this source install's (``.chain-owner.json``), which is what tells
-    a source chain from a plugin's (docs/config-dir-compat-design.md §4.3).
+    The name and signature are what earlier releases' updaters call after pulling
+    (v1.17.1's update.py, still in memory, calls register_hooks(project_root)). The
+    files land in a new version folder, CURRENT is switched in one atomic replace,
+    the registration is rebuilt, and only then are old versions removed. The chain's
+    owner record says it is this source install's.
     """
-    copy_hook_scripts(project_root)
+    update = ChainUpdate(project_root)
+    if update.prepare() and update.switch():
+        update.finish()
 
-    core = _hook_core()
-    hooks_dir = core.cc_main_chain_dir()
-    settings_path = core.cc_config_dir() / "settings.json"
-    settings_path.parent.mkdir(parents=True, exist_ok=True)
-    settings = _read_json(settings_path)
-    existing_hooks: dict = settings.setdefault("hooks", {})
-    removed = _drop_our_hooks(existing_hooks)
 
-    added = 0
-    for event, matcher, entries in HOOK_SURFACE:
-        entries = [e for e in entries if (hooks_dir / e[0]).exists()]
-        if not entries:
+def source_config_dirs(project_root: Path) -> list[Path]:
+    """Design D3: the config folders an update switches, this session's first.
+
+    Every other config folder the install registry says this checkout installed, kept
+    only when its owner record on disk still says so (source, this checkout): a record
+    is history, the folder may have moved or been taken over since.
+    """
+    core, hv = _hook_core(), _hook_versions()
+    found = [core.cc_config_dir()]
+    for record in core.install_records():
+        folder = record.get("config_dir")
+        if (record.get("host"), record.get("kind"), record.get("baseline")) != ("cc", "source", str(project_root)) \
+                or not isinstance(folder, str) or not os.path.isdir(folder):
             continue
-        event_list: list = existing_hooks.setdefault(event, [])
-        target_group = next((g for g in event_list if g.get("matcher", "") == matcher), None)
-        if target_group is None:
-            target_group = {"matcher": matcher, "hooks": []} if matcher else {"hooks": []}
-            event_list.append(target_group)
-        for script, arg, timeout in entries:
-            target_group.setdefault("hooks", []).append({
-                "type": "command",
-                "command": hook_command(script, arg),
-                "timeout": timeout,
-            })
-            added += 1
+        token = core.bind_cc_config_dir(Path(folder))
+        try:
+            owner = hv.owner_record(Path(folder), core.cc_main_chain_dir())
+        finally:
+            core.unbind_cc_config_dir(token)
+        if (owner.get("installed_by"), owner.get("baseline")) == ("source", str(project_root)) \
+                and all(not os.path.samefile(folder, known) for known in found if os.path.isdir(known)):
+            found.append(Path(folder))
+    return found
 
-    settings_path.write_text(
-        json.dumps(settings, indent=2, ensure_ascii=False),
-        encoding="utf-8",
-    )
-    events = len({event for event, _m, _e in HOOK_SURFACE})
-    print(f"[OK] Registered {added} hook(s) across {events} event(s) into {settings_path}"
-          f" (replaced {removed} previous entr{'y' if removed == 1 else 'ies'})")
-    owner = core.write_chain_owner("source", baseline=str(project_root), version=source_version(project_root))
-    print(f"[OK] Main chain owner recorded: source → {owner}")
+
+def switch_hook_chains(project_root: Path, folders: list[Path]) -> dict[Path, ChainUpdate]:
+    """Design D3: prepare every folder's chain first (steps 0 to 3), then switch them one after another.
+
+    The time folders sharing one data directory run different versions shrinks from
+    whole installs to a few file replaces. Returns the chains that were switched; the
+    caller then finishes each (registration, assets, cleanup) with that folder selected.
+    """
+    prepared = {}
+    for folder in folders:
+        apply_config_dir(str(folder))
+        update = ChainUpdate(project_root)
+        if update.prepare():
+            prepared[folder] = update
+    switched = {}
+    for folder, update in prepared.items():
+        apply_config_dir(str(folder))
+        if update.switch():
+            switched[folder] = update
+    if len(folders) > 1:
+        print(f"[OK] Switched {len(switched)}/{len(folders)}")
+    return switched
+
+
+def rollback_hooks() -> bool:
+    """``--rollback``: point this config folder's hook chain back at its previous version (design D5)."""
+    hv, core = _hook_versions(), _hook_core()
+    config, chain = core.cc_config_dir(), core.cc_main_chain_dir()
+    try:
+        before, after = hv.rollback(config, chain)
+    except (OSError, RuntimeError) as exc:
+        print(f"[FAIL] {exc}")
+        return False
+    print(f"[OK] Hook chain rolled back: {before} -> {after}")
+    manifest = hv.read_manifest(config, chain, before)
+    print(f"[WARN] Skills, commands, agent templates and the aiteam package are still "
+          f"{manifest.version if manifest else before}. For a full rollback: check out the old version, "
+          "then run python3 install.py --update --offline")
+    return True
 
 
 def copy_agent_templates(project_root: Path, overwrite: bool | None = None) -> list:
@@ -469,7 +594,6 @@ def copy_agent_templates(project_root: Path, overwrite: bool | None = None) -> l
     Returns the classified copies (aiteam.services.agent_template_ledger.InstalledCopy).
     """
     ledgers = _template_ledger()
-    managed = ledgers.managed_paths  # every write and delete: nothing at or under a link
     tree = ledgers.shipped_tree(project_root / "plugin")  # the templates this installer's own tree ships
     config = _config_dir()
     dst_agents = config / "agents"
@@ -482,19 +606,33 @@ def copy_agent_templates(project_root: Path, overwrite: bool | None = None) -> l
         print(f"[WARN] {exc}: installing missing templates only, replacing and removing nothing")
         ledger = ledgers.Ledger({}, {})
     copies = ledgers.classify(dst_agents, tree.agents, ledger, root=config)
+    _apply_copies(config, copies, "Agent templates", dst_agents, "agent template(s)")
+    return copies
+
+
+def _apply_copies(config: Path, copies: list, label: str, where: Path, noun: str) -> None:
+    """Design §10.4 B, install column: each classified copy's state to its action, then what stays and a tally.
+
+    Missing and older OS versions are written, a retired one still in OS bytes is removed
+    (with a skill folder it emptied); everything else is named and left as it is. Every
+    write and delete goes through managed_paths: nothing at or under a link.
+    """
+    ledgers = _template_ledger()
+    managed = ledgers.managed_paths
     state = ledgers.CopyState
-    for copy in copies:  # design §10.4 B: state to action, nothing else looked at here
+    for copy in copies:  # state to action, nothing else looked at here
         if copy.state in (state.MISSING, state.STALE):
             managed.copy_file(config, copy.shipped, copy.installed)
         elif copy.state is state.RETIRED:
             managed.unlink(config, copy.installed)
-    for tag, text in ledgers.kept_lines(copies):
+            for parent in copy.installed.relative_to(config).parents[:-2]:  # a skill's emptied folders
+                managed.remove_empty_dir(config, config / parent)
+    for tag, text in ledgers.kept_lines(copies, noun):
         print(f"[{tag}] {text}")
     tally = ledgers.counts(copies)
-    print(f"[OK] Agent templates → {dst_agents}: {tally['missing']} installed, {tally['stale']} refreshed, "
+    print(f"[OK] {label} → {where}: {tally['missing']} installed, {tally['stale']} refreshed, "
           f"{tally['current']} current, {tally['retired']} retired removed, "
           f"{tally['modified'] + tally['retired_modified'] + tally['linked'] + tally['unknown']} left as they are")
-    return copies
 
 
 def _template_check(project_root: Path, config: Path) -> tuple[str, bool, bool]:
@@ -521,115 +659,55 @@ def _template_check(project_root: Path, config: Path) -> tuple[str, bool, bool]:
     return label, missing == 0, bool(missing) or not aside
 
 
-def copy_skills(project_root: Path, overwrite: bool = False) -> None:
-    """Copy plugin/skills/<name>/ trees to the config folder's skills/<name>/.
+def _sync_assets(project_root: Path, folder: str, label: str) -> list:
+    """Bring the config folder's copies of one kind of fixed-path asset in line with plugin/, by the asset ledger.
 
-    CC discovers user-level skills at <config folder>/skills/<name>/SKILL.md, so each
-    skill is a whole directory (SKILL.md plus nested resources like templates/).
-    We copy the tree recursively. Without this, uninstalling the plugin drops the
-    /os-* skills entirely on independent installs (they were never distributed).
-
-    Args:
-        project_root: Root directory of the ai-team-os project.
-        overwrite: When True (update mode), refresh files in existing skill dirs.
-                   When False (fresh install), skip skills whose dir already exists
-                   (never clobber a user-customized skill).
+    Design D6 (docs/atomic-install-design.md §3.7): skills, commands and loop.md are
+    found by Claude Code at fixed paths, so they are written file by file, by the same
+    action table as the agent templates: missing installed, an older OS version
+    refreshed, the current one left alone, a retired one still in OS bytes removed;
+    anything else under a shipped name (edited, the user's own file, a link, a folder)
+    kept and named. Without a readable ledger only missing files are installed.
+    ``folder``: "skills/", "commands/" or "loop.md" (the path prefix under the config folder).
     """
-    src_skills = project_root / "plugin" / "skills"
-    dst_skills = _config_dir() / "skills"
-
-    if not src_skills.exists():
-        print("[SKIP] No skills found in plugin/skills/")
-        return
-
-    dst_skills.mkdir(parents=True, exist_ok=True)
-    copied = 0
-    skipped = 0
-
-    for skill_dir in sorted(p for p in src_skills.iterdir() if p.is_dir()):
-        dst = dst_skills / skill_dir.name
-        if dst.exists() and not overwrite:
-            skipped += 1
-            continue
-        # dirs_exist_ok merges on update: our files overwrite, user-added files stay.
-        shutil.copytree(skill_dir, dst, dirs_exist_ok=True)
-        copied += 1
-
-    if overwrite:
-        print(f"[OK] Skills: {copied} refreshed → {dst_skills}")
-    else:
-        print(f"[OK] Skills: {copied} copied, {skipped} already existed (skipped)")
+    ledgers = _template_ledger()
+    config = _config_dir()
+    try:
+        ledger = ledgers.load(project_root / "plugin" / ledgers.ASSET_LEDGER_IN_PLUGIN)
+    except ledgers.LedgerError as exc:
+        print(f"[WARN] {exc}: installing missing {label} only, replacing and removing nothing")
+        ledger = ledgers.Ledger({}, {})
+    copies = [copy for copy in ledgers.classify_assets(config, project_root / "plugin", ledger)
+              if copy.name.startswith(folder)]
+    _apply_copies(config, copies, label.capitalize(), config / folder.rstrip("/"), label)
+    return copies
 
 
-def copy_commands(project_root: Path, overwrite: bool = False) -> None:
-    """Copy plugin/commands/*.md to the config folder's commands/.
+def copy_skills(project_root: Path, overwrite: bool = False) -> list:
+    """The config folder's skills/<name>/ trees (Claude Code reads <config>/skills/<name>/SKILL.md), by the ledger.
 
-    CC discovers user-level slash commands at <config folder>/commands/*.md. Without
-    this, the /os-* commands vanish when the plugin is uninstalled on independent
-    installs (they were never distributed by the source installer).
-
-    Args:
-        project_root: Root directory of the ai-team-os project.
-        overwrite: When True (update mode), overwrite existing command files.
-                   When False (fresh install), skip existing files.
+    ``overwrite`` is accepted and ignored: first install and update follow the same
+    ownership rule (earlier releases' updaters pass ``overwrite=True``).
     """
-    src_commands = project_root / "plugin" / "commands"
-    dst_commands = _config_dir() / "commands"
-
-    if not src_commands.exists():
-        print("[SKIP] No commands found in plugin/commands/")
-        return
-
-    dst_commands.mkdir(parents=True, exist_ok=True)
-    copied = 0
-    skipped = 0
-
-    for command in sorted(src_commands.glob("*.md")):
-        dst = dst_commands / command.name
-        if dst.exists() and not overwrite:
-            skipped += 1
-        else:
-            shutil.copy2(command, dst)
-            copied += 1
-
-    for fname in RETIRED_COMMAND_FILES:
-        stale = dst_commands / fname
-        if stale.exists():
-            stale.unlink()
-            print(f"[OK] Removed retired command: {stale.name}")
-
-    if overwrite:
-        print(f"[OK] Commands: {copied} refreshed → {dst_commands}")
-    else:
-        print(f"[OK] Commands: {copied} copied, {skipped} already existed (skipped)")
+    return _sync_assets(project_root, "skills/", "skill file(s)")
 
 
-def install_loop_md(project_root: Path) -> None:
-    """Install the OS `/loop` maintenance prompt to the config folder's loop.md (idempotent).
+def copy_commands(project_root: Path, overwrite: bool = False) -> list:
+    """The config folder's commands/*.md (Claude Code's user-level slash commands), by the ledger.
 
-    session_bootstrap.py tells every session the maintenance prompt lives in its
-    config folder's loop.md, so a source install must actually write it (previously only
-    the now-deprecated scripts/install.py did — this is the surviving single path).
-    Installed at user level so bare `/loop` picks it up in any project. If the
-    destination exists without our sentinel it is treated as user-customized and
-    left untouched.
+    A command retired from plugin/commands is removed while it still holds bytes the OS
+    shipped. ``overwrite`` is accepted and ignored, as for ``copy_skills``.
     """
-    src = project_root / "plugin" / "loop.md"
-    dst = _config_dir() / "loop.md"
+    return _sync_assets(project_root, "commands/", "command(s)")
 
-    if not src.is_file():
-        print(f"[WARN] loop.md template missing at {src}")
-        return
 
-    if dst.exists():
-        existing = dst.read_text(encoding="utf-8", errors="replace")
-        if LOOP_TEMPLATE_SENTINEL not in existing:
-            print(f"[SKIP] {dst} exists and looks user-customized - left untouched")
-            return
+def install_loop_md(project_root: Path) -> list:
+    """The OS ``/loop`` maintenance prompt in the config folder's loop.md, by the ledger.
 
-    dst.parent.mkdir(parents=True, exist_ok=True)
-    dst.write_text(src.read_text(encoding="utf-8"), encoding="utf-8")
-    print(f"[OK] /loop maintenance prompt → {dst}")
+    session_bootstrap.py tells every session the maintenance prompt lives in its config
+    folder's loop.md. A loop.md the user changed (sentinel line or not) is kept and named.
+    """
+    return _sync_assets(project_root, "loop.md", "/loop prompt(s)")
 
 
 # Plugin identity as it appears in CC's own records: the key is
@@ -703,21 +781,31 @@ def _register_with_cli(mcp_entry: dict) -> bool:
     return result.returncode == 0
 
 
+def _merge_server(path: Path, root: Path, mcp_entry: dict) -> object:
+    """Merge our server into ``mcpServers`` of one JSON registration file (§3.8); hook_versions.Updated."""
+    def change(document: dict) -> dict:
+        document["mcpServers"] = {**(document.get("mcpServers") or {}), MCP_SERVER_NAME: mcp_entry}
+        return document
+
+    def manual(_old: dict, _new: dict) -> str:
+        return json.dumps({"mcpServers": {MCP_SERVER_NAME: mcp_entry}}, indent=2, ensure_ascii=False)
+
+    return _hook_versions().update_json(root, path, change, key="mcpServers", manual=manual)
+
+
 def _write_global_mcp(global_config: Path, mcp_entry: dict) -> None:
-    """Add the server to the global config file directly (merging; an unparsable file is left alone)."""
+    """Add the server to the global config file directly (merging; an unreadable file or a link is left alone)."""
     try:
-        claude_json = json.loads(global_config.read_text(encoding="utf-8")) if global_config.exists() else {}
-        if not isinstance(claude_json, dict):
-            raise ValueError("not a JSON object")
-        servers = claude_json.setdefault("mcpServers", {})
-        if not isinstance(servers, dict):
-            raise ValueError("mcpServers is not a JSON object")
-        servers[MCP_SERVER_NAME] = mcp_entry
-        global_config.parent.mkdir(parents=True, exist_ok=True)
-        global_config.write_text(json.dumps(claude_json, indent=2, ensure_ascii=False), encoding="utf-8")
+        outcome = _merge_server(global_config, global_config.parent, mcp_entry)
+    except OSError as exc:
+        print(f"[WARN] Could not register global MCP in {global_config}: {exc}")
+        return
+    if outcome.state in ("written", "unchanged"):
         print(f"[OK] Registered global MCP in {global_config}")
-    except (OSError, ValueError) as e:
-        print(f"[WARN] Could not register global MCP in {global_config}: {e}")
+    else:
+        print(f"[WARN] Could not register global MCP: {outcome.reason}")
+        if outcome.manual:
+            print(f"       Add this to the file it points to:\n{outcome.manual}")
 
 
 def register_global_mcp(project_root: Path, *, force: bool = False) -> None:
@@ -768,21 +856,24 @@ def register_global_mcp(project_root: Path, *, force: bool = False) -> None:
 
 
 def _write_project_mcp_json(project_root: Path) -> None:
-    """Write project-level .mcp.json as fallback when global registration fails."""
+    """Merge our server into the checkout's .mcp.json as fallback when global registration fails (§3.8).
+
+    Only our ``mcpServers`` key is written; whatever else the file holds stays.
+    """
     mcp_json = project_root / ".mcp.json"
-    config = {
-        "mcpServers": {
-            MCP_SERVER_NAME: {
-                # sys.executable, not bare "python": this fallback fires exactly when
-                # global registration failed — don't stack a venv-hijack risk on top (e2d0fbb).
-                "command": sys.executable,
-                "args": ["-m", "aiteam.mcp.server"],
-                "cwd": str(project_root).replace("\\", "/"),
-            }
-        }
-    }
-    mcp_json.write_text(json.dumps(config, indent=2), encoding="utf-8")
-    print(f"[OK] Generated project-level .mcp.json at {mcp_json}")
+    # sys.executable, not bare "python": this fallback fires exactly when
+    # global registration failed — don't stack a venv-hijack risk on top (e2d0fbb).
+    entry = {"command": sys.executable, "args": ["-m", "aiteam.mcp.server"],
+             "cwd": str(project_root).replace("\\", "/")}
+    try:
+        outcome = _merge_server(mcp_json, project_root, entry)
+    except OSError as exc:
+        print(f"[WARN] Could not write {mcp_json}: {exc}")
+        return
+    if outcome.state in ("written", "unchanged"):
+        print(f"[OK] Project-level .mcp.json at {mcp_json} registers {MCP_SERVER_NAME}")
+    else:
+        print(f"[WARN] Project-level .mcp.json not written: {outcome.reason}")
 
 
 def verify_installation(project_root: Path) -> bool:
@@ -792,22 +883,6 @@ def verify_installation(project_root: Path) -> bool:
 
     core = _hook_core()
     config = core.cc_config_dir()
-
-    # Skills / commands: derive expected names from the plugin source (source of
-    # truth) and confirm each landed in the user-level dir. Deriving avoids a
-    # hardcoded list drifting out of sync when assets are added/removed.
-    skills_ok, skills_detail = _verify_assets_present(
-        project_root / "plugin" / "skills",
-        config / "skills",
-        lambda p: [d.name for d in p.iterdir() if d.is_dir()],
-        lambda dst, name: (dst / name / "SKILL.md").exists(),
-    )
-    commands_ok, commands_detail = _verify_assets_present(
-        project_root / "plugin" / "commands",
-        config / "commands",
-        lambda p: [f.name for f in p.glob("*.md")],
-        lambda dst, name: (dst / name).exists(),
-    )
 
     settings_path = config / "settings.json"
     has_hooks = bool(_read_json(settings_path).get("hooks"))
@@ -842,10 +917,9 @@ def verify_installation(project_root: Path) -> bool:
         (mcp_source_label, one_mcp_source, False),
         ("Project .mcp.json (fallback)", has_project_mcp, False),
         _template_check(project_root, config),
-        (f"{config / 'skills'}/ ({skills_detail})", skills_ok, True),
-        (f"{config / 'commands'}/ ({commands_detail})", commands_ok, True),
-        (f"{config / 'loop.md'} (/loop prompt)", (config / "loop.md").exists(), True),
+        _asset_check(project_root, config),
         (f"{settings_path} hooks", has_hooks, True),
+        _chain_check(project_root),
         (f"Main chain owner {core.CHAIN_OWNER_FILE} (source)", owner.get("installed_by") == "source", True),
         ("Hook scripts (plugin/hooks/)", (project_root / "plugin" / "hooks" / "send_event.py").exists(), True),
         ("Python package (aiteam) from this checkout", package_problem(project_root) is None, True),
@@ -866,26 +940,45 @@ def verify_installation(project_root: Path) -> bool:
     return all_ok
 
 
-def _verify_assets_present(src_dir: Path, dst_dir: Path, list_expected, is_present):
-    """Confirm every asset the source ships also landed under dst_dir.
+def _asset_check(project_root: Path, config: Path) -> tuple[str, bool, bool]:
+    """verify_installation's (label, ok, required) for skills, commands and loop.md: the installer's own states.
 
-    Args:
-        src_dir: Plugin source directory (source of truth for expected names).
-        dst_dir: User-level install directory to check.
-        list_expected: callable(src_dir) -> list[str] of expected asset names.
-        is_present: callable(dst_dir, name) -> bool, True if the asset is installed.
-
-    Returns:
-        (ok, detail) where ok is True when all expected assets are present and
-        detail is a short "<present>/<expected> present" string for the report.
+    A shipped file that is missing fails the install; one the installer left alone (the
+    user's edit, link or unreadable file) is named and only warned about.
     """
-    if not src_dir.exists():
-        return True, "no source"
-    expected = list_expected(src_dir)
-    if not expected:
-        return True, "none to install"
-    present = sum(1 for name in expected if is_present(dst_dir, name))
-    return present == len(expected), f"{present}/{len(expected)} present"
+    ledgers = _template_ledger()
+    try:
+        ledger = ledgers.load(project_root / "plugin" / ledgers.ASSET_LEDGER_IN_PLUGIN)
+    except ledgers.LedgerError as exc:
+        return f"Skills, commands and loop.md: {exc}", False, True
+    copies = [copy for copy in ledgers.classify_assets(config, project_root / "plugin", ledger)
+              if copy.shipped is not None]
+    state = ledgers.CopyState
+    missing = [copy for copy in copies if copy.state is state.MISSING]
+    aside = [copy for copy in copies if copy.state in (state.LINKED, state.UNKNOWN, state.MODIFIED)]
+    label = f"{config}/ skills, commands and loop.md ({len(copies) - len(missing)}/{len(copies)} present)"
+    if missing:
+        label += "; missing: " + ", ".join(copy.name for copy in missing[:5])
+    if aside:
+        label += "; left alone: " + "; ".join(text for _tag, text in ledgers.kept_lines(aside, "file(s)"))
+    return label, not missing and not aside, bool(missing)
+
+
+def _chain_check(project_root: Path) -> tuple[str, bool, bool]:
+    """verify_installation's (label, ok, required) for the hook chain: CURRENT names this checkout's whole version."""
+    hv, core = _hook_versions(), _hook_core()
+    status = hv.current(core.cc_config_dir(), core.cc_main_chain_dir())
+    label = f"Hook chain {core.cc_main_chain_dir()} ({status.name or status.layout}"
+    try:
+        expected = hook_release(project_root).name
+    except OSError as exc:
+        return f"{label}): this checkout's hook files cannot be read ({exc})", False, True
+    if status.name and status.name != expected:
+        label += f", this checkout is {expected}"
+    label += f"; previous {status.previous})" if status.previous else ")"
+    if status.problems:
+        label += ": " + "; ".join(map(str, status.problems[:5]))
+    return label, status.whole and status.name == expected, True
 
 
 # 依赖名 → import 名。通用规则是"剥掉 extras 与版本规格、把 - 换成 _"，
@@ -1141,7 +1234,7 @@ def record_install(project_root: Path, *, migration: dict | None = None) -> None
         if migration.get("ok") and migration.get("migrated_at"):
             record["data_migrated_at"] = migration["migrated_at"]
     try:
-        print(f"[OK] Install recorded in {core.append_install_record(record)}")
+        print(f"[OK] Install recorded in {_hook_versions().append_install_record(core.os_data_dir(), record)}")
     except OSError as exc:
         print(f"[WARN] Install not recorded: {exc}")
 
@@ -1195,6 +1288,12 @@ def main():
         action="store_true",
         help="With --update: do not pull code or install packages; refresh from this checkout as it is",
     )
+    parser.add_argument(
+        "--rollback",
+        action="store_true",
+        help=("Point the config folder's hook chain back at its previous version and stop there (skills, "
+              "commands, templates and the package stay); a full rollback is the old checkout's --update --offline"),
+    )
     args = parser.parse_args()
     if (args.no_migrate_data or args.offline) and not args.update:
         parser.error("--no-migrate-data and --offline go with --update")
@@ -1202,7 +1301,11 @@ def main():
         if args.update or args.config_dir or args.force_mcp:
             parser.error("--package goes alone")
         sys.exit(0 if install_python_package(Path(__file__).resolve().parent) else 1)
+    if args.rollback and (args.update or args.package or args.force_mcp):
+        parser.error("--rollback goes alone (with --config-dir at most)")
     apply_config_dir(args.config_dir)
+    if args.rollback:
+        sys.exit(0 if rollback_hooks() else 1)
 
     if args.update:
         # Delegate to the dedicated update script
@@ -1217,8 +1320,8 @@ def main():
             sys.exit(1)
         update_mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(update_mod)  # type: ignore[union-attr]
-        update_mod.run_update(Path(__file__).resolve().parent, migrate_data=not args.no_migrate_data,
-                              offline=args.offline)
+        update_mod.run_update(Path(__file__).resolve().parent, config_dir=args.config_dir,
+                              migrate_data=not args.no_migrate_data, offline=args.offline)
         return
 
     print("=" * 50)
@@ -1295,7 +1398,7 @@ def main():
 
     # 9. Record the install, then verify it
     record_install(project_root)
-    if not verify_installation(project_root):
+    if not verify_installation(project_root) or FAILED:
         print()
         print("[FAIL] Installation incomplete: fix the [FAIL] items above, then run python3 install.py again.")
         sys.exit(1)

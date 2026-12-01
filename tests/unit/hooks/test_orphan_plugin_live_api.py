@@ -1,13 +1,15 @@
 """A surviving API cannot make a removed plugin's global hooks usable.
 
-Run the distributed scripts from a throwaway installed chain, with isolated
-HOME/config and a real temporary HTTP listener. No host settings or shared
-service are changed; the HTTP fake validates production pending schemas.
+Run the distributed scripts from a throwaway chain the plugin's own self-heal
+installed (auto_install._sync_main_chain: version folder, CURRENT, entry stubs,
+owner record), with isolated HOME/config and a real temporary HTTP listener. No
+host settings or shared service are changed; the HTTP fake validates production
+pending schemas.
 """
 from __future__ import annotations
 
+import importlib.util
 import json
-import shutil
 import subprocess
 import sys
 import time
@@ -22,20 +24,35 @@ E06 = "插件已卸载或停用，但全局 hook 仍在运行"
 
 
 @pytest.fixture()
-def installed(tmp_path):
+def installed(tmp_path, monkeypatch):
     home = tmp_path / "home"
     config = home / ".claude"
     chain = config / "hooks" / "ai-team-os"
-    chain.mkdir(parents=True)
-    for name in ("session_bootstrap.py", "channel_unread.py", "user_notice.py", "hook_core.py",
-                 "hook_delivery.py", "uninstall_main_chain.py"):
-        shutil.copy2(PLUGIN_HOOKS / name, chain / name)
-    _settings(config, chain)
-    # The plugin's self-heal records that it installed the chain (auto_install._mark_plugin_chain);
-    # without that marker nothing is judged an orphan (task b7d973fd).
+    config.mkdir(parents=True)
     data_dir(home).mkdir(parents=True, exist_ok=True)
+    _self_heal(home, monkeypatch)
+    _settings(config, chain)
+    # The older machine-wide record too (a config folder without an owner record falls back to it);
+    # without any record nothing is judged an orphan (task b7d973fd).
     (data_dir(home) / "main-chain.json").write_text(json.dumps({"installed_by": "plugin"}), encoding="utf-8")
     return home, config, chain
+
+
+def _self_heal(home: Path, monkeypatch) -> None:
+    """The plugin's session-start self-heal installs this tree's chain into ``home``'s config folder."""
+    with monkeypatch.context() as patch:
+        patch.setenv("HOME", str(home))
+        patch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+        patch.setenv("CLAUDE_PLUGIN_ROOT", str(PLUGIN_HOOKS.parent))
+        spec = importlib.util.spec_from_file_location("auto_install_for_orphan", PLUGIN_HOOKS / "auto_install.py")
+        installer = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(installer)
+        assert installer._sync_main_chain(installer._hook_core(installer._user_notice())) > 0
+
+
+def _forget_owner(chain: Path) -> None:
+    """A chain installed before owner records: only the data directory can say who installed it."""
+    (chain / ".chain-owner.json").unlink()
 
 
 def _settings(config: Path, chain: Path, *, disabled: bool = False, registered: bool = True):
@@ -136,14 +153,15 @@ def test_legitimate_owners_keep_their_online_briefing(installed, owner):
     (the default used to be "plugin", which reported a moved source install, task b7d973fd)."""
     home, config, chain = installed
     if owner == "no-marker":
+        _forget_owner(chain)
         (data_dir(home) / "main-chain.json").unlink()
     elif owner == "enabled-plugin":
         _plugin(config)
     elif owner == "source-install":
-        data_dir(home).mkdir(parents=True, exist_ok=True)
+        _forget_owner(chain)
         (data_dir(home) / "install_path.txt").write_text("/source/check-out", encoding="utf-8")
     elif owner == "source-marker":
-        data_dir(home).mkdir(parents=True, exist_ok=True)
+        _forget_owner(chain)
         (data_dir(home) / "main-chain.json").write_text(json.dumps({"installed_by": "source"}))
     else:
         _settings(config, chain, registered=False)
@@ -189,7 +207,8 @@ def test_uninstall_preview_recognizes_delivery_support_but_warns_about_foreign_f
     assert result.returncode == 0, result.stderr
     preview = json.loads(result.stdout)
     files = {item["name"]: item for item in preview["files"]}
-    assert files["hook_delivery.py"]["unrecognized"] is False
+    current = (chain / "CURRENT").read_text(encoding="utf-8").strip()
+    assert files[f"versions/{current}/hook_delivery.py"]["unrecognized"] is False
     assert files["foreign.py"]["unrecognized"] is True
     assert "hook_delivery.py" not in "\n".join(preview["warnings"])
     assert (config / "settings.json").read_bytes() == before
