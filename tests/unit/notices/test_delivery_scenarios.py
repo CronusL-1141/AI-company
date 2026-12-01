@@ -82,7 +82,7 @@ async def test_a_pending_decision_is_said_again_after_clear_and_compact_not_on_r
     """Injected: no real pending decision was ever registered on the maintainer's machine (§17.9 E08)."""
     import json
 
-    from .test_notices_api import _client
+    from .conftest import api_client
 
     work = tmp_path / "work"
     work.mkdir()
@@ -90,14 +90,14 @@ async def test_a_pending_decision_is_said_again_after_clear_and_compact_not_on_r
     (isolated_home / ".claude").mkdir(exist_ok=True)
     (isolated_home / ".claude" / "settings.json").write_text(json.dumps({"tui": "fullscreen"}))
     transcript = isolated_home / ".claude" / "projects" / "-work" / "sess.jsonl"
-    async with _client(db_url) as (client, _):
+    async with api_client(db_url) as (client, _):
         project = (await client.post("/api/projects", json={"name": "decide", "root_path": str(work)})).json()
         project_id = project["data"]["id"]
         made = await client.post("/api/leader-briefings", json={"title": "pick a db", "project_id": project_id})
         assert made.status_code in (200, 201), made.text
 
     async def fetch(event, gen, source="", emitted=()):
-        async with _client(db_url) as (client, _):  # a new app and repository each time: read from disk
+        async with api_client(db_url) as (client, _):  # a new app and repository each time: read from disk
             answer = await client.post("/api/notices/pending", json=_body(
                 event, "sess", str(work), gen, source, emitted, transcript=str(transcript)))
         await close_db()
@@ -123,7 +123,7 @@ async def test_a_pending_decision_is_said_again_after_clear_and_compact_not_on_r
     settled = await fetch("UserPromptSubmit", "3:3000", emitted=compacted["delivery_ids"])
     assert WAITING not in settled["user_text"]
 
-    async with _client(db_url) as (_, repository):
+    async with api_client(db_url) as (_, repository):
         rows = [row for row in await repository.list_notice_deliveries(session_id="sess")
                 if row.key.startswith("decisions_pending:")]
     assert sorted(row.context_gen for row in rows) == ["1:1000", "2:2000", "3:3000"]

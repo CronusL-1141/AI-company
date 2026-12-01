@@ -179,7 +179,7 @@ async def test_source_notice_persists_uses_source_steps_and_clears_after_update(
     [stored] = (await repo.list_notices(statuses=["active"], key_prefix="host_version_mismatch:"))[0]
     assert stored.host == "cc" and stored.variant == "cc_source"
     cc = await ledger.pending(repo, request(host="cc", session="c1"), registry=[])
-    assert 'OS v1.9.0 in Claude Code is older than v1.10.0' in cc.user_text
+    assert 'OS v1.9.0 in Claude Code is behind v1.10.0' in cc.user_text
     assert len(cc.delivery_ids) == 1
     assert 'python3 install.py --update' in cc.model_text
     assert 'claude plugin' not in cc.model_text

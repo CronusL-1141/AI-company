@@ -128,6 +128,7 @@ def _registry() -> tuple[Detector, ...]:
     from aiteam.services.notices.detectors.feedback_intro import FeedbackIntroDetector
     from aiteam.services.notices.detectors.host_versions import HostVersionsDetector
     from aiteam.services.notices.detectors.installed_copies import InstalledCopiesDetector
+    from aiteam.services.notices.detectors.project_agents import ProjectAgentsDetector
     from aiteam.services.notices.detectors.registration import RegistrationDetector
     from aiteam.services.notices.detectors.release import ReleaseDetector
     from aiteam.services.notices.detectors.sync_identity import SyncIdentityDetector
@@ -146,6 +147,7 @@ def _registry() -> tuple[Detector, ...]:
         AssetBackupDetector(),
         SyncIdentityDetector(),
         FeedbackIntroDetector(),
+        ProjectAgentsDetector(),
     )
 
 

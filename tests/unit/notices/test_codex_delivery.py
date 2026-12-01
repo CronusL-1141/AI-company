@@ -96,7 +96,7 @@ def test_inline_count_fits_without_truncating_upgrade_command(language):
                           params={"ver":"v12345678901", "old":"v12345678901", "url":""}, pending_count=9999)
     assert "python3 scripts/codex_adapter.py upgrade" in result.line
     assert display_width(result.line) <= 160
-    assert "9999" in result.line
+    assert "99+" in result.line and "9999" not in result.line, "the count is capped (§4.2)"
 
 
 async def test_concurrent_first_turn_never_claims_a_notice_twice(repo):
@@ -111,17 +111,17 @@ async def test_concurrent_first_turn_never_claims_a_notice_twice(repo):
 
 
 async def test_pending_returns_persisted_project_binding_after_reopen(tmp_path):
-    from .test_notices_api import _client
+    from .conftest import api_client
 
     db_url = f"sqlite+aiosqlite:///{tmp_path / 'binding.db'}"
     work = tmp_path / "work"
     work.mkdir()
-    async with _client(db_url) as (client, _):
+    async with api_client(db_url) as (client, _):
         created = await client.post("/api/projects", json={"name": "binding", "root_path": str(work)})
         assert created.status_code in (200, 201), created.text
         project_id = created.json()["data"]["id"]
     await close_db()
-    async with _client(db_url) as (client, _):
+    async with api_client(db_url) as (client, _):
         response = await client.post("/api/notices/pending", json={
             "host": "codex", "event": "UserPromptSubmit", "session_id": "binding-session",
             "cwd": str(work), "reader": "leader-codex",

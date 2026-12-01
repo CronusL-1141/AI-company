@@ -10,7 +10,7 @@ import pytest
 
 from aiteam.storage.connection import close_db
 
-from .test_notices_api import _client
+from .conftest import api_client
 
 CHANNEL = "team:bridge"
 PROJECT = "p1"
@@ -55,13 +55,13 @@ async def _ack(client, reader: str, last_read_at: str) -> None:
 
 async def _read_back(db_url: str, key: str) -> dict:
     await close_db()
-    async with _client(db_url) as (client, _repo):
+    async with api_client(db_url) as (client, _repo):
         return (await client.get(f"/api/notices/{key}")).json()["notice"]
 
 
 @pytest.mark.parametrize(("host", "reader"), READERS)
 async def test_reading_every_mention_clears_the_notice(db_url, host, reader):
-    async with _client(db_url) as (client, _repo):
+    async with api_client(db_url) as (client, _repo):
         first = await _mention(client, reader, "请复核 M1")
         last = await _mention(client, reader, "还有 M2")
         assert "(2 new)" in (await _prompt(client, host, reader))["user_text"]
@@ -77,6 +77,6 @@ async def test_reading_every_mention_clears_the_notice(db_url, host, reader):
         await _ack(client, reader, first)
     partial = await _read_back(db_url, key)
     assert partial["status"] == "active" and partial["params"]["n"] == 1
-    async with _client(db_url) as (client, _repo):
+    async with api_client(db_url) as (client, _repo):
         await _ack(client, reader, last)
     assert (await _read_back(db_url, key))["status"] == "cleared"

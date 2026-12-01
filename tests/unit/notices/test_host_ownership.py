@@ -133,7 +133,7 @@ async def test_host_version_mismatch_reaches_only_the_older_side(repo, isolated_
     older, newer = (plugin, receipt) if told == "cc" else (receipt, plugin)
     shown = responses[told]
     assert len(shown.delivery_ids) == 1
-    assert f"OS v{older} in {'Claude Code' if told == 'cc' else 'Codex'} is older than v{newer}" in shown.user_text
+    assert f"OS v{older} in {'Claude Code' if told == 'cc' else 'Codex'} is behind v{newer}" in shown.user_text
     other_app = "Codex" if told == "cc" else "Claude Code"
     assert other_app not in shown.user_text, "the line speaks only of this side"
     command = ("claude plugin marketplace update ai-team-os" if told == "cc"
@@ -174,7 +174,7 @@ async def test_a_row_from_before_the_binding_reaches_neither_host(repo, isolated
     row = await repo.get_notice("host_version_mismatch:1.14.0:1.13.1")
     assert row.host == "codex" and row.params == {"mine": "v1.13.1", "other": "v1.14.0"}
     codex = await ledger.pending(repo, request(host="codex", session="x1"), registry=[])
-    assert "OS v1.13.1 in Codex is older than v1.14.0" in codex.user_text
+    assert "OS v1.13.1 in Codex is behind v1.14.0" in codex.user_text
 
 
 @pytest.mark.parametrize(("cc", "codex", "expected"), [

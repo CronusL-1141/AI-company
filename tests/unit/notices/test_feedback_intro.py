@@ -6,43 +6,15 @@ instance and repository between sessions, as test_notices_api does.
 
 from __future__ import annotations
 
-from contextlib import asynccontextmanager
-
-import httpx
 import pytest
 
-from aiteam.api import deps
-from aiteam.api.app import create_app
-from aiteam.api.event_bus import EventBus
 from aiteam.services.notices import ledger
 from aiteam.services.notices.catalog import CATALOG
 from aiteam.services.notices.detectors.feedback_intro import FeedbackIntroDetector
-from aiteam.storage.connection import close_db
-from aiteam.storage.repository import StorageRepository
+
+from .conftest import api_client
 
 ENGLISH = CATALOG["feedback_intro"].variants[""].user["en"]
-
-
-@asynccontextmanager
-async def _client(db_url: str):
-    repository = StorageRepository(db_url=db_url)
-    await repository.init_db()
-    deps._repository = repository
-    deps._event_bus = EventBus(repo=repository)
-    app = create_app()
-
-    @asynccontextmanager
-    async def no_lifespan(_app):
-        yield
-
-    app.router.lifespan_context = no_lifespan
-    try:
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
-            yield client
-    finally:
-        deps._repository = None
-        deps._event_bus = None
-    await close_db()  # the next app reads from disk
 
 
 @pytest.fixture()
@@ -66,7 +38,7 @@ def _start(host: str, session: str, emitted=()) -> dict:
 
 
 async def _session_start(db_url: str, host: str, session: str) -> dict:
-    async with _client(db_url) as client:
+    async with api_client(db_url) as (client, _repository):
         answer = (await client.post("/api/notices/pending", json=_start(host, session))).json()
         if answer["delivery_ids"]:  # the hook reports what it wrote
             await client.post("/api/notices/pending", json={
@@ -75,7 +47,7 @@ async def _session_start(db_url: str, host: str, session: str) -> dict:
 
 
 async def _status(db_url: str, key: str) -> str | None:
-    async with _client(db_url) as client:
+    async with api_client(db_url) as (client, _repository):
         response = await client.get(f"/api/notices/{key}")
     return response.json()["notice"]["status"] if response.status_code == 200 else None
 
@@ -107,7 +79,7 @@ async def test_said_when_the_group_is_added_to_the_default_profile(db_url, monke
 
 
 async def test_an_untold_line_clears_when_the_tools_go_away(db_url, monkeypatch) -> None:
-    async with _client(db_url) as client:  # found, but the hook never reported it written
+    async with api_client(db_url) as (client, _repository):  # found, but the hook never reported it written
         assert ENGLISH in (await client.post("/api/notices/pending", json=_start("cc", "s1"))).json()["user_text"]
     assert await _status(db_url, "feedback_intro:cc") == "active"
     monkeypatch.setenv("AITEAM_TOOLSETS", "default")
@@ -117,7 +89,7 @@ async def test_an_untold_line_clears_when_the_tools_go_away(db_url, monkeypatch)
 
 @pytest.mark.parametrize("source", ["resume", "fork", "clear", "compact"])
 async def test_only_a_fresh_session_start_says_it(db_url, source) -> None:
-    async with _client(db_url) as client:
+    async with api_client(db_url) as (client, _repository):
         answer = (await client.post("/api/notices/pending", json={**_start("cc", "s1"), "source": source})).json()
     assert ENGLISH not in answer["user_text"]
     assert ENGLISH in (await _session_start(db_url, "cc", "s2"))["user_text"]

@@ -8,33 +8,48 @@ to do. Test ids are the entry ids, never the texts.
 
 from __future__ import annotations
 
+import re
+from pathlib import Path
+
 import pytest
 
 from aiteam.services.notices import render
 from aiteam.services.notices.catalog import (
     CATALOG,
     CATALOG_ENTRIES,
+    CODEX_PENDING_MAX,
     DEDUP,
+    DESIGN_NUMBER,
     HOSTS,
     RENDER_AT,
+    codex_pending_suffix,
     render_entry,
 )
+from aiteam.services.notices.delivery import PUSHED
 from aiteam.types import NoticeColor, NoticeKind
 
 VARIANTS = [(entry, variant) for entry in CATALOG_ENTRIES for variant in entry.variants]
 IDS = [f"{entry.id}[{variant or 'default'}]" for entry, variant in VARIANTS]
 ENTRY_IDS = [entry.id for entry in CATALOG_ENTRIES]
 WIDE = "中"  # East Asian Width W: 2 columns
+# Codex shows one item line and appends how many others are pending (render_entry's
+# pending_count, §4.2): its widest line carries the widest suffix, the capped count ("99+").
+CODEX_PENDING_WORST = CODEX_PENDING_MAX + 1
+
+
+def _pending(entry, host: str) -> int:
+    """The pending count of a line's widest rendering: the suffix only where Codex shows the entry."""
+    return CODEX_PENDING_WORST if host == "codex" and "codex" in entry.hosts else 0
 
 
 def _params(entry, char):
     return {name: char * limit for name, limit in entry.params.items()}
 
 
-def test_thirty_two_entries_in_design_order():
+def test_thirty_three_entries_in_design_order():
     """New entries are appended, so the E numbers of existing ones never move."""
-    assert len(CATALOG_ENTRIES) == 32
-    assert len(CATALOG) == 32
+    assert len(CATALOG_ENTRIES) == 33
+    assert len(CATALOG) == 33
     assert CATALOG_ENTRIES[0].id == "api_down" and CATALOG_ENTRIES[22].id == "more_pending"
     assert CATALOG_ENTRIES[23].id == "api_starting"
     # docs/config-dir-compat-design.md §5.3 (E25-E29)
@@ -47,6 +62,8 @@ def test_thirty_two_entries_in_design_order():
     assert CATALOG_ENTRIES[30].id == "sync_identity_refused"
     # E32: feedback to the OS maintainers can be given in a session (said once per host)
     assert CATALOG_ENTRIES[31].id == "feedback_intro"
+    # E33: a project's composed agents lag behind the installed template sources (said once per set)
+    assert CATALOG_ENTRIES[32].id == "project_agents_behind"
 
 
 def test_only_the_pending_decisions_are_said_again_in_every_context():
@@ -55,6 +72,28 @@ def test_only_the_pending_decisions_are_said_again_in_every_context():
     Moving another entry to it is one word in the catalog, decided entry by entry.
     """
     assert [entry.id for entry in CATALOG_ENTRIES if entry.dedup == "per_context"] == ["decisions_pending"]
+
+
+def test_the_design_unit_table_lists_every_pushed_entry_under_its_dedup():
+    """docs/user-notice-design.md §17.2 maps each entry the ledger pushes to its delivery unit.
+
+    The catalog's ``dedup`` is what runs; the table is where a reader looks it up.
+    Entries the ledger never pushes (local, immediate, demand, the summary line) are
+    in neither.
+    """
+    design = (Path(__file__).resolve().parents[3] / "docs" / "user-notice-design.md").read_text(encoding="utf-8")
+    section = design.split("### 17.2 ", 1)[1].split("\n### ", 1)[0]
+    documented: dict[str, set[str]] = {}
+    for line in section.splitlines():
+        cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
+        if len(cells) == 4 and cells[0].startswith("`") and cells[0] != "`dedup`":  # not the header
+            documented[cells[0].strip("`")] = set(re.findall(r"E\d\d", cells[3]))
+    in_catalog: dict[str, set[str]] = {}
+    for entry in CATALOG_ENTRIES:
+        if entry.ledger and entry.render_at & PUSHED:
+            unit = "cooldown:N" if entry.cooldown_hours is not None else entry.dedup
+            in_catalog.setdefault(unit, set()).add(DESIGN_NUMBER[entry.id])
+    assert documented == in_catalog
 
 
 @pytest.mark.parametrize("entry", CATALOG_ENTRIES, ids=ENTRY_IDS)
@@ -92,7 +131,7 @@ def test_placeholders_are_declared(entry, variant):
 def test_rendered_lines_fit_and_stay_plain(entry, variant, host, language):
     for char in ("a", WIDE):
         result = render_entry(entry, variant=variant, language=language, host=host,
-                              params=_params(entry, char), entrypoint="cli")
+                              params=_params(entry, char), entrypoint="cli", pending_count=_pending(entry, host))
         assert result.plain.startswith(render.PREFIX)
         assert "\n" not in result.plain
         assert render.display_width(result.line) <= render.MAX_WIDTH
@@ -112,8 +151,22 @@ def test_ascii_parameters_at_their_limit_need_no_shrinking(entry, variant):
             values = {"assistant": render.ASSISTANT[host], "host_app": render.HOST_APP[host]}
             values.update({name: "a" * limit for name, limit in entry.params.items()
                            if name not in entry.block_params})
-            natural = render.PREFIX + render.fill(entry.variants[variant].user[language], values)
+            pending = _pending(entry, host)
+            suffix = codex_pending_suffix(language, pending) if pending else ""
+            natural = render.PREFIX + render.fill(entry.variants[variant].user[language] + suffix, values)
             assert render.display_width(natural) <= render.MAX_WIDTH, (language, host)
+
+
+def test_a_codex_line_caps_the_pending_count_and_still_fits():
+    """Past the cap the suffix says 99+: a hundred pending behind E32 keeps the line within 160 columns.
+
+    The ledger passes the real count (§4.2); a line over 160 columns is dropped by the hook.
+    """
+    entry = CATALOG["feedback_intro"]
+    for language, ending in (("zh", "；另有 99+ 项"), ("en", "; 99+ more pending")):
+        line = render_entry(entry, language=language, host="codex", pending_count=100)
+        assert line.plain.endswith(ending) and line.width <= render.MAX_WIDTH, (language, line.width)
+    assert codex_pending_suffix("en", CODEX_PENDING_MAX) == "; 99 more pending"
 
 
 def test_kind_to_colour_mapping():

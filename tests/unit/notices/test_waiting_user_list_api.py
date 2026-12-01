@@ -14,7 +14,7 @@ import pytest
 from aiteam.storage.connection import close_db
 from aiteam.types import TaskStatus
 
-from .test_config_change import _client
+from .conftest import api_client
 
 WAITING = "/api/task-wall/waiting-user"
 # Measured against the request's own clock: two requests never agree on these.
@@ -77,10 +77,10 @@ def _without_clock(item: dict) -> dict:
 
 async def test_waiting_list_spans_projects_and_matches_badge_and_digest(tmp_path):
     db_url = f"sqlite+aiosqlite:///{tmp_path / 'w.db'}"
-    async with _client(db_url) as (client, repo):
+    async with api_client(db_url) as (client, repo):
         ids = await _seed(client, repo, tmp_path)
     await close_db()
-    async with _client(db_url) as (client, _fresh):  # a new app and repository read it back
+    async with api_client(db_url) as (client, _fresh):  # a new app and repository read it back
         everything = (await client.get(WAITING)).json()
         listed = {item["id"]: item for item in everything["data"]}
         assert set(listed) == {ids["alpha_top"], ids["alpha_child"], ids["beta_top"], ids["beta_child"], ids["loose"]}
@@ -120,7 +120,7 @@ async def test_waiting_list_spans_projects_and_matches_badge_and_digest(tmp_path
 
 async def test_project_filter_is_a_plain_filter(tmp_path):
     db_url = f"sqlite+aiosqlite:///{tmp_path / 'f.db'}"
-    async with _client(db_url) as (client, _repo):
+    async with api_client(db_url) as (client, _repo):
         response = await client.get(WAITING, params={"project_id": "no-such-project"})
         assert response.status_code == 200, response.text
         assert response.json()["data"] == [] and response.json()["total"] == 0

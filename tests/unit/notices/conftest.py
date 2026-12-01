@@ -7,6 +7,7 @@ nothing here can read or write the real ~/.claude or the real database.
 
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 import pytest
@@ -79,6 +80,39 @@ async def repo(tmp_path):
     await close_db()
 
 
+@asynccontextmanager
+async def api_client(db_url: str):
+    """The real app on a repository of its own over ``db_url``, lifespan left out: yields (client, repository).
+
+    Leaving closes the pooled engines, so the next client reads from disk: a round
+    trip through two clients crosses the persistence boundary.
+    """
+    import httpx
+
+    from aiteam.api import deps
+    from aiteam.api.app import create_app
+    from aiteam.api.event_bus import EventBus
+
+    repository = StorageRepository(db_url=db_url)
+    await repository.init_db()
+    deps._repository = repository
+    deps._event_bus = EventBus(repo=repository)
+    app = create_app()
+
+    @asynccontextmanager
+    async def no_lifespan(_app):
+        yield
+
+    app.router.lifespan_context = no_lifespan
+    try:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            yield client, repository
+    finally:
+        deps._repository = None
+        deps._event_bus = None
+        await close_db()
+
+
 class StubDetector:
     """Test detector; its findings still pass the production catalog checks."""
 
@@ -118,13 +152,13 @@ def finding(catalog_id: str, suffix: str = "x", **params) -> Finding:
     return Finding(catalog_id=catalog_id, key=f"{catalog_id}:{suffix}", params=params)
 
 
-def request(event="SessionStart", source="startup", session="s1", host="cc", context_gen="", **facts):
+def request(event="SessionStart", source="startup", session="s1", host="cc", context_gen="", cwd="", **facts):
     from aiteam.types import PendingRequest
 
     body = {"entrypoint": "cli", "fallback_language": "en"}
     body.update(facts)
     return PendingRequest(host=host, event=event, source=source if event == "SessionStart" else "",
-                          session_id=session, context_gen=context_gen, facts=body)
+                          session_id=session, context_gen=context_gen, cwd=cwd, facts=body)
 
 
 def row_ids(delivery_ids) -> list[str]:

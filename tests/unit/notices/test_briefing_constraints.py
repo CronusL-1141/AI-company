@@ -2,46 +2,18 @@
 
 from __future__ import annotations
 
-from contextlib import asynccontextmanager
 from datetime import timedelta
 
-import httpx
 import pytest
 from sqlalchemy import update
 
-from aiteam.api import deps
-from aiteam.api.app import create_app
-from aiteam.api.event_bus import EventBus
 from aiteam.clock import utc_now
 from aiteam.services.notices import ledger
 from aiteam.services.notices.detectors import decisions
-from aiteam.storage.connection import close_db, get_session
+from aiteam.storage.connection import get_session
 from aiteam.storage.models import LeaderBriefingModel
-from aiteam.storage.repository import StorageRepository
 
-from .conftest import request
-
-
-@asynccontextmanager
-async def _client(db_url):
-    repository = StorageRepository(db_url=db_url)
-    await repository.init_db()
-    deps._repository = repository
-    deps._event_bus = EventBus(repo=repository)
-    app = create_app()
-
-    @asynccontextmanager
-    async def no_lifespan(_app):
-        yield
-
-    app.router.lifespan_context = no_lifespan
-    try:
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
-            yield client, repository
-    finally:
-        deps._repository = None
-        deps._event_bus = None
-        await close_db()
+from .conftest import api_client, request
 
 
 @pytest.fixture()
@@ -58,7 +30,7 @@ async def _age(repository, briefing_id, days):
 
 
 async def test_pending_items_expire_after_fourteen_days_and_are_kept(db_url):
-    async with _client(db_url) as (client, repository):
+    async with api_client(db_url) as (client, repository):
         old = (await client.post("/api/leader-briefings", json={"title": "old"})).json()
         young = (await client.post("/api/leader-briefings", json={"title": "young"})).json()
         await _age(repository, old["id"], 15)
@@ -72,7 +44,7 @@ async def test_pending_items_expire_after_fourteen_days_and_are_kept(db_url):
 
 
 async def test_resolved_items_never_expire(db_url):
-    async with _client(db_url) as (client, repository):
+    async with api_client(db_url) as (client, repository):
         item = (await client.post("/api/leader-briefings", json={"title": "done"})).json()
         await client.put(f"/api/leader-briefings/{item['id']}/resolve", json={"resolution": "A"})
         await _age(repository, item["id"], 30)
@@ -82,7 +54,7 @@ async def test_resolved_items_never_expire(db_url):
 
 
 async def test_real_only_drops_permission_denial_records(db_url):
-    async with _client(db_url) as (client, _):
+    async with api_client(db_url) as (client, _):
         await client.post("/api/leader-briefings", json={"title": "Agent denied: Bash"})
         await client.post("/api/leader-briefings", json={"title": "x", "tags": ["auto:permission-denied"]})
         await client.post("/api/leader-briefings", json={"title": "选型"})
@@ -92,10 +64,10 @@ async def test_real_only_drops_permission_denial_records(db_url):
 
 
 async def test_resolving_records_the_answer_as_a_decision(db_url):
-    async with _client(db_url) as (client, _):
+    async with api_client(db_url) as (client, _):
         item = (await client.post("/api/leader-briefings", json={"title": "数据库", "project_id": "p1"})).json()
         await client.put(f"/api/leader-briefings/{item['id']}/resolve", json={"resolution": "用 SQLite"})
-    async with _client(db_url) as (client, _):
+    async with api_client(db_url) as (client, _):
         events = (await client.get("/api/decisions?type=decision.briefing_resolved")).json()["data"]
         assert len(events) == 1
         assert events[0]["data"]["resolution"] == "用 SQLite" and events[0]["data"]["briefing_id"] == item["id"]
@@ -103,7 +75,7 @@ async def test_resolving_records_the_answer_as_a_decision(db_url):
 
 
 async def test_dismiss_does_not_record_a_decision(db_url):
-    async with _client(db_url) as (client, _):
+    async with api_client(db_url) as (client, _):
         item = (await client.post("/api/leader-briefings", json={"title": "t"})).json()
         await client.put(f"/api/leader-briefings/{item['id']}/dismiss")
         events = (await client.get("/api/decisions?type=decision.briefing_resolved")).json()["data"]
@@ -111,7 +83,7 @@ async def test_dismiss_does_not_record_a_decision(db_url):
 
 
 async def test_create_hints_to_ask_directly_when_the_user_was_just_active(db_url):
-    async with _client(db_url) as (client, repository):
+    async with api_client(db_url) as (client, repository):
         quiet = (await client.post("/api/leader-briefings", json={"title": "q", "project_id": "p1"})).json()
         assert "hint" not in quiet and "user_present" not in quiet
         ledger.note_prompt(repository, "p1", utc_now() - timedelta(minutes=3))

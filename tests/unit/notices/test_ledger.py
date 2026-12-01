@@ -288,6 +288,7 @@ def test_per_host_entries_are_the_host_specific_ones():
 
     assert {entry.id for entry in CATALOG.values() if entry.per_host} == {
         "release_available", "channel_mention", "host_version_mismatch", "feedback_intro",
+        "project_agents_behind",
     }
 
 

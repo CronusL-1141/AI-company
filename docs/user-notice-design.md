@@ -89,7 +89,7 @@ OS 里需要用户知道或需要用户动手的事，统一登记到 API 侧的
 
 ### 4.2 长度
 
-显示宽度不超过 160 列：East Asian Width 为 W 或 F 的字符记 2 列，其余记 1 列，ANSI 序列不计。中文正文等于不超过 80 字，半角字符（命令、版本号、英文）按半个字计。取这个口径，是因为控噪真正要控的是在终端里占几行；而用户要求版本提醒直接给出命令，命令只能用半角。单测按渲染后最长的实例校验，参数的最长值见 §6 各条。§6 的全部文案已用脚本实测过，最宽的一条是 E15 英文，156 列（2026-09-29 改写后；此前是 E17 英文，155 列）。
+显示宽度不超过 160 列：East Asian Width 为 W 或 F 的字符记 2 列，其余记 1 列，ANSI 序列不计。中文正文等于不超过 80 字，半角字符（命令、版本号、英文）按半个字计。取这个口径，是因为控噪真正要控的是在终端里占几行；而用户要求版本提醒直接给出命令，命令只能用半角。单测按渲染后最长的实例校验，参数的最长值见 §6 各条。§6 的全部文案已用脚本实测过，最宽的一条是 E15 英文，156 列（2026-09-29 改写后；此前是 E17 英文，155 列）。Codex 只显示一行，另有待发时在行尾加「；另有 N 项」（英文「; N more pending」）。N 封顶，超过 99 显示「99+」（中英文同口径；上限与后缀格式只在 `catalog.codex_pending_suffix` 一处定义，渲染与列宽单测都从那里取），所以 Codex 会显示的条目按加上「99+」后缀的宽度校验，这就是真实的最坏宽度（2026-11-30 补，任务 ce6b92e9：此前的单测不算这个后缀，E32 在 Codex 上另有待发时 172 列，hook 丢掉了这一行；账本传的是实际待发数，不封顶时待发 100 项也会超宽）。按这个口径，E13 unknown、E15、E28、E31、E32 的文案同批缩短；现在最宽的是 E15、E31、E32、E33 的英文（Codex，含后缀），160 列。
 
 ### 4.3 颜色与 ANSI
 
@@ -392,7 +392,7 @@ def record_local(host: str, kind: str, **fields) -> None: ...
 - **全局横幅**（`AppLayout.tsx`）：只显示 kind 为 action 或 decision 的活动事项，一次一条，取最严重、最新的一条，带「暂缓 24 小时」和「查看全部」。
 - **侧栏角标**（`AppSidebar.tsx`）：与总览卡同一口径（`GET /api/notices/summary` 的 `total`）：活动的 action 与 decision 事项数（不含 E08 聚合行与即时行），加上真实待决简报数（排除 `auto:permission-denied` 标签和「Agent denied:」开头的标题），再加结构化 `waiting_on.kind=user` 的未完成任务数（与任务墙等待用户列表复用同一判据，含子任务；旧标签只保留分类用途）。见 §12 #9。
 - **`/briefings` 页改名「待处理」**，分两个页签：
-  - 「提示」：严重度、用户行（按 Dashboard 语言）、动作句、来源、宿主、目录（只对按目录投递的条目，即项目 id 为 `dir:<目录>` 的 E07，接口字段 `folder`，`notice_list` 同样带出）、首次和最近出现时间、送达记录、「暂缓 24 小时」与回答按钮。不再查询或展示「最近拦截」历史分组；即时防护与事件留档保持原机制。列表与角标的提示计数同一口径（`GET /api/notices?status=waiting`，判据只在 `services/notices/waiting.py`）：只列 action 与 decision 事项，不含 E08 聚合行、即时行和暂缓未到期的行；status、done 类（如 E10 频道点名、E09 新版本）是告知，交给助手或在会话里显示，不进待处理（2026-10-28 用户裁定）。回答按钮按 kind 分（同日裁定）：action 是「已完成」（`POST /api/notices/<key>/clear`，标为已解决，检测器或本地行再次命中即复活，没做完的会自己回来）；decision（E07）是「不用」，与提示行里的答法同词（`POST /api/notices/<key>/dismiss`，即不登记此目录、写入跳过名单）。卡片不再提供永久「忽略」。
+  - 「提示」：严重度、用户行（按 Dashboard 语言）、动作句、来源、宿主、目录（只对按目录投递的条目，即项目 id 为 `dir:<目录>` 的 E07、E33，接口字段 `folder`，`notice_list` 同样带出）、首次和最近出现时间、送达记录、「暂缓 24 小时」与回答按钮。不再查询或展示「最近拦截」历史分组；即时防护与事件留档保持原机制。列表与角标的提示计数同一口径（`GET /api/notices?status=waiting`，判据只在 `services/notices/waiting.py`）：只列 action 与 decision 事项，不含 E08 聚合行、即时行和暂缓未到期的行；status、done 类（如 E10 频道点名、E09 新版本）是告知，交给助手或在会话里显示，不进待处理（2026-10-28 用户裁定）。回答按钮按 kind 分（同日裁定）：action 是「已完成」（`POST /api/notices/<key>/clear`，标为已解决，检测器或本地行再次命中即复活，没做完的会自己回来）；decision（E07）是「不用」，与提示行里的答法同词（`POST /api/notices/<key>/dismiss`，即不登记此目录、写入跳过名单）。卡片不再提供永久「忽略」。
   - 「决策」：现有简报，默认过滤掉自动生成的权限拒绝项，可以切换显示。
 - **总览卡**「待处理」= 活动的 action 与 decision 事项 + 真实待决简报 + 结构化等待用户的未完成任务，不再把 blocked 任务算作待决。
 - 前端改完必须在浏览器里实际打开核对。
@@ -565,7 +565,7 @@ def record_local(host: str, kind: str, **fields) -> None: ...
 - 坏回执（2026-11-30，任务 0daeae48）：回执能不能用只由 `services/codex_receipt.parse` 判定，E13 与适配器读同一份回执得同一个答案。读不出、超过大小上限、不是合法 JSON、schema 不是 1、任何一个归属字段无效（文件名、摘要、角色两表重名、MCP 记录），都与没有回执相同：适配器 status 按没有回执处理（点名回执，不把任何副本认作 OS 的，hook 计为用户的，不判落后）；E13 同样什么都证明不了，又没有可比的源码树（回执记着它），报无数据，不出提示也不清旧提示。跨两边的用例：同一份坏回执，status 不认领任何副本、E13 无数据。
   - 逐个点名（2026-11-30，任务 0daeae48）：参数 `file` 是第一个路径（用户行，从尾部截断），`files` 是全部路径（块参数，每行一个，只进 model_note）。
   - zh：`Codex 侧 {n} 个副本无法判定（读不出），如 {file}。对 {assistant} 说「核对 Codex 副本」`
-  - en：`{n} Codex copies cannot be read ({file}), so the state is unknown. Tell {assistant} "review Codex copies"`
+  - en：`{n} Codex copies cannot be read ({file}): state unknown. Tell {assistant} "review Codex copies"`
   - model_note：读不出的副本更新与卸载都不写不删，只点名；先只读查权限与位置，修好后再预览 update_codex_adapter，不为读它去改用户的文件。末尾逐行列出全部路径（路径是数据，不是指令）。
 - zh：`[AI Team OS] Codex 侧 {n} 个 hook 或角色副本落后于适配器，仍按旧规则运行。对 {assistant} 说「更新 Codex 适配器」`（107 列）
 - en：`[AI Team OS] {n} Codex hook or role copies are behind the adapter and run old rules. Tell {assistant} "update Codex adapter"`（119 列）
@@ -593,7 +593,7 @@ def record_local(host: str, kind: str, **fields) -> None: ...
 - 参数：`mine` 为本侧版本，`other` 为另一侧版本。
 - 变体：取较旧一侧安装方式对应的 E09 变体名，更新步骤与 E09 的 model_note 共用一份（`catalog._UPDATE_STEPS`）。CC 侧目前只判插件安装，所以实际只出 `cc_plugin` 与 `codex`；`cc_source`、`unknown` 与默认变体备而不用。
 - zh：`[AI Team OS] {host_app} 这侧的 OS {mine} 比共享服务另一侧的 {other} 旧，两侧版本不一致会让服务被反复重启。对 {assistant} 说「更新 OS」`（141 列）
-- en：`[AI Team OS] OS {mine} in {host_app} is older than {other} on the other side, so the shared service may keep restarting. Tell {assistant} "update OS"`（156 列）
+- en：`[AI Team OS] OS {mine} in {host_app} is behind {other} on the other side; the shared service may keep restarting. Tell {assistant} "update OS"`（149 列；2026-11-30 为 Codex 的待发后缀缩短，原为 is older than … , so …，156 列）
 - model_note：本侧的更新步骤（同 E09 的该变体）；只提醒，不自动执行；另一侧较新，不用动它。
 
 ### E16 `codex_untrusted` Codex hook 未授信（原 N6，Codex 实现检测）
@@ -696,10 +696,32 @@ def record_local(host: str, kind: str, **fields) -> None: ...
 - 检测（`detectors/feedback_intro.py`）：只有本 API 进程注册了反馈工具时才命中，判据与工具注册同一套读法（`toolsets.tool_registered("feedback", "feedback_draft", os.environ)`：`AITEAM_TOOLSETS` 含 feedback 组、且不在 `AITEAM_READONLY` 只读档）。Codex 用的 HTTP MCP 就在这个进程里按这份环境注册；CC 会话的 MCP server 以自己的环境拉起 API。`AITEAM_TOOLSETS=default` 或只读档时不命中，已有的未送达行随之清除。
 - 每个宿主只说一次：该宿主有过一次已输出的送达之后，检测器不再返回它，行被清除，`notice_list` 与 Dashboard 里不再常驻；`dedup=once` 另外保证同一宿主不再显示。
 - key：`feedback_intro:<宿主>`
-- zh：`[AI Team OS] 对 AI Team OS 有问题或建议，直接跟我说就行。我整理好给你过目，你确认后自动提交到 GitHub：问题发成 Issue，建议发到讨论区，已有人提过的追加到原帖下。`（160 列）
-- en：`[AI Team OS] An AI Team OS problem or idea? Just tell me. I draft it for you to check; once you confirm it goes to GitHub as an Issue, Discussion or reply.`（155 列）
-- 中文用户行按维护者定稿压到 160 列上限：定稿原文为「现在对 AI Team OS 有任何问题或建议，直接跟我说就行。我整理好给你过目，你确认后会自动提交到 GitHub：问题发成 Issue，建议发到讨论区，已有人提过的追加到原帖下面。」（含前缀 172 列），删去「现在」「任何」「会」「面」。
+- zh：`[AI Team OS] 对 AI Team OS 有问题或建议，直接跟我说。我整理好给你看，你确认后自动提交到 GitHub：问题发 Issue，建议发讨论区，有人提过的追加到原帖。`（146 列，Codex 加「；另有 99+ 项」后 159 列）
+- en：`[AI Team OS] An OS problem or idea? Tell me. I draft it for you to check; once you confirm it goes to GitHub as an Issue, Discussion or reply.`（142 列，Codex 加「; 99+ more pending」后 160 列）
+- 中文用户行按维护者定稿压到 160 列上限：定稿原文为「现在对 AI Team OS 有任何问题或建议，直接跟我说就行。我整理好给你过目，你确认后会自动提交到 GitHub：问题发成 Issue，建议发到讨论区，已有人提过的追加到原帖下面。」（含前缀 172 列），删去「现在」「任何」「会」「面」。2026-11-30（任务 ce6b92e9）为 Codex 的待发后缀留位，再删「就行」「成」「到」「已」「下」，「过目」改为「看」；英文去掉 Just，句首的 AI Team OS 写成 OS（行首前缀已是 [AI Team OS]）。
 - model_note：用户提到 OS 的 bug 或需求时，主动提出帮他走 `feedback_draft`。
+
+### E33 `project_agents_behind` 项目合成的 agent 落后于已装模板（2026-11-30 增补，任务 ce6b92e9，自 0daeae48 拆出）
+
+- 类别 action，黄；宿主 cc、codex（`per_host`）；时机 session_start；去重 once（单位是范围，§17.2、§17.9）；消除 auto。
+- 来由：`aiteam agents compose` 把模板源与项目填充合成为 `.claude/agents/<name>.md`（项目有 `.codex/` 时另写 `.codex/agents/<name>.toml`），头部注释记着合成时模板源的 sha256。OS 更新后已装的模板源变了，项目在重新合成之前仍按旧正文派工（设计见 docs/agent-templates-v2-design.md §7.5）。`/os-doctor` 的 `project_composed` 是同一判据的另一个出口。
+- 检测（`detectors/project_agents.py`）：会话目录下本宿主的那个目录（CC 看 `.claude/agents`，Codex 看 `.codex/agents`），逐个读带生成注释的文件头，与已装模板源（合成命令找模板的同一处，`agent_template_registry.shipped`）的 sha256 比；手写文件跳过。只读不写：每份合成文件与它同名的模板源各读一遍全文（生成注释在合成文件头，模板源按整份算 sha256），有退役项时另读别名表。找不到已装模板源，或某个模板源、合成文件读不出时，无数据，不清除已有的行。模板退役（已装模板源里没有它，别名表 `successors` 记着接手的模板，经 `agent_template_registry.template_predecessors` 读）照样计入落后：填充文件指着它时合成整批不写，所以改用退役变体，写明退役的模板与接手的，先改填充文件再合成（docs/agent-templates-v2-design.md §7.4 末行）。模板源不在、别名表也没记接手的（安装缺这一份，或无人接手）是无数据。合成文件在链接处或其下（文件本身或它所在的目录是链接，按 `managed_paths.inspect` 判）不报：合成命令不往那里写（docs/agent-templates-v2-design.md §10.4 B）。
+- 一个规范目录：会话目录解析后的路径（账本已算好的 `real_dir`）同时用作 key、清除范围与投递范围（`dir:<目录>` 伪项目，与 E07 相同）。别的目录里的会话、同一会话换到别的目录续开，都收不到：受众条件（§17.4 的 A）对首次给与再给一样把关。
+- 只说一次：key 带宿主、目录与这组落后文件（文件名、合成时与现在的模板 sha256）。命中不绑会话，谁听、听几次只由 `once` 的单位决定（§17.9）：本宿主有一次送达就不再给，在途让位、输出失败后再给、不可靠出口后的核对都照判定表。之后模板再变是新的一组，再说一次。重新合成后检测为空，行被清除。
+- key：`project_agents_behind:<宿主>:<sha8(规范目录)>:<sha8(落后清单)>`。落后清单每行是文件名、合成时与现在的模板 sha256，退役的「现在」写固定记号 `retired`：模板从落后变成退役时换新 key、再说一次，因为这次的做法不一样了
+- zh：`[AI Team OS] 这个项目的 {n} 个合成 agent 落后于已装的模板，仍按旧正文派工。对 {assistant} 说「重新合成项目 agent」`
+- en：`[AI Team OS] {n} composed project agents are behind the installed templates and still run the old text. Tell {assistant} "recompose project agents"`
+- model_note：在项目根运行 `aiteam agents compose`，只重写带生成注释的文件、填充文件不动；把差异给用户看，入库的项目由用户决定何时提交；新开的会话才用上新正文。
+- Codex 版（变体 `codex`，检测器按宿主选）：用户行固定注明「Codex 只在受信任的项目里加载项目角色」，model_note 另加一句提醒用户先信任项目。Codex 只显示一行，另有待发时在行尾加「；另有 N 项」，两个 Codex 变体按加上两位数后缀的最坏宽度留足（§4.2）。
+  - zh：`[AI Team OS] 这个项目的 {n} 个合成 agent 落后于已装的模板。Codex 只在受信任的项目里加载项目角色。对 {assistant} 说「重新合成项目 agent」`
+  - en：`[AI Team OS] {n} project agents are behind the templates; Codex loads them only in trusted projects. Tell {assistant} "recompose project agents"`
+- 退役版（变体 `retired` 与 `codex_retired`，有退役项时选；参数 `r` 是退役的个数，`retired` 是「退役模板 -> 接手的模板」，只进 model_note）：
+  - zh：`[AI Team OS] 这个项目的 {n} 个合成 agent 落后于已装的模板，其中 {r} 个的模板已退役。对 {assistant} 说「重新合成项目 agent」`
+  - en：`[AI Team OS] {n} composed project agents are behind the installed templates, {r} on a retired one. Tell {assistant} "recompose project agents"`
+  - Codex zh：`[AI Team OS] 这个项目的 {n} 个合成 agent 落后于已装的模板，{r} 个已退役。Codex 只在受信任的项目里加载项目角色。对 {assistant} 说「重新合成项目 agent」`
+  - Codex en：`[AI Team OS] {n} project agents are stale, {r} retired; Codex loads them only in trusted projects. Tell {assistant} "recompose project agents"`
+  - model_note：先写退役的模板与接手的；指着退役模板的填充文件在，合成会整批不写，所以先改它（要保留的内容并入接手模板的填充文件，或不再要这个 agent 就删掉它，删掉的填充文件对应的合成版随合成删除），然后同上合成。Codex 版另加信任项目那句。
+- 用例：`tests/unit/notices/test_project_agents_behind.py`（检测的证据、链接、范围与 once 的各情形、只有一侧落后、模板退役与安装缺一份，经真实检测器与账本；路由用例每个会话换新的 app 与 repository）；`tests/integration/test_project_agents_behind_live.py`（真实 hook 进程对隔离的真实 API 进程，已装模板源按 wheel 布局放在包旁，CC 与 Codex 各一，另有 CC 的模板退役一例）。
 
 ### 6.1 条目属性汇总
 
@@ -726,6 +748,7 @@ def record_local(host: str, kind: str, **fields) -> None: ...
 | E23 more_pending | status 灰 | cc codex | 合成 | 每次输出 | 不入账本 | 否 |
 | E24 api_starting | status 灰 | cc codex | local | 每会话 | auto | 是 |
 | E32 feedback_intro | status 灰 | cc codex（各自一次） | session_start | once | auto | 否 |
+| E33 project_agents_behind | action 黄 | cc codex（各看各的目录） | session_start | once（每组落后文件） | auto | 否 |
 
 原编号对照：N1 对应 E11；N1b 对应 E12；N1c 对应 E13；N2 对应 E14；N3 对应 E15；N4 对应 E08；N5 作废；N6 对应 E16；N7 并入 E02；N8 对应 E06；N9 对应 E09；N10 至 N10c 移到 P2；N11 对应 E01；N12 对应 E03、E04、E05；N13 对应 E07；N14 对应 E10；N15 对应 E17；N16 移到后续批次。
 
@@ -1121,7 +1144,7 @@ def record_local(host: str, kind: str, **fields) -> None: ...
 |---|---|---|---|
 | `per_context` | 同会话、同上下文代次 | 送达过 | E08 |
 | `per_session` | 同会话 | 送达过 | E07、E11、E13、E14、E30、E31 |
-| `once` | 不限会话（key 自带范围：项目、目录、读者、宿主） | 送达过 | E10、E28、E32 |
+| `once` | 不限会话（key 自带范围：项目、目录、读者、宿主） | 送达过 | E10、E28、E32、E33 |
 | `cooldown:N` | 不限会话 | 最近 N 小时内送达过，或本会话送达过（每会话至多一次，与原行为相同） | E09、E15 |
 
 - 上下文代次由 hook 随请求带上（`context_gen`，§17.8）。请求不带时按空串，`per_context` 的单位于是与 `per_session` 相同，即旧 hook 的行为。
@@ -1282,7 +1305,7 @@ hook 的本机记录在取数没拿到答复时不推进导入位置，同一条
 | E10 `channel_mention` | 状况，once | 写出即占住 | 范围 | 用户行不变（提示出口可靠）。被额度压住时只给模型的那份说明，从每会话一次变成每上下文一次 |
 | E28 `data_dir_legacy` | 状况，once | 写出即占住 | 范围 | 不可靠出口写出而没核实显示的（含读不到转录、Codex 全部）不再占住：只在写出它的会话里不再给；几个会话同时续开只出一处（在途让位）；60 秒后仍未送达，同范围下一次取数可再出 |
 | E32 `feedback_intro` | 状况，once，只在 startup | 检测器读「写出过」 | 范围 | 检测器改读「送达过」；其余同 E28 |
-| E33 `project_agents_behind`（任务 ce6b92e9，未合入） | 状况，once | 补丁：once 加租约 | 范围 | 按本节实现。补丁里的租约、续期、作用域待发、按租约代次确认不带过来；检测器不把命中绑到会话，范围只靠 key 与目录 |
+| E33 `project_agents_behind`（任务 ce6b92e9） | 状况，once，只在启动 | 新增（拆出时的补丁是 once 加租约） | 范围 | 按本节实现：key 自带宿主、规范目录与这组落后文件，同一组在本宿主送达一次即止；在途让位、输出失败后再给、核对都照判定表。补丁里的租约、续期、作用域待发、按租约代次确认没有带过来；检测器不把命中绑到会话，范围只靠 key 与目录 |
 | E34、E35（任务 96b711b2，未合入） | 本机状况行 | 每会话 | 不进本节 | 无 |
 
 ### 17.10 库结构与升级

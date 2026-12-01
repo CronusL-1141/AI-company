@@ -4,14 +4,9 @@ from __future__ import annotations
 
 import hashlib
 import json
-from contextlib import asynccontextmanager
 
-import httpx
 import pytest
 
-from aiteam.api import deps
-from aiteam.api.app import create_app
-from aiteam.api.event_bus import EventBus
 from aiteam.services import config_change
 from aiteam.services.config_change import ConfigChangeError
 from aiteam.services.notices import ledger
@@ -20,6 +15,7 @@ from aiteam.storage.connection import close_db
 from aiteam.storage.repository import StorageRepository
 from aiteam.types import EventType
 
+from .conftest import api_client
 from .test_installed_copies import install_copies, make_source_tree
 
 CONFIG_WRITE = EventType.DECISION_USER_CONFIG_WRITE.value
@@ -139,27 +135,6 @@ def test_compact_local_record_fits_one_line():
 # ---------------------------------------------------------------------------
 
 
-@asynccontextmanager
-async def _client(db_url: str):
-    repository = StorageRepository(db_url=db_url)
-    await repository.init_db()
-    deps._repository = repository
-    deps._event_bus = EventBus(repo=repository)
-    app = create_app()
-
-    @asynccontextmanager
-    async def no_lifespan(_app):
-        yield
-
-    app.router.lifespan_context = no_lifespan
-    try:
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
-            yield client, repository
-    finally:
-        deps._repository = None
-        deps._event_bus = None
-
-
 async def _config_events(db_url):
     await close_db()
     fresh = StorageRepository(db_url=db_url)
@@ -171,7 +146,7 @@ async def test_consent_endpoint_is_idempotent_across_the_api_and_the_local_file(
     record = {"uuid": "abcdef0123456789", "kind": "consent", "at": "2026-09-24T01:00:00Z",
               "change": "sync_installed_copies", "user_quote": "同步", "host": "cc",
               "targets": [{"path": "/x", "action": "write"}]}
-    async with _client(db_url) as (client, _repo):
+    async with api_client(db_url) as (client, _repo):
         assert (await client.post("/api/notices/consent", json=record)).json()["success"]
         assert (await client.post("/api/notices/consent", json=record)).status_code == 200
         bad = await client.post("/api/notices/consent", json={**record, "kind": "local_notice"})

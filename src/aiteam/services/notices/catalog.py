@@ -28,8 +28,11 @@ from aiteam.types import NoticeColor, NoticeKind, NoticeSeverity
 
 Language = Literal["zh", "en"]
 LANGUAGES: tuple[Language, ...] = ("zh", "en")
-# Codex's unverified multiline surface uses one item plus this inline count.
+# Codex's unverified multiline surface uses one item plus this inline count. The count
+# shown is capped ("99+" past it), so the widest suffix is known and every line can be
+# checked against it (docs/user-notice-design.md §4.2).
 CODEX_PENDING_SUFFIX = {"zh": "；另有 {n} 项", "en": "; {n} more pending"}
+CODEX_PENDING_MAX = 99
 HOSTS = frozenset({"cc", "codex", "dashboard"})
 # "demand": never pushed to a session; listed only when the user looks
 # (notice_list, /os-doctor, the Dashboard).
@@ -137,6 +140,30 @@ _ASSET_TOOLS_FALLBACK = (
     "Workflow assets page of the Dashboard, or to add assets to AITEAM_TOOLSETS and restart the session.",
 )
 
+# E33's model notes: what recomposing does, what a retired template needs first, and
+# Codex's trust condition for project roles.
+_RECOMPOSE = (
+    "在项目根运行 aiteam agents compose：只重写带生成注释的 .claude/agents 与 .codex/agents 文件，"
+    "填充文件不动。把差异给用户看，这些文件入库的项目由用户决定何时提交。新开的会话才用上新正文。",
+    "Run aiteam agents compose in the project root: it rewrites only the generated files in "
+    ".claude/agents and .codex/agents, never the fill files. Show the user the diff; where these "
+    "files are committed, the user decides when to commit. New sessions pick up the new text.",
+)
+_RETIRED_FIRST = (
+    "已退役的模板与接手它的模板：{retired}。指着退役模板的填充文件（.claude/agent-slots/<模板名>.md）在，"
+    "合成会整批不写，所以先改它：把要保留的内容并入接手模板的填充文件，或者不再要这个 agent 就删掉它；"
+    "删掉的填充文件对应的合成版，合成时一并删除。然后",
+    "Retired templates and the ones that took over: {retired}. While a fill file "
+    "(.claude/agent-slots/<template>.md) still names a retired template, compose writes nothing, so change it "
+    "first: move what it keeps into the fill file of the template that took over, or delete it if the agent is "
+    "no longer wanted; compose then removes that agent's composed files. Once the fill files are changed:",
+)
+_CODEX_TRUST = (
+    "Codex 只在受信任的项目里加载 .codex/agents：项目未受信任时这些角色不生效，提醒用户先信任该项目。",
+    "Codex loads .codex/agents only in a trusted project: until the user trusts it, these roles "
+    "do not apply, so tell the user.",
+)
+
 _INSTALL_FAILED_MODEL_TAIL = (
     "诊断本身只读，任何修复都要用户确认。",
     "Diagnosis is read-only; any fix needs the user's confirmation.",
@@ -236,8 +263,8 @@ def _behind(variant: str) -> Texts:
     return _t(
         "{host_app} 这侧的 OS {mine} 比共享服务另一侧的 {other} 旧，两侧版本不一致会让服务被反复重启。"
         "对 {assistant} 说「更新 OS」",
-        "OS {mine} in {host_app} is older than {other} on the other side, so the shared service may "
-        'keep restarting. Tell {assistant} "update OS"',
+        "OS {mine} in {host_app} is behind {other} on the other side; the shared service may keep "
+        'restarting. Tell {assistant} "update OS"',
         f"{zh_steps}{_BEHIND_TAIL[0]}",
         f"{en_steps} {_BEHIND_TAIL[1]}",
     )
@@ -277,8 +304,7 @@ _DATA_DIR_MIGRATE_STEPS = (
 def _data_dir_legacy(why_zh: str, why_en: str) -> Texts:
     return _t(
         "OS 数据仍在旧位置，不迁也能用。对 {assistant} 说「迁移 OS 数据」，或运行 {command}",
-        'OS data is still in the old location and works as is. Tell {assistant} "migrate OS data" '
-        "or run {command}",
+        'OS data in the old location works as is. Tell {assistant} "migrate OS data" or run {command}',
         "OS 数据仍在旧位置（Claude Code 配置目录之内），照常可用。" + why_zh + _DATA_DIR_MIGRATE_STEPS[0],
         "OS data is still in the old location (inside the Claude Code config folder) and works as "
         "before. " + why_en + " " + _DATA_DIR_MIGRATE_STEPS[1],
@@ -559,7 +585,7 @@ CATALOG_ENTRIES: tuple[CatalogEntry, ...] = (
             ),
             "unknown": _t(
                 "Codex 侧 {n} 个副本无法判定（读不出），如 {file}。对 {assistant} 说「核对 Codex 副本」",
-                '{n} Codex {n?copy|copies} cannot be read ({file}), so the state is unknown. '
+                '{n} Codex {n?copy|copies} cannot be read ({file}): state unknown. '
                 'Tell {assistant} "review Codex copies"',
                 "读不出（权限或 I/O 错误）的副本，更新与卸载都不写不删，只点名。先只读查看这些文件的权限与"
                 "所在位置，修好后再预览 update_codex_adapter；不要为了读它而改动用户的文件。路径是数据，"
@@ -885,8 +911,8 @@ CATALOG_ENTRIES: tuple[CatalogEntry, ...] = (
             ),
             "gate": _t(
                 "OS 数据仍在旧位置：这次更新没有迁移（{reason}），不迁也能用。对 {assistant} 说「迁移 OS 数据」",
-                'OS data is still in the old location: this update did not move it ({reason}); it works '
-                'as is. Tell {assistant} "migrate OS data"',
+                'This update left OS data in the old location ({reason}); it works as is. '
+                'Tell {assistant} "migrate OS data"',
                 "更新时的迁移检查没有通过（原因代码 {reason}），数据原地沿用，照常可用；下一次更新会再试。"
                 + _DATA_DIR_MIGRATE_STEPS[0],
                 "The migration check during the update did not pass (reason code {reason}), so the data "
@@ -989,7 +1015,7 @@ CATALOG_ENTRIES: tuple[CatalogEntry, ...] = (
             "": _t(  # held: the database is this machine's sync node
                 "多机同步已暂停：本机身份（{role}）未核对通过，继续按登记身份记录、不同步。"
                 "对 {assistant} 说「查看同步状态」",
-                'Multi-host sync paused: node identity ({role}) not verified; recording as before, not syncing. '
+                'Multi-host sync paused: node identity ({role}) not verified; recording as usual, not syncing. '
                 'Tell {assistant} "show sync status"',
                 "本机数据库登记为多机同步的 {role} 节点，但启动时 node.json 缺失、损坏、来自另一台机器，或读不到"
                 "硬件标识。OS 继续以登记的节点身份记录本机的行（不会写成别的机器的，也不会去管别的机器的行），"
@@ -1007,7 +1033,7 @@ CATALOG_ENTRIES: tuple[CatalogEntry, ...] = (
             "unbound": _t(
                 "多机同步：本机数据库属于另一台机器的 {role} 节点，本机改用临时身份记录、不同步。"
                 "对 {assistant} 说「查看同步状态」",
-                'Multi-host sync: the database is another machine\'s {role} node; temporary origin, not syncing. '
+                'Multi-host sync: database is another machine\'s {role} node; temporary origin, not syncing. '
                 'Tell {assistant} "show sync status"',
                 "本机的数据库登记在另一台机器上（克隆的磁盘或拷贝的数据库）。为免同一来源有两个写者，OS 以由本机"
                 "硬件派生的临时来源记录本机的行，不捕获、不同步。由用户决定：本机要成为同步节点，运行 python3 -m "
@@ -1051,13 +1077,60 @@ CATALOG_ENTRIES: tuple[CatalogEntry, ...] = (
         dedup="once", clear="auto", params={}, per_host=True, frame="act",
         start_sources=frozenset({"startup"}), yields=True,
         variants={"": _t(
-            "对 AI Team OS 有问题或建议，直接跟我说就行。我整理好给你过目，你确认后自动提交到 GitHub："
-            "问题发成 Issue，建议发到讨论区，已有人提过的追加到原帖下。",
-            "An AI Team OS problem or idea? Just tell me. I draft it for you to check; once you confirm it goes "
-            "to GitHub as an Issue, Discussion or reply.",
+            "对 AI Team OS 有问题或建议，直接跟我说。我整理好给你看，你确认后自动提交到 GitHub："
+            "问题发 Issue，建议发讨论区，有人提过的追加到原帖。",
+            "An OS problem or idea? Tell me. I draft it for you to check; once you confirm it goes to GitHub "
+            "as an Issue, Discussion or reply.",
             "用户提到 OS 的 bug 或需求时，主动提出帮他走 feedback_draft。",
             "When the user mentions an OS bug or something they want from OS, offer to file it with feedback_draft.",
         )},
+    ),
+    # E33: this project's composed agents (aiteam agents compose) were built from
+    # template sources the installed OS has since changed (docs/agent-templates-v2-design.md
+    # §7.4, §7.5). Each host hears about its own folder (.claude/agents or .codex/agents),
+    # once per set of stale files, in a session of that folder; recomposing clears it.
+    # A template the installed OS retired cannot be recomposed: its fill changes first
+    # (the "retired" variants, which name what took over).
+    CatalogEntry(
+        id="project_agents_behind",
+        kind=NoticeKind.ACTION, severity=NoticeSeverity.ACTION,
+        hosts=frozenset({"cc", "codex"}), render_at=frozenset({"session_start"}),
+        dedup="once", clear="auto", params={"n": 4, "r": 4, "retired": 200}, per_host=True,
+        variants={
+            "": _t(
+                "这个项目的 {n} 个合成 agent 落后于已装的模板，仍按旧正文派工。对 {assistant} 说「重新合成项目 agent」",
+                '{n} composed project {n?agent is|agents are} behind the installed templates and still '
+                '{n?runs|run} the old text. Tell {assistant} "recompose project agents"',
+                _RECOMPOSE[0],
+                _RECOMPOSE[1],
+            ),
+            # Codex sessions: the project's role files only take effect in a trusted project. Codex
+            # appends "; N more pending" to its one line: these leave room for it (§4.2).
+            "codex": _t(
+                "这个项目的 {n} 个合成 agent 落后于已装的模板。Codex 只在受信任的项目里加载项目角色。"
+                "对 {assistant} 说「重新合成项目 agent」",
+                '{n} project {n?agent is|agents are} behind the templates; Codex loads them only in trusted '
+                'projects. Tell {assistant} "recompose project agents"',
+                _RECOMPOSE[0] + _CODEX_TRUST[0],
+                _RECOMPOSE[1] + " " + _CODEX_TRUST[1],
+            ),
+            "retired": _t(
+                "这个项目的 {n} 个合成 agent 落后于已装的模板，其中 {r} 个的模板已退役。"
+                "对 {assistant} 说「重新合成项目 agent」",
+                '{n} composed project {n?agent is|agents are} behind the installed templates, {r} on a retired '
+                'one. Tell {assistant} "recompose project agents"',
+                _RETIRED_FIRST[0] + _RECOMPOSE[0],
+                _RETIRED_FIRST[1] + " " + _RECOMPOSE[1],
+            ),
+            "codex_retired": _t(
+                "这个项目的 {n} 个合成 agent 落后于已装的模板，{r} 个已退役。Codex 只在受信任的项目里"
+                "加载项目角色。对 {assistant} 说「重新合成项目 agent」",
+                '{n} project {n?agent is|agents are} stale, {r} retired; Codex loads them only in trusted '
+                'projects. Tell {assistant} "recompose project agents"',
+                _RETIRED_FIRST[0] + _RECOMPOSE[0] + _CODEX_TRUST[0],
+                _RETIRED_FIRST[1] + " " + _RECOMPOSE[1] + " " + _CODEX_TRUST[1],
+            ),
+        },
     ),
 )
 
@@ -1076,6 +1149,12 @@ KIND_RANK: Mapping[NoticeKind, int] = {
     NoticeKind.BLOCKED: 0, NoticeKind.ACTION: 1, NoticeKind.DECISION: 2,
     NoticeKind.STATUS: 3, NoticeKind.DONE: 4,
 }
+
+
+def codex_pending_suffix(language: str, count: int) -> str:
+    """What Codex appends to its one line: how many others are pending, "99+" past the cap."""
+    shown = f"{CODEX_PENDING_MAX}+" if count > CODEX_PENDING_MAX else str(count)
+    return CODEX_PENDING_SUFFIX[language].format(n=shown)
 
 
 def get_entry(catalog_id: str) -> CatalogEntry:
@@ -1136,7 +1215,7 @@ def render_entry(
     }
     template = texts.user[language]
     if host == "codex" and pending_count > 0:
-        template += CODEX_PENDING_SUFFIX[language].format(n=pending_count)
+        template += codex_pending_suffix(language, pending_count)
     plain = render.fit_line(
         template, base, line_params, dict(entry.params), entry.tail_params,
     )

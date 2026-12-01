@@ -664,6 +664,7 @@ aiteam agents compose --check    # 只比对，不写；有差异返回非零
 | 模板新增槽位 | 不动 | 重新合成后新槽位用默认 |
 | 槽位改名 | 合成时报出旧名与新名；带 `--write` 可以自动改标题 | 改名后正常 |
 | 槽位删除 | 合成报错，指出这段内容现在该放哪 | 不会悄悄丢掉项目写的内容 |
+| 模板退役（已装模板源里没有它，别名表 `successors` 记着接手的模板） | 要改填充文件：要保留的内容并入接手模板的填充文件，或不再要这个 agent 就删掉它 | 改填充文件之前，合成报「没有模板」并列出现有的，整批不写；填充文件删掉后，合成会删掉对应的合成版。E33 照样提示，而且把它计入落后：退役是模板变化最大的时候，这时不说，项目就一直按旧正文、连同退役的 agent 派工。提示用退役变体，写明哪个模板退役、由谁接手，先改填充文件再合成。已装模板源里没有、别名表也没记接手的（安装缺这一份，或无人接手），E33 按无数据处理 |
 
 - 槽位 id 是对项目的接口：只增不删。改名要留一个版本的别名，删除属于减法。OS 仓库里用一份冻结清单加机检守住（§7.5）。
 - 重新合成是显式动作，不会自动发生。这是编译期合成的代价：OS 更新之后、项目重新合成之前，项目用的是旧正文。所以落后必须看得见（§7.5 的提示）。
@@ -690,10 +691,10 @@ I23 现在的判据是「项目级文件的 frontmatter 与分发版逐字相同
 
 **其他项目**：`aiteam agents compose --check` 就是它们的机检，可以接进自己的提交前检查。OS 不替项目接。
 
-**落后提示**（加法）：项目合成版的注释里记着合成时的模板源 sha256。它与本机已安装的模板源不同，说明项目落后了。两处给出提示，都只读两个文件头，不写任何文件：
+**落后提示**（加法）：项目合成版的注释里记着合成时的模板源 sha256。它与本机已安装的模板源不同，说明项目落后了。两处给出提示，都只读不写（读合成文件头里的生成注释，与同名模板源的全文算出的 sha256 比）：
 
 - `/os-doctor` 的安装面：列出落后的项目合成版与更新命令。
-- 用户提示目录里的会话内一次性提示：推迟到任务 ce6b92e9（2026-11-29 维护者裁定，与提示账本的投递语义一起做），本批只有 `/os-doctor` 这一处。
+- 用户提示目录里的会话内一次性提示：E33 `project_agents_behind`（docs/user-notice-design.md），在这个项目的会话里提示一次，CC 看 `.claude/agents`、Codex 看 `.codex/agents`，同一组落后文件只说一次，重新合成后清除；模板退役的也算落后，提示先改填充文件再合成（§7.4 末行）。走现有的提示出口，不新增 hook；投递照提示账本的统一规格（docs/user-notice-design.md §17，单位是范围）。2026-11-29 维护者裁定从本批拆出，任务 ce6b92e9 补上。
 
 ### 7.6 情境怎么表达
 
@@ -869,7 +870,7 @@ A 的代价是多一步显式的重新合成，以及入库的生成文件。这
 - 已做：`agent_compose.compose_codex` 输出 Codex 角色文件（`name`、`description`、`developer_instructions`，tomllib 往返一致，模型、颜色、工具限制不写）；`distribution()` 同时生成 `plugin/agents/<name>.md` 与 `plugin/harness/codex/agents/<name>.toml`，I35 一并逐字节核对，且该目录不许多余的 toml；项目里有 `.codex/` 或带 `--codex` 时，compose 同时写 `.codex/agents/<name>.toml`（归属认文件头两行注释）；`scripts/codex_adapter.py` 的安装、更新、卸载、status 纳入角色文件，回执记 `agents` 与 `retired_agents`，用户改过或来源未知的同名角色保留并点名，退役角色留作追踪、卸载只删字节仍等于回执的；I28 的对账脚本加一行「角色文件」（回执登记的副本：同源、漂移、未装）；双语 README 与适配器 README 的两句按 D8 改写。
 - 11-29 补齐：
   - E13 覆盖角色文件（规则见 §9.4），提示文案改为「hook 或角色副本」；真实适配器装好后改源里的一份角色，E13 报落后，`update` 之后清除。
-  - §7.5 的会话内提示：推迟到任务 ce6b92e9；`/os-doctor` 的 `project_composed` 用 `agent_compose.stale_compositions` 判定项目合成版是否落后。
+  - §7.5 的会话内提示：拆到任务 ce6b92e9 后已落地，即 E33 `project_agents_behind`（docs/user-notice-design.md E33 节）；`/os-doctor` 的 `project_composed` 用 `agent_compose.stale_compositions` 判定项目合成版是否落后。
   - I23 覆盖 `.codex/agents`；项目 `.codex` 合成经 CLI 的端到端用例（写出、`--check` 认出手改、手写不覆盖、删填充连带删角色）。
   - 适配器把角色名下的链接与目录一律算用户的：保留、点名、不进回执、卸载不动。此前链接指向回执记的字节时会被列入写入，整次更新随即被符号链接守卫中止，与 E13 跳过链接的口径也不一致。
   - Codex 优先级实测，结论记在 §7.7。
@@ -954,7 +955,7 @@ A 的代价是多一步显式的重新合成，以及入库的生成文件。这
   - 模板来源收成 `shipped_source` 一处（见本节下文「分发模板与模板源去哪里找」）：此前诊断按另一套安装形态判断，`--plugin-dir` 下列表有 8 份而诊断报缺 8 份；各处按要找的资产各自回落，共享 API 遇到较早版本插件时列表读旧插件、诊断读新源码树。
   - 已登记的 Codex 角色或 hook 副本读不了：E13 只把这一份角色按「改过」点名（读不了），同一轮的 hook 漂移照常报；卸载的预览与执行保留并点名读不了的那一个文件，其余照常，hook 与角色经同一个判定函数 `_copy_state`（更新与 status 也用它）。
   - 任务自动匹配读 §6 的接手表，`builder` 等新模板能匹配到 backend 这类旧标签。
-- `/os-doctor` 走 `os_health_check` 的 `agent_templates` 段：六类计数、每类要处理的文件与提示；插件安装下不计缺失（插件自带模板）；当前项目的合成版落后于已装模板源时列在 `project_composed` 并给出重新合成的命令（§7.5 的第一处提示）。§7.5 的第二处（用户提示目录里的一条）推迟到任务 ce6b92e9。E11（`installed_copy_stale`）不再把用户改过的模板当成落后副本，免得同步修复覆盖用户的改动。
+- `/os-doctor` 走 `os_health_check` 的 `agent_templates` 段：六类计数、每类要处理的文件与提示；插件安装下不计缺失（插件自带模板）；当前项目的合成版落后于已装模板源时列在 `project_composed` 并给出重新合成的命令（§7.5 的第一处提示）。§7.5 的第二处（用户提示目录里的一条）由任务 ce6b92e9 落地，即 E33（docs/user-notice-design.md E33 节）。E11（`installed_copy_stale`）不再把用户改过的模板当成落后副本，免得同步修复覆盖用户的改动。
 - 分发模板与模板源去哪里找（§12 第 7 条；第八轮审查后按安装形态写死，终审后收成一个来源 `agent_template_registry.shipped_source`：模板列表、按名取、`/os-doctor` 的诊断、合成命令、效果统计与任务自动匹配都只经它）。选中的安装缺某项资产（较早版本的插件没有账本或模板源）就报它缺，点名那个安装，不改去别的树找；诊断是否期望 `agents/` 里有副本，按来源的形态判断（插件形态不期望）。按生效的配置目录判断：在 API 里是请求带来的配置目录（`X-CC-Config-Dir`，或会话上报过的目录），其他进程是自己的配置目录。共享一个 API 的多个配置目录各自得到自己的版本，不沿用进程环境里第一次的结果。
   1. 调用方自己的插件根：stdio MCP 把自己进程的 `CLAUDE_PLUGIN_ROOT` 随请求带来（`X-CC-Plugin-Root`）；请求之外的进程（合成命令、MCP 服务、hook 本身）就是调用方，用自己的 `CLAUDE_PLUGIN_ROOT`。服务端校验：路径存在且含 `.claude-plugin/plugin.json`；不可用时回落到下一步，模板列表的 `sources.plugin.note` 写明原因。`--plugin-dir` 加载、配置目录没有登记记录的会话就这样照常找到模板。
   2. 插件形态：生效配置目录的 `plugins/installed_plugins.json` 登记了 ai-team-os 插件、`settings.json` 没有把它关掉、目录存在：用它的 `installPath`。登记与启用每次按当前状态判断，停用或移除之后，没有带插件根的请求不再读它。
@@ -980,7 +981,7 @@ A 的代价是多一步显式的重新合成，以及入库的生成文件。这
 
 返回 `root`、`agents`、`templates`、`ledger`、`aliases` 五个位置和一句 `problem`。每次调用按当前文件校验：账本读得出、账本 active 组的每个名字都在 `agents/` 里、`agent-templates/` 存在；不满足时照常返回位置，`problem` 写明缺什么（「安装不完整」），所有读取方都报这同一句。
 
-**谁读它**：模板列表、按名取与已知名字（`agents`，排在项目目录与用户目录之后）；`/os-doctor` 诊断（`ledger`、`agents`）；合成命令（`templates`，`--templates` 仍最高优先）；名字索引、接手表与任务自动匹配（`aliases`）。
+**谁读它**：模板列表、按名取与已知名字（`agents`，排在项目目录与用户目录之后）；`/os-doctor` 诊断（`ledger`、`agents`）；合成命令（`templates`，`--templates` 仍最高优先）；名字索引、接手表与任务自动匹配（`aliases`）；E33 项目合成版落后提示（`templates`）。
 
 **副本是否必需**不由查找回答，问主链归属记录 `main_chain_owner()`（E11 用的同一条规则）：`installed_by` 为 `plugin` 时用户目录的副本可有可无，诊断不计缺失；其余（`source`，或没有记录）计缺失。
 
@@ -1036,6 +1037,7 @@ A 的代价是多一步显式的重新合成，以及入库的生成文件。这
 - E13 读回执、`hooks.json` 与源码文件时按总则跟随链接（缓存签名用 `stat`）；在链接处的副本与角色照旧不报。
 - E11 的 hook、技能、命令（归属规则仍是「与基线字节不同即落后」，规则本身归任务 a5d5709a）：状态一律经 `inspect`。`linked` 列入跳过项；`unknown` 与 `other` 不提供替换；`absent` 时分发的 hook 报缺失。
 - E13：`unknown` 单列变体（目录 `codex_copy_stale` 的 `unknown`，文案见 user-notice-design E13 节），不再并入「改过」。
+- E33（项目合成版落后，只读）：按总则跟随链接读合成文件头与模板源；合成文件经 `inspect` 判为 `linked`（文件或它所在的目录是链接）的不报，合成命令不往那里写；模板源或合成文件读不出为无数据，不清除已有的行；模板源不在而别名表记着接手的（退役）照样报，用退役变体；不在、也没记接手的为无数据（§7.4 末行；文案与投递见 user-notice-design E33 节）。
 
 **Codex 归属与注册**（维护者 2026-11-30 裁定，任务 0daeae48 memo a494d408）：
 
@@ -1088,6 +1090,7 @@ A 的代价是多一步显式的重新合成，以及入库的生成文件。这
 | `src/aiteam/services/config_change.py` | `_write_copy`（managed_paths.copy_file）；`apply`（managed_paths.backup、managed_paths.check）；`path_identity`（managed_paths.chain_identity） |
 | `src/aiteam/services/notices/detectors/codex_copies.py` | `_absent_retired`（managed_paths.inspect）；`_difference`（managed_paths.copy_state、managed_paths.inspect）；`_hook_differences`（managed_paths.inspect）；`_installed_signature`（managed_paths.signature）；`_receipt_at`（codex_receipt.parse） |
 | `src/aiteam/services/notices/detectors/installed_copies.py` | `_agent_copies`（ledger.classify）；`_judge`（managed_paths.inspect）；`compare_sync`（ledger.shipped_tree、managed_paths.chain_identity、managed_paths.signature） |
+| `src/aiteam/services/notices/detectors/project_agents.py` | `stale`（managed_paths.inspect、registry.shipped、registry.template_predecessors） |
 
 豁免（I37 判红之外，各写明为什么不是本批的判定或写入）：
 
