@@ -70,6 +70,8 @@ docs/*
 !docs/worktree-teardown-guard-design.md
 # 子 agent 上下文水位（交付时标记、复用三档阈值、交接 memo）的规格来源，hook、agent_reuse 与测试都指回它
 !docs/agent-reuse-watermark-design.md
+# 安装原子切换（版本目录、CURRENT 指针、入口桩）与安装器写删收口的规格来源
+!docs/atomic-install-design.md
 
 # Node (Dashboard)
 dashboard/node_modules/

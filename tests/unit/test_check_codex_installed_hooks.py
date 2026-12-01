@@ -9,6 +9,10 @@
 `ai-team-os-observer`（适配器安装位，只认适配器）。同名文件装在两处必须各成一行、各算
 各的注册 —— 合成一行就会让一处的注册替另一处顶包，正是这批用例要钉死的。
 
+适配器安装位是版本化布局（docs/atomic-install-design.md §3.2）：根上每个入口是入口桩，
+真文件在 `versions/<版本>-<摘要>/`，`CURRENT` 指当前那一套。用例里的装侧由 hook_versions
+按适配器的写法装出来（`install_versioned`），判据是 Hook 链对仓库版本、根上入口对入口桩。
+
 全部用 tmp_path 造假目录树，经 --codex-home / --repo-root / --installed 注入，绝不读
 真实 ~/.codex。断言跨边界：不只看返回值，也看 stdout 里那一行到底印了什么。
 """
@@ -48,6 +52,8 @@ def _load():
 
 
 check = _load()
+hook_versions = check.hook_versions  # the one layout implementation the script itself reads with
+STUB = (ROOT / "src" / "aiteam" / "hooks" / "entry_stub.py").read_bytes()
 
 
 def _write_all(directory: Path, files: dict[str, str]) -> None:
@@ -127,6 +133,38 @@ def make_tree(
             encoding="utf-8",
         )
     return codex_home, repo
+
+
+def install_versioned(
+    codex_home: Path,
+    repo: Path,
+    *,
+    entries: tuple[str, ...] = ("send_event_codex.py",),
+    support: tuple[str, ...] = (),
+    body: str = "adapter\n",
+) -> Path:
+    """把假仓的适配器按真实写法装进 observer：版本目录、根上入口桩、CURRENT（hook_versions 写，与适配器同一实现）。
+
+    适配器缺的文件（入口、配套、两个共用核心）用 body 补上；surface.py 写成真实的两条声明；仓里放入口桩。
+    """
+    adapter = repo / "plugin" / "harness" / "codex" / "hooks"
+    files = [*entries, *support, "hook_core.py", "user_notice.py"]
+    for name in files:
+        if not (adapter / name).exists():
+            _write_all(adapter, {name: body})
+    surface = repo / "plugin" / "harness" / "codex" / "surface.py"
+    surface.write_text(f"CODEX_HOOK_SCRIPTS = {tuple(entries)!r}\nCODEX_SUPPORT_MODULES = {tuple(support)!r}\n",
+                       encoding="utf-8")
+    (repo / "src" / "aiteam" / "hooks").mkdir(parents=True, exist_ok=True)
+    (repo / "src" / "aiteam" / "hooks" / "entry_stub.py").write_bytes(STUB)
+    release = hook_versions.Release.from_folder(adapter, files, entries, "unknown")
+    observer = codex_home / "hooks" / OBSERVER
+    hook_versions.apply(hook_versions.plan(codex_home, observer, release, installed_by="codex"))
+    return observer
+
+
+def running(observer: Path) -> Path:
+    return observer / "versions" / (observer / "CURRENT").read_text().strip()
 
 
 def manifest_for(installed_dir: Path, mapping: dict[str, list[str]]) -> dict:
@@ -294,63 +332,49 @@ class TestStatus:
 class TestMultipleInstalledDirs:
     def test_observer_dir_is_scanned_by_default(self, tmp_path, capsys):
         """默认就该扫两个安装目录 —— 漏扫 observer 会把装好的适配器误报成"仅源侧"。"""
-        body = "adapter\n"
-        codex_home, repo = make_tree(
-            tmp_path,
-            installed={},
-            observer={"send_event_codex.py": body},
-            adapter={"send_event_codex.py": body},
-        )
+        codex_home, repo = make_tree(tmp_path, installed={})
+        install_versioned(codex_home, repo)
         code, out = run(capsys, codex_home, repo)
         line = row_of(out, "send_event_codex.py")
         assert check.STATUS_SAME in line
         assert OBSERVER in line
         assert check.STATUS_SOURCE_ONLY not in line
+        # 版本目录里的文件算装了：不出仅源侧
+        assert not rows_of(out, "hook_core.py") and not rows_of(out, "user_notice.py")
         assert code == 0
 
     def test_same_name_in_both_dirs_gets_one_row_each(self, tmp_path, capsys):
-        """hook_core.py 两个安装目录都有且内容不同 —— 必须各成一行，不能合并。"""
-        mirror_body = "shared for cc\n"
-        observer_body = "shared for codex\n"
+        """同名入口两个安装目录都有且内容不同（镜像是真文件，observer 是入口桩）—— 必须各成一行，不能合并。"""
+        body = "adapter entry\n"
         codex_home, repo = make_tree(
-            tmp_path,
-            installed={"hook_core.py": mirror_body},
-            observer={"hook_core.py": observer_body},
-            source={"hook_core.py": mirror_body},
-            adapter={"hook_core.py": observer_body},
+            tmp_path, installed={"send_event_codex.py": body}, adapter={"send_event_codex.py": body},
         )
+        install_versioned(codex_home, repo)
         code, out = run(capsys, codex_home, repo)
-        lines = rows_of(out, "hook_core.py")
+        lines = rows_of(out, "send_event_codex.py")
         assert len(lines) == 2
-        assert check.sha8(mirror_body.encode()) in row_in(out, "hook_core.py", MIRROR)
-        assert check.sha8(observer_body.encode()) in row_in(out, "hook_core.py", OBSERVER)
+        assert check.sha8(body.encode()) in row_in(out, "send_event_codex.py", MIRROR)
+        assert check.sha8(STUB) in row_in(out, "send_event_codex.py", OBSERVER)
         assert all(check.STATUS_SAME in line for line in lines)
-        assert "汇总: 2 行" in out
+        assert "汇总: 3 行" in out  # the two rows, and the source tree's entry_stub.py (source-only)
         assert code == 0
 
     def test_observer_file_matching_source_only_is_not_same(self, tmp_path, capsys):
-        """observer 目录只认适配器：碰巧等于 src/aiteam/hooks 的同名文件不算对上了。"""
+        """observer 根上的入口只认入口桩：碰巧等于 src/aiteam/hooks 的同名文件不算对上了。"""
         body = "cc flavour\n"
-        codex_home, repo = make_tree(
-            tmp_path,
-            installed={},
-            observer={"hook_core.py": body},
-            source={"hook_core.py": body},
-            adapter={"hook_core.py": "codex flavour\n"},
-        )
+        codex_home, repo = make_tree(tmp_path, installed={}, source={"send_event_codex.py": body})
+        observer = install_versioned(codex_home, repo)
+        (observer / "send_event_codex.py").write_text(body, encoding="utf-8")
         code, out = run(capsys, codex_home, repo)
-        assert check.STATUS_DRIFT in row_of(out, "hook_core.py")
+        assert check.STATUS_DRIFT in row_in(out, "send_event_codex.py", OBSERVER)
         assert code == 1
 
     def test_observer_file_without_adapter_counterpart_is_installed_only(self, tmp_path, capsys):
-        """基准侧（适配器）没有对应文件，即便源码里有同名的，也判来路不明。"""
+        """observer 根上不是入口、也没有版本目录清单记着的文件，即便源码里有同名的，也判来路不明。"""
         body = "cc flavour\n"
-        codex_home, repo = make_tree(
-            tmp_path,
-            installed={},
-            observer={"send_event.py": body},
-            source={"send_event.py": body},
-        )
+        codex_home, repo = make_tree(tmp_path, installed={}, source={"send_event.py": body})
+        observer = install_versioned(codex_home, repo)
+        (observer / "send_event.py").write_text(body, encoding="utf-8")
         code, out = run(capsys, codex_home, repo)
         assert check.STATUS_INSTALLED_ONLY in row_of(out, "send_event.py")
         assert code == 1
@@ -359,7 +383,9 @@ class TestMultipleInstalledDirs:
         codex_home, repo = make_tree(tmp_path, installed={}, observer={})
         _, out = run(capsys, codex_home, repo)
         assert f"已安装: {installed_dir_of(tmp_path, MIRROR)}  (基准: 源码或适配器)" in out
-        assert f"已安装: {installed_dir_of(tmp_path, OBSERVER)}  (基准: 仅适配器)" in out
+        observer = check.BASELINE_LABELS[check.ADAPTER_ONLY_BASELINES]
+        assert observer == "仅适配器：根上入口对入口桩，Hook 链对仓库版本"
+        assert f"已安装: {installed_dir_of(tmp_path, OBSERVER)}  (基准: {observer})" in out
 
     def test_missing_second_dir_is_reported_but_not_fatal(self, tmp_path, capsys):
         """只装了一个目录的机器不该变红，但缺的那个要印出来，别让人以为扫过了。"""
@@ -480,17 +506,15 @@ class TestRegistration:
 
     def test_observer_registration_is_credited(self, tmp_path, capsys):
         """真机的 send_event_codex.py 是从 observer 目录注册的 —— 必须认得出来。"""
-        body = "adapter\n"
         codex_home, repo = make_tree(
             tmp_path,
             installed={},
-            observer={"send_event_codex.py": body},
-            adapter={"send_event_codex.py": body},
             manifest=manifest_for(
                 installed_dir_of(tmp_path, OBSERVER),
                 {"send_event_codex.py": ["PreToolUse", "Stop"]},
             ),
         )
+        install_versioned(codex_home, repo)
         code, out = run(capsys, codex_home, repo)
         line = row_of(out, "send_event_codex.py")
         assert "已注册: " in line
@@ -503,17 +527,16 @@ class TestRegistration:
         body = "same\n"
         codex_home, repo = make_tree(
             tmp_path,
-            installed={"hook_core.py": body},
-            observer={"hook_core.py": body},
-            source={"hook_core.py": body},
-            adapter={"hook_core.py": body},
+            installed={"send_event_codex.py": body},
+            adapter={"send_event_codex.py": body},
             manifest=manifest_for(
-                installed_dir_of(tmp_path, OBSERVER), {"hook_core.py": ["SessionStart"]}
+                installed_dir_of(tmp_path, OBSERVER), {"send_event_codex.py": ["SessionStart"]}
             ),
         )
+        install_versioned(codex_home, repo)
         code, out = run(capsys, codex_home, repo)
-        assert "已注册: SessionStart" in row_in(out, "hook_core.py", OBSERVER)
-        assert check.REG_NONE in row_in(out, "hook_core.py", MIRROR)
+        assert "已注册: SessionStart" in row_in(out, "send_event_codex.py", OBSERVER)
+        assert check.REG_NONE in row_in(out, "send_event_codex.py", MIRROR)
         assert "装了没人调 1" in out
         assert code == 0
 
@@ -625,14 +648,16 @@ class TestRegistration:
 
 
 class TestCompanionModules:
-    """配套模块不是 hook 入口，没人在清单里调它们是常态，不该年年挂在"装了没人调"上。"""
+    """配套模块不是 hook 入口，没人在清单里调它们是常态，不该年年挂在"装了没人调"上。
+
+    适配器安装位的根上只放入口桩，配套模块只在版本目录里；这里用镜像目录（逐个文件对源码或适配器）测标签。
+    """
 
     def test_registered_companion_is_not_counted(self, tmp_path, capsys):
         body = "adapter\n"
         codex_home, repo = make_tree(
             tmp_path,
-            installed={},
-            observer={"codex_observation.py": body},
+            installed={"codex_observation.py": body},
             adapter={"codex_observation.py": body},
             manifest={"hooks": {}},
             support_modules=("codex_observation.py",),
@@ -647,8 +672,7 @@ class TestCompanionModules:
         body = "shared\n"
         codex_home, repo = make_tree(
             tmp_path,
-            installed={},
-            observer={"hook_core.py": body},
+            installed={"hook_core.py": body},
             adapter={"hook_core.py": body},
             manifest={"hooks": {}},
             support_modules=(),
@@ -663,8 +687,7 @@ class TestCompanionModules:
         body = "x\n"
         codex_home, repo = make_tree(
             tmp_path,
-            installed={},
-            observer={"codex_observation.py": body, "hook_core.py": body},
+            installed={"codex_observation.py": body, "hook_core.py": body},
             adapter={"codex_observation.py": body, "hook_core.py": body},
             manifest={"hooks": {}},
             support_modules=("codex_observation.py",),
@@ -682,8 +705,7 @@ class TestCompanionModules:
         body = "adapter\n"
         codex_home, repo = make_tree(
             tmp_path,
-            installed={},
-            observer={"codex_observation.py": body},
+            installed={"codex_observation.py": body},
             adapter={"codex_observation.py": body},
             manifest={"hooks": {}},
             support_modules=None,
@@ -702,8 +724,7 @@ class TestCompanionModules:
         body = "x\n"
         codex_home, repo = make_tree(
             tmp_path,
-            installed={},
-            observer={"codex_observation.py": body},
+            installed={"codex_observation.py": body},
             adapter={"codex_observation.py": body},
             manifest={"hooks": {}},
             support_modules="raise RuntimeError('boom')\n",
@@ -717,8 +738,7 @@ class TestCompanionModules:
         body = "x\n"
         codex_home, repo = make_tree(
             tmp_path,
-            installed={},
-            observer={"codex_observation.py": body},
+            installed={"codex_observation.py": body},
             adapter={"codex_observation.py": body},
             manifest={"hooks": {}},
             support_modules='CODEX_SUPPORT_MODULES = "not a tuple"\n',
@@ -733,11 +753,10 @@ class TestCompanionModules:
         body = "adapter\n"
         codex_home, repo = make_tree(
             tmp_path,
-            installed={},
-            observer={"codex_observation.py": body},
+            installed={"codex_observation.py": body},
             adapter={"codex_observation.py": body},
             manifest=manifest_for(
-                installed_dir_of(tmp_path, OBSERVER), {"codex_observation.py": ["Stop"]}
+                installed_dir_of(tmp_path), {"codex_observation.py": ["Stop"]}
             ),
             support_modules=("codex_observation.py",),
         )
@@ -751,8 +770,7 @@ class TestCompanionModules:
         """配套模块免的是"没人调"这一项，漂移照判照红。"""
         codex_home, repo = make_tree(
             tmp_path,
-            installed={},
-            observer={"codex_observation.py": "installed\n"},
+            installed={"codex_observation.py": "installed\n"},
             adapter={"codex_observation.py": "repo\n"},
             manifest={"hooks": {}},
             support_modules=("codex_observation.py",),
@@ -769,14 +787,106 @@ class TestCompanionModules:
         body = "x\n"
         codex_home, repo = make_tree(
             tmp_path,
-            installed={},
-            observer={"codex_observation.py": body},
+            installed={"codex_observation.py": body},
             adapter={"codex_observation.py": body},
             manifest="{ not json",
             support_modules=("codex_observation.py",),
         )
         code, out = run(capsys, codex_home, repo)
         assert check.REG_UNREADABLE in row_of(out, "codex_observation.py")
+        assert code == 0
+
+
+class TestHookChain:
+    """适配器安装位的判据（设计 §3.10，S8）：当前版本目录对清单与仓库，结论只取 hook_versions.current。"""
+
+    def chain_line(self, out: str) -> str:
+        return next(line for line in out.splitlines() if "Hook 链: " in line)
+
+    def test_whole_and_current_says_both_versions_and_whole(self, tmp_path, capsys):
+        codex_home, repo = make_tree(tmp_path)
+        observer = install_versioned(codex_home, repo)
+        code, out = run(capsys, codex_home, repo)
+        name = running(observer).name
+        assert f"当前版本 {name}；仓库版本 {name}；完整" in self.chain_line(out)
+        assert code == 0
+
+    def test_a_chain_behind_the_repo_is_red(self, tmp_path, capsys):
+        codex_home, repo = make_tree(tmp_path)
+        observer = install_versioned(codex_home, repo)
+        installed = running(observer).name
+        (repo / "plugin/harness/codex/hooks/hook_core.py").write_text("newer core\n", encoding="utf-8")
+        code, out = run(capsys, codex_home, repo)
+        line = self.chain_line(out)
+        assert f"当前版本 {installed}；仓库版本 " in line and line.count(installed) == 1
+        assert "❌ 1 条 Hook 链不是仓库这一版或不完整" in out
+        assert code == 1
+
+    @pytest.mark.parametrize("damage", ["modified", "missing"], ids=str)
+    def test_a_version_folder_off_its_manifest_is_red(self, tmp_path, capsys, damage):
+        codex_home, repo = make_tree(tmp_path)
+        observer = install_versioned(codex_home, repo)
+        core = running(observer) / "hook_core.py"
+        if damage == "modified":
+            core.write_text("edited in place\n", encoding="utf-8")
+        else:
+            core.unlink()
+        code, out = run(capsys, codex_home, repo)
+        problem = "hook_core.py was modified" if damage == "modified" else "hook_core.py is missing"
+        assert "；不完整：" in self.chain_line(out) and problem in self.chain_line(out)
+        assert code == 1
+
+    def test_a_flat_observer_is_red_and_its_copies_are_compared_with_the_adapter(self, tmp_path, capsys):
+        body = "adapter\n"
+        codex_home, repo = make_tree(
+            tmp_path, installed={}, observer={"send_event_codex.py": body}, adapter={"send_event_codex.py": body},
+        )
+        surface = repo / "plugin/harness/codex/surface.py"
+        surface.write_text('CODEX_HOOK_SCRIPTS = ("send_event_codex.py",)\nCODEX_SUPPORT_MODULES = ()\n',
+                           encoding="utf-8")
+        code, out = run(capsys, codex_home, repo)
+        assert "平铺（从没切到版本目录，update 会迁移）" in self.chain_line(out)
+        assert check.STATUS_SAME in row_of(out, "send_event_codex.py")
+        assert code == 1
+
+    def test_a_flat_installs_leftovers_kept_by_a_version_folder_are_not_rows(self, tmp_path, capsys):
+        """平铺迁过来后，根上旧支持模块由 legacy 版本目录清单记着、随它清理：不进表、不算来路不明。"""
+        codex_home, repo = make_tree(tmp_path)
+        observer = installed_dir_of(tmp_path, OBSERVER)
+        _write_all(observer, {"send_event_codex.py": "old entry\n", "hook_core.py": "old core\n"})
+        adapter = repo / "plugin/harness/codex/hooks"
+        _write_all(adapter, {"send_event_codex.py": "entry\n", "hook_core.py": "core\n", "user_notice.py": "n\n"})
+        surface = repo / "plugin/harness/codex/surface.py"
+        surface.write_text('CODEX_HOOK_SCRIPTS = ("send_event_codex.py",)\nCODEX_SUPPORT_MODULES = ()\n',
+                           encoding="utf-8")
+        (repo / "src/aiteam/hooks/entry_stub.py").write_bytes(STUB)
+        files = ["send_event_codex.py", "hook_core.py", "user_notice.py"]
+        release = hook_versions.Release.from_folder(adapter, files, ("send_event_codex.py",), "unknown")
+        planned = hook_versions.plan(codex_home, observer, release, installed_by="source", known=files)
+        assert planned.legacy is not None  # the flat files become the legacy version
+        hook_versions.apply(planned)
+        assert (observer / "hook_core.py").read_text() == "old core\n"
+        code, out = run(capsys, codex_home, repo)
+        assert not rows_of(out, "hook_core.py")
+        assert "平铺旧件（版本目录清单记着，随它清理，不进表）: hook_core.py" in out
+        assert code == 0
+
+    def test_a_repo_release_that_cannot_be_computed_is_red(self, tmp_path, capsys):
+        codex_home, repo = make_tree(tmp_path)
+        install_versioned(codex_home, repo)
+        (repo / "plugin/harness/codex/hooks/user_notice.py").unlink()
+        code, out = run(capsys, codex_home, repo)
+        assert "仓库版本 算不出（仓库缺适配器文件" in self.chain_line(out)
+        assert code == 1
+
+    def test_a_linked_observer_is_named_not_judged(self, tmp_path, capsys):
+        codex_home, repo = make_tree(tmp_path)
+        observer = install_versioned(codex_home, repo)
+        elsewhere = tmp_path / "dotfiles-observer"
+        observer.rename(elsewhere)
+        observer.symlink_to(elsewhere, target_is_directory=True)
+        code, out = run(capsys, codex_home, repo)
+        assert f"在你的链接处（{observer} -> {elsewhere}），不比对" in self.chain_line(out)
         assert code == 0
 
 
@@ -802,9 +912,7 @@ class TestSummaryAndExitCode:
         codex_home, repo = make_tree(
             tmp_path,
             installed={"send_event.py": body},
-            observer={"send_event_codex.py": body, "stray.py": "nobody knows\n"},
             source={"send_event.py": body},
-            adapter={"send_event_codex.py": body},
             manifest=merge_manifests(
                 manifest_for(installed_dir_of(tmp_path), {"send_event.py": ["PreToolUse"]}),
                 manifest_for(
@@ -812,8 +920,11 @@ class TestSummaryAndExitCode:
                 ),
             ),
         )
+        observer = install_versioned(codex_home, repo)
+        (observer / "stray.py").write_text("nobody knows\n", encoding="utf-8")
         code, out = run(capsys, codex_home, repo)
-        assert "汇总: 3 行 / 同源 2 / 漂移 0 / 仅装侧 1 / 仅源侧 0 / 装了没人调 1" in out
+        # entry_stub.py in the source tree is the one source-only row
+        assert "汇总: 4 行 / 同源 2 / 漂移 0 / 仅装侧 1 / 仅源侧 1 / 装了没人调 1" in out
         assert code == 1
 
     def test_clean_tree_exits_zero_with_green_line(self, tmp_path, capsys):
@@ -866,13 +977,22 @@ class TestSummaryAndExitCode:
 
     def test_clean_inventory_does_not_claim_installation_is_complete(self, tmp_path, capsys):
         codex_home, repo = make_tree(
-            tmp_path, observer={"present.py": "same\n"},
+            tmp_path, installed={"present.py": "same\n"},
             adapter={"present.py": "same\n", "missing.py": "required elsewhere\n"},
         )
         code, out = run(capsys, codex_home, repo)
         assert code == 0
         assert "仅源侧" in row_of(out, "missing.py")
         assert "安装完整性、missing / retired 由 E13 判断" in out
+
+    def test_a_whole_current_chain_is_claimed_and_nothing_more(self, tmp_path, capsys):
+        """Hook 链一致且完整时说出来；哪个入口该注册、该不该还在仍归 E13，不替它下结论。"""
+        codex_home, repo = make_tree(tmp_path, installed={}, adapter={"dev_only.py": "not distributed\n"})
+        install_versioned(codex_home, repo)
+        code, out = run(capsys, codex_home, repo)
+        assert code == 0
+        assert "仅源侧" in row_of(out, "dev_only.py")
+        assert "Hook 链是仓库这一版且完整（入口注册、missing / retired 由 E13 判断）" in out
 
     def test_empty_installed_dir_reports_source_only_rows(self, tmp_path, capsys):
         codex_home, repo = make_tree(tmp_path, installed={}, source={"send_event.py": "x\n"})
@@ -993,13 +1113,13 @@ class TestPureFunctions:
         codex_home, repo = make_tree(
             tmp_path,
             installed={"send_event.py": body, "drifted.py": "old\n"},
-            observer={"codex_observation.py": body, "hook_core.py": body},
             source={"send_event.py": body, "drifted.py": "new\n"},
             adapter={"codex_observation.py": body, "hook_core.py": body},
             manifest=manifest_for(installed_dir_of(tmp_path), {"send_event.py": ["PreToolUse"]}),
             support_modules=("codex_observation.py",),
             verbatim_copies=("hook_core.py",),
         )
+        install_versioned(codex_home, repo, support=("codex_observation.py",))
 
         def snapshot() -> dict[str, float]:
             return {
@@ -1015,8 +1135,8 @@ class TestPureFunctions:
 
 def test_receipt_registered_role_files_are_reconciled(tmp_path, capsys):
     """Role files the adapter's receipt lists: same, drifted, or shipped but not installed (task 0daeae48)."""
-    body = "print('hi')\n"
-    codex_home, repo = make_tree(tmp_path, observer={"send_event.py": body}, adapter={"send_event.py": body})
+    codex_home, repo = make_tree(tmp_path)
+    install_versioned(codex_home, repo, entries=("send_event.py",))  # a whole chain: only the roles are red
     shipped = repo.joinpath(*check.AGENT_SOURCE_RELPATH)
     shipped.mkdir(parents=True)
     for name in ("builder.toml", "reviewer.toml", "researcher.toml"):

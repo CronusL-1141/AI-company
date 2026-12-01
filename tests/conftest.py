@@ -55,6 +55,13 @@ _session_env_spec = importlib.util.spec_from_file_location(
 _session_env = importlib.util.module_from_spec(_session_env_spec)
 _session_env_spec.loader.exec_module(_session_env)
 _session_env.scrub_process_env()
+# Modules this process loads from the source tree (by import or by path) leave no bytecode
+# beside them: the tree under test is only read. Child processes that run hooks from a
+# temporary install still compile there, as the hosts do.
+sys.dont_write_bytecode = True
+# The uninstallers wait until running sessions have picked up a withdrawn registration
+# (hook_versions.SETTLE_SECONDS, design §3.5 lifetime rule); the tests of that rule set their own.
+os.environ["AITEAM_HOOK_SETTLE_SECONDS"] = "0"
 
 _real_data_violations: list[str] = []
 _PATH_EVENTS = frozenset({

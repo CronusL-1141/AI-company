@@ -1,0 +1,192 @@
+{
+  "_comment": "生成文件，勿手改：python3 scripts/gen_agent_templates.py。plugin 下技能、命令与 loop.md 每个文件发布过的每个版本的 sha256，键是它装进 Claude Code 配置目录后的相对路径；安装器与卸载器据此判断已装副本是不是 OS 的原样字节。只增不删。",
+  "active": {
+    "commands/os-doctor.md": [
+      "01fc63301ec6c3c55df2ab4998b6650b1bbec13b63959554da9b0ecaf22d880d",
+      "3e2cf320b755b5ce7cbb582e1ff154cdcacb56d790b1cff29c6082893af39a61",
+      "4a0f4bb77cd9b55f653acd7ead499dd2df379c368531a768fec1f483c381a4e5",
+      "75b62cb23c6ed91c505e83f3271a9d3ace4e95fdb55a0a16b63f78daf0750b6a",
+      "7f49aa28f8134e4794e7af5863b1c759cef0afcfcaddfc69813ffd8b6438e509",
+      "d2ee43b183fcd17f219fd2fa2e3c5b81091067ea9785ea9b3aa47af873a28371",
+      "d5cfaf89e904098996c0990ebab4d9187e13b31a762b4053be058fee8d0ddf7e",
+      "ebec2068feb87b2ff3bb2a2aeee942f5347af97890a2d4c2afb240bc3840d646",
+      "f04f4fee15bbc2ed0f3f30604f202ab2b0d51ebb9a29e93a3e4d955a64a4598d"
+    ],
+    "commands/os-feedback.md": [
+      "e8dc3f49b8f20d0d878d2f9d0b35dfb11b09b4df827cfce01423d695901fdea2"
+    ],
+    "commands/os-help.md": [
+      "2a2079dbf7c22b92735d210de67549d9f6cc9df475e67d57847160319f7d3206",
+      "46481f3561f2b86bd028148eb34255b71734e750d468db1d5b82fdfcdf25d355",
+      "a0101b724bb3d6da929b0a9e6eda4812ee9e63a76c6e8a96651d9278705584d5",
+      "af7e1244432ac3970d80ef09403a847526144c17714a6ba939a642c93c0c8c61",
+      "ba392c9c252fbfd3ebc03e6c23c637051e670660dce1cd0791fab25cc9aa1a62",
+      "cdc4b4485235d5e6bb830dd1f12361223ce52150727b17073f3efe8706e51cb1",
+      "d40e5223d6b6a82dc26305c81a3f6c4e40667181af96de447ebcdbf63e5fc9ab",
+      "e8fd139cb31fdfef5d79f4ee749da586fe5e05f54180f59a276519e0e3c69461"
+    ],
+    "commands/os-hooks.md": [
+      "0284fc5d0eb6f8addee80b2fb59372cabbd262be047cafc89679082eea45629c",
+      "20187e11c20744c82ac84948ea2f8110de642da4af24629e70b80582ec2115b0",
+      "2a93e73f447ddba4dc5fa8e79b5d1eec68117f50c9e02d2cf358cb545df49cd0",
+      "2ae672158ed3939f70dec03111ee4308e83625ec6bc193e3ea6cbf59770d06bb",
+      "5583ef7f79ebe072743f4de6e26811db240366c9438fefc2e1fb1423405447db",
+      "6fc7fac67f0e305d7619017c4fcdce8832d2a76372c04237cb609d38f33b29e7",
+      "f281bab768e1d46a0ef5414d86b4844848b2ea5d5516a0146d9368b1e0346ba2"
+    ],
+    "commands/os-meeting.md": [
+      "8d564ea6daa8aab64cc2acc53a681780ec2622140be18675bfe6b5034c7e4819",
+      "c7a1b42b12d974aba35183c22b386bd5315f13c7419df256cfe6e3461785f4a6"
+    ],
+    "commands/os-status.md": [
+      "58ed2fb91b4aefaad56d5e2b8707e14de34f56c8549c8f92dd059a6ccc252b29",
+      "7d4ff40b6f69c12c4e1be5cbbd437f4a39024df23399c3e65ce51fde8abef2d1",
+      "869b765b2c4813607784a2fd54020545fa54091c1c8d7d8b342d5ac7d94e629d"
+    ],
+    "commands/os-task.md": [
+      "8f616885dfd7de111329a9af4017203125e30ae980dece97a3d6f8f71f154b24",
+      "a2e5271975114465c0a8282cd1e7d16d76a30870f7883cd22f8d1e7c227b76b8",
+      "b401a78ec08c0134b9b40d4aa4c26d4d9ede338144e6d0d482d57f320b05bf4c",
+      "be55d6b5314a0ba900c81d103f5c4b21f8b1aadb0b58d881ade1171c14591d6c",
+      "d91606f97a47fa0c5f34b41c8550b0c57beb0f7121ec24be3c8b22eebbb03210"
+    ],
+    "commands/os-up.md": [
+      "1e628671703e9f71184b2614d973a0431bc93f23c694ed9a500da997e2c0257a",
+      "480f0f1ad9762a74317068c62c62cb6246b5af30d2683d2442367fc84a7e8795",
+      "817e00837962cbb2a0670c4ad9285258b43a6c8711c3c8cd6ade3ff2f78b32b8",
+      "c0222d7e223d6d79f8b1860754c9a010942d5d84b0e1896410c030c0b4e543d3",
+      "e7ad9cb13ebfd5b240788feb59c04fa0d96f9800c5dfe47f3d7c010b9efea5f0"
+    ],
+    "commands/os-watcher.md": [
+      "2bb8fbb2ebd2e57dabcd493b594883f735e9aac2898e590df65ca15dc49a9eef",
+      "847bb982a8fe9436be5d5dd3012a29bffe0f2dae65e7d030ecc3d110ab79bdaa",
+      "d320e4b66dbabe5d0d33c0de4a1d5c2714edc11777ecff8e77fb0f3bad133845",
+      "d82939a6004c577cc6bbeec307de3fc9d015f13b86ae8c8276aee003313f2080"
+    ],
+    "loop.md": [
+      "2e2218dc40a8020d83c1ea10913a8311e76de9848ae4b66b9521edf06e610f71",
+      "5b3ecd247bc58e2c2cdcc1bb6adc248bb56eb8eaca6722ad5af44c1690bb368f",
+      "8257dae980a2852b958375f9f15579badf0cb7a1b4a82efd5cc1e84ac0740b38",
+      "c59319ded8f97cdf92cc8435979ad242d0de80d5839c7a6b9d582d7cac49629f",
+      "c973f57a7a3215a1abb0cad43835fbd3634af95df385056bf17f48b6cea4358e",
+      "d23dd91d887ce0e0ad692942843cba61076fc71f1a3b458c3124d6b4642e7ca6",
+      "d2c3c58424615ae0feeb82072c76d300a2b66c69854945772419230e11201509",
+      "ddf3a217fc7a88f18f4fc68e93c8cdb3c5634449bbb85f034817f37e354cc614",
+      "e8dc735b16f6cd84bd6ef4ef2ce031ec83ffcb061f09a2aefbff207b3f4cc419",
+      "f1db6861e8443f6450cbfd63295c351a204a2d54341b2c39ba51a637c0f1eb79"
+    ],
+    "skills/meeting-facilitate/SKILL.md": [
+      "0a11348fdaf356289bc3816fbb7bd3e6dc4616f85b23f44319380d97d5775657",
+      "0d519000ea0e9e174e501a20f34e62b342ec7f7df1911104caa790f5c2afc635",
+      "2aa1d5e0d1b1389c4575266ee10f358a18bd8f6370b01ea1e14f05269e8f3fd9",
+      "410faf69b8becdda1798af61b4068ef584295c323e06de1b7fe502d2005bf260",
+      "c032c370e218a79f3f2aa2ced0415f03dc903e841a2548b8f8051d3512c72737",
+      "c8dc45c0599ecf9728283a38cedeee251f1f7b9b865f332d4aeb388369e8ab55",
+      "cbd79a3b58a023e1812f21d044df64abc71f0d05502b033a65b83b30a1f96ba2",
+      "ce95cb836725e30b61a70d384c1f118bd2283a89fe274fa9178ad4cbf798b2a7"
+    ],
+    "skills/meeting-facilitate/examples.md": [
+      "404f8a044b010ec014ef95395f5940f83bf947bef1b3e12eb75673846f944d73",
+      "6fa81803662414e60608959dc6af5e4053d67040fb1fbbd7982fe461e59daeb9"
+    ],
+    "skills/meeting-facilitate/templates/brainstorm.md": [
+      "fe8614141277ea63daed3950f9c30c0a9c217c40e3b22a255457fb7a7ec01a7b"
+    ],
+    "skills/meeting-facilitate/templates/council.md": [
+      "e40b382bd868317fbc5cc6ac1cb481953e537e695510d2e62dc1e68c96d8357a"
+    ],
+    "skills/meeting-facilitate/templates/debate.md": [
+      "110cb4876b2c0b3e44a15b340d98cfa76b81d213b0ccdd7e098deb7f2363fbf0"
+    ],
+    "skills/meeting-facilitate/templates/decision.md": [
+      "198d3c5dee2dbd70a2b4ef77b01a5e345428e2c685b4cce58c04e0820f2da7bf"
+    ],
+    "skills/meeting-facilitate/templates/lean_coffee.md": [
+      "c0838fa6940f2acf6316b4f93e009e213efa2b90387bdec2c503dc485a91db7e"
+    ],
+    "skills/meeting-facilitate/templates/retrospective.md": [
+      "9f940e6117e3909ff1c6b31cb76d3ac5a00712daaf60aa967a1b278949b6e4b2"
+    ],
+    "skills/meeting-facilitate/templates/review.md": [
+      "b89d9b8111f5a6d801b3395e4e61ad58eab190778c0cf3a350af78ddea57ce4f"
+    ],
+    "skills/meeting-facilitate/templates/standup.md": [
+      "5ef33ea21bfb03d2ad6301fb5c5713d040788d744349b11b1f00367e6d1c18a4"
+    ],
+    "skills/meeting-participate/SKILL.md": [
+      "648af0627c861ff1d128e0a8ef56322ac324944f7ec2cda6a3a54528bfbdf8c3",
+      "b1b4a0270c87bc7ba19471c5ebe91a3b4a6d73b9037569f1fc8dd30401206307",
+      "bcd9369500f882f76fa49430021fe3bfcb65f5bb3702498b56389f1501194d07"
+    ],
+    "skills/os-channel/SKILL.md": [
+      "07073d494c3eff3aa6fddf44807d724371f7acc90d024dc24590fc9fd4f0c897",
+      "1f3cd03e1037a82a28967ab84434efe7de40c4ac02d6a2d839cb164a22fb2637",
+      "7706e8de8b8aec9602eb8a67ccc506050713b4ae5156375917bb0b6cda73e7fb",
+      "7a0518ecb0a31d0e2d47f5760e3970255c10335bd603db604602b015634f90d8",
+      "c4cdbcd035852dc436ff01583a84821bc479634f90773cbdc5c4cf983e0a92cd",
+      "d394a8482289c86c2e5e7fe766f53d966dbd24298bc6add879edf017fdb00a2e"
+    ],
+    "skills/os-release/SKILL.md": [
+      "03878ab00d42a53b94f5887ec35a716bf0fed2c21404aef392e7893877920ceb",
+      "067de5cc895ca05156efc8bcd158ff442ee083556a6f0cb3fdf9ee48abc771ba",
+      "0fc7231057e5d5933ff69b953d3d90629291e49f27b111e177ba21fe137f7bf3",
+      "1635e004a20fe4649a97c06708e4af7c1e43e2eef3e23c5099db085800722d19",
+      "42a2388ed88e2972b9632d5a918c849f9a87246334dcb71b1ea3962c21b6d0d7",
+      "44254904b5502a49b9de864b2bb9aa9c4cdb15ab82b3ed2426d9c69517798dc5",
+      "7cbdfae86f7784ed2eac82034a180383893eb272dd62294c4e1e77625806a9c1",
+      "9180f50923fea05709303ade3c0e49a88830d0e75f555fb9c743bab071fcd040",
+      "9305417b2cf6b134c08920105374ed4cfc7701805ec7cb36a5a16c4ed0f0b011",
+      "a475d1c2efb88a1b5a5ac75e1600dbddf32aed62a796751c1c4e717dce82b216",
+      "b271d2bfad0d2b5409f6cca09e7ebab78258c03b764a1b4e2a56f5ce30127ab8",
+      "c0501037426d66f5bcf6fc5d4aa474ef628ca155f23a7dfaaf86c19da4139439",
+      "c881629f98910ff034e016a548c851f4b3749a1b6e31bf88c342bc02672ea04a",
+      "f61ed77c5e70390c813345bb2be0e57ff768792b7fa9a7106030e8f12d8dbec5",
+      "fed6ba260a4aebb85ea2ff12e3cd8dafad528327805af1994eb21ca2e1bd2138"
+    ],
+    "skills/os-workflow/SKILL.md": [
+      "15c8bbbcc3ae4c3294b7dd44d21043d31184cc6e77c66fe600a9294375a53a52",
+      "29b18615f8c4bc99d257c8e6933b142013cb9cdd292cb969f873f0ce99540c37",
+      "48073527344514a3c16ba7a2b7c04eda9fe448ae9bda29e581df441630a0025c",
+      "a503fb94a6d78b2e80bbd224c88dde001930a7e1477c38784ab63cbbfa113992",
+      "c1bb7f132cec2f2a5a6de349b5b0ec81fbc74291a6bc750999b2b58204930e45",
+      "c1eb0f9b73c15ca4998424ac369caac501a6aedf85885e54b4b1c2528da127ac",
+      "ca128ba8e7f72880060ac9797a543bd67847093f269a0107541fe6fda7b95f1e",
+      "da54c7b168f4d0e4459cde67f37ec2b5bd28b93468890b355196f144447a9d5c",
+      "e3cdfe5b1c5dcaa468baed69663e906df013bb4c72e0818e3c08b2be0a3ecf2f",
+      "e6f421ccde496daf6478e133061b01a56fc037ba6d2426eb1a0cf620b87224bd",
+      "f99102df21785afcbda40e166543eea0530e314a729d414fb7ba27503ec65a03"
+    ]
+  },
+  "retired": {
+    "commands/os-init.md": [
+      "debd0692e8c345d7cc5fe01faaac6d32259bf240677ef94dac668808bbcbdf66"
+    ],
+    "skills/autopilot/SKILL.md": [
+      "aa7b655ab6e5407e6a8db2ff555d7afcfae38b1313b07404e614f3d1631ae798"
+    ],
+    "skills/autopilot/start.md": [
+      "d21cc4fec41b4c9b0406f44250692ece1fd11c28762363bacabf123dcee2aaa1"
+    ],
+    "skills/autopilot/status.md": [
+      "0d2f9f89cbb3a62e8c5c5b0d8466d268d34d48cff8aea1acc7d41137c3f68d92"
+    ],
+    "skills/autopilot/stop.md": [
+      "2e42545f9fdc7c2e7ee7c2c93b7fa21c9ca23c1b68093f11824e219085e81dab"
+    ],
+    "skills/continuous-mode/SKILL.md": [
+      "095c6d2ae963da8ab2d1bd625ce01f4538e98efcbbb71182954160ccfa59fb8b"
+    ],
+    "skills/os-register/SKILL.md": [
+      "213b580b4e2adcc8ccfae09118c3dd015c9ccd2f668633d2259b248af02e56ef",
+      "2a75dbbd26058829ede06dc230f752c5d76d49150161edb726c2bcfdbdc6ce09",
+      "2cb13045b0469c75a8c49d472d7cbe33d5d04b84d4f898bd028ccd0477175651",
+      "34372990f589e824f58cee47767d12e84a6d5608f385994d9f3bbc63d66bd24b",
+      "3d61194f7114272a7f6c4df363c2598edd618059165cf9b9aac97bb1ec7d743e",
+      "47094c7747d05aa5ce4b1ae1538e8ee012c5e62cf6b5db9466cc157f2bbf1c4f",
+      "5d1ece3e6df7096bf2bafa0dcc64696cd63ff7dbfb80726b421e5172cb0c988d",
+      "8fdcfe5bfed475b1c70e6a701819fc9709d4d41ca8c720c4ccc4b2a25088e862",
+      "a4bf9ff84d1fa8c3d21262c3b4366c10a58836040171ae7b4b8cea595cd36ef8",
+      "aa310e848e2ac48a6ad38058684bccba480839a4570db99490023b6c7f5f3f1f"
+    ]
+  }
+}

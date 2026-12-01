@@ -156,22 +156,38 @@ def _load_install_module(project_root: Path):
     return module
 
 
-def _refresh_install_surface(project_root: Path, install_mod) -> None:
-    """Hooks (copied, registered, owner recorded), the MCP server, agent templates, skills, commands, loop.md.
+def _refresh_install_surface(project_root: Path, install_mod, folders: list[Path]) -> None:
+    """Every config folder's hook chain (all switched first, design D3), then each folder's registration and assets.
 
     All of it is install.py's: keeping a second hook-file list or a second copy
     loop here is exactly how the updater fell behind the installer before (it
     refreshed 4 of the 10 distributed hooks, and never dropped retired commands).
+    Code first, assets after (docs/atomic-install-design.md §3.5): a new hook may
+    meet an older skill or template for a moment, never the other way round.
     """
-    print("[...] Merging MCP server config ...")
-    install_mod.register_global_mcp(project_root)
-    print("[...] Copying and registering hooks ...")
-    install_mod.register_hooks(project_root)
-    print("[...] Refreshing agent templates, skills, commands and the /loop prompt ...")
-    install_mod.copy_agent_templates(project_root)  # same byte-ownership rules as a first install
-    install_mod.copy_skills(project_root, overwrite=True)
-    install_mod.copy_commands(project_root, overwrite=True)
-    install_mod.install_loop_md(project_root)
+    if len(folders) > 1:
+        print(f"[..] Updating {len(folders)} config folders installed from this checkout:")
+        for folder in folders:
+            print(f"     {folder}")
+    print("[...] Switching the hook chains ...")
+    chains = install_mod.switch_hook_chains(project_root, folders)
+    for folder in folders:
+        install_mod.apply_config_dir(str(folder))
+        if len(folders) > 1:
+            print(f"[..] {folder}")
+        print("[...] Merging MCP server config ...")
+        install_mod.register_global_mcp(project_root)
+        if folder not in chains:  # its hook chain did not switch: no newer asset meets the older hooks (§3.5)
+            install_mod._fail(f"{folder}: agent templates, skills, commands and the /loop prompt left as they were, "
+                              "since its hook chain was not switched (see above)")
+            continue
+        print("[...] Registering hooks ...")
+        chains[folder].finish()
+        print("[...] Refreshing agent templates, skills, commands and the /loop prompt ...")
+        install_mod.copy_agent_templates(project_root)  # same byte-ownership rules as a first install
+        install_mod.copy_skills(project_root, overwrite=True)
+        install_mod.copy_commands(project_root, overwrite=True)
+        install_mod.install_loop_md(project_root)
 
 
 # ---------------------------------------------------------------------------
@@ -234,6 +250,7 @@ def run_update(project_root: Path, *, config_dir: str | None = None, migrate_dat
         print("[FAIL] install.py could not be loaded - nothing was updated")
         sys.exit(1)
     install_mod.apply_config_dir(config_dir)
+    chosen = config_dir is not None
 
     print("=" * 50)
     print("  AI Team OS Updater")
@@ -277,17 +294,24 @@ def run_update(project_root: Path, *, config_dir: str | None = None, migrate_dat
     data_dir = install_mod.prepare_data_dir()
     print()
 
-    # Step 4 - the install surface (hooks, MCP, agents, skills, commands, loop.md; never wipes user config)
+    # Step 4 - the install surface (hooks, MCP, agents, skills, commands, loop.md; never wipes user config),
+    # in every config folder this checkout installed unless --config-dir names one (design D3)
     print("[4/5] Refreshing the install surface...")
-    _refresh_install_surface(project_root, install_mod)
+    session = install_mod._hook_core().cc_config_dir()
+    folders = [session] if chosen else install_mod.source_config_dirs(project_root)
+    _refresh_install_surface(project_root, install_mod, folders)
     print()
 
     # Step 5 - the install registry (the migration outcome reaches the data_dir_legacy notice through it)
     print("[5/5] Recording the install...")
-    if data_dir is not None:
-        install_mod.record_install(project_root, migration=migration)
-    else:
-        print("[WARN] No data directory to record the install in")
+    for folder in folders:
+        install_mod.apply_config_dir(str(folder))
+        if data_dir is not None:
+            install_mod.record_install(project_root, migration=migration)
+        else:
+            print("[WARN] No data directory to record the install in")
+    install_mod.apply_config_dir(str(session))
+    _codex_hint(project_root)
     print()
 
     # Summary
@@ -305,6 +329,28 @@ def run_update(project_root: Path, *, config_dir: str | None = None, migrate_dat
     print()
     print("  Restart Claude Code for hook and MCP changes to take effect.")
     print()
+    if install_mod.FAILED:
+        print(f"[FAIL] {len(install_mod.FAILED)} step(s) could not do their part (see [FAIL] above):")
+        for message in install_mod.FAILED:
+            print(f"       {message}")
+        sys.exit(1)
+
+
+def _codex_hint(project_root: Path) -> None:
+    """One line when this machine's Codex adapter install is behind this checkout (it updates on its own, D3)."""
+    adapter = project_root / "scripts" / "codex_adapter.py"
+    try:
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location("_aiteam_update_codex_adapter", adapter)
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = module
+        spec.loader.exec_module(module)
+        behind = module.behind(project_root)
+    except Exception:  # noqa: BLE001 - a hint, never a reason to fail the update
+        return
+    if behind:
+        print(f"[INFO] Codex adapter is behind ({behind}): run python3 scripts/codex_adapter.py update")
 
 
 # ---------------------------------------------------------------------------

@@ -36,7 +36,9 @@ def test_setup_preserves_host_and_other_mcp_settings_and_backs_up(tmp_path):
     before["mcp_servers"]["ai-team-os"].pop("http_headers_helper")
     assert after == before
     assert "--runtime-script" in helper and "--runtime-dir" in helper
-    assert (Path(result["backup"]) / "config.toml").read_text() == original
+    assert result["configs"] == 1
+    [backup] = result["backups"]  # the helper was new: only the configuration had bytes to keep
+    assert backup.startswith(f"{path}.bak-aiteam-") and Path(backup).read_text() == original
     assert (home / "bin/aiteam-http-headers.py").read_bytes() == (ROOT / "src/aiteam/mcp/http_headers.py").read_bytes()
 
 
@@ -46,17 +48,17 @@ def test_failed_setup_restores_config_and_helper(tmp_path, monkeypatch):
     helper = home / "bin/aiteam-http-headers.py"
     helper.parent.mkdir()
     helper.write_text("original helper")
-    real_write = runtime.write_bytes
+    real_write = runtime._managed.write_bytes
     failed = False
 
-    def injected(target, data):
+    def injected(root, target, data, **options):
         nonlocal failed
         if target == path and not failed:
             failed = True
             raise OSError("injected")
-        real_write(target, data)
+        real_write(root, target, data, **options)
 
-    monkeypatch.setattr(runtime, "write_bytes", injected)
+    monkeypatch.setattr(runtime._managed, "write_bytes", injected)
     with pytest.raises(OSError, match="injected"):
         runtime.configure(home, [path], tmp_path / "runtime", "http://127.0.0.1:8123")
     assert path.read_text() == original
@@ -73,9 +75,9 @@ def test_setup_refuses_foreign_url_or_linked_config(tmp_path):
     other.write_text(original)
     path.unlink()
     path.symlink_to(other)
-    with pytest.raises(ValueError, match="非链接"):
+    with pytest.raises(ValueError, match=f"{path} -> {other}.*整批未写入"):
         runtime.configure(home, [path], tmp_path / "runtime", "http://127.0.0.1:8123")
-    assert other.read_text() == original
+    assert other.read_text() == original and not (home / "bin").exists()
 
 
 def test_setup_rejects_parent_traversal_and_preserves_external_config(tmp_path):

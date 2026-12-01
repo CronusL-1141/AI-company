@@ -53,11 +53,16 @@ def make_installation(tmp_path, monkeypatch, *, hooks_only=True):
     # ...and the homes from the one resolver (the path section of hook_core).
     (source / "src/aiteam/hooks").mkdir()
     shutil.copy2(ROOT / "src/aiteam/hooks/hook_core.py", source / "src/aiteam/hooks/hook_core.py")
-    # ...and every write under the Codex home through the one link rule (managed_paths).
+    # ...and every write under the Codex home through the one link rule (managed_paths, in the hook folder).
+    shutil.copy2(ROOT / "src/aiteam/hooks/managed_paths.py", source / "src/aiteam/hooks/managed_paths.py")
+    # ...and the observer folder's versions, CURRENT and entry stubs through the one version store.
+    for name in ("hook_versions.py", "entry_stub.py"):
+        shutil.copy2(ROOT / "src/aiteam/hooks" / name, source / "src/aiteam/hooks" / name)
     (source / "src/aiteam/services").mkdir()
-    shutil.copy2(ROOT / "src/aiteam/services/managed_paths.py", source / "src/aiteam/services/managed_paths.py")
-    # ...and whether its install receipt can be used through the one rule it shares with E13.
-    shutil.copy2(ROOT / "src/aiteam/services/codex_receipt.py", source / "src/aiteam/services/codex_receipt.py")
+    # ...and whether its install receipt can be used, and what one release is, through the rules it shares
+    # with E13 and I28.
+    for name in ("codex_receipt.py", "codex_release.py"):
+        shutil.copy2(ROOT / "src/aiteam/services" / name, source / "src/aiteam/services" / name)
     (source / "pyproject.toml").write_text('[project]\nname = "ai-team-os"\nversion = "8.7.6"\n')
     command = [sys.executable, "-I", "-B", str(source / "scripts/codex_adapter.py"), "install",
                "--repo-root", str(source), "--codex-home", str(codex), "--python", sys.executable,
@@ -71,6 +76,27 @@ def make_installation(tmp_path, monkeypatch, *, hooks_only=True):
     script.write_bytes(script.read_bytes() + b"\n")  # a real one-byte source update
     return SimpleNamespace(home=home, codex=codex, source=source, script=script,
                            installed=installed, receipt=installed.parent / bridge.RECEIPT_NAME)
+
+
+def running(install, name):
+    """``name`` in the version folder CURRENT names (docs/atomic-install-design.md §3.2): the hook file itself.
+
+    The root of the observer folder holds only an entry stub under each entry name.
+    """
+    observer = install.installed.parent
+    return observer / "versions" / (observer / "CURRENT").read_text().strip() / name
+
+
+def originals(targets):
+    """{path: its bytes before the change, None for a file the change creates}."""
+    return {row["path"]: Path(row["path"]).read_bytes() if row["before_sha256"] else None for row in targets}
+
+
+def backed_up(target, before):
+    """A rewritten file has a backup of its old bytes; a created one has none."""
+    if before[target["path"]] is None:
+        return target["backup"] == ""
+    return Path(target["backup"]).read_bytes() == before[target["path"]]
 
 
 @pytest.fixture()
@@ -209,7 +235,8 @@ def test_receipt_adapter_cannot_access_parent_memory_secrets_or_working_director
     assert parent_key.hex() not in raw and shown["confirm_token"] not in raw and quote not in raw
     [applied] = [row for row in rows if row["stdin"]]
     assert json.loads(applied["stdin"])["change"] == CHANGE
-    assert result["targets"] and installation.installed.read_bytes() == installation.script.read_bytes()
+    assert result["targets"] and running(installation, installation.script.name).read_bytes() == \
+        installation.script.read_bytes()
 
 
 @pytest.mark.parametrize("damage", ["schema", "target", "hash", "options", "extra", "duplicate"], ids=str)
@@ -320,13 +347,13 @@ def test_apply_passes_exact_preview_backs_up_and_preserves_hooks_only(installati
     monkeypatch.setattr(bridge, "_run_process", observed)
     planned = bridge.plan()
     shown = config_change.preview(CHANGE, now=1000)
-    originals = {item["path"]: Path(item["path"]).read_bytes() for item in shown["targets"]}
+    before = originals(shown["targets"])
     result = config_change.apply(CHANGE, shown["confirm_token"], "按预览更新", now=1010)
     assert expected == [planned.payload]
     assert set(result) == {"targets", "registration_changed", "change", "notice_key", "baseline", "user_quote"}
     assert result["user_quote"] == "按预览更新"
     for item in result["targets"]:
-        assert Path(item["backup"]).read_bytes() == originals[item["path"]]
+        assert backed_up(item, before)
         assert config_change.sha256_file(Path(item["path"])) == item["after_sha256"]
     assert (config.read_bytes(), manifest.read_bytes()) == kept
     assert not (installation.codex / "bin").exists()

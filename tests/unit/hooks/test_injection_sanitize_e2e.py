@@ -5,10 +5,11 @@
 替换 Unicode C 类字符，另两份只折叠空白，于是 U+202E（视觉反转）、U+200B（零宽藏字）、
 ASCII 控制字节在那两条路径上原样穿过。
 
-这里不调函数，调进程：先按源码安装把 hook 复制进一个临时的 ~/.claude/hooks/ai-team-os
-（install.copy_hook_scripts，与用户机器上同一套清单），再从那个目录把三个 hook 当子进程
-跑起来，对着一台假 API。这样连「hook 依赖的共用模块有没有被安装一并复制」也一起验了：
-漏复制时 hook 在用户机器上 import 失败，在仓库目录里跑却永远是绿的。
+这里不调函数，调进程：先按源码安装把 hook 装进一个临时的 ~/.claude/hooks/ai-team-os
+（install.register_hooks，与用户机器上同一套清单：版本目录、CURRENT、注册名下的入口桩），
+再按注册命令的路径把三个 hook 当子进程跑起来（经入口桩进版本目录），对着一台假 API。
+这样连「hook 依赖的共用模块有没有被安装一并装进版本目录」也一起验了：漏装时 hook 在
+用户机器上 import 失败，在仓库目录里跑却永远是绿的。
 """
 
 from __future__ import annotations
@@ -153,21 +154,27 @@ def api():
 
 @pytest.fixture(scope="module")
 def installed(tmp_path_factory):
-    """A home whose runtime hook dir was filled by the source installer's own copy step."""
+    """A home whose runtime hook dir the source installer filled (register_hooks: versions, CURRENT, stubs)."""
     home = tmp_path_factory.mktemp("home").resolve()
+    # An installed machine has its data directory: a registered chain without one shows
+    # data_dir_missing instead of every other start line (session_bootstrap).
+    (home / ".aiteam").mkdir()
     spec = importlib.util.spec_from_file_location("_installer_for_sanitize", ROOT / "install.py")
     installer = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(installer)
     saved = os.environ.get("HOME")
     os.environ["HOME"] = str(home)
     try:
-        installer.copy_hook_scripts(ROOT)
+        installer.register_hooks(ROOT)
     finally:
         if saved is None:
             os.environ.pop("HOME", None)
         else:
             os.environ["HOME"] = saved
-    return home, home / ".claude" / "hooks" / "ai-team-os"
+    hooks_dir = home / ".claude" / "hooks" / "ai-team-os"
+    assert installer.FAILED == [], installer.FAILED
+    assert (hooks_dir / "CURRENT").is_file(), "the installer must leave a versioned chain"
+    return home, hooks_dir
 
 
 def _run(installed, api, script: str, argv: list[str], stdin: dict, tmp_path) -> str:
@@ -252,7 +259,7 @@ HOOK_SIDE = [name for name in PATHS if name != "session_bootstrap_compact"]
 
 @pytest.mark.parametrize("path", HOOK_SIDE, ids=HOOK_SIDE)
 def test_without_the_core_quoted_text_is_dropped_not_passed_raw(path, installed, api, tmp_path):
-    """A hook dir missing hook_core.py still exits 0 and injects no raw quoted text."""
+    """A hook dir missing hook_core.py (in the version folder the stub runs) still exits 0, no raw quoted text."""
     import shutil
 
     home, hooks_dir = installed

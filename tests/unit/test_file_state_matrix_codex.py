@@ -1,10 +1,12 @@
 """B matrix of design §10.4, Codex side: role and hook entries x every file situation.
 
 Each cell installs the real adapter into a tmp Codex home, puts one role file
-(``agents/builder.toml``) or one hook copy (``hook_core.py``) into a situation, and
-runs update, status, uninstall and the E13 detector. The action table decides the
-outcome; the hook transaction refuses as a whole (RuntimeError, the CLI's error
-exit) where the table says so.
+(``agents/builder.toml``), one entry stub at the observer root
+(``send_event_codex.py``) or one file of the version folder CURRENT names
+(``versions/<name>/hook_core.py``, docs/atomic-install-design.md §3.2) into a
+situation, and runs update, status, uninstall and the E13 detector. The action
+table decides the outcome; the hook transaction refuses as a whole (RuntimeError,
+the CLI's error exit) where the table says so.
 """
 
 from __future__ import annotations
@@ -13,6 +15,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import socket
 import sys
 from pathlib import Path
 
@@ -96,8 +99,17 @@ def _e13(codex_home: Path) -> dict[str, int]:
     from aiteam.services.notices.detectors import codex_copies as copies
 
     copies._receipt_at.cache_clear()
-    copies._distributed_names.cache_clear()
+    copies._distribution.cache_clear()
     return {hit.variant: hit.params["n"] for hit in copies.CodexCopiesDetector()._inspect()}
+
+
+def _running(module, codex_home: Path) -> Path:
+    """The version folder CURRENT names."""
+    observer = codex_home / "hooks" / module.OBSERVER_DIRNAME
+    return observer / "versions" / (observer / "CURRENT").read_text().strip()
+
+
+STUB = (ROOT / "src" / "aiteam" / "hooks" / "entry_stub.py").read_bytes()
 
 
 ROLE_E13 = {"current": {}, "stale": {"": 1}, "users": {"modified": 1}, "missing": {"missing": 1},
@@ -143,9 +155,9 @@ REFUSED = {"users", "file-link", "same-name-folder", "unknown"}
 @pytest.mark.parametrize("situation", HOOK_SITUATIONS)
 @pytest.mark.parametrize("entry", ["update", "status", "uninstall", "e13"])
 def test_hook_entries(adapter, tmp_path, capsys, entry, situation) -> None:
+    """An entry stub at the observer root: the receipt's rule, with every stub the ledger lists the adapter's."""
     module, codex_home, run = adapter
-    target = codex_home / "hooks" / module.OBSERVER_DIRNAME / "hook_core.py"
-    shipped = (ROOT / "plugin" / "harness" / "codex" / "hooks" / "hook_core.py").read_bytes()
+    target = codex_home / "hooks" / module.OBSERVER_DIRNAME / "send_event_codex.py"
     keep, before = _situate(module, codex_home, target, situation, "sha256", tmp_path)
     capsys.readouterr()
     try:
@@ -154,9 +166,10 @@ def test_hook_entries(adapter, tmp_path, capsys, entry, situation) -> None:
                 with pytest.raises(RuntimeError, match="hook|链接"):
                     run("update", "--no-migrate-data")
             else:
-                assert run("update", "--no-migrate-data") == 0 and target.read_bytes() == shipped
+                assert run("update", "--no-migrate-data") == 0 and target.read_bytes() == STUB
         elif entry == "status":
-            # only a missing copy fails: an older version, the user's bytes, a link and unknown are named
+            # Only a missing stub fails status (an update writes it); the receipt's rule names an older stub,
+            # the user's bytes, a link and unknown, and hook_versions.current keeps the user's things there.
             assert module.status(ROOT, codex_home, Path(sys.executable)) == (1 if situation == "missing" else 0)
         elif entry == "uninstall":
             assert run("uninstall", "--apply") == 0
@@ -171,6 +184,49 @@ def test_hook_entries(adapter, tmp_path, capsys, entry, situation) -> None:
         _check_untouched(keep, before, target)
 
 
+VERSION_SITUATIONS = ("current", "users", "missing", "file-link", "same-name-folder", "unknown")
+# What hook_versions.current() reports about the folder CURRENT names, as E13 maps it.
+VERSION_E13 = {"current": {}, "users": {"modified": 1}, "missing": {"missing": 1}, "file-link": {"modified": 1},
+               "same-name-folder": {"modified": 1}, "unknown": {"unknown": 1}}
+
+
+@pytest.mark.parametrize("situation", VERSION_SITUATIONS)
+@pytest.mark.parametrize("entry", ["update", "status", "uninstall", "e13"])
+def test_version_folder_entries(adapter, tmp_path, capsys, entry, situation) -> None:
+    """One file of the version folder CURRENT names: never changed once written, judged by its manifest.
+
+    The update writes a missing file again and refuses anything else that differs (the
+    folder has to be moved away first); uninstall keeps such a folder whole and names it.
+    """
+    module, codex_home, run = adapter
+    folder = _running(module, codex_home)
+    target = folder / "hook_core.py"
+    shipped = (ROOT / "plugin" / "harness" / "codex" / "hooks" / "hook_core.py").read_bytes()
+    keep, before = _situate(module, codex_home, target, situation, "sha256", tmp_path)
+    capsys.readouterr()
+    try:
+        if entry == "update":
+            if situation in ("current", "missing"):
+                assert run("update", "--no-migrate-data") == 0 and target.read_bytes() == shipped
+            else:
+                with pytest.raises(RuntimeError, match="was modified|your own link|not a plain file|cannot be read"):
+                    run("update", "--no-migrate-data")
+        elif entry == "status":  # only a missing file fails; anything else off the manifest is named
+            assert module.status(ROOT, codex_home, Path(sys.executable)) == (1 if situation == "missing" else 0)
+            assert situation == "current" or "不完整" in capsys.readouterr().out
+        elif entry == "uninstall":
+            assert run("uninstall", "--apply") == 0
+            assert str(module.OBSERVER_DIRNAME) not in (codex_home / "hooks.json").read_text("utf-8")
+            if situation == "current":
+                assert not os.path.lexists(folder)
+            else:  # the folder differs from its manifest: kept whole, named
+                assert os.path.lexists(folder / ".manifest.json") and str(folder) in capsys.readouterr().out
+        else:
+            assert _e13(codex_home) == VERSION_E13[situation]
+    finally:
+        _check_untouched(keep, before, target)
+
+
 # ---------------------------------------------------------------------------
 # The rows the action table gained when every adapter path went through inspect (task 0daeae48)
 # ---------------------------------------------------------------------------
@@ -179,10 +235,32 @@ def _observer(module, codex_home: Path) -> Path:
     return codex_home / "hooks" / module.OBSERVER_DIRNAME
 
 
+def _flatten(module, codex_home: Path) -> list[Path]:
+    """Turn the install into what an adapter before version folders left: every hook file copied to the root,
+    recorded by name and digest in the receipt, no CURRENT, no versions. Returns the root copies."""
+    import shutil
+
+    observer = _observer(module, codex_home)
+    shutil.rmtree(observer / "versions")
+    (observer / "CURRENT").unlink()
+    names = module._hook_files(module._surface(ROOT))
+    for name in names:
+        shutil.copy2(ROOT / "plugin" / "harness" / "codex" / "hooks" / name, observer / name)
+    receipt_path = observer / module.META_NAME
+    receipt = json.loads(receipt_path.read_text("utf-8"))
+    receipt.update(files=list(names), sha256={name: hashlib.sha256((observer / name).read_bytes()).hexdigest()
+                                              for name in names})
+    for key in ("hook_version", "previous_hook_version"):
+        receipt.pop(key, None)
+    receipt_path.write_text(json.dumps(receipt), encoding="utf-8")
+    return [observer / name for name in names]
+
+
 def test_uninstall_without_a_receipt_keeps_same_byte_hooks_as_the_users(adapter, capsys) -> None:
-    """No receipt proves nothing: a hook with the shipped bytes is the user's, kept and named."""
+    """No receipt proves nothing: a flat hook copy with the shipped bytes is the user's, kept and named."""
     module, codex_home, run = adapter
     observer = _observer(module, codex_home)
+    _flatten(module, codex_home)
     (observer / module.META_NAME).unlink()
     capsys.readouterr()
     assert run("uninstall", "--apply") == 0
@@ -191,7 +269,22 @@ def test_uninstall_without_a_receipt_keeps_same_byte_hooks_as_the_users(adapter,
     assert hook.read_bytes() == (ROOT / "plugin" / "harness" / "codex" / "hooks" / "hook_core.py").read_bytes()
     assert str(hook) in out and module.OBSERVER_DIRNAME not in (codex_home / "hooks.json").read_text("utf-8")
     summary = out[out.index("保留下来的文件"):]  # the end of the run lists what stays and how to remove it
-    assert f"  {hook}（用户修改或来源未知）" in summary and "手动删除" in summary
+    assert f"  {hook}（回执里没有它，OS 证明不了是自己的）" in summary and "手动删除" in summary
+
+
+def test_uninstall_without_a_receipt_still_removes_what_proves_itself(adapter, capsys) -> None:
+    """Design §3.2/§3.3: an entry stub is the OS's by the stub ledger and a version folder by its manifest, so
+    a versioned install without its receipt still goes as a whole; the user's file beside it stays, named."""
+    module, codex_home, run = adapter
+    observer = _observer(module, codex_home)
+    (observer / module.META_NAME).unlink()
+    mine = observer / "my_notes.txt"
+    mine.write_bytes(MINE)
+    capsys.readouterr()
+    assert run("uninstall", "--apply") == 0
+    out = capsys.readouterr().out
+    assert sorted(path.name for path in observer.iterdir()) == ["my_notes.txt"]
+    assert f"  {mine}（回执里没有它" in out and module.OBSERVER_DIRNAME not in (codex_home / "hooks.json").read_text()
 
 
 def test_uninstall_removes_retired_files_that_still_hold_the_recorded_bytes(adapter) -> None:
@@ -216,29 +309,45 @@ def test_uninstall_through_a_linked_observer_folder_withdraws_the_registration(a
     elsewhere = tmp_path / "dotfiles-observer"
     observer.rename(elsewhere)
     observer.symlink_to(elsewhere, target_is_directory=True)
-    before = {path.name: path.read_bytes() for path in elsewhere.iterdir()}
+
+    def files() -> dict:
+        return {path.relative_to(elsewhere): path.read_bytes() for path in elsewhere.rglob("*") if path.is_file()}
+
+    before = files()
     capsys.readouterr()
     assert run("uninstall", "--apply") == 0
     out = capsys.readouterr().out
     assert str(observer) in out and str(elsewhere) in out
-    assert {path.name: path.read_bytes() for path in elsewhere.iterdir()} == before
+    assert files() == before
     assert module.OBSERVER_DIRNAME not in (codex_home / "hooks.json").read_text("utf-8")
 
 
+def _run_bootstrap(codex_home: Path, module) -> None:
+    """Codex runs a hook: the stub binds the version folder, whose modules Python compiles in place."""
+    import subprocess
+
+    with socket.socket() as probe:  # a local port nothing listens on: the API is down
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    run = subprocess.run([sys.executable, str(_observer(module, codex_home) / "session_bootstrap_codex.py")],
+                         input=json.dumps({"cwd": str(codex_home)}), capture_output=True, text=True, timeout=30,
+                         env={**os.environ, "AITEAM_API_URL": f"http://127.0.0.1:{port}"})
+    assert run.returncode == 0, run.stderr
+
+
 def test_uninstall_after_the_hooks_ran_takes_their_bytecode_and_names_anything_else(adapter, capsys) -> None:
-    """Codex runs the hooks with Python, which leaves __pycache__ in the observer folder: it goes with them."""
+    """Codex runs the hooks with Python, which leaves __pycache__ in the version folder: it goes with it."""
     module, codex_home, run = adapter
-    cache = _observer(module, codex_home) / "__pycache__"
-    cache.mkdir()
-    compiled = cache / f"hook_core.cpython-{sys.version_info.major}{sys.version_info.minor}.pyc"
-    compiled.write_bytes(b"compiled")
-    mine = cache / "my_tool.cpython-312.pyc"
+    _run_bootstrap(codex_home, module)
+    cache = _running(module, codex_home) / "__pycache__"
+    [compiled] = cache.glob("hook_core.*.pyc")
     capsys.readouterr()
     assert run("uninstall", "--apply") == 0
     assert not os.path.lexists(compiled) and not os.path.lexists(_observer(module, codex_home))
-    mine.parent.mkdir(parents=True)  # again, with something of the user's next to the cache
-    assert run("install") == 0
-    compiled.write_bytes(b"compiled")
+    assert run("install") == 0  # again, with something of the user's next to the cache
+    _run_bootstrap(codex_home, module)
+    [compiled] = cache.glob("hook_core.*.pyc")
+    mine = cache / "my_tool.cpython-312.pyc"
     mine.write_bytes(MINE)
     capsys.readouterr()
     assert run("uninstall", "--apply") == 0
@@ -337,7 +446,8 @@ def test_uninstall_reads_a_linked_receipt_and_keeps_the_link(adapter, tmp_path, 
     capsys.readouterr()
     assert run("uninstall", "--apply") == 0
     out = capsys.readouterr().out
-    assert not os.path.lexists(_observer(module, codex_home) / "hook_core.py")
+    assert not os.path.lexists(_observer(module, codex_home) / "send_event_codex.py")
+    assert not os.path.lexists(_observer(module, codex_home) / "versions")
     assert receipt.is_symlink() and f"  {receipt}（在你的链接处" in out
     assert module.OBSERVER_DIRNAME not in (codex_home / "hooks.json").read_text("utf-8")
 
@@ -352,7 +462,8 @@ def test_uninstall_refuses_to_withdraw_a_registration_from_a_linked_hooks_json(a
         run("uninstall", "--apply")
     assert f"{path} -> {elsewhere}" in str(refused.value) and "手动" in str(refused.value)
     assert str(_observer(module, codex_home)) in str(refused.value)
-    assert elsewhere.read_bytes() == content and (_observer(module, codex_home) / "hook_core.py").is_file()
+    assert elsewhere.read_bytes() == content and (_running(module, codex_home) / "hook_core.py").is_file()
+    assert (_observer(module, codex_home) / "send_event_codex.py").read_bytes() == STUB
 
 
 def test_status_reports_a_registered_script_behind_a_dangling_link(adapter, tmp_path, capsys) -> None:
@@ -402,7 +513,9 @@ def _own(module, codex_home: Path, tmp_path: Path, row: str) -> dict:
     """Put the install into ``row``'s situation; returns what the cells check afterwards."""
     observer = _observer(module, codex_home)
     receipt, hooks = observer / module.META_NAME, codex_home / "hooks.json"
-    copies = [observer / name for name in module._owned_names(module._surface(ROOT))]
+    # The rows are about root copies only a receipt can prove: the flat layout an older adapter left
+    # (an entry stub proves itself by the stub ledger: test_uninstall_without_a_receipt_still_removes_...).
+    copies = _flatten(module, codex_home)
     if row.startswith("receipt-absent"):
         receipt.unlink()
     elif row == "receipt-corrupt-same-bytes":
@@ -529,7 +642,11 @@ def test_a_bad_receipt_means_no_receipt_to_the_adapter_e13_and_i28_alike(adapter
     capsys.readouterr()
     assert module.status(ROOT, codex_home, Path(sys.executable)) == 0
     out, err = capsys.readouterr()
-    assert "按没有回执处理" in err and "哈希一致 0/" in out  # nothing proven the adapter's
+    # Nothing is proven the adapter's by the receipt: every role is the user's. The entry stubs prove
+    # themselves by the stub ledger (design §3.3), so they still count as the stubs it ships.
+    entries = len(module._surface(ROOT).CODEX_HOOK_SCRIPTS)
+    assert "按没有回执处理" in err and f"用户的 {len(roles)}（保留）" in out
+    assert f"是在发的桩 {entries}/{entries}" in out
     copies._receipt_at.cache_clear()
     with pytest.raises(NoDataError):
         copies.CodexCopiesDetector()._inspect()

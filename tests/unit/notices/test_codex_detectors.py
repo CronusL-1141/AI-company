@@ -22,6 +22,7 @@ from aiteam.api import deps
 from aiteam.api.app import create_app
 from aiteam.api.event_bus import EventBus
 from aiteam.clock import utc_now
+from aiteam.hooks import hook_versions
 from aiteam.services.notices import detectors, ledger
 from aiteam.services.notices.detectors import DetectContext, NoDataError, run_detectors, selected
 from aiteam.services.notices.detectors import codex_copies as copies
@@ -39,10 +40,10 @@ def codex_home(tmp_path, monkeypatch):
     home.mkdir()
     monkeypatch.setenv("CODEX_HOME", str(home))
     copies._receipt_at.cache_clear()
-    copies._distributed_names.cache_clear()
+    copies._distribution.cache_clear()
     yield home
     copies._receipt_at.cache_clear()
-    copies._distributed_names.cache_clear()
+    copies._distribution.cache_clear()
 
 
 def _context(repo, **updates):
@@ -51,22 +52,42 @@ def _context(repo, **updates):
     return replace(ctx, **updates)
 
 
+STUB = hook_versions.stub_bytes()
+STUB_SHA = hashlib.sha256(STUB).hexdigest()
+
+
 def _install(home, root, content=b"original\n"):
+    """A versioned observer (docs/atomic-install-design.md §3.2) of a synthetic adapter source, with its receipt."""
     source = root / copies.ADAPTER_PATH
     source.mkdir(parents=True)
-    installed = home / "hooks" / copies.OBSERVER_DIRNAME
-    installed.mkdir(parents=True)
-    names = ["hook.py", "hook_core.py", "user_notice.py"]
-    for directory in (source, installed):
-        for name in names:
-            (directory / name).write_bytes(content)
+    for name in ["hook.py", "hook_core.py", "user_notice.py"]:
+        (source / name).write_bytes(content)
     _surface(source)
+    (root / copies.STUB_SOURCE).parent.mkdir(parents=True)
+    (root / copies.STUB_SOURCE).write_bytes(STUB)
+    installed = _switch(home, root)
     write_json(installed / copies.RECEIPT_NAME, {
-        "schema": 1, "repo_root": str(root), "files": names,
-        "sha256": {name: hashlib.sha256(content).hexdigest() for name in names},
+        "schema": 1, "repo_root": str(root), "files": ["hook.py"], "sha256": {"hook.py": STUB_SHA},
     })
     _manifest(home)
     return source, installed
+
+
+def _switch(home, root):
+    """Install what the source ships now the way the adapter does: the version folder, the stubs, then CURRENT."""
+    source = root / copies.ADAPTER_PATH
+    surface = source.parent / "surface.py"
+    entries, declared = copies._distribution(surface, copies.file_signature(surface))
+    release = hook_versions.Release.from_folder(source, sorted(n for n in declared if (source / n).is_file()),
+                                                entries, "unknown")
+    installed = home / "hooks" / copies.OBSERVER_DIRNAME
+    hook_versions.apply(hook_versions.plan(home, installed, release, installed_by="codex"))
+    return installed
+
+
+def _running(installed):
+    """The version folder CURRENT names."""
+    return installed / hook_versions.VERSIONS / (installed / hook_versions.CURRENT).read_text().strip()
 
 
 def _surface(source, scripts=("hook.py",), companions=()):
@@ -104,27 +125,29 @@ async def test_receipt_baseline_distinguishes_old_modified_missing_and_current(r
     detector = copies.CodexCopiesDetector()
     assert await detector.detect(_context(repo)) == []
     (source / "hook.py").write_bytes(b"upstream\n")
-    [old] = await detector.detect(_context(repo))
+    [old] = await detector.detect(_context(repo))  # the version CURRENT names is not the source's
     assert old.variant == "" and old.params == {"n": 1}
     # Even if the same-named CC hook matches, only the adapter is authoritative.
     cc = tmp_path / "adapter/src/aiteam/hooks"
-    cc.mkdir(parents=True)
     (cc / "hook.py").write_bytes(b"original\n")
     assert await detector.detect(_context(repo)) == [old]
-    (installed / "hook.py").write_bytes(b"customized\n")
-    [modified] = await detector.detect(_context(repo))
-    assert modified.variant == "modified" and modified.key != old.key
+    (installed / "hook.py").write_bytes(b"customized\n")  # the entry stub, by the receipt's rule
+    found = {hit.variant: hit for hit in await detector.detect(_context(repo))}
+    assert set(found) == {"", "modified"} and found[""] == old
+    modified = found["modified"]
     (installed / "hook.py").unlink()
-    [missing] = await detector.detect(_context(repo))
-    assert missing.variant == "missing" and missing.key != modified.key
-    # A successful manual copy can clear even before its receipt is rewritten.
-    (installed / "hook.py").write_bytes(b"upstream\n")
+    found = {hit.variant: hit for hit in await detector.detect(_context(repo))}
+    assert set(found) == {"", "missing"} and found["missing"].key != modified.key
+    (installed / "hook.py").write_bytes(STUB)
+    # The update switches CURRENT: clear even before its receipt is rewritten.
+    _switch(codex_home, tmp_path / "adapter")
     assert await detector.detect(_context(repo)) == []
     (source / "new_companion.py").write_bytes(b"new\n")
     _surface(source, companions=("new_companion.py",))
-    [added] = await detector.detect(_context(repo))
-    assert added.variant == "missing"
-    (installed / "new_companion.py").write_bytes(b"new\n")
+    [added] = await detector.detect(_context(repo))  # a newly shipped module: the chain is behind
+    assert added.variant == "" and added.params == {"n": 1}
+    _switch(codex_home, tmp_path / "adapter")
+    assert (_running(installed) / "new_companion.py").read_bytes() == b"new\n"
     (installed / "personal.py").write_bytes(b"user-owned\n")
     assert await detector.detect(_context(repo)) == []
 
@@ -147,11 +170,97 @@ async def test_file_io_is_threaded_and_cache_detects_preserved_mtime(repo, codex
     assert len(calls) == first
     path = installed / "hook.py"
     before = path.stat()
-    path.write_bytes(b"Modified\n")  # same length and restored mtime, different ctime
+    path.write_bytes(b"X" + STUB[1:])  # the stub with one byte changed: same length, restored mtime, new ctime
     os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
     [hit] = await detector.detect(_context(repo))
     assert hit.variant == "modified" and len(calls) > first
     assert (source / "hook.py").read_bytes() == b"original\n"
+
+
+async def test_the_version_folder_is_judged_by_its_manifest_through_current(repo, codex_home, tmp_path):
+    """Design §3.10: what hook_versions.current() reports about the folder CURRENT names becomes the variants."""
+    _source, installed = _install(codex_home, tmp_path / "adapter")
+    detector = copies.CodexCopiesDetector()
+    running = _running(installed)
+    core = running / "hook_core.py"
+    core.write_bytes(b"edited in place\n")
+    [modified] = await detector.detect(_context(repo))
+    assert modified.variant == "modified" and modified.params == {"n": 1}
+    core.unlink()
+    [missing] = await detector.detect(_context(repo))
+    assert missing.variant == "missing"
+    core.write_bytes(b"original\n")
+    assert await detector.detect(_context(repo)) == []
+    core.chmod(0)
+    try:
+        [unknown] = await detector.detect(_context(repo))
+    finally:
+        core.chmod(0o644)
+    assert unknown.variant == "unknown" and unknown.params["file"] == str(core)
+    pointer = installed / hook_versions.CURRENT
+    pointer.write_text("../elsewhere\n")
+    [invalid] = await detector.detect(_context(repo))  # every hook call fails; the update refuses it too
+    assert invalid.variant == "modified"
+    pointer.write_text("no-such-version\n")  # not the source's version, and nothing there: both
+    assert {hit.variant: hit.params["n"] for hit in await detector.detect(_context(repo))} == {"": 1, "missing": 1}
+    pointer.unlink()  # the stubs stay but nothing is switched: a flat (unswitched) folder is behind
+    [flat] = await detector.detect(_context(repo))
+    assert flat.variant == ""
+    pointer.write_text(f"{running.name}\n")
+    assert await detector.detect(_context(repo)) == []
+
+
+async def test_a_source_tree_older_than_version_folders_is_no_data(repo, codex_home, tmp_path):
+    """Without entry_stub.py the receipt's tree installs flat: neither the chain nor the stubs can be judged."""
+    _install(codex_home, tmp_path / "adapter")
+    (tmp_path / "adapter" / copies.STUB_SOURCE).unlink()
+    [run] = await run_detectors(_context(repo), [copies.CodexCopiesDetector()])
+    assert run.findings is None
+
+
+def test_every_problem_current_reports_maps_to_one_variant(codex_home, tmp_path):
+    """current() reports each problem with its path and state; E13 maps the state, never the wording."""
+    _source, installed = _install(codex_home, tmp_path / "adapter")
+    running = _running(installed)
+
+    def judged() -> dict:
+        status = hook_versions.current(codex_home, installed, known=["hook.py"])
+        return {problem.path: copies._variant(problem) for problem in status.problems}
+
+    (running / "hook_core.py").write_bytes(b"x\n")
+    (running / "user_notice.py").unlink()
+    (installed / "hook.py").write_bytes(b"not a stub\n")  # the user's file under an entry name: kept, no problem
+    assert judged() == {running / "hook_core.py": "modified", running / "user_notice.py": "missing"}
+    assert [note.path for note in hook_versions.current(codex_home, installed).kept] == [installed / "hook.py"]
+    (installed / "hook.py").unlink()  # an entry without its stub: the receipt's rule judges it (_hook_rows)
+    (running / "user_notice.py").symlink_to(tmp_path / "elsewhere.py")
+    assert judged() == {running / "hook_core.py": "modified", running / "user_notice.py": "modified",
+                        installed / "hook.py": "missing"}
+    manifest = running / hook_versions.MANIFEST
+    manifest.write_text("{}")  # there but unusable: the update refuses the folder (its entries are unknown)
+    assert judged() == {manifest: "modified"}
+    manifest.unlink()  # not there: the update writes it again
+    assert judged() == {manifest: "missing"}
+    shutil.rmtree(running)
+    assert judged() == {running: "missing"}
+    (installed / hook_versions.CURRENT).chmod(0)
+    try:
+        assert judged() == {installed / hook_versions.CURRENT: "unknown"}
+    finally:
+        (installed / hook_versions.CURRENT).chmod(0o644)
+
+
+async def test_a_version_folder_edit_that_keeps_size_and_mtime_is_still_seen(repo, codex_home, tmp_path):
+    """The cache keys on CURRENT and every file of the folder it names, ctime included."""
+    _source, installed = _install(codex_home, tmp_path / "adapter")
+    detector = copies.CodexCopiesDetector()
+    assert await detector.detect(_context(repo)) == []
+    path = _running(installed) / "hook_core.py"
+    before = path.stat()
+    path.write_bytes(b"Original\n")  # same length, restored mtime, different ctime
+    os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+    [hit] = await detector.detect(_context(repo))
+    assert hit.variant == "modified"
 
 
 @pytest.mark.parametrize("retired", [True, False], ids=["retired-from-surface", "declared-source-missing"])
@@ -164,6 +273,8 @@ async def test_deleted_source_does_not_hide_other_stale_copies(repo, codex_home,
     detector = copies.CodexCopiesDetector()
     runs = await run_detectors(_context(repo), [detector])
     assert runs[0].findings is not None
+    # The chain is behind either way (the release lost a file and changed another); the entry stub that
+    # stays at the root is retired, or its source is declared but gone.
     expected = {"": 1, "retired": 1} if retired else {"": 1, "source_missing": 1}
     assert {hit.variant: hit.params["n"] for hit in runs[0].findings} == expected
     await ledger.apply_runs(repo, runs, utc_now(), host="cc")
@@ -179,20 +290,20 @@ async def test_deleted_source_does_not_hide_other_stale_copies(repo, codex_home,
         write_json(codex_home / "hooks.json", {"hooks": {}})
     else:
         (source / "hook.py").write_bytes(b"original\n")
-    (installed / "hook_core.py").write_bytes(b"upgrade\n")
+    _switch(codex_home, tmp_path / "adapter")
     await ledger.apply_runs(repo, await run_detectors(_context(repo), [detector]), utc_now(), host="cc")
     assert (await repo.list_notices(statuses=("active",), catalog_ids=detector.catalog_ids))[1] == 0
 
 
-async def test_only_declared_distribution_files_can_be_missing(repo, codex_home, tmp_path):
+async def test_only_declared_distribution_files_are_part_of_the_release(repo, codex_home, tmp_path):
     source, _ = _install(codex_home, tmp_path / "adapter")
     detector = copies.CodexCopiesDetector()
     assert await detector.detect(_context(repo)) == []
     (source / "developer_helper.py").write_bytes(b"not distributed\n")
     assert await detector.detect(_context(repo)) == []
     _surface(source, companions=("developer_helper.py",))
-    [hit] = await detector.detect(_context(repo))
-    assert hit.variant == "missing" and hit.params == {"n": 1}
+    [hit] = await detector.detect(_context(repo))  # declared now: a release with it is another version
+    assert hit.variant == "" and hit.params == {"n": 1}
 
 
 def test_distribution_ast_matches_the_actual_installer_set():
@@ -205,7 +316,23 @@ def test_distribution_ast_matches_the_actual_installer_set():
     exec(compile(surface_path.read_bytes(), str(surface_path), "exec"), surface.__dict__)
     expected = frozenset((*surface.CODEX_HOOK_SCRIPTS, *surface.CODEX_SUPPORT_MODULES,
                           "hook_core.py", "user_notice.py"))
-    assert copies._distributed_names(surface_path, copies.file_signature(surface_path)) == expected
+    entries, files = copies._distribution(surface_path, copies.file_signature(surface_path))
+    assert files == expected and entries == tuple(surface.CODEX_HOOK_SCRIPTS)
+
+
+def _real_adapter(tmp_path, name):
+    """(the real adapter module, a temporary copy of this checkout's Codex source tree to install from)."""
+    root = Path(__file__).resolve().parents[3]
+    source = tmp_path / "real-adapter-source"
+    shutil.copytree(root / "plugin/harness/codex", source / "plugin/harness/codex",
+                    ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+    shutil.copy2(root / "pyproject.toml", source / "pyproject.toml")
+    (source / copies.STUB_SOURCE).parent.mkdir(parents=True)
+    shutil.copy2(root / copies.STUB_SOURCE, source / copies.STUB_SOURCE)  # a checkout ships its entry stub
+    spec = importlib.util.spec_from_file_location(name, root / "scripts/codex_adapter.py")
+    adapter = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(adapter)
+    return adapter, source
 
 
 @pytest.mark.parametrize("customized", [False, True], ids=["retired-original", "retired-customized"])
@@ -213,18 +340,12 @@ async def test_real_adapter_updates_keep_retired_notice_tracked(repo, codex_home
     import ast
     import asyncio
 
-    root = Path(__file__).resolve().parents[3]
-    source = tmp_path / "real-adapter-source"
-    shutil.copytree(root / "plugin/harness/codex", source / "plugin/harness/codex",
-                    ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
-    shutil.copy2(root / "pyproject.toml", source / "pyproject.toml")
-    spec = importlib.util.spec_from_file_location("notice_retired_adapter", root / "scripts/codex_adapter.py")
-    adapter = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(adapter)
+    adapter, source = _real_adapter(tmp_path, "notice_retired_adapter")
     await asyncio.to_thread(adapter.install, source, codex_home, Path(sys.executable), dry_run=False, hooks_only=True)
     installed = codex_home / "hooks" / copies.OBSERVER_DIRNAME
     name = "channel_unread_codex.py"
     old_digest = hashlib.sha256((installed / name).read_bytes()).hexdigest()
+    assert old_digest == STUB_SHA  # the root holds the entry stub; the entry itself is in the version folder
     manifest_before = (codex_home / "hooks.json").read_bytes()
 
     # Retire the final real handler from the source surface without renumbering
@@ -242,8 +363,10 @@ async def test_real_adapter_updates_keep_retired_notice_tracked(repo, codex_home
         (installed / name).write_bytes(b"# user customization that an update must keep\n")
     actual_bytes = (installed / name).read_bytes()
     detector = copies.CodexCopiesDetector()
-    [before] = await detector.detect(_context(repo))
-    assert before.variant == ("modified" if customized else "retired")
+    found = {hit.variant: hit for hit in await detector.detect(_context(repo))}
+    variant = "modified" if customized else "retired"
+    assert set(found) == {"", variant}  # the installed version still ships the retired entry: behind too
+    before = found[variant]
     await ledger.apply_runs(repo, await run_detectors(_context(repo), [detector]), utc_now(), host="cc")
 
     for _ in range(2):
@@ -260,7 +383,7 @@ async def test_real_adapter_updates_keep_retired_notice_tracked(repo, codex_home
         await ledger.apply_runs(repo, await run_detectors(_context(repo), [detector]), utc_now(), host="cc")
         assert (await repo.get_notice(before.key)).status == "active"
 
-    # Deleting only the obsolete script leaves an executable declaration.
+    # Deleting only the obsolete stub leaves an executable declaration.
     (installed / name).unlink()
     [declaration] = await detector.detect(_context(repo))
     assert declaration.variant == "retired"
@@ -439,14 +562,7 @@ async def test_the_real_adapter_update_clears_a_stale_role(repo, codex_home, tmp
     """Install with the real adapter, ship a newer role, update: E13 reports it, then clears."""
     import asyncio
 
-    root = Path(__file__).resolve().parents[3]
-    source = tmp_path / "real-adapter-source"
-    shutil.copytree(root / "plugin/harness/codex", source / "plugin/harness/codex",
-                    ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
-    shutil.copy2(root / "pyproject.toml", source / "pyproject.toml")
-    spec = importlib.util.spec_from_file_location("notice_role_adapter", root / "scripts/codex_adapter.py")
-    adapter = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(adapter)
+    adapter, source = _real_adapter(tmp_path, "notice_role_adapter")
     await asyncio.to_thread(adapter.install, source, codex_home, Path(sys.executable), dry_run=False, hooks_only=True)
     detector = copies.CodexCopiesDetector()
     assert await detector.detect(_context(repo)) == []
@@ -489,14 +605,7 @@ async def test_a_retired_role_shipped_again_keeps_the_receipt_tables_apart(repo,
     """Real adapter: retire a role, ship it again; agents and retired_agents never share a name."""
     import asyncio
 
-    root = Path(__file__).resolve().parents[3]
-    source = tmp_path / "real-adapter-source"
-    shutil.copytree(root / "plugin/harness/codex", source / "plugin/harness/codex",
-                    ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
-    shutil.copy2(root / "pyproject.toml", source / "pyproject.toml")
-    spec = importlib.util.spec_from_file_location("notice_reship_adapter", root / "scripts/codex_adapter.py")
-    adapter = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(adapter)
+    adapter, source = _real_adapter(tmp_path, "notice_reship_adapter")
     await asyncio.to_thread(adapter.install, source, codex_home, Path(sys.executable), dry_run=False, hooks_only=True)
     role = source / copies.AGENT_SOURCE / "reviewer.toml"
     shipped = role.read_bytes()
@@ -541,7 +650,7 @@ async def test_uncertain_retired_registration_cannot_clear_ledger(repo, codex_ho
     (source / "hook.py").unlink()
     _surface(source, scripts=())
     detector = copies.CodexCopiesDetector()
-    [before] = await detector.detect(_context(repo))
+    [before] = [hit for hit in await detector.detect(_context(repo)) if hit.variant == "retired"]
     await ledger.apply_runs(repo, await run_detectors(_context(repo), [detector]), utc_now(), host="cc")
     (installed / "hook.py").unlink()
     command = "python3 hook.py" if shape == "relative" else f'env python3 "{installed / "hook.py"}"'
@@ -841,9 +950,9 @@ async def test_api_persists_findings_preserves_missing_evidence_and_clears_only_
 ):
     source, installed = _install(codex_home, tmp_path / "adapter")
     _manifest(codex_home)
-    if case == "old":
+    if case == "old":  # the source moved on: the version CURRENT names is behind
         (source / "hook.py").write_bytes(b"upgrade\n")
-    elif case == "modified":
+    elif case == "modified":  # the entry stub, by the receipt's rule
         (installed / "hook.py").write_bytes(b"user edit\n")
     elif case == "missing":
         (installed / "hook.py").unlink()
@@ -874,7 +983,10 @@ async def test_api_persists_findings_preserves_missing_evidence_and_clears_only_
             assert detail["notice"]["variant"] == expected_variant
             assert len(detail["deliveries"]) == 2
             broken.write_bytes(saved)
-            (installed / "hook.py").write_bytes((source / "hook.py").read_bytes())
+            if case == "old":
+                _switch(codex_home, tmp_path / "adapter")
+            else:
+                (installed / "hook.py").write_bytes(STUB)
             # A third HTTP request must clear through the real detector + catalog + ledger.
             await client.post("/api/notices/pending", json={**body, "session_id": "s3"})
         await close_db()

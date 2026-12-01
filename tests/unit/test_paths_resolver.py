@@ -346,16 +346,18 @@ def test_paths_report_shows_the_chain_owner_and_the_install_registry(home, monke
     import json
 
     from aiteam.cli.commands import paths_cmd
-    from aiteam.hooks import hook_core
+    from aiteam.hooks import hook_core, hook_versions
 
     (home / ".aiteam").mkdir()
     profile = home / "profiles" / "one"
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(profile))
     (profile / "hooks" / "ai-team-os").mkdir(parents=True)
-    hook_core.write_chain_owner("source", baseline="/src/checkout", version="1.2.3")
-    hook_core.append_install_record({"host": "cc", "config_dir": str(home / ".claude"), "version": "1.0.0"})
-    hook_core.append_install_record({"host": "cc", "config_dir": str(profile), "version": "1.2.2"})
-    hook_core.append_install_record({"host": "cc", "config_dir": str(profile), "version": "1.2.3"})
+    # What an installer writes (hook_versions), read back through the path section.
+    hook_versions.write_owner(profile, hook_core.cc_main_chain_dir(),
+                              {"installed_by": "source", "baseline": "/src/checkout", "version": "1.2.3"})
+    for config_dir, version in ((home / ".claude", "1.0.0"), (profile, "1.2.2"), (profile, "1.2.3")):
+        hook_versions.append_install_record(hook_core.os_data_dir(), {
+            "host": "cc", "config_dir": str(config_dir), "version": version})
 
     assert paths_cmd.main([]) == 0
     report = json.loads(capsys.readouterr().out)

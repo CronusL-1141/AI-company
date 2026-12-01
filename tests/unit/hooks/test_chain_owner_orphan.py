@@ -1,10 +1,11 @@
 """Who owns a config folder's main chain, and when it is an orphan (docs/config-dir-compat-design.md §4.3, §7 T4).
 
-The distributed session_bootstrap runs as a subprocess from a chain installed in
-a configured Claude Code folder (CLAUDE_CONFIG_DIR, outside the default one),
-registered in that folder's settings.json the way the installers write it now
-(``${CLAUDE_CONFIG_DIR:-...}/hooks/ai-team-os/...``). HOME is a throwaway
-directory and the API is unreachable: the orphan check reads files only.
+The distributed session_bootstrap runs as a subprocess, through its entry stub, from
+a chain installed (hook_versions plan and apply: a version folder and CURRENT) in a
+configured Claude Code folder (CLAUDE_CONFIG_DIR, outside the default one), registered
+in that folder's settings.json the way the installers write it now
+(``${CLAUDE_CONFIG_DIR:-...}/hooks/ai-team-os/...``). HOME is a throwaway directory
+and the API is unreachable: the orphan check reads files only.
 """
 
 from __future__ import annotations
@@ -16,6 +17,8 @@ import sys
 from pathlib import Path
 
 import pytest
+
+from aiteam.hooks import hook_versions
 
 from ._notice_fakes import PLUGIN_HOOKS, REFUSED_URL, data_dir, hook_env, output
 
@@ -30,9 +33,9 @@ def _machine(tmp_path: Path, *, owner: str | None, plugin: str, old_marker: str 
     """A config folder whose settings.json registers the main chain; returns (hook env, chain dir)."""
     home, config = tmp_path / "home", tmp_path / "profile"
     chain = config / "hooks" / "ai-team-os"
-    chain.mkdir(parents=True)
-    for name in CHAIN_FILES:
-        shutil.copy2(PLUGIN_HOOKS / name, chain / name)
+    config.mkdir(parents=True)
+    release = hook_versions.Release.from_folder(PLUGIN_HOOKS, CHAIN_FILES, ("session_bootstrap.py",), "1")
+    hook_versions.apply(hook_versions.plan(config, chain, release, installed_by="source"))  # no owner record yet
     command = f'"{sys.executable}" "${{CLAUDE_CONFIG_DIR:-$HOME/.claude}}/hooks/ai-team-os/session_bootstrap.py"'
     settings: dict = {"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": command}]}]}}
     if plugin != "absent":
@@ -42,7 +45,7 @@ def _machine(tmp_path: Path, *, owner: str | None, plugin: str, old_marker: str 
         settings["enabledPlugins"] = {PLUGIN: plugin == "enabled"}
     (config / "settings.json").write_text(json.dumps(settings), encoding="utf-8")
     if owner is not None:
-        (chain / ".chain-owner.json").write_text(json.dumps({"installed_by": owner, "baseline": "/b", "version": "1"}))
+        hook_versions.write_owner(config, chain, {"installed_by": owner, "baseline": "/b", "version": "1"})
     env = hook_env(home, REFUSED_URL, CLAUDE_CONFIG_DIR=str(config))
     if old_marker is not None:  # the machine-wide marker plugins wrote before owner records
         (data_dir(home) / "main-chain.json").write_text(json.dumps({"installed_by": old_marker}))

@@ -56,6 +56,13 @@ CC_LIBRARY_FILES = {
     "branch_claim.py": "分支认领（S5）的状态与存活判定库，由 workflow_reminder 调用；"
                        "另带手动释放命令行，不注册为生命周期 hook",
     "teardown_guard.py": "worktree/分支拆除评估（S4）库，由 workflow_reminder 调用，不注册为生命周期 hook",
+    "managed_paths.py": "受管目录写删的唯一链接规则库（D8 搬进 hook 目录），由版本库模块、插件自愈与主链清理调用",
+    "hook_versions.py": "受管 hook 目录的版本目录、CURRENT 指针、入口桩与注册合并库（安装原子切换），由安装器调用",
+}
+# The entry stub is the bytes every registered name at a chain root holds; the installers
+# write it there, it never goes into a version folder and is never registered itself.
+CC_STUB_FILES = {
+    "entry_stub.py": "入口桩源文件：安装器把它写到链根目录每个入口名下，自身不注册、不进版本目录",
 }
 CC_MANUAL_FILES = {
     "uninstall_main_chain.py": "卸载后遗留主链的手动预览/确认入口，不能注册为生命周期 hook",
@@ -68,8 +75,8 @@ CODEX_LIBRARY_FILES = {
     "codex_completion_delivery.py": "Codex 完成事件投递库，由适配器入口调用",
     "tool_catalog_codex.py": "Codex 工具提示目录库，由适配器入口调用",
 }
-# scripts/codex_adapter.py _owned_names explicitly distributes these shared
-# modules in addition to surface.py CODEX_SUPPORT_MODULES; I1 pins their bytes.
+# Every observer version folder carries these shared modules besides surface.py's entries and
+# CODEX_SUPPORT_MODULES (src/aiteam/services/codex_release.py SHARED_MODULES); I1 pins their bytes.
 CODEX_SHARED_FILES = {
     "hook_core.py": "两宿主共用的事件处理核心库，适配器显式分发",
     "user_notice.py": "两宿主共用的用户提示库，适配器显式分发",
@@ -185,9 +192,9 @@ def _directory_coverage(manifest_scripts: set[str], installer_surface: set[tuple
         codex.CODEX_SUPPORT_MODULES, CODEX_LIBRARY_FILES, "surface.py CODEX_SUPPORT_MODULES",
     ))
     directories = (
-        ("plugin/hooks", manifest_scripts, CC_LIBRARY_FILES | CC_MANUAL_FILES),
+        ("plugin/hooks", manifest_scripts, CC_LIBRARY_FILES | CC_MANUAL_FILES | CC_STUB_FILES),
         ("src/aiteam/hooks", {entry[2] for entry in installer_surface},
-         CC_LIBRARY_FILES | CC_MANUAL_FILES | SOURCE_PACKAGE_FILES),
+         CC_LIBRARY_FILES | CC_MANUAL_FILES | CC_STUB_FILES | SOURCE_PACKAGE_FILES),
         ("plugin/harness/codex/hooks", set(codex.CODEX_HOOK_SCRIPTS),
          CODEX_LIBRARY_FILES | CODEX_SHARED_FILES),
     )

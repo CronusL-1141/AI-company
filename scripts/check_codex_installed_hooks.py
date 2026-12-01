@@ -8,10 +8,20 @@
 安装面不止一个目录（`--installed` 可重复给，默认下面这两个）：
 - `<codex-home>/hooks/ai-team-os/`：2026-09-25 已退役的早期手工镜像，保留扫描以发现
   它被重新装回；与源码或适配器任一逐字节相等都算同源，不表示仍应安装；
-- `<codex-home>/hooks/ai-team-os-observer/`：Codex 适配器的安装位，内容来自
-  `plugin/harness/codex/hooks/`，**只认适配器副本当基准** —— 它们本来就是适配器，碰巧
-  等于 `src/aiteam/hooks/` 里的同名文件不能算对上了（`hook_core.py` 两处都有且内容不同，
-  放宽成"任一相等"就会把真漂移洗成同源）。
+- `<codex-home>/hooks/ai-team-os-observer/`：Codex 适配器的安装位，**只认适配器当基准** ——
+  碰巧等于 `src/aiteam/hooks/` 里的同名文件不能算对上了（`hook_core.py` 两处都有且内容不同，
+  放宽成"任一相等"就会把真漂移洗成同源）。它是版本化布局（docs/atomic-install-design.md
+  §3.2）：`versions/<版本>-<摘要>/` 放整套文件，`CURRENT` 指当前那一套，根上每个注册入口是
+  同一份入口桩。所以分两块比（设计 §3.10，判据替换 S8 已上墙）：
+  - Hook 链：当前版本目录对它的清单、对仓库。判定只有一处，`hook_versions.current`（哪个
+    版本、目录是否与清单一致、每个入口有没有桩）；本脚本只拿它的结论跟仓库算出的版本名
+    （`hook_versions.Release`，文件集与适配器 `_hook_files` 同一份，版本号取 pyproject.toml）
+    比一次，输出当前版本、仓库版本、是否完整。平铺布局（从没切过版本）、名字不等、不完整
+    都算不一致；仓库版本算不出也算，宁可报多。
+  - 根上的文件：入口名对仓库的 `entry_stub.py`（与 E13 同一口径：回执记的与桩账本里的都是
+    OS 的，在发的桩才算当前；表只有四值，旧版桩与用户改动同列漂移，由 E13 细分）；不是入口
+    的文件按来路不明（仅装侧）处理，只有某个版本目录清单记着的平铺旧件例外（随那个版本
+    目录清理），不进表，单列一行。
 
 被比对的两处仓内源 + 一份清单：
 - 源码：  `<repo>/src/aiteam/hooks/`
@@ -42,11 +52,12 @@ mtime 只是线索不是判据：git checkout / worktree 新建会把源码侧 m
 所有安装目录都不存在 → 打 [WARN] 跳过说明后退出 0（没有可比副本，不算红也不算绿）。
 清单缺失或坏 JSON → 注册列全标 `清单不可读`，不中断。
 
-I28 是开发期库存对账：以当前仓库为基准，无需安装回执，发现现存副本的字节差异和未知脚本。
-E13 是运行期安装诊断：以回执里的安装仓库为基准，区分原样旧版与用户修改（modified），
-并按分发名单和回执判断 missing / source_missing / retired。I28 的漂移包含旧版和修改，
-仅装侧可能是退役残件或未知文件；它不推断缺失文件是否应安装，也不替代 E13 的完整性判断。
-所以“同源”只表示现存文件字节相等，不能用于清除 E13 的 missing / retired 提示。
+I28 是开发期库存对账：以当前仓库为基准，发现现存副本的字节差异、未知脚本，以及适配器
+Hook 链是否就是仓库这一版、是否完整。E13 是运行期安装诊断：以回执里的安装仓库为基准，
+区分原样旧版与用户修改（modified），并按分发名单和回执判断 missing / source_missing /
+retired。I28 的漂移包含旧版和修改，仅装侧可能是退役残件或未知文件；它不推断哪个入口该
+注册、该不该还在，也不替代 E13 的判断。所以“同源”只表示现存文件字节相等，不能用于清除
+E13 的 missing / retired 提示。
 
 本脚本只读，不写盘，尤其不会"顺手同步"装侧文件，三条理由：
 1. 2026-09-07 裁定：OS 是观测层，不写用户 harness 自己的配置目录 —— 机检的职责是报告
@@ -84,7 +95,8 @@ _PRIOR_BYTECODE_FLAG = sys.dont_write_bytecode
 sys.dont_write_bytecode = True
 try:
     from aiteam.clock import from_timestamp  # noqa: E402  — 必须在 sys.path 就位之后
-    from aiteam.services import codex_receipt  # noqa: E402
+    from aiteam.hooks import hook_versions  # noqa: E402
+    from aiteam.services import codex_receipt, codex_release  # noqa: E402
 finally:
     sys.dont_write_bytecode = _PRIOR_BYTECODE_FLAG
 
@@ -101,6 +113,7 @@ AGENT_SOURCE_RELPATH = ("plugin", "harness", "codex", "agents")
 RECEIPT_RELPATH = ("hooks", "ai-team-os-observer", ".aiteam-codex-install.json")
 SOURCE_RELPATH = ("src", "aiteam", "hooks")
 ADAPTER_RELPATH = ("plugin", "harness", "codex", "hooks")
+STUB_RELPATH = ("src", "aiteam", "hooks", hook_versions.STUB_SOURCE)
 
 # 配套模块登记的两处出处。写成 (相对路径, 常量名)，头部提示直接引用，人一眼知道去哪补。
 SURFACE_RELPATH = ("plugin", "harness", "codex", "surface.py")
@@ -121,7 +134,7 @@ ADAPTER_ONLY_BASELINES = (SIDE_ADAPTER,)
 
 BASELINE_LABELS = {
     DEFAULT_BASELINES: "源码或适配器",
-    ADAPTER_ONLY_BASELINES: "仅适配器",
+    ADAPTER_ONLY_BASELINES: "仅适配器：根上入口对入口桩，Hook 链对仓库版本",
 }
 
 STATUS_SAME = "同源"
@@ -250,6 +263,98 @@ def load_companions(repo_root: Path) -> Companions:
         names.update(found)
         sources.append(f"{Path(*relpath).as_posix()}:{attr} {len(found)}")
     return Companions(frozenset(names), tuple(sources), tuple(warnings))
+
+
+@dataclass(frozen=True)
+class RepoRelease:
+    """仓库里适配器这一版：入口名、一个版本目录的文件集、版本目录名、入口桩字节；算不出时写明原因。"""
+
+    entries: frozenset[str]
+    files: frozenset[str]
+    name: str
+    stub: bytes | None
+    problem: str
+
+
+def _project_version(repo_root: Path) -> str:
+    """适配器给版本目录起名用的版本号（codex_release.project_version）；读不出或没有就是 ""。"""
+    try:
+        return codex_release.project_version((repo_root / codex_release.PROJECT).read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, ValueError):
+        return ""
+
+
+def load_release(repo_root: Path) -> RepoRelease:
+    """与适配器 `_release` 同一份文件集与命名（hook_versions.Release）；只读，surface 照常按模块加载。"""
+    surface = _import_module(repo_root.joinpath(*SURFACE_RELPATH), "_codex_release_surface")
+    entries, companions = getattr(surface, "CODEX_HOOK_SCRIPTS", None), getattr(surface, SURFACE_ATTR, None)
+    stub = read_bytes(repo_root.joinpath(*STUB_RELPATH))
+    if not (isinstance(entries, tuple) and isinstance(companions, tuple)):
+        return RepoRelease(frozenset(), frozenset(), "", stub,
+                           f"读不到 {Path(*SURFACE_RELPATH).as_posix()} 的 CODEX_HOOK_SCRIPTS 与 {SURFACE_ATTR}")
+    files = codex_release.hook_files(entries, companions)
+    try:
+        release = hook_versions.Release.from_folder(repo_root.joinpath(*ADAPTER_RELPATH), files, entries,
+                                                    _project_version(repo_root) or "unknown")
+    except OSError as exc:
+        return RepoRelease(frozenset(entries), frozenset(files), "", stub, f"仓库缺适配器文件 {exc.filename}")
+    problem = "" if stub is not None else f"仓库缺入口桩 {Path(*STUB_RELPATH).as_posix()}"
+    return RepoRelease(frozenset(entries), frozenset(files), release.name, stub, problem)
+
+
+_LAYOUT_TEXT = {"flat": "平铺（从没切到版本目录，update 会迁移）", "absent": "未安装（目录里没有 Hook 链）"}
+
+
+@dataclass(frozen=True)
+class Chain:
+    """一个适配器安装目录的 Hook 链：hook_versions.current 的结论，与仓库版本名比一次。"""
+
+    directory: Path
+    status: hook_versions.Status
+    release: RepoRelease
+    leftovers: frozenset[str]  # 根上某个版本目录清单记着的平铺旧件：随那个版本目录清理，不进表
+
+    @property
+    def judged(self) -> bool:
+        """没装（目录里什么都没有）或在用户自己的链接处，就不比，照实印出来。"""
+        return self.status.layout not in ("absent", "linked")
+
+    @property
+    def consistent(self) -> bool:
+        if not self.judged:
+            return True
+        return bool(self.release.name) and not self.release.problem and self.status.whole \
+            and self.status.name == self.release.name
+
+    def describe(self) -> str:
+        if self.status.layout == "linked":
+            current = f"在你的链接处（{hook_versions.managed_paths.describe_link(self.status.link)}），不比对"
+        else:
+            current = self.status.name or _LAYOUT_TEXT.get(self.status.layout, "CURRENT 读不出")
+        expected = self.release.name or "算不出"
+        line = f"Hook 链: {self.directory}  当前版本 {current}；仓库版本 {expected}"
+        if self.release.problem:
+            line += f"（{self.release.problem}）"
+        if self.status.layout == "versioned":
+            line += "；完整" if self.status.whole else "；不完整：" + "；".join(map(str, self.status.problems))
+        if self.leftovers:
+            line += f"\n  平铺旧件（版本目录清单记着，随它清理，不进表）: {', '.join(sorted(self.leftovers))}"
+        return line
+
+
+def judge_chain(directory: Path, codex_home: Path, release: RepoRelease) -> Chain:
+    """`hook_versions.current` 判这个目录的 Hook 链；根上的平铺旧件按各版本目录清单认出来。"""
+    root = codex_home if codex_home in directory.parents else directory.parent
+    scripts = collect_scripts(directory)
+    status = hook_versions.current(root, directory, known=release.files | set(scripts))
+    recorded = set()
+    if status.layout == "versioned":
+        for name in hook_versions.version_names(root, directory):
+            manifest = hook_versions.read_manifest(root, directory, name)
+            recorded |= set(manifest.files.items()) if manifest else set()
+    leftovers = {name for name, path in scripts.items() if name not in release.entries
+                 and (data := read_bytes(path)) is not None and (name, hashlib.sha256(data).hexdigest()) in recorded}
+    return Chain(directory, status, release, frozenset(leftovers))
 
 
 def read_bytes(path: Path | None) -> bytes | None:
@@ -393,11 +498,18 @@ def build_rows(
     manifest_ok: bool,
     labels: dict[Path, str],
     companions: frozenset[str] = frozenset(),
+    chains: dict[Path, Chain] | None = None,
 ) -> list[Row]:
+    """表里每一行。适配器安装目录只列根上的文件：切到版本目录后，入口名的基准是入口桩（适配列印桩的
+    sha8），不是入口的文件没有基准（仅装侧），版本目录清单记着的平铺旧件不进表，版本目录本身由
+    Hook 链那一行说；还没切过的平铺目录照旧逐个对适配器文件。"""
+    chains = chains or {}
     source = collect_scripts(source_dir)
     adapter = collect_scripts(adapter_dir)
     per_dir = [(directory, collect_scripts(directory)) for directory in installed_dirs]
     installed_names = {name for _, files in per_dir for name in files}
+    for chain in chains.values():  # what the version folders hold is installed, not source-only
+        installed_names |= set(chain.status.manifest.files) if chain.status.manifest else set()
 
     def registration_for(directory: Path | None, name: str) -> str:
         if directory is None:
@@ -418,12 +530,11 @@ def build_rows(
         directory: Path | None,
         installed_path: Path | None,
         baselines: tuple[str, ...],
+        adapter_data: bytes | None,
     ) -> Row:
         source_path = source.get(name)
-        adapter_path = adapter.get(name)
         installed_data = read_bytes(installed_path)
         source_data = read_bytes(source_path)
-        adapter_data = read_bytes(adapter_path)
         return Row(
             name=name,
             install_label=MISSING if directory is None else labels[directory],
@@ -439,11 +550,16 @@ def build_rows(
     rows: list[Row] = []
     for directory, files in per_dir:
         baselines = baselines_for(directory)
+        chain = chains.get(directory)
         for name in sorted(files):
-            rows.append(make_row(name, directory, files[name], baselines))
+            if chain is None or chain.status.layout == "flat":  # copies of the adapter's files, as installed before
+                rows.append(make_row(name, directory, files[name], baselines, read_bytes(adapter.get(name))))
+            elif name not in chain.leftovers:
+                stub = chain.release.stub if name in chain.release.entries else None
+                rows.append(make_row(name, directory, files[name], baselines, stub))
     # 仅源侧只对"所有安装目录都没有"的文件名成立，否则每多一个安装目录就多一行假的仅源侧。
     for name in sorted((set(source) | set(adapter)) - installed_names):
-        rows.append(make_row(name, None, None, DEFAULT_BASELINES))
+        rows.append(make_row(name, None, None, DEFAULT_BASELINES, read_bytes(adapter.get(name))))
 
     rows.sort(key=lambda r: (r.name, r.install_label))
     return rows
@@ -602,9 +718,12 @@ def main(argv: list[str] | None = None) -> int:
 
     labels = label_dirs(installed_dirs)
     companions = load_companions(repo_root)
+    observers = [d for d in installed_dirs if d.name in ADAPTER_ONLY_DIR_NAMES]
+    release = load_release(repo_root) if observers else None
+    chains = {d: judge_chain(d, codex_home, release) for d in observers}
     registry, manifest_ok, notes = parse_manifest(manifest, installed_dirs)
     rows = build_rows(
-        installed_dirs, source_dir, adapter_dir, registry, manifest_ok, labels, companions.names
+        installed_dirs, source_dir, adapter_dir, registry, manifest_ok, labels, companions.names, chains
     )
 
     for directory in configured:
@@ -620,6 +739,8 @@ def main(argv: list[str] | None = None) -> int:
     print(f"配套登记: {len(companions.names)} 项（{detail}）")
     for warning in companions.warnings:
         print(f"⚠️  配套登记: {warning}")
+    for chain in chains.values():
+        print(("" if chain.consistent else "⚠️  ") + chain.describe())
     print()
 
     if rows:
@@ -644,10 +765,18 @@ def main(argv: list[str] | None = None) -> int:
 
     bad = sum(1 for r in rows if r.status in (STATUS_DRIFT, STATUS_INSTALLED_ONLY))
     bad += sum(1 for _name, status in roles if status == STATUS_DRIFT)
+    stale_chains = sum(1 for chain in chains.values() if not chain.consistent)
     if bad:
         print(f"❌ {bad} 个已安装副本与仓内基准不一致（漂移或来路不明）—— 先看清楚再决定怎么同步，本脚本不代劳")
+    if stale_chains:
+        print(f"❌ {stale_chains} 条 Hook 链不是仓库这一版或不完整 —— 看上面的 Hook 链一行，"
+              "用 python3 scripts/codex_adapter.py update 更新，本脚本不代劳")
+    if bad or stale_chains:
         return 1
-    print("✅ 现存副本与仓内基准字节一致（安装完整性、missing / retired 由 E13 判断）")
+    if any(chain.judged for chain in chains.values()):
+        print("✅ 现存副本与仓内基准字节一致，Hook 链是仓库这一版且完整（入口注册、missing / retired 由 E13 判断）")
+    else:
+        print("✅ 现存副本与仓内基准字节一致（安装完整性、missing / retired 由 E13 判断）")
     return 0
 
 

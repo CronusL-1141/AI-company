@@ -29,6 +29,12 @@ def _module():
     return module
 
 
+def _running(module, home: Path) -> Path:
+    """The version folder CURRENT names (docs/atomic-install-design.md §3.2): where the hook files are."""
+    observer = home / "hooks" / module.OBSERVER_DIRNAME
+    return observer / "versions" / (observer / "CURRENT").read_text().strip()
+
+
 def _foreign_hooks() -> dict:
     return {"hooks": {
         "PreToolUse": [{"matcher": "Bash", "hooks": [{
@@ -53,7 +59,10 @@ def test_install_update_status_and_uninstall_preserve_foreign_hooks(tmp_path, ca
 
     assert module.install(ROOT, codex_home, Path(sys.executable), dry_run=False) == 0
     observer = codex_home / "hooks" / module.OBSERVER_DIRNAME
-    assert all((observer / name).is_file() for name in module._owned_names(module._surface(ROOT)))
+    surface = module._surface(ROOT)
+    stub = (ROOT / "src/aiteam/hooks/entry_stub.py").read_bytes()
+    assert all((observer / name).read_bytes() == stub for name in surface.CODEX_HOOK_SCRIPTS)
+    assert all((_running(module, codex_home) / name).is_file() for name in module._hook_files(surface))
     assert module.status(ROOT, codex_home, Path(sys.executable)) == 0
 
     installed = json.loads(hooks_path.read_text(encoding="utf-8"))
@@ -61,13 +70,29 @@ def test_install_update_status_and_uninstall_preserve_foreign_hooks(tmp_path, ca
     assert installed["hooks"]["PreToolUse"][0]["matcher"] == "Bash"
     assert any("ai-team-os-observer" in json.dumps(group) for group in installed["hooks"]["PreToolUse"])
 
+    capsys.readouterr()
     assert module.uninstall(ROOT, codex_home, Path(sys.executable), dry_run=True) == 0
     assert observer.is_dir()
+    previewed = capsys.readouterr().out
     assert module.uninstall(ROOT, codex_home, Path(sys.executable), dry_run=False) == 0
     removed = json.loads(hooks_path.read_text(encoding="utf-8"))
     assert removed == _foreign_hooks()
     assert not observer.exists()
-    assert ".claude" not in capsys.readouterr().out
+    applied = capsys.readouterr().out
+    assert ".claude" not in previewed + applied
+    # Open Codex sessions keep the old registration (task fd2994e3): both the preview and the real run say so
+    # before anything is removed, in both languages, each line within 160 columns.
+    for out in (previewed, applied):
+        assert all(line in out.splitlines() for line in module.SESSIONS_HINT)
+        assert out.index(module.SESSIONS_HINT[0]) < out.index(module.SESSIONS_HINT[1])
+    assert applied.index(module.SESSIONS_HINT[1]) < applied.index("已移除 Codex 适配器文件与注册")
+    assert all(_columns(line) <= 160 for line in module.SESSIONS_HINT)
+
+
+def _columns(text: str) -> int:
+    """Display width: East Asian wide and full-width characters take two columns."""
+    import unicodedata
+    return sum(2 if unicodedata.east_asian_width(char) in "WF" else 1 for char in text)
 
 
 def test_update_keeps_existing_observer_slot_and_does_not_reorder_foreign_group(tmp_path):
@@ -110,7 +135,7 @@ def test_mixed_group_custom_arguments_and_foreign_indices_are_unchanged(tmp_path
     with pytest.raises(RuntimeError, match="中间 handler"):
         module.uninstall(ROOT, home, Path(sys.executable), dry_run=False)
     assert path.read_bytes() == before
-    assert (home / "hooks" / module.OBSERVER_DIRNAME / "hook_core.py").exists()
+    assert (_running(module, home) / "hook_core.py").exists()
 
 
 def test_uninstall_retains_modified_and_user_files(tmp_path):
@@ -156,7 +181,7 @@ def test_codex_home_environment_and_complete_bootstrap(tmp_path, monkeypatch):
     monkeypatch.setenv("CODEX_HOME", str(home))
     assert module.main(["install"]) == 0
     observer = home / "hooks" / module.OBSERVER_DIRNAME
-    assert (observer / "hook_core.py").is_file()
+    assert (_running(module, home) / "hook_core.py").is_file()
     run = subprocess.run([sys.executable, str(observer / "session_bootstrap_codex.py")],
                          input=json.dumps({"cwd": "/tmp/中文项目"}), text=True, capture_output=True,
                          env=dict(os.environ, AITEAM_API_URL="http://127.0.0.1:1"))

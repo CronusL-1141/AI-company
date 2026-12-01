@@ -13,7 +13,14 @@ from fastmcp import Client, FastMCP
 from aiteam.mcp.tools import infra
 from aiteam.services import config_change
 from tests.integration.test_user_notice_hooks_live import LiveAPI
-from tests.unit.notices.test_codex_config_change import CHANGE, make_installation, snapshot
+from tests.unit.notices.test_codex_config_change import (
+    CHANGE,
+    backed_up,
+    make_installation,
+    originals,
+    running,
+    snapshot,
+)
 
 
 async def test_mcp_update_records_real_backups_and_persistent_consent(tmp_path, monkeypatch):
@@ -62,7 +69,7 @@ async def test_mcp_update_records_real_backups_and_persistent_consent(tmp_path, 
                 assert pending.json()["data"] == []
 
             shown = (await client.call_tool("os_config_change", {"change": CHANGE})).data
-            originals = {row["path"]: Path(row["path"]).read_bytes() for row in shown["targets"]}
+            before = originals(shown["targets"])
             result = (await client.call_tool("os_config_change", {
                 "change": CHANGE, "confirm_token": shown["confirm_token"],
                 "user_quote": approval,
@@ -70,9 +77,9 @@ async def test_mcp_update_records_real_backups_and_persistent_consent(tmp_path, 
             assert result["success"] and result["event"]["recorded"] == "api"
             assert result["host"] == "codex"
             for target in result["targets"]:
-                assert Path(target["backup"]).read_bytes() == originals[target["path"]]
+                assert backed_up(target, before)
                 assert hashlib.sha256(Path(target["path"]).read_bytes()).hexdigest() == target["after_sha256"]
-            assert install.installed.read_bytes() == install.script.read_bytes()
+            assert running(install, install.script.name).read_bytes() == install.script.read_bytes()
             assert not (install.codex / "config.toml").exists()  # hooks-only survives the MCP path
             assert not (install.codex / "bin").exists()
 
@@ -112,7 +119,11 @@ async def test_successful_update_does_not_clear_an_unresolved_retired_handler(tm
         async with httpx.AsyncClient(base_url=api.base, trust_env=False) as observer:
             response = await observer.get("/api/notices", params={"fresh": 1, "host": "codex", "status": "all"})
             response.raise_for_status()
-            [unresolved] = [row for row in response.json()["items"] if row["catalog_id"] == "codex_copy_stale"]
+            stale = {row["variant"]: row for row in response.json()["items"] if row["catalog_id"] == "codex_copy_stale"}
+            # The installed version still ships the retired entry (behind, cleared by the update) and its stub
+            # stays registered at the root (retired: an update never clears it).
+            assert set(stale) == {"", "retired"}
+            unresolved = stale["retired"]
             assert unresolved["status"] == "active"
             key = unresolved["key"]
             mcp = FastMCP("retired-codex-handler-update")
@@ -131,8 +142,10 @@ async def test_successful_update_does_not_clear_an_unresolved_retired_handler(tm
             assert detail.json()["notice"]["cleared_at"] is None
             assert (install.installed.read_bytes(), manifest.read_bytes()) == retained
             response = await observer.get("/api/notices", params={"fresh": 1, "host": "codex", "status": "all"})
-            [after] = [row for row in response.json()["items"] if row["catalog_id"] == "codex_copy_stale"]
-            assert after["key"] == key and after["status"] == "active" and after["cleared_at"] is None
+            after = {row["key"]: row for row in response.json()["items"] if row["catalog_id"] == "codex_copy_stale"}
+            assert after[key]["status"] == "active" and after[key]["cleared_at"] is None
+            behind = after[stale[""]["key"]]
+            assert behind["status"] == "cleared"  # verified by the detector once CURRENT names the new version
     finally:
         await asyncio.to_thread(api.stop)
         api.client.close()
@@ -159,8 +172,10 @@ async def test_offline_modified_copy_records_bounded_consent_and_imports_once(tm
         assert result["success"] and result["event"]["recorded"] == "local"
         assert "warnings" not in result and "options" not in result
         target = next(row for row in result["targets"] if row["path"] == str(install.installed))
-        assert Path(target["backup"]).read_bytes() == customized
-        assert install.installed.read_bytes() == install.script.read_bytes()
+        assert Path(target["backup"]).read_bytes() == customized  # the user's edit of the entry stub
+        stub = install.source / "src/aiteam/hooks/entry_stub.py"
+        assert install.installed.read_bytes() == stub.read_bytes()
+        assert running(install, install.script.name).read_bytes() == install.script.read_bytes()
         [line] = infra._local_record_path("codex").read_bytes().splitlines(keepends=True)
         assert line.endswith(b"\n") and len(line) <= 1025
         record = json.loads(line)

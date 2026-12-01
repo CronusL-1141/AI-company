@@ -1,7 +1,8 @@
 """I37 (scripts/check_single_judge.py): the whole tree is scanned, every spelling is caught, the lists only shrink.
 
-Each case builds a scratch tree (with stand-ins for the three abstraction modules at
-their real paths), plants one spelling and expects exactly that hit.
+Each case builds a scratch tree (with stand-ins for every abstraction module at its
+real paths: managed_paths in both hook folders and its services name, the template
+ledger and registry), plants one spelling and expects exactly that hit.
 """
 
 from __future__ import annotations
@@ -14,7 +15,9 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[3]
 ENTRY = "scripts/entry.py"
-MANAGED_PATHS = "src/aiteam/services/managed_paths.py"
+# managed_paths: one copy per hook folder (I1) and the package's name for it (design D8).
+MANAGED_PATHS = ("plugin/hooks/managed_paths.py", "src/aiteam/hooks/managed_paths.py",
+                 "src/aiteam/services/managed_paths.py")
 
 
 def _load(name: str):
@@ -131,6 +134,24 @@ def test_the_abstraction_itself_is_not_a_write_however_it_is_reached(judge) -> N
     assert run(loaded) == [] and run(imported) == []
 
 
+def test_the_hook_folder_copy_is_the_abstraction_when_a_hook_loads_it_beside_itself(judge, monkeypatch) -> None:
+    """A hook cannot import the package: it loads managed_paths.py from its own folder (design D8)."""
+    module, run = judge
+    assert set(MANAGED_PATHS) <= module.ABSTRACTIONS
+    monkeypatch.setattr(module, "SCANNED", ("src/**/*.py", "scripts/**/*.py", "plugin/hooks/**/*.py"))
+    hook = ("import importlib.util, os\n"
+            "def _managed():\n"
+            "    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'managed_paths.py')\n"
+            "    spec = importlib.util.spec_from_file_location('managed_paths', path)\n"
+            "    loaded = importlib.util.module_from_spec(spec)\n"
+            "    spec.loader.exec_module(loaded)\n"
+            "    return loaded\n"
+            "def f(core, t):\n    _managed().write_bytes(core.cc_config_dir(), t, b'x')\n")
+    assert run(hook, path="plugin/hooks/hook_x.py") == []
+    direct = hook + "def g(core):\n    (core.cc_config_dir() / 'x').write_text('y')\n"
+    assert run(direct, path="plugin/hooks/hook_x.py") == ["plugin/hooks/hook_x.py:11 g: write .write_text()"]
+
+
 def test_a_write_in_another_module_reached_with_a_managed_path_is_reported_there(judge) -> None:
     _module, run = judge
     helper = "def save(target, text):\n    target.write_text(text)\n\ndef log(line):\n    open('/tmp/x', 'a')\n"
@@ -178,4 +199,4 @@ def test_the_real_tree_is_clean() -> None:
     module = _load("check_single_judge_real")
     hits, stale, errors, entries = module.scan()
     assert (hits, stale, errors) == ([], [], [])
-    assert MANAGED_PATHS not in entries and "scripts/codex_adapter.py" in entries
+    assert not set(MANAGED_PATHS) & set(entries) and "scripts/codex_adapter.py" in entries

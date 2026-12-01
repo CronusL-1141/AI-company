@@ -70,6 +70,7 @@ class Target:
     source: str = ""
     root: str = ""           # the managed folder the write stays inside (managed_paths)
     path_identity: str = ""  # digest of managed_paths.chain_identity(root, path) at planning time
+    backup: bool = True      # back the existing file up before writing (not a hook chain's CURRENT)
 
 
 @dataclass(frozen=True)
@@ -82,7 +83,7 @@ class Plan:
     notice_key: str = ""
     summary: str = ""
     warnings: tuple[str, ...] = ()
-    # Copies left alone because they are at or under a link: {path, link, reason}.
+    # Copies left alone, the user's (at or under a link, or their own file): {path, link ("" for a file), reason}.
     skipped: tuple[dict[str, str], ...] = ()
     # The executor's own preview, handed back to ``apply_plan`` (for example the
     # Codex adapter's preview dict, which it compares again before writing).
@@ -165,7 +166,7 @@ def _plan_own_installed_copies() -> Plan:
     diff = installed_copies.compare_sync()
     if diff is None:
         raise ConfigChangeError("The source tree to compare against was not found.")
-    targets = []
+    targets = [_chain_target(diff)] if diff.chain is not None else []
     edited = []
     for item in diff.stale:
         # The installers copy with the source's mtime, so a copy newer than its
@@ -185,13 +186,12 @@ def _plan_own_installed_copies() -> Plan:
             path_identity=path_identity(diff.config_dir, item.installed),
         ))
     baseline = diff.baseline
-    skipped = tuple({"path": str(item.installed), "link": str(item.link),
-                     "reason": "at or under a link: the user's own arrangement, left as it is"}
+    skipped = tuple({"path": str(item.installed), "link": str(item.link or ""), "reason": item.reason}
                     for item in diff.skipped)
     warnings = []
     if skipped:
         warnings.append(
-            f"{len(skipped)} copies are at or under a link and are left alone (see skipped): "
+            f"{len(skipped)} copies are the user's (a link, or their own file) and are left alone (see skipped): "
             f"{', '.join(item.relative for item in diff.skipped[:5])}{', ...' if len(skipped) > 5 else ''}."
         )
     if edited:
@@ -205,20 +205,25 @@ def _plan_own_installed_copies() -> Plan:
             f"The baseline tree is on branch {baseline.branch}, not master: these copies would "
             "come from that branch. Confirm with the user before applying."
         )
-    hooks = [target for target in targets if "/hooks/ai-team-os/" in target.path.replace("\\", "/")]
     effects = []
-    if hooks:
-        effects.append("hooks take effect on their next run")
-    if len(hooks) < len(targets):
+    if diff.chain is not None:
+        effects.append("hooks run the new version from their next run")
+    if diff.stale:
         effects.append("skills, agents and commands need a Claude Code restart")
     restart = "; ".join(effects)
+    copies = f"replace {len(diff.stale)} installed copies with the files from {baseline.root}" if diff.stale else ""
+    switch = (f"switch the hook chain {diff.chain.current} -> {diff.chain.expected} (a new version folder, "
+              "written and checked first; the previous version is kept)" if diff.chain is not None else "")
+    what = "; ".join(part for part in (switch, copies) if part)
+    deleted = ("Older hook version folders are removed (the running one, the previous one and any written in the "
+               "last day stay); no other file is deleted." if diff.chain is not None else "No file is deleted.")
     return Plan(
         change="sync_installed_copies",
         targets=tuple(targets),
         baseline={"root": str(baseline.root), "branch": baseline.branch, "version": baseline.version},
         notice_key=diff.key if targets else "",
-        summary=(f"Replace {len(targets)} installed copies with the files from {baseline.root}. "
-                 "No file is deleted." + (f" {restart[0].upper()}{restart[1:]}." if restart else "")),
+        summary=((what[:1].upper() + what[1:] + ". " + deleted) if what else "Nothing is behind.")
+                + (f" {restart[0].upper()}{restart[1:]}." if restart else ""),
         warnings=tuple(warnings),
         skipped=skipped,
     )
@@ -231,8 +236,59 @@ def _newer(installed: Path, source: Path) -> bool:
         return False
 
 
+def _chain_target(diff: Any) -> Target:
+    """The hook chain as one target: its CURRENT moves to the baseline's version (design §3.6, E11 row)."""
+    from aiteam.hooks import hook_versions
+
+    chain = diff.chain
+    current = chain.chain / hook_versions.CURRENT
+    seen = managed_paths.inspect(diff.config_dir, current)
+    return Target(
+        path=str(current),
+        action="write" if seen.kind == "file" else "create",
+        before_sha256=hashlib.sha256(seen.data).hexdigest() if seen.kind == "file" else "",
+        after_sha256=hashlib.sha256(f"{chain.expected}\n".encode()).hexdigest(),
+        summary=(f"switch the hook chain {chain.current} -> {chain.expected}: versions/{chain.expected}/ is "
+                 "written whole and checked, then CURRENT names it; the registration is unchanged"),
+        source=str(chain.source),
+        root=str(diff.config_dir),
+        path_identity=path_identity(diff.config_dir, current),
+        backup=False,
+    )
+
+
+def _switch_chain(target: Target) -> None:
+    """Install the baseline's hook chain and switch CURRENT to it (hook_versions plan and apply), then prune.
+
+    The registration in settings.json is not rebuilt here; the prune keeps every entry
+    stub as any update does (design §3.5), so every registered command still finds its script.
+    """
+    from aiteam.hooks import hook_versions
+    from aiteam.services.notices.detectors import installed_copies
+
+    root, current = Path(target.root), Path(target.path)
+    baseline = installed_copies.baseline_at(Path(target.source).parent.parent)  # <root>/plugin/hooks
+    found = installed_copies.baseline_release(baseline)
+    if found is None:
+        raise OSError(f"the hook files of {baseline.root} cannot be read")
+    release, flat, retired = found
+    chain = current.parent
+    planned = hook_versions.plan(root, chain, release, installed_by="source", known=flat, retired=retired)
+    try:
+        hook_versions.apply(planned, owner={"installed_by": "source", "baseline": str(baseline.root),
+                                            "version": release.version})
+    except RuntimeError as exc:
+        raise OSError(str(exc)) from exc
+    hook_versions.prune(root, chain)
+
+
 def _write_copy(target: Target) -> None:
-    managed_paths.copy_file(Path(target.root), Path(target.source), Path(target.path))
+    from aiteam.hooks import hook_versions
+
+    if Path(target.path).name == hook_versions.CURRENT and not target.backup:
+        _switch_chain(target)
+    else:
+        managed_paths.copy_file(Path(target.root), Path(target.source), Path(target.path))
 
 
 CHANGES: dict[str, ChangeSpec] = {
@@ -371,7 +427,7 @@ def apply(change: str, confirm_token: str, user_quote: str, *, now: float | None
             root = physical.setdefault(target.root, Path(os.path.realpath(target.root)))
             path = root / Path(target.path).relative_to(target.root)
             managed_paths.check(root, path)  # the folder chain included, before any backup
-            copy = managed_paths.backup(root, path, suffix)
+            copy = managed_paths.backup(root, path, suffix) if target.backup else None
             backup = str(copy) if copy else ""
             spec.write(replace(target, root=str(root), path=str(path)))
             after = sha256_file(path)

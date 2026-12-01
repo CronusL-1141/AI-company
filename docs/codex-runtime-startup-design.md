@@ -32,4 +32,4 @@ python3 scripts/codex_runtime.py status --api-url http://127.0.0.1:8000 \
   --runtime-dir ~/.codex/ai-team-os/runtime
 ```
 
-configure 支持多个 --config-file，选定文件必须位于 Codex home 内且不是符号链接。仅修改本适配器 helper 与启动预算，保留其他 TOML 内容，写前备份、失败回滚。源码和系统 Python 必须继续存在。API 日志位于 runtime 目录 api.log。
+configure 支持多个 --config-file，选定文件必须位于 Codex home 内。Codex home 本身可以是链接，解析一次后固定（`docs/atomic-install-design.md` D9）；home 之下各级在链接处或其下时不写：运行目录如此则拒绝使用，要写的配置或 helper 如此则整批不写；都报出是哪一级、指向哪里，配置还打印要手动设置的键。仅修改本适配器 helper 与启动预算，保留其他 TOML 内容；只写有变化的文件，写前在原文件旁留备份（后缀 `.bak-aiteam-<UTC 时间>`），失败按原字节逐项恢复。源码和系统 Python 必须继续存在。API 日志位于 runtime 目录 api.log。

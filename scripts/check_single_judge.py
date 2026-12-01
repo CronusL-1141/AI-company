@@ -49,8 +49,12 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 SELF = "scripts/check_single_judge.py"  # spells every name as data
 SCANNED = ("src/**/*.py", "scripts/**/*.py", "plugin/hooks/**/*.py", "plugin/harness/**/*.py", "install.py")
+# managed_paths lives in the hook folder, one copy per hook tree (I1 holds them equal), and the
+# package reaches it through its services name (design D8 of docs/atomic-install-design.md).
+MANAGED_PATHS = ("plugin/hooks/managed_paths.py", "src/aiteam/hooks/managed_paths.py",
+                 "src/aiteam/services/managed_paths.py")
 ABSTRACTIONS = frozenset({
-    "src/aiteam/services/managed_paths.py",
+    *MANAGED_PATHS,
     "src/aiteam/services/agent_template_ledger.py",
     "src/aiteam/services/agent_template_registry.py",
 })
@@ -81,10 +85,12 @@ MANAGED = frozenset({"cc_config_dir", "own_cc_config_dir", "codex_home", "cc_mai
 MANAGED_STRINGS = frozenset({"CLAUDE_CONFIG_DIR", "CODEX_HOME"})
 MANAGED_SEGMENTS = frozenset({(".claude", "agents"), (".codex", "agents")})
 # The abstraction's public functions, by module: what the entry list reports.
+_MANAGED_API = frozenset({
+    "inspect", "copy_state", "write_bytes", "copy_file", "backup", "unlink", "remove_empty_dir", "check",
+    "describe_link", "group_links", "chain_identity", "physical_root", "signature", "make_root", "make_dir",
+    "open_append"})
 API = {
-    "src/aiteam/services/managed_paths.py": frozenset({
-        "inspect", "copy_state", "write_bytes", "copy_file", "backup", "unlink", "remove_empty_dir", "check",
-        "describe_link", "group_links", "chain_identity", "physical_root", "signature", "make_root"}),
+    **dict.fromkeys(MANAGED_PATHS, _MANAGED_API),
     "src/aiteam/services/agent_template_ledger.py": frozenset({"shipped_tree", "classify", "kept_lines"}),
     "src/aiteam/services/agent_template_registry.py": frozenset({
         "shipped", "find_template", "collect_templates", "template_dirs", "template_names", "template_name_index",
@@ -94,7 +100,7 @@ API = {
 # The receipt rule (not a judge of files, so not an abstraction module): listed to show its readers.
 API["src/aiteam/services/codex_receipt.py"] = frozenset({"parse", "problem"})
 SHORT = {"src/aiteam/services/codex_receipt.py": "codex_receipt",
-         "src/aiteam/services/managed_paths.py": "managed_paths",
+         **dict.fromkeys(MANAGED_PATHS, "managed_paths"),
          "src/aiteam/services/agent_template_ledger.py": "ledger",
          "src/aiteam/services/agent_template_registry.py": "registry"}
 
@@ -102,18 +108,7 @@ SHORT = {"src/aiteam/services/codex_receipt.py": "codex_receipt",
 # alternatives, a pattern is fnmatch's (``*hooks/x.py`` covers the hook copies, kept
 # byte-identical by I1). Each row says why it is not a judgment or write of the copies
 # this batch manages, and every alternative must still match something.
-_A5 = "a5d5709a：安装器其余的写删（hook、技能、命令、loop、MCP 注册、Codex runtime）接进 managed_paths 前的现状"
 EXEMPT: dict[tuple[str, str, str], str] = {
-    ("install.py", "copy_hook_scripts|register_hooks|copy_skills|copy_commands|install_loop_md|_write_global_mcp"
-     "|_write_project_mcp_json", "write"): _A5,
-    ("scripts/uninstall.py", "remove_hooks_dir|remove_hooks_from_settings|remove_mcp_from_claude_json|remove_skills"
-     "|remove_commands|remove_loop_md", "write"): _A5,
-    ("plugin/hooks/auto_install.py", "_sync_main_chain|_self_heal_interpreter", "write"): _A5,
-    ("*hooks/uninstall_main_chain.py", "*", "judge|write"): _A5 + "（插件卸载时清主链 hook 副本）",
-    ("scripts/codex_runtime.py", "*", "judge|write"): _A5,
-    ("*hooks/hook_core.py", "_write_json_atomic", "write"):
-        _A5 + "（主链归属记录：write_chain_owner 经它写配置目录里的 cc_main_chain_dir，不在数据目录；"
-        "数据目录的安装登记 append_install_record 也经它写）",
     ("*hooks/hook_core.py", "inspect_data_dir|create_data_dir_if_absent|InvocationAudit", "judge|write"):
         "路径段与数据目录（I1 三份逐字节、I30 唯一拼写处）：解析与创建数据目录、调用审计日志，不碰受管副本（5160c89c）",
     ("install.py|scripts/uninstall.py|plugin/hooks/auto_install.py|src/aiteam/api/app.py",

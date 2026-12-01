@@ -1,4 +1,5 @@
 {
   "plugin/hooks/send_event.py": "627006e32f38d34e090022f4e567f31a1e38af3672884c01da3ba7bc16d3f6d3",
-  "plugin/hooks/hook_delivery.py": "6e36b55303ae0d45d18aaa843f37347784bb9b961c3a2fffd598907ed96792a8"
+  "plugin/hooks/hook_delivery.py": "6e36b55303ae0d45d18aaa843f37347784bb9b961c3a2fffd598907ed96792a8",
+  "plugin/hooks/entry_stub.py": "f6c1c6a095ab0b1141635470bed6d70744cdd077ed252de3b25ff7c4e375cb64"
 }

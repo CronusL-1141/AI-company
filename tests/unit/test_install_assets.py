@@ -14,10 +14,18 @@ section (hook_core) they use on a real machine.
 
 from __future__ import annotations
 
+import hashlib
 import importlib.util
+import json
+import shutil
+import subprocess
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
+
+from aiteam.hooks import hook_versions
+from aiteam.services import agent_template_ledger as ledgers
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 PLUGIN_SKILLS = REPO_ROOT / "plugin" / "skills"
@@ -25,6 +33,8 @@ PLUGIN_COMMANDS = REPO_ROOT / "plugin" / "commands"
 PLUGIN_AGENTS = REPO_ROOT / "plugin" / "agents"
 RELEASE_AGENTS = REPO_ROOT / "tests" / "fixtures" / "agent-templates-v1.17.1"
 PLUGIN_LOOP_MD = REPO_ROOT / "plugin" / "loop.md"
+ASSET_LEDGER = REPO_ROOT / ledgers.ASSET_LEDGER_RELATIVE
+USERS_BYTES = b"the user's own words\n"
 
 
 def _load(path: Path, name: str):
@@ -75,6 +85,35 @@ def _isolating_templates(folder: Path) -> list[str]:
     return [name for name, meta in parsed.items() if "isolation" in meta]
 
 
+def _ledger_version(relative: str) -> bytes:
+    """Bytes the asset ledger records for ``relative`` (path under the config folder) that the tree no longer ships.
+
+    Taken from this repository's history: the ledger keeps only digests. A clone
+    without that history (shallow, or a source archive) skips the test.
+    """
+    source = f"plugin/{relative}"
+    current = (REPO_ROOT / source).read_bytes() if (REPO_ROOT / source).is_file() else None
+    recorded = ledgers.load(ASSET_LEDGER).versions(relative)
+    log = subprocess.run(["git", "-C", str(REPO_ROOT), "log", "--format=%H", "--", source],
+                         capture_output=True, text=True)
+    for commit in log.stdout.split() if log.returncode == 0 else ():
+        shown = subprocess.run(["git", "-C", str(REPO_ROOT), "show", f"{commit}:{source}"], capture_output=True)
+        if shown.returncode == 0 and shown.stdout != current and ledgers.content_sha256(shown.stdout) in recorded:
+            return shown.stdout
+    pytest.skip(f"no older ledger version of {source} in this clone's history")
+
+
+def _seed(config: Path, files: dict[str, bytes]) -> dict[Path, bytes]:
+    """Write ``files`` (path under the config folder: bytes); {path: bytes} as written."""
+    seeded = {}
+    for relative, data in files.items():
+        path = config / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+        seeded[path] = data
+    return seeded
+
+
 # ---------------------------------------------------------------------------
 # copy_skills
 # ---------------------------------------------------------------------------
@@ -104,14 +143,20 @@ class TestCopySkills:
 
         assert sentinel.read_text(encoding="utf-8") == "USER CUSTOM"
 
-    def test_update_overwrites(self, install_mod, fake_home):
-        dst = fake_home / ".claude" / "skills" / "os-workflow"
-        dst.mkdir(parents=True)
-        (dst / "SKILL.md").write_text("STALE", encoding="utf-8")
+    def test_update_refreshes_ledger_versions_and_keeps_the_users(self, install_mod, fake_home, capsys):
+        """Design D6: an older OS version (in the asset ledger) is refreshed, other bytes are kept and named.
+
+        Replaces "update overwrites whatever is there": bytes the ledger never saw are the user's.
+        """
+        config = fake_home / ".claude"
+        stale, edited = "skills/os-release/SKILL.md", "skills/meeting-facilitate/SKILL.md"
+        _seed(config, {stale: _ledger_version(stale), edited: USERS_BYTES})
 
         install_mod.copy_skills(REPO_ROOT, overwrite=True)
 
-        assert (dst / "SKILL.md").read_text(encoding="utf-8") != "STALE"
+        assert (config / stale).read_bytes() == (REPO_ROOT / "plugin" / stale).read_bytes()
+        assert (config / edited).read_bytes() == USERS_BYTES
+        assert f"[KEEP] {config / edited}:" in capsys.readouterr().out
 
 
 # ---------------------------------------------------------------------------
@@ -134,33 +179,42 @@ class TestCopyCommands:
 
         assert (dst / "os-status.md").read_text(encoding="utf-8") == "USER CUSTOM"
 
-    def test_update_overwrites(self, install_mod, fake_home):
-        dst = fake_home / ".claude" / "commands"
-        dst.mkdir(parents=True)
-        (dst / "os-status.md").write_text("STALE", encoding="utf-8")
+    def test_update_refreshes_ledger_versions_and_keeps_the_users(self, install_mod, fake_home, capsys):
+        """Design D6, as for skills: the ledger's older version is refreshed, the user's edit is kept and named."""
+        config = fake_home / ".claude"
+        stale, edited = "commands/os-status.md", "commands/os-task.md"
+        _seed(config, {stale: _ledger_version(stale), edited: USERS_BYTES})
 
         install_mod.copy_commands(REPO_ROOT, overwrite=True)
 
-        assert (dst / "os-status.md").read_text(encoding="utf-8") != "STALE"
+        assert (config / stale).read_bytes() == (PLUGIN_COMMANDS / "os-status.md").read_bytes()
+        assert (config / edited).read_bytes() == USERS_BYTES
+        assert f"[KEEP] {config / edited}:" in capsys.readouterr().out
 
-    def test_removes_retired_commands_on_install_and_update(self, install_mod, fake_home):
-        """A command deleted from plugin/commands/ must not linger from an older install."""
-        dst = fake_home / ".claude" / "commands"
-        dst.mkdir(parents=True)
-        for name in install_mod.RETIRED_COMMAND_FILES:
-            (dst / name).write_text("LEFT OVER FROM OLD VERSION", encoding="utf-8")
-        (dst / "user-custom.md").write_text("keep", encoding="utf-8")
+    @pytest.mark.parametrize("overwrite", [False, True], ids=["install", "update"])
+    def test_a_retired_command_goes_only_in_the_bytes_the_os_shipped(self, install_mod, fake_home, capsys, overwrite):
+        """A command deleted from plugin/commands/ goes while it holds a version the ledger's retired group lists.
 
-        install_mod.copy_commands(REPO_ROOT, overwrite=False)
-        for name in install_mod.RETIRED_COMMAND_FILES:
-            assert not (dst / name).exists(), f"retired command {name} survived fresh install"
+        Replaces "every name on RETIRED_COMMAND_FILES is deleted": under a retired name,
+        bytes the OS never shipped are the user's and stay, named; other files are untouched.
+        """
+        config = fake_home / ".claude"
+        retired, other = config / "commands" / "os-init.md", config / "commands" / "user-custom.md"
+        assert "commands/os-init.md" in ledgers.load(ASSET_LEDGER).retired
+        _seed(config, {"commands/os-init.md": _ledger_version("commands/os-init.md"),
+                       "commands/user-custom.md": b"keep"})
 
-        for name in install_mod.RETIRED_COMMAND_FILES:
-            (dst / name).write_text("LEFT OVER AGAIN", encoding="utf-8")
-        install_mod.copy_commands(REPO_ROOT, overwrite=True)
-        for name in install_mod.RETIRED_COMMAND_FILES:
-            assert not (dst / name).exists(), f"retired command {name} survived update"
-        assert (dst / "user-custom.md").exists(), "unrelated command wrongly removed"
+        install_mod.copy_commands(REPO_ROOT, overwrite=overwrite)
+
+        assert not retired.exists(), "the retired command in the OS's bytes survived"
+        assert other.read_bytes() == b"keep", "an unrelated command was touched"
+
+        retired.write_bytes(USERS_BYTES)
+        capsys.readouterr()
+        install_mod.copy_commands(REPO_ROOT, overwrite=overwrite)
+
+        assert retired.read_bytes() == USERS_BYTES
+        assert f"[KEEP] {retired}:" in capsys.readouterr().out
 
 
 # ---------------------------------------------------------------------------
@@ -204,10 +258,10 @@ class TestCopyAgentTemplates:
         assert len(_isolating_templates(dst)) == 20, "seeded the release install"
         # Hooks and MCP registration have their own tests; here they would touch the real CLI.
         monkeypatch.setattr(install_mod, "register_global_mcp", lambda *_a, **_k: None)
-        monkeypatch.setattr(install_mod, "register_hooks", lambda *_a, **_k: None)
+        monkeypatch.setattr(install_mod, "switch_hook_chains", _all_switched)
 
         _load(REPO_ROOT / "scripts" / "update.py", "update_under_test")._refresh_install_surface(
-            REPO_ROOT, install_mod)
+            REPO_ROOT, install_mod, [fake_home / ".claude"])
 
         assert _isolating_templates(dst) == []
         assert sorted(p.name for p in dst.glob("*.md")) == _agent_names()
@@ -215,117 +269,190 @@ class TestCopyAgentTemplates:
             assert (dst / template.name).read_bytes() == template.read_bytes(), template.name
 
 
+    def test_update_leaves_the_assets_of_a_folder_whose_chain_did_not_switch(self, install_mod, fake_home,
+                                                                              monkeypatch):
+        """Design §3.5: code first, assets after. A folder whose hook chain failed to switch keeps its older
+        templates (no newer asset meets the older hooks), is named, and makes the update incomplete."""
+        dst = fake_home / ".claude" / "agents"
+        dst.mkdir()
+        for template in RELEASE_AGENTS.glob("*.md"):
+            (dst / template.name).write_bytes(template.read_bytes())
+        before = {path.name: path.read_bytes() for path in dst.iterdir()}
+        monkeypatch.setattr(install_mod, "register_global_mcp", lambda *_a, **_k: None)
+        monkeypatch.setattr(install_mod, "switch_hook_chains", lambda *_a, **_k: {})
+
+        _load(REPO_ROOT / "scripts" / "update.py", "update_under_test")._refresh_install_surface(
+            REPO_ROOT, install_mod, [fake_home / ".claude"])
+
+        assert {path.name: path.read_bytes() for path in dst.iterdir()} == before
+        assert [message for message in install_mod.FAILED if str(fake_home / ".claude") in message]
+
+
+def _all_switched(_project_root: Path, folders: list[Path]) -> dict:
+    """``install.switch_hook_chains`` with every folder's chain switched and nothing to finish."""
+    return {folder: SimpleNamespace(finish=lambda: None) for folder in folders}
+
+
 # ---------------------------------------------------------------------------
 # verify_installation — skills/commands checks
 # ---------------------------------------------------------------------------
 
+def _asset_line(config: Path) -> str:
+    """The start of verify_installation's one line for skills, commands and loop.md (``_asset_check``)."""
+    return f"{config}/ skills, commands and loop.md ("
+
+
 class TestVerifyInstallation:
+    """One ledger-based line covers skills, commands and loop.md (design D6), replacing the per-folder lines."""
+
     def test_verify_passes_after_full_asset_copy(self, install_mod, fake_home, capsys):
         install_mod.copy_agent_templates(REPO_ROOT)
-        install_mod.copy_skills(REPO_ROOT)
-        install_mod.copy_commands(REPO_ROOT)
+        _install_assets(install_mod)
+        capsys.readouterr()
 
         install_mod.verify_installation(REPO_ROOT)
-        out = capsys.readouterr().out
-        # Skills / commands lines name the config folder and are OK when all present.
-        config = fake_home / ".claude"
-        assert f"[OK] {config / 'skills'}/" in out
-        assert f"[OK] {config / 'commands'}/" in out
+
+        shipped = len(ledgers.shipped_assets(REPO_ROOT / "plugin"))
+        assert f"  [OK] {_asset_line(fake_home / '.claude')}{shipped}/{shipped} present)\n" in capsys.readouterr().out
 
     def test_verify_flags_missing_skills(self, install_mod, fake_home, capsys):
-        # Copy commands but NOT skills → skills check must not be OK.
+        # Commands and loop.md but NOT skills: the asset line fails and names a missing skill file.
         install_mod.copy_commands(REPO_ROOT)
-        install_mod.verify_installation(REPO_ROOT)
-        out = capsys.readouterr().out
-        assert f"[FAIL] {fake_home / '.claude' / 'skills'}/" in out
+        install_mod.install_loop_md(REPO_ROOT)
+        capsys.readouterr()
 
-    def test_verify_assets_helper_counts(self, install_mod, fake_home):
-        install_mod.copy_skills(REPO_ROOT)
-        ok, detail = install_mod._verify_assets_present(
-            PLUGIN_SKILLS,
-            fake_home / ".claude" / "skills",
-            lambda p: [d.name for d in p.iterdir() if d.is_dir()],
-            lambda dst, name: (dst / name / "SKILL.md").exists(),
-        )
-        assert ok is True
-        assert detail == f"{len(_skill_names())}/{len(_skill_names())} present"
+        assert install_mod.verify_installation(REPO_ROOT) is False
+
+        line = next(line for line in capsys.readouterr().out.splitlines() if _asset_line(fake_home / ".claude") in line)
+        assert line.startswith("  [FAIL] ") and "; missing: skills/" in line, line
+
+    def test_verify_asset_check_states(self, install_mod, fake_home):
+        """``_asset_check`` -> (label, ok, required): all present OK; the user's edit warns, named; missing fails."""
+        config = fake_home / ".claude"
+        shipped = len(ledgers.shipped_assets(REPO_ROOT / "plugin"))
+        _install_assets(install_mod)
+        assert install_mod._asset_check(REPO_ROOT, config) == (
+            f"{_asset_line(config)}{shipped}/{shipped} present)", True, False)
+
+        (config / "commands" / "os-status.md").write_bytes(USERS_BYTES)
+        label, ok, required = install_mod._asset_check(REPO_ROOT, config)
+        assert (ok, required) == (False, False) and f"left alone: {config / 'commands' / 'os-status.md'}:" in label
+
+        (config / "loop.md").unlink()
+        label, ok, required = install_mod._asset_check(REPO_ROOT, config)
+        assert (ok, required) == (False, True) and f"({shipped - 1}/{shipped} present); missing: loop.md" in label
 
 
 # ---------------------------------------------------------------------------
-# uninstall — removal + drift guard
+# uninstall — by the asset ledger: the OS's bytes go, the user's stay and are named
 # ---------------------------------------------------------------------------
+
+def _install_assets(install_mod) -> None:
+    install_mod.copy_skills(REPO_ROOT)
+    install_mod.copy_commands(REPO_ROOT)
+    install_mod.install_loop_md(REPO_ROOT)
+
+
+def _uninstall_assets(uninstall_mod, *, dry_run: bool = False) -> None:
+    uninstall_mod.remove_skills(dry_run=dry_run)
+    uninstall_mod.remove_commands(dry_run=dry_run)
+    uninstall_mod.remove_loop_md(dry_run=dry_run)
+
+
+def _files(folder: Path) -> dict[str, bytes]:
+    return {path.relative_to(folder).as_posix(): path.read_bytes()
+            for path in sorted(folder.rglob("*")) if path.is_file()}
+
+
+def _sha256(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
 
 class TestUninstall:
-    def test_remove_skills(self, uninstall_mod, fake_home):
-        skills = fake_home / ".claude" / "skills"
-        for name in uninstall_mod.SKILL_NAMES:
-            (skills / name).mkdir(parents=True)
-            (skills / name / "SKILL.md").write_text("x", encoding="utf-8")
-        # An unrelated third-party skill must be preserved.
-        (skills / "lark-doc").mkdir(parents=True)
+    def test_removes_every_installed_asset_and_nothing_else(self, install_mod, uninstall_mod, fake_home):
+        config = fake_home / ".claude"
+        _install_assets(install_mod)
+        (config / "skills" / "lark-doc").mkdir()
+        (config / "skills" / "lark-doc" / "SKILL.md").write_text("third party", encoding="utf-8")
+        (config / "commands" / "user-custom.md").write_text("keep", encoding="utf-8")
 
-        uninstall_mod.remove_skills(dry_run=False)
+        _uninstall_assets(uninstall_mod)
 
-        for name in uninstall_mod.SKILL_NAMES:
-            assert not (skills / name).exists()
-        assert (skills / "lark-doc").exists(), "unrelated skill wrongly removed"
+        assert _files(config) == {"skills/lark-doc/SKILL.md": b"third party", "commands/user-custom.md": b"keep"}
+        assert sorted(path.name for path in (config / "skills").iterdir()) == ["lark-doc"], "emptied skill folders go"
 
-    def test_remove_commands(self, uninstall_mod, fake_home):
+    def test_keeps_and_names_what_the_user_changed_or_added(self, install_mod, uninstall_mod, fake_home, capsys):
+        config = fake_home / ".claude"
+        _install_assets(install_mod)
+        mine = {
+            config / "skills" / "os-workflow" / "SKILL.md": b"USER EDIT",
+            config / "skills" / "meeting-facilitate" / "templates" / "mine.md": b"MINE",
+            config / "commands" / "os-status.md": b"USER EDIT",
+            # Design S4: keeping the template's first line no longer makes an edited loop.md the OS's.
+            config / "loop.md": b"ai-team-os-loop-template v1\nMY OWN LOOP PROMPT",
+        }
+        for path, data in mine.items():
+            path.write_bytes(data)
+        capsys.readouterr()
+
+        _uninstall_assets(uninstall_mod)
+
+        out = capsys.readouterr().out
+        assert {path: path.read_bytes() for path in mine} == mine
+        for path in mine:
+            assert f"[KEEP]   {path}:" in out
+        assert _files(config) == {path.relative_to(config).as_posix(): data for path, data in mine.items()}
+
+    def test_never_deletes_through_a_link(self, install_mod, uninstall_mod, fake_home, tmp_path, capsys):
+        """The OS's own bytes behind the user's link stay: the link is the user's arrangement."""
+        config = fake_home / ".claude"
+        _install_assets(install_mod)
+        elsewhere = tmp_path / "dotfiles"
+        shutil.copytree(config / "skills" / "os-channel", elsewhere / "os-channel")
+        shutil.rmtree(config / "skills" / "os-channel")
+        (config / "skills" / "os-channel").symlink_to(elsewhere / "os-channel", target_is_directory=True)
+        (config / "commands" / "os-help.md").rename(elsewhere / "os-help.md")
+        (config / "commands" / "os-help.md").symlink_to(elsewhere / "os-help.md")
+        before = _files(elsewhere)
+        capsys.readouterr()
+
+        _uninstall_assets(uninstall_mod)
+
+        out = capsys.readouterr().out
+        assert _files(elsewhere) == before
+        assert (config / "skills" / "os-channel").is_symlink() and (config / "commands" / "os-help.md").is_symlink()
+        assert f"{config / 'skills' / 'os-channel'} is your own link" in out
+        assert f"{config / 'commands' / 'os-help.md'} is your own link" in out
+
+    def test_older_and_retired_versions_go_by_the_ledger(self, install_mod, uninstall_mod, fake_home, tmp_path):
+        """What the tree's ledger lists is the OS's, whatever the tree still ships; other bytes stay."""
+        tree = tmp_path / "tree" / "plugin"
+        (tree / "commands").mkdir(parents=True)
+        (tree / "commands" / "os-a.md").write_bytes(b"new\n")
+        (tree / "config").mkdir()
+        (tree / "config" / "asset-ledger.json").write_text(json.dumps({
+            "active": {"commands/os-a.md": sorted([_sha256(b"new\n"), _sha256(b"old\n")])},
+            "retired": {"commands/os-gone.md": [_sha256(b"gone\n")], "commands/os-kept.md": [_sha256(b"x\n")]},
+        }), encoding="utf-8")
         commands = fake_home / ".claude" / "commands"
-        commands.mkdir(parents=True)
-        for name in uninstall_mod.COMMAND_FILES:
-            (commands / name).write_text("x", encoding="utf-8")
-        (commands / "user-custom.md").write_text("keep", encoding="utf-8")
+        commands.mkdir()
+        for name, data in {"os-a.md": b"old\n", "os-gone.md": b"gone\n", "os-kept.md": b"mine\n"}.items():
+            (commands / name).write_bytes(data)
+        uninstall_mod._installer()  # this checkout's installer, loaded before the uninstaller reads the other tree
+        uninstall_mod.ROOT = tree.parent
 
         uninstall_mod.remove_commands(dry_run=False)
 
-        for name in uninstall_mod.COMMAND_FILES:
-            assert not (commands / name).exists()
-        assert (commands / "user-custom.md").exists()
+        assert _files(commands) == {"os-kept.md": b"mine\n"}
 
-    def test_remove_commands_also_drops_retired(self, uninstall_mod, fake_home):
-        """Older installs may still carry retired commands; uninstall must take them too."""
-        commands = fake_home / ".claude" / "commands"
-        commands.mkdir(parents=True)
-        for name in uninstall_mod.RETIRED_COMMAND_FILES:
-            (commands / name).write_text("x", encoding="utf-8")
+    def test_dry_run_removes_nothing(self, install_mod, uninstall_mod, fake_home):
+        config = fake_home / ".claude"
+        _install_assets(install_mod)
+        before = _files(config)
 
-        uninstall_mod.remove_commands(dry_run=False)
+        _uninstall_assets(uninstall_mod, dry_run=True)
 
-        for name in uninstall_mod.RETIRED_COMMAND_FILES:
-            assert not (commands / name).exists(), f"retired command {name} left behind"
-
-    def test_dry_run_removes_nothing(self, uninstall_mod, fake_home):
-        skills = fake_home / ".claude" / "skills"
-        (skills / "os-workflow").mkdir(parents=True)
-        commands = fake_home / ".claude" / "commands"
-        commands.mkdir(parents=True)
-        (commands / "os-status.md").write_text("x", encoding="utf-8")
-
-        uninstall_mod.remove_skills(dry_run=True)
-        uninstall_mod.remove_commands(dry_run=True)
-
-        assert (skills / "os-workflow").exists()
-        assert (commands / "os-status.md").exists()
-
-
-# ---------------------------------------------------------------------------
-# drift guards — uninstaller lists must mirror the plugin source
-# ---------------------------------------------------------------------------
-
-class TestDriftGuards:
-    def test_skill_list_matches_source(self, uninstall_mod):
-        assert sorted(uninstall_mod.SKILL_NAMES) == _skill_names()
-
-    def test_command_list_matches_source(self, uninstall_mod):
-        assert sorted(uninstall_mod.COMMAND_FILES) == _command_names()
-
-    def test_retired_command_lists_agree_and_are_gone_from_source(self, install_mod, uninstall_mod):
-        """Installer and uninstaller must retire the same commands, none of which still ship."""
-        assert sorted(install_mod.RETIRED_COMMAND_FILES) == sorted(uninstall_mod.RETIRED_COMMAND_FILES)
-        assert not set(install_mod.RETIRED_COMMAND_FILES) & set(_command_names()), (
-            "a retired command is still present in plugin/commands/"
-        )
+        assert _files(config) == before
 
 
 # ---------------------------------------------------------------------------
@@ -334,7 +461,7 @@ class TestDriftGuards:
 
 class TestLoopMd:
     def test_source_template_carries_sentinel(self, install_mod):
-        # The overwrite/skip decision hinges on this marker existing in the template.
+        # No longer an install criterion (the asset ledger decides, S4); the asset backup's manifest still reads it.
         assert install_mod.LOOP_TEMPLATE_SENTINEL in PLUGIN_LOOP_MD.read_text("utf-8")
 
     def test_installs_when_absent(self, install_mod, fake_home):
@@ -343,11 +470,26 @@ class TestLoopMd:
         assert dst.exists()
         assert install_mod.LOOP_TEMPLATE_SENTINEL in dst.read_text("utf-8")
 
-    def test_overwrites_our_template(self, install_mod, fake_home):
+    def test_refreshes_a_ledger_version_and_keeps_an_edit_under_the_sentinel(self, install_mod, fake_home, capsys):
+        """Design D6 and S4: the ledger decides, the first-line sentinel no longer does.
+
+        Replaces "a loop.md starting with the sentinel is ours to overwrite": an older
+        template the ledger records is refreshed; the user's text under that line is kept and named.
+        """
         dst = fake_home / ".claude" / "loop.md"
-        dst.write_text(f"{install_mod.LOOP_TEMPLATE_SENTINEL}\nSTALE", encoding="utf-8")
+        older = _ledger_version("loop.md")
+        sentinel_line = older.splitlines(keepends=True)[0]
+        assert install_mod.LOOP_TEMPLATE_SENTINEL.encode() in sentinel_line, "the older template carried the sentinel"
+        dst.write_bytes(older)
         install_mod.install_loop_md(REPO_ROOT)
-        assert "STALE" not in dst.read_text("utf-8")
+        assert dst.read_bytes() == PLUGIN_LOOP_MD.read_bytes()
+
+        edited = sentinel_line + b"MY OWN LOOP PROMPT\n"
+        dst.write_bytes(edited)
+        capsys.readouterr()
+        install_mod.install_loop_md(REPO_ROOT)
+        assert dst.read_bytes() == edited
+        assert f"[KEEP] {dst}:" in capsys.readouterr().out
 
     def test_preserves_user_customized(self, install_mod, fake_home):
         dst = fake_home / ".claude" / "loop.md"
@@ -355,11 +497,10 @@ class TestLoopMd:
         install_mod.install_loop_md(REPO_ROOT)
         assert dst.read_text("utf-8") == "MY OWN LOOP PROMPT"
 
-    def test_uninstall_removes_our_template(self, uninstall_mod, fake_home):
-        dst = fake_home / ".claude" / "loop.md"
-        dst.write_text("ai-team-os-loop-template v1\nx", encoding="utf-8")
+    def test_uninstall_removes_our_template(self, install_mod, uninstall_mod, fake_home):
+        install_mod.install_loop_md(REPO_ROOT)
         uninstall_mod.remove_loop_md(dry_run=False)
-        assert not dst.exists()
+        assert not (fake_home / ".claude" / "loop.md").exists()
 
     def test_uninstall_preserves_user_customized(self, uninstall_mod, fake_home):
         dst = fake_home / ".claude" / "loop.md"
@@ -373,8 +514,24 @@ class TestLoopMd:
 # ---------------------------------------------------------------------------
 
 def _settings(home: Path) -> dict:
-    import json
     return json.loads((home / ".claude" / "settings.json").read_text(encoding="utf-8"))
+
+
+def _chain(home: Path) -> Path:
+    return home / ".claude" / "hooks" / "ai-team-os"
+
+
+def _is_stub(path: Path) -> bool:
+    return hook_versions.sha256(path.read_bytes()) in hook_versions.STUB_SHA256
+
+
+def _assert_retired_gone(home: Path, names: list[str]) -> None:
+    """Design §3.4: a retired entry is no longer registered, and at the chain root it is absent or an entry stub."""
+    commands = _commands(home)
+    for name in names:
+        assert not any(name in command for command in commands), f"{name} still registered"
+        path = _chain(home) / name
+        assert not path.exists() or _is_stub(path), f"{name} left at the chain root in its old bytes"
 
 
 def _commands(home: Path) -> list[str]:
@@ -422,8 +579,6 @@ class TestRegisterHooks:
         The runtime dir also hosts hooks from other branches of this project and
         the user's own guards; a path-substring purge would delete them silently.
         """
-        import json
-
         runtime = fake_home / ".claude" / "hooks" / "ai-team-os"
         settings_path = fake_home / ".claude" / "settings.json"
         settings_path.write_text(json.dumps({"hooks": {"PreToolUse": [{
@@ -442,8 +597,6 @@ class TestRegisterHooks:
 
     def test_drops_stale_entries_of_our_own(self, install_mod, fake_home):
         """A previous install's wrong matcher/timeout is replaced, not duplicated."""
-        import json
-
         runtime = fake_home / ".claude" / "hooks" / "ai-team-os"
         settings_path = fake_home / ".claude" / "settings.json"
         settings_path.write_text(json.dumps({"hooks": {"PreToolUse": [{
@@ -467,30 +620,41 @@ class TestRegisterHooks:
                  and any("workflow_reminder" in h["command"] for h in g["hooks"])]
         assert not stale, "workflow_reminder still registered under the '*' matcher"
 
-    def test_removes_retired_runtime_copies(self, install_mod, fake_home):
-        runtime = fake_home / ".claude" / "hooks" / "ai-team-os"
+    def test_a_flat_chains_retired_entry_is_stubbed_and_kept_in_the_legacy_version(self, install_mod, fake_home):
+        """Design §3.2-3.5 and D7: replaces "copy_hook_scripts deletes a retired runtime copy".
+
+        The first switch to version folders keeps the flat chain's files as a legacy
+        version (the rollback target) and turns its entries, the retired one included,
+        into stubs; every current entry runs from the version CURRENT names.
+        """
+        runtime = _chain(fake_home)
         runtime.mkdir(parents=True)
-        stale = runtime / "task_completed_gate.py"
-        stale.write_text("# retired", encoding="utf-8")
+        (runtime / "task_completed_gate.py").write_bytes(b"# retired\n")
 
-        install_mod.copy_hook_scripts(REPO_ROOT)
+        install_mod.register_hooks(REPO_ROOT)
 
-        assert not stale.exists()
+        assert install_mod.FAILED == []
+        _assert_retired_gone(fake_home, ["task_completed_gate.py"])
+        versions = runtime / hook_versions.VERSIONS
+        current = (runtime / hook_versions.CURRENT).read_text(encoding="utf-8").strip()
         for name in install_mod.HOOK_SCRIPTS:
-            assert (runtime / name).exists(), f"{name} not distributed"
+            assert _is_stub(runtime / name), f"{name} is not an entry stub"
+            assert (versions / current / name).read_bytes() == (REPO_ROOT / "plugin" / "hooks" / name).read_bytes()
+        legacy = [folder for folder in versions.iterdir() if folder.name != current]
+        assert len(legacy) == 1 and (legacy[0] / "task_completed_gate.py").read_bytes() == b"# retired\n"
 
     def test_update_clears_the_2026_09_23_retirements(self, install_mod, fake_home):
         """A machine installed before 2026-09-23 loses exactly the retired registrations.
 
         Seeds settings.json and the runtime dir the way the previous installer left
-        them, then runs the update chain's two hook steps (scripts/update.py
-        delegates both to install.py). The PostToolUse group that only held
-        workflow_reminder disappears; its PreToolUse entry and send_event's
-        TaskCompleted telemetry stay.
+        them, then runs the update chain's two hook steps as scripts/update.py does
+        (switch every folder's chain, then finish: registration and pruning; design D3).
+        The PostToolUse group that only held workflow_reminder disappears; its
+        PreToolUse entry and send_event's TaskCompleted telemetry stay. The retired
+        files at the chain root are stubs or gone, never left running in old bytes.
         """
-        import json
-
-        runtime = fake_home / ".claude" / "hooks" / "ai-team-os"
+        config = fake_home / ".claude"
+        runtime = _chain(fake_home)
         runtime.mkdir(parents=True)
         for name in ("cc_task_bridge.py", "meeting_ecosystem_writeback.py"):
             (runtime / name).write_text("# previous release", encoding="utf-8")
@@ -499,7 +663,7 @@ class TestRegisterHooks:
             text = f'"/py" "{runtime}/{script}"'
             return {"type": "command", "command": f"{text} {arg}" if arg else text, "timeout": 5}
 
-        (fake_home / ".claude" / "settings.json").write_text(json.dumps({"hooks": {
+        (config / "settings.json").write_text(json.dumps({"hooks": {
             "PreToolUse": [{"matcher": "Agent|Bash|Edit|Write|Workflow",
                             "hooks": [cmd("workflow_reminder.py", "PreToolUse")]}],
             "PostToolUse": [
@@ -511,9 +675,9 @@ class TestRegisterHooks:
             "TaskCompleted": [{"hooks": [cmd("cc_task_bridge.py"), cmd("send_event.py", "TaskCompleted")]}],
         }}), encoding="utf-8")
 
-        install_mod.copy_hook_scripts(REPO_ROOT)
-        install_mod.register_hooks(REPO_ROOT)
+        install_mod.switch_hook_chains(REPO_ROOT, [config])[config].finish()
 
+        assert install_mod.FAILED == []
         hooks = _settings(fake_home)["hooks"]
         commands = _commands(fake_home)
         assert not any("cc_task_bridge.py" in c for c in commands)
@@ -525,13 +689,10 @@ class TestRegisterHooks:
         assert sum(c.endswith("workflow_reminder.py\" PreToolUse") for c in commands) == 1
         completed = [h["command"] for g in hooks["TaskCompleted"] for h in g["hooks"]]
         assert len(completed) == 1 and completed[0].endswith('send_event.py" TaskCompleted')
-        assert not (runtime / "cc_task_bridge.py").exists()
-        assert not (runtime / "meeting_ecosystem_writeback.py").exists()
+        _assert_retired_gone(fake_home, ["cc_task_bridge.py", "meeting_ecosystem_writeback.py"])
 
     def test_retired_hooks_are_gone_from_every_registration_surface(self, install_mod):
         """Retired means absent from both manifests and both hook trees, never half-retired."""
-        import json
-
         manifest = (REPO_ROOT / "plugin" / "hooks" / "hooks.json").read_text(encoding="utf-8")
         surface = {s for _e, _m, entries in install_mod.HOOK_SURFACE for s, _a, _t in entries}
         for name in install_mod.RETIRED_HOOK_SCRIPTS:
@@ -559,13 +720,19 @@ class TestSingleInstallPath:
         assert not (REPO_ROOT / "scripts" / "install.py").exists()
 
     def test_updater_delegates_the_install_surface_to_installer(self):
-        """scripts/update.py must not keep its own hook-file list or copy loops (it fell behind once)."""
+        """scripts/update.py must not keep its own hook-file list, copy loops or chain logic (it fell behind once).
+
+        The hook steps are install.py's two-phase switch (design D3): every folder's chain
+        switched by ``switch_hook_chains``, then each one's ``finish`` (registration, pruning).
+        """
         text = (REPO_ROOT / "scripts" / "update.py").read_text(encoding="utf-8")
-        for step in ("register_hooks", "register_global_mcp", "copy_agent_templates", "copy_skills",
-                     "copy_commands", "install_loop_md"):
+        for step in ("source_config_dirs", "switch_hook_chains", "register_global_mcp", "copy_agent_templates",
+                     "copy_skills", "copy_commands", "install_loop_md"):
             assert f"install_mod.{step}(" in text, step
+        assert ".finish()" in text, "update.py no longer finishes the switched chains"
         assert "send_event.py" not in text, "update.py re-grew a hardcoded hook list"
         assert "shutil" not in text, "update.py re-grew its own copy loop"
+        assert "hook_versions" not in text and "managed_paths" not in text, "update.py re-grew its own chain logic"
 
     def test_updater_delegates_the_python_package_to_installer(self):
         """One pip path for install and update: the updater's own copy never retried past PEP 668."""

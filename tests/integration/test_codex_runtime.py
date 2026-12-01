@@ -127,6 +127,30 @@ def test_cold_helper_exit_reconnect_and_stop_restart(isolated):
     initialize(info, json.loads(third.stdout))
 
 
+def test_codex_home_kept_behind_a_link_cold_starts_in_the_folder_it_points_to(isolated):
+    """D9 (docs/atomic-install-design.md): the home may be a link, resolved once; the default runtime is inside it."""
+    info = isolated
+    real = info["tmp"] / "dotfiles-codex"
+    real.mkdir()
+    home = Path(info["env"]["CODEX_HOME"])
+    home.symlink_to(real)
+    folder = home / "ai-team-os/runtime"
+    linked = dict(info, options=["--api-url", info["url"], "--runtime-dir", str(folder)],
+                  helper=[*info["helper"][:-1], str(folder)])
+    try:
+        started = subprocess.run(linked["helper"], env=info["env"], cwd=info["tmp"],
+                                 capture_output=True, text=True, timeout=40)
+        assert started.returncode == 0, started.stderr
+        record = json.loads((real / "ai-team-os/runtime/api.json").read_text())
+        assert psutil.pid_exists(record["pid"]) and record["target"] == info["url"]
+        assert (real / "ai-team-os/runtime/api.log").is_file()
+        initialize(info, json.loads(started.stdout))
+    finally:
+        stopped = run(linked, "stop")
+    assert stopped.returncode == 0, stopped.stderr
+    assert not (real / "ai-team-os/runtime/api.json").exists() and home.is_symlink()
+
+
 def test_48_competing_cold_helpers_launch_one_api(isolated):
     info = isolated
 

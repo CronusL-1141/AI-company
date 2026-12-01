@@ -8,11 +8,15 @@
 
 `python3 scripts/codex_adapter.py install --api-url http://127.0.0.1:<端口>` 首次配置 MCP、连接 helper 及七个 Hook 运行文件，包括 `hook_core.py`；`update` 复用已有 API URL。目录优先级为 `--codex-home`、`CODEX_HOME`、用户默认目录。现有 observer handler 保留命令、参数、timeout、matcher 与索引；仅缺失 handler 在事件尾部追加。旧路径不猜测迁移，由 status 诊断。代码更新与注册变更分开报告，注册变更需重新授信。
 
-拒绝写入 symlink；写前保留带唯一后缀的注册备份，安装文件、元数据与注册组成一次可回滚写操作。元数据保存安装文件摘要。用户在 observer 目录添加的文件不属于安装器；已安装文件存在用户修改时更新拒绝覆盖，卸载保留。
+拒绝写入 symlink；写前保留带唯一后缀的注册备份，版本目录、入口桩、`CURRENT`、回执与注册组成一次可回滚写操作。用户在 observer 目录添加的文件不属于安装器；已安装文件存在用户修改时更新拒绝覆盖，卸载保留。
+
+observer 目录 `<Codex home>/hooks/ai-team-os-observer/` 是版本目录布局（`docs/atomic-install-design.md` §3.2、§3.6）：根上是 `CURRENT`（一行，当前版本目录名）和每个入口的桩，真文件在 `versions/<版本>-<摘要>/` 下，每个版本目录带一份 `.manifest.json` 记下自己的文件摘要。回执 `.aiteam-codex-install.json` 仍在根上，`files` 记的是根上入口桩的摘要，版本目录由各自的 manifest 证明。hooks.json 的注册命令仍指向根上的入口名，布局变化不改它，所以迁移与更新都不需要重新授信。
+
+从平铺安装升级时（同上 §5.2），回执证明过的根上文件进 `versions/<旧版本>-legacy-<摘要>/` 作上一版；回执证明不了的照旧整批拒绝。被退役但仍在 hooks.json 注册的入口换成桩（静默退出 0），直到卸载撤掉注册才删；是否仍被注册按 hooks.json 里本 observer 的注册集判定。
 
 ## 安全卸载
 
-`uninstall` 默认预览，`--apply` 才执行。仅从 handler/group 尾部移除己方声明，保留第三方声明和所有剩余索引。若移除中间声明会移动第三方授信槽位，整次卸载拒绝修改并给出原因；未经宿主 schema 验证不制造空组占位。仅删除摘要匹配安装记录的文件；没有安装记录的卸载以当前源码摘要保守核对，未知或修改文件保留。已安装 MCP 字段按元信息恢复原值，后续用户修改的字段保留；认证、会话与数据库不删除。
+`uninstall` 默认预览，`--apply` 才执行。仅从 handler/group 尾部移除己方声明，保留第三方声明和所有剩余索引。若移除中间声明会移动第三方授信槽位，整次卸载拒绝修改并给出原因；未经宿主 schema 验证不制造空组占位。仅删除摘要匹配安装记录的文件：根上的桩与文件按回执（桩也按桩的账本认），版本目录连同 `CURRENT` 按各自的 manifest；没有回执时只认得出桩与 manifest 证明过的版本目录，未知或修改文件保留并点名。已安装 MCP 字段按元信息恢复原值，后续用户修改的字段保留；认证、会话与数据库不删除。
 
 ## HTTP 服务恢复
 

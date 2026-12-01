@@ -72,6 +72,16 @@ def _change_source(repo, name="channel_unread_codex.py"):
     path.write_bytes(path.read_bytes() + b"\n# new released content\n")
 
 
+def _running(adapter, home):
+    """The version folder CURRENT names (docs/atomic-install-design.md §3.2): where the real hook files are."""
+    observer = home / "hooks" / adapter.OBSERVER_DIRNAME
+    return observer / "versions" / (observer / "CURRENT").read_text().strip()
+
+
+def _stub():
+    return (ROOT / "src/aiteam/hooks/entry_stub.py").read_bytes()
+
+
 def _retire_channel(repo):
     surface = repo / "plugin/harness/codex/surface.py"
     original = surface.read_text()
@@ -145,7 +155,9 @@ def test_reintroduced_distribution_uses_retired_digest_without_weakening_user_ed
     receipt = adapter._receipt(observer)
     assert retired.name in receipt["files"]
     assert receipt["retired_files"] == [] and receipt["retired_sha256"] == {}
-    assert retired.read_bytes() == source.read_bytes()
+    # The root keeps the entry stub; the shipped entry is in the version folder CURRENT names.
+    assert retired.read_bytes() == _stub()
+    assert (_running(adapter, home) / retired.name).read_bytes() == source.read_bytes()
 
 
 def test_library_import_preserves_process_sys_path(adapter):
@@ -263,11 +275,19 @@ def test_dry_run_json_is_exact_and_writes_nothing(adapter, repo, tmp_path, capsy
     assert preview["baseline"]["root"] == str(repo)
     assert preview["baseline"]["branch"] == "master"
     assert preview["baseline"]["version"]
+    observer = home / "hooks" / adapter.OBSERVER_DIRNAME
+    created = {Path(item["path"]) for item in preview["targets"] if item["action"] == "create"}
+    # A new release is a new version folder (created whole); the switch rewrites CURRENT and the receipt.
+    assert {Path(item["path"]) for item in preview["targets"] if item["action"] == "write"} == {
+        observer / "CURRENT", observer / adapter.META_NAME}
+    [folder] = {path.parent for path in created}
+    assert folder.parent == observer / "versions" and folder != _running(adapter, home)
+    assert {path.name for path in created} == {".manifest.json", *adapter._hook_files(adapter._surface(repo))}
     for item in preview["targets"]:
-        assert item["action"] == "write"
         assert item["summary"]
         assert Path(item["path"]).is_absolute()
-        assert item["before_sha256"] == hashlib.sha256(Path(item["path"]).read_bytes()).hexdigest()
+        exists = item["action"] == "write"
+        assert item["before_sha256"] == (hashlib.sha256(Path(item["path"]).read_bytes()).hexdigest() if exists else "")
         if item["source"]:
             assert item["after_sha256"] == hashlib.sha256(Path(item["source"]).read_bytes()).hexdigest()
     assert not list(repo.rglob("__pycache__"))
@@ -278,20 +298,24 @@ def test_apply_backs_up_every_changed_file_and_returns_verified_hashes(adapter, 
     source = repo / "plugin/harness/codex/hooks/channel_unread_codex.py"
     source.chmod(0o750)
     adapter.install(repo, home, Path(sys.executable), dry_run=False, hooks_only=True)
-    installed = home / "hooks" / adapter.OBSERVER_DIRNAME / source.name
-    assert installed.stat().st_mode & 0o777 == 0o750
-    installed.chmod(0o700)
+    assert (_running(adapter, home) / source.name).stat().st_mode & 0o777 == 0o750  # the mode of what it copies
+    pointer = home / "hooks" / adapter.OBSERVER_DIRNAME / "CURRENT"
+    pointer.chmod(0o640)  # a file the update rewrites keeps its permissions
     _change_source(repo)
     preview = adapter.preview_update(repo, home)
-    before = {item["path"]: Path(item["path"]).read_bytes() for item in preview["targets"]}
+    before = {item["path"]: Path(item["path"]).read_bytes() for item in preview["targets"] if item["action"] == "write"}
     result = adapter.apply_update(repo, home, expected_preview=preview)
     assert result["mode"] == "applied"
-    assert len(result["targets"]) >= 2  # changed hook and receipt
+    assert len(before) >= 2  # CURRENT and the receipt
     for item in result["targets"]:
-        assert Path(item["backup"]).read_bytes() == before[item["path"]]
-        assert ".bak-aiteam-" in item["backup"]
+        if item["path"] in before:
+            assert Path(item["backup"]).read_bytes() == before[item["path"]]
+            assert ".bak-aiteam-" in item["backup"]
+        else:
+            assert item["action"] == "create" and item["backup"] == ""
         assert hashlib.sha256(Path(item["path"]).read_bytes()).hexdigest() == item["after_sha256"]
-    assert installed.stat().st_mode & 0o777 == 0o700
+    assert pointer.stat().st_mode & 0o777 == 0o640
+    assert (_running(adapter, home) / source.name).stat().st_mode & 0o777 == 0o750
     assert adapter.preview_update(repo, home)["nothing_to_do"] is True
 
 
@@ -317,7 +341,9 @@ def test_modified_hook_needs_explicit_preview_and_keeps_backup(adapter, repo, tm
     applied = json.loads(capsys.readouterr().out)
     item = next(item for item in applied["targets"] if item["path"] == str(target))
     assert Path(item["backup"]).read_bytes() == customized
-    assert target.read_bytes() == (repo / "plugin/harness/codex/hooks" / target.name).read_bytes()
+    assert target.read_bytes() == _stub()  # the user's edit of the entry stub was backed up and replaced
+    assert (_running(adapter, home) / target.name).read_bytes() == (
+        repo / "plugin/harness/codex/hooks" / target.name).read_bytes()
 
 
 def test_missing_notice_support_is_created_and_unchanged_preview_is_clock_stable(
@@ -327,7 +353,7 @@ def test_missing_notice_support_is_created_and_unchanged_preview_is_clock_stable
 
     home = tmp_path / "home/.codex"
     adapter.install(repo, home, Path(sys.executable), dry_run=False, hooks_only=True)
-    target = home / "hooks" / adapter.OBSERVER_DIRNAME / "user_notice.py"
+    target = _running(adapter, home) / "user_notice.py"  # a support module lives in the version folder only
     target.unlink()
     preview = adapter.preview_update(repo, home)
     current = adapter.utc_now()
@@ -368,74 +394,90 @@ def test_apply_refuses_drift_before_any_backup_or_write(adapter, repo, tmp_path,
     assert _paths(home) == paths
 
 
-def test_failed_update_rolls_back_all_written_targets(adapter, repo, tmp_path, monkeypatch):
+def _targets(preview):
+    """{path: its bytes before the update, None for a file the update creates}."""
+    return {Path(item["path"]): Path(item["path"]).read_bytes() if item["action"] == "write" else None
+            for item in preview["targets"]}
+
+
+def _rolled_back(before):
+    """Every target is as it was: rewritten ones restored, created ones gone, and so the new version folder."""
+    assert {path: path.read_bytes() if path.exists() else None for path in before} == before
+    assert not any(path.parent.exists() for path, data in before.items() if data is None and "versions" in path.parts)
+
+
+@pytest.mark.parametrize("failing", ["hook_core.py", ".aiteam-codex-install.json"],
+                         ids=["while-writing-the-version-folder", "after-the-switch"])
+def test_failed_update_rolls_back_all_written_targets(adapter, repo, tmp_path, monkeypatch, failing):
     home = tmp_path / "home/.codex"
     adapter.install(repo, home, Path(sys.executable), dry_run=False, hooks_only=True)
     _change_source(repo)
     _change_source(repo, "hook_core.py")
     preview = adapter.preview_update(repo, home)
-    before = {Path(item["path"]): Path(item["path"]).read_bytes() for item in preview["targets"]}
+    before = _targets(preview)
     original = adapter._write_bytes
 
-    def fail_after_receipt(root, path, content, mode=None):
-        if path.name == "hook_core.py":
+    def fail_on(root, path, content, mode=None):
+        if path.name == failing:
             raise OSError("injected mid-transaction failure")
         original(root, path, content, mode)
 
-    monkeypatch.setattr(adapter, "_write_bytes", fail_after_receipt)
+    monkeypatch.setattr(adapter, "_write_bytes", fail_on)
     with pytest.raises(OSError, match="injected"):
         adapter.apply_update(repo, home, expected_preview=preview)
-    assert {path: path.read_bytes() for path in before} == before
+    _rolled_back(before)
 
 
-def _failing_update(adapter, repo, home, monkeypatch, fail_on):
-    """Install, change two sources, and make the write of ``fail_on(preview)`` fail; returns (preview, written)."""
+def _failing_update(adapter, repo, home, monkeypatch, failing):
+    """Install, change two sources, and make the write of the observer file ``failing`` fail.
+
+    Returns (preview, the paths written in order, whether the failure has happened).
+    """
     adapter.install(repo, home, Path(sys.executable), dry_run=False, hooks_only=True)
     _change_source(repo)
     _change_source(repo, "hook_core.py")
     preview = adapter.preview_update(repo, home)
-    failing = fail_on(preview)
-    original, written = adapter._write_bytes, []
+    original, written, failed = adapter._managed.write_bytes, [], []
 
-    def write(root, path, content, mode=None):
-        if path == failing:
+    def write(root, path, content, *, mode=None):  # every write, the version store's switch of CURRENT too
+        if path.name == failing and path.parent.name == adapter.OBSERVER_DIRNAME and not failed:
+            failed.append(path)
             raise OSError("injected mid-transaction failure")
-        original(root, path, content, mode)
+        original(root, path, content, mode=mode)
         written.append(path)
 
-    monkeypatch.setattr(adapter, "_write_bytes", write)
-    return preview, written
+    monkeypatch.setattr(adapter._managed, "write_bytes", write)
+    return preview, written, failed
 
 
 def test_rollback_rewrites_only_what_the_failed_update_changed(adapter, repo, tmp_path, monkeypatch):
     """Review round 7: an item the update never reached keeps its inode (it is not rewritten)."""
     home = tmp_path / "home/.codex"
-    preview, written = _failing_update(adapter, repo, home, monkeypatch,
-                                       lambda shown: Path(shown["targets"][1]["path"]))
-    targets = [Path(item["path"]) for item in preview["targets"]]
-    before = {path: (path.read_bytes(), path.stat().st_ino) for path in targets if path.exists()}
+    preview, written, _failed = _failing_update(adapter, repo, home, monkeypatch, "CURRENT")
+    before = _targets(preview)
+    inodes = {path: path.stat().st_ino for path, data in before.items() if data is not None}
     with pytest.raises(OSError, match="injected"):
         adapter.apply_update(repo, home, expected_preview=preview)
-    assert written == targets[:1]
-    untouched = [path for path in targets[2:] if path in before]
+    # Design §3.5: the whole version folder is written before CURRENT; nothing after it was reached.
+    assert written and all("versions" in path.parts for path in written)
+    assert {path for path in before if "versions" in path.parts} == set(written)
+    untouched = [path for path in inodes if "versions" not in path.parts and path.name != "CURRENT"]
     assert untouched, "the test needs existing items after the failure"
-    assert {path: (path.read_bytes(), path.stat().st_ino) for path in untouched} == {
-        path: before[path] for path in untouched}
-    assert {path: path.read_bytes() for path in before} == {path: data for path, (data, _ino) in before.items()}
+    assert {path: path.stat().st_ino for path in untouched} == {path: inodes[path] for path in untouched}
+    _rolled_back(before)
 
 
 def test_one_failed_restore_does_not_stop_the_rest(adapter, repo, tmp_path, monkeypatch):
     """Review round 7: a single I/O error while rolling back is noted and the other items are still restored."""
     home = tmp_path / "home/.codex"
-    preview, written = _failing_update(adapter, repo, home, monkeypatch,
-                                       lambda shown: Path(shown["targets"][-1]["path"]))
-    targets = [Path(item["path"]) for item in preview["targets"]]
-    before = {path: path.read_bytes() for path in targets if path.exists()}
-    stuck = next(path for path in targets if path in before)
+    preview, _written, failed = _failing_update(adapter, repo, home, monkeypatch, adapter.META_NAME)
+    before = _targets(preview)
+    stuck = home / "hooks" / adapter.OBSERVER_DIRNAME / "CURRENT"  # switched before the receipt fails
+    assert before[stuck] is not None
     managed_write = adapter._managed.write_bytes
 
     def restore_write(root, path, content, **options):
-        if path == stuck and len(written) == len(targets) - 1:  # rolling back now
+        if path == stuck and failed:  # rolling back now
             raise OSError("disk gone while restoring")
         managed_write(root, path, content, **options)
 
@@ -444,7 +486,7 @@ def test_one_failed_restore_does_not_stop_the_rest(adapter, repo, tmp_path, monk
         adapter.apply_update(repo, home, expected_preview=preview)
     assert any(str(stuck) in note for note in getattr(caught.value, "__notes__", []))
     others = {path: data for path, data in before.items() if path != stuck}
-    assert others and {path: path.read_bytes() for path in others} == others
+    assert {path: path.read_bytes() if path.exists() else None for path in others} == others
 
 
 def test_upgrade_rejects_dirty_repo_without_running_mutations(adapter, repo, tmp_path, monkeypatch):

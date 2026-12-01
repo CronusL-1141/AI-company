@@ -164,6 +164,29 @@ else
 $I1C_OUT"
 fi
 
+# ── I1d: 入口桩账本覆盖在发的桩（docs/atomic-install-design.md §3.12）──
+# 链根目录上每个注册入口都是 entry_stub.py 的字节；安装器凭 hook_versions.STUB_SHA256 认出
+# 「这是 OS 的桩」才会刷新或删除它。在发的桩字节不在账本里，下一次更新就会把自己的桩当成
+# 用户文件留下。账本只增不删。
+I1D_OUT="$(python3 - <<'EOF'
+import hashlib, importlib.util, sys
+spec = importlib.util.spec_from_file_location("_i1d_hook_versions", "plugin/hooks/hook_versions.py")
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+digest = hashlib.sha256(open("plugin/hooks/entry_stub.py", "rb").read()).hexdigest()
+if digest not in module.STUB_SHA256:
+    print(f"plugin/hooks/entry_stub.py 的 sha256 {digest[:12]}… 不在 hook_versions.STUB_SHA256 里（把它追加进去，旧值保留）")
+    sys.exit(1)
+print(f"在发的桩在账本里（账本 {len(module.STUB_SHA256)} 个版本）")
+EOF
+)" && I1D_OK=1 || I1D_OK=0
+if [ "$I1D_OK" -eq 1 ]; then
+  ok I1d "入口桩账本（${I1D_OUT}）"
+else
+  fail I1d "入口桩账本漏了在发的桩:
+$I1D_OUT"
+fi
+
 # ── I2: 版本五处锁步（事故: 7be8cd8 之前 9 处发散 0.0.0–1.6.1）──
 I2_OUT="$(python3 - <<'EOF'
 import json, re, sys
@@ -849,8 +872,9 @@ fi
 
 # ── I28: Codex 现存安装副本只读对账（仓内源码更新不会自动更新用户安装副本）。
 #        看 Codex home（CODEX_HOME，未设时为默认位置；aiteam paths 可查）；无副本显式 warn 跳过，不算已验证。
-#        只判现存文件的漂移/仅装侧；E13 另用安装回执区分 modified、missing、retired，
-#        I28 通过不代表安装完整，不能用于消除 E13 提示。旧 ai-team-os 目录保留扫描，
+#        observer 目录按版本目录判（设计 docs/atomic-install-design.md §3.10，S8）：Hook 链的当前版本对
+#        仓库这一版、版本目录对它的清单，根上入口桩按回执；平铺布局仍逐文件比。注册、回执里的退役项与
+#        角色文件归 E13，I28 通过不能用于消除 E13 提示。旧 ai-team-os 目录保留扫描，
 #        防止已退役镜像重新出现却无人看见；机检绝不同步或修改安装目录。
 #        严重度是用户裁定（2026-10-16，任务 00a77472）：这里只警告。提交前门禁比的是
 #        工作区，任何 Codex hook 改动在提交、安装之前都必然与已装副本不同，判红就只剩
@@ -864,7 +888,7 @@ if [ -f scripts/check_codex_installed_hooks.py ]; then
   if [ "$I28_RC" -eq 0 ]; then
     case "$I28_OUT" in
       \[WARN\]*) warn I28 "$I28_OUT" ;;
-      *) ok I28 "Codex 现存安装副本字节对账（不代表安装完整）:
+      *) ok I28 "Codex 现存安装的 Hook 链与入口桩对账（不含注册与退役项）:
 $I28_OUT" ;;
     esac
   elif [ "$I28_RC" -eq 1 ] && printf '%s\n' "$I28_OUT" | grep -q '^汇总: '; then
@@ -1045,6 +1069,22 @@ $I36_OUT"
   fi
 else
   fail I36 "scripts/check_agent_templates.py 缺失 —— 模板账本失去机检"
+fi
+
+# ── I36b: 资产账本覆盖在发字节（任务 a5d5709a，设计 D6）。plugin/config/asset-ledger.json 记着
+#        技能、命令与 loop.md 每个文件发布过的每个版本，安装器与卸载器据此只动能证明是 OS 原样字节
+#        的已装副本，用户改过的、链接处的保留并点名。生成文件不是最新就红。
+#        实现在 scripts/check_agent_templates.py assets。──
+if [ -f scripts/check_agent_templates.py ]; then
+  I36B_OUT="$(python3 scripts/check_agent_templates.py assets 2>&1)"
+  if [ $? -eq 0 ]; then
+    ok I36b "资产账本（${I36B_OUT}）"
+  else
+    fail I36b "资产账本没覆盖在发字节，或在发与退役分组错乱（运行 python3 scripts/gen_agent_templates.py）:
+$I36B_OUT"
+  fi
+else
+  fail I36b "scripts/check_agent_templates.py 缺失 —— 资产账本失去机检"
 fi
 
 # ── I37: 模板来源、受管文件的状态与写入只有一个判定者（任务 0daeae48，设计 §10.4）。模板在哪由

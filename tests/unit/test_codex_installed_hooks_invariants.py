@@ -14,7 +14,6 @@ section is wired into it. Neither mocks the reconciler.
 from __future__ import annotations
 
 import os
-import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -22,7 +21,6 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
-ADAPTER = ROOT / "plugin/harness/codex/hooks"
 INVARIANTS = ROOT / "scripts/check_invariants.sh"
 
 
@@ -37,13 +35,15 @@ def _i28_harness() -> str:
 
 
 def _codex_home(tmp_path: Path, state: str) -> Path:
+    """A Codex home the real adapter installed from this checkout (versioned observer); "drift" edits one entry stub."""
     home = tmp_path / "codex-home"
-    installed = home / "hooks/ai-team-os-observer"
     if state != "absent":
-        installed.mkdir(parents=True)
-        shutil.copyfile(ADAPTER / "send_event_codex.py", installed / "send_event_codex.py")
+        env = dict(os.environ, HOME=str(tmp_path / "user-home"), CODEX_HOME=str(home))
+        subprocess.run([sys.executable, str(ROOT / "scripts/codex_adapter.py"), "install", "--codex-home", str(home),
+                        "--python", sys.executable, "--hooks-only"], env=env, capture_output=True, check=True,
+                       timeout=60)
         if state == "drift":
-            with (installed / "send_event_codex.py").open("ab") as stream:
+            with (home / "hooks/ai-team-os-observer/send_event_codex.py").open("ab") as stream:
                 stream.write(b"\n# injected installation drift\n")
     return home
 
@@ -90,7 +90,7 @@ def test_i28_section_warns_on_drift_and_fails_only_when_the_check_breaks(tmp_pat
         assert "⚠️  [I28]" in output and "跳过字节对账" in output
         assert "✅ [I28]" not in output and "❌ [I28]" not in output
     elif state == "same":
-        assert "✅ [I28]" in output and "不代表安装完整" in output
+        assert "✅ [I28]" in output and "不含注册与退役项" in output  # the ok line still says what it does not cover
     elif state == "drift":
         assert "⚠️  [I28]" in output and "❌ [I28]" not in output
         assert "漂移 1" in output and "send_event_codex.py" in output, "the table is printed"

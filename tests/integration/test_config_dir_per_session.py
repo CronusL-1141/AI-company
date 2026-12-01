@@ -158,7 +158,9 @@ def test_a_session_starts_notices_are_judged_in_its_own_folder(machine, monkeypa
     profile_b.mkdir(parents=True)
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(profile_a))
     _installer().register_hooks(ROOT)  # a source install into A: copies and the owner record
-    (profile_a / "hooks" / "ai-team-os" / "send_event.py").write_text("# edited copy\n", encoding="utf-8")
+    chain = profile_a / "hooks" / "ai-team-os"  # A's chain is not whole: a file of its version was edited
+    (chain / "versions" / (chain / "CURRENT").read_text(encoding="utf-8").strip() / "send_event.py").write_text(
+        "# edited copy\n", encoding="utf-8")
     machine.start()  # its own folder is the default one, where nothing is installed
 
     def stale_notices() -> list[str]:

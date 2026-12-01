@@ -344,9 +344,10 @@ def cc_main_chain_command_dir() -> str:
 
 # Who installed this config folder's main chain (docs/config-dir-compat-design.md
 # §4.3): a record next to the copies, so it moves with them. Written by the
-# installers (install.py: "source", auto_install.py: "plugin"); read by the orphan
-# check, the install detection, the copy check and the left-over chain removal.
-# Missing means unknown, never "plugin".
+# installers through hook_versions (install.py: "source", auto_install.py: "plugin",
+# with ``previous``, the version a rollback returns to); read by the orphan check,
+# the install detection, the copy check and the left-over chain removal. Missing
+# means unknown, never "plugin". This section only reads it.
 CHAIN_OWNER_FILE = ".chain-owner.json"
 CHAIN_OWNERS = ("source", "plugin")
 
@@ -459,37 +460,13 @@ def _utc_stamp() -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
 
-def _write_json_atomic(path: Path, document: object) -> None:
-    temporary = path.with_name(f"{path.name}.{os.getpid()}.tmp")
-    try:
-        temporary.write_text(json.dumps(document, ensure_ascii=False, indent=2), encoding="utf-8")
-        os.replace(temporary, path)
-    finally:
-        if temporary.exists():
-            temporary.unlink()
-
-
-def write_chain_owner(installed_by: str, *, baseline: str, version: str) -> Path:
-    """Installers only: record who installed this config folder's main chain.
-
-    ``baseline`` is where the copies come from (the source checkout, or the
-    plugin's install folder). The copies are in place first: nothing is created
-    here but the record. Raises OSError.
-    """
-    if installed_by not in CHAIN_OWNERS:
-        raise ValueError(f"installed_by must be one of {CHAIN_OWNERS}")
-    path = cc_main_chain_dir() / CHAIN_OWNER_FILE
-    _write_json_atomic(path, {"installed_by": installed_by, "baseline": baseline, "version": version,
-                              "installed_at": _utc_stamp()})
-    return path
-
-
 # The install registry in the data directory: one record per install or update
 # ({host, config_dir, kind, version, at, ...}; an update adds "migration", the
 # outcome of its data directory migration, and "data_migrated_at" when it moved
-# the data). For queries only: a moved folder makes a record stale, so nothing at
-# run time decides by it; the data_dir_legacy notice only quotes the reason of
-# the last migration attempt (docs/config-dir-compat-design.md §4.2, §5.3).
+# the data). Appended by the installers through hook_versions; for queries only: a
+# moved folder makes a record stale, so nothing at run time decides by it; the
+# data_dir_legacy notice only quotes the reason of the last migration attempt
+# (docs/config-dir-compat-design.md §4.2, §5.3).
 INSTALLS_FILE = "installs.json"
 INSTALLS_KEPT = 200
 
@@ -501,18 +478,6 @@ def _install_records(path: Path) -> list[dict]:
     except (OSError, ValueError):
         return []
     return [record for record in records if isinstance(record, dict)] if isinstance(records, list) else []
-
-
-def append_install_record(record: dict) -> Path:
-    """Installers only: add one record (stamped ``at``) to the registry, keeping the newest INSTALLS_KEPT.
-
-    Raises ``DataDirMissing`` (no data directory) or OSError.
-    """
-    path = os_data_dir() / INSTALLS_FILE
-    records = _install_records(path)
-    records.append({**record, "at": _utc_stamp()})
-    _write_json_atomic(path, records[-INSTALLS_KEPT:])
-    return path
 
 
 def install_records() -> list[dict]:
@@ -533,14 +498,17 @@ def codex_home(self_locate: bool = False, script: str | os.PathLike | None = Non
     """The Codex home: ``CODEX_HOME`` when non-blank (``~`` expanded), else the default.
 
     With ``self_locate`` (hooks only), an unset variable is first inferred from
-    where the running script is installed: ``<codex-home>/hooks/<adapter>/``,
-    custom homes included.
+    where the running script is installed: ``<codex-home>/hooks/<adapter>/``, or a
+    version folder of it, ``<codex-home>/hooks/<adapter>/versions/<version>/``
+    (docs/atomic-install-design.md §3.6), custom homes included.
     """
     configured = _env_path("CODEX_HOME")
     if configured is not None:
         return configured
     if self_locate:
         here = Path(script if script is not None else __file__).resolve()
+        if len(here.parents) > 4 and here.parents[1].name == "versions" and here.parents[3].name == "hooks":
+            return here.parents[4]
         if len(here.parents) > 2 and here.parents[1].name == "hooks":
             return here.parents[2]
     return _expand(CODEX_DEFAULT_HOME)

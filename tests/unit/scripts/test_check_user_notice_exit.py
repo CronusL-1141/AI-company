@@ -84,17 +84,23 @@ def test_source_install_must_copy_the_notice_module(tree: Path):
 
 
 def test_source_install_really_copies_it(tmp_path, monkeypatch):
-    """The declared support module lands next to the hooks that load it."""
+    """The declared support modules land next to the hooks that load them: in the version folder CURRENT names."""
     import importlib.util
 
     spec = importlib.util.spec_from_file_location("install_for_i22", ROOT / "install.py")
     installer = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(installer)
     home = tmp_path / "home"
+    (home / ".claude").mkdir(parents=True)
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
-    installer.copy_hook_scripts(ROOT)
+    installer.register_hooks(ROOT)
+    assert installer.FAILED == []
     runtime = home / ".claude" / "hooks" / "ai-team-os"
-    assert (runtime / "user_notice.py").read_bytes() == (ROOT / "plugin/hooks/user_notice.py").read_bytes()
+    version = runtime / "versions" / (runtime / "CURRENT").read_text(encoding="utf-8").strip()
+    for name in (*installer.HOOK_SCRIPTS, *installer.HOOK_SUPPORT_MODULES):
+        assert (version / name).read_bytes() == (ROOT / "plugin/hooks" / name).read_bytes(), name
+    stub = (ROOT / "plugin/hooks/entry_stub.py").read_bytes()
     for name in installer.HOOK_SCRIPTS:
-        assert (runtime / name).exists()
+        assert (runtime / name).read_bytes() == stub, f"{name}: the registration runs the entry stub"
+    assert not (runtime / "user_notice.py").exists(), "support modules live only in the version folder"

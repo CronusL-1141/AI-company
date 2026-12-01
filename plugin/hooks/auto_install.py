@@ -19,6 +19,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -42,21 +43,19 @@ def _self_heal_interpreter():
     — the same one that pip-installs aiteam — so we rewrite the token to its
     absolute path, restoring the sys.executable invariant for MCP + all hooks.
     Idempotent: rewritten commands no longer start with python/python3.
-    Never blocks SessionStart: every failure is swallowed.
+    Each manifest is judged and written through managed_paths with the plugin root as
+    the managed root (design §3.6): one at or under a link, or unreadable, is skipped
+    silently, the rest is replaced atomically. Never blocks SessionStart: every
+    failure is swallowed.
     """
-    import os
     root = os.environ.get("CLAUDE_PLUGIN_ROOT", "")
     exe = sys.executable
-    if not root or not exe:
+    versions = _hook_versions()
+    if not root or not exe or versions is None:
         return
     quoted_exe = f'"{exe}"' if " " in exe else exe
 
-    # hooks/hooks.json — shell-form commands: replace the leading interpreter token
-    hooks_path = os.path.join(root, "hooks", "hooks.json")
-    try:
-        with open(hooks_path, encoding="utf-8") as f:
-            data = json.load(f)
-        changed = False
+    def hooks_manifest(data: dict) -> dict:  # shell-form commands: replace the leading interpreter token
         for groups in data.get("hooks", {}).values():
             for group in groups:
                 for hook in group.get("hooks", []):
@@ -64,26 +63,21 @@ def _self_heal_interpreter():
                     for token in ("python3 ", "python "):
                         if cmd.startswith(token):
                             hook["command"] = quoted_exe + " " + cmd[len(token):]
-                            changed = True
                             break
-        if changed:
-            with open(hooks_path, "w", encoding="utf-8") as f:
-                json.dump(data, f, indent=2, ensure_ascii=False)
-    except Exception:
-        pass  # Silent failure — non-critical
+        return data
 
-    # .mcp.json — exec form: command field is the bare program (no quoting)
-    mcp_path = os.path.join(root, ".mcp.json")
-    try:
-        with open(mcp_path, encoding="utf-8") as f:
-            data = json.load(f)
+    def mcp_manifest(data: dict) -> dict:  # exec form: the command field is the bare program
         server = data.get("mcpServers", {}).get("ai-team-os")
         if server and server.get("command") in ("python", "python3"):
             server["command"] = exe
-            with open(mcp_path, "w", encoding="utf-8") as f:
-                json.dump(data, f, indent=2, ensure_ascii=False)
-    except Exception:
-        pass  # Silent failure — non-critical
+        return data
+
+    from pathlib import Path
+    for relative, key, change in (("hooks/hooks.json", "hooks", hooks_manifest), (".mcp.json", "mcpServers", mcp_manifest)):
+        try:
+            versions.update_json(Path(root), Path(root) / relative, change, key=key, create=False)
+        except Exception:
+            pass  # Silent failure — non-critical
 
 
 GITHUB_URL = "git+https://github.com/CronusL-1141/AI-company.git"
@@ -195,6 +189,23 @@ def _hook_core(notice):
     return notice._core() if notice is not None else None
 
 
+def _hook_versions():
+    """The version store next to this file (hook_versions.py, with managed_paths); None if it cannot load."""
+    module = sys.modules.get("hook_versions")
+    if module is not None:
+        return module
+    try:
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "hook_versions.py")
+        spec = importlib.util.spec_from_file_location("hook_versions", path)
+        module = importlib.util.module_from_spec(spec)
+        sys.modules["hook_versions"] = module
+        spec.loader.exec_module(module)
+        return module
+    except Exception:
+        sys.modules.pop("hook_versions", None)
+        return None
+
+
 def _prepare_data_dir(core) -> None:
     """Create the OS data directory on a machine that has none (docs/config-dir-compat-design.md §5.2).
 
@@ -304,234 +315,167 @@ def _pip_install(upgrade: bool):
         return False, str(e)[:2000]
 
 
-def _sync_main_chain(core):
-    """Converge every entry point onto one runtime chain (the '单运行时' core).
+# Plugin files that never go into the main chain: the self-heal entry itself (it would
+# re-register the chain from inside the chain) and the stub source (the stub is written
+# under every entry name instead).
+_NOT_IN_CHAIN = ("auto_install.py", "entry_stub.py")
+# The removal entry the chain carries for when the plugin is gone (E06): run by name, so it gets a stub.
+_MANUAL_ENTRIES = ("uninstall_main_chain.py",)
+_EXTRACT = re.compile(r'/hooks/([\w-]+\.py)"?(?:\s+(\S+))?\s*$')
 
-    Copies the plugin's hook scripts to the config folder's hooks/ai-team-os/ and
-    registers them in its settings.json with the absolute sys.executable path,
-    reading the plugin's own hooks.json as the source of truth (minus auto_install
-    itself: the self-heal entry must never be in the installed chain). The
-    interpreter path makes the chain Windows-safe (the plugin's `python3` token
-    can't launch there) and lets the yield sentinel dedupe the plugin backup copies.
 
-    Same semantics as install.py register_hooks: every entry we own (a current
-    manifest script or a retired one, matched by script name inside the runtime
-    dir) is dropped and the current manifest is rebuilt, so retired hooks and
-    stale matchers disappear while every hook we do not own stays where it was.
-    Commands use install.py's exact format, so re-runs and a parallel source
-    install converge on the same chain. Stdlib-only; never raises. Returns the
-    number of hooks that were not registered before this run.
+def _plugin_chain(core, versions):
+    """(the plugin's hook release, the registration surface) read from CLAUDE_PLUGIN_ROOT; (None, []) without one.
+
+    The plugin's own hooks.json is the source of truth (minus auto_install: the
+    self-heal entry must never be in the installed chain). Commands use install.py's
+    exact format, so this and a source install converge on the same registration.
     """
-    import os
-    import re
-    import shutil
     from pathlib import Path
 
     root = os.environ.get("CLAUDE_PLUGIN_ROOT", "")
-    if not root or core is None:
-        return 0
-    root = Path(root)
-    src_hooks = root / "hooks"
-    runtime = core.cc_main_chain_dir()
-    settings_path = core.cc_config_dir() / "settings.json"
-
+    if not root or core is None or versions is None:
+        return None, []
+    hooks = Path(root) / "hooks"
     try:
-        manifest = json.loads((src_hooks / "hooks.json").read_text(encoding="utf-8"))
-    except Exception:
-        return 0
-
-    # 1. Copy every hook script (except the self-heal entry) to the runtime dir,
-    #    then drop the copies of retired hooks.
-    try:
-        runtime.mkdir(parents=True, exist_ok=True)
-        for py in src_hooks.glob("*.py"):
-            if py.name == "auto_install.py":
-                continue
-            shutil.copy2(py, runtime / py.name)
-    except Exception:
-        pass  # partial copy is still better than none; never block
-    for name in RETIRED_HOOK_SCRIPTS:
-        try:
-            (runtime / name).unlink()
-        except Exception:
-            pass  # absent (the common case) or not removable; never block
-
+        manifest = json.loads((hooks / "hooks.json").read_text(encoding="utf-8"))
+        names = sorted(path.name for path in hooks.glob("*.py") if path.name not in _NOT_IN_CHAIN)
+    except (OSError, ValueError):
+        return None, []
     py_exe = str(sys.executable).replace("\\", "/")
-    # ${CLAUDE_CONFIG_DIR:-...} on POSIX, the absolute path on Windows (install.py hook_command).
-    command_dir = core.cc_main_chain_command_dir()
-
-    def _build_cmd(script: str, arg: str) -> str:
-        cmd = f'"{py_exe}" "{command_dir}/{script}"'
-        return f"{cmd} {arg}" if arg else cmd
-
-    _extract = re.compile(r'/hooks/([\w-]+\.py)"?(?:\s+(\S+))?\s*$')
-
-    # 2. Parse the manifest into the chain to register.
-    surface = []  # (event, matcher, [(command, timeout)])
-    current = set()
+    command_dir = core.cc_main_chain_command_dir()  # ${CLAUDE_CONFIG_DIR:-...} on POSIX (install.py hook_command)
+    surface, entries = [], set(_MANUAL_ENTRIES)
     for event, groups in manifest.get("hooks", {}).items():
         for group in groups:
             rebuilt = []
             for hook in group.get("hooks", []):
-                m = _extract.search(hook.get("command", ""))
-                if not m:
+                found = _EXTRACT.search(hook.get("command", ""))
+                if not found or found.group(1) in _NOT_IN_CHAIN:
                     continue
-                script, arg = m.group(1), (m.group(2) or "")
-                if script == "auto_install.py":
-                    continue
-                current.add(script)
-                rebuilt.append((_build_cmd(script, arg), hook.get("timeout")))
+                script, arg = found.group(1), found.group(2) or ""
+                entries.add(script)
+                command = f'"{py_exe}" "{command_dir}/{script}"'
+                rebuilt.append((f"{command} {arg}" if arg else command, hook.get("timeout")))
             if rebuilt:
                 surface.append((event, group.get("matcher", ""), rebuilt))
-    owned = current | set(RETIRED_HOOK_SCRIPTS)
-
-    marker = f"/hooks/{RUNTIME_HOOKS_DIRNAME}/"
-
-    def _is_ours(command: str) -> bool:
-        # Both spellings of the runtime dir contain the marker (absolute and the
-        # ${CLAUDE_CONFIG_DIR:-...} form). Name-based, never "path contains
-        # ai-team-os": the runtime dir also hosts hooks other parts of the
-        # project install, and users add their own there.
-        normalized = command.replace("\\", "/")
-        if marker not in normalized:
-            return False
-        name = normalized.split(marker, 1)[1].split('"')[0].split(" ")[0].strip()
-        return name in owned
-
-    # 3. Load settings, drop our previous entries, rebuild the current surface.
     try:
-        settings = json.loads(settings_path.read_text(encoding="utf-8")) if settings_path.exists() else {}
-    except Exception:
-        settings = {}
-    if not isinstance(settings, dict):
-        settings = {}
-    before = json.dumps(settings, indent=2, ensure_ascii=False)
-    existing_hooks = settings.setdefault("hooks", {})
-    if not isinstance(existing_hooks, dict):
-        existing_hooks = settings["hooks"] = {}
+        release = versions.Release.from_folder(hooks, names, sorted(entries & set(names)), _plugin_version() or "")
+    except OSError:
+        return None, []
+    return release, surface
 
-    previous = set()
-    for event in list(existing_hooks):
-        surviving = []
-        for group in existing_hooks.get(event) or []:
-            if not isinstance(group, dict):
-                surviving.append(group)
-                continue
-            hooks = group.get("hooks", [])
-            kept = []
-            for hook in hooks:
-                command = hook.get("command", "") if isinstance(hook, dict) else ""
-                if isinstance(command, str) and _is_ours(command):
-                    previous.add(command)
-                else:
-                    kept.append(hook)
-            if kept:
-                surviving.append({**group, "hooks": kept} if len(kept) != len(hooks) else group)
-        if surviving:
-            existing_hooks[event] = surviving
-        else:
-            del existing_hooks[event]
 
-    added = 0
-    for event, matcher, rebuilt in surface:
-        event_list = existing_hooks.setdefault(event, [])
-        target = next(
-            (g for g in event_list if isinstance(g, dict) and g.get("matcher", "") == matcher), None
-        )
-        if target is None:
-            target = {"matcher": matcher, "hooks": []} if matcher else {"hooks": []}
-            event_list.append(target)
-        for command, timeout in rebuilt:
-            entry = {"type": "command", "command": command}
-            if timeout is not None:
-                entry["timeout"] = timeout
-            target.setdefault("hooks", []).append(entry)
-            if command not in previous:
-                added += 1
+def _sync_main_chain(core, owner: str = ""):
+    """Converge every entry point onto one runtime chain (the '单运行时' core); returns how many hooks it added.
 
-    after = json.dumps(settings, indent=2, ensure_ascii=False)
-    if after == before and settings_path.exists():
-        return added
-    try:
-        settings_path.parent.mkdir(parents=True, exist_ok=True)
-        settings_path.write_text(after, encoding="utf-8")
-    except Exception:
+    The plugin's hook files become one version folder of the config folder's main
+    chain, CURRENT is switched to it, and the chain is registered in settings.json
+    with the absolute sys.executable path (Windows-safe, and what lets the yield
+    sentinel dedupe the plugin's own copies). Same registration rule as install.py:
+    every entry we own (a current or retired script of the chain, by name) is dropped
+    and the current surface rebuilt; every hook we do not own stays where it was.
+    ``owner`` is who owns the chain as judged before (the owner record on disk comes
+    first; "source": the plugin writes nothing, W5). A settings.json that cannot be
+    read, or is the user's link, is not written. Stdlib-only; never raises.
+    """
+    versions = _hook_versions()
+    release, surface = _plugin_chain(core, versions)
+    if release is None:
         return 0
-    return added
+    config, chain = core.cc_config_dir(), core.cc_main_chain_dir()
+    owned = set(release.entries) | set(RETIRED_HOOK_SCRIPTS)
+    counts = {}
+
+    def change(settings: dict) -> dict:
+        merged, counts["added"], _dropped = versions.merge_registration(
+            settings, surface, lambda command: versions.chain_script(command, RUNTIME_HOOKS_DIRNAME) in owned)
+        return merged
+
+    try:
+        planned = versions.plan(config, chain, release, installed_by="plugin", owner=owner,
+                                known=(*release.files, "auto_install.py"), retired=RETIRED_HOOK_SCRIPTS)
+        if planned.refusal:
+            return 0
+        versions.apply(planned, owner={"installed_by": "plugin", "baseline": os.environ.get("CLAUDE_PLUGIN_ROOT", ""),
+                                       "version": release.version})
+        outcome = versions.update_json(config, config / "settings.json", change, key="hooks",
+                                       backup=versions.backup_suffix())
+        if outcome.state in ("written", "unchanged"):
+            versions.prune(config, chain)
+    except Exception:  # noqa: BLE001 - a session start must go on
+        return 0
+    return counts.get("added", 0) if outcome.state == "written" else 0
 
 
 def _main_chain_diff(core):
-    """Hook scripts whose runtime copy is missing or differs from the plugin's, by name."""
-    import filecmp
-    from pathlib import Path
+    """What keeps the main chain from being the plugin's version: [] when CURRENT names it and it is whole.
 
-    root = os.environ.get("CLAUDE_PLUGIN_ROOT", "")
-    if not root or core is None:
+    One comparison of version names (design §3.10); the entries are the files of the
+    release that the running version does not have byte for byte.
+    """
+    versions = _hook_versions()
+    release, _surface = _plugin_chain(core, versions)
+    if release is None:
         return []
-    runtime = core.cc_main_chain_dir()
-    stale = []
-    try:
-        sources = sorted((Path(root) / "hooks").glob("*.py"))
-    except OSError:
+    config, chain = core.cc_config_dir(), core.cc_main_chain_dir()
+    status = versions.current(config, chain)
+    if status.whole and status.name == release.name:
         return []
-    for source in sources:
-        if source.name == "auto_install.py":
-            continue
-        copy = runtime / source.name
-        try:
-            same = copy.is_file() and filecmp.cmp(source, copy, shallow=False)
-        except OSError:
-            same = False
-        if not same:
-            stale.append(source.name)
-    return stale
+    running = status.manifest.files if status.manifest else {}
+    changed = sorted(name for name, data in release.files.items() if running.get(name) != versions.sha256(data))
+    return changed or [note.path.relative_to(chain).as_posix() for note in status.problems] or [release.name]
 
 
 def _mark_plugin_chain(core, plugin_ver) -> None:
-    """Record that the plugin installed this config folder's main chain (read when the plugin is removed).
+    """Add the plugin's install of this config folder's main chain to the install registry. Never raises.
 
-    The owner record sits next to the copies (.chain-owner.json), so it moves
-    with them; the machine-wide main-chain.json of older versions is no longer
-    written. The install registry gets a record too. Never raises.
+    The owner record next to the copies (.chain-owner.json, read when the plugin is
+    removed) is written with the version folder, before the switch (hook_versions.prepare).
     """
-    if core is None:
+    versions = _hook_versions()
+    if core is None or versions is None:
         return
     root = os.environ.get("CLAUDE_PLUGIN_ROOT", "")
     try:
-        core.write_chain_owner("plugin", baseline=root, version=plugin_ver or "")
-        core.append_install_record({"host": "cc", "kind": "plugin", "config_dir": str(core.cc_config_dir()),
-                                    "version": plugin_ver or "", "baseline": root})
+        versions.append_install_record(core.os_data_dir(), {
+            "host": "cc", "kind": "plugin", "config_dir": str(core.cc_config_dir()), "version": plugin_ver or "",
+            "baseline": root})
     except OSError:
         pass
 
 
-def _source_owned(notice, core) -> bool:
-    """A source install (install.py) owns this config folder's main chain; the plugin must not overwrite its copies.
+def _chain_owner(notice, core) -> str:
+    """Who owns this config folder's main chain, for the plugin's purposes: "source", "plugin" or "".
 
     hook_core.main_chain_owner decides, the same rule as the orphan check: the
     owner record, or for a chain installed before owner records the older rule
     in the data directory. With no record and no data directory to apply that
-    rule to (or no hook_core), ownership is unknown, and unknown leaves the
-    copies alone.
+    rule to (or no hook_core), ownership is unknown, and unknown counts as
+    "source": the plugin leaves copies it cannot prove are not someone else's.
     """
     if notice is None:
-        return False
+        return ""
     try:
         data_dir = notice.os_data_dir()
     except OSError:
         data_dir = None
     owner = core.main_chain_owner(data_dir) if core is not None else {}
     if not owner and (core is None or data_dir is None):
-        return True
-    return owner.get("installed_by") == "source"
+        return "source"
+    return str(owner.get("installed_by") or "")
 
 
 def _sync_and_check(notice, plugin_ver, state: dict):
-    """Converge the main chain; returns the scripts still stale afterwards."""
+    """Converge the main chain; returns the scripts still stale afterwards.
+
+    Who owns the chain is asked first: a chain a source install owns is never written
+    by the plugin, whatever version either is (W5).
+    """
     core = _hook_core(notice)
-    _sync_main_chain(core)
-    if _source_owned(notice, core):
+    owner = _chain_owner(notice, core)
+    if owner == "source":
         return []
+    _sync_main_chain(core, owner)
     remaining = _main_chain_diff(core)
     if remaining:
         state = dict(state)
@@ -655,7 +599,7 @@ def main():
         # Current version: a plugin-owned runtime chain must also match the plugin
         # byte for byte, or the hooks that actually run are older than the plugin.
         # A source install keeps its own copies (install.py --update refreshes them).
-        stale = [] if _source_owned(notice, core) else _main_chain_diff(core)
+        stale = [] if _chain_owner(notice, core) == "source" else _main_chain_diff(core)
         if not stale and _main_chain_registered(core):
             return  # zero output
         state = notice.read_install_state() if notice else {}
