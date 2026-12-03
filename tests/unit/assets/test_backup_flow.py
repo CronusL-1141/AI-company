@@ -148,7 +148,7 @@ async def test_a_shell_change_is_caught_at_the_end_of_the_turn(stack):
 
 
 @pytest.mark.asyncio
-async def test_precompact_checkpoint_compares_the_folder(stack, monkeypatch):
+async def test_a_finished_compaction_compares_the_folder(stack, monkeypatch):
     await stack.enroll()
     monkeypatch.setattr(service, "RECONCILE_MIN_INTERVAL_S", 0.0)
     # A tool event (no comparison) is how the API learns the session's folder.
@@ -156,9 +156,7 @@ async def test_precompact_checkpoint_compares_the_folder(stack, monkeypatch):
                      tool_input={"file_path": str(stack.folder / "CLAUDE.md")})
     await stack.settle()
     (stack.folder / "agents" / "my-writer.md").write_text("changed outside any tool\n", encoding="utf-8")
-    response = await stack.client.post("/api/hooks/compact-checkpoint",
-                                       json={"session_id": "s-pc", "cwd": PROJECT_ROOT})
-    assert response.status_code == 200
+    await stack.hook("PostCompact", session_id="s-pc")
     await stack.settle()
     assert _versions(stack, "agents/my-writer.md")[-1][6] == "reconcile"
 

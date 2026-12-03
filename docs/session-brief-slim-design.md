@@ -1,6 +1,6 @@
 # 会话启动简报瘦身：必达内容留下，统筹内容按需取，恢复时不重发
 
-状态：维护者 2026-11-25 裁定 §8 七项全部按推荐执行（任务 f6f3e59d）。一期（Claude Code 的 hook 与服务端计数文本）已按 §5 施工，与设计的出入记在 §9；二期 Codex 补方向记忆另立任务 96b711b2。§3 的实测与 §4 的设计按拍板时的原样保留。
+状态：维护者 2026-11-25 裁定 §8 七项全部按推荐执行（任务 f6f3e59d）。一期（Claude Code 的 hook 与服务端计数文本）已按 §5 施工，与设计的出入记在 §9；二期 Codex 补方向记忆另立任务 96b711b2，规格见 §10。§3 的实测与 §4 的设计按拍板时的原样保留。
 范围：Claude Code 的 SessionStart 注入（`session_bootstrap.py`）与启动欠账的补发（`channel_unread.py`）；Codex 侧只做对照并给出后续建议。
 要拍板的事在 §8，可以单独读。
 
@@ -488,173 +488,294 @@ Codex 与 Claude Code 不一致，而且是反方向的不一致：它不需要�
 - I34：会话启动 hook（CC 两份副本与 Codex 启动入口）的字符串字面量里不得出现 `/api/teams`。
 - 服务端：`digest_payload` 多一个 `counts_text`（`render_digest_counts`，两行计数从 `_render` 抽成 `_count_lines` 共用）；`GET /task-wall` 内嵌的 digest 也带上它，`task_list_project` 的精简视图只取 `text`，不受影响。
 
+## 10. 二期：Codex 主会话补方向记忆与补发规格 v6（任务 96b711b2）
+
+状态：规格 v6，2026-12-02，底座 master e0fee7b1，待施工。v1 至 v5 写在旧底座 812e1889 上，五轮规格审查没有收敛；其后 master 合入了提示账本的投递语义（任务 58b177c4，`docs/user-notice-design.md` §17）与安装原子切换（任务 a5d5709a，`docs/atomic-install-design.md`），v6 在这两者之上重写，v5 的混装兼容层、自定的账本契约与清扫时限都不再需要（§10.2）。§9 里关于欠账与送达记录的描述，与本节不一致的以本节为准。
+
+### 10.1 任务本体
+
+**查实**（推翻 §4.5 的一条前提）：Codex 压缩后以 `source=compact` 重跑 SessionStart（0.172 的输入 schema 里 source 有 startup、resume、clear、compact、fork 五种），PreCompact、PostCompact 的输出没有 additionalContext。本机 216 次真实压缩，启动注入一次都没留在压缩结果里，207 次在下一回合开头由 hook 重新注入。所以方向记忆随启动 hook 注入，压缩后自然重发。
+
+- **取数与渲染收进 `hook_core.py`**（三份副本）：`fetch_direction_memories`、`render_direction_memories` 与常量 `MEMORY_KIND_LABELS`、`MEMORY_INJECT_FUSE`、`MEMORY_OVERFLOW`。CC 会话简报、CC 子 agent 注入、Codex 启动各自只传标题、前缀与截断尾行。保险丝只计条目行、不计标题，三处同口径：满配额（3,000 字）分在 40 条以内时全数送达。
+- **Codex 主会话启动**：状态行之后、工具索引之前注入「=== 方向记忆（团队共享·必须遵守） ===」。不写「派出 agent 继承」，Codex 子会话收不到这一段。
+- **作用域**：已登记项目按项目 id 取。Codex 的项目取自账本答复，账本 404 或出错时问 `/api/context/resolve`；未登记目录才带 `X-Project-Dir`。服务端按目录解析是启动时填好的缓存，运行中新登记的项目会被解析成父项目（任务 68d75192），所以不交给它。
+- **恢复去重与补发**：两个宿主同一套规则，见 §10.3。
+
+### 10.2 底座已有什么，v5 的哪些不再需要
+
+| v5 的部分 | master e0fee7b1 | v6 |
+|---|---|---|
+| 记录的比较交换写入（v5 的 `change_context`） | 已有 `user_notice._change_brief`：文件身份没变才改名替换，至多 5 次，不用锁；`brief-state/` 记录带 `gen` 与本代打开时刻 `at` | 沿用，不另起 `session-context/` 目录：记录留在 `brief-state/`，`v` 升为 2（§10.3.2） |
+| 上下文代次进账本请求 | 已有：`fetch_pending` 每个请求带 `context_gen()`；服务端 `per_context` 的单位、额度、顺延表按代处理，E08 已是 `per_context` | 沿用。Codex 有了记录，E08 在 Codex 里也按上下文去重 |
+| 账本接口契约 C1 至 C4 | §17.8 已定稿：按 `SessionStart:s` 取到即完整；给出而没回执的行，60 秒后本会话下一次取数再给 | 引用 §17.8，不另立。N 取到即清，不看输出 |
+| 待决事项改走提示行 | 服务端已按上下文重报 E08；CC 简报仍渲染待决段（`session_bootstrap._decision_lines`） | 删待决段 |
+| 混装封闭表与五个兼容函数 | 一个 hook 进程只加载一个版本目录（atomic-install §3.3） | 删。入口不再探测支持模块的能力 |
+| 一期格式的迁移（新键欠账、`brief-state` v1） | 一期未发布 | 不迁，读不懂即当没有记录 |
+| 清扫的时限、每小时一次、至多 200 项 | 每次写记录时清本目录七天没动的文件（`_open_session_folder`） | 沿用 master。本机用得最重的一台：`brief-state/` 100 个文件、`start-owed/` 4 个，一次清扫毫秒级（§10.6） |
+| 欠账文件（占住、还回、搁置、补段落 `fill`） | 一期实现（`take/settle/return/miss_start_owed`） | 删，欠什么由记录推出；只读 v1.17.1 写下的一种文件（§10.3.7） |
+| 压缩检查点 C | 仍在 | 删（§10.3.6） |
+
+### 10.3 补发规格 v6：只记送达，不记欠
+
+**目标**：不漏。罕见的竞争或进程被杀时，允许重复一份，或晚一条消息。审查以「会漏发」为阻断，「罕见重复一份或晚一次」进 §10.6。
+
+**三层**（维护者 11-29 裁定③）：
+
+| 层 | 职责 | 落点 |
+|---|---|---|
+| 取数 | 发子请求，每项结果归成取到、出错、拒连、没试四类，渲染文本 | 四个入口：两个宿主各一个启动、一个提示 |
+| 判定 | 纯函数 `decide`：输入事件、开头读到的记录、各项结果、输出结果；输出要送什么、带哪些提示行、记录怎么改 | `user_notice.py`，四条路径共用 |
+| 落盘 | `_change_brief` | `user_notice.py` |
+
+入口只调 `user_notice` 的公开函数，不拼记录路径，也不改文件。
+
+#### 10.3.1 两项
+
+| 项 | 内容 | 什么时候算欠（由记录推出） |
+|---|---|---|
+| N 启动提示 | 某次启动该给、还没取成的账本提示 | `start` 不为空 |
+| B 简报 | CC：简报头（协议两行、任务墙计数）加方向记忆段；Codex：方向记忆段 | 没有可用记录；或 CC 的 `project` 为空；或 `memories` 为空；或 `recheck` 为真。提示时 `hold_until` 未到不算欠 |
+
+没有可用记录就欠 B，沿用一期的「拿不准就发」（§8 决策 4）：没有记录、读不出、版本不认识，一律按没发过。代价是升级那一刻还开着的 CC 会话在下一条消息多收一份简报；Codex 会话正好借此补上方向记忆。v5 的 `opened` 字段因此不再需要。
+
+#### 10.3.2 记录
+
+路径 `brief-state/<宿主>.<键的哈希>.json`，键同一期（CC 为配置目录加会话 id，Codex 为会话 id），`v` 为 2：
+
+| 字段 | 内容 |
+|---|---|
+| `gen`、`at` | 上下文代次与本代打开时刻，含义不变，`context_gen()` 照旧由二者拼出 |
+| `project` | CC 简报头所属的项目，`""` 为未登记目录，`null` 为还没有简报头。Codex 不用 |
+| `memories` | 本代方向记忆段的哈希，`null` 为没送到 |
+| `recheck` | 恢复时没能比对方向记忆 |
+| `start` | `null`，或 `{source, at, starting}`；`starting` 表示那次启动有「服务正在启动」的证据 |
+| `compacting` | `null`，或 PreCompact 时的 `gen`（仅 CC） |
+| `misses` | `{ledger, brief}`：账本、简报各自累计出错的次数 |
+| `hold_until` | 简报搁置到何时 |
+| `busy` | `null`，或 `{by, at}`：有 hook 正在补，20 秒后失效 |
+
+- **可用**：`v` 为 2、会话 id 相符、`gen` 为整数。不可用的当没有记录；下一次写入建新记录，`gen` 取读到的旧 `gen` 加一（读不到为 1），`at` 记现在，所以记号在会话内不复用。
+- **打开一代**：`gen` 加一，`at` 记现在，`project`、`memories`、`compacting` 置空（被压的那一代已经过去），`recheck` 为假，其余字段保留。
+- **写入**只经 `_change_brief`：`change` 只动本次负责的字段，其余取刚读到的值，冲突时基于最新记录重算。数据目录不在时不写，输出照常。
+
+#### 10.3.3 子请求与结果
+
+| 子请求 | 用途 | 规则 |
+|---|---|---|
+| L 账本 `POST /api/notices/pending` | N 与本条消息自己的提示 | 启动按自己的来源取；提示欠 N 且占到 `busy` 时按 `SessionStart:<start.source>` 取，否则按 `UserPromptSubmit` 取 |
+| R 定位 | B 的项目 | CC 用 `/api/context/resolve`。Codex 用 L 答复里的项目；L 为 404 或出错时取定位，L 拒连就不再取；提示带显式项目时直接用它 |
+| M 方向记忆 `GET /api/memories` | B | R 取到之后才发 |
+| T 任务墙计数 | CC 整份简报 | 失败只把那段换成「任务墙摘要取不到」，不影响 B |
+| U 旧版未读、H 健康探测、Λ 本机监听探测 | 沿用 master | 不进判定 |
+
+| 结果 | 判定 |
+|---|---|
+| 取到 | 收到可用答复，含确认没有 |
+| 出错 | 超时、连接重置、5xx、答复不可用、到截止还没了结，一视同仁（维护者 11-29 裁定，memo d0561f44）。master 的 `fetch_pending` 把连接重置归为拒连，改掉 |
+| 拒连 | 被拒或无路由。L、R 第一次拒连时隔 0.3 秒重试一次，以重试结果为准 |
+| 没试 | 前面已拒连；没有欠；`busy` 在别人手里；简报搁置中 |
+
+- **404**（维护者 11-29 裁定③）：账本的 404 表示没有账本（旧版服务），按取到算，改取 U；本次 hook 里已有取到的 R 或 L 之后，M 的 404 按取到（空）；其余 404 按出错。
+- **B 的结果**：本次没为 B 发请求为没试；R、M 都取到为取到；有一个出错为出错；其余为拒连。
+- **输出结果**：写出、合法空（没有要写的字段）、写失败；「送达」指前两种。`emit` 改为返回三值，现在用户行全被丢掉时会把合法空误判成写失败。
+
+#### 10.3.4 时刻与按项判定
+
+**前置闸**沿用 master：数据目录缺失时报 E25，不写；迁移锁在时启动只做开头那次写（于是欠着），报 E29，提示不写；CC 插件已卸载而主链残留时清 `start`，报 E06；Codex 子会话（payload 带 `agent_id` 或 `agent_type`）不读也不写记录。
+
+| 时刻 | 写不写 | 改什么 |
+|---|---|---|
+| 启动开头（T0） | 写 | ① 新上下文（startup、clear、compact、fork），或 resume 而没有可用记录：打开一代。② `start` 并入 `{s, T0, starting: s∈STARTING}`，来源秩高的留下，同秩留新的。③ `busy` 空闲或已失效时记自己。④ 读入 F1（§10.3.7） |
+| PreCompact（仅 CC） | 写 | `compacting` 记当前 `gen`。不换代：压缩还可能取消 |
+| PostCompact（仅 CC） | `compacting` 等于当前 `gen` 时写 | 打开一代。compact 启动已换过代时二者不等，什么都不做 |
+| 提示开头（T0） | 欠 N 或 B、且 `busy` 空闲、已失效或是自己时写 | `busy` 记自己，读入 F1。占不到就当没欠，按普通提示走 |
+| 输出之后 | 有变化才写 | 见下两表；`busy` 是自己的就清 |
+
+**换代时序**（维护者裁定，memo d7e615ad）：上下文已被替换的信号只有两个，都在压缩完成之后：compact 启动与 PostCompact。本机实测 8 次压缩都是 compact 启动先完成，PostCompact 晚 42 毫秒到 4.7 秒；PostCompact 无条件换代会抹掉 compact 启动刚记下的送达，所以只在代次仍是 PreCompact 那一代时动手，兜「启动没跑」。`compacting` 存代次而不是布尔：resume 不换代也不碰它；取消的压缩留下的旧值，只会被同一代里下一次 PostCompact 用到，那时压缩确已完成。
+
+| 情况 | 结果 |
+|---|---|
+| 取消压缩 | 没有 compact 启动与 PostCompact，记录原样 |
+| 压完而 compact 启动没跑 | PostCompact 打开一代，下一条提示补整份简报。N 不欠，与基线相同 |
+| PostCompact 先于 compact 启动 | 换两次代，结果同上；有提示插在中间时 B 多一份（§10.6） |
+| 两者都没起来；Codex 的 compact 启动没起来（Codex 不注册压缩事件） | 漏 B 直到下一次新上下文（§10.6） |
+
+**来源秩**：startup 2，clear 1，resume、compact、fork 0。依据是只在部分来源显示的条目（`unregistered_dir` 只在 startup、clear，`feedback_intro` 只在 startup）：秩高的来源取到的提示包含秩低的。秩表写死在 hook 里，用一条用例与目录的 `start_sources` 对钉。
+
+**输出之后，按项判定**（每项只看自己的结果与本 hook 开头读到的记录）：
+
+| 项 | 本次结果 | 记录 |
+|---|---|---|
+| N | L 以 `SessionStart:x` 取到（含账本 404） | 秩(x) ≥ 秩(`start.source`) 且 `start.at` ≤ T0 时清 `start`。不看输出：给出而没写出的由账本再给（§17.8 C1、C2） |
+| N | 其他 | 不清。启动另把自己并入的那份 `starting` 改写：已定位为假；未定位时为 s∈STARTING，或 CC 的 clear、compact 而本机 API 进程在监听 |
+| B | 取到、送达，且 `gen` 仍是开头读到（或启动自己打开）的那一代 | 记送到的部分：`project`、`memories`，清 `recheck` |
+| B | 代次变了；没送达 | 不动。resume 启动遇上可用记录而 M 没取到时，记 `recheck` |
+
+| 计数 | 取到 | 出错 | 拒连、没试 |
+|---|---|---|---|
+| `misses.ledger` | 归零 | 提示加一，启动不变 | 不变 |
+| `misses.brief` | 归零，清 `hold_until` | 提示加一；到 2 起 `hold_until` 设为现在加 120 秒，之后每再出错一次再推迟 | 不变 |
+
+启动只归零、不加一：首次失败静默，等下一条提示补。拒连既不加也不归零，所以数的是累计次数，不是连着几条消息。
+
+**送什么**（文字与毫秒时间戳沿用 §9）：
+- 启动：新上下文或没有可用记录，CC 发整份简报，Codex 发方向记忆段；resume 且记录可用、项目相同，只发变了的段，没变就不发。
+- 提示补 B：CC 没有简报头时补整份；有头而缺方向记忆段时补「补上此前没送到的方向记忆」；`recheck` 比对后变了发「以这一份为准」，没变不发。Codex 只有后两种。
+- 提示补了 N 而 B 无新增时，模型侧补一句「服务已就绪；本会话已有启动内容，无新增」（一期的 `_OWED_NOTHING_NEW`）。
+
+**`decide` 的输入**：事件（启动来源，或提示）、开头读到的记录与 F1、L、R、M 的结果（Codex 另有「账本给没给用户行」）、渲染前代次是否仍是开头那一代、是否定位与本机监听、输出结果。**输出**：要送什么、带哪些提示行、交给 `_change_brief` 的 `change`。
+
+#### 10.3.5 提示行
+
+E02、E24、E01 的选择、去重与启动宽限沿用 master，宽限改看 `start.starting` 与 |现在 − `start.at`| < 60 秒（即 `still_starting`）；Codex 提示报 E01 前先重读一次记录（同回合的启动可能刚写进 `start`）。新增两行，只在提示里报（维护者 11-29 两次裁定：首次失败静默，下一条提示补，累计两次才报一次）：
+
+| 行 | 条件 |
+|---|---|
+| E34 | 本次 L 出错，`misses.ledger`（算上本次）≥ 2，还有行位 |
+| E35 | 本次 L 不是拒连，B 仍欠而本次没送达，`misses.brief`（算上本次）≥ 2，还有行位 |
+
+- 每会话一次，去重用本机提示记录（`claim_local`），与 E01 相同：渲染时认领，这一次写失败也算报过（§10.6）。v5 记录里的 `told` 因此不再需要。
+- 行位：CC 不限。Codex 一条输出只显示一行，顺序是账本给的行、E34、E35；让位的这次不认领，下一条提示条件仍成立再报，期间恢复了就不报。报的是「现在还缺」。
+
+#### 10.3.6 砍掉压缩检查点（维护者 11-29 裁定①，减法已留痕）
+
+- PreCompact 只记 `compacting`、写一行 `compact-events.jsonl`，不发请求。
+- PostCompact 新增一条本地命令 `pre_compact_save.py PostCompact`，按输入的事件名分支（同一脚本两个事件，分支错了会在 PostCompact 记标记）；两个事件都经 `decide` 与 `settle`（`user_notice.compaction`）改记录；不发请求，不输出（PostCompact 的输出原样显示给用户）。旧版源码主链加新版插件时这条命令会让位（§10.6 第 17 条）。注册面 `install.py`、`hooks.json`、双语 README、`plugin.json` 由 I8 对齐。
+- CC 的 compact 启动不再取检查点；`context_tracker` 的 80% 告警删掉「压缩前 OS 会自动存检查点」一句。
+- 服务端删 `POST`、`GET /api/hooks/compact-checkpoint`、`compact_checkpoint` 模块与 `middleware.py` 的路径项，连同检查点 `POST` 里调的工作流备份 `note_compact`：PostCompact 已在 `RECONCILE_EVENTS` 中，压缩一完成就全量对账，压缩不改文件，不丢东西。已有检查点事件、事件类型名与部分索引保留。`subagent-execution-lanes-design.md` 改用 `session.compact_completed` 作压缩标记。
+
+#### 10.3.7 升级：只读 v1.17.1 留下的启动欠账
+
+原子切换之后，进程内不再新旧混装，旧函数不留兼容层。跨进程的新旧并存还有三种：切换那一刻已在跑的旧进程；从平铺布局迁移的那一次；还没更新的其他配置目录与 Codex home（v1.17.1 的更新器只切当前配置目录，atomic-install §9.2）。它们各跑各的：v1.17.1 不认识 `brief-state/`，新代码只读 v1.17.1 写下的一种文件。
+
+**F1**：`start-owed/<宿主>.<会话 id 的 sha256 前 24 位>.json`，内容 `{session_id, source, at, grace?, attempts?}`，两个宿主同一种键。启动开头与提示开头读记录时一并读。读入等于「F1.at 那一刻有一次来源为 s、什么都没送到的启动」：
+- `start` 并入 `{s, F1.at, starting: s∈STARTING 或 grace}`；
+- 没有可用记录：打开一代。有可用记录而 F1.at 晚于 `at`：s 属新上下文就打开一代，s 为 resume 就记 `recheck`。不晚于 `at`：只并 N；
+- `attempts` 不迁。读入它的那次写成功后删除 F1；中途被杀，下次再读入一次，最多多一次启动提示。
+
+不读：一期的 `start-owed/` 新键文件、`fill`、`.taken.*` 与 `brief-state/` v1，都未发布，按没有记录处理，留给七天清扫。
+
+| 从 v1.17.1 更新（必验） | 结果 |
+|---|---|
+| 会话启动时连不上服务留下 F1，更新后继续 | 第一条提示读入 F1，补出启动提示与整份简报，删 F1 |
+| 会话没留 F1，更新后继续 | 第一条提示按没有记录欠 B：CC 多一份简报，Codex 补上方向记忆 |
+| 更新后服务没重启 | 旧服务忽略 `context_gen`，E08 按会话去重；检查点路由还在，新 hook 不调 |
+| 其他配置目录还没更新 | 照 v1.17.1 运行；删路由后它的检查点请求得到 404，v1.17.1 的 PreCompact 与启动 hook 都吞掉错误 |
+
+#### 10.3.8 期限
+
+| 路径 | 宿主上限 | 规则 |
+|---|---|---|
+| CC 启动、Codex 启动 | 15 秒 | 不设总截止，请求与名义超时沿用 master；Codex 新增定位（仅 L 为 404 或出错时）与 M，各 1.5 秒。启动被宿主杀掉也不漏：开头那次写已记下欠 N、欠 B |
+| CC 提示 | 5 秒 | 截止 3.5 秒（master `_OWED_DEADLINE_SECS`），L 与 R 并行，M、T 在 R 之后 |
+| Codex 提示 | 3 秒 | 截止 1.5 秒（master `HTTP_BUDGET_SECONDS`），M 在 L 之后 |
+
+提示的截止是硬的，慢滴也算：截止时没到的按出错，已到的照用（L 已取到不改判）。截止之后只剩判定、渲染、输出与一次写盘。PreCompact、PostCompact 不发请求。
+
+#### 10.3.9 用例与机检
+
+- **判定层**：直接枚举 `decide` 的输入。宿主 2；事件 6（五种启动来源与提示）；`start`（无，或三档秩 × `starting` × 宽限内外）；记录（没有可用、缺头、缺方向记忆、`recheck`、齐全）；`busy`（无、自己、别人未失效、已失效）；`misses` 各取 0、1；搁置（无、中、已过）；L、R、M 各四类，含三种 404；代次（仍是开头的、已换）；输出三种；Codex 行位（空、被账本占）；F1（无、早于 `at`、晚于 `at`）。断言 §10.3.4、§10.3.5 的表，及不变量：没送达不记段落，代次变了不记；N 只在秩够且不晚于 T0 时清；启动不加计数；拒连不动计数；E34、E35 只在表中条件出，按 E34、E35 的顺序给出；Codex 账本给了行时不带本机行（至多一行由渲染时按序认领保证，进程层核对）。
+- **落盘层**：64 路并发改同一份记录，每一笔送达最后都在；撤回实验去掉身份比较必须红。
+- **进程层**（真实 hook 子进程，对按路由出结果的替身服务，替身复用生产的请求校验）：每条路径每项各取出错、拒连一次；启动与提示并发；PreCompact、compact 启动、PostCompact 的两种先后，取消压缩，压完而启动没跑；每条核对 stdout、落盘与用时（CC 提示 ≤ 4.5 秒，Codex 提示 ≤ 1.5 秒）。
+- **点名验收**：Codex 启动与恢复两条路径的方向记忆注入，用真实进程对隔离的真实 API；E08 按上下文去重跨一次压缩；从 v1.17.1 留下的 F1 升级（F1 由夹具 `tests/fixtures/hooks/user_notice-1.17.1.py.txt` 的真实函数写出）。
+- **机检**：记录与 F1 的目录名、路径函数只出现在 `user_notice.py`，入口只调公开函数；来源秩与目录 `start_sources` 对钉；E34、E35 在 `catalog.py` 与三份 `LOCAL_CATALOG` 里逐字一致。每类机检做一次撤回实验。
+
+#### 10.3.10 提示条目
+
+属性两条相同：类别 status（灰）、严重度 info；宿主 cc、codex；时机 local；去重 per_session；消除 auto；frame notice；无参数。落点 `catalog.py` 与三份 `LOCAL_CATALOG`，`docs/user-notice-design.md` §6 各补一节、§17.9 改行，目录计数用例 33 → 35。E33 已分给任务 ce6b92e9，目录用例只核对条数。
+
+- **E34 `notices_delayed`**（账本）。超时或重置时无从断言服务在线，所以文案不说「服务在线」。
+  - zh：`[AI Team OS] OS 提示暂时取不到，会在后续消息里补发`
+  - en：`[AI Team OS] OS notices cannot be fetched right now; they will be added with a later message`
+  - model_note zh：`OS 的提示账本连续取不到（超时、连接重置或出错）。欠下的启动提示与本条消息的提示会随之后的消息补发，不必马上重启服务；反复出现时可调用 os_health_check，或请用户运行 /os-doctor 查原因。`
+  - model_note en：`The OS notice ledger failed repeatedly (timeouts, connection resets or errors). The start notices still owed and this message's notices follow with later messages, so there is no need to restart the service right away. If it keeps happening, call os_health_check or ask the user to run /os-doctor.`
+- **E35 `context_delayed`**（简报，只有这一种变体）。
+  - zh：`[AI Team OS] 方向记忆等启动简报内容暂时没送到，会在后续消息里继续补发`
+  - en：`[AI Team OS] Team direction memories and other start brief content have not arrived yet; later messages keep adding them`
+  - model_note zh：`OS 的方向记忆连续取不到，当前上下文可能缺这些约束；系统会继续补发。补到之前，做涉及团队约定的决定前先用 memory_search 或 memory_list 核对。`
+  - model_note en：`The OS direction memories failed repeatedly, so this context may lack those rules; delivery keeps retrying. Until they arrive, check with memory_search or memory_list before a decision that depends on team conventions.`
+
+### 10.4 审查意见的去向
+
+v5 规格审查（改后定稿，4 条阻断）与 v4 遗留，按审查发现分级标准（维护者 2026-12-02 批准）分级，格式为〔后果/可能性/类型/修法〕。同一机制上的几条先归并为一条结构类发现。
+
+| # | 发现 | 分级 | v6 |
+|---|---|---|---|
+| S1 | 混装：旧 PreCompact 不立标（v5 第 2 条前半）、旧 resume 在取账前清掉启动专属 N（第 3 条前半）、按路径删 F1 误删并发重写（第 3 条后半）、旧版全目录清扫（第 4 条前半）、先换支持模块丢掉写 F1 的函数（v4 第 2 条） | 〔致命/特定配置/结构/新机制〕，已由原子切换消除进程内混装；跨进程残余〔致命/人为构造/漏了/记风险〕 | 兼容层与封闭表删除；残余进 §10.6 第 2、4 条 |
+| S2 | 账本投递：缺完整性字段要判未确认（v5 第 1 条）；认领后输出失败、60 秒内重取回空清掉 N，启动专属提示永久漏（v4 第 1 条）；唯一索引、额度、重投要按代（v4 第 3 条） | 〔致命/常见/结构/新机制〕，已由 58b177c4 落地：给出没写出的 60 秒后再给，单位、额度按代 | 引用 §17.8，N 取到即清；新 hook 对未重启旧服务进 §10.6 第 8 条〔一般/特定配置/漏了/记风险〕 |
+| 1 | 无记录时读入 resume 的 F1 只记 `recheck`，B 不补（v5 第 3 条中段） | 〔致命/特定配置（从 v1.17.1 升级）/漏了/原地改〕，挡合入 | 没有可用记录即欠 B；读入 F1 时没有记录就打开一代；删掉 `opened` |
+| 2 | 同一脚本复用于 PreCompact 与 PostCompact，要按事件分支（v5 第 2 条） | 〔致命/常见/写错/原地改〕，挡合入 | §10.3.6 写明，进程层用例两个事件各跑一次 |
+| 3 | 普通 resume 清掉 `compacting` 后，compact 启动没写，PostCompact 不换代（v5 第 2 条） | 〔致命/人为构造/漏了/原地改〕 | `compacting` 改存代次、谁都不清，PostCompact 比代次。比 v5 少一步，不是新机制 |
+| 4 | 七天清扫删掉未送达的记录，断掉补发（v5 第 4 条后半） | 〔一般/人为构造（会话开着七天不发消息）/漏了/记风险〕 | 没有记录即欠 B，简报不丢；N 丢失时启动专属提示晚到下一次来源相符的启动（§10.6 第 9 条） |
+| 5 | 同步清扫无总时限（v4 第 4 条） | 〔轻微/常见/漏了/记风险〕 | 实测文件数后去掉 v5 的时限机制，沿用 master（§10.6 第 10 条） |
+| 6 | PostCompact 先到而提示插在中间，B 多一份（v5 剩余风险） | 〔轻微/人为构造/写错/记风险〕 | §10.6 第 5 条 |
+| 7 | 旧路由 404 被吞；PostCompact 对账有 30 秒节流（v4 剩余风险） | 〔轻微/常见/漏了/记风险〕 | §10.6 第 12 条 |
+| 8 | 用例缺混装三维与部分输出断言；Codex README 的「不会漏」 | 〔轻微/常见/测试、写错/原地改〕 | 混装维度不复存在；输出三种与 Codex 行位进枚举（§10.3.9）；README 施工时同步改 |
+
+### 10.5 实现差异（相对 master e0fee7b1）
+
+| # | 文件 | 处置 |
+|---|---|---|
+| 1 | `user_notice.py` × 3 | 删欠账一节（`mark/start/claim/take/settle/return/miss_start_owed`、`_recover_taken`、`OWED_ATTEMPTS`、`OWED_RETRY_S`、`_TAKEN_STALE_S`）；送达记录一节改为 v2：读记录、读入 F1、`decide` 与几个 `change`，`brief_state`、`save_brief_state`、`reset_brief_state` 随之替换；`_change_brief`、`context_gen`、派工提示标记保留；`fetch_pending` 把重置与拒连分开；`emit` 三值；`LOCAL_CATALOG` 加 E34、E35 |
+| 2 | `hook_core.py` × 3 | 加方向记忆取数与渲染（§10.1） |
+| 3 | `session_bootstrap.py` × 2 | 删待决段（`_pending_decisions` 是服务端 `is_real_pending` 的副本，连同对钉用例）、检查点、版本探测（`_brief_records`、`brief_text` 与 `with_notices` 的旧版分支、`_orphan_main_chain` 的 `getattr`）；`main` 改为开头写、取数、`decide`、输出、写回 |
+| 4 | `channel_unread.py` × 2 | 删 `_take_owed`、`_finish_owed`、`_brief_parts`；`_deliver_owed_start` 按 §10.3 重写 |
+| 5 | `session_bootstrap_codex.py`、`channel_unread_codex.py` | 方向记忆、记录、恢复比对与补 B；欠账改读记录 |
+| 6 | `pre_compact_save.py` × 2 | 删 `_save_checkpoint` 与换代；PreCompact 记 `compacting`；PostCompact 分支；两者经 `decide` 与 `settle` |
+| 7 | `inject_subagent_context.py` × 2、`context_tracker.py` × 2 | 改调 hook_core；80% 告警删一句 |
+| 8 | `hooks.json`、`install.py`、双语 README、`plugin.json` | PostCompact 加一条命令（I8） |
+| 9 | `api/compact_checkpoint.py`、`api/routes/hooks.py`、`api/middleware.py`、`assets/service.py`、`docs/subagent-execution-lanes-design.md` | 删检查点路由、模块与 `note_compact`，改压缩标记 |
+| 10 | `services/notices/catalog.py`、`docs/user-notice-design.md` §6、§17.9 | E34、E35 |
+| 11 | 用例 | `test_owed_start.py`、`test_slow_resume.py`、`test_session_brief_records.py`（混装部分整段删）、`test_compact_checkpoint.py`、`test_compact_checkpoint_index.py` 的读路由用例、两份 Codex 用例里断言欠账文件的部分，按 §10.3.9 重写；备份用例改为断言 PostCompact 触发对账 |
+
+任务本体（#2、#5 的方向记忆、#7 的子 agent 注入）与补发（其余）分两个提交，审查时各看各的。
+
+### 10.6 剩余风险
+
+第 1 至 4 条与第 16 至 18 条含会漏发的组合，各自写明；其余都是重复一份、晚一次或多报一行。
+
+1. **比较交换的窗口，只剩 Windows**（§17.11 第 17 条同源）：身份比对与改名在记录目录的 `flock` 下进行（维护者 12-02 裁定），有 `flock` 的平台窗口已关；Windows 没有 `flock`，退回无锁写法，比对与改名之间另一写者写完，会丢一次改写。无锁时这个窗口是改名本身（几十微秒），施工实测 2 个写者连写丢 18%、64 个写者丢 33%。丢的是输出后的写，下一条提示多补一份；丢的是计数，晚一次报；丢的是新上下文的换代、而那次启动又没送到，记录说有、上下文里没有，到下一次新上下文才纠正，**这是漏发组合**。
+2. **压缩后 hook 没起来**（hook 进程没能启动，不是运行中出错）：CC 要 compact 启动与 PostCompact 都没起来，Codex 只要 compact 启动没起来；或更新恰好切在 PreCompact 与 compact 启动之间、而启动又没起来。记录仍说旧一代齐全，B 漏到下一次新上下文，**这是漏发组合**，与基线相同。
+3. **E34、E35 渲染时认领而这次写失败**：本会话不再报这一行，补发照常继续。**用户可能看不到这一行**，需要写失败恰好落在第二次出错那条提示上。
+4. **切换时的旧进程或同会话 id 的另一配置目录**改写 F1：新代码读入后、删除前，旧进程重写了 F1，删除会带走那次启动；若它是 clear 或 compact，新上下文缺 B，**这是漏发组合**。v1.17.1 用会话 id 作 CC 键，两套配置目录共用数据目录且会话 id 相同时谁先读入归谁，与 v1.17.1 当时相同。
+5. **PostCompact 先于 compact 启动、中间插进提示**：B 多一份。
+6. **补的 hook 超过 20 秒还活着**：另一条提示再补一份。宿主对启动 hook 的超时是 15 秒，对提示是 5 秒（CC）与 3 秒（Codex）。
+7. **输出写出后、落盘前被杀，或写盘失败**：下一条提示重补一份。**同一回合的重叠**：Codex 同一回合里并发跑新上下文的启动与正在补旧上下文的提示，方向记忆可能出现两份。
+8. **新 hook 对没重启的旧服务**：旧服务忽略 `context_gen`，E08 按会话去重；旧账本给出而没写出的只在时机相符的取数里重领，启动专属提示晚到下一次相符的启动。窗口持续到服务重启。
+9. **七天清扫**删掉仍欠 N 的记录：启动专属提示晚到下一次来源相符的启动；B 因「没有记录即欠」照补。
+10. **清扫没有时限**：本机用得最重的一台 `brief-state/` 100 个文件，一次清扫毫秒级；要上万个文件才会挤占提示的截止，后果是那条提示的输出晚一次。
+11. **升级与记录重建时的重复**：升级那一刻开着的 CC 会话多收一份简报；记录新建（升级、清扫后）时记号变化，E08 在当前上下文多报一次。
+12. **备份的压缩边界**只剩 PostCompact 这一次对账，有 30 秒节流；事件丢失时等下一个会话边界。旧路由的 404 被旧 hook 吞掉。
+13. **来源秩依赖提示目录**：目录新增只在部分来源显示的条目时秩表须同步，由对钉用例把关。
+14. **让位期间恢复了**：E34、E35 这一行不再报，用户不知道曾经缺过，这是有意的。
+15. **砍掉检查点后丢失的内容**：CC 的 `--bg` 后台会话列表，229 次压缩里只出现 3 次，口径是整个目录（维护者已接受）。
+16. **账本给了用户行却没带投递 ID**〔致命/人为构造〕：提示仍按取到清掉 `start`，而这一行没写出时账本无从再给，启动提示就丢了。生产的账本只为这次给出的投递渲染用户行，答复里同时带上它们的投递 ID（`services/notices/ledger.py` 的 `pending`），只有手工拼的答复或改坏的服务才会这样，不改代码（Codex 实现审查 12-02）。
+17. **旧版源码主链加新版插件时 PostCompact 让位**〔一般/特定配置〕：同时装了插件与源码安装、且源码安装停在登记 PostCompact 之前的用户，插件里的 `pre_compact_save.py` 因主链登记了同名脚本（PreCompact）而让位，PostCompact 的兜底没人跑。这时主链的启动、压缩 hook 全是旧版，整套本就走旧逻辑；PostCompact 只兜「compact 启动 hook 没起来」，所以只有 compact 启动又恰好没跑时，压缩后的上下文缺简报与方向记忆，到下一次新上下文才补上。更新一次源码安装即消除；不为此单开脚本（单开会让新脚本混在旧主链里跑），Leader 12-02 裁定。
+18. **目录锁的等待没有上限**〔致命/人为构造〕：写记录时在 `brief-state/` 目录上 `flock` 等锁，不设时限。持锁的只是身份比对与改名两步（几十微秒），正常情况下排不起队；只有持锁的 hook 进程恰在这两步之间被挂起（调试器、SIGSTOP），或记录所在的文件系统卡住时，后来的写者才会一直等下去，直到宿主按超时杀掉它（CC 提示 hook 5 秒）。Codex 实现复核的只读探针故意持锁，等锁的一方阻塞了 15.2 秒。碰到的人看到的是：这一轮的启动提示与简报不出，宿主报 hook 超时，记录没写、下一次照常重试；持锁进程一直不恢复时，本机两个宿主的所有会话都卡在这里，直到它被杀掉（内核随进程释放锁）。加时限要另写一条非阻塞重试与放弃路径，为人为构造的情形不值，不改代码（Codex 实现复核 12-02）。
+
+### 10.7 已知未做
+
+- Codex 子会话（`inject_subagent_context_codex.py`）仍没有方向记忆。
+- 服务端按目录解析项目的启动缓存（任务 68d75192）：CC 子 agent 注入只带 `X-Project-Dir`，服务运行中新登记的项目会取到父项目的方向记忆，重启服务后恢复。
+- 本机提示行（E01、E24、E34、E35 等）并入账本的同一规则另立任务 a837b59a，本规格不涉及。
+
+### 10.8 施工偏差（相对本规格，任务 96b711b2 施工记录）
+
+1. `decide` 拆成两个纯函数：`decide` 在输出前定送什么、带哪些本机行，`settle` 在输出后给出交给 `_change_brief` 的 change；§10.3.4 里 `decide` 的输出 change 由 `settle` 承担。
+2. 迁移进行中的启动（`data_dir_migrating`）记下自己但不占 `busy`：迁移期间不取数，没有并发补发要防。
+3. F1 在读入的那次写成功之后才删，删前再比一次文件身份；§10.6 第 4 条的窗口收窄到身份比对与删除之间。
+4. 检查点删除与本规格同批，一个提交（Leader 决定），不是 §10.5 的两个提交。
+5. `session_bootstrap` 载不到 `user_notice` 时只写一行 stderr、不输出，旧版分支删除。
+6. CC 提示遇到没有账本的旧服务时，旧版未读徽标并进 additionalContext 与其余内容一起输出；只有徽标时保持原来的纯文本输出。
+7. Codex 提示补了 N 而 B 无新增时，上下文是「Codex 适配已加载；OS API 可达」与「服务已就绪；本会话已有启动内容，无新增」两句，前一句与启动取到 API 时相同。
+8. 请求失败的分类用 `user_notice.failure_reason`，不并入 `hook_core.classify_post_failure`：后者是事件投递的分类，类别不同。
+9. 简报的三个请求（定位、方向记忆、任务墙计数）发往 `user_notice.api_url()`，与账本同一个目标；启动 hook 自己的健康探测与本机监听探测仍用 `API_URL`，生产里两者同值。
+10. 方向记忆为空（API 答复空列表）时 Codex 启动不出空段，补发也不出：记录照记空段的摘要，之后有了条目按 MISSING、CHANGED 照常补。
+11. `fetch_ledger` 带截止时刻：Codex 提示 1.5 秒内的取数、0.3 秒重试共用一个截止，到时算超时。
+12. **已定：加目录锁**（维护者 12-02 裁定，修订本规格原先「不用锁文件」的做法）。§10.3.9 要求「64 路并发每一笔送达最后都在」，无锁比较交换做不到：实测 2 个写者连写丢 18%、64 个写者丢 33%，窗口是改名本身的几十微秒。现在身份比对与改名两步在 `brief-state/` 目录的 `flock` 下进行，不建锁文件，进程退出由内核释放；没有 `flock` 的平台（Windows）退回无锁写法，记为 §10.6 第 1 条。64 写者用例改为正常断言，撤掉锁即红。
+13. Codex 一条输出只显示一行：`decide` 给出到期的本机行（按 E34、E35 的顺序，账本给了行时为空），渲染时按序认领第一条本会话还没报过的，其余不认领。原先在 `decide` 里截成一行，E34 报过之后仍占着位置，账本与简报都持续出错时 E35 永远报不出（Codex 实现审查 12-02）。
+14. 两个压缩事件（同一脚本）经 `decide` 与 `settle`：`user_notice.compaction(宿主, 会话, 事件)` 读记录、`decide`（压缩事件什么都不送）、`settle`（PreCompact 记 `compacting`，PostCompact 在代次仍是那一代时打开一代）、`finish`；原先的 `note_compacting`、`compaction_done` 删除。
+15. 打开一代时 `compacting` 置空（§10.3.2）：compact 启动换代后不再留着被压那一代的标记。
+16. Codex 启动的定位与方向记忆请求发往 `user_notice.api_url()`，与账本同一个目标（同第 9 条的 CC）；原先走适配器自己的地址解析，测试里会落到本机默认端口。
+
 ## 附录 A：复测脚本
-
-只读，不触发 hook，不写任何文件。参数是 Claude Code 配置目录下的 `projects` 目录，可给多个；`--since` 用来只看部署之后的记录。输出按来源、按项目的分段字数，一段上下文里第二份及以后的份数与字数，以及每个新上下文（startup、clear、compact）的启动之后有没有收到整份简报、整份里带不带方向记忆：启动事件取自 SessionStart 的 hook_success 记录，下一次启动之前（含经下一条消息补发的）没有出现整份简报就记为漏发，整份全丢的启动也会计数，不会因为没有简报附件而不出行。脚本同时认新旧两套文字，同一个脚本既能重算基线，也能量部署后。
-
-```python
-#!/usr/bin/env python3
-"""Read-only: measure what the session-start hook injected, from real Claude Code transcripts.
-
-Usage: python3 measure_start_brief.py [--since YYYY-MM-DD] <projects dir> [<projects dir> ...]
-A projects dir is <Claude Code config dir>/projects. Nothing is written, no hook runs.
-"""
-import collections
-import glob
-import json
-import os
-import statistics
-import sys
-
-SEGMENTS = ("pre", "head", "team", "digest", "top5", "memories", "decisions", "wake", "tail")
-STARTS = {"=== 任务墙": "digest", "任务墙摘要取不到": "digest", "=== Leader核心规则": "top5",
-          "=== 方向记忆": "memories", "=== Leader简报:": "decisions", "=== 自动唤醒": "wake"}
-# First lines of a whole brief, before and after the slimming (task f6f3e59d).
-WHOLE = ("[AI Team OS] Session启动", "[AI Team OS] 当前目录未注册", "[AI Team OS] 项目「", "[AI Team OS] 协议：")
-# First lines of what a resume or an owed start adds to a context that has the brief.
-PARTIAL = ("[AI Team OS] 服务已就绪；", "[AI Team OS] 补上此前没送到的")
-CHANGED = "自上次注入后有变化，以这一份为准"
-# Starts whose context holds no brief yet: each must be followed by a whole brief.
-NEW_CONTEXT = ("startup", "clear", "compact")
-START_WINDOW_S = 30  # the hooks of one start report within this many seconds of each other
-
-
-def is_brief(text):
-    return text.startswith(WHOLE + PARTIAL) or (text.startswith("[AI Team OS] ") and CHANGED in text.split("\n")[0])
-
-
-def segment(text):
-    """Split one injected context into named segments: {name: text}."""
-    parts = {name: [] for name in SEGMENTS}
-    current, wake_lines = "pre", 0
-    for line in text.split("\n"):
-        start = next((name for prefix, name in STARTS.items() if line.startswith(prefix)), "")
-        if line.startswith(WHOLE + PARTIAL) or (line.startswith("[AI Team OS] ") and CHANGED in line):
-            current = "head"
-        elif current != "pre" and line.startswith("团队:"):
-            current = "team"
-        elif start:
-            current, wake_lines = start, 0
-        elif current == "memories" and line.strip() and not line.startswith("  "):
-            current = "tail"
-        elif current == "wake" and wake_lines >= 4 and line.strip():
-            current = "tail"
-        wake_lines += current == "wake"
-        parts[current].append(line)
-    return {name: "\n".join(lines) + ("\n" if lines else "") for name, lines in parts.items()}
-
-
-def seconds(stamp):
-    """An ISO timestamp as seconds (enough to order and to window; no timezone arithmetic needed)."""
-    import datetime
-    return datetime.datetime.fromisoformat(stamp.replace("Z", "+00:00")).timestamp()
-
-
-def transcript_events(projects_dir, since):
-    """Yield ("start", project, session, source, ts, "") and ("brief", project, session, via, ts, text)."""
-    for path in sorted(glob.glob(os.path.join(projects_dir, "*", "*.jsonl"))):
-        project = os.path.basename(os.path.dirname(path))
-        source, last_start = "", {}
-        with open(path, encoding="utf-8", errors="replace") as stream:
-            for line in stream:
-                if "hook_additional_context" not in line and "hook_success" not in line:
-                    continue
-                try:
-                    record = json.loads(line)
-                except ValueError:
-                    continue
-                item = record.get("attachment") or {}
-                stamp = record.get("timestamp") or ""
-                if record.get("type") != "attachment" or stamp < since:
-                    continue
-                session = record.get("sessionId")
-                if item.get("type") == "hook_success" and item.get("hookEvent") == "SessionStart":
-                    source = str(item.get("hookName") or "").replace("SessionStart:", "")
-                    previous = last_start.get(session)
-                    if previous is None or previous[0] != source or seconds(stamp) - previous[1] > START_WINDOW_S:
-                        yield ("start", project, session, source, stamp, "")
-                    last_start[session] = (source, seconds(stamp))
-                if item.get("type") != "hook_additional_context":
-                    continue
-                content = item.get("content")
-                text = "\n".join(map(str, content)) if isinstance(content, list) else str(content or "")
-                if is_brief(text):
-                    via = source if item.get("hookEvent") == "SessionStart" else "owed"
-                    yield ("brief", project, session, via, stamp, text)
-
-
-def report_sizes(rows):
-    print(f"briefings {len(rows)}  chars {sum(len(row[4]) for row in rows)}")
-    groups = collections.defaultdict(list)
-    for project, _session, via, _at, text in rows:
-        groups[("source", via)].append(text)
-        groups[("project", project)].append(text)
-    for key in sorted(groups):
-        texts = groups[key]
-        sizes = sorted(len(text) for text in texts)
-        print(f"\n{key[0]} {key[1]}: n={len(texts)} total={sum(sizes)} median={int(statistics.median(sizes))} "
-              f"min={sizes[0]} max={sizes[-1]}")
-        for name in SEGMENTS:
-            lengths = [len(segment(text)[name]) for text in texts]
-            if any(lengths):
-                print(f"  {name:9s} median {int(statistics.median(lengths)):5d}  max {max(lengths):5d}")
-
-
-def report_delivery(starts, rows):
-    """Every start of a new context must be followed by a whole brief before the session's next start."""
-    by_session = collections.defaultdict(list)
-    for kind, project, session, source, at, text in sorted(starts + [("brief",) + row for row in rows],
-                                                          key=lambda event: event[4] or ""):
-        by_session[session].append((kind, source, text))
-    counted = collections.Counter()
-    for events in by_session.values():
-        for index, (kind, source, _text) in enumerate(events):
-            if kind != "start" or source not in NEW_CONTEXT:
-                continue
-            following = []
-            for later_kind, _later_source, later_text in events[index + 1:]:
-                if later_kind == "start":
-                    break
-                following.append(later_text)
-            whole = next((text for text in following if text.startswith(WHOLE)), None)
-            counted[(source, "starts")] += 1
-            counted[(source, "whole")] += whole is not None
-            counted[(source, "memories")] += whole is not None and "=== 方向记忆" in whole
-    print("\nnew-context starts and their whole brief (missing = no whole brief before the next start):")
-    for source in NEW_CONTEXT:
-        starts_n = counted[(source, "starts")]
-        print(f"  {source:8s} starts {starts_n:4d}  whole {counted[(source, 'whole')]:4d}  "
-              f"missing {starts_n - counted[(source, 'whole')]:4d}  with direction memories "
-              f"{counted[(source, 'memories')]:4d}")
-
-
-def main(argv):
-    since = argv[argv.index("--since") + 1] if "--since" in argv else ""
-    roots = [arg for arg in argv if arg not in ("--since", since)]
-    events = [event for root in roots for event in transcript_events(os.path.expanduser(root), since)]
-    starts = [event for event in events if event[0] == "start"]
-    rows = [event[1:] for event in events if event[0] == "brief"]
-    report_sizes(rows)
-    report_delivery(starts, rows)
-    # Copies alive in one context window: a compaction or /clear starts a new window.
-    by_session = collections.defaultdict(list)
-    for row in rows:
-        by_session[row[1]].append(row)
-    repeats = repeat_chars = 0
-    for session_rows in by_session.values():
-        first = True
-        for _project, _session, via, _at, text in sorted(session_rows, key=lambda row: row[3] or ""):
-            if not first and via not in ("compact", "clear"):
-                repeats += 1
-                repeat_chars += len(text)
-            first = False
-    print(f"\nsecond or later copy in one context window: {repeats} briefings, {repeat_chars} chars")
-
-
-if __name__ == "__main__":
-    main(sys.argv[1:])
-```
-
-整份与补发的开头收在 `WHOLE`、`PARTIAL` 与 `CHANGED` 里；以后再改简报的标题行，改这三处即可。
-
-Codex 侧的对照方法：在 `sessions/` 下的 rollout 里取 `type=response_item`、`payload.role=developer`、正文含 `[AI Team OS` 的消息，按是否含「Codex 适配已加载」「工具索引」「方向记忆」分类计数。

@@ -162,21 +162,24 @@ async def test_bucket_valid_chars_only_counts_valid(
 
 
 # ================================================================
-# 双 hook 方向记忆渲染函数（stdlib only，直接单测渲染逻辑）
+# 方向记忆渲染（hook_core 一处，启动简报、Codex 与子 agent 注入共用；stdlib only）
 # ================================================================
 
 
-def test_render_direction_memories_bootstrap_truncation() -> None:
-    """session_bootstrap 渲染：超预算按顺序截断并注明剩余条数."""
-    from aiteam.hooks.session_bootstrap import _render_direction_memories
+def _render(items: list, **options) -> list:
+    from aiteam.hooks.hook_core import render_direction_memories
 
+    return render_direction_memories(items, header="=== 方向记忆 ===", **options)
+
+
+def test_render_direction_memories_bootstrap_truncation() -> None:
+    """超预算按 API 给的顺序截断，并注明剩余条数."""
     items = [
         {"kind": "constraint", "content": "约" * 50},
         {"kind": "design", "content": "计" * 50},
         {"kind": "preference", "content": "偏" * 50},
     ]
-    lines = _render_direction_memories(items, budget=120)
-    text = "\n".join(lines)
+    text = "\n".join(_render(items, budget=120))
     assert "方向记忆" in text
     assert "约束/护栏" in text  # 高优先级先保留
     assert "另有" in text and "memory_list" in text  # 触发截断提示
@@ -184,21 +187,16 @@ def test_render_direction_memories_bootstrap_truncation() -> None:
 
 def test_render_direction_memories_empty() -> None:
     """空列表渲染为空（不注入噪声）."""
-    from aiteam.hooks.session_bootstrap import _render_direction_memories
-
-    assert _render_direction_memories([]) == []
+    assert _render([]) == []
 
 
 def test_render_direction_memories_subagent() -> None:
-    """inject_subagent_context 渲染：kind 标签 + 内容都在，全量放得下不截断."""
-    from aiteam.hooks.inject_subagent_context import _render_direction_memories
-
+    """子 agent 注入的写法（列表符号 "- "）：kind 标签 + 内容都在，全量放得下不截断."""
     items = [
         {"kind": "constraint", "content": "所有输出使用中文"},
         {"kind": "directive", "content": "完成即汇报"},
     ]
-    lines = _render_direction_memories(items)
-    text = "\n".join(lines)
+    text = "\n".join(_render(items, bullet="- "))
     assert "所有输出使用中文" in text
     assert "完成即汇报" in text
     assert "另有" not in text  # 未截断
@@ -207,28 +205,22 @@ def test_render_direction_memories_subagent() -> None:
 def test_injection_fuse_covers_full_storage_quota() -> None:
     """注入保险丝 ≥ 存储总配额（v2.1 单一轴）：存得下的必须传得到.
 
-    双 hook 是纯 stdlib 文件、常量各自定义，所以这里逐个对齐服务端配额之和——
-    保险丝掉到配额以下就意味着注入又回到"常态截断"，方向层继承再次被架空。
+    保险丝只在 hook_core 定义一次，各注入处共用；掉到配额以下就意味着注入又回到
+    "常态截断"，方向层继承再次被架空。
     """
     from aiteam.api.routes.memory import _DIRECTION_TOTAL_BUDGET
-    from aiteam.hooks.inject_subagent_context import (
-        _MEM_INJECT_FUSE as SUBAGENT_FUSE,
-    )
-    from aiteam.hooks.session_bootstrap import _MEM_INJECT_FUSE as BOOTSTRAP_FUSE
+    from aiteam.hooks.hook_core import MEMORY_INJECT_FUSE
 
-    assert SUBAGENT_FUSE == BOOTSTRAP_FUSE
-    assert SUBAGENT_FUSE >= _DIRECTION_TOTAL_BUDGET
+    assert MEMORY_INJECT_FUSE >= _DIRECTION_TOTAL_BUDGET
 
 
 def test_full_quota_direction_layer_injects_without_truncation() -> None:
     """满配额（3000 字）的方向层整体注入，不出现"另有 N 条"截断尾巴."""
-    from aiteam.hooks.inject_subagent_context import _render_direction_memories
-
     # 30 条 × 100 字 = 3000 字，正好是三桶配额之和
     items = [
         {"kind": "constraint", "content": f"条目{i:02d}" + "甲" * 95}
         for i in range(30)
     ]
-    text = "\n".join(_render_direction_memories(items))
+    text = "\n".join(_render(items))
     assert "另有" not in text
     assert "条目29" in text

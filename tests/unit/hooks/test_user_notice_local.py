@@ -338,81 +338,54 @@ def test_api_url_honours_the_environment_and_port_file(tmp_path, monkeypatch):
 
 
 # ---------------------------------------------------------------------------
-# Owed start (a session start that could not reach the API)
+# Owed start (a session start whose notices have not reached the ledger yet),
+# kept on the session record (docs/session-brief-slim-design.md §10.3); the
+# record's own rules are pinned in test_session_record.py
 # ---------------------------------------------------------------------------
 
 
-def test_an_owed_start_is_kept_per_host_and_session_and_settled_once(un):
-    un.mark_start_owed("cc", "s1", "startup")
-    un.mark_start_owed("codex", "s1", "resume")
-    assert un.start_owed("cc", "s1")["source"] == "startup"
-    assert un.start_owed("codex", "s1")["source"] == "resume"
-    assert un.start_owed("cc", "s2") is None and un.start_owed("cc", "") is None
-    un.mark_start_owed("cc", "s1", "compact")
-    assert un.start_owed("cc", "s1")["source"] == "compact", "a later start of the session replaces it"
-    assert un.claim_start_owed("cc", "s1") is True
-    assert un.claim_start_owed("cc", "s1") is False, "exactly one caller delivers it"
-    assert un.start_owed("cc", "s1") is None and un.start_owed("codex", "s1") is not None
-    un.mark_start_owed("cc", "", "startup")
-    assert not list((un.os_data_dir() / "start-owed").glob("cc.*.json")), "no session, nothing to owe"
+def test_an_owed_start_is_kept_per_host_and_session_and_the_higher_rank_stays(un):
+    un.begin_start("cc", "s1", "startup")
+    un.begin_start("codex", "s1", "resume")
+    assert un.current_start("cc", "s1")["source"] == "startup"
+    assert un.current_start("codex", "s1")["source"] == "resume"
+    assert un.current_start("cc", "s2") is None and un.current_start("cc", "") is None
+    un.begin_start("cc", "s1", "compact")
+    assert un.current_start("cc", "s1")["source"] == "startup", "startup's notices include compact's"
+    un.begin_start("codex", "s1", "clear")
+    assert un.current_start("codex", "s1")["source"] == "clear", "a higher rank replaces a lower one"
+    un.cancel_start("cc", "s1")
+    assert un.current_start("cc", "s1") is None and un.current_start("codex", "s1") is not None
+    records = sorted((un.os_data_dir() / "brief-state").iterdir())
+    un.begin_start("cc", "", "startup")
+    assert sorted((un.os_data_dir() / "brief-state").iterdir()) == records, "no session, nothing to owe"
 
 
 def test_only_a_start_that_launched_the_host_counts_as_starting_and_only_for_the_grace(un):
     now = 1_000_000.0
     for source in ("startup", "resume", "fork"):
-        assert un.still_starting({"source": source, "at": now}, now=now + un.STARTING_GRACE_S - 1)
-        assert not un.still_starting({"source": source, "at": now}, now=now + un.STARTING_GRACE_S)
-        assert not un.still_starting({"source": source, "at": now}, now=now - un.STARTING_GRACE_S), (
+        un.begin_start("cc", source, source)
+        start = un.current_start("cc", source)
+        assert start["starting"] is True
+        start = {**start, "at": now}
+        assert un.still_starting(start, now=now + un.STARTING_GRACE_S - 1)
+        assert not un.still_starting(start, now=now + un.STARTING_GRACE_S)
+        assert not un.still_starting(start, now=now - un.STARTING_GRACE_S), (
             "a clock set far back does not hold E01 off")
     for source in ("clear", "compact"):
-        assert not un.still_starting({"source": source, "at": now}, now=now)
+        un.begin_start("cc", source, source)
+        assert un.current_start("cc", source)["starting"] is False
+        assert not un.still_starting(un.current_start("cc", source))
 
 
-def test_a_damaged_or_foreign_owed_file_is_ignored_and_old_ones_are_swept(un):
-    un.mark_start_owed("cc", "s1", "startup")
-    (path,) = (un.os_data_dir() / "start-owed").glob("cc.*.json")
-    for bad in ("{", json.dumps({"session_id": "other", "source": "startup", "at": 1.0}),
-                json.dumps({"session_id": "s1", "source": "startup", "at": True})):
+def test_a_damaged_or_foreign_record_owes_no_start_and_old_ones_are_swept(un):
+    un.begin_start("cc", "s1", "startup")
+    (path,) = (un.os_data_dir() / "brief-state").glob("cc.*.json")
+    for bad in ("{", json.dumps({"v": 2, "session_id": "other", "gen": 1, "start": {"source": "startup"}}),
+                json.dumps({"v": 2, "session_id": "s1", "gen": True})):
         path.write_text(bad, encoding="utf-8")
-        assert un.start_owed("cc", "s1") is None
+        assert un.current_start("cc", "s1") is None
     stale = time.time() - 8 * 24 * 3600
     os.utime(path, (stale, stale))
-    un.mark_start_owed("cc", "s2", "startup")
-    assert not path.exists(), "a week-old owed start of a session that never prompted is dropped"
-
-
-def test_an_owed_start_that_keeps_running_out_of_time_is_held_never_dropped(un):
-    un.mark_start_owed("cc", "s1", "startup")
-    for _ in range(un.OWED_ATTEMPTS - 1):
-        assert un.miss_start_owed("cc", "s1") is False
-        assert un.start_owed("cc", "s1") is not None
-    assert un.miss_start_owed("cc", "s1") is True
-    assert un.start_owed("cc", "s1") is None, "later prompts are ordinary ones meanwhile"
-    path = un._owed_path("cc", "s1")
-    record = json.loads(path.read_text(encoding="utf-8"))
-    assert record["held_until"] > time.time(), "held for OWED_RETRY_S, still on disk"
-    path.write_text(json.dumps({**record, "held_until": time.time() - 1}), encoding="utf-8")
-    assert un.start_owed("cc", "s1") == {"source": "startup", "at": record["at"]}, "tried again after the hold"
-    assert un.miss_start_owed("cc", "s1") is True, "one more miss holds it again"
-    un.mark_start_owed("cc", "s1", "compact")
-    assert un.miss_start_owed("cc", "s1") is (un.OWED_ATTEMPTS == 1), "a new start owes afresh"
-
-
-def test_a_taken_owed_start_is_settled_or_given_back(un):
-    un.mark_start_owed("cc", "s1", "startup")
-    taken = un.take_start_owed("cc", "s1")
-    assert taken is not None and un.take_start_owed("cc", "s1") is None, "one taker"
-    assert un.start_owed("cc", "s1") is None
-    un.return_taken_owed(taken)
-    assert un.start_owed("cc", "s1")["source"] == "startup", "given back when the output failed"
-    un.settle_taken_owed(un.take_start_owed("cc", "s1"))
-    assert un.start_owed("cc", "s1") is None and not list(un._owed_path("cc", "s1").parent.iterdir())
-
-
-def test_a_taken_owed_start_whose_hook_died_is_owed_again(un):
-    un.mark_start_owed("cc", "s1", "resume")
-    taken = un.take_start_owed("cc", "s1")
-    assert un.start_owed("cc", "s1") is None, "being delivered"
-    stale = time.time() - un._TAKEN_STALE_S - 1
-    os.utime(taken, (stale, stale))
-    assert un.start_owed("cc", "s1")["source"] == "resume"
+    un.begin_start("cc", "s2", "startup")
+    assert not path.exists(), "a record not written for a week is dropped by the next write"

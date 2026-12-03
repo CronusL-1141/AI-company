@@ -71,7 +71,7 @@ workflow 详情页由三部分组成：顶部总量（token、工具调用、时
 | 上下文水位 | `agents.ctx_pct` | Claude Code 509/518，Codex 0/676 |
 | 工具失败 | `agent_activities.status` | 14 天 1874 条失败记录 |
 | Leader 泳道 | Leader 行自己的活动、四层用量 | 活动 100%；用量 150/154 |
-| 上下文压缩标记 | `session.compact_checkpoint` 事件 | 14 天 112 条，8 个会话 |
+| 上下文压缩标记 | `session.compact_completed` 事件（PostCompact） | 每次压缩完成记一条；检查点事件 `session.compact_checkpoint` 已随检查点下线（任务 96b711b2），旧事件保留 |
 
 ### 4.2 能恢复，但现在是从文本里抠出来的
 

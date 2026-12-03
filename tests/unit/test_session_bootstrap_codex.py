@@ -6,6 +6,7 @@ import importlib.util
 import io
 import json
 import sys
+import urllib.request
 from pathlib import Path
 
 import pytest
@@ -32,6 +33,8 @@ def _response(notice, **fields):
 
 @pytest.fixture
 def setup(monkeypatch):
+    # The brief's requests are not stubbed: a refused port, never an API the shell points at.
+    monkeypatch.setenv("AITEAM_API_URL", "http://127.0.0.1:9")
     module = _module()
     notice = sys.modules["user_notice"]
     monkeypatch.setattr(module, "_get", lambda *args, **kwargs: {"status": "ok"})
@@ -87,8 +90,13 @@ def test_unavailable_ledger_preserves_model_index_without_old_release_calls(setu
 def _offline(module, notice, monkeypatch, calls: list) -> None:
     monkeypatch.setattr(notice, "fetch_pending", lambda *args, **kwargs: calls.append(args) or None)
     monkeypatch.setattr(notice, "last_failure", lambda: "unreachable")
-    monkeypatch.setattr(module.time, "sleep", lambda duration: None)
+    monkeypatch.setattr(notice.time, "sleep", lambda duration: None)
     monkeypatch.setattr(module, "_get", lambda *args, **kwargs: None)
+
+
+def _owed(notice, session_id: str):
+    """The start this session's record still owes, or None."""
+    return notice.current_start("codex", session_id)
 
 
 @pytest.mark.parametrize(("source", "catalog_id"), [
@@ -106,7 +114,7 @@ def test_api_down_retries_and_uses_local_catalog_once(setup, monkeypatch, capsys
     assert document["systemMessage"] == expected
     assert note in document["hookSpecificOutput"]["additionalContext"]
     assert "api_unreachable" in error
-    assert notice.start_owed("codex", "offline")["source"] == source
+    assert _owed(notice, "offline")["source"] == source
     notice._WROTE_DOCUMENT = False
     repeated, _ = _run(module, monkeypatch, capsys, source=source, session_id="offline")
     assert "systemMessage" not in repeated
@@ -121,30 +129,21 @@ def test_start_says_nothing_more_after_the_same_turn_prompt_said_e01(setup, monk
                               key="api_down")
     document, _ = _run(module, monkeypatch, capsys, source="startup", session_id="turn")
     assert "systemMessage" not in document
-    assert notice.start_owed("codex", "turn") is not None
+    assert _owed(notice, "turn") is not None
 
 
-def test_a_start_that_reaches_the_api_settles_an_owed_one(setup, monkeypatch, capsys):
+@pytest.mark.parametrize(("owed", "later", "settled"), [
+    ("resume", "startup", True), ("resume", "resume", True), ("startup", "resume", False),
+], ids=["resume-then-startup", "resume-then-resume", "startup-then-resume"])
+def test_a_start_that_reaches_the_api_settles_an_owed_one_of_no_higher_rank(
+        setup, monkeypatch, capsys, owed, later, settled):
+    """A startup's notices include a resume's; a resume's do not include a startup's."""
     module, notice = setup
-    notice.mark_start_owed("codex", "s", "startup")
+    notice.begin_start("codex", "s", owed)
     monkeypatch.setattr(notice, "fetch_pending", lambda *args, **kwargs: _response(
         notice, language="en", user_text="", model_text="", delivery_ids=[]))
-    _run(module, monkeypatch, capsys, source="resume", session_id="s")
-    assert notice.start_owed("codex", "s") is None
-
-
-def test_owed_output_is_the_reachable_start_without_the_index(setup, monkeypatch, capsys):
-    """What the prompt delivers for an owed start is what a reachable start adds to one that
-    could not reach the API: the reachable context line and the notices."""
-    module, notice = setup
-    pending = _response(notice, language="en", user_text="[AI Team OS] LINE", model_text="NOTE",
-                        delivery_ids=["d-1"])
-    monkeypatch.setattr(module, "_tool_index", lambda payload, language="": "")
-    monkeypatch.setattr(notice, "fetch_pending", lambda *args, **kwargs: pending)
-    reachable, _ = _run(module, monkeypatch, capsys, source="startup", session_id="warm")
-    assert module.owed_output(pending) == (
-        reachable["systemMessage"], reachable["hookSpecificOutput"]["additionalContext"], ["d-1"],
-    )
+    _run(module, monkeypatch, capsys, source=later, session_id="s")
+    assert (_owed(notice, "s") is None) is settled
 
 
 def test_child_keeps_model_index_without_claiming_leader_notices(setup, monkeypatch, capsys):
@@ -153,6 +152,34 @@ def test_child_keeps_model_index_without_claiming_leader_notices(setup, monkeypa
     document, _ = _run(module, monkeypatch, capsys, agent_id="child", agent_type="worker")
     assert "MODEL_TOOL_INDEX" in document["hookSpecificOutput"]["additionalContext"]
     assert "systemMessage" not in document
+
+
+class _Answer(io.BytesIO):
+    """An HTTP answer as urlopen hands it over (a context manager to read)."""
+
+
+def test_the_brief_asks_where_the_ledger_asks(setup, monkeypatch, capsys):
+    """The session's placement and its memories go to notice.api_url(), the ledger's target.
+
+    That target is pinned for tests to a refused port; asked anywhere else (the
+    default port), a unit test would reach a real service running on the machine.
+    """
+    module, notice = setup
+    asked = []
+
+    def answer(request, timeout=None):
+        url = request.full_url
+        asked.append(url)
+        found = {"project_id": "p1"} if url.endswith("/api/context/resolve") else {"success": True, "data": []}
+        return _Answer(json.dumps(found).encode("utf-8"))
+
+    monkeypatch.delenv("AITEAM_API_URL", raising=False)
+    monkeypatch.setattr(urllib.request, "urlopen", answer)
+    monkeypatch.setattr(notice, "fetch_pending", lambda *args, **kwargs: None)
+    monkeypatch.setattr(notice, "last_failure", lambda: "error")  # no ledger answer: the start locates itself
+    _run(module, monkeypatch, capsys, source="startup", session_id="s-where", cwd="/w")
+    assert [url.split(notice.api_url(), 1)[-1] for url in asked] == ["/api/context/resolve", "/api/memories"]
+    assert all(url.startswith(notice.api_url() + "/") for url in asked), asked
 
 
 def test_health_probe_accepts_non_ascii_cwd_without_project_header(monkeypatch):

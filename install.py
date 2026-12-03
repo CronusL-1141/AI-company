@@ -259,10 +259,11 @@ HOOK_SURFACE: list[tuple[str, str, list[tuple[str, str, int]]]] = [
     ("PreCompact", "", [
         ("pre_compact_save.py", "", 10),
     ]),
-    # 与 PreCompact 配对：压缩真的完成了（PreCompact 触发后压缩仍可能取消），
-    # 检查点据此收口。
+    # 与 PreCompact 配对：压缩真的完成了（PreCompact 触发后压缩仍可能取消）。
+    # send_event 让服务端对账；pre_compact_save 在 compact 启动没跑时为会话记录换代。
     ("PostCompact", "", [
         ("send_event.py", "PostCompact", 5),
+        ("pre_compact_save.py", "PostCompact", 10),
     ]),
     # 隔离工作区的消失。只挂 WorktreeRemove（观测型）——WorktreeCreate 是
     # CC 的"接管型"hook：注册即替代默认 git 创建逻辑，必须返回 worktree 路径，

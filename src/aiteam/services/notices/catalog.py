@@ -1143,6 +1143,42 @@ CATALOG_ENTRIES: tuple[CatalogEntry, ...] = (
             ),
         },
     ),
+    # E34: the notice ledger failed twice across prompts (timeouts, resets, errors). Prompts only:
+    # a first failure stays quiet and the next prompt tries again (docs/session-brief-slim-design.md §10.3.5).
+    CatalogEntry(
+        id="notices_delayed",
+        kind=NoticeKind.STATUS, severity=NoticeSeverity.INFO,
+        hosts=frozenset({"cc", "codex"}), render_at=frozenset({"local"}),
+        dedup="per_session", clear="auto", params={}, local=True,
+        variants={"": _t(
+            "OS 提示暂时取不到，会在后续消息里补发",
+            "OS notices cannot be fetched right now; they will be added with a later message",
+            "OS 的提示账本连续取不到（超时、连接重置或出错）。欠下的启动提示与本条消息的提示会随之后的"
+            "消息补发，不必马上重启服务；反复出现时可调用 os_health_check，或请用户运行 /os-doctor 查原因。",
+            "The OS notice ledger failed repeatedly (timeouts, connection resets or errors). The start "
+            "notices still owed and this message's notices follow with later messages, so there is no "
+            "need to restart the service right away. If it keeps happening, call os_health_check or ask "
+            "the user to run /os-doctor.",
+        )},
+    ),
+    # E35: the start brief (Claude Code: head and direction memories; Codex: direction memories)
+    # is still owed after failing twice across prompts. Prompts only, like E34.
+    CatalogEntry(
+        id="context_delayed",
+        kind=NoticeKind.STATUS, severity=NoticeSeverity.INFO,
+        hosts=frozenset({"cc", "codex"}), render_at=frozenset({"local"}),
+        dedup="per_session", clear="auto", params={}, local=True,
+        variants={"": _t(
+            "方向记忆等启动简报内容暂时没送到，会在后续消息里继续补发",
+            "Team direction memories and other start brief content have not arrived yet; later "
+            "messages keep adding them",
+            "OS 的方向记忆连续取不到，当前上下文可能缺这些约束；系统会继续补发。补到之前，做涉及团队约定的"
+            "决定前先用 memory_search 或 memory_list 核对。",
+            "The OS direction memories failed repeatedly, so this context may lack those rules; delivery keeps "
+            "retrying. Until they arrive, check with memory_search or memory_list before a decision that "
+            "depends on team conventions.",
+        )},
+    ),
 )
 
 

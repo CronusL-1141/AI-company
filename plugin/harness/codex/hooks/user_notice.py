@@ -39,6 +39,7 @@ loads it to explain that the interpreter is too old.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import importlib.util
 import json
@@ -49,6 +50,12 @@ import time
 import unicodedata
 import uuid
 from pathlib import Path
+from typing import NamedTuple
+
+try:
+    import fcntl
+except ImportError:  # Windows: no flock, the session record is written without the folder lock
+    fcntl = None
 
 PREFIX = "[AI Team OS] "
 MAX_COLUMNS = 160
@@ -842,6 +849,60 @@ LOCAL_CATALOG = {
             },
         },
     },
+    "notices_delayed": {
+        "kind": "status",
+        "frame": "notice",
+        "params": {},
+        "tail_params": (),
+        "variants": {
+            "": {
+                "user": {
+                    "zh": "OS 提示暂时取不到，会在后续消息里补发",
+                    "en": "OS notices cannot be fetched right now; they will be added with a later message",
+                },
+                "model": {
+                    "zh": (
+                        "OS 的提示账本连续取不到（超时、连接重置或出错）。欠下的启动提示与本条消息的提示会随之后的"
+                        "消息补发，不必马上重启服务；反复出现时可调用 os_health_check，或请用户运行 /os-doctor 查原因。"
+                    ),
+                    "en": (
+                        "The OS notice ledger failed repeatedly (timeouts, connection resets or errors). The start "
+                        "notices still owed and this message's notices follow with later messages, so there is no "
+                        "need to restart the service right away. If it keeps happening, call os_health_check or ask "
+                        "the user to run /os-doctor."
+                    ),
+                },
+            },
+        },
+    },
+    "context_delayed": {
+        "kind": "status",
+        "frame": "notice",
+        "params": {},
+        "tail_params": (),
+        "variants": {
+            "": {
+                "user": {
+                    "zh": "方向记忆等启动简报内容暂时没送到，会在后续消息里继续补发",
+                    "en": (
+                        "Team direction memories and other start brief content have not arrived yet; later "
+                        "messages keep adding them"
+                    ),
+                },
+                "model": {
+                    "zh": (
+                        "OS 的方向记忆连续取不到，当前上下文可能缺这些约束；系统会继续补发。补到之前，做涉及团队约定的"
+                        "决定前先用 memory_search 或 memory_list 核对。"
+                    ),
+                    "en": (
+                        "The OS direction memories failed repeatedly, so this context may lack those rules; delivery "
+                        "keeps retrying. Until they arrive, check with memory_search or memory_list before a decision "
+                        "that depends on team conventions."
+                    ),
+                },
+            },
+        },
+    },
 
 }
 
@@ -1127,14 +1188,32 @@ def _valid_line(line: str) -> str:
 # ---------------------------------------------------------------------------
 
 
+class Emitted(int):
+    """What ``emit`` did: the stdout characters written (an int, for the invocation audits) and
+    ``state``: "written", "empty" (nothing to write: no field survived, which is no failure) or
+    "failed" (the document could not be written)."""
+
+    state: str
+
+    def __new__(cls, chars: int, state: str) -> Emitted:
+        value = super().__new__(cls, chars)
+        value.state = state
+        return value
+
+    @property
+    def delivered(self) -> bool:
+        """The output reached the host, or there was nothing to put out."""
+        return self.state != "failed"
+
+
 def emit(host: str, event: str, *, user_text: str = "", model_text: str = "",
-         extra: dict | None = None, delivery_ids: list | tuple | None = None) -> int:
+         extra: dict | None = None, delivery_ids: list | tuple | None = None) -> Emitted:
     """Write this hook's one stdout JSON document. Nothing at all when there is nothing to say.
 
     Invalid user lines are dropped (with a stderr diagnostic), never raised. When
     every line survived, ``delivery_ids`` are recorded as written so the next
-    fetch reports them to the ledger. Return the number of stdout characters
-    actually written, for the Codex invocation audit (zero on silence/failure).
+    fetch reports them to the ledger. Returns the number of stdout characters
+    actually written (zero on silence or failure) with what became of the document.
     """
     global _WROTE_DOCUMENT
     try:
@@ -1216,10 +1295,10 @@ def emit(host: str, event: str, *, user_text: str = "", model_text: str = "",
             if specific:
                 doc["hookSpecificOutput"] = {"hookEventName": event, **specific}
         if not doc:
-            return 0
+            return Emitted(0, "empty")
         if _WROTE_DOCUMENT:
             _diag("a second output document in one hook run was dropped")
-            return 0
+            return Emitted(0, "failed")
         data = json.dumps(doc, ensure_ascii=False)
         try:
             sys.stdout.reconfigure(encoding="utf-8")  # type: ignore[union-attr]
@@ -1234,10 +1313,10 @@ def emit(host: str, event: str, *, user_text: str = "", model_text: str = "",
             _diag("codex multiple delivery ids are ambiguous; not recorded as emitted")
         if delivery_ids and delivered:
             record_local(host, "emitted", delivery_ids=[str(i) for i in delivery_ids][:50], event=event)
-        return len(data)
+        return Emitted(len(data), "written")
     except Exception as exc:  # a notice must never break its hook
         _diag(f"emit failed: {exc}")
-        return 0
+        return Emitted(0, "failed")
 
 
 # ---------------------------------------------------------------------------
@@ -1487,13 +1566,33 @@ def _api_up(host: str) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Owed start: a session start that could not reach the API
+# Session record: what this session's current context holds, and what it is still owed
 # ---------------------------------------------------------------------------
+
+# A start owes its context two things (docs/session-brief-slim-design.md §10.3): N, the
+# ledger notices of that start, and B, the brief (Claude Code: the brief head and the
+# direction memories; Codex: the direction memories). Nothing records what is owed; it
+# follows from what the record says reached the context. One record per session and
+# host folder:
+#   {"v", "session_id", "gen", "at", "project", "memories", "recheck", "start",
+#    "compacting", "misses": {"ledger", "brief"}, "hold_until", "busy"}
+# ``gen`` and ``at`` name the context (context_gen); opening one empties what the brief
+# put in it and keeps what is owed and counted. ``start`` is a start still owed its
+# notices ({"source", "at", "starting"}); ``busy`` the hook delivering what is owed
+# ({"by", "at"}, void after BUSY_S). Every write goes through _change_brief, a
+# compare-and-swap that decides again on the record it replaces, so generations only
+# move forward (docs/user-notice-design.md §17.8). A record of another version or
+# session is no record, and no record owes B: sending twice costs characters, never
+# sending loses rules. Files not written for _BRIEF_MAX_AGE_S are dropped by the next write.
+BRIEF_RECORD_VERSION = 2
+_BRIEF_FOLDER = "brief-state"
+_BRIEF_MAX_AGE_S = 7 * 24 * 3600
+# Reads of a record that keeps changing under a writer before it gives up.
+_BRIEF_WRITE_ATTEMPTS = 5
 
 # Starts that launch the host process. Its MCP server brings the API up a few
 # seconds after the start hook runs, so an unreachable API is most likely still
-# starting. /clear and compaction keep their original source; their owed
-# record grants the same finite grace only after verifying a live API listener.
+# starting. /clear and compaction count as starting only with a live API listener.
 STARTING_SOURCES = frozenset({"startup", "resume", "fork"})
 # How long after such a start an unreachable API still counts as starting. The
 # MCP server's longest path to a running API (aiteam.mcp._autostart): its own
@@ -1502,18 +1601,29 @@ STARTING_SOURCES = frozenset({"startup", "resume", "fork"})
 # names, then up to 10s for the one it spawns: about 47s, 60s with margin.
 # The cost: when the API really is down, E01 waits this long after the start.
 STARTING_GRACE_S = 60.0
-# Prompts that may run out of time delivering the owed start (a slow API) before
-# it is put on hold, so a slow API costs that many slow prompts, not every prompt.
-OWED_ATTEMPTS = 2
-# An owed start on hold is tried again after this long. It is never dropped for
-# being slow: what it owes may be the only copy of the direction memories in this
-# context. While on hold, start_owed answers None, as for a settled start.
-OWED_RETRY_S = 120.0
-# Owed starts of sessions that never sent a prompt are dropped after this long.
-_OWED_MAX_AGE_S = 7 * 24 * 3600
-# A taken owed start (being delivered) whose hook died before settling it is owed
-# again after this long; any hook that delivers one is long gone by then.
-_TAKEN_STALE_S = 30.0
+# Starts whose context holds nothing of the brief yet. A resume keeps its context.
+NEW_CONTEXT_SOURCES = frozenset({"startup", "clear", "compact", "fork"})
+# A start's notices include those of every lower-ranked source: entries shown on some
+# sources only are shown on startup and clear (unregistered_dir) or startup alone
+# (feedback_intro). A test pins this table to the catalog's start_sources.
+SOURCE_RANK = {"startup": 2, "clear": 1, "resume": 0, "compact": 0, "fork": 0}
+# A hook delivering what is owed holds ``busy`` this long at most; past it the next
+# prompt delivers. The host kills a start hook at 15s and a prompt hook at 5s or 3s.
+BUSY_S = 20.0
+# From the second failed brief delivery on, prompts stop trying it for this long.
+BRIEF_HOLD_S = 120.0
+# Failures, counted across prompts, before E34 or E35 tells the user.
+MISSES_TO_SAY = 2
+
+# What became of one item this hook asked for (§10.3.3).
+FETCHED, ERROR, REFUSED, NOT_TRIED = "fetched", "error", "refused", "not_tried"
+# The event of a prompt hook in decide; a start passes its source.
+PROMPT = "prompt"
+# The events of the compaction hooks (Claude Code): they move the record and send nothing.
+PRE_COMPACT, POST_COMPACT = "PreCompact", "PostCompact"
+COMPACTION_EVENTS = frozenset({PRE_COMPACT, POST_COMPACT})
+# What a hook sends of B.
+WHOLE, MISSING, CHANGED = "whole", "missing", "changed"
 
 
 def _session_key(host: str, session_id: str) -> str:
@@ -1548,38 +1658,44 @@ def _open_session_folder(path: Path, max_age_s: float, now: float) -> None:
             pass
 
 
-def _write_temporary(path: Path, data: dict) -> Path:
-    """``data`` in a temporary file next to ``path``, for one rename onto it. Raises OSError."""
-    temporary = path.with_name(f"{path.name}.{os.getpid()}.tmp")
-    temporary.write_text(json.dumps(data), encoding="utf-8")
-    return temporary
-
-
-def _replace_json(path: Path, data: dict) -> None:
-    """Write ``data`` atomically: a temporary file next to ``path``, then one rename. Raises OSError."""
-    os.replace(_write_temporary(path, data), path)
-
-
 def _file_identity(stat: os.stat_result) -> tuple[int, int, int]:
     return (stat.st_ino, stat.st_mtime_ns, stat.st_size)
+
+
+@contextlib.contextmanager
+def _folder_locked(folder: Path):
+    """Hold the kernel lock of ``folder`` itself: no lock file, and the kernel drops it when the process ends."""
+    if fcntl is None:
+        yield
+        return
+    handle = os.open(folder, os.O_RDONLY)
+    try:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(handle)  # closing the descriptor releases the lock
 
 
 def _replace_if_unchanged(path: Path, data: dict, expect: tuple[int, int, int] | None) -> bool:
     """Write ``data`` atomically, only while the file at ``path`` is still ``expect`` (None: still absent).
 
-    Compare-and-swap as in branch_claim.py: the temporary file is written first,
-    then the identity compared and the file renamed onto ``path``. Raises OSError.
+    The temporary file is written first; the identity compare and the rename onto
+    ``path`` then run under the folder's lock, so no other writer lands between
+    them (unlocked, a rename takes tens of microseconds and concurrent writers lost
+    a third of their writes). Without flock (Windows) the two run unlocked. Raises OSError.
     """
-    temporary = _write_temporary(path, data)
+    temporary = path.with_name(f"{path.name}.{os.getpid()}.{os.urandom(4).hex()}.tmp")  # one per writer, threads too
+    temporary.write_text(json.dumps(data), encoding="utf-8")
     try:
-        try:
-            current = _file_identity(os.stat(path))
-        except FileNotFoundError:
-            current = None
-        if current != expect:
-            return False
-        os.replace(temporary, path)
-        return True
+        with _folder_locked(path.parent):
+            try:
+                current = _file_identity(os.stat(path))
+            except FileNotFoundError:
+                current = None
+            if current != expect:
+                return False
+            os.replace(temporary, path)
+            return True
     finally:
         try:
             temporary.unlink()
@@ -1587,213 +1703,124 @@ def _replace_if_unchanged(path: Path, data: dict, expect: tuple[int, int, int] |
             pass  # renamed onto path
 
 
-def _own_object(data: object, session_id: str) -> dict | None:
-    return data if isinstance(data, dict) and data.get("session_id") == session_id else None
+class Record(NamedTuple):
+    """A session record as read. ``usable`` False: no record (``gen`` is what was read, for the next one)."""
+
+    usable: bool
+    gen: int
+    at: float | None = None
+    project: str | None = None
+    memories: str | None = None
+    recheck: bool = False
+    start: dict | None = None
+    compacting: int | None = None
+    ledger_misses: int = 0
+    brief_misses: int = 0
+    hold_until: float | None = None
+    busy: dict | None = None
 
 
-def _read_object(path: Path, session_id: str) -> dict | None:
-    """The object in ``path`` when it is ``session_id``'s; None when missing, unreadable or another session's."""
-    try:
-        return _own_object(json.loads(path.read_text(encoding="utf-8")), session_id)
-    except (OSError, UnicodeError, ValueError):
+def _number(value: object) -> float | None:
+    return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+
+
+def _integer(value: object) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def _text_or_none(value: object) -> str | None:
+    return value if isinstance(value, str) else None
+
+
+def _start_entry(value: object) -> dict | None:
+    if not isinstance(value, dict) or value.get("source") not in SOURCE_RANK:
         return None
+    at = _number(value.get("at"))
+    return None if at is None else {"source": value["source"], "at": at, "starting": value.get("starting") is True}
 
 
-_OWED_FOLDER = "start-owed"
+def _busy_entry(value: object) -> dict | None:
+    if not isinstance(value, dict) or not isinstance(value.get("by"), str):
+        return None
+    at = _number(value.get("at"))
+    return None if at is None else {"by": value["by"], "at": at}
 
 
-def _owed_path(host: str, session_id: str) -> Path:
-    return _session_file(_OWED_FOLDER, host, session_id)
+def _parse_record(data: object, session_id: str) -> Record:
+    """The record in a file's JSON; unusable unless version 2, this session's and with a generation."""
+    gen = _integer(data.get("gen")) if isinstance(data, dict) else None
+    if gen is None or data.get("v") != BRIEF_RECORD_VERSION or data.get("session_id") != session_id:
+        return Record(False, gen or 0)
+    misses = data.get("misses") if isinstance(data.get("misses"), dict) else {}
+    return Record(
+        True, gen, _number(data.get("at")), _text_or_none(data.get("project")),
+        _text_or_none(data.get("memories")), data.get("recheck") is True, _start_entry(data.get("start")),
+        _integer(data.get("compacting")), max(_integer(misses.get("ledger")) or 0, 0),
+        max(_integer(misses.get("brief")) or 0, 0), _number(data.get("hold_until")), _busy_entry(data.get("busy")),
+    )
 
 
-def mark_start_owed(host: str, session_id: str, source: str, *, grace: bool = False,
-                    fill: bool = False) -> None:
-    """Record that this session's start is owed to the next prompt. Never raises.
+def _record_json(record: Record, session_id: str) -> dict:
+    return {
+        "v": BRIEF_RECORD_VERSION, "session_id": session_id, "gen": record.gen, "at": record.at,
+        "project": record.project, "memories": record.memories, "recheck": record.recheck,
+        "start": record.start, "compacting": record.compacting,
+        "misses": {"ledger": record.ledger_misses, "brief": record.brief_misses},
+        "hold_until": record.hold_until, "busy": record.busy,
+    }
 
-    One file per session, replaced by a later start of the same session.
-    ``grace`` is evidence from the start's local listener probe, not a new source
-    or a sliding deadline: prompt attempts must retain this start's timestamp.
-    ``fill``: the start reached the API and showed what it could; only brief
-    sections it could not fetch are owed, never the start's notices again.
+
+def _opened(record: Record, now: float) -> Record:
+    """A generation opened now: nothing of the brief in it yet, no compaction of it; what is owed and counted stays."""
+    return record._replace(usable=True, gen=record.gen + 1, at=now, project=None, memories=None, recheck=False,
+                           compacting=None)
+
+
+def _usable(record: Record, now: float) -> Record:
+    """The record a write leaves: written over no record, it opens a generation (§10.3.2)."""
+    return record if record.usable else _opened(record, now)
+
+
+def _merged_start(held: dict | None, source: str, at: float, starting: bool) -> dict:
+    """The start owed once a start of ``source`` at ``at`` joins: the higher rank stays, at equal rank the later."""
+    if held is not None and (SOURCE_RANK[held["source"]], held["at"]) > (SOURCE_RANK[source], at):
+        return held
+    return {"source": source, "at": at, "starting": starting}
+
+
+def _free_for(record: Record, me: str, now: float) -> bool:
+    """Is ``busy`` free for this hook: nobody's, its own, or void (either side of its time)?"""
+    busy = record.busy
+    return busy is None or busy["by"] == me or abs(now - busy["at"]) >= BUSY_S
+
+
+def owes_brief(host: str, record: Record, now: float, *, prompt: bool) -> bool:
+    """Is B owed: no record, no brief head (Claude Code), no memories, or memories to compare again?
+
+    A prompt does not owe it while the brief is on hold after failures.
     """
-    if not session_id:
-        return
-    try:
-        path = _owed_path(host, session_id)
-        now = time.time()
-        _open_session_folder(path, _OWED_MAX_AGE_S, now)
-        data = {"session_id": session_id, "source": source, "at": now}
-        if grace:
-            data["grace"] = True
-        if fill:
-            data["fill"] = True
-        _replace_json(path, data)
-    except OSError as exc:
-        _diag(f"owed start not recorded: {exc}")
+    if prompt and record.hold_until is not None and now < record.hold_until:
+        return False
+    return (not record.usable or (host == "cc" and record.project is None) or record.memories is None
+            or record.recheck)
 
 
-def _recover_taken(path: Path) -> None:
-    """Owe again a start whose delivery died after taking it (a taken file older than _TAKEN_STALE_S)."""
-    try:
-        for taken in path.parent.glob(f"{path.name}.taken.*"):
-            if time.time() - taken.stat().st_mtime > _TAKEN_STALE_S and not path.exists():
-                os.replace(taken, path)
-    except OSError:
-        pass
-
-
-def start_owed(host: str, session_id: str) -> dict | None:
-    """This session's owed start as {"source", "at"} (plus "grace", "fill"), or None.
-
-    None too while the start is on hold after slow prompts (OWED_RETRY_S).
-    """
-    if not session_id:
-        return None
-    try:
-        path = _owed_path(host, session_id)
-    except OSError:
-        return None
-    _recover_taken(path)
-    data = _read_object(path, session_id)
-    if data is None:
-        return None
-    source, at = data.get("source"), data.get("at")
-    if not isinstance(source, str) or isinstance(at, bool) or not isinstance(at, (int, float)):
-        return None
-    held_until = data.get("held_until")
-    if isinstance(held_until, (int, float)) and not isinstance(held_until, bool) and time.time() < held_until:
-        return None
-    owed = {"source": source, "at": float(at)}
-    for flag in ("grace", "fill"):
-        if data.get(flag) is True:
-            owed[flag] = True
-    return owed
-
-
-def still_starting(owed: dict, now: float | None = None) -> bool:
+def still_starting(start: dict | None, now: float | None = None) -> bool:
     """Does an unreachable API still count as starting for this owed start?
 
     Either side of the start: a clock set back after a boot does not hold E01 off for longer.
     """
-    age = (time.time() if now is None else now) - owed["at"]
-    return (owed["source"] in STARTING_SOURCES or owed.get("grace") is True) and abs(age) < STARTING_GRACE_S
-
-
-def claim_start_owed(host: str, session_id: str) -> bool:
-    """Settle the owed start outright: True for exactly one caller.
-
-    For a start whose own output delivered it, and for cancelling it. A prompt
-    that delivers an owed start takes it first (take_start_owed) and settles it
-    only once its output is written.
-    """
-    if not session_id:
+    if start is None or start.get("starting") is not True:
         return False
-    try:
-        _owed_path(host, session_id).unlink()
-        return True
-    except OSError:
-        return False
-
-
-def take_start_owed(host: str, session_id: str) -> Path | None:
-    """Take the owed start for delivery: the taken file for exactly one caller, else None. Never raises.
-
-    Settle it (settle_taken_owed) once the output is written; give it back
-    (return_taken_owed) when the output failed. A hook that dies holding it is
-    owed again after _TAKEN_STALE_S.
-    """
-    if not session_id:
-        return None
-    try:
-        path = _owed_path(host, session_id)
-        taken = path.with_name(f"{path.name}.taken.{os.getpid()}")
-        os.rename(path, taken)
-        os.utime(taken)
-        return taken
-    except OSError:
-        return None
-
-
-def settle_taken_owed(taken: Path) -> None:
-    try:
-        taken.unlink()
-    except OSError:
-        pass
-
-
-def return_taken_owed(taken: Path) -> None:
-    """Owe a taken start again, unless a later start of the session is owed by now. Never raises."""
-    try:
-        original = taken.with_name(taken.name.split(".taken.", 1)[0])
-        if original.exists():
-            taken.unlink()
-        else:
-            os.replace(taken, original)
-    except OSError as exc:
-        _diag(f"owed start not given back: {exc}")
-
-
-def miss_start_owed(host: str, session_id: str) -> bool:
-    """Count a prompt that ran out of time (or got only part) delivering the owed start.
-
-    The OWED_ATTEMPTS-th miss puts the start on hold for OWED_RETRY_S (True):
-    later prompts are ordinary ones until then, and a single miss after the hold
-    puts it on hold again. It is never dropped. Never raises.
-    """
-    try:
-        path = _owed_path(host, session_id)
-        data = _read_object(path, session_id)
-        if data is None:
-            return False
-        attempts = data.get("attempts", 0)
-        attempts = (attempts if isinstance(attempts, int) and not isinstance(attempts, bool) else 0) + 1
-        held = attempts >= OWED_ATTEMPTS
-        data["attempts"] = attempts
-        if held:
-            data["held_until"] = time.time() + OWED_RETRY_S
-            _diag(f"owed start on hold for {OWED_RETRY_S:.0f}s: {attempts} prompts could not deliver it")
-        _replace_json(path, data)
-        return held
-    except OSError as exc:
-        _diag(f"owed start miss not recorded: {exc}")
-    return False
-
-
-# ---------------------------------------------------------------------------
-# Brief record: what this session's current context holds of the start brief
-# ---------------------------------------------------------------------------
-
-# A resume sends only the brief sections that changed since the copy its context
-# holds, and the first dispatch of a context gets one hint
-# (docs/session-brief-slim-design.md §4.2-4.3); the host's own deduplication is
-# not one to rely on. One record per session and host folder:
-#   {"v", "session_id", "gen", "at", "project", "sections"}
-# ``gen`` is the context generation and ``at`` the time it opened (``context.at``
-# of docs/session-brief-slim-design.md §10.1.2); writes within a generation keep
-# ``at``. A new context (a start other than a resume, a compaction) advances the
-# generation, opens it now and empties the record; a writer that read generation
-# g writes only while the record is still at g, so a resume never writes back
-# what a compaction took away. Every write goes through _change_brief, a
-# compare-and-swap that decides again on the record it replaces, so generations
-# only move forward (docs/user-notice-design.md §17.8). The ledger dedups
-# per-context notices by the two together (context_gen). ``project`` is the project whose brief
-# head the context holds ("" for an unregistered directory; None: no brief yet).
-# ``sections`` maps each tracked section to the digest of the copy sent (None:
-# not delivered). A record of another version, or with no sections, says nothing.
-# Files not written for this long are dropped by the next write.
-BRIEF_RECORD_VERSION = 1
-_BRIEF_FOLDER = "brief-state"
-_BRIEF_MAX_AGE_S = 7 * 24 * 3600
-# Reads of a record that keeps changing under a writer before it gives up.
-_BRIEF_WRITE_ATTEMPTS = 5
+    return abs((time.time() if now is None else now) - start["at"]) < STARTING_GRACE_S
 
 
 def _brief_path(host: str, session_id: str) -> Path:
     return _session_file(_BRIEF_FOLDER, host, session_id)
 
 
-def _read_brief(path: Path, session_id: str) -> tuple[dict | None, tuple[int, int, int] | None]:
-    """The record in ``path`` if it is this session's, and the identity of the file read (None: no file).
+def _read_brief(path: Path) -> tuple[object, tuple[int, int, int] | None]:
+    """The JSON in ``path`` (None when unreadable) and the identity of the file read (None: no file).
 
     Raises OSError other than a missing file.
     """
@@ -1805,143 +1832,454 @@ def _read_brief(path: Path, session_id: str) -> tuple[dict | None, tuple[int, in
         identity = _file_identity(os.fstat(handle.fileno()))
         raw = handle.read()
     try:
-        return _own_object(json.loads(raw.decode("utf-8")), session_id), identity
+        return json.loads(raw.decode("utf-8")), identity
     except (UnicodeError, ValueError):
         return None, identity
 
 
-def _brief_record(host: str, session_id: str) -> dict | None:
-    """This session's record as stored; None without one, unreadable, or another session's."""
-    if not session_id:
-        return None
-    try:
-        return _read_brief(_brief_path(host, session_id), session_id)[0]
-    except OSError:
-        return None
-
-
-def _generation(data: dict | None) -> int | None:
-    gen = data.get("gen") if data is not None else None
-    return gen if isinstance(gen, int) and not isinstance(gen, bool) else None
-
-
-def _opened_at(data: dict | None) -> float | None:
-    """When the record's generation opened (``at``); None without a usable time."""
-    at = data.get("at") if data is not None else None
-    return at if isinstance(at, (int, float)) and not isinstance(at, bool) else None
-
-
-def brief_state(host: str, session_id: str) -> dict:
-    """What this session's context holds: {"gen", "project", "sections"}. Never raises.
-
-    ``gen`` is the generation to hand back to save_brief_state (None without a
-    readable record of this session). ``project`` None and ``sections`` {} mean
-    nothing is known to be in the context: a record of another version, with no
-    sections, or with a field missing.
-    """
-    state = {"gen": None, "project": None, "sections": {}}
-    data = _brief_record(host, session_id)
-    if data is None:
-        return state
-    state["gen"] = _generation(data)
-    project, sections = data.get("project"), data.get("sections")
-    if (data.get("v") != BRIEF_RECORD_VERSION or not isinstance(project, str)
-            or not isinstance(sections, dict) or not sections
-            or any(not (value is None or isinstance(value, str)) for value in sections.values())):
-        return state
-    state.update(project=project, sections=dict(sections))
-    return state
-
-
-def _brief_fields(gen: int, at: float | None, project: str | None, sections: dict) -> dict:
-    """A record's own fields; ``at`` is when generation ``gen`` opened (None: left out, as the record had none)."""
-    return {"gen": gen, **({"at": at} if at is not None else {}), "project": project, "sections": sections}
-
-
 def _change_brief(host: str, session_id: str, change) -> bool:
-    """The one writer of the brief record: compare-and-swap (docs/user-notice-design.md §17.8). True once written.
+    """The one writer of the record: compare-and-swap (docs/user-notice-design.md §17.8). True once written.
 
-    ``change`` gets the record as just read (None: none of this session) and
-    answers its new fields (``_brief_fields``), or None to write nothing. The file
-    is replaced only while it is still the one read; otherwise it is read again and
-    ``change`` decides again, so a decision always rests on the record it replaces.
-    Gives up after _BRIEF_WRITE_ATTEMPTS reads. Raises OSError (FileNotFoundError
-    without a data directory).
+    ``change`` gets the record as just read and answers the record to write, or None
+    to write nothing. The file is replaced only while it is still the one read;
+    otherwise it is read again and ``change`` decides again, so a decision always
+    rests on the record it replaces. Gives up after _BRIEF_WRITE_ATTEMPTS reads.
+    Raises OSError (FileNotFoundError without a data directory).
     """
     path = _brief_path(host, session_id)
     _open_session_folder(path, _BRIEF_MAX_AGE_S, time.time())
     for _attempt in range(_BRIEF_WRITE_ATTEMPTS):
-        current, identity = _read_brief(path, session_id)
-        fields = change(current)
-        if fields is None:
+        data, identity = _read_brief(path)
+        record = change(_parse_record(data, session_id))
+        if record is None:
             return False
-        record = {"v": BRIEF_RECORD_VERSION, "session_id": session_id, **fields}
-        if _replace_if_unchanged(path, record, identity):
+        if _replace_if_unchanged(path, _record_json(record, session_id), identity):
             return True
-    _diag(f"brief record not written: it changed under this hook {_BRIEF_WRITE_ATTEMPTS} times")
+    _diag(f"session record not written: it changed under this hook {_BRIEF_WRITE_ATTEMPTS} times")
     return False
 
 
-def save_brief_state(host: str, session_id: str, *, gen: int | None, project: str,
-                     sections: dict) -> bool:
-    """Record what the context now holds, once the output that put it there is written. Never raises.
-
-    ``gen`` is what brief_state answered when the brief was built: when the
-    record has moved on since (a compaction, a new context), nothing is written
-    and the answer is False. A write within a generation keeps its opening time;
-    without a record, this write opens the first generation.
-    """
+def _write_record(host: str, session_id: str, change) -> bool:
+    """``_change_brief`` that never raises; nothing is written without a data directory."""
     if not session_id:
         return False
-
-    def change(current: dict | None) -> dict | None:
-        if _generation(current) != gen:
-            return None
-        if gen is None:
-            return _brief_fields(1, time.time(), project, sections)
-        return _brief_fields(gen, _opened_at(current), project, sections)
-
     try:
         return _change_brief(host, session_id, change)
+    except FileNotFoundError:
+        return False
     except OSError as exc:
-        _diag(f"brief state not recorded: {exc}")
+        _diag(f"session record not written: {exc}")
         return False
 
 
-def reset_brief_state(host: str, session_id: str) -> None:
-    """A new context begins (a start other than a resume, or a compaction): nothing of the brief is in it.
-
-    Advances the generation of the record it replaces and opens it now, so a
-    writer still holding the old one gives up. Never raises; without a data
-    directory there is nothing to reset.
-    """
-    if not session_id:
-        return
+def _read_record(host: str, session_id: str) -> Record:
+    """This session's record as stored (unusable without one). Never raises."""
     try:
-        _change_brief(host, session_id,
-                      lambda current: _brief_fields((_generation(current) or 0) + 1, time.time(), None, {}))
-    except FileNotFoundError:
-        return
-    except OSError as exc:
-        _diag(f"brief state not reset: {exc}")
+        data = _read_brief(_brief_path(host, session_id))[0] if session_id else None
+    except OSError:
+        data = None
+    return _parse_record(data, session_id)
+
+
+# A start that v1.17.1 could not deliver, the one file of that version read here
+# (§10.3.7): start-owed/<host>.<sha256 of the session id, first 24 hex>.json holding
+# {session_id, source, at, grace?, attempts?}. Reading it in stands for a start of
+# that source at that time that delivered nothing; the write that reads it in deletes it.
+_F1_FOLDER = "start-owed"
+
+
+class _F1(NamedTuple):
+    path: Path
+    identity: tuple[int, int, int]
+    source: str
+    at: float
+    starting: bool
+
+
+def _f1_path(host: str, session_id: str) -> Path:
+    digest = hashlib.sha256(session_id.encode("utf-8", "replace")).hexdigest()[:24]
+    return os_data_dir() / _F1_FOLDER / f"{host}.{digest}.json"
+
+
+def _read_f1(host: str, session_id: str) -> _F1 | None:
+    """The v1.17.1 owed start of this session; None without one (an unreleased build's ``fill`` file is none)."""
+    if not session_id:
+        return None
+    try:
+        path = _f1_path(host, session_id)
+        with open(path, "rb") as handle:
+            identity = _file_identity(os.fstat(handle.fileno()))
+            data = json.loads(handle.read().decode("utf-8"))
+    except (OSError, UnicodeError, ValueError):
+        return None
+    if not isinstance(data, dict) or data.get("session_id") != session_id or data.get("fill") is True:
+        return None
+    at = _number(data.get("at"))
+    if data.get("source") not in SOURCE_RANK or at is None:
+        return None
+    source = data["source"]
+    return _F1(path, identity, source, at, source in STARTING_SOURCES or data.get("grace") is True)
+
+
+def _read_in(record: Record, f1: _F1, now: float) -> Record:
+    """``record`` once the v1.17.1 start joins it: its notices are owed, and its context holds no brief."""
+    record = record._replace(start=_merged_start(record.start, f1.source, f1.at, f1.starting))
+    if not record.usable:
+        return _opened(record, now)
+    if record.at is None or f1.at > record.at:
+        if f1.source in NEW_CONTEXT_SOURCES:
+            return _opened(record, now)
+        return record._replace(recheck=True)
+    return record
+
+
+def _drop_f1(f1: _F1) -> None:
+    """Delete the v1.17.1 start just read in, unless it was written again since."""
+    try:
+        if _file_identity(os.stat(f1.path)) == f1.identity:
+            f1.path.unlink()
+    except OSError:
+        pass
+
+
+_ME = ""
+
+
+def _me() -> str:
+    """This hook run, as ``busy`` names it."""
+    global _ME
+    if not _ME:
+        _ME = f"{os.getpid()}.{uuid.uuid4().hex[:8]}"
+    return _ME
+
+
+class Opening(NamedTuple):
+    """What a hook holds after its first look at the record (§10.3.4)."""
+
+    record: Record  # as this hook wrote it, or read it when it wrote nothing
+    t0: float
+    me: str
+    owner: bool  # this hook holds ``busy``: it delivers what is owed
+    fresh: bool  # the context holds nothing of the brief: its generation was opened by this hook
+    kept: bool = False  # the record is on disk (False without a data directory): same_context can compare
+
+
+def _begin(host: str, session_id: str, now: float, change) -> tuple[Opening, bool]:
+    """Run a first write: the Opening it leaves (also when nothing could be written), and whether it landed."""
+    seen: dict = {}
+
+    def wrapped(current: Record) -> Record | None:
+        record, owner = change(current)
+        seen.update(record=record if record is not None else current, owner=owner,
+                    fresh=record is not None and (not current.usable or record.gen != current.gen))
+        return record
+
+    written = _write_record(host, session_id, wrapped)
+    if not seen:  # no data directory or no session: the same decision, kept in memory
+        wrapped(_read_record(host, session_id))
+    return Opening(seen["record"], now, _me(), seen["owner"], seen["fresh"], written), written
+
+
+def begin_start(host: str, session_id: str, source: str, *, take_busy: bool = True) -> Opening:
+    """A start's first write, before any request, so what it owes is on record if it is killed.
+
+    A new context, or a resume without a usable record, opens a generation; the
+    start joins ``start``; ``busy`` is taken when free (``take_busy``); a v1.17.1
+    owed start is read in and its file deleted once this write lands.
+    """
+    now = time.time()
+    me = _me()
+    f1 = _read_f1(host, session_id)
+
+    def change(current: Record):
+        record = _opened(current, now) if source in NEW_CONTEXT_SOURCES or not current.usable else current
+        record = record._replace(start=_merged_start(record.start, source, now, source in STARTING_SOURCES))
+        owner = take_busy and _free_for(record, me, now)
+        if owner:
+            record = record._replace(busy={"by": me, "at": now})
+        return (_read_in(record, f1, now) if f1 is not None else record), owner
+
+    opening, written = _begin(host, session_id, now, change)
+    if f1 is not None and written:
+        _drop_f1(f1)
+    return opening
+
+
+def begin_prompt(host: str, session_id: str) -> Opening:
+    """A prompt's first look: when N or B is owed and ``busy`` is free, take it (and read in v1.17.1's start).
+
+    A prompt that owes nothing, or finds another hook delivering, writes nothing
+    and is an ordinary prompt (``owner`` False).
+    """
+    now = time.time()
+    me = _me()
+    if not session_id:  # nothing to keep a record under: an ordinary prompt
+        return Opening(Record(False, 0), now, me, False, False)
+    f1 = _read_f1(host, session_id)
+
+    def change(current: Record):
+        record = _usable(_read_in(current, f1, now) if f1 is not None else current, now)
+        owed = record.start is not None or owes_brief(host, record, now, prompt=True)
+        if not owed or not _free_for(current, me, now):
+            return None, False
+        return record._replace(busy={"by": me, "at": now}), True
+
+    view = _read_record(host, session_id)
+    if f1 is not None:
+        view = _read_in(view, f1, now)
+    if view.start is None and not owes_brief(host, view, now, prompt=True):
+        return Opening(view, now, me, False, False, view.usable)
+    opening, written = _begin(host, session_id, now, change)
+    if f1 is not None and written:
+        _drop_f1(f1)
+    return opening if opening.owner else opening._replace(record=view)
+
+
+class Fetched(NamedTuple):
+    """What this hook's requests came to (§10.3.3)."""
+
+    ledger: str = NOT_TRIED
+    ledger_start: str = ""  # x when the ledger was asked as SessionStart:x; "" for a prompt's own notices
+    brief: str = NOT_TRIED
+    project: str | None = None  # Claude Code: the project the brief is for (None: not located)
+    memories: str | None = None  # digest of the memory section as rendered now (None: not fetched)
+    ledger_lines: bool = False  # Codex: the ledger's answer carries a user line
+    located: bool = False  # the API placed this session
+    listening: bool = False  # Claude Code: a live API process listens on the target
+
+    @classmethod
+    def of(cls, ledger_reason: str, *, start_source: str = "", pending=None, located: str = NOT_TRIED,
+           memories: str = NOT_TRIED, memory_lines: list | None = None, project: str | None = None) -> Fetched:
+        """From a hook's raw results: the ledger's failure reason ("" when fetched), R and M, the lines rendered."""
+        return cls(
+            ledger=outcome(ledger_reason, not_found_ok=True), ledger_start=start_source,
+            brief=brief_result(located, memories), project=project,
+            memories=None if memory_lines is None else brief_digest(memory_lines),
+            ledger_lines=bool(pending is not None and pending.user_text), located=located == FETCHED,
+        )
+
+
+# A prompt that brought an owed start's notices while the context already holds the
+# brief: the start said what it could not inject comes once the service is up, so this closes it.
+OWED_NOTHING_NEW = "[AI Team OS] 服务已就绪；本会话已有启动内容，无新增。"
+
+
+class Plan(NamedTuple):
+    send: str  # "", WHOLE, MISSING or CHANGED
+    nothing_new: bool  # a prompt brought the start's notices and B adds nothing: say so
+    lines: tuple  # local entries due, in order: notices_delayed, context_delayed (Codex shows the first unsaid)
+
+
+def head_owed(event: str, record: Record, project: str) -> bool:
+    """Claude Code: does an output for ``project`` owe the whole brief, head included?
+
+    Yes when the context holds no head; a start also when the head is another project's.
+    """
+    return record.project is None or (event != PROMPT and record.project != project)
+
+
+def brief_result(located: str, memories: str) -> str:
+    """B's result from those of its requests, R (locate) and M (memories): §10.3.3."""
+    if located == NOT_TRIED:
+        return NOT_TRIED
+    if located == memories == FETCHED:
+        return FETCHED
+    return ERROR if ERROR in (located, memories) else REFUSED
+
+
+def _brief_to_send(host: str, event: str, record: Record, fetched: Fetched, fresh: bool) -> str:
+    if host == "cc":
+        if fetched.project is None:
+            return ""
+        if head_owed(event, record, fetched.project):
+            return WHOLE
+    elif fresh:
+        return WHOLE if fetched.memories not in (None, EMPTY_MEMORIES) else ""
+    if fetched.memories is None:
+        return ""
+    if record.memories is None:  # nothing to add while there are no entries; the record still notes the compare
+        return MISSING if fetched.memories != EMPTY_MEMORIES else ""
+    return CHANGED if fetched.memories != record.memories else ""
+
+
+def _brief_owed_here(host: str, event: str, opening: Opening) -> bool:
+    """A start always answers for B; a prompt only when it owes B and holds ``busy``."""
+    if event != PROMPT:
+        return True
+    return opening.owner and owes_brief(host, opening.record, opening.t0, prompt=True)
+
+
+def decide(host: str, event: str, opening: Opening, fetched: Fetched, *, gen_same: bool = True) -> Plan:
+    """What this output sends of B and which local lines are due (§10.3.4, §10.3.5). Pure.
+
+    ``event`` is the start's source, or PROMPT. ``gen_same``: the record is still at
+    the generation this hook began with (read again just before rendering). A
+    prompt sends B only with everything B needs fetched; a start sends what it has.
+    Codex shows one user line per output: none of these when the ledger gave one,
+    else the first of them not yet said this session (claimed in order at render).
+    A compaction hook sends nothing (PostCompact output is shown to the user as is).
+    """
+    if event in COMPACTION_EVENTS:
+        return Plan("", False, ())
+    record = opening.record
+    prompt = event == PROMPT
+    owed = _brief_owed_here(host, event, opening)
+    send = ""
+    if owed and gen_same and (not prompt or fetched.brief == FETCHED):
+        send = _brief_to_send(host, event, record, fetched, opening.fresh and not prompt)
+    nothing_new = (prompt and fetched.ledger == FETCHED and bool(fetched.ledger_start) and not send
+                   and (not owed or (gen_same and fetched.brief == FETCHED)))
+    lines: list = []
+    if prompt:
+        if fetched.ledger == ERROR and record.ledger_misses + 1 >= MISSES_TO_SAY:
+            lines.append("notices_delayed")
+        brief_misses = record.brief_misses + (fetched.brief == ERROR)
+        if (fetched.ledger != REFUSED and owed and fetched.brief != FETCHED
+                and brief_misses >= MISSES_TO_SAY):
+            lines.append("context_delayed")
+        if host == "codex" and fetched.ledger_lines:  # its one line per output is the ledger's
+            lines = []
+    return Plan(send, nothing_new, tuple(lines))
+
+
+def settle(host: str, event: str, opening: Opening, fetched: Fetched, plan: Plan, *,
+           delivered: bool, now: float | None = None):
+    """The change this hook makes once its output is written (``delivered``) or not (§10.3.4). Pure.
+
+    Returns a ``change`` for _change_brief: None when nothing moved.
+    """
+    now = time.time() if now is None else now
+    if event in COMPACTION_EVENTS:
+        return _compaction_change(event, now)
+    prompt = event == PROMPT
+    owed = _brief_owed_here(host, event, opening)
+
+    def start_part(record: Record) -> Record:
+        start = record.start
+        if start is None:
+            return record
+        if fetched.ledger == FETCHED and fetched.ledger_start:
+            if SOURCE_RANK[fetched.ledger_start] >= SOURCE_RANK[start["source"]] and start["at"] <= opening.t0:
+                return record._replace(start=None)
+            return record
+        if not prompt and start["source"] == event and start["at"] == opening.t0:
+            starting = not fetched.located and (event in STARTING_SOURCES or (
+                host == "cc" and event in ("clear", "compact") and fetched.listening))
+            return record._replace(start=dict(start, starting=starting))
+        return record
+
+    def brief_part(current: Record, record: Record) -> Record:
+        if not (current.usable and current.gen == opening.record.gen):
+            return record  # another context by now: what went out is not in it
+        whole = plan.send == WHOLE
+        if delivered and owed and whole:  # the parts that went out, the head (Claude Code) and memories
+            record = record._replace(memories=fetched.memories, recheck=False,
+                                     project=fetched.project if host == "cc" else record.project)
+        elif delivered and owed and fetched.memories is not None:
+            record = record._replace(memories=fetched.memories, recheck=False)
+        if event == "resume" and not opening.fresh and fetched.memories is None and not (delivered and whole):
+            record = record._replace(recheck=True)  # memories not compared with the context's copy
+        return record
+
+    def misses_part(record: Record) -> Record:
+        if fetched.ledger == FETCHED:
+            record = record._replace(ledger_misses=0)
+        elif prompt and fetched.ledger == ERROR:
+            record = record._replace(ledger_misses=record.ledger_misses + 1)
+        if fetched.brief == FETCHED:
+            record = record._replace(brief_misses=0, hold_until=None)
+        elif prompt and fetched.brief == ERROR:
+            misses = record.brief_misses + 1
+            hold = now + BRIEF_HOLD_S if misses >= MISSES_TO_SAY else record.hold_until
+            record = record._replace(brief_misses=misses, hold_until=hold)
+        return record
+
+    def change(current: Record) -> Record | None:
+        record = current
+        if record.busy is not None and record.busy["by"] == opening.me:
+            record = record._replace(busy=None)
+        record = misses_part(brief_part(current, start_part(record)))
+        return None if record == current else _usable(record, now)
+
+    return change
+
+
+def _compaction_change(event: str, now: float):
+    """PreCompact notes the generation being compacted, and opens none: the compaction may be cancelled.
+
+    PostCompact opens one only while the record is still at that generation: a
+    compact start that finished first has opened it already (§10.3.4).
+    """
+    if event == PRE_COMPACT:
+        return lambda current: (current._replace(compacting=current.gen)
+                                if current.usable and current.compacting != current.gen else None)
+    return lambda current: (_opened(current, now)
+                            if current.usable and current.compacting == current.gen else None)
+
+
+def finish(host: str, session_id: str, change) -> bool:
+    """Write what ``settle`` decided. Never raises."""
+    return _write_record(host, session_id, change)
+
+
+def compaction(host: str, session_id: str, event: str) -> bool:
+    """A compaction hook's whole turn (PRE_COMPACT or POST_COMPACT): decide, settle, write. Never raises."""
+    opening = Opening(_read_record(host, session_id), time.time(), _me(), False, False)
+    plan = decide(host, event, opening, Fetched())
+    return finish(host, session_id, settle(host, event, opening, Fetched(), plan, delivered=True))
+
+
+def same_context(host: str, session_id: str, opening: Opening) -> bool:
+    """Is the record still at the generation this hook began with? Read again just before rendering.
+
+    True when there is no record on disk to compare (no data directory): nothing can have moved it.
+    """
+    if not opening.kept:
+        return True
+    record = _read_record(host, session_id)
+    return record.usable and record.gen == opening.record.gen
+
+
+def current_start(host: str, session_id: str) -> dict | None:
+    """The start this session is owed as of now, a v1.17.1 one included (a same-turn start may have just written)."""
+    record = _read_record(host, session_id)
+    f1 = _read_f1(host, session_id)
+    if f1 is not None:
+        record = _read_in(record, f1, time.time())
+    return record.start
+
+
+def cancel_start(host: str, session_id: str) -> None:
+    """Owe no start any more (the plugin is gone: its notices assume tools it no longer has). Never raises."""
+    f1 = _read_f1(host, session_id)
+    _write_record(host, session_id, lambda current: current._replace(start=None)
+           if current.usable and current.start is not None else None)
+    if f1 is not None:
+        _drop_f1(f1)
+
+
+def brief_digest(lines: list) -> str:
+    """What the record keeps of a brief section: a digest of its rendered lines."""
+    return hashlib.sha256("\n".join(lines).encode("utf-8", "replace")).hexdigest()[:16]
+
+
+# The digest of a memory section without entries (rendered as no lines at all).
+EMPTY_MEMORIES = brief_digest([])
 
 
 def context_gen(host: str, session_id: str) -> str:
     """This session's current context as the ledger knows it: "<gen>:<at ms>", "" without a record.
 
     Never reused within a session: the generation only grows, and a record swept
-    and rebuilt opens at another time. Stable within a generation: its writes
-    keep ``at`` (a record without one gives "<gen>"). Never raises: an
-    unreadable record is "" (per-context notices then go per session), never a
-    failed fetch.
+    and rebuilt opens at another time. Stable within a generation: its writes keep
+    ``at``. Never raises: an unreadable record is "" (per-context notices then go
+    per session), never a failed fetch.
     """
     try:
-        data = _brief_record(host, session_id)
-        gen = _generation(data)
-        if gen is None:
+        record = _read_record(host, session_id)
+        if not record.usable:
             return ""
-        at = _opened_at(data)
-        return f"{gen}" if at is None else f"{gen}:{int(at * 1000)}"
+        return f"{record.gen}" if record.at is None else f"{record.gen}:{int(record.at * 1000)}"
     except Exception as exc:  # the ledger request matters more than its generation
         _diag(f"context generation not read: {exc}")
         return ""
@@ -1954,11 +2292,11 @@ def claim_dispatch_hint(host: str, session_id: str) -> Path | None:
     marker back (release_dispatch_hint) when the hint could not be written.
     Never raises.
     """
-    state = brief_state(host, session_id)
-    if not state["project"] or state["gen"] is None:
+    record = _read_record(host, session_id)
+    if not record.usable or not record.project:
         return None
     try:
-        marker = _brief_path(host, session_id).with_suffix(f".g{state['gen']}.hint")
+        marker = _brief_path(host, session_id).with_suffix(f".g{record.gen}.hint")
         os.close(os.open(marker, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
         return marker
     except OSError:
@@ -1992,8 +2330,68 @@ class Pending:
 
 
 def last_failure() -> str:
-    """Why the last ``fetch_pending`` returned None: unreachable, timeout, unsupported or error."""
+    """Why the last ``fetch_pending`` returned None: unreachable, timeout, reset, unsupported or error."""
     return _LAST_FAILURE
+
+
+def fetch_ledger(host: str, event: str, source: str, payload: dict, *, timeout: float = 2.0,
+                 deadline: float | None = None, **options) -> tuple[Pending | None, str]:
+    """``fetch_pending`` and why it failed ("" when it answered), asked once more 0.3s after a refusal.
+
+    A restarting API refuses for a moment; only a second refusal counts (§10.3.3).
+    With ``deadline`` (a ``time.monotonic()`` instant) no request or pause runs past it,
+    and time run out is a timeout. Its result for decide is ``outcome(reason,
+    not_found_ok=True)``: a ledger 404 is an older service without one, an answer.
+    """
+    def ask() -> tuple[Pending | None, str]:
+        left = timeout if deadline is None else min(timeout, deadline - time.monotonic())
+        if left <= 0:
+            return None, "timeout"
+        pending = fetch_pending(host, event, source, payload, timeout=left, **options)
+        return pending, "" if pending is not None else last_failure() or "error"
+
+    pending, reason = ask()
+    if reason == "unreachable":
+        time.sleep(0.3 if deadline is None else min(0.3, max(0.0, deadline - time.monotonic())))
+        pending, reason = ask()
+    return pending, reason
+
+
+def failure_reason(exc: BaseException) -> str:
+    """Why a request to the API failed: "unreachable", "timeout", "reset", "unsupported" or "error".
+
+    Only a refusal or no route means nothing listens there. A reset or a timeout came
+    from something that took the connection, so it is never "the service is not
+    running" (docs/session-brief-slim-design.md §10.3.3). "unsupported": 404 or 405.
+    """
+    import errno
+    import http.client
+    import socket
+    import urllib.error
+
+    if isinstance(exc, urllib.error.HTTPError):
+        return "unsupported" if exc.code in (404, 405) else "error"
+    if isinstance(exc, urllib.error.URLError) and isinstance(exc.reason, BaseException):
+        exc = exc.reason
+    if isinstance(exc, TimeoutError) or "timed out" in str(exc):
+        return "timeout"
+    if isinstance(exc, (ConnectionRefusedError, socket.gaierror)) or (
+            isinstance(exc, OSError) and exc.errno in (errno.ECONNREFUSED, errno.EHOSTUNREACH, errno.ENETUNREACH)):
+        return "unreachable"
+    if isinstance(exc, (ConnectionError, http.client.HTTPException)):
+        return "reset"
+    return "error"
+
+
+def outcome(reason: str, *, not_found_ok: bool = False) -> str:
+    """The item result (§10.3.3) of a request that ended with ``reason`` ("" when it answered).
+
+    ``not_found_ok``: a 404 there means the API has nothing of the kind (the ledger of an
+    older service, the memories once the API placed the session), which is an answer.
+    """
+    if not reason or (reason == "unsupported" and not_found_ok):
+        return FETCHED
+    return REFUSED if reason == "unreachable" else ERROR
 
 
 def _offset_path(host: str) -> Path:
@@ -2200,22 +2598,8 @@ def fetch_pending(host: str, event: str, source: str, payload: dict, *, reader: 
             _failure("error")
             return None
         document = json.loads(raw.decode("utf-8"))
-    except urllib.error.HTTPError as exc:
-        _failure("unsupported" if exc.code in (404, 405) else "error")
-        return None
-    except urllib.error.URLError as exc:
-        reason = exc.reason
-        timed_out = isinstance(reason, TimeoutError) or "timed out" in str(reason)
-        _failure("timeout" if timed_out else "unreachable")
-        return None
-    except TimeoutError:
-        _failure("timeout")
-        return None
-    except ConnectionError:
-        _failure("unreachable")
-        return None
-    except Exception:
-        _failure("error")
+    except Exception as exc:
+        _failure(failure_reason(exc))
         return None
     if isinstance(document, dict) and document.get("success") is False:
         _failure("error")

@@ -6,11 +6,13 @@
 全局事项与兜底补发不依赖项目，API 只是跳过信道部分。API 不可达时，本会话在 UPS 还没出过
 「服务未启动」就本地出一次（resume 与 clear 的启动行不可靠，这是它们的兜底）。
 
-本会话的启动没连上 API（冷启动时 MCP 约晚 4 秒才拉起服务）时，启动欠着：这一轮改为补上
-那次启动本该给的输出（简报与方向记忆，由 session_bootstrap.startup_context 构造，同一份
-代码，恢复时也只补变了的段落），本轮自己的提示顺延一轮。恢复的会话上下文里已有简报、
-又没有变化时，只补一句「服务已就绪」给启动时那句「就绪后补上」一个了结。仍连不上时，
-启动后宽限期内不出声（启动已说「正在启动」），过了宽限期才出「服务未启动」。
+欠什么由会话记录推出（user_notice 的会话记录一节，docs/session-brief-slim-design.md §10.3）：
+启动的提示还没取到（冷启动时 MCP 约晚 4 秒才拉起服务）时，这一轮按那次启动的来源取，本轮
+自己的提示顺延一轮；简报头或方向记忆不在当前上下文里时，这一轮补上，渲染用
+session_bootstrap 的同一份代码。补了启动的提示、上下文里已有简报又没有变化时，只补一句
+「服务已就绪」给启动时那句「就绪后补上」一个了结。仍连不上时，启动后宽限期内不出声（启动
+已说「正在启动」），过了宽限期才出「服务未启动」；账本或简报连续两次出错时各说一次
+（E34、E35），简报随后搁置一会儿再补，从不丢弃。每个请求在 3.5 秒的截止前结束。
 
 API 活着但还是不认账本的旧版本（插件已更新、服务未重启的那段窗口）时，退回下面这条
 旧路径，信道徽章照常可用：
@@ -48,6 +50,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from typing import NamedTuple
 
 # 这一轮的预算。查不到就算了，绝不让用户等——徽章迟一轮出现无所谓，卡住一轮很要命。
 _TIMEOUT_SECS = 1.5
@@ -254,17 +257,15 @@ def _render(reader: str, data: dict, audit=None) -> str:
     return "\n".join(lines)
 
 
-# The notice fetch shares the 5s hook budget with the legacy fallback below.
+# The notice fetch of an ordinary prompt; the legacy fallback below shares the budget.
 _PENDING_TIMEOUT_SECS = 1.2
 # Where a startup line counts as seen: resume and clear starts may not show it.
 _API_DOWN_SEEN_EVENTS = ("UserPromptSubmit", "SessionStart:startup")
-# An owed start is fetched as the start fetches it; the briefing then has until
-# this long after the hook began. Past it the briefing waits for the next prompt.
+# What a start still owes is fetched as that start fetches it. Everything this
+# prompt asks for has until this long after the hook began (the host allows 5s);
+# what has not arrived by then counts as an error (docs/session-brief-slim-design.md §10.3.8).
 _OWED_FETCH_TIMEOUT_SECS = 2.0
 _OWED_DEADLINE_SECS = 3.5
-# An owed resume whose context already holds the brief, with nothing changed since:
-# the start said what it could not inject comes once the service is up, so this closes it.
-_OWED_NOTHING_NEW = "[AI Team OS] 服务已就绪；本会话已有启动内容，无新增。"
 
 
 def _user_notice():
@@ -301,130 +302,148 @@ def _session_bootstrap():
         return None
 
 
-def _api_down(notice, payload: dict, cwd: str) -> int:
-    """E01 once per session, unless a reliable start already showed it. Returns stdout characters."""
+def _joined(*parts: str) -> str:
+    return "\n".join(part for part in parts if part)
+
+
+def _in_background(fn, *args, **kwargs):
+    """Start ``fn`` in a daemon thread; ``_arrived`` collects it by a deadline."""
+    box: list = []
+    worker = threading.Thread(target=lambda: box.append(fn(*args, **kwargs)), daemon=True)
+    worker.start()
+    return worker, box
+
+
+def _arrived(job, deadline: float, late=None):
+    """What ``job`` returned, or ``late`` when it has not finished (or raised) by ``deadline`` (monotonic)."""
+    worker, box = job
+    worker.join(max(0.0, deadline - time.monotonic()))
+    return box[0] if box else late
+
+
+class _BriefFetch(NamedTuple):
+    """What this prompt fetched for the brief: R (locate), then M (memories) and T (task-wall counts)."""
+
+    place: object = None
+    located: str = "not_tried"
+    memory_lines: list | None = None
+    memories: str = "not_tried"
+    digest: object = None
+
+
+def _fetch_brief(notice, start, cwd: str, record, deadline: float) -> _BriefFetch:
+    """Locate this session, then fetch its memories and, when the head is owed, the counts, by ``deadline``."""
+    place, located = start.locate(notice, cwd)
+    if place is None:
+        return _BriefFetch(located=located)
+    memories = _in_background(start.fetch_memories, notice, place)
+    counts = (_in_background(start.fetch_counts, notice, place)
+              if notice.head_owed(notice.PROMPT, record, place.project_id) else None)
+    memory_lines, memory_result = _arrived(memories, deadline, (None, notice.ERROR))
+    digest = _arrived(counts, deadline) if counts is not None else None
+    return _BriefFetch(place, located, memory_lines, memory_result, digest)
+
+
+def _legacy_badge(reader: str, explicit_project: str, cwd: str, audit) -> tuple[str, str, Exception | None]:
+    """The pre-ledger badge, its audit reason, and the exception when it could not be shown."""
+    try:
+        return (*_legacy_unread(reader, explicit_project, cwd, audit), None)
+    except Exception as error:
+        return "", "", error
+
+
+def _deliver(notice, start, payload: dict, cwd: str, audit, reader: str, explicit_project: str) -> str:
+    """This prompt's output: its own notices, or what a start still owes, and the brief while it is owed.
+
+    A prompt that finds something owed and nobody delivering it (user_notice.begin_prompt)
+    delivers it: an owed start's notices are fetched as that start would have (this
+    prompt's own wait one prompt), the brief as decide says. Every request ends by
+    the deadline. An API that refuses stays quiet within the starting grace (the
+    start said it is starting), then E01; the ledger failing, or the brief, twice
+    across prompts adds E34 or E35. An older API without the ledger keeps the
+    channel badge. Returns the audit reason, named as the Codex entry names it.
+    """
+    deadline = time.monotonic() + _OWED_DEADLINE_SECS
+    session_id = str(payload.get("session_id") or "")
+    opening = notice.begin_prompt("cc", session_id)
+    owed_start = opening.record.start if opening.owner else None
+    if owed_start is not None:
+        ledger = _in_background(notice.fetch_ledger, "cc", "SessionStart", owed_start["source"], payload,
+                                timeout=_OWED_FETCH_TIMEOUT_SECS, deadline=deadline)
+    else:
+        ledger = _in_background(notice.fetch_ledger, "cc", "UserPromptSubmit", "", payload, reader=reader,
+                                project_id=explicit_project, timeout=_PENDING_TIMEOUT_SECS, deadline=deadline)
+    owes_brief = start is not None and opening.owner and notice.owes_brief(
+        "cc", opening.record, opening.t0, prompt=True)
+    brief = _in_background(_fetch_brief, notice, start, cwd, opening.record, deadline) if owes_brief else None
+    pending, reason = _arrived(ledger, deadline, (None, "timeout"))
+    legacy = (_in_background(_legacy_badge, reader, explicit_project, cwd, audit)
+              if reason in ("unsupported", "error") else None)
+    got = _arrived(brief, deadline, _BriefFetch(located=notice.ERROR)) if brief is not None else _BriefFetch()
+    badge, badge_reason, badge_error = (_arrived(legacy, deadline, ("", "http_deadline_exceeded", None))
+                                        if legacy else ("", "", None))
+
+    fetched = notice.Fetched.of(
+        reason, start_source=owed_start["source"] if owed_start else "", located=got.located,
+        memories=got.memories, memory_lines=got.memory_lines,
+        project=got.place.project_id if got.place is not None else None,
+    )
+    plan = notice.decide("cc", notice.PROMPT, opening, fetched,
+                         gen_same=not owes_brief or notice.same_context("cc", session_id, opening))
+    context = start.brief_text(notice, got.place, plan.send, got.memory_lines, got.digest) if owes_brief else ""
+    local = [notice.claim_local(entry, {}, host="cc", session_id=session_id, cwd=cwd,
+                                event="UserPromptSubmit", key=entry) for entry in plan.lines]
+    down = reason == "unreachable"
+    quiet = down and notice.still_starting(opening.record.start)
+    if down and not quiet:
+        local.append(_api_down(notice, payload, cwd))
+    local = [line for line in local if line]
+    user_text = _joined(pending.user_text if pending else "", *(line for line, _note in local))
+    model_text = _joined(context, notice.OWED_NOTHING_NEW if plan.nothing_new else "",
+                         pending.model_text if pending else "", *(note for _line, note in local))
+    if badge and not (user_text or model_text):  # the pre-ledger badge alone keeps its plain form
+        emitted = _print_badge(badge)
+    else:
+        emitted = notice.emit("cc", "UserPromptSubmit", user_text=user_text, model_text=_joined(model_text, badge),
+                              delivery_ids=pending.delivery_ids if pending else None)
+    audit.update(output_chars=int(emitted))
+    notice.finish("cc", session_id, notice.settle("cc", notice.PROMPT, opening, fetched, plan,
+                                                  delivered=emitted.delivered))
+    if down:
+        return "api_starting" if quiet else "api_unreachable"
+    if context or plan.nothing_new:
+        return "owed_start_delivered"
+    if emitted:
+        return "notification_emitted"
+    if badge_error is not None:
+        raise badge_error  # main says why, as when the badge was the whole hook
+    if badge_reason:
+        return badge_reason
+    return "http_deadline_exceeded" if reason in ("timeout", "reset") else "no_notice"
+
+
+def _print_badge(badge: str):
+    """Print the pre-ledger badge as that path always did; an emit result for the record."""
+    notice = _user_notice()
+    try:
+        print(badge)
+        return notice.Emitted(len(badge) + 1, "written")
+    except Exception:
+        return notice.Emitted(0, "failed")
+
+
+def _api_down(notice, payload: dict, cwd: str) -> tuple | None:
+    """E01 once per session, unless a reliable start already showed it: (user line, model note), else None."""
     got = notice.claim_local("api_down", {}, host="cc",
                              session_id=str(payload.get("session_id") or ""), cwd=cwd,
                              event="UserPromptSubmit", key="api_down",
                              events=_API_DOWN_SEEN_EVENTS)
     notice.mark_api_down("cc")
-    if got:
-        return notice.emit("cc", "UserPromptSubmit", user_text=got[0], model_text=got[1])
-    return 0
+    return got
 
 
-def _take_owed(notice, session_id: str):
-    """Take the owed start for this delivery: a token for one caller, else None.
-
-    A notice module from before taking (a half-updated install) settles it at
-    once instead, as it always did; its token is True and cannot be given back.
-    """
-    take = getattr(notice, "take_start_owed", None)
-    if take is None:
-        return True if notice.claim_start_owed("cc", session_id) else None
-    return take("cc", session_id)
-
-
-def _finish_owed(notice, taken, delivered: bool) -> None:
-    """Settle a taken owed start once its output reached the host, else owe it again."""
-    if taken is True or taken is None:
-        return
-    if delivered:
-        notice.settle_taken_owed(taken)
-    else:
-        notice.return_taken_owed(taken)
-
-
-def _brief_parts(built) -> tuple[str, bool]:
-    """(context text, complete) of what the start builder returned, this version's or an older one's."""
-    if isinstance(built, str):
-        return built, True
-    return str(getattr(built, "text", "") or ""), bool(getattr(built, "complete", True))
-
-
-def _deliver_owed_start(notice, owed: dict, payload: dict, cwd: str, audit, reader: str = "",
-                        explicit_project: str = "") -> str:
-    """Show what this session's owed start still owes, as that start would have.
-
-    A start that never reached the API owes all of it: this prompt's turn goes to
-    the start (its own notices wait one prompt). A start that reached it but
-    could not fetch a brief section owes only that (``fill``): it comes with this
-    prompt's own notices. An API still unreachable within the starting grace
-    stays quiet (the start said it is starting); after it, E01. The owed start is
-    taken before the output and settled once that output is written, given back
-    when it is not; a prompt that runs out of time, or still cannot fetch every
-    section, counts a miss (OWED_ATTEMPTS misses put it on hold, never drop it).
-    Returns the audit reason, named as the Codex entry names it.
-    """
-    deadline = time.monotonic() + _OWED_DEADLINE_SECS
-    session_id = str(payload.get("session_id") or "")
-    fill = owed.get("fill") is True
-
-    def _fetch():
-        if fill:  # the start showed its notices; these are this prompt's own
-            return notice.fetch_pending("cc", "UserPromptSubmit", "", payload, reader=reader,
-                                        project_id=explicit_project, timeout=_PENDING_TIMEOUT_SECS)
-        return notice.fetch_pending("cc", "SessionStart", owed["source"], payload,
-                                    timeout=_OWED_FETCH_TIMEOUT_SECS)
-
-    pending = _fetch()
-    if pending is None and notice.last_failure() == "unreachable":
-        time.sleep(0.3)
-        pending = _fetch()
-    failure = "" if pending is not None else notice.last_failure()
-    if failure == "unreachable":
-        if notice.still_starting(owed):
-            return "api_starting"  # the start said so; not down yet
-        audit.update(output_chars=_api_down(notice, payload, cwd))
-        return "api_unreachable"
-    if failure == "timeout":
-        notice.miss_start_owed("cc", session_id)
-        return "http_deadline_exceeded"
-    # Reachable. An API without a working ledger still gets its briefing.
-    start = _session_bootstrap()
-    built: list = []
-    if start is not None:
-        worker = threading.Thread(
-            target=lambda: built.append(start.startup_context(payload, "resume" if fill else owed["source"])),
-            daemon=True,
-        )
-        worker.start()
-        worker.join(max(0.0, deadline - time.monotonic()))
-    brief = built[0] if built else None
-    if brief is None:  # out of time, or the API could not place the session yet
-        notice.miss_start_owed("cc", session_id)
-        if pending is None:
-            return "owed_start_deferred"
-        count = notice.emit("cc", "UserPromptSubmit", user_text=pending.user_text,
-                            model_text=pending.model_text, delivery_ids=pending.delivery_ids)
-        audit.update(output_chars=count)
-        return "notification_emitted" if count else "no_notice"
-    text, complete = _brief_parts(brief)
-    if not text and complete and not fill:
-        text = _OWED_NOTHING_NEW
-    taken = _take_owed(notice, session_id)
-    if taken is None:  # another prompt delivered it meanwhile: the notices go alone
-        text = ""
-    user_text, model_text, delivery_ids = start.with_notices(text, pending)
-    count = notice.emit("cc", "UserPromptSubmit", user_text=user_text, model_text=model_text,
-                        delivery_ids=delivery_ids)
-    audit.update(output_chars=count)
-    written = bool(count) or not (user_text or model_text)
-    if taken is not None:
-        _finish_owed(notice, taken, written and (complete or not fill))
-        if written:
-            keep = getattr(start, "keep_brief", None)
-            if keep is not None:  # a whole brief short of a section owes the section as a fill
-                keep(notice, payload, brief, owe=not fill)
-            if not complete and fill:
-                notice.miss_start_owed("cc", session_id)
-            if text:
-                return "owed_start_delivered"
-    return "notification_emitted" if count else "no_notice"
-
-
-def _legacy_unread(reader: str, explicit_project: str, cwd: str, audit=None) -> str:
-    """The pre-ledger badge, for an API that does not know /api/notices/pending yet."""
+def _legacy_unread(reader: str, explicit_project: str, cwd: str, audit=None) -> tuple[str, str]:
+    """The pre-ledger badge, for an API that does not know /api/notices/pending yet: (text, audit reason)."""
     if not reader:
         raise NotificationError("missing_reader")
     if audit is not None:
@@ -447,11 +466,7 @@ def _legacy_unread(reader: str, explicit_project: str, cwd: str, audit=None) -> 
     ):
         raise NotificationError("response_identity_mismatch")
     rendered = _render(reader, data, audit)
-    if rendered:
-        print(rendered)
-        if audit is not None:
-            audit.update(output_chars=len(rendered) + 1)
-    return "notification_emitted" if rendered else "no_unread"
+    return rendered, "notification_emitted" if rendered else "no_unread"
 
 
 def _run(audit) -> str:
@@ -465,7 +480,11 @@ def _run(audit) -> str:
     cwd = str(payload.get("cwd") or os.getcwd())
     notice = _user_notice()
     if notice is None:
-        return _legacy_unread(reader, explicit_project, cwd, audit)
+        rendered, reason = _legacy_unread(reader, explicit_project, cwd, audit)
+        if rendered:
+            print(rendered)
+            audit.update(output_chars=len(rendered) + 1)
+        return reason
     # The service may outlive its plugin. Never revive that plugin's briefing
     # (including an owed start) or ledger notes that assume its MCP tools exist.
     start = _session_bootstrap()
@@ -473,7 +492,7 @@ def _run(audit) -> str:
         orphan = start._orphan_notice(notice, payload, "", event="UserPromptSubmit")
         if orphan is not None:
             count = notice.emit("cc", "UserPromptSubmit", user_text=orphan[0], model_text=orphan[1])
-            audit.update(output_chars=count)
+            audit.update(output_chars=int(count))
             return "notification_emitted" if count else "no_notice"
     # A data directory migration has the service stopped on purpose: no API call,
     # one line per session saying so (docs/config-dir-compat-design.md §4.1 gate 2).
@@ -486,35 +505,10 @@ def _run(audit) -> str:
             key="data_dir_migrating",
         )
         count = notice.emit("cc", "UserPromptSubmit", user_text=got[0], model_text=got[1]) if got else 0
-        audit.update(output_chars=count)
+        audit.update(output_chars=int(count))
         return "data_dir_migrating"
     audit.update(stage="fetch_pending")
-    owed = notice.start_owed("cc", str(payload.get("session_id") or ""))
-    if owed is not None:
-        return _deliver_owed_start(notice, owed, payload, cwd, audit, reader, explicit_project)
-
-    def _fetch():
-        return notice.fetch_pending("cc", "UserPromptSubmit", "", payload, reader=reader,
-                                    project_id=explicit_project, timeout=_PENDING_TIMEOUT_SECS)
-
-    pending = _fetch()
-    if pending is None and notice.last_failure() == "unreachable":
-        time.sleep(0.3)  # a restarting API refuses for a moment; do not call it down yet
-        pending = _fetch()
-    if pending is not None:
-        count = notice.emit("cc", "UserPromptSubmit", user_text=pending.user_text,
-                            model_text=pending.model_text, delivery_ids=pending.delivery_ids)
-        audit.update(output_chars=count)
-        return "notification_emitted" if count else "no_notice"
-    failure = notice.last_failure()
-    if failure in ("unsupported", "error"):
-        # The API answers but not with notices (an older service, or a fault in
-        # the ledger): keep the channel badge alive the old way.
-        return _legacy_unread(reader, explicit_project, cwd, audit)
-    if failure == "unreachable":
-        audit.update(output_chars=_api_down(notice, payload, cwd))
-        return "api_unreachable"
-    return "http_deadline_exceeded" if failure == "timeout" else "unread_request_failed"
+    return _deliver(notice, start, payload, cwd, audit, reader, explicit_project)
 
 
 class _NoAudit:

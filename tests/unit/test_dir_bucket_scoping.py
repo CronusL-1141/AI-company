@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 import urllib.request
 
 import pytest
@@ -70,12 +71,16 @@ class _FakeResp:
         return False
 
 
-def _make_capturing_urlopen(captured: list):
+def _make_capturing_urlopen(captured: list, memories: list | None = None):
     def _fake(req, timeout=None):  # noqa: ANN001, ANN202
         captured.append(req)
-        return _FakeResp({"data": []})
+        return _FakeResp({"data": list(memories or [])})
 
     return _fake
+
+
+def _notice():
+    return sys.modules["user_notice"]
 
 
 def test_both_hooks_encode_same_cwd_identically(monkeypatch) -> None:
@@ -88,10 +93,10 @@ def test_both_hooks_encode_same_cwd_identically(monkeypatch) -> None:
     monkeypatch.setattr(urllib.request, "urlopen", _make_capturing_urlopen(captured))
 
     # session_bootstrap 未注册分支：project_dir=cwd（无 project_id → 发 X-Project-Dir）
-    sb._fetch_direction_memories(project_dir=cwd)
+    sb.fetch_memories(_notice(), sb._Place(cwd, "", "", False))
     # inject_subagent_context：X-Project-Dir 来自 CLAUDE_PROJECT_DIR or cwd
     monkeypatch.setenv("CLAUDE_PROJECT_DIR", cwd)
-    inj._fetch_direction_memories()
+    inj._direction_memory_lines()
 
     assert len(captured) == 2
     # urllib 以 key.capitalize() 存头：X-Project-Dir → "X-project-dir"
@@ -107,7 +112,7 @@ def test_session_bootstrap_uses_project_id_when_registered(monkeypatch) -> None:
 
     captured: list = []
     monkeypatch.setattr(urllib.request, "urlopen", _make_capturing_urlopen(captured))
-    sb._fetch_direction_memories(project_id="proj-abc")
+    sb.fetch_memories(_notice(), sb._Place("/tmp/registered", "proj-abc", "", False))
 
     assert len(captured) == 1
     assert captured[0].headers.get("X-project-id") == "proj-abc"
@@ -135,16 +140,14 @@ _UNREG_CWD = "/tmp/aiteam-unreg"
 
 
 def _unregistered_brief(monkeypatch, *, dismissed: bool, memories: list | None = None) -> tuple[str, list]:
-    """A start in an unregistered directory; returns its brief and the memory fetches it made."""
+    """A start in an unregistered directory; returns its whole brief and the memory requests it made."""
     from aiteam.hooks import session_bootstrap as sb
 
-    fetches: list = []
-    monkeypatch.setattr(sb, "_api_get", lambda *a, **kw: None)
-    monkeypatch.setattr(sb, "_resolve_place", lambda cwd: sb._Place(cwd, "", "", dismissed))
-    monkeypatch.setattr(sb, "_fetch_direction_memories",
-                        lambda **kw: fetches.append(kw) or list(memories or []))
-    monkeypatch.setattr(sb.os, "getcwd", lambda: _UNREG_CWD)
-    return sb.startup_context({"session_id": ""}, "startup").text, fetches
+    captured: list = []
+    monkeypatch.setattr(urllib.request, "urlopen", _make_capturing_urlopen(captured, memories))
+    place = sb._Place(_UNREG_CWD, "", "", dismissed)
+    lines, _result = sb.fetch_memories(_notice(), place)
+    return sb.brief_text(_notice(), place, _notice().WHOLE, lines, None, source="startup"), captured
 
 
 def test_unregistered_briefing_is_minimal(monkeypatch) -> None:
@@ -172,7 +175,8 @@ def test_unregistered_briefing_renders_global_memories(monkeypatch) -> None:
     out, fetches = _unregistered_brief(
         monkeypatch, dismissed=False, memories=[{"content": "所有输出使用中文", "kind": "constraint"}])
     assert "所有输出使用中文" in out
-    assert fetches == [{"project_dir": _UNREG_CWD}]
+    assert [(r.headers.get("X-project-dir"), r.headers.get("X-project-id")) for r in fetches] == [
+        (_UNREG_CWD, None)]
 
 
 if __name__ == "__main__":

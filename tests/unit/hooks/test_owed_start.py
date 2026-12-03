@@ -3,11 +3,14 @@
 On a cold boot the start hook runs about 4s before the MCP server has brought
 the API up (2026-09-29: four restored sessions all said "service not running"
 and never got their briefing or direction memories). The start now says the
-service is starting (E24) and leaves itself owed; the first prompt that reaches
-the API shows what that start would have shown, built by the same code; a
+service is starting (E24), and its first write already put it on the session
+record as owed (docs/session-brief-slim-design.md §10.3); the first prompt that
+reaches the API shows what that start would have shown, built by the same code; a
 prompt that still cannot reach it stays quiet during the starting grace and
 says E01 after it. /clear and compaction keep E01 when no verified API
 listener remains; a live listener gets bounded grace (test_slow_resume.py).
+A ledger or a brief that keeps failing costs a line (E34, E35) and puts the brief
+on hold for a while; it is never dropped.
 
 Real hook scripts in subprocesses (plugin/hooks), an isolated HOME, and a fake
 API that validates the production request model.
@@ -19,6 +22,7 @@ import importlib.util
 import io
 import json
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -33,6 +37,7 @@ from ._notice_fakes import (
     output,
     owed_starts,
     run_hook,
+    session_records,
 )
 
 STARTING_ZH = "[AI Team OS] OS 服务正在启动（MCP 会自动拉起，通常几秒）"
@@ -42,6 +47,9 @@ LINE = "[AI Team OS] \x1b[33m有 2 项等你决定，最新：测试。对 Claud
 MEMORY = "OWED-START-DIRECTION-MEMORY"
 # The brief's first line in a project whose resolve gives no name.
 BRIEF = "[AI Team OS] 协议：有可交接进展用 task_memo_add 回写任务"
+COUNTS = "=== 任务墙：未关 3 条（明细、最近动静与最优先 5 条用 task_list_project） ===\n  进行中 1"
+E34_ZH = "[AI Team OS] OS 提示暂时取不到，会在后续消息里补发"
+E35_ZH = "[AI Team OS] 方向记忆等启动简报内容暂时没送到，会在后续消息里继续补发"
 
 
 @pytest.fixture()
@@ -51,19 +59,12 @@ def home(tmp_path) -> Path:
     return path
 
 
-def _serve_briefing(api: FakeApi, home: Path, checkpoint: str = "") -> None:
-    """A registered project with a team, one open task and one direction memory."""
+def _serve_briefing(api: FakeApi, home: Path) -> None:
+    """A registered project with one direction memory."""
     api.routes.update({
-        ("GET", "/api/teams"): lambda _: (200, {"data": [{"name": "core", "status": "active"}]}),
-        ("GET", "/api/projects"): lambda _: (200, {"data": [{"id": "p1", "root_path": str(home)}]}),
-        ("GET", "/api/leader-briefings"): lambda _: (200, {"items": [], "total": 0}),
         ("POST", "/api/context/resolve"): lambda _: (200, {"project_id": "p1", "project": {"id": "p1"}}),
-        ("GET", "/api/projects/p1/task-wall"): lambda _: (200, {"wall": {"short": [
-            {"title": "fix the cold start", "priority": "high", "horizon": "short", "score": 9.0,
-             "status": "pending"}]}, "stats": {}}),
+        ("GET", "/api/projects/p1/task-wall/digest"): lambda _: (200, {"counts_text": COUNTS}),
         ("GET", "/api/memories"): lambda _: (200, {"data": [{"kind": "constraint", "content": MEMORY}]}),
-        ("GET", "/api/hooks/compact-checkpoint"): lambda _: (
-            200, {"found": True, "text": checkpoint} if checkpoint else {"found": False}),
     })
     api.pending = [{"language": "zh", "user_text": LINE, "model_text": "NOTE", "delivery_ids": ["d-1"]}]
 
@@ -177,17 +178,18 @@ def test_clear_or_compaction_without_api_says_e01_and_owes_its_start(home, sourc
     assert _prompt(home, down)[0] == {}
 
     with FakeApi() as api:
-        _serve_briefing(api, home, checkpoint="\nCHECKPOINT-TEXT")
+        _serve_briefing(api, home)
         prompt, _ = _prompt(home, hook_env(home, api.url))
         context = _context(prompt)
-        assert BRIEF in context and MEMORY in context
-        assert ("CHECKPOINT-TEXT" in context) is (source == "compact")
+        assert BRIEF in context and MEMORY in context and COUNTS.split("\n")[0] in context
         assert api.pending_bodies()[-1]["source"] == source
+        assert "/api/hooks/compact-checkpoint" not in api.paths(), "the checkpoint is gone"
     assert not owed_starts(home)
 
 
-def test_a_later_start_that_reaches_the_api_settles_the_owed_one(home):
-    assert _start(home, hook_env(home))["systemMessage"] == STARTING_ZH
+def test_a_later_start_settles_an_owed_one_of_no_higher_rank(home):
+    """An owed resume is settled by a /clear that reaches the API: clear's notices include resume's."""
+    _start(home, hook_env(home), source="resume")
     with FakeApi() as api:
         _serve_briefing(api, home)
         env = hook_env(home, api.url)
@@ -199,44 +201,107 @@ def test_a_later_start_that_reaches_the_api_settles_the_owed_one(home):
         assert api.pending_bodies()[-1]["event"] == "UserPromptSubmit"
 
 
+def test_an_owed_startup_outranks_a_later_clear(home):
+    """A /clear does not settle an owed startup (startup-only notices); the prompt brings it, nothing more."""
+    assert _start(home, hook_env(home))["systemMessage"] == STARTING_ZH
+    with FakeApi() as api:
+        _serve_briefing(api, home)
+        env = hook_env(home, api.url)
+        cleared = _start(home, env, source="clear")
+        assert BRIEF in _context(cleared)
+        assert [start["source"] for start in owed_starts(home)] == ["startup"]
+        prompt, _ = _prompt(home, env)
+        body = api.pending_bodies()[-1]
+        assert (body["event"], body["source"]) == ("SessionStart", "startup")
+        assert BRIEF not in _context(prompt), "the context already holds the brief"
+        assert sys.modules["user_notice"].OWED_NOTHING_NEW in _context(prompt)
+    assert not owed_starts(home)
+
+
 def _slow(routes: dict, seconds: float) -> None:
     for key, handler in list(routes.items()):
         routes[key] = lambda body, handler=handler: (time.sleep(seconds), handler(body))[1]
 
 
-def test_a_slow_api_puts_the_owed_briefing_on_hold_after_a_few_prompts(home):
-    """A briefing that never fits the prompt budget costs a few slow prompts, not every prompt.
+def test_a_failing_brief_says_e35_at_the_second_prompt_then_waits(home):
+    """The start's notices go at the first prompt; the brief, failing, costs a line and a hold, never a drop.
 
-    It is held for OWED_RETRY_S, never dropped: what it owes may be the context's
-    only copy of the direction memories.
-
-    Each briefing request takes 2.5s, past the 2s per-request timeout, so the
-    brief never gets built (the session cannot even be placed); the notice fetch
-    stays fast. Without the attempt limit every prompt waits for the brief and its
-    own notices are put off for good.
+    The project cannot be placed (resolve answers 503): the first prompt brings the
+    start's notices and stays quiet about the brief (a first failure is silent); the
+    second says E35 and puts the brief on hold; prompts on hold are ordinary ones.
     """
     notice = sys.modules["user_notice"]
     assert _start(home, hook_env(home))["systemMessage"] == STARTING_ZH
     mention = "[AI Team OS] reviewer 在 project:p1 点名你（1 条新消息），已交给 Claude 处理"
     with FakeApi() as api:
         _serve_briefing(api, home)
-        _slow(api.routes, 2.5)
-        api.pending = [{"language": "zh", "user_text": LINE, "model_text": "NOTE", "delivery_ids": [f"d-{n}"]}
-                       for n in range(notice.OWED_ATTEMPTS)]
-        api.pending.append({"language": "zh", "user_text": mention, "model_text": "MENTION",
-                            "delivery_ids": ["d-mention"]})
+        api.routes[("POST", "/api/context/resolve")] = lambda _: (503, {"detail": "busy"})
+        api.pending = [{"language": "zh", "user_text": LINE, "model_text": "NOTE", "delivery_ids": ["d-1"]},
+                       {"language": "zh", "user_text": "", "model_text": "", "delivery_ids": []},
+                       {"language": "zh", "user_text": mention, "model_text": "MENTION",
+                        "delivery_ids": ["d-mention"]}]
         env = hook_env(home, api.url)
-        for _ in range(notice.OWED_ATTEMPTS):
-            late, _ = _prompt(home, env)
-            assert late["systemMessage"] == LINE and BRIEF not in _context(late), "the notices go now"
-            assert api.pending_bodies()[-1]["event"] == "SessionStart"
-        assert len(owed_starts(home)) == 1, "held, not dropped"
+        first, _ = _prompt(home, env)
+        assert first["systemMessage"] == LINE and BRIEF not in _context(first), "the start's notices go now"
+        assert api.pending_bodies()[-1]["event"] == "SessionStart"
+        (record,) = session_records(home)
+        assert record["start"] is None and record["project"] is None and record["misses"]["brief"] == 1
 
-        prompt, elapsed = _prompt(home, env)
-        body = api.pending_bodies()[-1]
-        assert (body["event"], body["reader"]) == ("UserPromptSubmit", "leader-cc")
-        assert prompt["systemMessage"] == mention, "the prompt's own lines are back"
-        assert elapsed < 1.5, f"an ordinary prompt again, not a 3.5s one: {elapsed:.2f}s"
+        second, _ = _prompt(home, env)
+        assert second["systemMessage"] == E35_ZH and "memory_search" in _context(second)
+        (record,) = session_records(home)
+        assert record["misses"]["brief"] == 2 and record["hold_until"] > time.time() + 100
+
+        resolves = api.paths().count("/api/context/resolve")
+        third, elapsed = _prompt(home, env)
+        assert third["systemMessage"] == mention, "on hold: an ordinary prompt with its own lines"
+        assert api.paths().count("/api/context/resolve") == resolves, "the brief is not asked for on hold"
+        assert elapsed < 1.5
+
+        held = json.loads(next((home / ".aiteam" / "brief-state").glob("cc.*.json")).read_text())
+        held["hold_until"] = time.time() - 1
+        next((home / ".aiteam" / "brief-state").glob("cc.*.json")).write_text(json.dumps(held))
+        api.routes[("POST", "/api/context/resolve")] = lambda _: (200, {"project_id": "p1"})
+        recovered, _ = _prompt(home, env)
+        assert BRIEF in _context(recovered) and MEMORY in _context(recovered)
+        (record,) = session_records(home)
+        assert record["project"] == "p1" and record["misses"]["brief"] == 0 and record["hold_until"] is None
+    assert [r["catalog_id"] for r in local_records(home) if r["kind"] == "local_notice"].count(
+        "context_delayed") == 1, "once per session"
+    assert notice.BRIEF_HOLD_S == 120.0
+
+
+def test_a_failing_ledger_says_e34_at_the_second_failure(home):
+    """A ledger that answers 503 twice: silent once, E34 the second time, once per session."""
+    with FakeApi() as api:
+        _serve_briefing(api, home)
+        env = hook_env(home, api.url)
+        _start(home, env)
+        api.pending_status = 503
+        assert "systemMessage" not in _prompt(home, env)[0]
+        second, _ = _prompt(home, env)
+        assert second["systemMessage"] == E34_ZH and "os_health_check" in _context(second)
+        assert "systemMessage" not in _prompt(home, env)[0], "said once per session"
+        (record,) = session_records(home)
+        assert record["misses"]["ledger"] == 3
+        api.pending_status = 200
+        _prompt(home, env)
+        (record,) = session_records(home)
+        assert record["misses"]["ledger"] == 0
+
+
+def test_a_slow_drip_api_ends_the_prompt_by_its_deadline(home):
+    """Every request of the prompt ends by 3.5s, a slow drip included; the hook is done well within 5s."""
+    assert _start(home, hook_env(home))["systemMessage"] == STARTING_ZH
+    with FakeApi() as api:
+        _serve_briefing(api, home)
+        _slow(api.routes, 4.5)
+        api.pending_delays = {"SessionStart": 4.5}
+        late, elapsed = _prompt(home, hook_env(home, api.url))
+        assert elapsed < 4.5, f"{elapsed:.2f}s"
+        assert BRIEF not in _context(late)
+        (record,) = session_records(home)
+        assert record["start"] is not None and record["misses"] == {"ledger": 1, "brief": 1}
 
 
 def test_the_briefing_is_owed_per_session(home):
@@ -260,13 +325,15 @@ def _load(name: str, module_name: str):
 
 def test_a_briefing_that_runs_out_of_time_waits_for_the_next_prompt(monkeypatch, capsys):
     """The hook keeps its own deadline: the notices go now, the briefing at the next prompt."""
+    for inherited in ("AITEAM_UNREAD_AUDIT_PATH", "XDG_STATE_HOME"):
+        monkeypatch.delenv(inherited, raising=False)  # the audit goes under the test HOME
     notice = sys.modules["user_notice"]
     start = _load("session_bootstrap.py", "session_bootstrap")
     monkeypatch.setitem(sys.modules, "session_bootstrap", start)
     hook = _load("channel_unread.py", "channel_unread_owed_test")
     monkeypatch.setattr(hook, "_OWED_DEADLINE_SECS", 0.2)
     monkeypatch.setattr(notice, "fetch_pending", lambda *a, **k: notice.Pending("zh", LINE, "NOTE", ["d-1"]))
-    notice.mark_start_owed("cc", "slow", "startup")
+    notice.begin_start("cc", "slow", "startup")
     payload = json.dumps({"session_id": "slow", "cwd": "/tmp"})
 
     def run() -> dict:
@@ -276,13 +343,30 @@ def test_a_briefing_that_runs_out_of_time_waits_for_the_next_prompt(monkeypatch,
         hook.main()
         return output(capsys.readouterr().out)
 
-    briefing = start.StartBrief("BRIEFING", None, True)
-    monkeypatch.setattr(start, "startup_context", lambda info, source: time.sleep(2) or briefing)
+    place = start._Place("/tmp", "p1", "", False)
+    monkeypatch.setattr(start, "fetch_memories", lambda notice, place: (["MEMORY-SECTION", ""], notice.FETCHED))
+    monkeypatch.setattr(start, "fetch_counts", lambda notice, place: {"counts_text": COUNTS})
+    # A locate still running at the deadline. Released and joined before the stubs are undone,
+    # so the abandoned fetch never reaches a real fetch_memories or fetch_counts.
+    gate, abandoned = threading.Event(), []
+
+    def slow_locate(notice, cwd):
+        abandoned.append(threading.current_thread())
+        gate.wait(10)
+        return None, notice.ERROR
+
+    monkeypatch.setattr(start, "locate", slow_locate)
     late = run()
+    gate.set()
+    abandoned[0].join(10)
+    assert not abandoned[0].is_alive()
     assert late == {"systemMessage": LINE,
                     "hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": "NOTE"}}
-    assert notice.start_owed("cc", "slow") is not None, "still owed"
+    record = notice._read_record("cc", "slow")
+    assert record.start is None and record.project is None and record.brief_misses == 1, "the brief is still owed"
 
-    monkeypatch.setattr(start, "startup_context", lambda info, source: start.StartBrief("BRIEFING", None, True))
-    assert _context(run()) == "BRIEFING\nNOTE"
-    assert notice.start_owed("cc", "slow") is None
+    monkeypatch.setattr(start, "locate", lambda notice, cwd: (place, notice.FETCHED))
+    context = _context(run())
+    assert context.startswith(BRIEF) and "MEMORY-SECTION" in context and context.endswith("NOTE")
+    record = notice._read_record("cc", "slow")
+    assert record.project == "p1" and record.memories is not None

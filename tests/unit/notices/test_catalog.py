@@ -46,10 +46,10 @@ def _params(entry, char):
     return {name: char * limit for name, limit in entry.params.items()}
 
 
-def test_thirty_three_entries_in_design_order():
+def test_thirty_five_entries_in_design_order():
     """New entries are appended, so the E numbers of existing ones never move."""
-    assert len(CATALOG_ENTRIES) == 33
-    assert len(CATALOG) == 33
+    assert len(CATALOG_ENTRIES) == 35
+    assert len(CATALOG) == 35
     assert CATALOG_ENTRIES[0].id == "api_down" and CATALOG_ENTRIES[22].id == "more_pending"
     assert CATALOG_ENTRIES[23].id == "api_starting"
     # docs/config-dir-compat-design.md §5.3 (E25-E29)
@@ -64,6 +64,8 @@ def test_thirty_three_entries_in_design_order():
     assert CATALOG_ENTRIES[31].id == "feedback_intro"
     # E33: a project's composed agents lag behind the installed template sources (said once per set)
     assert CATALOG_ENTRIES[32].id == "project_agents_behind"
+    # E34, E35: the ledger, or the start brief, failed twice across prompts (session-brief-slim-design §10.3.10)
+    assert [entry.id for entry in CATALOG_ENTRIES[33:35]] == ["notices_delayed", "context_delayed"]
 
 
 def test_only_the_pending_decisions_are_said_again_in_every_context():

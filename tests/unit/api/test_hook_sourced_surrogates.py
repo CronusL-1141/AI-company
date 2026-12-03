@@ -2,10 +2,10 @@
 
 Ordinary routes refuse such a body with a clean 400 (the API middleware). A hook
 request is different: the host never resends it, so a refusal silently loses a
-denial diagnosis, a notice round, a compact checkpoint, a consent record or a
-project resolution. These routes replace the surrogate with U+FFFD instead. The
-bodies below are the shapes the hooks send, JSON-encoded the way they encode them
-(ASCII escapes, so the lone surrogate travels as the escape).
+denial diagnosis, a notice round, a consent record or a project resolution.
+These routes replace the surrogate with U+FFFD instead. The bodies below are the
+shapes the hooks send, JSON-encoded the way they encode them (ASCII escapes, so
+the lone surrogate travels as the escape).
 """
 
 from __future__ import annotations
@@ -25,7 +25,6 @@ LONE = "x" + chr(0xD800) + "y"
 # plugin/harness/codex/hooks, found by their POST call sites.
 HOOK_POSTS = {
     "/api/hooks/diagnose_denial": {"tool_name": "Bash", "tool_input": {"command": LONE}, "reason": LONE},
-    "/api/hooks/compact-checkpoint": {"session_id": "s1", "trigger": "auto", "cwd": "/w/" + LONE},
     "/api/notices/pending": {"host": "cc", "event": "UserPromptSubmit", "session_id": "s1",
                              "cwd": "/w/" + LONE, "reader": "leader-cc"},
     "/api/notices/consent": {"uuid": "abcdef0123456789", "kind": "consent", "at": "2026-09-24T01:00:00Z",

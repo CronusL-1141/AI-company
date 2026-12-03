@@ -3,6 +3,12 @@
 
 This adapter deliberately has no Claude configuration or path dependency.  The
 host-facing stdout is always one JSON document; diagnostics stay on stderr.
+
+A main session's start carries the team's direction memories after the status
+line. Codex runs SessionStart again after a compaction (source=compact), so the
+section returns with every new context; a resume gets it again only if it changed
+or never arrived. The session record (user_notice) says what reached the context;
+the prompt hook delivers what a start still owes (docs/session-brief-slim-design.md §10).
 """
 
 from __future__ import annotations
@@ -11,7 +17,6 @@ import importlib.util
 import json
 import os
 import sys
-import time
 import urllib.error
 import urllib.request
 from functools import lru_cache
@@ -65,7 +70,9 @@ def _context(payload: dict) -> str:
     return _CONTEXT[True]
 
 
-def _compose(context: str, catalog: str, note: str) -> str:
+def _compose(context: str, memories: str, catalog: str, note: str) -> str:
+    if memories:
+        context += "\n\n" + memories
     if catalog:
         context += "\n\n" + catalog
     if note:
@@ -73,13 +80,74 @@ def _compose(context: str, catalog: str, note: str) -> str:
     return context
 
 
-def owed_output(pending) -> tuple[str, str, list]:
-    """What a start that could not reach the API still owes, from its notice fetch ``pending``.
+# The direction-memory section of a main session. Not "inherited by dispatched
+# agents": a Codex sub-session does not receive it.
+MEMORY_HEADER = "=== 方向记忆（团队共享·必须遵守） ==="
+# What OS says once a prompt brings an owed start: the start said the API was not ready yet.
+READY = _CONTEXT[True]
 
-    The prompt hook delivers it: (user line, model context, delivery ids). The
-    tool index needs no API, so the start already carried it.
+
+def _locate(notice, payload: dict, pending, reason: str, explicit: str, timeout: float) -> tuple[str | None, str]:
+    """The project whose memories this session reads ("" for an unregistered directory) and R's result.
+
+    An explicit project is used as given; otherwise the ledger's answer names it.
+    When the ledger answered 404 or failed, /api/context/resolve; when it refused,
+    nothing more is asked. The API's own directory lookup is a cache filled at its
+    start (task 68d75192), so a registered project is always read by its id.
     """
-    return pending.user_text, _compose(_CONTEXT[True], "", pending.model_text), pending.delivery_ids
+    if explicit:
+        return explicit, notice.FETCHED
+    if pending is not None:
+        return pending.project_id, notice.FETCHED
+    if reason == "unreachable":
+        return None, notice.NOT_TRIED
+    cwd = payload.get("cwd") if isinstance(payload.get("cwd"), str) else os.getcwd()
+    request = urllib.request.Request(
+        f"{notice.api_url()}/api/context/resolve", data=json.dumps({"cwd": cwd, "auto_create": False}).encode("utf-8"),
+        headers={"Content-Type": "application/json"}, method="POST",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            document = json.loads(response.read(_MAX_RESPONSE_BYTES))
+        project_id = document.get("project_id") if isinstance(document, dict) else None
+        if isinstance(project_id, str):
+            return project_id, notice.FETCHED
+        return None, notice.ERROR
+    except Exception as error:
+        return None, notice.outcome(notice.failure_reason(error))
+
+
+def direction_memories(notice, payload: dict, pending, reason: str, *, explicit: str = "",
+                       timeout: float = _HTTP_TIMEOUT_SECONDS) -> tuple[list | None, str, str]:
+    """The direction-memory section as it renders now (None: not fetched), R's result and M's.
+
+    ``pending`` and ``reason`` are what the ledger request came to (fetch_ledger).
+    Asked once the API placed this session, a memories 404 is an API without them: an empty section.
+    Both requests go where the ledger's went (``notice.api_url()``).
+    """
+    project_id, located = _locate(notice, payload, pending, reason, explicit, timeout)
+    core = notice._core()
+    if project_id is None or core is None:
+        return None, located, notice.NOT_TRIED
+    cwd = payload.get("cwd") if isinstance(payload.get("cwd"), str) else os.getcwd()
+    items, error = core.fetch_direction_memories(
+        notice.api_url(), project_id=project_id, project_dir="" if project_id else cwd, timeout=timeout,
+    )
+    if error is not None:
+        result = notice.outcome(notice.failure_reason(error), not_found_ok=True)
+        if result != notice.FETCHED:
+            return None, located, result
+    return core.render_direction_memories(items or [], header=MEMORY_HEADER), located, notice.FETCHED
+
+
+def memory_text(notice, send: str, lines: list | None) -> str:
+    """The text of what ``decide`` sends of the memory section ("" for nothing)."""
+    if not send:
+        return ""
+    if send == notice.WHOLE:
+        return "\n".join(lines or []).rstrip("\n")
+    return "\n".join(notice._core().render_memory_resend(lines, header=MEMORY_HEADER,
+                                                          changed=send == notice.CHANGED)).rstrip("\n")
 
 
 def _tool_index(payload: dict, language: str = "") -> str:
@@ -119,22 +187,11 @@ def _notice_language(cwd: str = "") -> str:
     return _user_notice().resolve_language_local("codex", cwd)
 
 
-def _pending(notice, payload: dict, source: str):
-    pending = notice.fetch_pending("codex", "SessionStart", source, payload,
-                                   reader="leader-codex", timeout=2.0)
-    if pending is None and notice.last_failure() == "unreachable":
-        time.sleep(0.3)
-        pending = notice.fetch_pending("codex", "SessionStart", source, payload,
-                                       reader="leader-codex", timeout=2.0)
-    return pending
-
-
 def _api_down_notice(notice, payload: dict, source: str) -> tuple[str, str]:
     # E02/E06 belong to the other host's installer/main chain. Codex has E24
     # (a start that launched Codex: its MCP server is bringing the API up) and E01.
     session_id = str(payload.get("session_id") or "")
     cwd = str(payload.get("cwd") or os.getcwd())
-    notice.mark_start_owed("codex", session_id, source)
     if source in notice.STARTING_SOURCES:
         # The first prompt runs in the same turn and may have said E01 already.
         if notice.seen_local("codex", session_id, "api_down", events={"UserPromptSubmit"}):
@@ -177,13 +234,13 @@ def _data_dir_missing(notice, payload: dict, source: str) -> tuple[str, str] | N
 
 
 def _data_dir_migrating(notice, payload: dict, source: str) -> tuple[str, str] | None:
-    """data_dir_migrating: a migration holds the data directory; no API call, the start is owed."""
+    """data_dir_migrating: a migration holds the data directory; no API call, the start stays owed."""
     core = notice._core()
     lock = core.migration_lock() if core is not None else None
     if lock is None:
         return None
     session_id = str(payload.get("session_id") or "")
-    notice.mark_start_owed("codex", session_id, source)
+    notice.begin_start("codex", session_id, source, take_busy=False)
     got = notice.claim_local(
         "data_dir_migrating", core.migration_notice_params(lock), host="codex", session_id=session_id,
         cwd=str(payload.get("cwd") or os.getcwd()), event=f"SessionStart:{source}",
@@ -207,24 +264,35 @@ def main() -> None:
         notice = _user_notice()
         source = payload.get("source") or "startup"
         source = source if isinstance(source, str) else "startup"
-        is_child = bool(payload.get("agent_id") or payload.get("agent_type"))
-        missing = None if is_child else (_data_dir_missing(notice, payload, source)
-                                         or _data_dir_migrating(notice, payload, source))
-        if missing is not None:
-            notice.emit("codex", "SessionStart", user_text=missing[0], model_text=missing[1])
+        if payload.get("agent_id") or payload.get("agent_type"):
+            # A child session: no notices, no record, no memories (it never gets them).
+            notice.emit("codex", "SessionStart", model_text=_compose(_context(payload), "", _tool_index(payload), ""))
             return
-        pending = None if is_child else _pending(notice, payload, source)
+        gated = _data_dir_missing(notice, payload, source) or _data_dir_migrating(notice, payload, source)
+        if gated is not None:
+            notice.emit("codex", "SessionStart", user_text=gated[0], model_text=gated[1])
+            return
+        session_id = str(payload.get("session_id") or "")
+        # On record before any request: what this start owes, should the host kill it.
+        opening = notice.begin_start("codex", session_id, source)
+        pending, reason = notice.fetch_ledger("codex", "SessionStart", source, payload,
+                                              reader="leader-codex", timeout=2.0)
+        lines, located, memories = direction_memories(notice, payload, pending, reason)
         line, note, delivery_ids = "", "", []
         if pending is not None:
-            # This start delivers itself: an earlier one of this thread left owed is settled.
-            notice.claim_start_owed("codex", str(payload.get("session_id") or ""))
             line, note, delivery_ids = pending.user_text, pending.model_text, pending.delivery_ids
-        elif not is_child and notice.last_failure() == "unreachable":
+        elif reason == "unreachable":
             line, note = _api_down_notice(notice, payload, source)
+        got = notice.Fetched.of(reason, start_source=source, pending=pending, located=located,
+                                memories=memories, memory_lines=lines)
+        plan = notice.decide("codex", source, opening, got,
+                             gen_same=notice.same_context("codex", session_id, opening))
         catalog = _tool_index(payload, pending.language if pending is not None else "")
-        context = _compose(_context(payload), catalog, note)
-        notice.emit("codex", "SessionStart", user_text=line, model_text=context,
-                    delivery_ids=delivery_ids)
+        context = _compose(_context(payload), memory_text(notice, plan.send, lines), catalog, note)
+        emitted = notice.emit("codex", "SessionStart", user_text=line, model_text=context,
+                              delivery_ids=delivery_ids)
+        notice.finish("codex", session_id, notice.settle("codex", source, opening, got, plan,
+                                                         delivered=emitted.delivered))
     except Exception as error:
         print(f"[aiteam-codex-bootstrap] output failed: {type(error).__name__}", file=sys.stderr)
 

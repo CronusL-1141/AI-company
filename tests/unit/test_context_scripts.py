@@ -59,8 +59,8 @@ class TestPreCompactSave:
         lines = (data_dir / "compact-events.jsonl").read_text().strip().split("\n")
         record = json.loads(lines[-1])
         assert record["session_id"] == "test-session"
-        assert record["checkpoint_saved"] is False  # nothing listens on the dead API
-        assert "timestamp" in record
+        assert set(record) == {"trigger", "timestamp", "raw_bytes", "transcript_path", "session_id"}, (
+            "an offline trace: no request, so no request result")
         assert list(profile.iterdir()) == []
         assert not (tmp_path / ".claude").exists()
 

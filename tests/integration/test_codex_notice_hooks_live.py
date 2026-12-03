@@ -102,3 +102,55 @@ def test_offline_codex_line_is_imported_after_recovery(live):
     hook(live, "UserPromptSubmit", "codex-offline-2", project)
     rows = deliveries(live, "codex-offline-2")
     assert any(row["key"].startswith("api_down") and row["event"].startswith("local:") for row in rows)
+
+
+MEMORY_HEADER = "=== 方向记忆（团队共享·必须遵守） ==="
+
+
+def _remember(api, content):
+    created = api.client.post("/api/memories", json={"content": content, "kind": "constraint", "scope": "global"})
+    assert created.status_code == 200, created.text
+
+
+def _context_of(document):
+    return document.get("hookSpecificOutput", {}).get("additionalContext", "")
+
+
+def _records(api):
+    folder = api.home / ".aiteam" / "brief-state"
+    return {record["session_id"]: record for record in
+            (json.loads(path.read_text(encoding="utf-8")) for path in folder.glob("codex.*.json"))}
+
+
+def test_codex_start_and_resume_inject_the_direction_memories(live):
+    """Named acceptance (docs/session-brief-slim-design.md §10.3.9): the Codex main session's memories.
+
+    Real Codex hooks against an isolated real API: a start brings the section, a resume
+    keeps the context that has it, a change goes out whole, a resume this machine has no
+    record of gets the section, and a start the API missed gets it at the first prompt.
+    """
+    project = _project(live)
+    _remember(live, "CODEX-LIVE-MEMORY-ONE 方向层约束")
+    started = _context_of(hook(live, "SessionStart", "codex-memories", project))
+    assert MEMORY_HEADER in started and "CODEX-LIVE-MEMORY-ONE" in started
+    assert "CODEX-LIVE-MEMORY-ONE" not in _context_of(hook(live, "SessionStart", "codex-memories", project,
+                                                          source="resume")), "the context already has it"
+    _remember(live, "CODEX-LIVE-MEMORY-TWO 新增一条")
+    changed = _context_of(hook(live, "SessionStart", "codex-memories", project, source="resume"))
+    assert "自上次注入后有变化，以这一份为准" in changed
+    assert "CODEX-LIVE-MEMORY-ONE" in changed and "CODEX-LIVE-MEMORY-TWO" in changed
+    elsewhere = _context_of(hook(live, "SessionStart", "codex-no-record", project, source="resume"))
+    assert MEMORY_HEADER in elsewhere and "CODEX-LIVE-MEMORY-TWO" in elsewhere, "no record: owed the section"
+
+    live.stop()
+    down = hook(live, "SessionStart", "codex-cold", project)
+    assert "CODEX-LIVE-MEMORY" not in _context_of(down)
+    live.start()
+    prompt = _context_of(hook(live, "UserPromptSubmit", "codex-cold", project))
+    assert "补上此前没送到的方向记忆" in prompt and "CODEX-LIVE-MEMORY-TWO" in prompt
+    assert "CODEX-LIVE-MEMORY" not in _context_of(hook(live, "UserPromptSubmit", "codex-cold", project))
+
+    records = _records(live)
+    assert {"codex-memories", "codex-no-record", "codex-cold"} <= set(records)
+    assert all(records[s]["memories"] and records[s]["start"] is None
+               for s in ("codex-memories", "codex-no-record", "codex-cold"))

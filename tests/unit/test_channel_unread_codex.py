@@ -21,7 +21,7 @@ from jsonschema import Draft7Validator
 from testlib import serve_in_background
 
 from aiteam.types import PendingRequest
-from tests.unit.hooks._notice_fakes import FakeApi, age_owed_starts, owed_starts
+from tests.unit.hooks._notice_fakes import FakeApi, age_owed_starts, end_brief_holds, owed_starts
 
 SCRIPT = Path(__file__).resolve().parents[2] / "plugin/harness/codex/hooks/channel_unread_codex.py"
 READER = "leader-codex"
@@ -77,8 +77,14 @@ def unread(total: int = 1) -> dict:
 
 @contextmanager
 def server(document=None, *, context=None, delays=None, status=200, drip=False,
-           pending=None, pending_status=404):
+           pending=None, pending_status=404, memories=None):
+    """A fake API; ``/api/memories`` answers ``memories`` (default: a valid empty direction layer).
+
+    A session's first prompt asks for the direction memories it is owed (no record yet,
+    docs/session-brief-slim-design.md §10.3); with none to send it says nothing more.
+    """
     requests = []
+    memories = {"success": True, "data": []} if memories is None else memories
     document = unread() if document is None else document
     context = {"project_id": PROJECT} if context is None else context
     delays = delays or {}
@@ -102,6 +108,8 @@ def server(document=None, *, context=None, delays=None, status=200, drip=False,
             if path == "/api/notices/pending":
                 PendingRequest.model_validate(json.loads(body), strict=True)
                 value, response_status = pending or {}, pending_status
+            elif path == "/api/memories":
+                value = memories
             else:
                 value = context if path == "/api/context/resolve" else document
             raw = value if isinstance(value, bytes) else json.dumps(value).encode()
@@ -533,10 +541,11 @@ def test_pending_output_keeps_catalog_user_and_complete_model_channels(tmp_path)
     assert "channel_read_ack" in context and "last_read_at" in context
     assert "\x1b" not in result.stdout and "\n" not in document["systemMessage"]
     assert result.stderr == second.stderr == ""
-    assert [path for _, path, _ in requests] == ["/api/notices/pending"] * 2
+    # The session's first prompt also takes in its direction memories (none here); once noted, never again.
+    assert [path for _, path, _ in requests] == ["/api/notices/pending", "/api/memories", "/api/notices/pending"]
     assert requests[0][2]["host"] == "codex" and requests[0][2]["reader"] == READER
     assert requests[0][2]["project_id"] == PROJECT
-    assert requests[1][2]["facts"]["emitted"] == ["notice-d-1"]
+    assert requests[2][2]["facts"]["emitted"] == ["notice-d-1"]
     assert audit_records(path)[-1]["output_chars"] == len(result.stdout)
 
 
@@ -546,7 +555,7 @@ def test_pending_global_notices_do_not_require_project_resolution():
     with server(pending=pending, pending_status=200, context={}) as (url, requests):
         result, _ = run_hook(url, [READER], {"session_id": "s", "cwd": "/unregistered"})
     assert json.loads(result.stdout)["systemMessage"]
-    assert len(requests) == 1
+    assert [path for _, path, _ in requests] == ["/api/notices/pending", "/api/memories"], "no resolve"
     assert requests[0][2]["project_id"] == ""
 
 
@@ -556,7 +565,8 @@ def test_pending_metadata_keeps_resolved_project_audit_without_second_request(tm
         result, _ = run_hook(url, [READER], {"session_id": "s", "cwd": "/resolved"},
                              env={"AITEAM_UNREAD_AUDIT_PATH": str(path)})
     assert json.loads(result.stdout)["systemMessage"]
-    assert len(requests) == 1 and requests[0][2]["project_id"] == ""
+    assert [path for _, path, _ in requests] == ["/api/notices/pending", "/api/memories"], "no resolve"
+    assert requests[0][2]["project_id"] == ""
     assert audit_records(path)[-1]["resolved_project_id"] == PROJECT
 
 
@@ -669,13 +679,16 @@ def test_the_first_reachable_prompt_brings_the_owed_start(tmp_path):
         owed, elapsed = run_hook(url, payload={"session_id": "cold"}, env=env)
         fetches = [body for method, path, body in requests if urlsplit(path).path == "/api/notices/pending"]
         assert (fetches[-1]["event"], fetches[-1]["source"]) == ("SessionStart", "startup")
+        ready, rest = json.loads(reachable.stdout)["hookSpecificOutput"]["additionalContext"].split("\n", 1)
+        nothing_new = sys.modules["user_notice"].OWED_NOTHING_NEW
         assert json.loads(owed.stdout) == {
             "systemMessage": json.loads(reachable.stdout)["systemMessage"],
             "hookSpecificOutput": {
                 "hookEventName": "UserPromptSubmit",
-                "additionalContext": json.loads(reachable.stdout)["hookSpecificOutput"]["additionalContext"],
+                "additionalContext": f"{ready}\n{nothing_new}\n{rest}",
             },
-        }, "what a start that reached the API shows (no tool index is configured here)"
+        }, ("what a start that reached the API shows (no tool index is configured here), and that no "
+            "direction memory is missing (none here): the start said what it lacks follows")
         assert_within_budget(audit_records(tmp_path / "audit.jsonl")[-1], elapsed)
         assert not owed_starts(home)
         run_hook(url, payload={"session_id": "cold"}, env=env)
@@ -683,28 +696,66 @@ def test_the_first_reachable_prompt_brings_the_owed_start(tmp_path):
         assert fetches[-1]["event"] == "UserPromptSubmit", "delivered once"
 
 
-def test_a_slow_start_fetch_puts_the_owed_start_on_hold_after_a_few_prompts(tmp_path):
-    """The start's fetch runs the start detectors and can stay slower than the prompt budget:
-    a few prompts try, then prompts are ordinary again instead of being put off for good. The
-    owed start is held, never dropped: it is tried again after OWED_RETRY_S."""
-    notice = sys.modules["user_notice"]
+E34_EN = "[AI Team OS] OS notices cannot be fetched right now; they will be added with a later message"
+
+
+def test_a_slow_start_fetch_says_e34_at_the_second_prompt_and_stays_owed(tmp_path):
+    """The start's fetch runs the start detectors and can stay slower than the prompt budget.
+
+    Each prompt tries again (the owed start is never dropped); the first miss is silent,
+    the second says E34 once per session, and the first fetch that arrives brings it.
+    """
     home = tmp_path / "home"
     audit = tmp_path / "audit.jsonl"
     env = {"HOME": str(home), "LC_ALL": "en_US.UTF-8", "AITEAM_UNREAD_AUDIT_PATH": str(audit)}
     run_hook(REFUSED, [], {"session_id": "cold", "source": "startup"}, script=BOOTSTRAP, env=env)
     pending = pending_response()
     with FakeApi() as api:
+        api.routes[("GET", "/api/memories")] = lambda _: (200, {"success": True, "data": []})
         api.pending = [pending]
         api.pending_delays = {"SessionStart": 1.2}  # past the 1.0s per-fetch timeout
-        for _ in range(notice.OWED_ATTEMPTS):
-            slow, _ = run_hook(api.url, payload={"session_id": "cold"}, env=env)
-            assert slow.stdout == "" and slow.stderr.endswith("http_deadline_exceeded\n")
-        assert "owed start on hold" in slow.stderr
-        assert len(owed_starts(home)) == 1, "held, not dropped"
-        back, elapsed = run_hook(api.url, payload={"session_id": "cold"}, env=env)
-        assert api.pending_bodies()[-1]["event"] == "UserPromptSubmit"
-        assert json.loads(back.stdout)["systemMessage"] == pending["user_text"]
+        first, _ = run_hook(api.url, payload={"session_id": "cold"}, env=env)
+        assert first.stdout == "" and first.stderr == "http_deadline_exceeded\n"
+        second, elapsed = run_hook(api.url, payload={"session_id": "cold"}, env=env)
+        assert json.loads(second.stdout)["systemMessage"] == E34_EN
+        assert "os_health_check" in json.loads(second.stdout)["hookSpecificOutput"]["additionalContext"]
         assert_within_budget(audit_records(audit)[-1], elapsed)
+        third, _ = run_hook(api.url, payload={"session_id": "cold"}, env=env)
+        assert third.stdout == "", "E34 once per session"
+        assert [start["source"] for start in owed_starts(home)] == ["startup"], "never dropped"
+        assert [body["event"] for body in api.pending_bodies()] == ["SessionStart"] * 3
+
+        api.pending_delays = {}
+        back, _ = run_hook(api.url, payload={"session_id": "cold"}, env=env)
+        assert api.pending_bodies()[-1]["event"] == "SessionStart"
+        assert json.loads(back.stdout)["systemMessage"] == pending["user_text"]
+        assert not owed_starts(home)
+
+
+E35_EN = ("[AI Team OS] Team direction memories and other start brief content have not arrived yet; "
+          "later messages keep adding them")
+
+
+def test_e34_said_once_leaves_the_one_line_to_e35_while_both_keep_failing(tmp_path):
+    """Codex shows one user line per output (§10.3.5): E34, said once, no longer holds it.
+
+    The ledger and the direction memories both keep failing. The second prompt is due
+    both lines and shows E34; E35 waits unclaimed. Once the brief's hold has passed,
+    the next prompt is due both again and shows E35; after that nothing more.
+    """
+    home = tmp_path / "home"
+    env = {"HOME": str(home), "LC_ALL": "en_US.UTF-8", "AITEAM_UNREAD_AUDIT_PATH": str(tmp_path / "audit.jsonl")}
+    run_hook(REFUSED, [], {"session_id": "both", "source": "startup"}, script=BOOTSTRAP, env=env)
+    said = []
+    with FakeApi() as api:
+        api.pending_status = 503
+        api.routes[("GET", "/api/memories")] = lambda _: (503, {"detail": "busy"})
+        for _prompt in range(4):
+            result, _ = run_hook(api.url, payload={"session_id": "both"}, env=env)
+            said.append(json.loads(result.stdout).get("systemMessage", "") if result.stdout else "")
+            end_brief_holds(home)
+    assert said == ["", E34_EN, E35_EN, ""]
+    assert [start["source"] for start in owed_starts(home)] == ["startup"], "still owed, never dropped"
 
 
 def _codex_prompt_module():
@@ -717,20 +768,20 @@ def _codex_prompt_module():
 
 
 def test_a_start_that_records_itself_while_the_prompt_fetches_holds_e01(monkeypatch):
-    """Codex may run the start and the first prompt of a turn at once. The prompt looks for
-    an owed start again after its fetch failed, before it calls the service down."""
+    """Codex may run the start and the first prompt of a turn at once. The prompt reads the
+    record again after its fetch failed, before it calls the service down."""
     notice = sys.modules["user_notice"]
     module = _codex_prompt_module()
 
     def fetch(*args, **kwargs):
-        notice.mark_start_owed("codex", "turn", "startup")  # the start, meanwhile
+        notice.begin_start("codex", "turn", "startup")  # the start, meanwhile
         return None
 
     monkeypatch.setattr(notice, "fetch_pending", fetch)
     monkeypatch.setattr(notice, "last_failure", lambda: "unreachable")
     monkeypatch.setattr(module.time, "sleep", lambda seconds: None)
-    with pytest.raises(module.NotificationError, match="^api_starting$"):
-        module._collect(READER, "", {"session_id": "turn"}, time.monotonic() + 1.5, module._new_audit())
+    monkeypatch.setattr(notice, "_WROTE_DOCUMENT", False)
+    assert module._deliver(notice, READER, "", {"session_id": "turn"}, module._new_audit()) == (0, "api_starting")
 
 
 CC_SCRIPT = SCRIPT.parents[3] / "hooks/channel_unread.py"
