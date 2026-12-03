@@ -6,16 +6,17 @@ without it. The hook scripts run as subprocesses (plugin/hooks), the way Claude
 Code runs them, against a fake API whose task-wall digest is the production
 builder's payload and whose resolve answer is the production response model.
 What a start put in the context is recorded in the isolated HOME's data
-directory (brief-state/); the cases read it back from disk, across processes.
+directory (brief-state/, the session record of §10.3); the cases read it back
+from disk, across processes.
 """
 
 from __future__ import annotations
 
 import hashlib
-import importlib.util
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 from datetime import UTC, datetime, timedelta
@@ -58,7 +59,6 @@ class Wall:
         self.api = api
         self.memories = [dict(m) for m in MEMORIES]
         self.memories_status = 200
-        self.briefings: object = {"items": [], "total": 0}
         self.project_id = PROJECT
         self.digest = _digest()
         api.routes.update({
@@ -68,8 +68,6 @@ class Wall:
                 root_path=str(home) if self.project_id else "", created=False).model_dump()),
             ("GET", f"/api/projects/{PROJECT}/task-wall/digest"): lambda _: (200, self.digest),
             ("GET", "/api/memories"): lambda _: (self.memories_status, {"data": self.memories}),
-            ("GET", "/api/leader-briefings"): lambda _: (200, self.briefings),
-            ("GET", "/api/hooks/compact-checkpoint"): lambda _: (200, {"found": False}),
         })
 
 
@@ -112,10 +110,21 @@ def _prompt(home: Path, wall: Wall | None, session: str = "s1", **extra: str) ->
     return output(result.stdout)
 
 
-def _pre_compact(home: Path, wall: Wall, session: str = "s1") -> None:
-    payload = {"session_id": session, "cwd": str(home), "trigger": "auto", "hook_event_name": "PreCompact"}
-    result = run_hook("pre_compact_save.py", payload, _env(home, wall), cwd=home)
-    assert result.returncode == 0, result.stderr
+def _registered(event: str) -> list[list[str]]:
+    """What the plugin registers for ``event`` besides send_event, as [script, *arguments] (hooks.json)."""
+    groups = json.loads((PLUGIN_HOOKS / "hooks.json").read_text(encoding="utf-8"))["hooks"][event]
+    commands = [shlex.split(hook["command"].replace("${CLAUDE_PLUGIN_ROOT}/hooks/", ""))[1:]
+                for group in groups for hook in group["hooks"]]
+    return [command for command in commands if command[0] != "send_event.py"]
+
+
+def _pre_compact(home: Path, wall: Wall, session: str = "s1", event: str = "PreCompact", **extra: str) -> None:
+    """Run what the plugin registers for a compaction event, as Claude Code runs it."""
+    payload = {"session_id": session, "cwd": str(home), "trigger": "auto", "hook_event_name": event}
+    for script, *arguments in _registered(event):
+        result = run_hook(script, payload, _env(home, wall, **extra), *arguments, cwd=home)
+        assert result.returncode == 0, result.stderr
+        assert result.stdout == "", "neither event prints anything"
 
 
 def _dispatch_payload(home: Path, session: str = "s1", **extra) -> dict:
@@ -173,9 +182,10 @@ def test_startup_brings_protocol_counts_and_memories_only(home, wall):
     for retired in (TEAM, "团队:", "Leader核心规则", "自动唤醒", "/loop", "待办最优先", "ship the slim brief"):
         assert retired not in context, retired
     assert "/api/teams" not in wall.api.paths(), "the start no longer fetches every team"
+    assert "/api/leader-briefings" not in wall.api.paths(), "pending decisions come as a notice line (E08)"
     record = _record(home)
-    assert (record["v"], record["session_id"], record["project"]) == (1, "s1", PROJECT)
-    assert set(record["sections"]) == {"memories", "decisions"} and all(record["sections"].values())
+    assert (record["v"], record["session_id"], record["project"]) == (2, "s1", PROJECT)
+    assert re.fullmatch(r"[0-9a-f]{16}", record["memories"]) and record["start"] is None
 
 
 # §6.2 -------------------------------------------------------------------------
@@ -227,17 +237,38 @@ def test_an_owed_resume_with_nothing_new_closes_with_one_line(home, wall):
 
 
 # §6.5 -------------------------------------------------------------------------
-def test_compaction_resends_the_whole_brief_and_pre_compact_moves_the_record_on(home, wall):
+def test_compaction_resends_the_whole_brief_whichever_hook_runs_first(home, wall):
+    """PreCompact notes the generation; the compact start or PostCompact, whichever comes first, moves it on."""
     _start(home, wall, "startup")
     before = _record(home)
-    _assert_whole_brief(_brief(home, wall, "compact"), wall)
-    assert _record(home)["gen"] > before["gen"], "the compaction is a new context"
-    held = _record(home)
     _pre_compact(home, wall)
+    assert _record(home)["compacting"] == before["gen"] and _record(home)["project"] == PROJECT, (
+        "the compaction may still be cancelled: the brief is still there")
+    _assert_whole_brief(_brief(home, wall, "compact"), wall)
+    compacted = _record(home)
+    assert compacted["gen"] == before["gen"] + 1, "the compaction is a new context"
+    assert compacted["compacting"] is None, "the compacted generation is gone, and its mark with it"
+    _pre_compact(home, wall, event="PostCompact")
+    assert _record(home) == compacted, "PostCompact after the compact start changes nothing"
+
+
+def test_a_compaction_whose_start_never_ran_still_owes_the_brief(home, wall):
+    _start(home, wall, "startup")
+    before = _record(home)
+    _pre_compact(home, wall)
+    _pre_compact(home, wall, event="PostCompact")
     after = _record(home)
-    assert after["gen"] > held["gen"] and after["project"] is None and after["sections"] == {}, (
+    assert after["gen"] == before["gen"] + 1 and (after["project"], after["memories"]) == (None, None), (
         "the compaction's start may never run: nothing may claim the brief is there")
     _assert_whole_brief(_brief(home, wall, "resume"), wall)
+
+
+def test_a_cancelled_compaction_keeps_the_context(home, wall):
+    _start(home, wall, "startup")
+    before = _record(home)
+    _pre_compact(home, wall)
+    assert _start(home, wall, "resume").stdout == "", "no compaction happened: the brief is still there"
+    assert _record(home)["gen"] == before["gen"]
 
 
 # §6.6 and the review's record checks -----------------------------------------
@@ -253,19 +284,13 @@ def _rewrite(**changes):
     return damage
 
 
-def _drop_decisions(path: Path) -> None:
-    record = json.loads(path.read_text(encoding="utf-8"))
-    del record["sections"]["decisions"]
-    path.write_text(json.dumps(record), encoding="utf-8")
-
-
 @pytest.mark.parametrize("damage", [
     pytest.param(_corrupt, id="corrupt"),
     pytest.param(_rewrite(session_id="someone-else"), id="foreign"),
     pytest.param(Path.unlink, id="missing"),
     pytest.param(_rewrite(v=99), id="unknown-version"),
-    pytest.param(_rewrite(sections={}), id="no-sections"),
-    pytest.param(_drop_decisions, id="section-missing"),
+    pytest.param(_rewrite(v=1), id="phase-one-record"),
+    pytest.param(_rewrite(project=None), id="no-head"),
     pytest.param(_rewrite(project="another-project"), id="another-project"),
 ])
 def test_a_resume_without_a_usable_record_sends_the_whole_brief(home, wall, damage):
@@ -275,6 +300,15 @@ def test_a_resume_without_a_usable_record_sends_the_whole_brief(home, wall, dama
     _assert_whole_brief(whole, wall)
     assert re.search("（本份生成于 " + STAMP[1:-1] + "）$", whole), "a resume's whole brief is new every time"
     assert _record(home)["project"] == PROJECT, "the record is whole again"
+    assert _start(home, wall, "resume").stdout == ""
+
+
+def test_a_resume_short_of_the_memories_brings_them_alone(home, wall):
+    _start(home, wall, "startup")
+    _rewrite(memories=None)(_record_path(home))
+    first, *rest = _brief(home, wall, "resume").split("\n")
+    assert re.fullmatch(r"\[AI Team OS\] 补上此前没送到的方向记忆" + STAMP + "：", first), first
+    assert "SLIM-MEMORY-ONE" in "\n".join(rest) and "协议" not in "\n".join(rest)
     assert _start(home, wall, "resume").stdout == ""
 
 
@@ -327,38 +361,29 @@ def test_a_start_whose_output_never_reached_the_host_records_nothing(home, wall)
 
 def test_memories_that_could_not_be_fetched_are_unknown_not_empty(home, wall):
     _start(home, wall, "startup")
-    held = _record(home)["sections"]
+    held = _record(home)["memories"]
     wall.memories_status = 500
     assert _start(home, wall, "resume").stdout == "", "nothing is known to have changed: nothing goes out"
-    assert _record(home)["sections"] == held
+    assert (_record(home)["memories"], _record(home)["recheck"]) == (held, True), "compared at the next prompt"
     wall.memories_status = 200
+    assert _context(_prompt(home, wall)) == "", "the same memories: nothing to add"
+    assert _record(home)["recheck"] is False
     wall.memories[0] = {"kind": "constraint", "content": "SLIM-MEMORY-ONE-REVISED"}
     assert "SLIM-MEMORY-ONE-REVISED" in _brief(home, wall, "resume")
 
 
-@pytest.mark.parametrize("broken", ["memories", "decisions"], ids=["memories-500", "decisions-without-items"])
-def test_a_start_short_of_a_section_owes_it_to_the_next_prompt(home, wall, broken):
-    if broken == "memories":
-        wall.memories_status = 500
-    else:
-        wall.briefings = {"total": 0}  # HTTP 200, but no list to go by
+def test_a_start_short_of_the_memories_owes_them_to_the_next_prompt(home, wall):
+    wall.memories_status = 500
     first = _brief(home, wall, "startup")
     assert first.startswith("[AI Team OS] 项目「slim-demo」。协议：")
-    assert ("SLIM-MEMORY-ONE" in first) is (broken != "memories")
-    assert "当前没有" not in first
-    assert len(owed_starts(home)) == 1
-    if broken == "memories":
-        wall.memories_status = 200
-    else:
-        wall.briefings = {"items": [{"title": "PICK-ONE", "urgency": "high", "project_id": PROJECT, "tags": []}],
-                          "total": 1}
+    assert "SLIM-MEMORY-ONE" not in first and "当前没有" not in first
+    assert not owed_starts(home), "the start's notices reached the ledger"
+    assert (_record(home)["project"], _record(home)["memories"]) == (PROJECT, None)
+    wall.memories_status = 200
     context = _context(_prompt(home, wall))
-    label = "方向记忆" if broken == "memories" else "待决事项"
-    assert re.fullmatch(r"\[AI Team OS\] 补上此前没送到的" + label + STAMP + "：", context.split("\n")[0]), context
-    assert ("SLIM-MEMORY-ONE" in context) is (broken == "memories")
-    assert ("PICK-ONE" in context) is (broken == "decisions")
+    assert re.fullmatch(r"\[AI Team OS\] 补上此前没送到的方向记忆" + STAMP + "：", context.split("\n")[0]), context
+    assert "SLIM-MEMORY-ONE" in context
     assert "协议" not in context and "以这一份为准" not in context, "only what the start could not bring"
-    assert not owed_starts(home)
     assert _start(home, wall, "resume").stdout == ""
 
 
@@ -371,19 +396,9 @@ def test_an_unreachable_lane_is_not_an_unregistered_directory(home, wall):
     assert len(owed_starts(home)) == 1
 
 
-def test_clear_and_fork_never_trust_a_record(home, wall, monkeypatch):
-    """In process: even a usable record of this very session is no reason to skip the brief of a new context."""
-    spec = importlib.util.spec_from_file_location("session_bootstrap_guard_k", PLUGIN_HOOKS / "session_bootstrap.py")
-    start = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(start)
-    notice = sys.modules["user_notice"]
-    monkeypatch.setattr(start, "_user_notice", lambda: notice)
-    monkeypatch.setattr(start, "_resolve_place", lambda cwd: start._Place(cwd, PROJECT, "slim-demo", False))
-    monkeypatch.setattr(start, "_fetch_direction_memories", lambda **kw: list(MEMORIES))
-    monkeypatch.setattr(start, "_api_get", lambda path, timeout=2.0: wall.digest if "digest" in path
-                        else {"items": [], "total": 0} if "briefings" in path else None)
-    held = start.startup_context({"session_id": "k"}, "startup")
-    notice.save_brief_state("cc", "k", **held.record)
-    assert start.startup_context({"session_id": "k"}, "resume").text == ""
+def test_clear_and_fork_never_trust_a_record(home, wall):
+    """Even a usable record of this very session is no reason to skip the brief of a new context."""
+    _start(home, wall, "startup")
+    assert _start(home, wall, "resume").stdout == ""
     for source in ("clear", "fork", "startup", "compact"):
-        assert start.startup_context({"session_id": "k"}, source).text.startswith("[AI Team OS] 项目「slim-demo」")
+        _assert_whole_brief(_brief(home, wall, source), wall)

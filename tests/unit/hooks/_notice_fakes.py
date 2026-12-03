@@ -160,20 +160,47 @@ def local_records(home: Path, host: str = "cc") -> list[dict]:
     return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
 
 
-def owed_starts(home: Path) -> list[Path]:
-    """The owed-start files under this HOME: one per session whose start could not reach the API."""
-    folder = data_dir(home) / "start-owed"
-    return sorted(folder.glob("*.json")) if folder.exists() else []
+def session_records(home: Path, host: str = "") -> list[dict]:
+    """The session records under this HOME (user_notice's brief-state folder), as stored."""
+    folder = data_dir(home) / "brief-state"
+    if not folder.exists():
+        return []
+    return [json.loads(path.read_text(encoding="utf-8")) for path in sorted(folder.glob(f"{host or '*'}.*.json"))]
+
+
+def owed_starts(home: Path, host: str = "") -> list[dict]:
+    """The starts still owed their notices: one per session whose start has not reached the ledger."""
+    return [record["start"] for record in session_records(home, host) if record.get("start")]
+
+
+def _edit_records(home: Path, edit) -> None:
+    """Rewrite every session record under this HOME with ``edit(record)`` (it changes the dict in place)."""
+    for path in sorted((data_dir(home) / "brief-state").glob("*.json")):
+        record = json.loads(path.read_text(encoding="utf-8"))
+        edit(record)
+        path.write_text(json.dumps(record), encoding="utf-8")
 
 
 def age_owed_starts(home: Path, seconds: float | None = None) -> None:
     """Move every owed start ``seconds`` into the past; by default just beyond the starting grace."""
     if seconds is None:
         seconds = sys.modules["user_notice"].STARTING_GRACE_S + 1
-    for path in owed_starts(home):
-        record = json.loads(path.read_text(encoding="utf-8"))
-        record["at"] -= seconds
-        path.write_text(json.dumps(record), encoding="utf-8")
+
+    def age(record: dict) -> None:
+        if record.get("start"):
+            record["start"]["at"] -= seconds
+
+    _edit_records(home, age)
+
+
+def end_brief_holds(home: Path) -> None:
+    """End every brief hold, as if its BRIEF_HOLD_S had passed."""
+
+    def end(record: dict) -> None:
+        if record.get("hold_until"):
+            record["hold_until"] = time.time() - 1
+
+    _edit_records(home, end)
 
 
 def output(stdout: str) -> dict:

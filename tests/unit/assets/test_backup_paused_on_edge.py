@@ -49,8 +49,7 @@ async def test_an_edge_writes_no_asset_row_and_refuses_asset_writes_with_the_rea
     memory.write_text("Changed while the node is an edge.\n")
     await stack.hook("PostToolUse", tool_name="Write", tool_input={"file_path": str(memory)})
     await stack.hook("Stop")
-    response = await stack.client.post("/api/hooks/compact-checkpoint", json={"session_id": "s1", "cwd": "/work"})
-    assert response.status_code == 200  # PreCompact, the third way in
+    await stack.hook("PostCompact")  # a finished compaction, the third way in
     await stack.settle()
     assert _counts(stack) == before
     for path, body in (("/api/assets/roots", {"profile": "rec", "path": str(stack.folder)}),

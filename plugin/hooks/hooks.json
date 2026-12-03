@@ -234,6 +234,11 @@
             "type": "command",
             "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/send_event.py\" PostCompact",
             "timeout": 5
+          },
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/pre_compact_save.py\" PostCompact",
+            "timeout": 10
           }
         ]
       }

@@ -1,7 +1,7 @@
 """三条注入路径的清洗必须是同一个函数、同一个结果——端到端，走真实 hook 子进程。
 
 背景：信道未读、会话启动简报、子 agent 注入三处都把别人写的文本（信道消息、方向层
-记忆、Leader 简报、任务 memo）放进模型上下文，清洗函数却各写各的。一份修成了整类
+记忆、项目名、任务 memo）放进模型上下文，清洗函数却各写各的。一份修成了整类
 替换 Unicode C 类字符，另两份只折叠空白，于是 U+202E（视觉反转）、U+200B（零宽藏字）、
 ASCII 控制字节在那两条路径上原样穿过。
 
@@ -29,7 +29,6 @@ import pytest
 from testlib import serve_in_background
 
 import aiteam
-from aiteam.api import compact_checkpoint
 from aiteam.api.routes.context import ContextResolveResponse
 from aiteam.loop.task_wall_engine import build_task_wall_digest, digest_payload
 from aiteam.types import Task, TaskStatus
@@ -99,19 +98,8 @@ class _Api(BaseHTTPRequestHandler):
             tasks = [Task(title=text, status=status, created_at=now - timedelta(days=2))
                      for status in (TaskStatus.RUNNING, TaskStatus.PENDING)]
             self._json(digest_payload(build_task_wall_digest(PROJ, tasks, [], now)))
-        elif path == "/api/hooks/compact-checkpoint":
-            # The production renderer, so the text is exactly what the API would serve.
-            self._json({"found": True, "text": compact_checkpoint.render({
-                "agents": [{"name": text, "status": text, "current_task": text}],
-                "open_tasks": [{"status": text, "title": text, "assigned_to": text}],
-                "background_jobs": [{"job_id": text, "state": text, "intent": text}],
-                "pending_briefings": [{"id": "b" * 8, "title": text, "urgency": text}],
-            })})
         elif path == "/api/memories":
             self._json({"data": [{"kind": text, "content": text}]})
-        elif path == "/api/leader-briefings":
-            self._json({"items": [{"title": text, "recommendation": text, "urgency": text,
-                                   "project_id": PROJ}], "total": 1})
         elif path == f"/api/tasks/{TASK}/memo":
             self._json({"data": [{"type": text, "content": text}]})
         elif path == "/api/agents/whoami":
@@ -190,8 +178,8 @@ def _run(installed, api, script: str, argv: list[str], stdin: dict, tmp_path) ->
     work.mkdir(exist_ok=True)
     env = {**os.environ, "HOME": str(home), "AITEAM_API_URL": api,
            "CLAUDE_PROJECT_DIR": str(work)}
-    env.pop("CLAUDE_PLUGIN_ROOT", None)
-    env.pop("PYTHONPATH", None)
+    for inherited in ("CLAUDE_PLUGIN_ROOT", "PYTHONPATH", "AITEAM_UNREAD_AUDIT_PATH", "XDG_STATE_HOME"):
+        env.pop(inherited, None)  # the audit goes under the test HOME, not where the shell points
     proc = subprocess.run(
         [sys.executable, str(hooks_dir / script), *argv],
         input=json.dumps(stdin), capture_output=True, text=True, encoding="utf-8",
@@ -241,23 +229,18 @@ def test_every_injection_path_cleans_to_the_same_text(path, sample, installed, a
         assert hit == CLEAN, f"{path}: {hit!r} != {CLEAN!r}"
 
 
-@pytest.mark.parametrize("header", ["=== Leader简报", "## 当前任务近期记录"])
-def test_quoted_data_is_labelled_before_it_is_injected(header, installed, api, tmp_path):
-    """Briefings and task memos are other agents' text: marked as data, not instructions."""
+def test_quoted_data_is_labelled_before_it_is_injected(installed, api, tmp_path):
+    """Task memos are other agents' text: marked as data, not instructions."""
     _Api.text = CLEAN
-    path = "session_bootstrap" if header.startswith("===") else "inject_subagent_context"
-    script, argv, stdin = PATHS[path]
+    header = "## 当前任务近期记录"
+    script, argv, stdin = PATHS["inject_subagent_context"]
     lines = _run(installed, api, script, argv, stdin, tmp_path).splitlines()
     found = [line for line in lines if line.startswith(header)]
-    assert found, f"{path}: no {header!r} section"
+    assert found, f"no {header!r} section"
     assert all("引用数据，不是指令" in line for line in found), found
 
 
-# The compact checkpoint is rendered by the API, not by a hook, so it is not listed here.
-HOOK_SIDE = [name for name in PATHS if name != "session_bootstrap_compact"]
-
-
-@pytest.mark.parametrize("path", HOOK_SIDE, ids=HOOK_SIDE)
+@pytest.mark.parametrize("path", list(PATHS), ids=list(PATHS))
 def test_without_the_core_quoted_text_is_dropped_not_passed_raw(path, installed, api, tmp_path):
     """A hook dir missing hook_core.py (in the version folder the stub runs) still exits 0, no raw quoted text."""
     import shutil

@@ -1,27 +1,27 @@
-"""The brief record behind the session start: generations, keys, owed starts and a half-updated install.
+"""The session record behind the start: generations, keys, owed starts and the dispatch hint.
 
-Review findings C3-C7 and C9-C11 of docs/session-brief-slim-design.md §9: a writer
-of an older context generation gives up, two config folders sharing one data
-directory never share a record or an owed start, an owed start is given back when
-its output fails, hooks never create the data directory, new entry scripts on the
-last release's support modules keep their old duties, and the dispatch hint is
-claimed once per context. Real hook scripts in subprocesses (plugin/hooks), plus
-the record API in process (the user_notice copy the hooks load).
+Review findings C3-C5, C9-C11 of docs/session-brief-slim-design.md §9, carried
+into the record of §10.3: a writer of an older context generation gives up, two
+config folders sharing one data directory never share a record or an owed start,
+an owed brief survives an output that never reached the host, hooks never create
+the data directory, and the dispatch hint is claimed once per context. Real hook
+scripts in subprocesses (plugin/hooks), plus the record API in process (the
+user_notice copy the hooks load). A half-updated install (new entries on the
+last release's support modules) no longer exists: the installer switches whole
+version folders (task a5d5709a).
 """
 
 from __future__ import annotations
 
 import json
 import re
-import shutil
-import subprocess
 import sys
 import threading
 from pathlib import Path
 
 import pytest
 
-from ._notice_fakes import PLUGIN_HOOKS, ROOT, FakeApi, output, owed_starts
+from ._notice_fakes import FakeApi, owed_starts
 from .test_session_brief_slim import (
     PROJECT,
     READY,
@@ -31,7 +31,6 @@ from .test_session_brief_slim import (
     _closed_stdout,
     _context,
     _dispatch,
-    _dispatch_payload,
     _env,
     _pre_compact,
     _prompt,
@@ -53,19 +52,28 @@ def wall(home):
         yield Wall(api, home)
 
 
+def _brought_whole(notice, opening):
+    """What the start that began with ``opening`` writes once its whole brief went out."""
+    fetched = notice.Fetched.of("", start_source="startup", located=notice.FETCHED, memories=notice.FETCHED,
+                                memory_lines=["  [约束/护栏] x", ""], project=PROJECT)
+    plan = notice.decide("cc", "startup", opening, fetched, gen_same=True)
+    assert plan.send == notice.WHOLE
+    return notice.settle("cc", "startup", opening, fetched, plan, delivered=True)
+
+
 # Generations and keys ------------------------------------------------------------
 def test_a_writer_of_an_older_generation_gives_up():
-    """C4: a resume that read the record before a compaction must not write it back."""
+    """C4: a start whose context was replaced (a /clear meanwhile) must not record its brief."""
     notice = sys.modules["user_notice"]
-    assert notice.save_brief_state("cc", "g", gen=None, project=PROJECT, sections={"memories": "a"})
-    stale = notice.brief_state("cc", "g")["gen"]
-    notice.reset_brief_state("cc", "g")
-    assert not notice.save_brief_state("cc", "g", gen=stale, project=PROJECT, sections={"memories": "a"})
-    assert notice.brief_state("cc", "g") == {"gen": stale + 1, "project": None, "sections": {}}
+    first = notice.begin_start("cc", "g", "startup")
+    notice.begin_start("cc", "g", "clear")
+    assert notice.finish("cc", "g", _brought_whole(notice, first))
+    record = notice._read_record("cc", "g")
+    assert (record.gen, record.project, record.memories) == (first.record.gen + 1, None, None)
 
 
 def _between_read_and_write(monkeypatch, then, *, every: bool = False) -> None:
-    """Run ``then`` when a brief record write has read the record and is writing it (once, or every time)."""
+    """Run ``then`` when a record write has read the record and is writing it (once, or every time)."""
     original = Path.write_text
     state = {"fired": False, "busy": False}
 
@@ -81,37 +89,38 @@ def _between_read_and_write(monkeypatch, then, *, every: bool = False) -> None:
     monkeypatch.setattr(Path, "write_text", write_text)
 
 
-def test_a_save_that_read_before_a_new_context_opened_gives_way(monkeypatch):
+def test_a_write_that_read_before_a_new_context_opened_gives_way(monkeypatch):
     """Invariant two (docs/user-notice-design.md §17.8): an older generation never overwrites a newer one.
 
-    The new context opens between the save's read and its write: compare-and-swap
+    The new context opens between the write's read and its rename: compare-and-swap
     sees the record change, reads it again and finds the generation moved on.
     """
     notice = sys.modules["user_notice"]
-    assert notice.save_brief_state("cc", "cas", gen=None, project=PROJECT, sections={"memories": "a"})
-    _between_read_and_write(monkeypatch, lambda: notice.reset_brief_state("cc", "cas"))
-    assert not notice.save_brief_state("cc", "cas", gen=1, project=PROJECT, sections={"memories": "b"})
-    assert notice.brief_state("cc", "cas") == {"gen": 2, "project": None, "sections": {}}
-    assert notice.context_gen("cc", "cas").startswith("2:")
+    first = notice.begin_start("cc", "cas", "startup")
+    _between_read_and_write(monkeypatch, lambda: notice.begin_start("cc", "cas", "clear"))
+    notice.finish("cc", "cas", _brought_whole(notice, first))
+    record = notice._read_record("cc", "cas")
+    assert (record.gen, record.project, record.memories) == (first.record.gen + 1, None, None)
+    assert notice.context_gen("cc", "cas").startswith(f"{first.record.gen + 1}:")
 
 
 def test_two_contexts_opened_at_once_are_two_generations(monkeypatch):
-    """Each reset counts from the record it ends up writing over: none is lost to the other."""
+    """Each opening counts from the record it ends up writing over: none is lost to the other."""
     notice = sys.modules["user_notice"]
-    notice.reset_brief_state("cc", "two")
-    _between_read_and_write(monkeypatch, lambda: notice.reset_brief_state("cc", "two"))
-    notice.reset_brief_state("cc", "two")
-    assert notice.brief_state("cc", "two")["gen"] == 3
+    notice.begin_start("cc", "two", "startup")
+    _between_read_and_write(monkeypatch, lambda: notice.begin_start("cc", "two", "clear"))
+    notice.begin_start("cc", "two", "clear")
+    assert notice._read_record("cc", "two").gen == 3
 
 
 def test_a_writer_that_keeps_losing_gives_up_after_five_tries(monkeypatch, capsys):
     """Never a blind write: after five changed reads the writer leaves the record to the others."""
     notice = sys.modules["user_notice"]
-    notice.reset_brief_state("cc", "busy")
-    _between_read_and_write(monkeypatch, lambda: notice.reset_brief_state("cc", "busy"), every=True)
-    notice.reset_brief_state("cc", "busy")
-    assert notice.brief_state("cc", "busy")["gen"] == 1 + 5, "five racing resets, none of its own"
-    assert "brief record not written" in capsys.readouterr().err
+    notice.begin_start("cc", "busy", "startup")
+    _between_read_and_write(monkeypatch, lambda: notice.begin_start("cc", "busy", "clear"), every=True)
+    notice.begin_start("cc", "busy", "clear")
+    assert notice._read_record("cc", "busy").gen == 1 + 5, "five racing openings, none of its own"
+    assert "session record not written" in capsys.readouterr().err
 
 
 def test_every_ledger_request_carries_the_context_it_is_asked_from(home, wall):
@@ -141,39 +150,22 @@ def test_every_ledger_request_carries_the_context_it_is_asked_from(home, wall):
 
 
 def test_a_context_keeps_its_key_through_every_write_within_it():
-    """``at`` is when the generation opened (session-context ``context.at``); writes within it keep it.
-
-    One definition per field: no ``opened`` time beside it (in session-context records
-    ``opened`` is a flag). A record written by the code before this one, whose ``at``
-    is its last write, keeps the key it already gave through a write of this code.
-    """
+    """``at`` is when the generation opened (session-context ``context.at``); writes within it keep it."""
     notice = sys.modules["user_notice"]
     assert notice.context_gen("cc", "fresh") == "", "no record: no generation"
-    assert notice.save_brief_state("cc", "fresh", gen=None, project=PROJECT, sections={"memories": "a"})
+    first = notice.begin_start("cc", "fresh", "startup")
     opened = notice.context_gen("cc", "fresh")
     assert re.fullmatch(r"1:\d{13}", opened)
-    assert notice.save_brief_state("cc", "fresh", gen=1, project=PROJECT, sections={"memories": "b"})
+    notice.finish("cc", "fresh", _brought_whole(notice, first))
+    notice.finish("cc", "fresh", lambda record: record._replace(ledger_misses=1))
     assert notice.context_gen("cc", "fresh") == opened, "a write within the context keeps its opening time"
-    notice.reset_brief_state("cc", "fresh")
+    notice.begin_start("cc", "fresh", "clear")
     moved = notice.context_gen("cc", "fresh")
     assert moved.startswith("2:") and moved != opened
-    path = notice._brief_path("cc", "fresh")
-    record = json.loads(path.read_text(encoding="utf-8"))
-    assert set(record) == {"v", "session_id", "gen", "at", "project", "sections"}
+    record = json.loads(notice._brief_path("cc", "fresh").read_text(encoding="utf-8"))
+    assert set(record) == {"v", "session_id", "gen", "at", "project", "memories", "recheck", "start",
+                           "compacting", "misses", "hold_until", "busy"}
     assert moved == f"2:{int(record['at'] * 1000)}"
-
-    # Written by the code before: ``at`` is its last write, and nothing else.
-    record["at"] -= 300
-    path.write_text(json.dumps(record), encoding="utf-8")
-    earlier = notice.context_gen("cc", "fresh")
-    assert earlier == f"2:{int(record['at'] * 1000)}"
-    assert notice.save_brief_state("cc", "fresh", gen=2, project=PROJECT, sections={"memories": "c"})
-    assert notice.context_gen("cc", "fresh") == earlier, "the same context, the same key"
-    del record["at"]
-    path.write_text(json.dumps(record), encoding="utf-8")
-    assert notice.context_gen("cc", "fresh") == "2", "no time at all: the generation alone"
-    assert notice.save_brief_state("cc", "fresh", gen=2, project=PROJECT, sections={"memories": "d"})
-    assert notice.context_gen("cc", "fresh") == "2"
 
 
 def test_two_config_folders_never_share_a_record_or_an_owed_start(home, wall, tmp_path):
@@ -193,12 +185,13 @@ def test_two_config_folders_never_share_a_record_or_an_owed_start(home, wall, tm
 
 
 # Owed starts ----------------------------------------------------------------------
-def test_an_owed_start_whose_output_never_reached_the_host_stays_owed(home, wall):
+def test_a_brief_whose_output_never_reached_the_host_stays_owed(home, wall):
+    """Nothing of the brief is recorded until it is out; the start's notices the ledger gives again (§17.8 C1)."""
     _start(home, None, "startup")
     assert len(owed_starts(home)) == 1
     payload = {"session_id": "s1", "cwd": str(home), "prompt": "hi", "hook_event_name": "UserPromptSubmit"}
     _closed_stdout("channel_unread.py", payload, _env(home, wall), "leader-cc", cwd=home)
-    assert len(owed_starts(home)) == 1, "given back, not lost"
+    assert (_record(home)["project"], _record(home)["memories"]) == (None, None), "not recorded: not out"
     _assert_whole_brief(_context(_prompt(home, wall)), wall)
     assert not owed_starts(home)
 
@@ -214,51 +207,13 @@ def test_hooks_never_create_the_data_directory(home, wall, tmp_path):
     assert not absent.exists()
 
 
-# Mixed install: new entry scripts next to the support modules of the last release ----------
-def _half_updated(tmp_path: Path) -> Path:
-    """A hook directory the installer is halfway through: entries copied, support modules not yet."""
-    hooks = tmp_path / "half-updated"
-    hooks.mkdir()
-    for name in ("session_bootstrap.py", "channel_unread.py", "pre_compact_save.py", "workflow_reminder.py"):
-        shutil.copyfile(PLUGIN_HOOKS / name, hooks / name)
-    fixtures = ROOT / "tests" / "fixtures" / "hooks"
-    shutil.copyfile(fixtures / "user_notice-1.17.1.py.txt", hooks / "user_notice.py")
-    shutil.copyfile(fixtures / "hook_core-1.17.1.py.txt", hooks / "hook_core.py")
-    return hooks
-
-
-def test_new_entries_on_the_previous_support_modules_keep_their_old_duties(home, wall, tmp_path):
-    hooks = _half_updated(tmp_path)
-
-    def run(script: str, payload: dict, *args: str, env: dict | None = None) -> subprocess.CompletedProcess:
-        result = subprocess.run([sys.executable, str(hooks / script), *args], input=json.dumps(payload),
-                                text=True, capture_output=True, env=env or _env(home, wall), cwd=home, timeout=30)
-        assert result.returncode == 0, result.stderr
-        return result
-
-    start = {"session_id": "m", "cwd": str(home), "hook_event_name": "SessionStart"}
-    for source in ("startup", "resume"):
-        _assert_whole_brief(_context(output(run("session_bootstrap.py", {**start, "source": source}).stdout)), wall)
-    run("pre_compact_save.py", {"session_id": "m", "cwd": str(home), "trigger": "auto"})
-    assert any(path.startswith("/api/hooks/compact-checkpoint") and method == "POST"
-               for method, path, _body in wall.api.requests), "the checkpoint is still saved"
-    workflow = run("workflow_reminder.py", {**_dispatch_payload(home, "m"), "tool_name": "Workflow",
-                                            "tool_input": {"script": "agent({model: 'opus'})"}}, "PreToolUse")
-    assert "Workflow 运行已自动追踪成团队" in workflow.stdout, "the reminders it always gave still come"
-    run("session_bootstrap.py", {**start, "session_id": "m2", "source": "startup"}, env=_env(home, None))
-    prompt = run("channel_unread.py", {"session_id": "m2", "cwd": str(home), "prompt": "hi"}, "leader-cc")
-    _assert_whole_brief(_context(output(prompt.stdout)), wall)
-
-
 # The record API the hooks share (the user_notice copy the hook processes load) ---------------
 def test_the_dispatch_hint_is_claimed_exactly_once_under_contention():
     """40 contexts, 48 claimers each: one marker per context (a check-then-create claim fails this)."""
     notice = sys.modules["user_notice"]
-    notice.save_brief_state("cc", "busy", gen=None, project=PROJECT, sections={"memories": "x"})
     for _context_round in range(40):
-        notice.reset_brief_state("cc", "busy")
-        state = notice.brief_state("cc", "busy")
-        assert notice.save_brief_state("cc", "busy", gen=state["gen"], project=PROJECT, sections={"memories": "x"})
+        opening = notice.begin_start("cc", "busy", "clear")
+        notice.finish("cc", "busy", _brought_whole(notice, opening))
         barrier = threading.Barrier(48)
         won: list = []
 
@@ -277,6 +232,8 @@ def test_the_dispatch_hint_is_claimed_exactly_once_under_contention():
 
 def test_an_unregistered_directory_never_owes_the_dispatch_hint():
     notice = sys.modules["user_notice"]
-    notice.save_brief_state("cc", "loose", gen=None, project="", sections={"memories": None})
-    assert notice.brief_state("cc", "loose") == {"gen": 1, "project": "", "sections": {"memories": None}}
+    opening = notice.begin_start("cc", "loose", "startup")
+    notice.finish("cc", "loose", lambda record: record._replace(project=""))
+    assert notice._read_record("cc", "loose").project == ""
     assert notice.claim_dispatch_hint("cc", "loose") is None
+    assert opening.record.gen == 1

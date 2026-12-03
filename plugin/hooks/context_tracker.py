@@ -155,9 +155,7 @@ def main():
         )
     elif pct >= 80:
         print(
-            f"[CONTEXT WARNING] 上下文已用 {pct}%。压缩前 OS 会自动为本会话存检查点"
-            "（在飞 agent、未完成任务、待裁决项），压缩后递回；"
-            "尚未落盘的进展与结论用 task_memo_add 记下。"
+            f"[CONTEXT WARNING] 上下文已用 {pct}%。尚未落盘的进展与结论用 task_memo_add 记下。"
         )
 
 

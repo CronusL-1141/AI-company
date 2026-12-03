@@ -24,7 +24,7 @@ AI Team OS is a shared operating layer for **Claude Code and Codex**. Keep tasks
 [![MCP](https://img.shields.io/badge/MCP-Protocol-orange)](https://modelcontextprotocol.io)
 [![Stars](https://img.shields.io/github/stars/CronusL-1141/AI-company?style=flat)](https://github.com/CronusL-1141/AI-company)
 
-**126** MCP tools · **277** REST endpoints · **26** dashboard pages · **8** agent templates · **42** ecosystem research tools · **37** machine-checked invariants
+**126** MCP tools · **275** REST endpoints · **26** dashboard pages · **8** agent templates · **42** ecosystem research tools · **38** machine-checked invariants
 
 ---
 
@@ -68,7 +68,7 @@ Shared project records and channels connect sessions while execution stays nativ
 - **Current work and history**: fresh `busy` evidence drives the current roster; waiting, closed and stale records remain available as history. Unknown source or model information stays unknown.
 - **Project and worktree visibility**: inspect current tasks, observed context and uncommitted work before handing off or continuing a session.
 - **Cross-host messages**: use `channel_send`, `channel_read` and `channel_wait` for explicit communication. A pending wait can return new messages; it does not restart an ended Codex turn.
-- **Claude Code extensions**: the existing fleet path can resume a Claude session for one turn, and installed CC hooks support compaction checkpoints, session-registry observations and background-job visibility. These execution and injection paths are not Codex features.
+- **Claude Code extensions**: the existing fleet path can resume a Claude session for one turn, and installed CC hooks re-inject the session brief after compaction and support session-registry observations and background-job visibility. These execution and injection paths are not Codex features.
 
 ### 2. Memory System v2 - Shared Direction and Task History
 
@@ -312,8 +312,9 @@ SessionEnd       → send_event.py                 - Record session end event
 Stop             → send_event.py                 - Record stop event
                  → turn_end_guard.py             - Keep the turn going while work runs with no watcher armed
 PermissionDenied → permission_denied_recovery.py - Permission-denied self-recovery
-PreCompact       → pre_compact_save.py           - Freeze the OS-side battle state (in-flight agents / open tasks / pending decisions) into a checkpoint
-PostCompact      → send_event.py                 - Confirm the compaction actually happened (a triggered compaction can still be cancelled)
+PreCompact       → pre_compact_save.py           - Note which context is being compacted (a triggered compaction can still be cancelled)
+PostCompact      → send_event.py                 - Confirm the compaction actually happened
+                 → pre_compact_save.py PostCompact - Mark the brief as gone from the compacted context when the compact start did not run, so the next prompt brings it
 WorktreeRemove   → send_event.py                 - An isolated worktree is gone
 ```
 
@@ -995,7 +996,7 @@ Claude Code can install the shipped templates as native agent definitions, inclu
 ```
 ai-team-os/
 ├── src/aiteam/
-│   ├── api/           - FastAPI REST endpoints (277 routes)
+│   ├── api/           - FastAPI REST endpoints (275 routes)
 │   ├── mcp/
 │   │   ├── server.py  — MCP server entry point
 │   │   └── tools/     - 20 tool modules (126 MCP tools)

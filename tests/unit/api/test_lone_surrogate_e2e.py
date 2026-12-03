@@ -135,7 +135,8 @@ CASES = {
         lambda w: f"/api/projects/{w['pid']}/task-wall?limit=20&include_completed=false", "=== 任务墙"),
     "briefing_add.tags": (
         "briefing_add", lambda w: {"title": "看起来正常的简报", "tags": [LONE]},
-        lambda w: "/api/leader-briefings?status=pending&real_only=true", "Leader简报"),
+        # The start brief has no decisions section any more (they reach a session as a notice line, E08).
+        lambda w: "/api/leader-briefings?status=pending&real_only=true", None),
     "channel_send.mentions": (
         "channel_send", lambda w: {"channel": "team:e2e", "message": "hi", "mentions": [LONE], "project_id": w["pid"]},
         lambda w: f"/api/channels/team:e2e/messages?project_id={w['pid']}", None),

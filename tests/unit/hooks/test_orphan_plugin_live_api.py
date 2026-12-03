@@ -84,13 +84,10 @@ def _run(installed, api_url: str, *, source: str = "startup", session: str = "s1
 
 def _routes(api: FakeApi, home: Path):
     api.routes.update({
-        ("GET", "/api/projects"): lambda _: (200, {"data": [{"id": "project-1", "root_path": str(home)}]}),
-        ("GET", "/api/leader-briefings"): lambda _: (200, {"items": [], "total": 0}),
         ("POST", "/api/context/resolve"): lambda _: (200, {"project_id": "project-1", "project_name": "p1",
                                                           "root_path": str(home), "created": False}),
         ("GET", "/api/projects/project-1/task-wall/digest"): lambda _: (200, {"text": "TASK-WALL-CONTENT"}),
         ("GET", "/api/memories"): lambda _: (200, {"data": []}),
-        ("GET", "/api/hooks/compact-checkpoint"): lambda _: (200, {"found": False}),
     })
 
 

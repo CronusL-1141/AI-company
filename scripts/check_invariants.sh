@@ -1108,6 +1108,25 @@ else
   fail I37 "scripts/check_single_judge.py 缺失 —— 唯一判定者失去机检"
 fi
 
+# ── I38: 会话记录只有一个属主（任务 96b711b2，设计 docs/session-brief-slim-design.md §10.3）。记录
+#        （brief-state/）与升级时读入的 v1.17.1 启动欠账（start-owed/）只在 user_notice.py 的会话记录
+#        一节里命名、拼路径、读写；入口只调这一节的公开函数（begin_start、begin_prompt、decide、
+#        settle、finish 等）。事故形态：v5 之前各入口自己拼记录路径、自己改字段，同一份记录有多个写者，
+#        换代与送达互相抹掉。user_notice.py 三份之外出现这两个目录名，或经 user_notice 模块够到这一节的
+#        私有名字（属性、getattr、from-import），判红。是棘轮：评审里发现别的绑定形态就加一条判据。
+#        实现在 scripts/check_session_record.py。──
+if [ -f scripts/check_session_record.py ]; then
+  I38_OUT="$(python3 scripts/check_session_record.py 2>&1)"
+  if [ $? -eq 0 ]; then
+    ok I38 "会话记录唯一属主（${I38_OUT}）"
+  else
+    fail I38 "user_notice.py 之外拼了会话记录的路径，或够到记录一节的私有名字:
+$I38_OUT"
+  fi
+else
+  fail I38 "scripts/check_session_record.py 缺失 —— 会话记录失去机检"
+fi
+
 echo
 if [ "$FAIL" -eq 1 ]; then
   echo "结论: ❌ 存在红线违规，禁止提交/发布。修复后重跑 bash scripts/check_invariants.sh"

@@ -68,8 +68,6 @@ def slow_api(home, tmp_path):
                         handle.write(request.model_dump_json() + '\\n')
                     doc = PendingResponse(language='zh', user_text='[AI Team OS] RECOVERED',
                                           model_text='NOTICE', delivery_ids=['d-recovered']).model_dump(mode='json')
-                elif path == '/api/hooks/compact-checkpoint':
-                    doc = {'found': True, 'text': '\\nSLOW-CHECKPOINT'}
                 elif path == '/api/context/resolve':
                     doc = {'project_id': 'p1', 'project': {'id': 'p1'}}
                 elif path == '/api/memories':
@@ -127,18 +125,15 @@ def test_slow_live_api_defers_start_and_next_prompt_restores_original_source(hom
     assert time.monotonic() - started < 10, "bounded local probe and HTTP retries"
     assert process.poll() is None
     (owed,) = owed_starts(home)
-    assert json.loads(owed.read_text())['source'] == source
-    assert json.loads(owed.read_text())['grace'] is True
+    assert (owed['source'], owed['starting']) == (source, True), 'a live listener: starting, not down'
     # A still-unreachable prompt gets the same bounded grace; do not refresh it.
-    saved = json.loads(owed.read_text())
     assert _prompt(home, env)[0] == {}
-    assert json.loads(owed.read_text())['at'] == saved['at']
+    assert owed_starts(home) == [owed]
     gate.unlink()
     prompt, elapsed = _prompt(home, env)
     assert elapsed < 5
     assert BRIEF in _context(prompt)
     assert 'SLOW-DIRECTION' in _context(prompt)
-    assert ('SLOW-CHECKPOINT' in _context(prompt)) is (source == 'compact')
     assert prompt['systemMessage'] == '[AI Team OS] RECOVERED'
     body = json.loads(requests.read_text().splitlines()[-1])
     assert (body['event'], body['source']) == ('SessionStart', source)

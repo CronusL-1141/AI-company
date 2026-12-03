@@ -180,6 +180,8 @@ def test_codex_emits_one_strict_json_document_with_both_channels(monkeypatch, ca
     from aiteam.services.notices.catalog import CATALOG, render_entry
     from aiteam.types import PendingResponse
 
+    # The brief's requests are not stubbed: a refused port, never an API the shell points at.
+    monkeypatch.setenv("AITEAM_API_URL", "http://127.0.0.1:9")
     module = hook_module(HOOK_PATHS[-1])
     notice = module._user_notice()
     rendered = render_entry(CATALOG["release_available"], variant="codex", language="en", host="codex",
@@ -352,7 +354,7 @@ def test_codex_has_no_independent_release_query_or_claim():
     source = (Path(__file__).parents[2] / HOOK_PATHS[-1]).read_text()
     for retired in ("/api/releases/latest", "release-notices", "_claim_notice", "_update_notice"):
         assert retired not in source
-    assert 'notice.fetch_pending("codex", "SessionStart"' in source
+    assert 'notice.fetch_ledger("codex", "SessionStart"' in source
     assert 'notice.emit("codex", "SessionStart"' in source
 
 

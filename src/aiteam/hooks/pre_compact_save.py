@@ -1,144 +1,99 @@
 #!/usr/bin/env python3
-"""PreCompact Hook — 压缩前把 OS 侧作战态定格成检查点。
+"""PreCompact and PostCompact hook: move the session record across a compaction.
 
-Q6 裁定 A（2026-07-27）。这个 hook 从前只做一件事：往 Claude Code 配置目录里的
-``compact-events.jsonl`` 追加一行时间戳，而那个文件全仓没有任何读取方——审计原话
-"往一个没人读的文件追加时间戳"。
+A compaction takes the brief out of the context, so the record must stop saying
+it is there (docs/session-brief-slim-design.md §10.3.4, §10.3.6). PreCompact
+only notes the generation being compacted (``compacting``): the compaction may
+still be cancelled. The compact start opens the next generation itself;
+PostCompact covers a compact start that never ran, opening one only while the
+record is still at the noted generation, so it never undoes what a compact
+start that finished first recorded. Both move the record as user_notice's
+decide and settle say (``compaction``). Registered for both events as
+``pre_compact_save.py`` and ``pre_compact_save.py PostCompact``; the branch
+follows the event the host names in its input, the argument when it names none.
 
-现在它真正做事：通知 OS 把这个会话此刻的作战态（在飞 agent / 未完成任务 /
-待用户裁决项）拍成检查点，压缩后的第一次 SessionStart(source=compact) 由
-session_bootstrap 原样递回给 Leader。快照内容由**服务端**从库里取，hook 只
-负责报信——这样 hook 保持纯 stdlib、单次 HTTP，也不会因为 hook 少查一样东西
-就把检查点做残。
+Neither event sends a request or prints anything (PostCompact output is shown to
+the user as is). PreCompact also appends one line to ``compact-events.jsonl`` in
+the OS data directory, an offline trace with the input's size (``raw_bytes``):
+159 lines once had trigger=unknown and no session id, an empty stdin nobody
+explained. Without a data directory nothing is written (run time creates none).
 
-它还先让本会话的简报送达记录换代（user_notice.reset_brief_state）：压缩会把上下文里的
-简报一并压掉，压缩后的启动 hook 万一没跑成，记录也不能再说「已经发过」；换代而不是删
-文件，正在写回旧代的恢复 hook 才会放弃（docs/session-brief-slim-design.md §4.3）。这一步
-纯本地，不等 OS；旧版 user_notice（装了一半）没有这个函数时跳过，检查点照存。
-
-jsonl 保留为离线痕迹：OS 没起来时它是唯一的记录。它是 OS 写的东西，所以落在 OS
-数据目录（hook_core 路径段），不再写进宿主的配置目录；没有数据目录就不记（运行期
-不建目录）。同时补记 ``raw_bytes``——
-历史 159 条里有 155 条 trigger=unknown 且没有 session_id，那只可能是 stdin
-为空，但究竟谁在空手调用这个脚本一直没查清。记下入参长度，下次发生就有据可查，
-不必再靠推测。
-
-Usage: python -m aiteam.hooks.pre_compact_save
+Usage: python -m aiteam.hooks.pre_compact_save [PostCompact]
 """
 
 import importlib.util
 import json
 import os
 import sys
-import urllib.request
 from datetime import UTC, datetime
 
-_API_TIMEOUT = 3
 
-
-def _hook_core():
-    """Load the shared hook core next to this file (its path section); None if it cannot load."""
-    module = sys.modules.get("hook_core")
+def _load(name: str):
+    """Load a shared module next to this file (hook_core, user_notice); None if it cannot load."""
+    module = sys.modules.get(name)
     if module is not None:
         return module
     try:
-        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "hook_core.py")
-        spec = importlib.util.spec_from_file_location("hook_core", path)
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), f"{name}.py")
+        spec = importlib.util.spec_from_file_location(name, path)
         module = importlib.util.module_from_spec(spec)
-        sys.modules["hook_core"] = module
+        sys.modules[name] = module
         spec.loader.exec_module(module)
         return module
     except Exception:
-        sys.modules.pop("hook_core", None)
+        sys.modules.pop(name, None)
         return None
 
 
-def _user_notice():
-    """Load the shared notice module next to this file (the brief record); None if it cannot load."""
-    module = sys.modules.get("user_notice")
-    if module is not None:
-        return module
+def _read_payload() -> tuple[dict, int]:
+    """The hook input as an object ({} when unreadable) and its size in characters."""
     try:
-        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "user_notice.py")
-        spec = importlib.util.spec_from_file_location("user_notice", path)
-        module = importlib.util.module_from_spec(spec)
-        sys.modules["user_notice"] = module
-        spec.loader.exec_module(module)
-        return module
+        raw = sys.stdin.buffer.read().decode("utf-8")
     except Exception:
-        sys.modules.pop("user_notice", None)
-        return None
-
-
-def _get_api_url() -> str:
-    """AITEAM_API_URL, then the port file in the OS data directory, then 8000 (hook_core)."""
-    core = _hook_core()
-    if core is not None:
-        return core._get_api_url()
-    return os.environ.get("AITEAM_API_URL") or "http://localhost:8000"
-
-
-def _save_checkpoint(session_id: str, trigger: str, cwd: str) -> bool:
-    """Ask the OS to snapshot this session. Returns whether it landed."""
-    if not session_id:
-        return False
-    body = json.dumps({"session_id": session_id, "trigger": trigger, "cwd": cwd}).encode()
-    req = urllib.request.Request(
-        f"{_get_api_url()}/api/hooks/compact-checkpoint",
-        data=body,
-        headers={"Content-Type": "application/json"},
-        method="POST",
-    )
+        return {}, 0
     try:
-        with urllib.request.urlopen(req, timeout=_API_TIMEOUT) as resp:
-            resp.read()
-        return True
-    except Exception:
-        return False
+        payload = json.loads(raw) if raw.strip() else {}
+    except ValueError:
+        payload = {}
+    return (payload if isinstance(payload, dict) else {}), len(raw)
 
 
-def main():
-    # Force UTF-8 output on Windows
-    if hasattr(sys.stdout, "reconfigure"):
-        sys.stdout.reconfigure(encoding="utf-8")  # type: ignore[union-attr]
-    if hasattr(sys.stderr, "reconfigure"):
-        sys.stderr.reconfigure(encoding="utf-8")  # type: ignore[union-attr]
+def _event(payload: dict) -> str:
+    """The event the host names in its input; the argument when it names none."""
+    named = payload.get("hook_event_name")
+    if named in ("PreCompact", "PostCompact"):
+        return named
+    return "PostCompact" if sys.argv[1:2] == ["PostCompact"] else "PreCompact"
 
+
+def _trace(payload: dict, raw_bytes: int) -> None:
+    """The offline line of a PreCompact, in the OS data directory when there is one."""
+    core = _load("hook_core")
+    if core is None:
+        return
+    record = {
+        "trigger": payload.get("trigger", "unknown") if payload else "unknown",
+        "timestamp": datetime.now(UTC).isoformat(),
+        "raw_bytes": raw_bytes,
+    }
+    if payload:
+        record.update(transcript_path=payload.get("transcript_path", ""), session_id=payload.get("session_id", ""))
+    with open(core.os_data_dir() / "compact-events.jsonl", "a", encoding="utf-8") as handle:
+        handle.write(json.dumps(record, separators=(",", ":")) + "\n")
+
+
+def main() -> None:
+    payload, raw_bytes = _read_payload()
     try:
-        input_data = sys.stdin.buffer.read().decode("utf-8")
-        record = {
-            "trigger": "unknown",
-            "timestamp": datetime.now(UTC).isoformat(),
-            "raw_bytes": len(input_data or ""),
-        }
-        session_id = ""
-        cwd = ""
-
-        if input_data and input_data.strip():
-            try:
-                parsed = json.loads(input_data)
-                record["trigger"] = parsed.get("trigger", "unknown")
-                record["transcript_path"] = parsed.get("transcript_path", "")
-                session_id = parsed.get("session_id", "")
-                cwd = parsed.get("cwd", "")
-                record["session_id"] = session_id
-            except (json.JSONDecodeError, TypeError):
-                pass
-
-        reset = getattr(_user_notice(), "reset_brief_state", None)
-        if reset is not None and isinstance(session_id, str):
-            reset("cc", session_id)
-        record["checkpoint_saved"] = _save_checkpoint(session_id, record["trigger"], cwd)
-
-        # Offline trace: the only record when the OS is not running.
-        core = _hook_core()
-        if core is not None:
-            with open(core.os_data_dir() / "compact-events.jsonl", "a", encoding="utf-8") as f:
-                f.write(json.dumps(record, separators=(",", ":")) + "\n")
-
+        event = _event(payload)
+        session_id = payload.get("session_id")
+        notice = _load("user_notice")
+        if notice is not None and isinstance(session_id, str) and session_id:
+            notice.compaction("cc", session_id, event)
+        if event == "PreCompact":
+            _trace(payload, raw_bytes)
     except Exception:
-        # Silently ignore errors - never block compact
-        pass
+        pass  # never block or disturb a compaction
 
 
 def _main_chain_commands() -> list[str]:

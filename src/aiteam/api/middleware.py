@@ -58,7 +58,6 @@ HOOK_SOURCED_ROUTES: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
     ("POST", re.compile(pattern)) for pattern in (
         r"/api/hooks/event",
         r"/api/hooks/diagnose_denial",
-        r"/api/hooks/compact-checkpoint",
         r"/api/notices/pending",
         r"/api/notices/consent",
         r"/api/context/resolve",

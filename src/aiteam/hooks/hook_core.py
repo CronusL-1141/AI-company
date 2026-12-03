@@ -48,7 +48,10 @@ entries with an explicit host so their state directories stay separate, and
 hook applies to text other people wrote (channel messages, memories, briefings,
 task memos) before it goes into a model's context. It lives here so no hook
 writes its own; ``scripts/check_invariants.sh`` (I24) fails if a second
-definition appears anywhere else. The watermark section at the end (how full a
+definition appears anywhere else. The direction-memory section after it is the one
+fetch and render behind every injection of the direction layer (the Claude Code
+session brief and sub-agent context, the Codex session start); each entry passes
+only its header, bullet and overflow line. The watermark section at the end (how full a
 sub-agent's context is, and the two reuse thresholds) is not an extraction
 either: it is the single implementation, which package code imports from here
 because hooks cannot import the package.
@@ -68,6 +71,7 @@ import os
 import sys
 import unicodedata
 import urllib.error
+import urllib.parse
 import urllib.request
 from contextvars import ContextVar, Token
 from enum import StrEnum
@@ -905,6 +909,110 @@ def _unsafe_char(char: str) -> bool:
     if kind[0] != "C":
         return False
     return kind != "Cn" or not any(low <= ord(char) <= high for low, high in _SYMBOL_BLOCKS)
+
+
+# ---------------------------------------------------------------------------
+# Direction memories (memory v2): the one fetch and render behind every injection
+# ---------------------------------------------------------------------------
+
+# Kind labels; the API already orders entries by kind priority (constraint first).
+MEMORY_KIND_LABELS = {
+    "constraint": "约束/护栏",
+    "design": "设计意图",
+    "directive": "工作方式",
+    "preference": "格式偏好",
+}
+
+# 方向记忆注入保险丝（记忆 v2.1，2026-07-31）：3000 字方向层总配额加格式开销。
+# 语义是保险丝不是预算：服务端写入侧已按桶字符配额（1200+1500+300=3000）卡死存储量，
+# 正常情况下这里永远不会触发截断。它只兜一种异常：有人绕过 API 直改库把方向层撑爆，
+# 注入不至于淹没简报或子 agent 的其余上下文。只计条目行（每条比正文多约 10 字的前缀
+# 与标签），标题不计：满配额分在 40 条以内时全数送达，三个注入入口同一口径。
+# 旧值 900 是常态截断线：存储红线允许 16,000 字，注入只给 900，实测 48 条里只有头
+# 2 到 3 条真到得了会话手上。
+MEMORY_INJECT_FUSE = 3400
+
+# The tail line once the fuse cut entries off; ``{count}`` is how many.
+MEMORY_OVERFLOW = "…另有 {count} 条见 memory_list（按 kind 优先级已截断）"
+
+# An unknown kind is quoted text: cleaned, and capped like any other quoted field.
+_MEMORY_LABEL_CHARS = 200
+
+
+def fetch_direction_memories(api_url: str, *, project_id: str = "", project_dir: str = "",
+                             timeout: float = 2.0) -> tuple[list | None, BaseException | None]:
+    """The valid direction-layer entries in the API's order, and why there are none if so.
+
+    ``(items, None)`` when the API answered with a list; ``(None, error)`` otherwise,
+    the error as raised (an answer without the list is a ValueError), so the caller
+    tells "not fetched this time" from "now empty". ``project_id`` reads that
+    project's bucket. Otherwise ``project_dir`` (a cwd) lets the API resolve it: the
+    directory's own fingerprint bucket (dir:<sha1>) for an unregistered one, so a
+    session inherits global and user entries plus its own and never another
+    project's (the 2026-07-21 cross-project leak). The fingerprint is derived in the
+    API alone; a hook only passes the path.
+    """
+    try:
+        request = urllib.request.Request(f"{api_url}/api/memories", method="GET")
+        if project_id:
+            request.add_header("X-Project-Id", project_id)
+        elif project_dir:
+            request.add_header("X-Project-Dir", urllib.parse.quote(project_dir, safe="/:.-_\\"))
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            document = json.loads(response.read().decode("utf-8"))
+        items = document.get("data") if isinstance(document, dict) else None
+        if not isinstance(items, list):
+            raise ValueError("the memories answer carries no list")
+        return items, None
+    except Exception as exc:
+        return None, exc
+
+
+def render_direction_memories(items: list, *, header: str, bullet: str = "  ",
+                              overflow: str = MEMORY_OVERFLOW, budget: int = MEMORY_INJECT_FUSE) -> list:
+    """The section's lines (header, one line per entry, a blank line); [] for no entries.
+
+    Only past ``budget`` characters of entry lines are entries cut, in the API's
+    priority order, with one ``overflow`` line saying how many; normally never.
+    Every entry's text goes through the shared cleaner.
+    """
+    lines = []
+    used = 0
+    cut = 0
+    for item in items if isinstance(items, list) else []:
+        if cut:
+            cut += 1
+            continue
+        content = _sanitize_inline(item.get("content") or "") if isinstance(item, dict) else ""
+        if not content:
+            continue
+        kind = str(item.get("kind") or "preference")
+        label = MEMORY_KIND_LABELS.get(kind) or _sanitize_inline(kind)[:_MEMORY_LABEL_CHARS]
+        entry = f"{bullet}[{label}] {content}"
+        if used + len(entry) > budget:
+            cut = 1
+            continue
+        lines.append(entry)
+        used += len(entry)
+    if cut:
+        lines.append(bullet + overflow.format(count=cut))
+    return [header, *lines, ""] if lines else []
+
+
+def render_memory_resend(lines: list | None, *, header: str, changed: bool) -> list:
+    """A memory section sent again into a context: the one it lacks, or the one that changed since.
+
+    Whole, never a line diff (a model patching its own copy can end up working to a
+    stale rule), under a title with the millisecond UTC time, so the host never
+    drops it as an earlier copy's text. A section with no entries now says so.
+    """
+    import time
+
+    now = time.time()
+    stamp = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(now)) + f".{int(now * 1000) % 1000:03d}Z"
+    title = (f"[AI Team OS] 方向记忆自上次注入后有变化，以这一份为准（{stamp}）：" if changed
+             else f"[AI Team OS] 补上此前没送到的方向记忆（{stamp}）：")
+    return [title, *(lines or [header, "  （当前没有有效条目）", ""])]
 
 
 class InvocationAudit:

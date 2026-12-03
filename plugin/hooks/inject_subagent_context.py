@@ -55,24 +55,6 @@ def _api_get(path: str):
         return None
 
 
-# 方向记忆（记忆系统 v2 P1）：kind 标签 + 注入截断优先级（constraint 最先保留）。
-_MEM_KIND_LABEL = {
-    "constraint": "约束/护栏",
-    "design": "设计意图",
-    "directive": "工作方式",
-    "preference": "格式偏好",
-}
-
-# 方向记忆注入保险丝（记忆 v2.1，2026-07-31）：3000 字方向层总配额 + 格式开销。
-# 语义是**保险丝不是预算**——服务端写入侧已按桶字符配额（1200+1500+300=3000）
-# 卡死存储量，正常情况下这里永远不会触发截断。它只兜一种异常：有人绕过 API 直
-# 改 DB 把方向层撑爆，注入不至于淹掉后面的记账约定与身份块。
-# 旧值 900 是"常态截断线"：存储红线允许 16,000 字，注入只给 900，实测 48 条里
-# 只有头 2-3 条真到得了 agent 手上，其余被截成一句"另有 46 条"。
-# hook 是纯 stdlib 进程，不 import aiteam 包，故常量在此独立定义（两个 hook 各
-# 一份，与 plugin/hooks 逐字节副本同步——I1 机检）。
-_MEM_INJECT_FUSE = 3400
-
 # Upper bound for one quoted field (a name, a title, a label) after cleaning, so
 # one oversized row cannot flood every injection it appears in.
 _QUOTE_CHARS = 200
@@ -123,23 +105,17 @@ def _project_dir() -> str:
     return os.environ.get("CLAUDE_PROJECT_DIR", "") or os.getcwd()
 
 
-def _fetch_direction_memories() -> list:
-    """查有效方向层条目（API 已按 kind 优先级排序）。不可达返回 []（静默）。
-
-    带 X-Project-Dir 头让 API 解析出当前项目，纳入 project 级方向条目 +
-    global/user 全局条目——这就是"每个派出的 agent 出生即继承方向层"。
-    """
-    try:
-        import urllib.parse as _up
-        req = urllib.request.Request(f"{_API_BASE}/api/memories", method="GET")
-        pdir = _project_dir()
-        if pdir:
-            req.add_header("X-Project-Dir", _up.quote(pdir, safe="/:.-_\\"))
-        with urllib.request.urlopen(req, timeout=_API_TIMEOUT) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-        return data.get("data", []) if isinstance(data, dict) else []
-    except Exception:
+def _direction_memory_lines() -> list:
+    """方向记忆节（hook_core 取数与渲染）：带 X-Project-Dir 让 API 解析出当前项目，纳入项目级方向条目
+    与 global/user 全局条目，这就是「每个派出的 agent 出生即继承方向层」。取不到返回 []（静默）。"""
+    core = _hook_core()
+    if core is None:
         return []
+    items, _error = core.fetch_direction_memories(_API_BASE, project_dir=_project_dir(), timeout=_API_TIMEOUT)
+    return core.render_direction_memories(
+        items or [], header="## 方向记忆（团队共享·你必须遵守）", bullet="- ",
+        overflow="…另有 {count} 条，Leader 可用 memory_list 查看",
+    )
 
 
 def _drop_quoted(text: str) -> str:
@@ -158,36 +134,6 @@ def _load_sanitizer():
 
 # Quoted text goes through the one shared cleaner in hook_core (I24).
 _sanitize_inline = _load_sanitizer()
-
-
-def _render_direction_memories(items: list, budget: int = _MEM_INJECT_FUSE) -> list:
-    """渲染方向层条目；超保险丝才按 kind 优先级截断并注明剩余条数（正常永不触发）。"""
-    if not items:
-        return []
-    lines = ["## 方向记忆（团队共享·你必须遵守）"]
-    used = 0
-    truncated = 0
-    stop = False
-    for m in items:
-        if stop:
-            truncated += 1
-            continue
-        content = _sanitize_inline(m.get("content") or "")
-        if not content:
-            continue
-        kind = str(m.get("kind") or "preference")
-        label = _MEM_KIND_LABEL.get(kind) or _sanitize_inline(kind)[:_QUOTE_CHARS]
-        entry = f"- [{label}] {content}"
-        if used + len(entry) > budget:
-            stop = True
-            truncated += 1
-            continue
-        lines.append(entry)
-        used += len(entry)
-    if truncated:
-        lines.append(f"- …另有 {truncated} 条，Leader 可用 memory_list 查看")
-    lines.append("")
-    return lines
 
 
 def _fetch_recent_task_memos(task_id: str, limit: int = 3) -> list:
@@ -420,11 +366,7 @@ def main():
     # 方向记忆节（记忆系统 v2 P1）：每个派出 agent 出生即继承团队方向层。
     # 静默跳过——API 不可达绝不能让 hook 报错。
     try:
-        lines.extend(
-            _render_direction_memories(
-                _fetch_direction_memories(), budget=_MEM_INJECT_FUSE
-            )
-        )
+        lines.extend(_direction_memory_lines())
     except Exception:
         pass
 

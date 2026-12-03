@@ -24,7 +24,7 @@ AI Team OS 是 **Claude Code 与 Codex 共享的工作底座**。任务、项目
 [![MCP](https://img.shields.io/badge/MCP-Protocol-orange)](https://modelcontextprotocol.io)
 [![Stars](https://img.shields.io/github/stars/CronusL-1141/AI-company?style=flat)](https://github.com/CronusL-1141/AI-company)
 
-**126** 个 MCP 工具 · **277** 个 REST 端点 · **26** 个 Dashboard 页面 · **8** 个 Agent 模板 · **42** 个生态研究工具 · **37** 项红线机检不变量
+**126** 个 MCP 工具 · **275** 个 REST 端点 · **26** 个 Dashboard 页面 · **8** 个 Agent 模板 · **42** 个生态研究工具 · **38** 项红线机检不变量
 
 ---
 
@@ -68,7 +68,7 @@ Claude Code 已安装的 Hook 可自动提供启动简报和方向层上下文�
 - **当前工作与历史**：新鲜 `busy` 证据驱动当前名单；等待、关闭和陈旧记录作为历史保留。来源或模型未观测到时保持未知。
 - **项目与 Worktree 可见性**：交接或续接前查看当前任务、已观测上下文以及未提交的工作。
 - **跨宿主消息**：用 `channel_send`、`channel_read` 和 `channel_wait` 显式通讯。等待中的调用可以返回新消息，但不会重启已结束的 Codex 回合。
-- **Claude Code 扩展**：既有 fleet 路径可恢复 Claude 会话执行一个回合，已安装 CC Hook 支持压缩检查点、会话注册表观测与后台任务可见性。这些执行和注入路径不是 Codex 功能。
+- **Claude Code 扩展**：既有 fleet 路径可恢复 Claude 会话执行一个回合，已安装 CC Hook 在压缩后重新注入会话简报，并支持会话注册表观测与后台任务可见性。这些执行和注入路径不是 Codex 功能。
 
 ### 2. 记忆系统 v2：共享方向与任务历史
 
@@ -312,8 +312,9 @@ SessionEnd       → send_event.py                 - 记录会话结束事件
 Stop             → send_event.py                 - 记录停止事件
                  → turn_end_guard.py             - 有活在飞却没武装 watcher 时让本轮继续
 PermissionDenied → permission_denied_recovery.py - 权限拒绝自愈
-PreCompact       → pre_compact_save.py           - 把 OS 侧作战态（在飞 agent / 未完成任务 / 待裁决项）定格成检查点
-PostCompact      → send_event.py                 - 确认压缩真的发生了（触发后仍可能取消）
+PreCompact       → pre_compact_save.py           - 记下正在压缩的是哪一代上下文（触发后仍可能取消）
+PostCompact      → send_event.py                 - 确认压缩真的发生了
+                 → pre_compact_save.py PostCompact - compact 启动没跑时，把简报记为已不在压缩后的上下文里，下一条消息补上
 WorktreeRemove   → send_event.py                 - 隔离工作区消失
 ```
 
@@ -982,7 +983,7 @@ Claude Code 可将分发版安装为原生 Agent 定义，包括 Claude Code 配
 ```
 ai-team-os/
 ├── src/aiteam/
-│   ├── api/           — FastAPI REST 端点（277 条路由）
+│   ├── api/           — FastAPI REST 端点（275 条路由）
 │   ├── mcp/
 │   │   ├── server.py  — MCP 服务器入口
 │   │   └── tools/     — 20 个工具模块（共 126 个 MCP 工具）

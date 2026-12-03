@@ -38,13 +38,10 @@ def home(tmp_path) -> Path:
 
 
 def _briefing_routes(api: FakeApi) -> None:
+    """What the start brief requests besides the ledger: the session's project and its direction memories."""
     api.routes.update({
-        ("GET", "/api/teams"): lambda _: (200, {"data": []}),
-        ("GET", "/api/projects"): lambda _: (200, {"data": []}),
-        ("GET", "/api/leader-briefings"): lambda _: (200, {"items": [], "total": 0}),
         ("POST", "/api/context/resolve"): lambda _: (200, {"project_id": ""}),
         ("GET", "/api/memories"): lambda _: (200, {"data": []}),
-        ("GET", "/api/hooks/compact-checkpoint"): lambda _: (200, {"found": False}),
     })
 
 

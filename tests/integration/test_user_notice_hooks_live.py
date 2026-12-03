@@ -396,6 +396,9 @@ def test_a_pending_decision_is_said_again_in_each_new_context_of_one_session(liv
     assert not _says(live.prompt_hook(session, project), DECISION)
     _pre_compact(live, session, project)
     compacted = live.start_hook(session, "compact", project)
+    post = live.hook("pre_compact_save.py", {"session_id": session, "cwd": str(project), "trigger": "auto",
+                                             "hook_event_name": "PostCompact"}, "PostCompact", cwd=project)
+    assert post.returncode == 0 and post.stdout == "", post.stderr  # after the compact start: no new context
     assert _says(compacted, DECISION), "the compacted context gets the pending decision again"
     assert "briefing_list" in _context(compacted)
     transcript = _transcript(live, session, [_start_record(compacted, "compact")])

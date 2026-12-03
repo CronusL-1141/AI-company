@@ -200,12 +200,6 @@ class AssetBackup:
         elif event in RECONCILE_EVENTS:
             self._request_full(enrolled, AssetVersionSource.RECONCILE, session_id)
 
-    def note_compact(self, session_id: str, folder: Path | None) -> None:
-        """PreCompact reaches the API as a checkpoint, not a hook event."""
-        enrolled = self._folder(folder)
-        if enrolled is not None and not self.paused:
-            self._request_full(enrolled, AssetVersionSource.RECONCILE, session_id)
-
     def _folder(self, path: Path | str | None) -> _Folder | None:
         return self._by_path.get(normalize_root_path(str(path))) if path is not None and self._folders else None
 
