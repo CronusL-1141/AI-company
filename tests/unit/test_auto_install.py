@@ -45,7 +45,11 @@ def _load(path: Path, name: str):
 
 @pytest.fixture()
 def ai():
-    return _load(REPO_ROOT / "plugin" / "hooks" / "auto_install.py", "auto_install_under_test")
+    module = _load(REPO_ROOT / "plugin" / "hooks" / "auto_install.py", "auto_install_under_test")
+    # The package these tests imagine is the self-heal's own, whatever pip recorded on this machine
+    # (tests/integration/test_self_heal_package_owner.py runs that judgment against real records).
+    module._editable_tree = lambda: None
+    return module
 
 
 @pytest.fixture()
@@ -201,6 +205,18 @@ class TestSyncMainChain:
         assert added_again == 0
         assert sorted(first) == sorted(second)
         assert len(second) == len(set(second)), "duplicate commands after re-sync"
+
+    def test_replaces_the_package_module_form_and_keeps_another_tools_hook(self, ai, fake_home, tmp_path,
+                                                                           monkeypatch):
+        """The retired installer's module form goes like the chain's own entries (hook_versions.hook_script)."""
+        monkeypatch.setenv("CLAUDE_PLUGIN_ROOT", str(_make_fake_plugin(tmp_path, "1.10.2")))
+        old, other = f'"{sys.executable}" -m aiteam.hooks.send_event Stop', "/opt/x/run.sh -m aiteam.hooks.send_event"
+        settings = fake_home / ".claude" / "settings.json"
+        settings.write_text(json.dumps({"hooks": {"Stop": [
+            {"hooks": [{"type": "command", "command": command} for command in (old, other)]}]}}))
+        ai._sync_main_chain(_core(ai))
+        cmds = _all_commands(settings)
+        assert old not in cmds and other in cmds
 
     def test_no_plugin_root_is_noop(self, ai, fake_home, monkeypatch):
         monkeypatch.delenv("CLAUDE_PLUGIN_ROOT", raising=False)

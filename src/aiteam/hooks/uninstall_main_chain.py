@@ -187,7 +187,7 @@ def _without_chain(settings: dict, names: set[str]) -> tuple[dict, list[dict]]:
     """settings with every hook entry that runs a chain script of ``names`` removed, and the removed entries."""
     versions = _versions()
     rest, _added, removed = versions.merge_registration(
-        settings, [], lambda command: versions.chain_script(command, RUNTIME_HOOKS_DIRNAME) in names)
+        settings, [], lambda command: versions.hook_script(command, RUNTIME_HOOKS_DIRNAME) in names)
     return rest, removed
 
 

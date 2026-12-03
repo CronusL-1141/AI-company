@@ -40,6 +40,9 @@ def ai(tmp_path, monkeypatch):
         (plugin / "hooks" / name).write_text(f"# {name}\n")
     monkeypatch.setenv("CLAUDE_PLUGIN_ROOT", str(plugin))
     monkeypatch.setattr(module, "_self_heal_interpreter", lambda: None)
+    # The package is the self-heal's own, whatever pip recorded on this machine (the integration
+    # test test_self_heal_package_owner.py runs that judgment against real records).
+    monkeypatch.setattr(module, "_editable_tree", lambda: None)
     module.test_home = home
     module.test_plugin = plugin
     module.pip_calls = []

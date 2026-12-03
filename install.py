@@ -357,13 +357,12 @@ def _fail(message: str) -> None:
 
 
 def _is_our_hook(command: str) -> bool:
-    """True only for hook commands this installer owns: a current or retired script run from the main chain.
+    """True only for hook commands this installer owns: a current or retired hook script, by name.
 
-    Both spellings of the runtime directory count (the absolute path older installs and
-    Windows write, the ``${CLAUDE_CONFIG_DIR:-...}`` form POSIX installs write now); the
-    name decides, so a user's own hook in that folder is never taken for the OS's.
+    The installer's, the uninstaller's and the asset manifest's test; which script a command
+    runs, in every spelling an OS installer wrote, is ``hook_versions.hook_script``.
     """
-    return _hook_versions().chain_script(command, RUNTIME_HOOKS_DIRNAME) in (*HOOK_SCRIPTS, *RETIRED_HOOK_SCRIPTS)
+    return _hook_versions().hook_script(command, RUNTIME_HOOKS_DIRNAME) in (*HOOK_SCRIPTS, *RETIRED_HOOK_SCRIPTS)
 
 
 def hook_release(project_root: Path):
