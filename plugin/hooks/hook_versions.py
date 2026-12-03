@@ -36,6 +36,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import re
 import sys
 import time
 from collections.abc import Callable, Iterable
@@ -881,10 +882,9 @@ def remove(root: Path, chain: Path, *, registration_file: Path, known: Iterable[
 def chain_script(command: object, folder_name: str) -> str | None:
     """The script a hook command runs straight from a ``hooks/<folder_name>/`` folder, or None.
 
-    The one test of "is this registration the chain's" (install, the plugin's self-heal,
-    the chain removal): both spellings of the folder count (an absolute path, and
-    ``${CLAUDE_CONFIG_DIR:-...}``), and the script name is returned so the caller decides
-    by name; a user's own hook in the same folder is never taken for the OS's.
+    Both spellings of the folder count (an absolute path, and ``${CLAUDE_CONFIG_DIR:-...}``).
+    A user's own script in the folder is returned too; whether a command is an OS hook at
+    all is ``hook_script``.
     """
     if not isinstance(command, str):
         return None
@@ -893,6 +893,23 @@ def chain_script(command: object, folder_name: str) -> str | None:
     if marker not in normalized:
         return None
     return normalized.split(marker, 1)[1].split('"')[0].split("'")[0].split(" ")[0].strip() or None
+
+
+# The retired scripts/install.py's package module form (v1.2.0 to v1.10.2), anchored on the
+# interpreter that starts the command: ``"<python>" -m aiteam.hooks.<name> [arg]``.
+_MODULE_FORM = re.compile(r'\s*(?:"(?:[^"]*[/\\])?[Pp]ython[\w.]*"|(?:\S*[/\\])?[Pp]ython[\w.]*)'
+                          r"\s+-m\s+aiteam\.hooks\.(\w+)(?:\s|$)")
+
+
+def hook_script(command: str, folder_name: str) -> str | None:
+    """The OS hook script a registered command runs, or None: the one test of "is this registration OS's".
+
+    Both families an OS installer wrote count, a script of the ``hooks/<folder_name>/`` chain and
+    the module form above; each caller decides by the name against its own list.
+    """
+    script = chain_script(command, folder_name)
+    module = None if script else _MODULE_FORM.match(command)
+    return f"{module.group(1)}.py" if module else script
 
 
 def merge_registration(settings: dict, surface: list[tuple[str, str, list[tuple[str, int | None]]]],

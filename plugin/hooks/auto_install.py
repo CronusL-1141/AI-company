@@ -13,7 +13,9 @@ installed (E03), upgraded (E04), failed with a reason (E05), outdated global
 hook copies re-synced (E12). While pip runs, install-state.json says so, and
 session_bootstrap shows "installing" instead of "service not running" (E02).
 A failed install is not retried on every session: only when the interpreter
-or the plugin version changed, or 24 hours after the failure.
+or the plugin version changed, or 24 hours after the failure. A package that is not
+this self-heal's (an editable install of a source tree, or the package of a config
+folder a source install owns) is never upgraded: one stderr line says what to run.
 """
 import hashlib
 import importlib.util
@@ -81,6 +83,7 @@ def _self_heal_interpreter():
 
 
 GITHUB_URL = "git+https://github.com/CronusL-1141/AI-company.git"
+DIST_NAME = "ai-team-os"  # the distribution name in pyproject.toml; the import package is aiteam
 
 RUNTIME_HOOKS_DIRNAME = "ai-team-os"
 
@@ -117,7 +120,6 @@ def _version_tuple(v: str) -> tuple:
 
 def _plugin_version():
     """Version declared by the bundled plugin (CLAUDE_PLUGIN_ROOT/.claude-plugin/plugin.json)."""
-    import os
     root = os.environ.get("CLAUDE_PLUGIN_ROOT", "")
     if not root:
         return None
@@ -138,19 +140,46 @@ def _installed_version():
         return None
 
 
-def _main_chain_registered(core) -> bool:
-    """True if the config folder's settings.json already registers any ai-team-os runtime hook."""
+def _editable_tree():
+    """The source tree pip records the aiteam package as an editable install of (PEP 610 direct_url.json,
+    written by ``pip install -e``: install.py, the Codex adapter, a developer); None when it is not one."""
+    from importlib import metadata
+    from urllib.parse import urlsplit
+    from urllib.request import url2pathname
+
     try:
-        settings = core.cc_config_dir() / "settings.json"
-        cfg = json.loads(settings.read_text(encoding="utf-8"))
-        for groups in cfg.get("hooks", {}).values():
-            for group in groups:
-                for hook in group.get("hooks", []):
-                    if "ai-team-os" in hook.get("command", ""):
-                        return True
+        record = json.loads(metadata.distribution(DIST_NAME).read_text("direct_url.json") or "{}")
     except Exception:
-        pass
-    return False
+        return None
+    info = record.get("dir_info") if isinstance(record, dict) else None
+    if not isinstance(info, dict) or info.get("editable") is not True:
+        return None
+    url = str(record.get("url") or "")
+    parts = urlsplit(url)
+    return url2pathname(parts.path) if parts.scheme == "file" else url or "an unknown tree"
+
+
+def _upgrade_held(notice, core) -> str:
+    """Why the installed package is not this self-heal's to upgrade (an editable install of a source tree, or
+    a config folder a source install owns: ``_chain_owner``), and what to run instead; "" when it is."""
+    tree = _editable_tree()
+    if tree is not None:
+        return (f"it is an editable install of {tree}; update that tree there (python3 install.py --update, "
+                "or python3 scripts/codex_adapter.py upgrade for the Codex adapter)")
+    if _chain_owner(notice, core) == "source":
+        return "a source install owns this config folder; run python3 install.py --update in its checkout"
+    return ""
+
+
+def _main_chain_registered(core) -> bool:
+    """True if the config folder's settings.json runs any script of the main chain folder (one judge:
+    hook_versions.registration, by the chain folder's name in the command)."""
+    versions = _hook_versions()
+    try:
+        config = core.cc_config_dir()
+        return bool(versions.registration(config, config / "settings.json", core.cc_main_chain_dir()).names)
+    except Exception:
+        return False
 
 
 # pip gets this long; the SessionStart hook timeout in hooks.json is 300s, so a
@@ -371,8 +400,8 @@ def _sync_main_chain(core, owner: str = ""):
     The plugin's hook files become one version folder of the config folder's main
     chain, CURRENT is switched to it, and the chain is registered in settings.json
     with the absolute sys.executable path (Windows-safe, and what lets the yield
-    sentinel dedupe the plugin's own copies). Same registration rule as install.py:
-    every entry we own (a current or retired script of the chain, by name) is dropped
+    sentinel dedupe the plugin's own copies). Same registration rule as install.py
+    (hook_versions.hook_script): every entry we own (a current or retired script, by name) is dropped
     and the current surface rebuilt; every hook we do not own stays where it was.
     ``owner`` is who owns the chain as judged before (the owner record on disk comes
     first; "source": the plugin writes nothing, W5). A settings.json that cannot be
@@ -388,7 +417,7 @@ def _sync_main_chain(core, owner: str = ""):
 
     def change(settings: dict) -> dict:
         merged, counts["added"], _dropped = versions.merge_registration(
-            settings, surface, lambda command: versions.chain_script(command, RUNTIME_HOOKS_DIRNAME) in owned)
+            settings, surface, lambda command: versions.hook_script(command, RUNTIME_HOOKS_DIRNAME) in owned)
         return merged
 
     try:
@@ -611,9 +640,15 @@ def main():
         return
 
     state = notice.read_install_state() if notice else {}
-    state = _install(notice, payload, plugin_ver, installed_ver, state)
-    if state.get("phase") == "installing":
-        return  # another session start owns this install
+    held = "" if fresh else _upgrade_held(notice, core)
+    if held:
+        # A package that is not this self-heal's is never replaced; the line shows under --debug.
+        sys.stderr.write(f"[AI Team OS] plugin v{plugin_ver} is ahead of the aiteam package v{installed_ver}, "
+                         f"which the plugin does not upgrade: {held}\n")
+    else:
+        state = _install(notice, payload, plugin_ver, installed_ver, state)
+        if state.get("phase") == "installing":
+            return  # another session start owns this install
     # Register/refresh the absolute-path runtime main chain (Windows-safe, dedup-able).
     _sync_and_check(notice, plugin_ver, state)
 

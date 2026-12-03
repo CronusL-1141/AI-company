@@ -67,8 +67,30 @@ def test_the_command_form_expands_to_the_chain_dir_of_the_session(home, tmp_path
     pytest.param(SHELL_FORM, True, id="variable-form"),
     pytest.param(ABSOLUTE_FORM, True, id="absolute-form"),
     pytest.param(ABSOLUTE_FORM.replace("/", "\\"), True, id="windows-backslashes"),
+    # Every spelling an OS installer ever wrote into a config folder's settings.json (design §8 follow-up 1):
+    # install.py's absolute path (2026-03 to 2026-10, still Windows and a custom config folder), the plugin's
+    # self-heal (same commands, interpreter with forward slashes), retired entries, and the retired
+    # scripts/install.py's package module form (v1.2.0 to v1.10.2), which no later installer rewrote.
+    pytest.param('"C:/Python312/python.exe" "D:/profiles/u/.claude/hooks/ai-team-os/workflow_reminder.py" PreToolUse',
+                 True, id="windows-forward-slashes"),
+    pytest.param('"/py" "/home/x/profiles/work/hooks/ai-team-os/session_bootstrap.py" resume-tick', True,
+                 id="custom-config-folder"),
+    *(pytest.param(f'"/py" "/home/x/.claude/hooks/ai-team-os/{name}"', True, id=f"retired-{name}")
+      for name in ("task_completed_gate.py", "pipeline_gate.py", "autopilot_auto_stop.py", "cc_task_bridge.py",
+                   "meeting_ecosystem_writeback.py")),
+    pytest.param('"/usr/bin/python3" -m aiteam.hooks.send_event SubagentStart', True, id="module-form"),
+    pytest.param('"/usr/bin/python3" -m aiteam.hooks.context_tracker', True, id="module-form-no-argument"),
+    pytest.param("python -m aiteam.hooks.pre_compact_save", True, id="module-form-bare-python"),
     pytest.param(USERS_OWN, False, id="users-own-script-in-the-dir"),
     pytest.param('"/py" "/opt/guards/send_event.py"', False, id="outside-the-dir"),
+    pytest.param("/opt/ai-team-os-bridge/notify.sh --stop", False, id="another-tool-named-like-the-dir"),
+    pytest.param("node /srv/hooks/session_bootstrap.js", False, id="another-tool-with-an-os-hook-name"),
+    pytest.param("python3 -m othertool.hooks.send_event Stop", False, id="another-package-module"),
+    pytest.param('"/py" -m aiteam.hooks.hook_versions', False, id="an-os-module-that-is-no-hook"),
+    # The module form counts only right after the interpreter that starts the command.
+    pytest.param("/opt/x/run.sh -m aiteam.hooks.send_event", False, id="another-tool-taking-the-module-as-arguments"),
+    pytest.param("python3 /opt/x/log.py -m aiteam.hooks.pre_compact_save", False,
+                 id="another-script-given-the-module-as-arguments"),
 ])
 def test_u3_the_installers_recognise_both_spellings(command, ours):
     installer = _load(ROOT / "install.py", "_u3_install")
@@ -81,7 +103,8 @@ def test_u3_every_main_chain_check_sees_both_spellings(command):
     bootstrap = _load(ROOT / "plugin" / "hooks" / "session_bootstrap.py", "_u3_bootstrap")
     uninstaller = _load(ROOT / "scripts" / "uninstall.py", "_u3_uninstall")
     assert bootstrap._main_chain_registered(settings)
-    assert uninstaller._is_our_hook(command)
+    assert uninstaller._installer()._is_our_hook(command), "the uninstaller asks the installer"
+    assert not hasattr(uninstaller, "_is_our_hook"), "and has no test of its own"
 
 
 # ---------------------------------------------------------------------------

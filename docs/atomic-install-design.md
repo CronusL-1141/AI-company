@@ -301,7 +301,7 @@ Codex observer 目录同形：`<Codex home>/hooks/ai-team-os-observer/` 下放 `
 - 全局配置文件仍先用 `claude mcp add-json`（宿主自己的写入口），不成再直接合并写；受管根取它所在的目录。
 - 项目级 `.mcp.json` 兜底由整文件覆盖改为合并写入自己的那一个键。
 
-「哪些注册条目是 OS 的」目前有四份各写各的实现（`install.py:320-337`、`scripts/uninstall.py:59-72`、`auto_install.py` 内的 `_is_ours`、`uninstall_main_chain.py` 的 `_is_chain_command`），判据还不一样。收成版本库模块里的一个函数，安装、自愈与主链清理用它。`scripts/uninstall.py` 的宽匹配暂不收窄，原因见第 8 节。
+「哪些注册条目是 OS 的」原有四份各写各的实现（`install.py:320-337`、`scripts/uninstall.py:59-72`、`auto_install.py` 内的 `_is_ours`、`uninstall_main_chain.py` 的 `_is_chain_command`），判据还不一样。已收成版本库模块里的一个函数 `hook_versions.hook_script`：安装、卸载、插件自愈与主链清理都调它，各自只保留自己的名单（第 8 节后续 1）。
 
 ### 3.9 写删点映射
 
@@ -588,13 +588,29 @@ Codex 侧相同，区别是它有回执：根上文件按回执判定，回执�
 
 **后续项（各自另建任务，不在本任务内做）**
 
-1. `scripts/uninstall.py` 的注册匹配是宽匹配（命令里出现 `send_event` 等字样即算，`scripts/uninstall.py:59-72`），可能撤掉别的工具的同名 hook。收窄之前要先清点历史上出现过的注册拼写；现有记录不足以证明「没有别的拼写」，所以本任务只把它的写入改经 `managed_paths`，匹配范围不动。
+1. **已做**（任务 b7775d52）。`scripts/uninstall.py` 的注册匹配原是宽匹配（命令里出现 `send_event`、`ai-team-os` 等字样即算），会撤掉别的工具的同名 hook，也会撤掉用户放在主链目录里的自己的 hook。按 git 历史清点，写进配置目录 `settings.json` 的 OS 注册只有两族：主链目录下的脚本（`/hooks/ai-team-os/<脚本>`：`install.py` 自 2026-03-21 起写绝对路径、2026-10-27 起在 POSIX 上写 `${CLAUDE_CONFIG_DIR:-...}`；插件自愈自 2026-07-22 起同形；版本目录后注册指向同名入口桩，拼写不变），以及已退役的 `scripts/install.py` 写的包模块形 `"<解释器>" -m aiteam.hooks.<名字> [参数]`（2026-07-04 至 07-22 实际生效，覆盖 v1.7.0 至 v1.10.2；在那之前，除非克隆目录恰好名为 `ai-team-os`，它在第一步就因目录布局崩溃、不写注册；此后再无安装器改写这些条目）。判定收在 `hook_versions.hook_script` 一处：返回命令跑的 OS 脚本名，两族拼写都认，包模块形只认命令开头的解释器紧跟 `-m aiteam.hooks.<名字>`，参数里出现这串字不算。调用方只保留自己的名单：`install.py` 的 `_is_our_hook`（安装、资产清单，卸载器删掉自己的名单改调它）用 `HOOK_SCRIPTS` 加 `RETIRED_HOOK_SCRIPTS`，插件自愈用版本清单加 `RETIRED_HOOK_SCRIPTS`，主链清理用主链目录清单里的文件名。所以更新与插件自愈时也会撤掉包模块形的旧条目、按当前注册面重建一次（这些机器上原先每个事件触发两次）。`auto_install` 与 `session_bootstrap` 各有一个 `_main_chain_registered`，问的是「主链目录有没有被注册」（包模块形不跑主链，不能算），不是「这条是不是 OS 的」，不改。
 2. W5（插件在包版本落后时覆盖源码主链）是读代码所得，未复现。本设计的归属检查会顺带消除它；施工时先按现状写出复现用例，再让它随改动变绿。
-3. `auto_install` 在包版本落后时用 `pip install --upgrade` 从远端装包，会替换源码安装的可编辑安装。与本任务同源（两种安装形态互相覆盖），但属于包的归属，不是文件写删。
+3. **已做**（任务 7dc6fb79）。`auto_install` 在包版本落后时用 `pip install --upgrade` 从远端装包，会替换源码安装的可编辑安装。现在先判包的归属：pip 记录（PEP 610 的 `direct_url.json`）说它是某棵源码树的可编辑安装，或本配置目录的主链归源码安装（`_chain_owner`，与主链写入同一条归属规则），就不调 pip，只往 stderr 写一行该跑的命令。首次安装（包不存在）不受影响。
 4. Codex observer 目录里历次更新留下的 `.bak-aiteam-*` 备份没有清理规则。
 5. 支持模块名单（`HOOK_SUPPORT_MODULES`）是否改为「目录里除插件专用入口外的全部文件」：能少维护一份名单，但会让 I22 的那条判据落空，属于减法，单独议。
 6. 文档同步：`docs/agent-templates-v2-design.md` §10.4 的生成段由 I37 重新生成；`docs/codex-adapter-lifecycle-design.md` 与 `docs/config-dir-compat-design.md` 里描述平铺布局的句子随施工改。
 7. **Codex 卸载时 observer 的桩照旧全删**（维护者 2026-12-01 裁定，任务 fd2994e3）。Codex 会话不重读 `hooks.json`（3.5 生存期规则第 1 条），卸载删掉桩之后，还开着的 Codex 会话里每次触发 hook 都退出码 2，`PreToolUse` 会拦下工具调用，直到会话重启。卸载的预览与实跑在删除之前都打印中英两行提示，请用户先重启或关掉还开着的 Codex 会话（`codex_adapter.SESSIONS_HINT`，各在 160 列以内）。
+
+**后续 1、3 施工记下的剩余风险**（2026-12-02，判据同上表）
+
+| # | 情形 | 后果档 | 为什么不写代码 |
+|---|---|---|---|
+| 21 | 只在开发期出现、未进任何发版的两种注册拼写：2026-03-21 当天 `install.py` 写的克隆目录形（`<克隆>/plugin/hooks/<脚本>`），2026-04-02 `scripts/install.py` 写的 `~/.claude/plugins/ai-team-os/hooks/<脚本>`；以及 `scripts/install.py` 2026-07-21 当天加过、不在 OS 名单里的一个模块名（v1.2.0 的 `context_monitor` 另见第 29 行） | ②：卸载与更新不再认它们，条目留在 `settings.json`；脚本或包不在后，每次触发报一次非阻断错误，用户手删即止 | 没有发版带出过，只可能在当时的开发机上 |
+| 22 | 用户照 `plugin/hooks/turn_end_guard.settings.example.json` 手写的 `python3 -m aiteam.hooks.turn_end_guard` 注册 | ③：名字在 OS 名单里，更新时被当作 OS 的旧条目撤掉，由主链的同名入口代替（主链自 2026-09 起自己注册它，原先每次判停跑两遍），卸载时一并撤掉 | 跑的是 OS 自己的 hook，示例文件本身属于另议的退役项 |
+| 23 | **已做**（返修）：插件自愈原先只认主链拼写，不认包模块形；判定收进 `hook_versions.hook_script` 后插件自愈也撤包模块形的旧条目 | 无 | 无 |
+| 24 | 源码安装（或 Codex 适配器、开发者自己 `pip install -e`）同时启用了版本更高的市场插件 | ②：插件不再替换可编辑安装，包停在旧版；会话里没有可见提示，只有 `claude --debug` 能看到 auto_install 写到 stderr 的一行，写明该跑的命令：在那棵源码树里运行 `python3 install.py --update`（Codex 适配器是 `python3 scripts/codex_adapter.py upgrade`）。现有的发现途径：包落后于最新发布时 E09 会出现，但安装方式按插件判，给的是更新插件的命令；装了 Codex 适配器时 E15 会让较旧的一侧升级；`/os-doctor` 不比较插件版本与包版本 | 按审查分级标准是特定配置、后果一般，只记风险，不为它加提示条目（2026-12-02 派工裁定） |
+| 25 | 包的 pip 记录缺失或不是 PEP 610 的形状（pip 20.1 之前的可编辑安装、手工拷进 site-packages 的包），且本配置目录的主链不归源码安装 | ①：仍按插件自己的包升级，替换掉它 | 构造档：本项目要求 Python 3.11 以上，随附的 pip 都写这份记录 |
+| 26 | 用户自己的 hook 命令在参数里带着主链目录下 OS 脚本的路径（如 `mytool --watch <配置目录>/hooks/ai-team-os/send_event.py`） | ①（致命，人为构造）：更新与卸载把这条当 OS 的撤掉，用户在 `settings.json` 里看到自己的条目没了 | 主链路径形自 2026-03 起就按子串认领，本次没有放宽；要人为把 OS 脚本路径写进自己的命令 |
+| 27 | 源码安装的用户把源码树搬走或删掉，pip 的可编辑记录还指向旧位置，包导入失败 | ②（一般，特定配置）：插件自愈把包当作没装，下次开会话时从远端首装一次，替换掉可编辑安装，改源码不再生效；在新位置的源码树里跑 `python3 install.py --update` 即恢复 | 首装分支原来就是这样，判不出「搬走了」还是「从没装过」 |
+| 28 | 跑过源码安装、数据目录里留着它的机器级记录（`install_path.txt`），之后只用插件，而本配置目录的主链装在归属记录出现之前、自己没有记录 | ②（一般，特定配置）：插件不再升级包，包停在旧版，只有 `claude --debug` 里一行 stderr 让去源码树跑 `python3 install.py --update` | 与主链写入用同一条归属规则（`hook_core.main_chain_owner`），旧的机器级规则只保留一个版本，不另开例外 |
+| 29 | v1.2.0 在名为 `ai-team-os` 的克隆目录里跑 `scripts/install.py` 写下的 `-m aiteam.hooks.context_monitor` | ②（一般，特定配置）：这个模块名不在 OS 名单里，更新与卸载都不撤；模块早已删除，用户每次提交提示词都看到一条非阻断的 hook 报错，从 `settings.json` 手删该条即止 | 原来就没撤；按审查分级只记风险 |
+| 30 | Windows 上源码树放在网络共享（`\\server\share\...`）的可编辑安装 | ②（一般，特定配置）：闸门照常不升级，但 stderr 那一行里的源码树路径丢了服务器名，照着找会找错目录 | 只影响 `--debug` 里的提示文字，不影响判定 |
+| 31 | 包模块形只认命令开头、文件名为 python 后接字母、数字、下划线或点的解释器（`hook_versions._MODULE_FORM`）：v1.2.0–v1.10.2 用文件名带连字符的解释器（如 `python3.11-dbg`）装出的旧注册；或文件名合这个形状的用户脚本（如 `python_guard.py`）、参数里正好带 `-m aiteam.hooks.<名>` | ①（致命，人为构造）：前者更新与卸载都不撤旧条目，旧包与任务都还在时旧 hook 照旧运行；后者这条用户自己的注册被当作 OS 的撤掉 | 用调试版解释器装 OS、或给自己的脚本这样起名并带这串参数，现实中没有人群；Codex 复核（recheck1）提出，按审查分级标准记风险，不再为它加规则 |
 
 ## 9 施工偏差与剩余风险（2026-11-30 施工）
 

@@ -108,6 +108,63 @@ def test_uninstall_keeps_the_users_link_and_files_and_removes_the_rest(box: Box,
     assert "ai-team-os" not in json.loads((config / ".claude.json").read_text(encoding="utf-8")).get("mcpServers", {})
 
 
+def _register(config: Path, event: str, *commands: str) -> None:
+    settings = Box.settings(config)
+    settings["hooks"].setdefault(event, []).append({"hooks": [{"type": "command", "command": c} for c in commands]})
+    (config / "settings.json").write_text(json.dumps(settings, indent=2), encoding="utf-8")
+
+
+def _older_os_entries(config: Path) -> list[str]:
+    """Registrations OS installers of earlier releases wrote and no later one rewrote (design §8 follow-up 1)."""
+    py = sys.executable
+    return [
+        f'"{py}" "{config}/hooks/ai-team-os/send_event.py" PreToolUse',  # absolute path, before 2026-10
+        f'"{py}" "${{CLAUDE_CONFIG_DIR:-$HOME/.claude}}/hooks/ai-team-os/pipeline_gate.py"',  # a retired hook
+        f'"{py}" -m aiteam.hooks.context_tracker',  # the retired scripts/install.py (v1.7.0 to v1.10.2)
+        "python -m aiteam.hooks.send_event SubagentStart",
+    ]
+
+
+def _look_alikes(chain: Path) -> list[str]:
+    """Other tools' hooks that mention what OS's do, and a user's own hook in the chain folder."""
+    (chain / "my_reminder.py").write_text("print('mine')\n", encoding="utf-8")
+    return [
+        '"/opt/other-tool/bin/python" "/opt/other-tool/hooks/send_event.py" Stop',
+        "/opt/ai-team-os-bridge/notify.sh --session-start",
+        "python3 -m othertool.hooks.session_bootstrap",
+        f'"{sys.executable}" "${{CLAUDE_CONFIG_DIR:-$HOME/.claude}}/hooks/ai-team-os/my_reminder.py"',
+    ]
+
+
+def test_uninstall_withdraws_every_os_spelling_and_no_look_alike(box: Box, installed: Path) -> None:
+    """b7775d52: the uninstaller matched any command naming send_event, ai-team-os and the like."""
+    config = installed
+    chain = config / "hooks" / "ai-team-os"
+    look_alikes = _look_alikes(chain)
+    _register(config, "SessionStart", *_older_os_entries(config), *look_alikes)
+
+    result, calls = _uninstall(box, config)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    _harmless(result, calls)
+    assert sorted(box.registered(config)) == sorted([("Stop", OTHER_TOOL), *(("SessionStart", c) for c in look_alikes)])
+    assert sorted(path.name for path in chain.iterdir()) == ["my_reminder.py"], "the OS's files go, the user's stays"
+
+
+def test_an_update_replaces_older_os_spellings_and_keeps_look_alikes(box: Box, installed: Path) -> None:
+    """The installer shares the test: entries of older installers are rebuilt once, nobody else's are touched."""
+    config = installed
+    surface = box.registered(config)
+    look_alikes = _look_alikes(config / "hooks" / "ai-team-os")
+    _register(config, "SessionStart", *_older_os_entries(config), *look_alikes)
+
+    result = box.install_into(config)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    registered = box.registered(config)
+    assert sorted(registered) == sorted([*surface, *(("SessionStart", c) for c in look_alikes)])
+
+
 def test_a_settings_json_it_cannot_read_keeps_the_chain_and_fails_the_uninstall(box: Box, installed: Path) -> None:
     """W6: the chain's files go only after the registration is withdrawn; here it cannot be."""
     config = installed

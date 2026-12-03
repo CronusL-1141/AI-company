@@ -7,12 +7,12 @@ hooks, hook registrations, MCP registration, agent templates, skills, commands,
 loop.md, and the ai-team-os pip package. Files go only when they hold bytes the
 OS shipped (by the ledgers and the hook version manifests); what the user changed
 or added, and anything at or under the user's own link, stays and is named. Hook
-registrations go by HOOK_MARKERS, before the hook files: a registration file that
-cannot be read, or is the user's link, is not written, keeps the hook files in
-place and ends the run with exit code 1. The OS data directory (aiteam.db,
-wherever the resolver finds it: ``aiteam paths`` shows it) and the unread hook
-audit under ~/.local/state/ai-team-os (or $XDG_STATE_HOME) are kept unless
---purge-data is given; then the path, size and user_version of what would be
+registrations go by the installer's own test (install.py ``_is_our_hook``), before the
+hook files: a registration file that cannot be read, or is the user's link, is not
+written, keeps the hook files in place and ends the run with exit code 1. The OS data
+directory (aiteam.db, wherever the resolver finds it: ``aiteam paths`` shows it) and
+the unread hook audit under ~/.local/state/ai-team-os (or $XDG_STATE_HOME) are kept
+unless --purge-data is given; then the path, size and user_version of what would be
 deleted are printed first and the deletion has to be confirmed.
 
 Usage:
@@ -43,21 +43,6 @@ DIST_NAME = "ai-team-os"
 # What could not be done as needed (a registration file that cannot be read, or is the
 # user's link); the run goes on with the rest and ends with exit code 1, naming them.
 INCOMPLETE: list[str] = []
-
-HOOK_MARKERS = [
-    "ai-team-os", "workflow_reminder", "send_event",
-    "session_bootstrap", "inject_subagent_context",
-    # Retired hooks (pipeline subsystem, removed 2026-07). Markers are kept so
-    # `uninstall` still strips stale registrations left in older settings.json.
-    "pipeline_gate", "autopilot_auto_stop",
-    "deep_review_link",
-    "meeting_ecosystem_writeback",
-]
-
-
-def _is_our_hook(command: str) -> bool:
-    """Both spellings of the runtime dir (absolute, ${CLAUDE_CONFIG_DIR:-...}) contain "ai-team-os"."""
-    return any(marker in command for marker in HOOK_MARKERS)
 
 
 @functools.cache
@@ -225,17 +210,18 @@ def _update_registration(root: Path, path: Path, change, dry_run: bool, *, by_ha
 def remove_hooks_from_settings(dry_run: bool) -> bool:
     """Withdraw our hook entries from the config folder's settings.json; True when none is left registered there.
 
-    The write follows design §3.8 (``_update_registration``), with a backup first. The
-    match stays wide (``_is_our_hook``, design §8 follow-up 1): any command naming one
-    of HOOK_MARKERS is taken for ours.
+    The write follows design §3.8 (``_update_registration``), with a backup first. Ours
+    are what the installer takes for its own (install.py ``_is_our_hook``): every spelling
+    an OS installer wrote, by script name; another tool's hook stays.
     """
     print("\n[STEP 2] Clean settings.json")
-    versions = _installer()._hook_versions()
+    installer = _installer()
+    versions = installer._hook_versions()
     config = _config_dir()
     dropped: list[dict] = []
 
     def change(settings: dict) -> dict:
-        rest, _added, gone = versions.merge_registration(settings, [], _is_our_hook)
+        rest, _added, gone = versions.merge_registration(settings, [], installer._is_our_hook)
         dropped[:] = gone
         return rest
 
