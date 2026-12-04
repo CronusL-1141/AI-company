@@ -14,6 +14,10 @@ The address is also reached directly. With HTTP_PROXY set and NO_PROXY=localhost
 "localhost" was exempt and 127.0.0.1 is not (urllib matches NO_PROXY by name), so
 a default opener hands every request to the proxy; the clients open through
 hook_core's ``open_api`` / ``api_opener``, which never proxy a loopback host.
+
+Every child's pipes carry the Windows default, the ANSI code page, and its stdout
+is read as the host reads it, as UTF-8: a hook that leaves its output encoding to
+the locale fails here on macOS and Linux too, not only on a Windows runner.
 """
 
 from __future__ import annotations
@@ -122,9 +126,20 @@ def _serving(handler: type[BaseHTTPRequestHandler], **state):
         thread.join()
 
 
+# What a Windows child's pipes default to: the ANSI code page of the CI runners.
+WINDOWS_PIPE_ENCODING = "cp1252"
+
+
+def _run(argv: list[str], env: dict, *, payload: dict | None = None, cwd: Path | None = None,
+         timeout: float = 30) -> subprocess.CompletedProcess:
+    """``argv`` in a child as the host runs a hook: ``payload`` as JSON on stdin, stdout read as UTF-8."""
+    return subprocess.run(argv, input=None if payload is None else json.dumps(payload), capture_output=True,
+                          encoding="utf-8", timeout=timeout, env=env, cwd=None if cwd is None else str(cwd))
+
+
 @pytest.fixture()
 def child_env(tmp_path):
-    """An installed machine with no AITEAM_API_URL: the hooks find the API themselves."""
+    """An installed machine with no AITEAM_API_URL, on Windows pipes: the hooks find the API themselves."""
     audit = tmp_path / "audit"
     audit.mkdir()
     (audit / "sitecustomize.py").write_text(_AUDIT, encoding="utf-8")
@@ -134,7 +149,7 @@ def child_env(tmp_path):
     env = {key: value for key, value in os.environ.items()
            if key not in {"AITEAM_API_URL", "CLAUDE_PLUGIN_ROOT", "PYTHONPATH"}}
     env.update(home_env(home), AITEAM_DATA_DIR=str(data), PYTHONPATH=str(audit),
-               AITEAM_TEST_AUDIT_LOG=str(tmp_path / "audit.jsonl"),
+               PYTHONIOENCODING=WINDOWS_PIPE_ENCODING, AITEAM_TEST_AUDIT_LOG=str(tmp_path / "audit.jsonl"),
                NO_PROXY="localhost,127.0.0.1,::1", no_proxy="localhost,127.0.0.1,::1")
     return env
 
@@ -148,9 +163,7 @@ def _audited(env: dict) -> tuple[list[str], list[list]]:
 def _send_event(env: dict, cwd: Path) -> subprocess.CompletedProcess:
     event = {"session_id": "address-session", "cwd": str(cwd), "tool_name": "Bash",
              "tool_input": {"command": "echo address"}, "tool_use_id": "toolu_address"}
-    return subprocess.run([sys.executable, str(HOOKS / "send_event.py"), "PreToolUse"],
-                          input=json.dumps(event), capture_output=True, text=True, timeout=30,
-                          env=env, cwd=str(cwd))
+    return _run([sys.executable, str(HOOKS / "send_event.py"), "PreToolUse"], env, payload=event, cwd=cwd)
 
 
 def test_send_event_reaches_the_api_at_127_0_0_1(child_env, tmp_path):
@@ -211,25 +224,35 @@ def test_the_mcp_health_check_reaches_the_api_past_a_proxy(behind_a_proxy):
     probe = ("import sys\n"
              "from aiteam.mcp._autostart import _is_api_healthy_on_port\n"
              "sys.exit(0 if _is_api_healthy_on_port(int(sys.argv[1])) else 3)\n")
-    proc = subprocess.run([sys.executable, "-c", probe, str(api_port)], capture_output=True, text=True,
-                          timeout=60, env=env)
+    proc = _run([sys.executable, "-c", probe, str(api_port)], env, timeout=60)
     assert proc.returncode == 0, proc.stderr
     assert api.gets == ["/api/health"]
     _went_direct(env, proxy, api_port)
 
 
-def test_the_codex_task_binding_lookup_reaches_the_api_past_a_proxy(behind_a_proxy, tmp_path):
-    """Codex SubagentStart opens its task lookup with extra handlers (NoRedirect): still direct."""
+# ANSI code pages a child's pipes default to: cp1252 (and ISO-8859-1 on POSIX) cannot
+# encode the binding line, GBK (and GB18030) turns it into bytes that are not UTF-8.
+ANSI_CODE_PAGES = ["cp1252", "gbk"]
+
+
+@pytest.mark.parametrize("code_page", ANSI_CODE_PAGES)
+def test_the_codex_task_binding_lookup_reaches_the_api_past_a_proxy(behind_a_proxy, tmp_path, code_page):
+    """Codex SubagentStart opens its task lookup with extra handlers (NoRedirect): still direct.
+
+    The verified binding then reaches the host as UTF-8, whatever the pipes default to.
+    """
     env, proxy, api, api_port = behind_a_proxy
+    env["PYTHONIOENCODING"] = code_page
     api.answers[f"/api/tasks/{TASK_ID}"] = {"success": True, "data": {"id": TASK_ID, "project_id": PROJECT_ID}}
     payload = {"hook_event_name": "SubagentStart", "session_id": "codex-session", "cwd": str(tmp_path),
                "task_id": TASK_ID, "project_id": PROJECT_ID}
-    proc = subprocess.run([sys.executable, str(CODEX_HOOKS / "inject_subagent_context_codex.py")],
-                          input=json.dumps(payload), capture_output=True, text=True, timeout=30,
-                          env=env, cwd=str(tmp_path))
+    proc = _run([sys.executable, str(CODEX_HOOKS / "inject_subagent_context_codex.py")], env,
+                payload=payload, cwd=tmp_path)
     assert proc.returncode == 0, proc.stderr
-    assert f"task_id={TASK_ID}" in proc.stdout, (proc.stdout, proc.stderr)
-    assert f"/api/tasks/{TASK_ID}" in api.gets
+    assert f"/api/tasks/{TASK_ID}" in api.gets, proc.stderr  # the lookup arrived: the rest is the output alone
+    assert proc.stdout, f"no document reached the host: {proc.stderr!r}"
+    context = json.loads(proc.stdout)["hookSpecificOutput"]["additionalContext"]
+    assert f"task_id={TASK_ID}" in context and "派单绑定已核对" in context, context
     _went_direct(env, proxy, api_port)
 
 
@@ -303,8 +326,7 @@ def test_copies_kept_for_running_without_hook_core_are_its_address(child_env, tm
              "spec.loader.exec_module(module)\n"
              "print(getattr(module, sys.argv[2])())\n")
     for name, resolver in (("send_event.py", "_get_api_url"), ("user_notice.py", "api_url")):
-        proc = subprocess.run([sys.executable, "-c", probe, str(_alone(tmp_path, name)), resolver],
-                              capture_output=True, text=True, timeout=30, env=child_env)
+        proc = _run([sys.executable, "-c", probe, str(_alone(tmp_path, name)), resolver], child_env)
         assert proc.returncode == 0, proc.stderr
         assert proc.stdout.strip() == expected, name
 
@@ -332,8 +354,7 @@ def test_wrapper_hooks_without_hook_core_stay_quiet(child_env, tmp_path, name, a
                "transcript_path": str(tmp_path / "transcript.jsonl"), "prompt": "hello",
                "tool_name": "mcp__ai-team-os__report_save", "tool_input": {"title": "t"},
                "tool_response": {"report_id": "r"}, "agent_id": "a", "agent_type": "general-purpose"}
-    proc = subprocess.run([sys.executable, str(_alone(tmp_path, name)), *argv], input=json.dumps(payload),
-                          capture_output=True, text=True, timeout=30, env=child_env, cwd=str(tmp_path))
+    proc = _run([sys.executable, str(_alone(tmp_path, name)), *argv], child_env, payload=payload, cwd=tmp_path)
     assert proc.returncode == 0, proc.stderr
     assert "Traceback" not in proc.stderr, proc.stderr
     urls, connects = _audited(child_env)

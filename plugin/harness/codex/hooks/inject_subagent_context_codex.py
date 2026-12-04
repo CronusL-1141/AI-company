@@ -11,6 +11,7 @@ it from transcripts, inherited environment identities, or OS discovery APIs.
 from __future__ import annotations
 
 import importlib.util
+import io
 import json
 import queue
 import re
@@ -35,9 +36,8 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def _binding(payload: object) -> tuple[str, str] | None:
-    if not isinstance(payload, dict) or payload.get("hook_event_name") != "SubagentStart":
-        return None
+def _binding(payload: dict) -> tuple[str, str] | None:
+    """The payload's (task_id, project_id), lowercased; None unless both are UUIDs."""
     values = (payload.get("task_id"), payload.get("project_id"))
     if any(not isinstance(value, str) or not UUID_PATTERN.fullmatch(value) for value in values):
         return None
@@ -67,67 +67,73 @@ def _verified(task_id: str, project_id: str) -> bool:
     )
 
 
-def main() -> None:
-    """Fail silently and bound the whole lookup, including slow response bodies."""
+def _verified_in_budget(task_id: str, project_id: str) -> bool:
+    """``_verified`` bounded as a whole, slow response bodies included; False on any failure."""
+    result: queue.Queue[bool] = queue.Queue(maxsize=1)
+
+    def verify() -> None:
+        try:
+            result.put(_verified(task_id, project_id))
+        except Exception:
+            result.put(False)
+
+    # A daemon only bounds this invocation; it cannot outlive the hook.
+    threading.Thread(target=verify, daemon=True).start()
     try:
-        raw = sys.stdin.read(MAX_INPUT_CHARS + 1)
+        return result.get(timeout=HTTP_BUDGET_SECONDS)
+    except queue.Empty:
+        return False
+
+
+def _tool_index(payload: dict) -> str:
+    """The query-tool index session_bootstrap_codex renders for a subagent; "" if it cannot."""
+    try:
+        spec = importlib.util.spec_from_file_location(
+            "_aiteam_codex_bootstrap", Path(__file__).with_name("session_bootstrap_codex.py")
+        )
+        if spec is None or spec.loader is None:
+            return ""
+        bootstrap = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(bootstrap)
+        return bootstrap._tool_index({**payload, "agent_id": payload.get("agent_id") or "subagent"})
+    except Exception:
+        return ""
+
+
+def _binding_context(task_id: str, project_id: str) -> str:
+    return (
+        f"[AI Team OS] 当前派单绑定已核对：task_id={task_id}，project_id={project_id}。"
+        f"原派单已授权的记录操作可使用 task_memo_read(task_id=\"{task_id}\")、"
+        f"task_memo_add(task_id=\"{task_id}\")。"
+        "记录是否执行、范围与频率均以原派单为准；本绑定不增加操作权限。"
+    )
+
+
+def main() -> None:
+    """The tool index, then the binding once the API confirms it; a failure is one stderr line, never a traceback."""
+    try:
+        # The host writes UTF-8, whatever the locale's code page.
+        raw = io.TextIOWrapper(sys.stdin.buffer, encoding="utf-8").read(MAX_INPUT_CHARS + 1)
         if len(raw) > MAX_INPUT_CHARS:
             return
         payload = json.loads(raw)
         if not isinstance(payload, dict) or payload.get("hook_event_name") != "SubagentStart":
             return
-        contexts: list[str] = []
-        try:
-            spec = importlib.util.spec_from_file_location(
-                "_aiteam_codex_bootstrap", Path(__file__).with_name("session_bootstrap_codex.py")
-            )
-            if spec is not None and spec.loader is not None:
-                bootstrap = importlib.util.module_from_spec(spec)
-                spec.loader.exec_module(bootstrap)
-                catalog_payload = {**payload, "agent_id": payload.get("agent_id") or "subagent"}
-                if catalog := bootstrap._tool_index(catalog_payload):
-                    contexts.append(catalog)
-        except Exception:
-            pass
+        contexts = [index] if (index := _tool_index(payload)) else []
         binding = _binding(payload)
-        if binding is None:
-            _emit(contexts)
-            return
-        task_id, project_id = binding
-        result: queue.Queue[bool] = queue.Queue(maxsize=1)
-
-        def verify() -> None:
-            try:
-                result.put(_verified(task_id, project_id))
-            except Exception:
-                result.put(False)
-
-        # A daemon only bounds this invocation; it cannot outlive the hook.
-        threading.Thread(target=verify, daemon=True).start()
-        try:
-            verified = result.get(timeout=HTTP_BUDGET_SECONDS)
-        except queue.Empty:
-            verified = False
-        if not verified:
-            _emit(contexts)
-            return
-        context = (
-            f"[AI Team OS] 当前派单绑定已核对：task_id={task_id}，project_id={project_id}。"
-            f"原派单已授权的记录操作可使用 task_memo_read(task_id=\"{task_id}\")、"
-            f"task_memo_add(task_id=\"{task_id}\")。"
-            "记录是否执行、范围与频率均以原派单为准；本绑定不增加操作权限。"
-        )
-        contexts.append(context)
+        if binding is not None and _verified_in_budget(*binding):
+            contexts.append(_binding_context(*binding))
         _emit(contexts)
-    except Exception:
-        return
+    except Exception as error:  # the host gets no document; one line says why
+        sys.stderr.write(f"[aiteam-codex-subagent] no context: {type(error).__name__}\n")
 
 
 def _emit(contexts: list[str]) -> None:
+    """One document through user_notice.emit: UTF-8, as the host reads it, whatever the locale's code page."""
     if contexts:
-        print(json.dumps({"hookSpecificOutput": {
-            "hookEventName": "SubagentStart", "additionalContext": "\n\n".join(contexts),
-        }}, ensure_ascii=False))
+        import user_notice  # beside this file, as hook_core is
+
+        user_notice.emit("codex", "SubagentStart", model_text="\n\n".join(contexts))
 
 
 if __name__ == "__main__":

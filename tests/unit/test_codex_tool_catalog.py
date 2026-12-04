@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import importlib.util
-import io
 import json
 import os
 import subprocess
@@ -11,6 +10,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from testlib import host_stdin
 
 ROOT = Path(__file__).resolve().parents[2]
 HOOKS = ROOT / "plugin/harness/codex/hooks"
@@ -101,7 +101,7 @@ def test_session_start_preserves_notice_and_adds_index(home, monkeypatch, capsys
     monkeypatch.setattr(notice, "fetch_pending", lambda *args, **kwargs: notice.Pending(
         response.language, response.user_text, response.model_text, response.delivery_ids,
     ))
-    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps({"source": source})))
+    monkeypatch.setattr(sys, "stdin", host_stdin(json.dumps({"source": source})))
     bootstrap.main()
     result = json.loads(capsys.readouterr().out)
     assert result["systemMessage"] == "[AI Team OS] 有新版"

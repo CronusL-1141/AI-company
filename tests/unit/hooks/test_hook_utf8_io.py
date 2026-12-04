@@ -21,12 +21,14 @@ from testlib import home_env
 
 ROOT = Path(__file__).resolve().parents[3]
 HOOKS = ROOT / "plugin" / "hooks"
+CODEX_HOOKS = ROOT / "plugin" / "harness" / "codex" / "hooks"
 TEXT_READ = re.compile(r"sys\.stdin\.read\(|json\.load\(sys\.stdin\)|\bin sys\.stdin\b|sys\.stdin\.readlines?\(")
 
 
 def test_no_hook_reads_stdin_as_text() -> None:
-    hooks = sorted({*HOOKS.glob("*.py"), *(ROOT / "src" / "aiteam" / "hooks").glob("*.py")})
-    assert len(hooks) > 40
+    hooks = sorted({*HOOKS.glob("*.py"), *(ROOT / "src" / "aiteam" / "hooks").glob("*.py"),
+                    *CODEX_HOOKS.glob("*.py")})
+    assert len(hooks) > 50
     offenders = [f"{path.relative_to(ROOT)}:{number}"
                  for path in hooks
                  for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1)
@@ -47,3 +49,31 @@ def test_a_script_the_model_runs_prints_through_a_windows_pipe(tmp_path, script)
     assert b"Traceback" not in done.stderr, done.stderr.decode("utf-8", "replace")
     document = json.loads(done.stdout.decode("utf-8"))
     assert "配置" in json.dumps(document, ensure_ascii=False)
+
+
+@pytest.mark.parametrize("code_page", ["iso-8859-1", "gbk"])
+def test_the_codex_subagent_index_follows_a_chinese_project_through_a_non_utf8_pipe(tmp_path, code_page) -> None:
+    """The project's own exclusions apply: the cwd reached the hook as the host wrote it.
+
+    Read through the locale, the path becomes another one: the project's config is not
+    found and the tool it excludes is listed again (bytes GBK cannot decode: no index).
+    """
+    codex_home = tmp_path / "codex-home"
+    codex_home.mkdir()
+    (codex_home / "config.toml").write_text('[mcp_servers.ai-team-os]\nurl="http://127.0.0.1:9/mcp/"\n',
+                                            encoding="utf-8")
+    project = tmp_path / "项目"
+    (project / ".codex").mkdir(parents=True)
+    (project / ".codex" / "config.toml").write_text(
+        '[mcp_servers.ai-team-os]\ndisabled_tools=["unified_search"]\n', encoding="utf-8")
+    (tmp_path / "home" / ".aiteam").mkdir(parents=True)
+    env = {**os.environ, **home_env(tmp_path / "home"), "CODEX_HOME": str(codex_home),
+           "AITEAM_API_URL": "http://127.0.0.1:9", "AITEAM_NOTICE_LANGUAGE": "en",
+           "PYTHONIOENCODING": code_page, "PYTHONDONTWRITEBYTECODE": "1"}
+    payload = {"hook_event_name": "SubagentStart", "agent_id": "child", "cwd": str(project)}
+    done = subprocess.run([sys.executable, str(CODEX_HOOKS / "inject_subagent_context_codex.py")],
+                          input=json.dumps(payload, ensure_ascii=False).encode("utf-8"), capture_output=True,
+                          env=env, cwd=tmp_path, timeout=30)
+    assert done.stdout, done.stderr.decode("utf-8", "replace")
+    index = json.loads(done.stdout.decode("utf-8"))["hookSpecificOutput"]["additionalContext"]
+    assert "- report_read:" in index and "- unified_search:" not in index, index

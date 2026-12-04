@@ -2,7 +2,6 @@
 
 import asyncio
 import importlib.util
-import io
 import json
 import plistlib
 import sys
@@ -11,6 +10,7 @@ from pathlib import Path
 import httpx
 import pytest
 from fastapi import FastAPI
+from testlib import host_stdin
 
 from aiteam.api.release_updates import RELEASE_API, ReleaseChecker
 
@@ -200,7 +200,7 @@ def test_codex_emits_one_strict_json_document_with_both_channels(monkeypatch, ca
     for index, source in enumerate(("startup", "resume", "compact", "startup")):
         payload["source"] = source
         notice._WROTE_DOCUMENT = False  # Each iteration represents a new hook process.
-        monkeypatch.setattr(module.sys, "stdin", io.StringIO(json.dumps(payload)))
+        monkeypatch.setattr(module.sys, "stdin", host_stdin(json.dumps(payload)))
         module.main()
         result = json.loads(capsys.readouterr().out)
         Draft7Validator(schema).validate(result)

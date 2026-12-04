@@ -134,7 +134,8 @@ def main() -> None:
     exception = ""
     payload = None
     try:
-        payload = json.load(sys.stdin)
+        # The host writes UTF-8, whatever the locale's code page.
+        payload = json.loads(sys.stdin.buffer.read().decode("utf-8"))
         if not isinstance(payload, dict):
             payload = None
             raise ValueError("Expected an object")

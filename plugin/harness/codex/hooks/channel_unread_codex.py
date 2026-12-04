@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import hashlib
 import importlib.util
+import io
 import json
 import os
 import sys
@@ -368,7 +369,8 @@ def main() -> None:
         audit.update(reader=reader)
         explicit = _identity(sys.argv[2]) if len(sys.argv) == 3 else ""
         audit.update(stage="read_stdin")
-        raw = sys.stdin.read(MAX_INPUT_CHARS + 1)
+        # The host writes UTF-8, whatever the locale's code page.
+        raw = io.TextIOWrapper(sys.stdin.buffer, encoding="utf-8").read(MAX_INPUT_CHARS + 1)
         if len(raw) > MAX_INPUT_CHARS:
             raise NotificationError("invalid_payload")
         payload = json.loads(raw) if raw.strip() else {}

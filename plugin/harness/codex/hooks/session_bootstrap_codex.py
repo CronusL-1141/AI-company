@@ -14,6 +14,7 @@ the prompt hook delivers what a start still owes (docs/session-brief-slim-design
 from __future__ import annotations
 
 import importlib.util
+import io
 import json
 import os
 import sys
@@ -262,7 +263,8 @@ def _data_dir_migrating(notice, payload: dict, source: str) -> tuple[str, str] |
 def main() -> None:
     payload: dict = {}
     try:
-        raw = sys.stdin.read(65_536)
+        # The host writes UTF-8, whatever the locale's code page.
+        raw = io.TextIOWrapper(sys.stdin.buffer, encoding="utf-8").read(65_536)
         if raw.strip():
             value = json.loads(raw)
             if isinstance(value, dict):

@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 from jsonschema import Draft7Validator
+from testlib import host_stdin
 
 from aiteam.types import PendingResponse
 
@@ -43,7 +44,7 @@ def setup(monkeypatch):
 
 
 def _run(module, monkeypatch, capsys, **payload):
-    monkeypatch.setattr(module.sys, "stdin", io.StringIO(json.dumps(payload)))
+    monkeypatch.setattr(module.sys, "stdin", host_stdin(json.dumps(payload)))
     module.main()
     captured = capsys.readouterr()
     document = json.loads(captured.out)
