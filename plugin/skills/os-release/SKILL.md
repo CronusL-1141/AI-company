@@ -331,14 +331,15 @@ git cat-file tag "$TAG"                                             # 5 tag 说�
 ```bash
 # 由用户执行（见执行分工）
 SHA=<第 7 步冻结的完整 SHA>; TAG=<第 8 步冻结的 tag 对象 SHA>
-git push origin "$SHA:refs/heads/master" \
-  && git push origin "$TAG:refs/tags/v<x.y.z>" \
-  && git push public "$SHA:refs/heads/master" \
-  && git push public "$TAG:refs/tags/v<x.y.z>"
+git push origin "${SHA}:refs/heads/master" \
+  && git push origin "${TAG}:refs/tags/v<x.y.z>" \
+  && git push public "${SHA}:refs/heads/master" \
+  && git push public "${TAG}:refs/tags/v<x.y.z>"
 ```
 
 origin 是私有仓，public 是公开仓（发版同步 + tag）。四步用 `&&` 连成一条：任何一步失败
-就整条停下，尤其公开仓分支没推上去时不会接着推 tag。查明原因后从失败的那一步重来。公开仓
+就整条停下，尤其公开仓分支没推上去时不会接着推 tag。查明原因后从失败的那一步重来。变量
+后面紧跟 `:` 时一律带花括号：zsh 会把变量后面的 `:r` 读成修饰符，吃掉 `refs` 的 `r`。公开仓
 master 有规则集禁止强推和删除，这一步只能是快进；v* tag 同样不许删除或移动（见第 8 步）。
 推上公开仓的 tag 会触发公开仓的 Release workflow（第 10 步）。
 

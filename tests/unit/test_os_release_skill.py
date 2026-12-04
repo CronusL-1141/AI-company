@@ -38,10 +38,10 @@ FROZEN = [
     'test "$(git rev-parse "refs/tags/v<x.y.z>")" = "$TAG"',
 ]
 PUSHES = [
-    'git push origin "$SHA:refs/heads/master"',
-    'git push origin "$TAG:refs/tags/v<x.y.z>"',
-    'git push public "$SHA:refs/heads/master"',
-    'git push public "$TAG:refs/tags/v<x.y.z>"',
+    'git push origin "${SHA}:refs/heads/master"',
+    'git push origin "${TAG}:refs/tags/v<x.y.z>"',
+    'git push public "${SHA}:refs/heads/master"',
+    'git push public "${TAG}:refs/tags/v<x.y.z>"',
 ]
 REMOTE_CHECK = ('for remote in origin public; do git ls-remote "$remote" refs/heads/master '
                 '"refs/tags/v<x.y.z>" "refs/tags/v<x.y.z>^{}"; done')
@@ -230,6 +230,28 @@ def test_step_9_pushes_private_first_in_one_chain_and_nothing_else_pushes():
     push = next(i for i, line in enumerate(lines) if line.startswith("git push"))
     assert _chain(lines[push]) == PUSHES
     assert [command for command in _commands("7b", "8", "9", "10", "11") if "git push" in command] == PUSHES
+
+
+def test_no_variable_in_the_checklist_is_followed_by_a_colon_unbraced():
+    """zsh reads "$SHA:r" as the :r modifier; "${SHA}:" is the same in both shells. Continuations joined first."""
+    assert re.findall(r"\$\w+:", SKILL.read_text(encoding="utf-8").replace("\\\n", "")) == []
+
+
+@pytest.mark.parametrize("shell", [["bash", "--norc", "--noprofile", "-c"], ["zsh", "-f", "-c"]],
+                         ids=["bash", "zsh"])
+def test_the_push_refspecs_expand_to_the_frozen_objects_in_bash_and_zsh(shell):
+    """Step 9's chain as written, git replaced by an echo: each refspec is the frozen object, then the ref."""
+    if shutil.which(shell[0]) is None:
+        pytest.skip(f"{shell[0]} is not installed")
+    sha, tag = "7db925ae2ecd6d87c4b43a87b0135b69e345e8cf", "0123456789abcdef0123456789abcdef01234567"
+    chain = _chain(next(line for line in _lines("9") if line.startswith("git push")))
+    script = f"SHA={sha}; TAG={tag}\ngit() {{ printf '%s\\n' \"$*\"; }}\n" + " && ".join(chain)
+    run = subprocess.run([*shell, script], capture_output=True, text=True, timeout=10)
+    assert run.returncode == 0, run.stderr
+    assert run.stdout.splitlines() == [
+        f"push origin {sha}:refs/heads/master", f"push origin {tag}:refs/tags/v<x.y.z>",
+        f"push public {sha}:refs/heads/master", f"push public {tag}:refs/tags/v<x.y.z>",
+    ]
 
 
 def test_both_remotes_are_checked_for_master_the_tag_and_its_commit():
