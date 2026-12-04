@@ -140,13 +140,44 @@ def test_every_write_to_github_in_steps_7b_to_11_is_marked_as_the_users():
 # ── the frozen objects ─────────────────────────────────────────────────
 
 
-def test_7b_is_a_full_run_of_the_frozen_commit_and_nothing_is_pushed_before_the_tag():
+# The private repository's branch whose push runs the full matrix (ci.yml), before the tag.
+CI_BRANCH = "ci/v<x.y.z>"
+CI_PUSH = f'git push origin "${{SHA}}:refs/heads/{CI_BRANCH}"'
+
+
+def test_7b_is_a_full_run_of_the_frozen_commit_and_pushes_only_the_ci_branch():
     """Since 2026-12-03 (task b30989d3) the gate before the tag is a full run of the
-    frozen commit in a clean worktree; no branch is pushed and no CI is waited for."""
+    frozen commit in a clean worktree. No release branch is pushed; the one push is the ci/**
+    branch of a release that cannot be undone."""
     section = _section("7b")
     assert 'git worktree add --detach .worktrees/release-check "$SHA"' in section
     assert "python3 -m pytest tests/ -n auto --dist loadfile" in section
-    assert "git push" not in section and "gh run" not in section
+    assert [command for command in _commands("7b") if "git push" in command] == [CI_PUSH]
+
+
+def test_a_release_that_cannot_be_undone_waits_for_the_full_matrix_of_the_frozen_commit():
+    """2026-12-04 (task 0a3d8107): a release with a local change that cannot be undone pushes the
+    frozen commit to a ci/** branch of the private repository first, whose push runs the full
+    matrix, and reads that run's verdict for the frozen commit. Only such a release does."""
+    section = _section("7b")
+    assert "无法撤销的本地数据迁移、配置覆盖或安装破坏" in section and "不含这类改动的发版" in section
+    commands = _commands("7b")
+    assert any("REPO=$(git remote get-url origin)" in command for command in commands), commands
+    query = next(command for command in commands if command.startswith("gh run list"))
+    ci = yaml.safe_load((WORKFLOWS / "ci.yml").read_text(encoding="utf-8"))
+    assert all(part in query for part in (f"-b {CI_BRANCH}", '-c "$SHA"', "-e push", f'-w "{ci["name"]}"')), query
+    assert "ci/**" in ci.get("on", ci.get(True))["push"]["branches"]
+
+
+def test_the_tag_waits_for_the_release_condition_step_7b_defines():
+    """Step 7b says once what lets the tag go ahead: the full run passed and, with a change that
+    cannot be undone, the ci/** full matrix all green; step 8 cites it instead of restating it."""
+    condition = re.search(r"\*\*放行条件\*\*：(.*?)\n\n", _section("7b"), re.S).group(1)
+    assert "全量通过" in condition and "ci/**" in condition and "全绿" in condition, condition
+    assert SKILL.read_text(encoding="utf-8").count("放行条件**") == 1
+    assert "第 7b 步的放行条件" in _section("8")
+    publish = next(line for line in _section("7b").splitlines() if line.startswith("2. **发版**"))
+    assert "「放行条件」" in publish and "第 9 步的私有仓推送" in publish, publish
 
 
 def test_nothing_names_head_but_the_check_of_the_frozen_worktree():
@@ -224,12 +255,13 @@ def test_the_frozen_check_as_written_stops_on_a_change_or_a_git_error(tmp_path, 
 
 
 def test_step_9_pushes_private_first_in_one_chain_and_nothing_else_pushes():
-    """Only step 9 pushes, in one && chain: a failed push stops everything after it, the
-    public master only goes up after the private tag, and the public tag last."""
+    """Only step 9 pushes the release, in one && chain: a failed push stops everything after
+    it, the public master only goes up after the private tag, and the public tag last."""
     lines = _lines("9")
     push = next(i for i, line in enumerate(lines) if line.startswith("git push"))
     assert _chain(lines[push]) == PUSHES
-    assert [command for command in _commands("7b", "8", "9", "10", "11") if "git push" in command] == PUSHES
+    assert [command for command in _commands("7b", "8", "9", "10", "11") if "git push" in command] == [
+        CI_PUSH, *PUSHES]
 
 
 def test_no_variable_in_the_checklist_is_followed_by_a_colon_unbraced():
