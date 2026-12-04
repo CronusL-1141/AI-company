@@ -3,7 +3,7 @@
   "script": "scripts/compute_cc_hook_golden.py",
   "sha256": "1eefae22238ca7b2abbcdcf57c62e98cbc91c95551530ccd25cbc65a588c212a"
  },
- "manifest_sha256": "72203803fb853823e87fa976951eb9b6606f42561c8199c7945ad8741d9ffde8",
+ "manifest_sha256": "03fb5266edb7d7e15c066847fe50b8bd15ceecf40c00216219d3b9a3fb7eac92",
  "corpus_rows": 34,
  "bodies": [
   {

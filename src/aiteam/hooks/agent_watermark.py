@@ -329,7 +329,7 @@ _ENTRIES = {
 def main() -> None:
     try:
         event, handler = _ENTRIES[sys.argv[1] if len(sys.argv) > 1 else ""]
-        payload = json.loads(sys.stdin.read() or "{}")
+        payload = json.loads(sys.stdin.buffer.read().decode("utf-8") or "{}")  # UTF-8 on every platform
         said = handler(payload) if isinstance(payload, dict) else SILENT
         notice = _sibling("user_notice.py") if said.user or said.model else None
         if notice is not None:

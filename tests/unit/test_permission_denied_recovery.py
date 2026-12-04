@@ -425,7 +425,8 @@ class TestApiFallback:
             patch("aiteam.hooks.permission_denied_recovery.sys.stderr", io.StringIO()),
             patch.object(mod, "_load_retry_state", return_value={}),
             patch.object(mod, "_save_retry_state"),
-            patch("urllib.request.urlopen", side_effect=raise_url_error),
+            # Its diagnosis and its event POST (hook_delivery) both open through this core.
+            patch.object(mod._hook_core(), "open_api", side_effect=raise_url_error),
             patch("aiteam.hooks.permission_denied_recovery.sys.exit", side_effect=SystemExit),
         ):
             try:

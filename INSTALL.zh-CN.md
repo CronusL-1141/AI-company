@@ -125,7 +125,7 @@ export PIP_BREAK_SYSTEM_PACKAGES=1
 1. 运行 `/mcp` — `ai-team-os` 应显示为已连接。完整工具集包含 **126 个 MCP 工具**。 <!-- install:mcp-tool-count -->
    此总数适用于 `AITEAM_TOOLSETS` 未设置或为 `all`，且未启用 `AITEAM_READONLY` 的情况；`default` 档、指定分组或只读模式可能减少实际暴露的工具数，请按配置核对。
 2. 运行 `os_health_check` MCP 工具 — 预期响应：`{"status": "ok"}`
-3. 检查 API：`curl http://localhost:8000/api/health` — 预期：`{"status": "ok"}`
+3. 检查 API：`curl http://127.0.0.1:8000/api/health` — 预期：`{"status": "ok"}`
 
 如果工具未显示，检查 Claude Code 全局配置 `.claude.json` 中的**全局 MCP 注册**（CC 从这里读取全局 MCP 服务器，**不是** `settings.json`）：
 - 文件位置：设了 `CLAUDE_CONFIG_DIR` 时在该目录里，否则为 `~/.claude.json`（Windows 上为 `%USERPROFILE%\.claude.json`）；`aiteam paths` 输出里的 `claude.global_config` 就是它

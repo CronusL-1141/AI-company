@@ -1,7 +1,7 @@
 """v1.5.0 release e2e validation — every button/filter/interaction.
 
 Run:
-  python scripts/smoke_v15_release_e2e.py --base http://localhost:8000 --headed
+  python scripts/smoke_v15_release_e2e.py --headed   (--base defaults to the local API)
 """
 
 from __future__ import annotations
@@ -13,6 +13,8 @@ from pathlib import Path
 
 from playwright.sync_api import Page, sync_playwright
 from playwright.sync_api import TimeoutError as PWTimeout
+
+from aiteam.paths import DEFAULT_API_PORT, api_url_for
 
 # Fix Windows GBK console — use UTF-8 with replace errors
 if hasattr(sys.stdout, "reconfigure"):
@@ -375,7 +377,7 @@ def main(base: str, headed: bool):
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
-    ap.add_argument("--base", default="http://localhost:8000")
+    ap.add_argument("--base", default=api_url_for(DEFAULT_API_PORT))
     ap.add_argument("--headed", action="store_true")
     args = ap.parse_args()
     sys.exit(main(args.base, args.headed))

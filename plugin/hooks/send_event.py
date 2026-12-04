@@ -43,20 +43,27 @@ def _load_sibling(name: str, degraded: str):
         return None
 
 
-# Where things are (the OS data directory, the Claude Code config folder) comes from
-# the path section of hook_core.py, the one place those locations are spelled (I30).
-# Only these three names are taken from it; the payload handling below stays a
-# verbatim copy of hook_core's blocks (tests/unit/hooks/test_hook_core_equivalence.py).
+# Where things are (the OS data directory, the Claude Code config folder, the API's
+# address) comes from the path section of hook_core.py, the one place those are
+# spelled (I30, I30b). Only these five names are taken from it; the payload handling
+# below stays a verbatim copy of hook_core's blocks
+# (tests/unit/hooks/test_hook_core_equivalence.py).
 _core = _load_sibling("hook_core", "default API URL, no team name")
 if _core is not None:
     DataDirMissing, api_port_file, cc_config_dir = _core.DataDirMissing, _core.api_port_file, _core.cc_config_dir
+    DEFAULT_API_PORT, api_url_for = _core.DEFAULT_API_PORT, _core.api_url_for
 else:
     DataDirMissing = FileNotFoundError
+    DEFAULT_API_PORT = 8000
 
     def _unlocated():
         raise FileNotFoundError("hook_core.py unavailable: nothing can be located")
 
     api_port_file = cc_config_dir = _unlocated
+
+    def api_url_for(port: int) -> str:
+        """hook_core's default address, pinned to it by value (test_hook_core_equivalence)."""
+        return f"http://127.0.0.1:{port}"
 
 
 def _get_api_url() -> str:
@@ -66,9 +73,9 @@ def _get_api_url() -> str:
         return env_url
     try:
         port = int(api_port_file().read_text().strip())
-        return f"http://localhost:{port}"
     except (DataDirMissing, OSError, ValueError):
-        return "http://localhost:8000"
+        port = DEFAULT_API_PORT
+    return api_url_for(port)
 
 
 API_URL = _get_api_url()

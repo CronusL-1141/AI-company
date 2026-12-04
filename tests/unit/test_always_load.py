@@ -17,7 +17,6 @@ from __future__ import annotations
 import asyncio
 import json
 import urllib.error
-import urllib.request
 from datetime import datetime, timedelta
 
 import pytest
@@ -473,7 +472,7 @@ def test_cache_hit_still_filters_by_registered(app_ctx, fake_clock):
 
 
 class _CannedResponse:
-    """urlopen 的最小替身：空 JSON 体，支持 with 语句。"""
+    """open_api 回包的最小替身：空 JSON 体，支持 with 语句。"""
 
     def __init__(self, body: bytes = b"{}") -> None:
         self._body = body
@@ -490,14 +489,16 @@ class _CannedResponse:
 
 @pytest.fixture(autouse=True)
 def captured_http(monkeypatch):
-    """拦下本模块所有 urllib 出站请求并记录下来。
+    """拦下 MCP 侧 alwaysLoad 的所有出站请求（都经 open_api）并记录下来。
 
     不拦就会真的打到本机在跑的 API 上、往生产库写事件——单测不得碰生产库。做成
     autouse 是为了不依赖"新加用例记得自己拦"；需要自定义行为的用例再各自覆盖。
     """
     calls: list[dict] = []
 
-    def _fake_urlopen(req, timeout=None):
+    from aiteam.mcp import _alwaysload
+
+    def _fake_open_api(req, timeout=None):
         body = None
         if getattr(req, "data", None):
             body = json.loads(req.data.decode("utf-8"))
@@ -511,7 +512,7 @@ def captured_http(monkeypatch):
         )
         return _CannedResponse()
 
-    monkeypatch.setattr(urllib.request, "urlopen", _fake_urlopen)
+    monkeypatch.setattr(_alwaysload, "open_api", _fake_open_api)
     return calls
 
 
@@ -650,8 +651,8 @@ def test_fetch_timeout_env_invalid_falls_back(monkeypatch, raw):
     assert _alwaysload._fetch_timeout_s() == _alwaysload._TIMEOUT_S
 
 
-def test_fetch_timeout_env_reaches_urlopen(monkeypatch, captured_http):
-    """覆盖值必须真的传进 urlopen，而不是只在配置函数里成立。"""
+def test_fetch_timeout_env_reaches_the_request(monkeypatch, captured_http):
+    """覆盖值必须真的传进发出的请求，而不是只在配置函数里成立。"""
     from aiteam.mcp import _alwaysload
 
     monkeypatch.setenv(_alwaysload._TIMEOUT_ENV, "6.5")
@@ -676,7 +677,7 @@ def test_fetch_reason_classification(monkeypatch, exc, expected_reason):
     def _raise(req, timeout=None):
         raise exc
 
-    monkeypatch.setattr(urllib.request, "urlopen", _raise)
+    monkeypatch.setattr(_alwaysload, "open_api", _raise)
     tools, reason = _alwaysload._fetch_always_load(["a"])
     assert tools == []
     assert reason == expected_reason
@@ -745,7 +746,7 @@ def test_applied_report_failure_is_silent(monkeypatch):
     def _raise(req, timeout=None):
         raise OSError("connection refused")
 
-    monkeypatch.setattr(urllib.request, "urlopen", _raise)
+    monkeypatch.setattr(_alwaysload, "open_api", _raise)
     _alwaysload._post_applied_event(["a"], 1, "no_api")  # 不抛即通过
 
 

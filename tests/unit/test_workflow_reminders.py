@@ -36,7 +36,7 @@ def run_main(tmp_path, monkeypatch, capsys):
         requests.append(getattr(req, "full_url", str(req)))
         raise OSError("refused")
 
-    monkeypatch.setattr(workflow_reminder.urllib.request, "urlopen", _refused)
+    monkeypatch.setattr(workflow_reminder, "_open_api", _refused)
 
     def _run(event_name: str, payload: dict) -> tuple[str, int]:
         monkeypatch.setattr(workflow_reminder.sys, "argv", ["workflow_reminder.py", event_name])
@@ -209,7 +209,7 @@ class TestToolsOutsideTheMatcherHaveNoBranches:
     def test_silent_and_offline(self, tool_name, tool_input):
         event = {"tool_name": tool_name, "tool_input": tool_input, "session_id": "s",
                  "hook_event_name": "PreToolUse"}
-        with mock.patch("urllib.request.urlopen", side_effect=AssertionError("no HTTP expected")):
+        with mock.patch.object(workflow_reminder, "_open_api", side_effect=AssertionError("no HTTP expected")):
             state: dict = {}
             for _ in range(120):  # past every old "every N calls" cadence
                 assert _check_workflow_reminders(event, state) == []

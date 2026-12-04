@@ -83,7 +83,7 @@ def _post(payload: dict, api_url: str, timeout: float) -> str:
             f"{api_url}/api/hooks/event", data=data,
             headers={"Content-Type": "application/json"}, method="POST",
         )
-        with urllib.request.urlopen(request, timeout=timeout) as response:
+        with hook_core.open_api(request, timeout) as response:
             result = json.loads(response.read(16385))
         call_id = _identifier(payload.get("tool_call_id")) or _identifier(payload.get("tool_use_id"))
         if (isinstance(result, dict) and result.get("completion_recorded") is True

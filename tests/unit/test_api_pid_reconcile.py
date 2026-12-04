@@ -211,6 +211,7 @@ def test_stuck_api_listeners_are_reread_right_before_the_signal(isolated, monkey
     (isolated / "api.pid").write_text("4242")
     monkeypatch.setattr(api, "_read_pid_file", Mock(return_value=4242))
     monkeypatch.setattr(api, "_is_api_healthy_on_port", lambda *a, **kw: False)
+    monkeypatch.setattr(api, "_is_port_open", lambda **kw: False)  # never probe this machine's live API
     monkeypatch.setattr(api.time, "sleep", lambda seconds: None)
     monkeypatch.setattr(api, "_listener_pids", lookup)
     monkeypatch.setattr(api, "_pin_api_family", pin)
@@ -354,7 +355,7 @@ def test_health_entry_only_reconciles_managed_listener(isolated, monkeypatch, ma
         saved_port = port if managed else api._find_free_port()
         api._save_api_port(saved_port)
         (isolated / "api.pid").write_text("99999999")
-        url = f"http://localhost:{port}"
+        url = f"http://127.0.0.1:{port}"
         if not managed:
             monkeypatch.setenv("AITEAM_API_URL", url)
         monkeypatch.setattr(infra, "_usage_coverage_line", lambda: "no data")

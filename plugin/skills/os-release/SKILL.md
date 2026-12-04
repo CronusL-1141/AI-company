@@ -1,6 +1,6 @@
 ---
 name: os-release
-description: 发布 AI Team OS 新版本的完整清单——预检、版本七处锁步、中英双语 CHANGELOG、双份 dist 构建、私有术语扫描、commit、CI 全绿后打 tag、双仓推送、建 GitHub Release 条目并核对 latest 徽章、事后核对。当准备发版、补建漏掉的 Release 条目、或核对已发版本的线上状态时使用。
+description: 发布 AI Team OS 新版本的完整清单——预检（含远程测试机全量）、版本七处锁步、中英双语 CHANGELOG、双份 dist 构建、私有术语扫描、commit、tag、双仓推送、建 GitHub Release 条目并核对 latest 徽章、事后核对（含公开仓 CI 结论，红了出补丁）。当准备发版、补建漏掉的 Release 条目、或核对已发版本的线上状态时使用。
 ---
 
 # OS Release — 发版清单
@@ -19,9 +19,9 @@ description: 发布 AI Team OS 新版本的完整清单——预检、版本七�
 | --- | --- |
 | 1–6 准备与校验 | Leader 全权 |
 | 7 commit · 8 tag | Leader 执行，但**先把 `git diff --stat` 与拟好的 message 交用户批准** |
-| 7b 推私有仓 master、核对 CI | 推送**用户执行**；CI 结论 Leader 只读核对 |
+| 7b 远程测试机全量 | Leader |
 | 9 双仓推送 · 10 建 Release 条目 | **用户执行**。Leader 只把命令准备好打印出来 |
-| 11 事后核对 | Leader（只读） |
+| 11 事后核对（含公开仓 CI 结论） | Leader（只读）；CI 红了当场建补丁版本任务 |
 
 不要代替用户 push / publish，也不要在未批准前 commit。
 
@@ -146,7 +146,8 @@ index.html 与它引用的资源），判不出哪边新，也判不出两份一
 ```bash
 PREV=v<上一个版本>
 git log --format='%h %B' $PREV..HEAD      # ① 本批全部 commit message
-git diff $PREV..HEAD                      # ② 本批触及的全部跟踪文件内容
+git log -p --format='%h' $PREV..HEAD      # ② 本批每个提交的改动，逐提交看（中途加了又删的内容也会随历史公开）
+git diff HEAD                             # ②b 还没提交的改动（第 7 步的发版提交会带上它们）
 git diff --name-status $PREV..HEAD        # ③ 本批新增/改名的文件路径本身
 ```
 
@@ -229,38 +230,23 @@ commit 之后立刻**冻结它的 SHA**：`git rev-parse HEAD` 取完整 40 位�
 不用 `HEAD` 或分支名：等 CI 的时候换了 worktree、或者 master 上多了别的提交，`HEAD` 和
 `master` 都会悄悄指向另一个提交，推、查、打 tag 就各对着不同的提交。
 
-## 7b. 发版提交的 CI 全绿才打 tag
+## 7b. 发版前在远程测试机跑全量（取代旧的「私有仓 CI 全绿才打 tag」）
 
-第 1 步的预检跑在开发机上，CI 跑在 Ubuntu 上，只在 Linux 现形的问题开发机测不出来：
-v1.15.0 到 v1.17.1 六个版本都是带着红 CI 发布的，两个月没人发现。
+**2026-12-03 维护者裁定**（任务 b30989d3）：本项目是开源项目，不是线上服务，发版门禁放宽为三段：
 
-用户先只把冻结的提交推到私有仓的 master（不带 tag，公开仓也先不推）：
+1. **发版前**：用冻结的提交建一个干净工作树（`git worktree add --detach .worktrees/release-check "$SHA"`），在里面跑全量 `python3 -m pytest tests/ -n auto --dist loadfile`，有多核远程测试机就在那里跑，没有就在本机跑。退出码与通过数、跳过数写进汇报。失败就修，修复提交回到第 7 步重新批准。
+2. **发版**：照第 8、9 步打 tag、推送，不等 CI。私有仓推送只触发轻量检查（机检、lint、前端类型检查），完整矩阵（Windows、macOS、多个 Python 版本、生命周期验收）在公开仓的这次推送上跑，用的是 4 核机器，免费。
+3. **发版后**：第 11 步必须看公开仓这次推送的 CI 结论。全绿才算发版完成；红了，当场建补丁版本任务。
 
-```bash
-SHA=<第 7 步冻结的完整 SHA>
-git push origin "$SHA:refs/heads/master"
-```
+保留第 3 段的原因：v1.15.0 到 v1.17.1 连发六个版本，CI 一直是红的，两个月没人发现。可以接受 CI 红，然后出补丁；不能接受的是红了没人看见。
 
-Leader 只读核对这个提交在私有仓上的 CI，每个由 master push 触发的 workflow 单独查：
+已接受的代价：Windows、macOS 与多 Python 版本上的回归，只在发版后才会发现。
 
-```bash
-SHA=<第 7 步冻结的完整 SHA>; REPO=$(git remote get-url origin)
-gh run list -R "$REPO" -b master -c "$SHA" -e push -w "AI Team OS CI"
-gh run list -R "$REPO" -b master -c "$SHA" -e push -w Lint
-gh run watch <run-id> -R "$REPO" --exit-status          # 还没跑完就等它结束，退出码非 0 即红
-gh run view <run-id> -R "$REPO" --log-failed            # 红了看失败用例
-```
-
-每条查询都要有一行 `completed  success`，这个 workflow 才算过；一行都没有，说明还没推上去
-或 CI 还没触发，等它出现，不能当作通过。`-b master -e push` 不能省：定时任务也挂在 master
-的最新提交上，不过滤时一排绿的定时任务会把 CI 那一行挤出默认条数，看着全绿，其实没看到
-CI。以后新增由 master push 触发的 workflow，这里就加一条查询。
-
-红了就修：修复提交回到第 7 步，重新批准、重新冻结 SHA，再走 7b。**不许带红打 tag。**
+偶发失败的排查在远程测试机或本机复现，不靠反复推 CI 来回试（12-03 实录：为一个只在 3.15 上偶发的失败推了 12 轮 CI，用掉私有仓当月免费额度的六成）。
 
 ## 8. tag
 
-7b 全绿之后，打在冻结的提交上：
+第 7b 步的远程全量通过之后，打在冻结的提交上：
 
 ```bash
 SHA=<第 7 步冻结的完整 SHA>
@@ -281,23 +267,25 @@ git tag -a v<x.y.z> "$SHA" -m "<与 commit 标题同义的一行>" \
 
 ```bash
 SHA=<第 7 步冻结的完整 SHA>; TAG=<第 8 步冻结的 tag 对象 SHA>
-git push origin "$TAG:refs/tags/v<x.y.z>" \
+git push origin "$SHA:refs/heads/master" \
+  && git push origin "$TAG:refs/tags/v<x.y.z>" \
   && git push public "$SHA:refs/heads/master" \
   && git push public "$TAG:refs/tags/v<x.y.z>"
 ```
 
-origin 是私有仓，master 在 7b 已推到 `$SHA`；public 是公开仓（发版同步 + tag）。三步用 `&&`
-连成一条：任何一步失败就整条停下，尤其公开仓分支没推上去时不会接着推 tag。查明原因后从
-失败的那一步重来。
+origin 是私有仓，public 是公开仓（发版同步 + tag）。四步用 `&&` 连成一条：任何一步失败
+就整条停下，尤其公开仓分支没推上去时不会接着推 tag。查明原因后从失败的那一步重来。
+
+**推公开仓之前，第 5 步的关键词扫描必须已经完成**：一推上去就公开了。
 
 双仓策略：v1.8.0 起公开仓同步完整版。推完由 Leader 只读核对两个远端：
 
 ```bash
 SHA=<第 7 步冻结的完整 SHA>
-for remote in origin public; do git ls-remote "$remote" refs/heads/master "refs/tags/v<x.y.z>^{}"; done
+for remote in origin public; do git ls-remote "$remote" refs/heads/master "refs/tags/v<x.y.z>" "refs/tags/v<x.y.z>^{}"; done
 ```
 
-四行左边都必须等于 `$SHA`（`^{}` 那行是 annotated tag 解引用后指向的提交）。本地的
+每个远端三行：master 行与 `^{}` 行（annotated tag 解引用后指向的提交）左边都必须等于 `$SHA`，tag 行左边必须等于第 8 步冻结的 `$TAG`。本地的
 `origin/master` 这类远端跟踪分支只在 fetch 时更新，拿它比对证明不了远端现在的指向。
 
 `--verify-tag`（下一步）校验的是**远端**有没有这个 tag，所以 tag 必须先推上去。
@@ -330,6 +318,24 @@ Release 条目**只建在公开仓**（脚本默认取 remote `public`）；私�
 `--backfill` 须按版本升序逐个 create）照做即可。
 
 ## 11. 事后核对（Leader，只读）
+
+**先看公开仓这次推送的 CI 结论（取代旧第 7b 步的位置）。** 每个由 master push 触发的 workflow 单独查：
+
+```bash
+SHA=<第 7 步冻结的完整 SHA>; REPO=$(git remote get-url public)
+gh run list -R "$REPO" -b master -c "$SHA" -e push -w "AI Team OS CI"
+gh run list -R "$REPO" -b master -c "$SHA" -e push -w Lint
+gh run watch <run-id> -R "$REPO"                        # 还没跑完就等它结束；结论按下面的规则读，不看退出码
+gh run view <run-id> -R "$REPO" --log-failed            # 红了看失败用例
+```
+
+每条查询都要有一行 `completed  success`，这个 workflow 才算过。一行都没有，说明还没触发，要等它出现，不能当作通过。`-b master -e push` 不能省：定时任务也挂在 master 的最新提交上，不过滤的话，一排绿色的定时任务会把 CI 那一行挤出默认条数，看着全绿，其实没看到 CI。
+
+按 `gh run view <run-id> -R "$REPO" --json conclusion` 的实际结论处理，不按 `gh run watch` 的退出码一概而论：
+- `success`：写进汇报，发版完成；
+- `failure`：当场建一个补丁版本任务，附失败用例与日志链接，并告诉用户。不撤回已发布的 tag；
+- `cancelled`，或者 macOS 等托管机器容量不足没排上：用 `gh run rerun <run-id> -R "$REPO"` 重跑，不算红；
+- 查询本身出错，比如网络问题或限流：重查，不能当作红，也不能当作绿。
 
 **先让本机跑上新版，再核对。** `/api/health` 回的 `version` 是运行中进程内存里的
 `aiteam.__version__`；第 2 步改的是磁盘上的文件。进程不重启，Dashboard 与健康检查

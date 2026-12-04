@@ -1,0 +1,48 @@
+name: Serial unit tests (diagnosis)
+
+# Started by hand only. The whole of tests/unit in one process, one file after another,
+# on the Python chosen: tells a failure that comes from files sharing a runner's cores
+# (ci-full.yml runs them in parallel) from one that does not. Dependencies and
+# environment come from scripts/ci_test_env.sh, as in ci-full.yml's job on the same
+# version; only pytest's -n differs.
+on:
+  workflow_dispatch:
+    inputs:
+      python:
+        description: Python version
+        type: choice
+        options: ["3.12", "3.11", "3.x"]
+        default: "3.12"
+
+jobs:
+  serial:
+    name: tests/unit serially (Python ${{ inputs.python }})
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python ${{ inputs.python }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ inputs.python }}
+
+      - name: Python version and cores
+        run: |
+          python -VV
+          echo "nproc: $(nproc)"
+
+      - name: Install dependencies  # what ci-full.yml's job on this version installs
+        run: bash scripts/ci_test_env.sh "${{ inputs.python }}"
+
+      - name: Run unit tests serially
+        run: python -m pytest tests/unit/ -v --tb=short -n 0 --junitxml=junit/unit-serial.xml
+
+      - name: Upload the JUnit results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: junit-serial-${{ inputs.python }}
+          path: junit/
+          if-no-files-found: ignore

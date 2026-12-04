@@ -26,7 +26,7 @@ import anyio
 
 from aiteam.diagnostics import proxy_snapshot, record_event, response_snapshot, safe_url
 from aiteam.mcp._error_recovery import get_business_recovery, get_connection_recovery, get_http_recovery
-from aiteam.paths import api_port_file, cc_config_dir
+from aiteam.paths import DEFAULT_API_PORT, api_port_file, api_url_for, cc_config_dir, open_api
 
 logger = logging.getLogger(__name__)
 
@@ -39,11 +39,12 @@ def _port_file() -> str:
 
 
 def _get_api_port() -> int:
-    """Read port from port file. Returns 8000 if file (or data directory) missing or invalid."""
+    """The port in the port file; the default port if the file (or data directory) is missing or invalid."""
     try:
-        return int(open(_port_file()).read().strip())
+        with open(_port_file()) as port_file:
+            return int(port_file.read().strip())
     except (FileNotFoundError, ValueError):
-        return 8000
+        return DEFAULT_API_PORT
 
 
 def _get_api_url() -> str:
@@ -56,7 +57,7 @@ def _get_api_url() -> str:
     env_url = os.environ.get("AITEAM_API_URL")
     if env_url:
         return env_url
-    return f"http://localhost:{_get_api_port()}"
+    return api_url_for(_get_api_port())
 
 
 # Same advice as /os-up: the API starts with the MCP server; never start another by hand.
@@ -65,8 +66,6 @@ API_DOWN_HINT = (
     "MCP 工具也不可用时请用户重启 Claude Code 或 Codex。不要手动再起一个 uvicorn 实例"
 )
 
-# Module-level alias for backwards compatibility (used in _autostart import guard)
-API_URL = os.environ.get("AITEAM_API_URL", "http://localhost:8000")
 # Project directory for DB isolation — set by Claude Code environment
 PROJECT_DIR = os.environ.get("CLAUDE_PROJECT_DIR", "")
 
@@ -175,7 +174,7 @@ def _api_call(
     transport: dict[str, Any] = {}
 
     try:
-        with urllib.request.urlopen(req, timeout=30) as resp:
+        with open_api(req, 30) as resp:
             transport = response_snapshot(resp)
             result = json.loads(resp.read().decode("utf-8"))
         record_event("http.client.completed", **context, **transport,

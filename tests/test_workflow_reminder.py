@@ -40,14 +40,14 @@ from aiteam.hooks.workflow_reminder import (
 # ---------------------------------------------------------------------------
 
 
-def _make_urlopen_mock(responses: list[dict]):
+def _successive_answers(responses: list[dict]):
     """Return a context-manager mock that yields successive JSON responses.
 
-    Each call to urlopen() consumes one entry from *responses*.
+    Each request consumes one entry from *responses*.
     """
     call_index = {"n": 0}
 
-    def _urlopen(req, timeout=None):
+    def _open(req, timeout=None):
         idx = call_index["n"]
         call_index["n"] += 1
         payload = responses[idx % len(responses)]
@@ -57,7 +57,7 @@ def _make_urlopen_mock(responses: list[dict]):
         cm.read = MagicMock(return_value=json.dumps(payload).encode())
         return cm
 
-    return _urlopen
+    return _open
 
 
 def _teams_response(teams: list[dict]) -> dict:
@@ -315,9 +315,9 @@ def _repo_with_worktrees(tmp_path, layout: dict[str, bool]):
 
 
 def _wall_router(team_tasks: list[dict], wall_tasks: list[dict], seen: list[str] | None = None):
-    """urlopen stand-in that answers by path, recording every URL it was asked for."""
+    """Request stand-in that answers by path, recording every URL it was asked for."""
 
-    def _urlopen(req, timeout=None):
+    def _open(req, timeout=None):
         url = req.full_url if hasattr(req, "full_url") else str(req)
         if seen is not None:
             seen.append(url)
@@ -336,7 +336,7 @@ def _wall_router(team_tasks: list[dict], wall_tasks: list[dict], seen: list[str]
         cm.read = MagicMock(return_value=json.dumps(payload).encode())
         return cm
 
-    return _urlopen
+    return _open
 
 
 class TestAgentTaskWallCheck:
@@ -351,33 +351,33 @@ class TestAgentTaskWallCheck:
 
     def _run(self, event: dict, wall: list[dict], state: dict | None = None) -> list[str]:
         state = {} if state is None else state
-        with patch("urllib.request.urlopen", side_effect=_wall_router(self._RUNNING, wall)):
+        with patch.object(wr, "_open_api", side_effect=_wall_router(self._RUNNING, wall)):
             return _check_workflow_reminders(event, state, project_id="proj-1")
 
     def test_no_active_task_produces_taskwall_warning(self):
         """When API returns no running tasks, a task-wall creation reminder appears."""
         responses = [_teams_response([{"id": "t1", "status": "active", "name": "dev"}]), _tasks_response([])]
-        with patch("urllib.request.urlopen", side_effect=_make_urlopen_mock(responses)):
+        with patch.object(wr, "_open_api", side_effect=_successive_answers(responses)):
             warnings = _check_workflow_reminders(self._agent_event(), {})
         assert any("task_create" in w for w in warnings)
 
     def test_running_task_exists_no_taskwall_warning(self):
         """When a running task exists, no task-wall creation reminder is produced."""
         responses = [_teams_response([{"id": "t1", "status": "active"}]), _tasks_response(self._RUNNING)]
-        with patch("urllib.request.urlopen", side_effect=_make_urlopen_mock(responses)):
+        with patch.object(wr, "_open_api", side_effect=_successive_answers(responses)):
             warnings = _check_workflow_reminders(self._agent_event(), {})
         assert not any("无进行中任务" in w for w in warnings)
 
     def test_api_unavailable_says_nothing(self):
         """An unreachable API is not evidence of anything: no advisory, no crash."""
-        with patch("urllib.request.urlopen", side_effect=Exception("connection refused")):
+        with patch.object(wr, "_open_api", side_effect=Exception("connection refused")):
             warnings = _check_workflow_reminders(self._agent_event(), {}, project_id="proj-1")
         assert warnings == []
 
     def test_agent_without_name_or_team_makes_no_request(self):
         """No name, no team: nothing to match, so the API is never asked."""
         event = {"tool_name": "Agent", "tool_input": {"prompt": "x", "subagent_type": "Explore"}}
-        with patch("urllib.request.urlopen", side_effect=AssertionError("no HTTP expected")):
+        with patch.object(wr, "_open_api", side_effect=AssertionError("no HTTP expected")):
             assert _check_workflow_reminders(event, {}) == []
 
     def test_retired_template_and_memo_nudges_are_gone(self):
@@ -429,7 +429,7 @@ class TestAgentTaskWallCheck:
     def test_each_resource_fetched_once(self):
         wall = [{"id": "cc33dd44-0002", "status": "pending", "title": "用量平衡功能设计"}]
         seen: list[str] = []
-        with patch("urllib.request.urlopen", side_effect=_wall_router(self._RUNNING, wall, seen)):
+        with patch.object(wr, "_open_api", side_effect=_wall_router(self._RUNNING, wall, seen)):
             _check_workflow_reminders(self._agent_event("restyle icons"), {}, project_id="proj-1")
         assert len(seen) == len(set(seen)) == 3, seen
 

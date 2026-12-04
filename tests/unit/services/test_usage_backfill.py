@@ -137,10 +137,11 @@ async def test_preview_writes_nothing_and_counts_local_days(world):
     assert (claude["found"], claude["transcript_gone"], claude["in_flight"]) == (2, 1, 1)
     days = {day: (stat.buckets, len(stat.sources), stat.requests)
             for (harness, day), stat in report.days.items() if harness == "claude-code"}
-    first, second = local_date(T0), local_date(T0 + timedelta(hours=12))
-    expected = {first: (2, 2, 2), second: (1, 1, 1)}
-    if local_date(T0 + timedelta(minutes=20)) != first:  # a zone whose midnight falls in between
-        expected = {first: (1, 1, 1), local_date(T0 + timedelta(minutes=20)): (1, 1, 1), second: (1, 1, 1)}
+    # Three buckets with one request each; which local days they land on depends on this machine's zone.
+    per_day: dict[date, list[str]] = {}
+    for at, source in ((T0, "main"), (T0 + timedelta(minutes=20), "sub"), (T0 + timedelta(hours=12), "main")):
+        per_day.setdefault(local_date(at), []).append(source)
+    expected = {day: (len(sources), len(set(sources)), len(sources)) for day, sources in per_day.items()}
     assert days == expected
     assert report.earliest_day("claude-code") == min(expected)
     assert report.writes["claude-code"].inserted == 3

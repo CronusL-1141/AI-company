@@ -18,6 +18,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from testlib import use_home
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 
@@ -39,7 +40,7 @@ def install_mod():
 def fake_home(tmp_path, monkeypatch):
     home = tmp_path / "home"
     (home / ".claude").mkdir(parents=True)
-    monkeypatch.setenv("HOME", str(home))
+    use_home(monkeypatch, home)
     monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
     return home
 

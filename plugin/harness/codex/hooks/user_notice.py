@@ -969,16 +969,34 @@ def _reported_config_dir() -> str:
         return ""
 
 
+# The notices go out without hook_core too (E01 included), so this module keeps one
+# copy of hook_core's default API URL, pinned to it by value (test_hook_core_equivalence).
+_API_URL_WITHOUT_CORE = "http://127.0.0.1:8000"
+
+
 def api_url() -> str:
-    """AITEAM_API_URL wins, then the port the API bound to, then 8000."""
+    """AITEAM_API_URL wins, then the port the API bound to, then the default port (hook_core)."""
     env_url = os.environ.get("AITEAM_API_URL")
     if env_url:
         return env_url.rstrip("/")
+    core = _core()
+    if core is None:
+        return _API_URL_WITHOUT_CORE
     try:
         port = int((os_data_dir() / "api_port.txt").read_text(encoding="utf-8").strip())
-        return f"http://localhost:{port}"
     except (OSError, ValueError):
-        return "http://localhost:8000"
+        port = core.DEFAULT_API_PORT
+    return core.api_url_for(port)
+
+
+def open_api(request, timeout: float):
+    """Open a request to the API through hook_core; without the core, plain urlopen."""
+    core = _core()
+    if core is None:
+        import urllib.request
+
+        return urllib.request.urlopen(request, timeout=timeout)
+    return core.open_api(request, timeout)
 
 
 def sha8(text: str) -> str:
@@ -2592,7 +2610,7 @@ def fetch_pending(host: str, event: str, source: str, payload: dict, *, reader: 
             headers={"Content-Type": "application/json"},
             method="POST",
         )
-        with urllib.request.urlopen(request, timeout=timeout) as response:
+        with open_api(request, timeout) as response:
             raw = response.read(65_537)
         if len(raw) > 65_536:
             _failure("error")

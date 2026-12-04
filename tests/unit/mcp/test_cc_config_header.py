@@ -16,11 +16,11 @@ def sent(monkeypatch):
     """Capture the request _api_call builds instead of sending it."""
     requests = []
 
-    def urlopen(request, timeout=None):
+    def open_api(request, timeout=None):
         requests.append(request)
         return io.BytesIO(json.dumps({"success": True}).encode())
 
-    monkeypatch.setattr(_base.urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(_base, "open_api", open_api)
     monkeypatch.setattr(_base, "response_snapshot", lambda response: {})
     return requests
 

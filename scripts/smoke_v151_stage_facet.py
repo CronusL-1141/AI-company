@@ -13,9 +13,11 @@ if hasattr(sys.stdout, "reconfigure"):
 
 from playwright.sync_api import sync_playwright
 
+from aiteam.paths import DEFAULT_API_PORT, api_url_for
+
 PROJECT_ID = "3aa58dc7-a771-4745-8fa6-efbd5819956a"
 PROJECT_PATH = "C:/Users/TUF/Desktop/AI团队框架/ai-team-os"
-BASE = "http://localhost:8000"
+BASE = api_url_for(DEFAULT_API_PORT)
 
 
 def main() -> int:

@@ -554,6 +554,7 @@ def pip_uninstall(dry_run: bool) -> None:
 
 
 def main() -> None:
+    _installer()  # loading install.py switches the output to UTF-8 (install.utf8_output)
     parser = argparse.ArgumentParser(description="Uninstall AI Team OS")
     parser.add_argument("--dry-run", action="store_true", help="Preview only")
     parser.add_argument(

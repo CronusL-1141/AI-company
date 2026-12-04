@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import json
 import urllib.error
-import urllib.request
 from io import BytesIO
 from unittest.mock import MagicMock, patch
 
@@ -127,54 +126,54 @@ def _make_http_error(code: int, reason: str = "Error", body: bytes = b"") -> url
 
 
 class TestApiCallHttpErrors:
-    @patch("urllib.request.urlopen")
-    def test_404_has_recovery_fields(self, mock_urlopen):
-        mock_urlopen.side_effect = _make_http_error(404, "Not Found", b'{"detail":"not found"}')
+    @patch("aiteam.mcp._base.open_api")
+    def test_404_has_recovery_fields(self, mock_open_api):
+        mock_open_api.side_effect = _make_http_error(404, "Not Found", b'{"detail":"not found"}')
         result = _api_call("GET", "/api/nonexistent")
         assert result["success"] is False
         assert result["_error_category"] == "resource_not_found"
         assert len(result["_recovery"]) > 0
 
-    @patch("urllib.request.urlopen")
-    def test_409_has_conflict_category(self, mock_urlopen):
-        mock_urlopen.side_effect = _make_http_error(409, "Conflict", b'{"detail":"already exists"}')
+    @patch("aiteam.mcp._base.open_api")
+    def test_409_has_conflict_category(self, mock_open_api):
+        mock_open_api.side_effect = _make_http_error(409, "Conflict", b'{"detail":"already exists"}')
         result = _api_call("POST", "/api/teams")
         assert result["success"] is False
         # business keyword "already exists" upgrades category
         assert result["_error_category"] == "conflict"
 
-    @patch("urllib.request.urlopen")
-    def test_422_has_validation_category(self, mock_urlopen):
-        mock_urlopen.side_effect = _make_http_error(422, "Unprocessable Entity")
+    @patch("aiteam.mcp._base.open_api")
+    def test_422_has_validation_category(self, mock_open_api):
+        mock_open_api.side_effect = _make_http_error(422, "Unprocessable Entity")
         result = _api_call("POST", "/api/tasks")
         assert result["_error_category"] == "validation_error"
 
-    @patch("urllib.request.urlopen")
-    def test_500_has_server_error_and_health_check_hint(self, mock_urlopen):
-        mock_urlopen.side_effect = _make_http_error(500, "Internal Server Error")
+    @patch("aiteam.mcp._base.open_api")
+    def test_500_has_server_error_and_health_check_hint(self, mock_open_api):
+        mock_open_api.side_effect = _make_http_error(500, "Internal Server Error")
         result = _api_call("GET", "/api/teams")
         assert result["_error_category"] == "server_error"
         assert "os_health_check" in result["_recovery"]
 
-    @patch("urllib.request.urlopen")
-    def test_error_preserves_existing_fields(self, mock_urlopen):
-        mock_urlopen.side_effect = _make_http_error(404, "Not Found", b'{}')
+    @patch("aiteam.mcp._base.open_api")
+    def test_error_preserves_existing_fields(self, mock_open_api):
+        mock_open_api.side_effect = _make_http_error(404, "Not Found", b'{}')
         result = _api_call("GET", "/api/tasks/bad-id")
         # Original fields still present
         assert "error" in result
         assert "detail" in result
         assert result["success"] is False
 
-    @patch("urllib.request.urlopen")
-    def test_business_keyword_in_body_overrides_category(self, mock_urlopen):
+    @patch("aiteam.mcp._base.open_api")
+    def test_business_keyword_in_body_overrides_category(self, mock_open_api):
         # 404 base category is resource_not_found, body also says "not found" → stays resource_not_found
-        mock_urlopen.side_effect = _make_http_error(404, "Not Found", b'{"detail":"task not found"}')
+        mock_open_api.side_effect = _make_http_error(404, "Not Found", b'{"detail":"task not found"}')
         result = _api_call("GET", "/api/tasks/123")
         assert result["_error_category"] == "resource_not_found"
 
-    @patch("urllib.request.urlopen")
-    def test_409_with_already_exists_body(self, mock_urlopen):
-        mock_urlopen.side_effect = _make_http_error(409, "Conflict", b'{"detail":"Team already exists"}')
+    @patch("aiteam.mcp._base.open_api")
+    def test_409_with_already_exists_body(self, mock_open_api):
+        mock_open_api.side_effect = _make_http_error(409, "Conflict", b'{"detail":"Team already exists"}')
         result = _api_call("POST", "/api/teams")
         # business "already exists" → conflict
         assert result["_error_category"] == "conflict"
@@ -186,9 +185,9 @@ class TestApiCallHttpErrors:
 
 
 class TestApiCallConnectionErrors:
-    @patch("urllib.request.urlopen")
-    def test_url_error_connection_refused(self, mock_urlopen):
-        mock_urlopen.side_effect = urllib.error.URLError("Connection refused")
+    @patch("aiteam.mcp._base.open_api")
+    def test_url_error_connection_refused(self, mock_open_api):
+        mock_open_api.side_effect = urllib.error.URLError("Connection refused")
         result = _api_call("GET", "/api/teams")
         assert result["success"] is False
         assert result["_error_category"] == "api_unavailable"
@@ -196,16 +195,16 @@ class TestApiCallConnectionErrors:
         # Original hint still present
         assert "hint" in result
 
-    @patch("urllib.request.urlopen")
-    def test_url_error_timeout(self, mock_urlopen):
-        mock_urlopen.side_effect = urllib.error.URLError("timed out")
+    @patch("aiteam.mcp._base.open_api")
+    def test_url_error_timeout(self, mock_open_api):
+        mock_open_api.side_effect = urllib.error.URLError("timed out")
         result = _api_call("GET", "/api/teams")
         assert result["success"] is False
         assert result["_error_category"] == "timeout"
 
-    @patch("urllib.request.urlopen")
-    def test_generic_exception(self, mock_urlopen):
-        mock_urlopen.side_effect = RuntimeError("unexpected ssl failure")
+    @patch("aiteam.mcp._base.open_api")
+    def test_generic_exception(self, mock_open_api):
+        mock_open_api.side_effect = RuntimeError("unexpected ssl failure")
         result = _api_call("GET", "/api/teams")
         assert result["success"] is False
         assert "_error_category" in result
@@ -218,13 +217,13 @@ class TestApiCallConnectionErrors:
 
 
 class TestApiCallSuccessUnchanged:
-    @patch("urllib.request.urlopen")
-    def test_success_has_no_recovery_fields(self, mock_urlopen):
+    @patch("aiteam.mcp._base.open_api")
+    def test_success_has_no_recovery_fields(self, mock_open_api):
         mock_resp = MagicMock()
         mock_resp.__enter__ = lambda s: s
         mock_resp.__exit__ = MagicMock(return_value=False)
         mock_resp.read.return_value = json.dumps({"success": True, "data": []}).encode()
-        mock_urlopen.return_value = mock_resp
+        mock_open_api.return_value = mock_resp
 
         result = _api_call("GET", "/api/teams")
         assert result["success"] is True

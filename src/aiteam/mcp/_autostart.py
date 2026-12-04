@@ -18,11 +18,19 @@ import subprocess
 import sys
 import tempfile
 import time
-import urllib.request
 
 from aiteam.api.lifecycle_diagnostics import record_lifecycle_event as _record_event
 from aiteam.mcp._listeners import UnverifiedListenersError, listener_pids
-from aiteam.paths import DataDirMissing, migration_lock, os_data_dir
+from aiteam.paths import (
+    API_HOST,
+    DEFAULT_API_PORT,
+    DataDirMissing,
+    api_port_file,
+    api_url_for,
+    migration_lock,
+    open_api,
+    os_data_dir,
+)
 from aiteam.session_env import scrub_session_env
 
 try:
@@ -35,7 +43,7 @@ logger = logging.getLogger(__name__)
 # The startup logs and the port file live in the OS data directory, resolved
 # when used (aiteam.paths): never at import, and never created here. With no
 # data directory every write below fails like a missing file and nothing starts.
-_DEFAULT_PORT = 8000
+_DEFAULT_PORT = DEFAULT_API_PORT
 
 
 def _debug_log_dir() -> str:
@@ -50,7 +58,7 @@ def _debug_log_file() -> str:
 
 def _port_file() -> str:
     """Port file, shared across all MCP sessions so they know which port the API is on."""
-    return os.path.join(_debug_log_dir(), "api_port.txt")
+    return str(api_port_file())
 
 
 def _api_stderr_log() -> str:
@@ -90,7 +98,7 @@ def _find_free_port() -> int:
 
 
 def _get_api_port() -> int:
-    """Read port from port file. Returns default 8000 if file missing or invalid."""
+    """Read port from port file. Returns the default port if the file is missing or invalid."""
     try:
         return int(open(_port_file()).read().strip())
     except (FileNotFoundError, ValueError):
@@ -103,16 +111,12 @@ def _save_api_port(port: int) -> None:
         f.write(str(port))
 
 
-def _get_api_url_for_port(port: int) -> str:
-    return f"http://localhost:{port}"
-
-
 # ============================================================
 # Port / health checks
 # ============================================================
 
 
-def _is_port_open(host: str = "127.0.0.1", port: int = _DEFAULT_PORT) -> bool:
+def _is_port_open(host: str = API_HOST, port: int = _DEFAULT_PORT) -> bool:
     """Check if the specified port is already listening."""
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
         s.settimeout(1)
@@ -127,8 +131,8 @@ def _is_api_healthy_on_port(port: int, timeout: float = 3.0) -> bool:
 def _get_running_api_version_on_port(port: int, timeout: float = 2.0) -> str | None:
     """Query /api/health on a specific port and return the version string, or None."""
     try:
-        url = f"{_get_api_url_for_port(port)}/api/health"
-        with urllib.request.urlopen(url, timeout=timeout) as resp:
+        url = f"{api_url_for(port)}/api/health"
+        with open_api(url, timeout) as resp:
             data = json.loads(resp.read())
             return data.get("version")
     except Exception:

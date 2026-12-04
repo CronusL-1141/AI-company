@@ -9,6 +9,13 @@ import pytest
 
 from aiteam.services import managed_paths as mp
 
+POSIX_MODES = pytest.mark.skipif(os.name == "nt", reason="Windows keeps only the read-only bit of a mode, no umask")
+
+
+def _mode(posix: int) -> int:
+    """What stat reports for a file given ``posix``: Windows keeps only the owner's write bit (0o666 or 0o444)."""
+    return posix if os.name != "nt" else 0o444 | (0o222 if posix & 0o200 else 0)
+
 
 @pytest.fixture()
 def tree(tmp_path: Path) -> tuple[Path, Path]:
@@ -92,7 +99,7 @@ def test_plain_paths_are_written_backed_up_and_deleted(tree) -> None:
     copy = mp.backup(root, target, ".bak-test")
     assert copy == root / "agents" / "builder.md.bak-test" and copy.read_text(encoding="utf-8") == "os bytes\n"
     mp.write_bytes(root, target, b"new\n", mode=0o600)
-    assert target.read_bytes() == b"new\n" and target.stat().st_mode & 0o777 == 0o600
+    assert target.read_bytes() == b"new\n" and target.stat().st_mode & 0o777 == _mode(0o600)
     mp.unlink(root, target)
     mp.unlink(root, copy)
     assert mp.remove_empty_dir(root, root / "agents") and not (root / "agents").exists()
@@ -104,6 +111,7 @@ def test_a_target_outside_the_root_is_a_programming_error(tree) -> None:
         mp.check(root, outside / "x.md")
 
 
+@POSIX_MODES
 def test_a_new_file_gets_the_umask_default_and_a_rewrite_keeps_the_mode(tree) -> None:
     """As a plain open() would: no 0600 temporary-file mode leaks into what is written."""
     import stat
@@ -149,6 +157,7 @@ def test_repointing_a_root_link_changes_the_chain_identity(tree, tmp_path) -> No
     assert mp.chain_identity(linked_root, target) != before
 
 
+@POSIX_MODES
 def test_content_never_lands_in_a_file_more_open_than_its_target(tree, monkeypatch) -> None:
     """Review round 9: a 0600 config or its backup is never, even briefly, a 0644 file with the content."""
     import shutil
@@ -215,7 +224,7 @@ def test_without_fchmod_as_on_windows_python_3_12_writes_still_work(tree, monkey
     target.chmod(0o444)
     copy = mp.backup(root, target, ".bak-test")
     assert target.read_bytes() == b"rewritten\n" and copy.read_bytes() == b"rewritten\n"
-    assert stat.S_IMODE((root / "agents" / "new.md").stat().st_mode) == 0o640
+    assert stat.S_IMODE((root / "agents" / "new.md").stat().st_mode) == _mode(0o640)
     assert stat.S_IMODE(copy.stat().st_mode) == 0o444
 
 
@@ -236,3 +245,101 @@ def test_inspect_follow_reads_through_a_link_and_keeps_it_named(tmp_path) -> Non
     assert (mp.inspect(root, root / "dir", follow=True).kind,
             mp.inspect(root, root / "dir" / "f", follow=True).data) == ("other", b"mine")
     assert mp.copy_state(seen, owned={"x"}, current="x", digest=lambda d: "x") == "linked"
+
+
+def _junction(link: Path, target: Path) -> None:
+    """A directory junction at ``link`` pointing at ``target`` (Windows; no privilege needed)."""
+    import _winapi
+
+    _winapi.CreateJunction(str(target), str(link))
+
+
+@pytest.mark.skipif(os.name != "nt", reason="directory junctions exist only on Windows")
+def test_a_directory_junction_below_the_root_is_a_link(tree) -> None:
+    """c36421cc: lstat reports a junction as a plain folder, so the link rule missed it on Windows."""
+    root, outside = tree
+    moved = outside / "agents"
+    os.rename(root / "agents", moved)
+    _junction(root / "agents", moved)
+    target = root / "agents" / "builder.md"
+    assert mp.find_link(root, target) == root / "agents"
+    assert mp.inspect(root, target).kind == "linked"
+    with pytest.raises(mp.LinkedPathError):
+        mp.write_bytes(root, target, b"through the junction\n")
+    assert (moved / "builder.md").read_text(encoding="utf-8") == "os bytes\n"
+
+
+def test_a_level_lstat_reports_as_a_junction_is_a_link(tree, monkeypatch) -> None:
+    """The same rule on any platform: an lstat result tagged as a junction counts as a link."""
+    import stat
+
+    root, _outside = tree
+    real_lstat = os.lstat
+
+    class Junction:
+        st_mode = stat.S_IFDIR | 0o755
+        st_reparse_tag = 0xA0000003  # IO_REPARSE_TAG_MOUNT_POINT, as Windows reports it
+        st_ino = 1
+
+    def lstat(path, *args, **kwargs):
+        return Junction() if Path(path) == root / "agents" else real_lstat(path, *args, **kwargs)
+
+    monkeypatch.setattr(mp.os, "lstat", lstat)
+    assert mp.find_link(root, root / "agents" / "builder.md") == root / "agents"
+    with pytest.raises(mp.LinkedPathError):
+        mp.write_bytes(root, root / "agents" / "builder.md", b"x\n")
+
+
+@pytest.mark.skipif(os.name != "nt", reason="POSIX replaces a file whoever has it open")
+def test_a_target_another_process_holds_open_is_replaced_once_it_lets_go(tree) -> None:
+    """Design L17: an entry stub or a virus scanner reading the file must not fail the write."""
+    import threading
+
+    root, _outside = tree
+    target = root / "agents" / "builder.md"
+    opened, release = threading.Event(), threading.Event()
+
+    def hold() -> None:
+        with open(target, "rb"):
+            opened.set()
+            release.wait(5)
+
+    holder = threading.Thread(target=hold)
+    holder.start()
+    opened.wait(5)
+    threading.Timer(0.3, release.set).start()
+    mp.write_bytes(root, target, b"after the reader\n")
+    holder.join(5)
+    assert target.read_bytes() == b"after the reader\n"
+    assert [p.name for p in target.parent.iterdir()] == ["builder.md"]  # no temporary file left
+
+
+def test_windows_replace_retries_a_held_target_then_gives_up(tree, monkeypatch) -> None:
+    """The Windows branch on any platform: PermissionError is retried until REPLACE_WAIT, then raised."""
+    root, _outside = tree
+    target = root / "agents" / "builder.md"
+    clock = {"now": 0.0}
+    real_replace = os.replace
+    refusals = {"left": 3}
+
+    def replace(source, destination):
+        if refusals["left"]:
+            refusals["left"] -= 1
+            raise PermissionError(13, "held by another process", str(destination))
+        real_replace(source, destination)
+
+    def sleep(seconds: float) -> None:
+        clock["now"] += seconds
+
+    monkeypatch.setattr(mp, "WINDOWS", True)
+    monkeypatch.setattr(mp.os, "replace", replace)
+    monkeypatch.setattr(mp.time, "sleep", sleep)
+    monkeypatch.setattr(mp.time, "monotonic", lambda: clock["now"])
+    mp.write_bytes(root, target, b"third try\n")
+    assert target.read_bytes() == b"third try\n" and 0 < clock["now"] < mp.REPLACE_WAIT
+
+    refusals["left"] = 10_000
+    with pytest.raises(PermissionError):
+        mp.write_bytes(root, target, b"never\n")
+    assert target.read_bytes() == b"third try\n"
+    assert [p.name for p in target.parent.iterdir()] == ["builder.md"]

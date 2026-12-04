@@ -100,3 +100,18 @@ def test_remove_reads_the_registration_after_its_wait(tmp_path, settle) -> None:
 
     assert not held.files and [note.state for note in held.kept] == ["in_use"]
     assert hv.stub_at(root, chain / "keep.py") and (chain / "CURRENT").is_file()
+
+
+def test_a_crlf_checkout_writes_the_ledgered_stub(tmp_path, monkeypatch) -> None:
+    """A Windows clone with core.autocrlf holds entry_stub.py with CRLF; the stub written is the LF bytes."""
+    source = Path(hv.__file__).with_name(hv.STUB_SOURCE).read_bytes()
+    assert b"\r\n" not in source and hv.sha256(source) in hv.STUB_SHA256
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    (checkout / hv.STUB_SOURCE).write_bytes(source.replace(b"\n", b"\r\n"))
+    monkeypatch.setattr(hv, "__file__", str(checkout / "hook_versions.py"))
+    assert hv.stub_bytes() == source
+
+    root, chain, _settings = _chain(tmp_path)
+    _install(root, chain, _release("1", "keep.py"))
+    assert hv.stub_at(root, chain / "keep.py") and (chain / "keep.py").read_bytes() == source

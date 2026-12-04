@@ -249,7 +249,7 @@ class TestResolveCache:
     def test_failed_resolve_caches_nothing_and_keeps_the_stale_id(self):
         key = os.path.realpath(os.getcwd())
         state = {"project_id_by_cwd": {key: {"id": "stale", "at": 0}}}
-        with mock.patch.object(wr.urllib.request, "urlopen", side_effect=OSError("down")):
+        with mock.patch.object(wr, "_open_api", side_effect=OSError("down")):
             assert wr._resolve_project_id(state, os.getcwd()) == "stale"
         assert state["project_id_by_cwd"][key]["at"] == 0
 
@@ -260,16 +260,16 @@ class TestResolveCache:
         resp.__enter__ = lambda s: s
         resp.__exit__ = mock.MagicMock(return_value=False)
         resp.read.return_value = json.dumps({"project_id": ""}).encode()
-        with mock.patch.object(wr.urllib.request, "urlopen", return_value=resp) as urlopen:
+        with mock.patch.object(wr, "_open_api", return_value=resp) as opened:
             assert wr._resolve_project_id(state, os.getcwd(), http=http) is None
             state.clear()  # even with the cache gone, this call already has its answer
             assert wr._resolve_project_id(state, os.getcwd(), http=http) is None
-        assert urlopen.call_count == 1
-        with mock.patch.object(wr.urllib.request, "urlopen", side_effect=OSError("down")) as urlopen:
+        assert opened.call_count == 1
+        with mock.patch.object(wr, "_open_api", side_effect=OSError("down")) as opened:
             http = {}
             assert wr._resolve_project_id({}, os.getcwd(), http=http) is None
             assert wr._resolve_project_id({}, os.getcwd(), http=http) is None
-        assert urlopen.call_count == 1, "a request that just failed must not be retried in the same call"
+        assert opened.call_count == 1, "a request that just failed must not be retried in the same call"
 
 
 # ---------------------------------------------------------------------------
@@ -386,11 +386,11 @@ class TestAgentChainFetchesOnce:
 
     def test_memo_also_holds_a_failure(self):
         http: dict = {}
-        with mock.patch.object(wr.urllib.request, "urlopen", side_effect=OSError("stall")) as urlopen:
+        with mock.patch.object(wr, "_open_api", side_effect=OSError("stall")) as opened:
             for _ in range(3):
                 with pytest.raises(OSError):
                     wr._get_data_list("http://x", "/api/teams", "p", http)
-        assert urlopen.call_count == 1
+        assert opened.call_count == 1
 
 
 # ---------------------------------------------------------------------------

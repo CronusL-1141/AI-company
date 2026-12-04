@@ -22,9 +22,11 @@ import sys
 from pathlib import Path
 
 import pytest
+from testlib import home_env, use_home
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 HOOKS_JSON = REPO_ROOT / "plugin" / "hooks" / "hooks.json"
+INTERPRETER = sys.executable.replace("\\", "/")  # as the self-heal spells it in a command
 
 
 def _auto_install_command() -> str:
@@ -61,7 +63,7 @@ def install_mod():
 def fake_home(tmp_path, monkeypatch):
     home = tmp_path / "home"
     (home / ".claude").mkdir(parents=True)
-    monkeypatch.setenv("HOME", str(home))
+    use_home(monkeypatch, home)
     # The user lines auto_install shows are rendered locally: pin their language
     # and switch colour off (a test run inside Claude Code inherits its entrypoint).
     monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
@@ -83,10 +85,10 @@ def _snapshot(folder: Path) -> dict[str, tuple[bytes, int, int]]:
 
 def _run_stub(home: Path, entry: Path) -> subprocess.CompletedProcess:
     """Run one main-chain entry as its registration does (a stub at the folder root)."""
-    env = {**os.environ, "HOME": str(home)}
+    env = {**os.environ, **home_env(home)}
     env.pop("CLAUDE_PLUGIN_ROOT", None)
-    return subprocess.run([sys.executable, str(entry)], input="{}", capture_output=True, text=True, timeout=60,
-                          env=env)
+    return subprocess.run([sys.executable, str(entry)], input="{}", capture_output=True, text=True,
+                          encoding="utf-8", timeout=60, env=env)
 
 
 def _hook_output(out: str) -> tuple[str, str]:
@@ -176,7 +178,7 @@ class TestSyncMainChain:
         # every registered command runs the runtime dir's copy with an absolute interpreter;
         # the dir is spelled as the installer spells it (${CLAUDE_CONFIG_DIR:-...} on POSIX).
         runtime = _core(ai).cc_main_chain_command_dir()
-        assert all(c.startswith(f'"{sys.executable}" "{runtime}/') for c in cmds)
+        assert all(c.startswith(f'"{INTERPRETER}" "{runtime}/') for c in cmds)
         assert not any("${CLAUDE_PLUGIN_ROOT}" in c for c in cmds)
         assert not any(c.startswith("python3 ") for c in cmds)
         # the plugin's hooks are one version folder; each registered name holds the entry stub
@@ -456,7 +458,7 @@ class TestMainFlow:
         for name, data in flat.items():
             (runtime / name).write_bytes(data)
         (runtime / "my_notes.txt").write_bytes(b"mine\n")
-        command = f'"{sys.executable}" "{_core(ai).cc_main_chain_command_dir()}/send_event.py" SessionStart'
+        command = f'"{INTERPRETER}" "{_core(ai).cc_main_chain_command_dir()}/send_event.py" SessionStart'
         settings = fake_home / ".claude" / "settings.json"
         settings.write_text(json.dumps({"hooks": {"SessionStart": [{"hooks": [
             {"type": "command", "command": command, "timeout": 2000}]}]}}), encoding="utf-8")

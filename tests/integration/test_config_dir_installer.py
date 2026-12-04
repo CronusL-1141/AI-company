@@ -11,7 +11,6 @@ through ``sh -c``, the way Claude Code runs it, to show which copy it starts.
 from __future__ import annotations
 
 import importlib.util
-import io
 import json
 import os
 import shutil
@@ -21,6 +20,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from testlib import host_stdin, use_home
 
 ROOT = Path(__file__).resolve().parents[2]
 SHELL_DIR = "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/hooks/ai-team-os/"
@@ -55,7 +55,7 @@ def machine(tmp_path, monkeypatch):
     claude = bin_dir / "claude"
     claude.write_text(FAKE_CLAUDE.format(python=sys.executable), encoding="utf-8")
     claude.chmod(0o755)
-    monkeypatch.setenv("HOME", str(home))
+    use_home(monkeypatch, home)
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(profile))
     monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.setenv("FAKE_CLAUDE_RECORD", str(tmp_path / "claude-call.json"))
@@ -114,6 +114,7 @@ def test_t3_source_install_lands_in_the_configured_folder(machine, tmp_path, mon
     assert default.returncode != 0 and str(home / ".claude" / "hooks" / "ai-team-os") in default.stderr
 
 
+@pytest.mark.skipif(os.name == "nt", reason="the stand-in claude CLI is a shebang script")
 def test_t3b_a_cli_that_wrote_the_entry_is_not_overwritten(machine, tmp_path, monkeypatch):
     home, profile, _call = machine
     monkeypatch.setenv("FAKE_CLAUDE_MODE", "writes")
@@ -161,7 +162,7 @@ def test_t3c_plugin_self_heal_lands_in_the_configured_folder(machine, tmp_path, 
     auto = _load(plugin / "hooks" / "auto_install.py", "_t3c_auto_install")
     monkeypatch.setattr(auto, "_installed_version", lambda: version)
     monkeypatch.setattr(auto, "_pip_install", lambda upgrade: pytest.fail("current version: no pip"))
-    monkeypatch.setattr(sys, "stdin", io.StringIO(""))
+    monkeypatch.setattr(sys, "stdin", host_stdin(""))
 
     auto.main()
 
@@ -189,7 +190,7 @@ def test_t3c_plugin_first_run_leaves_legacy_data_in_place(machine, tmp_path, mon
     monkeypatch.setenv("CLAUDE_PLUGIN_ROOT", str(plugin))
     auto = _load(plugin / "hooks" / "auto_install.py", "_t3c_legacy_auto_install")
     monkeypatch.setattr(auto, "_installed_version", lambda: version)
-    monkeypatch.setattr(sys, "stdin", io.StringIO(""))
+    monkeypatch.setattr(sys, "stdin", host_stdin(""))
     auto.main()
     assert not os.path.lexists(home / ".aiteam")
     assert (legacy / "aiteam.db").is_file() and not legacy.is_symlink()

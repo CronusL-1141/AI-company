@@ -13,6 +13,7 @@ import httpx
 import typer
 from sqlalchemy.engine import make_url
 
+from aiteam.paths import DEFAULT_API_PORT, api_url_for
 from aiteam.services.codex_exec_launch_parser import wrapper_launch_metadata
 from aiteam.services.codex_rollout_usage import resolve_codex_home
 from aiteam.services.codex_usage_journal import source_namespace
@@ -70,7 +71,7 @@ def _spool_path(path: Path | None) -> Path:
 
 
 def _api_url(value: str | None) -> str:
-    value = value or os.environ.get("AITEAM_API_URL") or "http://127.0.0.1:8000"
+    value = value or os.environ.get("AITEAM_API_URL") or api_url_for(DEFAULT_API_PORT)
     url = httpx.URL(value)
     if url.scheme not in ("http", "https") or not url.host or url.username or url.password or url.query:
         raise ValueError("api_url_must_not_include_credentials")

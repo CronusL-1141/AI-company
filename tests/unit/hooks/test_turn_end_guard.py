@@ -6,11 +6,11 @@ decide() 纯函数测 7 分支；main() 用 mock stdin + tmp 状态目录 + mock
 
 from __future__ import annotations
 
-import io
 import json
 import time
 
 import pytest
+from testlib import host_stdin
 
 import aiteam.hooks.turn_end_guard as g
 
@@ -90,7 +90,7 @@ def test_stop_keywords_no_false_positive(text):
 
 # ---- main() 集成 ----------------------------------------------------------
 def _run_main(payload, monkeypatch, argv=None):
-    monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(payload)))
+    monkeypatch.setattr("sys.stdin", host_stdin(json.dumps(payload)))
     monkeypatch.setattr("sys.argv", argv or ["turn_end_guard.py"])
     code = 0
     try:
@@ -191,7 +191,7 @@ def test_main_manual_marker_allows_stop(tmp_state, monkeypatch, capsys):
 
 
 def test_main_fail_open_on_bad_stdin(monkeypatch):
-    monkeypatch.setattr("sys.stdin", io.StringIO("not json{{{"))
+    monkeypatch.setattr("sys.stdin", host_stdin("not json{{{"))
     monkeypatch.setattr("sys.argv", ["turn_end_guard.py"])
     code = 0
     try:

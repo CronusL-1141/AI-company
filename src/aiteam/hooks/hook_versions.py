@@ -96,13 +96,15 @@ def sha256(data: bytes) -> str:
 
 
 def stub_bytes() -> bytes:
-    """The entry stub the writers put under every registered name (this tree's ``entry_stub.py``).
+    """The entry stub the writers put under every registered name (this tree's ``entry_stub.py``, LF line ends).
 
     Writers only (the installers, the plugin's self-heal, E11): they run from a tree
     that ships ``entry_stub.py``. A version folder holds no stub source, so every
     reader (``current``, the removals) tells the OS's stubs by ``STUB_SHA256`` alone.
+    A Windows clone made before the repository pinned LF (``core.autocrlf``) holds the
+    source with CRLF; the stub written is the same bytes on every machine.
     """
-    return Path(__file__).with_name(STUB_SOURCE).read_bytes()
+    return Path(__file__).with_name(STUB_SOURCE).read_bytes().replace(b"\r\n", b"\n")
 
 
 def stub_at(root: Path, path: Path) -> bool:
@@ -1053,6 +1055,8 @@ def status_document(root: Path, chain: Path) -> dict:
 
 def main() -> int:
     """``python3 -m aiteam.hooks.hook_versions``: what this session's main chain runs, read only, as JSON."""
+    if hasattr(sys.stdout, "reconfigure"):  # the host reads UTF-8; Windows' default is the ANSI code page
+        sys.stdout.reconfigure(encoding="utf-8")  # type: ignore[union-attr]
     print(json.dumps(status_document(hook_core.cc_config_dir(), hook_core.cc_main_chain_dir()),
                      ensure_ascii=False, indent=2))
     return 0

@@ -343,6 +343,7 @@ Claude Code can read the install guide and walk through its plugin setup. Codex 
 - [uv](https://docs.astral.sh/uv/getting-started/installation/) (`pip install uv`)
 - Claude Code or Codex with MCP support; hook setup is host-specific
 - Node.js >= 20 (Dashboard frontend, optional)
+- macOS, Linux or Windows. On Windows, CI checks the source install (Option B) on every release commit: a new install, an update from the previous release, a rollback, and every registered hook command run through Git Bash as Claude Code runs it. The Codex adapter (Option C) needs POSIX.
 
 ### Option A: Claude Code Plugin Install
 
@@ -387,7 +388,7 @@ python3 install.py
 
 ### Option C: Codex Adapter Lifecycle
 
-Codex uses the shared OS backend with its own adapter. The on-demand runtime is validated on macOS; it requires POSIX and has not been validated on Windows. Keep the source checkout and system Python available.
+Codex uses the shared OS backend with its own adapter. The on-demand runtime is validated on macOS and requires POSIX: on Windows `install` stops with exit code 1 and writes nothing. Keep the source checkout and system Python available.
 
 1. Clone this repository and install dependencies with your system interpreter: `python3 -m pip install -e .`. Follow the interpreter's package-management policy; do not run the Claude installer to configure Codex.
 2. Choose the existing local API address, or an available local port for a new service. Install the MCP connection, header helper and complete Hook adapter together:
@@ -410,7 +411,7 @@ Claude Code settings, startup briefings, templates and execution controls remain
 
 ```bash
 # Use the actual running API port; 8000 is the usual default.
-curl http://localhost:8000/api/health
+curl http://127.0.0.1:8000/api/health
 # Expected: {"status": "ok"}
 ```
 

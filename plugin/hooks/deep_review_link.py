@@ -15,7 +15,6 @@ Stdlib only — runs in any Python the CC harness happens to use.
 """
 
 import importlib.util
-import io
 import json
 import os
 import re
@@ -79,21 +78,28 @@ def _get_api_url() -> str:
     core = _hook_core()
     if core is not None:
         return core._get_api_url()
-    return os.environ.get("AITEAM_API_URL") or "http://localhost:8000"
+    # Without hook_core nothing can be located, the API included: only an explicit
+    # AITEAM_API_URL is used, and "" makes every call fail like an unreachable API.
+    return os.environ.get("AITEAM_API_URL", "")
+
+
+def _open_api(request, timeout: float):
+    """Open a request to the API through hook_core; without the core, plain urlopen (AITEAM_API_URL only)."""
+    core = _hook_core()
+    return urllib.request.urlopen(request, timeout=timeout) if core is None else core.open_api(request, timeout)
 
 
 def _http_post(path: str, body: dict) -> dict | None:
     """POST JSON to the OS API. Returns parsed dict, or None on any error."""
-    url = f"{_get_api_url()}{path}"
     data = json.dumps(body).encode("utf-8")
-    req = urllib.request.Request(
-        url,
-        data=data,
-        headers={"Content-Type": "application/json"},
-        method="POST",
-    )
     try:
-        with urllib.request.urlopen(req, timeout=_API_TIMEOUT) as resp:
+        req = urllib.request.Request(  # inside: no API address is a ValueError here
+            f"{_get_api_url()}{path}",
+            data=data,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with _open_api(req, _API_TIMEOUT) as resp:
             return json.loads(resp.read().decode("utf-8"))
     except (urllib.error.URLError, urllib.error.HTTPError, ValueError, OSError):
         return None
@@ -102,12 +108,9 @@ def _http_post(path: str, body: dict) -> dict | None:
 def _read_stdin_json() -> dict:
     """Best-effort read of stdin as JSON. Empty dict on any error."""
     try:
-        raw = sys.stdin.read()
-    except (UnicodeDecodeError, OSError):
-        try:
-            raw = io.TextIOWrapper(sys.stdin.buffer, encoding="utf-8", errors="replace").read()
-        except Exception:
-            return {}
+        raw = sys.stdin.buffer.read().decode("utf-8", errors="replace")  # the host sends UTF-8 on every platform
+    except OSError:
+        return {}
     try:
         return json.loads(raw) if raw.strip() else {}
     except json.JSONDecodeError:

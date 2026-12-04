@@ -393,7 +393,7 @@ class TestErrorRecoveryMapping:
             hdrs=MagicMock(),
             fp=BytesIO(b'{"error": "not found"}'),
         )
-        with patch("urllib.request.urlopen", side_effect=mock_error):
+        with patch("aiteam.mcp._base.open_api", side_effect=mock_error):
             result = _api_call("GET", "/api/tasks/fake-id")
 
         assert result["success"] is False

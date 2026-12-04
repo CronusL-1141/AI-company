@@ -455,7 +455,7 @@ Codex 侧相同，区别是它有回执：根上文件按回执判定，回执�
 | L14 | 多配置目录 | 两个根由同一检出安装，一次更新后两个 `CURRENT` 相同；第一次切换的那一刻，两个根都已有完整的新版本目录与写好 `previous` 的归属记录；在两阶段之间杀掉安装器，两个根各自仍是完整的某一版 |
 | L15 | 桩的开销 | 经桩与直接执行同一入口的中位耗时差在 2 ms 以内 |
 | L16 | 清理 | 第三次更新后最老的版本目录被清；改过其中一个文件的版本目录被保留并点名；24 小时内写入的不清 |
-| L17 | Windows | 新装、更新、回退各跑一遍；`CURRENT` 被别的进程短暂占用时重试成功 |
+| L17 | Windows | 新装、更新、回退各跑一遍；`CURRENT` 被别的进程短暂占用时重试成功。做法：CI 的 windows 作业在 windows-latest 上跑 `scripts/check_install_lifecycle.py`（新装本提交；用 v1.17.1 自己的安装器装出旧状态、再经它自己的 `--update` 进入本提交；回退期间另一个进程占着 `CURRENT`；再更新回来），每条已注册的 hook 命令按 Claude Code 的方式经 Git Bash 运行；同一脚本也在 Linux（PEP 668 容器）与 macOS 上跑 |
 
 ### 6.2 撤回实验
 
@@ -612,6 +612,18 @@ Codex 侧相同，区别是它有回执：根上文件按回执判定，回执�
 | 30 | Windows 上源码树放在网络共享（`\\server\share\...`）的可编辑安装 | ②（一般，特定配置）：闸门照常不升级，但 stderr 那一行里的源码树路径丢了服务器名，照着找会找错目录 | 只影响 `--debug` 里的提示文字，不影响判定 |
 | 31 | 包模块形只认命令开头、文件名为 python 后接字母、数字、下划线或点的解释器（`hook_versions._MODULE_FORM`）：v1.2.0–v1.10.2 用文件名带连字符的解释器（如 `python3.11-dbg`）装出的旧注册；或文件名合这个形状的用户脚本（如 `python_guard.py`）、参数里正好带 `-m aiteam.hooks.<名>` | ①（致命，人为构造）：前者更新与卸载都不撤旧条目，旧包与任务都还在时旧 hook 照旧运行；后者这条用户自己的注册被当作 OS 的撤掉 | 用调试版解释器装 OS、或给自己的脚本这样起名并带这串参数，现实中没有人群；Codex 复核（recheck1）提出，按审查分级标准记风险，不再为它加规则 |
 
+**Windows 验收（L17）记下的剩余风险**（2026-12-03，判据同上表；Windows 按审查分级标准算「特定配置」）
+
+| # | 情形 | 后果档 | 为什么不写代码 |
+|---|---|---|---|
+| 32 | hook 与 MCP server 用 `localhost` 访问 API，Windows 把它先解析成 `::1`，而 API 只监听 `127.0.0.1`；Windows 上一次被拒的回环连接要约 2 秒才报错，之后才退到 `127.0.0.1`。CI 实测：同一个只监听 `127.0.0.1` 的服务，经 `localhost` 一次请求 2.02 秒，经 `127.0.0.1` 不到 1 毫秒 | ②（一般，特定配置）：hook 照常跑完，每次调 API 多约 1.8 秒（`send_event` 1.8 秒，Linux 上 0.07 秒）。每次工具调用前后各一次；`PermissionDenied` 的入口 4.3 秒，离它 5 秒的超时很近，机器更慢时会超时，丢掉那一次的恢复提示；回退到 v1.17.1 后会话开始的 `session_bootstrap` 12.9 秒（超时 15 秒） | **已修**（v1.18.0，维护者批准）：客户端的回环地址收成 `hook_core` 路径段的一处，`API_HOST = "127.0.0.1"`、`DEFAULT_API_PORT` 与 `api_url_for(port)`；三份 `hook_core`、`send_event` 与 `user_notice` 各留一份钉值的兜底，其余 hook 入口、MCP 的 `_base`/`_autostart`/`infra`、迁移、sync、CLI、`os-watch.sh` 与脚本都经它（包内经 `aiteam.paths`）取，机检 I30b 钉住；用户显式给出的地址原样使用，监听地址不变。回环请求一律直连、不走环境里的代理：改成 `127.0.0.1` 后，`HTTP_PROXY` 加 `NO_PROXY=localhost` 的机器上请求会被送进代理（urllib 按名字匹配 `NO_PROXY`，`localhost` 盖不住 `127.0.0.1`；交叉审查发现），所以客户端一律经路径段的 `open_api` / `api_opener` 发请求（目标是回环就直连，其余主机照旧走代理），机检 I30b 的第二个棘轮钉住 `hook_core` 之外直接调 `urlopen` / `build_opener` 的行数，用例 `tests/unit/hooks/test_api_address.py` 以假代理覆盖 `send_event`、MCP 健康检查与 Codex 派单核对。证据：生命周期验收加一项「`send_event` 一次调用中位低于 1.0 秒」；CI 运行 #57 的 Windows 上新装、从 v1.17.1 更新、回到本提交三段中位 0.25、0.33、0.33 秒，同次回退到 v1.17.1（旧 hook）那段仍为 1.74 到 1.80 秒；#58、#59 同样三段全过（#59：0.27、0.25、0.25 秒），macOS 与 PEP 668 容器上中位 0.06 到 0.10 秒；反向验证 #56 把 `API_HOST` 临时改回 `localhost`，这一项在 Windows 上三段全红（1.77、1.78、1.75 秒） |
+| 33 | API 没在跑时，Windows 上被拒的连接同样要约 2 秒，hook 的请求按「超时」而不是「连不上」归类 | ②（一般，特定配置）：提示词时给的是「启动简报内容暂时没送到，会在后续消息里继续补发」，而不是 E01「服务未启动」；每个调 API 的 hook 多等约 2 秒。四个按「连不上」断言的用例在 Windows 上跳过（`_notice_fakes.REFUSAL_IS_SLOW`） | 同第 32 条，收回环地址也不能消除（拒连本身就慢）；改归类要按耗时猜，不做 |
+| 34 | Windows 没有 `flock`：会话记录的比较与改名（`user_notice._replace_if_unchanged`）不加锁 | ③（轻微，特定配置）：同一会话的几个 hook 同时写同一份记录时，后写的可能盖掉先写的计数，一条提示多说一次或一次简报重发。64 路并发用例在 Windows 上跳过 | 底座就是如此（函数说明里写明）；要并发写同一会话的同一份记录 |
+| 35 | Windows C 运行库的 `O_APPEND` 是先定位再写，不是一次原子追加：本地记录文件（`notice-local.<宿主>.jsonl`）并发追加时一行可能盖掉另一行 | ③（轻微，人为构造）：丢一条本地记录（API 不在时的提示、同意记录） | 要两个进程在同一瞬间追加；48 路并发用例在 Windows 上跳过 |
+| 36 | Codex 适配器在 Windows 上：`install` 以退出码 1 拒绝（「完整 Codex 按需安装目前仅支持 POSIX」），Codex home 与用户目录里不写任何文件；经管道运行时这些中文提示进 stderr，显示成 `\uXXXX` 转义 | ②（一般，特定配置）：用户在 Windows 上装不了 Codex 适配器，README 写明要 POSIX；管道里看不懂拒绝原因，控制台里正常 | Codex 侧 Windows 不在本版支持范围；CI 的 windows 作业每次记录一遍（不当闸门） |
+| 37 | 加 `.gitattributes`（`eol=lf`）之前、在 Windows 上按 `core.autocrlf` 检出的源码树：工作区文件是 CRLF。写桩用 `hook_versions.stub_bytes()`（去掉 CR），与账本一致；E13（`codex_copies`）算的是源码树里 `entry_stub.py` 的原始字节 | ③（轻微，人为构造）：E13 会把这类树装出的 Codex 桩报成落后，而 Codex 适配器在 Windows 上装不了，要把 CRLF 检出搬到 POSIX 上再装 Codex 才碰得到 | 人为构造；新克隆与之后改到的文件都是 LF |
+| 38 | v1.17.1 的安装器在 Windows 上经管道运行（被别的程序调用、输出被重定向）时，第一次打印中文就以 `UnicodeEncodeError` 退出；在控制台里正常 | ②（一般，特定配置）：只影响旧版自己的安装；本版 `install.py` 一载入就把输出切成 UTF-8，旧版更新器拉到本版之后打印的都是新安装器的输出，CI 上经管道的更新路径全绿 | 旧版代码改不了；验收里旧版的安装按控制台方式跑（`PYTHONIOENCODING=utf-8`），更新照常经管道 |
+
 ## 9 施工偏差与剩余风险（2026-11-30 施工）
 
 ### 9.1 偏差
@@ -648,7 +660,7 @@ Codex 侧相同，区别是它有回执：根上文件按回执判定，回执�
 
 1. **被杀的写入会留下一个临时文件。** `managed_paths` 的原子写先写 `.<文件名>.<12 位十六进制>` 再改名；进程在两步之间被杀，临时文件留在原处。不影响运行，下次写同一文件也不会清它。
 2. **从 v1.17.1 第一次升级只切当前一个配置目录。** v1.17.1 的更新器在内存里按旧签名调 `register_hooks(project_root)`，多配置目录两段式（D3）从新的更新器起才生效；其余配置目录在各自下一次更新时迁移。
-3. **L17 未验证。** Windows 的新装、更新、回退，以及 `CURRENT` 被占用时重试，本机做不了。
+3. **L17 已验证**（2026-12-03）。CI 的 windows 作业（windows-latest，Python 3.12）跑 `scripts/check_install_lifecycle.py`：新装、从 v1.17.1 经它自己的更新器升级、回退期间另一个进程占着 `CURRENT`、再更新回来，32 项全过，每段的 27 条 hook 命令经 Git Bash 运行都退出 0（私有仓 CI 的 windows 作业自运行 #47 起每次全绿：#47、#48、#50、#51）。同一脚本在 PEP 668 容器（Ubuntu 24.04）上同样全过；macOS 上本机在内核沙箱下全过，CI 的 macos-lifecycle 作业用 Homebrew 的 python3（3.15，带 PEP 668 标记）在 #50、#51 全过。为此改的：`managed_paths` 把目录联接（junction）当链接，Windows 上替换前清掉目标的只读位、目标被别的进程占着时按递增间隔重试最多 5 秒（`_move_into_place`）；入口桩的字节按 LF 计（`hook_versions.stub_bytes`），`.gitattributes` 让所有文本文件以 LF 检出；安装器、更新器、卸载器一载入就把输出切成 UTF-8，hook 按 UTF-8 读 stdin，模型运行的 `hook_versions` 与 `uninstall_main_chain` 按 UTF-8 输出。Windows 上剩下的记第 8 节第 32 至 38 条。
 4. **`codex_runtime` 两次解析 Codex home。** `configure` 与 `directory` 各自解析一次，两次之间链接若被改指向，运行目录与配置会落在不同的物理 home。
 
 ### 9.3 撤回实验结果

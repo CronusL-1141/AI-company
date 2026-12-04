@@ -22,6 +22,7 @@ import urllib.parse
 import urllib.request
 
 from aiteam.mcp._base import _get_api_url
+from aiteam.paths import open_api
 
 logger = logging.getLogger(__name__)
 
@@ -115,7 +116,7 @@ def _fetch_always_load(registered: list[str]) -> tuple[list[str], str]:
         query = urllib.parse.urlencode({"registered": ",".join(registered)})
         url = f"{_get_api_url()}/api/tools/always-load?{query}"
         req = urllib.request.Request(url, method="GET")
-        with urllib.request.urlopen(req, timeout=_fetch_timeout_s()) as resp:
+        with open_api(req, _fetch_timeout_s()) as resp:
             payload = json.loads(resp.read().decode("utf-8"))
         tools = payload.get("tools", [])
         return [t for t in tools if isinstance(t, str)], _REASON_OK
@@ -156,7 +157,7 @@ def _post_applied_event(tools: list[str], elapsed_ms: int, reason: str) -> None:
             headers={"Content-Type": "application/json"},
             method="POST",
         )
-        with urllib.request.urlopen(req, timeout=_REPORT_TIMEOUT_S) as resp:
+        with open_api(req, _REPORT_TIMEOUT_S) as resp:
             resp.read()
     except Exception:
         logger.debug("alwaysLoad: 落地结果回报失败", exc_info=True)

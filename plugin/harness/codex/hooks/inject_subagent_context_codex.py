@@ -47,11 +47,11 @@ def _binding(payload: object) -> tuple[str, str] | None:
 def _verified(task_id: str, project_id: str) -> bool:
     # Defer even API URL discovery until the current event provides both IDs.
     # The shared stdlib selector preserves the existing dynamic API port setup.
-    from hook_core import _get_api_url
+    from hook_core import _get_api_url, api_opener
 
     url = f"{_get_api_url().rstrip('/')}/api/tasks/{task_id}"
     request = urllib.request.Request(url, headers={"Accept": "application/json"}, method="GET")
-    opener = urllib.request.build_opener(NoRedirect)
+    opener = api_opener(NoRedirect)
     with opener.open(request, timeout=HTTP_BUDGET_SECONDS) as response:
         raw = response.read(MAX_RESPONSE_BYTES + 1)
     if len(raw) > MAX_RESPONSE_BYTES:

@@ -19,6 +19,7 @@ import sqlite3
 from pathlib import Path
 
 import pytest
+from testlib import use_home
 
 CANONICAL_STATES = ("absent", "database", "empty", "stub")
 LEGACY_STATES = ("absent", "zero_byte", "database", "stub", "link_canonical", "link_elsewhere")
@@ -100,7 +101,7 @@ def _forbid_creation(monkeypatch) -> None:
 def home(tmp_path, monkeypatch):
     root = tmp_path / "home"
     root.mkdir()
-    monkeypatch.setenv("HOME", str(root))
+    use_home(monkeypatch, root)
     monkeypatch.delenv("AITEAM_DATA_DIR", raising=False)
     monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
     monkeypatch.delenv("CODEX_HOME", raising=False)
@@ -279,6 +280,7 @@ def unreadable_legacy(home):
     database.chmod(0o600)
 
 
+@pytest.mark.skipif(os.name == "nt", reason="chmod 0 does not make a file unreadable on Windows")
 @pytest.mark.parametrize("canonical", ["absent", "empty"])
 def test_an_unreadable_database_is_a_trace_never_shadowed(home, unreadable_legacy, canonical):
     """It is neither "empty" nor "absent": no installer creates a new directory beside it, and an

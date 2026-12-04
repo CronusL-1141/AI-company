@@ -44,7 +44,6 @@ import argparse
 import hashlib
 import importlib.util
 import json
-import os
 import sys
 import time
 import urllib.request
@@ -316,21 +315,6 @@ def apply(token: str, user_quote: str, now: float | None = None) -> dict:
     return {"success": True, "mode": "applied", **data, "consent_recorded": recorded}
 
 
-def _api_url(notice) -> str:
-    if notice is not None:
-        try:
-            return notice.api_url()
-        except Exception:
-            pass
-    configured = os.environ.get("AITEAM_API_URL", "").strip()
-    if configured:
-        return configured.rstrip("/")
-    try:
-        return f"http://localhost:{int((os_data_dir() / 'api_port.txt').read_text(encoding='utf-8').strip())}"
-    except (OSError, ValueError):
-        return "http://localhost:8000"
-
-
 def _post(url: str, body: dict | None) -> bool:
     # ASCII escapes, not raw UTF-8: a lone surrogate has no UTF-8 form and would stop
     # the request here; escaped, it reaches the API, which replaces it for this route.
@@ -354,7 +338,7 @@ def _record(notice, data: dict, *, clear: bool) -> str:
     if notice is None:
         return "none"
     record = notice.consent_record("uninstall_main_chain.py", **data)
-    base = _api_url(notice)
+    base = notice.api_url()  # hook_core's address, or its pinned copy without the core
     if _post(f"{base}/api/notices/consent", record):
         if clear:
             _post(f"{base}/api/notices/orphan_main_chain/clear", None)
@@ -382,6 +366,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--user-quote", default="")
     args = parser.parse_args(argv)
     result = apply(args.apply, args.user_quote) if args.apply else preview()
+    if hasattr(sys.stdout, "reconfigure"):  # the host reads UTF-8; Windows' default is the ANSI code page
+        sys.stdout.reconfigure(encoding="utf-8")  # type: ignore[union-attr]
     sys.stdout.write(json.dumps(result, ensure_ascii=False, indent=2) + "\n")
     return 0 if result.get("success", True) else 1
 

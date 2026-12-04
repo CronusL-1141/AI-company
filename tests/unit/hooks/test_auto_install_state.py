@@ -15,6 +15,7 @@ import time
 from pathlib import Path
 
 import pytest
+from testlib import use_home
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 
@@ -26,7 +27,7 @@ def ai(tmp_path, monkeypatch):
     spec.loader.exec_module(module)
     home = tmp_path / "home"
     (home / ".claude").mkdir(parents=True)
-    monkeypatch.setenv("HOME", str(home))
+    use_home(monkeypatch, home)
     monkeypatch.setenv("LC_ALL", "zh_CN.UTF-8")
     monkeypatch.delenv("CLAUDE_CODE_ENTRYPOINT", raising=False)
     monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)

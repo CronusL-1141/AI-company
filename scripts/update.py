@@ -203,7 +203,7 @@ def check_for_updates(project_root: Path) -> bool:
 
     if not _is_git_repo(project_root):
         print(f"  Local version : {local_ver}")
-        print("  [WARN] Not a git repository — cannot check for remote updates.")
+        print("  [WARN] Not a git repository - cannot check for remote updates.")
         print("  To get updates, re-clone the repository and re-run install.py.")
         return False
 
@@ -215,14 +215,14 @@ def check_for_updates(project_root: Path) -> bool:
     remote_commit = _git_remote_commit(project_root)
 
     if remote_ver is None:
-        print("  Remote : (could not determine — no remote configured)")
+        print("  Remote : (could not determine - no remote configured)")
         return False
 
     print(f"  Remote : v{remote_ver} ({remote_commit})")
 
     if local_commit != remote_commit:
         print()
-        print(f"  [UPDATE AVAILABLE] v{local_ver} → v{remote_ver}")
+        print(f"  [UPDATE AVAILABLE] v{local_ver} -> v{remote_ver}")
         print("  Run:  python scripts/update.py   (or: python install.py --update)")
         return True
     else:
@@ -323,7 +323,7 @@ def run_update(project_root: Path, *, config_dir: str | None = None, migrate_dat
     print("=" * 50)
     print()
     if local_ver_before != local_ver_after or local_commit_before != local_commit_after:
-        print(f"  v{local_ver_before} ({local_commit_before})  →  v{local_ver_after} ({local_commit_after})")
+        print(f"  v{local_ver_before} ({local_commit_before})  ->  v{local_ver_after} ({local_commit_after})")
     else:
         print(f"  Version unchanged: v{local_ver_after} ({local_commit_after})")
     print()

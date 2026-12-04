@@ -8,6 +8,7 @@ from __future__ import annotations
 import typer
 from rich.console import Console
 
+from aiteam.paths import DEFAULT_API_PORT, api_url_for
 from aiteam.session_env import scrub_process_env
 
 app = typer.Typer()
@@ -16,7 +17,7 @@ console = Console()
 
 @app.callback(invoke_without_command=True)
 def up(
-    api_port: int = typer.Option(8000, "--api-port", help="API服务器端口"),
+    api_port: int = typer.Option(DEFAULT_API_PORT, "--api-port", help="API服务器端口"),
     no_dashboard: bool = typer.Option(False, "--no-dashboard", help="仅启动API，不启动Dashboard"),
     reload: bool = typer.Option(False, "--reload", help="开发模式，自动重载"),
 ) -> None:
@@ -36,8 +37,8 @@ def up(
         raise typer.Exit(1)
 
     console.print("[bold blue]AI Team OS[/bold blue] API 服务器启动中...")
-    console.print(f"  API地址: [green]http://localhost:{api_port}[/green]")
-    console.print(f"  API文档: [green]http://localhost:{api_port}/docs[/green]")
+    console.print(f"  API地址: [green]{api_url_for(api_port)}[/green]")
+    console.print(f"  API文档: [green]{api_url_for(api_port)}/docs[/green]")
 
     if no_dashboard:
         console.print("  Dashboard: [dim]已禁用[/dim]")

@@ -37,6 +37,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 import pytest
+from testlib import home_env
 
 ROOT = Path(__file__).resolve().parents[3]
 HOOKS_DIR = ROOT / "plugin" / "hooks"
@@ -114,14 +115,13 @@ def _normalized(raw: str | None, harness: dict) -> str | None:
 
 def _subprocess_body(row: dict, harness: dict) -> str | None:
     """旧路径：真的跑一遍 send_event.py，抓它 POST 出去的原文。"""
-    env = {**os.environ, "AITEAM_API_URL": harness["api_url"], "HOME": harness["home"]}
+    env = {**os.environ, "AITEAM_API_URL": harness["api_url"], **home_env(harness["home"])}
     env.pop("CLAUDE_PLUGIN_ROOT", None)  # 别让备份链避让在测试里开火
-    env.pop("USERPROFILE", None)
     _Recorder.bodies.clear()
     proc = subprocess.run(
         [sys.executable, str(HOOK), row["argv_event"]],
         input=json.dumps(row["payload"], ensure_ascii=False),
-        capture_output=True, text=True, timeout=60, env=env, cwd=harness["work"],
+        capture_output=True, text=True, encoding="utf-8", timeout=60, env=env, cwd=harness["work"],
     )
     assert proc.returncode == 0, f"{row['case_id']}: hook 退出码 {proc.returncode}\n{proc.stderr}"
     assert len(_Recorder.bodies) <= 1, f"{row['case_id']}: 一次调用发了 {len(_Recorder.bodies)} 个 body"
@@ -134,8 +134,9 @@ def _inprocess_body(row: dict, harness: dict) -> str | None:
     照抄 send_event.main() 的动作顺序：argv 补事件名 → inert 早退 → 注入 CC 团队名
     → 补 cwd → 截断 → POST。顺序错了键序就错了，body 也就不再逐字节相等。
     """
-    saved_home, saved_cwd = os.environ.get("HOME"), os.getcwd()
-    os.environ["HOME"] = harness["home"]
+    home = home_env(harness["home"])
+    saved_home, saved_cwd = {name: os.environ.get(name) for name in home}, os.getcwd()
+    os.environ.update(home)
     os.chdir(harness["work"])
     try:
         payload = json.loads(json.dumps(row["payload"], ensure_ascii=False))
@@ -163,10 +164,11 @@ def _inprocess_body(row: dict, harness: dict) -> str | None:
         return _normalized(_Recorder.bodies[0], harness)
     finally:
         os.chdir(saved_cwd)
-        if saved_home is None:
-            os.environ.pop("HOME", None)
-        else:
-            os.environ["HOME"] = saved_home
+        for name, value in saved_home.items():
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
 
 
 # ------------------------------------------------------------------ 行为等价
@@ -224,13 +226,14 @@ def test_extracted_blocks_are_still_verbatim():
         assert block in entry_source, f"{func.__name__} 与 send_event.py 里的原件已不同"
 
 
-# What the entry takes from hook_core: the path section, nothing else.
-PATH_SECTION = frozenset({"DataDirMissing", "api_port_file", "cc_config_dir"})
+# What the entry takes from hook_core: the path section, nothing else (the API's
+# address included, I30b).
+PATH_SECTION = frozenset({"DataDirMissing", "api_port_file", "cc_config_dir", "DEFAULT_API_PORT", "api_url_for"})
 
 
 def test_entry_locations_are_the_path_section():
     """原先按值钉 `_PORT_FILE`；路径改由解析器给出后，按身份钉：入口用的端口文件、
-    缺目录异常与配置目录，就是 hook_core 路径段里的那几个对象，不是第二份拼写。
+    缺目录异常、配置目录与 API 地址，就是 hook_core 路径段里的那几个对象，不是第二份拼写。
 
     加上 `_get_api_url` 逐字相同，两边找 API 的方式就只可能一致。
     """
@@ -239,10 +242,10 @@ def test_entry_locations_are_the_path_section():
 
 
 def test_entry_takes_only_the_path_section_from_hook_core():
-    """send_event 从 hook_core 只取路径段的三个名字，载荷加工仍是入口里的逐字副本。
+    """send_event 从 hook_core 只取路径段的五个名字，载荷加工仍是入口里的逐字副本。
 
     解冻前这里断言 send_event 根本不提 hook_core，好让冻结档说得出「CC 一个字节没动」。
-    路径只许在 hook_core 拼写（I30）之后，入口必须依赖它的路径段；依赖面就钉在这三个
+    路径只许在 hook_core 拼写（I30，地址 I30b）之后，入口必须依赖它的路径段；依赖面就钉在这五个
     名字上：多取一个，hook_core 的改动就能绕过冻结档与 golden 人审，悄悄改掉 CC 的载荷。
     """
     tree = ast.parse(HOOK.read_text(encoding="utf-8"))

@@ -801,7 +801,7 @@ def test_native_mcp_http_conflict_is_structured_without_shared_base_change(world
     from aiteam.mcp import _base
     task = _create(world, "project-http", "真实错误形状").json()["data"]
     assert _update(world, task["id"], description="新进展").status_code == 200
-    def urlopen(request, timeout):
+    def open_api(request, timeout):
         parsed = urllib.parse.urlsplit(request.full_url)
         response = world["client"].request(request.method, parsed.path,
                                             json=json.loads(request.data) if request.data else None)
@@ -814,7 +814,7 @@ def test_native_mcp_http_conflict_is_structured_without_shared_base_change(world
         return stream
     monkeypatch.setattr(_base, "_get_api_url", lambda: "http://isolated.invalid")
     monkeypatch.setattr(_base, "_current_project_id", lambda: "")
-    monkeypatch.setattr(_base.urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(_base, "open_api", open_api)
     monkeypatch.setattr(task_tools, "_api_call", _base._api_call)
     result = _mcp(world, "task_update", task_id=task["id"], expected_revision=task["revision"],
                   description="旧覆盖", fields=fields)

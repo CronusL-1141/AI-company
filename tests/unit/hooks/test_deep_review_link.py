@@ -13,6 +13,7 @@ import sys
 from typing import Any
 
 import pytest
+from testlib import host_stdin
 
 
 def _load_hook():
@@ -24,7 +25,7 @@ def _run_main(payload: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> list[
     """Invoke the hook main(); returns list of (path, body) HTTP calls."""
     m = _load_hook()
     raw = json.dumps(payload)
-    monkeypatch.setattr(sys, "stdin", io.StringIO(raw))
+    monkeypatch.setattr(sys, "stdin", host_stdin(raw))
     monkeypatch.setattr(sys, "stdout", io.StringIO())
 
     captured: list[dict] = []
@@ -259,7 +260,7 @@ def test_link_payload_carries_all_parsed_fields(
 def test_invalid_stdin_emits_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
     """Garbage stdin must not raise, and must not leave output behind."""
     m = _load_hook()
-    monkeypatch.setattr(sys, "stdin", io.StringIO("not json"))
+    monkeypatch.setattr(sys, "stdin", host_stdin("not json"))
     out = io.StringIO()
     monkeypatch.setattr(sys, "stdout", out)
     monkeypatch.setattr(m, "_http_post", lambda *_: None)

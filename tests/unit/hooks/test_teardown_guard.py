@@ -99,6 +99,25 @@ class _CountingGit:
         return self.real(args, cwd, **kwargs)
 
 
+def _seconds(run, size: int) -> float:
+    """The best of two timed calls of ``run(size)``."""
+    best = float("inf")
+    for _ in range(2):
+        started = time.perf_counter()
+        run(size)
+        best = min(best, time.perf_counter() - started)
+    return best
+
+
+def assert_linear(run, size: int) -> None:
+    """``run(size)`` takes under 8 times what ``run(size // 4)`` takes: linear is 4 times, quadratic 16.
+
+    A ratio, not a wall-clock bound: a CI runner is several times slower than a development
+    machine (the 20,000 heredocs below take 0.5 s on one and 2.8 s on the other)."""
+    quarter, whole = _seconds(run, size // 4), _seconds(run, size)
+    assert whole < 8 * quarter + 0.05, f"{size // 4}: {quarter:.3f}s, {size}: {whole:.3f}s"
+
+
 def _paste(message: str) -> str:
     """The command a block offers the user to run themselves."""
     found = re.search(r"（Claude 不要执行）：(.+?)$", message.strip())
@@ -1249,26 +1268,31 @@ class TestHugeLines:
         assert time.perf_counter() - started < 2.0
 
     def test_a_huge_line_without_teardown_words_passes_unread(self, tmp_path):
-        started = time.perf_counter()
-        blocked, err, _ = _guard("echo " + "a(" * 200_000, tmp_path)
-        assert not blocked, err[:200]
-        assert time.perf_counter() - started < 2.0
+        def run(size: int) -> None:
+            blocked, err, _ = _guard("echo " + "a(" * size, tmp_path)
+            assert not blocked, err[:200]
+
+        assert_linear(run, 200_000)
 
     def test_a_line_full_of_parentheses_is_read_in_linear_time(self, tmp_path):
         """20,000 ` (` under the cap: the reader once looked back over the command at each one (about
         4.5 s on the development machine) and needed the deadline; now each is answered as it is read."""
         repo = _repo(tmp_path / "main")
-        started = time.perf_counter()
-        blocked, err, _ = _guard("git branch -D no-such-branch; echo " + "a (" * 20_000, repo)
-        assert not blocked, err[:200]
-        assert time.perf_counter() - started < 2.0
+
+        def run(size: int) -> None:
+            blocked, err, _ = _guard("git branch -D no-such-branch; echo " + "a (" * size, repo)
+            assert not blocked, err[:200]
+
+        assert_linear(run, 20_000)
 
     def test_a_long_real_line_is_read_in_linear_time(self, tmp_path):
         repo = _repo(tmp_path / "main")
-        started = time.perf_counter()
-        blocked, err, _ = _guard("W" + "a" * 60_000 + "=1; git branch -D no-such-branch", repo)
-        assert not blocked, err[:200]
-        assert time.perf_counter() - started < 2.0
+
+        def run(size: int) -> None:
+            blocked, err, _ = _guard("W" + "a" * size + "=1; git branch -D no-such-branch", repo)
+            assert not blocked, err[:200]
+
+        assert_linear(run, 60_000)
 
 
 # ---------------------------------------------------------------------------
@@ -1830,10 +1854,11 @@ class TestWordsAndHeredocs:
     def test_heredocs_are_read_in_linear_time(self, tmp_path):
         """20,000 heredocs that end and 20,000 that never do, read by the deadline-free pre-scan: each line is
         read once, the line ending a heredoc looked up rather than searched for."""
-        cmd = "cat <<A\nx\nA\n" * 20_000 + "x <<B\n" * 20_000 + "git branch -D topic"
-        started = time.perf_counter()
-        assert wr._tears_down_on(cmd, str(tmp_path))
-        assert time.perf_counter() - started < 2.0
+        def run(size: int) -> None:
+            assert wr._tears_down_on("cat <<A\nx\nA\n" * size + "x <<B\n" * size + "git branch -D topic",
+                                     str(tmp_path))
+
+        assert_linear(run, 20_000)
 
     def test_a_stray_heredoc_mark_is_text(self, tmp_path):
         stray = wr._HEREDOC_MARK + "qnot-hex"

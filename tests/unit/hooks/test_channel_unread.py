@@ -25,6 +25,7 @@ import unicodedata
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
+from testlib import host_stdin
 
 cu = importlib.import_module("aiteam.hooks.channel_unread")
 
@@ -82,25 +83,25 @@ class TestPortFile:
         monkeypatch.delenv("AITEAM_API_URL", raising=False)
         monkeypatch.setenv("AITEAM_DATA_DIR", str(tmp_path))
         (tmp_path / "api_port.txt").write_text("8123")
-        assert cu._get_api_url() == "http://localhost:8123"
+        assert cu._get_api_url() == "http://127.0.0.1:8123"
 
     def test_missing_port_file_falls_back_without_raising(self, monkeypatch, tmp_path):
         monkeypatch.delenv("AITEAM_API_URL", raising=False)
         monkeypatch.setenv("AITEAM_DATA_DIR", str(tmp_path))
-        assert cu._get_api_url() == "http://localhost:8000"
+        assert cu._get_api_url() == "http://127.0.0.1:8000"
 
     def test_missing_data_directory_falls_back_without_raising(self, monkeypatch, tmp_path):
         monkeypatch.delenv("AITEAM_API_URL", raising=False)
         monkeypatch.delenv("AITEAM_DATA_DIR", raising=False)
         monkeypatch.setenv("HOME", str(tmp_path))
-        assert cu._get_api_url() == "http://localhost:8000"
+        assert cu._get_api_url() == "http://127.0.0.1:8000"
         assert list(tmp_path.iterdir()) == [], "resolving the port file created nothing"
 
     def test_garbage_port_file_falls_back_without_raising(self, monkeypatch, tmp_path):
         monkeypatch.delenv("AITEAM_API_URL", raising=False)
         monkeypatch.setenv("AITEAM_DATA_DIR", str(tmp_path))
         (tmp_path / "api_port.txt").write_text("not-a-port")
-        assert cu._get_api_url() == "http://localhost:8000"
+        assert cu._get_api_url() == "http://127.0.0.1:8000"
 
 
 # ── 缺陷 2/3 回归:注入行的内容 ────────────────────────────────
@@ -350,28 +351,23 @@ class TestMainSilence:
 
 class TestPayload:
     def test_broken_stdin_is_tolerated(self, monkeypatch):
-        class _Bad:
+        class _Gone:
             def read(self):
                 raise OSError("stdin gone")
+
+        class _Bad:
+            buffer = _Gone()
 
         monkeypatch.setattr(cu.sys, "stdin", _Bad())
         assert cu._read_payload() == {}
 
     def test_non_json_stdin_is_tolerated(self, monkeypatch):
-        class _Txt:
-            def read(self):
-                return "not json"
-
-        monkeypatch.setattr(cu.sys, "stdin", _Txt())
+        monkeypatch.setattr(cu.sys, "stdin", host_stdin("not json"))
         assert cu._read_payload() == {}
 
     def test_valid_payload_is_parsed(self, monkeypatch):
-        class _Ok:
-            def read(self):
-                return json.dumps({"cwd": "/work"})
-
-        monkeypatch.setattr(cu.sys, "stdin", _Ok())
-        assert cu._read_payload()["cwd"] == "/work"
+        monkeypatch.setattr(cu.sys, "stdin", host_stdin(json.dumps({"cwd": "/工作"}, ensure_ascii=False)))
+        assert cu._read_payload()["cwd"] == "/工作"
 
 
 class TestTimeoutBudget:

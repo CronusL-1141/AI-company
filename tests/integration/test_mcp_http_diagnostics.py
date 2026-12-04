@@ -12,6 +12,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import pytest
 
 from aiteam.diagnostics import flush_diagnostics
+from aiteam.hooks import hook_core
 from aiteam.mcp import _base
 
 
@@ -40,7 +41,6 @@ def http_fixture(monkeypatch, tmp_path):
     monkeypatch.setenv("AITEAM_API_URL", f"http://127.0.0.1:{server.server_port}")
     monkeypatch.setenv("AITEAM_DIAGNOSTICS_DIR", str(tmp_path))
     monkeypatch.setenv("AITEAM_DIAGNOSTICS_ENABLED", "1")
-    monkeypatch.setattr(urllib.request, "_opener", urllib.request.build_opener(urllib.request.ProxyHandler({})))
     try:
         yield tmp_path, server
     finally:
@@ -134,9 +134,10 @@ def test_proxy_502_records_proxy_peer_separately_from_api_destination(http_fixtu
     monkeypatch.setenv("AITEAM_API_URL", "http://os-fixture.invalid:54321")
     monkeypatch.setattr(urllib.request, "proxy_bypass", lambda host: False)
     monkeypatch.setattr(urllib.request, "getproxies", lambda: {"http": proxy_url})
-    monkeypatch.setattr(urllib.request, "_opener", urllib.request.build_opener(
-        urllib.request.ProxyHandler({"http": proxy_url}),
-    ))
+    # open_api builds its opener once per process, from the environment's proxies at that
+    # moment: drop it, so this request's opener reads the proxy above. A host that is not
+    # loopback keeps the proxy (only loopback is reached directly, I30b).
+    monkeypatch.setattr(hook_core, "_API_OPENER", None)
     result = _base._api_call("GET", "/fail?token=query-secret-canary")
     assert result["error"] == "HTTP 502: Bad Gateway"
     records = _records(directory)

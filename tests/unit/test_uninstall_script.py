@@ -7,6 +7,7 @@ autostart helpers that find and stop the API are stubbed.
 
 from __future__ import annotations
 
+import contextlib
 import importlib.util
 import json
 import os
@@ -20,6 +21,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
+from testlib import use_home
 
 from aiteam.mcp import _autostart, _listeners
 
@@ -66,7 +68,7 @@ class FakeSubprocess:
 def home(tmp_path, monkeypatch):
     home = tmp_path / "home"
     (home / ".claude").mkdir(parents=True)
-    monkeypatch.setenv("HOME", str(home))
+    use_home(monkeypatch, home)
     # Blank reads as unset; set (not deleted) so --config-dir's change is undone after the test.
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", "")
     monkeypatch.setenv("AITEAM_DIAGNOSTICS_ENABLED", "0")
@@ -113,10 +115,17 @@ def _run(module, monkeypatch, *argv):
     module.main()
 
 
+@contextlib.contextmanager
+def _db(path: Path):
+    """A connection committed and closed on exit: Windows deletes no folder with an open file in it."""
+    with contextlib.closing(sqlite3.connect(path)) as db, db:
+        yield db
+
+
 def _seed_data(home: Path) -> Path:
     data = home / ".claude" / "data" / "ai-team-os"
     data.mkdir(parents=True)
-    with sqlite3.connect(data / "aiteam.db") as db:
+    with _db(data / "aiteam.db") as db:
         db.execute("create table marker (v text)")
         db.execute("insert into marker values ('keep me')")
     return data
@@ -129,7 +138,7 @@ def test_data_directory_survives_unless_purge_is_asked(uninstall, home, monkeypa
     data = _seed_data(home)
     (home / ".claude" / "hooks" / "ai-team-os").mkdir(parents=True)
     _run(uninstall, monkeypatch, *argv)
-    with sqlite3.connect(data / "aiteam.db") as db:
+    with _db(data / "aiteam.db") as db:
         assert db.execute("select v from marker").fetchone() == ("keep me",)
     assert not (home / ".claude" / "hooks" / "ai-team-os").exists(), "the install surface still goes"
     assert "--purge-data" in capsys.readouterr().out
@@ -151,7 +160,7 @@ def _answer(monkeypatch, reply: str | None) -> list[str]:
 
 def test_purge_data_shows_what_it_deletes_and_deletes_on_confirmation(uninstall, home, monkeypatch, capsys):
     data = _seed_data(home)
-    with sqlite3.connect(data / "aiteam.db") as db:
+    with _db(data / "aiteam.db") as db:
         db.execute("PRAGMA user_version = 7")
     prompts = _answer(monkeypatch, "delete")
     _run(uninstall, monkeypatch, "--purge-data")
@@ -170,7 +179,7 @@ def test_purge_data_without_confirmation_keeps_everything(uninstall, home, monke
     monkeypatch.delenv("XDG_STATE_HOME", raising=False)
     _answer(monkeypatch, reply)
     _run(uninstall, monkeypatch, "--purge-data")
-    with sqlite3.connect(data / "aiteam.db") as db:
+    with _db(data / "aiteam.db") as db:
         assert db.execute("select v from marker").fetchone() == ("keep me",)
     assert state.exists()
     assert "Not confirmed" in capsys.readouterr().out
@@ -190,7 +199,7 @@ def test_purge_data_deletes_the_resolved_directory_and_the_migration_link(uninst
 def test_purge_data_refuses_two_databases(uninstall, home, monkeypatch, capsys):
     data = _seed_data(home)
     (home / ".aiteam").mkdir()
-    with sqlite3.connect(home / ".aiteam" / "aiteam.db") as db:
+    with _db(home / ".aiteam" / "aiteam.db") as db:
         db.execute("create table other (v text)")
     prompts = _answer(monkeypatch, "delete")
     _run(uninstall, monkeypatch, "--purge-data")
@@ -320,7 +329,7 @@ def test_purge_aborts_while_the_api_may_still_run(uninstall, home, fake, api, mo
     with pytest.raises(SystemExit) as exited:
         _run(uninstall, monkeypatch, "--purge-data")
     assert exited.value.code not in (0, None)
-    with sqlite3.connect(data / "aiteam.db") as db:
+    with _db(data / "aiteam.db") as db:
         assert db.execute("select v from marker").fetchone() == ("keep me",)
     assert "Stop the API" in capsys.readouterr().out
 
@@ -346,7 +355,7 @@ def test_purge_requires_a_port_known_to_be_free(uninstall, home, fake, api, monk
     with pytest.raises(SystemExit) as exited:
         _run(uninstall, monkeypatch, "--purge-data")
     assert exited.value.code == 1
-    with sqlite3.connect(data / "aiteam.db") as db:
+    with _db(data / "aiteam.db") as db:
         assert db.execute("select v from marker").fetchone() == ("keep me",)
     out = capsys.readouterr().out
     assert "5151" in out[out.index("[ABORT]"):]
@@ -371,7 +380,7 @@ def test_lsof_that_cannot_answer_stops_the_purge_at_the_final_gate(
     with pytest.raises(SystemExit) as exited:
         _run(uninstall, monkeypatch, "--purge-data")
     assert exited.value.code == 1
-    with sqlite3.connect(data / "aiteam.db") as db:
+    with _db(data / "aiteam.db") as db:
         assert db.execute("select v from marker").fetchone() == ("keep me",)
     out = capsys.readouterr().out
     assert "No process listening" in out and "lsof" in out[out.index("[ABORT]"):]
@@ -395,6 +404,7 @@ def _tcp_row(port: int, inode: int) -> str:
     return f"   0: {word:08X}:{port:04X} 00000000:0000 0A 00000000:00000000 00:00000000 00000000 1000 0 {inode} 1"
 
 
+@pytest.mark.skipif(os.name == "nt", reason="stands in Linux /proc (socket links, uids)")
 def test_final_gate_names_the_listener_seen_before_a_deadline(uninstall, home, fake, api, monkeypatch,
                                                               tmp_path, capsys):
     """Linux: the gate's lookup finds PID 4242 on the port, then runs past its

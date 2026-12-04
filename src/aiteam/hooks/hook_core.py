@@ -4,26 +4,28 @@
 Most blocks below are **verbatim** extractions from ``plugin/hooks/send_event.py``
 (the frozen Claude Code entry): the size-guard constants, ``_trim_payload`` and
 ``_get_api_url`` (``AITEAM_API_URL``, then the port file found through the path
-section, then 8000).
+section, then the default port, at the address the path section spells).
 ``post_event`` is the POST-and-record tail of ``main()`` (its fallback branch,
 :274-293) lifted into a function that takes its API URL instead of reading a
-module global. ``classify_post_failure`` is a verbatim copy of the one in
+module global, and opens through ``open_api``. ``classify_post_failure`` is a verbatim copy of the one in
 ``hook_delivery.py``, the CC delivery module; ``post_event_detailed`` returns its
 class so a harness can record why a POST failed without parsing stderr.
 
 WHY THE DUPLICATION IS DELIBERATE - DO NOT "DE-DUPLICATE"
 --------------------------------------------------------
 ``send_event.py`` imports only the path section of this module (``api_port_file``,
-``cc_config_dir`` and ``DataDirMissing``), so the frozen entry and every other hook
-resolve the data and config directories from one definition
-(docs/config-dir-compat-design.md). Everything else it keeps as its own verbatim
-copy, for two reasons:
+``cc_config_dir``, ``DataDirMissing``, ``DEFAULT_API_PORT`` and ``api_url_for``), so
+the frozen entry and every other hook resolve the data and config directories and
+the API's address from one definition (docs/config-dir-compat-design.md, I30b).
+Requests to the API go through ``open_api`` / ``api_opener`` in the same section
+(I30b too: a loopback host is reached directly, never through a proxy).
+Everything else it keeps as its own verbatim copy, for two reasons:
 
 1. **The CC entry is frozen.** ``scripts/hook_entry_freeze.json`` pins the sha256
    of ``plugin/hooks/send_event.py``; a machine check fails if it moves, so every
    change to it is a deliberate unfreeze with a recomputed golden. Importing more
    of this module would widen what the frozen file silently depends on; the
-   equivalence tests pin the imported names to those three. The freeze is what
+   equivalence tests pin the imported names to those five. The freeze is what
    lets the Codex work claim CC is untouched - a claim no diff review can make as
    cheaply.
 2. **The Codex adapter needs the same core.** Its own entry script reuses these
@@ -40,9 +42,10 @@ This file is also kept byte-identical across its copies (``plugin/hooks/`` and
 the same rule that governs every other hook script in this repository.
 
 Three blocks are not extractions. The path section resolves the OS data
-directory, the Claude Code config folder and the Codex home; it is the only
-place in the repository that spells those locations (I30), and package code
-reads it through ``aiteam.paths``. ``InvocationAudit`` is shared by the unread
+directory, the Claude Code config folder and the Codex home, and holds the
+address clients reach the API at and the opener they reach it through; it is the
+only place in the repository that spells those locations (I30, I30b), and package
+code reads it through ``aiteam.paths``. ``InvocationAudit`` is shared by the unread
 entries with an explicit host so their state directories stay separate, and
 ``_sanitize_inline``, the single cleaner every
 hook applies to text other people wrote (channel messages, memories, briefings,
@@ -66,6 +69,7 @@ from any Python environment.
 
 import errno
 import http.client
+import ipaddress
 import json
 import os
 import sys
@@ -87,7 +91,7 @@ from typing import NamedTuple
 # * the Codex home: per install (CODEX_HOME, else the default).
 # These constants are the only spellings of those locations in the repository
 # (I30); everything else derives from them. Nothing here creates, moves or caches
-# anything: a hook is a short process, and the API resolves the data directory once
+# a location: a hook is a short process, and the API resolves the data directory once
 # at startup and the config folder per request. Only installers create the data
 # directory (the list is in aiteam.paths).
 # ---------------------------------------------------------------------------
@@ -594,9 +598,21 @@ def _process_alive(pid: int) -> bool:
     return True
 
 
+# The API listens on this address only, and clients spell it here and nowhere else
+# (I30b). "localhost" lets the resolver choose, and Windows answers ::1 first: every
+# call waited about 2s for that refusal (docs/atomic-install-design.md §8 item 32).
+API_HOST = "127.0.0.1"
+DEFAULT_API_PORT = 8000
+
+
 def api_port_file() -> Path:
     """The file the API writes its port to; raises ``DataDirMissing`` like ``os_data_dir``."""
     return os_data_dir() / "api_port.txt"
+
+
+def api_url_for(port: int) -> str:
+    """The base URL of the API on this machine at ``port``."""
+    return f"http://{API_HOST}:{port}"
 
 
 def _get_api_url() -> str:
@@ -606,9 +622,58 @@ def _get_api_url() -> str:
         return env_url
     try:
         port = int(api_port_file().read_text().strip())
-        return f"http://localhost:{port}"
     except (DataDirMissing, OSError, ValueError):
-        return "http://localhost:8000"
+        port = DEFAULT_API_PORT
+    return api_url_for(port)
+
+
+def is_loopback_host(host: str | None) -> bool:
+    """Whether ``host`` names this machine: 127.0.0.0/8, ::1 or localhost.
+
+    Judged on the normalised name (lower case, no trailing dot, no IPv6 brackets), so
+    "LOCALHOST.", "[::1]" and "127.0.0.10" are loopback and "localhost.example.com"
+    is not. The API opener and the test suite's guard both ask this one function.
+    """
+    name = (host or "").lower().rstrip(".").removeprefix("[").removesuffix("]")
+    if name == "localhost":
+        return True
+    try:
+        address = ipaddress.ip_address(name)
+    except ValueError:
+        return False
+    return (getattr(address, "ipv4_mapped", None) or address).is_loopback
+
+
+class _LoopbackDirectProxyHandler(urllib.request.ProxyHandler):
+    """The environment's proxies, except for a loopback host, which is reached directly."""
+
+    def proxy_open(self, req, proxy, kind):
+        if is_loopback_host(urllib.parse.urlsplit(req.full_url).hostname):
+            return None
+        return super().proxy_open(req, proxy, kind)
+
+
+def api_opener(*handlers) -> urllib.request.OpenerDirector:
+    """A urllib opener for requests to the API, with ``handlers`` added.
+
+    A loopback host is reached directly whatever HTTP_PROXY and NO_PROXY say, an
+    explicit AITEAM_API_URL included (curl has done the same since 7.86): a proxy
+    cannot reach this machine's loopback, or reaches it the long way with the request
+    body in hand. NO_PROXY=localhost alone does not cover 127.0.0.1. Other hosts keep
+    the environment's proxies.
+    """
+    return urllib.request.build_opener(_LoopbackDirectProxyHandler(), *handlers)
+
+
+_API_OPENER: urllib.request.OpenerDirector | None = None
+
+
+def open_api(request: urllib.request.Request | str, timeout: float):
+    """``urlopen`` for a request to the API, through ``api_opener`` (built once, like urlopen's)."""
+    global _API_OPENER
+    if _API_OPENER is None:
+        _API_OPENER = api_opener()
+    return _API_OPENER.open(request, timeout=timeout)
 
 
 MAX_FIELD_LEN = 500
@@ -869,7 +934,7 @@ def post_event_detailed(
             method="POST",
         )
 
-        with urllib.request.urlopen(req, timeout=1.5) as resp:
+        with open_api(req, 1.5) as resp:
             resp.read()  # Consume response without output - decisions handled by workflow_reminder.py
         return HookPostState.POSTED, "posted"
 
@@ -958,7 +1023,7 @@ def fetch_direction_memories(api_url: str, *, project_id: str = "", project_dir:
             request.add_header("X-Project-Id", project_id)
         elif project_dir:
             request.add_header("X-Project-Dir", urllib.parse.quote(project_dir, safe="/:.-_\\"))
-        with urllib.request.urlopen(request, timeout=timeout) as response:
+        with open_api(request, timeout) as response:
             document = json.loads(response.read().decode("utf-8"))
         items = document.get("data") if isinstance(document, dict) else None
         if not isinstance(items, list):

@@ -36,8 +36,9 @@ _REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(_REPO_ROOT, "src"))
 
 from aiteam.hooks.deep_review_link import _build_link_payload  # noqa: E402
+from aiteam.paths import DEFAULT_API_PORT, api_url_for  # noqa: E402
 
-DEFAULT_API = "http://127.0.0.1:8000"
+DEFAULT_API = api_url_for(DEFAULT_API_PORT)
 DEFAULT_DB = os.path.expanduser(
     "~/.claude/data/ai-team-os/aiteam.db"
 )

@@ -7,18 +7,13 @@ import sys
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-# ---------------------------------------------------------------------------
-# Helpers to import bootstrap without triggering module-level side-effects
-# ---------------------------------------------------------------------------
 
-def _import_bootstrap():
-    """Import session_bootstrap with API calls patched out."""
-    with patch("urllib.request.urlopen"):
-        import importlib
+def _fresh_bootstrap():
+    """session_bootstrap, reloaded; its requests go through ``_open_api``, stubbed per test."""
+    import importlib
 
-        import aiteam.hooks.session_bootstrap as mod
-        importlib.reload(mod)
-        return mod
+    import aiteam.hooks.session_bootstrap as mod
+    return importlib.reload(mod)
 
 
 # ---------------------------------------------------------------------------
@@ -40,25 +35,17 @@ def _notice():
 class TestLocate:
     """The production resolve response (ContextResolveResponse) is flat: project_id and project_name."""
 
-    def _make_module(self):
-        with patch("urllib.request.urlopen"):
-            import importlib
-
-            import aiteam.hooks.session_bootstrap as mod
-            importlib.reload(mod)
-            return mod
-
     def test_registered_project_via_context_resolve(self, tmp_path):
-        mod = self._make_module()
-        with patch("urllib.request.urlopen", return_value=_answer(
+        mod = _fresh_bootstrap()
+        with patch.object(mod, "_open_api", return_value=_answer(
                 {"project_id": "abc123", "project_name": "Test Project", "root_path": "/x", "created": False})):
             place, result = mod.locate(_notice(), str(tmp_path))
         assert (place.project_id, place.project_name, place.dismissed) == ("abc123", "Test Project", False)
         assert result == _notice().FETCHED
 
     def test_an_answered_empty_project_id_is_unregistered(self, tmp_path):
-        mod = self._make_module()
-        with patch("urllib.request.urlopen", return_value=_answer(
+        mod = _fresh_bootstrap()
+        with patch.object(mod, "_open_api", return_value=_answer(
                 {"project_id": "", "project_name": "", "root_path": "", "created": False})):
             place, _ = mod.locate(_notice(), str(tmp_path))
         assert place is not None and place.project_id == ""
@@ -69,13 +56,13 @@ class TestLocate:
         # (aiteam.paths), so point HOME at tmp_path, which has one.
         monkeypatch.setenv("HOME", str(tmp_path))
         monkeypatch.delenv("AITEAM_DATA_DIR", raising=False)
-        mod = self._make_module()
+        mod = _fresh_bootstrap()
         cwd = str(tmp_path)
         cwd_norm = str(Path(cwd).resolve()).replace("\\", "/").lower()
         dismissed_file = tmp_path / ".aiteam" / "dismissed_projects.json"
         dismissed_file.parent.mkdir(parents=True, exist_ok=True)
         dismissed_file.write_text(json.dumps({"dismissed": [cwd_norm]}), encoding="utf-8")
-        with patch("urllib.request.urlopen", return_value=_answer({"project_id": "", "project_name": ""})):
+        with patch.object(mod, "_open_api", return_value=_answer({"project_id": "", "project_name": ""})):
             place, _ = mod.locate(_notice(), cwd)
         assert place.dismissed is True
 
@@ -83,16 +70,16 @@ class TestLocate:
         """Refused (retried once), timed out, or a body without project_id: no place, never "not registered"."""
         import urllib.error
 
-        mod = self._make_module()
+        mod = _fresh_bootstrap()
         notice = _notice()
         refused = urllib.error.URLError(ConnectionRefusedError(61, "refused"))
-        with patch("urllib.request.urlopen", side_effect=refused) as opened, patch("time.sleep"):
+        with patch.object(mod, "_open_api", side_effect=refused) as opened, patch("time.sleep"):
             assert mod.locate(notice, str(tmp_path)) == (None, notice.REFUSED)
         assert opened.call_count == 2, "a restarting API refuses for a moment: one retry"
-        with patch("urllib.request.urlopen", side_effect=TimeoutError()) as opened:
+        with patch.object(mod, "_open_api", side_effect=TimeoutError()) as opened:
             assert mod.locate(notice, str(tmp_path)) == (None, notice.ERROR)
         assert opened.call_count == 1, "a timeout is not retried: the hook's budget is spent"
-        with patch("urllib.request.urlopen", return_value=_answer({"detail": "busy"})):
+        with patch.object(mod, "_open_api", return_value=_answer({"detail": "busy"})):
             assert mod.locate(notice, str(tmp_path)) == (None, notice.ERROR)
 
 
@@ -104,11 +91,7 @@ class TestBriefRegistrationSection:
     """A start's brief shows the registration prompt only in an unregistered, undismissed directory."""
 
     def _brief(self, *, is_registered, is_dismissed) -> str:
-        with patch("urllib.request.urlopen"):
-            import importlib
-
-            import aiteam.hooks.session_bootstrap as mod
-            importlib.reload(mod)
+        mod = _fresh_bootstrap()
         place = mod._Place("/tmp/test-project", "p-registered" if is_registered else "",
                            "registered" if is_registered else "", is_dismissed)
         return mod.brief_text(_notice(), place, _notice().WHOLE, [], None, source="startup")
