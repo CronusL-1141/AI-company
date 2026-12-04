@@ -1,0 +1,77 @@
+name: Release
+
+# Creates the GitHub Release entry when a v* tag reaches the public repository.
+#
+# The user still pushes the tag by hand; that push is the one button that publishes.
+# No tag push, no release. The private repository never has Release entries, and a
+# public fork with Actions on must not publish one of its own for a v* tag pushed to it,
+# so the job runs in the public, non-fork repository only. GitHub creates no push event
+# when more than three tags are pushed at once, so release tags go up one at a time.
+#
+# Body: the CHANGELOG.md section of that version, sliced verbatim by
+# scripts/release_notes.py (the same bytes its person-run mode writes).
+# Title: the first line of the annotated tag message, "vX.Y.Z - <English subtitle>".
+# A lightweight tag, an empty message or an em dash in the message fails the run;
+# there is no default title.
+#
+# Re-runs are idempotent: an existing entry with the same body passes, one with a
+# different body fails. On this runner a failure only reports what differs and points to
+# step 10 of the release checklist (os-release), where the cases and who runs each fix
+# are defined; no command printed here names a file of this runner.
+#
+# Every write to GitHub is the user's, a rerun of this workflow included (a rerun publishes).
+#
+# First real end-to-end run: the v1.18.0 tag push. Confirm it with
+# `python3 scripts/release_notes.py --check 1.18.0`.
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: ${{ !github.event.repository.private && !github.event.repository.fork }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      TAG: ${{ github.ref_name }}
+      REPO: ${{ github.repository }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+
+      # checkout v4 fetches a tag push as +<commit>:refs/tags/<tag>, a lightweight ref
+      # with no message to read the title from. Fetch the tag object itself.
+      - name: Fetch the annotated tag object
+        run: git fetch --force --no-tags origin "refs/tags/$TAG:refs/tags/$TAG"
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # Offline checks (section present and non-empty, the five I2 version sites equal
+      # the tag, the annotated tag and its title), the notes file, then the online entry:
+      # writes action=create|exists, title and notes_file to $GITHUB_OUTPUT.
+      - name: Check the tag and prepare the notes
+        id: prepare
+        run: python scripts/release_notes.py "$TAG" --repo "$REPO" --workflow-output "$GITHUB_OUTPUT"
+
+      - name: Create the release entry
+        if: steps.prepare.outputs.action == 'create'
+        env:
+          TITLE: ${{ steps.prepare.outputs.title }}
+          NOTES_FILE: ${{ steps.prepare.outputs.notes_file }}
+        run: gh release create "$TAG" --repo "$REPO" --verify-tag --title "$TITLE" --notes-file "$NOTES_FILE"
+
+      # The same check the release checklist runs at step 10: body byte for byte and the
+      # latest badge. --in-workflow: report only, the fix is made on the user's machine.
+      - name: Check the entry online
+        run: python scripts/release_notes.py --check "$TAG" --repo "$REPO" --in-workflow
