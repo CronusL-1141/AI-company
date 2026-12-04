@@ -13,7 +13,7 @@ AI Team OS is a shared operating layer for **Claude Code and Codex**. Keep tasks
 
 <!-- Keep the Codex compatibility note above across releases. For each release, replace the current-release announcement with that version's verified summary. Keep historical details in CHANGELOG.md. -->
 
-> ⚡ **v1.17.1 - Source install fixed on Homebrew and Debian/Ubuntu system Python.** On a Python marked as externally managed (PEP 668), a fresh `python3 install.py` used to report success without installing the `aiteam` package, so the MCP server could not start. The installer now retries past the refusal and checks the package the way the MCP server loads it; updates also refresh pip's record and the `aiteam` command. Nothing else changed since v1.17.0, which brought feedback straight to GitHub and opt-in multi-host sync; see the changelog.
+> ⚡ **v1.18.0 - Hook updates in one step, agent templates by kind of work, and the source install on Windows.** An update writes a whole hook version and switches to it at once, and `python3 install.py --rollback` switches back. Agent templates go from 25 to 8, and a project can fill their slots and compose its own versions. Session start briefs are shorter, Codex main sessions get direction memories, and a new Session lanes page shows each session's agents over time. On Windows the source install now installs, updates, rolls back and runs its hooks, checked in CI along with Linux and macOS, and requests to the API on this machine go to `127.0.0.1` directly, never through a proxy. Some behavior changed; see the changelog.
 >
 > Full version history: [CHANGELOG.md](CHANGELOG.md)
 

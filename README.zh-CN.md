@@ -13,7 +13,7 @@ AI Team OS 是 **Claude Code 与 Codex 共享的工作底座**。任务、项目
 
 <!-- 上方 Codex 兼容说明跨版本保留。每次发版时，用该版本已核验的摘要整体替换当前公告；历史细节保留在 CHANGELOG.zh-CN.md。 -->
 
-> ⚡ **v1.17.1 — 修好 Homebrew 与 Debian/Ubuntu 系统 Python 上的源码安装。** 在带 PEP 668 外部管理标记的 Python 上，以前的 `python3 install.py` 没装上 `aiteam` 包也会报告安装完成，MCP 服务因此起不来。现在安装器会越过这一拒绝自动重试，并按 MCP 服务的加载方式核对包；更新时也会刷新 pip 的安装记录与 `aiteam` 命令。除此之外与 v1.17.0 相同（反馈直达 GitHub、可选的多机同步），详见更新日志。
+> ⚡ **v1.18.0 — hook 一步更新、按工作形态组织的 Agent 模板、Windows 上的源码安装。** 更新先写好一整套 hook 版本再一次切换过去，`python3 install.py --rollback` 可以切回。Agent 模板由 25 个收为 8 个，项目可以填写槽位、合成自己的版本。会话启动简报更短，Codex 主会话会收到方向记忆，新的「会话泳道」页面按时间展示一个会话里的各个 agent。Windows 上的源码安装现在能安装、更新、回退并运行 hook，与 Linux、macOS 一起在 CI 里验收；访问本机 API 的请求发往 `127.0.0.1` 并一律直连，从不经过代理。部分行为有变化，详见更新日志。
 >
 > 完整版本历史：[CHANGELOG.zh-CN.md](CHANGELOG.zh-CN.md)
 
