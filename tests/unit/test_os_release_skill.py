@@ -1,9 +1,10 @@
 """The release checklist names the objects frozen at steps 7 and 8 in every step after them.
 
-Between the commit and the public push the user pushes, CI runs and a tag is
-cut, often from other shells and while other commits land; a command that says
-HEAD, a branch name or a local tag name there can push, check or tag a
-different object.
+Between the commit and the public push a full run on a test machine is made, a tag
+is cut and the user pushes, often from other shells and while other commits land; a
+command that says HEAD, a branch name or a local tag name there can push, check or
+tag a different object. The full CI matrix runs on the public push, and the
+after-release check reads its verdict for the frozen commit.
 """
 
 import re
@@ -90,7 +91,10 @@ def test_public_tag_waits_for_the_public_branch():
 
 
 def test_ci_is_read_for_the_frozen_sha_one_workflow_at_a_time():
-    queries = [command for command in _commands("7b") if command.startswith("gh run list")]
+    """Since 2026-12-03 (task b30989d3) the release gate is the public push: step 11
+    reads that run's verdict, every master-push workflow on its own."""
+    assert any('REPO=$(git remote get-url public)' in line for line in _lines("11")), _lines("11")
+    queries = [command for command in _commands("11") if command.startswith("gh run list")]
     workflows = [re.search(r'-w ("[^"]+"|\S+)', query) for query in queries]
     assert queries and all(workflows), queries
     queried = {workflow.group(1).strip('"') for workflow in workflows}

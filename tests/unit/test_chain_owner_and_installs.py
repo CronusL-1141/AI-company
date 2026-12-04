@@ -18,6 +18,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from testlib import use_home
 
 from aiteam import paths
 from aiteam.hooks import hook_core, hook_versions
@@ -32,7 +33,7 @@ USERS_OWN = '"/py" "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/hooks/ai-team-os/mail_re
 def home(tmp_path, monkeypatch):
     path = tmp_path / "home"
     (path / ".aiteam").mkdir(parents=True)
-    monkeypatch.setenv("HOME", str(path))
+    use_home(monkeypatch, path)
     monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
     monkeypatch.delenv("AITEAM_DATA_DIR", raising=False)
     return path

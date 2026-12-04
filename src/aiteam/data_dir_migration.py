@@ -518,9 +518,19 @@ def _lsof() -> str | None:
     return None
 
 
-def port_open(port: int, host: str = "127.0.0.1") -> bool:
+def _api_url(port: int) -> str:
+    """The API on this machine at *port* (aiteam.paths, I30b); imported when used."""
+    from aiteam.paths import api_url_for
+
+    return api_url_for(port)
+
+
+def port_open(port: int) -> bool:
+    """Whether something accepts connections on *port* at the API's address."""
+    from aiteam.paths import API_HOST
+
     try:
-        with socket.create_connection((host, port), timeout=0.5):
+        with socket.create_connection((API_HOST, port), timeout=0.5):
             return True
     except OSError:
         return False
@@ -723,10 +733,10 @@ def start_api_default(port: int) -> dict[str, Any]:
 
 
 def _http_json(port: int, path: str, timeout: float) -> Any:
-    # Loopback only: never route through a proxy configured in the environment.
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    from aiteam.paths import open_api  # loopback, never through a proxy (I30b)
+
     try:
-        with opener.open(f"http://127.0.0.1:{port}{path}", timeout=timeout) as response:
+        with open_api(f"{_api_url(port)}{path}", timeout) as response:
             return json.loads(response.read().decode("utf-8"))
     except (OSError, ValueError):
         return None
@@ -1676,12 +1686,13 @@ def record_consent(result: MigrationResult, quote: str, *, resolve: Callable[[],
         return "none"
     port = read_api_port(data_dir)
     if port is not None:
-        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-        request = urllib.request.Request(f"http://127.0.0.1:{port}/api/notices/consent",
+        from aiteam.paths import open_api  # loopback, never through a proxy (I30b)
+
+        request = urllib.request.Request(f"{_api_url(port)}/api/notices/consent",
                                          data=json.dumps(record).encode("utf-8"), method="POST",
                                          headers={"Content-Type": "application/json"})
         try:
-            with opener.open(request, timeout=5) as response:
+            with open_api(request, 5) as response:
                 if response.status == 200:
                     return "api"
         except OSError:

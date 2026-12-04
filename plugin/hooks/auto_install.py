@@ -521,7 +521,7 @@ def _sync_and_check(notice, plugin_ver, state: dict):
 
 def _read_payload() -> dict:
     try:
-        raw = sys.stdin.read()
+        raw = sys.stdin.buffer.read().decode("utf-8")  # the host sends UTF-8; Windows' default is the ANSI code page
         payload = json.loads(raw) if raw and raw.strip() else {}
     except Exception:
         payload = {}

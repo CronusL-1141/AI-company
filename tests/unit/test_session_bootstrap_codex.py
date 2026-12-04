@@ -6,7 +6,6 @@ import importlib.util
 import io
 import json
 import sys
-import urllib.request
 from pathlib import Path
 
 import pytest
@@ -155,7 +154,7 @@ def test_child_keeps_model_index_without_claiming_leader_notices(setup, monkeypa
 
 
 class _Answer(io.BytesIO):
-    """An HTTP answer as urlopen hands it over (a context manager to read)."""
+    """An HTTP answer as open_api hands it over (a context manager to read)."""
 
 
 def test_the_brief_asks_where_the_ledger_asks(setup, monkeypatch, capsys):
@@ -174,7 +173,7 @@ def test_the_brief_asks_where_the_ledger_asks(setup, monkeypatch, capsys):
         return _Answer(json.dumps(found).encode("utf-8"))
 
     monkeypatch.delenv("AITEAM_API_URL", raising=False)
-    monkeypatch.setattr(urllib.request, "urlopen", answer)
+    monkeypatch.setattr(notice._core(), "open_api", answer)  # the resolve and the memories both open here
     monkeypatch.setattr(notice, "fetch_pending", lambda *args, **kwargs: None)
     monkeypatch.setattr(notice, "last_failure", lambda: "error")  # no ledger answer: the start locates itself
     _run(module, monkeypatch, capsys, source="startup", session_id="s-where", cwd="/w")
@@ -186,11 +185,11 @@ def test_health_probe_accepts_non_ascii_cwd_without_project_header(monkeypatch):
     module = _module()
     monkeypatch.setattr(module, "_api_url", lambda: "http://127.0.0.1:9")
     observed = []
-    def open_request(request, **kwargs):
+    def open_request(request, timeout=None):
         observed.append(request)
         for value in request.headers.values():
             value.encode("latin-1")
         return io.BytesIO(b'{"status":"ok"}')
-    monkeypatch.setattr(module.urllib.request, "urlopen", open_request)
+    monkeypatch.setattr(module._hook_core(), "open_api", open_request)
     assert "API 可达" in module._context({"cwd": "/tmp/中文项目"})
     assert observed[0].headers == {}

@@ -117,7 +117,9 @@ def _request(url: str, deadline: float, payload: dict | None = None) -> dict:
         url, data=body, headers={"Content-Type": "application/json"},
         method="GET" if payload is None else "POST",
     )
-    with urllib.request.urlopen(request, timeout=remaining) as response:
+    from hook_core import open_api
+
+    with open_api(request, remaining) as response:
         raw = response.read(MAX_RESPONSE_BYTES + 1)
     if time.monotonic() > deadline:
         raise NotificationError("http_deadline_exceeded")

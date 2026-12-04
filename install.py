@@ -62,6 +62,23 @@ def _config_dir() -> Path:
     return _hook_core().cc_config_dir()
 
 
+def utf8_output() -> None:
+    """Print UTF-8 whatever the console: a pipe on Windows defaults to the ANSI code page, which has no Chinese.
+
+    A path or a message it cannot encode would otherwise end the run with a traceback
+    halfway through (Claude Code's own shell runs the installer through a pipe).
+    """
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
+
+
+# From the moment this file is loaded: it runs as the installer, or an updater loads it (this
+# release's, or an earlier one's that has just pulled it and prints through its functions),
+# or the uninstaller does.
+utf8_output()
+
+
 def apply_config_dir(config_dir: str | None) -> None:
     """``--config-dir``: install into this Claude Code config folder instead of the session's.
 
@@ -1311,7 +1328,7 @@ def main():
         # Delegate to the dedicated update script
         update_script = Path(__file__).resolve().parent / "scripts" / "update.py"
         if not update_script.exists():
-            print("[FAIL] scripts/update.py not found — cannot run update")
+            print("[FAIL] scripts/update.py not found - cannot run update")
             sys.exit(1)
         import importlib.util
         spec = importlib.util.spec_from_file_location("update_module", update_script)
@@ -1342,7 +1359,7 @@ def main():
         result = subprocess.run(["node", "--version"], capture_output=True, text=True)
         print(f"[OK] Node.js {result.stdout.strip()}")
     else:
-        print("[WARN] Node.js/npm not found — Dashboard build will be skipped")
+        print("[WARN] Node.js/npm not found - Dashboard build will be skipped")
         print("       Dashboard is optional; core functionality is unaffected")
 
     print()
@@ -1417,7 +1434,7 @@ def main():
     print("    Verify: run /mcp in Claude Code and check ai-team-os tools are mounted.")
     print()
     print("  Step 2 - Verify the API is running:")
-    print("    curl http://localhost:8000/api/health")
+    print(f"    curl {_hook_core()._get_api_url()}/api/health")
     print("    Expected: {\"status\": \"ok\"}")
     print()
     if dashboard_dir.exists() and has_node:

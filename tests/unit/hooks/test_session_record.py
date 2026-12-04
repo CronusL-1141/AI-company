@@ -490,6 +490,8 @@ def test_a_write_over_a_record_that_changed_since_it_was_read_is_refused(un):
     assert un._replace_if_unchanged(path, {"v": 2, "fresh": True}, un._read_brief(path)[1])
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Windows has no flock: the compare and the rename run unlocked there "
+                    "(a residual risk named in user_notice._replace_if_unchanged)")
 def test_sixty_four_writers_lose_no_reported_write(un):
     """§10.3.9: under 64 writers the record stays one whole v2 record holding every write reported done.
 

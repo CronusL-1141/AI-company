@@ -5,8 +5,10 @@ from pathlib import Path
 
 import requests
 
+from aiteam.paths import DEFAULT_API_PORT, api_url_for
+
 REPORTS_DIR = Path.home() / ".claude" / "data" / "ai-team-os" / "reports"
-API_BASE = "http://localhost:8000"
+API_BASE = api_url_for(DEFAULT_API_PORT)
 
 
 def parse_frontmatter(text: str) -> tuple[dict, str]:

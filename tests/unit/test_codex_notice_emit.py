@@ -86,7 +86,7 @@ def test_ansi_removed_without_losing_delivery(capsys):
 def test_invalid_pending_response_preserves_import_offset_and_fallback(monkeypatch, document):
     notice = sys.modules["user_notice"]
     notice.record_local("codex", "emitted", delivery_ids=["previous"])
-    monkeypatch.setattr("urllib.request.urlopen", lambda *a, **k: io.BytesIO(json.dumps(document).encode()))
+    monkeypatch.setattr(notice, "open_api", lambda *a, **k: io.BytesIO(json.dumps(document).encode()))
     assert notice.fetch_pending("codex", "UserPromptSubmit", "", {"session_id": "s"}, timeout=1) is None
     assert notice.last_failure() == "error"
     assert not notice._offset_path("codex").exists()

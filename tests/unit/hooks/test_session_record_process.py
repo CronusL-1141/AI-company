@@ -22,7 +22,17 @@ import pytest
 
 from aiteam.api.routes.context import ContextResolveResponse
 
-from ._notice_fakes import PLUGIN_HOOKS, REFUSED_URL, ROOT, FakeApi, data_dir, hook_env, output, run_hook
+from ._notice_fakes import (
+    PLUGIN_HOOKS,
+    REFUSAL_IS_SLOW,
+    REFUSED_URL,
+    ROOT,
+    FakeApi,
+    data_dir,
+    hook_env,
+    output,
+    run_hook,
+)
 
 CODEX = "../harness/codex/hooks/"
 MEMORY = "PROCESS-DIRECTION-MEMORY"
@@ -109,7 +119,9 @@ EXPECTED = {
 }
 
 
-@pytest.mark.parametrize(("path", "item"), list(EXPECTED), ids=[f"{p}-{i}" for p, i in EXPECTED])
+@pytest.mark.parametrize(("path", "item"), [
+    pytest.param(path, item, id=f"{path}-{item}", marks=[REFUSAL_IS_SLOW] if item == "refused" else [])
+    for path, item in EXPECTED])
 def test_each_path_meets_each_request_failing_once(home, path, item):
     host = path.split("-")[0]
     session = f"{path}-{item}"
@@ -143,7 +155,8 @@ def test_a_start_and_a_prompt_at_once_leave_one_whole_record(home, host):
         _serve(api, home)
         env = hook_env(home, api.url)
         runs = [subprocess.Popen([sys.executable, str(PLUGIN_HOOKS / script), *argv], stdin=subprocess.PIPE,
-                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env, cwd=home)
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8",
+                                 env=env, cwd=home)
                 for script, argv in ((start_script, start_argv), (prompt_script, prompt_argv))]
         for run, fields in zip(runs, (start_fields, prompt_fields), strict=True):
             run.stdin.write(json.dumps({"session_id": "turn", "cwd": str(home), **fields}))

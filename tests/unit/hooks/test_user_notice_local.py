@@ -15,14 +15,15 @@ import threading
 import time
 
 import pytest
+from testlib import use_home
 
-from ._notice_fakes import REFUSED_URL, FakeApi
+from ._notice_fakes import REFUSAL_IS_SLOW, REFUSED_URL, FakeApi
 
 
 @pytest.fixture()
 def un(tmp_path, monkeypatch):
     module = sys.modules["user_notice"]
-    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    use_home(monkeypatch, tmp_path / "home")
     monkeypatch.setenv("LC_ALL", "zh_CN.UTF-8")
     monkeypatch.delenv("CLAUDE_CODE_ENTRYPOINT", raising=False)
     monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
@@ -44,6 +45,8 @@ def test_record_is_one_small_line_with_identity(un):
     assert raw.count(b"\n") == 1 and len(raw) <= 1025
 
 
+@pytest.mark.skipif(os.name == "nt", reason="O_APPEND in the Windows C runtime is a seek then a write, not one "
+                    "atomic append: concurrent records can overwrite each other there (residual risk)")
 def test_concurrent_appends_never_interleave(un):
     """48 writers at once: every line stays a whole JSON object (O_APPEND, one write each)."""
     barrier = threading.Barrier(48)
@@ -271,7 +274,7 @@ def test_rotation_keeps_every_record_importable(un, monkeypatch):
 
 
 @pytest.mark.parametrize(("setup", "reason"), [
-    pytest.param("refused", "unreachable", id="refused"),
+    pytest.param("refused", "unreachable", id="refused", marks=REFUSAL_IS_SLOW),
     pytest.param("404", "unsupported", id="old-api"),
     pytest.param("405", "unsupported", id="method"),
     pytest.param("500", "error", id="fault"),
@@ -325,13 +328,13 @@ def test_api_url_honours_the_environment_and_port_file(tmp_path, monkeypatch):
     spec = importlib.util.spec_from_file_location("user_notice_fresh", PLUGIN_HOOKS / "user_notice.py")
     fresh = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(fresh)
-    monkeypatch.setenv("HOME", str(tmp_path))
+    use_home(monkeypatch, tmp_path)
     monkeypatch.delenv("AITEAM_API_URL", raising=False)
-    assert fresh.api_url() == "http://localhost:8000"
+    assert fresh.api_url() == "http://127.0.0.1:8000"
     port_file = tmp_path / ".aiteam" / "api_port.txt"
     port_file.parent.mkdir(parents=True)
     port_file.write_text("8123\n")
-    assert fresh.api_url() == "http://localhost:8123"
+    assert fresh.api_url() == "http://127.0.0.1:8123"
     monkeypatch.setenv("AITEAM_API_URL", "http://127.0.0.1:18731/")
     assert fresh.api_url() == "http://127.0.0.1:18731"
     assert os.environ["AITEAM_API_URL"].endswith("/")

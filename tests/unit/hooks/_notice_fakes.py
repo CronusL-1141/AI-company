@@ -18,7 +18,9 @@ from collections.abc import Callable
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+import pytest
 from pydantic import ValidationError
+from testlib import home_env
 
 import aiteam
 from aiteam.types import PendingRequest, PendingResponse
@@ -26,6 +28,9 @@ from aiteam.types import PendingRequest, PendingResponse
 ROOT = Path(__file__).resolve().parents[3]
 PLUGIN_HOOKS = ROOT / "plugin" / "hooks"
 REFUSED_URL = "http://127.0.0.1:9"
+#: Windows retries a refused loopback connection for about two seconds, so there an API that is
+#: not running answers like one that timed out (a residual risk, docs/atomic-install-design.md §8).
+REFUSAL_IS_SLOW = pytest.mark.skipif(os.name == "nt", reason="a refused loopback connection takes ~2 s on Windows")
 
 
 class FakeApi:
@@ -130,7 +135,8 @@ def hook_env(home: Path, api_url: str = REFUSED_URL, *, language: str = "zh_CN.U
            if key not in ("CLAUDE_PLUGIN_ROOT", "CLAUDE_CONFIG_DIR", "CLAUDE_CODE_ENTRYPOINT",
                           "LANG", "LANGUAGE", "LC_ALL", "LC_MESSAGES", "AITEAM_API_URL",
                           "XDG_STATE_HOME", "AITEAM_UNREAD_AUDIT_PATH")}
-    env.update(HOME=str(home), AITEAM_API_URL=api_url, LC_ALL=language, PYTHONDONTWRITEBYTECODE="1")
+    env.update(home_env(home))
+    env.update(AITEAM_API_URL=api_url, LC_ALL=language, PYTHONDONTWRITEBYTECODE="1")
     # An installed machine has its data directory; hooks never create it.
     data_dir(home).mkdir(parents=True, exist_ok=True)
     if entrypoint is not None:
@@ -143,7 +149,7 @@ def run_hook(script: str, payload: dict, env: dict, *args: str, cwd: Path | None
              timeout: float = 30) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         [sys.executable, str(PLUGIN_HOOKS / script), *args],
-        input=json.dumps(payload), text=True, capture_output=True, env=env,
+        input=json.dumps(payload), text=True, encoding="utf-8", capture_output=True, env=env,
         cwd=str(cwd) if cwd else None, timeout=timeout,
     )
 

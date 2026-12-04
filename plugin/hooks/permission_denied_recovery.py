@@ -61,7 +61,15 @@ def _get_api_url() -> str:
     core = _hook_core()
     if core is not None:
         return core._get_api_url()
-    return os.environ.get("AITEAM_API_URL") or "http://localhost:8000"
+    # Without hook_core nothing can be located, the API included: only an explicit
+    # AITEAM_API_URL is used, and "" makes every call fail like an unreachable API.
+    return os.environ.get("AITEAM_API_URL", "")
+
+
+def _open_api(request, timeout: float):
+    """Open a request to the API through hook_core; without the core, plain urlopen (AITEAM_API_URL only)."""
+    core = _hook_core()
+    return urllib.request.urlopen(request, timeout=timeout) if core is None else core.open_api(request, timeout)
 
 
 def _retry_state_file() -> str:
@@ -137,7 +145,7 @@ def _post_json(url: str, payload: dict, timeout: float = _API_TIMEOUT) -> dict |
             headers={"Content-Type": "application/json"},
             method="POST",
         )
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with _open_api(req, timeout) as resp:
             return json.loads(resp.read().decode("utf-8"))
     except Exception:
         return None

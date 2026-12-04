@@ -72,6 +72,32 @@ _PATH_EVENTS = frozenset({
 _SPAWN_EVENTS = frozenset({"subprocess.Popen", "os.posix_spawn", "os.exec"})
 
 
+# The path section's own names: HOME is redirected by now.
+from aiteam.paths import DEFAULT_API_PORT, is_loopback_host  # noqa: E402
+
+
+def _live_api_ports() -> frozenset[int]:
+    """The ports this machine's OS API may be on: the default, and any its port files name."""
+    ports = {DEFAULT_API_PORT}
+    for root in _REAL_DATA_DIRS:
+        try:
+            ports.add(int(Path(root, "api_port.txt").read_text(encoding="utf-8").strip()))
+        except (OSError, ValueError):
+            pass
+    return frozenset(ports)
+
+
+# A test that connects there talks to the developer's live service, which writes the real
+# data dir; CI finds nothing listening. Ports a test server binds (0, ephemeral) are not these.
+_LIVE_API_PORTS = _live_api_ports()
+
+
+def _is_live_api(address) -> bool:
+    """A connect target (host, port, ...) on this machine's API port, the host named any way."""
+    return (isinstance(address, tuple) and len(address) >= 2 and isinstance(address[0], str)
+            and address[1] in _LIVE_API_PORTS and is_loopback_host(address[0]))
+
+
 def _in_real_data_dir(path) -> bool:
     if isinstance(path, int) or path is None:
         return False
@@ -88,8 +114,12 @@ def _refuse(message: str) -> None:
 
 
 def _guard_real_data_dir(event: str, args: tuple) -> None:
-    """Refuse any test write into the real data dir, and any child that would inherit it."""
-    if event == "open":
+    """Refuse any test write into the real data dir, any child that would inherit it, and
+    any connection to the live API (which writes it)."""
+    if event == "socket.connect":
+        if _is_live_api(args[1]):
+            _refuse(f"connect to the live OS API at {args[1][0]}:{args[1][1]}")
+    elif event == "open":
         path, mode, flags = args
         if mode is not None:
             writes = any(flag in str(mode) for flag in "wax+")
@@ -121,6 +151,12 @@ import pytest_asyncio  # noqa: E402
 
 from aiteam.storage.connection import close_db  # noqa: E402
 from aiteam.storage.repository import StorageRepository  # noqa: E402
+
+
+@pytest.fixture()
+def isolation_refusals() -> list[str]:
+    """The guard's record of refused accesses, for a test that provokes one on purpose and takes it back."""
+    return _real_data_violations
 
 
 @pytest.fixture(autouse=True)

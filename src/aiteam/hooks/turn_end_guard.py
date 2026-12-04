@@ -154,7 +154,15 @@ def _api_base() -> str:
     core = _hook_core()
     if core is not None:
         return core._get_api_url()
-    return os.environ.get("AITEAM_API_URL") or "http://localhost:8000"
+    # Without hook_core nothing can be located, the API included: only an explicit
+    # AITEAM_API_URL is used, and "" makes every call fail like an unreachable API.
+    return os.environ.get("AITEAM_API_URL", "")
+
+
+def _open_api(request, timeout: float):
+    """Open a request to the API through hook_core; without the core, plain urlopen (AITEAM_API_URL only)."""
+    core = _hook_core()
+    return urllib.request.urlopen(request, timeout=timeout) if core is None else core.open_api(request, timeout)
 
 
 def _hint_muted() -> bool:
@@ -250,7 +258,7 @@ def _query_actionable(session_id: str, team_id: str) -> dict:
         if team_id:
             qs += f"&team_id={team_id}"
         req = urllib.request.Request(f"{base}/api/wake/actionable?{qs}", method="GET")
-        with urllib.request.urlopen(req, timeout=_API_TIMEOUT) as resp:
+        with _open_api(req, _API_TIMEOUT) as resp:
             return json.loads(resp.read().decode("utf-8"))
     except Exception:  # noqa: BLE001
         return {}
@@ -369,7 +377,7 @@ def _emit_block(payload: dict, session_id: str, state: dict, reason: str, in_fli
 
 def main() -> None:
     try:
-        raw = sys.stdin.read()
+        raw = sys.stdin.buffer.read().decode("utf-8")  # the host sends UTF-8; Windows' default is the ANSI code page
         payload = json.loads(raw) if raw.strip() else {}
     except Exception:  # noqa: BLE001 — fail-open
         sys.exit(0)

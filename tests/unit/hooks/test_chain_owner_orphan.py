@@ -59,7 +59,7 @@ def _machine(tmp_path: Path, *, owner: str | None, plugin: str, old_marker: str 
 def _session_start(env: dict, chain: Path) -> str:
     payload = {"session_id": "s1", "cwd": env["HOME"], "source": "startup"}
     result = subprocess.run([sys.executable, str(chain / "session_bootstrap.py")], input=json.dumps(payload),
-                            text=True, capture_output=True, env=env, cwd=env["HOME"], timeout=30)
+                            text=True, encoding="utf-8", capture_output=True, env=env, cwd=env["HOME"], timeout=30)
     assert result.returncode == 0, result.stderr
     return output(result.stdout).get("systemMessage", "")
 

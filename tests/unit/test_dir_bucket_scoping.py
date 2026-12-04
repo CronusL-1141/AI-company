@@ -12,7 +12,6 @@ from __future__ import annotations
 import json
 import os
 import sys
-import urllib.request
 
 import pytest
 
@@ -71,12 +70,15 @@ class _FakeResp:
         return False
 
 
-def _make_capturing_urlopen(captured: list, memories: list | None = None):
+def _capture_requests(monkeypatch, captured: list, memories: list | None = None) -> None:
+    """Stub open_api in the hook core both hooks load (sys.modules["hook_core"]): it fetches the memories."""
+    from aiteam.hooks import session_bootstrap as sb
+
     def _fake(req, timeout=None):  # noqa: ANN001, ANN202
         captured.append(req)
         return _FakeResp({"data": list(memories or [])})
 
-    return _fake
+    monkeypatch.setattr(sb._hook_core(), "open_api", _fake)
 
 
 def _notice():
@@ -90,7 +92,7 @@ def test_both_hooks_encode_same_cwd_identically(monkeypatch) -> None:
 
     cwd = "/tmp/aiteam-consistency-dir"
     captured: list = []
-    monkeypatch.setattr(urllib.request, "urlopen", _make_capturing_urlopen(captured))
+    _capture_requests(monkeypatch, captured)
 
     # session_bootstrap 未注册分支：project_dir=cwd（无 project_id → 发 X-Project-Dir）
     sb.fetch_memories(_notice(), sb._Place(cwd, "", "", False))
@@ -111,7 +113,7 @@ def test_session_bootstrap_uses_project_id_when_registered(monkeypatch) -> None:
     from aiteam.hooks import session_bootstrap as sb
 
     captured: list = []
-    monkeypatch.setattr(urllib.request, "urlopen", _make_capturing_urlopen(captured))
+    _capture_requests(monkeypatch, captured)
     sb.fetch_memories(_notice(), sb._Place("/tmp/registered", "proj-abc", "", False))
 
     assert len(captured) == 1
@@ -144,7 +146,7 @@ def _unregistered_brief(monkeypatch, *, dismissed: bool, memories: list | None =
     from aiteam.hooks import session_bootstrap as sb
 
     captured: list = []
-    monkeypatch.setattr(urllib.request, "urlopen", _make_capturing_urlopen(captured, memories))
+    _capture_requests(monkeypatch, captured, memories)
     place = sb._Place(_UNREG_CWD, "", "", dismissed)
     lines, _result = sb.fetch_memories(_notice(), place)
     return sb.brief_text(_notice(), place, _notice().WHOLE, lines, None, source="startup"), captured

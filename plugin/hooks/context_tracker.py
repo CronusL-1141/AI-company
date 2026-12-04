@@ -127,7 +127,7 @@ def main():
         sys.stderr.reconfigure(encoding="utf-8")  # type: ignore[union-attr]
 
     try:
-        raw = sys.stdin.read()
+        raw = sys.stdin.buffer.read().decode("utf-8")  # the host sends UTF-8; Windows' default is the ANSI code page
         if not raw.strip():
             return
         payload = json.loads(raw)

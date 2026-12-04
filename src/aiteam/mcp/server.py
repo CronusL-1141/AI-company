@@ -1,7 +1,7 @@
 """AI Team OS — MCP Server.
 
 Provides MCP tools that call corresponding API endpoints on the local
-FastAPI server (localhost:8000) via HTTP.
+FastAPI server (aiteam.paths: api_url_for, the port file) via HTTP.
 MCP Server runs in stdio mode, fully decoupled from the FastAPI process.
 
 Tools are organized in src/aiteam/mcp/tools/ submodules and registered
@@ -33,7 +33,6 @@ from aiteam.mcp._autostart import (  # noqa: F401
 
 # Shared infrastructure — extracted to _base.py
 from aiteam.mcp._base import (  # noqa: F401
-    API_URL,
     PROJECT_DIR,
     _api_call,
     _init_session_project,

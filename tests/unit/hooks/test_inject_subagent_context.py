@@ -240,7 +240,6 @@ class TestMemoInjectionEndToEnd:
     def test_memos_injected_for_real_payload(self, tmp_path, monkeypatch, capsys):
         import io
         import sys
-        import urllib.request
 
         transcript = _write_transcript(
             tmp_path, [_agent_call("toolu_01A", f"完成后 task_memo_add(task_id=\"{UUID_A}\")")]
@@ -254,7 +253,7 @@ class TestMemoInjectionEndToEnd:
             def __exit__(self, *exc):
                 return False
 
-        def fake_urlopen(req, timeout=None):
+        def fake_open_api(req, timeout=None):
             url = req.full_url if hasattr(req, "full_url") else str(req)
             requested.append(url)
             if f"/api/tasks/{UUID_A}/memo" in url:
@@ -263,7 +262,8 @@ class TestMemoInjectionEndToEnd:
                 body = {"data": [], "found": False}
             return _Resp(json.dumps(body).encode("utf-8"))
 
-        monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+        # The hook core every request of this hook opens through (its memo and memory fetches).
+        monkeypatch.setattr(inject._hook_core(), "open_api", fake_open_api)
         stdin = io.TextIOWrapper(
             io.BytesIO(json.dumps(_cc_payload(transcript)).encode("utf-8")), encoding="utf-8"
         )

@@ -11,6 +11,7 @@ from __future__ import annotations
 import hashlib
 import os
 
+from aiteam.paths import api_url_for
 from aiteam.storage.models import Base
 from aiteam.sync.tables import ORIGIN_COLUMN, SHARED_TABLES, SYNCED_TABLES
 
@@ -22,7 +23,7 @@ SYNC_PROTOCOL = 2
 CENTER_PEER = "center"
 
 # The SSH local forward on the edge: 127.0.0.1:18000 -> the center's 127.0.0.1:8000.
-DEFAULT_CENTER_URL = "http://127.0.0.1:18000"
+DEFAULT_CENTER_URL = api_url_for(18000)
 CENTER_API_PORT = 8000
 
 # An attached edge pulls the center's changes every second (a

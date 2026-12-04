@@ -19,7 +19,6 @@ API that validates the production request model.
 from __future__ import annotations
 
 import importlib.util
-import io
 import json
 import sys
 import threading
@@ -27,9 +26,11 @@ import time
 from pathlib import Path
 
 import pytest
+from testlib import host_stdin
 
 from ._notice_fakes import (
     PLUGIN_HOOKS,
+    REFUSAL_IS_SLOW,
     FakeApi,
     age_owed_starts,
     hook_env,
@@ -131,6 +132,7 @@ def test_cold_start_says_starting_and_the_first_prompt_brings_the_same_start(hom
     assert (record["catalog_id"], record["event"]) == ("api_starting", "SessionStart:startup")
 
 
+@REFUSAL_IS_SLOW
 def test_a_prompt_while_still_down_waits_out_the_grace_then_says_e01(home):
     down = hook_env(home)
     assert _start(home, down)["systemMessage"] == STARTING_ZH
@@ -166,6 +168,7 @@ def test_a_start_that_reaches_the_api_is_unchanged_and_owes_nothing(home):
         assert [body["event"] for body in api.pending_bodies()] == ["SessionStart", "UserPromptSubmit"]
 
 
+@REFUSAL_IS_SLOW
 @pytest.mark.parametrize("source", ["clear", "compact"])
 def test_clear_or_compaction_without_api_says_e01_and_owes_its_start(home, source):
     """Inside a running Claude Code nothing is starting the API: E01 at once, no grace."""
@@ -339,7 +342,7 @@ def test_a_briefing_that_runs_out_of_time_waits_for_the_next_prompt(monkeypatch,
     def run() -> dict:
         monkeypatch.setattr(notice, "_WROTE_DOCUMENT", False)
         monkeypatch.setattr(hook.sys, "argv", ["channel_unread.py", "leader-cc"])
-        monkeypatch.setattr(hook.sys, "stdin", io.StringIO(payload))
+        monkeypatch.setattr(hook.sys, "stdin", host_stdin(payload))
         hook.main()
         return output(capsys.readouterr().out)
 

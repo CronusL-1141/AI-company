@@ -343,6 +343,7 @@ Claude Code 可读取安装指南并引导完成它的插件配置。Codex 用�
 - [uv](https://docs.astral.sh/uv/getting-started/installation/)（`pip install uv`）
 - 支持 MCP 的 Claude Code 或 Codex；Hook 按宿主分别配置
 - Node.js >= 20（Dashboard 前端，可选）
+- macOS、Linux 或 Windows。Windows 上的源码安装（方式 B）每个发版提交都由 CI 验收：新装、从上一版更新、回退，并按 Claude Code 的方式经 Git Bash 运行每条已注册的 hook 命令。Codex 适配器（方式 C）要求 POSIX。
 
 > **国内用户提示**：如果访问 GitHub 较慢，建议配置代理或使用 Gitee 镜像（如有）。
 
@@ -389,7 +390,7 @@ python3 install.py
 
 ### 方式 C：Codex 适配器生命周期
 
-Codex 复用共享 OS 后端，使用独立适配器。按需 runtime 已在 macOS 验证，要求 POSIX；尚未在 Windows 验收。源码目录和系统 Python 必须持续可用。
+Codex 复用共享 OS 后端，使用独立适配器。按需 runtime 已在 macOS 验证，要求 POSIX：在 Windows 上 `install` 以退出码 1 结束，不写任何文件。源码目录和系统 Python 必须持续可用。
 
 1. 克隆仓库，用系统解释器安装依赖：`python3 -m pip install -e .`。遵循解释器的包管理要求；不要为了配置 Codex 执行 Claude 安装器。
 2. 选择已有的本机 API 地址，或为新服务选择空闲端口，一次安装 MCP 连接、header helper 与完整 Hook 适配器：
@@ -412,7 +413,7 @@ Claude Code 配置、启动简报、模板与执行控制保持独立。本次�
 
 ```bash
 # Use the actual running API port; 8000 is the usual default.
-curl http://localhost:8000/api/health
+curl http://127.0.0.1:8000/api/health
 # Expected: {"status": "ok"}
 ```
 

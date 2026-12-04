@@ -1349,19 +1349,26 @@ class _PartText:
     def __init__(self) -> None:
         self.chunks: list[str] = []
         self.words: list[str] = []  # the words ended so far
-        self.word = ""  # the word being read
+        self._word: list[str] = []  # the word being read, in pieces: one long word is not copied per character
         self.blank = True
         self._command_at: int | None = None  # index of the command word, once there is one
+
+    @property
+    def word(self) -> str:
+        """The word being read ("" between words), its pieces joined when it is asked for."""
+        if len(self._word) > 1:
+            self._word[:] = ["".join(self._word)]
+        return self._word[0] if self._word else ""
 
     def add(self, chunk: str) -> None:
         self.chunks.append(chunk)
         for ch in chunk:
             if ch.isspace():
-                if self.word:
+                if self._word:
                     self.words.append(self.word)
-                    self.word = ""
+                    self._word.clear()
             else:
-                self.word += ch
+                self._word.append(ch)
                 self.blank = False
 
     def last_chunk(self) -> str:
@@ -1376,10 +1383,10 @@ class _PartText:
     def no_command_yet(self, drop_last: bool = False) -> bool:
         """No command word among its words (only reserved words, assignments, executors whose command is to come),
         the last one left out."""
-        count = len(self.words) + (1 if self.word else 0) - (1 if drop_last else 0)
+        count = len(self.words) + (1 if self._word else 0) - (1 if drop_last else 0)
         at = self._command_at
         if at is None:  # looked for only while there is none; such a part ends at the next `(` anyway
-            runs = _runs(self.words + ([self.word] if self.word else []))[0]
+            runs = _runs(self.words + ([self.word] if self._word else []))[0]
             at = runs[0].at if runs and not runs[0].waiting else None  # `time (`: time's command is to come
             if at is not None and at < len(self.words):  # an ended word stays the command word
                 self._command_at = at
@@ -3172,7 +3179,15 @@ def _get_api_url() -> str:
     core = _hook_core()
     if core is not None:
         return core._get_api_url()
-    return os.environ.get("AITEAM_API_URL") or "http://localhost:8000"
+    # Without hook_core nothing can be located, the API included: only an explicit
+    # AITEAM_API_URL is used, and "" makes every call fail like an unreachable API.
+    return os.environ.get("AITEAM_API_URL", "")
+
+
+def _open_api(request, timeout: float):
+    """Open a request to the API through hook_core; without the core, plain urlopen (AITEAM_API_URL only)."""
+    core = _hook_core()
+    return urllib.request.urlopen(request, timeout=timeout) if core is None else core.open_api(request, timeout)
 
 
 def _supervisor_state_file() -> str:
@@ -3260,7 +3275,7 @@ def _resolve_project_id(
             headers={"Content-Type": "application/json"},
             method="POST",
         )
-        with urllib.request.urlopen(req, timeout=_API_TIMEOUT) as resp:
+        with _open_api(req, _API_TIMEOUT) as resp:
             data = json.loads(resp.read().decode("utf-8"))
         project_id = data.get("project_id") or (data.get("project") or {}).get("id") or ""
     except Exception:
@@ -3300,7 +3315,7 @@ def _get_json_once(api_url: str, path: str, project_id: str | None, http: dict |
         headers["X-Project-Id"] = project_id
     req = urllib.request.Request(f"{api_url}{path}", method="GET", headers=headers)
     try:
-        with urllib.request.urlopen(req, timeout=_API_TIMEOUT) as resp:
+        with _open_api(req, _API_TIMEOUT) as resp:
             value = json.loads(resp.read().decode("utf-8"))
     except Exception as exc:
         if http is not None:

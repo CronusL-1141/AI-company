@@ -15,6 +15,14 @@ below it) is what confirmation tokens and caches built over such paths must
 include: moving a folder away and linking it back keeps every file's bytes, size
 and modification time, and only the identity of the levels shows the change.
 
+A directory junction is a link here too: on Windows it is how a folder is usually
+put elsewhere (no privilege needed), and lstat reports it as a plain folder.
+
+Windows refuses to replace a file another process has open (the entry stub reading
+``CURRENT``, a virus scanner) and a read-only one; a replace there clears the target's
+read-only bit and retries for up to ``REPLACE_WAIT`` seconds while the target is held
+(docs/atomic-install-design.md L17).
+
 Known limits, accepted as residual risk: a link swapped in between the last check
 and the rename is not caught (the window is the write itself); the generator that
 writes the repo's own plugin/agents is outside the rule.
@@ -33,9 +41,16 @@ import os
 import secrets
 import shutil
 import stat
+import time
 from collections.abc import Callable, Collection, Iterable
 from dataclasses import dataclass
 from pathlib import Path
+
+WINDOWS = os.name == "nt"
+# IO_REPARSE_TAG_MOUNT_POINT: what os.lstat reports in st_reparse_tag for a directory junction (Windows).
+_JUNCTION_TAG = 0xA0000003
+# How long a Windows replace waits for a target another process holds open.
+REPLACE_WAIT = 5.0
 
 
 class LinkedPathError(OSError):
@@ -56,6 +71,11 @@ def _levels(root: Path, target: Path) -> list[Path]:
     return levels
 
 
+def _is_link(info: os.stat_result) -> bool:
+    """Whether an lstat result is a link: a symbolic link, or a directory junction (Windows)."""
+    return stat.S_ISLNK(info.st_mode) or getattr(info, "st_reparse_tag", 0) == _JUNCTION_TAG
+
+
 def find_link(root: Path, target: Path) -> Path | None:
     """The first level below ``root`` down to ``target`` (inclusive) that is a link, or None.
 
@@ -64,7 +84,7 @@ def find_link(root: Path, target: Path) -> Path | None:
     """
     for level in _levels(root, target)[1:]:
         try:
-            if stat.S_ISLNK(os.lstat(level).st_mode):
+            if _is_link(os.lstat(level)):
                 return level
         except (FileNotFoundError, NotADirectoryError):
             return None  # nothing below a missing level exists, so nothing below is a link
@@ -222,7 +242,7 @@ def chain_identity(root: Path, target: Path) -> tuple:
         except OSError:  # missing, not a folder, or a loop through the root: nothing further to tell
             break
         identity.append((info.st_mode, info.st_ino))
-        if depth and stat.S_ISLNK(info.st_mode):
+        if depth and _is_link(info):
             break
     return tuple(identity)
 
@@ -314,6 +334,52 @@ def _temporary(target: Path, mode: int | None) -> str:
     raise FileExistsError(f"no free temporary name next to {target}")
 
 
+def _move_into_place(temporary: str, target: Path) -> None:
+    """``os.replace``; on Windows first clear the target's read-only bit, and retry while another process holds it.
+
+    POSIX replaces whatever the target's mode and whoever has it open. Windows refuses
+    both (PermissionError): the read-only bit is cleared (the file is replaced anyway,
+    and the new one carries its own mode), and a target held open is retried with
+    growing pauses for up to ``REPLACE_WAIT`` seconds before the error is raised.
+    """
+    deadline = time.monotonic() + REPLACE_WAIT
+    pause = 0.01
+    while True:
+        try:
+            if WINDOWS:
+                _clear_read_only(target)
+            os.replace(temporary, target)
+            return
+        except PermissionError:
+            if not WINDOWS or time.monotonic() + pause > deadline:
+                raise
+            time.sleep(pause)
+            pause = min(pause * 2, 0.5)
+
+
+def _clear_read_only(target: Path) -> None:
+    """Give an existing ``target`` its write bit back (the one mode bit Windows keeps)."""
+    try:
+        mode = os.lstat(target).st_mode
+    except FileNotFoundError:
+        return
+    if not mode & stat.S_IWRITE:
+        os.chmod(target, stat.S_IMODE(mode) | stat.S_IWRITE)
+
+
+def _discard(temporary: str) -> None:
+    """Remove a temporary file left by a failed write; Windows will not delete a read-only one."""
+    try:
+        os.unlink(temporary)
+    except FileNotFoundError:
+        pass
+    except PermissionError:
+        if not WINDOWS:
+            raise
+        os.chmod(temporary, stat.S_IWRITE)
+        os.unlink(temporary)
+
+
 def _replace(root: Path, target: Path, fill: Callable[[str], None], mode: int | None) -> None:
     """Write a temporary file next to ``target`` with ``fill`` and move it into place, checked twice."""
     check(root, target)
@@ -324,9 +390,9 @@ def _replace(root: Path, target: Path, fill: Callable[[str], None], mode: int | 
         if mode is not None and mode != _writable(mode):
             os.chmod(temporary, mode)  # a read-only target: drop the owner's write bit, never widening
         check(root, target)  # again right before the rename: a link may have appeared meanwhile
-        os.replace(temporary, target)
+        _move_into_place(temporary, target)
     finally:
-        Path(temporary).unlink(missing_ok=True)
+        _discard(temporary)
 
 
 def write_bytes(root: Path, target: Path, content: bytes, *, mode: int | None = None) -> None:

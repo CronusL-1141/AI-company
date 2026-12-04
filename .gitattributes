@@ -1,0 +1,3 @@
+# Every text file is checked out with LF on every platform: the hook stub is identified by
+# the digest of its bytes, and Git for Windows would otherwise write CRLF (core.autocrlf).
+* text=auto eol=lf

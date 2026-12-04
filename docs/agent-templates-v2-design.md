@@ -1083,7 +1083,7 @@ A 的代价是多一步显式的重新合成，以及入库的生成文件。这
 | `scripts/uninstall.py` | `_remove_copies`（ledger.kept_lines、managed_paths.remove_empty_dir、managed_paths.unlink）；`_users_in_skill_folders`（managed_paths.inspect）；`remove_agent_templates`（ledger.classify、ledger.shipped_tree） |
 | `src/aiteam/api/model_discovery.py` | `set_default_model`（managed_paths.backup、managed_paths.describe_link、managed_paths.inspect、managed_paths.write_bytes） |
 | `src/aiteam/api/routes/agent_templates.py` | `get_template`（registry.find_template、registry.shipped）；`list_templates`（registry.collect_templates）；`recommend_template`（registry.collect_templates） |
-| `src/aiteam/api/routes/agents_config.py` | `_refusal`（managed_paths.describe_link）；`_scan_templates`（registry.template_dirs）；`list_agent_templates`（registry.shipped）；`update_agent_template`（managed_paths.inspect、managed_paths.write_bytes、registry.template_dirs、registry.writable_user_agents_dir） |
+| `src/aiteam/api/routes/agents_config.py` | `_edit_template`（managed_paths.inspect、managed_paths.write_bytes、registry.template_dirs、registry.writable_user_agents_dir）；`_refusal`（managed_paths.describe_link）；`_scan_templates`（registry.template_dirs）；`list_agent_templates`（registry.shipped） |
 | `src/aiteam/api/routes/prompt_registry.py` | `_find_template_path`（registry.template_dirs）；`prompt_effectiveness`（registry.template_name_index） |
 | `src/aiteam/assets/os_manifest.py` | `build_claude_manifest`（ledger.shipped_tree、registry.shipped） |
 | `src/aiteam/cli/commands/agents_cmd.py` | `compose`（registry.shipped） |
@@ -1108,7 +1108,7 @@ A 的代价是多一步显式的重新合成，以及入库的生成文件。这
 | `src/aiteam/mcp/_listeners.py` | `_link_target` | judge | 读 /proc 下进程文件描述符的链接目标，找 API 的监听进程，不是受管目录（c064a433） |
 | `*hooks/teardown_guard.py` | `_link_note`、`_real_dir`、`_tally`、`_describe`、`_Holdings` | judge | S4 评估要拆的 worktree 里有什么：软链接不算未保存的工作，被忽略内容按可再生清单归类；判的是 worktree 内的文件，不是受管目录，只读不写（8fd94cd7） |
 | `src/aiteam/cli/commands/external_exec_cmd.py`、`src/aiteam/feedback/service.py`、`src/aiteam/mcp/tools/infra.py`、`src/aiteam/services/attribution_repair.py` | 整个文件 | write | 写数据目录：外部执行的暂存、反馈草稿、重启日志、归因修复的备份与日志；Codex home 与配置目录只读（0daeae48 划界） |
-| `scripts/backfill_codex_usage.py`、`scripts/check_usage_coverage.py`、`scripts/compute_cc_hook_golden.py`、`scripts/compute_codex_golden.py`、`scripts/redact_codex_fixture.py` | 整个文件 | write | 开发与维护工具：写数据库、测试夹具与临时 HOME，Codex home 只读（0daeae48 划界） |
+| `scripts/backfill_codex_usage.py`、`scripts/check_usage_coverage.py`、`scripts/compute_cc_hook_golden.py`、`scripts/compute_codex_golden.py`、`scripts/redact_codex_fixture.py`、`scripts/check_install_lifecycle.py` | 整个文件 | write | 开发与维护工具：写数据库、测试夹具与临时 HOME，Codex home 只读（0daeae48 划界） |
 | `scripts/gen_agent_templates.py`、`scripts/check_agent_templates.py`、`scripts/check_project_agents.py`、`scripts/check_workflow_assets.py` | 整个文件 | source | 生成器与 I23、I33、I35、I36 只读写本仓库自己的模板树，不碰已装面（0daeae48） |
 | `scripts/check_codex_isolation.py`、`scripts/check_owner_title.py` | 整个文件 | judge | I20、I27 扫本仓库的源码文件，跳过链接（0daeae48） |
 | `src/aiteam/data_dir_migration.py`、`src/aiteam/diagnostics.py`、`src/aiteam/cli/commands/paths_cmd.py` | 整个文件 | judge | 数据目录的迁移、诊断日志与数据库查找，有自己的链接规则，不是受管目录（5160c89c） |

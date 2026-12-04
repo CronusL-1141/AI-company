@@ -304,9 +304,8 @@ def test_hook_core_state_and_stderr_unchanged_class_added(stub, capsys, monkeypa
                                                           mode, state, cls, stderr_tail):
     """Codex 入口解析的正是这些 stderr 后缀；状态值也照旧，细类另走 post_event_detailed。"""
     _Stub.mode = mode
-    real_urlopen = hook_core.urllib.request.urlopen
-    monkeypatch.setattr(hook_core.urllib.request, "urlopen",
-                        lambda req, timeout: real_urlopen(req, timeout=0.4))
+    real_open_api = hook_core.open_api
+    monkeypatch.setattr(hook_core, "open_api", lambda req, timeout: real_open_api(req, 0.4))
     url = f"http://127.0.0.1:{stub.server_address[1]}"
     assert hook_core.post_event({"hook_event_name": "Stop"}, url) == state
     assert capsys.readouterr().err.rstrip().endswith(f"[aiteam-hook] Stop: {stderr_tail}")

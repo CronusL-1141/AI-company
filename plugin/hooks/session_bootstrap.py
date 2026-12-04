@@ -188,7 +188,15 @@ def _get_api_url() -> str:
     core = _hook_core()
     if core is not None:
         return core._get_api_url()
-    return os.environ.get("AITEAM_API_URL") or "http://localhost:8000"
+    # Without hook_core nothing can be located, the API included: only an explicit
+    # AITEAM_API_URL is used, and "" makes every call fail like an unreachable API.
+    return os.environ.get("AITEAM_API_URL", "")
+
+
+def _open_api(request, timeout: float):
+    """Open a request to the API through hook_core; without the core, plain urlopen (AITEAM_API_URL only)."""
+    core = _hook_core()
+    return urllib.request.urlopen(request, timeout=timeout) if core is None else core.open_api(request, timeout)
 
 
 API_URL = _get_api_url()
@@ -275,7 +283,7 @@ def _api_get(url: str, timeout: float = 2.0):
     """GET ``url``; the JSON answer, or None on any failure."""
     try:
         req = urllib.request.Request(url, method="GET")
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with _open_api(req, timeout) as resp:
             return json.loads(resp.read().decode("utf-8"))
     except Exception:
         return None
@@ -373,7 +381,7 @@ def _post_json(url: str, body: dict, timeout: float = 2.0) -> tuple[object, Base
     try:
         req = urllib.request.Request(url, data=json.dumps(body).encode("utf-8"),
                                      headers={"Content-Type": "application/json"}, method="POST")
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with _open_api(req, timeout) as resp:
             return json.loads(resp.read().decode("utf-8")), None
     except Exception as exc:
         return None, exc

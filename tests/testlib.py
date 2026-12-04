@@ -3,11 +3,29 @@
 from __future__ import annotations
 
 import asyncio
+import io
 import re
 import subprocess
 import sys
 import threading
 from pathlib import Path
+
+
+def home_env(path) -> dict[str, str]:
+    """The variables that make ``path`` the home folder: HOME, and USERPROFILE (what Windows expands ``~`` from)."""
+    return {"HOME": str(path), "USERPROFILE": str(path)}
+
+
+def use_home(monkeypatch, path) -> None:
+    """Make ``path`` this test's home folder on every platform (``home_env`` through ``monkeypatch``)."""
+    for name, value in home_env(path).items():
+        monkeypatch.setenv(name, value)
+
+
+def host_stdin(text: str) -> io.TextIOWrapper:
+    """A hook's stdin as the host gives it: UTF-8 bytes under a text layer (hooks read ``sys.stdin.buffer``)."""
+    return io.TextIOWrapper(io.BytesIO(text.encode("utf-8")), encoding="utf-8")
+
 
 #: On-disk Codex evidence fixtures (see tests/fixtures/codex/README.md).
 CODEX_FIXTURES = Path(__file__).parent / "fixtures" / "codex"

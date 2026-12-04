@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import re
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -182,7 +184,28 @@ async def update_agent_template(filename: str, body: AgentTemplateUpdate) -> dic
     # Validate filename — only allow safe names
     if not re.match(r"^[\w\-]+\.md$", filename):
         raise HTTPException(status_code=400, detail="Invalid filename")
+    # Off the event loop: on Windows a replace whose target another process holds is
+    # retried for seconds (managed_paths.REPLACE_WAIT).
+    return await asyncio.to_thread(_save_template, filename, body)
 
+
+# One save per template at a time: each reads the whole file, edits it and writes it back.
+_TEMPLATE_LOCKS: dict[str, threading.Lock] = {}
+
+
+def _template_lock(filename: str) -> threading.Lock:
+    # casefold: on a case-insensitive disk two spellings are one file.
+    return _TEMPLATE_LOCKS.setdefault(filename.casefold(), threading.Lock())
+
+
+def _save_template(filename: str, body: AgentTemplateUpdate) -> dict[str, Any]:
+    """Save one template in the user's agents/ folder, after any save of it already under way."""
+    with _template_lock(filename):
+        return _edit_template(filename, body)
+
+
+def _edit_template(filename: str, body: AgentTemplateUpdate) -> dict[str, Any]:
+    """Read, edit and write one template in the user's agents/ folder."""
     # The edit lands in the API's own config folder, never one a request named. Read the
     # existing file (through a link: reads may follow) to keep unknown frontmatter fields.
     user_dir = writable_user_agents_dir()

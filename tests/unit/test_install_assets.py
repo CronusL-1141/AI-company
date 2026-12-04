@@ -23,6 +23,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from testlib import use_home
 
 from aiteam.hooks import hook_versions
 from aiteam.services import agent_template_ledger as ledgers
@@ -59,7 +60,7 @@ def uninstall_mod():
 def fake_home(tmp_path, monkeypatch):
     home = tmp_path / "home"
     (home / ".claude").mkdir(parents=True)
-    monkeypatch.setenv("HOME", str(home))
+    use_home(monkeypatch, home)
     monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
     return home
 

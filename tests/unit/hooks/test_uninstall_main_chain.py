@@ -18,6 +18,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from testlib import home_env, use_home
 
 from aiteam.hooks import hook_versions  # the same bytes as plugin/hooks/hook_versions.py (I1)
 
@@ -68,7 +69,7 @@ def home(tmp_path, monkeypatch):
     (home / ".claude").mkdir(parents=True)
     (home / ".aiteam").mkdir()
     (home / ".claude" / "settings.json").write_text(json.dumps(_users_settings(home), indent=2), encoding="utf-8")
-    monkeypatch.setenv("HOME", str(home))
+    use_home(monkeypatch, home)
     monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
     monkeypatch.setenv("CLAUDE_PLUGIN_ROOT", str(REPO_ROOT / "plugin"))
     spec = importlib.util.spec_from_file_location("auto_install_for_removal", SCRIPT.with_name("auto_install.py"))
@@ -93,14 +94,20 @@ def _own(home: Path, installed_by: str | None) -> None:
 DEAD_API = "http://127.0.0.1:9"  # nothing listens: never the real service on 8000
 
 
+def local_records(home: Path) -> list[dict]:
+    """The CC local record file, one JSON object per line ([] when there is none)."""
+    path = home / ".aiteam" / "notice-local.cc.jsonl"
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()] if path.exists() else []
+
+
 def run(home: Path, *args: str, api_url: str = DEAD_API) -> tuple[int, dict]:
     env = {key: value for key, value in os.environ.items()
            if not key.startswith(("CLAUDE_", "AITEAM_"))}
-    env["HOME"] = str(home)
+    env.update(home_env(home))
     env["AITEAM_API_URL"] = api_url
     script = _chain(home) / "uninstall_main_chain.py"  # the entry stub, as E06 tells the model to run it
     result = subprocess.run([sys.executable, str(script), *args], capture_output=True, text=True,
-                            env=env, cwd=str(home), timeout=30)
+                            encoding="utf-8", env=env, cwd=str(home), timeout=30)
     assert result.stdout.strip(), f"exit {result.returncode}, no JSON document:\n{result.stderr}"
     return result.returncode, json.loads(result.stdout)
 
@@ -147,8 +154,7 @@ def test_apply_removes_only_the_chain_backs_up_and_records_consent(home):
     chain = _chain(home)
     assert sorted(path.name for path in chain.iterdir()) == ["mail_reminder.py"]
     assert (chain / "mail_reminder.py").read_bytes() == USERS_FILE and done["folder_removed"] == ""
-    records = [json.loads(line) for line in
-               (home / ".aiteam" / "notice-local.cc.jsonl").read_text().splitlines()]
+    records = local_records(home)
     consent = next(record for record in records if record["kind"] == "consent")
     assert consent["change"] == "remove_main_chain" and consent["user_quote"] == "清理 OS 残留，确认"
     assert consent["entries_removed"] == entries and consent["files_removed"] == files
@@ -165,11 +171,11 @@ def test_apply_without_the_users_words_or_after_a_change_is_refused(home):
     assert code == 1 and "changed since the preview" in refused["error"]
     code, refused = run(home, "--apply", "nonsense", "--user-quote", "yes")
     assert code == 1 and "malformed" in refused["error"]
-    assert (home / ".claude" / "hooks" / "ai-team-os").is_dir() and "ai-team-os" in settings.read_text()
+    assert (home / ".claude" / "hooks" / "ai-team-os").is_dir() and "ai-team-os" in settings.read_text(encoding="utf-8")
 
 
 def test_expired_token_is_refused(home, monkeypatch):
-    monkeypatch.setenv("HOME", str(home))
+    use_home(monkeypatch, home)
     monkeypatch.setenv("AITEAM_API_URL", DEAD_API)
     monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
     monkeypatch.setattr(Path, "home", lambda: home)
@@ -248,8 +254,7 @@ async def test_consent_record_imports_as_one_event(home, tmp_path):
 
     _code, shown = run(home)
     run(home, "--apply", shown["confirm_token"], "--user-quote", "ok")
-    lines = (home / ".aiteam" / "notice-local.cc.jsonl").read_text().splitlines()
-    records = [json.loads(line) for line in lines]
+    records = local_records(home)
     repo = StorageRepository(db_url=f"sqlite+aiosqlite:///{tmp_path / 'u.db'}")
     await repo.init_db()
     try:
@@ -281,6 +286,7 @@ def test_symlinked_folder_is_refused(home, tmp_path):
     assert (real / "send_event.py").exists()
 
 
+@pytest.mark.skipif(os.name == "nt", reason="a read-only folder does not stop its files being deleted on Windows")
 def test_folder_removal_failure_is_reported_and_recorded(home):
     chain = _chain(home)
     _code, shown = run(home)
@@ -293,8 +299,7 @@ def test_folder_removal_failure_is_reported_and_recorded(home):
     assert code == 1 and done["success"] is False and done["status"] == "partial"
     assert done["settings_changed"] and Path(done["backup"]).exists() and done["error"]
     assert done["folder_removed"] == "" and done["consent_recorded"] == "local"
-    records = [json.loads(line) for line in
-               (home / ".aiteam" / "notice-local.cc.jsonl").read_text().splitlines()]
+    records = local_records(home)
     consent = next(record for record in records if record["kind"] == "consent")
     assert consent["status"] == "partial"
     # A partial run does not claim the leftover is gone.
@@ -356,5 +361,4 @@ def test_consent_and_clear_reach_a_running_api(home, tmp_path):
         ).fetchall()
         status = connection.execute("SELECT status FROM notices WHERE key = 'orphan_main_chain'").fetchone()
     assert events == [("清理 OS 残留",)] and status == ("cleared",)
-    local = home / ".aiteam" / "notice-local.cc.jsonl"
-    assert not local.exists() or all(json.loads(line)["kind"] != "consent" for line in local.read_text().splitlines())
+    assert all(record["kind"] != "consent" for record in local_records(home))

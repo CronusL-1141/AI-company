@@ -232,7 +232,7 @@ def create_app() -> FastAPI:
     register_error_handlers(app)
 
     # Mount FastMCP HTTP Streamable transport at /mcp/
-    # CC connects via: {"type": "streamable-http", "url": "http://localhost:8000/mcp/"}
+    # Clients connect via: {"type": "streamable-http", "url": api_url_for(port) + "/mcp/"}
     # mount('/mcp/') is required: mount('/mcp') causes Starlette to not match bare
     # /mcp POST requests (they fall through to the SPA fallback GET handler -> 405).
     # A 308 redirect from /mcp -> /mcp/ is added as a convenience fallback for

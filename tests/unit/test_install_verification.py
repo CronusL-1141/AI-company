@@ -12,6 +12,7 @@ import textwrap
 from pathlib import Path
 
 import pytest
+from testlib import home_env
 
 INSTALLER = Path(__file__).resolve().parents[2] / "install.py"
 
@@ -141,3 +142,17 @@ def test_package_flag_goes_alone(install_mod, monkeypatch):
     with pytest.raises(SystemExit) as exited:
         install_mod.main()
     assert exited.value.code == 2
+
+
+@pytest.mark.parametrize("command", [("install.py", "--rollback"), ("scripts/uninstall.py", "--dry-run")],
+                         ids=["install-rollback", "uninstall-dry-run"])
+def test_entry_points_print_through_a_windows_pipe(tmp_path, command):
+    """A Windows pipe encodes with the ANSI code page (cp1252): a path it has no characters for ended the run."""
+    folder = tmp_path / "配置"
+    folder.mkdir()
+    env = {**os.environ, **home_env(tmp_path / "home"), "PYTHONIOENCODING": "cp1252"}
+    script, *args = command
+    done = subprocess.run([sys.executable, str(INSTALLER.parent / script), *args, "--config-dir", str(folder)],
+                          env=env, capture_output=True, timeout=60)
+    assert b"Traceback" not in done.stderr, done.stderr.decode("utf-8", "replace")
+    assert str(folder).encode("utf-8") in done.stdout, done.stdout.decode("utf-8", "replace")

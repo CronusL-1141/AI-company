@@ -11,7 +11,7 @@
  },
  "hook_entry": {
   "path": "plugin/hooks/send_event.py",
-  "sha256": "627006e32f38d34e090022f4e567f31a1e38af3672884c01da3ba7bc16d3f6d3",
+  "sha256": "d65980dfb5dfe75d6495abe38fb9cf71a815be540130837f0fb713f3ab040e8b",
   "frozen_by": "scripts/hook_entry_freeze.json"
  },
  "capture": {

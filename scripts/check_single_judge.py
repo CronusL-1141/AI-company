@@ -130,7 +130,8 @@ EXEMPT: dict[tuple[str, str, str], str] = {
         "写数据目录：外部执行的暂存、反馈草稿、重启日志、归因修复的备份与日志；"
         "Codex home 与配置目录只读（0daeae48 划界）",
     ("scripts/backfill_codex_usage.py|scripts/check_usage_coverage.py|scripts/compute_cc_hook_golden.py"
-     "|scripts/compute_codex_golden.py|scripts/redact_codex_fixture.py", "*", "write"):
+     "|scripts/compute_codex_golden.py|scripts/redact_codex_fixture.py|scripts/check_install_lifecycle.py",
+     "*", "write"):
         "开发与维护工具：写数据库、测试夹具与临时 HOME，Codex home 只读（0daeae48 划界）",
     ("scripts/gen_agent_templates.py|scripts/check_agent_templates.py|scripts/check_project_agents.py"
      "|scripts/check_workflow_assets.py", "*", "source"):

@@ -23,9 +23,10 @@ This file is frozen together with ``send_event.py`` (``scripts/hook_entry_freeze
 I1c): CC delivery behaviour changes only through a reviewed golden diff.
 
 The ledger and the queue live in the OS data directory, which only the path
-section of ``hook_core.py`` knows how to find (I30). It is imported by name, not
-loaded with importlib (I25 keeps importlib out of this module): from the package
-in the API, otherwise from this file's own directory.
+section of ``hook_core.py`` knows how to find (I30), and a POST goes through that
+section's ``open_api`` (I30b: the API is reached directly, never through a proxy).
+It is imported by name, not loaded with importlib (I25 keeps importlib out of this
+module): from the package in the API, otherwise from this file's own directory.
 
 Rules for this module: standard library only; no threads, timers, subprocesses or
 forks (I25) - a hook runs, delivers, and exits; it never raises into its host.
@@ -242,6 +243,15 @@ def _now_iso() -> str:
     return datetime.now(UTC).isoformat(timespec="milliseconds")
 
 
+def _open_api(req, timeout: float):
+    """The path section's open_api; plain urlopen in a partial install without hook_core."""
+    try:
+        open_api = _path_section().open_api
+    except Exception:
+        return urllib.request.urlopen(req, timeout=timeout)
+    return open_api(req, timeout)
+
+
 def _post(data: bytes, api_url: str, timeout: float) -> tuple[str, int | None, object, dict | None]:
     """One POST: (POSTED or failure class, HTTP status, exception, parsed response)."""
     try:
@@ -251,7 +261,7 @@ def _post(data: bytes, api_url: str, timeout: float) -> tuple[str, int | None, o
             headers={"Content-Type": "application/json"},
             method="POST",
         )
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with _open_api(req, timeout) as resp:
             raw = resp.read(REPLAY_RESPONSE_LIMIT)  # Consume response - decisions handled by workflow_reminder.py
         try:
             answer = json.loads(raw) if raw else None

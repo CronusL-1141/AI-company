@@ -26,26 +26,36 @@ _MAX_RESPONSE_BYTES = 65_536
 _HTTP_TIMEOUT_SECONDS = 1.5
 
 
+@lru_cache(maxsize=1)
+def _hook_core():
+    """The Codex adapter's own copy of the shared core; None when it cannot load."""
+    try:
+        spec = importlib.util.spec_from_file_location(
+            "_aiteam_codex_hook_core", Path(__file__).with_name("hook_core.py"))
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+    except Exception:  # noqa: BLE001 - a core that cannot load is a missing core
+        return None
+    return module
+
+
 def _api_url() -> str:
     value = os.environ.get("AITEAM_API_URL")
     if value:
         return value.rstrip("/")
-    # Keep runtime-path knowledge in the Codex adapter's own shared core.  The
-    # adapter must follow the OS dynamic port without containing another
-    # host's home-directory literal.
-    core_path = Path(__file__).with_name("hook_core.py")
-    spec = importlib.util.spec_from_file_location("_aiteam_codex_hook_core", core_path)
-    if spec and spec.loader:
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-        return module._get_api_url()
-    return "http://localhost:8000"
+    # The port and the address come from the Codex adapter's own copy of the shared
+    # core (I30, I30b): it follows the OS dynamic port and spells no location itself.
+    # Without the core nothing can be located: "" fails like an unreachable API.
+    core = _hook_core()
+    return "" if core is None else core._get_api_url()
 
 
 def _get(path: str, *, cwd: str = "") -> dict | None:
-    request = urllib.request.Request(f"{_api_url()}{path}", method="GET")
     try:
-        with urllib.request.urlopen(request, timeout=_HTTP_TIMEOUT_SECONDS) as response:
+        request = urllib.request.Request(f"{_api_url()}{path}", method="GET")
+        core, timeout = _hook_core(), _HTTP_TIMEOUT_SECONDS
+        with (urllib.request.urlopen(request, timeout=timeout) if core is None
+              else core.open_api(request, timeout)) as response:
             raw = response.read(_MAX_RESPONSE_BYTES + 1)
         if len(raw) > _MAX_RESPONSE_BYTES:
             return None
@@ -107,7 +117,7 @@ def _locate(notice, payload: dict, pending, reason: str, explicit: str, timeout:
         headers={"Content-Type": "application/json"}, method="POST",
     )
     try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
+        with notice.open_api(request, timeout) as response:
             document = json.loads(response.read(_MAX_RESPONSE_BYTES))
         project_id = document.get("project_id") if isinstance(document, dict) else None
         if isinstance(project_id, str):

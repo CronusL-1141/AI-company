@@ -9,7 +9,7 @@ Two machines, one center:
 
 * The center's API listens on 127.0.0.1:8000 only. The edge reaches it through an
   SSH local forward, 127.0.0.1:18000 -> center 127.0.0.1:8000, kept up by the
-  network side (not by OS). The edge's ``center_url`` is ``http://127.0.0.1:18000``.
+  network side (not by OS). The edge's ``center_url`` is ``DEFAULT_CENTER_URL``.
 * Both machines run the same OS version (sync protocol 2 and the same synced
   tables): the handshake checks both, and an edge whose center runs another version
   stays offline. Update the center (``update-center``) together with the edge.
@@ -48,6 +48,7 @@ from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from aiteam.paths import api_url_for
 from aiteam.sync.protocol import CENTER_API_PORT, DEFAULT_CENTER_URL, SESSION_BATCH_ROWS, schema_version
 from aiteam.sync.tables import SHARED_TABLES, SHARED_TABLES_SQL
 from aiteam.types import NodeRole, NodeStatus
@@ -508,12 +509,13 @@ def center_update_steps(repo: str, port: int = CENTER_API_PORT) -> list[str]:
     waits until it answers as a center again.
     """
     quoted = shlex.quote(repo)
-    health = f"http://127.0.0.1:{port}/api/sync/hello"
+    base = api_url_for(port)
+    health = f"{base}/api/sync/hello"
     return [
         f"cd {quoted} && test -z \"$(git status --porcelain --untracked-files=no)\"",
         f"cd {quoted} && git pull --ff-only",
         f"cd {quoted} && python3 install.py --update",
-        f"curl -fsS -X POST http://127.0.0.1:{port}/api/system/shutdown || true",
+        f"curl -fsS -X POST {base}/api/system/shutdown || true",
         f"for i in $(seq 1 60); do curl -fsS {health} && exit 0; sleep 1; done; exit 1",
     ]
 

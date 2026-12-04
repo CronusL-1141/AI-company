@@ -10,7 +10,9 @@ The harness is the real stack: the full app under uvicorn on a temp SQLite file
 (hook_server), a production-sized corpus (3000 memos, largest cluster ~460), and a
 client polling /api/health while candidates runs, exactly as the incident was
 observed. Memo bodies are shorter than production's so the fixed code stays around
-a second; the pre-fix code still blocks the loop for several seconds on them.
+a second; the pre-fix code still blocks the loop for several seconds on them. The
+server shares this interpreter with the test runner, whose own heap is kept out of
+the measurements (_runner_heap_frozen).
 
 Properties checked:
 * /api/health neither stalls (worst probe) nor slows across the board (median probe)
@@ -24,6 +26,7 @@ Properties checked:
 
 from __future__ import annotations
 
+import gc
 import http.client
 import json
 import random
@@ -151,6 +154,23 @@ def _spy_on_children(monkeypatch, hold: float) -> list[tuple[float, float, float
 
     monkeypatch.setattr(reconcile, "_cluster_edges_in_child", spy)
     return calls
+
+
+@pytest.fixture(autouse=True)
+def _runner_heap_frozen():
+    """Keep what the test runner allocated before this test out of the collector.
+
+    uvicorn runs in the runner's interpreter, which by this file holds the leftovers
+    of every earlier test. On CI about 600 tests in, one full collection over them
+    took 0.3-0.6s on 3.12 and 0.5-0.9s on 3.15, stopping every thread, the event
+    loop included; landing inside a candidates call, that pause alone broke the
+    worst-probe bound. The API's own objects, and everything a request allocates,
+    are still collected as usual.
+    """
+    gc.collect()
+    gc.freeze()
+    yield
+    gc.unfreeze()
 
 
 def test_health_stays_responsive_while_candidates_computes(hook_server):

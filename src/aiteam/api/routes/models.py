@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
+import threading
+
 from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel
 
@@ -14,6 +17,11 @@ from aiteam.types import RouteSurface
 router = APIRouter(prefix="/api/models", tags=["model-governance"])
 # Sync face of these routes (aiteam.sync.surface): Models known to this machine's Claude Code config.
 ROUTE_SURFACE = RouteSurface.local()
+
+
+# One save at a time: each reads settings.json, backs it up and writes it whole, so two
+# at once would back up and report a value the other one has already replaced.
+_SETTINGS_LOCK = threading.Lock()
 
 
 class DefaultModelBody(BaseModel):
@@ -45,6 +53,14 @@ async def get_default_model() -> dict:
 
 @router.put("/default")
 async def put_default_model(body: DefaultModelBody) -> dict:
-    """设置默认启动模型（写 settings.json，新开 CC 会话生效）。"""
-    result = model_discovery.set_default_model(body.model)
+    """设置默认启动模型（写 settings.json，新开 CC 会话生效）。
+
+    在线程里读改写：Windows 上目标被别的进程占着时，替换会重试数秒（managed_paths.REPLACE_WAIT）。
+    """
+    result = await asyncio.to_thread(_set_default_model, body.model)
     return {"success": bool(result.get("ok")), "data": result}
+
+
+def _set_default_model(model: str) -> dict:
+    with _SETTINGS_LOCK:
+        return model_discovery.set_default_model(model)

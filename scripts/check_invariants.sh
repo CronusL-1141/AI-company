@@ -938,6 +938,30 @@ else
   fail I30 "scripts/check_data_paths.py 缺失 —— 路径单一拼写失去机检"
 fi
 
+# ── I30b: 客户端访问 API 的回环地址只在 hook_core 路径段拼写（事故: Windows 把 localhost 先解析成
+#        ::1，API 只听 127.0.0.1，每次调用先等约 2 秒被拒；设计文档 atomic-install-design §8 第 32 条）。
+#        实现在 scripts/check_api_address.py，扫描范围同 I30：三份 hook_core 各有且只有一行
+#        API_HOST = "127.0.0.1"、路径段里不拼回环 URL；离开 hook_core 也要能跑的 send_event 与
+#        user_notice 各留一份钉值的兜底（每份至多 1 行）；其余回环 URL 字面量（Dashboard 开发服务器
+#        的源地址除外）是棘轮，规则同 I30。请求 API 一律经路径段的 open_api / api_opener（回环直连，
+#        不走环境里的代理：NO_PROXY=localhost 盖不住 127.0.0.1，Codex 审查实锤）；hook_core 之外
+#        直接调 urlopen / build_opener 的行是第二个棘轮，现存的是缺 hook_core 时的降级分支（含 hook_delivery）、
+#        send_event 的兜底，以及本来就不走代理的 opener（ProxyHandler({})）和一个维护脚本。──
+I30B_MAX=7
+I30B_OPENS_MAX=29
+if [ -f scripts/check_api_address.py ]; then
+  I30B_OUT="$(python3 scripts/check_api_address.py --max "$I30B_MAX" --max-opens "$I30B_OPENS_MAX" 2>&1)"
+  I30B_RC=$?
+  case "$I30B_RC" in
+    0) ok I30b "API 回环地址只在 hook_core 拼写（${I30B_OUT}）" ;;
+    3) warn I30b "$I30B_OUT" ;;
+    *) fail I30b "API 回环地址或请求出现在 hook_core 之外，或扫描失效（改用 aiteam.paths 的 api_url_for / API_HOST / open_api）:
+$I30B_OUT" ;;
+  esac
+else
+  fail I30b "scripts/check_api_address.py 缺失 —— API 回环地址单一拼写失去机检"
+fi
+
 # ── I31: 每条 API 路由标注同步面（多机同步按面分流请求：共享面的写去中心，会话面的写留在
 #        发生的那台机器，本机面从不出进程。没标注的路由无从分流，而一个没人分类的新路由会
 #        在加进未标注模块的那天悄悄沿用别人的默认值）。实现在 scripts/check_route_surfaces.py：

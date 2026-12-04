@@ -7,6 +7,7 @@ from io import StringIO
 from pathlib import Path
 
 import pytest
+from testlib import host_stdin
 
 from aiteam.hooks import context_tracker
 
@@ -31,7 +32,7 @@ def _run_hook(payload: dict) -> tuple[str, int]:
     raw = json.dumps(payload)
     old_stdin = sys.stdin
     old_stdout = sys.stdout
-    sys.stdin = StringIO(raw)
+    sys.stdin = host_stdin(raw)
     sys.stdout = StringIO()
     exit_code = 0
     try:
@@ -150,7 +151,7 @@ class TestContextTracker:
 
     def test_empty_stdin_silent(self):
         old_stdin = sys.stdin
-        sys.stdin = StringIO("")
+        sys.stdin = host_stdin("")
         try:
             context_tracker.main()  # Should not raise
         finally:

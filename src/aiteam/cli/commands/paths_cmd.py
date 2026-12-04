@@ -16,7 +16,6 @@ from __future__ import annotations
 import json
 import os
 import time
-import urllib.request
 from pathlib import Path
 
 import typer
@@ -126,7 +125,7 @@ def _api(timeout: float = 1.0) -> dict:
 
     url = _get_api_url().rstrip("/")
     try:
-        with urllib.request.urlopen(f"{url}/api/health", timeout=timeout) as response:
+        with paths.open_api(f"{url}/api/health", timeout) as response:
             health = json.loads(response.read(65_536))
     except Exception as exc:  # noqa: BLE001 - unreachable is an answer, not a failure
         return {"url": url, "reachable": False, "error": type(exc).__name__}

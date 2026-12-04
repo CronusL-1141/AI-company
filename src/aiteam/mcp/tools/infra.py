@@ -34,7 +34,7 @@ from aiteam.mcp.tools.views import (
     compact_event_row,
     resolve_view,
 )
-from aiteam.paths import DataDirMissing, migration_lock, os_data_dir
+from aiteam.paths import DataDirMissing, api_url_for, migration_lock, open_api, os_data_dir
 from aiteam.session_env import scrub_session_env
 
 
@@ -343,27 +343,27 @@ def _restart_pid_alive(pid: int) -> bool:
 
 
 def _restart_local_get(path: str, port: int, timeout: float = 3.0) -> dict[str, Any] | None:
-    """GET a localhost API path directly (no project headers), returning JSON or None.
+    """GET a path of the API on this machine directly (no project headers), returning JSON or None.
 
     Used by os_restart_api for raw health/version probes that must not be subject to
     project-scoping headers. Returns None on any connection/parse failure.
     """
-    url = f"http://localhost:{port}{path}"
+    url = f"{api_url_for(port)}{path}"
     try:
-        with urllib.request.urlopen(url, timeout=timeout) as resp:
+        with open_api(url, timeout) as resp:
             return json.loads(resp.read().decode("utf-8"))
     except Exception:
         return None
 
 
 def _restart_local_post(path: str, port: int, timeout: float = 5.0) -> dict[str, Any] | None:
-    """POST (empty body) to a localhost API path directly, returning JSON or None."""
-    url = f"http://localhost:{port}{path}"
+    """POST (empty body) to a path of the API on this machine directly, returning JSON or None."""
+    url = f"{api_url_for(port)}{path}"
     req = urllib.request.Request(
         url, data=b"{}", headers={"Content-Type": "application/json"}, method="POST"
     )
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with open_api(req, timeout) as resp:
             return json.loads(resp.read().decode("utf-8"))
     except Exception:
         return None
