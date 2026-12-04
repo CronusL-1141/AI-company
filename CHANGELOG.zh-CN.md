@@ -3,6 +3,28 @@
 AI Team OS 的所有重要变更均记录在此文件中。
 格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/)
 
+## [1.18.1] - 2026-12-04
+
+一个 **patch** 版本，让 Codex hook 不论 locale 如何，都按 UTF-8 读入输入、写出输出。在 macOS 或 Linux 上，如果 locale 的代码页不是 UTF-8（例如 `en_US.ISO8859-1` 或 `zh_CN.GB18030`），或者 `PYTHONIOENCODING` 设成了这样的编码，四个 Codex hook 会按这个代码页解码 Codex 发来的事件，SubagentStart hook 写出上下文时也按它编码。结果是子 agent 可能完全收不到上下文，或者收到乱码；含非 ASCII 字符的项目路径会被读成另一个路径，工具索引因此不认这个项目的排除设置。`C` 与 `POSIX` locale 下 Python 用 UTF-8，默认配置不受影响；显式把 `PYTHONIOENCODING` 设成非 UTF-8 编码时，旧版在这两种 locale 下同样受影响。Claude Code 的 hook 不受影响，它们本来就按 UTF-8 读写。1.18.0 的 Windows CI 就红在这里：那条测试按 Windows 默认代码页运行 Codex hook。发版清单另有两处改动。之所以定为 patch，是因为改动只在 Codex hook 与发版清单上，API、MCP 工具、Claude Code 的 hook 与数据库都与 1.18.0 相同。**Codex hook 授信没有变，不需要重新授信**（见升级说明）。
+
+### 修复
+
+- **Codex hook 按 UTF-8 读取事件**：`inject_subagent_context_codex.py`（SubagentStart）、`session_bootstrap_codex.py`（SessionStart）、`channel_unread_codex.py`（UserPromptSubmit）与 `send_event_codex.py`（观测事件）原来按 locale 的代码页解码输入。事件里的非 ASCII 文字（例如项目路径）会被读成别的字符；字节在这个代码页里解不开时，事件内容整个丢失。现在一律按 UTF-8 解码，长度上限与原来相同。
+- **Codex SubagentStart 的上下文按 UTF-8 写出**：这个 hook 按 locale 的代码页打印上下文（工具索引，以及 API 核对通过后的派单绑定行，绑定行总是中文）。代码页编不了中文时（例如 ISO-8859-1），写出失败，hook 以 0 退出且没有任何输出，子 agent 收不到上下文；GB18030 下写出的不是 Codex 所读的 UTF-8 字节。现在它与其余 Codex hook 用同一个输出函数，按 UTF-8 写出。传到 hook 入口的异常现在会在 stderr 留一行（`[aiteam-codex-subagent] no context: <异常类型>`），不再被无声吞掉。
+
+### 变更
+
+- **发版清单（`/os-release`）：变量后面紧跟冒号时加花括号**：第 9 步的推送命令改为 `"${SHA}:refs/heads/master"` 与 `"${TAG}:refs/tags/v<x.y.z>"`。不加花括号时，zsh 会把它读成变量加上 `:r` 修饰符，refspec 丢掉 `refs` 的 `r`，第一步推送就失败；1.18.0 发版时出过这个问题。现在有测试拒绝清单里任何「变量后面紧跟冒号」的写法（先接上反斜杠续行再查），并用 bash 与 zsh 各跑一次第 9 步的命令。
+- **发版清单：无法撤销的发版，打 tag 前先跑一次完整 CI**：本版含无法撤销的本地数据迁移、配置覆盖或安装破坏时，打 tag 前先把冻结的提交推到私有仓的一个 `ci/**` 分支，完整矩阵全绿才继续。补丁版本还不回用户已经丢掉的数据。不含这类改动的发版不受影响。与所有写 GitHub 的动作一样，这次推送由维护者执行。
+- **编码检查覆盖 Codex hook**：仓库里「hook 不得按文本模式读 stdin」的检查扩到 `plugin/harness/codex/hooks`；测试以 ISO-8859-1、GBK 与 cp1252 管道运行 Codex SubagentStart hook，并像 Codex 一样按 UTF-8 读它的输出。
+
+### 升级说明
+
+- **Codex 适配器**：在安装所用的仓库里、`master` 分支上，运行 `git pull --ff-only`，再运行 `python3 scripts/codex_adapter.py update`（`python3 scripts/codex_adapter.py upgrade` 会一并做这两步）。观测目录会切换到新版本，正在运行的会话从下一次 hook 调用起就用上它。`hooks.json` 与 `hook-trust.lock` 都与 1.18.0 相同，不需要重新授信。
+- **Claude Code 源码安装**：在安装所用的仓库里、`master` 分支上，运行 `git pull --ff-only`，再运行 `python3 install.py --update`。hook 与 1.18.0 逐字节相同；更新会把它们写成一个 1.18.1 的版本目录，所以 `python3 install.py --rollback` 能回到 1.18.0 的那一个。更新也会刷新已安装的 `/os-release` 技能。
+- **Claude Code 插件**：与 1.18.0 一样，运行 `claude plugin marketplace update ai-team-os`，然后 `claude plugin update ai-team-os@ai-team-os`，再重启 Claude Code 两次。
+- **别的不用做**：API 与 MCP 服务的代码没有变，重启它们只会让 `/api/health` 报出 1.18.1。本版没有新增数据库迁移；数据仍在旧数据目录时，更新照既有流程迁移。
+
 ## [1.18.0] - 2026-12-04
 
 一个 **minor** 版本。更新现在一步切换 hook 链：每个 Claude Code 配置目录与 Codex 观察目录都并排保存完整的版本，外加一个 `CURRENT` 指针，所以一个 hook 进程不会混用两个版本的文件；`python3 install.py --rollback` 可以把链指回上一版。25 个 agent 模板收为 8 个，按工作形态组织；项目填写其中的槽位，用 `aiteam agents compose` 合成自己的版本，Codex 适配器把同样的四个核心模板装成 Codex 角色。会话启动简报只保留会话必须看到的内容，恢复会话时不再重发；Codex 主会话现在会收到团队的方向记忆；压缩检查点下线。子 agent 交付时，收到交付的会话会看到该子 agent 的上下文大小与复用建议。新的「会话泳道」页面按时间展示一个会话里的各个 agent；用量现在按 15 分钟分桶记录，`aiteam usage backfill` 可以从历史补齐。worktree 拆除拦截与分支归属拦截少拦不会丢东西的操作，多拦会丢东西的操作。Windows 上的源码安装现在能安装、更新、回退并运行 hook，这整个生命周期在 CI 里于 Windows、Linux 与 macOS 上验收，每次 hook 调用也不再为访问 API 多等约 1.8 秒。访问本机 API 的请求现在发往 `127.0.0.1` 并一律直连，从不经过代理。之所以定为 minor 而不是 patch，是因为这些都是新功能：带 `--rollback` 的版本化 hook 布局、新模板集及其 `aiteam agents compose` 与 Codex 角色、交付时的上下文大小标注、会话泳道页面及三个端点、用量分桶及其补录命令，以及三条提示（E33-E35）。**部分行为有变化（见行为变化）。Codex hook 授信没有变化，不需要重新授信；更新后请重启 API 和所有开着的 Claude Code 与 Codex 会话**（见升级说明）。

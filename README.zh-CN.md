@@ -13,7 +13,7 @@ AI Team OS 是 **Claude Code 与 Codex 共享的工作底座**。任务、项目
 
 <!-- 上方 Codex 兼容说明跨版本保留。每次发版时，用该版本已核验的摘要整体替换当前公告；历史细节保留在 CHANGELOG.zh-CN.md。 -->
 
-> ⚡ **v1.18.0 — hook 一步更新、按工作形态组织的 Agent 模板、Windows 上的源码安装。** 更新先写好一整套 hook 版本再一次切换过去，`python3 install.py --rollback` 可以切回。Agent 模板由 25 个收为 8 个，项目可以填写槽位、合成自己的版本。会话启动简报更短，Codex 主会话会收到方向记忆，新的「会话泳道」页面按时间展示一个会话里的各个 agent。Windows 上的源码安装现在能安装、更新、回退并运行 hook，与 Linux、macOS 一起在 CI 里验收；访问本机 API 的请求发往 `127.0.0.1` 并一律直连，从不经过代理。部分行为有变化，详见更新日志。
+> ⚡ **v1.18.1 — Codex hook 不论 locale 都按 UTF-8 读写。** locale 或 `PYTHONIOENCODING` 的代码页不是 UTF-8 时，Codex hook 按这个代码页读事件、写输出：子 agent 可能收不到已核对的派单绑定，含非 ASCII 字符的项目路径会被读错，工具索引因此不认项目的排除设置。现在一律按 UTF-8，与 Claude Code 的 hook 一致。Codex 用户请在安装所用的仓库里切到 `master` 分支，运行 `git pull --ff-only` 拉到 v1.18.1，再运行 `python3 scripts/codex_adapter.py update`，不用重新授信。发版清单另有两处改动：变量后面紧跟冒号时加花括号，推送命令在 zsh 下也能用；含无法撤销的改动时，打 tag 前先跑一次完整 CI 矩阵。详见更新日志。
 >
 > 完整版本历史：[CHANGELOG.zh-CN.md](CHANGELOG.zh-CN.md)
 
