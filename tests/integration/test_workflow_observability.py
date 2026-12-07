@@ -142,7 +142,7 @@ async def client(repo: StorageRepository, event_bus: EventBus) -> AsyncClient:
     app.dependency_overrides[get_event_bus] = lambda: event_bus
     app.dependency_overrides[get_hook_translator] = lambda: translator
     transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url="http://test") as ac:
+    async with AsyncClient(transport=transport, base_url="http://127.0.0.1") as ac:
         yield ac  # type: ignore[misc]
 
 

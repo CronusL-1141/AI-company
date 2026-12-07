@@ -334,13 +334,15 @@ def test_request_observer_is_outside_business_middleware(application, monkeypatc
     from fastapi.middleware.cors import CORSMiddleware
 
     from aiteam.api import debug_log
+    from aiteam.api.local_boundary import LocalBoundaryMiddleware
     from aiteam.api.request_diagnostics import RequestDiagnosticsMiddleware
 
     monkeypatch.setattr(debug_log, "setup_debug_log", Mock())
     module, _ = application
     app = module.create_app()
     assert app.user_middleware[0].cls is RequestDiagnosticsMiddleware
-    assert app.user_middleware[1].cls is CORSMiddleware
+    assert app.user_middleware[1].cls is LocalBoundaryMiddleware
+    assert app.user_middleware[2].cls is CORSMiddleware
 
 
 @pytest.fixture

@@ -222,7 +222,7 @@ async def test_the_production_wiring_builds_the_service_over_the_requests_databa
     stack.gh.set(login=None)
     app = app_module.create_app()
     app.dependency_overrides.update({deps.get_repository: lambda: stack.repo, deps.get_event_bus: lambda: stack.bus})
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1") as client:
         draft = (await client.post("/api/feedback/drafts", json={**BUG, "body": "Grey.\n" * 1500})).json()
         handed = (await client.post(f"/api/feedback/drafts/{draft['draft_id']}/handoff",
                                     json={"reason": "web"})).json()

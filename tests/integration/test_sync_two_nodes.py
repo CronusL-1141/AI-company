@@ -337,6 +337,32 @@ def _titles(node, pattern: str) -> int:
     return node.sql("SELECT count(*) FROM tasks WHERE title LIKE ?", pattern)[0][0]
 
 
+def test_writes_from_the_edges_dashboard_reach_the_center_online_and_offline(cluster: Cluster) -> None:
+    """The local boundary (aiteam.api.local_boundary) on both nodes: the center answers the
+    tunnel's Host, and an operation replayed there runs as the center's own request, not
+    under the Origin of the edge's Dashboard it was sent from; a foreign Origin stops at the edge."""
+    dashboard = {"Origin": cluster.edge.url}
+    with cluster.edge.client() as edge:
+        online = edge.post(f"/api/projects/{cluster.project_id}/tasks", json={"title": "dashboard online"},
+                           headers=dashboard)
+        assert online.status_code == 201 and online.headers.get("x-aiteam-sync") is None, online.text
+        foreign = edge.post(f"/api/projects/{cluster.project_id}/tasks", json={"title": "dashboard foreign"},
+                            headers={"Origin": "https://evil.example"})
+        assert foreign.status_code == 403, foreign.text
+        cluster.tunnel.cut()
+        offline = edge.post(f"/api/projects/{cluster.project_id}/tasks", json={"title": "dashboard offline"},
+                            headers=dashboard)
+        assert offline.status_code == 201 and offline.headers.get("x-aiteam-sync") == "staged", offline.text
+    cluster.tunnel.open()
+    cluster.wait_attached(timeout=30)
+    _settled(cluster)
+    for node in (cluster.center, cluster.edge):
+        assert _titles(node, "dashboard o%line") == 2
+        assert _titles(node, "dashboard foreign") == 0
+    assert cluster.center.sql("SELECT count(*) FROM sync_conflicts") == [(0,)]
+    assert shared_face_differences(cluster.edge.db, cluster.center.db) == []
+
+
 def test_a_peer_that_stops_being_the_center_mid_drain_loses_nothing(cluster: Cluster) -> None:
     """B1: the center restarts without its identity (answers 409 as a standalone node)."""
     cluster.tunnel.cut()

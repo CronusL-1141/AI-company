@@ -101,7 +101,7 @@ class Stack:
 
     def __init__(self, app, repo: StorageRepository, database: Path) -> None:
         self.app, self.repo, self.database = app, repo, database
-        self.client = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test")
+        self.client = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1")
         self.translator: HookTranslator | None = None
         self.restart()
 

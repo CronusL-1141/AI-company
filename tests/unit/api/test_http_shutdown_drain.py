@@ -145,7 +145,7 @@ async def shutdown_stack(tmp_path, monkeypatch):
     hard_exit = _HardExit(database, translator)
     monkeypatch.setattr(system, "_wal_checkpoint_best_effort", hard_exit.checkpoint)
     monkeypatch.setattr(system.os, "_exit", hard_exit)
-    client = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test")
+    client = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1")
     try:
         yield client, repo, translator, parses, hard_exit, database
     finally:

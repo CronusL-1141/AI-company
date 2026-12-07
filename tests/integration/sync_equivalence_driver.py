@@ -184,7 +184,7 @@ async def _drive(variant: str, work: Path, db_url: str) -> list:
     async with app.router.lifespan_context(app):
         await _after_startup(variant, db_url)
         transport = httpx.ASGITransport(app=app)
-        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1") as client:
             await _requests(client, work, log)
     return log
 

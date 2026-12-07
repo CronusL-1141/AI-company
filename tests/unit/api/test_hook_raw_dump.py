@@ -92,7 +92,7 @@ def hooks_api(monkeypatch):
     app.dependency_overrides[deps.get_hook_translator] = lambda: stub
     monkeypatch.delenv(hooks_route.HOOK_RAW_DUMP_ENV, raising=False)
 
-    with TestClient(app) as client:
+    with TestClient(app, base_url="http://127.0.0.1") as client:
         yield _Harness(app, client, stub)
 
     asyncio.get_event_loop().run_until_complete(close_db())

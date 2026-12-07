@@ -42,7 +42,7 @@ def app_client():
 
     app.router.lifespan_context = test_lifespan
 
-    client = TestClient(app)
+    client = TestClient(app, base_url="http://127.0.0.1")
     yield client
 
     asyncio.get_event_loop().run_until_complete(close_db())

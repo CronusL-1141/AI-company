@@ -269,7 +269,7 @@ def app_ctx():
         yield
 
     app.router.lifespan_context = test_lifespan
-    client = TestClient(app)
+    client = TestClient(app, base_url="http://127.0.0.1")
     # 轮换缓存是模块级状态，跨用例会串味（上一个用例算出的名单会被下一个用例当
     # 缓存命中取走）。每个用例进出各清一次。
     tools_route.reset_always_load_cache()

@@ -64,7 +64,7 @@ class _Env:
         self.monkeypatch.setattr(deps, "_hook_translator", translator)
         self.repo = repo
         self.translator = translator
-        return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test")
+        return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1")
 
     def count(self, sql: str, *params) -> int:
         con = sqlite3.connect(f"file:{self.database}?mode=ro", uri=True)

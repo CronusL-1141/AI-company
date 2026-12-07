@@ -56,7 +56,7 @@ def api():
         yield
 
     app.router.lifespan_context = _no_lifespan
-    yield TestClient(app)
+    yield TestClient(app, base_url="http://127.0.0.1")
     asyncio.get_event_loop().run_until_complete(close_db())
     deps._repository = None
     deps._memory_store = None

@@ -31,7 +31,7 @@ def test_a_full_request_lane_leaves_the_start_owed_not_unregistered(tmp_path):
                                                        "content": MEMORY}).json().get("success")
         for _ in range(4):  # the guard waits for each body: every slot of the lane stays taken
             lane = socket.create_connection(("127.0.0.1", live.port))
-            lane.sendall(b"POST /api/projects HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\n"
+            lane.sendall(b"POST /api/projects HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\n"
                          b"Content-Length: 64\r\n\r\n{")
             held.append(lane)
         time.sleep(0.3)

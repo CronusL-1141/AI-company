@@ -42,7 +42,7 @@ async def client(repo: StorageRepository) -> AsyncClient:
     app.dependency_overrides[get_repository] = lambda: repo
     app.dependency_overrides[get_scoped_repository] = lambda: repo
     transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url="http://test") as ac:
+    async with AsyncClient(transport=transport, base_url="http://127.0.0.1") as ac:
         yield ac  # type: ignore[misc]
 
 

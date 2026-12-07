@@ -106,7 +106,7 @@ async def api_client(db_url: str):
 
     app.router.lifespan_context = no_lifespan
     try:
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1") as client:
             yield client, repository
     finally:
         deps._repository = None

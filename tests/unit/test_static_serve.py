@@ -24,7 +24,7 @@ async def _noop_lifespan(app):
 def _make_client(app):
     """创建测试客户端，跳过lifespan初始化."""
     app.router.lifespan_context = _noop_lifespan
-    return TestClient(app, raise_server_exceptions=False)
+    return TestClient(app, base_url="http://127.0.0.1", raise_server_exceptions=False)
 
 
 @pytest.fixture()

@@ -102,7 +102,7 @@ def _api(tmp_path: Path, monkeypatch) -> tuple[dict, dict, dict]:
         monkeypatch.setattr(deps, "_repository", repo)  # repository and event bus swapped as a set
         monkeypatch.setattr(deps, "_event_bus", EventBus(repo=repo))
         headers = {"X-CC-Config-Dir": str(tmp_path / "config"), "X-CC-Plugin-Root": str(tmp_path / "elsewhere")}
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=create_app()), base_url="http://t",
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=create_app()), base_url="http://127.0.0.1",
                                      headers=headers) as client:
             return ((await client.get("/api/agent-templates")).json(),
                     (await client.get("/api/agent-templates/builder")).json(),

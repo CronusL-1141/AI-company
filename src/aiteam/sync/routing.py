@@ -15,10 +15,10 @@ from typing import Any
 
 from starlette.routing import Match
 
+from aiteam.local_access import WRITE_METHODS
+from aiteam.paths import API_HOST
 from aiteam.sync.surface import resolve_surface
 from aiteam.types import RouteSurface, SyncFace
-
-WRITE_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 
 
 @dataclass(frozen=True)
@@ -90,14 +90,24 @@ def refused(status: int, body: bytes) -> bool:
     return isinstance(payload, dict) and payload.get("success") is False
 
 
+# Headers an in-process request never carries over: it names this machine (base_url)
+# and is no browser's (aiteam.api.local_boundary judges Host, Origin and Sec-Fetch-Site).
+_NOT_REPLAYED = frozenset({"host", "origin", "sec-fetch-site"})
+
+
 async def call_app(app: Any, method: str, path: str, *, query: str = "", headers: dict[str, str] | None = None,
                    body: bytes = b"") -> tuple[int, dict[str, str], bytes]:
     """Run one request through ``app`` in this process (all its middleware) and return
-    (status, headers, body). Context variables set by the caller reach the route."""
+    (status, headers, body). Context variables set by the caller reach the route.
+
+    The request is this process's own, not a browser's: it names this machine as Host
+    and carries no browser provenance, whatever the replayed operation was first sent
+    with (the local boundary checked that where it arrived)."""
     import httpx
 
+    kept = {name: value for name, value in (headers or {}).items() if name.lower() not in _NOT_REPLAYED}
     transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
-    async with httpx.AsyncClient(transport=transport, base_url="http://aiteam.sync") as client:
+    async with httpx.AsyncClient(transport=transport, base_url=f"http://{API_HOST}") as client:
         response = await client.request(
-            method, path + (f"?{query}" if query else ""), headers=headers or {}, content=body, timeout=None)
+            method, path + (f"?{query}" if query else ""), headers=kept, content=body, timeout=None)
     return response.status_code, {k.lower(): v for k, v in response.headers.items()}, response.content

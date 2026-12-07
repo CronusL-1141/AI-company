@@ -393,7 +393,7 @@ class TestRepoGatherAndRoute:
 
         app.router.lifespan_context = _noop_lifespan
         try:
-            client = TestClient(app)
+            client = TestClient(app, base_url="http://127.0.0.1")
             resp = client.get("/api/agents/reuse-recommend?query=anything")
             assert resp.status_code == 200
             body = resp.json()

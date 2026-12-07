@@ -231,7 +231,7 @@ async def hook_stack(tmp_path, monkeypatch):
     # earlier test would log its summary line on this test's first request.
     monkeypatch.setattr(middleware, "_slow_hook_log", middleware._SlowHookLog())
     monkeypatch.delenv(hooks.HOOK_RAW_DUMP_ENV, raising=False)
-    client = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test")
+    client = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1")
     try:
         yield client, repo, translator, database
     finally:

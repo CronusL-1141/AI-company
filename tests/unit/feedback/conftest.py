@@ -235,7 +235,7 @@ async def open_stack(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, gh: FakeGh
         deps.get_feedback_auth: lambda: stack.auth,
         deps.get_feedback_service: lambda: stack.service(),
     })
-    stack.client = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test",
+    stack.client = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1",
                                      headers={"X-CC-Session-Id": "session-1"}, timeout=120)
     return stack
 

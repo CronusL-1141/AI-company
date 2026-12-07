@@ -207,7 +207,7 @@ async def open_stack(tmp_path: Path, monkeypatch, *, build: bool = True) -> Stac
     for name, value in (("_repository", repo), ("_event_bus", bus), ("_hook_translator", translator),
                         ("_asset_backup", backup)):
         monkeypatch.setattr(deps, name, value)
-    client = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test",
+    client = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1",
                                headers={cc_config_scope.HEADER: str(folder)})
     return Stack(client, repo, backup, translator, folder, data_dir, database, expected, project.id)
 

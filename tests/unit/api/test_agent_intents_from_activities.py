@@ -78,7 +78,7 @@ def env():
     _run(repo.update_agent(idle.id, status=AgentStatus.WAITING))
 
     yield {
-        "client": TestClient(app),
+        "client": TestClient(app, base_url="http://127.0.0.1"),
         "repo": repo,
         "team": team,
         "worker": worker,

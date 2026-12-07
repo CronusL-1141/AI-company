@@ -48,7 +48,9 @@ def integration_client(tmp_path, monkeypatch):
 
     app.router.lifespan_context = test_lifespan
 
-    client = TestClient(app)
+    # A loopback base URL: the API answers only Hosts that name this machine
+    # (aiteam.api.local_boundary), and TestClient's default is "testserver".
+    client = TestClient(app, base_url="http://127.0.0.1")
     yield client
 
     # 清理

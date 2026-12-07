@@ -80,7 +80,7 @@ def client():
         yield
 
     app.router.lifespan_context = test_lifespan
-    yield TestClient(app), repo
+    yield TestClient(app, base_url="http://127.0.0.1"), repo
 
     asyncio.get_event_loop().run_until_complete(close_db())
     deps._repository = None

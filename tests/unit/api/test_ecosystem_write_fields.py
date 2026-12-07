@@ -54,7 +54,7 @@ def eco(tmp_path, monkeypatch):
         yield
 
     app.router.lifespan_context = no_lifespan
-    client = TestClient(app)
+    client = TestClient(app, base_url="http://127.0.0.1")
     pid = client.post("/api/projects", json={"name": "eco-fields", "root_path": str(tmp_path)}).json()["data"]["id"]
     client.headers.update({"X-Project-Id": pid})
     rid, reviewed = (client.post("/api/ecosystem/profiles", json={"repo_full_name": f"o/{n}", "name": n, "owner": "o"})

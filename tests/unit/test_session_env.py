@@ -100,7 +100,7 @@ def test_aiteam_up_scrubs_before_serving(monkeypatch):
     seen: list[set[str]] = []
     monkeypatch.setattr(uvicorn, "run", lambda *args, **kwargs: seen.append(set(os.environ)))
 
-    up_cmd.up(api_port=1, no_dashboard=True, reload=False)
+    up_cmd.up(api_port=1, host="127.0.0.1", allow_host=[], no_dashboard=True, reload=False)
 
     assert len(seen) == 1
     assert not set(FAKE_SESSION_ENV) & seen[0], sorted(set(FAKE_SESSION_ENV) & seen[0])

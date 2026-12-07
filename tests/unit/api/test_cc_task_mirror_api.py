@@ -33,7 +33,7 @@ async def client(repo):
     app = create_app()
     app.dependency_overrides[deps.get_repository] = lambda: repo
     app.dependency_overrides[deps.get_scoped_repository] = lambda: repo
-    with TestClient(app) as c:
+    with TestClient(app, base_url="http://127.0.0.1") as c:
         yield c
 
 

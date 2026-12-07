@@ -43,7 +43,7 @@ async def eco_scope(tmp_path, monkeypatch):
     await deps.refresh_project_dir_cache(repo)
     app = create_app()
     try:
-        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://127.0.0.1") as client:
             yield client, repo, database, parent, nested
     finally:
         await get_engine(database_url).dispose()

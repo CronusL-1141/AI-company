@@ -62,7 +62,7 @@ def world(tmp_path, monkeypatch):
         yield
 
     app.router.lifespan_context = lifespan
-    with TestClient(app) as client:
+    with TestClient(app, base_url="http://127.0.0.1") as client:
         headers = {"X-Project-Id": project.id}
 
         def api_call(method, path, payload=None):

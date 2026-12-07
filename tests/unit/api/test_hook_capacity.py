@@ -63,7 +63,7 @@ async def test_hook_capacity_stack_enforces_input_guardrail(hook_app):
     # 同一整栈上的兄弟路由仍按原样拦截、零写库。
     app, database = hook_app
     async with httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=app), base_url="http://test"
+        transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1"
     ) as client:
         response = await client.post("/api/hooks/diagnose_denial", json={
             "hook_event_name": "PreToolUse",
@@ -120,7 +120,7 @@ async def test_hook_ack_during_slow_page_queries(hook_app, payload, reserved):
     # Place the synthetic slow DB route before the production SPA fallback.
     app.router.routes.insert(0, slow_pages.routes[0])
     async with httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=app), base_url="http://test"
+        transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1"
     ) as client:
         pages = [asyncio.create_task(client.get("/api/capacity-probe")) for _ in range(5)]
         try:

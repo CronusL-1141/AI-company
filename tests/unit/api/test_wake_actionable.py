@@ -415,7 +415,7 @@ def test_route_smoke_empty_db():
         yield
 
     app.router.lifespan_context = _noop_lifespan
-    client = TestClient(app)
+    client = TestClient(app, base_url="http://127.0.0.1")
     try:
         resp = client.get("/api/wake/actionable", params={"session_id": "s1"})
         assert resp.status_code == 200

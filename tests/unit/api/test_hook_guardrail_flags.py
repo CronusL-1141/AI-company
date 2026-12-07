@@ -121,7 +121,7 @@ async def hook_app(tmp_path, monkeypatch):
     monkeypatch.setattr(event_bus_module.cfg, "SLACK_WEBHOOK_URL", "")
     monkeypatch.delenv(hooks.HOOK_RAW_DUMP_ENV, raising=False)
     try:
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1") as client:
             yield client, database
     finally:
         await translator.drain(5.0)

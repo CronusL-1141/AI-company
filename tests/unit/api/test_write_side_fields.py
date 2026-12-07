@@ -64,7 +64,7 @@ def env(tmp_path):
         yield
 
     app.router.lifespan_context = no_lifespan
-    client = TestClient(app)
+    client = TestClient(app, base_url="http://127.0.0.1")
     project = client.post("/api/projects", json={"name": "fields", "root_path": str(tmp_path)}).json()["data"]
     team = make_team({"name": "fields-team", "project_id": project["id"]})
     task = client.post(f"/api/projects/{project['id']}/tasks", json={"title": "t"}).json()["data"]

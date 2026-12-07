@@ -31,7 +31,9 @@ from aiteam.api.lifecycle_diagnostics import (
     observe_signals,
     record_lifecycle_event,
 )
+from aiteam.api.local_boundary import DEV_ORIGIN_PATTERN, LocalBoundaryMiddleware
 from aiteam.api.routes import api_router
+from aiteam.local_access import configured_hosts
 from aiteam.paths import DataDirMissing, cc_config_dir, resolve_data_dir
 from aiteam.storage.connection import default_db_url
 from aiteam.sync.surface import route_surface
@@ -187,7 +189,7 @@ def create_app() -> FastAPI:
     app.add_middleware(EdgeSyncMiddleware)
 
     # L1 input guardrails. 后加的中间件包在外层：实际顺序是
-    # Diagnostics -> CORS -> SQLite -> Ledger -> CcConfigScope -> Guardrail -> EdgeSync，
+    # Diagnostics -> LocalBoundary -> CORS -> SQLite -> Ledger -> CcConfigScope -> Guardrail -> EdgeSync，
     # 扫描发生在 DB 限流放行之后、路由之前。
     from aiteam.api.middleware import InputGuardrailMiddleware, SQLiteConcurrencyMiddleware
 
@@ -208,19 +210,20 @@ def create_app() -> FastAPI:
     # SQLite concurrency throttling (must be added BEFORE CORS)
     app.add_middleware(SQLiteConcurrencyMiddleware, max_concurrent=5, queue_timeout=30.0)
 
-    # CORS middleware
+    # CORS: loopback Dashboard dev servers, the pattern the boundary's Origin rule uses.
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=[
-            "http://localhost:3000",
-            "http://localhost:5173",  # Historical Dashboard dev port.
-            "http://localhost:5174",  # Current Vite dev server.
-        ],
+        allow_origin_regex=DEV_ORIGIN_PATTERN,
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
     )
 
+    # A Host that is not this machine, or a foreign browser Origin on a write or WebSocket
+    # handshake, is refused before any business layer runs (aiteam.api.local_boundary).
+    app.add_middleware(LocalBoundaryMiddleware, extra_hosts=configured_hosts())
+
+    # Outermost: the request observer sees refused requests too.
     from aiteam.api.request_diagnostics import RequestDiagnosticsMiddleware
 
     app.add_middleware(RequestDiagnosticsMiddleware)

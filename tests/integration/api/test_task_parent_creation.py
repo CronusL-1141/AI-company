@@ -50,7 +50,7 @@ def world(tmp_path, monkeypatch):
         yield
 
     app.router.lifespan_context = lifespan
-    with TestClient(app) as client:
+    with TestClient(app, base_url="http://127.0.0.1") as client:
         project = _run(repo.create_project("目标项目", root_path=str(tmp_path / "project")))
         other = _run(repo.create_project("其它项目", root_path=str(tmp_path / "other")))
         team = _run(repo.create_team("一队", "coordinate", project_id=project.id))

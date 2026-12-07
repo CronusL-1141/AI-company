@@ -44,7 +44,7 @@ def _make_client():
         yield
 
     app.router.lifespan_context = test_lifespan
-    return TestClient(app), repo, event_bus
+    return TestClient(app, base_url="http://127.0.0.1"), repo, event_bus
 
 
 def _teardown():
