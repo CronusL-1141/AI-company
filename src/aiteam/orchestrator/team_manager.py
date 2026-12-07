@@ -440,19 +440,20 @@ class TeamManager:
     # Status queries
     # ================================================================
 
-    async def get_task_status(self, task_id: str) -> Task:
+    async def get_task_status(self, task_id: str, *, include_memos: bool = True) -> Task:
         """Query task status.
 
         Args:
             task_id: Task ID.
+            include_memos: False leaves the memo view out of config (see StorageRepository.get_task).
 
         Returns:
             Task object.
 
         Raises:
-            ValueError: When task does not exist.
+            NotFoundError: When task does not exist.
         """
-        task = await self._repo.get_task(task_id)
+        task = await self._repo.get_task(task_id, include_memos=include_memos)
         if task is None:
             msg = f"任务 '{task_id}' 不存在"
             raise NotFoundError(msg)

@@ -12,6 +12,9 @@
    只留读类。写工具用 :data:`WRITE_TOOLS` **显式清单**判定（不靠命名模式猜，
    避免误伤难查）；清单旁注明生成方法便于维护。
 
+The same list gives every registered tool its MCP read/write hints
+(:func:`tool_annotations`, with :data:`DESTRUCTIVE_TOOLS`).
+
 设计规格见 docs/tool-loading-design.md §P2 与 §2.5。
 """
 
@@ -19,6 +22,8 @@ from __future__ import annotations
 
 import sys
 from collections.abc import Mapping
+
+from mcp.types import ToolAnnotations
 
 # ============================================================
 # 能力域分组：模块短名 -> toolset 名
@@ -68,9 +73,16 @@ DEFAULT_TOOLSETS: frozenset[str] = frozenset(
 # ============================================================
 # 写类工具显式清单（AITEAM_READONLY=1 时剔除）。
 #
+# 判据：写工具是调用会改变别的会话能感知到的状态的工具，包括新增、修改、删除记录，
+# 占用租约或锁，改配置。读路径上自带的幂等整理不算写：谁先读都收敛到同一结果，也不
+# 产生新信息。已知三例按此保留为读：notice_list 刷新时把条件已消失的通知转为
+# cleared，briefing_list 把超过 14 天的简报转为 expired，os_health_check 纠正与实际
+# 监听进程不一致的 PID 记录。
+#
 # 生成方法（可复核维护）：逐工具看其调用的后端 HTTP 动词——
 #   POST / PUT / DELETE = 写；GET = 读。在此基础上人工校正一类边角：
-#   GET 却有副作用者补入写清单：os_restart_api（重启进程）。
+#   GET 却有副作用者补入写清单：os_restart_api（重启进程）、
+#   memory_reconcile_candidates（默认取得或续约 30 分钟整理租约，挡住别的会话）。
 #   没有「POST 却只读」的例外：diagnose_task_failure 曾被这样豁免，实际每次都
 #   落一条 task.failure_diagnosed 事件，只读档下照样写库（test_toolsets 按动词
 #   扫全部工具，新增例外须先过那条用例）。
@@ -123,6 +135,11 @@ WRITE_TOOLS: frozenset[str] = frozenset(
         "ecosystem_release_claim",
         "ecosystem_quick_setup",
         "ecosystem_index_update",
+        # summaries save their markdown as a report by default (save_report=True)
+        "ecosystem_summary_weekly",
+        "ecosystem_summary_by_tag",
+        "ecosystem_summary_top_n",
+        "ecosystem_summary_health",
         # infra（os_restart_api 虽走 GET 但重启进程，显式补入）
         "os_restart_api",
         "model_config_set",
@@ -140,6 +157,7 @@ WRITE_TOOLS: frozenset[str] = frozenset(
         "memory_add",
         "memory_invalidate",
         "memory_reconcile_apply",
+        "memory_reconcile_candidates",  # claims or renews the reconcile lease unless peek=true
         # project
         "project_create",
         "project_update",
@@ -162,6 +180,33 @@ WRITE_TOOLS: frozenset[str] = frozenset(
         "workflow_reconcile",
     }
 )
+
+# Write tools whose MCP annotation says destructiveHint=True, listed one by one, never
+# guessed from names; the spec defaults it to true, so every other write tool says False.
+# Criterion: high-impact operations - deleting data or overwriting it beyond recovery,
+# rewriting local configuration, restarting a service, or changing (invalidating,
+# merging) the direction-layer memory every session shares. Routine work-state updates
+# and appends are not. Hints for clients only: OS grants or refuses nothing on them.
+DESTRUCTIVE_TOOLS: frozenset[str] = frozenset(
+    {
+        "project_delete",  # deletes the project and everything filed under it
+        "memory_invalidate",  # takes a direction-layer entry out of every later session
+        "memory_reconcile_apply",  # merges and invalidates memos in bulk
+        "os_restart_api",  # kills the running API process
+        "os_config_change",  # rewrites the user's installed copies
+        "feedback_account",  # sign_out deletes this machine's GitHub App authorization
+        "ecosystem_tag_apply_batch",  # replace_auto deletes each repo's existing auto tags
+        "model_config_set",  # rewrites (or removes) the model key in the local settings
+    }
+)
+
+
+def tool_annotations(name: str) -> ToolAnnotations:
+    """The read/write hints a tool declares: read unless WRITE_TOOLS lists it, then DESTRUCTIVE_TOOLS decides."""
+    if name not in WRITE_TOOLS:
+        return ToolAnnotations(readOnlyHint=True)
+    return ToolAnnotations(readOnlyHint=False, destructiveHint=name in DESTRUCTIVE_TOOLS)
+
 
 # 只读档识别的真值集合。
 _READONLY_TRUE = frozenset({"1", "true", "yes", "on"})

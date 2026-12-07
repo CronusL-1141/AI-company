@@ -25,7 +25,7 @@ from weakref import WeakKeyDictionary
 import anyio
 
 from aiteam.diagnostics import proxy_snapshot, record_event, response_snapshot, safe_url
-from aiteam.mcp._error_recovery import get_business_recovery, get_connection_recovery, get_http_recovery
+from aiteam.mcp._error_recovery import classify_http_error, get_connection_recovery
 from aiteam.paths import DEFAULT_API_PORT, api_port_file, api_url_for, cc_config_dir, open_api
 
 logger = logging.getLogger(__name__)
@@ -188,15 +188,13 @@ def _api_call(
             error_body = e.read().decode("utf-8")
         except Exception:
             pass
-        recovery_info = get_http_recovery(e.code)
-        # Upgrade category from business keywords if body carries more context
-        business_category = get_business_recovery(error_body)
+        classification = classify_http_error(e.code, error_body)
         result: dict[str, Any] = {
             "success": False,
             "error": f"HTTP {e.code}: {e.reason}",
             "detail": error_body,
-            "_error_category": business_category or recovery_info.get("category", "unknown"),
-            "_recovery": recovery_info.get("recovery", ""),
+            "_error_category": classification["category"],
+            "_recovery": classification["recovery"],
         }
         return result
     except urllib.error.URLError as e:

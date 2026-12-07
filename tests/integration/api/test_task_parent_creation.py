@@ -64,12 +64,11 @@ def world(tmp_path, monkeypatch):
             if response.status_code >= 400:
                 # Exact native _api_call HTTP error envelope, not a friendlier stub.
                 from aiteam.mcp import _base
-                recovery = _base.get_http_recovery(response.status_code)
-                category = _base.get_business_recovery(response.text) or recovery.get("category", "unknown")
+                classification = _base.classify_http_error(response.status_code, response.text)
                 return {"success": False, "error": f"HTTP {response.status_code}: {response.reason_phrase}",
                         "detail": response.text,
-                        "_error_category": category,
-                        "_recovery": recovery.get("recovery", "")}
+                        "_error_category": classification["category"],
+                        "_recovery": classification["recovery"]}
             return result
 
         monkeypatch.setattr(task_tools, "_api_call", api_call)

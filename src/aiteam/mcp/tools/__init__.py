@@ -40,6 +40,7 @@ from aiteam.mcp.tools.toolsets import (
     module_enabled,
     resolve_readonly,
     resolve_toolsets,
+    tool_annotations,
 )
 
 logger = logging.getLogger(__name__)
@@ -105,6 +106,25 @@ class _HTTPToolRegistration:
         return decorate
 
 
+class _AnnotatedToolRegistration:
+    """Declare every tool's read/write hints (MCP ToolAnnotations) as it registers.
+
+    The one place annotations are filled, from toolsets.tool_annotations: modules
+    never spell them (the surface check refuses any decorator option but name and
+    meta), so the hints cannot drift from WRITE_TOOLS.
+    """
+
+    def __init__(self, registration):
+        self._registration = registration
+
+    def tool(self, *args, **kwargs):
+        def decorate(fn):
+            hints = tool_annotations(kwargs.get("name") or fn.__name__)
+            return self._registration.tool(*args, annotations=hints, **kwargs)(fn)
+
+        return decorate
+
+
 def _remove_write_tools(mcp) -> list[str]:
     """AITEAM_READONLY 档：注册后剔除写类工具，返回实际剔除名单。
 
@@ -140,11 +160,12 @@ def register_all(mcp, *, isolate_http_threads: bool = False) -> None:
       - AITEAM_TOOLSETS 选组 → 只注册命中组名的模块；
       - AITEAM_READONLY=1 → 注册后按 WRITE_TOOLS 剔除写工具，只留读工具。
     未注册的工具天然不可调，构成双保险。
+    Every tool registers with its read/write hints (_AnnotatedToolRegistration).
     """
     enabled = resolve_toolsets(os.environ.get("AITEAM_TOOLSETS"))
     readonly = resolve_readonly(os.environ.get("AITEAM_READONLY"))
     surface = ToolSurfaceCheck(mcp, enabled, readonly)
-    registration = _HTTPToolRegistration(mcp) if isolate_http_threads else mcp
+    registration = _AnnotatedToolRegistration(_HTTPToolRegistration(mcp) if isolate_http_threads else mcp)
     for module in _MODULES:
         shortname = module.__name__.rsplit(".", 1)[-1]
         if module_enabled(shortname, enabled):

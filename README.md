@@ -86,7 +86,7 @@ Choose the MCP surface for each client instead of loading every capability into 
 
 - **alwaysLoad dynamic rotation**: at session start a single SQL recomputes the hot-tool whitelist by **7-day real call frequency** (>=2-day span gate against bursty spikes + 20% hysteresis, hard cap <=5), and CC skips ToolSearch for them. Not additive, not hand-tuned; any stats failure silently degrades to all-defer, and every whitelist is logged for audit.
 - **`AITEAM_TOOLSETS` group switch**: 19 capability-domain toolsets; a startup env var decides which modules register. `default` core profile = task/team/memory/infra/reports/notices (30 tools, hard cap <=50), with incremental `default,ecosystem` - fits non-CC clients that cap tool counts.
-- **`AITEAM_READONLY` read-only profile**: an orthogonal overlay that strips every write tool by explicit allowlist and keeps only read tools — ideal for audit / observer sessions.
+- **`AITEAM_READONLY` read-only profile**: an orthogonal overlay that strips every write tool by explicit list and keeps only read tools - ideal for audit / observer sessions. A write tool is one that creates, changes or deletes records, holds a lease or changes configuration; housekeeping built into list reads (such as notice refresh or moving old briefings to expired) still happens.
 - **7 of the 8 agent templates declare least privilege**: builder, reviewer, researcher and architect deny the OS tools that delete a project, restart the API or set an agent's status (status follows the hook lifecycle), and researcher also loses Edit / Write / NotebookEdit; the meeting facilitator and both debate roles deny the first two. Claude Code 2.1.281 enforces them for both project- and user-level definitions (verified 2026-09-25); older versions may treat them as declarations only. Codex uses its own native permission controls rather than interpreting CC template fields.
 
 ### 4. Claude Code Workflow / ultracode Observability (v1.7.0)
@@ -470,7 +470,7 @@ The MCP server can expose the full tool inventory or a smaller set for each clie
 - a comma list of group names, mixable with `default` for incremental loading, e.g. `AITEAM_TOOLSETS=default,ecosystem`
 - unknown names are warned on stderr and ignored (a config typo never blocks server start)
 
-**`AITEAM_READONLY=1`** - orthogonal overlay that strips every write tool (create/update/delete/apply/send/... plus `os_restart_api`) after registration, keeping only read tools. Handy for audit/observer sessions.
+**`AITEAM_READONLY=1`** - orthogonal overlay that strips every write tool (create/update/delete/apply/send/... plus `os_restart_api`) after registration, keeping only read tools: a write tool creates, changes or deletes records, holds a lease or changes configuration, while housekeeping built into list reads (notice refresh, old briefings moved to expired) still happens. Handy for audit/observer sessions.
 
 The 19 groups (default groups marked *):
 

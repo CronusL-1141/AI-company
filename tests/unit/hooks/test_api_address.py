@@ -249,7 +249,8 @@ def test_the_codex_task_binding_lookup_reaches_the_api_past_a_proxy(behind_a_pro
     proc = _run([sys.executable, str(CODEX_HOOKS / "inject_subagent_context_codex.py")], env,
                 payload=payload, cwd=tmp_path)
     assert proc.returncode == 0, proc.stderr
-    assert f"/api/tasks/{TASK_ID}" in api.gets, proc.stderr  # the lookup arrived: the rest is the output alone
+    # the lookup arrived: the rest is the output alone
+    assert f"/api/tasks/{TASK_ID}?include_memos=false" in api.gets, proc.stderr
     assert proc.stdout, f"no document reached the host: {proc.stderr!r}"
     context = json.loads(proc.stdout)["hookSpecificOutput"]["additionalContext"]
     assert f"task_id={TASK_ID}" in context and "派单绑定已核对" in context, context

@@ -86,7 +86,7 @@ Claude Code 已安装的 Hook 可自动提供启动简报和方向层上下文�
 
 - **alwaysLoad 动态轮换**：会话启动期用一条 SQL 按 **7 天真实调用频率**重算高频工具白名单（跨天数 ≥2 挡时段性爆发 + 20% 迟滞防抖，硬顶 ≤5），CC 据此对它们豁免 ToolSearch。不叠加、不手调；统计失败静默降级为全 defer，每次名单落台账可审计。
 - **`AITEAM_TOOLSETS` 分组开关**：19 个能力域 toolset，启动期环境变量决定注册哪些模块。`default` 核心档 = task/team/memory/infra/reports/notices（30 工具，硬顶 ≤50），可 `default,ecosystem` 增量挂载——适配有工具数上限的非 CC 客户端。
-- **`AITEAM_READONLY` 只读档**：与分组正交叠加，按显式清单剔除全部写工具、只留读工具，适合审计 / 观察者会话。
+- **`AITEAM_READONLY` 只读档**：与分组正交叠加，按显式清单剔除全部写工具、只留读工具，适合审计 / 观察者会话。写工具指会新增、修改、删除记录，占用租约或改配置的工具；列表类读工具自带的整理（如通知刷新、过期简报转 expired）照常发生。
 - **8 个 Agent 模板中有 7 个声明最小权限**：builder、reviewer、researcher、architect 禁用删项目、重启 API 与改 Agent 状态三个 OS 工具（状态由 hook 生命周期流转），researcher 另禁 Edit / Write / NotebookEdit；会议主持与辩论正反方禁用前两个。Claude Code 2.1.281 对项目级与用户级定义都会强制执行（2026-09-25 实测）；更早的版本可能只把它当声明。Codex 使用自己的原生权限控制，不解释 CC 模板字段。
 
 ### 4. Claude Code Workflow / ultracode 观测（v1.7.0）
@@ -472,7 +472,7 @@ MCP server 可按客户端暴露完整工具清单或较小的工具集。两个
 - 逗号分隔的组名列表，可混入 `default` 做增量加载，如 `AITEAM_TOOLSETS=default,ecosystem`
 - 未知组名 stderr 警告并忽略（配置写错绝不拉不起 server）
 
-**`AITEAM_READONLY=1`** - 与分组正交叠加，注册后剔除全部写工具（create/update/delete/apply/send/... 及 `os_restart_api`），只留读工具。适合审计/观察者会话。
+**`AITEAM_READONLY=1`** - 与分组正交叠加，注册后剔除全部写工具（create/update/delete/apply/send/... 及 `os_restart_api`），只留读工具。写工具指会新增、修改、删除记录，占用租约或改配置的工具；列表类读工具自带的整理（如通知刷新、过期简报转 expired）照常发生。适合审计/观察者会话。
 
 19 个分组（带 * 为 default 组）：
 

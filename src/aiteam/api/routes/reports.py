@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel
 
 from aiteam.api.deps import get_repository
+from aiteam.api.task_ids import resolve_id_reference
 from aiteam.ids import new_id
 from aiteam.storage.repository import StorageRepository
 from aiteam.sync.surface import route_surface
@@ -109,8 +110,13 @@ async def get_report(
     report_id: str,
     repo: StorageRepository = Depends(get_repository),
 ) -> ReportDetail:
-    """Read a report by ID."""
-    report = await repo.get_report(report_id)
+    """Read a report by its full ID or a unique prefix of at least 8 characters."""
+    resolved = await resolve_id_reference(
+        report_id, repo.find_report_prefix_candidates, kind="report",
+        malformed="报告 ID 须为完整 UUID 或至少 8 位的 UUID 前缀",
+        not_found=f"不存在以 {report_id} 开头的报告：需要完整 UUID 或至少 8 位前缀，可用 report_list 查",
+    )
+    report = await repo.get_report(resolved)
     if not report:
         raise HTTPException(status_code=404, detail=f"Report '{report_id}' not found")
     return _to_detail(report)

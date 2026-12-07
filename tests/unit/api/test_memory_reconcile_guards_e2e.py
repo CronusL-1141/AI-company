@@ -14,14 +14,11 @@ assertion read back over a separate sqlite3 connection.
 
 from __future__ import annotations
 
-import asyncio
 import json
 import logging
 import sqlite3
 import threading
 import time
-import urllib.error
-import urllib.request
 import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -29,6 +26,7 @@ from pathlib import Path
 import pytest
 import uvicorn
 from mcp.server.fastmcp import FastMCP
+from testlib import call_tool, http_json
 
 from aiteam.api import app as app_module
 from aiteam.api import debug_log, deps
@@ -45,21 +43,6 @@ from aiteam.storage.repository import StorageRepository
 SESSIONS = 48  # the depth at which the lock-free read-modify-write reliably breaks
 
 
-def _http(api: str, method: str, path: str, body: dict | None = None, headers: dict | None = None):
-    data = json.dumps(body).encode() if body is not None else None
-    request = urllib.request.Request(api + path, data=data, method=method,
-                                     headers={"Content-Type": "application/json", **(headers or {})})
-    try:
-        with urllib.request.urlopen(request, timeout=60) as response:
-            return response.status, json.loads(response.read().decode())
-    except urllib.error.HTTPError as exc:
-        return exc.code, json.loads(exc.read().decode() or "{}")
-
-
-def _call(mcp: FastMCP, name: str, args: dict) -> dict:
-    result = asyncio.run(mcp.call_tool(name, args))
-    blocks = result[0] if isinstance(result, tuple) else result
-    return json.loads(blocks[0].text)
 
 
 def _rows(database, sql: str, params: tuple = ()) -> list[tuple]:
@@ -72,14 +55,14 @@ def _rows(database, sql: str, params: tuple = ()) -> list[tuple]:
 
 def _project(api: str, name: str) -> tuple[str, str, list[str]]:
     """A project with one task and two near-duplicate memos (one candidate group)."""
-    _, project = _http(api, "POST", "/api/projects", {"name": name, "root_path": f"/tmp/guard-e2e-{name}"})
+    _, project = http_json(api, "POST", "/api/projects", {"name": name, "root_path": f"/tmp/guard-e2e-{name}"})
     pid = project["data"]["id"]
-    _, task = _http(api, "POST", f"/api/projects/{pid}/tasks", {"title": f"{name} task"})
+    _, task = http_json(api, "POST", f"/api/projects/{pid}/tasks", {"title": f"{name} task"})
     tid = task["data"]["id"]
     memos = []
     for text in (f"{name} 部署 API 到生产环境使用 docker compose 命令",
                  f"{name} 生产环境部署 API 用 docker compose 命令启动"):
-        _, memo = _http(api, "POST", f"/api/tasks/{tid}/memo", {"content": text}, {"X-Project-Id": pid})
+        _, memo = http_json(api, "POST", f"/api/tasks/{tid}/memo", {"content": text}, {"X-Project-Id": pid})
         memos.append(memo["data"]["id"])
     return pid, tid, memos
 
@@ -95,7 +78,7 @@ def world(hook_server, monkeypatch):
     for scope, content in (("global", "守卫 e2e 全局纪律：所有输出使用中文"),
                            ("user", "守卫 e2e 用户偏好：先给结论"),
                            ("project", "守卫 e2e Y 项目方向：只读生产库")):
-        _, body = _http(api, "POST", "/api/memories",
+        _, body = http_json(api, "POST", "/api/memories",
                         {"content": content, "kind": "constraint", "scope": scope}, {"X-Project-Id": y})
         direction[scope] = body["data"]["id"]
     # The session under test is bound to project X, the way the MCP server binds itself.
@@ -112,16 +95,16 @@ def test_a_session_in_one_project_cannot_touch_another_projects_memory(world):
     mcp, database = world["mcp"], world["database"]
     y0, y1 = world["y_memos"]
 
-    candidates = _call(mcp, "memory_reconcile_candidates", {})
+    candidates = call_tool(mcp, "memory_reconcile_candidates", {})
     assert candidates["success"] is True, candidates
-    applied = _call(mcp, "memory_reconcile_apply", {"operations": [
+    applied = call_tool(mcp, "memory_reconcile_apply", {"operations": [
         {"op": "invalidate", "memo_ids": [y0]},
         {"op": "merge", "content": "X 会话写出的 Y 摘要", "memo_ids": [y1]},
         {"op": "score", "memo_id": y1, "quality_score": 1, "reason": "from X"},
     ]})
-    by_match = _call(mcp, "memory_invalidate", {"content_match": "守卫 e2e 全局纪律"})
-    user_by_id = _call(mcp, "memory_invalidate", {"memory_id": world["direction"]["user"]})
-    y_entry_by_id = _call(mcp, "memory_invalidate", {"memory_id": world["direction"]["project"],
+    by_match = call_tool(mcp, "memory_invalidate", {"content_match": "守卫 e2e 全局纪律"})
+    user_by_id = call_tool(mcp, "memory_invalidate", {"memory_id": world["direction"]["user"]})
+    y_entry_by_id = call_tool(mcp, "memory_invalidate", {"memory_id": world["direction"]["project"],
                                                      "confirm_shared_scope": True})
 
     # Damage first: read the file back on a connection of our own.
@@ -141,14 +124,14 @@ def test_a_session_in_one_project_cannot_touch_another_projects_memory(world):
 def test_confirmed_shared_invalidation_and_own_project_reconcile_go_through(world):
     mcp, database = world["mcp"], world["database"]
 
-    confirmed = _call(mcp, "memory_invalidate", {"content_match": "守卫 e2e 全局纪律",
+    confirmed = call_tool(mcp, "memory_invalidate", {"content_match": "守卫 e2e 全局纪律",
                                                  "confirm_shared_scope": True})
     assert confirmed["success"] is True, confirmed
     assert _rows(database, "SELECT invalid_at IS NOT NULL FROM memories WHERE id = ?",
                  (world["direction"]["global"],)) == [(1,)]
 
-    lease = _call(mcp, "memory_reconcile_candidates", {})["data"]["reconcile_lease"]
-    merged = _call(mcp, "memory_reconcile_apply", {
+    lease = call_tool(mcp, "memory_reconcile_candidates", {})["data"]["reconcile_lease"]
+    merged = call_tool(mcp, "memory_reconcile_apply", {
         "operations": [{"op": "merge", "content": "X 部署摘要", "memo_ids": world["x_memos"]}],
         "lease_id": lease["lease_id"],
     })
@@ -170,14 +153,14 @@ def test_superseding_a_global_entry_through_memory_add_needs_confirmation(world)
     mcp, database = world["mcp"], world["database"]
     old_id = world["direction"]["global"]
 
-    refused = _call(mcp, "memory_add", {"content": "放宽版全局纪律", "kind": "constraint",
+    refused = call_tool(mcp, "memory_add", {"content": "放宽版全局纪律", "kind": "constraint",
                                         "scope": "global", "supersedes": old_id})
     assert _rows(database, "SELECT invalid_at FROM memories WHERE id = ?", (old_id,)) == [(None,)]
     assert _rows(database, "SELECT count(*) FROM memories WHERE content = ?", ("放宽版全局纪律",)) == [(0,)]
     assert refused["success"] is False and refused["requires_confirmation"] is True, refused
     assert refused["target"]["id"] == old_id and refused["replacement"] == "放宽版全局纪律"
 
-    confirmed = _call(mcp, "memory_add", {"content": "放宽版全局纪律", "kind": "constraint",
+    confirmed = call_tool(mcp, "memory_add", {"content": "放宽版全局纪律", "kind": "constraint",
                                           "scope": "global", "supersedes": old_id,
                                           "confirm_shared_scope": True})
     assert confirmed["success"] is True, confirmed
@@ -191,17 +174,17 @@ def test_a_session_without_cc_session_id_reconciles_by_lease_id(world, monkeypat
     monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
     monkeypatch.delenv("CLAUDE_SESSION_ID", raising=False)
     mcp, database = world["mcp"], world["database"]
-    first = _call(mcp, "memory_reconcile_candidates", {})["data"]["reconcile_lease"]
+    first = call_tool(mcp, "memory_reconcile_candidates", {})["data"]["reconcile_lease"]
     ops = [{"op": "invalidate", "memo_ids": world["x_memos"][:1]}]
 
-    assert _call(mcp, "memory_reconcile_candidates", {})["success"] is False
-    renewed = _call(mcp, "memory_reconcile_candidates", {"lease_id": first["lease_id"]})
+    assert call_tool(mcp, "memory_reconcile_candidates", {})["success"] is False
+    renewed = call_tool(mcp, "memory_reconcile_candidates", {"lease_id": first["lease_id"]})
     assert renewed["data"]["reconcile_lease"]["status"] == "renewed"
-    refused = _call(mcp, "memory_reconcile_apply", {"operations": ops})
+    refused = call_tool(mcp, "memory_reconcile_apply", {"operations": ops})
     assert refused["success"] is False
     assert _rows(database, "SELECT invalid_at FROM task_memos WHERE id = ?", (world["x_memos"][0],)) == [(None,)]
 
-    applied = _call(mcp, "memory_reconcile_apply", {"operations": ops, "lease_id": first["lease_id"]})
+    applied = call_tool(mcp, "memory_reconcile_apply", {"operations": ops, "lease_id": first["lease_id"]})
     assert applied["data"]["results"][0]["status"] == "applied", applied
     assert _rows(database, "SELECT invalid_at IS NOT NULL FROM task_memos WHERE id = ?",
                  (world["x_memos"][0],)) == [(1,)]
@@ -218,21 +201,21 @@ def _strings(value) -> list[str]:
 def test_a_blocked_session_cannot_lift_the_lease_from_project_list(world, monkeypatch):
     """Review 1f62451a: a refused session read lease_id from project_list and applied as the holder."""
     mcp, database = world["mcp"], world["database"]
-    lease = _call(mcp, "memory_reconcile_candidates", {})["data"]["reconcile_lease"]
+    lease = call_tool(mcp, "memory_reconcile_candidates", {})["data"]["reconcile_lease"]
     assert lease["status"] == "acquired" and lease["lease_id"]
 
     monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "guard-e2e-intruder")
     tools = FastMCP("reconcile-guards-projects")
     project_tools.register(tools)
-    assert _call(mcp, "memory_reconcile_candidates", {})["success"] is False
-    listed = _call(tools, "project_list", {})
+    assert call_tool(mcp, "memory_reconcile_candidates", {})["success"] is False
+    listed = call_tool(tools, "project_list", {})
     dumped = json.dumps(listed, ensure_ascii=False)
     assert lease["lease_id"] not in dumped
     assert "guard-e2e-session-x" not in dumped
 
     ops = [{"op": "invalidate", "memo_ids": world["x_memos"]}]
     for candidate in {s for s in _strings(listed) if s}:
-        forged = _call(mcp, "memory_reconcile_apply", {"operations": ops, "lease_id": candidate})
+        forged = call_tool(mcp, "memory_reconcile_apply", {"operations": ops, "lease_id": candidate})
         assert forged["success"] is False, candidate
     placeholders = ",".join("?" * len(world["x_memos"]))
     assert _rows(database, f"SELECT count(*) FROM task_memos WHERE id IN ({placeholders}) "
@@ -256,13 +239,13 @@ def test_concurrent_sessions_get_one_lease_and_write_one_summary(world):
         # A running API has a warm connection pool; a cold one lets the first claimant
         # commit before anyone else has a connection, and the race never opens.
         warm_gate.wait()
-        _http(api, "GET", "/api/memories", headers=headers)
+        http_json(api, "GET", "/api/memories", headers=headers)
         look_gate.wait()
-        looked[sid] = _http(api, "GET", "/api/memory/reconcile/candidates", headers=headers)[1]
+        looked[sid] = http_json(api, "GET", "/api/memory/reconcile/candidates", headers=headers)[1]
         data = looked[sid].get("data") or {}
         ids = [m["id"] for g in data.get("candidate_groups", []) for m in g["members"]] or world["x_memos"]
         apply_gate.wait()
-        applied[sid] = _http(api, "POST", "/api/memory/reconcile/apply",
+        applied[sid] = http_json(api, "POST", "/api/memory/reconcile/apply",
                              {"operations": [{"op": "merge", "content": f"{sid} 的摘要", "memo_ids": ids}]},
                              headers)[1]
 
@@ -342,7 +325,7 @@ def test_a_lease_id_passed_back_never_reaches_the_access_log(logged_api, monkeyp
     """Review fc2f61c6: a lease_id in the candidates query string was written to debug.log."""
     api, log_file = logged_api
     monkeypatch.setenv("AITEAM_API_URL", api)
-    _, project = _http(api, "POST", "/api/projects", {"name": "logged", "root_path": "/tmp/guard-logged"})
+    _, project = http_json(api, "POST", "/api/projects", {"name": "logged", "root_path": "/tmp/guard-logged"})
     pid = project["data"]["id"]
     # A caller with neither a CC session nor an HTTP MCP connection: the lease_id is its only proof.
     monkeypatch.setattr(mcp_base, "PROJECT_DIR", "")
@@ -363,12 +346,12 @@ def test_a_lease_id_passed_back_never_reaches_the_access_log(logged_api, monkeyp
     candidates_line = '"GET /api/memory/reconcile/candidates HTTP/1.1" 200'
     apply_line = '"POST /api/memory/reconcile/apply HTTP/1.1" 200'
     logged_before = disk_log()
-    lease_id = _call(mcp, "memory_reconcile_candidates", {})["data"]["reconcile_lease"]["lease_id"]
+    lease_id = call_tool(mcp, "memory_reconcile_candidates", {})["data"]["reconcile_lease"]["lease_id"]
     assert disk_log().count(candidates_line) == logged_before.count(candidates_line) + 1
     marker = f"/marker-{uuid.uuid4().hex}"
-    renewed = _call(mcp, "memory_reconcile_candidates", {"lease_id": lease_id, "scope_path": marker})
+    renewed = call_tool(mcp, "memory_reconcile_candidates", {"lease_id": lease_id, "scope_path": marker})
     assert renewed["data"]["reconcile_lease"]["status"] == "renewed", renewed
-    released = _call(mcp, "memory_reconcile_apply", {"operations": [], "lease_id": lease_id})
+    released = call_tool(mcp, "memory_reconcile_apply", {"operations": [], "lease_id": lease_id})
     assert released["data"]["reconcile_lease"] == {"status": "released"}, released
 
     logged = disk_log()

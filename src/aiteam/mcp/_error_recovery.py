@@ -6,6 +6,8 @@ No per-tool maintenance required.
 
 from __future__ import annotations
 
+import json
+
 # HTTP status code → recovery strategy
 ERROR_RECOVERY_MAP: dict[int | str, dict[str, str]] = {
     # ---- Client errors ----
@@ -63,6 +65,14 @@ ERROR_RECOVERY_MAP: dict[int | str, dict[str, str]] = {
         "category": "unknown",
         "recovery": "未知错误。使用os_health_check检查系统状态，查看日志获取详细信息。",
     },
+    # ---- Guardrail L1 refusal (400 from aiteam.api.middleware) ----
+    "guardrail_rejected": {
+        "category": "guardrail_rejected",
+        "recovery": (
+            "请求被安全策略拒绝，不是参数格式问题：改写被标记的文本（如危险命令、脚本片段）后重试；"
+            "写给人看的命令可以换一种说法表述。"
+        ),
+    },
 }
 
 # Business-level error keywords in response body → error category
@@ -78,6 +88,40 @@ BUSINESS_ERROR_MAP: dict[str, str] = {
     "invalid": "validation_error",
     "无效": "validation_error",
 }
+
+
+# The detail of Guardrail L1's refusal (aiteam.api.middleware); its 413 says otherwise.
+GUARDRAIL_REFUSAL_DETAIL = "请求被安全策略拒绝"
+
+
+def _is_guardrail_refusal(status_code: int, response_body: str) -> bool:
+    """Whether an error response is Guardrail L1's 400 refusal: its detail, or its violations list."""
+    if status_code != 400:
+        return False
+    try:
+        parsed = json.loads(response_body)
+    except ValueError:
+        return False
+    return isinstance(parsed, dict) and (
+        parsed.get("detail") == GUARDRAIL_REFUSAL_DETAIL or "violations" in parsed
+    )
+
+
+def classify_http_error(status_code: int, response_body: str) -> dict[str, str]:
+    """Category and recovery for an HTTP error response: the one place their precedence is set.
+
+    Guardrail L1's refusal first, then the status code. Body keywords refine only 400,
+    the catch-all the API also answers state conflicts with ("会议已结束"); every other
+    status keeps its own category, because a body can echo the caller's own text
+    (candidate titles, flagged fields) and a keyword there says nothing about the error.
+    """
+    if _is_guardrail_refusal(status_code, response_body):
+        return dict(ERROR_RECOVERY_MAP["guardrail_rejected"])
+    info = get_http_recovery(status_code)
+    category = info.get("category", "unknown")
+    if status_code == 400:
+        category = get_business_recovery(response_body) or category
+    return {"category": category, "recovery": info.get("recovery", "")}
 
 
 def get_http_recovery(status_code: int) -> dict[str, str]:

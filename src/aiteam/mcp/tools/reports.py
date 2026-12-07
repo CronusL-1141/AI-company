@@ -2,9 +2,16 @@
 
 from __future__ import annotations
 
+import string
 from typing import Any
 
 from aiteam.mcp._base import _api_call
+from aiteam.mcp._error_recovery import classify_http_error
+
+# A report ID, whole or a prefix, is hex digits and hyphens; the API checks the rest
+# of its shape. Anything else would change the URL (a "/", "?" or "#" after a valid
+# prefix used to reach the API as that prefix).
+_REPORT_ID_CHARS = frozenset(string.hexdigits + "-")
 
 
 def register(mcp):
@@ -114,11 +121,17 @@ def register(mcp):
         """Read the full content of a saved report by ID.
 
         Args:
-            report_id: Report ID (UUID).
+            report_id: Report ID: the full UUID, or a unique prefix of at
+                least 8 characters (the short form task walls and memos use).
 
         Returns:
             dict with success flag, content string, and metadata.
         """
+        if not report_id or not set(report_id) <= _REPORT_ID_CHARS:
+            refused = classify_http_error(400, "")
+            return {"success": False,
+                    "error": "report_id 须为完整 UUID 或至少 8 位的 UUID 前缀，只含十六进制字符与连字符",
+                    "_error_category": refused["category"], "_recovery": refused["recovery"]}
         result = _api_call("GET", f"/api/reports/{report_id}")
         if result and result.get("id"):
             return {

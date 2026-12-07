@@ -4,10 +4,13 @@ from __future__ import annotations
 
 import asyncio
 import io
+import json
 import re
 import subprocess
 import sys
 import threading
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 
@@ -45,6 +48,33 @@ def serve_in_background(server) -> threading.Thread:
     )
     thread.start()
     return thread
+
+
+def call_tool(mcp, name: str, arguments: dict) -> dict:
+    """Call an MCP tool through FastMCP and return the JSON body a host reads from it."""
+    result = asyncio.run(mcp.call_tool(name, arguments))
+    blocks = result[0] if isinstance(result, tuple) else result
+    return json.loads(blocks[0].text)
+
+
+def http_bytes(api: str, method: str, path: str, body: dict | None = None,
+               headers: dict | None = None) -> tuple[int, bytes]:
+    """One JSON request to a test API: status and raw response body, error statuses included."""
+    data = json.dumps(body).encode() if body is not None else None
+    request = urllib.request.Request(api + path, data=data, method=method,
+                                     headers={"Content-Type": "application/json", **(headers or {})})
+    try:
+        with urllib.request.urlopen(request, timeout=60) as response:
+            return response.status, response.read()
+    except urllib.error.HTTPError as exc:
+        return exc.code, exc.read()
+
+
+def http_json(api: str, method: str, path: str, body: dict | None = None,
+              headers: dict | None = None) -> tuple[int, dict]:
+    """``http_bytes`` with the body parsed as JSON (an empty body as {})."""
+    status, raw = http_bytes(api, method, path, body, headers)
+    return status, json.loads(raw.decode() or "{}")
 
 
 def make_team(payload: dict | None = None, **overrides) -> dict:

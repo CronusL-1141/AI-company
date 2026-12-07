@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
 from aiteam.api.deps import get_event_bus, get_manager, get_repository, get_scoped_repository
 from aiteam.api.errors import refusal_body
@@ -367,10 +367,11 @@ async def compare_tasks(
 )
 async def get_task_status(
     task_id: TaskId,
+    include_memos: bool = Query(True, description="false leaves config.memo out: a size bound for id checks"),
     manager: TeamManager = Depends(get_manager),
 ) -> APIResponse[Task]:
     """Query task status."""
-    task = await manager.get_task_status(task_id)
+    task = await manager.get_task_status(task_id, include_memos=include_memos)
     return APIResponse(data=task)
 
 

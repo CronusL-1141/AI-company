@@ -49,7 +49,9 @@ def _verified(task_id: str, project_id: str) -> bool:
     # The shared stdlib selector preserves the existing dynamic API port setup.
     from hook_core import _get_api_url, api_opener
 
-    url = f"{_get_api_url().rstrip('/')}/api/tasks/{task_id}"
+    # Only id and project_id are checked: leave the memo view out, or a long memo
+    # history alone passes MAX_RESPONSE_BYTES. An older API ignores the parameter.
+    url = f"{_get_api_url().rstrip('/')}/api/tasks/{task_id}?include_memos=false"
     request = urllib.request.Request(url, headers={"Accept": "application/json"}, method="GET")
     opener = api_opener(NoRedirect)
     with opener.open(request, timeout=HTTP_BUDGET_SECONDS) as response:

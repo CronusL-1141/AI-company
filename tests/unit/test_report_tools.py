@@ -122,12 +122,12 @@ class TestReportList:
 class TestReportRead:
     def test_reads_report(self):
         with patch.object(rpt, "_api_call", side_effect=_mock_api_call):
-            result = _report_read("test-report-001")
+            result = _report_read("7e57a001-0000-4000-8000-000000000001")
         assert result["success"] is True
         assert "Details here." in result["content"]
         assert result["author"] == "rd"
 
     def test_api_failure_returns_error(self):
         with patch.object(rpt, "_api_call", return_value=None):
-            result = _report_read("nonexistent")
+            result = _report_read("0000000a")
         assert result["success"] is False

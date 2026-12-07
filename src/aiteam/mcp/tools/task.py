@@ -19,6 +19,11 @@ from aiteam.mcp.tools.views import (
 )
 from aiteam.types import MemoType
 
+# An API from before server-side memo paging (68ff23c2) ignores order, limit, since
+# and type and answers without total / has_more; a deployment window that updated
+# the MCP server but deferred the API restart meets one.
+STALE_MEMO_API_WARNING = "服务端版本较旧，分页参数未生效（返回的是全部 memo、最早在前），请重启 API"
+
 
 def _write_call(method, path, payload, fields):
     view = resolve_view(fields)
@@ -437,8 +442,11 @@ def register(mcp):
         result = _api_call("GET", f"/api/tasks/{task_id}/memo?{query}")
         if not result.get("success"):
             return result
-        result["order"] = order
-        if result.get("has_more"):
+        if "total" not in result or "has_more" not in result:
+            # Label only what the API applied: an old one ignored every parameter.
+            return {**result, "warning": STALE_MEMO_API_WARNING}
+        result.setdefault("order", order)
+        if result["has_more"]:
             shown = len(result.get("data") or [])
             result["hint"] = (f"共 {result.get('total')} 条匹配，本页 {shown} 条；"
                               f"下一页 offset={offset + shown}，全部用 limit=0")

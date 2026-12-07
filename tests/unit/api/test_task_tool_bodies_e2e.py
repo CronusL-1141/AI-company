@@ -13,35 +13,17 @@ outcome back over a sqlite3 connection of its own.
 
 from __future__ import annotations
 
-import asyncio
 import json
 import sqlite3
-import urllib.error
-import urllib.request
 
 import pytest
 from mcp.server.fastmcp import FastMCP
 from mcp.server.fastmcp.exceptions import ToolError
+from testlib import call_tool, http_json
 
 from aiteam.mcp import _base as mcp_base
+from aiteam.mcp._error_recovery import GUARDRAIL_REFUSAL_DETAIL
 from aiteam.mcp.tools import task as task_tools
-
-
-def _http(api: str, method: str, path: str, body: dict | None = None, headers: dict | None = None):
-    data = json.dumps(body).encode() if body is not None else None
-    request = urllib.request.Request(api + path, data=data, method=method,
-                                     headers={"Content-Type": "application/json", **(headers or {})})
-    try:
-        with urllib.request.urlopen(request, timeout=60) as response:
-            return response.status, json.loads(response.read().decode())
-    except urllib.error.HTTPError as exc:
-        return exc.code, json.loads(exc.read().decode() or "{}")
-
-
-def _call(mcp: FastMCP, name: str, args: dict) -> dict:
-    result = asyncio.run(mcp.call_tool(name, args))
-    blocks = result[0] if isinstance(result, tuple) else result
-    return json.loads(blocks[0].text)
 
 
 def _rows(database, sql: str, params: tuple = ()) -> list[tuple]:
@@ -61,10 +43,10 @@ def world(hook_server, monkeypatch, tmp_path):
     port, database, _ = hook_server
     api = f"http://127.0.0.1:{port}"
     monkeypatch.setenv("AITEAM_API_URL", api)
-    _, project = _http(api, "POST", "/api/projects", {"name": "bodies", "root_path": str(tmp_path)})
+    _, project = http_json(api, "POST", "/api/projects", {"name": "bodies", "root_path": str(tmp_path)})
     pid = project["data"]["id"]
     headers = {"X-Project-Id": pid}
-    _, task = _http(api, "POST", f"/api/projects/{pid}/tasks", {"title": "返回体瘦身"}, headers)
+    _, task = http_json(api, "POST", f"/api/projects/{pid}/tasks", {"title": "返回体瘦身"}, headers)
     # The session under test is bound to the project, the way the MCP server binds itself.
     monkeypatch.setattr(mcp_base, "PROJECT_DIR", "")
     monkeypatch.setattr(mcp_base, "_session_project_id", pid)
@@ -84,11 +66,11 @@ def _memo_ids(database, task: str, *, newest_first: bool = True, where: str = ""
 def test_task_status_folds_the_memo_history_into_a_count(world):
     mcp, database, task = world["mcp"], world["database"], world["task"]
     for i, kind in enumerate(("progress", "decision", "progress")):
-        _call(mcp, "task_memo_add", {"task_id": task, "content": f"第{i}条 " + "进展细节" * 100,
+        call_tool(mcp, "task_memo_add", {"task_id": task, "content": f"第{i}条 " + "进展细节" * 100,
                                      "memo_type": kind, "author": "builder"})
 
-    folded = _call(mcp, "task_status", {"task_id": task})
-    full = _call(mcp, "task_status", {"task_id": task, "include_memos": True})
+    folded = call_tool(mcp, "task_status", {"task_id": task})
+    full = call_tool(mcp, "task_status", {"task_id": task, "include_memos": True})
 
     data = folded["data"]
     assert folded["success"] is True and data["id"] == task
@@ -110,53 +92,100 @@ def test_task_status_folds_the_memo_history_into_a_count(world):
 def test_task_memo_read_filters_and_pages_on_the_server(world):
     mcp, database, task, api, headers = (world[k] for k in ("mcp", "database", "task", "api", "headers"))
     kinds = ("progress",) * 6 + ("decision", "progress", "summary", "issue", "progress", "decision")
-    written = [_http(api, "POST", f"/api/tasks/{task}/memo", {"content": f"memo-{i:02d}", "type": kind},
+    written = [http_json(api, "POST", f"/api/tasks/{task}/memo", {"content": f"memo-{i:02d}", "type": kind},
                      headers)[1]["data"]["id"] for i, kind in enumerate(kinds)]
     # A superseded memo leaves both the rows and the count.
-    _call(mcp, "task_memo_add", {"task_id": task, "content": "memo-12 取代 memo-00",
+    call_tool(mcp, "task_memo_add", {"task_id": task, "content": "memo-12 取代 memo-00",
                                  "memo_type": "summary", "supersedes": written[0]})
     newest = _memo_ids(database, task)
     assert len(newest) == 12 and written[0] not in newest
 
-    default = _call(mcp, "task_memo_read", {"task_id": task})
+    default = call_tool(mcp, "task_memo_read", {"task_id": task})
     assert [m["id"] for m in default["data"]] == newest[:10]
     assert (default["total"], default["has_more"]) == (12, True)
     assert "offset=10" in default["hint"]
 
-    rest = _call(mcp, "task_memo_read", {"task_id": task, "offset": 10})
+    rest = call_tool(mcp, "task_memo_read", {"task_id": task, "offset": 10})
     assert [m["id"] for m in rest["data"]] == newest[10:]
     assert rest["has_more"] is False
 
-    milestones = _call(mcp, "task_memo_read", {"task_id": task, "memo_types": ["decision", "summary"]})
+    milestones = call_tool(mcp, "task_memo_read", {"task_id": task, "memo_types": ["decision", "summary"]})
     assert [m["id"] for m in milestones["data"]] == _memo_ids(
         database, task, where="AND memo_type IN ('decision', 'summary')")
     assert milestones["total"] == 4
 
-    everything = _call(mcp, "task_memo_read", {"task_id": task, "limit": 0, "order": "asc"})
+    everything = call_tool(mcp, "task_memo_read", {"task_id": task, "limit": 0, "order": "asc"})
     oldest_first = _memo_ids(database, task, newest_first=False)
     assert [m["id"] for m in everything["data"]] == oldest_first
     cursor = everything["data"][4]["timestamp"]
-    since = _call(mcp, "task_memo_read", {"task_id": task, "since": cursor, "order": "asc"})
+    since = call_tool(mcp, "task_memo_read", {"task_id": task, "since": cursor, "order": "asc"})
     (stored_cursor,) = _rows(database, "SELECT created_at FROM task_memos WHERE id = ?", (oldest_first[4],))[0]
     assert [m["id"] for m in since["data"]] == _memo_ids(
         database, task, newest_first=False, where="AND created_at > ?", params=(stored_cursor,)) == oldest_first[5:]
 
     # The cut happens in the API, and its parameterless read (the Dashboard's) is unchanged.
-    status, page = _http(api, "GET", f"/api/tasks/{task}/memo?limit=2&order=desc", headers=headers)
+    status, page = http_json(api, "GET", f"/api/tasks/{task}/memo?limit=2&order=desc", headers=headers)
     assert status == 200 and [m["id"] for m in page["data"]] == newest[:2] and page["total"] == 12
-    _, plain = _http(api, "GET", f"/api/tasks/{task}/memo", headers=headers)
+    _, plain = http_json(api, "GET", f"/api/tasks/{task}/memo", headers=headers)
     assert [m["id"] for m in plain["data"]] == oldest_first
-    assert _http(api, "GET", f"/api/tasks/{task}/memo?type=note", headers=headers)[0] == 422
-    assert _http(api, "GET", f"/api/tasks/{task}/memo?since=yesterday", headers=headers)[0] == 422
+    assert http_json(api, "GET", f"/api/tasks/{task}/memo?type=note", headers=headers)[0] == 422
+    assert http_json(api, "GET", f"/api/tasks/{task}/memo?since=yesterday", headers=headers)[0] == 422
     with pytest.raises(ToolError):
-        _call(mcp, "task_memo_read", {"task_id": task, "memo_types": ["note"]})
+        call_tool(mcp, "task_memo_read", {"task_id": task, "memo_types": ["note"]})
+
+
+def test_task_memo_read_claims_only_the_order_the_api_applied(world, monkeypatch):
+    """An API older than server-side paging ignores order and limit: the tool says so instead of labelling.
+
+    Seen 11-27 in a deployment window (new MCP server, API restart deferred): the old
+    route returned every memo oldest first, and the tool still stamped order="desc".
+    """
+    mcp, task, api, headers = (world[k] for k in ("mcp", "task", "api", "headers"))
+    for i in range(3):
+        http_json(api, "POST", f"/api/tasks/{task}/memo", {"content": f"memo-{i}", "type": "progress"}, headers)
+
+    paged = call_tool(mcp, "task_memo_read", {"task_id": task, "limit": 2, "order": "desc"})
+    assert (paged["order"], paged["total"], len(paged["data"])) == ("desc", 3, 2)
+    assert "warning" not in paged
+
+    # The route before 68ff23c2: no query parameters, {"success", "data"} with every
+    # valid memo oldest first, which is the current route's parameterless read
+    # without the two paging fields.
+    def pre_paging_api(method, path, payload=None):
+        _, body = http_json(api, method, path.split("?", 1)[0], payload, headers)
+        return {"success": body["success"], "data": body["data"]}
+
+    monkeypatch.setattr(task_tools, "_api_call", pre_paging_api)
+    stale = call_tool(mcp, "task_memo_read", {"task_id": task, "limit": 2, "order": "desc"})
+    assert [m["content"] for m in stale["data"]] == ["memo-0", "memo-1", "memo-2"]
+    assert "order" not in stale
+    assert "重启 API" in stale["warning"]
+
+
+def test_a_guardrail_refusal_points_at_the_flagged_text_not_the_parameters(world):
+    """Guardrail L1 refusals used to read "请求格式错误。检查参数名称和数据类型", a dead end."""
+    mcp, database = world["mcp"], world["database"]
+    refused = call_tool(mcp, "task_create_batch", {
+        "tasks": [{"key": "clean", "title": "清理构建目录", "description": "先跑 rm -rf /tmp/build 再重建"}],
+        "idempotency_key": "guardrail-refusal",
+    })
+    assert refused["success"] is False and refused["error"].startswith("HTTP 400"), refused
+    assert refused["detail"] == GUARDRAIL_REFUSAL_DETAIL  # the classifier's literal is the middleware's
+    assert refused["_error_category"] == "guardrail_rejected"
+    assert "改写" in refused["_recovery"] and "请求格式错误" not in refused["_recovery"]
+    assert _rows(database, "SELECT count(*) FROM tasks WHERE title = ?", ("清理构建目录",)) == [(0,)]
+
+    # The oversized-body refusal is the same policy with its own status: unchanged.
+    oversized = call_tool(mcp, "task_create", {"title": "过大", "description": "x" * (2 * 1024 * 1024 + 1)})
+    assert oversized["error"].startswith("HTTP 413"), oversized
+    assert (oversized["_error_category"], oversized["_recovery"]) == ("unknown", "")
 
 
 def test_task_memo_add_returns_a_receipt_not_the_memo(world):
     mcp, database, task = world["mcp"], world["database"], world["task"]
     content = "长进展：" + "改动与验证细节" * 200
 
-    receipt = _call(mcp, "task_memo_add", {"task_id": task, "content": content, "author": "builder"})
+    receipt = call_tool(mcp, "task_memo_add", {"task_id": task, "content": content, "author": "builder"})
 
     stored = _rows(database, "SELECT id, content, memo_type FROM task_memos WHERE task_id = ?", (task,))
     assert stored == [(receipt["data"]["id"], content, "progress")]
@@ -165,9 +194,9 @@ def test_task_memo_add_returns_a_receipt_not_the_memo(world):
     assert receipt["data"]["preview"].startswith("长进展：") and len(receipt["data"]["preview"]) <= 81
     assert _size(receipt) < 400
 
-    echoed = _call(mcp, "task_memo_add", {"task_id": task, "content": content, "fields": "all"})
+    echoed = call_tool(mcp, "task_memo_add", {"task_id": task, "content": content, "fields": "all"})
     assert echoed["data"]["content"] == content
-    refused = _call(mcp, "task_memo_add", {"task_id": task, "content": "零宽" + chr(0x200B)})
+    refused = call_tool(mcp, "task_memo_add", {"task_id": task, "content": "零宽" + chr(0x200B)})
     assert refused["success"] is False and refused["safety"]["category"] == "invisible_unicode"
     assert len(_rows(database, "SELECT id FROM task_memos WHERE task_id = ?", (task,))) == 2
 
@@ -176,11 +205,11 @@ def test_compact_wall_trims_status_note_and_latest_progress(world):
     mcp, database, task = world["mcp"], world["database"], world["task"]
     note = "状态说明" * 60
     progress = "进展" * 75
-    _call(mcp, "task_update", {"task_id": task, "status_note": note})
-    _call(mcp, "task_memo_add", {"task_id": task, "content": progress, "author": "builder"})
+    call_tool(mcp, "task_update", {"task_id": task, "status_note": note})
+    call_tool(mcp, "task_memo_add", {"task_id": task, "content": progress, "author": "builder"})
 
-    wall = _call(mcp, "task_list_project", {})
-    full = _call(mcp, "task_list_project", {"fields": "all"})
+    wall = call_tool(mcp, "task_list_project", {})
+    full = call_tool(mcp, "task_list_project", {"fields": "all"})
 
     row = next(r for rows in wall["wall"].values() for r in rows if r["id"] == task)
     assert row["status_note"].startswith("状态说明") and len(row["status_note"]) <= 81
@@ -195,21 +224,21 @@ def test_compact_wall_trims_status_note_and_latest_progress(world):
 
 def test_completion_blocked_by_a_dependency_says_how_to_release_it(world):
     mcp, database, api, pid, headers = (world[k] for k in ("mcp", "database", "api", "pid", "headers"))
-    _, upstream = _http(api, "POST", f"/api/projects/{pid}/tasks", {"title": "前置"}, headers)
-    _, downstream = _http(api, "POST", f"/api/projects/{pid}/tasks",
+    _, upstream = http_json(api, "POST", f"/api/projects/{pid}/tasks", {"title": "前置"}, headers)
+    _, downstream = http_json(api, "POST", f"/api/projects/{pid}/tasks",
                           {"title": "下游", "depends_on": [upstream["data"]["id"]]}, headers)
     task = downstream["data"]["id"]
 
-    refused = _call(mcp, "task_update", {"task_id": task, "status": "completed"})
+    refused = call_tool(mcp, "task_update", {"task_id": task, "status": "completed"})
 
     assert refused["success"] is False and refused["blocked_by"] == [upstream["data"]["id"]]
     assert "depends_on=[]" in refused["_recovery"], refused["_recovery"]
     assert _rows(database, "SELECT status FROM tasks WHERE id = ?", (task,)) == [("blocked",)]
-    done = _call(mcp, "task_update", {"task_id": task, "status": "completed", "depends_on": []})
+    done = call_tool(mcp, "task_update", {"task_id": task, "status": "completed", "depends_on": []})
     assert done["success"] is True, done
     assert _rows(database, "SELECT status, depends_on FROM tasks WHERE id = ?", (task,)) == [("completed", "[]")]
 
-    _call(mcp, "task_update", {"task_id": world["task"],
+    call_tool(mcp, "task_update", {"task_id": world["task"],
                                "waiting_on": {"kind": "user", "reason": "等用户确认验收范围"}})
-    waiting = _call(mcp, "task_update", {"task_id": world["task"], "status": "completed"})
+    waiting = call_tool(mcp, "task_update", {"task_id": world["task"], "status": "completed"})
     assert waiting["success"] is False and "waiting_on={}" in waiting["_recovery"], waiting

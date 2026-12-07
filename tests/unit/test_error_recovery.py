@@ -14,8 +14,12 @@ import urllib.error
 from io import BytesIO
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from aiteam.mcp._base import _api_call
 from aiteam.mcp._error_recovery import (
+    GUARDRAIL_REFUSAL_DETAIL,
+    classify_http_error,
     get_business_recovery,
     get_connection_recovery,
     get_http_recovery,
@@ -177,6 +181,68 @@ class TestApiCallHttpErrors:
         result = _api_call("POST", "/api/teams")
         # business "already exists" → conflict
         assert result["_error_category"] == "conflict"
+
+
+# ============================================================
+# classify_http_error: structure (Guardrail shape, status) before body keywords
+# ============================================================
+
+# The body aiteam.api.middleware answers a refused request with (400). The flagged
+# field's path echoes the caller's own key names, one of them a business keyword.
+GUARDRAIL_BODY = json.dumps({
+    "detail": GUARDRAIL_REFUSAL_DETAIL,
+    "violations": ["tasks.0.permission_note: destructive shell command"],
+    "_hint": "输入包含危险模式，请检查请求内容",
+}, ensure_ascii=False)
+# Its oversized-body refusal (413) is the same policy, with its own status and mapping.
+OVERSIZED_BODY = json.dumps({"detail": "请求体过大，已被安全策略拒绝", "max_bytes": 2097152,
+                             "_hint": "请求体超过 2MB 上限，请拆分或缩减内容"}, ensure_ascii=False)
+REFUSAL_SHAPES = [
+    GUARDRAIL_BODY,
+    json.dumps({"detail": GUARDRAIL_REFUSAL_DETAIL}, ensure_ascii=False),
+    json.dumps({"violations": ["description: code injection (eval)"]}),
+]
+
+
+class TestClassifyHttpError:
+    @pytest.mark.parametrize("body", REFUSAL_SHAPES, ids=["full", "detail-only", "violations-only"])
+    def test_guardrail_refusal_gets_its_own_category_and_rewrite_guidance(self, body):
+        info = classify_http_error(400, body)
+        assert info["category"] == "guardrail_rejected"
+        assert "改写" in info["recovery"] and "请求格式错误" not in info["recovery"]
+
+    def test_other_400s_keep_the_bad_request_mapping(self):
+        for body in ('{"detail": "parent_id 无法解析"}', "not json", ""):
+            assert classify_http_error(400, body) == {
+                "category": "bad_request", "recovery": get_http_recovery(400)["recovery"]}
+
+    def test_oversized_body_keeps_its_status_mapping(self):
+        assert classify_http_error(413, OVERSIZED_BODY) == {"category": "unknown", "recovery": ""}
+
+    def test_ambiguous_prefix_stays_a_conflict_whatever_the_candidate_titles_say(self):
+        body = json.dumps({"detail": {"error": "ambiguous_report_prefix", "prefix": "abcdef01", "candidates": [
+            {"id": "abcdef01-1", "topic": "权限说明"}, {"id": "abcdef01-2", "topic": "不存在的路径"}]}},
+            ensure_ascii=False)
+        assert classify_http_error(409, body)["category"] == "conflict"
+
+    def test_only_the_catch_all_400_is_refined_by_keywords(self):
+        # The meetings route refuses a message to an ended meeting with a 400.
+        assert classify_http_error(400, '{"detail": "会议已结束，无法发送消息"}')["category"] == "state_conflict"
+        assert classify_http_error(404, '{"detail": "Team already exists"}')["category"] == "resource_not_found"
+        assert classify_http_error(410, '{"detail": "Task not found"}') == {"category": "unknown", "recovery": ""}
+
+    @patch("aiteam.mcp._base.open_api")
+    def test_api_call_keeps_the_ended_meeting_refinement(self, mock_open_api):
+        body = json.dumps({"detail": "会议已结束，无法发送消息"}, ensure_ascii=False).encode()
+        mock_open_api.side_effect = _make_http_error(400, "Bad Request", body)
+        assert _api_call("POST", "/api/meetings/m/messages", {})["_error_category"] == "state_conflict"
+
+    @patch("aiteam.mcp._base.open_api")
+    def test_api_call_uses_the_classification(self, mock_open_api):
+        mock_open_api.side_effect = _make_http_error(400, "Bad Request", GUARDRAIL_BODY.encode())
+        result = _api_call("POST", "/api/projects/p/tasks/batch", {"tasks": []})
+        assert (result["_error_category"], result["_recovery"]) == tuple(
+            classify_http_error(400, GUARDRAIL_BODY).values())
 
 
 # ============================================================

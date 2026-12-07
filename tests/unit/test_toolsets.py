@@ -7,6 +7,7 @@ default 组 ≤50 硬顶、AITEAM_READONLY 剔除写工具且保留读工具、�
 from __future__ import annotations
 
 import asyncio
+import re
 
 import pytest
 from fastmcp import FastMCP
@@ -15,6 +16,7 @@ from aiteam.mcp.tools import register_all
 from aiteam.mcp.tools.toolsets import (
     ALL_TOOLSETS,
     DEFAULT_TOOLSETS,
+    DESTRUCTIVE_TOOLS,
     WRITE_TOOLS,
     resolve_readonly,
     resolve_toolsets,
@@ -192,6 +194,49 @@ def test_readonly_orthogonal_to_toolsets(monkeypatch: pytest.MonkeyPatch) -> Non
     assert not (ro & WRITE_TOOLS)
 
 
+@pytest.mark.parametrize("isolate_http_threads", [False, True], ids=["stdio", "http"])
+def test_every_tool_declares_read_or_write_as_write_tools_says(
+    monkeypatch: pytest.MonkeyPatch, isolate_http_threads: bool,
+) -> None:
+    """tools/list carries readOnlyHint for every tool, equal to "not in WRITE_TOOLS".
+
+    Write tools also say destructiveHint explicitly: the spec defaults it to true, so
+    leaving it out would mark every write tool destructive. Both registration paths.
+    """
+    monkeypatch.delenv("AITEAM_TOOLSETS", raising=False)
+    monkeypatch.delenv("AITEAM_READONLY", raising=False)
+    mcp = FastMCP(name="test")
+    register_all(mcp, isolate_http_threads=isolate_http_threads)
+    tools = asyncio.run(mcp.list_tools())
+    assert len(tools) == TOTAL_TOOLS
+    wrong = {}
+    for tool in tools:
+        hints = tool.to_mcp_tool().annotations  # exactly what tools/list sends
+        written = tool.name in WRITE_TOOLS
+        expected = (not written, (tool.name in DESTRUCTIVE_TOOLS) if written else None)
+        actual = (hints.readOnlyHint, hints.destructiveHint) if hints else None
+        if actual != expected:
+            wrong[tool.name] = {"expected": expected, "actual": actual}
+    assert not wrong, wrong
+
+
+# Written out here, independently of toolsets.py: a tool joins or leaves the
+# destructive list only by changing both. Routine work-state updates are not here:
+# task_update is how every agent records progress, and Codex asks for approval on
+# each destructive call, so marking it would put every task update behind a prompt.
+# memory_add / task_memo_add append (supersedes marks the old entry invalid, keeping it).
+EXPECTED_DESTRUCTIVE = {
+    "project_delete", "memory_invalidate", "memory_reconcile_apply", "os_restart_api",
+    "os_config_change", "feedback_account", "ecosystem_tag_apply_batch", "model_config_set",
+}
+
+
+def test_destructive_tools_are_the_expected_write_tools() -> None:
+    assert DESTRUCTIVE_TOOLS == EXPECTED_DESTRUCTIVE
+    assert DESTRUCTIVE_TOOLS <= WRITE_TOOLS, DESTRUCTIVE_TOOLS - WRITE_TOOLS
+    assert not {"memory_add", "task_memo_add"} & DESTRUCTIVE_TOOLS
+
+
 def test_write_tools_all_exist_in_full_registry(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -222,30 +267,47 @@ def test_agent_templates_deny_no_ghost_tools(monkeypatch: pytest.MonkeyPatch) ->
     assert not ghosts, f"agent 模板 disallowedTools 含已不存在的工具：{ghosts}"
 
 
+# A write call: a literal non-GET verb as the first argument (_api_call("POST", ...),
+# _write_call("PUT", ...)) or as a Request's method.
+_MUTATING_CALL = re.compile(r'\(\s*"(POST|PUT|PATCH|DELETE)"|method\s*=\s*"(POST|PUT|PATCH|DELETE)"')
+
+
 def _mutating_verbs_by_tool() -> dict[str, set[str]]:
-    """扫 tools/*.py：每个 @mcp.tool 函数体里 _api_call 用到的非 GET 动词。"""
+    """扫 tools/*.py：每个 @mcp.tool 函数经本模块辅助函数（任意深度）发出的非 GET 动词。
+
+    只看工具函数体会漏掉经辅助函数写库的工具：ecosystem_summary_* 默认经
+    _auto_save_report 发 POST /api/reports，曾因此被标成只读。
+    """
     import ast
-    import re
     from pathlib import Path
 
     tools_dir = Path(__file__).resolve().parents[2] / "src" / "aiteam" / "mcp" / "tools"
     verbs: dict[str, set[str]] = {}
     for path in sorted(tools_dir.glob("*.py")):
         source = path.read_text(encoding="utf-8")
+        functions: dict[str, list[ast.AST]] = {}
         for node in ast.walk(ast.parse(source)):
-            if not isinstance(node, ast.FunctionDef):
-                continue
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                functions.setdefault(node.name, []).append(node)
+
+        def reached(name: str, seen: frozenset[str]) -> set[str]:
+            found: set[str] = set()
+            for node in functions[name]:
+                found |= {a or b for a, b in _MUTATING_CALL.findall(ast.get_source_segment(source, node) or "")}
+                for call in ast.walk(node):
+                    callee = call.func.id if isinstance(call, ast.Call) and isinstance(call.func, ast.Name) else ""
+                    if callee in functions and callee not in seen:
+                        found |= reached(callee, seen | {callee})
+            return found
+
+        for name, nodes in functions.items():
             is_tool = any(
                 (isinstance(d, ast.Call) and getattr(d.func, "attr", "") == "tool")
                 or getattr(d, "attr", "") == "tool"
-                for d in node.decorator_list
+                for node in nodes for d in node.decorator_list
             )
-            if not is_tool:
-                continue
-            body = ast.get_source_segment(source, node) or ""
-            found = set(re.findall(r'_api_call\(\s*"(POST|PUT|PATCH|DELETE)"', body))
-            if found:
-                verbs[node.name] = found
+            if is_tool and (found := reached(name, frozenset({name}))):
+                verbs[name] = found
     return verbs
 
 
@@ -257,6 +319,7 @@ def test_every_mutating_tool_is_classified_as_write() -> None:
     """
     verbs = _mutating_verbs_by_tool()
     assert "diagnose_task_failure" in verbs  # 扫描器本身得看得见这类工具
+    assert "ecosystem_summary_weekly" in verbs  # 经辅助函数写库的也看得见
     unclassified = {name: sorted(v) for name, v in verbs.items() if name not in WRITE_TOOLS}
     assert not unclassified, f"写动词工具未进 WRITE_TOOLS：{unclassified}"
 
@@ -265,3 +328,53 @@ def test_readonly_drops_diagnose_task_failure(monkeypatch: pytest.MonkeyPatch) -
     """诊断会落事件，只读档不得注册它。"""
     ro = set(_registered_names(monkeypatch, {"AITEAM_READONLY": "1"}))
     assert "diagnose_task_failure" not in ro
+
+
+# Their defaults save the generated markdown as a report. Required arguments only.
+SUMMARY_TOOL_CALLS = {
+    "ecosystem_summary_weekly": {},
+    "ecosystem_summary_by_tag": {"tag": "mcp"},
+    "ecosystem_summary_top_n": {},
+    "ecosystem_summary_health": {},
+}
+
+
+def test_summary_tools_write_a_report_by_default_and_say_so(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Checked by behaviour, apart from the source scan: each default call sends POST /api/reports."""
+    import aiteam.mcp.tools.ecosystem as ecosystem_tools
+
+    requests: list[tuple[str, str]] = []
+
+    def api(method, path, data=None, extra_headers=None):
+        requests.append((method, path.split("?", 1)[0]))
+        if (method, path) == ("POST", "/api/reports"):  # ReportDetail, as the route answers
+            return {"id": "r-1", "filename": "a_t_d.md", "author": data["author"], "topic": data["topic"],
+                    "report_type": data["report_type"], "date": "2026-12-06", "size_bytes": 1,
+                    "project_id": "", "task_id": "", "team_id": "", "content": data["content"]}
+        return {"markdown": "# 摘要", "generated_at": "2026-12-06T00:00:00Z"}
+
+    monkeypatch.setattr(ecosystem_tools, "_api_call", api)
+    monkeypatch.delenv("AITEAM_TOOLSETS", raising=False)
+    monkeypatch.delenv("AITEAM_READONLY", raising=False)
+    mcp = FastMCP(name="test")
+    register_all(mcp, isolate_http_threads=True)
+    tools = {tool.name: tool for tool in asyncio.run(mcp.list_tools())}
+    for name, arguments in SUMMARY_TOOL_CALLS.items():
+        assert tools[name].to_mcp_tool().annotations.readOnlyHint is False, name
+        requests.clear()
+        asyncio.run(mcp.call_tool(name, arguments))
+        assert ("POST", "/api/reports") in requests, (name, requests)
+
+
+def test_reconcile_candidates_is_a_write_tool(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A default call claims or renews the 30-minute reconcile lease and blocks other sessions.
+
+    The read-only profile also drops memory_reconcile_apply, the only call that gives
+    the lease back, so a read-only session would hold it until it runs out.
+    """
+    assert "memory_reconcile_candidates" not in set(_registered_names(monkeypatch, {"AITEAM_READONLY": "1"}))
+    monkeypatch.delenv("AITEAM_READONLY", raising=False)
+    mcp = FastMCP(name="test")
+    register_all(mcp, isolate_http_threads=True)
+    tools = {tool.name: tool for tool in asyncio.run(mcp.list_tools())}
+    assert tools["memory_reconcile_candidates"].to_mcp_tool().annotations.readOnlyHint is False

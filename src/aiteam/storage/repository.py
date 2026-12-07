@@ -14,6 +14,7 @@ import hmac
 import itertools
 import json
 import logging
+import string
 from collections.abc import Collection, Mapping
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -585,6 +586,47 @@ def _project_event_scope_clause(project_id: str, team_ids: list[str]):
         and_(~is_task_entity, or_(
             _team_scope_clause(team_ids), _project_session_event_clause(project_id),
         )),
+    )
+
+
+# Row ids are stored as lower-case UUID text; short references name the start of one.
+_UUID_TEXT_SHAPE = "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
+ID_PREFIX_MIN_CHARS = 8
+# Candidates an ambiguous prefix lists; the queries fetch one more to tell a cut listing.
+ID_PREFIX_CANDIDATES_SHOWN = 20
+
+
+def _fits_uuid_text_shape(value: str) -> bool:
+    return all(char == "-" if slot == "-" else char in string.hexdigits
+               for char, slot in zip(value, _UUID_TEXT_SHAPE))
+
+
+def is_full_uuid(value: str) -> bool:
+    """Whether ``value`` is a whole UUID in its hyphenated text form, either case."""
+    return len(value) == len(_UUID_TEXT_SHAPE) and _fits_uuid_text_shape(value)
+
+
+def is_uuid_prefix(value: str) -> bool:
+    """Whether ``value`` is a proper prefix of that form, at least ID_PREFIX_MIN_CHARS long, either case."""
+    return ID_PREFIX_MIN_CHARS <= len(value) < len(_UUID_TEXT_SHAPE) and _fits_uuid_text_shape(value)
+
+
+def _id_prefix_candidates(model: Any, prefix: str, *columns: Any) -> Any:
+    """Rows of ``model`` whose id starts with ``prefix``, by id, one past ID_PREFIX_CANDIDATES_SHOWN.
+
+    ValueError unless is_uuid_prefix. A lexical range uses the primary-key index, with
+    no LIKE wildcards or case-folding expression on the indexed column; the shape check
+    makes the next-character upper bound safe even when the prefix ends in '-'.
+    """
+    if not is_uuid_prefix(prefix):
+        raise ValueError(f"ID 前缀须为至少 {ID_PREFIX_MIN_CHARS} 位的 UUID 前缀")
+    lower = prefix.lower()
+    upper = lower[:-1] + chr(ord(lower[-1]) + 1)
+    return (
+        select(model.id, *columns)
+        .where(model.id >= lower, model.id < upper)
+        .order_by(model.id)
+        .limit(ID_PREFIX_CANDIDATES_SHOWN + 1)
     )
 
 
@@ -2216,41 +2258,33 @@ class StorageRepository:
             rows = (await session.execute(stmt)).scalars().all()
             return {r.cc_task_id: r.to_pydantic() for r in rows if r.cc_task_id}
 
-    async def find_task_prefix_candidates(self, prefix: str, *, limit: int = 21) -> list[dict[str, str]]:
+    async def find_task_prefix_candidates(self, prefix: str) -> list[dict[str, str]]:
         """Bounded, project-only ID/title lookup; never hydrate tasks or memo history."""
-        shape = "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
-        prefix = prefix.lower()
-        if not 8 <= len(prefix) < len(shape) or any(
-            char != "-" if shape[index] == "-" else char not in "0123456789abcdef"
-            for index, char in enumerate(prefix)
-        ):
-            raise ValueError("任务 ID 前缀须为至少 8 位的 UUID 前缀")
+        stmt = _id_prefix_candidates(TaskModel, prefix, TaskModel.title)
         if not self._project_scope:
             raise ValueError("任务短 ID 需要明确的项目上下文")
-        # Lexical range uses the primary-key index, with no LIKE wildcards or
-        # case-folding expression on the indexed column. Validation makes the
-        # next-character upper bound safe even when the prefix ends in '-'.
-        upper = prefix[:-1] + chr(ord(prefix[-1]) + 1)
         async with get_session(self._db_url) as session:
-            stmt = (
-                select(TaskModel.id, TaskModel.title)
-                .where(TaskModel.project_id == self._project_scope,
-                       TaskModel.id >= prefix, TaskModel.id < upper)
-                .order_by(TaskModel.id)
-                .limit(max(1, min(limit, 21)))
-            )
+            stmt = stmt.where(TaskModel.project_id == self._project_scope)
             rows = (await session.execute(stmt)).all()
             return [{"id": row.id, "title": row.title} for row in rows]
 
-    async def get_task(self, task_id: str) -> Task | None:
-        """Get a task by ID."""
+    async def get_task(self, task_id: str, *, include_memos: bool = True) -> Task | None:
+        """Get a task by ID.
+
+        ``include_memos=False`` leaves the memo view out of config: neither the
+        table's valid memos nor a frozen pre-v2 archive, so the size no longer
+        grows with the memo history.
+        """
         async with get_session(self._db_url) as session:
             result = await session.execute(select(TaskModel).where(TaskModel.id == task_id))
             row = result.scalar_one_or_none()
             if row is None:
                 return None
             task = row.to_pydantic()
-            await self._hydrate_task_memos(session, [task])
+            if include_memos:
+                await self._hydrate_task_memos(session, [task])
+            elif isinstance(task.config, dict) and "memo" in task.config:
+                task.config = {key: value for key, value in task.config.items() if key != "memo"}
             return task
 
     async def list_tasks(self, team_id: str, status: TaskStatus | None = None) -> list[Task]:
@@ -5899,6 +5933,13 @@ class StorageRepository:
         async with get_session(self._db_url) as session:
             row = await session.get(ReportModel, report_id)
             return row.to_pydantic() if row else None
+
+    async def find_report_prefix_candidates(self, prefix: str) -> list[dict[str, str]]:
+        """Bounded ID/author/topic lookup in every project, as a full report ID reads; never loads bodies."""
+        stmt = _id_prefix_candidates(ReportModel, prefix, ReportModel.author, ReportModel.topic)
+        async with get_session(self._db_url) as session:
+            rows = (await session.execute(stmt)).all()
+            return [{"id": row.id, "author": row.author, "topic": row.topic} for row in rows]
 
     async def list_reports(
         self,
