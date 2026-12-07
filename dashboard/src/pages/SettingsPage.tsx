@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useContext, useState } from 'react';
 import { Save, ExternalLink, Users } from 'lucide-react';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs';
@@ -17,7 +17,6 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { useTeamTemplates } from '@/api/teamTemplates';
-import { useContext } from 'react';
 import { ModelSelect } from '@/components/shared/ModelSelect';
 import { useAvailableModels, useDefaultModel, useSetDefaultModel } from '@/api/models';
 import { LanguageContext, type LanguageMode, useT } from '@/i18n';
@@ -36,7 +35,6 @@ export function SettingsPage() {
   // 通用设置
   const [projectName, setProjectName] = useState('AI Team OS');
   const [projectDesc, setProjectDesc] = useState(t.settings.defaultProjectDesc);
-  const [darkMode, setDarkMode] = useState(false);
 
   const langCtx = useContext(LanguageContext);
   const currentLang = langCtx?.lang ?? 'zh';
@@ -199,15 +197,13 @@ export function SettingsPage() {
                 )}
               </div>
 
+              {/* No theme code reads this yet; it stays disabled until semantic colors exist. */}
               <div className="flex items-center justify-between">
                 <div className="space-y-0.5">
-                  <Label>{t.settings.darkMode}</Label>
-                  <p className="text-xs text-muted-foreground">{t.settings.darkModeHint}</p>
+                  <Label id="dark-mode-label">{t.settings.darkMode}</Label>
+                  <p id="dark-mode-hint" className="text-xs text-muted-foreground">{t.settings.darkModeHint}</p>
                 </div>
-                <Switch
-                  checked={darkMode}
-                  onCheckedChange={(checked) => setDarkMode(checked)}
-                />
+                <Switch checked={false} disabled aria-labelledby="dark-mode-label" aria-describedby="dark-mode-hint" />
               </div>
 
               <Separator />
