@@ -378,15 +378,16 @@ def test_block_falls_back_to_stderr_when_the_notice_module_is_missing(home, repo
     assert result.stderr.startswith("[OS BLOCK]")
 
 
-def test_s6_blocks_name_the_right_reason(home, repo):
+def test_a_dispatch_without_model_or_reason_is_not_blocked(home, repo):
+    """The dispatch-model gate is gone: no deny, and no block record for the Dashboard."""
     env = hook_env(home)
-    no_model = _tool(home, env, "Agent", {"prompt": "do it", "subagent_type": "general-purpose"}, repo)
-    _assert_block(no_model, "[AI Team OS] 已拦截派工：没有写明模型档位，Claude 需补上后重派")
-    no_reason = _tool(home, env, "Agent", {"prompt": "do it", "model": "fable"}, repo)
-    _assert_block(no_reason, "[AI Team OS] 已拦截派工：用 fable 或 fork 派工没有写理由，Claude 需补上后重派")
-    english = _tool(home, hook_env(home, language="en_US.UTF-8"), "Agent", {"prompt": "do it"}, repo)
-    _assert_block(english, "[AI Team OS] Blocked a dispatch: no model tier was given. "
-                           "Claude must add it and dispatch again")
+    for tool_input in ({"prompt": "do it", "subagent_type": "general-purpose"},
+                       {"prompt": "do it", "model": "fable"},
+                       {"prompt": "do it", "subagent_type": "fork"}):
+        result = _tool(home, env, "Agent", tool_input, repo)
+        assert result.returncode == 0, result.stderr
+        assert "permissionDecision" not in result.stdout and "[OS BLOCK]" not in result.stderr
+    assert [r for r in local_records(home) if r.get("catalog_id") == "blocked_dispatch_model"] == []
 
 
 def test_s4_block_on_unsaved_work_and_on_an_undeterminable_target(home, repo):

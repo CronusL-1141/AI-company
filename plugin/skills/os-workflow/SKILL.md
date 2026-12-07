@@ -44,7 +44,7 @@ const r = await agent('你的实际任务……' + WRITEBACK, { schema, label })
 
 不传 model 即继承主会话模型，所以每个 `agent()` 都**显式写 `model`**（层级别名如 `'opus'`、`'fable'`，浮动到最新，不写死型号）。选哪一档按使用者自己的派工策略（写在项目 CLAUDE.md 或用户规则里），本技能不预设档位。
 
-- 每处 `model: 'fable'` 调用须配一条 `// fable 理由: …` 行注释；Agent 工具派工则在 prompt 首行写 `[fable 理由: …]`。**S6 派工门禁**（PreToolUse 机检）：缺省 model 直接拦，fable 无理由拦。
+- 每处 `model: 'fable'` 调用须配一条 `// fable 理由: …` 行注释；Agent 工具派工则在 prompt 首行写 `[fable 理由: …]`。这是派工纪律，hook 不做机械拦截（原 S6 派工门禁已于 2026-12-06 删除）。
 
 ```js
 // 每个 stage 显式写 model；用 fable 的那处配一条理由注释
@@ -55,7 +55,7 @@ const verdict = await agent(judgePrompt(found) + WRITEBACK,
   { model: 'fable', effort: 'xhigh', schema: VERDICT })
 ```
 
-注：`effort` 与档位同按使用者自己的派工策略设（`agent()` 的 `effort?: 'low'|'medium'|'high'|'xhigh'|'max'`，省略即继承会话档位），S6 不校验 effort。**模型档位则是硬约束**：S6 对缺省 model、fable 无理由一律 `exit(2)` 拦下（见上一条）。
+注：`effort` 与档位同按使用者自己的派工策略设（`agent()` 的 `effort?: 'low'|'medium'|'high'|'xhigh'|'max'`，省略即继承会话档位）。两者都靠纪律，没有机检兜底：漏写 model 不会被拦，会静默继承会话档位。
 
 ### 3.1 用量七规则（2026-09-05 用户裁定）
 

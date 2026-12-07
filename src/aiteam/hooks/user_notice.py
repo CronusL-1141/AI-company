@@ -586,6 +586,8 @@ LOCAL_CATALOG = {
             },
         },
     },
+    # Retired 2026-12-06 (E21): no hook emits it since the dispatch-model gate was removed.
+    # Kept verbatim with the API catalog entry, which still renders rows recorded before.
     "blocked_dispatch_model": {
         "kind": "blocked",
         "frame": "raw",

@@ -8,9 +8,9 @@ What is pinned down here, each measured end to end before the fix:
   A. project resolve is cached per realpath(cwd), and only a named Agent
      dispatch (the task-wall check) resolves at all - every other call makes no
      HTTP request.
-  B. local guards (S3-S6) answer before any HTTP - with the API stalled, a
-     model-less Agent dispatch used to wait behind 6+ requests and get killed by
-     Claude Code at 5s, which lets the tool run unblocked.
+  B. local guards (S3-S5) answer before any HTTP - with the API stalled, a
+     blocking verdict used to wait behind 6+ requests and get killed by Claude
+     Code at 5s, which lets the tool run unblocked.
   C. S4 has a process deadline - a chain of teardown probes used to outlive the
      5s limit (single git timeouts were 5s/8s), i.e. teardown ran unassessed.
   D. concurrent writers never tear supervisor-state.json and never wipe what
@@ -199,6 +199,11 @@ class TestResolveCache:
                       "tool_input": {"script": "await agent('x', { model: 'opus' })"}}, id="workflow"),
         pytest.param({"tool_name": "Agent", "session_id": "s",
                       "tool_input": {"prompt": "x", "model": "opus"}}, id="unnamed-agent"),
+        # No model is not blocked any more, and asks nothing of the API either.
+        pytest.param({"tool_name": "Workflow", "session_id": "s",
+                      "tool_input": {"script": "await agent('x', {label: 'a'})"}}, id="workflow-no-model"),
+        pytest.param({"tool_name": "Agent", "session_id": "s",
+                      "tool_input": {"prompt": "x", "subagent_type": "general-purpose"}}, id="agent-no-model"),
     ])
     def test_calls_without_the_task_wall_check_make_no_request(self, tmp_path, payload):
         home = tmp_path / "home"
@@ -278,24 +283,6 @@ class TestResolveCache:
 
 
 _STALLED_BLOCKS = [
-    pytest.param(
-        {"tool_name": "Agent", "tool_input": {"description": "d", "prompt": "do x",
-                                              "subagent_type": "general-purpose", "name": "w1"}},
-        "未指定 model",
-        id="agent-named-no-model",
-    ),
-    pytest.param(
-        {"tool_name": "Agent", "tool_input": {"description": "d", "prompt": "do x",
-                                              "subagent_type": "general-purpose", "name": "w1",
-                                              "team_name": "team-a"}},
-        "未指定 model",
-        id="agent-team-no-model",
-    ),
-    pytest.param(
-        {"tool_name": "Workflow", "tool_input": {"script": "await agent('x', {label: 'a'})"}},
-        "未写 model",
-        id="workflow-no-model",
-    ),
     pytest.param(
         {"tool_name": "Bash", "tool_input": {"command": "git add .env"}},
         "敏感文件",

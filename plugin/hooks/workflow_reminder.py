@@ -7,7 +7,7 @@ same checks again after the tool injected every advisory a second time and
 reported a "block" for a command that had already run.
 
 Two phases, in this order:
-  1. Local guards (S3-S6 may exit(2); S1 only warns): pure Python plus read-only git.
+  1. Local guards (S3-S5 may exit(2); S1 only warns): pure Python plus read-only git.
      They run before any HTTP, so a stalled OS API can never push a blocking
      verdict past Claude Code's 5s hook limit - a killed hook is a silent allow.
   2. Advisory reminders. Only the task-wall check on a named Agent dispatch asks
@@ -35,7 +35,7 @@ import time
 #
 # Claude Code kills a PreToolUse hook at 5s and then runs the tool anyway, so a
 # guard that is still probing at 5s has allowed the command without assessing
-# it. The deadline bounds the local guard phase (S1, S3-S6) only: its git probes
+# it. The deadline bounds the local guard phase (S1, S3-S5) only: its git probes
 # are capped by it and S4 blocks once it has passed, so that phase answers within
 # 3.5s of process start; the watchdog below answers at 3.75s if it has not. The
 # API-backed phase after it is not covered - each request there has only its own
@@ -363,7 +363,7 @@ def _user_notice():
     return _sibling("user_notice.py")
 
 
-def _block(message: str, catalog_id: str, params: dict, variant: str = "", key_variant: str = "") -> None:
+def _block(message: str, catalog_id: str, params: dict, variant: str = "") -> None:
     """Refuse the tool call and exit 2.
 
     stdout carries the deny: its reason is the user line, ``message`` goes to the
@@ -374,7 +374,7 @@ def _block(message: str, catalog_id: str, params: dict, variant: str = "", key_v
     the notice module and reads its records), then written in one piece once this
     side holds the right to write; a watchdog answering already writes instead.
     """
-    document = _rendered_block(message, catalog_id, params, variant, key_variant)
+    document = _rendered_block(message, catalog_id, params, variant)
     _WATCHDOG.stand_down()
     if document:
         sys.stdout.write(document)
@@ -383,18 +383,17 @@ def _block(message: str, catalog_id: str, params: dict, variant: str = "", key_v
     sys.exit(2)
 
 
-def _rendered_block(message: str, catalog_id: str, params: dict, variant: str, key_variant: str) -> str:
+def _rendered_block(message: str, catalog_id: str, params: dict, variant: str) -> str:
     """The deny document user_notice writes for this block, caught instead of written ("" without one)."""
     notice = _user_notice()
     if notice is None:
         return ""
     session_id = _EVENT_CTX.get("session_id") or ""
-    key = f"{catalog_id}:{session_id}:{key_variant}" if key_variant else ""
     rendered = io.StringIO()
     with contextlib.redirect_stdout(rendered):
         try:
             notice.emit_block(catalog_id, params, session_id=session_id, cwd=_EVENT_CTX.get("cwd") or os.getcwd(),
-                              variant=variant, key=key, model_text=message)
+                              variant=variant, model_text=message)
         except Exception:
             pass
     return rendered.getvalue()
@@ -3680,282 +3679,6 @@ def _commit_ownership(event_data: dict, cmd: str, base_cwd: str) -> list[str]:
     return [*warnings, *verdict["warnings"], *map(_s5_unfinished, verdict["unfinished"])]
 
 
-# ── S6: dispatch model tier gate ────────────────────────────────────────────
-#
-# Every dispatch carries an explicit model, and a fable dispatch carries a
-# written reason. Which tier suits which work is the user's own dispatch
-# policy; this gate only makes the choice visible.
-#
-# The trap being closed is inheritance, not a wrong default: an Agent call or a
-# workflow `agent()` with no model argument does not fall back to a cheap tier,
-# it runs at the CALLER's tier. Dispatched from a fable session,
-# a whole fan-out of mechanical workers silently bills at fable rates, and
-# nothing in the transcript says so. Only the absence of an argument is visible,
-# which is why the gate is on absence rather than on any observed cost.
-_MODEL_TIERS = ("fable", "opus", "sonnet", "haiku")
-# Both the short aliases CC accepts ('opus') and full ids ('claude-fable-5-1',
-# 'claude-haiku-4-5-20251001') must classify alike: the question is which tier
-# is being dispatched, not which spelling was typed.
-_TIER_ALIAS_RE = {t: re.compile(rf"^{t}|claude-{t}") for t in _MODEL_TIERS}
-# Reason marker, Agent tool: first line of the prompt. Tolerant about padding
-# and the full-width colon a Chinese keyboard produces by default.
-_FABLE_REASON_RE = re.compile(r"\[\s*fable\s*理由\s*[:：]")
-# Reason marker, workflow script: one `//` line comment per fable call.
-_FABLE_REASON_COMMENT_RE = re.compile(r"//\s*fable\s*理由\s*[:：]")
-_AGENT_CALL_RE = re.compile(r"\bagent\s*\(")
-_MODEL_KEY_RE = re.compile(r"\bmodel\s*:")
-# `{ "model": "opus" }` is legal JS, and the quoted key does not survive literal
-# stripping - matched against the raw text so valid syntax is never a false block.
-_QUOTED_MODEL_KEY_RE = re.compile(r"""["']model["']\s*:""")
-_FABLE_VALUE_RE = re.compile(r"^\s*['\"`]?\s*(claude-)?fable", re.IGNORECASE)
-# How far into a prompt the reason marker still counts as "first line": room for
-# a leading blank line or a short preamble, not enough for a mention buried in
-# the task body to pass as a declared reason.
-_FABLE_REASON_SCAN = 300
-
-
-def _model_tier(model: object) -> str:
-    """Classify a raw `model` argument into a dispatch tier.
-
-    Returns one of _MODEL_TIERS, "missing" when nothing usable was passed, or
-    "other" for an id this hook does not recognise. "other" is never blocked -
-    an unfamiliar id is not evidence of a violation, and a gate that blocks on
-    unfamiliarity would have to be disarmed the next time a model ships.
-    """
-    m = str(model or "").strip().lower()
-    if not m:
-        return "missing"
-    for tier, pattern in _TIER_ALIAS_RE.items():
-        if pattern.search(m):
-            return tier
-    return "other"
-
-
-def _has_fable_reason(prompt: object) -> bool:
-    return bool(_FABLE_REASON_RE.search(str(prompt or "")[:_FABLE_REASON_SCAN]))
-
-
-def _block_dispatch(message: str, why: str = "no_model") -> None:
-    """S6 refusal. ``why`` names the case for the once-per-session user line."""
-    variant = "" if why in ("no_model", "workflow_model") else "no_reason"
-    _block(f"[OS BLOCK] {message}不要重放这条被拦的命令。", "blocked_dispatch_model", {},
-           variant, key_variant=why)
-
-
-def _check_agent_dispatch_model(tool_input: dict) -> list[str]:
-    """S6-A: the Agent tool must name its tier out loud."""
-    prompt = tool_input.get("prompt", "")
-    subagent_type = str(tool_input.get("subagent_type") or "").strip().lower()
-
-    # fork is checked first and on its own terms: it ignores the model argument
-    # entirely and always inherits the parent session, so demanding a model
-    # here would be asking for a value with no effect - a lie the guard would
-    # then have to keep believing. What a fork actually needs is the same
-    # justification a fable dispatch needs.
-    if subagent_type == "fork":
-        if not _has_fable_reason(prompt):
-            _block_dispatch(
-                "fork 派工未写理由：subagent_type='fork' 会忽略 model 参数、总是继承父会话模型"
-                "（在 fable 会话里就是按 fable 派工）。若确需继承本会话上下文，"
-                "请在 prompt 首行写 `[fable 理由: …]`；只是想派活就改用普通 subagent_type "
-                "并显式写 model。改完再发，",
-                "fork_reason",
-            )
-        return []
-
-    tier = _model_tier(tool_input.get("model"))
-    if tier == "missing":
-        _block_dispatch(
-            "派工未指定 model：不写 model 不是走默认值，而是继承当前会话模型——"
-            "在 fable 会话里等于整场按 fable 派工。请按你的派工策略显式写 model；"
-            "用 fable 则同时在 prompt 首行写 `[fable 理由: …]`。补上参数再发，"
-        )
-    if tier == "fable" and not _has_fable_reason(prompt):
-        _block_dispatch(
-            f"派 fable 未写理由：model='{tool_input.get('model')}' 属 fable 档。"
-            "请在 prompt 首行写 `[fable 理由: …]` 说明这件事为何要用 fable，"
-            "或改用其他档。改完再发，",
-            "fable_reason",
-        )
-    if tier in ("sonnet", "haiku"):
-        return [
-            f"[安全] 派工档位提醒：model='{tool_input.get('model')}' 属 {tier} 档，"
-            "请确认这一档符合你的派工策略再继续。"
-        ]
-    return []
-
-
-def _strip_script_noise(script: str) -> str:
-    """Blank out comments and string literals, preserving every offset.
-
-    A workflow script carries whole prompts as string literals, and those
-    prompts routinely quote the words `agent(` and `model:` - scanning raw text
-    counts prose as code. Stripped characters become spaces (newlines kept) so
-    offsets still map onto the original: call spans are located in this masked
-    view, then the VALUE after each `model:` is read back out of the raw script,
-    where it still exists. Splitting the two lookups that way is the point -
-    keys are code and must not come from prose, values are string literals and
-    cannot be found anywhere else.
-
-    Deliberately not a JS parser. A template literal is masked whole, `${...}`
-    included; an `agent(` call written inside an interpolation would be missed,
-    which no real script does and which costs one un-gated call rather than a
-    crash.
-    """
-    out: list[str] = []
-    mode: str | None = None  # None | "line" | "block" | "'" | '"' | "`"
-    i, n = 0, len(script)
-    while i < n:
-        ch = script[i]
-        nxt = script[i + 1] if i + 1 < n else ""
-        if mode is None:
-            if ch == "/" and nxt == "/":
-                mode, i = "line", i + 2
-                out.append("  ")
-            elif ch == "/" and nxt == "*":
-                mode, i = "block", i + 2
-                out.append("  ")
-            elif ch in "'\"`":
-                mode, i = ch, i + 1
-                out.append(" ")
-            else:
-                out.append(ch)
-                i += 1
-            continue
-        if mode == "line":
-            if ch == "\n":
-                mode = None
-            out.append("\n" if ch == "\n" else " ")
-            i += 1
-            continue
-        if mode == "block":
-            if ch == "*" and nxt == "/":
-                mode, i = None, i + 2
-                out.append("  ")
-                continue
-            out.append("\n" if ch == "\n" else " ")
-            i += 1
-            continue
-        # inside a string literal
-        if ch == "\\" and nxt:
-            out.append("  ")
-            i += 2
-            continue
-        if ch == mode:
-            mode = None
-        out.append("\n" if ch == "\n" else " ")
-        i += 1
-    return "".join(out)
-
-
-def _agent_call_spans(code: str) -> list[tuple[int, int]]:
-    """Locate each `agent(` call in masked code as a (start, end) span.
-
-    End is the matching close paren by depth counting, so nested calls in the
-    arguments (`agent(build(x), {...})`) stay inside one span instead of cutting
-    the options object off. An unbalanced tail (truncated script) extends to the
-    end of the text rather than raising - CC rejects such a script anyway.
-    """
-    spans: list[tuple[int, int]] = []
-    for match in _AGENT_CALL_RE.finditer(code):
-        depth, i, n = 0, match.end() - 1, len(code)
-        while i < n:
-            if code[i] == "(":
-                depth += 1
-            elif code[i] == ")":
-                depth -= 1
-                if depth == 0:
-                    break
-            i += 1
-        spans.append((match.start(), min(i + 1, n)))
-    return spans
-
-
-def _check_workflow_dispatch_model(tool_input: dict) -> list[str]:
-    """S6-B: every `agent()` in an inline workflow script names its tier."""
-    script = tool_input.get("script")
-    if not isinstance(script, str) or not script.strip():
-        return [
-            "[安全] S6 无法静态检查本次 workflow：调用没带内联 script"
-            "（走 scriptPath/已存工作流时读不到脚本正文）。"
-            "派工纪律照旧——每个 agent() 显式写 model，fable 那处配 `// fable 理由: …`。"
-        ]
-
-    # Counted before stripping on purpose: the reason markers live in `//`
-    # comments, which the mask is about to erase.
-    reasons = len(_FABLE_REASON_COMMENT_RE.findall(script))
-    code = _strip_script_noise(script)
-
-    missing: list[int] = []
-    fable: list[int] = []
-    spans = _agent_call_spans(code)
-    for idx, (start, end) in enumerate(spans, 1):
-        code_slice, raw_slice = code[start:end], script[start:end]
-        key_ends = [m.end() for m in _MODEL_KEY_RE.finditer(code_slice)]
-        key_ends += [m.end() for m in _QUOTED_MODEL_KEY_RE.finditer(raw_slice)]
-        if not key_ends:
-            missing.append(idx)
-        elif any(_FABLE_VALUE_RE.match(raw_slice[k:]) for k in key_ends):
-            fable.append(idx)
-
-    if missing:
-        where = "、".join(str(i) for i in missing)
-        _block_dispatch(
-            f"workflow 脚本有 {len(missing)} 处 agent() 未写 model"
-            f"（第 {where} 处，共 {len(spans)} 处调用）。不写 model 不是走默认值，"
-            "而是继承当前会话模型——fable 会话里整场按 fable 价率跑。"
-            "每个 agent() 须按你的派工策略显式写 model；用 fable 的那处在上一行补 "
-            "`// fable 理由: …`。改完脚本再发，",
-            "workflow_model",
-        )
-    if len(fable) > reasons:
-        where = "、".join(str(i) for i in fable)
-        _block_dispatch(
-            f"workflow 脚本有 {len(fable)} 处 fable agent()（第 {where} 处），"
-            f"却只有 {reasons} 条 `// fable 理由: …` 注释——每处 fable 调用须配一条。"
-            "补齐注释，或把不必要的那几处改成其他档。改完脚本再发，",
-            "workflow_reason",
-        )
-    if fable:
-        return [
-            f"[安全] 派工档位提醒：本次 workflow 有 {len(fable)} 处 fable agent()，"
-            f"已配 {reasons} 条理由注释。确认每处都落在你的派工策略留给 fable 的关口上。"
-        ]
-    return []
-
-
-def _check_dispatch_model_tier(event_data: dict) -> list[str]:
-    """S6 driver: no dispatch leaves this session without naming its tier.
-
-    Sibling of S4/S5 in kind - a PreToolUse assertion that blocks - but on the
-    dispatch path rather than the git one. Two surfaces, one rule: the Agent
-    tool (`model` argument, `[fable 理由: …]` in the prompt) and the Workflow
-    tool (`model:` per `agent()`, one `// fable 理由: …` comment each).
-
-    Fails open by construction. Any defect in the masking or span logic degrades
-    to a "could not check" advisory, the same shape S5 uses when its git probe
-    cannot run: a block must always be a positive finding, never the fallout of
-    a parser bug. sys.exit(2) raises SystemExit, a BaseException, so a real
-    verdict passes straight through this net.
-    """
-    tool_name = event_data.get("tool_name", "")
-    if tool_name not in ("Agent", "Workflow"):
-        return []
-    tool_input = event_data.get("tool_input")
-    if not isinstance(tool_input, dict):
-        return []
-    try:
-        if tool_name == "Agent":
-            return _check_agent_dispatch_model(tool_input)
-        return _check_workflow_dispatch_model(tool_input)
-    except Exception:
-        return [
-            f"[安全] S6 静态检查未能执行（解析 {tool_name} 参数时出错）。"
-            "本次派工既未放行也未拦截——请自己确认显式带了 model"
-            "（fable 须写理由）再继续。"
-        ]
-
-
 # ── S3: sensitive files in `git add` ─────────────────────────────────────────
 #
 # Only the path operands of a real `git add` are judged, read with the same
@@ -4048,7 +3771,7 @@ def _check_git_add_sensitive(cmd: str, base_cwd: str) -> list[str]:
     file names this check exists for cannot be seen. A command S3 cannot see as
     a `git add` at all (`eval "$CMD"`) gets nothing: a reminder on every eval
     would be noise. A parser defect skips its segment rather than crash the
-    hook, which would take the S4-S6 guards after it down too.
+    hook, which would take the S4 and S5 guards after it down too.
     """
     warnings: list[str] = []
     unseen: list[str] = []
@@ -4093,13 +3816,12 @@ def _guards_due(payload: dict | bytes | None) -> tuple[str, ...]:
 
 
 def _check_local_guards(event_data: dict) -> list[str]:
-    """S3, S4, S5, S6 (blocking) and the S1 command warnings: no OS API needed.
+    """S3, S4, S5 (blocking) and the S1 command warnings: no OS API needed.
 
     Runs before any HTTP this hook makes. Claude Code kills the hook at 5s and
     then runs the tool anyway, so a verdict queued behind a stalled API call is
-    a verdict that never happens (measured: a model-less Agent dispatch went
-    through unblocked while the API stalled). Returns advisories; blocks by
-    exiting with code 2.
+    a verdict that never happens. Returns advisories; blocks by exiting with
+    code 2.
     """
     tool_name = event_data.get("tool_name", "")
     warnings: list[str] = []
@@ -4167,12 +3889,6 @@ def _check_local_guards(event_data: dict) -> list[str]:
         # already been made answers a question nobody can act on any more.
         if event_data.get("hook_event_name") == "PreToolUse":
             warnings.extend(_check_commit_branch_ownership(event_data, cmd, base_cwd))
-
-    # S6: dispatch model tier gate - see the driver above.
-    # PreToolUse only: a model argument checked after the agent already started
-    # answers a question nobody can act on any more.
-    if event_data.get("hook_event_name") == "PreToolUse":
-        warnings.extend(_check_dispatch_model_tier(event_data))
 
     return warnings
 
@@ -4398,6 +4114,7 @@ _DISPATCH_TOOLS = frozenset({"Agent", "Workflow"})
 _DISPATCH_HINT = (
     "[AI Team OS] 本会话开始派工：几次工具调用能做完的自己做，多文件实施与长调试派给成员；"
     "派出后不空等，继续推进其他方向（最多 3 个）。"
+    "并行派多个改代码的 agent 时，各建一个 .worktrees/<名字> 写进派工书。"
 )
 
 
@@ -4518,7 +4235,7 @@ def _main(raw: bytes) -> None:
     for key in _RETIRED_STATE_KEYS:
         state.pop(key, None)
 
-    # 1. Local guards first (S1 warnings, S3-S6): no HTTP may run ahead of a blocking
+    # 1. Local guards first (S1 warnings, S3-S5): no HTTP may run ahead of a blocking
     #    verdict. Their advisories are handed to _check_workflow_reminders below
     #    so they keep their place in the output.
     guard_warnings = _check_local_guards(payload)

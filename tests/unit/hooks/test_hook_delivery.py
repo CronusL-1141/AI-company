@@ -24,7 +24,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 import pytest
-from testlib import serve_in_background
+from testlib import serve_in_background, use_home
 
 ROOT = Path(__file__).resolve().parents[3]
 HOOKS_DIR = ROOT / "plugin" / "hooks"
@@ -43,8 +43,8 @@ hook_core = _load("hook_core")
 
 @pytest.fixture()
 def home(tmp_path, monkeypatch):
-    """An installed machine: HOME with its OS data directory."""
-    monkeypatch.setenv("HOME", str(tmp_path))
+    """An installed machine: the home folder with its OS data directory."""
+    use_home(monkeypatch, tmp_path)
     (tmp_path / ".aiteam").mkdir()
     return tmp_path
 
@@ -138,34 +138,30 @@ def test_refused_is_not_mistaken_for_a_timeout(home):
     assert _ledger(home)[0]["keyed"] is False
 
 
-def test_connect_phase_failure_other_than_refusal(home):
-    """A connect that times out because the accept queue is full: URLError, not a refusal.
+@pytest.mark.parametrize(
+    "failure",
+    [TimeoutError("timed out"), ConnectionResetError(54, "Connection reset by peer")],
+    ids=["syn_dropped_timeout", "reset_while_connecting"],
+)
+def test_connect_phase_failure_other_than_refusal(home, monkeypatch, failure):
+    """An overloaded server fails the connect without refusing it: connect_failed.
 
-    listen(1) and never accept; once the queue holds what it can, the kernel drops
-    further SYNs and the next connect times out (the overloaded-server shape).
+    The kernel either drops the SYN (the connect times out) or answers with an RST
+    (macOS with a full accept queue). The failure is raised where http.client opens
+    its socket, so urllib wraps it in URLError itself, as it does for the kernel's.
+    Filling a real accept queue was not deterministic: one machine got the RST, the
+    next accepted every connect and the case was skipped.
     """
-    server = socket.socket()
-    server.bind(("127.0.0.1", 0))
-    server.listen(1)
-    port = server.getsockname()[1]
-    held = []
-    try:
-        for _ in range(16):  # fill the queue; stop at the first connect the kernel ignores
-            client = socket.socket()
-            client.settimeout(0.3)
-            try:
-                client.connect(("127.0.0.1", port))
-            except TimeoutError:
-                client.close()
-                break
-            held.append(client)
-        else:
-            pytest.skip("accept queue never filled on this platform")
-        result = hook_delivery.post_body(b"{}", f"http://127.0.0.1:{port}", "Stop", timeout=0.5)
-    finally:
-        for client in held:
-            client.close()
-        server.close()
+    port = _closed_port()
+    connects = []
+
+    def failing_connect(address, timeout=None, *args, **kwargs):
+        connects.append((address, timeout))
+        raise failure
+
+    monkeypatch.setattr(socket, "create_connection", failing_connect)
+    result = hook_delivery.post_body(b"{}", f"http://127.0.0.1:{port}", "Stop", timeout=0.5)
+    assert connects == [(("127.0.0.1", port), 0.5)]
     assert result == "connect_failed"
     assert [e["cls"] for e in _ledger(home)] == ["connect_failed"]
 

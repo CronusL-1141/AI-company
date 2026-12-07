@@ -4,7 +4,7 @@ Coverage targets:
 - the task-wall check on a named Agent dispatch (and its CJK-aware matcher)
 - the safety rule groups: S1 dangerous Bash warnings / S2 secrets in
   Write|Edit / S3 sensitive git add / S4 worktree teardown / S5 commit-time
-  branch ownership / S6 dispatch model tier
+  branch ownership
 
 Test philosophy: guilty-until-proven-innocent. Every rule has at least one
 positive trigger test and one negative (non-trigger) test.
@@ -22,6 +22,7 @@ import time
 from unittest.mock import MagicMock, patch
 
 import pytest
+from testlib import home_env
 
 # ---------------------------------------------------------------------------
 # Import the module under test
@@ -30,7 +31,6 @@ from aiteam.hooks import teardown_guard as tg
 from aiteam.hooks import workflow_reminder as wr
 from aiteam.hooks.workflow_reminder import (
     _check_commit_branch_ownership,
-    _check_dispatch_model_tier,
     _check_workflow_reminders,
     _commit_targets,
 )
@@ -2066,299 +2066,51 @@ class TestCommitBranchOwnership:
 
 
 # ===========================================================================
-# Safety Rule S6: dispatch model tier gate
+# Dispatches are not gated: no model or reason requirement (S6 removed)
 # ===========================================================================
 
+_PLUGIN_REMINDER = pathlib.Path(__file__).resolve().parents[1] / "plugin" / "hooks" / "workflow_reminder.py"
+# What the removed dispatch-model gate used to refuse: no model, fable with no
+# reason, a fork with no reason, a workflow agent() with no model or no reason.
+_FORMERLY_GATED = [
+    pytest.param("Agent", {"prompt": "扫一遍 src/", "subagent_type": "general-purpose"}, id="agent-no-model"),
+    pytest.param("Agent", {"prompt": "终审", "model": "fable"}, id="agent-fable-no-reason"),
+    pytest.param("Agent", {"prompt": "接着查", "subagent_type": "fork"}, id="fork-no-reason"),
+    pytest.param("Workflow", {"script": "await agent('x', { label: 'a' })\n"}, id="workflow-no-model"),
+    pytest.param("Workflow", {"script": "await agent('x', { model: 'fable' })\n"}, id="workflow-fable-no-reason"),
+]
 
-def _s6(tool_name: str, tool_input: dict) -> list[str]:
-    return _check_dispatch_model_tier({"tool_name": tool_name, "tool_input": tool_input})
+
+def _run_installed_reminder(home: pathlib.Path, tool_name: str, tool_input: dict):
+    """The shipped hook as Claude Code runs it: own interpreter, JSON on stdin, HOME as given."""
+    payload = {"session_id": "s-dispatch", "cwd": str(home), "hook_event_name": "PreToolUse",
+               "tool_name": tool_name, "tool_input": tool_input}
+    env = {k: v for k, v in os.environ.items()
+           if k not in ("AITEAM_DATA_DIR", "CLAUDE_CONFIG_DIR", "CLAUDE_PLUGIN_ROOT")}
+    # Port 9 (discard) has no listener: no request can reach a running OS API.
+    env.update(home_env(home), PYTHONDONTWRITEBYTECODE="1", AITEAM_API_URL="http://127.0.0.1:9")
+    return subprocess.run([sys.executable, str(_PLUGIN_REMINDER), "PreToolUse"], input=json.dumps(payload),
+                          text=True, encoding="utf-8", capture_output=True, env=env, cwd=str(home), timeout=30)
 
 
-def _s6_block_stderr(tool_name: str, tool_input: dict, capsys) -> str:
-    """Assert the dispatch is hard-blocked, return what the block said."""
-    with pytest.raises(SystemExit) as exc:
-        _s6(tool_name, tool_input)
-    assert exc.value.code == 2
-    return capsys.readouterr().err
+class TestDispatchIsNotGated:
+    """Which model tier a dispatch uses is the user's own policy: the hook neither blocks nor nags."""
 
-
-class TestS6DispatchModelTier:
-    """S6: every dispatch names its tier out loud; fable needs a written reason."""
-
-    # ---- A. Agent tool -------------------------------------------------
-
-    @pytest.mark.parametrize("tool_input", [
-        {"prompt": "扫一遍 src/"},
-        {"prompt": "扫一遍 src/", "model": ""},
-        {"prompt": "扫一遍 src/", "model": "   "},
-        {"prompt": "扫一遍 src/", "model": None},
-    ])
-    def test_agent_without_model_blocks(self, tool_input, capsys):
-        """No model is not a default - it inherits the caller's tier."""
-        err = _s6_block_stderr("Agent", tool_input, capsys)
-        assert "OS BLOCK" in err
-        assert "model" in err
-        assert "不要重放" in err
-
-    @pytest.mark.parametrize("model", ["opus", "Opus", "claude-opus-5", "opus[1m]"])
-    def test_agent_opus_passes_silently(self, model):
-        assert _s6("Agent", {"prompt": "扫一遍 src/", "model": model}) == []
-
-    def test_agent_fable_without_reason_blocks(self, capsys):
-        err = _s6_block_stderr("Agent", {"prompt": "终审这份设计", "model": "fable"}, capsys)
-        assert "OS BLOCK" in err
-        assert "fable 理由" in err
-
-    @pytest.mark.parametrize("prompt", [
-        "[fable 理由: 终审裁决需最强模型]\n请复核……",
-        "[fable 理由：终审裁决需最强模型]\n请复核……",       # full-width colon
-        "[ fable  理由 ： 对抗裁决 ]\n请复核……",              # padded marker
-        "\n\n[fable 理由: 最高难度修复]\n请复核……",           # leading blank lines
-    ])
-    def test_agent_fable_with_reason_passes(self, prompt):
-        assert _s6("Agent", {"prompt": prompt, "model": "fable"}) == []
-
-    @pytest.mark.parametrize("model", ["fable", "Fable", "claude-fable-5-1", "claude-fable-5-1[1m]"])
-    def test_agent_fable_family_all_recognised(self, model, capsys):
-        err = _s6_block_stderr("Agent", {"prompt": "干活", "model": model}, capsys)
-        assert "fable 理由" in err
-
-    def test_agent_fable_reason_buried_deep_blocks(self, capsys):
-        """The marker belongs on the first line, not buried in the task body."""
-        prompt = "背景说明。" * 120 + "[fable 理由: 太晚了]"
-        err = _s6_block_stderr("Agent", {"prompt": prompt, "model": "fable"}, capsys)
-        assert "fable 理由" in err
-
-    def test_agent_fork_without_reason_blocks(self, capsys):
-        """fork ignores `model` and always inherits the parent - same as fable."""
-        err = _s6_block_stderr(
-            "Agent", {"prompt": "接着查", "subagent_type": "fork", "model": "opus"}, capsys
-        )
-        assert "fork" in err
-        assert "fable 理由" in err
-
-    def test_agent_fork_with_reason_passes(self):
-        assert _s6("Agent", {
-            "prompt": "[fable 理由: 需继承本会话上下文做终审]\n接着查",
-            "subagent_type": "fork",
-        }) == []
-
-    def test_agent_fork_missing_model_is_not_the_missing_model_block(self, capsys):
-        """A fork's model argument is ignored, so demanding one would be a lie."""
-        err = _s6_block_stderr("Agent", {"prompt": "接着查", "subagent_type": "fork"}, capsys)
-        assert "fork" in err
-
-    @pytest.mark.parametrize("model", ["sonnet", "claude-sonnet-5", "haiku", "claude-haiku-4-5-20251001"])
-    def test_agent_cheap_tier_warns_but_passes(self, model):
-        warnings = _s6("Agent", {"prompt": "扫一遍", "model": model})
-        assert warnings and model in warnings[0] and "派工策略" in warnings[0]
-        assert not any("OS BLOCK" in w for w in warnings)
-
-    def test_agent_unknown_model_passes_silently(self):
-        """An unrecognised id is not evidence of a violation."""
-        assert _s6("Agent", {"prompt": "干活", "model": "some-internal-eval-build"}) == []
-
-    def test_other_tools_are_untouched(self):
-        assert _s6("Bash", {"command": "ls"}) == []
-        assert _s6("Read", {"file_path": "/tmp/x"}) == []
-
-    # ---- B. Workflow tool ----------------------------------------------
-
-    def test_workflow_agent_call_without_model_blocks(self, capsys):
-        script = "const r = await agent('干活', { schema: S })\n"
-        err = _s6_block_stderr("Workflow", {"script": script}, capsys)
-        assert "OS BLOCK" in err
-        assert "agent()" in err
-        assert "不要重放" in err
-
-    def test_workflow_counts_only_the_offending_call(self, capsys):
-        script = (
-            "const a = await agent('一', { model: 'opus' })\n"
-            "const b = await agent('二', { schema: S })\n"
-            "const c = await agent('三', { model: 'opus' })\n"
-        )
-        err = _s6_block_stderr("Workflow", {"script": script}, capsys)
-        assert "1 处" in err       # exactly one offender
-        assert "第 2 处" in err    # and it is the second call
-        assert "共 3 处" in err
-
-    def test_workflow_all_opus_passes_silently(self):
-        script = (
-            "const a = await agent('一' + WRITEBACK, { model: 'opus', schema: S })\n"
-            "const b = await parallel(ITEMS.map(x => () => agent(p(x), { model: 'opus' })))\n"
-        )
-        assert _s6("Workflow", {"script": script}) == []
-
-    def test_workflow_nested_parens_in_arguments_parse(self):
-        script = "const a = await agent(build(x, y(z)), { model: 'opus' })\n"
-        assert _s6("Workflow", {"script": script}) == []
-
-    def test_workflow_quoted_model_key_is_not_a_false_block(self):
-        script = 'const a = await agent(p, { "model": "opus" })\n'
-        assert _s6("Workflow", {"script": script}) == []
-
-    def test_workflow_agent_paren_inside_prompt_string_is_not_a_call(self):
-        """Prompts routinely quote the words `agent(` - prose is not code."""
-        script = (
-            "const P = '每个 agent(x) 都要显式 model,别漏'\n"
-            "const a = await agent(P, { model: 'opus' })\n"
-        )
-        assert _s6("Workflow", {"script": script}) == []
-
-    def test_workflow_model_key_inside_prompt_string_is_not_a_declaration(self):
-        """A prompt explaining the rule must not be read as obeying it, and a
-        quoted 'fable' in prose must not count as a fable dispatch."""
-        script = "const a = await agent('注意 model: \"fable\" 只给终审用', { model: 'opus' })\n"
-        assert _s6("Workflow", {"script": script}) == []
-
-    def test_workflow_escaped_quote_does_not_end_the_string_early(self):
-        """An apostrophe inside a prompt must not hand the rest back to the scanner."""
-        script = (
-            "const P = 'don\\'t call agent(x) yourself'\n"
-            "const a = await agent(P, { model: 'opus' })\n"
-        )
-        assert _s6("Workflow", {"script": script}) == []
-
-    def test_workflow_agent_paren_inside_line_comment_is_not_a_call(self):
-        script = (
-            "// 旧写法 agent('x') 已废弃\n"
-            "const a = await agent(P, { model: 'opus' })\n"
-        )
-        assert _s6("Workflow", {"script": script}) == []
-
-    def test_workflow_agent_paren_inside_block_comment_is_not_a_call(self):
-        script = (
-            "/* 历史：agent('x') 曾经不带 model\n   多行说明 */\n"
-            "const a = await agent(P, { model: 'opus' })\n"
-        )
-        assert _s6("Workflow", {"script": script}) == []
-
-    def test_workflow_agent_paren_inside_multiline_template_is_not_a_call(self):
-        script = (
-            "const WRITEBACK = `回写说明\n"
-            "第二行提到 agent(task) 但这是 prompt 文本\n"
-            "第三行还有 agent(x, y)`\n"
-            "const a = await agent('干活' + WRITEBACK, { model: 'opus' })\n"
-        )
-        assert _s6("Workflow", {"script": script}) == []
-
-    def test_workflow_fable_call_with_matching_reason_comment_passes(self):
-        script = (
-            "const a = await agent('执行', { model: 'opus' })\n"
-            "// fable 理由: 终审裁决需最强模型\n"
-            "const v = await agent('终审', { model: 'fable', effort: 'xhigh' })\n"
-        )
-        warnings = _s6("Workflow", {"script": script})
-        assert warnings and "fable" in warnings[0]
-        assert not any("OS BLOCK" in w for w in warnings)
-
-    def test_workflow_fable_calls_outnumbering_reasons_blocks(self, capsys):
-        script = (
-            "// fable 理由: 终审裁决需最强模型\n"
-            "const v = await agent('终审', { model: 'fable' })\n"
-            "const w = await agent('再来一次', { model: 'fable' })\n"
-        )
-        err = _s6_block_stderr("Workflow", {"script": script}, capsys)
-        assert "2 处" in err
-        assert "1 条" in err
-
-    def test_workflow_fable_full_id_counts_as_fable(self, capsys):
-        script = "const v = await agent('终审', { model: 'claude-fable-5-1' })\n"
-        err = _s6_block_stderr("Workflow", {"script": script}, capsys)
-        assert "fable" in err
-
-    def test_workflow_reason_comment_accepts_full_width_colon(self):
-        script = (
-            "// fable 理由：对抗裁决\n"
-            "const v = await agent('终审', { model: 'fable' })\n"
-        )
-        assert _s6("Workflow", {"script": script}) != []
-
-    def test_workflow_without_inline_script_advises_not_blocks(self):
-        """scriptPath / saved-workflow runs cannot be read here - say so, do not block."""
-        for tool_input in ({}, {"script": ""}, {"name": "nightly-scan"}):
-            warnings = _s6("Workflow", tool_input)
-            assert warnings and "静态检查" in warnings[0]
-
-    def test_workflow_script_without_any_agent_call_passes(self):
-        assert _s6("Workflow", {"script": "const x = 1\nconsole.log(x)\n"}) == []
-
-    # ---- C. Wiring and fail-safe ---------------------------------------
-
-    def test_gate_runs_on_pretooluse_through_the_reminder_entrypoint(self):
-        event = {
-            "hook_event_name": "PreToolUse",
-            "tool_name": "Agent",
-            "tool_input": {"prompt": "干活", "subagent_type": "explore"},
-        }
-        with pytest.raises(SystemExit) as exc:
-            _check_workflow_reminders(event, {})
-        assert exc.value.code == 2
-
-    def test_gate_silent_on_posttooluse(self):
-        """The agent already started - a verdict here answers nothing."""
-        event = {
-            "hook_event_name": "PostToolUse",
-            "tool_name": "Agent",
-            "tool_input": {"prompt": "干活", "subagent_type": "explore"},
-        }
+    @pytest.mark.parametrize("tool_name, tool_input", _FORMERLY_GATED)
+    def test_reminder_entrypoint_lets_it_through_silently(self, tool_name, tool_input):
+        event = {"hook_event_name": "PreToolUse", "tool_name": tool_name, "tool_input": tool_input}
         warnings = _check_workflow_reminders(event, {})
-        assert not any("OS BLOCK" in w or "S6" in w for w in warnings)
+        assert not any("OS BLOCK" in w or "model" in w or "fable" in w for w in warnings), warnings
 
-    def test_parser_defect_degrades_to_advisory_never_blocks(self):
-        """A guard that crashes must not take every dispatch down with it."""
-        with patch.object(wr, "_strip_script_noise", side_effect=RuntimeError("boom")):
-            warnings = _s6("Workflow", {"script": "await agent('x', { model: 'opus' })"})
-        assert warnings and "S6" in warnings[0] and "未能执行" in warnings[0]
-
-    def test_malformed_tool_input_is_ignored(self):
-        assert _check_dispatch_model_tier({"tool_name": "Agent", "tool_input": "not-a-dict"}) == []
-        assert _check_dispatch_model_tier({"tool_name": "Agent"}) == []
+    @pytest.mark.parametrize("tool_name, tool_input", _FORMERLY_GATED)
+    def test_installed_hook_lets_it_through(self, tmp_path, tool_name, tool_input):
+        home = tmp_path / "home"
+        (home / ".aiteam").mkdir(parents=True)
+        result = _run_installed_reminder(home, tool_name, tool_input)
+        assert result.returncode == 0, result.stderr
+        assert "[OS BLOCK]" not in result.stdout + result.stderr
 
 
-class TestS6ModelNeutralWording:
-    """S6 keeps both blocks (no model; fable without a reason) but prescribes no tier.
-
-    Which tier suits which work is the user's own dispatch policy. The messages
-    used to hard-code one ("执行层一律 opus", "fable 仅限终审…") and so pushed a
-    policy the gate does not enforce.
-    """
-
-    _PRESCRIPTIVE = ("opus", "执行层", "终审", "对抗裁决", "最高难度")
-
-    def _text_of(self, tool_name: str, tool_input: dict, capsys) -> str:
-        try:
-            warnings = _s6(tool_name, tool_input)
-        except SystemExit as exc:
-            assert exc.code == 2
-            return capsys.readouterr().err
-        assert warnings, (tool_name, tool_input)
-        return "\n".join(warnings)
-
-    @pytest.mark.parametrize(
-        "tool_name, tool_input",
-        [
-            pytest.param("Agent", {"prompt": "干活"}, id="agent-no-model"),
-            pytest.param("Agent", {"prompt": "干活", "model": "fable"}, id="agent-fable-no-reason"),
-            pytest.param("Agent", {"prompt": "干活", "subagent_type": "fork"}, id="fork-no-reason"),
-            pytest.param("Agent", {"prompt": "干活", "model": "sonnet"}, id="agent-sonnet"),
-            pytest.param("Workflow", {"name": "saved-run"}, id="workflow-no-inline-script"),
-            pytest.param("Workflow", {"script": "await agent('x', {label: 'a'})\n"}, id="wf-agent-no-model"),
-            pytest.param(
-                "Workflow", {"script": "await agent('x', { model: 'fable' })\n"}, id="wf-fable-no-reason"
-            ),
-            pytest.param(
-                "Workflow",
-                {"script": "// fable 理由: 需要\nawait agent('x', { model: 'fable' })\n"},
-                id="wf-fable-with-reason",
-            ),
-        ],
-    )
-    def test_no_hard_coded_tier_policy(self, tool_name, tool_input, capsys):
-        text = self._text_of(tool_name, tool_input, capsys)
-        assert not any(word in text for word in self._PRESCRIPTIVE), text
-
-    def test_parse_failure_advisory_is_neutral_too(self):
-        with patch.object(wr, "_strip_script_noise", side_effect=RuntimeError("boom")):
-            warnings = _s6("Workflow", {"script": "await agent('x', { model: 'fable' })"})
-        assert warnings and not any(word in warnings[0] for word in self._PRESCRIPTIVE)
+def test_first_dispatch_hint_asks_parallel_code_agents_for_a_worktree_each():
+    """Agents that change code in one checkout overwrite each other's uncommitted work."""
+    assert "并行派多个改代码的 agent 时，各建一个 .worktrees/<名字> 写进派工书。" in wr._render_dispatch_hint()

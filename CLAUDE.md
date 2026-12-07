@@ -56,6 +56,6 @@
 
 ## 模型分层与派工纪律（Claude Code 专属；上面「刻意决策」里「模型默认值留空」条的续文）
 - **模型默认值留空**不指模板 frontmatter：`plugin/agents/*.md` 已固化层级别名 `model: opus`（2026-07-10 裁定，别名浮动不算写死）
-- 派工：主会话与绝大多数 agent 用 Opus，effort 显式写 `xhigh`；Fable 只守四类关口——要维护者拍板的方案/架构设计、L2 的最终裁决（换模型审，不让 Opus 审 Opus 的产出，Codex 交叉审也算）、同一根因两轮没收敛或结论被推翻过一次的诊断、整场切 Fable 主会话（当天主题是架构拍板、事故定论或跨分支大合并判断）；施工不用 Fable。Agent 与 workflow `agent()` 一律显式写 model，用 fable 须写理由（Agent prompt 首行 `[fable 理由: …]`，workflow 内 `// fable 理由:` 注释）。额度紧张时的放宽只算当次特例，须维护者明令并注明有效期，**不得写进记忆变成常规**（0811 放宽被写成常规方向记忆，之后三周整批 fable，0902 才被实测发现）。显式写 model 与理由标记的机制见 skill /os-workflow §3。
+- 派工：主会话与绝大多数 agent 用 Opus，effort 显式写 `xhigh`；Fable 只守四类关口——要维护者拍板的方案/架构设计、L2 的最终裁决（换模型审，不让 Opus 审 Opus 的产出，Codex 交叉审也算）、同一根因两轮没收敛或结论被推翻过一次的诊断、整场切 Fable 主会话（当天主题是架构拍板、事故定论或跨分支大合并判断）；施工不用 Fable。Agent 与 workflow `agent()` 一律显式写 model，用 fable 须写理由（Agent prompt 首行 `[fable 理由: …]`，workflow 内 `// fable 理由:` 注释）。额度紧张时的放宽只算当次特例，须维护者明令并注明有效期，**不得写进记忆变成常规**（0811 放宽被写成常规方向记忆，之后三周整批 fable，0902 才被实测发现）。显式写 model 与理由标记的写法见 skill /os-workflow §3。
 - **分级在前，模式在后**：L0 自测闭环 / L1 摘要审查 / L2 全文对抗（判据与七条细则见 skill /os-workflow §3.1）。L0-L1 不开 workflow（直接做，或派单个 agent），只有 L2 才开——ultracode 常开≠事事开 workflow，限制的是「任何问题都按最复杂方式做完」。一份文档超十处改动，写成改动清单派 opus 执行，别在大上下文里逐条 Edit（0905 实测 70 次 Edit ＝1.27 亿缓存读，比全部子 agent 加起来还多一半）。
 - 用 CC Workflow：运行本身会被 hook 自动收编成 `workflow-<wf_id>` 团队，但**产出不会自己入库**——写脚本前先 `task_create` 上墙，每个 `agent()` 的 prompt 末尾嵌回写指令，模板见 skill /os-workflow。

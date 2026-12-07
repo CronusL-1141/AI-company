@@ -311,7 +311,7 @@ MCP 工具（加法，参数描述按 I9 要求写）：
 | SessionStart（一个会话的所有来源合计） | 2 条 |
 | UPS（一个会话合计，含兜底补发） | 3 条 |
 | 会话合计 | 5 条；汇总行不计入 |
-| 即时行（E17、E22） | 同 key 每会话 1 次；每会话最多 5 行，之后只登记不显示。E18 至 E21 的拦截理由每次都出，不计入也不受这 5 行约束（§14） |
+| 即时行（E17、E22） | 同 key 每会话 1 次；每会话最多 5 行，之后只登记不显示。E18 至 E20 的拦截理由每次都出，不计入也不受这 5 行约束（§14）；E21 已退役 |
 | 工具事件、SubagentStart/Stop、PreCompact、PostCompact、PermissionDenied、TaskCompleted、SessionEnd | 除即时行外 0 行 |
 
 排序：严重度降序；同严重度按 kind 排，action 先于 decision，再到 status，再到 done；最后按首次出现时间升序。被预算裁掉的条目保持活动，会在后续取数中按预算继续出，也随时能在 Dashboard 和 `notice_list` 里看到。
@@ -359,7 +359,7 @@ def record_local(host: str, kind: str, **fields) -> None: ...
 | cc SessionStart（所有来源） | `session_bootstrap.py` | API 可达时：`fetch_pending(event="SessionStart", source=…)`，然后 `emit(user_text, model_text=启动简报 + 压缩检查点 + 提示的 model_note)`。API 不可达时（沿用现有的 0.3 秒重试）：先读 install-state，安装进行中就出 E02；再检查主链残留，命中就出 E06；两者都不命中时，startup、resume、fork 出 E24，/clear 与压缩出 E01。不论出哪一行，本次启动都记为欠账，由下一次连上 API 的 UPS 补上（§15）。本地项按会话去重，并写入本地记录 |
 | cc SessionStart | `auto_install.py`（仅插件） | 只在安装、升级、失败、自愈时本地输出 E03、E04、E05、E12。它与 session_bootstrap 在同一组里并发，所以单独占一行（实测同事件多 hook 各占一行）。一开头、在任何网络操作之前，先写 install-state |
 | cc UPS | `channel_unread.py leader-cc` | `fetch_pending(event="UserPromptSubmit", reader="leader-cc")`，然后 `emit`。项目解析不出来时仍然取数（全局事项与兜底不依赖项目），API 只是跳过信道部分。API 不可达时：若本会话还没在 UPS 出过 E01，就本地出一次（这是 resume 和 clear 的本地兜底，不读转录）。本会话有欠账启动时，这一轮改为补上那次启动；仍不可达且在启动宽限期内不出声（§15） |
-| cc PreToolUse 拦截 | `workflow_reminder._block`（S3、S4 的四种、S5、S6 全部经它） | `emit_block(model_text=[OS BLOCK] 全文)`：stdout 为 JSON deny，理由是 E18 至 E21 的无色用户行，additionalContext 是 [OS BLOCK] 全文，不发 systemMessage；stderr 同样写 [OS BLOCK] 全文作兜底（只在 JSON 坏掉或 `user_notice` 加载失败时被宿主采用，那时会暴露命令路径）；exit 2。理由每次都出，本地记录每会话每键一次。不发任何 HTTP，守卫仍然先于 HTTP。本地记录由下一次取数导入，进入 Dashboard |
+| cc PreToolUse 拦截 | `workflow_reminder._block`（S3、S4 的四种、S5 全部经它；S6 已于 2026-12-06 删除） | `emit_block(model_text=[OS BLOCK] 全文)`：stdout 为 JSON deny，理由是 E18 至 E20 的无色用户行，additionalContext 是 [OS BLOCK] 全文，不发 systemMessage；stderr 同样写 [OS BLOCK] 全文作兜底（只在 JSON 坏掉或 `user_notice` 加载失败时被宿主采用，那时会暴露命令路径）；exit 2。理由每次都出，本地记录每会话每键一次。不发任何 HTTP，守卫仍然先于 HTTP。本地记录由下一次取数导入，进入 Dashboard |
 | cc PreToolUse 分支被换 | `workflow_reminder.py` 的 S5 分支所有权警告处 | 本地即时出一行 E17，按会话去重；原来给模型的提醒保留 |
 | cc Stop 拦截 | `turn_end_guard.py` | exit 0，`{"systemMessage": 红色 E22 行, "hookSpecificOutput": {"hookEventName": "Stop", "additionalContext": E22 的 model_note}}`，不用 `decision:block`。E22 行每轮一次，additionalContext 每次都出（宿主显示为「Stop hook feedback」，用户可读）。`user_notice` 加载失败时只出 additionalContext，文字取 `decide()` 的 reason。`stop_hook_active` 分支不变 |
 | cc SessionStart（resume、fork） | `session_bootstrap.py resume-tick`（matcher `resume\|fork` 的第二个注册） | 只出一段每次不同的 additionalContext（「[AI Team OS] 会话于 <UTC 毫秒时间> 恢复（UTC）」或「…从原会话分叉」，按 `resolve_language_local` 取中英），让本批有新键，主 hook 的 systemMessage 不被整批去重（§3 2.1.281 第 1 条）。不调 API，在重模块导入前退出（实测中位 30 毫秒）。插件副本只在主链自己也注册了 tick 时让位（`_tick_superseded`），不按脚本名让位 |
@@ -657,8 +657,9 @@ def record_local(host: str, kind: str, **fields) -> None: ...
   - unresolved：`[AI Team OS] Blocked a commit: could not tell which repository or branch it would land on. The command did not run`（114 列）
 - 输出与 model_note：同 E18。
 
-### E21 `blocked_dispatch_model` 拦截：派工没写模型档位（S6）
+### E21 `blocked_dispatch_model` 拦截：派工没写模型档位（S6，2026-12-06 退役）
 
+- **已退役**（2026-12-06 维护者裁定，任务 e2e4af66）：S6 派工模型门禁整段删除，hook 不再发出这一条。目录条目（API 侧与 hook 侧 `LOCAL_CATALOG`）保留不删，已记下的账本行和旧 hook 写下的本地记录照常渲染与导入；编号与 id 不复用。以下为退役前的规格，留作历史。
 - 类别 blocked，红；宿主 cc；immediate；同 key 每会话一次。
 - key：`blocked_dispatch_model:<session>:<变体>`（S6 现有的几种变体：没写 model、fable 没写理由、fork 没写理由）
 - zh：`[AI Team OS] 已拦截派工：没有写明模型档位，{assistant} 需补上后重派`（62 列）

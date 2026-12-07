@@ -757,6 +757,9 @@ CATALOG_ENTRIES: tuple[CatalogEntry, ...] = (
             ),
         },
     ),
+    # E21, retired 2026-12-06: the dispatch-model gate (S6) was removed and nothing emits
+    # this any more. The entry stays so ledger rows already recorded, and local records
+    # written by hooks from before the removal, still render and import. Do not reuse the id.
     CatalogEntry(
         id="blocked_dispatch_model",
         kind=NoticeKind.BLOCKED, severity=NoticeSeverity.BLOCK,
