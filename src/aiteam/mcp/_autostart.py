@@ -20,6 +20,7 @@ import tempfile
 import time
 
 from aiteam.api.lifecycle_diagnostics import record_lifecycle_event as _record_event
+from aiteam.api_port import read_api_port
 from aiteam.mcp._listeners import UnverifiedListenersError, listener_pids
 from aiteam.paths import (
     API_HOST,
@@ -98,10 +99,10 @@ def _find_free_port() -> int:
 
 
 def _get_api_port() -> int:
-    """Read port from port file. Returns the default port if the file is missing or invalid."""
+    """The port the managed API is on: the port file's (aiteam.api_port), else the default port."""
     try:
-        return int(open(_port_file()).read().strip())
-    except (FileNotFoundError, ValueError):
+        return read_api_port(_port_file()) or _DEFAULT_PORT
+    except DataDirMissing:
         return _DEFAULT_PORT
 
 

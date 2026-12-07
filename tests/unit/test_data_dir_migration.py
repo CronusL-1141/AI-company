@@ -23,6 +23,7 @@ import pytest
 
 from aiteam import data_dir_migration as mig
 from aiteam.data_dir_migration import ApiStop, HolderProbe, Postcheck
+from aiteam.paths import DEFAULT_API_PORT
 
 from ._data_dir_migration_fixtures import (
     DB,
@@ -629,7 +630,7 @@ def test_our_api_is_what_autostart_calls_our_api():
     for shape in shapes:
         assert _is_api_command(shape) and ok(shape, 8123), shape
         assert not ok(shape, 8124), shape
-    assert ok(["python", "-m", "aiteam.cli.app", "up"], mig.UP_DEFAULT_PORT)
+    assert ok(["python", "-m", "aiteam.cli.app", "up"], DEFAULT_API_PORT)
     assert not ok(["python", "-m", "aiteam.cli.app", "up"], 8123)
     assert not ok(["/usr/local/bin/aiteam", "status"], 8123)
     assert not ok(["/usr/local/bin/uvicorn", "other.app:create_app", "--port", "8123"], 8123)

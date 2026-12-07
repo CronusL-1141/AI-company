@@ -49,8 +49,10 @@ from functools import lru_cache
 from pathlib import Path
 from typing import NamedTuple
 
+from aiteam import paths
 from aiteam.hooks import hook_versions
 from aiteam.services import codex_receipt, codex_release, managed_paths
+from aiteam.services.codex_home import configured_codex_home
 from aiteam.services.notices.detectors import DetectContext, Finding, NoDataError, Scope
 
 OBSERVER_DIRNAME = "ai-team-os-observer"
@@ -65,21 +67,23 @@ _MAX_SCRIPT_BYTES = 4 * 1024 * 1024
 
 
 def codex_home() -> Path:
-    """Match native utils/home-dir: explicit home is canonical, default is not.
+    """The home aiteam.paths resolves, keyed the way native Codex keys it.
 
-    An explicit value is a literal path (no tilde expansion or trimming), must
-    exist and must be a directory. Only the service's environment is consulted.
+    Native keeps the default home as spelled and canonicalizes a configured one,
+    even one that names the default location (a link there becomes its target).
+    So a configured home must exist and be a directory and is returned resolved.
+    A home that cannot be resolved at all (a "~user" naming no user) is NoDataError.
     """
-    configured = os.environ.get("CODEX_HOME", "")
-    if not configured:
-        return Path.home() / ".codex"
     try:
-        path = Path(configured).resolve(strict=True)
-        if not path.is_dir():
-            raise NoDataError
-        return path
+        home = paths.codex_home()
+        if configured_codex_home() is None:
+            return home
+        resolved = home.resolve(strict=True)
     except (OSError, RuntimeError, ValueError) as exc:
         raise NoDataError from exc
+    if not resolved.is_dir():
+        raise NoDataError
+    return resolved
 
 
 def file_signature(path: Path, *, missing_ok: bool = False) -> tuple[int, ...]:

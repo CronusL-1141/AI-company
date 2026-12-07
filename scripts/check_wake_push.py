@@ -24,8 +24,9 @@ Item 2 - the API process holds no session credentials.
       __future__ imports) imports the process scrub, and the next one calls it.
       Importing the API module therefore scrubs the importing process, so no
       code outside src/aiteam/api/ may import it.
-  (c) The scrub list in the scrub module contains the messaging prefix and the
-      Claude Code and Codex session id names; the scrub functions exist once and
+  (c) The scrub list in the scrub module contains the messaging prefix, the
+      Claude Code and Codex session id names and the launching-session names
+      (REQUIRED_NAMES); the scrub functions exist once and
       use the list; the scrub module imports the standard library only (the Codex
       scripts load it by path, beside whatever aiteam copy is installed).
   (d) Outside the scrub module and this file, no code names the inbox token
@@ -67,6 +68,8 @@ NAME_LIST = "SESSION_ENV_NAMES"
 REQUIRED_PREFIXES = frozenset({"CLAUDE_CODE_MESSAGING_"})
 REQUIRED_NAMES = frozenset({
     "CLAUDE_CODE_SESSION_ID", "CLAUDE_SESSION_ID", "CODEX_THREAD_ID", "CODEX_SESSION_ID",
+    # The launching sessions and their notes folder (task ac69016d).
+    "CLAUDE_CODE_LAUNCHED_BY_SESSION_IDS", "CLAUDE_CODE_CHILD_NOTES_DIR",
 })
 TOKEN_NAME = "CLAUDE_CODE_MESSAGING_" + "TOKEN"
 

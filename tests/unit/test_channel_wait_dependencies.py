@@ -9,6 +9,9 @@ from packaging.requirements import Requirement
 
 ROOT = Path(__file__).resolve().parents[2]
 REQUIRED = {"httpx": ">=0.28.1", "websockets": ">=15.0", "psutil": ">=5.9.8"}
+# httpx builds its client from the proxy variables; a SOCKS proxy needs socksio, without
+# which the release check fails on every attempt and no update notice ever appears.
+EXTRAS = {"httpx": {"socks"}}
 
 
 def test_channel_wait_dependency_declarations():
@@ -18,9 +21,11 @@ def test_channel_wait_dependency_declarations():
         if line and not line.startswith("#")
     ]
     for declarations in [pyproject["project"]["dependencies"], plugin]:
-        specs = {item.name: str(item.specifier) for item in map(Requirement, declarations)}
+        requirements = {item.name: item for item in map(Requirement, declarations)}
         for name, version in REQUIRED.items():
-            assert specs[name] == version
+            assert str(requirements[name].specifier) == version
+        for name, extras in EXTRAS.items():
+            assert requirements[name].extras == extras, name
 
 
 def test_installer_takes_dependencies_from_pyproject_only():

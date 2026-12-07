@@ -9,8 +9,9 @@ is how one moved config directory took the database, the MCP registration and
 the orphan check down with it (docs/config-dir-compat-design.md §1, §8).
 
 The scan counts lines outside the allowlist that spell one of those locations
-(comments and user-facing text included: they have to change as well, and the
-ratchet carries the transition). The count must not exceed the ratchet passed
+or read the variable naming one (comments and user-facing text included: they
+have to change as well, and the ratchet carries the transition; an alias
+comparison that must see the raw spelling stays in the count). The count must not exceed the ratchet passed
 by ``scripts/check_invariants.sh``; a lower count asks for the ratchet to be
 lowered, so it can never drift back up unnoticed.
 
@@ -53,9 +54,17 @@ _COMMON = (
     r"\}/" + _HOMES + r"\b",                                # an f-string interpolation, then the folder
     _Q + r"/" + _HOMES + r"\b",                              # a string starting at the folder (HOME + ...)
 )
+# Reading a location's variable is resolving it a second time (hook_core treats blank
+# as unset and expands "~"; a raw read does neither): .get(), getenv() or a subscript
+# that is not an assignment. Six such readers went unnoticed until 2026-12.
+_VARS = r"(?:CODEX_HOME|CLAUDE_CONFIG_DIR|AITEAM_DATA_DIR)"
+_READS = (
+    r"(?:environ\.get|getenv)\(\s*" + _Q + _VARS + _Q,
+    r"environ\[\s*" + _Q + _VARS + _Q + r"\s*\](?!\s*=[^=])",
+)
 _BARE = (r"~/\.claude", r"~/\.codex")
-PY_PATTERN = re.compile("|".join(_COMMON))
-TEXT_PATTERN = re.compile("|".join(_COMMON + _BARE))
+PY_PATTERN = re.compile("|".join(_COMMON + _READS))
+TEXT_PATTERN = re.compile("|".join(_COMMON + _READS + _BARE))
 
 ALLOWLIST = (
     "plugin/hooks/hook_core.py",

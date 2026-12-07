@@ -12,6 +12,8 @@ import sys
 import tempfile
 from pathlib import Path
 
+from testlib import HOST_LOCATION_ENV  # standard library only: no aiteam import yet
+
 
 # Session-wide isolation from the real OS data directory. This must run before
 # the first aiteam import: many modules resolve ~/.claude/data/ai-team-os into
@@ -45,7 +47,7 @@ atexit.register(shutil.rmtree, _TEST_HOME, ignore_errors=True)
 # session running pytest. Drop both, so a run inside a Claude Code or Codex
 # session behaves like one in a plain terminal or CI. The session list is the
 # product's own (src/aiteam/session_env.py), loaded by path before any aiteam import.
-for _name in ("CLAUDE_CONFIG_DIR", "CODEX_HOME", "AITEAM_DATA_DIR"):
+for _name in HOST_LOCATION_ENV:
     os.environ.pop(_name, None)
 # The redirected HOME is an installed machine: run time never creates the data
 # directory (aiteam.paths), so give it one, the way an installer would.

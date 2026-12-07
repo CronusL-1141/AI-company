@@ -10,7 +10,7 @@ from pathlib import Path
 import httpx
 import pytest
 from fastapi import FastAPI
-from testlib import host_stdin
+from testlib import ToolCapture, host_stdin
 
 from aiteam.api.release_updates import RELEASE_API, ReleaseChecker
 
@@ -115,24 +115,164 @@ async def test_endpoint_does_not_change_health_contract(tmp_path, monkeypatch):
         assert (await client.get("/api/health")).json() == before
 
 
-async def test_socks_proxy_without_socksio_fails_open(tmp_path, monkeypatch):
-    # The production client trusts the environment: a SOCKS proxy without the optional
-    # socksio package raises ImportError while building the client, before any network.
-    from aiteam.api.routes import health
-    for key in ("HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy", "all_proxy"):
+PROXY_VARIABLES = ("HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy",
+                   "ALL_PROXY", "all_proxy")
+# Stands in for a credential someone put in a proxy URL; it must never be written or shown.
+SYNTHETIC_TOKEN = "qf2-synthetic-proxy-token-5d1c"
+
+
+def only_proxy(monkeypatch, url):
+    """The production client (no transport) builds itself from the environment: give it just this proxy."""
+    for key in PROXY_VARIABLES:
         monkeypatch.delenv(key, raising=False)
-    monkeypatch.setenv("ALL_PROXY", "socks5h://127.0.0.1:9")
-    monkeypatch.setitem(sys.modules, "socksio", None)
-    service = ReleaseChecker(tmp_path / "release.json")
+    monkeypatch.setenv("ALL_PROXY", url)
+
+
+def health_app(monkeypatch, service):
+    """The health router over ``service``, which is also the checker os_health_check reads back."""
+    from aiteam.api import release_updates
+    from aiteam.api.routes import health
     monkeypatch.setattr(health, "release_checker", service)
+    monkeypatch.setattr(release_updates, "release_checker", service)
     app = FastAPI()
     app.include_router(health.router)
+    return app
+
+
+async def latest_release(app):
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
         response = await client.get("/api/releases/latest")
     assert response.status_code == 200
-    assert response.json()["status"] == "unknown" and response.json()["stale"] is True
+    return response.json()
+
+
+async def health_check_with_the_api_down():
+    """os_health_check as the MCP tool answers when the API is not reachable."""
+    from unittest.mock import patch
+
+    from aiteam.mcp.tools import infra
+    tools = ToolCapture()
+    infra.register(tools)
+    with patch.object(infra, "_api_call", return_value={"success": False, "error": "refused"}):
+        return await asyncio.to_thread(tools.tools["os_health_check"])
+
+
+async def test_socks_proxy_without_socksio_fails_open(tmp_path, monkeypatch):
+    # The production client trusts the environment: a SOCKS proxy without the optional
+    # socksio package raises ImportError while building the client, before any network.
+    only_proxy(monkeypatch, "socks5h://127.0.0.1:9")
+    monkeypatch.setitem(sys.modules, "socksio", None)
+    service = ReleaseChecker(tmp_path / "release.json")
+    result = await latest_release(health_app(monkeypatch, service))
+    assert result["status"] == "unknown" and result["stale"] is True and result["notice"] is None
     # The failure is persisted, so the next session backs off instead of retrying.
     assert json.loads(service.cache.read_text())["failed"] is True
+
+
+async def test_socks_failure_reason_reaches_the_health_check_with_the_api_down(tmp_path, monkeypatch):
+    # os_health_check says why the check fails, read back from the cache the API wrote,
+    # so it answers even when the API is not up.
+    only_proxy(monkeypatch, "socks5h://127.0.0.1:9")
+    monkeypatch.setitem(sys.modules, "socksio", None)
+    await latest_release(health_app(monkeypatch, ReleaseChecker(tmp_path / "release.json")))
+    section = (await health_check_with_the_api_down())["release_check"]
+    assert section["status"] == "failed" and section["hint"]
+    assert section["error_code"] == "socks_without_socksio" and "httpx[socks]" in section["error"]
+
+
+async def test_a_proxy_url_in_the_failure_reaches_neither_the_cache_nor_the_health_check(tmp_path, monkeypatch):
+    # httpx names the proxy URL, query included, when it cannot use it: here the real
+    # client refuses the scheme while it is built, before any network.
+    only_proxy(monkeypatch, f"ftp://127.0.0.1:9/?token={SYNTHETIC_TOKEN}")
+    service = ReleaseChecker(tmp_path / "release.json")
+    assert (await latest_release(health_app(monkeypatch, service)))["status"] == "unknown"
+    assert SYNTHETIC_TOKEN not in service.cache.read_text(encoding="utf-8")
+    result = await health_check_with_the_api_down()
+    assert result["release_check"]["error_code"] == "proxy_config"
+    shown = json.dumps(result, ensure_ascii=False, default=str)
+    assert SYNTHETIC_TOKEN not in shown and "ftp://" not in shown
+
+
+@pytest.mark.parametrize("failure", [
+    {"error": f"ValueError: Unknown scheme for proxy URL URL('ftp://127.0.0.1:9/?token={SYNTHETIC_TOKEN}')"},
+    {"error_code": SYNTHETIC_TOKEN},
+    {"error_code": "http_status", "http_status": SYNTHETIC_TOKEN},
+], ids=["older-message", "unknown-code", "bad-status"])
+async def test_a_cached_failure_is_shown_from_the_code_table_only(tmp_path, monkeypatch, failure):
+    # A cache written by an earlier build (or edited by hand) can hold anything: only a known
+    # code becomes text, so whatever else is in the record never reaches the health check.
+    from aiteam.api import release_updates
+    service = ReleaseChecker(tmp_path / "release.json")
+    monkeypatch.setattr(release_updates, "release_checker", service)
+    service.cache.write_text(json.dumps({"source": RELEASE_API, "version": "1.15.0", "tag": "v1.15.0",
+                                         "checked_at": 1000000.0, "attempted_at": 1000000.0,
+                                         "failed": True, **failure}), encoding="utf-8")
+    result = await health_check_with_the_api_down()
+    assert result["release_check"]["status"] == "failed"
+    assert result["release_check"]["error_code"] == ("http_status" if "http_status" in failure else "unknown")
+    assert SYNTHETIC_TOKEN not in json.dumps(result, ensure_ascii=False, default=str)
+
+
+def status_error(code):
+    def respond(_):
+        return httpx.Response(code)
+    return respond
+
+
+def raising(error):
+    def respond(_):
+        raise error
+    return respond
+
+
+@pytest.mark.parametrize(("handler", "record"), [
+    (raising(httpx.ProxyError(f"http://alice:{SYNTHETIC_TOKEN}@proxy.example:8080")), {"error_code": "proxy"}),
+    (raising(httpx.ConnectError(f"https://api.github.com/?{SYNTHETIC_TOKEN}")), {"error_code": "connect"}),
+    (status_error(403), {"error_code": "http_status", "http_status": 403}),
+    (lambda _: httpx.Response(200, content=SYNTHETIC_TOKEN.encode()), {"error_code": "unusable_release"}),
+    (lambda _: httpx.Response(200, json=release(prerelease=True)), {"error_code": "unusable_release"}),
+], ids=["proxy", "connect", "status", "not-json", "prerelease"])
+async def test_the_cache_keeps_a_failure_code_never_the_message(tmp_path, handler, record):
+    service = checker(tmp_path, handler)
+    await service.check("1.14.0")
+    raw = service.cache.read_text(encoding="utf-8")
+    cached = json.loads(raw)
+    assert {key: cached[key] for key in record} == record and "error" not in cached
+    assert SYNTHETIC_TOKEN not in raw
+
+
+def test_health_check_reports_a_good_check_and_no_check(tmp_path, monkeypatch):
+    from aiteam.api import release_updates
+    service = ReleaseChecker(tmp_path / "release.json")
+    monkeypatch.setattr(release_updates, "release_checker", service)
+    assert release_updates.check_summary()["status"] == "never"
+    service.cache.write_text(json.dumps({"source": RELEASE_API, "version": "1.15.0", "tag": "v1.15.0",
+                                         "checked_at": 1000000.0, "attempted_at": 1000000.0}))
+    summary = release_updates.check_summary()
+    assert summary["status"] == "ok" and summary["latest_version"] == "1.15.0" and "error" not in summary
+
+
+async def test_a_failed_refresh_after_a_good_check_still_notifies_and_the_health_check_says_so(tmp_path,
+                                                                                            monkeypatch):
+    # The failure keeps the last good result: a newer release in it still raises E09
+    # (marked as not verified online), and the health check must not claim otherwise.
+    from aiteam.api import release_updates
+    now = [1000000.0]
+    monkeypatch.setattr(release_updates.time, "time", lambda: now[0])
+    newer = "v99.0.0"  # above whatever version runs the route
+    good = checker(tmp_path, lambda _: httpx.Response(200, json=release(newer)))
+    await latest_release(health_app(monkeypatch, good))
+    now[0] += release_updates.SUCCESS_TTL + 1
+    restarted = checker(tmp_path, raising(httpx.ConnectError("offline")))
+    result = await latest_release(health_app(monkeypatch, restarted))
+    assert result["status"] == "update_available" and result["stale"] is True and result["notice"]
+    assert set(json.loads(restarted.cache.read_text(encoding="utf-8"))) == {
+        "source", "version", "tag", "checked_at", "attempted_at", "failed", "error_code"}
+    section = (await health_check_with_the_api_down())["release_check"]
+    assert section["status"] == "failed" and section["latest_version"] == newer.lstrip("v")
+    assert section["checked_at"] < section["attempted_at"]
+    assert section["error_code"] == "connect"
+    assert "E09" in section["hint"] and "上次成功" in section["hint"]
 
 
 async def test_cancellation_is_not_swallowed(tmp_path):

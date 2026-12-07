@@ -54,7 +54,8 @@ dependencies = [
     "greenlet>=3.0",
     # Async
     "anyio>=4.0",
-    "httpx>=0.28.1",
+    # [socks]：新版检查按环境里的代理建客户端，SOCKS 代理缺 socksio 时每次都失败、永不出新版提示
+    "httpx[socks]>=0.28.1",
     "websockets>=15.0",
 ]
 

@@ -14,7 +14,6 @@ from testlib import serve_in_background
 
 import aiteam
 from aiteam.mcp import _autostart as api
-from aiteam.mcp import _base
 from aiteam.mcp.tools import infra
 
 # Loopback stand-in for the API: answers every GET with the current version
@@ -40,10 +39,10 @@ _SERVE_ON_PORT_FLAG = (
 def isolated(monkeypatch, tmp_path):
     for name, filename in (("_PID_FILE", "api.pid"), ("_STARTUP_LOCK_FILE", "startup.lock")):
         monkeypatch.setattr(api, name, str(tmp_path / filename))
-    monkeypatch.setattr(api, "_port_file", lambda: str(tmp_path / "port"))
+    # The port file is found in the data directory by the autostart and the MCP helper alike.
+    monkeypatch.setenv("AITEAM_DATA_DIR", str(tmp_path))
     monkeypatch.setattr(api, "_debug_log", lambda message: None)
     monkeypatch.setattr(api, "_api_process", None)
-    monkeypatch.setattr(_base, "_port_file", lambda: str(tmp_path / "port"))
     monkeypatch.delenv("AITEAM_API_URL", raising=False)
     return tmp_path
 

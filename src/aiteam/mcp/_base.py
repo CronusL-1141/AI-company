@@ -24,28 +24,12 @@ from weakref import WeakKeyDictionary
 
 import anyio
 
+from aiteam.api_port import read_api_port
 from aiteam.diagnostics import proxy_snapshot, record_event, response_snapshot, safe_url
 from aiteam.mcp._error_recovery import classify_http_error, get_connection_recovery
-from aiteam.paths import DEFAULT_API_PORT, api_port_file, api_url_for, cc_config_dir, open_api
+from aiteam.paths import DEFAULT_API_PORT, api_url_for, cc_config_dir, open_api
 
 logger = logging.getLogger(__name__)
-
-def _port_file() -> str:
-    """The API's port file in the OS data directory (aiteam.paths); resolved per call.
-
-    Raises DataDirMissing (a FileNotFoundError) when there is no data directory.
-    """
-    return str(api_port_file())
-
-
-def _get_api_port() -> int:
-    """The port in the port file; the default port if the file (or data directory) is missing or invalid."""
-    try:
-        with open(_port_file()) as port_file:
-            return int(port_file.read().strip())
-    except (FileNotFoundError, ValueError):
-        return DEFAULT_API_PORT
-
 
 def _get_api_url() -> str:
     """Use the HTTP request's listener, or retain stdio environment/port discovery."""
@@ -57,7 +41,7 @@ def _get_api_url() -> str:
     env_url = os.environ.get("AITEAM_API_URL")
     if env_url:
         return env_url
-    return api_url_for(_get_api_port())
+    return api_url_for(read_api_port() or DEFAULT_API_PORT)
 
 
 # Same advice as /os-up: the API starts with the MCP server; never start another by hand.

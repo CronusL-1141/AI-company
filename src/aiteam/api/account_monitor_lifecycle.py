@@ -19,20 +19,25 @@ async def account_monitor_lifespan(app: FastAPI, db_url: str):
     await repository.init_db()
     # Due rounds without local Codex activity are skipped (codex_activity).
     runner = AccountMonitorRunner(repository, activity_probe=active_since)
-    recorder = CodexUsageRecorder(CodexUsageJournalRepository(db_url), buckets=UsageBucketStore(db_url))
     app.state.account_monitor_runner = runner
-    app.state.codex_usage_recorder = recorder
+    recorder = None
     try:
+        # Recording is optional: a Codex home that cannot be resolved (a "~user" naming no
+        # user) or a failed start leaves the API up without it.
         try:
+            recorder = CodexUsageRecorder(CodexUsageJournalRepository(db_url), buckets=UsageBucketStore(db_url))
+            app.state.codex_usage_recorder = recorder
             await recorder.start()
         except Exception as error:
-            recorder.last_error = type(error).__name__
-            logging.getLogger(__name__).warning("Codex usage recorder startup failed (%s)", recorder.last_error)
+            if recorder is not None:
+                recorder.last_error = type(error).__name__
+            logging.getLogger(__name__).warning("Codex usage recorder startup failed (%s)", type(error).__name__)
         await runner.start()
         yield runner
     finally:
         try:
-            await recorder.stop()
+            if recorder is not None:
+                await recorder.stop()
         finally:
             try:
                 await runner.stop()

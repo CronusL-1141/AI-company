@@ -130,8 +130,9 @@ def test_codex_home_defaults_match_detectors(installation, monkeypatch):
         config_change.preview(CHANGE)
 
 
-@pytest.mark.parametrize("configured", ["   ", "~/missing-codex"], ids=["blank-literal", "tilde-literal"])
+@pytest.mark.parametrize("configured", ["   ", "~/missing-codex"], ids=["blank-is-default", "tilde-missing"])
 def test_invalid_explicit_codex_home_is_a_controlled_refusal(installation, monkeypatch, configured):
+    # Blank is unset (the default home, no receipt there); "~" expands to a home that does not exist.
     monkeypatch.setenv("CODEX_HOME", configured)
     with pytest.raises(ConfigChangeError, match="No valid Codex install receipt"):
         config_change.preview(CHANGE)

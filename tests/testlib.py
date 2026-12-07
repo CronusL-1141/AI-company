@@ -151,6 +151,24 @@ def spawnable_subagent_types() -> set[str]:
     return shipped_template_names() | {FALLBACK_SUBAGENT_TYPE}
 
 
+class ToolCapture:
+    """Stands in for the MCP server at registration: keeps each decorated tool function by name."""
+
+    def __init__(self):
+        self.tools = {}
+
+    def tool(self, *args, **kwargs):
+        def decorate(fn):
+            self.tools[fn.__name__] = fn
+            return fn
+        return decorate
+
+
+# The config folder, Codex home and data directory of whoever runs the tests: tests/conftest.py
+# drops them before any test, so a run inside a session behaves like one in a plain terminal.
+HOST_LOCATION_ENV = ("CLAUDE_CONFIG_DIR", "CODEX_HOME", "AITEAM_DATA_DIR")
+
+
 # ============================================================
 # Launching-session environment - shared by every test that
 # proves a launched process does not inherit it.
@@ -181,6 +199,8 @@ FAKE_SESSION_ENV = {
     "CLAUDE_CODE_CHILD_SESSION": "1",
     "CLAUDE_CODE_SESSION_ATTENDED": "1",
     "CLAUDE_PID": "4242",
+    "CLAUDE_CODE_LAUNCHED_BY_SESSION_IDS": "00000000-0000-4000-8000-0000000000a7",
+    "CLAUDE_CODE_CHILD_NOTES_DIR": "/nonexistent/launching-session-child-notes",
     "CLAUDE_PROJECT_DIR": "/nonexistent/launching-session-project",
     "CODEX_THREAD_ID": "00000000-0000-7000-8000-0000000000a3",
     "CODEX_SESSION_ID": "00000000-0000-7000-8000-0000000000a6",

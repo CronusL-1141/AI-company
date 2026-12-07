@@ -14,9 +14,14 @@ import subprocess
 import sys
 from pathlib import Path
 
-from testlib import FAKE_SESSION_ENV
+from testlib import FAKE_SESSION_ENV, HOST_LOCATION_ENV
 
-from aiteam.session_env import scrub_process_env, scrub_session_env
+from aiteam.session_env import (
+    SESSION_ENV_NAMES,
+    SESSION_ENV_PREFIXES,
+    scrub_process_env,
+    scrub_session_env,
+)
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -135,3 +140,22 @@ print(json.dumps({"calls": calls, "api_imported": "aiteam.api.app" in sys.module
     assert result.returncode == 0, result.stderr[-3000:]
     outcome = json.loads(result.stdout.splitlines()[-1])
     assert outcome == {"calls": ["ensure"], "api_imported": False, "session_kept": True}
+
+
+def _scrubbed_names_file() -> list[str]:
+    lines = (ROOT / "tests" / "scrubbed-env-names.txt").read_text(encoding="utf-8").splitlines()
+    return [line.strip() for line in lines if line.strip() and not line.startswith("#")]
+
+
+def test_scrubbed_names_file_is_the_scrub_list_plus_the_test_isolation():
+    """The plain-text copy for runners that cannot import the package stays equal to its sources.
+
+    The sources are session_env (names, and prefixes written NAME*) and the host locations
+    tests/conftest.py drops; one entry more or less on either side is a failure.
+    """
+    expected = (set(SESSION_ENV_NAMES) | {prefix + "*" for prefix in SESSION_ENV_PREFIXES}
+                | set(HOST_LOCATION_ENV))
+    entries = _scrubbed_names_file()
+    assert len(entries) == len(set(entries)), "duplicate entries"
+    assert entries == sorted(entries), "keep the file sorted"
+    assert set(entries) == expected

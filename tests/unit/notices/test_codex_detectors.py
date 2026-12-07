@@ -17,6 +17,7 @@ from pathlib import Path
 import httpx
 import pytest
 from sqlalchemy import update
+from testlib import use_home
 
 from aiteam.api import deps
 from aiteam.api.app import create_app
@@ -804,25 +805,43 @@ async def test_explicit_home_alias_uses_canonical_trust_keys(repo, codex_home, t
     assert copies.codex_home() == canonical
 
 
-async def test_default_home_keeps_native_lexical_identity(repo, codex_home, tmp_path, monkeypatch):
+@pytest.mark.parametrize("configured", [False, True], ids=["unset", "configured"])
+async def test_the_default_link_is_keyed_by_whether_codex_home_is_configured(repo, codex_home, tmp_path,
+                                                                             monkeypatch, configured):
+    # The same link at the default location: native keeps it as spelled when CODEX_HOME is
+    # unset and canonicalizes it when CODEX_HOME names it, so trust is keyed differently.
     home = tmp_path / "native-user-home"
     home.mkdir()
     alias = home / ".codex"
     alias.symlink_to(codex_home, target_is_directory=True)
     group, handler = _manifest(alias)
-    _save_trust(alias, group, handler)
-    monkeypatch.setenv("HOME", str(home))
-    monkeypatch.delenv("CODEX_HOME")
-    assert copies.codex_home() == alias and copies.codex_home() != codex_home.resolve()
+    native_key_root = codex_home.resolve() if configured else alias
+    _save_trust(native_key_root, group, handler)
+    use_home(monkeypatch, home)
+    if configured:
+        monkeypatch.setenv("CODEX_HOME", str(alias))
+    else:
+        monkeypatch.delenv("CODEX_HOME")
+    assert copies.codex_home() == native_key_root
     assert await trust.CodexTrustDetector().detect(_context(repo)) == []
 
 
-@pytest.mark.parametrize("kind", ["missing", "file", "literal-tilde"], ids=str)
+@pytest.mark.parametrize("detector", [copies.CodexCopiesDetector, trust.CodexTrustDetector],
+                         ids=["copies", "trust"])
+async def test_a_codex_home_that_cannot_be_resolved_is_no_data(repo, monkeypatch, detector):
+    # "~user" naming no user cannot be expanded (a RuntimeError on POSIX): no data, not a failure.
+    monkeypatch.setenv("CODEX_HOME", "  ~qf2-no-such-user/codex  ")
+    with pytest.raises(NoDataError):
+        await detector().detect(_context(repo))
+
+
+@pytest.mark.parametrize("kind", ["missing", "file", "tilde-missing"], ids=str)
 def test_invalid_explicit_home_is_no_data(tmp_path, monkeypatch, kind):
     path = tmp_path / "invalid-home"
     if kind == "file":
         path.write_text("not a directory")
-    monkeypatch.setenv("CODEX_HOME", "~" if kind == "literal-tilde" else str(path))
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("CODEX_HOME", "~/invalid-home" if kind == "tilde-missing" else str(path))
     with pytest.raises(NoDataError):
         copies.codex_home()
 

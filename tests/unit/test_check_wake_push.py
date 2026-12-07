@@ -54,8 +54,9 @@ def test_copied_tree_passes(tmp_path):
 
 @pytest.mark.parametrize("name", [
     "CLAUDE_CODE_SESSION_ID", "CLAUDE_SESSION_ID", "CODEX_THREAD_ID", "CODEX_SESSION_ID",
+    "CLAUDE_CODE_LAUNCHED_BY_SESSION_IDS", "CLAUDE_CODE_CHILD_NOTES_DIR",
 ])
-def test_missing_required_session_id_fails(tmp_path, name):
+def test_missing_required_name_fails(tmp_path, name):
     tree = _tree(tmp_path)
     scrub = tree / "src/aiteam/session_env.py"
     source = scrub.read_text(encoding="utf-8")

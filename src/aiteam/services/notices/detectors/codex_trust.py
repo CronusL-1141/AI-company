@@ -31,6 +31,7 @@ from pathlib import Path
 
 from sqlalchemy import exists, or_, select
 
+from aiteam.services.codex_home import configured_codex_home
 from aiteam.services.notices.detectors import DetectContext, Finding, NoDataError, Scope
 from aiteam.services.notices.detectors.codex_copies import (
     OBSERVER_DIRNAME,
@@ -142,7 +143,8 @@ def _owned(command: object, installed: Path) -> bool:
             raise UnsupportedDeclarationError from exc
 
     def references_install(text: str) -> bool:
-        configured = os.environ.get("CODEX_HOME", "")
+        # Alias comparison, not resolution: the configured spelling is matched as written.
+        configured = configured_codex_home()
         aliases = [str(installed)]
         if configured:
             aliases.append(str(Path(configured) / "hooks" / OBSERVER_DIRNAME))

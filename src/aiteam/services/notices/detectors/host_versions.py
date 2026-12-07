@@ -20,11 +20,11 @@ from __future__ import annotations
 import ast
 import asyncio
 import json
-import os
 import re
 import tomllib
 from pathlib import Path
 
+from aiteam.paths import codex_home
 from aiteam.services.notices import install_kind
 from aiteam.services.notices.detectors import DetectContext, Finding, NoDataError, Scope
 
@@ -37,19 +37,14 @@ _VERSION = re.compile(r"(\d+(?:\.\d+)*)(.*)", re.DOTALL)
 _MAX_VERSION_CHARS = 64
 
 
-def codex_home() -> Path:
-    configured = os.environ.get("CODEX_HOME", "").strip()
-    return Path(configured).expanduser() if configured else Path.home() / ".codex"
-
-
 def codex_adapter_version() -> str:
     """Package version recorded by the Codex adapter install, "" when unknown."""
-    path = codex_home() / "hooks" / CODEX_OBSERVER_DIRNAME / CODEX_RECEIPT_NAME
     try:
+        path = codex_home() / "hooks" / CODEX_OBSERVER_DIRNAME / CODEX_RECEIPT_NAME
         if path.stat().st_size > _MAX_RECEIPT_BYTES:
             return ""
         receipt = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeError, ValueError):
+    except (OSError, RuntimeError, UnicodeError, ValueError):  # RuntimeError: a "~user" naming no user
         return ""
     if not isinstance(receipt, dict):
         return ""

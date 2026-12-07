@@ -922,9 +922,10 @@ fi
 #        规格见 docs/config-dir-compat-design.md §8，实现在 scripts/check_data_paths.py：
 #        src/aiteam、plugin、scripts 的 *.py 与 install.py，plugin 的命令与技能 Markdown，
 #        scripts/*.sh；三份 hook_core.py 是允许名单（各自命中数相等且每份不超过 5 行）。
+#        直接读 CODEX_HOME / CLAUDE_CONFIG_DIR / AITEAM_DATA_DIR 也算一次（任务 f0c5a056）。
 #        名单外命中数是棘轮：大于 I30_MAX 判红，小于则警告并要求把 I30_MAX 降到实际数，
 #        等于才绿；每批合入时降，全部改完后为 0。扫描范围缺失或路径段文件缺失判红。──
-I30_MAX=36
+I30_MAX=33
 if [ -f scripts/check_data_paths.py ]; then
   I30_OUT="$(python3 scripts/check_data_paths.py --max "$I30_MAX" 2>&1)"
   I30_RC=$?

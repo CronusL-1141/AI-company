@@ -52,11 +52,11 @@ its process is known to be dead on this host (unparsable content counts from
 the file's mtime). The process that
 holds the lock is not blocked by it, so it can restart the API itself.
 
-Standard library and sqlite3 only (plus ``aiteam.clock``, itself standard
-library, for timestamps). Defaults that need the rest of the package (the path
-resolver, the API start, the API command shape, the PID file) are imported
-inside the functions that use them, so importing this module needs neither the
-resolver nor the MCP package.
+Standard library and sqlite3 only (plus ``aiteam.clock`` for timestamps and
+``aiteam.api_port`` for the port file, both standard library at import).
+Defaults that need the rest of the package (the path resolver, the API start,
+the API command shape, the PID file) are imported inside the functions that use
+them, so importing this module needs neither the resolver nor the MCP package.
 """
 
 from __future__ import annotations
@@ -82,6 +82,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
+from aiteam.api_port import read_api_port
 from aiteam.clock import from_timestamp
 
 DB_NAME = "aiteam.db"
@@ -130,8 +131,6 @@ HEALTH_DATA_DIR_KEY = "data_dir"
 HEALTH_MODE_KEY = "data_dir_mode"
 HEALTH_TASK_COUNT_KEY = "task_count"
 HEALTH_COUNT_PATH = "/api/health?task_count=1"
-# The port aiteam up listens on without --api-port (aiteam.cli.commands.up_cmd).
-UP_DEFAULT_PORT = 8000
 # The longest user words kept with a consent record (a 1KB local record line).
 MAX_QUOTE_CHARS = 120
 
@@ -289,14 +288,6 @@ def db_facts(db: Path) -> dict[str, Any]:
     except sqlite3.Error as exc:
         facts["error"] = f"{type(exc).__name__}: {exc}"
     return facts
-
-
-def read_api_port(data_dir: Path) -> int | None:
-    try:
-        port = int((data_dir / PORT_FILE_NAME).read_text().strip())
-    except (OSError, ValueError):
-        return None
-    return port if 0 < port < 65536 else None
 
 
 # ============================================================
@@ -495,7 +486,7 @@ def command_matches_api(command: list[str], port: int) -> bool:
     agree: uvicorn's ``--port``, when present, names *port* (a process serving a
     handed-over socket with ``--fd`` carries none: it was found listening on the
     port or named by the PID file); ``aiteam up`` serves ``--api-port``, by
-    default ``UP_DEFAULT_PORT``.
+    default the default port (``_default_api_port``, as aiteam.cli.commands.up_cmd).
     """
     from aiteam.mcp import _autostart
 
@@ -505,7 +496,7 @@ def command_matches_api(command: list[str], port: int) -> bool:
         named = _option(command, "--port")
         return named is None or named == str(port)
     named = _option(command, "--api-port")  # aiteam up runs uvicorn in-process
-    return (named if named is not None else str(UP_DEFAULT_PORT)) == str(port)
+    return (named if named is not None else str(_default_api_port())) == str(port)
 
 
 def _lsof() -> str | None:
@@ -674,7 +665,7 @@ def stop_api_processes(
     until every process is gone and the port is closed (api_still_running).
     """
     if port is None:
-        port = read_api_port(data_dir) or _default_api_port()
+        port = read_api_port(data_dir / PORT_FILE_NAME) or _default_api_port()
     detail: dict[str, Any] = {"port": port}
     listening = port_open(port)
     if os.name == "nt":
@@ -1684,7 +1675,7 @@ def record_consent(result: MigrationResult, quote: str, *, resolve: Callable[[],
         data_dir = Path((resolve or _default_resolve)().path)
     except Exception:  # noqa: BLE001 - the run itself already reported its outcome
         return "none"
-    port = read_api_port(data_dir)
+    port = read_api_port(data_dir / PORT_FILE_NAME)
     if port is not None:
         from aiteam.paths import open_api  # loopback, never through a proxy (I30b)
 

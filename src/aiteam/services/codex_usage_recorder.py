@@ -9,11 +9,11 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import os
 import time
 from collections import deque
 from pathlib import Path
 
+from aiteam import paths
 from aiteam.services.codex_usage_journal import (
     CodexJournalDiscovery,
     probe_source,
@@ -38,9 +38,7 @@ class CodexUsageRecorder:
         self._repository = repository
         self._buckets = buckets
         self._projection_started = False
-        self._home = codex_home if codex_home is not None else Path(
-            os.environ.get("CODEX_HOME") or Path.home() / ".codex",
-        )
+        self._home = codex_home if codex_home is not None else paths.codex_home()
         self._namespace = source_namespace(self._home)
         self._discovery = CodexJournalDiscovery(self._home)
         self._pending: deque[Path] = deque()

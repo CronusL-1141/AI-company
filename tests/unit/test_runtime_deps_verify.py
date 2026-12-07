@@ -40,8 +40,8 @@ class TestDeclaredDependencies:
         assert "pydantic_settings" in deps
         # 唯一的例外表项
         assert deps["yaml"].startswith("pyyaml")
-        # 版本规格原样保留，补装时才装得到对的下界
-        assert deps["httpx"] == "httpx>=0.28.1"
+        # 版本规格连同 extras 原样保留，补装时才装得到对的下界和 SOCKS 支持
+        assert deps["httpx"] == "httpx[socks]>=0.28.1"
 
     def test_covers_every_declared_dependency(self):
         """漏读一条就等于漏检一条，所以数量必须与 pyproject 声明数相等。"""

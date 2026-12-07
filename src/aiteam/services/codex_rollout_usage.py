@@ -17,7 +17,9 @@ from collections import Counter
 from pathlib import Path
 
 import aiteam
+from aiteam import paths
 from aiteam.services import codex_local_usage as local
+from aiteam.services.codex_home import configured_codex_home
 from aiteam.services.codex_usage_export import _unique_object
 
 _FIELDS = local._FIELDS
@@ -41,8 +43,7 @@ def _fail(code: str):
 
 
 def _configured_codex_home(codex_home: str | Path | None = None) -> Path:
-    selected = codex_home if codex_home is not None else os.environ.get("CODEX_HOME") or Path.home() / ".codex"
-    return Path(selected).expanduser()
+    return Path(codex_home).expanduser() if codex_home is not None else paths.codex_home()
 
 
 def resolve_codex_home(codex_home: str | Path | None = None) -> Path:
@@ -55,7 +56,9 @@ def _source_path(path: str | Path | None, codex_home: str | Path | None) -> Path
         return None
     source = Path(os.path.abspath(Path(path).expanduser()))
     home = resolve_codex_home(codex_home)
-    roots = [codex_home, os.environ.get("CODEX_HOME"), Path.home() / ".codex"]
+    # Alias comparison, not resolution: a reported path may carry the configured CODEX_HOME
+    # spelling or the default one instead of the resolved home, so both are tried as spelled.
+    roots = [codex_home, configured_codex_home(), paths.CODEX_DEFAULT_HOME]
     for root in roots:
         if root is None:
             continue

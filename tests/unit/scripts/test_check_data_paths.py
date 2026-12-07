@@ -26,8 +26,15 @@ CAUGHT = [
     'f"{home}/.claude/hooks"',
     'settings = Path.home() / ".claude" / "settings.json"',
     'Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")',
+    # Reading the variable is resolving the location a second time.
+    'configured = os.environ.get("CODEX_HOME", "").strip()',
+    "root = os.getenv('CLAUDE_CONFIG_DIR')",
+    'data = Path(os.environ["AITEAM_DATA_DIR"])',
 ]
 LEFT = [
+    'env.update(HOME=str(home), CODEX_HOME=str(home))',  # handing a resolved home to a child
+    'os.environ["CLAUDE_CONFIG_DIR"] = chosen',
+    'if name == "CODEX_HOME" and Path(raw).is_absolute():',
     'candidate = project / ".claude" / "agents"',  # a project's own .claude folder, not the config folder
     'local = ".claude/settings.local.json"',
     'name = "claude"',

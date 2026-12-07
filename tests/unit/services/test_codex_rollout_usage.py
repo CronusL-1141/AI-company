@@ -6,6 +6,7 @@ from datetime import timedelta
 from pathlib import Path
 
 import pytest
+from testlib import use_home
 
 from aiteam.clock import from_timestamp
 from aiteam.services import codex_activity
@@ -625,6 +626,21 @@ async def test_configured_home_root_symlink_and_explicit_override_agree(tmp_path
     explicit = tmp_path / "explicit"
     log(explicit, [meta(), ledger(raw=usage(i=200))])
     assert reader.parse_codex_rollout_usage(None, expected_session_id="s", codex_home=explicit)["input_tokens"] == 140
+
+
+def test_a_padded_configured_root_link_still_translates_the_reported_path(tmp_path, monkeypatch):
+    # CODEX_HOME with surrounding blanks names the same home as without them (aiteam.paths); a
+    # transcript path reported under the link must be mapped onto the real root, never opened through it.
+    actual = tmp_path / "actual"
+    p = log(actual, [meta(), ledger()])
+    linked = tmp_path / "configured"
+    linked.symlink_to(actual, target_is_directory=True)
+    monkeypatch.setenv("CODEX_HOME", f"  {linked}  ")
+    use_home(monkeypatch, tmp_path / "empty-user-home")
+    alias_path = linked / "sessions" / p.name
+    assert reader.resolve_codex_home() == actual
+    assert reader.resolve_codex_rollout_path("s", alias_path) == p
+    assert reader.parse_codex_rollout_usage(alias_path, expected_session_id="s")["input_tokens"] == 40
 
 
 def test_resolving_config_root_does_not_resolve_internal_file_links(tmp_path, monkeypatch):
