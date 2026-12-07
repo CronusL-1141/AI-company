@@ -37,7 +37,7 @@ test('the reason is taken from the fields a refusal can carry', async () => {
   await assert.rejects(client({ success: false, data: { ok: false, error: 'settings.json 解析失败' } })
     .apiFetch('/api/models/default'), { name: 'ApiRefusedError', message: 'settings.json 解析失败' });
   await assert.rejects(client({ success: false, status: 'refused', reason: 'missing target_session_id' })
-    .apiFetch('/api/fleet/dispatch'), { message: 'missing target_session_id' });
+    .apiFetch('/x'), { message: 'missing target_session_id' });
   await assert.rejects(client({ success: false, safety: { pattern: 'U+200B' } }).apiFetch('/x'),
     { message: 'API request refused (U+200B)' });
 });

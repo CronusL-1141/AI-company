@@ -94,7 +94,6 @@ WRITE_TOOLS: frozenset[str] = frozenset(
     {
         # agent
         "agent_update_status",
-        "fleet_dispatch",  # drives a headless resume subprocess — write/side-effecting
         # assets（登记与比对写库；放行与排除改扫描命中的处置）
         "asset_root_enroll",
         "asset_backup_run",

@@ -74,8 +74,8 @@ DEFAULT_REFRESH_INTERVAL_DAYS = 7
 
 # Canonical cron name — kept here so MCP/admin tooling can read it without
 # hard-coding strings. Registration is manual via CC-native ``CronCreate``
-# (the OS scheduler_* tools were retired 2026-07-27; the REST scheduler now
-# only accepts action_type="wake_agent").
+# (the OS scheduler_* tools were retired 2026-07-27, the REST scheduler with
+# the wake_agent schedules in v1.19.0).
 WEEKLY_REFRESH_CRON_NAME = "ecosystem_shallow_refresh_weekly"
 
 # Event type emitted by the cron — a subscriber/MCP tool calls
@@ -94,10 +94,10 @@ def build_weekly_refresh_cron_payload(
     ``EcosystemRefresher.shallow_refresh`` for the given project. Kept here so
     dashboard / admin scripts share one source of magic strings.
 
-    NOTE (2026-07-27): the OS ``scheduler_*`` tools were retired and the REST
-    scheduler only accepts ``action_type="wake_agent"`` — this payload is a
-    descriptor, not something to POST. Register periodic refreshes with
-    CC-native ``CronCreate``, or just call ``ecosystem_refresh`` on demand.
+    NOTE: the OS has no scheduler of its own (``scheduler_*`` tools retired
+    2026-07-27, the REST scheduler in v1.19.0), so this payload is a descriptor,
+    not something to POST. Register periodic refreshes with CC-native
+    ``CronCreate``, or just call ``ecosystem_refresh`` on demand.
     """
     return {
         "name": WEEKLY_REFRESH_CRON_NAME,

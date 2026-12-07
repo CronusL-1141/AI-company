@@ -788,11 +788,10 @@ async def init_dependencies(app: object | None = None) -> None:
     await request_ledger.mark_opened()
 
     # Start StateReaper background harvester. On an edge, the shared-face writes of
-    # its governance go to the center like any other, and it claims its own wakes.
+    # its governance go to the center like any other.
     shared_writer = _edge.submit if _edge is not None else None
     _reaper = StateReaper(repo=_repository, event_bus=_event_bus, scope=governance,
-                          shared_writer=shared_writer,
-                          wake_claimer=_edge.claim_wakes if _edge is not None else None)
+                          shared_writer=shared_writer)
     _reaper.start()
 
     # Start WatchdogRunner background patrol
@@ -1170,15 +1169,6 @@ def get_feedback_service(repo: StorageRepository = Depends(get_repository),
 
     return FeedbackService(FeedbackRepository(repo.db_url), projects=projects, emit=bus.emit,
                            data_dir=_db_folder(repo), auth=auth)
-
-
-def get_reaper() -> StateReaper | None:
-    """Get the StateReaper singleton (owns the WakeAgentManager used by fleet dispatch).
-
-    Returns None when the reaper has not started yet (e.g. very early startup), so
-    callers must handle absence rather than assume it is always available.
-    """
-    return _reaper
 
 
 def get_task_wall_engine() -> TaskWallEngine:

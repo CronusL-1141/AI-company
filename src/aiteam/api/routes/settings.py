@@ -102,13 +102,17 @@ class WakeConfig(BaseModel):
 
 @router.get("/wake-config")
 async def get_wake_config() -> dict:
-    """Get current wake schedule configuration."""
+    """Read the shared settings file: the language mode, plus three wake fields
+    (interval, prompt_template, autonomy_level) that nothing acts on since the
+    scheduled wakes were retired."""
     return await asyncio.to_thread(_load_config)
 
 
 @router.put("/wake-config")
 async def put_wake_config(body: WakeConfig) -> dict:
-    """Update wake schedule configuration."""
+    """Store the three wake fields (interval, prompt_template, autonomy_level). They are
+    kept but nothing acts on them since the scheduled wakes were retired: setting an
+    interval schedules nothing."""
     config = body.model_dump()
     await asyncio.to_thread(_update_config, config)
     return {"ok": True, "config": config}

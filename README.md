@@ -24,7 +24,7 @@ AI Team OS is a shared operating layer for **Claude Code and Codex**. Keep tasks
 [![MCP](https://img.shields.io/badge/MCP-Protocol-orange)](https://modelcontextprotocol.io)
 [![Stars](https://img.shields.io/github/stars/CronusL-1141/AI-company?style=flat)](https://github.com/CronusL-1141/AI-company)
 
-**126** MCP tools · **275** REST endpoints · **26** dashboard pages · **8** agent templates · **42** ecosystem research tools · **38** machine-checked invariants
+**125** MCP tools · **266** REST endpoints · **26** dashboard pages · **8** agent templates · **42** ecosystem research tools · **38** machine-checked invariants
 
 ---
 
@@ -68,7 +68,7 @@ Shared project records and channels connect sessions while execution stays nativ
 - **Current work and history**: fresh `busy` evidence drives the current roster; waiting, closed and stale records remain available as history. Unknown source or model information stays unknown.
 - **Project and worktree visibility**: inspect current tasks, observed context and uncommitted work before handing off or continuing a session.
 - **Cross-host messages**: use `channel_send`, `channel_read` and `channel_wait` for explicit communication. A pending wait can return new messages; it does not restart an ended Codex turn.
-- **Claude Code extensions**: the existing fleet path can resume a Claude session for one turn, and installed CC hooks re-inject the session brief after compaction and support session-registry observations and background-job visibility. These execution and injection paths are not Codex features.
+- **Claude Code extensions**: installed CC hooks re-inject the session brief after compaction and support session-registry observations and background-job visibility. These injection paths are not Codex features.
 
 ### 2. Memory System v2 - Shared Direction and Task History
 
@@ -207,7 +207,7 @@ The OS does not require its own hosted model service:
 ### More Capabilities (legacy & secondary — still running, queryable on demand)
 
 - **Failure analysis (frozen)**: `failure_analysis`, `diagnose_task_failure` and `prompt_effectiveness` stay callable but are frozen and no longer developed.
-- **AWARE loop memory · `find_skill` 3-layer discovery (skills + integration recipes) · Prompt Registry**: see the full tool table below. The scheduler and the loop state machine were retired in favour of CC-native `Cron*` and on-demand tools (CC-is-not-always-on principle); the `wake_agent` schedule kind survives for the fleet wake subsystem.
+- **AWARE loop memory · `find_skill` 3-layer discovery (skills + integration recipes) · Prompt Registry**: see the full tool table below. The scheduler (including its last `wake_agent` schedule kind), the loop state machine and `fleet_dispatch` were retired in favour of CC-native `Cron*` and on-demand tools (CC-is-not-always-on principle).
 
 ---
 
@@ -478,7 +478,7 @@ The 19 groups (default groups marked *):
 | Group | Tools | Group | Tools | Group | Tools |
 |---|---|---|---|---|---|
 | task * | 9 | project | 6 | links | 3 |
-| team * | 2 | agent | 7 | channels | 6 |
+| team * | 2 | agent | 6 | channels | 6 |
 | memory * | 6 | meeting | 10 | task_analysis | 2 |
 | infra * | 8 | briefing | 4 | watchdog | 1 |
 | reports * | 3 | analytics | 4 | workflows | 3 |
@@ -635,7 +635,7 @@ With the updated API and SessionStart hooks installed, Codex and Claude Code can
 ## MCP Tools
 
 <details>
-<summary>Expand to see the tool map (126 MCP tools across 20 modules)</summary>
+<summary>Expand to see the tool map (125 MCP tools across 20 modules)</summary>
 
 > The tables below are a curated selection — the full inventory lives in `src/aiteam/mcp/tools/` and is machine-counted by `scripts/check_readme_numbers.sh`.
 
@@ -946,7 +946,7 @@ Claude Code can install the shipped templates as native agent definitions, inclu
 - [x] Agent template library with recommendation engine, reorganized in 2026-11 into 8 agent templates by kind of work, with project slots
 - [x] 4-layer defense rule system (37 rules) + behavioral enforcement
 - [x] Dashboard Command Center (React 19) - 26 pages including the `/workflows` swimlane, Workflow detail, the Ecosystem suite, `/usage` token attribution, `/usage/accounts` plan capacity, and Settings with model governance
-- [x] 126 MCP tools across 20 modules
+- [x] 125 MCP tools across 20 modules
 - [x] CC Workflow observability layer (auto-tracking + /workflows dashboard + workflow_list / workflow_get / workflow_reconcile)
 - [x] Knowledge layer — zero-LLM reference graph + unified 3-arm RRF search (v1.8.0)
 - [x] Claude Code model governance - transcript-based discovery and startup defaults (v1.8.1)
@@ -998,10 +998,10 @@ Claude Code can install the shipped templates as native agent definitions, inclu
 ```
 ai-team-os/
 ├── src/aiteam/
-│   ├── api/           - FastAPI REST endpoints (275 routes)
+│   ├── api/           - FastAPI REST endpoints (266 routes)
 │   ├── mcp/
 │   │   ├── server.py  — MCP server entry point
-│   │   └── tools/     - 20 tool modules (126 MCP tools)
+│   │   └── tools/     - 20 tool modules (125 MCP tools)
 │   │       ├── agent.py, analytics.py, assets.py, briefing.py, channels.py,
 │   │       ├── ecosystem.py, external_exec.py, feedback.py, infra.py, links.py,
 │   │       ├── meeting.py, memory.py, notices.py, project.py, reports.py,

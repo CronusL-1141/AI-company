@@ -6,11 +6,18 @@
 * ``prefer``: apply every value one node lost in one batch (by default its latest).
 * A decision whose field was written again after it was taken is not flipped back
   to the old value; it is marked superseded instead.
+* A conflict met by a write since retired (aiteam.sync.routing.RETIRED_WRITES) is
+  never flipped and its write never sent again: there is no route to apply it with.
+  The center records those closed (``auto``, rule ``route_gone``) and batched into
+  one briefing per node at once (``retired_briefing``: an attached edge never
+  drains); one an older version left open is closed on file the first time it is
+  flipped.
 """
 
 from __future__ import annotations
 
 import json
+from datetime import timedelta
 from typing import Any
 
 from sqlalchemy import bindparam, select, text
@@ -22,10 +29,14 @@ from aiteam.storage.connection import get_engine, unit_of_work
 from aiteam.storage.models import SyncConflictModel
 from aiteam.storage.repository import StorageRepository
 from aiteam.sync.merge import UPDATE_ROUTES
-from aiteam.sync.routing import call_app, refused
+from aiteam.sync.routing import call_app, refused, retired
 from aiteam.types import SyncConflict, SyncConflictStatus
 
 _OPEN = (SyncConflictStatus.AUTO.value, SyncConflictStatus.PENDING.value)
+RETIRED_NOTE = "这条写路由已退役：原写入留档，无法翻转，也不会再发送"
+# Pending briefings expire after 14 days (aiteam.services.notices.detectors.decisions),
+# and what they list leaves the pending list with them: only a young one is reused.
+_RETIRED_REUSE = timedelta(days=1)
 
 
 class ConflictDesk:
@@ -60,10 +71,7 @@ class ConflictDesk:
         The briefing and the batch it names commit together, under the write lock, so
         two drains reported at once never brief the same conflicts twice.
         """
-        async def lock(session: AsyncSession) -> None:
-            await session.execute(text("UPDATE sync_state SET hlc = hlc WHERE id = 1"))
-
-        async with unit_of_work(lock, self._db_url) as session:
+        async with unit_of_work(take_write_lock, self._db_url) as session:
             ids = [row[0] for row in (await session.execute(text(
                 "SELECT c.id FROM sync_conflicts c JOIN sync_op_receipts r ON r.op_id = c.op_id "
                 "WHERE c.batch = '' AND r.node = :node"), {"node": node_id})).all()]
@@ -74,6 +82,13 @@ class ConflictDesk:
                 text("UPDATE sync_conflicts SET batch = :batch WHERE id IN :ids").bindparams(
                     bindparam("ids", expanding=True)), {"batch": briefing.id, "ids": ids})
         return briefing.id
+
+    async def pending(self) -> tuple[int, int]:
+        """Conflicts waiting for the user, and how many of them a retired write met."""
+        async with get_engine(self._db_url).connect() as conn:
+            rows = (await conn.exec_driver_sql(
+                "SELECT method, path FROM sync_conflicts WHERE status = 'pending'")).all()
+        return len(rows), sum(_retired_write(method, path) for method, path in rows)
 
     async def flip(self, conflict_id: str) -> SyncConflict:
         """Apply the losing value of one decision after all, as a new write here."""
@@ -93,6 +108,11 @@ class ConflictDesk:
         return [await self._flip(conflict) for conflict in reversed(lost) if conflict.status.value in _OPEN]
 
     async def _flip(self, conflict: SyncConflict) -> SyncConflict:
+        if _retired_write(conflict.method, conflict.path):
+            if conflict.resolved_at is not None:
+                return conflict
+            detail = RETIRED_NOTE + (f"；此前：{conflict.detail}" if conflict.detail else "")
+            return await self._mark(conflict, SyncConflictStatus.AUTO, detail)
         request = _flip_request(conflict)
         if request is None:
             return conflict  # nothing to write (both replacements kept, a field with no route)
@@ -135,6 +155,24 @@ def _briefing(node_id: str, conflicts: list[SyncConflict]) -> dict[str, Any]:
     }
 
 
+async def take_write_lock(session: AsyncSession) -> None:
+    """A unit of work's first write: from here on it holds the database's write lock."""
+    await session.execute(text("UPDATE sync_state SET hlc = hlc WHERE id = 1"))
+
+
+async def retired_briefing(repo: StorageRepository, node_id: str) -> str:
+    """The briefing on ``node_id``'s writes to retired routes: a pending one made within a
+    day is reused. Call it in the transaction that records them, under its write lock."""
+    tag = f"sync-route-gone:{node_id}"
+    young = [b for b in await repo.list_briefings(tag=tag) if b.created_at > utc_now() - _RETIRED_REUSE]
+    if young:
+        return young[0].id
+    return (await repo.create_briefing(
+        title=f"{node_id} 排队的写入命中已退役的写路由（如定时唤醒的排期），已按规则拒收",
+        description=f"{RETIRED_NOTE}。逐条记为同步冲突：GET /api/sync/conflicts?batch=<本条简报的 id>",
+        tags=["sync-conflict", tag])).id
+
+
 def _flip_request(conflict: SyncConflict) -> tuple[str, str, str, bytes] | None:
     """The write that applies a lost value after all: the field's update route, or the
     refused operation itself."""
@@ -149,6 +187,11 @@ def _flip_request(conflict: SyncConflict) -> tuple[str, str, str, bytes] | None:
     path, _, query = conflict.path.partition("?")
     payload = json.dumps(conflict.loser, ensure_ascii=False).encode() if conflict.loser is not None else b""
     return conflict.method, path, query, payload
+
+
+def _retired_write(method: str, path: str) -> bool:
+    """Whether the write a conflict records went to a route retired since."""
+    return bool(method) and retired(method, path.partition("?")[0])
 
 
 def _conflict(row: SyncConflictModel) -> SyncConflict:

@@ -207,7 +207,8 @@ def main() -> int:
         print(f"{summary}；低于棘轮 {args.max}，把 check_invariants.sh 的 I31_MAX 降到 {len(unannotated)}")
         return 3
     if offline < args.offline_writes:
-        print(f"{summary}；可离线写少于登记的 {args.offline_writes}，把 I31_OFFLINE_WRITES 降到 {offline}")
+        print(f"{summary}；可离线写少于登记的 {args.offline_writes}，把 I31_OFFLINE_WRITES 降到 {offline}；"
+              "撤掉的共享面写路由登记进 aiteam.sync.routing.RETIRED_WRITES（否则边缘队列里残留的这类写一直重试）")
         return 3
     print(summary)
     return 0

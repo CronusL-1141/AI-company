@@ -2,10 +2,9 @@
 
 The center serves its edges here: the handshake, the operations they send, their
 session faces going up, the changes their replicas follow, rows to settle staged
-writes against, the conflict list, and the wakes of their sessions. Every node
-answers the handshake, its own status and the nodes whose rows it holds. Edges
-reach their center over a loopback port forwarded by SSH; no route here is meant
-for anything else.
+writes against and the conflict list. Every node answers the handshake, its own
+status and the nodes whose rows it holds. Edges reach their center over a loopback
+port forwarded by SSH; no route here is meant for anything else.
 """
 
 from __future__ import annotations
@@ -178,13 +177,6 @@ async def sync_rows(body: RowsBody, center: Center = Depends(_center)) -> dict[s
 async def sync_drained(body: NodeBody, center: Center = Depends(_center)) -> dict[str, Any]:
     """An edge emptied its queue: brief the user once on the conflicts it met."""
     return {"briefing_id": await center.conflicts.drained(body.node_id)}
-
-
-@router.post("/wakes/claim")
-async def sync_claim_wakes(body: NodeBody, center: Center = Depends(_center)) -> dict[str, Any]:
-    """Due scheduled wakes of the node's sessions, handed over for it to run."""
-    claimed = await center.wakes.claim(body.node_id)
-    return {"claimed": [task.model_dump(mode="json") for task in claimed]}
 
 
 @router.get("/conflicts")

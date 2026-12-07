@@ -2,9 +2,9 @@
 
 One fixed request set (projects, phases, a deleted project, a hook-driven session
 with tools and a sub-agent, tasks with memo, batch and completion, direction memory,
-reports with a deletion, channel message and read cursor, a meeting, a briefing, a
-scheduled task with a deletion) runs through the real app and lifespan; the
-database is then read back row by row through a fresh connection
+reports with a deletion, channel message and read cursor, a meeting, a briefing)
+runs through the real app and lifespan; the database is then read back row by
+row through a fresh connection
 (sync_equivalence_driver.py). The runs:
 
 * ``standalone`` as shipped: no node.json, so capture is off;

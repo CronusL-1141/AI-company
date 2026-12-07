@@ -19,7 +19,8 @@ Rows are rows of their origin's sessions, and only that node writes them:
 * a unique value held by another row of the same owner moves to the incoming row
   (the edge re-created it under another id); one held by another owner skips it;
 * columns numbered per database get the center's next number, the edge's number
-  is kept beside it (SESSION_RENUMBERED).
+  is kept beside it (SESSION_RENUMBERED);
+* a deletion in a table kept as history (KEPT_ON_DELETE) is taken in but not made.
 
 Taking a batch in holds the write lock for a few milliseconds; afterwards the
 center waits several times as long before answering (``INTAKE_DUTY``), so an edge
@@ -43,7 +44,7 @@ from aiteam.sync import context as sync_context
 from aiteam.sync.changelog import suppressed
 from aiteam.sync.protocol import INTAKE_DUTY, timing
 from aiteam.sync.rows import Rows, quote
-from aiteam.sync.tables import ORIGIN_COLUMN, SESSION_RENUMBERED, SESSION_TABLES
+from aiteam.sync.tables import KEPT_ON_DELETE, ORIGIN_COLUMN, SESSION_RENUMBERED, SESSION_TABLES
 from aiteam.types import SyncIntakeOutcome, SyncIntakeStatus, SyncSessionAck, SyncSessionBatch, SyncSessionKeys
 
 logger = logging.getLogger(__name__)
@@ -70,7 +71,7 @@ class _SessionRows(Rows):
         if current is not None and not self._owned(current):
             return _SKIPPED
         if row is None:
-            if current is not None:
+            if current is not None and table not in KEPT_ON_DELETE:
                 self.delete(table, pk)
             return _APPLIED
         incoming = self._numbered_here(table, row, current)

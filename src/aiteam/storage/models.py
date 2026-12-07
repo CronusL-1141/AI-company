@@ -79,7 +79,6 @@ from aiteam.types import (
     Project,
     Report,
     ScanProfile,
-    ScheduledTask,
     StageTransition,
     Task,
     TaskHorizon,
@@ -88,7 +87,6 @@ from aiteam.types import (
     TaskStatus,
     Team,
     TokenSource,
-    WakeSession,
     WorkflowAgent,
     WorkflowRun,
 )
@@ -877,7 +875,13 @@ class AgentDispatchModel(OriginNodeMixin, Base):
 
 
 class ScheduledTaskModel(OriginNodeMixin, Base):
-    """Scheduled tasks table."""
+    """Scheduled wakes of the retired wake_agent scheduler.
+
+    No route or reaper step reads or writes it any more. The table stays, rows and
+    all, and a new database gets it too, so every database holds the same tables.
+    Still read by the container-team purge (a team with rows here is kept) and
+    carried by the sync like any shared table.
+    """
 
     __tablename__ = "scheduled_tasks"
 
@@ -892,39 +896,6 @@ class ScheduledTaskModel(OriginNodeMixin, Base):
     last_run_at: Mapped[datetime | None] = mapped_column(UtcDateTime, nullable=True)
     next_run_at: Mapped[datetime] = mapped_column(UtcDateTime, nullable=False)
     created_at: Mapped[datetime] = mapped_column(UtcDateTime, default=utc_now)
-
-    def to_pydantic(self) -> ScheduledTask:
-        """Convert to Pydantic model."""
-        return ScheduledTask(
-            id=self.id,
-            team_id=self.team_id,
-            name=self.name,
-            description=self.description or "",
-            interval_seconds=self.interval_seconds,
-            action_type=self.action_type,
-            action_config=self.action_config or {},
-            enabled=self.enabled,
-            last_run_at=self.last_run_at,
-            next_run_at=self.next_run_at,
-            created_at=self.created_at,
-        )
-
-    @staticmethod
-    def from_pydantic(task: ScheduledTask) -> ScheduledTaskModel:
-        """Create an ORM instance from a Pydantic model."""
-        return ScheduledTaskModel(
-            id=task.id,
-            team_id=task.team_id,
-            name=task.name,
-            description=task.description,
-            interval_seconds=task.interval_seconds,
-            action_type=task.action_type,
-            action_config=task.action_config,
-            enabled=task.enabled,
-            last_run_at=task.last_run_at,
-            next_run_at=task.next_run_at,
-            created_at=task.created_at,
-        )
 
 
 class CrossMessageModel(Base):
@@ -976,7 +947,13 @@ class CrossMessageModel(Base):
 
 
 class WakeSessionModel(OriginNodeMixin, Base):
-    """Wake sessions table — records each wake_agent subprocess execution."""
+    """The ledger of the retired scheduled wakes and fleet dispatches.
+
+    No route or reaper step writes or prunes it any more: the runs it records cannot
+    be measured again. Kept like scheduled_tasks; read by the container-team purge,
+    carried by the sync, and a center never takes in a deletion of it
+    (aiteam.sync.tables.KEPT_ON_DELETE).
+    """
 
     __tablename__ = "wake_sessions"
 
@@ -992,41 +969,6 @@ class WakeSessionModel(OriginNodeMixin, Base):
     exit_code: Mapped[int | None] = mapped_column(Integer, nullable=True)
     consecutive_failures: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     duration_seconds: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
-
-    def to_pydantic(self) -> WakeSession:
-        """Convert to Pydantic model."""
-        return WakeSession(
-            id=self.id,
-            scheduled_task_id=self.scheduled_task_id,
-            agent_name=self.agent_name,
-            team_id=self.team_id or "",
-            started_at=self.started_at,
-            finished_at=self.finished_at,
-            outcome=self.outcome or "",
-            triage_result=self.triage_result or "",
-            stdout_summary=self.stdout_summary or "",
-            exit_code=self.exit_code,
-            consecutive_failures=self.consecutive_failures,
-            duration_seconds=self.duration_seconds,
-        )
-
-    @staticmethod
-    def from_pydantic(ws: WakeSession) -> WakeSessionModel:
-        """Create an ORM instance from a Pydantic model."""
-        return WakeSessionModel(
-            id=ws.id,
-            scheduled_task_id=ws.scheduled_task_id,
-            agent_name=ws.agent_name,
-            team_id=ws.team_id,
-            started_at=ws.started_at,
-            finished_at=ws.finished_at,
-            outcome=ws.outcome,
-            triage_result=ws.triage_result,
-            stdout_summary=ws.stdout_summary,
-            exit_code=ws.exit_code,
-            consecutive_failures=ws.consecutive_failures,
-            duration_seconds=ws.duration_seconds,
-        )
 
 
 class LeaderBriefingModel(OriginNodeMixin, Base):

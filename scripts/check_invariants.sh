@@ -820,7 +820,8 @@ fi
 # ── I26: 点名唤醒构造闸（事故: 生产 API 进程的环境里带着拉起它的那个 CC 会话的收件 socket、
 #        收件 token 与会话 id——MCP 自动拉起、os_restart_api、Codex 两个脚本拉起 API 都不传或
 #        照抄 os.environ。持有这枚 token 的进程能以该会话子进程的身份往它的收件 socket 投帧，
-#        宿主不会把它当外来 peer 降权；fleet 拉起的 claude 还会带上拉起者的项目目录与会话标记）。
+#        宿主不会把它当外来 peer 降权；当时 fleet 拉起的 claude 还会带上拉起者的项目目录与会话标记，
+#        该拉起路径已随 fleet_dispatch 退役）。
 #        规格见 docs/wake-layer-relocation-design.md §8（I26 各条目）与 §2.3（批 0：API 不继承哪些会话变量）；
 #        本段是 ② 全部与 ① 的 unix socket 部分，其余条目随点名唤醒推送的代码同批加入。
 #        实现在 scripts/check_wake_push.py（语法解析，含未跟踪文件）：
@@ -975,7 +976,7 @@ fi
 #        可离线的共享面写路由数是第二个棘轮 I31_OFFLINE_WRITES：它们承诺「ID 可重现、重放幂等」，
 #        往默认 offline_ok 的模块里加写路由会悄悄做出这个承诺，数一变就要有人有意改这个数。──
 I31_MAX=0
-I31_OFFLINE_WRITES=34
+I31_OFFLINE_WRITES=30
 if [ -f scripts/check_route_surfaces.py ]; then
   I31_OUT="$(python3 scripts/check_route_surfaces.py --max "$I31_MAX" --offline-writes "$I31_OFFLINE_WRITES" 2>&1)"
   I31_RC=$?

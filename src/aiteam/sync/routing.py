@@ -3,7 +3,8 @@
 The edge decides per request whether a write goes to the center; the center checks
 that an operation it is asked to carry out names a shared-face write. Both match
 the request against the application's own routes, in registration order, the way
-the router will (included routers are walked like I31 walks them).
+the router will (included routers are walked like I31 walks them). Writes retired
+since an edge may have queued them are listed (``RETIRED_WRITES``).
 """
 
 from __future__ import annotations
@@ -13,12 +14,31 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any
 
-from starlette.routing import Match
+from starlette.routing import Match, compile_path
 
 from aiteam.local_access import WRITE_METHODS
 from aiteam.paths import API_HOST
 from aiteam.sync.surface import resolve_surface
 from aiteam.types import RouteSurface, SyncFace
+
+# Shared-face writes this version no longer serves, by method and path template. An
+# edge on an older version, or a queue it filled before updating, may still send
+# them; the center settles them for good as refused (404). A write the center has no
+# route for that is not listed here is retried instead: the two nodes may run
+# different versions (the handshake does not compare them), and the route may come
+# back. Retiring a shared write route means adding it here.
+RETIRED_WRITES: tuple[tuple[str, str], ...] = (
+    # Scheduled wakes (retired in v1.19.0).
+    ("POST", "/api/scheduler"),
+    ("PUT", "/api/scheduler/{task_id}"),
+    ("DELETE", "/api/scheduler/{task_id}"),
+)
+_RETIRED = tuple((method, compile_path(template)[0]) for method, template in RETIRED_WRITES)
+
+
+def retired(method: str, path: str) -> bool:
+    """Whether ``method path`` (no query string) is a write listed in RETIRED_WRITES."""
+    return any(method == listed and pattern.match(path) for listed, pattern in _RETIRED)
 
 
 @dataclass(frozen=True)

@@ -15,7 +15,7 @@ src/aiteam/mcp/          MCP Server（fastmcp，113 工具）
    │  HTTP (端口发现: <数据目录>/api_port.txt)
    ▼
 src/aiteam/api/          FastAPI 服务（app.py + routes/ 37 个路由模块）
-   │  后台任务: state_reaper.py（状态回收/治理循环）、wake_manager.py、event_bus.py
+   │  后台任务: state_reaper.py（状态回收/治理循环）、event_bus.py
    ▼
 src/aiteam/storage/      存储层（StorageRepository + SQLAlchemy async + SQLite）
    │  connection.py（含手写幂等迁移）、engine_pool.py、models.py

@@ -165,11 +165,6 @@ async def _requests(client, work: Path, log: list) -> None:
     briefing = data(await call("POST", "/api/leader-briefings", {"title": "decide", "project_id": pid}))
     await call("PUT", f"/api/leader-briefings/{briefing.get('id', '')}/resolve", {"resolution": "done"})
 
-    scheduled = data(await call("POST", "/api/scheduler", {"name": "tick", "interval_seconds": 3600,
-                                                          "action_type": "wake_agent", "team_id": team_id}))
-    await call("PUT", f"/api/scheduler/{scheduled.get('id', '')}", {"enabled": False})
-    await call("DELETE", f"/api/scheduler/{scheduled.get('id', '')}")
-
     await call("POST", "/api/hooks/event", _hook("Stop", session, work / "proj"))
     await call("POST", "/api/hooks/event", _hook("SessionEnd", session, work / "proj", reason="exit"))
 

@@ -16,8 +16,8 @@ is off and ids are random. The pieces are:
 * ``replica``   an edge's replica of the shared face, written as the center has it;
 * ``merge``     how the center merges a write made against an older state;
 * ``center``    the center, made of ``operations`` (each exactly once), ``intake``
-                (the edges' session faces), ``feed`` (handshake, change log, rows),
-                ``conflicts`` and ``wakes``;
+                (the edges' session faces), ``feed`` (handshake, change log, rows)
+                and ``conflicts``;
 * ``effects``   one writer per origin: an operation's session writes go back to its node;
 * ``edge``      an edge's write path (forward or stage) and its worker process;
 * ``ledger``    an edge's bookkeeping: its link to the center, its queue;

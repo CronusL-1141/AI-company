@@ -8,6 +8,14 @@ ever forwarded online (deletions, the ecosystem archive) may call slow services,
 they run outside one and record their receipt afterwards, concurrently with the rest;
 only two arrivals of the same operation wait for each other.
 
+A write retired since the edge queued it (aiteam.sync.routing.RETIRED_WRITES) is
+settled as refused, 404, by rule: its receipt is kept and, for a replay, the losing
+write is kept as a decided conflict (``auto``, rule ``route_gone``, briefed once
+like the others; it can never be flipped, there is no route to apply it with), so
+the queue behind it moves on. Any other write this center has no route for is
+answered 503 and retried: the two nodes may run different versions, and the route
+may come back. A repeat is answered from its receipt before its route is looked up.
+
 An operation runs only once the edge's session face is in up to its
 ``session_seq`` (aiteam.sync.intake): the teams and agents it names, its author,
 are then here as the edge saw them. Before that the center answers 503
@@ -30,7 +38,7 @@ from sqlalchemy import text
 from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from aiteam.clock import from_epoch_ms
+from aiteam.clock import from_epoch_ms, utc_now
 from aiteam.ids import new_id
 from aiteam.storage.connection import get_engine, get_session, unit_of_work
 from aiteam.storage.models import SyncConflictModel, SyncOpReceiptModel
@@ -39,11 +47,12 @@ from aiteam.sync import context as sync_context
 from aiteam.sync import effects as session_effects
 from aiteam.sync import hlc as clock
 from aiteam.sync.changelog import guard, observe_hlc, unguard
+from aiteam.sync.conflicts import RETIRED_NOTE, retired_briefing, take_write_lock
 from aiteam.sync.intake import Intake
 from aiteam.sync.merge import SUPERSEDES, MergePlan, merge, merge_supersede, rule_for
 from aiteam.sync.protocol import RESPONSE_HEADERS, SESSION_BEHIND, SYNC_PROTOCOL
 from aiteam.sync.replica import Replica
-from aiteam.sync.routing import RouteMatch, RouteTable, call_app, refused
+from aiteam.sync.routing import RouteMatch, RouteTable, call_app, refused, retired
 from aiteam.types import (
     OpOutcome,
     SyncConflictStatus,
@@ -126,20 +135,23 @@ class Operations:
         return self._routes
 
     async def apply(self, op: SyncOperation) -> SyncOpResult:
-        match = self._validated(op)
+        self._validate(op)
         async with self._arrivals.hold(op.op_id):
             known = await self._receipt(op.op_id)
             if known is not None:
                 return known
+            match = self._route(op)
             have = await self._intake.cursor(op.origin_node) or 0
             if have < op.session_seq:
                 raise SessionBehindError(have, op.session_seq)
+            if match is None:
+                return await self._settle_retired(op)
             if not match.surface.offline_ok:
                 return await self._apply_online(op, match)
             async with self._atomic:
                 return await self._apply_atomically(op, match)
 
-    def _validated(self, op: SyncOperation) -> RouteMatch:
+    def _validate(self, op: SyncOperation) -> None:
         if op.sync_protocol != SYNC_PROTOCOL:
             raise OperationRefusedError(f"同步协议不符：对端 {op.sync_protocol}，本节点 {SYNC_PROTOCOL}")
         if op.origin_node == self.node_id:
@@ -148,8 +160,16 @@ class Operations:
             clock.parse(op.hlc)
         except ValueError as exc:
             raise OperationRefusedError(str(exc)) from exc
+
+    def _route(self, op: SyncOperation) -> RouteMatch | None:
+        """The route the operation writes through; None for a write retired here."""
         match = self.routes.match(op.method, op.path)
-        if match is None or not match.shared_write:
+        if match is None:
+            if retired(op.method, op.path):
+                return None
+            raise TemporaryFailureError(
+                f"中心没有 {op.method} {op.path} 这条写路由（两端版本可能不一致），暂不执行，边缘稍后重试")
+        if not match.shared_write:
             raise OperationRefusedError(f"{op.method} {op.path} 不是共享面的写")
         return match
 
@@ -205,6 +225,22 @@ class Operations:
         async with get_session(self._db_url) as session:
             return await self._settle(session, op, match, plan, status, headers, body, effects)
 
+    async def _settle_retired(self, op: SyncOperation) -> SyncOpResult:
+        detail = f"{op.method} {op.path}：{RETIRED_NOTE}"
+        body = json.dumps({"detail": detail}, ensure_ascii=False).encode()
+        headers = {"content-type": "application/json"}
+        if op.mode == "forward":  # the caller is waiting and gets the 404 itself
+            async with get_session(self._db_url) as session:
+                return await self._receipted(session, op, OpOutcome.REJECTED, 404, headers, body, [], [])
+        # Told now, whatever the link state (an attached edge never drains); the briefing,
+        # the conflict and the receipt commit together, the lock taken first.
+        async with unit_of_work(take_write_lock, self._db_url) as session:
+            briefing = await retired_briefing(self._repo, op.origin_node)
+            lost = SyncFieldConflict(table_name="", pk="", field="", loser=decode_body(op.body),
+                                     loser_node=op.origin_node, rule="route_gone")
+            self._record_conflict(session, op, lost, SyncConflictStatus.AUTO, detail=detail, told_in=briefing)
+            return await self._receipted(session, op, OpOutcome.CONFLICT, 404, headers, body, [lost], [])
+
     async def _plan(self, session: AsyncSession, op: SyncOperation,
                     match: RouteMatch) -> tuple[MergePlan, tuple[str, str] | None]:
         body = decode_body(op.body)
@@ -252,6 +288,12 @@ class Operations:
                 rule=f"http_{status}"), SyncConflictStatus.PENDING, detail=detail)
             plan.memos.append(f"来自 {op.origin_node} 的修改未能在中心生效（{status}）：{detail[:500]}")
         await self._add_memos(match, plan.memos)
+        return await self._receipted(session, op, outcome, status, headers, body, conflicts, effects)
+
+    async def _receipted(self, session: AsyncSession, op: SyncOperation, outcome: OpOutcome, status: int,
+                         headers: dict[str, str], body: bytes, conflicts: list[SyncFieldConflict],
+                         effects: list[SyncEffect]) -> SyncOpResult:
+        """The verdict, recorded as the operation's receipt in the caller's transaction."""
         ack_seq = (await session.execute(text("SELECT coalesce(max(seq), 0) FROM sync_changes"))).scalar_one()
         result = SyncOpResult(
             op_id=op.op_id, outcome=outcome, status_code=status,
@@ -264,12 +306,14 @@ class Operations:
         return result
 
     def _record_conflict(self, session: AsyncSession, op: SyncOperation, conflict: SyncFieldConflict,
-                         status: SyncConflictStatus, detail: str = "") -> None:
+                         status: SyncConflictStatus, detail: str = "", told_in: str = "") -> None:
+        """Keep a decision on file; one already ``told_in`` a briefing is closed (a retired write's)."""
         session.add(SyncConflictModel(
             id=new_id(), op_id=op.op_id, loser_node=conflict.loser_node or self.node_id,
             table_name=conflict.table_name, pk=conflict.pk, field=conflict.field, winner=conflict.winner,
             loser=conflict.loser, rule=conflict.rule, winner_hlc=conflict.winner_hlc, status=status.value,
             detail=detail, method=op.method, path=op.path + (f"?{op.query}" if op.query else ""),
+            batch=told_in, resolved_at=utc_now() if told_in else None,
         ))
 
     async def _add_memos(self, match: RouteMatch, memos: list[str]) -> None:

@@ -21,7 +21,6 @@ from typing import NamedTuple
 from aiteam.api import agent_context, hook_receipts, usage_remeasure
 from aiteam.api.event_bus import EventBus
 from aiteam.api.exit_writes import EXIT_WRITE_BUDGET_SECONDS
-from aiteam.api.wake_manager import WakeAgentManager
 from aiteam.clock import from_timestamp, utc_now
 from aiteam.config.settings import (
     CONTAINER_TEAM_PURGE_MAX_PER_CYCLE,
@@ -33,7 +32,6 @@ from aiteam.config.settings import (
 )
 from aiteam.paths import cc_config_dir
 from aiteam.services.agent_liveness import codex_owned_container, protected_codex_container
-from aiteam.services.scheduling import advance_schedule
 from aiteam.storage.repository import StorageRepository
 from aiteam.types import (
     AgentStatus,
@@ -41,7 +39,6 @@ from aiteam.types import (
     HarnessId,
     MeetingStatus,
     SharedWriter,
-    WakeClaimer,
 )
 
 logger = logging.getLogger(__name__)
@@ -92,11 +89,11 @@ REAPER_STEP_SLOW_WARN = 2.0
 # Budget kept back for every step still to run in a cycle. Steps run in a fixed
 # order (purge_containers clears what stale_teams leaves, so the order carries
 # meaning), and the slow ones sit in front: meeting expiry, stale teams and the
-# watermark backfill take seconds under load, while scheduled_tasks and
-# workflow_ingest take milliseconds. With only the cycle deadline, the front steps
-# used it up and the tail was skipped every cycle (the 2026-09-15 shape). A reserve
-# keeps the order and lets every step run every cycle; rotating the start would
-# instead leave a time-sensitive step like scheduled_tasks waiting several cycles.
+# watermark backfill take seconds under load, while workflow_ingest takes
+# milliseconds. With only the cycle deadline, the front steps used it up and the
+# tail was skipped every cycle (the 2026-09-15 shape). A reserve keeps the order
+# and lets every step run every cycle; rotating the start would instead leave a
+# time-sensitive step like workflow_ingest waiting several cycles.
 # This holds for slowness a cancel can cut (IO, parsing, sleeps). It does not hold
 # while a step waits on the SQLite write lock: the cancel's cleanup waits for the
 # lock too (see api/exit_writes), so the step overruns its budget and can still eat
@@ -136,31 +133,28 @@ class StateReaper:
 
     ``scope`` narrows it on a node that syncs (aiteam.sync.node.governance_scope):
     session-face rows are governed only on the node they come from, because that is
-    the only machine with their transcripts and processes, and the shared-face steps
-    (meeting expiry, scheduled tasks) run on the center alone. The default scope, a
-    standalone node's, governs everything.
+    the only machine with their transcripts and processes, and the shared-face step
+    (meeting expiry) runs on the center alone. The default scope, a standalone
+    node's, governs everything.
 
     On an edge, what its own session governance has to change on the shared face
     (the meetings of a team it closes) goes through ``shared_writer``, an ordinary
-    shared-face write the center carries out; and the due wakes of its sessions are
-    claimed from the center (``wake_claimer``) and run here, where the sessions are.
+    shared-face write the center carries out.
     """
 
     # Steps acting on shared-face rows: the center's alone.
-    _SHARED_STEPS = frozenset({"meeting_expiry", "scheduled_tasks"})
+    _SHARED_STEPS = frozenset({"meeting_expiry"})
 
     def __init__(
         self, repo: StorageRepository, event_bus: EventBus, scope: GovernanceScope = GovernanceScope(),
-        *, shared_writer: SharedWriter | None = None, wake_claimer: WakeClaimer | None = None,
+        *, shared_writer: SharedWriter | None = None,
     ) -> None:
         self._repo = repo
         self._event_bus = event_bus
         self._scope = scope
         self._shared_writer = shared_writer
-        self._wake_claimer = wake_claimer
         self._task: asyncio.Task | None = None
         self._running = False
-        self._wake_manager = WakeAgentManager(repo, event_bus)
         # D3 阶段C：治理 leader 租约持有者标识——同进程的 reaper/watchdog 共用
         # f"api-{pid}"，同进程两个治理循环互为续约、绝不互抢。
         self._lease_holder = f"api-{os.getpid()}"
@@ -177,13 +171,6 @@ class StateReaper:
         self._usage_batch: tuple[list[usage_remeasure.RemeasureJob], asyncio.Task] | None = None
         self._usage_ledger = usage_remeasure.RemeasureLedger()
         self._usage_cap: int | None = None
-
-    @property
-    def wake_manager(self) -> WakeAgentManager:
-        """The WakeAgentManager instance (shared subprocess machine for wakes + fleet
-        dispatch). Exposed so the /api/fleet/dispatch route can drive a ship through the
-        same semaphore/circuit-breaker/ledger as scheduled wakes."""
-        return self._wake_manager
 
     def start(self) -> None:
         """Start background reaping loop."""
@@ -227,7 +214,6 @@ class StateReaper:
                 logger.info("Governance lease released by %s", self._lease_holder)
         except Exception:  # noqa: BLE001 — 关闭路径绝不因此抛出
             logger.warning("Governance lease release failed (TTL will expire it)", exc_info=True)
-        await self._wake_manager.shutdown()
 
     async def _reap_loop(self) -> None:
         """Main reaping loop — executes every REAPER_CHECK_INTERVAL seconds."""
@@ -248,7 +234,7 @@ class StateReaper:
     async def _reap_cycle(self) -> None:
         """Reap cycle — processes the default DB only."""
         # D3 阶段C：治理 leader 租约（审计 M50）——多 API 实例并存时仅租约持有者
-        # 运行治理动作（回收/推进/调度/唤醒/对账），杜绝重复唤醒与双份治理。
+        # 运行治理动作（回收/推进/对账），杜绝双份治理。
         # 租约层故障时 fail-open：单实例场景无损，双实例退化为修复前行为。
         deadline = asyncio.get_running_loop().time() + REAPER_CYCLE_TIMEOUT
         try:
@@ -324,29 +310,16 @@ class StateReaper:
             ("agent_liveness", lambda: self._check_agent_liveness(repo)),
             ("watermark_backfill", lambda: self._backfill_agent_watermarks(repo)),
             ("usage_remeasure", lambda: self._remeasure_subagent_usage(repo)),
-            ("scheduled_tasks", lambda: self._check_scheduled_tasks(now, repo)),
-            ("wake_claims", lambda: self._run_claimed_wakes(now, repo)),
             # I3a: 保底轮询 Workflow 完成检测（与会话解耦的耐久工作马）。
             ("workflow_ingest", lambda: self._check_workflow_ingest(repo)),
         )
-        if self._wake_claimer is None:
-            steps = tuple(step for step in steps if step[0] != "wake_claims")
         await self._run_cycle_steps(
             tuple(step for step in steps if self._scope.shared or step[0] not in self._SHARED_STEPS),
             deadline=deadline,
         )
 
-        # Hourly cleanup of old wake sessions
+        # Hourly prune of expired hook receipts
         if now.minute == 0:
-            try:
-                async with asyncio.timeout_at(deadline):
-                    deleted = await repo.cleanup_old_sessions(days=30, origins=self._scope.origins)
-                if deleted:
-                    logger.info("Cleaned up %d old wake sessions", deleted)
-            except TimeoutError:
-                _log_cycle_timeout("wake_session_cleanup")
-            except Exception as e:
-                logger.error("Failed to cleanup wake sessions: %s", e)
             try:
                 async with asyncio.timeout_at(deadline):
                     pruned = await self._prune_hook_receipts(repo)
@@ -1410,60 +1383,3 @@ class StateReaper:
                             ),
                         },
                     )
-
-    async def _check_scheduled_tasks(
-        self, now: datetime, repo: StorageRepository | None = None
-    ) -> None:
-        """Execute due scheduled tasks.
-
-        For each due task:
-        - If past-due > 1 hour: skip (treat as missed, don't pile up)
-        - Execute action based on action_type
-        - Update last_run_at and next_run_at regardless of action success
-        - Each task has independent try/except so one failure won't block others
-        """
-        _repo = repo if repo is not None else self._repo
-        # On the center only the wakes of its own sessions: another node's wait to be
-        # claimed by it (aiteam.sync.wakes.Wakes.claim), never run here.
-        due_tasks = await _repo.get_due_tasks(now, origins=self._scope.origins)
-        for sched_task in due_tasks:
-            try:
-                if not await advance_schedule(_repo, sched_task, now):
-                    continue
-                await self._execute_scheduled_action(sched_task, now, _repo)
-                logger.info("Scheduled task '%s' executed (action=%s)", sched_task.name, sched_task.action_type)
-            except Exception:
-                logger.exception("Scheduled task '%s' failed", sched_task.name)
-
-    async def _run_claimed_wakes(self, now: datetime, repo: StorageRepository | None = None) -> None:
-        """Run the wakes of this edge's sessions that the center handed over."""
-        assert self._wake_claimer is not None
-        for sched_task in await self._wake_claimer():
-            await self._execute_scheduled_action(sched_task, now, repo if repo is not None else self._repo)
-
-    async def _execute_scheduled_action(
-        self,
-        sched_task,
-        now: datetime,
-        repo: StorageRepository | None = None,
-    ) -> None:
-        """Dispatch a scheduled task's action.
-
-        Only ``wake_agent`` remains — create_task / inject_reminder / emit_event were
-        isomorphic to CC's native Cron* tools and were retired 2026-07-27 (batch 6).
-        """
-        action = sched_task.action_type
-
-        if action == "wake_agent":
-            try:
-                result = await self._wake_manager.try_wake(sched_task)
-                logger.info("wake_agent: %s → %s", sched_task.name, result)
-            except Exception as e:
-                logger.error("wake_agent: %s failed: %s", sched_task.name, e, exc_info=True)
-
-        else:
-            logger.warning(
-                "Unknown scheduled action type '%s' for task '%s'",
-                action,
-                sched_task.name,
-            )

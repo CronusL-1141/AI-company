@@ -240,7 +240,6 @@ async def test_purge_rides_the_existing_reap_tick(db_repository, monkeypatch):
     for heavy in (
         "_check_agent_liveness",
         "_backfill_agent_watermarks",
-        "_check_scheduled_tasks",
         "_check_workflow_ingest",
     ):
         monkeypatch.setattr(reaper, heavy, noop)

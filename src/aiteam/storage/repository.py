@@ -164,7 +164,6 @@ from aiteam.types import (
     Project,
     Report,
     ScanProfile,
-    ScheduledTask,
     Task,
     TaskActivityRecord,
     TaskHorizon,
@@ -179,7 +178,6 @@ from aiteam.types import (
     UsageBucket,
     UsageCoverageReport,
     UsageCoverageRow,
-    WakeSession,
     WorkflowAgent,
     WorkflowRun,
     derive_status_from_stage,
@@ -1767,7 +1765,7 @@ class StorageRepository:
         # changes 恰好只有 last_active_at 的占 94,029 行——单这一类就是全表的
         # 39.7%（近 7 天 45,717 / 118,867 = 38.5%）。
         # 消费面已逐个查过，**零检测消费者**：StateReaper / wake_actionable /
-        # wake_manager / watchdog 一个都不读 events 表；state_snapshot 全仓只写不读；
+        # watchdog 一个都不读 events 表；state_snapshot 全仓只写不读；
         # 这条路径走的是 repository.create_event（只落库），不经 EventBus，所以也
         # 从没参与过 WS 实时刷新——UI 的刷新一直由 cc.tool_use / cc.tool_complete
         # 驱动，与本改动无关。真实消费者只有 /api/events 列表与 team_briefing 的
@@ -4988,194 +4986,6 @@ class StorageRepository:
             )
             result = await session.execute(stmt)
             return result.scalar_one() or 0
-
-    # ================================================================
-    # Scheduled Tasks
-    # ================================================================
-
-    async def create_scheduled_task(
-        self,
-        name: str,
-        interval_seconds: int,
-        action_type: str,
-        next_run_at: datetime,
-        team_id: str | None = None,
-        description: str = "",
-        action_config: dict | None = None,
-    ) -> ScheduledTask:
-        """Create a scheduled task."""
-        task = ScheduledTask(
-            team_id=team_id,
-            name=name,
-            description=description,
-            interval_seconds=interval_seconds,
-            action_type=action_type,
-            action_config=action_config or {},
-            next_run_at=next_run_at,
-        )
-        orm = ScheduledTaskModel.from_pydantic(task)
-        async with get_session(self._db_url) as session:
-            session.add(orm)
-        return task
-
-    async def list_scheduled_tasks(self, team_id: str | None = None) -> list[ScheduledTask]:
-        """List scheduled tasks, optionally filtered by team_id."""
-        async with get_session(self._db_url) as session:
-            stmt = select(ScheduledTaskModel).order_by(ScheduledTaskModel.created_at.desc())
-            if team_id is not None:
-                stmt = stmt.where(ScheduledTaskModel.team_id == team_id)
-            result = await session.execute(stmt)
-            rows = result.scalars().all()
-            return [r.to_pydantic() for r in rows]
-
-    async def get_scheduled_task(self, task_id: str) -> ScheduledTask | None:
-        """Get a scheduled task by ID."""
-        async with get_session(self._db_url) as session:
-            result = await session.execute(
-                select(ScheduledTaskModel).where(ScheduledTaskModel.id == task_id)
-            )
-            row = result.scalar_one_or_none()
-            return row.to_pydantic() if row else None
-
-    async def update_scheduled_task(self, task_id: str, **kwargs: Any) -> ScheduledTask | None:
-        """Update a scheduled task."""
-        async with get_session(self._db_url) as session:
-            result = await session.execute(
-                select(ScheduledTaskModel).where(ScheduledTaskModel.id == task_id)
-            )
-            row = result.scalar_one_or_none()
-            if row is None:
-                return None
-            for key, value in kwargs.items():
-                if hasattr(row, key):
-                    setattr(row, key, value)
-            return row.to_pydantic()
-
-    async def delete_scheduled_task(self, task_id: str) -> bool:
-        """Delete a scheduled task."""
-        async with get_session(self._db_url) as session:
-            result = await session.execute(
-                delete(ScheduledTaskModel).where(ScheduledTaskModel.id == task_id)
-            )
-            return result.rowcount > 0  # type: ignore[union-attr]
-
-    # ================================================================
-    # Wake Sessions
-    # ================================================================
-
-    async def create_wake_session(
-        self, scheduled_task_id: str, agent_name: str, team_id: str = ""
-    ) -> WakeSession:
-        """Create a new wake session record."""
-        ws = WakeSession(
-            scheduled_task_id=scheduled_task_id,
-            agent_name=agent_name,
-            team_id=team_id,
-        )
-        orm = WakeSessionModel.from_pydantic(ws)
-        async with get_session(self._db_url) as session:
-            session.add(orm)
-        return ws
-
-    async def update_wake_session(self, session_id: str, **kwargs: Any) -> WakeSession | None:
-        """Update wake session fields (finished_at, outcome, exit_code, etc)."""
-        async with get_session(self._db_url) as session:
-            result = await session.execute(
-                select(WakeSessionModel).where(WakeSessionModel.id == session_id)
-            )
-            row = result.scalar_one_or_none()
-            if row is None:
-                return None
-            for key, value in kwargs.items():
-                if hasattr(row, key):
-                    setattr(row, key, value)
-            return row.to_pydantic()
-
-    async def get_recent_wake_sessions(
-        self, agent_name: str, limit: int = 30
-    ) -> list[WakeSession]:
-        """Get recent wake sessions for an agent, ordered by started_at desc."""
-        async with get_session(self._db_url) as session:
-            result = await session.execute(
-                select(WakeSessionModel)
-                .where(WakeSessionModel.agent_name == agent_name)
-                .order_by(WakeSessionModel.started_at.desc())
-                .limit(limit)
-            )
-            rows = result.scalars().all()
-            return [r.to_pydantic() for r in rows]
-
-    async def get_consecutive_failures(self, agent_name: str) -> int:
-        """Count consecutive real failures for an agent (circuit breaker logic).
-
-        Only 'error' and 'timeout' count as failures. Skips like
-        'skipped_triage', 'skipped_concurrent', 'cancelled' are ignored.
-        """
-        _failure_outcomes = {"error", "timeout"}
-        sessions = await self.get_recent_wake_sessions(agent_name, limit=30)
-        count = 0
-        for s in sessions:
-            if s.outcome in _failure_outcomes:
-                count += 1
-            elif s.outcome == "completed":
-                break
-            # skip non-failure, non-completed outcomes (triage skip, concurrent skip, etc.)
-        return count
-
-    async def has_actionable_tasks(self, agent_name: str) -> tuple[bool, str]:
-        """Check if agent has pending/running tasks assigned to them."""
-        async with get_session(self._db_url) as session:
-            result = await session.execute(
-                select(TaskModel).where(
-                    TaskModel.assigned_to == agent_name,
-                    TaskModel.status.in_(["pending", "running"]),
-                )
-            )
-            tasks = result.scalars().all()
-            if tasks:
-                return True, f"{len(tasks)} actionable tasks"
-            return False, "no actionable tasks"
-
-    async def toggle_wake_agents(self, enabled: bool) -> int:
-        """Enable/disable all wake_agent scheduled tasks. Returns count affected."""
-        async with get_session(self._db_url) as session:
-            result = await session.execute(
-                select(ScheduledTaskModel).where(
-                    ScheduledTaskModel.action_type == "wake_agent",
-                    ScheduledTaskModel.enabled == (not enabled),
-                )
-            )
-            tasks = result.scalars().all()
-            for t in tasks:
-                t.enabled = enabled
-            return len(tasks)
-
-    async def cleanup_old_sessions(self, days: int = 30, *, origins: Collection[str] | None = None) -> int:
-        """Delete wake sessions older than specified days. Returns count deleted."""
-        cutoff = utc_now() - timedelta(days=days)
-        async with get_session(self._db_url) as session:
-            result = await session.execute(
-                self._narrow_to_origins(delete(WakeSessionModel), WakeSessionModel, origins)
-                .where(WakeSessionModel.started_at < cutoff)
-            )
-            return result.rowcount  # type: ignore[union-attr]
-
-    async def get_due_tasks(
-        self, now: datetime, *, origins: Collection[str] | None = None,
-    ) -> list[ScheduledTask]:
-        """Get all enabled scheduled tasks whose next_run_at <= now.
-
-        ``origins`` keeps only the tasks created on those nodes (a center runs the
-        wakes of its own sessions; an edge claims those of its own).
-        """
-        async with get_session(self._db_url) as session:
-            query = select(ScheduledTaskModel).where(
-                ScheduledTaskModel.enabled == True,  # noqa: E712
-                ScheduledTaskModel.next_run_at <= now,
-            )
-            result = await session.execute(self._narrow_to_origins(query, ScheduledTaskModel, origins))
-            rows = result.scalars().all()
-            return [r.to_pydantic() for r in rows]
 
     # ================================================================
     # Leader Briefings

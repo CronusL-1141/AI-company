@@ -1236,39 +1236,6 @@ class CrossMessage(BaseModel):
     read_at: datetime | None = None
 
 
-class ScheduledTask(BaseModel):
-    """Scheduled task — periodic automation trigger."""
-
-    id: str = Field(default_factory=_new_id)
-    team_id: str | None = None
-    name: str
-    description: str = ""
-    interval_seconds: int  # minimum 300 (5 min)
-    action_type: str  # create_task / inject_reminder / emit_event
-    action_config: dict[str, Any] = Field(default_factory=dict)
-    enabled: bool = True
-    last_run_at: datetime | None = None
-    next_run_at: datetime = Field(default_factory=utc_now)
-    created_at: datetime = Field(default_factory=utc_now)
-
-
-class WakeSession(BaseModel):
-    """Record of a single wake_agent subprocess execution."""
-
-    id: str = Field(default_factory=_new_id)
-    scheduled_task_id: str
-    agent_name: str
-    team_id: str = ""
-    started_at: datetime = Field(default_factory=utc_now)
-    finished_at: datetime | None = None
-    outcome: str = ""  # completed / skipped_triage / timeout / error / fused / skipped_concurrent
-    triage_result: str = ""
-    stdout_summary: str = ""  # last 500 chars
-    exit_code: int | None = None
-    consecutive_failures: int = 0
-    duration_seconds: float = 0.0
-
-
 class LeaderBriefing(BaseModel):
     """Leader Briefing — pending decision items for user review."""
 
@@ -3582,7 +3549,7 @@ class GovernanceScope(NamedTuple):
     ``origins`` None governs every row (standalone: exactly the single-node
     behaviour); otherwise session-face rows are governed only when their
     ``origin_node`` is listed. ``shared`` says whether this node also runs the
-    shared-face governance (meeting expiry, scheduled tasks, task retry), which
+    shared-face governance (meeting expiry, task retry), which
     belongs to the center alone.
     """
 
@@ -3888,8 +3855,6 @@ class FeedbackSubmission(BaseModel):
 # A shared-face write of an edge's own governance: (method, path, JSON body) ->
 # (status, parsed answer): the edge's sync makes it an ordinary operation.
 SharedWriter = Callable[[str, str, dict[str, Any]], Awaitable[tuple[int, Any]]]
-# The due wakes of an edge's sessions, claimed from its center.
-WakeClaimer = Callable[[], Awaitable[list["ScheduledTask"]]]
 
 
 class LinkState(enum.StrEnum):
@@ -4142,7 +4107,8 @@ class SyncConflictStatus(enum.StrEnum):
     """auto: decided by rule and kept on file. pending: no rule could decide (refused
     or aimed at a deleted object); the user decides. flipped: the user had the losing
     value applied after all. superseded: the field was written again after the
-    decision, so flipping it back is no longer offered."""
+    decision, so flipping it back is no longer offered. A conflict met by a retired
+    write stays auto with ``resolved_at`` set: it is never flipped."""
 
     AUTO = "auto"
     PENDING = "pending"
@@ -4199,7 +4165,6 @@ class SyncStatus(BaseModel):
     # The rows this node derives data from and governs (None: every row; aiteam.storage.partition).
     own_origins: list[str] | None = None
     pending_conflicts: int = 0
-    wakes_awaiting_claim: int = 0
     intakes: list[SyncIntakeStatus] = Field(default_factory=list)
     healthy: bool = True
     problems: list[str] = Field(default_factory=list)

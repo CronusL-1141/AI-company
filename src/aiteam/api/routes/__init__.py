@@ -18,7 +18,6 @@ from aiteam.api.routes.events import router as events_router
 from aiteam.api.routes.execution import router as execution_router
 from aiteam.api.routes.external_exec import router as external_exec_router
 from aiteam.api.routes.feedback import router as feedback_router
-from aiteam.api.routes.fleet import router as fleet_router
 from aiteam.api.routes.health import router as health_router
 from aiteam.api.routes.hooks import router as hooks_router
 from aiteam.api.routes.links import router as links_router
@@ -36,7 +35,6 @@ from aiteam.api.routes.pricing import router as pricing_router
 from aiteam.api.routes.projects import router as projects_router
 from aiteam.api.routes.prompt_registry import router as prompt_registry_router
 from aiteam.api.routes.reports import router as reports_router
-from aiteam.api.routes.scheduler import router as scheduler_router
 from aiteam.api.routes.search import router as search_router
 from aiteam.api.routes.settings import router as settings_router
 from aiteam.api.routes.sync import router as sync_router
@@ -82,7 +80,6 @@ ROUTERS: tuple[APIRouter, ...] = (
     agent_templates_router,
     agents_config_router,
     templates_router,
-    scheduler_router,
     ws_router,
     reports_router,
     links_router,
@@ -93,7 +90,6 @@ ROUTERS: tuple[APIRouter, ...] = (
     settings_router,
     channels_router,
     wake_router,
-    fleet_router,
     watchdog_router,
     ecosystem_router,
     workflows_router,

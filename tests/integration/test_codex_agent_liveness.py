@@ -29,8 +29,9 @@ def create_isolated_app():
     profile = Path(os.environ["AITEAM_LIVENESS_TEST_PROFILE"])
     profile_patch = patch.object(Path, "home", return_value=profile)
     profile_patch.start()
+    from aiteam.api import deps
     from aiteam.api.app import create_app
-    from aiteam.api.deps import get_reaper, get_repository
+    from aiteam.api.deps import get_repository
     from aiteam.api.routes.hooks import HookEventPayload
 
     app = create_app()
@@ -48,7 +49,7 @@ def create_isolated_app():
 
     @app.post("/__test__/reap-config")
     async def reap_config():
-        await get_reaper()._check_agent_liveness(get_repository())
+        await deps._reaper._check_agent_liveness(get_repository())
         return {"success": True}
 
     @app.post("/__test__/reap-heartbeat/{native_id}")
@@ -59,13 +60,13 @@ def create_isolated_app():
         agent = await repo.find_agent_by_cc_id(native_id)
         await repo.update_agent(agent.id, last_active_at=utc_now() - timedelta(minutes=10))
         snapshot = await repo.get_agent(agent.id)
-        reaped = await get_reaper()._check_hook_agent(snapshot, utc_now(), repo)
+        reaped = await deps._reaper._check_hook_agent(snapshot, utc_now(), repo)
         return {"reaped": reaped}
 
     @app.post("/__test__/reap-teams")
     async def reap_teams():
         from aiteam.clock import utc_now
-        await get_reaper()._check_stale_teams(utc_now(), get_repository())
+        await deps._reaper._check_stale_teams(utc_now(), get_repository())
         return {"success": True}
 
     @app.post("/__test__/close-container/{native_id}")
@@ -81,7 +82,7 @@ def create_isolated_app():
             assert await repo.auto_offline_agent(
                 await repo.get_agent(member.id), reason="heartbeat_timeout", occurred_at=utc_now(),
             )
-        await get_reaper()._check_stale_teams(utc_now(), repo)
+        await deps._reaper._check_stale_teams(utc_now(), repo)
         return {"team_id": agent.team_id, "project_id": agent.project_id,
                 "status": str((await repo.get_team(agent.team_id)).status)}
 

@@ -108,10 +108,12 @@ def _fake_ssh(tmp_path: Path, fail_on: str = "") -> Path:
     return log
 
 
-def test_update_center_plans_then_runs_its_steps_in_order_and_stops_at_a_failure(tmp_path, monkeypatch) -> None:
+def test_update_center_plans_then_runs_its_steps_in_order_and_stops_at_a_failure(
+        tmp_path, monkeypatch, capsys) -> None:
     log = _fake_ssh(tmp_path, fail_on="install.py")
     monkeypatch.setenv("PATH", f"{tmp_path / 'bin'}{os.pathsep}{os.environ['PATH']}")
     assert cli.main(["update-center", "--host", "mini", "--repo", "/srv/ai team os"]) == 0
+    assert capsys.readouterr().out.startswith(cli.WAKE_UPGRADE_NOTE)  # stop and back up before these steps
     assert not log.exists()  # a dry run asks ssh for nothing
     assert cli.main(["update-center", "--host", "mini", "--repo", "/srv/ai team os", "--apply"]) == 3
     ran = log.read_text().splitlines()

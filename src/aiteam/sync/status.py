@@ -52,7 +52,7 @@ async def read(node: NodeStatus, db_url: str, center: Center | None) -> SyncStat
     if node.role is NodeRole.EDGE:
         await _edge(status, db_url)
     elif node.role is NodeRole.CENTER and center is not None:
-        await _center(status, db_url, center)
+        await _center(status, center)
     status.healthy = not status.problems
     return status
 
@@ -105,14 +105,13 @@ def _queue_problems(queue: ledger.Backlog, oldest: datetime | None) -> list[str]
     return problems
 
 
-async def _center(status: SyncStatus, db_url: str, center: Center) -> None:
-    async with get_engine(db_url).connect() as conn:
-        status.pending_conflicts = (await conn.exec_driver_sql(
-            "SELECT count(*) FROM sync_conflicts WHERE status = 'pending'")).scalar_one()
-    status.wakes_awaiting_claim = await center.wakes.awaiting_claim()
+async def _center(status: SyncStatus, center: Center) -> None:
+    status.pending_conflicts, retired = await center.conflicts.pending()
     status.intakes = await center.intake.statuses()
     if status.pending_conflicts:
-        status.problems.append(f"有 {status.pending_conflicts} 处同步冲突待用户处理（GET /api/sync/conflicts）")
+        status.problems.append(f"有 {status.pending_conflicts} 处同步冲突待用户处理（GET /api/sync/conflicts）" + (
+            f"；其中 {retired} 处的写路由已退役，无法翻转：对它们调用翻转（POST /api/sync/conflicts/{{id}}/flip）"
+            "即按规则留档关闭，原写入不会再发送" if retired else ""))
     for intake in status.intakes:
         if intake.refused:
             status.problems.append(f"{intake.node} 上行的会话面有 {intake.refused} 行声称来自别的节点，中心未收"

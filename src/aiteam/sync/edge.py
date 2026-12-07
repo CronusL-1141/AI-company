@@ -59,7 +59,7 @@ from aiteam.sync.protocol import (
 )
 from aiteam.sync.routing import WRITE_METHODS, RouteMatch, RouteTable, call_app, refused, writes
 from aiteam.sync.tables import SHARED_TABLES_SQL
-from aiteam.types import LinkState, ScheduledTask, SyncOperation, SyncOpResult, SyncSessionBatch
+from aiteam.types import LinkState, SyncOperation, SyncOpResult, SyncSessionBatch
 
 logger = logging.getLogger(__name__)
 
@@ -417,21 +417,6 @@ class EdgeSync:
             return status, json.loads(body or b"null")
         except ValueError:
             return status, body.decode("utf-8", "replace")
-
-    async def claim_wakes(self) -> list[ScheduledTask]:
-        """Due wakes of this node's sessions, handed over by the center."""
-        if (await self._ledger(ledger.read_peer)).link is not LinkState.ATTACHED:
-            return []
-        try:
-            response = await self._client.post(
-                "/api/sync/wakes/claim", json={"node_id": self.node_id},
-                timeout=timing("forward_timeout", FORWARD_TIMEOUT_S))
-        except httpx.HTTPError as exc:
-            logger.info("Multi-host sync: wake claim failed: %s", exc)
-            return []
-        if response.status_code != 200:
-            return []
-        return [ScheduledTask.model_validate(item) for item in response.json().get("claimed", [])]
 
 
 def _read_tail(conn: Connection, origin: str, after: int, upto: int) -> SyncSessionBatch:

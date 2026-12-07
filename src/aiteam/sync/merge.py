@@ -65,7 +65,6 @@ RULES: dict[tuple[str, str], MergeRule] = {
         "tasks", "task_id", implied={"status": "completed"}, revision=True),
     ("PUT", "/api/projects/{project_id}"): MergeRule("projects", "project_id"),
     ("PUT", "/api/projects/{project_id}/phases/{phase_id}/status"): MergeRule("phases", "phase_id"),
-    ("PUT", "/api/scheduler/{task_id}"): MergeRule("scheduled_tasks", "task_id"),
     ("PUT", "/api/meetings/{meeting_id}"): MergeRule("meetings", "meeting_id"),
     ("PUT", "/api/meetings/{meeting_id}/conclude"): MergeRule(
         "meetings", "meeting_id", implied={"status": "concluded"}),
@@ -82,7 +81,6 @@ SUPERSEDES: dict[tuple[str, str], str] = {("POST", "/api/memories"): "memories"}
 UPDATE_ROUTES: dict[str, tuple[str, str]] = {
     "tasks": ("PUT", "/api/tasks/{key}"),
     "projects": ("PUT", "/api/projects/{key}"),
-    "scheduled_tasks": ("PUT", "/api/scheduler/{key}"),
     "meetings": ("PUT", "/api/meetings/{key}"),
 }
 

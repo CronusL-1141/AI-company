@@ -50,7 +50,7 @@ def test_resolving_a_folder_is_a_read_unless_it_creates_the_project(table) -> No
 
 
 def test_deletions_and_the_ecosystem_archive_are_online_only(table) -> None:
-    for method, path in (("DELETE", "/api/projects/p1"), ("DELETE", "/api/scheduler/s1"),
+    for method, path in (("DELETE", "/api/projects/p1"), ("DELETE", "/api/reports/r1"),
                          ("POST", "/api/ecosystem/tags"), ("PUT", "/api/account-usage/k/plan-anchor")):
         surface = table.match(method, path).surface
         assert surface.face is SyncFace.SHARED and not surface.offline_ok, (method, path)

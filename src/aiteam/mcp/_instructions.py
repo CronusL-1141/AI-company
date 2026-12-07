@@ -22,7 +22,7 @@ INSTRUCTIONS = """AI Team OS —— 多 Agent 团队的持久化治理层。CC �
 - 记忆治理: 情景层(任务 memo)+方向层(约束/偏好/设计意图)双层，检索、失效、合并蒸馏 → memory_search / memory_add / memory_list / memory_invalidate / memory_reconcile_candidates / memory_reconcile_apply
 - 项目隔离: 按工作目录自动归属，各项目的任务/记忆/报告互不串台 → context_resolve / project_list / project_summary
 - 报告知识库: 研究与设计产出落库可检索，不散落成 md 文件 → report_save / report_list / report_read
-- 团队协作: 建队派工、频道广播、多方会议与结构化辩论 → team_status / fleet_dispatch / channel_send / channel_read / meeting_create / meeting_send_message / debate_start
+- 团队协作: 团队状态、频道广播、多方会议与结构化辩论 → team_status / channel_send / channel_read / meeting_create / meeting_send_message / debate_start
 - 溯源检索: 任务/报告/提交/工作流之间的引用网络与全局搜索 → link_trace / link_query / unified_search
 - 开源生态档案: Claude 生态仓库索引、能力标签、深扫与周报 → ecosystem_search / ecosystem_search_by_capability / ecosystem_repo_get 等 ecosystem_* 全套
 - 其余: workflow_* 追踪 CC Workflow 运行、briefing_* 待办简报、find_skill 查技能、os_health_check 自检、feedback_* 向 OS 维护者反馈。

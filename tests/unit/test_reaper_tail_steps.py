@@ -2,8 +2,8 @@
 
 Steps run in a fixed order under one cycle deadline. When the front steps
 (meeting expiry, stale teams, watermark backfill; seconds each under load) use
-the whole budget, the steps at the end were skipped every cycle: scheduled tasks
-and workflow ingest stopped running altogether, the 2026-09-15 incident shape.
+the whole budget, the steps at the end were skipped every cycle: the tail steps
+stopped running altogether, the 2026-09-15 incident shape.
 Those tail steps take milliseconds, so each step keeps a minimum budget instead.
 """
 
@@ -55,7 +55,7 @@ async def test_tail_steps_run_every_cycle_when_front_steps_overrun(reaper, monke
 
     for name in FRONT:
         monkeypatch.setattr(reaper, name, overrun)
-    monkeypatch.setattr(reaper, "_check_scheduled_tasks", recorder("scheduled_tasks"))
+    monkeypatch.setattr(reaper, "_remeasure_subagent_usage", recorder("usage_remeasure"))
     monkeypatch.setattr(reaper, "_check_workflow_ingest", recorder("workflow_ingest"))
 
     for cycle in range(3):
@@ -64,7 +64,7 @@ async def test_tail_steps_run_every_cycle_when_front_steps_overrun(reaper, monke
         # The cycle stays within its deadline (plus scheduling slack).
         assert asyncio.get_running_loop().time() - started < reaper_mod.REAPER_CYCLE_TIMEOUT + 1.0
 
-    assert ran == [(c, name) for c in range(3) for name in ("scheduled_tasks", "workflow_ingest")]
+    assert ran == [(c, name) for c in range(3) for name in ("usage_remeasure", "workflow_ingest")]
 
 
 @pytest.mark.asyncio

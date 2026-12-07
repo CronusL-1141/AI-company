@@ -156,6 +156,12 @@ LOCAL_COLUMNS: dict[str, frozenset[str]] = {
     "memories": frozenset({"accessed_at"}),
 }
 
+# Session tables a deletion never empties on the center: the ledger of the retired
+# scheduled wakes and fleet dispatches. Nothing writes or prunes it any more; a
+# deletion can only come from an edge still on an older version, and the runs it
+# records cannot be measured again.
+KEPT_ON_DELETE = frozenset({"wake_sessions"})
+
 # Shared tables whose rows two nodes may both edit, merged field by field: each
 # field written on the center gets a clock, so a write replayed later is ordered
 # against it. Append-only tables never need one.

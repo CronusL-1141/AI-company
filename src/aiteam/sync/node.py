@@ -195,8 +195,8 @@ def governance_scope(status: NodeStatus) -> GovernanceScope:
     """Standalone governs everything; a sync node only its own session rows.
 
     Session governance (liveness, resetting stuck agents, closing stale session
-    teams, running wakes) belongs to the node the session runs on: only it sees the
-    transcripts and processes. Rows with an empty origin predate the sync; they come
+    teams) belongs to the node the session runs on: only it sees the transcripts
+    and processes. Rows with an empty origin predate the sync; they come
     from the baseline copy of the edge's database, so the edge governs them and the
     center leaves them alone. Shared-face governance runs on the center (and
     standalone) only. A node whose identity is held keeps its scope; an unbound one

@@ -500,6 +500,30 @@ def _center_keys(client: Any, node: str, table: str) -> Iterator[str]:
 
 # -- updating the center ---------------------------------------------------------
 
+# Versions before v1.19.0 run scheduled wakes and prune their history; the steps
+# below do not stop them first. Only nodes whose wake tables hold rows need this.
+WAKE_UPGRADE_NOTE = """\
+# 用过定时唤醒（排期或唤醒记录里有数据）的多机节点，升级到 v1.19.0 时按这个顺序做
+# （同 v1.19.0 CHANGELOG 的升级须知；命令里 API=<API>）：
+#   1. 在旧版中心上停用全部排期：
+#      curl -fsS $API/api/scheduler | python3 -c 'import json, sys
+#      for t in json.load(sys.stdin)["items"]: t["enabled"] and print(t["id"])' | while read -r id; do
+#        curl -fsS -X PUT "$API/api/scheduler/$id" -H 'content-type: application/json' -d '{"enabled": false}'; done
+#   2. 停 API，备份期间不让它被拉起：中心先记下保活是否启用
+#      （launchctl print gui/$(id -u)/com.aiteam-os.center-api 成功即启用），启用的 launchctl bootout 它；
+#      各节点关掉本机的 Claude Code 会话，再 curl -fsS -X POST $API/api/system/shutdown
+#   3. 确认 API 与同步子进程都已退出（lsof 无输出）：
+#      DB=$(python3 -c 'from aiteam.storage.connection import default_db_path; print(default_db_path())')
+#      lsof "$DB"
+#   4. 整库备份，不导出 .sql；主库连同仍存在的 -wal、-shm 一起复制，恢复前先比 PRAGMA user_version：
+#      for f in "$DB" "$DB-wal" "$DB-shm"; do [ -e "$f" ] && cp -p "$f" <备份目录>/; done
+#   5. 各节点主 checkout 里 git pull --ff-only && python3 install.py --update；中心只在原先启用过保活时
+#      launchctl bootstrap 恢复它，否则手动启动 API；各边缘与中心同版后再启动其 API，同步随之恢复。
+#      下面的步骤用于不停机的常规更新。
+# 回退到旧版：在每个要重连的边缘上确认 python3 -m aiteam.sync status 输出的 queue.pending 为 0，
+#   确认不了的边缘保持断开，再启动旧版中心。""".replace("<API>", api_url_for(CENTER_API_PORT))
+
+
 def center_update_steps(repo: str, port: int = CENTER_API_PORT) -> list[str]:
     """The shell steps that update the center in place.
 
@@ -523,6 +547,7 @@ def center_update_steps(repo: str, port: int = CENTER_API_PORT) -> list[str]:
 def update_center(args: argparse.Namespace) -> int:
     steps = center_update_steps(args.repo, args.port)
     commands = [["ssh", args.host, step] for step in steps]
+    print(WAKE_UPGRADE_NOTE)
     for command in commands:
         print(" ".join(shlex.quote(part) for part in command))
     if not args.apply:

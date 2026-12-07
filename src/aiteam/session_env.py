@@ -12,12 +12,12 @@ environment that belongs to that one session:
 * ``CLAUDE_CODE_SESSION_ACCESS_TOKEN`` and ``CLAUDE_SESSION_INGRESS_TOKEN_FILE``
   are a remote session's own credential and where to read it.
 * The session id variables and the Claude Code session markers make the API,
-  and every ``claude`` run it starts (fleet dispatch), look like part of that
-  session: Claude Code reads ``CLAUDECODE``, ``CLAUDE_CODE_CHILD_SESSION``,
-  ``CLAUDE_CODE_SESSION_ATTENDED``, ``CLAUDE_CODE_ENTRYPOINT``,
-  ``CLAUDE_CODE_SESSION_KIND`` and ``CLAUDE_CODE_SESSION_NAME`` from its own
-  environment at startup, and drops the same markers itself when it detaches a
-  new session. ``CLAUDE_CODE_LAUNCHED_BY_SESSION_IDS`` names the sessions a run
+  and anything it starts, look like part of that session: Claude Code reads
+  ``CLAUDECODE``, ``CLAUDE_CODE_CHILD_SESSION``, ``CLAUDE_CODE_SESSION_ATTENDED``,
+  ``CLAUDE_CODE_ENTRYPOINT``, ``CLAUDE_CODE_SESSION_KIND`` and
+  ``CLAUDE_CODE_SESSION_NAME`` from its own environment at startup, and drops the
+  same markers itself when it detaches a new session.
+  ``CLAUDE_CODE_LAUNCHED_BY_SESSION_IDS`` names the sessions a run
   was launched by and ``CLAUDE_CODE_CHILD_NOTES_DIR`` where it leaves notes for
   them; Claude Code's own list of session variables drops both too.
 * ``CLAUDE_PROJECT_DIR``, ``CODEX_THREAD_ID`` and ``CODEX_SESSION_ID`` are where
@@ -25,8 +25,8 @@ environment that belongs to that one session:
 
 Removal is by name, never by allow-list: ``PATH``, ``HOME``, ``AITEAM_*``,
 ``CLAUDE_CONFIG_DIR``, ``CLAUDE_PLUGIN_ROOT`` and the like are configuration the
-API needs. Nor by pattern: names such as ``CLAUDE_CODE_OAUTH_TOKEN`` (the login a
-fleet ``claude`` run may need), ``CLAUDE_CODE_MAX_OUTPUT_TOKENS`` or
+API needs. Nor by pattern: names such as ``CLAUDE_CODE_OAUTH_TOKEN`` (a login, not
+a session), ``CLAUDE_CODE_MAX_OUTPUT_TOKENS`` or
 ``CLAUDE_CODE_MAX_SUBAGENTS_PER_SESSION`` look like session variables and are
 configuration. The names below were checked against Claude Code 2.1.337; a new
 Claude Code release can add session variables this list does not know yet.

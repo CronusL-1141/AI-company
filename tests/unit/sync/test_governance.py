@@ -63,12 +63,9 @@ async def _team_with_agent(repo, path, origin: str, *, status: str = "busy") -> 
 async def test_governance_queries_keep_only_the_listed_origins(node) -> None:
     repo, path = node
     rows = {origin: await _team_with_agent(repo, path, origin) for origin in ("", "air", "mini")}
-    for origin, (team_id, _) in rows.items():
-        run = (await repo.upsert_workflow_run(WorkflowRun(wf_id=f"wf-{origin}", status="running"))).run
+    for origin in rows:
+        run =(await repo.upsert_workflow_run(WorkflowRun(wf_id=f"wf-{origin}", status="running"))).run
         _origin(path, "workflow_runs", run.id, origin)
-        wake = await repo.create_wake_session("sched", f"wake-{origin}", team_id)
-        _origin(path, "wake_sessions", wake.id, origin)
-    _sql(path, "UPDATE wake_sessions SET started_at = ?", LONG_AGO)
 
     def names(items) -> set[str]:
         return {item.name for item in items}
@@ -80,8 +77,6 @@ async def test_governance_queries_keep_only_the_listed_origins(node) -> None:
     assert set(busy) == {rows[""][0], rows["air"][0]}
     runs = await repo.list_workflow_runs(status="running", origins=AIR_EDGE.origins)
     assert {r.wf_id for r in runs} == {"wf-", "wf-air"}
-    assert await repo.cleanup_old_sessions(days=30, origins=AIR_EDGE.origins) == 2
-    assert _sql(path, "SELECT agent_name FROM wake_sessions") == [("wake-mini",)]
 
 
 async def test_a_reaper_skips_shared_steps_unless_it_governs_the_shared_face(node, monkeypatch) -> None:
@@ -92,19 +87,12 @@ async def test_a_reaper_skips_shared_steps_unless_it_governs_the_shared_face(nod
         ran[self._scope] = [name for name, _ in steps]
 
     monkeypatch.setattr(StateReaper, "_run_cycle_steps", record)
-    for scope in (STANDALONE, AIR_CENTER):
+    for scope in (STANDALONE, AIR_CENTER, AIR_EDGE):
         await StateReaper(repo, EventBus(repo=repo), scope=scope)._reap_cycle_for_repo(repo)
-
-    async def claim():
-        return []
-
-    await StateReaper(repo, EventBus(repo=repo), scope=AIR_EDGE, wake_claimer=claim)._reap_cycle_for_repo(repo)
     every = ["meeting_expiry", "stale_teams", "purge_containers", "agent_liveness", "watermark_backfill",
-             "usage_remeasure", "scheduled_tasks", "workflow_ingest"]
+             "usage_remeasure", "workflow_ingest"]
     assert ran[STANDALONE] == ran[AIR_CENTER] == every
-    # An edge claims the wakes of its sessions instead of scheduling them.
-    assert ran[AIR_EDGE] == ["stale_teams", "purge_containers", "agent_liveness", "watermark_backfill",
-                             "usage_remeasure", "wake_claims", "workflow_ingest"]
+    assert ran[AIR_EDGE] == every[1:]
 
 
 @pytest.mark.parametrize(("scope", "closed"), [
@@ -256,55 +244,6 @@ async def test_an_edge_closing_a_stale_team_asks_the_center_to_conclude_its_meet
     assert [call[:2] for call in writer.calls] == [("PUT", f"/api/meetings/{meeting.id}/conclude")]
     assert writer.calls[0][2]["validate_attendance"] is False
     assert _sql(path, "SELECT status FROM meetings WHERE id = ?", meeting.id) == [("active",)]
-
-
-async def _due_wake(repo, path, origin: str) -> str:
-    task = await repo.create_scheduled_task(name=f"wake-{origin or 'legacy'}", interval_seconds=600,
-                                            action_type="wake_agent", action_config={"agent_name": "a"},
-                                            team_id="t", next_run_at=utc_now() - timedelta(minutes=1))
-    _origin(path, "scheduled_tasks", task.id, origin)
-    return task.id
-
-
-async def test_the_center_runs_its_own_wakes_and_leaves_the_others_to_be_claimed(node, monkeypatch) -> None:
-    from aiteam.sync.wakes import Wakes
-
-    repo, path = node
-    wakes = {origin: await _due_wake(repo, path, origin) for origin in ("mini", "air", "", "ipad-1234")}
-    ran: list[str] = []
-
-    async def run(self, task, now, repo=None):
-        ran.append(task.id)
-
-    monkeypatch.setattr(StateReaper, "_execute_scheduled_action", run)
-    center = Wakes(repo, node_id="mini")
-    # Before the center's own pass: the claim must not take the center's wake, nor a third node's.
-    claimed = await center.claim("air")
-    assert sorted(task.id for task in claimed) == sorted([wakes["air"], wakes[""]])
-    assert await center.claim("air") == []  # advanced: claimed once
-    center_scope = GovernanceScope(origins=("mini",), shared=True)
-    await StateReaper(repo, EventBus(repo=repo), scope=center_scope)._check_scheduled_tasks(utc_now(), repo)
-    assert ran == [wakes["mini"]]
-    assert await center.awaiting_claim() == 1  # the third node's, until it claims it
-    assert [task.id for task in await center.claim("ipad-1234")] == [wakes["ipad-1234"]]
-    assert await center.awaiting_claim() == 0
-
-
-async def test_an_edge_runs_the_wakes_it_claimed(node, monkeypatch) -> None:
-    repo, path = node
-    wake = await repo.get_scheduled_task(await _due_wake(repo, path, "air"))
-    ran: list[str] = []
-
-    async def run(self, task, now, repo=None):
-        ran.append(task.id)
-
-    async def claim():
-        return [wake]
-
-    monkeypatch.setattr(StateReaper, "_execute_scheduled_action", run)
-    reaper = StateReaper(repo, EventBus(repo=repo), scope=AIR_EDGE, wake_claimer=claim)
-    await reaper._run_claimed_wakes(utc_now(), repo)
-    assert ran == [wake.id]
 
 
 async def test_the_governance_stub_refuses_what_the_api_refuses(routes) -> None:

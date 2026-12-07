@@ -72,11 +72,8 @@ def env(tmp_path):
     agent = client.post(f"/api/teams/{team['id']}/agents", json={"name": "ag", "role": "worker"}).json()["data"]
     briefing = client.post("/api/leader-briefings", json={"title": "b", "project_id": project["id"]}).json()
     issue = client.post(f"/api/teams/{team['id']}/issues", json={"title": "iss"}).json()
-    job = client.post("/api/scheduler", json={"name": "job", "interval_seconds": 300,
-                                               "action_type": "wake_agent"}).json()
     ids = {"pid": project["id"], "tid": team["id"], "task": task["id"], "mid": meeting["id"],
-           "aid": agent["id"], "bid": briefing["id"], "iid": (issue.get("data") or issue)["id"],
-           "sid": (job.get("data") or job)["id"]}
+           "aid": agent["id"], "bid": briefing["id"], "iid": (issue.get("data") or issue)["id"]}
     yield client, database, ids
     loop.run_until_complete(close_db())
     deps._repository = deps._memory_store = deps._event_bus = deps._manager = deps._hook_translator = None
@@ -149,9 +146,6 @@ SINGLE_LINE = [
     ("report.author", "POST", "/api/reports", lambda v: {"author": v, "topic": "t", "content": "c"}),
     # Beyond the decision's list, same classes (Leader 09-27): names and one-liners.
     ("agent.role", "POST", "/api/teams/{tid}/agents", lambda v: {"name": "role-" + v[3:7], "role": v}),
-    ("scheduler.name", "POST", "/api/scheduler",
-     lambda v: {"name": v, "interval_seconds": 300, "action_type": "wake_agent"}),
-    ("scheduler_update.name", "PUT", "/api/scheduler/{sid}", lambda v: {"name": v}),
 ]
 
 LONG_TEXT = [
@@ -182,9 +176,6 @@ LONG_TEXT = [
     ("phase.description", "POST", "/api/projects/{pid}/phases", lambda v: {"name": "ph", "description": v}),
     ("agent.system_prompt", "POST", "/api/teams/{tid}/agents",
      lambda v: {"name": "sp-" + v[3:7], "role": "worker", "system_prompt": v}),
-    ("scheduler.description", "POST", "/api/scheduler",
-     lambda v: {"name": "j", "interval_seconds": 300, "action_type": "wake_agent", "description": v}),
-    ("scheduler_update.description", "PUT", "/api/scheduler/{sid}", lambda v: {"description": v}),
     ("issue_status.resolution", "PUT", "/api/issues/{iid}/status",
      lambda v: {"status": "investigating", "resolution": v}),
 ]

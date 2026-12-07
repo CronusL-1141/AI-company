@@ -54,7 +54,7 @@ async def main():
 
     app = create_app()
     async with app.router.lifespan_context(app):
-        reaper, natural = deps.get_reaper(), ids.natural_ids_enabled()
+        reaper, natural = deps._reaper, ids.natural_ids_enabled()
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1") as client:
             root = "/work/p-" + str(len(await deps.get_repository().list_projects()))  # one per start

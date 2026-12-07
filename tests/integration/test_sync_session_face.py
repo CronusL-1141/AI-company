@@ -532,12 +532,7 @@ def test_an_edge_without_its_identity_file_keeps_recording_and_queues_its_shared
 # -- review S4: every offline-capable shared write of an edge session --------------------
 
 def _every_shared_write(edge: httpx.Client, cluster: Cluster, team: str, agent: str, tag: str) -> list[tuple]:
-    """Each offline-capable shared-face write route once, from an edge session (aiteam.sync.surface).
-
-    ``PUT /api/scheduler/wake-pause-all`` and ``wake-resume-all`` are left out: they are
-    answered by ``/{task_id}`` (404) before they are reached, a routing fault outside
-    the sync (noted in the review of this stage).
-    """
+    """Each offline-capable shared-face write route once, from an edge session (aiteam.sync.surface)."""
     pid = cluster.project_id
     done: list[tuple] = []
 
@@ -584,9 +579,6 @@ def _every_shared_write(edge: httpx.Client, cluster: Cluster, team: str, agent: 
     invalidated = edge.post("/api/memories/invalidate", json={"content_match": f"second {tag}"}, headers=scope)
     done.append(("POST", "/api/memories/invalidate", invalidated.status_code))
     assert other.status_code == 200 and invalidated.status_code == 200, invalidated.text
-    scheduled = call("POST", "/api/scheduler", {"name": f"tick {tag}", "interval_seconds": 3600,
-                                                "action_type": "wake_agent", "team_id": team})
-    call("PUT", f"/api/scheduler/{scheduled['id']}", {"enabled": False})
     report = edge.post("/api/reports", json={"author": tag, "topic": f"r-{tag}", "content": "body"}, headers=scope)
     done.append(("POST", "/api/reports", report.status_code))
     first = call("POST", "/api/leader-briefings", {"title": f"decide {tag}", "project_id": pid})
@@ -613,7 +605,7 @@ def test_every_offline_capable_shared_write_of_an_edge_session_leaves_one_writer
         cluster.tunnel.cut()
         cluster.wait_detached()
         offline = _every_shared_write(edge, cluster, team, agent, "offline")
-    assert len({(m, p) for m, p, _ in online}) == 32 == len({(m, p) for m, p, _ in offline})
+    assert len({(m, p) for m, p, _ in online}) == 30 == len({(m, p) for m, p, _ in offline})
     cluster.tunnel.open()
     cluster.converge()
     assert cluster.edge.sql("SELECT DISTINCT state FROM sync_outbox") == [("acked",)]
