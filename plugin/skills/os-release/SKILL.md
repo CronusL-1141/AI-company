@@ -516,6 +516,16 @@ gh run view <run-id> -R "$REPO" --log-failed            # 红了看失败用例
 - `cancelled`，或者 macOS 等托管机器容量不足没排上：不算红，由用户重跑（`gh run rerun <run-id> -R "$REPO"`，见执行分工），Leader 等新的结论；
 - 查询本身出错，比如网络问题或限流：Leader 重查，不能当作红，也不能当作绿。
 
+运行结论之外，还要看 load-sensitive 作业的结论。这些作业只跑标了 `load_sensitive` 的已知负载敏感用例（名单在 tests/unit/test_ci_workflows.py 的 `LOAD_SENSITIVE`），失败时整次运行仍是 `success`：
+
+```bash
+gh run view <run-id> -R "$REPO" --json jobs --jq '.jobs[] | select(.name | contains("load-sensitive")) | [.databaseId, .name, .conclusion] | @tsv'
+gh run view -R "$REPO" --job <job-id> --log                                   # 失败作业的完整日志（job id 取上一条第一列）
+gh run download <run-id> -R "$REPO" -p 'junit-load-sensitive-*' -D <空目录>    # 各版本的 JUnit 结果
+```
+
+有作业失败时，按完整日志或 JUnit 逐条确认：失败的都是名单内用例，且失败形态是已知的 hook 客户端超时，即失败信息里是 `timeout_after_send`（hook 的 stderr `post_failed cls=timeout_after_send`，或投递账本断言里的 `('timeout_after_send', None)`），才只把失败用例与运行链接记进对应任务（8a4a7cbf 等），不建补丁任务。其余一律按上面 `failure` 的处置走，包括名单内用例出现别的断言失败、依赖安装失败、收集失败，以及看不出失败原因的情况。
+
 **先让本机跑上新版，再核对。** `/api/health` 回的 `version` 是运行中进程内存里的
 `aiteam.__version__`；第 2 步改的是磁盘上的文件。进程不重启，Dashboard 与健康检查
 看到的永远是上一版，本机 MCP 客户端跑的也仍是旧代码。Leader 用 MCP 工具 `os_restart_api`

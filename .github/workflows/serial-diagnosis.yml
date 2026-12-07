@@ -3,8 +3,9 @@ name: Serial unit tests (diagnosis)
 # Started by hand only. The whole of tests/unit in one process, one file after another,
 # on the Python chosen: tells a failure that comes from files sharing a runner's cores
 # (ci-full.yml runs them in parallel) from one that does not. Dependencies and
-# environment come from scripts/ci_test_env.sh, as in ci-full.yml's job on the same
-# version; only pytest's -n differs.
+# environment come from scripts/ci_test_env.sh, as in ci-full.yml's jobs on the same
+# version. What differs is how pytest runs: -n 0 here, and the whole of tests/unit, where
+# ci-full.yml runs the load_sensitive tests in a job of their own (task 8a4a7cbf).
 on:
   workflow_dispatch:
     inputs:

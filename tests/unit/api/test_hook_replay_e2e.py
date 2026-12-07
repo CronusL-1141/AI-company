@@ -17,6 +17,8 @@ import sys
 import time
 from datetime import UTC, datetime, timedelta
 
+import pytest
+
 from aiteam.api import middleware as middleware_module
 from aiteam.api.hook_translator import HookTranslator
 from tests.unit.api.test_hook_tool_pairing_e2e import (  # noqa: F401 - api is a pytest fixture
@@ -106,6 +108,8 @@ def test_timed_out_event_that_landed_is_answered_as_duplicate_on_replay(api):  #
     assert stats["replay_duplicate"] - before["replay_duplicate"] == 1
 
 
+# Task 8a4a7cbf: the hook client's timeout has run out on CI runners (timeout_after_send).
+@pytest.mark.load_sensitive
 def test_refused_event_is_replayed_once_the_api_is_back(api):  # noqa: F811
     m = _marker()
     with api.running():

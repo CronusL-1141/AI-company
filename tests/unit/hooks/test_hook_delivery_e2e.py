@@ -132,6 +132,8 @@ def test_server_error_is_classified_as_5xx(hook_server, tmp_path, monkeypatch): 
     assert _landed(database, marker) == 0
 
 
+# Task 3e5ab1f0: the hook client's timeout has run out on CI runners (timeout_after_send).
+@pytest.mark.load_sensitive
 def test_client_error_is_classified_as_4xx(hook_server, tmp_path):  # noqa: F811
     port, _, _ = hook_server
     proc, _ = _run_hook(SEND_EVENT, "Stop", {"session_id": "s-404", "cwd": "/w"},

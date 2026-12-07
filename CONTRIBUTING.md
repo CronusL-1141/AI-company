@@ -16,12 +16,12 @@ Python >= 3.11 (3.12 recommended). The Dashboard needs Node >= 20: `cd dashboard
 
 ```bash
 python3 -m pytest tests/              # full unit/integration suite
-python3 -m pytest tests/ -n auto --dist loadfile   # the same suite in parallel, workers sized to the machine (local; CI stays serial)
+python3 -m pytest tests/ -n auto --dist loadfile   # the same suite in parallel, workers sized to the machine
 bash scripts/check_invariants.sh      # machine-checked release invariants (I1-I14)
 cd dashboard && npx eslint src        # frontend lint
 ```
 
-CI runs all three. `check_invariants.sh` is the gate that surprises people - it verifies things like version lockstep and doc numbers against measured reality, so a failing invariant usually means a missed sync step, not a broken build.
+CI runs all three. Tests marked `load_sensitive` run in a CI job of their own whose failure shows but does not fail the run; local runs keep them in the suite. Each has failed on a CI runner only because the hook client got no response within its 1.5-second timeout (`timeout_after_send`); a loaded runner is the likely cause, not yet measured. `check_invariants.sh` is the gate that surprises people - it verifies things like version lockstep and doc numbers against measured reality, so a failing invariant usually means a missed sync step, not a broken build.
 
 ## Two rules that are deliberate (please do not "fix" them)
 

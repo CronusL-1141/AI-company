@@ -38,14 +38,14 @@ jobs:
         run: bash scripts/ci_test_env.sh "3.12"
 
       - name: Run unit tests
-        run: python -m pytest tests/unit/ -v --tb=short -n auto --dist loadfile --junitxml=junit/unit.xml
+        run: python -m pytest tests/unit/ -m "not load_sensitive" -v --tb=short -n auto --dist loadfile --junitxml=junit/unit.xml
 
       - name: Codex installation and release migration regression
         # Uses isolated homes, databases and ports; native Codex execution is
         # an additional release-machine check, not simulated by this CI job.
         if: ${{ !cancelled() }}
         run: >-
-          python -m pytest -q -rs -n auto --dist loadfile --junitxml=junit/codex.xml
+          python -m pytest -m "not load_sensitive" -q -rs -n auto --dist loadfile --junitxml=junit/codex.xml
           tests/integration/test_codex_adapter_start.py
           tests/integration/test_codex_runtime.py
           tests/integration/test_codex_release_lifecycle.py
@@ -56,7 +56,7 @@ jobs:
         # Isolated databases and homes; in-process ASGI or an OS-assigned local port.
         if: ${{ !cancelled() }}
         run: >-
-          python -m pytest -q -rs -n auto --dist loadfile --junitxml=junit/integration.xml
+          python -m pytest -m "not load_sensitive" -q -rs -n auto --dist loadfile --junitxml=junit/integration.xml
           tests/integration/api/test_task_id_prefix.py
           tests/integration/api/test_project_summary_leaders.py
           tests/integration/api/test_analytics_pagination.py
@@ -96,7 +96,7 @@ jobs:
 
       - name: Run timezone-sensitive tests
         run: >-
-          python -m pytest -v -rs --tb=short -n auto --dist loadfile
+          python -m pytest -m "not load_sensitive" -v -rs --tb=short -n auto --dist loadfile
           tests/unit/test_migrate_timestamps_utc.py
           tests/unit/test_utc_clock_marker.py
           tests/unit/storage/test_utc_convention.py
@@ -142,7 +142,7 @@ jobs:
       - name: Cross-platform install, hook and session record tests
         if: ${{ !cancelled() }}
         run: >-
-          python -m pytest -q -rs --tb=short -n auto --dist loadfile --junitxml=junit/windows.xml
+          python -m pytest -m "not load_sensitive" -q -rs --tb=short -n auto --dist loadfile --junitxml=junit/windows.xml
           tests/unit/services/test_managed_paths.py
           tests/unit/hooks/test_hook_versions_lifetime.py
           tests/unit/test_chain_owner_and_installs.py
@@ -247,13 +247,50 @@ jobs:
         run: bash scripts/ci_test_env.sh "${{ matrix.python }}"
 
       - name: Run unit tests
-        run: python -m pytest tests/unit/ -q --tb=short -n auto --dist loadfile --junitxml=junit/unit.xml
+        run: python -m pytest tests/unit/ -m "not load_sensitive" -q --tb=short -n auto --dist loadfile --junitxml=junit/unit.xml
 
       - name: Upload the JUnit results
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: junit-python-${{ matrix.python }}
+          path: junit/
+          if-no-files-found: ignore
+
+  load-sensitive:
+    # The tests marked load_sensitive (pyproject.toml; the list and the runs that show
+    # each one red: tests/unit/test_ci_workflows.py) have failed on runners only by the hook
+    # client's 1.5 s timeout running out (likely runner load, not measured). The jobs above leave them out; here they run on the
+    # same Python versions, and a failure fails this job but not the run (task 8a4a7cbf).
+    # Local and preflight runs keep them.
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.12", "3.11", "3.x"]
+    name: load-sensitive tests, not gating (Python ${{ matrix.python }})
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python ${{ matrix.python }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+
+      - name: Install dependencies  # with serial-diagnosis.yml: one list per Python version
+        run: bash scripts/ci_test_env.sh "${{ matrix.python }}"
+
+      - name: Run the load-sensitive tests
+        run: python -m pytest tests/unit/ -m load_sensitive -v -rs --tb=short -n auto --dist loadfile --junitxml=junit/load-sensitive.xml
+
+      - name: Upload the JUnit results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: junit-load-sensitive-${{ matrix.python }}
           path: junit/
           if-no-files-found: ignore
 

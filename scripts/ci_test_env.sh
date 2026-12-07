@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # The dependencies and environment a CI unit test job runs with, by Python version.
 #
-# ci-full.yml's test and python-matrix jobs and serial-diagnosis.yml all install through
-# this file, so a serial run on a version differs from the parallel job on that version
-# only in pytest's -n. Usage (in a job, after actions/setup-python):
+# ci-full.yml's test, python-matrix and load-sensitive jobs and serial-diagnosis.yml all
+# install through this file, so a serial run on a version differs from the parallel jobs
+# on that version only in how pytest runs: -n, and the parallel jobs' split of the
+# load_sensitive tests into a job of their own. Usage (in a job, after actions/setup-python):
 #   bash scripts/ci_test_env.sh <python-version as the job gave it>
 set -euo pipefail
 
