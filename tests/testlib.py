@@ -5,10 +5,12 @@ from __future__ import annotations
 import asyncio
 import io
 import json
+import os
 import re
 import subprocess
 import sys
 import threading
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -170,6 +172,43 @@ HOST_LOCATION_ENV = ("CLAUDE_CONFIG_DIR", "CODEX_HOME", "AITEAM_DATA_DIR")
 
 
 # ============================================================
+# The caller's environment - what tests/conftest.py keeps from
+# the tests, beyond the host locations and session variables.
+# These lists are test-only: they are not session variables, so
+# neither aiteam.session_env nor tests/scrubbed-env-names.txt has them.
+# ============================================================
+
+#: XDG base directories win over the redirected HOME (hook_core's state directory, the
+#: release-check cache), so a caller's would take tests to the caller's real state and cache.
+XDG_BASE_DIRS = ("XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME")
+
+#: AITEAM_* names the suite reads from its caller on purpose, kept: opt-ins named AITEAM_TEST_*,
+#: CI's demand that the sdist backend be installed, where external-exec tests leave evidence.
+TEST_INPUT_PREFIX = "AITEAM_TEST_"
+TEST_INPUTS = frozenset({"AITEAM_REQUIRE_HATCHLING", "AITEAM_EXTERNAL_EVIDENCE_DIR"})
+
+#: What a scheduler hands the test runner itself: its options and plugins, testlock's run and
+#: slots, the remote runner's settings. CI is not among them: tests read it on purpose.
+RUNNER_ENV = ("PYTEST_ADDOPTS", "PYTEST_PLUGINS")
+RUNNER_ENV_PREFIXES = ("TESTLOCK_", "RT_")
+
+
+def inherited_settings(names) -> list[str]:
+    """Of ``names``, the caller's settings of the code under test: XDG base directories and AITEAM_*
+    except the test inputs. tests/conftest.py drops them before the first aiteam import; a test
+    that needs one sets it itself."""
+    return sorted(name for name in names if name in XDG_BASE_DIRS or (
+        name.startswith("AITEAM_") and not name.startswith(TEST_INPUT_PREFIX) and name not in TEST_INPUTS))
+
+
+def runner_variables(names) -> list[str]:
+    """Of ``names``, the scheduler's variables for the runner. xdist workers and testlock's slot plugin
+    read them at start-up, so tests/conftest.py leaves them through loading and hides them only while
+    each test runs, from the test and every process it starts."""
+    return sorted(name for name in names if name in RUNNER_ENV or name.startswith(RUNNER_ENV_PREFIXES))
+
+
+# ============================================================
 # Launching-session environment - shared by every test that
 # proves a launched process does not inherit it.
 # ============================================================
@@ -226,3 +265,65 @@ def initial_env_names(pid: int) -> set[str]:
     raw = Path(f"/proc/{pid}/environ").read_bytes()
     return {entry.split(b"=", 1)[0].decode() for entry in raw.split(b"\0") if b"=" in entry}
 
+
+
+def python_launcher(path: Path) -> Path:
+    """Make ``path`` an executable that runs this interpreter, for a program that is told which
+    python to run. Not a symlink: a venv's interpreter reached through a link elsewhere no longer
+    finds its venv, nor the packages in it (the remote test boxes run from a venv)."""
+    path.write_text(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n', encoding="utf-8")
+    path.chmod(0o755)
+    return path
+
+
+# ============================================================
+# Processes released at one instant - shared by the concurrency
+# tests that need every process racing at once.
+# ============================================================
+
+#: How long ``release_together`` waits for every process to park on the gate.
+PARK_TIMEOUT_S = 60
+
+#: The child's half of ``release_together``, put before the child's own program:
+#: ``park_on_gate(gate)`` says the process is ready (its imports done), then waits for the
+#: gate. A gate that never opens ends the process (exit 3) rather than let it outlive the parent.
+PARK_ON_GATE = f'''
+import os, sys, time
+
+
+def park_on_gate(gate):
+    open(os.path.join(gate + ".ready", str(os.getpid())), "x").close()
+    deadline = time.monotonic() + {2 * PARK_TIMEOUT_S}
+    while not os.path.exists(gate):
+        if time.monotonic() > deadline:
+            sys.exit(3)
+        time.sleep(0.001)
+'''
+
+
+def release_together(commands: list[list[str]], gate: Path, env: dict[str, str]) -> list[int]:
+    """Start every command, wait until each has parked on ``gate`` (PARK_ON_GATE), open the gate,
+    and return the exit codes. Every process is reaped on every path.
+
+    The race starts only once all of them are ready, however slowly a loaded machine starts them;
+    a fixed pause opened the gate on whichever had made it by then.
+    """
+    ready = Path(f"{gate}.ready")
+    ready.mkdir()
+    procs: list[subprocess.Popen] = []
+    try:
+        for command in commands:
+            procs.append(subprocess.Popen(command, env=env))
+        deadline = time.monotonic() + PARK_TIMEOUT_S
+        while (parked := len(os.listdir(ready))) < len(procs):
+            gone = [proc.returncode for proc in procs if proc.poll() is not None]
+            assert not gone, f"{len(gone)} exited before the gate opened: {gone}"
+            assert time.monotonic() < deadline, f"{parked} of {len(procs)} parked in {PARK_TIMEOUT_S}s"
+            time.sleep(0.005)
+        gate.touch()
+        return [proc.wait(60) for proc in procs]
+    finally:
+        for proc in procs:
+            if proc.poll() is None:
+                proc.kill()
+            proc.wait()

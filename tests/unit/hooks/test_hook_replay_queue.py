@@ -10,7 +10,6 @@ import importlib.util
 import json
 import os
 import socket
-import subprocess
 import sys
 import threading
 import time
@@ -20,7 +19,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
-from testlib import serve_in_background
+from testlib import PARK_ON_GATE, release_together, serve_in_background
 
 ROOT = Path(__file__).resolve().parents[3]
 HOOKS_DIR = ROOT / "plugin" / "hooks"
@@ -421,17 +420,13 @@ def test_the_drain_stays_within_its_time_budget(home, server):
 WRITERS = 48  # enough processes to crush a dev machine, per the repo's concurrency rule
 RECORDS = 150
 
-_DRAINER = """
-import importlib.util, os, sys, time
+_DRAINER = PARK_ON_GATE + """
+import importlib.util
 spec = importlib.util.spec_from_file_location("hook_delivery", sys.argv[1])
 module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
 gate, url = sys.argv[2], sys.argv[3]
-deadline = time.monotonic() + 10  # never outlive a parent that died before opening the gate
-while not os.path.exists(gate):
-    if time.monotonic() > deadline:
-        sys.exit(3)
-    time.sleep(0.001)
+park_on_gate(gate)
 new = os.path.join(module.spool_dir(), "new")
 stop = time.monotonic() + 20
 while os.listdir(new) and time.monotonic() < stop:
@@ -445,22 +440,10 @@ def test_48_processes_draining_at_once_deliver_each_record_exactly_once(home, se
                     "refused")
     assert len(_queue(home)) == RECORDS
     gate = tmp_path / "go"
-    env = {**os.environ, "HOME": str(home)}
-    procs: list[subprocess.Popen] = []
-    try:
-        for _ in range(WRITERS):
-            procs.append(subprocess.Popen(
-                [sys.executable, "-c", _DRAINER, str(HOOKS_DIR / "hook_delivery.py"), str(gate), server],
-                env=env,
-            ))
-        time.sleep(1.5)  # let every drainer import and park on the gate
-        gate.touch()
-        codes = [proc.wait(60) for proc in procs]
-    finally:
-        for proc in procs:  # reap on every path, including a failure before the gate opened
-            if proc.poll() is None:
-                proc.kill()
-            proc.wait()
+    codes = release_together(
+        [[sys.executable, "-c", _DRAINER, str(HOOKS_DIR / "hook_delivery.py"), str(gate), server]] * WRITERS,
+        gate, env={**os.environ, "HOME": str(home)},
+    )
     assert codes == [0] * WRITERS
     # Under this load a redelivery can time out and be retried: the same record then
     # arrives again with the next attempt number (the server dedupes it). What must

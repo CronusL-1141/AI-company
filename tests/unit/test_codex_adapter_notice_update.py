@@ -11,6 +11,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from testlib import python_launcher
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -242,8 +243,7 @@ def test_update_preserves_hooks_only_receipt_and_custom_registration(adapter, re
 
 def test_full_update_preserves_python_url_runtime_and_foreign_config(adapter, repo, tmp_path, monkeypatch):
     home = tmp_path / "home/.codex"
-    python = tmp_path / "same python"
-    python.symlink_to(sys.executable)
+    python = python_launcher(tmp_path / "same python")
     runtime = tmp_path / "my runtime"
     adapter.install(repo, home, python, dry_run=False, api_url="http://127.0.0.1:49153", runtime_dir=runtime)
     config = home / "config.toml"
@@ -510,8 +510,7 @@ def test_upgrade_rejects_dirty_repo_without_running_mutations(adapter, repo, tmp
 @pytest.mark.parametrize("hooks_only", [True, False], ids=["hooks-only", "full-mcp"])
 def test_upgrade_orders_stub_commands_and_preserves_receipt(adapter, repo, tmp_path, monkeypatch, hooks_only):
     home = tmp_path / "home/.codex"
-    python = tmp_path / "selected-python"
-    python.symlink_to(sys.executable)
+    python = python_launcher(tmp_path / "selected-python")
     runtime = tmp_path / "runtime"
     adapter.install(repo, home, python, dry_run=False, hooks_only=hooks_only,
                     api_url="http://127.0.0.1:49153", runtime_dir=runtime)

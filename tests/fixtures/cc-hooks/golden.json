@@ -1,9 +1,9 @@
 {
  "generator": {
   "script": "scripts/compute_cc_hook_golden.py",
-  "sha256": "1eefae22238ca7b2abbcdcf57c62e98cbc91c95551530ccd25cbc65a588c212a"
+  "sha256": "006a0656192827607f726e6b4ba6384cfc9cd3b880437ea22bc682935f12d812"
  },
- "manifest_sha256": "03fb5266edb7d7e15c066847fe50b8bd15ceecf40c00216219d3b9a3fb7eac92",
+ "manifest_sha256": "02781fb27b2c1933556f7433a33efb1df86735a459f0929f90528aa14cff841e",
  "corpus_rows": 34,
  "bodies": [
   {

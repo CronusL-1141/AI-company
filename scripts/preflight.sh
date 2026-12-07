@@ -53,14 +53,15 @@ fi
 # 3. 红线不变量机检（hook 双副本/版本锁步/双 dist/dist 时效/venv）
 run "红线机检" bash scripts/check_invariants.sh
 
-# 4. 单测（对齐 CI：pytest tests/unit/）— --fast 时跳过
+# 4. 单测（对齐 CI：pytest tests/unit/ -n auto --dist loadfile）— --fast 时跳过
+#    只区分并行引起的失败时才串行跑：手动触发的 serial-diagnosis workflow（-n 0）。
 if [[ "$FAST" == "0" ]]; then
-  run "单测 (tests/unit/)" python3 -m pytest tests/unit/ -q
+  run "单测 (tests/unit/)" python3 -m pytest tests/unit/ -q -n auto --dist loadfile
   # Cross-version fixtures use a published Git object, temporary HOME/DB and
   # real child processes. This catches installed-copy and runtime drift that
   # source-only unit tests cannot detect. Native Codex checks need an explicit
   # AITEAM_TEST_CODEX_BINARY; report their skip rather than implying acceptance.
-  run "Codex 安装/更新/数据库迁移与运行恢复" python3 -m pytest -q -rs \
+  run "Codex 安装/更新/数据库迁移与运行恢复" python3 -m pytest -q -rs -n auto --dist loadfile \
     tests/integration/test_codex_adapter_start.py \
     tests/integration/test_codex_runtime.py \
     tests/integration/test_codex_release_lifecycle.py \

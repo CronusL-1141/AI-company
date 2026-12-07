@@ -8,7 +8,8 @@ test_check_codex_installed_hooks.py) for the release lifecycle step and /os-doct
 The I28 section of the real check_invariants.sh is cut out and run with the real
 helpers and verdict, so its relation to the exit code is tested without depending
 on every other invariant being green. One run of the whole script then proves the
-section is wired into it. Neither mocks the reconciler.
+section is wired into it; there only I28's reconciler runs, every other check's
+python3 exits at once (running them all took minutes). Neither mocks the reconciler.
 """
 
 from __future__ import annotations
@@ -48,24 +49,26 @@ def _codex_home(tmp_path: Path, state: str) -> Path:
     return home
 
 
-def _env(tmp_path: Path, home: Path, *, crash: bool = False) -> dict:
-    # check_invariants.sh invokes python3; pin it to this test interpreter even
-    # on macOS, whose /usr/bin/python3 may be too old for the repository.
+# What the python3 below does for a call: run this interpreter (by its own path, so a venv's
+# still finds its packages), or crash as a broken reconciler would.
+REAL = f'exec "{sys.executable}" "$@"'
+CRASH = 'echo "Traceback (most recent call last):" >&2; exit 1'
+
+
+def _env(tmp_path: Path, home: Path, *, reconciler: str = REAL, others: str = REAL) -> dict:
+    """check_invariants.sh's environment, its python3 pinned to this test interpreter (macOS's
+    /usr/bin/python3 may be too old for the repository): ``reconciler`` is what python3 does for
+    I28's check_codex_installed_hooks.py, ``others`` for every other call."""
     bindir = tmp_path / "bin"
     bindir.mkdir()
     python3 = bindir / "python3"
-    if crash:
-        python3.write_text(
-            "#!/bin/sh\n"
-            'case "$1" in *check_codex_installed_hooks.py)\n'
-            '  echo "Traceback (most recent call last):" >&2; exit 1;;\n'
-            "esac\n"
-            f'exec "{sys.executable}" "$@"\n',
-            encoding="utf-8",
-        )
-        python3.chmod(0o755)
-    else:
-        python3.symlink_to(sys.executable)
+    python3.write_text(
+        "#!/bin/sh\n"
+        f'case "$1" in *check_codex_installed_hooks.py) {reconciler};; esac\n'
+        f"{others}\n",
+        encoding="utf-8",
+    )
+    python3.chmod(0o755)
     return dict(os.environ, CODEX_HOME=str(home), AITEAM_DB_PATH=str(tmp_path / "no-such.db"),
                 PATH=str(bindir) + os.pathsep + os.environ["PATH"])
 
@@ -78,7 +81,7 @@ def _snapshot(tmp_path: Path) -> dict[str, bytes]:
 @pytest.mark.parametrize("state", ["absent", "same", "drift", "crash"])
 def test_i28_section_warns_on_drift_and_fails_only_when_the_check_breaks(tmp_path: Path, state: str) -> None:
     home = _codex_home(tmp_path, "same" if state == "crash" else state)
-    env = _env(tmp_path, home, crash=state == "crash")
+    env = _env(tmp_path, home, reconciler=CRASH if state == "crash" else REAL)
     harness = tmp_path / "i28.sh"
     harness.write_text(_i28_harness(), encoding="utf-8")
     before = _snapshot(tmp_path)
@@ -105,10 +108,10 @@ def test_i28_section_warns_on_drift_and_fails_only_when_the_check_breaks(tmp_pat
 
 def test_total_check_reports_drift_as_a_warning_not_a_failure(tmp_path: Path) -> None:
     home = _codex_home(tmp_path, "drift")
-    env = _env(tmp_path, home)
+    env = _env(tmp_path, home, others="exit 0")
     before = _snapshot(tmp_path)
     result = subprocess.run(["bash", str(INVARIANTS)], cwd=ROOT, env=env,
-                            capture_output=True, text=True, timeout=240)
+                            capture_output=True, text=True, timeout=60)
     output = result.stdout + result.stderr
     lines = output.splitlines()
     start = next(i for i, line in enumerate(lines) if "[I28]" in line)
@@ -116,7 +119,9 @@ def test_total_check_reports_drift_as_a_warning_not_a_failure(tmp_path: Path) ->
     section = "\n".join(lines[start:end])
     assert lines[start].startswith("⚠️  [I28]"), section
     assert "漂移 1" in section and "send_event_codex.py" in section
-    # Other invariants may be red on a working tree; I28 must not be the reason.
+    # The other checks ran without their interpreter, so their verdicts say nothing; I28 must not
+    # be among the reasons for the script's, and the script must get as far as giving one.
     others = [line for line in lines if line.startswith("❌ [") and not line.startswith("❌ [I28]")]
     assert (result.returncode != 0) == bool(others), output
+    assert lines[-1].startswith("结论: "), output
     assert _snapshot(tmp_path) == before

@@ -24,7 +24,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 import pytest
-from testlib import serve_in_background, use_home
+from testlib import PARK_ON_GATE, release_together, serve_in_background, use_home
 
 ROOT = Path(__file__).resolve().parents[3]
 HOOKS_DIR = ROOT / "plugin" / "hooks"
@@ -226,17 +226,13 @@ def test_without_a_data_directory_nothing_is_created(tmp_path, monkeypatch):
 WRITERS = 48  # enough processes to crush a dev machine, per the repo's concurrency rule
 LINES_PER_WRITER = 200
 
-_WRITER = """
-import importlib.util, os, sys, time
+_WRITER = PARK_ON_GATE + """
+import importlib.util
 spec = importlib.util.spec_from_file_location("hook_delivery", sys.argv[1])
 module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
 gate, index, count = sys.argv[2], sys.argv[3], int(sys.argv[4])
-deadline = time.monotonic() + 10  # never outlive a parent that died before opening the gate
-while not os.path.exists(gate):
-    if time.monotonic() > deadline:
-        sys.exit(3)
-    time.sleep(0.001)
+park_on_gate(gate)
 for n in range(count):
     module._record({"t": "2026-01-01T00:00:00+00:00", "ev": "PreToolUse", "cls": "refused",
                     "status": None, "ms": n, "sid": "writer-" + index, "keyed": True})
@@ -245,26 +241,12 @@ for n in range(count):
 
 def test_concurrent_writers_lose_and_garble_no_line(home, tmp_path):
     """48 processes append 200 lines each at once: every line arrives whole, none lost."""
-    import subprocess
-
     gate = tmp_path / "go"
-    env = {**os.environ, "HOME": str(home)}
-    procs: list[subprocess.Popen] = []
-    try:
-        for i in range(WRITERS):
-            procs.append(subprocess.Popen(
-                [sys.executable, "-c", _WRITER, str(HOOKS_DIR / "hook_delivery.py"), str(gate),
-                 str(i), str(LINES_PER_WRITER)],
-                env=env,
-            ))
-        time.sleep(1.5)  # let every writer import and park on the gate
-        gate.touch()
-        codes = [proc.wait(60) for proc in procs]
-    finally:
-        for proc in procs:  # reap on every path, including a failure before the gate opened
-            if proc.poll() is None:
-                proc.kill()
-            proc.wait()
+    codes = release_together(
+        [[sys.executable, "-c", _WRITER, str(HOOKS_DIR / "hook_delivery.py"), str(gate), str(i),
+          str(LINES_PER_WRITER)] for i in range(WRITERS)],
+        gate, env={**os.environ, "HOME": str(home)},
+    )
     assert codes == [0] * WRITERS
     # ~1.3 MB in total, so the ledger rotates once mid-burst: count both generations.
     directory = _ledger_dir(home)

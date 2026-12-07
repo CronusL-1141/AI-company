@@ -1169,8 +1169,6 @@ VERSION_LITERAL = re.compile(r"\b\d+\.\d+\.\d+(?:-[A-Za-z0-9.]+)?\b")
 
 def surface_constant(name: str) -> str | None:
     """surface.py 里登记的版本常量，允许带类型注解写法。"""
-    if not SURFACE.exists():
-        return None
     hit = re.search(rf'^{name}\s*(?::[^=]+)?=\s*"([^"]+)"',
                     SURFACE.read_text(encoding="utf-8"), re.MULTILINE)
     return hit.group(1) if hit else None
@@ -1205,7 +1203,6 @@ def test_golden_carries_no_stray_version_literal():
     assert stray == [], f"golden 里有未登记的版本字面量：{stray}（登记面见 {SURFACE.name} 与总体 pin）"
 
 
-@pytest.mark.skipif(not SURFACE.exists(), reason="plugin/harness/codex/surface.py 尚未落地")
 def test_codex_version_constants_are_registered():
     """R8(b)：版本常量必须写在 surface.py 里，且没有版本号越过已知上界。
 

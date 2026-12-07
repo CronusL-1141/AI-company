@@ -1,4 +1,9 @@
-"""Run the real document checker against bilingual INSTALL count mutations."""
+"""Run the real document checker against bilingual INSTALL count mutations.
+
+The mutations run the checker's comparison against its measurements taken once
+(test_readme_rule_count explains the split); the configured-subset case runs the
+whole checker, end to end.
+"""
 
 from __future__ import annotations
 
@@ -6,7 +11,8 @@ import re
 
 import pytest
 
-from .test_readme_rule_count import _run
+from .test_readme_rule_count import _compare, _run
+from .test_readme_rule_count import measured as measured
 from .test_readme_rule_count import scratch_repo as scratch_repo
 
 ANCHOR = "<!-- install:mcp-tool-count -->"
@@ -25,7 +31,7 @@ def test_install_full_count_is_independent_of_configured_subset(scratch_repo, mo
     "mutation",
     ["wrong-count", "missing-anchor", "missing-count", "duplicate-anchor"],
 )
-def test_install_count_drift_fails_real_checker(scratch_repo, name, mutation):
+def test_install_count_drift_fails_real_checker(scratch_repo, measured, name, mutation):
     path = scratch_repo / name
     text = path.read_text(encoding="utf-8")
     lines = [line for line in text.splitlines() if ANCHOR in line]
@@ -42,7 +48,7 @@ def test_install_count_drift_fails_real_checker(scratch_repo, name, mutation):
     assert replacement != original
     path.write_text(text.replace(original, replacement, 1), encoding="utf-8")
 
-    proc = _run(scratch_repo)
+    proc = _compare(scratch_repo, measured)
     assert proc.returncode == 1, proc.stdout + proc.stderr
     assert f"{name}:" in proc.stdout
     assert "安装工具数声明" in proc.stdout

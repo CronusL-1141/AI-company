@@ -12,7 +12,11 @@ import sys
 import tempfile
 from pathlib import Path
 
-from testlib import HOST_LOCATION_ENV  # standard library only: no aiteam import yet
+from testlib import (  # standard library only: no aiteam import yet
+    HOST_LOCATION_ENV,
+    inherited_settings,
+    runner_variables,
+)
 
 
 # Session-wide isolation from the real OS data directory. This must run before
@@ -57,6 +61,10 @@ _session_env_spec = importlib.util.spec_from_file_location(
 _session_env = importlib.util.module_from_spec(_session_env_spec)
 _session_env_spec.loader.exec_module(_session_env)
 _session_env.scrub_process_env()
+# The caller's XDG base directories (they win over the redirected HOME) and AITEAM_* settings go
+# the same way; the runner's own variables stay until each test runs (_hide_runner_variables).
+for _name in inherited_settings(os.environ):
+    del os.environ[_name]
 # Modules this process loads from the source tree (by import or by path) leave no bytecode
 # beside them: the tree under test is only read. Child processes that run hooks from a
 # temporary install still compile there, as the hosts do.
@@ -159,6 +167,14 @@ from aiteam.storage.repository import StorageRepository  # noqa: E402
 def isolation_refusals() -> list[str]:
     """The guard's record of refused accesses, for a test that provokes one on purpose and takes it back."""
     return _real_data_violations
+
+
+@pytest.fixture(autouse=True)
+def _hide_runner_variables(monkeypatch):
+    """The scheduler's variables for the runner (testlib.runner_variables) are gone while the test
+    runs, so neither the test nor a process it starts (a pytest of its own) acts on them."""
+    for name in runner_variables(os.environ):
+        monkeypatch.delenv(name)
 
 
 @pytest.fixture(autouse=True)
