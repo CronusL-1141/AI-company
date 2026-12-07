@@ -121,6 +121,8 @@ export PIP_BREAK_SYSTEM_PACKAGES=1
 
 before running the install (Track B) or the first-launch auto-install (Track A). Do **not** work around this by installing into a venv.
 
+Without it, a Track A first launch on such an interpreter shows `[AI Team OS] Dependency install failed: system Python blocks pip (PEP 668)` (notice E05), and the auto-install does not retry for 24 hours. After exporting the variable, install by hand with the interpreter the plugin uses, `<python> -m pip install --upgrade git+https://github.com/CronusL-1141/AI-company.git`, then restart Claude Code.
+
 ---
 
 ## Verification

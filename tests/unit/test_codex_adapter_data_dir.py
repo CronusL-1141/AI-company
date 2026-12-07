@@ -16,6 +16,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from testlib import use_home
 
 from aiteam import data_dir_migration as mig
 
@@ -32,7 +33,7 @@ def adapter(tmp_path, monkeypatch):
     with sqlite3.connect(legacy / "aiteam.db") as connection:
         connection.execute("CREATE TABLE tasks (id TEXT)")
     connection.close()
-    monkeypatch.setenv("HOME", str(home))
+    use_home(monkeypatch, home)
     monkeypatch.setenv("CODEX_HOME", str(home / ".codex"))
     monkeypatch.setenv("AITEAM_API_URL", "http://127.0.0.1:9")
     monkeypatch.delenv("AITEAM_DATA_DIR", raising=False)
@@ -86,3 +87,69 @@ def test_json_paths_and_the_opt_out_never_move_data(adapter, capsys, extra):
         json.loads(capsys.readouterr().out)  # stdout stays one JSON document
     else:
         assert "migration" not in _records(adapter.legacy)[-1]
+
+
+def _planned_records(out: str) -> dict[str, Path]:
+    """The install registries a dry run lists, by the outcome each line is for ("" without a migration)."""
+    lines = out.splitlines()
+    plans = {}
+    for index, line in enumerate(lines):
+        if line.startswith("append ") and line.endswith("installs.json"):
+            note = lines[index + 1]
+            outcome = "moved" if "迁移成功" in note else "kept" if "迁移不成" in note else ""
+            plans[outcome] = Path(line.removeprefix("append "))
+    return plans
+
+
+def _moving_migration(legacy: Path, target: Path):
+    """A migration double that succeeds the way production leaves the disk: the data now at the target."""
+    def migrate(*, apply: bool = False, **_kwargs) -> mig.MigrationResult:
+        gates = [mig.GateResult(gate, name, "pass") for gate, name in enumerate(
+            ("two_sides", "lock", "stop_api", "db_holders", "wal", "move", "postcheck"), start=1)]
+        if apply:
+            legacy.rename(target)
+        return mig.MigrationResult(action="apply" if apply else "dry_run", ok=True, reason=None,
+                                   legacy_dir=str(legacy), target_dir=str(target), gates=gates,
+                                   migrated_at="2026-12-06T00:00:00Z" if apply else None)
+    return migrate
+
+
+@pytest.mark.parametrize("moved", [False, True], ids=["migration-fails", "migration-succeeds"])
+def test_dry_run_names_the_registry_for_either_migration_outcome(adapter, monkeypatch, capsys, moved):
+    """Both possible registries are listed in full; the real update then writes the one for its outcome."""
+    target = Path(adapter.codex_home).parent / ".aiteam"
+    if moved:
+        monkeypatch.setattr(mig, "migrate", _moving_migration(adapter.legacy, target))
+    registry = adapter.legacy / "installs.json"
+    before = registry.read_bytes() if registry.exists() else None
+    assert adapter.main(["update", "--codex-home", str(adapter.codex_home), "--dry-run"]) == 0
+    plans = _planned_records(capsys.readouterr().out)
+    assert plans == {"kept": registry, "moved": target / "installs.json"}
+    assert (registry.read_bytes() if registry.exists() else None) == before
+    assert adapter.main(["update", "--codex-home", str(adapter.codex_home)]) == 0
+    written = plans["moved" if moved else "kept"]
+    assert json.loads(written.read_text(encoding="utf-8"))[-1]["config_dir"] == str(adapter.codex_home)
+
+
+def test_dry_runs_against_an_isolated_data_dir_leave_its_registry_alone(adapter, tmp_path, monkeypatch, capsys):
+    isolated = tmp_path / "isolated-data"
+    isolated.mkdir()
+    (isolated / "installs.json").write_text("[]", encoding="utf-8")
+    monkeypatch.setenv("AITEAM_DATA_DIR", str(isolated))
+    assert adapter.main(["update", "--codex-home", str(adapter.codex_home), "--dry-run"]) == 0
+    assert adapter.main(["install", "--codex-home", str(adapter.codex_home), "--dry-run"]) == 0
+    out = capsys.readouterr().out
+    assert _planned_records(out) == {"": isolated / "installs.json"} and f"data dir {isolated}" in out
+    assert (isolated / "installs.json").read_text(encoding="utf-8") == "[]"
+
+
+def test_install_preview_says_an_explicit_data_dir_is_created_on_its_own(adapter, tmp_path, monkeypatch, capsys):
+    """AITEAM_DATA_DIR is created whether or not data exists elsewhere (create_data_dir_if_absent)."""
+    explicit = tmp_path / "explicit-data"
+    monkeypatch.setenv("AITEAM_DATA_DIR", str(explicit))
+    assert adapter.main(["install", "--codex-home", str(adapter.codex_home), "--dry-run"]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    note = lines[lines.index(f"data dir {explicit}") + 1]
+    assert "AITEAM_DATA_DIR" in note and "新建" in note and not explicit.exists()
+    assert adapter.main(["install", "--codex-home", str(adapter.codex_home)]) == 0
+    assert explicit.is_dir()

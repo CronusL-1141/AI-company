@@ -26,7 +26,7 @@ observer 目录 `<Codex home>/hooks/ai-team-os-observer/` 是版本目录布局�
 
 ## 验收
 
-临时 CODEX_HOME 验证完整运行依赖、自定义 reader/project 参数、混合第三方组索引、修改文件保护、失败回滚。隔离 HOME/临时 DB/随机端口运行真实 HTTP initialize，验证重复 start 复用、端口冲突和 helper readiness。原生 Codex 临时会话验证完整新装后的 116 工具发现、实际 health/project_list 调用、跨请求项目读取、更新后重连和卸载后不再加载 OS MCP，均不发送模型 turn。Hook 仅验证完整安装及新 Python 子进程执行；未填充信任记录，尚未证明宿主授信后自动触发、事件持久化及 Dashboard 链路。首次使用者仍须在 CLI/TUI 或 Desktop 钩子界面审阅授信。
+临时 CODEX_HOME 验证完整运行依赖、自定义 reader/project 参数、混合第三方组索引、修改文件保护、失败回滚。隔离 HOME/临时 DB/随机端口运行真实 HTTP initialize，验证重复 start 复用、端口冲突和 helper readiness。原生 Codex 临时会话验证完整新装后的全部工具发现、实际 health/project_list 调用、跨请求项目读取、更新后重连和卸载后不再加载 OS MCP，均不发送模型 turn。Hook 仅验证完整安装及新 Python 子进程执行；未填充信任记录，尚未证明宿主授信后自动触发、事件持久化及 Dashboard 链路。首次使用者仍须在 CLI/TUI 或 Desktop 钩子界面审阅授信。
 
 ## 2026-09 发布生命周期验收补齐
 
@@ -36,6 +36,6 @@ observer 目录 `<Codex home>/hooks/ai-team-os-observer/` 是版本目录布局�
 
 归属只看安装回执（维护者 2026-11-30 裁定，任务 0daeae48，见 `docs/agent-templates-v2-design.md` §10.4 B「Codex 归属与注册」）：没有回执或回执不可用时，与发布版同字节的副本也按用户的保留，更新整批拒绝并说明怎么接管（移走旧副本后再 update，或经对话授权的预览确认后先备份再覆盖）。此前按随包的发布摘要清单与发布 tag 认领无回执旧安装，这一做法与清单一并删除；v1.13.1 手动接入、之后从未更新的安装因此会被整批拒绝。注册按 observer 目录的命令签名识别，撤注册不依赖回执。测试从 v1.13.1 的 git tag 取旧文件与清单，不能用当前副本伪装旧版。
 
-更新 hook 副本会在下一次 hook 子进程启动生效；已载入 API 模块的进程不会热替换。更新结束明确提示在合适时机停止所拥有 runtime 并重新连接，安装器不停止共享服务。验收必须跨进程检查新装 MCP 116 工具发现与真实调用、旧版迁移、失败回滚、幂等以及卸载后数据/认证/第三方配置保留。原生 Codex 新会话不发送模型 turn；hook 授信仍由用户宿主管理界面完成，不自动填写信任记录。
+更新 hook 副本会在下一次 hook 子进程启动生效；已载入 API 模块的进程不会热替换。更新结束明确提示在合适时机停止所拥有 runtime 并重新连接，安装器不停止共享服务。验收必须跨进程检查新装 MCP 全部工具发现与真实调用、旧版迁移、失败回滚、幂等以及卸载后数据/认证/第三方配置保留。原生 Codex 新会话不发送模型 turn；hook 授信仍由用户宿主管理界面完成，不自动填写信任记录。
 
-`--hooks-only` 保留此前单独管理 Hook 的路径：install/update/status 不读取或修改 MCP 配置，已有 stdio 用户无需改用 HTTP 即可升级副本。完整模式不会自动改换 stdio 连接。发布 ZIP 的无 `.git` 新装与 v1.13.1 无元信息升级单独验收，内置旧摘要逐项对真实发布 blob 校验；Git 仅用于补充历史识别，不是正常安装/更新的必需运行依赖。
+`--hooks-only` 保留此前单独管理 Hook 的路径：install/update/status 不读取或修改 MCP 配置，已有 stdio 用户无需改用 HTTP 即可升级副本。完整模式不会自动改换 stdio 连接。发布 ZIP 的无 `.git` 新装单独验收；v1.13.1 无回执的旧安装按上文归属规则整批拒绝并说明接管办法。Git 不是 install/update 的必需运行依赖：Git 可用时两者会读源码树的分支与提交，写进安装回执（不在 master 分支时预览给出提醒），读不到就留空；upgrade 拉取源码需要 Git。

@@ -100,6 +100,38 @@ check_invariants 里的 I28 只警告（用户 2026-10-16 裁定，任务 00a774
 领先于安装），这里是它的严格版。输出 `[WARN] 本机没有 Codex 侧已安装副本` 表示这台机器没装
 Codex 适配器，验收记录里要写明「未验 Codex 装机面」，不能当作通过。
 
+把适配器装进隔离 Codex 目录再对账时（`codex_adapter.py install/update --codex-home <临时目录>`），
+数据目录也要显式隔离，否则 update 的安装登记会写进真实数据目录的 `installs.json`（v1.18.1
+实录多出一条指向临时目录的记录）。只换 `HOME` 不够：环境里继承来的 `AITEAM_DATA_DIR` 优先于
+`HOME`，Windows 上 `~` 又由 `USERPROFILE` 决定、不看 `HOME`。所以在子 shell 里把
+`AITEAM_DATA_DIR` 指到临时目录（不改调用方的环境）；空白的 Codex 目录里还没有 MCP 地址，
+首装显式传一个隔离的本机 `--api-url`（不要指向在跑的 API），update 从首装写下的配置读它。
+install 与 update 都先跑 `--dry-run`，由脚本核对预览里的数据目录与 `installs.json` 都在临时目录下；
+核对不过或任何一步失败都立即中止，不会带着空路径或真实目录去装：
+
+```bash
+(
+  set -euo pipefail
+  ISO="$(mktemp -d)"
+  mkdir -p "$ISO/codex"
+  export AITEAM_DATA_DIR="$ISO/data"
+  # 隔离端口的本机地址（经 aiteam.paths 拼，I30b）：安装只把它写进配置，不连它
+  API="$(PYTHONPATH=src python3 -c 'from aiteam.paths import api_url_for; print(api_url_for(18765))')"
+  python3 scripts/codex_adapter.py install --codex-home "$ISO/codex" --api-url "$API" --dry-run > "$ISO/install-preview.txt"
+  grep -qxF "data dir $ISO/data" "$ISO/install-preview.txt"
+  python3 scripts/codex_adapter.py install --codex-home "$ISO/codex" --api-url "$API"
+  python3 scripts/codex_adapter.py update --codex-home "$ISO/codex" --dry-run > "$ISO/update-preview.txt"
+  grep -qF "append $ISO/data/" "$ISO/update-preview.txt"
+  if grep '^append ' "$ISO/update-preview.txt" | grep -vF "append $ISO/data/"; then
+    echo "预览里有写到临时目录之外的安装登记，中止"; exit 1
+  fi
+  python3 scripts/codex_adapter.py update --codex-home "$ISO/codex"
+  python3 scripts/check_codex_installed_hooks.py --codex-home "$ISO/codex"
+)
+```
+
+也不要与生命周期验收同时跑：后者盯着真实目录，期间任何改动都判红。
+
 ## 2. 版本锁步七处
 
 **I2 机检的五处**（漂移即红，`❌ [I2] 版本号漂移: ...`）：
@@ -210,6 +242,9 @@ install.py ↔ hooks.json ↔ 双语 README）、I15（Codex hook 清单与注�
   加目录不需要改代码，但要确认目录名与 frontmatter 的 `name` 一致
 - 用户级 `agents/*.md`（Claude Code 配置目录下，`aiteam paths` 可查）与 `plugin/agents/*.md` 是否同步
 - 启动时跑的 backfill / 迁移在新库、老库、迁到一半的库上都幂等（`COLUMNS_TO_ENSURE` 式补列）
+- 本批新增了 hook 事件注册？复核一次插件自愈的让位逻辑：`plugin/hooks/auto_install.py` 的
+  `_main_chain_registered` 只看「有没有任何注册」，旧源码安装的主链加 marketplace 插件的混装用户，
+  新事件会被让掉、不运行（任务 fc0282b2，已列入已知边缘问题登记 34856c89）
 
 ## 6b. Codex 面产物人审
 

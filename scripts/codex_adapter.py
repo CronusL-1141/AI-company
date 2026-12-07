@@ -1023,12 +1023,42 @@ def _record_update(repo_root: Path, codex_home: Path, migration: dict[str, Any] 
         print(f"[WARN] 安装登记未写入：{error}")
 
 
+def _install_record_plan(migrating: bool) -> str:
+    """A plain update's write outside the Codex home, for its dry run: one install record (``_record_update``).
+
+    When the data is to be moved first, the record follows the outcome: the new place
+    if the move succeeds, the current one if it does not; both are listed in full.
+    """
+    resolution = _paths.resolve_data_dir()
+    if resolution.mode == "missing":
+        return f"安装登记不写：OS 数据目录不存在（{resolution.path}）"
+    record = "追加一条安装登记（host=codex）"
+    if not migrating:
+        return f"append {resolution.path / _paths.INSTALLS_FILE}\n  {record}"
+    target = next(Path(c.path) for c in resolution.evidence if c.role == "canonical")
+    return (f"append {target / _paths.INSTALLS_FILE}\n  数据目录迁移成功时：{record}\n"
+            f"append {resolution.path / _paths.INSTALLS_FILE}\n  数据目录迁移不成、留在原处时：{record}")
+
+
+def _data_dir_plan() -> str:
+    """Install's write outside the Codex home, for its dry run: the data directory (``_prepare_data_dir``)."""
+    resolution = _paths.resolve_data_dir()
+    if resolution.path.is_dir():
+        what = f"已存在（{resolution.mode}），安装不新建"
+    elif resolution.mode == "env":
+        what = "由 AITEAM_DATA_DIR 显式指定、还不存在：安装会单独新建它，不看别处有没有旧数据"
+    else:
+        what = "不存在：别处也没有旧数据时安装新建它，否则报出旧数据所在、不新建"
+    return f"data dir {resolution.path}\n  OS 数据目录{what}；安装不写安装登记"
+
+
 def install(repo_root: Path, codex_home: Path, interpreter: Path, *, dry_run: bool,
             api_url: str | None = None, runtime_dir: Path | None = None, hooks_only: bool = False) -> int:
     options = {"api_url": api_url, "runtime_dir": runtime_dir, "hooks_only": hooks_only,
                "installed_at": utc_now().isoformat()}
     if dry_run:
         _print_update(_prepare_install(repo_root, codex_home, interpreter, **options)[0])
+        print(_data_dir_plan())
         return 0
     preview, pending, physical_home = _prepare_install(repo_root, codex_home, interpreter, **options)
     result = _apply_install(codex_home, preview, pending, physical_home)
@@ -1623,6 +1653,8 @@ def main(argv: list[str] | None = None) -> int:
             if not args.json:
                 _record_update(repo_root, codex_home, migration)
         _print_update(result, as_json=args.json)
+        if args.dry_run and not args.json:
+            print(_install_record_plan(migration is not None))
         return 0
     if args.command == "status":
         options = _update_options(codex_home, interpreter, api_url=args.api_url,

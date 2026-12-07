@@ -108,7 +108,9 @@ task_wall_engine.render_digest_text(...)      中文文本，≤1200 字
 - UPS 冷启动补发复用 `startup_context`，自动是同一份。
 - 原「进行中任务」段的提醒意图（「请检查这些任务是否需要更新状态或添加 memo」）由停滞计数和 `/loop` 第 2 步接手：这是替换，不是删除。
 
-### 5.3 压缩后回注（`compact_checkpoint.py`）
+### 5.3 压缩后回注（已下线，原 `compact_checkpoint.py`）
+
+> 已下线：压缩检查点的读写路由与 `compact_checkpoint.py` 随任务 96b711b2 删除，库里已有的检查点事件保留作历史；为它建的部分索引 `ix_events_compact_checkpoint` 随任务 056c4742 删除（启动迁移只删索引，不删事件）。下面按原样留作历史。
 
 压缩后的 SessionStart(compact) 注入的是「简报 + 检查点」，简报里已经带着实时的 digest。`render()` 不再输出「未完成任务」段（快照里的 `open_tasks` 照采留档，不删数据）；只有这一块时检查点整段不出；末句改为「任务墙以上方简报里的任务墙摘要为准」，`taskwall_view` 改成 `task_list_project`。2026-11-25 简报改放计数后，末句随之改为「任务墙条数以上方简报里的计数为准，明细用 task_list_project 现查」。
 
