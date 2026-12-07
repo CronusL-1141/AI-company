@@ -1,5 +1,9 @@
 # React + TypeScript + Vite
 
+## shadcn styles
+
+`src/shadcn.css` is a vendored copy of `shadcn/tailwind.css` from shadcn 4.0.5 (license in `public/shadcn-LICENSE.txt`), so the `shadcn` package is not a dependency. Do not run `npx shadcn init`: it would add the package back and replace the `./shadcn.css` import in `src/index.css`. If you use the shadcn CLI to add a component, check afterwards that `package.json` and `src/index.css` are unchanged.
+
 This template provides a minimal setup to get React working in Vite with HMR and some ESLint rules.
 
 Currently, two official plugins are available:
