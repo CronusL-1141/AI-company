@@ -13,7 +13,7 @@ AI Team OS 是 **Claude Code 与 Codex 共享的工作底座**。任务、项目
 
 <!-- 上方 Codex 兼容说明跨版本保留。每次发版时，用该版本已核验的摘要整体替换当前公告；历史细节保留在 CHANGELOG.zh-CN.md。 -->
 
-> ⚡ **v1.18.1 — Codex hook 不论 locale 都按 UTF-8 读写。** locale 或 `PYTHONIOENCODING` 的代码页不是 UTF-8 时，Codex hook 按这个代码页读事件、写输出：子 agent 可能收不到已核对的派单绑定，含非 ASCII 字符的项目路径会被读错，工具索引因此不认项目的排除设置。现在一律按 UTF-8，与 Claude Code 的 hook 一致。Codex 用户请在安装所用的仓库里切到 `master` 分支，运行 `git pull --ff-only` 拉到 v1.18.1，再运行 `python3 scripts/codex_adapter.py update`，不用重新授信。发版清单另有两处改动：变量后面紧跟冒号时加花括号，推送命令在 zsh 下也能用；含无法撤销的改动时，打 tag 前先跑一次完整 CI 矩阵。详见更新日志。
+> ⚡ **v1.18.2 — Dashboard 依赖更新，派工模型门禁删除。** Dashboard 去掉 shadcn CLI 及其间接依赖，React Router 升到 7.18.7、Vite 升到 7.3.8：npm 报 0 个漏洞，公开仓 142 条开放的 Dependabot 告警对新锁文件一条都不再命中。Claude Code 的 hook 不再因 model 字段拦截 Agent 或 Workflow 派工；只读档另外剔除 5 个会保存报告或占用租约的工具。绑定到 memo 很多的任务的 Codex 子 agent 重新拿得到派单绑定，前提是更新适配器：在安装所用的仓库里切到 `master` 分支，运行 `git pull --ff-only` 拉到 v1.18.2，再运行 `python3 scripts/codex_adapter.py update`，并重启 API，不用重新授信。详见更新日志。
 >
 > 完整版本历史：[CHANGELOG.zh-CN.md](CHANGELOG.zh-CN.md)
 

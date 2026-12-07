@@ -3,6 +3,53 @@
 AI Team OS 的所有重要变更均记录在此文件中。
 格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/)
 
+## [1.18.2] - 2026-12-06
+
+一个 **patch** 版本。Dashboard 的依赖做了更新：不再安装 shadcn CLI 及随它而来的包，React Router 与 Vite 升到已修复的版本，npm 报 0 个漏洞。Claude Code 的 hook 不再因为 model 字段拦截派工——哪个模型干什么活由用户自己定。只读档（`AITEAM_READONLY=1`）又剔除了 5 个会写的工具，每个 MCP 工具都声明了自己是读还是写。绑定到 memo 合计超过 64 KB 的任务的 Codex 子 agent 重新拿得到派单绑定；报告类工具接受任务墙常用的 8 位 id 前缀；新版检查失败时，`os_health_check` 会说明原因，走 SOCKS 代理也能检查。之所以定为 patch，是因为这些都是修复、依赖更新与删掉一项检查。新增的东西默认保持原行为（`include_memos` 默认返回完整任务，完整的报告 id 照旧可用，工具注解只是提示）；没有新增提示、页面或数据表，唯一的数据库改动是删掉一个没有读者的索引。**Codex hook 授信没有变，不需要重新授信；更新后请重启 API 与已打开的会话**（见升级说明）。
+
+### 安全
+
+- **Dashboard 依赖**：Dashboard 只用到 shadcn 的 `tailwind.css`，却装了整个 shadcn CLI，连带它的服务器、MCP 等间接依赖。用到的这份样式（取自 shadcn 4.0.5）现在作为 `dashboard/src/shadcn.css` 随项目分发，shadcn 的 MIT 许可以 `shadcn-LICENSE.txt` 随构建出的 Dashboard 一起带上；CLI 及其间接依赖已移除。`react-router-dom` 升到 7.18.7，`vite` 升到 7.3.8；重生的锁文件也把其中的构建与检查依赖移出了受影响的版本（条目从 665 减到 385）。npm 报 0 个漏洞；公开仓上开放的 142 条 Dependabot 告警逐条按版本比对，新锁文件一条都不再命中，GitHub 复扫默认分支后会关闭它们。构建出的 CSS 逐字节不变，路由脚本换了新文件名。`dashboard/README.md` 提醒不要运行 `npx shadcn init`：它会把这个包加回来，并替换 `index.css` 里的样式导入。
+- **API 启动环境**：`CLAUDE_CODE_LAUNCHED_BY_SESSION_IDS`（拉起这次运行的会话链）与 `CLAUDE_CODE_CHILD_NOTES_DIR`（给拉起会话留笔记的目录）加入从 API 环境中剔除的拉起会话变量。两者都属于拉起 API 的那一个 Claude Code 会话，Claude Code 2.1.337 自己剔除的会话变量里也有这两个名字。
+
+### 修复
+
+- **绑定到 memo 很多的任务的 Codex 子 agent 拿得到派单绑定**：Codex SubagentStart hook 用 `GET /api/tasks/{id}` 核对绑定，最多读 64 KB 应答，而这个路由会带上全部有效 memo，所以 memo 合计超过 64 KB 的任务核对会静默失败，子 agent 收不到绑定上下文。这个路由现在接受 `include_memos`（默认 `true`，其他调用方不受影响）；设为 `false` 时不带 memo，hook 就按这个方式请求。任务正文本身超过 64 KB 的情形不在本次范围内。这一修复需要更新后的 Codex hook 与重启过的 API。
+- **报告类工具接受 8 位 id 前缀**：任务墙、memo 与交接文档都用 id 的前 8 位指代报告，但 `report_read` 与 `GET /api/reports/{id}` 只认完整 id，每次都返回 404，要多调一次 `report_list`。现在唯一的前缀就能找到报告，与完整 id 一样不分项目；无命中为 404，id 形状不对为 400，前缀有歧义为 409 并列出候选（列表被截断时注明）。`report_read` 在发请求前就拒绝含十六进制数字与连字符以外字符的 id，`abcdef01/`、`abcdef01?x` 这类文字到不了 URL。删除报告仍只认完整 id。
+- **`task_memo_read` 遇到旧版 API**：MCP server 已更新而 API 还没重启时，旧路由忽略分页参数、按最早在前返回全部 memo，工具却照样把结果标成 `order: "desc"`。现在应答里没有分页字段时，工具不写 `order`，改为警告：服务端版本较旧、分页参数未生效、需要重启 API。
+- **MCP 错误先按状态码分类**：被 Guardrails L1 拒绝的请求被报成格式错误（「检查参数名称和数据类型」），调用方无从下手。现在报为 `guardrail_rejected`，并给出改写指引：改写被标记的文本后重试（写给人看的命令可以换种说法）。应答正文里的词不再盖过具体的状态码：短 id 前缀有歧义的 409，候选标题里含「权限」「不存在」之类的词时，曾被报成权限错误或资源不存在。正文关键词现在只细分 400，API 也用 400 表达状态冲突，例如会议已结束。
+- **新版检查失败时说明原因**：环境里有 SOCKS 代理而没装 `socksio` 时，httpx 建不了客户端，每次新版检查都失败，也没有任何地方说明原因。依赖现在是 `httpx[socks]`，会装上 `socksio`。`os_health_check` 新增 `release_check` 段（`ok`、`failed` 或 `never`，失败时带错误码、对应文字与提示），从本机缓存读取，API 不在也能报。缓存只记错误码（HTTP 错误另记数字状态码），从不记异常原文，因为 httpx 会把环境里的代理 URL 连同凭据与查询参数写进异常信息；不认识的错误码或旧版本留下的记录一律显示为「原因未知」。检查失败期间，新版提示（E09）仍按上次成功检查的结果给出，提示里也写明了这一点。
+- **`CODEX_HOME` 处处按同一规则读**：原来有 6 处各自读 `CODEX_HOME`，规则各不相同。值的首尾带空白时，用量记录器扫错目录，`aiteam codex-exec` 把本地账写到当前目录下；以 `~` 开头时，Codex 副本检测器一律报无数据。现在它们与 hook、安装器走同一套解析：展开 `~`、去掉首尾空白、只含空白当作未设置。解析不了的 home（`~某用户` 指向不存在的用户）不再让 API 起不来：用量记录器不启用并记一条警告，两个 Codex 检测器报无数据。
+- **API 端口文件只有一个读取入口**：原来有三份代码读端口文件。端口文件是目录或读不了时，其中两份抛异常，而不是回到默认端口；写着 `0`、`-1`、`65536` 这类值时也照单全收。现在由一个入口读取，只有 1 到 65535 的整数才返回端口，各调用方照原样回退。`aiteam codex-exec` 原来不管 API 监听在哪都用默认端口，现在默认地址依次取 `AITEAM_API_URL`、端口文件、默认端口。
+- **用量归因的说明文字**：未归因用量的两条说明（「尚未测量」与「已归档」）仍写着 Codex 回采只支持带 UTC 时钟标记的库、下个补丁版修复。`scripts/backfill_codex_usage.py` 自 1.15.2 起已接受没有标记的库，这句话已删除。
+
+### 变更
+
+- **只读档多剔除 5 个工具**：`AITEAM_READONLY=1` 下不再注册 `ecosystem_summary_weekly`、`ecosystem_summary_by_tag`、`ecosystem_summary_top_n`、`ecosystem_summary_health` 与 `memory_reconcile_candidates`。四个汇总工具默认会保存一份报告（`POST /api/reports`）；`memory_reconcile_candidates` 会取得或续约 30 分钟的整理租约，挡住别的会话，而只读会话没有 `memory_reconcile_apply`，释放不了这份租约。判据现在只写在一处，就在写工具清单旁边：一次调用会改变别的会话能感知到的状态，即新增、修改或删除记录，占用租约或锁，或者改配置，就算写工具。读路径上自带的幂等整理不算写，不论谁先读都收敛到同一结果，所以 `notice_list`（把条件已消失的通知转为 cleared）、`briefing_list`（把超过 14 天的简报转为 expired）与 `os_health_check`（纠正与实际监听进程不一致的 PID 记录）仍是读工具。README 对只读档的说明也补上了同一判据。
+- **MCP 工具声明读写注解**：不在写工具清单里的工具带 `readOnlyHint: true`；写工具带 `readOnlyHint: false`，并显式给出 `destructiveHint`，因为 MCP 规范里它的缺省值是 true。破坏性的有 8 个：`project_delete`、`memory_invalidate`、`memory_reconcile_apply`、`os_restart_api`、`os_config_change`、`feedback_account`、`ecosystem_tag_apply_batch` 与 `model_config_set`，即删除数据或覆盖后找不回、改写本机配置、重启服务、改动所有会话共享的方向层记忆的工具。`task_update` 这类普通的工作状态更新与追加类写入不算，按这些提示审批的客户端因此不会每次更新任务都要求批准。注解只是给客户端的提示，OS 不据此做任何权限判断。stdio 与 HTTP 两种 server 都带上了注解。
+- **首次派工提示提到 worktree**：会话首次派工时的提示补了一句：并行派多个改代码的 agent 时，各建一个 `.worktrees/<名字>` 写进派工书。agent 模板已不再自动隔离，派出时不给 worktree 的 agent 共用同一个 checkout，可能互相覆盖未提交的改动。这只是提示，不是检查。
+- **Dashboard：深色主题开关禁用并写明原因**：设置页的深色主题开关原来点了没反应，因为没有任何代码读它。现在它固定为未开启并禁用，说明文字写明深色主题还没做完，等各页面配色统一成语义色后开放。辅助技术以可见标签作为开关的名称，并读到附带的说明。
+- **`loop.md` 如实说明安装器的行为**：它的首行原来写着删掉这行注释、安装器就不再覆盖本文件，而安装器不论有没有这一行，都会保留改过的 `loop.md`。现在首行写明：改过的副本更新时保留，要换回 OS 的版本，删掉本文件再重新安装或更新。早先版本未改动的副本照常刷新。
+- **`codex_adapter.py --dry-run` 列出安装登记**：`update --dry-run` 末尾列出要追加的 `installs.json` 的完整路径；数据还在旧位置、更新会先迁移时，分别列出两种结果（迁移成功、留在原处）各自的路径。`install --dry-run` 列出数据目录，以及安装会不会新建它；安装不写安装登记。
+- **发版清单（`/os-release`）**：第 1 步补了一段可照抄的隔离适配器核对示例。1.18.1 时 Codex 目录隔离了，安装登记却仍写进真实的数据目录；示例在子 shell 里把 `AITEAM_DATA_DIR` 指到临时目录（只换 `HOME` 不够，继承来的 `AITEAM_DATA_DIR` 优先），核对两次预览都落在临时目录内，任何一步失败就中止。第 6 步新增一项复核：某次发版新注册了 hook 事件时，复核一次插件自愈的让位逻辑，因为源码安装与插件混装的用户可能跳过新事件。
+- **INSTALL.md：首次启动遇到 PEP 668**：不设 `PIP_BREAK_SYSTEM_PACKAGES` 时，在这类解释器上首次启动 Track A 会出提示 E05（「system Python blocks pip (PEP 668)」），自动安装 24 小时内不再重试。安装说明现在写明了这一点，并给出用插件所用的解释器手动安装的命令，装完重启。
+
+### 移除
+
+- **Claude Code 派工模型门禁**：`PreToolUse` hook 不再拦截不写 `model` 的 `Agent` 调用、不写理由的保留模型档位、不写理由的 fork，也不再拦截 `agent()` 调用缺这些内容的 Workflow 脚本。哪个模型干什么活是用户自己的派工策略，产品不该替用户强制；fork 的拦截还是错的：fork 按父会话的档位运行，hook 看不到父会话的档位。派出带名字或团队的 `Agent` 时，hook 照样核对任务墙；会话首次调用 Workflow 时照样给出提醒。`/os-workflow` 技能改为把模型选择写成派工纪律、没有检查兜底，README 里的「派工检查」改为「派工提醒」。
+- **提示 E21（`blocked_dispatch_model`）退役**：不再有 hook 发出这一条。条目仍留在提示目录里，让已记下的账本行与旧 hook 写下的本地记录照常显示与导入；它的 id 不复用。
+- **索引 `ix_events_compact_checkpoint`**：压缩检查点在 1.18.0 退役后，再没有查询用到它。API 的启动迁移会删除它（见升级说明）。
+
+### 升级说明
+
+- **Claude Code 插件**：与 1.18.1 一样，运行 `claude plugin marketplace update ai-team-os`，然后 `claude plugin update ai-team-os@ai-team-os`，再重启 Claude Code 两次：第一次启动升级 Python 包，这次会一并装上 `socksio`；第二次替换旧的 API。
+- **Claude Code 源码安装**：在安装所用的仓库里、`master` 分支上，运行 `git pull --ff-only`，再运行 `python3 install.py --update`。它会执行 `pip install -e .`，装上 httpx 的 SOCKS 支持（`socksio`），并把新的 hook 写成一个 1.18.2 的版本目录，所以 `python3 install.py --rollback` 能回到 1.18.1 的那一个。然后重启 API。如果 `pip install -e .` 失败，安装器的依赖复检不会补装 `socksio`；这时新版检查失败，`os_health_check` 会把缺它报为原因。
+- **Codex 适配器**：在安装所用的仓库里、`master` 分支上，运行 `git pull --ff-only` 拉到 v1.18.2，再运行 `python3 scripts/codex_adapter.py update`（`python3 scripts/codex_adapter.py upgrade` 会一并做这两步，还会重装 Python 包，装上 `socksio`）。Codex 的 SubagentStart hook 改了核对请求，不更新的话，memo 很多的任务仍会核对失败。`hooks.json` 没有变，`check_codex_trust_drift.py` 报新增待授信 0 条，不需要重新授信。
+- **重启 API 与已打开的会话**：API 在重启前一直跑旧代码（重启后的 Claude Code 会话连上时，MCP 自动启动会替换它，也可以让 Claude 运行 `os_restart_api`）；报告前缀、`include_memos`、新版检查与端口文件读取都在 API 侧。重新打开 Claude Code 与 Codex 会话，或重连它们的 MCP server，才能用上工具注解、新的只读清单、新的错误分类与 `release_check` 段。版本错配是安全的：新的 Codex hook 配旧 API 时照旧拿到完整任务；新的 MCP server 配旧 API 时，`task_memo_read` 会提示重启 API。
+- **启动迁移删除一个索引**：API 首次启动时删除 `ix_events_compact_checkpoint`，这是一个没有读者的部分索引。事件数据不动，之后的启动不会再做任何事。如果当时数据库被锁，这一步跳过并记警告，下次启动重试。
+- **Dashboard**：API 重启后刷新页面。设置页的深色主题开关暂时禁用，旁边写明了原因（见变更）。
+- **首尾带空白的 `CODEX_HOME`**：旧版 `aiteam codex-exec` 把审计账本写在运行命令的目录下。`replay` 现在默认打开去掉空白后的路径，找不到那份旧账；旧账没有被删，可以用 `aiteam codex-exec replay --spool-db <旧路径>` 补传。
+
 ## [1.18.1] - 2026-12-04
 
 一个 **patch** 版本，让 Codex hook 不论 locale 如何，都按 UTF-8 读入输入、写出输出。在 macOS 或 Linux 上，如果 locale 的代码页不是 UTF-8（例如 `en_US.ISO8859-1` 或 `zh_CN.GB18030`），或者 `PYTHONIOENCODING` 设成了这样的编码，四个 Codex hook 会按这个代码页解码 Codex 发来的事件，SubagentStart hook 写出上下文时也按它编码。结果是子 agent 可能完全收不到上下文，或者收到乱码；含非 ASCII 字符的项目路径会被读成另一个路径，工具索引因此不认这个项目的排除设置。`C` 与 `POSIX` locale 下 Python 用 UTF-8，默认配置不受影响；显式把 `PYTHONIOENCODING` 设成非 UTF-8 编码时，旧版在这两种 locale 下同样受影响。Claude Code 的 hook 不受影响，它们本来就按 UTF-8 读写。1.18.0 的 Windows CI 就红在这里：那条测试按 Windows 默认代码页运行 Codex hook。发版清单另有两处改动。之所以定为 patch，是因为改动只在 Codex hook 与发版清单上，API、MCP 工具、Claude Code 的 hook 与数据库都与 1.18.0 相同。**Codex hook 授信没有变，不需要重新授信**（见升级说明）。
