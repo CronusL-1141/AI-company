@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """I26 - wake push construction gate (syntax-level, tracked and untracked files).
 
-Spec: docs/wake-layer-relocation-design.md, section 9.2 (what the API must not
-inherit from the session that starts it) and section 12 (the I26 items). This
+Spec: docs/wake-layer-relocation-design.md, section 8 (the I26 items) and
+section 2.3 (batch 0: what the API must not inherit from the session that
+starts it). This
 file currently holds two items of I26. The remaining items land together with
 the code they guard.
 

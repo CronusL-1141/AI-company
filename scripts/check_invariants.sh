@@ -821,7 +821,7 @@ fi
 #        收件 token 与会话 id——MCP 自动拉起、os_restart_api、Codex 两个脚本拉起 API 都不传或
 #        照抄 os.environ。持有这枚 token 的进程能以该会话子进程的身份往它的收件 socket 投帧，
 #        宿主不会把它当外来 peer 降权；fleet 拉起的 claude 还会带上拉起者的项目目录与会话标记）。
-#        规格见 docs/wake-layer-relocation-design.md §9.2（API 不继承哪些会话变量）与 §12（I26 各条目）；
+#        规格见 docs/wake-layer-relocation-design.md §8（I26 各条目）与 §2.3（批 0：API 不继承哪些会话变量）；
 #        本段是 ② 全部与 ① 的 unix socket 部分，其余条目随点名唤醒推送的代码同批加入。
 #        实现在 scripts/check_wake_push.py（语法解析，含未跟踪文件）：
 #        ② (a) 每一处拉起 API 的调用带 env=，其值直接来自 session_env.scrub_session_env；提到
