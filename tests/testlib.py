@@ -15,6 +15,27 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+# Two Bash lines that tear nothing down, as the teardown guard blocked them on a saturated machine (task
+# a13520b9), directories renamed: an e2e run in the background inside a Claude Code worktree, and a
+# patch-test-restore round inside an in-repo worktree that removes its one backup file.
+BACKGROUND_E2E_LINE = (
+    'L=/tmp/tmp.aWb7ZBZHvd; cd "/srv/app/.claude/worktrees/ui-users/app/web" && date +%s > $L/e2e-start; rc=0; '
+    "(VV_E2E_PORT=5320 pnpm e2e) > $L/full-e2e.log 2>&1 || rc=$?; date +%s >> $L/e2e-start; "
+    'echo "e2e ${rc}"; (exit ${rc})'
+)
+PATCH_AND_TEST_LINE = (
+    'cd "/srv/my repo/.worktrees/rest-boundary" && f=src/aiteam/cli/commands/up_cmd.py && cp "$f" /tmp/up_cmd.bak '
+    "&& python3 - \"$f\" <<'EOF'\n"
+    "import sys; p=sys.argv[1]; s=open(p).read()\n"
+    "s=s.replace('if value in (API_HOST, _ALL_INTERFACES):','if value in (API_HOST, _ALL_INTERFACES, \"::\"):'); "
+    'open(p,"w").write(s)\n'
+    "EOF\n"
+    'PYTHONPATH=src python3 -m pytest tests/unit/cli/test_up_cmd_host.py -q 2>&1 | grep -E "passed|failed"; '
+    'cp /tmp/up_cmd.bak "$f" && rm /tmp/up_cmd.bak && PYTHONPATH=src python3 -m pytest '
+    'tests/unit/cli/test_up_cmd_host.py -q 2>&1 | grep -E "passed|failed"; '
+    '(bash scripts/check_invariants.sh > /tmp/rb-inv.log 2>&1; echo "invariants rc=$?"; tail -1 /tmp/rb-inv.log)'
+)
+
 
 def home_env(path) -> dict[str, str]:
     """The variables that make ``path`` the home folder: HOME, and USERPROFILE (what Windows expands ``~`` from)."""

@@ -34,7 +34,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest import mock
 
 import pytest
-from testlib import serve_in_background
+from testlib import BACKGROUND_E2E_LINE, PATCH_AND_TEST_LINE, serve_in_background
 
 import aiteam.hooks.workflow_reminder as wr
 
@@ -474,6 +474,7 @@ class TestS4Deadline:
         assert exc.value.code == 2
         err = capsys.readouterr().err
         assert "超时" in err and _SINGLE_TARGET_HINT in err and "请分批" not in err
+        assert "判为拆除的依据：git worktree remove。" in err, err
 
     def test_a_deadline_gone_before_the_line_is_read_still_blocks(self, tmp_path, monkeypatch, capsys):
         """Out of budget before the first disk read: the timeout block says it stopped reading the line."""
@@ -533,8 +534,15 @@ class TestS4Deadline:
 # on a hung mount, a read on a stalled disk, an import from it): far past the 5 s
 # Claude Code allows. `open` covers pathlib's reads too; `open_code` is how modules load.
 # The import of the notice module is stalled by its file name; runpy has read the hook itself already.
+# The watchdog's way out (os._exit) first notes, in `trace`, the tool call it read and the guards it judged due.
 _STUCK_HOOK = textwrap.dedent("""\
-    import _io, builtins, io, os, runpy, sys, time
+    import _io, builtins, io, json, os, runpy, sys, time
+    def judged(code, write=io.open, leave=os._exit):
+        dog = vars(sys.modules["__main__"]).get("_WATCHDOG")
+        with write({trace!r}, "w", encoding="utf-8") as f:
+            json.dump({{"read": bool(dog and dog.raw), "due": dog and dog.due}}, f)
+        leave(code)
+    os._exit = judged
     def stuck(real, ending):
         def call(path=".", *args, **kwargs):
             if isinstance(path, (str, os.PathLike)) and ending in os.fspath(path):
@@ -562,7 +570,8 @@ class TestWatchdog:
     def _run_stuck(tmp_path, payload: dict, cwd, listdir: str = "\0", open_: str = "\0", open_code: str = "\0",
                    **extra_env: str):
         script = tmp_path / "stuck_hook.py"
-        script.write_text(_STUCK_HOOK.format(listdir=listdir, open=open_, open_code=open_code, hook=HOOK))
+        script.write_text(_STUCK_HOOK.format(listdir=listdir, open=open_, open_code=open_code, hook=HOOK,
+                                             trace=str(tmp_path / "judged.json")))
         home = tmp_path / "home"
         home.mkdir(exist_ok=True)
         env = dict(_env(home, "http://127.0.0.1:9"), **{wr._BUDGET_ENV: "1.0"}, **extra_env)
@@ -583,6 +592,7 @@ class TestWatchdog:
         assert rc == 2, (out, err)
         assert json.loads(out)["hookSpecificOutput"]["permissionDecision"] == "deny"  # one document
         assert "超时" in err and f"卡在：列出目录 {repo}/.worktrees" in err, err
+        assert "判为拆除的依据：rm 带递归参数（-rf）" in err, err
         assert took < 4.0, f"answered after {took:.2f}s"
 
     def test_s5_stuck_reading_the_claims_still_only_warns_in_time(self, tmp_path):
@@ -634,12 +644,31 @@ class TestWatchdog:
 
     @pytest.mark.parametrize(("cmd", "rc", "says"), [
         pytest.param("git branch -D topic", 2, "超时（卡在：载入守卫代码）", id="teardown-blocks"),
+        pytest.param("git branch -D topic", 2, "判为拆除的依据：git branch 带删除参数（-D）", id="teardown-says-why"),
+        pytest.param("git worktree remove>/tmp/log .worktrees/dirty", 2, "判为拆除的依据：git worktree remove",
+                     id="redirection-glued-to-the-action"),
+        pytest.param("git -c alias.x='branch -D' x topic", 2, "判为拆除的依据：git 子命令 x 是本行用 -c 定义的别名",
+                     id="git-alias-defined-on-the-line"),
+        pytest.param("cd /tmp && rm -rf build", 2, "判为拆除的依据：rm 带递归参数（-rf）", id="recursive-rm-blocks"),
         pytest.param("git commit -m x", 0, "评估超时（卡在：载入守卫代码）", id="commit-warns"),
         pytest.param("ls -la", 0, "", id="other-says-nothing"),
+        pytest.param(BACKGROUND_E2E_LINE, 0, "", id="e2e-run-in-a-worktree-says-nothing"),
+        pytest.param(PATCH_AND_TEST_LINE, 0, "", id="patch-test-restore-in-a-worktree-says-nothing"),
+        pytest.param("grep -R -n -- rm src", 0, "", id="rm-as-a-grep-pattern-says-nothing"),
+        pytest.param("cat <<'EOF'\nrm -rf build\nEOF", 0, "", id="quoted-heredoc-cat-prints-says-nothing"),
+        pytest.param('IFS= read -r confirm; "$PYTHON" -V', 0, "", id="prefix-ifs-says-nothing"),
+        pytest.param('A=-D; git branch "$A" topic', 2, "依据：git branch 后面的动作或选项要到运行时才确定（$A）",
+                     id="branch-option-from-a-variable"),
+        pytest.param('rm -- "$tmp"', 0, "", id="runtime-operand-past-double-dash-says-nothing"),
+        pytest.param("alias | grep branch", 0, "", id="aliases-listed-says-nothing"),
     ])
     def test_an_import_stuck_after_the_call_is_read_still_answers_in_time(self, tmp_path, cmd, rc, says):
-        """The tool call is read, then an import below the watchdog hangs: the guards are not defined yet, so the
-        watchdog answers from the words S4 and S5 need on the line (design §4.0). Once it said nothing, exit 0."""
+        """The tool call is read, then an import below the watchdog hangs: the watchdog asks which guards the line
+        is for the way the main flow would have (shell_lexer, loaded before it is armed), and S4 says what made
+        the line a teardown (design §4.0). Commands on the line, not words: two lines the session records hold,
+        one running inside a worktree, one removing a single file, were blocked on a saturated machine when the
+        watchdog read words alone (task a13520b9). Silent means judged and found no guard's: the trace shows the
+        line was read and judged before the watchdog let it through."""
         repo, _wts = _repo_with_clean_worktrees(tmp_path, 0)
         got, out, err, took = self._run_stuck(tmp_path, _bash(cmd), repo, open_code="urllib")
         assert got == rc, (out, err)
@@ -647,6 +676,9 @@ class TestWatchdog:
             assert says in json.loads(out)["hookSpecificOutput"]["additionalContext"], out
         else:
             assert out == "", out
+        judged = json.loads((tmp_path / "judged.json").read_text(encoding="utf-8"))
+        assert judged["read"] and judged["due"] is not None, judged
+        assert ("S4" in judged["due"]) is (rc == 2), judged
         assert took < 4.0, f"answered after {took:.2f}s"
 
     def test_a_commit_whose_message_names_a_teardown_word_only_warns_when_stuck(self, tmp_path):

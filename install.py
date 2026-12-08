@@ -306,6 +306,7 @@ HOOK_SUPPORT_MODULES: tuple[str, ...] = (
     "hook_delivery.py",  # the one classified, ledgered POST to /api/hooks/event (I25)
     "branch_claim.py",   # S5 branch claims: their store, liveness and release command
     "teardown_guard.py",  # S4 teardown assessment: would tearing these targets down lose work
+    "shell_lexer.py",     # a Bash line as written, and which guards it is for (S3-S5, the watchdog)
     "managed_paths.py",   # the one link rule for every write and delete (design D8)
     "hook_versions.py",   # version folders, CURRENT, stubs: what the chain removal runs from beside itself
 )

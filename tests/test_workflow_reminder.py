@@ -35,6 +35,8 @@ from aiteam.hooks.workflow_reminder import (
     _commit_targets,
 )
 
+lx = wr._sibling("shell_lexer.py")  # the line as written, the very module the hook reads it with
+
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
@@ -1896,7 +1898,7 @@ def test_cd_destination_skips_options_and_dashdash(tokens, destination):
     pytest.param("{ git checkout t; }; git commit", ["{", "cmd", "}", "cmd"], id="brace-group"),
     pytest.param('echo "{" x; git commit', ["cmd", "cmd"], id="quoted-brace"),
     pytest.param("cd $(git rev-parse --show-toplevel) && git commit", ["cmd", "cmd"], id="substitution"),
-    pytest.param("f() { git commit; }", ["cmd", "}"], id="function"),  # `{` after f() is paired by _structure
+    pytest.param("f() { git commit; }", ["cmd", "}"], id="function"),  # `{` after f() is paired by lx.Syntax
     pytest.param("git commit -m x 2>&1 | tail -3", ["cmd", "cmd"], id="redirection"),
     pytest.param("make\n# 1) run the tests\ngit commit", ["cmd", "cmd"], id="comment"),
     pytest.param('echo $# "a # b)"; git commit', ["cmd", "cmd"], id="not-a-comment"),
@@ -1905,7 +1907,7 @@ def test_cd_destination_skips_options_and_dashdash(tokens, destination):
     pytest.param("echo ${HOME} {a,b}; git commit", ["cmd", "cmd"], id="braces-inside-words"),
 ])
 def test_line_parts_cut_brackets_only_where_a_command_word_stands(cmd, kinds):
-    assert [part[0] for part in wr._line_parts(cmd)] == kinds
+    assert [part[0] for part in lx._line_parts(cmd)] == kinds
 
 
 @pytest.mark.parametrize("cmd", [

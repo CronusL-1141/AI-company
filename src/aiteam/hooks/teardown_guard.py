@@ -22,6 +22,7 @@ import codecs
 import os
 import re
 import shlex
+import stat
 import time
 from collections.abc import Iterator
 from typing import NamedTuple
@@ -194,7 +195,10 @@ def _teardown_variant(reason: str) -> str:
 # points to (a target inside the worktree is weighed as an entry of its own). A
 # directory git reports collapsed (`!! data/`, `?? new/`) is walked, up to
 # _WALK_LIMIT entries, to see what it really holds; empty directories hold
-# nothing. Whatever goes with a teardown without counting is listed when it passes.
+# nothing, and neither do regular files whose data is 0 bytes, untracked or
+# ignored (task a13520b9; extended attributes are not looked at, design §7.2). A
+# tracked file emptied out is a change and still counts. Whatever goes with a
+# teardown without counting is listed when it passes.
 
 _MANIFEST = ".aiteam-regenerable"
 _MANIFEST_MAX_BYTES = 64 * 1024
@@ -411,28 +415,47 @@ class _Holdings:
 
     def add(self, code: str, rel: str) -> None:
         name = rel.rstrip("/")
-        path = os.path.join(self.root, name)
         self.check(f"检查 {rel}")
         if code not in ("??", "!!"):
             self.changed.append(f"{code.strip()} {rel}")
-        elif os.path.islink(path):
+        elif os.path.islink(os.path.join(self.root, name)):
             self.kept.append(_link_note(self.root, name, self.check))
         elif code == "??":
-            if not os.path.isdir(path) or self._walk(name, ignored=False):
+            if self._unsaved(name, ignored=False):
                 self.changed.append(f"?? {rel}")
         else:
             kind = self.regenerable(name)
             if kind == "listed":
                 self.kept.append(self._listed_note(name))
             elif not kind:
-                self.precious.extend(self._walk(name, ignored=True) if os.path.isdir(path) else [name])
+                self.precious.extend(self._unsaved(name, ignored=True))
+
+    def _unsaved(self, rel: str, ignored: bool) -> list[str]:
+        """What counts under a new path: a directory's walk (_walk), a file unless it holds nothing (_empty)."""
+        if os.path.isdir(os.path.join(self.root, rel)):
+            return self._walk(rel, ignored)
+        return [] if self._empty(rel) else [rel]
+
+    def _empty(self, rel: str) -> bool:
+        """A regular file of no bytes, kept with a note: whatever its name says, there is no work in it.
+        Unreadable, it holds something. Extended attributes (a macOS resource fork) are not looked at:
+        a residual risk of design §7.2."""
+        path = os.path.join(self.root, rel)
+        try:
+            info = os.lstat(path)
+            if not stat.S_ISREG(info.st_mode) or info.st_size:
+                return False
+        except OSError:
+            return False
+        self.kept.append(f"{rel}（空文件）")
+        return True
 
     def _walk(self, rel: str, ignored: bool) -> list[str]:
         """What counts under a collapsed directory: itself when everything in it does, else its files.
 
-        Links are kept, listed or built-in regenerable entries skipped (ignored
-        content only), empty directories hold nothing. Past _WALK_LIMIT entries,
-        or unreadable, the directory counts whole.
+        Links and files holding nothing (_empty) are kept, listed or built-in
+        regenerable entries skipped (ignored content only), empty directories hold
+        nothing. Past _WALK_LIMIT entries, or unreadable, the directory counts whole.
         """
         counted: list[str] = []
         skipped = False
@@ -453,7 +476,11 @@ class _Holdings:
                     if kind == "listed":
                         self.kept.append(self._listed_note(child))
                     skipped = True
-                elif not _real_dir(entry):
+                elif _real_dir(entry):
+                    continue
+                elif self._empty(child):
+                    skipped = True
+                else:
                     counted.append(child)
         except (_TooManyEntriesError, OSError):
             return [rel]

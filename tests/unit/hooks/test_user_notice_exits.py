@@ -367,8 +367,9 @@ def test_block_falls_back_to_stderr_when_the_notice_module_is_missing(home, repo
     """Without user_notice the hook still blocks: exit 2 and the explanation on stderr."""
     hooks = tmp_path / "hooks-without-notice"
     hooks.mkdir()
-    source = Path(__file__).resolve().parents[3] / "plugin" / "hooks" / "workflow_reminder.py"
-    (hooks / "workflow_reminder.py").write_bytes(source.read_bytes())
+    source = Path(__file__).resolve().parents[3] / "plugin" / "hooks"
+    for name in ("workflow_reminder.py", "shell_lexer.py"):  # the hook and the reader it cannot run without
+        (hooks / name).write_bytes((source / name).read_bytes())
     payload = {"session_id": "s1", "cwd": str(repo), "tool_name": "Bash",
                "tool_input": {"command": "git add config/.env"}, "hook_event_name": "PreToolUse"}
     result = subprocess.run([sys.executable, str(hooks / "workflow_reminder.py"), "PreToolUse"],

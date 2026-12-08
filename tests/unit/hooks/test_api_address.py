@@ -309,10 +309,17 @@ def test_the_suite_refuses_the_live_api_however_it_is_named(isolation_refusals, 
     del isolation_refusals[before:]  # provoked on purpose: not a leak of this test
 
 
+# What a hook cannot run without, unlike hook_core and user_notice: workflow_reminder reads every line through
+# shell_lexer, split out of it.
+_PARTS = {"workflow_reminder.py": ("shell_lexer.py",)}
+
+
 def _alone(tmp_path: Path, name: str) -> Path:
     """``name`` copied into a folder of its own: no hook_core.py, no user_notice.py beside it."""
     folder = tmp_path / f"alone-{name}"
     folder.mkdir()
+    for part in _PARTS.get(name, ()):
+        shutil.copy2(HOOKS / part, folder / part)
     return Path(shutil.copy2(HOOKS / name, folder / name))
 
 

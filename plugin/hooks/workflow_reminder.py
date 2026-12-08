@@ -25,6 +25,7 @@ Usage: python -m aiteam.hooks.workflow_reminder <PreToolUse|PostToolUse>
 """
 
 import contextlib
+import importlib.util
 import json
 import os
 import sys
@@ -117,15 +118,17 @@ def _deadline_passed() -> bool:
 # The deadline is looked at between steps, so it cannot cut a step that blocks:
 # one directory listing on a hung mount, one read on a stalled disk. Claude Code
 # then kills the hook at 5s and runs the tool, unassessed. So the script's first
-# statements, before any file is read or anything but the modules above imported,
-# arm a watchdog thread and read the tool call. _WATCHDOG_GRACE_S after the
-# deadline, if the guard phase has not answered yet, the watchdog answers for the
-# guard at work, or for the first guard still due on this call (_guards_due):
-# S4 a timeout block, saying the step it was stuck in; S5 its "could not finish"
-# advisory (it never blocks on time); otherwise what the phase has gathered. Its
-# documents are static text put together in memory - no notice module, no file -
-# and written in one piece before os._exit. The grace lets the guards' own checks
-# answer first whenever they can, with the fuller message.
+# statements, before any file is read or anything imported but the modules above
+# and shell_lexer, arm a watchdog thread and read the tool call. _WATCHDOG_GRACE_S
+# after the deadline, if the guard phase has not answered yet, the watchdog answers
+# for the guard at work, or for the first guard still due on this call
+# (_guards_due: the main flow's own question, which the watchdog asks itself while
+# this file is still loading): S4 a timeout block, saying the step it was stuck in
+# and what made the line a teardown; S5 its "could not finish" advisory (it never
+# blocks on time); otherwise what the phase has gathered. Its documents are static
+# text put together in memory - no notice module, no file - and written in one
+# piece before os._exit. The grace lets the guards' own checks answer first
+# whenever they can, with the fuller message.
 #
 # Exactly one side writes: claim() is the one atomic choice. The main flow renders
 # a block first and claims only to write it, and claims once the guard phase is
@@ -136,8 +139,14 @@ def _deadline_passed() -> bool:
 _WATCHDOG_GRACE_S = 0.25
 _TIMEOUT_BLOCK_SHORT = ("[OS BLOCK] 拒绝本次 worktree/分支拆除：安全评估超时（卡在：{stage}），已按拦截处理。"
                         "请本人在终端确认后手动操作，不要重放这条被拦的命令。")
+_WHY_TEARDOWN = "判为拆除的依据：{}。"
 _S5_UNFINISHED = ("[安全] 分支所有权检查未能完成，未拦截：{why}。"
                   "请自己确认没有别的会话在这条分支上干活，再决定要不要提交。")
+
+
+def _said_why(why: str) -> str:
+    """What made the line a teardown, for a timeout message ("" when nothing was said)."""
+    return _WHY_TEARDOWN.format(why) if why else ""
 
 
 def _write_all(fd: int, data: bytes) -> None:
@@ -155,10 +164,10 @@ class _Watchdog:
         self._claimed = threading.Event()
         self._fired = False
         self.raw = b""  # the tool call as read from stdin
-        self.due: tuple | None = None  # the guards this call is for (_guards_due), once the main flow knows
+        self.due: dict | None = None  # the guards this call is for, each with why (_guards_due), once known
         self.guard = ""  # the guard at work: "S4" or "S5"
         self.done: set = set()  # the guards that have answered
-        self.step = ""  # what the guard at work was doing last
+        self.step = "载入守卫代码"  # what the guard at work was doing last (loading this file, until it has)
         self.said: list[str] = []  # the advisories the guard phase has gathered
 
     def arm(self, fire_at: float) -> None:
@@ -207,18 +216,13 @@ class _Watchdog:
 
     def _answer(self) -> tuple[bytes, bytes, int]:
         """(stdout document, stderr text, exit code), from memory alone."""
-        due, stage = self.due, self.step
-        if due is None:
-            try:
-                due = _guards_due(self.raw)  # defined below; the main flow has not got this far
-            except Exception:  # not defined yet, an import below hangs: the words on the line tell (design §4.0)
-                call = _bash_call(_payload(self.raw))
-                due, stage = (_named_guards(call[0]) if call else ()), stage or "载入守卫代码"
-        stage = stage or "开始评估之前"
+        if self.due is None:  # the main flow has not asked yet, or is still loading: the same question here
+            self.due = _guards_due(self.raw)
+        due, stage = self.due, self.step or "开始评估之前"
         guard = self.guard or next((g for g in due if g not in self.done), "")
         context = {"hookEventName": "PreToolUse"}
         if guard == "S4":
-            text = _TIMEOUT_BLOCK_SHORT.format(stage=stage)
+            text = _TIMEOUT_BLOCK_SHORT.format(stage=stage) + _said_why(due.get("S4", ""))
             # The deny and the model's text only: the user's line has one exit, user_notice (I22),
             # which the watchdog must not wait on; the host shows the block without it.
             context.update(permissionDecision="deny", additionalContext=text)
@@ -246,7 +250,7 @@ def _read_stdin() -> bytes:
 
 
 # The tool call as the watchdog reads it before anything below the imports exists: plain string work on the
-# modules above alone, so an import that hangs leaves it able to answer (design §4.0).
+# modules above and shell_lexer alone, so an import that hangs leaves it able to answer (design §4.0).
 def _payload(raw: bytes) -> dict | None:
     """The tool call from the hook's stdin, its event name filled in from argv when the host left it out."""
     try:
@@ -271,54 +275,16 @@ def _bash_call(payload: dict | None) -> tuple[str, str] | None:
     return (cmd, payload.get("cwd") or os.getcwd()) if isinstance(cmd, str) else None
 
 
-# Every teardown S4 reads names one of these words, or the word rm; every commit S5 reads names commit.
-_TEARDOWN_WORDS = ("worktree", "branch", "update-ref")
+def _guards_due(payload: dict | bytes | None) -> dict[str, str]:
+    """The guards that read this tool call, each with what made it theirs (shell_lexer.guards_due): the main flow
+    asks before they run, the watchdog once time is out, whether the rest of this file has loaded or not
+    (design §4.0)."""
+    call = _bash_call(_payload(payload) if isinstance(payload, bytes) else payload)
+    return lx.guards_due(call[0]) if call else {}
 
 
-def _named_guards(cmd: str) -> tuple[str, ...]:
-    """The guards whose words are on the line at all ("S4", "S5", in that order), quotes and backslashes taken
-    out first (`worktr''ee` still counts): a line without them is neither guard's (_runs_any)."""
-    text = cmd.replace('"', "").replace("'", "").replace("\\", "")
-    s4 = any(word in text for word in _TEARDOWN_WORDS) or _has_word(text, "rm")
-    return ("S4",) * s4 + ("S5",) * ("commit" in text)
-
-
-def _has_word(text: str, word: str) -> bool:
-    """`word` stands in `text` as a word of its own: no letter, digit or underscore right beside it."""
-    at = text.find(word)
-    while at >= 0:
-        end = at + len(word)
-        if not _word_char(text[at - 1:at]) and not _word_char(text[end:end + 1]):
-            return True
-        at = text.find(word, at + 1)
-    return False
-
-
-def _word_char(ch: str) -> bool:
-    return ch.isalnum() or ch == "_"
-
-
-# Before any file is read or any other module imported (design §4.0).
-if __name__ == "__main__":
-    _WATCHDOG.arm(_HOOK_T0 + _hook_budget() + _WATCHDOG_GRACE_S)
-    _WATCHDOG.raw = _read_stdin()
-
-import copy  # noqa: E402 - after the watchdog, see above
-import importlib.util  # noqa: E402
-import io  # noqa: E402
-import random  # noqa: E402
-import re  # noqa: E402
-import urllib.request  # noqa: E402
-from typing import NamedTuple  # noqa: E402
-
-# The event being judged, for the user line a block shows (session dedup, language).
-_EVENT_CTX: dict = {"session_id": "", "cwd": ""}
-# Branch switches found by S5 in this run: (checkout, recorded branch, current HEAD).
-_BRANCH_SWITCHES: list = []
-
-
-def _sibling(filename: str):
-    """Load a module file from next to this file, once per process; None if it cannot load.
+def _load_sibling(filename: str):
+    """Load a module file from next to this file, once per process.
 
     Named by file ("user_notice.py") so the installer check (I22) sees which
     siblings this hook needs shipped with it.
@@ -334,9 +300,40 @@ def _sibling(filename: str):
         sys.modules[name] = module
         spec.loader.exec_module(module)
         return module
-    except Exception:
+    except BaseException:
         sys.modules.pop(name, None)
+        raise
+
+
+def _sibling(filename: str):
+    """_load_sibling, or None if it cannot load."""
+    try:
+        return _load_sibling(filename)
+    except Exception:
         return None
+
+
+# The line as written (shell_lexer.py: standard library only, nothing of the hook beside it), loaded before the
+# watchdog is armed: it reads the tool call through it (_guards_due), and the walk below builds on it.
+lx = _load_sibling("shell_lexer.py")
+
+# Before any other file is read or module imported (design §4.0).
+if __name__ == "__main__":
+    _WATCHDOG.arm(_HOOK_T0 + _hook_budget() + _WATCHDOG_GRACE_S)
+    _WATCHDOG.raw = _read_stdin()
+
+import copy  # noqa: E402 - after the watchdog, see above
+import functools  # noqa: E402
+import io  # noqa: E402
+import random  # noqa: E402
+import re  # noqa: E402
+import urllib.request  # noqa: E402
+from typing import NamedTuple  # noqa: E402
+
+# The event being judged, for the user line a block shows (session dedup, language).
+_EVENT_CTX: dict = {"session_id": "", "cwd": ""}
+# Branch switches found by S5 in this run: (checkout, recorded branch, current HEAD).
+_BRANCH_SWITCHES: list = []
 
 
 def _hook_core():
@@ -506,12 +503,12 @@ def _kill_probe(proc) -> None:
 # something it cannot name is read as removing worktrees (rm heuristics below).
 _WORKTREES_MARKER = ".claude/worktrees"
 # Directories that hold worktrees: Claude Code's, and the in-repo `.worktrees/` some
-# repositories use. An rm operand inside one of them names a worktree. Only the first
-# counts as a mention of the whole line: measured over 21 days of real commands,
-# `.worktrees` in the line-mention heuristic added 11 blocks, all on scratch
-# directories, and caught nothing.
+# repositories use. An rm operand inside one of them names a worktree, and so does what
+# hands an rm its operands at runtime (_fed_container). Only the first counts as a
+# mention of the whole line: measured over 21 days of real commands, `.worktrees` in the
+# line-mention heuristic added 11 blocks, all on scratch directories, and caught nothing.
 _WORKTREE_CONTAINERS = (_WORKTREES_MARKER, ".worktrees")
-_CONTAINER_RE = re.compile(r"(?:^|/)(?:\.claude/worktrees|\.worktrees)(?=/|$)")
+_CONTAINER_RE = re.compile(rf"(?:^|/)({'|'.join(map(re.escape, _WORKTREE_CONTAINERS))})(?=/|$)")
 
 
 def _container_in(text: str):
@@ -523,245 +520,9 @@ def _is_relative(path: str) -> bool:
     return not os.path.isabs(_expand_home(path))
 
 
-class _Word(NamedTuple):
-    raw: str  # as written, quotes and backslashes kept (the same for every field of one written word)
-    value: str  # after expansion and quote removal
-    dialectal: bool = False  # bash and zsh read it otherwise: an unquoted expansion one splits or globs
-
-
-def _closing_paren(text: str, opening: int) -> int:
-    """Index just past the `)` that closes the `(` at `text[opening]` (quotes inside skipped); the end when unclosed."""
-    depth, j, quote = 0, opening, ""
-    while j < len(text):
-        ch = text[j]
-        if quote:
-            quote = "" if ch == quote else quote
-        elif ch in "'\"`":
-            quote = ch
-        elif ch == "\\":
-            j += 1
-        elif ch == "(":
-            depth += 1
-        elif ch == ")":
-            depth -= 1
-            if depth == 0:
-                return j + 1
-        j += 1
-    return len(text)
-
-
-def _split_words(text: str, names: "_Names | None" = None, splits: bool = True) -> list[_Word]:
-    """The words of `text` as the shell splits them, each as written and after expansion and quote removal.
-
-    The one place quotes and escapes are undone (POSIX): whitespace ends a word
-    outside quotes; a backslash keeps the next character (and with a newline is a
-    continuation); single quotes keep everything; inside double quotes a backslash
-    escapes only $ ` " \\ and a newline. `$( ... )` and backquotes stay whole and
-    untouched inside their word. Comments are gone already (_line_parts): a `#`
-    is a character like any other (`/repo#1`). An unclosed quote runs to the end.
-
-    Given the `names` the line knows, it is also the one place their references (`$W`, `${W}`) are expanded
-    and split (design §3.5 table four): inside double quotes as they are; unquoted, split into fields at IFS
-    in the bash reading (`splits`), kept whole in the zsh reading; in an assignment word never split. A
-    reference left unexpanded stays as written: a value only known at runtime.
-    """
-    out = _Fields(_field_separators(names), splits)
-    i, n = 0, len(text)
-    while i < n:
-        ch = text[i]
-        if ch.isspace():
-            out.end()
-            i += 1
-        elif ch == "\\":
-            out.add(text[i : i + 2], "" if text[i + 1 : i + 2] == "\n" else text[i + 1 : i + 2])
-            i += 2
-        elif ch == "'":
-            end = text.find("'", i + 1)
-            end = n if end < 0 else end
-            out.add(text[i : end + 1], text[i + 1 : end], held=True)
-            i = end + 1
-        elif ch == '"':
-            value, end = _double_quoted(text, i + 1, names)
-            out.add(text[i : end + 1], value, held=True)
-            i = end + 1
-        elif text[i : i + 2] in ("$(", "<(", ">("):  # a substitution: a runtime value, kept as written
-            end = _closing_paren(text, i + 1)
-            out.add(text[i:end], text[i:end])
-            i = end
-        elif ch == "`":
-            end = text.find("`", i + 1)
-            end = n - 1 if end < 0 else end
-            out.add(text[i : end + 1], text[i : end + 1])
-            i = end + 1
-        elif (known := _known_reference(text, i, names)) is not None:
-            out.expand(text[i : known[1]], known[0])
-            i = known[1]
-        else:
-            out.add(ch, ch)
-            i += 1
-    out.end()
-    return out.words
-
-
-def _double_quoted(text: str, j: int, names: "_Names | None", closing: str | None = '"') -> tuple[str, int]:
-    """(value, where it ends) of double-quoted text from `text[j]` up to its closing quote, or with `closing`
-    None up to the end (a heredoc body, where `"` is a character like any other).
-
-    A backslash escapes only $ ` \\ a newline and the closing quote; `$( ... )` stays whole; a reference to a
-    name `names` knows is its value, never split.
-    """
-    escapable = ("$", "`", "\\", "\n", closing or "\\")
-    value: list[str] = []
-    n = len(text)
-    while j < n and text[j] != closing:
-        if text[j] == "\\" and text[j + 1 : j + 2] in escapable:
-            value.append("" if text[j + 1] == "\n" else text[j + 1])
-            j += 2
-        elif text[j : j + 2] == "$(":
-            end = _closing_paren(text, j + 1)
-            value.append(text[j:end])
-            j = end
-        elif (known := _known_reference(text, j, names)) is not None:
-            value.append(known[0])
-            j = known[1]
-        else:
-            value.append(text[j])
-            j += 1
-    return "".join(value), j
-
-
-def _known_reference(text: str, i: int, names: "_Names | None") -> tuple[str, int] | None:
-    """(value, index past it) of a reference at `text[i]` to a name `names` knows; None for anything else."""
-    if names is None or text[i] != "$":
-        return None
-    ref = _VAR_REF_RE.match(text, i)
-    value = names.get(ref.group(1) or ref.group(2)) if ref else None
-    return None if value is None else (value, ref.end())
-
-
-class _Dialect(NamedTuple):
-    """How one shell reads a line where shells differ (design §3.5, the two readings)."""
-
-    splits: bool  # an unquoted expansion is split at IFS (table four); zsh keeps it whole
-    lastpipe: bool  # the last element of a pipeline runs in this shell (table one)
-    background_list: bool  # `&` puts its whole and-or list in the background; zsh only the last pipeline
-
-
-_BASH = _Dialect(splits=True, lastpipe=False, background_list=True)  # sh and dash alike
-_ZSH = _Dialect(splits=False, lastpipe=True, background_list=False)
-_KSH = _Dialect(splits=True, lastpipe=True, background_list=True)
 # Which shell runs the line is not known: Claude Code runs the user's login shell (zsh on macOS), Codex and
 # Linux often bash. The line is read once per dialect (_readings); a test may narrow this to one.
-_READINGS = (_BASH, _ZSH)
-
-# Field splitting (design §3.5 table four).
-_DEFAULT_IFS = " \t\n"
-_IFS_BLANKS = frozenset(_DEFAULT_IFS)
-_GLOB = frozenset("*?[")
-_ASSIGNMENT_WORD_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\+?=")
-
-
-def _ifs_delimiter(ifs: str) -> "re.Pattern":
-    """What splits an unquoted expansion under IFS `ifs` (POSIX), captured: a run of its blanks, or one of
-    its other characters with the blanks around it."""
-    blanks = f"[{re.escape(''.join(sorted(set(ifs) & _IFS_BLANKS)))}]" if set(ifs) & _IFS_BLANKS else ""
-    others = "".join(sorted(set(ifs) - _IFS_BLANKS))
-    around = f"{blanks}*" if blanks else ""
-    alternatives = ([f"{around}[{re.escape(others)}]{around}"] if others else []) + ([f"{blanks}+"] if blanks else [])
-    return re.compile(f"({'|'.join(alternatives)})")
-
-
-_DEFAULT_DELIMITER = _ifs_delimiter(_DEFAULT_IFS)
-
-
-def _field_separators(names: "_Names | None") -> str | None:
-    """IFS as the line leaves it, for splitting an unquoted expansion; None when it cannot be told.
-
-    Only a word naming IFS changes it: a line that never does leaves the default every shell starts with, a
-    prefix assignment (`IFS=: read`) sets it for its one command only. read, printf -v and the like assign
-    the names they are given, whatever else the walk forgets on their account (design §7.2: eval and source
-    setting IFS out of sight are not modelled).
-    """
-    if names is None:
-        return _DEFAULT_IFS
-    value = names.get("IFS")
-    if value is not None:
-        return value
-    return _DEFAULT_IFS if names.why.get("IFS", _WHY_PREFIX) == _WHY_PREFIX else None
-
-
-class _Fields:
-    """The words _split_words has read, and the written word it is reading, split into fields."""
-
-    def __init__(self, ifs: str | None, splits: bool):
-        self.words: list[_Word] = []
-        self.ifs = ifs  # what an unquoted expansion splits at (None: it cannot be told)
-        self.splits = splits  # the bash reading (sh, dash, ksh alike); False: the zsh reading
-        self.delimiter = None if not ifs else _DEFAULT_DELIMITER if ifs == _DEFAULT_IFS else _ifs_delimiter(ifs)
-        self.named = False  # a command name has been read: a NAME=... word after it is an argument
-        self.declares = False  # ... and it declares names (export, local ...): its NAME=... arguments assign
-        self._start()
-
-    def _start(self) -> None:
-        self.raw: list[str] = []
-        self.fields: list[str] = []  # the fields the written word has ended (an unquoted expansion ends them)
-        self.value: list[str] = []  # the field being read
-        self.held = False  # it holds a quoted piece: a word even when empty
-        self.dialectal = False
-
-    def add(self, raw: str, value: str, held: bool = False) -> None:
-        """A piece no shell splits: a character, a quoted string, a substitution."""
-        self.raw.append(raw)
-        self.value.append(value)
-        self.held = self.held or held
-
-    def expand(self, raw: str, value: str) -> None:
-        """An unquoted reference to a known value, read the way the shell at hand reads it."""
-        assigns = (not self.named or self.declares) and _ASSIGNMENT_WORD_RE.match("".join(self.raw))
-        dialectal = not assigns and (self.ifs is None or bool(set(value) & (set(self.ifs) | _GLOB)))
-        self.dialectal = self.dialectal or dialectal
-        self.raw.append(raw)
-        if not (dialectal and self.splits):
-            self.value.append(value)  # nothing to split, an assignment, or zsh: the value as it is
-        elif self.ifs is None or _GLOB & set(value):
-            self.value.append(raw)  # split at an IFS the line leaves unknown, or globbed: a runtime value
-        else:
-            pieces = self.delimiter.split(value)  # field, delimiter, field, ..., field
-            self.value.append(pieces[0])
-            for delimiter, field in zip(pieces[1::2], pieces[2::2]):
-                self._end_field(keep_empty=not _IFS_BLANKS.issuperset(delimiter))
-                self.value.append(field)
-
-    def _end_field(self, keep_empty: bool = False) -> None:
-        text = "".join(self.value)
-        if text or self.held or keep_empty:  # a blank delimiter makes no empty field, any other one does
-            self.fields.append(text)
-        self.value, self.held = [], False
-
-    def end(self) -> None:
-        """The written word is over: its fields become words."""
-        if not self.raw:
-            return
-        self._end_field()
-        written = "".join(self.raw)
-        self.words += [_Word(written, field, self.dialectal) for field in self.fields]
-        if self.fields and not self.named and not _ASSIGNMENT_WORD_RE.match(written) \
-                and written not in _RESERVED_LEADERS:
-            self.named, self.declares = True, self.fields[0] in _ASSIGNING_BUILTINS
-        self._start()
-
-
-def _is_indeterminate_token(tok: str) -> bool:
-    """A token whose real value only exists at runtime.
-
-    Variables, command and process substitution (`<( ... )` is a /dev/fd path),
-    `find -exec`'s `{}` placeholder, and the tilde forms other than `~` and `~/`
-    (`~+`, `~-`, `~user` hang on the shell's state or another user's home): the
-    guard cannot resolve any of them, which is exactly why they must not be quietly
-    skipped.
-    """
-    return ("$" in tok or "`" in tok or "{}" in tok or "<(" in tok or ">(" in tok
-            or (tok.startswith("~") and tok != "~" and not tok.startswith("~/")))
+_READINGS = (lx.BASH, lx.ZSH)
 
 
 # Same-line literal assignments (task 3adfedf9): `W=/abs/path; git -C "$W" commit`
@@ -777,9 +538,6 @@ def _is_indeterminate_token(tok: str) -> bool:
 # it was entered with. References are expanded, and split, where words are read
 # (_split_words). Every name the walk does not know carries the reason, for the
 # block that has to say which variable it could not read and why.
-_ASSIGNMENT_RE = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)(\+?)=(.*)", re.S)
-_VAR_REF_RE = re.compile(r"\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))")
-_ASSIGNING_BUILTINS = frozenset({"export", "declare", "typeset", "readonly", "local"})
 _REBINDING_COMMANDS = frozenset({"eval", "source", ".", "read", "unset", "mapfile", "readarray", "getopts"})
 _NOT_LITERAL = frozenset("$`\\\"'\n")
 
@@ -825,6 +583,23 @@ class _Names:
 
     def get(self, name: str) -> str | None:
         return self.known.get(name)
+
+    def field_separators(self) -> str | None:
+        """IFS as the line leaves it, for splitting an unquoted expansion; None when it cannot be told.
+
+        Only a word naming IFS changes it: a line that never does leaves the default every shell starts with, a
+        prefix assignment (`IFS=: read`) sets it for its one command only. read, printf -v and the like assign
+        the names they are given, whatever else the walk forgets on their account (design §7.2: eval and source
+        setting IFS out of sight are not modelled).
+        """
+        value = self.get("IFS")
+        if value is not None:
+            return value
+        return lx.DEFAULT_IFS if self.why.get("IFS", _WHY_PREFIX) == _WHY_PREFIX else None
+
+    def forget_loop_variable(self, name: str) -> None:
+        """The variable of a loop that is not unrolled (lx.Syntax.command)."""
+        self.forget(name, _WHY_LOOP_NOT_UNROLLED)
 
     def set(self, name: str, value: str) -> None:
         self.known[name] = value
@@ -876,290 +651,21 @@ class _Names:
         return self.why.get(name) or self.why.get(_ANY_NAME) or self.default
 
 
-def _assignment_doubt(certain: bool, standalone: bool, append: str, value: str) -> str:
+def _assignment_doubt(certain: bool, standalone: bool, appends: bool, value: str) -> str:
     """Why an assignment is not taken as its name's value ("" when it is)."""
     if not certain:
         return _WHY_MAYBE_SKIPPED
     if not standalone:
         return _WHY_PREFIX
-    if append:
+    if appends:
         return _WHY_APPEND
     if _NOT_LITERAL & set(value):  # empty is a literal too: unquoted, it expands to no word at all
         return _WHY_NOT_LITERAL
     return ""
 
 
-# The executor table (task 8fd94cd7, design §3.5 table three): the commands that run a command named in
-# their arguments, and where that command is. The one list of them, read by _runs alone: the arguments of
-# any other command are data (`ssh host git ...`, `grep "rm -rf" .`), and a command word only known at
-# runtime (`$G branch -D x`) is read the same way. Reserved words and assignments before a command word
-# are skipped at every level (`time IFS= read`, `env A=1 git`).
-_RESERVED_LEADERS = frozenset({"if", "while", "until", "then", "do", "else", "elif", "!", "{", "("})
-
-
-class _Executor(NamedTuple):
-    """How one executor hands a command over."""
-
-    how: str  # "argv": the words after its options; "line": those words joined into one shell line;
-    #          "shell": the script of -c, else what it reads on stdin; "find": each -exec ... ; command;
-    #          "later": its first operand, a shell line run later (on a signal or at exit)
-    takes_value: frozenset = frozenset()  # options that take the next word as their value
-    leading: int = 0  # operands before the command (timeout's duration, flock's lock file)
-    chdir: frozenset = frozenset()  # options whose value is the directory the command runs in
-    here: bool = False  # what it runs runs in this shell, builtins and cd included
-    names_only: frozenset = frozenset()  # options under which it runs nothing (`command -v`, `bash --version`)
-    ends: frozenset = frozenset()  # words that end the command it is handed (parallel's :::)
-    dialect: _Dialect | None = None  # the shell its line runs in; None: the reading at hand (design §3.5)
-
-
-_SHELL = _Executor("shell", frozenset({"-o", "+o", "-O", "+O", "--rcfile", "--init-file"}),
-                   names_only=frozenset({"-n", "--version", "--help"}), dialect=_BASH)
-_EXECUTORS: dict[str, _Executor] = {
-    "command": _Executor("argv", here=True, names_only=frozenset({"-v", "-V"})),
-    "builtin": _Executor("argv", here=True),
-    "time": _Executor("argv", frozenset({"-o", "-f", "--output", "--format"}), here=True),
-    "exec": _Executor("argv", frozenset({"-a"})),
-    "nohup": _Executor("argv"),
-    "chronic": _Executor("argv"),
-    "unbuffer": _Executor("argv"),
-    "env": _Executor("argv", frozenset({"-u", "--unset", "-S", "--split-string", "-P"}),
-                     chdir=frozenset({"-C", "--chdir"})),
-    "sudo": _Executor("argv", frozenset({"-u", "-g", "-C", "-h", "-p", "-r", "-t", "-T", "-U", "--user", "--group",
-                                         "--host", "--prompt", "--role", "--type", "--other-user", "--close-from",
-                                         "--command-timeout"}), chdir=frozenset({"-D", "--chdir"})),
-    "doas": _Executor("argv", frozenset({"-u", "-C"})),
-    "nice": _Executor("argv", frozenset({"-n", "--adjustment"})),
-    "ionice": _Executor("argv", frozenset({"-c", "-n", "-p", "-P", "-u", "--class", "--classdata"})),
-    "stdbuf": _Executor("argv", frozenset({"-i", "-o", "-e"})),
-    "caffeinate": _Executor("argv", frozenset({"-t", "-w"})),
-    "xargs": _Executor("argv", frozenset({"-I", "-L", "-n", "-P", "-s", "-E", "-d", "-a", "--arg-file", "--delimiter",
-                                          "--max-args", "--max-procs", "--max-chars", "--max-lines", "--eof",
-                                          "--process-slot-var"})),
-    "timeout": _Executor("argv", frozenset({"-s", "--signal", "-k", "--kill-after"}), leading=1),
-    "flock": _Executor("argv", frozenset({"-w", "--wait", "--timeout", "-E", "--conflict-exit-code"}), leading=1),
-    "watch": _Executor("line", frozenset({"-n", "--interval", "-q", "--equexit"}), dialect=_BASH),  # sh -c
-    "parallel": _Executor("line", frozenset({"-j", "--jobs", "-P", "-S", "--sshlogin", "-a", "--arg-file", "-d",
-                                             "--delimiter", "-n", "--max-args", "-N", "-I", "-E", "-C", "--colsep",
-                                             "--joblog", "--results", "--tmpdir", "--timeout", "--delay", "-L",
-                                             "--max-lines"}),
-                          chdir=frozenset({"--wd", "--workdir"}), ends=frozenset({":::", ":::+", "::::", "::::+"})),
-    "find": _Executor("find"),
-    "eval": _Executor("line", here=True),
-    "trap": _Executor("later"),
-    **dict.fromkeys(("sh", "bash", "dash"), _SHELL),
-    "ksh": _SHELL._replace(dialect=_KSH),
-    "zsh": _SHELL._replace(dialect=_ZSH),
-}
-_FIND_EXEC = frozenset({"-exec", "-execdir", "-ok", "-okdir"})
-_NESTING_LIMIT = 3  # shell lines inside shell lines read at most this deep; deeper is "cannot tell"
-# Command substitutions nest in the line's own text (`$(basename $(dirname $(dirname $d)))`): a level more costs
-# one more pass over that text. Read this deep, apart from _NESTING_LIMIT; 21 days of real commands went to 4.
-_SUBSTITUTION_LIMIT = 8
-_CHAIN_LIMIT = 16  # executors one command may be handed through on one word list; the next is a program of its own
-
-
-class _Run(NamedTuple):
-    """A command a simple command runs, as a slice of its words (_runs)."""
-
-    at: int  # index of its command word
-    end: int  # index just past its last word
-    dirs: tuple = ()  # what the executors it runs under move it into, as written ("{}": find -execdir)
-    here: bool = True  # it runs in this shell: under no executor but command, builtin, time, eval
-    via: tuple = ()  # the executors it runs under, outermost first
-    waiting: bool = False  # an executor whose command has not come yet (`time` before its `(`)
-    assigns: tuple = ()  # the assignments it is run with (`GIT_DIR=x git`, `env GIT_DIR=x git`), in order
-
-
-# Where a handed-over shell line runs, which decides what it sees of the line and what it leaves behind.
-_IN_THIS_SHELL = "this shell"  # eval: the line's names, and a place it moves is the line's
-_IN_SUBSHELL = "subshell"  # a command or process substitution: the line's names, nothing comes back out
-_IN_CHILD = "child"  # another process (`bash -c`, watch): none of the line's names, nothing comes back out
-_LATER = "later"  # trap: run on a signal or at exit, where and with which values the line cannot tell
-
-
-class _Script(NamedTuple):
-    """A shell line a command hands over (`bash -c`, eval, a command substitution): read as a line of its own."""
-
-    text: str  # the line, its words as the reader has them (the walk: known names expanded, table four)
-    dirs: tuple
-    via: tuple
-    scope: str = _IN_CHILD
-    dialect: _Dialect | None = None  # the shell it runs in (_Executor.dialect); None: the reading at hand
-    assigns: tuple = ()  # the assignments the command handing it over runs with (_Run.assigns): its environment
-
-
-def _levels_into(script: _Script, depth: int, substituted: int) -> tuple[int, int] | None:
-    """The (depth, substituted) a shell line handed over at those levels is read at; None past _NESTING_LIMIT or
-    _SUBSTITUTION_LIMIT, where it is read like a script the line does not hold (_script): not at all."""
-    if script.scope == _IN_SUBSHELL:
-        return (depth, substituted + 1) if substituted < _SUBSTITUTION_LIMIT else None
-    return (depth + 1, substituted) if depth < _NESTING_LIMIT else None
-
-
-def _runs(words: list[str], stdin: str = "") -> tuple[list[_Run], list[_Script]]:
-    """What a simple command runs: its command word and every command an executor hands over, in order;
-    and the shell lines handed over, which are read as lines of their own. The one reader of _EXECUTORS.
-
-    `stdin` is the script its standard input holds (_drop_redirections): a shell with no script of its own runs it.
-    """
-    runs: list[_Run] = []
-    scripts: list[_Script] = []
-    _read_run(words, 0, _Run(0, len(words)), stdin, runs, scripts)
-    return runs, scripts
-
-
-def _read_run(words, i, under: _Run, stdin, runs, scripts) -> None:
-    """The command at or after `words[i]`, up to `under.end`, run under `under`'s executors.
-
-    An executor that hands over the rest of its words is followed in a loop, one more level of `under`
-    each; past _CHAIN_LIMIT levels (`sudo sudo ...`, `find -exec find -exec ...`) an executor is a program
-    of its own, its arguments data, like a script the line does not hold (_script).
-    """
-    i, under = _past_leaders(words, i, under)
-    while i < under.end:
-        name = _program_name(words[i])
-        executor = _EXECUTORS.get(name) if len(under.via) < _CHAIN_LIMIT else None
-        run = under._replace(at=i)
-        if executor is None:
-            runs.append(run)
-            return
-        # A path (`/usr/bin/time`) is a program of its own, never the shell's keyword or builtin.
-        inner = under._replace(at=i, here=under.here and executor.here and words[i] == name, via=under.via + (name,))
-        if executor.how == "find":
-            runs.append(run)
-            _read_find(words, i + 1, inner, runs, scripts)
-            return
-        j, dirs, options = _executor_options(words, i + 1, under.end, executor)
-        inner = inner._replace(dirs=inner.dirs + dirs)
-        if executor.names_only & options:  # `command -v X` says what X is, `bash --version` prints: neither runs
-            runs.append(run)
-            return
-        if executor.how == "argv":
-            i, under = _past_leaders(words, j + executor.leading, inner)
-            if i < under.end:
-                continue
-            runs.append(run._replace(waiting=True))  # its command is still to come, or it runs none (`env A=1`)
-            return
-        runs.append(run)
-        scripts.extend(script._replace(dialect=executor.dialect)
-                       for script in _handed_over(executor, words, j, inner, options, stdin))
-        return
-
-
-def _handed_over(executor: _Executor, words, j, under: _Run, options: set, stdin: str) -> list[_Script]:
-    """The shell lines a shell, line or later executor hands over, its options read up to `words[j]`."""
-    if executor.how == "shell":
-        return _shell_script(words, j, under, options, stdin)
-    if executor.how == "line":
-        return _line_scripts(words, j, under, executor.ends)
-    if j < under.end and words[j] not in ("", "-"):  # trap's line; `trap - INT`, `trap '' INT` reset or ignore
-        return [script._replace(scope=_LATER) for script in _script(words[j], under)]
-    return []
-
-
-def _past_leaders(words, i, under: _Run) -> tuple[int, _Run]:
-    """Past the reserved words and assignments before a command word (`time IFS= read`, `env A=1 git`); the
-    assignments go with the command they are run with (_Run.assigns)."""
-    start = i
-    while i < under.end and (words[i] in _RESERVED_LEADERS or _ASSIGNMENT_RE.fullmatch(words[i])):
-        i += 1
-    assigns = tuple(word for word in words[start:i] if word not in _RESERVED_LEADERS)
-    return i, (under._replace(assigns=under.assigns + assigns) if assigns else under)
-
-
-def _executor_options(words, j, end, executor: _Executor) -> tuple[int, tuple, set]:
-    """Past an executor's options from `words[j]`: (index after them, the directories its chdir options name,
-    the options given, a short cluster as its letters: `-lc` is -l and -c). A short option that takes a value
-    ends its cluster (`-uroot`)."""
-    dirs: tuple = ()
-    options: set = set()
-    prefixes = "-+" if executor.how == "shell" else "-"
-    valued = executor.takes_value | executor.chdir
-    while j < end:
-        word = words[j]
-        if word == "--":
-            return j + 1, dirs, options
-        if len(word) < 2 or word[0] not in prefixes:
-            break
-        if word.startswith("--"):
-            option, equals, value = word.partition("=")
-            attached = value if equals else None
-            options.add(option)
-        else:
-            cut = next((k for k in range(1, len(word)) if word[0] + word[k] in valued), len(word) - 1)
-            options.update(word[0] + letter for letter in word[1:cut + 1])
-            option, attached = word[0] + word[cut], word[cut + 1:] or None
-        if option in valued and attached is None:
-            attached = words[j + 1] if j + 1 < end else ""
-            j += 1
-        if option in executor.chdir:
-            dirs += (attached,)
-        j += 1
-    return j, dirs, options
-
-
-def _script(text: str, under: _Run) -> list[_Script]:
-    """The shell line `text` that `under`'s executor hands over, as a list of one; none when there is no text (a
-    script read from a pipe or a file). What it holds is visible as far as the reader expanded it (table four):
-    the walk reads `bash -c "$CMD"` with CMD's literal value. A part still only known at runtime (`bash -c "$X"`,
-    `eval "$(ssh-agent -s)"`) reads as a command word that is a runtime value: its arguments are data, like
-    `./cleanup.sh` (design §3.5, the channels; the maintainer's ruling of 2026-11-30)."""
-    if not text.strip():
-        return []
-    return [_Script(text, under.dirs, under.via, _IN_THIS_SHELL if under.here else _IN_CHILD, assigns=under.assigns)]
-
-
-def _shell_script(words, j, under: _Run, options: set, stdin: str) -> list[_Script]:
-    """The script a shell runs: -c's operand, or what it reads on stdin (_script); [] for a script file."""
-    if "-c" in options:
-        return _script(words[j], under) if j < under.end else []
-    if j < under.end and "-s" not in options:
-        return []  # a script file: what it holds is not on the line, its arguments are data
-    return _script(stdin, under)
-
-
-def _line_scripts(words, j, under: _Run, ends: frozenset) -> list[_Script]:
-    """eval's, watch's, parallel's line: the words after the options joined (as the executor does), up to an end
-    word; with none before it, each argument after `:::` is a line of its own (_script). Commands parallel takes
-    from a file or stdin are not on the line."""
-    stop = next((k for k in range(j, under.end) if words[k] in ends), under.end)
-    if j < stop:
-        return _script(" ".join(words[j:stop]), under)
-    if stop == under.end or words[stop].startswith("::::"):  # nothing to run, or commands from stdin or files
-        return []
-    return [script for word in words[stop + 1:under.end] if word not in ends for script in _script(word, under)]
-
-
-def _read_find(words, k, under: _Run, runs, scripts) -> None:
-    """Each command of find's -exec, -execdir, -ok, -okdir, up to its `;` (or a `+` right after `{}`)."""
-    while k < under.end:
-        if words[k] not in _FIND_EXEC:
-            k += 1
-            continue
-        stop = next((m for m in range(k + 1, under.end)
-                     if words[m] == ";" or (words[m] == "+" and words[m - 1] == "{}")), under.end)
-        dirs = under.dirs + (("{}",) if words[k] in ("-execdir", "-okdir") else ())  # where it found the entry
-        _read_run(words, k + 1, under._replace(end=stop, dirs=dirs), "", runs, scripts)
-        k = stop + 1
-
-
-def _command_word(words: list[str], runs: list[_Run] | None = None) -> tuple[str, int, bool]:
-    """(name, index, runs in this shell) of the command a simple command runs: the first of its runs (_runs).
-
-    The name is "" when it runs none: it only assigns.
-    """
-    runs = _runs(words)[0] if runs is None else runs
-    return (words[runs[0].at], runs[0].at, runs[0].here) if runs else ("", len(words), True)
-
-
-def _command_name(words: list[str]) -> tuple[str, int]:
-    """(name, index) of the command a simple command runs (_command_word)."""
-    name, at, _here = _command_word(words)
-    return name, at
-
-
-def _rebinds(words: list[str], runs: list[_Run]) -> bool:
-    """A command among `runs` (_runs) that runs in this shell and may assign names out of sight: eval, read,
+def _rebinds(words: list[str], runs: list[lx.Run]) -> bool:
+    """A command among `runs` (lx.runs_of) that runs in this shell and may assign names out of sight: eval, read,
     source and `.`, `printf -v` and the like. Only a command word counts: `git add .` sources nothing."""
     return any(run.here and (words[run.at] in _REBINDING_COMMANDS
                              or (words[run.at] == "printf" and _printf_assigns(words[run.at + 1:run.end])))
@@ -1192,7 +698,7 @@ _ARITHMETIC_ASSIGNMENT_RE = re.compile(
 
 def _arithmetic_expression(tokens: list[str]) -> str | None:
     """The expression of an arithmetic command (`(( ... ))`, `let ...`); None for any other command."""
-    head, at = _command_name(tokens)
+    head, at = lx.command_name(tokens)
     if head == "let":
         return " ".join(tokens[at + 1:])
     if head.startswith("(("):
@@ -1214,12 +720,12 @@ def _declared_names(args: list[str]) -> list[str]:
     names = []
     for word in args:
         name = word.split("=", 1)[0].removesuffix("+")
-        if not word.startswith(("-", "+")) and _ASSIGNMENT_RE.fullmatch(name + "="):
+        if not word.startswith(("-", "+")) and lx.is_name(name):
             names.append(name)
     return names
 
 
-def _note_assignments(tokens: list[str], runs: list[_Run], names: _Names, certain: bool
+def _note_assignments(tokens: list[str], runs: list[lx.Run], names: _Names, certain: bool
                        ) -> tuple[bool, list[str]]:
     """Update `names` from one simple command and what it runs (`runs`): (does it only assign, the names it
     remembered).
@@ -1227,7 +733,7 @@ def _note_assignments(tokens: list[str], runs: list[_Run], names: _Names, certai
     `certain`: whenever a later command of its chain runs, it ran (not after ||; _Walk._join). An assigning
     builtin an executor runs elsewhere (`sudo export W=x`) assigns nothing here.
     """
-    head, at, here = _command_word(tokens, runs)
+    head, at, here = lx.command_word(tokens, runs)
     if _rebinds(tokens, runs):
         names.forget_all(_WHY_REBOUND)
         return False, []
@@ -1235,8 +741,8 @@ def _note_assignments(tokens: list[str], runs: list[_Run], names: _Names, certai
     if expression is not None:
         _forget_arithmetic(expression, names)
         return False, []
-    for prefix in filter(None, map(_ASSIGNMENT_RE.fullmatch, tokens[:at])):
-        names.forget(prefix.group(1), _WHY_PREFIX)  # temporary, or kept by a special builtin: not trusted
+    for prefix in filter(None, map(lx.assignment, tokens[:at])):
+        names.forget(prefix.name, _WHY_PREFIX)  # temporary, or kept by a special builtin: not trusted
     args = tokens[at + 1:]
     if here and (head in _ATTRIBUTE_BUILTINS
                  or (head in _PLAIN_EXPORTERS and any(a.startswith(("-", "+")) for a in args))):
@@ -1247,35 +753,32 @@ def _note_assignments(tokens: list[str], runs: list[_Run], names: _Names, certai
             names.forget(name, _WHY_ATTRIBUTES)
         return False, []
     exporting = here and head in _PLAIN_EXPORTERS
-    assignments = [m for m in map(_ASSIGNMENT_RE.fullmatch, args if exporting else tokens) if m]
+    assignments = list(filter(None, map(lx.assignment, args if exporting else tokens)))
     pure = not head
     recorded = []
-    for m in assignments:
-        name, append, value = m.groups()
-        doubt = _WHY_ATTRIBUTES if name in names.attributed else _assignment_doubt(
-            certain, pure or exporting, append, value)
+    for assigned in assignments:
+        doubt = _WHY_ATTRIBUTES if assigned.name in names.attributed else _assignment_doubt(
+            certain, pure or exporting, assigned.appends, assigned.value)
         if doubt:
-            names.forget(name, doubt)
+            names.forget(assigned.name, doubt)
         else:
-            names.set(name, value)
-            recorded.append(name)
+            names.set(assigned.name, assigned.value)
+            recorded.append(assigned.name)
     return pure, recorded
 
 
-def _forget_assigned(tokens: list[str], runs: list[_Run], names: _Names, why: str = _WHY_IN_BODY) -> None:
+def _forget_assigned(tokens: list[str], runs: list[lx.Run], names: _Names, why: str = _WHY_IN_BODY) -> None:
     """Where nothing is tracked, every name a word may assign is forgotten."""
     if _rebinds(tokens, runs):
         names.forget_all(_WHY_REBOUND)
     expression = _arithmetic_expression(tokens)
     if expression is not None:
         _forget_arithmetic(expression, names)
-    head, at = _command_name(tokens)
+    head, at = lx.command_name(tokens)
     if head in _ATTRIBUTE_BUILTINS | _PLAIN_EXPORTERS:
         names.attributed.update(_declared_names(tokens[at + 1:]))
-    for tok in tokens:
-        assigned = _ASSIGNMENT_RE.fullmatch(tok)
-        if assigned:
-            names.forget(assigned.group(1), why)
+    for assigned in filter(None, map(lx.assignment, tokens)):
+        names.forget(assigned.name, why)
 
 
 # Where a cd leaves the shell (final review, task 8fd94cd7): one reading, for S4 and S5.
@@ -1289,7 +792,7 @@ def _forget_assigned(tokens: list[str], runs: list[_Run], names: _Names, why: st
 #     (a place that is not there when the guard looks is _place_of's to judge).
 #   - More than one operand (`cd a b`, or a value split into several): bash refuses it,
 #     zsh swaps a part of $PWD; where the shell is, is unknown.
-#   - Only a cd that runs in this shell moves it (_Run.here): `command cd`, `builtin cd`,
+#   - Only a cd that runs in this shell moves it (lx.Run.here): `command cd`, `builtin cd`,
 #     `time cd` are the builtin; `env cd`, `nohup cd`, `exec cd`, `sudo cd` run an
 #     external program (macOS has /usr/bin/cd) and the shell stays where it is;
 #     `command -v cd` only says what cd is.
@@ -1313,7 +816,7 @@ def _cd_destination(words: list[str], at: int) -> tuple[str, str]:
     target = words[i]
     if target == "-":
         return "", "$OLDPWD"
-    if _is_indeterminate_token(target):
+    if lx.is_indeterminate_token(target):
         return "", target
     return target, ""
 
@@ -1326,9 +829,6 @@ def _cd_destination(words: list[str], at: int) -> tuple[str, str]:
 # unknown, and any `git checkout`/`git switch` there counts as a branch switch. At
 # depth 0 the line is read precisely again; a change after && holds for the rest of
 # its chain only. A line whose brackets or keywords do not pair up has an unknown target.
-_BODY_OPENERS = {"if": "if", "while": "loop", "until": "loop", "for": "loop", "select": "loop", "case": "case"}
-_BODY_MIDDLES = {"then": "if", "elif": "if", "else": "if", "do": "loop"}
-_BODY_CLOSERS = {"fi": "if", "done": "loop", "esac": "case"}
 _DIRECTORY_CHANGERS = frozenset({"cd", "pushd", "popd"})
 _SUCCEEDING = frozenset({"true", ":"})  # commands that succeed for sure (assignments too)
 _MOVED_UNSURE = "复合结构或条件执行里换了目录"
@@ -1337,211 +837,13 @@ _MOVED_BY_EVAL = "eval 执行的脚本可能换了目录"
 UNPAIRED = "命令行里的括号或复合语法关键词不成对"
 
 
-class _PartText:
-    """The text of the part being read, with what the reader asks of it kept up as it grows.
-
-    Its words (split on whitespace, as `str.split` would), whether it is blank, and
-    where its command word is are kept as characters arrive, so no question re-reads
-    the text: the line is read in linear time, whatever it holds.
-    """
-
-    def __init__(self) -> None:
-        self.chunks: list[str] = []
-        self.words: list[str] = []  # the words ended so far
-        self._word: list[str] = []  # the word being read, in pieces: one long word is not copied per character
-        self.blank = True
-        self._command_at: int | None = None  # index of the command word, once there is one
-
-    @property
-    def word(self) -> str:
-        """The word being read ("" between words), its pieces joined when it is asked for."""
-        if len(self._word) > 1:
-            self._word[:] = ["".join(self._word)]
-        return self._word[0] if self._word else ""
-
-    def add(self, chunk: str) -> None:
-        self.chunks.append(chunk)
-        for ch in chunk:
-            if ch.isspace():
-                if self._word:
-                    self.words.append(self.word)
-                    self._word.clear()
-            else:
-                self._word.append(ch)
-                self.blank = False
-
-    def last_chunk(self) -> str:
-        return self.chunks[-1] if self.chunks else ""
-
-    def last_word(self) -> str:
-        return self.word or (self.words[-1] if self.words else "")
-
-    def ends_with(self, suffix: str) -> bool:
-        return "".join(self.chunks[-len(suffix):]).endswith(suffix)
-
-    def no_command_yet(self, drop_last: bool = False) -> bool:
-        """No command word among its words (only reserved words, assignments, executors whose command is to come),
-        the last one left out."""
-        count = len(self.words) + (1 if self._word else 0) - (1 if drop_last else 0)
-        at = self._command_at
-        if at is None:  # looked for only while there is none; such a part ends at the next `(` anyway
-            runs = _runs(self.words + ([self.word] if self._word else []))[0]
-            at = runs[0].at if runs and not runs[0].waiting else None  # `time (`: time's command is to come
-            if at is not None and at < len(self.words):  # an ended word stays the command word
-                self._command_at = at
-        return at is None or at >= count
-
-
-def _line_parts(cmd: str) -> list[tuple[str, str, str, str]]:
-    """The line as (kind, text, operator before, operator after) parts, in order: the one reading of it.
-
-    kind "cmd" is a simple command; "(" / ")" a subshell bracket and "{" / "}" a brace
-    group, both only where a command word stands. Quotes, backticks, `$( ... )` and
-    the process substitutions `<( ... )`, `>( ... )` are never cut; `>&` and `&>` are
-    redirections, not operators; a comment (an unquoted `#` starting a word) is dropped
-    up to the end of its line. Every part carries the operator before it, a closing
-    bracket too (`{ a & }`: the `&` ends `a` inside the group). Linear in the length of
-    the line (_PartText), so it needs no deadline: whatever has to be decided with the
-    deadline gone can still read it.
-    """
-    parts: list[tuple[str, str, str, str]] = []
-    buf = _PartText()
-    before, quote, subst, word_parens = "", "", 0, 0
-
-    def flush(after: str) -> None:
-        nonlocal buf, before
-        text = "".join(buf.chunks).strip()
-        if text:
-            parts.append(("cmd", text, before, after))
-            before = ""
-        buf = _PartText()
-
-    i = 0
-    while i < len(cmd):
-        ch, nxt = cmd[i], cmd[i + 1 : i + 2]
-        # Whether a command word may start here: nothing but blanks read so far in this part.
-        at_word = ch in "({}\n" and buf.blank
-        last = buf.last_chunk()
-        if ch == "\\" and quote != "'":
-            buf.add(cmd[i : i + 2])
-            i += 2
-            continue
-        if quote:
-            quote = "" if ch == quote else quote
-            buf.add(ch)
-        elif ch in "'\"`":
-            quote = ch
-            buf.add(ch)
-        elif subst:
-            subst += {"(": 1, ")": -1}.get(ch, 0)
-            buf.add(ch)
-        elif ch == "#" and (not buf.chunks or buf.chunks[-1] in (" ", "\t")):  # a word starts here (not after `\ `)
-            end = cmd.find("\n", i)
-            i = len(cmd) if end < 0 else end
-            continue
-        elif ch == "(" and last in ("$", "<", ">"):  # `$( ... )`, `<( ... )`, `>( ... )`: one word whatever it holds
-            subst = 1
-            buf.add(ch)
-        elif ch == "{" and buf.ends_with("()"):  # `f(){`: the definition's brace stands apart
-            buf.add(" ")
-            buf.add(ch)
-        elif ch == "(" and nxt == "(" and buf.last_word() == "for" and buf.no_command_yet(drop_last=True):
-            end = _closing_paren(cmd, i)  # `for (( ... ))`: the C-style header stays one part, `;` and all
-            buf.add(cmd[i:end])
-            i = end
-            continue
-        elif ch == "(" and nxt == "(" and buf.no_command_yet():
-            if not buf.blank:
-                flush("")  # `if ((N++))`: the keyword stands apart from the arithmetic command
-            end = _closing_paren(cmd, i)  # `(( ... ))` runs in this shell: one command
-            buf.add(cmd[i:end])
-            i = end
-            continue
-        elif ch in "({" and at_word and (ch == "(" or not nxt or nxt.isspace()):
-            parts.append((ch, ch, before, ""))
-            before, buf = "", _PartText()
-        elif ch == "(" and (not buf.chunks or last.isspace()) and buf.no_command_yet():
-            ahead = before  # `then (`, `time (`, `! (`: a subshell where the command word stands
-            flush("")
-            parts.append((ch, ch, ahead, ""))
-            before, buf = "", _PartText()
-        elif ch == "(":  # not where a command word stands (`f(`, `echo (`)
-            word_parens += 1
-            buf.add(ch)
-        elif ch == ")" and word_parens:
-            word_parens -= 1
-            buf.add(ch)
-        elif ch == ")" or (ch == "}" and at_word and (not nxt or nxt.isspace() or nxt in ";&|)")):
-            flush(ch)
-            parts.append((ch, ch, before, ""))
-            before = ""
-        elif ch == "&" and (nxt == ">" or (last and last in "<>")):
-            buf.add(ch)
-        elif ch == "|" and last == ">":  # `>|` forces the redirection, it is no pipe
-            buf.add(ch)
-        elif ch == "\n" and before in ("&&", "||", "|") and at_word:
-            pass  # `a ||` then a newline: the next line is still that operator's right side
-        elif ch in ";\n&|":
-            op = cmd[i : i + 2] if cmd[i : i + 2] in ("&&", "||") else ch
-            flush(op)
-            before = op
-            i += len(op)
-            continue
-        else:
-            buf.add(ch)
-        i += 1
-    flush("")
-    return parts
-
-
-def _structure(tokens: list[str], raw: list[str], stack: list, names: _Names) -> tuple[list[str], bool]:
-    """Pair the compound-syntax words heading a command on `stack`: (the command left, paired so far).
-
-    Only unquoted words count (`raw` is the command as written). The header of a
-    for/select loop is no command (its variable becomes unknown); after `case WORD in`
-    and at each `pattern)` the command that follows is read.
-    """
-    paired, n = True, 0
-    while n < len(tokens):
-        tok = tokens[n]
-        if n >= len(raw) or raw[n] != tok:
-            break  # quoted, or past what can be lined up with the text: an ordinary word
-        if tok in _BODY_OPENERS:
-            stack.append(("body", _BODY_OPENERS[tok]))
-            if tok in ("for", "select"):
-                if n + 1 < len(tokens):
-                    names.forget(tokens[n + 1], _WHY_LOOP_NOT_UNROLLED)
-                return [], paired
-            if tok == "case":
-                if "in" not in tokens[n:]:
-                    return [], paired
-                n = tokens.index("in", n)
-        elif tok in _BODY_MIDDLES:
-            paired = paired and bool(stack) and stack[-1][:2] == ("body", _BODY_MIDDLES[tok])
-        elif tok in _BODY_CLOSERS or tok == "}":
-            if stack and stack[-1][:2] == ("body", _BODY_CLOSERS.get(tok, "{")):
-                stack.pop()
-            else:
-                paired = False
-        elif tok == "{":
-            stack.append(("body", "{"))
-        elif tok == "function":
-            n += 1  # and its name
-        elif n + 1 < len(tokens) and tokens[n + 1] == "()" and raw[n + 1 : n + 2] == ["()"]:
-            n += 1  # `f () { ...` defines f
-        elif not (tok == "!" or tok.endswith("()") or (stack and stack[-1] == ("body", "case") and tok.endswith(")"))):
-            break
-        n += 1
-    return tokens[n:], paired
-
-
 def _track_unresolved(unresolved: str, raw: str) -> str:
     """The runtime-only token a directory rests on after moving to `raw` ("" when none).
 
     A variable or substitution makes it unknowable; a relative step keeps whatever
     was unknown before; an absolute path starts over from known ground.
     """
-    if _is_indeterminate_token(raw):
+    if lx.is_indeterminate_token(raw):
         return raw
     return unresolved if _is_relative(raw) else ""
 
@@ -1552,6 +854,18 @@ class _Place(NamedTuple):
     cwd: str
     unknown: str = ""  # the runtime-only token or the reason that makes `cwd` unknown ("" when known)
     why: dict = {}  # each name in `unknown` -> why it could not be read, as it stood then
+
+
+class _Feed(NamedTuple):
+    """The commands before one in its pipeline (_Walk._join), what its standard input comes from: a stretch of the
+    walk's commands, which are only ever appended to (one copy per command of a long pipeline was quadratic)."""
+
+    commands: list
+    start: int
+    end: int
+
+    def words(self) -> list[str]:
+        return [word for command in self.commands[self.start:self.end] for word in command.tokens]
 
 
 class _SimpleCommand(NamedTuple):
@@ -1566,102 +880,14 @@ class _SimpleCommand(NamedTuple):
     made: tuple = ()  # (realpath, a checkout root) made earlier in its && chain: there whenever it runs
     earlier: tuple = ()  # realpaths of everything made earlier on the line, whether it ran or not
     git_env: str = ""  # why git's repository cannot be told here: the line set GIT_DIR as a variable (table two)
-    runs: tuple = ()  # what it runs (_runs), each with the environment handed down to it (_Walk.inherited)
+    runs: tuple = ()  # what it runs (lx.runs_of), each with the environment handed down to it (_Walk.inherited)
+    fed: _Feed | None = None  # the commands before it in its pipeline (_Walk._join): what its stdin comes from
 
-
-# A redirection operator, optionally fused with its target (`2>&1`, `>/dev/null`,
-# `<<<"$x"`); bare, its target is the next word.
-_REDIRECTION_RE = re.compile(r"(?:\d+|&)?(?:>>?|<<<|<<-?|<>|<&|>&|>\||<)(.*)", re.S)
-
-
-def _continues_operator(out: list[str]) -> bool:
-    """The text so far ends inside a redirection operator (`>` of `>>`, `<` of `<<<`, `>&`, `>|`)."""
-    return bool(out) and (out[-1] in "<>" or (out[-1] in "&|" and len(out) > 1 and out[-2] in "<>"))
-
-
-def _space_redirections(text: str) -> str:
-    """`text` with each unquoted redirection operator set apart from the word it is glued to.
-
-    The shell ends a word at an unquoted `<` or `>`: `dir>/dev/null` is the word
-    `dir` and a redirection, and so is `"dir">x`. Only a word of digits right before
-    is the operator's descriptor (`2>`), and an `&` right before belongs to it
-    (`&>`). Quotes, backquotes, `$( ... )` and the process substitutions `<( ... )`,
-    `>( ... )` (no redirections) are left alone.
-    """
-    if "<" not in text and ">" not in text:
-        return text
-    out: list[str] = []
-    word_start, quote, depth = 0, "", 0
-    i = 0
-    while i < len(text):
-        ch = text[i]
-        if ch == "\\" and quote != "'":
-            out.extend(text[i : i + 2])
-            i += 2
-            continue
-        if quote:
-            quote = "" if ch == quote else quote
-        elif depth:
-            depth += {"(": 1, ")": -1}.get(ch, 0)
-        elif ch in "'\"`":
-            quote = ch
-        elif ch == "(" and out and out[-1] in "$<>":
-            depth = 1
-        elif ch.isspace():
-            word_start = len(out) + 1
-        elif ch in "<>" and text[i + 1 : i + 2] != "(" and not _continues_operator(out):
-            glued = "".join(out[word_start:])
-            cut = len(out) - 1 if ch == ">" and glued.endswith("&") else len(out)
-            if glued and not glued.isdigit() and cut > word_start:
-                out.insert(cut, " ")
-                word_start = cut + 1
-        out.append(ch)
-        i += 1
-    return "".join(out)
-
-
-def _drop_redirections(words: list[str], raw: list[str]) -> tuple[list[str], str]:
-    """`words` without redirection operators and their targets, which are no words of the command;
-    and the script a shell reading its standard input would run ("": none the line holds).
-
-    Done before the command is read at all, wherever the redirection stands
-    (`git >"/dev/null" worktree remove x` is `git worktree remove x`). Only an
-    unquoted operator redirects; its target may be quoted. `raw` is the words as
-    written, lined up with `words`: a word an expansion gave is no operator either.
-    Standard input is a script only when descriptor 0 has one input redirection and
-    it is a here-string (a heredoc is one by now: _parts_of); one from a file, a
-    descriptor or another heredoc besides (zsh reads them all) is not on the line,
-    and `3<<EOF` feeds descriptor 3 (design §3.5, the channels a script comes through).
-    """
-    if not any(w[:1] in "<>&" or w[:1].isdigit() for w in words):
-        return words, ""
-    kept: list[str] = []
-    inputs: list[str | None] = []  # descriptor 0's input redirections in order: a here-string's text, or None
-    i = 0
-    while i < len(words):
-        redirection = None if words[i][:2] in ("<(", ">(") else _REDIRECTION_RE.fullmatch(words[i])
-        operator = words[i][: redirection.start(1)] if redirection is not None else ""
-        if redirection is not None and not raw[i].startswith(operator):
-            redirection = None  # the operator itself was quoted: a word, not a redirection
-        if redirection is None:
-            kept.append(words[i])
-            i += 1
-            continue
-        target = redirection.group(1) or (words[i + 1] if i + 1 < len(words) else "")
-        if operator.lstrip("0").startswith("<"):  # input on descriptor 0 (written as such, or by default)
-            inputs.append(target if operator.endswith("<<<") else None)
-        i += 1 if redirection.group(1) else 2
-    return kept, (inputs[0] or "") if len(inputs) == 1 else ""
-
-
-def _referenced(text: str) -> list[str]:
-    """The names `text` refers to (`$W`, `${W}`), in order."""
-    return [ref.group(1) or ref.group(2) for ref in _VAR_REF_RE.finditer(text)] if "$" in text else []
 
 
 def _runtime_reasons(words: list[str], names: _Names) -> dict:
     """The names a command refers to without the walk knowing them, each with the reason."""
-    return {name: names.explain(name) for text in words for name in _referenced(text) if names.get(name) is None}
+    return {name: names.explain(name) for text in words for name in lx.references(text) if names.get(name) is None}
 
 
 # Literal for loops (task 8fd94cd7, ruling D5; the before/after split settled after
@@ -1690,24 +916,6 @@ _LOOP_OPENERS = frozenset({"for", "while", "until", "select"})
 _HEAD_KEYWORDS = frozenset({"do", "then", "else", "elif", "!"})
 _EARLY_EXITS = frozenset({"break", "continue", "return", "exit"})
 _LITERAL_WORD_RE = re.compile(r"[^$`*?\[\]{}~'\"\\]+")
-# Compound syntax that may stand before a loop header in one part: `do for`, `then for`,
-# `{ for`, `f() { for`, `function f { for`.
-_FOR_HEADER_RE = re.compile(
-    r"((?:(?:do|then|else|elif|!|\{|[A-Za-z_][\w-]*\s*\(\)|function\s+[A-Za-z_][\w-]*)\s+)+)(for\s.*)", re.S)
-
-
-def _split_loop_headers(parts: list[tuple[str, str, str, str]]) -> list[tuple[str, str, str, str]]:
-    """`do for b in ...` becomes `do` and `for b in ...`, so a loop header heads its own part."""
-    out = []
-    for part in parts:
-        kind, text, before, after = part
-        header = _FOR_HEADER_RE.fullmatch(text) if kind == "cmd" else None
-        if header is None:
-            out.append(part)
-        else:
-            out.append(("cmd", header.group(1).strip(), before, ";"))
-            out.append(("cmd", header.group(2), ";", after))
-    return out
 
 
 def _loop_end(parts: list[tuple[str, str, str, str]], start: int) -> int | None:
@@ -1717,7 +925,7 @@ def _loop_end(parts: list[tuple[str, str, str, str]], start: int) -> int | None:
         kind, text, _before, _after = parts[index]
         if kind != "cmd":
             continue
-        for word in _raw_words(text):
+        for word in lx.raw_words(text):
             if word in _LOOP_OPENERS:
                 depth += 1
             elif word == "done":
@@ -1733,9 +941,10 @@ _UNROLLED_LOOP, _EARLY_EXIT_LOOP = "unrolled", "unrolled, may stop early"
 _C_STYLE_FOR_RE = re.compile(r"for\s*\(\(")
 
 
-def _untracked(frame: tuple) -> bool:
-    """A compound frame whose assignments are not taken as values: every body but a plain unrolled loop."""
-    return frame[0] == "body" and (len(frame) == 2 or frame[2] == _EARLY_EXIT_LOOP)
+def _untracked(notes: list) -> list:
+    """Of the bodies open (the walk's notes on them, lx.Syntax.body_notes), those whose assignments are not taken
+    as values: every body but a plain unrolled loop."""
+    return [note for note in notes if note != _UNROLLED_LOOP]
 
 
 class _Shell(NamedTuple):
@@ -1759,11 +968,12 @@ def _same(one: _Shell, other: _Shell) -> bool:
 class _Level:
     """Where the current and-or list, pipeline and pipeline element of one nesting level began (_Walk._join)."""
 
-    __slots__ = ("list", "pipeline", "element", "piped")
+    __slots__ = ("list", "pipeline", "element", "piped", "fed_from")
 
-    def __init__(self, start: _Shell):
+    def __init__(self, start: _Shell, fed_from: int):
         self.list = self.pipeline = self.element = start
         self.piped = False  # the current pipeline has more than one element
+        self.fed_from = fed_from  # index in the walk's commands where the current pipeline's commands begin
 
 
 _JOINED = "\0"  # the operator of a part that joined the line already: a group's first command, a loop's next round
@@ -1773,15 +983,16 @@ _LIST_STARTS = frozenset({"", ";", "\n", "&"})
 class _Walk:
     """The state of one walk over a command line in one dialect, and the simple commands it found."""
 
-    def __init__(self, place: _Place, depth: int = 0, in_body: bool = False, dialect: _Dialect = _BASH,
+    def __init__(self, place: _Place, depth: int = 0, in_body: bool = False, dialect: lx.Dialect = lx.BASH,
                  names: _Names | None = None, substituted: int = 0):
         self.place, self.names, self.pending = place, names or _Names(), set()
-        self.depth = depth  # how deep in shell lines executors hand over (_runs) this one is
-        self.substituted = substituted  # how deep in command substitutions (_substitutions) it is
+        self.depth = depth  # how deep in shell lines executors hand over (lx.runs_of) this one is
+        self.substituted = substituted  # how deep in command substitutions (lx.substitutions) it is
         self.in_body = in_body  # handed over by a command inside a compound structure
         self.dialect = dialect  # the shell this walk reads the line as (design §3.5, the two readings)
         self.dialectal = False  # it met a word or operator another dialect reads otherwise
-        self.stack: list = []
+        self.syntax = lx.Syntax()  # the compound syntax open: a subshell noted with what it returns to (_Shell),
+        # an unrolled loop with how it was read (_UNROLLED_LOOP, _EARLY_EXIT_LOOP)
         self.paired = True
         self.commands: list[_SimpleCommand] = []
         self.carried = ""
@@ -1796,7 +1007,7 @@ class _Walk:
         self.earlier: list[str] = []  # everything the line has made so far, sure or not
         self.git_env = ""  # why git's repository is unknown in a line handed over (_git_env of the line)
         self.inherited: tuple = ()  # assignments exported to this line by the commands that handed it over
-        self.levels = [_Level(self._save())]  # one per nesting level of the stack (_nest)
+        self.levels = [_Level(self._save(), 0)]  # one per open frame of the syntax, and one more (_nest)
 
     def walk(self, parts: list[tuple[str, str, str, str]]) -> None:
         index = 0
@@ -1812,11 +1023,11 @@ class _Walk:
     def _loop_values(self, parts, index) -> tuple[str, list[str], int] | None:
         """(variable, words, index of its done) when `parts[index]` heads a literal loop to unroll."""
         kind, text, _before, _after = parts[index]
-        raw = _raw_words(text) if kind == "cmd" else []
+        raw = lx.raw_words(text) if kind == "cmd" else []
         if len(raw) < 4 or raw[0] != "for" or raw[2] != "in":
             return None
         name, words = raw[1], raw[3:]
-        if not _ASSIGNMENT_RE.fullmatch(name + "=") or len(words) > _UNROLL_VALUES \
+        if not lx.is_name(name) or len(words) > _UNROLL_VALUES \
                 or not all(_LITERAL_WORD_RE.fullmatch(word) for word in words):
             return None
         end = _loop_end(parts, index)
@@ -1826,10 +1037,10 @@ class _Walk:
 
     @staticmethod
     def _leaves_early(parts, index, end) -> bool:
-        """A body that runs break, continue, return or exit (_reads: command words, and those of the lines it
+        """A body that runs break, continue, return or exit (lx.reads: command words, and those of the lines it
         hands over): a round may stop before its end."""
         return any(words[run.at] in _EARLY_EXITS
-                   for words, runs in _reads_parts(parts[index + 1 : end]) for run in runs)
+                   for words, runs in lx.reads_parts(parts[index + 1 : end]) for run in runs)
 
     def _unroll_at(self, parts, index) -> int | None:
         """Unroll the loop headed by `parts[index]` and return its done's index; None when it is not unrolled.
@@ -1845,16 +1056,16 @@ class _Walk:
         name, words, end = loop
         self.parts_left -= (end - index) * len(words)
         known_before = dict(self.names.known)
-        frame = ("body", "loop", _EARLY_EXIT_LOOP if self._leaves_early(parts, index, end) else _UNROLLED_LOOP)
+        how = _EARLY_EXIT_LOOP if self._leaves_early(parts, index, end) else _UNROLLED_LOOP
         kind, text, before, after = parts[index]
         leads = True
         for round_, word in enumerate(words):
             self.step((kind, text, before if round_ == 0 else _JOINED, after))
             leads = self.leads if round_ == 0 else leads
-            self.stack[-1] = frame
+            self.syntax.note(how)
             self.names.set(name, word)
             self.walk(parts[index + 1 : end + 1])
-        if not (leads and frame[2] == _UNROLLED_LOOP and not any(_untracked(f) for f in self.stack)):
+        if not (leads and how == _UNROLLED_LOOP and not _untracked(self.syntax.body_notes())):
             changed = {n for n, v in self.names.known.items() if known_before.get(n) != v}
             for left in changed | {name}:
                 self.names.forget(left, _WHY_LOOP_MAY_NOT_RUN)
@@ -1865,26 +1076,25 @@ class _Walk:
         before, self.carried = before or self.carried, ""
         if kind == "(":  # joins the line here; its first command continues from where it stands (_JOINED)
             self._join(before)
-            self.stack.append(("(", self._save()))
+            self.syntax.enter_subshell(self._save())
             self.pending = set()  # an outer && change is not carried in: design §5 residual risk 11
             self.carried = _JOINED
         elif kind == ")":
             self._end(before)
-            if self.stack and self.stack[-1][0] == "(":
-                saved, inner = self.stack.pop()[1], self.names
+            paired, saved = self.syntax.close_paren()
+            if saved is not None:
+                inner = self.names
                 self._restore(saved)
                 self.names.leave_subshell(inner)
                 self.succeeds = False  # what the subshell's status is, the walk does not know
-            elif not (self.stack and self.stack[-1] == ("body", "case")):  # else the `)` ending a case pattern
-                self.paired = False
+            self.paired = self.paired and paired
         elif kind == "{":
             self._join(before)
-            _structure([kind], [kind], self.stack, self.names)
+            self.syntax.group(kind)
             self.carried = _JOINED
         elif kind == "}":
             self._end(before)
-            _words, ok = _structure([kind], [kind], self.stack, self.names)
-            self.paired = self.paired and ok
+            self.paired = self.paired and self.syntax.group(kind)
         else:
             self._command(text, before)
         self._nest()
@@ -1913,10 +1123,10 @@ class _Walk:
         self.pending, self.made = set(saved.pending), list(saved.made)
 
     def _nest(self) -> None:
-        """One level of list marks per nesting level of the stack; one opened here starts where the walk is."""
-        del self.levels[len(self.stack) + 1:]
-        while len(self.levels) <= len(self.stack):
-            self.levels.append(_Level(self._save()))
+        """One level of list marks per open frame of the syntax; one opened here starts where the walk is."""
+        del self.levels[self.syntax.depth + 1:]
+        while len(self.levels) <= self.syntax.depth:
+            self.levels.append(_Level(self._save(), len(self.commands)))
 
     def _join(self, before: str) -> None:
         """Advance by the operator before the command at hand: what ends there (_end), then what starts."""
@@ -1940,6 +1150,7 @@ class _Walk:
             self.made, self.sure, self.chained = [], before != "||", False
         start = self._save()
         level.pipeline = level.element = start
+        level.fed_from = len(self.commands)
         if self.leads:
             level.list = start
 
@@ -1995,7 +1206,7 @@ class _Walk:
             return False
         target, doubt = _cd_destination(words, at)
         if doubt:  # why each name in it is unknown, as it stands now: a later assignment does not change that
-            self._lose_place(doubt, {name: self.names.explain(name) for name in _referenced(doubt)})
+            self._lose_place(doubt, {name: self.names.explain(name) for name in lx.references(doubt)})
             return False
         cwd = _resolve_path(target, self.place.cwd)
         unknown = _track_unresolved(self.place.unknown, target)  # a relative step from nowhere known stays so
@@ -2012,17 +1223,18 @@ class _Walk:
     def _in_body(self) -> bool:
         """Inside a compound structure other than a subshell, here or where the line was handed over: a directory
         changed there may or may not have changed."""
-        return self.in_body or any(frame[0] == "body" for frame in self.stack)
+        return self.in_body or bool(self.syntax.body_notes())
 
     def _command(self, text: str, before: str) -> None:
         self._join(before)
+        fed_from = self.levels[-1].fed_from  # its pipeline at its own level, before a structure it opens
         if text.startswith("(("):  # read as it stands: its < and > are operators, not redirections
             self._substitute(text, self._in_body())
             _forget_arithmetic(text, self.names)
             return
         if _C_STYLE_FOR_RE.match(text):  # never unrolled; what its header assigns is unknown from here on
             _forget_arithmetic(text, self.names)
-        words, ok, stdin, dialectal = _command_words(text, self.stack, self.names, self._with_pwd,
+        words, ok, stdin, dialectal = lx.command_words(text, self.syntax, self.names, self._with_pwd,
                                                      self.dialect.splits)
         self._nest()  # a structure it opens starts here, before it runs
         self.paired = self.paired and ok
@@ -2031,10 +1243,10 @@ class _Walk:
         self._substitute(text, in_body)  # run while its words are expanded: before it
         if not words:
             return
-        runs, scripts = _runs(words, stdin)
+        runs, scripts = lx.runs_of(words, stdin)
         runs = [run._replace(assigns=self.inherited + run.assigns) for run in runs]  # its environment (table two)
         names = self.names.copy()  # as they stand when it runs: what eval's line reads
-        head, at, here = _command_word(words, runs)
+        head, at, here = lx.command_word(words, runs)
         self.succeeds = head in _SUCCEEDING
         if head in _DIRECTORY_CHANGERS and here:
             self.succeeds = self._move(head, words, at, in_body)
@@ -2042,19 +1254,21 @@ class _Walk:
             return
         self.commands.append(_SimpleCommand(text, words, self.place.cwd, self.place.unknown, in_body,
                                             {**_runtime_reasons(words, self.names), **self.place.why},
-                                            tuple(self.made), tuple(self.earlier), self._git_env(), tuple(runs)))
+                                            tuple(self.made), tuple(self.earlier), self._git_env(), tuple(runs),
+                                            _Feed(self.commands, fed_from, len(self.commands))))
         if not self.place.unknown:  # what it makes where it runs; _join undoes it if its status does not count
             made = _made_by(words, self.place.cwd, runs)
             self.earlier += [path for path, _root in made]
             self.made += made
         self._hand_over(scripts, names, in_body)
 
-    def _assigns_only(self, words: list[str], runs: list[_Run]) -> bool:
+    def _assigns_only(self, words: list[str], runs: list[lx.Run]) -> bool:
         """Note what the command assigns (_note_assignments); whether that is all it does."""
-        untracked = [frame for frame in self.stack if _untracked(frame)]  # names: not in plain unrolled loops
-        in_loop = any(len(frame) == 3 for frame in self.stack)
-        if untracked or (in_loop and _command_name(words)[0] in _ASSIGNING_BUILTINS):
-            why = _WHY_LOOP_EARLY_EXIT if untracked and all(len(f) == 3 for f in untracked) else _WHY_IN_BODY
+        notes = self.syntax.body_notes()
+        untracked = _untracked(notes)  # names: not in plain unrolled loops
+        in_loop = any(note is not None for note in notes)
+        if untracked or (in_loop and lx.command_name(words)[0] in lx.ASSIGNING_BUILTINS):
+            why = _WHY_LOOP_EARLY_EXIT if untracked and all(note is not None for note in untracked) else _WHY_IN_BODY
             _forget_assigned(words, runs, self.names, why)
             return False
         only_assigns, recorded = _note_assignments(words, runs, self.names, self.certain)
@@ -2072,44 +1286,44 @@ class _Walk:
         return self.git_env
 
     def _substitute(self, text: str, in_body: bool) -> None:
-        """Walk the command and process substitutions of a part (_substitutions): each a line run in a subshell
+        """Walk the command and process substitutions of a part (lx.substitutions): each a line run in a subshell
         that sees the line's names, from where the part runs, leaving nothing behind (design §3.5)."""
-        scripts = _substitutions(text)
+        scripts = lx.substitutions(text)
         if scripts:
             self._hand_over(scripts, self.names.copy(), in_body)
 
-    def _hand_over(self, scripts: list[_Script], names: _Names, in_body: bool) -> None:
+    def _hand_over(self, scripts: list[lx.Script], names: _Names, in_body: bool) -> None:
         """Walk each shell line the command hands over from where it runs; its commands join the line's.
 
         A line run in this shell (eval) reads the names as they stood and, when it moves the place, leaves it
         unknown after; one run in a subshell (a substitution) reads them too and leaves nothing behind; one run
         in a child shell sees none of the line's names; one run later (trap) knows neither its place nor its
         names. What the chain made before it is there for it; what it makes counts for the line, never for the
-        chain. One nested past the limits is not read (_levels_into).
+        chain. One nested past the limits is not read (lx.levels_into).
         """
         for script in scripts:
-            levels = _levels_into(script, self.depth, self.substituted)
+            levels = lx.levels_into(script, self.depth, self.substituted)
             if levels is None:
                 continue
-            later = script.scope == _LATER
+            later = script.scope == lx.LATER
             start = _Place(self.place.cwd, _WHY_LATER) if later else self._place_under(script.dirs)
-            sees = script.scope in (_IN_THIS_SHELL, _IN_SUBSHELL)
+            sees = script.scope in (lx.IN_THIS_SHELL, lx.IN_SUBSHELL)
             inner = _Walk(start, levels[0], in_body, script.dialect or self.dialect,
                           names.copy() if sees else _Names(default=_WHY_LATER if later else _WHY_CHILD_SHELL),
                           levels[1])
             inner.made, inner.earlier, inner.parts_left = list(self.made), self.earlier, self.parts_left
             inner.git_env = self._git_env()
-            inner.inherited = self.inherited + (script.assigns if script.scope == _IN_CHILD else ())
-            if script.scope == _IN_THIS_SHELL:  # eval's line: what its command is run with are this shell's names,
+            inner.inherited = self.inherited + (script.assigns if script.scope == lx.IN_CHILD else ())
+            if script.scope == lx.IN_THIS_SHELL:  # eval's line: what its command is run with are this shell's names,
                 for word in script.assigns:  # exported in bash, not in zsh, ksh, dash (table two)
-                    inner.names.forget(_ASSIGNMENT_RE.fullmatch(word).group(1), _WHY_EVAL_PREFIX)
-            inner.levels = [_Level(inner._save())]
-            inner.walk(_parts_of(script.text))
+                    inner.names.forget(lx.assignment(word).name, _WHY_EVAL_PREFIX)
+            inner.levels = [_Level(inner._save(), 0)]
+            inner.walk(lx.parts_of(script.text))
             self.commands += inner.commands
             self.parts_left = inner.parts_left
-            self.paired = self.paired and inner.paired and not inner.stack
+            self.paired = self.paired and inner.paired and not inner.syntax.depth
             self.dialectal = self.dialectal or (script.dialect is None and inner.dialectal)  # in this line's shell
-            if script.scope == _IN_THIS_SHELL and (inner.place != start or inner.conditional):
+            if script.scope == lx.IN_THIS_SHELL and (inner.place != start or inner.conditional):
                 self._lose_place(_MOVED_BY_EVAL)
 
     def _lose_place(self, reason: str, why: dict | None = None) -> None:
@@ -2117,203 +1331,17 @@ class _Walk:
         self.place, self.conditional = _Place(self.place.cwd, reason, why or {}), ""
 
     def _place_under(self, dirs: tuple) -> _Place:
-        """Where a command runs once the executors it runs under have moved it into `dirs` (_Run.dirs)."""
+        """Where a command runs once the executors it runs under have moved it into `dirs` (lx.Run.dirs)."""
         cwd, unknown, why = self.place
         for raw in dirs:
             unknown, cwd = _track_unresolved(unknown, raw), _resolve_path(raw, cwd)
         if unknown != self.place.unknown:
-            why = {**why, **{name: self.names.explain(name) for name in _referenced(unknown)}}
+            why = {**why, **{name: self.names.explain(name) for name in lx.references(unknown)}}
         return _Place(cwd, unknown, why)
 
 
-def _command_words(text: str, stack: list, names: _Names, expand=None, splits: bool = True
-                   ) -> tuple[list[str], bool, str, bool]:
-    """The words of one simple command: compound syntax (_structure) and redirections taken out, references
-    to the names `expand(text)` gives expanded (_split_words: the bash reading, with `splits` False the zsh
-    one); whether its syntax pairs up; what it reads on stdin (_drop_redirections, _here_document); whether
-    bash and zsh read its words otherwise."""
-    spaced = _space_redirections(text)
-    known = expand(spaced) if expand else None
-    written = _split_words(spaced, known, splits)
-    tokens, raw = [word.value for word in written], [word.raw for word in written]
-    words, ok = _structure(tokens, raw, stack, names)
-    kept, stdin = _drop_redirections(words, raw[len(raw) - len(words):])
-    return kept, ok, _here_document(stdin, known), any(word.dialectal for word in written)
-
-
-# Heredocs (design §3.5 table four), read only here, as the shell reads them: the operators on a line take the
-# lines after it as their bodies, in order, each up to the line holding only its delimiter (blanks before it
-# allowed, or a `)` right after it: bash ends one there inside `$( ... )`); `EOFX`, `EOF is ...` are body. The
-# rest of an operator's line is still its command; a heredoc that never ends is left as written.
-_HEREDOC_RE = re.compile(r"(?<!<)<<(-?)[ \t]*(['\"]?)(\w+)\2")
-_HEREDOC_END_RE = re.compile(r"[ \t]*(\w+)(?=[ \t]*$|\))")
-# A heredoc handed to its command: a here-string of a word no shell syntax is in (the body hex-coded behind
-# this mark and "q" for a quoted delimiter, kept as written, or "e", expanded).
-_HEREDOC_MARK = "\ue000"  # private use: no whitespace, no shell syntax
-
-
-def _rewrite_heredocs(cmd: str, rewrite) -> str:
-    """`cmd` with each heredoc's operator replaced by `rewrite(body, quoted)`, its body and delimiter line taken
-    out. Linear: each line is read once, and the line ending a heredoc is looked up, not searched for."""
-    lines = cmd.split("\n")
-    ends: dict[str, list[int]] = {}  # delimiter -> the lines that could end it, last first
-    for index in range(len(lines) - 1, -1, -1):
-        if found := _HEREDOC_END_RE.match(lines[index]):
-            ends.setdefault(found.group(1), []).append(index)
-    out: list[str] = []
-    i = 0
-    while i < len(lines):
-        line, i = lines[i], i + 1
-        pieces, tails, last = [], [], 0
-        for operator in _HEREDOC_RE.finditer(line):
-            dash, quote, delimiter = operator.groups()
-            candidates = ends.get(delimiter, [])
-            while candidates and candidates[-1] < i:
-                candidates.pop()
-            if not candidates:
-                break  # it never ends: left as written, and so is the rest of its line
-            end = candidates.pop()
-            body = [row.lstrip("\t") if dash else row for row in lines[i:end]]
-            pieces += [line[last:operator.start()], rewrite("".join(row + "\n" for row in body), bool(quote))]
-            tails.append(lines[end][_HEREDOC_END_RE.match(lines[end]).end():])  # a `)` after the delimiter
-            last, i = operator.end(), end + 1
-        out.append("".join(pieces) + line[last:] + "".join(tails))
-    return "\n".join(out)
-
-
-def _heredoc_as_stdin(body: str, quoted: bool) -> str:
-    return f"<<<{_HEREDOC_MARK}{'q' if quoted else 'e'}{body.encode('utf-8', 'surrogatepass').hex()}"
-
-
-_HEREDOC_WORD_RE = re.compile(_HEREDOC_MARK + "([qe])([0-9a-f]*)")
-
-
-def _heredoc_body(match: "re.Match | None") -> tuple[str, bool] | None:
-    """(body, expanded by the line) of a heredoc handed to its command (_heredoc_as_stdin, matched by
-    _HEREDOC_WORD_RE); None for no match, or one _heredoc_as_stdin did not write."""
-    if match is None:
-        return None
-    try:
-        return bytes.fromhex(match.group(2)).decode("utf-8", "surrogatepass"), match.group(1) == "e"
-    except ValueError:
-        return None
-
-
-def _here_document(stdin: str, names: "_Names | None") -> str:
-    """What a command reads from its here-string: a heredoc's body (_heredoc_as_stdin), expanded like
-    double-quoted text when its delimiter was unquoted; any other here-string as it is."""
-    heredoc = _heredoc_body(_HEREDOC_WORD_RE.fullmatch(stdin))
-    if heredoc is None:  # not one _heredoc_as_stdin wrote: text like any other
-        return stdin
-    body, expanded = heredoc
-    return _double_quoted(body, 0, names, closing=None)[0] if expanded else body
-
-
-def _strip_heredocs(cmd: str) -> str:
-    """`cmd` without its heredocs (S1's text warnings read the command line, not what it feeds a command)."""
-    return _rewrite_heredocs(cmd, lambda _body, _quoted: "") if "<<" in cmd else cmd
-
-
-def _parts_of(cmd: str) -> list[tuple[str, str, str, str]]:
-    """The parts of a line (_line_parts): each heredoc handed to its command as what it reads on stdin, a
-    backslash-newline read as the continuation it is."""
-    text = _rewrite_heredocs(cmd, _heredoc_as_stdin) if "<<" in cmd else cmd
-    return _split_loop_headers(_line_parts(re.sub(r"\\[ \t]*\n", " ", text)))
-
-
-# The shell lines a part runs while its words are expanded (design §3.5, the channels a script comes through).
-_SUBSTITUTION = "命令替换"
-
-
-def _substitutions(text: str) -> list[_Script]:
-    """The command substitutions (`$( ... )`, backquotes) and process substitutions (`<( ... )`, `>( ... )`) in a
-    part as written, the outermost ones, in order: each a shell line run in a subshell that sees the line's names,
-    before the part's command. Single quotes hide them, double quotes hide the process substitutions; a heredoc
-    body handed over unquoted (_heredoc_as_stdin) is read like double-quoted text, a quoted one is data;
-    `$(( ... ))` is arithmetic, only what it holds may be one. Linear."""
-    found: list[str] = []
-    if any(opener in text for opener in ("$(", "`", "<(", ">(", _HEREDOC_MARK)):
-        _find_substitutions(text, False, found)
-    return [_Script(line, (), (_SUBSTITUTION,), _IN_SUBSHELL) for line in found]
-
-
-def _find_substitutions(text: str, body: bool, found: list[str]) -> None:
-    """_substitutions of `text`; `body`: it is a heredoc body or arithmetic, where quotes are characters."""
-    i, n, quoted = 0, len(text), False  # quoted: inside double quotes
-    while i < n:
-        ch = text[i]
-        if ch == "\\":
-            i += 2
-        elif ch == "'" and not (quoted or body):
-            end = text.find("'", i + 1)
-            i = n if end < 0 else end + 1
-        elif ch == '"' and not body:
-            quoted, i = not quoted, i + 1
-        elif text.startswith("$((", i):
-            end = _closing_paren(text, i + 1)
-            _find_substitutions(text[i + 3:end], True, found)
-            i = end
-        elif text.startswith("$(", i) or (text[i:i + 2] in ("<(", ">(") and not (quoted or body)):
-            end = _closing_paren(text, i + 1)
-            found.append(text[i + 2:end - 1] if text[end - 1:end] == ")" else text[i + 2:end])
-            i = end
-        elif ch == "`":
-            end = i + 1
-            while end < n and text[end] != "`":
-                end += 2 if text[end] == "\\" else 1
-            found.append(re.sub(r"\\([$`\\])", r"\1", text[i + 1:end]))
-            i = end + 1
-        elif ch == _HEREDOC_MARK and not body:
-            heredoc = _heredoc_body(_HEREDOC_WORD_RE.match(text, i))
-            if heredoc is not None and heredoc[1]:
-                _find_substitutions(heredoc[0], True, found)
-            i += 1
-        else:
-            i += 1
-
-
-def _lexed_parts(parts: list[tuple[str, str, str, str]]):
-    """The parts as written: (words, the script its stdin holds, its text) per simple command (_command_words,
-    nothing expanded; an arithmetic command has no words). Linear and deadline-free: what has to be known of
-    a line with the time gone (which guard it is for) is read from here."""
-    stack: list = []
-    names = _Names()
-    for kind, text, _before, _after in parts:
-        if kind in "{}":
-            _structure([kind], [kind], stack, names)
-        elif kind == "cmd" and text.startswith("(("):
-            yield [], "", text
-        elif kind == "cmd":
-            words, _ok, stdin, _dialectal = _command_words(text, stack, names)
-            yield words, stdin, text
-
-
-def _reads(cmd: str, depth: int = 0, substituted: int = 0):
-    """Each simple command of the line as written, and of every shell line it runs (_substitutions, and what
-    an executor hands over), read the same way down to the limits (_levels_into): (words, its runs). Linear and
-    deadline-free, like _lexed_parts."""
-    return _reads_parts(_parts_of(cmd), depth, substituted)
-
-
-def _reads_parts(parts: list[tuple[str, str, str, str]], depth: int = 0, substituted: int = 0):
-    """_reads of parts already cut (_parts_of)."""
-    for words, stdin, text in _lexed_parts(parts):
-        yield from _reads_scripts(_substitutions(text), depth, substituted)  # run while its words are expanded
-        runs, scripts = _runs(words, stdin)
-        yield words, runs
-        yield from _reads_scripts(scripts, depth, substituted)
-
-
-def _reads_scripts(scripts: list[_Script], depth: int, substituted: int):
-    """_reads of each shell line handed over at those levels, one level down (_levels_into)."""
-    for script in scripts:
-        levels = _levels_into(script, depth, substituted)
-        if levels is not None:
-            yield from _reads(script.text, *levels)
-
-
-# What this hook run has read of its line, shared by the pre-scans, S3, S4, S5 and the watchdog (main() keeps it
-# for one run; any other caller reads afresh, so nothing carries over from one call to the next).
+# What this hook run has walked of its line, shared by S4 and S5 (main() keeps it for one run; any other caller
+# walks afresh, so nothing carries over from one call to the next).
 _READ_CACHE: dict | None = None
 
 
@@ -2324,11 +1352,6 @@ def _cached(key: tuple, read):
     if _READ_CACHE is not None:
         _READ_CACHE[key] = value
     return value
-
-
-def _line_reads(cmd: str) -> list:
-    """_reads of the line, read once per hook run."""
-    return _cached(("reads", cmd), lambda: list(_reads(cmd)))
 
 
 class _Reading(NamedTuple):
@@ -2347,12 +1370,12 @@ def _readings(cmd: str, base_cwd: str = "") -> list[_Reading]:
     out. S4 and S5 judge each reading on its own, in its own order. A walk that met
     no word or operator another dialect reads otherwise stands for them all.
     """
-    parts = _parts_of(cmd)
+    parts = lx.parts_of(cmd)
     readings = []
     for dialect in _READINGS:
         walk = _Walk(_Place(base_cwd), dialect=dialect)
         walk.walk(parts)
-        readings.append(_Reading(walk.commands, walk.paired and not walk.stack))
+        readings.append(_Reading(walk.commands, walk.paired and not walk.syntax.depth))
         if not walk.dialectal:
             break
     return readings
@@ -2362,10 +1385,6 @@ def _line_readings(cmd: str, base_cwd: str) -> list[_Reading]:
     """_readings of the line, walked once per hook run."""
     return _cached(("readings", cmd, base_cwd), lambda: _readings(cmd, base_cwd))
 
-
-def _raw_words(segment: str) -> list[str]:
-    """The words of a command as written, quotes kept (a quoted word is never compound syntax): _split_words."""
-    return [word.raw for word in _split_words(segment)]
 
 
 def _expand_home(path: str) -> str:
@@ -2377,14 +1396,8 @@ def _resolve_path(raw: str, cwd: str) -> str:
     return os.path.abspath(os.path.join(cwd, _expand_home(raw)))
 
 
-def _program_name(token: str) -> str:
-    """Basename of a command token, Windows spellings included (`C:\\git.exe`)."""
-    name = re.split(r"[\\/]", token)[-1].lower()
-    return name[:-4] if name.endswith(".exe") else name
-
-
 def _moved_into(dirs, cwd: str) -> tuple[str, list[str]]:
-    """Where a command runs once the executors it runs under (`env -C <dir>`, `sudo -D <dir>`: _Run.dirs) have
+    """Where a command runs once the executors it runs under (`env -C <dir>`, `sudo -D <dir>`: lx.Run.dirs) have
     moved it from `cwd`: (directory, their directory operands as written). Every command S4 and S5 read, git
     or rm alike, takes its directory through here."""
     for raw in dirs:
@@ -2392,24 +1405,6 @@ def _moved_into(dirs, cwd: str) -> tuple[str, list[str]]:
     return cwd, list(dirs)
 
 
-def _rm_invocations(tokens: list[str], runs: list[_Run] | None = None) -> list[tuple[list[str], list[str], list[str]]]:
-    """Every `rm ...` a token list runs (_runs), as (the directories it is moved into, flags, operands).
-
-    Not only the command word: `sudo rm -rf x`, `... | xargs rm -rf` and
-    `find <dir> -exec rm -rf {} +` all run rm, and the last two carry their targets
-    outside the token list entirely - which the caller resolves conservatively
-    rather than skipping.
-    """
-    return [(list(run.dirs), *_split_flags_operands(tokens[run.at + 1:run.end]))
-            for run in (_runs(tokens)[0] if runs is None else runs) if _program_name(tokens[run.at]) == "rm"]
-
-
-# git's own options before its subcommand that take the next word as their value (design §3.5 table two): the
-# one list of them. -C moves the call and --git-dir names its repository; --work-tree only names the work tree
-# a commit takes its files from, which neither S4 (refs, worktrees, HEAD) nor S5 (the branch a commit lands
-# on) reads. The others name no place at all.
-_GIT_VALUED_OPTIONS = frozenset({"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env",
-                                 "--attr-source", "--super-prefix"})
 # Variables that point git at another repository: as a prefix to git, GIT_DIR is read like --git-dir and
 # GIT_COMMON_DIR cannot be told; set as a shell variable on the line, either makes every git after it unknown.
 _GIT_REPOSITORY_VARIABLES = ("GIT_DIR", "GIT_COMMON_DIR")
@@ -2424,8 +1419,8 @@ class _GitCall(NamedTuple):
     doubt: str = ""  # why its repository cannot be told from the line ("" when it can)
 
 
-def _git_invocations(tokens: list[str], cwd: str, runs: list[_Run] | None = None) -> list[_GitCall]:
-    """Every `git ...` a token list runs (_runs), placed by git's own options and the assignments it is run with.
+def _git_invocations(tokens: list[str], cwd: str, runs: list[lx.Run] | None = None) -> list[_GitCall]:
+    """Every `git ...` a token list runs (lx.runs_of), placed by git's own options and the assignments it is run with.
 
     `git -C <dir>` and `--git-dir=` are how an agent avoids a `cd`, and probing the
     wrong repository answers a question nobody asked - measured as a full bypass of
@@ -2435,19 +1430,12 @@ def _git_invocations(tokens: list[str], cwd: str, runs: list[_Run] | None = None
     at runtime (`git -C "$W"`) from a real one.
     """
     calls: list[_GitCall] = []
-    for run in _runs(tokens)[0] if runs is None else runs:
-        if _program_name(tokens[run.at]) != "git":
-            continue
+    for run, options, args in lx.git_calls(tokens, runs):
         place, dirs = _moved_into(run.dirs, cwd)
-        assigned = dict(_ASSIGNMENT_RE.fullmatch(word).group(1, 3) for word in run.assigns)
+        assigned = {found.name: found.value for found in map(lx.assignment, run.assigns)}
         git_dir = assigned.get("GIT_DIR")
         doubt = "前缀 GIT_COMMON_DIR 换了仓库的公共目录，git 用哪个仓库判不出" if "GIT_COMMON_DIR" in assigned else ""
-        i = run.at + 1
-        while i < run.end and tokens[i].startswith("-"):
-            if tokens[i] in _GIT_VALUED_OPTIONS:
-                option, value, i = tokens[i], (tokens[i + 1] if i + 1 < run.end else ""), i + 2
-            else:
-                (option, _equals, value), i = tokens[i].partition("="), i + 1
+        for option, value in options:
             if option == "-C":
                 dirs.append(value)
                 place = _resolve_path(value, place)
@@ -2458,27 +1446,10 @@ def _git_invocations(tokens: list[str], cwd: str, runs: list[_Run] | None = None
             repository = _resolve_path(git_dir, place)
             if os.path.basename(repository) == ".git":
                 place = os.path.dirname(repository)
-            elif not _is_indeterminate_token(git_dir):
+            elif not lx.is_indeterminate_token(git_dir):
                 doubt = doubt or f"git 的仓库目录 {git_dir} 不是某个 checkout 的 .git，落在哪个 checkout 判不出"
-        calls.append(_GitCall(place, tokens[i:run.end], dirs, doubt))
+        calls.append(_GitCall(place, args, dirs, doubt))
     return calls
-
-
-def _split_flags_operands(args: list[str]) -> tuple[list[str], list[str]]:
-    """Split argument tokens into (flags, operands). `--` ends the flag section."""
-    flags: list[str] = []
-    operands: list[str] = []
-    after_ddash = False
-    for tok in args:
-        if after_ddash:
-            operands.append(tok)
-        elif tok == "--":
-            after_ddash = True
-        elif tok.startswith("-") and len(tok) > 1:
-            flags.append(tok)
-        else:
-            operands.append(tok)
-    return flags, operands
 
 
 _PLAIN_DELETE_FLAGS = frozenset({"-d", "--delete", "-q", "--quiet"})
@@ -2498,16 +1469,15 @@ def _branch_delete_refs(args: list[str]) -> _BranchDeletion:
     Covers -d/-D/--delete in any order or combination with --force/-f/-q, plus
     -r/--remotes (which deletes a remote-tracking ref, equally destructible).
     """
-    flags, operands = _split_flags_operands(args[1:])
+    flags, operands = lx.split_flags_operands(args[1:])
     is_delete = remote = forced = False
     for flag in flags:
+        is_delete = is_delete or lx.deletes_branch(flag)
         if flag.startswith("--"):
             name = flag.split("=", 1)[0]
-            is_delete = is_delete or name == "--delete"
             remote = remote or name == "--remotes"
             forced = forced or name == "--force"
         else:
-            is_delete = is_delete or bool(set(flag[1:]) & set("dD"))
             remote = remote or "r" in flag[1:]
             forced = forced or bool(set(flag[1:]) & set("Df"))
     if not is_delete:
@@ -2520,7 +1490,7 @@ def _branch_delete_refs(args: list[str]) -> _BranchDeletion:
     refs: list[str] = []
     unknown: list[str] = []
     for op in operands:
-        if _is_indeterminate_token(op):
+        if lx.is_indeterminate_token(op):
             unknown.append(op)
         elif op.startswith("refs/"):
             refs.append(op)
@@ -2530,21 +1500,6 @@ def _branch_delete_refs(args: list[str]) -> _BranchDeletion:
         # `... | xargs git branch -D`: the operands arrive at runtime.
         unknown.append(_NO_OPERAND)
     return _BranchDeletion(True, refs, unknown, verb, plain)
-
-
-def _update_ref_delete_refs(args: list[str]) -> tuple[list[str], list[str]]:
-    """`git update-ref -d <ref>` deletes a ref just as thoroughly as branch -D."""
-    flags, operands = _split_flags_operands(args[1:])
-    if not any(f == "-d" or f == "--delete" for f in flags):
-        return [], []
-    refs: list[str] = []
-    unknown: list[str] = []
-    for op in operands[:1]:
-        if _is_indeterminate_token(op):
-            unknown.append(op)
-        elif op.startswith("refs/"):
-            refs.append(op)
-    return refs, unknown
 
 
 class _PlanTimeoutError(Exception):
@@ -2586,7 +1541,7 @@ def _rm_worktree_targets(operand: str, cwd: str) -> tuple[list[str], bool]:
     known at runtime.
     """
     container = _container_in(operand)
-    if _is_indeterminate_token(operand):
+    if lx.is_indeterminate_token(operand):
         return [], container is not None
     if any(ch in operand for ch in "*?["):
         if container is None:
@@ -2643,9 +1598,9 @@ def _runtime_detail(token: str, why: dict) -> str:
     """
     if token == _NO_OPERAND:
         return "没有操作数（目标来自管道或 xargs，要到运行时才有）"
-    if not _is_indeterminate_token(token):
+    if not lx.is_indeterminate_token(token):
         return token
-    notes = [f"{name} {why.get(name) or _WHY_NEVER_ASSIGNED}" for name in _referenced(token)]
+    notes = [f"{name} {why.get(name) or _WHY_NEVER_ASSIGNED}" for name in lx.references(token)]
     if "$(" in token or "`" in token:
         notes.append("命令替换的结果要到运行时才有")
     if "{}" in token:
@@ -2665,21 +1620,6 @@ class _TeardownPlan(NamedTuple):
 # merge: it moves an attached HEAD's branch forward and never detaches it, so
 # "merged into HEAD" still means "reachable from a ref that survives"; leaving it
 # out keeps `git merge --ff-only X && git branch -d X` to git (ruling D4).
-def _git_subcommand(args: list[str]) -> tuple[str, str, list[str]]:
-    """(command, action word, the words after it) of a git argument list.
-
-    The command's own options before its action word are skipped
-    (`submodule -q update`, `worktree --quiet list`), so every place that asks
-    "is this `worktree remove` / `submodule update`" reads the action the same way.
-    For a command without action words the "action" is just its first operand.
-    """
-    if not args:
-        return "", "", []
-    i = 1
-    while i < len(args) and args[i].startswith("-") and args[i] != "--":
-        i += 1
-    i += 1 if i < len(args) and args[i] == "--" else 0
-    return args[0], (args[i] if i < len(args) else ""), args[i + 1:]
 
 
 _HEAD_MOVERS = frozenset({"reset", "rebase", "bisect", "pull"})
@@ -2698,7 +1638,7 @@ def _moves_head(args: list[str]) -> str:
         return _ANYWHERE if _is_branch_switch(args) else ""
     if args[0] == "commit":
         return _ANYWHERE if "--amend" in args[1:] else ""
-    command, action, rest = _git_subcommand(args)
+    command, action, rest = lx.git_subcommand(args)
     if command == "worktree":
         return _ANYWHERE if action == "add" and any(a in ("--detach", "-d") for a in rest) else ""
     if command == "submodule":
@@ -2727,7 +1667,7 @@ _CHECKOUT_ROOT_MAKERS = (
 
 def _checkout_roots_made(args: list[str]) -> list[str]:
     """The checkout root a git argument list makes, as written (relative to where it runs); [] for any other."""
-    verb, action, rest = _git_subcommand(args)
+    verb, action, rest = lx.git_subcommand(args)
     for maker, maker_action, takes_value, position, otherwise in _CHECKOUT_ROOT_MAKERS:
         if verb == maker and action == (maker_action or action):
             operands = _operands(rest if maker_action else args[1:], takes_value)
@@ -2753,7 +1693,7 @@ def _operands(words: list[str], takes_value: frozenset) -> list[str]:
     return operands
 
 
-def _made_by(words: list[str], cwd: str, runs: list[_Run]) -> list[tuple[str, bool]]:
+def _made_by(words: list[str], cwd: str, runs: list[lx.Run]) -> list[tuple[str, bool]]:
     """What a command run in `cwd` makes, as (realpath, a checkout root): the effect table (design §3.5).
 
     mkdir makes each operand, with -p every level of it not there now; mv, cp, ln
@@ -2762,11 +1702,11 @@ def _made_by(words: list[str], cwd: str, runs: list[_Run]) -> list[tuple[str, bo
     """
     made: list[tuple[str, bool]] = []
     for run in runs:
-        name = _program_name(words[run.at])
+        name = lx.program_name(words[run.at])
         if name not in _DIRECTORY_MAKERS:
             continue
         place, _dirs = _moved_into(run.dirs, cwd)
-        flags, operands = _split_flags_operands(words[run.at + 1:run.end])
+        flags, operands = lx.split_flags_operands(words[run.at + 1:run.end])
         if name == "mkdir":
             parents = any(f == "--parents" or (not f.startswith("--") and "p" in f[1:]) for f in flags)
             made += [(level, False) for op in operands for level in _levels(_resolve_path(op, place), parents)]
@@ -2870,10 +1810,6 @@ class _HeadMoves:
         return self.anywhere or any(here != base for base in self.elsewhere)
 
 
-def _is_recursive_rm(flags: list[str]) -> bool:
-    return any(f == "--recursive" or (not f.startswith("--") and any(c in "rR" for c in f[1:])) for f in flags)
-
-
 def _plan_teardowns(cmd: str, base_cwd: str) -> _TeardownPlan:
     """What a command line tears down, read before anything is probed.
 
@@ -2890,7 +1826,7 @@ def _plan_teardowns(cmd: str, base_cwd: str) -> _TeardownPlan:
     """
     plan = _TeardownPlan([], [], [], [])
     # Backslash-newline is a continuation, not a command boundary.
-    joined = re.sub(r"\\[ \t]*\n", " ", _strip_heredocs(cmd))
+    joined = re.sub(r"\\[ \t]*\n", " ", lx.strip_heredocs(cmd))
     # A worktree path arriving through a pipe (`... | xargs rm -rf`,
     # `find ... -exec rm -rf {} +`) is not in the token list at all, so the only
     # honest reading of "recursive rm, no resolvable target, but this line is
@@ -2903,7 +1839,7 @@ def _plan_teardowns(cmd: str, base_cwd: str) -> _TeardownPlan:
         reading = _TeardownPlan([], [], [], [])
         moves = _HeadMoves()
         for command in commands:
-            _plan_command(reading, command, moves, mentions_worktrees)
+            _plan_command(reading, command, moves, mentions_worktrees, cmd)
         if not paired and (reading.teardowns or reading.deletions or reading.removals):
             reading.undetermined.append(
                 (f"拆除 worktree 或分支：{UNPAIRED}，拆除目标判不出，请写成单独一条简单命令", "unpaired"))
@@ -2913,19 +1849,18 @@ def _plan_teardowns(cmd: str, base_cwd: str) -> _TeardownPlan:
     return plan
 
 
-def _plan_command(plan: _TeardownPlan, command: _SimpleCommand, moves: "_HeadMoves", mentions_worktrees: bool
-                  ) -> None:
-    """What one command of a reading tears down, into `plan`; `moves`: the HEADs moved earlier in that reading."""
+def _plan_command(plan: _TeardownPlan, command: _SimpleCommand, moves: "_HeadMoves", mentions_worktrees: bool,
+                  cmd: str) -> None:
+    """What one command of the line `cmd` tears down, into `plan`; `moves`: the HEADs moved earlier in its
+    reading."""
     try:
-        if _command_name(command.tokens)[0] in _DIRECTORY_CHANGERS:
+        if lx.command_name(command.tokens)[0] in _DIRECTORY_CHANGERS:
             return
-        for moved, flags, operands in _rm_invocations(command.tokens, command.runs):
-            if _is_recursive_rm(flags):
-                cwd, dirs = _moved_into(moved, command.cwd)
-                where = _place_of(command, cwd, dirs, created_counts=False).why
-                _plan_rm(plan, command, cwd, where, operands, mentions_worktrees)
+        for run, flags, operands in lx.rm_invocations(command.tokens, command.runs):
+            if lx.recursive_flag(flags):
+                _plan_rm(plan, command, run, operands, mentions_worktrees, cmd)
         for call in _git_invocations(command.tokens, command.cwd, command.runs):
-            if _tears_down(call.args):
+            if lx.git_teardown(call.args):
                 _plan_git(plan, command, call.cwd, call.args, _git_place(command, call).why,
                           moves.may_have_moved(call.cwd))
             moves.note(call.cwd, call.args)
@@ -2944,28 +1879,63 @@ def _plan_command(plan: _TeardownPlan, command: _SimpleCommand, moves: "_HeadMov
             )
 
 
+def _fed_container(command: _SimpleCommand, run: lx.Run, cmd: str) -> str:
+    """The worktree container named by what hands an rm operands at runtime (lx.fed_at_runtime), as an rm operand
+    would name it (_container_in): the commands piped into its xargs (`printf .worktrees/a | xargs rm -rf`), the
+    words of its find before it (`find .worktrees -name a -exec rm -rf {} +`); a name among them by what the line
+    assigns it (`W=$PWD/.worktrees; ls -d "$W"/* | xargs rm -rf`). "" for none (design §3.4)."""
+    words = command.fed.words() if "xargs" in run.via and command.fed else []
+    if "find" in run.via:
+        find = max((r.at for r in command.runs if r.at < run.at and lx.program_name(command.tokens[r.at]) == "find"),
+                   default=run.at)
+        words += command.tokens[find + 1:run.at]
+    names = dict.fromkeys(name for word in words for name in lx.references(word))  # each once, in order
+    if names:
+        assigned = _line_assignments(cmd)
+        words += [value for name in names for value in assigned.get(name, ())]
+    found = next(filter(None, (_container_in(word) or _container_in(word.partition("=")[2]) for word in words)), None)
+    return found.group(1) if found else ""
+
+
+@functools.lru_cache(maxsize=4)
+def _line_assignments(cmd: str) -> dict[str, tuple[str, ...]]:
+    """Each value the line assigns a name, as written (lx.reads): read once per line, whichever of its executors'
+    rms asks (_fed_container; once per rm, a line of a few hundred `... | xargs rm` took seconds)."""
+    values: dict[str, dict[str, None]] = {}  # each name's values, once each, in order
+    for words, _runs in lx.reads(cmd):
+        for found in filter(None, map(lx.assignment, words)):
+            values.setdefault(found.name, {})[found.value] = None
+    return {name: tuple(found) for name, found in values.items()}
+
+
 def _unknown_directory(subject: str, where: str, why: dict, consequence: str) -> str:
     return (f"{subject}：命令在哪个目录执行要到运行时才确定（{_runtime_detail(where, why)}），"
             f"{consequence}。{_CWD_HINT}")
 
 
-def _plan_rm(plan: _TeardownPlan, command: _SimpleCommand, cwd: str, where: str, operands: list[str],
-             mentions_worktrees: bool) -> None:
-    """A recursive rm run in `cwd`: every worktree directory it takes down, or why that cannot be told.
+def _plan_rm(plan: _TeardownPlan, command: _SimpleCommand, run: lx.Run, operands: list[str], mentions_worktrees: bool,
+             cmd: str) -> None:
+    """A recursive rm (`run` of `command`, on the line `cmd`): every worktree directory it takes down, or why that
+    cannot be told.
 
-    `where` is why `cwd` cannot be judged ("" when it can). A relative operand is
-    "cannot tell" in a directory written as a variable (`env -C "$X"`, `cd "$X" &&`),
-    and, in one that is not there yet or was changed inside a compound structure,
-    when it names a worktree container or the line is about worktrees (below). Not
-    in every case for those: a directory the line itself creates holds only what the
-    line puts there, and replaying 21 days of real commands with every such rm
-    blocked added hundreds of blocks on scratch directories.
+    Where it runs may not be judged (`where`). A relative operand is "cannot tell"
+    in a directory written as a variable (`env -C "$X"`, `cd "$X" &&`), and, in one
+    that is not there yet or was changed inside a compound structure, when it names
+    a worktree container or the line is about worktrees (below). Not in every case
+    for those: a directory the line itself creates holds only what the line puts
+    there, and replaying 21 days of real commands with every such rm blocked added
+    hundreds of blocks on scratch directories. An rm an executor puts operands into at
+    runtime (lx.fed_at_runtime: xargs, its -I string, find's `{}`) has operands only
+    known then, whatever else it is given: what feeds it is read (_fed_container).
     """
+    cwd, dirs = _moved_into(run.dirs, command.cwd)
+    where = _place_of(command, cwd, dirs, created_counts=False).why
+    handed = lx.fed_at_runtime(command.tokens, run)
     via = "用 rm -rf 删除 worktree 目录"
     found = 0
     for operand in operands:
         if where and _is_relative(operand) and (_container_in(operand) or (
-                _is_indeterminate_token(where) and not _is_indeterminate_token(operand))):
+                lx.is_indeterminate_token(where) and not lx.is_indeterminate_token(operand))):
             plan.undetermined.append((_unknown_directory(
                 via, where, command.why, f"相对路径 {operand} 解析不出指向哪里"), operand))
             found += 1
@@ -2978,25 +1948,18 @@ def _plan_rm(plan: _TeardownPlan, command: _SimpleCommand, cwd: str, where: str,
             found += 1
         found += len(targets)
         plan.teardowns.extend((t, via) for t in targets)
-    runtime_operands = not operands or any(_is_indeterminate_token(op) for op in operands)
-    relative_unknown = bool(where) and any(_is_relative(op) for op in operands)
-    if not found and (runtime_operands or relative_unknown) and mentions_worktrees:
+    if found and not handed:
+        return
+    runtime_operands = handed or not operands or any(lx.is_indeterminate_token(op) for op in operands)
+    if not (runtime_operands or (where and any(_is_relative(op) for op in operands))):
+        return
+    if mentions_worktrees:
         plan.undetermined.append((
             f"{via}：命令提到了 {_WORKTREES_MARKER}，但删除目标来自管道/find/变量或运行时才确定的目录"
             "（解析不出具体路径）", _WORKTREES_MARKER))
-
-
-def _tears_down(args: list[str]) -> bool:
-    """A git call S4 weighs: `worktree remove`, a branch deletion, `update-ref -d` (read without the disk)."""
-    verb, action, _rest = _git_subcommand(args)
-    if verb == "worktree":
-        return action == "remove"
-    if verb == "branch":
-        return _branch_delete_refs(args).is_delete
-    if verb != "update-ref":
-        return False
-    refs, unknown = _update_ref_delete_refs(args)
-    return bool(refs or unknown)
+    elif handed and (named := _fed_container(command, run, cmd)):
+        plan.undetermined.append((
+            f"{via}：删除目标由 xargs 或 find 在运行时交给 rm，交给它的命令提到了 {named}（解析不出具体路径）", named))
 
 
 def _plan_git(plan: _TeardownPlan, command: _SimpleCommand, call_cwd: str, args: list[str], where: str,
@@ -3009,10 +1972,10 @@ def _plan_git(plan: _TeardownPlan, command: _SimpleCommand, call_cwd: str, args:
     """
     if not args:
         return
-    verb, action, rest = _git_subcommand(args)
+    verb, action, rest = lx.git_subcommand(args)
     if verb == "worktree" and action == "remove":
-        _flags, operands = _split_flags_operands(rest)
-        runtime = [op for op in operands if _is_indeterminate_token(op)]
+        _flags, operands = lx.split_flags_operands(rest)
+        runtime = [op for op in operands if lx.is_indeterminate_token(op)]
         if not operands or runtime:
             what = _runtime_detail(runtime[0] if runtime else _NO_OPERAND, command.why)
             plan.undetermined.append((f"删除 worktree：操作数 {what}，解析不出可用的 worktree 路径。{_REWRITE_HINT}",
@@ -3036,7 +1999,7 @@ def _plan_git(plan: _TeardownPlan, command: _SimpleCommand, call_cwd: str, args:
         _plan_ref_deletions(plan, command, call_cwd, deletion.refs, deletion.verb,
                             deletion.plain and not head_moved, where)
     elif args[0] == "update-ref":
-        refs, unknown = _update_ref_delete_refs(args)
+        refs, unknown = lx.update_ref_delete_refs(args)
         for op in unknown:
             plan.undetermined.append(
                 (f"删除引用：操作数 {_runtime_detail(op, command.why)} 解析不出确定的引用名。{_REWRITE_HINT}", op))
@@ -3055,12 +2018,6 @@ def _plan_ref_deletions(plan: _TeardownPlan, command: _SimpleCommand, call_cwd: 
             plan.deletions.append((call_cwd, ref, verb, plain))
 
 
-# Far above any real command: the longest of 127,951 Bash commands over 21 days was
-# 18,815 characters once heredocs were stripped, 99.9% under 2,500. Past it the line
-# is not read at all (reading is linear, but a crafted line can still be slow).
-_MAX_COMMAND_CHARS = 64 * 1024
-
-
 def _planning_timeout(stage: str) -> dict:
     """The timeout block for a deadline reached while the line was still being read, saying where."""
     try:
@@ -3071,45 +2028,10 @@ def _planning_timeout(stage: str) -> dict:
     return {"message": message, "target": stage.split(" ", 1)[-1][-32:], "variant": "timeout"}
 
 
-def _teardown_refusal(block: dict) -> tuple:
-    """_block's arguments for a teardown block (a verdict of teardown_guard's shape)."""
-    return block["message"], "blocked_teardown", {"target": block["target"]}, block["variant"]
-
-
-def _teardown_block(block: dict) -> None:
-    _block(*_teardown_refusal(block))
-
-
-def _tears_down_on(cmd: str, base_cwd: str) -> bool:
-    """S4 reads the line: a command on it, as written, tears a worktree or a ref down (_runs_any).
-
-    A recursive rm, or git with a teardown subcommand; or one that might, the words
-    that decide it known only at runtime. Words of other commands, quoted or not, are
-    no commands: a commit message naming a branch is a message, `grep "rm"` runs grep.
-    """
-    return _runs_any(cmd, "S4" in _named_guards(cmd), lambda words, runs: any(
-        _is_recursive_rm(flags) or any(map(_is_indeterminate_token, flags + operands))
-        for _dirs, flags, operands in _rm_invocations(words, runs)) or any(
-        _tears_down(call.args) or _is_indeterminate_token(call.args[0] if call.args else "")
-        for call in _git_invocations(words, base_cwd, runs)))
-
-
-def _commits_on(cmd: str, base_cwd: str) -> bool:
-    """S5 reads the line: git commits in a command the line runs, as written, or might (_runs_any)."""
-    return _runs_any(cmd, "S5" in _named_guards(cmd), lambda words, runs: any(
-        call.args[:1] == ["commit"] or _is_indeterminate_token(call.args[0] if call.args else "")
-        for call in _git_invocations(words, base_cwd, runs)))
-
-
-def _runs_any(cmd: str, named: bool, wanted) -> bool:
-    """A command the line runs (_reads: its command words and every shell line it runs) is `wanted(words, runs)`,
-    or may be: an expansion at or before a command word (`$G commit`, `env A=$H git`, the line `bash -c "$CMD"`
-    hands over), which the walk may expand into a command of its own (design §3.5 table four). `named`
-    (_named_guards): the words such a command needs are on the line at all; without them the line is not read.
-    Read as written, nothing expanded; deadline-free, so it decides the same with the time gone."""
-    return named and any(
-        any(map(_is_indeterminate_token, words[:max(run.at for run in runs) + 1] if runs else ()))
-        or wanted(words, runs) for words, runs in _line_reads(cmd))
+def _teardown_block(block: dict, why: str) -> None:
+    """Refuse with a verdict of teardown_guard's shape; a timeout says what made the line a teardown (`why`)."""
+    message = block["message"] + (_said_why(why) if block["variant"] == "timeout" else "")
+    _block(message, "blocked_teardown", {"target": block["target"]}, block["variant"])
 
 
 def _check_worktree_teardown_guard(cmd: str, base_cwd: str) -> list[str]:
@@ -3121,28 +2043,28 @@ def _check_worktree_teardown_guard(cmd: str, base_cwd: str) -> list[str]:
     read to the verdict, a step stuck past the deadline is answered with S4's
     timeout block by the watchdog.
     """
-    if not _tears_down_on(cmd, base_cwd):
+    why = lx.guards_due(cmd).get("S4", "")
+    if not why:
         return []  # nothing on the line can tear a worktree or a ref down
     _note_step("读命令行")
     with _WATCHDOG.at_work("S4"):
-        plan = _read_teardowns(cmd, base_cwd)
+        plan = _read_teardowns(cmd, base_cwd, why)
         if not plan.teardowns and not plan.deletions and not plan.removals:
             return []
-        return _assess_teardowns(plan)
+        return _assess_teardowns(plan, why)
 
 
-def _read_teardowns(cmd: str, base_cwd: str) -> _TeardownPlan:
-    """The line's plan; a line too long to read, read past the deadline, or with a target it cannot tell blocks."""
-    if len(cmd) > _MAX_COMMAND_CHARS:
-        _block(
-            f"[OS BLOCK] 拒绝本次 worktree/分支拆除：这条命令长 {len(cmd)} 个字符，超过 S4 读命令行的上限 "
-            f"{_MAX_COMMAND_CHARS}，判不出会删掉什么。请把拆除写成单独一条短命令，不要原样重放这条被拦的命令。",
-            "blocked_teardown", {"target": "command"}, "unverified",
-        )
+def _read_teardowns(cmd: str, base_cwd: str, why: str) -> _TeardownPlan:
+    """The line's plan; a line too long to read, read past the deadline, one the reader fails on (as the watchdog
+    answers it, design §4.0), or with a target it cannot tell blocks."""
+    if len(cmd) > lx.MAX_LINE:
+        _unread_block(f"这条命令长 {len(cmd)} 个字符，超过 S4 读命令行的上限 {lx.MAX_LINE}")
     try:
         plan = _plan_teardowns(cmd, base_cwd)
     except _PlanTimeoutError as late:
-        _teardown_block(_planning_timeout(late.stage))
+        _teardown_block(_planning_timeout(late.stage), why)
+    except Exception as exc:  # a hook that dies lets the call through: a defect in the reading must not
+        _unread_block(f"读这条命令时出错（{type(exc).__name__}）")
     for reason, what in plan.undetermined:
         _block(
             f"[OS BLOCK] 拒绝{reason}。"
@@ -3153,7 +2075,14 @@ def _read_teardowns(cmd: str, base_cwd: str) -> _TeardownPlan:
     return plan
 
 
-def _assess_teardowns(plan: _TeardownPlan) -> list[str]:
+def _unread_block(reason: str) -> None:
+    """S4 could not read the line (`reason`): whatever it tears down cannot be told, so it is refused."""
+    _block(f"[OS BLOCK] 拒绝本次 worktree/分支拆除：{reason}，判不出会删掉什么。"
+           "请把拆除写成单独一条短命令，不要原样重放这条被拦的命令。",
+           "blocked_teardown", {"target": "command"}, "unverified")
+
+
+def _assess_teardowns(plan: _TeardownPlan, why: str) -> list[str]:
     """teardown_guard's verdict on the plan: a block, or the advisories of a pass."""
     try:
         verdict = _sibling("teardown_guard.py").assess(
@@ -3169,7 +2098,7 @@ def _assess_teardowns(plan: _TeardownPlan) -> list[str]:
             "blocked_teardown", {"target": target}, "unverified",
         )
     if verdict["block"]:
-        _teardown_block(verdict["block"])
+        _teardown_block(verdict["block"], why)
     return verdict["advisories"]
 
 
@@ -3579,7 +2508,7 @@ def _commit_targets(cmd: str, base_cwd: str) -> list[dict]:
     for commands, paired in _line_readings(cmd, base_cwd):
         switched = False
         for command in commands:
-            head_is_git = _program_name(_command_name(command.tokens)[0]) == "git"
+            head_is_git = lx.program_name(lx.command_name(command.tokens)[0]) == "git"
             for n, call in enumerate(_git_invocations(command.tokens, command.cwd, command.runs)):
                 if (command.in_body or (n == 0 and head_is_git)) and _is_branch_switch(call.args):
                     switched = True  # outside compound structures only a command headed by git switches
@@ -3636,7 +2565,7 @@ def _check_commit_branch_ownership(event_data: dict, cmd: str, base_cwd: str) ->
     API call, no lock file. A step stuck past the deadline gets the watchdog's
     "could not finish" advisory, never a block.
     """
-    if not _commits_on(cmd, base_cwd):
+    if "S5" not in lx.guards_due(cmd):
         return []  # no commit on the line: nothing for S5 to read
     _note_step("读命令行")
     with _WATCHDOG.at_work("S5"):
@@ -3649,6 +2578,8 @@ def _commit_ownership(event_data: dict, cmd: str, base_cwd: str) -> list[str]:
         commits = _commit_targets(cmd, base_cwd)
     except _PlanTimeoutError as late:
         return [_s5_unfinished(f"读命令行超时（{late.stage}）")]
+    except Exception as exc:  # as the watchdog answers it (design §4.0): said, never a block, never a dead hook
+        return [_s5_unfinished(f"读命令行时出错（{type(exc).__name__}）")]
     # The stricter conclusion first, whichever reading it comes from: a repository it cannot tell, then a switch.
     token = next((commit["unresolved"] for commit in commits if commit["unresolved"]), "")
     if token:
@@ -3682,7 +2613,7 @@ def _commit_ownership(event_data: dict, cmd: str, base_cwd: str) -> list[str]:
 # ── S3: sensitive files in `git add` ─────────────────────────────────────────
 #
 # Only the path operands of a real `git add` are judged, read with the same
-# lexer and executor table (_reads) S4 and S5 use. The old check matched
+# lexer and executor table (lx.reads) S4 and S5 use. The old check matched
 # substrings of the whole command line, so `.env` in a commit message, in an
 # echo or grep pattern, or in `.env.example` blocked just as hard as the real
 # file (measured: 27 blocks over two months, none of them a real secret; one
@@ -3732,7 +2663,7 @@ def _s3_is_unseen(operand: str) -> bool:
     base = _s3_basename(operand)
     if base.endswith(_S3_TEMPLATE_SUFFIXES):
         return False
-    return _is_indeterminate_token(base) or base.endswith(")")
+    return lx.is_indeterminate_token(base) or base.endswith(")")
 
 
 # Stands for the paths a `git add` reads from stdin (`xargs git add`) or from a
@@ -3741,7 +2672,7 @@ _S3_LIST_OPERAND = "xargs 或 --pathspec-from-file 传入的路径"
 
 
 def _git_add_operands(cmd: str, base_cwd: str) -> list[str]:
-    """Path operands of every `git add` the line runs, shell lines handed over included (_reads).
+    """Path operands of every `git add` the line runs, shell lines handed over included (lx.reads).
 
     Paths that arrive through xargs or `--pathspec-from-file` are represented
     by one `_S3_LIST_OPERAND`. A parser defect ends the reading where it stands,
@@ -3749,12 +2680,12 @@ def _git_add_operands(cmd: str, base_cwd: str) -> list[str]:
     """
     operands: list[str] = []
     try:
-        for words, runs in _reads(_S3_BACKSLASH_SEPARATOR_RE.sub("/", cmd)):
+        for words, runs in lx.reads(_S3_BACKSLASH_SEPARATOR_RE.sub("/", cmd)):
             via_xargs = any("xargs" in run.via for run in runs)
             for call in _git_invocations(words, base_cwd, runs):
                 if not call.args or call.args[0] not in _S3_ADD_VERBS:
                     continue
-                flags, paths = _split_flags_operands(call.args[1:])
+                flags, paths = lx.split_flags_operands(call.args[1:])
                 operands.extend(paths)
                 if via_xargs or any(f.startswith("--pathspec-from-file") for f in flags):
                     operands.append(_S3_LIST_OPERAND)
@@ -3802,19 +2733,6 @@ def _check_git_add_sensitive(cmd: str, base_cwd: str) -> list[str]:
     return warnings
 
 
-def _guards_due(payload: dict | bytes | None) -> tuple[str, ...]:
-    """The guards that read this tool call, for the watchdog to answer for before they have run.
-
-    "S4" for a Bash line that tears down, "S5" for one that commits, judged from
-    the same walk the guards make, on the same text and directory.
-    """
-    call = _bash_call(_payload(payload) if isinstance(payload, bytes) else payload)
-    if call is None:
-        return ()
-    cmd, base_cwd = call
-    return tuple(guard for guard, reads in (("S4", _tears_down_on), ("S5", _commits_on)) if reads(cmd, base_cwd))
-
-
 def _check_local_guards(event_data: dict) -> list[str]:
     """S3, S4, S5 (blocking) and the S1 command warnings: no OS API needed.
 
@@ -3845,7 +2763,7 @@ def _check_local_guards(event_data: dict) -> list[str]:
         # S1 scans the text of the command line: heredoc bodies (a commit message,
         # a file being written) are not part of it. S3-S5 read the line through the
         # lexer, which hands each heredoc to its command (a shell runs it as a script).
-        cmd_for_s1 = _strip_heredocs(cmd)
+        cmd_for_s1 = lx.strip_heredocs(cmd)
         cmd_lower = cmd_for_s1.lower()
         # Recursive delete of a wildcard -> warning
         if re.search(r"rm\s+-[^\s]*[rR][^\s]*\s+\*", cmd_for_s1):
@@ -4342,6 +3260,8 @@ def _yield_if_superseded() -> None:
     if _main_chain_commands():
         raise SystemExit(0)
 
+
+_WATCHDOG.step = ""  # this file has loaded: a timeout from here on is stuck in the main flow, which says where
 
 if __name__ == "__main__":
     _yield_if_superseded()

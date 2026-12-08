@@ -56,6 +56,8 @@ CC_LIBRARY_FILES = {
     "branch_claim.py": "分支认领（S5）的状态与存活判定库，由 workflow_reminder 调用；"
                        "另带手动释放命令行，不注册为生命周期 hook",
     "teardown_guard.py": "worktree/分支拆除评估（S4）库，由 workflow_reminder 调用，不注册为生命周期 hook",
+    "shell_lexer.py": "Bash 命令行的词法与归哪个守卫的判断（S3–S5 与看门狗共用），"
+                      "由 workflow_reminder 在武装看门狗前载入",
     "managed_paths.py": "受管目录写删的唯一链接规则库（D8 搬进 hook 目录），由版本库模块、插件自愈与主链清理调用",
     "hook_versions.py": "受管 hook 目录的版本目录、CURRENT 指针、入口桩与注册合并库（安装原子切换），由安装器调用",
 }
