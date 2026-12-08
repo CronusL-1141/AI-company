@@ -32,6 +32,8 @@ from tests.unit.api.test_hook_ingest_preread import CLIENT_TIMEOUT, _post_and_gi
 ROOT = Path(__file__).resolve().parents[2]
 BURST = 12
 LOCK_HOLD = 3.0
+# os_restart_api gives the old process 10s to exit before it gives up on the restart.
+RESTART_EXIT_BUDGET = 10.0
 
 
 class _Capture:
@@ -56,10 +58,30 @@ def _free_port() -> int:
         return sock.getsockname()[1]
 
 
+# Test-only: the API child appends "<asyncio task name>\t<first SQL line>" for every
+# statement it sends, so a test can tell when a given loop's write has reached the database.
+_SQL_TRACE = """
+import asyncio
+from sqlalchemy import event
+from sqlalchemy.engine import Engine
+
+_sql_trace = open(TRACE_PATH, "a", buffering=1, encoding="utf-8")
+
+
+@event.listens_for(Engine, "before_cursor_execute")
+def _trace_sql(conn, cursor, statement, parameters, context, executemany):
+    try:
+        task = asyncio.current_task()
+    except RuntimeError:  # a worker thread: no loop
+        task = None
+    _sql_trace.write((task.get_name() if task else "-") + "\\t" + statement.split("\\n", 1)[0] + "\\n")
+"""
+
+
 class _Api:
     """One real API process on the shared temporary database."""
 
-    def __init__(self, tmp_path: Path, port: int) -> None:
+    def __init__(self, tmp_path: Path, port: int, *, trace_sql: bool = False) -> None:
         shim = tmp_path / "shim"
         shim.mkdir(exist_ok=True)
         for name in ("claude", "codex"):
@@ -77,8 +99,10 @@ class _Api:
             "PYTHONDONTWRITEBYTECODE": "1",
             "NO_PROXY": "*", "no_proxy": "*",
         }
+        self.sql_trace = tmp_path / f"sql-{port}.trace"
         code = (
-            "import uvicorn\n"
+            (_SQL_TRACE.replace("TRACE_PATH", repr(str(self.sql_trace))) if trace_sql else "")
+            + "import uvicorn\n"
             "from aiteam.api.app import create_app\n"
             f"uvicorn.run(create_app(), host='127.0.0.1', port={port}, http='httptools',"
             " log_level='warning')\n"
@@ -101,6 +125,34 @@ class _Api:
     @property
     def url(self) -> str:
         return f"http://127.0.0.1:{self.port}"
+
+    def exited_after(self, started: float, timeout: float = RESTART_EXIT_BUDGET + 5) -> float | None:
+        """Seconds from ``started`` (monotonic) to the process's exit; None if still up after ``timeout``."""
+        try:
+            self.proc.wait(timeout)
+        except subprocess.TimeoutExpired:
+            return None
+        return time.monotonic() - started
+
+    def sql_trace_mark(self) -> int:
+        """The end of the SQL trace now; statements sent later are found past it."""
+        return self.sql_trace.stat().st_size
+
+    def wait_for_sql(self, task: str, statement: str, *, since: int, timeout: float) -> bool:
+        """Whether the asyncio task ``task`` sends a statement starting with ``statement`` past ``since``."""
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            with self.sql_trace.open("rb") as trace:
+                trace.seek(since)
+                for line in trace.read().decode("utf-8", "replace").splitlines():
+                    name, _, sql = line.partition("\t")
+                    if name == task and sql.startswith(statement):
+                        return True
+            time.sleep(0.05)
+        return False
+
+    def debug_log(self) -> str:
+        return (Path(self.env["HOME"]) / ".aiteam" / "debug.log").read_text(encoding="utf-8", errors="replace")
 
     def wait_exit(self, timeout: float = 20) -> None:
         try:
@@ -190,16 +242,13 @@ def test_client_gone_survives_restart_and_reaches_the_health_check(tmp_path, mon
     assert "lower bound" in ingest["notes"]["client_gone"]
 
 
-# os_restart_api gives the old process 10s to exit before it gives up on the restart.
-RESTART_EXIT_BUDGET = 10.0
-
-
 def test_http_shutdown_exits_within_the_restart_budget_while_the_db_is_locked(tmp_path):
     """The exit-path writes (ledger flush, lease release) must not wait out a lock.
 
-    An outside connection holds the write lock past the whole restart budget. The
-    writes cannot land; the process must give them up and exit in time instead of
-    blocking until the lock frees (SQLAlchemy's cancel cleanup waits for it too).
+    An outside connection holds the write lock until the process has exited, or past
+    the whole restart budget if it does not. The writes cannot land; the process must
+    give them up and exit in time instead of blocking until the lock frees
+    (SQLAlchemy's cancel cleanup waits for it too).
     """
     api = _Api(tmp_path, _free_port())
     locker = sqlite3.connect(api.env["AITEAM_DB_PATH"], isolation_level=None, timeout=10)
@@ -209,14 +258,8 @@ def test_http_shutdown_exits_within_the_restart_budget_while_the_db_is_locked(tm
         started = time.monotonic()
         with urllib.request.urlopen(request, timeout=5):
             pass
-        try:
-            api.proc.wait(RESTART_EXIT_BUDGET + 5)
-        except subprocess.TimeoutExpired:
-            pass
-        exited_after = time.monotonic() - started if api.proc.poll() is not None else None
+        exited_after = api.exited_after(started)
     finally:
-        # Hold the lock past the budget whatever happened, then release it.
-        time.sleep(max(0.0, RESTART_EXIT_BUDGET + 2 - (time.monotonic() - started)))
         locker.execute("ROLLBACK")
         locker.close()
         api.wait_exit()

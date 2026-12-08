@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from aiteam import ids as row_ids
 from aiteam.api.event_bus import EventBus
+from aiteam.api.exit_writes import write_or_abandon
 from aiteam.api.hook_translator import BACKGROUND_DRAIN_TIMEOUT_SECONDS, HookTranslator
 from aiteam.api.state_reaper import StateReaper
 from aiteam.assets.service import AssetBackup, project_roots
@@ -944,15 +945,12 @@ async def cleanup_dependencies() -> None:
         _edge = None
     _center = None
 
-    # Stop WatchdogRunner first
-    if _watchdog_runner is not None:
-        await _watchdog_runner.stop()
-        _watchdog_runner = None
-
-    # Stop StateReaper
-    if _reaper is not None:
-        await _reaper.stop()
-        _reaper = None
+    # Both loops write to the database; a stop that would wait out the lock is left at
+    # the exit budget (exit_writes), and the lease is then not handed back: a new
+    # instance waits out its TTL. The release itself has the same bound of its own.
+    watchdog, reaper = _watchdog_runner, _reaper
+    _watchdog_runner = _reaper = None
+    await write_or_abandon({"governance_loops": _stop_governance_loops(watchdog, reaper)})
 
     await close_db()
     row_ids.set_natural_ids(False)
@@ -966,6 +964,22 @@ async def cleanup_dependencies() -> None:
     _task_wall_engine = None
     _asset_backup = None
     _feedback_auth = None
+
+
+async def _stop_governance_loops(watchdog: WatchdogRunner | None, reaper: StateReaper | None) -> None:
+    """Stop both loops at once, then hand the governance lease back, which either would renew until stopped.
+
+    At once: a loop whose write waits on the database lock must not keep the other
+    from being cancelled within the exit budget.
+    """
+    loops = []
+    if watchdog is not None:
+        loops.append(watchdog.stop())
+    if reaper is not None:
+        loops.append(reaper.stop_loop())
+    await asyncio.gather(*loops)
+    if reaper is not None:
+        await reaper.stop()  # its loop has stopped: this hands the lease back
 
 
 def get_sync_node() -> NodeStatus:

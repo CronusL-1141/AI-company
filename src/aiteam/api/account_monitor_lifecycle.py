@@ -5,6 +5,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
+from aiteam.api.exit_writes import write_or_abandon
 from aiteam.services.account_monitor import AccountMonitorRunner
 from aiteam.services.codex_activity import active_since
 from aiteam.services.codex_usage_recorder import CodexUsageRecorder
@@ -35,12 +36,13 @@ async def account_monitor_lifespan(app: FastAPI, db_url: str):
         await runner.start()
         yield runner
     finally:
+        # Both loops write to the database; a stop that would wait out the lock is left
+        # at the exit budget (aiteam.api.exit_writes).
+        stops = {"account_monitor": runner.stop()}
+        if recorder is not None:
+            stops["codex_usage_recorder"] = recorder.stop()
         try:
-            if recorder is not None:
-                await recorder.stop()
+            await write_or_abandon(stops)
         finally:
-            try:
-                await runner.stop()
-            finally:
-                app.state.account_monitor_runner = None
-                app.state.codex_usage_recorder = None
+            app.state.account_monitor_runner = None
+            app.state.codex_usage_recorder = None
