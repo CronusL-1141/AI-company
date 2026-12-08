@@ -23,7 +23,7 @@ from aiteam.api.deps import get_event_bus, get_repository
 from aiteam.api.event_bus import EventBus
 from aiteam.api.routes import channels, ws
 from aiteam.api.ws.manager import ConnectionManager
-from aiteam.mcp.tools.channels import register
+from aiteam.mcp.tools.channels import CONTENT_NOTE, register
 from aiteam.storage.connection import close_db
 from aiteam.storage.repository import StorageRepository
 
@@ -138,6 +138,7 @@ async def test_existing_message_replays_without_ack(live_channels):
     assert result["success"] is True
     assert result["data"]["status"] == "messages"
     assert result["data"]["delivery_source"] == "replay"
+    assert result["note"] == CONTENT_NOTE  # every read says the bodies are quoted data
     assert [m["id"] for m in result["data"]["messages"]] == [row["id"]]
     assert await repo.get_channel_cursor("receiver", CHANNEL, PROJECT) is None
     await until(lambda: manager.active_count == 0)

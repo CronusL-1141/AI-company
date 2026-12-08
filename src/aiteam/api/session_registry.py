@@ -104,21 +104,39 @@ def process_alive(pid: int) -> bool:
 
 def read_sessions() -> list[SessionRecord]:
     """读取全部会话登记，坏文件跳过。按 pid 升序返回，结果稳定可比对。"""
+    return read_sessions_checked()[0]
+
+
+def read_sessions_checked() -> tuple[list[SessionRecord], bool]:
+    """(records, read whole): whole is False when the folder or any of its records could not be read.
+
+    Claude Code rewrites a session's record when the session changes state; a read
+    that lands mid-write sees a broken file. A caller that concludes "this session is
+    gone" from a record's absence must only do so from a whole read. The folder is
+    listed with ``os.scandir``, which fails on a folder that is missing or cannot be
+    read (``Path.glob`` answers both with nothing): only a folder listed is read whole,
+    even when it holds no records.
+    """
     records: list[SessionRecord] = []
+    whole = True
     try:
-        entries = sorted(_sessions_dir().glob("*.json"))
+        with os.scandir(_sessions_dir()) as listing:
+            entries = sorted(Path(entry.path) for entry in listing if entry.name.endswith(".json"))
     except OSError:
-        return records
+        return records, False
     for path in entries:
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
+            whole = False
             continue
         if not isinstance(data, dict):
+            whole = False
             continue
         try:
             pid = int(data.get("pid") or path.stem)
         except (TypeError, ValueError):
+            whole = False
             continue
         records.append(
             SessionRecord(
@@ -136,7 +154,7 @@ def read_sessions() -> list[SessionRecord]:
                 status_updated_at=_parse_ts(data.get("statusUpdatedAt")),
             )
         )
-    return records
+    return records, whole
 
 
 def find_session(session_id: str) -> SessionRecord | None:

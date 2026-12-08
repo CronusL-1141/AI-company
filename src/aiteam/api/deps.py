@@ -1151,6 +1151,11 @@ def asset_backup_if_started() -> AssetBackup | None:
     return _asset_backup
 
 
+def repository_if_started() -> StorageRepository | None:
+    """The default repository, or None outside the API's lifetime (the config-folder scope keeps memory only)."""
+    return _repository
+
+
 def _db_folder(repo: StorageRepository) -> Path:
     """The folder of the request's database: where feedback keeps its files (like the backup's store)."""
     from sqlalchemy.engine import make_url

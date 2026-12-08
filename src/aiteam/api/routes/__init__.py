@@ -10,6 +10,7 @@ from aiteam.api.routes.agents_config import router as agents_config_router
 from aiteam.api.routes.analytics import router as analytics_router
 from aiteam.api.routes.assets import router as assets_router
 from aiteam.api.routes.briefings import router as briefings_router
+from aiteam.api.routes.channel_identities import router as channel_identities_router
 from aiteam.api.routes.channels import router as channels_router
 from aiteam.api.routes.context import router as context_router
 from aiteam.api.routes.decisions import router as decisions_router
@@ -88,6 +89,7 @@ ROUTERS: tuple[APIRouter, ...] = (
     briefings_router,
     prompt_registry_router,
     settings_router,
+    channel_identities_router,
     channels_router,
     wake_router,
     watchdog_router,

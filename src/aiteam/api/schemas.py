@@ -7,7 +7,7 @@ Response data fields reuse Pydantic models from types.py.
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any, Generic, TypeVar
+from typing import Any, Generic, Literal, TypeVar
 
 from pydantic import BaseModel, Field
 
@@ -351,6 +351,25 @@ class ChannelMessageCreate(BaseModel):
     # 必须显式给出，否则路由 400 拒收——留空的消息按项目查询时谁都看不到，这是比报错
     # 糟糕得多的失败形态。
     project_id: str | None = None
+
+
+class UnheldMention(BaseModel):
+    """A mention of a stored message that no present session answers to right now."""
+
+    mention: str
+    kind: Literal["name", "task", "shared"]
+    status: Literal["no_holder", "holder_absent", "holder_unknown"]
+    explain: str
+
+
+class ChannelSendResponse(APIResponse[T], Generic[T]):
+    """A stored channel message, plus the mentions nobody present answers to.
+
+    ``unheld`` is about the addresses, not about delivery: the message is stored
+    and read the same way whatever it says. Always empty on a sync node.
+    """
+
+    unheld: list[UnheldMention] = Field(default_factory=list)
 
 
 class ChannelCursorAdvance(BaseModel):

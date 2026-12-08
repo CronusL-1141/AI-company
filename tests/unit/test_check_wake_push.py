@@ -26,6 +26,14 @@ FILES = (
     "plugin/hooks/session_bootstrap.py",
     "src/aiteam/hooks/session_bootstrap.py",
     "install.py",
+    # Item 7: the channel identity code
+    "src/aiteam/storage/channel_identities.py",
+    "src/aiteam/api/channel_identity.py",
+    "src/aiteam/api/channel_identity_reads.py",
+    "src/aiteam/api/channel_identity_observer.py",
+    "src/aiteam/api/session_presence.py",
+    "src/aiteam/api/routes/channel_identities.py",
+    "src/aiteam/services/notices/identity_note.py",
 )
 
 
@@ -123,3 +131,35 @@ def test_scrub_module_imports_the_standard_library_only(tmp_path, line):
 
     assert result.returncode == 1
     assert "剔除模块只许导入标准库" in result.stdout, result.stdout
+
+
+@pytest.mark.parametrize(("path", "line"), [
+    ("src/aiteam/api/channel_identity.py",
+     "\nasync def _leak(repo):\n    await repo.set_channel_cursor('x', 'global', 'p', None)\n"),
+    ("src/aiteam/storage/channel_identities.py",
+     "\nfrom aiteam.storage.models import ChannelReadCursorModel  # noqa: F401\n"),
+    ("src/aiteam/api/channel_identity_observer.py", "\n_SQL = 'UPDATE channel_read_cursors SET last_read_at = 0'\n"),
+    ("src/aiteam/api/routes/channel_identities.py", "\n_ACK = '/api/channels/global/read-cursor'\n"),
+    ("src/aiteam/services/notices/identity_note.py",
+     "\nasync def _leak(repo):\n    await repo.set_channel_cursor('x', 'global', 'p', None)\n"),
+], ids=["writer-method", "cursor-model", "cursor-table", "ack-route", "note-writer"])
+def test_identity_code_that_names_the_watermark_writer_fails(tmp_path, path, line):
+    """Item 7: the identity code says who holds a name, never how far a name has read."""
+    tree = _tree(tmp_path)
+    _append(tree / path, line)
+
+    result = _check(tree)
+
+    assert result.returncode == 1
+    assert path in result.stdout and "不写已读水位" in result.stdout, result.stdout
+
+
+def test_a_missing_identity_file_fails(tmp_path):
+    """Renaming a file of the identity code must not take it out of item 7 quietly."""
+    tree = _tree(tmp_path)
+    (tree / "src/aiteam/api/session_presence.py").unlink()
+
+    result = _check(tree)
+
+    assert result.returncode == 1
+    assert "src/aiteam/api/session_presence.py: 缺失" in result.stdout, result.stdout

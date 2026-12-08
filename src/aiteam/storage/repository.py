@@ -181,6 +181,7 @@ from aiteam.types import (
     WorkflowAgent,
     WorkflowRun,
     derive_status_from_stage,
+    mention_target,
 )
 
 # Workflow run 状态单调推进的秩序（upsert 时不许降级，见 upsert_workflow_run）。
@@ -370,7 +371,7 @@ def _mention_candidates(name: str) -> frozenset[str]:
     两种形态野外都存在：types.ChannelMessage 的注释历来写 "@name"，而真实调用方
     （CC↔Codex 专线）写的是裸名。只认一种必然漏，所以两种都认。
     """
-    stripped = name.lstrip("@")
+    stripped = mention_target(name)
     return frozenset({stripped, f"@{stripped}"})
 
 

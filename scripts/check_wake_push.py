@@ -3,9 +3,9 @@
 
 Spec: docs/wake-layer-relocation-design.md, section 8 (the I26 items) and
 section 2.3 (batch 0: what the API must not inherit from the session that
-starts it). This
-file currently holds two items of I26. The remaining items land together with
-the code they guard.
+starts it). This file currently holds item 2, the unix socket part of item 1
+and the identity part of item 7. The remaining items land together with the
+code they guard.
 
 Item 2 - the API process holds no session credentials.
   The API is a shared, long-lived service, and whichever session happens to
@@ -37,6 +37,13 @@ Item 2 - the API process holds no session credentials.
       and no "auth" literal (the frame type that authenticates as the session).
 Item 1, unix socket part - under src/ and plugin/, asyncio.open_unix_connection
   and socket.AF_UNIX appear only in wake_push.py.
+Item 7, identity part - the files of the channel identity code (IDENTITY_FILES,
+  each of which must exist) never name the read-watermark writer or its table:
+  no name, attribute or imported name set_channel_cursor / ChannelReadCursorModel,
+  and no string naming either of them, the table channel_read_cursors or the
+  read-cursor route. A read watermark is keyed by the name a message mentions;
+  which session holds that name is the identity code's business, how far the
+  name has read is not.
 
 Blind spots (left to review and to the subprocess tests that read a launched
 API's initial environment): module paths or variable names assembled at
@@ -107,6 +114,20 @@ IN_PROCESS = {
 SOCKET_NAMES = frozenset({"open_unix_connection", "AF_UNIX"})
 SOCKET_HOME = "wake_push.py"
 KEY_FILES = frozenset({"wake_push.py", "session_registry.py"})
+
+# Item 7, identity part: the channel identity code, file by file. A missing file fails,
+# so renaming one cannot quietly take it out of the check.
+IDENTITY_FILES = (
+    "src/aiteam/storage/channel_identities.py",
+    "src/aiteam/api/channel_identity.py",
+    "src/aiteam/api/channel_identity_reads.py",
+    "src/aiteam/api/channel_identity_observer.py",
+    "src/aiteam/api/session_presence.py",
+    "src/aiteam/api/routes/channel_identities.py",
+    "src/aiteam/services/notices/identity_note.py",
+)
+WATERMARK_WRITERS = frozenset({"set_channel_cursor", "ChannelReadCursorModel"})
+WATERMARK_TEXTS = ("channel_read_cursors", "read-cursor")
 RAW_TEXT_SUFFIXES = (".sh", ".js", ".mjs", ".cjs", ".ts", ".tsx")
 CONTAINERS = (ast.List, ast.Tuple, ast.Set, ast.Dict, ast.Starred, ast.JoinedStr,
               ast.FormattedValue, ast.BinOp, ast.IfExp, ast.keyword)
@@ -403,6 +424,35 @@ def check_python_file(index: FileIndex, problems: list[str]) -> None:
                 problems.append(f"{index.path}:{node.lineno}: 用了 {hit}；unix socket 只许出现在 {SOCKET_HOME}")
 
 
+def check_identity_files(problems: list[str]) -> int:
+    """Item 7, identity part: the identity code never names the watermark writer; files checked."""
+    for path in IDENTITY_FILES:
+        full = ROOT / path
+        if not full.is_file():
+            problems.append(f"{path}: 缺失；身份模块的文件改名或拆分时同步改 IDENTITY_FILES，不得从 ⑦ 里漏掉")
+            continue
+        try:
+            tree = ast.parse(full.read_text(encoding="utf-8"), filename=path)
+        except (OSError, SyntaxError, UnicodeError) as exc:
+            problems.append(f"{path}: 无法解析（{type(exc).__name__}），I26 ⑦ 看不见它")
+            continue
+        for node in ast.walk(tree):
+            names: list[str] = []
+            if isinstance(node, ast.Name):
+                names = [node.id]
+            elif isinstance(node, ast.Attribute):
+                names = [node.attr]
+            elif isinstance(node, ast.ImportFrom):
+                names = [alias.name for alias in node.names]
+            elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+                names = [node.value] if node.value in WATERMARK_WRITERS else []
+                names += [text for text in WATERMARK_TEXTS if text in node.value]
+            for hit in sorted(set(names) & (WATERMARK_WRITERS | set(WATERMARK_TEXTS))):
+                problems.append(f"{path}:{node.lineno}: 出现 {hit}；身份模块只管名字归谁，"
+                                "不写已读水位（水位只由 channel_read_ack 推进，键是被点名的名字）")
+    return len(IDENTITY_FILES)
+
+
 def main() -> int:
     problems: list[str] = []
     definitions: dict[str, list[str]] = {}
@@ -442,6 +492,7 @@ def main() -> int:
     if not (ROOT / API_MODULE).is_file():
         problems.append(f"{API_MODULE}: 缺失")
     check_scrub_module(problems, definitions)
+    identity_files = check_identity_files(problems)
     for site in sorted(set(NOT_LAUNCHED) | IN_PROCESS):
         if seen_sites[site] == 0:
             problems.append(f"{site[0]} {site[1]}: 登记项已找不到对应的 API 模块字符串，删掉这条登记")
@@ -452,7 +503,7 @@ def main() -> int:
         print("\n".join(problems))
         return 1
     print(f"{parsed} 个 .py 文件，{launches} 处拉起 API 全部带剔除后的环境，API 模块首句自清；"
-          f"必剔名单齐全，token 变量名零外引；unix socket 零处")
+          f"必剔名单齐全，token 变量名零外引；unix socket 零处；身份模块 {identity_files} 个文件不写水位")
     return 0
 
 

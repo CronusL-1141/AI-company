@@ -535,6 +535,14 @@ async def pending(repo, req: PendingRequest, *, now: datetime | None = None, reg
         )
         if reminder:
             model_notes.append(reminder)
+    if event == "UserPromptSubmit":
+        # Outside the catalog and the line budget: the session's channel names and outcomes.
+        from aiteam.services.notices.identity_note import identity_note
+
+        note = await identity_note(repo, session_id=session_id, context_gen=req.context_gen or "",
+                                   entrypoint=req.facts.entrypoint, language=language)
+        if note:
+            model_notes.append(note)
 
     response.user_text = "\n".join(user_lines)
     response.model_text = "\n\n".join(model_notes)

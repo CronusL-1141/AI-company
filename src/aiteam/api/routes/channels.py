@@ -12,6 +12,7 @@ from datetime import datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 
+from aiteam.api import channel_identity
 from aiteam.api.deps import get_event_bus, get_repository
 from aiteam.api.event_bus import EventBus
 from aiteam.api.schemas import (
@@ -19,6 +20,7 @@ from aiteam.api.schemas import (
     APIResponse,
     ChannelCursorAdvance,
     ChannelMessageCreate,
+    ChannelSendResponse,
 )
 from aiteam.services.notices import ledger
 from aiteam.storage.repository import StorageRepository
@@ -30,15 +32,16 @@ router = APIRouter(prefix="/api/channels", tags=["channels"])
 # Sync face of these routes (aiteam.sync.surface): Channel messages are append-only; read cursors only move forward.
 ROUTE_SURFACE = RouteSurface.shared(offline_ok=True)
 
-# Valid channel formats: team:<name>, project:<id>, global
-_CHANNEL_PATTERN = re.compile(r"^(team:[a-zA-Z0-9_\-]+|project:[a-zA-Z0-9_\-]+|global)$")
+# Valid channel formats: team:<name>, project:<id>, global. Both patterns are matched
+# against the whole string: with match() and "$", a trailing newline slipped through.
+_CHANNEL_PATTERN = re.compile(r"team:[a-zA-Z0-9_\-]+|project:[a-zA-Z0-9_\-]+|global")
 # 读者是角色标识，形如 leader-cc / leader-codex
-_READER_PATTERN = re.compile(r"^[a-zA-Z0-9_\-]{1,100}$")
+_READER_PATTERN = re.compile(r"[a-zA-Z0-9_\-]{1,100}")
 
 
 def _validate_channel(channel: str) -> None:
     """Validate channel name format."""
-    if not _CHANNEL_PATTERN.match(channel):
+    if not _CHANNEL_PATTERN.fullmatch(channel):
         raise HTTPException(
             status_code=400,
             detail=(
@@ -50,7 +53,7 @@ def _validate_channel(channel: str) -> None:
 
 def _validate_reader(reader: str) -> None:
     """读者是角色标识（leader-cc / leader-codex），不是 session_id、不是自由文本。"""
-    if not _READER_PATTERN.match(reader or ""):
+    if not _READER_PATTERN.fullmatch(reader or ""):
         raise HTTPException(
             status_code=400,
             detail=(
@@ -151,27 +154,36 @@ async def advance_channel_cursor(
     )
 
 
-@router.post("/{channel}/messages", response_model=APIResponse[ChannelMessage], status_code=201)
+@router.post("/{channel}/messages", response_model=ChannelSendResponse[ChannelMessage], status_code=201)
 async def send_channel_message(
     channel: str,
     payload: ChannelMessageCreate,
     repo: StorageRepository = Depends(get_repository),
     event_bus: EventBus = Depends(get_event_bus),
-) -> APIResponse[ChannelMessage]:
+) -> ChannelSendResponse[ChannelMessage]:
     """Send a message to a channel.
 
     Channel formats:
     - team:<name>: Send to a specific team channel
     - project:<id>: Send to a project-wide channel
     - global: Broadcast to all teams
+
+    A mention ``task-<task id or a prefix of 8+ characters>`` is stored as
+    ``task-<first 8 characters>``; one that names no single task of the message's
+    project is refused (400). ``unheld`` lists the mentions no present session
+    answers to right now; the message is stored either way.
     """
     _validate_channel(channel)
     project_id = _infer_project_id(channel, payload.project_id)
+    try:
+        mentions = await channel_identity.normalize_mentions(repo, project_id, payload.mentions)
+    except channel_identity.MentionError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     msg = await repo.create_channel_message(
         channel=channel,
         sender=payload.sender,
         content=payload.content,
-        mentions=payload.mentions,
+        mentions=mentions,
         metadata=payload.metadata,
         project_id=project_id,
     )
@@ -185,14 +197,19 @@ async def send_channel_message(
                 "channel": channel,
                 "sender": payload.sender,
                 "content": payload.content,
-                "mentions": payload.mentions,
+                "mentions": mentions,
             },
         )
     except Exception:
         logger.warning("EventBus broadcast failed for channel message", exc_info=True)
 
     logger.info("Channel message sent to '%s' by '%s'", channel, payload.sender)
-    return APIResponse(data=msg, message="Message sent")
+    try:
+        unheld = await channel_identity.unheld_mentions(repo, project_id, mentions)
+    except Exception:  # noqa: BLE001 - the message is stored; the receipt is a courtesy
+        logger.warning("unheld mention check failed for a channel message", exc_info=True)
+        unheld = []
+    return ChannelSendResponse(data=msg, message="Message sent", unheld=unheld)
 
 
 @router.get("/{channel}/messages", response_model=APIListResponse[ChannelMessage])

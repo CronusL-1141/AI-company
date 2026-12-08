@@ -285,7 +285,9 @@ async def receive_hook_event(
     ``hook_translator.HOOK_REPLAY_FIELD``；计数经 ``middleware.note_hook_ingest`` 进进程计数
     与请求账本（重启不丢，``GET /api/hooks/ingest-stats`` 可读）。
     """
-    data = payload.model_dump()
+    # A tool_input the host left out stays out: "no arguments seen" is not "called
+    # with none" (a channel_identity completion then settles from its start's).
+    data = payload.model_dump(exclude=None if "tool_input" in payload.model_fields_set else {"tool_input"})
     dump_path = os.environ.get(HOOK_RAW_DUMP_ENV, "")
     if dump_path:
         # What is recorded is the validated payload, after SurrogateTolerantBody has
@@ -299,7 +301,9 @@ async def receive_hook_event(
     replayed = isinstance(data.get(HOOK_REPLAY_FIELD), dict)
     # The event's files (transcripts, session registry) are in its session's config
     # folder: where its transcript is, else what the session reported (cc_config_scope).
-    folder = cc_config_scope.session_folder(
+    # Bound only: the translator keeps it for the session when a live event has passed
+    # the dedupe (a redelivered one may be from before the session moved).
+    folder = await cc_config_scope.folder_for(
         data.get("session_id"), cc_config_scope.folder_of_transcript(data.get("transcript_path")),
     )
     with cc_config_scope.bound(folder):

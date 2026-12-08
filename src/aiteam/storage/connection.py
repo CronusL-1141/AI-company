@@ -167,15 +167,25 @@ async def unit_of_work(
             _unit_of_work.reset(token)
 
 
-async def begin_write(session: AsyncSession) -> None:
+async def begin_write(session: AsyncSession, *, wait_s: float | None = None) -> None:
     """Take the write lock now (BEGIN IMMEDIATE), for a read-modify-write.
 
-    Inside a unit of work the lock is already held and a BEGIN would fail, so this
-    is then a no-op.
+    ``wait_s``: wait at most this long for a lock someone else holds, then raise
+    (OperationalError, "database is locked") instead of waiting out the busy
+    timeout; for a write a request can do without. Inside a unit of work the lock is
+    already held and a BEGIN would fail, so this is then a no-op.
     """
     if _unit_of_work.get() is not None and _unit_of_work.get()[1] is session:
         return
-    await session.execute(text("BEGIN IMMEDIATE"))
+    if wait_s is None:
+        await session.execute(text("BEGIN IMMEDIATE"))
+        return
+    busy = (await session.execute(text("PRAGMA busy_timeout"))).scalar_one()
+    await session.execute(text(f"PRAGMA busy_timeout = {round(wait_s * 1000)}"))
+    try:
+        await session.execute(text("BEGIN IMMEDIATE"))
+    finally:
+        await session.execute(text(f"PRAGMA busy_timeout = {int(busy)}"))
 
 
 COLUMNS_TO_ENSURE: list[tuple[str, str, str]] = [

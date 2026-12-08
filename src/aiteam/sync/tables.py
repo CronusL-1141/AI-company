@@ -110,6 +110,14 @@ LOCAL_TABLES: dict[str, str] = {
     "usage_projection_cursors": "positions in this database's own numbering of usage facts",
     "asset_root_state": "the comparison list of this machine's config folders (size, mtime, last stored hash)",
     "asset_restore_plans": "restores of this machine's config folders, written and run by this node",
+    "channel_session_identities": "this machine's sessions and what they declared; presence is judged "
+                                  "from this machine's processes, and read watermarks (shared) stay keyed by name",
+    "channel_session_names": "which of this machine's sessions holds which channel name; holders are "
+                             "judged by presence on this machine",
+    "channel_identity_declarations": "channel_identity calls of this machine's sessions and their outcomes, "
+                                     "kept for the sessions' own confirmations",
+    "cc_session_config_dirs": "the Claude Code config folder each of this machine's sessions reported: "
+                              "a path on this machine, read only here",
 }
 
 DEAD_TABLES: dict[str, str] = {

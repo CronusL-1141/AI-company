@@ -140,7 +140,7 @@ async def pending_notices(
     then claims at most the budgeted number of notices atomically. The detectors
     look at the config folder the session reports in its facts (cc_config_scope).
     """
-    folder = cc_config_scope.session_folder(
+    folder = await cc_config_scope.session_folder(
         body.session_id, cc_config_scope.accept(body.facts.config_dir),
         cc_config_scope.folder_of_transcript(body.transcript_path),
     )

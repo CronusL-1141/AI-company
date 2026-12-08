@@ -24,7 +24,7 @@ AI Team OS 是 **Claude Code 与 Codex 共享的工作底座**。任务、项目
 [![MCP](https://img.shields.io/badge/MCP-Protocol-orange)](https://modelcontextprotocol.io)
 [![Stars](https://img.shields.io/github/stars/CronusL-1141/AI-company?style=flat)](https://github.com/CronusL-1141/AI-company)
 
-**125** 个 MCP 工具 · **266** 个 REST 端点 · **26** 个 Dashboard 页面 · **8** 个 Agent 模板 · **42** 个生态研究工具 · **38** 项红线机检不变量
+**127** 个 MCP 工具 · **268** 个 REST 端点 · **26** 个 Dashboard 页面 · **8** 个 Agent 模板 · **42** 个生态研究工具 · **38** 项红线机检不变量
 
 ---
 
@@ -480,7 +480,7 @@ MCP server 可按客户端暴露完整工具清单或较小的工具集。两个
 | 组名 | 工具数 | 组名 | 工具数 | 组名 | 工具数 |
 |---|---|---|---|---|---|
 | task * | 9 | project | 6 | links | 3 |
-| team * | 2 | agent | 6 | channels | 6 |
+| team * | 2 | agent | 6 | channels | 8 |
 | memory * | 6 | meeting | 10 | task_analysis | 2 |
 | infra * | 8 | briefing | 4 | watchdog | 1 |
 | reports * | 3 | analytics | 4 | workflows | 3 |
@@ -637,7 +637,7 @@ OS 只展示能归属的证据。原生元数据缺失时保持未知，工具�
 ## MCP 工具一览
 
 <details>
-<summary>展开查看工具全景（125 个 MCP 工具，分布在 20 个模块）</summary>
+<summary>展开查看工具全景（127 个 MCP 工具，分布在 20 个模块）</summary>
 
 > 下表为精选摘录——全量清单在 `src/aiteam/mcp/tools/`，由 `scripts/check_readme_numbers.sh` 机器计数校验。
 
@@ -705,6 +705,8 @@ OS 只展示能归属的证据。原生元数据缺失时保持未知，工具�
 | `channel_read` | 读取频道消息 |
 | `channel_wait` | 补读定向收件箱，然后以 WebSocket 等待对端消息；纯读、不自动 ACK |
 | `channel_mentions` | 获取 Agent 的未读 @提及 |
+| `channel_identity` | 声明本会话的信道名字与负责的任务（每个会话另有自动生成的基础名） |
+| `channel_who` | 列出本项目各会话及其信道名字，在场的排前面 |
 
 `channel_wait` 保持一次 MCP 调用等待：先订阅，再补读按项目、收件人和发送者隔离的
 收件箱，随后由事件触发返回持久化正文。不调度模型、不启动后台守护，也不能重新启动
@@ -933,7 +935,7 @@ Claude Code 可将分发版安装为原生 Agent 定义，包括 Claude Code 配
 - [x] Agent 模板库与推荐引擎；2026-11 按工作形态改版为 8 个 Agent 模板，带项目槽位
 - [x] 四层防线规则体系（37 条规则）+ 行为强制
 - [x] Dashboard 指挥中心（React 19）— 26 个页面，含 `/workflows` 泳道、Workflow 详情、Ecosystem 套件、`/usage` 用量归因、`/usage/accounts` 套餐可用量与模型治理 Settings
-- [x] 125 个 MCP 工具，分布在 20 个模块中
+- [x] 127 个 MCP 工具，分布在 20 个模块中
 - [x] CC Workflow 观测层（自动追踪 + /workflows Dashboard + workflow_list / workflow_get / workflow_reconcile）
 - [x] 知识层——零 LLM 引用图谱 + 三臂 RRF 统一检索（v1.8.0）
 - [x] Claude Code 模型治理：基于 transcript 的发现与启动默认值（v1.8.1）
@@ -985,10 +987,10 @@ Claude Code 可将分发版安装为原生 Agent 定义，包括 Claude Code 配
 ```
 ai-team-os/
 ├── src/aiteam/
-│   ├── api/           — FastAPI REST 端点（266 条路由）
+│   ├── api/           — FastAPI REST 端点（268 条路由）
 │   ├── mcp/
 │   │   ├── server.py  — MCP 服务器入口
-│   │   └── tools/     — 20 个工具模块（共 125 个 MCP 工具）
+│   │   └── tools/     — 20 个工具模块（共 127 个 MCP 工具）
 │   ├── loop/          — 任务墙引擎 + Watchdog + 已冻结的失败分析
 │   ├── meeting/       — 会议系统
 │   ├── memory/        — 团队记忆

@@ -24,8 +24,9 @@ from uuid import UUID
 from sqlalchemy.exc import IntegrityError
 
 from aiteam import ids as row_ids
-from aiteam.api import agent_context, leader_usage, workflow_ingest
+from aiteam.api import agent_context, cc_config_scope, leader_usage, workflow_ingest
 from aiteam.api.always_load import normalize_tool_name
+from aiteam.api.channel_identity_observer import ChannelIdentityObserver
 from aiteam.api.event_bus import EventBus
 from aiteam.clock import ensure_utc, utc_now
 from aiteam.services import codex_rollout_usage, token_attribution, transcript_path
@@ -349,8 +350,11 @@ def parse_hook_replay(value: object, now: datetime) -> HookReplay | None:
     return HookReplay(origin_at=origin or now, attempt=attempt, origin_valid=origin is not None)
 
 
-_HOOK_REPLAY: ContextVar[tuple[asyncio.Task | None, HookReplay] | None] = ContextVar(
-    "hook_replay", default=None
+# The hook this task is handling: its redelivery marker (None for a live event) and
+# when it arrived. Its time is fixed on arrival, so work that waits (a lock, a Leader
+# row) still dates it by when it happened, and two events keep their order.
+_HOOK_HANDLED: ContextVar[tuple[asyncio.Task | None, HookReplay | None, datetime] | None] = ContextVar(
+    "hook_handled", default=None
 )
 
 
@@ -418,6 +422,7 @@ class HookTranslator:
         self._sessions_with_leader: set[str] = set()
         self._codex_usage_claims: dict[str, float] = {}
         self._codex_recovered_paths: dict[str, tuple[str | None, str]] = {}
+        self._channel_identity = ChannelIdentityObserver(repo, self._resolve_project_id_by_cwd)
 
     async def drain(self, timeout: float | None = None, *, leave_leftovers: bool = False) -> bool:
         """Wait for background hook work (usage capture, reconcile) to settle.
@@ -469,15 +474,17 @@ class HookTranslator:
     @staticmethod
     def _replay() -> HookReplay | None:
         """The redelivery marker of the hook this task is handling, if any."""
-        active = _HOOK_REPLAY.get()
+        active = _HOOK_HANDLED.get()
         if active is not None and active[0] is asyncio.current_task():
             return active[1]
         return None
 
     def _event_time(self) -> datetime:
-        """When the hook being handled happened: its origin time if redelivered, else now."""
-        replay = self._replay()
-        return replay.origin_at if replay is not None else utc_now()
+        """When the hook being handled happened: its origin time if redelivered, else when it arrived."""
+        active = _HOOK_HANDLED.get()
+        if active is None or active[0] is not asyncio.current_task():
+            return utc_now()
+        return active[1].origin_at if active[1] is not None else active[2]
 
     async def handle_event(self, payload: dict) -> dict:
         """Unified event handling entry point.
@@ -485,6 +492,7 @@ class HookTranslator:
         Records guardrail flags on the events it emits, and handles a redelivered
         (``_hook_replay``) hook in replay mode; see HOOK_REPLAY_FIELD.
         """
+        arrived = utc_now()
         replay = None
         if HOOK_REPLAY_FIELD in payload:
             if payload.get("harness") == HarnessId.CODEX:
@@ -502,7 +510,7 @@ class HookTranslator:
             )
         if replay is not None and payload.get("hook_event_name") not in REPLAYABLE_EVENTS:
             return {"status": "skipped", "reason": "replay_unsupported_event"}
-        replay_token = _HOOK_REPLAY.set((asyncio.current_task(), replay)) if replay else None
+        handled = _HOOK_HANDLED.set((asyncio.current_task(), replay, arrived))
         try:
             flags = payload.get(GUARDRAIL_FLAGS_FIELD)
             if not flags:
@@ -514,11 +522,15 @@ class HookTranslator:
             finally:
                 _GUARDRAIL_FLAGS.reset(token)
         finally:
-            if replay_token is not None:
-                _HOOK_REPLAY.reset(replay_token)
+            _HOOK_HANDLED.reset(handled)
 
     async def _handle_event(self, payload: dict) -> dict:
         """Dispatch one hook payload to its handler."""
+        # The folder of a live event's transcript is its session's now; kept here, past the
+        # route's dedupe. A redelivered event may be from before the session moved.
+        if self._replay() is None:
+            await cc_config_scope.keep(payload.get("session_id"),
+                                       cc_config_scope.folder_of_transcript(payload.get("transcript_path")))
         # Set per-request cwd for project matching (NOT persistent — safe for multi-session)
         self._current_event_cwd = payload.get("cwd", "")
         event_name = payload.get("hook_event_name", "")
@@ -537,6 +549,8 @@ class HookTranslator:
                             result["liveness_reason"] = "offline_requires_fresh_activity"
                     return result
                 payload = {**payload, "agent_type": ""}
+                if payload.get("_codex_completion_replay") is True:
+                    await self._channel_identity.observe_completion_replay(payload, at=self._event_time())
             else:
                 async with self._codex_identity_lock:
                     actor = await self._observe_codex_actor(payload, observation)
@@ -544,6 +558,7 @@ class HookTranslator:
                     return {"status": "skipped", "reason": "codex_identity_unresolved"}
                 child = observation["parent_thread_id"] is not None
                 payload = {**payload, "agent_type": actor.name if child else ""}
+                await self._channel_identity.observe(payload, main=not child, at=self._event_time())
                 if event_name in {"SessionStart", "SubagentStart"}:
                     start_liveness_reason = None
                     if actor.status == AgentStatus.OFFLINE and not child and actor.role == "leader":
@@ -594,6 +609,10 @@ class HookTranslator:
             # Any CC event but a session's opening or closing is the session at work:
             # its Leader row must exist before the handler looks for it.
             await self._ensure_session_leader(payload)
+        if handler and event_name != "SessionEnd" and payload.get("harness") != HarnessId.CODEX:
+            # A session's channel identity from its first event, SessionStart included
+            # (only the identity: the Leader row keeps waiting for the first activity).
+            await self._channel_identity.observe(payload, main=not payload.get("agent_id"), at=self._event_time())
         if handler:
             deferred = _DEFERRED_JOBS.set([])
             try:

@@ -1,0 +1,178 @@
+"""Hook observation for channel identities: base names at a session's first event, declarations.
+
+The hook translator calls :meth:`ChannelIdentityObserver.observe` once per event
+of a main session it has attributed (a Claude Code event without ``agent_id``,
+SessionStart included and SessionEnd not; a Codex event of the root thread), and
+:meth:`ChannelIdentityObserver.observe_completion_replay` for a Codex completion
+redelivered from the hook's outbox. Three things happen here and nothing else:
+
+* the session's first event in a registered project gives it a row and a base
+  name (aiteam.api.channel_identity). Sessions that have a row are remembered in
+  memory, so later events cost a set look-up and no query. A Codex ``exec`` thread
+  (a one-off run that cannot be sent anything) gets no row;
+* a channel_identity call's start keeps its arguments in the declaration table;
+* its completion settles it, with the completion's arguments or, for a Codex
+  completion redelivered with identifiers only, those kept at its start. A call is
+  settled once, however often its completion arrives.
+
+No lock: every write is guarded by its own SQL condition (aiteam.storage.channel_identities),
+so a slow declaration holds up nobody else's first event. Observation never fails
+the hook: errors are logged and dropped. Nothing here writes a read watermark
+(machine check I26, item 7).
+"""
+
+from __future__ import annotations
+
+import logging
+import time
+from collections.abc import Awaitable, Callable
+from datetime import datetime
+
+from aiteam.api import channel_identity
+from aiteam.storage.channel_identities import ChannelIdentityStore
+from aiteam.storage.repository import StorageRepository
+from aiteam.types import ChannelDeclarationState, ChannelSessionIdentity, HarnessId
+
+logger = logging.getLogger(__name__)
+
+TOOL = "channel_identity"
+# How each host names this server's tools: Claude Code keeps the server name, Codex
+# turns its dashes into underscores.
+_TOOL_PREFIXES = ("mcp__ai-team-os__", "mcp__ai_team_os__")
+# A session seen outside every registered project is looked at again after this long
+# (its project may be registered in the meantime); its channel_identity calls always are.
+_MISS_RETRY_S = 60.0
+_MAX_SESSION_ID_CHARS = 256
+_EXEC_SOURCE = "exec"
+
+
+def bare_tool_name(name: object) -> str:
+    """The tool name without this server's prefix, for either host."""
+    if not isinstance(name, str):
+        return ""
+    for prefix in _TOOL_PREFIXES:
+        if name.startswith(prefix):
+            return name[len(prefix):]
+    return name
+
+
+def _arguments(payload: dict) -> dict | None:
+    tool_input = payload.get("tool_input")
+    return tool_input if isinstance(tool_input, dict) and not tool_input.get("_truncated") else None
+
+
+def _call_id(payload: dict) -> str | None:
+    for key in ("tool_use_id", "tool_call_id"):
+        value = payload.get(key)
+        if isinstance(value, str) and 0 < len(value) <= 200:
+            return value
+    return None
+
+
+def _session_id(payload: dict) -> str | None:
+    session_id = payload.get("session_id")
+    return session_id if isinstance(session_id, str) and 0 < len(session_id) <= _MAX_SESSION_ID_CHARS else None
+
+
+def _one_off_codex_run(payload: dict) -> bool:
+    observation = payload.get("codex_observation")
+    return isinstance(observation, dict) and observation.get("source_kind") == _EXEC_SOURCE
+
+
+class ChannelIdentityObserver:
+    """Per-process observation state: the sessions known to have a row, and recent misses."""
+
+    def __init__(self, repo: StorageRepository,
+                 resolve_project: Callable[[str], Awaitable[str | None]]) -> None:
+        self._repo = repo
+        self._resolve_project = resolve_project
+        self._known: set[str] = set()
+        self._misses: dict[str, float] = {}
+
+    async def observe(self, payload: dict, *, main: bool, at: datetime) -> None:
+        """Record what one hook event of a session says about its channel identity."""
+        session_id = _session_id(payload)
+        if not main or session_id is None or _one_off_codex_run(payload):
+            return
+        event = payload.get("hook_event_name")
+        call = event in ("PreToolUse", "PostToolUse") and bare_tool_name(payload.get("tool_name")) == TOOL
+        if session_id in self._known and not call:
+            return
+        try:
+            identity = await self._identity(payload, session_id, retry_miss=call)
+            if identity is None or not call:
+                return
+            arguments = _arguments(payload)
+            if event == "PreToolUse":
+                await self._stash(identity, payload, arguments, at)
+            else:
+                await self._settle(identity, _call_id(payload), arguments, at)
+        except Exception:  # noqa: BLE001 - observation must never fail the hook
+            logger.warning("channel identity observation failed", exc_info=True)
+
+    async def observe_completion_replay(self, payload: dict, *, at: datetime) -> None:
+        """A Codex completion redelivered with identifiers only: settle it from its start's arguments.
+
+        A child thread's call (``agent_id`` other than the session) has no row and
+        nothing kept, so only the root thread's calls can be found.
+        """
+        session_id = _session_id(payload)
+        agent_id = payload.get("agent_id")
+        if (session_id is None or bare_tool_name(payload.get("tool_name")) != TOOL
+                or (isinstance(agent_id, str) and agent_id and agent_id != session_id)):
+            return
+        try:
+            identity = await ChannelIdentityStore(self._repo.db_url).get(session_id)
+            if identity is not None:
+                await self._settle(identity, _call_id(payload), None, at)
+        except Exception:  # noqa: BLE001 - observation must never fail the hook
+            logger.warning("channel identity replay observation failed", exc_info=True)
+
+    async def _identity(self, payload: dict, session_id: str, *, retry_miss: bool) -> ChannelSessionIdentity | None:
+        store = ChannelIdentityStore(self._repo.db_url)
+        if session_id in self._known:
+            return await store.get(session_id)
+        missed = self._misses.get(session_id)
+        if not retry_miss and missed is not None and time.monotonic() - missed < _MISS_RETRY_S:
+            return None
+        identity = await store.get(session_id)
+        if identity is None:
+            identity = await self._create(store, payload, session_id)
+        if identity is None:
+            self._misses[session_id] = time.monotonic()
+            return None
+        self._known.add(session_id)
+        self._misses.pop(session_id, None)
+        return identity
+
+    async def _create(self, store: ChannelIdentityStore, payload: dict, session_id: str):
+        cwd = payload.get("cwd") if isinstance(payload.get("cwd"), str) else ""
+        project_id = await self._resolve_project(cwd)
+        project = await self._repo.get_project(project_id) if project_id else None
+        if project is None:
+            return None
+        harness = HarnessId.CODEX if payload.get("harness") == HarnessId.CODEX else HarnessId.CLAUDE_CODE
+        return await channel_identity.ensure_identity(
+            store, session_id=session_id, harness=harness, project_id=project.id,
+            project_root=project.root_path or "", cwd=cwd,
+        )
+
+    async def _stash(self, identity: ChannelSessionIdentity, payload: dict, arguments: dict | None,
+                     at: datetime) -> None:
+        call_id = _call_id(payload)
+        if call_id is None or arguments is None:
+            return
+        call = channel_identity.declaration(identity, arguments, call_id=call_id, started_at=at)
+        await ChannelIdentityStore(self._repo.db_url).stash(call)
+
+    async def _settle(self, identity: ChannelSessionIdentity, call_id: str | None, arguments: dict | None,
+                      at: datetime) -> None:
+        if arguments is not None:
+            call = channel_identity.declaration(identity, arguments, call_id=call_id)
+        elif call_id is not None:
+            call = await ChannelIdentityStore(self._repo.db_url).declaration(identity.session_id, call_id)
+            if call is None or call.state != ChannelDeclarationState.PENDING:
+                return  # nothing kept from its start, or settled already
+        else:
+            return
+        await channel_identity.settle(self._repo, identity, call, at=at)

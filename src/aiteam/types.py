@@ -1598,6 +1598,120 @@ class ChannelReadCursor(BaseModel):
     last_read_at: datetime = Field(default_factory=utc_now)
 
 
+class ChannelClaimRejection(enum.StrEnum):
+    """Why a session's declaration of a channel name or task did not take effect."""
+
+    NAME_HELD = "name_held"  # a present session holds the name
+    NAME_UNCONFIRMED = "name_unconfirmed"  # its holder cannot be confirmed gone right now
+    NAME_INVALID = "name_invalid"  # bad format, a shared name, the task- prefix, or a base name
+    TASK_INVALID = "task_invalid"  # no such task in the project, or its 8-character prefix is not unique
+    PROJECT_MISMATCH = "project_mismatch"  # the call named a project the session does not belong to
+
+
+class ChannelPresence(enum.StrEnum):
+    """Whether a session is there right now. Only an absent holder's declared name passes on."""
+
+    PRESENT = "present"
+    UNKNOWN = "unknown"  # cannot be told right now (its registry folder unknown or unreadable)
+    ABSENT = "absent"
+
+
+class ChannelDeclarationState(enum.StrEnum):
+    """Where one observed channel_identity call stands (aiteam.types.ChannelDeclaration)."""
+
+    PENDING = "pending"  # its start was seen, its completion not yet
+    APPLIED = "applied"  # took effect (fields a newer declaration had changed listed in ``superseded``)
+    REJECTED = "rejected"  # did not take effect: ``reason`` and ``problem`` say why
+    SUPERSEDED = "superseded"  # every field it set had been changed by a newer declaration
+    RELEASED = "released"  # on the former holder: its declared name passed on while it was gone
+
+
+class ChannelSessionIdentity(BaseModel):
+    """Who a main session is on the channels of its project (one row per session).
+
+    ``base_name`` is generated once and never changes or passes on. ``declared_name``
+    (one holder per project at a time) and ``task_id`` are what the session declared
+    with channel_identity; a task is mentioned as ``task-<first 8 characters of its id>``.
+    Both names live in the name table, where the database keeps each name to one
+    holder. The row says what a session is called and what it took on, never how far
+    anyone has read: read watermarks stay keyed by the mentioned name.
+
+    ``name_applied_at`` / ``task_applied_at``: when the latest declaration that set the
+    name / the task happened (event time); an older call never undoes a newer one.
+    ``names_told_context``: the context generation in which the model was last told
+    its names.
+    """
+
+    session_id: str
+    harness: HarnessId
+    project_id: str
+    cwd: str = ""
+    base_name: str
+    declared_name: str | None = None
+    task_id: str | None = None
+    name_applied_at: datetime | None = None
+    task_applied_at: datetime | None = None
+    names_told_context: str | None = None
+    created_at: datetime = Field(default_factory=utc_now)
+    updated_at: datetime = Field(default_factory=utc_now)
+
+    @property
+    def task_mention(self) -> str | None:
+        """How this session's task is mentioned on a channel, or None."""
+        return task_mention(self.task_id) if self.task_id else None
+
+    @property
+    def names(self) -> list[str]:
+        """Every name a mention can reach this session by: base, declared, task."""
+        return [name for name in (self.base_name, self.declared_name, self.task_mention) if name]
+
+
+class ChannelDeclaration(BaseModel):
+    """One observed channel_identity call of a session: what it asked for, and what came of it.
+
+    ``want_name`` / ``want_task``: None when the call left that part out, "" when it
+    cleared it. ``superseded``: the fields ("name", "task") a newer declaration had
+    already changed, so this call did not set them. ``told_at``: when the outcome
+    went to the session's model (pending and superseded calls are never told).
+    """
+
+    id: str = Field(default_factory=_new_id)
+    session_id: str
+    project_id: str
+    call_id: str | None = None
+    want_name: str | None = None
+    want_task: str | None = None
+    want_project: str = ""
+    state: ChannelDeclarationState
+    reason: ChannelClaimRejection | None = None
+    problem: str = ""
+    holder: str = ""
+    from_session_id: str | None = None
+    superseded: str = ""
+    started_at: datetime | None = None
+    settled_at: datetime | None = None
+    told_at: datetime | None = None
+    created_at: datetime = Field(default_factory=utc_now)
+
+
+TASK_MENTION_PREFIX = "task-"
+TASK_MENTION_ID_CHARS = 8
+
+
+def task_mention(task_id: str) -> str:
+    """The mention that names a task: ``task-`` and the first 8 characters of its id."""
+    return f"{TASK_MENTION_PREFIX}{task_id[:TASK_MENTION_ID_CHARS].lower()}"
+
+
+def mention_target(mention: str) -> str:
+    """The name a stored mention points at: at most one leading ``@`` dropped.
+
+    The unread count matches a reader R against the mentions R and @R exactly, so
+    ``@@R`` mentions nobody; every reading of a mention follows the same rule.
+    """
+    return mention.removeprefix("@")
+
+
 class EcosystemRepoProfile(BaseModel):
     """Claude 生态仓档案 — 广索引检索 + 周期更新。
 

@@ -32,8 +32,12 @@ from aiteam.types import (
     AgentDispatch,
     AgentStatus,
     AttributionExclusion,
+    ChannelClaimRejection,
+    ChannelDeclaration,
+    ChannelDeclarationState,
     ChannelMessage,
     ChannelReadCursor,
+    ChannelSessionIdentity,
     CrossMessage,
     CrossMessageType,
     DataSource,
@@ -1218,6 +1222,128 @@ class ChannelReadCursorModel(OriginNodeMixin, Base):
             channel=cursor.channel,
             project_id=cursor.project_id,
             last_read_at=cursor.last_read_at,
+        )
+
+
+class ChannelSessionIdentityModel(Base):
+    """One main session's channel identity in its project (aiteam.types.ChannelSessionIdentity).
+
+    Local to this machine (aiteam.sync.tables), like the two tables beside it. The
+    session's names are not here but in ``channel_session_names``, whose primary key
+    keeps every name of a project to one holder. Created whole by ``create_all``, so
+    nothing is registered in COLUMNS_TO_ENSURE; a column added later must be.
+    """
+
+    __tablename__ = "channel_session_identities"
+    __table_args__ = (
+        Index("ix_channel_identities_task", "project_id", "task_id"),
+        Index("ix_channel_identities_harness", "project_id", "harness"),
+    )
+
+    session_id: Mapped[str] = mapped_column(String(256), primary_key=True)
+    harness: Mapped[str] = mapped_column(String(16), nullable=False)
+    project_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    cwd: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    task_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    name_applied_at: Mapped[datetime | None] = mapped_column(UtcDateTime, nullable=True)
+    task_applied_at: Mapped[datetime | None] = mapped_column(UtcDateTime, nullable=True)
+    names_told_context: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(UtcDateTime, nullable=False, default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(UtcDateTime, nullable=False, default=utc_now)
+
+    def to_pydantic(self, *, base_name: str, declared_name: str | None) -> ChannelSessionIdentity:
+        """Convert to Pydantic model, with the session's names read from the name table."""
+        return ChannelSessionIdentity(
+            session_id=self.session_id,
+            harness=HarnessId(self.harness),
+            project_id=self.project_id,
+            cwd=self.cwd or "",
+            base_name=base_name,
+            declared_name=declared_name,
+            task_id=self.task_id,
+            name_applied_at=self.name_applied_at,
+            task_applied_at=self.task_applied_at,
+            names_told_context=self.names_told_context,
+            created_at=self.created_at,
+            updated_at=self.updated_at,
+        )
+
+
+class ChannelSessionNameModel(Base):
+    """A channel name in use in a project, and the session holding it.
+
+    Base and declared names share the primary key (project, name): whatever writes a
+    name, the database lets one holder have it. A session has one base name and at
+    most one declared name (``uq_channel_names_session_kind``). Local to this machine.
+    """
+
+    __tablename__ = "channel_session_names"
+    __table_args__ = (
+        Index("uq_channel_names_session_kind", "session_id", "kind", unique=True),
+    )
+
+    project_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    name: Mapped[str] = mapped_column(String(64), primary_key=True)
+    session_id: Mapped[str] = mapped_column(String(256), nullable=False)
+    kind: Mapped[str] = mapped_column(String(8), nullable=False)  # "base" / "declared"
+    since: Mapped[datetime] = mapped_column(UtcDateTime, nullable=False, default=utc_now)
+
+
+class ChannelIdentityDeclarationModel(Base):
+    """One observed channel_identity call (aiteam.types.ChannelDeclaration).
+
+    Three uses in one row: the call's arguments, kept from its start for a completion
+    that arrives without them; its outcome, the trace of names taken and passed on;
+    and whether the outcome was told to the session's model. ``(session_id, call_id)``
+    is unique, so a call is settled once however often its completion arrives. Local
+    to this machine; never in the events table, which other nodes and older versions read.
+    """
+
+    __tablename__ = "channel_identity_declarations"
+    __table_args__ = (
+        Index("uq_channel_declarations_call", "session_id", "call_id", unique=True),
+        Index("ix_channel_declarations_untold", "session_id", "told_at"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    session_id: Mapped[str] = mapped_column(String(256), nullable=False)
+    project_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    call_id: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    # Kept as given, up to aiteam.api.channel_identity.MAX_ARGUMENT_CHARS.
+    want_name: Mapped[str | None] = mapped_column(String(1024), nullable=True)
+    want_task: Mapped[str | None] = mapped_column(String(1024), nullable=True)
+    want_project: Mapped[str] = mapped_column(String(1024), nullable=False, default="")
+    state: Mapped[str] = mapped_column(String(16), nullable=False)
+    reason: Mapped[str] = mapped_column(String(32), nullable=False, default="")
+    problem: Mapped[str] = mapped_column(String(32), nullable=False, default="")
+    holder: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    from_session_id: Mapped[str | None] = mapped_column(String(256), nullable=True)
+    superseded: Mapped[str] = mapped_column(String(16), nullable=False, default="")
+    started_at: Mapped[datetime | None] = mapped_column(UtcDateTime, nullable=True)
+    settled_at: Mapped[datetime | None] = mapped_column(UtcDateTime, nullable=True)
+    told_at: Mapped[datetime | None] = mapped_column(UtcDateTime, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(UtcDateTime, nullable=False, default=utc_now)
+
+    def to_pydantic(self) -> ChannelDeclaration:
+        """Convert to Pydantic model."""
+        return ChannelDeclaration(
+            id=self.id,
+            session_id=self.session_id,
+            project_id=self.project_id,
+            call_id=self.call_id,
+            want_name=self.want_name,
+            want_task=self.want_task,
+            want_project=self.want_project or "",
+            state=ChannelDeclarationState(self.state),
+            reason=ChannelClaimRejection(self.reason) if self.reason else None,
+            problem=self.problem or "",
+            holder=self.holder or "",
+            from_session_id=self.from_session_id,
+            superseded=self.superseded or "",
+            started_at=self.started_at,
+            settled_at=self.settled_at,
+            told_at=self.told_at,
+            created_at=self.created_at,
         )
 
 
@@ -2920,6 +3046,24 @@ class HookEventReceiptModel(Base):
     claimed_at: Mapped[datetime] = mapped_column(UtcDateTime, nullable=False, index=True)
     completed_at: Mapped[datetime | None] = mapped_column(UtcDateTime, nullable=True)
     response: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+
+
+class CcSessionConfigDirModel(Base):
+    """The Claude Code config folder a session of this machine last reported (aiteam.api.cc_config_scope).
+
+    Kept so the API still knows where a session's files are after a restart, before
+    the session reports again. Only read from; local to this machine. A row not seen
+    for 30 days goes when a row is written (``ix_cc_session_config_dirs_seen``).
+    """
+
+    __tablename__ = "cc_session_config_dirs"
+    __table_args__ = (
+        Index("ix_cc_session_config_dirs_seen", "last_seen_at"),
+    )
+
+    session_id: Mapped[str] = mapped_column(String(256), primary_key=True)
+    config_dir: Mapped[str] = mapped_column(Text, nullable=False)
+    last_seen_at: Mapped[datetime] = mapped_column(UtcDateTime, nullable=False)
 
 
 class ExternalExecInvocationModel(OriginNodeMixin, Base):
