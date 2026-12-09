@@ -265,6 +265,7 @@ install.py ↔ hooks.json ↔ 双语 README）、I15（Codex hook 清单与注�
 **机检覆盖之外，逐条人眼过**：
 
 - `plugin/.mcp.json` 有没有版本引用
+- MCP 服务的启动方式四处一致：`plugin/.mcp.json`、`.mcp.json.example`、`install.py` 的全局注册与项目级兜底。模块参数（`-m aiteam.mcp.server`）、环境变量、端口改了一处，其余同批改；解释器可以不同（插件写 `python3`，安装器写 `sys.executable`）。
 - `install.py` 有没有内嵌版本号
 - `plugin/.claude-plugin/plugin.json` 的 `description` 文本里的数字（见第 2 步）
 - `plugin/dashboard-dist/` 是否与前端源码同 commit 产出：bundle 里有没有本批新页面的
@@ -317,6 +318,8 @@ message 用中文，**不附任何 agent 署名**（禁止 `Co-Authored-By:` 之
 前后值、CHANGELOG 段的取证要点、第 1b 步依赖分流的结论、第 6 步（触及 Codex 面时加 6b）的
 人审结论、关键词扫描四面的结论、本版含不含无法撤销的改动（判不含的写理由，见第 7b 步）、验收数字
 （pytest 通过/跳过数与机检结果，含既定豁免）。
+
+这个提交只含本清单各步改出的文件：第 2 步的版本七处与 README 里按实测改的数字，第 3 步的双语 CHANGELOG，第 4 步重建的 `plugin/dashboard-dist/`。`git diff --stat` 里有别的文件（调试代码、临时文件、还没合入的开发改动），先移出去；功能改动另走平常的提交与审查，不混进发版提交。
 
 先把 `git diff --stat` 和拟好的 message 给用户看，批准后再 commit。
 
