@@ -78,6 +78,8 @@ docs/*
 !docs/finding-triage-standard.md
 # 规则载体地图：每类规则载体约束谁、到达谁、谁能改、怎么记版本，改载体时同批改它
 !docs/rule-carrier-map.md
+# 价格目录统一维护与分发（定时 Action 生成价格文件、用户端按需拉取、按更新时间计价）的规格来源，脚本与 Action 注释指回它
+!docs/pricing-auto-maintenance-design.md
 
 # Node (Dashboard)
 dashboard/node_modules/
