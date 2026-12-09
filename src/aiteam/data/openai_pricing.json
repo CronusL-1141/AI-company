@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
-  "version": "openai-2026-10-22",
+  "version": "openai-2026-12-09",
   "currency": "USD",
-  "verified_at": "2026-10-22T08:43:46.981407Z",
+  "verified_at": "2026-12-09T08:22:22Z",
   "records": [
     {
       "model": "gpt-6-astra",
@@ -1567,6 +1567,278 @@
       "effective_until": null,
       "notes": "官方 Ultrafast API 独立费率；cache_write 对应 30m 写入。输入超过 272000 时整次请求使用长上下文费率。套餐包含额度 8 倍及 credits 6 倍不参与此 USD 报价。",
       "verified_at": "2026-10-22T08:43:46.981407Z"
+    },
+    {
+      "model": "gpt-6.2-astra",
+      "tier": "standard",
+      "min_input_tokens": 0,
+      "max_input_tokens": 272000,
+      "rates": {
+        "input": "8.00",
+        "cached_input": "0.40",
+        "cache_write": "10.00",
+        "output": "40.00"
+      },
+      "source_url": "https://developers.openai.com/api/docs/pricing",
+      "effective_from": null,
+      "effective_until": null,
+      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。 cache_write 为 30m 写入价；12h 写入另价（官方为同档普通输入的 2.5 倍），本目录不覆盖。",
+      "verified_at": "2026-12-09T08:22:22Z"
+    },
+    {
+      "model": "gpt-6.2-astra",
+      "tier": "standard",
+      "min_input_tokens": 272001,
+      "max_input_tokens": 922000,
+      "rates": {
+        "input": "16.00",
+        "cached_input": "0.80",
+        "cache_write": "20.00",
+        "output": "60.00"
+      },
+      "source_url": "https://developers.openai.com/api/docs/pricing",
+      "effective_from": null,
+      "effective_until": null,
+      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。 cache_write 为 30m 写入价；12h 写入另价（官方为同档普通输入的 2.5 倍），本目录不覆盖。",
+      "verified_at": "2026-12-09T08:22:22Z"
+    },
+    {
+      "model": "gpt-6.2-astra",
+      "tier": "fast",
+      "min_input_tokens": 0,
+      "max_input_tokens": 272000,
+      "rates": {
+        "input": "16.00",
+        "cached_input": "0.80",
+        "cache_write": "20.00",
+        "output": "80.00"
+      },
+      "source_url": "https://developers.openai.com/api/docs/pricing",
+      "effective_from": null,
+      "effective_until": null,
+      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。 cache_write 为 30m 写入价；12h 写入另价（官方为同档普通输入的 2.5 倍），本目录不覆盖。 Fast 为同上下文长度 Standard 的 2 倍。",
+      "verified_at": "2026-12-09T08:22:22Z"
+    },
+    {
+      "model": "gpt-6.2-astra",
+      "tier": "fast",
+      "min_input_tokens": 272001,
+      "max_input_tokens": 922000,
+      "rates": {
+        "input": "32.00",
+        "cached_input": "1.60",
+        "cache_write": "40.00",
+        "output": "120.00"
+      },
+      "source_url": "https://developers.openai.com/api/docs/pricing",
+      "effective_from": null,
+      "effective_until": null,
+      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。 cache_write 为 30m 写入价；12h 写入另价（官方为同档普通输入的 2.5 倍），本目录不覆盖。 Fast 为同上下文长度 Standard 的 2 倍。",
+      "verified_at": "2026-12-09T08:22:22Z"
+    },
+    {
+      "model": "gpt-6.2-astra",
+      "tier": "ultrafast",
+      "min_input_tokens": 0,
+      "max_input_tokens": 272000,
+      "rates": {
+        "input": "24.00",
+        "cached_input": "1.20",
+        "cache_write": "30.00",
+        "output": "120.00"
+      },
+      "source_url": "https://developers.openai.com/api/docs/pricing",
+      "effective_from": null,
+      "effective_until": "2027-02-28T23:59:59.999999-08:00",
+      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。 cache_write 为 30m 写入价；12h 写入另价（官方为同档普通输入的 2.5 倍），本目录不覆盖。 官方 GPT-6.2 Ultrafast 推广价：至 2027-02-28（太平洋时间）为 Standard 的 3 倍；2027-03-01（太平洋时间）起为 6 倍的 list 价（本记录不含 list 价，schema v1 无法与本记录并存）。 报价逻辑不按 effective_until 切换，2027-03-01 前须换目录版本。官方 Ultrafast 仅 US 数据驻留。",
+      "verified_at": "2026-12-09T08:22:22Z"
+    },
+    {
+      "model": "gpt-6.2-astra",
+      "tier": "ultrafast",
+      "min_input_tokens": 272001,
+      "max_input_tokens": 922000,
+      "rates": {
+        "input": "48.00",
+        "cached_input": "2.40",
+        "cache_write": "60.00",
+        "output": "180.00"
+      },
+      "source_url": "https://developers.openai.com/api/docs/pricing",
+      "effective_from": null,
+      "effective_until": "2027-02-28T23:59:59.999999-08:00",
+      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。 cache_write 为 30m 写入价；12h 写入另价（官方为同档普通输入的 2.5 倍），本目录不覆盖。 官方 GPT-6.2 Ultrafast 推广价：至 2027-02-28（太平洋时间）为 Standard 的 3 倍；2027-03-01（太平洋时间）起为 6 倍的 list 价（本记录不含 list 价，schema v1 无法与本记录并存）。 报价逻辑不按 effective_until 切换，2027-03-01 前须换目录版本。官方 Ultrafast 仅 US 数据驻留。",
+      "verified_at": "2026-12-09T08:22:22Z"
+    },
+    {
+      "model": "gpt-6.2-astra",
+      "tier": "batch",
+      "min_input_tokens": 0,
+      "max_input_tokens": 272000,
+      "rates": {
+        "input": "4.00",
+        "cached_input": "0.20",
+        "cache_write": "5.00",
+        "output": "20.00"
+      },
+      "source_url": "https://developers.openai.com/api/docs/pricing",
+      "effective_from": null,
+      "effective_until": null,
+      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。 cache_write 为 30m 写入价；12h 写入另价（官方为同档普通输入的 2.5 倍），本目录不覆盖。 Batch 为 Standard 的 50%。",
+      "verified_at": "2026-12-09T08:22:22Z"
+    },
+    {
+      "model": "gpt-6.2-astra",
+      "tier": "batch",
+      "min_input_tokens": 272001,
+      "max_input_tokens": 922000,
+      "rates": {
+        "input": "8.00",
+        "cached_input": "0.40",
+        "cache_write": "10.00",
+        "output": "30.00"
+      },
+      "source_url": "https://developers.openai.com/api/docs/pricing",
+      "effective_from": null,
+      "effective_until": null,
+      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。 cache_write 为 30m 写入价；12h 写入另价（官方为同档普通输入的 2.5 倍），本目录不覆盖。 Batch 为 Standard 的 50%。",
+      "verified_at": "2026-12-09T08:22:22Z"
+    },
+    {
+      "model": "gpt-6.2-sol",
+      "tier": "standard",
+      "min_input_tokens": 0,
+      "max_input_tokens": 272000,
+      "rates": {
+        "input": "2.00",
+        "cached_input": "0.10",
+        "cache_write": "2.50",
+        "output": "10.00"
+      },
+      "source_url": "https://developers.openai.com/api/docs/pricing",
+      "effective_from": null,
+      "effective_until": null,
+      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。 cache_write 为 30m 写入价；12h 写入另价（官方为同档普通输入的 2.5 倍），本目录不覆盖。",
+      "verified_at": "2026-12-09T08:22:22Z"
+    },
+    {
+      "model": "gpt-6.2-sol",
+      "tier": "standard",
+      "min_input_tokens": 272001,
+      "max_input_tokens": 922000,
+      "rates": {
+        "input": "4.00",
+        "cached_input": "0.20",
+        "cache_write": "5.00",
+        "output": "15.00"
+      },
+      "source_url": "https://developers.openai.com/api/docs/pricing",
+      "effective_from": null,
+      "effective_until": null,
+      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。 cache_write 为 30m 写入价；12h 写入另价（官方为同档普通输入的 2.5 倍），本目录不覆盖。",
+      "verified_at": "2026-12-09T08:22:22Z"
+    },
+    {
+      "model": "gpt-6.2-sol",
+      "tier": "fast",
+      "min_input_tokens": 0,
+      "max_input_tokens": 272000,
+      "rates": {
+        "input": "4.00",
+        "cached_input": "0.20",
+        "cache_write": "5.00",
+        "output": "20.00"
+      },
+      "source_url": "https://developers.openai.com/api/docs/pricing",
+      "effective_from": null,
+      "effective_until": null,
+      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。 cache_write 为 30m 写入价；12h 写入另价（官方为同档普通输入的 2.5 倍），本目录不覆盖。 Fast 为同上下文长度 Standard 的 2 倍。",
+      "verified_at": "2026-12-09T08:22:22Z"
+    },
+    {
+      "model": "gpt-6.2-sol",
+      "tier": "fast",
+      "min_input_tokens": 272001,
+      "max_input_tokens": 922000,
+      "rates": {
+        "input": "8.00",
+        "cached_input": "0.40",
+        "cache_write": "10.00",
+        "output": "30.00"
+      },
+      "source_url": "https://developers.openai.com/api/docs/pricing",
+      "effective_from": null,
+      "effective_until": null,
+      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。 cache_write 为 30m 写入价；12h 写入另价（官方为同档普通输入的 2.5 倍），本目录不覆盖。 Fast 为同上下文长度 Standard 的 2 倍。",
+      "verified_at": "2026-12-09T08:22:22Z"
+    },
+    {
+      "model": "gpt-6.2-sol",
+      "tier": "ultrafast",
+      "min_input_tokens": 0,
+      "max_input_tokens": 272000,
+      "rates": {
+        "input": "6.00",
+        "cached_input": "0.30",
+        "cache_write": "7.50",
+        "output": "30.00"
+      },
+      "source_url": "https://developers.openai.com/api/docs/pricing",
+      "effective_from": null,
+      "effective_until": "2027-02-28T23:59:59.999999-08:00",
+      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。 cache_write 为 30m 写入价；12h 写入另价（官方为同档普通输入的 2.5 倍），本目录不覆盖。 官方 GPT-6.2 Ultrafast 推广价：至 2027-02-28（太平洋时间）为 Standard 的 3 倍；2027-03-01（太平洋时间）起为 6 倍的 list 价（本记录不含 list 价，schema v1 无法与本记录并存）。 报价逻辑不按 effective_until 切换，2027-03-01 前须换目录版本。官方 Ultrafast 仅 US 数据驻留。",
+      "verified_at": "2026-12-09T08:22:22Z"
+    },
+    {
+      "model": "gpt-6.2-sol",
+      "tier": "ultrafast",
+      "min_input_tokens": 272001,
+      "max_input_tokens": 922000,
+      "rates": {
+        "input": "12.00",
+        "cached_input": "0.60",
+        "cache_write": "15.00",
+        "output": "45.00"
+      },
+      "source_url": "https://developers.openai.com/api/docs/pricing",
+      "effective_from": null,
+      "effective_until": "2027-02-28T23:59:59.999999-08:00",
+      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。 cache_write 为 30m 写入价；12h 写入另价（官方为同档普通输入的 2.5 倍），本目录不覆盖。 官方 GPT-6.2 Ultrafast 推广价：至 2027-02-28（太平洋时间）为 Standard 的 3 倍；2027-03-01（太平洋时间）起为 6 倍的 list 价（本记录不含 list 价，schema v1 无法与本记录并存）。 报价逻辑不按 effective_until 切换，2027-03-01 前须换目录版本。官方 Ultrafast 仅 US 数据驻留。",
+      "verified_at": "2026-12-09T08:22:22Z"
+    },
+    {
+      "model": "gpt-6.2-sol",
+      "tier": "batch",
+      "min_input_tokens": 0,
+      "max_input_tokens": 272000,
+      "rates": {
+        "input": "1.00",
+        "cached_input": "0.05",
+        "cache_write": "1.25",
+        "output": "5.00"
+      },
+      "source_url": "https://developers.openai.com/api/docs/pricing",
+      "effective_from": null,
+      "effective_until": null,
+      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。 cache_write 为 30m 写入价；12h 写入另价（官方为同档普通输入的 2.5 倍），本目录不覆盖。 Batch 为 Standard 的 50%。",
+      "verified_at": "2026-12-09T08:22:22Z"
+    },
+    {
+      "model": "gpt-6.2-sol",
+      "tier": "batch",
+      "min_input_tokens": 272001,
+      "max_input_tokens": 922000,
+      "rates": {
+        "input": "2.00",
+        "cached_input": "0.10",
+        "cache_write": "2.50",
+        "output": "7.50"
+      },
+      "source_url": "https://developers.openai.com/api/docs/pricing",
+      "effective_from": null,
+      "effective_until": null,
+      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。 cache_write 为 30m 写入价；12h 写入另价（官方为同档普通输入的 2.5 倍），本目录不覆盖。 Batch 为 Standard 的 50%。",
+      "verified_at": "2026-12-09T08:22:22Z"
     }
   ],
   "aliases": {

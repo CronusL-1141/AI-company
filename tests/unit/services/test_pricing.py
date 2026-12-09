@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from copy import deepcopy
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal, localcontext
+from importlib.resources import files
 from pathlib import Path
 from typing import Any
 
@@ -311,6 +314,51 @@ def test_packaged_catalog_prices_gpt_6_1_sol_from_the_official_rates():
     ]), load_catalog())
     assert quote.complete
     assert [item.amount_usd for item in quote.items] == [Decimal("0.096"), Decimal("0.455"), Decimal("0.006")]
+
+
+def test_packaged_catalog_prices_gpt_6_2_from_the_official_rates():
+    # Hand-computed from the official table, USD per 1M tokens (input / cached / write / output):
+    # Astra Standard short 8/0.40/10/40, Astra Fast long 32/1.60/40/120,
+    # Sol Ultrafast short 6/0.30/7.50/30 (promotional), Sol Batch long 2/0.10/2.50/7.50.
+    quote = quote_requests(PricingQuoteRequest(requests=[
+        {"request_id": "astra-short", "model": "gpt-6.2-astra", "service_tier": "default",
+         "input_tokens": 100_000, "cached_input_tokens": 60_000, "output_tokens": 2_000},
+        {"request_id": "astra-fast-long", "model": "gpt-6.2-astra", "service_tier": "priority",
+         "input_tokens": 300_000, "cached_input_tokens": 200_000, "output_tokens": 1_000},
+        {"request_id": "sol-ultrafast", "model": "gpt-6.2-sol", "service_tier": "ultrafast",
+         "input_tokens": 100_000, "cached_input_tokens": 50_000, "cache_write_input_tokens": 10_000,
+         "output_tokens": 1_000},
+        {"request_id": "sol-batch-long", "model": "gpt-6.2-sol", "service_tier": "batch",
+         "input_tokens": 400_000, "cached_input_tokens": 100_000, "output_tokens": 10_000},
+    ]), load_catalog())
+    assert quote.complete
+    assert [item.amount_usd for item in quote.items] == [
+        Decimal("0.424"), Decimal("3.64"), Decimal("0.36"), Decimal("0.685"),
+    ]
+    # The promotional Ultrafast rate ends on 2027-02-28 Pacific time; quotes do not switch on it.
+    promotion_end = datetime(2027, 2, 28, 23, 59, 59, 999999, tzinfo=timezone(timedelta(hours=-8)))
+    assert quote.items[2].rate_record.effective_until == promotion_end
+
+
+def test_pricing_docs_state_the_packaged_catalog_counts():
+    """Both data docs quote the bundled catalog's size; they once drifted to 88 vs 92 records."""
+    catalog = load_catalog()
+    expected = (len({record.model for record in catalog.records}), len(catalog.records), len(catalog.aliases))
+    data = files("aiteam").joinpath("data")
+    readme = re.search(
+        r"的版本为 `([^`]+)`，涵盖 (\d+) 个有公开费率的模型、(\d+) 条模型/档位/输入区间记录、"
+        r"(\d+) 个有官方依据的精确别名，以及 (\d+) 个明确未价模型",
+        data.joinpath("README.pricing.md").read_text(encoding="utf-8"),
+    )
+    usage = re.search(
+        r"随包提供当前 (\d+) 款模型、(\d+) 条模型/档位/长度费率和 (\d+) 个精确别名",
+        data.joinpath("USAGE.pricing.md").read_text(encoding="utf-8"),
+    )
+    assert readme is not None and usage is not None, "the count sentences were reworded; update this test"
+    assert readme[1] == catalog.version
+    assert tuple(int(value) for value in readme.groups()[1:4]) == expected
+    assert int(readme[5]) == len(catalog.unpriced_models)
+    assert tuple(int(value) for value in usage.groups()) == expected
 
 
 @pytest.mark.parametrize("text", ["{", '{"version":"one","version":"two"}', "[]"])
