@@ -208,5 +208,10 @@ def test_incomplete_capture_recalculates_cycle_without_writing_old_payloads(
     )
     result = connected.get(f"/api/account-usage/{KEY}", params={"include_pricing": "false"})
     assert result.status_code == 200, result.text
-    assert result.json()["data"]["pricing_plan_estimates"] == [current]
+    (shown,) = result.json()["data"]["pricing_plan_estimates"]
+    # The page reprices what the samples left unpriced (the capture never does); "unknown" has no price.
+    disclosure = ("repriced_request_count", "repriced_usd", "repricing_catalog_version", "repricing_catalog_sha256")
+    assert all(current[field] is None for field in disclosure)
+    assert {**shown, **dict.fromkeys(disclosure)} == current
+    assert shown["repriced_request_count"] == (0 if latest_percent > 21 else None)  # 20: a new cycle, no gaps
     assert stored_payloads() == before

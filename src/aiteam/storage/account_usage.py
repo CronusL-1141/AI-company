@@ -2,21 +2,25 @@
 
 from __future__ import annotations
 
+import asyncio
+import logging
 from collections.abc import AsyncIterator, Sequence
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from datetime import datetime, timedelta
 from decimal import Decimal, localcontext
 
 from sqlalchemy import func, select, text
 from sqlalchemy.engine import make_url
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from aiteam.clock import utc_now
 from aiteam.services.account_usage import validate_batch_window
 from aiteam.services.plan_capacity import local_estimate, plan_window_start
 from aiteam.services.plan_pricing import estimate_from_cycle, pricing_sample_total, window_status
-from aiteam.services.plan_summary import PriceWindow, Summary, advance_cycle
+from aiteam.services.plan_summary import CycleState, PriceWindow, Summary, advance_cycle
 from aiteam.services.pricing import _precision, price_verification_signals
+from aiteam.storage import plan_repricing_store as repricing_store
 from aiteam.storage import plan_summary_store as summary_store
 from aiteam.storage.connection import get_session
 from aiteam.storage.engine_pool import engine_pool
@@ -35,11 +39,14 @@ from aiteam.storage.models import (
 from aiteam.storage.partition import elsewhere, own
 from aiteam.types import (
     PlanCapacityEstimate,
+    PlanCycleKey,
     PlanUsageSnapshot,
     PricingAccount,
+    PricingCatalog,
     PricingPlanAnchor,
     PricingPlanAnchorReset,
     PricingPlanCapacityEstimate,
+    PricingPlanRepricing,
     PricingPlanSnapshot,
     PricingQuotaSnapshot,
     PricingQuoteItem,
@@ -47,7 +54,17 @@ from aiteam.types import (
     PricingVerificationSignal,
 )
 
+logger = logging.getLogger(__name__)
+
 SummaryUnavailableError = summary_store.SummaryUnavailableError
+# A window as read: its latest sample, the key of the cycle shown and that cycle; shown,
+# with the answer that only depends on the latest sample at the time it is judged.
+_Window = tuple[PricingPlanSnapshot, PlanCycleKey, CycleState]
+_Shown = tuple[PricingPlanSnapshot, PricingPlanCapacityEstimate | None, PlanCycleKey, CycleState]
+
+
+def _judged(windows: list[_Window], at: datetime) -> list[_Shown]:
+    return [(latest, window_status(latest, at), cycle_key, cycle) for latest, cycle_key, cycle in windows]
 _PAGE_MAX = 500
 
 
@@ -567,23 +584,70 @@ class AccountUsageRepository:
         return results
 
     async def pricing_plan_estimates(
-        self, account_key: str, *, now: datetime,
+        self, account_key: str, *, now: datetime, catalog: PricingCatalog | None = None,
     ) -> list[PricingPlanCapacityEstimate]:
-        """``estimate_pricing_plan_capacity`` over the account's history and anchors, from the summary."""
+        """``estimate_pricing_plan_capacity`` over the account's history and anchors, from the summary.
+
+        With ``catalog``, the shown cycles' never-priced requests are priced at it
+        (plan_repricing_store) from the same samples the summary describes. When the
+        child read other samples, the summary is read again and its windows judged at
+        the clock read after it, never earlier than this read has judged before: samples
+        committed meanwhile were observed before the re-read, and ``now`` would take them
+        for samples from the future. Once the summary has been read, nothing the
+        repricing meets (a failed child, a summary that cannot be read again, samples
+        that keep changing, ``DEADLINE_SECONDS`` passing) costs the estimates read last:
+        they stay, at the samples' prices.
+        """
         if not isinstance(now, datetime) or now.tzinfo is None or now.utcoffset() is None:
             raise ValueError("now must be a timezone-aware datetime")
+        deadline = asyncio.get_running_loop().time() + repricing_store.DEADLINE_SECONDS
+        fingerprint, windows = await self._read_windows(account_key)
+        shown = _judged(windows, now)
+        added: dict[PlanCycleKey, PricingPlanRepricing] = {}
+        if catalog is not None:
+            shown, added = await self._repriced(account_key, fingerprint, shown, catalog, now, deadline)
+        return [early if early is not None else estimate_from_cycle(latest, cycle, added.get(cycle_key))
+                for latest, early, cycle_key, cycle in shown]
+
+    async def _read_windows(self, account_key: str) -> tuple[tuple[int, str | None], list[_Window]]:
+        """The price summary's fingerprint and, per window, its latest sample and the cycle shown."""
         state = await self.summaries(account_key)
-        results = []
+        windows = []
         for key in sorted(state.price.windows):
             window = state.price.windows[key]
             latest = await self.get_price_snapshot(window.last_id)
             if latest is None or window.auto is None:
                 raise SummaryUnavailableError("summary names a missing price snapshot")
-            early = window_status(latest, now)
-            results.append(early if early is not None else estimate_from_cycle(
-                latest, window.manual if window.manual is not None else window.auto,
-            ))
-        return results
+            kind, cycle = ("manual", window.manual) if window.manual is not None else ("auto", window.auto)
+            windows.append((latest, (*key, kind), cycle))
+        return (state.price.count, state.price.last_id), windows
+
+    async def _repriced(
+        self, account_key: str, fingerprint: tuple[int, str | None], shown: list[_Shown], catalog: PricingCatalog,
+        now: datetime, deadline: float,
+    ) -> tuple[list[_Shown], dict[PlanCycleKey, PricingPlanRepricing]]:
+        """What ``catalog`` adds to the shown cycles, and the windows it adds to (read
+        again while the child reads other samples; the last ones read when it gives up)."""
+        at = now
+        try:
+            async with asyncio.timeout_at(deadline):
+                for attempt in range(repricing_store.ATTEMPTS):
+                    if attempt:
+                        fingerprint, windows = await self._read_windows(account_key)
+                        at = max(at, utc_now())  # after the read: every sample it read was observed before
+                        shown = _judged(windows, at)
+                    with suppress(repricing_store.RepricingStale):
+                        return shown, await repricing_store.reprice_shown_cycles(
+                            self._db_url, account_key, fingerprint,
+                            {cycle_key: cycle for _, early, cycle_key, cycle in shown if early is None}, catalog,
+                        )
+            reason = "its samples kept changing while read"
+        except TimeoutError:
+            reason = f"past its {repricing_store.DEADLINE_SECONDS:.0f}s deadline"
+        except (SummaryUnavailableError, OperationalError) as exc:
+            reason = f"the summary could not be read again: {exc}"
+        logger.warning("Repricing skipped for %s…, estimates keep the samples' prices: %s", account_key[:8], reason)
+        return shown, {}
 
     async def latest_quota_observation(self, account_key: str) -> tuple[datetime, list[datetime]] | None:
         """When the account was last captured, and the window resets that capture reported."""

@@ -3004,6 +3004,52 @@ class PricingPlanAnchor(BaseModel):
 # A cycle names at most this many unpriced models (sorted); more are counted only.
 PRICING_UNPRICED_MODELS_MAX = 20
 
+# A plan cycle shown for a window: limit_id, window_duration_ms and which cycle.
+PlanCycleKey = tuple[str, int, Literal["auto", "manual"]]
+
+
+class PricingPlanRepricing(BaseModel):
+    """What the current catalog adds to one plan cycle: the requests no sample priced (task 79ba5f70).
+
+    ``priced`` of them the catalog prices, for ``total``; ``assumed`` and
+    ``requested`` count those as the sample settlement does. ``unpriced`` counts
+    the distinct requests it cannot price either and ``unpriced_models`` names their
+    models (sorted, bounded). Also the repricing child's reply per cycle: a result
+    that disagrees with itself or is out of range is no result.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    catalog_version: str = Field(min_length=1)
+    catalog_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    # A sum of request amounts: far below a trillion, with the few decimal places catalog rates carry.
+    total: Decimal = Field(
+        ge=0, lt=Decimal(10) ** 12, decimal_places=28, allow_inf_nan=False,
+        json_schema_extra={"dimension": "money_usd"},
+    )
+    priced: int = Field(ge=0, strict=True, json_schema_extra={"dimension": "count"})
+    assumed: int = Field(ge=0, strict=True, json_schema_extra={"dimension": "count"})
+    requested: int = Field(ge=0, strict=True, json_schema_extra={"dimension": "count"})
+    unpriced: int = Field(ge=0, strict=True, json_schema_extra={"dimension": "count"})
+    unpriced_models: list[str] = Field(max_length=PRICING_UNPRICED_MODELS_MAX)
+
+    @field_validator("total", mode="before")
+    @classmethod
+    def validate_decimal_source(cls, value: Any) -> Any:
+        return PricingRates.validate_decimal_source(value)
+
+    @model_validator(mode="after")
+    def validate_counts(self) -> PricingPlanRepricing:
+        models = self.unpriced_models
+        if self.assumed + self.requested > self.priced:
+            raise ValueError("assumed and launch-requested requests are among the priced ones")
+        if not self.priced and self.total:
+            raise ValueError("a total needs a priced request")
+        if (not all(models) or list(models) != sorted(set(models)) or len(models) > self.unpriced
+                or bool(models) != bool(self.unpriced)):
+            raise ValueError("unpriced models are named once each, sorted, for unpriced requests only")
+        return self
+
 
 class PricingPlanCapacityEstimate(BaseModel):
     """Standard API-equivalent plan capacity for one local sample window."""
@@ -3027,6 +3073,16 @@ class PricingPlanCapacityEstimate(BaseModel):
     unpriced_request_count: int | None = Field(
         default=None, ge=0, strict=True, json_schema_extra={"dimension": "count"},
     )
+    # Requests no sample of the cycle priced, priced at the current catalog when the
+    # estimate was read (services.plan_repricing); already in delta_usd. All four or none.
+    repriced_request_count: int | None = Field(
+        default=None, ge=0, strict=True, json_schema_extra={"dimension": "count"},
+    )
+    repriced_usd: Decimal | None = Field(
+        default=None, ge=0, allow_inf_nan=False, json_schema_extra={"dimension": "money_usd"},
+    )
+    repricing_catalog_version: str | None = Field(default=None, min_length=1)
+    repricing_catalog_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
 
     account_key: str = Field(pattern=r"^[0-9a-f]{64}$")
     limit_id: str = Field(min_length=1)
@@ -3060,7 +3116,7 @@ class PricingPlanCapacityEstimate(BaseModel):
         "local_usage_unavailable", "bucket_activity_unattributed", "pricing_unavailable", "pricing_incomplete",
     ] | None = None
 
-    @field_validator("estimated_total_usd", "delta_usd", "last_estimated_total_usd", mode="before")
+    @field_validator("estimated_total_usd", "delta_usd", "last_estimated_total_usd", "repriced_usd", mode="before")
     @classmethod
     def validate_decimal_source(cls, value: Any) -> Any:
         if value is not None and not isinstance(value, (str, Decimal)):
@@ -3073,6 +3129,10 @@ class PricingPlanCapacityEstimate(BaseModel):
         metadata = (self.pricing_mode, self.catalog_version, self.catalog_sha256)
         if any(value is not None for value in metadata) and not all(value is not None for value in metadata):
             raise ValueError("pricing metadata must be present together")
+        repricing = (self.repriced_request_count, self.repriced_usd, self.repricing_catalog_version,
+                     self.repricing_catalog_sha256)
+        if any(value is not None for value in repricing) and not all(value is not None for value in repricing):
+            raise ValueError("repricing disclosure must be present together")
         if (self.last_estimated_total_usd is None) != (self.last_estimate_observed_at is None):
             raise ValueError("previous estimate value and observation time must be present together")
         if self.last_estimate_observed_at is not None and (

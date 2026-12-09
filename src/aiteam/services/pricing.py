@@ -111,6 +111,14 @@ def _precision(values: list[Decimal], extra_digits: int = 0) -> int:
     )
 
 
+def exact_sum(values: Sequence[Decimal]) -> Decimal:
+    """The sum of ``values`` with every decimal place kept, whatever the ambient context."""
+    amounts = list(values)
+    with localcontext() as context:
+        context.prec = _precision(amounts)
+        return sum(amounts, Decimal(0))
+
+
 def _request_amount(line: PricingRequestLine, record: PricingRateRecord) -> Decimal:
     rates = record.rates
     components = [
@@ -128,6 +136,13 @@ def _request_amount(line: PricingRequestLine, record: PricingRateRecord) -> Deci
         return amount / Decimal(1_000_000)
 
 
+def resolve_model(model: str, catalog: PricingCatalog) -> str:
+    """The model an alias stands for in ``catalog`` (the model itself when it is no alias)."""
+    while model in catalog.aliases:
+        model = catalog.aliases[model]
+    return model
+
+
 def quote_requests(request: PricingQuoteRequest, catalog: PricingCatalog) -> PricingQuoteResponse:
     """Price each request at its explicit tier and complete input context size.
 
@@ -141,9 +156,7 @@ def quote_requests(request: PricingQuoteRequest, catalog: PricingCatalog) -> Pri
     items: list[PricingQuoteItem] = []
     missing_models: set[str] = set()
     for line in request.requests:
-        canonical = line.model
-        while canonical in catalog.aliases:
-            canonical = catalog.aliases[canonical]
+        canonical = resolve_model(line.model, catalog)
         tier = {"default": "standard", "priority": "fast"}.get(line.service_tier, line.service_tier)
         known_model = canonical in records or canonical in uncovered
         matched: PricingRateRecord | None = None
@@ -177,9 +190,7 @@ def quote_requests(request: PricingQuoteRequest, catalog: PricingCatalog) -> Pri
             reason=reason, amount_usd=amount, rate_record=matched,
         ))
     amounts = [item.amount_usd for item in items if item.amount_usd is not None]
-    with localcontext() as context:
-        context.prec = _precision(amounts)
-        subtotal = sum(amounts, Decimal(0))
+    subtotal = exact_sum(amounts)
     complete = len(amounts) == len(items)
     return PricingQuoteResponse(
         catalog_version=catalog.version, catalog_sha256=catalog_digest(catalog),

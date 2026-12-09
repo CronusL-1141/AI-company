@@ -33,6 +33,7 @@ from aiteam.types import (
     PlanUsageSnapshot,
     PricingPlanSample,
     PricingPlanSnapshot,
+    PricingQuoteItem,
     PricingUsageEntry,
 )
 
@@ -126,10 +127,29 @@ class CycleStep:
     counted: tuple[tuple[str, bool], ...]  # (request_id, tier_assumed) newly counted
 
 
-def _tier_assumed(entry: PricingUsageEntry) -> bool:
+def counts_in_cycle(item: PricingQuoteItem, entry: PricingUsageEntry, anchor_at: datetime) -> bool:
+    """Whether a quoted request belongs to the main-bucket cycle anchored at ``anchor_at``:
+    it occurred after the anchor's observation and is not metered as Spark."""
+    return anchor_at < entry.occurred_at and SPARK_MODEL not in (item.model, item.canonical_model)
+
+
+def tier_assumed(entry: PricingUsageEntry) -> bool:
+    """Priced at the standard tier by assumption: the request's tier was not observed."""
     return entry.service_tier_source == "standard_assumption" or (
         entry.service_tier_source is None and entry.request.service_tier == "standard"
     )
+
+
+def tier_requested(entry: PricingUsageEntry) -> bool:
+    """Priced at the tier its launch requested: the tier actually served was not observed."""
+    return entry.service_tier_source == "launch_requested"
+
+
+def cycle_pricing(pricing: PricingMeta | None, requested: int) -> PricingMeta | None:
+    """A cycle's pricing metadata once it counts ``requested`` launch-requested requests."""
+    if requested and pricing is not None:
+        return PricingMeta("launch_requested", pricing.catalog_version, pricing.catalog_sha256)
+    return pricing
 
 
 def advance_cycle(
@@ -180,8 +200,7 @@ def advance_cycle(
             for quote in sample.quotes:
                 for item in quote.items:
                     if (item.request_id in seen or item.request_id in added
-                            or not baseline_observed_at < requests[item.request_id].occurred_at
-                            or SPARK_MODEL in (item.model, item.canonical_model)):
+                            or not counts_in_cycle(item, requests[item.request_id], baseline_observed_at)):
                         continue
                     if item.status != "priced":
                         # Its usage adds nothing to the total; the model is named instead.
@@ -190,14 +209,13 @@ def advance_cycle(
                         continue
                     added.add(item.request_id)
                     amounts.append(item.amount_usd)
-                    counted.append((item.request_id, _tier_assumed(requests[item.request_id])))
-                    requested_added += int(requests[item.request_id].service_tier_source == "launch_requested")
+                    counted.append((item.request_id, tier_assumed(requests[item.request_id])))
+                    requested_added += int(tier_requested(requests[item.request_id]))
             with localcontext() as context:
                 context.prec = _precision(amounts)
                 total = sum(amounts, Decimal(0))
     requested += requested_added
-    if requested and pricing is not None:
-        pricing = PricingMeta("launch_requested", pricing.catalog_version, pricing.catalog_sha256)
+    pricing = cycle_pricing(pricing, requested)
     return CycleStep(
         CycleState(
             baseline_id=baseline_id, baseline_observed_at=baseline_observed_at,

@@ -21,6 +21,11 @@ export interface PricingPlanCapacityEstimate {
   /** Cycle models the price catalog cannot price; absent on older servers. */
   unpriced_models?: string[];
   unpriced_request_count?: number | null;
+  /** Never-priced cycle requests priced at the current catalog, already in delta_usd; absent on older servers. */
+  repriced_request_count?: number | null;
+  repriced_usd?: string | null;
+  repricing_catalog_version?: string | null;
+  repricing_catalog_sha256?: string | null;
   prediction_basis?: 'cycle_anchor_missing_zero' | null;
   last_estimated_total_usd?: string | null;
   last_estimate_observed_at?: string | null;

@@ -8,6 +8,7 @@ The existing project filter is deliberately not applied to account-wide limits.
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import Annotated
@@ -24,6 +25,7 @@ from aiteam.services.account_usage import estimate_batch
 from aiteam.services.codex_account_capture import (
     CodexAccountCaptureError,
 )
+from aiteam.services.pricing import load_catalog
 from aiteam.storage.account_monitor import MonitorRepository
 from aiteam.storage.account_usage import AccountUsageRepository, SummaryUnavailableError
 from aiteam.storage.codex_usage_journal import CodexUsageJournalUnavailableError
@@ -40,6 +42,7 @@ from aiteam.types import (
     RouteSurface,
 )
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/account-usage", tags=["account-usage"])
 # Sync face of these routes (aiteam.sync.surface): Account usage observed on this machine; the price anchor is a user
 # setting (shared).
@@ -137,12 +140,23 @@ async def capture(
     }
 
 
-async def _estimates(repository: AccountUsageRepository, account_key: str) -> dict:
-    """Both plan estimates from the incremental summaries: O(1) in the history length."""
+async def _estimates(repository: AccountUsageRepository, account_key: str, *, reprice: bool = False) -> dict:
+    """Both plan estimates from the incremental summaries: O(1) in the history length.
+
+    With ``reprice`` (the account page), requests no sample priced are priced at the
+    catalog sampling uses; when it cannot be read, the estimates keep the samples'
+    prices. A capture answers with the samples' prices: sampling never waits for it.
+    """
     now = utc_now()
+    catalog = None
+    if reprice:
+        try:
+            catalog = await asyncio.to_thread(load_catalog)
+        except (OSError, ValueError) as exc:
+            logger.warning("Price catalog unreadable, estimates keep the samples' prices: %s", exc)
     try:
         plan = await repository.plan_estimates(account_key, now=now)
-        pricing = await repository.pricing_plan_estimates(account_key, now=now)
+        pricing = await repository.pricing_plan_estimates(account_key, now=now, catalog=catalog)
     except SummaryUnavailableError as exc:
         raise HTTPException(503, detail="套餐统计摘要正在重建，请稍后刷新") from exc
     # Project only latest applied-rate metadata; do not reparse full evidence.
@@ -194,7 +208,7 @@ async def get_account(
                 s.model_dump(mode="json") for s in latest if s.observed_at == latest_time
             ],
             "estimates": estimates,
-            **await _estimates(repository, account_key),
+            **await _estimates(repository, account_key, reprice=True),
         },
     }
 

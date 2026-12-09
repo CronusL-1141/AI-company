@@ -10,6 +10,7 @@ cumulative dollars are what the frozen a4bab96 code would have stored.
 from __future__ import annotations
 
 import random
+from collections.abc import Sequence
 from datetime import timedelta
 from decimal import Decimal, localcontext
 
@@ -49,6 +50,15 @@ def history_catalog() -> PricingCatalog:
     })
 
 
+def history_variant(version: str, models: Sequence[str]) -> PricingCatalog:
+    """``history_catalog`` pricing exactly ``models``; model-x, which it lacks, at model-b's rates."""
+    data = history_catalog().model_dump(mode="json")
+    model_b = [record for record in data["records"] if record["model"] == "model-b"]
+    records = [record for record in [*data["records"], *({**record, "model": "model-x"} for record in model_b)]
+               if record["model"] in models]
+    return PricingCatalog.model_validate({**data, "version": version, "records": records})
+
+
 def _entry(rng: random.Random, request_id: str, start, end, *, allow_assumed: bool) -> PricingUsageEntry:
     span = (end - start).total_seconds()
     at = start + timedelta(seconds=max(0.001, rng.uniform(0.001, span)))
@@ -66,15 +76,20 @@ def _entry(rng: random.Random, request_id: str, start, end, *, allow_assumed: bo
 
 def price_history(
     rng: random.Random, count: int, *, key: str = KEY, limit_id: str = "codex",
-    window: int = WEEK, step_seconds: int = 30,
+    window: int = WEEK, step_seconds: int = 30, catalogs: Sequence[PricingCatalog] = (),
 ) -> list[PricingPlanSnapshot]:
-    """One window's snapshots in capture order, with the predictions a4bab96 stored."""
+    """One window's snapshots in capture order, with the predictions a4bab96 stored.
+
+    ``catalogs``: each sample is priced at one of them, chosen at random (by default
+    all at ``history_catalog``), so a request one sample left unpriced another may price.
+    """
     catalog = history_catalog()
     rows: list[PricingPlanSnapshot] = []
     used_ids: list[str] = []
     percent = rng.randint(5, 30)
     previous_at = None
     previous_usd: Decimal | None = None
+    previous_sha: str | None = None  # the catalog of the previous priced sample
     binding = None  # the local source binding the dollar chain started at
     for index in range(count):
         at = BASE + timedelta(seconds=step_seconds * (index + 1) + rng.random())
@@ -96,7 +111,7 @@ def price_history(
                 **common, activity_scope=SCOPE, activity_binding_at=at, activity_usd=Decimal(0),
                 pricing=sample(start=at, end=at, entries=[], price_catalog=catalog),
             )
-            previous_usd = Decimal(0)
+            previous_usd, previous_sha = Decimal(0), snapshot.pricing.catalog_sha256
         else:
             incomplete = roll < 0.12
             entries = []
@@ -109,10 +124,12 @@ def price_history(
                     request_id = f"resp-{len(used_ids):06d}"
                     used_ids.append(request_id)
                 entries.append(_entry(rng, request_id, previous_at, at, allow_assumed=incomplete))
-            pricing = sample(start=previous_at, end=at, entries=entries, price_catalog=catalog,
+            pricing = sample(start=previous_at, end=at, entries=entries,
+                             price_catalog=rng.choice(catalogs) if catalogs else catalog,
                              complete=False if incomplete else None)
             amount = None
-            if pricing.complete and previous_usd is not None:
+            # Cumulative dollars continue only at the catalog they started with.
+            if pricing.complete and previous_usd is not None and pricing.catalog_sha256 == previous_sha:
                 values = [previous_usd, *(quote.total_usd for quote in pricing.quotes)]
                 with localcontext() as context:
                     context.prec = _precision(values)
@@ -120,7 +137,7 @@ def price_history(
             snapshot = PricingPlanSnapshot(
                 **common, activity_scope=SCOPE, activity_binding_at=binding, activity_usd=amount, pricing=pricing,
             )
-            previous_usd = amount
+            previous_usd, previous_sha = amount, pricing.catalog_sha256
         if limit_id == "codex":
             snapshot = snapshot.model_copy(update={
                 "prediction_activity_usd": oracle_pricing.prediction_cycle_total([*rows, snapshot]),

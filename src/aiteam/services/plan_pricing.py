@@ -2,8 +2,9 @@
 
 The cycle arithmetic lives in ``plan_summary.advance_cycle``; the full-history
 functions here fold it over a sorted list, and the storage layer applies the same
-step incrementally (task 551aee38). ``pricing_sample_total`` is re-exported here for
-its existing callers.
+step incrementally (task 551aee38). Given a catalog, a shown cycle's never-priced
+requests are priced at it on top (``plan_repricing``, task 79ba5f70).
+``pricing_sample_total`` is re-exported here for its existing callers.
 """
 
 from __future__ import annotations
@@ -13,6 +14,7 @@ from datetime import datetime, timedelta
 from decimal import Decimal, localcontext
 from typing import Any, Literal
 
+from aiteam.services.plan_repricing import merge, needs_repricing, reprice_cycle
 from aiteam.services.plan_summary import (
     CycleState,
     PricingMeta,
@@ -23,7 +25,13 @@ from aiteam.services.plan_summary import (
     pricing_sample_total,
 )
 from aiteam.services.pricing import _precision
-from aiteam.types import PricingPlanAnchor, PricingPlanCapacityEstimate, PricingPlanSnapshot
+from aiteam.types import (
+    PricingCatalog,
+    PricingPlanAnchor,
+    PricingPlanCapacityEstimate,
+    PricingPlanRepricing,
+    PricingPlanSnapshot,
+)
 
 __all__ = [
     "estimate_from_cycle", "estimate_pricing_plan_capacity", "fold_window", "prediction_cycle_total",
@@ -49,8 +57,14 @@ def _result(
     assumed_tier_request_count: int | None = None, priced_request_count: int | None = None,
     requested_tier_request_count: int | None = None,
     unpriced_models: Sequence[str] = (), unpriced_request_count: int | None = None,
+    repricing: PricingPlanRepricing | None = None,
 ) -> PricingPlanCapacityEstimate:
     pricing = pricing or latest.pricing
+    disclosed = {} if repricing is None else {
+        "repriced_request_count": repricing.priced, "repriced_usd": repricing.total,
+        "repricing_catalog_version": repricing.catalog_version,
+        "repricing_catalog_sha256": repricing.catalog_sha256,
+    }
     return PricingPlanCapacityEstimate(
         account_key=latest.account_key, limit_id=latest.limit_id,
         window_duration_ms=latest.window_duration_ms, resets_at=latest.resets_at,
@@ -67,7 +81,7 @@ def _result(
         last_estimate_observed_at=latest.observed_at if total_usd is not None else None,
         assumed_tier_request_count=assumed_tier_request_count, priced_request_count=priced_request_count,
         requested_tier_request_count=requested_tier_request_count,
-        unpriced_models=list(unpriced_models), unpriced_request_count=unpriced_request_count,
+        unpriced_models=list(unpriced_models), unpriced_request_count=unpriced_request_count, **disclosed,
     )
 
 
@@ -84,16 +98,26 @@ def window_status(latest: PricingPlanSnapshot, now: datetime) -> PricingPlanCapa
     return None
 
 
-def estimate_from_cycle(latest: PricingPlanSnapshot, cycle: CycleState) -> PricingPlanCapacityEstimate:
-    """Estimate the window from the cycle (automatic or manual) that ends at ``latest``."""
-    delta_percent = latest.used_percent - cycle.baseline_used_percent
+def estimate_from_cycle(
+    latest: PricingPlanSnapshot, cycle: CycleState, repricing: PricingPlanRepricing | None = None,
+) -> PricingPlanCapacityEstimate:
+    """Estimate the window from the cycle (automatic or manual) that ends at ``latest``,
+    with what ``repricing`` adds to it (``plan_repricing.merge``), disclosed.
+
+    The reason describes the samples' own evidence, the cycle before the repricing;
+    what is still unpriced after it is ``unpriced_request_count``.
+    """
     reason = "pricing_incomplete" if cycle.assumed or cycle.requested else cycle.reason
+    if repricing is not None:
+        cycle = merge(cycle, repricing)
+    delta_percent = latest.used_percent - cycle.baseline_used_percent
     fields = dict(used_percent=latest.used_percent, start_snapshot_id=cycle.baseline_id,
                   interval_start=cycle.baseline_observed_at, delta_usd=cycle.total,
                   delta_percent=delta_percent, pricing=cycle.pricing, reason=reason,
                   assumed_tier_request_count=cycle.assumed, priced_request_count=cycle.priced,
                   requested_tier_request_count=cycle.requested,
-                  unpriced_models=cycle.unpriced_models, unpriced_request_count=cycle.unpriced)
+                  unpriced_models=cycle.unpriced_models, unpriced_request_count=cycle.unpriced,
+                  repricing=repricing)
     if delta_percent <= 0:
         return _result(latest, status="collecting", **fields)
     with localcontext() as context:
@@ -140,6 +164,7 @@ def fold_window(
 
 def _estimate_window(
     snapshots: list[PricingPlanSnapshot], now: datetime, anchor: PricingPlanAnchor | None = None,
+    catalog: PricingCatalog | None = None,
 ) -> PricingPlanCapacityEstimate:
     ordered = sorted(snapshots, key=order_key)
     latest = ordered[-1]
@@ -147,13 +172,22 @@ def _estimate_window(
     if early is not None:
         return early
     auto, manual = fold_window(ordered, anchor)
-    return estimate_from_cycle(latest, manual if manual is not None else auto)
+    cycle = manual if manual is not None else auto
+    repricing = None
+    if catalog is not None and needs_repricing(cycle):
+        repricing = reprice_cycle(ordered, (cycle.baseline_observed_at, cycle.baseline_id), catalog)
+    return estimate_from_cycle(latest, cycle, repricing)
 
 
 def estimate_pricing_plan_capacity(
     snapshots: Sequence[PricingPlanSnapshot], *, now: datetime, anchors: Sequence[PricingPlanAnchor] = (),
+    catalog: PricingCatalog | None = None,
 ) -> list[PricingPlanCapacityEstimate]:
-    """Estimate from each cycle anchor, with missing prices contributing zero."""
+    """Estimate from each cycle anchor, with missing prices contributing zero.
+
+    Given ``catalog`` (the current one), each shown cycle's never-priced requests
+    are priced at it on top (``plan_repricing``).
+    """
     if not isinstance(now, datetime) or now.tzinfo is None or now.utcoffset() is None:
         raise ValueError("now must be a timezone-aware datetime")
     groups: dict[tuple[str, str, int], list[PricingPlanSnapshot]] = {}
@@ -171,5 +205,5 @@ def estimate_pricing_plan_capacity(
     results = []
     for key in sorted(groups):
         group = groups[key]
-        results.append(_estimate_window(group, now, by_window.get(key)))
+        results.append(_estimate_window(group, now, by_window.get(key), catalog))
     return results

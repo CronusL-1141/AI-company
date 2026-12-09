@@ -424,7 +424,7 @@ async def test_a_failed_summary_rebuild_fails_the_round_instead_of_marking_the_c
 
     def child(path, key):
         if broken[0]:
-            raise plan_summary_store.RebuildChildError("summary rebuild killed after 120.0s")
+            raise plan_summary_store.OneShotChildError("summary rebuild killed after 120.0s")
         return real_child(path, key)
 
     monkeypatch.setattr(plan_summary_store, "run_rebuild_child", child)

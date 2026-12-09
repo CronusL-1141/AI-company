@@ -36,7 +36,7 @@ from aiteam.storage.account_usage import AccountUsageRepository
 from aiteam.storage.engine_pool import engine_pool
 from aiteam.types import PlanUsageSnapshot, PricingPlanSnapshot
 
-from .._plan_history import WEEK, history_catalog
+from .._plan_history import SPARK, WEEK, history_catalog, history_variant
 from .._plan_pricing_fixtures import BASE, KEY, SCOPE, entry, sample
 
 ROWS = 3000
@@ -50,10 +50,13 @@ def _fmt(moment) -> str:
     return moment.strftime("%Y-%m-%d %H:%M:%S.%f")
 
 
-def _history(rows: int) -> tuple[list[tuple], list[tuple], list[tuple]]:
-    """(quota, plan, price) rows: one capture every 30 s, ENTRIES priced requests each."""
+def _history(
+    rows: int, entries: int = ENTRIES, model: str = "model-a",
+) -> tuple[list[tuple], list[tuple], list[tuple]]:
+    """(quota, plan, price) rows: one capture every 30 s, ``entries`` requests of ``model`` each."""
     template = sample(start=BASE, end=BASE + timedelta(seconds=30),
-                      entries=[entry(f"template-{k}", at=BASE + timedelta(seconds=15)) for k in range(ENTRIES)],
+                      entries=[entry(f"template-{k}", at=BASE + timedelta(seconds=15), model=model)
+                               for k in range(entries)],
                       price_catalog=history_catalog()).model_dump(mode="json")
     quota, plan, price = [], [], []
     percent, tokens, previous = 10, 0, BASE
@@ -73,7 +76,7 @@ def _history(rows: int) -> tuple[list[tuple], list[tuple], list[tuple]]:
             "activity_provider_configured_at": None,
         })))
         pricing = copy.deepcopy(template)
-        renamed = {f"template-{k}": f"resp-{index:06d}-{k}" for k in range(ENTRIES)}
+        renamed = {f"template-{k}": f"resp-{index:06d}-{k}" for k in range(entries)}
         pricing["interval_start"], pricing["interval_end"] = previous.isoformat(), at.isoformat()
         for line in pricing["entries"]:
             line["occurred_at"] = (at - timedelta(seconds=10)).isoformat()
@@ -89,9 +92,9 @@ def _history(rows: int) -> tuple[list[tuple], list[tuple], list[tuple]]:
     return quota, plan, price
 
 
-def _seed(database, rows: int = ROWS) -> None:
+def _seed(database, rows: int = ROWS, entries: int = ENTRIES, model: str = "model-a") -> None:
     """Rows as an upgraded database has them: no summaries yet."""
-    quota, plan, price = _history(rows)
+    quota, plan, price = _history(rows, entries, model)
     con = sqlite3.connect(database)
     try:
         con.execute(
@@ -222,6 +225,39 @@ async def test_a_monitor_round_does_not_block_the_loop_on_history(tmp_path):
         assert order_key(stored) > order_key(await repository.get_price_snapshot(latest.snapshot_id))
     finally:
         await engine_pool.get_engine(repository._db_url).dispose()
+
+
+async def test_repricing_a_large_cycle_does_not_block_the_loop(tmp_path, monkeypatch):
+    """25,404 requests no sample priced, priced at the current catalog for the page (task 79ba5f70)."""
+    rows, per_row = 2118, 12  # the first capture anchors the cycle: its requests stay outside
+    location = tmp_path / "repricing.sqlite"
+    repository = AccountUsageRepository(f"sqlite+aiosqlite:///{location}")
+    await repository.init_db()
+    _seed(location, rows, per_row, "model-x")  # the samples' catalog lacks model-x
+    current = tmp_path / "current.json"
+    current.write_text(history_variant("history-later", ("model-a", "model-b", SPARK, "model-x"))
+                       .model_dump_json(), encoding="utf-8")
+    monkeypatch.setenv("AITEAM_PRICING_CATALOG", str(current))
+    monkeypatch.setattr(routes, "utc_now", lambda: BASE + timedelta(seconds=30 * rows + 1))
+    app = FastAPI()
+    app.include_router(routes.router)
+    app.dependency_overrides[routes.get_account_repository] = lambda: repository
+    detail = f"/api/account-usage/{KEY}?include_pricing=false"
+    try:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            assert (await client.get(f"/api/account-usage/{'f' * 64}?include_pricing=false")).status_code == 404
+            await repository.summaries(KEY)  # the upgrade rebuild, measured above
+            full_read = await _full_read_seconds(repository)
+            worst, response = await _worst_lag_during(lambda: client.get(detail))
+    finally:
+        await engine_pool.get_engine(repository._db_url).dispose()
+    assert response.status_code == 200, response.text[:300]
+    (estimate,) = response.json()["data"]["pricing_plan_estimates"]
+    assert (estimate["repriced_request_count"], estimate["unpriced_request_count"]) == ((rows - 1) * per_row, 0)
+    assert (rows - 1) * per_row == 25_404
+    assert worst < max(0.25 * full_read, LAG_FLOOR), (
+        f"repricing blocked the loop {worst * 1000:.0f}ms; one full read costs {full_read * 1000:.0f}ms"
+    )
 
 
 @pytest.fixture(autouse=True)

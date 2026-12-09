@@ -220,8 +220,11 @@ async def test_unpriced_models_are_named_instead_of_reading_as_spent_nothing(env
     assert (await page_estimate(env))["unpriced_models"] == []  # a new boundary starts a clean list
 
 
-async def test_a_replaced_catalog_prices_later_samples_and_never_reprices_saved_ones(env, monkeypatch, tmp_path):
-    """Deploying a catalog: every round re-reads the file, saved samples keep their quotes."""
+async def test_a_replaced_catalog_prices_later_samples_and_what_saved_ones_left_unpriced(
+    env, monkeypatch, tmp_path,
+):
+    """Deploying a catalog: every round re-reads the file and saved samples keep their quotes;
+    the page prices the requests they left unpriced at the current catalog (task 79ba5f70)."""
     packaged = load_catalog().model_dump(mode="json")
     before = {**packaged, "version": "before-gpt-6.2",
               "records": [record for record in packaged["records"] if not record["model"].startswith("gpt-6.2-")]}
@@ -235,15 +238,23 @@ async def test_a_replaced_catalog_prices_later_samples_and_never_reprices_saved_
     await monitor_round(env, seconds=10, percent=21)
     estimate = await page_estimate(env)
     assert estimate["catalog_version"] == "before-gpt-6.2" and estimate["unpriced_models"] == ["gpt-6.2-sol"]
+    assert (estimate["repriced_request_count"], estimate["repriced_usd"], estimate["repricing_catalog_version"]) == (
+        0, "0", "before-gpt-6.2")
 
     path.write_text(json.dumps(packaged), encoding="utf-8")  # replaced while the service keeps running
     append(env.log, response("new", START + timedelta(seconds=15), model="gpt-6.2-sol"))
     await monitor_round(env, seconds=20, percent=22)
     estimate = await page_estimate(env)
     assert estimate["catalog_version"] == packaged["version"]
-    assert Decimal(estimate["delta_usd"]) == Decimal("0.002")  # 1,000 standard input tokens at $2/M
-    # The request saved without a price stays unpriced, so the notice lasts for this cycle.
-    assert estimate["unpriced_models"] == ["gpt-6.2-sol"] and estimate["unpriced_request_count"] == 1
+    # 1,000 standard input tokens at $2/M each: the new sample's, and the old one's at the current catalog.
+    assert Decimal(estimate["delta_usd"]) == Decimal("0.004")
+    assert estimate["unpriced_models"] == [] and estimate["unpriced_request_count"] == 0
+    assert (estimate["repriced_request_count"], estimate["repriced_usd"], estimate["repricing_catalog_version"]) == (
+        1, "0.002", packaged["version"])
+    saved = [item for snapshot in await AccountUsageRepository(env.url).list_plan_price_snapshots(KEY)
+             if snapshot.pricing for quote in snapshot.pricing.quotes for item in quote.items
+             if item.request_id == "old"]
+    assert [(item.status, item.amount_usd) for item in saved] == [("unpriced", None)]  # never rewritten
 
     await AccountUsageRepository(env.url).reset_plan_anchor(
         KEY, PricingPlanAnchorReset(limit_id="codex", window_duration_ms=WEEK_MS),
@@ -252,6 +263,7 @@ async def test_a_replaced_catalog_prices_later_samples_and_never_reprices_saved_
     await monitor_round(env, seconds=30, percent=23)
     estimate = await page_estimate(env)
     assert estimate["unpriced_models"] == [] and Decimal(estimate["delta_usd"]) == Decimal("0.008")  # $8/M
+    assert estimate["repriced_request_count"] is None  # nothing left unpriced since the anchor
 
 
 @pytest.mark.parametrize("model", ["gpt-5.3-codex-spark"], ids=["spark"])
