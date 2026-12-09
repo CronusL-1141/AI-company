@@ -205,7 +205,7 @@ def self_check_line(core, tokens: int) -> str:
     return (
         f"[AI Team OS] 你的上下文已到 {core.wan(tokens)} token，越过交接线 {core.wan(core.CTX_HANDOFF_TOKENS)}。"
         "做完当前这一步就停，写交接 memo（task_memo_add；没有这个工具就写进交卷）："
-        "已完成、未完成、续做步骤、验证状态、不要碰的东西；交卷时说明需要换人接手。"
+        "已完成、未完成、续做步骤、验证状态、不要碰的东西、现场（工作树、底座、未提交改动、在跑的进程），有待决问题或用到授权时再写待决与授权；交卷时说明需要换人接手。"
     )
 
 

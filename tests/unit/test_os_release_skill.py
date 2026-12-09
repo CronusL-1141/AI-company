@@ -124,10 +124,10 @@ def test_the_rescan_before_the_push_covers_merges_and_the_frozen_tag_message():
 # ── rule two: every write to GitHub is the user's ──────────────────────
 
 
-def test_every_write_to_github_in_steps_7b_to_11_is_marked_as_the_users():
+def test_every_write_to_github_in_steps_7b_to_12_is_marked_as_the_users():
     """A bash block that holds one opens with the user marker; a prose line or table row
-    that names one says it is the user's."""
-    for step in ("7b", "8", "9", "10", "11"):
+    that names one says it is the user's. Step 12, the closing reconciliation, only reads."""
+    for step in ("7b", "8", "9", "10", "11", "12"):
         for block in _blocks(step):
             if USER_ONLY.search(block):
                 assert block.startswith(USER_BLOCK + "\n"), (step, block)
@@ -260,7 +260,7 @@ def test_step_9_pushes_private_first_in_one_chain_and_nothing_else_pushes():
     lines = _lines("9")
     push = next(i for i, line in enumerate(lines) if line.startswith("git push"))
     assert _chain(lines[push]) == PUSHES
-    assert [command for command in _commands("7b", "8", "9", "10", "11") if "git push" in command] == [
+    assert [command for command in _commands("7b", "8", "9", "10", "11", "12") if "git push" in command] == [
         CI_PUSH, *PUSHES]
 
 

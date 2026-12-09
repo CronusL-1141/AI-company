@@ -167,7 +167,7 @@ hand-back 消息本身不带 usage，水位要读子 agent 转录尾部；任务
 
 ## 8. 交接 memo 的格式
 
-builder、reviewer、researcher、architect 四份模板源新增共用段「### 交接」，由 `scripts/check_agent_templates.py` 的 `SHARED_SECTIONS` 钉住四份逐字相同。分发版、Codex 角色文件、账本与本仓库的项目合成版都已重新生成（I35、I36、I23）。五项：已完成、未完成、续做步骤、验证状态、不要碰的东西。§6 的提示用同一口径。
+builder、reviewer、researcher、architect 四份模板源新增共用段「### 交接」，由 `scripts/check_agent_templates.py` 的 `SHARED_SECTIONS` 钉住四份逐字相同。分发版、Codex 角色文件、账本与本仓库的项目合成版都已重新生成（I35、I36、I23）。五项：已完成、未完成、续做步骤、验证状态、不要碰的东西。12-08 按维护者治理裁定加两项：现场（工作树、底座、未提交改动、在跑的进程），以及按需的待决与授权（写出处或登记 id）。§6 的提示用同一口径。
 
 ## 9. 已知限制
 
