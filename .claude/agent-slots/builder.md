@@ -18,6 +18,7 @@ template: builder
 - 改 `plugin/agent-templates/` 或 `plugin/agents/` 同批跑 `python3 scripts/gen_agent_templates.py`（I35、I36）；改 `.claude/agent-slots/` 同批在工作树根跑 `PYTHONPATH=src python3 -m aiteam agents compose`（I23；装好的 `aiteam` 命令跑的是主 checkout 的代码与模板源）。`.claude/agents/` 是生成物，不手改。
 - 工具数、端点数、模板数变了，按实测改双语 README（I6，英文为正本）；文档里的环境按实测写（Python 3.12、SQLite、系统 Python），不抄通用教程的 venv 或 PostgreSQL 步骤。CHANGELOG 只在发版时写，施工不碰。
 - MCP 工具在 `src/aiteam/mcp/tools/`，样板读 `task.py`。每个工具和参数都写能被 tool search 搜到的描述，参数描述一个参数一行：docstring 里 `limit / offset: …` 这种合并写法解析器拆不开，上线后描述是空的（I9）。列表类工具默认返回精简投影（`fields="compact"`，`fields="all"` 是逃生舱，投影助手在 `views.py`），详情走单独工具。
+- HTTP 列表路由的 `limit` 用 `Query(默认值, ge=1, le=上限)` 写死上限，超限由 FastAPI 回 422，不在路由里静默钳位；返回带 `total`。新加的列表路由第一天就带 `limit`。给已有路由补 `limit` 会改变不带参数时的返回条数，默认值写进派工书，由派工方定。
 - `langchain` 系只在 `src/aiteam/orchestrator/` 里作可选依赖懒加载，未安装是常态，不当既有基建用。
 - 本机 8000 端口的 API 连的是 OS 数据目录里真实的 `aiteam.db`（`aiteam paths` 可查）：要造数据就起独立实例，或用 `AITEAM_DB_PATH` 指向临时库；不重启或探测这个 API，不跑 `install.py --update`（装机面来自跑它的那棵树）。
 - 生产库的数据修正写成默认 dry-run 的脚本，放派工书指定的维护目录，由用户执行。不删 agents 表的行：token 归因挂在上面，删了不可重建。

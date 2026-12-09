@@ -19,6 +19,8 @@ Direction matters and the two directions are not symmetric:
 from __future__ import annotations
 
 import importlib.util
+import shlex
+import sqlite3
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -116,3 +118,46 @@ def test_live_db_is_opened_read_only():
         conn.close()
     finally:
         path.unlink(missing_ok=True)
+
+
+def _db_with_tables(path: Path, tables: set[str]) -> Path:
+    conn = sqlite3.connect(path)
+    try:
+        for name in sorted(tables):
+            conn.execute(f'CREATE TABLE "{name}" (x)')
+        conn.commit()
+    finally:
+        conn.close()
+    return path
+
+
+def test_live_db_missing_table_prints_schema_only_recipe(tmp_path, monkeypatch, capsys):
+    """A table added on the branch but not yet deployed turns I10 red on the live DB.
+
+    The failure output must carry the schema-only temp DB recipe with the live DB
+    path filled in, so whoever hits the red does not copy the whole database.
+    """
+    declared = checker.declared_tables()
+    db = _db_with_tables(tmp_path / "live.db", declared - {"meetings"})
+    monkeypatch.setattr(checker, "_ENV_DB_PATH", str(db))
+
+    assert checker.main() == 1
+    out = capsys.readouterr().out
+    assert "❌ meetings:" in out
+    assert "只含表结构的临时库" in out
+    assert f"DB={shlex.quote(str(db))};" in out
+    assert "PRAGMA user_version" in out
+    assert out.index("只含表结构的临时库") < out.index("结论:")
+
+
+def test_orm_ddl_mismatch_alone_prints_no_recipe(tmp_path, monkeypatch, capsys):
+    """The recipe is about the live DB lagging the branch, not about a broken ORM registry."""
+    declared = checker.declared_tables()
+    db = _db_with_tables(tmp_path / "live.db", declared)
+    monkeypatch.setattr(checker, "_ENV_DB_PATH", str(db))
+    monkeypatch.setattr(checker, "creatable_tables", lambda: declared - {"meetings"})
+
+    assert checker.main() == 1
+    out = capsys.readouterr().out
+    assert "create_all 不会建它" in out
+    assert "只含表结构的临时库" not in out

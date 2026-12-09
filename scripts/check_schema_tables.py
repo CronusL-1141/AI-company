@@ -26,6 +26,7 @@ Exit code: 0 = consistent (warnings do not block), 1 = declared table missing.
 from __future__ import annotations
 
 import os
+import shlex
 import sqlite3
 import sys
 import tempfile
@@ -128,6 +129,29 @@ def db_tables(path: Path) -> set[str]:
     return {name for (name,) in rows}
 
 
+# Printed under a live-DB failure, verbatim apart from the path placeholder.
+SCHEMA_ONLY_RECIPE = """\
+提示：缺的若是本分支新加、还没部署到本机实库的表，这是预期的红，不要整库复制实库来验证。用只含表结构的临时库走一遍升级，再跑机检：
+  DB=<实库路径>; T="$(mktemp -d)/schema_only.db"
+  sqlite3 "file:$DB?mode=ro" .schema | grep -v '^CREATE TABLE sqlite_' | sqlite3 "$T"
+  sqlite3 "$T" "PRAGMA user_version=$(sqlite3 "file:$DB?mode=ro" 'PRAGMA user_version;')"
+  PYTHONPATH=src AITEAM_DB_PATH="$T" python3 -c 'import asyncio; from aiteam.storage.connection import init_db; asyncio.run(init_db())'
+  AITEAM_DB_PATH="$T" bash scripts/check_invariants.sh
+要验证的是回填、改列内容这类数据迁移时，才按派工书整库拷贝，用完即删。"""  # noqa: E501
+
+
+def schema_only_recipe(path: Path) -> str:
+    """How to verify a branch that adds tables without copying the live database.
+
+    A table added on the branch but not yet deployed turns the live-DB half red,
+    and copying the whole production database to check it is the wrong reflex
+    (60 copies once piled up to 52GB). ``user_version`` must be carried over:
+    ``init_db`` never stamps the clock convention on an existing database, so a
+    bare schema copy would be migrated under the other convention.
+    """
+    return SCHEMA_ONLY_RECIPE.replace("<实库路径>", shlex.quote(str(path)))
+
+
 def main() -> int:
     declared = declared_tables()
     creatable = creatable_tables()
@@ -140,6 +164,7 @@ def main() -> int:
         failures.append(f"{name}: ORM 声明了该表，但 create_all 不会建它（Base 注册表不一致）")
 
     # Half 2 — the live database, when this machine has one.
+    db_failures: list[str] = []
     path = live_db_path()
     # A freshly-created empty file (the 0-byte cwd probe) has no schema to compare.
     if path.is_file() and path.stat().st_size > 0:
@@ -154,6 +179,8 @@ def main() -> int:
     if failures:
         for failure in failures:
             print(f"❌ {failure}")
+        if db_failures:
+            print(f"\n{schema_only_recipe(path)}")
         print(f"\n结论: ❌ 表集合漂移 {len(failures)} 处")
         return 1
 
