@@ -156,6 +156,7 @@ def _guard_real_data_dir(event: str, args: tuple) -> None:
 
 sys.addaudithook(_guard_real_data_dir)
 
+import id_length_guard  # noqa: E402
 import pytest  # noqa: E402
 import pytest_asyncio  # noqa: E402
 
@@ -230,6 +231,7 @@ def pytest_terminal_summary(terminalreporter):
 
 
 def pytest_configure(config):
+    config.pluginmanager.register(id_length_guard, "id-length-guard")
     # An external kill (runner or agent-tool timeout) sends SIGTERM, which by default
     # ends Python without unwinding. Raise instead so context managers and fixture
     # teardown still reap spawned processes.

@@ -1153,6 +1153,30 @@ else
   fail I38 "scripts/check_session_record.py 缺失 —— 会话记录失去机检"
 fi
 
+# ── I39: 测试 id 长度上限（事故: 一个参数 b"x"*65537 渲染出 65,627 字符的测试 id，-v 下这一行撑断
+#        GitHub Actions 的日志流，此后所有失败都看不见；CLAUDE.md「大参数必须显式给 id」）。上限与判定
+#        只在 tests/id_length_guard.py：收集阶段超长即判收集错误，每次跑 pytest（含 xdist、CI）都生效，
+#        长 id 本身不会被打印。这里收集一遍全部测试，提交前就抓到只跑了部分测试时漏掉的。──
+I39_OUT="$(python3 -m pytest --collect-only -q -p no:cacheprovider tests/ 2>&1)"
+if [ $? -eq 0 ]; then
+  ok I39 "测试 id 长度（$(printf '%s\n' "$I39_OUT" | grep -E '^[0-9]+ tests? collected' | tail -1)）"
+else
+  fail I39 "收集失败：测试 id 超长（给大参数显式 id）或别的收集错误:
+$(printf '%s\n' "$I39_OUT" | grep -E '^(ERROR|_{3,} ERROR|  [0-9]+ chars: |test id longer)' | head -20)"
+fi
+
+# ── I40: 提交说明带任务号（维护者 12-08 治理裁定第 21 项；事故: 一次合并没写任务号，三条任务的
+#        状态与代码对不上）。只提示，不改退出码：外部贡献、纯文档提交照常放行，合并提交与
+#        release:、chore: 提交豁免。看的是还没推到任何远端跟踪分支的提交；判定只在
+#        scripts/commit_task_ids.py，发版对账（第 12 步）用同一份判定再列一次。──
+I40_OUT="$(python3 scripts/commit_task_ids.py 2>&1)"
+case $? in
+  0) ok I40 "未推送的提交都带任务号" ;;
+  1) warn I40 "未推送的提交里有说明没带任务号的（只提示，不拦；有对应任务就在说明里写上 8 位任务号）:
+$(printf '%s\n' "$I40_OUT" | head -20)" ;;
+  *) warn I40 "无法判断哪些提交未推送，跳过: $I40_OUT" ;;
+esac
+
 echo
 if [ "$FAIL" -eq 1 ]; then
   echo "结论: ❌ 存在红线违规，禁止提交/发布。修复后重跑 bash scripts/check_invariants.sh"

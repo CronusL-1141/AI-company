@@ -37,6 +37,15 @@ PATCH_AND_TEST_LINE = (
 )
 
 
+# A scratch repository's git: a fixed identity, no signing, master as the first branch.
+GIT = ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false",
+       "-c", "init.defaultBranch=master"]
+
+
+def git(repo, *args: str) -> str:
+    """Run git in ``repo`` (a scratch repository), fail on a non-zero exit, return stdout."""
+    return subprocess.run([*GIT, "-C", str(repo), *args], check=True, capture_output=True, text=True).stdout
+
 def home_env(path) -> dict[str, str]:
     """The variables that make ``path`` the home folder: HOME, and USERPROFILE (what Windows expands ``~`` from)."""
     return {"HOME": str(path), "USERPROFILE": str(path)}
