@@ -72,6 +72,10 @@ docs/*
 !docs/agent-reuse-watermark-design.md
 # 安装原子切换（版本目录、CURRENT 指针、入口桩）与安装器写删收口的规格来源
 !docs/atomic-install-design.md
+# 审查发现分级标准：审查书引用一行即指向它，后续扩成取舍程序，入库后才有版本
+!docs/finding-triage-standard.md
+# 规则载体地图：每类规则载体约束谁、到达谁、谁能改、怎么记版本，改载体时同批改它
+!docs/rule-carrier-map.md
 
 # Node (Dashboard)
 dashboard/node_modules/
