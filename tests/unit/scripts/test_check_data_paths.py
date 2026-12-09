@@ -49,3 +49,11 @@ def test_a_spelling_of_the_config_folder_is_caught(line):
 @pytest.mark.parametrize("line", LEFT, ids=[f"left-{index}" for index in range(len(LEFT))])
 def test_a_project_folder_or_a_word_is_left_alone(line):
     assert not scanner.PY_PATTERN.search(line), line
+
+
+def test_the_scope_keeps_the_release_checklist_after_it_left_the_plugin():
+    """The release checklist moved from plugin/skills to this repository's .claude/skills (the user's governance
+    ruling of 2026-12-08, item 2); I30, and I30b that shares its scope, still read it: the move narrowed no check."""
+    checklist = ROOT / ".claude" / "skills" / "os-release" / "SKILL.md"
+    assert checklist.is_file()
+    assert checklist in scanner._files(ROOT)

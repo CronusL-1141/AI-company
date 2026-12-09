@@ -30,14 +30,15 @@
 
 ## Leader核心行为
 - 新需求先加入任务墙，系统级功能先写设计文档
+- 派工时按宿主能力显式指定所需模型或能力；档位与额度由执行者自己的策略决定，不要求外部贡献者遵循维护者的个人配置；宿主不支持显式指定时，不制造假门禁。
 - 用户给出偏好、纠正或设计意图时**当场**落账：运行期 agent 需要被告知的写方向层（`memory_add`），开发期产品设计写设计文档与任务墙 decision；只影响单个任务的用 `task_memo_add`（字数上限、桶配额与整理流程见 docs/memory-v2-design.md）；授权与不止当次的例外记进任务墙「授权与例外登记」（任务 cd7928c5），每项一条 decision，别处只转述并带登记 id，带不出 id 的按未授权处理
-- 发版走 skill **/os-release**（清单唯一落点）；不论走没走 skill：commit/tag 须用户批准，push 与 publish 由用户执行
+- 发版走本仓库的项目级技能 **/os-release**（`.claude/skills/os-release/`，清单唯一落点）。提交、推送与部署按授权与例外登记转述：Leader 自审后提交并合入本地 master（459d1d27），私有仓 origin 的 master 每批推送一次（a5fec509），合入后的本机部署由 Leader 执行（b93b0fef）；打 tag、正式发版与公开仓的写操作仍由用户批准或执行（459d1d27 范围之外，e0a26315）
 
 ## 多会话并行纪律
 - 本仓库可能同时有多个会话在工作（Claude Code 与 Codex 都算）。**第二个及之后的会话改代码必须用 `git worktree` 隔离**，禁止共享同一 checkout 写代码。
 - **worktree 一律建在仓库内 `.worktrees/<名字>`**（已 gitignore），禁止 `git worktree add ../…` 落到同级目录：OS 按「子目录归属」把仓库内子目录解析到本项目，同级目录解析不到。用完 `git worktree remove <路径>` 再 `git worktree prune`。
 - 确需在主 checkout 操作：动手前 `git branch --show-current`，切分支前 `git log --oneline -3`——共享 checkout 切分支会带走别人未察觉的提交（实录见 docs/architecture.md 附录）。
-- 提交前跑 `bash scripts/check_invariants.sh`（红线条目以脚本输出为准）。本机全量测试用 `python3 -m pytest tests/ -n auto --dist loadfile`：worker 数不写死，`-n auto` 只是上限，实际并发由本机 testlock 按负载动态分配。CI：私有仓推送只跑轻量检查，完整矩阵在公开仓发版推送、`ci/**` 分支与 PR 上跑，测试并发按机器核数；偶发失败在本机或远程测试机复现，不靠反复推 CI。
+- 提交前跑 `bash scripts/check_invariants.sh`（红线条目以脚本输出为准）。本机全量测试用 `python3 -m pytest tests/ -n auto --dist loadfile`：worker 数不写死，`-n auto` 只是上限。CI：私有仓推送只跑轻量检查，完整矩阵在公开仓发版推送、`ci/**` 分支与 PR 上跑，测试并发按机器核数；偶发失败在本机或远程测试机复现，不靠反复推 CI。
 
 ## 刻意决策 — 禁止悄悄回退
 以下设计**看着反常但全是故意的**（各有血泪史或机检背书），发现"可以修好"的冲动时先停手：

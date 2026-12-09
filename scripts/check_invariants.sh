@@ -921,8 +921,8 @@ fi
 # ── I30: 宿主/数据目录路径只许在 hook_core.py 拼写（事故: 2026-10-22 外部工具把 Claude 配置目录
 #        整体搬走，库离家、MCP 落错配置、orphan 误报；任务 5160c89c / b7d973fd）。
 #        规格见 docs/config-dir-compat-design.md §8，实现在 scripts/check_data_paths.py：
-#        src/aiteam、plugin、scripts 的 *.py 与 install.py，plugin 的命令与技能 Markdown，
-#        scripts/*.sh；三份 hook_core.py 是允许名单（各自命中数相等且每份不超过 5 行）。
+#        src/aiteam、plugin、scripts 的 *.py 与 install.py，plugin 的命令与技能 Markdown、本仓库项目级技能
+#        （.claude/skills）的 Markdown，scripts/*.sh；三份 hook_core.py 是允许名单（各自命中数相等且每份不超过 5 行）。
 #        直接读 CODEX_HOME / CLAUDE_CONFIG_DIR / AITEAM_DATA_DIR 也算一次（任务 f0c5a056）。
 #        名单外命中数是棘轮：大于 I30_MAX 判红，小于则警告并要求把 I30_MAX 降到实际数，
 #        等于才绿；每批合入时降，全部改完后为 0。扫描范围缺失或路径段文件缺失判红。──

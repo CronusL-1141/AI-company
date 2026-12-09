@@ -11,8 +11,9 @@ title preview, the entry) runs in the frozen worktree, after checking that it an
 local tag are still the frozen objects.
 
 Two rules are defined once and cited by the steps: what goes public (step 5, rescanned
-before the push) and who runs what (the table at the top: every write to GitHub is the
-user's).
+before the push) and who runs what (the table at the top, transcribed from the authorization
+registry with each entry's id: the release's writes to GitHub are the user's; the private
+repository's ci/** branch and the local update are the Leader's).
 """
 
 import os
@@ -26,7 +27,7 @@ import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
-SKILL = ROOT / "plugin" / "skills" / "os-release" / "SKILL.md"
+SKILL = ROOT / ".claude" / "skills" / "os-release" / "SKILL.md"
 WORKFLOWS = ROOT / ".github" / "workflows"
 SCRIPT = 'python3 "$WT/scripts/release_notes.py"'
 # The worktree is still the frozen commit, unchanged (a git error fails it too), and the
@@ -45,9 +46,15 @@ PUSHES = [
 ]
 REMOTE_CHECK = ('for remote in origin public; do git ls-remote "$remote" refs/heads/master '
                 '"refs/tags/v<x.y.z>" "refs/tags/v<x.y.z>^{}"; done')
-# Every action that writes to GitHub, and the one that writes the user's folders.
-USER_ONLY = re.compile(r"git push|gh release (?:create|edit)|gh run rerun|gh workflow run|install\.py --update")
+# The writes to GitHub that stay the user's: every push but the private repository's ci/** branch,
+# the Release entry, reruns. The ci/** push and the local update are the Leader's (registry
+# f80b123c, b93b0fef).
+USER_ONLY = re.compile(r'git push (?!origin "\$\{SHA\}:refs/heads/ci/)|gh release (?:create|edit)|gh run rerun'
+                       r"|gh workflow run")
 USER_BLOCK = "# 由用户执行（见执行分工）"
+LEADER_BLOCK = "# Leader 执行（见执行分工）"
+# The registry entries the table transcribes (task cd7928c5).
+REGISTRY = ("cd7928c5", "5166c8c0", "459d1d27", "f80b123c", "e0a26315", "a5fec509", "b93b0fef")
 
 
 def _section(step: str) -> str:
@@ -121,16 +128,27 @@ def test_the_rescan_before_the_push_covers_merges_and_the_frozen_tag_message():
     assert 'git cat-file tag "$TAG"' in rescan
 
 
-# ── rule two: every write to GitHub is the user's ──────────────────────
+# ── rule two: who runs what, as the registry says ──────────────────────
 
 
-def test_every_write_to_github_in_steps_7b_to_12_is_marked_as_the_users():
-    """A bash block that holds one opens with the user marker; a prose line or table row
-    that names one says it is the user's. Step 12, the closing reconciliation, only reads."""
+def test_who_runs_what_is_transcribed_from_the_registry_with_its_ids():
+    """The table only retells the authorization registry, each line with the entry it cites,
+    so a change of who may do what is made once, in the registry (ruling of 2026-12-08, item 12)."""
+    section = re.search(r"^## 执行分工.*?(?=^---)", SKILL.read_text(encoding="utf-8"), re.M | re.S).group(0)
+    assert [entry for entry in REGISTRY if entry not in section] == []
+    assert "凡是会写 GitHub 的动作，一律由用户执行" not in section
+
+
+def test_every_write_in_steps_7b_to_12_is_marked_with_who_runs_it():
+    """A bash block that holds a write the user keeps opens with the user marker, the ci/**
+    push opens with the Leader marker; a prose line or table row that names a user's write says
+    so. Step 12, the closing reconciliation, only reads."""
     for step in ("7b", "8", "9", "10", "11", "12"):
         for block in _blocks(step):
             if USER_ONLY.search(block):
                 assert block.startswith(USER_BLOCK + "\n"), (step, block)
+            if CI_PUSH in block:
+                assert block.startswith(LEADER_BLOCK + "\n"), (step, block)
         prose = re.sub(r"```.*?```", "", _section(step), flags=re.S)
         for line in prose.splitlines():
             if USER_ONLY.search(line):

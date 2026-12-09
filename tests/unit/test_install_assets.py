@@ -86,6 +86,16 @@ def _isolating_templates(folder: Path) -> list[str]:
     return [name for name, meta in parsed.items() if "isolation" in meta]
 
 
+def _committed_versions(source: str):
+    """Every committed version of ``source`` (path in this repository), newest first, from its history."""
+    log = subprocess.run(["git", "-C", str(REPO_ROOT), "log", "--format=%H", "--", source],
+                         capture_output=True, text=True)
+    for commit in log.stdout.split() if log.returncode == 0 else ():
+        shown = subprocess.run(["git", "-C", str(REPO_ROOT), "show", f"{commit}:{source}"], capture_output=True)
+        if shown.returncode == 0:
+            yield shown.stdout
+
+
 def _ledger_version(relative: str) -> bytes:
     """Bytes the asset ledger records for ``relative`` (path under the config folder) that the tree no longer ships.
 
@@ -95,12 +105,9 @@ def _ledger_version(relative: str) -> bytes:
     source = f"plugin/{relative}"
     current = (REPO_ROOT / source).read_bytes() if (REPO_ROOT / source).is_file() else None
     recorded = ledgers.load(ASSET_LEDGER).versions(relative)
-    log = subprocess.run(["git", "-C", str(REPO_ROOT), "log", "--format=%H", "--", source],
-                         capture_output=True, text=True)
-    for commit in log.stdout.split() if log.returncode == 0 else ():
-        shown = subprocess.run(["git", "-C", str(REPO_ROOT), "show", f"{commit}:{source}"], capture_output=True)
-        if shown.returncode == 0 and shown.stdout != current and ledgers.content_sha256(shown.stdout) in recorded:
-            return shown.stdout
+    for data in _committed_versions(source):
+        if data != current and ledgers.content_sha256(data) in recorded:
+            return data
     pytest.skip(f"no older ledger version of {source} in this clone's history")
 
 
@@ -150,7 +157,7 @@ class TestCopySkills:
         Replaces "update overwrites whatever is there": bytes the ledger never saw are the user's.
         """
         config = fake_home / ".claude"
-        stale, edited = "skills/os-release/SKILL.md", "skills/meeting-facilitate/SKILL.md"
+        stale, edited = "skills/os-workflow/SKILL.md", "skills/meeting-facilitate/SKILL.md"
         _seed(config, {stale: _ledger_version(stale), edited: USERS_BYTES})
 
         install_mod.copy_skills(REPO_ROOT, overwrite=True)
@@ -158,6 +165,32 @@ class TestCopySkills:
         assert (config / stale).read_bytes() == (REPO_ROOT / "plugin" / stale).read_bytes()
         assert (config / edited).read_bytes() == USERS_BYTES
         assert f"[KEEP] {config / edited}:" in capsys.readouterr().out
+
+    def test_update_retires_the_release_checklist_only_in_the_bytes_the_os_shipped(self, install_mod, fake_home,
+                                                                                  capsys):
+        """The release checklist left the plugin for this repository's .claude/skills (ruling of 2026-12-08, item 2).
+
+        An update over a release that installed it removes the copy that still holds the bytes
+        the OS shipped, with the skill folder it empties; an edited copy is the user's and stays,
+        named. The shipped bytes come from git history, not from the ledger under test.
+        """
+        config = fake_home / ".claude"
+        installed = config / "skills" / "os-release" / "SKILL.md"
+        shipped = next(_committed_versions("plugin/skills/os-release/SKILL.md"), None)
+        if shipped is None:
+            pytest.skip("no committed version of the release checklist in this clone's history")
+        _seed(config, {"skills/os-release/SKILL.md": shipped})
+
+        install_mod.copy_skills(REPO_ROOT, overwrite=True)
+
+        assert not installed.parent.exists(), "the checklist in the OS's bytes survived the update"
+
+        _seed(config, {"skills/os-release/SKILL.md": USERS_BYTES})
+        capsys.readouterr()
+        install_mod.copy_skills(REPO_ROOT, overwrite=True)
+
+        assert installed.read_bytes() == USERS_BYTES
+        assert f"[KEEP] {installed}:" in capsys.readouterr().out
 
 
 # ---------------------------------------------------------------------------

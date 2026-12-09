@@ -86,6 +86,7 @@ def _files(root: Path) -> list[Path]:
     files.append(root / "install.py")
     files += sorted((root / "plugin" / "commands").glob("*.md"))
     files += sorted((root / "plugin" / "skills").rglob("*.md"))
+    files += sorted((root / ".claude" / "skills").rglob("*.md"))  # this repository's own skills
     files += sorted((root / "scripts").glob("*.sh"))
     return [path for path in files if "__pycache__" not in path.parts and path.is_file()]
 

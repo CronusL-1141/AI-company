@@ -21,5 +21,5 @@ description: 介绍 AI Team OS 能做什么，并按实际安装情况列出可�
   和 `/loop` 建议不在启动简报里，在一段上下文里第一次派工时由 hook 提示一次；`/loop` 每轮做什么写在安装目录的
   `loop.md`；全部规则可从 `GET /api/system/rules` 取。
 - Dashboard 与 API **同端口**，端口在 OS 数据目录的 `api_port.txt`（`aiteam paths` 可查数据目录）。
-- 发版走技能 `/os-release`；跨 harness 给另一个 AI 留言走 `/os-channel`；开会走
-  `/os-meeting` 与技能 meeting-facilitate；给 OS 维护者报 bug 或提建议走 `/os-feedback`。
+- 跨 harness 给另一个 AI 留言走 `/os-channel`；开会走 `/os-meeting` 与技能 meeting-facilitate；
+  给 OS 维护者报 bug 或提建议走 `/os-feedback`。

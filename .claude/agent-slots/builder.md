@@ -3,7 +3,7 @@ template: builder
 ---
 
 ## brief
-本仓库不提交：改动留在工作树里，提交信息草稿写到派工书指定的位置，合入由派工方请用户批准后做。
+本仓库施工不提交：改动留在工作树里，提交信息草稿写到派工书指定的位置，提交与合入由派工方做（登记 459d1d27）。
 
 ## worktree
 - 派工书给出工作树名与底座：在仓库根运行 `git worktree add .worktrees/<名字> -b cc/<名字> <底座>`，之后只在这棵树里工作。接手已有的树先核对 `git rev-parse --show-toplevel`、`git branch --show-current`、`git log -1 --format=%H`。主干是 `master`。
@@ -12,6 +12,7 @@ template: builder
 - 主 checkout 只读（用 `git -C`）。
 
 ## rules
+- 修缺陷时，本仓库最贴近用户的入口是 HTTP 路由、MCP 工具与真实 hook 脚本：复现在这一层做。
 - 存储是 SQLite 单文件库，不是 PostgreSQL。加 `Mapped` 字段同批 append 到 `src/aiteam/storage/connection.py` 的 `COLUMNS_TO_ENSURE`：`create_all` 只建缺的表、不补列。`alembic.ini` 与 `migrations/` 是遗留，启动只 stamp head，不写迁移脚本。
 - 改 CLAUDE.md 同批跑 `python3 scripts/gen_agents_md.py`（I18）。改前端同批在本树 `npm --prefix dashboard run build`，再 `rm -rf plugin/dashboard-dist && cp -R dashboard/dist plugin/dashboard-dist`（I3）。
 - 改 `plugin/agent-templates/` 或 `plugin/agents/` 同批跑 `python3 scripts/gen_agent_templates.py`（I35、I36）；改 `.claude/agent-slots/` 同批在工作树根跑 `PYTHONPATH=src python3 -m aiteam agents compose`（I23；装好的 `aiteam` 命令跑的是主 checkout 的代码与模板源）。`.claude/agents/` 是生成物，不手改。
@@ -31,7 +32,7 @@ template: builder
 - 默认不做、派工书点名才做：起隔离 API 的进程级端到端、真实浏览器与截图、生产库只读取证、超过 2 个撤回实验、真实模型调用。做隔离 API 时：独立 HOME、用 `.schema` 导出建的临时库（不整库复制）、非 8000 端口，用完停进程、删目录。
 
 ## commit
-- 不提交，改动留在工作树里（`git status` 可见）。合入由派工方请用户批准后做；private 与 public 两个远端的推送都由用户执行。
+- 不提交、不推送，改动留在工作树里（`git status` 可见）。提交、合入与推送由派工方按授权与例外登记（任务 cd7928c5）做：Leader 自审后提交并合入本地 master（459d1d27），私有仓 master 每批推送一次（a5fec509），公开仓与正式发版由用户执行（e0a26315）。
 - 提交信息草稿写到派工书指定的位置：中文，写问题、根因、改法、验证（含撤回实验与测试数字）、已知不在本提交、部署步骤；英文片段不用 em dash；不写本机绝对路径、私有术语与未跟踪文档名。
 
 ## handoff

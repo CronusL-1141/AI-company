@@ -16,22 +16,20 @@ description: 发布 AI Team OS 新版本的完整清单——预检与本机安�
 
 ## 执行分工（硬约束：发布流水线必须可中断）
 
-**凡是会写 GitHub 的动作，一律由用户执行**：分支与 tag 的 push、Release 条目的 create 与
-edit（含 `--latest`）、重跑 Release workflow、重跑 CI。Leader 只做只读核对和本机动作：本地
-commit 与打 tag（先经用户批准）、发版后重启本机 API。`python3 install.py --update` 写用户目录，
-同样由用户执行。下文各步凡涉及这些动作都按这一条办，写作「见执行分工」。
+谁执行哪一步以任务墙「授权与例外登记」（任务 cd7928c5）为准。本节只转述，括号里是登记 id；登记改了，
+以登记为准。下文各步凡涉及用户执行或经授权由 Leader 执行的写操作，写作「见执行分工」。
 
 | 步骤 | 谁执行 |
 | --- | --- |
-| 1–6 准备与校验 | Leader 全权 |
-| 7 commit · 8 tag（都在本地） | Leader 执行，但**先把 `git diff --stat` 与拟好的 message 交用户批准** |
-| 7b 远程测试机全量；含无法撤销的改动时加跑 `ci/**` 完整矩阵 | 全量与核对 CI 结论由 Leader 做；`ci/**` 分支的推送**用户执行** |
-| 9 推送前覆核 · 双仓推送 | 覆核由 Leader 做；推送**用户执行**，Leader 只把命令准备好打印出来 |
-| 10 Release 条目 | 公开仓的 Release workflow 收到 tag 自动建；Leader 只读核对；create、edit、`--latest`、重跑 workflow **用户执行** |
-| 11 事后核对 | Leader 只读核对公开仓 CI（红了当场建补丁版本任务）、重启本机 API；重跑 CI 与 `install.py --update` **用户执行** |
+| 1–6 准备与校验 | Leader 全权（5166c8c0） |
+| 7 commit · 8 tag（都在本地） | Leader 执行，但**先把 `git diff --stat` 与拟好的 message 交用户批准**：自审后提交合入（459d1d27）不含 tag 与正式发版 |
+| 7b 远程测试机全量；含无法撤销的改动时加跑 `ci/**` 完整矩阵 | 全量与核对 CI 结论由 Leader 做（5166c8c0）；私有仓 `ci/**` 分支的推送与删除由 Leader 执行，不强推（f80b123c） |
+| 9 推送前覆核 · 双仓推送 | 覆核由 Leader 做；发版推送（两个远端的 master 与 tag）**用户执行**，Leader 只把命令准备好打印出来（e0a26315；私有仓 master 的日常推送 a5fec509 不含发版） |
+| 10 Release 条目 | 公开仓的 Release workflow 收到 tag 自动建；Leader 只读核对；create、edit、`--latest`、重跑 workflow **用户执行**（e0a26315） |
+| 11 事后核对 | Leader 只读核对公开仓 CI（红了当场建补丁版本任务）、重启本机 API（5166c8c0）、在主 checkout 跑 `install.py --update`（b93b0fef）；重跑公开仓 CI **用户执行**（e0a26315） |
 | 12 收尾对账 | Leader 只读列出；要写的按授权与例外登记另做 |
 
-不要代替用户 push / publish，也不要在未批准前 commit。
+不要代替用户推送发版或 publish，也不要在批准前做发版提交、打 tag。
 
 ---
 
@@ -335,7 +333,7 @@ commit 之后立刻**冻结它的 SHA**：`git rev-parse HEAD` 取完整 40 位�
 推送见执行分工：
 
 ```bash
-# 由用户执行（见执行分工）
+# Leader 执行（见执行分工）
 SHA=<第 7 步冻结的完整 SHA>
 git push origin "${SHA}:refs/heads/ci/v<x.y.z>"
 ```
@@ -592,9 +590,8 @@ gh run download <run-id> -R "$REPO" -p 'junit-load-sensitive-*' -D <空目录>  
 `hooks/ai-team-os/` 与 `skills`、`agents`、`commands` 下的副本仍是上一版（2026-09-23 实录：5 个文件落后
 一个版本，其中两份 hook、三份技能）。
 
-1. 请用户在**主 checkout、master 分支**上跑 `python3 install.py --update`（装机面的来源是
-   跑它的那棵树；先 `git -C <主 checkout> branch --show-current` 确认）。这一步写用户目录，
-   由用户执行。
+1. Leader 在**主 checkout、master 分支**上跑 `python3 install.py --update`（装机面的来源是
+   跑它的那棵树；先 `git -C <主 checkout> branch --show-current` 确认），见执行分工。
 2. 只读核对：调 `notice_list(status="active")`（会先重跑检测），
    结果里不应有 `installed_copy_stale` 开头的 key；或调 `os_config_change("sync_installed_copies")`
    看预览是否为 `nothing_to_do`（只预览，不应用）。仍有落后副本时把预览原样给用户看，

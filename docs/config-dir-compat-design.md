@@ -304,7 +304,7 @@ codex_home(self_locate=False) -> Path
 #        库离家、MCP 落错配置、orphan 误报；任务 5160c89c / b7d973fd）──
 ```
 
-- **扫描范围**：`src/aiteam`、`plugin`、`scripts`、`install.py` 的 `*.py`；`plugin/commands/*.md`、`plugin/skills/**/*.md`；`scripts/*.sh`。不扫 `tests/`（判据与对照实现）、`docs/`、README、CHANGELOG。
+- **扫描范围**：`src/aiteam`、`plugin`、`scripts`、`install.py` 的 `*.py`；`plugin/commands/*.md`、`plugin/skills/**/*.md`、本仓库项目级技能 `.claude/skills/**/*.md`；`scripts/*.sh`。不扫 `tests/`（判据与对照实现）、`docs/`、README、CHANGELOG。
 - **模式**（任一命中即计 1 行）：`Path.home() / ".claude"`、`expanduser("~/.claude`、`"~/.claude/`、`.claude.json`、`expanduser("~"), ".claude"`、`Path.home() / ".codex"`、`expanduser("~/.codex`、`"~/.codex`、`".aiteam"`、`$HOME/.claude`、`~/.aiteam`。注释与文案一并计入（文案本来就要改，棘轮负责过渡）。
 - **允许名单**：`plugin/hooks/hook_core.py`、`src/aiteam/hooks/hook_core.py`、`plugin/harness/codex/hooks/hook_core.py`，三份各自的命中数必须相等（I1 已保证字节相等，这里是防扫描器失效的交叉校验），且每份 ≤ 4 行（`LEGACY_DATA_DIR`、`DEFAULT_DATA_DIR`、`~/.claude`、`~/.codex` 四个常量）。
 - **棘轮**：脚本内 `I30_MAX=<n>`；名单外命中数 > n → 红；< n → warn「把 I30_MAX 降到 <实际数>」（防止棘轮只升不降而失效）；= n → 绿。第 0 批写入 n = 当前计数（约 220，含注释、Markdown 与 sh），每批合入时降，第 4 批后 n = 0。
