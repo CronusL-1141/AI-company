@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
-  "version": "openai-2026-12-09",
+  "version": "openai-2026-12-09.2",
   "currency": "USD",
-  "verified_at": "2026-12-09T08:22:22Z",
+  "verified_at": "2026-12-09T11:48:06Z",
   "records": [
     {
       "model": "gpt-6-astra",
@@ -282,16 +282,16 @@
       "min_input_tokens": 0,
       "max_input_tokens": 272000,
       "rates": {
-        "input": "4.00",
-        "cached_input": "0.40",
-        "cache_write": "5.00",
-        "output": "20.00"
+        "input": "5.00",
+        "cached_input": "0.50",
+        "cache_write": "6.25",
+        "output": "30.00"
       },
       "source_url": "https://developers.openai.com/api/docs/pricing",
       "effective_from": null,
       "effective_until": null,
-      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。 官方优惠价承诺至少持续至 2026-11-21，该日期不是已确认终止日。",
-      "verified_at": "2026-09-14T04:55:51Z"
+      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。 官方优惠价已于 2026-11-30 结束，本条为 2026-12-01 起的原价（list 价）。",
+      "verified_at": "2026-12-09T11:48:06Z"
     },
     {
       "model": "gpt-5.6-sol",
@@ -299,16 +299,16 @@
       "min_input_tokens": 272001,
       "max_input_tokens": 922000,
       "rates": {
-        "input": "8.00",
-        "cached_input": "0.80",
-        "cache_write": "10.00",
-        "output": "30.00"
+        "input": "10.00",
+        "cached_input": "1.00",
+        "cache_write": "12.50",
+        "output": "45.00"
       },
       "source_url": "https://developers.openai.com/api/docs/pricing",
       "effective_from": null,
       "effective_until": null,
-      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。 官方优惠价承诺至少持续至 2026-11-21，该日期不是已确认终止日。",
-      "verified_at": "2026-09-14T04:55:51Z"
+      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。 官方优惠价已于 2026-11-30 结束，本条为 2026-12-01 起的原价（list 价）。",
+      "verified_at": "2026-12-09T11:48:06Z"
     },
     {
       "model": "gpt-5.6-sol",
@@ -316,33 +316,33 @@
       "min_input_tokens": 0,
       "max_input_tokens": 272000,
       "rates": {
-        "input": "8.00",
-        "cached_input": "0.80",
-        "cache_write": "10.00",
-        "output": "40.00"
-      },
-      "source_url": "https://developers.openai.com/api/docs/pricing",
-      "effective_from": null,
-      "effective_until": null,
-      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。 官方优惠价承诺至少持续至 2026-11-21，该日期不是已确认终止日。",
-      "verified_at": "2026-09-14T04:55:51Z"
-    },
-    {
-      "model": "gpt-5.6-sol",
-      "tier": "fast",
-      "min_input_tokens": 272001,
-      "max_input_tokens": 922000,
-      "rates": {
-        "input": "16.00",
-        "cached_input": "1.60",
-        "cache_write": "20.00",
+        "input": "10.00",
+        "cached_input": "1.00",
+        "cache_write": "12.50",
         "output": "60.00"
       },
       "source_url": "https://developers.openai.com/api/docs/pricing",
       "effective_from": null,
       "effective_until": null,
-      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。 官方优惠价承诺至少持续至 2026-11-21，该日期不是已确认终止日。",
-      "verified_at": "2026-09-14T04:55:51Z"
+      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。 官方优惠价已于 2026-11-30 结束，本条为 2026-12-01 起的原价（list 价）。",
+      "verified_at": "2026-12-09T11:48:06Z"
+    },
+    {
+      "model": "gpt-5.6-sol",
+      "tier": "fast",
+      "min_input_tokens": 272001,
+      "max_input_tokens": 922000,
+      "rates": {
+        "input": "20.00",
+        "cached_input": "2.00",
+        "cache_write": "25.00",
+        "output": "90.00"
+      },
+      "source_url": "https://developers.openai.com/api/docs/pricing",
+      "effective_from": null,
+      "effective_until": null,
+      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。 官方优惠价已于 2026-11-30 结束，本条为 2026-12-01 起的原价（list 价）。",
+      "verified_at": "2026-12-09T11:48:06Z"
     },
     {
       "model": "gpt-5.6-sol",
@@ -350,16 +350,16 @@
       "min_input_tokens": 0,
       "max_input_tokens": 272000,
       "rates": {
-        "input": "2.00",
-        "cached_input": "0.20",
-        "cache_write": "2.50",
-        "output": "10.00"
+        "input": "2.50",
+        "cached_input": "0.25",
+        "cache_write": "3.125",
+        "output": "15.00"
       },
       "source_url": "https://developers.openai.com/api/docs/pricing",
       "effective_from": null,
       "effective_until": null,
-      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。 官方优惠价承诺至少持续至 2026-11-21，该日期不是已确认终止日。",
-      "verified_at": "2026-09-14T04:55:51Z"
+      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。 官方优惠价已于 2026-11-30 结束，本条为 2026-12-01 起的原价（list 价）。",
+      "verified_at": "2026-12-09T11:48:06Z"
     },
     {
       "model": "gpt-5.6-sol",
@@ -367,16 +367,16 @@
       "min_input_tokens": 272001,
       "max_input_tokens": 922000,
       "rates": {
-        "input": "4.00",
-        "cached_input": "0.40",
-        "cache_write": "5.00",
-        "output": "15.00"
+        "input": "5.00",
+        "cached_input": "0.50",
+        "cache_write": "6.25",
+        "output": "22.50"
       },
       "source_url": "https://developers.openai.com/api/docs/pricing",
       "effective_from": null,
       "effective_until": null,
-      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。 官方优惠价承诺至少持续至 2026-11-21，该日期不是已确认终止日。",
-      "verified_at": "2026-09-14T04:55:51Z"
+      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。 官方优惠价已于 2026-11-30 结束，本条为 2026-12-01 起的原价（list 价）。",
+      "verified_at": "2026-12-09T11:48:06Z"
     },
     {
       "model": "gpt-5.6-sol",
@@ -384,16 +384,16 @@
       "min_input_tokens": 0,
       "max_input_tokens": 272000,
       "rates": {
-        "input": "2.00",
-        "cached_input": "0.20",
-        "cache_write": "2.50",
-        "output": "10.00"
+        "input": "2.50",
+        "cached_input": "0.25",
+        "cache_write": "3.125",
+        "output": "15.00"
       },
       "source_url": "https://developers.openai.com/api/docs/pricing",
       "effective_from": null,
       "effective_until": null,
-      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。 官方优惠价承诺至少持续至 2026-11-21，该日期不是已确认终止日。",
-      "verified_at": "2026-09-14T04:55:51Z"
+      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。 官方优惠价已于 2026-11-30 结束，本条为 2026-12-01 起的原价（list 价）。",
+      "verified_at": "2026-12-09T11:48:06Z"
     },
     {
       "model": "gpt-5.6-sol",
@@ -401,16 +401,16 @@
       "min_input_tokens": 272001,
       "max_input_tokens": 922000,
       "rates": {
-        "input": "4.00",
-        "cached_input": "0.40",
-        "cache_write": "5.00",
-        "output": "15.00"
+        "input": "5.00",
+        "cached_input": "0.50",
+        "cache_write": "6.25",
+        "output": "22.50"
       },
       "source_url": "https://developers.openai.com/api/docs/pricing",
       "effective_from": null,
       "effective_until": null,
-      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。 官方优惠价承诺至少持续至 2026-11-21，该日期不是已确认终止日。",
-      "verified_at": "2026-09-14T04:55:51Z"
+      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。 官方优惠价已于 2026-11-30 结束，本条为 2026-12-01 起的原价（list 价）。",
+      "verified_at": "2026-12-09T11:48:06Z"
     },
     {
       "model": "gpt-5.6-terra",

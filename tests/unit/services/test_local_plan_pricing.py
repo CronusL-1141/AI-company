@@ -145,8 +145,9 @@ async def test_mixed_models_cache_and_one_percent_predict_dollars_after_reopen(p
     priced.percent += 1
     current = await save(priced)
     main = [p for p in current if p.limit_id == "codex"]
-    # Two short requests must not be merged into one long-context request.
-    assert all(p.activity_usd == Decimal("1.111") for p in main)
+    # Two short requests must not be merged into one long-context request. Packaged Standard
+    # short rates: 0.65 for the first; 0.58625 for the second at its list price (since openai-2026-12-09.2).
+    assert all(p.activity_usd == Decimal("1.23625") for p in main)
     assert len(main[0].pricing.entries) == 2
     assert all(item.rate_record.max_input_tokens == 272000 for item in main[0].pricing.quotes[0].items)
     await engine_pool.get_engine(priced.url).dispose()
@@ -154,7 +155,7 @@ async def test_mixed_models_cache_and_one_percent_predict_dollars_after_reopen(p
     history = await reopened.list_plan_price_snapshots(KEY)
     estimates = estimate_pricing_plan_capacity(history, now=priced.now)
     main_estimates = [p for p in estimates if p.limit_id == "codex"]
-    assert all(p.estimated_total_usd == Decimal("111.1") for p in main_estimates)
+    assert all(p.estimated_total_usd == Decimal("123.625") for p in main_estimates)
     assert all(p.used_percent == 21 for p in main_estimates)
     assert all(p.status == "estimated" for p in main_estimates)
     # Separate Spark quota cannot use the main account's dollar counter.

@@ -3,7 +3,8 @@
 本目录是截至 **2026-09-14 04:55:51 UTC** 核验的 OpenAI 官方公开 API 费率快照；**2026-10-12 06:50 UTC** 补入 gpt-6.1-sol，只核验了该模型的 8 条记录，其余记录仍是 09-14 的核验结果（各记录自带 `verified_at`）。
 **2026-10-22** 新增 GPT-6 Astra 与 GPT-6.1 Sol 的 4 条 Ultrafast 短/长上下文记录，同时逐项重核这两款模型既有 Standard/Fast/Flex/Batch 短长费率，与当前官方表一致，更新其核验时间；其他模型核验时间保持原值。
 **2026-12-09** 新增 GPT-6.2 Astra 与 GPT-6.2 Sol 的 16 条记录（Standard/Fast/Ultrafast/Batch 各分短、长上下文），核验时间 2026-12-09 08:22:22 UTC。数字取自官方定价表的 Markdown 版（页面地址加 `.md`），再与两款模型页的倍率说明、定价页 HTML 中的数字交叉核对；与两款模型上线当天（2026-11-17）的官方页面存档逐行比对，价格自上线以来未变。用 `aiteam pricing supplement` 合入，其他记录及其核验时间不变。
-`openai_pricing.json` 的版本为 `openai-2026-12-09`，涵盖 23 个有公开费率的模型、108 条模型/档位/输入区间记录、10 个有官方依据的精确别名，以及 1 个明确未价模型。
+**2026-12-09 11:48:06 UTC** 把 GPT-5.6 Sol 的 8 条记录（Standard/Fast/Flex/Batch 各分短、长上下文）从优惠价改为原价（list 价）：官方优惠已于 2026-11-30 结束，2026-12-01 起恢复原价。8 条逐条对照官方定价表的 Markdown 版，核验时间即该次读取的时刻；Standard 短上下文四项与长上下文倍率（输入 2 倍、输出 1.5 倍）另与该模型页（11:59:41 UTC 读取）核对一致。用 `aiteam pricing supplement` 合入，其他记录及其核验时间不变。目录按更新时间计价：换目录前已存的采样保留当时的价格，不重算（维护者 2026-12-09 裁定，任务 79ba5f70）。
+`openai_pricing.json` 的版本为 `openai-2026-12-09.2`，涵盖 23 个有公开费率的模型、108 条模型/档位/输入区间记录、10 个有官方依据的精确别名，以及 1 个明确未价模型。
 
 ## 金额口径
 
@@ -43,7 +44,7 @@ GPT-6 Astra Fast 不适用于 EU 数据驻留，GPT-6.2 Ultrafast 只支持 US �
 | [gpt-6.2-sol](https://developers.openai.com/api/docs/models/gpt-6.2-sol) | 2.00 / 0.10 / 2.50 / 10.00 | standard / fast / ultrafast / batch |
 | [gpt-6-astra](https://developers.openai.com/api/docs/models/gpt-6-astra) | 10.00 / 1.00 / 12.50 / 50.00 | standard / fast / ultrafast / flex / batch |
 | [gpt-6.1-sol](https://developers.openai.com/api/docs/models/gpt-6.1-sol) | 2.00 / 0.10 / 2.50 / 10.00 | standard / fast / ultrafast / flex / batch |
-| [gpt-5.6-sol](https://developers.openai.com/api/docs/models/gpt-5.6-sol) | 4.00 / 0.40 / 5.00 / 20.00 | standard / fast / flex / batch |
+| [gpt-5.6-sol](https://developers.openai.com/api/docs/models/gpt-5.6-sol) | 5.00 / 0.50 / 6.25 / 30.00 | standard / fast / flex / batch |
 | [gpt-5.6-terra](https://developers.openai.com/api/docs/models/gpt-5.6-terra) | 2.00 / 0.20 / 2.50 / 12.00 | standard / fast / flex / batch |
 | [gpt-5.6-luna](https://developers.openai.com/api/docs/models/gpt-5.6-luna) | 0.20 / 0.02 / 0.25 / 1.20 | standard / fast / flex / batch |
 | [gpt-5.5](https://developers.openai.com/api/docs/models/gpt-5.5) | 5.00 / 0.50 / 5.00 / 30.00 | standard / fast / flex / batch |
@@ -63,10 +64,7 @@ GPT-6 Astra Fast 不适用于 EU 数据驻留，GPT-6.2 Ultrafast 只支持 US �
 | [gpt-5-codex](https://developers.openai.com/api/docs/models/gpt-5-codex) | 1.25 / 0.125 / 1.25 / 10 | standard |
 | [codex-mini-latest](https://developers.openai.com/api/docs/models/codex-mini-latest) | 1.5 / 0.375 / 1.5 / 6 | standard |
 
-两处保留官网原始精度和限定：
-
-- GPT-5.4 Batch/Flex 短上下文 `cached_input` 为官网显示的 `0.13`，未改为推算的 `0.125`。
-- GPT-5.6 Sol 的 8 条记录仍是优惠价（上表的 4.00 / 0.40 / 5.00 / 20.00），`effective_until` 仍为 `null`。官方优惠已于 2026-11-30 结束，2026-12-01 起回到 list 价（Standard 短上下文 5.00 / 0.50 / 6.25 / 30.00）。本目录暂不改：报价不看请求发生时间，换成 list 价会把优惠期内的请求也按 list 价算。代价是 2026-12-01 及之后的 GPT-5.6 Sol 请求按优惠价估算，偏低。等目录支持按生效时间分段后再补 list 价，由任务 79ba5f70 跟进。
+GPT-5.4 Batch/Flex 短上下文 `cached_input` 保留官网显示的 `0.13`，未改为推算的 `0.125`。
 
 `gpt-5.6` 路由至 Sol 的别名关系来自 [Sol 模型页](https://developers.openai.com/api/docs/models/gpt-5.6-sol)。
 另外 9 个日期快照别名只采用对应模型页列出的精确字符串；不以任意前缀、日期后缀或模糊模型名匹配费率。
@@ -84,6 +82,7 @@ GPT-6 Astra Fast 不适用于 EU 数据驻留，GPT-6.2 Ultrafast 只支持 US �
 当前价格快照不能自动用于断言过去某次运行当时应付的价格。
 
 GPT-6.2 Astra/Sol 的 4 条 Ultrafast 记录收的是推广价（Standard 的 3 倍），`effective_until` 为 2027-02-28 太平洋时间当天结束；官方没有给出推广起点，`effective_from` 为 `null`。2027-03-01（太平洋时间）起官方改收 6 倍的 list 价。schema v1 同一模型、档位、输入区间只能有一条记录，报价也不按 `effective_until` 切换，所以 list 价没有收录：2027-03-01 之前要发布含 list 价的新目录版本，否则之后的 GPT-6.2 Ultrafast 请求仍按推广价估算，偏低一半。按生效时间分段计价由任务 79ba5f70 跟进。
+
 
 新增或更新时应逐条核对主定价表、模型页、缓存和服务档位规则，保留原记录的核验时间；新的核验时间只标记实际重查过的记录。
 保留已验证十进制价格、明确来源与区间，不根据模型名猜价；未知组合明确报告未覆盖。
