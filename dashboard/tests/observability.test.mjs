@@ -52,7 +52,7 @@ function harness(options = {}) {
       return options.queryResult?.(query) ?? snapshot({ data: [] });
     }),
     useQueryClient: () => ({ invalidateQueries() {} }),
-    useMutation: () => ({ mutate() {}, isPending: false }),
+    useMutation: options.useMutation ?? (() => ({ mutate() {}, isPending: false })),
   };
   const mocks = {
     react: { ...React, useMemo: (fn) => fn(), useCallback: (fn) => fn,
@@ -360,19 +360,39 @@ test('notice cards put badges above the line and an ended snooze shows no deadli
   assert.ok(!html.includes('暂缓至'), html);
 });
 
-test('notice cards offer a snooze and their answer, never a permanent ignore', () => {
+test('notice cards offer Snooze 24h and Done, and Done clears the notice', () => {
+  // No card declines a notice: the unregistered folder (E07) is answered in its
+  // session and is not listed (12-09 ruling), so every kind gets the same answers.
   const card = (key, kind, line) => ({ key, catalog_id: key.split(':')[0], design_number: '', kind,
     status: 'active', snoozed_until: null, user_line: `[AI Team OS] ${line}`, source: 's', host: '',
     first_seen_at: '2026-10-28T01:00:00Z', last_seen_at: '2026-10-28T01:00:00Z', last_delivery: null });
-  const render = (item) => harness({ queryResult: (query) => (query.queryKey[0] === 'notices'
-    ? { data: { items: [item], total: 1 }, isLoading: false } : undefined) })
-    .render('pages/BriefingsPage.tsx', 'BriefingsPage');
+  const label = (props) => [props.children].flat().filter((child) => typeof child === 'string').join('');
+  const render = (item) => {
+    const buttons = [];
+    const h = harness({
+      queryResult: (query) => (query.queryKey[0] === 'notices'
+        ? { data: { items: [item], total: 1 }, isLoading: false } : undefined),
+      // Pressing a button runs the real request the mutation would send.
+      useMutation: ({ mutationFn }) => ({ isPending: false, mutate: (variables) => mutationFn(variables) }),
+      apiFetch: async () => ({}),
+      mocks: { '@/components/ui/button': { Button: (props) => {
+        buttons.push(props);
+        return React.createElement('button', {}, props.children);
+      } } },
+    });
+    return { h, buttons, html: h.render('pages/BriefingsPage.tsx', 'BriefingsPage') };
+  };
   const t = harness().t.notices;
-  const action = render(card('api_version_stale:1:2', 'action', '服务仍在运行 v1'));
-  assert.ok(action.includes(t.snooze24) && action.includes(t.done) && !action.includes(t.skip), action);
-  const decision = render(card('unregistered_dir:/w', 'decision', '此目录未登记为项目'));
-  assert.ok(decision.includes(t.snooze24) && decision.includes(t.skip) && !decision.includes(t.done), decision);
-  for (const html of [action, decision]) assert.ok(!html.includes('>忽略<'), html);
+  for (const [key, kind, line, path] of [
+    ['api_version_stale:1:2', 'action', '服务仍在运行 v1', '/api/notices/api_version_stale:1:2/clear'],
+    ['unregistered_dir:/w', 'decision', '此目录未登记为项目', '/api/notices/unregistered_dir:%2Fw/clear'],
+  ]) {
+    const { h, buttons, html } = render(card(key, kind, line));
+    assert.deepEqual(buttons.map(label), [t.snooze24, t.done], kind);
+    assert.ok(!html.includes('不用') && !html.includes('>忽略<'), html);
+    buttons[1].onClick();
+    assert.deepEqual(h.apiCalls, [path], kind);
+  }
   assert.equal(t.snooze24, '暂缓 24 小时');
 });
 

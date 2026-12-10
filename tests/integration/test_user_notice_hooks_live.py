@@ -819,15 +819,22 @@ def _asked(live: LiveAPI, folder: Path) -> str:
     return _one_key(live.notices(), "unregistered_dir")
 
 
+def _waiting_keys(live: LiveAPI) -> set[str]:
+    """What the Dashboard's pending page lists (the summary counts the same rows)."""
+    return {row["key"] for row in live.client.get("/api/notices", params={"status": "waiting"}).json()["items"]}
+
+
 def test_skip_through_the_tool_closes_the_folder_notice(live, monkeypatch):
     folder = live.tmp_path / "scratch-folder"
     folder.mkdir()
     key = _asked(live, folder)
-    assert live.client.get("/api/notices/summary").json()["notices"] == 1
+    # Asked and answered in the session: open in the ledger, never on the Dashboard (12-09 ruling).
+    assert live.notices()[key]["status"] == "active"
+    assert key not in _waiting_keys(live)
+    assert live.client.get("/api/notices/summary").json()["notices"] == 0
     assert _dismiss_tool(live, monkeypatch)(cwd=str(folder))["notice"] == "dismissed"
     live.restart()
     assert live.notices()[key]["status"] == "dismissed"
-    assert live.client.get("/api/notices/summary").json()["notices"] == 0
 
 
 def test_skip_while_the_api_is_down_arrives_with_the_next_prompt(live, monkeypatch):
@@ -839,7 +846,6 @@ def test_skip_while_the_api_is_down_arrives_with_the_next_prompt(live, monkeypat
     live.start()
     live.prompt_hook("live-skip", folder)
     assert live.notices()[key]["status"] == "dismissed"
-    assert live.client.get("/api/notices/summary").json()["notices"] == 0
 
 
 def test_registering_the_folder_closes_the_notice(live):

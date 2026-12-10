@@ -277,7 +277,7 @@ class Detector(Protocol):
 | `GET /api/notices?status=active\|all&host=&project_id=&language=&fresh=0\|1&limit=&offset=` | Dashboard、`/os-doctor`、`notice_list` | 分页，返回摘要字段：key、catalog_id、kind、color、用户行（按 language 渲染，不带 ANSI）、动作句、状态、首次和最近出现时间、最近一次送达。`fresh=1` 先跑所有检测器 |
 | `GET /api/notices/{key}` | Dashboard 详情 | 完整参数、两种语言的 model_note、送达记录 |
 | `POST /api/notices` | 服务内部与 hook | 按 key 登记或刷新一条：`key`、`catalog_id`、`variant`、`params`、`project_id`、`session_id`、`source` |
-| `POST /api/notices/{key}/dismiss`、`/snooze?hours=`、`/clear` | Dashboard 按钮与 `notice_dismiss` | E07 的 dismiss 转调现有的 `dismiss_project_registration`，写入 `dismissed_projects.json` |
+| `POST /api/notices/{key}/dismiss`、`/snooze?hours=`、`/clear` | Dashboard 按钮（暂缓、已完成）、`notice_dismiss` 与 `dismiss_project_registration` | E07 的 dismiss 同时把目录写入跳过名单 `dismissed_projects.json`，与 `dismiss_project_registration` 用同一个写入函数 |
 
 MCP 工具（加法，参数描述按 I9 要求写）：
 
@@ -389,12 +389,13 @@ def record_local(host: str, kind: str, **fields) -> None: ...
 
 ### 5.10 Dashboard 与 `/os-doctor`（批次 B）
 
-- **全局横幅**（`AppLayout.tsx`）：只显示 kind 为 action 或 decision 的活动事项，一次一条，取最严重、最新的一条，带「暂缓 24 小时」和「查看全部」。
-- **侧栏角标**（`AppSidebar.tsx`）：与总览卡同一口径（`GET /api/notices/summary` 的 `total`）：活动的 action 与 decision 事项数（不含 E08 聚合行与即时行），加上真实待决简报数（排除 `auto:permission-denied` 标签和「Agent denied:」开头的标题），再加结构化 `waiting_on.kind=user` 的未完成任务数（与任务墙等待用户列表复用同一判据，含子任务；旧标签只保留分类用途）。见 §12 #9。
+- **全局横幅**（`AppLayout.tsx`）：只显示等用户处理的活动事项（与下文「提示」页签同一判据，另加 E08 聚合行），一次一条，取最严重、最新的一条，带「暂缓 24 小时」和「查看全部」。
+- **侧栏角标**（`AppSidebar.tsx`）：与总览卡同一口径（`GET /api/notices/summary` 的 `total`）：等用户处理的提示数（与下文「提示」页签同一判据），加上真实待决简报数（排除 `auto:permission-denied` 标签和「Agent denied:」开头的标题），再加结构化 `waiting_on.kind=user` 的未完成任务数（与任务墙等待用户列表复用同一判据，含子任务；旧标签只保留分类用途）。见 §12 #9。
 - **`/briefings` 页改名「待处理」**，分两个页签：
-  - 「提示」：严重度、用户行（按 Dashboard 语言）、动作句、来源、宿主、目录（只对按目录投递的条目，即项目 id 为 `dir:<目录>` 的 E07、E33，接口字段 `folder`，`notice_list` 同样带出）、首次和最近出现时间、送达记录、「暂缓 24 小时」与回答按钮。不再查询或展示「最近拦截」历史分组；即时防护与事件留档保持原机制。列表与角标的提示计数同一口径（`GET /api/notices?status=waiting`，判据只在 `services/notices/waiting.py`）：只列 action 与 decision 事项，不含 E08 聚合行、即时行和暂缓未到期的行；status、done 类（如 E10 频道点名、E09 新版本）是告知，交给助手或在会话里显示，不进待处理（2026-10-28 用户裁定）。回答按钮按 kind 分（同日裁定）：action 是「已完成」（`POST /api/notices/<key>/clear`，标为已解决，检测器或本地行再次命中即复活，没做完的会自己回来）；decision（E07）是「不用」，与提示行里的答法同词（`POST /api/notices/<key>/dismiss`，即不登记此目录、写入跳过名单）。卡片不再提供永久「忽略」。
+  - 「提示」：严重度、用户行（按 Dashboard 语言）、动作句、来源、宿主、目录（只对按目录投递的条目，即项目 id 为 `dir:<目录>` 的条目，接口字段 `folder`；这一页上只有 E33，E07 不列入，`notice_list` 两者都带出）、首次和最近出现时间、送达记录、「暂缓 24 小时」与「已完成」。不再查询或展示「最近拦截」历史分组；即时防护与事件留档保持原机制。列表与角标的提示计数同一口径（`GET /api/notices?status=waiting`，判据只在 `services/notices/waiting.py`）：只列 action 与 decision 事项，不含 E08 聚合行、即时行、在会话里问答的 E07 和暂缓未到期的行，所以目前列入的都是 action；status、done 类（如 E10 频道点名、E09 新版本）是告知，交给助手或在会话里显示，不进待处理（2026-10-28 用户裁定）。「已完成」即 `POST /api/notices/<key>/clear`，标为已解决，检测器或本地行再次命中即复活，没做完的会自己回来（同日裁定）。卡片不再提供永久「忽略」。
+  - **E07 不进待处理**（2026-12-09 维护者裁定，原话「没有被注册的项目提醒不用放到待处理」，任务 6de5c48a；取代 2026-10-28 裁定中 E07 的部分）：10-28 起 E07 作为 decision 列在「提示」页签，卡片的回答按钮是「不用」（`POST /api/notices/<key>/dismiss`，即不登记此目录、写入跳过名单），横幅、角标与总览卡也计入它。现在 E07 只在未登记目录的会话启动（startup、clear）时提示，在那个会话里回答：用户说「注册」，助手调用 `project_create`；说「不用」，调用 `dismiss_project_registration`（经同一个 dismiss 路由置为 dismissed、写入跳过名单）。待处理页、横幅、侧栏角标与总览卡都不计入；`notice_list` 与 `/os-doctor` 照常列出。排除写在 `waiting.py` 的同一判据里；E07 原是待处理里唯一的 decision 条目，卡片的「不用」按钮随之删去。
   - 「决策」：现有简报，默认过滤掉自动生成的权限拒绝项，可以切换显示。
-- **总览卡**「待处理」= 活动的 action 与 decision 事项 + 真实待决简报 + 结构化等待用户的未完成任务，不再把 blocked 任务算作待决。
+- **总览卡**「待处理」= 等用户处理的提示（与角标同一判据）+ 真实待决简报 + 结构化等待用户的未完成任务，不再把 blocked 任务算作待决。
 - 前端改完必须在浏览器里实际打开核对。
 - **`/os-doctor`**：第一步 `os_health_check`；第二步 `GET /api/notices?status=all&fresh=1`，列出每条的状态、上次送达和修复动作（按安装方式给出）。只有在仓库 checkout 里才追加 `check_hook_surface.py` 和 `preflight.sh`。对插件用户不提 install.py。
 
@@ -476,6 +477,7 @@ def record_local(host: str, kind: str, **fields) -> None: ...
 - 类别 decision，黄；宿主 cc、codex；时机 session_start（取数时 source 为 startup 或 clear，resume、compact 与 fork 不出，fork 继承原会话目录，不重复问）；按会话去重；消除：已注册，或用户忽略（走现有的 `dismissed_projects.json`）。
 - 生命周期（批次 D，缺陷 D1）：MCP 工具 `dismiss_project_registration` 写完文件后经 API 把本条置为 dismissed，API 不可达时写一条 `notice_dismiss` 本地记录，下次取数导入；项目创建、root_path 登记或变更、自动登记都清除该 root 及其所有子目录的本条；`/pending`、`/api/notices/summary` 与 `GET /api/notices` 取数时做一次有界清扫（每库每进程 10 分钟最多一次，最多查 200 个目录，IO 在线程里）：目录不存在的清除，`last_seen_at` 超过 7 天的置为 `expired`，只改状态不删。
 - 检测：沿用 session_bootstrap 现有的注册判定，挪到 API 检测器 `registration.py`。
+- Dashboard：不进待处理页、横幅、侧栏角标与总览卡，只在会话里问答；`notice_list` 与 `/os-doctor` 照常列出（2026-12-09 维护者裁定，取代 2026-10-28 裁定中 E07 作为 decision 进待处理、卡片带「不用」按钮的部分，见 §5.10）。
 - key：`unregistered_dir:<realpath(cwd)>`
 - zh：`[AI Team OS] 此目录未登记为项目，任务与记忆不会归档。对 {assistant} 说「注册」或「不用」`（83 列）
 - en：`[AI Team OS] This folder is not a registered project, so tasks and memory are not kept. Tell {assistant} "register" or "skip"`（120 列）
@@ -1125,7 +1127,7 @@ def record_local(host: str, kind: str, **fields) -> None: ...
 
 - 「提示」页签改调 `GET /api/notices?status=waiting`，判据只在 `services/notices/waiting.py`（kind 为 action/decision、非即时行、active 或暂缓已到期），summary 的 `notices` 与列表 `total` 同源；E08 只参与横幅排序。暂缓到期的判断在分页之前，ledger 选候选时用同一个判断。
 - E10：读取确认之后当场重跑点名检测器（见 E10 一节），不再等同宿主同项目的下一次用户提示。桥接会话在一轮里读完并 ack 的点名因此当场清掉。
-- 卡片按钮：「暂缓 24 小时」加回答按钮（action「已完成」= clear，decision「不用」= dismiss）。逐条核对：列表里的条目都没有 `clear=once`；clear 之后再次命中都会经 upsert 复活（只有 dismissed 不复活），复活时机见下。
+- 卡片按钮：「暂缓 24 小时」加回答按钮（action「已完成」= clear，decision「不用」= dismiss）。decision 的「不用」已随 2026-12-09 裁定删去：E07 不进待处理，见 §5.10。逐条核对：列表里的条目都没有 `clear=once`；clear 之后再次命中都会经 upsert 复活（只有 dismissed 不复活），复活时机见下。
   - 会话启动时检测：E07、E11、E13、E15、E28；E14 在会话启动和每次 UPS 都检测。
   - 只在按需检测时（`notice_list`、`/os-doctor`）：E16。其 unverified 变体在没有开着的行、但近 7 天有 Codex 事件时按「没有数据」处理，不会复活，要等确认未授信才回来。
   - 本地行：E05、E06、E25、E26、E27 在 hook 下一个会话再次显示并导入时复活；E01 导入即 cleared，不进列表。

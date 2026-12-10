@@ -8,8 +8,8 @@ offered to sessions started in that folder.
 The detector only looks again when a session starts in that folder, so a folder
 nobody returns to would keep its notice open for good. Three ways close it:
 
-* the user declines through the MCP tool (``dismiss_project_registration``) or
-  the Dashboard: dismissed;
+* the user declines in the session (``dismiss_project_registration``, or
+  ``notice_dismiss`` on the key): dismissed;
 * a project is created or re-rooted over the folder (``clear_registered``):
   cleared, for the root and every folder below it;
 * ``sweep`` on demand: a folder that no longer exists is cleared, and one not

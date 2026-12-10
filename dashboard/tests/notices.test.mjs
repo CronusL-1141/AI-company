@@ -43,16 +43,8 @@ test('notice keys with folder paths stay routable', () => {
     notices.noticeActionPath('unregistered_dir:/Users/a b/项目', 'snooze', 24),
     '/api/notices/unregistered_dir:%2FUsers%2Fa%20b%2F%E9%A1%B9%E7%9B%AE/snooze?hours=24',
   );
-  assert.equal(notices.noticeActionPath('api_version_stale:1:2', 'dismiss'),
-    '/api/notices/api_version_stale:1:2/dismiss');
   assert.equal(notices.noticeActionPath('api_version_stale:1:2', 'clear'),
     '/api/notices/api_version_stale:1:2/clear');
-});
-
-test('an action is answered done, a decision is declined', () => {
-  // Done clears the notice (a later hit brings it back); declining a decision is final.
-  assert.equal(notices.noticeAnswer('action'), 'clear');
-  assert.equal(notices.noticeAnswer('decision'), 'dismiss');
 });
 
 test('decisions tab hides automatic permission denials unless asked', () => {

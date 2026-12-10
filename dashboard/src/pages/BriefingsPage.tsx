@@ -16,7 +16,7 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { useLang, useT } from '@/i18n';
-import { noticeAnswer, noticeText, useNoticeAction, useNotices } from '@/api/notices';
+import { noticeText, useNoticeAction, useNotices } from '@/api/notices';
 import type { NoticeItem } from '@/api/notices';
 import { formatDateTime } from '@/lib/datetime';
 import {
@@ -343,23 +343,15 @@ function DecisionsTab() {
   );
 }
 
-function kindVariant(kind: string): 'destructive' | 'outline' | 'secondary' | 'default' {
-  if (kind === 'blocked') return 'destructive';
-  if (kind === 'action' || kind === 'decision') return 'outline';
-  if (kind === 'done') return 'default';
-  return 'secondary';
-}
-
 function NoticeCard({ notice }: { notice: NoticeItem }) {
   const t = useT();
   const action = useNoticeAction();
   const kindLabel = notice.kind ? t.notices.kind[notice.kind] : notice.catalog_id;
   const delivery = notice.last_delivery;
-  const answer = noticeAnswer(notice.kind);
   return (
     <div className="rounded-lg border bg-card p-4 shadow-sm space-y-2">
       <div className="flex flex-wrap items-center gap-1.5">
-        <Badge variant={kindVariant(notice.kind)} className="text-[11px]">{kindLabel}</Badge>
+        <Badge variant="outline" className="text-[11px]">{kindLabel}</Badge>
         {notice.design_number && (
           <Badge variant="secondary" className="text-[10px] font-normal">{notice.design_number}</Badge>
         )}
@@ -394,12 +386,10 @@ function NoticeCard({ notice }: { notice: NoticeItem }) {
           variant="outline"
           className="h-7 text-xs"
           disabled={action.isPending}
-          onClick={() => action.mutate({ key: notice.key, action: answer })}
+          onClick={() => action.mutate({ key: notice.key, action: 'clear' })}
         >
-          {answer === 'clear'
-            ? <CheckCircle className="h-3.5 w-3.5 mr-1" />
-            : <XCircle className="h-3.5 w-3.5 mr-1" />}
-          {answer === 'clear' ? t.notices.done : t.notices.skip}
+          <CheckCircle className="h-3.5 w-3.5 mr-1" />
+          {t.notices.done}
         </Button>
       </div>
     </div>

@@ -223,8 +223,8 @@ def register(mcp):
 
         The session-start briefing asks whether to register an unregistered
         working directory; after this call it stops asking for that directory,
-        and its "not a registered project" notice is dismissed on the Dashboard
-        too. The choice is stored in a local file (dismissed_projects.json in the
+        and its "not a registered project" notice is dismissed in the OS notice
+        ledger too. The choice is stored in a local file (dismissed_projects.json in the
         OS data directory; `aiteam paths` shows where) that no tool reverses. No project is created,
         changed, or deleted.
 
@@ -251,7 +251,7 @@ def register(mcp):
             cwd = current
         if not cwd:
             cwd = _current_cwd()
-        # Same writer as the Dashboard's "skip" on the unregistered-folder notice.
+        # Same writer as POST /api/notices/{key}/dismiss on the unregistered-folder notice.
         result = dismiss_dir_sync(cwd)
         result["notice"] = _dismiss_registration_notice(cwd)
         return result

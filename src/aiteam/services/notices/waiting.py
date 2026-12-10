@@ -5,9 +5,10 @@ count these notices, and the notice tab of the pending page lists them, so the
 count and the list cannot drift apart.
 
 A notice waits on the user when its entry asks something of the user (kind
-action or decision), is not a line shown on the spot (blocks, branch switches),
-and the row is active or its snooze has ended. An ended snooze keeps the
-snoozed status; the row simply waits again.
+action or decision), is not a line shown on the spot (blocks, branch switches)
+nor a question answered in the session that shows it, and the row is active or
+its snooze has ended. An ended snooze keeps the snoozed status; the row simply
+waits again.
 """
 
 from __future__ import annotations
@@ -23,11 +24,17 @@ OPEN_STATUSES = (NoticeStatus.ACTIVE.value, NoticeStatus.SNOOZED.value)
 # E08 sums up the pending briefings, which are counted (and listed on the
 # decisions tab) one by one; only the banner may show the aggregate itself.
 BRIEFING_AGGREGATES = frozenset({"decisions_pending"})
+# E07 (unregistered folder) is asked when a session starts in that folder and is
+# answered there: the assistant calls project_create or
+# dismiss_project_registration. The Dashboard neither counts nor lists it
+# (maintainer ruling 2026-12-09, replacing that part of the 2026-10-28 one).
+_ANSWERED_IN_SESSION = frozenset({"unregistered_dir"})
 
 
 def _asks_the_user(entry: CatalogEntry) -> bool:
     return (entry.ledger and entry.kind in (NoticeKind.ACTION, NoticeKind.DECISION)
-            and "immediate" not in entry.render_at)
+            and "immediate" not in entry.render_at
+            and entry.id not in _ANSWERED_IN_SESSION)
 
 
 # Entries the banner may show.

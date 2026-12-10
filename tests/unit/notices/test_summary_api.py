@@ -63,18 +63,19 @@ async def test_summary_counts_what_waits_on_the_user(db_url, folder_key):
     await close_db()
     async with api_client(db_url) as (client, _fresh):  # a new app and repository read it back
         summary = (await client.get("/api/notices/summary?language=en")).json()
-        # action + decision, minus the briefing aggregate; status and immediate lines excluded
-        assert summary["notices"] == 2
-        assert summary["briefings"] == 1 and summary["tasks"] == 1 and summary["total"] == 4
+        # Only the action notice: the briefing aggregate, status and immediate lines and
+        # the unregistered folder (answered in its session) are not counted.
+        assert summary["notices"] == 1
+        assert summary["briefings"] == 1 and summary["tasks"] == 1 and summary["total"] == 3
         assert summary["top"]["key"] == "api_version_stale:1:2"  # action ranks before decision
-        assert summary["top_count"] == 1 and summary["others"] == 3
+        assert summary["top_count"] == 1 and summary["others"] == 2
         assert summary["top"]["user_line"].startswith("[AI Team OS] ")
 
         await client.post("/api/notices/api_version_stale:1:2/snooze?hours=24")
         summary = (await client.get("/api/notices/summary")).json()
         # The banner may show the briefing aggregate (newest decision); it is not counted twice.
-        assert summary["notices"] == 1 and summary["top"]["key"] == "decisions_pending:abcd"
-        assert summary["top_count"] == 1 and summary["others"] == 2
+        assert summary["notices"] == 0 and summary["top"]["key"] == "decisions_pending:abcd"
+        assert summary["top_count"] == 1 and summary["others"] == 1
 
 
 async def test_expired_snooze_counts_again(db_url):
@@ -101,15 +102,20 @@ async def test_list_filters_by_kind_and_group(db_url, folder_key):
 MENTION_KEY = "channel_mention:leader-codex:p1:2026-10-28T08:08:27+00:00"
 
 
+UNTRUSTED_KEY = "codex_untrusted:1"
+
+
 async def test_waiting_list_is_what_the_summary_counts(db_url, folder_key, monkeypatch):
     """The pending page's notice tab and the badge share one rule (status=waiting)."""
     async with api_client(db_url) as (client, _repo):
-        # Waiting: an action notice, and a decision notice whose snooze will have ended.
+        # Waiting: an action notice, and another whose snooze will have ended.
         await _register(client, "api_version_stale:1:2", "api_version_stale", old="v1", ver="v2")
-        await _register(client, folder_key, "unregistered_dir")
-        assert (await client.post(f"/api/notices/{folder_key}/snooze?hours=1")).status_code == 200
+        await _register(client, UNTRUSTED_KEY, "codex_untrusted", host="codex")
+        assert (await client.post(f"/api/notices/{UNTRUSTED_KEY}/snooze?hours=1")).status_code == 200
         # Not waiting: a mention already passed to the assistant, a status line, an
-        # action snoozed for longer, the briefing aggregate and an on-the-spot line.
+        # action snoozed for longer, the briefing aggregate, an on-the-spot line and
+        # the unregistered folder, which is asked and answered in its session.
+        await _register(client, folder_key, "unregistered_dir")
         await _register(client, MENTION_KEY, "channel_mention", host="codex",
                         sender="leader-cc", channel="team:bridge", n=2, details="- read it")
         await _register(client, "release_available:cc:9", "release_available", host="cc", ver="v9", old="v1")
@@ -123,22 +129,28 @@ async def test_waiting_list_is_what_the_summary_counts(db_url, folder_key, monke
     async with api_client(db_url) as (client, _fresh):  # a new app and repository read it back
         summary = (await client.get("/api/notices/summary?language=zh")).json()
         listed = (await client.get("/api/notices?status=waiting&language=zh&limit=50")).json()
-        assert {item["key"] for item in listed["items"]} == {"api_version_stale:1:2", folder_key}
+        assert {item["key"] for item in listed["items"]} == {"api_version_stale:1:2", UNTRUSTED_KEY}
         assert listed["total"] == summary["notices"] == 2
+        assert summary["top"]["catalog_id"] != "unregistered_dir"
         pages = [(await client.get(f"/api/notices?status=waiting&limit=1&offset={offset}")).json()
                  for offset in (0, 1)]
         assert [page["total"] for page in pages] == [2, 2]
-        assert {page["items"][0]["key"] for page in pages} == {"api_version_stale:1:2", folder_key}
-        # The rule filters; the mention itself is still open in the ledger.
-        assert MENTION_KEY in {item["key"] for item in
-                               (await client.get("/api/notices?status=active&limit=50")).json()["items"]}
+        assert {page["items"][0]["key"] for page in pages} == {"api_version_stale:1:2", UNTRUSTED_KEY}
+        # The rule filters; the mention and the folder are still open in the ledger.
+        for status in ("active", "all"):
+            open_keys = {item["key"] for item in
+                         (await client.get(f"/api/notices?status={status}&limit=50")).json()["items"]}
+            assert {MENTION_KEY, folder_key} <= open_keys, status
 
 
 async def test_waiting_list_narrows_by_kind_and_never_widens(db_url, folder_key):
     async with api_client(db_url) as (client, repo):
         await _seed(client, repo, folder_key)
+        actions = (await client.get("/api/notices?status=waiting&kind=action")).json()
+        assert [item["key"] for item in actions["items"]] == ["api_version_stale:1:2"] and actions["total"] == 1
+        # No decision waits: the folder is answered in its session, E08 is never listed.
         decisions = (await client.get("/api/notices?status=waiting&kind=decision")).json()
-        assert [item["key"] for item in decisions["items"]] == [folder_key] and decisions["total"] == 1
+        assert decisions["items"] == [] and decisions["total"] == 0
         status_only = (await client.get("/api/notices?status=waiting&kind=status")).json()
         assert status_only["items"] == [] and status_only["total"] == 0
         on_the_spot = (await client.get("/api/notices?status=waiting&group=immediate")).json()
@@ -170,7 +182,7 @@ async def test_empty_summary(db_url):
 
 
 @pytest.mark.parametrize("language", ["zh", "en"])
-async def test_aggregate_banner_excludes_every_represented_briefing(db_url, folder_key, language):
+async def test_aggregate_banner_excludes_every_represented_briefing(db_url, language):
     async with api_client(db_url) as (client, repo):
         for title in ("决定一", "决定二", "决定三"):
             await repo.create_briefing(title=title)
@@ -179,7 +191,7 @@ async def test_aggregate_banner_excludes_every_represented_briefing(db_url, fold
         # The detector's old n must not be parsed or trusted for current counts.
         await _register(client, "decisions_pending:test", "decisions_pending", n=99, title="old snapshot")
     await close_db()
-    async with api_client(db_url) as (client, _repo):
+    async with api_client(db_url) as (client, repo):
         summary = (await client.get(f"/api/notices/summary?language={language}")).json()
         assert summary["top"]["catalog_id"] == "decisions_pending"
         assert summary["total"] == summary["briefings"] == summary["top_count"] == 3
@@ -188,12 +200,15 @@ async def test_aggregate_banner_excludes_every_represented_briefing(db_url, fold
         assert "决定三" in summary["top"]["user_line"]
         stored = (await client.get("/api/notices/decisions_pending:test")).json()
         assert stored["notice"]["params"] == {"n": 99, "title": "old snapshot"}
-        await _register(client, folder_key, "unregistered_dir")
+        # One independent waiting item besides the aggregate.
+        await repo.create_task(None, "waiting", config={
+            "task_management": {"waiting_on": {"kind": "user", "reason": "决定"}},
+        })
         await _register(client, "decisions_pending:test", "decisions_pending", n=3, title="决定三")
     await close_db()
     async with api_client(db_url) as (client, _repo):
         summary = (await client.get(f"/api/notices/summary?language={language}")).json()
-        assert summary["total"] == 4 and summary["notices"] == 1
+        assert summary["total"] == 4 and summary["tasks"] == 1
         assert summary["top_count"] == 3 and summary["others"] == 1
         assert summary["top"]["catalog_id"] == "decisions_pending"
 

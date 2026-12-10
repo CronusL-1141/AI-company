@@ -2,8 +2,10 @@
 
 A folder nobody returns to kept its "not a registered project" notice open for
 good: on the Dashboard banner and badge, and in /os-doctor as the one decision
-waiting. Each case writes through one app and repository, drops the pooled
-engines, and reads back through a second app with a new repository.
+waiting. The Dashboard has not counted E07 since the 2026-12-09 ruling (it is
+answered in the session); the rows still feed /os-doctor and notice_list. Each
+case writes through one app and repository, drops the pooled engines, and reads
+back through a second app with a new repository.
 """
 
 from __future__ import annotations
@@ -72,8 +74,8 @@ async def test_project_create_clears_the_root_and_its_subfolders(db_url, folders
         assert created.status_code == 201, created.text
     assert await _statuses(db_url, root, sub, other) == ["cleared", "cleared", "active"]
     async with api_client(db_url) as (client, _repository):
-        summary = (await client.get("/api/notices/summary")).json()
-        assert summary["notices"] == 1 and summary["top"]["key"] == _key(other)
+        active = (await client.get("/api/notices", params={"status": "active"})).json()
+        assert [row["key"] for row in active["items"] if row["catalog_id"] == "unregistered_dir"] == [_key(other)]
 
 
 async def test_project_re_rooted_over_a_folder_clears_it(db_url, folders, tmp_path):
@@ -137,8 +139,7 @@ async def test_summary_sweeps_vanished_and_stale_folders(db_url, tmp_path):
     shutil.rmtree(gone)
     registration._last_sweep.clear()
     async with api_client(db_url) as (client, _repository):
-        summary = (await client.get("/api/notices/summary")).json()
-        assert summary["notices"] == 1 and summary["top"]["key"] == _key(live)
+        assert (await client.get("/api/notices/summary")).status_code == 200
     assert await _statuses(db_url, gone, stale, live) == ["cleared", "expired", "active"]
     async with api_client(db_url) as (client, _repository):
         expired = (await client.get("/api/notices", params={"status": "expired"})).json()

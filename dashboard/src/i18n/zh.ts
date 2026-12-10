@@ -787,7 +787,6 @@ export const zh = {
     noNotices: '没有需要你处理的提示',
     snooze24: '暂缓 24 小时',
     done: '已完成',
-    skip: '不用',
     viewAll: '查看全部',
     firstSeen: '首次',
     lastSeen: '最近',

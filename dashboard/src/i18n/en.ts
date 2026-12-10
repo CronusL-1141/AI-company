@@ -788,7 +788,6 @@ export const en: Translations = {
     noNotices: 'No notices need you',
     snooze24: 'Snooze 24h',
     done: 'Done',
-    skip: 'Skip',
     viewAll: 'View all',
     firstSeen: 'First seen',
     lastSeen: 'Last seen',

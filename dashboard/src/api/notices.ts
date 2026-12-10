@@ -32,7 +32,7 @@ export interface NoticeItem {
   user_line: string;
   action: string;
   project_id: string;
-  /** The folder a folder-scoped notice is about (E07); "" otherwise. */
+  /** The folder a folder-scoped notice is about (E07, E33); "" otherwise. */
   folder?: string;
   session_id: string;
   host: '' | 'cc' | 'codex';
@@ -91,16 +91,11 @@ export function noticeListPath(query: NoticeListQuery): string {
   return `/api/notices?${params.toString()}`;
 }
 
-export type NoticeAction = 'snooze' | 'clear' | 'dismiss';
-
 /**
- * A card's answer besides snoozing. An action is done: cleared, and a later
- * hit brings it back if it is not. A decision is declined for good (for an
- * unregistered folder: do not register it).
+ * What a card or the banner can do with a notice. Clearing marks it done; a
+ * later hit brings it back if it is not.
  */
-export function noticeAnswer(kind: NoticeKind | ''): 'clear' | 'dismiss' {
-  return kind === 'decision' ? 'dismiss' : 'clear';
-}
+export type NoticeAction = 'snooze' | 'clear';
 
 /** Notice keys can hold folder paths: keep the ":" separators, escape the rest. */
 export function noticeActionPath(key: string, action: NoticeAction, hours?: number): string {
