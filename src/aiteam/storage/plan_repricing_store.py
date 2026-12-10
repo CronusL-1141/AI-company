@@ -2,7 +2,7 @@
 
 The estimate reader passes the cycles it shows; those its samples left with
 unpriced requests are repriced at the current catalog (services.plan_repricing) in
-a one-shot child (plan_summary_store.run_child) that reads their samples in one
+a one-shot child (aiteam.one_shot_child) that reads their samples in one
 read transaction. Its reply is checked whole before it is used (``_accepted``). The
 result is remembered in this process, one per account, keyed by the sample
 fingerprint, the cycles and the catalog: the same state is computed once, and a new
@@ -21,7 +21,9 @@ import time
 from collections.abc import Mapping
 from typing import Any
 
+from aiteam import one_shot_child
 from aiteam.clock import parse_utc
+from aiteam.one_shot_child import OneShotChildError
 from aiteam.services.plan_repricing import needs_repricing, reprice_cycle
 from aiteam.services.plan_summary import CycleState, order_key, window_key
 from aiteam.services.pricing import catalog_digest
@@ -162,8 +164,8 @@ def _accepted(
     return {cycle[:3]: repricing for cycle, repricing in found.items()}
 
 
-def _malformed(flaw: str) -> summary_store.OneShotChildError:
-    return summary_store.OneShotChildError(f"repricing returned a malformed result: {flaw}")
+def _malformed(flaw: str) -> OneShotChildError:
+    return OneShotChildError(f"repricing returned a malformed result: {flaw}", kind="malformed")
 
 
 _Computation = asyncio.Task[dict[PlanCycleKey, PricingPlanRepricing]]
@@ -185,9 +187,8 @@ async def _compute(
                    for cycle_key, cycle in sorted(cycles.items())],
     }
     started = time.monotonic()
-    result = await asyncio.to_thread(
-        summary_store.run_child, __name__, request, {"fingerprint", "catalog_sha256", "cycles"},
-        what="repricing", timeout=TIMEOUT_SECONDS,
+    result = await one_shot_child.run_child(
+        __name__, request, {"fingerprint", "catalog_sha256", "cycles"}, what="repricing", timeout=TIMEOUT_SECONDS,
     )
     found = _accepted(result, key, cycles, catalog)
     logger.info(
@@ -247,6 +248,6 @@ async def reprice_shown_cycles(
         task.add_done_callback(_settle)
     try:
         return await asyncio.shield(task)
-    except summary_store.OneShotChildError as exc:
+    except OneShotChildError as exc:
         logger.warning("Repricing unavailable for %s…, estimates keep the samples' prices: %s", account_key[:8], exc)
         return {}

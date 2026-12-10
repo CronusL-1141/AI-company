@@ -74,6 +74,36 @@ export const zh = {
     planUnpricedModels: (models: string[], requests: number | null) =>
       `有未知/新模型的消耗，暂无价格表：${models.join('、')}${requests ? `（${requests} 次请求）` : ''}。这部分没有计入金额，预计可用量偏低。`,
     planUsed: '已使用百分比',
+    // 补算：样本采样时没算出价、读估算时按当前价格表补上的请求（任务 79ba5f70）。
+    planRepriced: (count: number, amount: string, version: string, subtotal: string) =>
+      `按当前价格表 ${version} 补算了 ${count} 条请求，计 ${amount}，已计入本周期小计 ${subtotal}。`,
+    catalogStatusTitle: '价格表',
+    catalogBuiltIn: (version: string, at: string) => `价格表：内置版本 ${version}，核对于 ${at}。`,
+    catalogFromLiteLLM: (version: string, at: string) =>
+      `价格表：${version}，${at} 从 LiteLLM 公共价格表自动更新，未经人工核对。`,
+    catalogConfigured: (version: string, at: string, fetched: boolean) =>
+      `价格表：${version}，来自部署配置指定的文件（${fetched ? `${at} 自动拉取，未经人工核对` : `核对于 ${at}`}），不自动更新。`,
+    // 中文句子之间不加空格。
+    catalogSentenceGap: '',
+    catalogLocalInvalid: '本机自动更新的价格表文件无法使用，已改用内置版本。',
+    catalogLastFailed: (at: string, reason: string) => `上次自动更新（${at}）没有成功：${reason}。仍用当前价格表。`,
+    catalogAutoOff: '自动更新已关闭。',
+    catalogAutoUpdate: '自动更新价格表',
+    catalogStatusUnavailable: '价格表状态暂时读不到。',
+    catalogErrors: {
+      timeout: '下载超时',
+      proxy: '代理连不上或拒绝了请求',
+      connect: '连不上 GitHub（网络或 DNS）',
+      http_status: 'GitHub 返回了错误状态',
+      http: '与 GitHub 通信出错',
+      too_large: '价格表超出大小上限',
+      structure: '价格表格式不对',
+      rate_jump: '有价格变动超过 10 倍，已拦下',
+      rate_order: '有价格不满足 输出 ≥ 输入 ≥ 缓存读取',
+      write: '写不进 OS 数据目录',
+      child: '更新进程没有正常完成',
+      other: '未归类的失败',
+    },
     planCollecting: '采样中',
     planUnavailable: '暂无数据',
     planAlignedUsageUnavailable: '缺少同步用量数据',
@@ -189,6 +219,7 @@ export const zh = {
     priceUnverified: '没有可用的价格核验日期；未来日期也不代表已核验。',
     priceMissing: '最新采样中该型号存在缺价。',
     priceRecentlyVerified: '最近 30 天内核验过。',
+    priceFetchedAt: (at: string) => `${at} 从 LiteLLM 公共价格表自动拉取，未经人工核对。`,
     verifiedAt: '价格核对时间',
     extrapolation: '100%周额度的条件外推',
     conditionalNotice: '用户确认；依赖额度消耗与API等值同分布',

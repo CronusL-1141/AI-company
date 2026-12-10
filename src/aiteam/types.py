@@ -2420,6 +2420,140 @@ class PricingCatalog(BaseModel):
         return self
 
 
+# Why the last automatic catalog refresh failed. Exception messages are never kept:
+# httpx puts the environment's proxy URL in them, credentials included.
+CatalogRefreshError = Literal[
+    "timeout", "proxy", "connect", "http_status", "http", "too_large",
+    "structure", "rate_jump", "rate_order", "write", "child", "other",
+]
+# The only upstream text a refresh passes on: a model name from the fetched table, and only
+# when it is made of the characters model names use; any other name is not reported.
+REFRESH_MODEL_NAME_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+# Why a refresh left a model's table entry out (its bundled records stay): a long-context
+# threshold other than 272k, or long-context rates without an input limit above it.
+CatalogSkipReason = Literal["other_threshold", "contradictory_bands"]
+
+
+# A local catalog file present but not used: unreadable or invalid, or older than the bundled catalog.
+LocalCatalogProblem = Literal["invalid", "superseded"]
+
+
+# How a rate's prices were verified: by a person against OpenAI's pages, or fetched from
+# LiteLLM's public price table and checked by no one (task 79ba5f70). Read from the
+# rate's notes (services.pricing.rate_verification), never stored as a field of its own.
+RateVerification = Literal["manual", "fetched"]
+
+
+class PricingCatalogChoice(BaseModel):
+    """The catalog in use, where it came from, and why a local file present was not used."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    catalog: PricingCatalog
+    origin: Literal["explicit", "env", "local", "bundled"]
+    local_problem: LocalCatalogProblem | None = None
+
+
+class PricingRefreshDiagnostics(BaseModel):
+    """How an automatic catalog refresh ended, or nothing while it has not (task 79ba5f70).
+
+    The one definition of these fields and their constraints: the refresh child
+    replies them (services.pricing_refresh) and the attempt records them
+    (PricingRefreshAttempt), so a reply the parent accepted is always recorded.
+    ``error`` and what it names belong to a failed outcome only. No text of the
+    failure is kept: the code is described where it is shown.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    outcome: Literal["updated", "unchanged", "failed"] | None = None
+    error: CatalogRefreshError | None = None
+    # The model the failed check named.
+    error_model: str | None = Field(default=None, pattern=REFRESH_MODEL_NAME_PATTERN)
+    # The HTTP status of an http_status failure, a label such as "404".
+    error_status: str | None = Field(default=None, pattern=r"^[1-5][0-9]{2}$")
+    # The table's models the refresh left out (their bundled records stay), counted by reason.
+    skipped: dict[CatalogSkipReason, Annotated[int, Field(ge=1)]] = Field(
+        default_factory=dict, json_schema_extra={"dimension": "count"},
+    )
+
+    @model_validator(mode="after")
+    def validate_outcome(self) -> PricingRefreshDiagnostics:
+        if (self.outcome == "failed") != (self.error is not None):
+            raise ValueError("a failed refresh names its error, and only a failed one")
+        if self.error_model is not None and self.error is None:
+            raise ValueError("only a failed check names a model")
+        if (self.error == "http_status") != (self.error_status is not None):
+            raise ValueError("an HTTP status belongs to an http_status failure, and always comes with it")
+        if self.skipped and self.outcome is None:
+            raise ValueError("models are left out by a refresh that ended")
+        return self
+
+
+class PricingRefreshAttempt(BaseModel):
+    """One automatic catalog refresh: when it started and how it ended, recorded together.
+
+    Beside ``started_at`` it holds a PricingRefreshDiagnostics field by field (the
+    shape the API serves) and is checked by that model alone: ``outcome`` stays None
+    until the attempt ends (it is under way, or the process ended first).
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    started_at: AwareDatetime
+    outcome: Literal["updated", "unchanged", "failed"] | None = None
+    error: CatalogRefreshError | None = None
+    error_model: str | None = None
+    error_status: str | None = None
+    skipped: dict[CatalogSkipReason, int] = Field(default_factory=dict, json_schema_extra={"dimension": "count"})
+
+    @model_validator(mode="after")
+    def validate_diagnostics(self) -> PricingRefreshAttempt:
+        PricingRefreshDiagnostics.model_validate(self.model_dump(exclude={"started_at"}))
+        return self
+
+    @classmethod
+    def ended(cls, started_at: datetime, diagnostics: PricingRefreshDiagnostics) -> PricingRefreshAttempt:
+        """The attempt that started at ``started_at`` and ended as ``diagnostics`` say."""
+        return cls(started_at=started_at, **diagnostics.model_dump())
+
+
+class PricingAutoUpdate(BaseModel):
+    """The automatic catalog refresh: the user's switch and its last attempt (task 79ba5f70).
+
+    Also the stored ``fetch-state.json``. ``last_success_at`` is when the last attempt
+    whose table passed every check ended, whether or not it changed the catalog.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = Field(default=True, strict=True)
+    last_attempt: PricingRefreshAttempt | None = None
+    last_success_at: AwareDatetime | None = None
+
+
+class PricingAutoUpdateSwitch(BaseModel):
+    """The body of PUT /api/pricing/auto-update: the switch and nothing else."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = Field(strict=True, description="Turn the automatic catalog refresh on (true) or off (false)")
+
+
+class PricingCatalogInUse(BaseModel):
+    """The catalog an account read priced with: version and content, where it came from, and
+    how and when its rates were verified."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    version: str = Field(min_length=1)
+    catalog_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    verified_at: AwareDatetime
+    origin: Literal["env", "local", "bundled"]
+    verification: RateVerification
+    local_problem: LocalCatalogProblem | None = None
+
+
 class PricingRequestLine(BaseModel):
     """Observed tokens for one request; input includes both cache categories.
 
@@ -2505,12 +2639,16 @@ class PricingVerificationSignal(BaseModel):
     canonical_model: str | None = Field(min_length=1)
     status: Literal["fresh", "stale", "unverified", "unpriced"]
     verified_at: AwareDatetime | None
+    # Fetched when any rate used was fetched rather than verified by a person; None without a rate.
+    verification: RateVerification | None = None
     missing_price: bool = Field(strict=True)
 
     @model_validator(mode="after")
     def validate_verification_state(self) -> PricingVerificationSignal:
         if (self.status in {"fresh", "stale"}) != (self.verified_at is not None):
             raise ValueError("only age-verified rates may carry a verification timestamp")
+        if (self.status == "unpriced") != (self.verification is None):
+            raise ValueError("every applied rate names how it was verified, and only an applied rate")
         if self.status == "unpriced" and not self.missing_price:
             raise ValueError("unpriced verification signals require a coverage gap")
         return self

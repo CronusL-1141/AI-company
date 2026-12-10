@@ -185,6 +185,23 @@ def test_missing_price_keeps_account_projection_unknown(client):
     assert data["quote"]["missing_models"] == ["future-model-no-published-price"]
 
 
+def test_an_unreadable_catalog_marks_only_the_batch_quotes_unavailable(client, monkeypatch, tmp_path):
+    """Task ed756aec: with batches stored, losing the catalog used to make the whole detail a 503."""
+    saved = client.post(f"/api/account-usage/{KEY}/batches", json=batch())
+    assert saved.status_code == 200, saved.text
+    whole = client.get(f"/api/account-usage/{KEY}").json()["data"]
+    assert whole["estimates"] == [saved.json()["data"]] and whole["estimates_error"] is None
+    monkeypatch.setenv("AITEAM_PRICING_CATALOG", str(tmp_path / "removed-catalog.json"))
+    response = client.get(f"/api/account-usage/{KEY}")
+    assert response.status_code == 200, response.text
+    data = response.json()["data"]
+    assert data["estimates"] == [] and data["estimates_error"] == "price_catalog_unavailable"
+    unchanged = ("account", "snapshot_count", "latest_snapshots", "plan_estimates", "pricing_plan_estimates")
+    assert {name: data[name] for name in unchanged} == {name: whole[name] for name in unchanged}
+    # A new batch cannot be quoted without the catalog: that write still refuses.
+    assert client.post(f"/api/account-usage/{KEY}/batches", json=batch("batch-two")).status_code == 503
+
+
 def test_capture_is_explicit_and_preserves_alias(client, monkeypatch):
     account = PricingAccount(
         account_key=KEY, label="Codex 自动标签", created_at=datetime(2026, 9, 14, 7, tzinfo=UTC),

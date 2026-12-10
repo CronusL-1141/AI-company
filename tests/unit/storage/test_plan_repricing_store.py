@@ -13,7 +13,6 @@ import json
 import logging
 import random
 import sqlite3
-import threading
 from datetime import timedelta
 from decimal import Decimal
 
@@ -22,6 +21,7 @@ import pytest
 from fastapi import FastAPI
 from sqlalchemy.exc import OperationalError
 
+from aiteam import one_shot_child
 from aiteam.api.routes import account_usage as routes
 from aiteam.services.plan_pricing import estimate_pricing_plan_capacity, fold_window, prediction_cycle_total
 from aiteam.services.plan_summary import order_key
@@ -61,14 +61,14 @@ async def repository(tmp_path):
 def children(monkeypatch):
     """The repricing children started, through the real runner."""
     started = []
-    real = plan_summary_store.run_child
+    real = one_shot_child.run_child
 
-    def counting(module, *args, **kwargs):
+    async def counting(module, *args, **kwargs):
         if module == plan_repricing_store.__name__:
             started.append(module)
-        return real(module, *args, **kwargs)
+        return await real(module, *args, **kwargs)
 
-    monkeypatch.setattr(plan_summary_store, "run_child", counting)
+    monkeypatch.setattr(one_shot_child, "run_child", counting)
     return started
 
 
@@ -233,23 +233,23 @@ async def test_only_the_computation_started_last_is_remembered(repository, monke
     """Review finding: an older catalog's computation finishing last replaced the newer one's result."""
     await gap_history(repository)
     await repository.summaries(KEY)
-    real, started = plan_summary_store.run_child, []
-    older_inside, release = threading.Event(), threading.Event()
+    real, started = one_shot_child.run_child, []
+    older_inside, release = asyncio.Event(), asyncio.Event()
 
-    def older_last(module, body, *args, **kwargs):
+    async def older_last(module, body, *args, **kwargs):
         if module == plan_repricing_store.__name__:
             started.append(body["catalog"]["version"])
             if body["catalog"]["version"] == EARLIER.version:
                 older_inside.set()
-                assert release.wait(timeout=60)
-        return real(module, body, *args, **kwargs)
+                await asyncio.wait_for(release.wait(), 60)
+        return await real(module, body, *args, **kwargs)
 
     def estimates(price_catalog):
         return AccountUsageRepository(repository._db_url).pricing_plan_estimates(KEY, now=NOW, catalog=price_catalog)
 
-    monkeypatch.setattr(plan_summary_store, "run_child", older_last)
+    monkeypatch.setattr(one_shot_child, "run_child", older_last)
     older = asyncio.create_task(estimates(EARLIER))
-    assert await asyncio.to_thread(older_inside.wait, 60)
+    await asyncio.wait_for(older_inside.wait(), 60)
     assert (await estimates(CURRENT))[0].repriced_request_count == 2
     release.set()
     assert (await older)[0].repriced_request_count == 0
@@ -349,7 +349,7 @@ async def test_an_out_of_order_sample_is_repriced_after_the_rebuild(repository):
 async def test_a_failed_child_leaves_the_samples_estimate_and_sampling_alone(repository, monkeypatch, caplog, boot):
     await gap_history(repository)
     await repository.summaries(KEY)  # fresh: no rebuild child is needed below
-    monkeypatch.setattr(plan_summary_store, "_CHILD_BOOT", boot)
+    monkeypatch.setattr(one_shot_child, "_BOOT", boot)
     monkeypatch.setattr(plan_repricing_store, "TIMEOUT_SECONDS", 1.0)
     with caplog.at_level(logging.WARNING, logger=plan_repricing_store.__name__):
         shown = await read(repository, CURRENT)
@@ -363,9 +363,9 @@ async def test_a_failed_child_leaves_the_samples_estimate_and_sampling_alone(rep
 async def test_samples_changing_under_every_attempt_leave_the_samples_estimate(repository, monkeypatch, caplog):
     await gap_history(repository)
     path = repository._db_url.removeprefix("sqlite+aiosqlite:///")
-    real, written = plan_summary_store.run_child, []
+    real, written = one_shot_child.run_child, []
 
-    def racing(module, request, *args, **kwargs):
+    async def racing(module, request, *args, **kwargs):
         if module == plan_repricing_store.__name__:
             # Another writer adds a sample (around the summary maintenance) before the child reads.
             point = snap(f"racer-{len(written)}", 100 + len(written), 30)
@@ -375,20 +375,15 @@ async def test_samples_changing_under_every_attempt_leave_the_samples_estimate(r
                     "VALUES (?, ?, ?, ?)", (point.snapshot_id, KEY, point.observed_at.replace(tzinfo=None)
                                             .strftime("%Y-%m-%d %H:%M:%S.%f"), point.model_dump_json()))
             written.append(point)
-        return real(module, request, *args, **kwargs)
+        return await real(module, request, *args, **kwargs)
 
-    monkeypatch.setattr(plan_summary_store, "run_child", racing)
+    monkeypatch.setattr(one_shot_child, "run_child", racing)
     monkeypatch.setattr(storage, "utc_now", lambda: NOW)  # the clock a retry judges the windows at
     with caplog.at_level(logging.WARNING, logger=storage.__name__):
         shown = await read(repository, CURRENT)
     assert len(written) == plan_repricing_store.ATTEMPTS
     assert (shown.unpriced_request_count, shown.repriced_request_count) == (2, None)
     assert "kept changing" in caplog.text
-
-
-def commit_meanwhile(repository, loop, *points):
-    """From the child's worker thread: another capture commits through the production path."""
-    asyncio.run_coroutine_threadsafe(save(repository, *points), loop).result(timeout=60)
 
 
 async def test_a_sample_committed_under_the_child_is_judged_when_the_summary_is_read_again(
@@ -402,17 +397,17 @@ async def test_a_sample_committed_under_the_child_is_judged_when_the_summary_is_
     clock = [BASE + timedelta(seconds=25)]
     monkeypatch.setattr(routes, "utc_now", lambda: clock[0])
     monkeypatch.setattr(storage, "utc_now", lambda: clock[0])
-    loop, real, asked = asyncio.get_running_loop(), plan_summary_store.run_child, []
+    real, asked = one_shot_child.run_child, []
 
-    def racing(module, body, *args, **kwargs):
+    async def racing(module, body, *args, **kwargs):
         if module == plan_repricing_store.__name__:
             asked.append(module)
             if len(asked) == 1:  # a capture observed at 30 s commits before the child reads; time moves on
-                commit_meanwhile(repository, loop, snap("s3", 30, 23, [request("B3", 25, model="model-b")]))
+                await save(repository, snap("s3", 30, 23, [request("B3", 25, model="model-b")]))
                 clock[0] = BASE + timedelta(seconds=31)
-        return real(module, body, *args, **kwargs)
+        return await real(module, body, *args, **kwargs)
 
-    monkeypatch.setattr(plan_summary_store, "run_child", racing)
+    monkeypatch.setattr(one_shot_child, "run_child", racing)
     estimate = await page(repository)
     assert len(asked) == 2
     assert (estimate["status"], estimate["end_snapshot_id"], Decimal(estimate["delta_usd"]),
@@ -430,18 +425,18 @@ async def test_a_summary_that_cannot_be_read_again_leaves_the_estimate_already_r
     await repository.summaries(KEY)
     monkeypatch.setattr(routes, "utc_now", lambda: NOW)
     monkeypatch.setattr(storage, "utc_now", lambda: NOW)
-    loop, real, raced = asyncio.get_running_loop(), plan_summary_store.run_child, []
+    real, raced = one_shot_child.run_child, []
 
-    def racing(module, body, *args, **kwargs):
+    async def racing(module, body, *args, **kwargs):
         if module == plan_summary_store.__name__:
-            raise plan_summary_store.OneShotChildError("summary rebuild could not start")
+            raise one_shot_child.OneShotChildError("summary rebuild could not start", kind="start")
         if not raced:  # a late sample (observed before the latest) commits: the summary must be rebuilt
             raced.append(module)
-            commit_meanwhile(repository, loop, snap("late", 15, 21, [request("B0", 12, model="model-b")],
-                                                    previous=BASE + timedelta(seconds=10)))
-        return real(module, body, *args, **kwargs)
+            await save(repository, snap("late", 15, 21, [request("B0", 12, model="model-b")],
+                                        previous=BASE + timedelta(seconds=10)))
+        return await real(module, body, *args, **kwargs)
 
-    monkeypatch.setattr(plan_summary_store, "run_child", racing)
+    monkeypatch.setattr(one_shot_child, "run_child", racing)
     with caplog.at_level(logging.WARNING, logger=storage.__name__):
         estimate = await page(repository)
     assert (estimate["status"], estimate["end_snapshot_id"], Decimal(estimate["delta_usd"]),
@@ -459,14 +454,13 @@ async def test_a_database_error_reading_the_summary_again_leaves_the_estimate_al
     await repository.summaries(KEY)
     monkeypatch.setattr(routes, "utc_now", lambda: NOW)
     monkeypatch.setattr(storage, "utc_now", lambda: NOW)
-    loop, real, real_read, raced = asyncio.get_running_loop(), plan_summary_store.run_child, \
-        plan_summary_store.read_fresh, []
+    real, real_read, raced = one_shot_child.run_child, plan_summary_store.read_fresh, []
 
-    def racing(module, body, *args, **kwargs):
+    async def racing(module, body, *args, **kwargs):
         if module == plan_repricing_store.__name__ and not raced:  # a capture commits: the child reads it
             raced.append(module)
-            commit_meanwhile(repository, loop, snap("s3", 30, 23, [request("A3", 25)]))
-        return real(module, body, *args, **kwargs)
+            await save(repository, snap("s3", 30, 23, [request("A3", 25)]))
+        return await real(module, body, *args, **kwargs)
 
     async def locked(db_url, account_key):
         if raced:
@@ -474,7 +468,7 @@ async def test_a_database_error_reading_the_summary_again_leaves_the_estimate_al
                                    sqlite3.OperationalError("database is locked"))
         return await real_read(db_url, account_key)
 
-    monkeypatch.setattr(plan_summary_store, "run_child", racing)
+    monkeypatch.setattr(one_shot_child, "run_child", racing)
     monkeypatch.setattr(plan_summary_store, "read_fresh", locked)
     with caplog.at_level(logging.WARNING, logger=storage.__name__):
         estimate = await page(repository)
@@ -496,20 +490,18 @@ async def test_a_retry_judges_the_windows_after_reading_them_and_never_earlier_t
     clock = [BASE + timedelta(seconds=25)]
     monkeypatch.setattr(routes, "utc_now", lambda: clock[0])
     monkeypatch.setattr(storage, "utc_now", lambda: clock[0])
-    loop, real, real_read, asked, later = asyncio.get_running_loop(), plan_summary_store.run_child, \
-        plan_summary_store.read_fresh, [], []
+    real, real_read, asked, later = one_shot_child.run_child, plan_summary_store.read_fresh, [], []
 
-    def racing(module, body, *args, **kwargs):
+    async def racing(module, body, *args, **kwargs):
         if module == plan_repricing_store.__name__:
             asked.append(module)
             if len(asked) == 1:  # a capture observed at 30 s commits; the clock passes it while the summary is read
-                commit_meanwhile(repository, loop, snap("s3", 30, 23, [request("A3", 26)]))
+                await save(repository, snap("s3", 30, 23, [request("A3", 26)]))
                 later.append(BASE + timedelta(seconds=33))
             elif len(asked) == 2:  # one observed at 32 s commits, then the clock steps back to 29 s
-                commit_meanwhile(repository, loop, snap("s4", 32, 24, [request("A4", 31)],
-                                                        previous=BASE + timedelta(seconds=30)))
+                await save(repository, snap("s4", 32, 24, [request("A4", 31)], previous=BASE + timedelta(seconds=30)))
                 clock[0] = BASE + timedelta(seconds=29)
-        return real(module, body, *args, **kwargs)
+        return await real(module, body, *args, **kwargs)
 
     async def reading(db_url, account_key):
         result = await real_read(db_url, account_key)
@@ -517,7 +509,7 @@ async def test_a_retry_judges_the_windows_after_reading_them_and_never_earlier_t
             clock[0] = later.pop()
         return result
 
-    monkeypatch.setattr(plan_summary_store, "run_child", racing)
+    monkeypatch.setattr(one_shot_child, "run_child", racing)
     monkeypatch.setattr(plan_summary_store, "read_fresh", reading)
     estimate = await page(repository)
     assert len(asked) == 3
@@ -534,14 +526,14 @@ async def test_the_repricing_gives_up_at_the_reads_deadline_and_keeps_the_sample
     monkeypatch.setattr(routes, "utc_now", lambda: NOW)
     await gap_history(repository)
     await repository.summaries(KEY)
-    real, release = plan_summary_store.run_child, threading.Event()
+    real, release = one_shot_child.run_child, asyncio.Event()
 
-    def held(module, body, *args, **kwargs):
+    async def held(module, body, *args, **kwargs):
         if module == plan_repricing_store.__name__:
-            assert release.wait(timeout=10)
-        return real(module, body, *args, **kwargs)
+            await asyncio.wait_for(release.wait(), 10)
+        return await real(module, body, *args, **kwargs)
 
-    monkeypatch.setattr(plan_summary_store, "run_child", held)
+    monkeypatch.setattr(one_shot_child, "run_child", held)
     monkeypatch.setattr(plan_repricing_store, "DEADLINE_SECONDS", 0.0, raising=False)
     try:
         with caplog.at_level(logging.WARNING, logger=storage.__name__):
@@ -616,20 +608,20 @@ async def test_a_malformed_reply_keeps_the_samples_estimate_and_is_not_remembere
     monkeypatch.setattr(routes, "utc_now", lambda: NOW)
     await gap_history(repository)
     await repository.summaries(KEY)
-    real = plan_summary_store.run_child
+    real = one_shot_child.run_child
 
-    def doctored(module, body, *args, **kwargs):
+    async def doctored(module, body, *args, **kwargs):
         if module != plan_repricing_store.__name__:
-            return real(module, body, *args, **kwargs)
+            return await real(module, body, *args, **kwargs)
         return doctor(in_process(body))
 
-    monkeypatch.setattr(plan_summary_store, "run_child", doctored)
+    monkeypatch.setattr(one_shot_child, "run_child", doctored)
     with caplog.at_level(logging.WARNING, logger=plan_repricing_store.__name__):
         estimate = await page(repository)
     assert (Decimal(estimate["delta_usd"]), estimate["unpriced_request_count"], estimate["repriced_request_count"]) == (
         MODEL_A, 2, None)
     assert "malformed" in caplog.text
-    monkeypatch.setattr(plan_summary_store, "run_child", real)
+    monkeypatch.setattr(one_shot_child, "run_child", real)
     assert (await page(repository))["repriced_request_count"] == 2  # not remembered: the next read asks again
 
 
@@ -645,11 +637,11 @@ async def test_a_well_formed_reply_about_another_state_is_asked_again(repository
     await repository.summaries(KEY)
     replies = []
 
-    def elsewhere_first(module, body, *args, **kwargs):
+    async def elsewhere_first(module, body, *args, **kwargs):
         replies.append(in_process(body))
         return elsewhere(replies[-1]) if len(replies) == 1 else replies[-1]
 
-    monkeypatch.setattr(plan_summary_store, "run_child", elsewhere_first)
+    monkeypatch.setattr(one_shot_child, "run_child", elsewhere_first)
     monkeypatch.setattr(storage, "utc_now", lambda: NOW)  # the clock a retry judges the windows at
     assert (await read(repository, CURRENT)).repriced_request_count == 2
     assert len(replies) == 2

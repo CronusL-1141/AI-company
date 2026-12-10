@@ -210,16 +210,17 @@ def test_every_scheduled_job_kind_has_a_recovery_note():
 
 def test_drain_bound_leaves_room_inside_the_restart_budget():
     """os_restart_api 给旧进程 10s 退出，_delayed_exit 在里面依次走完：让出响应、drain、
-    退出写库（exit_writes 预算）、WAL checkpoint（sqlite3 连接超时）、诊断 flush。
+    退出写库（exit_writes 预算）、WAL checkpoint（sqlite3 连接超时）、停价格目录刷新、诊断 flush。
     库被锁时前三段都会用满自己的上限，checkpoint 因退出写被放下而跳过；最坏情形（写库
     恰好按时失败而 checkpoint 仍去等）四段全满。任何一段放大到挤爆这 10s，旧进程就会被判
     shutdown_timeout、新版本拉不起来。锁库实测见 tests/integration/test_http_exit_bounds.py。"""
     from aiteam.api.exit_writes import EXIT_WRITE_BUDGET_SECONDS
+    from aiteam.services.pricing_refresh import STOP_SECONDS
 
     assert 0 < BACKGROUND_DRAIN_TIMEOUT_SECONDS
     locked = (
         system.RESPONSE_FLUSH_SECONDS + BACKGROUND_DRAIN_TIMEOUT_SECONDS
-        + EXIT_WRITE_BUDGET_SECONDS + system.DIAGNOSTICS_FLUSH_SECONDS
+        + EXIT_WRITE_BUDGET_SECONDS + STOP_SECONDS + system.DIAGNOSTICS_FLUSH_SECONDS
     )
     assert locked < 6
     assert locked + system.WAL_CHECKPOINT_TIMEOUT_SECONDS < 10

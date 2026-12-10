@@ -285,6 +285,24 @@ def _isolate_user_notice(tmp_path_factory, monkeypatch):
     yield
 
 
+@pytest.fixture(autouse=True)
+def _no_price_table_download(monkeypatch):
+    """An account page read in a test may start the price catalog refresh; it never
+    reaches the network. Tests of the refresh stub or restore the child themselves."""
+    from contextlib import asynccontextmanager
+
+    from aiteam.one_shot_child import OneShotChildError
+    from aiteam.services import pricing_refresh
+
+    @asynccontextmanager
+    async def refuse():
+        raise OneShotChildError("tests do not download the price table", kind="start")
+        yield  # pragma: no cover - an async generator that never yields
+
+    monkeypatch.setattr(pricing_refresh, "_start_child", refuse)
+    yield
+
+
 @pytest.fixture()
 def tmp_project_dir(tmp_path: Path) -> Path:
     """创建临时目录作为项目目录."""

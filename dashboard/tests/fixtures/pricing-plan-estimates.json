@@ -6,6 +6,7 @@
         "canonical_model": "model-one",
         "status": "fresh",
         "verified_at": "2026-09-14T03:00:00Z",
+        "verification": "manual",
         "missing_price": false
       }
     ],
@@ -80,6 +81,7 @@
         "canonical_model": "model-one",
         "status": "stale",
         "verified_at": "2026-08-01T03:00:00Z",
+        "verification": "manual",
         "missing_price": false
       },
       {
@@ -87,6 +89,7 @@
         "canonical_model": "model-two",
         "status": "unverified",
         "verified_at": null,
+        "verification": "manual",
         "missing_price": false
       },
       {
@@ -94,6 +97,7 @@
         "canonical_model": null,
         "status": "unpriced",
         "verified_at": null,
+        "verification": null,
         "missing_price": true
       },
       {
@@ -101,6 +105,7 @@
         "canonical_model": "model-four",
         "status": "fresh",
         "verified_at": "2026-09-14T03:00:00Z",
+        "verification": "manual",
         "missing_price": true
       }
     ],
@@ -142,6 +147,7 @@
         "canonical_model": "model-one",
         "status": "stale",
         "verified_at": "2026-08-01T03:00:00Z",
+        "verification": "manual",
         "missing_price": false
       },
       {
@@ -149,6 +155,7 @@
         "canonical_model": null,
         "status": "unpriced",
         "verified_at": null,
+        "verification": null,
         "missing_price": true
       }
     ],
@@ -740,6 +747,81 @@
     "end_snapshot_id": "end",
     "interval_start": "2026-09-14T10:00:00Z",
     "status": "estimated",
+    "source": "codex_local_logs",
+    "pricing_mode": "launch_requested",
+    "prediction_basis": "cycle_anchor_missing_zero",
+    "catalog_version": "test-v1",
+    "catalog_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "reason_code": "pricing_incomplete"
+  },
+  "shown_cycle_repriced": {
+    "price_verification": [
+      {
+        "model": "gpt-6-luna",
+        "canonical_model": "gpt-6-luna",
+        "status": "fresh",
+        "verified_at": "2026-09-14T02:00:00Z",
+        "verification": "fetched",
+        "missing_price": false
+      }
+    ],
+    "assumed_tier_request_count": 739,
+    "requested_tier_request_count": 910,
+    "priced_request_count": 2594,
+    "unpriced_models": [],
+    "unpriced_request_count": 0,
+    "repriced_request_count": 945,
+    "repriced_usd": "57.2821724",
+    "repricing_catalog_version": "litellm-2026-12-10-5a4edff9",
+    "repricing_catalog_sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+    "account_key": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "limit_id": "codex",
+    "window_duration_ms": 604800000,
+    "resets_at": "2026-09-20T00:00:00Z",
+    "observed_at": "2026-09-14T11:00:00Z",
+    "used_percent": 12,
+    "estimated_total_usd": "10095.34576",
+    "delta_usd": "100.9534576",
+    "last_estimated_total_usd": null,
+    "last_estimate_observed_at": null,
+    "delta_used_percent": 1,
+    "start_snapshot_id": "start",
+    "end_snapshot_id": "end",
+    "interval_start": "2026-09-14T10:00:00Z",
+    "status": "estimated",
+    "source": "codex_local_logs",
+    "pricing_mode": "launch_requested",
+    "prediction_basis": "cycle_anchor_missing_zero",
+    "catalog_version": "test-v1",
+    "catalog_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "reason_code": "pricing_incomplete"
+  },
+  "shown_cycle_repriced_collecting": {
+    "price_verification": [],
+    "assumed_tier_request_count": 739,
+    "requested_tier_request_count": 910,
+    "priced_request_count": 2594,
+    "unpriced_models": [],
+    "unpriced_request_count": 0,
+    "repriced_request_count": 945,
+    "repriced_usd": "57.2821724",
+    "repricing_catalog_version": "litellm-2026-12-10-5a4edff9",
+    "repricing_catalog_sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+    "account_key": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "limit_id": "codex",
+    "window_duration_ms": 604800000,
+    "resets_at": "2026-09-20T00:00:00Z",
+    "observed_at": "2026-09-14T11:00:00Z",
+    "used_percent": 11,
+    "estimated_total_usd": null,
+    "delta_usd": "100.9534576",
+    "last_estimated_total_usd": null,
+    "last_estimate_observed_at": null,
+    "delta_used_percent": 0,
+    "start_snapshot_id": "start",
+    "end_snapshot_id": "end",
+    "interval_start": "2026-09-14T10:00:00Z",
+    "status": "collecting",
     "source": "codex_local_logs",
     "pricing_mode": "launch_requested",
     "prediction_basis": "cycle_anchor_missing_zero",

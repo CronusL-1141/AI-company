@@ -92,6 +92,8 @@ export interface PricingVerificationSignal {
   canonical_model: string | null;
   status: 'fresh' | 'stale' | 'unverified' | 'unpriced';
   verified_at: string | null;
+  /** Fetched when a rate used came from LiteLLM's table unreviewed; null without a rate; absent on older servers. */
+  verification?: 'manual' | 'fetched' | null;
   missing_price: boolean;
 }
 

@@ -94,7 +94,7 @@ PRICING_SURFACES: tuple[PricingSurface, ...] = (
         "verified_at": FieldSpec(PRICING_NON_NUMERIC, note="Source verification timestamp"),
         "effective_from": FieldSpec(PRICING_NON_NUMERIC, note="Published start, unknown stays null"),
         "effective_until": FieldSpec(PRICING_NON_NUMERIC, note="Published end, unknown stays null"),
-        "notes": FieldSpec(PRICING_NON_NUMERIC, note="Source and applicability limitations"),
+        "notes": FieldSpec(PRICING_NON_NUMERIC, note="Source and applicability limitations; marks fetched rates"),
     }),
     PricingSurface("PricingUnpricedModel", {
         "model": FieldSpec(PRICING_NON_NUMERIC, note="Exact unpriced model identity"),
@@ -120,6 +120,42 @@ PRICING_SURFACES: tuple[PricingSurface, ...] = (
         "aliases": FieldSpec(PRICING_NON_NUMERIC, note="Exact source-supported model aliases"),
         "unpriced_models": FieldSpec(PRICING_NON_NUMERIC, note="Registered PricingUnpricedModel contracts"),
         "speed_modes": FieldSpec(PRICING_NON_NUMERIC, note="Registered PricingSpeedMode rules, not observed usage"),
+    }),
+    PricingSurface("PricingCatalogChoice", {
+        "catalog": FieldSpec(PRICING_NON_NUMERIC, note="Registered PricingCatalog in use"),
+        "origin": FieldSpec(PRICING_NON_NUMERIC, note="Explicit path, configuration, local refresh or bundled"),
+        "local_problem": FieldSpec(PRICING_NON_NUMERIC, note="Why a local catalog file present was not used"),
+    }),
+    PricingSurface("PricingRefreshDiagnostics", {
+        "outcome": FieldSpec(PRICING_NON_NUMERIC, note="How the refresh ended; null while it has not"),
+        "error": FieldSpec(PRICING_NON_NUMERIC, note="Why it failed, as a code"),
+        "error_model": FieldSpec(PRICING_NON_NUMERIC, note="Model a failed check named, model-name characters only"),
+        "error_status": FieldSpec(PRICING_NON_NUMERIC, note="HTTP status label of an http_status failure"),
+        "skipped": FieldSpec("count", note="Table models left out, counted by reason"),
+    }),
+    PricingSurface("PricingRefreshAttempt", {
+        "started_at": FieldSpec(PRICING_NON_NUMERIC, note="When the refresh attempt started"),
+        "outcome": FieldSpec(PRICING_NON_NUMERIC, note="PricingRefreshDiagnostics field, recorded flat"),
+        "error": FieldSpec(PRICING_NON_NUMERIC, note="PricingRefreshDiagnostics field, recorded flat"),
+        "error_model": FieldSpec(PRICING_NON_NUMERIC, note="PricingRefreshDiagnostics field, recorded flat"),
+        "error_status": FieldSpec(PRICING_NON_NUMERIC, note="PricingRefreshDiagnostics field, recorded flat"),
+        "skipped": FieldSpec("count", note="PricingRefreshDiagnostics count, recorded flat"),
+    }),
+    PricingSurface("PricingAutoUpdate", {
+        "enabled": FieldSpec(PRICING_NON_NUMERIC, note="User switch for the automatic catalog refresh"),
+        "last_attempt": FieldSpec(PRICING_NON_NUMERIC, note="Registered PricingRefreshAttempt, recorded whole"),
+        "last_success_at": FieldSpec(PRICING_NON_NUMERIC, note="Last refresh whose table passed every check"),
+    }),
+    PricingSurface("PricingAutoUpdateSwitch", {
+        "enabled": FieldSpec(PRICING_NON_NUMERIC, note="Strict boolean switch, the only field of the body"),
+    }),
+    PricingSurface("PricingCatalogInUse", {
+        "version": FieldSpec(PRICING_NON_NUMERIC, note="Catalog version the read priced with"),
+        "catalog_sha256": FieldSpec(PRICING_NON_NUMERIC, note="Content hash of that catalog"),
+        "verified_at": FieldSpec(PRICING_NON_NUMERIC, note="Verification or fetch timestamp of the catalog"),
+        "origin": FieldSpec(PRICING_NON_NUMERIC, note="Bundled, refreshed locally or configured"),
+        "verification": FieldSpec(PRICING_NON_NUMERIC, note="Verified by a person or fetched unreviewed"),
+        "local_problem": FieldSpec(PRICING_NON_NUMERIC, note="Why a local catalog file present was not used"),
     }),
     PricingSurface("PricingRequestLine", {
         "request_id": FieldSpec(PRICING_NON_NUMERIC, note="Distinct request identity"),
@@ -148,6 +184,7 @@ PRICING_SURFACES: tuple[PricingSurface, ...] = (
         "canonical_model": FieldSpec(PRICING_NON_NUMERIC, note="Exact catalog alias resolution"),
         "status": FieldSpec(PRICING_NON_NUMERIC, note="Applied-rate verification age state"),
         "verified_at": FieldSpec(PRICING_NON_NUMERIC, note="Oldest usable applied-rate verification timestamp"),
+        "verification": FieldSpec(PRICING_NON_NUMERIC, note="Fetched when any applied rate was fetched unreviewed"),
         "missing_price": FieldSpec(PRICING_NON_NUMERIC, note="Independent incomplete-price signal"),
     }),
     PricingSurface("PricingQuoteResponse", {
@@ -430,6 +467,24 @@ PRICING_FRONTEND_SURFACES: tuple[PricingFrontendSurface, ...] = (
         identifiers={
             "PricingAccount": FieldSpec(PRICING_NON_NUMERIC, note="Account identity used by monitor settings"),
             "PricingPlanCapacityPanel": FieldSpec(PRICING_NON_NUMERIC, note="Independent monetary plan panel"),
+            "PricingCatalogStatusLine": FieldSpec(PRICING_NON_NUMERIC, note="Catalog in use and its refresh switch"),
+        },
+    ),
+    PricingFrontendSurface(
+        "dashboard/src/api/pricingAutoUpdate.ts",
+        identifiers={
+            "PricingAutoUpdate": FieldSpec(PRICING_NON_NUMERIC, note="Registered refresh switch and last attempt"),
+            "PricingRefreshAttempt": FieldSpec(PRICING_NON_NUMERIC, note="Registered attempt, recorded whole"),
+        },
+        interfaces=("PricingAutoUpdate", "PricingRefreshAttempt"),
+    ),
+    PricingFrontendSurface(
+        "dashboard/src/components/usage/PricingCatalogStatusLine.tsx",
+        identifiers={
+            "PricingAutoUpdate": FieldSpec(PRICING_NON_NUMERIC, note="Registered refresh switch and last attempt"),
+            "PricingCatalogInUse": FieldSpec(PRICING_NON_NUMERIC, note="Registered catalog the account read used"),
+            "PricingCatalogStatusLine": FieldSpec(PRICING_NON_NUMERIC, note="Catalog in use and its refresh switch"),
+            "price_catalog": FieldSpec(PRICING_NON_NUMERIC, note="Catalog identity, not an amount"),
         },
     ),
     PricingFrontendSurface(
@@ -446,11 +501,16 @@ PRICING_FRONTEND_SURFACES: tuple[PricingFrontendSurface, ...] = (
             "last_estimated_total_usd": FieldSpec("money_usd"),
             "last_estimate_observed_at": FieldSpec(PRICING_NON_NUMERIC, note="Latest valid estimate timestamp"),
             "repriced_usd": FieldSpec("money_usd"),
+            "PricingCatalogInUse": FieldSpec(PRICING_NON_NUMERIC, note="Registered catalog the account read used"),
+            "price_catalog": FieldSpec(PRICING_NON_NUMERIC, note="Catalog identity, not an amount"),
         },
-        interfaces=("PricingPlanCapacityEstimate", "PricingPlanAnchorReset", "PricingPlanAnchor"),
+        interfaces=(
+            "PricingPlanCapacityEstimate", "PricingPlanAnchorReset", "PricingPlanAnchor", "PricingCatalogInUse",
+        ),
         local_interfaces={"AccountPlanPricingDetail": {
             "pricing_plan_estimates": FieldSpec(PRICING_NON_NUMERIC, note="Independent monetary window estimates"),
             "plan_estimates": FieldSpec(PRICING_NON_NUMERIC, note="Legacy percentage fallback, not money"),
+            "price_catalog": FieldSpec(PRICING_NON_NUMERIC, note="Catalog identity the read priced with"),
         }},
     ),
     PricingFrontendSurface(
@@ -465,6 +525,7 @@ PRICING_FRONTEND_SURFACES: tuple[PricingFrontendSurface, ...] = (
             "priceStale": FieldSpec(PRICING_NON_NUMERIC, note="Thirty-day verification age explanation"),
             "priceUnverified": FieldSpec(PRICING_NON_NUMERIC, note="Unusable verification date explanation"),
             "priceRecentlyVerified": FieldSpec(PRICING_NON_NUMERIC, note="Recent verification age explanation"),
+            "priceFetchedAt": FieldSpec(PRICING_NON_NUMERIC, note="Fetched-unreviewed rate time, not a verification"),
             "PricingPlanCapacityPanel": FieldSpec(PRICING_NON_NUMERIC, note="Independent monetary plan panel"),
             "PricingPlanCapacityEstimate": FieldSpec(PRICING_NON_NUMERIC, note="Registered reset eligibility input"),
             "PricingPlanAnchorResetButton": FieldSpec(PRICING_NON_NUMERIC, note="Explicit window reset action"),
@@ -476,6 +537,7 @@ PRICING_FRONTEND_SURFACES: tuple[PricingFrontendSurface, ...] = (
             "last_estimate_observed_at": FieldSpec(PRICING_NON_NUMERIC, note="Latest valid estimate timestamp"),
             "planDollarCapacity": FieldSpec(PRICING_NON_NUMERIC, note="Registered monetary capacity label"),
             "money_usd": FieldSpec(PRICING_NON_NUMERIC, note="Explicit display dimension label"),
+            "repriced_usd": FieldSpec("money_usd"),
         },
     ),
 )
@@ -505,6 +567,7 @@ PRICING_I18N_FIELDS: dict[str, dict[str, dict[str, FieldSpec]]] = {
             "accountUsage.priceUnverified": ("priceUnverified", "price"),
             "accountUsage.priceMissing": ("priceMissing",),
             "accountUsage.priceRecentlyVerified": ("priceRecentlyVerified",),
+            "accountUsage.priceFetchedAt": ("priceFetchedAt", "price"),
             "accountUsage.verifiedAt": ("Prices",),
             "accountUsage.extrapolation": ("quota",),
             "accountUsage.conditionalNotice": ("quota", "costs"),
@@ -517,6 +580,16 @@ PRICING_I18N_FIELDS: dict[str, dict[str, dict[str, FieldSpec]]] = {
             "accountUsage.trendResetFirst": ("quota",),
             "accountUsage.planDollarCapacity": ("planDollarCapacity", "USD"),
             "accountUsage.planUnpricedModels": ("price",),
+            "accountUsage.planRepriced": ("price",),
+            "accountUsage.catalogStatusTitle": ("Price",),
+            "accountUsage.catalogBuiltIn": ("Price",),
+            "accountUsage.catalogFromLiteLLM": ("Price", "price"),
+            "accountUsage.catalogConfigured": ("Price",),
+            "accountUsage.catalogLocalInvalid": ("price",),
+            "accountUsage.catalogLastFailed": ("price",),
+            "accountUsage.catalogAutoUpdate": ("prices",),
+            "accountUsage.catalogStatusUnavailable": ("price",),
+            "accountUsage.catalogErrors": ("price",),
             "externalExec.launchNotice": ("costs",),
         }.items()
     },
@@ -526,6 +599,9 @@ PRICING_I18N_FIELDS: dict[str, dict[str, dict[str, FieldSpec]]] = {
         },
         "accountUsage.sampleCost": {"sampleCost": FieldSpec(PRICING_NON_NUMERIC, note="Sample equivalent label")},
         "accountUsage.priceSource": {"priceSource": FieldSpec(PRICING_NON_NUMERIC, note="Price provenance label")},
+        "accountUsage.priceFetchedAt": {
+            "priceFetchedAt": FieldSpec(PRICING_NON_NUMERIC, note="Fetched-unreviewed rate time label"),
+        },
         "accountUsage.monitorNoCosts": {
             "monitorNoCosts": FieldSpec(PRICING_NON_NUMERIC, note="Monitor scope limitation label"),
         },

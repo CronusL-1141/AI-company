@@ -406,6 +406,12 @@ async def _delayed_exit() -> None:
         logger.debug("WAL checkpoint skipped: database locked (exit writes left: %s)", abandoned)
     else:
         _wal_checkpoint_best_effort()
+    # 价格目录刷新的子进程放在最后杀：drain 期间新起的刷新也一并杀掉。os._exit 不会带走
+    # 子进程，留着它会在本进程退出后替换目录文件。此后不再有 await，不会再起新的刷新。
+    # 等回收的上限 STOP_SECONDS 计入退出预算，不占 exit_writes 的 2s。
+    from aiteam.services.pricing_refresh import stop_refresh
+
+    await stop_refresh()
     from aiteam import diagnostics
     from aiteam.api.lifecycle_diagnostics import record_lifecycle_event
 

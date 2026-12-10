@@ -11,21 +11,22 @@ import asyncio
 import logging
 from collections.abc import Iterator
 from contextlib import contextmanager
-from typing import Annotated
+from typing import Annotated, NamedTuple
 from uuid import uuid4
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Path, Query, Request
 
 from aiteam.api.deps import get_edge, get_repository
-from aiteam.api.routes.pricing import _catalog, _validate_json_keys
+from aiteam.api.routes.pricing import CATALOG_UNAVAILABLE, _validate_json_keys
 from aiteam.clock import parse_utc, utc_now
+from aiteam.services import pricing_refresh
 from aiteam.services.account_monitor import AccountMonitorRunner
 from aiteam.services.account_monitor import capture_monitor_account as capture_account
 from aiteam.services.account_usage import estimate_batch
 from aiteam.services.codex_account_capture import (
     CodexAccountCaptureError,
 )
-from aiteam.services.pricing import load_catalog
+from aiteam.services.pricing import catalog_in_use, choose_catalog
 from aiteam.storage.account_monitor import MonitorRepository
 from aiteam.storage.account_usage import AccountUsageRepository, SummaryUnavailableError
 from aiteam.storage.codex_usage_journal import CodexUsageJournalUnavailableError
@@ -35,6 +36,9 @@ from aiteam.sync.edge import EdgeSync
 from aiteam.sync.surface import route_surface
 from aiteam.types import (
     PricingAccount,
+    PricingCatalog,
+    PricingCatalogChoice,
+    PricingCatalogInUse,
     PricingMonitorSettings,
     PricingPlanAnchor,
     PricingPlanAnchorReset,
@@ -135,30 +139,55 @@ async def capture(
         "data": {
             "account": account.model_dump(mode="json"),
             "snapshots": [s.model_dump(mode="json") for s in snapshots],
-            **await _estimates(repository, account.account_key),
+            **await _estimates(repository, account.account_key, catalog=None),
         },
     }
 
 
-async def _estimates(repository: AccountUsageRepository, account_key: str, *, reprice: bool = False) -> dict:
+class _CatalogRead(NamedTuple):
+    """The catalog a read prices with, and what the page is told of it."""
+
+    choice: PricingCatalogChoice
+    in_use: PricingCatalogInUse
+
+
+def _read_catalog() -> _CatalogRead:
+    choice = choose_catalog()
+    return _CatalogRead(choice, catalog_in_use(choice))  # its digest is hashed here too, off the loop
+
+
+async def _catalog_read() -> _CatalogRead | None:
+    """The catalog in use, read and hashed off the event loop; None (logged) when it cannot be read."""
+    try:
+        return await asyncio.to_thread(_read_catalog)
+    except (OSError, ValueError) as exc:
+        logger.warning("Price catalog unreadable: %s", exc)
+        return None
+
+
+async def _estimates(
+    repository: AccountUsageRepository, account_key: str, *, catalog: PricingCatalogChoice | None,
+) -> dict:
     """Both plan estimates from the incremental summaries: O(1) in the history length.
 
-    With ``reprice`` (the account page), requests no sample priced are priced at the
-    catalog sampling uses; when it cannot be read, the estimates keep the samples'
-    prices. A capture answers with the samples' prices: sampling never waits for it.
+    With a ``catalog`` (the account page reads the one sampling uses), requests no
+    sample priced are priced at it; without one (a capture, or a catalog that cannot
+    be read) the estimates keep the samples' prices, so sampling never waits for
+    it. Requests that catalog still cannot price, or its age, may start a catalog
+    refresh in the background (services.pricing_refresh) this read does not wait for.
     """
     now = utc_now()
-    catalog = None
-    if reprice:
-        try:
-            catalog = await asyncio.to_thread(load_catalog)
-        except (OSError, ValueError) as exc:
-            logger.warning("Price catalog unreadable, estimates keep the samples' prices: %s", exc)
     try:
         plan = await repository.plan_estimates(account_key, now=now)
-        pricing = await repository.pricing_plan_estimates(account_key, now=now, catalog=catalog)
+        pricing = await repository.pricing_plan_estimates(
+            account_key, now=now, catalog=None if catalog is None else catalog.catalog,
+        )
     except SummaryUnavailableError as exc:
         raise HTTPException(503, detail="套餐统计摘要正在重建，请稍后刷新") from exc
+    if catalog is not None:
+        pricing_refresh.request_refresh(
+            catalog, (model for estimate in pricing for model in estimate.unpriced_models), now=now,
+        )
     # Project only latest applied-rate metadata; do not reparse full evidence.
     for estimate in pricing:
         signals = await repository.price_verification_for_snapshot(account_key, estimate.end_snapshot_id, now=now)
@@ -171,21 +200,10 @@ async def _estimates(repository: AccountUsageRepository, account_key: str, *, re
     }
 
 
-@router.get("/{account_key}")
-async def get_account(
-    account_key: AccountKey,
-    repository: AccountUsageRepository = Depends(get_account_repository),
-    include_pricing: bool = True,
-) -> dict:
-    """Account summary: estimates, batch estimates and the latest capture.
-
-    The full quota history is not returned here any more (it grew to ~18K rows at a
-    30-second interval and was re-read on every page refresh): page through it with
-    ``GET /{account_key}/snapshots``.
-    """
-    account = await _require_account(repository, account_key)
-    batches = await repository.list_batches(account_key) if include_pricing else []
-    catalog = _catalog() if batches else None
+async def _batch_estimates(
+    repository: AccountUsageRepository, account_key: str, batches: list[PricingUsageBatch], catalog: PricingCatalog,
+) -> list[dict]:
+    """Each stored batch priced at ``catalog``; a batch its snapshots contradict is a 409."""
     estimates = []
     for batch in batches:
         start = await repository.get_snapshot(batch.start_snapshot_id)
@@ -197,6 +215,28 @@ async def get_account(
         except (KeyError, ValueError) as exc:
             raise HTTPException(409, detail="历史批次与采样记录不一致，未返回错误的费用估算") from exc
         estimates.append(result.model_dump(mode="json"))
+    return estimates
+
+
+@router.get("/{account_key}")
+async def get_account(
+    account_key: AccountKey,
+    repository: AccountUsageRepository = Depends(get_account_repository),
+    include_pricing: bool = True,
+) -> dict:
+    """Account summary: estimates, batch estimates and the latest capture.
+
+    The full quota history is not returned here any more (it grew to ~18K rows at a
+    30-second interval and was re-read on every page refresh): page through it with
+    ``GET /{account_key}/snapshots``. Without a readable price catalog the batch
+    estimates are left out and ``estimates_error`` says so; the rest is answered.
+    ``price_catalog`` is the catalog this read priced with (null when unreadable).
+    """
+    account = await _require_account(repository, account_key)
+    batches = await repository.list_batches(account_key) if include_pricing else []
+    read = await _catalog_read()
+    choice = None if read is None else read.choice
+    estimates = await _batch_estimates(repository, account_key, batches, choice.catalog) if batches and choice else []
     latest, _ = await repository.page_snapshots(account_key, limit=16)
     latest_time = latest[0].observed_at if latest else None
     return {
@@ -208,7 +248,9 @@ async def get_account(
                 s.model_dump(mode="json") for s in latest if s.observed_at == latest_time
             ],
             "estimates": estimates,
-            **await _estimates(repository, account_key, reprice=True),
+            "estimates_error": "price_catalog_unavailable" if batches and choice is None else None,
+            "price_catalog": None if read is None else read.in_use.model_dump(mode="json"),
+            **await _estimates(repository, account_key, catalog=choice),
         },
     }
 
@@ -321,8 +363,11 @@ async def add_batch(
     end = await repository.get_snapshot(batch.end_snapshot_id)
     if start is None or end is None:
         raise HTTPException(422, detail="起止采样不存在；不能用当前时间补齐历史水位")
+    read = await _catalog_read()
+    if read is None:
+        raise HTTPException(503, detail=CATALOG_UNAVAILABLE)
     try:
-        result = estimate_batch(batch, start, end, _catalog())
+        result = estimate_batch(batch, start, end, read.choice.catalog)
         await repository.add_batch(batch)
     except ValueError as exc:
         # Values here are our own validation failures, not native process output.

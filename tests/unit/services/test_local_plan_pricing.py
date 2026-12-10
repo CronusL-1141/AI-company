@@ -12,6 +12,7 @@ from uuid import uuid4
 import pytest
 import pytest_asyncio
 
+from aiteam.one_shot_child import OneShotChildError
 from aiteam.services import local_plan_capture as capture
 from aiteam.services.account_monitor import AccountMonitorRunner
 from aiteam.services.plan_pricing import estimate_pricing_plan_capacity
@@ -422,10 +423,10 @@ async def test_a_failed_summary_rebuild_fails_the_round_instead_of_marking_the_c
     runner = AccountMonitorRunner(monitors, clock=lambda: priced.now)
     real_child, broken = plan_summary_store.run_rebuild_child, [True]
 
-    def child(path, key):
+    async def child(path, key):
         if broken[0]:
-            raise plan_summary_store.OneShotChildError("summary rebuild killed after 120.0s")
-        return real_child(path, key)
+            raise OneShotChildError("summary rebuild killed after 120.0s", kind="timeout")
+        return await real_child(path, key)
 
     monkeypatch.setattr(plan_summary_store, "run_rebuild_child", child)
     with sqlite3.connect(priced.url.removeprefix("sqlite+aiosqlite:///")) as database:

@@ -137,6 +137,15 @@ export function PricingPlanCapacityPanel({ accountKey }: { accountKey: string })
           : [];
         const unpricedRequests = Number.isSafeInteger(pricing?.unpriced_request_count)
           ? pricing?.unpriced_request_count ?? null : null;
+        // Requests no sample priced, priced at the current catalog when read: already in the cycle's
+        // subtotal, shown with it whether or not an amount could be extrapolated yet.
+        const repricedRequests = Number.isSafeInteger(pricing?.repriced_request_count)
+          ? pricing?.repriced_request_count ?? 0 : 0;
+        const repricedAmount = formatPlanUsd(pricing?.repriced_usd, true);
+        const repricedSubtotal = formatPlanUsd(pricing?.delta_usd, true);
+        const repricingVersion = pricing?.repricing_catalog_version?.trim() ?? '';
+        const repriced = repricedRequests > 0 && repricedAmount !== null && repricedSubtotal !== null
+          && Boolean(repricingVersion);
         return (
           <article key={estimate.account_key + '-' + estimate.limit_id + '-' + estimate.window_duration_ms + '-' + estimate.resets_at}
             className="rounded-xl border bg-card p-5" aria-label={limitName + ' ' + windowLabel(estimate.window_duration_ms)}>
@@ -165,6 +174,9 @@ export function PricingPlanCapacityPanel({ accountKey }: { accountKey: string })
               className="mt-4 rounded-lg border border-amber-500/40 bg-amber-50 p-3 text-sm text-amber-800 dark:bg-amber-950/30 dark:text-amber-200">
               {t.planUnpricedModels(unpricedModels, unpricedRequests)}
             </p>}
+            {repriced && <p data-testid="repriced-requests" className="mt-4 text-sm text-muted-foreground">
+              {t.planRepriced(repricedRequests, repricedAmount!, repricingVersion, repricedSubtotal!)}
+            </p>}
             {pricing && Boolean(pricing.price_verification?.length) && <details className="mt-4 border-t pt-3 text-xs">
               <summary className="cursor-pointer font-medium">{t.priceSource}
                 {pricing.price_verification?.some((signal) => signal.status !== 'fresh' || signal.missing_price)
@@ -180,8 +192,13 @@ export function PricingPlanCapacityPanel({ accountKey }: { accountKey: string })
                   {signal.missing_price && <p className="text-amber-700 dark:text-amber-300">{t.priceMissing}</p>}
                   {signal.status === 'stale' && <p className="text-amber-700 dark:text-amber-300">{t.priceStale}</p>}
                   {signal.status === 'unverified' && <p className="text-amber-700 dark:text-amber-300">{t.priceUnverified}</p>}
-                  {signal.status === 'fresh' && <p className="text-muted-foreground">{t.priceRecentlyVerified}</p>}
-                  {signal.verified_at && <p className="text-muted-foreground">{t.verifiedAt}: {formatDateTimeSystemLocale(signal.verified_at)}</p>}
+                  {/* Fetched rates were checked by no one: their time is the fetch, never a verification. */}
+                  {signal.verification === 'fetched' ? signal.verified_at
+                    && <p className="text-muted-foreground">{t.priceFetchedAt(formatDateTimeSystemLocale(signal.verified_at))}</p>
+                    : <>
+                      {signal.status === 'fresh' && <p className="text-muted-foreground">{t.priceRecentlyVerified}</p>}
+                      {signal.verified_at && <p className="text-muted-foreground">{t.verifiedAt}: {formatDateTimeSystemLocale(signal.verified_at)}</p>}
+                    </>}
                 </li>)}
               </ul>
             </details>}

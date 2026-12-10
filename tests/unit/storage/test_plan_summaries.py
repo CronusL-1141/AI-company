@@ -156,7 +156,7 @@ async def test_every_insert_keeps_reads_equal_to_the_frozen_full_history(reposit
                 await assert_matches_oracle(repository, row.observed_at + offset)
     # the off-loop rebuild folds the same rows to the same bytes
     location = repository._db_url.split("///", 1)[1]
-    child = store.run_rebuild_child(location, KEY)
+    child = await store.run_rebuild_child(location, KEY)
     for kind in ("plan", "price"):
         assert stored(location, kind)[0] == child[kind]
     assert stored(location, "price")[1] == sorted(child["requests"])
@@ -235,9 +235,9 @@ async def test_rebuild_runs_in_a_child_and_concurrent_readers_share_it(repositor
     calls = []
     real = store.run_rebuild_child
 
-    def spy(*args):
+    async def spy(*args):
         calls.append(args)
-        return real(*args)
+        return await real(*args)
 
     monkeypatch.setattr(store, "compute_account_summaries", poisoned)
     monkeypatch.setattr(store, "run_rebuild_child", spy)
@@ -256,8 +256,8 @@ async def test_a_rebuild_overtaken_by_a_write_is_discarded_and_redone(repository
     real = store.run_rebuild_child
     calls = []
 
-    def racing(path, key):
-        result = real(path, key)
+    async def racing(path, key):
+        result = await real(path, key)
         if not calls:  # a capture commits while the first fold was running
             with sqlite3.connect(path) as database:
                 database.execute(

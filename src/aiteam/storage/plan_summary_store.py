@@ -21,7 +21,6 @@ import asyncio
 import json
 import logging
 import sqlite3
-import subprocess
 import sys
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -33,7 +32,9 @@ from sqlalchemy import delete, func, insert, select, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from aiteam import one_shot_child
 from aiteam.clock import utc_now
+from aiteam.one_shot_child import OneShotChildError
 from aiteam.services.plan_summary import (
     CycleState,
     PlanWindow,
@@ -73,10 +74,6 @@ class SummaryUnavailableError(RuntimeError):
     it fails the round (nothing saved, the next round retries) instead of being
     recorded as an unavailable price, which would mark the whole quota cycle.
     """
-
-
-class OneShotChildError(RuntimeError):
-    """A one-shot child (``run_child``) failed to start, timed out or returned garbage."""
 
 
 # ---------------------------------------------------------------- session helpers
@@ -432,54 +429,15 @@ def child_main() -> None:
     json.dump(result, sys.stdout, separators=(",", ":"))
 
 
-# The child imports the named module from the parent's own source tree (argv[1]), so
-# both sides always run the same code whatever the child's sys.path would find first.
-_CHILD_BOOT = (
-    "import importlib, sys; sys.path.insert(0, sys.argv[1]); "
-    "importlib.import_module(sys.argv[2]).child_main()"
-)
-
-
-def run_child(
-    module: str, request: dict[str, Any], keys: set[str], *, what: str, timeout: float = CHILD_TIMEOUT_SECONDS,
-) -> dict[str, Any]:
-    """Blocking: run ``module.child_main`` once on ``request``. Call it from a worker thread.
-
-    The child reads the request from stdin and writes one JSON object holding at
-    least ``keys`` to stdout. ``what`` names the job in errors. A child still
-    running after ``timeout`` seconds is killed.
-    """
-    if not sys.executable:
-        raise OneShotChildError(f"no interpreter to start the {what}")
-    package_root = str(Path(__file__).resolve().parents[2])
-    try:
-        proc = subprocess.run(
-            [sys.executable, "-c", _CHILD_BOOT, package_root, module],
-            input=json.dumps(request).encode(), capture_output=True, check=False,
-            timeout=timeout,
-        )
-    except subprocess.TimeoutExpired as exc:
-        raise OneShotChildError(f"{what} killed after {exc.timeout}s") from exc
-    except OSError as exc:
-        raise OneShotChildError(f"{what} could not start: {exc}") from exc
-    if proc.returncode != 0:
-        tail = (proc.stderr or b"").decode(errors="replace")[-500:].strip()
-        raise OneShotChildError(f"{what} exited {proc.returncode}: {tail}")
-    try:
-        result = json.loads(proc.stdout)
-        if not isinstance(result, dict) or not keys <= result.keys():
-            raise ValueError("missing keys")
-        return result
-    except ValueError as exc:
-        raise OneShotChildError(f"{what} returned a malformed result: {exc}") from exc
-
-
-def run_rebuild_child(db_path: str, account_key: str) -> dict[str, Any]:
-    """Blocking: run the fold in a one-shot interpreter. Call it from a worker thread."""
+async def run_rebuild_child(db_path: str, account_key: str) -> dict[str, Any]:
+    """The fold, in a one-shot interpreter (aiteam.one_shot_child)."""
     origins = sync_context.own_origins()
     request = {"db_path": db_path, "account_key": account_key,
                "origins": list(origins) if origins is not None else None}
-    return run_child(__name__, request, {"fingerprints", "plan", "price", "requests"}, what="summary rebuild")
+    return await one_shot_child.run_child(
+        __name__, request, {"fingerprints", "plan", "price", "requests"},
+        what="summary rebuild", timeout=CHILD_TIMEOUT_SECONDS,
+    )
 
 
 # ---------------------------------------------------------------- rebuild (parent side)
@@ -507,7 +465,7 @@ async def _write_rebuild(db_url: str, account_key: str, result: dict[str, Any]) 
         for kind in ("plan", "price"):
             summary = Summary.from_json(result[kind])
             if summary is None:
-                raise OneShotChildError("summary rebuild returned an unknown version")
+                raise OneShotChildError("summary rebuild returned an unknown version", kind="malformed")
             await save_summary(session, account_key, summary)
         await session.execute(delete(AccountPlanCycleRequestModel).where(
             AccountPlanCycleRequestModel.account_key == account_key,
@@ -529,7 +487,7 @@ async def _rebuild(db_url: str, account_key: str) -> bool:
     db_path = database_path(db_url)
     if db_path is None:
         raise SummaryUnavailableError("an in-memory database cannot be summarised off the event loop")
-    result = await asyncio.to_thread(run_rebuild_child, db_path, account_key)
+    result = await run_rebuild_child(db_path, account_key)
     written = await _write_rebuild(db_url, account_key, result)
     logger.info(
         "Account plan summaries rebuilt for %s…: plan %d rows, price %d rows, %s",

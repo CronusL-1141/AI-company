@@ -59,9 +59,23 @@ export interface PricingPlanAnchor {
   revision: number;
 }
 
+/** The catalog the account read priced with; null when it could not be read. */
+export interface PricingCatalogInUse {
+  version: string;
+  catalog_sha256: string;
+  verified_at: string;
+  /** Bundled with the OS, written by the automatic refresh (local), or configured by the deployment (env). */
+  origin: 'env' | 'local' | 'bundled';
+  /** Verified by a person, or fetched from LiteLLM's table and checked by no one. */
+  verification: 'manual' | 'fetched';
+  local_problem: 'invalid' | 'superseded' | null;
+}
+
 interface AccountPlanPricingDetail {
   pricing_plan_estimates?: PricingPlanCapacityEstimate[];
   plan_estimates?: PlanCapacityEstimate[];
+  /** Absent on older servers. */
+  price_catalog?: PricingCatalogInUse | null;
 }
 
 export function usePricingPlanCapacity(key: string) {

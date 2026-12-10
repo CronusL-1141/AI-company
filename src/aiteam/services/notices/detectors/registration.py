@@ -22,11 +22,11 @@ from __future__ import annotations
 import asyncio
 import json
 import os
-import tempfile
 import time
 from datetime import datetime, timedelta
 from pathlib import Path
 
+from aiteam.atomic_write import write_text_atomically
 from aiteam.clock import utc_now
 from aiteam.services.notices.detectors import DetectContext, Finding, Scope
 from aiteam.services.notices.install_kind import os_data_dir
@@ -123,18 +123,7 @@ def dismiss_dir_sync(cwd: str) -> dict:
     if normalized not in dismissed:
         dismissed.append(normalized)
     data = {"dismissed": dismissed, "updated_at": utc_now().isoformat()}
-    temporary = None
-    try:
-        with tempfile.NamedTemporaryFile(
-            mode="w", encoding="utf-8", dir=path.parent, delete=False, suffix=".tmp",
-        ) as handle:
-            temporary = Path(handle.name)
-            handle.write(json.dumps(data, ensure_ascii=False, indent=2))
-        os.replace(temporary, path)
-        temporary = None
-    finally:
-        if temporary is not None:
-            temporary.unlink(missing_ok=True)
+    write_text_atomically(path, json.dumps(data, ensure_ascii=False, indent=2))
     return {"success": True, "dismissed_count": len(dismissed), "cwd": normalized}
 
 

@@ -35,6 +35,7 @@ from aiteam.api.local_boundary import DEV_ORIGIN_PATTERN, LocalBoundaryMiddlewar
 from aiteam.api.routes import api_router
 from aiteam.local_access import configured_hosts
 from aiteam.paths import DataDirMissing, cc_config_dir, resolve_data_dir
+from aiteam.services.pricing_refresh import stop_refresh as stop_price_refresh
 from aiteam.storage.connection import default_db_url
 from aiteam.sync.surface import route_surface
 from aiteam.types import RouteSurface
@@ -132,6 +133,21 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
 
 @asynccontextmanager
+async def _background_work(app: FastAPI) -> AsyncGenerator[None, None]:
+    """Work the API runs beside its requests, stopped first when it shuts down.
+
+    The price catalog refresh goes first: its download child is killed and reaped
+    at once (pricing_refresh.stop_refresh), outside the exit-write budget the
+    account monitor's stop uses.
+    """
+    async with account_monitor_lifespan(app, default_db_url()):
+        try:
+            yield
+        finally:
+            await stop_price_refresh()
+
+
+@asynccontextmanager
 async def _application_lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     """Application lifecycle management."""
     mcp_app = _get_mcp_http_app()
@@ -142,14 +158,14 @@ async def _application_lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         async with mcp_app.lifespan(mcp_app):
             await init_dependencies(app)
             try:
-                async with account_monitor_lifespan(app, default_db_url()):
+                async with _background_work(app):
                     yield
             finally:
                 await cleanup_dependencies()
     else:
         await init_dependencies(app)
         try:
-            async with account_monitor_lifespan(app, default_db_url()):
+            async with _background_work(app):
                 yield
         finally:
             await cleanup_dependencies()

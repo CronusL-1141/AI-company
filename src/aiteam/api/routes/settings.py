@@ -4,8 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import os
-import tempfile
 import threading
 from pathlib import Path
 from typing import Annotated, Literal
@@ -15,6 +13,7 @@ from pydantic import BaseModel
 
 import aiteam.config.settings as cfg_module
 from aiteam.api.language import resolve_language
+from aiteam.atomic_write import write_text_atomically
 from aiteam.paths import os_data_dir
 from aiteam.types import RouteSurface
 
@@ -51,17 +50,7 @@ def _save_config(config: dict) -> None:
     with _CONFIG_LOCK:
         path = _config_path()
         path.parent.mkdir(parents=True, exist_ok=True)  # the data directory itself exists already
-        temporary = None
-        try:
-            with tempfile.NamedTemporaryFile(
-                mode="w", encoding="utf-8", dir=path.parent, delete=False
-            ) as handle:
-                temporary = Path(handle.name)
-                handle.write(json.dumps(config, ensure_ascii=False, indent=2))
-            os.replace(temporary, path)
-        finally:
-            if temporary is not None:
-                temporary.unlink(missing_ok=True)
+        write_text_atomically(path, json.dumps(config, ensure_ascii=False, indent=2))
 
 
 def _update_config(values: dict) -> None:

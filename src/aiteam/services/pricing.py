@@ -1,28 +1,60 @@
-"""Pure, versioned API-equivalent pricing without account or storage access."""
+"""Versioned API-equivalent pricing without account or storage access.
+
+Quoting is pure. ``choose_catalog`` decides which catalog file prices: an explicit
+path, ``AITEAM_PRICING_CATALOG``, the automatic refresh's local file
+(services/pricing_refresh.py) or the bundled one.
+"""
 
 from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from datetime import datetime, timedelta
 from decimal import Decimal, localcontext
 from importlib.resources import files
 from pathlib import Path
 from typing import Any
 
+from aiteam.paths import os_data_dir
 from aiteam.types import (
     PricingCatalog,
+    PricingCatalogChoice,
+    PricingCatalogInUse,
     PricingQuoteItem,
     PricingQuoteRequest,
     PricingQuoteResponse,
     PricingRateRecord,
     PricingRequestLine,
     PricingVerificationSignal,
+    RateVerification,
 )
 
+logger = logging.getLogger(__name__)
+
 PRICE_VERIFICATION_MAX_AGE = timedelta(days=30)
+# The notes of every rate the automatic refresh writes open with a mark; what they say
+# for people follows it and may be reworded freely. A sample stores its rates whole,
+# notes included, so a stored rate is told fetched by the mark: rate records carry no
+# field of their own for it, as samples are immutable, sync to other nodes and are read
+# by older versions that reject a key they do not know. The mark is a stored format:
+# after its fixed opening it names the source and its own version, and any mark with
+# that opening reads as fetched, so a later version may write another without an older
+# one taking its rates for verified by a person.
+_FETCHED_MARK_OPENING = "[aiteam:fetched:"
+FETCHED_RATE_MARK = f"{_FETCHED_MARK_OPENING}litellm:v1]"
+# What the refresh's notes opened with before the mark (task 79ba5f70, never released);
+# still read as fetched.
+_FETCHED_RATE_SENTENCE = (
+    "费率取自 LiteLLM 公共价格表（BerriAI/litellm 的 model_prices_and_context_window.json），未经人工核对。"
+)
+
+
+def rate_verification(record: PricingRateRecord) -> RateVerification:
+    """Whether a rate was fetched from LiteLLM's table, unreviewed, or verified by a person."""
+    return "fetched" if record.notes.startswith((_FETCHED_MARK_OPENING, _FETCHED_RATE_SENTENCE)) else "manual"
 
 
 def price_verification_signals(
@@ -51,9 +83,12 @@ def price_verification_signals(
         status = "unpriced" if not rates else "unverified" if verified_at is None else (
             "stale" if now - verified_at >= PRICE_VERIFICATION_MAX_AGE else "fresh"
         )
+        verification = None if not rates else (
+            "fetched" if any(rate_verification(record) == "fetched" for record in rates) else "manual"
+        )
         signals.append(PricingVerificationSignal(
             model=model, canonical_model=group[0].canonical_model,
-            status=status, verified_at=verified_at,
+            status=status, verified_at=verified_at, verification=verification,
             missing_price=any(item.status == "unpriced" for item in group),
         ))
     return signals
@@ -69,20 +104,93 @@ def _unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     return result
 
 
-def decode_pricing_json(content: str | bytes) -> Any:
-    """Decode pricing input without silently accepting duplicate object keys."""
-    return json.loads(content, object_pairs_hook=_unique_object)
+def decode_pricing_json(content: str | bytes, *, parse_float: Callable[[str], Any] | None = None) -> Any:
+    """Decode pricing input without silently accepting duplicate object keys (raises ValueError).
+
+    ``parse_float`` as for ``json.loads``: ``Decimal`` keeps every published digit.
+    """
+    return json.loads(content, object_pairs_hook=_unique_object, parse_float=parse_float)
+
+
+def parse_catalog(content: str | bytes) -> PricingCatalog:
+    """A validated catalog from its JSON text (raises ValueError)."""
+    return PricingCatalog.model_validate(decode_pricing_json(content))
+
+
+def bundled_catalog() -> PricingCatalog:
+    """The catalog shipped with the package."""
+    return parse_catalog(files("aiteam").joinpath("data", "openai_pricing.json").read_text(encoding="utf-8"))
+
+
+def local_catalog_path() -> Path:
+    """Where the automatic refresh keeps its catalog (raises DataDirMissing without a data directory)."""
+    return os_data_dir() / "pricing" / "openai_pricing.json"
+
+
+_warned_local: tuple[str, int, int] | None = None
+
+
+def _warn_invalid_local(path: Path, error: Exception) -> None:
+    """Log an unusable local catalog once per state of the file, not once per read."""
+    global _warned_local
+    try:
+        stat = path.stat()
+        state = (str(path), stat.st_mtime_ns, stat.st_size)
+    except OSError:
+        state = (str(path), -1, -1)
+    if state != _warned_local:
+        _warned_local = state
+        logger.warning("Local price catalog %s is unusable, using the bundled one: %s", path,
+                       type(error).__name__)
+
+
+def choose_catalog(path: Path | None = None) -> PricingCatalogChoice:
+    """The catalog to price with: explicit path > AITEAM_PRICING_CATALOG > local > bundled.
+
+    The explicit and configured files raise when unreadable or invalid. The local
+    file (written by the automatic refresh) is used only when it is valid and not
+    older than the bundled catalog, so an upgrade with a newer bundled catalog takes
+    over; otherwise the bundled catalog is used and the reason is reported.
+    """
+    if path is not None:
+        return PricingCatalogChoice(catalog=parse_catalog(path.read_text(encoding="utf-8")), origin="explicit")
+    if override := os.environ.get("AITEAM_PRICING_CATALOG"):
+        return PricingCatalogChoice(catalog=parse_catalog(Path(override).read_text(encoding="utf-8")), origin="env")
+    bundled = bundled_catalog()
+    try:
+        local_path = local_catalog_path()
+    except FileNotFoundError:  # no data directory: nothing was ever refreshed here
+        return PricingCatalogChoice(catalog=bundled, origin="bundled")
+    try:
+        local = parse_catalog(local_path.read_bytes())
+    except FileNotFoundError:  # no refresh has written a catalog yet
+        return PricingCatalogChoice(catalog=bundled, origin="bundled")
+    except (OSError, ValueError) as exc:
+        _warn_invalid_local(local_path, exc)
+        return PricingCatalogChoice(catalog=bundled, origin="bundled", local_problem="invalid")
+    if local.verified_at < bundled.verified_at:
+        return PricingCatalogChoice(catalog=bundled, origin="bundled", local_problem="superseded")
+    return PricingCatalogChoice(catalog=local, origin="local")
 
 
 def load_catalog(path: Path | None = None) -> PricingCatalog:
-    """Read and validate an explicit, environment-selected, or bundled catalog."""
-    if path is not None:
-        content = path.read_text(encoding="utf-8")
-    elif override := os.environ.get("AITEAM_PRICING_CATALOG"):
-        content = Path(override).read_text(encoding="utf-8")
-    else:
-        content = files("aiteam").joinpath("data", "openai_pricing.json").read_text(encoding="utf-8")
-    return PricingCatalog.model_validate(decode_pricing_json(content))
+    """Read and validate the catalog in use (see ``choose_catalog``)."""
+    return choose_catalog(path).catalog
+
+
+def catalog_in_use(choice: PricingCatalogChoice) -> PricingCatalogInUse:
+    """What a read priced with: the catalog's identity, origin and how its rates were verified.
+
+    A catalog holding any fetched rate counts as fetched: an automatic refresh keeps
+    the bundled records of the models LiteLLM does not list, and those alone are not
+    what it was verified by.
+    """
+    catalog = choice.catalog
+    fetched = any(rate_verification(record) == "fetched" for record in catalog.records)
+    return PricingCatalogInUse(
+        version=catalog.version, catalog_sha256=catalog_digest(catalog), verified_at=catalog.verified_at,
+        origin=choice.origin, verification="fetched" if fetched else "manual", local_problem=choice.local_problem,
+    )
 
 
 def catalog_digest(catalog: PricingCatalog) -> str:

@@ -1,7 +1,9 @@
 """Read-only catalog validation, explicit supplementation and reproducible quotes.
 
 All results go to stdout. This command does not install catalogs, change accounts,
-write the OS database, fetch remote prices, or start a background process.
+write the OS database, fetch remote prices, or start a background process. Without
+``--catalog`` it reads the catalog in use: the one the API's automatic refresh
+wrote into the data directory, else the bundled one (services.pricing.choose_catalog).
 """
 
 from __future__ import annotations
@@ -29,7 +31,9 @@ def _fail(exc: Exception) -> NoReturn:
 
 
 @app.command("catalog")
-def show_catalog(catalog: Path | None = typer.Option(None, "--catalog", help="指定价格目录；默认内置")) -> None:
+def show_catalog(catalog: Path | None = typer.Option(
+    None, "--catalog", help="指定价格目录；默认用当前生效的目录（自动更新写下的本机目录，否则内置）",
+)) -> None:
     """查看完整价格、来源、核验日期和摘要。"""
     try:
         data = load_catalog(catalog)

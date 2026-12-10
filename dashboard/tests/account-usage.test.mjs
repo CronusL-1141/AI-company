@@ -146,8 +146,15 @@ function harness(overrides = {}) {
       }
       return { success: true, data: path.endsWith('/monitor') ? state.monitor : {} };
     } },
+    '@/api/pricingAutoUpdate': {
+      usePricingAutoUpdate: () => ({ data: state.autoUpdate, error: state.autoUpdateError,
+        isError: Boolean(state.autoUpdateError) }),
+      useSetPricingAutoUpdate: () => ({ ...emptyMutation, mutate: (enabled) => calls.push({ autoUpdate: enabled }) }),
+    },
     '@/components/ui/button': { Button: ({ children, ...props }) => React.createElement('button', props, children) },
     '@/components/ui/input': { Input: (props) => React.createElement('input', props) },
+    '@/components/ui/switch': { Switch: ({ checked, onCheckedChange, ...props }) => React.createElement('button',
+      { ...props, role: 'switch', 'aria-checked': checked, onClick: () => onCheckedChange(!checked) }) },
   };
   function load(path) {
     let absolute = path.startsWith('@/') ? resolve(SRC, path.slice(2)) : resolve(SRC, path);
@@ -1584,4 +1591,131 @@ test('only a finished, successful round refreshes the estimates', () => {
   assert.equal(monitorSavedNewData(before, { last_finished_at: '2026-09-29T12:00:31Z',
     status: 'paused_account_changed' }), false);
   assert.equal(monitorSavedNewData(before, { last_finished_at: null, status: 'waiting' }), false);
+});
+
+const bundledCatalog = { version: 'openai-2026-12-09.2', catalog_sha256: 'd'.repeat(64),
+  verified_at: '2026-12-09T11:48:06Z', origin: 'bundled', verification: 'manual', local_problem: null };
+const fetchedCatalog = { ...bundledCatalog, version: 'litellm-2026-12-10-5a4edff9', catalog_sha256: 'c'.repeat(64),
+  verified_at: '2026-12-10T02:00:00Z', origin: 'local', verification: 'fetched' };
+const autoUpdate = { enabled: true, last_attempt: null, last_success_at: null };
+const withCatalog = (catalog, rows = [planFixtures.shown_standard]) => ({ ...planDetail(rows), price_catalog: catalog });
+const statusLine = (h) => nodes(h.render(), (node) => node.props['data-testid'] === 'catalog-status');
+const statusText = (h) => statusLine(h).map((node) => renderToStaticMarkup(node).replace(/<[^>]+>/g, '')).join('');
+const autoSwitch = (h) => nodes(h.render(), (node) => node.props.role === 'switch');
+const at = (value) => harness().load('lib/datetime.ts').formatDateTimeSystemLocale(value);
+const unescape = (text) => text.replace(/&#x27;/g, "'").replace(/&gt;/g, '>').replace(/&amp;/g, '&');
+const textOf = (node) => unescape(renderToStaticMarkup(node).replace(/<[^>]+>/g, ''));
+
+test('the price list status line names the catalog the account read priced with, in both languages', () => {
+  for (const lang of ['zh', 'en']) {
+    const builtIn = harness({ lang, detail: withCatalog(bundledCatalog), autoUpdate });
+    assert.equal(unescape(statusText(builtIn)), builtIn.t.catalogBuiltIn(bundledCatalog.version, at(bundledCatalog.verified_at)), lang);
+    assert.equal(autoSwitch(builtIn).length, 1, lang);
+    assert.equal(autoSwitch(builtIn)[0].props['aria-checked'], true, lang);
+    const local = harness({ lang, detail: withCatalog(fetchedCatalog), autoUpdate });
+    assert.equal(unescape(statusText(local)), local.t.catalogFromLiteLLM(fetchedCatalog.version, at(fetchedCatalog.verified_at)), lang);
+    assert.ok(statusText(local).includes('LiteLLM'), lang);
+    // A deployment-configured file is never refreshed: no switch to offer; it still says how it was verified.
+    for (const verification of ['manual', 'fetched']) {
+      const configured = harness({ lang, autoUpdate,
+        detail: withCatalog({ ...bundledCatalog, origin: 'env', version: 'configured-v1', verification }) });
+      assert.equal(unescape(statusText(configured)), configured.t.catalogConfigured(
+        'configured-v1', at(bundledCatalog.verified_at), verification === 'fetched'), lang);
+      assert.equal(autoSwitch(configured).length, 0, lang);
+    }
+    // The switch waits for its own state; the catalog sentence does not.
+    const switchLoading = harness({ lang, detail: withCatalog(bundledCatalog) });
+    assert.equal(statusLine(switchLoading).length, 1, lang);
+    assert.equal(autoSwitch(switchLoading).length, 0, lang);
+  }
+  assert.equal(statusLine(harness({ detail: planDetail([planFixtures.shown_standard]), autoUpdate })).length, 0);  // older servers
+  const unreadable = harness({ detail: withCatalog(null), autoUpdate }).render();
+  assert.ok(nodes(unreadable, (node) => node.props.role === 'alert')
+    .some((node) => textOf(node) === harness().t.catalogStatusUnavailable));
+});
+
+test('the version on the status line is the one the same read repriced with, not a second read', async () => {
+  const repriced = { ...planFixtures.shown_cycle_repriced, repricing_catalog_version: fetchedCatalog.version };
+  const h = harness({ detail: withCatalog(fetchedCatalog, [repriced]), autoUpdate });
+  assert.ok(statusText(h).includes(fetchedCatalog.version));
+  const line = nodes(h.render(), (node) => node.props['data-testid'] === 'repriced-requests')[0];
+  assert.ok(textOf(line).includes(fetchedCatalog.version));
+  // The switch has a read of its own, for the switch and the last attempt; no catalog comes from it.
+  h.load('api/pricingAutoUpdate.ts').usePricingAutoUpdate();
+  await h.queries.at(-1).queryFn();
+  assert.deepEqual(h.calls.at(-1), { path: '/api/pricing/auto-update', options: undefined });
+});
+
+test('a failed attempt is told with its own time; an attempt under way shows no earlier error', () => {
+  for (const lang of ['zh', 'en']) {
+    const failed = { enabled: false, last_success_at: null, last_attempt: { started_at: '2026-12-10T03:00:00Z',
+      outcome: 'failed', error: 'rate_jump', error_model: 'gpt-6.2-sol', error_status: null, skipped: {} } };
+    const h = harness({ lang, detail: withCatalog({ ...bundledCatalog, local_problem: 'invalid' }), autoUpdate: failed });
+    const reason = h.t.catalogErrors.rate_jump + ' (gpt-6.2-sol)';
+    assert.equal(unescape(statusText(h)), [
+      h.t.catalogBuiltIn(bundledCatalog.version, at(bundledCatalog.verified_at)), h.t.catalogLocalInvalid,
+      h.t.catalogLastFailed(at('2026-12-10T03:00:00Z'), reason), h.t.catalogAutoOff,
+    ].join(h.t.catalogSentenceGap), lang);
+    assert.equal(autoSwitch(h)[0].props['aria-checked'], false, lang);
+    // A retry under way records only its start: nothing pairs this time with the last error.
+    const retrying = { enabled: true, last_success_at: null,
+      last_attempt: { started_at: '2026-12-10T09:00:00Z', outcome: null, error: null, error_model: null,
+        error_status: null, skipped: {} } };
+    const r = harness({ lang, detail: withCatalog(bundledCatalog), autoUpdate: retrying });
+    assert.equal(unescape(statusText(r)), r.t.catalogBuiltIn(bundledCatalog.version, at(bundledCatalog.verified_at)), lang);
+    // An HTTP failure names its status.
+    const refused = { enabled: true, last_success_at: null, last_attempt: { started_at: '2026-12-10T03:00:00Z',
+      outcome: 'failed', error: 'http_status', error_model: null, error_status: '404', skipped: {} } };
+    const s = harness({ lang, detail: withCatalog(bundledCatalog), autoUpdate: refused });
+    assert.ok(unescape(statusText(s)).includes(s.t.catalogErrors.http_status + ' (HTTP 404)'), lang);
+  }
+  assert.equal(harness().t.catalogSentenceGap, '');
+  assert.equal(harness({ lang: 'en' }).t.catalogSentenceGap, ' ');
+  const zh = harness().t.catalogErrors;
+  const en = harness({ lang: 'en' }).t.catalogErrors;
+  const codes = ['timeout', 'proxy', 'connect', 'http_status', 'http', 'too_large', 'structure', 'rate_jump',
+    'rate_order', 'write', 'child', 'other'];
+  assert.deepEqual(Object.keys(zh).sort(), [...codes].sort());
+  assert.deepEqual(Object.keys(en).sort(), [...codes].sort());
+});
+
+test('the switch turns the refresh off and on through the pricing route', async () => {
+  const h = harness({ detail: withCatalog(bundledCatalog), autoUpdate });
+  autoSwitch(h)[0].props.onClick();
+  assert.deepEqual(h.calls, [{ autoUpdate: false }]);
+  const mutation = h.load('api/pricingAutoUpdate.ts').useSetPricingAutoUpdate();
+  await mutation.mutationFn(true);
+  assert.deepEqual(h.calls.at(-1), { path: '/api/pricing/auto-update', options: { method: 'PUT', body: '{"enabled":true}' } });
+});
+
+test('fetched rates read as fetched at a time, never as verified within 30 days', () => {
+  for (const lang of ['zh', 'en']) {
+    const h = harness({ lang, detail: planDetail([planFixtures.shown_cycle_repriced]) });
+    const rows = priceRows(priceDetails(h));
+    const fetchedAt = planFixtures.shown_cycle_repriced.price_verification[0].verified_at;
+    assert.ok(unescape(rows['gpt-6-luna']).includes(h.t.priceFetchedAt(localTime(fetchedAt))), lang);
+    assert.ok(!rows['gpt-6-luna'].includes(h.t.priceRecentlyVerified), lang);
+    assert.ok(!rows['gpt-6-luna'].includes(h.t.verifiedAt), lang);
+    // A person's verification keeps its wording.
+    const manual = priceRows(priceDetails(harness({ lang, detail: planDetail([planFixtures.standard_fresh]) })));
+    assert.ok(manual['model-one'].includes(h.t.priceRecentlyVerified), lang);
+  }
+});
+
+test('repriced requests get one line with their count, amount, catalog and the cycle subtotal they are in', () => {
+  for (const lang of ['zh', 'en']) {
+    for (const row of [planFixtures.shown_cycle_repriced, planFixtures.shown_cycle_repriced_collecting]) {
+      const h = harness({ lang, detail: planDetail([row]) });
+      const article = nodes(h.render(), (node) => node.type === 'article')[0];
+      const lines = nodes(article, (node) => node.props['data-testid'] === 'repriced-requests');
+      assert.equal(lines.length, 1, `${lang} ${row.status}`);
+      assert.equal(textOf(lines[0]), h.t.planRepriced(945, '$57.28', 'litellm-2026-12-10-5a4edff9', '$100.95'), lang);
+      assert.equal(nodes(article, (node) => node.props['data-testid'] === 'unpriced-models').length, 0, lang);
+    }
+  }
+  for (const row of [planFixtures.shown_cycle_unpriced, planFixtures.shown_standard,
+    { ...planFixtures.shown_cycle_repriced, repriced_request_count: 0, repriced_usd: '0' }]) {
+    const article = nodes(harness({ detail: planDetail([row]) }).render(), (node) => node.type === 'article')[0];
+    assert.equal(nodes(article, (node) => node.props['data-testid'] === 'repriced-requests').length, 0);
+  }
 });

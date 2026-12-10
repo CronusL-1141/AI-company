@@ -42,11 +42,11 @@ def client(tmp_path, monkeypatch):
             return account(), [quota(value)], [], [value]
         return account(), [quota(value)], []
 
-    def no_legacy_catalog():
-        raise AssertionError("plan price reads must not reload the legacy batch catalog")
+    async def no_legacy_batch_pricing(*_args):
+        raise AssertionError("plan price reads must not price the legacy batches")
 
     monkeypatch.setattr(routes, "capture_account", capture)
-    monkeypatch.setattr(routes, "_catalog", no_legacy_catalog)
+    monkeypatch.setattr(routes, "_batch_estimates", no_legacy_batch_pricing)
 
     @asynccontextmanager
     async def lifespan(app):

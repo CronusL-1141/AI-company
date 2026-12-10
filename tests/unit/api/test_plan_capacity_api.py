@@ -12,7 +12,6 @@ from fastapi.testclient import TestClient
 from sqlalchemy import select
 
 from aiteam.api.routes import account_usage as routes
-from aiteam.api.routes import pricing as pricing_routes
 from aiteam.storage import account_monitor as monitor_storage
 from aiteam.storage.account_monitor import MonitorRepository
 from aiteam.storage.account_usage import AccountUsageRepository
@@ -20,6 +19,7 @@ from aiteam.storage.connection import close_db
 from aiteam.storage.models import AccountPlanSnapshotModel, AccountUsageBatchModel
 from aiteam.types import PlanUsageSnapshot, PricingAccount, PricingQuotaSnapshot
 
+BATCH_ESTIMATES = routes._batch_estimates
 KEY = "a" * 64
 
 
@@ -55,10 +55,10 @@ def client(tmp_path, monkeypatch):
 
     monkeypatch.setattr(routes, "capture_account", capture)
 
-    def no_price():
-        raise AssertionError("plan capacity must not require a price catalog")
+    async def no_batch_pricing(*_args):
+        raise AssertionError("plan capacity must not price stored batches")
 
-    monkeypatch.setattr(routes, "_catalog", no_price)
+    monkeypatch.setattr(routes, "_batch_estimates", no_batch_pricing)
 
     @asynccontextmanager
     async def lifespan(app):
@@ -208,7 +208,7 @@ def test_expired_window_never_reuses_old_percentage_as_current(client):
 def test_plan_reads_survive_persisted_legacy_pricing_failures(client, monkeypatch, tmp_path, failure):
     connected, state = client
     monkeypatch.delenv("AITEAM_PRICING_CATALOG", raising=False)
-    monkeypatch.setattr(routes, "_catalog", pricing_routes._catalog)
+    monkeypatch.setattr(routes, "_batch_estimates", BATCH_ESTIMATES)
     first = connected.post("/api/account-usage/capture", json={}).json()["data"]
     occurred_at = state.now + timedelta(minutes=5)
     state.now += timedelta(minutes=10)
@@ -260,5 +260,12 @@ def test_plan_reads_survive_persisted_legacy_pricing_failures(client, monkeypatc
         if failure == "invalid_batch":
             with pytest.raises(ValueError):
                 connected.get(url + suffix)
+        elif failure == "catalog":
+            # Task ed756aec: only the batch quotes are marked unavailable; the rest is answered.
+            answered = connected.get(url + suffix)
+            assert answered.status_code == 200, answered.text
+            assert answered.json()["data"]["estimates"] == []
+            assert answered.json()["data"]["estimates_error"] == "price_catalog_unavailable"
+            assert answered.json()["data"]["plan_estimates"] == second["plan_estimates"]
         else:
-            assert connected.get(url + suffix).status_code == (503 if failure == "catalog" else 409)
+            assert connected.get(url + suffix).status_code == 409
