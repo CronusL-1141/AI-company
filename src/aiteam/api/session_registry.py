@@ -10,6 +10,10 @@ CC v2.1.219 每个进程各自维护一份会话登记：
      "version":"2.1.219","kind":"interactive","entrypoint":"cli",
      "name":"ai-team-os-18","status":"busy","updatedAt":…,"statusUpdatedAt":…}
 
+2.1.285 起另有 ``messagingSocketPath``（会话收件 socket，文件名是 ``<pid>.sock``）
+与 ``peerProtocol``（宿主自己声明的收件协议号，至今为 1），点名唤醒的 CC 传输
+（aiteam.api.wake_push.claude_code）只读这两项，不读同目录的 ``*.key``。
+
 它比 OS 现有的两路会话信号都更权威：
 
 - 比 ``~/.claude/teams/<team>/config.json`` 的 ``leadSessionId`` 新。队目录在
@@ -56,6 +60,11 @@ def _parse_ts(value: object) -> datetime | None:
     return None
 
 
+def _parse_int(value: object) -> int | None:
+    """An integer as the host wrote it, or None: a string, a float or a bool is not one."""
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
 @dataclass(frozen=True)
 class SessionRecord:
     """一条 CC 会话登记。``procStart`` 刻意不解析 —— 它是 UTC 渲染的字符串，
@@ -75,6 +84,10 @@ class SessionRecord:
     started_at: datetime | None
     updated_at: datetime | None
     status_updated_at: datetime | None
+    # The session's inbox socket and the inbox protocol the host declares; "" / None when
+    # the record has none (hosts older than the inbox, or a value that is not an integer).
+    messaging_socket_path: str = ""
+    peer_protocol: int | None = None
 
     @property
     def is_background(self) -> bool:
@@ -152,6 +165,8 @@ def read_sessions_checked() -> tuple[list[SessionRecord], bool]:
                 started_at=_parse_ts(data.get("startedAt")),
                 updated_at=_parse_ts(data.get("updatedAt")),
                 status_updated_at=_parse_ts(data.get("statusUpdatedAt")),
+                messaging_socket_path=str(data.get("messagingSocketPath") or ""),
+                peer_protocol=_parse_int(data.get("peerProtocol")),
             )
         )
     return records, whole

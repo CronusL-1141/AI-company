@@ -50,9 +50,10 @@ _SDK_ENTRYPOINT = "sdk-cli"
 
 @dataclass(frozen=True)
 class _Registry:
-    """Live records by session id, and the folders read whole."""
+    """Live records by session id, the folder each was found in, and the folders read whole."""
 
     live: Mapping[str, session_registry.SessionRecord] = field(default_factory=dict)
+    found_in: Mapping[str, Path] = field(default_factory=dict)
     whole: frozenset[Path] = frozenset()
 
 
@@ -89,6 +90,13 @@ class Presence:
         record = self.registry.live.get(session_id)
         return record.name if record is not None else ""
 
+    def registry_folder(self, session_id: str) -> Path | None:
+        """The config folder whose registry holds the session's live record, or None.
+
+        Not the folder a request is bound to: that one is the caller's.
+        """
+        return self.registry.found_in.get(session_id)
+
 
 def _started_by_this_process(record: session_registry.SessionRecord) -> bool:
     if record.started_at is None or record.pid <= 0:
@@ -108,6 +116,7 @@ def _live(record: session_registry.SessionRecord) -> bool:
 def _read(folders: Iterable[Path]) -> _Registry:
     """Read these registry folders (blocking: run on a thread)."""
     live: dict[str, session_registry.SessionRecord] = {}
+    found_in: dict[str, Path] = {}
     whole: set[Path] = set()
     for folder in folders:
         with cc_config_scope.bound(folder):
@@ -117,7 +126,8 @@ def _read(folders: Iterable[Path]) -> _Registry:
         for record in records:
             if record.session_id not in live and _live(record):
                 live[record.session_id] = record
-    return _Registry(live=live, whole=frozenset(whole))
+                found_in[record.session_id] = folder
+    return _Registry(live=live, found_in=found_in, whole=frozenset(whole))
 
 
 async def project(store: ChannelIdentityStore, project_id: str, *, now: datetime | None = None) -> Presence:

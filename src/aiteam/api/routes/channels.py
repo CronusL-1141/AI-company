@@ -10,7 +10,7 @@ import logging
 import re
 from datetime import datetime
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
 from aiteam.api import channel_identity
 from aiteam.api.deps import get_event_bus, get_repository
@@ -22,9 +22,16 @@ from aiteam.api.schemas import (
     ChannelMessageCreate,
     ChannelSendResponse,
 )
+from aiteam.api.wake_push.entry import WakeOrigin, wake_on_message
 from aiteam.services.notices import ledger
 from aiteam.storage.repository import StorageRepository
-from aiteam.types import ChannelInboxCursorExpiredError, ChannelInboxPage, ChannelMessage, RouteSurface
+from aiteam.types import (
+    CHANNEL_NAME_PATTERN,
+    ChannelInboxCursorExpiredError,
+    ChannelInboxPage,
+    ChannelMessage,
+    RouteSurface,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -32,16 +39,15 @@ router = APIRouter(prefix="/api/channels", tags=["channels"])
 # Sync face of these routes (aiteam.sync.surface): Channel messages are append-only; read cursors only move forward.
 ROUTE_SURFACE = RouteSurface.shared(offline_ok=True)
 
-# Valid channel formats: team:<name>, project:<id>, global. Both patterns are matched
-# against the whole string: with match() and "$", a trailing newline slipped through.
-_CHANNEL_PATTERN = re.compile(r"team:[a-zA-Z0-9_\-]+|project:[a-zA-Z0-9_\-]+|global")
+# Both patterns are matched against the whole string: with match() and "$", a
+# trailing newline slipped through. The channel pattern is aiteam.types.CHANNEL_NAME_PATTERN.
 # 读者是角色标识，形如 leader-cc / leader-codex
 _READER_PATTERN = re.compile(r"[a-zA-Z0-9_\-]{1,100}")
 
 
 def _validate_channel(channel: str) -> None:
     """Validate channel name format."""
-    if not _CHANNEL_PATTERN.fullmatch(channel):
+    if not CHANNEL_NAME_PATTERN.fullmatch(channel):
         raise HTTPException(
             status_code=400,
             detail=(
@@ -158,6 +164,7 @@ async def advance_channel_cursor(
 async def send_channel_message(
     channel: str,
     payload: ChannelMessageCreate,
+    request: Request,
     repo: StorageRepository = Depends(get_repository),
     event_bus: EventBus = Depends(get_event_bus),
 ) -> ChannelSendResponse[ChannelMessage]:
@@ -204,6 +211,7 @@ async def send_channel_message(
         logger.warning("EventBus broadcast failed for channel message", exc_info=True)
 
     logger.info("Channel message sent to '%s' by '%s'", channel, payload.sender)
+    wake_on_message(repo, msg, WakeOrigin.of_channel_request(request))
     try:
         unheld = await channel_identity.unheld_mentions(repo, project_id, mentions)
     except Exception:  # noqa: BLE001 - the message is stored; the receipt is a courtesy

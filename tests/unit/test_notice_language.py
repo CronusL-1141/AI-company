@@ -10,7 +10,7 @@ import httpx
 import pytest
 from fastapi import FastAPI
 
-from aiteam.api import language
+from aiteam.api import language, settings_file
 from aiteam.api.routes import settings
 
 _SYSTEM_LANGUAGE = language._system_language
@@ -23,7 +23,7 @@ def isolated_settings(tmp_path, monkeypatch):
     home.mkdir()
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
-    monkeypatch.setattr(settings, "_config_path", lambda: tmp_path / "os/wake_config.json")
+    monkeypatch.setattr(settings_file, "config_path", lambda: tmp_path / "os/wake_config.json")
     monkeypatch.setattr(language, "_system_language", lambda: "en")
 
 
@@ -50,7 +50,7 @@ async def test_manual_choice_persists_across_instances_and_follow_restores_cc(tm
         response = await first.put("/api/settings/language", params=params, json={"mode": "en"})
         assert response.status_code == 200
         assert response.json() == {"mode": "en", "effective": "en", "source": "dashboard"}
-    assert json.loads(settings._config_path().read_text())["language_mode"] == "en"
+    assert json.loads(settings_file.config_path().read_text())["language_mode"] == "en"
     async with client() as restarted:
         assert (await restarted.get("/api/settings/language", params=params)).json() == response.json()
         restored = await restarted.put("/api/settings/language", params=params, json={"mode": "follow"})
@@ -101,7 +101,7 @@ async def test_host_isolation_and_dashboard_override(host, monkeypatch):
     assert await language.resolve_language(host=host) == {
         "mode": "follow", "effective": "en", "source": "system",
     }
-    settings._update_config({"language_mode": "zh"})
+    settings_file.update_config({"language_mode": "zh"})
     assert await language.resolve_language(host=host, fallback_language="en") == {
         "mode": "zh", "effective": "zh", "source": "dashboard",
     }
@@ -145,7 +145,7 @@ def test_apple_languages_precede_shell_locale(monkeypatch):
 
 @pytest.mark.parametrize("body", [{"mode": "de"}, {"mode": None}, {}, {"mode": ["en"]}])
 async def test_invalid_mode_is_rejected_without_mutation(body):
-    settings._update_config({"language_mode": "zh"})
+    settings_file.update_config({"language_mode": "zh"})
     async with client() as api:
         assert (await api.put("/api/settings/language", json=body)).status_code == 422
         assert (await api.get("/api/settings/language")).json()["mode"] == "zh"
@@ -158,7 +158,7 @@ async def test_invalid_host_is_rejected():
 
 async def test_wake_and_language_updates_preserve_each_other_under_concurrency():
     wake = {"interval": "1h", "prompt_template": "keep me", "autonomy_level": "consult"}
-    settings._update_config({"unrelated": {"enabled": True}})
+    settings_file.update_config({"unrelated": {"enabled": True}})
     async with client() as api:
         await api.put("/api/settings/language", json={"mode": "zh"})
         assert (await api.put("/api/settings/wake-config", json=wake)).status_code == 200
@@ -178,12 +178,12 @@ async def test_wake_and_language_updates_preserve_each_other_under_concurrency()
 
 
 async def test_write_failure_does_not_claim_or_apply_success(monkeypatch):
-    settings._update_config({"language_mode": "zh"})
+    settings_file.update_config({"language_mode": "zh"})
 
     def unavailable(_):
         raise OSError("read-only settings")
 
-    monkeypatch.setattr(settings, "_save_config", unavailable)
+    monkeypatch.setattr(settings_file, "save_config", unavailable)
     async with client() as api:
         assert (await api.put("/api/settings/language", json={"mode": "en"})).status_code == 500
         assert (await api.get("/api/settings/language")).json()["mode"] == "zh"
@@ -198,7 +198,7 @@ async def test_file_io_does_not_block_the_request_loop(monkeypatch):
         assert release.wait(2), "file I/O blocked the request loop"
         return {"language_mode": "en"}
 
-    monkeypatch.setattr(settings, "_load_config", slow_load)
+    monkeypatch.setattr(settings_file, "load_config", slow_load)
     async with client() as api:
         pending = asyncio.create_task(api.get("/api/settings/language"))
         try:

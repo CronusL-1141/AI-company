@@ -21,6 +21,7 @@ import { ModelSelect } from '@/components/shared/ModelSelect';
 import { useAvailableModels, useDefaultModel, useSetDefaultModel } from '@/api/models';
 import { LanguageContext, type LanguageMode, useT } from '@/i18n';
 import { useApiVersion } from '@/api/health';
+import { WakePushCard } from '@/components/settings/WakePushCard';
 
 export function SettingsPage() {
   const version = useApiVersion();
@@ -216,6 +217,9 @@ export function SettingsPage() {
               </div>
             </CardContent>
           </Card>
+          <div className="mt-6">
+            <WakePushCard />
+          </div>
         </TabsContent>
 
         {/* Tab 2: 基础设施 */}

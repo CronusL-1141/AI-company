@@ -17,6 +17,7 @@ from pydantic import BaseModel, Field
 from aiteam.api import cc_config_scope
 from aiteam.api.deps import get_repository
 from aiteam.api.language import resolve_language
+from aiteam.api.wake_push.observer import TURN_EVENT, observe_turn
 from aiteam.clock import utc_now
 from aiteam.services.notices import ledger
 from aiteam.services.notices.catalog import CATALOG, DESIGN_NUMBER, KIND_RANK, SEVERITY_RANK, render_entry
@@ -144,6 +145,8 @@ async def pending_notices(
         body.session_id, cc_config_scope.accept(body.facts.config_dir),
         cc_config_scope.folder_of_transcript(body.transcript_path),
     )
+    if body.event == TURN_EVENT:
+        await observe_turn(repo, body.host, body.session_id, utc_now())
     with cc_config_scope.bound(folder):
         return await ledger.pending(repo, body)
 

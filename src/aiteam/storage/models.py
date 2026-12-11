@@ -91,6 +91,8 @@ from aiteam.types import (
     TaskStatus,
     Team,
     TokenSource,
+    WakeBinding,
+    WakeDelivery,
     WorkflowAgent,
     WorkflowRun,
 )
@@ -1344,6 +1346,89 @@ class ChannelIdentityDeclarationModel(Base):
             settled_at=self.settled_at,
             told_at=self.told_at,
             created_at=self.created_at,
+        )
+
+
+class ChannelWakeBindingModel(Base):
+    """What a main session did on one channel of a project (aiteam.types.WakeBinding).
+
+    Written by the wake push observation (aiteam.api.wake_push.observer) while the
+    session's host has its wake switch on; read by addressing and merging. Local to
+    this machine: the sessions and their hook events are this machine's. Created
+    whole by ``create_all``.
+    """
+
+    __tablename__ = "channel_wake_bindings"
+    __table_args__ = (
+        Index("ix_channel_wake_bindings_sent", "project_id", "channel", "sent_at"),
+        Index("ix_channel_wake_bindings_session", "session_id"),
+    )
+
+    project_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    channel: Mapped[str] = mapped_column(String(100), primary_key=True)
+    session_id: Mapped[str] = mapped_column(String(256), primary_key=True)
+    harness: Mapped[str] = mapped_column(String(16), nullable=False)
+    sent_at: Mapped[datetime | None] = mapped_column(UtcDateTime, nullable=True)
+    read_at: Mapped[datetime | None] = mapped_column(UtcDateTime, nullable=True)
+    wait_until: Mapped[datetime | None] = mapped_column(UtcDateTime, nullable=True)
+    wait_call_id: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(UtcDateTime, nullable=False, default=utc_now)
+
+    def to_pydantic(self) -> WakeBinding:
+        """Convert to Pydantic model."""
+        return WakeBinding(
+            project_id=self.project_id, channel=self.channel, session_id=self.session_id,
+            harness=HarnessId(self.harness), sent_at=self.sent_at, read_at=self.read_at,
+            wait_until=self.wait_until, wait_call_id=self.wait_call_id,
+        )
+
+
+class ChannelWakeDeliveryModel(Base):
+    """The wake push ledger: one row per mention of a message (aiteam.types.WakeDelivery).
+
+    For diagnostics, limits and health only: nothing is retried or compensated from
+    it, and read watermarks never move because of it. ``message_source`` names the
+    table ``message_id`` belongs to, so an older reader never takes a peer message's
+    id for a channel message. Local to this machine. Created whole by ``create_all``.
+    """
+
+    __tablename__ = "channel_wake_deliveries"
+    __table_args__ = (
+        Index("uq_channel_wake_deliveries_mention", "message_source", "message_id", "mention", unique=True),
+        Index("ix_channel_wake_deliveries_target", "target_session_id", "reserved_at"),
+        Index("ix_channel_wake_deliveries_written", "target_harness", "transport_at"),
+        Index("ix_channel_wake_deliveries_decided", "decided_at"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    message_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    message_source: Mapped[str] = mapped_column(String(16), nullable=False)
+    project_id: Mapped[str] = mapped_column(String(36), nullable=False, default="")
+    channel: Mapped[str] = mapped_column(String(100), nullable=False)
+    mention: Mapped[str] = mapped_column(String(100), nullable=False)
+    kind: Mapped[str] = mapped_column(String(16), nullable=False, default="")
+    sender: Mapped[str] = mapped_column(String(16), nullable=False, default="")
+    target_harness: Mapped[str] = mapped_column(String(16), nullable=False, default="")
+    target_session_id: Mapped[str] = mapped_column(String(256), nullable=False, default="")
+    level: Mapped[str] = mapped_column(String(16), nullable=False, default="")
+    stage: Mapped[str] = mapped_column(String(16), nullable=False)
+    reason: Mapped[str] = mapped_column(String(32), nullable=False, default="")
+    decided_at: Mapped[datetime] = mapped_column(UtcDateTime, nullable=False, default=utc_now)
+    reserved_at: Mapped[datetime | None] = mapped_column(UtcDateTime, nullable=True)
+    transport_at: Mapped[datetime | None] = mapped_column(UtcDateTime, nullable=True)
+    turn_at: Mapped[datetime | None] = mapped_column(UtcDateTime, nullable=True)
+    read_at: Mapped[datetime | None] = mapped_column(UtcDateTime, nullable=True)
+    detail: Mapped[str] = mapped_column(String(200), nullable=False, default="")
+
+    def to_pydantic(self) -> WakeDelivery:
+        """Convert to Pydantic model."""
+        return WakeDelivery(
+            id=self.id, message_id=self.message_id, message_source=self.message_source,
+            project_id=self.project_id or "", channel=self.channel, mention=self.mention, kind=self.kind or "",
+            sender=self.sender or "", target_harness=self.target_harness or "",
+            target_session_id=self.target_session_id or "", level=self.level or "", stage=self.stage,
+            reason=self.reason or "", decided_at=self.decided_at, reserved_at=self.reserved_at,
+            transport_at=self.transport_at, turn_at=self.turn_at, read_at=self.read_at, detail=self.detail or "",
         )
 
 

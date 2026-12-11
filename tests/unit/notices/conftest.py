@@ -38,9 +38,9 @@ def isolated_home(tmp_path, monkeypatch):
     # whatever they are about: run them with the core tool profile, where it is not said.
     # tests/unit/notices/test_feedback_intro.py sets the profile per case.
     monkeypatch.setenv("AITEAM_TOOLSETS", "default")
-    from aiteam.api.routes import settings
+    from aiteam.api import settings_file
 
-    monkeypatch.setattr(settings, "_config_path", lambda: tmp_path / "wake_config.json")
+    monkeypatch.setattr(settings_file, "config_path", lambda: tmp_path / "wake_config.json")
     # The shared release checker caches under the real home (path fixed at
     # import) and talks to GitHub: replace it with an offline one.
     import httpx

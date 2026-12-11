@@ -7,7 +7,8 @@ This file is managed by the tech-lead; other engineers only read-reference it.
 from __future__ import annotations
 
 import enum
-from collections.abc import Awaitable, Callable
+import re
+from collections.abc import Awaitable, Callable, Mapping
 from datetime import datetime
 from decimal import Decimal, localcontext
 from typing import Annotated, Any, Literal, NamedTuple, get_args
@@ -1699,6 +1700,12 @@ class ChannelDeclaration(BaseModel):
     created_at: datetime = Field(default_factory=utc_now)
 
 
+# What a channel name looks like: team:<name>, project:<id> or global. Matched against
+# the whole string (fullmatch): with match() and "$", a trailing newline slipped
+# through. Messages are refused at write time when their channel does not match, and
+# the wake push template checks the name again with the same pattern.
+CHANNEL_NAME_PATTERN = re.compile(r"team:[a-zA-Z0-9_\-]+|project:[a-zA-Z0-9_\-]+|global")
+
 TASK_MENTION_PREFIX = "task-"
 TASK_MENTION_ID_CHARS = 8
 
@@ -1715,6 +1722,161 @@ def mention_target(mention: str) -> str:
     ``@@R`` mentions nobody; every reading of a mention follows the same rule.
     """
     return mention.removeprefix("@")
+
+
+# ============================================================
+# Wake push (docs/wake-layer-relocation-design.md §4.7, §6, §7)
+# ============================================================
+
+
+class WakeSource(enum.StrEnum):
+    """Which caller hands a stored message to the wake push entry (aiteam.api.wake_push.entry)."""
+
+    CHANNEL = "channel"  # send_channel_message
+    LAN = "lan"  # the LAN peer delivery (docs/lan-peer-accounts-design.md §3.11.8), not built yet
+
+
+# The table a ledger row's message id belongs to, by the caller that handed the message over.
+WAKE_MESSAGE_TABLE: Mapping[WakeSource, str] = {WakeSource.CHANNEL: "channel", WakeSource.LAN: "peer"}
+# What a reader shows for a message table it does not know (a row a newer version wrote).
+WAKE_OTHER_MESSAGE_TABLE = "other"
+
+
+class WakeSender(enum.StrEnum):
+    """Who sent a message: the host its request came from, the LAN, or nobody known."""
+
+    CLAUDE = "claude"  # the request carried a Claude Code session header
+    CODEX = "codex"  # the request carried an HTTP MCP session header (Codex)
+    LAN = "lan"  # a peer device, said by the LAN delivery itself
+    UNKNOWN = "unknown"  # no host header: the Dashboard, a script, curl
+
+    @property
+    def harness(self) -> HarnessId | None:
+        """The local host that sent it, or None (the LAN, or unknown)."""
+        return {WakeSender.CLAUDE: HarnessId.CLAUDE_CODE, WakeSender.CODEX: HarnessId.CODEX}.get(self)
+
+
+class WakeStage(enum.StrEnum):
+    """Where a ledger row stands (design §6.4). ``unknown`` is computed when read, never stored."""
+
+    SKIPPED = "skipped"  # judged not to push; ``reason`` says why
+    ATTEMPTED = "attempted"  # reserved, the transport started
+    WRITTEN = "written"  # the transport wrote it (a socket written, codex queue exited 0)
+    FAILED = "failed"  # the transport failed; ``reason`` says how
+    OBSERVED_TURN = "observed_turn"  # the target started a turn within a minute of the write
+    READ_CONFIRMED = "read_confirmed"  # the target read the channel after the write
+    UNKNOWN = "unknown"  # written long ago with no turn and no read, or reserved and never back
+
+
+class WakeReason(enum.StrEnum):
+    """Why a mention did not wake anyone, as the ledger records it (design §4.7, §6, §7)."""
+
+    NO_PROJECT = "no_project"  # the message belongs to no project
+    NO_HOLDER = "no_holder"  # no session holds the name or declared the task
+    UNKNOWN_SOURCE = "unknown_source"  # the sender's host cannot be told
+    SAME_HARNESS = "same_harness"  # every holder runs on the sender's host
+    NO_CANDIDATE = "no_candidate"  # no holder is present
+    AMBIGUOUS = "ambiguous"  # several present holders, and the conversation does not tell which
+    AWAITING_READ = "awaiting_read"  # pushed to that session on that channel, not read since
+    WAIT_IN_FLIGHT = "wait_in_flight"  # the session is waiting on that channel already
+    ALREADY_READ = "already_read"  # nothing left unread for the mentioned name there
+    ATTEMPT_CAP = "attempt_cap"  # the session had its attempts for the window
+    FANOUT_CAP = "fanout_cap"  # the message reached its number of sessions
+    THREAD_PENDING = "thread_pending"  # Codex: a push written to the thread has seen no turn since
+    SWITCHED_OFF = "switched_off"  # the target's switch went off between decision and transport
+    # The target cannot be reached (transport ``unreachable``), or the transport did not send:
+    PLATFORM_UNSUPPORTED = "platform_unsupported"  # not on this platform
+    REGISTRY_MISSING = "registry_missing"  # CC: no record of the session in its config folder now
+    PROTOCOL_MISMATCH = "protocol_mismatch"  # CC: the registry's peerProtocol is not the one the transport speaks
+    API_ANCESTOR = "api_ancestor"  # CC: the target session is an ancestor of the API process
+    SOCKET_INVALID = "socket_invalid"  # CC: the inbox socket is not the session's, or not a socket of this user
+    CODEX_CLI_MISSING = "codex_cli_missing"  # Codex: no codex executable found
+    THREAD_INVALID = "thread_invalid"  # Codex: the thread id is not a canonical UUID (queue takes names too)
+    TEMPLATE_INVALID = "template_invalid"  # the template refused its inputs (skipped, nothing sent)
+    # The transport failed (stage ``failed``):
+    TIMEOUT = "timeout"  # no answer within the transport's time limit
+    QUEUE_ERROR = "queue_error"  # Codex: codex queue exited non-zero
+    SOCKET_MISSING = "socket_missing"  # CC: the inbox socket was gone at connect time
+    CONNECT_REFUSED = "connect_refused"  # CC: nothing listens on the inbox socket
+    WRITE_FAILED = "write_failed"  # CC: the connection broke while the frame was written
+    TRANSPORT_ERROR = "transport_error"  # the transport raised; the API log has the traceback
+
+
+class WakeLevel(enum.StrEnum):
+    """How the target was told among the mentioned name's holders (design §4.7 step 4)."""
+
+    SOLE = "sole"  # the only present holder
+    CHANNEL = "channel"  # the latest sender on this channel among them
+    PROJECT = "project"  # the only one of them that sent on any channel of the project lately
+
+
+class WakeUnavailable(enum.StrEnum):
+    """Why wake push cannot run on this API process (design §7)."""
+
+    MULTI_WORKER = "multi_worker"  # several workers: the process lock and switch cache do not hold
+    NON_LOOPBACK = "non_loopback"  # the API listens on more than loopback
+    SYNC_NODE = "sync_node"  # a multi-host sync center or edge
+    PLATFORM_UNSUPPORTED = "platform_unsupported"  # Windows, or a platform the host's transport does not support
+    NO_TRANSPORT = "no_transport"  # no transport for that host in this build (aiteam.api.wake_push.registry)
+    CODEX_CLI_MISSING = "codex_cli_missing"  # no codex executable found (the Codex side only)
+    TRANSPORT_ERROR = "transport_error"  # the transport's own availability check raised
+
+
+class WakeDelivery(BaseModel):
+    """One ledger row: a message's mention of one name or task, and what came of it.
+
+    At most one row per (message table, message id, mention). ``stage`` and
+    ``reason`` are kept as written: a row a newer version wrote may carry a value
+    this one does not list. ``message_source`` names the table ``message_id``
+    belongs to (WAKE_MESSAGE_TABLE). The times: ``decided_at`` the row's decision,
+    ``reserved_at`` when it was counted as an attempt, ``transport_at`` when the
+    transport came back, ``turn_at`` the target's first turn after the write,
+    ``read_at`` its first read of the channel after the write.
+    """
+
+    id: str = Field(default_factory=_new_id)
+    message_id: str
+    message_source: str
+    project_id: str = ""
+    channel: str
+    mention: str
+    kind: str = ""  # name / task / shared
+    sender: str = ""
+    target_harness: str = ""
+    target_session_id: str = ""
+    level: str = ""
+    stage: str
+    reason: str = ""
+    decided_at: datetime = Field(default_factory=utc_now)
+    reserved_at: datetime | None = None
+    transport_at: datetime | None = None
+    turn_at: datetime | None = None
+    read_at: datetime | None = None
+    detail: str = ""  # what the transport said about a failure (cleaned, at most 200 characters)
+
+    @property
+    def message_table(self) -> str:
+        """``message_source`` as a reader shows it: a value it does not know is another source."""
+        return self.message_source if self.message_source in WAKE_MESSAGE_TABLE.values() else WAKE_OTHER_MESSAGE_TABLE
+
+
+class WakeBinding(BaseModel):
+    """What a main session did on one channel of a project, for addressing and merging.
+
+    ``sent_at``: the creation time of its latest message there that a completed
+    channel_send was checked against (it took the conversation over); ``read_at``:
+    its latest completed read there (channel_read, channel_wait, channel_read_ack);
+    ``wait_until``: the deadline of a channel_wait in flight there, None when none is.
+    """
+
+    project_id: str
+    channel: str
+    session_id: str
+    harness: HarnessId
+    sent_at: datetime | None = None
+    read_at: datetime | None = None
+    wait_until: datetime | None = None
+    wait_call_id: str | None = None
 
 
 class EcosystemRepoProfile(BaseModel):

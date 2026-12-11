@@ -620,6 +620,34 @@ export const zh = {
     timeYearsAgo: (y: number) => `${y}年前`,
     timeTooltip: (hour: string | number, count: number) => `${hour}时: ${count}次活动`,
   },
+  wakePush: {
+    title: '点名唤醒',
+    desc: '对端在信道里点名本机会话时，让空闲会话自己起一轮去读。按被叫醒的宿主分开关；关着的一侧照旧只靠未读提示。',
+    hostTitle: { 'claude-code': '叫醒本机的 Claude Code 会话', codex: '叫醒本机的 Codex 会话' } as Record<'claude-code' | 'codex', string>,
+    hostDesc: {
+      'claude-code':
+        '对端在信道里点名本机的 Claude Code 会话时，OS 往该会话的收件入口投一条只含频道名与条数的提示，空闲会话自己起一轮去读。依赖 Claude Code 未公开的接口，Claude Code 更新后可能暂时失效，失效时退回未读提示。被叫醒的会话里会看到宿主标注的跨会话消息；你在 Claude Code 里设的收件规则（暂存、拒收）照常生效；按了停止之后仍可能被叫醒。Windows 不支持。默认开。',
+      codex:
+        '对端在信道里点名本机的 Codex 会话时，OS 用 codex queue 往该线程排一条只含频道名与条数的提示。Codex 不标注来源，这条提示以「来自 AI Team OS」开头，在会话里是一条普通输入。排进去之后无法撤回；你中断当前回合后它会等到你下一次输入再出现。默认开。',
+    } as Record<'claude-code' | 'codex', string>,
+    off: '已关闭。',
+    attempts: (count: number) => `近 24 小时尝试 ${count} 次。`,
+    unavailable: (reason: string) => `本机不可用：${reason}。`,
+    reasons: {
+      no_transport: '这一版还没有接上这个宿主的投递方式',
+      multi_worker: 'API 以多个 worker 运行',
+      non_loopback: 'API 监听了回环以外的地址',
+      sync_node: '本机是多机同步的节点',
+      platform_unsupported: '这个平台不支持',
+      codex_cli_missing: '找不到 codex 可执行文件',
+      transport_error: '投递方式自检出错',
+      not_started: 'API 还没启动完',
+    } as Record<string, string>,
+    degraded: '近几次没见到效果',
+    diagnostics: '逐条记录（可按消息 id 或会话 id 查为什么没送到）：',
+    loadFailed: '未能读取点名唤醒设置。',
+    saveFailed: '未能保存，开关保持原状态，请重试。',
+  },
   settings: {
     tabGeneral: '通用设置',
     tabInfra: '基础设施',

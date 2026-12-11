@@ -15,10 +15,13 @@ from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from aiteam import ids as row_ids
+from aiteam.api import settings_file
 from aiteam.api.event_bus import EventBus
 from aiteam.api.exit_writes import write_or_abandon
 from aiteam.api.hook_translator import BACKGROUND_DRAIN_TIMEOUT_SECONDS, HookTranslator
 from aiteam.api.state_reaper import StateReaper
+from aiteam.api.wake_push import entry as wake_entry
+from aiteam.api.wake_push import switches as wake_switches
 from aiteam.assets.service import AssetBackup, project_roots
 from aiteam.clock import utc_now
 from aiteam.feedback.auth import AppAuth, default_store
@@ -770,6 +773,7 @@ async def init_dependencies(app: object | None = None) -> None:
     )
     _hook_translator = HookTranslator(repo=_repository, event_bus=_event_bus)
     _task_wall_engine = TaskWallEngine(repo=_repository)
+    await _start_wake_push()
     _asset_backup = await _start_asset_backup(_repository, _db_url, node)
 
     # Startup reconciliation: clear lingering BUSY states (governance, not a migration);
@@ -799,6 +803,12 @@ async def init_dependencies(app: object | None = None) -> None:
     _watchdog_checker = WatchdogChecker(repo=_repository, scope=governance, shared_writer=shared_writer)
     _watchdog_runner = WatchdogRunner(checker=_watchdog_checker, event_bus=_event_bus)
     _watchdog_runner.start()
+
+
+async def _start_wake_push() -> None:
+    """Load the wake push switches and judge availability (the node's role is known by now)."""
+    wake_entry.start()
+    await wake_switches.start(await asyncio.to_thread(settings_file.load_config))
 
 
 async def _start_asset_backup(repo: StorageRepository, db_url: str, node: NodeStatus) -> AssetBackup:
@@ -933,6 +943,9 @@ async def cleanup_dependencies() -> None:
     # HTTP shutdown 硬退、不走这里，由 routes/system._delayed_exit 自己 drain。
     if _hook_translator is not None:
         await _hook_translator.drain(timeout=BACKGROUND_DRAIN_TIMEOUT_SECONDS)
+    # Wake push jobs write the ledger: they end (or are cancelled) before close_db too.
+    wake_switches.stop()
+    await wake_entry.drain(timeout=BACKGROUND_DRAIN_TIMEOUT_SECONDS)
 
     # 请求账本（含 hook 入库计数）的未落库部分在退出前补落，否则当小时的计数随进程消失。
     # 走事件总线写库，所以在 close_db 之前；HTTP 硬退路径由 routes/system._delayed_exit 自己补。

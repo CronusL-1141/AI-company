@@ -17,7 +17,7 @@ from pathlib import Path
 import pytest
 
 from aiteam.api import language as api_language
-from aiteam.api.routes import settings as settings_route
+from aiteam.api import settings_file
 
 DASHBOARD = ("zh", "en", "follow", None)
 CC_SETTING = ("local", "project", "user", None)
@@ -39,7 +39,7 @@ def world(tmp_path, monkeypatch):
     for key in ("LC_ALL", "LC_MESSAGES", "LANGUAGE", "LANG"):
         monkeypatch.delenv(key, raising=False)
     monkeypatch.setattr(module, "STATE_DIR_OVERRIDE", str(data))
-    monkeypatch.setattr(settings_route, "_config_path", lambda: data / "wake_config.json")
+    monkeypatch.setattr(settings_file, "config_path", lambda: data / "wake_config.json")
     return module, home, project, data
 
 

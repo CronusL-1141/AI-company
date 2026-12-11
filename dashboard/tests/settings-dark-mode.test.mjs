@@ -61,6 +61,7 @@ const { SettingsPage } = compile('../src/pages/SettingsPage.tsx', {
     useSetDefaultModel: () => ({ mutate: () => {}, isSuccess: false }),
   },
   '@/api/health': { useApiVersion: () => ({ isLoading: false, data: { version: '0.0.0' } }) },
+  '@/components/settings/WakePushCard': { WakePushCard: () => null },
   '@/i18n': { LanguageContext, useT: () => languages[language] },
 });
 

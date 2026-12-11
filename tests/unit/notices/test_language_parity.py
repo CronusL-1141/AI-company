@@ -36,12 +36,12 @@ def _hook():
 
 @pytest.mark.parametrize(("dashboard", "cc_setting", "host", "system"), CASES, ids=IDS)
 def test_same_answer_for_the_same_inputs(isolated_home, tmp_path, monkeypatch, dashboard, cc_setting, host, system):
-    from aiteam.api.routes import settings
+    from aiteam.api import settings_file
 
     data_dir = isolated_home / ".aiteam"
     data_dir.mkdir(parents=True, exist_ok=True)
     config = data_dir / "wake_config.json"
-    monkeypatch.setattr(settings, "_config_path", lambda: config)
+    monkeypatch.setattr(settings_file, "config_path", lambda: config)
     if dashboard is not None:
         config.write_text(json.dumps({"language_mode": dashboard}))
     project = tmp_path / "proj"

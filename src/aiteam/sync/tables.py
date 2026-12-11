@@ -118,6 +118,10 @@ LOCAL_TABLES: dict[str, str] = {
                                      "kept for the sessions' own confirmations",
     "cc_session_config_dirs": "the Claude Code config folder each of this machine's sessions reported: "
                               "a path on this machine, read only here",
+    "channel_wake_bindings": "what this machine's sessions did on each channel (sent, read, waiting), "
+                             "observed from this machine's hooks to address wake pushes here",
+    "channel_wake_deliveries": "wake pushes to this machine's sessions and why the rest were skipped: "
+                               "pushes run on a standalone node only, into this machine's processes",
 }
 
 DEAD_TABLES: dict[str, str] = {

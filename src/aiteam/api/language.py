@@ -11,6 +11,7 @@ import sys
 from pathlib import Path
 from typing import Literal
 
+from aiteam.api import settings_file
 from aiteam.paths import cc_config_dir
 
 
@@ -75,11 +76,8 @@ def _system_language() -> str | None:
 
 
 def _resolve_language(cwd: str | None, host: str, fallback_language: str | None) -> dict[str, str]:
-    # Local import avoids a settings-router import cycle; the persisted mode is
-    # the same source of truth for Dashboard, CC hooks and Codex hooks.
-    from aiteam.api.routes.settings import _load_config
-
-    mode = _load_config().get("language_mode", "follow")
+    # The persisted mode is the same source of truth for Dashboard, CC hooks and Codex hooks.
+    mode = settings_file.load_config().get("language_mode", "follow")
     if mode in ("zh", "en"):
         return {"mode": mode, "effective": mode, "source": "dashboard"}
     if host == "cc":

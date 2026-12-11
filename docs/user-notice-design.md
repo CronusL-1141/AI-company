@@ -758,6 +758,24 @@ def record_local(host: str, kind: str, **fields) -> None: ...
 - model_note：这是共享名的点名，不是点它的名字；确认是它的事再用 `channel_read` 读，不是就别清零，请对端改用它的名字或任务点名（`channel_who` 可查）；后附逐频道的条数。
 - 预算：同 E10 设 `tell_model_when_held`，用户行被预算扣下时模型仍收到一次条数说明，同样不带清零命令。
 
+### E37 `wake_push_intro` 点名唤醒已默认开启（2026-12-11 增补，任务 0897e062）
+
+- 类别 status，灰；宿主 cc、codex（`per_host`）；时机 session_start，不限启动来源（升级后用 `claude --resume` 回到旧会话是常见入口；resume 秩最低，按启动来源秩要给它就得各来源都给，见 docs/session-brief-slim-design.md §10.3.4）；去重 once；消除 auto；排在同级提示之后（yields）。设计见 docs/wake-layer-relocation-design.md §5.6、§7。
+- 检测（`detectors/wake_push.py`）：只在本宿主的点名唤醒真在运行时命中（开关开、本进程可用、这一版带有该宿主的传输，`wake_push.switches.live_for`）；不在运行时不说，已有的未送达行随之清除。该宿主有过一次已输出的送达之后不再返回，同 E32。
+- key：`wake_push_intro:<宿主>`
+- zh：`[AI Team OS] 点名唤醒已默认开启：对端在信道里点名本机会话时，空闲会话会自己起一轮去读。可在设置页按宿主关闭。`
+- en：`[AI Team OS] Wake on mention is on: an idle session here mentioned on a channel starts a turn to read it. Off per host in Settings.`
+- model_note：点名唤醒已开启：信道里点名一个会话，会让空闲的对端会话自己起一轮去读。只在需要对方处理时点名。
+
+### E38 `wake_push_degraded` 点名唤醒写进去后没见效果（2026-12-11 增补，任务 0897e062）
+
+- 类别 status，灰；宿主 cc、codex；时机 session_start；去重 once；消除 auto。只报告，推送照常。
+- 检测（`detectors/wake_push.py`）：某个运行中的宿主上一次见效（某次推送成为 `observed_turn` 或 `read_confirmed`，以观测到那次回合或读信的时刻为界）之后写入的推送里，有 5 次在读出时是 `unknown`（既没有回合记录也没有读信记录，`wake_push.status.health`，设计 §7 健康度）。新写入还不满 30 分钟不解除，只有回合或读信记录让它解除。key 带上上一次见效之后最早写入的那一行，到下一次见效之前不变，所以同一次降级只说一次；见效之后再降级会再说。
+- key：`wake_push_degraded:<宿主>:<台账行 id>`；参数 `host`（Claude Code 或 Codex）
+- zh：`[AI Team OS] 最近几次点名唤醒 {host} 会话都没见到效果，{host} 的投递方式可能变了。设置页有详情。`
+- en：`[AI Team OS] Last wake pushes to {host} sessions showed no effect; {host} may have changed how it takes them. See Settings.`
+- model_note：近几次点名唤醒写入后都没见到对方起回合或读信，可能是宿主改了投递方式，也可能是用户自己设了暂存或拒收；推送照常；用户问起时，诊断看 `GET /api/channels/wake-deliveries`。
+
 ### 6.1 条目属性汇总
 
 | 条目 | 类别与颜色 | 宿主 | 时机 | 去重 | 消除 | 本地副本 |
@@ -787,6 +805,8 @@ def record_local(host: str, kind: str, **fields) -> None: ...
 | E34 notices_delayed | status 灰 | cc codex | local | 每会话 | auto | 是 |
 | E35 context_delayed | status 灰 | cc codex | local | 每会话 | auto | 是 |
 | E36 channel_shared_mention | status 灰 | cc codex（绑会话） | prompt | once | auto | 否 |
+| E37 wake_push_intro | status 灰 | cc codex（各自一次） | session_start | once | auto | 否 |
+| E38 wake_push_degraded | status 灰 | cc codex | session_start | once（每次降级） | auto | 否 |
 
 原编号对照：N1 对应 E11；N1b 对应 E12；N1c 对应 E13；N2 对应 E14；N3 对应 E15；N4 对应 E08；N5 作废；N6 对应 E16；N7 并入 E02；N8 对应 E06；N9 对应 E09；N10 至 N10c 移到 P2；N11 对应 E01；N12 对应 E03、E04、E05；N13 对应 E07；N14 对应 E10；N15 对应 E17；N16 移到后续批次。
 
@@ -1182,7 +1202,7 @@ def record_local(host: str, kind: str, **fields) -> None: ...
 |---|---|---|---|
 | `per_context` | 同会话、同上下文代次 | 送达过 | E08 |
 | `per_session` | 同会话 | 送达过 | E07、E11、E13、E14、E30、E31 |
-| `once` | 不限会话（key 自带范围：项目、目录、读者、宿主；E10 会话名字的行与 E36 绑会话） | 送达过 | E10、E28、E32、E33、E36 |
+| `once` | 不限会话（key 自带范围：项目、目录、读者、宿主；E10 会话名字的行与 E36 绑会话） | 送达过 | E10、E28、E32、E33、E36、E37、E38 |
 | `cooldown:N` | 不限会话 | 最近 N 小时内送达过，或本会话送达过（每会话至多一次，与原行为相同） | E09、E15 |
 
 - 上下文代次由 hook 随请求带上（`context_gen`，§17.8）。请求不带时按空串，`per_context` 的单位于是与 `per_session` 相同，即旧 hook 的行为。
@@ -1324,7 +1344,7 @@ hook 的本机记录在取数没拿到答复时不推进导入位置，同一条
 | C3 按代处理 | `per_context` 的单位、额度、顺延表、只给模型说过的表，都按宿主、会话、代次 | 每个请求带 `context_gen` |
 | C4 兼容 | 请求不带 `context_gen` 时按空串，`per_context` 等同 `per_session`；旧服务忽略这个字段，行为与现状相同 | 无 |
 
-### 17.9 条目映射（E01 至 E36）
+### 17.9 条目映射（E01 至 E38）
 
 | 条目 | 类别 | 现在 | 新单位 | 行为变化 |
 |---|---|---|---|---|
@@ -1346,6 +1366,7 @@ hook 的本机记录在取数没拿到答复时不推进导入位置，同一条
 | E33 `project_agents_behind`（任务 ce6b92e9） | 状况，once，只在启动 | 新增（拆出时的补丁是 once 加租约） | 范围 | 按本节实现：key 自带宿主、规范目录与这组落后文件，同一组在本宿主送达一次即止；在途让位、输出失败后再给、核对都照判定表。补丁里的租约、续期、作用域待发、按租约代次确认没有带过来；检测器不把命中绑到会话，范围只靠 key 与目录 |
 | E34 `notices_delayed`、E35 `context_delayed`（任务 96b711b2） | 本机状况行 | 每会话，渲染时认领 | 不进本节 | 无 |
 | E36 `channel_shared_mention`（任务 0897e062） | 状况，once | 新增 | 范围 | 按本节实现：key 绑会话，同一会话送达一次即止；新消息是新 key |
+| E37 `wake_push_intro`、E38 `wake_push_degraded`（任务 0897e062） | 状况，once | 新增 | 范围 | 按本节实现：E37 的 key 带宿主，同 E32；E38 的 key 带宿主与上一次见效之后最早写入的一行 |
 
 ### 17.10 库结构与升级
 

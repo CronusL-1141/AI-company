@@ -28,6 +28,7 @@ from aiteam.api import agent_context, cc_config_scope, leader_usage, workflow_in
 from aiteam.api.always_load import normalize_tool_name
 from aiteam.api.channel_identity_observer import ChannelIdentityObserver
 from aiteam.api.event_bus import EventBus
+from aiteam.api.wake_push.observer import WakePushObserver
 from aiteam.clock import ensure_utc, utc_now
 from aiteam.services import codex_rollout_usage, token_attribution, transcript_path
 from aiteam.services.agent_identity import pick_reusable_row
@@ -249,6 +250,12 @@ def _file_signature(path: str) -> tuple[int, int] | None:
     return st.st_size, st.st_mtime_ns
 
 
+def _root_thread(payload: dict) -> bool:
+    """A redelivered Codex event is the root thread's when its agent is none or the session itself."""
+    agent_id = payload.get("agent_id")
+    return not agent_id or agent_id == payload.get("session_id")
+
+
 def _payload_harness(payload: dict) -> HarnessId:
     """Which harness a hook event came from, for labelling the rows it creates.
 
@@ -423,6 +430,7 @@ class HookTranslator:
         self._codex_usage_claims: dict[str, float] = {}
         self._codex_recovered_paths: dict[str, tuple[str | None, str]] = {}
         self._channel_identity = ChannelIdentityObserver(repo, self._resolve_project_id_by_cwd)
+        self._wake_push = WakePushObserver(repo)
 
     async def drain(self, timeout: float | None = None, *, leave_leftovers: bool = False) -> bool:
         """Wait for background hook work (usage capture, reconcile) to settle.
@@ -551,6 +559,7 @@ class HookTranslator:
                 payload = {**payload, "agent_type": ""}
                 if payload.get("_codex_completion_replay") is True:
                     await self._channel_identity.observe_completion_replay(payload, at=self._event_time())
+                    await self._wake_push.observe(payload, main=_root_thread(payload), at=self._event_time())
             else:
                 async with self._codex_identity_lock:
                     actor = await self._observe_codex_actor(payload, observation)
@@ -559,6 +568,7 @@ class HookTranslator:
                 child = observation["parent_thread_id"] is not None
                 payload = {**payload, "agent_type": actor.name if child else ""}
                 await self._channel_identity.observe(payload, main=not child, at=self._event_time())
+                await self._wake_push.observe(payload, main=not child, at=self._event_time())
                 if event_name in {"SessionStart", "SubagentStart"}:
                     start_liveness_reason = None
                     if actor.status == AgentStatus.OFFLINE and not child and actor.role == "leader":
@@ -613,6 +623,7 @@ class HookTranslator:
             # A session's channel identity from its first event, SessionStart included
             # (only the identity: the Leader row keeps waiting for the first activity).
             await self._channel_identity.observe(payload, main=not payload.get("agent_id"), at=self._event_time())
+            await self._wake_push.observe(payload, main=not payload.get("agent_id"), at=self._event_time())
         if handler:
             deferred = _DEFERRED_JOBS.set([])
             try:

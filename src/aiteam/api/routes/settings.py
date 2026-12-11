@@ -4,61 +4,27 @@ from __future__ import annotations
 
 import asyncio
 import json
-import threading
 from pathlib import Path
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Body
+from fastapi import APIRouter, Body, Depends
 from pydantic import BaseModel
 
 import aiteam.config.settings as cfg_module
+from aiteam.api import settings_file
+from aiteam.api.deps import get_repository
 from aiteam.api.language import resolve_language
-from aiteam.atomic_write import write_text_atomically
+from aiteam.api.wake_push import status as wake_status
+from aiteam.api.wake_push import switches as wake_switches
+from aiteam.clock import utc_now
 from aiteam.paths import os_data_dir
-from aiteam.types import RouteSurface
+from aiteam.storage.repository import StorageRepository
+from aiteam.storage.wake_push import WakePushStore
+from aiteam.types import HarnessId, RouteSurface
 
 router = APIRouter(prefix="/api/settings", tags=["settings"])
 # Sync face of these routes (aiteam.sync.surface): Settings of this machine's installation.
 ROUTE_SURFACE = RouteSurface.local()
-
-def _config_path() -> Path:
-    """Wake config: a simple JSON file alongside the database, in the OS data directory."""
-    return os_data_dir() / "wake_config.json"
-
-
-_CONFIG_LOCK = threading.RLock()
-
-_DEFAULT_WAKE_CONFIG = {
-    "interval": "30m",
-    "prompt_template": "你好，请检查当前项目状态，查看任务墙上是否有待处理的任务，并继续推进工作。",
-    "autonomy_level": "consult",
-}
-
-
-def _load_config() -> dict:
-    with _CONFIG_LOCK:
-        try:
-            config = json.loads(_config_path().read_text(encoding="utf-8"))
-            if isinstance(config, dict):
-                return config
-        except (OSError, UnicodeError, ValueError):
-            pass
-    return dict(_DEFAULT_WAKE_CONFIG)
-
-
-def _save_config(config: dict) -> None:
-    with _CONFIG_LOCK:
-        path = _config_path()
-        path.parent.mkdir(parents=True, exist_ok=True)  # the data directory itself exists already
-        write_text_atomically(path, json.dumps(config, ensure_ascii=False, indent=2))
-
-
-def _update_config(values: dict) -> None:
-    # Wake settings and language share this file: serialize their read/modify/write.
-    with _CONFIG_LOCK:
-        config = _load_config()
-        config.update(values)
-        _save_config(config)
 
 
 @router.get("/language")
@@ -79,7 +45,7 @@ async def put_language(
     fallback_language: str | None = None,
 ) -> dict:
     """Persist a global override, or restore host/system preference with follow."""
-    await asyncio.to_thread(_update_config, {"language_mode": mode})
+    await asyncio.to_thread(settings_file.update_config, {"language_mode": mode})
     return await resolve_language(cwd=cwd, host=host, fallback_language=fallback_language)
 
 
@@ -94,7 +60,7 @@ async def get_wake_config() -> dict:
     """Read the shared settings file: the language mode, plus three wake fields
     (interval, prompt_template, autonomy_level) that nothing acts on since the
     scheduled wakes were retired."""
-    return await asyncio.to_thread(_load_config)
+    return await asyncio.to_thread(settings_file.load_config)
 
 
 @router.put("/wake-config")
@@ -103,8 +69,44 @@ async def put_wake_config(body: WakeConfig) -> dict:
     kept but nothing acts on them since the scheduled wakes were retired: setting an
     interval schedules nothing."""
     config = body.model_dump()
-    await asyncio.to_thread(_update_config, config)
+    await asyncio.to_thread(settings_file.update_config, config)
     return {"ok": True, "config": config}
+
+
+# ============================================================
+# Wake push switches (docs/wake-layer-relocation-design.md section 7)
+# ============================================================
+
+
+class WakePushSwitches(BaseModel):
+    """The switches to change; one left out keeps its value."""
+
+    cc_enabled: bool | None = None
+    codex_enabled: bool | None = None
+
+
+async def _wake_push_status(repo: StorageRepository) -> dict:
+    config = await asyncio.to_thread(settings_file.load_config)
+    return await wake_status.report(WakePushStore(repo.db_url), config, utc_now())
+
+
+@router.get("/wake-push")
+async def get_wake_push(repo: StorageRepository = Depends(get_repository)) -> dict:
+    """Each host's wake push switch, availability (and why not), the last day's stages and health."""
+    return await _wake_push_status(repo)
+
+
+@router.put("/wake-push")
+async def put_wake_push(body: WakePushSwitches, repo: StorageRepository = Depends(get_repository)) -> dict:
+    """Turn a host's wake push on or off: written to the settings file first, then in effect.
+
+    Not a tool and not part of os_config_change: an agent cannot switch wake push.
+    """
+    changes = {host: value for host, value in ((HarnessId.CLAUDE_CODE, body.cc_enabled),
+                                               (HarnessId.CODEX, body.codex_enabled)) if value is not None}
+    if changes:
+        await asyncio.to_thread(wake_switches.store_switches, changes, utc_now())
+    return await _wake_push_status(repo)
 
 
 # ============================================================

@@ -824,7 +824,7 @@ fi
 #        宿主不会把它当外来 peer 降权；当时 fleet 拉起的 claude 还会带上拉起者的项目目录与会话标记，
 #        该拉起路径已随 fleet_dispatch 退役）。
 #        规格见 docs/wake-layer-relocation-design.md §8（I26 各条目）与 §2.3（批 0：API 不继承哪些会话变量）；
-#        本段是 ② 全部与 ① 的 unix socket 部分，其余条目随点名唤醒推送的代码同批加入。
+#        本段是 ①②⑤⑥⑦⑧；③④⑨⑩随 CC 与 Codex 两个传输批次加入。
 #        实现在 scripts/check_wake_push.py（语法解析，含未跟踪文件）：
 #        ② (a) 每一处拉起 API 的调用带 env=，其值直接来自 session_env.scrub_session_env；提到
 #              API 模块的字符串必须能追到一处受检的拉起，或登记为不拉起 / 进程内拉起（进程内
@@ -832,8 +832,18 @@ fi
 #           (b) API 模块首条语句自清（覆盖 aiteam up 与手工起服务），API 包以外不得 import 它；
 #           (c) 必剔名单含收件变量前缀与 Claude Code/Codex 会话 id 变量名，剔除函数只有一份，剔除模块只导入标准库；
 #           (d) 剔除模块与本机检以外不得出现收件 token 变量名；
-#           (e) wake_push.py 与 session_registry.py 不得出现 .key 结尾或 "auth" 字面量。
-#        ① src/ 与 plugin/ 下 asyncio.open_unix_connection 与 socket.AF_UNIX 只许出现在 wake_push.py。
+#           (e) 推送代码（api/wake_push/ 下各文件与台账仓储）与 session_registry.py 不得出现 .key 结尾或 "auth" 字面量。
+#        ① 推送入口 wake_on_message 在非测试代码里只在 PUSH_ENTRY_CALLERS 登记的函数里各调用 1 次（现在只有
+#           send_channel_message；局域网路由接入时在那里登记第二个具名函数，变成恰好两处）；传输调用 .deliver
+#           只在入口文件里出现 1 次；推送包外不得引用 TRANSPORT/TRANSPORTS、不得调 .deliver/.unreachable，
+#           例外登记在 TRANSPORT_USERS 并写理由（现在只有 B0 验收脚本）；src/ 与 plugin/ 下
+#           asyncio.open_unix_connection 与 socket.AF_UNIX 只许出现在 CC 传输文件 wake_push/claude_code.py。
+#        ⑤ 两个开关缺省值是模块级布尔字面量；入口与观测侧两个记录函数的第一条语句是开关判断；调传输前再判一次。
+#        ⑥ 推送代码不 import threading/sched/multiprocessing/subprocess/concurrent，无 while 与 asyncio.sleep；
+#           PUSH_CAPS 里每个上限恰好定义一次、是数字字面量、不超过上限；传输的时限（TRANSPORT_CAPS：
+#           CC 3 秒、Codex 20 秒）在定义处同样约束，至多定义一次。
+#        ⑦ 身份代码与推送代码都不得出现写水位的仓储方法名与水位表模型名。
+#        ⑧ src/aiteam/mcp/ 下不得 import 推送模块，不得出现开关接口路径。
 #        边界：运行时拼出的模块路径与变量名看不见；同一条命令只要有一处受检的拉起，它经属性、
 #        容器或别的模块转手的其余用途就不再追；剔除后又用 env.update(os.environ) 一类方法调用
 #        补回也看不见。这些靠审查与读取被拉起进程初始环境的真子进程用例兜底（追不到任何拉起的
@@ -841,13 +851,13 @@ fi
 if [ -f scripts/check_wake_push.py ]; then
   I26_OUT="$(python3 scripts/check_wake_push.py 2>&1)"
   if [ $? -eq 0 ]; then
-    ok I26 "API 不持会话凭据（${I26_OUT}）"
+    ok I26 "点名唤醒构造闸（${I26_OUT}）"
   else
-    fail I26 "API 拉起路径会继承拉起者会话的凭据或身份:
+    fail I26 "点名唤醒构造闸不过（API 继承会话凭据、推送入口或开关判断越界、推送代码起后台或越过上限）:
 $I26_OUT"
   fi
 else
-  fail I26 "scripts/check_wake_push.py 缺失 —— API 不持会话凭据失去机检"
+  fail I26 "scripts/check_wake_push.py 缺失 —— 点名唤醒构造闸失去机检"
 fi
 
 # ── I27: 分发面不得出现内部称谓（事故: v1.13.1 把指代仓库所有者的三字内部称谓从 src/ 与

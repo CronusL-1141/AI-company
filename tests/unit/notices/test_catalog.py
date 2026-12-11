@@ -46,10 +46,10 @@ def _params(entry, char):
     return {name: char * limit for name, limit in entry.params.items()}
 
 
-def test_thirty_six_entries_in_design_order():
+def test_thirty_eight_entries_in_design_order():
     """New entries are appended, so the E numbers of existing ones never move."""
-    assert len(CATALOG_ENTRIES) == 36
-    assert len(CATALOG) == 36
+    assert len(CATALOG_ENTRIES) == 38
+    assert len(CATALOG) == 38
     assert CATALOG_ENTRIES[0].id == "api_down" and CATALOG_ENTRIES[22].id == "more_pending"
     assert CATALOG_ENTRIES[23].id == "api_starting"
     # docs/config-dir-compat-design.md §5.3 (E25-E29)
@@ -68,6 +68,8 @@ def test_thirty_six_entries_in_design_order():
     assert [entry.id for entry in CATALOG_ENTRIES[33:35]] == ["notices_delayed", "context_delayed"]
     # E36: a shared name's mentions, counted for a session that declared a name or task (wake design §14 A)
     assert CATALOG_ENTRIES[35].id == "channel_shared_mention"
+    # E37, E38: wake on mention is on by default; its pushes to one host show no effect
+    assert [entry.id for entry in CATALOG_ENTRIES[36:38]] == ["wake_push_intro", "wake_push_degraded"]
 
 
 def test_only_the_pending_decisions_are_said_again_in_every_context():

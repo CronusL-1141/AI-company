@@ -1,0 +1,55 @@
+"""Fixtures of the wake push tests: ``wake`` is a world of tests/unit/api/wake_push/world.py.
+
+It reuses the channel identity world's database template and app (tests/unit/api/identity).
+"""
+
+from __future__ import annotations
+
+import shutil
+
+import pytest
+from testlib import use_home
+
+from aiteam.api import cc_config_scope, settings_file
+from aiteam.api.wake_push import registry, switches
+from aiteam.services.notices import ledger
+from aiteam.types import HarnessId
+
+from ..identity.conftest import app, template  # noqa: F401 - shared fixtures
+from .world import RecordingTransport, WakeWorld
+
+
+@pytest.fixture()
+def transports(monkeypatch) -> dict[HarnessId, RecordingTransport]:
+    """A recording transport registered for each host, as the transport modules would be."""
+    made = {HarnessId.CLAUDE_CODE: RecordingTransport(), HarnessId.CODEX: RecordingTransport()}
+    for harness, transport in made.items():
+        monkeypatch.setitem(registry.TRANSPORTS, harness, transport)
+    return made
+
+
+@pytest.fixture()
+async def wake(tmp_path, monkeypatch, template, app, transports):  # noqa: F811 - the shared fixtures
+    home = tmp_path / "home"
+    (home / ".aiteam").mkdir(parents=True)
+    use_home(monkeypatch, home)
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    monkeypatch.setenv("AITEAM_TOOLSETS", "default")
+    monkeypatch.setattr(settings_file, "config_path", lambda: tmp_path / "wake_config.json")
+    monkeypatch.setitem(ledger.DEADLINE_S, "UserPromptSubmit", 10.0)
+    # Availability reads the launch: a plain loopback one, whatever runs these tests.
+    monkeypatch.setattr(switches, "_command_lines", lambda: [["python3", "-m", "aiteam", "up"]])
+    for name in ("UVICORN_HOST", "WEB_CONCURRENCY"):
+        monkeypatch.delenv(name, raising=False)
+    ledger.reset_memory()
+    cc_config_scope.forget_all()
+    shutil.copyfile(template, tmp_path / "identity.db")
+    world = WakeWorld(tmp_path, app, transports)
+    await world.start()
+    project = await world.repo.create_project(name="identity", root_path=str(world.root))
+    world.project_id = project.id
+    yield world
+    await world.stop()
+    switches.stop()
+    cc_config_scope.forget_all()
+    ledger.reset_memory()

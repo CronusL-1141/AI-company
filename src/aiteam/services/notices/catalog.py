@@ -1205,6 +1205,44 @@ CATALOG_ENTRIES: tuple[CatalogEntry, ...] = (
             "{details}",
         )},
     ),
+    # E37: wake on mention is on by default (docs/wake-layer-relocation-design.md section
+    # 5.6). Said once per host, at a session start of any source, while that host's
+    # wake push runs: its switch on, and available here (a transport for it included).
+    # Resume counts (after an upgrade, going back into an old session is a common way
+    # in), and so every source ranked at or above it must (session start source ranks).
+    CatalogEntry(
+        id="wake_push_intro",
+        kind=NoticeKind.STATUS, severity=NoticeSeverity.INFO,
+        hosts=frozenset({"cc", "codex"}), render_at=frozenset({"session_start"}),
+        dedup="once", clear="auto", params={}, per_host=True, yields=True,
+        variants={"": _t(
+            "点名唤醒已默认开启：对端在信道里点名本机会话时，空闲会话会自己起一轮去读。可在设置页按宿主关闭。",
+            "Wake on mention is on: an idle session here mentioned on a channel starts a turn to read it. "
+            "Off per host in Settings.",
+            "点名唤醒已开启：信道里点名一个会话，会让空闲的对端会话自己起一轮去读。只在需要对方处理时点名。",
+            "Wake on mention is on: mentioning a session on a channel makes an idle peer session start a turn "
+            "to read it. Mention only when the other side has something to do.",
+        )},
+    ),
+    # E38: the wake pushes to one host since one last showed an effect were written and
+    # show none (design section 7, health). Said once per degradation, which lasts until a
+    # push shows an effect. Reporting only: pushing goes on.
+    CatalogEntry(
+        id="wake_push_degraded",
+        kind=NoticeKind.STATUS, severity=NoticeSeverity.INFO,
+        hosts=frozenset({"cc", "codex"}), render_at=frozenset({"session_start"}),
+        dedup="once", clear="auto", params={"host": 12},
+        variants={"": _t(
+            "最近几次点名唤醒 {host} 会话都没见到效果，{host} 的投递方式可能变了。设置页有详情。",
+            "Last wake pushes to {host} sessions showed no effect; {host} may have changed how it takes them. "
+            "See Settings.",
+            "近几次点名唤醒 {host} 会话写入后都没见到对方起回合或读信。可能是宿主改了投递方式，也可能是用户自己设了"
+            "暂存或拒收。推送照常进行；用户问起时，诊断看 GET /api/channels/wake-deliveries。",
+            "The last few wake pushes to {host} sessions were written, but no turn or read followed. The host may "
+            "have changed how it takes them, or the user holds or refuses such messages. Pushing goes on; if the "
+            "user asks, GET /api/channels/wake-deliveries has the rows.",
+        )},
+    ),
 )
 
 

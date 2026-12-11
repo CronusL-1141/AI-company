@@ -70,37 +70,69 @@ def bare_tool_name(name: object) -> str:
     return name
 
 
-def _arguments(payload: dict) -> dict | None:
+def call_arguments(payload: dict) -> dict | None:
+    """A tool call's arguments as the hook passed them, or None (missing, or cut short)."""
     tool_input = payload.get("tool_input")
     return tool_input if isinstance(tool_input, dict) and not tool_input.get("_truncated") else None
 
 
-def _call_id(payload: dict) -> str | None:
+def call_receipt(payload: dict) -> dict | None:
+    """What a completed OS tool call says it did, from the API's successful answer: its
+    ``data`` object (the stored message, the moved read cursor), or None.
+
+    None when the call failed (``call_refused``), or when the hook passed no result
+    (one cut for size included).
+    """
+    answer = _answer(payload)
+    data = answer.get("data") if answer is not None and answer.get("success") is True else None
+    return data if isinstance(data, dict) else None
+
+
+def _answer(payload: dict) -> dict | None:
+    """The API's answer a completed OS tool call reports (the shape of aiteam.mcp._base._api_call), or None.
+
+    Claude Code reports an MCP result as its content blocks, Codex as
+    ``{"content": [...], "isError": ...}``; the first block whose text is a JSON
+    object is the answer.
+    """
+    for text in _result_texts(payload):
+        try:
+            answer = json.loads(text)
+        except ValueError:
+            continue
+        if isinstance(answer, dict):
+            return answer
+    return None
+
+
+def call_refused(payload: dict) -> bool:
+    """Whether a completed OS tool call's result says it failed: the MCP layer refused it
+    (``isError``, or a text that is no API answer, as a refused argument gives) or the
+    API answered ``success: false``. No result at all is no refusal: nothing is known.
+    """
+    response = payload.get("tool_response")
+    if isinstance(response, dict) and response.get("isError") is True:
+        return True
+    if not _result_texts(payload):
+        return False
+    answer = _answer(payload)
+    return answer is None or answer.get("success") is False
+
+
+def _result_texts(payload: dict) -> list[str]:
+    response = payload.get("tool_response")
+    blocks = response.get("content") if isinstance(response, dict) else response
+    if not isinstance(blocks, list):
+        return []
+    return [block["text"] for block in blocks if isinstance(block, dict) and isinstance(block.get("text"), str)]
+
+
+def call_id(payload: dict) -> str | None:
+    """The id pairing a tool call's start with its completion, or None."""
     for key in ("tool_use_id", "tool_call_id"):
         value = payload.get(key)
         if isinstance(value, str) and 0 < len(value) <= 200:
             return value
-    return None
-
-
-def _ack_receipt(response: object) -> dict | None:
-    """The read cursor a completed channel_read_ack call reports it moved; None when it moved none.
-
-    Claude Code reports an MCP result as its content blocks, Codex as
-    ``{"content": [...], ...}``; the text is the API's answer to the ack. A text
-    that is no JSON is logged: a failed call, or a host that changed how it reports results.
-    """
-    blocks = response.get("content") if isinstance(response, dict) else response
-    texts = [block.get("text") for block in blocks if isinstance(block, dict)] if isinstance(blocks, list) else []
-    for text in texts:
-        try:
-            answer = json.loads(text) if isinstance(text, str) else None
-        except ValueError:
-            logger.warning("channel_read_ack receipt is not JSON: %.80r", text)
-            continue
-        data = answer.get("data") if isinstance(answer, dict) else None
-        if isinstance(data, dict):
-            return data
     return None
 
 
@@ -140,11 +172,11 @@ class ChannelIdentityObserver:
             identity = await self._identity(payload, session_id, retry_miss=call)
             if identity is None or not call:
                 return
-            arguments = _arguments(payload)
+            arguments = call_arguments(payload)
             if event == "PreToolUse":
                 await self._stash(identity, payload, arguments, at)
             else:
-                await self._settle(identity, _call_id(payload), arguments, at)
+                await self._settle(identity, call_id(payload), arguments, at)
         except Exception:  # noqa: BLE001 - observation must never fail the hook
             logger.warning("channel identity observation failed", exc_info=True)
 
@@ -162,7 +194,7 @@ class ChannelIdentityObserver:
         try:
             identity = await ChannelIdentityStore(self._repo.db_url).get(session_id)
             if identity is not None:
-                await self._settle(identity, _call_id(payload), None, at)
+                await self._settle(identity, call_id(payload), None, at)
         except Exception:  # noqa: BLE001 - observation must never fail the hook
             logger.warning("channel identity replay observation failed", exc_info=True)
 
@@ -170,7 +202,7 @@ class ChannelIdentityObserver:
         """A sub-agent cleared a name some session reads: leave a trace in the log, stop nothing."""
         if payload.get("hook_event_name") != "PostToolUse" or bare_tool_name(payload.get("tool_name")) != ACK_TOOL:
             return
-        receipt = _ack_receipt(payload.get("tool_response")) or {}
+        receipt = call_receipt(payload) or {}
         reader, project_id = receipt.get("reader"), receipt.get("project_id")
         # Only what the read-cursor route accepts reaches the log line: the name is one a session
         # holds (or a shared name), the project id a well-formed token.
@@ -230,10 +262,10 @@ class ChannelIdentityObserver:
 
     async def _stash(self, identity: ChannelSessionIdentity, payload: dict, arguments: dict | None,
                      at: datetime) -> None:
-        call_id = _call_id(payload)
-        if call_id is None or arguments is None:
+        key = call_id(payload)
+        if key is None or arguments is None:
             return
-        call = channel_identity.declaration(identity, arguments, call_id=call_id, started_at=at)
+        call = channel_identity.declaration(identity, arguments, call_id=key, started_at=at)
         await ChannelIdentityStore(self._repo.db_url).stash(call)
 
     async def _settle(self, identity: ChannelSessionIdentity, call_id: str | None, arguments: dict | None,
