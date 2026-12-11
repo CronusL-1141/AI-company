@@ -7,7 +7,6 @@ a real ``codex``, so no real thread is queued into.
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 import os
 import signal
@@ -23,7 +22,7 @@ from aiteam.api.wake_push.transport import Push, Target, TransportResult
 from aiteam.paths import DATA_DIR_ENV
 from aiteam.storage.wake_push import DETAIL_MAX_CHARS
 from aiteam.types import HarnessId, WakeReason, WakeSender, WakeSource, WakeStage, WakeUnavailable
-from tests.unit._codex_installs import codex_installs
+from tests.unit._codex_installs import codex_installs, recorded_calls, recording_codex
 
 THREAD = "019b0f3c-5d2e-7a41-9c3b-8e6f1a2b3c4d"
 
@@ -49,24 +48,6 @@ def _text(push: Push) -> str:
     return template.render(push.channel, push.unread, push.from_host, template.display_number(push.from_session), "zh")
 
 
-def _fake_codex(folder: Path, *, exit_code: int = 0, stderr: str = "") -> Path:
-    """A codex that records what it was run with into calls.jsonl beside it."""
-    folder.mkdir(parents=True, exist_ok=True)
-    script = folder / "codex"
-    script.write_text(
-        f"#!{sys.executable} -I\n"
-        "import json, os, sys\n"
-        "record = {'argv': sys.argv[1:], 'stdin': sys.stdin.read(), 'cwd': os.getcwd(),\n"
-        "          'codex_home': os.environ.get('CODEX_HOME'), 'env': sorted(os.environ)}\n"
-        f"with open({str(folder / 'calls.jsonl')!r}, 'a') as calls:\n"
-        "    calls.write(json.dumps(record) + '\\n')\n"
-        f"sys.stderr.write({stderr!r})\n"
-        f"sys.exit({exit_code})\n",
-    )
-    script.chmod(0o755)
-    return script
-
-
 def _hanging_codex(folder: Path, *, ignore_term: bool) -> Path:
     """A codex that never returns; it writes its pid once it is ready for signals."""
     folder.mkdir(parents=True, exist_ok=True)
@@ -75,11 +56,6 @@ def _hanging_codex(folder: Path, *, ignore_term: bool) -> Path:
     script.write_text(f"#!/bin/sh\n{trap}echo $$ > '{folder / 'ready'}'\nexec /bin/sleep 30\n")
     script.chmod(0o755)
     return script
-
-
-def _calls(folder: Path) -> list[dict]:
-    path = folder / "calls.jsonl"
-    return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
 
 
 @pytest.fixture
@@ -122,7 +98,7 @@ def spawned(monkeypatch):
 
 
 async def test_a_found_codex_makes_the_side_available(monkeypatch, tmp_path, fake_home):
-    await _ready_transport(monkeypatch, _fake_codex(tmp_path / "bin"))
+    await _ready_transport(monkeypatch, recording_codex(tmp_path / "bin"))
 
 
 async def test_no_codex_installed_is_codex_cli_missing(fake_home):
@@ -138,7 +114,7 @@ async def test_an_invalid_override_is_codex_cli_missing_and_says_why(monkeypatch
 
 @pytest.mark.parametrize("platform", ["win32", "cygwin", "freebsd14"])
 async def test_an_unverified_platform_is_unsupported(monkeypatch, tmp_path, fake_home, platform):
-    monkeypatch.setenv(executables.CODEX_ENV, str(_fake_codex(tmp_path / "bin")))
+    monkeypatch.setenv(executables.CODEX_ENV, str(recording_codex(tmp_path / "bin")))
     monkeypatch.setattr(sys, "platform", platform)
     assert await codex.CodexTransport().unavailable() == "platform_unsupported"
 
@@ -161,13 +137,13 @@ async def test_only_a_canonical_uuid_is_reachable(session_id):
 
 async def test_written_runs_exactly_the_fixed_command(monkeypatch, tmp_path, fake_home):
     bin_dir = tmp_path / "bin"
-    transport = await _ready_transport(monkeypatch, _fake_codex(bin_dir))
+    transport = await _ready_transport(monkeypatch, recording_codex(bin_dir))
     monkeypatch.setenv("CODEX_THREAD_ID", "the-launching-thread")
 
     result = await transport.deliver(_target(), _push())
 
     assert result == TransportResult(WakeStage.WRITTEN)
-    [call] = _calls(bin_dir)
+    [call] = recorded_calls(bin_dir)
     assert call["argv"] == ["queue", "--thread", THREAD, "--message", _text(_push())]
     assert call["argv"][-1].startswith("【来自 AI Team OS-claude-a1b2】")
     assert call["stdin"] == ""
@@ -183,21 +159,21 @@ async def test_a_relative_codex_home_is_fixed_to_one_absolute_folder(monkeypatch
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("CODEX_HOME", ".codex-dev")
     bin_dir = tmp_path / ".codex-dev" / executables.CODEX_STANDALONE_BIN
-    _fake_codex(bin_dir)
+    recording_codex(bin_dir)
     transport = codex.CodexTransport()
     assert await transport.unavailable() is None
 
     result = await transport.deliver(_target(), _push())
 
     assert result == TransportResult(WakeStage.WRITTEN)
-    [call] = _calls(bin_dir)
+    [call] = recorded_calls(bin_dir)
     assert call["codex_home"] == str(tmp_path / ".codex-dev")
 
 
 async def test_a_non_zero_exit_is_queue_error_with_a_clean_excerpt_as_its_detail(monkeypatch, tmp_path, fake_home,
                                                                                 caplog):
     noisy = "Error:\x1b[31m thread not found\r\n" + "x" * 500
-    transport = await _ready_transport(monkeypatch, _fake_codex(tmp_path / "bin", exit_code=3, stderr=noisy))
+    transport = await _ready_transport(monkeypatch, recording_codex(tmp_path / "bin", exit_code=3, stderr=noisy))
 
     with caplog.at_level(logging.WARNING, logger=codex.logger.name):
         result = await transport.deliver(_target(), _push())
@@ -244,7 +220,7 @@ async def test_a_cancelled_push_still_reaps_its_child(monkeypatch, tmp_path, fak
 
 
 async def test_a_codex_gone_since_it_was_found_is_codex_cli_missing(monkeypatch, tmp_path, fake_home):
-    binary = _fake_codex(tmp_path / "bin")
+    binary = recording_codex(tmp_path / "bin")
     transport = await _ready_transport(monkeypatch, binary)
     binary.unlink()
     result = await transport.deliver(_target(), _push())
@@ -253,27 +229,27 @@ async def test_a_codex_gone_since_it_was_found_is_codex_cli_missing(monkeypatch,
 
 async def test_a_refused_template_runs_nothing(monkeypatch, tmp_path, fake_home):
     bin_dir = tmp_path / "bin"
-    transport = await _ready_transport(monkeypatch, _fake_codex(bin_dir))
+    transport = await _ready_transport(monkeypatch, recording_codex(bin_dir))
     over_80 = _push("team:" + "x" * 76)
     result = await transport.deliver(_target(), over_80)
     assert result == TransportResult(WakeStage.SKIPPED, WakeReason.TEMPLATE_INVALID)
-    assert _calls(bin_dir) == []
+    assert recorded_calls(bin_dir) == []
 
 
 async def test_a_thread_id_that_is_not_a_uuid_never_reaches_the_command_line(monkeypatch, tmp_path, fake_home):
     bin_dir = tmp_path / "bin"
-    transport = await _ready_transport(monkeypatch, _fake_codex(bin_dir))
+    transport = await _ready_transport(monkeypatch, recording_codex(bin_dir))
     result = await transport.deliver(_target("my-thread"), _push())
     assert result == TransportResult(WakeStage.SKIPPED, WakeReason.THREAD_INVALID)
-    assert _calls(bin_dir) == []
+    assert recorded_calls(bin_dir) == []
 
 
 async def test_delivery_before_availability_runs_nothing(monkeypatch, tmp_path, fake_home):
     bin_dir = tmp_path / "bin"
-    monkeypatch.setenv(executables.CODEX_ENV, str(_fake_codex(bin_dir)))
+    monkeypatch.setenv(executables.CODEX_ENV, str(recording_codex(bin_dir)))
     result = await codex.CodexTransport().deliver(_target(), _push())
     assert result == TransportResult(WakeStage.FAILED, WakeReason.CODEX_CLI_MISSING)
-    assert _calls(bin_dir) == []
+    assert recorded_calls(bin_dir) == []
 
 
 def test_the_module_exports_its_transport_for_the_registry():

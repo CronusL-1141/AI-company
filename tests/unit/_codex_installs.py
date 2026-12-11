@@ -1,10 +1,13 @@
-"""Every Codex CLI install location moved under a scratch folder (aiteam.executables.find_codex).
+"""Every Codex CLI install location moved under a scratch folder (aiteam.executables.find_codex),
+and a fake ``codex`` that only records how it was run.
 
-The real /Applications, PATH and Codex home are never read by a test that uses it.
+The real /Applications, PATH and Codex home are never read by a test that uses it,
+and no test runs a real ``codex``: no real thread is ever queued into.
 """
 
 from __future__ import annotations
 
+import json
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -40,3 +43,26 @@ def codex_installs(monkeypatch, tmp_path: Path) -> SimpleNamespace:
         "path": tmp_path / "path/codex",
         "path_extra": tmp_path / "extra/codex",
     })
+
+
+def recording_codex(folder: Path, *, exit_code: int = 0, stderr: str = "") -> Path:
+    """A codex that records what it was run with into calls.jsonl beside it."""
+    folder.mkdir(parents=True, exist_ok=True)
+    script = folder / "codex"
+    script.write_text(
+        f"#!{sys.executable} -I\n"
+        "import json, os, sys\n"
+        "record = {'argv': sys.argv[1:], 'stdin': sys.stdin.read(), 'cwd': os.getcwd(),\n"
+        "          'codex_home': os.environ.get('CODEX_HOME'), 'env': sorted(os.environ)}\n"
+        f"with open({str(folder / 'calls.jsonl')!r}, 'a') as calls:\n"
+        "    calls.write(json.dumps(record) + '\\n')\n"
+        f"sys.stderr.write({stderr!r})\n"
+        f"sys.exit({exit_code})\n",
+    )
+    script.chmod(0o755)
+    return script
+
+
+def recorded_calls(folder: Path) -> list[dict]:
+    path = folder / "calls.jsonl"
+    return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []

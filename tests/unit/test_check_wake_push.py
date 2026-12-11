@@ -465,6 +465,32 @@ def test_a_codex_command_off_its_fixed_shape_fails(tmp_path, old, new, message):
     assert CODEX in result.stdout and message in result.stdout, result.stdout
 
 
+SWITCHES = "src/aiteam/api/wake_push/switches.py"
+QUEUE_LIMIT = "QUEUE_TIMEOUT_SECONDS = 15\n"
+QUEUE_TIMEOUT = "        async with asyncio.timeout(QUEUE_TIMEOUT_SECONDS):\n"
+
+
+@pytest.mark.parametrize("move", ["moved-out", "imported", "shadowed"])
+def test_the_codex_timeout_must_be_its_own_bounded_literal(tmp_path, move):
+    """Item 9: the limit asyncio.timeout() takes is the Codex file's own, whatever item 6 counts elsewhere."""
+    tree = _tree(tmp_path)
+    if move == "moved-out":  # defined once in the package still, but codex.py no longer has it
+        _replace(tree / CODEX, QUEUE_LIMIT, "")
+        _append(tree / SWITCHES, "\n" + QUEUE_LIMIT)
+    elif move == "imported":  # defined in another file and imported from there
+        _replace(tree / CODEX, QUEUE_LIMIT, "")
+        _append(tree / SWITCHES, "\n" + QUEUE_LIMIT)
+        imported = "from aiteam.api.wake_push.switches import QUEUE_TIMEOUT_SECONDS\n"
+        _replace(tree / CODEX, "import asyncio\n", "import asyncio\n" + imported)
+    else:  # the module-level literal stays; the call reads a local one past the cap
+        _replace(tree / CODEX, QUEUE_TIMEOUT, "        QUEUE_TIMEOUT_SECONDS = 600\n" + QUEUE_TIMEOUT)
+
+    result = _check(tree)
+
+    assert result.returncode == 1
+    assert f"{CODEX}" in result.stdout and "本文件模块级" in result.stdout, result.stdout
+
+
 @pytest.mark.parametrize("line", ['_FLAG = "--remote"\n', '_RESUME = f"--resume={1}"\n'], ids=["remote", "f-string"])
 def test_a_resume_or_remote_literal_anywhere_in_the_codex_file_fails(tmp_path, line):
     tree = _tree(tmp_path)

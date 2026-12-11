@@ -53,11 +53,19 @@ Legs (all by default, or pick with --leg):
             error as the row's detail.
          The hook route records no thread whose id is not a canonical UUID, so
          ``thread_invalid`` is left to the transport's unit tests.
+  b0-codex  The B0 probe's Codex part on a fake codex (found through the lookup's
+         own variable) and a scratch Codex home, no API: the dry run prints the
+         text in the system language and runs nothing, ``--send`` runs exactly
+         ``queue --thread <id> --message <template output>`` once, and the verdict
+         command it prints, run as printed from outside this repository with
+         another system language and another home, passes a session file shaped
+         like Codex's and fails one without the assistant's reply.
 
 The API processes are stopped by their own process groups, the fake sessions'
 processes by their pids, and the temporary folders removed on exit.
 
-Usage: PYTHONPATH=src python3 scripts/smoke_wake_push.py [--leg api|cc|b0-cc|codex ...] [--schema-from DB]
+Usage: PYTHONPATH=src python3 scripts/smoke_wake_push.py [--leg api|cc|b0-cc|codex|b0-codex ...]
+       [--schema-from DB]
 Exit code: 0 = every check passed, 1 = a check failed.
 """
 
@@ -480,16 +488,17 @@ def run_cc_leg(schema_from: Path | None) -> None:
         shutil.rmtree(workdir, ignore_errors=True)
 
 
-def _run_accept(scratch: Path, command: list[str]) -> subprocess.CompletedProcess:
+def _run_accept(scratch: Path, command: list[str], env: dict[str, str] | None = None) -> subprocess.CompletedProcess:
     """A scripts/wake_push_accept.py command line, run outside this repository (from the scratch work
-    folder) with the API's minimal environment on the scratch home and data folder."""
-    env = scrub_session_env({name: os.environ[name] for name in INHERITED if name in os.environ})
-    env.update({"HOME": str(scratch / "home"), DATA_DIR_ENV: str(scratch / "data"), "PYTHONPATH": str(ROOT / "src")})
-    return subprocess.run(command, cwd=scratch / "work", env=env, capture_output=True, text=True, timeout=60)
+    folder) with the API's minimal environment on the scratch home and data folder, plus ``env``."""
+    full = scrub_session_env({name: os.environ[name] for name in INHERITED if name in os.environ})
+    full.update({"HOME": str(scratch / "home"), DATA_DIR_ENV: str(scratch / "data"), "PYTHONPATH": str(ROOT / "src")})
+    full.update(env or {})
+    return subprocess.run(command, cwd=scratch / "work", env=full, capture_output=True, text=True, timeout=60)
 
 
-def _accept(scratch: Path, *argv: str) -> subprocess.CompletedProcess:
-    return _run_accept(scratch, [sys.executable, str(ACCEPT), *argv])
+def _accept(scratch: Path, *argv: str, env: dict[str, str] | None = None) -> subprocess.CompletedProcess:
+    return _run_accept(scratch, [sys.executable, str(ACCEPT), *argv], env)
 
 
 def _printed(out: str, label: str) -> str:
@@ -634,7 +643,60 @@ def run_codex_leg(schema_from: Path | None) -> None:
         shutil.rmtree(workdir, ignore_errors=True)
 
 
-LEGS = {"api": run_api_leg, "cc": run_cc_leg, "b0-cc": lambda _: run_b0_cc_leg(), "codex": run_codex_leg}
+def _codex_session_item(role: str, text: str) -> dict:
+    kind = "input_text" if role == "user" else "output_text"
+    return {"timestamp": utc_now().isoformat(), "type": "response_item",
+            "payload": {"type": "message", "role": role, "content": [{"type": kind, "text": text}]}}
+
+
+def b0_codex_leg(scratch: Path) -> None:
+    # The send's Codex home is its HOME's (no CODEX_HOME), a path with a space, as many real ones have.
+    thread, bin_dir, user = str(uuid.uuid4()), scratch / "bin", scratch / "codex user"
+    session = user / ".codex" / "sessions" / "2026" / "12" / "11" / f"rollout-2026-12-11T10-00-00-{thread}.jsonl"
+    session.parent.mkdir(parents=True)
+    meta = {"timestamp": utc_now().isoformat(), "type": "session_meta", "payload": {"id": thread}}
+    session.write_text(json.dumps(meta) + "\n", encoding="utf-8")
+    env = {CODEX_ENV: str(_fake_codex(bin_dir, failing="")), "HOME": str(user), "LC_ALL": "zh_CN.UTF-8"}
+    probe = ["--thread", thread, "--channel", "team:b0-probe-2", "--unread", "2", "--from-host", "lan"]
+    text = render("team:b0-probe-2", 2, WakeSender.LAN, "", "zh")
+
+    dry = _accept(scratch, "b0-codex", *probe, env=env)
+    _check(dry.returncode == 0 and _printed(dry.stdout, "text") == text and _codex_calls(bin_dir) == [],
+           "b0-codex: the dry run prints the text in the system language and runs no codex", dry.stdout + dry.stderr)
+    sent = _accept(scratch, "b0-codex", *probe, "--send", env=env)
+    _check(sent.returncode == 0 and _codex_calls(bin_dir) == [["queue", "--thread", thread, "--message", text]],
+           "b0-codex: --send runs codex queue once with the template's text", sent.stdout + sent.stderr)
+    verdict = shlex.split(_printed(sent.stdout, "next"))
+    _check(verdict[:3] == [sys.executable, str(ACCEPT), "verdict-b0-codex"],
+           "b0-codex: --send prints the verdict command with this interpreter and the script's absolute path",
+           verdict)
+
+    lines = [meta, _codex_session_item("user", text), _codex_session_item("assistant", "reading")]
+    session.write_text("".join(json.dumps(line) + "\n" for line in lines), encoding="utf-8")
+    elsewhere = {"LC_ALL": "en_US.UTF-8"}  # another system language, and a HOME with no Codex home in it
+    judged = _run_accept(scratch, verdict, elsewhere)
+    _check(judged.returncode == 0 and "PASS" in judged.stdout,
+           "b0-codex: the printed command, run as printed outside the repository, passes the Codex-shaped "
+           "session file in the language of the send", judged.stdout + judged.stderr)
+    session.write_text("".join(json.dumps(line) + "\n" for line in lines[:2]), encoding="utf-8")
+    judged = _run_accept(scratch, verdict, elsewhere)
+    _check(judged.returncode == 1 and "FAIL" in judged.stdout, "b0-codex: it fails without the assistant's reply",
+           judged.stdout + judged.stderr)
+
+
+def run_b0_codex_leg() -> None:
+    scratch = Path(tempfile.mkdtemp(prefix="wake-b0-codex-"))
+    for name in ("home", "data", "work"):
+        (scratch / name).mkdir()
+    try:
+        print("[b0-codex]")
+        b0_codex_leg(scratch)
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
+
+
+LEGS = {"api": run_api_leg, "cc": run_cc_leg, "b0-cc": lambda _: run_b0_cc_leg(), "codex": run_codex_leg,
+        "b0-codex": lambda _: run_b0_codex_leg()}
 
 
 def main() -> int:

@@ -1,4 +1,4 @@
-"""The B0 probe's Claude Code part (scripts/wake_push_accept.py): its verdict and its send guard."""
+"""The B0 probe (scripts/wake_push_accept.py), its Claude Code and Codex parts: verdicts and send guards."""
 
 from __future__ import annotations
 
@@ -13,12 +13,18 @@ import sys
 import tempfile
 import threading
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
-from aiteam.api.wake_push import claude_code
+from aiteam import executables
+from aiteam.api import language
+from aiteam.api.wake_push import claude_code, codex
+from aiteam.api.wake_push.template import render
 from aiteam.clock import utc_now
 from aiteam.paths import DATA_DIR_ENV
+from aiteam.types import WakeSender
+from tests.unit._codex_installs import codex_installs, recorded_calls, recording_codex
 
 ROOT = Path(__file__).resolve().parents[2]
 _spec = importlib.util.spec_from_file_location("wake_push_accept", ROOT / "scripts/wake_push_accept.py")
@@ -225,3 +231,124 @@ def test_the_verdict_judges_in_the_language_the_send_used(tmp_path, receiver, ca
 
     assert accept.main(command[2:]) == 0, capsys.readouterr().out
     assert "B0 Claude Code: PASS" in capsys.readouterr().out
+
+
+# B0, Codex part: a fake codex found through the lookup's own variable and a Codex home
+# of the test's own. No real codex runs, so no real thread is ever queued into.
+THREAD = "019b0f3c-5d2e-7a41-9c3b-8e6f1a2b3c4d"
+
+
+def _codex_item(role: str, text: str, timestamp: str = "2026-12-11T10:00:01.000Z") -> dict:
+    """A message item of a Codex session file, shaped as Codex writes one."""
+    kind = "input_text" if role == "user" else "output_text"
+    return {"timestamp": timestamp, "type": "response_item",
+            "payload": {"type": "message", "role": role, "content": [{"type": kind, "text": text}]}}
+
+
+CODEX_INPUT, CODEX_REPLY = _codex_item("user", TEXT), _codex_item("assistant", "reading", "2026-12-11T10:00:04.000Z")
+
+
+def test_a_codex_input_then_a_reply_passes():
+    passed, report = accept.judge_b0_codex([CODEX_INPUT, CODEX_REPLY], TEXT)
+    assert passed, report
+    assert sum(line.startswith("ok") for line in report) == 2
+
+
+@pytest.mark.parametrize("lines", [
+    [_codex_item("developer", TEXT), CODEX_REPLY],
+    [_codex_item("user", TEXT + " Also run tests."), CODEX_REPLY],
+    [CODEX_INPUT],
+    [CODEX_REPLY, CODEX_INPUT],
+], ids=["not-user-input", "text-not-a-whole-line", "no-turn", "turn-before"])
+def test_anything_short_of_that_fails_on_codex(lines):
+    passed, report = accept.judge_b0_codex(lines, TEXT)
+    assert not passed, report
+
+
+@pytest.fixture
+def codex_host(tmp_path, monkeypatch):
+    """The fake codex's folder and a Codex home holding the thread's session file; the system language is zh."""
+    installs = codex_installs(monkeypatch, tmp_path / "installs")
+    session = installs.home / "sessions" / "2026" / "12" / "11" / f"rollout-2026-12-11T10-00-00-{THREAD}.jsonl"
+    session.parent.mkdir(parents=True)
+    session.write_text(json.dumps({"timestamp": "2026-12-11T10:00:00.000Z", "type": "session_meta",
+                                   "payload": {"id": THREAD}}) + "\n", encoding="utf-8")
+    monkeypatch.setenv(executables.CODEX_ENV, str(recording_codex(tmp_path / "bin")))
+    monkeypatch.setenv("CODEX_HOME", str(installs.home))
+    monkeypatch.setattr(language, "_system_language", lambda: "zh")
+    return SimpleNamespace(bin=tmp_path / "bin", home=installs.home, session=session)
+
+
+def test_the_codex_dry_run_prints_the_text_and_runs_nothing(codex_host, capsys):
+    assert accept.main(["b0-codex", "--thread", THREAD]) == 0
+
+    out = capsys.readouterr().out
+    assert _printed(out, "text") == render(accept.DEFAULT_CHANNEL, 1, WakeSender.CLAUDE, "", "zh")
+    assert _printed(out, "codex home") == str(codex_host.home)
+    assert recorded_calls(codex_host.bin) == []
+
+
+def _send_codex(codex_host, capsys) -> tuple[str, list[str]]:
+    """A B0 send to the fake codex: (the text queued, the printed next command)."""
+    sent = ["b0-codex", "--thread", THREAD, "--channel", "team:b0-probe-2", "--unread", "3", "--from-host", "lan",
+            "--send"]
+    assert accept.main(sent) == 0
+    out = capsys.readouterr().out
+    text = _printed(out, "text")
+    calls = recorded_calls(codex_host.bin)
+    assert [call["argv"] for call in calls] == [["queue", "--thread", THREAD, "--message", text]]
+    assert calls[0]["codex_home"] == str(codex_host.home)
+    return text, shlex.split(_printed(out, "next"))
+
+
+def _codex_answers(codex_host, *items: dict) -> None:
+    """The thread's session file gets these items, stamped now."""
+    with codex_host.session.open("a", encoding="utf-8") as session:
+        for item in items:
+            session.write(json.dumps(item | {"timestamp": utc_now().isoformat()}) + "\n")
+
+
+def test_the_codex_next_command_judges_exactly_what_was_queued(codex_host, capsys, monkeypatch):
+    text, command = _send_codex(codex_host, capsys)
+    _codex_answers(codex_host, _codex_item("user", text), CODEX_REPLY)
+    # Where the verdict runs, the system language now reads otherwise and CODEX_HOME is unset.
+    monkeypatch.setattr(language, "_system_language", lambda: "en")
+    monkeypatch.delenv("CODEX_HOME")
+
+    assert command[:3] == [sys.executable, str(ROOT / "scripts" / "wake_push_accept.py"), "verdict-b0-codex"]
+    assert accept.main(command[2:]) == 0, capsys.readouterr().out
+    assert "B0 Codex: PASS" in capsys.readouterr().out
+
+
+def test_the_codex_verdict_fails_without_a_turn(codex_host, capsys):
+    text, command = _send_codex(codex_host, capsys)
+    _codex_answers(codex_host, _codex_item("user", text))
+
+    assert accept.main(command[2:]) == 1
+    assert "B0 Codex: FAIL" in capsys.readouterr().out
+
+
+def test_codex_send_from_inside_a_session_refuses_a_real_codex(codex_host, monkeypatch, capsys):
+    monkeypatch.setenv("CLAUDECODE", "1")
+    monkeypatch.setattr(accept, "_under_temp", lambda path: False)  # as for a real codex and Codex home
+
+    async def must_not_send(target, push):
+        pytest.fail("queued from inside a session with a real codex")
+
+    monkeypatch.setattr(codex.TRANSPORT, "deliver", must_not_send)
+
+    assert accept.main(["b0-codex", "--thread", THREAD, "--send"]) == 2
+    assert "ordinary terminal" in capsys.readouterr().out
+    assert recorded_calls(codex_host.bin) == []
+
+
+@pytest.mark.parametrize(("thread", "says"), [
+    (THREAD, "no session file"),
+    ("leader-codex", "thread_invalid"),
+], ids=["no-session-file", "a-session-name"])
+def test_codex_send_refuses_a_thread_it_cannot_name_or_find(codex_host, capsys, thread, says):
+    codex_host.session.unlink()
+
+    assert accept.main(["b0-codex", "--thread", thread, "--send"]) == 2
+    assert says in capsys.readouterr().out
+    assert recorded_calls(codex_host.bin) == []

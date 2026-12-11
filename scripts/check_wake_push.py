@@ -72,7 +72,9 @@ Item 9 - the Codex transport's command (CODEX_TRANSPORT, which must exist; desig
   "--thread", the thread id, "--message", the text (neither a literal). No string
   other than a docstring starts with "--resume" or "--remote" (the transport never
   resumes a thread or reaches a server for the user). An asyncio.timeout() call
-  takes its time limit, QUEUE_TIMEOUT_SECONDS (bounded under item 6).
+  takes its time limit, QUEUE_TIMEOUT_SECONDS, and that name is bound once, in
+  the Codex file at module level, to a number literal within its item 6 cap: a
+  definition moved to another file, or a local of the same name, fails.
 Item 10 - the display number is for display. In the push package display_number()
   is referenced once, called as a direct argument of that render() call. The
   sending session's id (from_session, from a header anyone can forge) is read only
@@ -714,6 +716,10 @@ def _background_hits(node: ast.AST) -> list[str]:
     return hits
 
 
+def _is_number(node: ast.expr | None) -> bool:
+    return isinstance(node, ast.Constant) and type(node.value) in (int, float)
+
+
 def _check_caps(path: str, tree: ast.Module, problems: list[str], defined: Counter) -> None:
     """Item 6: each module-level limit is a number literal within its cap."""
     for statement in tree.body:
@@ -724,7 +730,7 @@ def _check_caps(path: str, tree: ast.Module, problems: list[str], defined: Count
                 continue
             defined[target.id] += 1
             value, cap = statement.value, PUSH_CAPS[target.id]
-            if not (isinstance(value, ast.Constant) and type(value.value) in (int, float)):
+            if not _is_number(value):
                 problems.append(f"{path}:{statement.lineno}: {target.id} 不是数字字面量；上限只能写成字面量")
             elif not 0 < value.value <= cap:
                 problems.append(f"{path}:{statement.lineno}: {target.id} = {value.value}，应在 (0, {cap}] 之内")
@@ -1096,10 +1102,24 @@ def check_codex_command(codex: FileIndex | None, problems: list[str]) -> None:
         stdin = next((kw.value for kw in launch.keywords if kw.arg == "stdin"), None)
         if not (isinstance(stdin, ast.Attribute) and stdin.attr == "DEVNULL"):
             problems.append(f"{CODEX_TRANSPORT}:{launch.lineno}: 子进程的 stdin 须接空（asyncio.subprocess.DEVNULL）")
-    if not any(isinstance(node, ast.Call) and _called_name(node) == "timeout"
-               and any(isinstance(arg, ast.Name) and arg.id == CODEX_TIMEOUT for arg in node.args)
-               for node in ast.walk(codex.tree)):
+    _check_codex_timeout(codex, problems)
+
+
+def _check_codex_timeout(codex: FileIndex, problems: list[str]) -> None:
+    """Item 9: asyncio.timeout() takes the Codex file's own module-level literal, within its item 6 cap."""
+    uses = [arg for node in ast.walk(codex.tree) if isinstance(node, ast.Call) and _called_name(node) == "timeout"
+            for arg in node.args if isinstance(arg, ast.Name) and arg.id == CODEX_TIMEOUT]
+    if not uses:
         problems.append(f"{CODEX_TRANSPORT}: 没有 asyncio.timeout({CODEX_TIMEOUT}) 限住子进程")
+    cap = PUSH_CAPS[CODEX_TIMEOUT]
+    for use in uses:
+        bindings = codex.bindings(CODEX_TIMEOUT, codex.scope.get(id(use), codex.tree))
+        binding = bindings[0] if len(bindings) == 1 else None
+        literal = (isinstance(binding, ast.Assign) and codex.scope.get(id(binding)) is codex.tree
+                   and _is_number(binding.value) and 0 < binding.value.value <= cap)
+        if not literal:
+            problems.append(f"{CODEX_TRANSPORT}:{use.lineno}: asyncio.timeout() 用的 {CODEX_TIMEOUT} 须是本文件模块级"
+                            f"只赋值一次的数字字面量，在 (0, {cap}] 之内（不是别处的定义或函数里的同名变量）")
 
 
 def main() -> int:
