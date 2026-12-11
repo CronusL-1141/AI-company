@@ -241,7 +241,7 @@ SKILLS: list[Skill] = [
             "Research rapid prototyping and validation",
         ],
     ),
-    # ── category "integration": 原 ecosystem_recipes 工具的四张配方 ──────────
+    # ── category "integration": 原 ecosystem_recipes 工具的五张配方 ──────────
     # 2026-07-27 批 8a 并入：配方回答的是"OS 和外部 MCP server 怎么搭着用"，
     # 与 find_skill 的"生态里有什么、怎么装"是同一件事，不值一个独立工具名。
     # 场景文案已按 Workflow 口径重写（pipeline_* 系列工具早已随管道整域退役）。
@@ -317,6 +317,30 @@ SKILLS: list[Skill] = [
         compatibility="Pairs with OS tools: task_create, task_update, task_memo_add, task_status",
     ),
     Skill(
+        id="floo-integration",
+        name="Floo 集成配方",
+        oneliner="Deploy the apps and dashboards the team builds to production through Floo's remote MCP server",
+        category="integration",
+        install_cmd="Remote MCP: https://api.getfloo.com/mcp  (env: FLOO_KEY, or OAuth)",
+        tags=["integration", "recipe", "floo", "mcp-server", "deploy", "hosting", "postgres"],
+        features=[
+            "Floo remote MCP server supplies hosting, Postgres, auth, scheduled jobs, and storage",
+            "OS supplies the ledger: task wall, memos, reports, decision log",
+        ],
+        os_complement=(
+            "Let the Floo MCP server own production: the team builds and reviews under OS "
+            "tracking, then deploys through Floo and records the production URL back on the "
+            "task with task_memo_add."
+        ),
+        use_cases=[
+            "Delivery stage -> deploy the finished app via Floo MCP, record the production URL on the task",
+            "App needs a database, sign-in, or cron -> provision it through Floo instead of self-hosting",
+            "Post-launch check -> deployment status and logs via Floo MCP, fixes tracked on the task wall",
+        ],
+        compatibility="Pairs with OS tools: task_create, task_update, task_list_project, "
+                      "task_memo_add, team_status, briefing_add",
+    ),
+    Skill(
         id="fullstack-team",
         name="全栈开发团队配方",
         oneliner="A ready-made fullstack lineup (frontend / backend / QA / DevOps) run as one OS-tracked Workflow",
@@ -369,7 +393,10 @@ CATEGORY_LABELS: dict[str, str] = {
 # ============================================================
 
 _TASK_SKILL_MAP: dict[str, list[str]] = {
-    "integration": ["github-integration", "slack-integration", "linear-integration"],
+    "integration": ["github-integration", "slack-integration", "linear-integration", "floo-integration"],
+    "deploy": ["floo-integration"],
+    "deployment": ["floo-integration"],
+    "hosting": ["floo-integration"],
     "github": ["github-integration", "code-review", "pr-review-toolkit"],
     "slack": ["slack-integration"],
     "linear": ["linear-integration"],
