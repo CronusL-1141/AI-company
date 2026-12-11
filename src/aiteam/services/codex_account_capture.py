@@ -1,14 +1,9 @@
 """Read account quota snapshots through the native Codex app-server protocol.
 
-The binary is the first existing executable, looked up in this order:
-1. AITEAM_CODEX_BINARY when set: an absolute path, used alone. An invalid value
-   is an error and nothing else is tried.
-2. macOS only: the desktop app's bundled CLI in its current layout
-   (``Resources/codex-cli/bin/codex``), in /Applications, then ~/Applications.
-3. macOS only: the former layout (``Resources/codex``), in the same two places.
-4. The standalone install in the Codex home (``packages/standalone/current``).
-5. ``codex`` on PATH extended with common install directories (Homebrew,
-   /usr/local/bin, ~/.local/bin, ~/bin, the Nix profile). No login shell runs.
+The binary is the one aiteam.executables.find_codex picks (AITEAM_CODEX_BINARY
+alone when set, the desktop app's bundled CLI on macOS, the standalone install in
+the Codex home, then PATH extended with common install directories); an invalid
+AITEAM_CODEX_BINARY is an error and nothing else is tried.
 The child is handed the Codex home resolved here, so the binary searched for,
 the account it reads and the local source callers fence share one home.
 Account information is compared only in memory. Returned account keys are SHA-256
@@ -27,7 +22,6 @@ import asyncio
 import hashlib
 import json
 import os
-import sys
 from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
@@ -41,12 +35,6 @@ from aiteam.clock import from_timestamp, utc_now
 from aiteam.paths import codex_home
 from aiteam.types import PlanUsageSnapshot, PricingAccount, PricingQuotaSnapshot
 
-_BINARY_ENV = "AITEAM_CODEX_BINARY"
-_APPLICATION_DIRS = ("/Applications", "~/Applications")
-# Inside ChatGPT.app, newest layout first. The current one is a sh wrapper that
-# execs the CodexCLI.app binary next to it.
-_DESKTOP_LAYOUTS = ("Contents/Resources/codex-cli/bin/codex", "Contents/Resources/codex")
-_STANDALONE_BIN = "packages/standalone/current/bin"
 _CAPTURE_TIMEOUT_SECONDS = 17.0
 _USAGE_TIMEOUT_SECONDS = 3.0
 _STOP_TIMEOUT_SECONDS = 1.0
@@ -62,32 +50,19 @@ class _RequestUnavailableError(CodexAccountCaptureError):
     """A completed non-auth request failure that optional activity may omit."""
 
 
-def _install_candidates(home: Path) -> list[Path]:
-    """Fixed install locations in lookup order; PATH comes after all of them."""
-    candidates = []
-    if sys.platform == "darwin":
-        candidates += [
-            Path(apps).expanduser() / "ChatGPT.app" / layout
-            for layout in _DESKTOP_LAYOUTS for apps in _APPLICATION_DIRS
-        ]
-    candidates.append(home / _STANDALONE_BIN / executables.executable_name("codex"))
-    return candidates
-
-
 def _resolve_binary(home: Path) -> Path:
     """The native Codex to start; ``home`` is the Codex home the child will be given."""
-    candidates = _install_candidates(home)
     try:
-        found = executables.find("codex", env_var=_BINARY_ENV, candidates=candidates)
+        found = executables.find_codex(home)
     except executables.ExecutableConfigError as exc:
         raise CodexAccountCaptureError(str(exc)) from None
     if found is not None:
         return found
-    tried = "、".join(str(candidate) for candidate in candidates)
+    tried = "、".join(str(candidate) for candidate in executables.codex_candidates(home))
     raise CodexAccountCaptureError(
         f"未检测到 Codex。已查找：{tried}，以及 PATH 和 {'、'.join(executables.PATH_EXTRA_DIRS)} 中的 "
         f"{executables.executable_name('codex')}。请安装 Codex CLI 或 ChatGPT 桌面版，"
-        f"或用 {_BINARY_ENV} 指定可执行文件的绝对路径。"
+        f"或用 {executables.CODEX_ENV} 指定可执行文件的绝对路径。"
     )
 
 

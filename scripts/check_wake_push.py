@@ -3,8 +3,7 @@
 
 Spec: docs/wake-layer-relocation-design.md, section 8 (the I26 items) and
 section 2.3 (batch 0: what the API must not inherit from the session that
-starts it). This file holds items 1 to 8 and 10; item 9 lands with the Codex
-transport it guards.
+starts it). This file holds items 1 to 10.
 
 Item 2 - the API process holds no session credentials.
   The API is a shared, long-lived service, and whichever session happens to
@@ -62,6 +61,16 @@ Item 4 - the frame's shape. The Claude Code transport has exactly one dict liter
   {"type", "message"} and "message" is a dict literal with exactly {"content"}; no
   dict() call; no "from", "from-mode", "priority", "msg_id" or "auth" literal, none
   of them quoted inside a longer literal, and no literal ending in ".key".
+Item 9 - the Codex transport's command (CODEX_FILE, which must exist; design
+  section 5.4). The file starts exactly one process, with
+  asyncio.create_subprocess_exec (never a shell, no shell= anywhere), stdin
+  DEVNULL, its arguments one starred name bound once, in that function, to a
+  list literal of exactly six items: the program (not a literal), "queue",
+  "--thread", the thread id, "--message", the text (neither a literal). No string
+  other than a docstring starts with "--resume" or "--remote" (the transport never
+  resumes a thread or reaches a server for the user). Its timeout is a module-level
+  number of at most CODEX_TIMEOUT_MAX seconds, and an asyncio.timeout() call uses it.
+
 Item 10 - the display number is for display. In the push package display_number()
   is referenced once, called as a direct argument of that render() call. The
   sending session's id (from_session, from a header anyone can forge) is read only
@@ -249,6 +258,13 @@ IDENTITY_FILES = (
     "src/aiteam/api/routes/channel_identities.py",
     "src/aiteam/services/notices/identity_note.py",
 )
+# Item 9: the Codex transport.
+CODEX_FILE = "src/aiteam/api/wake_push/codex.py"
+# The list the child is started with; None is a position that must not be a literal.
+CODEX_ARGV = (None, "queue", "--thread", None, "--message", None)
+CODEX_FORBIDDEN_FLAGS = ("--resume", "--remote")
+CODEX_TIMEOUT = "QUEUE_TIMEOUT_SECONDS"
+CODEX_TIMEOUT_MAX = 20
 WATERMARK_WRITERS = frozenset({"set_channel_cursor", "ChannelReadCursorModel"})
 WATERMARK_TEXTS = ("channel_read_cursors", "read-cursor")
 RAW_TEXT_SUFFIXES = (".sh", ".js", ".mjs", ".cjs", ".ts", ".tsx")
@@ -1006,6 +1022,76 @@ def _check_cc_frame(index: FileIndex, problems: list[str]) -> None:
                         f"message 的键恰为 content（相关字典字面量所在行：{lines}）")
 
 
+def _codex_argv(index: FileIndex, launch: ast.Call) -> ast.List | None:
+    """The list literal the launch is started with: ``*name``, that name bound once in its scope."""
+    if len(launch.args) != 1 or not isinstance(launch.args[0], ast.Starred):
+        return None
+    name = launch.args[0].value
+    if not isinstance(name, ast.Name):
+        return None
+    bindings = index.bindings(name.id, index.scope.get(id(launch), index.tree))
+    if len(bindings) != 1 or not isinstance(bindings[0], ast.Assign) or len(bindings[0].targets) != 1:
+        return None
+    value = bindings[0].value
+    return value if isinstance(value, ast.List) else None
+
+
+def _codex_argv_problem(argv: ast.List | None) -> str | None:
+    if argv is None:
+        return "子进程参数不是同一函数内只赋值一次的列表字面量（*argv）"
+    shape = [None if not isinstance(item, ast.Constant) else item.value for item in argv.elts]
+    if len(argv.elts) != len(CODEX_ARGV) or any(isinstance(item, ast.Starred) for item in argv.elts):
+        return f"子进程参数须恰为 {len(CODEX_ARGV)} 项：程序、queue、--thread、线程 id、--message、正文"
+    for position, (expected, item) in enumerate(zip(CODEX_ARGV, argv.elts)):
+        if expected is None and isinstance(item, ast.Constant):
+            return f"子进程参数第 {position} 项不得是字面量（程序路径、线程 id 与正文都由代码给出）"
+        if expected is not None and shape[position] != expected:
+            return f"子进程参数第 {position} 项须为 {expected!r}"
+    return None
+
+
+def check_codex_command(problems: list[str]) -> None:
+    """Item 9: the shape of the one ``codex queue`` the Codex transport runs."""
+    full = ROOT / CODEX_FILE
+    if not full.is_file():
+        problems.append(f"{CODEX_FILE}: 缺失；Codex 传输改名或拆分时同步改 CODEX_FILE，不得从 ⑨ 里漏掉")
+        return
+    try:
+        tree = ast.parse(full.read_text(encoding="utf-8"), filename=CODEX_FILE)
+    except (OSError, SyntaxError, UnicodeError) as exc:
+        problems.append(f"{CODEX_FILE}: 无法解析（{type(exc).__name__}），I26 ⑨ 看不见它")
+        return
+    index = FileIndex(CODEX_FILE, tree)
+    docstrings = _docstring_ids(tree)
+    launches = [node for node in ast.walk(tree) if isinstance(node, ast.Call) and _called_name(node) in LAUNCHERS]
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in docstrings \
+                and node.value.startswith(CODEX_FORBIDDEN_FLAGS):
+            problems.append(f"{CODEX_FILE}:{node.lineno}: 出现 {node.value!r}；Codex 传输不替用户恢复线程、不连服务端")
+        if isinstance(node, ast.keyword) and node.arg == "shell":
+            problems.append(f"{CODEX_FILE}:{node.value.lineno}: 出现 shell= 参数；codex queue 不经 shell")
+    if len(launches) != 1 or _called_name(launches[0]) != "create_subprocess_exec":
+        names = [_called_name(node) for node in launches]
+        problems.append(f"{CODEX_FILE}: 须恰有一处 create_subprocess_exec 拉起子进程（现有 {names}）")
+    else:
+        launch = launches[0]
+        problem = _codex_argv_problem(_codex_argv(index, launch))
+        if problem is not None:
+            problems.append(f"{CODEX_FILE}:{launch.lineno}: {problem}")
+        stdin = next((kw.value for kw in launch.keywords if kw.arg == "stdin"), None)
+        if not (isinstance(stdin, ast.Attribute) and stdin.attr == "DEVNULL"):
+            problems.append(f"{CODEX_FILE}:{launch.lineno}: 子进程的 stdin 须接空（asyncio.subprocess.DEVNULL）")
+    limits = [node.value.value for node in tree.body
+              if isinstance(node, ast.Assign) and [getattr(t, "id", None) for t in node.targets] == [CODEX_TIMEOUT]
+              and isinstance(node.value, ast.Constant) and type(node.value.value) in (int, float)]
+    if len(limits) != 1 or not 0 < limits[0] <= CODEX_TIMEOUT_MAX:
+        problems.append(f"{CODEX_FILE}: {CODEX_TIMEOUT} 须是模块级数字字面量，且不超过 {CODEX_TIMEOUT_MAX} 秒")
+    if not any(isinstance(node, ast.Call) and _called_name(node) == "timeout"
+               and any(isinstance(arg, ast.Name) and arg.id == CODEX_TIMEOUT for arg in node.args)
+               for node in ast.walk(tree)):
+        problems.append(f"{CODEX_FILE}: 没有 asyncio.timeout({CODEX_TIMEOUT}) 限住子进程")
+
+
 def main() -> int:
     problems: list[str] = []
     definitions: dict[str, list[str]] = {}
@@ -1055,6 +1141,7 @@ def main() -> int:
     identity_files = check_identity_files(problems)
     push_files = check_push_code({path: index.tree for path, index in push.items()}, problems, callers)
     delivery_files = check_push_package(push, problems)
+    check_codex_command(problems)
     check_transport_users(problems, transport_users)
     for site in sorted(set(NOT_LAUNCHED) | IN_PROCESS):
         if seen_sites[site] == 0:
@@ -1070,7 +1157,7 @@ def main() -> int:
           f"推送代码 {push_files} 个文件：入口唯一调用点、开关判断在前、无后台无重试、常量有上限、"
           "不写水位、工具面不开口；"
           f"模板与 CC 传输 {delivery_files} 个文件：投递体只由模板生成、帧只有 type 与 message.content、"
-          "显示编号只作显示")
+          "显示编号只作显示；codex queue 命令形状固定、不经 shell、不带 --resume/--remote")
     return 0
 
 

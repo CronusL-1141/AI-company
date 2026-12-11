@@ -11,7 +11,6 @@ from copy import deepcopy
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 from uuid import UUID
 
@@ -20,6 +19,7 @@ import pytest
 from aiteam import executables
 from aiteam.services import codex_account_capture as capture
 from aiteam.services.account_monitor import AccountMonitorRunner
+from tests.unit._codex_installs import codex_installs, make_executable
 
 ACCOUNT_ID = "synthetic-account-a"
 ACCOUNT = {"type": "chatgpt", "email": "synthetic@example.invalid", "planType": "pro"}
@@ -301,83 +301,28 @@ async def test_cancellation_during_cleanup_waits_for_kill_and_reap(monkeypatch):
     )
 
 
-def _executable(path: Path, mode: int = 0o755) -> Path:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text("#!/bin/sh\n")
-    path.chmod(mode)
-    return path
-
-
 @pytest.fixture
 def installs(monkeypatch, tmp_path):
-    """Every install location under tmp_path: the real /Applications, PATH and home stay unread."""
-    monkeypatch.delenv("AITEAM_CODEX_BINARY", raising=False)
-    monkeypatch.setattr(capture.sys, "platform", "darwin")
-    system_apps, user_apps = tmp_path / "Applications", tmp_path / "user" / "Applications"
-    monkeypatch.setattr(capture, "_APPLICATION_DIRS", (str(system_apps), str(user_apps)))
-    monkeypatch.setattr(executables, "PATH_EXTRA_DIRS", (str(tmp_path / "extra"),))
-    monkeypatch.setenv("PATH", str(tmp_path / "path"))
-    resources = "ChatGPT.app/Contents/Resources"
-    return SimpleNamespace(home=tmp_path / "codex-home", locations={
-        "system_new": system_apps / resources / "codex-cli/bin/codex",
-        "user_new": user_apps / resources / "codex-cli/bin/codex",
-        "system_old": system_apps / resources / "codex",
-        "user_old": user_apps / resources / "codex",
-        "standalone": tmp_path / "codex-home/packages/standalone/current/bin/codex",
-        "path": tmp_path / "path/codex",
-        "path_extra": tmp_path / "extra/codex",
-    })
+    return codex_installs(monkeypatch, tmp_path)
 
 
-_LOOKUP_ORDER = ("system_new", "user_new", "system_old", "user_old", "standalone", "path", "path_extra")
-
-
-@pytest.mark.parametrize("winner", _LOOKUP_ORDER)
-def test_lookup_takes_the_first_usable_install_in_order(installs, winner):
-    # Every later location holds a codex as well, so only the order can pick the winner.
-    for name in _LOOKUP_ORDER[_LOOKUP_ORDER.index(winner):]:
-        _executable(installs.locations[name])
-    assert capture._resolve_binary(installs.home) == installs.locations[winner]
-
-
-def test_present_but_not_executable_install_is_skipped(installs):
-    _executable(installs.locations["system_new"], mode=0o644)
-    _executable(installs.locations["standalone"])
-    assert capture._resolve_binary(installs.home) == installs.locations["standalone"]
-
-
-def test_desktop_layouts_are_looked_at_only_on_macos(installs, monkeypatch):
-    monkeypatch.setattr(capture.sys, "platform", "linux")
-    for name in ("system_new", "system_old", "path"):
-        _executable(installs.locations[name])
-    assert capture._resolve_binary(installs.home) == installs.locations["path"]
-
-
-def test_relative_path_entries_are_not_searched(installs, monkeypatch, tmp_path):
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("PATH", os.pathsep.join(["", "path"]))
-    _executable(tmp_path / "codex")
-    _executable(installs.locations["path"])
-    with pytest.raises(capture.CodexAccountCaptureError, match="未检测到 Codex"):
-        capture._resolve_binary(installs.home)
+def test_capture_runs_the_codex_the_shared_lookup_finds(installs):
+    # The lookup order itself is held by tests/unit/test_executables.py.
+    for name in ("user_old", "standalone", "path"):
+        make_executable(installs.locations[name])
+    assert capture._resolve_binary(installs.home) == executables.find_codex(installs.home)
+    assert capture._resolve_binary(installs.home) == installs.locations["user_old"]
 
 
 @pytest.mark.parametrize("configured", ["", "codex", "relative/codex", "/absent/codex", "not_executable"])
 def test_invalid_override_is_an_error_and_never_falls_back(installs, tmp_path, monkeypatch, configured):
     for location in installs.locations.values():
-        _executable(location)
+        make_executable(location)
     if configured == "not_executable":
-        configured = str(_executable(tmp_path / "plain", mode=0o644))
+        configured = str(make_executable(tmp_path / "plain", mode=0o644))
     monkeypatch.setenv("AITEAM_CODEX_BINARY", configured)
     with pytest.raises(capture.CodexAccountCaptureError, match="AITEAM_CODEX_BINARY"):
         capture._resolve_binary(installs.home)
-
-
-def test_valid_override_is_used_alone(installs, monkeypatch, tmp_path):
-    _executable(installs.locations["system_new"])
-    override = _executable(tmp_path / "chosen" / "codex")
-    monkeypatch.setenv("AITEAM_CODEX_BINARY", str(override))
-    assert capture._resolve_binary(installs.home) == override
 
 
 def test_nothing_found_names_every_location_tried_and_the_ways_out(installs):
@@ -406,10 +351,10 @@ async def test_logged_out_account_asks_for_codex_login_and_still_pauses(monkeypa
 async def test_child_reads_the_codex_home_its_binary_was_found_in(installs, monkeypatch):
     # The native server expands neither "~" nor surrounding blanks, so it is
     # handed the home this side resolved instead of the raw variable.
-    monkeypatch.setattr(capture.sys, "platform", "linux")
+    monkeypatch.setattr(sys, "platform", "linux")
     monkeypatch.setenv("CODEX_HOME", " ~/custom-home ")
     home = Path.home() / "custom-home"
-    standalone = _executable(home / "packages/standalone/current/bin/codex")
+    standalone = make_executable(home / "packages/standalone/current/bin/codex")
     process = _install(monkeypatch, binary=standalone)
     _, _, plans = await capture.capture_plan_quota()
     assert plans and process.env is not None and process.env["CODEX_HOME"] == str(home)

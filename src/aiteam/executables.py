@@ -12,6 +12,9 @@ in this order:
    ~/.local/bin, ~/bin, the Nix profile). Relative PATH entries are dropped, so the
    choice never depends on the working directory. No login shell runs.
 
+The Codex CLI has its own install locations; ``find_codex`` is the one lookup every
+caller that runs it shares.
+
 Standard library only.
 """
 
@@ -75,3 +78,37 @@ def find(name: str, *, env_var: str = "", candidates: Iterable[Path] = ()) -> Pa
             return candidate
     found = shutil.which(executable_name(name), path=search_path())
     return Path(found) if found is not None else None
+
+
+# The Codex CLI (find_codex). Its install locations, in lookup order after CODEX_ENV:
+CODEX_ENV = "AITEAM_CODEX_BINARY"
+# macOS only: the desktop app's bundled CLI, in /Applications, then ~/Applications;
+# inside ChatGPT.app, newest layout first. The current one is a sh wrapper that execs
+# the CodexCLI.app binary next to it.
+CODEX_APPLICATION_DIRS = ("/Applications", "~/Applications")
+CODEX_DESKTOP_LAYOUTS = ("Contents/Resources/codex-cli/bin/codex", "Contents/Resources/codex")
+# Then the standalone install in the Codex home; PATH comes last.
+CODEX_STANDALONE_BIN = "packages/standalone/current/bin"
+
+
+def codex_candidates(home: Path) -> list[Path]:
+    """The Codex CLI's fixed install locations for the Codex home ``home``, in lookup order."""
+    candidates = []
+    if sys.platform == "darwin":
+        candidates += [
+            Path(apps).expanduser() / "ChatGPT.app" / layout
+            for layout in CODEX_DESKTOP_LAYOUTS for apps in CODEX_APPLICATION_DIRS
+        ]
+    candidates.append(home / CODEX_STANDALONE_BIN / executable_name("codex"))
+    return candidates
+
+
+def find_codex(home: Path) -> Path | None:
+    """The Codex CLI to run for the Codex home ``home``, None when none is installed.
+
+    In order: CODEX_ENV when set (used alone; an invalid value raises
+    ExecutableConfigError and nothing else is tried); codex_candidates(home); then
+    ``codex`` on the extended PATH (see the module doc). ``home`` is the Codex home
+    the child will be given, so the standalone install looked at is that home's.
+    """
+    return find("codex", env_var=CODEX_ENV, candidates=codex_candidates(home))

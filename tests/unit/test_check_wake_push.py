@@ -417,3 +417,57 @@ def test_using_the_session_id_on_the_way_fails(tmp_path, old, new):
 
     assert result.returncode == 1
     assert "from_session 只许" in result.stdout, result.stdout
+
+
+# ------------------------------------------------------------ item 9: the Codex command
+
+CODEX = "src/aiteam/api/wake_push/codex.py"
+CODEX_ARGV = 'argv = [str(binary), "queue", "--thread", thread_id, "--message", text]\n'
+
+
+@pytest.mark.parametrize(("old", "new", "message"), [
+    (CODEX_ARGV, CODEX_ARGV.replace("text]", 'text, "--resume"]'), "--resume"),
+    (CODEX_ARGV, CODEX_ARGV.replace("text]", "text, *extra]"), "恰为 6 项"),
+    (CODEX_ARGV, CODEX_ARGV.replace('"--thread", thread_id, "--message"', '"--message", thread_id, "--thread"'),
+     "第 2 项须为 '--thread'"),
+    (CODEX_ARGV, CODEX_ARGV.replace("thread_id,", '"leader-codex",'), "第 3 项不得是字面量"),
+    (CODEX_ARGV, CODEX_ARGV.replace("str(binary)", '"sh"'), "第 0 项不得是字面量"),
+    ("create_subprocess_exec(\n", "create_subprocess_shell(\n", "恰有一处 create_subprocess_exec"),
+    ("stdin=asyncio.subprocess.DEVNULL", "stdin=asyncio.subprocess.PIPE", "stdin 须接空"),
+    ("stderr=asyncio.subprocess.PIPE,\n", "stderr=asyncio.subprocess.PIPE, shell=False,\n", "shell= 参数"),
+    ("QUEUE_TIMEOUT_SECONDS = 15\n", "QUEUE_TIMEOUT_SECONDS = 21\n", "不超过 20 秒"),
+    ("asyncio.timeout(QUEUE_TIMEOUT_SECONDS)", "asyncio.timeout(60)", "asyncio.timeout(QUEUE_TIMEOUT_SECONDS)"),
+], ids=["resume-flag", "extra-items", "swapped-flags", "thread-literal", "shell-program", "shell-launch",
+        "stdin-pipe", "shell-keyword", "timeout-over", "timeout-unused"])
+def test_a_codex_command_off_its_fixed_shape_fails(tmp_path, old, new, message):
+    tree = _tree(tmp_path)
+    path = tree / CODEX
+    source = path.read_text(encoding="utf-8")
+    assert source.count(old) == 1, old
+    path.write_text(source.replace(old, new), encoding="utf-8")
+
+    result = _check(tree)
+
+    assert result.returncode == 1
+    assert CODEX in result.stdout and message in result.stdout, result.stdout
+
+
+@pytest.mark.parametrize("line", ['_FLAG = "--remote"\n', '_RESUME = f"--resume={1}"\n'], ids=["remote", "f-string"])
+def test_a_resume_or_remote_literal_anywhere_in_the_codex_file_fails(tmp_path, line):
+    tree = _tree(tmp_path)
+    _append(tree / CODEX, line)
+
+    result = _check(tree)
+
+    assert result.returncode == 1
+    assert "不替用户恢复线程" in result.stdout, result.stdout
+
+
+def test_a_missing_codex_transport_fails(tmp_path):
+    tree = _tree(tmp_path)
+    (tree / CODEX).unlink()
+
+    result = _check(tree)
+
+    assert result.returncode == 1
+    assert f"{CODEX}: 缺失" in result.stdout, result.stdout
