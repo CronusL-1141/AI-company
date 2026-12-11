@@ -47,10 +47,12 @@ Legs (all by default, or pick with --leg):
          a thread's base name, and the ledger row and the fake's recorded command
          lines must agree:
          1. written: exactly ``queue --thread <id> --message <template output>``,
-            with the sender's display number, once;
+            with the sender's display number, once, in the Codex home the
+            thread's hook reported (the row's detail says ``codex_home=thread``);
          2. a second push before the thread's turn: ``thread_pending``, no command;
          3. codex queue exiting non-zero: ``failed`` ``queue_error``, its standard
-            error as the row's detail.
+            error in the row's detail, after ``codex_home=api`` (that thread's
+            hook reported no Codex home, so the API's own was used).
          The hook route records no thread whose id is not a canonical UUID, so
          ``thread_invalid`` is left to the transport's unit tests.
   b0-codex  The B0 probe's Codex part on a fake codex (found through the lookup's
@@ -391,8 +393,9 @@ class Project:
         _check(len(mine) == 1 and mine[0]["presence"] == "present", f"cc: {session.name} is present", mine)
         return mine[0]["base_name"]
 
-    def start_codex(self, thread: str) -> str:
-        """A Codex thread's SessionStart through the hook route; its base name, the roster's new Codex row."""
+    def start_codex(self, thread: str, reported_home: str = "") -> str:
+        """A Codex thread's SessionStart through the hook route, reporting its Codex home when given; its base
+        name, the roster's new Codex row."""
         def codex_names() -> set[str]:
             roster = self.api.call("GET", f"/api/channels/identities?project_id={self.id}")[1]["data"]["items"]
             return {item["base_name"] for item in roster if item["harness"] == "codex"}
@@ -404,7 +407,7 @@ class Project:
         code, _ = self.api.call("POST", "/api/hooks/event", {
             "hook_event_name": "SessionStart", "harness": "codex", "session_id": thread, "cwd": str(self.cwd),
             "agent_id": "", "source": "startup", "source_observed_at": utc_now().isoformat(),
-            "codex_observation": observation})
+            "codex_observation": observation, **({"codex_home_dir": reported_home} if reported_home else {})})
         _check(code == 200, f"codex: thread {thread[:8]} starts through the hook route", code)
         new = codex_names() - before
         _check(len(new) == 1, f"codex: thread {thread[:8]} is on the roster", new)
@@ -611,16 +614,18 @@ def codex_leg(project: Project, bin_dir: Path, failing: str) -> None:
         return _codex_calls(bin_dir)[before:]
 
     thread = str(uuid.uuid4())
-    mention = project.start_codex(thread)
-    calls = push(thread, mention, "team:codex-a", ("written", "", ""), "written")
+    thread_home = bin_dir.parent / "thread codex home"  # the thread's own: an existing folder of this user's
+    thread_home.mkdir()
+    mention = project.start_codex(thread, reported_home=str(thread_home))
+    calls = push(thread, mention, "team:codex-a", ("written", "", "codex_home=thread"), "written")
     text = render("team:codex-a", 1, WakeSender.CLAUDE, "a1b2", "zh")
     _check(calls == [["queue", "--thread", thread, "--message", text]],
            "codex: written: one codex queue with the template's text, the sender's number, the system language",
            calls)
     calls = push(thread, mention, "team:codex-b", ("skipped", "thread_pending", ""), "before the thread's turn")
     _check(calls == [], "codex: thread_pending: no command", calls)
-    calls = push(failing, project.start_codex(failing), "team:codex-c", ("failed", "queue_error", CODEX_ERROR),
-                 "codex queue exits non-zero")
+    calls = push(failing, project.start_codex(failing), "team:codex-c",
+                 ("failed", "queue_error", f"codex_home=api; {CODEX_ERROR}"), "codex queue exits non-zero")
     _check(len(calls) == 1, "codex: queue_error: one command, its standard error kept as the row's detail", calls)
     print("     thread_invalid (the hook route records no such thread) is covered by the transport's unit tests")
 

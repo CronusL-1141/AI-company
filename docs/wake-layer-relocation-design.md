@@ -545,6 +545,7 @@ CC 侧收到的（发件方必是 Codex，没有编号）：
 ### 5.4 Codex 传输
 
 - 命令固定为 `codex queue --thread <线程 id> --message <模板>`，参数以列表传给异步子进程，`stdin` 接空；15 秒超时后终止并回收；标准错误取前 200 字清洗后写进台账的 `detail` 列（清洗由传输负责，传输结果带这一段，入口照写）。退出码 0 记 `written`，非 0 记 `failed/queue_error`，超时记 `failed/timeout`。线程 id 不是规范 UUID 时不投，记 `skipped/thread_invalid`：`codex queue --thread` 也接受会话名，不限死可能投到别的线程。
+- **用目标线程自己的 Codex home**：`codex queue` 把条目写进它运行时那份 Codex home 的 `queue_1.sqlite`（`queued_items` 表，按线程 id；空临时目录加随机线程 id 实测），线程只读自己进程那一份。Codex 的 hook 每次上报时带上自己解析到的 Codex home（`codex_home_dir`，经 hook_core 的路径段解析），API 记在该线程的 Leader 行（`agents.codex_home_dir`，后报的覆盖先报的），传输以它作子进程的 `CODEX_HOME`，与 API 进程自己的环境无关。上报的 home 必须是已存在、属主为当前用户的目录（与 CC 传输判 socket 属主同一写法），否则与 hook 从没报过的线程（旧适配器）一样退回 API 自己的 Codex home。codex 程序本身只按 API 自己的环境找，从不到上报的 home 里找：一条上报的路径决定不了执行哪个程序。台账 `detail` 以 `codex_home=thread` 或 `codex_home=api` 开头写明来源，退回时括号里写原因；失败时，标准错误的摘录接在后面。实录：API 从带独立 `CODEX_HOME` 的会话里重启，而交互式线程用的是 `~/.codex`；两份 home 共用 sessions，却各有一份队列库，投出去的条目线程永远收不到。
 - **永不带 `--resume`**，也不带 `--remote`：不替用户恢复线程，不替用户起 daemon，不承担拉起。
 - **发出即不换路**：子进程一旦启动，无论结果都不再尝试第二条路，也不重试（消息可能已经进了队列，而队列没有撤回途径）。
 - **线程在途上限 1**（Codex 侧的「取消」落点）：对一个 Codex 线程，上一次 `written` 之后还没观测到它起过任何回合，就不再往它的队列里写，记 `thread_pending`。理由是 F46：用户中断后队列扣住不投，等用户再次输入才逐条补投，每条各起一个回合；没有这条规则，用户离开期间攒下的每一条通知都会在他回来说第一句话之后挨个冒出来。有了它，最多补投一条，而模板是指针，补投时读到的是当时的未读，不会过时。回合观测丢了也不会卡死：线程下一次任何一轮开口都会解除。

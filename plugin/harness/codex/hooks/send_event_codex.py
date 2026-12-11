@@ -154,7 +154,6 @@ def main() -> None:
         else:
             from codex_observation import enrich_payload, preserve_identity
 
-            payload = enrich_payload(payload)
             # The shared core logs payload-derived details. Keep this observer's
             # diagnostics state-only and guarantee no host-facing stdout.
             reason = "sender_exception"
@@ -163,6 +162,7 @@ def main() -> None:
                 import hook_core
                 from codex_completion_delivery import post_event
 
+                payload = enrich_payload(payload, core=hook_core)
                 trimmed = preserve_identity(
                     hook_core._trim_payload(payload), hook_core.ESSENTIAL_FIELDS,
                     hook_core.MAX_PAYLOAD_BYTES,
@@ -172,7 +172,7 @@ def main() -> None:
                     _counter_path().parent,
                     extra_essential_fields=frozenset({
                         "harness", "agent_id", "agent_type", "timestamp", "parent_thread_id",
-                        "source_observed_at",
+                        "source_observed_at", "codex_home_dir",
                     }),
                 ))
             if state not in _STATES[2:]:

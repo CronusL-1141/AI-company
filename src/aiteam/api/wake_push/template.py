@@ -82,7 +82,9 @@ def display_number(session_id: str) -> str:
 
 async def language_for(target: Target) -> str:
     """The target's language: the Dashboard override, else its host's setting, else the system's."""
-    with cc_config_scope.bound(target.config_dir or own_cc_config_dir()):
+    # Only a Claude Code target's folder holds Claude Code settings (a Codex target's is its Codex home).
+    folder = target.config_dir if target.harness == HarnessId.CLAUDE_CODE else None
+    with cc_config_scope.bound(folder or own_cc_config_dir()):
         resolved = await resolve_language(cwd=target.cwd or None, host=_LANGUAGE_HOST[target.harness])
     return resolved["effective"]
 

@@ -932,6 +932,9 @@ class Agent(BaseModel):
     # 从 `codex --version` 取：那报的是 PATH 上的 standalone 二进制，与承载内核实测
     # 不是同一个版本（r5 ⑫ I-CDX-R8(a)）。
     harness_version: str | None = None
+    # Codex 主线程自己的进程所用的 Codex home（它的 hook 上报的绝对路径）。点名唤醒往
+    # 这一份里排队：API 进程环境里的 CODEX_HOME 可以是另一份。旧适配器不报，留空。
+    codex_home_dir: str | None = None
     # 派工边：把这一行的子 agent 身份接回"是哪一次派工调用叫起来的"。**刻意不加
     # UNIQUE**——三级来源链可能全失落，也可能重名，加了唯一约束会在
     # DISPATCH_EDGE_UNRESOLVED 批量出现时把入库整个打死（r5 §4.3 明令）。

@@ -44,8 +44,10 @@ class Target:
     harness: HarnessId
     project_id: str
     cwd: str  # the session's working folder (for the template's language)
+    # The session's own host config folder, never the one the sending request is bound to.
     # Claude Code: the config folder whose session registry holds its live record (where
-    # presence found it, never the folder the sending request is bound to); None for Codex.
+    # presence found it). Codex: the Codex home the thread's own hooks reported. None
+    # when it is not known.
     config_dir: Path | None
 
 

@@ -305,7 +305,7 @@ FRAME = '{"type": "user", "message": {"content": text}}'
 WRITE = "                writer.write(line)\n"
 SEND = "failure = await _write(reach.socket_path, frame_bytes(text))"
 DONE = "        return TransportResult(WakeStage.WRITTEN)\n"
-QUEUE = "return await queue(self._binary, self._home, target.session_id, text)"
+QUEUE = "result = await queue(binary, home, target.session_id, text)"
 CODEX_END = "TRANSPORT = CodexTransport()\n"
 PUSH_CASES = [
     # item 3: the template's inputs and its one call

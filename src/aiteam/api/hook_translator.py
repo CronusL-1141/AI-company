@@ -69,6 +69,9 @@ WORKFLOW_AGENT_TYPE = "workflow-subagent"
 # bounded convention.
 _WF_RUN_ID_RE = re.compile(r"wf_[0-9a-z]+(?:-[0-9a-z]+)?", re.IGNORECASE)
 
+# The longest file path a Codex hook may report (a transcript, its Codex home).
+_MAX_PATH_CHARS = 2048
+
 # Workflow 脚本的「非代码面」：行/块注释 + 三种字符串字面量。静态数 agent( 与动态节点
 # 前先剥掉它，否则 prompt 正文里写的 "agent(" / ".map(" 会被算进计划数——实测 178 个
 # 真实脚本里 33 个（18.5%）被注释或 prompt 文本抬高过计数。
@@ -248,6 +251,14 @@ def _file_signature(path: str) -> tuple[int, int] | None:
     except OSError:
         return None
     return st.st_size, st.st_mtime_ns
+
+
+def _reported_codex_home(payload: dict) -> str | None:
+    """The Codex home a Codex hook said its Codex runs with (absolute, bounded), or None."""
+    home = payload.get("codex_home_dir")
+    if not isinstance(home, str) or len(home) > _MAX_PATH_CHARS or "\x00" in home or not Path(home).is_absolute():
+        return None
+    return home
 
 
 def _root_thread(payload: dict) -> bool:
@@ -669,7 +680,7 @@ class HookTranslator:
                 return None
             for key, limit in (
                 ("agent_name", 200), ("agent_role", 200), ("model", 200),
-                ("transcript_path", 2048), ("cli_version", 100),
+                ("transcript_path", _MAX_PATH_CHARS), ("cli_version", 100),
             ):
                 value = observation[key]
                 if not isinstance(value, str) or len(value) > limit or "\x00" in value:
@@ -769,6 +780,9 @@ class HookTranslator:
                         and actor.transcript_path == repair[1] and observation[source] == repair[0]):
                     continue
                 fields[target] = observation[source]
+        # The root thread's own Codex home: a wake push queues into it (aiteam.api.wake_push.codex).
+        if parent_id is None and (home := _reported_codex_home(payload)) is not None:
+            fields["codex_home_dir"] = home
         if created:
             fields.update(status="busy", last_active_at=utc_now())
         updates = {key: value for key, value in fields.items() if getattr(actor, key) != value}

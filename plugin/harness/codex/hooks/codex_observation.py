@@ -16,7 +16,7 @@ MAX_SESSION_META_BYTES = 65_536
 IDENTITY_FIELDS = {
     "harness", "codex_observation", "model", "transcript_path", "agent_name",
     "agent_id", "agent_type", "parent_thread_id", "tool_call_id", "tool_use_id",
-    "source_observed_at", "timestamp",
+    "source_observed_at", "timestamp", "codex_home_dir",
 }
 
 
@@ -168,9 +168,16 @@ def read_observation(payload: dict, state_path: Path | None = None) -> dict | No
         return None
 
 
-def enrich_payload(payload: dict, state_path: Path | None = None) -> dict:
+def enrich_payload(payload: dict, state_path: Path | None = None, *, core=None) -> dict:
+    """The payload with the thread's identity observed and, given the shared hook core, its Codex home.
+
+    ``codex_home_dir`` is the Codex home this hook's Codex runs with, as the core
+    resolves it (absolute): a wake push queues into that one, not the API's.
+    """
     enriched = {key: value for key, value in payload.items() if key != "codex_observation"}
     enriched["harness"] = "codex"
+    if core is not None:
+        enriched["codex_home_dir"] = str(core.codex_home(self_locate=True).absolute())
     observation = read_observation(payload, state_path)
     if observation is not None:
         enriched.update({

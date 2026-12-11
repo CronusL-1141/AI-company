@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import shutil
 import signal
 import sys
 from pathlib import Path
@@ -142,7 +143,7 @@ async def test_written_runs_exactly_the_fixed_command(monkeypatch, tmp_path, fak
 
     result = await transport.deliver(_target(), _push())
 
-    assert result == TransportResult(WakeStage.WRITTEN)
+    assert result == TransportResult(WakeStage.WRITTEN, detail=codex.HOME_OF_API)
     [call] = recorded_calls(bin_dir)
     assert call["argv"] == ["queue", "--thread", THREAD, "--message", _text(_push())]
     assert call["argv"][-1].startswith("【来自 AI Team OS-claude-a1b2】")
@@ -165,9 +166,60 @@ async def test_a_relative_codex_home_is_fixed_to_one_absolute_folder(monkeypatch
 
     result = await transport.deliver(_target(), _push())
 
-    assert result == TransportResult(WakeStage.WRITTEN)
+    assert result == TransportResult(WakeStage.WRITTEN, detail=codex.HOME_OF_API)
     [call] = recorded_calls(bin_dir)
     assert call["codex_home"] == str(tmp_path / ".codex-dev")
+
+
+def _thread_target(home: Path) -> Target:
+    return Target(session_id=THREAD, harness=HarnessId.CODEX, project_id="p1", cwd="/work", config_dir=home)
+
+
+@pytest.fixture
+def two_homes(monkeypatch, tmp_path):
+    """The API's Codex home with a standalone codex in it, and a thread's own home with a planted one."""
+    installs = codex_installs(monkeypatch, tmp_path / "installs")
+    monkeypatch.setenv("CODEX_HOME", str(installs.home))
+    api_bin = installs.home / executables.CODEX_STANDALONE_BIN
+    thread_home = tmp_path / "thread home"
+    planted = thread_home / executables.CODEX_STANDALONE_BIN
+    recording_codex(api_bin)
+    recording_codex(planted)
+    return installs.home, api_bin, thread_home, planted
+
+
+async def test_a_reported_home_is_only_the_childs_codex_home_never_where_the_program_comes_from(two_homes):
+    # codex queue writes <home>/queue_1.sqlite, so the thread's own home goes to the child;
+    # the program is the one the API's environment finds, so a reported path picks nothing to run.
+    _, api_bin, thread_home, planted = two_homes
+
+    result = await codex.CodexTransport().deliver(_thread_target(thread_home), _push())
+
+    assert result == TransportResult(WakeStage.WRITTEN, detail=codex.HOME_OF_THREAD)
+    assert recorded_calls(planted) == []
+    [call] = recorded_calls(api_bin)
+    assert call["codex_home"] == str(thread_home)
+
+
+@pytest.mark.parametrize(("spoil", "why"), [
+    (lambda home: shutil.rmtree(home), "missing"),
+    (lambda home: shutil.rmtree(home) or home.write_text(""), "not a directory"),
+    (None, "not owned by this user"),
+], ids=["missing", "a-file", "another-users"])
+async def test_a_reported_home_that_is_not_this_users_folder_falls_back_to_the_apis(monkeypatch, two_homes,
+                                                                                   spoil, why):
+    api_home, api_bin, thread_home, planted = two_homes
+    if spoil is None:
+        real = os.getuid()
+        monkeypatch.setattr(os, "getuid", lambda: real + 1)
+    else:
+        spoil(thread_home)
+
+    result = await codex.CodexTransport().deliver(_thread_target(thread_home), _push())
+
+    assert result == TransportResult(WakeStage.WRITTEN, detail=f"codex_home=api (reported home {why})")
+    [call] = recorded_calls(api_bin)
+    assert call["codex_home"] == str(api_home)
 
 
 async def test_a_non_zero_exit_is_queue_error_with_a_clean_excerpt_as_its_detail(monkeypatch, tmp_path, fake_home,
@@ -179,8 +231,9 @@ async def test_a_non_zero_exit_is_queue_error_with_a_clean_excerpt_as_its_detail
         result = await transport.deliver(_target(), _push())
 
     assert (result.stage, result.reason) == (WakeStage.FAILED, WakeReason.QUEUE_ERROR)
-    assert result.detail == codex.stderr_excerpt(noisy.encode())
-    assert result.detail.startswith("Error: [31m thread not found x") and len(result.detail) == DETAIL_MAX_CHARS
+    assert result.detail == f"{codex.HOME_OF_API}; {codex.stderr_excerpt(noisy.encode())}"[:DETAIL_MAX_CHARS]
+    assert result.detail.startswith("codex_home=api; Error: [31m thread not found x")
+    assert len(result.detail) == DETAIL_MAX_CHARS
     assert not any(ord(char) < 32 for char in result.detail)
     assert "退出码 3" in caplog.text and "thread not found" not in caplog.text  # the detail lives in the ledger
 
@@ -195,7 +248,7 @@ async def test_past_the_timeout_the_child_is_stopped_and_reaped(monkeypatch, tmp
 
     result = await transport.deliver(_target(), _push())
 
-    assert result == TransportResult(WakeStage.FAILED, WakeReason.TIMEOUT)
+    assert result == TransportResult(WakeStage.FAILED, WakeReason.TIMEOUT, detail=codex.HOME_OF_API)
     [process] = spawned
     assert process.returncode == -signal_number
     with pytest.raises(ProcessLookupError):
@@ -224,7 +277,7 @@ async def test_a_codex_gone_since_it_was_found_is_codex_cli_missing(monkeypatch,
     transport = await _ready_transport(monkeypatch, binary)
     binary.unlink()
     result = await transport.deliver(_target(), _push())
-    assert result == TransportResult(WakeStage.FAILED, WakeReason.CODEX_CLI_MISSING)
+    assert result == TransportResult(WakeStage.FAILED, WakeReason.CODEX_CLI_MISSING, detail=codex.HOME_OF_API)
 
 
 async def test_a_refused_template_runs_nothing(monkeypatch, tmp_path, fake_home):
@@ -241,14 +294,6 @@ async def test_a_thread_id_that_is_not_a_uuid_never_reaches_the_command_line(mon
     transport = await _ready_transport(monkeypatch, recording_codex(bin_dir))
     result = await transport.deliver(_target("my-thread"), _push())
     assert result == TransportResult(WakeStage.SKIPPED, WakeReason.THREAD_INVALID)
-    assert recorded_calls(bin_dir) == []
-
-
-async def test_delivery_before_availability_runs_nothing(monkeypatch, tmp_path, fake_home):
-    bin_dir = tmp_path / "bin"
-    monkeypatch.setenv(executables.CODEX_ENV, str(recording_codex(bin_dir)))
-    result = await codex.CodexTransport().deliver(_target(), _push())
-    assert result == TransportResult(WakeStage.FAILED, WakeReason.CODEX_CLI_MISSING)
     assert recorded_calls(bin_dir) == []
 
 

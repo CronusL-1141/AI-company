@@ -339,6 +339,7 @@ class AgentModel(OriginNodeMixin, Base):
     # NULL = 未标注，不等于 claude-code —— 历史行不回填。
     harness: Mapped[str | None] = mapped_column(String(20), nullable=True)
     harness_version: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    codex_home_dir: Mapped[str | None] = mapped_column(Text, nullable=True)  # types.Agent.codex_home_dir
     # 派工调用 id。**刻意不加 UNIQUE**：来源链可能全失落也可能重名，加唯一约束会在
     # DISPATCH_EDGE_UNRESOLVED 批量出现时把入库打死（r5 §4.3）。别"补齐对称性"。
     dispatch_call_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
@@ -388,6 +389,7 @@ class AgentModel(OriginNodeMixin, Base):
             reasoning_output_tokens=self.reasoning_output_tokens,
             harness=HarnessId(self.harness) if self.harness else None,
             harness_version=self.harness_version,
+            codex_home_dir=self.codex_home_dir,
             dispatch_call_id=self.dispatch_call_id,
             attribution_exclusion=(
                 AttributionExclusion(self.attribution_exclusion)
@@ -434,6 +436,7 @@ class AgentModel(OriginNodeMixin, Base):
             reasoning_output_tokens=agent.reasoning_output_tokens,
             harness=agent.harness.value if agent.harness else None,
             harness_version=agent.harness_version,
+            codex_home_dir=agent.codex_home_dir,
             dispatch_call_id=agent.dispatch_call_id,
             attribution_exclusion=(
                 agent.attribution_exclusion.value if agent.attribution_exclusion else None

@@ -57,8 +57,10 @@ async def address(identities: ChannelIdentityStore, bindings: WakePushStore, pre
     chosen, level = await _choose(bindings, present, project_id, channel, now)
     if chosen is None:
         return Addressed(reason=WakeReason.AMBIGUOUS)
+    config_dir = (presence.registry_folder(chosen.session_id) if chosen.harness == HarnessId.CLAUDE_CODE
+                  else await identities.codex_home_dir(chosen.session_id))
     target = Target(session_id=chosen.session_id, harness=chosen.harness, project_id=project_id,
-                    cwd=chosen.cwd, config_dir=presence.registry_folder(chosen.session_id))
+                    cwd=chosen.cwd, config_dir=config_dir)
     return Addressed(target=target, level=level)
 
 

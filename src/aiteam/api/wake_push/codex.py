@@ -6,8 +6,20 @@ its arguments a list (never a shell), stdin empty. The text is the template's
 to. The child is given QUEUE_TIMEOUT_SECONDS; past that it is terminated, then
 killed, and reaped either way. Exit code 0 is ``written``; anything else is
 ``failed`` (``queue_error``, ``timeout``, or ``codex_cli_missing`` when the program
-cannot be started). A ``queue_error`` carries the start of the child's standard
-error, cleaned, as the ledger row's detail.
+cannot be found or started). A ``queue_error`` carries the start of the child's
+standard error, cleaned, in the ledger row's detail.
+
+``codex queue`` puts the item in the queue of the Codex home it runs with
+(``<home>/queue_1.sqlite``), and a thread only reads its own process's home. So
+the child runs with the thread's own Codex home, the one its hooks reported
+(``Target.config_dir``), whatever the API's environment says: an API started from
+a session with another CODEX_HOME would otherwise queue where the thread never
+looks. A reported home is used only when it is an existing folder this process's
+user owns; a thread whose hooks never reported one (an older adapter), or reported
+one that fails that, gets the API's own. The ledger row's detail says which, and
+why (HOME_OF_THREAD, HOME_OF_API). The reported home is only the child's
+CODEX_HOME: the program is the codex the API's own environment finds, so a reported
+path never chooses what runs.
 
 What it never does: pass ``--resume`` or ``--remote`` (it does not resume a thread
 or start a daemon for the user), retry, or try another way once the child started
@@ -26,7 +38,10 @@ that its text comes from the template only (item 3).
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import logging
+import os
+import stat
 import sys
 import uuid
 from pathlib import Path
@@ -50,6 +65,10 @@ STOP_WAIT_SECONDS = 1
 # Where ``codex queue`` has been verified: the terminal UI on macOS and Linux.
 VERIFIED_PLATFORMS = ("darwin", "linux")
 
+# The ledger row's detail: which Codex home the delivery ran with.
+HOME_OF_THREAD = "codex_home=thread"  # the one the thread's own hooks reported
+HOME_OF_API = "codex_home=api"  # the API's own: the thread's hooks never reported one, or one unusable
+
 
 def thread_problem(thread_id: str) -> WakeReason | None:
     """Why ``thread_id`` cannot go on the command line, or None for a canonical UUID."""
@@ -61,27 +80,13 @@ def thread_problem(thread_id: str) -> WakeReason | None:
 
 
 class CodexTransport:
-    """Codex's transport (aiteam.api.wake_push.transport.Transport)."""
-
-    def __init__(self) -> None:
-        self._binary: Path | None = None
-        self._home: Path | None = None
+    """Codex's transport (aiteam.api.wake_push.transport.Transport); it keeps nothing between deliveries."""
 
     async def unavailable(self) -> str | None:
-        """Unverified platform, or no codex to run (resolved here, once, for every delivery)."""
+        """Unverified platform, or no codex the API could run for its own Codex home."""
         if sys.platform not in VERIFIED_PLATFORMS:
             return WakeUnavailable.PLATFORM_UNSUPPORTED
-        # Fixed once, absolute: the lookup reads it from the API's folder, the child runs in another.
-        home = codex_home().absolute()
-        try:
-            binary = await asyncio.to_thread(executables.find_codex, home)
-        except executables.ExecutableConfigError as exc:
-            logger.warning("点名唤醒的 Codex 侧不可用：%s", exc)
-            return WakeUnavailable.CODEX_CLI_MISSING
-        if binary is None:
-            return WakeUnavailable.CODEX_CLI_MISSING
-        self._binary, self._home = binary, home
-        return None
+        return None if await _find(_api_home()) is not None else WakeUnavailable.CODEX_CLI_MISSING
 
     async def unreachable(self, target: Target) -> str | None:
         return thread_problem(target.session_id)
@@ -90,15 +95,53 @@ class CodexTransport:
         problem = thread_problem(target.session_id)
         if problem is not None:
             return TransportResult(WakeStage.SKIPPED, problem)
-        if self._binary is None or self._home is None:
-            logger.error("Codex 传输在 unavailable() 放行之前被调用；本次不投")
-            return TransportResult(WakeStage.FAILED, WakeReason.CODEX_CLI_MISSING)
         try:
             text = await template.text_for(target, push)
         except template.TemplateInvalidError as exc:
             logger.info("wake push to thread %s not rendered: its %s failed the check", target.session_id[:8], exc)
             return TransportResult(WakeStage.SKIPPED, WakeReason.TEMPLATE_INVALID)
-        return await queue(self._binary, self._home, target.session_id, text)
+        home, said = await asyncio.to_thread(_home_for, target)
+        binary = await _find(_api_home())  # never looked for in a reported home
+        if binary is None:
+            return TransportResult(WakeStage.FAILED, WakeReason.CODEX_CLI_MISSING, detail=said)
+        result = await queue(binary, home, target.session_id, text)
+        detail = f"{said}; {result.detail}"[:DETAIL_MAX_CHARS] if result.detail else said
+        return dataclasses.replace(result, detail=detail)
+
+
+def _home_for(target: Target) -> tuple[Path, str]:
+    """The Codex home to queue with and the detail saying which (reads the folder: on a thread)."""
+    if target.config_dir is None:
+        return _api_home(), HOME_OF_API
+    problem = _home_problem(target.config_dir)
+    if problem is not None:
+        return _api_home(), f"{HOME_OF_API} (reported home {problem})"
+    return target.config_dir, HOME_OF_THREAD
+
+
+def _home_problem(home: Path) -> str | None:
+    """Why a reported Codex home is not used, or None for an existing folder this process's user owns."""
+    try:
+        info = os.stat(home)
+    except OSError:
+        return "missing"
+    if not stat.S_ISDIR(info.st_mode):
+        return "not a directory"
+    return None if info.st_uid == os.getuid() else "not owned by this user"
+
+
+def _api_home() -> Path:
+    # Absolute: the lookup reads it from the API's folder, the child runs in another.
+    return codex_home().absolute()
+
+
+async def _find(home: Path) -> Path | None:
+    """The codex to run with this Codex home, or None (the lookup reads files: on a thread)."""
+    try:
+        return await asyncio.to_thread(executables.find_codex, home)
+    except executables.ExecutableConfigError as exc:
+        logger.warning("点名唤醒的 Codex 侧不可用：%s", exc)
+        return None
 
 
 async def queue(binary: Path, home: Path, thread_id: str, text: str) -> TransportResult:

@@ -70,6 +70,7 @@ def _env(path: Path, url: str) -> dict[str, str]:
         **os.environ,
         "AITEAM_CODEX_STATE_DIR": str(path),
         "AITEAM_API_URL": url,
+        "CODEX_HOME": str(path / "codex home"),
         "PYTHONDONTWRITEBYTECODE": "1",
         "NO_PROXY": "127.0.0.1,localhost",
     }
@@ -95,6 +96,8 @@ def test_post_and_argv_override(tmp_path, receiver, response):
     body, = bodies
     sampled_at = body.pop("source_observed_at")
     assert datetime.fromisoformat(sampled_at).tzinfo is not None
+    # The Codex home this hook's own Codex runs with: the API queues a wake into that one.
+    assert body.pop("codex_home_dir") == str(tmp_path / "codex home")
     assert body == {**payload, "hook_event_name": "PostToolUse", "harness": "codex"}
     assert _counts(tmp_path) == {
         "invoked": 1, "posted": 1, "inert_dropped": 0, "post_unreachable": 0, "error": 0,
@@ -147,6 +150,7 @@ def test_entry_declares_codex_and_preserves_exact_dispatch_when_oversized(tmp_pa
     assert body["session_id"] == "native-parent"
     assert body["parent_thread_id"] == "native-parent"
     assert body["timestamp"] == "2020-01-01T00:00:00Z"
+    assert body["codex_home_dir"] == str(tmp_path / "codex home")
     assert datetime.fromisoformat(body["source_observed_at"]).tzinfo is not None
 
 

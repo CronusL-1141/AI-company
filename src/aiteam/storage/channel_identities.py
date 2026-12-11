@@ -18,6 +18,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime
+from pathlib import Path
 from typing import Literal
 
 from sqlalchemy import and_, delete, or_, select, update
@@ -322,6 +323,19 @@ class ChannelIdentityStore:
             return [row.to_pydantic() for row in (await session.execute(query)).scalars()]
 
     # ------------------------------------------------------------ activity
+
+    async def codex_home_dir(self, session_id: str) -> Path | None:
+        """The Codex home a Codex thread's own hooks last reported (its Leader row), or None.
+
+        A wake push queues into this one: the API's own environment can name another.
+        """
+        query = select(AgentModel.codex_home_dir).where(
+            AgentModel.role == LEADER_ROLE, AgentModel.session_id == session_id,
+            AgentModel.harness == HarnessId.CODEX.value, AgentModel.codex_home_dir.is_not(None),
+        ).order_by(AgentModel.last_active_at.desc().nulls_last()).limit(1)
+        async with get_session(self._db_url) as session:
+            home = (await session.execute(query)).scalar_one_or_none()
+        return Path(home) if home else None
 
     async def leader_activity(
         self, *, session_ids: Iterable[str] | None = None, project_id: str | None = None,

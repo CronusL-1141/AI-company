@@ -388,6 +388,7 @@ COLUMNS_TO_ENSURE: list[tuple[str, str, str]] = [
     ("agent_dispatches", "body_head", "TEXT NOT NULL DEFAULT ''"),
     ("agent_dispatches", "occurred_at", "DATETIME NOT NULL DEFAULT '1970-01-01 00:00:00'"),
     ("agent_dispatches", "source", "VARCHAR(16) NOT NULL DEFAULT 'hook'"),
+    ("agents", "codex_home_dir", "TEXT"),
 ]
 
 
