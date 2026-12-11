@@ -3,8 +3,8 @@
 
 Spec: docs/wake-layer-relocation-design.md, section 8 (the I26 items) and
 section 2.3 (batch 0: what the API must not inherit from the session that
-starts it). This file holds items 1, 2, 5, 6, 7 and 8; items 3, 4, 9 and 10
-land with the transports they guard (the Claude Code and Codex batches).
+starts it). This file holds items 1 to 8 and 10; item 9 lands with the Codex
+transport it guards.
 
 Item 2 - the API process holds no session credentials.
   The API is a shared, long-lived service, and whichever session happens to
@@ -46,6 +46,30 @@ Item 1 - one way in, one way out.
   B0 acceptance script); a listed file that no longer uses one fails. Under src/
   and plugin/, asyncio.open_unix_connection and socket.AF_UNIX appear only in the
   Claude Code transport file (SOCKET_HOME).
+Item 3 - what a push delivers is the template and nothing else.
+  The template function render() in wake_push/template.py takes exactly the five
+  inputs of design section 5.3 (channel, unread, from_host, number, language). In
+  the push package it is called once: as "return render(...)" in text_for(). In the
+  Claude Code transport the bytes reach the socket only through _write(): every
+  .write() call there sits in _write() and writes its line parameter, the
+  socket is opened only there, and every _write() call passes a direct
+  frame_bytes(...) call whose argument is a name the same function assigned only
+  from text_for().
+  The template and the transport never use a name, attribute, parameter or
+  keyword called content, sender, metadata, mentions, name, base_name or task_id.
+Item 4 - the frame's shape. The Claude Code transport has exactly one dict literal
+  with a "type", "message" or "content" key, inside frame_bytes(): its keys are exactly
+  {"type", "message"} and "message" is a dict literal with exactly {"content"}; no
+  dict() call; no "from", "from-mode", "priority", "msg_id" or "auth" literal, none
+  of them quoted inside a longer literal, and no literal ending in ".key".
+Item 10 - the display number is for display. In the push package display_number()
+  is referenced once, called as a direct argument of that render() call. The
+  sending session's id (from_session, from a header anyone can forge) is read only
+  as display_number()'s argument or handed on as it is under the same keyword
+  (the entry builds the Push with from_session=origin.from_session); nothing
+  slices, tests, converts or rebinds it. Inside render() the number parameter is
+  only tested for presence, matched with .fullmatch() and printed: never compared,
+  indexed or passed on.
 Item 5 - the switch is read first. The two switch defaults are module-level
   boolean literals; the first statement of the entry, and of both observer
   recorders (observe, observe_turn), returns at once when nothing is live; the
@@ -72,7 +96,11 @@ API's initial environment): module paths or variable names assembled at
 runtime; once a command reaches one checked launch, its other uses through an
 attribute, a container or another module are not followed; and a scrubbed dict
 repopulated through method calls (env.update(os.environ)). A command string that
-reaches no launch at all fails the check rather than slipping through.
+reaches no launch at all fails the check rather than slipping through. Items 3, 4
+and 10 follow names within one function: text handed over through an attribute, a
+container or another module, keys added to the frame with a method call, and
+values built at runtime are left to review and to the transport tests, which
+compare the received bytes with the template's output.
 
 Usage: python3 scripts/check_wake_push.py    (from the repo root)
 Exit code: 0 = pass, 1 = violation.
@@ -143,9 +171,24 @@ PUSH_OBSERVER_FILE = PUSH_PACKAGE + "observer.py"
 PUSH_TRANSPORT_FILE = PUSH_PACKAGE + "transport.py"
 
 SOCKET_NAMES = frozenset({"open_unix_connection", "AF_UNIX"})
-# The Claude Code transport (batch S4) is the one file allowed a unix socket.
-SOCKET_HOME = PUSH_PACKAGE + "claude_code.py"
+# The Claude Code transport is the one file allowed a unix socket.
+CC_TRANSPORT = PUSH_PACKAGE + "claude_code.py"
+SOCKET_HOME = CC_TRANSPORT
 KEY_FILE_OUTSIDE_PUSH = "src/aiteam/api/session_registry.py"
+
+# Items 3, 4 and 10: the template and the Claude Code transport (design section 5.3, 5.2).
+TEMPLATE_FILE = PUSH_PACKAGE + "template.py"
+TEMPLATE_FUNCTION = "render"
+TEMPLATE_PARAMS = ("channel", "unread", "from_host", "number", "language")
+NUMBER_PARAM = "number"
+TEXT_FUNCTION = "text_for"
+NUMBER_FUNCTION = "display_number"
+NUMBER_SOURCE = "from_session"
+CC_FRAME = "frame_bytes"
+CC_WRITE = "_write"
+OTHERS_TEXT = frozenset({"content", "sender", "metadata", "mentions", "name", "base_name", "task_id"})
+FRAME_KEYS = frozenset({"type", "message", "content"})
+FRAME_FORBIDDEN = ("from", "from-mode", "priority", "msg_id", "auth")
 
 # Item 1: the entry, and the functions that call it as (file, enclosing function), one
 # call in each. The LAN peer delivery (docs/lan-peer-accounts-design.md section
@@ -754,13 +797,222 @@ def check_push_code(trees: dict[str, ast.Module], problems: list[str], callers: 
     return len(trees)
 
 
+def _function(index: FileIndex, name: str) -> ast.FunctionDef | ast.AsyncFunctionDef | None:
+    """The module-level function ``name`` of a file, or None."""
+    return next((node for node in index.tree.body
+                 if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == name), None)
+
+
+def _enclosing_function(index: FileIndex, node: ast.AST) -> ast.AST | None:
+    scope = index.scope.get(id(node))
+    return scope if isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef)) else None
+
+
+def _references(index: FileIndex, name: str) -> list[ast.AST]:
+    """Loads of ``name`` as a bare name or an attribute."""
+    return [node for node in ast.walk(index.tree)
+            if (isinstance(node, ast.Name) and node.id == name and isinstance(node.ctx, ast.Load))
+            or (isinstance(node, ast.Attribute) and node.attr == name and isinstance(node.ctx, ast.Load))]
+
+
+def _is_call_of(node: ast.AST | None, name: str) -> bool:
+    if isinstance(node, ast.Await):
+        node = node.value
+    return isinstance(node, ast.Call) and _called_name(node) == name
+
+
+def _is_argument_of(index: FileIndex, node: ast.AST, call: ast.Call) -> bool:
+    """Whether ``node`` is one of ``call``'s arguments itself (positional or keyword value)."""
+    parent = index.parent.get(id(node))
+    return parent is call and node is not call.func or (isinstance(parent, ast.keyword)
+                                                         and index.parent.get(id(parent)) is call)
+
+
+def _all_bound_from(index: FileIndex, name: ast.Name, producer: str) -> bool:
+    """Whether every binding of ``name`` in its function assigns a direct (awaited) ``producer(...)`` call."""
+    function = _enclosing_function(index, name)
+    if function is None:
+        return False
+    bindings = index.bindings(name.id, function)
+    return bool(bindings) and all(
+        isinstance(b, (ast.Assign, ast.AnnAssign)) and _is_call_of(b.value, producer)
+        and (not isinstance(b, ast.Assign) or all(isinstance(t, ast.Name) for t in b.targets))
+        for b in bindings)
+
+
+def _check_template(index: FileIndex, problems: list[str]) -> ast.Call | None:
+    """Item 3: render() takes the five inputs; the one call of it, returned by text_for()."""
+    render = _function(index, TEMPLATE_FUNCTION)
+    if render is None:
+        problems.append(f"{TEMPLATE_FILE}: 缺少模板函数 {TEMPLATE_FUNCTION}()（I26 ③ 的锚点）")
+        return None
+    args = render.args
+    params = tuple(a.arg for a in args.posonlyargs + args.args)
+    if params != TEMPLATE_PARAMS or args.vararg or args.kwarg or args.kwonlyargs:
+        problems.append(f"{TEMPLATE_FILE}:{render.lineno}: {TEMPLATE_FUNCTION}() 的形参须恰为 "
+                        f"{', '.join(TEMPLATE_PARAMS)}（设计 §5.3 的五个），现为 {params}")
+    text_for = _function(index, TEXT_FUNCTION)
+    if text_for is None:
+        problems.append(f"{TEMPLATE_FILE}: 缺少 {TEXT_FUNCTION}()（两个传输取投递正文的唯一入口）")
+        return None
+    returned = [node.value for node in index.walk_scope(text_for)
+                if isinstance(node, ast.Return) and _is_call_of(node.value, TEMPLATE_FUNCTION)]
+    return returned[0] if len(returned) == 1 else None
+
+
+def _check_number_uses(index: FileIndex, problems: list[str]) -> None:
+    """Item 10, inside render(): the number is tested for presence, matched and printed, nothing else."""
+    render = _function(index, TEMPLATE_FUNCTION)
+    if render is None:
+        return
+    for node in ast.walk(render):
+        if not (isinstance(node, ast.Name) and node.id == NUMBER_PARAM and isinstance(node.ctx, ast.Load)):
+            continue
+        parent = index.parent.get(id(node))
+        allowed = (isinstance(parent, (ast.BoolOp, ast.FormattedValue))
+                   or (isinstance(parent, ast.UnaryOp) and isinstance(parent.op, ast.Not))
+                   or (isinstance(parent, (ast.If, ast.IfExp, ast.While)) and node is parent.test)
+                   or (isinstance(parent, ast.Call) and node in parent.args and isinstance(parent.func, ast.Attribute)
+                       and parent.func.attr == "fullmatch"))
+        if not allowed:
+            problems.append(f"{TEMPLATE_FILE}:{node.lineno}: 显示编号在 {TEMPLATE_FUNCTION}() 里只许判有无、"
+                            ".fullmatch() 校验与原样印出，不得比较、下标、转手或据它查表")
+
+
+def _session_id_passed_on(index: FileIndex, node: ast.AST) -> bool:
+    """Item 10: a read of the session id is display_number()'s argument, or handed on as it is."""
+    parent = index.parent.get(id(node))
+    if isinstance(parent, ast.keyword):
+        return parent.arg == NUMBER_SOURCE
+    return isinstance(parent, ast.Call) and _called_name(parent) == NUMBER_FUNCTION and node in parent.args
+
+
+def check_push_package(push: dict[str, FileIndex], problems: list[str]) -> int:
+    """Items 3 and 10 across the push package; item 4 and the transport half of 3 in the CC transport."""
+    template = push.get(TEMPLATE_FILE)
+    if template is None:
+        problems.append(f"{TEMPLATE_FILE}: 缺失（模板函数与显示编号的唯一出处，I26 ③ ⑩）")
+        return 0
+    render_call = _check_template(template, problems)
+    render_refs = [(index, node) for index in push.values() for node in _references(index, TEMPLATE_FUNCTION)]
+    if render_call is None or len(render_refs) != 1 or render_refs[0][1] is not render_call.func:
+        for index, node in render_refs:
+            problems.append(f"{index.path}:{node.lineno}: {TEMPLATE_FUNCTION}() 在推送模块里只许出现一处："
+                            f"{TEXT_FUNCTION}() 里的 return {TEMPLATE_FUNCTION}(...)")
+        if not render_refs:
+            problems.append(f"{TEMPLATE_FILE}: {TEXT_FUNCTION}() 须 return {TEMPLATE_FUNCTION}(...)")
+    number_refs = [(index, node) for index in push.values() for node in _references(index, NUMBER_FUNCTION)]
+    if not (render_call is not None and len(number_refs) == 1 and number_refs[0][0] is template
+            and _is_argument_of(template, template.parent.get(id(number_refs[0][1])), render_call)):
+        problems.append(f"{TEMPLATE_FILE}: {NUMBER_FUNCTION}() 在推送模块里须恰被调用一次，且直接作为 "
+                        f"{TEXT_FUNCTION}() 里那次 {TEMPLATE_FUNCTION}() 调用的实参（现有 {len(number_refs)} 处引用）")
+    for index, node in [(i, n) for i in push.values() for n in _references(i, NUMBER_SOURCE)]:
+        if not _session_id_passed_on(index, node):
+            problems.append(f"{index.path}:{node.lineno}: {NUMBER_SOURCE} 只许作 {NUMBER_FUNCTION}() 的实参，"
+                            f"或原样作同名关键字实参 {NUMBER_SOURCE}=... 转交（会话头谁都能伪造，只用来显示）")
+    _check_number_uses(template, problems)
+    for index in (template, push.get(CC_TRANSPORT)):
+        if index is not None:
+            _check_others_text(index, problems)
+    transport = push.get(CC_TRANSPORT)
+    if transport is None:
+        problems.append(f"{CC_TRANSPORT}: 缺失（Claude Code 传输，I26 ③ ④ 的锚点）")
+        return 1
+    _check_cc_body(transport, problems)
+    _check_cc_frame(transport, problems)
+    return 2
+
+
+def _check_others_text(index: FileIndex, problems: list[str]) -> None:
+    """Item 3: no name of what someone else wrote appears in the template or the transport."""
+    for node in ast.walk(index.tree):
+        names = []
+        if isinstance(node, ast.Name):
+            names = [node.id]
+        elif isinstance(node, ast.Attribute):
+            names = [node.attr]
+        elif isinstance(node, ast.arg):
+            names = [node.arg]
+        elif isinstance(node, ast.keyword) and node.arg:
+            names = [node.arg]
+        for hit in OTHERS_TEXT.intersection(names):
+            problems.append(f"{index.path}:{node.lineno}: 出现 {hit}；模板与传输只碰模板的五个输入，"
+                            "不碰正文、发件人、会话名或任务名")
+
+
+def _check_cc_body(index: FileIndex, problems: list[str]) -> None:
+    """Item 3, transport half: socket bytes come only from _write's line, built by frame_bytes(text_for(...))."""
+    write = _function(index, CC_WRITE)
+    frame_param = write.args.args[1].arg if write is not None and len(write.args.args) == 2 else None
+    if frame_param is None:
+        problems.append(f"{CC_TRANSPORT}: 缺少 {CC_WRITE}(socket_path, line)（唯一往 socket 写字节的函数）")
+        return
+    writes = 0
+    for node in ast.walk(index.tree):
+        if not isinstance(node, ast.Call):
+            continue
+        name = _called_name(node)
+        inside = _enclosing_function(index, node) is write
+        if name in ("write", "writelines", "sendall", "send", "sendto", "sendmsg"):
+            ok = (inside and name == "write" and len(node.args) == 1 and not node.keywords
+                  and isinstance(node.args[0], ast.Name) and node.args[0].id == frame_param)
+            if not ok:
+                problems.append(f"{CC_TRANSPORT}:{node.lineno}: 往 socket 写的只许是 {CC_WRITE}() 里的 "
+                                f"{frame_param} 形参")
+        elif name in SOCKET_NAMES and not inside:
+            problems.append(f"{CC_TRANSPORT}:{node.lineno}: 只许在 {CC_WRITE}() 里连 socket")
+        elif name == CC_WRITE:
+            writes += 1
+            frame = node.args[1] if len(node.args) == 2 and not node.keywords else None
+            text = frame.args[0] if (_is_call_of(frame, CC_FRAME) and len(frame.args) == 1
+                                     and not frame.keywords) else None
+            if not (isinstance(text, ast.Name) and _all_bound_from(index, text, TEXT_FUNCTION)):
+                problems.append(f"{CC_TRANSPORT}:{node.lineno}: {CC_WRITE}() 的帧须是 {CC_FRAME}(text) 的直接调用，"
+                                f"text 是本函数里只由 {TEXT_FUNCTION}() 赋值的名字")
+        elif name == CC_FRAME and not _is_call_of(index.parent.get(id(node)), CC_WRITE):
+            problems.append(f"{CC_TRANSPORT}:{node.lineno}: {CC_FRAME}() 只许直接作 {CC_WRITE}() 的实参")
+    if writes == 0:
+        problems.append(f"{CC_TRANSPORT}: 没有调用 {CC_WRITE}()，I26 ③ 无从核对")
+
+
+def _check_cc_frame(index: FileIndex, problems: list[str]) -> None:
+    """Item 4: one frame dict literal of exactly {type, message{content}}; no extra keys or auth."""
+    frames = []
+    for node in ast.walk(index.tree):
+        if isinstance(node, ast.Dict):
+            keys = {k.value for k in node.keys if isinstance(k, ast.Constant)}
+            if keys & FRAME_KEYS or None in node.keys:
+                frames.append(node)
+        elif isinstance(node, ast.Call) and _called_name(node) == "dict":
+            problems.append(f"{CC_TRANSPORT}:{node.lineno}: 不得用 dict() 构造；帧只许是一个字典字面量")
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+            text = node.value
+            if text in FRAME_FORBIDDEN or text.endswith(".key") or any(f'"{key}"' in text for key in FRAME_FORBIDDEN):
+                problems.append(f"{CC_TRANSPORT}:{node.lineno}: 出现 {text[:40]!r}；帧只有 type 与 message.content，"
+                                "不带 auth、from、from-mode、priority、msg_id，不读 .key")
+    outer = [node for node in frames if {k.value for k in node.keys if isinstance(k, ast.Constant)} & {"type"}]
+    shape_ok = len(outer) == 1 and len(frames) == 2
+    if shape_ok:
+        frame = outer[0]
+        keys = [k.value if isinstance(k, ast.Constant) else None for k in frame.keys]
+        message = dict(zip(keys, frame.values)).get("message")
+        inner_keys = ([k.value if isinstance(k, ast.Constant) else None for k in message.keys]
+                      if isinstance(message, ast.Dict) else None)
+        shape_ok = (sorted(map(str, keys)) == ["message", "type"] and inner_keys == ["content"]
+                    and message in frames and _enclosing_function(index, frame) is _function(index, CC_FRAME))
+    if not shape_ok:
+        lines = ", ".join(str(node.lineno) for node in frames) or "无"
+        problems.append(f"{CC_TRANSPORT}: 帧须恰为 {CC_FRAME}() 里的一个字典字面量，键恰为 type、message，"
+                        f"message 的键恰为 content（相关字典字面量所在行：{lines}）")
+
+
 def main() -> int:
     problems: list[str] = []
     definitions: dict[str, list[str]] = {}
     seen_sites: Counter = Counter()
     callers: Counter = Counter()
     transport_users: Counter = Counter()
-    push_trees: dict[str, ast.Module] = {}
+    push: dict[str, FileIndex] = {}
     launches = parsed = 0
     for path in _scanned_files():
         full = ROOT / path
@@ -794,14 +1046,15 @@ def main() -> int:
         check_entry_callers(index, problems, callers, transport_users)
         check_mcp_file(index, problems)
         if _is_push_file(path):
-            push_trees[path] = tree
+            push[path] = index
         if path == API_MODULE:
             check_api_module(tree, problems)
     if not (ROOT / API_MODULE).is_file():
         problems.append(f"{API_MODULE}: 缺失")
     check_scrub_module(problems, definitions)
     identity_files = check_identity_files(problems)
-    push_files = check_push_code(push_trees, problems, callers)
+    push_files = check_push_code({path: index.tree for path, index in push.items()}, problems, callers)
+    delivery_files = check_push_package(push, problems)
     check_transport_users(problems, transport_users)
     for site in sorted(set(NOT_LAUNCHED) | IN_PROCESS):
         if seen_sites[site] == 0:
@@ -815,7 +1068,9 @@ def main() -> int:
     print(f"{parsed} 个 .py 文件，{launches} 处拉起 API 全部带剔除后的环境，API 模块首句自清；"
           f"必剔名单齐全，token 变量名零外引；unix socket 只在 CC 传输；身份模块 {identity_files} 个文件不写水位；"
           f"推送代码 {push_files} 个文件：入口唯一调用点、开关判断在前、无后台无重试、常量有上限、"
-          "不写水位、工具面不开口")
+          "不写水位、工具面不开口；"
+          f"模板与 CC 传输 {delivery_files} 个文件：投递体只由模板生成、帧只有 type 与 message.content、"
+          "显示编号只作显示")
     return 0
 
 

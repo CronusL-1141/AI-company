@@ -174,6 +174,8 @@ ENTRY = "src/aiteam/api/wake_push/entry.py"
 SWITCHES = "src/aiteam/api/wake_push/switches.py"
 POLICY = "src/aiteam/api/wake_push/policy.py"
 OBSERVER = "src/aiteam/api/wake_push/observer.py"
+TEMPLATE = "src/aiteam/api/wake_push/template.py"
+CC = "src/aiteam/api/wake_push/claude_code.py"
 TURN_DOC = ('    """A session started a turn (its prompt-time notice fetch): waits end, '
             'written pushes get their turn."""\n')
 
@@ -233,9 +235,14 @@ def test_push_code_rules_are_held(tmp_path, path, old, new, expected):
     assert expected in result.stdout, result.stdout
 
 
-def test_a_unix_socket_outside_the_claude_code_transport_fails(tmp_path):
+@pytest.mark.parametrize(("path", "line"), [
+    ("src/aiteam/api/wake_push/entry.py", "\n\nimport socket\nFAMILY = socket.AF_UNIX\n"),
+    ("src/aiteam/api/wake_push/template.py",
+     "\n\nasync def _side(path):\n    return await asyncio.open_unix_connection(path)\n"),
+], ids=["entry-af-unix", "template-open-unix-connection"])
+def test_a_unix_socket_outside_the_claude_code_transport_fails(tmp_path, path, line):
     tree = _tree(tmp_path)
-    _append(tree / ENTRY, "\n\nimport socket\nFAMILY = socket.AF_UNIX\n")
+    _append(tree / path, line)
     result = _check(tree)
     assert result.returncode == 1
     assert "unix socket 只许出现在 src/aiteam/api/wake_push/claude_code.py" in result.stdout, result.stdout
@@ -278,7 +285,7 @@ def test_a_listed_user_that_no_longer_uses_a_transport_fails(tmp_path):
 ], ids=["cc-within", "cc-over", "codex-over", "cc-twice"])
 def test_transport_time_limits_are_bounded_where_defined(tmp_path, line, expected):
     tree = _tree(tmp_path)
-    (tree / "src/aiteam/api/wake_push/claude_code.py").write_text(line, encoding="utf-8")
+    _replace(tree / CC, "WRITE_BUDGET_S = 2.0\n", line)  # the Claude Code transport's own definition
     result = _check(tree)
     if expected is None:
         assert result.returncode == 0, result.stdout
@@ -286,3 +293,127 @@ def test_transport_time_limits_are_bounded_where_defined(tmp_path, line, expecte
         assert result.returncode == 1
         assert expected in result.stdout, result.stdout
 
+
+# Items 3, 4 and 10 (batch S4). Each case is one way a push could carry something
+# other than the template, or the display number could start to decide something.
+FRAME = '{"type": "user", "message": {"content": text}}'
+WRITE = "                writer.write(line)\n"
+SEND = "failure = await _write(reach.socket_path, frame_bytes(text))"
+DONE = "        return TransportResult(WakeStage.WRITTEN)\n"
+PUSH_CASES = [
+    # item 3: the template's inputs and its one call
+    (TEMPLATE, "def render(channel: str, unread: int, from_host: WakeSender, number: str, language: str)",
+     "def render(channel: str, unread: int, from_host: WakeSender, number: str, language: str, extra: str = '')",
+     "形参须恰为"),
+    (TEMPLATE, "async def text_for(target: Target, push: Push) -> str:\n",
+     "def _again(push):\n    return render(push.channel, 1, push.from_host, '', 'en')\n\n\n"
+     "async def text_for(target: Target, push: Push) -> str:\n", "只许出现一处"),
+    # item 3, transport half: what reaches the socket
+    (CC, SEND,
+     "failure = await _write(reach.socket_path, frame_bytes(push.channel))", "只由 text_for() 赋值"),
+    (CC, SEND,
+     "text = push.channel\n        " + SEND, "只由 text_for() 赋值"),
+    (CC, SEND,
+     "failure = await _write(reach.socket_path, b'raw')", "frame_bytes(text) 的直接调用"),
+    (CC, WRITE, WRITE + "                writer.write(b'x')\n", "往 socket 写的只许是"),
+    (CC, WRITE, "                writer.write(line + b'')\n", "往 socket 写的只许是"),
+    (CC, DONE,
+     "        print(frame_bytes(text))\n" + DONE, "只许直接作 _write() 的实参"),
+    (CC, DONE,
+     "        logger.info('%s', push.sender)\n" + DONE, "出现 sender"),
+    (CC, "    if record is None:\n", "    logger.info('%s', record.name)\n    if record is None:\n", "出现 name"),
+    (TEMPLATE, "    label = _HOST_LABELS[from_host][language]\n",
+     "    label = _HOST_LABELS[from_host][language]\n    content = ''\n", "出现 content"),
+    # item 4: the frame's shape
+    (CC, FRAME, '{"type": "user", "from": "x", "message": {"content": text}}', "帧须恰为"),
+    (CC, FRAME, '{"type": "user", "message": {"content": text, "priority": "high"}}', "帧须恰为"),
+    (CC, FRAME, '{"type": "user", "message": {"content": text}, **{}}', "帧须恰为"),
+    (CC, FRAME, 'dict(type="user", message={"content": text})', "不得用 dict() 构造"),
+    (CC, "WRITE_FAILED = \"write_failed\"\n", "WRITE_FAILED = \"write_failed\"\n_AUTH = 'auth'\n", "不带 auth"),
+    (CC, "WRITE_FAILED = \"write_failed\"\n",
+     "WRITE_FAILED = \"write_failed\"\n_LINE = '{\"from-mode\": \"plan\"}'\n", "不带 auth"),
+    (CC, "WRITE_FAILED = \"write_failed\"\n", "WRITE_FAILED = \"write_failed\"\n_KEY = 'x.key'\n", ".key"),
+    # item 10: the display number is for display
+    (TEMPLATE, "    if number and (from_host", "    if number == 'a1b2':\n        pass\n    if number and (from_host",
+     "只许判有无"),
+    (TEMPLATE, "    label = _HOST_LABELS[from_host][language]\n",
+     "    label = _HOST_LABELS[from_host][language]\n    _SEEN = {number: 1}\n", "只许判有无"),
+    (CC, DONE,
+     "        if template.display_number(push.from_session) == 'a1b2':\n            pass\n" + DONE,
+     "恰被调用一次"),
+    (CC, DONE,
+     "        if push.from_session:\n            pass\n" + DONE,
+     "from_session 只许作"),
+]
+PUSH_IDS = [
+    "render-sixth-param", "second-render-call", "frame-of-raw-channel", "text-rebound", "write-raw-bytes",
+    "second-socket-write", "write-built-bytes", "frame-outside-write", "others-sender", "others-name",
+    "others-content", "frame-from-key", "frame-priority-key", "frame-unpacked", "frame-dict-call",
+    "auth-literal", "quoted-from-mode", "key-file-literal", "number-compared", "number-as-key",
+    "number-call-compared", "from-session-tested",
+]
+
+
+@pytest.mark.parametrize(("path", "old", "new", "message"), PUSH_CASES, ids=PUSH_IDS)
+def test_a_push_carrying_more_than_the_template_fails(tmp_path, path, old, new, message):
+    tree = _tree(tmp_path)
+    _replace(tree / path, old, new)
+
+    result = _check(tree)
+
+    assert result.returncode == 1
+    assert message in result.stdout, result.stdout
+
+
+@pytest.mark.parametrize("path", [TEMPLATE, CC], ids=["template", "transport"])
+def test_a_missing_template_or_transport_fails(tmp_path, path):
+    tree = _tree(tmp_path)
+    (tree / path).unlink()
+
+    result = _check(tree)
+
+    assert result.returncode == 1
+    assert f"{path}: 缺失" in result.stdout, result.stdout
+
+
+# Item 10 lets the sending session's id through as it is: the push entry hands it to the
+# Push under the same field name. Only display_number() may read it.
+HANDOVER_FILE = "src/aiteam/api/wake_push/handover.py"
+HANDOVER = """from aiteam.api.wake_push.transport import Push
+
+
+class _Decision:
+    def push(self, message, count):
+        return Push(channel=message.channel, unread=count, from_host=self.origin.sender,
+                    from_session=self.origin.from_session, source=self.origin.source)
+"""
+PASSED_ON = "from_session=self.origin.from_session,"
+HANDOVER_CASES = [
+    (PASSED_ON, "from_session=self.origin.from_session[:4],"),
+    (PASSED_ON, "from_session=self.origin.from_session or 'x',"),
+    (PASSED_ON, "from_session=str(self.origin.from_session),"),
+    (PASSED_ON, "from_session=self.origin.from_session, number=self.origin.from_session,"),
+    ("        return Push(", "        if self.origin.from_session:\n            return None\n        return Push("),
+    ("        return Push(", "        seen = self.origin.from_session\n        return Push("),
+]
+HANDOVER_IDS = ["sliced", "defaulted", "converted", "renamed", "tested", "rebound"]
+
+
+def test_handing_the_session_id_over_as_it_is_passes(tmp_path):
+    tree = _tree(tmp_path)
+    (tree / HANDOVER_FILE).write_text(HANDOVER, encoding="utf-8")
+
+    result = _check(tree)
+
+    assert result.returncode == 0, result.stdout
+
+
+@pytest.mark.parametrize(("old", "new"), HANDOVER_CASES, ids=HANDOVER_IDS)
+def test_using_the_session_id_on_the_way_fails(tmp_path, old, new):
+    tree = _tree(tmp_path)
+    (tree / HANDOVER_FILE).write_text(HANDOVER.replace(old, new), encoding="utf-8")
+
+    result = _check(tree)
+
+    assert result.returncode == 1
+    assert "from_session 只许" in result.stdout, result.stdout

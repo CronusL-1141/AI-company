@@ -83,6 +83,20 @@ class TestRegistryReading:
         (record,) = session_registry.read_sessions()
         assert record.updated_at == datetime(2026, 7, 27, 9, 17, 30, 87000, tzinfo=UTC)
 
+    def test_reads_the_inbox_socket_and_protocol(self, tmp_path, monkeypatch):
+        socket_path = f"/tmp/cc-socks/{LIVE_PID}.sock"
+        _write_registry(tmp_path, monkeypatch, [
+            _record(LIVE_PID, SESSION_LIVE, messagingSocketPath=socket_path, peerProtocol=1),
+            _record(1, "older-host"),
+            _record(2, "text-protocol", peerProtocol="1"),
+            _record(3, "bool-protocol", peerProtocol=True),
+        ])
+        found = {r.session_id: r for r in session_registry.read_sessions()}
+        assert (found[SESSION_LIVE].messaging_socket_path, found[SESSION_LIVE].peer_protocol) == (socket_path, 1)
+        assert (found["older-host"].messaging_socket_path, found["older-host"].peer_protocol) == ("", None)
+        assert found["text-protocol"].peer_protocol is None
+        assert found["bool-protocol"].peer_protocol is None
+
     def test_corrupt_file_is_skipped_not_fatal(self, tmp_path, monkeypatch):
         sessions = _write_registry(tmp_path, monkeypatch, [_record(LIVE_PID, SESSION_LIVE)])
         (sessions / "666.json").write_text("{not json", encoding="utf-8")

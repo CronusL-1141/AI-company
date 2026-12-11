@@ -10,7 +10,7 @@ CC v2.1.219 每个进程各自维护一份会话登记：
      "version":"2.1.219","kind":"interactive","entrypoint":"cli",
      "name":"ai-team-os-18","status":"busy","updatedAt":…,"statusUpdatedAt":…}
 
-2.1.285 起另有 ``messagingSocketPath``（会话收件 socket，文件名是 ``<pid>.sock``）
+有收件 socket 的版本另有 ``messagingSocketPath``（会话收件 socket，文件名是 ``<pid>.sock``）
 与 ``peerProtocol``（宿主自己声明的收件协议号，至今为 1），点名唤醒的 CC 传输
 （aiteam.api.wake_push.claude_code）只读这两项，不读同目录的 ``*.key``。
 
