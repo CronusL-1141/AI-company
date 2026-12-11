@@ -499,15 +499,16 @@ else
   fail I20 "scripts/check_codex_isolation.py 缺失 —— 单向边界失去唯一的机检背书"
 fi
 
-# ── I21: 两侧信道读者标识互斥（未读水位按 reader 记账，两侧若共用同一个 reader，一侧读完
-#        推进水位会连带清掉另一侧的徽章——发给它的消息永远不会被提示，而两侧各自的测试
-#        全都照常通过。这条失效完全无声，只有机检拦得住 ──
+# ── I21: 两侧信道共享名互斥且与共享名表一致（未读水位按 reader 记账，两侧若共用同一个
+#        reader，一侧读完推进水位会连带清掉另一侧的徽章——发给它的消息永远不会被提示，而两侧
+#        各自的测试全都照常通过；注册面换了共享名而 channel_identity.SHARED_NAMES 没跟上，
+#        新名字会被当成普通名字。这类失效完全无声，只有机检拦得住 ──
 if [ -f scripts/check_reader_identity.py ]; then
   I21_OUT="$(python3 scripts/check_reader_identity.py 2>&1)"
   if [ $? -eq 0 ]; then
     ok I21 "信道读者身份（${I21_OUT#\[OK\] I21: }）"
   else
-    fail I21 "读者身份冲突 —— 一侧清零会连带吃掉另一侧的未读:
+    fail I21 "共享名冲突或与共享名表不一致 —— 一侧清零会连带吃掉另一侧的未读，或共享名被当成普通名字:
 $I21_OUT"
   fi
 else

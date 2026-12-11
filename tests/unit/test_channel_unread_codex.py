@@ -921,3 +921,25 @@ def test_a_failure_before_rendering_is_not_called_a_render_failure(tmp_path, scr
     assert result.stderr == stderr
     (outcome,) = [row for row in audit_records(audit) if row["event"] == "outcome"]
     assert (outcome["reason"], outcome["stage"]) == ("missing_project_binding", "resolve_project")
+
+
+@pytest.mark.parametrize("child", [
+    {"agent_id": "019b0000-0000-7000-8000-00000000c0de", "agent_type": "explorer"},
+    {"agent_id": "019b0000-0000-7000-8000-00000000c0de"},
+    {"agent_type": "worker"},
+], ids=["id-and-role", "id-only", "role-only"])
+def test_a_child_threads_prompt_fetches_nothing_and_says_nothing(tmp_path, child):
+    """A sub-agent thread's prompt carries its root session's id (P10): the root's notices are not its to take.
+
+    Answering it would hand the child the root's mentions with their clear calls and
+    record them as given to the root session, so the root would never be told.
+    """
+    audit = tmp_path / "calls.jsonl"
+    payload = {"session_id": "019b0000-0000-7000-8000-0000000000aa", "cwd": str(tmp_path), "prompt": "go",
+               **child}
+    with server(pending={"user_text": "x"}, pending_status=200) as (url, requests):
+        result, _ = run_hook(url, payload=payload, env={"AITEAM_UNREAD_AUDIT_PATH": str(audit)})
+    assert requests == []
+    assert result.stdout == result.stderr == ""
+    (outcome,) = [row for row in audit_records(audit) if row["event"] == "outcome"]
+    assert (outcome["reason"], outcome["stage"]) == ("child_thread", "complete")

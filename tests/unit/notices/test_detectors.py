@@ -11,7 +11,7 @@ from aiteam.clock import utc_now
 from aiteam.services.notices import ledger
 from aiteam.services.notices.detectors import DetectContext, NoDataError, api_version, registration
 from aiteam.services.notices.detectors.api_version import ApiVersionDetector
-from aiteam.services.notices.detectors.channels import ChannelMentionDetector
+from aiteam.services.notices.detectors.channels import ChannelMentionDetector, MentionReader
 from aiteam.services.notices.detectors.decisions import DecisionsDetector
 from aiteam.services.notices.detectors.registration import RegistrationDetector
 from aiteam.services.notices.detectors.release import ReleaseDetector
@@ -22,7 +22,7 @@ from .conftest import request, write_json
 
 def _ctx(repo, **values):
     base = dict(host="cc", event="SessionStart", source="startup", session_id="s1", cwd="", project_id="",
-                facts={}, now=utc_now(), repo=repo, reader="")
+                facts={}, now=utc_now(), repo=repo)
     base.update(values)
     return DetectContext(**base)
 
@@ -136,7 +136,7 @@ async def test_release_detector_uses_install_kind_and_keeps_data_when_offline(re
 async def test_channel_detector_and_reminder_cadence(repo):
     await repo.create_channel_message(channel="global", sender="bob", content="请回执\n第二行",
                                       mentions=["leader-cc"], project_id="p1")
-    ctx = _ctx(repo, event="UserPromptSubmit", reader="leader-cc", project_id="p1")
+    ctx = _ctx(repo, event="UserPromptSubmit", readers=(MentionReader("leader-cc"),), project_id="p1")
     [hit] = await ChannelMentionDetector().detect(ctx)
     assert hit.params["sender"] == "bob" and hit.params["n"] == 1
     assert 'channel_read_ack(channel="global", reader="leader-cc", project_id="p1"' in hit.params["details"]
@@ -172,6 +172,7 @@ async def test_channel_detector_and_reminder_cadence(repo):
 
 async def test_channel_detector_needs_reader_and_project(repo):
     detector = ChannelMentionDetector()
-    assert not detector.applies(_ctx(repo, reader="leader-cc"))
+    readers = (MentionReader("leader-cc"),)
+    assert not detector.applies(_ctx(repo, readers=readers))
     assert not detector.applies(_ctx(repo, project_id="p1"))
-    assert detector.applies(_ctx(repo, reader="leader-cc", project_id="p1"))
+    assert detector.applies(_ctx(repo, readers=readers, project_id="p1"))

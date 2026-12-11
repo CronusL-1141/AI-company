@@ -1,19 +1,23 @@
 #!/usr/bin/env python3
-"""I21 —— 两侧的信道读者标识必须互斥。
+"""I21 —— 两侧的信道共享名必须互斥，且与身份规则里的共享名表一致。
 
-信道未读徽章按 (reader, channel, project_id) 记已读水位。reader 是**角色标识**，由
-各自入口的注册面用 argv 显式写死：CC 侧 install.py 的 HOOK_SURFACE 写 leader-cc，
-Codex 侧 surface.py 的 CODEX_HOOK_SURFACE 写 leader-codex。
+信道未读按 (reader, channel, project_id) 记已读水位，reader 是被点名的名字。每个会话
+有自己的名字（基础名、声明名、task-<任务前 8 位>），未读提示按这些名字取；此外各宿主
+的未读入口仍用 argv 写死一个**共享名**作兼容：CC 侧 install.py 的 HOOK_SURFACE 写
+leader-cc，Codex 侧 surface.py 的 CODEX_HOOK_SURFACE 写 leader-codex。
 
 把这件事变成机检，是因为配错的后果既严重又完全无声：两侧若共用同一个 reader，
 任意一侧读完消息推进水位，**另一侧的徽章会一起消失**——发给它的消息它永远不会被
 提示，而两侧各自的测试全都照常通过。这正是这个功能反复要防的形状：全绿，用户那边
 什么都不发生。
 
-三条断言：
+四条断言：
 1. 两侧各自注册的 reader 集合不相交。
 2. 同一侧内部不出现两个不同的 reader（一个入口只有一个身份）。
-3. reader 非空且形如角色标识——空串会让 hook 静默退出，等于这个功能没装。
+3. reader 非空且形如名字——空串会让 hook 静默退出，等于这个功能没装。
+4. 身份规则的共享名表（src/aiteam/api/channel_identity.py 的 SHARED_NAMES，语法解析
+   读取，不导入）与两侧注册的 reader 逐个对上，宿主也对上。表没跟上注册面时，新的共享
+   名会被当成普通名字（谁都能声明它），声明过名字的会话对它不再只报数。
 
 Codex 侧尚未落地该 hook 时跳过对比而非报错：适配器分批交付是既定节奏，缺席不是
 违规；但只要两侧都出现了，就必须互斥。
@@ -21,12 +25,16 @@ Codex 侧尚未落地该 hook 时跳过对比而非报错：适配器分批交�
 
 from __future__ import annotations
 
+import ast
 import importlib.util
 import re
 import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+IDENTITY_RULES = ROOT / "src" / "aiteam" / "api" / "channel_identity.py"
+# HarnessId members of the shared-name table, as the two sides are named here.
+_SIDE_OF_HARNESS = {"CLAUDE_CODE": "cc", "CODEX": "codex"}
 
 # 本机检只关心承载 reader 身份的入口。别的 hook 的 argv 是事件名，不参与。
 READER_CARRYING_SCRIPTS = ("channel_unread.py", "channel_unread_codex.py")
@@ -89,6 +97,58 @@ def _codex_readers(errors: list[str]) -> set[str]:
     return readers
 
 
+def _shared_names(errors: list[str], path: Path = IDENTITY_RULES) -> dict[str, str]:
+    """共享名表：名字 -> 宿主（cc / codex），从 SHARED_NAMES 的字典字面量里解析。"""
+    try:
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+    except (OSError, SyntaxError) as exc:
+        errors.append(f"{path.name} 无法解析（{type(exc).__name__}: {exc}）")
+        return {}
+    for node in tree.body:
+        target = node.target if isinstance(node, ast.AnnAssign) else (
+            node.targets[0] if isinstance(node, ast.Assign) and len(node.targets) == 1 else None)
+        if isinstance(target, ast.Name) and target.id == "SHARED_NAMES":
+            table = _name_to_side(node.value)
+            if not table:
+                errors.append(f"{path.name} 的 SHARED_NAMES 不是「名字: HarnessId.成员」的字典字面量，机检读不出")
+            return table
+    errors.append(f"{path.name} 里没有 SHARED_NAMES —— 共享名表缺失")
+    return {}
+
+
+def _name_to_side(value: ast.expr | None) -> dict[str, str]:
+    """``{"leader-cc": HarnessId.CLAUDE_CODE, ...}`` as name -> side; {} for any other shape."""
+    if not isinstance(value, ast.Dict):
+        return {}
+    table: dict[str, str] = {}
+    for key, member in zip(value.keys, value.values, strict=True):
+        side = _SIDE_OF_HARNESS.get(member.attr) if isinstance(member, ast.Attribute) else None
+        if not (isinstance(key, ast.Constant) and isinstance(key.value, str)) or side is None:
+            return {}
+        table[key.value] = side
+    return table
+
+
+def evaluate_shared(cc: set[str], codex: set[str], table: dict[str, str]) -> list[str]:
+    """两侧注册的 reader 与共享名表逐个对上（只比已落地的一侧）。"""
+    errors: list[str] = []
+    for side, readers in (("cc", cc), ("codex", codex)):
+        if not readers:
+            continue
+        expected = {name for name, host in table.items() if host == side}
+        for reader in sorted(readers - expected):
+            errors.append(
+                f"{side} 侧注册的 reader {reader!r} 不在共享名表（channel_identity.SHARED_NAMES）里或宿主不对 —— "
+                "它会被当成普通名字，谁都能声明"
+            )
+        for name in sorted(expected - readers):
+            errors.append(
+                f"共享名表把 {name!r} 记在 {side} 侧，但 {side} 侧注册面没有这个 reader —— "
+                "声明过名字的会话对它只报数，却没有会话按它取数"
+            )
+    return errors
+
+
 def _check_shape(side: str, readers: set[str], errors: list[str]) -> None:
     for reader in readers:
         if not reader:
@@ -127,6 +187,7 @@ def main() -> int:
     cc = _cc_readers(errors)
     codex = _codex_readers(errors)
     errors.extend(evaluate(cc, codex))
+    errors.extend(evaluate_shared(cc, codex, _shared_names(errors)))
 
     if errors:
         print(f"[FAIL] I21: {len(errors)} 处读者身份问题")
@@ -144,7 +205,7 @@ def main() -> int:
         print(f"[OK] I21: Codex 侧 reader={sorted(codex)}；CC 侧尚未落地该入口，暂无可比对")
         return 0
 
-    print(f"[OK] I21: 读者身份互斥（CC {sorted(cc)} ∩ Codex {sorted(codex)} = ∅）")
+    print(f"[OK] I21: 共享名互斥且与共享名表一致（CC {sorted(cc)} ∩ Codex {sorted(codex)} = ∅）")
     return 0
 
 

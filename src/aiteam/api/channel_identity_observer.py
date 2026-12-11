@@ -1,10 +1,11 @@
 """Hook observation for channel identities: base names at a session's first event, declarations.
 
 The hook translator calls :meth:`ChannelIdentityObserver.observe` once per event
-of a main session it has attributed (a Claude Code event without ``agent_id``,
-SessionStart included and SessionEnd not; a Codex event of the root thread), and
-:meth:`ChannelIdentityObserver.observe_completion_replay` for a Codex completion
-redelivered from the hook's outbox. Three things happen here and nothing else:
+it has attributed, saying whether it is a main session's (a Claude Code event
+without ``agent_id``, SessionStart included and SessionEnd not; a Codex event of
+the root thread), and :meth:`ChannelIdentityObserver.observe_completion_replay` for
+a Codex completion redelivered from the hook's outbox. Four things happen here and
+nothing else:
 
 * the session's first event in a registered project gives it a row and a base
   name (aiteam.api.channel_identity). Sessions that have a row are remembered in
@@ -13,7 +14,17 @@ redelivered from the hook's outbox. Three things happen here and nothing else:
 * a channel_identity call's start keeps its arguments in the declaration table;
 * its completion settles it, with the completion's arguments or, for a Codex
   completion redelivered with identifiers only, those kept at its start. A call is
-  settled once, however often its completion arrives.
+  settled once, however often its completion arrives. Once one that set a name or
+  a task took effect, the mention notices it left out of their session's reach are
+  closed (aiteam.services.notices.ledger.release_mentions); when that fails the
+  declaration stands, and the same call again closes them;
+* a sub-agent (any event that is not a main session's) that cleared a session's
+  name, a declared task or a shared name with channel_read_ack leaves a warning
+  ``channel.proxy_ack_observed`` in the API log, naming what the call's receipt
+  says it cleared (a call that left the project out cleared the tool's own).
+  Nothing is stopped, and nothing goes to the event table: an older version
+  reading it back fails on an event type it does not know (wake design §4.2,
+  §10, §15).
 
 No lock: every write is guarded by its own SQL condition (aiteam.storage.channel_identities),
 so a slow declaration holds up nobody else's first event. Observation never fails
@@ -23,19 +34,22 @@ the hook: errors are logged and dropped. Nothing here writes a read watermark
 
 from __future__ import annotations
 
+import json
 import logging
 import time
 from collections.abc import Awaitable, Callable
 from datetime import datetime
 
 from aiteam.api import channel_identity
+from aiteam.services.notices import ledger
 from aiteam.storage.channel_identities import ChannelIdentityStore
 from aiteam.storage.repository import StorageRepository
-from aiteam.types import ChannelDeclarationState, ChannelSessionIdentity, HarnessId
+from aiteam.types import TASK_MENTION_PREFIX, ChannelDeclarationState, ChannelSessionIdentity, HarnessId
 
 logger = logging.getLogger(__name__)
 
 TOOL = "channel_identity"
+ACK_TOOL = "channel_read_ack"
 # How each host names this server's tools: Claude Code keeps the server name, Codex
 # turns its dashes into underscores.
 _TOOL_PREFIXES = ("mcp__ai-team-os__", "mcp__ai_team_os__")
@@ -69,6 +83,27 @@ def _call_id(payload: dict) -> str | None:
     return None
 
 
+def _ack_receipt(response: object) -> dict | None:
+    """The read cursor a completed channel_read_ack call reports it moved; None when it moved none.
+
+    Claude Code reports an MCP result as its content blocks, Codex as
+    ``{"content": [...], ...}``; the text is the API's answer to the ack. A text
+    that is no JSON is logged: a failed call, or a host that changed how it reports results.
+    """
+    blocks = response.get("content") if isinstance(response, dict) else response
+    texts = [block.get("text") for block in blocks if isinstance(block, dict)] if isinstance(blocks, list) else []
+    for text in texts:
+        try:
+            answer = json.loads(text) if isinstance(text, str) else None
+        except ValueError:
+            logger.warning("channel_read_ack receipt is not JSON: %.80r", text)
+            continue
+        data = answer.get("data") if isinstance(answer, dict) else None
+        if isinstance(data, dict):
+            return data
+    return None
+
+
 def _session_id(payload: dict) -> str | None:
     session_id = payload.get("session_id")
     return session_id if isinstance(session_id, str) and 0 < len(session_id) <= _MAX_SESSION_ID_CHARS else None
@@ -92,7 +127,10 @@ class ChannelIdentityObserver:
     async def observe(self, payload: dict, *, main: bool, at: datetime) -> None:
         """Record what one hook event of a session says about its channel identity."""
         session_id = _session_id(payload)
-        if not main or session_id is None or _one_off_codex_run(payload):
+        if session_id is None or _one_off_codex_run(payload):
+            return
+        if not main:
+            await self._note_proxy_ack(payload, session_id)
             return
         event = payload.get("hook_event_name")
         call = event in ("PreToolUse", "PostToolUse") and bare_tool_name(payload.get("tool_name")) == TOOL
@@ -127,6 +165,39 @@ class ChannelIdentityObserver:
                 await self._settle(identity, _call_id(payload), None, at)
         except Exception:  # noqa: BLE001 - observation must never fail the hook
             logger.warning("channel identity replay observation failed", exc_info=True)
+
+    async def _note_proxy_ack(self, payload: dict, session_id: str) -> None:
+        """A sub-agent cleared a name some session reads: leave a trace in the log, stop nothing."""
+        if payload.get("hook_event_name") != "PostToolUse" or bare_tool_name(payload.get("tool_name")) != ACK_TOOL:
+            return
+        receipt = _ack_receipt(payload.get("tool_response")) or {}
+        reader, project_id = receipt.get("reader"), receipt.get("project_id")
+        # Only what the read-cursor route accepts reaches the log line: the name is one a session
+        # holds (or a shared name), the project id a well-formed token.
+        if not (isinstance(reader, str) and reader and isinstance(project_id, str)
+                and channel_identity.NAME_PATTERN.fullmatch(project_id)):
+            return
+        try:
+            address = channel_identity.address_of(reader)
+            store = ChannelIdentityStore(self._repo.db_url)
+            if address.kind == "shared":
+                held = [""]
+            elif address.kind == "task":
+                held = [row.session_id for row in await store.by_task_prefix(
+                    project_id, address.name[len(TASK_MENTION_PREFIX):])]
+            else:
+                holder = await store.name_holder(project_id, address.name)
+                held = [holder[0]] if holder is not None else []
+        except Exception:  # noqa: BLE001 - observation must never fail the hook
+            logger.warning("proxy ack observation failed", exc_info=True)
+            return
+        if held:
+            agent = payload.get("agent_id")
+            logger.warning(
+                "channel.proxy_ack_observed reader=%s kind=%s holder=%s project=%s session=%s agent=%s",
+                address.name, address.kind, ",".join(held), project_id, session_id,
+                agent if isinstance(agent, str) else "",
+            )
 
     async def _identity(self, payload: dict, session_id: str, *, retry_miss: bool) -> ChannelSessionIdentity | None:
         store = ChannelIdentityStore(self._repo.db_url)
@@ -175,4 +246,12 @@ class ChannelIdentityObserver:
                 return  # nothing kept from its start, or settled already
         else:
             return
-        await channel_identity.settle(self._repo, identity, call, at=at)
+        touched = await channel_identity.settle(self._repo, identity, call, at=at)
+        if touched is None:
+            return
+        try:
+            await ledger.release_mentions(self._repo, touched.project_id, sessions=touched.session_ids,
+                                          names=touched.names)
+        except Exception:  # noqa: BLE001 - the declaration stands; the same call again releases them
+            logger.warning("mention notices left open by a declaration of session %s were not closed",
+                           identity.session_id[:8], exc_info=True)

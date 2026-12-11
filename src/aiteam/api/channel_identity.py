@@ -137,6 +137,11 @@ def base_name_candidates(harness: HarnessId, project_root: str, session_id: str)
     return [head + digits[:n] for n in lengths if digits]
 
 
+def shared_name_of(harness: HarnessId) -> str:
+    """The shared name a host's sessions read, the one its unread hook passes; empty for another host."""
+    return next((name for name, host in SHARED_NAMES.items() if host == harness), "")
+
+
 def name_problem(name: str) -> NameProblem | None:
     """Why ``name`` cannot be declared, judged from its spelling alone; None when it can."""
     if not NAME_PATTERN.fullmatch(name):
@@ -280,7 +285,7 @@ async def holders(
     if address.kind == "shared":
         rows = await store.get_many(presence.active_ids(), project_id=project_id)
         harness = SHARED_NAMES[address.name]
-        rows = [row for row in rows if row.harness == harness and not row.declared_name and not row.task_id
+        rows = [row for row in rows if row.harness == harness and row.answers_shared_name
                 and presence.state(row) != ChannelPresence.ABSENT]
     elif address.kind == "task":
         rows = await store.by_task_prefix(project_id, address.name[len(TASK_MENTION_PREFIX):])
@@ -359,18 +364,45 @@ def declaration(identity: ChannelSessionIdentity, arguments: Mapping[str, object
     )
 
 
+@dataclass(frozen=True)
+class NamesTouched:
+    """Who a declaration that set a name or a task may have taken a name from.
+
+    ``session_ids``: the declaring session (it may have dropped its former name or
+    task). ``names``: the name it declared, whoever held it before. Mention notices
+    bound to them may no longer reach their session. Judged against the state now,
+    so a call that comes again (or a redelivery of it) names the same ones.
+    """
+
+    project_id: str
+    session_ids: tuple[str, ...]
+    names: tuple[str, ...]
+
+
 async def settle(repo: StorageRepository, identity: ChannelSessionIdentity, call: ChannelDeclaration, *,
-                 at: datetime) -> None:
-    """Decide one completed channel_identity call and record its outcome (once per call)."""
+                 at: datetime) -> NamesTouched | None:
+    """Decide one completed channel_identity call and record its outcome (once per call).
+
+    Returns what the call touched when it set a name or a task and took effect;
+    None for a call that only asked for the session's names, or did not apply.
+    """
     store = ChannelIdentityStore(repo.db_url)
     for _ in range(_SETTLE_ROUNDS):
         current = await store.get(identity.session_id)
         if current is None:
-            return
+            return None
         plan = await _decide(repo, store, current, call.model_copy(update={"settled_at": at}), at)
         if await store.settle(plan) in ("settled", "already"):
-            return
+            return _touched(plan)
     logger.warning("channel_identity call of session %s kept moving; left unsettled", identity.session_id[:8])
+    return None
+
+
+def _touched(plan: Settlement) -> NamesTouched | None:
+    if plan.call.state != ChannelDeclarationState.APPLIED or (plan.name is None and plan.task is None):
+        return None
+    names = (plan.name.name,) if plan.name is not None and plan.name.name else ()
+    return NamesTouched(plan.call.project_id, (plan.call.session_id,), names)
 
 
 @dataclass(frozen=True)

@@ -279,10 +279,15 @@ def _deliver(notice, reader: str, explicit: str, payload: dict, audit) -> tuple[
     session record, user_notice.begin_prompt): an owed start's notices, and the
     memory section while it is owed. Everything ends by HTTP_BUDGET_SECONDS. One
     user line per output: the ledger's, else E34, else E35, else E01.
+
+    A sub-agent thread's prompt says nothing: it carries its root session's id, so
+    the ledger would hand it the root's notices (mentions with their clear calls
+    among them) and count them as given to the root.
     """
+    if payload.get("agent_id") or payload.get("agent_type"):
+        return 0, "child_thread"
     deadline = time.monotonic() + HTTP_BUDGET_SECONDS
-    is_child = bool(payload.get("agent_id") or payload.get("agent_type"))
-    session_id = "" if is_child else str(payload.get("session_id") or "")
+    session_id = str(payload.get("session_id") or "")
     core = notice._core()
     lock = core.migration_lock() if core is not None else None
     if lock is not None:  # the service is stopped on purpose for a data directory migration: no API call
@@ -382,7 +387,7 @@ def main() -> None:
         output_chars, reason = _deliver(_user_notice(), reader, explicit, payload, audit)
         if audit.metadata.get("render_failed"):
             reason = "render_partial_failure"
-        if reason in ("no_notice", "no_unread", "notification_emitted", "render_partial_failure"):
+        if reason in ("no_notice", "no_unread", "notification_emitted", "render_partial_failure", "child_thread"):
             audit.update(stage="complete")
         else:
             sys.stderr.write(

@@ -46,10 +46,10 @@ def _params(entry, char):
     return {name: char * limit for name, limit in entry.params.items()}
 
 
-def test_thirty_five_entries_in_design_order():
+def test_thirty_six_entries_in_design_order():
     """New entries are appended, so the E numbers of existing ones never move."""
-    assert len(CATALOG_ENTRIES) == 35
-    assert len(CATALOG) == 35
+    assert len(CATALOG_ENTRIES) == 36
+    assert len(CATALOG) == 36
     assert CATALOG_ENTRIES[0].id == "api_down" and CATALOG_ENTRIES[22].id == "more_pending"
     assert CATALOG_ENTRIES[23].id == "api_starting"
     # docs/config-dir-compat-design.md §5.3 (E25-E29)
@@ -66,6 +66,8 @@ def test_thirty_five_entries_in_design_order():
     assert CATALOG_ENTRIES[32].id == "project_agents_behind"
     # E34, E35: the ledger, or the start brief, failed twice across prompts (session-brief-slim-design §10.3.10)
     assert [entry.id for entry in CATALOG_ENTRIES[33:35]] == ["notices_delayed", "context_delayed"]
+    # E36: a shared name's mentions, counted for a session that declared a name or task (wake design §14 A)
+    assert CATALOG_ENTRIES[35].id == "channel_shared_mention"
 
 
 def test_only_the_pending_decisions_are_said_again_in_every_context():
@@ -267,4 +269,5 @@ def test_model_note_frames():
 
 
 def test_only_entries_the_model_acts_on_are_told_when_held():
-    assert {entry.id for entry in CATALOG.values() if entry.tell_model_when_held} == {"channel_mention"}
+    assert {entry.id for entry in CATALOG.values() if entry.tell_model_when_held} == {
+        "channel_mention", "channel_shared_mention"}

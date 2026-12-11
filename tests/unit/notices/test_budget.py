@@ -104,7 +104,8 @@ async def test_one_output_never_carries_more_than_two_item_lines(repo):
         finding("api_version_stale", "1:2", old="v1", ver="v2"),
         finding("channel_mention", "r:p:t", sender="s", channel="c", n=1, details="d"),
     ], timing=("prompt",))
-    response = await ledger.pending(repo, request(event="UserPromptSubmit"), registry=[stub])
+    prompt = request(event="UserPromptSubmit").model_copy(update={"reader": "r", "project_id": "p"})
+    response = await ledger.pending(repo, prompt, registry=[stub])
     lines = _lines(response)
     assert len(response.delivery_ids) == 2 and len(lines) == 3
     assert "1 more item is pending" in lines[-1]

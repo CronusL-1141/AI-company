@@ -1665,6 +1665,11 @@ class ChannelSessionIdentity(BaseModel):
         """Every name a mention can reach this session by: base, declared, task."""
         return [name for name in (self.base_name, self.declared_name, self.task_mention) if name]
 
+    @property
+    def answers_shared_name(self) -> bool:
+        """Mentions of its host's shared name are this session's: it declared neither a name nor a task."""
+        return not self.declared_name and not self.task_id
+
 
 class ChannelDeclaration(BaseModel):
     """One observed channel_identity call of a session: what it asked for, and what came of it.

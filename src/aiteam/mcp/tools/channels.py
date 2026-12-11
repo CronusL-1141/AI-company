@@ -53,8 +53,9 @@ def register(mcp):
 
         Args:
             channel: 专线频道名，如 team:aiteam-os-bridge。
-            reader: 收件角色标识，如 leader-codex，不是 session_id。
-            sender: 对端角色标识，如 leader-cc；不能与 reader 相同。
+            reader: 你被点名的名字：基础名、声明名或 task-<任务 id 前 8 位>（channel_who 可查）；
+                共享名 leader-cc / leader-codex 只作兼容。
+            sender: 对端发信用的 sender，如 codex-review；不能与 reader 相同。
             since: 首次调用的 ISO 8601 时间下界；与 cursor 至少传一个，续读使用 cursor。
             project_id: 项目 id；留空按既有 cwd 规则解析，解析不到则拒绝。
             cursor: 上次实际处理页的 next_cursor；按数据库插入序续读，不用时间戳替代。
@@ -104,9 +105,11 @@ def register(mcp):
         Args:
             channel: Target channel (e.g. "team:backend", "project:abc123", "global").
             message: Message content.
-            sender: Sender identity, default "agent".
-            mentions: List of mention tags, e.g. ["leader-cc"], ["@leader-cc"] or
-                ["task-0897e062"]; a session's names are listed by channel_who.
+            sender: Your name (base or declared, as channel_who shows it), so a reply can mention you;
+                default "agent".
+            mentions: Names to mention: a session's base or declared name, e.g. ["codex-review"], or a
+                task as ["task-0897e062"] (channel_who lists them). The shared names "leader-cc" and
+                "leader-codex" are kept for compatibility and reach only sessions that declared nothing.
             project_id: 归属项目；留空按当前工作目录自动归属（与 task_memo / report
                 同一套模式）。归属为空的消息照发照存，但**不进任何项目的未读**——
                 收件人不会被提示，只能主动读到。
@@ -225,7 +228,7 @@ def register(mcp):
         reader: str,
         project_id: str = "",
     ) -> dict[str, Any]:
-        """某读者在某项目下的逐频道未读计数（谁在叫你、有几条、最新一条讲什么）。
+        """一个名字在某项目下的逐频道未读计数（谁在叫你、有几条、最新一条讲什么）。
 
         纯读：查询不会清掉未读，也不会在库里留下水位行。要清零调 channel_read_ack。
 
@@ -236,8 +239,8 @@ def register(mcp):
         truncated=true 表示命中扫描上限、计数偏少，不是"就这么多"。
 
         Args:
-            reader: 读者角色标识，如 "leader-cc" / "leader-codex"。**不要传 session_id**：
-                会话是一次性的，按会话记水位会让每开一个新会话就把历史消息重算成未读。
+            reader: 你的一个名字：基础名、声明名或 task-<任务 id 前 8 位>（channel_who 可查），
+                每个名字查一次。共享名 leader-cc / leader-codex 只作兼容，属于同宿主没声明过的会话。
             project_id: 归属项目；留空按当前工作目录自动归属。
 
         Returns:
@@ -261,11 +264,14 @@ def register(mcp):
     ) -> dict[str, Any]:
         """把某频道的已读水位推进到你**实际读到**的那一条，清掉对应未读。
 
-        幂等且单调：传入时间早于或等于现有水位时不动，返回 advanced=false。
+        幂等且单调：传入时间早于或等于现有水位时不动，返回 advanced=false。水位按名字记：
+        持有这个名字的会话一起看不到这些消息了，所以只清归你处理的点名；共享名与几个会话
+        一起声明的任务是共用的水位。
 
         Args:
             channel: 频道名，与你刚才 channel_read 用的那个一致。
-            reader: 读者角色标识，如 "leader-cc"，须与 channel_unread 用的一致。
+            reader: 被点名的那个名字，照抄未读提示里拼好的 reader（基础名、声明名、task-<前 8 位>
+                或共享名）。
             last_read_at: ISO 8601 时间戳，取**本次实际读到的最后一条消息的 created_at**。
                 别传当前时间：分页只拿了前 N 条时按 now 推进会把没读到的那些一起标成
                 已读，之后再也不会提示，且没有任何机检抓得到。
@@ -294,7 +300,7 @@ def register(mcp):
         裸名与 "@名" 两种书写都能查到。
 
         Args:
-            agent_name: 要查的收件人名，如 "leader-cc"。带不带 "@" 前缀都可以。
+            agent_name: 要查的名字：基础名、声明名、task-<前 8 位> 或共享名。带不带 "@" 前缀都可以。
             limit: Maximum number of messages to return (default 50).
 
         Returns:

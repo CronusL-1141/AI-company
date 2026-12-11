@@ -14,9 +14,11 @@ from aiteam.types import NoticeDelivery, NoticeStatus
 from .conftest import StubDetector, finding, request
 
 
-async def _fetch(repo, registry, **kwargs):
+async def _fetch(repo, registry, *, reader: str = "", project_id: str = "", **kwargs):
+    """``reader`` / ``project_id``: what a prompt's exit passes (a mention reaches only the names it reads)."""
     now = kwargs.pop("now", None)
-    return await ledger.pending(repo, request(**kwargs), registry=registry, now=now)
+    req = request(**kwargs).model_copy(update={"reader": reader, "project_id": project_id})
+    return await ledger.pending(repo, req, registry=registry, now=now)
 
 
 async def _report(repo, response, registry, session="s1", now=None):
@@ -40,13 +42,15 @@ async def test_once_is_across_sessions_of_the_host_and_never_crosses_hosts(repo)
     stub = StubDetector("c", ["channel_mention"], [finding(
         "channel_mention", "leader-cc:p:t1", sender="bob", channel="global", n=1, details="d")],
         timing=("prompt",))
-    first = await _fetch(repo, [stub], event="UserPromptSubmit")
+    first = await _fetch(repo, [stub], event="UserPromptSubmit", reader="leader-cc", project_id="p")
     assert "bob" in first.user_text
     await _report(repo, first, [stub])
-    assert (await _fetch(repo, [stub], event="UserPromptSubmit", session="s2")).user_text == ""
+    assert (await _fetch(repo, [stub], event="UserPromptSubmit", session="s2", reader="leader-cc",
+                         project_id="p")).user_text == ""
     # The stub named no host: the mention belongs to the host whose request found it.
     assert (await repo.get_notice("channel_mention:leader-cc:p:t1")).host == "cc"
-    codex = await _fetch(repo, [], event="UserPromptSubmit", session="x1", host="codex")
+    codex = await _fetch(repo, [], event="UserPromptSubmit", session="x1", host="codex", reader="leader-codex",
+                         project_id="p")
     assert "bob" not in codex.user_text and "bob" not in codex.model_text
 
 
@@ -288,7 +292,7 @@ def test_per_host_entries_are_the_host_specific_ones():
 
     assert {entry.id for entry in CATALOG.values() if entry.per_host} == {
         "release_available", "channel_mention", "host_version_mismatch", "feedback_intro",
-        "project_agents_behind",
+        "project_agents_behind", "channel_shared_mention",
     }
 
 
