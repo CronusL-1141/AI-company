@@ -21,6 +21,8 @@ bash scripts/check_invariants.sh      # machine-checked release invariants (I1-I
 cd dashboard && npx eslint src        # frontend lint
 ```
 
+A hung test does not hold the run: past the hard timeout (minutes, setup and teardown included) it is failed where it waits, with the stack of every thread and the tasks of every open event loop printed to stderr first; one that does not wake for that ends its process. The limit is the ini option `hard_timeout`, default in `tests/hard_timeout.py` (`-o hard_timeout=0` turns it off; it is off under `--pdb`).
+
 CI runs all three. Tests marked `load_sensitive` run in a CI job of their own whose failure shows but does not fail the run; local runs keep them in the suite. Each has failed on a CI runner only because the hook client got no response within its 1.5-second timeout (`timeout_after_send`); a loaded runner is the likely cause, not yet measured. `check_invariants.sh` is the gate that surprises people - it verifies things like version lockstep and doc numbers against measured reality, so a failing invariant usually means a missed sync step, not a broken build.
 
 ## Two rules that are deliberate (please do not "fix" them)

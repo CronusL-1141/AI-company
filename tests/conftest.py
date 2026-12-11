@@ -156,6 +156,7 @@ def _guard_real_data_dir(event: str, args: tuple) -> None:
 
 sys.addaudithook(_guard_real_data_dir)
 
+import hard_timeout  # noqa: E402
 import id_length_guard  # noqa: E402
 import pytest  # noqa: E402
 import pytest_asyncio  # noqa: E402
@@ -228,6 +229,11 @@ def pytest_terminal_summary(terminalreporter):
         terminalreporter.section("real OS data dir access (refused)", red=True)
         for line in dict.fromkeys(_real_data_violations):
             terminalreporter.line(line)
+
+
+def pytest_addoption(parser, pluginmanager):
+    # Registered here rather than in pytest_configure, so its ini option exists for -o to set.
+    pluginmanager.register(hard_timeout, "hard-timeout")
 
 
 def pytest_configure(config):

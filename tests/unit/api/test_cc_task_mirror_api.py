@@ -23,8 +23,8 @@ async def repo():
     await close_db()
 
 
-@pytest_asyncio.fixture()
-async def client(repo):
+@pytest.fixture()
+def client(repo):
     from fastapi.testclient import TestClient
 
     from aiteam.api import deps

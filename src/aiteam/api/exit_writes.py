@@ -20,6 +20,13 @@ SIGTERM uvicorn's ``capture_signals`` re-raises the signal once ``serve()``
 returns (uvicorn >= 0.29), which ends the process before ``asyncio.run`` would
 cancel the leftovers and wait for them the same way; the SIGTERM case of
 tests/integration/test_http_exit_bounds.py hangs if that changes.
+
+A host that keeps the process does close the event loop with the leftovers in it
+(TestClient's portal, ``asyncio.run`` after Ctrl-C): ``asyncio.Runner.close``
+cancels them once more and waits until their statements return, at most the busy
+timeout. That second cancel used to leave a connection's close waiting forever;
+storage/engine_pool answers every stop of a connection, and
+tests/unit/storage/test_cancelled_statement_close.py fails without that.
 """
 
 from __future__ import annotations
