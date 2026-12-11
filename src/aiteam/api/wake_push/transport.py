@@ -62,9 +62,6 @@ class Push:
     source: WakeSource  # which caller handed the message over
 
 
-DETAIL_MAX_CHARS = 200
-
-
 @dataclass(frozen=True)
 class TransportResult:
     """What a delivery came to, as the ledger records it.
@@ -77,7 +74,8 @@ class TransportResult:
     stage: WakeStage
     reason: str = ""
     # A failure's detail for the ledger (e.g. codex queue's stderr): cleaned by the
-    # transport, at most DETAIL_MAX_CHARS characters; never a message's text.
+    # transport; the ledger keeps its first aiteam.storage.wake_push.DETAIL_MAX_CHARS
+    # characters. Never a message's text.
     detail: str = ""
 
 

@@ -25,7 +25,7 @@ from aiteam.storage.connection import begin_write, get_session
 from aiteam.storage.models import ChannelMessageModel, ChannelWakeBindingModel, ChannelWakeDeliveryModel
 from aiteam.types import HarnessId, WakeBinding, WakeDelivery, WakeStage
 
-# A transport's failure detail as the ledger keeps it (aiteam.api.wake_push.transport says the same).
+# A transport's failure detail as the ledger keeps it; transports cut it to this length too.
 DETAIL_MAX_CHARS = 200
 _BIND = ChannelWakeBindingModel
 _ROW = ChannelWakeDeliveryModel

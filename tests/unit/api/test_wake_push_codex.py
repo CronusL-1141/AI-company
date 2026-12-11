@@ -17,9 +17,12 @@ from pathlib import Path
 import pytest
 
 from aiteam import executables
-from aiteam.api.wake_push import codex
+from aiteam.api import language
+from aiteam.api.wake_push import codex, template
 from aiteam.api.wake_push.transport import Push, Target, TransportResult
-from aiteam.types import HarnessId, WakeSender, WakeSource, WakeStage
+from aiteam.paths import DATA_DIR_ENV
+from aiteam.storage.wake_push import DETAIL_MAX_CHARS
+from aiteam.types import HarnessId, WakeReason, WakeSender, WakeSource, WakeStage, WakeUnavailable
 from tests.unit._codex_installs import codex_installs
 
 THREAD = "019b0f3c-5d2e-7a41-9c3b-8e6f1a2b3c4d"
@@ -34,9 +37,16 @@ def _push(channel: str = "team:demo-bridge") -> Push:
                 source=WakeSource.CHANNEL)
 
 
-def _render(target: Target, push: Push) -> str | None:
-    # The shape of the design's example (§5.3); the real template is batch S4's.
-    return f'[From AI Team OS-claude] {push.unread} unread message(s) for you on channel "{push.channel}".'
+@pytest.fixture(autouse=True)
+def system_language(tmp_path, monkeypatch):
+    # No Dashboard override; Codex has no language setting, so the system's decides.
+    monkeypatch.setenv(DATA_DIR_ENV, str(tmp_path / "os"))
+    monkeypatch.setattr(language, "_system_language", lambda: "zh")
+
+
+def _text(push: Push) -> str:
+    """What the template gives for ``push`` in the system language above."""
+    return template.render(push.channel, push.unread, push.from_host, template.display_number(push.from_session), "zh")
 
 
 def _fake_codex(folder: Path, *, exit_code: int = 0, stderr: str = "") -> Path:
@@ -80,9 +90,9 @@ def fake_home(monkeypatch, tmp_path):
     return installs.home
 
 
-async def _ready_transport(monkeypatch, binary: Path, render=_render) -> codex.CodexTransport:
+async def _ready_transport(monkeypatch, binary: Path) -> codex.CodexTransport:
     monkeypatch.setenv(executables.CODEX_ENV, str(binary))
-    transport = codex.CodexTransport(render=render)
+    transport = codex.CodexTransport()
     assert await transport.unavailable() is None
     return transport
 
@@ -116,13 +126,13 @@ async def test_a_found_codex_makes_the_side_available(monkeypatch, tmp_path, fak
 
 
 async def test_no_codex_installed_is_codex_cli_missing(fake_home):
-    assert await codex.CodexTransport(render=_render).unavailable() == codex.CODEX_CLI_MISSING
+    assert await codex.CodexTransport().unavailable() == WakeUnavailable.CODEX_CLI_MISSING
 
 
 async def test_an_invalid_override_is_codex_cli_missing_and_says_why(monkeypatch, fake_home, caplog):
     monkeypatch.setenv(executables.CODEX_ENV, "relative/codex")
     with caplog.at_level(logging.WARNING, logger=codex.logger.name):
-        assert await codex.CodexTransport(render=_render).unavailable() == codex.CODEX_CLI_MISSING
+        assert await codex.CodexTransport().unavailable() == WakeUnavailable.CODEX_CLI_MISSING
     assert executables.CODEX_ENV in caplog.text
 
 
@@ -130,7 +140,7 @@ async def test_an_invalid_override_is_codex_cli_missing_and_says_why(monkeypatch
 async def test_an_unverified_platform_is_unsupported(monkeypatch, tmp_path, fake_home, platform):
     monkeypatch.setenv(executables.CODEX_ENV, str(_fake_codex(tmp_path / "bin")))
     monkeypatch.setattr(sys, "platform", platform)
-    assert await codex.CodexTransport(render=_render).unavailable() == "platform_unsupported"
+    assert await codex.CodexTransport().unavailable() == "platform_unsupported"
 
 
 # ------------------------------------------------------------ reachability
@@ -141,9 +151,9 @@ async def test_an_unverified_platform_is_unsupported(monkeypatch, tmp_path, fake
     "my-thread", "--resume", "", " " + THREAD,
 ], ids=["upper", "no-hyphens", "braces", "urn", "name", "option", "empty", "blank"])
 async def test_only_a_canonical_uuid_is_reachable(session_id):
-    transport = codex.CodexTransport(render=_render)
+    transport = codex.CodexTransport()
     assert await transport.unreachable(_target()) is None
-    assert await transport.unreachable(_target(session_id)) == codex.THREAD_INVALID
+    assert await transport.unreachable(_target(session_id)) == WakeReason.THREAD_INVALID
 
 
 # ------------------------------------------------------------ delivery
@@ -158,7 +168,8 @@ async def test_written_runs_exactly_the_fixed_command(monkeypatch, tmp_path, fak
 
     assert result == TransportResult(WakeStage.WRITTEN)
     [call] = _calls(bin_dir)
-    assert call["argv"] == ["queue", "--thread", THREAD, "--message", _render(_target(), _push())]
+    assert call["argv"] == ["queue", "--thread", THREAD, "--message", _text(_push())]
+    assert call["argv"][-1].startswith("【来自 AI Team OS-claude-a1b2】")
     assert call["stdin"] == ""
     assert call["codex_home"] == str(fake_home)
     assert Path(call["cwd"]).resolve() == Path.home().resolve()
@@ -173,7 +184,7 @@ async def test_a_relative_codex_home_is_fixed_to_one_absolute_folder(monkeypatch
     monkeypatch.setenv("CODEX_HOME", ".codex-dev")
     bin_dir = tmp_path / ".codex-dev" / executables.CODEX_STANDALONE_BIN
     _fake_codex(bin_dir)
-    transport = codex.CodexTransport(render=_render)
+    transport = codex.CodexTransport()
     assert await transport.unavailable() is None
 
     result = await transport.deliver(_target(), _push())
@@ -183,19 +194,19 @@ async def test_a_relative_codex_home_is_fixed_to_one_absolute_folder(monkeypatch
     assert call["codex_home"] == str(tmp_path / ".codex-dev")
 
 
-async def test_a_non_zero_exit_is_queue_error_with_a_clean_excerpt_logged(monkeypatch, tmp_path, fake_home, caplog):
+async def test_a_non_zero_exit_is_queue_error_with_a_clean_excerpt_as_its_detail(monkeypatch, tmp_path, fake_home,
+                                                                                caplog):
     noisy = "Error:\x1b[31m thread not found\r\n" + "x" * 500
     transport = await _ready_transport(monkeypatch, _fake_codex(tmp_path / "bin", exit_code=3, stderr=noisy))
 
     with caplog.at_level(logging.WARNING, logger=codex.logger.name):
         result = await transport.deliver(_target(), _push())
 
-    assert result == TransportResult(WakeStage.FAILED, codex.QUEUE_ERROR)
-    [record] = [r for r in caplog.records if "退出码" in r.getMessage()]
-    excerpt = record.args[-1]
-    assert excerpt == codex.stderr_excerpt(noisy.encode())
-    assert excerpt.startswith("Error: [31m thread not found x") and len(excerpt) == codex.STDERR_CHARS
-    assert not any(ord(char) < 32 for char in excerpt)
+    assert (result.stage, result.reason) == (WakeStage.FAILED, WakeReason.QUEUE_ERROR)
+    assert result.detail == codex.stderr_excerpt(noisy.encode())
+    assert result.detail.startswith("Error: [31m thread not found x") and len(result.detail) == DETAIL_MAX_CHARS
+    assert not any(ord(char) < 32 for char in result.detail)
+    assert "退出码 3" in caplog.text and "thread not found" not in caplog.text  # the detail lives in the ledger
 
 
 @pytest.mark.parametrize("ignore_term, signal_number", [(False, signal.SIGTERM), (True, signal.SIGKILL)],
@@ -208,7 +219,7 @@ async def test_past_the_timeout_the_child_is_stopped_and_reaped(monkeypatch, tmp
 
     result = await transport.deliver(_target(), _push())
 
-    assert result == TransportResult(WakeStage.FAILED, codex.TIMEOUT)
+    assert result == TransportResult(WakeStage.FAILED, WakeReason.TIMEOUT)
     [process] = spawned
     assert process.returncode == -signal_number
     with pytest.raises(ProcessLookupError):
@@ -236,13 +247,16 @@ async def test_a_codex_gone_since_it_was_found_is_codex_cli_missing(monkeypatch,
     binary = _fake_codex(tmp_path / "bin")
     transport = await _ready_transport(monkeypatch, binary)
     binary.unlink()
-    assert await transport.deliver(_target(), _push()) == TransportResult(WakeStage.FAILED, codex.CODEX_CLI_MISSING)
+    result = await transport.deliver(_target(), _push())
+    assert result == TransportResult(WakeStage.FAILED, WakeReason.CODEX_CLI_MISSING)
 
 
 async def test_a_refused_template_runs_nothing(monkeypatch, tmp_path, fake_home):
     bin_dir = tmp_path / "bin"
-    transport = await _ready_transport(monkeypatch, _fake_codex(bin_dir), render=lambda target, push: None)
-    assert await transport.deliver(_target(), _push()) == TransportResult(WakeStage.SKIPPED, codex.TEMPLATE_INVALID)
+    transport = await _ready_transport(monkeypatch, _fake_codex(bin_dir))
+    over_80 = _push("team:" + "x" * 76)
+    result = await transport.deliver(_target(), over_80)
+    assert result == TransportResult(WakeStage.SKIPPED, WakeReason.TEMPLATE_INVALID)
     assert _calls(bin_dir) == []
 
 
@@ -250,15 +264,15 @@ async def test_a_thread_id_that_is_not_a_uuid_never_reaches_the_command_line(mon
     bin_dir = tmp_path / "bin"
     transport = await _ready_transport(monkeypatch, _fake_codex(bin_dir))
     result = await transport.deliver(_target("my-thread"), _push())
-    assert result == TransportResult(WakeStage.SKIPPED, codex.THREAD_INVALID)
+    assert result == TransportResult(WakeStage.SKIPPED, WakeReason.THREAD_INVALID)
     assert _calls(bin_dir) == []
 
 
 async def test_delivery_before_availability_runs_nothing(monkeypatch, tmp_path, fake_home):
     bin_dir = tmp_path / "bin"
     monkeypatch.setenv(executables.CODEX_ENV, str(_fake_codex(bin_dir)))
-    result = await codex.CodexTransport(render=_render).deliver(_target(), _push())
-    assert result == TransportResult(WakeStage.FAILED, codex.CODEX_CLI_MISSING)
+    result = await codex.CodexTransport().deliver(_target(), _push())
+    assert result == TransportResult(WakeStage.FAILED, WakeReason.CODEX_CLI_MISSING)
     assert _calls(bin_dir) == []
 
 

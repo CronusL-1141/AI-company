@@ -25,7 +25,7 @@ from aiteam.api.wake_push.claude_code import TRANSPORT
 from aiteam.api.wake_push.template import render
 from aiteam.api.wake_push.transport import Push, Target
 from aiteam.paths import DATA_DIR_ENV
-from aiteam.types import HarnessId, WakeSender, WakeSource, WakeStage, WakeUnavailable
+from aiteam.types import HarnessId, WakeReason, WakeSender, WakeSource, WakeStage, WakeUnavailable
 
 SESSION = "5e55a0a0-0000-4000-8000-000000000001"
 CHANNEL = "team:demo-bridge"
@@ -150,10 +150,10 @@ async def test_a_protocol_other_than_1_is_not_written(tmp_path, inbox, protocol)
     _register(tmp_path / "cc", pid=os.getpid(), socket_path=inbox.path, peerProtocol=protocol)
     target = _target(tmp_path / "cc", tmp_path)
 
-    assert await TRANSPORT.unreachable(target) == claude_code.PROTOCOL_MISMATCH
+    assert await TRANSPORT.unreachable(target) == WakeReason.PROTOCOL_MISMATCH
     result = await TRANSPORT.deliver(target, _push())
 
-    assert (result.stage, result.reason) == (WakeStage.SKIPPED, claude_code.PROTOCOL_MISMATCH)
+    assert (result.stage, result.reason) == (WakeStage.SKIPPED, WakeReason.PROTOCOL_MISMATCH)
     assert inbox.received == []
 
 
@@ -164,9 +164,9 @@ async def test_an_ancestor_of_the_api_is_not_written(tmp_path, sock_dir):
     try:
         _register(tmp_path / "cc", pid=parent, socket_path=box.path)
         target = _target(tmp_path / "cc", tmp_path)
-        assert await TRANSPORT.unreachable(target) == claude_code.API_ANCESTOR
+        assert await TRANSPORT.unreachable(target) == WakeReason.API_ANCESTOR
         result = await TRANSPORT.deliver(target, _push())
-        assert (result.stage, result.reason) == (WakeStage.SKIPPED, claude_code.API_ANCESTOR)
+        assert (result.stage, result.reason) == (WakeStage.SKIPPED, WakeReason.API_ANCESTOR)
         assert box.received == []
     finally:
         server.close()
@@ -176,7 +176,7 @@ async def test_an_ancestor_of_the_api_is_not_written(tmp_path, sock_dir):
 async def test_an_unreadable_parent_chain_counts_as_an_ancestor(tmp_path, inbox, monkeypatch):
     _register(tmp_path / "cc", pid=os.getpid(), socket_path=inbox.path)
     monkeypatch.setattr(claude_code, "_api_ancestors", lambda: None)
-    assert await TRANSPORT.unreachable(_target(tmp_path / "cc", tmp_path)) == claude_code.API_ANCESTOR
+    assert await TRANSPORT.unreachable(_target(tmp_path / "cc", tmp_path)) == WakeReason.API_ANCESTOR
 
 
 async def test_a_socket_named_for_another_process_is_invalid(tmp_path, sock_dir):
@@ -186,7 +186,7 @@ async def test_a_socket_named_for_another_process_is_invalid(tmp_path, sock_dir)
     try:
         _register(tmp_path / "cc", pid=os.getpid(), socket_path=other)
         result = await TRANSPORT.deliver(_target(tmp_path / "cc", tmp_path), _push())
-        assert (result.stage, result.reason) == (WakeStage.SKIPPED, claude_code.SOCKET_INVALID)
+        assert (result.stage, result.reason) == (WakeStage.SKIPPED, WakeReason.SOCKET_INVALID)
         assert box.received == []
     finally:
         server.close()
@@ -200,7 +200,7 @@ async def test_the_check_judges_what_connecting_reaches(tmp_path, sock_dir):
     link = sock_dir / f"{os.getpid()}.sock"
     link.symlink_to(plain)
     _register(tmp_path / "cc", pid=os.getpid(), socket_path=link)
-    assert await TRANSPORT.unreachable(_target(tmp_path / "cc", tmp_path)) == claude_code.SOCKET_INVALID
+    assert await TRANSPORT.unreachable(_target(tmp_path / "cc", tmp_path)) == WakeReason.SOCKET_INVALID
 
 
 @pytest.mark.parametrize("kind", ["regular-file", "missing", "relative", "empty"])
@@ -210,21 +210,21 @@ async def test_a_path_that_is_not_a_socket_file_is_invalid(tmp_path, sock_dir, k
         path.write_text("", encoding="utf-8")
     registered = {"relative": f"{os.getpid()}.sock", "empty": ""}.get(kind, path)
     _register(tmp_path / "cc", pid=os.getpid(), socket_path=registered)
-    assert await TRANSPORT.unreachable(_target(tmp_path / "cc", tmp_path)) == claude_code.SOCKET_INVALID
+    assert await TRANSPORT.unreachable(_target(tmp_path / "cc", tmp_path)) == WakeReason.SOCKET_INVALID
 
 
 async def test_a_socket_another_user_owns_is_invalid(tmp_path, inbox, monkeypatch):
     _register(tmp_path / "cc", pid=os.getpid(), socket_path=inbox.path)
     owner = os.stat(inbox.path).st_uid
     monkeypatch.setattr(claude_code.os, "getuid", lambda: owner + 1)
-    assert await TRANSPORT.unreachable(_target(tmp_path / "cc", tmp_path)) == claude_code.SOCKET_INVALID
+    assert await TRANSPORT.unreachable(_target(tmp_path / "cc", tmp_path)) == WakeReason.SOCKET_INVALID
 
 
 async def test_no_record_of_the_session_is_not_written(tmp_path, inbox):
     _register(tmp_path / "cc", pid=os.getpid(), socket_path=inbox.path, session_id="another-session")
     target = _target(tmp_path / "cc", tmp_path)
-    assert await TRANSPORT.unreachable(target) == claude_code.REGISTRY_MISSING
-    assert (await TRANSPORT.deliver(target, _push())).reason == claude_code.REGISTRY_MISSING
+    assert await TRANSPORT.unreachable(target) == WakeReason.REGISTRY_MISSING
+    assert (await TRANSPORT.deliver(target, _push())).reason == WakeReason.REGISTRY_MISSING
     assert inbox.received == []
 
 
@@ -237,7 +237,7 @@ async def test_a_process_that_switched_sessions_after_the_check_is_not_written(t
     _register(tmp_path / "cc", pid=os.getpid(), socket_path=inbox.path, session_id="the-next-session")
     result = await TRANSPORT.deliver(target, _push())
 
-    assert (result.stage, result.reason) == (WakeStage.SKIPPED, claude_code.REGISTRY_MISSING)
+    assert (result.stage, result.reason) == (WakeStage.SKIPPED, WakeReason.REGISTRY_MISSING)
     assert inbox.received == []
 
 
@@ -256,11 +256,11 @@ async def test_a_socket_nobody_listens_on_fails_once(tmp_path, sock_dir):
     listener.close()  # the file stays, nobody accepts
     _register(tmp_path / "cc", pid=os.getpid(), socket_path=path)
     result = await TRANSPORT.deliver(_target(tmp_path / "cc", tmp_path), _push())
-    assert (result.stage, result.reason) == (WakeStage.FAILED, claude_code.CONNECT_REFUSED)
+    assert (result.stage, result.reason) == (WakeStage.FAILED, WakeReason.CONNECT_REFUSED)
 
 
 async def test_a_socket_gone_by_the_write_fails(sock_dir):
-    assert await claude_code._write(str(sock_dir / "gone.sock"), b"x\n") == claude_code.SOCKET_MISSING
+    assert await claude_code._write(str(sock_dir / "gone.sock"), b"x\n") == WakeReason.SOCKET_MISSING
 
 
 async def test_a_write_that_overruns_the_budget_fails_with_timeout(monkeypatch):
@@ -272,7 +272,7 @@ async def test_a_write_that_overruns_the_budget_fails_with_timeout(monkeypatch):
 
     monkeypatch.setattr(claude_code, "WRITE_BUDGET_S", 0.01)
     monkeypatch.setattr(claude_code.asyncio, "open_unix_connection", never_connects)
-    assert await claude_code._write("/nowhere/1.sock", b"x\n") == claude_code.WRITE_TIMEOUT
+    assert await claude_code._write("/nowhere/1.sock", b"x\n") == WakeReason.TIMEOUT
     assert calls == ["/nowhere/1.sock"]  # one attempt, no retry
 
 

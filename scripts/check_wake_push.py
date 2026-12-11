@@ -53,24 +53,26 @@ Item 3 - what a push delivers is the template and nothing else.
   .write() call there sits in _write() and writes its line parameter, the
   socket is opened only there, and every _write() call passes a direct
   frame_bytes(...) call whose argument is a name the same function assigned only
-  from text_for().
-  The template and the transport never use a name, attribute, parameter or
+  from text_for(). In the Codex transport the text item of the command (item 9) is
+  a parameter of the function that starts the child, never rebound there; that
+  function is only ever called, and every call passes there a name its own
+  function assigned only from text_for().
+  The template and the two transports never use a name, attribute, parameter or
   keyword called content, sender, metadata, mentions, name, base_name or task_id.
 Item 4 - the frame's shape. The Claude Code transport has exactly one dict literal
   with a "type", "message" or "content" key, inside frame_bytes(): its keys are exactly
   {"type", "message"} and "message" is a dict literal with exactly {"content"}; no
   dict() call; no "from", "from-mode", "priority", "msg_id" or "auth" literal, none
   of them quoted inside a longer literal, and no literal ending in ".key".
-Item 9 - the Codex transport's command (CODEX_FILE, which must exist; design
+Item 9 - the Codex transport's command (CODEX_TRANSPORT, which must exist; design
   section 5.4). The file starts exactly one process, with
   asyncio.create_subprocess_exec (never a shell, no shell= anywhere), stdin
   DEVNULL, its arguments one starred name bound once, in that function, to a
   list literal of exactly six items: the program (not a literal), "queue",
   "--thread", the thread id, "--message", the text (neither a literal). No string
   other than a docstring starts with "--resume" or "--remote" (the transport never
-  resumes a thread or reaches a server for the user). Its timeout is a module-level
-  number of at most CODEX_TIMEOUT_MAX seconds, and an asyncio.timeout() call uses it.
-
+  resumes a thread or reaches a server for the user). An asyncio.timeout() call
+  takes its time limit, QUEUE_TIMEOUT_SECONDS (bounded under item 6).
 Item 10 - the display number is for display. In the push package display_number()
   is referenced once, called as a direct argument of that render() call. The
   sending session's id (from_session, from a header anyone can forge) is read only
@@ -85,10 +87,9 @@ Item 5 - the switch is read first. The two switch defaults are module-level
   function that calls the transport reads the switch again before the call.
 Item 6 - no background, no retry, bounded. The push code imports none of
   threading, sched, multiprocessing, subprocess or concurrent, and holds no
-  while loop and no asyncio.sleep; each limit in PUSH_CAPS is defined exactly
-  once as a module-level number literal within its cap; the transports' time
-  limits (TRANSPORT_CAPS: Claude Code 3 s, Codex 20 s) are bounded the same way
-  where defined, at most once.
+  while loop and no asyncio.sleep; each limit in PUSH_CAPS, the two transports'
+  time limits among them (Claude Code 3 s, Codex 20 s), is defined exactly once
+  as a module-level number literal within its cap.
 Item 7 - no read watermark. The identity files (IDENTITY_FILES, each of which
   must exist) and the push code never name the read-watermark writer or its
   table: no name, attribute or imported name set_channel_cursor /
@@ -105,8 +106,8 @@ API's initial environment): module paths or variable names assembled at
 runtime; once a command reaches one checked launch, its other uses through an
 attribute, a container or another module are not followed; and a scrubbed dict
 repopulated through method calls (env.update(os.environ)). A command string that
-reaches no launch at all fails the check rather than slipping through. Items 3, 4
-and 10 follow names within one function: text handed over through an attribute, a
+reaches no launch at all fails the check rather than slipping through. Items 3, 4,
+9 and 10 follow names within one function: text handed over through an attribute, a
 container or another module, keys added to the frame with a method call, and
 values built at runtime are left to review and to the transport tests, which
 compare the received bytes with the template's output.
@@ -182,6 +183,7 @@ PUSH_TRANSPORT_FILE = PUSH_PACKAGE + "transport.py"
 SOCKET_NAMES = frozenset({"open_unix_connection", "AF_UNIX"})
 # The Claude Code transport is the one file allowed a unix socket.
 CC_TRANSPORT = PUSH_PACKAGE + "claude_code.py"
+CODEX_TRANSPORT = PUSH_PACKAGE + "codex.py"
 SOCKET_HOME = CC_TRANSPORT
 KEY_FILE_OUTSIDE_PUSH = "src/aiteam/api/session_registry.py"
 
@@ -227,6 +229,8 @@ PUSH_FORBIDDEN_IMPORTS = frozenset({"threading", "sched", "multiprocessing", "su
 # Constant -> upper bound. Each is a module-level number literal of the push code,
 # defined once, above 0.
 PUSH_CAPS = {
+    "WRITE_BUDGET_S": 3,  # Claude Code transport: connect plus write (design: 2)
+    "QUEUE_TIMEOUT_SECONDS": 20,  # Codex transport: one codex queue (design: 15)
     "TAKEOVER_WINDOW_HOURS": 24,  # how long a send keeps the conversation (design: 12)
     "BUDGET_ATTEMPTS": 10,  # attempts at one session per budget window (design: 6)
     "FANOUT_CAP": 4,  # sessions one message pushes to
@@ -234,12 +238,6 @@ PUSH_CAPS = {
     "WAIT_FALLBACK_MINUTES": 15,  # a channel_wait in flight without readable arguments (design: 10)
     "WAIT_TIMEOUT_MAX_SECONDS": 7200,  # channel_wait's own timeout_seconds limit
     "WAIT_IO_MAX_SECONDS": 60,  # channel_wait's own io_timeout_seconds limit
-}
-# The transports' time limits: bounded where defined (at most once, a number literal),
-# not required, since each lives in its own transport file.
-TRANSPORT_CAPS = {
-    "WRITE_BUDGET_S": 3,  # Claude Code: connect plus write (design: 2)
-    "QUEUE_TIMEOUT_SECONDS": 20,  # Codex: codex queue (design: 15)
 }
 
 # Item 8: the tool surface never reaches the push code or its switch endpoint.
@@ -258,13 +256,11 @@ IDENTITY_FILES = (
     "src/aiteam/api/routes/channel_identities.py",
     "src/aiteam/services/notices/identity_note.py",
 )
-# Item 9: the Codex transport.
-CODEX_FILE = "src/aiteam/api/wake_push/codex.py"
-# The list the child is started with; None is a position that must not be a literal.
+# Item 9: the Codex transport's command. The list the child is started with; None is a
+# position that must not be a literal (the last one is the text, item 3).
 CODEX_ARGV = (None, "queue", "--thread", None, "--message", None)
 CODEX_FORBIDDEN_FLAGS = ("--resume", "--remote")
 CODEX_TIMEOUT = "QUEUE_TIMEOUT_SECONDS"
-CODEX_TIMEOUT_MAX = 20
 WATERMARK_WRITERS = frozenset({"set_channel_cursor", "ChannelReadCursorModel"})
 WATERMARK_TEXTS = ("channel_read_cursors", "read-cursor")
 RAW_TEXT_SUFFIXES = (".sh", ".js", ".mjs", ".cjs", ".ts", ".tsx")
@@ -720,15 +716,14 @@ def _background_hits(node: ast.AST) -> list[str]:
 
 def _check_caps(path: str, tree: ast.Module, problems: list[str], defined: Counter) -> None:
     """Item 6: each module-level limit is a number literal within its cap."""
-    caps = PUSH_CAPS | TRANSPORT_CAPS
     for statement in tree.body:
         targets = statement.targets if isinstance(statement, ast.Assign) else (
             [statement.target] if isinstance(statement, ast.AnnAssign) else [])
         for target in targets:
-            if not (isinstance(target, ast.Name) and target.id in caps):
+            if not (isinstance(target, ast.Name) and target.id in PUSH_CAPS):
                 continue
             defined[target.id] += 1
-            value, cap = statement.value, caps[target.id]
+            value, cap = statement.value, PUSH_CAPS[target.id]
             if not (isinstance(value, ast.Constant) and type(value.value) in (int, float)):
                 problems.append(f"{path}:{statement.lineno}: {target.id} 不是数字字面量；上限只能写成字面量")
             elif not 0 < value.value <= cap:
@@ -803,9 +798,6 @@ def check_push_code(trees: dict[str, ast.Module], problems: list[str], callers: 
     for name in PUSH_CAPS:
         if defined[name] != 1:
             problems.append(f"推送代码里 {name} 定义了 {defined[name]} 次，应恰好 1 次（模块级数字字面量）")
-    for name in TRANSPORT_CAPS:
-        if defined[name] > 1:
-            problems.append(f"推送代码里 {name} 定义了 {defined[name]} 次，至多 1 次（模块级数字字面量）")
     if PUSH_SWITCH_FILE in trees:
         _check_switch_file(trees[PUSH_SWITCH_FILE], problems)
     _check_switch_first(trees, problems)
@@ -904,7 +896,7 @@ def _session_id_passed_on(index: FileIndex, node: ast.AST) -> bool:
 
 
 def check_push_package(push: dict[str, FileIndex], problems: list[str]) -> int:
-    """Items 3 and 10 across the push package; item 4 and the transport half of 3 in the CC transport."""
+    """Items 3 and 10 across the push package; item 4 and the CC half of 3 in the CC transport."""
     template = push.get(TEMPLATE_FILE)
     if template is None:
         problems.append(f"{TEMPLATE_FILE}: 缺失（模板函数与显示编号的唯一出处，I26 ③ ⑩）")
@@ -927,7 +919,7 @@ def check_push_package(push: dict[str, FileIndex], problems: list[str]) -> int:
             problems.append(f"{index.path}:{node.lineno}: {NUMBER_SOURCE} 只许作 {NUMBER_FUNCTION}() 的实参，"
                             f"或原样作同名关键字实参 {NUMBER_SOURCE}=... 转交（会话头谁都能伪造，只用来显示）")
     _check_number_uses(template, problems)
-    for index in (template, push.get(CC_TRANSPORT)):
+    for index in (template, push.get(CC_TRANSPORT), push.get(CODEX_TRANSPORT)):
         if index is not None:
             _check_others_text(index, problems)
     transport = push.get(CC_TRANSPORT)
@@ -940,7 +932,7 @@ def check_push_package(push: dict[str, FileIndex], problems: list[str]) -> int:
 
 
 def _check_others_text(index: FileIndex, problems: list[str]) -> None:
-    """Item 3: no name of what someone else wrote appears in the template or the transport."""
+    """Item 3: no name of what someone else wrote appears in the template or a transport."""
     for node in ast.walk(index.tree):
         names = []
         if isinstance(node, ast.Name):
@@ -1050,46 +1042,64 @@ def _codex_argv_problem(argv: ast.List | None) -> str | None:
     return None
 
 
-def check_codex_command(problems: list[str]) -> None:
-    """Item 9: the shape of the one ``codex queue`` the Codex transport runs."""
-    full = ROOT / CODEX_FILE
-    if not full.is_file():
-        problems.append(f"{CODEX_FILE}: 缺失；Codex 传输改名或拆分时同步改 CODEX_FILE，不得从 ⑨ 里漏掉")
+def _check_codex_text(index: FileIndex, launch: ast.Call, argv: ast.List, problems: list[str]) -> None:
+    """Item 3, Codex half: the command's text is a parameter fed only from text_for() by every caller."""
+    launcher, text = _enclosing_function(index, launch), argv.elts[-1]
+    params = [a.arg for a in launcher.args.posonlyargs + launcher.args.args] if launcher is not None else []
+    if not (isinstance(text, ast.Name) and text.id in params
+            and [type(b) for b in index.bindings(text.id, launcher)] == [ast.arg]):
+        problems.append(f"{CODEX_TRANSPORT}:{launch.lineno}: 命令里的正文须是拉起子进程那个函数的形参，"
+                        "在函数里不再赋值")
         return
-    try:
-        tree = ast.parse(full.read_text(encoding="utf-8"), filename=CODEX_FILE)
-    except (OSError, SyntaxError, UnicodeError) as exc:
-        problems.append(f"{CODEX_FILE}: 无法解析（{type(exc).__name__}），I26 ⑨ 看不见它")
+    position, where = params.index(text.id), f"{launcher.name}() 的 {text.id}"
+    refs = _references(index, launcher.name)
+    for ref in refs:
+        call = index.parent.get(id(ref))
+        if not (isinstance(call, ast.Call) and call.func is ref):
+            problems.append(f"{CODEX_TRANSPORT}:{ref.lineno}: {launcher.name} 只许被直接调用，不得转手")
+            continue
+        given = next((kw.value for kw in call.keywords if kw.arg == text.id), None)
+        if given is None and len(call.args) > position and not any(isinstance(a, ast.Starred) for a in call.args):
+            given = call.args[position]
+        if not (isinstance(given, ast.Name) and _all_bound_from(index, given, TEXT_FUNCTION)):
+            problems.append(f"{CODEX_TRANSPORT}:{call.lineno}: {where} 须是本函数里只由 {TEXT_FUNCTION}() 赋值的名字")
+    if not refs:
+        problems.append(f"{CODEX_TRANSPORT}: 没有调用 {launcher.name}()，I26 ③ 无从核对")
+
+
+def check_codex_command(codex: FileIndex | None, problems: list[str]) -> None:
+    """Item 9: the shape of the one ``codex queue`` the Codex transport runs; item 3's Codex half."""
+    if codex is None:
+        problems.append(f"{CODEX_TRANSPORT}: 缺失；Codex 传输改名或拆分时同步改 CODEX_TRANSPORT，不得从 ③ ⑨ 里漏掉")
         return
-    index = FileIndex(CODEX_FILE, tree)
-    docstrings = _docstring_ids(tree)
-    launches = [node for node in ast.walk(tree) if isinstance(node, ast.Call) and _called_name(node) in LAUNCHERS]
-    for node in ast.walk(tree):
+    docstrings = _docstring_ids(codex.tree)
+    launches = [node for node in ast.walk(codex.tree)
+                if isinstance(node, ast.Call) and _called_name(node) in LAUNCHERS]
+    for node in ast.walk(codex.tree):
         if isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in docstrings \
                 and node.value.startswith(CODEX_FORBIDDEN_FLAGS):
-            problems.append(f"{CODEX_FILE}:{node.lineno}: 出现 {node.value!r}；Codex 传输不替用户恢复线程、不连服务端")
+            problems.append(f"{CODEX_TRANSPORT}:{node.lineno}: 出现 {node.value!r}；"
+                            "Codex 传输不替用户恢复线程、不连服务端")
         if isinstance(node, ast.keyword) and node.arg == "shell":
-            problems.append(f"{CODEX_FILE}:{node.value.lineno}: 出现 shell= 参数；codex queue 不经 shell")
+            problems.append(f"{CODEX_TRANSPORT}:{node.value.lineno}: 出现 shell= 参数；codex queue 不经 shell")
     if len(launches) != 1 or _called_name(launches[0]) != "create_subprocess_exec":
         names = [_called_name(node) for node in launches]
-        problems.append(f"{CODEX_FILE}: 须恰有一处 create_subprocess_exec 拉起子进程（现有 {names}）")
+        problems.append(f"{CODEX_TRANSPORT}: 须恰有一处 create_subprocess_exec 拉起子进程（现有 {names}）")
     else:
         launch = launches[0]
-        problem = _codex_argv_problem(_codex_argv(index, launch))
+        argv = _codex_argv(codex, launch)
+        problem = _codex_argv_problem(argv)
         if problem is not None:
-            problems.append(f"{CODEX_FILE}:{launch.lineno}: {problem}")
+            problems.append(f"{CODEX_TRANSPORT}:{launch.lineno}: {problem}")
+        else:
+            _check_codex_text(codex, launch, argv, problems)
         stdin = next((kw.value for kw in launch.keywords if kw.arg == "stdin"), None)
         if not (isinstance(stdin, ast.Attribute) and stdin.attr == "DEVNULL"):
-            problems.append(f"{CODEX_FILE}:{launch.lineno}: 子进程的 stdin 须接空（asyncio.subprocess.DEVNULL）")
-    limits = [node.value.value for node in tree.body
-              if isinstance(node, ast.Assign) and [getattr(t, "id", None) for t in node.targets] == [CODEX_TIMEOUT]
-              and isinstance(node.value, ast.Constant) and type(node.value.value) in (int, float)]
-    if len(limits) != 1 or not 0 < limits[0] <= CODEX_TIMEOUT_MAX:
-        problems.append(f"{CODEX_FILE}: {CODEX_TIMEOUT} 须是模块级数字字面量，且不超过 {CODEX_TIMEOUT_MAX} 秒")
+            problems.append(f"{CODEX_TRANSPORT}:{launch.lineno}: 子进程的 stdin 须接空（asyncio.subprocess.DEVNULL）")
     if not any(isinstance(node, ast.Call) and _called_name(node) == "timeout"
                and any(isinstance(arg, ast.Name) and arg.id == CODEX_TIMEOUT for arg in node.args)
-               for node in ast.walk(tree)):
-        problems.append(f"{CODEX_FILE}: 没有 asyncio.timeout({CODEX_TIMEOUT}) 限住子进程")
+               for node in ast.walk(codex.tree)):
+        problems.append(f"{CODEX_TRANSPORT}: 没有 asyncio.timeout({CODEX_TIMEOUT}) 限住子进程")
 
 
 def main() -> int:
@@ -1141,7 +1151,7 @@ def main() -> int:
     identity_files = check_identity_files(problems)
     push_files = check_push_code({path: index.tree for path, index in push.items()}, problems, callers)
     delivery_files = check_push_package(push, problems)
-    check_codex_command(problems)
+    check_codex_command(push.get(CODEX_TRANSPORT), problems)
     check_transport_users(problems, transport_users)
     for site in sorted(set(NOT_LAUNCHED) | IN_PROCESS):
         if seen_sites[site] == 0:
@@ -1157,7 +1167,8 @@ def main() -> int:
           f"推送代码 {push_files} 个文件：入口唯一调用点、开关判断在前、无后台无重试、常量有上限、"
           "不写水位、工具面不开口；"
           f"模板与 CC 传输 {delivery_files} 个文件：投递体只由模板生成、帧只有 type 与 message.content、"
-          "显示编号只作显示；codex queue 命令形状固定、不经 shell、不带 --resume/--remote")
+          "显示编号只作显示；Codex 传输：正文只由模板生成，codex queue 命令形状固定、不经 shell、"
+          "不带 --resume/--remote")
     return 0
 
 

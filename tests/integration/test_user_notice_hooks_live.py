@@ -44,6 +44,8 @@ from pathlib import Path
 import httpx
 import pytest
 
+from aiteam.api.wake_push import switches
+
 ROOT = Path(__file__).resolve().parents[2]
 HOOKS = ROOT / "plugin" / "hooks"
 RELEASE_API = "https://api.github.com/repos/CronusL-1141/AI-company/releases/latest"
@@ -61,6 +63,12 @@ class LiveAPI:
         self.home = tmp_path / "home"
         (self.home / ".claude").mkdir(parents=True)
         (self.home / ".aiteam").mkdir()  # an installed machine: the API never starts without it
+        # The scenarios below count start candidates. The once-per-host wake push
+        # introduction (E37) is said only where that host's pushes run, which follows the
+        # platform and whether a codex is installed: both switches pinned off here, so the
+        # counts do not follow the machine.
+        switched_off = dict.fromkeys(switches.KEYS.values(), False)
+        (self.home / ".aiteam" / "wake_config.json").write_text(json.dumps(switched_off))
         cache = tmp_path / "cache" / "ai-team-os"
         cache.mkdir(parents=True)
         now = time.time()

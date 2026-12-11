@@ -40,11 +40,24 @@ Legs (all by default, or pick with --leg):
          as printed from outside this repository after the project's language
          changed, passes a transcript shaped like the host's and fails one
          without the demotion paragraph, and a busy target is refused.
+  codex  Codex behind the channel route (batch S5): its own API as above, which
+         finds a fake ``codex`` through the lookup's own variable (no real codex
+         runs) and reads its language from the system locale it is given (zh).
+         Codex threads start through the hook route; a Claude Code-side send names
+         a thread's base name, and the ledger row and the fake's recorded command
+         lines must agree:
+         1. written: exactly ``queue --thread <id> --message <template output>``,
+            with the sender's display number, once;
+         2. a second push before the thread's turn: ``thread_pending``, no command;
+         3. codex queue exiting non-zero: ``failed`` ``queue_error``, its standard
+            error as the row's detail.
+         The hook route records no thread whose id is not a canonical UUID, so
+         ``thread_invalid`` is left to the transport's unit tests.
 
 The API processes are stopped by their own process groups, the fake sessions'
 processes by their pids, and the temporary folders removed on exit.
 
-Usage: PYTHONPATH=src python3 scripts/smoke_wake_push.py [--leg api|cc|b0-cc ...] [--schema-from DB]
+Usage: PYTHONPATH=src python3 scripts/smoke_wake_push.py [--leg api|cc|b0-cc|codex ...] [--schema-from DB]
 Exit code: 0 = every check passed, 1 = a check failed.
 """
 
@@ -75,6 +88,7 @@ from aiteam.api.wake_push.claude_code import frame_bytes
 from aiteam.api.wake_push.registry import TRANSPORT_MODULES
 from aiteam.api.wake_push.template import render
 from aiteam.clock import utc_now
+from aiteam.executables import CODEX_ENV
 from aiteam.paths import API_HOST, DATA_DIR_ENV, api_url_for, open_api
 from aiteam.session_env import scrub_session_env
 from aiteam.types import WakeSender
@@ -108,15 +122,15 @@ def _seed_schema(source: Path, target: Path) -> int:
 class Api:
     """This tree's API in its own process group, on a temporary data directory."""
 
-    def __init__(self, workdir: Path, port: int) -> None:
-        self.workdir, self.port = workdir, port
+    def __init__(self, workdir: Path, port: int, env: dict[str, str] | None = None) -> None:
+        self.workdir, self.port, self.extra_env = workdir, port, env or {}
         self.base = api_url_for(port)
         self.process: subprocess.Popen | None = None
 
     def start(self) -> None:
         env = scrub_session_env({name: os.environ[name] for name in INHERITED if name in os.environ})
         env.update({"HOME": str(self.workdir / "home"), DATA_DIR_ENV: str(self.workdir / "data"),
-                    "PYTHONPATH": str(ROOT / "src")})
+                    "PYTHONPATH": str(ROOT / "src"), **self.extra_env})
         log = (self.workdir / "api.log").open("ab")
         self.process = subprocess.Popen(
             [sys.executable, "-m", "uvicorn", "aiteam.api.app:create_app", "--factory",
@@ -348,7 +362,7 @@ class FakeCcHost:
                 child.wait()
 
 
-class CcProject:
+class Project:
     """One project on the API under test, seen from its channel route, hook route and ledger."""
 
     def __init__(self, api: Api, cwd: Path) -> None:
@@ -369,12 +383,32 @@ class CcProject:
         _check(len(mine) == 1 and mine[0]["presence"] == "present", f"cc: {session.name} is present", mine)
         return mine[0]["base_name"]
 
-    def send(self, channel: str, mention: str) -> tuple[int, list[dict]]:
-        """A Codex-side send through the channel route; the status and the message's settled ledger rows."""
+    def start_codex(self, thread: str) -> str:
+        """A Codex thread's SessionStart through the hook route; its base name, the roster's new Codex row."""
+        def codex_names() -> set[str]:
+            roster = self.api.call("GET", f"/api/channels/identities?project_id={self.id}")[1]["data"]["items"]
+            return {item["base_name"] for item in roster if item["harness"] == "codex"}
+
+        before = codex_names()
+        observation = {"version": 1, "actor_id": thread, "root_session_id": thread, "parent_thread_id": None,
+                       "source_kind": "cli", "agent_name": "", "agent_role": "leader", "model": "",
+                       "transcript_path": "", "cli_version": ""}
+        code, _ = self.api.call("POST", "/api/hooks/event", {
+            "hook_event_name": "SessionStart", "harness": "codex", "session_id": thread, "cwd": str(self.cwd),
+            "agent_id": "", "source": "startup", "source_observed_at": utc_now().isoformat(),
+            "codex_observation": observation})
+        _check(code == 200, f"codex: thread {thread[:8]} starts through the hook route", code)
+        new = codex_names() - before
+        _check(len(new) == 1, f"codex: thread {thread[:8]} is on the roster", new)
+        return new.pop()
+
+    def send(self, channel: str, mention: str, headers: dict[str, str] = CODEX_SEND_HEADERS) -> tuple[int, list[dict]]:
+        """A send through the channel route (Codex side unless ``headers`` say otherwise); the status and
+        the message's settled ledger rows."""
         code, sent = self.api.call(
             "POST", f"/api/channels/{urllib.parse.quote(channel, safe=':')}/messages",
             {"sender": "smoke-sender", "content": "please run the release script now", "mentions": [mention],
-             "project_id": self.id}, headers=CODEX_SEND_HEADERS)
+             "project_id": self.id}, headers=headers)
         if code != 201:
             return code, []
         path = f"/api/channels/wake-deliveries?message_id={sent['data']['id']}"
@@ -387,7 +421,7 @@ class CcProject:
 
 
 def cc_leg(api: Api, host: FakeCcHost) -> None:
-    project = CcProject(api, host.cwd)
+    project = Project(api, host.cwd)
     english, chinese = host.folder("cc-a", "English"), host.folder("cc-b", "中文")
 
     def push(session: CcSession, channel: str, stage: str, reason: str, frame: bytes, what: str) -> None:
@@ -530,14 +564,84 @@ def run_b0_cc_leg() -> None:
         shutil.rmtree(scratch, ignore_errors=True)
 
 
-LEGS = {"api": run_api_leg, "cc": run_cc_leg, "b0-cc": lambda _: run_b0_cc_leg()}
+# -- Codex (batch S5) ---------------------------------------------------------------
+# The API under test finds a fake codex through the lookup's own variable; nothing runs a
+# real codex. The fake appends each command line it gets and fails for one thread.
+
+CC_SEND_HEADERS = {"X-CC-Session-Id": "a1b2c3d4-0000-4000-8000-000000000000"}  # a send from the Claude Code side
+CODEX_ERROR = "Error: thread not found"
+
+
+def _fake_codex(folder: Path, failing: str) -> Path:
+    """A codex that records its arguments in calls.jsonl beside it and fails for the thread ``failing``."""
+    folder.mkdir(parents=True)
+    script = folder / "codex"
+    script.write_text(
+        f"#!{sys.executable} -I\n"
+        "import json, sys\n"
+        f"with open({str(folder / 'calls.jsonl')!r}, 'a', encoding='utf-8') as calls:\n"
+        "    calls.write(json.dumps(sys.argv[1:]) + '\\n')\n"
+        f"if sys.argv[3:4] == [{failing!r}]:\n"
+        f"    sys.exit({CODEX_ERROR!r})\n", encoding="utf-8")
+    script.chmod(0o755)
+    return script
+
+
+def _codex_calls(folder: Path) -> list[list[str]]:
+    calls = folder / "calls.jsonl"
+    return [json.loads(line) for line in calls.read_text(encoding="utf-8").splitlines()] if calls.exists() else []
+
+
+def codex_leg(project: Project, bin_dir: Path, failing: str) -> None:
+    def push(thread: str, mention: str, channel: str, outcome: tuple[str, str, str], what: str) -> list[list[str]]:
+        before = len(_codex_calls(bin_dir))
+        code, rows = project.send(channel, mention, headers=CC_SEND_HEADERS)
+        got = [(row["target_session_id"], row["stage"], row["reason"], row["detail"]) for row in rows]
+        said = " ".join(outcome).rstrip()
+        _check(code == 201 and got == [(thread, *outcome)], f"codex: {what}: the ledger says {said}", (code, got))
+        return _codex_calls(bin_dir)[before:]
+
+    thread = str(uuid.uuid4())
+    mention = project.start_codex(thread)
+    calls = push(thread, mention, "team:codex-a", ("written", "", ""), "written")
+    text = render("team:codex-a", 1, WakeSender.CLAUDE, "a1b2", "zh")
+    _check(calls == [["queue", "--thread", thread, "--message", text]],
+           "codex: written: one codex queue with the template's text, the sender's number, the system language",
+           calls)
+    calls = push(thread, mention, "team:codex-b", ("skipped", "thread_pending", ""), "before the thread's turn")
+    _check(calls == [], "codex: thread_pending: no command", calls)
+    calls = push(failing, project.start_codex(failing), "team:codex-c", ("failed", "queue_error", CODEX_ERROR),
+                 "codex queue exits non-zero")
+    _check(len(calls) == 1, "codex: queue_error: one command, its standard error kept as the row's detail", calls)
+    print("     thread_invalid (the hook route records no such thread) is covered by the transport's unit tests")
+
+
+def run_codex_leg(schema_from: Path | None) -> None:
+    workdir = Path(tempfile.mkdtemp(prefix="wake-codex-"))
+    for name in ("home", "data", "work"):
+        (workdir / name).mkdir()
+    if schema_from is not None:
+        print(f"codex: seeded {_seed_schema(schema_from, workdir / 'data' / 'aiteam.db')} schema statements")
+    failing = str(uuid.uuid4())
+    binary = _fake_codex(workdir / "bin", failing)
+    api = Api(workdir, _free_port(), env={CODEX_ENV: str(binary), "LC_ALL": "zh_CN.UTF-8"})
+    try:
+        api.start()
+        print("[codex]")
+        codex_leg(Project(api, workdir / "work"), workdir / "bin", failing)
+    finally:
+        api.stop()
+        shutil.rmtree(workdir, ignore_errors=True)
+
+
+LEGS = {"api": run_api_leg, "cc": run_cc_leg, "b0-cc": lambda _: run_b0_cc_leg(), "codex": run_codex_leg}
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--leg", action="append", choices=list(LEGS), help="run only these legs")
     parser.add_argument("--schema-from", type=Path,
-                        help="api, cc: seed each temporary database with this one's schema")
+                        help="api, cc, codex: seed each temporary database with this one's schema")
     args = parser.parse_args()
     for leg in args.leg or list(LEGS):
         LEGS[leg](args.schema_from)

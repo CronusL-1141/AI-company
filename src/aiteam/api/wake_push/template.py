@@ -28,9 +28,6 @@ from aiteam.api.wake_push.transport import Push, Target
 from aiteam.paths import own_cc_config_dir
 from aiteam.types import CHANNEL_NAME_PATTERN, HarnessId, WakeSender
 
-# The ledger's reason when a push is not rendered (and so not sent).
-TEMPLATE_INVALID = "template_invalid"
-
 MAX_CHANNEL_CHARS = 80
 MAX_TEXT_CHARS = 400
 LANGUAGES = ("zh", "en")
@@ -47,7 +44,7 @@ _LANGUAGE_HOST = {HarnessId.CLAUDE_CODE: "cc", HarnessId.CODEX: "codex"}
 
 
 class TemplateInvalidError(ValueError):
-    """A template input failed its check: nothing is rendered, nothing is sent."""
+    """A template input failed its check: nothing is rendered, nothing is sent (``template_invalid``)."""
 
 
 def render(channel: str, unread: int, from_host: WakeSender, number: str, language: str) -> str:

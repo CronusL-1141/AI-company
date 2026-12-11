@@ -176,6 +176,7 @@ POLICY = "src/aiteam/api/wake_push/policy.py"
 OBSERVER = "src/aiteam/api/wake_push/observer.py"
 TEMPLATE = "src/aiteam/api/wake_push/template.py"
 CC = "src/aiteam/api/wake_push/claude_code.py"
+CODEX = "src/aiteam/api/wake_push/codex.py"
 TURN_DOC = ('    """A session started a turn (its prompt-time notice fetch): waits end, '
             'written pushes get their turn."""\n')
 
@@ -277,15 +278,19 @@ def test_a_listed_user_that_no_longer_uses_a_transport_fails(tmp_path):
     assert f"{ACCEPT}: 登记在 TRANSPORT_USERS 但已不用传输" in result.stdout, result.stdout
 
 
-@pytest.mark.parametrize(("line", "expected"), [
-    ("WRITE_BUDGET_S = 2.0\n", None),
-    ("WRITE_BUDGET_S = 5\n", "WRITE_BUDGET_S = 5，应在 (0, 3] 之内"),
-    ("QUEUE_TIMEOUT_SECONDS = 30\n", "QUEUE_TIMEOUT_SECONDS = 30，应在 (0, 20] 之内"),
-    ("WRITE_BUDGET_S = 2.0\nWRITE_BUDGET_S = 1.0\n", "WRITE_BUDGET_S 定义了 2 次，至多 1 次"),
-], ids=["cc-within", "cc-over", "codex-over", "cc-twice"])
-def test_transport_time_limits_are_bounded_where_defined(tmp_path, line, expected):
+CC_LIMIT, CODEX_LIMIT = "WRITE_BUDGET_S = 2.0\n", "QUEUE_TIMEOUT_SECONDS = 15\n"
+
+
+@pytest.mark.parametrize(("path", "old", "new", "expected"), [
+    (CC, CC_LIMIT, CC_LIMIT, None),
+    (CC, CC_LIMIT, "WRITE_BUDGET_S = 5\n", "WRITE_BUDGET_S = 5，应在 (0, 3] 之内"),
+    (CODEX, CODEX_LIMIT, "QUEUE_TIMEOUT_SECONDS = 21\n", "QUEUE_TIMEOUT_SECONDS = 21，应在 (0, 20] 之内"),
+    (CC, CC_LIMIT, CC_LIMIT + "WRITE_BUDGET_S = 1.0\n", "WRITE_BUDGET_S 定义了 2 次，应恰好 1 次"),
+    (CODEX, CODEX_LIMIT, "", "QUEUE_TIMEOUT_SECONDS 定义了 0 次，应恰好 1 次"),
+], ids=["cc-within", "cc-over", "codex-over", "cc-twice", "codex-missing"])
+def test_transport_time_limits_are_defined_once_within_their_caps(tmp_path, path, old, new, expected):
     tree = _tree(tmp_path)
-    _replace(tree / CC, "WRITE_BUDGET_S = 2.0\n", line)  # the Claude Code transport's own definition
+    _replace(tree / path, old, new)
     result = _check(tree)
     if expected is None:
         assert result.returncode == 0, result.stdout
@@ -300,6 +305,8 @@ FRAME = '{"type": "user", "message": {"content": text}}'
 WRITE = "                writer.write(line)\n"
 SEND = "failure = await _write(reach.socket_path, frame_bytes(text))"
 DONE = "        return TransportResult(WakeStage.WRITTEN)\n"
+QUEUE = "return await queue(self._binary, self._home, target.session_id, text)"
+CODEX_END = "TRANSPORT = CodexTransport()\n"
 PUSH_CASES = [
     # item 3: the template's inputs and its one call
     (TEMPLATE, "def render(channel: str, unread: int, from_host: WakeSender, number: str, language: str)",
@@ -324,15 +331,21 @@ PUSH_CASES = [
     (CC, "    if record is None:\n", "    logger.info('%s', record.name)\n    if record is None:\n", "出现 name"),
     (TEMPLATE, "    label = _HOST_LABELS[from_host][language]\n",
      "    label = _HOST_LABELS[from_host][language]\n    content = ''\n", "出现 content"),
+    # item 3, Codex half: what reaches the command line
+    (CODEX, QUEUE, QUEUE.replace("text)", "push.channel)"), "只由 text_for() 赋值"),
+    (CODEX, QUEUE, "text = push.channel\n        " + QUEUE, "只由 text_for() 赋值"),
+    (CODEX, '"--message", text]', '"--message", text.strip()]', "须是拉起子进程那个函数的形参"),
+    (CODEX, "    argv = [", "    text = text.strip()\n    argv = [", "须是拉起子进程那个函数的形参"),
+    (CODEX, CODEX_END, CODEX_END + "_QUEUE = queue\n", "只许被直接调用"),
+    (CODEX, CODEX_END, CODEX_END + "\n\ndef _peek(message):\n    return message.content\n", "出现 content"),
     # item 4: the frame's shape
     (CC, FRAME, '{"type": "user", "from": "x", "message": {"content": text}}', "帧须恰为"),
     (CC, FRAME, '{"type": "user", "message": {"content": text, "priority": "high"}}', "帧须恰为"),
     (CC, FRAME, '{"type": "user", "message": {"content": text}, **{}}', "帧须恰为"),
     (CC, FRAME, 'dict(type="user", message={"content": text})', "不得用 dict() 构造"),
-    (CC, "WRITE_FAILED = \"write_failed\"\n", "WRITE_FAILED = \"write_failed\"\n_AUTH = 'auth'\n", "不带 auth"),
-    (CC, "WRITE_FAILED = \"write_failed\"\n",
-     "WRITE_FAILED = \"write_failed\"\n_LINE = '{\"from-mode\": \"plan\"}'\n", "不带 auth"),
-    (CC, "WRITE_FAILED = \"write_failed\"\n", "WRITE_FAILED = \"write_failed\"\n_KEY = 'x.key'\n", ".key"),
+    (CC, CC_LIMIT, CC_LIMIT + "_AUTH = 'auth'\n", "不带 auth"),
+    (CC, CC_LIMIT, CC_LIMIT + "_LINE = '{\"from-mode\": \"plan\"}'\n", "不带 auth"),
+    (CC, CC_LIMIT, CC_LIMIT + "_KEY = 'x.key'\n", ".key"),
     # item 10: the display number is for display
     (TEMPLATE, "    if number and (from_host", "    if number == 'a1b2':\n        pass\n    if number and (from_host",
      "只许判有无"),
@@ -348,7 +361,9 @@ PUSH_CASES = [
 PUSH_IDS = [
     "render-sixth-param", "second-render-call", "frame-of-raw-channel", "text-rebound", "write-raw-bytes",
     "second-socket-write", "write-built-bytes", "frame-outside-write", "others-sender", "others-name",
-    "others-content", "frame-from-key", "frame-priority-key", "frame-unpacked", "frame-dict-call",
+    "others-content", "codex-raw-channel", "codex-text-rebound", "codex-argv-built", "codex-param-rebound",
+    "codex-launcher-handed-on", "codex-others-content", "frame-from-key", "frame-priority-key", "frame-unpacked",
+    "frame-dict-call",
     "auth-literal", "quoted-from-mode", "key-file-literal", "number-compared", "number-as-key",
     "number-call-compared", "from-session-tested",
 ]
@@ -365,7 +380,7 @@ def test_a_push_carrying_more_than_the_template_fails(tmp_path, path, old, new, 
     assert message in result.stdout, result.stdout
 
 
-@pytest.mark.parametrize("path", [TEMPLATE, CC], ids=["template", "transport"])
+@pytest.mark.parametrize("path", [TEMPLATE, CC, CODEX], ids=["template", "cc-transport", "codex-transport"])
 def test_a_missing_template_or_transport_fails(tmp_path, path):
     tree = _tree(tmp_path)
     (tree / path).unlink()
@@ -421,7 +436,6 @@ def test_using_the_session_id_on_the_way_fails(tmp_path, old, new):
 
 # ------------------------------------------------------------ item 9: the Codex command
 
-CODEX = "src/aiteam/api/wake_push/codex.py"
 CODEX_ARGV = 'argv = [str(binary), "queue", "--thread", thread_id, "--message", text]\n'
 
 
@@ -435,10 +449,9 @@ CODEX_ARGV = 'argv = [str(binary), "queue", "--thread", thread_id, "--message", 
     ("create_subprocess_exec(\n", "create_subprocess_shell(\n", "恰有一处 create_subprocess_exec"),
     ("stdin=asyncio.subprocess.DEVNULL", "stdin=asyncio.subprocess.PIPE", "stdin 须接空"),
     ("stderr=asyncio.subprocess.PIPE,\n", "stderr=asyncio.subprocess.PIPE, shell=False,\n", "shell= 参数"),
-    ("QUEUE_TIMEOUT_SECONDS = 15\n", "QUEUE_TIMEOUT_SECONDS = 21\n", "不超过 20 秒"),
     ("asyncio.timeout(QUEUE_TIMEOUT_SECONDS)", "asyncio.timeout(60)", "asyncio.timeout(QUEUE_TIMEOUT_SECONDS)"),
 ], ids=["resume-flag", "extra-items", "swapped-flags", "thread-literal", "shell-program", "shell-launch",
-        "stdin-pipe", "shell-keyword", "timeout-over", "timeout-unused"])
+        "stdin-pipe", "shell-keyword", "timeout-unused"])
 def test_a_codex_command_off_its_fixed_shape_fails(tmp_path, old, new, message):
     tree = _tree(tmp_path)
     path = tree / CODEX
@@ -461,13 +474,3 @@ def test_a_resume_or_remote_literal_anywhere_in_the_codex_file_fails(tmp_path, l
 
     assert result.returncode == 1
     assert "不替用户恢复线程" in result.stdout, result.stdout
-
-
-def test_a_missing_codex_transport_fails(tmp_path):
-    tree = _tree(tmp_path)
-    (tree / CODEX).unlink()
-
-    result = _check(tree)
-
-    assert result.returncode == 1
-    assert f"{CODEX}: 缺失" in result.stdout, result.stdout
