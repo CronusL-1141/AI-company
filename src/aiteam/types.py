@@ -1766,6 +1766,7 @@ class WakeStage(enum.StrEnum):
     ATTEMPTED = "attempted"  # reserved, the transport started
     WRITTEN = "written"  # the transport wrote it (a socket written, codex queue exited 0)
     FAILED = "failed"  # the transport failed; ``reason`` says how
+    DELIVERED = "delivered"  # the target's turn confirmed the local delivery
     OBSERVED_TURN = "observed_turn"  # the target started a turn within a minute of the write
     READ_CONFIRMED = "read_confirmed"  # the target read the channel after the write
     UNKNOWN = "unknown"  # written long ago with no turn and no read, or reserved and never back
@@ -1852,6 +1853,7 @@ class WakeDelivery(BaseModel):
     decided_at: datetime = Field(default_factory=utc_now)
     reserved_at: datetime | None = None
     transport_at: datetime | None = None
+    target_idle: bool | None = None  # whether the target was idle at the write, when observed
     turn_at: datetime | None = None
     read_at: datetime | None = None
     detail: str = ""  # what the transport said about a failure (cleaned, at most 200 characters)

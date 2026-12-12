@@ -29,8 +29,8 @@ Legs (all by default, or pick with --leg):
          1. written: the frame equals the template's output in the language of the
             target's own folder, byte for byte, from either folder and with any
             host version, and names no session, sender or message text;
-         2. peerProtocol 2, the API's own parent as the target, a plain file where
-            the socket should be: skipped with the transport's reason, zero bytes;
+         2. the API's parent and a local send without host headers reach the socket;
+            a same-host send, peerProtocol 2 and a plain file get zero bytes;
          3. an 81-character channel name is stored and skipped as
             ``template_invalid``; a channel name ending in a newline is refused.
   b0-cc  The B0 probe (scripts/wake_push_accept.py) on a fake host, no API: the
@@ -435,11 +435,13 @@ def cc_leg(api: Api, host: FakeCcHost) -> None:
     project = Project(api, host.cwd)
     english, chinese = host.folder("cc-a", "English"), host.folder("cc-b", "中文")
 
-    def push(session: CcSession, channel: str, stage: str, reason: str, frame: bytes, what: str) -> None:
+    def push(session: CcSession, channel: str, stage: str, reason: str, frame: bytes, what: str,
+             headers: dict[str, str] = CODEX_SEND_HEADERS) -> None:
         mention = project.start(session)
-        code, rows = project.send(channel, mention)
+        code, rows = project.send(channel, mention, headers=headers)
         got = [(row["target_session_id"], row["stage"], row["reason"]) for row in rows]
-        _check(code == 201 and got == [(session.session_id, stage, reason)],
+        expected_target = "" if reason == "same_harness" else session.session_id
+        _check(code == 201 and got == [(expected_target, stage, reason)],
                f"cc: {what}: the ledger says {stage} {reason}".rstrip(), (code, got))
         if session.inbox is not None:
             received = session.inbox.received(wait=5 if frame else 0.5)
@@ -461,8 +463,12 @@ def cc_leg(api: Api, host: FakeCcHost) -> None:
          "written from a second config folder, in its language")
     push(host.session(english, "protocol", peerProtocol=2), "team:cc-protocol", "skipped", "protocol_mismatch",
          b"", "peerProtocol 2")
-    push(host.session(english, "ancestor", pid=os.getpid()), "team:cc-ancestor", "skipped", "api_ancestor",
-         b"", "the API's parent")
+    push(host.session(english, "ancestor", pid=os.getpid()), "team:cc-ancestor", "written", "",
+         frame("team:cc-ancestor", "en"), "the API's parent")
+    push(host.session(chinese, "api"), "team:cc-api", "written", "",
+         frame_bytes(render("team:cc-api", 1, WakeSender.UNKNOWN, "", "zh")), "local API", headers={})
+    push(host.session(english, "same"), "team:cc-same", "skipped", "same_harness", b"",
+         "same host", headers=CC_SEND_HEADERS)
     push(host.session(english, "file", listen=False), "team:cc-file", "skipped", "socket_invalid", b"",
          "a plain file where the socket should be")
     long_channel = "team:" + "x" * 76

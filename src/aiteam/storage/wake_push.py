@@ -153,12 +153,13 @@ class WakePushStore:
         return bool(written.rowcount)
 
     async def finish(self, row_id: str, stage: WakeStage, *, reason: str = "", detail: str = "",
-                     at: datetime) -> None:
+                     at: datetime, target_idle: bool | None = None) -> None:
         """What became of a reserved row: skipped after all, written or failed."""
         async with get_session(self._db_url) as session:
             await session.execute(update(_ROW).where(_ROW.id == row_id).values(
                 stage=stage.value, reason=reason, detail=detail[:DETAIL_MAX_CHARS],
                 transport_at=at if stage != WakeStage.SKIPPED else None,
+                target_idle=target_idle,
             ))
 
     async def last_attempt(self, session_id: str, project_id: str, channel: str) -> datetime | None:
@@ -272,7 +273,7 @@ def _values(row: WakeDelivery) -> dict:
         "project_id": row.project_id, "channel": row.channel, "mention": row.mention, "kind": row.kind,
         "sender": row.sender, "target_harness": row.target_harness, "target_session_id": row.target_session_id,
         "level": row.level, "stage": row.stage, "reason": row.reason, "decided_at": row.decided_at,
-        "reserved_at": row.reserved_at, "transport_at": row.transport_at, "turn_at": row.turn_at,
-        "read_at": row.read_at, "detail": row.detail[:DETAIL_MAX_CHARS],
+        "reserved_at": row.reserved_at, "transport_at": row.transport_at, "target_idle": row.target_idle,
+        "turn_at": row.turn_at, "read_at": row.read_at, "detail": row.detail[:DETAIL_MAX_CHARS],
     }
 

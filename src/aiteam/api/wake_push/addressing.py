@@ -2,7 +2,7 @@
 
 In order: the holders of the name or task (``no_holder``); drop the holders on a
 host whose pushes do not run (all dropped: nothing is recorded, that side leaves
-no trace); the sender's host must be known (``unknown_source``); drop the holders
+no trace); local API calls with no host may reach either host. Drop the holders
 on the sender's host (``same_harness``) and those not present (``no_candidate``).
 One left is the target (``sole``). Several are told apart by the conversation: the
 latest sender on this channel among their hosts' sessions (``channel``; one that
@@ -18,6 +18,7 @@ from datetime import datetime, timedelta
 
 from aiteam.api import session_presence
 from aiteam.api.channel_identity import Address, holders
+from aiteam.api.wake_push.specs import SourceSpec
 from aiteam.api.wake_push.transport import Target
 from aiteam.storage.channel_identities import ChannelIdentityStore
 from aiteam.storage.wake_push import WakePushStore
@@ -38,7 +39,7 @@ class Addressed:
 
 async def address(identities: ChannelIdentityStore, bindings: WakePushStore, presence: session_presence.Presence,
                   *, project_id: str, channel: str, mention: Address, sender: WakeSender,
-                  live: frozenset[HarnessId], now: datetime) -> Addressed | None:
+                  spec: SourceSpec, live: frozenset[HarnessId], now: datetime) -> Addressed | None:
     """The mention's target, or the reason it has none; None when only switched-off hosts hold it."""
     held = await holders(identities, project_id, mention, presence)
     if not held:
@@ -46,7 +47,7 @@ async def address(identities: ChannelIdentityStore, bindings: WakePushStore, pre
     held = [(identity, state) for identity, state in held if identity.harness in live]
     if not held:
         return None
-    if sender == WakeSender.UNKNOWN:
+    if sender == WakeSender.UNKNOWN and not spec.allow_unknown_sender:
         return Addressed(reason=WakeReason.UNKNOWN_SOURCE)
     held = [(identity, state) for identity, state in held if identity.harness != sender.harness]
     if not held:

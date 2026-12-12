@@ -183,16 +183,35 @@ async def test_a_sole_holder_is_pushed_and_the_row_says_so(wake, transports):
     assert (await wake.client.get("/api/channels/wake-deliveries", params={"limit": 201})).status_code == 422
 
 
+async def test_local_api_without_a_host_can_reach_both_hosts(wake, transports):
+    cc, cc_name, thread, codex_name = await _pair(wake)
+    await wake.send_as("codex", thread, [cc_name, codex_name], headers={}, observe=False)
+    assert {(row["target_session_id"], row["stage"], row["sender"]) for row in wake.rows()} == {
+        (cc, "written", "unknown"), (thread, "written", "unknown")}
+    for host in (CC, CODEX):
+        ((_, push),) = transports[host].delivered
+        assert push.from_host == WakeSender.UNKNOWN
+
+
+async def test_a_peer_with_no_sender_host_is_still_refused(wake, transports):
+    _, name, _, _ = await _pair(wake)
+    stored = await wake.repo.create_channel_message(channel="team:wake", sender="peer", content="x",
+                                                    mentions=[name], project_id=wake.project_id)
+    wake_on_message(wake.repo, stored, WakeOrigin(source=WakeSource.LAN, sender=WakeSender.UNKNOWN))
+    await wake.settled()
+    assert wake.outcome(name)[:2] == ("skipped", "unknown_source")
+    assert transports[CC].delivered == []
+
+
 async def test_why_a_mention_wakes_nobody(wake):
     cc, cc_name, thread, codex_name = await _pair(wake)
     gone = cc_session("dead")
     gone_name = await wake.cc_session(gone, alive=False)
     await wake.send_as("cc", cc, [codex_name.replace("codex", "cc")])  # nobody holds it
     await wake.send_as("cc", cc, [cc_name])  # its own host
-    await wake.send_as("codex", thread, [cc_name], headers={})  # no host header
     await wake.send_as("codex", thread, [gone_name])  # its holder is gone
     reasons = [(row["reason"], row["target_session_id"]) for row in wake.rows()]
-    assert reasons == [("no_holder", ""), ("same_harness", ""), ("unknown_source", ""), ("no_candidate", "")]
+    assert reasons == [("no_holder", ""), ("same_harness", ""), ("no_candidate", "")]
 
 
 async def test_a_shared_name_is_told_apart_by_the_conversation(wake):

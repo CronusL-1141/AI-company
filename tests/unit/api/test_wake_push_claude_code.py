@@ -157,26 +157,20 @@ async def test_a_protocol_other_than_1_is_not_written(tmp_path, inbox, protocol)
     assert inbox.received == []
 
 
-async def test_an_ancestor_of_the_api_is_not_written(tmp_path, sock_dir):
+async def test_the_session_that_started_the_api_receives_the_frame(tmp_path, sock_dir):
     parent = os.getppid()
     box = Inbox(sock_dir / f"{parent}.sock")
     server = await asyncio.start_unix_server(box.handle, path=str(box.path))
     try:
         _register(tmp_path / "cc", pid=parent, socket_path=box.path)
         target = _target(tmp_path / "cc", tmp_path)
-        assert await TRANSPORT.unreachable(target) == WakeReason.API_ANCESTOR
+        assert await TRANSPORT.unreachable(target) is None
         result = await TRANSPORT.deliver(target, _push())
-        assert (result.stage, result.reason) == (WakeStage.SKIPPED, WakeReason.API_ANCESTOR)
-        assert box.received == []
+        assert result.stage == WakeStage.WRITTEN
+        assert await box.one() == _expected_line()
     finally:
         server.close()
         await server.wait_closed()
-
-
-async def test_an_unreadable_parent_chain_counts_as_an_ancestor(tmp_path, inbox, monkeypatch):
-    _register(tmp_path / "cc", pid=os.getpid(), socket_path=inbox.path)
-    monkeypatch.setattr(claude_code, "_api_ancestors", lambda: None)
-    assert await TRANSPORT.unreachable(_target(tmp_path / "cc", tmp_path)) == WakeReason.API_ANCESTOR
 
 
 async def test_a_socket_named_for_another_process_is_invalid(tmp_path, sock_dir):

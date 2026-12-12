@@ -321,6 +321,8 @@ COLUMNS_TO_ENSURE: list[tuple[str, str, str]] = [
     # 信道未读：消息的归属项目，未读判定按项目隔离以免读错项目的信。历史行留 NULL。
     # 同批新增的 channel_read_cursors 是整张新表，走 create_all，**不**登记在此。
     ("channel_messages", "project_id", "VARCHAR(36)"),
+    # 点名唤醒台账：写入时目标的空闲状态，旧行缺少这项观测，留 NULL。
+    ("channel_wake_deliveries", "target_idle", "BOOLEAN"),
     # User notices (docs/user-notice-design.md). Both tables are new and come
     # from create_all; their non-key columns are listed anyway so a database that
     # got an earlier shape of them is repaired rather than broken. NOT NULL

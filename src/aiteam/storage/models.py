@@ -1419,6 +1419,7 @@ class ChannelWakeDeliveryModel(Base):
     decided_at: Mapped[datetime] = mapped_column(UtcDateTime, nullable=False, default=utc_now)
     reserved_at: Mapped[datetime | None] = mapped_column(UtcDateTime, nullable=True)
     transport_at: Mapped[datetime | None] = mapped_column(UtcDateTime, nullable=True)
+    target_idle: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     turn_at: Mapped[datetime | None] = mapped_column(UtcDateTime, nullable=True)
     read_at: Mapped[datetime | None] = mapped_column(UtcDateTime, nullable=True)
     detail: Mapped[str] = mapped_column(String(200), nullable=False, default="")
@@ -1431,7 +1432,8 @@ class ChannelWakeDeliveryModel(Base):
             sender=self.sender or "", target_harness=self.target_harness or "",
             target_session_id=self.target_session_id or "", level=self.level or "", stage=self.stage,
             reason=self.reason or "", decided_at=self.decided_at, reserved_at=self.reserved_at,
-            transport_at=self.transport_at, turn_at=self.turn_at, read_at=self.read_at, detail=self.detail or "",
+            transport_at=self.transport_at, target_idle=self.target_idle,
+            turn_at=self.turn_at, read_at=self.read_at, detail=self.detail or "",
         )
 
 

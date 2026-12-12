@@ -14,8 +14,6 @@ again just before the write, since the record may have changed in between):
 
 * the record's protocol is the one this transport speaks (``protocol_mismatch``):
   the host's version may change freely, its declared protocol may not;
-* the session's process is not an ancestor of the API process (``api_ancestor``):
-  the host lets its own children's messages past its inbox settings;
 * the socket path is ``<pid>.sock`` for the record's process and is a socket file
   the API's user owns (``socket_invalid``). The check looks at what connecting
   reaches, as connecting does, links followed: only that same user can place a link
@@ -37,8 +35,6 @@ import os
 import stat
 import sys
 from dataclasses import dataclass
-
-import psutil
 
 from aiteam.api import cc_config_scope, session_registry
 from aiteam.api.wake_push import template
@@ -63,15 +59,6 @@ class _Reach:
     reason: WakeReason | None = None
 
 
-def _api_ancestors() -> set[int] | None:
-    """The process ids above the API process, or None when the chain could not be read."""
-    try:
-        return {process.pid for process in psutil.Process().parents()}
-    except (psutil.Error, OSError):
-        logger.warning("could not read the API process's parent chain", exc_info=True)
-        return None
-
-
 def _own_socket(path: str, pid: int) -> bool:
     """Whether ``path`` is ``<pid>.sock`` and reaches a socket file this process's user owns."""
     if not os.path.isabs(path) or os.path.basename(path) != f"{pid}.sock":
@@ -91,9 +78,6 @@ def _reach(target: Target) -> _Reach:
         return _Reach(reason=WakeReason.REGISTRY_MISSING)
     if record.peer_protocol != PEER_PROTOCOL:
         return _Reach(reason=WakeReason.PROTOCOL_MISMATCH)
-    ancestors = _api_ancestors()
-    if ancestors is None or record.pid in ancestors:
-        return _Reach(reason=WakeReason.API_ANCESTOR)
     if not _own_socket(record.messaging_socket_path, record.pid):
         return _Reach(reason=WakeReason.SOCKET_INVALID)
     return _Reach(socket_path=record.messaging_socket_path)

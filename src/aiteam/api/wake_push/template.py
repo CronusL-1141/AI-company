@@ -9,8 +9,7 @@ printed as a JSON string literal both times it appears.
 The display number is the first four hex digits of the sending Claude Code session's
 id, as its request header said; anyone on the machine can forge that header, so the
 number is for a human to read and nothing else. ``display_number`` derives it and is
-called once, as an argument of ``render`` in ``text_for``; no code compares it, looks
-it up or decides on it (I26 item 10).
+called once, as an argument of ``render`` in ``text_for``.
 
 ``text_for`` is what both transports call: it resolves the target's language (the
 existing resolver, for the target's host and working folder, reading a Claude Code
@@ -37,6 +36,7 @@ _HOST_LABELS = {
     WakeSender.CLAUDE: {"zh": "claude", "en": "claude"},
     WakeSender.CODEX: {"zh": "codex", "en": "codex"},
     WakeSender.LAN: {"zh": "局域网", "en": "LAN"},
+    WakeSender.UNKNOWN: {"zh": "经本机 API", "en": "via local API"},
 }
 # A LAN contact leaves notes ("留言"); a local session sends messages.
 _ZH_NOUNS = {WakeSender.LAN: "留言"}

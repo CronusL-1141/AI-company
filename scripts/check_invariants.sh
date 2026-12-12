@@ -824,7 +824,7 @@ fi
 #        宿主不会把它当外来 peer 降权；当时 fleet 拉起的 claude 还会带上拉起者的项目目录与会话标记，
 #        该拉起路径已随 fleet_dispatch 退役）。
 #        规格见 docs/wake-layer-relocation-design.md §8（I26 各条目）与 §2.3（批 0：API 不继承哪些会话变量）；
-#        本段是 ①至⑩。
+#        本机来源的修订见 docs/wake-native-local-design.md §5。
 #        实现在 scripts/check_wake_push.py（语法解析，含未跟踪文件）：
 #        ② (a) 每一处拉起 API 的调用带 env=，其值直接来自 session_env.scrub_session_env；提到
 #              API 模块的字符串必须能追到一处受检的拉起，或登记为不拉起 / 进程内拉起（进程内
@@ -838,10 +838,10 @@ fi
 #           只在入口文件里出现 1 次；推送包外不得引用 TRANSPORT/TRANSPORTS、不得调 .deliver/.unreachable，
 #           例外登记在 TRANSPORT_USERS 并写理由（现在只有 B0 验收脚本）；src/ 与 plugin/ 下
 #           asyncio.open_unix_connection 与 socket.AF_UNIX 只许出现在 CC 传输文件 wake_push/claude_code.py。
-#        ③ 模板函数 render 的形参恰为设计 §5.3 的五个，推送包里只在 text_for 里 return 一次；CC 传输往
+#        ③ 指针模板 render 的五个形参与本机正文模板的七个形参分别核对。CC 传输往
 #           socket 写的字节只来自 _write 的形参，_write 的帧是 frame_bytes(text) 的直接调用，text 在同一函数里
 #           只由 text_for 赋值；Codex 传输命令里的正文是拉起子进程那个函数的形参，该函数只被直接调用，每处
-#           调用传的都是本函数里只由 text_for 赋值的名字；模板与两个传输里不出现 content、sender、metadata、
+#           调用传的都是本函数里只由 text_for 赋值的名字；指针模板与两个传输里不出现 content、sender、metadata、
 #           mentions、name、base_name、task_id。
 #        ④ CC 帧只有 frame_bytes 里的一个字典字面量，键恰为 type、message，message 的键恰为 content；
 #           不用 dict()，不出现 from、from-mode、priority、msg_id、auth 字面量与 .key 结尾的字面量。
@@ -849,14 +849,13 @@ fi
 #        ⑥ 推送代码不 import threading/sched/multiprocessing/subprocess/concurrent，无 while 与 asyncio.sleep；
 #           PUSH_CAPS 里每个上限（含两个传输的时限：CC 3 秒、Codex 20 秒）恰好定义一次、是数字字面量、
 #           不超过上限。
-#        ⑦ 身份代码与推送代码都不得出现写水位的仓储方法名与水位表模型名。
+#        ⑦ 水位写入只允许显式清零路由与回合观测的送达推进函数。
 #        ⑧ src/aiteam/mcp/ 下不得 import 推送模块，不得出现开关接口路径。
 #        ⑨ Codex 传输恰有一处 create_subprocess_exec，不经 shell、stdin 接空，参数是同一函数里只赋值一次的
 #           六项列表字面量：程序、"queue"、"--thread"、线程 id、"--message"、正文（程序、线程 id、正文都不是
 #           字面量）；文件里除文档字符串外没有以 --resume、--remote 开头的字面量；asyncio.timeout 用
 #           QUEUE_TIMEOUT_SECONDS。
-#        ⑩ 显示编号函数 display_number 只作那次 render 调用的实参出现一次，Push.from_session 只作它的实参；
-#           render 里编号只判有无、.fullmatch() 校验与原样印出。
+#        ⑪ 推送包从 SOURCE_SPECS 按来源取规格，其他位置禁止按来源分支。
 #        边界：运行时拼出的模块路径与变量名看不见；同一条命令只要有一处受检的拉起，它经属性、
 #        容器或别的模块转手的其余用途就不再追；剔除后又用 env.update(os.environ) 一类方法调用
 #        补回也看不见。这些靠审查与读取被拉起进程初始环境的真子进程用例兜底（追不到任何拉起的

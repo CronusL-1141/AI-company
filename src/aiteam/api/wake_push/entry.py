@@ -34,6 +34,7 @@ from aiteam.api import session_presence
 from aiteam.api.channel_identity import Address, address_of
 from aiteam.api.wake_push import addressing, policy
 from aiteam.api.wake_push.registry import TRANSPORTS
+from aiteam.api.wake_push.specs import spec_for
 from aiteam.api.wake_push.switches import live, live_for
 from aiteam.api.wake_push.transport import Push, Target, TransportResult
 from aiteam.clock import utc_now
@@ -54,9 +55,8 @@ from aiteam.types import (
 
 logger = logging.getLogger(__name__)
 
-# The request headers that tell the sender's host (set by aiteam.mcp._base._api_call):
-# a Claude Code session's id, or the HTTP MCP session of a Codex thread. They only
-# make pushing stricter: whoever can forge them can call the API anyway.
+# The MCP session headers identify the sending host for same-host filtering.
+# A Dashboard or script calling the local API directly may have neither.
 CC_SESSION_HEADER = "x-cc-session-id"
 CODEX_SESSION_HEADER = "x-aiteam-mcp-session-id"
 
@@ -160,7 +160,8 @@ class _Decision:
             return None
         addressed = await addressing.address(
             self.identities, store, self.presence, project_id=row.project_id, channel=message.channel,
-            mention=mention, sender=self.origin.sender, live=self.hosts, now=self.now)
+            mention=mention, sender=self.origin.sender, spec=spec_for(self.origin.source),
+            live=self.hosts, now=self.now)
         if addressed is None:
             return None
         if addressed.target is None:

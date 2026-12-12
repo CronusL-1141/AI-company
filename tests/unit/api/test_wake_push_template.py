@@ -66,9 +66,14 @@ def test_the_count_is_an_integer_of_at_least_one(unread):
         render(CHANNEL, unread, WakeSender.CODEX, "", "zh")
 
 
-def test_an_unknown_sender_is_refused():
+def test_local_api_has_its_own_label():
+    assert "经本机 API" in render(CHANNEL, 1, WakeSender.UNKNOWN, "", "zh")
+    assert "local API" in render(CHANNEL, 1, WakeSender.UNKNOWN, "", "en")
+
+
+def test_an_invalid_sender_is_refused():
     with pytest.raises(TemplateInvalidError, match="from_host"):
-        render(CHANNEL, 1, WakeSender.UNKNOWN, "", "zh")
+        render(CHANNEL, 1, "invalid", "", "zh")
 
 
 @pytest.mark.parametrize(("from_host", "number"), [

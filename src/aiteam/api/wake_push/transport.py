@@ -14,7 +14,7 @@ and the push code passes it by. Reason codes are ``aiteam.types.WakeReason`` val
    ``codex_cli_missing``, or None). Availability (aiteam.api.wake_push.switches)
    reports it.
 2. ``unreachable(target)``: per target, before the merge rules and the budget,
-   whether this session can be reached (``protocol_mismatch``, ``api_ancestor``,
+   whether this session can be reached (``protocol_mismatch``,
    ``socket_invalid``...). A reason skips it, uncounted; no other session is tried.
 3. ``deliver(target, push)``: once, after the row is reserved and the switch read
    again. It renders the template from ``push`` and writes it: no retry, no second
