@@ -122,6 +122,7 @@ LOCAL_TABLES: dict[str, str] = {
                              "observed from this machine's hooks to address wake pushes here",
     "channel_wake_deliveries": "wake pushes to this machine's sessions and why the rest were skipped: "
                                "pushes run on a standalone node only, into this machine's processes",
+    "session_launches": "this machine's window requests, with local paths, session ids and first prompts",
 }
 
 DEAD_TABLES: dict[str, str] = {

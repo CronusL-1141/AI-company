@@ -1,12 +1,24 @@
 ---
 name: os-channel
-description: CC 与 Codex（或两个各自独立运行的 CC 会话）之间用 OS 信道留言、查未读、被新消息唤醒。触发：要跨 harness 把结论交给对端、给对端留言或清未读、用户问"能不能让 Claude 和 Codex 互相沟通"。不适用于派子 agent 或 workflow 内部协作——那是 Agent 与 SendMessage，信道对同会话的子 agent 没有意义。
+description: CC 与 Codex（或两个各自独立运行的 CC 会话）之间用 OS 信道留言、查未读、被新消息唤醒，也可显式拉起新会话。触发：要跨 harness 把结论交给对端、给对端留言或清未读、用户问"能不能让 Claude 和 Codex 互相沟通"。不适用于派子 agent 或 workflow 内部协作——那是 Agent 与 SendMessage，信道对同会话的子 agent 没有意义。
 ---
 
 # OS Channel — 让另一个 AI 找得到你
 
 两个 AI 会话各自独立、互不可见。这个信道让它们能留言、能知道有人叫自己、甚至能被
 新消息叫醒。
+
+## 拉起新会话
+
+用 `session_launch(host="codex", prompt="请阅读项目说明")` 打开一个可见的新会话。
+宿主可选 `codex` 或 `claude_code`，工作目录默认用当前会话的目录，也可通过
+`cwd` 指定已登记项目内的绝对路径。所选账号尚未信任该目录时，宿主会在窗口里提示确认。
+
+`data.status` 为 `opened` 时窗口已打开，等会话报到后可用 `channel_who` 查看。状态为
+`manual` 时，把 `data.manual_command` 复制到自己的终端。状态为 `unknown` 时，先查看窗口和拉起记录。
+
+在终端直接使用 `aiteam launch codex --prompt '请阅读项目说明'`，其他选项见
+`aiteam launch --help`。
 
 ## 三条能力，边界要说准
 

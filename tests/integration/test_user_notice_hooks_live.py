@@ -44,6 +44,7 @@ from pathlib import Path
 import httpx
 import pytest
 
+from aiteam.api.session_launch import settings as launch_settings
 from aiteam.api.wake_push import switches
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -58,16 +59,17 @@ BRIEF = "协议：有可交接进展用 task_memo_add 回写任务"
 class LiveAPI:
     """One isolated API process that can be stopped and started on the same database."""
 
-    def __init__(self, tmp_path: Path) -> None:
+    def __init__(self, tmp_path: Path, *, launch_intro: bool = False) -> None:
         self.tmp_path = tmp_path
         self.home = tmp_path / "home"
         (self.home / ".claude").mkdir(parents=True)
         (self.home / ".aiteam").mkdir()  # an installed machine: the API never starts without it
-        # The scenarios below count start candidates. The once-per-host wake push
-        # introduction (E37) is said only where that host's pushes run, which follows the
-        # platform and whether a codex is installed: both switches pinned off here, so the
-        # counts do not follow the machine.
+        # The budget scenarios need the same candidates on every platform.
+        # E37 depends on installed hosts and E39 on macOS. Exercise E39 separately
+        # with the default setting, leaving the other scenarios' counts exact.
         switched_off = dict.fromkeys(switches.KEYS.values(), False)
+        if not launch_intro:
+            switched_off[launch_settings.KEY] = False
         (self.home / ".aiteam" / "wake_config.json").write_text(json.dumps(switched_off))
         cache = tmp_path / "cache" / "ai-team-os"
         cache.mkdir(parents=True)
@@ -172,8 +174,8 @@ class LiveAPI:
 
 
 @pytest.fixture()
-def live(tmp_path):
-    api = LiveAPI(tmp_path)
+def live(tmp_path, request):
+    api = LiveAPI(tmp_path, launch_intro=getattr(request, "param", None) == "launch_intro")
     api.start()
     try:
         yield api
@@ -206,6 +208,25 @@ def _one_key(notices: dict[str, dict], catalog_id: str) -> str:
     keys = [key for key, row in notices.items() if row["catalog_id"] == catalog_id]
     assert len(keys) == 1, (catalog_id, sorted(notices))
     return keys[0]
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="The agent launch introduction targets macOS")
+@pytest.mark.parametrize("live", ["launch_intro"], indirect=True)
+def test_launch_intro_is_shown_once_across_a_live_api_restart(live):
+    project = _project(live)
+    registration = live.client.post("/api/projects", json={"name": "registered", "root_path": str(project)})
+    assert registration.status_code == 201, registration.text
+    first = live.start_hook("launch-intro-first", "startup", project)
+    assert any("Orca 或终端" in line for line in _lines(first)), first
+    live.prompt_hook("launch-intro-first", project)
+    key = _one_key(live.notices(), "session_launch_intro")
+    (receipt,) = live.deliveries(key, "launch-intro-first")
+    assert receipt["confirmed_at"]
+
+    live.restart()
+    second = live.start_hook("launch-intro-next", "startup", project)
+    assert not any("Orca 或终端" in line for line in _lines(second))
+    assert not live.deliveries(key, "launch-intro-next")
 
 
 def test_start_block_and_prompt_round_trip_through_the_ledger(live):

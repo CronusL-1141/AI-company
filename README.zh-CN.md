@@ -24,7 +24,7 @@ AI Team OS 是 **Claude Code 与 Codex 共享的工作底座**。任务、项目
 [![MCP](https://img.shields.io/badge/MCP-Protocol-orange)](https://modelcontextprotocol.io)
 [![Stars](https://img.shields.io/github/stars/CronusL-1141/AI-company?style=flat)](https://github.com/CronusL-1141/AI-company)
 
-**127** 个 MCP 工具 · **275** 个 REST 端点 · **26** 个 Dashboard 页面 · **8** 个 Agent 模板 · **42** 个生态研究工具 · **40** 项红线机检不变量
+**128** 个 MCP 工具 · **280** 个 REST 端点 · **26** 个 Dashboard 页面 · **8** 个 Agent 模板 · **42** 个生态研究工具 · **41** 项红线机检不变量
 
 ---
 
@@ -68,6 +68,7 @@ Claude Code 已安装的 Hook 可自动提供启动简报和方向层上下文�
 - **当前工作与历史**：新鲜 `busy` 证据驱动当前名单；等待、关闭和陈旧记录作为历史保留。来源或模型未观测到时保持未知。
 - **项目与 Worktree 可见性**：交接或续接前查看当前任务、已观测上下文以及未提交的工作。
 - **跨宿主消息**：用 `channel_send`、`channel_read` 和 `channel_wait` 显式通讯。等待中的调用可以返回新消息，但不会重启已结束的 Codex 回合。
+- **按需拉起会话**。在已登记项目内运行 `aiteam launch codex --prompt "请概括这个项目"`，或从项目页、任务详情打开新会话。macOS 优先用 Orca，其次用系统终端。Linux 返回一行手动启动命令。设置页可查看首句、发起来源、开窗和报到状态。
 - **Claude Code 扩展**：已安装 CC Hook 在压缩后重新注入会话简报，并支持会话注册表观测与后台任务可见性。这些注入路径不是 Codex 功能。
 
 ### 2. 记忆系统 v2：共享方向与任务历史
@@ -482,7 +483,7 @@ MCP server 可按客户端暴露完整工具清单或较小的工具集。两个
 | 组名 | 工具数 | 组名 | 工具数 | 组名 | 工具数 |
 |---|---|---|---|---|---|
 | task * | 9 | project | 6 | links | 3 |
-| team * | 2 | agent | 6 | channels | 8 |
+| team * | 2 | agent | 6 | channels | 9 |
 | memory * | 6 | meeting | 10 | task_analysis | 2 |
 | infra * | 8 | briefing | 4 | watchdog | 1 |
 | reports * | 3 | analytics | 4 | workflows | 3 |
@@ -639,7 +640,7 @@ OS 只展示能归属的证据。原生元数据缺失时保持未知，工具�
 ## MCP 工具一览
 
 <details>
-<summary>展开查看工具全景（127 个 MCP 工具，分布在 20 个模块）</summary>
+<summary>展开查看工具全景（128 个 MCP 工具，分布在 20 个模块）</summary>
 
 > 下表为精选摘录——全量清单在 `src/aiteam/mcp/tools/`，由 `scripts/check_readme_numbers.sh` 机器计数校验。
 
@@ -709,6 +710,10 @@ OS 只展示能归属的证据。原生元数据缺失时保持未知，工具�
 | `channel_mentions` | 获取 Agent 的未读 @提及 |
 | `channel_identity` | 声明本会话的信道名字与负责的任务（每个会话另有自动生成的基础名） |
 | `channel_who` | 列出本项目各会话及其信道名字，在场的排前面 |
+| `session_launch` | 在已登记项目中打开新会话，带上第一句话和来源说明 |
+
+设置页的「允许 agent 拉起新会话」默认开启。关闭后，命令行和 Dashboard 仍可用。拉起需要单机 API 只监听回环地址。
+宿主可能要求你先在新窗口确认目录信任。点名和消息不会开窗。拉起记录会保留首句全文。
 
 `channel_wait` 保持一次 MCP 调用等待：先订阅，再补读按项目、收件人和发送者隔离的
 收件箱，随后由事件触发返回持久化正文。不调度模型、不启动后台守护，也不能重新启动
@@ -937,7 +942,7 @@ Claude Code 可将分发版安装为原生 Agent 定义，包括 Claude Code 配
 - [x] Agent 模板库与推荐引擎；2026-11 按工作形态改版为 8 个 Agent 模板，带项目槽位
 - [x] 四层防线规则体系（37 条规则）+ 行为强制
 - [x] Dashboard 指挥中心（React 19）— 26 个页面，含 `/workflows` 泳道、Workflow 详情、Ecosystem 套件、`/usage` 用量归因、`/usage/accounts` 套餐可用量与模型治理 Settings
-- [x] 127 个 MCP 工具，分布在 20 个模块中
+- [x] 128 个 MCP 工具，分布在 20 个模块中
 - [x] CC Workflow 观测层（自动追踪 + /workflows Dashboard + workflow_list / workflow_get / workflow_reconcile）
 - [x] 知识层——零 LLM 引用图谱 + 三臂 RRF 统一检索（v1.8.0）
 - [x] Claude Code 模型治理：基于 transcript 的发现与启动默认值（v1.8.1）
@@ -989,10 +994,10 @@ Claude Code 可将分发版安装为原生 Agent 定义，包括 Claude Code 配
 ```
 ai-team-os/
 ├── src/aiteam/
-│   ├── api/           — FastAPI REST 端点（275 条路由）
+│   ├── api/           — FastAPI REST 端点（280 条路由）
 │   ├── mcp/
 │   │   ├── server.py  — MCP 服务器入口
-│   │   └── tools/     — 20 个工具模块（共 127 个 MCP 工具）
+│   │   └── tools/     — 20 个工具模块（共 128 个 MCP 工具）
 │   ├── loop/          — 任务墙引擎 + Watchdog + 已冻结的失败分析
 │   ├── meeting/       — 会议系统
 │   ├── memory/        — 团队记忆

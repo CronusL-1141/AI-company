@@ -10,13 +10,68 @@ channel_read 保持**纯读无副作用**——把水位推进塞进读取里会
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
-from aiteam.mcp._base import _api_call, _resolve_project_id
+from aiteam.mcp._base import _api_call, _current_cwd, _resolve_project_id
+from aiteam.types import LaunchHost, LaunchWhere
+
+
+def _launch_error(result: dict[str, Any]) -> dict[str, Any]:
+    # A lost receipt can follow a successful window open. The generic HTTP
+    # client's retry advice is unsuitable for this request.
+    result.pop("_recovery", None)
+    try:
+        body = json.loads(result.get("detail", ""))
+    except (TypeError, ValueError):
+        body = None
+    detail = body.get("detail") if isinstance(body, dict) else None
+    if isinstance(detail, dict) and "reason" in detail and "message" in detail:
+        result.update(reason=detail["reason"], error=detail["message"], detail=detail)
+    else:
+        result["_recovery"] = "请查看拉起记录确认窗口状态。"
+    return result
 
 
 def register(mcp):
-    """Register channel MCP tools."""
+    """Register channel and session launch MCP tools."""
+
+    @mcp.tool()
+    def session_launch(
+        host: LaunchHost,
+        prompt: str,
+        cwd: str | None = None,
+        where: LaunchWhere = "auto",
+        account_dir: str = "",
+        model: str = "",
+        task_id: str = "",
+    ) -> dict[str, Any]:
+        """Open a new interactive session with a first message in a project directory.
+
+        If the selected account has not trusted the directory, its host displays
+        a trust prompt in the new window.
+
+        Args:
+            host: Target host, codex or claude_code.
+            prompt: First message, up to 8000 characters.
+            cwd: Absolute working directory in a registered project. Omit to
+                use this session's directory.
+            where: Window destination, auto, orca, or terminal.
+            account_dir: Absolute path to the account configuration directory.
+                Omit to use the destination's default.
+            model: Model name or alias for the new session.
+            task_id: ID of a task in the target project.
+        """
+        result = _api_call("POST", "/api/session-launches", {
+            "host": host,
+            "cwd": _current_cwd() if cwd is None else cwd,
+            "prompt": prompt,
+            "where": where,
+            "account_dir": account_dir,
+            "model": model,
+            "task_id": task_id,
+        }, extra_headers={"X-Aiteam-Launch-Caller": "mcp"})
+        return _launch_error(result) if result.get("success") is False else result
 
     @mcp.tool()
     async def channel_wait(

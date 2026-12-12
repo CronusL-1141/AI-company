@@ -15,10 +15,13 @@ from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from aiteam import ids as row_ids
-from aiteam.api import settings_file
+from aiteam.api import launch_arrivals, settings_file
 from aiteam.api.event_bus import EventBus
 from aiteam.api.exit_writes import write_or_abandon
 from aiteam.api.hook_translator import BACKGROUND_DRAIN_TIMEOUT_SECONDS, HookTranslator
+from aiteam.api.session_launch import files as launch_files
+from aiteam.api.session_launch import settings as launch_settings
+from aiteam.api.session_launch.service import drain as drain_launches
 from aiteam.api.state_reaper import StateReaper
 from aiteam.api.wake_push import entry as wake_entry
 from aiteam.api.wake_push import switches as wake_switches
@@ -773,7 +776,7 @@ async def init_dependencies(app: object | None = None) -> None:
     )
     _hook_translator = HookTranslator(repo=_repository, event_bus=_event_bus)
     _task_wall_engine = TaskWallEngine(repo=_repository)
-    await _start_wake_push()
+    await _start_local_session_features(_repository)
     _asset_backup = await _start_asset_backup(_repository, _db_url, node)
 
     # Startup reconciliation: clear lingering BUSY states (governance, not a migration);
@@ -805,10 +808,14 @@ async def init_dependencies(app: object | None = None) -> None:
     _watchdog_runner.start()
 
 
-async def _start_wake_push() -> None:
-    """Load the wake push switches and judge availability (the node's role is known by now)."""
+async def _start_local_session_features(repo: StorageRepository) -> None:
+    """Share the process check once the node role is known."""
     wake_entry.start()
-    await wake_switches.start(await asyncio.to_thread(settings_file.load_config))
+    config = await asyncio.to_thread(settings_file.load_config)
+    process_reason = await wake_switches.start(config)
+    launch_settings.start(config, process_reason)
+    await launch_arrivals.start(repo, recover=process_reason is None)
+    await launch_files.cleanup_expired()
 
 
 async def _start_asset_backup(repo: StorageRepository, db_url: str, node: NodeStatus) -> AssetBackup:
@@ -929,6 +936,15 @@ async def _run_startup_backfills(repo: StorageRepository) -> None:
     await _backfill_task_memos(repo)
 
 
+async def drain_session_jobs(*, leave_leftovers: bool = False) -> None:
+    """Stop accepting launches and share one shutdown budget with the hook jobs."""
+    launch_settings.start({}, "not_started")
+    drains = [drain_launches(timeout=BACKGROUND_DRAIN_TIMEOUT_SECONDS, leave_leftovers=leave_leftovers)]
+    if _hook_translator is not None:
+        drains.append(_hook_translator.drain(timeout=BACKGROUND_DRAIN_TIMEOUT_SECONDS, leave_leftovers=leave_leftovers))
+    await asyncio.gather(*drains)
+
+
 async def cleanup_dependencies() -> None:
     """Clean up all dependencies (called during lifespan shutdown)."""
     global _repository, _memory_store, _event_bus, _manager, _reaper  # noqa: PLW0603
@@ -941,8 +957,7 @@ async def cleanup_dependencies() -> None:
     # hook 后台作业（用量记账、workflow 对账）有界收尾，必须在 close_db 之前。等不完的
     # 会被取消，WARNING 逐个列出键和补救方式：SessionEnd 终测与子 agent 记账不会自动重算。
     # HTTP shutdown 硬退、不走这里，由 routes/system._delayed_exit 自己 drain。
-    if _hook_translator is not None:
-        await _hook_translator.drain(timeout=BACKGROUND_DRAIN_TIMEOUT_SECONDS)
+    await drain_session_jobs()
     # Wake push jobs write the ledger: they end (or are cancelled) before close_db too.
     wake_switches.stop()
     await wake_entry.drain(timeout=BACKGROUND_DRAIN_TIMEOUT_SECONDS)

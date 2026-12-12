@@ -13,7 +13,7 @@
 from __future__ import annotations
 
 from aiteam.api.wake_push import status, switches
-from aiteam.services.notices.detectors import DetectContext, Finding, Scope
+from aiteam.services.notices.detectors import DetectContext, Finding, Scope, pending_host_introduction
 from aiteam.storage.wake_push import WakePushStore
 from aiteam.types import HarnessId
 
@@ -40,11 +40,8 @@ class WakePushDetector:
 
     async def detect(self, ctx: DetectContext) -> list[Finding]:
         findings = []
-        intro = f"{INTRO}:{ctx.host}"
         if switches.live_for(_HARNESS.get(ctx.host)):
-            told = await ctx.repo.list_notice_deliveries(host=ctx.host, keys=[intro])
-            if not any(row.confirmed_at is not None for row in told):
-                findings.append(Finding(catalog_id=INTRO, key=intro, host=ctx.host))
+            findings.extend(await pending_host_introduction(ctx, INTRO))
         store = WakePushStore(ctx.repo.db_url)
         for harness in switches.live():
             state, oldest = await status.health(store, harness, ctx.now)

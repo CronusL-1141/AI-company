@@ -776,6 +776,14 @@ def record_local(host: str, kind: str, **fields) -> None: ...
 - en：`[AI Team OS] Last wake pushes to {host} sessions showed no effect; {host} may have changed how it takes them. See Settings.`
 - model_note：近几次点名唤醒写入后都没见到对方起回合或读信，可能是宿主改了投递方式，也可能是用户自己设了暂存或拒收；推送照常；用户问起时，诊断看 `GET /api/channels/wake-deliveries`。
 
+### E39 `session_launch_intro` agent 可以拉起新会话
+
+- 类别 status，灰。Claude Code 和 Codex 各在首次新会话启动提示一次，沿用可靠出口回执去重。同级提示有先后时让位，随原有额度机制顺延。
+- 仅在 macOS 上、agent 拉起开关启用且本机 API 支持此功能时提示。关闭开关或完成送达后，检测器清除已登记的提示。设计见 [会话拉起 §8 第 6 项](session-launch-design.md#6-agent-触发的拉起要不要用户另外确认)。
+- key `session_launch_intro:<宿主>`
+- zh `[AI Team OS] agent 现在可以经 AI Team OS 在 Orca 或终端里开新的会话窗口，可在设置里关闭。`
+- en `[AI Team OS] Agents can now open new session windows in Orca or a terminal through AI Team OS. You can turn this off in Settings.`
+
 ### 6.1 条目属性汇总
 
 | 条目 | 类别与颜色 | 宿主 | 时机 | 去重 | 消除 | 本地副本 |
@@ -807,6 +815,7 @@ def record_local(host: str, kind: str, **fields) -> None: ...
 | E36 channel_shared_mention | status 灰 | cc codex（绑会话） | prompt | once | auto | 否 |
 | E37 wake_push_intro | status 灰 | cc codex（各自一次） | session_start | once | auto | 否 |
 | E38 wake_push_degraded | status 灰 | cc codex | session_start | once（每次降级） | auto | 否 |
+| E39 session_launch_intro | status 灰 | cc codex（各自一次） | session_start:startup | once | auto | 否 |
 
 原编号对照：N1 对应 E11；N1b 对应 E12；N1c 对应 E13；N2 对应 E14；N3 对应 E15；N4 对应 E08；N5 作废；N6 对应 E16；N7 并入 E02；N8 对应 E06；N9 对应 E09；N10 至 N10c 移到 P2；N11 对应 E01；N12 对应 E03、E04、E05；N13 对应 E07；N14 对应 E10；N15 对应 E17；N16 移到后续批次。
 
@@ -1202,7 +1211,7 @@ def record_local(host: str, kind: str, **fields) -> None: ...
 |---|---|---|---|
 | `per_context` | 同会话、同上下文代次 | 送达过 | E08 |
 | `per_session` | 同会话 | 送达过 | E07、E11、E13、E14、E30、E31 |
-| `once` | 不限会话（key 自带范围：项目、目录、读者、宿主；E10 会话名字的行与 E36 绑会话） | 送达过 | E10、E28、E32、E33、E36、E37、E38 |
+| `once` | 不限会话（key 自带范围：项目、目录、读者、宿主；E10 会话名字的行与 E36 绑会话） | 送达过 | E10、E28、E32、E33、E36、E37、E38、E39 |
 | `cooldown:N` | 不限会话 | 最近 N 小时内送达过，或本会话送达过（每会话至多一次，与原行为相同） | E09、E15 |
 
 - 上下文代次由 hook 随请求带上（`context_gen`，§17.8）。请求不带时按空串，`per_context` 的单位于是与 `per_session` 相同，即旧 hook 的行为。
@@ -1344,7 +1353,7 @@ hook 的本机记录在取数没拿到答复时不推进导入位置，同一条
 | C3 按代处理 | `per_context` 的单位、额度、顺延表、只给模型说过的表，都按宿主、会话、代次 | 每个请求带 `context_gen` |
 | C4 兼容 | 请求不带 `context_gen` 时按空串，`per_context` 等同 `per_session`；旧服务忽略这个字段，行为与现状相同 | 无 |
 
-### 17.9 条目映射（E01 至 E38）
+### 17.9 条目映射（E01 至 E39）
 
 | 条目 | 类别 | 现在 | 新单位 | 行为变化 |
 |---|---|---|---|---|
@@ -1367,6 +1376,7 @@ hook 的本机记录在取数没拿到答复时不推进导入位置，同一条
 | E34 `notices_delayed`、E35 `context_delayed`（任务 96b711b2） | 本机状况行 | 每会话，渲染时认领 | 不进本节 | 无 |
 | E36 `channel_shared_mention`（任务 0897e062） | 状况，once | 新增 | 范围 | 按本节实现：key 绑会话，同一会话送达一次即止；新消息是新 key |
 | E37 `wake_push_intro`、E38 `wake_push_degraded`（任务 0897e062） | 状况，once | 新增 | 范围 | 按本节实现：E37 的 key 带宿主，同 E32；E38 的 key 带宿主与上一次见效之后最早写入的一行 |
+| E39 `session_launch_intro` | 状况，once，只在 startup | 新增 | 宿主 | 同 E32，使用启动回执确认送达 |
 
 ### 17.10 库结构与升级
 

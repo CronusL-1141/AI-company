@@ -227,8 +227,16 @@ def _collect(notice, start, reader: str, explicit: str, payload: dict, opening, 
     source = payload.get("source") if isinstance(payload.get("source"), str) else ""
     event, source = ("SessionStart", owed_start["source"]) if owed_start is not None else ("UserPromptSubmit", source)
 
+    options = {}
+    if os.environ.get("AITEAM_LAUNCH_ID"):
+        try:
+            from codex_observation import prompt_launch
+
+            options["codex_launch"] = prompt_launch(payload, core=notice._core())
+        except (ImportError, OSError, ValueError):
+            pass  # Notice rendering still works if launch observation is unavailable.
     pending, reason = notice.fetch_ledger("codex", event, source, payload, reader=reader, project_id=explicit,
-                                          timeout=1.0, deadline=deadline)
+                                          timeout=1.0, deadline=deadline, **options)
     if pending is not None and pending.project_id:
         resolved_project_id = _identity(pending.project_id)
         if explicit and explicit != resolved_project_id:

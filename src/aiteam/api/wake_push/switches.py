@@ -92,8 +92,8 @@ def stored_switches(config: Mapping) -> dict[HarnessId, bool]:
             for host in HOSTS}
 
 
-async def start(config: Mapping) -> None:
-    """Load the switches and judge availability; called once at API startup."""
+async def start(config: Mapping) -> str | None:
+    """Start once and return the process-wide restriction, independent of transports."""
     reasons = await asyncio.to_thread(_process_reasons)
     unavailable_now: dict[HarnessId, str] = {}
     for host in HOSTS:
@@ -112,6 +112,7 @@ async def start(config: Mapping) -> None:
     _unavailable.clear()
     _unavailable.update(unavailable_now)
     _set_enabled(stored_switches(config))
+    return reasons[0] if reasons else None
 
 
 def stop() -> None:

@@ -1,6 +1,8 @@
 import type { TaskWarningNotice } from '@/lib/task-warnings';
 import { TaskWarnings } from './TaskWarnings';
 import { useState } from 'react';
+import { SessionLaunchButton } from '@/components/session-launch/SessionLaunchButton';
+import { useProject } from '@/api/projects';
 import { Button } from '@/components/ui/button';
 import { useWriteTask, useTaskSubtasks, type TaskWriteResponse } from '@/api/tasks';
 import { TaskEditor } from './TaskEditor';
@@ -29,6 +31,12 @@ function TimelineItem({ label, time }: { label: string; time: string | null }) {
       <span>{formatDateTime(time)}</span>
     </div>
   );
+}
+
+function TaskLaunchAction({ task, projectId }: { task: Task; projectId: string }) {
+  const { data } = useProject(projectId);
+  const cwd = data?.data.root_path;
+  return cwd ? <SessionLaunchButton cwd={cwd} task={task} /> : null;
 }
 
 export function TaskDetailDialog({
@@ -96,6 +104,7 @@ export function TaskDetailDialog({
         <div className="flex flex-wrap gap-2">
           <Button type="button" variant="outline" disabled={!ready} onClick={() => setEditing(!editing)}>{t.taskManage.edit}</Button>
           {!editing && task.status !== 'completed' && <Button type="button" disabled={complete.isPending || !ready} onClick={() => finish()}>{t.taskManage.complete}</Button>}
+          {open && ready && !editing && task.project_id && <TaskLaunchAction task={task} projectId={task.project_id} />}
         </div>
         <TaskWarnings notice={warningNotice} onDismiss={onDismissWarnings} />
         {!editing && <TaskWriteFeedback error={complete.error} onOpenTask={onOpenTask} pending={complete.isPending} onAcceptRevision={finish} />}

@@ -1,7 +1,7 @@
 """工具分组开关 + 只读档单测（工具渐进式加载 P2）。
 
 覆盖：AITEAM_TOOLSETS 解析（all/default/列表/未知组名警告/混用增量）、
-default 组 ≤50 硬顶、AITEAM_READONLY 剔除写工具且保留读工具、缺省全量 127。
+default 组 ≤50 硬顶、AITEAM_READONLY 剔除写工具且保留读工具、缺省全量 128。
 """
 
 from __future__ import annotations
@@ -23,7 +23,7 @@ from aiteam.mcp.tools.toolsets import (
 )
 
 # 全量工具数基线——改动此数须同步 docs/CHANGELOG（红线 I6 只认工具计数）。
-TOTAL_TOOLS = 127
+TOTAL_TOOLS = 128
 DEFAULT_HARD_CAP = 50
 
 
@@ -126,6 +126,14 @@ def test_channel_wait_available_in_readonly_mode(monkeypatch: pytest.MonkeyPatch
     assert "channel_send" not in names
     assert "channel_read_ack" not in names
     assert "channel_identity" not in names
+
+
+def test_session_launch_requires_writable_channel_tools(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert "session_launch" in _registered_names(monkeypatch, {"AITEAM_TOOLSETS": "channels"})
+    assert "session_launch" not in _registered_names(monkeypatch, {"AITEAM_TOOLSETS": "default"})
+    assert "session_launch" not in _registered_names(
+        monkeypatch, {"AITEAM_TOOLSETS": "channels", "AITEAM_READONLY": "1"}
+    )
 
 
 def test_toolsets_all_registers_full_total(monkeypatch: pytest.MonkeyPatch) -> None:

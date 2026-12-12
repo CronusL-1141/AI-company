@@ -17,11 +17,12 @@ else:
     import hook_core
 
 ROOT_SOURCES = {"cli", "exec", "vscode"}
+LAUNCH_EVENTS = ("SessionStart", "UserPromptSubmit")
 MAX_SESSION_META_BYTES = 65_536
 IDENTITY_FIELDS = {
     "harness", "codex_observation", "model", "transcript_path", "agent_name",
     "agent_id", "agent_type", "parent_thread_id", "tool_call_id", "tool_use_id",
-    "source_observed_at", "timestamp", "codex_home_dir",
+    "source_observed_at", "timestamp", "codex_home_dir", "launch_id",
 }
 
 
@@ -29,6 +30,17 @@ def _thread_id(value: object) -> str:
     if not isinstance(value, str) or str(UUID(value)) != value:
         raise ValueError("invalid_thread_id")
     return value
+
+
+def launch_marker() -> str:
+    """A canonical launch UUID inherited from the program that opened this session."""
+    value = os.environ.get("AITEAM_LAUNCH_ID", "")
+    if len(value) != 36:
+        return ""
+    try:
+        return _thread_id(value)
+    except ValueError:
+        return ""
 
 
 def _text(value: object, limit: int) -> str:
@@ -181,8 +193,10 @@ def enrich_payload(payload: dict, state_path: Path | None = None, *, core=None) 
     ``codex_home_dir`` is the Codex home this hook's Codex runs with, as the core
     resolves it (absolute): a wake push queues into that one, not the API's.
     """
-    enriched = {key: value for key, value in payload.items() if key != "codex_observation"}
+    enriched = {key: value for key, value in payload.items() if key not in {"codex_observation", "launch_id"}}
     enriched["harness"] = "codex"
+    if enriched.get("hook_event_name") in LAUNCH_EVENTS and (launch_id := launch_marker()):
+        enriched["launch_id"] = launch_id
     home = None
     if core is not None:
         home = core.codex_home(self_locate=True).absolute()
@@ -198,6 +212,21 @@ def enrich_payload(payload: dict, state_path: Path | None = None, *, core=None) 
             "transcript_path": observation["transcript_path"],
         })
     return enriched
+
+
+def prompt_launch(payload: dict, *, core=None) -> dict | None:
+    """The marked root's metadata for the prompt's existing notice request."""
+    launch_id = launch_marker()
+    if not launch_id:
+        return None
+    home = core.codex_home(self_locate=True).absolute() if core is not None else None
+    observation = read_observation(payload, home=home)
+    if observation is None or observation["parent_thread_id"] is not None or observation["source_kind"] == "exec":
+        return None
+    result = {"launch_id": launch_id, "codex_observation": observation}
+    if home is not None:
+        result["codex_home_dir"] = str(home)
+    return result
 
 
 def preserve_identity(payload: dict, essential_fields: set[str], limit: int) -> dict:

@@ -18,7 +18,7 @@ from __future__ import annotations
 import os
 
 from aiteam.mcp.tools.toolsets import tool_registered
-from aiteam.services.notices.detectors import DetectContext, Finding, Scope
+from aiteam.services.notices.detectors import DetectContext, Finding, Scope, pending_host_introduction
 
 CATALOG_ID = "feedback_intro"
 
@@ -44,10 +44,6 @@ class FeedbackIntroDetector:
         return Scope(keys=(f"{CATALOG_ID}:{ctx.host}",))
 
     async def detect(self, ctx: DetectContext) -> list[Finding]:
-        key = f"{CATALOG_ID}:{ctx.host}"
         if not offered():
             return []
-        told = await ctx.repo.list_notice_deliveries(host=ctx.host, keys=[key])
-        if any(row.confirmed_at is not None for row in told):
-            return []
-        return [Finding(catalog_id=CATALOG_ID, key=key, host=ctx.host)]
+        return await pending_host_introduction(ctx, CATALOG_ID)

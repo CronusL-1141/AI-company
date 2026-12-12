@@ -83,6 +83,7 @@ from aiteam.types import (
     Project,
     Report,
     ScanProfile,
+    SessionLaunch,
     StageTransition,
     Task,
     TaskHorizon,
@@ -3180,6 +3181,41 @@ class CodexExecLaunchModel(OriginNodeMixin, Base):
     output_path_key: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
     output_file_key: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
     payload: Mapped[dict] = mapped_column(JSON, nullable=False)
+
+
+class SessionLaunchModel(Base):
+    """This machine's records of explicitly requested, visible sessions."""
+
+    __tablename__ = "session_launches"
+    __table_args__ = (
+        Index("ix_session_launches_created", "created_at"),
+        Index("ix_session_launches_project_created", "project_id", "created_at"),
+        Index("ix_session_launches_status_created", "status", "created_at"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    host: Mapped[str] = mapped_column(String(16), nullable=False)
+    cwd: Mapped[str] = mapped_column(Text, nullable=False)
+    project_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    prompt: Mapped[str] = mapped_column(Text, nullable=False)
+    where: Mapped[str] = mapped_column(String(16), nullable=False)
+    actual_where: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    account_dir: Mapped[str] = mapped_column(Text, nullable=False)
+    model: Mapped[str] = mapped_column(Text, nullable=False)
+    task_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    source: Mapped[str] = mapped_column(String(16), nullable=False)
+    source_name: Mapped[str] = mapped_column(Text, nullable=False)
+    source_session_id: Mapped[str] = mapped_column(String(256), nullable=False)
+    session_id: Mapped[str | None] = mapped_column(String(256), nullable=True, unique=True)
+    status: Mapped[str] = mapped_column(String(16), nullable=False)
+    reason: Mapped[str] = mapped_column(Text, nullable=False)
+    detail: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(UtcDateTime, nullable=False)
+    opened_at: Mapped[datetime | None] = mapped_column(UtcDateTime, nullable=True)
+    arrived_at: Mapped[datetime | None] = mapped_column(UtcDateTime, nullable=True)
+
+    def to_pydantic(self) -> SessionLaunch:
+        return SessionLaunch.model_validate(self, from_attributes=True)
 
 
 # ============================================================

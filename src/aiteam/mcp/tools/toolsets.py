@@ -105,6 +105,7 @@ WRITE_TOOLS: frozenset[str] = frozenset(
         # channels（channel_read_ack 走 POST 且真的写水位；channel_unread 是纯读）
         "channel_send",
         "channel_read_ack",
+        "session_launch",
         # Its request only checks (GET); the hook applies the declaration when it observes
         # the call, which changes the names other sessions reach this one by.
         "channel_identity",

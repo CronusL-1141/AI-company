@@ -23,3 +23,5 @@ description: 介绍 AI Team OS 能做什么，并按实际安装情况列出可�
 - Dashboard 与 API **同端口**，端口在 OS 数据目录的 `api_port.txt`（`aiteam paths` 可查数据目录）。
 - 跨 harness 给另一个 AI 留言走 `/os-channel`；开会走 `/os-meeting` 与技能 meeting-facilitate；
   给 OS 维护者报 bug 或提建议走 `/os-feedback`。
+- 在项目目录打开一个带第一句话的新会话，用 `session_launch` 或
+  `aiteam launch codex --prompt '请阅读项目说明'`。其他选项见 `aiteam launch --help`。

@@ -21,6 +21,7 @@ import { ModelSelect } from '@/components/shared/ModelSelect';
 import { useAvailableModels, useDefaultModel, useSetDefaultModel } from '@/api/models';
 import { LanguageContext, type LanguageMode, useT } from '@/i18n';
 import { useApiVersion } from '@/api/health';
+import { SessionLaunchCard } from '@/components/settings/SessionLaunchCard';
 import { WakePushCard } from '@/components/settings/WakePushCard';
 
 export function SettingsPage() {
@@ -217,8 +218,9 @@ export function SettingsPage() {
               </div>
             </CardContent>
           </Card>
-          <div className="mt-6">
+          <div className="mt-6 space-y-6">
             <WakePushCard />
+            <SessionLaunchCard />
           </div>
         </TabsContent>
 

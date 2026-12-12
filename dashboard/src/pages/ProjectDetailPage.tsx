@@ -3,6 +3,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Skeleton } from '@/components/ui/skeleton';
+import { SessionLaunchButton } from '@/components/session-launch/SessionLaunchButton';
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs';
 import { EcosystemSettingsPanel } from '@/components/ecosystem/EcosystemSettingsPanel';
 import {
@@ -351,9 +352,12 @@ export function ProjectDetailPage() {
       {/* Project Info */}
       <Card>
         <CardHeader>
-          <div className="flex items-center gap-3">
-            <Info className="h-5 w-5 text-muted-foreground" />
-            <CardTitle>{project.name}</CardTitle>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex min-w-0 items-center gap-3">
+              <Info className="size-5 shrink-0 text-muted-foreground" />
+              <CardTitle className="break-words">{project.name}</CardTitle>
+            </div>
+            <SessionLaunchButton key={project.id} cwd={project.root_path} />
           </div>
         </CardHeader>
         <CardContent>

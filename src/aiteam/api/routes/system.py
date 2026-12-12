@@ -368,7 +368,7 @@ async def _delayed_exit() -> None:
     inside the request task and could be swallowed by the server.
     """
     await asyncio.sleep(RESPONSE_FLUSH_SECONDS)
-    # hook 后台作业（用量记账、workflow 对账）有界收尾：hook 回执 deferred 之后写库才在
+    # 会话拉起与 hook 后台作业（用量记账、workflow 对账）共用收尾预算：hook 回执 deferred 之后写库才在
     # 后台发生，而本端点硬退、不走 lifespan 的 cleanup_dependencies，不在这里等就会丢掉
     # SessionEnd 终测与子 agent 记账。必须在 WAL checkpoint 与 os._exit 之前；上限
     # BACKGROUND_DRAIN_TIMEOUT_SECONDS 落在 os_restart_api 给旧进程的 10s 退出预算内。
@@ -377,13 +377,10 @@ async def _delayed_exit() -> None:
     # 锁库时的退出时长：0.5 + 3 + 2（exit_writes）≈ 5.5s（checkpoint 此时跳过，见下）。
     try:
         from aiteam.api import deps as _deps
-        from aiteam.api.hook_translator import BACKGROUND_DRAIN_TIMEOUT_SECONDS
 
-        translator = getattr(_deps, "_hook_translator", None)
-        if translator is not None:
-            await translator.drain(timeout=BACKGROUND_DRAIN_TIMEOUT_SECONDS, leave_leftovers=True)
+        await _deps.drain_session_jobs(leave_leftovers=True)
     except Exception:  # noqa: BLE001 - 退出路径绝不因此阻塞
-        logger.warning("Hook background drain on shutdown failed (ignored)", exc_info=True)
+        logger.warning("Session job drain on shutdown failed (ignored)", exc_info=True)
     # 退出前的两笔写库，并发、共用 exit_writes 的 2s 预算，超时就放下不等（取消切不断等锁
     # 的写，见 exit_writes 模块说明），随后 os._exit 结束它们：
     # - 请求账本（含 hook 入库计数）的未落库部分：本端点硬退、不走 lifespan 收尾，不在这里

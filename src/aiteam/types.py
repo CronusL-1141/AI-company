@@ -1383,6 +1383,7 @@ class PendingRequest(SurrogateTolerantBody):
     # from hooks older than it, and then per-context entries behave per session.
     context_gen: str = Field(default="", max_length=64)
     facts: PendingFacts = Field(default_factory=PendingFacts)
+    codex_launch: dict[str, Any] | None = None
 
 
 class PendingResponse(BaseModel):
@@ -1725,6 +1726,52 @@ def mention_target(mention: str) -> str:
     ``@@R`` mentions nobody; every reading of a mention follows the same rule.
     """
     return mention.removeprefix("@")
+
+
+# ============================================================
+# Explicit session launches (docs/session-launch-design.md)
+# ============================================================
+
+
+LaunchHost = Literal["claude_code", "codex"]
+LaunchWhere = Literal["auto", "orca", "terminal"]
+LaunchMethod = Literal["orca", "terminal", "manual"]
+LaunchStatus = Literal["preparing", "opened", "manual", "arrived", "failed", "unknown"]
+LaunchSource = Literal["claude", "codex", "local"]
+
+
+class SessionLaunch(BaseModel):
+    """One explicit request for a new, visible session on this machine."""
+
+    id: str = Field(default_factory=new_id)
+    host: LaunchHost
+    cwd: str
+    project_id: str
+    prompt: str
+    where: LaunchWhere = "auto"
+    actual_where: LaunchMethod | None = None
+    account_dir: str = ""
+    model: str = ""
+    task_id: str = ""
+    source: LaunchSource = "local"
+    source_name: str = ""
+    source_session_id: str = ""
+    session_id: str | None = None
+    status: LaunchStatus = "preparing"
+    reason: str = ""
+    detail: dict[str, Any] = Field(default_factory=dict)
+    created_at: datetime = Field(default_factory=utc_now)
+    opened_at: datetime | None = None
+    arrived_at: datetime | None = None
+
+
+class LaunchOutcome(BaseModel):
+    """The window command's observation, independent of a later hook arrival."""
+
+    status: Literal["opened", "manual", "failed", "unknown"]
+    actual_where: LaunchMethod | None = None
+    reason: str = ""
+    detail: dict[str, Any] = Field(default_factory=dict)
 
 
 # ============================================================

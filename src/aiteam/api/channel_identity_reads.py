@@ -20,6 +20,7 @@ from aiteam.api import session_presence
 from aiteam.api.channel_identity import PROBLEM_TEXT, TaskRef, name_problem, resolve_task
 from aiteam.storage.channel_identities import BASE, ChannelIdentityStore
 from aiteam.storage.repository import StorageRepository
+from aiteam.storage.session_launches import SessionLaunchStore
 from aiteam.types import ChannelPresence, ChannelSessionIdentity
 
 PENDING_NOTE = "这只是校验，没有写入。结果在你下一次开口时告诉你。"
@@ -75,6 +76,7 @@ async def roster(
     project = await repo.get_project(project_id)
     root = project.root_path if project is not None and project.root_path else ""
     titles = await _task_titles(repo, [row.task_id for row in rows if row.task_id])
+    launches = await SessionLaunchStore(repo.db_url).for_sessions(row.session_id for row in rows)
     items = [{
         "base_name": row.base_name,
         "declared_name": row.declared_name,
@@ -87,6 +89,10 @@ async def roster(
         "last_active_at": activity[row.session_id].isoformat() if row.session_id in activity else None,
         "is_you": bool(caller_session_id) and row.session_id == caller_session_id,
     } for row in rows]
+    for row, item in zip(rows, items, strict=True):
+        launch = launches.get(row.session_id)
+        if launch is not None and launch.project_id == project_id:
+            item["launch"] = {"id": launch.id, "source": launch.source, "source_name": launch.source_name}
     present = sum(1 for state in states.values() if state == ChannelPresence.PRESENT)
     return {"project_id": project_id, "project_root": root, "present": present, "items": items}
 

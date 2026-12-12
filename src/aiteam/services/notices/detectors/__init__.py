@@ -119,6 +119,15 @@ class DetectorRun:
     findings: list[Finding] | None
 
 
+async def pending_host_introduction(ctx: DetectContext, catalog_id: str) -> list[Finding]:
+    """Offer an introduction until this host has a confirmed delivery for it."""
+    key = f"{catalog_id}:{ctx.host}"
+    deliveries = await ctx.repo.list_notice_deliveries(host=ctx.host, keys=[key])
+    if any(row.confirmed_at is not None for row in deliveries):
+        return []
+    return [Finding(catalog_id=catalog_id, key=key, host=ctx.host)]
+
+
 def _registry() -> tuple[Detector, ...]:
     from aiteam.services.notices.detectors.api_version import ApiVersionDetector
     from aiteam.services.notices.detectors.asset_backup import AssetBackupDetector
@@ -133,6 +142,7 @@ def _registry() -> tuple[Detector, ...]:
     from aiteam.services.notices.detectors.project_agents import ProjectAgentsDetector
     from aiteam.services.notices.detectors.registration import RegistrationDetector
     from aiteam.services.notices.detectors.release import ReleaseDetector
+    from aiteam.services.notices.detectors.session_launch_intro import SessionLaunchIntroDetector
     from aiteam.services.notices.detectors.sync_identity import SyncIdentityDetector
     from aiteam.services.notices.detectors.wake_push import WakePushDetector
 
@@ -152,6 +162,7 @@ def _registry() -> tuple[Detector, ...]:
         FeedbackIntroDetector(),
         ProjectAgentsDetector(),
         WakePushDetector(),
+        SessionLaunchIntroDetector(),
     )
 
 

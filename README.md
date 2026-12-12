@@ -24,7 +24,7 @@ AI Team OS is a shared operating layer for **Claude Code and Codex**. Keep tasks
 [![MCP](https://img.shields.io/badge/MCP-Protocol-orange)](https://modelcontextprotocol.io)
 [![Stars](https://img.shields.io/github/stars/CronusL-1141/AI-company?style=flat)](https://github.com/CronusL-1141/AI-company)
 
-**127** MCP tools · **275** REST endpoints · **26** dashboard pages · **8** agent templates · **42** ecosystem research tools · **40** machine-checked invariants
+**128** MCP tools · **280** REST endpoints · **26** dashboard pages · **8** agent templates · **42** ecosystem research tools · **41** machine-checked invariants
 
 ---
 
@@ -68,6 +68,7 @@ Shared project records and channels connect sessions while execution stays nativ
 - **Current work and history**: fresh `busy` evidence drives the current roster; waiting, closed and stale records remain available as history. Unknown source or model information stays unknown.
 - **Project and worktree visibility**: inspect current tasks, observed context and uncommitted work before handing off or continuing a session.
 - **Cross-host messages**: use `channel_send`, `channel_read` and `channel_wait` for explicit communication. A pending wait can return new messages; it does not restart an ended Codex turn.
+- **Launch a session on demand**. In a registered project, run `aiteam launch codex --prompt "Summarize this project"` or open a new session from a project or task in the Dashboard. On macOS the OS tries Orca, then Terminal. On Linux it returns a command to run yourself. Settings shows the first message, its source and whether the session has checked in.
 - **Claude Code extensions**: installed CC hooks re-inject the session brief after compaction and support session-registry observations and background-job visibility. These injection paths are not Codex features.
 
 ### 2. Memory System v2 - Shared Direction and Task History
@@ -480,7 +481,7 @@ The 19 groups (default groups marked *):
 | Group | Tools | Group | Tools | Group | Tools |
 |---|---|---|---|---|---|
 | task * | 9 | project | 6 | links | 3 |
-| team * | 2 | agent | 6 | channels | 8 |
+| team * | 2 | agent | 6 | channels | 9 |
 | memory * | 6 | meeting | 10 | task_analysis | 2 |
 | infra * | 8 | briefing | 4 | watchdog | 1 |
 | reports * | 3 | analytics | 4 | workflows | 3 |
@@ -637,7 +638,7 @@ With the updated API and SessionStart hooks installed, Codex and Claude Code can
 ## MCP Tools
 
 <details>
-<summary>Expand to see the tool map (127 MCP tools across 20 modules)</summary>
+<summary>Expand to see the tool map (128 MCP tools across 20 modules)</summary>
 
 > The tables below are a curated selection — the full inventory lives in `src/aiteam/mcp/tools/` and is machine-counted by `scripts/check_readme_numbers.sh`.
 
@@ -710,6 +711,11 @@ See [the external execution guide](src/aiteam/data/USAGE.external-exec.md).
 | `channel_mentions` | Get unread @mentions for an agent |
 | `channel_identity` | Declare this session's channel name and task (every session also has a generated base name) |
 | `channel_who` | List the project's sessions and their channel names, present ones first |
+| `session_launch` | Start a visible Claude Code or Codex session in a registered project with a first message and its source |
+
+The agent launch switch in Settings defaults to on. Turning it off leaves the CLI and Dashboard available.
+Launches require a standalone API listening on loopback. The host may ask you to trust the folder in the window first.
+Mentions and messages never open windows. Launch history keeps the full first message.
 
 `channel_wait` keeps one MCP call pending: it subscribes before replaying the
 project/reader/sender-scoped inbox, then returns persisted message bodies on an
@@ -950,7 +956,7 @@ Claude Code can install the shipped templates as native agent definitions, inclu
 - [x] Agent template library with recommendation engine, reorganized in 2026-11 into 8 agent templates by kind of work, with project slots
 - [x] 4-layer defense rule system (37 rules) + behavioral enforcement
 - [x] Dashboard Command Center (React 19) - 26 pages including the `/workflows` swimlane, Workflow detail, the Ecosystem suite, `/usage` token attribution, `/usage/accounts` plan capacity, and Settings with model governance
-- [x] 127 MCP tools across 20 modules
+- [x] 128 MCP tools across 20 modules
 - [x] CC Workflow observability layer (auto-tracking + /workflows dashboard + workflow_list / workflow_get / workflow_reconcile)
 - [x] Knowledge layer — zero-LLM reference graph + unified 3-arm RRF search (v1.8.0)
 - [x] Claude Code model governance - transcript-based discovery and startup defaults (v1.8.1)
@@ -1002,10 +1008,10 @@ Claude Code can install the shipped templates as native agent definitions, inclu
 ```
 ai-team-os/
 ├── src/aiteam/
-│   ├── api/           - FastAPI REST endpoints (275 routes)
+│   ├── api/           - FastAPI REST endpoints (280 routes)
 │   ├── mcp/
 │   │   ├── server.py  — MCP server entry point
-│   │   └── tools/     - 20 tool modules (127 MCP tools)
+│   │   └── tools/     - 20 tool modules (128 MCP tools)
 │   │       ├── agent.py, analytics.py, assets.py, briefing.py, channels.py,
 │   │       ├── ecosystem.py, external_exec.py, feedback.py, infra.py, links.py,
 │   │       ├── meeting.py, memory.py, notices.py, project.py, reports.py,

@@ -1200,6 +1200,14 @@ $(printf '%s\n' "$I40_OUT" | head -20)" ;;
   *) warn I40 "无法判断哪些提交未推送，跳过: $I40_OUT" ;;
 esac
 
+# ── I41: 仅显式本机请求可以按固定参数开新窗口，推送、hook、对端面不能启动会话。──
+I41_OUT="$(python3 scripts/check_session_launch.py 2>&1)"
+if [ $? -eq 0 ]; then
+  ok I41 "$I41_OUT"
+else
+  fail I41 "$I41_OUT"
+fi
+
 echo
 if [ "$FAIL" -eq 1 ]; then
   echo "结论: ❌ 存在红线违规，禁止提交/发布。修复后重跑 bash scripts/check_invariants.sh"

@@ -38,6 +38,7 @@ from aiteam.api.routes.projects import router as projects_router
 from aiteam.api.routes.prompt_registry import router as prompt_registry_router
 from aiteam.api.routes.reports import router as reports_router
 from aiteam.api.routes.search import router as search_router
+from aiteam.api.routes.session_launch import router as session_launch_router
 from aiteam.api.routes.settings import router as settings_router
 from aiteam.api.routes.sync import router as sync_router
 from aiteam.api.routes.system import router as system_router
@@ -90,6 +91,7 @@ ROUTERS: tuple[APIRouter, ...] = (
     briefings_router,
     prompt_registry_router,
     settings_router,
+    session_launch_router,
     channel_identities_router,
     channel_wake_router,
     channels_router,

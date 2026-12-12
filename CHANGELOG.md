@@ -3,6 +3,17 @@
 All notable changes to AI Team OS will be documented in this file.
 Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
+## [Unreleased]
+
+### Added
+
+- Open a visible Claude Code or Codex session from a registered project or task, the CLI, local REST or the `session_launch` MCP tool. On macOS automatic selection tries Orca and then Terminal. Linux offers a manual command. Windows is unsupported. The host still handles folder trust. A separate check-in confirms that the session arrived. Local launch history includes the original message and who sent it.
+- Settings shows launch methods, recent counts and a switch for agent requests, on by default. The CLI and Dashboard remain available when you turn it off. Launches require a standalone, single-worker API listening on loopback.
+
+### Upgrade notes
+
+- Restart the API, reconnect MCP and refresh the installed Codex adapter for Codex check-ins. Hook registrations are unchanged. On a supported Mac, each host shows an introduction once if agent launches are enabled.
+
 ## [1.18.2] - 2026-12-06
 
 A **patch** release. The Dashboard's dependencies are updated: it no longer installs the shadcn CLI and the packages that come with it, and React Router and Vite move to fixed versions, so npm reports 0 vulnerabilities. The Claude Code hooks no longer block a dispatch over its model field, since which model does which work is the user's choice. The read-only profile (`AITEAM_READONLY=1`) now also leaves out five tools that write, and every MCP tool declares whether it reads or writes. A Codex sub-agent bound to a task whose memos add up to more than 64 KB gets its binding again, the report tools accept the 8-character id prefixes the task wall uses, and a failed update check now says why in `os_health_check` and works behind a SOCKS proxy. Patch because these are fixes, a dependency update and the removal of a check. What is added keeps the old behavior by default (`include_memos` defaults to the full task, a full report id works as before, and tool annotations are hints only); no notice, page or table is added, and the only database change drops an index nothing reads. **Codex hook trust is unchanged, so nothing needs approving again; after updating, restart the API and open sessions** (see Upgrade notes).

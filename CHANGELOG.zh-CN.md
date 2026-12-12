@@ -3,6 +3,17 @@
 AI Team OS 的所有重要变更均记录在此文件中。
 格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/)
 
+## [未发布]
+
+### 新增
+
+- 可从已登记的项目、任务详情、命令行、本机 REST 或 MCP 工具 `session_launch` 打开可见的 Claude Code 或 Codex 新会话。macOS 自动选择时优先用 Orca，其次用系统终端。Linux 提供手动命令，Windows 暂不支持。目录信任由宿主询问。开窗和会话报到分别记录，本机历史保留首句原文和发起方。
+- 设置页可查看开窗方式、近 24 小时计数及默认开启的 agent 拉起开关。关闭开关后命令行和 Dashboard 仍可用。拉起要求单机 API 仅监听回环地址，使用单个 worker。
+
+### 升级说明
+
+- 重启 API，重新连接 MCP，更新已安装的 Codex 适配器后才能记录 Codex 报到。Hook 注册声明不变。符合条件且开启了 agent 拉起的 Mac 上，每个宿主首次启动时各提示一次。
+
 ## [1.18.2] - 2026-12-06
 
 一个 **patch** 版本。Dashboard 的依赖做了更新：不再安装 shadcn CLI 及随它而来的包，React Router 与 Vite 升到已修复的版本，npm 报 0 个漏洞。Claude Code 的 hook 不再因为 model 字段拦截派工——哪个模型干什么活由用户自己定。只读档（`AITEAM_READONLY=1`）又剔除了 5 个会写的工具，每个 MCP 工具都声明了自己是读还是写。绑定到 memo 合计超过 64 KB 的任务的 Codex 子 agent 重新拿得到派单绑定；报告类工具接受任务墙常用的 8 位 id 前缀；新版检查失败时，`os_health_check` 会说明原因，走 SOCKS 代理也能检查。之所以定为 patch，是因为这些都是修复、依赖更新与删掉一项检查。新增的东西默认保持原行为（`include_memos` 默认返回完整任务，完整的报告 id 照旧可用，工具注解只是提示）；没有新增提示、页面或数据表，唯一的数据库改动是删掉一个没有读者的索引。**Codex hook 授信没有变，不需要重新授信；更新后请重启 API 与已打开的会话**（见升级说明）。

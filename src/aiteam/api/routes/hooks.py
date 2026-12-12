@@ -161,7 +161,7 @@ class HookEventPayload(SurrogateTolerantBody):
     tool_name: str = Field(default="", max_length=100)
     tool_input: dict = Field(default_factory=dict)
     tool_output: dict = Field(default_factory=dict)
-    cwd: str = Field(default="", max_length=500)
+    cwd: str = Field(default="", max_length=4096)
     cc_team_name: str = Field(default="", max_length=200)
 
     model_config = ConfigDict(extra="allow")

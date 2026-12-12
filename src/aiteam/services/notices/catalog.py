@@ -1240,6 +1240,20 @@ CATALOG_ENTRIES: tuple[CatalogEntry, ...] = (
             "user asks, GET /api/channels/wake-deliveries has the rows.",
         )},
     ),
+    CatalogEntry(
+        id="session_launch_intro",
+        kind=NoticeKind.STATUS, severity=NoticeSeverity.INFO,
+        hosts=frozenset({"cc", "codex"}), render_at=frozenset({"session_start"}),
+        dedup="once", clear="auto", params={}, per_host=True, yields=True,
+        start_sources=frozenset({"startup"}),
+        variants={"": _t(
+            "agent 现在可以经 AI Team OS 在 Orca 或终端里开新的会话窗口，可在设置里关闭。",
+            "Agents can now open new session windows in Orca or a terminal through AI Team OS. "
+            "You can turn this off in Settings.",
+            "开关位于 AI Team OS 设置的「允许 agent 拉起新会话」。",
+            "Users can manage agent session launching in AI Team OS Settings.",
+        )},
+    ),
 )
 
 

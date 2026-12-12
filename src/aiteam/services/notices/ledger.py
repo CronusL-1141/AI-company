@@ -42,6 +42,7 @@ from aiteam.services.notices.detectors import (
     Scope,
     run_detectors,
     selected,
+    session_launch_intro,
 )
 from aiteam.services.notices.detectors.channels import (
     ChannelMentionDetector,
@@ -527,7 +528,12 @@ async def pending(repo, req: PendingRequest, *, now: datetime | None = None, reg
         scopes.add(dir_scope(real))
     ask = delivery.Ask(req.host, session_id, req.context_gen or "", event, req.source, frozenset(scopes))
     active, _ = await repo.list_notices(statuses=OPEN_STATUSES)
-    active = [row for row in active if offered(row, readers, project_id)]
+    # An introduction carried over from startup can outlive the setting that enabled it.
+    active = [
+        row for row in active
+        if offered(row, readers, project_id)
+        and (row.catalog_id != session_launch_intro.CATALOG_ID or session_launch_intro.available())
+    ]
     picks, own_rows = await _judge(repo, req, ask, active, _memory.carry.get(memory_key, set()), now)
     chosen = await _give_within_budget(repo, req, ask, picks, own_rows, now, language)
 

@@ -25,10 +25,11 @@ from weakref import WeakValueDictionary
 from sqlalchemy.exc import IntegrityError
 
 from aiteam import ids as row_ids
-from aiteam.api import agent_context, cc_config_scope, leader_usage, workflow_ingest
+from aiteam.api import agent_context, cc_config_scope, launch_arrivals, leader_usage, workflow_ingest
 from aiteam.api.always_load import normalize_tool_name
 from aiteam.api.channel_identity_observer import ChannelIdentityObserver
 from aiteam.api.event_bus import EventBus
+from aiteam.api.project_context import registered_directory
 from aiteam.api.wake_push.observer import WakePushObserver
 from aiteam.clock import ensure_utc, utc_now
 from aiteam.services import codex_rollout_usage, token_attribution, transcript_path
@@ -207,6 +208,7 @@ BACKGROUND_DRAIN_TIMEOUT_SECONDS = 3.0
 # 末次 SubagentStop 之后也不再有它的事件，这两笔被取消就停在上一次的值。
 # backfill_token_usage.py 只写从未测量过的行（tokens_measured_at 为空）。
 _CANCELLED_JOB_RECOVERY: dict[str, str] = {
+    "launch_arrival": "the next marked prompt can bind a launch still waiting for its session",
     "leader-usage": (
         "recomputed by the session's next Stop/SessionStart/PostCompact capture; a cancelled "
         "SessionEnd capture comes back only if the session resumes, or via "
@@ -553,11 +555,18 @@ class HookTranslator:
         if self._replay() is None:
             await cc_config_scope.keep(payload.get("session_id"),
                                        cc_config_scope.folder_of_transcript(payload.get("transcript_path")))
-        # Set per-request cwd for project matching (NOT persistent — safe for multi-session)
-        self._current_event_cwd = payload.get("cwd", "")
         event_name = payload.get("hook_event_name", "")
-        if payload.get("harness") == HarnessId.CODEX:
-            observation = self._codex_observation(payload)
+        harness = _payload_harness(payload)
+        observation = self._codex_observation(payload) if harness == HarnessId.CODEX else None
+        if event_name in launch_arrivals.EVENTS and self._replay() is None:
+            launch = await launch_arrivals.observe(
+                self.repo, payload, harness=harness, observation=observation, at=self._event_time(),
+            )
+            if launch is not None and harness == HarnessId.CODEX:
+                payload = {**payload, "cwd": launch.cwd}
+        # Set per-request cwd after resolving an arriving Codex session's directory.
+        self._current_event_cwd = payload.get("cwd", "")
+        if harness == HarnessId.CODEX:
             lifecycle = {"SessionStart", "SessionEnd", "SubagentStart", "SubagentStop", "Stop"}
             if observation is None:
                 if event_name in lifecycle:
@@ -696,6 +705,44 @@ class HookTranslator:
             return observation
         except (ValueError, TypeError, KeyError):
             return None
+
+    def schedule_codex_launch_prompt(
+        self, *, session_id: str, cwd: str, metadata: dict, at: datetime,
+    ) -> None:
+        """Observe a launch from the prompt's existing notice request."""
+        payload = {
+            "hook_event_name": "UserPromptSubmit",
+            "harness": HarnessId.CODEX,
+            "session_id": session_id,
+            "cwd": cwd,
+            "launch_id": metadata.get("launch_id"),
+            "codex_observation": metadata.get("codex_observation"),
+            "codex_home_dir": metadata.get("codex_home_dir"),
+        }
+        observation = self._codex_observation(payload)
+        if observation is None:
+            return
+        # Identity work can wait for another thread or for a database writer.
+        # It must not hold up the prompt's time-limited notice response.
+        async def arrive() -> None:
+            await self._observe_codex_launch_prompt(payload, observation, at)
+
+        self._schedule(("launch_arrival", session_id), arrive)
+
+    async def _observe_codex_launch_prompt(self, payload: dict, observation: dict, at: datetime) -> None:
+        row = await launch_arrivals.observe(self.repo, payload, harness=HarnessId.CODEX, observation=observation, at=at)
+        if row is None:
+            return
+        payload["cwd"] = row.cwd
+        try:
+            # The opening telemetry may have been missed. The first matched prompt
+            # can establish the same root identity and name without another turn event.
+            async with self._codex_identity_lock:
+                actor = await self._observe_codex_actor(payload, observation)
+            if actor is not None:
+                await self._channel_identity.observe(payload, main=True, at=at)
+        except Exception as error:  # noqa: BLE001 - an arrival may not fail the prompt's notices
+            logger.warning("Could not establish launched Codex identity (%s)", type(error).__name__)
 
     async def _observe_codex_actor(self, payload: dict, observation: dict):
         """Bind exact native actors; children never take the session-Leader path."""
@@ -2836,9 +2883,15 @@ class HookTranslator:
         cwd_norm = (cwd or "").replace("\\", "/").rstrip("/").lower()
         if not cwd_norm:
             return None
+        projects = await self.repo.list_projects()
+        project, _ = await asyncio.to_thread(registered_directory, cwd, projects)
+        if project is not None:
+            return project.id
+        # A historical hook can name a removed worktree or another platform's
+        # directory. Preserve the original text match when it cannot be resolved.
         best_id: str | None = None
         best_len = -1
-        for proj in await self.repo.list_projects():
+        for proj in projects:
             rp = (proj.root_path or "").replace("\\", "/").rstrip("/").lower()
             if rp and (cwd_norm == rp or cwd_norm.startswith(rp + "/")) and len(rp) > best_len:
                 best_id = proj.id

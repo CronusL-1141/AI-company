@@ -2569,7 +2569,7 @@ def tui_env() -> str:
 
 
 def fetch_pending(host: str, event: str, source: str, payload: dict, *, reader: str = "",
-                  project_id: str = "", timeout: float) -> Pending | None:
+                  project_id: str = "", timeout: float, codex_launch: dict | None = None) -> Pending | None:
     """POST /api/notices/pending with this host's local records. None on any failure, never raises."""
     import urllib.error
     import urllib.request
@@ -2603,6 +2603,8 @@ def fetch_pending(host: str, event: str, source: str, payload: dict, *, reader: 
                 "emitted": emitted[:500],
             },
         }
+        if host == "codex" and codex_launch is not None:
+            body["codex_launch"] = codex_launch
         request = urllib.request.Request(
             f"{api_url()}/api/notices/pending",
             # ASCII escapes, not raw UTF-8: a lone surrogate (from a path, say) has no
