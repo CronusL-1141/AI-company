@@ -51,6 +51,12 @@ if _out:
         with open(_out, "w", encoding="utf-8") as stream:
             json.dump(files, stream)
     atexit.register(_aiteam_l10_dump)
+    # Hooks that end through hook_core.run_and_exit skip atexit: record before os._exit too.
+    _os_exit = os._exit
+    def _aiteam_l10_exit(status):
+        _aiteam_l10_dump()
+        _os_exit(status)
+    os._exit = _aiteam_l10_exit
 '''
 
 
