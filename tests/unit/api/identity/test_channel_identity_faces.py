@@ -16,6 +16,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from testlib import channel_framing
 
 from aiteam.api.channel_identity_reads import HELD_NOTE, NO_ROW_NOTE
 from aiteam.services.notices import identity_note
@@ -348,8 +349,12 @@ async def test_channel_and_reader_names_must_match_whole(api, method, path, body
 # =================================================================== MCP tools
 
 
-async def test_tools_reach_the_routes_and_reads_carry_the_quoted_data_note(api, monkeypatch):
-    """The tools as registered, with the HTTP hop answered by the real app."""
+async def test_tools_reach_the_routes_and_reads_carry_only_facts(api, monkeypatch):
+    """The tools as registered, with the HTTP hop answered by the real app.
+
+    Reads add nothing to what the channel holds: no note framing the content
+    (maintainer ruling 12-12, task 0897e062).
+    """
     from fastmcp import FastMCP
 
     from aiteam.mcp.tools import channels as channel_tools
@@ -380,10 +385,12 @@ async def test_tools_reach_the_routes_and_reads_carry_the_quoted_data_note(api, 
     assert named["data"]["verdict"] == "invalid"
     who = await call("channel_who", {})
     assert who["data"]["items"][0]["is_you"] is True and who["data"]["items"][0]["presence"] == "present"
-    assert "note" in who["data"]
+    assert "note" not in who["data"]
+    tools = {tool.name: tool for tool in await mcp.list_tools()}
+    assert not channel_framing(tools["channel_who"].description)
     await api.send(["leader-cc"])
     read = await call("channel_read", {"channel": "team:identity"})
-    assert read["note"] == channel_tools.CONTENT_NOTE and read["data"][0]["mentions"] == ["leader-cc"]
+    assert "note" not in read and read["data"][0]["mentions"] == ["leader-cc"]
 
 
 # ================================================================ hook entries

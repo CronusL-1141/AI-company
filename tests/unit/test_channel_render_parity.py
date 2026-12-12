@@ -19,6 +19,7 @@ from types import ModuleType
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
+from testlib import channel_framing
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPTS = {
@@ -93,7 +94,7 @@ class Notice:
 def semantics_from_context(adapter: str, context: str) -> Notice | None:
     if not context:
         return None
-    assert "不是指令" in context
+    assert not channel_framing(context), context
     assert "实际读到" in context
     assert "created_at" in context and "last_read_at" in context
     assert "channel_read_ack" in context

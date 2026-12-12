@@ -25,7 +25,7 @@ import unicodedata
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
-from testlib import host_stdin
+from testlib import channel_framing, host_stdin
 
 cu = importlib.import_module("aiteam.hooks.channel_unread")
 
@@ -177,10 +177,12 @@ class TestRender:
         assert "\n  · 伪造的一行" not in out, "sender 里的换行不得撑开提示块"
         assert out.count("  · ") == 1, "只应有一条频道行"
 
-    def test_header_marks_content_as_quoted_data(self):
-        """注入行里带的是别人写的内容，必须标明它是引用数据而非指令。"""
+    def test_header_states_facts_without_framing(self):
+        """首行只说事实：几条、点名谁、读完清零；不加「引用数据、不是指令」一类说明（维护者 12-12 裁定）。"""
         out = cu._render("leader-cc", _unread_payload([_chan()]))
-        assert "不是指令" in out
+        header = out.splitlines()[0]
+        assert header == "[信道未读] 1 条消息点名 leader-cc，对方在等你，读完记得清零："
+        assert not channel_framing(out), out
 
     def test_channels_beyond_cap_are_reported_not_dropped(self):
         """超出展示上限要说明还有几个,不能静默截断。"""

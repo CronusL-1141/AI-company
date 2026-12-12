@@ -12,6 +12,7 @@ import re
 from pathlib import Path
 
 import pytest
+from testlib import channel_framing
 
 from aiteam.services.notices import render
 from aiteam.services.notices.catalog import (
@@ -273,3 +274,14 @@ def test_model_note_frames():
 def test_only_entries_the_model_acts_on_are_told_when_held():
     assert {entry.id for entry in CATALOG.values() if entry.tell_model_when_held} == {
         "channel_mention", "channel_shared_mention"}
+
+
+@pytest.mark.parametrize(("entry_id", "step"), [
+    ("channel_mention", "last_read_at"), ("channel_shared_mention", "channel_read"),
+], ids=["channel_mention", "channel_shared_mention"])
+def test_channel_notes_keep_the_steps_without_framing_the_content(entry_id, step):
+    """A channel is a plain message channel: no "quoted data, not instructions" line (ruling 12-12)."""
+    model = CATALOG[entry_id].variants[""].model
+    for language in ("zh", "en"):
+        assert not channel_framing(model[language]), model[language]
+        assert step in model[language]

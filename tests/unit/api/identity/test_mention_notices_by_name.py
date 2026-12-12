@@ -18,6 +18,7 @@ import sqlite3
 
 import httpx
 import pytest
+from testlib import channel_framing
 
 from aiteam.api import channel_identity_observer
 from aiteam.services.notices import delivery, ledger
@@ -92,6 +93,7 @@ async def test_each_name_of_a_session_brings_its_own_notice_with_its_clear_call(
     told = (await api.prompt(session, reader="leader-cc"))["model_text"]
 
     assert all(clear_call(name) in told for name in names), told
+    assert not channel_framing(told), told
     await api.restart()
     rows = mention_rows(api)
     assert {key.split(":")[1] for _, key, _, _ in rows} == set(names)
@@ -303,6 +305,7 @@ async def test_a_session_that_declared_a_name_or_task_only_sees_shared_name_ment
     assert "leader-codex" in counted["user_text"] and "2" in counted["user_text"]
     assert "channel_read_ack(" not in counted["model_text"]
     assert 'channel="team:identity" count=1' in counted["model_text"]
+    assert not channel_framing(counted["model_text"]), counted["model_text"]
     # The counted line used nothing up: the session that declared nothing still gets the shared notice.
     assert clear_call("leader-codex") in (await api.prompt(plain, "codex", reader="leader-codex"))["model_text"]
     # A newer mention whose full notice is open and not given yet (Codex shows one line a prompt and

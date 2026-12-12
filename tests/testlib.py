@@ -196,6 +196,16 @@ class ToolCapture:
         return decorate
 
 
+# What channel outputs no longer say about the messages they carry: a channel is a plain
+# message channel (maintainer ruling 12-12, task 0897e062).
+CHANNEL_FRAMING = ("引用数据", "不是指令", "不代表用户授权", "quoted data", "not instructions")
+
+
+def channel_framing(text: str) -> list[str]:
+    """The framing phrases found in ``text``; [] when it states only the facts."""
+    return [phrase for phrase in CHANNEL_FRAMING if phrase in text]
+
+
 # The config folder, Codex home and data directory of whoever runs the tests: tests/conftest.py
 # drops them before any test, so a run inside a session behaves like one in a plain terminal.
 HOST_LOCATION_ENV = ("CLAUDE_CONFIG_DIR", "CODEX_HOME", "AITEAM_DATA_DIR")
