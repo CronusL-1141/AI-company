@@ -24,6 +24,7 @@ from aiteam.orchestrator.team_manager import TeamManager
 from aiteam.services.agent_liveness import AUTO_OFFLINE_KEY
 from aiteam.storage.connection import get_engine
 from aiteam.storage.repository import StorageRepository
+from plugin.harness.codex.hooks import hook_core
 from plugin.harness.codex.hooks.codex_observation import enrich_payload, preserve_identity
 from plugin.harness.codex.hooks.hook_core import ESSENTIAL_FIELDS, MAX_PAYLOAD_BYTES
 
@@ -108,6 +109,50 @@ async def _roster(env) -> list[dict]:
         assert response.status_code == 200, response.text
         rows.extend(response.json()["data"])
     return rows
+
+
+@pytest.mark.parametrize(
+    ("config", "sqlite_env", "state_dir"),
+    [
+        ('sqlite_home = "../shared state"', "ignored", "shared state"),
+        ('sqlite_home = "~/shared state"', "ignored", "home/shared state"),
+        (None, "  env state  ", "project/env state"),
+        ('[other]\nsqlite_home = "ignored"', "~/env state", "home/env state"),
+        (None, "  ", "account"),
+        ("sqlite_home = [", "ignored", "account"),
+        ("sqlite_home = 12", "ignored", "account"),
+        ("directory", "ignored", "account"),
+    ],
+    ids=["config-wins", "config-tilde", "env-relative", "top-level-only", "home", "bad-toml", "bad-type", "unreadable"],
+)
+async def test_hook_finds_native_metadata_in_the_selected_sqlite_home(
+    capture_api, tmp_path, monkeypatch, config, sqlite_env, state_dir,
+) -> None:
+    env = capture_api
+    account = tmp_path / "account"
+    account.mkdir()
+    project = tmp_path / "project"
+    project.mkdir()
+    monkeypatch.chdir(project)
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("CODEX_HOME", str(account))
+    monkeypatch.setenv("CODEX_SQLITE_HOME", sqlite_env)
+    config_path = account / "config.toml"
+    if config == "directory":
+        config_path.mkdir()
+    elif config is not None:
+        config_path.write_text(config, encoding="utf-8")
+    _thread(env, ROOT, model="observed-sqlite-home-model")
+    state = tmp_path / state_dir / env.state.name
+    state.parent.mkdir(parents=True, exist_ok=True)
+    env.state.rename(state)
+
+    captured = enrich_payload(_payload(env, ROOT), core=hook_core)
+    assert captured["codex_home_dir"] == str(account)
+    response = await env.client.post("/api/hooks/event", json=captured)
+    assert response.status_code == 200
+    rows = await _roster(env)
+    assert [(row["session_id"], row["model"]) for row in rows] == [(ROOT, "observed-sqlite-home-model")]
 
 
 async def test_root_metadata_round_trip_and_repeated_start_keep_one_leader(capture_api) -> None:

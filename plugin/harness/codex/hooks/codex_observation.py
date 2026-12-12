@@ -11,6 +11,11 @@ from contextlib import closing
 from pathlib import Path
 from uuid import UUID
 
+if __package__:
+    from . import hook_core
+else:
+    import hook_core
+
 ROOT_SOURCES = {"cli", "exec", "vscode"}
 MAX_SESSION_META_BYTES = 65_536
 IDENTITY_FIELDS = {
@@ -106,14 +111,16 @@ def _session_meta_observation(payload: dict) -> dict | None:
         return None
 
 
-def read_observation(payload: dict, state_path: Path | None = None) -> dict | None:
+def read_observation(payload: dict, state_path: Path | None = None, *, home: Path | None = None) -> dict | None:
     """Resolve only the exact actor and up to eight exact parent rows."""
     try:
         actor_id = _thread_id(payload.get("agent_id") or payload.get("session_id"))
         session_id = _thread_id(payload.get("session_id"))
-        path = state_path or Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex") / "state_5.sqlite"
+        if state_path is None:
+            home = home if home is not None else hook_core.codex_home(self_locate=True)
+            state_path = hook_core.codex_state_db_path(home)
         deadline = time.monotonic() + 0.075
-        with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=0.025)) as db:
+        with closing(sqlite3.connect(state_path.resolve().as_uri() + "?mode=ro", uri=True, timeout=0.025)) as db:
             db.row_factory = sqlite3.Row
             db.execute("PRAGMA query_only=ON")
             db.set_progress_handler(lambda: time.monotonic() > deadline, 1000)
@@ -176,9 +183,11 @@ def enrich_payload(payload: dict, state_path: Path | None = None, *, core=None) 
     """
     enriched = {key: value for key, value in payload.items() if key != "codex_observation"}
     enriched["harness"] = "codex"
+    home = None
     if core is not None:
-        enriched["codex_home_dir"] = str(core.codex_home(self_locate=True).absolute())
-    observation = read_observation(payload, state_path)
+        home = core.codex_home(self_locate=True).absolute()
+        enriched["codex_home_dir"] = str(home)
+    observation = read_observation(payload, state_path, home=home)
     if observation is not None:
         enriched.update({
             "codex_observation": observation,

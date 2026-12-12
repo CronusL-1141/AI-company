@@ -525,6 +525,44 @@ def codex_home(self_locate: bool = False, script: str | os.PathLike | None = Non
     return _expand(CODEX_DEFAULT_HOME)
 
 
+def _codex_sqlite_home(home: Path) -> Path:
+    try:
+        with (home / "config.toml").open("rb") as config:
+            import tomllib
+
+            directory = tomllib.load(config).get("sqlite_home")
+        if directory is not None and (not isinstance(directory, str) or "\0" in directory):
+            raise ValueError("sqlite_home must be a path string")
+    except FileNotFoundError:
+        directory = None
+    except (OSError, ValueError, RecursionError):
+        import logging
+
+        logging.getLogger(__name__).warning("Unreadable or invalid Codex SQLite configuration; using Codex home")
+        return home
+
+    if directory is None:
+        directory = os.environ.get("CODEX_SQLITE_HOME", "").strip()
+        if not directory:
+            return home
+        home = Path.cwd()
+
+    # Codex expands bare ~ and ~/ paths. A leading ~name is a literal component.
+    if directory == "~" or directory.startswith(("~/", f"~{os.sep}")):
+        return home / _expand(directory)
+    return home / directory
+
+
+def codex_state_db_path(home: Path | None = None) -> Path:
+    """State DB for the user config layer, with env and Codex home fallbacks.
+
+    Config paths are relative to the config directory. Environment paths are
+    relative to this process's cwd, as in Codex when both run in the same cwd.
+    """
+    directory = _codex_sqlite_home(home if home is not None else codex_home())
+    return Path(os.path.abspath(directory / "state_5.sqlite"))
+
+
 # The MIGRATING lock a data directory migration holds (aiteam.data_dir_migration
 # writes it): JSON {"pid", "host", "started_at"} in the directory being moved,
 # live for MIGRATION_LOCK_TTL seconds since it was taken or last refreshed (the

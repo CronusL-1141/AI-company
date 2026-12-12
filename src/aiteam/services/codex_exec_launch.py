@@ -19,6 +19,7 @@ from pydantic import ValidationError
 from sqlalchemy import bindparam, func, select, text
 from sqlalchemy.engine import make_url
 
+from aiteam.paths import codex_state_db_path
 from aiteam.services.codex_exec_launch_parser import classify_bash_launches
 from aiteam.services.codex_rollout_usage import resolve_codex_home
 from aiteam.services.codex_usage_journal import parse_usage_time, source_namespace
@@ -48,8 +49,9 @@ def _native_thread_start(home: Path, thread_id: str) -> datetime | None:
     try:
         if str(UUID(thread_id)) != thread_id:
             return None
+        state_uri = codex_state_db_path(home).as_uri() + "?mode=ro"
         deadline = time.monotonic() + 0.075
-        with sqlite3.connect((home / "state_5.sqlite").absolute().as_uri() + "?mode=ro", uri=True, timeout=0.025) as db:
+        with sqlite3.connect(state_uri, uri=True, timeout=0.025) as db:
             db.execute("PRAGMA query_only=ON")
             db.set_progress_handler(lambda: time.monotonic() > deadline, 1000)
             row = db.execute("SELECT rollout_path FROM threads WHERE id=? LIMIT 1", (thread_id,)).fetchone()
@@ -306,8 +308,9 @@ async def reconcile_output_launches(db_url: str, *, codex_home: Path | None = No
 def _recent_thread_ids(home: Path, since: datetime) -> list[str] | None:
     """Only prune by an indexed native update boundary; it does not assign tier."""
     try:
+        state_uri = codex_state_db_path(home).as_uri() + "?mode=ro"
         deadline = time.monotonic() + 0.1
-        with sqlite3.connect((home / "state_5.sqlite").absolute().as_uri() + "?mode=ro", uri=True, timeout=0.025) as db:
+        with sqlite3.connect(state_uri, uri=True, timeout=0.025) as db:
             db.execute("PRAGMA query_only=ON")
             db.set_progress_handler(lambda: time.monotonic() > deadline, 1000)
             columns = {row[1]: row[2] for row in db.execute("PRAGMA table_info(threads)")}

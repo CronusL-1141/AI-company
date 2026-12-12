@@ -46,6 +46,7 @@ async def context(tmp_path, monkeypatch):
     home = tmp_path / ".codex"
     home.mkdir()
     monkeypatch.setenv("CODEX_HOME", str(home))
+    monkeypatch.delenv("CODEX_SQLITE_HOME", raising=False)
     monkeypatch.setattr(service.Path, "home", lambda: tmp_path)
     db_url = f"sqlite+aiosqlite:///{tmp_path / 'os.sqlite'}"
     repo = StorageRepository(db_url=db_url)
@@ -54,14 +55,25 @@ async def context(tmp_path, monkeypatch):
     await engine_pool.get_engine(db_url).dispose()
 
 
-def native(home: Path, thread: str, at=START + timedelta(seconds=1), *, parent=None):
+@pytest.fixture(params=[False, True], ids=["default-state", "configured-state"])
+def sqlite_home(context, request, tmp_path):
+    _, home, _ = context
+    if not request.param:
+        return home
+    state_dir = tmp_path / "separate state"
+    state_dir.mkdir()
+    (home / "config.toml").write_text('sqlite_home = "../separate state"\n', encoding="utf-8")
+    return state_dir
+
+
+def native(home: Path, thread: str, at=START + timedelta(seconds=1), *, parent=None, sqlite_home=None):
     (home / "sessions").mkdir(exist_ok=True)
     rollout = home / "sessions" / f"{thread}.jsonl"
     payload = {"id": thread, "source": "exec", "model_provider": "openai"}
     if parent:
         payload["forked_from_id"] = parent
     rollout.write_text(json.dumps({"type": "session_meta", "timestamp": at.isoformat(), "payload": payload}) + "\n")
-    with sqlite3.connect(home / "state_5.sqlite") as db:
+    with sqlite3.connect((sqlite_home or home) / "state_5.sqlite") as db:
         db.execute("CREATE TABLE IF NOT EXISTS threads (id TEXT PRIMARY KEY, rollout_path TEXT)")
         db.execute("INSERT INTO threads(id,rollout_path) VALUES (?,?)", (thread, str(rollout)))
 
@@ -154,7 +166,7 @@ def test_unsupported_shell_does_not_claim_binding(command, reason):
     assert classify_bash_launches(command)[0].binding_reason == reason
 
 
-async def test_pre_is_only_intent_post_native_identity_and_reopen(context):
+async def test_pre_is_only_intent_post_native_identity_and_reopen(context, sqlite_home):
     db_url, home, _ = context
     thread = str(uuid4())
     command = "codex exec --json -c service_tier=fast PRIVATE-PROMPT"
@@ -162,7 +174,7 @@ async def test_pre_is_only_intent_post_native_identity_and_reopen(context):
     store = CodexExecLaunchRepository(db_url)
     items, total = await store.list(project_id="project-one")
     assert total == 1 and items[0].state == "planned" and items[0].thread_id is None
-    native(home, thread)
+    native(home, thread, sqlite_home=sqlite_home)
     stdout = json.dumps({"type": "thread.started", "thread_id": thread}) + "\n"
     await service.observe_cc_bash_launch(
         db_url, event(command, "PostToolUse", stdout=stdout), at=START + timedelta(seconds=2), project_id="project-one"
@@ -289,7 +301,7 @@ async def test_offline_spool_is_read_without_creating_or_losing_requested_eviden
         assert db.execute("SELECT COUNT(*) FROM external_exec_invocations").fetchone()[0] == 1
 
 
-async def test_many_old_background_bindings_do_not_hide_current_native_thread(context):
+async def test_many_old_background_bindings_do_not_hide_current_native_thread(context, sqlite_home):
     db_url, home, _ = context
     old_start = START - timedelta(hours=1)
     values = []
@@ -310,15 +322,15 @@ async def test_many_old_background_bindings_do_not_hide_current_native_thread(co
                 started_at=old_start,
             )
         )
-    with sqlite3.connect(home / "state_5.sqlite") as db:
+    with sqlite3.connect(sqlite_home / "state_5.sqlite") as db:
         db.execute("CREATE TABLE threads(id TEXT PRIMARY KEY,rollout_path TEXT,updated_at INTEGER)")
         db.execute("CREATE INDEX idx_threads_updated_at ON threads(updated_at,id)")
         db.executemany(
             "INSERT INTO threads VALUES (?,NULL,?)", [(value.thread_id, int(old_start.timestamp())) for value in values]
         )
     current_thread = str(uuid4())
-    native(home, current_thread)
-    with sqlite3.connect(home / "state_5.sqlite") as db:
+    native(home, current_thread, sqlite_home=sqlite_home)
+    with sqlite3.connect(sqlite_home / "state_5.sqlite") as db:
         db.execute("UPDATE threads SET updated_at=? WHERE id=?", (int(START.timestamp()), current_thread))
     current = CodexExecLaunchObservation(
         launch_id=hashlib.sha256(b"current").hexdigest(),
