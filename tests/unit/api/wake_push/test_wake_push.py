@@ -310,7 +310,7 @@ async def test_a_message_without_project_and_a_source_check(wake, transports):
     assert transports[CC].delivered == []
 
 
-# -- merging and the budget --------------------------------------------------------------
+# -- merging and the fan-out cap ---------------------------------------------------------
 
 
 async def test_pushed_and_unread_waits_for_a_read_or_thirty_minutes(wake, monkeypatch):
@@ -344,13 +344,15 @@ async def test_a_wait_in_flight_holds_pushes_until_it_ends(wake, monkeypatch):
     assert until is not None and str(started + timedelta(minutes=9)) < until < str(started + timedelta(minutes=11))
 
 
-async def test_the_budget_counts_failed_attempts_and_a_message_reaches_four(wake, transports):
+async def test_a_session_has_no_attempt_budget_and_a_message_reaches_four(wake, transports):
+    """Eight mentions of one session on eight channels in a row, each attempt failing: all reach the transport."""
     cc, cc_name, thread, _ = await _pair(wake)
     transports[CC].result = TransportResult(WakeStage.FAILED, WakeReason.TIMEOUT, detail="no answer in 15 s")
-    for index in range(7):
-        await wake.send_as("codex", thread, [cc_name], channel=f"team:budget{index}")
+    for index in range(8):
+        await wake.send_as("codex", thread, [cc_name], channel=f"team:burst{index}")
     outcomes = [(row["stage"], row["reason"], row["detail"]) for row in wake.rows()]
-    assert outcomes == [("failed", "timeout", "no answer in 15 s")] * 6 + [("skipped", "attempt_cap", "")]
+    assert outcomes == [("failed", "timeout", "no answer in 15 s")] * 8
+    assert len(transports[CC].delivered) == 8
 
     transports[CC].result = TransportResult(WakeStage.WRITTEN)
     names = [await wake.cc_session(cc_session(f"f{index}0{index}")) for index in range(5)]

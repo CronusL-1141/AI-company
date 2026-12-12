@@ -2,7 +2,7 @@
 
 Read only, summary fields only (never a message's text). Someone reports "it did not
 arrive": look the message up by id, or the target session by id, and the row's stage
-and reason say what happened (``no_holder``, ``ambiguous``, ``budget``, ``failed``
+and reason say what happened (``no_holder``, ``ambiguous``, ``awaiting_read``, ``failed``
 with ``timeout``...). A stage is shown as read: a write or an attempt left without
 news reads ``unknown`` (aiteam.api.wake_push.status).
 

@@ -1783,7 +1783,6 @@ class WakeReason(enum.StrEnum):
     AWAITING_READ = "awaiting_read"  # pushed to that session on that channel, not read since
     WAIT_IN_FLIGHT = "wait_in_flight"  # the session is waiting on that channel already
     ALREADY_READ = "already_read"  # nothing left unread for the mentioned name there
-    ATTEMPT_CAP = "attempt_cap"  # the session had its attempts for the window
     FANOUT_CAP = "fanout_cap"  # the message reached its number of sessions
     THREAD_PENDING = "thread_pending"  # Codex: a push written to the thread has seen no turn since
     SWITCHED_OFF = "switched_off"  # the target's switch went off between decision and transport

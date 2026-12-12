@@ -213,7 +213,7 @@ def test_push_code_violations_fail(tmp_path, path, line, expected):
 
 
 @pytest.mark.parametrize(("path", "old", "new", "expected"), [
-    (POLICY, "BUDGET_ATTEMPTS = 6", "BUDGET_ATTEMPTS = 11", "BUDGET_ATTEMPTS = 11"),
+    (POLICY, "FANOUT_CAP = 4", "FANOUT_CAP = 5", "FANOUT_CAP = 5，应在 (0, 4] 之内"),
     (POLICY, "FANOUT_CAP = 4", "FANOUT_CAP = 2 + 2", "FANOUT_CAP 不是数字字面量"),
     (SWITCHES, "CC_ENABLED_DEFAULT = True", "CC_ENABLED_DEFAULT = bool(1)", "CC_ENABLED_DEFAULT 不是模块级布尔字面量"),
     (ENTRY, '    """Push the mentions of a stored message to the sessions they name, in the background."""\n'
@@ -226,7 +226,7 @@ def test_push_code_violations_fail(tmp_path, path, line, expected):
             "    if not live_for(item.target.harness):\n",
      '    """Read the switch and the source\'s check again, then call the transport once."""\n'
      "    if not item.target.harness:\n", "传输调用之前没有再查一次开关"),
-], ids=["budget-cap", "not-literal", "default-not-literal", "entry-check-first", "observer-check-first",
+], ids=["fanout-over", "not-literal", "default-not-literal", "entry-check-first", "observer-check-first",
         "recheck-before-transport"])
 def test_push_code_rules_are_held(tmp_path, path, old, new, expected):
     tree = _tree(tmp_path)

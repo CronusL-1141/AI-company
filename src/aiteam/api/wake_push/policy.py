@@ -1,4 +1,4 @@
-"""Whether a chosen target is pushed now: merging and the budget (design sections 6.1, 6.2).
+"""Whether a chosen target is pushed now: merging and the fan-out cap (design sections 6.1, 6.2).
 
 For a target session S and channel C, in this order:
 
@@ -8,12 +8,10 @@ For a target session S and channel C, in this order:
 * ``awaiting_read``: S was attempted on C less than MERGE_MINUTES ago and has not
   read C since (channel_read, channel_wait or channel_read_ack completed);
 * ``wait_in_flight``: S has a channel_wait on C that has not reached its deadline;
-* ``attempt_cap``: S had BUDGET_ATTEMPTS attempts in the last BUDGET_WINDOW_MINUTES,
-  every channel counted;
 * ``fanout_cap``: the message already has FANOUT_CAP targets.
 
 The entry runs this and the reservation under one process lock, so two messages
-never pass the same limit together. Whether anything is left unread
+never both get past the merging for one session. Whether anything is left unread
 (``already_read``) is the entry's to ask, as it needs the count for the template.
 """
 
@@ -26,8 +24,6 @@ from aiteam.storage.wake_push import WakePushStore
 from aiteam.types import HarnessId, WakeReason
 
 MERGE_MINUTES = 30
-BUDGET_ATTEMPTS = 6
-BUDGET_WINDOW_MINUTES = 10
 FANOUT_CAP = 4
 # A channel_wait in flight lasts timeout_seconds + 4 x io_timeout_seconds + 5 from its
 # start; with arguments missing or out of channel_wait's own ranges, this long.
@@ -64,8 +60,6 @@ async def held_back(store: WakePushStore, target: Target, channel: str, now: dat
         return WakeReason.AWAITING_READ
     if binding is not None and binding.wait_until is not None and binding.wait_until > now:
         return WakeReason.WAIT_IN_FLIGHT
-    if await store.attempts_since(session_id, now - timedelta(minutes=BUDGET_WINDOW_MINUTES)) >= BUDGET_ATTEMPTS:
-        return WakeReason.ATTEMPT_CAP
     if targets_so_far >= FANOUT_CAP:
         return WakeReason.FANOUT_CAP
     return None

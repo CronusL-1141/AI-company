@@ -234,7 +234,6 @@ PUSH_CAPS = {
     "WRITE_BUDGET_S": 3,  # Claude Code transport: connect plus write (design: 2)
     "QUEUE_TIMEOUT_SECONDS": 20,  # Codex transport: one codex queue (design: 15)
     "TAKEOVER_WINDOW_HOURS": 24,  # how long a send keeps the conversation (design: 12)
-    "BUDGET_ATTEMPTS": 10,  # attempts at one session per budget window (design: 6)
     "FANOUT_CAP": 4,  # sessions one message pushes to
     "MERGE_MINUTES": 60,  # an unread push holds the next one this long (design: 30)
     "WAIT_FALLBACK_MINUTES": 15,  # a channel_wait in flight without readable arguments (design: 10)

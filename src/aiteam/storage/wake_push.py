@@ -4,11 +4,11 @@
   (taking the conversation over), the latest read and a channel_wait in flight;
 * ``channel_wake_deliveries``: the ledger, one row per mention of a message.
 
-The rules (who is addressed, what is merged, what the budget allows) live in
+The rules (who is addressed, what is merged or held back) live in
 ``aiteam.api.wake_push``; this module reads rows and runs the writes those rules
-decide. A row counts as an attempt (merging and the budget) from its reservation
-on, whatever the transport made of it, unless nothing was sent after all (stage
-``skipped``: the switch went off before the transport, or the transport refused).
+decide. A row counts as an attempt (merging) from its reservation on, whatever
+the transport made of it, unless nothing was sent after all (stage ``skipped``:
+the switch went off before the transport, or the transport refused).
 
 Nothing here touches read watermarks (machine check I26, item 7).
 """
@@ -160,14 +160,6 @@ class WakePushStore:
                 stage=stage.value, reason=reason, detail=detail[:DETAIL_MAX_CHARS],
                 transport_at=at if stage != WakeStage.SKIPPED else None,
             ))
-
-    async def attempts_since(self, session_id: str, since: datetime) -> int:
-        """Attempts at the session since a time (every channel)."""
-        query = select(func.count()).select_from(_ROW).where(
-            _ROW.target_session_id == session_id, _ROW.reserved_at >= since, _COUNTED,
-        )
-        async with get_session(self._db_url) as session:
-            return int((await session.execute(query)).scalar_one())
 
     async def last_attempt(self, session_id: str, project_id: str, channel: str) -> datetime | None:
         """When the session was last attempted on the channel."""

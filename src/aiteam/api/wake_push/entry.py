@@ -12,7 +12,7 @@ The job, per mention (deduplicated by what it names): the message's project
 (``no_project``), addressing (aiteam.api.wake_push.addressing), whether the
 target can be reached at all (the transport's ``unreachable``), whether anything
 is left unread for the mentioned name on the channel (``already_read``); then,
-under one process lock, merging and the budget (aiteam.api.wake_push.policy) and
+under one process lock, merging and the fan-out cap (aiteam.api.wake_push.policy) and
 the reservation of the row (``attempted``). Outside the lock, each reserved row
 reads the switch again (``switched_off``) and asks the source's own check, if its
 caller registered one (``SOURCE_CHECKS``), before the transport is called once:
