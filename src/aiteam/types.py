@@ -2397,6 +2397,53 @@ class TeamStatusSummary(BaseModel):
     total_tasks: int = 0
 
 
+class DashboardAgent(BaseModel):
+    """Member fields used by the Dashboard and Agent Live pages.
+
+    The optional context size, window and percentage use the ctx_watermark metric.
+    """
+
+    id: str
+    team_id: str
+    name: str
+    role: str
+    status: AgentStatus
+    origin_node: str
+    session_id: str | None
+    harness: HarnessId | None
+    last_active_at: datetime | None
+    current_task: str | None
+    ctx_pct: float | None
+    ctx_tokens: int | None
+    ctx_window: int | None
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def ctx_tier(self) -> str | None:
+        """Reuse tier of ctx_tokens (``ctx_tier_of``); output only."""
+        return ctx_tier_of(self.ctx_tokens)
+
+
+class LiveAgentTeam(BaseModel):
+    """An active team's members for Agent Live."""
+
+    id: str
+    name: str
+    agents: list[DashboardAgent] = Field(default_factory=list)
+
+
+class DashboardTeamSummary(LiveAgentTeam):
+    """One team's contribution to Dashboard counts and cards."""
+
+    project_id: str | None
+    status: TeamStatus
+    origin_node: str
+    agent_count: int
+    hook_agent_count: int
+    active_task_count: int
+    completed_task_count: int
+
+
 # ============================================================
 # Independent API-equivalent pricing types
 # ============================================================

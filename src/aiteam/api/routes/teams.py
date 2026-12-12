@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 
@@ -16,13 +16,26 @@ from aiteam.api.schemas import (
 from aiteam.clock import utc_now
 from aiteam.loop.failure_alchemy import FailureAlchemist
 from aiteam.orchestrator.team_manager import TeamManager
+from aiteam.storage.dashboard_teams import dashboard_summary, live_agents
 from aiteam.storage.repository import StorageRepository
 from aiteam.sync.surface import route_surface
-from aiteam.types import AgentStatus, RouteSurface, TaskStatus, Team, TeamStatusSummary
+from aiteam.types import (
+    AgentStatus,
+    DashboardTeamSummary,
+    LiveAgentTeam,
+    RouteSurface,
+    TaskStatus,
+    Team,
+    TeamStatusSummary,
+)
 
 router = APIRouter(prefix="/api/teams", tags=["teams"])
 # Sync face of these routes (aiteam.sync.surface): Teams belong to the node their session runs on.
 ROUTE_SURFACE = RouteSurface.session()
+
+TeamOrigin = Annotated[
+    str | None, Query(max_length=64, description="Only teams of this node; empty: not recorded"),
+]
 
 
 def _resolve_cc_pids(teams: list[Team]) -> list[Team]:
@@ -68,12 +81,35 @@ def _resolve_cc_pids(teams: list[Team]) -> list[Team]:
 
 @router.get("", response_model=APIListResponse[Team])
 async def list_teams(
-    origin: str | None = Query(None, max_length=64, description="Only teams of this node; empty: not recorded"),
+    origin: TeamOrigin = None,
     repo: StorageRepository = Depends(get_scoped_repository),
 ) -> APIListResponse[Team]:
     """List all teams (``origin``: the node whose session they belong to, multi-host sync)."""
     teams = _resolve_cc_pids(await repo.list_teams(origins=None if origin is None else (origin,)))
     return APIListResponse(data=teams, total=len(teams))
+
+
+@router.get("/dashboard/summary", response_model=APIResponse[list[DashboardTeamSummary]])
+async def get_dashboard_summary(
+    origin: TeamOrigin = None,
+    repo: StorageRepository = Depends(get_scoped_repository),
+) -> APIResponse[list[DashboardTeamSummary]]:
+    """Read the team counts and card members for the Dashboard overview."""
+    summaries = await dashboard_summary(repo.db_url, origin=origin, project_scope=repo._project_scope)
+    return APIResponse(data=summaries)
+
+
+@router.get("/dashboard/live-agents", response_model=APIResponse[list[LiveAgentTeam]])
+async def get_live_agents(
+    origin: TeamOrigin = None,
+    project_id: str | None = None,
+    repo: StorageRepository = Depends(get_scoped_repository),
+) -> APIResponse[list[LiveAgentTeam]]:
+    """Read members of active teams for the Agent Live page."""
+    teams = await live_agents(
+        repo.db_url, origin=origin, project_scope=repo._project_scope, project_id=project_id,
+    )
+    return APIResponse(data=teams)
 
 
 # NOTE: POST /api/teams retired 2026-07-27 together with the `team_create` MCP tool.

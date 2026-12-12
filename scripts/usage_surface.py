@@ -725,6 +725,15 @@ PY_SURFACES: tuple[PySurface, ...] = (
         },
     ),
     PySurface(
+        model="DashboardAgent",
+        kind="row",
+        fields={
+            "ctx_tokens": FieldSpec("token", metric="ctx_watermark"),
+            "ctx_window": FieldSpec("token", metric="ctx_watermark"),
+            "ctx_pct": FieldSpec("percent", metric="ctx_watermark"),
+        },
+    ),
+    PySurface(
         model="PlanUsageSnapshot",
         kind="row",
         fields={
@@ -911,6 +920,7 @@ FRONTEND_SURFACES: tuple[str, ...] = (
     "dashboard/src/components/usage/ExternalExecPanel.tsx",
     "dashboard/src/api/planUsage.ts",
     "dashboard/src/api/projects.ts",
+    "dashboard/src/api/teamOverview.ts",
     # 阶段 5：/usage 页的取数层与四个呈现组件。四层用量只出现在这几个文件里，
     # 且每一处都与分母同屏（I13 的前端臂逐文件核对）。
     "dashboard/src/api/usage.ts",

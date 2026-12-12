@@ -234,14 +234,6 @@ export interface APIListResponse<T> {
   message: string;
 }
 
-export interface TeamStatus {
-  team: Team;
-  agents: Agent[];
-  active_tasks: Task[];
-  completed_tasks: number;
-  total_tasks: number;
-}
-
 export interface Meeting {
   id: string;
   team_id: string;

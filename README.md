@@ -24,7 +24,7 @@ AI Team OS is a shared operating layer for **Claude Code and Codex**. Keep tasks
 [![MCP](https://img.shields.io/badge/MCP-Protocol-orange)](https://modelcontextprotocol.io)
 [![Stars](https://img.shields.io/github/stars/CronusL-1141/AI-company?style=flat)](https://github.com/CronusL-1141/AI-company)
 
-**127** MCP tools · **273** REST endpoints · **26** dashboard pages · **8** agent templates · **42** ecosystem research tools · **40** machine-checked invariants
+**127** MCP tools · **275** REST endpoints · **26** dashboard pages · **8** agent templates · **42** ecosystem research tools · **40** machine-checked invariants
 
 ---
 
@@ -178,6 +178,8 @@ Trace the observations and records behind the Dashboard:
 - **Decision Cockpit**: event stream + decision timeline + intent inspection — every decision has a traceable record
 - **Activity Tracking**: observed agent status, current work and retained history, with explicit unknown values when evidence is missing
 - **What-If Analyzer**: compare multiple approaches before committing, with path simulation and recommendations
+
+Dashboard team reads use `GET /api/teams/dashboard/summary` for counts and cards and `GET /api/teams/dashboard/live-agents` for members of active teams. Both accept `origin` to select a node, with `origin=` selecting teams whose node was not recorded. Agent Live also accepts `project_id`.
 
 ### 13. Safety & Behavioral Enforcement
 
@@ -1000,7 +1002,7 @@ Claude Code can install the shipped templates as native agent definitions, inclu
 ```
 ai-team-os/
 ├── src/aiteam/
-│   ├── api/           - FastAPI REST endpoints (273 routes)
+│   ├── api/           - FastAPI REST endpoints (275 routes)
 │   ├── mcp/
 │   │   ├── server.py  — MCP server entry point
 │   │   └── tools/     - 20 tool modules (127 MCP tools)

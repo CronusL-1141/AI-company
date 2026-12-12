@@ -16,18 +16,35 @@ const team = (id, projectId = 'project-one') => ({ id, name: id, description: ''
 const agent = (id, teamId, extra = {}) => ({ id, team_id: teamId, name: id, role: 'worker',
   status: 'busy', model: '', system_prompt: '', config: {}, created_at: '2026-09-10T10:00:00Z',
   last_active_at: new Date().toISOString(), ...extra });
-const status = (owner, agents, activeTasks = []) => ({ team: owner, agents,
-  active_tasks: activeTasks, completed_tasks: 0, pending_meetings: 0 });
+const summaryTeam = ({ id, name, project_id, status, origin_node = '' }, agents, counts = {}) => ({
+  id, name, project_id, status, origin_node, agents, agent_count: agents.length,
+  hook_agent_count: 0, active_task_count: 0, completed_task_count: 0, ...counts,
+});
+
+const wireMember = ({
+  id, team_id, name, role, status, origin_node = '', session_id = null, harness = null,
+  last_active_at, current_task = null, ctx_pct = null, ctx_tokens = null, ctx_window = null,
+  ctx_tier = null,
+}) => ({
+  id, team_id, name, role, status, origin_node, session_id, harness, last_active_at, current_task,
+  ctx_pct, ctx_tokens, ctx_window, ctx_tier,
+});
+
+const TEAM_BATCHES = {
+  DashboardPage: ['team-dashboard-summary', '/api/teams/dashboard/summary'],
+  AgentLivePage: ['team-live-agents', '/api/teams/dashboard/live-agents'],
+};
 const overview = (count, agents = 1) => ({ total_activities: count, total_agents: agents,
   active_agents: agents, tool_distribution: [{ tool_name: 'Bash', count }],
   agent_productivity: [] });
 
 function harness(options = {}) {
   const teams = options.teams ?? [team('team-one'), team('team-two')];
-  const statuses = options.statuses ?? {
-    'team-one': status(teams[0], [agent('one', 'team-one')]),
-    'team-two': status(teams[1], [agent('two', 'team-two'), agent('three', 'team-two')]),
-  };
+  const summaries = options.summaries ?? [
+    summaryTeam(teams[0], [agent('one', 'team-one')]),
+    summaryTeam(teams[1], [agent('two', 'team-two'), agent('three', 'team-two')]),
+  ];
+  const batchData = new Map();
   const overviews = options.overviews ?? { 'team-one': overview(10), 'team-two': overview(20, 2) };
   const queries = [];
   const apiCalls = [];
@@ -43,11 +60,10 @@ function harness(options = {}) {
   const hooks = {
     useQuery: (query) => {
       queries.push(query);
-      return options.queryResult?.(query) ?? snapshot(options.queryData);
+      return options.queryResult?.(query) ?? snapshot(batchData.get(query.queryKey[0]) ?? options.queryData);
     },
     useQueries: ({ queries: items }) => items.map((query) => {
       queries.push(query);
-      if (query.queryKey.at(-1) === 'status') return snapshot({ success: true, data: statuses[query.queryKey[1]] });
       if (query.queryKey.includes('task-wall')) return snapshot({ stats: { total: 0, completed_count: 0 } });
       return options.queryResult?.(query) ?? snapshot({ data: [] });
     }),
@@ -65,6 +81,22 @@ function harness(options = {}) {
     '@/api/client': { apiFetch: async (url) => {
       apiCalls.push(url);
       if (options.apiFetch) return options.apiFetch(url);
+      const { pathname, searchParams } = new URL(url, 'http://test.invalid');
+      const origin = searchParams.get('origin');
+      const teamsFromOrigin = summaries.filter((team) => origin === null || team.origin_node === origin);
+      if (pathname === TEAM_BATCHES.DashboardPage[1]) {
+        return { success: true, data: teamsFromOrigin.map((team) => ({
+          ...team, agents: team.agents.map(wireMember),
+        })) };
+      }
+      if (pathname === TEAM_BATCHES.AgentLivePage[1]) {
+        const projectId = searchParams.get('project_id');
+        const active = teamsFromOrigin.filter((team) => team.status === 'active' &&
+          (projectId === null || team.project_id === projectId));
+        return { success: true, data: active.map(({ id, name, agents }) => ({
+          id, name, agents: agents.map(wireMember),
+        })) };
+      }
       throw new Error('No test response for ' + url);
     } },
     '@/api/teams': { useTeams: () => snapshot({ data: teams }, options.teamsError) },
@@ -112,13 +144,29 @@ function harness(options = {}) {
     return module.exports;
   }
   translations = load('i18n/zh.ts').zh;
-  return { load, queries, apiCalls, teams, statuses, overviews, t: translations,
-    render: (path, component) => renderToStaticMarkup(React.createElement(load(path)[component])) };
+  function render(path, component) {
+    stateIndex = 0;
+    return renderToStaticMarkup(React.createElement(load(path)[component]));
+  }
+  async function renderTeamBatch(component) {
+    const path = `pages/${component}.tsx`;
+    const [key, endpoint] = TEAM_BATCHES[component];
+    const from = queries.length;
+    render(path, component);
+    const query = queries.slice(from).find(({ queryKey }) => queryKey[0] === key);
+    assert.ok(query, `Missing batch query ${key}`);
+    const before = apiCalls.length;
+    const payload = await query.queryFn({ signal: new AbortController().signal });
+    assert.deepEqual(apiCalls.slice(before).map((url) => new URL(url, 'http://test.invalid').pathname), [endpoint]);
+    batchData.set(key, payload);
+    return render(path, component);
+  }
+  return { load, queries, apiCalls, t: translations, render, renderTeamBatch };
 }
 
-test('project cards aggregate agents from every team in the same project', () => {
+test('project cards aggregate agents from every team in the same project', async () => {
   const h = harness();
-  const html = h.render('pages/DashboardPage.tsx', 'DashboardPage');
+  const html = await h.renderTeamBatch('DashboardPage');
   assert.ok(html.includes(h.t.dashboard.agentsWorking(3)), html);
 });
 
@@ -130,16 +178,35 @@ test('analytics all-team headline does not use only the first team', () => {
   assert.match(activities, />30<\/div>/);
 });
 
-test('project grouping never mixes another project into the card', () => {
+test('project grouping never mixes another project into the card', async () => {
   const teams = [team('team-one'), team('team-two'), team('foreign', 'project-other')];
-  const h = harness({ teams, statuses: {
-    'team-one': status(teams[0], [agent('one', 'team-one')]),
-    'team-two': status(teams[1], [agent('two', 'team-two')]),
-    foreign: status(teams[2], [agent('foreign', 'foreign')]),
-  } });
-  const html = h.render('pages/DashboardPage.tsx', 'DashboardPage');
+  const h = harness({ teams, summaries: [
+    summaryTeam(teams[0], [agent('one', 'team-one')]),
+    summaryTeam(teams[1], [agent('two', 'team-two')]),
+    summaryTeam(teams[2], [agent('foreign', 'foreign')]),
+  ] });
+  const html = await h.renderTeamBatch('DashboardPage');
   assert.ok(html.includes(h.t.dashboard.agentsWorking(2)));
   assert.ok(!html.includes(h.t.dashboard.agentsWorking(3)));
+});
+
+test('home keeps its three counts while the summary waits for a newly listed team', async () => {
+  const existing = team('team-one');
+  const teams = [existing, team('newly-listed')];
+  const h = harness({ teams, summaries: [
+    summaryTeam(existing, [agent('one', existing.id)], { active_task_count: 2, completed_task_count: 4 }),
+  ] });
+  const html = await h.renderTeamBatch('DashboardPage');
+  const cards = html.match(/<section\b[\s\S]*?<\/section>/g) ?? [];
+  for (const [label, count] of [
+    [h.t.dashboard.agentCount, 1],
+    [h.t.dashboard.activeTasks, 2],
+    [h.t.dashboard.completedTasks, 4],
+  ]) {
+    const card = cards.find((section) => section.includes(label));
+    assert.ok(card, label);
+    assert.match(card, new RegExp(`class="text-2xl font-bold">${count}</p>`));
+  }
 });
 
 test('analytics queries send identical project/team scope for headline and charts', async () => {
@@ -216,15 +283,15 @@ test('leader provenance uses harness enum and native member names are not replac
   }
 });
 
-test('AgentLive current area contains only busy agents grouped under their team', () => {
+test('AgentLive current area contains only busy agents grouped under their team', async () => {
   const teams = [team('root-team')];
-  const h = harness({ teams, statuses: { 'root-team': status(teams[0], [
+  const h = harness({ teams, summaries: [summaryTeam(teams[0], [
     agent('root', 'root-team', { role: 'leader', harness: 'codex', name: 'Main root' }),
     agent('child', 'root-team', { harness: 'codex', name: 'Sagan', role: 'reviewer', current_task: 'Review task' }),
     agent('waiting', 'root-team', { name: 'WAITING_SHOULD_NOT_RENDER', status: 'waiting' }),
     agent('closed', 'root-team', { name: 'OFFLINE_SHOULD_NOT_RENDER', status: 'offline' }),
-  ]) } });
-  const html = h.render('pages/AgentLivePage.tsx', 'AgentLivePage');
+  ])] });
+  const html = await h.renderTeamBatch('AgentLivePage');
   assert.ok(html.includes('data-team-id="root-team"'));
   assert.ok(html.includes('Codex Leader'));
   assert.ok(html.includes('Sagan') && html.includes('reviewer') && html.includes('Review task'));
@@ -233,7 +300,7 @@ test('AgentLive current area contains only busy agents grouped under their team'
   assert.ok(!html.includes('TUI') && !html.includes('vscode'));
 });
 
-test('current work requires valid evidence newer than fifteen minutes and folds stale busy records', () => {
+test('current work requires valid evidence newer than fifteen minutes and folds stale busy records', async () => {
   const now = Date.now();
   const teams = [team('freshness-team')];
   const records = [
@@ -248,13 +315,13 @@ test('current work requires valid evidence newer than fifteen minutes and folds 
     agent('invalid', teams[0].id, { name: 'INVALID_WORK', last_active_at: 'not-a-time' }),
     agent('waiting', teams[0].id, { name: 'WAITING_WORK', status: 'waiting' }),
   ];
-  const options = { teams, statuses: { [teams[0].id]: status(teams[0], records) } };
+  const options = { teams, summaries: [summaryTeam(teams[0], records)] };
   const h = harness(options);
-  const html = h.render('pages/AgentLivePage.tsx', 'AgentLivePage');
+  const html = await h.renderTeamBatch('AgentLivePage');
   assert.ok(html.includes('Codex Leader'));
   for (const record of records.slice(1)) assert.ok(!html.includes(record.name), record.name);
   assert.ok(!html.includes('Codex Leader · Codex Leader'));
-  const expanded = harness({ ...options, state: ['__all__', true] }).render('pages/AgentLivePage.tsx', 'AgentLivePage');
+  const expanded = await harness({ ...options, state: ['__all__', true] }).renderTeamBatch('AgentLivePage');
   assert.ok(expanded.includes('STALE_BUSY_LEADER') && expanded.includes('WAITING_WORK'));
   assert.equal(records[1].status, 'busy');
 
@@ -294,14 +361,17 @@ test('failure and prompt request errors do not render zero success states', () =
   assert.ok(!html.includes('>0</p>'));
 });
 
-test('overview pending card counts notices, real decisions and user waits, not blocked tasks', () => {
+test('overview pending card counts notices, real decisions and user waits, not blocked tasks', async () => {
   const blocked = { id: 'b1', title: 'blocked work', status: 'blocked', tags: [] };
   const teams = [team('team-one')];
   const summary = { notices: 1, briefings: 2, tasks: 1, total: 4, language: 'zh',
     top: { key: 'api_version_stale:1:2', user_line: '[AI Team OS] 服务仍在运行 v1，已安装的是 v2' } };
-  const h = harness({ teams, statuses: { 'team-one': status(teams[0], [], [blocked]) },
-    queryResult: (query) => (query.queryKey[0] === 'notices' ? { data: summary, isLoading: false } : undefined) });
-  const html = h.render('pages/DashboardPage.tsx', 'DashboardPage');
+  const h = harness({ teams, summaries: [summaryTeam(teams[0], [])],
+    queryResult: (query) => {
+      if (query.queryKey[0] === 'notices') return { data: summary, isLoading: false };
+      if (query.queryKey.at(-1) === 'tasks') return { data: { data: [blocked] }, isLoading: false };
+    } });
+  const html = await h.renderTeamBatch('DashboardPage');
   assert.ok(html.includes(h.t.dashboard.pendingBreakdown(1, 2, 1)), html);
   assert.ok(html.includes('服务仍在运行 v1，已安装的是 v2') && !html.includes('[AI Team OS]'));
   assert.ok(!html.includes('blocked work'));

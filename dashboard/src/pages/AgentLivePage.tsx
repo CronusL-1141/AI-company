@@ -1,7 +1,5 @@
-import { byNode } from '@/lib/nodes';
 import { useNodeFilter } from '@/stores/nodeFilter';
 import { useState, useMemo } from 'react';
-import { useQueries } from '@tanstack/react-query';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -13,57 +11,34 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { Users, Activity, Clock, Wifi, FolderOpen, ChevronDown, ChevronRight } from 'lucide-react';
-import { apiFetch } from '@/api/client';
-import { useTeams } from '@/api/teams';
+import { useLiveTeamAgents, type TeamOverviewAgent } from '@/api/teamOverview';
 import { useProjects } from '@/api/projects';
-import type { Agent, APIResponse, TeamStatus } from '@/types';
 import { useT } from '@/i18n';
 import { ContextWatermarkBar } from '@/components/shared/ContextWatermarkBar';
 import { serverTimeMs } from '@/lib/datetime';
 import { agentKindLabel, isFreshWorking, readableAgentName } from '@/lib/agentPresentation';
 
-// Aggregate agents across active teams, optionally scoped to a project
 function useAllAgents(projectId?: string) {
-  const { data: teamsData, isLoading: teamsLoading, error: teamsError } = useTeams();
   const node = useNodeFilter((state) => state.node);
-  const activeTeams = byNode(teamsData?.data ?? [], node).filter((t) => {
-    if (t.status !== 'active') return false;
-    if (projectId) return t.project_id === projectId;
-    return true;
-  });
+  const { data, isLoading, error, dataUpdatedAt } = useLiveTeamAgents(node, projectId);
+  const teams = data?.data;
+  const agents = useMemo(() => teams?.flatMap((team) => team.agents) ?? [], [teams]);
 
-  const statusQueries = useQueries({
-    queries: activeTeams.map((team) => ({
-      queryKey: ['teams', team.id, 'status'],
-      queryFn: () => apiFetch<APIResponse<TeamStatus>>(`/api/teams/${team.id}/status`),
-      refetchInterval: 30_000,
-      staleTime: 20_000,
-    })),
-  });
-
-  const isLoading = teamsLoading || statusQueries.some((q) => q.isLoading);
-  const error = teamsError ?? statusQueries.find((q) => q.error)?.error ?? null;
-
-  const agents: Agent[] = useMemo(() => {
-    return statusQueries.flatMap((q) => q.data?.data?.agents ?? []);
-  }, [statusQueries]);
-
-  const refreshedAt = Math.max(0, ...statusQueries.map((query) => query.dataUpdatedAt ?? 0));
-  return { agents, teams: activeTeams, isLoading, error, refreshedAt };
+  return { agents, teams: teams ?? [], isLoading, error, refreshedAt: dataUpdatedAt };
 }
 
 const STATUS_ORDER: Record<AgentStatus, number> = { busy: 0, waiting: 1, offline: 2 };
 
 // Current work includes only busy agents. Waiting and historical rows stay folded.
-function partitionAgents(agents: Agent[]) {
+function partitionAgents(agents: TeamOverviewAgent[]) {
   const now = Date.now();
   const sorted = [...agents].sort((a, b) => {
     const byStatus = STATUS_ORDER[resolveStatus(a)] - STATUS_ORDER[resolveStatus(b)];
     if (byStatus !== 0) return byStatus;
     return lastActiveMs(b) - lastActiveMs(a);
   });
-  const active: Agent[] = [];
-  const dormant: Agent[] = [];
+  const active: TeamOverviewAgent[] = [];
+  const dormant: TeamOverviewAgent[] = [];
   for (const agent of sorted) {
     if (isFreshWorking(agent, now)) {
       active.push(agent);
@@ -74,7 +49,7 @@ function partitionAgents(agents: Agent[]) {
   return { active, dormant };
 }
 
-function lastActiveMs(agent: Agent): number {
+function lastActiveMs(agent: TeamOverviewAgent): number {
   const ts = agent.last_active_at;
   if (!ts) return 0;
   const ms = serverTimeMs(ts);
@@ -97,7 +72,7 @@ function useFormatLastActive() {
 
 type AgentStatus = 'busy' | 'waiting' | 'offline';
 
-function resolveStatus(agent: Agent): AgentStatus {
+function resolveStatus(agent: TeamOverviewAgent): AgentStatus {
   const s = agent.status?.toLowerCase();
   if (s === 'busy' || s === 'working') return 'busy';
   if (s === 'waiting' || s === 'idle' || s === 'online') return 'waiting';
@@ -159,7 +134,7 @@ function StatCard({ icon: Icon, label, value, colorClass = 'text-muted-foregroun
 }
 
 interface AgentCardProps {
-  agent: Agent;
+  agent: TeamOverviewAgent;
 }
 
 function AgentCard({ agent }: AgentCardProps) {
@@ -218,7 +193,7 @@ export function AgentLivePage() {
     [agents, refreshedAt],
   );
   const activeGroups = useMemo(() => {
-    const groups = new Map<string, Agent[]>();
+    const groups = new Map<string, TeamOverviewAgent[]>();
     for (const agent of activeAgents) {
       groups.set(agent.team_id, [...(groups.get(agent.team_id) ?? []), agent]);
     }

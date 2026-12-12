@@ -1,9 +1,7 @@
 import { NodeBadge } from '@/components/sync/NodeBadge';
-import { byNode } from '@/lib/nodes';
 import { useNodeFilter } from '@/stores/nodeFilter';
 import { Link } from 'react-router-dom';
 import { isFreshWorking } from '@/lib/agentPresentation';
-import { useQueries } from '@tanstack/react-query';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -13,15 +11,14 @@ import {
   CircleCheck, CircleX, Clock, AlertTriangle,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { useTeams } from '@/api/teams';
+import { useDashboardSummary, type DashboardTeamSummary, type TeamOverviewAgent } from '@/api/teamOverview';
 import { useProjects } from '@/api/projects';
 import { useProjectTaskDigest } from '@/api/tasks';
 import { useEvents } from '@/api/events';
-import { apiFetch } from '@/api/client';
 import { useWSStore } from '@/stores/websocket';
 import { useLang, useT } from '@/i18n';
 import { noticeText, useNoticeSummary } from '@/api/notices';
-import type { Project, TeamStatus, APIResponse, Agent } from '@/types';
+import type { Project } from '@/types';
 import { formatDateTime } from '@/lib/datetime';
 import { agentKindLabel, readableAgentName } from '@/lib/agentPresentation';
 
@@ -30,13 +27,11 @@ function StatCard({
   value,
   description,
   icon: Icon,
-  loading,
 }: {
   title: string;
   value: number | string;
   description?: string;
   icon: React.ElementType;
-  loading?: boolean;
 }) {
   return (
     <Card>
@@ -47,15 +42,9 @@ function StatCard({
         <Icon className="h-4 w-4 text-muted-foreground" />
       </CardHeader>
       <CardContent>
-        {loading ? (
-          <Skeleton className="h-8 w-16" />
-        ) : (
-          <>
-            <p className="text-2xl font-bold">{value}</p>
-            {description && (
-              <p className="text-xs text-muted-foreground mt-1">{description}</p>
-            )}
-          </>
+        <p className="text-2xl font-bold">{value}</p>
+        {description && (
+          <p className="text-xs text-muted-foreground mt-1">{description}</p>
         )}
       </CardContent>
     </Card>
@@ -68,7 +57,7 @@ function ActiveProjectCard({
   statuses,
 }: {
   project: Project;
-  statuses: TeamStatus[];
+  statuses: DashboardTeamSummary[];
 }) {
   const t = useT();
   // The digest alone (a few KB): this card used to pull every completed task in full.
@@ -78,7 +67,7 @@ function ActiveProjectCard({
   const pct = total > 0 ? Math.round((completed / total) * 100) : 0;
   const projectAgents = [...new Map(statuses.flatMap((s) => s.agents).map((a) => [a.id, a])).values()];
   const busyAgents = projectAgents.filter((a) => isFreshWorking(a)).length;
-  const hasRunning = statuses.some((s) => s.active_tasks.length > 0);
+  const hasRunning = statuses.some((s) => s.active_task_count > 0);
 
   return (
     <Card className={hasRunning ? 'border-primary/40' : ''}>
@@ -178,12 +167,12 @@ function getDeptPrefix(name: string): string {
 }
 
 /** 团队Agent状态概览（按部门分组） */
-function TeamAgentOverview({ agents, teamName }: { agents: Agent[]; teamName: string }) {
+function TeamAgentOverview({ agents, teamName }: { agents: TeamOverviewAgent[]; teamName: string }) {
   const t = useT();
   if (agents.length === 0) return null;
 
   // 按部门前缀分组
-  const groups = new Map<string, Agent[]>();
+  const groups = new Map<string, TeamOverviewAgent[]>();
   for (const agent of agents) {
     const dept = getDeptPrefix(agent.name);
     if (!groups.has(dept)) groups.set(dept, []);
@@ -282,72 +271,13 @@ export function DashboardPage() {
   const { data: projectsData, isLoading: projectsLoading, error: projectsError } = useProjects();
   const projects = projectsData?.data ?? [];
 
-  const { data, isLoading: teamsLoading, error } = useTeams();
   const node = useNodeFilter((state) => state.node);
-  const teams = byNode(data?.data ?? [], node);
+  const { data: summary, isLoading: teamsLoading, error: teamsError } = useDashboardSummary(node);
 
   const wsConnected = useWSStore((s) => s.connected);
 
   const { data: eventsData, isLoading: eventsLoading } = useEvents({ limit: 5 });
   const recentEvents = eventsData?.data ?? [];
-
-  // Batch-fetch all team statuses
-  const statusQueries = useQueries({
-    queries: teams.map((team) => ({
-      queryKey: ['teams', team.id, 'status'],
-      queryFn: () => apiFetch<APIResponse<TeamStatus>>(`/api/teams/${team.id}/status`),
-      enabled: !!team.id,
-    })),
-  });
-
-  const statusLoading = statusQueries.some((q) => q.isLoading);
-
-  const statusMap = new Map<string, TeamStatus>();
-  teams.forEach((team, i) => {
-    const s = statusQueries[i]?.data?.data;
-    if (s) statusMap.set(team.id, s);
-  });
-
-  // 聚合统计
-  let totalAgents = 0;
-  let hookAgents = 0;
-  let activeTasks = 0;
-  let completedTasks = 0;
-
-  // 所有agent（含团队名）
-  const allAgentsWithTeam: Array<{ agent: Agent; teamName: string }> = [];
-
-  for (const [, s] of statusMap) {
-    totalAgents += s.agents.length;
-    hookAgents += s.agents.filter((a) => a.source === 'hook').length;
-    activeTasks += s.active_tasks.length;
-    completedTasks += s.completed_tasks;
-    for (const agent of s.agents) {
-      allAgentsWithTeam.push({ agent, teamName: s.team.name });
-    }
-  }
-
-  // 有活跃任务的项目（用于指挥中心卡片）
-  const projectTeamMap = new Map<string, TeamStatus[]>();
-  for (const team of teams) {
-    if (team.project_id) {
-      const s = statusMap.get(team.id);
-      if (s) projectTeamMap.set(team.project_id, [...(projectTeamMap.get(team.project_id) ?? []), s]);
-    }
-  }
-
-  // 活跃团队的agents（用于概览）
-  const activeTeamAgents: Array<{ teamName: string; agents: Agent[] }> = [];
-  for (const team of teams) {
-    if (team.status === 'active') {
-      const s = statusMap.get(team.id);
-      if (s && s.agents.length > 0) {
-        activeTeamAgents.push({ teamName: team.name, agents: s.agents });
-      }
-    }
-  }
-
-  const allLoaded = teams.length > 0 && statusMap.size === teams.length;
 
   if (teamsLoading || projectsLoading) {
     return (
@@ -377,14 +307,41 @@ export function DashboardPage() {
     );
   }
 
-  if (error || projectsError) {
+  const pageError = (summary ? null : teamsError) ?? projectsError;
+  if (pageError) {
     return (
       <div className="py-12 text-center">
         <p className="text-sm text-destructive">
-          {t.dashboard.loadFailed((error ?? projectsError)?.message ?? '')}
+          {t.dashboard.loadFailed(pageError.message)}
         </p>
       </div>
     );
+  }
+
+  // Counts and cards use the same team snapshot throughout a background refetch.
+  const teams = summary?.data ?? [];
+  const hasTeams = teams.length > 0;
+  let totalAgents = 0;
+  let hookAgents = 0;
+  let activeTasks = 0;
+  let completedTasks = 0;
+  const projectTeamMap = new Map<string, DashboardTeamSummary[]>();
+  const activeTeamAgents: DashboardTeamSummary[] = [];
+
+  for (const team of teams) {
+    totalAgents += team.agent_count;
+    hookAgents += team.hook_agent_count;
+    activeTasks += team.active_task_count;
+    completedTasks += team.completed_task_count;
+
+    if (team.project_id) {
+      const projectTeams = projectTeamMap.get(team.project_id) ?? [];
+      projectTeams.push(team);
+      projectTeamMap.set(team.project_id, projectTeams);
+    }
+    if (team.status === 'active' && team.agents.length > 0) {
+      activeTeamAgents.push(team);
+    }
   }
 
   return (
@@ -399,26 +356,23 @@ export function DashboardPage() {
         />
         <StatCard
           title={t.dashboard.agentCount}
-          value={allLoaded ? totalAgents : '--'}
-          description={allLoaded && hookAgents > 0
+          value={hasTeams ? totalAgents : '--'}
+          description={hasTeams && hookAgents > 0
             ? t.dashboard.agentCountHookDesc(hookAgents)
             : t.dashboard.agentCountDesc}
           icon={Bot}
-          loading={statusLoading && teams.length > 0}
         />
         <StatCard
           title={t.dashboard.activeTasks}
-          value={allLoaded ? activeTasks : '--'}
+          value={hasTeams ? activeTasks : '--'}
           description={t.dashboard.activeTasksDesc}
           icon={ListTodo}
-          loading={statusLoading && teams.length > 0}
         />
         <StatCard
           title={t.dashboard.completedTasks}
-          value={allLoaded ? completedTasks : '--'}
+          value={hasTeams ? completedTasks : '--'}
           description={t.dashboard.completedTasksDesc}
           icon={CheckCircle}
-          loading={statusLoading && teams.length > 0}
         />
       </div>
 
@@ -435,9 +389,7 @@ export function DashboardPage() {
             <div className="space-y-3">
               <div className="flex items-center justify-between">
                 <span className="text-sm text-muted-foreground">{t.dashboard.apiStatus}</span>
-                {teamsLoading ? (
-                  <Skeleton className="h-5 w-14" />
-                ) : error ? (
+                {teamsError ? (
                   <Badge variant="destructive" className="gap-1">
                     <CircleX className="h-3 w-3" /> {t.dashboard.apiOffline}
                   </Badge>
@@ -486,22 +438,11 @@ export function DashboardPage() {
             </CardTitle>
           </CardHeader>
           <CardContent>
-            {statusLoading ? (
-              <div className="space-y-3">
-                <Skeleton className="h-6 w-full" />
-                <Skeleton className="h-6 w-3/4" />
-              </div>
-            ) : (
-              <div className="space-y-4">
-                {activeTeamAgents.map(({ teamName, agents }) => (
-                  <TeamAgentOverview
-                    key={teamName}
-                    teamName={teamName}
-                    agents={agents}
-                  />
-                ))}
-              </div>
-            )}
+            <div className="space-y-4">
+              {activeTeamAgents.map(({ id, name, agents }) => (
+                <TeamAgentOverview key={id} teamName={name} agents={agents} />
+              ))}
+            </div>
           </CardContent>
         </Card>
       )}

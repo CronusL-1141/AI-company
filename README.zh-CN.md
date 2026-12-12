@@ -24,7 +24,7 @@ AI Team OS 是 **Claude Code 与 Codex 共享的工作底座**。任务、项目
 [![MCP](https://img.shields.io/badge/MCP-Protocol-orange)](https://modelcontextprotocol.io)
 [![Stars](https://img.shields.io/github/stars/CronusL-1141/AI-company?style=flat)](https://github.com/CronusL-1141/AI-company)
 
-**127** 个 MCP 工具 · **273** 个 REST 端点 · **26** 个 Dashboard 页面 · **8** 个 Agent 模板 · **42** 个生态研究工具 · **40** 项红线机检不变量
+**127** 个 MCP 工具 · **275** 个 REST 端点 · **26** 个 Dashboard 页面 · **8** 个 Agent 模板 · **42** 个生态研究工具 · **40** 项红线机检不变量
 
 ---
 
@@ -178,6 +178,8 @@ OS 将已记录事实与推断、缺失信息分开：
 - **决策驾驶舱**：事件流 + 决策时间线 + 意图透视，每个决策有迹可循
 - **活动追踪**：展示已观测 Agent 状态、当前工作和保留历史，证据缺失时明确显示未知
 - **What-If 分析器**：提交前对比多个方案，支持路径模拟和推荐
+
+Dashboard 用 `GET /api/teams/dashboard/summary` 读取团队计数和卡片数据，用 `GET /api/teams/dashboard/live-agents` 读取活跃团队的成员。两个入口都接受 `origin` 选择节点，传入 `origin=` 则只查未记录节点的团队。Agent Live 还接受 `project_id` 筛选团队。
 
 ### 13. 安全与行为强制
 
@@ -987,7 +989,7 @@ Claude Code 可将分发版安装为原生 Agent 定义，包括 Claude Code 配
 ```
 ai-team-os/
 ├── src/aiteam/
-│   ├── api/           — FastAPI REST 端点（273 条路由）
+│   ├── api/           — FastAPI REST 端点（275 条路由）
 │   ├── mcp/
 │   │   ├── server.py  — MCP 服务器入口
 │   │   └── tools/     — 20 个工具模块（共 127 个 MCP 工具）

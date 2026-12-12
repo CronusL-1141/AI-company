@@ -3,53 +3,57 @@ import useWebSocket from 'react-use-websocket';
 import { useQueryClient } from '@tanstack/react-query';
 import { WS_URL } from '../api/client';
 import { useWSStore } from '../stores/websocket';
+import { TEAM_DASHBOARD_SUMMARY, TEAM_LIVE_AGENTS } from '../api/teamOverviewKeys';
 import type { WSEvent } from '../types';
 
 const REFRESH_TIMEOUT_MS = 30_000;
+const TEAM_REFRESH_INTERVAL_MS = 3_000;
 
-// Prefixes refreshed at most this often, however many events arrive. The project
-// task wall carries the digest (tens of KB and a database aggregate per request):
-// a burst of task updates refreshes it once per interval, the last one included.
 const MIN_REFRESH_INTERVAL_MS: Record<string, number> = {
   'project-task-wall': 3_000,
+  [TEAM_DASHBOARD_SUMMARY]: TEAM_REFRESH_INTERVAL_MS,
+  [TEAM_LIVE_AGENTS]: TEAM_REFRESH_INTERVAL_MS,
 };
 
 export function useRealtimeEvents() {
   const queryClient = useQueryClient();
   const { setConnected, addEvent } = useWSStore();
-  const enqueue = useRef<((prefix: string) => void) | null>(null);
+  const enqueue = useRef<((prefix: string, interval?: number) => void) | null>(null);
 
   useEffect(() => {
-    const pending = new Set<string>();
+    const pending = new Map<string, number>();
     const inFlight = new Set<string>();
     const deadlines = new Map<string, ReturnType<typeof setTimeout>>();
-    // Throttled prefixes after a refresh starts: skipped until their interval ends.
+    // Refresh targets waiting out their minimum interval.
     const cooling = new Map<string, ReturnType<typeof setTimeout>>();
     let timer: ReturnType<typeof setTimeout> | null = null;
     let active = true;
 
+    function canRefresh(key: string, interval: number) {
+      return !inFlight.has(key) && (!interval || !cooling.has(key));
+    }
+
     function schedule() {
       if (!active || timer !== null) return;
-      if (![...pending].some((key) => !inFlight.has(key) && !cooling.has(key))) return;
+      if (![...pending].some(([key, interval]) => canRefresh(key, interval))) return;
       // Do not extend this window when more events arrive.
       timer = setTimeout(flush, 200);
     }
 
     function flush() {
       timer = null;
-      for (const key of [...pending]) {
-        if (inFlight.has(key) || cooling.has(key)) continue;
-        const interval = MIN_REFRESH_INTERVAL_MS[key];
+      for (const [key, interval] of pending) {
+        if (!canRefresh(key, interval)) continue;
         if (interval) {
           cooling.set(key, setTimeout(() => {
             cooling.delete(key);
             schedule();
           }, interval));
         }
-        const queryKey = [key];
+        const filters = { queryKey: [key] };
         // A request started before this event may return an older snapshot.
         // Keep it dirty and refetch once it settles, without cancelling it.
-        if (!queryClient.isFetching({ queryKey, type: 'active' })) pending.delete(key);
+        if (!queryClient.isFetching({ ...filters, type: 'active' })) pending.delete(key);
         inFlight.add(key);
         let finished = false;
         const settled = () => {
@@ -60,8 +64,8 @@ export function useRealtimeEvents() {
           inFlight.delete(key);
           schedule();
         };
-        const refresh = queryClient.invalidateQueries({ queryKey }, { cancelRefetch: false });
-        const captured = queryClient.getQueryCache().findAll({ queryKey, type: 'active' })
+        const refresh = queryClient.invalidateQueries(filters, { cancelRefetch: false });
+        const captured = queryClient.getQueryCache().findAll({ ...filters, type: 'active' })
           .filter((query) => query.state.fetchStatus === 'fetching')
           .map((query) => ({ query, promise: query.promise }));
         deadlines.set(key, setTimeout(() => {
@@ -79,8 +83,9 @@ export function useRealtimeEvents() {
       }
     }
 
-    enqueue.current = (prefix) => {
-      pending.add(prefix);
+    enqueue.current = (prefix, interval = MIN_REFRESH_INTERVAL_MS[prefix] ?? 0) => {
+      // Explicit team changes can satisfy a queued CC refresh sooner.
+      pending.set(prefix, Math.min(pending.get(prefix) ?? interval, interval));
       schedule();
     };
     return () => {
@@ -95,8 +100,8 @@ export function useRealtimeEvents() {
     };
   }, [queryClient]);
 
-  const invalidate = useCallback((prefix: string) => {
-    enqueue.current?.(prefix);
+  const invalidate = useCallback((prefix: string, interval?: number) => {
+    enqueue.current?.(prefix, interval);
   }, []);
 
   const onMessage = useCallback(
@@ -122,6 +127,8 @@ export function useRealtimeEvents() {
         const t = data.type;
         if (t.startsWith('team')) {
           invalidate('teams');
+          invalidate(TEAM_DASHBOARD_SUMMARY);
+          invalidate(TEAM_LIVE_AGENTS);
         }
         if (t.startsWith('task')) {
           // useTasks uses ['teams', teamId, 'tasks'] — covered by ['teams'] invalidation
@@ -130,11 +137,14 @@ export function useRealtimeEvents() {
           invalidate('tasks');
           invalidate('task-wall');
           invalidate('project-task-wall');
+          invalidate(TEAM_DASHBOARD_SUMMARY);
         }
         if (t.startsWith('agent')) {
           // useAgents uses ['teams', teamId, 'agents'] — covered by ['teams']
           invalidate('teams');
           invalidate('activities');
+          invalidate(TEAM_DASHBOARD_SUMMARY);
+          invalidate(TEAM_LIVE_AGENTS);
         }
         if (t.startsWith('meeting')) {
           invalidate('meetings');
@@ -148,8 +158,9 @@ export function useRealtimeEvents() {
           invalidate('project-task-wall');
         }
         if (t.startsWith('cc.')) {
-          // CC hook事件：刷新agents和teams（可能有auto-created agent）
-          invalidate('teams');
+          invalidate('teams', TEAM_REFRESH_INTERVAL_MS);
+          invalidate(TEAM_DASHBOARD_SUMMARY);
+          invalidate(TEAM_LIVE_AGENTS);
           invalidate('activities');
         }
         // 所有事件都应刷新事件列表

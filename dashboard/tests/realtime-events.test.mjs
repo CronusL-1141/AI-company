@@ -16,7 +16,7 @@ function harness(t) {
   let options;
   const original = client.invalidateQueries.bind(client);
   client.invalidateQueries = (filters, options) => {
-    invalidations.push(filters.queryKey[0]);
+    invalidations.push(filters.queryKey.join('/'));
     return original(filters, options);
   };
   const mocks = {
@@ -84,7 +84,7 @@ test('slow query is not cancelled by continuous events and final dirty state is 
   const slow = slowObserver(t, h);
   for (let i = 1; i <= 10; i++) {
     slow.setVersion(i);
-    h.emit('cc.tool_use');
+    h.emit('agent.updated');
     t.mock.timers.tick(100);
     await flushMicrotasks();
   }
@@ -278,11 +278,11 @@ test('Strict Mode remount isolates pending request settlement from the old effec
   assert.equal(h.client.getQueryData(['teams', 'team-id', 'agents']), 2);
 });
 
-test('cc burst preserves every event but refetches active prefix queries once', async (t) => {
+test('cc burst preserves every event and refetches the active AgentLive batch once', async (t) => {
   const h = harness(t);
   let requests = 0;
   const observer = new QueryObserver(h.client, {
-    queryKey: ['teams', 'team-id', 'agents'], initialData: [],
+    queryKey: ['team-live-agents', null], initialData: [],
     queryFn: async () => { requests++; return []; },
   });
   const unsubscribe = observer.subscribe(() => {});
@@ -297,7 +297,7 @@ test('cc burst preserves every event but refetches active prefix queries once', 
   assert.equal(h.invalidations.length, 0);
   t.mock.timers.tick(200);
   await Promise.resolve();
-  assert.deepEqual(h.invalidations.sort(), ['activities', 'events', 'teams']);
+  assert.deepEqual(h.invalidations.sort(), ['activities', 'events', 'team-dashboard-summary', 'team-live-agents', 'teams']);
   assert.equal(requests, 1);
 });
 
@@ -305,10 +305,10 @@ test('overlapping cc, agent and task events deduplicate without project metadata
   const h = harness(t);
   ['cc.tool_use', 'agent.updated', 'task.updated'].forEach((type) => h.emit(type));
   t.mock.timers.tick(200);
-  assert.deepEqual(h.invalidations.sort(), ['activities', 'events', 'project-task-wall', 'task-wall', 'tasks', 'teams']);
+  assert.deepEqual(h.invalidations.sort(), ['activities', 'events', 'project-task-wall', 'task-wall', 'tasks', 'team-dashboard-summary', 'team-live-agents', 'teams']);
 });
 
-test('continuous events cannot postpone the first deadline or subsequent windows', async (t) => {
+test('continuous events cannot postpone non-throttled refresh windows', async (t) => {
   const h = harness(t);
   for (let i = 0; i < 10; i++) {
     h.emit('cc.tool_use');
@@ -316,9 +316,9 @@ test('continuous events cannot postpone the first deadline or subsequent windows
     await flushMicrotasks();
   }
   assert.equal(h.events.length, 10);
-  assert.equal(h.invalidations.filter((key) => key === 'teams').length, 2);
+  assert.equal(h.invalidations.filter((key) => key === 'events').length, 2);
   t.mock.timers.tick(100);
-  assert.equal(h.invalidations.filter((key) => key === 'teams').length, 3);
+  assert.equal(h.invalidations.filter((key) => key === 'events').length, 3);
 });
 
 test('unmount cancels pending refresh and ignores late callbacks', (t) => {
@@ -336,27 +336,27 @@ test('Strict Mode effect cleanup and setup permits fresh events', (t) => {
   h.remountEffects();
   h.emit('task.updated');
   t.mock.timers.tick(200);
-  assert.deepEqual(h.invalidations.sort(), ['events', 'project-task-wall', 'task-wall', 'tasks', 'teams']);
+  assert.deepEqual(h.invalidations.sort(), ['events', 'project-task-wall', 'task-wall', 'tasks', 'team-dashboard-summary', 'teams']);
 });
 
-test('all existing event prefix matches remain unchanged', (t) => {
+test('mixed event families refresh each applicable query group once', (t) => {
   const h = harness(t);
   ['team.updated', 'task.updated', 'agent.updated', 'meeting.updated', 'workflow.started', 'project.updated', 'cc.tool_use', 'other'].forEach((type) => h.emit(type));
   h.raw('{bad');
   h.raw(JSON.stringify({ type: 'ack' }));
   t.mock.timers.tick(200);
   assert.equal(h.events.length, 8);
-  assert.deepEqual(h.invalidations.sort(), ['activities', 'events', 'meetings', 'project-task-wall', 'projects', 'task-wall', 'tasks', 'teams', 'workflows']);
+  assert.deepEqual(h.invalidations.sort(), ['activities', 'events', 'meetings', 'project-task-wall', 'projects', 'task-wall', 'tasks', 'team-dashboard-summary', 'team-live-agents', 'teams', 'workflows']);
 });
 
 for (const [type, prefixes] of Object.entries({
-  'team.updated': ['events', 'teams'],
-  'task.updated': ['events', 'project-task-wall', 'task-wall', 'tasks', 'teams'],
-  'agent.updated': ['activities', 'events', 'teams'],
+  'team.updated': ['events', 'team-dashboard-summary', 'team-live-agents', 'teams'],
+  'task.updated': ['events', 'project-task-wall', 'task-wall', 'tasks', 'team-dashboard-summary', 'teams'],
+  'agent.updated': ['activities', 'events', 'team-dashboard-summary', 'team-live-agents', 'teams'],
   'meeting.updated': ['events', 'meetings'],
   'workflow.started': ['events', 'workflows'],
   'project.updated': ['events', 'project-task-wall', 'projects'],
-  'cc.tool_use': ['activities', 'events', 'teams'],
+  'cc.tool_use': ['activities', 'events', 'team-dashboard-summary', 'team-live-agents', 'teams'],
   other: ['events'],
 })) {
   test(`${type} does not widen query scope`, (t) => {
@@ -397,4 +397,80 @@ test('a burst of task events refreshes the project task wall once per interval, 
   t.mock.timers.tick(10000);
   await flushMicrotasks();
   assert.equal(wallRefreshes(), 2);
+});
+
+test('CC bursts refresh workflow members and the last batch update at three-second intervals', async (t) => {
+  const h = harness(t);
+  const teamAgents = ['teams', 'workflow-team', 'agents'];
+  let members = ['first member'];
+  let teamRequests = 0;
+  let summaryRequests = 0;
+  const team = new QueryObserver(h.client, {
+    queryKey: teamAgents,
+    initialData: members,
+    queryFn: async () => { teamRequests++; return members; },
+  });
+  const summary = new QueryObserver(h.client, {
+    queryKey: ['team-dashboard-summary', null],
+    initialData: 0,
+    queryFn: async () => ++summaryRequests,
+  });
+  t.after(team.subscribe(() => {}));
+  t.after(summary.subscribe(() => {}));
+  const toolCompleted = () => h.raw(JSON.stringify({
+    type: 'event', event_type: 'cc.tool_complete', channel: 'session:workflow-parent',
+    data: { session_id: 'workflow-parent' },
+  }));
+
+  // An existing workflow team does not record the parent as owner_session_id.
+  members = [...members, 'second member'];
+  toolCompleted();
+  t.mock.timers.tick(200);
+  await flushMicrotasks();
+  assert.deepEqual(h.client.getQueryData(teamAgents), ['first member', 'second member']);
+
+  for (let i = 0; i < 10; i++) {
+    toolCompleted();
+    t.mock.timers.tick(100);
+    await flushMicrotasks();
+  }
+  members = [...members, 'latest member'];
+  toolCompleted();
+  t.mock.timers.tick(2000);
+  await flushMicrotasks();
+  assert.equal(teamRequests, 1);
+  assert.equal(summaryRequests, 1);
+
+  t.mock.timers.tick(200);
+  await flushMicrotasks();
+  assert.equal(teamRequests, 2);
+  assert.equal(summaryRequests, 2);
+  assert.deepEqual(h.client.getQueryData(teamAgents), ['first member', 'second member', 'latest member']);
+});
+
+test('an agent update refreshes a workflow team during its CC cooldown', async (t) => {
+  const h = harness(t);
+  let requests = 0;
+  const observer = new QueryObserver(h.client, {
+    queryKey: ['teams', 'workflow-team', 'agents'],
+    initialData: 0,
+    queryFn: async () => ++requests,
+  });
+  t.after(observer.subscribe(() => {}));
+
+  h.emit('cc.tool_complete', { session_id: 'workflow-parent' });
+  t.mock.timers.tick(200);
+  await flushMicrotasks();
+  assert.equal(requests, 1);
+
+  h.emit('cc.tool_complete', { session_id: 'workflow-parent' });
+  t.mock.timers.tick(100);
+  h.emit('agent.updated');
+  t.mock.timers.tick(200);
+  await flushMicrotasks();
+  assert.equal(requests, 2);
+
+  t.mock.timers.tick(3000);
+  await flushMicrotasks();
+  assert.equal(requests, 2);
 });
