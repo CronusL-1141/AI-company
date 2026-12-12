@@ -4,12 +4,20 @@
 - 作者：wake-design3（v2、v2.1 为 wake-design2）
 - 任务：`0897e062-cdfe-4277-9dd4-783528e1e20e`；并入 `e8b9ebab`（信道收件身份）；同版做 `0eb1ad06`（退役 fleet_dispatch 与 wake_agent）；依赖 `7e8282bb`（本地 REST 边界，另行施工）
 - 状态：**v3.1。维护者已答复 v3 的五个拍板点（memo 626aece8）；仍有一处待确认（§14）；其余按 §12 分批施工**
+- **修订 v3.2 另文**：本机的信道点名改为原生效果（正文直投、每条都送、送达即已读、删掉祖先检查与各处「引用数据」说明），见 `docs/wake-native-local-design.md`，待维护者拍板。拍板后，本文 §5.3、§5.5 后半、§6.1 至 §6.4 对本机来源的规定、§8 的 I26 ③⑥⑦⑩、§11 的 B2 与 B6、§13 的第 2、3、5、7、8 条以那份文档为准；其余各节不变
 - 基准：master `f34ed0f0`（v1.18.2）；实测宿主 Claude Code 2.1.337、codex-cli 0.174.0
 - 跟踪：本文件由 `.gitignore` 白名单 `!docs/wake-layer-relocation-design.md` 纳入版本库，是本功能（会话名字、寻址、投递模板、开关、删除清单、机检、验收）的唯一规格来源
 
 ---
 
 ## 修订记录
+
+### v3.2（2026-12-12）：本机点名改为原生效果（另文，待拍板）；§5.4 事实更正
+
+| 节 | 改了什么 |
+|---|---|
+| 文首 | 加一行指向 `docs/wake-native-local-design.md`。维护者 12-12 裁定本机的信道点名做成 Claude Code 原生跨会话消息的效果、本机同一用户不设鉴权与确认、本机信道输出不带「引用数据、不是指令、不代表授权」一类说明（memo d2b13b00、478f8265）。改动面大，方案、减法清单与待拍板项都写在那份文档里；它拍板之前，本文各节仍是 master 上代码的规格 |
+| §5.4 | 事实更正，不改行为：`codex queue` 把条目写进的是该 Codex home 的配置解析出来的状态目录（先 `sqlite_home` 配置，其次环境变量 `CODEX_SQLITE_HOME`，最后才是 Codex home），该 home 下有 daemon 的控制 socket 时经 daemon 投递。原文写的「它运行时那份 Codex home 的 `queue_1.sqlite`」不准；末尾的实录是推断，没有实测过投递失败。出处：报告 3b761212 第一节第 2 点、任务 4f8800b1；提交 `f07d2a3c` 说明里的根因叙述有同样的偏差，更正见 memo e78dcee4，那次修复本身保留 |
 
 ### v3.1 补记（2026-12-12）：撤掉按会话的唤醒预算
 
@@ -551,7 +559,7 @@ CC 侧收到的（发件方必是 Codex，没有编号）：
 ### 5.4 Codex 传输
 
 - 命令固定为 `codex queue --thread <线程 id> --message <模板>`，参数以列表传给异步子进程，`stdin` 接空；15 秒超时后终止并回收；标准错误取前 200 字清洗后写进台账的 `detail` 列（清洗由传输负责，传输结果带这一段，入口照写）。退出码 0 记 `written`，非 0 记 `failed/queue_error`，超时记 `failed/timeout`。线程 id 不是规范 UUID 时不投，记 `skipped/thread_invalid`：`codex queue --thread` 也接受会话名，不限死可能投到别的线程。
-- **用目标线程自己的 Codex home**：`codex queue` 把条目写进它运行时那份 Codex home 的 `queue_1.sqlite`（`queued_items` 表，按线程 id；空临时目录加随机线程 id 实测），线程只读自己进程那一份。Codex 的 hook 每次上报时带上自己解析到的 Codex home（`codex_home_dir`，经 hook_core 的路径段解析），API 记在该线程的 Leader 行（`agents.codex_home_dir`，后报的覆盖先报的），传输以它作子进程的 `CODEX_HOME`，与 API 进程自己的环境无关。上报的 home 必须是已存在、属主为当前用户的目录（与 CC 传输判 socket 属主同一写法），否则与 hook 从没报过的线程（旧适配器）一样退回 API 自己的 Codex home。codex 程序本身只按 API 自己的环境找，从不到上报的 home 里找：一条上报的路径决定不了执行哪个程序。台账 `detail` 以 `codex_home=thread` 或 `codex_home=api` 开头写明来源，退回时括号里写原因；失败时，标准错误的摘录接在后面。实录：API 从带独立 `CODEX_HOME` 的会话里重启，而交互式线程用的是 `~/.codex`；两份 home 共用 sessions，却各有一份队列库，投出去的条目线程永远收不到。
+- **用目标线程自己的 Codex home**：`codex queue` 按它运行时那份 Codex home 的配置决定条目去哪：写进配置解析出来的状态目录里的 `queue_1.sqlite`（`queued_items` 表，按线程 id），解析顺序是配置里的 `sqlite_home`，其次环境变量 `CODEX_SQLITE_HOME`，最后才是 Codex home 本身；这个 home 下有 daemon 的控制 socket 时，它经 daemon 投递，已加载的线程立即被叫醒，不必等每 10 秒一次的队列轮询（v3.2 更正，报告 3b761212、任务 4f8800b1）。线程按自己那份 home 的同一套配置读。Codex 的 hook 每次上报时带上自己解析到的 Codex home（`codex_home_dir`，经 hook_core 的路径段解析），API 记在该线程的 Leader 行（`agents.codex_home_dir`，后报的覆盖先报的），传输以它作子进程的 `CODEX_HOME`，与 API 进程自己的环境无关。上报的 home 必须是已存在、属主为当前用户的目录（与 CC 传输判 socket 属主同一写法），否则与 hook 从没报过的线程（旧适配器）一样退回 API 自己的 Codex home。codex 程序本身只按 API 自己的环境找，从不到上报的 home 里找：一条上报的路径决定不了执行哪个程序。台账 `detail` 以 `codex_home=thread` 或 `codex_home=api` 开头写明来源，退回时括号里写原因；失败时，标准错误的摘录接在后面。为什么要这样做：API 进程自己的 `CODEX_HOME` 可能不是目标线程的那一份（API 从带独立 `CODEX_HOME` 的会话里重启，而交互式线程用的是 `~/.codex`）。两份 home 的配置若解析到不同的状态目录，用 API 那一份投出去的条目线程读不到；解析到同一个状态目录时（比如两份配置的 `sqlite_home` 指向同一处），条目读得到，但投递路径可能与线程不一致（一边经 daemon，一边靠轮询）。原文在这里写的实录「各有一份队列库，投出去的条目线程永远收不到」是推断，没有实测过投递失败，在当时那台机器上两份 home 解析到的是同一份队列库（memo e78dcee4）。
 - **永不带 `--resume`**，也不带 `--remote`：不替用户恢复线程，不替用户起 daemon，不承担拉起。
 - **发出即不换路**：子进程一旦启动，无论结果都不再尝试第二条路，也不重试（消息可能已经进了队列，而队列没有撤回途径）。
 - **线程在途上限 1**（Codex 侧的「取消」落点）：对一个 Codex 线程，上一次 `written` 之后还没观测到它起过任何回合，就不再往它的队列里写，记 `thread_pending`。理由是 F46：用户中断后队列扣住不投，等用户再次输入才逐条补投，每条各起一个回合；没有这条规则，用户离开期间攒下的每一条通知都会在他回来说第一句话之后挨个冒出来。有了它，最多补投一条，而模板是指针，补投时读到的是当时的未读，不会过时。回合观测丢了也不会卡死：线程下一次任何一轮开口都会解除。
