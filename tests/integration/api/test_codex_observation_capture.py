@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import sqlite3
 from datetime import timedelta
@@ -361,6 +362,61 @@ async def test_codex_root_touch_cannot_overwrite_a_concurrent_manual_stop(captur
         tool_input={}, tool_response="ok", source_observed_at=utc_now().isoformat(),
     ))
     assert (await env.repo.get_agent(root.id)).status == "offline"
+
+
+async def test_a_slow_root_registration_does_not_block_other_codex_threads(capture_api, monkeypatch):
+    env = capture_api
+    _thread(env, ROOT)
+    _thread(env, OTHER)
+    await _post(env, _payload(env, OTHER))
+    entered = asyncio.Event()
+    resume = asyncio.Event()
+    create = env.repo.get_or_create_team
+
+    async def slow_registration(*args, **kwargs):
+        entered.set()
+        await resume.wait()
+        return await create(*args, **kwargs)
+
+    monkeypatch.setattr(env.repo, "get_or_create_team", slow_registration)
+    registering = asyncio.create_task(_post(env, _payload(env, ROOT)))
+    try:
+        await asyncio.wait_for(entered.wait(), timeout=5)
+        completed = await asyncio.wait_for(_post(env, _payload(
+            env, OTHER, "PostToolUse", tool_name="shell", tool_use_id="other-call", tool_response="ok",
+        )), timeout=5)
+        assert completed["completion_recorded"] is True
+    finally:
+        resume.set()
+        await registering
+
+
+async def test_root_tools_do_not_materialize_the_sessions_subagents(capture_api):
+    from sqlalchemy import event
+
+    from aiteam.storage.models import AgentModel
+
+    env = capture_api
+    _thread(env, ROOT)
+    _thread(env, CHILD, parent=ROOT, nickname="Ohm")
+    await _post(env, _payload(env, ROOT))
+    await _post(env, _payload(env, CHILD))
+    # SessionStart schedules usage capture for the child. Measure only the root's tool calls.
+    translator = env.app.dependency_overrides[deps.get_hook_translator]()
+    assert await translator.drain(timeout=10)
+    loads = []
+
+    def observe_row(row, context):
+        loads.append(row.cc_tool_use_id)
+
+    event.listen(AgentModel, "load", observe_row)
+    try:
+        for kind in ("PreToolUse", "PostToolUse"):
+            await _post(env, _payload(env, ROOT, kind, tool_name="shell", tool_use_id="local-call"))
+    finally:
+        event.remove(AgentModel, "load", observe_row)
+    assert ROOT in loads
+    assert CHILD not in loads
 
 
 async def test_child_own_session_start_uses_nickname_and_never_ends_parent(capture_api) -> None:

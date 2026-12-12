@@ -38,6 +38,7 @@ from sqlalchemy import (
 )
 from sqlalchemy import String as SAString
 from sqlalchemy import update as sa_update
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import aliased
 
@@ -63,7 +64,7 @@ from aiteam.services.usage_coverage import (
     is_in_flight,
 )
 from aiteam.storage.cascade import delete_project_session_rows, project_team_ids
-from aiteam.storage.connection import begin_write, get_session
+from aiteam.storage.connection import begin_write, get_engine, get_session
 from aiteam.storage.connection import init_db as _init_db
 from aiteam.storage.models import (
     AgentActivityModel,
@@ -2286,11 +2287,14 @@ class StorageRepository:
                 task.config = {key: value for key, value in task.config.items() if key != "memo"}
             return task
 
+    def _team_tasks_stmt(self, team_id: str):
+        stmt = select(TaskModel).where(TaskModel.team_id == team_id)
+        return self._apply_project_filter(stmt, TaskModel)
+
     async def list_tasks(self, team_id: str, status: TaskStatus | None = None) -> list[Task]:
         """List team tasks, optionally filtered by status."""
         async with get_session(self._db_url) as session:
-            stmt = select(TaskModel).where(TaskModel.team_id == team_id)
-            stmt = self._apply_project_filter(stmt, TaskModel)
+            stmt = self._team_tasks_stmt(team_id)
             if status is not None:
                 stmt = stmt.where(TaskModel.status == status.value)
             stmt = stmt.order_by(TaskModel.created_at.desc())
@@ -2299,6 +2303,30 @@ class StorageRepository:
             tasks = [r.to_pydantic() for r in rows]
             await self._hydrate_task_memos(session, tasks)
             return tasks
+
+    async def summarize_team_tasks(self, team_id: str) -> tuple[list[Task], int, int]:
+        """Return active tasks (newest first), completed count, and total count."""
+        team_tasks = self._team_tasks_stmt(team_id)
+        counts = team_tasks.with_only_columns(
+            func.count().label("total_tasks"),
+            func.count(case((TaskModel.status == TaskStatus.COMPLETED.value, 1))).label("completed_tasks"),
+        ).subquery()
+        active = aliased(TaskModel, team_tasks.where(
+            TaskModel.status.in_((TaskStatus.PENDING.value, TaskStatus.RUNNING.value)),
+        ).subquery())
+        # The counts and active rows share a snapshot. The outer join keeps the
+        # counts when the team has no pending or running tasks.
+        stmt = (
+            select(active, counts.c.completed_tasks, counts.c.total_tasks)
+            .select_from(counts)
+            .outerjoin(active, true())
+            .order_by(active.created_at.desc())
+        )
+        async with get_session(self._db_url) as session:
+            rows = (await session.execute(stmt)).all()
+            tasks = [task.to_pydantic() for task, _, _ in rows if task is not None]
+            await self._hydrate_task_memos(session, tasks)
+            return tasks, rows[0].completed_tasks, rows[0].total_tasks
 
     @staticmethod
     def _waiting_user_task_condition():
@@ -4030,6 +4058,9 @@ class StorageRepository:
         """Find an Agent by CC internal agent_id."""
         async with get_session(self._db_url) as session:
             stmt = select(AgentModel).where(AgentModel.cc_tool_use_id == cc_agent_id).limit(1)
+            if cc_agent_id:
+                # SQLite needs the partial index predicate to avoid scanning every agent.
+                stmt = stmt.where(AgentModel.cc_tool_use_id != "")
             result = await session.execute(stmt)
             row = result.scalar_one_or_none()
             return row.to_pydantic() if row else None
@@ -4317,38 +4348,54 @@ class StorageRepository:
         if not agent_id or not session_id or not tool_call_id or not tool_name:
             raise ValueError("A Codex tool activity requires explicit call identity")
         activity_id = row_ids.codex_tool_activity_id(agent_id, session_id, tool_call_id)
-        now = utc_now()
+        values = dict(
+            id=activity_id, agent_id=agent_id, session_id=session_id, tool_name=tool_name,
+            input_summary=input_summary[:500], output_summary=output_summary[:500] if completed else "",
+            timestamp=utc_now(), status="completed" if completed else "running",
+            duration_ms=None, error=None, turn_id=turn_id,
+        )
+        # A completion only closes a matching running span. Delivery delay
+        # makes its duration unknown even when both events were recorded.
+        can_finish = and_(AgentActivityModel.status == "running", AgentActivityModel.tool_name == tool_name)
+        finish = {key: values[key] for key in ("status", "output_summary", "duration_ms")}
+        sqlite = get_engine(self._db_url).dialect.name == "sqlite"
         conflict: IntegrityError | None = None
-        try:
-            # A separate transaction rolls back a duplicate on every supported
-            # dialect, including PostgreSQL, before the authoritative reread.
+        if sqlite:
+            statement = sqlite_insert(AgentActivityModel).values(**values)
+            if completed:
+                statement = statement.on_conflict_do_update(
+                    index_elements=[AgentActivityModel.id], set_=finish, where=can_finish,
+                )
+            else:
+                statement = statement.on_conflict_do_nothing(index_elements=[AgentActivityModel.id])
             async with get_session(self._db_url) as session:
-                session.add(AgentActivityModel(
-                    id=activity_id, agent_id=agent_id, session_id=session_id,
-                    tool_name=tool_name, input_summary=input_summary[:500],
-                    output_summary=output_summary[:500] if completed else "",
-                    timestamp=now, status="completed" if completed else "running",
-                    duration_ms=None, error=None, turn_id=turn_id,
-                ))
-        except IntegrityError as exc:
-            conflict = exc
+                result = await session.execute(
+                    statement.returning(AgentActivityModel).execution_options(populate_existing=True)
+                )
+                if (saved := result.scalar_one_or_none()) is not None:
+                    return saved.to_pydantic()
+        else:
+            # Dialects without this upsert keep the original transaction boundary.
+            try:
+                async with get_session(self._db_url) as session:
+                    session.add(AgentActivityModel(**values))
+            except IntegrityError as exc:
+                conflict = exc
+
+        # Read duplicate or conflicting identities after releasing the writer.
         async with get_session(self._db_url) as session:
-            row = await session.get(AgentActivityModel, activity_id)
+            row = await session.get(AgentActivityModel, activity_id, populate_existing=True)
             if row is None:
                 if conflict is not None:
                     raise conflict
                 raise RuntimeError("Persisted Codex activity was not found")
             if row.tool_name != tool_name:
                 raise ValueError("Codex call identity cannot change tool name")
-            if completed and row.status == "running":
+            if not sqlite and completed and row.status == "running":
                 await session.execute(
                     sa_update(AgentActivityModel)
-                    .where(AgentActivityModel.id == activity_id,
-                           AgentActivityModel.status == "running")
-                    # Receipt time includes delivery delay, not just tool work.
-                    # No verified host start/end pair is persisted in this row.
-                    .values(status="completed", output_summary=output_summary[:500],
-                            duration_ms=None)
+                    .where(AgentActivityModel.id == activity_id, can_finish)
+                    .values(**finish)
                 )
                 await session.refresh(row)
             return row.to_pydantic()

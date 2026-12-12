@@ -493,16 +493,12 @@ class TeamManager:
             team = await self.get_team(team_name)
 
         agents = await self._repo.list_agents(team.id)
-        all_tasks = await self._repo.list_tasks(team.id)
-        active_tasks = [
-            t for t in all_tasks if t.status in (TaskStatus.PENDING, TaskStatus.RUNNING)
-        ]
-        completed_count = sum(1 for t in all_tasks if t.status == TaskStatus.COMPLETED)
+        active_tasks, completed_count, total_count = await self._repo.summarize_team_tasks(team.id)
 
         return TeamStatusSummary(
             team=team,
             agents=agents,
             active_tasks=active_tasks,
             completed_tasks=completed_count,
-            total_tasks=len(all_tasks),
+            total_tasks=total_count,
         )

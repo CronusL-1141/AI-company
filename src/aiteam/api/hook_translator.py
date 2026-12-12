@@ -20,6 +20,7 @@ from datetime import UTC, datetime, timedelta
 from functools import cached_property
 from pathlib import Path
 from uuid import UUID
+from weakref import WeakValueDictionary
 
 from sqlalchemy.exc import IntegrityError
 
@@ -432,7 +433,9 @@ class HookTranslator:
         # transcript 解析全进程同一时刻只占一个线程：解析是纯 Python CPU 活，多条
         # 并行只会互抢 GIL，把事件循环每次拿回 GIL 的等待成倍拉长。
         self._parse_slot = asyncio.Semaphore(1)
-        self._codex_identity_lock = asyncio.Lock()
+        # A root and its children share an identity boundary. Unrelated threads can
+        # proceed while that root is being registered. Waiters keep the lock alive.
+        self._codex_identity_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
         # CC 会话的 Leader 行在会话第一次有动作时才建（见 _ensure_session_leader）。
         # 同一会话的并行工具调用会同时带来多个「第一次」，建行串行化；已确认有
         # Leader 行的会话记在进程内，之后的事件不再查库（丢了只是多查一次）。
@@ -572,7 +575,8 @@ class HookTranslator:
                     await self._channel_identity.observe_completion_replay(payload, at=self._event_time())
                     await self._wake_push.observe(payload, main=_root_thread(payload), at=self._event_time())
             else:
-                async with self._codex_identity_lock:
+                root_id = observation["root_session_id"]
+                async with self._codex_identity_locks.setdefault(root_id, asyncio.Lock()):
                     actor = await self._observe_codex_actor(payload, observation)
                 if actor is None:
                     return {"status": "skipped", "reason": "codex_identity_unresolved"}
@@ -698,7 +702,7 @@ class HookTranslator:
         actor_id = observation["actor_id"]
         root_id = observation["root_session_id"]
         parent_id = observation["parent_thread_id"]
-        roots = [agent for agent in await self.repo.find_agents_by_session(root_id) if agent.role == "leader"]
+        roots = await self.repo.find_session_leaders(root_id)
         if len(roots) > 1:
             return None
         root = roots[0] if roots else None
@@ -790,15 +794,15 @@ class HookTranslator:
 
     async def _repair_codex_legacy_root_team(self, actor, payload: dict, root_id: str):
         """Repair only the old short-name collision, without reopening another root's team."""
+        if (actor.cc_tool_use_id or actor.source != "hook"
+                or actor.status not in (AgentStatus.BUSY, AgentStatus.WAITING)
+                or payload.get("hook_event_name") not in {"SessionStart", "PreToolUse", "PostToolUse"}):
+            return actor
         legacy = await self.repo.get_team(actor.team_id)
         owner = legacy.config.get("owner_session_id") if legacy is not None else None
         if (legacy is None or legacy.name != f"session-{root_id[:8]}"
                 or legacy.config.get("kind") != "session" or not isinstance(owner, str)
-                or owner == root_id or owner[:8] != root_id[:8]
-                or actor.source != "hook" or actor.cc_tool_use_id
-                or actor.status not in (AgentStatus.BUSY, AgentStatus.WAITING)):
-            return actor
-        if payload.get("hook_event_name") not in {"SessionStart", "PreToolUse", "PostToolUse"}:
+                or owner == root_id or owner[:8] != root_id[:8]):
             return actor
         source_time, _ = source_activity_time(payload.get("source_observed_at"), utc_now())
         project_id = await self._resolve_project_id_by_cwd(payload.get("cwd", ""))
