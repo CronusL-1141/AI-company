@@ -39,6 +39,9 @@ def test_official_ultrafast_context_and_cache_rates(model, tokens, expected):
     ("gpt-6.1-sol", "future-tier", 272000, "service_tier_not_in_catalog"),
     # Officially not offered for GPT-6.2, which the catalog can only express as an absent tier.
     ("gpt-6.2-sol", "flex", 272000, "service_tier_not_in_catalog"),
+    # GPT-6.3 Astra officially offers neither Ultrafast nor Flex.
+    ("gpt-6.3-astra", "ultrafast", 272000, "service_tier_not_in_catalog"),
+    ("gpt-6.3-astra", "flex", 272000, "service_tier_not_in_catalog"),
 ])
 def test_uncovered_combinations_remain_unpriced(model, tier, tokens, reason):
     result = quote_requests(PricingQuoteRequest(requests=[line(model, tier, input_tokens=tokens)]), load_catalog())

@@ -4,7 +4,8 @@
 **2026-10-22** 新增 GPT-6 Astra 与 GPT-6.1 Sol 的 4 条 Ultrafast 短/长上下文记录，同时逐项重核这两款模型既有 Standard/Fast/Flex/Batch 短长费率，与当前官方表一致，更新其核验时间；其他模型核验时间保持原值。
 **2026-12-09** 新增 GPT-6.2 Astra 与 GPT-6.2 Sol 的 16 条记录（Standard/Fast/Ultrafast/Batch 各分短、长上下文），核验时间 2026-12-09 08:22:22 UTC。数字取自官方定价表的 Markdown 版（页面地址加 `.md`），再与两款模型页的倍率说明、定价页 HTML 中的数字交叉核对；与两款模型上线当天（2026-11-17）的官方页面存档逐行比对，价格自上线以来未变。用 `aiteam pricing supplement` 合入，其他记录及其核验时间不变。
 **2026-12-09 11:48:06 UTC** 把 GPT-5.6 Sol 的 8 条记录（Standard/Fast/Flex/Batch 各分短、长上下文）从优惠价改为原价（list 价）：官方优惠已于 2026-11-30 结束，2026-12-01 起恢复原价。8 条逐条对照官方定价表的 Markdown 版，核验时间即该次读取的时刻；Standard 短上下文四项与长上下文倍率（输入 2 倍、输出 1.5 倍）另与该模型页（11:59:41 UTC 读取）核对一致。用 `aiteam pricing supplement` 合入，其他记录及其核验时间不变。目录按更新时间计价：换目录前已存的采样保留当时的价格，不重算（维护者 2026-12-09 裁定，任务 79ba5f70）。
-`openai_pricing.json` 的版本为 `openai-2026-12-09.2`，涵盖 23 个有公开费率的模型、108 条模型/档位/输入区间记录、10 个有官方依据的精确别名，以及 1 个明确未价模型。
+**2026-12-12** 新增 GPT-6.3 Astra 的 6 条记录（Standard/Fast/Batch 各分短、长上下文），核验时间 2026-12-12 19:32 UTC（读取工具不回时刻，取读取结束时的分钟）。数字取自官方定价表的 Markdown 版，与该模型页的单价（8 / 0.40 / 10 / 40）和倍率说明（Fast 为同上下文长度 Standard 的 2 倍、Batch 为 Standard 的一半、超过 272000 输入整次按长上下文计）逐条核对一致。官方不为它提供 Ultrafast 与 Flex。用 `aiteam pricing supplement` 合入，其他记录及其核验时间不变。
+`openai_pricing.json` 的版本为 `openai-2026-12-12`，涵盖 24 个有公开费率的模型、114 条模型/档位/输入区间记录、10 个有官方依据的精确别名，以及 1 个明确未价模型。
 
 本文件说明的是随包发布的内置目录。运行中的 OS 还会按需从 LiteLLM 公共价格表自动更新：以本目录为底，按型号叠上 LiteLLM 的价格，结果写进 OS 数据目录，不改本文件；自动更新的价格只经三道检查，未经人工核对。规则见 `docs/pricing-auto-maintenance-design.md`。
 
@@ -23,15 +24,15 @@
 
 `min_input_tokens` 和 `max_input_tokens` 均为闭区间边界。短上下文为 0 至 272000，长上下文从 272001 开始；有长上下文价的请求整次采用匹配记录，不按越过阈值的部分累进计算。
 
-GPT-6 Astra、GPT-6.1 Sol、GPT-6.2 Astra/Sol 与 GPT-5.6 模型页明确最大输入为 922000。GPT-5.3-Codex、GPT-5.2-Codex、GPT-5-Codex、GPT-5/mini/nano、GPT-5.4-mini/nano 页明确最大输入为 272000。其它模型页仅给上下文窗口时，目录以上下文窗口作为报价覆盖界，并在记录中注明这不是 API 最大可用输入承诺；未自行扣减最大输出量。
+GPT-6 Astra、GPT-6.1 Sol、GPT-6.2 Astra/Sol、GPT-6.3 Astra 与 GPT-5.6 模型页明确最大输入为 922000。GPT-5.3-Codex、GPT-5.2-Codex、GPT-5-Codex、GPT-5/mini/nano、GPT-5.4-mini/nano 页明确最大输入为 272000。其它模型页仅给上下文窗口时，目录以上下文窗口作为报价覆盖界，并在记录中注明这不是 API 最大可用输入承诺；未自行扣减最大输出量。
 
 GPT-5.5 与 GPT-5.4 官方将 Standard/Batch/Flex 的长上下文倍率描述为 **full session**。本目录保留其公布的短/长费率，只用于当前所选 rate card 的估值；逐条使用量结果不能声称重建了 session 的最终账单。两款模型没有公开 Fast 长上下文价，故不存在该组合的记录。
 
-API `fast` 与 `priority` 是同一服务档位的名称；实际计价应采用响应返回的档位。请求可能降级并返回 `default`，此时适用 Standard。目录采用规范值 `standard/fast/ultrafast/flex/batch`。Ultrafast 收录 GPT-6 Astra、GPT-6.1 Sol 与 GPT-6.2 Astra/Sol 官方逐项单价（GPT-6.2 为推广价，见「时间与维护」）；未知档位保留原值并返回未计价，不套用其它档位。见[Fast mode 文档](https://developers.openai.com/api/docs/guides/fast-mode)。
+API `fast` 与 `priority` 是同一服务档位的名称；实际计价应采用响应返回的档位。请求可能降级并返回 `default`，此时适用 Standard。目录采用规范值 `standard/fast/ultrafast/flex/batch`。Ultrafast 收录 GPT-6 Astra、GPT-6.1 Sol 与 GPT-6.2 Astra/Sol 官方逐项单价（GPT-6.2 为推广价，见「时间与维护」）；GPT-6.3 Astra 官方不支持 Ultrafast，目录里没有它的 Ultrafast 记录；未知档位保留原值并返回未计价，不套用其它档位。见[Fast mode 文档](https://developers.openai.com/api/docs/guides/fast-mode)。
 
-官方不为新模型提供 Flex，GPT-6.2 Astra/Sol 因此没有 Flex 记录，这类请求报告为 `service_tier_not_in_catalog`。目录目前无法区分「官方不提供该档位」与「价格未知」，两者都按未计价处理。
+官方不为新模型提供 Flex，GPT-6.2 Astra/Sol 与 GPT-6.3 Astra 因此没有 Flex 记录，这类请求报告为 `service_tier_not_in_catalog`。目录目前无法区分「官方不提供该档位」与「价格未知」，两者都按未计价处理。
 
-GPT-5.6、GPT-6 Astra、GPT-6.1 Sol 与 GPT-6.2 Astra/Sol 的 API Fast 单价是 Standard 的 2 倍；ChatGPT credits 的倍率不同，不能混用。见[Codex 速度与 API 口径说明](https://learn.chatgpt.com/docs/agent-configuration/speed)。
+GPT-5.6、GPT-6 Astra、GPT-6.1 Sol、GPT-6.2 Astra/Sol 与 GPT-6.3 Astra 的 API Fast 单价是 Standard 的 2 倍；ChatGPT credits 的倍率不同，不能混用。见[Codex 速度与 API 口径说明](https://learn.chatgpt.com/docs/agent-configuration/speed)。
 GPT-6 Astra Fast 不适用于 EU 数据驻留，GPT-6.2 Ultrafast 只支持 US 数据驻留；本目录中存在费率不表示当前账户或地域具备使用资格。
 
 ## 来源与模型覆盖
@@ -42,6 +43,7 @@ GPT-6 Astra Fast 不适用于 EU 数据驻留，GPT-6.2 Ultrafast 只支持 US �
 
 | 模型及官方模型页 | Standard 短上下文单价 | 已列服务档位 |
 | --- | --- | --- |
+| [gpt-6.3-astra](https://developers.openai.com/api/docs/models/gpt-6.3-astra) | 8.00 / 0.40 / 10.00 / 40.00 | standard / fast / batch |
 | [gpt-6.2-astra](https://developers.openai.com/api/docs/models/gpt-6.2-astra) | 8.00 / 0.40 / 10.00 / 40.00 | standard / fast / ultrafast / batch |
 | [gpt-6.2-sol](https://developers.openai.com/api/docs/models/gpt-6.2-sol) | 2.00 / 0.10 / 2.50 / 10.00 | standard / fast / ultrafast / batch |
 | [gpt-6-astra](https://developers.openai.com/api/docs/models/gpt-6-astra) | 10.00 / 1.00 / 12.50 / 50.00 | standard / fast / ultrafast / flex / batch |
@@ -92,6 +94,6 @@ GPT-6.2 Astra/Sol 的 4 条 Ultrafast 记录收的是推广价（Standard 的 3 
 
 ## 套餐模式元数据
 
-`speed_modes` 保存官方同模型 Standard 基线的包含额度与购买 credits 倍率。Fast 分别为 2.5 / 2，GPT-6 Astra 与 GPT-6.1 Sol Ultrafast 分别为 8 / 6。GPT-6.2 的倍率不同（Fast 2 / 2；Ultrafast 包含额度 6，credits 推广期 3、之后 6），而每个档位只能有一条 `speed_modes`，本版没有收录 GPT-6.2 的倍率。此字段仅供规则说明，不参与 API 报价、真实 token 或已观测 `used_percent` 的计算。套餐预测继续按去重后的 API 等值金额除以实测额度增量校准，不二次乘倍率。旧目录可省略此字段，空列表不改变其原有摘要。
+`speed_modes` 保存官方同模型 Standard 基线的包含额度与购买 credits 倍率。Fast 分别为 2.5 / 2，GPT-6 Astra 与 GPT-6.1 Sol Ultrafast 分别为 8 / 6。GPT-6.2 的倍率不同（Fast 2 / 2；Ultrafast 包含额度 6，credits 推广期 3、之后 6），而每个档位只能有一条 `speed_modes`，本版没有收录 GPT-6.2 与 GPT-6.3 Astra 的倍率。此字段仅供规则说明，不参与 API 报价、真实 token 或已观测 `used_percent` 的计算。套餐预测继续按去重后的 API 等值金额除以实测额度增量校准，不二次乘倍率。旧目录可省略此字段，空列表不改变其原有摘要。
 
-Ultrafast 记录与 GPT-6.2 全部记录的 `cache_write` 为官方 30m 写入价格；12h 价格更高（GPT-6.2 为同档普通输入的 2.5 倍），现有用量契约没有缓存时长证据，不能宣称覆盖所有缓存保持方式。
+Ultrafast 记录与 GPT-6.2、GPT-6.3 Astra 全部记录的 `cache_write` 为官方 30m 写入价格；12h 价格更高（GPT-6.2 与 GPT-6.3 Astra 为同档普通输入的 2.5 倍），现有用量契约没有缓存时长证据，不能宣称覆盖所有缓存保持方式。

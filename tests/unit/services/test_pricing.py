@@ -340,6 +340,28 @@ def test_packaged_catalog_prices_gpt_6_2_from_the_official_rates():
     assert quote.items[2].rate_record.effective_until == promotion_end
 
 
+
+def test_packaged_catalog_prices_gpt_6_3_astra_from_the_official_rates():
+    # Hand-computed from the official table, USD per 1M tokens (input / cached / write / output):
+    # Standard short 8/0.40/10/40, Fast long 32/1.60/40/120, Batch short 4/0.20/5/20,
+    # Batch long 8/0.40/10/30.
+    quote = quote_requests(PricingQuoteRequest(requests=[
+        {"request_id": "standard-short", "model": "gpt-6.3-astra", "service_tier": "default",
+         "input_tokens": 100_000, "cached_input_tokens": 60_000, "output_tokens": 2_000},
+        {"request_id": "fast-long", "model": "gpt-6.3-astra", "service_tier": "priority",
+         "input_tokens": 300_000, "cached_input_tokens": 200_000, "output_tokens": 1_000},
+        {"request_id": "batch-short", "model": "gpt-6.3-astra", "service_tier": "batch",
+         "input_tokens": 100_000, "cached_input_tokens": 50_000, "cache_write_input_tokens": 10_000,
+         "output_tokens": 1_000},
+        {"request_id": "batch-long", "model": "gpt-6.3-astra", "service_tier": "batch",
+         "input_tokens": 400_000, "cached_input_tokens": 100_000, "output_tokens": 10_000},
+    ]), load_catalog())
+    assert quote.complete
+    assert [item.amount_usd for item in quote.items] == [
+        Decimal("0.424"), Decimal("3.64"), Decimal("0.24"), Decimal("2.74"),
+    ]
+
+
 def test_pricing_docs_state_the_packaged_catalog_counts():
     """Both data docs quote the bundled catalog's size; they once drifted to 88 vs 92 records."""
     catalog = load_catalog()

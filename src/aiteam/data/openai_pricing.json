@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
-  "version": "openai-2026-12-09.2",
+  "version": "openai-2026-12-12",
   "currency": "USD",
-  "verified_at": "2026-12-09T11:48:06Z",
+  "verified_at": "2026-12-12T19:32:00Z",
   "records": [
     {
       "model": "gpt-6-astra",
@@ -1839,6 +1839,108 @@
       "effective_until": null,
       "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。 cache_write 为 30m 写入价；12h 写入另价（官方为同档普通输入的 2.5 倍），本目录不覆盖。 Batch 为 Standard 的 50%。",
       "verified_at": "2026-12-09T08:22:22Z"
+    },
+    {
+      "model": "gpt-6.3-astra",
+      "tier": "standard",
+      "min_input_tokens": 0,
+      "max_input_tokens": 272000,
+      "rates": {
+        "input": "8.00",
+        "cached_input": "0.40",
+        "cache_write": "10.00",
+        "output": "40.00"
+      },
+      "source_url": "https://developers.openai.com/api/docs/pricing",
+      "effective_from": null,
+      "effective_until": null,
+      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。 cache_write 为 30m 写入价；12h 写入另价（官方为同档普通输入的 2.5 倍），本目录不覆盖。",
+      "verified_at": "2026-12-12T19:32:00Z"
+    },
+    {
+      "model": "gpt-6.3-astra",
+      "tier": "standard",
+      "min_input_tokens": 272001,
+      "max_input_tokens": 922000,
+      "rates": {
+        "input": "16.00",
+        "cached_input": "0.80",
+        "cache_write": "20.00",
+        "output": "60.00"
+      },
+      "source_url": "https://developers.openai.com/api/docs/pricing",
+      "effective_from": null,
+      "effective_until": null,
+      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。 cache_write 为 30m 写入价；12h 写入另价（官方为同档普通输入的 2.5 倍），本目录不覆盖。",
+      "verified_at": "2026-12-12T19:32:00Z"
+    },
+    {
+      "model": "gpt-6.3-astra",
+      "tier": "fast",
+      "min_input_tokens": 0,
+      "max_input_tokens": 272000,
+      "rates": {
+        "input": "16.00",
+        "cached_input": "0.80",
+        "cache_write": "20.00",
+        "output": "80.00"
+      },
+      "source_url": "https://developers.openai.com/api/docs/pricing",
+      "effective_from": null,
+      "effective_until": null,
+      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。 cache_write 为 30m 写入价；12h 写入另价（官方为同档普通输入的 2.5 倍），本目录不覆盖。 Fast 为同上下文长度 Standard 的 2 倍。",
+      "verified_at": "2026-12-12T19:32:00Z"
+    },
+    {
+      "model": "gpt-6.3-astra",
+      "tier": "fast",
+      "min_input_tokens": 272001,
+      "max_input_tokens": 922000,
+      "rates": {
+        "input": "32.00",
+        "cached_input": "1.60",
+        "cache_write": "40.00",
+        "output": "120.00"
+      },
+      "source_url": "https://developers.openai.com/api/docs/pricing",
+      "effective_from": null,
+      "effective_until": null,
+      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。 cache_write 为 30m 写入价；12h 写入另价（官方为同档普通输入的 2.5 倍），本目录不覆盖。 Fast 为同上下文长度 Standard 的 2 倍。",
+      "verified_at": "2026-12-12T19:32:00Z"
+    },
+    {
+      "model": "gpt-6.3-astra",
+      "tier": "batch",
+      "min_input_tokens": 0,
+      "max_input_tokens": 272000,
+      "rates": {
+        "input": "4.00",
+        "cached_input": "0.20",
+        "cache_write": "5.00",
+        "output": "20.00"
+      },
+      "source_url": "https://developers.openai.com/api/docs/pricing",
+      "effective_from": null,
+      "effective_until": null,
+      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。 cache_write 为 30m 写入价；12h 写入另价（官方为同档普通输入的 2.5 倍），本目录不覆盖。 Batch 为 Standard 的 50%。",
+      "verified_at": "2026-12-12T19:32:00Z"
+    },
+    {
+      "model": "gpt-6.3-astra",
+      "tier": "batch",
+      "min_input_tokens": 272001,
+      "max_input_tokens": 922000,
+      "rates": {
+        "input": "8.00",
+        "cached_input": "0.40",
+        "cache_write": "10.00",
+        "output": "30.00"
+      },
+      "source_url": "https://developers.openai.com/api/docs/pricing",
+      "effective_from": null,
+      "effective_until": null,
+      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。 cache_write 为 30m 写入价；12h 写入另价（官方为同档普通输入的 2.5 倍），本目录不覆盖。 Batch 为 Standard 的 50%。",
+      "verified_at": "2026-12-12T19:32:00Z"
     }
   ],
   "aliases": {
