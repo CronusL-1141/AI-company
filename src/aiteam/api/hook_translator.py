@@ -584,8 +584,7 @@ class HookTranslator:
                     await self._channel_identity.observe_completion_replay(payload, at=self._event_time())
                     await self._wake_push.observe(payload, main=_root_thread(payload), at=self._event_time())
             else:
-                root_id = observation["root_session_id"]
-                async with self._codex_identity_locks.setdefault(root_id, asyncio.Lock()):
+                async with self._codex_identity_lock(observation["root_session_id"]):
                     actor = await self._observe_codex_actor(payload, observation)
                 if actor is None:
                     return {"status": "skipped", "reason": "codex_identity_unresolved"}
@@ -729,6 +728,10 @@ class HookTranslator:
 
         self._schedule(("launch_arrival", session_id), arrive)
 
+    def _codex_identity_lock(self, root_id: str) -> asyncio.Lock:
+        """The lock that serializes identity work for one Codex root and its children."""
+        return self._codex_identity_locks.setdefault(root_id, asyncio.Lock())
+
     async def _observe_codex_launch_prompt(self, payload: dict, observation: dict, at: datetime) -> None:
         row = await launch_arrivals.observe(self.repo, payload, harness=HarnessId.CODEX, observation=observation, at=at)
         if row is None:
@@ -737,7 +740,7 @@ class HookTranslator:
         try:
             # The opening telemetry may have been missed. The first matched prompt
             # can establish the same root identity and name without another turn event.
-            async with self._codex_identity_lock:
+            async with self._codex_identity_lock(observation["root_session_id"]):
                 actor = await self._observe_codex_actor(payload, observation)
             if actor is not None:
                 await self._channel_identity.observe(payload, main=True, at=at)

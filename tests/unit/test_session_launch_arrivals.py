@@ -234,7 +234,7 @@ async def test_prompt_notice_does_not_wait_on_codex_identity_lock(arrivals):
     await launch_arrivals.start(repo)
     session_id = str(uuid4())
     translator = deps.get_hook_translator()
-    async with translator._codex_identity_lock:
+    async with translator._codex_identity_lock(session_id):
         async with asyncio.timeout(2):
             response = await client.post("/api/notices/pending", json={
                 "host": "codex", "event": "UserPromptSubmit", "session_id": session_id,
