@@ -616,5 +616,11 @@ def _yield_if_superseded() -> None:
 
 if __name__ == "__main__":
     _yield_if_superseded()
-    main()
-    sys.exit(0)
+    # A fetch past its deadline may still be running: the shared core ends the process with no teardown
+    # (hook_core.run_and_exit). Without the core the interpreter ends it and that fetch is not joined: it reads
+    # through plain urlopen, which a dripping reply keeps alive, so it may still race the teardown.
+    _core = _hook_core()
+    if _core is None:
+        main()
+    else:
+        _core.run_and_exit(main)

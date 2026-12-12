@@ -10,6 +10,7 @@ it from transcripts, inherited environment identities, or OS discovery APIs.
 
 from __future__ import annotations
 
+import atexit
 import importlib.util
 import io
 import json
@@ -79,8 +80,12 @@ def _verified_in_budget(task_id: str, project_id: str) -> bool:
         except Exception:
             result.put(False)
 
-    # A daemon only bounds this invocation; it cannot outlive the hook.
-    threading.Thread(target=verify, daemon=True).start()
+    # A daemon only bounds this invocation. It must be gone before an interpreter teardown (hook_core's process
+    # exit section says why): the script ends through run_and_exit, which has none; without the core beside this
+    # file the lookup fails at its first line, and the join at exit lets that thread finish first.
+    worker = threading.Thread(target=verify, daemon=True)
+    worker.start()
+    atexit.register(worker.join, HTTP_BUDGET_SECONDS)
     try:
         return result.get(timeout=HTTP_BUDGET_SECONDS)
     except queue.Empty:
@@ -139,4 +144,9 @@ def _emit(contexts: list[str]) -> None:
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        from hook_core import run_and_exit
+    except ImportError:  # no shared core beside this file: the interpreter ends it (the lookup is joined first)
+        main()
+    else:  # a lookup past its budget is still running: no teardown (hook_core.run_and_exit)
+        run_and_exit(main)

@@ -54,10 +54,12 @@ writes its own; ``scripts/check_invariants.sh`` (I24) fails if a second
 definition appears anywhere else. The direction-memory section after it is the one
 fetch and render behind every injection of the direction layer (the Claude Code
 session brief and sub-agent context, the Codex session start); each entry passes
-only its header, bullet and overflow line. The watermark section at the end (how full a
+only its header, bullet and overflow line. The watermark section after it (how full a
 sub-agent's context is, and the two reuse thresholds) is not an extraction
 either: it is the single implementation, which package code imports from here
 because hooks cannot import the package.
+``run_and_exit`` at the very end is how a hook whose fetch may outlive its
+answer ends its process (no interpreter teardown; the section says why).
 
 Not extracted on purpose (harness-specific, stays in each entry script):
 ``_INERT_TOOLS`` / ``_is_inert`` (the tool set differs per harness),
@@ -77,10 +79,11 @@ import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections.abc import Callable
 from contextvars import ContextVar, Token
 from enum import StrEnum
 from pathlib import Path
-from typing import NamedTuple
+from typing import NamedTuple, NoReturn
 
 # ---------------------------------------------------------------------------
 # Paths (docs/config-dir-compat-design.md §2, §5.1)
@@ -1373,3 +1376,60 @@ def last_assistant_ctx_tokens(path: Path) -> int | None:
     """
     recent = recent_assistant_ctx_tokens(path, 1)
     return recent[0] if recent else None
+
+
+# ---------------------------------------------------------------------------
+# Process exit
+#
+# On CPython 3.12 a daemon thread that takes the GIL back while the interpreter
+# tears down can read its own thread state after Py_FinalizeEx has freed it: the
+# process dies of SIGSEGV after the hook has answered, and macOS shows "Python
+# quit unexpectedly". So no thread may be alive when the teardown starts. A
+# thread that can always be stood down is joined at exit (workflow_reminder's
+# watchdog, which hit this: it is set free as the guards answer). A fetch past
+# its deadline cannot be, as it may stay blocked in a read: a hook with one ends
+# through run_and_exit, with no teardown to race
+# (tests/manual/tools_hook_exit_race.py).
+# ---------------------------------------------------------------------------
+
+
+def run_and_exit(entry: Callable[[], object]) -> NoReturn:
+    """Run a hook script's entry, flush stdout and stderr, and end the process at once (os._exit).
+
+    The exit status is the one the interpreter would have given: SystemExit's
+    code (None 0, an int as is, anything else written to stderr and 1), 1 after
+    the traceback of an uncaught exception, 120 when a flush fails.
+    KeyboardInterrupt is left to the interpreter.
+    """
+    try:
+        entry()
+        status = 0
+    except SystemExit as stop:
+        status = _exit_status(stop.code)
+    except Exception:
+        sys.excepthook(*sys.exc_info())
+        status = 1
+    os._exit(status if _flushed(sys.stdout, sys.stderr) else 120)
+
+
+def _exit_status(code: object) -> int:
+    """The status the interpreter ends with for SystemExit(code)."""
+    if code is None:
+        return 0
+    if isinstance(code, int):
+        return code
+    sys.stderr.write(f"{code}\n")
+    return 1
+
+
+def _flushed(*streams) -> bool:
+    """Flush each open stream; False when a flush fails."""
+    ok = True
+    for stream in streams:
+        if stream is None or getattr(stream, "closed", False):
+            continue
+        try:
+            stream.flush()
+        except Exception:
+            ok = False
+    return ok

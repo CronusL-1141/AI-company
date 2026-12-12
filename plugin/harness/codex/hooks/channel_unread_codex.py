@@ -50,7 +50,7 @@ def _start_module():
 
 
 @lru_cache(maxsize=1)
-def _audit_core():
+def _hook_core():
     spec = importlib.util.spec_from_file_location(
         "_aiteam_unread_hook_core", Path(__file__).with_name("hook_core.py"),
     )
@@ -81,7 +81,7 @@ def _new_audit():
     the prompt's notices, only the audit.
     """
     try:
-        return _audit_core().InvocationAudit(host="codex")
+        return _hook_core().InvocationAudit(host="codex")
     except Exception:
         sys.stderr.write("[aiteam-hook] hook_core.py unavailable: invocation audit skipped\n")
         return _NoAudit()
@@ -411,4 +411,12 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    # A fetch past its deadline may still be running: the shared core ends the process with no teardown
+    # (hook_core.run_and_exit). Without the core the interpreter ends it and that fetch is not joined: the
+    # notices read through plain urlopen, which a dripping reply keeps alive, so it may still race the teardown.
+    try:
+        _end = _hook_core().run_and_exit
+    except Exception:
+        main()
+    else:
+        _end(main)

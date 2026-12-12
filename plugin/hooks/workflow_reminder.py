@@ -24,6 +24,7 @@ session shows one line too. Both are rendered locally, no HTTP.
 Usage: python -m aiteam.hooks.workflow_reminder <PreToolUse|PostToolUse>
 """
 
+import atexit
 import contextlib
 import importlib.util
 import json
@@ -136,6 +137,12 @@ def _deadline_passed() -> bool:
 # the watchdog answering waits for its exit, a watchdog that finds the main flow
 # writing leaves without a word. A thread runs while the main one sits in a
 # system call; it cannot cut C code that holds the GIL (no guard spends long there).
+#
+# The thread must be gone before the interpreter tears down (hook_core's process
+# exit section says why). It can always be stood down, so at interpreter exit it
+# is, and joined, whichever way the script ends: its answer, the plugin copy's
+# yield, an uncaught exception. Ending through hook_core.run_and_exit instead
+# would load the core before the guards answer, inside the watched time.
 _WATCHDOG_GRACE_S = 0.25
 _TIMEOUT_BLOCK_SHORT = ("[OS BLOCK] 拒绝本次 worktree/分支拆除：安全评估超时（卡在：{stage}），已按拦截处理。"
                         "请本人在终端确认后手动操作，不要重放这条被拦的命令。")
@@ -171,7 +178,9 @@ class _Watchdog:
         self.said: list[str] = []  # the advisories the guard phase has gathered
 
     def arm(self, fire_at: float) -> None:
-        threading.Thread(target=self._watch, args=(fire_at,), name="hook-watchdog", daemon=True).start()
+        thread = threading.Thread(target=self._watch, args=(fire_at,), name="hook-watchdog", daemon=True)
+        thread.start()
+        atexit.register(self._retire, thread)
 
     def claim(self) -> bool:
         """Take the one right to write; False when the watchdog has it."""
@@ -185,6 +194,15 @@ class _Watchdog:
         """The main flow writes from here; if the watchdog is answering, wait for its exit instead."""
         if not self.claim():
             threading.Event().wait()
+
+    def _retire(self, thread: threading.Thread) -> None:
+        """At interpreter exit: stand down, then wait for the thread to end before the teardown starts.
+
+        A watchdog that holds the write right is answering: stand_down waits, and the
+        watchdog's own os._exit (_watch, in its finally) ends the process.
+        """
+        self.stand_down()
+        thread.join()
 
     @contextlib.contextmanager
     def at_work(self, guard: str):
