@@ -1,0 +1,10 @@
+{
+  "productName": "B0 Window Probe",
+  "version": "0.1.0",
+  "identifier": "org.aiteam.b0windowprobe",
+  "app": {
+    "windows": [],
+    "security": { "capabilities": [] }
+  },
+  "bundle": { "active": false }
+}

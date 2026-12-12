@@ -1,0 +1,23 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Window probe</title>
+<script>
+  const outside = OUTSIDE_ORIGIN;
+  const events = new WebSocket(new URL("/ws", location.href.replace(/^http:/, "ws:")));
+  const written = new Promise((resolve) => {
+    events.addEventListener("open", () => resolve(fetch("/write", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ value: "window-probe" }),
+    })), { once: true });
+  });
+
+  events.addEventListener("message", async ({ data }) => {
+    const event = JSON.parse(data);
+    if ((await written).status !== 201 || event.value !== "window-probe") return;
+    setTimeout(() => {
+      location.assign("/complete?receipt=" + encodeURIComponent(event.receipt));
+    }, 500);
+    location.assign(outside + "/escape");
+  }, { once: true });
+</script>

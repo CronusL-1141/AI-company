@@ -1,0 +1,11 @@
+[package]
+name = "b0-window-probe"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[build-dependencies]
+tauri-build = "2"
+
+[dependencies]
+tauri = "=2.13.0"

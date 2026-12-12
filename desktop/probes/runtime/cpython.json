@@ -1,0 +1,10 @@
+{
+  "release": "20261211",
+  "version": "3.12.16",
+  "sha256": {
+    "aarch64-apple-darwin": "3bd0bed8be496ce15ab7cd4e6d0426a43d72c238c3e101a618f078b8204ce937",
+    "x86_64-apple-darwin": "d09ad35535460dab4e0138ff7773c6d28694efa012898b5ae82d278e9d6f157d",
+    "x86_64-pc-windows-msvc": "7e10570ab4d0c7b21560f86ddf8b2214f4192a9ec4428c57b8250adab68755cd",
+    "x86_64-unknown-linux-gnu": "cd332a11067f6b347839bc5f88a350b0bc00437a1e1db7629d66e03a7d4fba56"
+  }
+}
