@@ -1,4 +1,15 @@
-"""Bounded, event-driven redelivery of identified Codex completion observations."""
+"""Bounded, event-driven redelivery of identified Codex completion observations.
+
+The outbox is shared by every installation of the user (one state folder), so a hook of
+another interface contract generation may have queued a record, and after an update that
+hook no longer runs. Each record carries the contract of the hook that queued it (NULL: a
+hook from before contracts) and is replayed declaring that contract (NULL: no contract
+header, served as undeclared), whichever hook replays it. A completion the service recorded
+leaves, whoever queued it. A refusal (426) settles a record of this hook's generation only;
+another generation's refused record stays queued, as the service may take that generation
+again later, and is never sent as another one. Each generation counts its own records
+against MAX_PENDING.
+"""
 
 from __future__ import annotations
 
@@ -30,6 +41,13 @@ _CHANNEL_NAME = re.compile(r"team:[a-zA-Z0-9_\-]+|project:[a-zA-Z0-9_\-]+|global
 # Keep ACK arguments aligned with the API wake template's NAME_PATTERN.
 _ACK_ARGUMENT = re.compile(r"[A-Za-z0-9_\-]{1,64}")
 _MAX_UNREAD_COUNT = 2_147_483_647
+_RECEIPT_LIMIT = 16385
+# The reason of a completion the service refused for this hook's interface contract.
+CONTRACT_REFUSED = "contract_refused"
+_OUTBOX_COLUMNS = (
+    "id TEXT PRIMARY KEY, api_url TEXT NOT NULL, payload TEXT NOT NULL, "
+    "attempts INTEGER NOT NULL DEFAULT 0, created_at REAL NOT NULL, contract INTEGER"
+)
 
 
 class DeliveryResult(NamedTuple):
@@ -133,11 +151,10 @@ def _unread_context(result: dict, payload: dict) -> str:
 @contextlib.contextmanager
 def _outbox(path: Path, deadline: HookDeadline) -> Iterator[sqlite3.Connection]:
     with deadline.write_transaction(path, lock_timeout=_OUTBOX_LOCK_TIMEOUT) as connection:
-        connection.execute(
-            "CREATE TABLE IF NOT EXISTS completions ("
-            "id TEXT PRIMARY KEY, api_url TEXT NOT NULL, payload TEXT NOT NULL, "
-            "attempts INTEGER NOT NULL DEFAULT 0, created_at REAL NOT NULL)"
-        )
+        connection.execute(f"CREATE TABLE IF NOT EXISTS completions ({_OUTBOX_COLUMNS})")
+        columns = {row[1] for row in connection.execute("PRAGMA table_info(completions)")}
+        if "contract" not in columns:  # created by a hook from before contracts
+            connection.execute("ALTER TABLE completions ADD COLUMN contract INTEGER")
         yield connection
 
 
@@ -146,9 +163,12 @@ def _diagnostic(reason: str) -> None:
 
 
 def _post_receipt(
-    payload: dict, api_url: str, deadline: HookDeadline, *, request_unread: bool = False,
+    payload: dict, api_url: str, deadline: HookDeadline, *, contract: int | None,
+    request_unread: bool = False,
 ) -> DeliveryResult:
-    """A HTTP success alone is not acknowledgement of persistent correlation."""
+    """A HTTP success alone is not acknowledgement of persistent correlation. The request
+    declares *contract*, the generation of the hook that queued the completion; None sends
+    it without a contract, as a hook from before contracts did."""
     import http.client
     import urllib.error
     import urllib.request
@@ -163,13 +183,15 @@ def _post_receipt(
                 data = json.dumps(payload).encode()
                 request_unread = False
             headers = {"Content-Type": "application/json"}
+            if contract is not None:
+                headers[hook_core.CONTRACT_HEADER] = str(contract)
             if request_unread:
                 headers[_UNREAD_HEADER] = "1"
             request = urllib.request.Request(
                 f"{api_url}/api/hooks/event", data=data, headers=headers, method="POST",
             )
-            with hook_core.open_api(request, deadline.remaining()) as response:
-                result = json.loads(response.read(16385))
+            with hook_core.open_api(request, deadline.remaining(), declare=contract is not None) as response:
+                result = json.loads(response.read(_RECEIPT_LIMIT))
         call_id = _call_id(payload)
         if (isinstance(result, dict) and result.get("completion_recorded") is True
                 and result.get("tool_call_id") == call_id and result.get("activity_id")):
@@ -180,6 +202,12 @@ def _post_receipt(
     except TimeoutError:
         _diagnostic("completion_timeout")
         return DeliveryResult("post_unreachable", "post_timeout")
+    except urllib.error.HTTPError as error:
+        if _refused_for_contract(error, deadline):
+            _diagnostic("completion_contract_refused")
+            return DeliveryResult("error", CONTRACT_REFUSED)
+        _diagnostic("completion_unreachable")
+        return DeliveryResult("post_unreachable", "post_other")
     except urllib.error.URLError:
         _diagnostic("completion_unreachable")
         return DeliveryResult("post_unreachable", "post_other")
@@ -188,22 +216,42 @@ def _post_receipt(
         return DeliveryResult("error", "post_other")
 
 
+def _refused_for_contract(error, deadline: HookDeadline) -> bool:
+    """Whether an error answer is the service's refusal of this hook's interface contract
+    (hook_core.contract_refusal); an answer that cannot be read in time is not."""
+    import http.client
+
+    import hook_core
+
+    try:
+        with deadline.enforce():
+            body = error.read(_RECEIPT_LIMIT)
+    except (OSError, http.client.HTTPException):  # the deadline's TimeoutError included
+        return False
+    return hook_core.contract_refusal(error.code, body) is not None
+
+
 def _queue_current(path: Path, api_url: str, current_id: str, metadata: dict, deadline: HookDeadline) -> bool:
+    import hook_core
+
     try:
         with _outbox(path, deadline) as connection:
             existing = connection.execute(
                 "SELECT id FROM completions WHERE id=?", (current_id,),
             ).fetchone()
-            count, = connection.execute("SELECT COUNT(*) FROM completions").fetchone()
+            count, = connection.execute(
+                "SELECT COUNT(*) FROM completions WHERE contract=?", (hook_core.API_CONTRACT,),
+            ).fetchone()
             if not existing and count >= MAX_PENDING:
                 _diagnostic("outbox_full")
                 return False
             connection.execute(
-                "INSERT OR IGNORE INTO completions(id,api_url,payload,created_at) VALUES (?,?,?,?)",
-                (current_id, api_url, json.dumps(metadata), time.time()),
+                "INSERT OR IGNORE INTO completions(id,api_url,payload,created_at,contract) VALUES (?,?,?,?,?)",
+                (current_id, api_url, json.dumps(metadata), time.time(), hook_core.API_CONTRACT),
             )
             connection.execute(
-                "UPDATE completions SET attempts=attempts+1 WHERE id=?", (current_id,),
+                "UPDATE completions SET attempts=attempts+1 WHERE id=? AND contract=?",
+                (current_id, hook_core.API_CONTRACT),
             )
         return True
     except (OSError, sqlite3.Error):
@@ -211,10 +259,24 @@ def _queue_current(path: Path, api_url: str, current_id: str, metadata: dict, de
         return False
 
 
-def _acknowledge(path: Path, item_id: str, deadline: HookDeadline) -> bool:
+def _settle(path: Path, item_id: str, result: DeliveryResult, deadline: HookDeadline) -> bool:
+    """Take a completion the service answered out of the outbox; True once that is written.
+
+    A recorded completion leaves, whoever queued it. A refusal is of this hook's contract
+    (CONTRACT_REFUSED; the service refuses every redelivery until one side is updated),
+    so it settles a record of this generation only.
+    """
+    import hook_core
+
+    if result.state == "posted":
+        statement, values = "DELETE FROM completions WHERE id=?", (item_id,)
+    elif result.reason == CONTRACT_REFUSED:
+        statement, values = "DELETE FROM completions WHERE id=? AND contract=?", (item_id, hook_core.API_CONTRACT)
+    else:
+        return False
     try:
         with _outbox(path, deadline) as connection:
-            connection.execute("DELETE FROM completions WHERE id=?", (item_id,))
+            connection.execute(statement, values)
         return True
     except (OSError, sqlite3.Error):
         _diagnostic("ack_not_persisted")
@@ -222,6 +284,8 @@ def _acknowledge(path: Path, item_id: str, deadline: HookDeadline) -> bool:
 
 
 def _replay_pending(path: Path, api_url: str, current_id: str | None, deadline: HookDeadline) -> None:
+    import hook_core
+
     deadline = deadline.cap(REPLAY_BUDGET)
     try:
         with deadline.enforce():
@@ -229,19 +293,22 @@ def _replay_pending(path: Path, api_url: str, current_id: str | None, deadline: 
                 return
         with _outbox(path, deadline) as connection:
             row = connection.execute(
-                "SELECT id,payload FROM completions WHERE api_url=? AND attempts<? "
+                "SELECT id,payload,contract FROM completions WHERE api_url=? AND attempts<? "
                 "AND id!=? ORDER BY created_at,id LIMIT 1",
                 (api_url, MAX_ATTEMPTS, current_id or ""),
             ).fetchone()
             if row:
                 connection.execute("UPDATE completions SET attempts=attempts+1 WHERE id=?", (row[0],))
         if row:
-            payload = json.loads(row[1])
+            item_id, encoded, contract = row
+            payload = json.loads(encoded)
             if not isinstance(payload, dict):
                 raise ValueError("Expected a queued completion object")
-            result = _post_receipt(payload, api_url, deadline)
-            if result.state == "posted" and _acknowledge(path, row[0], deadline):
-                _diagnostic("completion_replayed")
+            result = _post_receipt(payload, api_url, deadline, contract=contract)
+            if result.reason == CONTRACT_REFUSED and contract != hook_core.API_CONTRACT:
+                _diagnostic("replay_contract_refused_kept")
+            elif _settle(path, item_id, result, deadline):
+                _diagnostic("completion_replayed" if result.state == "posted" else "replay_contract_refused")
     except (OSError, sqlite3.Error, ValueError):
         _diagnostic("replay_unconfirmed")
 
@@ -283,8 +350,12 @@ def post_event(
     """Deliver normally, then spend at most one small attempt on this outbox.
 
     Queue records never contain tool input/output, credentials, or transcripts.
-    Exhausted records remain unconfirmed. No timer or process resumes them.
+    Exhausted records remain unconfirmed. No timer or process resumes them. A
+    completion the service refuses for this hook's interface contract is recorded as
+    CONTRACT_REFUSED and leaves the outbox (_settle).
     """
+    import hook_core
+
     path = state_dir / "completion-outbox.sqlite3"
     metadata = _metadata(payload)
     current_id = None
@@ -299,10 +370,10 @@ def post_event(
         queue_deadline = deadline.cap(_OUTBOX_TRANSACTION_BUDGET)
         queued = _queue_current(path, api_url, current_id, metadata, queue_deadline)
         primary_deadline = deadline.cap(PRIMARY_TIMEOUT)
-        result = _post_receipt(payload, api_url, primary_deadline, request_unread=_is_live_cli_root(payload))
-        if queued and result.state == "posted":
-            ack_deadline = deadline.cap(_OUTBOX_TRANSACTION_BUDGET)
-            _acknowledge(path, current_id, ack_deadline)
+        result = _post_receipt(payload, api_url, primary_deadline, contract=hook_core.API_CONTRACT,
+                               request_unread=_is_live_cli_root(payload))
+        if queued:
+            _settle(path, current_id, result, deadline.cap(_OUTBOX_TRANSACTION_BUDGET))
     else:
         primary_deadline = deadline.cap(PRIMARY_TIMEOUT)
         result = DeliveryResult(*_post_observation(payload, api_url, primary_deadline, extra_essential_fields))

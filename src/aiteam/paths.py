@@ -26,12 +26,16 @@ by ``aiteam.api.cc_config_scope``), and ``cc_config_dir`` answers with it;
 from __future__ import annotations
 
 from aiteam.hooks.hook_core import (
+    API_CONTRACT,
     API_HOST,
     CC_DEFAULT_CONFIG_DIR,
     CC_DEFAULT_GLOBAL_CONFIG,
     CHAIN_OWNER_FILE,
     CHAIN_OWNERS,
     CODEX_DEFAULT_HOME,
+    CONTRACT_HEADER,
+    CONTRACT_NEEDS_HEADER,
+    CONTRACT_REFUSED_STATUS,
     DATA_DIR_ENV,
     DATA_DIR_MODES,
     DB_NAME,
@@ -54,6 +58,7 @@ from aiteam.hooks.hook_core import (
     chain_owner,
     codex_home,
     codex_state_db_path,
+    contract_refusal,
     create_data_dir_if_absent,
     inspect_data_dir,
     install_records,
@@ -69,12 +74,16 @@ from aiteam.hooks.hook_core import (
 )
 
 __all__ = [
+    "API_CONTRACT",
     "API_HOST",
     "CC_DEFAULT_CONFIG_DIR",
     "CC_DEFAULT_GLOBAL_CONFIG",
     "CHAIN_OWNERS",
     "CHAIN_OWNER_FILE",
     "CODEX_DEFAULT_HOME",
+    "CONTRACT_HEADER",
+    "CONTRACT_NEEDS_HEADER",
+    "CONTRACT_REFUSED_STATUS",
     "DATA_DIR_ENV",
     "DATA_DIR_MODES",
     "DB_NAME",
@@ -97,6 +106,7 @@ __all__ = [
     "chain_owner",
     "codex_home",
     "codex_state_db_path",
+    "contract_refusal",
     "create_data_dir_if_absent",
     "inspect_data_dir",
     "install_records",

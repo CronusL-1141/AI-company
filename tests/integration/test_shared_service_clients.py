@@ -2,7 +2,7 @@
 installations of other versions, an upgrade of the same installation, v1.18.2 sessions,
 a launchd-kept service, and the interface contract.
 
-Batch 3 brings the contract (request headers, the server's check, the health fields),
+Batch 3 brought the contract (request headers, the server's check, the health fields),
 batch 4 the unified runtime (a client of another installation only connects; the same
 installation upgraded replaces its idle service; a launch command v1.18.2 does not
 recognize and its PID file where v1.18.2 looks). Until then the cases fail and are
@@ -17,18 +17,26 @@ decides what such a session does to a running service.
 
 from __future__ import annotations
 
+import json
 import os
 import plistlib
+import sqlite3
 import subprocess
 import sys
 import uuid
+from contextlib import closing
+from pathlib import Path
 
 import pytest
 
 import aiteam
+from aiteam.api.request_ledger import CONTRACTS, ROLLUP_EVENT
+from aiteam.paths import API_CONTRACT
+from tests.integration.install_box import archive
 from tests.integration.service_machine import (
     API_BOOT_GUARD_S,
     FROZEN_V1_18_2_AUTOSTART,
+    ROOT,
     StdioMCP,
     autostart,
     channel_messages,
@@ -41,8 +49,6 @@ from tests.integration.service_machine import machine as machine  # noqa: F401 -
 
 pytestmark = pytest.mark.skipif(os.name != "posix", reason="POSIX process groups")
 
-BATCH_3 = pytest.mark.xfail(strict=True, raises=AssertionError,
-                            reason="批 3：接口代号（请求头、服务端检查、健康响应字段）")
 BATCH_4 = pytest.mark.xfail(strict=True, raises=AssertionError,
                             reason="批 4：统一运行时（跨安装只连接、同一安装升级空闲才换、旧客户端认不出的启动命令）")
 NEXT_VERSION = f"{aiteam.__version__}.post1"
@@ -59,7 +65,6 @@ def _send_and_read(sender: StdioMCP, reader: StdioMCP, port: int, text: str) -> 
     assert text in channel_messages(port, channel)
 
 
-@BATCH_3
 def test_client_outside_the_contract_window_is_refused_with_guidance(machine):
     """两种装法、接口不兼容: the service keeps running; the client outside the window is
     told so on every call; other clients are served."""
@@ -76,6 +81,130 @@ def test_client_outside_the_contract_window_is_refused_with_guidance(machine):
     assert http(machine.port, "/api/teams")[0] == 200  # an undeclared client
     assert http(machine.port, "/api/teams", {"X-AITeam-Contract": str(current)})[0] == 200
     assert machine.api_processes() == {api.pid}
+
+
+def _hook_report(machine, hooks: Path, source: Path, session: str) -> None:
+    """One tool call's PostToolUse through the send_event.py in *hooks*, as the host runs it."""
+    event = {"session_id": session, "cwd": str(machine.root), "tool_name": "Bash",
+             "tool_input": {"command": "echo contract"}, "tool_use_id": f"toolu-{session}"}
+    proc = subprocess.run([sys.executable, str(hooks / "send_event.py"), "PostToolUse"], input=json.dumps(event),
+                          capture_output=True, text=True, timeout=60, cwd=machine.root,
+                          env=machine.env(f"tmp-{session}", pythonpath=source))
+    assert proc.returncode == 0 and "[aiteam-hook]" not in proc.stderr, proc.stderr
+
+
+def _receipts(machine, session: str) -> int:
+    with closing(sqlite3.connect(f"file:{machine.database}?mode=ro", uri=True, timeout=30)) as connection:
+        return connection.execute("SELECT COUNT(*) FROM hook_event_receipts WHERE session_id = ? "
+                                  "AND completed_at IS NOT NULL", (session,)).fetchone()[0]
+
+
+def _declarations(machine) -> dict[str, int]:
+    """The contract declarations the request ledger rolled up into the database."""
+    totals: dict[str, int] = {}
+    with closing(sqlite3.connect(f"file:{machine.database}?mode=ro", uri=True, timeout=30)) as connection:
+        for (data,) in connection.execute("SELECT data FROM events WHERE type = ?", (ROLLUP_EVENT,)):
+            for name, count in json.loads(data).get(CONTRACTS, {}).items():
+                totals[name] = totals.get(name, 0) + count
+    return totals
+
+
+def test_v1_18_2_clients_are_served_and_counted_as_undeclared(machine, tmp_path):
+    """旧客户端（v1.18.2 不报接口代号，设计 4.6）: the release's own MCP server and hook
+    entry, unchanged, reach a new service of another version and get their work done; a
+    current client declares its generation. The old MCP server is told the service's
+    address, so it only connects (design 4.4): this case is about the interface, and
+    what a v1.18.2 autostart does to a service of another version is batch 4's. Read
+    back from the database: the hook reports were handled, the tool call's message is
+    there, and the ledger the service wrote at its exit counts both kinds of client."""
+    old = archive("v1.18.2", tmp_path / "v1.18.2")
+    api = machine.start_api(source=other_install(tmp_path / "service", NEXT_VERSION))
+    assert machine.wait_answering()["version"] == NEXT_VERSION
+    machine.register(machine.port)
+    session = StdioMCP(machine, "tmp-old-mcp", source=old / "src",
+                       env={"AITEAM_API_URL": f"http://127.0.0.1:{machine.port}"})
+    try:
+        session.initialize()
+        sent = session.call_tool("channel_send", {"channel": "team:old-client", "message": "from v1.18.2",
+                                                  "sender": "old", "project_id": "shared-service"})
+        assert sent.get("success", True) is not False, sent
+    finally:
+        session.close()
+    _hook_report(machine, old / "plugin" / "hooks", old / "src", "old-hook")
+    _hook_report(machine, ROOT / "plugin" / "hooks", ROOT / "src", "new-hook")
+    assert "from v1.18.2" in channel_messages(machine.port, "team:old-client")
+    assert machine.api_processes() == {api.pid}
+    assert machine.events("api.termination.requested") == []
+    machine.stop_api(api)  # the ledger's last rollup is written on the way out
+    assert (_receipts(machine, "old-hook"), _receipts(machine, "new-hook")) == (1, 1)
+    declared = _declarations(machine)
+    assert declared.get("undeclared|hook-or-mcp", 0) >= 3, declared  # the MCP's calls, the old hook's report
+    assert declared.get(f"{API_CONTRACT}|hook-or-mcp", 0) >= 1, declared  # the current hook's report
+    assert not any("refused" in name for name in declared), declared
+
+
+def _install_of_generation(directory: Path, contract: int) -> Path:
+    """This checkout's code at *directory*, same version, speaking interface contract
+    *contract*: an installation of another generation. Returns its source root."""
+    source = other_install(directory, aiteam.__version__)
+    core = source / "aiteam" / "hooks" / "hook_core.py"
+    text = core.read_text(encoding="utf-8")
+    assert text.count(f"\nAPI_CONTRACT = {API_CONTRACT}\n") == 1
+    core.write_text(text.replace(f"\nAPI_CONTRACT = {API_CONTRACT}\n", f"\nAPI_CONTRACT = {contract}\n"),
+                    encoding="utf-8")
+    return source
+
+
+def test_a_refused_session_is_told_to_update_and_restarts_nothing(machine, tmp_path):
+    """Review of batch 3 (P1): a session one generation newer than the service. Its
+    health check says the interface is incompatible and which side to update, without
+    advising a restart; a restart without force cannot read whether members are at
+    work, so it sends no shutdown. Read back: the same service process, the member still
+    at work in the database."""
+    api = machine.start_api()
+    machine.register(machine.port)
+    member = machine.seed_busy_member()
+    newer = StdioMCP(machine, "tmp-newer", source=_install_of_generation(tmp_path / "newer", API_CONTRACT + 1))
+    try:
+        newer.initialize()
+        health = newer.answer("os_health_check", {})
+        restart = newer.answer("os_restart_api", {})
+    finally:
+        newer.close()
+    assert health["status"] == "incompatible", health
+    assert f"第 {API_CONTRACT + 1} 代" in health["hint"] and "os_restart_api" not in health["hint"], health
+    assert restart["success"] is False and restart["error"] == "contract_mismatch", restart
+    assert f"第 {API_CONTRACT + 1} 代" in restart["detail"], restart
+    assert machine.api_processes() == {api.pid}
+    assert machine.member(member) == ("busy", "T-at-work")
+
+
+def test_a_session_refused_at_start_resolves_its_project_once_the_service_serves_it(machine, tmp_path):
+    """Review of batch 3 (P1): a session that started while the service refused its
+    contract answers every call with the service's line and sends nothing on; once a
+    service of its generation answers, the session resolves its project before any call
+    goes out. Read back from the database: the one message, written after the update,
+    carries the project."""
+    api = machine.start_api()
+    machine.register(machine.port)
+    project = machine.register_project()
+    newer_install = _install_of_generation(tmp_path / "newer", API_CONTRACT + 1)
+    channel = "team:contract-change"
+    session = StdioMCP(machine, "tmp-newer", source=newer_install)
+    try:
+        session.initialize()
+        refused = session.answer("channel_send", {"channel": channel, "message": "while refused"})
+        assert f"第 {API_CONTRACT + 1} 代" in str(refused), refused
+        assert session.answer("task_list_project", {}) == refused
+        machine.stop_api(api)
+        machine.start_api(source=newer_install)  # the service updated to the session's generation
+        sent = session.answer("channel_send", {"channel": channel, "message": "after the update"})
+        assert sent.get("success") is True, sent
+        listed = session.answer("task_list_project", {})
+        assert listed.get("success") is not False and "tool_error" not in listed, listed
+    finally:
+        session.close()
+    assert machine.stored_messages(channel) == [("after the update", project)]
 
 
 @BATCH_4

@@ -25,6 +25,8 @@ from aiteam.mcp._base import (
     _get_api_url,
     _resolve_project_id,
     caller_host,
+    contract_refused_answer,
+    is_contract_refused,
     pick_active_team,
 )
 from aiteam.mcp.tools.views import (
@@ -356,14 +358,65 @@ def _restart_local_get(path: str, port: int, timeout: float = 3.0) -> dict[str, 
     """GET a path of the API on this machine directly (no project headers), returning JSON or None.
 
     Used by os_restart_api for raw health/version probes that must not be subject to
-    project-scoping headers. Returns None on any connection/parse failure.
+    project-scoping headers. Returns None on any connection/parse failure, and the
+    service's refusal of this session's interface contract as the answer it makes
+    (_base.contract_refused_answer).
     """
     url = f"{api_url_for(port)}{path}"
     try:
         with open_api(url, timeout) as resp:
             return json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as error:
+        try:
+            body = error.read()
+        except Exception:  # noqa: BLE001 - an error answer that cannot be read is a failed read
+            return None
+        return contract_refused_answer(error.code, body)
     except Exception:
         return None
+
+
+def _restart_busy_refusal(port: int) -> dict[str, Any] | None:
+    """Why a restart without force must not stop the service: members are at work, or
+    whether any is cannot be read (a read that failed is not "nobody"); None when nobody is.
+    """
+    busy = 0
+    teams = _restart_local_get("/api/teams", port, timeout=3.0)
+    rows = _listed_rows(teams)
+    if rows is None:
+        return _busy_unknown(teams, "/api/teams")
+    for team in rows:
+        if team.get("status") != "active" or not team.get("id"):
+            continue
+        path = f"/api/teams/{team['id']}/agents?limit=200"
+        agents = _restart_local_get(path, port, timeout=3.0)
+        members = _listed_rows(agents)
+        if members is None:
+            return _busy_unknown(agents, path)
+        busy += sum(1 for agent in members if agent.get("status") == "busy")
+    if busy:
+        return {"success": False, "error": "busy_agents", "detail": f"{busy} 个 agent 工作中，确需重启传 force=true"}
+    return None
+
+
+def _listed_rows(answer: dict[str, Any] | None) -> list[dict[str, Any]] | None:
+    """The rows of a list answer; None when the read failed or answered anything else."""
+    if not isinstance(answer, dict) or answer.get("success") is False:
+        return None
+    rows = answer.get("data")
+    if not isinstance(rows, list):
+        return None
+    return [row for row in rows if isinstance(row, dict)]
+
+
+def _busy_unknown(answer: dict[str, Any] | None, path: str) -> dict[str, Any]:
+    """The refusal of a restart without force when the member read at *path* failed."""
+    if is_contract_refused(answer):
+        # A restart changes neither installation: the service's line says which to update.
+        return {"success": False, "error": "contract_mismatch",
+                "detail": f"{answer['error']}本会话读不到成员是否在工作，没有重启。"}
+    return {"success": False, "error": "busy_unknown",
+            "detail": f"读不到成员是否在工作（{path} 没有正常应答），没有重启；确认没有成员在工作后可传 force=true。"}
 
 
 def _restart_local_post(path: str, port: int, timeout: float = 5.0) -> dict[str, Any] | None:
@@ -624,6 +677,10 @@ def register(mcp, *, tool_surface=None):
         written into the PID file if the file points elsewhere.
 
         Returns:
+            status healthy, unhealthy (the API does not serve: error, hint), or
+            incompatible: the service refuses this session's interface contract,
+            and error and hint are its line naming the installation to update (a
+            restart does not help).
             Health status info including API reachability, team count, a
             usage-coverage summary (measured / dispatched per path, plus the
             narrowest link in the attribution chain), pid_reconciliation
@@ -675,7 +732,7 @@ def register(mcp, *, tool_surface=None):
         result = _api_call("GET", "/api/teams")
         if result.get("success") is False:
             return {
-                "status": "unhealthy",
+                "status": "incompatible" if is_contract_refused(result) else "unhealthy",
                 "api_url": api_url,
                 "error": result.get("error", "未知错误"),
                 "hint": result.get("hint", API_DOWN_HINT),
@@ -721,7 +778,9 @@ def register(mcp, *, tool_surface=None):
         manually killing processes. The flow has three safety guards:
 
         1. Busy-agent guard — refuses to restart while any agent is working
-           (status=busy) unless force=True.
+           (status=busy), or while that cannot be read (the member query failed,
+           or the service refused this session's interface contract), unless
+           force=True.
         2. Port-pin guard — only ever restarts on the ORIGINAL port (default 8000,
            read from api_port.txt). If that port is held by an unrelated process it
            aborts rather than drifting to a random port.
@@ -742,7 +801,9 @@ def register(mcp, *, tool_surface=None):
 
         Returns:
             On success: {success, old_version, new_version, old_pid, new_pid, elapsed_ms}.
-            On refusal/failure: {success: False, error, detail}.
+            On refusal/failure: {success: False, error, detail}; error busy_agents,
+            busy_unknown (members unreadable), contract_mismatch (the service refuses
+            this session: detail names the installation to update) and others.
         """
         from aiteam.mcp import _autostart
 
@@ -771,25 +832,10 @@ def register(mcp, *, tool_surface=None):
         old_pid = _autostart._read_pid_file()  # None if stale/missing/dead
 
         if api_was_up:
-            # --- 2. Guard: refuse while agents are busy (unless force) ---
-            if not force:
-                busy_total = 0
-                teams = _restart_local_get("/api/teams", port, timeout=3.0)
-                for team in (teams or {}).get("data", []):
-                    if team.get("status") != "active":
-                        continue
-                    agents = _restart_local_get(
-                        f"/api/teams/{team['id']}/agents?limit=200", port, timeout=3.0
-                    )
-                    for agent in (agents or {}).get("data", []):
-                        if agent.get("status") == "busy":
-                            busy_total += 1
-                if busy_total > 0:
-                    return {
-                        "success": False,
-                        "error": "busy_agents",
-                        "detail": f"{busy_total} 个 agent 工作中，确需重启传 force=true",
-                    }
+            # --- 2. Guard: refuse while agents are busy, or that cannot be read (unless force) ---
+            refused = None if force else _restart_busy_refusal(port)
+            if refused is not None:
+                return refused
 
             # --- 3. Request graceful shutdown ---
             resp = _restart_local_post("/api/system/shutdown", port, timeout=5.0)

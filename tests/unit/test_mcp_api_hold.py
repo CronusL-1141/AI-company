@@ -29,7 +29,10 @@ import pytest
 from fastmcp import Client
 from testlib import serve_in_background
 
+from aiteam.api.contract import refusal
 from aiteam.mcp import _autostart, _base, server
+from aiteam.paths import API_CONTRACT, CONTRACT_HEADER
+from aiteam.types import ContractWindow
 
 ROOT = Path(__file__).resolve().parents[2]
 REPORT = "原服务端口 1 已被其他程序占用，已有连接地址未更改，没有另起服务。结束占用该端口的程序后重开会话即可。"
@@ -40,10 +43,13 @@ class Address:
     """What listens at the session's API address: another program (404 to everything)
     until ``api`` is set, then an API that knows the current directory's project.
     ``failing_project_queries`` of its project queries answer 503 (a congested
-    database), each after ``project_query_delay`` seconds."""
+    database), each after ``project_query_delay`` seconds. While ``window`` is set, the
+    API refuses every request but health whose contract is outside it, with the
+    service's own refusal (aiteam.api.contract)."""
 
     def __init__(self) -> None:
         self.api = False
+        self.window: ContractWindow | None = None
         self.failing_project_queries = 0
         self.project_query_delay = 0.0
         self.requests: list[tuple[str, str, str, dict]] = []  # (method, path, X-Project-Id, body)
@@ -83,6 +89,9 @@ def address(tmp_path, monkeypatch):
                 return _answer(self, 404, None)
             if self.path == "/api/health":
                 return _answer(self, 200, {"status": "ok", "version": "test"})
+            refused = found.window and refusal(self.headers.get(CONTRACT_HEADER), None, found.window)
+            if refused:
+                return _answer(self, 426, refused.model_dump(mode="json"))
             if self.path == "/api/projects":
                 threading.Event().wait(found.project_query_delay)
                 with found.lock:
@@ -230,6 +239,40 @@ async def test_health_check_while_held_gives_the_report_as_its_hint(address):
     assert health["status"] == "unhealthy"
     assert health["hint"] == REPORT and "os_restart_api" not in health["hint"]
     assert address.seen() == ["GET /api/health"]
+
+
+# ---- a service that refuses this session's interface contract (review of batch 3) ----
+
+# A service one generation ahead that no longer serves this session's.
+NEWER_SERVICE = ContractWindow(current=API_CONTRACT + 1, oldest_client=API_CONTRACT + 1)
+
+
+async def test_a_project_query_refused_for_the_contract_holds_the_session_until_it_is_served(address):
+    """The startup's project query is refused: the session is held with the service's
+    line, a health check reports the interface incompatible without advising a restart,
+    and nothing but the project query goes on. Once the service serves the session, the
+    project is resolved before the call goes out."""
+    address.api = True
+    address.window = NEWER_SERVICE
+    line = refusal(str(API_CONTRACT), None, NEWER_SERVICE).detail
+    assert _base.start_session_project() is False
+    async with Client(server.mcp) as client:
+        sent = await _call(client, "channel_send", {"channel": "team-x", "message": "refused"})
+        health = await _call(client, "os_health_check", {})
+        assert sent == {"tool_error": line}
+        assert health["status"] == "incompatible" and health["error"] == health["hint"] == line, health
+        assert _held() and address.sent("/api/channels/") == [] and address.sent("/api/teams") == []
+        address.window = None  # the service is updated
+        sent = await _call(client, "channel_send", {"channel": "team-x", "message": "served"})
+    assert sent == {"success": True} and not _held()
+    [(_, header, body)] = address.sent("/api/channels/")
+    assert body["project_id"] == PROJECT and header == PROJECT
+
+
+def test_a_session_whose_project_query_is_served_goes_on_unheld(address):
+    address.api = True
+    assert _base.start_session_project() is True
+    assert _base._session_project_id == PROJECT and _base._api_hold is None
 
 
 # ---- what needs no API runs while held (spot check of the second review fix) ----

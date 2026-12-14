@@ -195,6 +195,21 @@ class Machine:
             return connection.execute("SELECT status, current_task FROM agents WHERE id = ?",
                                       (agent_id,)).fetchone()
 
+    def register_project(self, name: str = "shared-service") -> str:
+        """A project whose root is the directory the machine's sessions start in; its id."""
+        request = urllib.request.Request(
+            f"http://127.0.0.1:{self.port}/api/projects", method="POST",
+            data=json.dumps({"name": name, "root_path": str(self.root)}).encode(),
+            headers={"Content-Type": "application/json"})
+        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request, timeout=30) as response:
+            return json.load(response)["data"]["id"]
+
+    def stored_messages(self, channel: str) -> list[tuple[str, str | None]]:
+        """(content, project_id) of the channel's messages, as the database file holds them."""
+        with closing(sqlite3.connect(f"file:{self.database}?mode=ro", uri=True, timeout=30)) as database:
+            return database.execute("SELECT content, project_id FROM channel_messages WHERE channel = ? "
+                                    "ORDER BY created_at", (channel,)).fetchall()
+
     # --- teardown ---
     def _own_processes(self) -> list[psutil.Process]:
         found = []
@@ -290,16 +305,17 @@ def autostart_command(machine: Machine, tmpdir: Path, gate: Path) -> list[str]:
 
 
 class StdioMCP:
-    """A stdio MCP server process and its JSON-RPC lines."""
+    """A stdio MCP server process and its JSON-RPC lines; *env* adds to the machine's environment."""
 
-    def __init__(self, machine: Machine, tmpdir: str, *, source: Path = SOURCE, autostart_file: Path | None = None):
+    def __init__(self, machine: Machine, tmpdir: str, *, source: Path = SOURCE, autostart_file: Path | None = None,
+                 env: dict[str, str] | None = None):
         self.stderr_path = machine.root / f"mcp-{tmpdir}.log"
         with self.stderr_path.open("wb") as stderr:
             self.process = subprocess.Popen(
                 [sys.executable, "-c", MCP_LAUNCHER, str(machine.port), str(WAIT_SECONDS),
                  str(autostart_file or "")],
-                cwd=machine.root, env=machine.env(tmpdir, pythonpath=source), stdin=subprocess.PIPE,
-                stdout=subprocess.PIPE, stderr=stderr, start_new_session=True)
+                cwd=machine.root, env={**machine.env(tmpdir, pythonpath=source), **(env or {})},
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=stderr, start_new_session=True)
         self.next_id = 0
 
     def request(self, method: str, params: dict, timeout: float = 120) -> dict:
@@ -333,6 +349,11 @@ class StdioMCP:
     def call_tool(self, name: str, arguments: dict) -> dict:
         reply = self.request("tools/call", {"name": name, "arguments": arguments})
         return reply["result"]["structuredContent"]
+
+    def answer(self, name: str, arguments: dict) -> dict:
+        """What the host reads back: the structured answer, or an error result's text."""
+        result = self.request("tools/call", {"name": name, "arguments": arguments})["result"]
+        return {"tool_error": result["content"][0]["text"]} if result.get("isError") else result["structuredContent"]
 
     def close(self) -> None:
         with suppress(OSError):

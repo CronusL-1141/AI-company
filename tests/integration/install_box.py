@@ -48,10 +48,12 @@ CHECKOUT_PARTS = ("install.py", "pyproject.toml", "scripts/update.py", "scripts/
                   "plugin/loop.md", "plugin/harness/codex")
 
 
-def archive(revision: str, destination: Path) -> Path:
-    """The tree of ``revision`` of this repository (git archive), extracted at ``destination``."""
+def archive(revision: str, destination: Path, *paths: str) -> Path:
+    """The tree of ``revision`` of this repository (git archive), extracted at ``destination``;
+    only ``paths`` of it when given."""
     destination.mkdir(parents=True)
-    data = subprocess.run(["git", "-C", str(ROOT), "archive", revision], capture_output=True, check=True).stdout
+    data = subprocess.run(["git", "-C", str(ROOT), "archive", revision, *paths],
+                          capture_output=True, check=True).stdout
     subprocess.run(["tar", "-x", "-C", str(destination)], input=data, check=True)
     return destination
 

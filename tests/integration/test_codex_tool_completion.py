@@ -1,15 +1,21 @@
-"""Real sender, HTTP hooks, and persistent tool spans across API restarts."""
+"""Real sender, HTTP hooks, and persistent tool spans across API restarts.
+
+The API here checks the interface contract as the service does (aiteam.api.contract):
+a sender of a generation it does not serve is refused with 426. The test's own failure
+(503) is answered before that check, as a service that is down answers no one.
+"""
 
 from __future__ import annotations
 
 import asyncio
 import json
 import os
+import shutil
 import signal
 import socket
 import sqlite3
 import sys
-from contextlib import asynccontextmanager, nullcontext, suppress
+from contextlib import asynccontextmanager, closing, nullcontext, suppress
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -19,16 +25,21 @@ import uvicorn
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse, StreamingResponse
 
+from aiteam.api.contract import ContractMiddleware
 from aiteam.api.deps import get_hook_translator
 from aiteam.api.event_bus import EventBus
 from aiteam.api.hook_translator import HookTranslator
+from aiteam.api.request_ledger import RequestLedger
 from aiteam.api.routes import hooks
+from aiteam.paths import API_CONTRACT, CONTRACT_HEADER
 from aiteam.storage import repository as repository_module
 from aiteam.storage.connection import close_db
 from aiteam.storage.repository import StorageRepository
+from tests.integration.install_box import archive
 
 ROOT = Path(__file__).resolve().parents[2]
-HOOK = ROOT / "plugin/harness/codex/hooks/send_event_codex.py"
+HOOKS = "plugin/harness/codex/hooks"
+HOOK = ROOT / HOOKS / "send_event_codex.py"
 SESSION = "codex-completion-test"
 TOOL = "mcp__cua_repl__js"
 
@@ -65,8 +76,10 @@ async def api(repository):
     app = FastAPI()
     app.dependency_overrides[get_hook_translator] = lambda: translator
     app.include_router(hooks.router)
+    app.add_middleware(ContractMiddleware, ledger=RequestLedger(translator.event_bus))
+    # declared: (tool_call_id, contract header) of every completion sent, oldest first.
     control = {"reject_completion": False, "completions": 0, "first_ack_delay": 0,
-               "drip_replay_ack": False}
+               "drip_replay_ack": False, "declared": []}
 
     @app.middleware("http")
     async def transient_failure(request, call_next):
@@ -74,6 +87,7 @@ async def api(repository):
         delay = 0
         if body.get("hook_event_name") == "PostToolUse":
             control["completions"] += 1
+            control["declared"].append((body.get("tool_call_id"), request.headers.get(CONTRACT_HEADER)))
             if control["reject_completion"]:
                 return JSONResponse({"error": "temporary test failure"}, status_code=503)
             delay = control["first_ack_delay"] if control["completions"] == 1 else 0
@@ -113,9 +127,9 @@ async def api(repository):
         listener.close()
 
 
-async def send_hook(state_dir: Path, url: str, value: dict) -> None:
+async def send_hook(state_dir: Path, url: str, value: dict, hook: Path = HOOK) -> None:
     process = await asyncio.create_subprocess_exec(
-        sys.executable, str(HOOK), value["hook_event_name"],
+        sys.executable, str(hook), value["hook_event_name"],
         stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
         env={**os.environ, "AITEAM_CODEX_STATE_DIR": str(state_dir),
@@ -260,3 +274,86 @@ async def test_delayed_replay_preserves_observation_not_fabricated_duration(repo
         assert activity.duration_ms is None
         completion, = await repo.list_events(event_type="cc.tool_complete")
         assert completion.data["completion_observed_at"] == original_observation
+
+
+def _hooks_of_generation(directory: Path, contract: int) -> Path:
+    """This tree's Codex hooks at *directory*, speaking interface contract *contract*:
+    the sender of an installation of another generation."""
+    hooks = directory / HOOKS
+    shutil.copytree(ROOT / HOOKS, hooks, ignore=shutil.ignore_patterns("__pycache__"))
+    core = hooks / "hook_core.py"
+    text = core.read_text(encoding="utf-8")
+    assert text.count(f"\nAPI_CONTRACT = {API_CONTRACT}\n") == 1
+    core.write_text(text.replace(f"\nAPI_CONTRACT = {API_CONTRACT}\n", f"\nAPI_CONTRACT = {contract}\n"),
+                    encoding="utf-8")
+    return hooks / "send_event_codex.py"
+
+
+def _pending(state_dir: Path) -> list[tuple[str, int]]:
+    with closing(sqlite3.connect(state_dir / "completion-outbox.sqlite3")) as outbox:
+        return [(json.loads(payload)["tool_call_id"], attempts) for payload, attempts
+                in outbox.execute("SELECT payload, attempts FROM completions ORDER BY created_at")]
+
+
+def _status(activities, call_id: str) -> str:
+    status, = [activity.status for activity in activities if call_id in activity.input_summary]
+    return status
+
+
+async def test_an_updated_hook_delivers_what_the_release_queued(repo, tmp_path):
+    """Recheck of batch 3, Leader's decision. v1.18.2 queues a completion while the service
+    is down; then the installation is updated, and the release's hook never runs again. The
+    updated hook delivers the record as the release sent it, without a contract header
+    (served as undeclared, design 4.6), and the completion is in the database."""
+    sender = tmp_path / "sender"
+    released = archive("v1.18.2", tmp_path / "v1.18.2", HOOKS) / HOOKS / "send_event_codex.py"
+    async with api(repo) as (url, control):
+        await send_hook(sender, url, payload("PreToolUse", "released-one"), released)
+        control["reject_completion"] = True
+        await send_hook(sender, url, payload("PostToolUse", "released-one"), released)
+        assert _pending(sender) == [("released-one", 1)]
+        control["reject_completion"] = False
+        await send_hook(sender, url, payload("PreToolUse", "updated-one"))
+        assert _pending(sender) == []
+    assert control["declared"] == [("released-one", None), ("released-one", None)]
+    assert _status(await repo.list_activities_by_session(SESSION), "released-one") == "completed"
+
+
+async def test_a_record_of_a_refused_generation_stays_queued(repo, tmp_path):
+    """Recheck of batch 3, Leader's decision. A hook a generation newer than the service
+    queues a completion while the service is down. This tree's hook replays it declaring
+    that generation, and the service refuses it (426): it does not take that generation.
+    The record stays queued and is never sent as another generation."""
+    sender = tmp_path / "sender"
+    newer = _hooks_of_generation(tmp_path / "newer", API_CONTRACT + 1)
+    async with api(repo) as (url, control):
+        control["reject_completion"] = True
+        await send_hook(sender, url, payload("PostToolUse", "newer-one"), newer)
+        control["reject_completion"] = False
+        await send_hook(sender, url, payload("PreToolUse", "current-one"))
+        assert _pending(sender) == [("newer-one", 2)]
+    newer_contract = str(API_CONTRACT + 1)
+    assert control["declared"] == [("newer-one", newer_contract), ("newer-one", newer_contract)]
+
+
+async def test_a_refusal_settles_only_the_refused_generations_record(repo, tmp_path):
+    """Recheck of batch 3 (P1). This tree's hook queues a completion while the service is
+    down; a hook a generation newer than the service sees the same call and is refused for
+    it (426). The refusal is of the newer contract: the record this generation queued stays,
+    with its attempts. The newer hook's next refused completion leaves (its own), and its
+    replay delivers this generation's record declaring this generation."""
+    sender = tmp_path / "sender"
+    newer = _hooks_of_generation(tmp_path / "newer", API_CONTRACT + 1)
+    async with api(repo) as (url, control):
+        await send_hook(sender, url, payload("PreToolUse", "shared-one"))
+        control["reject_completion"] = True
+        await send_hook(sender, url, payload("PostToolUse", "shared-one"))
+        control["reject_completion"] = False
+        await send_hook(sender, url, payload("PostToolUse", "shared-one"), newer)
+        assert _pending(sender) == [("shared-one", 1)]
+        await send_hook(sender, url, payload("PostToolUse", "newer-two"), newer)
+        assert _pending(sender) == []
+    current, newer_contract = str(API_CONTRACT), str(API_CONTRACT + 1)
+    assert control["declared"] == [("shared-one", current), ("shared-one", newer_contract),
+                                   ("newer-two", newer_contract), ("shared-one", current)]
+    assert _status(await repo.list_activities_by_session(SESSION), "shared-one") == "completed"

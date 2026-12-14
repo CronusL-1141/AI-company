@@ -26,6 +26,7 @@ from aiteam.services.agent_liveness import AUTO_OFFLINE_KEY
 from aiteam.storage.channel_identities import ChannelIdentityStore
 from aiteam.storage.connection import get_engine
 from aiteam.storage.repository import StorageRepository
+from aiteam.types import HookEventAnswer
 from plugin.harness.codex.hooks import hook_core
 from plugin.harness.codex.hooks.codex_observation import enrich_payload, preserve_identity
 from plugin.harness.codex.hooks.hook_core import ESSENTIAL_FIELDS, MAX_PAYLOAD_BYTES
@@ -101,6 +102,7 @@ async def _post(env, payload: dict) -> dict:
     assert "must-not-be-selected" not in json.dumps(captured)
     response = await env.client.post("/api/hooks/event", json=captured)
     assert response.status_code == 200, response.text
+    HookEventAnswer.model_validate(response.json())  # what it declares to the interface check (I44)
     return response.json()
 
 

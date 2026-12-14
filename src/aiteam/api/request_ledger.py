@@ -23,6 +23,10 @@ hook 入库计数（``HOOK_INGEST_COUNTERS``）搭同一条 rollup：接收端�
 rollup 落库、进程退出时（lifespan 收尾与 HTTP 硬退两条路径）再补落一次，os_health_check
 经 ``GET /api/hooks/ingest-stats`` 读近 24 小时的和。进程被强杀时最后一段没落库，读侧据此
 标 ``complete=false``。
+
+接口代号的声明计数（``CONTRACTS``，``aiteam.api.contract`` 记）同样搭这条 rollup：按「声明的代号
+（没带请求头记 undeclared）× 来源」计，被拒的另标 refused。什么时候停止服务不报代号的旧客户端，
+看的就是这份计数。
 """
 
 from __future__ import annotations
@@ -42,10 +46,15 @@ logger = logging.getLogger(__name__)
 ROLLUP_EVENT = "api.request_rollup"
 
 # Hook ingest outcomes counted by the concurrency middleware and the hook route
-# (meanings in ``middleware.hook_ingest_stats``), rolled up with the request counts.
+# (meanings in ``middleware.hook_ingest_stats``), rolled up with the request counts
+# under this key.
+HOOK_INGEST = "hook_ingest"
 HOOK_INGEST_COUNTERS = (
     "client_gone", "body_lost", "slow", "replayed", "replay_duplicate", "replay_skipped",
 )
+# Interface contracts the requests declared, by caller bucket (aiteam.api.contract):
+# how many clients still send none is what decides when to stop serving them.
+CONTRACTS = "contracts"
 
 # Paths that say nothing about who uses which capability.
 _SKIP_PREFIXES = ("/assets", "/docs", "/openapi", "/favicon", "/ws")
@@ -85,10 +94,11 @@ class RequestLedger:
         self._bus = event_bus
         self._bucket: str | None = None
         self._counts: dict[str, int] = {}
-        # Hook ingest counts by bucket, not yet rolled up. Keyed by bucket because
-        # they can arrive for an hour no request has opened yet (a body lost before
-        # the ledger middleware ever sees the request).
-        self._ingest: dict[str, dict[str, int]] = {}
+        # Counts noted beside the requests, by bucket and kind (a key of the rollup's
+        # data), not yet rolled up. Keyed by bucket because they can arrive for an hour
+        # no request has opened yet (a hook body lost before the ledger middleware ever
+        # sees the request).
+        self._tallies: dict[str, dict[str, dict[str, int]]] = {}
         self.pid = os.getpid()
         self.started_at = utc_now()
         self.ingest_since_start = dict.fromkeys(HOOK_INGEST_COUNTERS, 0)
@@ -103,24 +113,30 @@ class RequestLedger:
         key = f"{method} {path_template}|{source}"
         self._counts[key] = self._counts.get(key, 0) + 1
 
+    def _tally(self, kind: str, name: str, bucket: str | None) -> None:
+        counts = self._tallies.setdefault(bucket or hour_bucket(), {}).setdefault(kind, {})
+        counts[name] = counts.get(name, 0) + 1
+
     def note_hook_ingest(self, name: str, bucket: str | None = None) -> None:
         """Count one hook ingest outcome; it is rolled up with its hour's requests."""
-        bucket = bucket or hour_bucket()
-        counts = self._ingest.setdefault(bucket, {})
-        counts[name] = counts.get(name, 0) + 1
+        self._tally(HOOK_INGEST, name, bucket)
         self.ingest_since_start[name] = self.ingest_since_start.get(name, 0) + 1
+
+    def note_contract(self, name: str) -> None:
+        """Count one request's contract declaration; rolled up with its hour's requests."""
+        self._tally(CONTRACTS, name, None)
 
     def pending_hook_ingest(self) -> dict[str, int]:
         """Hook ingest counts not rolled up yet, summed over their buckets."""
         totals = dict.fromkeys(HOOK_INGEST_COUNTERS, 0)
-        for counts in self._ingest.values():
-            for name, value in counts.items():
+        for tallies in self._tallies.values():
+            for name, value in tallies.get(HOOK_INGEST, {}).items():
                 totals[name] = totals.get(name, 0) + value
         return totals
 
     async def observe_bucket(self, bucket: str) -> None:
         """Called on every request; flushes the buckets that bucket has rolled past."""
-        stale = sorted(b for b in {self._bucket, *self._ingest} if b is not None and b < bucket)
+        stale = sorted(b for b in {self._bucket, *self._tallies} if b is not None and b < bucket)
         if not stale:
             return
         for old in stale:
@@ -157,18 +173,18 @@ class RequestLedger:
         side tells a process that exited cleanly from one killed before its last
         counts reached the database.
         """
-        buckets = sorted(b for b in {self._bucket, *self._ingest} if b is not None)
+        buckets = sorted(b for b in {self._bucket, *self._tallies} if b is not None)
         for bucket in buckets[:-1]:
             await self._flush(bucket)
         await self._flush(buckets[-1] if buckets else hour_bucket(), final=True)
 
     async def _flush(self, bucket: str, *, final: bool = False) -> None:
         counts = self._counts if bucket == self._bucket else {}
-        ingest = self._ingest.pop(bucket, {})
+        tallies = self._tallies.pop(bucket, {})
         # Clear first: a failing flush must not make the next one double-count.
         if bucket == self._bucket:
             self._counts = {}
-        if not counts and not ingest and not final and not self._announce:
+        if not counts and not tallies and not final and not self._announce:
             return
         self._announce = False
         endpoints = {key.split("|", 1)[0] for key in counts}
@@ -180,8 +196,7 @@ class RequestLedger:
             "pid": self.pid,
             "process_started_at": self.started_at.isoformat(),
         }
-        if ingest:
-            data["hook_ingest"] = ingest
+        data.update(tallies)
         if final:
             data["final"] = True
         try:
@@ -247,7 +262,7 @@ def summarize_hook_ingest(
             processes[key] = processes.get(key, False) or bool(data.get("final"))
         if str(data.get("bucket", "")) < since_bucket:
             continue
-        for name, value in (data.get("hook_ingest") or {}).items():
+        for name, value in (data.get(HOOK_INGEST) or {}).items():
             if isinstance(value, int):
                 window[name] = window.get(name, 0) + value
     for name, value in ledger.pending_hook_ingest().items():

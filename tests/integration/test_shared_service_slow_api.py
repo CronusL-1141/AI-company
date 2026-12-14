@@ -10,16 +10,14 @@ directly), so it has no part here until the unified runtime (batch 4) gives it o
 
 from __future__ import annotations
 
-import json
 import os
 import signal
 import socket
-import sqlite3
 import subprocess
 import sys
 import time
 import urllib.request
-from contextlib import closing, contextmanager
+from contextlib import contextmanager
 from datetime import UTC, datetime
 
 import api_stand_in
@@ -128,29 +126,6 @@ def test_48_sessions_starting_against_a_slow_api_start_and_stop_nothing(machine,
     assert api_stand_in.health(machine.port, timeout=10)["status"] == "ok"
 
 
-def _register_project(machine) -> str:
-    """A project whose root is the directory the machine's sessions start in; its id."""
-    request = urllib.request.Request(
-        f"http://127.0.0.1:{machine.port}/api/projects", method="POST",
-        data=json.dumps({"name": "slow-api", "root_path": str(machine.root)}).encode(),
-        headers={"Content-Type": "application/json"})
-    with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request, timeout=30) as response:
-        return json.load(response)["data"]["id"]
-
-
-def _tool_answer(session: StdioMCP, name: str, arguments: dict) -> dict:
-    """What the host reads back: the structured answer, or an error result's text."""
-    result = session.request("tools/call", {"name": name, "arguments": arguments})["result"]
-    return {"tool_error": result["content"][0]["text"]} if result.get("isError") else result["structuredContent"]
-
-
-def _stored_messages(machine, channel: str) -> list[tuple[str, str | None]]:
-    """(content, project_id) of the channel's messages, as the database file holds them."""
-    with closing(sqlite3.connect(f"file:{machine.database}?mode=ro", uri=True, timeout=30)) as database:
-        return database.execute("SELECT content, project_id FROM channel_messages WHERE channel = ? "
-                                "ORDER BY created_at", (channel,)).fetchall()
-
-
 def test_sessions_answer_the_handshake_while_the_api_is_stopped(machine, monkeypatch):
     """Review of batch 1 (P1-1, and P1-a of its recheck): with the product's wait, the
     session's startup queries no longer wait out their own timeouts after the
@@ -165,7 +140,7 @@ def test_sessions_answer_the_handshake_while_the_api_is_stopped(machine, monkeyp
     """
     api = machine.start_api()
     machine.register(machine.port)
-    project = _register_project(machine)
+    project = machine.register_project("slow-api")
     stop_process(api.pid)
     monkeypatch.setattr(service_machine, "WAIT_SECONDS", _autostart._UNANSWERED_API_WAIT_SECONDS)
     (machine.root / "tmp-mcp").mkdir()
@@ -180,7 +155,7 @@ def test_sessions_answer_the_handshake_while_the_api_is_stopped(machine, monkeyp
         print(f"handshake answered after {handshakes} s (host limit {HOST_STARTUP_LIMIT_S} s)")
         assert max(handshakes) < HOST_STARTUP_LIMIT_S, handshakes
         for session in sessions:
-            held = _tool_answer(session, "channel_send", {"channel": "team:handshake", "message": "while stopped"})
+            held = session.answer("channel_send", {"channel": "team:handshake", "message": "while stopped"})
             assert "没有另起服务" in held.get("tool_error", ""), held
         assert machine.api_processes() == {api.pid}
         assert psutil.Process(api.pid).status() == psutil.STATUS_STOPPED
@@ -197,7 +172,7 @@ def test_sessions_answer_the_handshake_while_the_api_is_stopped(machine, monkeyp
             session.close()
 
     # Read back from the database file, and from the journals the processes wrote.
-    assert _stored_messages(machine, "team:handshake") == [("session 0", project), ("session 1", project)]
+    assert machine.stored_messages("team:handshake") == [("session 0", project), ("session 1", project)]
     assert machine.api_processes() == {api.pid}
     assert machine.events("api.autostart.spawn_attempt") == []
     assert machine.events("api.termination.requested") == []
@@ -252,7 +227,7 @@ def test_project_query_that_fails_under_congestion_is_retried_by_the_same_sessio
     same session's calls that name no project resolve the directory's one."""
     api = machine.start_api()
     machine.register(machine.port)
-    project = _register_project(machine)
+    project = machine.register_project("slow-api")
     stop_process(api.pid)
     session = StdioMCP(machine, "tmp-mcp")
     try:
@@ -269,7 +244,7 @@ def test_project_query_that_fails_under_congestion_is_retried_by_the_same_sessio
     finally:
         session.close()
 
-    assert _stored_messages(machine, "team:congested") == [("after the congestion", project)]
+    assert machine.stored_messages("team:congested") == [("after the congestion", project)]
     assert machine.events("api.autostart.skipped", reason="api_not_answering")
     assert len(machine.events("mcp.api_requests.released")) == 1
     assert machine.api_processes() == {api.pid}
@@ -313,10 +288,10 @@ def test_program_speaking_another_protocol_on_the_registered_port_gets_the_occup
     mcp = StdioMCP(machine, "tmp-mcp")
     try:
         mcp.initialize()
-        held = _tool_answer(mcp, "channel_send", {"channel": "team:other-protocol", "message": "while held"})
+        held = mcp.answer("channel_send", {"channel": "team:other-protocol", "message": "while held"})
         assert occupied in held.get("tool_error", ""), held
         # A tool that reads the session's project first answers the same report.
-        assert _tool_answer(mcp, "task_list_project", {}) == held
+        assert mcp.answer("task_list_project", {}) == held
         health = mcp.call_tool("os_health_check", {})
         assert health is not None and health["status"] == "unhealthy", health
         assert health["hint"] == held["tool_error"] and "os_restart_api" not in health["hint"], health

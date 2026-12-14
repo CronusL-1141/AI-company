@@ -35,12 +35,12 @@ from aiteam.mcp._autostart import (  # noqa: F401
 from aiteam.mcp._base import (  # noqa: F401
     PROJECT_DIR,
     _api_call,
-    _init_session_project,
     _resolve_project_id,
     _resolve_team_id,
     _session_project_id,
     hold_api_requests,
     logger,
+    start_session_project,
 )
 
 fastmcp.settings.check_for_updates = "off"
@@ -86,8 +86,7 @@ if __name__ == "__main__":
         # run then, has settled (_base.api_ready_answer). The always-load list is
         # skipped: every tool stays deferred.
         hold_api_requests(startup.held_message, resolve_project=True)
-    else:
-        _init_session_project()
+    elif start_session_project():  # held instead when the service refuses this session's contract
         # 工具渐进式加载 P1：API 就绪后给近期高频工具挂 alwaysLoad meta 豁免 defer。
         # best-effort，API 不在/超时静默降级为全 defer（见 _alwaysload.apply_always_load_meta）。
         from aiteam.mcp._alwaysload import apply_always_load_meta

@@ -58,6 +58,13 @@ LongText = Annotated[str, AfterValidator(_refuse_invisible)]
 # to refuse, so the invisible characters are dropped and the layout is kept.
 FetchedLongText = Annotated[str, AfterValidator(strip_invisible)]
 
+# An answer field whose values OS's own clients recognize one by one, refusing one they
+# do not know instead of passing it on: a value added to it breaks clients of an older
+# generation, and I44 (scripts/check_api_contract.py) judges it so. Mark the field:
+# ``status: Annotated[LaunchStatus, CLOSED_VALUES]``.
+CLOSED_VALUES_KEY = "x-aiteam-closed-values"
+CLOSED_VALUES = Field(json_schema_extra={CLOSED_VALUES_KEY: True})
+
 
 class SurrogateTolerantBody(BaseModel):
     """Base for request bodies the hooks send: lone surrogates become U+FFFD first.
@@ -1783,7 +1790,8 @@ class SessionLaunch(BaseModel):
     source_name: str = ""
     source_session_id: str = ""
     session_id: str | None = None
-    status: LaunchStatus = "preparing"
+    # `aiteam launch` refuses a status it does not know (cli launch_cmd).
+    status: Annotated[LaunchStatus, CLOSED_VALUES] = "preparing"
     reason: str = ""
     detail: dict[str, Any] = Field(default_factory=dict)
     created_at: datetime = Field(default_factory=utc_now)
@@ -5121,3 +5129,100 @@ class SessionRunsPage(BaseModel):
     total: int = 0
     next_cursor: str | None = None
     complete: bool = True
+
+
+# ============================================================
+# Interface contract between the local service and its clients
+# (docs/shared-local-service-design.md 4.6, 4.8; aiteam.api.contract)
+# ============================================================
+
+
+class ContractWindow(BaseModel):
+    """The interface contracts a service accepts: the one it speaks and the oldest
+    client generation it still serves. Health answers carry it as ``contract``."""
+
+    current: int
+    oldest_client: int
+
+
+class ContractMismatchReason(enum.StrEnum):
+    CLIENT_TOO_OLD = "client_too_old"  # the client's contract is below the window
+    SERVICE_TOO_OLD = "service_too_old"  # the client needs a newer service than this one
+    UNREADABLE = "unreadable"  # a declaration that is not a generation number
+
+
+class ContractMismatch(BaseModel):
+    """The body of a 426 refusal: which side is behind, and the line to show the user.
+
+    ``declared`` and ``needs`` are the client's header values as sent (None when
+    absent); ``update`` names the installation to update.
+    """
+
+    success: Literal[False] = False
+    error: Literal["contract_mismatch"] = "contract_mismatch"
+    reason: ContractMismatchReason
+    update: Literal["client", "service"]
+    detail: str
+    declared: str | None = None
+    needs: str | None = None
+    service_version: str
+    contract: ContractWindow
+
+
+# Answers of routes that build a plain dict, declared for the interface check (I44,
+# aiteam.api.contract.declared_answer) in the fields clients of other installations
+# read. The declaration is not enforced on the answer, so none of these routes can fail
+# on its own model; tests hold each answer to it.
+
+
+class HealthAnswer(BaseModel):
+    """/api/health: what a starter, a session start and the data directory migration read."""
+
+    model_config = ConfigDict(extra="allow")
+
+    status: Literal["ok"]
+    version: str
+    data_dir: str
+    data_dir_mode: str
+    cc_config_dir: str
+    schema_generation: int
+    contract: ContractWindow
+    task_count: int | None = None  # with task_count=1 only
+
+
+class ShutdownAnswer(BaseModel):
+    """/api/system/shutdown, answered before the process exits: an explicit restart
+    reads that it was accepted and the process to wait for."""
+
+    success: Literal[True]
+    message: str
+    pid: int
+
+
+class CodexUnreadHint(BaseModel):
+    """A pointer to unread mentions, handed to a live Codex root with its tool receipt."""
+
+    session_id: str
+    turn_id: str
+    channel: str
+    wake_id: str
+    count: int
+
+
+class HookEventAnswer(BaseModel):
+    """/api/hooks/event, in what the hook clients read back; the rest varies by event.
+
+    A Claude Code redelivery reads ``duplicate`` and ``reason`` (in_flight). A Codex
+    completion is acknowledged by ``completion_recorded`` with its ``tool_call_id`` and
+    ``activity_id``, and a live root may get ``codex_unread_hint``.
+    """
+
+    model_config = ConfigDict(extra="allow")
+
+    status: str | None = None
+    reason: str | None = None
+    duplicate: bool | None = None
+    completion_recorded: bool | None = None
+    tool_call_id: str | None = None
+    activity_id: str | None = None
+    codex_unread_hint: CodexUnreadHint | None = None

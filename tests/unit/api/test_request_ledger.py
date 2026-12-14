@@ -120,3 +120,29 @@ def test_source_classification():
     assert classify_source({}, "Mozilla/5.0 (Macintosh)") == "dashboard"
     assert classify_source({}, "Python-urllib/3.12") == "hook-or-mcp"
     assert classify_source({}, "") == "unknown"
+
+
+@pytest.mark.asyncio()
+async def test_contract_declarations_roll_up_with_their_hour(monkeypatch):
+    """接口代号的声明计数（aiteam.api.contract 记）跟当小时的请求、hook 入库计数落在同一条 rollup，
+    翻过小时才落库，退出时补落；过时的小时单独成行。"""
+    from aiteam.api import request_ledger as module
+
+    hour = iter(["b1", "b1", "b1", "b2"])
+    monkeypatch.setattr(module, "hour_bucket", lambda now=None: next(hour))
+    bus = _Bus()
+    ledger = RequestLedger(bus)
+    ledger.record("GET", "/api/tasks", "hook-or-mcp", bucket="b1")
+    ledger.note_contract("undeclared|hook-or-mcp")
+    ledger.note_contract("2|hook-or-mcp")
+    ledger.note_hook_ingest("slow")
+    await ledger.observe_bucket("b1")
+    assert bus.rollups() == []
+    ledger.note_contract("0 refused|hook-or-mcp")  # already in b2
+    await ledger.flush_all()
+
+    first, last = bus.rollups()
+    assert first["bucket"] == "b1" and first[module.CONTRACTS] == {"undeclared|hook-or-mcp": 1, "2|hook-or-mcp": 1}
+    assert first[module.HOOK_INGEST] == {"slow": 1} and first["counts"] == {"GET /api/tasks|hook-or-mcp": 1}
+    assert last["bucket"] == "b2" and last["final"] is True
+    assert last[module.CONTRACTS] == {"0 refused|hook-or-mcp": 1}

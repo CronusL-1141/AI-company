@@ -15,7 +15,8 @@ import os
 
 from fastapi import APIRouter
 
-from aiteam.types import RouteSurface
+from aiteam.api.contract import declared_answer
+from aiteam.types import RouteSurface, ShutdownAnswer
 
 logger = logging.getLogger(__name__)
 
@@ -420,7 +421,7 @@ async def _delayed_exit() -> None:
     os._exit(0)
 
 
-@router.post("/shutdown")
+@router.post("/shutdown", **declared_answer(ShutdownAnswer))
 async def shutdown() -> dict:
     """Gracefully shut down this API process.
 

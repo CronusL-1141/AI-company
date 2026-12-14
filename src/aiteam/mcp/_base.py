@@ -27,7 +27,7 @@ from weakref import WeakKeyDictionary
 from aiteam.api_port import read_api_port
 from aiteam.diagnostics import proxy_snapshot, record_event, response_snapshot, safe_url
 from aiteam.mcp._error_recovery import classify_http_error, get_connection_recovery
-from aiteam.paths import DEFAULT_API_PORT, api_url_for, cc_config_dir, open_api
+from aiteam.paths import DEFAULT_API_PORT, api_url_for, cc_config_dir, contract_refusal, open_api
 
 if TYPE_CHECKING:
     import anyio
@@ -131,10 +131,33 @@ _PROJECT_UNRESOLVED = (
 )
 
 
+def _answer_instead(message: str, category: str) -> dict[str, Any]:
+    """What a call answers in place of the API's answer: *message* is the hint too, the
+    advice that fits the reason."""
+    return {"success": False, "error": message, "hint": message, "_error_category": category}
+
+
 def _unavailable(message: str) -> dict[str, Any]:
-    """A held call's answer. The hint is the report too: the advice that fits the
-    reason (a restart cannot free a port another program holds)."""
-    return {"success": False, "error": message, "hint": message, "_error_category": "api_unavailable"}
+    """A held call's answer: the report (a restart cannot free a port another program holds)."""
+    return _answer_instead(message, "api_unavailable")
+
+
+# The category of an answer the service refused for this session's interface contract.
+_CONTRACT_REFUSED = "contract_mismatch"
+
+
+def contract_refused_answer(status: int, body: bytes | str) -> dict[str, Any] | None:
+    """What a call answers when an error response is the service's refusal of this
+    session's interface contract (aiteam.paths.contract_refusal): the service's line,
+    which names the installation to update, as error and hint; no restart is advised, as
+    a restart does not change either side. None for any other error response."""
+    line = contract_refusal(status, body)
+    return None if line is None else _answer_instead(line, _CONTRACT_REFUSED)
+
+
+def is_contract_refused(answer: object) -> bool:
+    """Whether *answer* is a contract_refused_answer."""
+    return isinstance(answer, dict) and answer.get("_error_category") == _CONTRACT_REFUSED
 
 
 class _SessionHold:
@@ -156,9 +179,10 @@ class _SessionHold:
 
         The address must answer a health check; then the project query must settle:
         a project matched, or the query answered and none did. A query that fails (a
-        timeout, a 5xx, no connection) keeps the session held, and the next call tries
-        again. One check runs at a time, and calls that waited for it answer its
-        outcome instead of repeating it, so concurrent calls query the project once.
+        timeout, a 5xx, no connection) or that the service refuses for this session's
+        interface contract keeps the session held, and the next call tries again. One
+        check runs at a time, and calls that waited for it answer its outcome instead
+        of repeating it, so concurrent calls query the project once.
         """
         checks = self._checks
         with self._lock:
@@ -179,10 +203,9 @@ class _SessionHold:
         return None
 
     def _project_answer(self) -> dict[str, Any] | None:
-        """Run the project query the startup skipped; what to answer while it has not settled."""
-        if not self._resolve_project or _init_session_project():
-            return None
-        return _unavailable(_PROJECT_UNRESOLVED)
+        """Run the project query the startup skipped or had refused; what to answer while
+        it has not settled."""
+        return _init_session_project() if self._resolve_project else None
 
 
 # Set when this stdio session's autostart found its API address unusable: what holds
@@ -194,9 +217,10 @@ _api_hold: _SessionHold | None = None
 def hold_api_requests(report: str, *, resolve_project: bool = False) -> None:
     """Hold this session's tool calls until its API can serve them.
 
-    Meanwhile they answer *report* (the autostart's) and send nothing. The hold ends
-    when the address answers a health check and, with *resolve_project*, the
-    startup's project query, skipped meanwhile, has settled (_SessionHold.ready_answer).
+    Meanwhile they answer *report* (the autostart's, or the service's refusal of this
+    session's contract) and send nothing. The hold ends when the address answers a
+    health check and, with *resolve_project*, the startup's project query, skipped or
+    refused meanwhile, has settled (_SessionHold.ready_answer).
     """
     global _api_hold
     _api_hold = _SessionHold(report, resolve_project=resolve_project)
@@ -312,6 +336,9 @@ def _send_api_request(
             error_body = e.read().decode("utf-8")
         except Exception:
             pass
+        refused = contract_refused_answer(e.code, error_body)
+        if refused is not None:
+            return refused
         classification = classify_http_error(e.code, error_body)
         result: dict[str, Any] = {
             "success": False,
@@ -636,20 +663,40 @@ def _resolve_project_id(project_id: str) -> str:
 # ============================================================
 
 
-def _init_session_project() -> bool:
+def start_session_project() -> bool:
+    """The startup's project query, in a session whose API answered.
+
+    True when the session goes on. False when the service refused this session's
+    interface contract (design 4.6): the session is held with the service's line, and
+    each call runs the query again until a service that serves it answers, so no call
+    goes out before the session's project is known. A query that fails otherwise leaves
+    the project unresolved, as it always has.
+    """
+    unresolved = _init_session_project()
+    if not is_contract_refused(unresolved):
+        return True
+    hold_api_requests(unresolved["error"], resolve_project=True)
+    return False
+
+
+def _init_session_project() -> dict[str, Any] | None:
     """Resolve the session's project from cwd, once the API serves.
 
-    True once settled: a project matched, or the query answered and none did. False
-    when the query failed (a timeout, a 5xx, no connection, an answer that is not
-    the project list): the project stays unresolved, for the caller to retry.
+    None once settled: a project matched, or the query answered and none did. Else what
+    a call answers while it has not, the project left unresolved for the caller to
+    retry: the service's refusal of this session's contract, or the report of a query
+    that failed (a timeout, a 5xx, no connection, an answer that is not the project list).
     """
     global _session_project_id
     projects = _send_api_request("GET", "/api/projects")
+    if is_contract_refused(projects):
+        logger.warning("Session project unresolved: the service refused this session (%s)", projects["error"])
+        return projects
     rows = projects.get("data") if isinstance(projects, dict) else None
     if not isinstance(rows, list) or projects.get("success") is False:
         logger.warning("Session project unresolved: the project query failed (%s)",
                        projects.get("error") if isinstance(projects, dict) else type(projects).__name__)
-        return False
+        return _unavailable(_PROJECT_UNRESOLVED)
     cwd = os.getcwd().replace("\\", "/").rstrip("/").lower()
     # Longest-prefix match — multiple projects can match via prefix
     # (e.g. C:/Users/TUF and C:/Users/TUF/Desktop/AI...); pick the most specific.
@@ -664,7 +711,7 @@ def _init_session_project() -> bool:
             best_len = len(rp)
     if best_p is None:
         logger.info("No project match for cwd=%s", cwd)
-        return True
+        return None
     _session_project_id = best_p["id"]
     logger.info("Session project: %s (%s)", best_p.get("name"), best_p["id"][:8])
-    return True
+    return None

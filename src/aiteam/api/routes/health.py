@@ -8,19 +8,20 @@ from typing import Literal
 from fastapi import APIRouter, Header, Request
 
 import aiteam
+from aiteam.api.contract import CONTRACT_WINDOW, declared_answer
 from aiteam.api.language import resolve_language
 from aiteam.api.release_updates import notice_language, release_checker
 from aiteam.paths import own_cc_config_dir, resolve_data_dir
 from aiteam.services.notices import install_kind
 from aiteam.storage.schema_generation import SCHEMA_GENERATION
-from aiteam.types import ReleaseUpdateStatus, RouteSurface
+from aiteam.types import HealthAnswer, ReleaseUpdateStatus, RouteSurface
 
 router = APIRouter(tags=["health"])
 # Sync face of these routes (aiteam.sync.surface): This process's own health and installation.
 ROUTE_SURFACE = RouteSurface.local()
 
 
-@router.get("/api/health")
+@router.get("/api/health", **declared_answer(HealthAnswer))
 async def health_check(request: Request, task_count: bool = False) -> dict:
     """Status and version, plus where this process keeps its data.
 
@@ -33,6 +34,10 @@ async def health_check(request: Request, task_count: bool = False) -> dict:
     ``schema_generation`` is the database's schema generation: this code's, which
     startup raised it to or refused to start (aiteam.storage.schema_generation).
 
+    ``contract`` is the interface contract window, ``{current, oldest_client}``: the
+    generation this service speaks and the oldest client generation it serves
+    (aiteam.api.contract). This answer is given to every client whatever it declares.
+
     ``task_count=1`` adds ``task_count``, COUNT(*) over the default database's
     tasks: gate 7 of the data directory migration reconciles on it. It is opt-in
     so the liveness probe every starter polls never waits on the database.
@@ -44,6 +49,7 @@ async def health_check(request: Request, task_count: bool = False) -> dict:
         "status": "ok", "version": aiteam.__version__,
         "data_dir": str(resolution.path), "data_dir_mode": resolution.mode,
         "cc_config_dir": str(own_cc_config_dir()), "schema_generation": SCHEMA_GENERATION,
+        "contract": CONTRACT_WINDOW.model_dump(),
     }
     if task_count:
         from aiteam.api.deps import get_global_repository

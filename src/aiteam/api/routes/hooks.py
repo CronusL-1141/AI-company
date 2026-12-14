@@ -17,6 +17,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from aiteam.api import background_jobs, cc_config_scope, hook_receipts
 from aiteam.api import request_ledger as request_ledger_module
+from aiteam.api.contract import declared_answer
 from aiteam.api.deps import asset_backup_if_started, get_hook_translator, get_repository
 from aiteam.api.hook_translator import CODEX_UNREAD_CAPABLE, GUARDRAIL_FLAGS_FIELD, HOOK_REPLAY_FIELD, HookTranslator
 from aiteam.api.middleware import note_hook_ingest
@@ -25,7 +26,7 @@ from aiteam.paths import DEFAULT_DATA_DIR
 from aiteam.storage.repository import StorageRepository
 from aiteam.sync.surface import route_surface
 from aiteam.text_safety import clean_text
-from aiteam.types import RouteSurface, SurrogateTolerantBody
+from aiteam.types import HookEventAnswer, RouteSurface, SurrogateTolerantBody
 
 logger = logging.getLogger(__name__)
 
@@ -259,7 +260,7 @@ def _note_for_backup(note) -> None:
 # ---------------------------------------------------------------------------
 
 
-@router.post("/event")
+@router.post("/event", **declared_answer(HookEventAnswer))
 async def receive_hook_event(
     payload: HookEventPayload,
     request: Request,

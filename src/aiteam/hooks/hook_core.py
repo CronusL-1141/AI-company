@@ -43,9 +43,10 @@ the same rule that governs every other hook script in this repository.
 
 Three blocks are not extractions. The path section resolves the OS data
 directory, the Claude Code config folder and the Codex home, and holds the
-address clients reach the API at and the opener they reach it through; it is the
-only place in the repository that spells those locations (I30, I30b), and package
-code reads it through ``aiteam.paths``. ``InvocationAudit`` is shared by the unread
+address clients reach the API at, the opener they reach it through and the
+interface contract that opener declares; it is the only place in the repository
+that spells those locations (I30, I30b), and package code reads it through
+``aiteam.paths``. ``InvocationAudit`` is shared by the unread
 entries with an explicit host so their state directories stay separate, and
 ``_sanitize_inline``, the single cleaner every
 hook applies to text other people wrote (channel messages, memories, briefings,
@@ -666,6 +667,44 @@ def _process_alive(pid: int) -> bool:
 API_HOST = "127.0.0.1"
 DEFAULT_API_PORT = 8000
 
+# The interface contract this code speaks (docs/shared-local-service-design.md 4.6): one
+# integer, raised when a REST route, a hook report or an MCP tool's REST call changes in
+# a way the other side of an older generation cannot handle. Every request through
+# ``api_opener`` declares it in CONTRACT_HEADER, so hooks, MCP servers and the CLI of any
+# installation tell the service which generation they are. A client may also name the
+# lowest service generation it works with in CONTRACT_NEEDS_HEADER; without it, its own.
+# The service refuses a client outside its window and says which side to update
+# (aiteam.api.contract); a request without the header is served as before.
+API_CONTRACT = 2
+CONTRACT_HEADER = "X-AITeam-Contract"
+CONTRACT_NEEDS_HEADER = "X-AITeam-Contract-Needs"
+# The status of that refusal. Its body (aiteam.types.ContractMismatch) says
+# error=contract_mismatch and carries the line to show the user.
+CONTRACT_REFUSED_STATUS = 426
+
+
+def contract_refusal(status: int, body: bytes | str) -> str | None:
+    """The line to show the user when the service refused this client's interface
+    contract (a CONTRACT_REFUSED_STATUS answer whose body says contract_mismatch);
+    None for any other answer.
+
+    A refusal is not an outage: the service answered, and answers the same until one
+    side is updated. A client shows the line, and neither redelivers the request nor
+    restarts the service over it. Every client asks this one function.
+    """
+    if status != CONTRACT_REFUSED_STATUS:
+        return None
+    try:
+        answer = json.loads(body)
+    except ValueError:
+        return None
+    if not isinstance(answer, dict) or answer.get("error") != "contract_mismatch":
+        return None
+    detail = answer.get("detail")
+    if isinstance(detail, str) and detail.strip():
+        return detail
+    return "本机服务与本会话的安装接口不兼容，拒绝了这次请求。"
+
 
 def api_port_file() -> Path:
     """The file the API writes its port to; raises ``DataDirMissing`` like ``os_data_dir``."""
@@ -715,7 +754,7 @@ class _LoopbackDirectProxyHandler(urllib.request.ProxyHandler):
         return super().proxy_open(req, proxy, kind)
 
 
-def api_opener(*handlers) -> urllib.request.OpenerDirector:
+def api_opener(*handlers, declare: bool = True) -> urllib.request.OpenerDirector:
     """A urllib opener for requests to the API, with ``handlers`` added.
 
     A loopback host is reached directly whatever HTTP_PROXY and NO_PROXY say, an
@@ -723,16 +762,26 @@ def api_opener(*handlers) -> urllib.request.OpenerDirector:
     cannot reach this machine's loopback, or reaches it the long way with the request
     body in hand. NO_PROXY=localhost alone does not cover 127.0.0.1. Other hosts keep
     the environment's proxies.
+
+    Every request it opens declares this code's interface contract (CONTRACT_HEADER),
+    unless the request names one itself. With ``declare=False`` none is added: a request
+    sent on behalf of a client from before contracts goes out as that client sent it.
     """
-    return urllib.request.build_opener(_LoopbackDirectProxyHandler(), *handlers)
+    opener = urllib.request.build_opener(_LoopbackDirectProxyHandler(), *handlers)
+    if declare:
+        opener.addheaders.append((CONTRACT_HEADER, str(API_CONTRACT)))
+    return opener
 
 
 _API_OPENER: urllib.request.OpenerDirector | None = None
 
 
-def open_api(request: urllib.request.Request | str, timeout: float):
-    """``urlopen`` for a request to the API, through ``api_opener`` (built once, like urlopen's)."""
+def open_api(request: urllib.request.Request | str, timeout: float, *, declare: bool = True):
+    """``urlopen`` for a request to the API, through ``api_opener`` (built once, like urlopen's;
+    the rare undeclared request, ``declare=False``, through one of its own)."""
     global _API_OPENER
+    if not declare:
+        return api_opener(declare=False).open(request, timeout=timeout)
     if _API_OPENER is None:
         _API_OPENER = api_opener()
     return _API_OPENER.open(request, timeout=timeout)

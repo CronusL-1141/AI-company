@@ -314,12 +314,16 @@ def apply(token: str, user_quote: str, now: float | None = None) -> dict:
 
 
 def _post(url: str, body: dict | None) -> bool:
+    """POST to the API through hook_core's opener, like every hook: the loopback is
+    reached directly, and the request declares the interface contract. Without the core,
+    a plain opener that never uses a proxy."""
     # ASCII escapes, not raw UTF-8: a lone surrogate has no UTF-8 form and would stop
     # the request here; escaped, it reaches the API, which replaces it for this route.
     data = json.dumps(body or {}).encode("utf-8")
     request = urllib.request.Request(url, data=data, method="POST",
                                      headers={"Content-Type": "application/json"})
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))  # local API, never a proxy
+    core = _hook_core()
+    opener = core.api_opener() if core is not None else urllib.request.build_opener(urllib.request.ProxyHandler({}))
     try:
         with opener.open(request, timeout=API_TIMEOUT_S) as response:
             return 200 <= response.status < 300

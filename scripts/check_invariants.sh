@@ -1231,6 +1231,21 @@ else
 $I43_OUT"
 fi
 
+# ── I44: REST 接口与接口代号同步（任务 b521604d，设计 docs/shared-local-service-design.md 4.6）。别的安装的 hook、
+#        MCP、CLI 在请求头里报自己的接口代号，服务拒绝窗口之外的客户端；这道闸只在「旧客户端处理不了的接口改动都
+#        抬了代号」时才护得住人。scripts/api_contract.json 记着路由声明的接口形状（参数、请求体与 2xx 应答的字段、
+#        媒体类型与映射的值；返回裸 dict 的路由经 contract.declared_answer 声明跨版本必读的字段）与记录时的代号
+#        窗口：纯新增要重新记录；删了、改了已有的、新增必填、收紧请求或放宽应答，要先把 API_CONTRACT 加一才记得
+#        进去；客户端逐值识别的应答取值（types.CLOSED_VALUES）加值也算不兼容；健康检查与关停对每一代客户端都要
+#        答，不许不兼容改动。判定在 scripts/check_api_contract.py。──
+I44_OUT="$(python3 scripts/check_api_contract.py 2>&1)"
+if [ $? -eq 0 ]; then
+  ok I44 "$I44_OUT"
+else
+  fail I44 "REST 接口与接口代号不同步:
+$I44_OUT"
+fi
+
 echo
 if [ "$FAIL" -eq 1 ]; then
   echo "结论: ❌ 存在红线违规，禁止提交/发布。修复后重跑 bash scripts/check_invariants.sh"

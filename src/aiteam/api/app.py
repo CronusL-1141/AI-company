@@ -325,8 +325,8 @@ def create_app() -> FastAPI:
     app.add_middleware(EdgeSyncMiddleware)
 
     # L1 input guardrails. 后加的中间件包在外层：实际顺序是
-    # Diagnostics -> LocalBoundary -> CORS -> AddressPublisher -> SQLite -> Ledger -> CcConfigScope
-    # -> Guardrail -> EdgeSync，扫描发生在 DB 限流放行之后、路由之前。
+    # Diagnostics -> LocalBoundary -> CORS -> AddressPublisher -> Contract -> SQLite -> Ledger
+    # -> CcConfigScope -> Guardrail -> EdgeSync，扫描发生在 DB 限流放行之后、路由之前。
     from aiteam.api.middleware import InputGuardrailMiddleware, SQLiteConcurrencyMiddleware
 
     app.add_middleware(InputGuardrailMiddleware)
@@ -345,6 +345,12 @@ def create_app() -> FastAPI:
 
     # SQLite concurrency throttling (must be added BEFORE CORS)
     app.add_middleware(SQLiteConcurrencyMiddleware, max_concurrent=5, queue_timeout=30.0)
+
+    # The interface contract: a client of a generation this service does not serve is
+    # refused before it queues for a database slot (aiteam.api.contract).
+    from aiteam.api.contract import ContractMiddleware
+
+    app.add_middleware(ContractMiddleware)
 
     # Where this service answers, recorded beside its database on the first request that
     # gets past the boundary and CORS.

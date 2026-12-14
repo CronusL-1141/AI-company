@@ -3,18 +3,26 @@
 Covers the os_restart_api MCP tool (busy-agent guard, port-pin guard,
 dead-before-spawn guard, happy path) and the /api/system/shutdown helpers.
 
-All process/HTTP/spawn interactions are mocked — these tests NEVER touch a
-live API or spawn a real uvicorn process.
+All process/HTTP/spawn interactions are mocked, or (the busy guard's reads) go to a
+stand-in on a loopback port — these tests NEVER touch a live API or spawn a real
+uvicorn process.
 """
 
 from __future__ import annotations
 
+import json
+from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import MagicMock, patch
 
 import pytest
+from testlib import serve_in_background
 
 import aiteam.mcp.tools.infra as infra
+from aiteam.api.contract import refusal
 from aiteam.mcp import _autostart
+from aiteam.paths import API_CONTRACT, CONTRACT_HEADER
+from aiteam.types import ContractWindow, ShutdownAnswer
 
 # ---------------------------------------------------------------------------
 # Tool capture helper (mirrors tests/unit/mcp/test_ecosystem_tools.py)
@@ -90,6 +98,99 @@ def test_restart_refuses_when_agents_busy():
     assert result["error"] == "busy_agents"
     assert "1" in result["detail"]
     mock_post.assert_not_called()  # never requested shutdown
+
+
+class _Service:
+    """The API on a loopback port: health answers every client; ``teams`` and ``agents``
+    are what the member reads answer, an int a status with no answer, "refused" the
+    service's own refusal of a client a generation behind (aiteam.api.contract)."""
+
+    def __init__(self, teams, agents=None) -> None:
+        self.teams, self.agents, self.seen = teams, agents, []
+
+    @contextmanager
+    def serving(self):
+        service = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):  # noqa: N802 - http.server's name
+                service.seen.append(self.path)
+                answer = {"status": "ok", "version": "1.6.0"} if self.path == "/api/health" else (
+                    service.teams if self.path == "/api/teams" else service.agents)
+                status = 200
+                if answer == "refused":
+                    window = ContractWindow(current=API_CONTRACT + 1, oldest_client=API_CONTRACT + 1)
+                    status, answer = 426, refusal(self.headers.get(CONTRACT_HEADER), None, window).model_dump(
+                        mode="json")
+                elif isinstance(answer, int):
+                    status, answer = answer, {"detail": "数据库繁忙"}
+                body = json.dumps(answer).encode()
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        thread = serve_in_background(server)
+        try:
+            with (
+                patch("aiteam.mcp._autostart._get_api_port", return_value=server.server_port),
+                patch("aiteam.mcp._autostart._read_pid_file", return_value=None),
+                # A shutdown that fails stops the flow right there.
+                patch.object(infra, "_restart_local_post", return_value=None) as shutdown,
+            ):
+                yield shutdown
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=5)
+
+
+ACTIVE = {"data": [{"id": "t1", "status": "active"}]}
+
+
+@pytest.mark.parametrize(("teams", "agents"), [
+    (503, None),
+    ({"success": False, "error": "数据库繁忙"}, None),
+    (ACTIVE, 503),
+], ids=["teams-unanswered", "teams-failed", "members-unanswered"])
+def test_restart_without_force_refuses_when_it_cannot_read_who_is_at_work(monkeypatch, teams, agents):
+    """Review of batch 3 (P1): a member read that fails is not "nobody at work"."""
+    monkeypatch.delenv("AITEAM_API_URL", raising=False)
+    service = _Service(teams, agents)
+    with service.serving() as shutdown:
+        result = _os_restart_api(force=False)
+    assert result["success"] is False and result["error"] == "busy_unknown", result
+    assert "force=true" in result["detail"]
+    shutdown.assert_not_called()
+
+
+def test_restart_without_force_refuses_a_service_that_refuses_this_session(monkeypatch):
+    """Review of batch 3 (P1): the service refuses this session's contract, so whether
+    anyone is at work is unknown; the refusal gives the service's line, no restart advice."""
+    monkeypatch.delenv("AITEAM_API_URL", raising=False)
+    service = _Service("refused")
+    with service.serving() as shutdown:
+        result = _os_restart_api(force=False)
+    line = refusal(str(API_CONTRACT), None, ContractWindow(current=API_CONTRACT + 1,
+                                                           oldest_client=API_CONTRACT + 1)).detail
+    assert result["success"] is False and result["error"] == "contract_mismatch", result
+    assert result["detail"].startswith(line) and "force" not in result["detail"], result
+    shutdown.assert_not_called()
+    assert service.seen == ["/api/health", "/api/teams"]
+
+
+def test_restart_with_force_goes_on_when_who_is_at_work_cannot_be_read(monkeypatch):
+    monkeypatch.delenv("AITEAM_API_URL", raising=False)
+    service = _Service("refused")
+    with service.serving() as shutdown:
+        result = _os_restart_api(force=True)
+    assert result["error"] == "shutdown_failed"
+    shutdown.assert_called_once()
 
 
 def test_restart_force_bypasses_busy_guard():
@@ -367,6 +468,7 @@ def test_shutdown_endpoint_returns_pid_and_schedules_exit():
 
     resp, mock_task = asyncio.run(run())
     assert resp == {"success": True, "message": "shutting down", "pid": 4242}
+    ShutdownAnswer.model_validate(resp)  # what it declares to the interface check (I44)
     mock_task.assert_called_once()  # _delayed_exit scheduled, never awaited here
 
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import sqlite3
@@ -66,8 +67,9 @@ def serve():
                 result = reply(body)
                 if result is None:
                     return
+                status, result = result if isinstance(result, tuple) else (200, result)
                 response = json.dumps(result).encode()
-                self.send_response(200)
+                self.send_response(status)
                 self.send_header("Content-Length", str(len(response)))
                 self.end_headers()
                 self.wfile.write(response)
@@ -311,6 +313,64 @@ def test_slow_primary_response_keeps_the_existing_timeout_and_pending_completion
     assert result.stdout == ""
     assert "[aiteam-codex-hook] post_unreachable\n" in result.stderr
     assert _pending_calls(codex_home) == [CALL_ID]
+
+
+def _reasons(codex_home) -> list[str]:
+    """The reason code of every finished invocation, oldest first."""
+    path = codex_home.parent / "hook-state" / "hook-counts.sqlite3"
+    with closing(sqlite3.connect(path)) as db:
+        return [reason for reason, in db.execute(
+            "SELECT reason_code FROM invocations WHERE status != 'pending' ORDER BY started_at")]
+
+
+def test_a_completion_the_service_refuses_for_its_contract_is_not_redelivered(codex_home, serve):
+    """Review of batch 3 (P2): a service a generation ahead refuses this hook (426). That
+    is its answer, not an outage: the completion is recorded as refused, leaves no
+    record in the shared outbox, and no later invocation spends a request on it."""
+    from aiteam.api.contract import refusal
+    from aiteam.paths import API_CONTRACT
+    from aiteam.types import ContractWindow
+
+    window = ContractWindow(current=API_CONTRACT + 1, oldest_client=API_CONTRACT + 1)
+    refused = refusal(str(API_CONTRACT), None, window).model_dump(mode="json")
+    url, posts = serve(lambda body: (426, refused))
+    for index in range(5):
+        assert _run(codex_home, url, {**PAYLOAD, "tool_call_id": f"call_refused{index}"}).stdout == ""
+    assert [body["tool_call_id"] for _, _, body in posts] == [f"call_refused{index}" for index in range(5)]
+    assert _pending_calls(codex_home) == []
+    assert _reasons(codex_home) == ["contract_refused"] * 5
+
+
+# The outbox as v1.18.2, the last release before interface contracts, created it.
+RELEASED_OUTBOX = (
+    "CREATE TABLE completions (id TEXT PRIMARY KEY, api_url TEXT NOT NULL, payload TEXT NOT NULL, "
+    "attempts INTEGER NOT NULL DEFAULT 0, created_at REAL NOT NULL)"
+)
+
+
+def _max_pending() -> int:
+    spec = importlib.util.spec_from_file_location("codex_completion_delivery",
+                                                  HOOK.parent / "codex_completion_delivery.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.MAX_PENDING
+
+
+def test_records_another_generation_queued_leave_room_for_this_ones(codex_home, serve):
+    """Recheck of batch 3 (P1): a hook leaves alone what a hook of another generation
+    queued in the shared outbox (that one delivers it), so those records do not take
+    this generation's room. An outbox full of v1.18.2's records still takes this hook's
+    completion while the service is down, and keeps every one of them."""
+    url, _ = serve(lambda body: (503, {"error": "busy"}))
+    path = codex_home.parent / "hook-state" / "completion-outbox.sqlite3"
+    path.parent.mkdir()
+    released = [f"call_released{index}" for index in range(_max_pending())]
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute(RELEASED_OUTBOX)
+        db.executemany("INSERT INTO completions(id,api_url,payload,created_at) VALUES (?,?,?,?)",
+                       [(call, url, json.dumps({"tool_call_id": call}), index) for index, call in enumerate(released)])
+    _run(codex_home, url, PAYLOAD)
+    assert _pending_calls(codex_home) == [*released, CALL_ID]
 
 
 @pytest.mark.parametrize(("event", "tool", "posts_expected"), [
