@@ -89,6 +89,8 @@ docs/*
 !docs/session-launch-design.md
 # 本机共享服务（服务归属、服务锁、接口代号、结构代号、v1.18.2 过渡）的规格来源
 !docs/shared-local-service-design.md
+# 点名单入口（一个会话一个名字、任务作为会话属性、按会话的收件箱）的规格来源
+!docs/channel-single-name-design.md
 
 # Node (Dashboard)
 dashboard/node_modules/
