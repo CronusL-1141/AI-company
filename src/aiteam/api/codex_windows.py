@@ -387,7 +387,7 @@ def _terminal_is_open(pid: int, diagnostics: set[str]) -> bool:
         return False
 
 
-def _root_with_archived_children(
+def _root_with_direct_children(
     process: psutil.Process, locks: tuple[WriterLock, ...], writers: list[tuple[WriterLock, WindowTarget]],
     sqlite_home: Path | None, diagnostics: set[str],
 ) -> str | None:
@@ -461,7 +461,7 @@ def _inspect_process(process: psutil.Process, diagnostics: set[str]) -> _Process
 
     has_remote = any(arg in {"--remote", "--cloud"} or arg.startswith(("--remote=", "--cloud=")) for arg in args)
     if is_window and not has_remote and not unambiguous:
-        root = _root_with_archived_children(process, locks, writers, paths.sqlite_home, diagnostics)
+        root = _root_with_direct_children(process, locks, writers, paths.sqlite_home, diagnostics)
         if root is not None:
             writers = [
                 (lock, replace(writer, window_unambiguous=True) if writer.thread_id == root else writer)

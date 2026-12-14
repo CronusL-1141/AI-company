@@ -12,7 +12,7 @@ from uuid import uuid4
 import psutil
 import pytest
 
-from aiteam.api import codex_views, codex_vscode, codex_windows
+from aiteam.api import _codex_state, codex_views, codex_vscode, codex_windows
 from aiteam.api.codex_windows import discover as native_discover
 from aiteam.api.wake_push import codex, registry
 from aiteam.storage.session_launches import SessionLaunchStore
@@ -60,7 +60,7 @@ def _confirmed(data: dict) -> list[dict]:
             for row in data["items"] if "codex_window" in row]
 
 
-def _native_state(path, cwd):
+def _native_state(path, cwd, *, archived=True):
     with closing(sqlite3.connect(path)) as db, db:
         # Projection of the native schema used to attribute the exact held thread IDs.
         db.executescript("""
@@ -75,9 +75,25 @@ def _native_state(path, cwd):
         source = json.dumps({"subagent": {"thread_spawn": {"parent_thread_id": _THREAD, "depth": 1}}})
         db.executemany("INSERT INTO threads VALUES (?, ?, ?, ?, ?, NULL)", [
             (_THREAD, str(cwd), 0, "cli", "user"),
-            (_STALE, str(cwd), 1, source, "subagent"),
+            (_STALE, str(cwd), int(archived), source, "subagent"),
         ])
         db.execute("INSERT INTO thread_spawn_edges VALUES (?, ?, 'open')", (_THREAD, _STALE))
+
+
+@pytest.mark.parametrize("archived", [False, True], ids=["two-running", "mixed"])
+def test_every_extra_writer_must_be_a_direct_child(tmp_path, archived):
+    state = tmp_path / "state_5.sqlite"
+    _native_state(state, tmp_path, archived=archived)
+    sibling = str(uuid4())
+    locks = (sibling, _THREAD, _STALE)
+    with closing(sqlite3.connect(state)) as db, db:
+        db.execute("INSERT INTO threads SELECT ?, cwd, 0, source, thread_source, NULL FROM threads WHERE id = ?",
+                   (sibling, _STALE))
+        db.execute("INSERT INTO thread_spawn_edges VALUES (?, ?, 'open')", (_THREAD, sibling))
+        assert _codex_state.standalone_root(db, locks) == _codex_state.StandaloneRoot(_THREAD, tmp_path)
+        # A single unproven writer invalidates the whole selection.
+        db.execute("DELETE FROM thread_spawn_edges WHERE child_thread_id = ?", (sibling,))
+        assert _codex_state.standalone_root(db, locks) is None
 
 
 @pytest.fixture()
@@ -103,22 +119,25 @@ def queue_binary(wake, monkeypatch):
 
 @_NATIVE_TUI
 @pytest.mark.parametrize(
-    ("writer_count", "in_project", "cwd_kind"),
-    [(2, True, "thread"), (1, False, "identity"), (2, False, "identity")],
-    ids=["archived-child", "historical-project", "both"],
+    ("writer_count", "in_project", "cwd_kind", "archived"),
+    [(2, True, "thread", True), (1, False, "identity", True), (2, False, "identity", True),
+     (2, True, "thread", False), (2, False, "identity", False)],
+    ids=["archived-child", "historical-project", "both", "active-child", "active-child-historical-project"],
 )
 async def test_standalone_root_stays_reachable(
-    wake, monkeypatch, native_account, queue_binary, writer_count, in_project, cwd_kind,
+    wake, monkeypatch, native_account, queue_binary, writer_count, in_project, cwd_kind, archived,
 ):
     # Given a known root session, a live TUI, and a database outside the Codex account directory.
     base_name = await wake.codex_session(_THREAD)
     cwd = wake.root if in_project else native_account
     state = wake.tmp_path / "state_5.sqlite"
-    _native_state(state, cwd)
+    _native_state(state, cwd, archived=archived)
     with _terminal_client(native_account, writers=writer_count, cwd=cwd, open_files=(state,)) as pid:
         # The launch argument points at the child. The current thread comes from native evidence.
         _inspect_fixture(monkeypatch, pid, "resume", _STALE, "--no-daemon")
-        [row] = _confirmed(await _roster(wake))
+        roster = await _roster(wake)
+        assert [r["presence"] for r in roster["items"] if "codex_window" in r] == ["present"]
+        [row] = _confirmed(roster)
         assert (row["thread_id"], row["base_name"], row["cwd_kind"]) == (_THREAD, base_name, cwd_kind)
         assert row["cwd"] == str(wake.root.resolve())
 
@@ -133,7 +152,9 @@ async def test_standalone_root_stays_reachable(
 
 @_NATIVE_TUI
 @pytest.mark.parametrize(("statement", "thread_id"), [
-    ("UPDATE threads SET archived = 0 WHERE id = ?", _STALE),
+    ("UPDATE threads SET archived = 2 WHERE id = ?", _STALE),
+    ("UPDATE threads SET source = json_set(source, '$.subagent.thread_spawn.depth', 2) WHERE id = ?", _STALE),
+    ("UPDATE threads SET archived = 0, attached_thread_parent_id = id WHERE id = ?", _STALE),
     ("UPDATE threads SET source = 'cli' WHERE id = ?", _STALE),
     (f"UPDATE threads SET source = replace(source, '{_THREAD}', '{_STALE}') WHERE id = ?", _STALE),
     ("DELETE FROM thread_spawn_edges WHERE child_thread_id = ?", _STALE),
@@ -141,9 +162,10 @@ async def test_standalone_root_stays_reachable(
     ("DELETE FROM threads WHERE id = ?", _STALE),
     ("UPDATE threads SET attached_thread_parent_id = id WHERE id = ?", _THREAD),
     ("UPDATE threads SET source = 'exec' WHERE id = ?", _THREAD),
-], ids=["active-child", "archive-without-source", "conflicting-source", "missing-edge", "conflicting-edge",
+], ids=["invalid-archive", "grandchild", "attached-elsewhere",
+        "archive-without-source", "conflicting-source", "missing-edge", "conflicting-edge",
         "missing-thread", "attached-root", "non-cli-root"])
-async def test_archived_writer_requires_unconflicted_native_lineage(
+async def test_child_writer_requires_unconflicted_native_lineage(
     wake, monkeypatch, native_account, statement, thread_id,
 ):
     # Given a resume argument and an apparent root/child pair with incomplete or conflicting proof.
@@ -207,10 +229,11 @@ async def test_archived_writer_requires_the_local_tui_and_its_own_open_state(
 
 
 @_NATIVE_TUI
+@pytest.mark.parametrize("writer_count", [1, 2], ids=["root", "active-child"])
 @pytest.mark.parametrize("conflict", ["different-project", "no-identity", "missing-identity-cwd",
                                       "identity-cwd-in-other-project", "non-codex-identity"])
 async def test_unregistered_root_cwd_needs_an_existing_consistent_codex_identity(
-    wake, monkeypatch, native_account, conflict,
+    wake, monkeypatch, native_account, conflict, writer_count,
 ):
     # Given a single confirmed root, the saved identity and thread directory must each agree with attribution.
     other_directory = wake.tmp_path / "other-project"
@@ -229,8 +252,8 @@ async def test_unregistered_root_cwd_needs_an_existing_consistent_codex_identity
         assert await wake.store.create(identity) == "created"
 
     state = wake.tmp_path / "state_5.sqlite"
-    _native_state(state, other_directory if conflict == "different-project" else native_account)
-    with _terminal_client(native_account, writers=1, cwd=native_account, open_files=(state,)) as pid:
+    _native_state(state, other_directory if conflict == "different-project" else native_account, archived=False)
+    with _terminal_client(native_account, writers=writer_count, cwd=native_account, open_files=(state,)) as pid:
         _inspect_fixture(monkeypatch, pid, "--no-daemon")
         assert _confirmed(await _roster(wake)) == []
         assert _confirmed(await wake.get("/api/channels/identities", project_id=other_project.id)) == []
@@ -239,7 +262,7 @@ async def test_unregistered_root_cwd_needs_an_existing_consistent_codex_identity
 
 
 @_NATIVE_TUI
-@pytest.mark.parametrize("change", ["reactivated-child", "pid-reuse", "cwd-moves-to-other-project"])
+@pytest.mark.parametrize("change", ["lost-parent", "pid-reuse", "cwd-moves-to-other-project"])
 async def test_standalone_root_is_rechecked_before_cli_dispatch(
     wake, monkeypatch, native_account, queue_binary, change,
 ):
@@ -249,16 +272,16 @@ async def test_standalone_root_is_rechecked_before_cli_dispatch(
     other_project = wake.tmp_path / "other-project"
     other_project.mkdir()
     await wake.repo.create_project(name="other", root_path=str(other_project))
-    _native_state(state, cwd)
+    _native_state(state, cwd, archived=False)
     with _terminal_client(native_account, writers=2, cwd=cwd, open_files=(state,)) as pid:
         _inspect_fixture(monkeypatch, pid, "--no-daemon")
         assert [row["thread_id"] for row in _confirmed(await _roster(wake))] == [_THREAD]
 
         # When the original proof changes after the send receipt chooses its target.
         async def change_binding(_home):
-            if change == "reactivated-child":
+            if change == "lost-parent":
                 with closing(sqlite3.connect(state)) as db, db:
-                    db.execute("UPDATE threads SET archived = 0 WHERE id = ?", (_STALE,))
+                    db.execute("DELETE FROM thread_spawn_edges WHERE child_thread_id = ?", (_STALE,))
             elif change == "pid-reuse":
                 started = codex_windows.codex_process_start(psutil.Process(pid))
                 monkeypatch.setattr(codex_windows, "codex_process_start", lambda _: started + 1)

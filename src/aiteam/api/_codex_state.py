@@ -78,8 +78,8 @@ class _Thread:
             and self.attached_parent is None and self.spawn_parent is None
         )
 
-    def is_archived_child_of(self, root_id: str) -> bool:
-        if (self.archived != 1 or self.thread_source != "subagent" or self.spawn_parent != root_id
+    def is_direct_child_of(self, root_id: str) -> bool:
+        if (self.archived not in (0, 1) or self.thread_source != "subagent" or self.spawn_parent != root_id
                 or self.attached_parent not in {None, root_id}):
             return False
         try:
@@ -96,9 +96,9 @@ class StandaloneRoot:
 
 
 def standalone_root(db: sqlite3.Connection, thread_ids: Sequence[str]) -> StandaloneRoot | None:
-    """Require one writable CLI root and an archived direct child for every extra lock."""
+    """Require one writable CLI root and a proven direct child for every extra lock."""
     placeholders = ", ".join("?" for _ in thread_ids)
-    # A spawn edge can stay open after archival. The edge supplies lineage and the thread supplies archive state.
+    # Running and archived subagents can both retain locks. Require the spawn edge and native source to agree.
     rows = db.execute(f"""
         SELECT t.id, t.cwd, t.archived, t.source, t.thread_source, t.attached_thread_parent_id, e.parent_thread_id
         FROM threads t LEFT JOIN thread_spawn_edges e ON e.child_thread_id = t.id
@@ -111,7 +111,7 @@ def standalone_root(db: sqlite3.Connection, thread_ids: Sequence[str]) -> Standa
     if len(roots) != 1:
         return None
     root = roots[0]
-    if not all(thread.is_archived_child_of(root.thread_id) for thread in threads if thread is not root):
+    if not all(thread.is_direct_child_of(root.thread_id) for thread in threads if thread is not root):
         return None
     cwd = _absolute_path(root.cwd)
     return StandaloneRoot(root.thread_id, cwd) if cwd is not None else None
