@@ -34,7 +34,7 @@ from aiteam.api.lifecycle_diagnostics import (
 from aiteam.api.local_boundary import DEV_ORIGIN_PATTERN, LocalBoundaryMiddleware
 from aiteam.api.routes import api_router
 from aiteam.local_access import configured_hosts
-from aiteam.paths import DataDirMissing, cc_config_dir, resolve_data_dir
+from aiteam.paths import DataDirMissing, bind_api_data_dir, cc_config_dir, resolve_data_dir
 from aiteam.services.pricing_refresh import stop_refresh as stop_price_refresh
 from aiteam.storage.connection import default_db_url
 from aiteam.sync.surface import route_surface
@@ -110,7 +110,8 @@ def _get_mcp_http_app():
 async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     """Observe lifecycle boundaries without changing dependency ownership."""
     startup_process = capture_process_snapshot()
-    with observe_signals(startup_process):
+    selected = getattr(app.state, "data_dir", None) or resolve_data_dir()
+    with bind_api_data_dir(selected), observe_signals(startup_process):
         phase = "startup"
         # Which Dashboard build this process serves (pick_dashboard_dist): the
         # startup record is where a stale interface can be traced back to.

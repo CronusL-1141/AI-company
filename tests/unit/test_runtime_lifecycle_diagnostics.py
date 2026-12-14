@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import importlib.util
 import os
 import signal
@@ -34,16 +35,13 @@ def lifecycle(monkeypatch, tmp_path):
     writer.record_event = lambda event, **fields: events.append({"event": event, **fields})
     writer.process_snapshot = Mock(return_value={"pid": 12345, "ppid": 12300, "pgid": 12200})
     writer.flush_diagnostics = Mock(return_value=True)
-    monkeypatch.setitem(sys.modules, "aiteam.diagnostics", writer)
-    import aiteam
-
-    monkeypatch.setattr(aiteam, "diagnostics", writer, raising=False)
     monkeypatch.setenv("AITEAM_DIAGNOSTICS_DIR", str(tmp_path))
     # Keep lifespan database initialization isolated from a concurrently running
     # local API (and from other tests). The lifecycle contract does not need the
     # user's shared SQLite file; using it makes BEGIN IMMEDIATE race with uvicorn.
     monkeypatch.setenv("AITEAM_DB_PATH", str(tmp_path / "aiteam.db"))
     module = load_module("lifecycle_under_test", SOURCE / "api/lifecycle_diagnostics.py")
+    monkeypatch.setattr(module, "diagnostics", writer)
     monkeypatch.setitem(sys.modules, "aiteam.api.lifecycle_diagnostics", module)
     return SimpleNamespace(module=module, writer=writer, events=events)
 
@@ -243,6 +241,9 @@ def test_worker_thread_does_not_install_signals(lifecycle, signal_handlers):
 
 @pytest.fixture
 def application(lifecycle, monkeypatch, tmp_path):
+    from aiteam.api import debug_log
+
+    monkeypatch.setattr(debug_log, "setup_debug_log", Mock())
     module = load_module("application_under_test", SOURCE / "api/app.py")
     calls = []
     # The default database URL is resolved once per process and kept, so an
@@ -261,6 +262,25 @@ def application(lifecycle, monkeypatch, tmp_path):
     monkeypatch.setattr(module, "cleanup_dependencies", cleanup)
     monkeypatch.setattr(module, "_get_mcp_http_app", lambda: None)
     return module, calls
+
+
+@pytest.mark.asyncio
+async def test_api_reuses_its_selected_directory_until_lifespan_exit(application, monkeypatch, tmp_path):
+    from aiteam import paths
+    from aiteam.api import settings_file
+
+    module, _ = application
+    selected, later = tmp_path / "selected", tmp_path / "later"
+    monkeypatch.setenv("AITEAM_DATA_DIR", str(selected))
+    app = module.create_app()
+    monkeypatch.setenv("AITEAM_DATA_DIR", str(later))
+    with pytest.raises(RuntimeError, match="interrupted"):
+        async with module.lifespan(app):
+            # A request can run outside the lifespan task's context.
+            path = await asyncio.get_running_loop().run_in_executor(None, settings_file.config_path)
+            assert path.parent == selected
+            raise RuntimeError("interrupted")
+    assert paths.os_data_dir() == later
 
 
 @pytest.mark.asyncio
@@ -330,14 +350,12 @@ async def test_shutdown_keeps_startup_ancestry(lifecycle, application):
     assert all(event["startup_process"] == startup for event in lifecycle.events)
 
 
-def test_request_observer_is_outside_business_middleware(application, monkeypatch):
+def test_request_observer_is_outside_business_middleware(application):
     from fastapi.middleware.cors import CORSMiddleware
 
-    from aiteam.api import debug_log
     from aiteam.api.local_boundary import LocalBoundaryMiddleware
     from aiteam.api.request_diagnostics import RequestDiagnosticsMiddleware
 
-    monkeypatch.setattr(debug_log, "setup_debug_log", Mock())
     module, _ = application
     app = module.create_app()
     assert app.user_middleware[0].cls is RequestDiagnosticsMiddleware

@@ -79,7 +79,8 @@ import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from contextvars import ContextVar, Token
 from enum import StrEnum
 from pathlib import Path
@@ -226,6 +227,24 @@ def _same_directory(legacy_path: Path, canonical_path: Path, legacy: DataDirCand
         return bool(legacy.link_target) and os.path.realpath(legacy_path) == os.path.realpath(canonical_path)
 
 
+_API_DATA_DIR: DataDirResolution | None = None
+
+
+@contextmanager
+def bind_api_data_dir(selected: DataDirResolution) -> Iterator[None]:
+    """Keep the API's startup choice for its entire lifespan, including request and worker threads.
+
+    Closing even a read-only file handle opened by inspect_data_dir drops the process's
+    POSIX locks on that database. Another SQLite process can then unlink our live WAL.
+    """
+    global _API_DATA_DIR  # noqa: PLW0603 - one database per API process
+    previous, _API_DATA_DIR = _API_DATA_DIR, selected
+    try:
+        yield
+    finally:
+        _API_DATA_DIR = previous
+
+
 def resolve_data_dir() -> DataDirResolution:
     """Find the OS data directory (docs/config-dir-compat-design.md §5.1).
 
@@ -234,6 +253,8 @@ def resolve_data_dir() -> DataDirResolution:
     the data decides: legacy). A legacy location that links to the canonical one,
     or is a stub, counts as migrated. Both holding a database is a conflict.
     """
+    if selected := _API_DATA_DIR:
+        return selected
     canonical_path = _expand(DEFAULT_DATA_DIR)
     legacy_path = _expand(LEGACY_DATA_DIR)
     canonical = inspect_data_dir("canonical", canonical_path)
