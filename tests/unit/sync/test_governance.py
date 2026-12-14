@@ -13,7 +13,6 @@ from pathlib import Path
 
 import pytest
 
-from aiteam.api.deps import _startup_reconciliation
 from aiteam.api.event_bus import EventBus
 from aiteam.api.state_reaper import StateReaper
 from aiteam.clock import utc_now
@@ -128,15 +127,6 @@ async def test_the_watchdog_recovers_its_own_agents_and_leaves_tasks_to_the_cent
     assert statuses["agent-mini"] == ("waiting" if scope is STANDALONE else "busy")
     assert _sql(path, "SELECT status FROM tasks WHERE id = ?", task.id) == [(task_status,)]
     assert (await checker.recover_failed_tasks(team_id)) == []
-
-
-async def test_startup_reconciliation_resets_only_its_own_agents(node) -> None:
-    repo, path = node
-    for origin in ("", "air", "mini"):
-        await _team_with_agent(repo, path, origin)
-    await _startup_reconciliation(repo, AIR_EDGE)
-    assert dict(_sql(path, "SELECT name, status FROM agents")) == {
-        "agent-legacy": "waiting", "agent-air": "waiting", "agent-mini": "busy"}
 
 
 @pytest.mark.parametrize(("scope", "retried"), [(STANDALONE, True), (AIR_CENTER, True), (AIR_EDGE, False)],

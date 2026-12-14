@@ -530,14 +530,13 @@ async def test_reopen_has_one_audit_event_and_agent_broadcast_duplicates_add_non
 
 
 @pytest.mark.parametrize("status,age", [("busy", 45), ("waiting", 120), ("busy", 120)])
-async def test_startup_waiting_paths_retain_real_automatic_recovery(container, status, age):
-    from aiteam.api.deps import _startup_reconciliation
-
+async def test_stale_owner_states_are_reaped_and_recover_automatically(container, status, age):
+    """What an API start used to reset (busy, long-waiting owners; reduction 3 of
+    docs/shared-local-service-design.md) the reaper's cycle takes, recoverably."""
     repo, translator, reaper, native, agent_id, team_id = container
     await repo.update_agent(agent_id, status=status, last_active_at=utc_now() - timedelta(minutes=age))
-    await _startup_reconciliation(repo)
-    assert (await repo.get_agent(agent_id)).status == ("waiting" if age == 45 else "offline")
-    await reaper._check_stale_teams(utc_now(), repo)
+    await reaper._reap_cycle_for_repo(repo)
+    assert (await repo.get_agent(agent_id)).status == "offline"
     assert (await repo.get_team(team_id)).status == "completed"
     assert (await translator.handle_event(activity(native)))["liveness_reason"] == "auto_offline_recovered"
     assert (await repo.get_agent(agent_id)).status == "busy"
@@ -648,22 +647,11 @@ async def test_automatic_close_audit_distinguishes_unknown_offline(container, ca
     assert (await repo.get_team(team_id)).status == "completed"
 
 
-async def test_startup_old_snapshot_cannot_undo_manual_offline(container):
-    repo, _, _, _, agent_id, team_id = container
-    busy = await repo.update_agent(agent_id, status="busy")
-    team = await repo.get_team(team_id)
-    await repo.update_agent(agent_id, status="offline")
-    assert await repo.startup_reconcile_codex_owner(busy, team, status="waiting", now=utc_now()) is None
-    assert (await repo.get_agent(agent_id)).status == "offline"
-
-
-async def test_full_cycle_startup_then_owner_busy_then_close_stays_recoverable(container):
-    from aiteam.api.deps import _startup_reconciliation
+async def test_full_cycle_reaper_then_owner_busy_then_close_stays_recoverable(container):
     from aiteam.services.agent_liveness import AUTO_OFFLINE_KEY
 
     repo, translator, reaper, native, agent_id, team_id = container
     await repo.update_agent(agent_id, status="busy", last_active_at=utc_now() - timedelta(minutes=45))
-    await _startup_reconciliation(repo)
     await reaper._reap_cycle_for_repo(repo)
     assert (await repo.get_team(team_id)).status == "completed"
     assert AUTO_OFFLINE_KEY in (await repo.get_agent(agent_id)).config
@@ -820,22 +808,6 @@ async def test_manual_close_metadata_mismatch_cannot_let_busy_child_open(contain
     await repo.update_team(team_id, status="completed", **changes)
     await reaper._check_stale_teams(utc_now(), repo)
     assert (await repo.get_team(team_id)).status == "completed"
-
-
-@pytest.mark.parametrize("change", ["name", "config", "project", "owner", "time"])
-async def test_startup_team_snapshot_changes_refuse_without_generic_fallback(container, change):
-    repo, _, _, _, agent_id, team_id = container
-    busy = await repo.update_agent(agent_id, status="busy")
-    team = await repo.get_team(team_id)
-    changes = {
-        "name": {"name": "changed-name"}, "config": {"config": {**team.config, "note": "changed"}},
-        "project": {"project_id": None},
-        "owner": {"config": {**team.config, "owner_session_id": str(uuid4())}},
-        "time": {"summary": "changes timestamp"},
-    }
-    await repo.update_team(team_id, **changes[change])
-    assert await repo.startup_reconcile_codex_owner(busy, team, status="waiting", now=utc_now()) is None
-    assert (await repo.get_agent(agent_id)).status == "busy"
 
 
 async def test_auto_close_cas_conflict_logs_no_success_or_audit(container, monkeypatch, caplog):

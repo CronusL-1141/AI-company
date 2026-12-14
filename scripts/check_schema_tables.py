@@ -40,10 +40,11 @@ ROOT = Path(__file__).resolve().parent.parent
 # skip the half of the check that matters.
 _ENV_DB_PATH = os.environ.get("AITEAM_DB_PATH")
 
-# Bookkeeping tables that are not application schema: SQLite internals and the
-# Alembic revision stamp. Never declared in the ORM, never worth reporting.
+# Bookkeeping tables that are not application schema: SQLite internals, the Alembic
+# revision stamp and the schema generation (aiteam.storage.schema_generation). Never
+# declared in the ORM, never worth reporting.
 IGNORED_PREFIXES = ("sqlite_",)
-IGNORED_DB_TABLES = frozenset({"alembic_version"})
+IGNORED_DB_TABLES = frozenset({"alembic_version", "aiteam_schema"})
 
 
 def _is_bookkeeping(name: str) -> bool:

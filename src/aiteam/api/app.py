@@ -11,16 +11,20 @@ from aiteam.session_env import scrub_process_env
 
 scrub_process_env()
 
+import asyncio
 import logging
+import multiprocessing
 import os
-from collections.abc import AsyncGenerator
-from contextlib import asynccontextmanager
+import sys
+from collections.abc import AsyncGenerator, Iterator
+from contextlib import asynccontextmanager, contextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 from aiteam import __version__
 from aiteam.api.account_monitor_lifecycle import account_monitor_lifespan
@@ -34,9 +38,11 @@ from aiteam.api.lifecycle_diagnostics import (
 from aiteam.api.local_boundary import DEV_ORIGIN_PATTERN, LocalBoundaryMiddleware
 from aiteam.api.routes import api_router
 from aiteam.local_access import configured_hosts
-from aiteam.paths import DataDirMissing, bind_api_data_dir, cc_config_dir, resolve_data_dir
+from aiteam.paths import DataDirMissing, bind_api_data_dir, cc_config_dir, is_loopback_host, resolve_data_dir
 from aiteam.services.pricing_refresh import stop_refresh as stop_price_refresh
-from aiteam.storage.connection import default_db_url
+from aiteam.storage.connection import default_db_url, sqlite_file
+from aiteam.storage.local_service import ServiceRecordUnreadable, ServiceRefused, hold_service_lock, publish_address
+from aiteam.storage.schema_generation import SchemaTooNew
 from aiteam.sync.surface import route_surface
 from aiteam.types import RouteSurface
 
@@ -106,9 +112,116 @@ def _get_mcp_http_app():
     return _mcp_http_app
 
 
+# The values uvicorn's command line (Click) takes as true for a flag given as a variable.
+_TRUE_FLAG_VALUES = frozenset({"1", "true", "t", "yes", "y", "on"})
+
+
+def _uvicorn_workers() -> int:
+    """How many worker processes the uvicorn running this process starts.
+
+    A worker is a multiprocessing child and carries its parent's argv and environment.
+    uvicorn's precedence: ``--workers``, then ``UVICORN_WORKERS`` (its command line
+    reads every option from a ``UVICORN_*`` variable), then ``WEB_CONCURRENCY``, then
+    one. Reloading (``--reload`` or ``UVICORN_RELOAD``) runs one child at a time.
+    """
+    if multiprocessing.parent_process() is None:
+        return 1
+    if "--reload" in sys.argv or os.environ.get("UVICORN_RELOAD", "").lower() in _TRUE_FLAG_VALUES:
+        return 1
+    workers = (_command_line_value("--workers") or os.environ.get("UVICORN_WORKERS")
+               or os.environ.get("WEB_CONCURRENCY", "1"))
+    try:
+        return int(workers)
+    except ValueError:
+        return 1
+
+
+def _command_line_value(option: str) -> str | None:
+    """The last value *option* is given on this process's command line, if any."""
+    value = None
+    for index, arg in enumerate(sys.argv):
+        if arg == option and index + 1 < len(sys.argv):
+            value = sys.argv[index + 1]
+        elif arg.startswith(option + "="):
+            value = arg.partition("=")[2]
+    return value
+
+
+@contextmanager
+def _sole_service(app: FastAPI) -> Iterator[Path | None]:
+    """Be the database's only API process for the block, or refuse to start, before
+    anything opens the database (docs/shared-local-service-design.md 4.3). Yields the
+    database whose service lock is held; None for an in-memory one, this process's alone.
+
+    Another process holding the service lock: ServiceLockHeld. Several uvicorn
+    workers would each try to be the service; refused in every worker alike, so none
+    opens the database (a recent uvicorn then stops, an older one restarts them).
+    ``app.state.service_database`` names the database while the lock is held.
+    """
+    if (workers := _uvicorn_workers()) > 1:
+        raise ServiceRefused(
+            f"一份数据库只能由一个 API 进程服务，uvicorn 不能以 {workers} 个 worker 启动"
+            "（--workers、UVICORN_WORKERS 或 WEB_CONCURRENCY），本进程退出。")
+    database = sqlite_file(default_db_url())
+    if database is None:
+        yield None
+        return
+    with hold_service_lock(database):
+        app.state.service_database = database
+        try:
+            yield database
+        finally:
+            app.state.service_database = None
+
+
+class _AddressPublisher:
+    """Publishes, once, where the database's service answers: the loopback address of the
+    first request that arrived at one, into the service record (aiteam.storage.local_service).
+    The record outlives the process and its port file; launchers read it.
+
+    Other requests leave the publishing to a later one: those run in process (an edge
+    node's replays, EdgeSync.submit, have no listener port), those on another interface
+    (a service started on 0.0.0.0), and any while this process holds no service lock.
+    """
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+        self.pending = True
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if self.pending and scope["type"] == "http":
+            database = getattr(scope["app"].state, "service_database", None)
+            url = _service_url(scope.get("server"))
+            if database is not None and url is not None:
+                self.pending = False
+                await _publish_address(database, url)
+        await self.app(scope, receive, send)
+
+
+def _service_url(server: tuple | None) -> str | None:
+    """The URL of the loopback TCP listener a request arrived at (its scope's server);
+    None for anything else."""
+    host, port = server if server and len(server) == 2 else (None, None)
+    if not isinstance(port, int) or not is_loopback_host(host):
+        return None
+    return f"http://[{host}]:{port}" if ":" in host else f"http://{host}:{port}"
+
+
+async def _publish_address(database: Path, url: str) -> None:
+    try:
+        await asyncio.to_thread(publish_address, database, url)
+    except (OSError, ServiceRecordUnreadable) as exc:
+        # Launchers then fall back to the port file; the next start publishes again.
+        logger.warning("Service address %s not recorded for %s: %s", url, database, exc)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
-    """Observe lifecycle boundaries without changing dependency ownership."""
+    """Serve as the database's only API process and observe lifecycle boundaries.
+
+    The service lock is the first step and is held until the process exits; a second
+    API process of the database ends here, having written nothing to it.
+    """
     startup_process = capture_process_snapshot()
     selected = getattr(app.state, "data_dir", None) or resolve_data_dir()
     with bind_api_data_dir(selected), observe_signals(startup_process):
@@ -118,14 +231,20 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         record_lifecycle_event("api.startup.begin", startup_process=startup_process,
                                dashboard_dist=getattr(app.state, "dashboard_dist", ""))
         try:
-            async with _application_lifespan(app):
-                record_lifecycle_event("api.startup.complete", startup_process=startup_process)
-                phase = "running"
-                yield
-                phase = "shutdown"
-                record_lifecycle_event("api.shutdown.begin", startup_process=startup_process)
+            with _sole_service(app) as database:
+                if database is not None:  # from here until this process exits, it is the database's service
+                    record_lifecycle_event("api.service_lock.acquired", database=str(database),
+                                           startup_process=startup_process)
+                async with _application_lifespan(app):
+                    record_lifecycle_event("api.startup.complete", startup_process=startup_process)
+                    phase = "running"
+                    yield
+                    phase = "shutdown"
+                    record_lifecycle_event("api.shutdown.begin", startup_process=startup_process)
             record_lifecycle_event("api.shutdown.complete", startup_process=startup_process)
         except BaseException as exc:
+            if isinstance(exc, (ServiceRefused, SchemaTooNew)):
+                logger.error("%s", exc)
             record_lifecycle_event(
                 "api.lifecycle.failed", phase=phase, exception_type=type(exc).__name__,
                 startup_process=startup_process,
@@ -206,8 +325,8 @@ def create_app() -> FastAPI:
     app.add_middleware(EdgeSyncMiddleware)
 
     # L1 input guardrails. 后加的中间件包在外层：实际顺序是
-    # Diagnostics -> LocalBoundary -> CORS -> SQLite -> Ledger -> CcConfigScope -> Guardrail -> EdgeSync，
-    # 扫描发生在 DB 限流放行之后、路由之前。
+    # Diagnostics -> LocalBoundary -> CORS -> AddressPublisher -> SQLite -> Ledger -> CcConfigScope
+    # -> Guardrail -> EdgeSync，扫描发生在 DB 限流放行之后、路由之前。
     from aiteam.api.middleware import InputGuardrailMiddleware, SQLiteConcurrencyMiddleware
 
     app.add_middleware(InputGuardrailMiddleware)
@@ -226,6 +345,10 @@ def create_app() -> FastAPI:
 
     # SQLite concurrency throttling (must be added BEFORE CORS)
     app.add_middleware(SQLiteConcurrencyMiddleware, max_concurrent=5, queue_timeout=30.0)
+
+    # Where this service answers, recorded beside its database on the first request that
+    # gets past the boundary and CORS.
+    app.add_middleware(_AddressPublisher)
 
     # CORS: loopback Dashboard dev servers, the pattern the boundary's Origin rule uses.
     app.add_middleware(

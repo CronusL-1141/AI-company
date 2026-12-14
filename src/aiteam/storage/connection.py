@@ -22,6 +22,7 @@ from sqlalchemy.ext.asyncio import (
 from sqlalchemy.schema import CreateIndex
 
 from aiteam.paths import DB_NAME, os_data_dir
+from aiteam.storage import schema_generation
 from aiteam.storage.engine_pool import engine_pool
 from aiteam.storage.models import CODEX_HINT_PENDING_INDEX, Base
 from aiteam.sync.changelog import reinstall_change_triggers
@@ -73,6 +74,15 @@ def default_db_url() -> str:
     if _default_url is None:
         _default_url = _default_db_url()
     return _default_url
+
+
+def sqlite_file(url: str) -> Path | None:
+    """The database file a SQLite URL names (``sqlite+aiosqlite:///path``); None for an
+    in-memory database or another engine."""
+    if "sqlite" not in url or "///" not in url:
+        return None
+    path = url.split("///", 1)[1]
+    return Path(path) if path and path != ":memory:" else None
 
 
 def __getattr__(name: str):
@@ -1054,6 +1064,9 @@ def _unmarked_empty_database(sync_conn: object) -> bool:
 async def init_db(db_url: str | None = None) -> None:
     """Initialize the database and create all tables.
 
+    A database of a later schema generation than this code is refused first
+    (``SchemaTooNew``), read-only, before anything connects to it; otherwise its
+    generation is raised to this code's along with the tables (aiteam.storage.schema_generation).
     If using SQLite and the parent directory of the database file does not exist,
     the directory is created automatically. A SQLite database built here from
     nothing is stamped ``PRAGMA user_version = UTC_CLOCK_MARKER`` in the same
@@ -1065,14 +1078,10 @@ async def init_db(db_url: str | None = None) -> None:
     """
     url = db_url or default_db_url()
 
-    db_path_str = ""
-    # Ensure the directory for the SQLite database file exists
-    if "sqlite" in url:
-        # Extract file path from URL: sqlite+aiosqlite:///path/to/db
-        db_path_str = url.split("///", 1)[-1] if "///" in url else ""
-        if db_path_str:
-            db_path = Path(db_path_str)
-            db_path.parent.mkdir(parents=True, exist_ok=True)
+    db_file = sqlite_file(url)
+    if db_file is not None:
+        schema_generation.refuse_newer(db_file)
+        db_file.parent.mkdir(parents=True, exist_ok=True)
 
     engine = get_engine(url)
     async with engine.begin() as conn:
@@ -1084,6 +1093,8 @@ async def init_db(db_url: str | None = None) -> None:
             # existing database skips this branch and keeps the old lock-free path.
             await conn.exec_driver_sql("BEGIN IMMEDIATE")
             born_here = await conn.run_sync(_unmarked_empty_database)
+        if "sqlite" in url:
+            await conn.run_sync(schema_generation.record)
         await conn.run_sync(Base.metadata.create_all)
         if born_here:
             await conn.exec_driver_sql(f"PRAGMA user_version = {UTC_CLOCK_MARKER}")
@@ -1091,8 +1102,8 @@ async def init_db(db_url: str | None = None) -> None:
     # Idempotent column migrations (create_all won't add missing columns). They commit
     # step by step, so their row rewrites are captured like any write; the change-capture
     # triggers are reinstalled once they are done (aiteam.sync.changelog).
-    if db_path_str:
-        _sqlite_migrate(db_path_str)
+    if db_file is not None:
+        _sqlite_migrate(str(db_file))
     await reinstall_change_triggers(engine)
 
 

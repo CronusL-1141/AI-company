@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import importlib.util
 import io
 import json
 import os
@@ -13,6 +14,7 @@ import subprocess
 import sys
 import threading
 import time
+import types
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -47,6 +49,20 @@ GIT = ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "
 def git(repo, *args: str) -> str:
     """Run git in ``repo`` (a scratch repository), fail on a non-zero exit, return stdout."""
     return subprocess.run([*GIT, "-C", str(repo), *args], check=True, capture_output=True, text=True).stdout
+
+
+SCRIPTS =Path(__file__).resolve().parent.parent / "scripts"
+
+
+def script_module(name: str) -> types.ModuleType:
+    """A module of scripts/ (a machine check, or what the checks share), loaded from its
+    file without putting scripts/ on sys.path."""
+    spec = importlib.util.spec_from_file_location(name, SCRIPTS / f"{name}.py")
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
 
 def home_env(path) -> dict[str, str]:
     """The variables that make ``path`` the home folder: HOME, and USERPROFILE (what Windows expands ``~`` from)."""

@@ -303,7 +303,8 @@ async def test_lifespan_boundaries_include_mcp_exit(lifecycle, application, monk
         ["mcp_exit"] if with_mcp else []
     )
     assert [event["event"] for event in lifecycle.events] == [
-        "api.startup.begin", "api.startup.complete", "api.shutdown.begin", "api.shutdown.complete",
+        "api.startup.begin", "api.service_lock.acquired", "api.startup.complete", "api.shutdown.begin",
+        "api.shutdown.complete",
     ]
 
 

@@ -12,6 +12,7 @@ from aiteam.api.language import resolve_language
 from aiteam.api.release_updates import notice_language, release_checker
 from aiteam.paths import own_cc_config_dir, resolve_data_dir
 from aiteam.services.notices import install_kind
+from aiteam.storage.schema_generation import SCHEMA_GENERATION
 from aiteam.types import ReleaseUpdateStatus, RouteSurface
 
 router = APIRouter(tags=["health"])
@@ -29,6 +30,9 @@ async def health_check(request: Request, task_count: bool = False) -> dict:
     for when a request names no session folder (aiteam.api.cc_config_scope). A
     session start compares ``data_dir`` with its own resolution (data_dir_split).
 
+    ``schema_generation`` is the database's schema generation: this code's, which
+    startup raised it to or refused to start (aiteam.storage.schema_generation).
+
     ``task_count=1`` adds ``task_count``, COUNT(*) over the default database's
     tasks: gate 7 of the data directory migration reconciles on it. It is opt-in
     so the liveness probe every starter polls never waits on the database.
@@ -39,7 +43,7 @@ async def health_check(request: Request, task_count: bool = False) -> dict:
     body: dict = {
         "status": "ok", "version": aiteam.__version__,
         "data_dir": str(resolution.path), "data_dir_mode": resolution.mode,
-        "cc_config_dir": str(own_cc_config_dir()),
+        "cc_config_dir": str(own_cc_config_dir()), "schema_generation": SCHEMA_GENERATION,
     }
     if task_count:
         from aiteam.api.deps import get_global_repository

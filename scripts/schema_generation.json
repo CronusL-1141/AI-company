@@ -1,0 +1,5 @@
+{
+  "generation": 1,
+  "migration_digest": "292febb496c38c455c73cccd3d7ef5f0f155d66729961f67c589161c91735ddd",
+  "reason": "I42 覆盖面扩到启动回填的实现：deps.py 启动步骤可达的全部定义（含 _auto_create_projects），以及 repository.py 里被它们调用的 backfill_* 方法与其私有辅助；迁移与回填代码本身未改，结构代号不动（审查返修 N3，任务 b521604d）"
+}

@@ -67,8 +67,8 @@ def test_undeclared_table_warns_but_does_not_fail():
 
 
 def test_bookkeeping_tables_are_ignored_entirely():
-    """alembic/sqlite internals are not application schema and must stay silent."""
-    actual = {"tasks", "alembic_version", "sqlite_sequence", "sqlite_stat1"}
+    """alembic/sqlite internals and the schema generation are not application schema and must stay silent."""
+    actual = {"tasks", "alembic_version", "aiteam_schema", "sqlite_sequence", "sqlite_stat1"}
     failures, warnings = checker.compare({"tasks"}, actual)
     assert failures == []
     assert warnings == []

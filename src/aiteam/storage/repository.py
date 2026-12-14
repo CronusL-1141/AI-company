@@ -2003,32 +2003,6 @@ class StorageRepository:
             TeamModel.config["owner_session_id"].as_string() == agent.session_id,
         )
 
-    async def startup_reconcile_codex_owner(
-        self, agent: Agent, team: Team, *, status: str, now: datetime,
-    ) -> Agent | None:
-        """Automatic startup transition, never overwrite a later manual/identity write."""
-        if (team.status != "active" or not codex_owned_container(team, agent)
-                or status not in {"waiting", "offline"}
-                or (status == "waiting" and agent.status != "busy")
-                or (status == "offline" and agent.status != "waiting")):
-            return None
-        config = (with_auto_offline(agent.config, "startup_reconciliation", now)
-                  if status == "offline" else without_auto_offline(agent.config))
-        async with get_session(self._db_url) as session:
-            row = (await session.execute(sa_update(AgentModel).where(
-                *self._agent_liveness_snapshot(agent), *self._exact_codex_owner_predicates(),
-                select(TeamModel.id).where(*self._team_liveness_snapshot(team)).exists(),
-            ).values(status=status, current_task=None, config=config).returning(AgentModel))).scalar_one_or_none()
-            if row is None:
-                return None
-            updated = row.to_pydantic()
-        await self.create_event(
-            "agent.updated", "repository", {"agent_id": agent.id, "changes": ["status", "current_task", "config"],
-                "reason": "startup_reconciliation"}, entity_id=agent.id, entity_type="agent",
-            state_snapshot={"status": status, "name": agent.name},
-        )
-        return updated
-
     async def revive_codex_busy_owner(self, team: Team, agent: Agent, *, now: datetime) -> bool:
         """Only exact busy owner corrects contradiction; old snapshots lose to explicit close."""
         if team.status != "completed" or agent.status != "busy" or not codex_owned_container(team, agent):

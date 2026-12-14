@@ -288,10 +288,10 @@ def test_project_events_and_unread_hooks_share_correlated_api_lifecycle(tmp_path
     )
     lifecycle = [record for record in records if record["event"].startswith("api.")]
     assert [record["event"] for record in lifecycle] == [
-        "api.startup.begin", "api.startup.complete", "api.signal.received",
+        "api.startup.begin", "api.service_lock.acquired", "api.startup.complete", "api.signal.received",
         "api.shutdown.begin", "api.shutdown.complete",
     ]
     assert all(record["pid"] == process.pid for record in lifecycle)
-    assert lifecycle[2]["signal"] == "SIGTERM"
-    assert lifecycle[2]["sender_pid"] == "unknown"
+    assert lifecycle[3]["signal"] == "SIGTERM"
+    assert lifecycle[3]["sender_pid"] == "unknown"
     _assert_no_diagnostic_text(records, sender, content)

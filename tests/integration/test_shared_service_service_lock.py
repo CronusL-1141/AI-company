@@ -3,8 +3,7 @@
 Batch 2 is the API side: a service lock the API process takes before it opens the
 database (one API per database, a loser exits without writing), a schema generation
 gate (a database newer than the code is not started), and no member reset at
-startup (reduction 3). Until it lands these fail and are marked strict xfail; the
-batch that makes one pass drops its mark.
+startup (reduction 3).
 
 "Initialized the database" is read from the journals: ``api.startup.complete`` is
 recorded once the lifespan startup, with every startup write, is done.
@@ -12,16 +11,17 @@ recorded once the lifespan startup, with every startup write, is done.
 
 from __future__ import annotations
 
-import hashlib
+import json
 import os
 import signal
 import sqlite3
+import subprocess
 import sys
 from contextlib import closing
 from pathlib import Path
 
 import pytest
-from testlib import PARK_ON_GATE, release_together
+from testlib import PARK_ON_GATE, release_together, script_module
 
 from tests.integration.service_machine import (
     API_BOOT_GUARD_S,
@@ -33,11 +33,9 @@ from tests.integration.service_machine import (
 )
 from tests.integration.service_machine import machine as machine  # noqa: F401 - pytest fixture
 
-pytestmark = [
-    pytest.mark.skipif(os.name != "posix", reason="POSIX process groups"),
-    pytest.mark.xfail(strict=True, raises=AssertionError,
-                      reason="批 2：服务锁、结构代号闸、启动时不重置成员（减 3）"),
-]
+file_state = script_module("sqlite_file_state").file_state
+
+pytestmark = pytest.mark.skipif(os.name != "posix", reason="POSIX process groups")
 
 # The Codex helper, parked on the gate like the autostart drivers.
 _HELPER_DRIVER = PARK_ON_GATE + (
@@ -97,10 +95,8 @@ def test_starters_with_different_tmpdirs_initialize_the_database_once(machine, t
     assert len(machine.events("api.startup.complete")) == 2
 
 
-def test_48_mixed_cold_starters_initialize_the_database_once(machine, tmp_path):
-    """混合并发冷启动: 44 session startups over two TMPDIRs and 4 Codex helpers at once.
-    The desktop entry joins when the unified runtime (batch 4) brings it to this branch."""
-    _existing_database_without_service(machine)
+def _mixed_cold_start(machine, tmp_path) -> None:
+    """44 session startups over two TMPDIRs and 4 Codex helpers, released at once."""
     gate = tmp_path / "gate"
     url = f"http://127.0.0.1:{machine.port}"
     commands = [autostart_command(machine, tmp_path / f"tmp-{index % 2}", gate) for index in range(44)]
@@ -109,8 +105,88 @@ def test_48_mixed_cold_starters_initialize_the_database_once(machine, tmp_path):
                  for _ in range(4)]
     release_together(commands, gate, machine.env("tmp-drivers"))
     machine.wait_answering()
+
+
+# Not strict: whether a session's own API wins the lock before a helper's does is timing.
+@pytest.mark.xfail(strict=False, raises=AssertionError,
+                   reason="批 4：启动方先占端口再启动应用（设计 4.3 第三层）。只有服务锁时，抢到锁的会话自起 API "
+                          "完成初始化后，才发现端口已被 Codex helper 预先占住而退出，下一个持锁者再初始化一次")
+def test_48_mixed_cold_starters_initialize_the_database_once(machine, tmp_path):
+    """混合并发冷启动: 44 session startups over two TMPDIRs and 4 Codex helpers at once.
+    The desktop entry joins when the unified runtime (batch 4) brings it to this branch."""
+    _existing_database_without_service(machine)
+    _mixed_cold_start(machine, tmp_path)
     assert eventually(lambda: len(machine.api_processes()) == 1, API_BOOT_GUARD_S), machine.api_processes()
     assert len(machine.events("api.startup.complete")) == 2
+
+
+def _service_terms(machine) -> list[tuple[str, str, int]]:
+    """(from, to, pid) of every process that held the service lock: from the acquisition
+    to the end of its lifecycle, the end open ("~") while it still runs."""
+    ends = {}
+    for name in ("api.shutdown.complete", "api.lifecycle.failed"):
+        for event in machine.events(name):
+            ends[event["pid"]] = event["timestamp"]
+    return sorted((event["timestamp"], ends.get(event["pid"], "~"), event["pid"])
+                  for event in machine.events("api.service_lock.acquired"))
+
+
+def test_48_mixed_cold_starters_take_the_database_one_process_at_a_time(machine, tmp_path):
+    """混合并发冷启动, what the service lock gives on its own: the processes that initialize
+    the database do it one after another, never two at once; one API remains, and a
+    member at work stays at work. (A single initialization in all: the case above.)"""
+    api = machine.start_api()
+    machine.register(machine.port)
+    member = machine.seed_busy_member()
+    machine.stop_api(api)
+    _mixed_cold_start(machine, tmp_path)
+    assert eventually(lambda: len(machine.api_processes()) == 1, API_BOOT_GUARD_S), machine.api_processes()
+    terms = _service_terms(machine)
+    assert all(earlier[1] <= later[0] for earlier, later in zip(terms, terms[1:])), terms
+    holders = {pid for _, _, pid in terms}
+    assert {event["pid"] for event in machine.events("api.startup.complete")} <= holders
+    assert machine.member(member) == ("busy", "T-at-work")
+
+
+# Members of one team, so the reaper's stale-team rule leaves it alone: a Leader at work,
+# and a member idle for three hours (a start used to set it offline).
+_SEED_TEAM_AT_WORK = (
+    "import asyncio, json\n"
+    "from datetime import timedelta\n"
+    "from aiteam.clock import utc_now\n"
+    "from aiteam.storage.repository import StorageRepository\n"
+    "async def main():\n"
+    "    repo = StorageRepository()\n"
+    "    team = await repo.create_team(name='restart-team', mode='coordinate')\n"
+    "    leader = await repo.create_agent(team.id, 'Leader', 'leader', session_id='session-at-work')\n"
+    "    await repo.update_agent(leader.id, status='busy', current_task='T-at-work')\n"
+    "    idle = await repo.create_agent(team.id, 'reviewer', 'worker', session_id='session-idle')\n"
+    "    await repo.update_agent(idle.id, status='waiting', last_active_at=utc_now() - timedelta(hours=3))\n"
+    "    print(json.dumps([leader.id, idle.id]))\n"
+    "asyncio.run(main())\n"
+)
+
+
+def _members(machine, ids: list[str]) -> list[tuple]:
+    with closing(sqlite3.connect(f"file:{machine.database}?mode=ro", uri=True, timeout=30)) as connection:
+        return [connection.execute("SELECT status, current_task, session_id FROM agents WHERE id = ?",
+                                   (agent_id,)).fetchone() for agent_id in ids]
+
+
+def test_a_restart_leaves_every_member_as_it_was(machine):
+    """决定 5 (reduction 3): the service restarts while sessions work. The Leader stays
+    busy on its task, the long-idle member stays waiting, both keep their session."""
+    api = machine.start_api()
+    seeded = subprocess.run([sys.executable, "-c", _SEED_TEAM_AT_WORK], cwd=machine.root,
+                            env=machine.env("tmp-seed"), capture_output=True, text=True, timeout=120)
+    assert seeded.returncode == 0, seeded.stderr
+    ids = json.loads(seeded.stdout.strip().splitlines()[-1])
+    before = _members(machine, ids)
+    assert before == [("busy", "T-at-work", "session-at-work"), ("waiting", None, "session-idle")]
+    machine.stop_api(api)
+    machine.start_api(tmpdir="tmp-restarted")
+    assert len(machine.events("api.startup.complete")) == 2
+    assert _members(machine, ids) == before
 
 
 def _generation_column(database: Path) -> tuple[str, str]:
@@ -124,11 +200,6 @@ def _generation_column(database: Path) -> tuple[str, str]:
     raise AssertionError("no schema generation column in the database")
 
 
-def _snapshot(database: Path) -> tuple[str, int]:
-    wal = database.with_name(database.name + "-wal")
-    return hashlib.sha256(database.read_bytes()).hexdigest(), wal.stat().st_size if wal.exists() else 0
-
-
 def test_database_newer_than_the_code_is_not_started_and_stays_unchanged(machine):
     """旧代码碰新库: the database's schema generation is above the code's."""
     api = machine.start_api()
@@ -138,9 +209,47 @@ def test_database_newer_than_the_code_is_not_started_and_stays_unchanged(machine
     table, column = _generation_column(machine.database)
     with closing(sqlite3.connect(machine.database)) as connection, connection:
         connection.execute(f'UPDATE "{table}" SET "{column}" = ?', (generation + 1,))
-    before = _snapshot(machine.database)
+    before = file_state(machine.database)
     refused = machine.launch_api(tmpdir="tmp-older-code")
     assert eventually(lambda: refused.poll() is not None, API_BOOT_GUARD_S), "the older code started a service"
     assert refused.returncode != 0
-    assert _snapshot(machine.database) == before
+    assert file_state(machine.database) == before
     assert "结构" in machine.stderr_tail()
+
+
+def test_the_service_records_where_it_answers_beside_its_database(machine):
+    """服务记录: once it answers, the service publishes its address beside the database;
+    the record outlives the service and its port file, so a launcher can tell a database
+    that had an address from one that never did (reviews P1-3, P1-4 of batch 1)."""
+    from aiteam.storage.local_service import published_address, service_record_path
+
+    assert published_address(machine.database) is None
+    api = machine.start_api()
+    url = f"http://127.0.0.1:{machine.port}"
+    assert eventually(lambda: published_address(machine.database) == url, 30), published_address(machine.database)
+    entry = json.loads(service_record_path(machine.database).read_text(encoding="utf-8"))[machine.database.name]
+    assert entry == {"url": url, "port": machine.port, "pid": api.pid}
+    machine.stop_api(api)
+    (machine.data / "api_port.txt").unlink(missing_ok=True)
+    assert published_address(machine.database) == url
+
+
+@pytest.mark.parametrize(("option", "variables"), [
+    (["--workers", "2"], {}),
+    ([], {"UVICORN_WORKERS": "2"}),
+], ids=["option", "uvicorn-variable"])
+def test_uvicorn_workers_are_refused_before_the_database_is_opened(machine, option, variables):
+    """多 worker: each worker would try to be the service. They are refused alike, before
+    any opens the database, asked for on the command line or through uvicorn's own
+    variable alike. The uvicorn installed here then stops (an older one restarts the
+    refused workers: a remaining risk, design 4.3)."""
+    with (machine.root / "api-stderr.log").open("ab") as stderr:
+        workers = subprocess.Popen(
+            [sys.executable, "-m", "uvicorn", "aiteam.api.app:create_app", "--factory", "--host", "127.0.0.1",
+             "--port", str(machine.port), *option],
+            cwd=machine.root, env={**machine.env("tmp-workers"), **variables}, stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL, stderr=stderr, start_new_session=True)
+    assert eventually(lambda: workers.poll() is not None, API_BOOT_GUARD_S), "uvicorn kept its workers running"
+    assert "2 个 worker" in machine.stderr_tail()
+    assert not machine.database.exists()
+    assert machine.events("api.startup.complete") == []

@@ -1208,6 +1208,31 @@ else
   fail I41 "$I41_OUT"
 fi
 
+# ── I42: 迁移代码与结构代号同步（任务 b521604d，设计 docs/shared-local-service-design.md 4.7）。库记下打开过它的
+#        最高结构代号，代号更低的代码拒绝在它上面启动；这道闸只在「旧代码处理不了的迁移改动都抬了代号」时才
+#        护得住人。scripts/schema_generation.json 记着迁移相关代码的摘要与记录时的代号，两者有一个单独变了就判红：
+#        改了迁移要先判断旧代码能不能处理，能就不动代号，不能就加一，两种都带理由重新记录。摘要不含注释、文档串
+#        与空白；覆盖范围与判定在 scripts/check_schema_generation.py。──
+I42_OUT="$(python3 scripts/check_schema_generation.py 2>&1)"
+if [ $? -eq 0 ]; then
+  ok I42 "$I42_OUT"
+else
+  fail I42 "迁移相关代码与结构代号不同步:
+$I42_OUT"
+fi
+
+# ── I43: 同库第二个 API 不写库（任务 b521604d，设计 4.3；事故: 抢端口失败的进程在绑定前已跑完启动初始化，
+#        把活跃 Leader 从 busy 改成 waiting，M3 演练实录）。API 进程启动的第一步是取数据库旁的服务锁，取不到就
+#        退出。这里在临时目录建库、按在跑的服务那样持锁，再用真实命令起第二个 API：它必须自行退出、说明库已有
+#        服务，库文件与 WAL 逐字节不变。实现在 scripts/check_service_lock.py。──
+I43_OUT="$(python3 scripts/check_service_lock.py 2>&1)"
+if [ $? -eq 0 ]; then
+  ok I43 "$I43_OUT"
+else
+  fail I43 "同库第二个 API 写了库、没有退出，或没说明原因:
+$I43_OUT"
+fi
+
 echo
 if [ "$FAIL" -eq 1 ]; then
   echo "结论: ❌ 存在红线违规，禁止提交/发布。修复后重跑 bash scripts/check_invariants.sh"

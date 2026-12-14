@@ -148,16 +148,16 @@ def test_real_signals_preserve_uvicorn_exit_and_emit_events(tmp_path, signum):
     assert "Application shutdown complete" in stderr
     assert "handlers-restored" in stdout
     assert [event["event"] for event in events] == [
-        "api.startup.begin", "api.startup.complete", "api.signal.received",
+        "api.startup.begin", "api.service_lock.acquired", "api.startup.complete", "api.signal.received",
         "api.shutdown.begin", "api.shutdown.complete",
     ]
-    assert events[2]["signal"] == signum.name
-    assert events[2]["signal_number"] == int(signum)
-    assert events[2]["sender_pid"] == "unknown"
-    assert events[2]["startup_process"]["ppid"] == os.getpid()
-    assert events[2]["startup_process"]["pgid"] == os.getpgrp()
-    assert events[2]["signal_process"]["ppid"] == os.getpid()
-    assert events[2]["signal_process"]["pgid"] == os.getpgrp()
+    assert events[3]["signal"] == signum.name
+    assert events[3]["signal_number"] == int(signum)
+    assert events[3]["sender_pid"] == "unknown"
+    assert events[3]["startup_process"]["ppid"] == os.getpid()
+    assert events[3]["startup_process"]["pgid"] == os.getpgrp()
+    assert events[3]["signal_process"]["ppid"] == os.getpid()
+    assert events[3]["signal_process"]["pgid"] == os.getpgrp()
     assert all(event["startup_process"] == events[0]["startup_process"] for event in events)
 
 
@@ -168,7 +168,8 @@ def test_normal_shutdown_has_no_invented_signal(tmp_path):
     assert "handlers-restored" in stdout
     assert "Application shutdown complete" in stderr
     assert [event["event"] for event in events] == [
-        "api.startup.begin", "api.startup.complete", "api.shutdown.begin", "api.shutdown.complete",
+        "api.startup.begin", "api.service_lock.acquired", "api.startup.complete", "api.shutdown.begin",
+        "api.shutdown.complete",
     ]
 
 

@@ -26,7 +26,6 @@ from aiteam.api.state_reaper import StateReaper
 from aiteam.api.wake_push import entry as wake_entry
 from aiteam.api.wake_push import switches as wake_switches
 from aiteam.assets.service import AssetBackup, project_roots
-from aiteam.clock import utc_now
 from aiteam.feedback.auth import AppAuth, default_store
 from aiteam.feedback.service import FeedbackService
 from aiteam.loop.task_wall_engine import TaskWallEngine
@@ -49,7 +48,7 @@ from aiteam.sync.node import (
     register,
     registered_node,
 )
-from aiteam.types import AgentStatus, GovernanceScope, NodeMode, NodeRole, NodeStatus, SyncFace
+from aiteam.types import NodeMode, NodeRole, NodeStatus, SyncFace
 
 logger = logging.getLogger(__name__)
 
@@ -649,87 +648,6 @@ async def _backfill_alert_max_new_per_scan(repo: StorageRepository) -> None:
         logger.warning("_backfill_alert_max_new_per_scan failed (non-fatal): %s", exc)
 
 
-async def _startup_reconciliation(repo: StorageRepository, scope: GovernanceScope = GovernanceScope()) -> None:
-    """Startup reconciliation — reset lingering BUSY agents on API restart.
-
-    Resets stale *state* only. ``session_id`` is **identity** and is never touched
-    here: which session a row belongs to does not change because the API process
-    restarted.
-
-    The old code cleared it, on the stated rationale that "OS restart means
-    previous CC sessions no longer exist". That premise never held — the API is
-    started *by* a live CC session (and gets restarted mid-session via the
-    restart tool or the watcher), so a restart says nothing about session
-    liveness. The effect was a full-table wipe on every boot: production carried
-    2,568 agent rows with exactly 2 non-empty ``session_id``, and the events log
-    shows the sweep in the act (five rows updated inside one second, changes
-    ``["status","current_task","session_id"]`` for busy rows and ``["session_id"]``
-    for the rest). This is the same class of bug as the SessionEnd wipe fixed in
-    91e07ad and the Stop mode-2 global clobber removed alongside it; this was the
-    third and last copy.
-
-    Consequences of the wipe went well beyond a NULL column: leader reuse keys on
-    ``find_agents_by_session``, so a wiped session could not find its own leader
-    and minted a fresh row on every resume, and token attribution lost the
-    agent→session hop entirely.
-
-    Also sets waiting agents with >1 hour of inactivity to offline. On a node that
-    syncs, only agents that came from this node (``scope``, see StateReaper).
-    """
-    from datetime import timedelta
-
-    stale_cutoff = utc_now() - timedelta(hours=1)
-    teams = await repo.list_teams()
-    reconciled = 0
-    stale_count = 0
-    for team in teams:
-        agents = await repo.list_agents(team.id, origins=scope.origins)
-        for agent in agents:
-            from aiteam.services.agent_liveness import codex_owned_container
-
-            if codex_owned_container(team, agent):
-                # Startup is automatic; docs/codex-leader-liveness-design.md.
-                # Never fall back to a generic write after a stale owner CAS.
-                if agent.status == AgentStatus.BUSY:
-                    changed = await repo.startup_reconcile_codex_owner(agent, team, status="waiting", now=utc_now())
-                    if changed is None:
-                        continue
-                    agent = changed
-                    reconciled += 1
-                if agent.status == AgentStatus.WAITING and agent.last_active_at and agent.last_active_at < stale_cutoff:
-                    changed = await repo.startup_reconcile_codex_owner(agent, team, status="offline", now=utc_now())
-                    stale_count += changed is not None
-                continue
-            was_busy = agent.status == AgentStatus.BUSY
-            if was_busy:
-                await repo.update_agent(
-                    agent.id,
-                    status=AgentStatus.WAITING.value,
-                    current_task=None,
-                )
-                reconciled += 1
-
-            # Clean up stale agents: waiting with >1 hour inactivity -> offline
-            effective_status = AgentStatus.WAITING.value if was_busy else agent.status
-            if (
-                effective_status in (AgentStatus.WAITING, AgentStatus.WAITING.value)
-                and agent.last_active_at
-                and agent.last_active_at < stale_cutoff
-            ):
-                await repo.update_agent(agent.id, status=AgentStatus.OFFLINE.value)
-                stale_count += 1
-
-    if reconciled > 0:
-        logger.warning(
-            "Startup reconciliation: %d busy agents reset to waiting (identity kept)",
-            reconciled,
-        )
-    else:
-        logger.info("Startup reconciliation: no reset needed")
-    if stale_count > 0:
-        logger.info("Startup reconciliation: %d stale waiting agents set to offline", stale_count)
-
-
 async def init_dependencies(app: object | None = None) -> None:
     """Initialize all dependencies (called during lifespan startup).
 
@@ -779,9 +697,9 @@ async def init_dependencies(app: object | None = None) -> None:
     await _start_local_session_features(_repository)
     _asset_backup = await _start_asset_backup(_repository, _db_url, node)
 
-    # Startup reconciliation: clear lingering BUSY states (governance, not a migration);
-    # link orphan teams to their members' project. Session face: each node its own rows.
-    await _startup_reconciliation(_repository, governance)
+    # Link orphan teams to their members' project. Session face: each node its own rows.
+    # Members' states are not reset here: a start says nothing about whether their
+    # sessions live, and stale ones are the StateReaper's (design 4.3, reduction 3).
     await _auto_create_projects(_repository, governance.origins)
 
     # Backfills write the shared face: on an edge they are the center's to run.

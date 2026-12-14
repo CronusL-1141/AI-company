@@ -6,8 +6,9 @@
 1. ``_on_session_end`` 抹 session_id —— 已由 91e07ad 修掉；
 2. ``_on_stop`` mode 2 全局兜底 —— 同一次修掉；
 3. ``deps._startup_reconciliation`` 每次 API 启动把全库 session_id 置 None ——
-   **本文件修掉的这一处**，是三处里最后一处，也是最狠的一处：前两处按会话生效，
-   这一处一次抹全库，且 API 会被活着的 CC 会话反复重启。
+   三处里最后一处，也是最狠的一处：前两处按会话生效，这一处一次抹全库，且 API 会被
+   活着的 CC 会话反复重启。后来整段启动对账连同状态重置一起删除（任务 b521604d，
+   减 3），重启不碰成员行由 tests/integration/test_shared_service_service_lock.py 守住。
 
 生产实证：events 里 2026-07-29 01:54:54 一秒内五行 ``agent.updated``，busy 行的
 changes 是 ``["status","current_task","session_id"]``、其余是 ``["session_id"]``，
@@ -20,15 +21,12 @@ changes 是 ``["status","current_task","session_id"]``、其余是 ``["session_i
 from __future__ import annotations
 
 import json
-from datetime import timedelta
 
 import pytest
 import pytest_asyncio
 
-from aiteam.api.deps import _startup_reconciliation
 from aiteam.api.event_bus import EventBus
 from aiteam.api.hook_translator import HookTranslator
-from aiteam.clock import utc_now
 from aiteam.storage.connection import close_db
 from aiteam.storage.repository import StorageRepository
 from aiteam.types import TokenSource
@@ -56,97 +54,6 @@ def _subagent_transcript(session_id: str, cc_id: str, wf_id: str | None = None) 
         f"/Users/dev/.claude/projects/-Users-dev-Desktop-AI-team-OS/"
         f"{session_id}/subagents/{mid}agent-{cc_id}.jsonl"
     )
-
-
-class TestStartupReconciliationKeepsIdentity:
-    @pytest.mark.asyncio
-    async def test_restart_resets_status_but_not_session_id(self, repo):
-        team = await repo.create_team(name="session-80d0cc5e", mode="coordinate")
-        agent = await repo.create_agent(
-            team_id=team.id, name="worker", role="worker",
-            source="hook", session_id=SESSION,
-        )
-        await repo.update_agent(agent.id, status="busy", current_task="digging")
-
-        await _startup_reconciliation(repo)
-
-        after = await repo.get_agent(agent.id)
-        assert after.status.value == "waiting"
-        assert after.current_task is None
-        # 身份不随进程重启消失
-        assert after.session_id == SESSION
-
-    @pytest.mark.asyncio
-    async def test_idle_rows_keep_their_session_too(self, repo):
-        """非 busy 行以前也会被单独抹一次（changes=["session_id"]）。"""
-        team = await repo.create_team(name="session-80d0cc5e", mode="coordinate")
-        agent = await repo.create_agent(
-            team_id=team.id, name="idle-one", role="worker",
-            source="hook", session_id=SESSION,
-        )
-        await repo.update_agent(agent.id, status="waiting")
-
-        await _startup_reconciliation(repo)
-
-        assert (await repo.get_agent(agent.id)).session_id == SESSION
-
-    @pytest.mark.asyncio
-    async def test_stale_waiting_agent_still_goes_offline_with_identity_intact(self, repo):
-        """状态清理照旧生效——修的是身份列，不是自愈能力。"""
-        team = await repo.create_team(name="session-80d0cc5e", mode="coordinate")
-        agent = await repo.create_agent(
-            team_id=team.id, name="stale", role="worker",
-            source="hook", session_id=SESSION,
-        )
-        await repo.update_agent(
-            agent.id, status="waiting", last_active_at=utc_now() - timedelta(hours=3)
-        )
-
-        await _startup_reconciliation(repo)
-
-        after = await repo.get_agent(agent.id)
-        assert after.status.value == "offline"
-        assert after.session_id == SESSION
-
-    @pytest.mark.asyncio
-    async def test_repeated_restarts_never_erode_identity(self, repo):
-        """API 一天可能被重启多次——多跑几次也不该把身份磨掉。"""
-        team = await repo.create_team(name="session-80d0cc5e", mode="coordinate")
-        agent = await repo.create_agent(
-            team_id=team.id, name="worker", role="worker",
-            source="hook", session_id=SESSION,
-        )
-        await repo.update_agent(agent.id, status="busy")
-
-        for _ in range(3):
-            await _startup_reconciliation(repo)
-
-        assert (await repo.get_agent(agent.id)).session_id == SESSION
-
-    @pytest.mark.asyncio
-    async def test_leader_reuse_survives_a_restart(self, repo, translator):
-        """回归 91e07ad 的知识点：抹了身份，同一会话恢复时会再造一个 Leader。"""
-        await repo.create_project(name="AI team OS", root_path="/Users/dev/Desktop/AI team OS")
-        await translator.handle_event({
-            "hook_event_name": "SessionStart",
-            "session_id": SESSION,
-            "cwd": "/Users/dev/Desktop/AI team OS",
-        })
-
-        await _startup_reconciliation(repo)
-        await translator.handle_event({
-            "hook_event_name": "SessionStart",
-            "session_id": SESSION,
-            "cwd": "/Users/dev/Desktop/AI team OS",
-        })
-
-        leaders = [
-            a for t in await repo.list_teams()
-            for a in await repo.list_agents(t.id)
-            if a.role == "leader"
-        ]
-        assert len(leaders) == 1
-        assert leaders[0].session_id == SESSION
 
 
 class TestSubagentStopWritesSessionId:
