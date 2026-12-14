@@ -1,0 +1,16 @@
+{
+  "name": "codex-windows",
+  "displayName": "AI Team OS Codex Window Discovery",
+  "description": "Expose local Codex editor tab metadata to AI Team OS on demand.",
+  "version": "0.1.0",
+  "publisher": "ai-team-os",
+  "license": "MIT",
+  "engines": { "vscode": "^1.96.2" },
+  "extensionKind": ["ui"],
+  "main": "./extension.js",
+  "activationEvents": ["onStartupFinished"],
+  "capabilities": {
+    "untrustedWorkspaces": { "supported": true },
+    "virtualWorkspaces": { "supported": false }
+  }
+}

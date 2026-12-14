@@ -197,10 +197,10 @@ async def test_a_name_held_by_a_present_session_is_not_handed_over(api):
         REJECTED, ChannelClaimRejection.NAME_HELD, f"cc-{SLUG}-aaaa")
 
 
-@pytest.mark.parametrize("gone", ["ended", "pid-reused", "codex-idle"])
+@pytest.mark.parametrize("gone", ["ended", "pid-reused", "codex-closed"])
 async def test_a_name_whose_holder_is_gone_passes_on_with_its_watermark(api, gone):
     """Watermarks stay keyed by the name: what was read stays read, what was not shows up."""
-    if gone == "codex-idle":
+    if gone == "codex-closed":
         holder = codex_thread("0f0f0f0f0f0f")
         await api.codex("SessionStart", holder, source="startup")
         await api.declare(holder, codex=True, name="pe2-review")
@@ -226,6 +226,11 @@ async def test_a_name_whose_holder_is_gone_passes_on_with_its_watermark(api, gon
     successor = cc_session("cdef")
     api.register_cc(successor)
     await api.touch(successor)
+    if gone == "codex-closed":
+        # Even after thirteen hours the open window holds its name. Closing releases it.
+        refused = await api.declare(successor, name="pe2-review")
+        assert (await _outcome(api, successor, refused)).reason == ChannelClaimRejection.NAME_HELD
+        api.windows.pop(holder)
     call = await api.declare(successor, name="pe2-review")
     await api.restart()
 
@@ -766,7 +771,8 @@ async def test_a_half_written_registry_is_unknown_not_gone(api):
     assert (await api.identity(holder)).declared_name == "pe2-review"
     refused = await _outcome(api, asker, call)
     assert (refused.reason, refused.holder) == (ChannelClaimRejection.NAME_UNCONFIRMED, f"cc-{SLUG}-4600")
-    assert {row["base_name"]: row["presence"] for row in await api.roster()}[f"cc-{SLUG}-4600"] == "unknown"
+    by_name = {row["base_name"]: row["presence"] for row in await api.roster(include_history=True)}
+    assert by_name[f"cc-{SLUG}-4600"] == "unknown"
 
 
 async def test_unknown_turns_absent_after_twelve_quiet_hours(api):
@@ -802,7 +808,7 @@ async def test_roster_groups_present_unknown_absent_with_their_fields(api):
     await api.touch(unsure, config=unsure_folder)
     await api.restart()
 
-    rows = await api.roster(headers={"X-CC-Session-Id": here})
+    rows = await api.roster(headers={"X-CC-Session-Id": here}, include_history=True)
     assert [row["presence"] for row in rows] == ["present", "present", "unknown", "absent"]
     mine = next(row for row in rows if row["is_you"])
     assert mine["base_name"] == f"cc-{SLUG}-8888" and mine["cc_session_name"] == "ai-team-os-65"

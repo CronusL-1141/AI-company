@@ -15,7 +15,7 @@ import pytest
 from fastapi import FastAPI
 from testlib import use_home
 
-from aiteam.api import deps, event_bus, launch_arrivals
+from aiteam.api import codex_views, codex_windows, deps, event_bus, launch_arrivals
 from aiteam.api.hook_translator import HookTranslator
 from aiteam.api.routes import channel_identities, hooks, notices, session_launch
 from aiteam.api.session_launch import files, settings, windows
@@ -33,6 +33,7 @@ async def arrivals(tmp_path, monkeypatch):
     home = tmp_path / "home"
     (home / ".aiteam").mkdir(parents=True)
     use_home(monkeypatch, home)
+    monkeypatch.setattr(codex_views, "snapshot", lambda **_: codex_windows.WindowSnapshot({}, True))
     monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
     monkeypatch.delenv("AITEAM_HOOK_RAW_DUMP", raising=False)
     monkeypatch.setattr(event_bus, "ws_manager", ConnectionManager())
@@ -80,7 +81,7 @@ async def test_claude_start_reads_preselected_session_from_a_persisted_launch(ar
         assert response.status_code == 200, response.text
 
     # Then a separate roster read identifies the launch without carrying the first message.
-    response = await client.get("/api/channels/identities", params={"project_id": project.id})
+    response = await client.get("/api/channels/identities", params={"project_id": project.id, "include_history": True})
     assert response.status_code == 200, response.text
     rows = response.json()["data"]["items"]
     assert len(rows) == 1 and rows[0]["base_name"]
@@ -154,11 +155,20 @@ async def test_codex_prompt_resolves_cwd_and_binds_once_through_existing_notice_
     assert await store.get(launch.id) == saved
     cleanup.assert_awaited_once_with(launch.id)
 
-    response = await client.get("/api/channels/identities", params={"project_id": project.id})
+    # A persisted arrival cannot tell us whether the terminal is still open.
+    owner = codex_windows.WindowTarget(session_id, 51, 42.0, "standalone", cwd, tmp_path, None)
+    display = codex_windows.CodexWindow(
+        "fixture", owner.pid, 42.0, session_id, cwd, tmp_path, "terminal", "standalone", "thread",
+        launch_id=launch.id,
+    )
+    monkeypatch.setattr(codex_views, "snapshot", lambda **_: codex_windows.WindowSnapshot(
+        {session_id: (owner,)}, True, windows=(display,)))
+    response = await client.get("/api/channels/identities", params={"project_id": project.id, "include_history": True})
     assert response.status_code == 200, response.text
     rows = response.json()["data"]["items"]
     assert len(rows) == 1 and rows[0]["base_name"] and rows[0]["presence"] == "present"
     assert rows[0]["launch"] == {"id": launch.id, "source": "local", "source_name": ""}
+    assert rows[0]["codex_window"]["source"] == "os"
     assert launch.prompt not in response.text
 
 
@@ -174,7 +184,7 @@ async def test_no_pending_launch_skips_store_queries_for_ordinary_session_start(
     assert response.status_code == 200, response.text
     has_pending.assert_not_awaited()
     bind.assert_not_awaited()
-    roster = await client.get("/api/channels/identities", params={"project_id": project.id})
+    roster = await client.get("/api/channels/identities", params={"project_id": project.id, "include_history": True})
     assert roster.status_code == 200, roster.text
     rows = roster.json()["data"]["items"]
     assert len(rows) == 1 and rows[0]["base_name"] and "launch" not in rows[0]
@@ -220,7 +230,7 @@ async def test_aliased_project_root_and_long_cwd_can_check_in(arrivals, tmp_path
     })
     assert response.status_code == 200, response.text
     assert (await store.get(launch.id)).status == "arrived"
-    roster = await client.get("/api/channels/identities", params={"project_id": project.id})
+    roster = await client.get("/api/channels/identities", params={"project_id": project.id, "include_history": True})
     rows = roster.json()["data"]["items"]
     assert len(rows) == 1 and rows[0]["launch"]["id"] == launch.id
 
@@ -243,7 +253,7 @@ async def test_prompt_notice_does_not_wait_on_codex_identity_lock(arrivals):
             assert response.status_code == 200
     assert await translator.drain(5)
     assert (await store.get(launch.id)).session_id == session_id
-    roster = await client.get("/api/channels/identities", params={"project_id": project.id})
+    roster = await client.get("/api/channels/identities", params={"project_id": project.id, "include_history": True})
     assert roster.json()["data"]["items"][0]["launch"]["id"] == launch.id
 
 
@@ -304,7 +314,7 @@ async def test_manual_launch_round_trip_through_a_standin_host(arrivals, tmp_pat
     assert hook.status_code == 200, hook.text
     record = (await client.get(f"/api/session-launches/{launch['id']}")).json()["data"]
     assert (record["status"], record["session_id"], record["manual_command"]) == ("arrived", session_id, "")
-    roster = await client.get("/api/channels/identities", params={"project_id": project.id})
+    roster = await client.get("/api/channels/identities", params={"project_id": project.id, "include_history": True})
     assert roster.json()["data"]["items"][0]["launch"]["id"] == launch["id"]
     windows._run.assert_not_awaited()
 

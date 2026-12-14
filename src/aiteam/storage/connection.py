@@ -323,6 +323,12 @@ COLUMNS_TO_ENSURE: list[tuple[str, str, str]] = [
     ("channel_messages", "project_id", "VARCHAR(36)"),
     # 点名唤醒台账：写入时目标的空闲状态，旧行缺少这项观测，留 NULL。
     ("channel_wake_deliveries", "target_idle", "BOOLEAN"),
+    # 只有正文投递能随回合推进水位。升级前的行缺少正文证据，留 NULL。
+    ("channel_wake_deliveries", "body_sent", "BOOLEAN"),
+    ("channel_wake_deliveries", "codex_wake_id", "VARCHAR(36)"),
+    ("channel_wake_deliveries", "sender_session_id", "VARCHAR(256)"),
+    ("channel_wake_deliveries", "target_window_id", "VARCHAR(64)"),
+    ("channel_wake_deliveries", "queue_item_id", "VARCHAR(36)"),
     # User notices (docs/user-notice-design.md). Both tables are new and come
     # from create_all; their non-key columns are listed anyway so a database that
     # got an earlier shape of them is repaired rather than broken. NOT NULL
@@ -391,6 +397,8 @@ COLUMNS_TO_ENSURE: list[tuple[str, str, str]] = [
     ("agent_dispatches", "occurred_at", "DATETIME NOT NULL DEFAULT '1970-01-01 00:00:00'"),
     ("agent_dispatches", "source", "VARCHAR(16) NOT NULL DEFAULT 'hook'"),
     ("agents", "codex_home_dir", "TEXT"),
+    ("agents", "codex_host_pid", "INTEGER"),
+    ("agents", "codex_host_started_at", "REAL"),
 ]
 
 

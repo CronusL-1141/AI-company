@@ -16,11 +16,15 @@ import urllib.parse
 import urllib.request
 from functools import lru_cache
 from pathlib import Path
+from uuid import UUID
 
 HTTP_BUDGET_SECONDS = 1.5
 MAX_RESPONSE_BYTES = 65_536
 MAX_INPUT_CHARS = 65_536
 MAX_CHANNELS = 3
+MAX_LABEL_CHARS = 80
+_CHANNEL_HEADINGS = ("【AI Team OS 信道】", "[AI Team OS channel] ")
+_WAKE_MARKER_PREFIX = "[AI Team OS wake "
 
 
 @lru_cache(maxsize=1)
@@ -99,7 +103,7 @@ def _identity(value: object) -> str:
     return value
 
 
-def _quoted(value: object, limit: int = 80) -> str:
+def _quoted(value: object, limit: int = MAX_LABEL_CHARS) -> str:
     if not isinstance(value, str):
         raise NotificationError("invalid_response")
     clean = "".join(
@@ -148,26 +152,31 @@ def _render(document: dict, reader: str, project_id: str, audit=None) -> str:
         raise NotificationError("invalid_response")
     valid = []
     failed = 0
+    latest = ""
     for entry in channels:
         try:
             if not isinstance(entry, dict):
                 raise NotificationError("invalid_response")
-            _identity(entry.get("channel"))
+            channel = _identity(entry.get("channel"))
             if type(entry.get("count")) is not int or entry["count"] <= 0:
                 raise NotificationError("invalid_response")
             for key in ("latest_sender", "latest_excerpt", "latest_at"):
                 if not isinstance(entry.get(key), str):
                     raise NotificationError("invalid_response")
             binding = json.dumps(
-                {"channel": entry["channel"], "reader": reader, "project_id": project_id},
+                {"channel": channel, "reader": reader, "project_id": project_id},
                 ensure_ascii=False, separators=(",", ":"),
             )
+            sender = _quoted(entry["latest_sender"])
             rendered = (
-                f"参数={binding}，{entry['count']}条，发送者={_quoted(entry['latest_sender'])}，"
+                f"参数={binding}，{entry['count']}条，发送者={sender}，"
                 f"摘要={_quoted(entry['latest_excerpt'])}；先用上述channel调用channel_read，"
                 "核对消息project_id；再用上述channel、reader、project_id调用channel_read_ack，"
                 "last_read_at只填实际读到的最后一条消息created_at（不得使用摘要时间）。"
             )
+            if not valid:
+                # The unread endpoint lists channels from newest to oldest.
+                latest = f"{sender} 在 {channel[:MAX_LABEL_CHARS]}"
             valid.append(rendered)
         except Exception:
             failed += 1
@@ -180,6 +189,8 @@ def _render(document: dict, reader: str, project_id: str, audit=None) -> str:
             raise NotificationError("unread_scan_incomplete")
         return ""
     lines = [f"[AI Team OS] 信道未读 {total} 条。"]
+    if len(valid) > 1 and not failed:
+        lines[0] = f"[AI Team OS] {len(valid)} 个频道有人点名 {reader}（共 {total} 条，最新是 {latest}）。"
     lines.extend(valid[:MAX_CHANNELS])
     if len(valid) > MAX_CHANNELS:
         lines.append(f"另有{len(valid) - MAX_CHANNELS}个频道，请用channel_unread查询。")
@@ -217,17 +228,45 @@ def _legacy_collect(reader: str, explicit: str, payload: dict, deadline: float, 
     return _render(document, reader, project_id, audit)
 
 
+def _is_canonical_uuid(value: object) -> bool:
+    if not isinstance(value, str) or len(value) != 36:
+        return False
+    try:
+        return str(UUID(value)) == value
+    except ValueError:
+        return False
+
+
+def _wake_receipt_id(payload: dict) -> str | None:
+    """Extract the final envelope marker from a native Codex root prompt."""
+    if payload.get("hook_event_name") != "UserPromptSubmit":
+        return None
+    prompt = payload.get("prompt")
+    if not isinstance(prompt, str) or not prompt.startswith(_CHANNEL_HEADINGS):
+        return None
+    _, newline, tail = prompt.rpartition("\n")
+    if not newline or not tail.startswith(_WAKE_MARKER_PREFIX) or not tail.endswith("]"):
+        return None
+    wake_id = tail[len(_WAKE_MARKER_PREFIX):-1]
+    if not all(_is_canonical_uuid(value) for value in (wake_id, payload.get("session_id"), payload.get("turn_id"))):
+        return None
+    return wake_id
+
+
 def _collect(notice, start, reader: str, explicit: str, payload: dict, opening, owes_brief: bool,
              deadline: float, got: dict, audit) -> None:
     """Fetch into ``got`` as each answer arrives: the ledger, then the memories and the legacy badge.
 
-    An owed start's notices are fetched as that start would have; this prompt's own wait one prompt.
+    An owed start determines the notice event. The wake receipt belongs to the current prompt.
     """
     owed_start = opening.record.start if opening.owner else None
     source = payload.get("source") if isinstance(payload.get("source"), str) else ""
     event, source = ("SessionStart", owed_start["source"]) if owed_start is not None else ("UserPromptSubmit", source)
 
     options = {}
+    wake_id = _wake_receipt_id(payload)
+    if wake_id is not None:
+        options["codex_wake_id"] = wake_id
     if os.environ.get("AITEAM_LAUNCH_ID"):
         try:
             from codex_observation import prompt_launch

@@ -160,6 +160,23 @@ class TestHarnessColumnsMigration:
         con.commit()
         con.close()
 
+    def test_codex_host_columns_are_nullable_on_upgrade_and_survive_another_migration(
+        self, tmp_path: Path,
+    ) -> None:
+        db = str(tmp_path / "legacy.db")
+        self._legacy_agents_db(db)
+        _sqlite_migrate(db)
+        query = "SELECT codex_host_pid, codex_host_started_at FROM agents WHERE id='a1'"
+        with sqlite3.connect(db) as con:
+            assert con.execute(query).fetchone() == (None, None)
+            con.execute(
+                "UPDATE agents SET codex_host_pid=?, codex_host_started_at=? WHERE id='a1'",
+                (41001, 1720000000.125),
+            )
+        _sqlite_migrate(db)
+        with sqlite3.connect(db) as con:
+            assert con.execute(query).fetchone() == (41001, 1720000000.125)
+
     def test_declared_in_columns_to_ensure(self) -> None:
         """铁律：ORM 加列必须同步 COLUMNS_TO_ENSURE，否则既有库永远没有这一列。"""
         pairs = {(t, c) for t, c, _ in COLUMNS_TO_ENSURE}

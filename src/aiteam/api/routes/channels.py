@@ -6,6 +6,7 @@ Channel formats: "team:<name>" / "project:<id>" / "global"
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 from datetime import datetime
@@ -21,10 +22,14 @@ from aiteam.api.schemas import (
     ChannelCursorAdvance,
     ChannelMessageCreate,
     ChannelSendResponse,
+    SkippedWake,
 )
-from aiteam.api.wake_push.entry import WakeOrigin, wake_on_message
+from aiteam.api.wake_push import receipts
+from aiteam.api.wake_push.entry import WakeOrigin, WakeReceipt, wake_on_message
+from aiteam.clock import utc_now
 from aiteam.services.notices import ledger
 from aiteam.storage.repository import StorageRepository
+from aiteam.storage.wake_push import WakePushStore
 from aiteam.types import (
     CHANNEL_NAME_PATTERN,
     ChannelInboxCursorExpiredError,
@@ -34,6 +39,9 @@ from aiteam.types import (
 )
 
 logger = logging.getLogger(__name__)
+
+# A slow registry or a locked ledger must not hold a stored message's reply open.
+_WAKE_RECEIPT_SECONDS = 0.25
 
 router = APIRouter(prefix="/api/channels", tags=["channels"])
 # Sync face of these routes (aiteam.sync.surface): Channel messages are append-only; read cursors only move forward.
@@ -178,7 +186,8 @@ async def send_channel_message(
     A mention ``task-<task id or a prefix of 8+ characters>`` is stored as
     ``task-<first 8 characters>``; one that names no single task of the message's
     project is refused (400). ``unheld`` lists the mentions no present session
-    answers to right now; the message is stored either way.
+    answers to right now. ``wake_skipped`` lists known refusals before transport.
+    If ``wake_pending`` is true, more decisions can follow in the delivery log.
     """
     _validate_channel(channel)
     project_id = _infer_project_id(channel, payload.project_id)
@@ -211,13 +220,46 @@ async def send_channel_message(
         logger.warning("EventBus broadcast failed for channel message", exc_info=True)
 
     logger.info("Channel message sent to '%s' by '%s'", channel, payload.sender)
-    wake_on_message(repo, msg, WakeOrigin.of_channel_request(request))
+    receipt = wake_on_message(repo, msg, WakeOrigin.of_channel_request(request))
     try:
         unheld = await channel_identity.unheld_mentions(repo, project_id, mentions)
     except Exception:  # noqa: BLE001 - the message is stored; the receipt is a courtesy
         logger.warning("unheld mention check failed for a channel message", exc_info=True)
         unheld = []
-    return ChannelSendResponse(data=msg, message="Message sent", unheld=unheld)
+    response = ChannelSendResponse(data=msg, message="Message stored", unheld=unheld)
+    if mentions:
+        await _attach_receipt(repo, response, receipt)
+    return response
+
+
+async def _attach_receipt(repo: StorageRepository, response: ChannelSendResponse[ChannelMessage],
+                          receipt: WakeReceipt | None) -> None:
+    """Return the latest available facts within the original send budget, without awaiting the CLI."""
+    if receipt is None:
+        response.wake_note = "消息已保存，未安排唤醒。请检查本机唤醒开关与宿主是否可用。"
+        return
+    msg = response.data
+    if msg.project_id:
+        response.wake_lookup = {"message_id": msg.id, "project_id": msg.project_id}
+    try:
+        async with asyncio.timeout(_WAKE_RECEIPT_SECONDS):
+            await receipt.ready.wait()
+            if msg.project_id and receipt.has_codex_target:
+                response.codex_wakes = await receipts.inventory(
+                    WakePushStore(repo.db_url), msg.project_id, utc_now(), message_id=msg.id, limit=200,
+                )
+    except TimeoutError:
+        pass
+    except Exception:  # noqa: BLE001 - a failed lookup cannot undo a stored send
+        logger.warning("Codex receipt unavailable for a stored channel message", exc_info=True)
+    response.wake_pending = not receipt.ready.is_set()
+    response.wake_skipped = [SkippedWake(mention=name, reason=reason) for name, reason in receipt.skipped]
+    if response.wake_pending:
+        response.wake_note = "唤醒判定尚未完成，请稍后按消息编号复查。"
+    elif not receipt.scheduled:
+        response.wake_note = "未安排唤醒。请查看跳过原因，核对收件人和目标宿主的唤醒开关。"
+    elif receipt.has_codex_target:
+        response.wake_note = "请用 channel_who 复查 wake_lookup 指定的消息。只有 turn_started 表示该条输入进入了回合。"
 
 
 @router.get("/{channel}/messages", response_model=APIListResponse[ChannelMessage])

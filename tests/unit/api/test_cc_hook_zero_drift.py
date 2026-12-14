@@ -33,10 +33,9 @@ golden，走的是"重算 golden + PR 内人审 golden diff"这条路。本测�
 
 新列为什么断言 NULL 而不是忽略
 ------------------------------
-`harness` / `harness_version` / `dispatch_call_id` / `reasoning_output_tokens` /
-`turn_id` 这几列是给 Codex 用的。纯 CC 回放要是往里写了值，说明采集侧已经开始按 CC
-的形状猜 Codex 的字段——那种脏数据事后分不出真假。这几列都已落地，schema 里缺了哪一列
-本测试就红，不跳过。
+生成器的 `NEW_COLUMNS` 列出 Codex 专用列，包括承载进程的 `codex_host_pid` 和
+`codex_host_started_at`。纯 CC 回放逐列检查，缺列或写入任何非 NULL 值都会失败。
+`agents.harness` 则跟随快照比对，CC 创建的行应标记为 `claude-code`。
 """
 
 from __future__ import annotations

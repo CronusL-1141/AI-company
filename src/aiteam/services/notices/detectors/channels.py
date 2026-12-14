@@ -175,21 +175,27 @@ class ChannelMentionDetector:
 
 
 def _finding(ctx: DetectContext, reader: MentionReader, channels: list[dict], truncated: bool) -> Finding:
-    latest = channels[0]
-    latest_at = max(entry["latest_at"] for entry in channels)
+    latest = max(channels, key=lambda entry: entry["latest_at"])
+    latest_at = latest["latest_at"]
     stamp = latest_at.isoformat() if hasattr(latest_at, "isoformat") else str(latest_at)
-    n = sum(int(entry.get("count") or 0) for entry in channels)
+    channel_count = len(channels)
+    multi = channel_count > 1
+    params: dict[str, object] = {
+        "channel": latest.get("channel") or "?",
+        "channel_count": channel_count,
+        "n": sum(int(entry.get("count") or 0) for entry in channels),
+    }
     if reader.counted:
         catalog_id = SHARED_MENTION
-        params = {"reader": reader.name, "channel": latest.get("channel") or "?", "n": n,
-                  "details": render_counts(channels, truncated)}
+        params.update(reader=reader.name, details=render_counts(channels, truncated))
     else:
         catalog_id = MENTION
-        params = {"sender": latest.get("latest_sender") or "?", "channel": latest.get("channel") or "?", "n": n,
-                  "details": render_details(reader.name, ctx.project_id, channels, truncated)}
+        # Keep the single-channel line's existing limit; the multi-channel line fits longer session names.
+        params["latest_sender" if multi else "sender"] = latest.get("latest_sender") or "?"
+        params["details"] = render_details(reader.name, ctx.project_id, channels, truncated)
     return Finding(
         catalog_id=catalog_id, key=reader.prefix(ctx.project_id) + stamp, params=params,
-        project_id=ctx.project_id, session_id=reader.session_id,
+        variant="multi" if multi else "", project_id=ctx.project_id, session_id=reader.session_id,
         # A shared name belongs to its host's exit hook; a session's names to the session's host.
         host=ctx.host,
     )

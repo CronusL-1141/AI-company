@@ -154,12 +154,10 @@ def _hook_core():
         path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "hook_core.py")
         spec = importlib.util.spec_from_file_location("hook_core", path)
         module = importlib.util.module_from_spec(spec)
-        sys.modules["hook_core"] = module
         spec.loader.exec_module(module)
-        return module
     except Exception:
-        sys.modules.pop("hook_core", None)
         return None
+    return sys.modules.setdefault("hook_core", module)
 
 
 def _drop_quoted(text: str) -> str:
@@ -211,6 +209,7 @@ def _render(reader: str, data: dict, audit=None) -> str:
     lines = [f"[信道未读] {total} 条消息点名 {reader}，对方在等你，读完记得清零："]
     valid = []
     failed = 0
+    latest = ""
     for entry in channels:
         try:
             if not isinstance(entry, dict):
@@ -242,9 +241,14 @@ def _render(reader: str, data: dict, audit=None) -> str:
                 f'清零: channel_read_ack(channel={channel_arg}, reader={reader_arg}, '
                 f'project_id={project_arg}, last_read_at=<你实际读到的最后一条的 created_at>)'
             )
+            if not valid:
+                # The unread endpoint lists channels from newest to oldest.
+                latest = f"{sender_display} 在 {channel_label}"
             valid.append(rendered)
         except Exception:
             failed += 1
+    if len(valid) > 1 and not failed:
+        lines[0] = f"[信道未读] {len(valid)} 个频道有人点名 {reader}（共 {total} 条，最新是 {latest}），读完记得清零："
     for rendered in valid[:_MAX_CHANNELS_SHOWN]:
         lines.extend(rendered)
     hidden = len(valid) - _MAX_CHANNELS_SHOWN

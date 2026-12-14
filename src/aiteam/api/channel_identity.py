@@ -28,16 +28,17 @@ writes them (machine check I26, item 7).
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 import uuid
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import PurePosixPath
 from typing import Literal
 
-from aiteam.api import session_presence
+from aiteam.api import codex_views, session_presence
 from aiteam.storage.channel_identities import DECLARED, ChannelIdentityStore, NameChange, Settlement, TaskChange
 from aiteam.storage.repository import StorageRepository, is_full_uuid, is_uuid_prefix
 from aiteam.sync import context as sync_context
@@ -295,6 +296,38 @@ async def holders(
     return [(row, presence.state(row)) for row in rows]
 
 
+async def project_presence(
+    repo: StorageRepository, store: ChannelIdentityStore, project_id: str, *, now: datetime | None = None,
+) -> session_presence.Presence:
+    """Observe a window before its first hook, allocating the same permanent base name.
+
+    A daemon's working folder is not a client's. Do not claim a process's
+    subthreads or move a session out of the project it was first seen in.
+    """
+    presence = await session_presence.project(store, project_id, now=now)
+    if not presence.windows.windows:
+        return presence
+    thread_ids = {sid for v in presence.windows.windows for sid in (v.thread_id, v.tab_thread_id) if sid}
+    known = {row.session_id: row for row in await store.get_many(thread_ids)}
+    projects = await repo.list_projects()
+    scoped = await asyncio.to_thread(codex_views.in_project, presence.windows, known, projects, project_id)
+    root = next((p.root_path for p in projects if p.id == project_id), None)
+    if root:
+        for view in scoped.windows:
+            sid = view.thread_id
+            if sid and sid not in known and view.cwd and codex_views.selected(scoped, sid):
+                await ensure_identity(store, session_id=sid, harness=HarnessId.CODEX, project_id=project_id,
+                                      project_root=root, cwd=str(view.cwd))
+    return replace(presence, windows=scoped)
+
+
+def unidentified_codex_holder(address: Address, presence: session_presence.Presence) -> bool:
+    """A generic Codex mention may belong to an interface with no observable address."""
+    return SHARED_NAMES.get(address.name) == HarnessId.CODEX and any(
+        not view.thread_id and view.reason != "vscode_unclassified_panel" for view in presence.windows.windows
+    )
+
+
 async def unheld_mentions(repo: StorageRepository, project_id: str | None, mentions: list[str]) -> list[dict]:
     """The mentions of a message nobody present answers to right now, with why.
 
@@ -304,14 +337,18 @@ async def unheld_mentions(repo: StorageRepository, project_id: str | None, menti
     if not project_id or not mentions or sync_context.node_id():
         return []
     store = ChannelIdentityStore(repo.db_url)
-    presence = await session_presence.project(store, project_id)
+    presence = await project_presence(repo, store, project_id)
     unheld = []
     for mention in dict.fromkeys(mentions):
         address = address_of(mention)
+        if codex_views.is_window_handle(presence.windows, address.name):
+            unheld.append({"mention": mention, "kind": address.kind, "status": "holder_unknown",
+                           "explain": "窗口编号只用于显示。当前线程未确认时不推送，请按花名册中的会话名点名。"})
+            continue
         states = {state for _, state in await holders(store, project_id, address, presence)}
         if ChannelPresence.PRESENT in states:
             continue
-        if ChannelPresence.UNKNOWN in states:
+        if ChannelPresence.UNKNOWN in states or (not states and unidentified_codex_holder(address, presence)):
             status = "holder_unknown"
         else:
             status = "holder_absent" if states else "no_holder"

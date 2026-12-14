@@ -17,13 +17,16 @@
 
 from __future__ import annotations
 
+import asyncio
 import sqlite3
 from datetime import timedelta
 
 import pytest
+from sqlalchemy import event, update
 
 from aiteam.clock import utc_now
-from aiteam.storage.connection import close_db
+from aiteam.storage.connection import close_db, get_engine, get_session
+from aiteam.storage.models import ChannelReadCursorModel
 from aiteam.storage.repository import StorageRepository
 
 PROJ = "proj-alpha"
@@ -201,6 +204,32 @@ async def test_advance_only_covers_what_was_actually_read(file_repo):
     rows, _ = await repo.count_channel_unread("leader-cc", PROJ)
     assert rows[0]["count"] == 1, "第二条没读到，必须还算未读"
     assert rows[0]["latest_excerpt"] == "第二条"
+
+
+async def test_ack_waiting_for_an_uncommitted_delivery_cannot_reverse_it(file_repo):
+    """回合先写最新水位，清零请求同时赶到，较旧的清零不能覆盖回合。"""
+    repo, _ = file_repo
+    now = utc_now()
+    latest = now + timedelta(seconds=2)
+    await repo.set_channel_cursor("leader-cc", CHAN, PROJ, now)
+    waiting = asyncio.Event()
+    engine = get_engine(repo.db_url).sync_engine
+
+    def first_write(_conn, _cursor, statement, *_):
+        if statement.startswith(("BEGIN IMMEDIATE", "UPDATE", "INSERT")):
+            waiting.set()
+
+    async with get_session(repo.db_url) as session:
+        await session.execute(update(ChannelReadCursorModel).values(last_read_at=latest))
+        event.listen(engine, "before_cursor_execute", first_write)
+        try:
+            ack = asyncio.create_task(repo.set_channel_cursor("leader-cc", CHAN, PROJ, now + timedelta(seconds=1)))
+            await asyncio.wait_for(waiting.wait(), timeout=10)
+        finally:
+            event.remove(engine, "before_cursor_execute", first_write)
+    cursor, advanced = await ack
+    assert not advanced and cursor.last_read_at == latest
+    assert (await repo.get_channel_cursor("leader-cc", CHAN, PROJ)).last_read_at == latest
 
 
 async def test_cursor_is_monotonic(file_repo):

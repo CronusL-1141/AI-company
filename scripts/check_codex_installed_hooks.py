@@ -5,7 +5,7 @@
 装侧被就地改过，仓里也看不见。漂移不会报错、不会崩，只会让 Codex 会话在一份没人记得
 的旧规则下干活，事后无法分辨当时跑的是哪一版 —— 唯一的解法是先把漂移看见。
 
-安装面不止一个目录（`--installed` 可重复给，默认下面这两个）：
+Orca 账号目录默认检查它共享的 Codex 安装源。安装面不止一个目录（`--installed` 可重复给，默认下面这两个）：
 - `<codex-home>/hooks/ai-team-os/`：2026-09-25 已退役的早期手工镜像，保留扫描以发现
   它被重新装回；与源码或适配器任一逐字节相等都算同源，不表示仍应安装；
 - `<codex-home>/hooks/ai-team-os-observer/`：Codex 适配器的安装位，**只认适配器当基准** ——
@@ -76,7 +76,7 @@ import argparse
 import hashlib
 import importlib.util
 import json
-import os
+import runpy
 import shlex
 import sys
 import unicodedata
@@ -94,13 +94,13 @@ sys.path.insert(0, str(ROOT / "src"))
 _PRIOR_BYTECODE_FLAG = sys.dont_write_bytecode
 sys.dont_write_bytecode = True
 try:
+    from aiteam import paths  # noqa: E402
     from aiteam.clock import from_timestamp  # noqa: E402  — 必须在 sys.path 就位之后
     from aiteam.hooks import hook_versions  # noqa: E402
     from aiteam.services import codex_receipt, codex_release  # noqa: E402
 finally:
     sys.dont_write_bytecode = _PRIOR_BYTECODE_FLAG
 
-DEFAULT_CODEX_HOME = Path.home() / ".codex"
 # 默认扫两个安装目录。顺序即表里同名文件的呈现顺序，别随手调。
 INSTALLED_RELPATHS = (
     ("hooks", "ai-team-os"),
@@ -637,7 +637,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--codex-home",
         type=Path,
-        default=Path(os.environ.get("CODEX_HOME") or DEFAULT_CODEX_HOME),
+        default=paths.codex_home(),
         help="Codex 配置根目录，默认 CODEX_HOME，未设置时用 ~/.codex",
     )
     parser.add_argument(
@@ -696,12 +696,14 @@ def agent_rows(recorded: dict[str, str], codex_home: Path, repo_root: Path) -> l
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
 
-    codex_home: Path = args.codex_home
+    codex_home = args.codex_home.expanduser().absolute()
     repo_root: Path = args.repo_root
 
     if args.installed:
         configured = list(args.installed)
     else:
+        mirrors = runpy.run_path(str(ROOT / "scripts/codex_orca.py"))["Mirrors"](hook_versions.managed_paths)
+        codex_home = mirrors.source_home(codex_home, Path(paths.CODEX_DEFAULT_HOME).expanduser().absolute())
         configured = [codex_home.joinpath(*rel) for rel in INSTALLED_RELPATHS]
     configured = dedupe_dirs(configured)
 

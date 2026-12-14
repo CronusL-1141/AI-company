@@ -194,6 +194,20 @@ def test_notification_uses_native_hook_json_with_complete_context():
     )
 
 
+def test_multi_channel_legacy_badge_says_total_and_latest_mention():
+    document = unread(4)
+    latest = document["data"]["channels"][0]
+    latest.update(channel="team:z", count=2, latest_sender="reviewer", latest_at="2099-01-01T00:00:00.8Z")
+    document["data"]["channels"].append({**latest, "channel": "team:a", "latest_sender": "peer",
+                                         "latest_at": "2099-01-01T00:00:00Z"})
+    with server(document) as (url, _):
+        result, _ = run_hook(url)
+    assert result.stderr == ""
+    context = additional_context(result.stdout)
+    assert context.startswith(f'[AI Team OS] 2 个频道有人点名 {READER}（共 4 条，最新是 "reviewer" 在 team:z）。 ')
+    assert context.count("调用channel_read_ack") == 2
+
+
 def test_explicit_project_is_first_and_notification_is_self_contained():
     with server(context={"project_id": "wrong"}) as (url, requests):
         result, _ = run_hook(url, payload={"cwd": "/other/worktree"})

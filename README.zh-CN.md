@@ -24,7 +24,7 @@ AI Team OS 是 **Claude Code 与 Codex 共享的工作底座**。任务、项目
 [![MCP](https://img.shields.io/badge/MCP-Protocol-orange)](https://modelcontextprotocol.io)
 [![Stars](https://img.shields.io/github/stars/CronusL-1141/AI-company?style=flat)](https://github.com/CronusL-1141/AI-company)
 
-**128** 个 MCP 工具 · **280** 个 REST 端点 · **26** 个 Dashboard 页面 · **8** 个 Agent 模板 · **42** 个生态研究工具 · **41** 项红线机检不变量
+**127** 个 MCP 工具 · **280** 个 REST 端点 · **26** 个 Dashboard 页面 · **8** 个 Agent 模板 · **42** 个生态研究工具 · **41** 项红线机检不变量
 
 ---
 
@@ -67,7 +67,7 @@ Claude Code 已安装的 Hook 可自动提供启动简报和方向层上下文�
 - **每个根会话一位 Leader**：当前实现将已登记会话与 Claude 文件观测合并，明确标为 `Claude Leader` 或 `Codex Leader`。Codex 原生子线程进入父队，不另立 Leader。
 - **当前工作与历史**：新鲜 `busy` 证据驱动当前名单；等待、关闭和陈旧记录作为历史保留。来源或模型未观测到时保持未知。
 - **项目与 Worktree 可见性**：交接或续接前查看当前任务、已观测上下文以及未提交的工作。
-- **跨宿主消息**：用 `channel_send`、`channel_read` 和 `channel_wait` 显式通讯。等待中的调用可以返回新消息，但不会重启已结束的 Codex 回合。
+- **跨宿主消息**：用 `channel_send` 和 `channel_read` 收发消息。
 - **按需拉起会话**。在已登记项目内运行 `aiteam launch codex --prompt "请概括这个项目"`，或从项目页、任务详情打开新会话。macOS 优先用 Orca，其次用系统终端。Linux 返回一行手动启动命令。设置页可查看首句、发起来源、开窗和报到状态。
 - **Claude Code 扩展**：已安装 CC Hook 在压缩后重新注入会话简报，并支持会话注册表观测与后台任务可见性。这些注入路径不是 Codex 功能。
 
@@ -169,7 +169,6 @@ OS 将已记录事实与推断、缺失信息分开：
 - **部门分组管理**——工程部/测试部/研究部，支持跨部门协作
 - **Channel 通讯系统**：`team:` / `project:` / `global` 三种频道 + `@mention` 支持
 - **跨宿主消息**：发信、读信和标记已读使用共享信道及不同的读者身份。Claude Code 与 Codex CLI/Desktop 均有开口时未读提示的实测记录；Codex 提示使用结构化 `additionalContext`，不是 Hook 的纯文本 stdout。
-- **显式等待**：`channel_wait` 保持一次调用等待，用 `delivery_source` 区分初始补读、事件触发读取和到期末次读取。它与已读确认、Claude Code 可选的会话 watcher 分开，不会在回合结束后唤醒空闲 Codex 会话。
 - **辩论模式**：4 轮结构化辩论（Advocate→Critic→Response→Judge）+ `debate_start` / `debate_code_review`
 
 ### 12. 完全透明
@@ -409,6 +408,14 @@ Codex 复用共享 OS 后端，使用独立适配器。按需 runtime 已在 mac
 4. 更新仓库和依赖后，执行 `python3 scripts/codex_adapter.py update`，再执行 `status`。更新磁盘文件不会替换 API 已加载的代码。按报告的重启要求协调共享服务使用，只停止 runtime 明确拥有的 API，再重新连接 Codex；外部管理的 API 由其所有者重启。源码状态未知不能当成新版已生效。
 5. 验证真实 MCP 工具调用，以及已安装 Hook 在 API 和 Dashboard 中的观测记录。复制文件、加载工具表单独都不能证明完整观测链。只改脚本通常保留授信；改变注册声明可能需要重新批准。
 
+普通 `install`、`update` 和 `upgrade` 会检查当前选择的 Codex 配置目录、已核实的在用目录和本源码树的安装登记。用 `--dry-run` 预览范围，或用 `--codex-home` 只处理一个独立目录。更新命令会列出还需要安装的新目录。
+
+Orca 自己管理各账号的配置。更新默认 Codex 安装后，在 Orca 为该账号新开 Codex 窗口同步 Hook 注册。MCP 配置变动后重选账号或重启 Orca。目录未知或互相冲突时，点名消息留作未读，发送回执说明原因。仅能确认 daemon 加载了线程时，花名册显示暂不能确认。
+
+运行 `channel_who` 查看本项目的 Codex 窗口。用 `data.codex_windows.total` 看窗口数，`unknown_threads` 看其中有几个还不能确认当前线程。窗口列表会列出能确认的会话名、启动来源和配置目录。共享终端和 VS Code 的识别范围取决于宿主提供的信息，详见[窗口识别与点名](docs/codex-window-roster.md)。
+
+点名后，将发送回执里的 `wake_lookup` 参数传给 `channel_who` 复查。`queued` 表示已入队，`turn_started` 表示对应输入已进回合。超过 10 分钟还没有逐条回执会显示 `overdue`。默认只列在场会话，能确定查询者且有积压时另给本人摘要。加 `include_wakes=true` 查全项目积压，`include_history=true` 查历史身份，`include_unknown_windows=true` 展开未确认窗口。先核对窗口和 Hook 状态，避免重复发送。
+
 已使用 stdio MCP、只需更新 Hook 的用户，执行 `python3 scripts/codex_adapter.py update --hooks-only`。这会逐字节保留 MCP 配置；切换传输方式须另行明确迁移。
 
 Claude Code 配置、启动简报、模板与执行控制保持独立。本次不启用 HTTP/2，也不更改已有 Dashboard 端口。
@@ -483,7 +490,7 @@ MCP server 可按客户端暴露完整工具清单或较小的工具集。两个
 | 组名 | 工具数 | 组名 | 工具数 | 组名 | 工具数 |
 |---|---|---|---|---|---|
 | task * | 9 | project | 6 | links | 3 |
-| team * | 2 | agent | 6 | channels | 9 |
+| team * | 2 | agent | 6 | channels | 8 |
 | memory * | 6 | meeting | 10 | task_analysis | 2 |
 | infra * | 8 | briefing | 4 | watchdog | 1 |
 | reports * | 3 | analytics | 4 | workflows | 3 |
@@ -575,14 +582,12 @@ agent 提给你的问题，每条附可选方案、建议、标签和紧急程�
 
 ---
 
-## 等信、通知与继续工作
+## 通知与继续工作
 
 这些是不同的操作，不是一套通用后台调度器：
 
 - **开口时提示**：已安装未读 Hook 可在宿主开始下一次用户触发的回合时显示消息。
-- **显式等待**：任一宿主均可在活动回合中调用 `channel_wait`，返回消息或超时，不自动标记已读。
 - **Claude Code 会话 watcher**：既有 CC 专属 watcher 在启用并具备相应读者身份与权限时，可驱动存活的 Claude 会话。
-- **Codex 回合结束后**：本版不提供来信自动唤醒。持久收件记录保留给后续回合读取。
 
 通知、授权与执行分别判断。存在待办或收到新消息，不等于获准启动无关工作。
 
@@ -619,10 +624,6 @@ AI Team OS 可围绕其他 MCP server 协调记录与交接，不必重新实现
 
 不必。任一端都可使用共享 OS 服务。接入两端可做跨宿主交接，不要求合并配置或凭据。
 
-### 回合结束后，OS 会继续运行 Codex 吗？
-
-不会。`channel_wait` 是显式等待中的调用，开口时未读提示也需要新的回合。本版不增加空闲 Codex 会话的唤醒机制。
-
 ### 为什么模型、时长或用量显示未知？
 
 OS 只展示能归属的证据。原生元数据缺失时保持未知，工具时长需要可信时刻，完整 Codex token/费用归因尚未完成。历史调用没有可靠 ID 时，不靠猜测标记完成。
@@ -640,7 +641,7 @@ OS 只展示能归属的证据。原生元数据缺失时保持未知，工具�
 ## MCP 工具一览
 
 <details>
-<summary>展开查看工具全景（128 个 MCP 工具，分布在 20 个模块）</summary>
+<summary>展开查看工具全景（127 个 MCP 工具，分布在 20 个模块）</summary>
 
 > 下表为精选摘录——全量清单在 `src/aiteam/mcp/tools/`，由 `scripts/check_readme_numbers.sh` 机器计数校验。
 
@@ -706,33 +707,13 @@ OS 只展示能归属的证据。原生元数据缺失时保持未知，工具�
 |------|------|
 | `channel_send` | 向频道发送消息（team:/project:/global），支持 @mention |
 | `channel_read` | 读取频道消息 |
-| `channel_wait` | 补读定向收件箱，然后以 WebSocket 等待对端消息；纯读、不自动 ACK |
 | `channel_mentions` | 获取 Agent 的未读 @提及 |
 | `channel_identity` | 声明本会话的信道名字与负责的任务（每个会话另有自动生成的基础名） |
-| `channel_who` | 列出本项目各会话及其信道名字，在场的排前面 |
+| `channel_who` | 查看本项目可识别的 Codex 窗口和线程未知数，另列会话及其信道名 |
 | `session_launch` | 在已登记项目中打开新会话，带上第一句话和来源说明 |
 
 设置页的「允许 agent 拉起新会话」默认开启。关闭后，命令行和 Dashboard 仍可用。拉起需要单机 API 只监听回环地址。
 宿主可能要求你先在新窗口确认目录信任。点名和消息不会开窗。拉起记录会保留首句全文。
-
-`channel_wait` 保持一次 MCP 调用等待：先订阅，再补读按项目、收件人和发送者隔离的
-收件箱，随后由事件触发返回持久化正文。不调度模型、不启动后台守护，也不能重新启动
-已结束的 Desktop 回合。默认等待 45 秒，最大 7200 秒（空闲会话一次调用可挂两小时）；`io_timeout_seconds` 独立控制
-连接、订阅确认和每次 HTTP 读取预算，默认 10 秒、最大 60 秒。客户端请求超时应大于
-`timeout_seconds + 4 * io_timeout_seconds + 5`。取消须发送 MCP 取消通知或关闭会话，
-仅本地超时或取消本地协程不会通知
-服务端。断线明确报错并返回已验证的 `resume_cursor`，不伪装空收件箱；首次用 `since`
-指定历史下界，之后使用实际
-处理页的 `next_cursor` 续读。游标绑定收件范围，按 SQLite 插入顺序推进，不因旧时间戳
-的晚提交而漏信；锚点被删除或复用时明确报错，不静默跳页。等待从不自动标已读，旧徽章
-的时间戳 ACK 与这个交付游标相互独立。重试未处理页可能重复返回，以消息 ID 去重。
-
-成功响应中的 `delivery_source` 标明返回分支：`replay` 是初始补读，`event` 是收到候选
-WebSocket 事件后补读，`timeout_read` 是等待到期后的末次补读。末次补读仍可能返回消息，
-空页才返回 `status=timeout`。该字段证明执行了哪条分支，不保证页内每条消息都有对应
-推送帧；错误响应不声明交付来源。
-
-
 
 ### 辩论系统
 
@@ -942,7 +923,7 @@ Claude Code 可将分发版安装为原生 Agent 定义，包括 Claude Code 配
 - [x] Agent 模板库与推荐引擎；2026-11 按工作形态改版为 8 个 Agent 模板，带项目槽位
 - [x] 四层防线规则体系（37 条规则）+ 行为强制
 - [x] Dashboard 指挥中心（React 19）— 26 个页面，含 `/workflows` 泳道、Workflow 详情、Ecosystem 套件、`/usage` 用量归因、`/usage/accounts` 套餐可用量与模型治理 Settings
-- [x] 128 个 MCP 工具，分布在 20 个模块中
+- [x] 127 个 MCP 工具，分布在 20 个模块中
 - [x] CC Workflow 观测层（自动追踪 + /workflows Dashboard + workflow_list / workflow_get / workflow_reconcile）
 - [x] 知识层——零 LLM 引用图谱 + 三臂 RRF 统一检索（v1.8.0）
 - [x] Claude Code 模型治理：基于 transcript 的发现与启动默认值（v1.8.1）
@@ -997,7 +978,7 @@ ai-team-os/
 │   ├── api/           — FastAPI REST 端点（280 条路由）
 │   ├── mcp/
 │   │   ├── server.py  — MCP 服务器入口
-│   │   └── tools/     — 20 个工具模块（共 128 个 MCP 工具）
+│   │   └── tools/     — 20 个工具模块（共 127 个 MCP 工具）
 │   ├── loop/          — 任务墙引擎 + Watchdog + 已冻结的失败分析
 │   ├── meeting/       — 会议系统
 │   ├── memory/        — 团队记忆

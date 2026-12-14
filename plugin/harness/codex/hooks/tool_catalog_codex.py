@@ -64,12 +64,8 @@ def _hook_core():
     if module is None:
         spec = importlib.util.spec_from_file_location("hook_core", Path(__file__).with_name("hook_core.py"))
         module = importlib.util.module_from_spec(spec)
-        sys.modules["hook_core"] = module
-        try:
-            spec.loader.exec_module(module)
-        except BaseException:
-            sys.modules.pop("hook_core", None)
-            raise
+        spec.loader.exec_module(module)
+        module = sys.modules.setdefault("hook_core", module)
     return module
 
 

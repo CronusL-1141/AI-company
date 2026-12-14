@@ -25,7 +25,14 @@ from weakref import WeakValueDictionary
 from sqlalchemy.exc import IntegrityError
 
 from aiteam import ids as row_ids
-from aiteam.api import agent_context, cc_config_scope, launch_arrivals, leader_usage, workflow_ingest
+from aiteam.api import (
+    agent_context,
+    cc_config_scope,
+    launch_arrivals,
+    leader_usage,
+    session_presence,
+    workflow_ingest,
+)
 from aiteam.api.always_load import normalize_tool_name
 from aiteam.api.channel_identity_observer import ChannelIdentityObserver
 from aiteam.api.event_bus import EventBus
@@ -43,6 +50,7 @@ from aiteam.storage.repository import StorageRepository
 from aiteam.storage.usage_buckets import UsageBucketStore
 from aiteam.text_safety import clean_text
 from aiteam.types import (
+    Agent,
     AgentStatus,
     EventType,
     HarnessId,
@@ -257,7 +265,7 @@ def _file_signature(path: str) -> tuple[int, int] | None:
 
 
 def _reported_codex_home(payload: dict) -> str | None:
-    """The Codex home a Codex hook said its Codex runs with (absolute, bounded), or None."""
+    """The absolute, bounded home reported by the target's Codex hook."""
     home = payload.get("codex_home_dir")
     if not isinstance(home, str) or len(home) > _MAX_PATH_CHARS or "\x00" in home or not Path(home).is_absolute():
         return None
@@ -747,7 +755,7 @@ class HookTranslator:
         except Exception as error:  # noqa: BLE001 - an arrival may not fail the prompt's notices
             logger.warning("Could not establish launched Codex identity (%s)", type(error).__name__)
 
-    async def _observe_codex_actor(self, payload: dict, observation: dict):
+    async def _observe_codex_actor(self, payload: dict, observation: dict) -> Agent | None:
         """Bind exact native actors; children never take the session-Leader path."""
         actor_id = observation["actor_id"]
         root_id = observation["root_session_id"]
@@ -834,13 +842,39 @@ class HookTranslator:
                         and actor.transcript_path == repair[1] and observation[source] == repair[0]):
                     continue
                 fields[target] = observation[source]
-        # The root thread's own Codex home: a wake push queues into it (aiteam.api.wake_push.codex).
-        if parent_id is None and (home := _reported_codex_home(payload)) is not None:
-            fields["codex_home_dir"] = home
-        if created:
-            fields.update(status="busy", last_active_at=utc_now())
+        live = self._replay() is None
+        if live and parent_id is None:
+            if "codex_home_dir" in payload or payload.get("hook_event_name") == "SessionStart":
+                # A reopened thread may use a new account that an older adapter cannot report.
+                fields["codex_home_dir"] = _reported_codex_home(payload)
+            fields.update(await self._codex_root_presence_fields(payload, actor))
         updates = {key: value for key, value in fields.items() if getattr(actor, key) != value}
+        # A root first seen during replay keeps its default waiting state.
+        if created and (live or parent_id is not None):
+            updates.update(status="busy", last_active_at=utc_now())
         return await self.repo.update_agent(actor.id, **updates) if updates else actor
+
+    async def _codex_root_presence_fields(self, payload: dict, actor: Agent) -> dict[str, object]:
+        """Capture a live root's host and refresh activity missing from later handlers."""
+        parent_pid = payload.get("codex_parent_pid")
+        host = None
+        if parent_pid is not None:
+            host = await asyncio.to_thread(session_presence.codex_host_process, parent_pid)
+        # A resumed thread can have a different host even when this lookup is inconclusive.
+        pid, started_at = host if host is not None else (None, None)
+        fields: dict[str, object] = {}
+        if (pid, started_at) != (actor.codex_host_pid, actor.codex_host_started_at):
+            fields.update(codex_host_pid=pid, codex_host_started_at=started_at)
+        event = payload.get("hook_event_name")
+        # Tool handlers touch activity. A waiting start compares against the previous timestamp.
+        if event in {"PreToolUse", "PostToolUse", "PostToolUseFailure"} or (
+            event == "SessionStart" and actor.status == AgentStatus.WAITING
+        ):
+            return fields
+        observed_at = self._event_time()
+        if actor.last_active_at is None or observed_at > ensure_utc(actor.last_active_at):
+            fields["last_active_at"] = observed_at
+        return fields
 
     async def _repair_codex_legacy_root_team(self, actor, payload: dict, root_id: str):
         """Repair only the old short-name collision, without reopening another root's team."""

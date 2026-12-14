@@ -98,7 +98,10 @@ EXCLUDED_COLUMNS: dict[str, dict[str, str]] = {
 # from Claude Code hook events are labelled ``claude-code`` from then on, so it is a
 # compared column now and the golden pins that value.
 NEW_COLUMNS: dict[str, tuple[str, ...]] = {
-    "agents": ("harness_version", "dispatch_call_id", "reasoning_output_tokens", "codex_home_dir"),
+    "agents": (
+        "harness_version", "dispatch_call_id", "reasoning_output_tokens", "codex_home_dir",
+        "codex_host_pid", "codex_host_started_at",
+    ),
     "agent_activities": ("turn_id",),
 }
 

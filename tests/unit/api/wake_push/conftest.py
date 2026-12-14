@@ -45,6 +45,8 @@ async def wake(tmp_path, monkeypatch, template, app, transports):  # noqa: F811 
     cc_config_scope.forget_all()
     shutil.copyfile(template, tmp_path / "identity.db")
     world = WakeWorld(tmp_path, app, transports)
+    monkeypatch.setattr("aiteam.api.codex_windows.discover", world.window_snapshot)
+    monkeypatch.setattr("aiteam.api.codex_vscode.read_vscode_tabs", tuple)
     await world.start()
     project = await world.repo.create_project(name="identity", root_path=str(world.root))
     world.project_id = project.id

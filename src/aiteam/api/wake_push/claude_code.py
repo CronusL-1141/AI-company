@@ -57,6 +57,7 @@ class _Reach:
 
     socket_path: str = ""
     reason: WakeReason | None = None
+    target_idle: bool | None = None
 
 
 def _own_socket(path: str, pid: int) -> bool:
@@ -80,7 +81,7 @@ def _reach(target: Target) -> _Reach:
         return _Reach(reason=WakeReason.PROTOCOL_MISMATCH)
     if not _own_socket(record.messaging_socket_path, record.pid):
         return _Reach(reason=WakeReason.SOCKET_INVALID)
-    return _Reach(socket_path=record.messaging_socket_path)
+    return _Reach(socket_path=record.messaging_socket_path, target_idle=record.status == "idle")
 
 
 def frame_bytes(text: str) -> bytes:
@@ -133,7 +134,7 @@ class ClaudeCodeTransport:
         if failure is not None:
             logger.info("wake push to session %s not written: %s", target.session_id[:8], failure)
             return TransportResult(WakeStage.FAILED, failure)
-        return TransportResult(WakeStage.WRITTEN)
+        return TransportResult(WakeStage.WRITTEN, target_idle=reach.target_idle)
 
 
 # The instance the push package registers for Claude Code (aiteam.api.wake_push.transport.TRANSPORTS).

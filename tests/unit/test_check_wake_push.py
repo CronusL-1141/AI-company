@@ -30,6 +30,7 @@ FILES = (
     "src/aiteam/storage/channel_identities.py",
     "src/aiteam/api/channel_identity.py",
     "src/aiteam/api/channel_identity_reads.py",
+    "src/aiteam/api/codex_vscode.py",
     "src/aiteam/api/channel_identity_observer.py",
     "src/aiteam/api/session_presence.py",
     "src/aiteam/api/routes/channel_identities.py",
@@ -178,8 +179,7 @@ OBSERVER = "src/aiteam/api/wake_push/observer.py"
 TEMPLATE = "src/aiteam/api/wake_push/template.py"
 CC = "src/aiteam/api/wake_push/claude_code.py"
 CODEX = "src/aiteam/api/wake_push/codex.py"
-TURN_DOC = ('    """A session started a turn (its prompt-time notice fetch): waits end, '
-            'written pushes get their turn."""\n')
+LIVE_GUARD = "\n    if not live():\n        return\n"
 
 
 def _replace(path: Path, old: str, new: str) -> None:
@@ -217,16 +217,10 @@ def test_push_code_violations_fail(tmp_path, path, line, expected):
     (POLICY, "FANOUT_CAP = 4", "FANOUT_CAP = 5", "FANOUT_CAP = 5，应在 (0, 4] 之内"),
     (POLICY, "FANOUT_CAP = 4", "FANOUT_CAP = 2 + 2", "FANOUT_CAP 不是数字字面量"),
     (SWITCHES, "CC_ENABLED_DEFAULT = True", "CC_ENABLED_DEFAULT = bool(1)", "CC_ENABLED_DEFAULT 不是模块级布尔字面量"),
-    (ENTRY, '    """Push the mentions of a stored message to the sessions they name, in the background."""\n'
-            "    if not live():\n        return\n",
-     '    """Push the mentions of a stored message to the sessions they name, in the background."""\n'
-     "    if not message.mentions:\n        return\n", "第一条语句应是开关与可用性判断"),
-    (OBSERVER, TURN_DOC + "    if not live():\n        return\n", TURN_DOC,
-     "observe_turn 的第一条语句应是开关判断"),
-    (ENTRY, '    """Read the switch and the source\'s check again, then call the transport once."""\n'
-            "    if not live_for(item.target.harness):\n",
-     '    """Read the switch and the source\'s check again, then call the transport once."""\n'
-     "    if not item.target.harness:\n", "传输调用之前没有再查一次开关"),
+    (ENTRY, LIVE_GUARD, "\n    if not message.mentions:\n        return\n", "第一条语句应是开关与可用性判断"),
+    (OBSERVER, LIVE_GUARD, "\n", "observe_turn 的第一条语句应是开关判断"),
+    (ENTRY, "    if not live_for(item.target.harness):\n", "    if not item.target.harness:\n",
+     "传输调用之前没有再查一次开关"),
 ], ids=["fanout-over", "not-literal", "default-not-literal", "entry-check-first", "observer-check-first",
         "recheck-before-transport"])
 def test_push_code_rules_are_held(tmp_path, path, old, new, expected):
@@ -248,6 +242,18 @@ def test_a_unix_socket_outside_the_claude_code_transport_fails(tmp_path, path, l
     result = _check(tree)
     assert result.returncode == 1
     assert "unix socket 只许出现在 src/aiteam/api/wake_push/claude_code.py" in result.stdout, result.stdout
+
+
+@pytest.mark.parametrize("line", [
+    "connection.sendall(b'unwanted')", "connection.write(b'unwanted')",
+    "socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)", "asyncio.open_unix_connection('/tmp/other')",
+])
+def test_editor_window_probe_cannot_become_a_second_transport(tmp_path, line):
+    tree = _tree(tmp_path)
+    _append(tree / "src/aiteam/api/codex_vscode.py", f"\ndef another(connection):\n    {line}\n")
+    result = _check(tree)
+    assert result.returncode != 0
+    assert "VS Code" in result.stdout
 
 
 ACCEPT = "scripts/wake_push_accept.py"
@@ -304,8 +310,8 @@ def test_transport_time_limits_are_defined_once_within_their_caps(tmp_path, path
 FRAME = '{"type": "user", "message": {"content": text}}'
 WRITE = "                writer.write(line)\n"
 SEND = "failure = await _write(reach.socket_path, frame_bytes(text))"
-DONE = "        return TransportResult(WakeStage.WRITTEN)\n"
-QUEUE = "result = await queue(binary, home, target.session_id, text)"
+WRITE_FAILED = "        if failure is not None:\n"
+QUEUE = "result = await queue(binary, home, target.session_id, text,"
 CODEX_END = "TRANSPORT = CodexTransport()\n"
 PUSH_CASES = [
     # item 3: the template's inputs and its one call
@@ -314,7 +320,10 @@ PUSH_CASES = [
      "形参须恰为"),
     (TEMPLATE, "async def text_for(target: Target, push: Push) -> str:\n",
      "def _again(push):\n    return render(push.channel, 1, push.from_host, '', 'en')\n\n\n"
-     "async def text_for(target: Target, push: Push) -> str:\n", "只许出现一处"),
+     "async def text_for(target: Target, push: Push) -> str:\n", "LAN 行登记"),
+    (TEMPLATE, "async def text_for(target: Target, push: Push) -> str:\n",
+     "def render(*args):\n    return 'raw'\n\n\n"
+     "async def text_for(target: Target, push: Push) -> str:\n", "render() 须恰有一个模块级定义"),
     # item 3, transport half: what reaches the socket
     (CC, SEND,
      "failure = await _write(reach.socket_path, frame_bytes(push.channel))", "只由 text_for() 赋值"),
@@ -324,15 +333,16 @@ PUSH_CASES = [
      "failure = await _write(reach.socket_path, b'raw')", "frame_bytes(text) 的直接调用"),
     (CC, WRITE, WRITE + "                writer.write(b'x')\n", "往 socket 写的只许是"),
     (CC, WRITE, "                writer.write(line + b'')\n", "往 socket 写的只许是"),
-    (CC, DONE,
-     "        print(frame_bytes(text))\n" + DONE, "只许直接作 _write() 的实参"),
-    (CC, DONE,
-     "        logger.info('%s', push.sender)\n" + DONE, "出现 sender"),
+    (CC, WRITE, "                line = b'raw'\n" + WRITE, "line 形参不得重新赋值"),
+    (CC, WRITE_FAILED,
+     "        print(frame_bytes(text))\n" + WRITE_FAILED, "只许直接作 _write() 的实参"),
+    (CC, WRITE_FAILED,
+     "        logger.info('%s', push.sender)\n" + WRITE_FAILED, "出现 sender"),
     (CC, "    if record is None:\n", "    logger.info('%s', record.name)\n    if record is None:\n", "出现 name"),
     (TEMPLATE, "    label = _HOST_LABELS[from_host][language]\n",
      "    label = _HOST_LABELS[from_host][language]\n    content = ''\n", "出现 content"),
     # item 3, Codex half: what reaches the command line
-    (CODEX, QUEUE, QUEUE.replace("text)", "push.channel)"), "只由 text_for() 赋值"),
+    (CODEX, QUEUE, QUEUE.replace("text,", "push.channel,"), "只由 text_for() 赋值"),
     (CODEX, QUEUE, "text = push.channel\n        " + QUEUE, "只由 text_for() 赋值"),
     (CODEX, '"--message", text]', '"--message", text.strip()]', "须是拉起子进程那个函数的形参"),
     (CODEX, "    argv = [", "    text = text.strip()\n    argv = [", "须是拉起子进程那个函数的形参"),
@@ -342,17 +352,19 @@ PUSH_CASES = [
     (CC, FRAME, '{"type": "user", "from": "x", "message": {"content": text}}', "帧须恰为"),
     (CC, FRAME, '{"type": "user", "message": {"content": text, "priority": "high"}}', "帧须恰为"),
     (CC, FRAME, '{"type": "user", "message": {"content": text}, **{}}', "帧须恰为"),
+    (CC, FRAME, '{"type": "user", "message": {"content": "raw"}}', "须直接使用 frame_bytes() 的原始形参"),
     (CC, FRAME, 'dict(type="user", message={"content": text})', "不得用 dict() 构造"),
     (CC, CC_LIMIT, CC_LIMIT + "_AUTH = 'auth'\n", "不带 auth"),
     (CC, CC_LIMIT, CC_LIMIT + "_LINE = '{\"from-mode\": \"plan\"}'\n", "不带 auth"),
     (CC, CC_LIMIT, CC_LIMIT + "_KEY = 'x.key'\n", ".key"),
 ]
 PUSH_IDS = [
-    "render-sixth-param", "second-render-call", "frame-of-raw-channel", "text-rebound", "write-raw-bytes",
-    "second-socket-write", "write-built-bytes", "frame-outside-write", "others-sender", "others-name",
+    "render-sixth-param", "second-render-call", "redefined-pointer", "frame-of-raw-channel", "text-rebound",
+    "write-raw-bytes", "second-socket-write", "write-built-bytes", "line-rebound", "frame-outside-write",
+    "others-sender", "others-name",
     "others-content", "codex-raw-channel", "codex-text-rebound", "codex-argv-built", "codex-param-rebound",
     "codex-launcher-handed-on", "codex-others-content", "frame-from-key", "frame-priority-key", "frame-unpacked",
-    "frame-dict-call",
+    "frame-raw-content", "frame-dict-call",
     "auth-literal", "quoted-from-mode", "key-file-literal",
 ]
 
@@ -393,7 +405,7 @@ CODEX_ARGV = 'argv = [str(binary), "queue", "--thread", thread_id, "--message", 
     (CODEX_ARGV, CODEX_ARGV.replace("str(binary)", '"sh"'), "第 0 项不得是字面量"),
     ("create_subprocess_exec(\n", "create_subprocess_shell(\n", "恰有一处 create_subprocess_exec"),
     ("stdin=asyncio.subprocess.DEVNULL", "stdin=asyncio.subprocess.PIPE", "stdin 须接空"),
-    ("stderr=asyncio.subprocess.PIPE,\n", "stderr=asyncio.subprocess.PIPE, shell=False,\n", "shell= 参数"),
+    ("stdin=asyncio.subprocess.DEVNULL,", "stdin=asyncio.subprocess.DEVNULL, shell=False,", "shell= 参数"),
     ("asyncio.timeout(QUEUE_TIMEOUT_SECONDS)", "asyncio.timeout(60)", "asyncio.timeout(QUEUE_TIMEOUT_SECONDS)"),
 ], ids=["resume-flag", "extra-items", "swapped-flags", "thread-literal", "shell-program", "shell-launch",
         "stdin-pipe", "shell-keyword", "timeout-unused"])
@@ -448,17 +460,6 @@ def test_a_resume_or_remote_literal_anywhere_in_the_codex_file_fails(tmp_path, l
 
 
 SPECS = "src/aiteam/api/wake_push/specs.py"
-SOURCE_TABLE = """from aiteam.types import WakeSource
-
-SOURCE_SPECS = {
-    WakeSource.CHANNEL: SourceSpec(allow_unknown_sender=True),
-    WakeSource.LAN: SourceSpec(allow_unknown_sender=False),
-}
-
-
-def spec_for(source):
-    return SOURCE_SPECS[source]
-"""
 
 
 def test_source_specs_are_required(tmp_path):
@@ -479,7 +480,6 @@ def test_source_specs_are_required(tmp_path):
 ], ids=["enum", "string-membership", "match", "aliased-source"])
 def test_branching_on_source_outside_spec_lookup_fails(tmp_path, branch):
     tree = _tree(tmp_path)
-    (tree / SPECS).write_text(SOURCE_TABLE, encoding="utf-8")
     _append(tree / POLICY, "\n\ndef _route(push):\n    " + branch + "\n")
 
     result = _check(tree)
@@ -490,7 +490,6 @@ def test_branching_on_source_outside_spec_lookup_fails(tmp_path, branch):
 
 def test_watermark_write_at_an_unregistered_site_fails(tmp_path):
     tree = _tree(tmp_path)
-    (tree / SPECS).write_text(SOURCE_TABLE, encoding="utf-8")
     _append(tree / "src/aiteam/api/routes/channels.py",
             "\n\nasync def _second_writer(repo):\n    await repo.set_channel_cursor('x', 'global', 'p', None)\n")
 
@@ -500,19 +499,27 @@ def test_watermark_write_at_an_unregistered_site_fails(tmp_path):
     assert "_second_writer" in result.stdout and "set_channel_cursor" in result.stdout, result.stdout
 
 
-@pytest.mark.parametrize(("path", "name", "value"), [
-    (POLICY, "BODY_MAX_CHARS", "16001"),
-    (PRESENCE, "CODEX_SILENCE_SECONDS", "1801"),
+@pytest.mark.parametrize(("path", "name", "oversize"), [
+    (TEMPLATE, "BODY_MAX_CHARS", 16001),
+    (PRESENCE, "CODEX_SILENCE_SECONDS", 1801),
 ], ids=["body-length", "no-activity"])
-def test_optional_new_limits_are_still_checked_when_defined(tmp_path, path, name, value):
+@pytest.mark.parametrize("mutation", ["missing", "oversize", "duplicate"])
+def test_body_and_silence_limits_are_required_and_bounded(tmp_path, path, name, oversize, mutation):
     tree = _tree(tmp_path)
-    (tree / SPECS).write_text(SOURCE_TABLE, encoding="utf-8")
-    _append(tree / path, f"\n{name} = {value}\n")
+    target = tree / path
+    old, = (line for line in target.read_text(encoding="utf-8").splitlines(keepends=True)
+            if line.startswith(f"{name} = "))
+    new, expected = {
+        "missing": ("", f"{name} 定义了 0 次"),
+        "oversize": (f"{name} = {oversize}\n", f"{name} = {oversize}"),
+        "duplicate": (old + old, f"{name} 定义了 2 次"),
+    }[mutation]
+    _replace(target, old, new)
 
     result = _check(tree)
 
     assert result.returncode == 1
-    assert f"{name} = {value}" in result.stdout, result.stdout
+    assert expected in result.stdout, result.stdout
 
 
 @pytest.mark.parametrize(("old", "new", "message"), [
@@ -522,10 +529,10 @@ def test_optional_new_limits_are_still_checked_when_defined(tmp_path, path, name
 ], ids=["computed-table", "duplicate-source", "fallback"])
 def test_source_specs_have_a_fixed_table_and_lookup(tmp_path, old, new, message):
     tree = _tree(tmp_path)
-    source = SOURCE_TABLE
+    path = tree / SPECS
     if new.endswith("dict({"):
-        source = source.replace("}\n", "})\n")
-    (tree / SPECS).write_text(source.replace(old, new), encoding="utf-8")
+        _replace(path, "\n}\n", "\n})\n")
+    _replace(path, old, new)
 
     result = _check(tree)
 
@@ -533,69 +540,55 @@ def test_source_specs_have_a_fixed_table_and_lookup(tmp_path, old, new, message)
     assert SPECS in result.stdout and message in result.stdout, result.stdout
 
 
-CURSOR_HELPER = """
-
-
-async def _advance_delivered_cursor(repo):
-    await repo.set_channel_cursor('x', 'global', 'p', None)
-"""
-
-
-@pytest.mark.parametrize("call", [True, False], ids=["called-from-turn", "never-called"])
-def test_delivery_cursor_advances_only_from_turn_observation(tmp_path, call):
+@pytest.mark.parametrize("mutation", ["missing-call", "side-call", "missing-write"])
+def test_delivery_cursor_advances_only_from_turn_observation(tmp_path, mutation):
     tree = _tree(tmp_path)
     observer = tree / OBSERVER
-    _append(observer, CURSOR_HELPER)
-    if call:
-        record_turn = "            await store.record_turn(session_id, at, observed_within_s=OBSERVED_TURN_SECONDS)\n"
-        _replace(observer, record_turn, record_turn + "            await _advance_delivered_cursor(repo)\n")
+    if mutation == "missing-call":
+        _replace(observer, "await _advance_delivered_cursor(repo, project_id, channel, reader)", "pass")
+        expected = "observe_turn: 命中 0 处水位推进调用"
+    elif mutation == "side-call":
+        _append(observer, "\n\nasync def _other(repo):\n"
+                          "    await _advance_delivered_cursor(repo, 'p', 'global', 'x')\n")
+        expected = "只许由 observe_turn() 直接调用"
+    else:
+        _replace(observer, ".set_channel_cursor(", ".other_write(")
+        expected = "_advance_delivered_cursor: 命中 0 处水位推进调用"
 
     result = _check(tree)
 
-    if call:
-        assert result.returncode == 0, result.stdout
-    else:
-        assert result.returncode == 1
-        assert "observe_turn: 命中 0 处水位推进调用" in result.stdout, result.stdout
+    assert result.returncode == 1
+    assert expected in result.stdout, result.stdout
 
 
-LOCAL_RENDERER = """
-
-
-BODY_MAX_CHARS = 16000
-
-
-def render_local(channel, mention, sender, from_host, content, target_host, language):
-    return content[:BODY_MAX_CHARS]
-"""
-
-
-@pytest.mark.parametrize("mistake", ["none", "wrong-row", "extra-parameter", "raw-return", "fixed-source"])
-def test_local_renderer_uses_the_registered_source_path(tmp_path, mistake):
+@pytest.mark.parametrize(("path", "old", "new", "expected"), [
+    (SPECS, "renderer=render_local,", "", "CHANNEL 行登记"),
+    (SPECS, "renderer=render,", "renderer=render_local,", "LAN 行登记"),
+    (SPECS, "SOURCE_SPECS = {", "render_local = lambda *args: 'raw'\nSOURCE_SPECS = {", "CHANNEL 行登记"),
+    (TEMPLATE, "def render_local(", "def _missing_local_renderer(", "render_local() 须恰有一个模块级定义"),
+    (TEMPLATE, "def render_local(", "def render_local(extra, ", "形参须恰为"),
+    (TEMPLATE, ", codex_wake_id: str | None = None", "", "形参须恰为"),
+    (TEMPLATE, "return spec.renderer(*spec.render_args(target, push, language))",
+     "return push.content", "只许返回由来源规格选定的渲染函数"),
+    (TEMPLATE, "spec_for(push.source)", "spec_for(WakeSource.CHANNEL)", "只许返回由来源规格选定的渲染函数"),
+], ids=["missing-renderer", "wrong-row", "rebound-renderer", "missing-local", "extra-parameter", "no-receipt-id",
+        "raw-return", "fixed-source"])
+def test_local_renderer_uses_the_registered_source_path(tmp_path, path, old, new, expected):
     tree = _tree(tmp_path)
-    source = SOURCE_TABLE.replace("allow_unknown_sender=True", "allow_unknown_sender=True, renderer=render_local")
-    source = source.replace("allow_unknown_sender=False", "allow_unknown_sender=False, renderer=render")
-    if mistake == "wrong-row":
-        source = source.replace("renderer=render)", "renderer=render_local)")
-    (tree / SPECS).write_text(source, encoding="utf-8")
-    renderer = LOCAL_RENDERER
-    if mistake == "extra-parameter":
-        renderer = renderer.replace("target_host, language", "target_host, language, extra")
-    _append(tree / TEMPLATE, renderer)
-    # This is a syntax-only fixture. W1 itself still calls the pointer renderer.
-    old = ("    return render(push.channel, push.unread, push.from_host, display_number(push.from_session),\n"
-           "                  await language_for(target))\n")
-    new = "    return spec_for(push.source).renderer(push.channel)\n"
-    if mistake == "fixed-source":
-        new = new.replace("push.source", "WakeSource.CHANNEL")
-    _replace(tree / TEMPLATE, old, "    return push.content\n" if mistake == "raw-return" else new)
+    _replace(tree / path, old, new)
 
     result = _check(tree)
 
-    if mistake == "none":
-        assert result.returncode == 0, result.stdout
-    else:
-        assert result.returncode == 1
-        messages = {"wrong-row": "CHANNEL 行登记", "extra-parameter": "形参须恰为",
-                    "raw-return": "只许返回", "fixed-source": "只许返回"}
-        assert messages[mistake] in result.stdout, result.stdout
+    assert result.returncode == 1
+    assert expected in result.stdout, result.stdout
+
+
+def test_the_local_renderer_cannot_be_imported_under_an_alias_for_another_caller(tmp_path):
+    tree = _tree(tmp_path)
+    _append(tree / POLICY, "\n\nfrom .template import render_local as _render_direct\n\n\n"
+            "def _rerender(*args):\n    return _render_direct(*args)\n")
+
+    result = _check(tree)
+
+    assert result.returncode == 1
+    assert POLICY in result.stdout and "只许在" in result.stdout, result.stdout

@@ -349,7 +349,8 @@ async def test_channel_and_reader_names_must_match_whole(api, method, path, body
 # =================================================================== MCP tools
 
 
-async def test_tools_reach_the_routes_and_reads_carry_only_facts(api, monkeypatch):
+@pytest.mark.parametrize("tool", ["channel_who", "channel_read"])
+async def test_tools_reach_the_routes_and_reads_carry_only_facts(api, monkeypatch, tool):
     """The tools as registered, with the HTTP hop answered by the real app.
 
     Reads add nothing to what the channel holds: no note framing the content
@@ -383,14 +384,22 @@ async def test_tools_reach_the_routes_and_reads_carry_only_facts(api, monkeypatc
     assert checked["data"]["you"]["base_name"] == f"cc-{SLUG}-f0f0"
     named = await call("channel_identity", {"name": "pe2-review", "project_id": "elsewhere"})
     assert named["data"]["verdict"] == "invalid"
-    who = await call("channel_who", {})
-    assert who["data"]["items"][0]["is_you"] is True and who["data"]["items"][0]["presence"] == "present"
-    assert "note" not in who["data"]
-    tools = {tool.name: tool for tool in await mcp.list_tools()}
-    assert not channel_framing(tools["channel_who"].description)
-    await api.send(["leader-cc"])
-    read = await call("channel_read", {"channel": "team:identity"})
-    assert "note" not in read and read["data"][0]["mentions"] == ["leader-cc"]
+    if tool == "channel_who":
+        thread = codex_thread("aa9900000001")
+        api.open_codex_window(thread)
+        who = await call(tool, {})
+        inventory = who["data"]["codex_windows"]
+        assert inventory["total"] == 1 and "items" not in inventory
+        [codex] = [row for row in who["data"]["items"] if row["harness"] == "codex"]
+        assert codex["codex_window"]["thread_id"] == thread
+        assert who["data"]["items"][0]["is_you"] is True and who["data"]["items"][0]["presence"] == "present"
+        assert "note" not in who and "note" not in who["data"]
+        tools = {entry.name: entry for entry in await mcp.list_tools()}
+        assert not channel_framing(tools[tool].description)
+    else:
+        await api.send(["leader-cc"])
+        read = await call(tool, {"channel": "team:identity"})
+        assert "note" not in read and read["data"][0]["mentions"] == ["leader-cc"]
 
 
 # ================================================================ hook entries

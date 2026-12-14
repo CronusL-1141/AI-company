@@ -28,7 +28,7 @@ from pathlib import Path
 
 import httpx
 
-from aiteam.api import cc_config_scope, deps
+from aiteam.api import cc_config_scope, codex_windows, deps
 from aiteam.api.event_bus import EventBus
 from aiteam.api.hook_translator import HookTranslator
 from aiteam.clock import utc_now
@@ -72,6 +72,21 @@ class Api:
         self.translator: HookTranslator | None = None
         self.store = ChannelIdentityStore(self.db_url)
         self._calls = 0
+        self.windows: dict[str, tuple[codex_windows.WindowTarget, ...]] = {}
+
+    def window_snapshot(self, *, refresh: bool = False) -> codex_windows.WindowSnapshot:
+        views = tuple(
+            codex_windows.CodexWindow(f"fixture-{sid}", owner.pid, owner.process_start_token, sid, owner.cwd,
+                                      owner.codex_home, "terminal", "standalone", "thread")
+            for sid, owners in self.windows.items() for owner in owners if owner.kind == "standalone"
+        )
+        return codex_windows.WindowSnapshot(dict(self.windows), True, windows=views)
+
+    def open_codex_window(self, thread: str, *, home: Path | None = None, sqlite_home: Path | None = None,
+                          cwd: Path | None = None) -> None:
+        self.windows[thread] = (codex_windows.WindowTarget(
+            thread, os.getpid(), 1.0, "standalone", cwd or self.root, home, sqlite_home,
+        ),)
 
     def config_folder(self, name: str) -> Path:
         folder = self.tmp_path / name
@@ -138,6 +153,12 @@ class Api:
         return await self.post(self.codex_payload(event, thread, child=child, source_kind=source_kind, **extra))
 
     async def post(self, payload: dict) -> dict:
+        obs = payload.get("codex_observation") or {}
+        thread = obs.get("root_session_id")
+        if (thread and not obs.get("parent_thread_id") and obs.get("source_kind") == "cli"
+                and not payload.get("_hook_replay") and not payload.get("_codex_completion_replay")
+                and thread not in self.windows):
+            self.open_codex_window(thread)
         response = await self.client.post("/api/hooks/event", json=payload)
         assert response.status_code == 200, response.text
         return response.json()

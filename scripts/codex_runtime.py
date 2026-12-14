@@ -55,6 +55,7 @@ _paths = _load_tree_module("src/aiteam/hooks/hook_core.py", "aiteam_runtime_hook
 _managed = _load_tree_module("src/aiteam/hooks/managed_paths.py", "aiteam_runtime_managed_paths")
 # The one clock (I11), as the adapter stamps its backups.
 _clock = _load_tree_module("src/aiteam/clock.py", "aiteam_runtime_clock")
+_orca = _load_tree_module("scripts/codex_orca.py", "aiteam_codex_orca").Mirrors(_managed)
 
 RUNTIME_FILES = ("runtime.lock", "api.json", "api.log")
 _BATCH = "MCP helper 与所选配置是一个事务"
@@ -401,6 +402,13 @@ def _restore(root: Path, originals: dict[Path, bytes | None], error: BaseExcepti
             print(note, file=sys.stderr)
 
 
+def _require_direct_config(home: Path, configs: list[Path]) -> None:
+    default = Path(_paths.CODEX_DEFAULT_HOME).expanduser()
+    _orca.require_direct_home(home, default)
+    for config in configs:
+        _orca.require_direct_home(config.absolute().parent, default)
+
+
 def configure(home: Path, configs: list[Path], runtime: Path, url: str) -> dict:
     """Opt in selected existing Codex configurations, preserving unrelated settings.
 
@@ -412,6 +420,7 @@ def configure(home: Path, configs: list[Path], runtime: Path, url: str) -> dict:
     and a failed write puts back what the batch had written.
     """
     home = _absolute(home)
+    _require_direct_config(home, configs)
     root = _pin(home, "Codex home 不存在")
 
     def at(path: Path) -> Path:
@@ -468,7 +477,15 @@ def main() -> int:
         if not 1 <= args.timeout <= 60:
             raise ValueError("timeout 必须为 1..60 秒")
         url = local_url(args.api_url)
-        runtime = directory(args.runtime_dir, args.codex_home, create=args.command in {"ensure", "configure"})
+        home = args.codex_home
+        default = Path(_paths.CODEX_DEFAULT_HOME).expanduser()
+        if args.command == "configure":
+            _require_direct_config(home, args.config_file)
+        elif _orca.managed_path(home) and args.runtime_dir.absolute().is_relative_to(default):
+            # Orca mirrors the default helper command, including its runtime path.
+            # Judge links below the default home just as a default Codex session would.
+            home = default
+        runtime = directory(args.runtime_dir, home, create=args.command in {"ensure", "configure"})
         deadline = time.monotonic() + args.timeout
         with lock(runtime, deadline):
             record = _load(runtime / "api.json")

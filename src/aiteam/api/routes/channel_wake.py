@@ -14,13 +14,17 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends, Query
 
+from aiteam.api import session_presence
 from aiteam.api.deps import get_repository
 from aiteam.api.schemas import APIResponse
+from aiteam.api.wake_push.receipts import receipt
+from aiteam.api.wake_push.specs import delivery_sources
 from aiteam.api.wake_push.status import stage_as_read
 from aiteam.clock import utc_now
+from aiteam.storage.channel_identities import ChannelIdentityStore
 from aiteam.storage.repository import StorageRepository
 from aiteam.storage.wake_push import WakePushStore
-from aiteam.types import RouteSurface, WakeDelivery
+from aiteam.types import HarnessId, RouteSurface, WakeDelivery
 
 router = APIRouter(prefix="/api/channels", tags=["channels"])
 # Sync face of these routes (aiteam.sync.surface): this machine's pushes to its own sessions.
@@ -30,7 +34,7 @@ DELIVERIES_DEFAULT = 50
 DELIVERIES_MAX = 200
 
 
-def _summary(row: WakeDelivery, now) -> dict:
+def _summary(row: WakeDelivery, now, presence: session_presence.Presence | None = None) -> dict:
     return {
         "message_id": row.message_id,
         "message_source": row.message_table,
@@ -50,6 +54,8 @@ def _summary(row: WakeDelivery, now) -> dict:
         "turn_at": row.turn_at,
         "read_at": row.read_at,
         "detail": row.detail,
+        **({"codex_wake": receipt(row, now, presence=presence)}
+           if row.target_harness == HarnessId.CODEX and row.message_source in delivery_sources() else {}),
     }
 
 
@@ -65,4 +71,7 @@ async def list_wake_deliveries(
     rows, total = await WakePushStore(repo.db_url).rows(
         project_id=project_id, message_id=message_id, session_id=session_id, limit=limit)
     now = utc_now()
-    return APIResponse(data={"rows": [_summary(row, now) for row in rows], "total": total})
+    presence = None
+    if message_id and any(row.target_harness == HarnessId.CODEX for row in rows):
+        presence = await session_presence.project(ChannelIdentityStore(repo.db_url), rows[0].project_id, now=now)
+    return APIResponse(data={"rows": [_summary(row, now, presence) for row in rows], "total": total})

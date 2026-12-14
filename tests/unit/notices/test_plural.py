@@ -53,7 +53,11 @@ def test_hook_local_copy_agrees_in_number(catalog_id, variant, extra, one, two):
 
 def test_every_english_count_line_uses_the_plural_form():
     """A new English line with {n} must pick its words with {n?one|other} (or not need them)."""
-    no_agreement_needed = {("channel_mention", "")}  # "({n} new)" reads the same for 1 and 2
+    no_agreement_needed = {
+        ("channel_mention", ""),  # "1 new" / "2 new"
+        ("channel_mention", "multi"),  # "1 total" / "2 total"
+        ("channel_shared_mention", "multi"),  # "1 unread" / "2 unread"
+    }
     for entry in CATALOG.values():
         for variant, texts in entry.variants.items():
             english = texts.user["en"]

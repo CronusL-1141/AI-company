@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import runpy
 import selectors
 import signal
@@ -23,6 +22,8 @@ import psutil
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
+API_FACTORY = "aiteam.api.app:create_app"
+BLOCKING_API_FACTORY = "blocking_tool:create_app"
 # Upper bound on waiting for the isolated API to boot. The wait itself ends as soon as
 # the API is healthy or known not to be coming (its MCP host or its own process
 # exited); the bound only catches a boot that hangs. A busy machine (10 cores shared
@@ -71,15 +72,6 @@ def _wait_for(predicate, timeout: float = 10.0) -> bool:
             return True
         time.sleep(0.1)
     return bool(predicate())
-
-
-def _access_count(log: Path, method: str, path: str, status: int) -> int:
-    # debug.log retains method/path/status, but deliberately removes every query.
-    pattern = re.compile(
-        r'uvicorn\.access INFO \S+ - "' + re.escape(f"{method} {path}")
-        + r' HTTP/[^"\s]+" ' + str(status) + r"$"
-    )
-    return sum(bool(pattern.search(line)) for line in log.read_text().splitlines())
 
 
 def _request(port: int, path: str, *, post: bool = False) -> dict | None:
@@ -173,24 +165,6 @@ def _assert_stdin_is_devnull(identity: ProcessIdentity) -> None:
     assert identity.live() is not None
 
 
-def _has_tcp_peer(identity: ProcessIdentity, port: int, peer_port: int) -> bool:
-    process = identity.live()
-    assert process is not None
-    if sys.platform == "linux":
-        return any(
-            connection.status == psutil.CONN_ESTABLISHED
-            and connection.laddr.port == port and connection.raddr.port == peer_port
-            for connection in process.net_connections(kind="tcp")
-        )
-    lsof = "/usr/sbin/lsof" if sys.platform == "darwin" else "lsof"
-    result = subprocess.run(
-        [lsof, "-nP", "-a", "-p", str(identity.pid), "-iTCP", "-sTCP:ESTABLISHED", "-Fn"],
-        capture_output=True, text=True, timeout=5, check=False,
-    )
-    assert result.returncode in (0, 1), result.stderr
-    return f"n127.0.0.1:{port}->127.0.0.1:{peer_port}" in result.stdout.splitlines()
-
-
 def _initialize_mcp(
     parent: subprocess.Popen, *, mcp: ProcessIdentity | None = None, stderr_log: Path | None = None,
 ) -> None:
@@ -251,7 +225,7 @@ def _read_rpc(process: subprocess.Popen) -> dict:
         return json.loads(process.stdout.readline())
 
 
-def _launch_mcp(port: int, start_path: str) -> None:
+def _launch_mcp(port: int, start_path: str, api_factory: str) -> None:
     from aiteam.mcp import _autostart
 
     isolated = Path.cwd()
@@ -272,7 +246,12 @@ def _launch_mcp(port: int, start_path: str) -> None:
 
         result = _restart_spawn_on_port(_autostart, port)
         assert result["success"], result
-    runpy.run_module("aiteam.mcp.server", run_name="__main__")
+    if api_factory == BLOCKING_API_FACTORY:
+        from blocking_tool import run_stdio
+
+        run_stdio(API_FACTORY, api_factory)
+    else:
+        runpy.run_module("aiteam.mcp.server", run_name="__main__")
 
 
 def _finish_parent(parent: subprocess.Popen, identity: ProcessIdentity | None) -> None:
@@ -292,7 +271,9 @@ def _finish_parent(parent: subprocess.Popen, identity: ProcessIdentity | None) -
 
 
 @contextmanager
-def _isolated_mcp(tmp_path: Path, start_path: str, extra_env: dict[str, str] | None = None):
+def _isolated_mcp(
+    tmp_path: Path, start_path: str, extra_env: dict[str, str] | None = None, *, blocking_tool: bool = False,
+):
     for directory in ("home", "tmp", "data"):
         (tmp_path / directory).mkdir()
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as reservation:
@@ -300,10 +281,14 @@ def _isolated_mcp(tmp_path: Path, start_path: str, extra_env: dict[str, str] | N
         port = reservation.getsockname()[1]
     assert port != 8000
     (tmp_path / "home" / ".aiteam").mkdir(parents=True, exist_ok=True)  # the API never starts without one
+    api_factory = BLOCKING_API_FACTORY if blocking_tool else API_FACTORY
+    pythonpath = [str(ROOT / "src")]
+    if blocking_tool:
+        pythonpath.append(str(ROOT / "tests/fixtures"))
     env = {
         "HOME": str(tmp_path / "home"), "TMPDIR": str(tmp_path / "tmp"),
         "AITEAM_DB_PATH": str(tmp_path / "data" / "aiteam.db"),
-        "PYTHONPATH": str(ROOT / "src"), "PYTHONDONTWRITEBYTECODE": "1",
+        "PYTHONPATH": os.pathsep.join(pythonpath), "PYTHONDONTWRITEBYTECODE": "1",
         "PYTHONNOUSERSITE": "1", "NO_PROXY": "*",
         "PATH": os.environ.get("PATH", os.defpath), "FASTMCP_CHECK_FOR_UPDATES": "off",
         **(extra_env or {}),
@@ -321,7 +306,7 @@ def _isolated_mcp(tmp_path: Path, start_path: str, extra_env: dict[str, str] | N
         assert process.ppid() == parent.pid
         assert process.create_time() >= parent_identity.created_at
         command = process.cmdline()
-        assert command[1:4] == ["-m", "uvicorn", "aiteam.api.app:create_app"]
+        assert command[1:4] == ["-m", "uvicorn", api_factory]
         assert command[command.index("--port") + 1] == str(port)
         api_identity = ProcessIdentity.capture(pid, tmp_path)
         child_env = process.environ()
@@ -347,7 +332,7 @@ def _isolated_mcp(tmp_path: Path, start_path: str, extra_env: dict[str, str] | N
         # already-running executable so birth-time/command checks remain strict.
         with (tmp_path / "mcp-stderr.log").open("wb") as stderr:
             parent = subprocess.Popen(
-                [psutil.Process().exe(), str(Path(__file__).resolve()), str(port), start_path],
+                [psutil.Process().exe(), str(Path(__file__).resolve()), str(port), start_path, api_factory],
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=stderr,
                 cwd=tmp_path, env=env, start_new_session=True,
             )
@@ -407,6 +392,12 @@ def isolated_mcp(request, tmp_path):
         yield runtime
 
 
+def _accept_blocking_peer(listener: socket.socket) -> socket.socket:
+    connection, _ = listener.accept()
+    connection.settimeout(5)
+    return connection
+
+
 @pytest.mark.parametrize("start_path", ["autostart", "restart"])
 def test_api_does_not_inherit_the_launching_session_env(tmp_path, start_path):
     """The MCP host holds a session's inbox token and identity; the API it starts must not.
@@ -460,29 +451,15 @@ def test_api_survives_mcp_exit_and_remains_stoppable(isolated_mcp, exit_mode):
 
 
 @pytest.mark.parametrize("exit_mode", ["eof_waiting", "eof_buffered", "cancel_then_eof"])
-def test_waiting_stdio_request_releases_on_cancel_or_eof(tmp_path, exit_mode):
-    with _isolated_mcp(tmp_path, "autostart") as runtime:
-        process, identity, api_identity, port, _ = runtime
-        _send_rpc(process, {"jsonrpc": "2.0", "method": "notifications/initialized"})
-        debug_log = tmp_path / "home/.aiteam/debug.log"
-        inbox_path = "/api/channels/team%3Alifecycle/inbox"
-        inbox_before = _access_count(debug_log, "GET", inbox_path, 200)
-        _send_rpc(process, {
-            "jsonrpc": "2.0", "id": 2, "method": "tools/call",
-            "params": {"name": "channel_wait", "arguments": {
-                "channel": "team:lifecycle", "reader": "receiver", "sender": "peer",
-                "project_id": "lifecycle-project", "since": "2026-01-01T00:00:00Z",
-                "timeout_seconds": 45,
-            }},
-        })
-        assert _wait_for(lambda: _access_count(debug_log, "GET", inbox_path, 200) == inbox_before + 1), (
-            debug_log.read_text()
-        )
+def test_waiting_stdio_request_releases_on_cancel_or_eof(blocking_mcp, exit_mode):
+    (process, identity, api_identity, port, _), listener = blocking_mcp
+    _send_rpc(process, {"jsonrpc": "2.0", "method": "notifications/initialized"})
+    _send_rpc(process, {
+        "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+        "params": {"name": "test_block_until_released", "arguments": {"port": listener.getsockname()[1]}},
+    })
+    with _accept_blocking_peer(listener) as blocked:
         assert identity.live() is not None
-        handshake = re.search(r'127\.0\.0\.1:(\d+) - "WebSocket /ws/events"', debug_log.read_text())
-        assert handshake is not None
-        peer_port = int(handshake.group(1))
-        assert _has_tcp_peer(api_identity, port, peer_port)
         if exit_mode == "cancel_then_eof":
             _send_rpc(process, {
                 "jsonrpc": "2.0", "method": "notifications/cancelled",
@@ -491,7 +468,7 @@ def test_waiting_stdio_request_releases_on_cancel_or_eof(tmp_path, exit_mode):
             cancelled = _read_rpc(process)
             assert cancelled["id"] == 2 and "cancelled" in cancelled["error"]["message"]
             assert identity.live() is not None
-            assert _wait_for(lambda: not _has_tcp_peer(api_identity, port, peer_port), 3)
+            assert blocked.recv(1) == b""
             _send_rpc(process, {
                 "jsonrpc": "2.0", "id": 3, "method": "tools/call",
                 "params": {"name": "channel_unread", "arguments": {
@@ -506,7 +483,7 @@ def test_waiting_stdio_request_releases_on_cancel_or_eof(tmp_path, exit_mode):
         process.stdin.close()
         assert process.wait(timeout=5) == 0
         assert identity.live() is None
-        assert _wait_for(lambda: not _has_tcp_peer(api_identity, port, peer_port), 3)
+        assert blocked.recv(1) == b""
         assert api_identity.live() is not None and _request(port, "/api/health")["status"] == "ok"
         print(json.dumps({"case": exit_mode, "mcp_pid": process.pid, "returncode": process.returncode,
                           "exit_seconds": round(time.monotonic() - started, 3)}))
@@ -638,4 +615,4 @@ def test_parent_recheck_failure_still_waits_and_stops_verified_api(tmp_path, mon
 if __name__ == "__main__":
     # EOF before the parent validates this process must not leave an API behind.
     if sys.stdin.buffer.readline() == b"START\n":
-        _launch_mcp(int(sys.argv[1]), sys.argv[2])
+        _launch_mcp(int(sys.argv[1]), sys.argv[2], sys.argv[3])

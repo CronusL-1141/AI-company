@@ -19,7 +19,7 @@ from aiteam.api.routes import channel_wake
 from aiteam.api.routes import notices as notices_route
 from aiteam.api.routes import settings as settings_route
 from aiteam.api.wake_push import addressing, entry, registry, switches
-from aiteam.api.wake_push.entry import SOURCE_CHECKS, WakeOrigin, wake_on_message
+from aiteam.api.wake_push.entry import WakeOrigin, wake_on_message
 from aiteam.api.wake_push.transport import TransportResult
 from aiteam.clock import utc_now
 from aiteam.services.notices.detectors import DetectContext
@@ -99,7 +99,6 @@ async def test_both_switches_off_leave_no_trace(wake, monkeypatch):
     await wake.send_as("codex", thread, [cc_name])
     await wake.send_as("cc", cc, [codex_name])
     await wake.read_as("cc", cc)
-    await wake.start_wait("codex", thread)
     await wake.prompt(cc)
     await wake.settled()
     assert wake.rows() == [] and wake.bindings() == [] and addressed == []
@@ -176,6 +175,7 @@ async def test_a_sole_holder_is_pushed_and_the_row_says_so(wake, transports):
     assert target.config_dir.resolve() == wake.config.resolve()  # where its live record is
     assert (push.channel, push.unread, push.from_host, push.from_session, push.source) == (
         "team:wake", 1, WakeSender.CODEX, "", WakeSource.CHANNEL)
+    assert (push.mention, push.sender, push.content) == (cc_name, "peer", "hi")
     by_message = await wake.get("/api/channels/wake-deliveries", message_id=message_id)
     by_session = await wake.get("/api/channels/wake-deliveries", session_id=cc)
     assert by_message["total"] == by_session["total"] == 1
@@ -248,7 +248,6 @@ async def test_only_a_stored_send_takes_the_conversation_over(wake):
     await wake._tool("cc", "PostToolUse", cc, "channel_send", arguments, call)  # no answer: nothing stored
     await wake.read_as("cc", cc)
     await wake.read_as("cc", cc, tool="channel_read_ack", reader="leader-cc")
-    await wake.start_wait("cc", cc)
     assert [row["sent_at"] for row in wake.bindings()] == [None]
     await wake.send_as("cc", cc, [])
     (binding,) = wake.bindings()
@@ -266,25 +265,25 @@ async def test_a_refused_send_takes_nothing_over_from_the_one_before_it(wake):
     assert sent[first] is not None and sent.get(second) is None
 
 
-async def test_a_wait_and_an_acknowledgement_count_where_the_tool_looked(wake):
-    """A session of this project waiting on, then clearing, another project's channel."""
+async def test_an_acknowledgement_counts_in_the_project_where_the_tool_looked(wake, transports):
+    """A session of this project acknowledges another project's channel."""
     cc, cc_name, thread, _ = await _pair(wake)
+    transports[CC].result = TransportResult(WakeStage.WRITTEN, target_idle=True)
     other = (await wake.repo.create_project(name="other", root_path=str(wake.tmp_path / "other"))).id
-    await wake.start_wait("cc", cc, project_id=other)
-    assert [(row["project_id"], row["wait_until"] is not None) for row in wake.bindings()] == [(other, True)]
     await wake.send_as("codex", thread, [cc_name])
-    assert wake.outcome(cc_name)[:2] == ("written", "")  # a wait over there holds nothing here
+    assert wake.outcome(cc_name)[:2] == ("written", "")
     await wake.read_as("cc", cc, tool="channel_read_ack", reader=cc_name, project_id=other)
-    await wake.send_as("codex", thread, [cc_name])
-    assert wake.outcome(cc_name)[1] == "awaiting_read"  # clearing over there is no read here
+    assert [(row["project_id"], row["read_at"] is not None) for row in wake.bindings() if row["session_id"] == cc] == [
+        (other, True),
+    ]
+    assert wake.rows()[0]["read_at"] is None  # clearing over there is no read here
     failed = {"success": False, "error": "HTTP 503: Service Unavailable"}
     await wake._tool("cc", "PostToolUse", cc, "channel_read", {"channel": "team:wake"}, wake.next_call(),
                      answer=failed)
-    await wake.send_as("codex", thread, [cc_name])
-    assert wake.outcome(cc_name)[1] == "awaiting_read"  # a failed read reads nothing
+    assert wake.rows()[0]["read_at"] is None
     await wake.read_as("cc", cc)  # channel_read takes no project: a read in every project
-    await wake.send_as("codex", thread, [cc_name])
-    assert [row["stage"] for row in wake.rows()] == ["read_confirmed", "skipped", "skipped", "written"]
+    (row,) = wake.rows()
+    assert row["stage"] == "written" and row["read_at"] is not None
 
 
 @pytest.mark.parametrize(("host", "refused", "reads"), [
@@ -293,8 +292,9 @@ async def test_a_wait_and_an_acknowledgement_count_where_the_tool_looked(wake):
     ("cc", [{"type": "text", "text": "Error: Input validation error"}], False),  # a text that is no API answer
     ("cc", [], True),  # no result reached the hook: nothing known, the completion counts
 ], ids=["codex-mcp-error", "cc-error-text", "cc-no-result"])
-async def test_a_read_the_mcp_layer_refused_reads_nothing(wake, host, refused, reads):
+async def test_a_read_the_mcp_layer_refused_reads_nothing(wake, transports, host, refused, reads):
     cc, cc_name, thread, codex_name = await _pair(wake)
+    transports[CC].result = TransportResult(WakeStage.WRITTEN, target_idle=True)
     reader, sender, name = (thread, cc, codex_name) if host == "codex" else (cc, thread, cc_name)
     await wake.send_as("cc" if host == "codex" else "codex", sender, [name])
     call = wake.next_call()
@@ -302,70 +302,54 @@ async def test_a_read_the_mcp_layer_refused_reads_nothing(wake, host, refused, r
     observe = wake.cc if host == "cc" else wake.codex
     await observe("PostToolUse", reader, tool_name=(CC_TOOLS if host == "cc" else CODEX_TOOLS) + "channel_read",
                   tool_input={"channel": "team:wake"}, tool_use_id=call, tool_response=refused)
-    assert [row["stage"] for row in wake.rows()] == ["read_confirmed" if reads else "written"]
+    (row,) = wake.rows()
+    assert (row["stage"], row["read_at"] is not None) == ("written", reads)
 
 
-async def test_a_message_without_project_and_a_source_check(wake, transports):
-    """The LAN caller's interface: its own origin, the peer table, and its check before the transport."""
-    cc, cc_name, _, _ = await _pair(wake)
+async def test_a_lan_message_without_project_is_skipped(wake, transports):
+    _, cc_name, _, _ = await _pair(wake)
     lan = WakeOrigin(source=WakeSource.LAN, sender=WakeSender.LAN)
     wake_on_message(wake.repo, ChannelMessage(channel="team:wake", sender="peer", content="x",
                                               mentions=[cc_name], project_id=None), lan)
     await wake.settled()
     assert [(row["message_source"], row["reason"]) for row in wake.rows()] == [("peer", "no_project")]
 
-    async def revoked(target, push):
-        return "peer_revoked"
-
-    SOURCE_CHECKS[WakeSource.LAN] = revoked
-    try:
-        stored = await wake.repo.create_channel_message(channel="team:wake", sender="peer", content="x",
-                                                        mentions=[cc_name], project_id=wake.project_id)
-        wake_on_message(wake.repo, stored, lan)
-        await wake.settled()
-    finally:
-        SOURCE_CHECKS.pop(WakeSource.LAN)
-    assert wake.rows()[-1]["stage"] == "skipped" and wake.rows()[-1]["reason"] == "peer_revoked"
     assert transports[CC].delivered == []
 
 
-# -- merging and the fan-out cap ---------------------------------------------------------
+# -- local delivery policy --------------------------------------------------------------
 
 
-async def test_pushed_and_unread_waits_for_a_read_or_thirty_minutes(wake, monkeypatch):
-    cc, cc_name, thread, _ = await _pair(wake)
-    await wake.send_as("codex", thread, [cc_name])
-    await wake.send_as("codex", thread, [cc_name])
-    assert wake.outcome(cc_name)[:2] == ("skipped", "awaiting_read")
-    await wake.read_as("cc", cc)
-    await wake.send_as("codex", thread, [cc_name])
-    assert wake.outcome(cc_name)[0] == "written"
-    await wake.send_as("codex", thread, [cc_name])
-    assert wake.outcome(cc_name)[1] == "awaiting_read"
-    _later(monkeypatch, entry, 31)
-    await wake.send_as("codex", thread, [cc_name])
-    assert wake.outcome(cc_name)[0] == "written"
+async def test_local_messages_reach_the_same_cc_session_without_a_read(wake, transports):
+    _, cc_name, thread, _ = await _pair(wake)
+    messages = [await wake.send_as("codex", thread, [cc_name]) for _ in range(5)]
+    assert [(row["message_id"], row["stage"]) for row in wake.rows()] == [
+        (message_id, "written") for message_id in messages
+    ]
+    assert len(transports[CC].delivered) == 5
 
 
-async def test_a_wait_in_flight_holds_pushes_until_it_ends(wake, monkeypatch):
-    cc, cc_name, thread, _ = await _pair(wake)
-    await wake.start_wait("cc", cc, timeout_seconds=45, io_timeout_seconds=10)
-    await wake.send_as("codex", thread, [cc_name])
-    assert wake.outcome(cc_name)[1] == "wait_in_flight"
-    await wake.touch(cc)  # any later event of the session ends it
-    assert [row["wait_until"] for row in wake.bindings() if row["session_id"] == cc] == [None]
-    await wake.send_as("codex", thread, [cc_name])
-    assert wake.outcome(cc_name)[0] == "written"
+async def test_a_legacy_wait_binding_does_not_block_local_delivery(wake, transports):
+    # Given a database with a still-future deadline from the retired wait tool.
+    cc, name, thread, _ = await _pair(wake)
+    wake.seed_legacy_wait(cc, CC)
+    (saved,) = wake.bindings()
 
-    started = utc_now()
-    await wake.start_wait("cc", cc, timeout_seconds="soon")  # unreadable: the fallback window
-    (until,) = [row["wait_until"] for row in wake.bindings() if row["session_id"] == cc]
-    assert until is not None and str(started + timedelta(minutes=9)) < until < str(started + timedelta(minutes=11))
+    # When a local session mentions the holder on the same channel.
+    message_id = await wake.send_as("codex", thread, [name])
+
+    # Then the transport writes the mention and the delivery is visible on a new request.
+    deliveries = await wake.get("/api/channels/wake-deliveries", message_id=message_id)
+    assert [(row["stage"], row["reason"]) for row in deliveries["rows"]] == [("written", "")]
+    assert wake.delivered_to(CC) == [cc]
+    await wake.prompt(cc)
+    assert wake.outcome(name)[:2] == ("delivered", "")
+    assert [row for row in wake.bindings() if row["session_id"] == cc] == [saved]
 
 
-async def test_a_session_has_no_attempt_budget_and_a_message_reaches_four(wake, transports):
+async def test_local_push_has_no_attempt_budget_or_fanout_cap(wake, transports):
     """Eight mentions of one session on eight channels in a row, each attempt failing: all reach the transport."""
-    cc, cc_name, thread, _ = await _pair(wake)
+    _, cc_name, thread, _ = await _pair(wake)
     transports[CC].result = TransportResult(WakeStage.FAILED, WakeReason.TIMEOUT, detail="no answer in 15 s")
     for index in range(8):
         await wake.send_as("codex", thread, [cc_name], channel=f"team:burst{index}")
@@ -376,22 +360,18 @@ async def test_a_session_has_no_attempt_budget_and_a_message_reaches_four(wake, 
     transports[CC].result = TransportResult(WakeStage.WRITTEN)
     names = [await wake.cc_session(cc_session(f"f{index}0{index}")) for index in range(5)]
     await wake.send_as("codex", thread, names, channel="team:fanout")
-    fanout = [row["reason"] for row in wake.rows() if row["channel"] == "team:fanout"]
-    assert sorted(fanout) == ["", "", "", "", "fanout_cap"]
+    fanout = [(row["mention"], row["stage"]) for row in wake.rows() if row["channel"] == "team:fanout"]
+    assert fanout == [(name, "written") for name in names]
+    assert len(transports[CC].delivered) == 13
 
 
-async def test_a_codex_thread_has_one_push_in_flight_until_it_turns(wake, transports):
-    cc, _, thread, codex_name = await _pair(wake)
-    await wake.send_as("cc", cc, [codex_name], channel="team:one")
-    await wake.send_as("cc", cc, [codex_name], channel="team:one")  # judged before awaiting_read
-    await wake.send_as("cc", cc, [codex_name], channel="team:two")
-    assert [row["reason"] for row in wake.rows()] == ["", "thread_pending", "thread_pending"]
-    await wake.prompt(thread, host="codex")
-    first = wake.rows()[0]
-    assert first["stage"] == "observed_turn" and first["turn_at"] is not None
-    await wake.send_as("cc", cc, [codex_name], channel="team:three")
-    assert wake.outcome(codex_name)[0] == "written"
-    assert transports[CODEX].delivered[0][1].from_session == cc  # the display number's source
+async def test_local_messages_reach_the_same_codex_thread_before_it_turns(wake, transports):
+    cc, _, _, codex_name = await _pair(wake)
+    channels = ["team:one", "team:one", "team:two", "team:two", "team:one"]
+    for channel in channels:
+        await wake.send_as("cc", cc, [codex_name], channel=channel)
+    assert [row["stage"] for row in wake.rows()] == ["written"] * len(channels)
+    assert [push.channel for _, push in transports[CODEX].delivered] == channels
 
 
 async def test_a_switch_turned_off_after_the_decision_stops_the_transport(wake, transports):
@@ -410,33 +390,34 @@ async def test_a_switch_turned_off_after_the_decision_stops_the_transport(wake, 
 # -- the ledger, health and diagnostics ---------------------------------------------------
 
 
-async def test_reads_and_turns_complete_the_rows_and_unknown_is_computed(wake, monkeypatch):
+async def test_local_read_stamps_the_row_and_a_timely_turn_marks_delivery(wake, monkeypatch, transports):
     cc, cc_name, thread, _ = await _pair(wake)
+    transports[CC].result = TransportResult(WakeStage.WRITTEN, target_idle=True)
     await wake.send_as("codex", thread, [cc_name], channel="team:read")
     await wake.send_as("codex", thread, [cc_name], channel="team:turn")
-    await wake.send_as("codex", thread, [cc_name], channel="team:quiet")
     await wake.read_as("cc", cc, "team:read")
-    stages = {row["channel"]: row["stage"] for row in wake.rows()}
-    assert stages["team:read"] == "read_confirmed"
+    rows = {row["channel"]: row for row in wake.rows()}
+    assert rows["team:read"]["stage"] == "written" and rows["team:read"]["read_at"] is not None
+    assert rows["team:turn"]["read_at"] is None
+
     await wake.prompt(cc)
-    stages = {row["channel"]: (row["stage"], row["turn_at"] is not None) for row in wake.rows()}
-    assert stages["team:turn"] == ("observed_turn", True) and stages["team:quiet"] == ("observed_turn", True)
-    assert stages["team:read"] == ("read_confirmed", True)
+    assert all(row["stage"] == "delivered" and row["turn_at"] is not None for row in wake.rows())
+    assert await wake.repo.get_channel_cursor(cc_name, "team:turn", wake.project_id) is not None
 
     _later(monkeypatch, channel_wake, 31)
     rows = (await wake.get("/api/channels/wake-deliveries", session_id=cc))["rows"]
-    assert {row["stage"] for row in rows} == {"read_confirmed", "observed_turn"}
+    assert {row["stage"] for row in rows} == {"delivered"}
 
 
-async def test_a_late_turn_is_news_and_not_unknown(wake, monkeypatch):
-    """A turn two minutes after the write (a long turn, a held message let through) is no observed_turn,
-    but it is evidence: the row does not read as unknown, nor count toward degraded."""
+async def test_a_late_idle_turn_leaves_the_message_unread(wake, monkeypatch, transports):
     cc, cc_name, thread, _ = await _pair(wake)
+    transports[CC].result = TransportResult(WakeStage.WRITTEN, target_idle=True)
     await wake.send_as("codex", thread, [cc_name])
-    _later(monkeypatch, notices_route, 2)
+    _later(monkeypatch, notices_route, 61 / 60)
     await wake.prompt(cc)
     (row,) = wake.rows()
     assert row["stage"] == "written" and row["turn_at"] is not None
+    assert await wake.repo.get_channel_cursor(cc_name, "team:wake", wake.project_id) is None
     _later(monkeypatch, channel_wake, 31)
     _later(monkeypatch, settings_route, 31)
     (shown,) = (await wake.get("/api/channels/wake-deliveries", session_id=cc))["rows"]
@@ -444,9 +425,10 @@ async def test_a_late_turn_is_news_and_not_unknown(wake, monkeypatch):
     assert (await _status(wake))["claude-code"]["stages_24h"] == {"written": 1}
 
 
-async def test_five_unanswered_writes_degrade_a_host_until_a_push_shows_an_effect(wake, monkeypatch):
-    """A young write after them neither ends the degradation nor starts another: one E38 for it."""
+async def test_five_unanswered_idle_writes_degrade_until_a_timely_turn(wake, monkeypatch, transports):
+    """A young write neither ends the degradation nor starts another E38."""
     cc, cc_name, thread, _ = await _pair(wake)
+    transports[CC].result = TransportResult(WakeStage.WRITTEN, target_idle=True)
     for index in range(5):
         await wake.send_as("codex", thread, [cc_name], channel=f"team:h{index}")
     assert (await _status(wake))["claude-code"]["health"] == "idle"
@@ -455,10 +437,11 @@ async def test_five_unanswered_writes_degrade_a_host_until_a_push_shows_an_effec
         findings = await WakePushDetector().detect(_context(wake, cc, utc_now() + timedelta(minutes=minutes)))
         return [finding.key for finding in findings if finding.catalog_id == "wake_push_degraded"]
 
-    _later(monkeypatch, settings_route, 31)
+    _later(monkeypatch, settings_route, 2)
     hosts = await _status(wake)
-    assert hosts["claude-code"]["health"] == "degraded" and hosts["claude-code"]["stages_24h"] == {"unknown": 5}
-    run = await degraded_keys(31)
+    assert hosts["claude-code"]["health"] == "degraded"
+    assert hosts["claude-code"]["stages_24h"] == {"written": 5}
+    run = await degraded_keys(2)
     assert len(run) == 1 and run[0].startswith("wake_push_degraded:claude-code:")
 
     _later(monkeypatch, entry, 31)  # a sixth push, written 31 minutes later
@@ -469,23 +452,33 @@ async def test_five_unanswered_writes_degrade_a_host_until_a_push_shows_an_effec
     assert (await _status(wake))["claude-code"]["health"] == "degraded"
     assert await degraded_keys(62) == run
 
-    await wake.read_as("cc", cc, "team:h4")  # the newest of the run is read: an effect
-    _later(monkeypatch, settings_route, 31)
+    _later(monkeypatch, entry, 62)
+    _later(monkeypatch, notices_route, 62)
+    await wake.send_as("codex", thread, [cc_name], channel="team:h6")
+    await wake.prompt(cc)
     assert (await _status(wake))["claude-code"]["health"] == "ok"
-    assert await degraded_keys(31) == []
+    assert await degraded_keys(62) == []
 
 
-async def test_an_effect_ends_the_degradation_of_every_push_written_before_it(wake, monkeypatch):
-    """The oldest of six unanswered pushes is read at last: the effect is seen now, so the five
-    written after that push, but before the read, no longer count."""
-    cc, cc_name, thread, _ = await _pair(wake)
+async def test_an_old_busy_delivery_ends_degradation_when_its_turn_is_seen(wake, monkeypatch, transports):
+    _, cc_name, thread, _ = await _pair(wake)
+    busy = cc_session("1337")
+    busy_name = await wake.cc_session(busy)
+    transports[CC].result = TransportResult(WakeStage.WRITTEN, target_idle=False)
+    await wake.send_as("codex", thread, [busy_name], channel="team:busy")
+    _later(monkeypatch, settings_route, 31)
+    state = (await _status(wake))["claude-code"]
+    assert state["health"] == "idle" and state["stages_24h"] == {"written": 1}
+
+    transports[CC].result = TransportResult(WakeStage.WRITTEN, target_idle=True)
     for index in range(6):
         await wake.send_as("codex", thread, [cc_name], channel=f"team:h{index}")
-    _later(monkeypatch, settings_route, 31)
     assert (await _status(wake))["claude-code"]["health"] == "degraded"
-    await wake.read_as("cc", cc, "team:h0")
+    _later(monkeypatch, notices_route, 31)
+    await wake.prompt(busy)
+    assert wake.outcome(busy_name)[0] == "delivered"
     assert (await _status(wake))["claude-code"]["health"] == "ok"
-    findings = await WakePushDetector().detect(_context(wake, cc, utc_now() + timedelta(minutes=31)))
+    findings = await WakePushDetector().detect(_context(wake, busy, utc_now() + timedelta(minutes=31)))
     assert [finding for finding in findings if finding.catalog_id == "wake_push_degraded"] == []
 
 
@@ -523,8 +516,8 @@ async def test_a_row_from_an_unknown_source_reads_as_other(wake):
 
 
 @pytest.mark.parametrize("senders", [48], ids=["48-at-once"])
-async def test_concurrent_mentions_attempt_a_session_once(wake, senders):
-    """48 stored mentions of one session start their pushes together: exactly one is attempted.
+async def test_concurrent_local_mentions_each_reach_the_session_once(wake, transports, senders):
+    """48 stored mentions of one session start their pushes together.
 
     The messages are stored first and their pushes started back to back, the way a burst
     of sends lands: through the route one by one, each request's own work would space
@@ -538,6 +531,7 @@ async def test_concurrent_mentions_attempt_a_session_once(wake, senders):
     for message in messages:
         wake_on_message(wake.repo, message, origin)
     await wake.settled()
-    stages = [row["stage"] for row in wake.rows()]
-    assert len(stages) == senders and stages.count("written") == 1
-    assert stages.count("skipped") == senders - 1
+    rows = wake.rows()
+    assert len(rows) == senders
+    assert {row["message_id"] for row in rows if row["stage"] == "written"} == {msg.id for msg in messages}
+    assert len(transports[CC].delivered) == senders

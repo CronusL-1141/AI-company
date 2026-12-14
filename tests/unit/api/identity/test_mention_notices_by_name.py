@@ -80,6 +80,63 @@ def clear_call(reader: str) -> str:
     return f'reader="{reader}"'
 
 
+@pytest.mark.parametrize(("host", "language", "assistant"), [
+    ("cc", "zh", "Claude"), ("codex", "en", "Codex"),
+], ids=["cc-zh", "codex-en"])
+@pytest.mark.parametrize("shared", [False, True], ids=["own-name", "shared-name"])
+async def test_prompt_summarizes_unread_mentions_across_channels(api, monkeypatch, host, language, assistant, shared):
+    # Given a named session and two unread mentions in each of two channels, with
+    # the latest mention back in the channel that got the first message.
+    from aiteam.api.routes import channels
+
+    monkeypatch.setattr(channels, "wake_on_message", lambda *_: None)
+    if host == "cc":
+        session = await cc_main(api, "a101", name="pe2-review")
+    else:
+        session = await codex_session(api, "a101", name="pe2-review")
+    shared_name = f"leader-{host}"
+    recipient = shared_name if shared else "pe2-review"
+    for channel, sender in [
+        ("team:z", "first"), ("team:a", "second"), ("team:a", "third"), ("team:z", "codex-ai-team-os-627e"),
+    ]:
+        sent = await api.client.post(f"/api/channels/{channel}/messages", json={
+            "sender": sender, "content": "please look", "mentions": [recipient], "project_id": api.project_id,
+        })
+        assert sent.status_code == 201, sent.text
+
+    # When the session's prompt asks for its notices in the host language.
+    response = await api.client.post("/api/notices/pending", json={
+        "host": host, "event": "UserPromptSubmit", "session_id": session, "cwd": str(api.root),
+        "reader": shared_name, "facts": {"entrypoint": "cli", "fallback_language": language},
+    })
+    assert response.status_code == 200, response.text
+    told = response.json()
+
+    # Then the first line accounts for every unread channel, and uses the latest
+    # sender and channel together. The shared-name line gives counts only.
+    if shared:
+        expected = {
+            "zh": f"共享名 {shared_name} 在 2 个频道有点名未读（共 4 条，最新在 team:z），不一定是给本会话的",
+            "en": f"Shared name {shared_name} has 4 unread in 2 channels (latest in team:z), "
+                  "may be for another session",
+        }
+        assert "codex-ai-team-os-627e" not in told["model_text"]
+        assert "channel_read_ack(" not in told["model_text"]
+        assert 'channel="team:a" count=2' in told["model_text"]
+        assert 'channel="team:z" count=2' in told["model_text"]
+    else:
+        expected = {
+            "zh": f"2 个频道有人点名你（共 4 条，最新是 codex-ai-team-os-627e 在 team:z），已交给 {assistant} 处理",
+            "en": "You were mentioned in 2 channels (4 total, latest by codex-ai-team-os-627e in team:z), "
+                  f"passed to {assistant}",
+        }
+        for channel in ("team:z", "team:a"):
+            assert f'channel_read_ack(channel="{channel}", reader="pe2-review"' in told["model_text"]
+        assert "last_read_at=<created_at of the last message you read>" in told["model_text"]
+    assert told["user_text"] == "[AI Team OS] " + expected[language]
+    assert not channel_framing(told["model_text"]), told["model_text"]
+
+
 # ================================================================ own names
 
 

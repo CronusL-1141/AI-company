@@ -7,6 +7,8 @@ import io
 import json
 import os
 import re
+import runpy
+import shutil
 import subprocess
 import sys
 import threading
@@ -55,6 +57,14 @@ def use_home(monkeypatch, path) -> None:
     """Make ``path`` this test's home folder on every platform (``home_env`` through ``monkeypatch``)."""
     for name, value in home_env(path).items():
         monkeypatch.setenv(name, value)
+
+
+def copy_codex_adapter_scripts(source: Path, target: Path) -> None:
+    """Use the adapter's script inventory for temporary source trees."""
+    scripts = runpy.run_path(str(source / "scripts/codex_adapter.py"))["ADAPTER_SCRIPTS"]
+    (target / "scripts").mkdir()
+    for relative in scripts:
+        shutil.copy2(source / relative, target / relative)
 
 
 def host_stdin(text: str) -> io.TextIOWrapper:

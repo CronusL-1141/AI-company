@@ -1,43 +1,42 @@
-"""The wake push entry (docs/wake-layer-relocation-design.md sections 5.1, 6).
+"""The wake push entry (docs/wake-native-local-design.md sections 3.5, 3.8).
 
 ``wake_on_message`` is called once a message is stored: today only by
 send_channel_message (machine check I26, item 1); the LAN peer delivery will be
 the second caller, with its own ``WakeOrigin``. Its first statement reads the
 cached switches: with no host live it returns, no registry read, no query, no row.
 Otherwise it starts one background job for the message (aiteam.single_flight:
-strong references, an end, drained at shutdown) and returns; the sender never
-learns what came of it.
+strong references, an end, drained at shutdown). The caller can see why
+mentions were skipped without waiting for a transport or changing the job.
 
-The job, per mention (deduplicated by what it names): the message's project
-(``no_project``), addressing (aiteam.api.wake_push.addressing), whether the
-target can be reached at all (the transport's ``unreachable``), whether anything
-is left unread for the mentioned name on the channel (``already_read``); then,
-under one process lock, merging and the fan-out cap (aiteam.api.wake_push.policy) and
-the reservation of the row (``attempted``). Outside the lock, each reserved row
-reads the switch again (``switched_off``) and asks the source's own check, if its
-caller registered one (``SOURCE_CHECKS``), before the transport is called once:
-no retry, no second path. One ledger row per mention of a message.
+The source spec supplies the unread and holdback rules. The job addresses each
+distinct mention, checks whether its target can be reached and has unread mail,
+and reserves its ledger row under one process lock with any applicable LAN
+holdbacks. A direct delivery checks reachability once for all mentions that
+address the same session in the message.
+Outside the lock, each push checks the switch and any required source check,
+tries the transport once, and records the result on all of its reserved rows.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Awaitable, Callable, Mapping
-from dataclasses import dataclass
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from functools import partial
+from weakref import WeakValueDictionary
 
 from starlette.requests import Request
 
 from aiteam.api import session_presence
-from aiteam.api.channel_identity import Address, address_of
+from aiteam.api.channel_identity import Address, address_of, project_presence
 from aiteam.api.wake_push import addressing, policy
 from aiteam.api.wake_push.registry import TRANSPORTS
-from aiteam.api.wake_push.specs import spec_for
+from aiteam.api.wake_push.specs import SourceSpec, spec_for
 from aiteam.api.wake_push.switches import live, live_for
 from aiteam.api.wake_push.transport import Push, Target, TransportResult
-from aiteam.clock import utc_now
+from aiteam.clock import ensure_utc, utc_now
 from aiteam.single_flight import KeyedSingleFlight
 from aiteam.storage.channel_identities import ChannelIdentityStore
 from aiteam.storage.repository import StorageRepository
@@ -73,7 +72,7 @@ class WakeOrigin:
 
     source: WakeSource
     sender: WakeSender
-    from_session: str = ""  # the sending Claude Code session's id (the template's display number only)
+    from_session: str = ""  # the sending Claude Code session from the host header
 
     @classmethod
     def of_channel_request(cls, request: Request) -> WakeOrigin:
@@ -100,6 +99,16 @@ class _Jobs:
 
 
 _jobs: _Jobs | None = None
+_settlement_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
+
+
+def settlement_lock(session_id: str) -> asyncio.Lock:
+    """Order a target's transport result commit and turn observation on the API loop."""
+    lock = _settlement_locks.get(session_id)
+    if lock is None:
+        lock = asyncio.Lock()
+        _settlement_locks[session_id] = lock
+    return lock
 
 
 def start() -> None:
@@ -116,21 +125,40 @@ async def drain(timeout: float | None = None) -> None:
         await jobs.flights.drain(timeout)
 
 
-def wake_on_message(repo: StorageRepository, message: ChannelMessage, origin: WakeOrigin) -> None:
+@dataclass
+class WakeReceipt:
+    """Decisions made before transport, shared only within one send on the API loop."""
+
+    skipped: list[tuple[str, str]] = field(default_factory=list)
+    has_codex_target: bool = False
+    scheduled: bool = False
+    ready: asyncio.Event = field(default_factory=asyncio.Event)
+
+
+def wake_on_message(repo: StorageRepository, message: ChannelMessage, origin: WakeOrigin) -> WakeReceipt | None:
     """Push the mentions of a stored message to the sessions they name, in the background."""
     if not live():
         return
     if not message.mentions or _jobs is None:
         return
     key = ("wake_push", f"{origin.source.value}:{message.id}")
-    _jobs.flights.submit(key, partial(_push, _jobs, repo, message, origin))
+    receipt = WakeReceipt()
+    _jobs.flights.submit(key, partial(_push, _jobs, repo, message, origin, receipt))
+    return receipt
 
 
-@dataclass
-class _Reserved:
+@dataclass(frozen=True)
+class _Candidate:
+    mention: Address
+    target: Target
     row: WakeDelivery
+
+
+@dataclass(frozen=True)
+class _Reserved:
     target: Target
     push: Push
+    row_ids: list[str]
 
 
 @dataclass
@@ -139,101 +167,176 @@ class _Decision:
 
     jobs: _Jobs
     store: WakePushStore
+    repo: StorageRepository
     identities: ChannelIdentityStore
     presence: session_presence.Presence | None
-    unread: _Unread
     message: ChannelMessage
     origin: WakeOrigin
+    spec: SourceSpec
     hosts: frozenset[HarnessId]
     now: datetime
+    receipt: WakeReceipt
 
-    async def of(self, mention: Address, targets_so_far: int) -> _Reserved | None:
-        """Record why the mention is not pushed and return None, or reserve it and return the push."""
-        message, store = self.message, self.store
+    async def address(self, mention: Address) -> _Candidate | None:
+        """Find the mention's target, recording the reason if it cannot be addressed."""
+        message = self.message
         row = WakeDelivery(
             message_id=message.id, message_source=WAKE_MESSAGE_TABLE[self.origin.source],
             project_id=message.project_id or "", channel=message.channel, mention=mention.mention,
             kind=mention.kind, sender=self.origin.sender.value, stage=WakeStage.SKIPPED, decided_at=self.now,
         )
         if self.presence is None:
-            await store.record(row.model_copy(update={"reason": WakeReason.NO_PROJECT}))
+            await self._skip(row, WakeReason.NO_PROJECT)
             return None
         addressed = await addressing.address(
-            self.identities, store, self.presence, project_id=row.project_id, channel=message.channel,
-            mention=mention, sender=self.origin.sender, spec=spec_for(self.origin.source),
+            self.identities, self.store, self.presence, project_id=row.project_id, channel=message.channel,
+            mention=mention, sender=self.origin.sender, spec=self.spec,
             live=self.hosts, now=self.now)
         if addressed is None:
             return None
         if addressed.target is None:
-            await store.record(row.model_copy(update={"reason": addressed.reason}))
+            await self._skip(row, addressed.reason)
             return None
         target = addressed.target
+        if target.receipt_id:
+            self.receipt.has_codex_target = True
         row = row.model_copy(update={"target_harness": target.harness.value, "target_session_id": target.session_id,
                                      "level": addressed.level.value})
-        reason = await _unreachable(target)
-        count = 0 if reason else await self.unread.of(mention.name, message.channel)
-        reason = reason or (WakeReason.ALREADY_READ if count == 0 else None)
-        if reason:
-            await store.record(row.model_copy(update={"reason": reason}))
+        return _Candidate(mention, target, row)
+
+    async def reserve(self, candidates: list[_Candidate], targets_so_far: int) -> _Reserved | None:
+        """Reserve eligible mentions for one transport call, in mention order."""
+        target = candidates[0].target
+        pending = await self._unread_candidates(candidates, await _unreachable(target))
+        if not pending:
             return None
+        message, store = self.message, self.store
+        reserved = []
+        # Aliases of this target travel in one submission and receive one confirmation.
+        wake_id = target.receipt_id
         async with self.jobs.decide:
-            reason = await policy.held_back(store, target, message.channel, self.now, targets_so_far=targets_so_far)
-            if reason:
-                await store.record(row.model_copy(update={"reason": reason}))
-                return None
-            row = row.model_copy(update={"stage": WakeStage.ATTEMPTED, "reserved_at": self.now})
-            if not await store.record(row):
-                return None  # this mention of the message was handled already
+            reason = None
+            if self.spec.merge:
+                reason = await policy.held_back(store, target, message.channel, self.now, targets_so_far=targets_so_far)
+            for candidate, count in pending:
+                if reason:
+                    await self._skip(candidate.row, reason)
+                    continue
+                row = candidate.row.model_copy(update={
+                    "stage": WakeStage.ATTEMPTED, "reserved_at": self.now, "codex_wake_id": wake_id,
+                    "sender_session_id": self.origin.from_session or None, "target_window_id": target.window_id,
+                })
+                if await store.record(row):
+                    reserved.append((candidate, count))
+        if not reserved:
+            return None
+        first, count = reserved[0]
         push = Push(channel=message.channel, unread=count, from_host=self.origin.sender,
                     from_session=self.origin.from_session, source=self.origin.source)
-        return _Reserved(row, target, push)
+        if self.spec.advance_on_turn:
+            push = replace(push, mention=first.mention.name, sender=message.sender, content=message.content,
+                           codex_wake_id=wake_id)
+        return _Reserved(target, push, [candidate.row.id for candidate, _ in reserved])
+
+    async def _unread_candidates(self, candidates: list[_Candidate],
+                                 unreachable: TransportResult | None) -> list[tuple[_Candidate, int]]:
+        if unreachable is not None:
+            for candidate in candidates:
+                await self._skip(candidate.row, unreachable.reason, detail=unreachable.detail)
+            return []
+        pending = []
+        for candidate in candidates:
+            count = await self._unread_count(candidate.mention.name)
+            if count:
+                pending.append((candidate, count))
+            else:
+                await self._skip(candidate.row, WakeReason.ALREADY_READ)
+        return pending
+
+    async def _skip(self, row: WakeDelivery, reason: str | None, *, detail: str = "") -> None:
+        if reason:
+            self.receipt.skipped.append((row.mention, reason))
+        await self.store.record(row.model_copy(update={"reason": reason, "detail": detail}))
+
+    async def _unread_count(self, name: str) -> int:
+        """A direct delivery checks its own message. A pointer counts the channel's unread messages."""
+        message = self.message
+        project_id = message.project_id or ""
+        if self.spec.advance_on_turn:
+            cursor = await self.repo.get_channel_cursor(name, message.channel, project_id)
+            return int(cursor is None or ensure_utc(message.created_at) > ensure_utc(cursor.last_read_at))
+        channels, _ = await self.repo.count_channel_unread(name, project_id)
+        return next((item["count"] for item in channels if item["channel"] == message.channel), 0)
 
 
-async def _push(jobs: _Jobs, repo: StorageRepository, message: ChannelMessage, origin: WakeOrigin) -> None:
+async def _push(jobs: _Jobs, repo: StorageRepository, message: ChannelMessage, origin: WakeOrigin,
+                receipt: WakeReceipt) -> None:
     hosts = live()
     if not hosts:
+        receipt.ready.set()
         return
     now = utc_now()
     identities = ChannelIdentityStore(repo.db_url)
     project_id = message.project_id or ""
-    presence = await session_presence.project(identities, project_id, now=now) if project_id else None
-    decision = _Decision(jobs, WakePushStore(repo.db_url), identities, presence, _Unread(repo, project_id),
-                         message, origin, hosts, now)
-    reserved: list[_Reserved] = []
+    presence = await project_presence(repo, identities, project_id, now=now) if project_id else None
+    spec = spec_for(origin.source)
+    store = WakePushStore(repo.db_url)
+    decision = _Decision(jobs, store, repo, identities, presence, message, origin, spec, hosts, now, receipt)
+    groups: dict[tuple[HarnessId, str] | str, list[_Candidate]] = {}
     for mention in _distinct(message.mentions):
-        item = await decision.of(mention, len(reserved))
+        candidate = await decision.address(mention)
+        if candidate is None:
+            continue
+        target = candidate.target
+        key = (target.harness, target.session_id) if spec.advance_on_turn else candidate.row.id
+        groups.setdefault(key, []).append(candidate)
+    reserved: list[_Reserved] = []
+    for candidates in groups.values():
+        item = await decision.reserve(candidates, len(reserved))
         if item is not None:
             reserved.append(item)
-    await asyncio.gather(*(_send(decision.store, item) for item in reserved))
+    receipt.scheduled = bool(reserved)
+    receipt.ready.set()
+    await asyncio.gather(*(_send(store, item, spec) for item in reserved))
 
 
-async def _send(store: WakePushStore, item: _Reserved) -> None:
+async def _send(store: WakePushStore, item: _Reserved, spec: SourceSpec) -> None:
+    result = await _deliver(item, spec)
+    finished_at = utc_now()
+    body_sent = True if spec.advance_on_turn and result.stage == WakeStage.WRITTEN else None
+    async with settlement_lock(item.target.session_id):
+        await store.finish_many(item.row_ids, result.stage, reason=result.reason, detail=result.detail,
+                                at=finished_at, target_idle=result.target_idle, body_sent=body_sent,
+                                queue_item_id=result.queue_item_id)
+
+
+async def _deliver(item: _Reserved, spec: SourceSpec) -> TransportResult:
     """Read the switch and the source's check again, then call the transport once."""
     if not live_for(item.target.harness):
-        await store.finish(item.row.id, WakeStage.SKIPPED, reason=WakeReason.SWITCHED_OFF, at=utc_now())
-        return
-    refusal = await _source_refusal(item)
+        return TransportResult(WakeStage.SKIPPED, WakeReason.SWITCHED_OFF)
+    refusal = await _source_refusal(item) if spec.check_source else None
     transport = TRANSPORTS.get(item.target.harness)
     if refusal or transport is None:
-        await store.finish(item.row.id, WakeStage.SKIPPED, reason=refusal or WakeReason.SWITCHED_OFF, at=utc_now())
-        return
+        return TransportResult(WakeStage.SKIPPED, refusal or WakeReason.SWITCHED_OFF)
     try:
-        result = await transport.deliver(item.target, item.push)
-    except Exception:  # noqa: BLE001 - one transport's fault is this row's outcome, logged
+        return await transport.deliver(item.target, item.push)
+    except Exception:  # noqa: BLE001 - one transport's fault is recorded on its rows
         logger.warning("wake push: the %s transport raised", item.target.harness, exc_info=True)
-        result = TransportResult(WakeStage.FAILED, WakeReason.TRANSPORT_ERROR)
-    await store.finish(item.row.id, result.stage, reason=result.reason, detail=result.detail, at=utc_now())
+        return TransportResult(WakeStage.FAILED, WakeReason.TRANSPORT_ERROR)
 
 
-async def _unreachable(target: Target) -> str | None:
+async def _unreachable(target: Target) -> TransportResult | None:
     transport = TRANSPORTS.get(target.harness)
     if transport is None:
-        return WakeReason.SWITCHED_OFF
+        return TransportResult(WakeStage.SKIPPED, WakeReason.SWITCHED_OFF)
     try:
-        return await transport.unreachable(target)
+        answer = await transport.unreachable(target)
+        if isinstance(answer, str):
+            return TransportResult(WakeStage.SKIPPED, answer)
+        return answer
     except Exception:  # noqa: BLE001 - a target the transport cannot judge is not pushed to
         logger.warning("wake push: the %s transport could not judge a target", target.harness, exc_info=True)
-        return WakeReason.TRANSPORT_ERROR
+        return TransportResult(WakeStage.SKIPPED, WakeReason.TRANSPORT_ERROR)
 
 
 async def _source_refusal(item: _Reserved) -> str | None:
@@ -254,18 +357,3 @@ def _distinct(mentions: list[str]) -> list[Address]:
         address = address_of(mention)
         seen.setdefault((address.kind, address.name), address)
     return list(seen.values())
-
-
-class _Unread:
-    """Unread counts by mentioned name in one project, read once per name."""
-
-    def __init__(self, repo: StorageRepository, project_id: str) -> None:
-        self._repo = repo
-        self._project_id = project_id
-        self._counts: dict[str, Mapping[str, int]] = {}
-
-    async def of(self, name: str, channel: str) -> int:
-        if name not in self._counts:
-            channels, _ = await self._repo.count_channel_unread(name, self._project_id)
-            self._counts[name] = {item["channel"]: item["count"] for item in channels}
-        return self._counts[name].get(channel, 0)

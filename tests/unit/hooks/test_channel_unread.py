@@ -184,6 +184,17 @@ class TestRender:
         assert header == "[信道未读] 1 条消息点名 leader-cc，对方在等你，读完记得清零："
         assert not channel_framing(out), out
 
+    def test_multi_channel_header_says_total_and_latest_mention(self):
+        document = _unread_payload([
+            _chan(channel="team:z", count=2, sender="reviewer", at="2026-09-08T05:03:10.8Z"),
+            _chan(channel="team:a", count=2, sender="peer", at="2026-09-08T05:03:10Z"),
+        ])
+        out = cu._render("leader-cc", document)
+        assert out.splitlines()[0] == (
+            '[信道未读] 2 个频道有人点名 leader-cc（共 4 条，最新是 "reviewer" 在 team:z），读完记得清零：'
+        )
+        assert out.count("channel_read_ack(") == 2
+
     def test_channels_beyond_cap_are_reported_not_dropped(self):
         """超出展示上限要说明还有几个,不能静默截断。"""
         chans = [_chan(channel=f"team:c{i}") for i in range(cu._MAX_CHANNELS_SHOWN + 2)]

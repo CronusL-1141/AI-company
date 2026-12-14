@@ -15,25 +15,27 @@ and the push code passes it by. Reason codes are ``aiteam.types.WakeReason`` val
    reports it.
 2. ``unreachable(target)``: per target, before the merge rules and the budget,
    whether this session can be reached (``protocol_mismatch``,
-   ``socket_invalid``...). A reason skips it, uncounted; no other session is tried.
+   ``socket_invalid``...). The selected session's reason or skipped result enters the ledger.
 3. ``deliver(target, push)``: once, after the row is reserved and the switch read
    again. It renders the template from ``push`` and writes it: no retry, no second
    path. It answers with a ``TransportResult``; the entry writes that into the
    ledger row. A transport never touches the database.
 
-``Push`` carries only what the template may use: never a message's text, its
-sender's name or a session's name. Merging, the budget and a Codex thread's
-pending push (``thread_pending``) are the push policy's (aiteam.api.wake_push.policy),
-judged before a row is reserved.
+``Push`` supplies the inputs for local messages and LAN pointers. The source
+specification selects which renderer receives them.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol
 
 from aiteam.types import HarnessId, WakeSender, WakeSource, WakeStage
+
+if TYPE_CHECKING:
+    from aiteam.api.codex_windows import CodexWindow, WindowTarget
 
 
 @dataclass(frozen=True)
@@ -49,11 +51,19 @@ class Target:
     # presence found it). Codex: the Codex home the thread's own hooks reported. None
     # when it is not known.
     config_dir: Path | None
+    # Codex only: state directory override observed in the target process environment.
+    codex_sqlite_home: Path | None = None
+    codex_window: WindowTarget | None = field(default=None, repr=False)
+    display: CodexWindow | None = field(default=None, repr=False)
+    receipt_id: str | None = field(default=None, repr=False, compare=False)
+    window_id: str | None = field(default=None, repr=False)
+    # A newer hook report can arrive after address selection and before dispatch.
+    read_home: Callable[[str], Awaitable[Path | None]] | None = field(default=None, repr=False, compare=False)
 
 
 @dataclass(frozen=True)
 class Push:
-    """The template's inputs for one push (design §5.3)."""
+    """The template inputs for a local message or LAN pointer."""
 
     channel: str  # validated at write time; the template checks it again
     unread: int  # the mentioned name's unread messages on the channel, at least 1
@@ -62,6 +72,10 @@ class Push:
     # only the template's display number is taken from it, never a decision.
     from_session: str
     source: WakeSource  # which caller handed the message over
+    mention: str = ""
+    sender: str = ""
+    content: str = field(default="", repr=False)
+    codex_wake_id: str | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True)
@@ -75,10 +89,11 @@ class TransportResult:
 
     stage: WakeStage
     reason: str = ""
-    # A failure's detail for the ledger (e.g. codex queue's stderr): cleaned by the
-    # transport; the ledger keeps its first aiteam.storage.wake_push.DETAIL_MAX_CHARS
-    # characters. Never a message's text.
+    # Non-message metadata for the ledger, such as which Codex home the child used.
     detail: str = ""
+    # Claude Code's registered idle status at write time. Codex leaves it empty.
+    target_idle: bool | None = None
+    queue_item_id: str | None = None
 
 
 class Transport(Protocol):
@@ -87,8 +102,8 @@ class Transport(Protocol):
     async def unavailable(self) -> str | None:
         """Why this process cannot push to the host at all, or None. Judged once per process."""
 
-    async def unreachable(self, target: Target) -> str | None:
-        """Why this session cannot be pushed to now, or None."""
+    async def unreachable(self, target: Target) -> str | TransportResult | None:
+        """A reason or a skipped result with detail, or None if this session can be pushed to."""
 
     async def deliver(self, target: Target, push: Push) -> TransportResult:
         """Render the template and write it once."""

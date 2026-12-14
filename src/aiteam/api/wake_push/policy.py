@@ -1,4 +1,4 @@
-"""Whether a chosen target is pushed now: merging and the fan-out cap (design sections 6.1, 6.2).
+"""Whether a chosen target receives a LAN pointer now (wake-native-local-design §3.8).
 
 For a target session S and channel C, in this order:
 
@@ -6,13 +6,11 @@ For a target session S and channel C, in this order:
   turn of it since, on any channel (a queued input waits for the user's next one: at
   most one in flight);
 * ``awaiting_read``: S was attempted on C less than MERGE_MINUTES ago and has not
-  read C since (channel_read, channel_wait or channel_read_ack completed);
-* ``wait_in_flight``: S has a channel_wait on C that has not reached its deadline;
+  read C since (channel_read or channel_read_ack completed);
 * ``fanout_cap``: the message already has FANOUT_CAP targets.
 
-The entry runs this and the reservation under one process lock, so two messages
-never both get past the merging for one session. Whether anything is left unread
-(``already_read``) is the entry's to ask, as it needs the count for the template.
+The entry runs the policy and the reservation under one process lock so two
+messages cannot both pass a merge rule for the same session.
 """
 
 from __future__ import annotations
@@ -25,31 +23,11 @@ from aiteam.types import HarnessId, WakeReason
 
 MERGE_MINUTES = 30
 FANOUT_CAP = 4
-# A channel_wait in flight lasts timeout_seconds + 4 x io_timeout_seconds + 5 from its
-# start; with arguments missing or out of channel_wait's own ranges, this long.
-WAIT_FALLBACK_MINUTES = 10
-WAIT_TIMEOUT_MAX_SECONDS = 7200
-WAIT_IO_MAX_SECONDS = 60
-WAIT_DEFAULT_TIMEOUT_SECONDS = 45
-WAIT_DEFAULT_IO_SECONDS = 10
-WAIT_MARGIN_SECONDS = 5
-
-
-def wait_deadline(arguments: dict | None, started: datetime) -> datetime:
-    """When a channel_wait started at ``started`` with these arguments is over at the latest."""
-    if arguments is None:
-        return started + timedelta(minutes=WAIT_FALLBACK_MINUTES)
-    timeout = arguments.get("timeout_seconds", WAIT_DEFAULT_TIMEOUT_SECONDS)
-    io_timeout = arguments.get("io_timeout_seconds", WAIT_DEFAULT_IO_SECONDS)
-    numbers = all(isinstance(value, (int, float)) and not isinstance(value, bool) for value in (timeout, io_timeout))
-    if not numbers or not (0 < timeout <= WAIT_TIMEOUT_MAX_SECONDS and 0 < io_timeout <= WAIT_IO_MAX_SECONDS):
-        return started + timedelta(minutes=WAIT_FALLBACK_MINUTES)
-    return started + timedelta(seconds=timeout + 4 * io_timeout + WAIT_MARGIN_SECONDS)
 
 
 async def held_back(store: WakePushStore, target: Target, channel: str, now: datetime, *,
                     targets_so_far: int) -> WakeReason | None:
-    """Why the target is not pushed for this message now, or None."""
+    """Why the LAN pointer is held back, or None if it can be sent."""
     session_id = target.session_id
     if target.harness == HarnessId.CODEX and await store.unturned_write(session_id):
         return WakeReason.THREAD_PENDING
@@ -58,8 +36,6 @@ async def held_back(store: WakePushStore, target: Target, channel: str, now: dat
     read_at = binding.read_at if binding is not None else None
     if last is not None and last > now - timedelta(minutes=MERGE_MINUTES) and (read_at is None or read_at < last):
         return WakeReason.AWAITING_READ
-    if binding is not None and binding.wait_until is not None and binding.wait_until > now:
-        return WakeReason.WAIT_IN_FLIGHT
     if targets_so_far >= FANOUT_CAP:
         return WakeReason.FANOUT_CAP
     return None

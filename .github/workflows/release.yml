@@ -14,8 +14,8 @@ name: Release
 # A lightweight tag, an empty message or an em dash in the message fails the run;
 # there is no default title.
 #
-# Re-runs are idempotent: an existing entry with the same body passes, one with a
-# different body fails. On this runner a failure only reports what differs and points to
+# A new entry includes the optional VS Code extension. Re-runs check the existing
+# attachment and body without rewriting either. A difference in the body points to
 # step 10 of the release checklist (os-release), where the cases and who runs each fix
 # are defined; no command printed here names a file of this runner.
 #
@@ -44,8 +44,11 @@ jobs:
       TAG: ${{ github.ref_name }}
       REPO: ${{ github.repository }}
       GH_TOKEN: ${{ github.token }}
+      VSIX_NAME: codex-windows.vsix
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       # checkout v4 fetches a tag push as +<commit>:refs/tags/<tag>, a lightweight ref
       # with no message to read the title from. Fetch the tag object itself.
@@ -64,12 +67,32 @@ jobs:
         id: prepare
         run: python scripts/release_notes.py "$TAG" --repo "$REPO" --workflow-output "$GITHUB_OUTPUT"
 
+      - name: Set up Node 22
+        if: steps.prepare.outputs.action == 'create'
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Test and build the VS Code extension
+        if: steps.prepare.outputs.action == 'create'
+        env:
+          GH_TOKEN: ''
+        run: |
+          node --test integrations/vscode-codex-windows/extension.test.js
+          python integrations/vscode-codex-windows/build_vsix.py "$RUNNER_TEMP/$VSIX_NAME"
+
       - name: Create the release entry
         if: steps.prepare.outputs.action == 'create'
         env:
           TITLE: ${{ steps.prepare.outputs.title }}
           NOTES_FILE: ${{ steps.prepare.outputs.notes_file }}
-        run: gh release create "$TAG" --repo "$REPO" --verify-tag --title "$TITLE" --notes-file "$NOTES_FILE"
+        run: gh release create "$TAG" "$RUNNER_TEMP/$VSIX_NAME" --repo "$REPO" --verify-tag --title "$TITLE" --notes-file "$NOTES_FILE"
+
+      - name: Check the VSIX attachment online
+        shell: bash
+        run: |
+          gh release view "$TAG" --repo "$REPO" --json assets \
+            --jq '.assets[] | select(.size > 0 and .state == "uploaded") | .name' | grep -Fx -- "$VSIX_NAME"
 
       # The same check the release checklist runs at step 10: body byte for byte and the
       # latest badge. --in-workflow: report only, the fix is made on the user's machine.

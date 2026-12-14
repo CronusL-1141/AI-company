@@ -5,13 +5,14 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import json
+import os
 import shutil
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
-from testlib import python_launcher
+from testlib import copy_codex_adapter_scripts, python_launcher
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -44,9 +45,7 @@ def repo(tmp_path):
     (repo / ".git/info/exclude").write_text("*\n!dirty.txt\n", encoding="utf-8")
     for relative in ("plugin/harness/codex", "src/aiteam/mcp"):
         shutil.copytree(ROOT / relative, repo / relative, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
-    (repo / "scripts").mkdir()
-    for name in ("codex_adapter.py", "codex_runtime.py"):
-        shutil.copy2(ROOT / "scripts" / name, repo / "scripts" / name)
+    copy_codex_adapter_scripts(ROOT, repo)
     shutil.copy2(ROOT / "pyproject.toml", repo / "pyproject.toml")
     return repo
 
@@ -538,6 +537,72 @@ def test_upgrade_orders_stub_commands_and_preserves_receipt(adapter, repo, tmp_p
         if not hooks_only:
             assert command[command.index("--api-url") + 1] == "http://127.0.0.1:49153"
             assert command[command.index("--runtime-dir") + 1] == str(runtime)
+
+
+@pytest.mark.parametrize("selection", ["ordinary", "orca", "explicit"])
+def test_upgrade_refreshes_the_same_homes_as_update(adapter, repo, tmp_path, monkeypatch, selection):
+    # Given a default installation, a recorded custom home and an unrecorded live home.
+    if selection == "orca" and os.name == "nt":
+        pytest.skip("Orca managed hook symlinks on the local POSIX host")
+    default = tmp_path / "home/.codex"
+    recorded, live = tmp_path / "recorded", tmp_path / "live"
+    monkeypatch.setenv("AITEAM_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.delenv("ORCA_USER_DATA_PATH", raising=False)
+    monkeypatch.setattr(adapter, "_live_homes", lambda: [live])
+    monkeypatch.setattr(adapter, "_using_login_home", lambda: True)
+    args = ["--repo-root", str(repo)]
+    for home in (default, recorded):
+        assert adapter.main(["install", *args, "--codex-home", str(home), "--hooks-only"]) == 0
+    assert adapter.install(repo, live, Path(sys.executable), dry_run=False, hooks_only=True) == 0
+    homes = (default, recorded, live)
+    before = {home: _running(adapter, home) for home in homes}
+
+    account_files = {}
+    if selection == "orca":
+        account = default.parent / "Library/Application Support/orca/codex-accounts/account-1/home"
+        account.mkdir(parents=True)
+        (account / ".orca-managed-home").write_text("account-1\n")
+        for name in ("hooks", "agents"):
+            (account / name).symlink_to(default / name, target_is_directory=True)
+        for name, data in (("hooks.json", (default / "hooks.json").read_bytes()), ("config.toml", b'model = "orca"\n')):
+            path = account / name
+            path.write_bytes(data)
+            account_files[path] = data
+        monkeypatch.setenv("CODEX_HOME", str(account))
+    if selection == "explicit":
+        args += ["--codex-home", str(recorded)]
+    monkeypatch.chdir(tmp_path)
+    if selection == "ordinary":
+        monkeypatch.setenv("CODEX_HOME", str(default.relative_to(tmp_path)))
+    _change_source(repo)
+    real_run = subprocess.run
+    child_commands = []
+
+    def run(command, **kwargs):
+        if (command[0] == "git" and command[3] == "pull") or command[-1] == "--package":
+            return subprocess.CompletedProcess(command, 0)
+        if command[1] == str(repo / adapter.ADAPTER_SCRIPT):
+            child_commands.append(command[2:])
+            if command[2] == "update":
+                assert kwargs["cwd"] == (repo if selection == "explicit" else tmp_path)
+            rc = adapter.main(command[2:])
+            if kwargs.get("check") and rc:
+                raise subprocess.CalledProcessError(rc, command)
+            return subprocess.CompletedProcess(command, rc)
+        return real_run(command, **kwargs)
+
+    # When the operator upgrades after an offline source change and package step.
+    monkeypatch.setattr(adapter.subprocess, "run", run)
+    if selection == "orca":
+        with pytest.raises(ValueError, match="由 Orca 管理"):
+            adapter.main(["upgrade", *args, "--codex-home", str(account)])
+    assert adapter.main(["upgrade", *args]) == 0
+
+    # Then the installed CURRENT pointers change only in the selected update scope.
+    assert [command[0] for command in child_commands] == ["update", "status"]
+    expected = {recorded} if selection == "explicit" else set(homes)
+    assert {home for home in homes if _running(adapter, home) != before[home]} == expected
+    assert all(path.read_bytes() == data for path, data in account_files.items())
 
 
 @pytest.mark.parametrize("fail_step", ["pull", "pip", "update"], ids=["pull-failed", "pip-failed", "update-failed"])

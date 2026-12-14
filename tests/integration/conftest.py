@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import asyncio
+import socket
 from contextlib import asynccontextmanager
 
 import pytest
@@ -66,3 +67,15 @@ def integration_client(tmp_path, monkeypatch):
 def repo_and_client(integration_client):
     """同时提供repository和client，用于需要直接操作数据库的测试."""
     return deps._repository, integration_client
+
+
+@pytest.fixture
+def blocking_mcp(tmp_path):
+    from .test_mcp_process_groups import _isolated_mcp
+
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        listener.settimeout(5)
+        with _isolated_mcp(tmp_path, "autostart", blocking_tool=True) as runtime:
+            yield runtime, listener

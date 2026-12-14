@@ -74,59 +74,6 @@ def register(mcp):
         return _launch_error(result) if result.get("success") is False else result
 
     @mcp.tool()
-    async def channel_wait(
-        channel: str,
-        reader: str,
-        sender: str,
-        since: str = "",
-        project_id: str = "",
-        cursor: str = "",
-        timeout_seconds: float = 45,
-        limit: int = 50,
-        io_timeout_seconds: float = 10,
-    ) -> dict[str, Any]:
-        """等待指定对端的新消息：先补读，随后以 WebSocket 等待，不轮询模型。
-
-        纯读、不自动 ACK。返回正文后，等待此工具的当前回合可继续；不能唤醒已经结束
-        的 Desktop 回合。超时不自动重开等待。取消或连接故障会结束本次订阅。
-        调用方应让 MCP 请求超时大于 timeout_seconds + 4 * io_timeout_seconds + 5 秒。
-        客户端若提前超时，须发送 MCP cancel 或关闭连接；仅本地超时服务端无法感知。
-
-        返回 status=messages 或 timeout，附正文列表、has_more、next_cursor 与
-        delivery_source（replay=初始补读，event=WS 事件后补读，timeout_read=到期
-        后的末次补读，可为空）。游标失效直接报错，不静默跳页。
-
-        Args:
-            channel: 专线频道名，如 team:aiteam-os-bridge。
-            reader: 你被点名的名字：基础名、声明名或 task-<任务 id 前 8 位>（channel_who 可查）；
-                共享名 leader-cc / leader-codex 只作兼容。
-            sender: 对端发信用的 sender，如 codex-review；不能与 reader 相同。
-            since: 首次调用的 ISO 8601 时间下界；与 cursor 至少传一个，续读使用 cursor。
-            project_id: 项目 id；留空按既有 cwd 规则解析，解析不到则拒绝。
-            cursor: 上次实际处理页的 next_cursor；按数据库插入序续读，不用时间戳替代。
-            timeout_seconds: 等待新消息的秒数，范围 (0, 7200]，默认 45；不含连接与补读开销。
-                空闲长挂前确认客户端工具超时足够（Codex 为 tool_timeout_sec）。
-            limit: 最多返回的消息数，范围 1-200，默认 50。
-            io_timeout_seconds: 连接、订阅确认和单次 HTTP 读取各自的秒数预算，范围 (0, 60]，默认 10。
-
-        Returns:
-            status=messages 或 timeout，正文列表、has_more 和 next_cursor。
-            delivery_source 标明返回分支：replay=初始补读，event=候选 WS 事件后补读，
-            timeout_read=等待到期后的末次补读（可有消息或为空）。event 不保证页内每条
-            消息都收到对应推送帧；错误响应不提供交付来源。
-            游标失效明确报错，不静默跳页；读取不改变旧徽章的 timestamp ACK。
-        """
-        from aiteam.mcp._base import _get_api_url
-        from aiteam.mcp.channel_wait import wait_for_channel
-
-        return await wait_for_channel(
-            api_url=_get_api_url(), channel=channel, reader=reader, sender=sender,
-            since=since, project_id=_resolve_project_id(project_id), cursor=cursor,
-            timeout_seconds=timeout_seconds, limit=limit,
-            io_timeout_seconds=io_timeout_seconds,
-        )
-
-    @mcp.tool()
     def channel_send(
         channel: str,
         message: str,
@@ -146,6 +93,10 @@ def register(mcp):
         收件人写法：mentions 里裸名与 "@名" 都算数，未读判定两种都认。点名一个任务写
         "task-<任务 id 或至少 8 位前缀>"，存成 "task-<前 8 位>"；本项目没有这个任务或
         前缀不唯一时拒收。回执的 unheld 列出现在没有在场会话对应的点名（消息照存）。
+        wake_skipped 列出未尝试推送的点名和原因。codex_home_unknown 表示目标未上报目录，
+        codex_home_invalid 表示目录不可用。wake_pending 为真时还有判定未完成。
+        codex_wakes 显示当前进度。queued 只代表入队，turn_started 表示该条输入已进回合，
+        overdue 表示超时未获逐条确认。把 wake_lookup 的参数传给 channel_who 可复查。
 
         Args:
             channel: Target channel (e.g. "team:backend", "project:abc123", "global").
@@ -249,22 +200,67 @@ def register(mcp):
     def channel_who(
         project_id: str = "",
         limit: int = 50,
+        message_id: str = "",
+        session_id: str = "",
+        wake_offset: int = 0,
+        include_history: bool = False,
+        include_unknown_windows: bool = False,
+        include_wakes: bool = False,
     ) -> dict[str, Any]:
-        """List the sessions of this project and their channel names, present ones first.
+        """Find present sessions to mention. Each identity has names, task, harness,
+        presence, and is_you (when the caller's CC session is known). A confirmed
+        Codex window appears in that identity's codex_window. Use a session or task
+        name for mentions. A window_id or tab_thread_id is a display handle.
 
-        Each row: base_name, declared_name, task (id, mention, title), harness, cwd
-        relative to the project root, the Claude Code session name (display only),
-        presence ("present", "unknown": cannot be told right now, "absent"),
-        last_active_at, and is_you (Claude Code callers only). Mention any
-        of a session's names, or its task's mention, to reach it.
+        history_count counts identities not shown by default. codex_windows counts
+        visible interfaces, including unknown_threads that cannot be mentioned.
+        An incomplete native scan may undercount windows. my_pending_wakes, when
+        available, gives the caller's own pending count and oldest age in seconds.
+
+        Window reasons: thread_unknown and current-thread-unverified mean the
+        current thread could not be read. current-thread-and-workspace-unverified
+        also lacks a workspace. codex_window_unknown means the thread lacks a
+        confirmed, addressable window. thread-cwd-unverified means the directory
+        is not verified for the thread. vscode_thread_uri is an editor binding
+        that can outlive a thread switch. vscode_unbound_editor lacks a binding.
+        project_mismatch means the known thread belongs to another project.
+
+        Wake receipts: transport_pending waits for a submission result;
+        transport_unconfirmed lacks that result; no_correlated_receipt means an
+        older row cannot be matched to a specific input. awaiting_turn confirms
+        queue submission; turn_unconfirmed still lacks a matching turn after the
+        threshold. read_watermark_reached means the message was read via the
+        channel. window_closed means the window closed before delivery was
+        confirmed. The message stays in the channel. Only turn_started confirms
+        the matching native input.
 
         Args:
             project_id: Project; empty resolves from the working directory.
-            limit: Rows to return, 1-200 (default 50).
+            limit: Rows per list, 1-200 (default 50). Counts precede the limit.
+            message_id: Look up this message's Codex receipts, including closed outcomes.
+            session_id: Limit Codex receipts to one thread and include receipt details.
+            wake_offset: Skip this many receipts when requesting receipt details.
+            include_history: Include unknown and absent identities and extended identity fields.
+            include_unknown_windows: List windows without a confirmed current thread.
+            include_wakes: Include the project's pending Codex receipts, oldest first.
         """
         import urllib.parse
 
-        query = urllib.parse.urlencode({"project_id": _resolve_project_id(project_id), "limit": limit})
+        params: dict[str, Any] = {"project_id": _resolve_project_id(project_id), "limit": limit}
+        if message_id:
+            params["message_id"] = message_id
+        if session_id:
+            params["session_id"] = session_id
+        if wake_offset:
+            params["wake_offset"] = wake_offset
+        for flag, enabled in {
+            "include_history": include_history,
+            "include_unknown_windows": include_unknown_windows,
+            "include_wakes": include_wakes,
+        }.items():
+            if enabled:
+                params[flag] = "true"
+        query = urllib.parse.urlencode(params)
         return _api_call("GET", f"/api/channels/identities?{query}")
 
     @mcp.tool()

@@ -121,3 +121,15 @@ class SessionLaunchStore:
         async with get_session(self._db_url) as session:
             return {row.session_id: SessionLaunch.model_validate({**row, "prompt": ""})
                     for row in (await session.execute(query)).mappings()}
+
+    async def codex_launches(self, project_id: str, markers: Iterable[str]) -> set[str]:
+        """Verify the UI's launch provenance even when its first thread is no longer displayed."""
+        ids = set(markers)
+        if not ids:
+            return set()
+        query = select(_COLUMNS.id).where(
+            _COLUMNS.id.in_(ids), _COLUMNS.host == "codex", _COLUMNS.project_id == project_id,
+            _COLUMNS.status.in_(("opened", "manual", "arrived")),
+        )
+        async with get_session(self._db_url) as session:
+            return set(await session.scalars(query))

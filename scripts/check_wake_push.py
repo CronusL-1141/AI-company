@@ -42,17 +42,19 @@ Item 1 - one way in, one way out.
   object (TRANSPORT, TRANSPORTS) or calls a transport function (.deliver,
   .unreachable), except the files in TRANSPORT_USERS, each with its reason (the
   B0 acceptance script); a listed file that no longer uses one fails. Under src/
-  and plugin/, asyncio.open_unix_connection and socket.AF_UNIX appear only in the
-  Claude Code transport file (SOCKET_HOME).
+  and plugin/, Unix sockets can only send in the Claude Code transport. The
+  VS Code window reader has a single receive-only, peer-checked endpoint.
 Item 3 - what a push delivers comes from a renderer.
   The pointer renderer takes exactly five inputs and the local renderer takes
-  exactly seven. Once the local renderer lands, only the local source's spec
-  may reference it. Until then text_for() returns the one pointer renderer call.
+  exactly seven. Only the local source's spec may reference the local renderer,
+  and only the LAN spec may reference the pointer renderer. text_for() returns
+  the renderer selected by the message source's spec.
   In the Claude Code transport the bytes reach the socket only through _write(): every
-  .write() call there sits in _write() and writes its line parameter, the
+  .write() call there sits in _write() and writes its unrebound line parameter, the
   socket is opened only there, and every _write() call passes a direct
   frame_bytes(...) call whose argument is a name the same function assigned only
-  from text_for(). In the Codex transport the text item of the command (item 9) is
+  from text_for(). The frame's message.content uses frame_bytes()'s unrebound
+  parameter. In the Codex transport the text item of the command (item 9) is
   a parameter of the function that starts the child, never rebound there; that
   function is only ever called, and every call passes there a name its own
   function assigned only from text_for().
@@ -83,11 +85,11 @@ Item 6 - no background, no retry, bounded. The push code imports none of
   threading, sched, multiprocessing, subprocess or concurrent, and holds no
   while loop and no asyncio.sleep; each limit in PUSH_CAPS, the two transports'
   time limits among them (Claude Code 3 s, Codex 20 s), is defined exactly once
-  as a module-level number literal within its cap. The local body and inactivity
-  caps are checked when their names appear.
+  as a module-level number literal within its cap, including the local body and
+  inactivity limits.
 Item 7 - two named write sites. Only the explicit acknowledgement route and
   the delivery advancement function reached from turn observation may call
-  set_channel_cursor(). The latter is required when delivery advancement lands.
+  set_channel_cursor(). Both sites and the call from observe_turn() are required.
   The identity files and the rest of the push code may never name that method,
   the cursor model, the cursor table or the acknowledgement route.
 Item 8 - the tool surface stays shut. Nothing under src/aiteam/mcp/ imports a
@@ -176,7 +178,9 @@ PUSH_OBSERVER_FILE = PUSH_PACKAGE + "observer.py"
 PUSH_TRANSPORT_FILE = PUSH_PACKAGE + "transport.py"
 
 SOCKET_NAMES = frozenset({"open_unix_connection", "AF_UNIX"})
-# The Claude Code transport is the one file allowed a unix socket.
+# The Claude Code transport is the only writer. The optional editor reader
+# only receives metadata from the installed companion (c08e11f5).
+EDITOR_READER = "src/aiteam/api/codex_vscode.py"
 CC_TRANSPORT = PUSH_PACKAGE + "claude_code.py"
 CODEX_TRANSPORT = PUSH_PACKAGE + "codex.py"
 SOCKET_HOME = CC_TRANSPORT
@@ -187,7 +191,8 @@ TEMPLATE_FILE = PUSH_PACKAGE + "template.py"
 TEMPLATE_FUNCTION = "render"
 TEMPLATE_PARAMS = ("channel", "unread", "from_host", "number", "language")
 LOCAL_TEMPLATE_FUNCTION = "render_local"
-LOCAL_TEMPLATE_PARAMS = ("channel", "mention", "sender", "from_host", "content", "target_host", "language")
+LOCAL_TEMPLATE_PARAMS = ("channel", "mention", "sender", "from_host", "content", "target_host", "language",
+                         "codex_wake_id")
 TEXT_FUNCTION = "text_for"
 SPECS_FILE = PUSH_PACKAGE + "specs.py"
 SPECS_NAME = "SOURCE_SPECS"
@@ -232,15 +237,11 @@ PUSH_CAPS = {
     "TAKEOVER_WINDOW_HOURS": 24,  # how long a send keeps the conversation (design: 12)
     "FANOUT_CAP": 4,  # sessions one message pushes to
     "MERGE_MINUTES": 60,  # an unread push holds the next one this long (design: 30)
-    "WAIT_FALLBACK_MINUTES": 15,  # a channel_wait in flight without readable arguments (design: 10)
-    "WAIT_TIMEOUT_MAX_SECONDS": 7200,  # channel_wait's own timeout_seconds limit
-    "WAIT_IO_MAX_SECONDS": 60,  # channel_wait's own io_timeout_seconds limit
 }
-# The body and inactivity window land in W2 and W3.
 BODY_CAP = "BODY_MAX_CHARS"
 SILENCE_CAP = "CODEX_SILENCE_SECONDS"
 PRESENCE_FILE = "src/aiteam/api/session_presence.py"
-STAGED_CAPS = {BODY_CAP: 16_000, SILENCE_CAP: 30 * 60}
+LOCAL_CAPS = {BODY_CAP: 16_000, SILENCE_CAP: 30 * 60}
 
 # Item 8: the tool surface never reaches the push code or its switch endpoint.
 MCP_PACKAGE = "src/aiteam/mcp/"
@@ -541,9 +542,29 @@ def check_scrub_module(problems: list[str], definitions: dict[str, list[str]]) -
             problems.append(f"{', '.join(others)}: 另定义了 {name}()，剔除函数只许一份（{SCRUB_MODULE}）")
 
 
+def _check_editor_reader(index: FileIndex, problems: list[str]) -> None:
+    """Pin the one metadata reader and reject a second channel for sending."""
+    required = {"socket": "_read_endpoint", "connect": "_read_endpoint",
+                "_peer_pid": "_read_endpoint", "recv": "_read_snapshot"}
+    counts = Counter()
+    forbidden = {"send", "sendmsg", "sendto", "sendall", "sendfile", "write", "writelines",
+                 "makefile", "fileno", "detach", "connect_ex", "listen", "accept", "bind"}
+    for node in ast.walk(index.tree):
+        if isinstance(node, ast.Attribute) and node.attr in forbidden:
+            problems.append(f"{index.path}:{node.lineno}: VS Code 窗口读取器只读，禁止 {node.attr}")
+        if isinstance(node, ast.Call) and (name := _called_name(node)) in required:
+            counts[name] += 1
+            if index.scope_name(node) != required[name]:
+                problems.append(f"{index.path}:{node.lineno}: VS Code 窗口读取器的 {name} 位置变动")
+    if any(counts[name] != 1 for name in required):
+        problems.append(f"{index.path}: VS Code 窗口读取器须唯一连接、核对对端进程并只接收快照")
+
+
 def check_python_file(index: FileIndex, problems: list[str]) -> None:
     """(d), (e) and the unix socket part of item 1 for one parsed file."""
     key_file = _is_push_file(index.path) or index.path == KEY_FILE_OUTSIDE_PUSH
+    if index.path == EDITOR_READER:
+        _check_editor_reader(index, problems)
     for node in ast.walk(index.tree):
         if isinstance(node, ast.Constant) and isinstance(node.value, str):
             if TOKEN_NAME in node.value and index.path != SCRUB_MODULE:
@@ -561,6 +582,12 @@ def check_python_file(index: FileIndex, problems: list[str]) -> None:
             elif isinstance(node, ast.ImportFrom):
                 names = [alias.name for alias in node.names]
             for hit in SOCKET_NAMES.intersection(names):
+                if index.path == EDITOR_READER:
+                    if (hit == "AF_UNIX" and isinstance(node, ast.Attribute)
+                            and index.scope_name(node) == "_read_endpoint"):
+                        continue
+                    problems.append(f"{index.path}:{node.lineno}: VS Code 窗口读取器不允许额外的 {hit}")
+                    continue
                 problems.append(f"{index.path}:{node.lineno}: 用了 {hit}；unix socket 只许出现在 {SOCKET_HOME}")
 
 
@@ -635,14 +662,10 @@ def check_cursor_calls(index: FileIndex, problems: list[str], calls: Counter) ->
             problems.append(f"{index.path}:{node.lineno}: {turn_ref} 只许由 observe_turn() 直接调用")
 
 
-def _check_cursor_counts(calls: Counter, problems: list[str], turn_defined: bool) -> None:
-    expected = {CURSOR_ACK_SITE: 1}
-    observer = (PUSH_OBSERVER_FILE, "observe_turn")
-    if turn_defined or calls[CURSOR_TURN_SITE] or calls[observer]:
-        expected.update({CURSOR_TURN_SITE: 1, observer: 1})
-    for (path, fn), count in expected.items():
-        if calls[path, fn] != count:
-            problems.append(f"{path} {fn}: 命中 {calls[path, fn]} 处水位推进调用，应恰好 {count} 处")
+def _check_cursor_counts(calls: Counter, problems: list[str]) -> None:
+    for path, fn in (CURSOR_ACK_SITE, CURSOR_TURN_SITE, (PUSH_OBSERVER_FILE, "observe_turn")):
+        if calls[path, fn] != 1:
+            problems.append(f"{path} {fn}: 命中 {calls[path, fn]} 处水位推进调用，应恰好 1 处")
 
 
 def _is_push_file(path: str) -> bool:
@@ -832,15 +855,13 @@ def _check_delivery(trees: dict[str, ast.Module], deliveries: list[tuple[str, as
 
 
 def check_push_caps(indexes: list[FileIndex], problems: list[str]) -> None:
-    """Check active caps, including the future Codex presence window outside the push package."""
+    """Require each cap once. The Codex inactivity limit may live in session presence."""
     defined: Counter = Counter()
-    used_staged_caps = set()
+    push_caps = PUSH_CAPS | LOCAL_CAPS
     for index in indexes:
-        caps = {SILENCE_CAP: STAGED_CAPS[SILENCE_CAP]} if index.path == PRESENCE_FILE else PUSH_CAPS | STAGED_CAPS
+        caps = {SILENCE_CAP: LOCAL_CAPS[SILENCE_CAP]} if index.path == PRESENCE_FILE else push_caps
         _check_caps(index, caps, problems, defined)
-        used_staged_caps.update(name for name in STAGED_CAPS if name in caps and _references(index, name))
-    staged_caps = STAGED_CAPS.keys() & (defined.keys() | used_staged_caps)
-    for name in sorted(PUSH_CAPS.keys() | staged_caps):
+    for name in sorted(push_caps):
         if defined[name] != 1:
             problems.append(f"唤醒代码里 {name} 定义了 {defined[name]} 次，应恰好 1 次（模块级数字字面量）")
 
@@ -895,7 +916,7 @@ def _bound_values(index: FileIndex, name: ast.Name) -> list[ast.expr | None]:
         return []
     values = []
     for binding in index.bindings(name.id, function):
-        if (not isinstance(binding, (ast.Assign, ast.AnnAssign))
+        if (index.scope[id(binding)] is not function or not isinstance(binding, (ast.Assign, ast.AnnAssign))
                 or isinstance(binding, ast.Assign) and any(not isinstance(t, ast.Name) for t in binding.targets)):
             return []
         values.append(binding.value)
@@ -1028,22 +1049,14 @@ def _check_source_specs(push: dict[str, FileIndex], problems: list[str]) -> dict
     return rows
 
 
-def _check_renderer_returns(template: FileIndex, push: dict[str, FileIndex], local: bool,
-                            problems: list[str]) -> None:
+def _check_renderer_returns(template: FileIndex, problems: list[str]) -> None:
     text_for = _function(template, TEXT_FUNCTION)
     if text_for is None:
         problems.append(f"{TEMPLATE_FILE}: 缺少 {TEXT_FUNCTION}()（两个传输取投递正文的唯一入口）")
         return
     returned = [node.value for node in template.walk_scope(text_for) if isinstance(node, ast.Return)]
-    if local:
-        if not returned or not all(_is_spec_renderer_call(template, value) for value in returned):
-            problems.append(f"{TEMPLATE_FILE}: {TEXT_FUNCTION}() 只许返回由来源规格选定的渲染函数的结果")
-        return
-    refs = [(index, node) for index in push.values() for node in _references(index, TEMPLATE_FUNCTION)]
-    if (len(refs) != 1 or len(returned) != 1 or not _is_call_of(returned[0], TEMPLATE_FUNCTION)
-            or returned[0].func is not refs[0][1]):
-        problems.append(f"{TEMPLATE_FILE}: {TEMPLATE_FUNCTION}() 在推送模块里只许出现一处："
-                        f"{TEXT_FUNCTION}() 里的 return {TEMPLATE_FUNCTION}(...)")
+    if not returned or not all(_is_spec_renderer_call(template, value) for value in returned):
+        problems.append(f"{TEMPLATE_FILE}: {TEXT_FUNCTION}() 只许返回由来源规格选定的渲染函数的结果")
 
 
 def _is_spec_renderer_call(index: FileIndex, value: ast.expr | None) -> bool:
@@ -1069,44 +1082,62 @@ def _check_renderer_registration(
     row = rows.get(source)
     refs = [(index, node) for index in push.values() for node in _references(index, name)]
     registrations = [] if row is None else [kw.value for kw in row.keywords if kw.arg == "renderer"]
+    specs = push.get(SPECS_FILE)
+    registration_import = _renderer_import(specs, name) if specs is not None else None
     if (len(refs) != 1 or len(registrations) != 1 or refs[0][0].path != SPECS_FILE
-            or refs[0][1] is not registrations[0]):
-        problems.append(f"{SPECS_FILE}: {name} 只许在 {SPECS_NAME} 的 {source} 行登记为 renderer")
+            or refs[0][1] is not registrations[0] or not isinstance(registrations[0], ast.Name)
+            or registration_import is None):
+        problems.append(f"{SPECS_FILE}: {name} 只许从模板模块导入，在 {SPECS_NAME} 的 {source} 行登记为 renderer")
+    for index in push.values():
+        for node in ast.walk(index.tree):
+            if (node is not registration_import and isinstance(node, ast.ImportFrom)
+                    and any(alias.name == name for alias in node.names)):
+                problems.append(f"{index.path}:{node.lineno}: {name} 只许在 {SPECS_FILE} 导入供规格登记")
 
 
-def _check_local_renderer(push: dict[str, FileIndex], rows: dict[str, ast.Call], problems: list[str]) -> bool:
-    definitions = [(index, fn) for index in push.values() if (fn := _function(index, LOCAL_TEMPLATE_FUNCTION))]
-    refs = any(_references(index, LOCAL_TEMPLATE_FUNCTION) for index in push.values())
-    declared = any(kw.arg == "renderer" for row in rows.values() for kw in row.keywords)
-    if not (definitions or refs or declared):
-        return False
-    if len(definitions) != 1:
-        problems.append(f"{LOCAL_TEMPLATE_FUNCTION}() 须恰有一个模块级定义（I26 ③）")
-    else:
-        index, render = definitions[0]
-        _check_renderer_signature(index, render, LOCAL_TEMPLATE_PARAMS, problems)
-        if not _references(index, BODY_CAP, scope=render):
-            problems.append(f"{index.path}: {LOCAL_TEMPLATE_FUNCTION}() 须使用正文上限 {BODY_CAP}")
-    _check_renderer_registration(push, rows, "CHANNEL", LOCAL_TEMPLATE_FUNCTION, problems)
-    _check_renderer_registration(push, rows, "LAN", TEMPLATE_FUNCTION, problems)
-    return True
+def _renderer_import(specs: FileIndex, name: str) -> ast.ImportFrom | None:
+    bindings = specs.bindings(name, specs.tree)
+    if len(bindings) != 1 or not isinstance(bindings[0], ast.ImportFrom):
+        return None
+    imported = bindings[0]
+    declarations = [alias for alias in imported.names if alias.name == name]
+    if (imported in specs.tree.body
+            and (imported.level, imported.module) in {(0, "aiteam.api.wake_push.template"), (1, "template")}
+            and len(declarations) == 1 and declarations[0].asname in (None, name)):
+        return imported
+    return None
+
+
+def _check_renderer_definition(
+    template: FileIndex, name: str, params: tuple[str, ...], problems: list[str],
+) -> ast.FunctionDef | None:
+    definitions = [node for node in template.tree.body
+                   if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == name]
+    if (len(definitions) != 1 or not isinstance(definitions[0], ast.FunctionDef)
+            or template.bindings(name, template.tree)):
+        problems.append(f"{template.path}: {name}() 须恰有一个模块级定义（I26 ③ 的同步渲染函数）")
+        return None
+    render = definitions[0]
+    _check_renderer_signature(template, render, params, problems)
+    return render
 
 
 def check_push_package(push: dict[str, FileIndex], problems: list[str]) -> int:
     """Items 3 and 11 across the push package; item 4 in the Claude Code transport."""
     rows = _check_source_specs(push, problems)
-    local = _check_local_renderer(push, rows, problems)
+    _check_renderer_registration(push, rows, "CHANNEL", LOCAL_TEMPLATE_FUNCTION, problems)
+    _check_renderer_registration(push, rows, "LAN", TEMPLATE_FUNCTION, problems)
     template = push.get(TEMPLATE_FILE)
     if template is None:
         problems.append(f"{TEMPLATE_FILE}: 缺失（指针模板的唯一出处，I26 ③）")
         return 0
-    pointer = _function(template, TEMPLATE_FUNCTION)
-    if pointer is None:
-        problems.append(f"{TEMPLATE_FILE}: 缺少模板函数 {TEMPLATE_FUNCTION}()（I26 ③ 的锚点）")
-    else:
-        _check_renderer_signature(template, pointer, TEMPLATE_PARAMS, problems)
-        _check_others_text(template, problems, scope=pointer if local else None)
-    _check_renderer_returns(template, push, local, problems)
+    pointer = _check_renderer_definition(template, TEMPLATE_FUNCTION, TEMPLATE_PARAMS, problems)
+    if pointer is not None:
+        _check_others_text(template, problems, scope=pointer)
+    local = _check_renderer_definition(template, LOCAL_TEMPLATE_FUNCTION, LOCAL_TEMPLATE_PARAMS, problems)
+    if local is not None and not _references(template, BODY_CAP, scope=local):
+        problems.append(f"{template.path}: {LOCAL_TEMPLATE_FUNCTION}() 须使用正文上限 {BODY_CAP}")
+    _check_renderer_returns(template, problems)
     for path in (CC_TRANSPORT, CODEX_TRANSPORT):
         if path in push:
             _check_others_text(push[path], problems)
@@ -1143,6 +1174,8 @@ def _check_cc_body(index: FileIndex, problems: list[str]) -> None:
     if frame_param is None:
         problems.append(f"{CC_TRANSPORT}: 缺少 {CC_WRITE}(socket_path, line)（唯一往 socket 写字节的函数）")
         return
+    if not _unrebound_parameter(index, write, frame_param):
+        problems.append(f"{CC_TRANSPORT}:{write.lineno}: {CC_WRITE}() 的 {frame_param} 形参不得重新赋值")
     writes = 0
     for node in ast.walk(index.tree):
         if not isinstance(node, ast.Call):
@@ -1187,19 +1220,24 @@ def _check_cc_frame(index: FileIndex, problems: list[str]) -> None:
                 problems.append(f"{CC_TRANSPORT}:{node.lineno}: 出现 {text[:40]!r}；帧只有 type 与 message.content，"
                                 "不带 auth、from、from-mode、priority、msg_id，不读 .key")
     outer = [node for node in frames if {k.value for k in node.keys if isinstance(k, ast.Constant)} & {"type"}]
-    shape_ok = len(outer) == 1 and len(frames) == 2
-    if shape_ok:
+    frame_builder = _function(index, CC_FRAME)
+    if len(outer) == 1 and len(frames) == 2 and frame_builder is not None:
         frame = outer[0]
         keys = [k.value if isinstance(k, ast.Constant) else None for k in frame.keys]
         message = dict(zip(keys, frame.values)).get("message")
-        inner_keys = ([k.value if isinstance(k, ast.Constant) else None for k in message.keys]
-                      if isinstance(message, ast.Dict) else None)
-        shape_ok = (sorted(map(str, keys)) == ["message", "type"] and inner_keys == ["content"]
-                    and message in frames and _enclosing_function(index, frame) is _function(index, CC_FRAME))
-    if not shape_ok:
-        lines = ", ".join(str(node.lineno) for node in frames) or "无"
-        problems.append(f"{CC_TRANSPORT}: 帧须恰为 {CC_FRAME}() 里的一个字典字面量，键恰为 type、message，"
-                        f"message 的键恰为 content（相关字典字面量所在行：{lines}）")
+        if (sorted(map(str, keys)) == ["message", "type"] and isinstance(message, ast.Dict)
+                and len(message.keys) == 1 and isinstance(message.keys[0], ast.Constant)
+                and message.keys[0].value == "content" and _enclosing_function(index, frame) is frame_builder):
+            text = message.values[0]
+            params = frame_builder.args.posonlyargs + frame_builder.args.args
+            if not (len(params) == 1 and isinstance(text, ast.Name) and text.id == params[0].arg
+                    and _unrebound_parameter(index, frame_builder, text.id)):
+                problems.append(f"{CC_TRANSPORT}:{text.lineno}: 帧中 message.content 须直接使用 "
+                                f"{CC_FRAME}() 的原始形参")
+            return
+    lines = ", ".join(str(node.lineno) for node in frames) or "无"
+    problems.append(f"{CC_TRANSPORT}: 帧须恰为 {CC_FRAME}() 里的一个字典字面量，键恰为 type、message，"
+                    f"message 的键恰为 content（相关字典字面量所在行：{lines}）")
 
 
 def _codex_argv(index: FileIndex, launch: ast.Call) -> ast.List | None:
@@ -1230,12 +1268,16 @@ def _codex_argv_problem(argv: ast.List | None) -> str | None:
     return None
 
 
+def _unrebound_parameter(index: FileIndex, function: ast.AST, name: str) -> bool:
+    bindings = index.bindings(name, function)
+    return len(bindings) == 1 and isinstance(bindings[0], ast.arg)
+
+
 def _check_codex_text(index: FileIndex, launch: ast.Call, argv: ast.List, problems: list[str]) -> None:
     """Item 3, Codex half: the command's text is a parameter fed only from text_for() by every caller."""
     launcher, text = _enclosing_function(index, launch), argv.elts[-1]
     params = [a.arg for a in launcher.args.posonlyargs + launcher.args.args] if launcher is not None else []
-    if not (isinstance(text, ast.Name) and text.id in params
-            and [type(b) for b in index.bindings(text.id, launcher)] == [ast.arg]):
+    if not (isinstance(text, ast.Name) and text.id in params and _unrebound_parameter(index, launcher, text.id)):
         problems.append(f"{CODEX_TRANSPORT}:{launch.lineno}: 命令里的正文须是拉起子进程那个函数的形参，"
                         "在函数里不再赋值")
         return
@@ -1357,9 +1399,7 @@ def main() -> int:
         problems.append(f"{API_MODULE}: 缺失")
     check_scrub_module(problems, definitions)
     identity_files = check_identity_files(problems)
-    observer = push.get(PUSH_OBSERVER_FILE)
-    turn_defined = observer is not None and _function(observer, CURSOR_TURN_SITE[1]) is not None
-    _check_cursor_counts(cursor_calls, problems, turn_defined)
+    _check_cursor_counts(cursor_calls, problems)
     check_push_caps(cap_indexes, problems)
     push_files = check_push_code(push, problems, callers)
     delivery_files = check_push_package(push, problems)
@@ -1375,7 +1415,8 @@ def main() -> int:
         print("\n".join(problems))
         return 1
     print(f"{parsed} 个 .py 文件，{launches} 处拉起 API 全部带剔除后的环境，API 模块首句自清；"
-          f"必剔名单齐全，token 变量名零外引；unix socket 只在 CC 传输；身份模块 {identity_files} 个文件不写水位；"
+          "必剔名单齐全，token 变量名零外引；unix socket 只在 CC 传输与 VS Code 只读快照；"
+          f"身份模块 {identity_files} 个文件不写水位；"
           f"推送代码 {push_files} 个文件：入口唯一调用点、开关判断在前、无后台无重试、常量有上限、"
           "水位调用点封闭、工具面不开口、来源分界集中在规格表；"
           f"模板与 CC 传输 {delivery_files} 个文件：投递体只由渲染函数生成、帧只有 type 与 message.content；"

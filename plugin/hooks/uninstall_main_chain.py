@@ -82,12 +82,10 @@ def _hook_core():
     try:
         spec = importlib.util.spec_from_file_location("hook_core", path)
         module = importlib.util.module_from_spec(spec)
-        sys.modules["hook_core"] = module
         spec.loader.exec_module(module)
-        return module
     except Exception:
-        sys.modules.pop("hook_core", None)
         return None
+    return sys.modules.setdefault("hook_core", module)
 
 
 def _path_core():

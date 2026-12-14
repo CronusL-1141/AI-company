@@ -4,10 +4,10 @@
   available here, a transport for it in this build). A host whose pushes do not run
   is told nothing. Once the line was delivered to that host the detector stops
   returning it, as E32 does.
-* E38, once per degradation: when enough pushes written to one host's sessions
-  since the last that showed an effect read as unknown (aiteam.api.wake_push.status.health).
-  The key names the host and the oldest push written since that effect, which stays
-  put until a push shows an effect again; a degradation after that one is told again.
+* E38, once per run: enough independent deliveries have missed the host's wake
+  deadline since the last effect (aiteam.api.wake_push.status.health). For Codex
+  deliveries with unknown state at submission, the notice describes pending
+  confirmations. The host and oldest row identify a run.
 """
 
 from __future__ import annotations
@@ -24,7 +24,7 @@ _HOST_NAMES = {HarnessId.CLAUDE_CODE: "Claude Code", HarnessId.CODEX: "Codex"}
 
 
 class WakePushDetector:
-    """E37 for the asking host; E38 for every host whose pushes run and look degraded."""
+    """E37 for the asking host and E38 for hosts with repeated wake delivery issues."""
 
     name = "wake_push"
     catalog_ids = (INTRO, DEGRADED)
@@ -44,8 +44,15 @@ class WakePushDetector:
             findings.extend(await pending_host_introduction(ctx, INTRO))
         store = WakePushStore(ctx.repo.db_url)
         for harness in switches.live():
-            state, oldest = await status.health(store, harness, ctx.now)
-            if state == "degraded" and oldest is not None:
-                findings.append(Finding(catalog_id=DEGRADED, key=f"{DEGRADED}:{harness.value}:{oldest.id}",
-                                        params={"host": _HOST_NAMES[harness]}))
+            _, degraded, unconfirmed = await status.health(store, harness, ctx.now)
+            if degraded is not None:
+                suffix = degraded.id
+                variant = ""
+            elif unconfirmed is not None:
+                suffix = f"unconfirmed:{unconfirmed.id}"
+                variant = "unconfirmed"
+            else:
+                continue
+            findings.append(Finding(catalog_id=DEGRADED, key=f"{DEGRADED}:{harness.value}:{suffix}",
+                                    variant=variant, params={"host": _HOST_NAMES[harness]}))
         return findings

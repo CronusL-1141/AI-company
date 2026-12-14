@@ -13,7 +13,9 @@ from aiteam.api import channel_identity_reads
 from aiteam.api.cc_config_scope import SESSION_HEADER
 from aiteam.api.deps import get_repository
 from aiteam.api.schemas import APIResponse
+from aiteam.api.wake_push import receipts
 from aiteam.storage.repository import StorageRepository
+from aiteam.storage.wake_push import WakePushStore
 from aiteam.types import RouteSurface
 
 router = APIRouter(prefix="/api/channels", tags=["channels"])
@@ -35,16 +37,31 @@ async def list_channel_identities(
     request: Request,
     project_id: str = Query(max_length=64, description="Project id"),
     limit: int = Query(default=ROSTER_DEFAULT, ge=1, le=ROSTER_MAX),
+    message_id: str = Query(default="", max_length=64),
+    session_id: str = Query(default="", max_length=256),
+    wake_offset: int = Query(default=0, ge=0, le=2_147_483_647),
+    include_history: bool = Query(default=False),
+    include_unknown_windows: bool = Query(default=False),
+    include_wakes: bool = Query(default=False),
     repo: StorageRepository = Depends(get_repository),
 ) -> APIResponse[dict]:
-    """Sessions of the project with a channel identity, present ones first.
-
-    A Claude Code caller's own row is marked (``is_you``) from its session header;
-    a Codex caller's request does not say which thread it is.
-    """
-    data = await channel_identity_reads.roster(
-        repo, _project(project_id), limit=limit, caller_session_id=request.headers.get(SESSION_HEADER, ""),
+    """Present identities, with counts and optional details for other sessions and wakes."""
+    caller = request.headers.get(SESSION_HEADER, "")
+    data, presence = await channel_identity_reads.roster(
+        repo, _project(project_id), limit=limit, caller_session_id=caller,
+        include_history=include_history, include_unknown_windows=include_unknown_windows,
     )
+    if include_wakes or message_id or session_id:
+        data["codex_wakes"] = await receipts.inventory(
+            WakePushStore(repo.db_url), project_id, presence.now, limit=limit,
+            message_id=message_id, session_id=session_id, offset=wake_offset, presence=presence,
+        )
+    elif caller:
+        summary = await receipts.sender_summary(
+            WakePushStore(repo.db_url), project_id, caller, presence.now, presence=presence,
+        )
+        if summary is not None:
+            data["my_pending_wakes"] = summary
     return APIResponse(data=data)
 
 

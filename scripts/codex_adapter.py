@@ -29,10 +29,14 @@ import types
 import urllib.request
 from collections.abc import Iterable
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parent.parent
+ADAPTER_SCRIPT = Path("scripts/codex_adapter.py")
+RUNTIME_SCRIPT = Path("scripts/codex_runtime.py")
+ORCA_SCRIPT = Path("scripts/codex_orca.py")
+ADAPTER_SCRIPTS = (ADAPTER_SCRIPT, RUNTIME_SCRIPT, ORCA_SCRIPT)
 if __name__ == "__main__":
     # Library callers already provide aiteam; do not change a long-lived MCP
     # process's import precedence just by loading an adapter from a source tree.
@@ -41,7 +45,7 @@ if __name__ == "__main__":
 from aiteam.clock import utc_now  # noqa: E402
 
 
-def _load_tree_module(relative: str, name: str) -> types.ModuleType:
+def _load_tree_module(relative: str, name: str, *, directory: str | Path = "src/aiteam") -> types.ModuleType:
     """A module from this script's own tree, not from an installed aiteam.
 
     The interpreter's installed aiteam may be another checkout or version: what a
@@ -49,7 +53,7 @@ def _load_tree_module(relative: str, name: str) -> types.ModuleType:
     and how files land in them (managed_paths) are decided by the tree the script
     belongs to. Compiled from source, so loading leaves no __pycache__ in the tree.
     """
-    path = ROOT / "src" / "aiteam" / relative
+    path = ROOT / directory / relative
     module = types.ModuleType(name)
     module.__file__ = str(path)
     sys.modules[module.__name__] = module
@@ -68,6 +72,7 @@ _managed = _versions.managed_paths
 _receipts = _load_tree_module("services/codex_receipt.py", "aiteam_adapter_codex_receipt")
 # What one observer release is (its files, its version): the one rule, shared with E13 and I28.
 _release_rule = _load_tree_module("services/codex_release.py", "aiteam_adapter_codex_release")
+_orca = _load_tree_module(ORCA_SCRIPT.name, "aiteam_codex_orca", directory=ORCA_SCRIPT.parent).Mirrors(_managed)
 
 CODEX_DIR = ROOT / "plugin" / "harness" / "codex"
 OBSERVER_DIRNAME = "ai-team-os-observer"
@@ -473,7 +478,7 @@ def _mcp_plan(repo_root: Path, home: Path, interpreter: Path, explicit_url: str 
     if any(key in server for key in ("command", "args", "startup_timeout_ms")):
         raise RuntimeError("已有 stdio 或旧 startup_timeout_ms 配置需明确迁移，未改动")
     helper = home / "bin/aiteam-http-headers.py"
-    runtime_script = repo_root / "scripts/codex_runtime.py"
+    runtime_script = repo_root / RUNTIME_SCRIPT
     if not runtime_script.is_file():
         raise RuntimeError("仓库缺少 Codex runtime")
     runtime = runtime_dir or home / "ai-team-os/runtime"
@@ -640,6 +645,7 @@ def _prepare_install(repo_root: Path, codex_home: Path, interpreter: Path, *,
 
     Returns (preview, files to write, the physical Codex home the preview saw).
     """
+    _orca.require_direct_home(codex_home, _default_home())
     surface = _surface(repo_root)
     files, entries = _hook_files(surface), tuple(surface.CODEX_HOOK_SCRIPTS)
     source_dir = repo_root / "plugin" / "harness" / "codex" / "hooks"
@@ -673,6 +679,7 @@ def _prepare_install(repo_root: Path, codex_home: Path, interpreter: Path, *,
                     ("mcp_before", "mcp_installed", "helper_sha256", "runtime_dir") if key in receipt}
     else:
         pending, mcp_meta = _mcp_plan(repo_root, codex_home, interpreter, api_url, runtime_dir)
+        api_url = mcp_meta["mcp_installed"]["url"].removesuffix("/mcp/")
     agent_pending, agent_meta, agent_warnings = _agent_plan(repo_root, codex_home, receipt)
     pending.update(agent_pending)
     release = _release(repo_root, surface)
@@ -837,6 +844,7 @@ def _apply_install(codex_home: Path, preview: dict[str, Any], pending: dict[Path
     CURRENT moves through hook_versions.switch, the one switch of every installer: only
     to a whole version folder. A failed batch is undone item by item (``_restore``).
     """
+    _orca.require_direct_home(codex_home, _default_home())
     root, physical = _pinned(codex_home, recorded_home)
     observer = physical(codex_home / "hooks" / OBSERVER_DIRNAME)
     pending = {physical(path): content for path, content in pending.items()}
@@ -911,7 +919,8 @@ def behind(repo_root: Path, codex_home: Path | None = None) -> str:
     Nothing installed is not behind. The one comparison of design §3.10: the version
     CURRENT names against this checkout's release name.
     """
-    home = (codex_home or _paths.codex_home()).expanduser().absolute()
+    selected = (codex_home or _paths.codex_home()).expanduser().absolute()
+    home = _orca.source_home(selected, _default_home())
     install_dir = home / "hooks" / OBSERVER_DIRNAME
     if not _managed.inspect(home, install_dir / META_NAME).present:
         return ""
@@ -930,8 +939,8 @@ def preview_update(repo_root: Path, codex_home: Path, interpreter: Path | None =
                    hooks_only: bool | None = None) -> dict[str, Any]:
     """Read-only JSON contract for config_change; auth/token ownership stays there."""
     repo_root, codex_home = repo_root.expanduser().resolve(), codex_home.expanduser().absolute()
-    options = _update_options(codex_home, interpreter, api_url=api_url, runtime_dir=runtime_dir, hooks_only=hooks_only)
-    return _prepare_install(repo_root, codex_home, allow_modified=True, **options)[0]
+    return _plan_update(repo_root, codex_home, interpreter, allow_modified=True,
+                        api_url=api_url, runtime_dir=runtime_dir, hooks_only=hooks_only)[0]
 
 
 def apply_update(repo_root: Path, codex_home: Path, interpreter: Path | None = None, *,
@@ -943,8 +952,8 @@ def apply_update(repo_root: Path, codex_home: Path, interpreter: Path | None = N
     validate its process-local HMAC and user_quote before calling this function.
     """
     repo_root, codex_home = repo_root.expanduser().resolve(), codex_home.expanduser().absolute()
-    options = _update_options(codex_home, interpreter, api_url=api_url, runtime_dir=runtime_dir, hooks_only=hooks_only)
-    preview, pending, physical_home = _prepare_install(repo_root, codex_home, allow_modified=True, **options)
+    preview, pending, physical_home = _plan_update(repo_root, codex_home, interpreter, allow_modified=True,
+                                                   api_url=api_url, runtime_dir=runtime_dir, hooks_only=hooks_only)
     if preview != expected_preview:
         raise RuntimeError("文件、参数或基线在预览后变化，请重新预览并确认")
     return _apply_install(codex_home, preview, pending, physical_home)
@@ -1008,7 +1017,7 @@ def _migrate_data_dir(*, apply: bool) -> dict[str, Any] | None:
 
 
 def _record_update(repo_root: Path, codex_home: Path, migration: dict[str, Any] | None) -> None:
-    """Add this update to the data directory's install registry (installs.json; queries only)."""
+    """Record an install or refresh; discovery still checks the receipt in the Codex home."""
     resolution = _paths.resolve_data_dir()
     record: dict[str, Any] = {"host": "codex", "kind": "codex", "config_dir": str(codex_home),
                               "version": _baseline(repo_root)["version"], "baseline": str(repo_root),
@@ -1023,8 +1032,185 @@ def _record_update(repo_root: Path, codex_home: Path, migration: dict[str, Any] 
         print(f"[WARN] 安装登记未写入：{error}")
 
 
-def _install_record_plan(migrating: bool) -> str:
-    """A plain update's write outside the Codex home, for its dry run: one install record (``_record_update``).
+def _default_home() -> Path:
+    return Path(_paths.CODEX_DEFAULT_HOME).expanduser().absolute()
+
+
+def _recorded_homes() -> Iterable[Path]:
+    """Candidates only; each still needs a live install receipt."""
+    for record in reversed(_paths.install_records()):
+        path = record.get("config_dir")
+        if record.get("host") == "codex" and isinstance(path, str) and "\0" not in path:
+            home = Path(path)
+            if home.is_absolute():
+                yield home
+
+
+def _remember_install(repo_root: Path, home: Path, *, dry_run: bool) -> None:
+    if home.resolve() == _default_home().resolve() or home in _recorded_homes():
+        return
+    if dry_run:
+        target = _paths.resolve_data_dir().path / _paths.INSTALLS_FILE
+        print(f"OS 数据目录可用时，登记自定义 Codex home 至 {target}: {home}")
+    else:
+        _record_update(repo_root, home, None)
+
+
+def _using_login_home() -> bool:
+    """A redirected HOME opts out of discovery outside the isolated profile."""
+    if os.name != "posix":
+        return True
+    import pwd
+
+    try:
+        return Path.home().samefile(pwd.getpwuid(os.getuid()).pw_dir)
+    except (OSError, KeyError):
+        return False
+
+
+def _live_homes() -> list[Path]:
+    """Trust only homes verified by the same-user, live Codex window probe."""
+    try:
+        from aiteam.api.codex_windows import discover
+    except ImportError:
+        print("[INFO] 此版本无法发现打开的 Codex home；可用 --codex-home 指定独立目录。", file=sys.stderr)
+        return []
+    snapshot = discover(refresh=True)
+    if not snapshot.complete:
+        print("[INFO] 无法完整核验打开的 Codex home；可用 --codex-home 指定独立目录。", file=sys.stderr)
+        for note in snapshot.diagnostics:
+            print(f"  {note}", file=sys.stderr)
+    homes = [target.codex_home for windows in snapshot.targets.values() for target in windows
+             if target.codex_home is not None]
+    if not homes and snapshot.complete:
+        print("[INFO] 没有核验到在开的 Codex home。未提供可验证会话的版本可用 --codex-home 指定目录。",
+              file=sys.stderr)
+    return homes
+
+
+class _HomeTarget(NamedTuple):
+    home: Path
+    fresh: bool
+
+
+def _home_identity(home: Path) -> tuple[int, int] | Path:
+    physical = _managed.physical_root(home)
+    return physical[1:] if physical else home
+
+
+def _same_source(receipt: dict[str, Any], repo_root: Path) -> bool:
+    source = receipt.get("repo_root")
+    if not isinstance(source, str) or "\0" in source or not Path(source).is_absolute():
+        return False
+    try:
+        return Path(source).resolve() == repo_root
+    except (OSError, RuntimeError):
+        return False
+
+
+def _has_legacy_registration(home: Path) -> bool:
+    """The primary home can still update an older release's registered observer."""
+    try:
+        document, _ = _load_hooks(home)
+        observer = home / "hooks" / OBSERVER_DIRNAME
+        return any(_is_owned(group, observer) for groups in document.get("hooks", {}).values()
+                   if isinstance(groups, list) for group in groups)
+    except (RuntimeError, ValueError, OSError):
+        return False
+
+
+def _ordinary_homes(repo_root: Path, primary: Path, live_homes: list[Path], *,
+                    installing: bool, has_orca_homes: bool) -> list[_HomeTarget]:
+    """The chosen home, verified open homes, and earlier installs owned by this tree."""
+    default = _default_home()
+    live = {_orca.source_home(home, default) for home in live_homes}
+    discoverable = {primary, *live}
+    if installing and has_orca_homes:
+        discoverable.add(default)
+    fresh_keys = {_home_identity(home) for home in discoverable}
+    homes: list[_HomeTarget] = []
+    seen: set[tuple[int, int] | Path] = set()
+    for home in dict.fromkeys((primary, default, *sorted(live), *_recorded_homes())):
+        if _orca.managed_path(home):
+            continue
+        key = _home_identity(home)
+        if key in seen:
+            continue
+        seen.add(key)
+        receipt = _receipt(home / "hooks" / OBSERVER_DIRNAME) if isinstance(key, tuple) else {}
+        if not receipt:
+            if installing and key in fresh_keys:
+                homes.append(_HomeTarget(home, True))
+            elif home == primary and _has_legacy_registration(home):
+                homes.append(_HomeTarget(home, False))
+            elif isinstance(key, tuple):
+                quoted = shlex.quote(str(home))
+                print(f"[INFO] {home} 没有可用的 OS 安装回执；如需接入，运行 install --codex-home {quoted}。",
+                      file=sys.stderr)
+            continue
+        if not _same_source(receipt, repo_root):
+            print(f"[INFO] {home} 由其他源码树安装或来源未确认；请显式指定 --codex-home 核对。",
+                  file=sys.stderr)
+            continue
+        homes.append(_HomeTarget(home, False))
+    return _deduplicate_shared_hooks(homes)
+
+
+def _deduplicate_shared_hooks(homes: list[_HomeTarget]) -> list[_HomeTarget]:
+    """A linked observer is refreshed only by its independently verified, owning home."""
+    direct: dict[tuple[int, int], Path] = {}
+    borrowed: dict[_HomeTarget, tuple[int, int]] = {}
+    for target in homes:
+        home = target.home
+        observer = home / "hooks" / OBSERVER_DIRNAME
+        physical = _managed.physical_root(observer)
+        if physical is None:
+            continue
+        identity = physical[1:]
+        if _managed.inspect(home, observer, limit=0).kind == "other" and observer.is_dir():
+            direct[identity] = home
+        else:
+            borrowed[target] = identity
+    for target, identity in borrowed.items():
+        if identity not in direct:
+            continue
+        homes.remove(target)
+        print(f"[INFO] {target.home} 共用 {direct[identity]} 的 Hook 副本；请核对该目录自己的注册和 MCP 配置。")
+    return homes
+
+
+def _ordinary_primary(home: Path) -> Path:
+    if not _orca.managed_path(home):
+        return home
+    default = _default_home()
+    _orca.require_direct_home(default, default)
+    print(f"[INFO] {home} 由 Orca 管理，处理其默认 Codex 源 {default}。")
+    return default
+
+
+def _report_orca_hooks(repo_root: Path, result: dict[str, Any], mirrors: list[Path], *, dry_run: bool) -> None:
+    """Account launch prepares its declarations. An existing shared script is visible right away."""
+    default_observer = _default_home() / "hooks" / OBSERVER_DIRNAME
+    desired = _installed_manifest(_surface(repo_root), default_observer, Path(sys.executable))
+    for home in mirrors:
+        try:
+            document, _ = _load_hooks(home)
+            _, missing = _merge_hooks(document, desired, default_observer)
+        except (AttributeError, OSError, RuntimeError, TypeError, ValueError):
+            missing = True
+        if missing:
+            print(f"{home}：下次从 Orca 新启动该账号的 Codex 时同步 Hook 声明。")
+        else:
+            effective = "应用后下次 Hook 调用" if dry_run else "下次 Hook 调用"
+            print(f"{home}：已引用默认共享 Hook，{effective}读取共享版本。")
+    if result["registration_changed"]:
+        print("默认 Hook 注册有变更，请在默认 Codex 中核对授信，再从 Orca 新开 Codex。")
+    if any(Path(item["path"]).name == "config.toml" for item in result["targets"]):
+        print("默认 MCP 配置有变更，请重选 Orca 账号或重开 Orca 同步配置，再新开 Codex。")
+
+
+def _install_record_plan(migrating: bool, homes: int = 1) -> str:
+    """A plain update's registry writes outside the Codex homes, for its dry run.
 
     When the data is to be moved first, the record follows the outcome: the new place
     if the move succeeds, the current one if it does not; both are listed in full.
@@ -1032,7 +1218,7 @@ def _install_record_plan(migrating: bool) -> str:
     resolution = _paths.resolve_data_dir()
     if resolution.mode == "missing":
         return f"安装登记不写：OS 数据目录不存在（{resolution.path}）"
-    record = "追加一条安装登记（host=codex）"
+    record = "追加一条安装登记（host=codex）" if homes == 1 else f"为 {homes} 个目标追加安装登记（host=codex）"
     if not migrating:
         return f"append {resolution.path / _paths.INSTALLS_FILE}\n  {record}"
     target = next(Path(c.path) for c in resolution.evidence if c.role == "canonical")
@@ -1049,7 +1235,7 @@ def _data_dir_plan() -> str:
         what = "由 AITEAM_DATA_DIR 显式指定、还不存在：安装会单独新建它，不看别处有没有旧数据"
     else:
         what = "不存在：别处也没有旧数据时安装新建它，否则报出旧数据所在、不新建"
-    return f"data dir {resolution.path}\n  OS 数据目录{what}；安装不写安装登记"
+    return f"data dir {resolution.path}\n  OS 数据目录{what}"
 
 
 def install(repo_root: Path, codex_home: Path, interpreter: Path, *, dry_run: bool,
@@ -1067,14 +1253,87 @@ def install(repo_root: Path, codex_home: Path, interpreter: Path, *, dry_run: bo
     return 0
 
 
-def _check_upgrade_source(repo_root: Path, codex_home: Path, interpreter: Path | None) -> None:
+def _plan_update(repo_root: Path, home: Path, interpreter: Path | None = None, *, allow_modified: bool,
+                 api_url: str | None = None, runtime_dir: Path | None = None, hooks_only: bool | None = None
+                 ) -> tuple[dict[str, Any], dict[Path, bytes], list]:
+    options = _update_options(home, interpreter, api_url=api_url, runtime_dir=runtime_dir, hooks_only=hooks_only)
+    return _prepare_install(repo_root, home, allow_modified=allow_modified, **options)
+
+
+def _plan_targets(repo_root: Path, targets: list[_HomeTarget], primary: Path, options: dict[str, Any], *,
+                  dry_run: bool) -> dict[Path, tuple[dict[str, Any], dict[Path, bytes], list]]:
+    """Preserve existing secondary configurations; a fresh home inherits the connection and mode."""
+    plans = {}
+    fresh_options = {**options, "runtime_dir": None}
+    for home, fresh in targets:
+        try:
+            if fresh:
+                chosen = (options if home == primary else fresh_options).copy()
+                interpreter = chosen.pop("interpreter") or Path(sys.executable)
+                chosen["hooks_only"] = bool(chosen["hooks_only"])
+                plan = _prepare_install(repo_root, home, interpreter, installed_at=utc_now().isoformat(), **chosen)
+            else:
+                chosen = options if home == primary else {}
+                plan = _plan_update(repo_root, home, allow_modified=dry_run, **chosen)
+            plans[home] = plan
+            if home == primary:
+                fresh_options.update({key: plan[0]["options"][key] for key in ("api_url", "hooks_only")})
+        except (RuntimeError, OSError, ValueError) as error:
+            print(f"Codex 适配器 {home}: {error}", file=sys.stderr)
+    return plans
+
+
+def _ordinary_change(repo_root: Path, selected: Path, options: dict[str, Any], *,
+                     installing: bool, dry_run: bool, no_migrate_data: bool) -> int:
+    primary = _ordinary_primary(selected)
+    login_home = _using_login_home()
+    live = _live_homes() if login_home else []
+    mirrors = list(_orca.homes(include_override=login_home))
+    mirrors.extend(home for home in (selected, *live) if home.is_dir() and _orca.managed_path(home))
+    mirrors = list(dict.fromkeys(mirrors))
+    targets = _ordinary_homes(repo_root, primary, live, installing=installing, has_orca_homes=bool(mirrors))
+    if not targets:
+        print("没有找到可由当前源码树处理的 Codex home。", file=sys.stderr)
+        return 1
+    plans = _plan_targets(repo_root, targets, primary, options, dry_run=dry_run)
+    if not plans:
+        return 1
+    migration = _migrate_data_dir(apply=not dry_run) if not (installing or no_migrate_data) else None
+    succeeded = []
+    for home, plan in plans.items():
+        try:
+            result = plan[0] if dry_run else _apply_install(home, *plan)
+        except (RuntimeError, OSError, ValueError) as error:
+            print(f"Codex 适配器 {home}: {error}", file=sys.stderr)
+            continue
+        succeeded.append(home)
+        _print_update(result)
+        if mirrors and _home_identity(home) == _home_identity(_default_home()):
+            _report_orca_hooks(repo_root, result, mirrors, dry_run=dry_run)
+    if installing and succeeded:
+        if dry_run:
+            print(_data_dir_plan())
+        else:
+            _prepare_data_dir()
+        for home in succeeded:
+            _remember_install(repo_root, home, dry_run=dry_run)
+    elif dry_run:
+        print(_install_record_plan(migration is not None, homes=len(succeeded)))
+    else:
+        for index, home in enumerate(succeeded):
+            _record_update(repo_root, home, migration if index == 0 else None)
+    return int(len(succeeded) != len(targets))
+
+
+def _check_upgrade_source(repo_root: Path, codex_home: Path, interpreter: Path | None, *,
+                          explicit_home: bool) -> None:
     """Never let a convenient worktree become the installed editable source."""
     receipt_path = codex_home / "hooks" / OBSERVER_DIRNAME / META_NAME
     receipt = _receipt(receipt_path.parent)
     recorded = receipt.get("repo_root")
     python = str(interpreter or receipt.get("python") or sys.executable)
     if not isinstance(recorded, str) or not recorded.strip() or not Path(recorded).expanduser().is_absolute():
-        diagnostic = shlex.join([python, str(repo_root / "scripts/codex_adapter.py"), "status",
+        diagnostic = shlex.join([python, str(repo_root / ADAPTER_SCRIPT), "status",
                                  "--codex-home", str(codex_home), "--hooks-only"])
         raise RuntimeError(f"安装回执缺少有效的 repo_root，无法确认升级来源: {receipt_path}。"
                            f"请先核对安装记录；只读检查命令: {diagnostic}")
@@ -1083,8 +1342,10 @@ def _check_upgrade_source(repo_root: Path, codex_home: Path, interpreter: Path |
     allowed = {"master"}
     if isinstance(source_branch, str) and source_branch and source_branch != "HEAD":
         allowed.add(source_branch)
-    command = shlex.join([python, str(installed_root / "scripts/codex_adapter.py"), "upgrade",
-                          "--repo-root", str(installed_root), "--codex-home", str(codex_home)])
+    retry = [python, str(installed_root / ADAPTER_SCRIPT), "upgrade", "--repo-root", str(installed_root)]
+    if explicit_home:
+        retry.extend(["--codex-home", str(codex_home)])
+    command = shlex.join(retry)
     recovery = (f"允许分支: {', '.join(sorted(allowed))}。请先在安装树 {installed_root} 核对分支与干净状态，"
                 f"再运行: {command}")
     if repo_root != installed_root:
@@ -1106,21 +1367,27 @@ def _check_upgrade_source(repo_root: Path, codex_home: Path, interpreter: Path |
         raise RuntimeError(f"安装树当前分支 {branch} 未获安装回执认可，未拉取或安装。{recovery}")
 
 
-def upgrade(repo_root: Path, codex_home: Path, interpreter: Path | None = None, *,
+def upgrade(repo_root: Path, codex_home: Path | None = None, interpreter: Path | None = None, *,
             dry_run: bool = False, api_url: str | None = None,
             runtime_dir: Path | None = None, hooks_only: bool | None = None) -> int:
     """Explicit one-step source upgrade. Never restart an API or install a timer."""
-    repo_root, codex_home = repo_root.expanduser().resolve(), codex_home.expanduser().absolute()
-    _check_upgrade_source(repo_root, codex_home, interpreter)
+    repo_root = repo_root.expanduser().resolve()
+    explicit_home = codex_home is not None
+    if codex_home is None:
+        home = _ordinary_primary(_paths.codex_home().expanduser().absolute())
+    else:
+        home = codex_home.expanduser().absolute()
+        _orca.require_direct_home(home, _default_home())
+    _check_upgrade_source(repo_root, home, interpreter, explicit_home=explicit_home)
     clean = subprocess.run(["git", "-C", str(repo_root), "status", "--porcelain", "--untracked-files=all"],
                            capture_output=True, text=True, check=True, timeout=30)
     if clean.stdout.strip():
         raise RuntimeError("工作区不干净（含未跟踪文件）；upgrade 未拉取或安装，请先处理本地改动")
-    options = _update_options(codex_home, interpreter, api_url=api_url, runtime_dir=runtime_dir, hooks_only=hooks_only)
+    options = _update_options(home, interpreter, api_url=api_url, runtime_dir=runtime_dir, hooks_only=hooks_only)
     python = options["interpreter"]
     if not python.is_file():
         raise RuntimeError(f"Python 解释器不存在: {python}")
-    arguments = ["--repo-root", str(repo_root), "--codex-home", str(codex_home), "--python", str(python)]
+    arguments = ["--repo-root", str(repo_root), "--python", str(python)]
     if options["hooks_only"]:
         arguments.append("--hooks-only")
     else:
@@ -1129,26 +1396,31 @@ def upgrade(repo_root: Path, codex_home: Path, interpreter: Path | None = None, 
         arguments.extend(["--api-url", options["api_url"]])
     if options["runtime_dir"]:
         arguments.extend(["--runtime-dir", str(options["runtime_dir"])])
-    script = repo_root / "scripts/codex_adapter.py"
+    home_argument = ["--codex-home", str(home)]
+    update_arguments = [*arguments, *home_argument] if explicit_home else arguments
+    script = repo_root / ADAPTER_SCRIPT
     # install.py --package: pip install -e . retried past PEP 668 (Homebrew and
     # Debian/Ubuntu system Python refuse a plain one), then the import checks.
     package = [str(python), str(repo_root / "install.py"), "--package"]
+    update = [str(python), str(script), "update", *update_arguments]
     commands = [
         ["git", "-C", str(repo_root), "pull", "--ff-only"],
         package,
-        [str(python), str(script), "update", *arguments],
-        [str(python), str(script), "status", *arguments],
+        update,
+        [str(python), str(script), "status", *arguments, *home_argument],
     ]
     for command in commands:
         if command is package:
             # A pull hook or another session may have switched the checkout.
             # Recheck before pinning the editable package to any source tree.
-            _check_upgrade_source(repo_root, codex_home, python)
+            _check_upgrade_source(repo_root, home, python, explicit_home=explicit_home)
         print(shlex.join(command), flush=True)
         if not dry_run:
             # Run the freshly pulled adapter in a new process. This process may
             # still hold the previous release's Python code after git pull.
-            subprocess.run(command, cwd=repo_root, check=True)
+            # Ordinary update resolves relative paths where the user invoked upgrade.
+            cwd = Path.cwd() if command is update and not explicit_home else repo_root
+            subprocess.run(command, cwd=cwd, check=True)
     return 0
 
 
@@ -1410,6 +1682,7 @@ def uninstall(repo_root: Path, codex_home: Path, interpreter: Path, *, dry_run: 
     the end; the rest goes on. Both the preview and the real run remind the user to
     restart the Codex sessions still open (``SESSIONS_HINT``).
     """
+    _orca.require_direct_home(codex_home, _default_home())
     names = tuple(_surface(repo_root).CODEX_HOOK_SCRIPTS)
     install_dir = codex_home / "hooks" / OBSERVER_DIRNAME
     hooks_path = codex_home / MANIFEST_NAME
@@ -1526,7 +1799,7 @@ def connection_status(codex_home: Path, explicit_url: str | None = None) -> int:
     receipt = _receipt(codex_home / "hooks" / OBSERVER_DIRNAME)
     runtime_dir = receipt.get("runtime_dir")
     if runtime_dir and Path(runtime_dir).is_dir():
-        runtime_script = Path(receipt.get("repo_root", ROOT)) / "scripts/codex_runtime.py"
+        runtime_script = Path(receipt.get("repo_root", ROOT)) / RUNTIME_SCRIPT
         result = subprocess.run([str(receipt.get("python", sys.executable)), str(runtime_script),
                                  "status", "--api-url", url, "--runtime-dir", runtime_dir],
                                 capture_output=True, text=True, timeout=10)
@@ -1603,7 +1876,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="AI Team OS Codex 适配器生命周期管理")
     parser.add_argument("command", choices=("install", "update", "upgrade", "status", "uninstall", "start"))
     parser.add_argument("--repo-root", type=Path, default=ROOT)
-    parser.add_argument("--codex-home", type=Path, default=_paths.codex_home())
+    parser.add_argument("--codex-home", type=Path, help="仅处理指定的 Codex home")
     parser.add_argument("--python", dest="interpreter", type=Path,
                         help="Python 路径；update/upgrade 默认沿用安装回执")
     parser.add_argument("--api-url", help="本机 HTTP API 根地址；否则读环境或 Codex MCP 配置")
@@ -1618,7 +1891,7 @@ def main(argv: list[str] | None = None) -> int:
                         help="update 时不迁移 OS 数据目录（缺省：旧位置的数据过七道闸后迁到新位置）")
     args = parser.parse_args(argv)
     repo_root = args.repo_root.expanduser().resolve()
-    codex_home = args.codex_home.expanduser().absolute()
+    codex_home = (args.codex_home or _paths.codex_home()).expanduser().absolute()
     # Keep the interpreter spelling the user/installer supplied. Resolving a
     # Homebrew symlink changes the command string and falsely looks like a
     # registration change, even though it is the same executable.
@@ -1627,11 +1900,17 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--json/--expected-preview 仅支持 update")
     if args.expected_preview and args.dry_run:
         parser.error("--expected-preview 不能与 --dry-run 同用")
+    options = {"api_url": args.api_url, "runtime_dir": args.runtime_dir, "hooks_only": args.hooks_only}
+    if args.command in {"install", "update"} and not (args.codex_home or args.json or args.expected_preview):
+        return _ordinary_change(repo_root, codex_home, {"interpreter": interpreter, **options},
+                                installing=args.command == "install", dry_run=args.dry_run,
+                                no_migrate_data=args.no_migrate_data)
+    if args.command in {"install", "update", "uninstall"}:
+        _orca.require_direct_home(codex_home, _default_home())
     if args.command == "upgrade":
-        return upgrade(repo_root, codex_home, interpreter, dry_run=args.dry_run,
+        return upgrade(repo_root, args.codex_home, interpreter, dry_run=args.dry_run,
                        api_url=args.api_url, runtime_dir=args.runtime_dir, hooks_only=args.hooks_only)
     if args.command == "update":
-        options = {"api_url": args.api_url, "runtime_dir": args.runtime_dir, "hooks_only": args.hooks_only}
         if args.expected_preview:
             source = (sys.stdin.read() if str(args.expected_preview) == "-"
                       else args.expected_preview.read_text(encoding="utf-8"))
@@ -1647,9 +1926,8 @@ def main(argv: list[str] | None = None) -> int:
             result = apply_update(repo_root, codex_home, interpreter, expected_preview=preview, **options)
         else:
             # A plain CLI update is not approval to overwrite user edits.
-            resolved = _update_options(codex_home, interpreter, **options)
-            safe_preview, pending, physical_home = _prepare_install(repo_root, codex_home, **resolved)
-            result = _apply_install(codex_home, safe_preview, pending, physical_home)
+            plan = _plan_update(repo_root, codex_home, interpreter, allow_modified=False, **options)
+            result = _apply_install(codex_home, *plan)
             if not args.json:
                 _record_update(repo_root, codex_home, migration)
         _print_update(result, as_json=args.json)
@@ -1657,17 +1935,21 @@ def main(argv: list[str] | None = None) -> int:
             print(_install_record_plan(migration is not None))
         return 0
     if args.command == "status":
-        options = _update_options(codex_home, interpreter, api_url=args.api_url,
+        home = _orca.source_home(codex_home, _default_home())
+        options = _update_options(home, interpreter, api_url=args.api_url,
                                   runtime_dir=args.runtime_dir, hooks_only=args.hooks_only)
-        result = status(repo_root, codex_home, options["interpreter"])
-        return result if options["hooks_only"] else max(result, connection_status(codex_home, options["api_url"]))
+        result = status(repo_root, home, options["interpreter"])
+        return result if options["hooks_only"] else max(result, connection_status(home, options["api_url"]))
     interpreter = interpreter or Path(sys.executable)
     if args.command == "start":
         return start(repo_root, codex_home, interpreter, args.api_url, dry_run=args.dry_run)
     if args.command == "uninstall":
         return uninstall(repo_root, codex_home, interpreter, dry_run=args.dry_run or not args.apply)
-    return install(repo_root, codex_home, interpreter, dry_run=args.dry_run,
-                   api_url=args.api_url, runtime_dir=args.runtime_dir, hooks_only=bool(args.hooks_only))
+    result = install(repo_root, codex_home, interpreter, dry_run=args.dry_run,
+                     api_url=args.api_url, runtime_dir=args.runtime_dir, hooks_only=bool(args.hooks_only))
+    if result == 0:
+        _remember_install(repo_root, codex_home, dry_run=args.dry_run)
+    return result
 
 
 if __name__ == "__main__":

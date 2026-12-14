@@ -150,8 +150,9 @@ async def pending_notices(
         get_hook_translator().schedule_codex_launch_prompt(
             session_id=body.session_id, cwd=body.cwd, metadata=body.codex_launch, at=utc_now(),
         )
-    if body.event == TURN_EVENT:
-        await observe_turn(repo, body.host, body.session_id, utc_now())
+    # The first prompt can also be carrying an outstanding SessionStart notice.
+    if body.event == TURN_EVENT or (body.host == "codex" and body.event == "SessionStart" and body.codex_wake_id):
+        await observe_turn(repo, body.host, body.session_id, utc_now(), codex_wake_id=body.codex_wake_id)
     with cc_config_scope.bound(folder):
         return await ledger.pending(repo, body)
 

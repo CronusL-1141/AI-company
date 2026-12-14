@@ -84,7 +84,10 @@ def _run(path: Path, url: str, raw: str, event: str | None = "PostToolUse"):
 @pytest.mark.parametrize("response", ["plain response", {"result": "structured"}])
 def test_post_and_argv_override(tmp_path, receiver, response):
     url, bodies = receiver
-    payload = {"hook_event_name": "ignored", "tool_name": "Bash", "tool_response": response}
+    payload = {
+        "hook_event_name": "ignored", "tool_name": "Bash", "tool_response": response,
+        "codex_parent_pid": -1,
+    }
     result = _run(tmp_path, url, json.dumps(payload))
     assert "[aiteam-codex-hook] posted\n" in result.stderr
     body, = bodies
@@ -92,7 +95,10 @@ def test_post_and_argv_override(tmp_path, receiver, response):
     assert datetime.fromisoformat(sampled_at).tzinfo is not None
     # The Codex home this hook's own Codex runs with: the API queues a wake into that one.
     assert body.pop("codex_home_dir") == str(tmp_path / "codex home")
-    assert body == {**payload, "hook_event_name": "PostToolUse", "harness": "codex"}
+    assert body == {
+        **payload, "hook_event_name": "PostToolUse", "harness": "codex",
+        "codex_parent_pid": os.getpid(),
+    }
     assert _counts(tmp_path) == {
         "invoked": 1, "posted": 1, "inert_dropped": 0, "post_unreachable": 0, "error": 0,
     }
@@ -130,12 +136,13 @@ def test_non_tool_event_and_payload_event(tmp_path, receiver):
 
 def test_entry_declares_codex_and_preserves_exact_dispatch_when_oversized(tmp_path, receiver):
     url, bodies = receiver
+    state_dir = tmp_path / ("account-" + "a" * 130) / ("nested-" + "b" * 130)
     payload = {"session_id": "native-parent", "agent_id": "native-child",
                "agent_type": "default", "harness": "claude-code", "tool_name": "Bash",
                "timestamp": "2020-01-01T00:00:00Z", "source_observed_at": "untrusted-value",
                "parent_thread_id": "native-parent",
                "tool_input": {"large": list(range(10_000))}}
-    _run(tmp_path, url, json.dumps(payload))
+    _run(state_dir, url, json.dumps(payload))
     body, = bodies
     assert body["_stripped"] is True
     assert body["harness"] == "codex"
@@ -144,7 +151,8 @@ def test_entry_declares_codex_and_preserves_exact_dispatch_when_oversized(tmp_pa
     assert body["session_id"] == "native-parent"
     assert body["parent_thread_id"] == "native-parent"
     assert body["timestamp"] == "2020-01-01T00:00:00Z"
-    assert body["codex_home_dir"] == str(tmp_path / "codex home")
+    assert body["codex_home_dir"] == str(state_dir / "codex home")
+    assert body["codex_parent_pid"] == os.getpid()
     assert datetime.fromisoformat(body["source_observed_at"]).tzinfo is not None
 
 

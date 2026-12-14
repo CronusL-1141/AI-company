@@ -21,7 +21,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Literal
 
-from sqlalchemy import and_, delete, or_, select, update
+from sqlalchemy import and_, delete, func, or_, select, update
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.exc import IntegrityError
 
@@ -138,6 +138,12 @@ class ChannelIdentityStore:
         if limit is not None:
             query = query.limit(limit)
         return await self._assembled(query)
+
+    async def count_in_project(self, project_id: str) -> int:
+        """Count every identity, independently of any roster limit."""
+        query = select(func.count()).select_from(_ROW).where(_ROW.project_id == project_id)
+        async with get_session(self._db_url) as session:
+            return (await session.execute(query)).scalar_one()
 
     async def by_name(self, project_id: str, name: str) -> ChannelSessionIdentity | None:
         """The session holding ``name`` (base or declared) in the project."""
@@ -324,18 +330,31 @@ class ChannelIdentityStore:
 
     # ------------------------------------------------------------ activity
 
-    async def codex_home_dir(self, session_id: str) -> Path | None:
-        """The Codex home a Codex thread's own hooks last reported (its Leader row), or None.
-
-        A wake push queues into this one: the API's own environment can name another.
-        """
-        query = select(AgentModel.codex_home_dir).where(
-            AgentModel.role == LEADER_ROLE, AgentModel.session_id == session_id,
-            AgentModel.harness == HarnessId.CODEX.value, AgentModel.codex_home_dir.is_not(None),
-        ).order_by(AgentModel.last_active_at.desc().nulls_last()).limit(1)
+    async def codex_hosts(self, project_id: str, session_id: str | None = None) -> list[tuple[str, int, float]]:
+        """Observed root processes that may outlive a detectable writer lock."""
+        query = select(AgentModel.session_id, AgentModel.codex_host_pid, AgentModel.codex_host_started_at).where(
+            AgentModel.project_id == project_id, AgentModel.harness == HarnessId.CODEX.value,
+            AgentModel.role == LEADER_ROLE, AgentModel.session_id.is_not(None),
+            AgentModel.codex_host_pid.is_not(None), AgentModel.codex_host_started_at.is_not(None),
+        )
+        if session_id is not None:
+            query = query.where(AgentModel.session_id == session_id)
         async with get_session(self._db_url) as session:
-            home = (await session.execute(query)).scalar_one_or_none()
-        return Path(home) if home else None
+            return [tuple(row) for row in (await session.execute(query)).all()]
+
+    async def codex_home_dir(self, session_id: str) -> Path | None:
+        """Read the latest Codex Leader's home, rejecting conflicting homes at the same time."""
+        query = select(AgentModel.codex_home_dir, AgentModel.last_active_at).where(
+            AgentModel.role == LEADER_ROLE, AgentModel.session_id == session_id,
+            AgentModel.harness == HarnessId.CODEX.value,
+        ).order_by(AgentModel.last_active_at.desc().nulls_last())
+        async with get_session(self._db_url) as session:
+            rows = (await session.execute(query)).all()
+        if not rows:
+            return None
+        latest = rows[0].last_active_at
+        homes = {home for home, active_at in rows if active_at == latest and home}
+        return Path(homes.pop()) if len(homes) == 1 else None
 
     async def leader_activity(
         self, *, session_ids: Iterable[str] | None = None, project_id: str | None = None,
@@ -343,9 +362,7 @@ class ChannelIdentityStore:
     ) -> dict[str, datetime]:
         """Latest activity of the Leader rows of these sessions (or of a project's, since a time).
 
-        A Codex thread has no session registry to ask, and an idle thread's row says
-        offline (docs/codex-leader-liveness-design.md), so its last observed activity
-        is what its presence rests on.
+        Codex uses this only for display order. Window evidence determines presence.
         """
         query = select(AgentModel.session_id, AgentModel.last_active_at).where(
             AgentModel.role == LEADER_ROLE, AgentModel.session_id.is_not(None),

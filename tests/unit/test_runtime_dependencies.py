@@ -14,7 +14,7 @@ REQUIRED = {"httpx": ">=0.28.1", "websockets": ">=15.0", "psutil": ">=5.9.8"}
 EXTRAS = {"httpx": {"socks"}}
 
 
-def test_channel_wait_dependency_declarations():
+def test_runtime_dependency_declarations():
     pyproject = tomllib.loads((ROOT / "pyproject.toml").read_text())
     plugin = [
         line for line in (ROOT / "plugin/requirements.txt").read_text().splitlines()

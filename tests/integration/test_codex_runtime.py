@@ -287,7 +287,8 @@ def test_updated_source_requires_restart_and_new_process_serves_new_version(isol
     info = isolated
     checkout = info["tmp"] / "checkout"
     (checkout / "scripts").mkdir(parents=True)
-    shutil.copy2(RUNTIME, checkout / "scripts/codex_runtime.py")
+    for script in (RUNTIME, RUNTIME.with_name("codex_orca.py")):
+        shutil.copy2(script, checkout / "scripts" / script.name)
     shutil.copytree(ROOT / "src/aiteam", checkout / "src/aiteam",
                     ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
     updated = dict(info, base=[sys.executable, str(checkout / "scripts/codex_runtime.py")])

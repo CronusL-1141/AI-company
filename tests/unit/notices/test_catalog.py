@@ -1,7 +1,7 @@
 """Catalog completeness and shape (docs/user-notice-design.md §5.3, §9.1).
 
-Every entry and every variant must exist in Chinese and English for both the
-user line and the model note, fit 160 columns at its widest, carry no
+Every entry and every variant must exist in Chinese and English for the user
+line and any model note, fit 160 columns at its widest, carry no
 Markdown/URL/backticks, and (for action and decision items) tell the user what
 to do. Test ids are the entry ids, never the texts.
 """
@@ -32,6 +32,7 @@ from aiteam.types import NoticeColor, NoticeKind
 VARIANTS = [(entry, variant) for entry in CATALOG_ENTRIES for variant in entry.variants]
 IDS = [f"{entry.id}[{variant or 'default'}]" for entry, variant in VARIANTS]
 ENTRY_IDS = [entry.id for entry in CATALOG_ENTRIES]
+USER_ONLY = {"wake_push_intro", "wake_push_degraded"}
 WIDE = "中"  # East Asian Width W: 2 columns
 # Codex shows one item line and appends how many others are pending (render_entry's
 # pending_count, §4.2): its widest line carries the widest suffix, the capped count ("99+").
@@ -118,10 +119,16 @@ def test_entry_fields_use_the_declared_vocabulary(entry):
 @pytest.mark.parametrize(("entry", "variant"), VARIANTS, ids=IDS)
 def test_every_variant_has_both_languages_for_user_and_model(entry, variant):
     texts = entry.variants[variant]
+    if entry.id in USER_ONLY:
+        assert texts.model is None
+        assert not entry.tell_model_when_held
+    else:
+        assert texts.model is not None
     for language in ("zh", "en"):
         assert texts.user[language].strip(), language
-        assert texts.model[language].strip(), language
         assert not texts.user[language].startswith(render.PREFIX)
+        if texts.model is not None:
+            assert texts.model[language].strip(), language
 
 
 @pytest.mark.parametrize(("entry", "variant"), VARIANTS, ids=IDS)
@@ -130,7 +137,8 @@ def test_placeholders_are_declared(entry, variant):
     allowed = set(entry.params) | {"assistant", "host_app"}
     for language in ("zh", "en"):
         assert render.template_fields(texts.user[language]) <= allowed - entry.block_params
-        assert render.template_fields(texts.model[language]) <= allowed | {"line"}
+        if texts.model is not None:
+            assert render.template_fields(texts.model[language]) <= allowed | {"line"}
 
 
 @pytest.mark.parametrize(("entry", "variant"), VARIANTS, ids=IDS)

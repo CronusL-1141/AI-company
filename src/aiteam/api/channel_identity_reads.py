@@ -2,7 +2,8 @@
 
 Both serve the local routes (aiteam.api.routes.channel_identities). The rules they
 report on (names, tasks, holders, presence) live in aiteam.api.channel_identity
-and aiteam.api.session_presence; nothing here writes.
+and aiteam.api.session_presence. A roster lookup can observe a new Codex
+window and reserve its base name before that window's first hook.
 
 The check answers only what can be told now. A problem with the request itself
 (a malformed or reserved name, a base name, a task that is not there or cannot be
@@ -14,14 +15,16 @@ decided when the hook observes the call, and said at the caller's next prompt.
 from __future__ import annotations
 
 from collections.abc import Iterable
+from datetime import datetime
 from pathlib import PurePosixPath
 
-from aiteam.api import session_presence
-from aiteam.api.channel_identity import PROBLEM_TEXT, TaskRef, name_problem, resolve_task
+from aiteam.api import codex_views, session_presence
+from aiteam.api.channel_identity import PROBLEM_TEXT, TaskRef, name_problem, project_presence, resolve_task
+from aiteam.api.codex_windows import CodexWindow, WindowSnapshot, WindowTarget
 from aiteam.storage.channel_identities import BASE, ChannelIdentityStore
 from aiteam.storage.repository import StorageRepository
 from aiteam.storage.session_launches import SessionLaunchStore
-from aiteam.types import ChannelPresence, ChannelSessionIdentity
+from aiteam.types import ChannelPresence, ChannelSessionIdentity, HarnessId
 
 PENDING_NOTE = "这只是校验，没有写入。结果在你下一次开口时告诉你。"
 INVALID_NOTE = "这次声明不会生效："
@@ -51,50 +54,143 @@ async def _task_titles(repo: StorageRepository, task_ids: Iterable[str]) -> dict
     return titles
 
 
-async def roster(
-    repo: StorageRepository, project_id: str, *, limit: int, caller_session_id: str = "",
-) -> dict:
-    """The project's sessions with a channel identity: present, then unknown, then absent.
+def _window_item(view: CodexWindow, opened: set[str], *, writer: WindowTarget | None = None) -> dict:
+    home = view.codex_home
+    reason = view.reason or None
+    if writer is not None:
+        home = writer.codex_home or home
+    else:
+        reason = "codex_window_unknown" if view.thread_id else reason or "thread_unknown"
+    return {
+        "window_id": codex_views.public_id(view),
+        "thread_id": view.thread_id if writer is not None else None, "tab_thread_id": view.tab_thread_id,
+        "source": "os" if view.launch_id in opened else view.launch_source,
+        "interface": view.launch_source, "mode": view.mode, "active": view.active,
+        "cwd": str(view.cwd) if view.cwd else None, "cwd_kind": view.cwd_kind,
+        "codex_home": str(home) if home else None, "reason": reason,
+    }
 
-    Within a group the most recently active come first; sessions never seen active last.
-    """
-    store = ChannelIdentityStore(repo.db_url)
-    presence = await session_presence.project(store, project_id)
-    candidates = {row.session_id: row for row in [
-        *await store.get_many(presence.active_ids(), project_id=project_id),
-        *await store.in_project(project_id, created_since=presence.now - session_presence.PRESENCE_WINDOW),
-        *await store.in_project(project_id, limit=limit),
-    ]}
-    states = {sid: presence.state(row) for sid, row in candidates.items()}
-    activity = await store.leader_activity(session_ids=candidates)
+
+def _split_windows(
+    windows: WindowSnapshot, present_ids: set[str],
+) -> tuple[dict[str, CodexWindow], list[CodexWindow], int]:
+    """Pair confirmed windows with their current identity, counting all other visible interfaces."""
+    confirmed: dict[str, CodexWindow] = {}
+    unknown = []
+    panels = 0
+    for view in windows.windows:
+        if view.reason == "vscode_unclassified_panel":
+            # The same Webview type is used by diffs and settings.
+            panels += 1
+        elif view.thread_id is not None and view.thread_id in present_ids:
+            confirmed[view.thread_id] = view
+        else:
+            unknown.append(view)
+    return confirmed, unknown, panels
+
+
+def _window_summary(windows: WindowSnapshot, *, total: int, unknown: list[CodexWindow], panels: int,
+                    opened: set[str], limit: int, include_unknown: bool) -> dict:
+    summary: dict = {"total": total, "unknown_threads": len(unknown), "native_scan_complete": windows.complete,
+               "unclassified_panels": panels}
+    notes = []
+    if unknown:
+        notes.append("无法确认当前线程的窗口不可点名。")
+    if not windows.complete:
+        notes.append("本次扫描不完整，窗口计数可能偏低。")
+    if notes:
+        summary["note"] = "".join(notes)
+    if include_unknown:
+        views = sorted(unknown, key=codex_views.public_id)[:limit]
+        summary.update(
+            truncated=len(unknown) > limit, diagnostics=list(windows.diagnostics),
+            items=[_window_item(view, opened) for view in views],
+        )
+    return summary
+
+
+def _identity_item(row: ChannelSessionIdentity, titles: dict[str, str], state: ChannelPresence,
+                   caller_session_id: str) -> dict:
+    return {
+        "base_name": row.base_name, "declared_name": row.declared_name,
+        "task": {"id": row.task_id, "mention": row.task_mention, "title": titles.get(row.task_id, "")}
+        if row.task_id else None,
+        "harness": row.harness.value, "presence": state.value,
+        "is_you": row.harness == HarnessId.CLAUDE_CODE and row.session_id == caller_session_id,
+    }
+
+
+async def _add_identity_details(items: list[dict], rows: list[ChannelSessionIdentity],
+                                presence: session_presence.Presence, *, root: str, activity: dict[str, datetime],
+                                launches: SessionLaunchStore) -> None:
+    by_session = await launches.for_sessions(row.session_id for row in rows)
+    for row, item in zip(rows, items, strict=True):
+        sid = row.session_id
+        last = activity.get(sid)
+        item.update(cwd=_relative(row.cwd, root) if root and row.cwd else row.cwd,
+                    cc_session_name=presence.cc_session_name(sid),
+                    last_active_at=last.isoformat() if last else None)
+        launch = by_session.get(sid)
+        if launch is not None and launch.project_id == row.project_id:
+            item["launch"] = {"id": launch.id, "source": launch.source, "source_name": launch.source_name}
+
+
+async def _roster_rows(
+    store: ChannelIdentityStore, project_id: str, presence: session_presence.Presence,
+    *, limit: int, include_history: bool,
+) -> tuple[list[ChannelSessionIdentity], dict[str, ChannelPresence], dict[str, datetime]]:
+    candidates = await store.get_many(presence.active_ids(), project_id=project_id)
+    if include_history:
+        candidates += await store.in_project(project_id, created_since=presence.now - session_presence.PRESENCE_WINDOW)
+        candidates += await store.in_project(project_id, limit=limit)
+    by_session = {row.session_id: row for row in candidates}
+    states = {sid: presence.state(row) for sid, row in by_session.items()}
+    rows = [row for sid, row in by_session.items() if include_history or states[sid] == ChannelPresence.PRESENT]
+    activity = await store.leader_activity(session_ids=(row.session_id for row in rows)) if rows else {}
 
     def order(row: ChannelSessionIdentity) -> tuple:
         last = activity.get(row.session_id)
         return _GROUP[states[row.session_id]], last is None, -last.timestamp() if last is not None else 0.0
 
-    rows = sorted(candidates.values(), key=order)[:limit]
-    project = await repo.get_project(project_id)
-    root = project.root_path if project is not None and project.root_path else ""
+    return sorted(rows, key=order)[:limit], states, activity
+
+
+async def roster(
+    repo: StorageRepository, project_id: str, *, limit: int, caller_session_id: str = "",
+    include_history: bool = False, include_unknown_windows: bool = False,
+) -> tuple[dict, session_presence.Presence]:
+    """List sessions and return the same presence snapshot for any receipt lookup."""
+    store = ChannelIdentityStore(repo.db_url)
+    presence = await project_presence(repo, store, project_id)
+    rows, states, activity = await _roster_rows(
+        store, project_id, presence, limit=limit, include_history=include_history,
+    )
+    present_ids = {sid for sid, state in states.items() if state == ChannelPresence.PRESENT}
+    history_count = await store.count_in_project(project_id) - len(present_ids)
     titles = await _task_titles(repo, [row.task_id for row in rows if row.task_id])
-    launches = await SessionLaunchStore(repo.db_url).for_sessions(row.session_id for row in rows)
-    items = [{
-        "base_name": row.base_name,
-        "declared_name": row.declared_name,
-        "task": {"id": row.task_id, "mention": row.task_mention, "title": titles.get(row.task_id, "")}
-        if row.task_id else None,
-        "harness": row.harness.value,
-        "cwd": _relative(row.cwd, root) if root and row.cwd else row.cwd,
-        "cc_session_name": presence.cc_session_name(row.session_id),
-        "presence": states[row.session_id].value,
-        "last_active_at": activity[row.session_id].isoformat() if row.session_id in activity else None,
-        "is_you": bool(caller_session_id) and row.session_id == caller_session_id,
-    } for row in rows]
+    launches = SessionLaunchStore(repo.db_url)
+    items = [_identity_item(row, titles, states[row.session_id], caller_session_id) for row in rows]
+    data = {"project_id": project_id, "present": len(present_ids), "history_count": history_count, "items": items}
+    if include_history:
+        project = await repo.get_project(project_id)
+        root = (project.root_path or "") if project is not None else ""
+        data["project_root"] = root
+        await _add_identity_details(items, rows, presence, root=root, activity=activity, launches=launches)
+
+    windows = presence.windows
+    confirmed, unknown, panels = _split_windows(windows, present_ids)
+    visible = [confirmed[row.session_id] for row in rows if row.session_id in confirmed]
+    launch_views = visible + unknown if include_unknown_windows else visible
+    opened = await launches.codex_launches(project_id, (v.launch_id for v in launch_views if v.launch_id))
     for row, item in zip(rows, items, strict=True):
-        launch = launches.get(row.session_id)
-        if launch is not None and launch.project_id == project_id:
-            item["launch"] = {"id": launch.id, "source": launch.source, "source_name": launch.source_name}
-    present = sum(1 for state in states.values() if state == ChannelPresence.PRESENT)
-    return {"project_id": project_id, "project_root": root, "present": present, "items": items}
+        if view := confirmed.get(row.session_id):
+            writer, = windows.targets[row.session_id]
+            item["codex_window"] = _window_item(view, opened, writer=writer)
+    data["codex_windows"] = _window_summary(
+        windows, total=len(confirmed) + len(unknown), unknown=unknown, panels=panels,
+        opened=opened, limit=limit, include_unknown=include_unknown_windows,
+    )
+    return data, presence
 
 
 async def check_declaration(

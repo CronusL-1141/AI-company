@@ -73,6 +73,7 @@ ROOT = Path(__file__).resolve().parent.parent
 CHANGELOG = ROOT / "CHANGELOG.md"
 # build/ 已在 .gitignore 内，落在这里不污染工作树，同时路径稳定到可以直接复制进命令。
 DEFAULT_OUT_DIR = ROOT / "build" / "release-notes"
+VSIX_BUILDER = ROOT / "integrations" / "vscode-codex-windows" / "build_vsix.py"
 # 公开仓的 remote 名。origin 是私有仓，Release 条目只建在公开仓。
 PUBLIC_REMOTE = "public"
 
@@ -392,7 +393,12 @@ def print_publish_commands(version: str, slug: str, out_path: Path, title: str, 
     notes = shlex.quote(str(out_path))
     print()
     print("发布命令 —— 由人执行，本脚本不发布:")
-    print(f"  gh release create {tag} \\")
+    asset = ""
+    if not backfill and VSIX_BUILDER.is_file():
+        vsix = shlex.quote(str(out_path.with_name("codex-windows.vsix")))
+        print(f"  python3 {shlex.quote(str(VSIX_BUILDER))} {vsix} && \\")
+        asset = f" {vsix}"
+    print(f"  gh release create {tag}{asset} \\")
     print(f"    --repo {slug} \\")
     print("    --verify-tag \\")
     print(f"    --title {shlex.quote(title)} \\")

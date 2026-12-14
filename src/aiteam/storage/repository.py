@@ -71,6 +71,7 @@ from aiteam.storage.models import (
     AgentModel,
     ChannelMessageModel,
     ChannelReadCursorModel,
+    ChannelWakeDeliveryModel,
     CrossMessageModel,
     EcosystemDataSourceModel,
     EcosystemDeepReviewModel,
@@ -179,6 +180,7 @@ from aiteam.types import (
     UsageBucket,
     UsageCoverageReport,
     UsageCoverageRow,
+    WakeStage,
     WorkflowAgent,
     WorkflowRun,
     derive_status_from_stage,
@@ -374,6 +376,17 @@ def _mention_candidates(name: str) -> frozenset[str]:
     """
     stripped = mention_target(name)
     return frozenset({stripped, f"@{stripped}"})
+
+
+def channel_cursor_covers_mention(project_id, channel, mention, created_at):
+    """A read-only SQL predicate for the cursor of the name addressed by a message."""
+    cursor = ChannelReadCursorModel
+    return select(1).where(
+        cursor.project_id == project_id,
+        cursor.channel == channel,
+        or_(mention == cursor.reader, mention == "@" + cursor.reader),
+        cursor.last_read_at >= created_at,
+    ).correlate_except(cursor).exists()
 
 
 def _mention_sql_filter(name: str):
@@ -5510,17 +5523,20 @@ class StorageRepository:
         project_id 决定这条消息在未读判定里属于哪个项目。留空的消息任何按项目查询
         的收件人都看不到——校验归校验层（路由）做，这里如实落盘。
         """
-        msg = ChannelMessage(
-            channel=channel,
-            sender=sender,
-            content=content,
-            mentions=mentions or [],
-            metadata=metadata or {},
-            project_id=project_id,
-        )
-        orm = ChannelMessageModel.from_pydantic(msg)
         async with get_session(self._db_url) as session:
-            session.add(orm)
+            # Assign created_at under the same lock as cursor advancement. A
+            # sender waiting for a connection must not land behind a later ACK.
+            if session.get_bind().dialect.name == "sqlite":
+                await begin_write(session)
+            msg = ChannelMessage(
+                channel=channel,
+                sender=sender,
+                content=content,
+                mentions=mentions or [],
+                metadata=metadata or {},
+                project_id=project_id,
+            )
+            session.add(ChannelMessageModel.from_pydantic(msg))
         return msg
 
     async def list_channel_messages(
@@ -5658,6 +5674,38 @@ class StorageRepository:
             row = (await session.execute(stmt)).scalar_one_or_none()
             return row.to_pydantic() if row is not None else None
 
+    async def delivered_channel_prefix(
+        self, reader: str, channel: str, project_id: str, sources: frozenset[str],
+    ) -> datetime | None:
+        """Last timestamp before the first unread mention without a confirmed delivery.
+
+        A cursor acknowledges every message at its timestamp. A single gap therefore
+        holds back the entire group at that timestamp, even on a tie. Scan only the
+        unread mention keys, without the limit used to build a notice.
+        """
+        msg = ChannelMessageModel
+        row = ChannelWakeDeliveryModel
+        cursor = ChannelReadCursorModel
+        watermark = select(cursor.last_read_at).where(
+            cursor.reader == reader, cursor.channel == channel, cursor.project_id == project_id,
+        ).scalar_subquery()
+        delivered = select(row.id).where(
+            row.message_id == msg.id, row.message_source.in_(sources),
+            row.project_id == project_id, row.channel == channel,
+            row.mention.in_(_mention_candidates(reader)), row.stage == WakeStage.DELIVERED,
+        ).exists()
+        unread = select(msg.created_at, delivered.label("delivered")).where(
+            msg.project_id == project_id, msg.channel == channel,
+            or_(watermark.is_(None), msg.created_at > watermark),
+            func.json_type(msg.mentions) == "array", _mention_sql_filter(reader),
+        ).cte("unread_mentions")
+        gap = select(func.min(unread.c.created_at)).where(~unread.c.delivered).scalar_subquery()
+        prefix = select(func.max(unread.c.created_at)).where(
+            or_(gap.is_(None), unread.c.created_at < gap),
+        )
+        async with get_session(self._db_url) as session:
+            return (await session.execute(prefix)).scalar_one()
+
     async def set_channel_cursor(
         self, reader: str, channel: str, project_id: str, last_read_at: datetime
     ) -> tuple[ChannelReadCursor, bool]:
@@ -5670,6 +5718,10 @@ class StorageRepository:
         刻意不取 utc_now()：分页只拿了前 N 条时按 now 推进会静默跳过未返回的那些。
         """
         async with get_session(self._db_url) as session:
+            # Read under the write lock so an older ACK cannot overwrite a turn
+            # that was committing as the ACK arrived. A turn already holds it.
+            if session.get_bind().dialect.name == "sqlite":
+                await begin_write(session)
             stmt = select(ChannelReadCursorModel).where(
                 ChannelReadCursorModel.reader == reader,
                 ChannelReadCursorModel.channel == channel,

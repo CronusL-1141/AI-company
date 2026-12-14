@@ -18,6 +18,7 @@ from types import SimpleNamespace
 
 import pytest
 from fastmcp import Client, FastMCP
+from testlib import copy_codex_adapter_scripts
 
 from aiteam.mcp.tools import infra
 from aiteam.services import codex_config_change as bridge
@@ -42,9 +43,7 @@ def make_installation(tmp_path, monkeypatch, *, hooks_only=True):
     subprocess.run(["git", "init", "-q", "-b", "master", str(source)], check=True, capture_output=True)
     shutil.copytree(ROOT / "plugin/harness/codex", source / "plugin/harness/codex",
                     ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
-    (source / "scripts").mkdir()
-    for name in ("codex_adapter.py", "codex_runtime.py"):
-        shutil.copy2(ROOT / "scripts" / name, source / "scripts" / name)
+    copy_codex_adapter_scripts(ROOT, source)
     (source / "src/aiteam/mcp").mkdir(parents=True)
     shutil.copy2(ROOT / "src/aiteam/mcp/http_headers.py", source / "src/aiteam/mcp/http_headers.py")
     # Both scripts load the scrub function from their own tree by path.

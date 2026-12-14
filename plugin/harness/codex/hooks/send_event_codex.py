@@ -40,7 +40,7 @@ _COUNTER_BUDGET = 0.85
 _COUNTER_LOCK_TIMEOUT = 0.7
 _EXTRA_ESSENTIAL_FIELDS = frozenset({
     "harness", "agent_id", "agent_type", "timestamp", "parent_thread_id",
-    "source_observed_at", "codex_home_dir",
+    "source_observed_at", "codex_home_dir", "codex_parent_pid",
 })
 
 
@@ -205,15 +205,16 @@ def _prepare_delivery(payload: dict) -> tuple[dict, dict, str]:
     from codex_observation import enrich_payload, preserve_identity
 
     enriched = enrich_payload(payload, core=hook_core)
-    trimmed = preserve_identity(
-        hook_core._trim_payload(enriched), hook_core.ESSENTIAL_FIELDS,
-        hook_core.MAX_PAYLOAD_BYTES,
-    )
+    trimmed = hook_core._trim_payload(enriched)
+    # The queue home must survive the shared payload's 200-character truncation.
+    trimmed["codex_home_dir"] = enriched["codex_home_dir"]
+    trimmed = preserve_identity(trimmed, hook_core.ESSENTIAL_FIELDS, hook_core.MAX_PAYLOAD_BYTES)
     return enriched, trimmed, hook_core._get_api_url()
 
 
 def main() -> None:
     source_observed_at = datetime.now(UTC).isoformat()
+    parent_pid = os.getppid()
     call_id = uuid.uuid4().hex
     started = _PROCESS_STARTED
     finish_by = HookDeadline(started + _WORK_BUDGET)
@@ -239,6 +240,7 @@ def main() -> None:
             # This dedicated entry declares observed provenance, not authentication.
             payload["harness"] = "codex"
             payload["source_observed_at"] = source_observed_at
+            payload["codex_parent_pid"] = parent_pid
             inert = _is_inert(event, payload)
         if inert:
             state = "inert_dropped"

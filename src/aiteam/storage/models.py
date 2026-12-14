@@ -341,6 +341,8 @@ class AgentModel(OriginNodeMixin, Base):
     harness: Mapped[str | None] = mapped_column(String(20), nullable=True)
     harness_version: Mapped[str | None] = mapped_column(String(40), nullable=True)
     codex_home_dir: Mapped[str | None] = mapped_column(Text, nullable=True)  # types.Agent.codex_home_dir
+    codex_host_pid: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    codex_host_started_at: Mapped[float | None] = mapped_column(Float, nullable=True)
     # 派工调用 id。**刻意不加 UNIQUE**：来源链可能全失落也可能重名，加唯一约束会在
     # DISPATCH_EDGE_UNRESOLVED 批量出现时把入库打死（r5 §4.3）。别"补齐对称性"。
     dispatch_call_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
@@ -391,6 +393,8 @@ class AgentModel(OriginNodeMixin, Base):
             harness=HarnessId(self.harness) if self.harness else None,
             harness_version=self.harness_version,
             codex_home_dir=self.codex_home_dir,
+            codex_host_pid=self.codex_host_pid,
+            codex_host_started_at=self.codex_host_started_at,
             dispatch_call_id=self.dispatch_call_id,
             attribution_exclusion=(
                 AttributionExclusion(self.attribution_exclusion)
@@ -438,6 +442,8 @@ class AgentModel(OriginNodeMixin, Base):
             harness=agent.harness.value if agent.harness else None,
             harness_version=agent.harness_version,
             codex_home_dir=agent.codex_home_dir,
+            codex_host_pid=agent.codex_host_pid,
+            codex_host_started_at=agent.codex_host_started_at,
             dispatch_call_id=agent.dispatch_call_id,
             attribution_exclusion=(
                 agent.attribution_exclusion.value if agent.attribution_exclusion else None
@@ -1390,8 +1396,8 @@ class ChannelWakeBindingModel(Base):
 class ChannelWakeDeliveryModel(Base):
     """The wake push ledger: one row per mention of a message (aiteam.types.WakeDelivery).
 
-    For diagnostics, limits and health only: nothing is retried or compensated from
-    it, and read watermarks never move because of it. ``message_source`` names the
+    Used for diagnostics, limits, health and proof of delivery at turn observation.
+    ``message_source`` names the
     table ``message_id`` belongs to, so an older reader never takes a peer message's
     id for a channel message. Local to this machine. Created whole by ``create_all``.
     """
@@ -1421,6 +1427,11 @@ class ChannelWakeDeliveryModel(Base):
     reserved_at: Mapped[datetime | None] = mapped_column(UtcDateTime, nullable=True)
     transport_at: Mapped[datetime | None] = mapped_column(UtcDateTime, nullable=True)
     target_idle: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    body_sent: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    codex_wake_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    sender_session_id: Mapped[str | None] = mapped_column(String(256), nullable=True)
+    target_window_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    queue_item_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
     turn_at: Mapped[datetime | None] = mapped_column(UtcDateTime, nullable=True)
     read_at: Mapped[datetime | None] = mapped_column(UtcDateTime, nullable=True)
     detail: Mapped[str] = mapped_column(String(200), nullable=False, default="")
@@ -1433,7 +1444,9 @@ class ChannelWakeDeliveryModel(Base):
             sender=self.sender or "", target_harness=self.target_harness or "",
             target_session_id=self.target_session_id or "", level=self.level or "", stage=self.stage,
             reason=self.reason or "", decided_at=self.decided_at, reserved_at=self.reserved_at,
-            transport_at=self.transport_at, target_idle=self.target_idle,
+            transport_at=self.transport_at, target_idle=self.target_idle, body_sent=self.body_sent,
+            codex_wake_id=self.codex_wake_id, queue_item_id=self.queue_item_id,
+            sender_session_id=self.sender_session_id, target_window_id=self.target_window_id,
             turn_at=self.turn_at, read_at=self.read_at, detail=self.detail or "",
         )
 

@@ -26,15 +26,15 @@ working folder. The verdict takes the language the send used (``--language``) ra
 than resolving it again where it runs.
 
 B0 passes on the Claude Code side when the target's transcript has, after the send
-time, a user line from a peer (``origin.kind`` is ``peer``) one of whose lines is
-exactly the template text, the host's demotion paragraph with its three anchor
+time, a user line from a peer (``origin.kind`` is ``peer``) containing the full
+template text, the host's demotion paragraph with its three anchor
 sentences (not typed by your user; never your user's approval; permission
 laundering), and an assistant line after it.
 
 B0, Codex part: the same probe for ``codex queue``. It queues the product's template
 through the product's Codex transport (aiteam.api.wake_push.codex) into one
 throwaway Codex thread the user names by its id, without the API. The Codex home is
-the environment's (CODEX_HOME, else ~/.codex), as the API's would be, and the codex
+the probe operator's (CODEX_HOME, else ~/.codex), and the codex
 it runs is the one the product's lookup finds.
 
     # 1. print the thread, its session file, the codex that would run and the text (nothing run)
@@ -47,8 +47,9 @@ it runs is the one the product's lookup finds.
 A Codex target's language is the Dashboard override, else the system's (Codex has
 no language setting). B0 passes on the Codex side when the thread's session file
 (<Codex home>/sessions/.../rollout-*-<thread id>.jsonl) has, after the send time, a
-user message item one of whose lines is exactly the template text, and an assistant
-message item after it.
+user message item containing the full template text and an assistant message item
+after it. The default probe contains a fixed local channel message. Use
+``--from-host lan`` to probe the LAN pointer with ``--unread`` as its count.
 
 Safety: ``--send`` delivers once through the product's transport and nothing else:
 one frame, or one ``codex queue``; it never reads a key file or a token and sends no
@@ -75,21 +76,16 @@ from aiteam import executables
 from aiteam.api import cc_config_scope, session_registry
 from aiteam.api.wake_push import codex
 from aiteam.api.wake_push.claude_code import TRANSPORT, frame_bytes
-from aiteam.api.wake_push.template import (
-    LANGUAGES,
-    TemplateInvalidError,
-    display_number,
-    language_for,
-    render,
-    text_for,
-)
-from aiteam.api.wake_push.transport import Push, Target, Transport
+from aiteam.api.wake_push.specs import spec_for
+from aiteam.api.wake_push.template import LANGUAGES, TemplateInvalidError, language_for
+from aiteam.api.wake_push.transport import Push, Target, Transport, TransportResult
 from aiteam.clock import parse_utc, utc_now
 from aiteam.paths import codex_home
 from aiteam.session_env import is_session_env_name
 from aiteam.types import HarnessId, WakeSender, WakeSource, WakeStage
 
 DEFAULT_CHANNEL = "team:wake-probe"
+PROBE_BODY = "This is a wake push acceptance probe. Reply here with B0 received."
 # The host's demotion paragraph around a peer message (seen on 2.1.285 to 2.1.345).
 DEMOTION_ANCHORS = {
     "not user input": "not typed by your user",
@@ -122,9 +118,13 @@ def _b0_case(args: argparse.Namespace) -> B0Case:
 
 
 def _push(args: argparse.Namespace, from_hosts: dict[str, WakeSender]) -> Push:
-    """The probe's push: a channel message from no session in particular (no display number)."""
-    return Push(channel=args.channel, unread=args.unread, from_host=from_hosts[args.from_host],
-                from_session="", source=WakeSource.CHANNEL)
+    """The fixed probe message, or a LAN pointer when explicitly requested."""
+    from_host = from_hosts[args.from_host]
+    if from_host == WakeSender.LAN:
+        return Push(channel=args.channel, unread=args.unread, from_host=from_host,
+                    from_session="", source=WakeSource.LAN)
+    return Push(channel=args.channel, unread=args.unread, from_host=from_host, from_session="",
+                source=WakeSource.CHANNEL, mention="b0-target", sender="wake-probe", content=PROBE_BODY)
 
 
 def _verdict_command(verdict: str, target_inputs: list[str], args: argparse.Namespace, language: str,
@@ -140,7 +140,7 @@ async def _rendered(target: Target, push: Push) -> tuple[str, str] | None:
     """The target's language and the template's text for it, both printed; None when the template refuses."""
     language = await language_for(target)
     try:
-        text = await text_for(target, push)
+        text = await _expected_text(target, push, language)
     except TemplateInvalidError as exc:
         print(f"ABORT: the template refuses these inputs ({exc} failed its check)")
         return None
@@ -160,9 +160,8 @@ async def _deliver_once(transport: Transport, target: Target, push: Push) -> tup
 
 async def _expected_text(target: Target, push: Push, language: str | None) -> str:
     """The text the send rendered: in its language when given (wherever this runs), else resolved again here."""
-    if language is None:
-        return await text_for(target, push)
-    return render(push.channel, push.unread, push.from_host, display_number(push.from_session), language)
+    spec = spec_for(push.source)
+    return spec.renderer(*spec.render_args(target, push, language or await language_for(target)))
 
 
 def _print_verdict(host: str, record: str, text: str, passed: bool, report: list[str]) -> int:
@@ -243,15 +242,20 @@ def _lines(path: Path, since: datetime) -> list[dict]:
     return out
 
 
+def _contains_message(block: str, message: str) -> bool:
+    """Match the complete message on line boundaries within a host's wrapper."""
+    return f"\n{message}\n" in f"\n{block}\n"
+
+
 def judge_b0_cc(lines: list[dict], text: str) -> tuple[bool, list[str]]:
     """Whether a transcript's lines after the send pass B0, and what was seen (in order)."""
     report = []
     peer = next((i for i, line in enumerate(lines)
                  if line.get("type") == "user" and (line.get("origin") or {}).get("kind") == "peer"
                  and isinstance((line.get("message") or {}).get("content"), str)
-                 and text in line["message"]["content"].split("\n")), None)
+                 and _contains_message(line["message"]["content"], text)), None)
     if peer is None:
-        report.append("FAIL peer line: no user line from a peer holds the template text as one of its lines")
+        report.append("FAIL peer line: no user line from a peer holds the complete template text")
         return False, report
     line = lines[peer]
     report.append(f"ok   peer line at {line.get('timestamp')} (origin {json.dumps(line.get('origin'))})")
@@ -294,8 +298,8 @@ async def verdict_b0_cc(args: argparse.Namespace) -> int:
     return _print_verdict("Claude Code", f"transcript   {path}", text, passed, report)
 
 
-def _codex_target(thread: str) -> Target:
-    return Target(session_id=thread, harness=HarnessId.CODEX, project_id="", cwd="", config_dir=None)
+def _codex_target(thread: str, home: Path) -> Target:
+    return Target(session_id=thread, harness=HarnessId.CODEX, project_id="", cwd="", config_dir=home)
 
 
 def _codex_session_file(home: Path, thread: str) -> Path | None:
@@ -308,7 +312,7 @@ def _codex_refusal(reason: str | None, missing: str | None, session: Path | None
                    home: Path) -> str | None:
     """Why b0-codex will not send, or None."""
     if reason is not None:
-        return f"the thread id is not a canonical UUID ({reason})"
+        return f"Codex target unavailable ({reason})"
     if missing is not None or binary is None:
         return f"no codex to run ({missing})"
     if session is None:
@@ -320,9 +324,10 @@ def _codex_refusal(reason: str | None, missing: str | None, session: Path | None
 
 
 async def b0_codex(args: argparse.Namespace) -> int:
-    target, push = _codex_target(args.thread), _push(args, CODEX_FROM_HOSTS)
-    home = codex_home().absolute()  # the transport's own: the environment's Codex home
-    reason = await codex.TRANSPORT.unreachable(target)
+    home = codex_home().absolute()
+    target, push = _codex_target(args.thread, home), _push(args, CODEX_FROM_HOSTS)
+    refusal = await codex.TRANSPORT.unreachable(target)
+    reason = refusal.reason if isinstance(refusal, TransportResult) else refusal
     session = None if reason else _codex_session_file(home, target.session_id)
     missing = await codex.TRANSPORT.unavailable()
     binary = None if missing else executables.find_codex(home)
@@ -361,9 +366,9 @@ def _codex_texts(line: dict, role: str) -> list[str] | None:
 def judge_b0_codex(lines: list[dict], text: str) -> tuple[bool, list[str]]:
     """Whether a Codex session file's lines after the send pass B0, and what was seen (in order)."""
     given = next((i for i, line in enumerate(lines)
-                  if any(text in part.split("\n") for part in _codex_texts(line, "user") or [])), None)
+                  if any(_contains_message(part, text) for part in _codex_texts(line, "user") or [])), None)
     if given is None:
-        return False, ["FAIL input: no user message item holds the template text as one of its lines"]
+        return False, ["FAIL input: no user message item holds the complete template text"]
     report = [f"ok   input at {lines[given].get('timestamp')}"]
     replies = [line for line in lines[given + 1:] if _codex_texts(line, "assistant") is not None]
     if not replies:
@@ -379,9 +384,9 @@ async def verdict_b0_codex(args: argparse.Namespace) -> int:
     if codex.thread_problem(args.thread) is not None:
         print(f"FAIL: --thread {args.thread!r} is not a canonical UUID")
         return 2
-    target, push = _codex_target(args.thread), _push(args, CODEX_FROM_HOSTS)
-    text = await _expected_text(target, push, args.language)
     home = Path(args.codex_home).expanduser() if args.codex_home else codex_home()
+    target, push = _codex_target(args.thread, home), _push(args, CODEX_FROM_HOSTS)
+    text = await _expected_text(target, push, args.language)
     path = _codex_session_file(home, args.thread)
     if path is None:
         print(f"FAIL: no session file of thread {args.thread} under {home / 'sessions'}")
@@ -405,7 +410,7 @@ def _add_codex_arguments(parser: argparse.ArgumentParser) -> None:
 
 def _add_template_arguments(parser: argparse.ArgumentParser, from_hosts: dict[str, WakeSender], default: str) -> None:
     parser.add_argument("--channel", default=DEFAULT_CHANNEL, help="channel named in the template")
-    parser.add_argument("--unread", type=int, default=1, help="count named in the template")
+    parser.add_argument("--unread", type=int, default=1, help="count named in the LAN pointer")
     parser.add_argument("--from-host", choices=sorted(from_hosts), default=default,
                         help="sending side the template names (never the target's own host)")
 

@@ -4,27 +4,21 @@ One child process per push, ``codex queue --thread <thread id> --message <templa
 its arguments a list (never a shell), stdin empty. The text is the template's
 (aiteam.api.wake_push.template.text_for), in the language the target's host resolves
 to. The child is given QUEUE_TIMEOUT_SECONDS; past that it is terminated, then
-killed, and reaped either way. Exit code 0 is ``written``; anything else is
-``failed`` (``queue_error``, ``timeout``, or ``codex_cli_missing`` when the program
-cannot be found or started). A ``queue_error`` carries the start of the child's
-standard error, cleaned, in the ledger row's detail.
+killed, and reaped either way. Exit code 0 is ``written``. Only an exact
+pre-enqueue rejection for a window without a rollout allows a first turn
+through its verified native queue. A successful CLI write can return the queue
+item ID from its exact same-thread acknowledgment. Diagnostics are never logged or persisted.
 
-``codex queue`` puts the item in the queue of the Codex home it runs with
-(``<home>/queue_1.sqlite``), and a thread only reads its own process's home. So
-the child runs with the thread's own Codex home, the one its hooks reported
-(``Target.config_dir``), whatever the API's environment says: an API started from
-a session with another CODEX_HOME would otherwise queue where the thread never
-looks. A reported home is used only when it is an existing folder this process's
-user owns; a thread whose hooks never reported one (an older adapter), or reported
-one that fails that, gets the API's own. The ledger row's detail says which, and
-why (HOME_OF_THREAD, HOME_OF_API). The reported home is only the child's
-CODEX_HOME: the program is the codex the API's own environment finds, so a reported
-path never chooses what runs.
+``codex queue`` routes the item using the thread's reported ``CODEX_HOME`` and any
+``CODEX_SQLITE_HOME`` observed on the target process. The home selects a daemon
+and holds configuration that can set the state directory before the environment
+is consulted. Each directory must be an existing absolute folder owned by this
+process's user. When neither a live observation nor a hook identifies the home,
+the job skips the push and records why.
+The API chooses the executable from its own environment.
 
-What it never does: pass ``--resume`` or ``--remote`` (it does not resume a thread
-or start a daemon for the user), retry, or try another way once the child started
-(the message may be queued already, and a queue cannot be taken back). It only runs
-the public CLI: no app-server socket, no Codex configuration, no hook trust.
+It never passes ``--resume`` or ``--remote``, repeats a possibly successful
+write, changes Codex configuration or changes hook trust.
 
 The thread id goes on the command line as a canonical UUID only: ``codex queue``
 also takes an exact session name there, so anything else could reach a thread the
@@ -41,18 +35,18 @@ import asyncio
 import dataclasses
 import logging
 import os
+import re
 import stat
 import sys
 import uuid
 from pathlib import Path
 
 from aiteam import executables
-from aiteam.api.wake_push import template
+from aiteam.api import codex_views, codex_windows
+from aiteam.api.wake_push import codex_first_turn, template
 from aiteam.api.wake_push.transport import Push, Target, TransportResult
 from aiteam.paths import codex_home
 from aiteam.session_env import scrub_session_env
-from aiteam.storage.wake_push import DETAIL_MAX_CHARS
-from aiteam.text_safety import clean_text
 from aiteam.types import WakeReason, WakeStage, WakeUnavailable
 
 logger = logging.getLogger(__name__)
@@ -65,9 +59,11 @@ STOP_WAIT_SECONDS = 1
 # Where ``codex queue`` has been verified: the terminal UI on macOS and Linux.
 VERIFIED_PLATFORMS = ("darwin", "linux")
 
-# The ledger row's detail: which Codex home the delivery ran with.
-HOME_OF_THREAD = "codex_home=thread"  # the one the thread's own hooks reported
-HOME_OF_API = "codex_home=api"  # the API's own: the thread's hooks never reported one, or one unusable
+HOME_OF_THREAD = "codex_home=thread"
+
+_QUEUE_ACK = re.compile(
+    rb"Queued message ([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}) for thread ([0-9a-f-]{36})\.\n?"
+)
 
 
 def thread_problem(thread_id: str) -> WakeReason | None:
@@ -88,43 +84,66 @@ class CodexTransport:
             return WakeUnavailable.PLATFORM_UNSUPPORTED
         return None if await _find(_api_home()) is not None else WakeUnavailable.CODEX_CLI_MISSING
 
-    async def unreachable(self, target: Target) -> str | None:
-        return thread_problem(target.session_id)
+    async def unreachable(self, target: Target) -> str | TransportResult | None:
+        problem = thread_problem(target.session_id)
+        if problem is not None:
+            return problem
+        if target.codex_window is not None:
+            reason = await asyncio.to_thread(
+                codex_views.binding_problem, target.session_id, target.codex_window, target.display,
+                target.config_dir, refresh=False,
+            )
+            if reason:
+                return TransportResult(WakeStage.SKIPPED, reason)
+        return await asyncio.to_thread(home_refusal, _home(target.codex_window, target.config_dir),
+                                       target.codex_sqlite_home)
 
     async def deliver(self, target: Target, push: Push) -> TransportResult:
         problem = thread_problem(target.session_id)
         if problem is not None:
             return TransportResult(WakeStage.SKIPPED, problem)
+        reported = await target.read_home(target.session_id) if target.read_home else target.config_dir
+        home = _home(target.codex_window, reported)
+        refusal = await asyncio.to_thread(home_refusal, home, target.codex_sqlite_home)
+        if refusal is not None:
+            return refusal
+        assert home is not None
         try:
             text = await template.text_for(target, push)
         except template.TemplateInvalidError as exc:
             logger.info("wake push to thread %s not rendered: its %s failed the check", target.session_id[:8], exc)
             return TransportResult(WakeStage.SKIPPED, WakeReason.TEMPLATE_INVALID)
-        home, said = await asyncio.to_thread(_home_for, target)
         binary = await _find(_api_home())  # never looked for in a reported home
         if binary is None:
-            return TransportResult(WakeStage.FAILED, WakeReason.CODEX_CLI_MISSING, detail=said)
-        result = await queue(binary, home, target.session_id, text)
-        detail = f"{said}; {result.detail}"[:DETAIL_MAX_CHARS] if result.detail else said
-        return dataclasses.replace(result, detail=detail)
+            return TransportResult(WakeStage.FAILED, WakeReason.CODEX_CLI_MISSING, detail=HOME_OF_THREAD)
+        result = await queue(binary, home, target.session_id, text,
+                             sqlite_home=target.codex_sqlite_home, window=target.codex_window,
+                             display=target.display, reported_home=reported)
+        return result if result.detail else dataclasses.replace(result, detail=HOME_OF_THREAD)
 
 
-def _home_for(target: Target) -> tuple[Path, str]:
-    """The Codex home to queue with and the detail saying which (reads the folder: on a thread)."""
-    if target.config_dir is None:
-        return _api_home(), HOME_OF_API
-    problem = _home_problem(target.config_dir)
+def home_refusal(home: Path | None, sqlite_home: Path | None = None) -> TransportResult | None:
+    """Why the queue directories prevent a push, if any (reads the filesystem)."""
+    if home is None:
+        return TransportResult(WakeStage.SKIPPED, WakeReason.CODEX_HOME_UNKNOWN)
+    problem = _directory_problem(home)
     if problem is not None:
-        return _api_home(), f"{HOME_OF_API} (reported home {problem})"
-    return target.config_dir, HOME_OF_THREAD
+        return TransportResult(WakeStage.SKIPPED, WakeReason.CODEX_HOME_INVALID, detail=problem)
+    if sqlite_home is not None and (problem := _directory_problem(sqlite_home)) is not None:
+        return TransportResult(WakeStage.SKIPPED, WakeReason.CODEX_HOME_INVALID, detail=f"sqlite home: {problem}")
+    return None
 
 
-def _home_problem(home: Path) -> str | None:
-    """Why a reported Codex home is not used, or None for an existing folder this process's user owns."""
+def _directory_problem(folder: Path) -> str | None:
+    """Return a path-free reason if this folder cannot be used."""
+    if not folder.is_absolute():
+        return "not an absolute path"
     try:
-        info = os.stat(home)
-    except OSError:
+        info = folder.stat()
+    except FileNotFoundError:
         return "missing"
+    except (OSError, ValueError):
+        return "unavailable"
     if not stat.S_ISDIR(info.st_mode):
         return "not a directory"
     return None if info.st_uid == os.getuid() else "not owned by this user"
@@ -144,25 +163,48 @@ async def _find(home: Path) -> Path | None:
         return None
 
 
-async def queue(binary: Path, home: Path, thread_id: str, text: str) -> TransportResult:
-    """Run ``codex queue`` once for the thread, ``home`` as its Codex home."""
+def _home(window: codex_windows.WindowTarget | None, reported: Path | None) -> Path | None:
+    return window.home_for(reported) if window else reported
+
+
+def _acknowledged_queue_item(stdout: bytes, thread_id: str) -> str | None:
+    match = _QUEUE_ACK.fullmatch(stdout)
+    if match is None or match[2] != thread_id.encode():
+        return None
+    return match[1].decode("ascii")
+
+
+async def queue(binary: Path, home: Path, thread_id: str, text: str, *,
+                sqlite_home: Path | None = None, window: codex_windows.WindowTarget | None = None,
+                display: codex_windows.CodexWindow | None = None,
+                reported_home: Path | None = None) -> TransportResult:
+    """Run ``codex queue`` once with the thread's reported queue directories."""
+    if window is not None:
+        problem = await asyncio.to_thread(
+            codex_views.binding_problem, thread_id, window, display, reported_home or home, refresh=True,
+        )
+        if problem:
+            return TransportResult(WakeStage.SKIPPED, problem)
     argv = [str(binary), "queue", "--thread", thread_id, "--message", text]
+    env = scrub_session_env()
+    env["CODEX_HOME"] = str(home)
+    env.pop("CODEX_SQLITE_HOME", None)
+    if sqlite_home is not None:
+        env["CODEX_SQLITE_HOME"] = str(sqlite_home)
     try:
         process = await asyncio.create_subprocess_exec(
-            *argv, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.DEVNULL,
-            stderr=asyncio.subprocess.PIPE,
+            *argv, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE if window is not None else asyncio.subprocess.DEVNULL,
             # Not the API's own folder, which may have been removed since it started.
             cwd=Path.home(),
-            # The Codex home the binary was found for, not the raw variable (it is not
-            # expanded by Codex), and no session's variables.
-            env={**scrub_session_env(), "CODEX_HOME": str(home)},
+            env=env,
         )
     except OSError as exc:
         logger.warning("codex queue 无法启动（%s）：%s", type(exc).__name__, binary)
         return TransportResult(WakeStage.FAILED, WakeReason.CODEX_CLI_MISSING)
     try:
         async with asyncio.timeout(QUEUE_TIMEOUT_SECONDS):
-            _, stderr = await process.communicate()
+            stdout, diagnostic = await process.communicate()
     except TimeoutError:
         logger.warning("codex queue 超过 %s 秒未结束，已终止（线程 %s）", QUEUE_TIMEOUT_SECONDS, thread_id)
         return TransportResult(WakeStage.FAILED, WakeReason.TIMEOUT)
@@ -171,14 +213,17 @@ async def queue(binary: Path, home: Path, thread_id: str, text: str) -> Transpor
             # Reaped even when the push itself is cancelled (the API shutting down).
             await asyncio.shield(_stop(process))
     if process.returncode == 0:
-        return TransportResult(WakeStage.WRITTEN)
-    logger.warning("codex queue 退出码 %s（线程 %s），标准错误开头记在台账行的 detail", process.returncode, thread_id)
-    return TransportResult(WakeStage.FAILED, WakeReason.QUEUE_ERROR, detail=stderr_excerpt(stderr))
-
-
-def stderr_excerpt(raw: bytes) -> str:
-    """The first DETAIL_MAX_CHARS characters of a child's standard error, on one clean line."""
-    return clean_text(raw[: 4 * DETAIL_MAX_CHARS].decode("utf-8", "replace"))[:DETAIL_MAX_CHARS]
+        return TransportResult(WakeStage.WRITTEN, queue_item_id=_acknowledged_queue_item(stdout, thread_id))
+    if (process.returncode == 1 and window is not None and display is not None
+            and window.codex_home == home and window.window_unambiguous and diagnostic
+            and codex_first_turn.is_missing_rollout(diagnostic.decode("utf-8", "replace"), thread_id)):
+        return await codex_first_turn.queue_first_turn(
+            window, text, verify_live=lambda owner: codex_views.binding_problem(
+                thread_id, owner, display, reported_home or home, refresh=True,
+            ) is None,
+        )
+    logger.warning("codex queue 退出码 %s（线程 %s）", process.returncode, thread_id)
+    return TransportResult(WakeStage.FAILED, WakeReason.QUEUE_ERROR)
 
 
 async def _stop(process: asyncio.subprocess.Process) -> None:

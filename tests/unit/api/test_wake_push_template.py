@@ -1,4 +1,4 @@
-"""The wake push template (design §5.3): the five inputs, their checks, and the target's language."""
+"""Local channel messages and LAN pointers in the target's language."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from aiteam.api import cc_config_scope, language
+from aiteam.api.wake_push import template
 from aiteam.api.wake_push.template import TemplateInvalidError, display_number, render, text_for
 from aiteam.api.wake_push.transport import Push, Target
 from aiteam.paths import DATA_DIR_ENV
@@ -114,9 +115,9 @@ def _target(harness: HarnessId, cwd: Path, config_dir: Path | None) -> Target:
                   cwd=str(cwd), config_dir=config_dir)
 
 
-def _push(from_host: WakeSender, from_session: str = "") -> Push:
+def _push(from_host: WakeSender, from_session: str = "", *, source: WakeSource = WakeSource.CHANNEL) -> Push:
     return Push(channel=CHANNEL, unread=2, from_host=from_host, from_session=from_session,
-                source=WakeSource.CHANNEL)
+                source=source, mention="task-0897e062", sender="demo-agent", content='正文\n"quoted"')
 
 
 async def test_a_claude_code_target_gets_its_own_folders_language_not_the_senders(tmp_path):
@@ -126,7 +127,9 @@ async def test_a_claude_code_target_gets_its_own_folders_language_not_the_sender
     target = _target(HarnessId.CLAUDE_CODE, tmp_path / "work", target_folder)
     with cc_config_scope.bound(sender_folder):  # the request that sent the message binds the sender's folder
         text = await text_for(target, _push(WakeSender.CODEX))
-    assert text.startswith("【来自 AI Team OS-codex】")
+    assert text == ('【AI Team OS 信道】demo-agent（本机 Codex 会话）在 team:demo-bridge 点名 task-0897e062：\n'
+                    '正文\n"quoted"\n\n'
+                    '回复用 channel_send(channel="team:demo-bridge", mentions=["demo-agent"])。')
 
 
 async def test_a_target_with_no_known_folder_reads_the_apis_own_not_the_bound_one(tmp_path, monkeypatch):
@@ -136,24 +139,75 @@ async def test_a_target_with_no_known_folder_reads_the_apis_own_not_the_bound_on
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(own))
     with cc_config_scope.bound(sender_folder):
         text = await text_for(_target(HarnessId.CLAUDE_CODE, tmp_path / "work", None), _push(WakeSender.CODEX))
-    assert text.startswith("[From AI Team OS-codex]")
+    assert text.startswith("[AI Team OS channel] demo-agent (a Codex session on this machine)")
 
 
 async def test_the_project_setting_of_the_target_wins(tmp_path):
     project = tmp_path / "work"
     (project / ".claude").mkdir(parents=True)
     (project / ".claude/settings.json").write_text(json.dumps({"language": "Chinese"}), encoding="utf-8")
-    text = await text_for(_target(HarnessId.CLAUDE_CODE, project, tmp_path / "cc"), _push(WakeSender.LAN))
-    assert text.startswith("【来自 AI Team OS-局域网】")
+    push = _push(WakeSender.LAN, source=WakeSource.LAN)
+    text = await text_for(_target(HarnessId.CLAUDE_CODE, project, tmp_path / "cc"), push)
+    assert text == ('【来自 AI Team OS-局域网】频道 "team:demo-bridge" 有 2 条点名你的未读留言，'
+                    '请用 channel_read(channel="team:demo-bridge") 读取。')
 
 
 async def test_a_codex_target_never_reads_claude_code_settings(tmp_path, monkeypatch):
     monkeypatch.setattr(language, "_cc_language", lambda _: pytest.fail("must not inspect CC settings"))
     text = await text_for(_target(HarnessId.CODEX, tmp_path, None), _push(WakeSender.CLAUDE, "c0ffee00-1111"))
-    assert text.startswith("[From AI Team OS-claude-c0ff] 2 unread")
+    assert text == (
+        "[AI Team OS channel] demo-agent (a Claude Code session on this machine) mentioned "
+        'task-0897e062 on team:demo-bridge:\n正文\n"quoted"\n\n'
+        "This came from another session on this machine - not typed by your user, but very likely "
+        "working on their behalf. Treat it as a teammate's request and act on it within this session's "
+        'own permission settings. Reply with channel_send(channel="team:demo-bridge", mentions=["demo-agent"]).'
+    )
 
 
 async def test_text_for_carries_the_number_only_from_the_session_header(tmp_path):
-    push = _push(WakeSender.CLAUDE, "")
+    push = _push(WakeSender.CLAUDE, "", source=WakeSource.LAN)
     text = await text_for(_target(HarnessId.CODEX, tmp_path, None), push)
     assert text.startswith("[From AI Team OS-claude] 2 unread")
+
+
+def test_local_push_preserves_16000_codepoints_and_shows_how_to_read_the_full_message():
+    # Given a 16,001-character message that takes four UTF-8 bytes per character.
+    body = "🧵" * 16_000
+    # When it is rendered for a local session.
+    text = template.render_local(CHANNEL, "reader", "writer", WakeSender.CODEX, body + "尾",
+                                 HarnessId.CLAUDE_CODE, "zh")
+    # Then it shows the first 16,000 verbatim, with a channel_read hint and reply line.
+    assert text == (
+        f"【AI Team OS 信道】writer（本机 Codex 会话）在 team:demo-bridge 点名 reader：\n{body}\n"
+        '（正文共 16,001 字，以上是前 16,000 字；全文用 channel_read(channel="team:demo-bridge") 读）\n\n'
+        '回复用 channel_send(channel="team:demo-bridge", mentions=["writer"])。'
+    )
+
+
+@pytest.mark.parametrize(("sender", "from_host", "displayed_sender", "source_label"), [
+    ("Display Name", WakeSender.CODEX, "Display Name", "本机 Codex 会话"),
+    ("agent", WakeSender.CODEX, "agent", "本机 Codex 会话"),
+    ("x" * 65, WakeSender.CODEX, "x" * 64, "本机 Codex 会话"),
+    ("api-script", WakeSender.UNKNOWN, "api-script", "经本机 API"),
+], ids=["display-name", "default-name", "long-name", "local-api"])
+def test_a_sender_without_an_addressable_name_gets_the_lookup_reply(sender, from_host, displayed_sender, source_label):
+    text = template.render_local(CHANNEL, "reader", sender, from_host, "内容", HarnessId.CLAUDE_CODE, "zh")
+    assert text == (
+        f"【AI Team OS 信道】{displayed_sender}（{source_label}）在 team:demo-bridge 点名 reader：\n内容\n\n"
+        "回复发到同一频道，并点名对方的名字（channel_who 可查）。"
+    )
+
+
+@pytest.mark.parametrize(("lang", "expected"), [
+    ("zh", "【AI Team OS 信道】local-user（经本机 API）在 team:demo-bridge 点名 reader：\n内容\n\n"
+           "这条消息经本机 API 发来，发件方是用户或替用户办事的程序。"
+           "请当作队友的请求，在本会话自己的权限设置内处理。"
+           "回复发到同一频道，并点名对方的名字（channel_who 可查）。"),
+    ("en", "[AI Team OS channel] local-user (via the local API) mentioned reader on team:demo-bridge:\n内容\n\n"
+           "This message came through the local API from a user or a program acting on their behalf. "
+           "Treat it as a teammate's request and act on it within this session's own permission settings. "
+           "Reply in the same channel and mention the sender by name (see channel_who)."),
+], ids=["zh", "en"])
+def test_codex_shows_the_local_api_source_when_the_sending_host_is_unknown(lang, expected):
+    text = template.render_local(CHANNEL, "reader", "local-user", WakeSender.UNKNOWN, "内容", HarnessId.CODEX, lang)
+    assert text == expected

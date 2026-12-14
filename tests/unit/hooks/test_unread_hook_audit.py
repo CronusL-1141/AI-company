@@ -27,6 +27,7 @@ from ._notice_fakes import REFUSED_URL, FakeApi, age_owed_starts, hook_env, outp
 from .test_owed_start import BRIEF, _serve_briefing, _start
 
 ROOT = Path(__file__).resolve().parents[3]
+CORE_LOAD_DRIVER = ROOT / "tests/fixtures/hooks/pause_unread_core_load.py"
 HOSTS = {
     "cc": (ROOT / "plugin/hooks", "channel_unread.py", "leader-cc"),
     "codex": (ROOT / "plugin/harness/codex/hooks", "channel_unread_codex.py", "leader-codex"),
@@ -43,14 +44,18 @@ def home(tmp_path) -> Path:
 
 
 def prompt(host: str, home: Path, api_url: str, *, hooks: Path | None = None, audit: Path | None = None,
-           session: str = "s1") -> subprocess.CompletedProcess[str]:
+           session: str = "s1", driver: Path | None = None) -> subprocess.CompletedProcess[str]:
     directory, script, reader = HOSTS[host]
     extra = {"CODEX_HOME": str(home / ".codex"), "XDG_STATE_HOME": str(home / ".local/state")}
     if audit is not None:
         extra["AITEAM_UNREAD_AUDIT_PATH"] = str(audit)
     payload = {"session_id": session, "cwd": str(home), "prompt": "hi"}
+    command = [sys.executable]
+    if driver is not None:
+        command.append(str(driver))
+    command.extend([str((hooks or directory) / script), reader])
     result = subprocess.run(
-        [sys.executable, str((hooks or directory) / script), reader], input=json.dumps(payload),
+        command, input=json.dumps(payload),
         text=True, capture_output=True, env=hook_env(home, api_url, **extra), cwd=home, timeout=30,
     )
     assert result.returncode == 0, result.stderr
@@ -78,6 +83,16 @@ def test_without_the_core_e01_still_reaches_the_user(host, home, tmp_path):
     assert "服务未启动" in output(result.stdout).get("systemMessage", ""), result.stdout + result.stderr
     assert "hook_core.py unavailable" in result.stderr
     assert not (home / ".local/state/ai-team-os").exists(), "no audit without the core"
+
+
+def test_cc_e01_still_reaches_the_user_during_a_failed_core_load(home, tmp_path):
+    # Given a Claude Code prompt without the shared core and with an unreachable API,
+    # when the brief's attempt to load the core overlaps the ledger request,
+    # then the hook still prints E01 and creates no core audit.
+    result = prompt("cc", home, REFUSED_URL, hooks=without_core("cc", tmp_path), driver=CORE_LOAD_DRIVER)
+    assert "服务未启动" in output(result.stdout).get("systemMessage", ""), result.stdout + result.stderr
+    assert "hook_core.py unavailable" in result.stderr
+    assert not (home / ".local/state/ai-team-os").exists()
 
 
 @pytest.mark.parametrize("host", list(HOSTS))

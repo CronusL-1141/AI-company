@@ -9,7 +9,9 @@ Template conventions:
 * ``user`` texts exclude the ``[AI Team OS] `` prefix (the renderer adds it).
 * ``{assistant}`` / ``{host_app}`` are filled from the host; every other
   placeholder must be declared in ``params`` (name -> max characters).
-* ``frame`` decides how the model note is assembled (``render.MODEL_HEADER`` and
+* A user-only variant has no model template and its user line goes only to the
+  user. For entries with a model template, ``frame`` decides how the note is
+  assembled (``render.MODEL_HEADER`` and
   ``render.MODEL_CLOSING`` hold the fixed sentences):
 
   - ``notice``: header(line) + newline + model text + newline + closing
@@ -47,10 +49,10 @@ VERSION_CHARS = 12
 
 @dataclass(frozen=True)
 class Texts:
-    """User line and model note templates in both languages."""
+    """Bilingual user line and, when sent to the model, bilingual note templates."""
 
     user: Mapping[str, str]
-    model: Mapping[str, str]
+    model: Mapping[str, str] | None
 
 
 @dataclass(frozen=True)
@@ -110,6 +112,25 @@ class CatalogEntry:
 
 def _t(zh: str, en: str, model_zh: str, model_en: str) -> Texts:
     return Texts(user={"zh": zh, "en": en}, model={"zh": model_zh, "en": model_en})
+
+
+def _user_only(zh: str, en: str) -> Texts:
+    return Texts(user={"zh": zh, "en": en}, model=None)
+
+
+_CHANNEL_MENTION_NOTE = (
+    "逐个频道读完后清零，last_read_at 必须填你实际读到的最后一条的 created_at"
+    "（只读了前几条就填那一条，不要填最新时间）：\n{details}",
+    "Read each channel, then clear it; last_read_at must be the created_at of the last message "
+    "you actually read (if you only read the first few, use that one, not the newest time):\n{details}",
+)
+_SHARED_MENTION_NOTE = (
+    "这些点名的是共享名 {reader}，不是你的名字。确认是你的事再用 channel_read 读；不是就别清零，"
+    "请对端改用你的名字或任务点名（channel_who 列出各会话的名字）：\n{details}",
+    "These mention the shared name {reader}, not one of your names. Read one with channel_read only "
+    "if it is yours; if not, leave it uncleared and ask the sender to mention your name or task instead "
+    "(channel_who lists each session's names):\n{details}",
+)
 
 
 # PreToolUse blocks (E18-E21): the user line is the deny reason, which reaches
@@ -497,16 +518,22 @@ CATALOG_ENTRIES: tuple[CatalogEntry, ...] = (
         kind=NoticeKind.STATUS, severity=NoticeSeverity.INFO,
         hosts=frozenset({"cc", "codex"}), render_at=frozenset({"prompt"}),
         dedup="once", clear="auto",
-        params={"sender": 16, "channel": 20, "n": 6, "details": 4000},
+        params={"sender": 16, "latest_sender": 24, "channel": 20, "channel_count": 4, "n": 6, "details": 4000},
         block_params=frozenset({"details"}), frame="act", tell_model_when_held=True, per_host=True,
-        variants={"": _t(
-            "{sender} 在 {channel} 点名你（{n} 条新消息），已交给 {assistant} 处理",
-            "{sender} mentioned you in {channel} ({n} new), passed to {assistant}",
-            "逐个频道读完后清零，last_read_at 必须填你实际读到的最后一条的 created_at"
-            "（只读了前几条就填那一条，不要填最新时间）：\n{details}",
-            "Read each channel, then clear it; last_read_at must be the created_at of the last message "
-            "you actually read (if you only read the first few, use that one, not the newest time):\n{details}",
-        )},
+        variants={
+            "": _t(
+                "{sender} 在 {channel} 点名你（{n} 条新消息），已交给 {assistant} 处理",
+                "{sender} mentioned you in {channel} ({n} new), passed to {assistant}",
+                *_CHANNEL_MENTION_NOTE,
+            ),
+            "multi": _t(
+                "{channel_count} 个频道有人点名你（共 {n} 条，最新是 {latest_sender} 在 {channel}），"
+                "已交给 {assistant} 处理",
+                "You were mentioned in {channel_count} channels ({n} total, latest by {latest_sender} "
+                "in {channel}), passed to {assistant}",
+                *_CHANNEL_MENTION_NOTE,
+            ),
+        },
     ),
     CatalogEntry(
         id="installed_copy_stale",
@@ -1189,18 +1216,23 @@ CATALOG_ENTRIES: tuple[CatalogEntry, ...] = (
         kind=NoticeKind.STATUS, severity=NoticeSeverity.INFO,
         hosts=frozenset({"cc", "codex"}), render_at=frozenset({"prompt"}),
         dedup="once", clear="auto",
-        params={"reader": 20, "channel": 20, "n": 6, "details": 1000},
+        params={"reader": 20, "channel": 20, "channel_count": 4, "n": 6, "details": 1000},
         block_params=frozenset({"details"}), frame="act", tell_model_when_held=True, per_host=True, yields=True,
-        variants={"": _t(
-            "共享名 {reader} 有 {n} 条点名未读（最新在 {channel}），不一定是给本会话的",
-            "{n} unread {n?mention|mentions} of the shared name {reader} (latest in {channel}), "
-            "maybe not for this session",
-            "这些点名的是共享名 {reader}，不是你的名字。确认是你的事再用 channel_read 读；不是就别清零，"
-            "请对端改用你的名字或任务点名（channel_who 列出各会话的名字）：\n{details}",
-            "These mention the shared name {reader}, not one of your names. Read one with channel_read only "
-            "if it is yours; if not, leave it uncleared and ask the sender to mention your name or task instead "
-            "(channel_who lists each session's names):\n{details}",
-        )},
+        variants={
+            "": _t(
+                "共享名 {reader} 有 {n} 条点名未读（最新在 {channel}），不一定是给本会话的",
+                "{n} unread {n?mention|mentions} of the shared name {reader} (latest in {channel}), "
+                "maybe not for this session",
+                *_SHARED_MENTION_NOTE,
+            ),
+            "multi": _t(
+                "共享名 {reader} 在 {channel_count} 个频道有点名未读（共 {n} 条，最新在 {channel}），"
+                "不一定是给本会话的",
+                "Shared name {reader} has {n} unread in {channel_count} channels (latest in {channel}), "
+                "may be for another session",
+                *_SHARED_MENTION_NOTE,
+            ),
+        },
     ),
     # E37: wake on mention is on by default (docs/wake-layer-relocation-design.md section
     # 5.6). Said once per host, at a session start of any source, while that host's
@@ -1212,33 +1244,29 @@ CATALOG_ENTRIES: tuple[CatalogEntry, ...] = (
         kind=NoticeKind.STATUS, severity=NoticeSeverity.INFO,
         hosts=frozenset({"cc", "codex"}), render_at=frozenset({"session_start"}),
         dedup="once", clear="auto", params={}, per_host=True, yields=True,
-        variants={"": _t(
+        variants={"": _user_only(
             "点名唤醒已默认开启：对端在信道里点名本机会话时，空闲会话会自己起一轮去读。可在设置页按宿主关闭。",
             "Wake on mention is on: an idle session here mentioned on a channel starts a turn to read it. "
             "Off per host in Settings.",
-            "点名唤醒已开启：信道里点名一个会话，会让空闲的对端会话自己起一轮去读。只在需要对方处理时点名。",
-            "Wake on mention is on: mentioning a session on a channel makes an idle peer session start a turn "
-            "to read it. Mention only when the other side has something to do.",
         )},
     ),
-    # E38: the wake pushes to one host since one last showed an effect were written and
-    # show none (design section 7, health). Said once per degradation, which lasts until a
-    # push shows an effect. Reporting only: pushing goes on.
+    # E38: repeated missed wakes or unconfirmed Codex deliveries (design section 7, health).
     CatalogEntry(
         id="wake_push_degraded",
         kind=NoticeKind.STATUS, severity=NoticeSeverity.INFO,
         hosts=frozenset({"cc", "codex"}), render_at=frozenset({"session_start"}),
         dedup="once", clear="auto", params={"host": 12},
-        variants={"": _t(
-            "最近几次点名唤醒 {host} 会话都没见到效果，{host} 的投递方式可能变了。设置页有详情。",
-            "Last wake pushes to {host} sessions showed no effect; {host} may have changed how it takes them. "
-            "See Settings.",
-            "近几次点名唤醒 {host} 会话写入后都没见到对方起回合或读信。可能是宿主改了投递方式，也可能是用户自己设了"
-            "暂存或拒收。推送照常进行；用户问起时，诊断看 GET /api/channels/wake-deliveries。",
-            "The last few wake pushes to {host} sessions were written, but no turn or read followed. The host may "
-            "have changed how it takes them, or the user holds or refuses such messages. Pushing goes on; if the "
-            "user asks, GET /api/channels/wake-deliveries has the rows.",
-        )},
+        variants={
+            "": _user_only(
+                "最近几次点名唤醒 {host} 会话都没见到效果，{host} 的投递方式可能变了。设置页有详情。",
+                "Last wake pushes to {host} sessions showed no effect; {host} may have changed how it takes them. "
+                "See Settings.",
+            ),
+            "unconfirmed": _user_only(
+                "最近几次点名唤醒都还没确认送达，设置页有详情",
+                "Delivery of the last few mention wakes is still unconfirmed. See Settings for details.",
+            ),
+        },
     ),
     CatalogEntry(
         id="session_launch_intro",
@@ -1286,7 +1314,7 @@ def get_entry(catalog_id: str) -> CatalogEntry:
 
 @dataclass(frozen=True)
 class Rendered:
-    """One rendered notice: coloured line, plain line and model note."""
+    """One rendered notice: coloured line, plain line and model note (empty if user-only)."""
 
     line: str
     plain: str
@@ -1343,6 +1371,10 @@ def render_entry(
     )
     body = plain[len(render.PREFIX):]
     line = render.PREFIX + render.colorize(body, entry.kind, host=host, entrypoint=entrypoint)
+    width = render.display_width(plain)
+    if texts.model is None:
+        return Rendered(line=line, plain=plain, model="", width=width)
+
     shown = {
         name: render.truncate(value, entry.params[name], tail=name in entry.tail_params)
         if name not in entry.block_params else value
@@ -1357,4 +1389,4 @@ def render_entry(
         model = header + "\n" + note
         if entry.frame == "notice":
             model += "\n" + render.MODEL_CLOSING[language]
-    return Rendered(line=line, plain=plain, model=model, width=render.display_width(plain))
+    return Rendered(line=line, plain=plain, model=model, width=width)

@@ -922,6 +922,7 @@ def _core():
 
     Loaded on first use, not at import: this module must stay importable on
     interpreters too old for hook_core (``auto_install`` explains them).
+    Cache only a completed load so parallel notice and briefing requests see no partial module.
     """
     module = sys.modules.get("hook_core")
     if module is not None:
@@ -930,12 +931,10 @@ def _core():
         path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "hook_core.py")
         spec = importlib.util.spec_from_file_location("hook_core", path)
         module = importlib.util.module_from_spec(spec)
-        sys.modules["hook_core"] = module
         spec.loader.exec_module(module)
-        return module
     except Exception:
-        sys.modules.pop("hook_core", None)
         return None
+    return sys.modules.setdefault("hook_core", module)
 
 
 def _path_core():
@@ -2569,9 +2568,11 @@ def tui_env() -> str:
 
 
 def fetch_pending(host: str, event: str, source: str, payload: dict, *, reader: str = "",
-                  project_id: str = "", timeout: float, codex_launch: dict | None = None) -> Pending | None:
+                  project_id: str = "", timeout: float, codex_launch: dict | None = None,
+                  codex_wake_id: str | None = None) -> Pending | None:
     """POST /api/notices/pending with this host's local records. None on any failure, never raises."""
     import urllib.error
+    import urllib.parse
     import urllib.request
 
     _failure("")
@@ -2605,8 +2606,13 @@ def fetch_pending(host: str, event: str, source: str, payload: dict, *, reader: 
         }
         if host == "codex" and codex_launch is not None:
             body["codex_launch"] = codex_launch
+        url = api_url()
+        if host == "codex" and codex_wake_id is not None:
+            core = _core()
+            if core is not None and core.is_loopback_host(urllib.parse.urlsplit(url).hostname):
+                body["codex_wake_id"] = codex_wake_id
         request = urllib.request.Request(
-            f"{api_url()}/api/notices/pending",
+            f"{url}/api/notices/pending",
             # ASCII escapes, not raw UTF-8: a lone surrogate (from a path, say) has no
             # UTF-8 form and would stop the request here; escaped, it reaches the API,
             # which replaces it with U+FFFD for this route.

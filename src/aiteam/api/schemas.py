@@ -362,6 +362,13 @@ class UnheldMention(BaseModel):
     explain: str
 
 
+class SkippedWake(BaseModel):
+    """A mention skipped before any transport call, without local paths or payloads."""
+
+    mention: str
+    reason: str
+
+
 class ChannelSendResponse(APIResponse[T], Generic[T]):
     """A stored channel message, plus the mentions nobody present answers to.
 
@@ -370,6 +377,11 @@ class ChannelSendResponse(APIResponse[T], Generic[T]):
     """
 
     unheld: list[UnheldMention] = Field(default_factory=list)
+    wake_skipped: list[SkippedWake] = Field(default_factory=list)
+    wake_pending: bool = False  # some decisions still outstanding when the receipt was sent
+    wake_lookup: dict[str, str] | None = None
+    wake_note: str = ""
+    codex_wakes: dict | None = None
 
 
 class ChannelCursorAdvance(BaseModel):

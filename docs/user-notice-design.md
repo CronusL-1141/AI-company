@@ -6,7 +6,7 @@
 
 ## 0. 一句话
 
-OS 里需要用户知道或需要用户动手的事，统一登记到 API 侧的账本。hook 只在固定的几个出口，按宿主格式输出账本返回的行。拦截类和 API 不可达时的几条由 hook 本地渲染，文案与 API 目录逐字相同。每条都有去重键、消除条件、中英两版和给模型的说明（model_note）。每个会话的可见行数有上限，超出的去 Dashboard 和 `/os-doctor` 看。
+OS 里需要用户知道或需要用户动手的事，统一登记到 API 侧的账本。hook 只在固定的几个出口，按宿主格式输出账本返回的行。拦截类和 API 不可达时的几条由 hook 本地渲染，文案与 API 目录逐字相同。每条都有去重键、消除条件和中英两版用户行。E37、E38 只给用户看，其余条目另有给模型的说明（model_note）。每个会话的可见行数有上限，超出的去 Dashboard 和 `/os-doctor` 看。
 
 ## 1. 相对初稿的变化
 
@@ -18,7 +18,7 @@ OS 里需要用户知道或需要用户动手的事，统一登记到 API 侧的
 | 4 | 长度口径定为显示宽度不超过 160 列：全角字记 2 列，半角记 1 列，ANSI 序列不计。中文正文即不超过 80 字，半角字符按半个字计 | 本轮定，见 §4.2 |
 | 5 | 新增颜色映射和 ANSI 收尾规则 | 用户 09-23 看过演示（memo e1651e5d）；9173db4a 结论 1 |
 | 6 | 语言解析复用 d31cd17 的 `src/aiteam/api/language.py` 与 `GET/PUT /api/settings/language`。hook 本地有一份同规则镜像，供不经 API 的行使用 | 用户 09-23 语言规则（memo 5cdbb974） |
-| 7 | 每条用户行和 model_note 都有中英两版，目录单测强制两版齐全、不超长。只给模型的约 24 处注入文本放到第二批 | memo f20db5fe、428469cd |
+| 7 | 用户行和适用的 model_note 都有中英两版，目录单测强制两版齐全、不超长。只给模型的约 24 处注入文本放到第二批 | memo f20db5fe、428469cd |
 | 8 | N5 作废。默认模型自动回退整段删除，删除动作归本批（批次 A） | 裁定 (b)，memo 4b9f82f0、e1651e5d |
 | 9 | 13 条提醒和拦截的退役，以及 8 条死代码清理，已在批次 2、3 完成，本文只标注，不再设计 | 裁定 (c)；fab0933、.worktrees/cleanup-3 |
 | 10 | 启动简报待决段读错键的问题已由批次 3 修好。存量 304 条权限拒绝简报不再打标签，改按标题前缀识别，因此不需要写库脚本 | cleanup-3 的 `_pending_decisions` |
@@ -207,7 +207,7 @@ OS 里需要用户知道或需要用户动手的事，统一登记到 API 侧的
 @dataclass(frozen=True)
 class Texts:
     user: Mapping[Literal["zh", "en"], str]    # 不含前缀；前缀由 render 统一加
-    model: Mapping[Literal["zh", "en"], str]   # model_note 模板
+    model: Mapping[Literal["zh", "en"], str] | None   # E37、E38 无模型文本
 
 @dataclass(frozen=True)
 class CatalogEntry:
@@ -224,7 +224,7 @@ class CatalogEntry:
 ```
 
 - `kind` 到颜色的映射见 §4.3，单测强制。
-- 同一条目的所有变体都必须同时有 zh 和 en 的 user 与 model 文本，缺一版单测就红。
+- 每个变体都必须有中英双语用户行。E37、E38 只面向用户，没有模型模板，用户行也不拼回模型上下文。其余条目仍要求中英双语模型文本，缺一版单测就红（任务 f6e67d3d）。
 - `hosts` 的总原则（用户 2026-09-29 裁定，任务 5b7fbaea）：**每个宿主只提示自己的事；用户不用的那一侧，它的问题不能跑到在用的一侧去反复提示。** 用户原话：「你要考虑到有些人只用codex或者claude，那不能另一边不用就一直被提示吧」。
   - 只关乎一侧的条目（那一侧的安装、副本、拦截），`hosts` 只含那一侧，例如 E13 只有 codex。
   - 两侧都可能是当事方的条目（E09 更新命令、E10 点名、E15 版本落后）标 `per_host`：检测器把每条命中绑到当事的那一侧，选候选时只给被点名的宿主，没点名宿主的行谁都不给（§16）。
@@ -414,7 +414,7 @@ def record_local(host: str, kind: str, **fields) -> None: ...
 
 ## 6. 首批清单（24 条，E24 为 2026-09-29 增补）
 
-记法：「宿主」是在哪里推送（每个宿主只提示自己的事，见 §5.3），Dashboard 总能看到活动项；「时机」对应 §5.3 的 `render_at`。字数是渲染最长实例后的显示宽度（列）。全部 model_note 都有中英两版，下面只列要点。model_note 的统一开头：「AI Team OS 刚在界面上向用户显示了以下提示（systemMessage 不进你的上下文，这里是原文）」；如果走的是不可靠通道，开头改为「AI Team OS 尝试显示以下提示，界面可能没有显示」；结尾：「用户问起或说出动作句时再处理，不必主动复述」。
+记法：「宿主」是在哪里推送（每个宿主只提示自己的事，见 §5.3），Dashboard 总能看到活动项；「时机」对应 §5.3 的 `render_at`。字数是渲染最长实例后的显示宽度（列）。除 E37、E38 外，各条的 model_note 都有中英两版，下面只列要点。model_note 的统一开头：「AI Team OS 刚在界面上向用户显示了以下提示（systemMessage 不进你的上下文，这里是原文）」；如果走的是不可靠通道，开头改为「AI Team OS 尝试显示以下提示，界面可能没有显示」；结尾：「用户问起或说出动作句时再处理，不必主动复述」。
 
 ### E01 `api_down` 服务未启动（原 N11）
 
@@ -765,16 +765,14 @@ def record_local(host: str, kind: str, **fields) -> None: ...
 - key：`wake_push_intro:<宿主>`
 - zh：`[AI Team OS] 点名唤醒已默认开启：对端在信道里点名本机会话时，空闲会话会自己起一轮去读。可在设置页按宿主关闭。`
 - en：`[AI Team OS] Wake on mention is on: an idle session here mentioned on a channel starts a turn to read it. Off per host in Settings.`
-- model_note：点名唤醒已开启：信道里点名一个会话，会让空闲的对端会话自己起一轮去读。只在需要对方处理时点名。
 
 ### E38 `wake_push_degraded` 点名唤醒写进去后没见效果（2026-12-11 增补，任务 0897e062）
 
 - 类别 status，灰；宿主 cc、codex；时机 session_start；去重 once；消除 auto。只报告，推送照常。
-- 检测（`detectors/wake_push.py`）：某个运行中的宿主上一次见效（某次推送成为 `observed_turn` 或 `read_confirmed`，以观测到那次回合或读信的时刻为界）之后写入的推送里，有 5 次在读出时是 `unknown`（既没有回合记录也没有读信记录，`wake_push.status.health`，设计 §7 健康度）。新写入还不满 30 分钟不解除，只有回合或读信记录让它解除。key 带上上一次见效之后最早写入的那一行，到下一次见效之前不变，所以同一次降级只说一次；见效之后再降级会再说。
-- key：`wake_push_degraded:<宿主>:<台账行 id>`；参数 `host`（Claude Code 或 Codex）
+- 2026-12-14，任务 `0897e062` 的决定 `f6d50ef1` 更新健康判断。按上一次见效后相互独立的投递计数。Claude Code 的空闲写入沿用 60 秒门槛。旧指针沿用 30 分钟门槛。Codex 直投仅在明确空闲且 10 分钟无确认时计为未唤醒，忙碌或中断不计。状态未知的投递另行计数，累计 5 条超时仅出中性提醒，不标记为空闲降级。原生 CLI 回执和窗口在场本身都不能证明空闲。
+- 普通 key 为 `wake_push_degraded:<宿主>:<台账行 id>`。中性变体使用独立的 `unconfirmed` 标记，文案为「最近几次点名唤醒都还没确认送达，设置页有详情」。
 - zh：`[AI Team OS] 最近几次点名唤醒 {host} 会话都没见到效果，{host} 的投递方式可能变了。设置页有详情。`
 - en：`[AI Team OS] Last wake pushes to {host} sessions showed no effect; {host} may have changed how it takes them. See Settings.`
-- model_note：近几次点名唤醒写入后都没见到对方起回合或读信，可能是宿主改了投递方式，也可能是用户自己设了暂存或拒收；推送照常；用户问起时，诊断看 `GET /api/channels/wake-deliveries`。
 
 ### E39 `session_launch_intro` agent 可以拉起新会话
 

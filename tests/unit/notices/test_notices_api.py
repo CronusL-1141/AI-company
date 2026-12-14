@@ -11,6 +11,7 @@ import json
 
 import pytest
 
+from aiteam.services.notices import detectors
 from aiteam.services.notices.detectors import registration
 from aiteam.storage.connection import close_db
 
@@ -36,6 +37,79 @@ def _body(event="SessionStart", session="s1", cwd="", **facts):
     return {"host": "cc", "event": event, "source": "startup" if event == "SessionStart" else "",
             "session_id": session, "cwd": cwd,
             "facts": {"entrypoint": "cli", "fallback_language": "en", **facts}}
+
+
+@pytest.fixture()
+def registered_notices_only(monkeypatch):
+    """Use the API to register known notices independently of detector availability."""
+    monkeypatch.setattr(detectors, "REGISTRY", ())
+
+
+@pytest.mark.parametrize("host", ["cc", "codex"])
+@pytest.mark.parametrize("language", ["zh", "en"])
+@pytest.mark.parametrize(("catalog_id", "variant", "params", "user_lines"), [
+    pytest.param("wake_push_intro", "", {}, {
+        "zh": "点名唤醒已默认开启：对端在信道里点名本机会话时，空闲会话会自己起一轮去读。可在设置页按宿主关闭。",
+        "en": "Wake on mention is on: an idle session here mentioned on a channel starts a turn to read it. "
+              "Off per host in Settings.",
+    }, id="intro"),
+    pytest.param("wake_push_degraded", "", {"host": "Codex"}, {
+        "zh": "最近几次点名唤醒 Codex 会话都没见到效果，Codex 的投递方式可能变了。设置页有详情。",
+        "en": "Last wake pushes to Codex sessions showed no effect; Codex may have changed how it takes them. "
+              "See Settings.",
+    }, id="degraded"),
+    pytest.param("wake_push_degraded", "unconfirmed", {"host": "Codex"}, {
+        "zh": "最近几次点名唤醒都还没确认送达，设置页有详情",
+        "en": "Delivery of the last few mention wakes is still unconfirmed. See Settings for details.",
+    }, id="unconfirmed"),
+])
+async def test_wake_notice_reaches_the_user_without_model_context(
+    db_url, registered_notices_only, host, language, catalog_id, variant, params, user_lines,
+):
+    key = f"{catalog_id}:{host}"
+    async with api_client(db_url) as (client, _):
+        made = await client.post("/api/notices", json={
+            "key": key, "catalog_id": catalog_id, "variant": variant, "params": params, "host": host,
+        })
+        assert made.status_code == 200
+
+        pending = await client.post("/api/notices/pending", json=_body(fallback_language=language) | {"host": host})
+        assert pending.status_code == 200
+        payload = pending.json()
+        assert payload["user_text"] == "[AI Team OS] " + user_lines[language]
+        assert len(payload["delivery_ids"]) == 1
+        assert payload["model_text"] == ""
+
+    async with api_client(db_url) as (client, _):
+        detail = await client.get(f"/api/notices/{key}")
+        assert detail.status_code == 200
+        payload = detail.json()
+        assert payload["rendered"] == {
+            lang: {"user_line": "[AI Team OS] " + line, "model_note": ""}
+            for lang, line in user_lines.items()
+        }
+        assert len(payload["deliveries"]) == 1
+
+
+async def test_wake_notice_leaves_the_other_notice_context_intact(db_url, registered_notices_only):
+    async with api_client(db_url) as (client, _):
+        for catalog_id, params in (
+            ("wake_push_intro", {}),
+            ("api_version_stale", {"old": "v1", "ver": "v2"}),
+        ):
+            made = await client.post("/api/notices", json={
+                "key": f"{catalog_id}:cc", "catalog_id": catalog_id, "params": params, "host": "cc",
+            })
+            assert made.status_code == 200
+        pending = await client.post("/api/notices/pending", json=_body())
+        assert pending.status_code == 200
+        payload = pending.json()
+        assert "Wake on mention is on" in payload["user_text"]
+        assert "restart OS service" in payload["user_text"]
+        model_text = payload["model_text"]
+        assert "Call os_restart_api" in model_text
+        assert "wake on mention" not in model_text.lower()
+        assert model_text == model_text.strip()
 
 
 async def test_claim_is_visible_to_a_new_client_and_repository(db_url, tmp_path):

@@ -22,13 +22,17 @@ import pytest
 from aiteam.api import cc_config_scope, language
 from aiteam.api.wake_push import claude_code
 from aiteam.api.wake_push.claude_code import TRANSPORT
-from aiteam.api.wake_push.template import render
 from aiteam.api.wake_push.transport import Push, Target
 from aiteam.paths import DATA_DIR_ENV
 from aiteam.types import HarnessId, WakeReason, WakeSender, WakeSource, WakeStage, WakeUnavailable
 
 SESSION = "5e55a0a0-0000-4000-8000-000000000001"
 CHANNEL = "team:demo-bridge"
+LOCAL_TEXT = (
+    "[AI Team OS channel] demo-codex (a Codex session on this machine) mentioned demo-cc on team:demo-bridge:\n"
+    'First line\n第二行 with "quotes"\n\n'
+    'Reply with channel_send(channel="team:demo-bridge", mentions=["demo-codex"]).'
+)
 
 
 @pytest.fixture(autouse=True)
@@ -89,26 +93,32 @@ def _target(config_dir: Path | None, cwd: Path) -> Target:
 
 
 def _push(channel: str = CHANNEL) -> Push:
-    return Push(channel=channel, unread=3, from_host=WakeSender.CODEX, from_session="", source=WakeSource.CHANNEL)
+    return Push(channel=channel, unread=3, from_host=WakeSender.CODEX, from_session="", source=WakeSource.CHANNEL,
+                mention="demo-cc", sender="demo-codex", content='First line\n第二行 with "quotes"')
 
 
-def _expected_line(channel: str = CHANNEL) -> bytes:
-    text = render(channel, 3, WakeSender.CODEX, "", "en")
-    return (json.dumps({"type": "user", "message": {"content": text}}, ensure_ascii=False) + "\n").encode()
+def _expected_line() -> bytes:
+    return (json.dumps({"type": "user", "message": {"content": LOCAL_TEXT}}, ensure_ascii=False) + "\n").encode()
 
 
-async def test_delivers_exactly_one_template_frame(tmp_path, inbox):
+@pytest.mark.parametrize(("status", "idle"), [("idle", True), ("busy", False)])
+async def test_delivers_one_message_frame_with_the_targets_status_at_write(tmp_path, inbox, status, idle):
+    # Given a target whose status can change between the reach check and the write.
     _register(tmp_path / "cc", pid=os.getpid(), socket_path=inbox.path)
     target = _target(tmp_path / "cc", tmp_path)
-
     assert await TRANSPORT.unreachable(target) is None
+    _register(tmp_path / "cc", pid=os.getpid(), socket_path=inbox.path, status=status)
+
+    # When a local message is delivered.
     result = await TRANSPORT.deliver(target, _push())
 
+    # Then the transport reports the new status and the inbox receives exactly one frame.
     assert (result.stage, result.reason) == (WakeStage.WRITTEN, "")
+    assert result.target_idle is idle
     data = await inbox.one()
     assert data == _expected_line()
     frame = json.loads(data)
-    assert frame == {"type": "user", "message": {"content": render(CHANNEL, 3, WakeSender.CODEX, "", "en")}}
+    assert frame == {"type": "user", "message": {"content": LOCAL_TEXT}}
     assert data.count(b"\n") == 1  # no auth line, nothing after the frame
 
 
@@ -238,7 +248,7 @@ async def test_a_process_that_switched_sessions_after_the_check_is_not_written(t
 async def test_a_channel_the_template_refuses_is_skipped_before_any_read(tmp_path, inbox, monkeypatch):
     _register(tmp_path / "cc", pid=os.getpid(), socket_path=inbox.path)
     monkeypatch.setattr(claude_code, "_reach", lambda target: pytest.fail("read the registry for a bad template"))
-    result = await TRANSPORT.deliver(_target(tmp_path / "cc", tmp_path), _push("team:" + "a" * 76))
+    result = await TRANSPORT.deliver(_target(tmp_path / "cc", tmp_path), _push("team:bad name"))
     assert (result.stage, result.reason) == (WakeStage.SKIPPED, "template_invalid")
     assert inbox.received == []
 

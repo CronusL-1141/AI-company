@@ -10,7 +10,9 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from contextlib import closing
 from dataclasses import dataclass, field
+from datetime import timedelta
 
 import httpx
 
@@ -18,7 +20,7 @@ from aiteam.api import settings_file
 from aiteam.api.wake_push import entry, switches
 from aiteam.api.wake_push.transport import Push, Target, TransportResult
 from aiteam.clock import utc_now
-from aiteam.types import ChannelInboxPage, HarnessId, WakeReason, WakeStage
+from aiteam.types import HarnessId, WakeReason, WakeStage
 
 from ..identity.world import Api
 
@@ -56,12 +58,6 @@ def mcp_answer(response: httpx.Response) -> dict:
         return response.json()
     return {"success": False, "error": f"HTTP {response.status_code}: {response.reason_phrase}",
             "detail": response.text}
-
-
-def wait_answer(page: ChannelInboxPage) -> dict:
-    """What channel_wait returns for a page (aiteam.mcp.channel_wait, its result())."""
-    return {"success": True, "data": {"status": "messages" if page.messages else "timeout",
-                                      "delivery_source": "timeout_read", **page.model_dump(mode="json")}}
 
 
 def tool_response(host: str, answer: dict | None) -> object:
@@ -126,7 +122,7 @@ class WakeWorld(Api):
 
     async def read_as(self, host: str, session_id: str, channel: str = "team:wake", *, tool: str = "channel_read",
                       **arguments) -> None:
-        """A completed read-type call; its answer is what the real route (or channel_wait) gives for it."""
+        """A completed read or acknowledgement, with the answer from the real route."""
         call = self.next_call()
         arguments = {"channel": channel, **arguments}
         await self._tool(host, "PreToolUse", session_id, tool, arguments, call)
@@ -141,12 +137,7 @@ class WakeWorld(Api):
             return mcp_answer(await self.client.post(f"/api/channels/{channel}/read-cursor", json={
                 "reader": arguments["reader"], "project_id": arguments.get("project_id") or self.project_id,
                 "last_read_at": arguments.get("last_read_at") or utc_now().isoformat()}))
-        return wait_answer(ChannelInboxPage(messages=[], has_more=False, next_cursor="0"))
-
-    async def start_wait(self, host: str, session_id: str, channel: str = "team:wake", **arguments) -> str:
-        call = self.next_call()
-        await self._tool(host, "PreToolUse", session_id, "channel_wait", {"channel": channel, **arguments}, call)
-        return call
+        raise ValueError(f"Unsupported channel read tool: {tool}")
 
     async def _tool(self, host: str, event: str, session_id: str, tool: str, arguments: dict, call: str, *,
                     answer: dict | None = None) -> None:
@@ -170,6 +161,17 @@ class WakeWorld(Api):
         with sqlite3.connect(self.db_path) as connection:
             connection.row_factory = sqlite3.Row
             return [dict(row) for row in connection.execute("SELECT * FROM channel_wake_bindings")]
+
+    def seed_legacy_wait(self, session_id: str, harness: HarnessId, channel: str = "team:wake") -> None:
+        """Simulate upgrading a database while a wait was still registered."""
+        now = utc_now().replace(tzinfo=None)
+        with closing(sqlite3.connect(self.db_path)) as connection, connection:
+            connection.execute("""
+                INSERT INTO channel_wake_bindings
+                    (project_id, channel, session_id, harness, wait_until, wait_call_id, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+            """, (self.project_id, channel, session_id, harness.value,
+                  (now + timedelta(hours=1)).isoformat(sep=" "), "legacy-wait", now.isoformat(sep=" ")))
 
     def outcome(self, mention: str) -> tuple[str, str, str]:
         """(stage, reason, level) of the latest row for a mention."""

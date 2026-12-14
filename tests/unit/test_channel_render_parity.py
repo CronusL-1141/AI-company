@@ -105,8 +105,10 @@ def semantics_from_context(adapter: str, context: str) -> Notice | None:
 
     bindings = bindings_from_context(adapter, context)
     entries = []
+    prefix = r"^\[信道未读\] " if adapter == "cc" else r"^\[AI Team OS\] (?:信道未读 )?"
+    header = re.match(prefix + r"(?:(\d+) 条|\d+ 个频道有人点名 [^（]+（共 (\d+) 条，)", context)
+    assert header is not None
     if adapter == "cc":
-        header = re.search(r"\[信道未读\] (\d+) 条", context)
         rows = list(re.finditer(r"^  · (.*?) — (.*)$", context, re.M))
         assert len(rows) == len(bindings)
         read_channels = re.findall(r'channel_read\(channel=("[^"]*")\)', context)
@@ -124,7 +126,6 @@ def semantics_from_context(adapter: str, context: str) -> Notice | None:
                 **binding, count=int(count[1]), sender=sender, excerpt=excerpt,
             ))
     else:
-        header = re.search(r"信道未读 (\d+) 条", context)
         decoder = json.JSONDecoder()
         for match, binding in zip(re.finditer("参数=", context), bindings, strict=True):
             remainder = context[match.end():]
@@ -136,10 +137,9 @@ def semantics_from_context(adapter: str, context: str) -> Notice | None:
             assert remainder[end:].startswith("，摘要=")
             excerpt, end = decoder.raw_decode(remainder[end + len("，摘要="):])
             entries.append(Entry(**binding, count=int(count[1]), sender=sender, excerpt=excerpt))
-    assert header is not None
     hidden = re.search(r"另有\s*(\d+)\s*个频道", context)
     return Notice(
-        total=int(header[1]), entries=tuple(entries),
+        total=int(header[1] or header[2]), entries=tuple(entries),
         hidden_channels=int(hidden[1]) if hidden else 0,
         incomplete_scan="只多不少" in context or "扫描未完成" in context,
     )
@@ -222,6 +222,8 @@ def test_valid_documents_have_equal_semantics(renderers: dict, case: str) -> Non
     if not data["total"]:
         assert notices == {"cc": None, "codex": None}
         return
+    if case == "channel_cap":
+        assert all(f"5 个频道有人点名 {READER}（共 15 条，" in context for context in contexts.values())
     for notice in notices.values():
         assert notice is not None
         assert notice.total == data["total"]

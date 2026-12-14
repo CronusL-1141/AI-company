@@ -3,7 +3,7 @@
  "purpose": "CC zero-drift differential baseline for the Codex harness work",
  "generator": {
   "script": "scripts/compute_cc_hook_golden.py",
-  "sha256": "9a04c52a68cb7c1a015255433629261396c7085bbfc3bdbc4665b40322d042e4"
+  "sha256": "4b0b096828ad677792567088b6e77e96fb06c39bf1933eb26d2ea72b2dca3414"
  },
  "redactor": {
   "script": "scripts/redact_cc_fixture.py",
@@ -52,7 +52,9 @@
     "harness_version",
     "dispatch_call_id",
     "reasoning_output_tokens",
-    "codex_home_dir"
+    "codex_home_dir",
+    "codex_host_pid",
+    "codex_host_started_at"
    ],
    "agent_activities": [
     "turn_id"

@@ -641,7 +641,8 @@ def _rendered(req: PendingRequest, language: str, chosen: list[tuple[_Pick, str]
             pending_count=remaining if req.host == "codex" else 0,
         )
         user_lines.append(rendered.line)
-        model_notes.append(rendered.model)
+        if rendered.model:
+            model_notes.append(rendered.model)
     if user_lines and remaining and req.host != "codex":
         summary = render_entry(
             CATALOG["more_pending"], language=language, host=req.host, params={"n": remaining},

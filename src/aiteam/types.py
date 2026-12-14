@@ -935,6 +935,11 @@ class Agent(BaseModel):
     # Codex 主线程自己的进程所用的 Codex home（它的 hook 上报的绝对路径）。点名唤醒往
     # 这一份里排队：API 进程环境里的 CODEX_HOME 可以是另一份。旧适配器不报，留空。
     codex_home_dir: str | None = None
+    # Codex Leader 的本机承载进程。启动标记只用于相等比较，Darwin 用固定的 p_start，
+    # Linux 用从本次开机到进程启动的秒数。
+    # 旧适配器或本机无法确认承载者时，两列均为空。
+    codex_host_pid: int | None = None
+    codex_host_started_at: float | None = None
     # 派工边：把这一行的子 agent 身份接回"是哪一次派工调用叫起来的"。**刻意不加
     # UNIQUE**——三级来源链可能全失落，也可能重名，加了唯一约束会在
     # DISPATCH_EDGE_UNRESOLVED 批量出现时把入库整个打死（r5 §4.3 明令）。
@@ -1384,6 +1389,7 @@ class PendingRequest(SurrogateTolerantBody):
     context_gen: str = Field(default="", max_length=64)
     facts: PendingFacts = Field(default_factory=PendingFacts)
     codex_launch: dict[str, Any] | None = None
+    codex_wake_id: str = Field(default="", max_length=36)
 
 
 class PendingResponse(BaseModel):
@@ -1824,12 +1830,11 @@ class WakeReason(enum.StrEnum):
 
     NO_PROJECT = "no_project"  # the message belongs to no project
     NO_HOLDER = "no_holder"  # no session holds the name or declared the task
-    UNKNOWN_SOURCE = "unknown_source"  # the sender's host cannot be told
+    UNKNOWN_SOURCE = "unknown_source"  # the LAN source could not identify the sender
     SAME_HARNESS = "same_harness"  # every holder runs on the sender's host
     NO_CANDIDATE = "no_candidate"  # no holder is present
     AMBIGUOUS = "ambiguous"  # several present holders, and the conversation does not tell which
     AWAITING_READ = "awaiting_read"  # pushed to that session on that channel, not read since
-    WAIT_IN_FLIGHT = "wait_in_flight"  # the session is waiting on that channel already
     ALREADY_READ = "already_read"  # nothing left unread for the mentioned name there
     FANOUT_CAP = "fanout_cap"  # the message reached its number of sessions
     THREAD_PENDING = "thread_pending"  # Codex: a push written to the thread has seen no turn since
@@ -1838,9 +1843,14 @@ class WakeReason(enum.StrEnum):
     PLATFORM_UNSUPPORTED = "platform_unsupported"  # not on this platform
     REGISTRY_MISSING = "registry_missing"  # CC: no record of the session in its config folder now
     PROTOCOL_MISMATCH = "protocol_mismatch"  # CC: the registry's peerProtocol is not the one the transport speaks
-    API_ANCESTOR = "api_ancestor"  # CC: the target session is an ancestor of the API process
+    API_ANCESTOR = "api_ancestor"  # historical: CC skipped an ancestor of the API process
     SOCKET_INVALID = "socket_invalid"  # CC: the inbox socket is not the session's, or not a socket of this user
     CODEX_CLI_MISSING = "codex_cli_missing"  # Codex: no codex executable found
+    CODEX_HOME_UNKNOWN = "codex_home_unknown"  # no live root hook reported this thread's home
+    CODEX_HOME_INVALID = "codex_home_invalid"  # the reported queue location cannot be used
+    CODEX_HOME_CONFLICT = "codex_home_conflict"  # live writer and root hook name different homes
+    CODEX_WINDOW_UNKNOWN = "codex_window_unknown"  # the same window could not be confirmed again
+    QUEUE_INCOMPATIBLE = "queue_incompatible"  # native queue contract could not be confirmed
     THREAD_INVALID = "thread_invalid"  # Codex: the thread id is not a canonical UUID (queue takes names too)
     TEMPLATE_INVALID = "template_invalid"  # the template refused its inputs (skipped, nothing sent)
     # The transport failed (stage ``failed``):
@@ -1901,9 +1911,15 @@ class WakeDelivery(BaseModel):
     reserved_at: datetime | None = None
     transport_at: datetime | None = None
     target_idle: bool | None = None  # whether the target was idle at the write, when observed
+    body_sent: bool | None = Field(default=None, exclude=True)  # evidence of direct message delivery
+    codex_wake_id: str | None = Field(default=None, exclude=True)  # internal per-transport correlation
+    sender_session_id: str | None = Field(default=None, exclude=True)
+    target_window_id: str | None = Field(default=None, exclude=True)
+    queue_item_id: str | None = None  # native queue id when reported by the Codex CLI
     turn_at: datetime | None = None
     read_at: datetime | None = None
     detail: str = ""  # what the transport said about a failure (cleaned, at most 200 characters)
+    channel_acknowledged: bool = Field(default=False, exclude=True)  # read-time projection of the channel cursor
 
     @property
     def message_table(self) -> str:
@@ -1916,8 +1932,8 @@ class WakeBinding(BaseModel):
 
     ``sent_at``: the creation time of its latest message there that a completed
     channel_send was checked against (it took the conversation over); ``read_at``:
-    its latest completed read there (channel_read, channel_wait, channel_read_ack);
-    ``wait_until``: the deadline of a channel_wait in flight there, None when none is.
+    its latest completed read there (channel_read or channel_read_ack).
+    ``wait_until`` and ``wait_call_id`` retain historical values from channel_wait.
     """
 
     project_id: str

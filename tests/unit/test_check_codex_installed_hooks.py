@@ -1018,7 +1018,7 @@ class TestPureFunctions:
 
     def test_empty_codex_home_environment_uses_default(self, monkeypatch):
         monkeypatch.setenv("CODEX_HOME", "")
-        assert check.build_parser().parse_args([]).codex_home == check.DEFAULT_CODEX_HOME
+        assert check.build_parser().parse_args([]).codex_home == Path.home() / ".codex"
 
     @pytest.mark.parametrize(
         ("installed", "source", "adapter", "expected"),

@@ -1,17 +1,11 @@
 """What the wake push status and diagnostics show, computed when read (design sections 6.4, 7).
 
-* A row's stage as read: ``written`` older than UNKNOWN_AFTER_MINUTES with neither a
-  turn nor a read recorded (a turn later than ``observed_turn`` allows is still
-  news), or ``attempted`` whose transport never came back in that time, reads as
-  ``unknown``. Nothing is written back and no timer runs. The storage counts the
-  same rows (aiteam.storage.wake_push, ``without_news``).
-* A host's health goes by evidence: ``degraded`` while at least DEGRADED_STREAK of
-  the pushes written since a push last showed an effect (the turn or read that made it
-  ``observed_turn`` or ``read_confirmed`` was seen) read as ``unknown``. Only a turn
-  or a read recorded on them ends it; a write still young does not. The oldest push
-  written since that effect names the degradation and stays put until the next
-  effect, so E38 is told once per degradation. ``ok`` once a push showed an effect,
-  ``idle`` before any did.
+* Diagnostics show ``unknown`` for a stale attempt or a stale write with neither a
+  turn nor a read recorded. Writes sent while Claude Code was busy have no deadline.
+* Health counts missed wakes after the last effect. An idle Claude Code session
+  has one minute to start a turn and an idle Codex thread has ten minutes to
+  confirm delivery. Codex writes with unknown state can prompt an unconfirmed
+  delivery notice. Pointer pushes keep their earlier rule.
 * The status of each host: switch, availability and why not, the stages of the last
   24 hours, health; the switch changes kept in the settings file.
 """
@@ -20,35 +14,45 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 
+from aiteam.api.session_presence import CODEX_SILENCE_SECONDS
 from aiteam.api.wake_push import switches
+from aiteam.api.wake_push.specs import delivery_sources
 from aiteam.storage.wake_push import WakePushStore
 from aiteam.types import HarnessId, WakeDelivery, WakeStage
 
 UNKNOWN_AFTER_MINUTES = 30
+OBSERVED_TURN_SECONDS = 60
 DEGRADED_STREAK = 5
 WINDOW_HOURS = 24
-_ATTEMPTS = (WakeStage.ATTEMPTED, WakeStage.WRITTEN, WakeStage.FAILED, WakeStage.OBSERVED_TURN,
+_ATTEMPTS = (WakeStage.ATTEMPTED, WakeStage.WRITTEN, WakeStage.FAILED, WakeStage.DELIVERED, WakeStage.OBSERVED_TURN,
              WakeStage.READ_CONFIRMED, WakeStage.UNKNOWN)
 
 
 def stage_as_read(row: WakeDelivery, now: datetime) -> str:
     """The row's stage, with ``unknown`` worked out for a write or an attempt left without news."""
     stale = now - timedelta(minutes=UNKNOWN_AFTER_MINUTES)
+    busy_cc = (row.target_harness == HarnessId.CLAUDE_CODE and row.target_idle is False and row.body_sent is True
+               and row.message_source in delivery_sources())
     if (row.stage == WakeStage.WRITTEN and row.transport_at is not None and row.transport_at < stale
-            and row.turn_at is None and row.read_at is None):
+            and row.turn_at is None and row.read_at is None and not busy_cc):
         return WakeStage.UNKNOWN.value
     if row.stage == WakeStage.ATTEMPTED and row.reserved_at is not None and row.reserved_at < stale:
         return WakeStage.UNKNOWN.value
     return row.stage
 
 
-async def health(store: WakePushStore, harness: HarnessId, now: datetime) -> tuple[str, WakeDelivery | None]:
-    """(``ok`` / ``degraded`` / ``idle``, the oldest row of the degradation) for the host."""
-    stale = now - timedelta(minutes=UNKNOWN_AFTER_MINUTES)
-    effect, unknown, oldest = await store.since_last_effect(harness, before=stale)
-    if unknown >= DEGRADED_STREAK:
-        return "degraded", oldest
-    return ("ok" if effect else "idle"), None
+async def health(store: WakePushStore, harness: HarnessId, now: datetime,
+                 ) -> tuple[str, WakeDelivery | None, WakeDelivery | None]:
+    """Settings state, the oldest row for degradation, and the oldest row for an unconfirmed notice."""
+    effect, misses, oldest, unconfirmed = await store.since_last_effect(
+        harness, legacy_before=now - timedelta(minutes=UNKNOWN_AFTER_MINUTES),
+        idle_before=now - timedelta(seconds=OBSERVED_TURN_SECONDS),
+        codex_before=now - timedelta(seconds=CODEX_SILENCE_SECONDS), delivery_sources=delivery_sources(),
+        threshold=DEGRADED_STREAK,
+    )
+    if misses >= DEGRADED_STREAK:
+        return "degraded", oldest, None
+    return ("ok" if effect else "idle"), None, unconfirmed
 
 
 async def report(store: WakePushStore, config: dict, now: datetime) -> dict:
@@ -62,14 +66,16 @@ async def report(store: WakePushStore, config: dict, now: datetime) -> dict:
             if reason:
                 reasons[harness][reason] = reasons[harness].get(reason, 0) + count
     stale_before = now - timedelta(minutes=UNKNOWN_AFTER_MINUTES)
-    for harness, stage, count in await store.without_news(since=since, before=stale_before):
+    for harness, stage, count in await store.without_news(
+        since=since, before=stale_before, delivery_sources=delivery_sources(),
+    ):
         if harness in stages:
             stages[harness][stage] -= count
             stages[harness][WakeStage.UNKNOWN.value] = stages[harness].get(WakeStage.UNKNOWN.value, 0) + count
     hosts = {}
     for harness in switches.HOSTS:
         counted = {stage: count for stage, count in stages[harness.value].items() if count}
-        state, _ = await health(store, harness, now)
+        state, _, _ = await health(store, harness, now)
         reason = switches.unavailable(harness)
         hosts[harness.value] = {
             "enabled": switches.enabled(harness),

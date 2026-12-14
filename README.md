@@ -24,7 +24,7 @@ AI Team OS is a shared operating layer for **Claude Code and Codex**. Keep tasks
 [![MCP](https://img.shields.io/badge/MCP-Protocol-orange)](https://modelcontextprotocol.io)
 [![Stars](https://img.shields.io/github/stars/CronusL-1141/AI-company?style=flat)](https://github.com/CronusL-1141/AI-company)
 
-**128** MCP tools · **280** REST endpoints · **26** dashboard pages · **8** agent templates · **42** ecosystem research tools · **41** machine-checked invariants
+**127** MCP tools · **280** REST endpoints · **26** dashboard pages · **8** agent templates · **42** ecosystem research tools · **41** machine-checked invariants
 
 ---
 
@@ -67,7 +67,7 @@ Shared project records and channels connect sessions while execution stays nativ
 - **One Leader per root session**: the implementation combines registered sessions with Claude file observations and labels `Claude Leader` and `Codex Leader` explicitly. Native Codex children join the parent team instead of becoming extra Leaders.
 - **Current work and history**: fresh `busy` evidence drives the current roster; waiting, closed and stale records remain available as history. Unknown source or model information stays unknown.
 - **Project and worktree visibility**: inspect current tasks, observed context and uncommitted work before handing off or continuing a session.
-- **Cross-host messages**: use `channel_send`, `channel_read` and `channel_wait` for explicit communication. A pending wait can return new messages; it does not restart an ended Codex turn.
+- **Cross-host messages**: use `channel_send` and `channel_read` to exchange messages across hosts.
 - **Launch a session on demand**. In a registered project, run `aiteam launch codex --prompt "Summarize this project"` or open a new session from a project or task in the Dashboard. On macOS the OS tries Orca, then Terminal. On Linux it returns a command to run yourself. Settings shows the first message, its source and whether the session has checked in.
 - **Claude Code extensions**: installed CC hooks re-inject the session brief after compaction and support session-registry observations and background-job visibility. These injection paths are not Codex features.
 
@@ -169,7 +169,6 @@ Coordinate native agents and peer Leaders without flattening their identities:
 - **Department grouping** — Engineering / QA / Research with cross-team coordination
 - **Channel communication**: `team:` / `project:` / `global` channels with `@mention` support
 - **Cross-host messaging**: sending, reading and acknowledging use shared channels with distinct reader identities. Prompt-time unread hints have been measured on Claude Code and on Codex CLI/Desktop; the Codex hint uses structured `additionalContext`, not plain hook stdout.
-- **Explicit waiting**: `channel_wait` holds a call open and identifies initial replay, event-triggered read or final timeout read in `delivery_source`. It is separate from acknowledgement and from Claude Code's optional session watcher; it does not wake an idle Codex session after a turn ends.
 - **Debate mode**: 4-round structured debate (Advocate→Critic→Response→Judge) via `debate_start` / `debate_code_review`
 
 ### 12. Full Transparency
@@ -407,6 +406,14 @@ Codex uses the shared OS backend with its own adapter. The on-demand runtime is 
 4. After updating the repository and dependencies, run `python3 scripts/codex_adapter.py update`, then `status`. Source updates do not replace code already loaded by a running API. Follow the reported restart requirement: coordinate use of the shared service, stop only the runtime-owned API, then reconnect Codex. Externally managed APIs must be restarted by their owner. Unknown source state is not proof that an update is active.
 5. Verify a real MCP tool call and the installed Hook observation in the API and Dashboard. File copies and tool discovery alone do not prove the complete observation chain. Script-body changes normally preserve trust; changed registrations may require approval again.
 
+Ordinary `install`, `update` and `upgrade` commands check the selected home, verified open Codex windows and installations registered to this checkout. Use `--dry-run` to preview the targets. Use `--codex-home` to select one independent directory. An update lists new homes that still need installation.
+
+Orca manages its own account files. Update the default Codex installation, then open a new Codex window for that account in Orca to refresh hook registrations. Reselect the account or restart Orca for MCP configuration changes. A mention with an unknown or conflicting home stays unread and the send receipt reports why it was skipped. Shared daemon threads without a confirmed window remain unconfirmed.
+
+Run `channel_who` to see the project's observable Codex windows. `data.codex_windows.total` includes windows whose current thread is unknown. `unknown_threads` counts that subset. Each entry lists the session name, launch source and home when available. The [window guide](docs/codex-window-roster.md) covers optional tmux and VS Code support and their limits.
+
+Pass the `wake_lookup` fields from a send receipt to `channel_who` for an update. `queued` means the submission was accepted. `turn_started` means the matching input entered a turn. After ten minutes without a matching receipt, it becomes `overdue`. By default the roster includes present sessions and, when available, your own pending count. Pass `include_wakes=true` for the project backlog, `include_history=true` for historical identities or `include_unknown_windows=true` to inspect unresolved windows. Check the window and hook status before sending again.
+
 If you already use a stdio MCP connection and only want to update its Hook adapter, run `python3 scripts/codex_adapter.py update --hooks-only`. This preserves the MCP configuration byte for byte; switching transports requires a separate explicit migration.
 
 Claude Code settings, startup briefings, templates and execution controls remain separate. This release does not enable HTTP/2 or change an existing Dashboard port.
@@ -481,7 +488,7 @@ The 19 groups (default groups marked *):
 | Group | Tools | Group | Tools | Group | Tools |
 |---|---|---|---|---|---|
 | task * | 9 | project | 6 | links | 3 |
-| team * | 2 | agent | 6 | channels | 9 |
+| team * | 2 | agent | 6 | channels | 8 |
 | memory * | 6 | meeting | 10 | task_analysis | 2 |
 | infra * | 8 | briefing | 4 | watchdog | 1 |
 | reports * | 3 | analytics | 4 | workflows | 3 |
@@ -573,14 +580,12 @@ The tracked open-source repositories with stars, language and topic tags, each r
 
 ---
 
-## Waiting, Notifications and Continued Work
+## Notifications and Continued Work
 
 These are different operations, not one universal background scheduler:
 
 - **Prompt-time notification**: an installed unread hook can show a message when the host starts the next prompted turn.
-- **Explicit waiting**: either host can call `channel_wait` during an active turn. The call returns messages or a timeout and does not automatically acknowledge them.
 - **Claude Code session watcher**: the existing CC-specific watcher can drive a live Claude session when enabled with the appropriate reader identity and permissions.
-- **Codex after a turn ends**: this version does not provide mail-triggered automatic wakeup. Persistent inbox records remain available to a later turn.
 
 Keep authorization and execution separate from notification. A pending task or new message does not grant permission to start unrelated work.
 
@@ -617,10 +622,6 @@ Use `find_skill(level=2, category="integration")` to discover recipes, or see th
 
 No. Either can use the shared OS services. Connecting both adds cross-host handoffs; it does not require merging their configuration or credentials.
 
-### Does the OS run Codex after I finish a turn?
-
-No. `channel_wait` is an explicit pending call, and a prompt-time unread hint needs a new turn. This version does not add an idle-session Codex wake mechanism.
-
 ### Why are a model, duration or usage value unknown?
 
 The OS only displays evidence it can attribute. Missing native metadata stays unknown, tool duration needs trustworthy timing, and full Codex token/cost attribution is unfinished. Historical calls without reliable IDs are not marked complete by guesswork.
@@ -638,7 +639,7 @@ With the updated API and SessionStart hooks installed, Codex and Claude Code can
 ## MCP Tools
 
 <details>
-<summary>Expand to see the tool map (128 MCP tools across 20 modules)</summary>
+<summary>Expand to see the tool map (127 MCP tools across 20 modules)</summary>
 
 > The tables below are a curated selection — the full inventory lives in `src/aiteam/mcp/tools/` and is machine-counted by `scripts/check_readme_numbers.sh`.
 
@@ -707,43 +708,14 @@ See [the external execution guide](src/aiteam/data/USAGE.external-exec.md).
 |------|-------------|
 | `channel_send` | Send a message to a channel (team:/project:/global) with @mention support |
 | `channel_read` | Read messages from a channel |
-| `channel_wait` | Replay a scoped inbox, then wait for a peer message over WebSocket; read-only, no automatic ACK |
 | `channel_mentions` | Get unread @mentions for an agent |
 | `channel_identity` | Declare this session's channel name and task (every session also has a generated base name) |
-| `channel_who` | List the project's sessions and their channel names, present ones first |
+| `channel_who` | Count observable Codex windows and unknown threads, and list sessions and their channel names |
 | `session_launch` | Start a visible Claude Code or Codex session in a registered project with a first message and its source |
 
 The agent launch switch in Settings defaults to on. Turning it off leaves the CLI and Dashboard available.
 Launches require a standalone API listening on loopback. The host may ask you to trust the folder in the window first.
 Mentions and messages never open windows. Launch history keeps the full first message.
-
-`channel_wait` keeps one MCP call pending: it subscribes before replaying the
-project/reader/sender-scoped inbox, then returns persisted message bodies on an
-event. It does not schedule model turns or start a daemon. A completed Desktop
-turn cannot be restarted by this tool. The default wait is 45 seconds (maximum
-7200, so an idle session can hold one call for up to two hours). `io_timeout_seconds` independently budgets connection, subscription ACK,
-and each HTTP read (default 10 seconds, maximum 60). Set the client request
-timeout above `timeout_seconds + 4 * io_timeout_seconds + 5`.
-A client must send MCP cancellation or close the session to cancel
-the server-side wait; a local timeout or coroutine cancellation does not notify
-a server that the client has stopped waiting.
-Disconnects return an error with a validated `resume_cursor`, not an empty inbox.
-Use `since` for the initial
-history boundary, then resume with the last processed `next_cursor`. This scoped
-cursor follows SQLite insertion order, so late commits are not skipped because
-of an older creation timestamp. A deleted or reused cursor anchor returns an
-explicit error rather than silently skipping messages. Waiting never acknowledges
-messages automatically; the legacy badge timestamp ACK is separate from this
-delivery cursor. Retrying an unprocessed page can repeat messages; deduplicate by ID.
-
-Successful calls include `delivery_source`: `replay` for the initial inbox read,
-`event` for a read triggered by a candidate WebSocket event, or `timeout_read` for
-the final read after the wait expires. The final read can still return messages;
-an empty final read returns `status=timeout`. This field identifies the executed
-branch, not whether every returned message had a corresponding push frame.
-Error responses do not claim a delivery source.
-
-
 
 ### Debate System
 
@@ -956,7 +928,7 @@ Claude Code can install the shipped templates as native agent definitions, inclu
 - [x] Agent template library with recommendation engine, reorganized in 2026-11 into 8 agent templates by kind of work, with project slots
 - [x] 4-layer defense rule system (37 rules) + behavioral enforcement
 - [x] Dashboard Command Center (React 19) - 26 pages including the `/workflows` swimlane, Workflow detail, the Ecosystem suite, `/usage` token attribution, `/usage/accounts` plan capacity, and Settings with model governance
-- [x] 128 MCP tools across 20 modules
+- [x] 127 MCP tools across 20 modules
 - [x] CC Workflow observability layer (auto-tracking + /workflows dashboard + workflow_list / workflow_get / workflow_reconcile)
 - [x] Knowledge layer — zero-LLM reference graph + unified 3-arm RRF search (v1.8.0)
 - [x] Claude Code model governance - transcript-based discovery and startup defaults (v1.8.1)
@@ -1011,7 +983,7 @@ ai-team-os/
 │   ├── api/           - FastAPI REST endpoints (280 routes)
 │   ├── mcp/
 │   │   ├── server.py  — MCP server entry point
-│   │   └── tools/     - 20 tool modules (128 MCP tools)
+│   │   └── tools/     - 20 tool modules (127 MCP tools)
 │   │       ├── agent.py, analytics.py, assets.py, briefing.py, channels.py,
 │   │       ├── ecosystem.py, external_exec.py, feedback.py, infra.py, links.py,
 │   │       ├── meeting.py, memory.py, notices.py, project.py, reports.py,

@@ -11,14 +11,22 @@ import subprocess
 import sys
 import threading
 import time
-from contextlib import contextmanager
+from contextlib import AsyncExitStack, contextmanager
 from pathlib import Path
 from urllib.parse import quote
 
 import httpx
 import pytest
 
-from .test_mcp_process_groups import ProcessIdentity, _access_count, _isolated_mcp, _stop_owned, _wait_for
+from .test_mcp_process_groups import (
+    ProcessIdentity,
+    _accept_blocking_peer,
+    _isolated_mcp,
+    _read_rpc,
+    _send_rpc,
+    _stop_owned,
+    _wait_for,
+)
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -62,76 +70,113 @@ def _project(port: int, directory: Path, name: str) -> str:
         return response.json()["data"]["id"]
 
 
-def test_shared_http_sessions_keep_scope_and_cancel_independently(tmp_path):
+def test_channel_messaging_without_wait_over_http_and_stdio(tmp_path):
+    # Given a registered project and both transports connected to its shared API.
     with _isolated_mcp(tmp_path, "autostart") as runtime:
-        _, _, api_identity, port, _ = runtime
-        directory_a, directory_b = tmp_path / "project-a", tmp_path / "project-b"
-        project_a = _project(port, directory_a, "HTTP A")
-        project_b = _project(port, directory_b, "HTTP B")
+        process, _, _, port, _ = runtime
+        directory = tmp_path / "messaging-project"
+        project_id = _project(port, directory, "Channel messaging")
+        channel = "team:messaging-regression"
+        retired_arguments = {
+            "channel": channel,
+            "reader": "receiver",
+            "sender": "peer",
+            "project_id": project_id,
+            "since": "2026-01-01T00:00:00Z",
+            "timeout_seconds": 0.1,
+        }
+        _send_rpc(process, {"jsonrpc": "2.0", "method": "notifications/initialized"})
+        _send_rpc(process, {"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
+        stdio_tools = _read_rpc(process)["result"]["tools"]
 
         async def exercise():
-            async with (
-                httpx.AsyncClient(base_url=f"http://127.0.0.1:{port}", trust_env=False, timeout=15) as first,
-                httpx.AsyncClient(base_url=f"http://127.0.0.1:{port}", trust_env=False, timeout=15) as second,
-            ):
-                await _connect(first, directory_a)
-                await _connect(second, directory_b)
-                assert first.headers["Mcp-Session-Id"] != second.headers["Mcp-Session-Id"]
-                a, b = await asyncio.gather(_call(first, 2, "context_resolve"), _call(second, 2, "context_resolve"))
-                assert a["result"]["structuredContent"]["project"]["id"] == project_a
-                assert b["result"]["structuredContent"]["project"]["id"] == project_b
-                arguments = {"channel": "team:http-sharing", "reader": "receiver", "sender": "peer",
-                             "since": "2026-01-01T00:00:00Z", "timeout_seconds": 45}
-                log = tmp_path / "home/.aiteam/debug.log"
-                inbox_path = "/api/channels/team%3Ahttp-sharing/inbox"
-                inbox_before = _access_count(log, "GET", inbox_path, 200)
+            async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{port}", trust_env=False) as client:
+                await _connect(client, directory)
+                # When a client lists tools or still calls the retired tool.
+                response = await client.post("/mcp/", json={"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
+                http_tools = _rpc_result(response)["result"]["tools"]
+                for tools in (http_tools, stdio_tools):
+                    names = {tool["name"] for tool in tools}
+                    # Then both transports retain messaging without the wait entry.
+                    assert "channel_wait" not in names
+                    assert {"channel_read", "channel_send", "channel_read_ack", "channel_unread"} <= names
+                rejected = (await _call(client, 3, "channel_wait", retired_arguments))["result"]
+                assert rejected["isError"] is True
+                assert "Unknown tool" in rejected["content"][0]["text"]
+                assert "channel_wait" in rejected["content"][0]["text"]
+                sent = (await _call(client, 4, "channel_send", {
+                    "channel": channel, "sender": "peer", "message": "Still available",
+                }))["result"]["structuredContent"]
+                assert sent["success"] and sent["data"]["project_id"] == project_id
+                assert (await client.delete("/mcp/")).status_code == 200
+                return sent["data"]["id"]
 
-                async def wait_for_inbox_count(expected):
-                    async with asyncio.timeout(5):
-                        while _access_count(log, "GET", inbox_path, 200) != expected:
-                            await asyncio.sleep(0.02)
+        message_id = asyncio.run(exercise())
+        _send_rpc(process, {
+            "jsonrpc": "2.0", "id": 3, "method": "tools/call",
+            "params": {"name": "channel_read", "arguments": {"channel": channel}},
+        })
+        read = _read_rpc(process)["result"]["structuredContent"]
+        assert read["success"]
+        assert [(message["id"], message["content"]) for message in read["data"]] == [
+            (message_id, "Still available"),
+        ]
 
-                waiting_a = asyncio.create_task(_call(first, 3, "channel_wait", arguments))
-                waiting_b = None
-                try:
-                    # Same channel, different projects: establish that each wait
-                    # reached the inbox before exercising independent cancellation.
-                    await wait_for_inbox_count(inbox_before + 1)
-                    assert not waiting_a.done()
-                    waiting_b = asyncio.create_task(_call(second, 3, "channel_wait", arguments))
-                    await wait_for_inbox_count(inbox_before + 2)
-                    assert not waiting_a.done() and not waiting_b.done()
-                    cancelled = await first.post("/mcp/", json={
-                        "jsonrpc": "2.0", "method": "notifications/cancelled",
-                        "params": {"requestId": 3, "reason": "Cancel only connection A"},
-                    })
-                    assert cancelled.status_code == 202
-                    assert "cancelled" in (await asyncio.wait_for(waiting_a, 3))["error"]["message"]
-                    assert not waiting_b.done()
-                    resumed_a = await _call(first, 4, "context_resolve")
-                    assert resumed_a["result"]["structuredContent"]["project"]["id"] == project_a
-                    assert (await first.delete("/mcp/")).status_code == 200
-                    assert not waiting_b.done()
-                    response = await second.post("/api/channels/team:http-sharing/messages", json={
-                        "sender": "peer", "content": "Connection B remains live", "mentions": ["receiver"],
-                        "project_id": project_b,
-                    })
-                    response.raise_for_status()
-                    delivered = (await asyncio.wait_for(waiting_b, 3))["result"]["structuredContent"]
-                    assert delivered["success"]
-                    assert delivered["data"]["messages"][0]["project_id"] == project_b
-                    resumed_b = await _call(second, 4, "context_resolve")
-                    assert resumed_b["result"]["structuredContent"]["project"]["id"] == project_b
-                    assert (await second.delete("/mcp/")).status_code == 200
-                finally:
-                    tasks = [task for task in (waiting_a, waiting_b) if task is not None]
-                    for task in tasks:
-                        if not task.done():
-                            task.cancel()
-                    await asyncio.gather(*tasks, return_exceptions=True)
 
-        asyncio.run(exercise())
-        assert api_identity.live() is not None and api_identity.live().children() == []
+def test_shared_http_sessions_keep_scope_and_cancel_independently(tmp_path, blocking_mcp):
+    (_, _, api_identity, port, _), listener = blocking_mcp
+    directory_a, directory_b = tmp_path / "project-a", tmp_path / "project-b"
+    project_a = _project(port, directory_a, "HTTP A")
+    project_b = _project(port, directory_b, "HTTP B")
+    arguments = {"port": listener.getsockname()[1]}
+
+    async def exercise():
+        async with (
+            httpx.AsyncClient(base_url=f"http://127.0.0.1:{port}", trust_env=False, timeout=15) as first,
+            httpx.AsyncClient(base_url=f"http://127.0.0.1:{port}", trust_env=False, timeout=15) as second,
+            AsyncExitStack() as peers,
+        ):
+            await _connect(first, directory_a)
+            await _connect(second, directory_b)
+            assert first.headers["Mcp-Session-Id"] != second.headers["Mcp-Session-Id"]
+            a, b = await asyncio.gather(_call(first, 2, "context_resolve"), _call(second, 2, "context_resolve"))
+            assert a["result"]["structuredContent"]["project"]["id"] == project_a
+            assert b["result"]["structuredContent"]["project"]["id"] == project_b
+            waits = [asyncio.create_task(_call(first, 3, "test_block_until_released", arguments))]
+            try:
+                # Accept each real peer in order so cancellation can be checked at its socket.
+                peer_a = peers.enter_context(await asyncio.to_thread(_accept_blocking_peer, listener))
+                waits.append(asyncio.create_task(_call(second, 3, "test_block_until_released", arguments)))
+                peer_b = peers.enter_context(await asyncio.to_thread(_accept_blocking_peer, listener))
+                waiting_a, waiting_b = waits
+                assert not waiting_a.done() and not waiting_b.done()
+                cancelled = await first.post("/mcp/", json={
+                    "jsonrpc": "2.0", "method": "notifications/cancelled",
+                    "params": {"requestId": 3, "reason": "Cancel only connection A"},
+                })
+                assert cancelled.status_code == 202
+                assert "cancelled" in (await asyncio.wait_for(waiting_a, 3))["error"]["message"]
+                assert await asyncio.to_thread(peer_a.recv, 1) == b""
+                assert not waiting_b.done()
+                resumed_a = await _call(first, 4, "context_resolve")
+                assert resumed_a["result"]["structuredContent"]["project"]["id"] == project_a
+                assert (await first.delete("/mcp/")).status_code == 200
+                assert not waiting_b.done()
+                await asyncio.to_thread(peer_b.sendall, b"Connection B remains live\n")
+                delivered = (await asyncio.wait_for(waiting_b, 3))["result"]["structuredContent"]
+                assert delivered == {"released": "Connection B remains live", "project_id": project_b}
+                assert await asyncio.to_thread(peer_b.recv, 1) == b""
+                resumed_b = await _call(second, 4, "context_resolve")
+                assert resumed_b["result"]["structuredContent"]["project"]["id"] == project_b
+                assert (await second.delete("/mcp/")).status_code == 200
+            finally:
+                for task in waits:
+                    if not task.done():
+                        task.cancel()
+                await asyncio.gather(*waits, return_exceptions=True)
+
+    asyncio.run(exercise())
+    assert api_identity.live() is not None and api_identity.live().children() == []
 
 
 @pytest.mark.parametrize("unregistered", [False, True])
