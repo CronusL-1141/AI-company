@@ -11,7 +11,7 @@ from aiteam.types import HarnessId, WakeSender, WakeSource
 CHANNEL = "team:starting-channel"
 PROJECT = "b808f4dc-00e8-4211-9921-4fcdc426764a"
 WAKE_ID = "d69754f2-2e64-473b-9ceb-60c95880a6a7"
-READER = "task-0897e062"
+READER = "codex-current-name"
 PRIVATE_SENDER = "private-sender"
 PRIVATE_BODY = "Private teammate message"
 
@@ -36,38 +36,29 @@ def language_for(monkeypatch):
     return select
 
 
-@pytest.mark.parametrize(("language", "finish_pages", "fallback", "last_timestamp"), [
-    ("zh", "读完所有页再确认", f'只有 "{READER}" 与该条 mentions 的某个名字完全一致才用它',
-     "本频道、本 reader 实际读到的最后一条"),
-    ("en", "Finish all pages before acknowledging", f'use "{READER}" only if it exactly matches a mentions entry',
-     "the last message actually read for that channel and reader"),
+@pytest.mark.parametrize(("language", "finish_pages", "per_channel", "last_timestamp", "no_gaps"), [
+    ("zh", "读完所有页再确认", "每个实际返回的频道只调用一次", "本频道实际读到的最后一条",
+     "先补读本项目、本频道收件箱里更早或同一时刻的未读"),
+    ("en", "Finish all pages before acknowledging", "Once per channel returned",
+     "the last message actually read in that channel",
+     "Read any earlier or tied unread inbox messages in this project and channel first"),
 ], ids=["zh", "en"])
 async def test_grouped_pointer_tells_reader_to_ack_only_actual_rows_after_all_pages(
-    pointer, language_for, language, finish_pages, fallback, last_timestamp,
+    pointer, language_for, language, finish_pages, per_channel, last_timestamp, no_gaps,
 ):
-    # Given a body-free Codex wake for a group that can span aliases, channels, and pages.
+    # Given a body-free Codex wake for an inbox group spanning channels and pages.
     # When the actual transport template is assembled.
     language_for(language)
     text = await template.text_for(*pointer)
 
-    # Then it uses the anchor only to read, and ACKs each returned channel and recipient separately.
+    # Then it keeps the read anchor and ACKs once per actual channel with the current name.
     assert f'channel_read(channel="{CHANNEL}", wake_id="{WAKE_ID}", limit=200)' in text
     assert "wake_offset" in text and "total" in text and finish_pages in text
-    assert f'channel_read_ack(channel=<channel>, reader=<wake_reader>, project_id="{PROJECT}", ' in text
-    assert fallback in text
-    assert "last_read_at" in text and "created_at" in text and last_timestamp in text
+    assert f'channel_read_ack(channel=<channel>, reader="{READER}", project_id="{PROJECT}", ' in text
+    assert "wake_reader" not in text and per_channel in text
+    assert "last_read_at" in text and "created_at" in text and last_timestamp in text and no_gaps in text
     assert text.splitlines()[-1] == f"[AI Team OS wake {WAKE_ID}]"
     assert PRIVATE_SENDER not in text and PRIVATE_BODY not in text
-
-
-@pytest.mark.parametrize("reader", ["codex-ai-team-os--3ac8", "leader-codex"], ids=["base-name", "shared-name"])
-async def test_grouped_pointer_keeps_the_exact_recipient_name(pointer, language_for, reader):
-    target, push = pointer
-    language_for("en")
-
-    text = await template.text_for(target, replace(push, mention=reader))
-
-    assert f'use "{reader}" only if it exactly matches a mentions entry' in text
 
 
 @pytest.mark.parametrize(("field", "value"), [
@@ -90,8 +81,8 @@ async def test_invalid_ack_arguments_cannot_enter_the_pointer(pointer, language_
 
 
 @pytest.mark.parametrize(("language", "scope"), [
-    ("zh", "只确认本项目、本频道内点名该 reader 的已读消息"),
-    ("en", "Acknowledge only read mentions of this reader in this project and channel"),
+    ("zh", "先补读本项目、本频道收件箱里更早或同一时刻的未读"),
+    ("en", "Read any earlier or tied unread inbox messages in this project and channel first"),
 ], ids=["zh", "en"])
 async def test_truncated_local_body_tells_recipient_how_to_ack_the_full_read(pointer, language_for, language, scope):
     target, push = pointer

@@ -47,7 +47,9 @@ async def test_session_start_gives_a_base_name_without_a_leader_row(api):
     assert identity.project_id == api.project_id and identity.harness == HarnessId.CLAUDE_CODE
     assert api.stored_folders() == {session: str(api.config)}
     assert await api.repo.find_session_primary_agent(session) is None
-    assert [(row["base_name"], row["presence"]) for row in await api.roster()] == [(f"cc-{SLUG}-3ca3", "present")]
+    [row] = await api.roster()
+    assert (row["name"], row["presence"], row["tasks"]) == (f"cc-{SLUG}-3ca3", "present", [])
+    assert "base_name" not in row
 
 
 async def test_two_ids_alike_in_front_take_longer_suffixes(api):
@@ -114,31 +116,50 @@ async def test_a_declaration_right_after_the_project_is_registered_applies(api, 
 # ================================================================ declarations
 
 
-async def test_declare_a_name_and_a_task_then_clear_them(api):
+async def test_declare_a_name_and_add_drop_and_clear_tasks(api):
     task_id = await api.task()
+    second_id = await api.task(title="Read the proof")
     session = cc_session("5e55")
     api.register_cc(session)
     await api.touch(session)
     await api.declare(session, name="pe2-review", task_id=task_id[:8])
+    await api.declare(session, add_tasks=[second_id])
     await api.restart()
 
     identity = await api.identity(session)
-    assert (identity.declared_name, identity.task_id) == ("pe2-review", task_id)
-    row = (await api.roster())[0]
-    assert row["declared_name"] == "pe2-review"
-    assert row["task"] == {"id": task_id, "mention": f"task-{task_id[:8]}", "title": "S1a"}
+    assert (identity.name, identity.task_ids) == ("pe2-review", (task_id, second_id))
+    [row] = await api.roster()
+    assert row["name"] == "pe2-review"
+    assert row["tasks"] == [{"id": task_id, "title": "S1a"}, {"id": second_id, "title": "Read the proof"}]
+    assert {"base_name", "declared_name", "task"}.isdisjoint(row)
 
-    await api.declare(session, name="renamed")
-    await api.declare(session, name="")  # task left out: kept
+    await api.declare(session, name="renamed", drop_tasks=[task_id])
+    await api.declare(session, name="")  # tasks left out: remaining task kept
     await api.restart()
     identity = await api.identity(session)
-    assert (identity.declared_name, identity.task_id) == (None, task_id)
+    assert (identity.name, identity.task_ids) == (f"cc-{SLUG}-5e55", (second_id,))
     await api.declare(session, task_id="")
     await api.restart()
     identity = await api.identity(session)
-    assert (identity.declared_name, identity.task_id) == (None, None)
-    assert [row.state for row in await api.declarations(session)] == [APPLIED] * 4
-    assert api.name_rows() == [(f"cc-{SLUG}-5e55", session, "base")]
+    assert (identity.name, identity.task_ids) == (f"cc-{SLUG}-5e55", ())
+    assert [row.state for row in await api.declarations(session)] == [APPLIED] * 5
+    assert api.name_rows() == [
+        (f"cc-{SLUG}-5e55", session, "base"),
+        ("pe2-review", session, "old"),
+        ("renamed", session, "old"),
+    ]
+
+
+async def test_declaring_ones_own_base_name_restores_it_as_the_current_name(api):
+    session = cc_session("0a0a")
+    await api.touch(session)
+    await api.declare(session, name="review")
+    call = await api.declare(session, name=f"cc-{SLUG}-0a0a")
+    await api.restart()
+
+    identity = await api.identity(session)
+    assert identity.name == f"cc-{SLUG}-0a0a" and identity.old_names == ("review",)
+    assert (await _outcome(api, session, call)).state == APPLIED
 
 
 INVALID_DECLARATIONS = [
@@ -148,7 +169,6 @@ INVALID_DECLARATIONS = [
     ("shared-codex-upper", {"name": "LEADER-CODEX"}, ChannelClaimRejection.NAME_INVALID, "shared_name"),
     ("task-prefix", {"name": "task-mine"}, ChannelClaimRejection.NAME_INVALID, "task_prefix"),
     ("other-base-name", {"name": "{other_base}"}, ChannelClaimRejection.NAME_INVALID, "base_name"),
-    ("own-base-name", {"name": "{own_base}"}, ChannelClaimRejection.NAME_INVALID, "base_name"),
     ("not-a-string", {"name": 7}, ChannelClaimRejection.NAME_INVALID, "format"),
     ("unknown-task", {"task_id": "deadbeef"}, ChannelClaimRejection.TASK_INVALID, "not_found"),
     ("task-of-another-project", {"task_id": "{foreign}"}, ChannelClaimRejection.TASK_INVALID, "not_found"),
@@ -166,7 +186,7 @@ async def test_invalid_declarations_are_rejected_and_the_names_kept(api):
     await api.declare(session, name="kept")
     foreign_project = await api.repo.create_project(name="other", root_path=str(api.root.parent / "other"))
     foreign = await api.repo.create_task(None, "theirs", project_id=foreign_project.id)
-    fill = {"{other_base}": f"cc-{SLUG}-0b0b", "{own_base}": f"cc-{SLUG}-0a0a", "{foreign}": foreign.id}
+    fill = {"{other_base}": f"cc-{SLUG}-0b0b", "{foreign}": foreign.id}
     calls = {}
     for label, arguments, _, _ in INVALID_DECLARATIONS:
         calls[label] = await api.declare(session, **{
@@ -177,7 +197,7 @@ async def test_invalid_declarations_are_rejected_and_the_names_kept(api):
     assert {label: (rows[call].state, rows[call].reason, rows[call].problem) for label, call in calls.items()} == {
         label: (REJECTED, reason, problem) for label, _, reason, problem in INVALID_DECLARATIONS}
     identity = await api.identity(session)
-    assert (identity.declared_name, identity.task_id) == ("kept", None)
+    assert (identity.name, identity.task_ids) == ("kept", ())
 
 
 async def test_a_name_held_by_a_present_session_is_not_handed_over(api):
@@ -194,7 +214,7 @@ async def test_a_name_held_by_a_present_session_is_not_handed_over(api):
     assert (await api.identity(asker)).declared_name is None
     refused = await _outcome(api, asker, call)
     assert (refused.state, refused.reason, refused.holder) == (
-        REJECTED, ChannelClaimRejection.NAME_HELD, f"cc-{SLUG}-aaaa")
+        REJECTED, ChannelClaimRejection.NAME_HELD, "pe2-review")
 
 
 @pytest.mark.parametrize("gone", ["ended", "pid-reused", "codex-closed"])
@@ -255,8 +275,9 @@ async def test_one_task_can_be_declared_by_two_sessions_of_either_host(api):
     await api.declare(reviewer, codex=True, task_id=f"task-{task_id[:8].upper()}")
     await api.restart()
 
-    assert {row["base_name"]: row["task"]["mention"] for row in await api.roster()} == {
-        f"cc-{SLUG}-1111": f"task-{task_id[:8]}", f"codex-{SLUG}-2222": f"task-{task_id[:8]}",
+    expected_tasks = [{"id": task_id, "title": "S1a"}]
+    assert {row["name"]: row["tasks"] for row in await api.roster(task_id=task_id[:8])} == {
+        f"cc-{SLUG}-1111": expected_tasks, f"codex-{SLUG}-2222": expected_tasks,
     }
 
 
@@ -351,7 +372,7 @@ async def test_a_completion_and_a_redelivery_of_the_same_arguments_settle_alike(
     outcomes = [await _outcome(api, thread, f"ref_{thread[-4:]}") for thread in (whole, replayed)]
     assert {(row.state, row.reason, row.problem) for row in outcomes} == {
         (REJECTED, ChannelClaimRejection.TASK_INVALID, "malformed")}
-    assert (await api.identity(whole)).task_id is None and (await api.identity(replayed)).task_id is None
+    assert (await api.identity(whole)).task_ids == (await api.identity(replayed)).task_ids == ()
 
 
 async def test_a_completion_that_left_its_arguments_out_settles_from_its_start(api):
@@ -392,33 +413,35 @@ async def test_declarations_of_different_fields_both_hold_whatever_order(api):
     t1 = utc_now()
     await api.codex("PreToolUse", thread, tool_name=CODEX_TOOL, tool_input={"name": "named-late"},
                     tool_use_id="c1")
-    await api.declare(thread, codex=True, task_id=task_id)
+    await api.declare(thread, codex=True, add_tasks=[task_id])
     await api.post(_replay(api, thread, "c1", observed_at=t1))
     await api.restart()
 
     identity = await api.identity(thread)
-    assert (identity.declared_name, identity.task_id) == ("named-late", task_id)
+    assert (identity.name, identity.task_ids) == ("named-late", (task_id,))
     assert {row.state for row in await api.declarations(thread)} == {APPLIED}
     assert all(row.superseded == "" for row in await api.declarations(thread))
 
 
-async def test_a_partly_superseded_call_says_which_part_did_not_take(api):
+async def test_a_partly_superseded_call_says_which_part_did_not_take(api, monkeypatch):
+    monkeypatch.setenv("LC_ALL", "en_US.UTF-8")
     task_id = await api.task()
     thread = codex_thread("7272aaaabbbb")
     await api.codex("SessionStart", thread, source="startup")
     t1 = utc_now()
     await api.codex("PreToolUse", thread, tool_name=CODEX_TOOL,
-                    tool_input={"name": "older-name", "task_id": task_id}, tool_use_id="c1")
+                    tool_input={"name": "older-name", "add_tasks": [task_id]}, tool_use_id="c1")
     await api.declare(thread, codex=True, name="newer-name")
     await api.post(_replay(api, thread, "c1", observed_at=t1))
     await api.restart()
 
     identity = await api.identity(thread)
-    assert (identity.declared_name, identity.task_id) == ("newer-name", task_id)
+    assert (identity.name, identity.task_ids) == ("newer-name", (task_id,))
     late = await _outcome(api, thread, "c1")
     assert (late.state, late.superseded) == (APPLIED, "name")
     note = (await api.prompt(thread, host="codex", context_gen="g1"))["model_text"]
-    assert "older-name" in note and f"task-{task_id[:8]}" in note
+    assert f"Added tasks `{task_id}`" in note
+    assert "name `older-name` did not take effect" in note
 
 
 async def test_equal_times_the_first_settled_wins(api):
@@ -691,7 +714,8 @@ async def test_after_an_api_restart_a_live_holder_keeps_its_name(api):
     assert (refused.state, refused.reason) == (REJECTED, ChannelClaimRejection.NAME_HELD)
 
 
-async def test_after_an_api_restart_a_gone_holder_passes_the_name_on_and_hears_of_it(api):
+async def test_after_an_api_restart_a_gone_holder_passes_the_name_on_and_hears_of_it(api, monkeypatch):
+    monkeypatch.setenv("LC_ALL", "en_US.UTF-8")
     holder, asker = cc_session("4500"), cc_session("4511")
     registry = api.register_cc(holder)
     api.register_cc(asker)
@@ -705,7 +729,11 @@ async def test_after_an_api_restart_a_gone_holder_passes_the_name_on_and_hears_o
 
     assert (await api.identity(asker)).declared_name == "pe2-review"
     back = (await api.prompt(holder))["model_text"]
-    assert "pe2-review" in back and f"cc-{SLUG}-4511" in back
+    assert "Another session took over your former name `pe2-review` while you were away." in back
+    assert "Its unread messages went to that session." in back
+    assert f"Your current name is `cc-{SLUG}-4500`." in back
+    [released] = [row for row in await api.declarations(holder) if row.state == ChannelDeclarationState.RELEASED]
+    assert released.holder == f"cc-{SLUG}-4511"
 
 
 async def test_a_registry_folder_that_cannot_be_listed_is_unknown_not_gone(api):
@@ -770,7 +798,7 @@ async def test_a_half_written_registry_is_unknown_not_gone(api):
 
     assert (await api.identity(holder)).declared_name == "pe2-review"
     refused = await _outcome(api, asker, call)
-    assert (refused.reason, refused.holder) == (ChannelClaimRejection.NAME_UNCONFIRMED, f"cc-{SLUG}-4600")
+    assert (refused.reason, refused.holder) == (ChannelClaimRejection.NAME_UNCONFIRMED, "pe2-review")
     by_name = {row["base_name"]: row["presence"] for row in await api.roster(include_history=True)}
     assert by_name[f"cc-{SLUG}-4600"] == "unknown"
 
@@ -801,7 +829,7 @@ async def test_roster_groups_present_unknown_absent_with_their_fields(api):
     await api.cc("PreToolUse", gone, cwd=worktree, tool_name="Read", tool_input={}, tool_use_id="g_1")
     api.register_cc(here, name="ai-team-os-65")
     await api.touch(here)
-    await api.declare(here, name="pe2-review", task_id=task_id)
+    await api.declare(here, name="pe2-review", add_tasks=[task_id])
     await api.codex("SessionStart", thread, source="startup")
     unsure_folder = api.config_folder("cc-config-unsure")  # a record there is caught mid-write
     (api.register_cc(unsure, config=unsure_folder)).write_text("{", encoding="utf-8")
@@ -813,11 +841,13 @@ async def test_roster_groups_present_unknown_absent_with_their_fields(api):
     mine = next(row for row in rows if row["is_you"])
     assert mine["base_name"] == f"cc-{SLUG}-8888" and mine["cc_session_name"] == "ai-team-os-65"
     assert mine["cwd"] == "." and mine["last_active_at"] is not None
-    assert mine["task"]["title"] == "Wire the roster"
+    assert mine["name"] == "pe2-review"
+    assert mine["tasks"] == [{"id": task_id, "title": "Wire the roster"}]
     absent = rows[-1]
     assert absent["base_name"] == f"cc-{SLUG}-7777" and absent["cwd"] == ".worktrees/wake"
     assert not absent["is_you"] and absent["cc_session_name"] == ""
-    assert [row["base_name"] for row in await api.roster(limit=1)] == [rows[0]["base_name"]]
+    [compact] = await api.roster(limit=1)
+    assert compact["name"] == rows[0]["name"] and "base_name" not in compact
     assert (await api.client.get("/api/channels/identities", params={"project_id": api.project_id,
                                                                        "limit": 201})).status_code == 422
     assert (await api.client.get("/api/channels/identities", params={"project_id": " "})).status_code == 400

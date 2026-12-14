@@ -17,13 +17,17 @@ from aiteam.api.deps import get_event_bus, get_repository
 from aiteam.api.event_bus import EventBus
 from aiteam.api.routes.channels import router
 from aiteam.storage import repository as repository_module
+from aiteam.storage.channel_identities import ChannelIdentityStore
 from aiteam.storage.connection import close_db
 from aiteam.storage.repository import StorageRepository
+from aiteam.types import ChannelSessionIdentity, HarnessId
 
 CHANNEL = "team:bridge"
+READER = "codex-inbox"
+DEFAULT_CREATED_AT = "2026-09-08 01:00:00.000000"
 PARAMS = {
     "project_id": "project-a",
-    "reader": "leader-codex",
+    "reader": READER,
     "sender": "leader-cc",
     "since": "2026-09-08T00:00:00Z",
 }
@@ -40,27 +44,44 @@ async def inbox_client(tmp_path):
     app.dependency_overrides[get_repository] = lambda: repo
     app.dependency_overrides[get_event_bus] = lambda: event_bus
     try:
+        identity = ChannelSessionIdentity(
+            session_id="inbox-session", harness=HarnessId.CODEX,
+            project_id=PARAMS["project_id"], base_name=READER,
+        )
+        assert await ChannelIdentityStore(repo.db_url).create(identity) == "created"
         async with AsyncClient(transport=ASGITransport(app), base_url="http://test") as client:
             yield client, db_file
     finally:
         await close_db()
 
 
-async def _send(client, db_file, *, message_id="a", created_at="2026-09-08 01:00:00.000000", **overrides):
-    payload = {
+def _message_fields(message_id):
+    return {
         "project_id": PARAMS["project_id"],
         "sender": PARAMS["sender"],
         "mentions": [PARAMS["reader"]],
         "content": message_id,
     }
-    channel = overrides.pop("channel", CHANNEL)
-    payload.update(overrides)
-    response = await client.post(f"/api/channels/{channel}/messages", json=payload)
+
+
+async def _send(client, db_file, *, message_id="a", created_at=DEFAULT_CREATED_AT, **overrides):
+    response = await client.post(f"/api/channels/{CHANNEL}/messages", json=_message_fields(message_id) | overrides)
     assert response.status_code == 201, response.text
+    _set_message_order(db_file, response.json()["data"]["id"], message_id, created_at)
+
+
+async def _seed_historical_message(db_file, *, message_id, channel=CHANNEL, **overrides):
+    """Persist messages from before addresses were checked on send."""
+    repo = StorageRepository(db_url=f"sqlite+aiosqlite:///{db_file}")
+    msg = await repo.create_channel_message(channel=channel, **(_message_fields(message_id) | overrides))
+    _set_message_order(db_file, msg.id, message_id, DEFAULT_CREATED_AT)
+
+
+def _set_message_order(db_file, stored_id, message_id, created_at):
     with sqlite3.connect(db_file) as conn:
         conn.execute(
             "UPDATE channel_messages SET id = ?, created_at = ? WHERE id = ?",
-            (message_id, created_at, response.json()["data"]["id"]),
+            (message_id, created_at, stored_id),
         )
 
 
@@ -140,23 +161,23 @@ async def test_inbox_exact_filters_before_limit(inbox_client):
         {"sender": "Leader-cc"},
         {"sender": PARAMS["reader"]},
         {"mentions": []},
-        {"mentions": ["leader-codex-2"]},
-        {"mentions": ["Leader-codex"]},
-        {"mentions": ["prefix-leader-codex"]},
+        {"mentions": [f"{READER}-2"]},
+        {"mentions": [READER.capitalize()]},
+        {"mentions": [f"prefix-{READER}"]},
     ]
     for index, override in enumerate(invalid):
-        await _send(client, db_file, message_id=f"bad-{index}", **override)
+        await _seed_historical_message(db_file, message_id=f"bad-{index}", **override)
     # More unrelated rows than both the page size and the legacy scan cap.
     with sqlite3.connect(db_file) as conn:
         conn.executemany(
             "INSERT INTO channel_messages "
             "(id, channel, sender, content, mentions, metadata, created_at, project_id) "
             "VALUES (?, ?, ?, '', ?, '{}', ?, ?)",
-            [(f"noise-{index}", CHANNEL, PARAMS["sender"], '["leader-codex"]',
-              "2026-09-08 01:00:00.000000", "project-b") for index in range(2100)],
+            [(f"noise-{index}", CHANNEL, PARAMS["sender"], json.dumps([READER]),
+              DEFAULT_CREATED_AT, "project-b") for index in range(2100)],
         )
     await _send(client, db_file, message_id="wanted-1", created_at="2026-09-08 02:00:00.000000")
-    await _send(client, db_file, message_id="wanted-2", mentions=["@leader-codex"],
+    await _send(client, db_file, message_id="wanted-2", mentions=[f"@{READER}"],
                 created_at="2026-09-08 03:00:00.000000")
     first = await _page(client, limit=1)
     assert [row["id"] for row in first["messages"]] == ["wanted-1"]
@@ -260,7 +281,7 @@ async def test_inbox_requires_since_or_cursor(inbox_client):
 async def test_empty_scope_cursor_captures_future_commit_with_old_time(inbox_client, unrelated_row):
     client, db_file = inbox_client
     if unrelated_row:
-        await _send(client, db_file, project_id="other-project")
+        await _seed_historical_message(db_file, message_id="other-project", project_id="other-project")
     empty = await _page(client)
     assert empty["messages"] == []
     assert empty["next_cursor"]
@@ -276,8 +297,8 @@ async def test_empty_scope_cursor_captures_future_commit_with_old_time(inbox_cli
 async def test_initial_empty_page_anchors_actual_scan_upper_bound(inbox_client):
     client, db_file = inbox_client
     await _send(client, db_file, message_id="old", created_at="2025-01-01 00:00:00.000000")
-    await _send(client, db_file, message_id="other-recipient", mentions=["somebody-else"])
-    await _send(client, db_file, message_id="other-project", project_id="other-project")
+    await _seed_historical_message(db_file, message_id="other-recipient", mentions=["somebody-else"])
+    await _seed_historical_message(db_file, message_id="other-project", project_id="other-project")
     empty = await _page(client)
     assert empty["messages"] == []
     anchor = _decode_cursor(empty["next_cursor"])

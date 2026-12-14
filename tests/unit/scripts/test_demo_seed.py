@@ -34,6 +34,7 @@ async def test_seed_reads_back_as_the_pages_show_it(tmp_path: Path) -> None:
     from aiteam.api.routes.task_wall import load_task_wall_digest
     from aiteam.clock import utc_now
     from aiteam.storage.account_usage import AccountUsageRepository
+    from aiteam.storage.connection import close_db
     from aiteam.storage.repository import StorageRepository
 
     db_path = tmp_path / "demo.db"
@@ -41,7 +42,9 @@ async def test_seed_reads_back_as_the_pages_show_it(tmp_path: Path) -> None:
     counts = await seed_module.seed(db_url, str(tmp_path / "aurora-web"))
     assert counts["notices"] == 8
 
+    await close_db()
     repo = StorageRepository(db_url)
+    await repo.init_db()  # The API startup migration must preserve new E10 notices.
     pid = (await repo.list_projects())[0].id
     digest, _ = await load_task_wall_digest(repo, pid)
     assert digest.open_total == 15
@@ -59,6 +62,7 @@ async def test_seed_reads_back_as_the_pages_show_it(tmp_path: Path) -> None:
     }
     assert by_id["decisions_pending"][0].params["n"] == 3
     assert {row.host for row in by_id["channel_mention"]} == {"cc", "codex"}
+    assert {row.status.value for row in by_id["channel_mention"]} == {"active"}
     assert by_id["codex_untrusted"][0].status.value == "snoozed"
 
     accounts = AccountUsageRepository(db_url)

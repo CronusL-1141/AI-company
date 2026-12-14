@@ -99,12 +99,12 @@ async def test_other_events_get_zero_lines(repo):
 
 async def test_one_output_never_carries_more_than_two_item_lines(repo):
     """At a prompt the event budget is 3, so the per-output cap of 2 is what binds."""
-    stub = StubDetector("p", ["decisions_pending", "api_version_stale", "channel_mention"], [
+    stub = StubDetector("p", ["decisions_pending", "api_version_stale"], [
         finding("decisions_pending", "d1", n=1, title="a"),
         finding("api_version_stale", "1:2", old="v1", ver="v2"),
-        finding("channel_mention", "r:p:t", sender="s", channel="c", n=1, details="d"),
+        finding("api_version_stale", "3:4", old="v3", ver="v4"),
     ], timing=("prompt",))
-    prompt = request(event="UserPromptSubmit").model_copy(update={"reader": "r", "project_id": "p"})
+    prompt = request(event="UserPromptSubmit")
     response = await ledger.pending(repo, prompt, registry=[stub])
     lines = _lines(response)
     assert len(response.delivery_ids) == 2 and len(lines) == 3
@@ -129,9 +129,9 @@ def _mention(stamp: str, sender: str = "bob"):
     from aiteam.services.notices.detectors import Finding
 
     return StubDetector("c", ["channel_mention"], [Finding(
-        catalog_id="channel_mention", key=f"channel_mention:leader-cc:p1:{stamp}", project_id="p1",
+        catalog_id="channel_mention", key=f"channel_mention_legacy:leader-cc:p1:{stamp}", project_id="p1",
         params={"sender": sender, "channel": "global", "n": 2, "details": details})],
-        timing=("prompt",), prefixes=("channel_mention:leader-cc:p1:",), project_id="p1")
+        timing=("prompt",), prefixes=("channel_mention_legacy:leader-cc:p1:",), project_id="p1")
 
 
 def _prompt(emitted):

@@ -38,7 +38,7 @@ AI Team OS 是 **Claude Code 与 Codex 共享的工作底座**。任务、项目
 
 - **任务与交接**：归属、进展 memo、阻塞和完成记录留在项目任务墙上。
 - **项目记忆与报告**：检索已有决策和证据，不必每次从头重建上下文。
-- **团队通讯**：跨宿主收发项目内消息，显式区分读者身份与已读确认。
+- **团队通讯**支持按当前会话名跨宿主点名，以及在项目收件箱读信和确认已读。
 - **工作可见性**：在同一个 Dashboard 中查看 Leader、成员、工具活动与项目汇总。
 
 OS 记录并呈现工作，所选宿主运行 Agent，由你决定它们获准做什么。
@@ -168,7 +168,7 @@ OS 将已记录事实与推断、缺失信息分开：
 - **8 个 Agent 模板**，按工作形态划分：builder、reviewer、researcher、architect，加上会议主持、两个辩论角色和通用团队成员。项目在模板的槽位里填自己的规则，`aiteam agents compose` 合成项目级版本。Claude Code 将其安装为原生模板；Codex 适配器把 builder、reviewer、researcher、architect 装成 Codex 角色。
 - **部门分组管理**——工程部/测试部/研究部，支持跨部门协作
 - **Channel 通讯系统**：`team:` / `project:` / `global` 三种频道 + `@mention` 支持
-- **跨宿主消息**：发信、读信和标记已读使用共享信道及不同的读者身份。Claude Code 与 Codex CLI/Desktop 均有开口时未读提示的实测记录；Codex 提示使用结构化 `additionalContext`，不是 Hook 的纯文本 stdout。
+- **跨宿主消息**为每个会话提供一个当前名字和一个项目收件箱。Claude Code 与 Codex CLI/Desktop 均有开口时未读提示的实测记录。Codex 通过结构化 `additionalContext` 提供提示。
 - **辩论模式**：4 轮结构化辩论（Advocate→Critic→Response→Judge）+ `debate_start` / `debate_code_review`
 
 ### 12. 完全透明
@@ -705,12 +705,23 @@ OS 只展示能归属的证据。原生元数据缺失时保持未知，工具�
 
 | 工具 | 说明 |
 |------|------|
-| `channel_send` | 向频道发送消息（team:/project:/global），支持 @mention |
+| `channel_send` | 向频道发信，可点名项目中的当前会话名 |
 | `channel_read` | 读取频道消息 |
-| `channel_mentions` | 获取 Agent 的未读 @提及 |
-| `channel_identity` | 声明本会话的信道名字与负责的任务（每个会话另有自动生成的基础名） |
-| `channel_who` | 查看本项目可识别的 Codex 窗口和线程未知数，另列会话及其信道名 |
+| `channel_unread` | 统计会话在项目各频道的未读 |
+| `channel_read_ack` | 将频道的已读进度确认到实际读完的最后一条 |
+| `channel_mentions` | 按给定名字查点名历史 |
+| `channel_identity` | 改名、恢复系统默认名或增减会话负责的任务 |
+| `channel_who` | 查当前会话名、任务负责人及可识别的 Codex 窗口 |
 | `session_launch` | 在已登记项目中打开新会话，带上第一句话和来源说明 |
+
+用 `channel_who` 查收件人的当前 `name`，也可传 `task_id` 找负责人。要在任务本身留言，用 `task_memo_add`。
+点名必须能从工作目录推断项目或显式传 `project_id`。任一点名被拒，整条不存，`rejected` 会给出改法。
+已知收件人离场时，信会保存，回执在 `unheld` 中说明。用自己的当前名字作为 `sender` 方便对方回复。
+API 能识别本项目的 Claude Code 发件会话时会补上这个名字。
+
+按提示读信，然后每个频道确认一次，取该频道实际读完的最后一条作为已读进度。
+Codex 用提示里的当前名字作为 `reader`。旧名和以往发给宿主共享名、任务名的未读可继续从收件箱读完。
+另一会话接手已经放出的名字时，该名字的未读一起转给它。
 
 设置页的「允许 agent 拉起新会话」默认开启。关闭后，命令行和 Dashboard 仍可用。拉起需要单机 API 只监听回环地址。
 宿主可能要求你先在新窗口确认目录信任。点名和消息不会开窗。拉起记录会保留首句全文。

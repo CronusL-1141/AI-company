@@ -110,6 +110,8 @@ async def test_one_switch_off_leaves_that_side_out(wake, transports):
     await wake.send_as("codex", thread, [cc_name])
     await wake.send_as("cc", cc, [codex_name])
     assert [(row["mention"], row["stage"]) for row in wake.rows()] == [(codex_name, "written")]
+    await wake.read_as("cc", cc, tool="channel_read_ack", reader=cc_name)
+    await wake.read_as("codex", thread)
     assert {row["harness"] for row in wake.bindings()} == {"codex"}
 
 
@@ -183,6 +185,16 @@ async def test_a_sole_holder_is_pushed_and_the_row_says_so(wake, transports):
     assert (await wake.client.get("/api/channels/wake-deliveries", params={"limit": 201})).status_code == 422
 
 
+async def test_local_push_offers_reply_to_current_sender_name_only(wake, transports):
+    _, cc_name, thread, codex_name = await _pair(wake)
+    await wake.declare(thread, codex=True, name="codex-reviewer")
+    for sender in ("codex-reviewer", codex_name, "external-reviewer", "agent"):
+        await wake.send_as("codex", thread, [cc_name], sender=sender)
+    assert [(item.sender, item.reply_to) for _, item in transports[CC].delivered] == [
+        ("codex-reviewer", "codex-reviewer"), (codex_name, ""), ("external-reviewer", ""), ("agent", ""),
+    ]
+
+
 async def test_local_api_without_a_host_can_reach_both_hosts(wake, transports):
     cc, cc_name, thread, codex_name = await _pair(wake)
     await wake.send_as("codex", thread, [cc_name, codex_name], headers={}, observe=False)
@@ -203,66 +215,59 @@ async def test_a_peer_with_no_sender_host_is_still_refused(wake, transports):
     assert transports[CC].delivered == []
 
 
-async def test_why_a_mention_wakes_nobody(wake):
-    cc, cc_name, thread, codex_name = await _pair(wake)
-    gone = cc_session("dead")
-    gone_name = await wake.cc_session(gone, alive=False)
-    await wake.send_as("cc", cc, [codex_name.replace("codex", "cc")])  # nobody holds it
-    await wake.send_as("cc", cc, [cc_name])  # its own host
-    await wake.send_as("codex", thread, [gone_name])  # its holder is gone
+async def test_a_bad_mention_rejects_the_whole_send_before_waking_anyone(wake, transports):
+    cc, cc_name, thread, _ = await _pair(wake)
+    await wake.declare(cc, name="cc-reviewer")
+    response = await wake.send(["cc-reviewer", cc_name, "leader-cc", "never-held"], channel="team:wake")
+    assert response.status_code == 400, response.text
+    assert [item["reason"] for item in response.json()["rejected"]] == [
+        "renamed", "shared_name_retired", "unknown_name",
+    ]
+    assert await wake.get("/api/channels/team:wake/messages") == []
+    await wake.settled()
+    assert wake.rows() == [] and transports[CC].delivered == []
+    await wake.send_as("codex", thread, ["cc-reviewer"])
+    assert wake.delivered_to(CC) == [cc]
+
+
+async def test_same_host_and_absent_holders_are_skipped(wake):
+    cc, cc_name, thread, _ = await _pair(wake)
+    gone_name = await wake.cc_session(cc_session("dead"), alive=False)
+    await wake.send_as("cc", cc, [cc_name])
+    await wake.send_as("codex", thread, [gone_name])
     reasons = [(row["reason"], row["target_session_id"]) for row in wake.rows()]
-    assert reasons == [("no_holder", ""), ("same_harness", ""), ("no_candidate", "")]
+    assert reasons == [("same_harness", ""), ("no_candidate", "")]
 
 
-async def test_a_shared_name_is_told_apart_by_the_conversation(wake):
-    first, second, third = cc_session("aa01"), cc_session("bb02"), cc_session("cc03")
-    for session in (first, second, third):
-        await wake.cc_session(session)
-    await wake.declare(third, name="third-reviewer")  # declared: no longer a holder of leader-cc
-    thread = codex_thread("aaaa")
-    await wake.codex_session(thread)
-
-    await wake.send_as("codex", thread, ["leader-cc"])
-    assert wake.outcome("leader-cc")[:2] == ("skipped", "ambiguous")
-
-    await wake.send_as("cc", first, [], channel="team:elsewhere")  # sent in the project lately
-    await wake.send_as("codex", thread, ["leader-cc"])
-    row = wake.rows()[-1]
-    assert (row["level"], row["target_session_id"]) == ("project", first)
-
-    await wake.send_as("cc", second, [])  # the latest on this channel
-    await wake.send_as("codex", thread, ["leader-cc"])
-    row = wake.rows()[-1]
-    assert (row["level"], row["target_session_id"]) == ("channel", second)
-
-    await wake.send_as("cc", third, [])  # the latest now, and not a candidate: no earlier one stands in
-    await wake.send_as("codex", thread, ["leader-cc"])
-    assert wake.outcome("leader-cc")[:2] == ("skipped", "ambiguous")
+async def test_lan_cannot_wake_by_shared_task_or_old_name(wake, transports):
+    cc, cc_name, _, _ = await _pair(wake)
+    task = await wake.task()
+    await wake.declare(cc, name="cc-reviewer", task_id=task)
+    # Inject peer data below the local send validator, as the LAN caller would.
+    names = ["leader-cc", f"task-{task[:8]}", cc_name, "cc-reviewer"]
+    stored = await wake.repo.create_channel_message(channel="team:wake", sender="peer", content="x",
+                                                    mentions=names, project_id=wake.project_id)
+    wake_on_message(wake.repo, stored, WakeOrigin(source=WakeSource.LAN, sender=WakeSender.LAN))
+    await wake.settled()
+    assert [(row["mention"], row["reason"]) for row in wake.rows()] == [
+        (name, "no_holder") for name in names[:-1]
+    ] + [("cc-reviewer", "")]
+    assert wake.delivered_to(CC) == [cc]
 
 
-async def test_only_a_stored_send_takes_the_conversation_over(wake):
-    cc, _, _, _ = await _pair(wake)
-    call = wake.next_call()
-    arguments = {"channel": "team:wake", "message": "hi", "sender": "peer"}
-    await wake._tool("cc", "PreToolUse", cc, "channel_send", arguments, call)
-    await wake._tool("cc", "PostToolUse", cc, "channel_send", arguments, call)  # no answer: nothing stored
-    await wake.read_as("cc", cc)
-    await wake.read_as("cc", cc, tool="channel_read_ack", reader="leader-cc")
-    assert [row["sent_at"] for row in wake.bindings()] == [None]
+async def test_channel_sends_never_record_activity_for_addressing(wake):
+    cc, cc_name, _, _ = await _pair(wake)
     await wake.send_as("cc", cc, [])
+    assert wake.bindings() == []
+
+    # Reads and acknowledgements still record when the channel was seen.
+    await wake.read_as("cc", cc, tool="channel_read_ack", reader=cc_name)
     (binding,) = wake.bindings()
-    assert binding["sent_at"] is not None
+    assert binding["sent_at"] is None and binding["read_at"] is not None
 
-
-async def test_a_refused_send_takes_nothing_over_from_the_one_before_it(wake):
-    """Two sessions send as "agent" on one channel; the second send is refused: only the first took over."""
-    first, second = cc_session("aa01"), cc_session("bb02")
-    for session in (first, second):
-        await wake.cc_session(session)
-    await wake.send_as("cc", first, [], sender="agent")
-    await wake.send_as("cc", second, ["task-0badc0de"], sender="agent", status=400)  # no such task
-    sent = {row["session_id"]: row["sent_at"] for row in wake.bindings()}
-    assert sent[first] is not None and sent.get(second) is None
+    await wake.send_as("cc", cc, ["task-0badc0de"], status=400)
+    await wake.send_as("cc", cc, [])
+    assert wake.bindings() == [binding]
 
 
 async def test_an_acknowledgement_counts_in_the_project_where_the_tool_looked(wake, transports):

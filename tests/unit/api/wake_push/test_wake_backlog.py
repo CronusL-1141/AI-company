@@ -14,10 +14,11 @@ async def test_roster_counts_physical_wakes_for_each_receiving_session(wake, mon
     first_name, second_name, _ = [await wake.codex_session(thread) for thread in (first, second, idle)]
     sent_at = utc_now()
     monkeypatch.setattr("aiteam.api.wake_push.entry.utc_now", lambda: sent_at)
-    await wake.send([first_name, "leader-codex"], channel="team:first")
+    await wake.send([first_name], channel="team:first")
     await wake.settled()
     sent_at += timedelta(seconds=20)
-    await wake.send([first_name], channel="team:merged")
+    await wake.declare(first, codex=True, name="first-queue-owner")
+    await wake.send(["first-queue-owner"], channel="team:merged")
     await wake.settled()
     await wake.send([second_name], channel="team:second")
     await wake.settled()

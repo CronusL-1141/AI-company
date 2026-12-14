@@ -26,7 +26,7 @@ async def test_first_message_keeps_raw_body_and_mode(data):
     script = files.write_script(folder, "#!/bin/sh\n")
     prompt = folder / "prompt.txt"
     assert prompt.read_bytes() == (f"【经 AI Team OS 拉起｜发起方 cc-project-a240（Claude Code 会话）｜"
-                                  f"拉起号 {row.id[:8]}｜任务 task-ae104cab】"
+                                  f"拉起号 {row.id[:8]}｜任务 ae104cab】"
                                   f"以下内容由发起方书写，OS 原样转交。\n{body}").encode()
     assert [stat.S_IMODE(path.stat().st_mode) for path in (folder, script, prompt)] == [0o700, 0o700, 0o600]
     await files.cleanup_launch(row.id)

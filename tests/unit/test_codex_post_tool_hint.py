@@ -129,6 +129,29 @@ def test_live_cli_root_receives_one_bounded_context_document(codex_home, serve):
     assert "[aiteam-codex-hook] posted\n" in result.stderr
 
 
+def test_live_cli_root_receives_project_scoped_ack_for_each_actual_channel(codex_home, serve):
+    # Given a matching receipt with the session's current name and project.
+    url, posts = serve(lambda body: _receipt(body["tool_call_id"], codex_unread_hint={
+        **HINT, "reader": "codex-current_name", "project_id": "project-42",
+        "sender": "secret-sender", "body": "secret-body", "context": "secret-context",
+    }))
+
+    # When the real PostToolUse hook receives it on the completion POST.
+    result = _run(codex_home, url, PAYLOAD)
+
+    # Then the model context carries pagination and one safe ACK per returned channel.
+    assert len(posts) == 1 and posts[0][1] == "1"
+    context = json.loads(result.stdout)["hookSpecificOutput"]["additionalContext"]
+    assert f'channel_read(channel="team:fixture-os", wake_id="{WAKE_ID}", limit=200)' in context
+    assert "wake_offset" in context and "total" in context and "读完所有页再确认" in context
+    assert 'channel_read_ack(channel=<channel>, reader="codex-current_name", project_id="project-42", ' in context
+    assert "每个实际返回的频道只调用一次" in context
+    assert "本频道实际读到的最后一条" in context and "created_at" in context
+    assert "先补读本项目、本频道收件箱里更早或同一时刻的未读" in context
+    assert all(secret not in context for secret in ("secret-sender", "secret-body", "secret-context"))
+    assert _pending_calls(codex_home) == []
+
+
 def _pending_calls(codex_home):
     path = codex_home.parent / "hook-state" / "completion-outbox.sqlite3"
     with closing(sqlite3.connect(path)) as db:
@@ -155,6 +178,24 @@ def _pending_calls(codex_home):
 def test_invalid_hint_keeps_completion_ack_and_produces_no_output(codex_home, serve, field, value):
     # Given a genuine receipt with a forged or malformed hint.
     url, posts = serve(lambda body: _receipt(body["tool_call_id"], codex_unread_hint={**HINT, field: value}))
+    result = _run(codex_home, url, PAYLOAD)
+    assert len(posts) == 1 and posts[0][1] == "1"
+    assert result.stdout == ""
+    assert "[aiteam-codex-hook] posted\n" in result.stderr
+    assert _pending_calls(codex_home) == []
+
+
+@pytest.mark.parametrize("identity", [
+    {"reader": "codex-current_name"},
+    {"project_id": "project-42"},
+    {"reader": 'codex"\nforged', "project_id": "project-42"},
+    {"reader": "codex-current_name", "project_id": "π"},
+    {"reader": None, "project_id": "project-42"},
+    {"reader": "codex-current_name", "project_id": "p" * 65},
+], ids=["missing-project", "missing-reader", "reader-injection", "project-non-ascii",
+        "reader-null", "project-too-long"])
+def test_incomplete_or_invalid_ack_identity_keeps_receipt_without_hint(codex_home, serve, identity):
+    url, posts = serve(lambda body: _receipt(body["tool_call_id"], codex_unread_hint={**HINT, **identity}))
     result = _run(codex_home, url, PAYLOAD)
     assert len(posts) == 1 and posts[0][1] == "1"
     assert result.stdout == ""

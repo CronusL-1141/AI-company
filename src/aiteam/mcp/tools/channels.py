@@ -90,9 +90,9 @@ def register(mcp):
         - "project:<id>"   — send to a project-wide channel
         - "global"         — broadcast to all teams
 
-        收件人写法：mentions 里裸名与 "@名" 都算数，未读判定两种都认。点名一个任务写
-        "task-<任务 id 或至少 8 位前缀>"，存成 "task-<前 8 位>"；本项目没有这个任务或
-        前缀不唯一时拒收。回执的 unheld 列出现在没有在场会话对应的点名（消息照存）。
+        只点名 channel_who 返回的当前 name，可带一个 @。找任务负责人用 channel_who(task_id=...)。
+        旧名、任务、共享名和窗口编号都不能点名。任一地址出错，整条消息不存，
+        rejected 会列出问题及改法。已存消息的 unheld 列出离场或暂时无法核实的会话。
         wake_skipped 列出未尝试推送的点名和原因。codex_home_unknown 表示目标未上报目录，
         codex_home_invalid 表示目录不可用。wake_pending 为真时还有判定未完成。
         codex_wakes 显示当前进度。把 wake_lookup 传给 channel_who 可复查本条消息，
@@ -102,14 +102,9 @@ def register(mcp):
         Args:
             channel: Target channel (e.g. "team:backend", "project:abc123", "global").
             message: Message content.
-            sender: Your name (base or declared, as channel_who shows it), so a reply can mention you;
-                default "agent".
-            mentions: Names to mention: a session's base or declared name, e.g. ["codex-review"], or a
-                task as ["task-0897e062"] (channel_who lists them). The shared names "leader-cc" and
-                "leader-codex" are kept for compatibility and reach only sessions that declared nothing.
-            project_id: 归属项目；留空按当前工作目录自动归属（与 task_memo / report
-                同一套模式）。归属为空的消息照发照存，但**不进任何项目的未读**——
-                收件人不会被提示，只能主动读到。
+            sender: Your current name. A known caller's name replaces the default "agent".
+            mentions: Current names from channel_who, e.g. ["codex-review"]. Omit to broadcast.
+            project_id: 归属项目。留空按工作目录推断。带点名时必须能确定项目。
 
         Returns:
             Created channel message info.
@@ -122,7 +117,15 @@ def register(mcp):
         resolved = _resolve_project_id(project_id)
         if resolved:
             payload["project_id"] = resolved
-        return _api_call("POST", f"/api/channels/{channel}/messages", payload)
+        result = _api_call("POST", f"/api/channels/{channel}/messages", payload)
+        if result.get("success") is False and isinstance(result.get("detail"), str):
+            try:
+                refusal = json.loads(result["detail"])
+            except ValueError:
+                return result
+            if isinstance(refusal, dict) and isinstance(refusal.get("rejected"), list):
+                return refusal
+        return result
 
     @mcp.tool()
     def channel_read(
@@ -145,9 +148,9 @@ def register(mcp):
                    Example: "2026-04-04T10:00:00". Leave empty to get all recent messages.
             limit: Maximum number of messages to return (default 50, max 200).
             wake_id: Codex 提示末尾的完整唤醒编号。仅查当前项目本次合并的各频道未读，
-                channel 传提示中的起始频道。与 since 互斥。每条的 wake_reader 是本次投递实际使用的收件名。
-            wake_offset: 本次唤醒跳过已取回的条数。翻完后按 channel 和 wake_reader 分别确认，
-                不得跳过更早的未读消息。
+                channel 传提示中的起始频道。与 since 互斥。每条的 wake_reader 仅记录原投递地址。
+            wake_offset: 已取回的条数。翻完所有页后按实际频道各确认一次，使用自己的当前会话名，
+                不得跳过更早或同一时刻的未读消息。
 
         Returns:
             List of channel messages sorted oldest-first.
@@ -167,33 +170,33 @@ def register(mcp):
         name: str | None = None,
         task_id: str | None = None,
         project_id: str = "",
+        add_tasks: list[str] | None = None,
+        drop_tasks: list[str] | None = None,
     ) -> dict[str, Any]:
-        """Declare this session's channel name and the task it works on.
+        """Rename this session or update the tasks it works on.
 
-        Every session already has a base name (host, project folder and part of its
-        session id, e.g. "cc-ai-team-os-3ca3"). A declared name ("pe2-review") has one
-        holder in the project: while a present session holds it, or one that cannot be
-        confirmed gone, the declaration does not take effect; a name whose holder is
-        gone passes to you, with its read position. A task is mentioned as
-        "task-<first 8 characters of its id>"; several sessions may declare one.
+        Only the current name can be mentioned. A released name can be claimed
+        together with its unread mail. An active name can pass to you only after
+        its holder leaves. Tasks help people find you in channel_who.
 
         This call only checks the request: "verdict" is "invalid" when it cannot take
         effect as written, "pending" otherwise. The declaration takes effect when the
         hook observes this call; your next prompt brings the outcome. It needs the OS
         hooks of your host installed and trusted. Called with no arguments, it changes
-        nothing and your next prompt repeats your names.
+        nothing and your next prompt repeats your current name.
 
         Args:
             name: Name to declare: letters, digits, "-" and "_", up to 64; not
                 "leader-cc" / "leader-codex", not starting with "task-". Omit to keep
                 the current one, "" to clear it.
-            task_id: Task of this project's task wall (full id or 8+ character
-                prefix). Omit to keep the current one, "" to clear it.
+            add_tasks: Tasks to add by full ID or unique prefix of at least 8 characters.
+                A session can hold up to 20 tasks at once.
+            drop_tasks: Tasks to remove using the same ID format.
+            task_id: Compatibility argument. A task ID adds one task. An empty string clears all.
             project_id: Project; empty means this session's own.
 
         Returns:
-            {"verdict", "effect", "name": {valid, action, holder|problem}, "task":
-            {valid, action, mention, title|problem}, "project", "you"}.
+            The validation verdict, requested changes, project and known caller.
         """
         import urllib.parse
 
@@ -203,7 +206,11 @@ def register(mcp):
             params["name"] = name
         if task_id is not None:
             params["task_id"] = task_id
-        return _api_call("GET", f"/api/channels/identity/check?{urllib.parse.urlencode(params)}")
+        if add_tasks:
+            params["add_tasks"] = add_tasks
+        if drop_tasks:
+            params["drop_tasks"] = drop_tasks
+        return _api_call("GET", f"/api/channels/identity/check?{urllib.parse.urlencode(params, doseq=True)}")
 
     @mcp.tool()
     def channel_who(
@@ -215,13 +222,14 @@ def register(mcp):
         include_history: bool = False,
         include_unknown_windows: bool = False,
         include_wakes: bool = False,
+        task_id: str = "",
     ) -> dict[str, Any]:
-        """Find present sessions to mention. Each identity has names, task, harness,
+        """Find sessions to mention. Each identity has name, tasks, harness,
         presence, and is_you (when the caller's CC session is known). A confirmed
-        Codex window appears in that identity's codex_window. Use a session or task
-        name for mentions. A window_id or tab_thread_id is a display handle.
+        Codex window appears in that identity's codex_window. Mention only its current
+        name. A window_id or tab_thread_id is a display handle.
 
-        history_count counts identities not shown by default. codex_windows counts
+        history_count counts identities outside the present group. codex_windows counts
         visible interfaces, including unknown_threads that cannot be mentioned.
         An incomplete native scan may undercount windows. my_pending_wakes, when
         available, gives the caller's own pending count and oldest age in seconds.
@@ -258,10 +266,13 @@ def register(mcp):
             include_history: Include unknown and absent identities and extended identity fields.
             include_unknown_windows: List windows without a confirmed current thread.
             include_wakes: Include the project's pending Codex receipts, oldest first.
+            task_id: Find holders of this task, including absent holders. The known caller is also shown.
         """
         import urllib.parse
 
         params: dict[str, Any] = {"project_id": _resolve_project_id(project_id), "limit": limit}
+        if task_id:
+            params["task_id"] = task_id
         if message_id:
             params["message_id"] = message_id
         if session_id:
@@ -280,22 +291,21 @@ def register(mcp):
 
     @mcp.tool()
     def channel_unread(
-        reader: str,
+        reader: str = "",
         project_id: str = "",
     ) -> dict[str, Any]:
-        """一个名字在某项目下的逐频道未读计数（谁在叫你、有几条、最新一条讲什么）。
+        """一次查询当前会话在一个项目里的全部未读，按频道列出。
 
         纯读：查询不会清掉未读，也不会在库里留下水位行。要清零调 channel_read_ack。
 
-        未读 = mentions 整值命中 reader，且消息归属该项目，且晚于该频道的已读水位。
-        没有水位时按"全部未读"算。
+        当前名、默认名和仍在自己名下的旧名一起统计，重复点名只算一条。
 
         返回 total 与逐频道的 count / latest_sender / latest_excerpt / latest_at。
         truncated=true 表示命中扫描上限、计数偏少，不是"就这么多"。
 
         Args:
-            reader: 你的一个名字：基础名、声明名或 task-<任务 id 前 8 位>（channel_who 可查），
-                每个名字查一次。共享名 leader-cc / leader-codex 只作兼容，属于同宿主没声明过的会话。
+            reader: 自己的会话名。Claude Code 可省略，Codex 传提示中给出的名字。
+                传仍在自己名下的旧名或默认名也能查询整个收件箱。
             project_id: 归属项目；留空按当前工作目录自动归属。
 
         Returns:
@@ -313,20 +323,17 @@ def register(mcp):
     @mcp.tool()
     def channel_read_ack(
         channel: str,
-        reader: str,
         last_read_at: str,
+        reader: str = "",
         project_id: str = "",
     ) -> dict[str, Any]:
         """把某频道的已读水位推进到你**实际读到**的那一条，清掉对应未读。
 
-        幂等且单调：传入时间早于或等于现有水位时不动，返回 advanced=false。水位按名字记：
-        持有这个名字的会话一起看不到这些消息了，所以只清归你处理的点名；共享名与几个会话
-        一起声明的任务是共用的水位。
+        一个频道只需调用一次。服务器会合并本会话名下的未读，水位只向前推进。
 
         Args:
             channel: 频道名，与你刚才 channel_read 用的那个一致。
-            reader: 被点名的那个名字，照抄未读提示里拼好的 reader（基础名、声明名、task-<前 8 位>
-                或共享名）。
+            reader: 自己的会话名。Claude Code 可省略，Codex 传提示中给出的名字。
             last_read_at: ISO 8601 时间戳，取**本次实际读到的最后一条消息的 created_at**。
                 别传当前时间：分页只拿了前 N 条时按 now 推进会把没读到的那些一起标成
                 已读，之后再也不会提示，且没有任何机检抓得到。

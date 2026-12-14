@@ -83,10 +83,8 @@ class FakeRepo:
     async def list_briefings(self, status="pending", project_id=""):
         return [object()] * self._briefings
 
-    async def count_new_mentions_since(self, reader, project_id, since):
-        # 复刻生产的三条前置：缺 reader / 缺 project / 无水位一律 0。
-        # stub 比生产宽松会让"缺 reader 不触发"这条断言假性通过。
-        if not reader or not project_id or since is None:
+    async def count_new_inbox_mentions_since(self, reader, project_id, since, *, session_id=""):
+        if not (reader or session_id) or not project_id or since is None:
             return 0
         return self._mentions_since
 
@@ -444,7 +442,7 @@ async def test_new_mention_makes_it_actionable():
     got = await _compute(FakeRepo(mentions_since=2), reader="leader-cc")
     assert got["actionable"] is True
     assert got["new_mentions_since"] == 2
-    assert any("点名 leader-cc" in r for r in got["reasons"])
+    assert got["reasons"] == ["2 条信道点名（收件箱：leader-cc）"]
 
 
 @pytest.mark.asyncio
@@ -475,7 +473,7 @@ async def test_mention_signal_survives_repo_failure():
     """信号源炸了也不能让唤醒判据 500——降级为不唤醒，保守但安全。"""
 
     class Boom(FakeRepo):
-        async def count_new_mentions_since(self, reader, project_id, since):
+        async def count_new_inbox_mentions_since(self, reader, project_id, since, *, session_id=""):
             raise RuntimeError("db gone")
 
     got = await _compute(Boom(), reader="leader-cc")

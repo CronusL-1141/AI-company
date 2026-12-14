@@ -29,11 +29,21 @@ async def ledger(tmp_path):
 
 
 @pytest.fixture
-def claim_rules(ledger, monkeypatch):
+def unregistered_claim(ledger, monkeypatch):
     # A loaded runner can spend the 80 ms optional lookup budget between
     # awaits. Keep the data assertions separate from the timeout test below.
     monkeypatch.setattr(wake_push, "_HINT_QUERY_TIMEOUT_S", 2.0)
     return ledger
+
+
+@pytest.fixture
+async def claim_rules(unregistered_claim):
+    url, _ = unregistered_claim
+    identity = ChannelSessionIdentity(
+        session_id=THREAD, project_id=PROJECT, harness=HarnessId.CODEX, base_name="target",
+    )
+    assert await ChannelIdentityStore(url).create(identity) == "created"
+    return unregistered_claim
 
 
 async def _mention(url, *, channel="team:dev", project=PROJECT, thread=THREAD, window=WINDOW,
@@ -63,7 +73,7 @@ async def test_tool_hint_claims_only_new_unread_messages_and_keeps_pointer_pendi
     # When a tool finishes, its one hint uses the starting channel and counts messages.
     now = review.decided_at
     assert await store.claim_codex_hint(PROJECT, THREAD, now=now, window_id=WINDOW) == (
-        "team:dev", root[0].codex_wake_id, 2,
+        "team:dev", root[0].codex_wake_id, 2, "target", PROJECT,
     )
     assert await WakePushStore(url).claim_codex_hint(PROJECT, THREAD, now=now, window_id=WINDOW) is None
 
@@ -85,7 +95,7 @@ async def test_tool_hint_claims_only_new_unread_messages_and_keeps_pointer_pendi
     assert await store.reserve_codex([later]) == ([later.id], root[0].message_id)
     now += timedelta(minutes=10) - timedelta(seconds=1)
     assert await store.claim_codex_hint(PROJECT, THREAD, now=now, window_id=WINDOW) == (
-        "team:dev", root[0].codex_wake_id, 1,
+        "team:dev", root[0].codex_wake_id, 1, "target", PROJECT,
     )
     [saved], _ = await store.rows(message_id=later.message_id, limit=1)
     assert (saved.stage, saved.queue_item_id, saved.turn_at, saved.read_at, saved.body_sent) == (
@@ -106,7 +116,7 @@ async def test_tool_hint_retires_the_same_overdue_group_as_a_new_mention(claim_r
     replacement = replacement.model_copy(update={"decided_at": deadline, "reserved_at": deadline})
     assert await store.reserve_codex([replacement]) == ([replacement.id], None)
     assert await store.claim_codex_hint(PROJECT, THREAD, now=deadline, window_id=WINDOW) == (
-        replacement.channel, replacement.codex_wake_id, 1,
+        replacement.channel, replacement.codex_wake_id, 1, "target", PROJECT,
     )
     [old], _ = await store.rows(message_id=root.message_id, limit=1)
     assert old.turn_at is None and old.codex_hint_pending is True
@@ -122,7 +132,7 @@ async def test_tool_hint_honors_manual_ack_of_one_alias_without_losing_other_mes
     await repo.set_channel_cursor("alias", "team:dev", PROJECT, root[0].decided_at)
 
     result = await store.claim_codex_hint(PROJECT, THREAD, now=unread.decided_at, window_id=WINDOW)
-    assert result == ("team:dev", root[0].codex_wake_id, 1)
+    assert result == ("team:dev", root[0].codex_wake_id, 1, "target", PROJECT)
     assert await store.claim_codex_hint(PROJECT, THREAD, now=unread.decided_at, window_id=WINDOW) is None
     [ack, unread_alias], _ = await store.rows(message_id=root[0].message_id, limit=2)
     assert ack.channel_acknowledged and unread_alias.channel_acknowledged
@@ -135,18 +145,18 @@ async def test_new_alias_for_already_hinted_message_does_not_add_to_next_batch(c
     root, late_alias = await _mention(url, mentions=("target", "alias"))
     await store.reserve_codex([root])
     assert await store.claim_codex_hint(PROJECT, THREAD, now=root.decided_at, window_id=WINDOW) == (
-        "team:dev", root.codex_wake_id, 1,
+        "team:dev", root.codex_wake_id, 1, "target", PROJECT,
     )
     assert await store.reserve_codex([late_alias]) == ([late_alias.id], root.message_id)
     following, = await _mention(url, channel="team:review")
     await store.reserve_codex([following])
     assert await store.claim_codex_hint(PROJECT, THREAD, now=following.decided_at, window_id=WINDOW) == (
-        "team:dev", root.codex_wake_id, 1,
+        "team:dev", root.codex_wake_id, 1, "target", PROJECT,
     )
 
 
-async def test_tool_hint_resolves_project_in_the_ledger_query_and_requires_the_same_window(claim_rules):
-    url, store = claim_rules
+async def test_tool_hint_resolves_project_in_the_ledger_query_and_requires_the_same_window(unregistered_claim):
+    url, store = unregistered_claim
     root, = await _mention(url)
     sibling, = await _mention(url, project="other")
     next_window, = await _mention(url, window="replacement")
@@ -159,12 +169,14 @@ async def test_tool_hint_resolves_project_in_the_ledger_query_and_requires_the_s
     assert await store.claim_codex_hint(PROJECT, THREAD, now=now, window_id="replacement") is None
     assert await store.claim_codex_hint(None, THREAD, now=now, window_id=WINDOW) is None
 
+    # An explicit project still cannot produce an ACK instruction without a verified session.
+    assert await store.claim_codex_hint(PROJECT, THREAD, now=now, window_id=WINDOW) is None
     identity = ChannelSessionIdentity(
         session_id=THREAD, project_id=PROJECT, harness=HarnessId.CODEX, base_name="target",
     )
     assert await ChannelIdentityStore(url).create(identity) == "created"
     assert await store.claim_codex_hint(None, THREAD, now=now, window_id=WINDOW) == (
-        "team:dev", root.codex_wake_id, 1,
+        "team:dev", root.codex_wake_id, 1, "target", PROJECT,
     )
     assert await store.claim_codex_hint(None, THREAD, now=now, window_id=WINDOW) is None
     [saved], _ = await store.rows(message_id=next_window.message_id, limit=1)
@@ -216,9 +228,6 @@ async def test_concurrent_tool_hints_only_claim_once_even_after_restart(claim_ru
     url, store = claim_rules
     root = await _mention(url, mentions=("target", "alias"))
     await store.reserve_codex(root)
-    await ChannelIdentityStore(url).create(ChannelSessionIdentity(
-        session_id=THREAD, project_id=PROJECT, harness=HarnessId.CODEX, base_name="target",
-    ))
     await get_engine(url).dispose()
 
     # Deadline behavior has its own test. Here both contenders must reach SQLite
@@ -258,7 +267,7 @@ async def test_concurrent_tool_hints_only_claim_once_even_after_restart(claim_ru
 
     assert attempts == 2
     assert [task.result() for task in claims if task.result() is not None] == [
-        ("team:dev", root[0].codex_wake_id, 1),
+        ("team:dev", root[0].codex_wake_id, 1, "target", PROJECT),
     ]
     await get_engine(url).dispose()
     assert await WakePushStore(url).claim_codex_hint(
@@ -312,7 +321,7 @@ async def test_lock_timeout_keeps_hint_available_and_empty_query_never_takes_wri
             event.remove(sync_engine, "before_cursor_execute", observe_query)
 
     assert await store.claim_codex_hint(PROJECT, THREAD, now=root.decided_at, window_id=WINDOW) == (
-        "team:dev", root.codex_wake_id, 1,
+        "team:dev", root.codex_wake_id, 1, "target", PROJECT,
     )
 
 

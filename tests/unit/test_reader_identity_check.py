@@ -65,11 +65,7 @@ class TestEvaluate:
 
 
 class TestSharedNames:
-    """共享名表（channel_identity.SHARED_NAMES）与两侧注册面写死的 reader 必须一致。
-
-    未读提示与身份声明都按这张表认共享名：注册面换了名字而表没跟上，新名字会被当成
-    普通名字（谁都能声明它），旧名字的点名会对已声明会话只报数，却再没有会话按它取数。
-    """
+    """旧消息仍用 types.SHARED_NAMES 归属，两侧注册的 reader 必须与它一致。"""
 
     TABLE = {"leader-cc": "cc", "leader-codex": "codex"}
 

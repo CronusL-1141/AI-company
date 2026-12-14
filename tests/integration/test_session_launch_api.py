@@ -6,7 +6,7 @@ from uuid import UUID, uuid4
 
 import pytest
 
-from aiteam.api import launch_arrivals, settings_file
+from aiteam.api import channel_identity, launch_arrivals, settings_file
 from aiteam.api.session_launch import files, settings, windows
 from aiteam.clock import utc_now
 from aiteam.storage.channel_identities import ChannelIdentityStore
@@ -54,6 +54,17 @@ def registered(repo_and_client, tmp_path, windows_seen):
     run(repo.create_project(name="outer", root_path=str(tmp_path)))
     inner = run(repo.create_project(name="nested", root_path=str(project)))
     return inner.id, {"host": "codex", "cwd": str(cwd), "prompt": "-hello\n\n"}
+
+
+@pytest.fixture
+def claude_sender(repo_and_client, registered):
+    repo, _ = repo_and_client
+    project, _ = registered
+    identity = ChannelSessionIdentity(
+        project_id=project, harness=HarnessId.CLAUDE_CODE, session_id=str(uuid4()), base_name="cc-source-1234",
+    )
+    assert run(ChannelIdentityStore(repo.db_url).create(identity)) == "created"
+    return identity
 
 
 def test_settings_available_without_opening_a_window(integration_client, windows_seen):
@@ -104,7 +115,9 @@ def test_registered_subdirectory_with_new_account(repo_and_client, registered, t
     assert data["account_dir"] == str(account.resolve()) and data["session_id"] is None
     assert not list(account.iterdir())
     assert windows_seen[0][:2] == (data["id"], True)
-    assert windows_seen[0][2].startswith("[Launched via AI Team OS | from a local entry")
+    source_line = windows_seen[0][2].splitlines()[0]
+    assert source_line.startswith("[Launched via AI Team OS | from a local entry")
+    assert f" | task {task.id[:8]}]" in source_line
     assert windows_seen[0][2].endswith("\n" + body["prompt"])
     url = f"{LAUNCHES}/{data['id']}"
     assert client.get(url).json()["data"]["prompt"] == body["prompt"]
@@ -138,14 +151,12 @@ def test_agent_switch_keeps_local_entry_available(integration_client, registered
     assert client.get(LAUNCHES).json()["total"] == 1
 
 
-def test_claude_source_uses_base_name_and_preassigns_new_id(repo_and_client, registered, windows_seen):
-    repo, client = repo_and_client
-    project, body = registered
-    sender = str(uuid4())
-    identity = ChannelSessionIdentity(
-        project_id=project, harness=HarnessId.CLAUDE_CODE, session_id=sender, base_name="cc-source-1234",
-    )
-    run(ChannelIdentityStore(repo.db_url).create(identity))
+def test_claude_source_uses_default_name_and_preassigns_new_id(
+    integration_client, registered, windows_seen, claude_sender,
+):
+    client = integration_client
+    _, body = registered
+    sender = claude_sender.session_id
     response = client.post(LAUNCHES, json={**body, "host": "claude_code"}, headers={"X-CC-Session-Id": sender})
     row = response.json()["data"]
     assert row["source"] == "claude" and row["source_session_id"] == sender
@@ -155,6 +166,35 @@ def test_claude_source_uses_base_name_and_preassigns_new_id(repo_and_client, reg
     codex = client.post(LAUNCHES, json=body, headers={"X-Aiteam-Mcp-Session-Id": "connection"})
     data = codex.json()["data"]
     assert data["source"] == "codex" and data["source_session_id"] == ""
+
+
+def test_claude_source_uses_current_name_after_rename(repo_and_client, registered, windows_seen, claude_sender):
+    repo, client = repo_and_client
+    _, body = registered
+    sender = claude_sender.session_id
+    settings_file.update_config({"language_mode": "zh"})
+
+    # Given the launcher has declared a name and subsequently renamed.
+    renamed_at = utc_now()
+    for name, at in (("previous-launcher", renamed_at - timedelta(seconds=1)), ("current-launcher", renamed_at)):
+        call = channel_identity.declaration(claude_sender, {"name": name}, call_id=name)
+        assert run(channel_identity.settle(repo, claude_sender, call, at=at)) is not None
+
+    # When that session requests a launch, read the prompt and the saved launch.
+    response = client.post(LAUNCHES, json=body, headers={"X-CC-Session-Id": sender})
+    assert response.status_code == 200, response.text
+    launch_id = response.json()["data"]["id"]
+    saved = client.get(f"{LAUNCHES}/{launch_id}")
+    assert saved.status_code == 200, saved.text
+
+    # Then both show the current name, paired with the original host and session.
+    row = saved.json()["data"]
+    assert row["source_name"] == "current-launcher"
+    assert row["source"] == "claude" and row["source_session_id"] == sender
+    source_line = windows_seen[0][2].splitlines()[0]
+    assert "发起方 current-launcher（Claude Code 会话）｜" in source_line
+    assert "previous-launcher" not in source_line
+    assert "cc-source-1234" not in source_line
 
 
 def test_refusals_create_neither_files_nor_records(repo_and_client, registered, tmp_path, windows_seen):

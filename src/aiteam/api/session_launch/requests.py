@@ -84,7 +84,7 @@ async def resolve(
     row = SessionLaunch(
         host=body.host, cwd=cwd, project_id=project.id, prompt=body.prompt,
         where=body.where, account_dir=account, model=body.model, task_id=task_id,
-        source=source, source_name=identity.base_name if identity else "", source_session_id=from_session,
+        source=source, source_name=identity.name if identity else "", source_session_id=from_session,
         session_id=str(uuid4()) if body.host == "claude_code" else None,
     )
     language = await resolve_language(cwd=project.root_path, host="cc" if row.host == "claude_code" else "codex")

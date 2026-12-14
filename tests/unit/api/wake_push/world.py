@@ -53,9 +53,13 @@ class RecordingTransport:
 
 
 def mcp_answer(response: httpx.Response) -> dict:
-    """What an OS MCP tool returns for a REST answer (the shapes of aiteam.mcp._base._api_call)."""
+    """The MCP completion shape, including channel_send's structured rejection."""
     if response.is_success:
         return response.json()
+    if response.status_code == 400:
+        body = response.json()
+        if isinstance(body.get("rejected"), list):
+            return body
     return {"success": False, "error": f"HTTP {response.status_code}: {response.reason_phrase}",
             "detail": response.text}
 
@@ -93,11 +97,11 @@ class WakeWorld(Api):
     async def cc_session(self, session_id: str, *, alive: bool = True) -> str:
         self.register_cc(session_id, alive=alive)
         await self.cc("SessionStart", session_id, source="startup")
-        return (await self.identity(session_id)).base_name
+        return (await self.identity(session_id)).name
 
     async def codex_session(self, thread: str) -> str:
         await self.codex("SessionStart", thread, source="startup")
-        return (await self.identity(thread)).base_name
+        return (await self.identity(thread)).name
 
     # -- channel calls as the hosts make them -------------------------------------
 

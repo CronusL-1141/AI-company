@@ -22,7 +22,7 @@ Legs (all by default, or pick with --leg):
          sessions: records in two scratch config folders, neither of them the API's
          own, each with a real child process of this script as its pid and a socket
          this script listens on; their SessionStart goes through the hook route.
-         A Codex-side send through the channel route names a session's base name,
+         A Codex-side send through the channel route uses the session's current name,
          and the ledger row (read through the diagnostics endpoint) and the bytes on
          that session's socket must agree:
          1. written: the frame equals the local renderer's output in the language
@@ -32,9 +32,10 @@ Legs (all by default, or pick with --leg):
             a same-host send, peerProtocol 2 and a plain file get zero bytes;
          3. an 81-character channel name is accepted; a channel name ending in a
             newline is refused;
-         4. idle writes at 60s and 61s, busy writes, two names of one session,
+         4. idle writes at 60s and 61s, busy writes, renaming,
             and an undelivered gap establish when the watermark moves and what
-            the same prompt shows. Two channels give one accurate unread line;
+            the same prompt shows. One ACK advances both prior and current names.
+            Two channels give one accurate unread line;
          5. 48 simultaneous messages each get a frame and ledger row, and 48
             simultaneous prompts leave a monotonic watermark at the last message.
   b0-cc  The B0 probe (scripts/wake_push_accept.py) on a fake host, no API: the
@@ -48,12 +49,13 @@ Legs (all by default, or pick with --leg):
          finds a fake ``codex`` through the lookup's own variable (no real codex
          runs) and reads its language from the system locale it is given (zh).
          Codex threads start through the hook route; a Claude Code-side send names
-         a thread's base name, and the ledger row and the fake's recorded command
+         the thread's current name, and the ledger row and the fake's recorded command
          lines must agree:
          1. two messages on different channels for one thread in one project
             share one ``queue --thread <id> --message <unread pointer>`` and
             the second receipt names the first message. The matching mark
-            confirms turn intake for both and leaves the unread cursor alone;
+            confirms turn intake for both and leaves the unread cursor alone until
+            the reader acknowledges each channel;
          2. existing Orca standalone windows only queue when idle, in a long
             turn, or interrupted. Existing native entries stay in order and
             retain their values. Full message bodies stay in channel history;
@@ -112,7 +114,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 import psutil
-from smoke_wake_delivery import cc_delivery_cases, cursor_at, unread_in
+from smoke_wake_delivery import ack_channel, cc_delivery_cases, cursor_at, unread_in
 
 from aiteam.api.session_presence import codex_host_process
 from aiteam.api.wake_push.claude_code import frame_bytes
@@ -146,8 +148,10 @@ from aiteam.api import app, codex_tui_state, codex_vscode, codex_windows
 from aiteam.api.session_presence import codex_host_process
 from aiteam.api.routes import notices
 from aiteam.clock import parse_utc, utc_now
+from aiteam.storage.connection import default_db_path
 
 assert Path(app.__file__).resolve() == Path.cwd() / "src" / "aiteam" / "api" / "app.py"
+assert default_db_path().resolve() == (Path.home().parent / "data" / "aiteam.db").resolve()
 
 @asynccontextmanager
 async def no_account_monitor(*args):
@@ -202,6 +206,21 @@ def _seed_schema(source: Path, target: Path) -> int:
     return len(statements)
 
 
+def _isolated_env(scratch: Path) -> dict[str, str]:
+    """Both hosts derive their default config folders from this private HOME."""
+    data = scratch / "data"
+    return {
+        **{name: os.environ[name] for name in INHERITED if name in os.environ},
+        "HOME": str(scratch / "home"),
+        "AITEAM_DB_PATH": str(data / "aiteam.db"),
+        "AITEAM_API_URL": api_url_for(9),
+        DATA_DIR_ENV: str(data),
+        "ORCA_USER_DATA_PATH": str(scratch / "orca"),
+        "PYTHONPATH": str(ROOT / "src"),
+        CODEX_ENV: str(scratch / "no-codex"),
+    }
+
+
 class Api:
     """This tree's API in its own process group, on a temporary data directory."""
 
@@ -211,15 +230,13 @@ class Api:
         self.process: subprocess.Popen | None = None
 
     def start(self) -> None:
-        env = scrub_session_env({name: os.environ[name] for name in INHERITED if name in os.environ})
-        env.update({"HOME": str(self.workdir / "home"), DATA_DIR_ENV: str(self.workdir / "data"),
-                    "PYTHONPATH": str(ROOT / "src"), CODEX_ENV: str(self.workdir / "no-codex"),
-                    **self.extra_env})
+        env = scrub_session_env({**_isolated_env(self.workdir), **self.extra_env})
         log_path = self.workdir / "api.log"
         # Keep the port reserved from bind until uvicorn takes over the same socket.
         with socket.socket() as listener, log_path.open("ab") as log:
             listener.bind((API_HOST, 0))
             self.base = api_url_for(listener.getsockname()[1])
+            env["AITEAM_API_URL"] = self.base
             fd = listener.fileno()
             self.process = subprocess.Popen(
                 [sys.executable, "-c", API_BOOTSTRAP, str(fd), "--host", API_HOST], pass_fds=(fd,),
@@ -265,7 +282,7 @@ def _expect(condition: bool, what: str) -> None:
         raise SystemExit(1)
 
 
-def api_leg(api: Api) -> None:
+def api_leg(api: Api, cc_host: FakeCcHost) -> None:
     code, status = api.call("GET", "/api/settings/wake-push")
     _expect(code == 200, "GET /api/settings/wake-push answers")
     hosts = status["hosts"]
@@ -286,46 +303,47 @@ def api_leg(api: Api) -> None:
     _expect(status["hosts"]["claude-code"]["enabled"] is False, "the switch is still off after a restart")
     _expect(status["changes"][0]["host"] == "claude-code" and status["changes"][0]["enabled"] is False,
             "the change is listed")
-    api.call("PUT", "/api/settings/wake-push", {"cc_enabled": True})
-    live = {host for host, state in api.call("GET", "/api/settings/wake-push")[1]["hosts"].items() if state["live"]}
-
-    code, project = api.call("POST", "/api/projects", {"name": "wake-smoke", "root_path": str(api.workdir)})
-    _expect(code in (200, 201), "a project is created")
-    project_id = project["data"]["id"]
-    code, sent = api.call("POST", "/api/channels/team:wake-smoke/messages",
-                          {"sender": "smoke", "content": "hi", "mentions": ["leader-cc"], "project_id": project_id},
-                          headers={"X-Aiteam-Mcp-Session-Id": "smoke"})
-    _expect(code == 201, "a mention is stored through the channel route")
-    message_id = sent["data"]["id"]
-    rows: list = []
-    for _ in range(20):  # the push runs in the background
-        rows = api.call("GET", f"/api/channels/wake-deliveries?message_id={message_id}")[1]["data"]["rows"]
-        if rows or not live:
-            break
-        time.sleep(0.25)
-    if live:
-        _expect(len(rows) == 1, f"live {sorted(live)}: the mention has its ledger row ({rows[:1]})")
-    else:
-        _expect(rows == [], "no host is live: the mention leaves no ledger row")
+    project = Project(api, cc_host.cwd)
+    folder = cc_host.folder("diagnostics", "English")
+    session = cc_host.session(folder, "diagnostics", listen=False)
+    mention = project.start(session)
+    for enabled in (False, True):
+        code, status = api.call("PUT", "/api/settings/wake-push", {"cc_enabled": enabled})
+        _check(code == 200, f"PUT accepts Claude Code enabled={enabled}", (code, status))
+        status = api.call("GET", "/api/settings/wake-push")[1]
+        live = status["hosts"]["claude-code"]["live"]
+        code, sent = project.send_message("team:wake-smoke", mention, CODEX_SEND_HEADERS)
+        _check(code == 201, "a current name is stored through the channel route", (code, sent))
+        message_id = sent["data"]["id"]
+        if live:
+            rows = project.wake_rows(message_id)
+            _check([(row["target_session_id"], row["stage"], row["reason"]) for row in rows]
+                   == [(session.session_id, "skipped", "socket_invalid")],
+                   "a live host's socket refusal is found by message id", rows)
+        else:
+            code, page = api.call("GET", f"/api/channels/wake-deliveries?message_id={message_id}")
+            _check(code == 200 and page["data"]["rows"] == [],
+                   "a disabled or unavailable host leaves no ledger row", page)
     code, _ = api.call("GET", "/api/channels/wake-deliveries?limit=201")
     _expect(code == 422, "limit above the cap is refused")
 
 
 def run_api_leg(schema_from: Path | None) -> None:
-    workdir = Path(tempfile.mkdtemp(prefix="wake-push-smoke-"))
-    (workdir / "home").mkdir()
-    (workdir / "data").mkdir()
-    if schema_from is not None:
-        count = _seed_schema(schema_from, workdir / "data" / "aiteam.db")
-        print(f"seeded {count} schema statements (no rows)")
-    api = Api(workdir)
-    try:
-        api.start()
-        print("[api]")
-        api_leg(api)
-    finally:
-        api.stop()
-        shutil.rmtree(workdir, ignore_errors=True)
+    with tempfile.TemporaryDirectory(prefix="wake-push-smoke-", dir="/tmp") as scratch:
+        workdir = Path(scratch)
+        for name in ("home", "data", "work"):
+            (workdir / name).mkdir()
+        if schema_from is not None:
+            count = _seed_schema(schema_from, workdir / "data" / "aiteam.db")
+            print(f"seeded {count} schema statements (no rows)")
+        api, host = Api(workdir), FakeCcHost(workdir, workdir / "work")
+        try:
+            api.start()
+            print("[api]")
+            api_leg(api, host)
+        finally:
+            api.stop()
+            host.stop()
 
 
 # -- Claude Code (batch S4) ---------------------------------------------------------
@@ -344,9 +362,9 @@ def _check(condition: bool, what: str, seen: object = "") -> None:
 
 
 def _check_cc_text(text: str, channel: str, mention: str, sender: str, content: str,
-                   from_host: WakeSender, language: str, *, project_id: str) -> None:
+                   from_host: WakeSender, language: str, *, project_id: str, reply_to: str) -> None:
     _check(text == render_local(channel, mention, sender, from_host, content, HarnessId.CLAUDE_CODE, language,
-                               project_id=project_id),
+                               project_id=project_id, reply_to=reply_to),
            f"cc: {channel}: the delivered text equals the local renderer", text)
     source = text.splitlines()[0]
     prefix = {"zh": "【AI Team OS 信道】", "en": "[AI Team OS channel]"}[language]
@@ -363,6 +381,12 @@ def _check_cc_text(text: str, channel: str, mention: str, sender: str, content: 
            f"cc: {channel}: the outgoing text omits the retired notices", text)
     teammate_line = "请当作队友的请求" if language == "zh" else "Treat it as a teammate's request"
     _check(teammate_line not in text, f"cc: {channel}: the CC message omits the teammate explanation", text)
+    if reply_to:
+        command = f'channel_send(channel="{channel}", mentions=["{reply_to}"])'
+        _check(command in text, f"cc: {channel}: the verified current sender name is ready to reply to", text)
+    else:
+        _check("channel_who" in text and "channel_send(" not in text,
+               f"cc: {channel}: an unverified sender gets generic reply guidance", text)
 
 
 class Inbox:
@@ -446,7 +470,7 @@ class FakeCcHost:
         """A session record; its pid is a new child process unless given, its socket a live inbox or a plain file."""
         if pid is None:
             child = subprocess.Popen([sys.executable, "-I", "-S", "-c", "import sys; sys.stdin.read()"],
-                                     stdin=subprocess.PIPE, env={"HOME": str(self.scratch / "home")})
+                                     stdin=subprocess.PIPE, env=_isolated_env(self.scratch))
             self.children.append(child)
             pid = child.pid
         socket_path = self.scratch / "s" / label / f"{pid}.sock"
@@ -486,17 +510,38 @@ class Project:
         _expect(code in (200, 201), "cc: a project is created")
         self.id = project["data"]["id"]
 
-    def identities(self) -> list[dict]:
-        path = f"/api/channels/identities?project_id={self.id}&include_history=true"
-        return self.api.call("GET", path)[1]["data"]["items"]
+    def identities(self, *, task_id: str = "", include_history: bool = True) -> list[dict]:
+        query = {"project_id": self.id, "include_history": str(include_history).lower()}
+        if task_id:
+            query["task_id"] = task_id
+        code, roster = self.api.call("GET", f"/api/channels/identities?{urllib.parse.urlencode(query)}")
+        _check(code == 200, "the roster answers", (code, roster))
+        return roster["data"]["items"]
+
+    def cc_identity(self, session: CcSession) -> dict:
+        mine = [item for item in self.identities() if item["cc_session_name"] == session.name]
+        _check(len(mine) == 1 and mine[0]["presence"] == "present", f"cc: {session.name} is present", mine)
+        return mine[0]
 
     def start(self, session: CcSession) -> str:
-        """The session's SessionStart through the hook route; its base name, from the roster."""
+        """The session's SessionStart through the hook route; its current name, from the roster."""
         self.cc_event(session, "SessionStart", source="startup")
-        roster = self.identities()
-        mine = [item for item in roster if item["cc_session_name"] == session.name]
-        _check(len(mine) == 1 and mine[0]["presence"] == "present", f"cc: {session.name} is present", mine)
-        return mine[0]["base_name"]
+        return self.cc_identity(session)["name"]
+
+    def declare(self, session: CcSession, *, name: str, add_tasks: list[str] | None = None) -> None:
+        inputs: dict[str, str | list[str]] = {"name": name}
+        if add_tasks:
+            inputs["add_tasks"] = add_tasks
+        query = urllib.parse.urlencode({"project_id": self.id, **inputs}, doseq=True)
+        code, checked = self.api.call("GET", f"/api/channels/identity/check?{query}",
+                                      headers={"X-CC-Session-Id": session.session_id})
+        _check(code == 200 and checked["data"]["verdict"] == "pending",
+               f"cc: {name} passes declaration validation", (code, checked))
+        tool = {"tool_name": "mcp__ai-team-os__channel_identity", "tool_input": inputs,
+                "tool_use_id": str(uuid.uuid4())}
+        self.cc_event(session, "PreToolUse", **tool)
+        self.cc_event(session, "PostToolUse", **tool,
+                      tool_response=[{"type": "text", "text": json.dumps(checked)}])
 
     def cc_event(self, session: CcSession, event: str, **fields: object) -> None:
         transcript = session.folder / "projects" / "-work" / f"{session.session_id}.jsonl"
@@ -524,7 +569,7 @@ class Project:
         return notice
 
     def start_codex(self, thread: str, *, launch_source: str = "terminal", **fields: object) -> str:
-        """A Codex thread's SessionStart through the hook route and its new base name from the roster."""
+        """A Codex thread's SessionStart through the hook route and its current name from the roster."""
         before = self.codex_roster().keys()
         windows = self.api.workdir / "test-windows.json"
         records = json.loads(windows.read_text(encoding="utf-8"))
@@ -538,7 +583,7 @@ class Project:
 
     def codex_roster(self) -> dict[str, dict]:
         roster = self.identities()
-        return {item["base_name"]: item for item in roster if item["harness"] == "codex"}
+        return {item["name"]: item for item in roster if item["harness"] == "codex"}
 
     def codex_event(self, thread: str, event: str, **fields: object) -> None:
         observation = {"version": 1, "actor_id": thread, "root_session_id": thread, "parent_thread_id": None,
@@ -562,6 +607,19 @@ class Project:
             {"sender": sender, "content": content, "mentions": [mention] if isinstance(mention, str) else mention,
              "project_id": self.id}, headers=headers)
 
+    def reject_mentions(self, channel: str, rejected: dict[str, str], headers: dict[str, str], *,
+                        valid: str) -> dict[str, str]:
+        path = f"/api/channels/{channel}/messages"
+        code, before = self.api.call("GET", path)
+        _check(code == 200, f"{channel}: history is readable before rejection", (code, before))
+        code, sent = self.send_message(channel, [*rejected, valid], headers)
+        got = {item["mention"]: item["reason"] for item in sent.get("rejected", [])}
+        _check(code == 400 and got == rejected, f"{channel}: all invalid addresses are refused", (code, sent))
+        code, after = self.api.call("GET", path)
+        _check(code == 200 and after["data"] == before["data"],
+               f"{channel}: the entire send stays out of history", after)
+        return {item["mention"]: item["explain"] for item in sent["rejected"]}
+
     def wake_rows(self, message_id: str, *, count: int = 1) -> list[dict]:
         path = f"/api/channels/wake-deliveries?message_id={message_id}"
         deadline = time.monotonic() + SETTLE_SECONDS
@@ -577,9 +635,10 @@ def cc_leg(api: Api, host: FakeCcHost) -> None:
     english, chinese = host.folder("cc-a", "English"), host.folder("cc-b", "中文")
 
     def push(session: CcSession, channel: str, stage: str, reason: str, language: str, what: str,
-             headers: dict[str, str] = CODEX_SEND_HEADERS, *, content: str = SMOKE_BODY) -> None:
+             headers: dict[str, str] = CODEX_SEND_HEADERS, *, content: str = SMOKE_BODY,
+             sender: str = SMOKE_SENDER, reply_to: str = "") -> None:
         mention = project.start(session)
-        code, sent = project.send_message(channel, mention, headers, content=content)
+        code, sent = project.send_message(channel, mention, headers, content=content, sender=sender)
         rows = project.wake_rows(sent["data"]["id"]) if code == 201 else []
         got = [(row["target_session_id"], row["stage"], row["reason"]) for row in rows]
         expected_target = "" if reason == "same_harness" else session.session_id
@@ -595,7 +654,8 @@ def cc_leg(api: Api, host: FakeCcHost) -> None:
             _check(set(frame) == {"type", "message"} and set(frame["message"]) == {"content"}
                    and frame["type"] == "user", f"cc: {what}: the peer frame preserves its schema", frame)
             sender_host = WakeSender.CODEX if headers else WakeSender.UNKNOWN
-            _check_cc_text(text, channel, mention, SMOKE_SENDER, content, sender_host, language, project_id=project.id)
+            _check_cc_text(text, channel, mention, sender, content, sender_host, language,
+                           project_id=project.id, reply_to=reply_to)
             _check(received == frame_bytes(text), f"cc: {what}: socket bytes equal the frame encoder's output",
                    received)
             if not headers:
@@ -611,7 +671,12 @@ def cc_leg(api: Api, host: FakeCcHost) -> None:
          "en", "peerProtocol 2")
     push(host.session(english, "ancestor", pid=os.getpid()), "team:cc-ancestor", "written", "", "en",
          "the API's parent")
-    push(host.session(chinese, "api"), "team:cc-api", "written", "", "zh", "local API", headers={})
+    reply_session = host.session(english, "reply-sender")
+    project.start(reply_session)
+    reply_name = "smoke-reply-sender"
+    project.declare(reply_session, name=reply_name)
+    push(host.session(chinese, "api"), "team:cc-api", "written", "", "zh", "local API",
+         headers={}, sender=reply_name, reply_to=reply_name)
     push(host.session(english, "same"), "team:cc-same", "skipped", "same_harness", "en",
          "same host", headers=CC_SEND_HEADERS)
     push(host.session(english, "file", listen=False), "team:cc-file", "skipped", "socket_invalid", "en",
@@ -648,10 +713,7 @@ def run_cc_leg(schema_from: Path | None) -> None:
 def _run_accept(scratch: Path, command: list[str], env: dict[str, str] | None = None) -> subprocess.CompletedProcess:
     """A scripts/wake_push_accept.py command line, run outside this repository (from the scratch work
     folder) with the API's minimal environment on the scratch home and data folder, plus ``env``."""
-    full = scrub_session_env({name: os.environ[name] for name in INHERITED if name in os.environ})
-    full.update({"HOME": str(scratch / "home"), DATA_DIR_ENV: str(scratch / "data"), "PYTHONPATH": str(ROOT / "src"),
-                 CODEX_ENV: str(scratch / "no-codex")})
-    full.update(env or {})
+    full = {**_isolated_env(scratch), "CLAUDECODE": "1", **(env or {})}
     return subprocess.run(command, cwd=scratch / "work", env=full, capture_output=True, text=True, timeout=60)
 
 
@@ -879,6 +941,9 @@ def _check_codex_queue(calls: list[list[str]], thread: str, channel: str, mentio
            f"codex: {channel}: the queued text equals the local renderer", text)
     _check(f'channel_read(channel="{channel}", wake_id="{wake_id}"' in text and "未读" in text,
            f"codex: {channel}: the pointer links to unread messages with its wake UUID", text)
+    ack = f'channel_read_ack(channel=<channel>, reader="{mention}", project_id="{project_id}"'
+    _check("每个实际返回的频道只调用一次" in text and ack in text,
+           f"codex: {channel}: the pointer gives one ACK per channel with the current name", text)
     body_fragments = ("🧵", "尾") if content == LONG_BODY else content.splitlines()
     _check(all(fragment not in text for fragment in body_fragments),
            f"codex: {channel}: the message body stays out of native argv", text)
@@ -928,6 +993,11 @@ def _codex_pointer_turn(project: Project, thread: str, mention: str, messages: l
            == [(message["id"], message["content"]) for message in messages],
            "codex: following the pointer finds both original bodies across channels", (code, page))
     check_state("reading with the pointer", "turn_started", "delivered", turn_at)
+    for message in messages:
+        ack_channel(project, message, mention)
+        _check(cursor_at(project, message["channel"], mention) == parse_utc(message["created_at"]),
+               "codex: the ACK persists the channel's read cursor", message["channel"])
+    _check(unread_in(project, mention) == {}, "codex: one ACK per channel clears the session's inbox")
 
 
 def _codex_merged_mentions(project: Project, bin_dir: Path, pid: int) -> tuple[str, str, str]:
@@ -974,6 +1044,13 @@ def codex_leg(project: Project, bin_dir: Path, failing: str, pid: int) -> None:
     thread, mention, first_wake_id = _codex_merged_mentions(project, bin_dir, pid)
     for state in ("long-turn", "interrupted"):
         _codex_queue_only(project, bin_dir, pid, state)
+
+    owner = project.codex_roster()[mention]
+    _check(owner["tasks"] == [], "codex: the roster lists the current name and tasks", owner)
+    window_id = owner["codex_window"]["window_id"]
+    before = _codex_calls(bin_dir)
+    project.reject_mentions("team:codex-window-handle", {window_id: "window_handle"}, CC_SEND_HEADERS, valid=mention)
+    _check(_codex_calls(bin_dir) == before, "codex: the window handle refusal never runs the queue")
 
     before = len(_codex_calls(bin_dir))
     long_channel = "team:codex-long-message"
@@ -1083,8 +1160,9 @@ def _backdate_write(db: sqlite3.Connection, message_id: str, at: datetime) -> No
 @contextmanager
 def _codex_host(command: list[str]) -> Iterator[subprocess.Popen]:
     """Wait for the interpreter to run under its own process name before sending a hook."""
-    home = Path(command[0]).parent / "home"
-    with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, env={"HOME": str(home)}) as process:
+    scratch = Path(command[0]).parent
+    with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          env=_isolated_env(scratch)) as process:
         assert process.stdout is not None
         ready, _, _ = select.select([process.stdout], [], [], SETTLE_SECONDS)
         _check(bool(ready) and process.stdout.readline() == b"ready\n",

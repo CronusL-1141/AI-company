@@ -27,6 +27,8 @@ _OUTBOX_TRANSACTION_BUDGET = 0.1
 _UNREAD_HEADER = "X-Aiteam-Codex-Unread"
 # The installed hook is standard-library only. Keep in sync with aiteam.types.CHANNEL_NAME_PATTERN.
 _CHANNEL_NAME = re.compile(r"team:[a-zA-Z0-9_\-]+|project:[a-zA-Z0-9_\-]+|global")
+# Keep ACK arguments aligned with the API wake template's NAME_PATTERN.
+_ACK_ARGUMENT = re.compile(r"[A-Za-z0-9_\-]{1,64}")
 _MAX_UNREAD_COUNT = 2_147_483_647
 
 
@@ -110,9 +112,21 @@ def _unread_context(result: dict, payload: dict) -> str:
         or type(count) is not int or not 1 <= count <= _MAX_UNREAD_COUNT
     ):
         return ""
-    return (
+    read = (
         f'AI Team OS 有 {count} 条新的未读点名。可用 channel_read(channel="{channel}", '
         f'wake_id="{wake_id}", limit=200) 读取。'
+    )
+    if "reader" not in hint and "project_id" not in hint:
+        return read  # Older API versions only supplied the read pointer.
+    reader, project_id = hint.get("reader"), hint.get("project_id")
+    if not all(isinstance(arg, str) and _ACK_ARGUMENT.fullmatch(arg) for arg in (reader, project_id)):
+        return ""
+    return read + (
+        "若已读条数少于 total，保留起始频道和 wake_id，用累计已读条数作为 wake_offset 续读。读完所有页再确认。\n"
+        f'每个实际返回的频道只调用一次 channel_read_ack(channel=<channel>, reader="{reader}", '
+        f'project_id="{project_id}", last_read_at=<created_at>)。'
+        "last_read_at 填本频道实际读到的最后一条消息的 created_at。"
+        "先补读本项目、本频道收件箱里更早或同一时刻的未读。"
     )
 
 

@@ -34,6 +34,7 @@ from aiteam.types import (
     AttributionExclusion,
     ChannelClaimRejection,
     ChannelDeclaration,
+    ChannelDeclarationDetails,
     ChannelDeclarationState,
     ChannelMessage,
     ChannelReadCursor,
@@ -1240,10 +1241,8 @@ class ChannelReadCursorModel(OriginNodeMixin, Base):
 class ChannelSessionIdentityModel(Base):
     """One main session's channel identity in its project (aiteam.types.ChannelSessionIdentity).
 
-    Local to this machine (aiteam.sync.tables), like the two tables beside it. The
-    session's names are not here but in ``channel_session_names``, whose primary key
-    keeps every name of a project to one holder. Created whole by ``create_all``, so
-    nothing is registered in COLUMNS_TO_ENSURE; a column added later must be.
+    Names and task responsibilities live in separate tables, all local to this machine
+    (aiteam.sync.tables). The legacy task fields are retained for older versions.
     """
 
     __tablename__ = "channel_session_identities"
@@ -1263,8 +1262,11 @@ class ChannelSessionIdentityModel(Base):
     created_at: Mapped[datetime] = mapped_column(UtcDateTime, nullable=False, default=utc_now)
     updated_at: Mapped[datetime] = mapped_column(UtcDateTime, nullable=False, default=utc_now)
 
-    def to_pydantic(self, *, base_name: str, declared_name: str | None) -> ChannelSessionIdentity:
-        """Convert to Pydantic model, with the session's names read from the name table."""
+    def to_pydantic(
+        self, *, base_name: str, declared_name: str | None,
+        old_names: tuple[str, ...] = (), task_ids: tuple[str, ...] = (),
+    ) -> ChannelSessionIdentity:
+        """Convert with the names and active tasks read from their own tables."""
         return ChannelSessionIdentity(
             session_id=self.session_id,
             harness=HarnessId(self.harness),
@@ -1272,7 +1274,9 @@ class ChannelSessionIdentityModel(Base):
             cwd=self.cwd or "",
             base_name=base_name,
             declared_name=declared_name,
-            task_id=self.task_id,
+            old_names=old_names,
+            task_ids=task_ids,
+            task_id=task_ids[0] if task_ids else None,
             name_applied_at=self.name_applied_at,
             task_applied_at=self.task_applied_at,
             names_told_context=self.names_told_context,
@@ -1281,24 +1285,40 @@ class ChannelSessionIdentityModel(Base):
         )
 
 
-class ChannelSessionNameModel(Base):
-    """A channel name in use in a project, and the session holding it.
+_CHANNEL_CURRENT_NAME_KINDS = text("kind IN ('base', 'declared')")
+CHANNEL_CURRENT_NAME_INDEX = Index(
+    "uq_channel_names_current_session_kind", "session_id", "kind", unique=True,
+    sqlite_where=_CHANNEL_CURRENT_NAME_KINDS, postgresql_where=_CHANNEL_CURRENT_NAME_KINDS,
+)
 
-    Base and declared names share the primary key (project, name): whatever writes a
-    name, the database lets one holder have it. A session has one base name and at
-    most one declared name (``uq_channel_names_session_kind``). Local to this machine.
-    """
+
+class ChannelSessionNameModel(Base):
+    """A channel name's sole holder in a project, including names retained for unread mail."""
 
     __tablename__ = "channel_session_names"
-    __table_args__ = (
-        Index("uq_channel_names_session_kind", "session_id", "kind", unique=True),
-    )
+    __table_args__ = (CHANNEL_CURRENT_NAME_INDEX,)
 
     project_id: Mapped[str] = mapped_column(String(36), primary_key=True)
     name: Mapped[str] = mapped_column(String(64), primary_key=True)
     session_id: Mapped[str] = mapped_column(String(256), nullable=False)
-    kind: Mapped[str] = mapped_column(String(8), nullable=False)  # "base" / "declared"
+    kind: Mapped[str] = mapped_column(String(8), nullable=False)  # "base" / "declared" / "old"
     since: Mapped[datetime] = mapped_column(UtcDateTime, nullable=False, default=utc_now)
+
+
+class ChannelSessionTaskModel(Base):
+    """A session's latest declaration about a task, retained when it drops the task."""
+
+    __tablename__ = "channel_session_tasks"
+    __table_args__ = (
+        Index("ix_channel_session_tasks_project_task", "project_id", "task_id", "active"),
+    )
+
+    session_id: Mapped[str] = mapped_column(String(256), primary_key=True)
+    task_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    project_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    active: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    applied_at: Mapped[datetime] = mapped_column(UtcDateTime, nullable=False)
+    source: Mapped[str] = mapped_column(String(16), nullable=False)  # "declared" / "upgrade"
 
 
 class ChannelIdentityDeclarationModel(Base):
@@ -1324,6 +1344,9 @@ class ChannelIdentityDeclarationModel(Base):
     # Kept as given, up to aiteam.api.channel_identity.MAX_ARGUMENT_CHARS.
     want_name: Mapped[str | None] = mapped_column(String(1024), nullable=True)
     want_task: Mapped[str | None] = mapped_column(String(1024), nullable=True)
+    add_tasks: Mapped[list[str] | None] = mapped_column(JSON(none_as_null=True), nullable=True)
+    drop_tasks: Mapped[list[str] | None] = mapped_column(JSON(none_as_null=True), nullable=True)
+    details: Mapped[dict[str, Any] | None] = mapped_column(JSON(none_as_null=True), nullable=True)
     want_project: Mapped[str] = mapped_column(String(1024), nullable=False, default="")
     state: Mapped[str] = mapped_column(String(16), nullable=False)
     reason: Mapped[str] = mapped_column(String(32), nullable=False, default="")
@@ -1345,6 +1368,9 @@ class ChannelIdentityDeclarationModel(Base):
             call_id=self.call_id,
             want_name=self.want_name,
             want_task=self.want_task,
+            add_tasks=self.add_tasks,
+            drop_tasks=self.drop_tasks,
+            details=ChannelDeclarationDetails.model_validate(self.details) if self.details is not None else None,
             want_project=self.want_project or "",
             state=ChannelDeclarationState(self.state),
             reason=ChannelClaimRejection(self.reason) if self.reason else None,

@@ -9,6 +9,7 @@ import pytest
 
 from aiteam.clock import utc_now
 from aiteam.services.notices import ledger
+from aiteam.services.notices.detectors.channels import ChannelMentionDetector
 from aiteam.types import NoticeDelivery, NoticeStatus
 
 from .conftest import StubDetector, finding, request
@@ -39,16 +40,15 @@ async def test_per_session_shows_once_per_session_and_again_in_a_new_one(repo):
 
 
 async def test_once_is_across_sessions_of_the_host_and_never_crosses_hosts(repo):
-    stub = StubDetector("c", ["channel_mention"], [finding(
-        "channel_mention", "leader-cc:p:t1", sender="bob", channel="global", n=1, details="d")],
-        timing=("prompt",))
-    first = await _fetch(repo, [stub], event="UserPromptSubmit", reader="leader-cc", project_id="p")
+    await repo.create_channel_message("global", "bob", "ping", ["leader-cc"], project_id="p")
+    registry = [ChannelMentionDetector()]
+    first = await _fetch(repo, registry, event="UserPromptSubmit", reader="leader-cc", project_id="p")
     assert "bob" in first.user_text
-    await _report(repo, first, [stub])
-    assert (await _fetch(repo, [stub], event="UserPromptSubmit", session="s2", reader="leader-cc",
+    await _report(repo, first, registry)
+    assert (await _fetch(repo, registry, event="UserPromptSubmit", session="s2", reader="leader-cc",
                          project_id="p")).user_text == ""
-    # The stub named no host: the mention belongs to the host whose request found it.
-    assert (await repo.get_notice("channel_mention:leader-cc:p:t1")).host == "cc"
+    [notice], _ = await repo.list_notices(catalog_ids=["channel_mention"])
+    assert notice.host == "cc"
     codex = await _fetch(repo, [], event="UserPromptSubmit", session="x1", host="codex", reader="leader-codex",
                          project_id="p")
     assert "bob" not in codex.user_text and "bob" not in codex.model_text
@@ -292,7 +292,7 @@ def test_per_host_entries_are_the_host_specific_ones():
 
     assert {entry.id for entry in CATALOG.values() if entry.per_host} == {
         "release_available", "channel_mention", "host_version_mismatch", "feedback_intro",
-        "project_agents_behind", "channel_shared_mention", "wake_push_intro", "session_launch_intro",
+        "project_agents_behind", "wake_push_intro", "session_launch_intro",
     }
 
 

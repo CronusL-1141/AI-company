@@ -21,6 +21,9 @@ from unittest.mock import patch
 
 from testlib import make_team
 
+from aiteam.storage.channel_identities import ChannelIdentityStore
+from aiteam.types import ChannelSessionIdentity, HarnessId
+
 # ============================================================
 # 1. Event log + entity_id filtering + state_snapshot
 # ============================================================
@@ -190,9 +193,17 @@ class TestGuardrailsAPIIntegration:
 class TestChannelMentionIntegration:
     """Send messages with @mentions → query mentions endpoint → verify filtering."""
 
-    def test_send_and_query_mentions(self, integration_client):
+    def test_send_and_query_mentions(self, repo_and_client, tmp_path):
         """Send messages with @mentions → filter by agent name."""
-        client = integration_client
+        repo, client = repo_and_client
+        project = client.post("/api/projects", json={"name": "dev", "root_path": str(tmp_path)})
+        assert project.status_code == 201, project.text
+        project_id = project.json()["data"]["id"]
+        store = ChannelIdentityStore(repo.db_url)
+        for reader in ("backend-dev", "qa-engineer"):
+            identity = ChannelSessionIdentity(session_id=reader, harness=HarnessId.CLAUDE_CODE,
+                                              project_id=project_id, base_name=reader)
+            assert asyncio.get_event_loop().run_until_complete(store.create(identity)) == "created"
 
         # Send message with @mentions to team channel
         resp = client.post(
@@ -201,6 +212,7 @@ class TestChannelMentionIntegration:
                 "sender": "leader",
                 "content": "Hey @backend-dev please review the PR, and @qa-engineer run tests",
                 "mentions": ["@backend-dev", "@qa-engineer"],
+                "project_id": project_id,
             },
         )
         assert resp.status_code == 201
@@ -215,6 +227,7 @@ class TestChannelMentionIntegration:
                 "sender": "backend-dev",
                 "content": "@qa-engineer all tests should pass now",
                 "mentions": ["@qa-engineer"],
+                "project_id": project_id,
             },
         )
         assert resp.status_code == 201

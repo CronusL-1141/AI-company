@@ -1,6 +1,8 @@
 # 在项目中查看 Codex 窗口
 
-运行 `channel_who`，默认在 `data.items` 查看现在能点名的会话。Codex 的窗口信息和会话名在同一行，见 `codex_window`。需要查看历史身份和扩展字段时传 `include_history=true`。
+运行 `channel_who`，默认在 `data.items` 查看在场会话。点名用该行的 `name`，已确认的 Codex 窗口挂在 `codex_window` 下。每行的 `tasks` 列出正在负责的任务 ID 和标题。用 `channel_who(task_id=...)` 找任务负责人，在场的排在前面，离场的也列出。
+
+查询能识别当前 Claude Code 会话时，会带上标为 `is_you` 的本人行。传 `include_history=true` 查看历史会话和扩展字段，包括用于诊断的 `base_name`。自取名生效时，点名用当前的 `name`。
 
 `data.codex_windows` 汇总本项目可见的界面。例如 `total=3`、`unknown_threads=1` 表示三个窗口中还有一个未能确定收件人。传 `include_unknown_windows=true` 才展开未确认的窗口。总数在 `limit` 截断前计算。
 
@@ -10,7 +12,6 @@
 | --- | --- |
 | `window_id` | 本次终端进程或编辑器标签的编号。切换线程时沿用，重启后可能改变。只供显示 |
 | `thread_id` | 已确认的线程 UUID，无法确认时留空。若 `reason` 为 `dedicated-launch-root`，这里是专属启动会话的收件根线程 |
-| `base_name`、`declared_name` | 信道基础名与声明名。要点名时用会话名 |
 | `source`、`interface` | OS 启动记录和窗口标记能对上时，来源为 `os`。界面仍标出 Orca、终端或 VS Code |
 | `mode`、`codex_home` | 可证明的运行方式与 Codex 配置目录。共享队列所在目录不能代替账号目录 |
 | `cwd`、`cwd_kind` | 优先用当前线程目录 `thread` 匹配最具体的已登记项目。仅有启动目录、历史身份或工作区时分别标为 `launch`、`identity`、`workspace`。不使用后台服务的工作目录 |
@@ -29,11 +30,11 @@
 
 ## 看哪些点名还在等
 
-发送回执中，`unheld` 只说明地址有没有人持有。消息保存后，`wake_note` 和 `wake_skipped` 说明是否安排了唤醒。发信不会等待对方处理。将 `wake_lookup` 里的项目和消息编号传给 `channel_who` 查看结果。
+若有非法点名，整条消息未发出，`rejected` 提供逐项原因和改法。已保存消息的 `unheld` 说明收件会话离场、在场状态待定或同步节点无法核实远端名字。`wake_note` 和 `wake_skipped` 说明唤醒进度或跳过原因。将 `wake_lookup` 里的项目和消息编号传给 `channel_who` 复查。
 
 - `channel_who()` 每行给出该会话尚待确认的 Codex 唤醒组数 `pending_wakes` 和最早一组已等的秒数 `oldest_pending_seconds`。合并的点名只算一组。没有积压时两项都为 0。这两项和频道未读条数独立，默认不返回积压明细。
 - 从请求确认查询者身份且其有未确认投递时，`my_pending_wakes` 返回该发送会话的条数和最早一条的等待秒数。显示名称相同的发件人不会共享这份摘要。
-- `channel_who(include_wakes=true)` 的 `data.codex_wakes` 按等待先后列出本项目待确认的 Codex 本机投递。多个名字共用一次投递时只算一条。`age_seconds` 是等待秒数，`queue_item_id` 是可核实的原生条目编号，缺失时为空。
+- `channel_who(include_wakes=true)` 的 `data.codex_wakes` 按等待先后列出本项目待确认的 Codex 本机投递。合并到同一唤醒的点名只算一次。`age_seconds` 是等待秒数，`queue_item_id` 是可核实的原生条目编号，缺失时为空。
 - `channel_who(session_id="线程 UUID")` 只查一个线程的积压。`limit` 限制每页行数，`wake_offset` 跳过已经查看的记录。这两个筛选字段不改变窗口计数。
 - `channel_who(message_id="消息 UUID")` 包含这条消息已确认、跳过和失败的结果。`submitting` 表示正在提交，`queued` 表示已入队，`turn_started` 表示目标回合的提示 Hook 回传了这条输入的编号，无法证明模型已处理完毕。
 - `overdue` 表示入队 10 分钟后仍未收到逐条回执。长回合未结束、用户中断、窗口已关或 Hook 未更新都可能出现这一状态。按工具说明核对 `reason`，有操作建议时看 `next_step`。回执缺失时无法断言原生条目一定还在，避免直接重发。
@@ -46,7 +47,7 @@
 
 1. 在同一项目开两个窗口，读取花名册并记录窗口号、线程号、会话名和目录。两个窗口可以共享一个 daemon。
 2. 在其中一个窗口新建或恢复线程。再查询时，窗口号应保持稳定，线程与会话名应更新。若失去当前绑定证据，两项留空。
-3. 用已确认的会话名点名。检查接收方是否确实收到了消息，另一窗口不应收到。窗口编号不能作为收件地址。只有未确认的窗口时，向共享名点名会得到 `codex_window_unknown`，消息保留未读。
+3. 用已确认会话的当前名点名，检查只有目标窗口收到消息。只有未确认的窗口时，先等会话报到。把窗口编号当作点名会得到 `window_handle`，使用已停用的共享名会得到 `shared_name_retired`。
 4. 关闭一个窗口，再查询应只余一个。投递前会复核界面和实际持锁线程。已经进入宿主队列的消息无法通过关窗撤回。
 
 不要为验收改动日常账号的启动参数或向未参与的窗口发消息。可使用独立项目、临时 home 和无凭据的本机测试环境。

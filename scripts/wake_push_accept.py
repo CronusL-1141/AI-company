@@ -48,8 +48,10 @@ A Codex target's language is the Dashboard override, else the system's (Codex ha
 no language setting). B0 passes on the Codex side when the thread's session file
 (<Codex home>/sessions/.../rollout-*-<thread id>.jsonl) has, after the send time, a
 user message item containing the full template text and an assistant message item
-after it. The default probe contains a fixed local channel message. Use
-``--from-host lan`` to probe the LAN pointer with ``--unread`` as its count.
+after it. Both probes default to a fixed local channel message. Use
+``--mention`` to put the target's current channel name in that message. The probe
+has no API identity lookup, so the fixed sender label gets generic reply guidance.
+Use ``--from-host lan`` to probe the LAN pointer with ``--unread`` as its count.
 
 Safety: ``--send`` delivers once through the product's transport and nothing else:
 one frame, or one ``codex queue``; it never reads a key file or a token and sends no
@@ -124,7 +126,7 @@ def _push(args: argparse.Namespace, from_hosts: dict[str, WakeSender]) -> Push:
         return Push(channel=args.channel, unread=args.unread, from_host=from_host,
                     from_session="", source=WakeSource.LAN)
     return Push(channel=args.channel, unread=args.unread, from_host=from_host, from_session="",
-                source=WakeSource.CHANNEL, mention="b0-target", sender="wake-probe", content=PROBE_BODY)
+                source=WakeSource.CHANNEL, mention=args.mention, sender="wake-probe", content=PROBE_BODY)
 
 
 def _verdict_command(verdict: str, target_inputs: list[str], args: argparse.Namespace, language: str,
@@ -132,7 +134,8 @@ def _verdict_command(verdict: str, target_inputs: list[str], args: argparse.Name
     """The verdict for this send, runnable from any folder: every input repeated, so it renders the same text."""
     return shlex.join([
         sys.executable, str(Path(__file__).resolve()), verdict, *target_inputs, "--channel", args.channel,
-        "--unread", str(args.unread), "--from-host", args.from_host, "--language", language,
+        "--mention", args.mention, "--unread", str(args.unread), "--from-host", args.from_host,
+        "--language", language,
         "--since", sent_at.isoformat()])
 
 
@@ -410,6 +413,7 @@ def _add_codex_arguments(parser: argparse.ArgumentParser) -> None:
 
 def _add_template_arguments(parser: argparse.ArgumentParser, from_hosts: dict[str, WakeSender], default: str) -> None:
     parser.add_argument("--channel", default=DEFAULT_CHANNEL, help="channel named in the template")
+    parser.add_argument("--mention", default="b0-target", help="target name in a local channel message")
     parser.add_argument("--unread", type=int, default=1, help="count named in the LAN pointer")
     parser.add_argument("--from-host", choices=sorted(from_hosts), default=default,
                         help="sending side the template names (never the target's own host)")

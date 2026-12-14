@@ -56,6 +56,7 @@ async def test_long_turn_gets_a_single_pointer_without_confirming_the_queued_wak
     assert result["completion_recorded"] is True
     assert result["codex_unread_hint"] == {
         "wake_id": pointer.codex_wake_id, "channel": "team:first", "count": 2, "session_id": _THREAD, "turn_id": turn,
+        "reader": name, "project_id": wake.project_id,
     }
     # Then the next tool stays silent. Neither receipt nor read position advanced.
     assert "codex_unread_hint" not in await _post(wake, _completion(wake, turn))
@@ -84,20 +85,31 @@ async def test_without_a_tool_completion_no_hint_is_consumed(wake, monkeypatch):
 
 async def test_the_next_batch_reuses_the_pointer_and_only_new_mentions_are_counted(wake, monkeypatch):
     name = await _window(wake, monkeypatch)
-    await wake.send([name, "leader-codex"], channel="team:origin")
+    origin = await wake.send([name, f"@{name}"], channel="team:origin")
+    assert origin.status_code == 201, origin.text
     await wake.settled()
+    [(_, pointer)] = wake.transports[HarnessId.CODEX].delivered
     turn = str(uuid4())
     first = (await _post(wake, _completion(wake, turn)))["codex_unread_hint"]
-    assert first["count"] == 1
+    assert first == {
+        "wake_id": pointer.codex_wake_id,
+        "channel": "team:origin", "count": 1, "session_id": _THREAD, "turn_id": turn,
+        "reader": name, "project_id": wake.project_id,
+    }
     await wake.restart()
     assert "codex_unread_hint" not in await _post(wake, _completion(wake, turn))
-    await wake.send([name], channel="team:next")
+    new_name = "orca-reviewer"
+    await wake.declare(_THREAD, codex=True, name=new_name)
+    following = await wake.send([new_name], channel="team:next")
+    assert following.status_code == 201, following.text
     await wake.settled()
     latest = await _post(wake, _completion(wake, turn))
-    assert latest["codex_unread_hint"] == first
+    assert latest["codex_unread_hint"] == {**first, "reader": new_name}
     assert len(wake.transports[HarnessId.CODEX].delivered) == 1
     read = await wake.get("/api/channels/team:origin/messages", project_id=wake.project_id, wake_id=first["wake_id"])
-    assert [r["channel"] for r in read] == ["team:origin", "team:next"]
+    assert [(r["id"], r["wake_reader"]) for r in read] == [
+        (origin.json()["data"]["id"], name), (following.json()["data"]["id"], new_name),
+    ]
     for row in wake.rows():
         assert row["stage"] == "written" and row["turn_at"] is None and not row["body_sent"]
     # Only the actual root prompt can confirm this group.

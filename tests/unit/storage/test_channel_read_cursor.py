@@ -323,19 +323,6 @@ async def test_newer_lookalikes_cannot_crowd_out_a_real_match(file_repo, monkeyp
     assert [m.content for m in got] == ["真的找你"]
 
 
-async def test_new_mentions_since_also_resists_crowding(file_repo, monkeypatch):
-    repo, _ = file_repo
-    import aiteam.storage.repository as repo_mod
-
-    base = utc_now() - timedelta(minutes=5)
-    await _send(repo, sender="leader-codex", mentions=["leader-cc"], content="真的找你")
-    await _send(repo, sender="leader-codex", mentions=["leader-cc-2"], content="干扰1")
-    await _send(repo, sender="leader-codex", mentions=["leader-cc-3"], content="干扰2")
-
-    monkeypatch.setattr(repo_mod, "_MENTION_SCAN_CAP", 2)
-    assert await repo.count_new_mentions_since("leader-cc", PROJ, base) == 1
-
-
 async def test_malformed_mentions_rows_do_not_break_scanning(file_repo):
     """mentions 不是合法 JSON 数组的历史行不能让整个扫描炸掉。"""
     repo, db_file = file_repo

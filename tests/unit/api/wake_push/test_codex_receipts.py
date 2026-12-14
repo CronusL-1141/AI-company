@@ -33,8 +33,8 @@ async def _confirm(wake, thread, marker, event="UserPromptSubmit"):
     assert result.status_code == 200
 
 
-async def _legacy_body_message(wake, thread, mentions, *, channel="team:wake", queue_item_id=None):
-    """Persist a body delivery produced before the pointer transport was introduced."""
+async def _legacy_delivery(wake, thread, mentions, *, channel="team:wake", queue_item_id=None, pointer=False):
+    """Store a historical delivery, including aliases the send route no longer accepts."""
     message = await wake.repo.create_channel_message(
         channel, "peer", "fixture text", mentions=mentions, project_id=wake.project_id,
     )
@@ -44,7 +44,8 @@ async def _legacy_body_message(wake, thread, mentions, *, channel="team:wake", q
         assert await store.record(WakeDelivery(
             message_id=message.id, message_source="channel", project_id=wake.project_id,
             channel=channel, mention=name, target_harness=HarnessId.CODEX, target_session_id=thread,
-            stage=WakeStage.WRITTEN, body_sent=True, codex_wake_id=wake_id, queue_item_id=queue_item_id,
+            stage=WakeStage.WRITTEN, body_sent=not pointer, codex_wake_id=wake_id, queue_item_id=queue_item_id,
+            codex_route="queue_only" if pointer else "",
             decided_at=message.created_at, reserved_at=message.created_at, transport_at=message.created_at,
         ))
     return message, wake_id
@@ -76,8 +77,8 @@ async def test_only_the_tagged_input_confirms_its_own_delivery(wake):
     # then the first one remains pending and blocks the read cursor.
     thread = codex_thread("99fb")
     name = await wake.codex_session(thread)
-    _, first = await _legacy_body_message(wake, thread, [name])
-    _, second = await _legacy_body_message(wake, thread, [name])
+    _, first = await _legacy_delivery(wake, thread, [name])
+    _, second = await _legacy_delivery(wake, thread, [name])
     await _confirm(wake, codex_thread("fffa"), first)
     await _confirm(wake, thread, first, "Stop")
     await _confirm(wake, thread, second)
@@ -105,9 +106,9 @@ async def test_channel_ack_retires_only_the_read_prefix_of_the_target_backlog(wa
     name = await wake.codex_session(thread)
     item_id = str(uuid4())
     mentions = [name, "leader-codex"]
-    first, marker = await _legacy_body_message(wake, thread, mentions, queue_item_id=item_id)
-    second, _ = await _legacy_body_message(wake, thread, mentions)
-    other, _ = await _legacy_body_message(wake, thread, mentions, channel="team:other")
+    first, marker = await _legacy_delivery(wake, thread, mentions, queue_item_id=item_id)
+    second, _ = await _legacy_delivery(wake, thread, mentions)
+    other, _ = await _legacy_delivery(wake, thread, mentions, channel="team:other")
     at = utc_now() + timedelta(minutes=11)
     monkeypatch.setattr("aiteam.api.session_presence.utc_now", lambda: at)
     monkeypatch.setattr("aiteam.api.routes.channel_wake.utc_now", lambda: at)
@@ -163,11 +164,19 @@ async def test_sender_and_roster_distinguish_pending_from_overdue(wake, monkeypa
     # This case needs the inline response. Test its real deadline separately below.
     with monkeypatch.context() as inline:
         inline.setattr(channels, "_WAKE_RECEIPT_SECONDS", 3.0)
-        response = (await wake.send([name, "leader-codex"], channel="team:wake")).json()
+        sent = await wake.send([name], channel="team:wake")
+        assert sent.status_code == 201, sent.text
+        response = sent.json()
     message = response["data"]["id"]
     assert response["wake_lookup"] == {"message_id": message, "project_id": wake.project_id}
     assert response["codex_wakes"]["items"][0]["state"] in {"submitting", "queued"}
     await wake.settled()
+    await wake.declare(thread, codex=True, name="wake-reviewer")
+    following = await wake.send(["wake-reviewer"], channel="team:other")
+    assert following.status_code == 201, following.text
+    member = following.json()["data"]["id"]
+    await wake.settled()
+    assert len(transport.delivered) == 1
     before = await _inventory(wake)
     assert before["total"] == 1 and before["threshold_seconds"] == 600
     [pending] = before["items"]
@@ -182,19 +191,23 @@ async def test_sender_and_roster_distinguish_pending_from_overdue(wake, monkeypa
     assert late["state"] == "overdue" and late["age_seconds"] >= 660
     assert late["reason"] == "turn_unconfirmed" and late["next_step"]
     assert await _inventory(wake, session_id=codex_thread("aa11")) == {**backlog, "total": 0, "items": []}
-    rows = await wake.get("/api/channels/wake-deliveries", message_id=message)
-    assert len(rows["rows"]) == 2
-    assert all(r["codex_wake"]["state"] == "overdue" for r in rows["rows"])
     marker = await _marker(transport.delivered[0])
-    assert marker not in str(backlog) and marker not in str(rows)
+    assert marker not in str(backlog)
+    for message_id, reader in ((message, name), (member, "wake-reviewer")):
+        history = await wake.get("/api/channels/wake-deliveries", message_id=message_id)
+        [row] = history["rows"]
+        assert row["mention"] == reader and row["codex_wake"]["state"] == "overdue"
+        assert marker not in str(history)
     # The window and host are now gone. The historical receipt stays queryable.
     wake.windows.clear()
     assert (await _inventory(wake))["total"] == 0
     [closed] = (await _inventory(wake, message_id=message))["items"]
     assert closed["state"] == "window_closed" and closed["queue_item_id"] == item_id
     assert closed["turn_at"] is None and "未确认送达" in closed["notice"]
-    history = await wake.get("/api/channels/wake-deliveries", message_id=message)
-    assert all(r["codex_wake"]["state"] == "window_closed" for r in history["rows"])
+    for message_id in (message, member):
+        history = await wake.get("/api/channels/wake-deliveries", message_id=message_id)
+        [row] = history["rows"]
+        assert row["codex_wake"]["state"] == "window_closed"
     await _confirm(wake, thread, marker)
     assert (await _inventory(wake))["total"] == 0
     [seen] = (await _inventory(wake, message_id=message))["items"]
@@ -366,7 +379,7 @@ async def test_summary_needs_its_sender_and_positive_evidence_before_hiding_a_cl
     await wake.cc_session(alice)
     await wake.cc_session(bob)
     for sender in (alice, bob, bob):
-        await wake.send_as("cc", sender, [name, "leader-codex"], sender="common-name")
+        await wake.send_as("cc", sender, [name], sender="common-name")
     other_name = await wake.codex_session(codex_thread("bbde"))
     await wake.send_as("cc", bob, [other_name], sender="common-name")
 

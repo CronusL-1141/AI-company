@@ -1597,9 +1597,8 @@ class ChannelReadCursor(BaseModel):
 
     自然键是 (reader, channel, project_id)，故意不设 id。
 
-    reader 是**角色标识**（leader-cc / leader-codex），不是 session_id：会话是一次性的，
-    按 session_id 存水位会让每开一个新会话就把全部历史消息重算成未读。代价是同一
-    harness 的多个会话共享水位，语义为"这台机器上的该端已经看到了"。
+    reader 保存被点到的名字。会话可以一次查清多个名字，接手时每个名字沿用原水位。
+    旧的共享名和任务名也沿用各自的水位。
 
     两条硬语义，改动前先读：
     - **缺水位 == 从头算（epoch），且读路径绝不补写这一行**。行只由显式的推进调用插入。
@@ -1643,20 +1642,20 @@ class ChannelDeclarationState(enum.StrEnum):
     RELEASED = "released"  # on the former holder: its declared name passed on while it was gone
 
 
+# Retired addresses still used by the two installed hooks and by old mail.
+SHARED_NAMES: Mapping[str, HarnessId] = {
+    "leader-cc": HarnessId.CLAUDE_CODE,
+    "leader-codex": HarnessId.CODEX,
+}
+MAX_CHANNEL_TASKS = 20
+
+
 class ChannelSessionIdentity(BaseModel):
     """Who a main session is on the channels of its project (one row per session).
 
-    ``base_name`` is generated once and never changes or passes on. ``declared_name``
-    (one holder per project at a time) and ``task_id`` are what the session declared
-    with channel_identity; a task is mentioned as ``task-<first 8 characters of its id>``.
-    Both names live in the name table, where the database keeps each name to one
-    holder. The row says what a session is called and what it took on, never how far
-    anyone has read: read watermarks stay keyed by the mentioned name.
-
-    ``name_applied_at`` / ``task_applied_at``: when the latest declaration that set the
-    name / the task happened (event time); an older call never undoes a newer one.
-    ``names_told_context``: the context generation in which the model was last told
-    its names.
+    A declaration replaces the default address. Old names stay with the session
+    until another holder claims them. Task links have their own event times.
+    Read cursors stay on the original names across renames and transfers.
     """
 
     session_id: str
@@ -1665,6 +1664,8 @@ class ChannelSessionIdentity(BaseModel):
     cwd: str = ""
     base_name: str
     declared_name: str | None = None
+    old_names: tuple[str, ...] = ()
+    task_ids: tuple[str, ...] = ()
     task_id: str | None = None
     name_applied_at: datetime | None = None
     task_applied_at: datetime | None = None
@@ -1673,19 +1674,29 @@ class ChannelSessionIdentity(BaseModel):
     updated_at: datetime = Field(default_factory=utc_now)
 
     @property
-    def task_mention(self) -> str | None:
-        """How this session's task is mentioned on a channel, or None."""
-        return task_mention(self.task_id) if self.task_id else None
+    def name(self) -> str:
+        """The only address accepted for a new mention."""
+        return self.declared_name or self.base_name
 
     @property
-    def names(self) -> list[str]:
-        """Every name a mention can reach this session by: base, declared, task."""
-        return [name for name in (self.base_name, self.declared_name, self.task_mention) if name]
+    def inbox_names(self) -> tuple[str, ...]:
+        """All historical cursor keys currently read by this session, exactly once."""
+        names = (self.name, self.base_name, *self.old_names)
+        tasks = (task_mention(task_id) for task_id in self.task_ids)
+        shared = (name for name, harness in SHARED_NAMES.items() if harness == self.harness)
+        return tuple(dict.fromkeys(key for key in (*names, *tasks, *shared) if key))
 
-    @property
-    def answers_shared_name(self) -> bool:
-        """Mentions of its host's shared name are this session's: it declared neither a name nor a task."""
-        return not self.declared_name and not self.task_id
+
+class ChannelDeclarationDetails(BaseModel):
+    """Values at settlement, before a later rename or task change can supersede them."""
+
+    previous_name: str | None = None
+    new_name: str | None = None
+    takeover_from_old_name: bool = False
+    takeover_unread: int | None = None
+    added_task_ids: tuple[str, ...] = ()
+    dropped_task_ids: tuple[str, ...] = ()
+    task_count: int | None = None
 
 
 class ChannelDeclaration(BaseModel):
@@ -1703,6 +1714,9 @@ class ChannelDeclaration(BaseModel):
     call_id: str | None = None
     want_name: str | None = None
     want_task: str | None = None
+    add_tasks: list[str] | None = None
+    drop_tasks: list[str] | None = None
+    details: ChannelDeclarationDetails | None = None
     want_project: str = ""
     state: ChannelDeclarationState
     reason: ChannelClaimRejection | None = None
@@ -1727,7 +1741,7 @@ TASK_MENTION_ID_CHARS = 8
 
 
 def task_mention(task_id: str) -> str:
-    """The mention that names a task: ``task-`` and the first 8 characters of its id."""
+    """The historical inbox key for mail sent to this task before task mentions were retired."""
     return f"{TASK_MENTION_PREFIX}{task_id[:TASK_MENTION_ID_CHARS].lower()}"
 
 
@@ -1843,7 +1857,7 @@ class WakeReason(enum.StrEnum):
     UNKNOWN_SOURCE = "unknown_source"  # the LAN source could not identify the sender
     SAME_HARNESS = "same_harness"  # every holder runs on the sender's host
     NO_CANDIDATE = "no_candidate"  # no holder is present
-    AMBIGUOUS = "ambiguous"  # several present holders, and the conversation does not tell which
+    AMBIGUOUS = "ambiguous"  # historical multi-holder decision
     AWAITING_READ = "awaiting_read"  # pushed to that session on that channel, not read since
     ALREADY_READ = "already_read"  # nothing left unread for the mentioned name there
     FANOUT_CAP = "fanout_cap"  # the message reached its number of sessions
@@ -1878,7 +1892,7 @@ class WakeReason(enum.StrEnum):
 
 
 class WakeLevel(enum.StrEnum):
-    """How the target was told among the mentioned name's holders (design §4.7 step 4)."""
+    """Only SOLE is written for new mentions. Other levels describe historical deliveries."""
 
     SOLE = "sole"  # the only present holder
     CHANNEL = "channel"  # the latest sender on this channel among them
@@ -1948,9 +1962,8 @@ class WakeDelivery(BaseModel):
 class WakeBinding(BaseModel):
     """What a main session did on one channel of a project, for addressing and merging.
 
-    ``sent_at``: the creation time of its latest message there that a completed
-    channel_send was checked against (it took the conversation over); ``read_at``:
-    its latest completed read there (channel_read or channel_read_ack).
+    ``read_at`` is the latest completed read on that channel. The old sender
+    selection rule no longer runs, so ``sent_at`` is only read for old bindings.
     ``wait_until`` and ``wait_call_id`` retain historical values from channel_wait.
     """
 

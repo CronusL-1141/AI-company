@@ -99,7 +99,7 @@ async def test_list_filters_by_kind_and_group(db_url, folder_key):
         assert (await client.get("/api/notices?group=bogus")).status_code == 422
 
 
-MENTION_KEY = "channel_mention:leader-codex:p1:2026-10-28T08:08:27+00:00"
+MENTION_KEY = "channel_mention_legacy:leader-codex:p1:2026-10-28T08:08:27+00:00"
 
 
 UNTRUSTED_KEY = "codex_untrusted:1"

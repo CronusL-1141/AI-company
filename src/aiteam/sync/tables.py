@@ -114,6 +114,8 @@ LOCAL_TABLES: dict[str, str] = {
                                   "from this machine's processes, and read watermarks (shared) stay keyed by name",
     "channel_session_names": "which of this machine's sessions holds which channel name; holders are "
                              "judged by presence on this machine",
+    "channel_session_tasks": "task responsibilities declared by this machine's sessions, "
+                             "whose presence is judged here",
     "channel_identity_declarations": "channel_identity calls of this machine's sessions and their outcomes, "
                                      "kept for the sessions' own confirmations",
     "cc_session_config_dirs": "the Claude Code config folder each of this machine's sessions reported: "

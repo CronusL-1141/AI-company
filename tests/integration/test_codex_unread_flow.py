@@ -14,6 +14,11 @@ import httpx
 import pytest
 from jsonschema import Draft7Validator
 
+from aiteam.storage.channel_identities import ChannelIdentityStore
+from aiteam.storage.connection import close_db
+from aiteam.storage.repository import StorageRepository
+from aiteam.types import ChannelSessionIdentity, HarnessId
+
 ROOT = Path(__file__).resolve().parents[2]
 HOOK = ROOT / "plugin/harness/codex/hooks/channel_unread_codex.py"
 OUTPUT_SCHEMA = json.loads((ROOT / "tests/unit/hooks/codex_hook_output.schema.json").read_text())
@@ -110,9 +115,10 @@ asyncio.run(run())
     return json.loads(result.stdout.strip().splitlines()[-1])
 
 
-def test_notice_read_and_ack_preserve_project_and_reader_boundaries(live_core, tmp_path):
+async def test_notice_read_and_ack_preserve_project_and_reader_boundaries(live_core, tmp_path):
     client, env = live_core
-    reader = "leader-codex"
+    reader = "codex-unread-reader"
+    session = "codex-unread-e2e"
     channel = "team:codex-unread-e2e"
     roots = [tmp_path / "project-a", tmp_path / "project-b"]
     projects = []
@@ -132,11 +138,26 @@ def test_notice_read_and_ack_preserve_project_and_reader_boundaries(live_core, t
         response.raise_for_status()
         return response.json()["data"]
 
-    first = send(projects[0], reader, "first-local-message")
-    second = send(projects[0], "@" + reader, "latest-local-message")
-    send(projects[0], reader + "-other", "wrong-reader-message")
-    send(projects[1], reader, "wrong-project-message")
-    send(None, reader, "unscoped-message")
+    repo = StorageRepository(db_url=f"sqlite+aiosqlite:///{env['AITEAM_DB_PATH']}")
+    store = ChannelIdentityStore(repo.db_url)
+    try:
+        for project, session_id, name in (
+            (projects[0], session, reader),
+            (projects[0], "wrong-reader-session", f"{reader}-other"),
+            (projects[1], "wrong-project-session", reader),
+        ):
+            identity = ChannelSessionIdentity(session_id=session_id, harness=HarnessId.CODEX,
+                                              project_id=project, base_name=name)
+            assert await store.create(identity) == "created"
+
+        first = send(projects[0], reader, "first-local-message")
+        second = send(projects[0], "@" + reader, "latest-local-message")
+        send(projects[0], reader + "-other", "wrong-reader-message")
+        send(projects[1], reader, "wrong-project-message")
+        await repo.create_channel_message(channel=channel, sender="leader-cc",
+                                          content="unscoped-message", mentions=[reader])
+    finally:
+        await close_db()
 
     def unread(project):
         return _tool(env, "channel_unread", {"reader": reader, "project_id": project})["data"]["total"]
@@ -146,13 +167,13 @@ def test_notice_read_and_ack_preserve_project_and_reader_boundaries(live_core, t
     def run_hook(project=None, cwd=roots[0]):
         nonlocal turn
         turn += 1
-        args = [sys.executable, str(HOOK), reader]
+        args = [sys.executable, str(HOOK), "leader-codex"]
         if project is not None:
             args.append(project)
         # Native Codex UPS inputs require session_id; the ledger uses it for
         # durable delivery claims and the every-third-prompt model reminder.
         payload = {
-            "cwd": str(cwd), "session_id": "codex-unread-e2e", "turn_id": f"turn-{turn}",
+            "cwd": str(cwd), "session_id": session, "turn_id": f"turn-{turn}",
             "hook_event_name": "UserPromptSubmit", "model": "test-model",
             "permission_mode": "default", "prompt": "test", "transcript_path": None,
         }
@@ -184,7 +205,7 @@ def test_notice_read_and_ack_preserve_project_and_reader_boundaries(live_core, t
     assert f"channel_read_ack({arguments}, last_read_at=" in notice
     assert f"channel_read(channel={json.dumps(channel)})" in notice
     delivered = delivery_state()["deliveries"]
-    assert len(delivered) == 1 and delivered[0]["session_id"] == "codex-unread-e2e"
+    assert len(delivered) == 1 and delivered[0]["session_id"] == session
     assert delivered[0]["host"] == "codex"
     # The same latest mention is claimed once. The cwd-only invocation still
     # resolves the same project, reports prior stdout, and leaves its cursor alone.

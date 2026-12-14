@@ -39,12 +39,12 @@ def transports(monkeypatch, tmp_path):
 
 
 async def _threads(wake, homes: dict[str, str | None]) -> dict[str, str]:
-    """Start these threads through the hook route, each reporting its home (or none); their base names."""
+    """Start these threads through the hook route, each reporting its home (or none); their current names."""
     names = {}
     for thread, home in homes.items():
         dirs = {"codex_home_dir": home} if home else {}
         await wake.codex("SessionStart", thread, source="startup", **dirs)
-        names[thread] = (await wake.identity(thread)).base_name
+        names[thread] = (await wake.identity(thread)).name
     return names
 
 
@@ -179,19 +179,18 @@ async def test_a_missing_reported_directory_is_skipped_with_its_own_reason(wake)
     assert codex_status["reasons_24h"] == {"codex_home_invalid": 1}
 
 
-async def test_the_shared_name_does_not_redirect_to_another_threads_usable_home(wake):
-    await _threads(wake, {THREADS[0]: None, THREADS[1]: _folder(wake, "other thread home")})
+async def test_a_named_thread_without_a_home_is_not_redirected_to_the_latest_sender(wake):
+    names = await _threads(wake, {THREADS[0]: None, THREADS[1]: _folder(wake, "other thread home")})
     await wake.send_as("codex", THREADS[1], [])
-    await wake.send_as("codex", THREADS[0], [])  # This thread took over the conversation.
     sender = cc_session("3ca3")
     await wake.cc_session(sender)
 
-    await wake.send_as("cc", sender, ["leader-codex"])
+    await wake.send_as("cc", sender, [names[THREADS[0]]])
 
     assert recorded_calls(wake.tmp_path / "bin") == []
     [row] = wake.rows()
-    assert (row["target_session_id"], row["level"], row["stage"], row["reason"]) == (
-        THREADS[0], "channel", "skipped", "codex_home_unknown",
+    assert (row["target_session_id"], row["stage"], row["reason"]) == (
+        THREADS[0], "skipped", "codex_home_unknown",
     )
 
 
@@ -199,7 +198,7 @@ async def test_the_live_writer_supplies_the_missing_home_and_environment_overrid
     home = _folder(wake, "thread home")
     await wake.codex("SessionStart", THREADS[0], source="startup")
     wake.open_codex_window(THREADS[0], home=Path(home), sqlite_home=Path(_folder(wake, "thread state directory")))
-    name = (await wake.identity(THREADS[0])).base_name
+    name = (await wake.identity(THREADS[0])).name
 
     assert await _push_each(wake, {THREADS[0]: name}) == {THREADS[0]: home}
     [call] = recorded_calls(wake.tmp_path / "bin")

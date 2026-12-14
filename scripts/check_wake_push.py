@@ -46,7 +46,7 @@ Item 1 - one way in, one way out.
   the verified Codex backend client. The VS Code window reader only receives.
 Item 3 - what a push delivers comes from a renderer.
   The pointer renderer takes exactly five inputs and the local renderer takes
-  exactly nine. Only the local source's spec may reference the local renderer,
+  exactly ten. Only the local source's spec may reference the local renderer,
   and only the LAN spec may reference the pointer renderer. text_for() returns
   the renderer selected by the message source's spec.
   In the Claude Code transport the bytes reach the socket only through _write(): every
@@ -87,10 +87,10 @@ Item 6 - no background, no retry, bounded. The push code imports none of
   time limits among them (Claude Code 3 s, Codex 20 s), is defined exactly once
   as a module-level number literal within its cap, including the local body and
   inactivity limits.
-Item 7 - two named write sites. Only the explicit acknowledgement route and
-  the delivery advancement function reached from turn observation may call
-  set_channel_cursor(). Both sites and the call from observe_turn() are required.
-  The identity files and the rest of the push code may never name that method,
+Item 7 - two named write sites. Only the acknowledgement route may call
+  ack_inbox(). Only the delivery advancement function reached from turn observation
+  may call set_channel_cursor(). Both sites and the call from observe_turn() are required.
+  The identity files and the rest of the push code may never name either method,
   the cursor model, the cursor table or the acknowledgement route.
 Item 8 - the tool surface stays shut. Nothing under src/aiteam/mcp/ imports a
   push module or names the switch endpoint (settings/wake-push): an agent cannot
@@ -192,7 +192,7 @@ TEMPLATE_FUNCTION = "render"
 TEMPLATE_PARAMS = ("channel", "unread", "from_host", "number", "language")
 LOCAL_TEMPLATE_FUNCTION = "render_local"
 LOCAL_TEMPLATE_PARAMS = ("channel", "mention", "sender", "from_host", "content", "target_host", "language",
-                         "codex_wake_id", "project_id")
+                         "codex_wake_id", "project_id", "reply_to")
 TEXT_FUNCTION = "text_for"
 SPECS_FILE = PUSH_PACKAGE + "specs.py"
 SPECS_NAME = "SOURCE_SPECS"
@@ -234,7 +234,6 @@ PUSH_FORBIDDEN_IMPORTS = frozenset({"threading", "sched", "multiprocessing", "su
 PUSH_CAPS = {
     "WRITE_BUDGET_S": 3,  # Claude Code transport: connect plus write (design: 2)
     "QUEUE_TIMEOUT_SECONDS": 20,  # Codex transport: one codex queue (design: 15)
-    "TAKEOVER_WINDOW_HOURS": 24,  # how long a send keeps the conversation (design: 12)
     "FANOUT_CAP": 4,  # sessions one message pushes to
     "MERGE_MINUTES": 60,  # an unread push holds the next one this long (design: 30)
 }
@@ -253,6 +252,8 @@ SWITCH_ROUTE_TEXT = "settings/wake-push"
 IDENTITY_FILES = (
     "src/aiteam/storage/channel_identities.py",
     "src/aiteam/api/channel_identity.py",
+    "src/aiteam/api/channel_recipients.py",
+    "src/aiteam/services/notices/_identity_note_text.py",
     "src/aiteam/api/channel_identity_reads.py",
     "src/aiteam/api/channel_identity_observer.py",
     "src/aiteam/api/session_presence.py",
@@ -264,10 +265,10 @@ IDENTITY_FILES = (
 CODEX_ARGV = (None, "queue", "--thread", None, "--message", None)
 CODEX_FORBIDDEN_FLAGS = ("--resume", "--remote")
 CODEX_TIMEOUT = "QUEUE_TIMEOUT_SECONDS"
-CURSOR_WRITE = "set_channel_cursor"
 CURSOR_ACK_SITE = ("src/aiteam/api/routes/channels.py", "advance_channel_cursor")
 CURSOR_TURN_SITE = (PUSH_OBSERVER_FILE, "_advance_delivered_cursor")
-WATERMARK_WRITERS = frozenset({CURSOR_WRITE, "ChannelReadCursorModel"})
+CURSOR_SITES = {"ack_inbox": CURSOR_ACK_SITE, "set_channel_cursor": CURSOR_TURN_SITE}
+WATERMARK_WRITERS = frozenset({*CURSOR_SITES, "ChannelReadCursorModel"})
 WATERMARK_TEXTS = ("channel_read_cursors", "read-cursor")
 RAW_TEXT_SUFFIXES = (".sh", ".js", ".mjs", ".cjs", ".ts", ".tsx")
 CONTAINERS = (ast.List, ast.Tuple, ast.Set, ast.Dict, ast.Starred, ast.JoinedStr,
@@ -633,7 +634,7 @@ def _parse(path: str, problems: list[str], item: str) -> ast.Module | None:
 def _watermark_hits(path: str, tree: ast.Module, problems: list[str], why: str, *,
                     exempt: frozenset[int] = frozenset(), writer_only: bool = False) -> None:
     """Item 7: flag references to the read-watermark writer, table or route."""
-    prohibited = {CURSOR_WRITE} if writer_only else WATERMARK_WRITERS | set(WATERMARK_TEXTS)
+    prohibited = set(CURSOR_SITES) if writer_only else WATERMARK_WRITERS | set(WATERMARK_TEXTS)
     for node in ast.walk(tree):
         if id(node) in exempt:
             continue
@@ -668,14 +669,14 @@ def check_cursor_calls(index: FileIndex, problems: list[str], calls: Counter) ->
     """Item 7: count direct cursor writes and reserve the observer's write for turn handling."""
     exempt = set()
     for node in ast.walk(index.tree):
-        if not isinstance(node, ast.Call) or _called_name(node) != CURSOR_WRITE:
+        if not isinstance(node, ast.Call) or (writer := _called_name(node)) not in CURSOR_SITES:
             continue
         site = (index.path, index.scope_name(node))
-        if site in (CURSOR_ACK_SITE, CURSOR_TURN_SITE):
+        if site == CURSOR_SITES[writer]:
             calls[site] += 1
             exempt.add(id(node.func))
         else:
-            problems.append(f"{index.path}:{node.lineno}: {site[1]} 不在 {CURSOR_WRITE} 的登记调用点内")
+            problems.append(f"{index.path}:{node.lineno}: {site[1]} 不在 {writer} 的登记调用点内")
     push_file = _is_push_file(index.path)
     _watermark_hits(index.path, index.tree, problems,
                     "推送代码不写已读水位（回合观测的送达推进除外）" if push_file else "水位只从登记调用点推进",
@@ -901,6 +902,10 @@ def check_push_code(push: dict[str, FileIndex], problems: list[str], callers: Co
     deliveries: list[tuple[str, ast.Call]] = []
     for path, index in sorted(push.items()):
         for node in ast.walk(index.tree):
+            if ((isinstance(node, ast.Name) and node.id == "TAKEOVER_WINDOW_HOURS")
+                    or (isinstance(node, ast.Attribute)
+                        and node.attr in {"latest_sender", "recent_senders", "record_sent"})):
+                problems.append(f"{path}:{node.lineno}: 不许按最近发件人选择点名目标")
             for hit in _background_hits(node):
                 problems.append(f"{path}:{node.lineno}: 用了 {hit}；推送代码不起后台、不轮询、不重试")
             if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)

@@ -25,7 +25,7 @@ from datetime import datetime
 from typing import TYPE_CHECKING, Protocol
 
 if TYPE_CHECKING:
-    from aiteam.services.notices.detectors.channels import MentionReader
+    from aiteam.services.notices.detectors.channels import MentionInbox
     from aiteam.storage.repository import StorageRepository
 
 logger = logging.getLogger(__name__)
@@ -46,8 +46,7 @@ class DetectContext:
     facts: Mapping[str, object]
     now: datetime
     repo: StorageRepository
-    # The names whose mentions a prompt's session is told of (detectors.channels).
-    readers: tuple[MentionReader, ...] = ()
+    mention_inbox: MentionInbox | None = None
 
 
 @dataclass(frozen=True)

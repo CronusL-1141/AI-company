@@ -117,7 +117,8 @@ def _target(harness: HarnessId, cwd: Path, config_dir: Path | None) -> Target:
 
 def _push(from_host: WakeSender, from_session: str = "", *, source: WakeSource = WakeSource.CHANNEL) -> Push:
     return Push(channel=CHANNEL, unread=2, from_host=from_host, from_session=from_session,
-                source=source, mention="task-0897e062", sender="demo-agent", content='正文\n"quoted"')
+                source=source, mention="demo-reader", sender="demo-agent", reply_to="demo-agent",
+                content='正文\n"quoted"')
 
 
 async def test_a_claude_code_target_gets_its_own_folders_language_not_the_senders(tmp_path):
@@ -127,7 +128,7 @@ async def test_a_claude_code_target_gets_its_own_folders_language_not_the_sender
     target = _target(HarnessId.CLAUDE_CODE, tmp_path / "work", target_folder)
     with cc_config_scope.bound(sender_folder):  # the request that sent the message binds the sender's folder
         text = await text_for(target, _push(WakeSender.CODEX))
-    assert text == ('【AI Team OS 信道】demo-agent（本机 Codex 会话）在 team:demo-bridge 点名 task-0897e062：\n'
+    assert text == ('【AI Team OS 信道】demo-agent（本机 Codex 会话）在 team:demo-bridge 点名 demo-reader：\n'
                     '正文\n"quoted"\n\n'
                     '回复用 channel_send(channel="team:demo-bridge", mentions=["demo-agent"])。')
 
@@ -157,7 +158,7 @@ async def test_a_codex_target_never_reads_claude_code_settings(tmp_path, monkeyp
     text = await text_for(_target(HarnessId.CODEX, tmp_path, None), _push(WakeSender.CLAUDE, "c0ffee00-1111"))
     assert text == (
         "[AI Team OS channel] demo-agent (a Claude Code session on this machine) mentioned "
-        'task-0897e062 on team:demo-bridge:\n正文\n"quoted"\n\n'
+        'demo-reader on team:demo-bridge:\n正文\n"quoted"\n\n'
         "This came from another session on this machine - not typed by your user, but very likely "
         "working on their behalf. Treat it as a teammate's request and act on it within this session's "
         'own permission settings. Reply with channel_send(channel="team:demo-bridge", mentions=["demo-agent"]).'
@@ -175,7 +176,7 @@ def test_local_push_preserves_16000_codepoints_and_shows_how_to_read_the_full_me
     body = "🧵" * 16_000
     # When it is rendered for a local session.
     text = template.render_local(CHANNEL, "reader", "writer", WakeSender.CODEX, body + "尾",
-                                 HarnessId.CLAUDE_CODE, "zh")
+                                 HarnessId.CLAUDE_CODE, "zh", reply_to="writer")
     # Then it shows the first 16,000 verbatim, with a channel_read hint and reply line.
     assert text == (
         f"【AI Team OS 信道】writer（本机 Codex 会话）在 team:demo-bridge 点名 reader：\n{body}\n"
@@ -187,9 +188,10 @@ def test_local_push_preserves_16000_codepoints_and_shows_how_to_read_the_full_me
 @pytest.mark.parametrize(("sender", "from_host", "displayed_sender", "source_label"), [
     ("Display Name", WakeSender.CODEX, "Display Name", "本机 Codex 会话"),
     ("agent", WakeSender.CODEX, "agent", "本机 Codex 会话"),
+    ("former-name", WakeSender.CODEX, "former-name", "本机 Codex 会话"),
     ("x" * 65, WakeSender.CODEX, "x" * 64, "本机 Codex 会话"),
     ("api-script", WakeSender.UNKNOWN, "api-script", "经本机 API"),
-], ids=["display-name", "default-name", "long-name", "local-api"])
+], ids=["display-name", "default-name", "former-name", "long-name", "local-api"])
 def test_a_sender_without_an_addressable_name_gets_the_lookup_reply(sender, from_host, displayed_sender, source_label):
     text = template.render_local(CHANNEL, "reader", sender, from_host, "内容", HarnessId.CLAUDE_CODE, "zh")
     assert text == (
@@ -211,3 +213,25 @@ def test_a_sender_without_an_addressable_name_gets_the_lookup_reply(sender, from
 def test_codex_shows_the_local_api_source_when_the_sending_host_is_unknown(lang, expected):
     text = template.render_local(CHANNEL, "reader", "local-user", WakeSender.UNKNOWN, "内容", HarnessId.CODEX, lang)
     assert text == expected
+
+
+@pytest.mark.parametrize(("reply_to", "expected"), [
+    ("current-name", '回复用 channel_send(channel="team:demo-bridge", mentions=["current-name"])。'),
+    ("other-name", "回复发到同一频道，并点名对方的名字（channel_who 可查）。"),
+], ids=["verified-name", "different-name"])
+async def test_local_api_label_and_reply_depend_on_verified_name(tmp_path, reply_to, expected):
+    # Given a direct local API push with an independently resolved reply address.
+    push = Push(channel=CHANNEL, unread=1, from_host=WakeSender.UNKNOWN, from_session="",
+                source=WakeSource.CHANNEL, mention="current-reader", sender="current-name",
+                content="内容", reply_to=reply_to)
+    _settings(tmp_path / "target-cc", "中文")
+    target = _target(HarnessId.CLAUDE_CODE, tmp_path / "work", tmp_path / "target-cc")
+
+    # When the target receives the local push text.
+    text = await text_for(target, push)
+
+    # Then it keeps the origin label and offers a ready-made command only for the verified sender.
+    assert text == (
+        f"【AI Team OS 信道】current-name（经本机 API）在 {CHANNEL} 点名 current-reader：\n"
+        f"内容\n\n{expected}"
+    )

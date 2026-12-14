@@ -8,6 +8,7 @@ from datetime import timedelta
 
 import pytest
 
+from aiteam.api.routes import channels
 from aiteam.api.wake_push import entry, observer, template
 from aiteam.api.wake_push.entry import SOURCE_CHECKS, WakeOrigin, wake_on_message
 from aiteam.api.wake_push.transport import TransportResult
@@ -106,16 +107,41 @@ async def test_a_prompt_during_transport_completion_does_not_repeat_the_mention(
     assert cursor is not None and cursor.last_read_at == message.created_at
 
 
+async def test_rename_after_send_keeps_the_named_watermark_and_displays_the_current_name(wake, transports, monkeypatch):
+    cc = cc_session("3ca3")
+    old_name = await wake.cc_session(cc)
+    handoffs = []
+
+    def hold_handoff(*args):
+        handoffs.append(args)
+
+    monkeypatch.setattr(channels, "wake_on_message", hold_handoff)
+    transports[CC].result = TransportResult(WakeStage.WRITTEN, target_idle=True)
+    message_id = await wake.send_as("codex", codex_thread("aaaa"), [f"@{old_name}"])
+    await wake.declare(cc, name="cc-reviewer")
+    (handoff,) = handoffs
+    wake_on_message(*handoff)
+    await wake.settled()
+
+    ((target, push),) = transports[CC].delivered
+    assert target.session_id == cc and push.mention == "cc-reviewer"
+    (row,) = wake.rows()
+    assert (row["mention"], row["message_id"]) == (f"@{old_name}", message_id)
+    await wake.prompt(cc)
+    assert wake.outcome(f"@{old_name}")[:2] == ("delivered", "")
+    cursor = await wake.repo.get_channel_cursor(old_name, CHANNEL, wake.project_id)
+    assert cursor is not None and cursor.last_read_at == handoff[1].created_at
+    assert await wake.repo.get_channel_cursor("cc-reviewer", CHANNEL, wake.project_id) is None
+
+
 @pytest.mark.parametrize("result", [
     TransportResult(WakeStage.WRITTEN),
     TransportResult(WakeStage.FAILED, WakeReason.TIMEOUT, detail="no answer in 15 s"),
 ], ids=["written", "failed"])
-async def test_distinct_local_mentions_to_one_target_share_the_first_canonical_address(wake, transports, result):
+async def test_distinct_stored_mentions_to_one_target_share_the_transport(wake, transports, result):
     cc = cc_session("3ca3")
-    name = await wake.cc_session(cc)
-    task_id = await wake.task()
-    await wake.declare(cc, task_id=task_id)
-    task_name = f"task-{task_id[:8]}"
+    old_name = await wake.cc_session(cc)
+    await wake.declare(cc, name="cc-reviewer")
     preflights = []
 
     async def checked():
@@ -124,28 +150,22 @@ async def test_distinct_local_mentions_to_one_target_share_the_first_canonical_a
     transports[CC].before_deliver = checked
     transports[CC].result = result
 
-    response = await wake.client.post(f"/api/channels/{CHANNEL}/messages",
-                                      headers={"X-Aiteam-Mcp-Session-Id": "mcp-1"}, json={
-        "sender": "peer", "content": "first line\nsecond line",
-        "mentions": [f"@TASK-{task_id[:10].upper()}", name, task_name], "project_id": wake.project_id,
-    })
-    assert response.status_code == 201, response.text
-    await wake.settled()
+    # Historical data can mention both the default name and a declared name.
+    message = await _stored(wake, [f"@{old_name}", "cc-reviewer", old_name], content="first line\nsecond line")
+    await _handoff(wake, message, ORIGIN)
 
-    message_id = response.json()["data"]["id"]
     rows = wake.rows()
     assert [(row["mention"], row["message_id"], row["target_session_id"]) for row in rows] == [
-        (f"@{task_name}", message_id, cc), (name, message_id, cc),
+        (f"@{old_name}", message.id, cc), ("cc-reviewer", message.id, cc),
     ]
     assert {(row["stage"], row["reason"], row["detail"]) for row in rows} == {
         (result.stage, result.reason, result.detail),
     }
-    expected_body_sent = 1 if result.stage == WakeStage.WRITTEN else None
-    assert {row["body_sent"] for row in rows} == {expected_body_sent}
+    assert {row["body_sent"] for row in rows} == {1 if result.stage == WakeStage.WRITTEN else None}
     assert rows[0]["transport_at"] == rows[1]["transport_at"] is not None
     assert preflights == [cc]
     ((_, push),) = transports[CC].delivered
-    assert (push.mention, push.sender, push.content) == (task_name, "peer", "first line\nsecond line")
+    assert (push.mention, push.sender, push.content) == ("cc-reviewer", "peer", "first line\nsecond line")
 
 
 async def test_local_send_does_not_run_a_registered_source_check(wake, transports, monkeypatch):

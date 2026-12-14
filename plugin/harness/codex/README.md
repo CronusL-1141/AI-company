@@ -220,24 +220,24 @@ apply_update(repo_root, codex_home, interpreter=None, *, expected_preview,
 Hook 的完整副本和新 Python 子进程执行已验；宿主首次授信后的自动 Hook → API → Dashboard
 观测链尚需另行验收，不能由 MCP 成功推定。
 
-### 本次未读提示的准备与交付
+### 信道名字与未读提示
 
-本次按用户任务，在同一开发批次准备 `channel_unread_codex.py` 与新增注册，仓内参照清单和锁同步再生；
-这不改变两步发布纪律。用户交付依次进行：
+会话开口时会收到自己的当前信道名。用 `channel_identity(name="codex-review")` 改名，
+用 `name=""` 回到系统默认名。用 `channel_who` 找到收件会话的当前名字，发信显式填写
+自己的当前名字为 `sender`。查询自己整个收件箱用 `channel_unread(reader=...)`，参数传自己的当前名字。
 
-1. 先交付脚本，不改已有注册声明。
-2. 再于尾部追加 `UserPromptSubmit` 观察型 handler，3 秒超时，`additionalContextLimit=0`。
-   当前 Codex 运行面保留 8 条基础注册，追加后共 9 条；Claude 专属的 workflow reminder、
-   review link 和 meeting writeback 不进入 Codex 清单，避免跨宿主调用未适配入口。
+`UserPromptSubmit` 的 `channel_unread_codex.py` 注册参数仍使用宿主标识 `leader-codex`。
+服务端按 Hook 上报的会话识别收件箱。该参数也用于接续旧共享名的未读。
+需要绑定项目时，注册命令的第二个参数是实际项目 ID。已有注册随更新保留，信道改名无需重新授信。
 
-用户层只生成待审阅候选，由用户应用；不得用仓内参照清单覆写整份用户配置，不得重排其他注册。
-本目录的占位命令默认带 reader 参数 `leader-codex`。需要显式绑定项目时，候选命令使用
-`channel_unread_codex.py leader-codex <project_id>`，其中第二个 argv 是实际项目 ID，不是目录名。
-同级 worktree 无法按 cwd 解析项目时必须用此绑定；不能把解析失败当成零未读，也不能猜项目。
-候选中 reader/project_id 都是注册声明的一部分，用户须审阅新增项的最终绝对路径和参数后授信。
+收到开口提示时按提示读正文。收到同步 `PostToolUse` 的未读提醒时，用提示里的起始频道和
+`wake_id` 续读至全部取完。按消息实际所属的每个频道调用一次 `channel_read_ack`，
+沿用提醒里的会话名和项目 ID，时间取该频道实际读完的最后一条 `created_at`。
+先补读更早或同时刻的未读。工具完成提醒与原生队列各有自己的回执，信道 ACK 只确认已读。
 
-该脚本是在用户提交提示时运行的按需通知，不是空闲唤醒器，不启动定时器或后台守护进程。
-看到提示后按其中的项目与 reader 读取消息，再以实际已读消息时间显式 ACK；提示本身不移动水位。
+升级后，已运行的会话可继续使用旧工具说明中的 `task_id` 和 `reader`，下次开口会收到新版名字说明。
+旧 `task_id` 非空时追加一个任务，空串撤掉全部任务。回到上一版时，已存的水位仍生效，按消息原先
+点到的名字分别读和确认。再次升级后，回退期间发给任务名和共享名的消息仍可依原归属读完。
 
 ## 版本常量
 

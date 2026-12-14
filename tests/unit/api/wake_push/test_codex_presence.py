@@ -47,15 +47,18 @@ async def test_unspoken_window_is_addressable_in_its_registered_project_only(wak
     wake.open_codex_window(codex_thread("5555aaaabbbb"), home=wake.tmp_path, cwd=nested)
 
     # When the caller looks up and mentions the only window of this project.
-    [window] = await wake.roster(include_history=True)
-    assert window["presence"] == "present" and window["last_active_at"] is None
-    response = await wake.send([window["base_name"]])
+    [window] = await wake.roster()
+    assert window["presence"] == "present"
+    [historical] = await wake.roster(include_history=True)
+    assert historical["last_active_at"] is None
+    assert historical["base_name"] == window["name"]
+    response = await wake.send([window["name"]])
     await wake.settled()
 
     # Then it receives a single push and its name survives the first real hook.
     assert response.json()["unheld"] == []
     assert wake.delivered_to(HarnessId.CODEX) == [thread]
-    assert await wake.codex_session(thread) == window["base_name"]
+    assert await wake.codex_session(thread) == window["name"]
 
 
 def test_a_transient_command_shell_is_not_the_thread_host(monkeypatch):
@@ -75,8 +78,9 @@ def test_a_transient_command_shell_is_not_the_thread_host(monkeypatch):
 @pytest.mark.parametrize("condition", ["daemon", "probe-failed", "live-host-without-writer"])
 async def test_a_window_without_proof_is_not_pushed_or_reassigned(wake, monkeypatch, condition):
     thread = codex_thread("ef121212aaaa")
-    name = await wake.codex_session(thread)
+    await wake.codex_session(thread)
     await wake.declare(thread, codex=True, name="kept")
+    name = "kept"
     if condition == "daemon":
         wake.windows[thread] = (codex_windows.WindowTarget(
             thread, 11, 4.0, "daemon", None, wake.tmp_path, None, window_unambiguous=False,
@@ -105,8 +109,9 @@ async def test_a_window_without_proof_is_not_pushed_or_reassigned(wake, monkeypa
 @pytest.mark.parametrize("exited", [True, False], ids=["gone", "reused"])
 async def test_old_process_releases_the_name_and_no_longer_gets_pushes(wake, exited):
     thread = codex_thread("1234aaaabbbb")
-    name = await wake.codex_session(thread)
+    await wake.codex_session(thread)
     await wake.declare(thread, codex=True, name="reviewer")
+    name = "reviewer"
     leader, = await wake.repo.find_session_leaders(thread)
     start_marker = codex_windows.codex_process_start(psutil.Process())
     await wake.repo.update_agent(leader.id, codex_host_pid=2147483647 if exited else os.getpid(),
@@ -116,7 +121,10 @@ async def test_old_process_releases_the_name_and_no_longer_gets_pushes(wake, exi
     assert (await wake.roster(include_history=True))[0]["presence"] == "absent"
     reply = await wake.send([name])
     await wake.settled()
+    assert reply.status_code == 201, reply.text
     assert reply.json()["unheld"][0]["status"] == "holder_absent"
+    [message] = await wake.get("/api/channels/team:identity/messages")
+    assert message["mentions"] == [name]
     successor = cc_session("9999")
     await wake.cc_session(successor)
     await wake.send_as("cc", successor, [name])

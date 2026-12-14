@@ -10,7 +10,7 @@
 1. **有 subagent（busy）或 workflow run（running）在飞**：
    - 查 `GET /api/wake/actionable`（或 `task_list_project` / `agent_list`）确认有无可接力的产出。
    - 若确有活在飞但尚未武装事件 watcher，后台武装一个：
-     `bash scripts/os-watch.sh <session_id> <team_id> leader-cc`（必须用 run_in_background 起，不是 `&`）——第三参是 reader 角色标识（CC 侧固定 leader-cc，Codex 侧 leader-codex），缺了它信道里对端点名不会把你叫醒。
+     `bash scripts/os-watch.sh <session_id> <team_id> <你的当前信道名>`，用宿主的 `run_in_background` 启动。第三参传开口时告知你的当前名字，点名才会触发 watcher。
      watcher 良性信号自吸收、仅 actionable 才唤醒你；孤儿按 PPID 直接判定，12h 硬超时只作兜底；随会话消亡，不是常驻件。
    - 处理已完成 agent/run 的产出：接力下一步、归档 `task_memo_add`、更新任务状态。
 

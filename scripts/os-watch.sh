@@ -12,9 +12,8 @@
 #   - 良性信号自吸收（agent 还在跑/run 未终态 → 继续睡）
 #   - actionable（有 agent 收工/run 终态/新 memo/信道有人点名你）才退出，依赖
 #     harness"后台任务退出即重新调起模型"唤醒 Leader（batch0 实测机制存在）
-#   - reader 给了才把信道点名算作唤醒信号。它是角色标识（leader-cc / leader-codex），
-#     不是 session_id。这一项让"对端发消息时把你叫醒"成立——没有它，消息要躺到
-#     下次有人跟你说话才被看见（实测躺过半小时）
+#   - 等信道点名唤醒时，第三参 reader 传自己的会话名（channel_who 的 name）。
+#     服务端按该会话的收件箱统计轮询水位之后新到达的点名。
 #   - 项目：点名、memo、简报按项目统计。OS_WATCH_PROJECT 给了就用它，否则启动时按
 #     当前目录问 /api/context/resolve；都没有时服务端再按 team、session 找。仍找不到，
 #     响应带 warning：还有信号能守就打印一次 WARNING、此后每轮记 STATUS degraded；

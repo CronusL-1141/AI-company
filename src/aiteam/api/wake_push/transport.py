@@ -72,10 +72,11 @@ class Push:
     # only the template's display number is taken from it, never a decision.
     from_session: str
     source: WakeSource  # which caller handed the message over
-    mention: str = ""
+    mention: str = ""  # the recipient session's current name in local text
     sender: str = ""
     content: str = field(default="", repr=False)
     codex_wake_id: str | None = field(default=None, repr=False)
+    reply_to: str = ""  # current project name verified by the push entry
 
 
 @dataclass(frozen=True)

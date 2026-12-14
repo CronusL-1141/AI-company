@@ -63,7 +63,9 @@ from aiteam.services.usage_coverage import (
     classify_unattributed,
     is_in_flight,
 )
+from aiteam.storage import channel_inbox
 from aiteam.storage.cascade import delete_project_session_rows, project_team_ids
+from aiteam.storage.channel_inbox import channel_cursor_covers_mention
 from aiteam.storage.connection import begin_write, get_engine, get_session
 from aiteam.storage.connection import init_db as _init_db
 from aiteam.storage.models import (
@@ -335,9 +337,7 @@ def _holds_unharvested_transcript(agent: Any) -> bool:
 # Payload keys that carry an identity worth guarding.
 _IDENTITY_KEYS: tuple[str, ...] = ("session_id", "task_id", "agent_id", "team_id")
 
-# 未读扫描的取回上限。SQL 侧只能做超集粗筛（mentions 是 JSON 列），精确判定在 Python
-# 侧，所以要给取回量一个天花板。命中上限时如实回报 truncated，不静默截断——"没提示"
-# 与"提示少算了"在用户那里长得一模一样，只有如实上报才分得开。
+# 点名列表与未读摘要最多返回的消息条数。
 _MENTION_SCAN_CAP: int = 2000
 
 
@@ -379,17 +379,6 @@ def _mention_candidates(name: str) -> frozenset[str]:
     """
     stripped = mention_target(name)
     return frozenset({stripped, f"@{stripped}"})
-
-
-def channel_cursor_covers_mention(project_id, channel, mention, created_at):
-    """A read-only SQL predicate for the cursor of the name addressed by a message."""
-    cursor = ChannelReadCursorModel
-    return select(1).where(
-        cursor.project_id == project_id,
-        cursor.channel == channel,
-        or_(mention == cursor.reader, mention == "@" + cursor.reader),
-        cursor.last_read_at >= created_at,
-    ).correlate_except(cursor).exists()
 
 
 def _mention_sql_filter(name: str):
@@ -484,12 +473,6 @@ def _budget_guard(delivery: NoticeDelivery, *, at_exit: int, in_all: int):
 
     at_this_exit = given(or_(counted.event == exit_name, counted.event.startswith(f"{exit_name}:", autoescape=True)))
     return and_(at_this_exit < at_exit, given() < in_all)
-
-
-def _first_line(content: str, limit: int = 80) -> str:
-    """取正文首行做摘要：够勾起去读的欲望，又不至于让人读完就不去读原文。"""
-    line = (content or "").strip().splitlines()[0] if (content or "").strip() else ""
-    return line[:limit]
 
 
 def _reserved_identity(data: dict, entity_id: str | None) -> str | None:
@@ -2249,14 +2232,30 @@ class StorageRepository:
             return {r.cc_task_id: r.to_pydantic() for r in rows if r.cc_task_id}
 
     async def find_task_prefix_candidates(self, prefix: str) -> list[dict[str, str]]:
-        """Bounded, project-only ID/title lookup; never hydrate tasks or memo history."""
-        stmt = _id_prefix_candidates(TaskModel, prefix, TaskModel.title)
+        """Return ID/title candidates for a task prefix, or one exact match for a full UUID."""
+        if is_full_uuid(prefix):
+            stmt = select(TaskModel.id, TaskModel.title).where(TaskModel.id == prefix.lower())
+        else:
+            stmt = _id_prefix_candidates(TaskModel, prefix, TaskModel.title)
         if not self._project_scope:
             raise ValueError("任务短 ID 需要明确的项目上下文")
         async with get_session(self._db_url) as session:
             stmt = stmt.where(TaskModel.project_id == self._project_scope)
             rows = (await session.execute(stmt)).all()
             return [{"id": row.id, "title": row.title} for row in rows]
+
+    async def active_task_titles(self, project_id: str, task_ids: Collection[str]) -> dict[str, str]:
+        """Read only the titles of assigned tasks still visible in this project."""
+        if not task_ids:
+            return {}
+        # Legacy cancelled rows may exist even though TaskStatus has no corresponding member.
+        stmt = select(TaskModel.id, TaskModel.title).where(
+            TaskModel.project_id == project_id,
+            TaskModel.id.in_(task_ids),
+            TaskModel.status.not_in((TaskStatus.COMPLETED.value, "cancelled")),
+        )
+        async with get_session(self._db_url) as session:
+            return {row.id: row.title for row in (await session.execute(stmt)).all()}
 
     async def get_task(self, task_id: str, *, include_memos: bool = True) -> Task | None:
         """Get a task by ID.
@@ -5741,112 +5740,43 @@ class StorageRepository:
             # that was committing as the ACK arrived. A turn already holds it.
             if session.get_bind().dialect.name == "sqlite":
                 await begin_write(session)
-            stmt = select(ChannelReadCursorModel).where(
-                ChannelReadCursorModel.reader == reader,
-                ChannelReadCursorModel.channel == channel,
-                ChannelReadCursorModel.project_id == project_id,
-            )
-            row = (await session.execute(stmt)).scalar_one_or_none()
-            if row is None:
-                row = ChannelReadCursorModel(
-                    reader=reader,
-                    channel=channel,
-                    project_id=project_id,
-                    last_read_at=last_read_at,
-                )
-                session.add(row)
-                return row.to_pydantic(), True
-            if ensure_utc(last_read_at) <= ensure_utc(row.last_read_at):
-                return row.to_pydantic(), False
-            row.last_read_at = last_read_at
-            return row.to_pydantic(), True
-
-    async def count_new_mentions_since(
-        self, reader: str, project_id: str, since: datetime | None
-    ) -> int:
-        """since 之后**新到达**的、点名 reader 的消息数——不看已读水位。
-
-        唤醒判据专用，与 count_channel_unread 的语义刻意不同：那个算"当前未读"，
-        用在这里会把自己变成死循环——读了但尚未 ack（或决定不 ack）的消息会让每一轮
-        轮询都判定 actionable，于是每 8 秒唤醒一次，永不停歇。
-
-        "新到达"配合调用方滚动水位才是对的：同一条消息只触发一次唤醒。这与 memo
-        信号（_memo_count）用的是同一套语义。
-
-        since 为空时返回 0：刚武装 watcher 的那一刻不应因历史消息立即触发。
-        """
-        if not reader or not project_id or since is None:
-            return 0
-        candidates = _mention_candidates(reader)
-        async with get_session(self._db_url) as session:
-            stmt = (
-                select(ChannelMessageModel)
-                .where(
-                    ChannelMessageModel.project_id == project_id,
-                    ChannelMessageModel.created_at > since,
-                    _mention_sql_filter(reader),
-                )
-                .order_by(ChannelMessageModel.created_at.desc())
-                .limit(_MENTION_SCAN_CAP)
-            )
-            rows = (await session.execute(stmt)).scalars().all()
-        return sum(1 for r in rows if _mentions_hit(r.mentions, candidates))
+            return await channel_inbox.advance_name_cursor(session, reader, channel, project_id, last_read_at)
 
     async def count_channel_unread(
         self, reader: str, project_id: str
     ) -> tuple[list[dict[str, Any]], bool]:
-        """统计 reader 在 project 下每个频道的未读，返回 (逐频道明细, 是否被截断)。
-
-        未读 = mentions 整值命中 reader AND project_id 相符 AND created_at > 该频道水位。
-        缺水位按 epoch 算（即全部算未读），且**本方法绝不写库**——读路径补水位会把
-        "第一次查看"变成"已读全部"，正好埋掉这个功能要暴露的存量消息。
-
-        频道集合由数据本身决定（本方法即枚举），不需要额外的"列频道"接口。
-        """
-        candidates = _mention_candidates(reader)
+        """Return unread summaries for one addressed name and whether any were omitted."""
         async with get_session(self._db_url) as session:
-            stmt = (
-                select(ChannelMessageModel)
-                .where(
-                    ChannelMessageModel.project_id == project_id,
-                    _mention_sql_filter(reader),
-                )
-                .order_by(ChannelMessageModel.created_at.desc())
-                .limit(_MENTION_SCAN_CAP)
+            return await channel_inbox.count_unread_for_names(
+                session, project_id, (reader,), limit=_MENTION_SCAN_CAP,
             )
-            rows = list((await session.execute(stmt)).scalars().all())
 
-            cur_stmt = select(ChannelReadCursorModel).where(
-                ChannelReadCursorModel.reader == reader,
-                ChannelReadCursorModel.project_id == project_id,
+    async def count_inbox_unread(
+        self, reader: str, project_id: str, *, session_id: str = "",
+    ) -> tuple[list[dict[str, Any]], bool, str]:
+        """Read channel summaries, truncation, and the reader name from one inbox snapshot."""
+        async with get_session(self._db_url) as session:
+            return await channel_inbox.count_unread(
+                session, reader, project_id, session_id=session_id, limit=_MENTION_SCAN_CAP,
             )
-            cursors = {
-                c.channel: ensure_utc(c.last_read_at)
-                for c in (await session.execute(cur_stmt)).scalars().all()
-            }
 
-        truncated = len(rows) >= _MENTION_SCAN_CAP
-        per_channel: dict[str, dict[str, Any]] = {}
-        for row in rows:
-            if not _mentions_hit(row.mentions, candidates):
-                continue
-            created = ensure_utc(row.created_at)
-            cursor = cursors.get(row.channel)
-            if cursor is not None and created <= cursor:
-                continue
-            slot = per_channel.setdefault(
-                row.channel,
-                {
-                    "channel": row.channel,
-                    "count": 0,
-                    "latest_sender": row.sender,
-                    "latest_excerpt": _first_line(row.content),
-                    "latest_at": created,
-                },
+    async def ack_inbox(
+        self, reader: str, channel: str, project_id: str, last_read_at: datetime, *, session_id: str = "",
+    ) -> tuple[ChannelReadCursor, bool, tuple[str, ...]]:
+        """Advance eligible cursors and return the receipt, whether any moved, and the inbox names."""
+        async with get_session(self._db_url) as session:
+            return await channel_inbox.acknowledge(
+                session, reader, channel, project_id, last_read_at, session_id=session_id,
             )
-            slot["count"] += 1
-            # rows 已按 created_at 降序，首个落到某频道的即该频道最新一条
-        return sorted(per_channel.values(), key=lambda s: s["latest_at"], reverse=True), truncated
+
+    async def count_new_inbox_mentions_since(
+        self, reader: str, project_id: str, since: datetime | None, *, session_id: str = "",
+    ) -> int:
+        """Count distinct inbox arrivals after the watcher's time boundary, even when already read."""
+        if since is None:
+            return 0
+        async with get_session(self._db_url) as session:
+            return await channel_inbox.count_arrivals(session, reader, project_id, since, session_id=session_id)
 
     # ── Reports ────────────────────────────────────────────────
 

@@ -18,8 +18,12 @@ from typing import Any
 import pytest
 from jsonschema import Draft7Validator
 
+from aiteam.api.channel_identity import shared_name_of
+from aiteam.storage.channel_identities import ChannelIdentityStore
+from aiteam.storage.connection import close_db
+from aiteam.types import ChannelSessionIdentity, HarnessId
+
 ROOT = Path(__file__).resolve().parents[2]
-READER = "combined-reader"
 OUTPUT_SCHEMA = json.loads((ROOT / "tests/unit/hooks/codex_hook_output.schema.json").read_text())
 SCRIPTS = {
     "cc": ROOT / "src/aiteam/hooks/channel_unread.py",
@@ -129,15 +133,15 @@ def _isolated_api(
 
 
 def _hook_context(
-    adapter: str, project_id: str, directory: Path, environment: dict[str, str],
+    adapter: str, identity: ChannelSessionIdentity, directory: Path, environment: dict[str, str],
 ) -> str:
     # Both native hosts supply session_id; both exits use durable notice claims.
-    payload = {"cwd": str(directory), "session_id": f"combined-session-{adapter}"}
+    payload = {"cwd": str(directory), "session_id": identity.session_id}
     if adapter == "codex":
         payload.update(hook_event_name="UserPromptSubmit", turn_id="combined-turn", model="test-model",
                        permission_mode="default", prompt="test", transcript_path=None)
     result = subprocess.run(
-        [sys.executable, str(SCRIPTS[adapter]), READER, project_id],
+        [sys.executable, str(SCRIPTS[adapter]), shared_name_of(identity.harness), identity.project_id],
         input=json.dumps(payload), text=True, capture_output=True,
         timeout=5, cwd=directory, env={
             **environment,
@@ -163,8 +167,29 @@ def _hook_context(
     return output["additionalContext"]
 
 
+async def _register_project_recipients(database: str, owner: str, other: str) -> dict[str, ChannelSessionIdentity]:
+    recipients = {
+        adapter: ChannelSessionIdentity(
+            session_id=f"combined-session-{adapter}", harness=harness,
+            project_id=owner, base_name=f"combined-reader-{adapter}",
+        )
+        for adapter, harness in (("cc", HarnessId.CLAUDE_CODE), ("codex", HarnessId.CODEX))
+    }
+    store = ChannelIdentityStore(f"sqlite+aiosqlite:///{database}")
+    try:
+        for identity in recipients.values():
+            assert await store.create(identity) == "created"
+            other_identity = identity.model_copy(update={
+                "session_id": f"{identity.session_id}-other", "project_id": other,
+            })
+            assert await store.create(other_identity) == "created"
+    finally:
+        await close_db()
+    return recipients
+
+
 @pytest.mark.skipif(os.name != "posix", reason="POSIX inherited socket and signal fixture")
-def test_project_events_and_unread_hooks_share_correlated_api_lifecycle(tmp_path, monkeypatch):
+async def test_project_events_and_unread_hooks_share_correlated_api_lifecycle(tmp_path, monkeypatch):
     from aiteam.diagnostics import flush_diagnostics
     from aiteam.mcp import _base
 
@@ -221,47 +246,52 @@ def test_project_events_and_unread_hooks_share_correlated_api_lifecycle(tmp_path
         excluded = call("GET", f"/api/events?project_id={other}&entity_id={tasks['owner']}")
         assert excluded["data"] == [] and excluded["total"] == 0
 
+        recipients = await _register_project_recipients(environment["AITEAM_DB_PATH"], owner, other)
+        mentions = [identity.name for identity in recipients.values()]
         channel = "team:" + "daily-review-" * 8
         sender = 'Editor "Alpha"'
         content = f'Task "{tasks["owner"]}": notes\\daily.txt.'
         message = call("POST", f"/api/channels/{channel}/messages", {
-            "sender": sender, "content": content, "mentions": [READER], "project_id": owner,
+            "sender": sender, "content": content, "mentions": mentions, "project_id": owner,
         })["data"]
         call("POST", f"/api/channels/{channel}/messages", {
             "sender": "Other editor", "content": "Other project notes.",
-            "mentions": [READER], "project_id": other,
+            "mentions": mentions, "project_id": other,
         })
-        unread_path = f"/api/channels/unread?reader={READER}&project_id={owner}"
-        unread = call("GET", unread_path)["data"]
-        assert unread["total"] == 1 and unread["truncated"] is False
-        assert unread["channels"][0]["channel"] == channel
-        assert unread["channels"][0]["latest_sender"] == sender
-        assert unread["channels"][0]["latest_excerpt"] == content
 
-        binding = {"channel": channel, "reader": READER, "project_id": owner}
-        for adapter in SCRIPTS:
-            context = _hook_context(adapter, owner, tmp_path, environment)
+        def unread_path(reader, project=owner):
+            return f"/api/channels/unread?reader={reader}&project_id={project}"
+
+        for adapter, identity in recipients.items():
+            unread = call("GET", unread_path(identity.name))["data"]
+            assert unread["total"] == 1 and unread["truncated"] is False
+            assert unread["channels"][0]["channel"] == channel
+            assert unread["channels"][0]["latest_sender"] == sender
+            assert unread["channels"][0]["latest_excerpt"] == content
+            context = _hook_context(adapter, identity, tmp_path, environment)
             assert json.dumps(sender) in context
             assert json.dumps(content) in context
             assert "Other project notes." not in context
             assert f"channel_read(channel={json.dumps(channel)})" in context
+            binding = {"channel": channel, "reader": identity.name, "project_id": owner}
             arguments = ", ".join(f"{key}={json.dumps(value)}" for key, value in binding.items())
             assert context.count(f"channel_read_ack({arguments}, last_read_at=") == 1
-            assert _hook_context(adapter, owner, tmp_path, environment) == ""
+            assert _hook_context(adapter, identity, tmp_path, environment) == ""
 
         # A hook notification is not an ACK; read the persisted message before advancing.
-        assert call("GET", unread_path)["data"]["total"] == 1
         messages = call("GET", f"/api/channels/{channel}/messages")["data"]
         received = next(item for item in messages if item["id"] == message["id"])
         assert received["project_id"] == owner and received["content"] == content
-        ack = {"reader": READER, "project_id": owner, "last_read_at": received["created_at"]}
         cursor_path = f"/api/channels/{channel}/read-cursor"
-        assert call("POST", cursor_path, ack)["data"]["advanced"] is True
-        assert call("POST", cursor_path, ack)["data"]["advanced"] is False
-        assert call("GET", unread_path)["data"]["total"] == 0
-        assert call("GET", f"/api/channels/unread?reader={READER}&project_id={other}")["data"]["total"] == 1
-        for adapter in SCRIPTS:
-            assert _hook_context(adapter, owner, tmp_path, environment) == ""
+        for adapter, identity in recipients.items():
+            reader = identity.name
+            assert call("GET", unread_path(reader))["data"]["total"] == 1
+            ack = {"reader": reader, "project_id": owner, "last_read_at": received["created_at"]}
+            assert call("POST", cursor_path, ack)["data"]["advanced"] is True
+            assert call("POST", cursor_path, ack)["data"]["advanced"] is False
+            assert call("GET", unread_path(reader))["data"]["total"] == 0
+            assert call("GET", unread_path(reader, other))["data"]["total"] == 1
+            assert _hook_context(adapter, identity, tmp_path, environment) == ""
 
     assert flush_diagnostics(timeout=2)
     records = [

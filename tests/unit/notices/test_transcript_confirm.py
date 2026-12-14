@@ -185,10 +185,10 @@ async def _prompt_with(repo, path, emitted, registry, now):
 async def test_lost_lines_are_given_again_even_when_the_prompt_budget_is_spent(repo, isolated_home):
     """Giving a row again takes no budget (design §17.6): both lines the compaction lost come back."""
     now = utc_now()
-    prompt_items = StubDetector("p", ["decisions_pending", "api_version_stale", "channel_mention"], [
+    prompt_items = StubDetector("p", ["decisions_pending", "api_version_stale"], [
         finding("decisions_pending", "d1", n=1, title="t"),
         finding("api_version_stale", "1:2", old="v1", ver="v2"),
-        finding("channel_mention", "r:p:t", sender="s", channel="c", n=1, details="d"),
+        finding("api_version_stale", "3:4", old="v3", ver="v4"),
     ], timing=("prompt",))
     start_items = StubDetector("s", ["installed_copy_stale", "release_available"], [
         finding("installed_copy_stale", "cc:aaaa", n=3),
@@ -201,6 +201,7 @@ async def test_lost_lines_are_given_again_even_when_the_prompt_budget_is_spent(r
     for index in (1, 2):  # the prompt budget (3) goes to the three prompt items
         response = await _prompt_with(repo, path, emitted, [prompt_items], now + timedelta(seconds=index))
         emitted = response.delivery_ids
+    assert len(await repo.list_notice_deliveries(session_id="s1")) == 3
     compact = await ledger.pending(repo, request(source="compact", emitted=emitted), registry=[start_items],
                                    now=now + timedelta(seconds=30))
     assert len(compact.delivery_ids) == 2

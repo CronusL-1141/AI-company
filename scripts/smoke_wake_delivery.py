@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import sqlite3
-import uuid
 from collections import Counter
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -13,6 +12,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from threading import Barrier
 from typing import TYPE_CHECKING, TypeVar
+from urllib.parse import urlencode
 
 from aiteam.clock import parse_utc
 
@@ -40,10 +40,26 @@ def cursor_at(project: Project, channel: str, mention: str) -> datetime | None:
     return parse_utc(row[0]) if row else None
 
 
-def unread_in(project: Project, mention: str) -> dict[str, int]:
-    code, result = project.api.call("GET", f"/api/channels/unread?reader={mention}&project_id={project.id}")
-    assert code == 200, (code, result)
+def _reader(mention: str, session_id: str) -> tuple[dict[str, str], dict[str, str]]:
+    fields = {"reader": mention} if mention else {}
+    headers = {"X-CC-Session-Id": session_id} if session_id else {}
+    return fields, headers
+
+
+def unread_in(project: Project, mention: str = "", *, session_id: str = "") -> dict[str, int]:
+    fields, headers = _reader(mention, session_id)
+    query = urlencode({"project_id": project.id, **fields})
+    code, result = project.api.call("GET", f"/api/channels/unread?{query}", headers=headers)
+    assert code == 200 and not result["data"]["truncated"], (code, result)
     return {item["channel"]: item["count"] for item in result["data"]["channels"]}
+
+
+def ack_channel(project: Project, message: dict, mention: str = "", *, session_id: str = "") -> None:
+    fields, headers = _reader(mention, session_id)
+    code, result = project.api.call("POST", f'/api/channels/{message["channel"]}/read-cursor', {
+        "project_id": project.id, "last_read_at": message["created_at"], **fields,
+    }, headers=headers)
+    assert code == 200 and result["data"]["advanced"], (code, result)
 
 
 def expect_no_notice(notice: dict, channel: str) -> None:
@@ -81,30 +97,64 @@ def _turn_window(project: Project, host: FakeCcHost, folder: Path, headers: dict
         print(f"ok   cc delivery: {status} target after {delay}s is {expected} with matching unread state")
 
 
-def _alias_delivery(project: Project, host: FakeCcHost, folder: Path, headers: dict[str, str]) -> None:
-    session = host.session(folder, "alias")
-    base, alias = project.start(session), "smoke-alias"
-    tool = {"tool_name": "mcp__ai-team-os__channel_identity", "tool_input": {"name": alias},
-            "tool_use_id": str(uuid.uuid4())}
-    project.cc_event(session, "PreToolUse", **tool)
-    project.cc_event(session, "PostToolUse", **tool, tool_response=[{"type": "text", "text": "{}"}])
+def _renamed_delivery(project: Project, host: FakeCcHost, folder: Path,
+                      push_headers: dict[str, str], skip_headers: dict[str, str]) -> None:
+    session = host.session(folder, "rename")
+    default, name = project.start(session), "smoke-review"
+    channel = "team:rename"
+    first = _stored(project, channel, default, skip_headers)
+    (first_row,) = project.wake_rows(first["id"])
+    assert first_row["stage"] == "skipped" and first_row["reason"] == "same_harness", first_row
 
-    channel = "team:alias"
-    message = _stored(project, channel, [alias, base], headers)
-    rows = project.wake_rows(message["id"], count=2)
-    assert Counter((row["mention"], row["stage"], row["target_session_id"]) for row in rows) == Counter(
-        [(base, "written", session.session_id), (alias, "written", session.session_id)],
-    ), rows
+    tasks = []
+    for title in ("Smoke review", "Smoke follow-up"):
+        code, reply = project.api.call("POST", f"/api/projects/{project.id}/tasks", {"title": title})
+        assert code == 201, (code, reply)
+        tasks.append({"id": reply["data"]["id"], "title": title})
+    project.declare(session, name=name, add_tasks=[task["id"] for task in tasks])
+    row = project.cc_identity(session)
+    assert row["name"] == name and row["base_name"] == default, row
+    for task in tasks:
+        (owner,) = project.identities(task_id=task["id"], include_history=False)
+        assert owner["name"] == name and "base_name" not in owner, owner
+        assert {item["id"]: item["title"] for item in owner["tasks"]} == {
+            item["id"]: item["title"] for item in tasks
+        }, owner
+
+    task_address = f'task-{tasks[0]["id"][:8]}'
+    explanations = project.reject_mentions(channel, {
+        default: "renamed", task_address: "task_not_addressable", "leader-cc": "shared_name_retired",
+    }, push_headers, valid=name)
+    assert f'把 mentions 改成 ["{name}"] 再发。' in explanations[default], explanations
+    assert name in explanations[task_address] and "task_memo_add" in explanations[task_address], explanations
+
+    message = _stored(project, channel, name, push_headers)
+    (written,) = project.wake_rows(message["id"])
+    assert (written["mention"], written["stage"], written["target_session_id"]) == (name, "written", session.session_id)
     assert session.inbox is not None
     (frame,) = session.inbox.frames(wait=0.5, count=2)
     source = json.loads(frame)["message"]["content"].splitlines()[0]
-    assert alias in source and base not in source, source
+    assert name in source and default not in source, source
 
+    notice = project.prompt(session.session_id)
+    assert project.wake_rows(message["id"])[0]["stage"] == "delivered"
+    assert cursor_at(project, channel, name) == parse_utc(message["created_at"])
+    assert cursor_at(project, channel, default) is None
+    assert unread_in(project, name) == unread_in(project, default) == {channel: 1}, notice
+    assert f'channel_read(channel="{channel}")' in notice["model_text"], notice
+
+    last = _stored(project, channel, name, skip_headers)
+    (skipped,) = project.wake_rows(last["id"])
+    assert skipped["stage"] == "skipped" and skipped["reason"] == "same_harness", skipped
+    caller = {"session_id": session.session_id}
+    assert unread_in(project, **caller) == {channel: 2}
+    code, history = project.api.call("GET", f"/api/channels/{channel}/messages")
+    assert code == 200 and history["data"][-1]["id"] == last["id"], (code, history)
+    ack_channel(project, history["data"][-1], **caller)
+    assert unread_in(project, **caller) == unread_in(project, default) == {}
+    assert {cursor_at(project, channel, key) for key in (default, name)} == {parse_utc(last["created_at"])}
     expect_no_notice(project.prompt(session.session_id), channel)
-    rows = project.wake_rows(message["id"], count=2)
-    assert [row["stage"] for row in rows] == ["delivered", "delivered"], rows
-    assert {cursor_at(project, channel, name) for name in (base, alias)} == {parse_utc(message["created_at"])}, rows
-    print("ok   cc delivery: two names for one session share one frame and both watermarks advance")
+    print("ok   cc delivery: only the new name wakes the session, and one ACK clears both names' unread mail")
 
 
 def _delivery_gap(project: Project, host: FakeCcHost, folder: Path,
@@ -195,7 +245,7 @@ def cc_delivery_cases(project: Project, host: FakeCcHost,
                       push_headers: dict[str, str], skip_headers: dict[str, str]) -> None:
     folder = host.folder("cc-delivery", "中文")
     _turn_window(project, host, folder, push_headers)
-    _alias_delivery(project, host, folder, push_headers)
+    _renamed_delivery(project, host, folder, push_headers, skip_headers)
     _delivery_gap(project, host, folder, push_headers, skip_headers)
     _two_channel_notice(project, host, folder, skip_headers)
     _concurrent_delivery(project, host, folder, push_headers)

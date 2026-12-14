@@ -12,8 +12,10 @@ import re
 from datetime import datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi.responses import JSONResponse
 
-from aiteam.api import channel_identity
+from aiteam.api.cc_config_scope import SESSION_HEADER
+from aiteam.api.channel_recipients import check_send
 from aiteam.api.deps import get_event_bus, get_repository
 from aiteam.api.event_bus import EventBus
 from aiteam.api.schemas import (
@@ -50,7 +52,7 @@ ROUTE_SURFACE = RouteSurface.shared(offline_ok=True)
 
 # Both patterns are matched against the whole string: with match() and "$", a
 # trailing newline slipped through. The channel pattern is aiteam.types.CHANNEL_NAME_PATTERN.
-# 读者是角色标识，形如 leader-cc / leader-codex
+# Older clients can still name a historical read cursor explicitly.
 _READER_PATTERN = re.compile(r"[a-zA-Z0-9_\-]{1,100}")
 
 
@@ -67,31 +69,21 @@ def _validate_channel(channel: str) -> None:
 
 
 def _validate_reader(reader: str) -> None:
-    """读者是角色标识（leader-cc / leader-codex），不是 session_id、不是自由文本。"""
+    """The inbox lookup accepts the same exact name spellings as existing cursors."""
     if not _READER_PATTERN.fullmatch(reader or ""):
         raise HTTPException(
             status_code=400,
             detail=(
-                f"Invalid reader '{reader}'. 期望角色标识，如 'leader-cc'"
+                f"Invalid reader '{reader}'. 请填写会话名"
                 "（字母/数字/连字符/下划线，1-100 字符）"
             ),
         )
 
 
 def _infer_project_id(channel: str, explicit: str | None) -> str | None:
-    """定出消息归属的项目：显式优先，其次从 "project:<id>" 频道名解析，都没有则 None。
-
-    **刻意不在这里拒收**。曾经写成"定不出就 400"，理由是留空的消息在按项目的未读查询
-    里谁都看不到；但那样会把这条约束加在整个 channel API 上，连从不使用未读功能的历史
-    调用方一起打死（实测当场红 9 个既有用例）。
-
-    折中：发送侧宽容、判定侧严格。project_id 为空的消息照发照存，只是不进任何项目的
-    未读——它仍能被 channel_read 读到，只是不触发徽章。真正防"发了没人收得到"的闸放在
-    MCP 工具层：那里按 cwd 自动填项目归属（与 task_memo / report 同一套归属模式），
-    调用方不必手填也不会漏。响应里始终原样回报 project_id，为空是看得见的，不是静默。
-    """
-    if explicit:
-        return explicit
+    """Use the explicit project or a project channel. A broadcast may have neither."""
+    if explicit and explicit.strip():
+        return explicit.strip()
     if channel.startswith("project:"):
         return channel.split(":", 1)[1]
     return None
@@ -103,8 +95,9 @@ def _infer_project_id(channel: str, explicit: str | None) -> str | None:
 # 没有任何日志指向真正的原因。
 @router.get("/unread", response_model=APIResponse[dict])
 async def get_channel_unread(
-    reader: str = Query(description="读者角色标识，如 leader-cc"),
+    request: Request,
     project_id: str = Query(description="归属项目 id；不支持不传查全部"),
+    reader: str = Query(default="", description="自己的会话名，Claude Code 可省略"),
     repo: StorageRepository = Depends(get_repository),
 ) -> APIResponse[dict]:
     """某读者在某项目下的逐频道未读计数。
@@ -112,11 +105,17 @@ async def get_channel_unread(
     **纯读**：不写库、不 emit 事件。缺水位按 epoch 计（全部算未读）且不补写水位行——
     取摘要绝不等于已读，只有显式调 read-cursor 才推进。
     """
-    _validate_reader(reader)
+    if reader:
+        _validate_reader(reader)
     if not project_id:
         raise HTTPException(status_code=400, detail="project_id 必填，不支持不传查全部")
 
-    channels, truncated = await repo.count_channel_unread(reader, project_id)
+    try:
+        channels, truncated, reader = await repo.count_inbox_unread(
+            reader, project_id, session_id=request.headers.get(SESSION_HEADER, ""),
+        )
+    except LookupError as exc:
+        raise HTTPException(400, "无法确认本项目中的收件会话，请传 reader（自己的会话名）。") from exc
     return APIResponse(
         data={
             "reader": reader,
@@ -133,6 +132,7 @@ async def get_channel_unread(
 async def advance_channel_cursor(
     channel: str,
     payload: ChannelCursorAdvance,
+    request: Request,
     repo: StorageRepository = Depends(get_repository),
 ) -> APIResponse[dict]:
     """推进已读水位到调用方实际读到的那一条。
@@ -144,18 +144,23 @@ async def advance_channel_cursor(
     只读了一部分的保留并更新剩余条数，不必等这个宿主的下一次用户提示。
     """
     _validate_channel(channel)
-    _validate_reader(payload.reader)
+    if payload.reader:
+        _validate_reader(payload.reader)
     if not payload.project_id:
         raise HTTPException(status_code=400, detail="project_id 必填")
 
-    cursor, advanced = await repo.set_channel_cursor(
-        reader=payload.reader,
-        channel=channel,
-        project_id=payload.project_id,
-        last_read_at=payload.last_read_at,
-    )
     try:
-        await ledger.recheck_mentions(repo, payload.reader, payload.project_id)
+        cursor, advanced, inbox_names = await repo.ack_inbox(
+            reader=payload.reader,
+            channel=channel,
+            project_id=payload.project_id,
+            last_read_at=payload.last_read_at,
+            session_id=request.headers.get(SESSION_HEADER, ""),
+        )
+    except LookupError as exc:
+        raise HTTPException(400, "无法确认本项目中的收件会话，请传 reader（自己的会话名）。") from exc
+    try:
+        await ledger.recheck_mentions(repo, cursor.reader, payload.project_id, inbox_names=inbox_names)
     except Exception:  # noqa: BLE001 - the cursor already moved; the notice ledger must not fail the ack
         logger.warning("mention notice recheck failed after a read cursor ack", exc_info=True)
     return APIResponse(
@@ -176,7 +181,7 @@ async def send_channel_message(
     request: Request,
     repo: StorageRepository = Depends(get_repository),
     event_bus: EventBus = Depends(get_event_bus),
-) -> ChannelSendResponse[ChannelMessage]:
+) -> ChannelSendResponse[ChannelMessage] | JSONResponse:
     """Send a message to a channel.
 
     Channel formats:
@@ -184,23 +189,29 @@ async def send_channel_message(
     - project:<id>: Send to a project-wide channel
     - global: Broadcast to all teams
 
-    A mention ``task-<task id or a prefix of 8+ characters>`` is stored as
-    ``task-<first 8 characters>``; one that names no single task of the message's
-    project is refused (400). ``unheld`` lists the mentions no present session
-    answers to right now. ``wake_skipped`` lists known refusals before transport.
+    A bad address rejects the entire send (400) and returns all rejected mentions.
+    Stored messages can include absent holders or names unverified on a sync node.
+    ``wake_skipped`` lists known refusals before transport.
     If ``wake_pending`` is true, more decisions can follow in the delivery log.
     """
     _validate_channel(channel)
     project_id = _infer_project_id(channel, payload.project_id)
     try:
-        mentions = await channel_identity.normalize_mentions(repo, project_id, payload.mentions)
-    except channel_identity.MentionError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        decision = await check_send(
+            repo, project_id, payload.mentions, payload.sender, request.headers.get(SESSION_HEADER, ""),
+        )
+    except Exception as exc:
+        logger.warning("Channel recipient lookup failed before storage", exc_info=True)
+        raise HTTPException(503, "暂时无法核实信道身份，消息未发送，请稍后重试。") from exc
+    if decision.rejected:
+        return JSONResponse(status_code=400, content={
+            "success": False, "error": "消息未发送，请修改被拒绝的点名后重试。", "rejected": decision.rejected,
+        })
     msg = await repo.create_channel_message(
         channel=channel,
-        sender=payload.sender,
+        sender=decision.sender,
         content=payload.content,
-        mentions=mentions,
+        mentions=payload.mentions,
         metadata=payload.metadata,
         project_id=project_id,
     )
@@ -212,23 +223,18 @@ async def send_channel_message(
             data={
                 "id": msg.id,
                 "channel": channel,
-                "sender": payload.sender,
+                "sender": msg.sender,
                 "content": payload.content,
-                "mentions": mentions,
+                "mentions": msg.mentions,
             },
         )
     except Exception:
         logger.warning("EventBus broadcast failed for channel message", exc_info=True)
 
-    logger.info("Channel message sent to '%s' by '%s'", channel, payload.sender)
+    logger.info("Channel message sent to '%s' by '%s'", channel, msg.sender)
     receipt = wake_on_message(repo, msg, WakeOrigin.of_channel_request(request))
-    try:
-        unheld = await channel_identity.unheld_mentions(repo, project_id, mentions)
-    except Exception:  # noqa: BLE001 - the message is stored; the receipt is a courtesy
-        logger.warning("unheld mention check failed for a channel message", exc_info=True)
-        unheld = []
-    response = ChannelSendResponse(data=msg, message="Message stored", unheld=unheld)
-    if mentions:
+    response = ChannelSendResponse(data=msg, message="Message stored", unheld=decision.unheld)
+    if msg.mentions:
         await _attach_receipt(repo, response, receipt)
     return response
 

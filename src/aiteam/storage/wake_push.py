@@ -1,7 +1,6 @@
 """Wake push rows: what sessions did on channels, and the ledger of pushes (two local tables).
 
-* ``channel_wake_bindings``: per (project, channel, session) the latest checked send
-  (taking the conversation over) and the latest read;
+* ``channel_wake_bindings``: per (project, channel, session) the latest read;
 * ``channel_wake_deliveries``: the ledger, one row per mention of a message.
 
 The API resolves recipients and selects transports. This module records the
@@ -18,6 +17,7 @@ import asyncio
 import logging
 from collections.abc import Iterable
 from datetime import datetime, timedelta
+from typing import NamedTuple
 
 from sqlalchemy import and_, case, func, literal_column, or_, select, true, tuple_, update
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
@@ -27,10 +27,12 @@ from sqlalchemy.orm import aliased
 from sqlalchemy.sql import ColumnElement
 
 from aiteam.clock import utc_now
+from aiteam.storage.channel_identities import BASE, DECLARED
 from aiteam.storage.connection import begin_write, get_session
 from aiteam.storage.models import (
     ChannelMessageModel,
     ChannelSessionIdentityModel,
+    ChannelSessionNameModel,
     ChannelWakeBindingModel,
     ChannelWakeDeliveryModel,
 )
@@ -107,6 +109,16 @@ def _delivery_view(row: ChannelWakeDeliveryModel, channel_acknowledged: bool) ->
     return row.to_pydantic().model_copy(update={"channel_acknowledged": channel_acknowledged})
 
 
+class CodexHint(NamedTuple):
+    """Fields of one claimed pointer and the current name for its ACK."""
+
+    channel: str
+    wake_id: str
+    count: int
+    reader: str
+    project_id: str
+
+
 class WakePushStore:
     """Rows of the two wake push tables in one database."""
 
@@ -114,11 +126,6 @@ class WakePushStore:
         self._db_url = db_url
 
     # ------------------------------------------------------------ bindings
-
-    async def record_sent(self, project_id: str, channel: str, session_id: str, harness: HarnessId,
-                          sent_at: datetime, *, now: datetime) -> None:
-        """The session sent ``sent_at`` on the channel; an older send never replaces a newer one."""
-        await self._upsert(project_id, channel, session_id, harness, now, sent_at=sent_at)
 
     async def record_read(self, project_id: str | None, channel: str, session_id: str, harness: HarnessId,
                           at: datetime, *, now: datetime, delivery_sources: frozenset[str]) -> None:
@@ -135,7 +142,7 @@ class WakePushStore:
             projects = [project_id] if project_id is not None else list(
                 (await session.execute(select(_ROW.project_id).where(rows).distinct())).scalars())
             for project in projects:
-                await self._upsert_in(session, project, channel, session_id, harness, now, read_at=at)
+                await self._upsert_read(session, project, channel, session_id, harness, at, now)
             keep_stage = or_(_confirms_delivery(delivery_sources), _POINTER, _ROW.stage == WakeStage.DELIVERED.value)
             await session.execute(update(_ROW).where(
                 rows, _ROW.stage.in_(_WRITTEN), _ROW.read_at.is_(None), _ROW.transport_at <= at,
@@ -148,49 +155,16 @@ class WakePushStore:
             row = (await session.execute(query)).scalars().first()
             return row.to_pydantic() if row is not None else None
 
-    async def latest_sender(self, project_id: str, channel: str, harnesses: Iterable[HarnessId],
-                            since: datetime) -> str | None:
-        """The session of these hosts that sent last on the channel, since a time."""
-        query = select(_BIND.session_id).where(
-            _BIND.project_id == project_id, _BIND.channel == channel, _BIND.sent_at >= since,
-            _BIND.harness.in_([harness.value for harness in harnesses]),
-        ).order_by(_BIND.sent_at.desc(), _BIND.session_id).limit(1)
-        async with get_session(self._db_url) as session:
-            return (await session.execute(query)).scalars().first()
-
-    async def recent_senders(self, project_id: str, session_ids: Iterable[str], since: datetime) -> set[str]:
-        """Those of these sessions that sent on any channel of the project since a time."""
-        query = select(_BIND.session_id).where(
-            _BIND.project_id == project_id, _BIND.session_id.in_(sorted(set(session_ids))), _BIND.sent_at >= since,
-        ).distinct()
-        async with get_session(self._db_url) as session:
-            return set((await session.execute(query)).scalars())
-
-    async def stored_message(self, message_id: str) -> tuple[str, str, datetime] | None:
-        """(project id, channel, created_at) of a stored channel message, or None."""
-        query = select(ChannelMessageModel.project_id, ChannelMessageModel.channel,
-                       ChannelMessageModel.created_at).where(ChannelMessageModel.id == message_id)
-        async with get_session(self._db_url) as session:
-            row = (await session.execute(query)).first()
-        return (row[0] or "", row[1], row[2]) if row is not None else None
-
-    async def _upsert(self, project_id: str, channel: str, session_id: str, harness: HarnessId,
-                      now: datetime, **values) -> None:
-        async with get_session(self._db_url) as session:
-            await self._upsert_in(session, project_id, channel, session_id, harness, now, **values)
-
     @staticmethod
-    async def _upsert_in(session, project_id: str, channel: str, session_id: str, harness: HarnessId,
-                         now: datetime, **values) -> None:
-        """Insert the binding, or move the given fields; a time field only moves forward."""
+    async def _upsert_read(session: AsyncSession, project_id: str, channel: str, session_id: str,
+                           harness: HarnessId, at: datetime, now: datetime) -> None:
+        """Record the read without moving its timestamp backward on replay."""
         insert = sqlite_insert(_BIND).values(project_id=project_id, channel=channel, session_id=session_id,
-                                             harness=harness.value, updated_at=now, **values)
-        moved = {"updated_at": now}
-        for key in values:
-            column = getattr(_BIND, key)
-            moved[key] = func.max(func.coalesce(column, insert.excluded[key]), insert.excluded[key])
+                                             harness=harness.value, updated_at=now, read_at=at)
+        recorded = insert.excluded.read_at
         await session.execute(insert.on_conflict_do_update(
-            index_elements=["project_id", "channel", "session_id"], set_=moved,
+            index_elements=["project_id", "channel", "session_id"],
+            set_={"updated_at": now, "read_at": func.max(func.coalesce(_BIND.read_at, recorded), recorded)},
         ))
 
     # ------------------------------------------------------------ ledger
@@ -225,7 +199,7 @@ class WakePushStore:
             return await _insert_rows(session, rows, shared), root.message_id
 
     async def claim_codex_hint(self, project_id: str | None, session_id: str, *, now: datetime,
-                              window_id: str) -> tuple[str, str, int] | None:
+                              window_id: str) -> CodexHint | None:
         """Claim a tool hint for the unread additions to a trusted standalone window's pending group."""
         if project_id == "" or not session_id or not window_id:
             return None
@@ -247,11 +221,15 @@ class WakePushStore:
             async with get_session(self._db_url) as session:
                 async with asyncio.timeout_at(deadline):
                     await begin_write(session, wait_s=_HINT_LOCK_WAIT_S)
-                # Let the short transaction finish once the lock is ours.
+                # The root may predate a rename. Read its owner's current name
+                # in the claim transaction, leaving the hint pending if missing.
+                address = await _hint_address(session, root, session_id)
+                if address is None:
+                    return None
                 claimed = set(await session.scalars(claim))
                 if claimed:
-                    channel, wake_id = (await session.execute(select(root.c.channel, root.c.codex_wake_id))).one()
-                    return channel, wake_id, len(claimed)
+                    return CodexHint(address.channel, address.codex_wake_id, len(claimed),
+                                     address.name, address.project_id)
         except (SQLAlchemyError, TimeoutError) as exc:
             logger.debug("Optional Codex tool hint unavailable (%s)", type(exc).__name__)
         finally:
@@ -557,12 +535,23 @@ def _codex_hint_project(session_id: str):
 
 def _codex_hint_root(project: str | ColumnElement[str], session_id: str, window_id: str, *, now: datetime):
     root = _pending_codex_root(project, _CHANNEL, session_id, now=now).with_only_columns(
-        _ROW.channel, _ROW.codex_wake_id, _ROW.codex_hint_pending, _ROW.target_window_id, _ROW.codex_route,
+        _ROW.project_id, _ROW.channel, _ROW.codex_wake_id, _ROW.codex_hint_pending,
+        _ROW.target_window_id, _ROW.codex_route,
     ).subquery()
-    return select(root.c.channel, root.c.codex_wake_id).where(
+    return select(root.c.project_id, root.c.channel, root.c.codex_wake_id).where(
         root.c.codex_hint_pending.is_not(None), root.c.target_window_id == window_id,
         root.c.codex_route.in_(_HINT_ROUTES),
     ).subquery()
+
+
+async def _hint_address(session: AsyncSession, root, session_id: str):
+    name = ChannelSessionNameModel
+    query = select(root.c.channel, root.c.codex_wake_id, root.c.project_id, name.name).select_from(root).join(
+        name, name.project_id == root.c.project_id,
+    ).where(
+        name.session_id == session_id, name.kind.in_((BASE, DECLARED)),
+    ).order_by((name.kind == DECLARED).desc()).limit(1)
+    return (await session.execute(query)).first()
 
 
 def _pending_codex_hint_ids(project: str | ColumnElement[str], session_id: str, window_id: str,

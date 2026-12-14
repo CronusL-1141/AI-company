@@ -34,21 +34,28 @@ ROOT = Path(__file__).resolve().parents[4]
 async def test_the_identity_note_takes_no_prompt_line(api):
     """A new session's names go to the model alone; three rounds of mentions after it all get their line."""
     session = cc_session("e100")
+    name = f"cc-{SLUG}-e100"
     api.register_cc(session)
     await api.touch(session)
-    first = await api.prompt(session, reader="leader-cc")
-    assert first["user_text"] == "" and f"cc-{SLUG}-e100" in first["model_text"]
-    for round_ in range(3):
-        assert (await api.send(["leader-cc"])).status_code == 201
-        given = await api.prompt(session, reader="leader-cc")
-        assert "identity" in given["user_text"], (round_, given)
+    first = await api.prompt(session)
+    assert first["user_text"] == "" and name in first["model_text"]
+    for mention in ("leader-cc", name, name):
+        if mention == "leader-cc":
+            await api.repo.create_channel_message(
+                "team:identity", "peer", "hello", mentions=[mention], project_id=api.project_id,
+            )
+        else:
+            assert (await api.send([mention])).status_code == 201
+        given = await api.prompt(session)
+        assert "identity" in given["user_text"], (mention, given)
         latest = (await api.client.get("/api/channels/team:identity/messages")).json()["data"][0]
         cleared = await api.client.post("/api/channels/team:identity/read-cursor", json={
-            "reader": "leader-cc", "project_id": api.project_id, "last_read_at": latest["created_at"]})
+            "reader": name, "project_id": api.project_id, "last_read_at": latest["created_at"]})
         assert cleared.status_code == 200
 
 
-async def test_every_outcome_of_a_turn_is_told_once(api):
+async def test_every_outcome_of_a_turn_is_told_once(api, monkeypatch):
+    monkeypatch.setenv("LC_ALL", "en_US.UTF-8")
     task_id = await api.task()
     holder, session = cc_session("e200"), cc_session("e211")
     api.register_cc(holder)
@@ -58,15 +65,18 @@ async def test_every_outcome_of_a_turn_is_told_once(api):
     await api.declare(holder, name="taken-name")
     await api.prompt(session)  # its names, told now
     await api.declare(session, name="taken-name")
-    await api.declare(session, task_id=task_id)
+    await api.declare(session, add_tasks=[task_id])
     await api.restart()
 
     note = (await api.prompt(session))["model_text"]
-    refused, took = note.index("taken-name"), note.index(f"task-{task_id[:8]}", note.index("taken-name"))
-    assert refused < took and f"cc-{SLUG}-e200" in note
+    refused = note.index("name `taken-name` did not take effect")
+    took = note.index(f"Added tasks `{task_id}` (S1a)")
+    assert refused < took and "taken-name, a present session of this project, holds it" in note
+    assert f"cc-{SLUG}-e200" not in note
     assert "taken-name" not in (await api.prompt(session))["model_text"]
     await api.restart()
-    assert "taken-name" not in (await api.prompt(session))["model_text"]
+    next_note = (await api.prompt(session))["model_text"]
+    assert "taken-name" not in next_note and f"Added tasks `{task_id}`" not in next_note
     assert all(row.told_at is not None for row in await api.declarations(session))
 
 
@@ -143,6 +153,7 @@ async def test_the_prompt_never_waits_on_the_write_lock_for_the_identity_note(ap
 
 async def test_the_names_said_and_the_outcomes_told_come_from_one_moment(api, monkeypatch):
     """A rename settles while a prompt is about to claim its note: the names it says are the new ones."""
+    monkeypatch.setenv("LC_ALL", "en_US.UTF-8")
     session = cc_session("e600")
     api.register_cc(session)
     await api.touch(session)
@@ -163,7 +174,8 @@ async def test_the_names_said_and_the_outcomes_told_come_from_one_moment(api, mo
     release.set()
     note = (await asyncio.wait_for(asking, 30))["model_text"]
 
-    assert "new-name" in note and "old-name" not in note
+    assert note.startswith("Your name on the OS channels: `new-name`.")
+    assert "Renamed to `new-name`. Your old name `old-name` no longer accepts mentions." in note
     assert "new-name" not in (await api.prompt(session, context_gen="g2"))["model_text"]
 
 
@@ -193,14 +205,15 @@ async def test_the_check_reports_what_can_be_told_now_without_writing(api):
     await api.touch(caller)
     await api.declare(holder, name="pe2-review")
 
-    taken = await _check(api, caller, name="pe2-review", task_id=task_id[:8])
-    assert taken["verdict"] == "pending" and HELD_NOTE.format(holder=f"cc-{SLUG}-abab") in taken["effect"]
+    taken = await _check(api, caller, name="pe2-review", add_tasks=[task_id[:8]])
+    assert taken["verdict"] == "pending" and HELD_NOTE.format(holder="pe2-review") in taken["effect"]
     assert taken["name"] == {"valid": True, "action": "declare",
-                             "holder": {"base_name": f"cc-{SLUG}-abab", "presence": "present", "is_you": False}}
-    assert taken["task"]["mention"] == f"task-{task_id[:8]}" and taken["you"]["base_name"] == f"cc-{SLUG}-cdcd"
+                             "holder": {"name": "pe2-review", "presence": "present", "is_you": False}}
+    assert taken["task"] == {"valid": True, "add": [task_id], "drop": [], "clear": False}
+    assert taken["you"] == {"name": f"cc-{SLUG}-cdcd", "task_ids": [], "project_id": api.project_id}
     for params, part, problem in (
         ({"name": "leader-cc"}, "name", "shared_name"), ({"name": f"cc-{SLUG}-abab"}, "name", "base_name"),
-        ({"name": "bad name"}, "name", "format"), ({"task_id": "0000ffff"}, "task", "not_found"),
+        ({"name": "bad name"}, "name", "format"), ({"add_tasks": ["0000ffff"]}, "task", "not_found"),
     ):
         answer = await _check(api, caller, **params)
         assert answer["verdict"] == "invalid" and answer[part] == {"valid": False, "problem": problem}
@@ -232,7 +245,7 @@ async def test_the_check_without_a_project_takes_the_callers_row_or_says_pending
 
     known = await _check(api, caller, project_id="", name="pe2-review")
     assert known["project_id"] == api.project_id and known["verdict"] == "pending"
-    assert known["name"]["holder"] == {"base_name": f"cc-{SLUG}-cdd0", "presence": "present", "is_you": False}
+    assert known["name"]["holder"] == {"name": "pe2-review", "presence": "present", "is_you": False}
     unknown = await _check(api, fresh, project_id="", name="pe2-review")
     assert unknown["verdict"] == "pending" and NO_ROW_NOTE in unknown["effect"] and unknown["name"] is None
     # The project a tool fills in for a caller with no row is not taken as the caller's own.
@@ -256,73 +269,125 @@ async def test_the_check_says_pending_before_the_row_exists_and_the_call_then_ap
 # ============================================================== channel route
 
 
-async def test_task_mentions_are_stored_by_their_eight_character_prefix(api):
-    task_id = await api.task()
-    response = await api.send([f"task-{task_id}", f"@TASK-{task_id[:10].upper()}", "plain"])
-    assert response.status_code == 201, response.text
-    await api.restart()
-    stored = (await api.client.get("/api/channels/team:identity/messages")).json()["data"][0]["mentions"]
-    assert stored == [f"task-{task_id[:8]}", f"@task-{task_id[:8]}", "plain"]
-
-
-@pytest.mark.parametrize("case", ["unknown", "prefix-shared", "prefix-shared-full-id", "malformed", "no-project"])
-async def test_a_task_mention_that_names_no_single_task_is_refused(api, case):
-    await api.task(task_id="abcdef01-0000-4000-8000-000000000001")
-    await api.task(task_id="abcdef01-1111-4000-8000-000000000002")
-    mention, project = {
-        "unknown": ("task-0000ffff", None), "prefix-shared": ("task-abcdef01", None),
-        "prefix-shared-full-id": ("task-abcdef01-1111-4000-8000-000000000002", None),
-        "malformed": ("task-runner", None), "no-project": ("task-abcdef01", ""),
-    }[case]
-    response = await api.send([mention], project=project)
+def _send_rejections(response):
     assert response.status_code == 400, response.text
-    if case.startswith("prefix-shared"):
-        assert "无法用 task- 点名区分" in response.json()["detail"]
+    body = response.json()
+    assert body["success"] is False and body["error"]
+    return body["rejected"]
+
+
+async def test_task_mentions_are_history_only_and_point_senders_to_the_current_owner(api):
+    task_id = await api.task()
+    owner = cc_session("e6e6")
+    api.register_cc(owner)
+    await api.touch(owner)
+    await api.declare(owner, name="triage-owner", add_tasks=[task_id])
+    identity = await api.identity(owner)
+    assert (identity.name, identity.task_ids) == ("triage-owner", (task_id,))
+    long_mentions = [f"task-{task_id}", f"@TASK-{task_id[:10].upper()}"]
+    rejected = _send_rejections(await api.send([*long_mentions, "triage-owner"]))
+    assert [(issue["mention"], issue["reason"]) for issue in rejected] == [
+        (mention, "task_not_addressable") for mention in long_mentions
+    ]
+    for issue in rejected:
+        assert "triage-owner" in issue["explain"] and f'task_memo_add(task_id="{task_id[:8]}")' in issue["explain"]
     await api.restart()
-    assert (await api.client.get("/api/channels/team:identity/messages")).json()["data"] == []
+    assert await api.get("/api/channels/team:identity/messages") == []
+
+    # These spellings were written by the old sender. Their two targets count as one message.
+    legacy_mentions = [f"task-{task_id[:8]}", f"@task-{task_id[:8]}", "plain"]
+    await api.repo.create_channel_message(
+        "team:identity", "peer", "old mail", mentions=legacy_mentions, project_id=api.project_id,
+    )
+    await api.restart()
+    [stored] = await api.get("/api/channels/team:identity/messages")
+    assert stored["mentions"] == legacy_mentions
+    unread = await api.get("/api/channels/unread", reader="triage-owner", project_id=api.project_id)
+    assert unread["total"] == 1
 
 
-async def test_a_task_sharing_its_prefix_cannot_be_declared(api):
+@pytest.mark.parametrize(("mention", "project", "reason"), [
+    ("task-0000ffff", None, "task_not_addressable"),
+    ("task-abcdef01", None, "task_not_addressable"),
+    ("task-abcdef01-1111-4000-8000-000000000002", None, "task_not_addressable"),
+    ("task-runner", None, "task_not_addressable"),
+    ("task-abcdef01", "", "no_project"),
+], ids=["unknown", "prefix-shared", "prefix-shared-full-id", "malformed", "no-project"])
+async def test_task_address_spellings_are_refused_before_storage(api, mention, project, reason):
     await api.task(task_id="abcdef01-0000-4000-8000-000000000001")
     await api.task(task_id="abcdef01-1111-4000-8000-000000000002")
+    [issue] = _send_rejections(await api.send([mention], project=project))
+    assert (issue["mention"], issue["reason"]) == (mention, reason)
+    await api.restart()
+    assert await api.get("/api/channels/team:identity/messages") == []
+
+
+async def test_an_ambiguous_task_prefix_requires_a_longer_prefix_or_the_full_id(api):
+    await api.task(task_id="abcdef01-0000-4000-8000-000000000001")
+    task_id = await api.task(task_id="abcdef01-1111-4000-8000-000000000002")
     session = cc_session("f100")
     await api.touch(session)
-    call = await api.declare(session, task_id="abcdef01-1111-4000-8000-000000000002")
-    row = next(row for row in await api.declarations(session) if row.call_id == call)
-    assert (row.reason, row.problem) == (ChannelClaimRejection.TASK_INVALID, "prefix_shared")
+    refused = await api.declare(session, add_tasks=[task_id[:8]])
+    accepted = await api.declare(session, add_tasks=[task_id])
+    await api.restart()
+
+    outcomes = {row.call_id: row for row in await api.declarations(session)}
+    row = outcomes[refused]
+    assert (row.state, row.reason, row.problem) == (
+        ChannelDeclarationState.REJECTED, ChannelClaimRejection.TASK_INVALID, "prefix_shared",
+    )
+    assert outcomes[accepted].state == ChannelDeclarationState.APPLIED
+    assert (await api.identity(session)).task_ids == (task_id,)
 
 
-async def test_the_receipt_names_the_mentions_nobody_present_answers_to(api, monkeypatch):
+async def test_receipts_distinguish_absent_and_unknown_holders_from_invalid_addresses(api):
     task_id = await api.task()
-    present, absent, declared, unsure = cc_session("e1e1"), cc_session("e2e2"), cc_session("e3e3"), \
-        cc_session("e4e4")
+    present, absent, unsure = cc_session("e1e1"), cc_session("e2e2"), cc_session("e4e4")
+    present_name, absent_name = f"cc-{SLUG}-e1e1", f"cc-{SLUG}-e2e2"
     api.register_cc(present)
-    api.register_cc(declared)
     unsure_folder = api.config_folder("cc-config-unsure")
     (unsure_folder / "sessions" / "half.json").write_text("{", encoding="utf-8")
-    for session in (present, absent, declared):
+    for session in (present, absent):
         await api.touch(session)
     await api.touch(unsure, config=unsure_folder)
-    await api.declare(declared, task_id=task_id)
     await api.declare(unsure, config=unsure_folder, name="maybe-there")
-    mentions = [f"cc-{SLUG}-e1e1", f"@task-{task_id[:8]}", "leader-cc", f"cc-{SLUG}-e2e2",
-                "nobody-here", "leader-codex", "maybe-there", "@@leader-cc"]
-    response = await api.send(mentions)
-    assert response.status_code == 201
-    unheld = {entry["mention"]: entry["status"] for entry in response.json()["unheld"]}
-    assert unheld == {f"cc-{SLUG}-e2e2": "holder_absent", "nobody-here": "no_holder",
-                      "leader-codex": "no_holder", "maybe-there": "holder_unknown", "@@leader-cc": "no_holder"}
+    mentions = [present_name, absent_name, "maybe-there"]
+    first = await api.send(mentions)
+    assert first.status_code == 201, first.text
+    assert {entry["mention"]: (entry["kind"], entry["status"]) for entry in first.json()["unheld"]} == {
+        absent_name: ("name", "holder_absent"), "maybe-there": ("name", "holder_unknown"),
+    }
 
-    # The only present session that declared nothing takes on a task: nobody present
-    # answers to the shared name any more.
-    await api.declare(present, task_id=task_id)
-    unheld = {entry["mention"] for entry in (await api.send(mentions)).json()["unheld"]}
-    assert "leader-cc" in unheld and f"@task-{task_id[:8]}" not in unheld
+    # Taking on a task leaves the session's address unchanged.
+    await api.declare(present, add_tasks=[task_id])
+    assert (await api.identity(present)).task_ids == (task_id,)
+    second = await api.send([f"@{present_name}"])
+    assert second.status_code == 201 and second.json()["unheld"] == []
+    rejected = _send_rejections(await api.send([present_name, "nobody-here", "leader-cc", "leader-codex"]))
+    assert [(issue["mention"], issue["reason"]) for issue in rejected] == [
+        ("nobody-here", "unknown_name"),
+        ("leader-cc", "shared_name_retired"),
+        ("leader-codex", "shared_name_retired"),
+    ]
+    await api.restart()
+    stored = await api.get("/api/channels/team:identity/messages")
+    assert {message["id"]: message["mentions"] for message in stored} == {
+        first.json()["data"]["id"]: mentions, second.json()["data"]["id"]: [f"@{present_name}"],
+    }
 
+
+async def test_sync_node_receipt_warns_when_it_cannot_verify_a_name(api, monkeypatch):
     from aiteam.sync import context as sync_context
 
-    monkeypatch.setattr(sync_context, "_process_origin", "node-a")  # a sync node: nothing said
-    assert (await api.send(["nobody-here"])).json()["unheld"] == []
+    monkeypatch.setattr(sync_context, "_process_origin", "node-a")
+    response = await api.send(["nobody-here"])
+    assert response.status_code == 201, response.text
+    [receipt] = response.json()["unheld"]
+    assert (receipt["mention"], receipt["kind"], receipt["status"]) == ("nobody-here", "name", "unverified")
+    assert receipt["explain"]
+    await api.restart()
+    [stored] = await api.get("/api/channels/team:identity/messages")
+    assert stored["mentions"] == ["nobody-here"]
 
 
 async def test_a_double_at_mention_reaches_nobody_as_the_unread_count_says(api):
@@ -330,11 +395,23 @@ async def test_a_double_at_mention_reaches_nobody_as_the_unread_count_says(api):
     session = cc_session("e5e5")
     api.register_cc(session)
     await api.touch(session)
-    response = await api.send(["@@leader-cc", f"@@task-{task_id}"])
-    assert response.status_code == 201
-    assert response.json()["data"]["mentions"] == ["@@leader-cc", f"@@task-{task_id}"]  # not a task mention
-    unread = await api.get("/api/channels/unread", reader="leader-cc", project_id=api.project_id)
-    assert unread["total"] == 0
+    await api.declare(session, add_tasks=[task_id])
+    assert (await api.identity(session)).task_ids == (task_id,)
+    mentions = ["@@leader-cc", f"@@task-{task_id}", f"@@task-{task_id[:8]}"]
+    rejected = _send_rejections(await api.send(mentions))
+    assert [(issue["mention"], issue["reason"]) for issue in rejected] == [
+        (mention, "unknown_name") for mention in mentions
+    ]
+    assert await api.get("/api/channels/team:identity/messages") == []
+    await api.repo.create_channel_message(
+        "team:identity", "peer", "old mail", mentions=mentions, project_id=api.project_id,
+    )
+    await api.restart()
+    [stored] = await api.get("/api/channels/team:identity/messages")
+    assert stored["mentions"] == mentions
+    for reader in ("leader-cc", f"cc-{SLUG}-e5e5"):
+        unread = await api.get("/api/channels/unread", reader=reader, project_id=api.project_id)
+        assert unread["total"] == 0
 
 
 @pytest.mark.parametrize(("method", "path", "body"), [
@@ -381,7 +458,7 @@ async def test_tools_reach_the_routes_and_reads_carry_only_facts(api, monkeypatc
 
     checked = await call("channel_identity", {"name": "pe2-review"})
     assert checked["data"]["verdict"] == "pending" and checked["data"]["name"]["holder"] is None
-    assert checked["data"]["you"]["base_name"] == f"cc-{SLUG}-f0f0"
+    assert checked["data"]["you"]["name"] == f"cc-{SLUG}-f0f0"
     named = await call("channel_identity", {"name": "pe2-review", "project_id": "elsewhere"})
     assert named["data"]["verdict"] == "invalid"
     if tool == "channel_who":
@@ -397,9 +474,9 @@ async def test_tools_reach_the_routes_and_reads_carry_only_facts(api, monkeypatc
         tools = {entry.name: entry for entry in await mcp.list_tools()}
         assert not channel_framing(tools[tool].description)
     else:
-        await api.send(["leader-cc"])
+        assert (await api.send([f"cc-{SLUG}-f0f0"])).status_code == 201
         read = await call(tool, {"channel": "team:identity"})
-        assert "note" not in read and read["data"][0]["mentions"] == ["leader-cc"]
+        assert "note" not in read and read["data"][0]["mentions"] == [f"cc-{SLUG}-f0f0"]
 
 
 # ================================================================ hook entries
@@ -472,7 +549,7 @@ async def test_real_cc_entry_puts_an_opened_idle_session_on_the_roster(api, rece
     await api.restart()
 
     rows = await api.roster(headers={"X-CC-Session-Id": onlooker})
-    assert [(row["base_name"], row["presence"]) for row in rows] == [(f"cc-{SLUG}-c0c0", "present")]
+    assert [(row["name"], row["presence"]) for row in rows] == [(f"cc-{SLUG}-c0c0", "present")]
 
 
 async def test_both_hosts_hook_entries_carry_the_arguments_of_a_completed_call(api, receiver, tmp_path):

@@ -124,15 +124,6 @@ _CHANNEL_MENTION_NOTE = (
     "Read each channel, then clear it; last_read_at must be the created_at of the last message "
     "you actually read (if you only read the first few, use that one, not the newest time):\n{details}",
 )
-_SHARED_MENTION_NOTE = (
-    "这些点名的是共享名 {reader}，不是你的名字。确认是你的事再用 channel_read 读；不是就别清零，"
-    "请对端改用你的名字或任务点名（channel_who 列出各会话的名字）：\n{details}",
-    "These mention the shared name {reader}, not one of your names. Read one with channel_read only "
-    "if it is yours; if not, leave it uncleared and ask the sender to mention your name or task instead "
-    "(channel_who lists each session's names):\n{details}",
-)
-
-
 # PreToolUse blocks (E18-E21): the user line is the deny reason, which reaches
 # the model with the tool result, and the hook's [OS BLOCK] explanation rides
 # along as context. The hook sends no model note; this one serves the Dashboard.
@@ -339,7 +330,7 @@ _DATA_DIR_LEGACY = _data_dir_legacy(
 )
 
 
-CATALOG_ENTRIES: tuple[CatalogEntry, ...] = (
+_DESIGN_ENTRIES: tuple[CatalogEntry | str, ...] = (
     CatalogEntry(
         id="api_down",
         kind=NoticeKind.ACTION, severity=NoticeSeverity.ACTION,
@@ -1208,32 +1199,8 @@ CATALOG_ENTRIES: tuple[CatalogEntry, ...] = (
             "depends on team conventions.",
         )},
     ),
-    # E36: mentions of the host's shared name, counted for a session that declared a name or a
-    # task (wake-layer-relocation-design §4.6, §14 A). No clear call: they may be another session's.
-    # Held back by the line budget, the model still gets the count, as with E10.
-    CatalogEntry(
-        id="channel_shared_mention",
-        kind=NoticeKind.STATUS, severity=NoticeSeverity.INFO,
-        hosts=frozenset({"cc", "codex"}), render_at=frozenset({"prompt"}),
-        dedup="once", clear="auto",
-        params={"reader": 20, "channel": 20, "channel_count": 4, "n": 6, "details": 1000},
-        block_params=frozenset({"details"}), frame="act", tell_model_when_held=True, per_host=True, yields=True,
-        variants={
-            "": _t(
-                "共享名 {reader} 有 {n} 条点名未读（最新在 {channel}），不一定是给本会话的",
-                "{n} unread {n?mention|mentions} of the shared name {reader} (latest in {channel}), "
-                "maybe not for this session",
-                *_SHARED_MENTION_NOTE,
-            ),
-            "multi": _t(
-                "共享名 {reader} 在 {channel_count} 个频道有点名未读（共 {n} 条，最新在 {channel}），"
-                "不一定是给本会话的",
-                "Shared name {reader} has {n} unread in {channel_count} channels (latest in {channel}), "
-                "may be for another session",
-                *_SHARED_MENTION_NOTE,
-            ),
-        },
-    ),
+    # E36 was retired by channel-single-name §5.3. Keep its ID for historical rows.
+    "channel_shared_mention",
     # E37: wake on mention is on by default (docs/wake-layer-relocation-design.md section
     # 5.6). Said once per host, at a session start of any source, while that host's
     # wake push runs: its switch on, and available here (a transport for it included).
@@ -1285,11 +1252,13 @@ CATALOG_ENTRIES: tuple[CatalogEntry, ...] = (
 )
 
 
+CATALOG_ENTRIES = tuple(entry for entry in _DESIGN_ENTRIES if isinstance(entry, CatalogEntry))
 CATALOG: Mapping[str, CatalogEntry] = {entry.id: entry for entry in CATALOG_ENTRIES}
 
 # Stable design numbering (docs/user-notice-design.md §6), for diagnostics.
 DESIGN_NUMBER: Mapping[str, str] = {
-    entry.id: f"E{index:02d}" for index, entry in enumerate(CATALOG_ENTRIES, start=1)
+    (entry.id if isinstance(entry, CatalogEntry) else entry): f"E{index:02d}"
+    for index, entry in enumerate(_DESIGN_ENTRIES, start=1)
 }
 
 SEVERITY_RANK: Mapping[NoticeSeverity, int] = {

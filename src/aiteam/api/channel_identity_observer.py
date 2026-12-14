@@ -44,7 +44,7 @@ from aiteam.api import channel_identity
 from aiteam.services.notices import ledger
 from aiteam.storage.channel_identities import ChannelIdentityStore
 from aiteam.storage.repository import StorageRepository
-from aiteam.types import TASK_MENTION_PREFIX, ChannelDeclarationState, ChannelSessionIdentity, HarnessId
+from aiteam.types import SHARED_NAMES, TASK_MENTION_PREFIX, ChannelDeclarationState, ChannelSessionIdentity, HarnessId
 
 logger = logging.getLogger(__name__)
 
@@ -210,15 +210,17 @@ class ChannelIdentityObserver:
                 and channel_identity.NAME_PATTERN.fullmatch(project_id)):
             return
         try:
-            address = channel_identity.address_of(reader)
             store = ChannelIdentityStore(self._repo.db_url)
-            if address.kind == "shared":
+            if reader in SHARED_NAMES:
+                kind = "shared"
                 held = [""]
-            elif address.kind == "task":
+            elif reader.startswith(TASK_MENTION_PREFIX):
+                kind = "task"
                 held = [row.session_id for row in await store.by_task_prefix(
-                    project_id, address.name[len(TASK_MENTION_PREFIX):])]
+                    project_id, reader.removeprefix(TASK_MENTION_PREFIX))]
             else:
-                holder = await store.name_holder(project_id, address.name)
+                kind = "name"
+                holder = await store.name_holder(project_id, reader)
                 held = [holder[0]] if holder is not None else []
         except Exception:  # noqa: BLE001 - observation must never fail the hook
             logger.warning("proxy ack observation failed", exc_info=True)
@@ -227,7 +229,7 @@ class ChannelIdentityObserver:
             agent = payload.get("agent_id")
             logger.warning(
                 "channel.proxy_ack_observed reader=%s kind=%s holder=%s project=%s session=%s agent=%s",
-                address.name, address.kind, ",".join(held), project_id, session_id,
+                reader, kind, ",".join(held), project_id, session_id,
                 agent if isinstance(agent, str) else "",
             )
 
@@ -274,16 +276,18 @@ class ChannelIdentityObserver:
             call = channel_identity.declaration(identity, arguments, call_id=call_id)
         elif call_id is not None:
             call = await ChannelIdentityStore(self._repo.db_url).declaration(identity.session_id, call_id)
-            if call is None or call.state != ChannelDeclarationState.PENDING:
-                return  # nothing kept from its start, or settled already
+            if call is None:
+                return  # nothing kept from its start
         else:
             return
-        touched = await channel_identity.settle(self._repo, identity, call, at=at)
+        if call.state == ChannelDeclarationState.PENDING:
+            touched = await channel_identity.settle(self._repo, identity, call, at=at)
+        else:
+            touched = await channel_identity.names_touched(ChannelIdentityStore(self._repo.db_url), call)
         if touched is None:
             return
         try:
-            await ledger.release_mentions(self._repo, touched.project_id, sessions=touched.session_ids,
-                                          names=touched.names)
+            await ledger.release_mentions(self._repo, touched.project_id, sessions=touched.session_ids)
         except Exception:  # noqa: BLE001 - the declaration stands; the same call again releases them
             logger.warning("mention notices left open by a declaration of session %s were not closed",
                            identity.session_id[:8], exc_info=True)

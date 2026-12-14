@@ -270,7 +270,7 @@ def test_missing_data_directory_exits_two_and_creates_nothing(tmp_path):
 
 def _run_in(bindir: Path, home: Path, cwd: Path, env_extra: dict):
     """Armed the way a session waits for a peer: no team, a reader."""
-    return _run(bindir, home, env_extra, cwd=cwd, args=("sess-1", "", "leader-cc"))
+    return _run(bindir, home, env_extra, cwd=cwd, args=("sess-1", "", "cc-project-abc1"))
 
 
 def _wake_queries(capture: Path) -> list[str]:
@@ -295,7 +295,7 @@ def test_project_resolved_from_cwd_goes_into_every_query(watch_dirs):
     assert r.returncode == 0, r.stdout
     assert json.loads(Path(f"{capture}.body").read_text())["cwd"] == str(cwd)
     queries = _wake_queries(capture)
-    assert queries and all("project_id=p-cwd" in q for q in queries)
+    assert queries and all("project_id=p-cwd" in q and "reader=cc-project-abc1" in q for q in queries)
 
 
 def test_explicit_project_wins_and_skips_resolution(watch_dirs):

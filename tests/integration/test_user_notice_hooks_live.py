@@ -46,6 +46,8 @@ import pytest
 
 from aiteam.api.session_launch import settings as launch_settings
 from aiteam.api.wake_push import switches
+from aiteam.storage.connection import close_db
+from aiteam.storage.repository import StorageRepository
 
 ROOT = Path(__file__).resolve().parents[2]
 HOOKS = ROOT / "plugin" / "hooks"
@@ -670,16 +672,18 @@ def test_cold_start_race_the_first_prompt_brings_the_briefing_and_direction_memo
     assert BRIEF not in _context(second), "delivered once"
 
 
-def test_prompt_exit_passes_its_reader_and_shows_a_mention(live):
+async def test_prompt_exit_passes_its_reader_and_shows_a_legacy_mention(live):
     project = _project(live)
     session = "live-mention"
     created = live.client.post("/api/projects", json={"name": "notice-e2e", "root_path": str(project)})
     assert created.status_code == 201, created.text
     project_id = created.json()["data"]["id"]
-    sent = live.client.post(f"/api/channels/project:{project_id}/messages", json={
-        "sender": "reviewer", "content": "please look", "mentions": ["leader-cc"], "project_id": project_id,
-    })
-    assert sent.status_code == 201, sent.text
+    repo = StorageRepository(db_url=f"sqlite+aiosqlite:///{live.env['AITEAM_DB_PATH']}")
+    try:
+        await repo.create_channel_message(channel=f"project:{project_id}", sender="reviewer",
+                                          content="please look", mentions=["leader-cc"], project_id=project_id)
+    finally:
+        await close_db()
 
     prompt = live.prompt_hook(session, project)
     channel = f"project:{project_id}"
@@ -688,7 +692,7 @@ def test_prompt_exit_passes_its_reader_and_shows_a_mention(live):
     context = _context(prompt)
     assert "channel_read_ack(" in context and 'reader="leader-cc"' in context
     key = _one_key(live.notices(), "channel_mention")
-    assert key.startswith(f"channel_mention:leader-cc:{project_id}:")
+    assert key.startswith(f"channel_mention_legacy:leader-cc:{project_id}:")
     (row,) = live.deliveries(key, session)
     assert row["event"] == "UserPromptSubmit"
 

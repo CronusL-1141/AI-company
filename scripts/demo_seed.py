@@ -1370,6 +1370,7 @@ async def seed_notices(db_url: str) -> int:
     a notice the product could never show is refused here too. The decisions
     notice is built the way its detector builds it, from the pending briefings.
     """
+    from aiteam.services.notices.detectors.channels import MENTION, MentionInbox, legacy_mention_reader
     from aiteam.services.notices.detectors.decisions import pending_decisions
 
     repo = StorageRepository(db_url)
@@ -1384,15 +1385,17 @@ async def seed_notices(db_url: str) -> int:
     # The two mentions cross hosts: a Codex member pings the Claude leader and a
     # Claude member pings the Codex leader, each shown to its own host's session.
     cc_mention, codex_mention = ago(minutes=9), ago(minutes=31)
+    cc_key = MentionInbox(legacy_mention_reader("cc")).prefix(pid) + cc_mention.isoformat()
+    codex_key = MentionInbox(legacy_mention_reader("codex")).prefix(pid) + codex_mention.isoformat()
     queued = [
         (decisions_key, "decisions_pending", {"n": len(waiting), "title": waiting[0].title},
          pid, "", "decisions", waiting[0].created_at, ago(minutes=6), "UserPromptSubmit", ago(minutes=6)),
-        (f"channel_mention:leader-cc:{pid}:{cc_mention.isoformat()}", "channel_mention",
+        (cc_key, MENTION,
          {"sender": "Hypatia", "channel": "team:Platform Core", "n": 2,
           "details": "Hypatia in team:Platform Core: error bodies now follow problem+json; "
                      "the rate limiter should return the same shape for 429."},
          pid, "cc", "channels", cc_mention, cc_mention, "UserPromptSubmit", ago(minutes=8)),
-        (f"channel_mention:leader-codex:{pid}:{codex_mention.isoformat()}", "channel_mention",
+        (codex_key, MENTION,
          {"sender": "orion-backend", "channel": "team:Platform Core", "n": 1,
           "details": "orion-backend in team:Platform Core: 429 responses carry a Retry-After "
                      "header; please keep it when you wrap the body."},

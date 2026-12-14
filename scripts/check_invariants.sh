@@ -499,10 +499,8 @@ else
   fail I20 "scripts/check_codex_isolation.py 缺失 —— 单向边界失去唯一的机检背书"
 fi
 
-# ── I21: 两侧信道共享名互斥且与共享名表一致（未读水位按 reader 记账，两侧若共用同一个
-#        reader，一侧读完推进水位会连带清掉另一侧的徽章——发给它的消息永远不会被提示，而两侧
-#        各自的测试全都照常通过；注册面换了共享名而 channel_identity.SHARED_NAMES 没跟上，
-#        新名字会被当成普通名字。这类失效完全无声，只有机检拦得住 ──
+# ── I21: 旧信道共享名仍用于读存量消息，两侧的 reader 必须互斥且与 types.SHARED_NAMES 一致。
+#        重名会让一侧读完清掉另一侧的徽章，漏登记又会把保留名误作普通收件名。 ──
 if [ -f scripts/check_reader_identity.py ]; then
   I21_OUT="$(python3 scripts/check_reader_identity.py 2>&1)"
   if [ $? -eq 0 ]; then
@@ -949,7 +947,7 @@ fi
 #        直接读 CODEX_HOME / CLAUDE_CONFIG_DIR / AITEAM_DATA_DIR 也算一次（任务 f0c5a056）。
 #        名单外命中数是棘轮：大于 I30_MAX 判红，小于则警告并要求把 I30_MAX 降到实际数，
 #        等于才绿；每批合入时降，全部改完后为 0。扫描范围缺失或路径段文件缺失判红。──
-I30_MAX=33
+I30_MAX=31
 if [ -f scripts/check_data_paths.py ]; then
   I30_OUT="$(python3 scripts/check_data_paths.py --max "$I30_MAX" 2>&1)"
   I30_RC=$?

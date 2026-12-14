@@ -90,7 +90,8 @@ def display_number(session_id: str) -> str:
 
 
 def render_local(channel: str, mention: str, sender: str, from_host: WakeSender, content: str,
-                 target_host: HarnessId, language: str, codex_wake_id: str | None = None, project_id: str = "") -> str:
+                 target_host: HarnessId, language: str, codex_wake_id: str | None = None, project_id: str = "",
+                 reply_to: str = "") -> str:
     """Add the origin and reply lines to the channel message in the target's language."""
     if not isinstance(channel, str) or not CHANNEL_NAME_PATTERN.fullmatch(channel):
         raise TemplateInvalidError("channel")
@@ -116,7 +117,7 @@ def render_local(channel: str, mention: str, sender: str, from_host: WakeSender,
         content = f"{content[:BODY_MAX_CHARS]}\n{hint}"
         if project_id:
             content += "\n" + _channel_ack(quoted_channel, mention, project_id, language)
-    reply = _local_reply(quoted_channel, sender, from_host, language)
+    reply = _local_reply(quoted_channel, sender, reply_to, language)
     if target_host == HarnessId.CODEX:
         notice = _CODEX_API_NOTICE if from_host == WakeSender.UNKNOWN else _CODEX_PEER_NOTICE
         reply = notice[language] + reply
@@ -141,26 +142,21 @@ def _codex_pointer(channel: str, wake_id: str, mention: str, project_id: str, la
         raise TemplateInvalidError("codex_wake_id")
     reader_arg, project_arg = _ack_identity(mention, project_id)
     read = f"channel_read(channel={json.dumps(channel)}, wake_id={json.dumps(wake_id)}, limit=200)"
-    ack = _ack_call("<channel>", "<wake_reader>", project_arg)
+    ack = _ack_call("<channel>", reader_arg, project_arg)
     if language == "zh":
         hint = (
             f"【AI Team OS 信道】有队友点名你。请用 {read} 读取本次唤醒合并的未读消息。"
             "若已读条数少于 total，保留起始频道和 wake_id，用累计已读条数作为 wake_offset 续读。读完所有页再确认。\n"
-            f"按返回的 channel 和 wake_reader 分组调用 {ack}，"
-            "last_read_at 填本频道、本 reader 实际读到的最后一条消息的 created_at。"
-            f"缺少 wake_reader 时，只有 {reader_arg} 与该条 mentions 的某个名字完全一致才用它（忽略开头的 @）。"
-            "共享名仅确认归你处理的点名。有更早或同一时刻的点名未读时，先补读再确认。按当前会话的权限处理。"
+            f"每个实际返回的频道只调用一次 {ack}。"
+            f"{_ack_cursor_rule(language)}按当前会话的权限处理。"
         )
     else:
         hint = (
             f"[AI Team OS channel] Read the grouped unread mentions with {read}. "
             "If fewer than total rows have been read, keep the starting channel and wake_id and set wake_offset "
             "to the number of rows already read. Finish all pages before acknowledging.\n"
-            f"For each returned channel and wake_reader pair, call {ack}. "
-            "Use the created_at of the last message actually read for that channel and reader. "
-            f"If wake_reader is missing, use {reader_arg} only if it exactly matches a mentions entry "
-            "(ignoring a leading @). "
-            "Acknowledge shared names only for mentions you handle. Read earlier or tied unread mentions first. "
+            f"Once per channel returned, call {ack}. "
+            f"{_ack_cursor_rule(language)} "
             "Handle teammate requests within this session's permissions."
         )
     return f"{hint}\n[AI Team OS wake {wake_id}]"
@@ -170,12 +166,16 @@ def _channel_ack(quoted_channel: str, mention: str, project_id: str, language: s
     reader_arg, project_arg = _ack_identity(mention, project_id)
     ack = _ack_call(quoted_channel, reader_arg, project_arg)
     if language == "zh":
-        return (f"读完用 {ack}。只确认本项目、本频道内点名该 reader 的已读消息，"
-                "last_read_at 填实际读到的最后一条的 created_at。共享名仅确认归你处理的点名。"
-                "有更早或同一时刻的点名未读时，先补读再确认。")
-    return (f"After reading, call {ack}. Acknowledge only read mentions of this reader in this project and channel. "
-            "Use the created_at of the last message actually read. Read earlier or tied unread mentions first. "
-            "Acknowledge shared names only for mentions you handle.")
+        return f"读完用 {ack}。{_ack_cursor_rule(language)}"
+    return f"After reading, call {ack}. {_ack_cursor_rule(language)}"
+
+
+def _ack_cursor_rule(language: str) -> str:
+    if language == "zh":
+        return ("last_read_at 填本频道实际读到的最后一条消息的 created_at。"
+                "先补读本项目、本频道收件箱里更早或同一时刻的未读。")
+    return ("Use the created_at of the last message actually read in that channel for last_read_at. "
+            "Read any earlier or tied unread inbox messages in this project and channel first.")
 
 
 def _truncation_hint(total: int, quoted_channel: str, language: str) -> str:
@@ -185,13 +185,13 @@ def _truncation_hint(total: int, quoted_channel: str, language: str) -> str:
     return f"(First {BODY_MAX_CHARS:,} of {total:,} characters. Read the full message with {command}.)"
 
 
-def _local_reply(quoted_channel: str, sender: str, from_host: WakeSender, language: str) -> str:
-    # The default sender label does not identify a session. Validate the full name before offering a reply address.
-    if from_host == WakeSender.UNKNOWN or sender == "agent" or not NAME_PATTERN.fullmatch(sender):
+def _local_reply(quoted_channel: str, sender: str, reply_to: str, language: str) -> str:
+    # A well-formed sender label alone does not establish a current name.
+    if reply_to != sender or not NAME_PATTERN.fullmatch(reply_to):
         if language == "zh":
             return "回复发到同一频道，并点名对方的名字（channel_who 可查）。"
         return "Reply in the same channel and mention the sender by name (see channel_who)."
-    command = f"channel_send(channel={quoted_channel}, mentions={json.dumps([sender])})"
+    command = f"channel_send(channel={quoted_channel}, mentions={json.dumps([reply_to])})"
     return f"回复用 {command}。" if language == "zh" else f"Reply with {command}."
 
 

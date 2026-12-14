@@ -56,8 +56,23 @@ async def _roster(wake, **query):
 
 
 def _confirmed(data: dict) -> list[dict]:
-    return [{**row["codex_window"], "base_name": row["base_name"]}
+    return [{**row["codex_window"], "name": row["name"]}
             for row in data["items"] if "codex_window" in row]
+
+
+async def _assert_rejected_address(wake, address, reason, *, valid_name=None):
+    mentions = [address] if valid_name is None else [valid_name, address]
+    response = await wake.send(mentions, channel="team:rejected")
+    assert response.status_code == 400, response.text
+    reply = response.json()
+    assert reply["success"] is False and reply["error"]
+    [rejected] = reply["rejected"]
+    assert (rejected["mention"], rejected["reason"]) == (address, reason)
+    assert rejected["explain"]
+    await wake.settled()
+    assert await wake.get("/api/channels/team:rejected/messages") == []
+    assert wake.rows() == []
+    assert wake.delivered_to(HarnessId.CODEX) == []
 
 
 def _native_state(path, cwd, *, archived=True):
@@ -128,7 +143,7 @@ async def test_standalone_root_stays_reachable(
     wake, monkeypatch, native_account, queue_binary, writer_count, in_project, cwd_kind, archived,
 ):
     # Given a known root session, a live TUI, and a database outside the Codex account directory.
-    base_name = await wake.codex_session(_THREAD)
+    name = await wake.codex_session(_THREAD)
     cwd = wake.root if in_project else native_account
     state = wake.tmp_path / "state_5.sqlite"
     _native_state(state, cwd, archived=archived)
@@ -138,11 +153,11 @@ async def test_standalone_root_stays_reachable(
         roster = await _roster(wake)
         assert [r["presence"] for r in roster["items"] if "codex_window" in r] == ["present"]
         [row] = _confirmed(roster)
-        assert (row["thread_id"], row["base_name"], row["cwd_kind"]) == (_THREAD, base_name, cwd_kind)
+        assert (row["thread_id"], row["name"], row["cwd_kind"]) == (_THREAD, name, cwd_kind)
         assert row["cwd"] == str(wake.root.resolve())
 
-        # Then sending to the same permanent name selects the root with its account.
-        reply = (await wake.send([base_name])).json()
+        # Then sending to its current name selects the root with its account.
+        reply = (await wake.send([name])).json()
         await wake.settled()
         assert reply["wake_skipped"] == []
         [call] = recorded_calls(queue_binary.parent)
@@ -169,7 +184,7 @@ async def test_child_writer_requires_unconflicted_native_lineage(
     wake, monkeypatch, native_account, statement, thread_id,
 ):
     # Given a resume argument and an apparent root/child pair with incomplete or conflicting proof.
-    base_name = await wake.codex_session(_THREAD)
+    name = await wake.codex_session(_THREAD)
     state = wake.tmp_path / "state_5.sqlite"
     _native_state(state, wake.root)
     with closing(sqlite3.connect(state)) as db, db:
@@ -181,8 +196,8 @@ async def test_child_writer_requires_unconflicted_native_lineage(
         data = await _roster(wake)
         assert (data["codex_windows"]["total"], data["codex_windows"]["unknown_threads"]) == (1, 1)
         assert _confirmed(data) == []
-        reply = (await wake.send([base_name])).json()
-        assert reply["wake_skipped"] == [{"mention": base_name, "reason": "codex_window_unknown"}]
+        reply = (await wake.send([name])).json()
+        assert reply["wake_skipped"] == [{"mention": name, "reason": "codex_window_unknown"}]
         await wake.settled()
         assert not wake.delivered_to(HarnessId.CODEX)
 
@@ -266,7 +281,7 @@ async def test_unregistered_root_cwd_needs_an_existing_consistent_codex_identity
 async def test_standalone_root_is_rechecked_before_cli_dispatch(
     wake, monkeypatch, native_account, queue_binary, change,
 ):
-    base_name = await wake.codex_session(_THREAD)
+    name = await wake.codex_session(_THREAD)
     state = wake.tmp_path / "state_5.sqlite"
     cwd = native_account if change == "cwd-moves-to-other-project" else wake.root
     other_project = wake.tmp_path / "other-project"
@@ -291,11 +306,11 @@ async def test_standalone_root_is_rechecked_before_cli_dispatch(
             return queue_binary
 
         monkeypatch.setattr(codex, "_find", change_binding)
-        await wake.send([base_name])
+        await wake.send([name])
         await wake.settled()
         # Then preparation of the receipt never authorizes a write with stale evidence.
         assert recorded_calls(queue_binary.parent) == []
-        assert wake.outcome(base_name)[:2] == ("skipped", "codex_window_unknown")
+        assert wake.outcome(name)[:2] == ("skipped", "codex_window_unknown")
 
 
 async def test_os_lists_interfaces_and_tracks_a_switch_while_old_writers_remain(wake, monkeypatch):
@@ -325,10 +340,16 @@ async def test_os_lists_interfaces_and_tracks_a_switch_while_old_writers_remain(
     assert row["codex_home"] == str(wake.tmp_path)
 
     # Then the two old addresses never wake a hidden or closed thread.
-    reply = (await wake.send([r["base_name"] for r in original.values()] + [row["base_name"]])).json()
+    closed_names = {item["name"] for item in original.values()}
+    mentions = [*sorted(closed_names), row["name"]]
+    response = await wake.send(mentions, channel="team:switch")
+    assert response.status_code == 201, response.text
     await wake.settled()
-    assert {r["mention"] for r in reply["wake_skipped"]} == {r["base_name"] for r in original.values()}
-    assert wake.delivered_to(HarnessId.CODEX) == [current.thread_id]
+    assert {item["mention"] for item in response.json()["wake_skipped"]} == closed_names
+    [stored] = await wake.get("/api/channels/team:switch/messages")
+    assert stored["mentions"] == mentions
+    [delivery] = wake.transports[HarnessId.CODEX].delivered
+    assert (delivery[0].session_id, delivery[1].mention) == (current.thread_id, row["name"])
 
 
 async def test_unknown_thread_windows_are_counted_but_never_assigned_a_guessed_name(wake, monkeypatch):
@@ -346,14 +367,10 @@ async def test_unknown_thread_windows_are_counted_but_never_assigned_a_guessed_n
     [known] = _confirmed(data)
     assert known["source"] == "orca" and known["thread_id"] == first.thread_id
     [row] = windows["items"]
-    assert row["source"] == "terminal" and row["thread_id"] is None and "base_name" not in row
+    assert row["source"] == "terminal" and row["thread_id"] is None
+    assert "name" not in row and "base_name" not in row
     assert row["reason"] == "thread_unknown"
-    handle = row["window_id"]
-    response = (await wake.send([handle])).json()
-    assert response["wake_skipped"] == [{"mention": handle, "reason": "codex_window_unknown"}]
-    assert response["unheld"][0]["status"] == "holder_unknown"
-    await wake.settled()
-    assert not wake.delivered_to(HarnessId.CODEX)
+    await _assert_rejected_address(wake, row["window_id"], "window_handle", valid_name=known["name"])
 
 
 async def test_launch_provenance_follows_the_same_window_after_new(wake, monkeypatch):
@@ -394,11 +411,11 @@ async def test_display_switch_after_the_receipt_prevents_dispatch_to_an_old_writ
         return binary
 
     monkeypatch.setattr(codex, "_find", switch)
-    await wake.send([row["base_name"]])
+    await wake.send([row["name"]])
     await wake.settled()
     assert reached.is_set()
     assert recorded_calls(wake.tmp_path / "bin") == []
-    assert wake.outcome(row["base_name"])[:2] == ("skipped", "codex_window_unknown")
+    assert wake.outcome(row["name"])[:2] == ("skipped", "codex_window_unknown")
 
 
 async def test_editor_tabs_report_binding_only_and_ignore_other_panels(wake, monkeypatch):
@@ -416,16 +433,14 @@ async def test_editor_tabs_report_binding_only_and_ignore_other_panels(wake, mon
     opened = (await _roster(wake, include_unknown_windows=True))["codex_windows"]
     assert (opened["total"], opened["unknown_threads"], opened["unclassified_panels"]) == (2, 2, 1)
     row = next(row for row in opened["items"] if row["active"])
-    assert row["thread_id"] is row["codex_home"] is None and "base_name" not in row
+    assert row["thread_id"] is row["codex_home"] is None
+    assert "name" not in row and "base_name" not in row
     assert row["cwd_kind"] == "workspace" and row["reason"] == "vscode_thread_uri"
-    response = (await wake.send([row["window_id"]])).json()
-    assert response["wake_skipped"][0]["reason"] == "codex_window_unknown"
+    await _assert_rejected_address(wake, row["window_id"], "window_handle")
     tabs[:] = [replace(draft, active=True)]
     result = (await _roster(wake))["codex_windows"]
     assert (result["total"], result["unknown_threads"]) == (1, 1)
     assert "items" not in result
-    await wake.settled()
-    assert not wake.delivered_to(HarnessId.CODEX)
 
 
 async def test_shared_writer_cwd_cannot_assign_another_projects_window(wake, monkeypatch):
@@ -457,13 +472,9 @@ async def test_launch_directory_cannot_confirm_itself_on_the_next_lookup(wake, m
     assert _confirmed(again)[0]["cwd_kind"] == "launch"
 
 
-async def test_shared_address_with_only_an_unknown_interface_explains_skipped_wake(wake, monkeypatch):
+async def test_shared_name_is_rejected_even_when_an_unknown_codex_window_is_open(wake, monkeypatch):
     _observe(monkeypatch, [_view(wake, 90, None, mode="unknown")], [])
-    result = (await wake.send(["leader-codex"])).json()
-    assert result["wake_skipped"] == [{"mention": "leader-codex", "reason": "codex_window_unknown"}]
-    assert result["unheld"][0]["status"] == "holder_unknown"
-    await wake.settled()
-    assert not wake.delivered_to(HarnessId.CODEX)
+    await _assert_rejected_address(wake, "leader-codex", "shared_name_retired")
 
 
 async def test_a_stale_vscode_uri_does_not_hide_a_confirmed_terminal(wake, monkeypatch):
@@ -479,7 +490,7 @@ async def test_a_stale_vscode_uri_does_not_hide_a_confirmed_terminal(wake, monke
     [terminal] = _confirmed(roster)
     assert terminal["source"] == "terminal"
     assert terminal["reason"] is None
-    await wake.send([terminal["base_name"]])
+    await wake.send([terminal["name"]])
     await wake.settled()
     assert wake.delivered_to(HarnessId.CODEX) == [view.thread_id]
 

@@ -14,7 +14,7 @@ from aiteam.clock import utc_now
 from aiteam.types import HarnessId, WakeReason, WakeStage
 
 from ..identity.world import codex_thread
-from .test_codex_receipts import _confirm, _marker
+from .test_codex_receipts import _confirm, _legacy_delivery, _marker
 
 CODEX = HarnessId.CODEX
 
@@ -32,14 +32,16 @@ async def _ack(wake, thread, message, reader):
 
 
 async def test_the_whole_group_must_be_read_to_release_a_prompt_consumed_with_wake_off(wake):
-    # Given one queued reminder for two messages across channels, including an alias.
+    # Given a reminder queued before the upgrade with two names for the same thread.
     thread = codex_thread("ab01")
     name = await wake.codex_session(thread)
     transport = wake.transports[CODEX]
-    first = await _send(wake, "team:wake", name, "leader-codex")
+    legacy, marker = await _legacy_delivery(
+        wake, thread, [name, "leader-codex"], queue_item_id=str(uuid4()), pointer=True,
+    )
+    first = legacy.model_dump(mode="json")
     other = await _send(wake, "team:other", name)
-    [delivery] = transport.delivered
-    marker = await _marker(delivery)
+    assert transport.delivered == []
     assert {row["mention"] for row in wake.rows() if row["message_id"] == first["id"]} == {name, "leader-codex"}
 
     # When Codex consumes the input while the switch is off, the hook cannot confirm it.
@@ -50,10 +52,11 @@ async def test_the_whole_group_must_be_read_to_release_a_prompt_consumed_with_wa
 
     # One alias's cursor covers the first message. The other channel still blocks release.
     await _ack(wake, thread, first, "leader-codex")
+    assert await wake.repo.get_channel_cursor(name, first["channel"], wake.project_id) is None
     page = await wake.get("/api/channels/team:wake/messages", project_id=wake.project_id, wake_id=marker)
     assert [message["id"] for message in page] == [other["id"]]
     member = await _send(wake, "team:wake", name)
-    assert len(transport.delivered) == 1
+    assert transport.delivered == []
     await _ack(wake, thread, other, name)
 
     # The old cursor also leaves the newer message in its own channel unread.
@@ -64,12 +67,13 @@ async def test_the_whole_group_must_be_read_to_release_a_prompt_consumed_with_wa
 
     # Then a new mention gets its own dispatch, without inventing confirmation for the old group.
     following = await _send(wake, "team:other", name)
-    assert len(transport.delivered) == 2
+    [delivery] = transport.delivered
     rows = wake.rows()
     assert {row["turn_at"] for row in rows} == {None}
     assert {row["merged_into"] for row in rows if row["message_id"] in (other["id"], member["id"])} == {first["id"]}
     [replacement] = [row for row in rows if row["message_id"] == following["id"]]
-    assert replacement["merged_into"] is None and replacement["codex_wake_id"] != marker
+    assert replacement["merged_into"] is None and replacement["codex_wake_id"] == await _marker(delivery)
+    assert replacement["codex_wake_id"] != marker
 
 
 async def _time_out_prompt_hook(wake, thread, marker):

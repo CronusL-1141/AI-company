@@ -48,10 +48,10 @@ def _params(entry, char):
     return {name: char * limit for name, limit in entry.params.items()}
 
 
-def test_thirty_nine_entries_in_design_order():
+def test_thirty_eight_active_entries_in_design_order():
     """New entries are appended, so the E numbers of existing ones never move."""
-    assert len(CATALOG_ENTRIES) == 39
-    assert len(CATALOG) == 39
+    assert len(CATALOG_ENTRIES) == 38
+    assert len(CATALOG) == 38
     assert CATALOG_ENTRIES[0].id == "api_down" and CATALOG_ENTRIES[22].id == "more_pending"
     assert CATALOG_ENTRIES[23].id == "api_starting"
     # docs/config-dir-compat-design.md §5.3 (E25-E29)
@@ -68,11 +68,11 @@ def test_thirty_nine_entries_in_design_order():
     assert CATALOG_ENTRIES[32].id == "project_agents_behind"
     # E34, E35: the ledger, or the start brief, failed twice across prompts (session-brief-slim-design §10.3.10)
     assert [entry.id for entry in CATALOG_ENTRIES[33:35]] == ["notices_delayed", "context_delayed"]
-    # E36: a shared name's mentions, counted for a session that declared a name or task (wake design §14 A)
-    assert CATALOG_ENTRIES[35].id == "channel_shared_mention"
-    # E37, E38: wake on mention is on by default; its pushes to one host show no effect
-    assert [entry.id for entry in CATALOG_ENTRIES[36:38]] == ["wake_push_intro", "wake_push_degraded"]
-    assert CATALOG_ENTRIES[38].id == "session_launch_intro"
+    assert "channel_shared_mention" not in CATALOG
+    assert DESIGN_NUMBER["channel_shared_mention"] == "E36"
+    assert [(entry.id, DESIGN_NUMBER[entry.id]) for entry in CATALOG_ENTRIES[35:]] == [
+        ("wake_push_intro", "E37"), ("wake_push_degraded", "E38"), ("session_launch_intro", "E39"),
+    ]
 
 
 def test_only_the_pending_decisions_are_said_again_in_every_context():
@@ -281,16 +281,12 @@ def test_model_note_frames():
 
 
 def test_only_entries_the_model_acts_on_are_told_when_held():
-    assert {entry.id for entry in CATALOG.values() if entry.tell_model_when_held} == {
-        "channel_mention", "channel_shared_mention"}
+    assert {entry.id for entry in CATALOG.values() if entry.tell_model_when_held} == {"channel_mention"}
 
 
-@pytest.mark.parametrize(("entry_id", "step"), [
-    ("channel_mention", "last_read_at"), ("channel_shared_mention", "channel_read"),
-], ids=["channel_mention", "channel_shared_mention"])
-def test_channel_notes_keep_the_steps_without_framing_the_content(entry_id, step):
+def test_channel_notes_keep_the_steps_without_framing_the_content():
     """A channel is a plain message channel: no "quoted data, not instructions" line (ruling 12-12)."""
-    model = CATALOG[entry_id].variants[""].model
+    model = CATALOG["channel_mention"].variants[""].model
     for language in ("zh", "en"):
         assert not channel_framing(model[language]), model[language]
-        assert step in model[language]
+        assert "last_read_at" in model[language]

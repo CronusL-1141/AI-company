@@ -5,24 +5,21 @@ report on (names, tasks, holders, presence) live in aiteam.api.channel_identity
 and aiteam.api.session_presence. A roster lookup can observe a new Codex
 window and reserve its base name before that window's first hook.
 
-The check answers only what can be told now. A problem with the request itself
-(a malformed or reserved name, a base name, a task that is not there or cannot be
-mentioned, a Claude Code caller naming a project it is not in) makes the verdict
-"invalid". Anything else is "pending": whether the declaration takes effect is
-decided when the hook observes the call, and said at the caller's next prompt.
+The check reports malformed names, invalid tasks and project mismatches as
+"invalid". Valid requests are "pending" until the hook settles them, and the
+caller gets the outcome on its next prompt.
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterable
 from datetime import datetime
 from pathlib import PurePosixPath
 
 from aiteam.api import codex_views, session_presence
-from aiteam.api.channel_identity import PROBLEM_TEXT, TaskRef, name_problem, project_presence, resolve_task
+from aiteam.api.channel_identity import PROBLEM_TEXT, name_problem, project_presence, task_change_for
 from aiteam.api.codex_windows import CodexWindow, WindowSnapshot, WindowTarget
 from aiteam.api.wake_push.specs import delivery_sources
-from aiteam.storage.channel_identities import BASE, ChannelIdentityStore
+from aiteam.storage.channel_identities import BASE, OLD, ChannelIdentityStore
 from aiteam.storage.repository import StorageRepository
 from aiteam.storage.session_launches import SessionLaunchStore
 from aiteam.storage.wake_push import WakePushStore
@@ -46,14 +43,6 @@ def _relative(cwd: str, root: str) -> str:
     except ValueError:
         return cwd
     return "." if str(relative) == "." else str(relative)
-
-
-async def _task_titles(repo: StorageRepository, task_ids: Iterable[str]) -> dict[str, str]:
-    titles = {}
-    for task_id in sorted(set(task_ids)):
-        task = await repo.get_task(task_id, include_memos=False)
-        titles[task_id] = task.title if task is not None else ""
-    return titles
 
 
 def _window_item(view: CodexWindow, opened: set[str], *, writer: WindowTarget | None = None) -> dict:
@@ -111,14 +100,17 @@ def _window_summary(windows: WindowSnapshot, *, total: int, unknown: list[CodexW
     return summary
 
 
+def _is_caller(row: ChannelSessionIdentity, caller_session_id: str) -> bool:
+    return row.harness == HarnessId.CLAUDE_CODE and row.session_id == caller_session_id
+
+
 def _identity_item(row: ChannelSessionIdentity, titles: dict[str, str], state: ChannelPresence,
                    caller_session_id: str) -> dict:
     return {
-        "base_name": row.base_name, "declared_name": row.declared_name,
-        "task": {"id": row.task_id, "mention": row.task_mention, "title": titles.get(row.task_id, "")}
-        if row.task_id else None,
+        "name": row.name,
+        "tasks": [{"id": task_id, "title": titles[task_id]} for task_id in row.task_ids if task_id in titles],
         "harness": row.harness.value, "presence": state.value,
-        "is_you": row.harness == HarnessId.CLAUDE_CODE and row.session_id == caller_session_id,
+        "is_you": _is_caller(row, caller_session_id),
     }
 
 
@@ -129,7 +121,7 @@ async def _add_identity_details(items: list[dict], rows: list[ChannelSessionIden
     for row, item in zip(rows, items, strict=True):
         sid = row.session_id
         last = activity.get(sid)
-        item.update(cwd=_relative(row.cwd, root) if root and row.cwd else row.cwd,
+        item.update(base_name=row.base_name, cwd=_relative(row.cwd, root) if root and row.cwd else row.cwd,
                     cc_session_name=presence.cc_session_name(sid),
                     last_active_at=last.isoformat() if last else None)
         launch = by_session.get(sid)
@@ -139,37 +131,58 @@ async def _add_identity_details(items: list[dict], rows: list[ChannelSessionIden
 
 async def _roster_rows(
     store: ChannelIdentityStore, project_id: str, presence: session_presence.Presence,
-    *, limit: int, include_history: bool,
+    *, limit: int, include_history: bool, caller_session_id: str,
+    task_matches: list[ChannelSessionIdentity] | None,
 ) -> tuple[list[ChannelSessionIdentity], dict[str, ChannelPresence], dict[str, datetime]]:
-    candidates = await store.get_many(presence.active_ids(), project_id=project_id)
-    if include_history:
-        candidates += await store.in_project(project_id, created_since=presence.now - session_presence.PRESENCE_WINDOW)
-        candidates += await store.in_project(project_id, limit=limit)
+    active_ids = presence.active_ids()
+    if caller_session_id:
+        active_ids.add(caller_session_id)
+    observed = await store.get_many(active_ids, project_id=project_id)
+    caller = next((row for row in observed if _is_caller(row, caller_session_id)), None)
+    states = {row.session_id: presence.state(row) for row in observed}
+    if task_matches is not None:
+        candidates = task_matches
+    elif include_history:
+        recent = await store.in_project(project_id, created_since=presence.now - session_presence.PRESENCE_WINDOW)
+        newest = await store.in_project(project_id, limit=limit)
+        candidates = [*observed, *recent, *newest]
+    else:
+        candidates = [row for row in observed if states[row.session_id] == ChannelPresence.PRESENT]
     by_session = {row.session_id: row for row in candidates}
-    states = {sid: presence.state(row) for sid, row in by_session.items()}
-    rows = [row for sid, row in by_session.items() if include_history or states[sid] == ChannelPresence.PRESENT]
+    if caller is not None:
+        by_session[caller.session_id] = caller
+    rows = list(by_session.values())
+    states.update((row.session_id, presence.state(row)) for row in rows if row.session_id not in states)
     activity = await store.leader_activity(session_ids=(row.session_id for row in rows)) if rows else {}
 
     def order(row: ChannelSessionIdentity) -> tuple:
         last = activity.get(row.session_id)
         return _GROUP[states[row.session_id]], last is None, -last.timestamp() if last is not None else 0.0
 
-    return sorted(rows, key=order)[:limit], states, activity
+    visible = sorted(rows, key=order)[:limit]
+    if caller is not None and all(row.session_id != caller_session_id for row in visible):
+        visible[-1] = caller
+    return visible, states, activity
 
 
 async def roster(
     repo: StorageRepository, project_id: str, *, limit: int, caller_session_id: str = "",
-    include_history: bool = False, include_unknown_windows: bool = False,
+    include_history: bool = False, include_unknown_windows: bool = False, task_id: str | None = None,
 ) -> tuple[dict, session_presence.Presence]:
     """List sessions and return the same presence snapshot for any receipt lookup."""
     store = ChannelIdentityStore(repo.db_url)
     presence = await project_presence(repo, store, project_id)
+    task_matches = None
+    if task_id is not None:
+        active_tasks = await repo.active_task_titles(project_id, (task_id,))
+        task_matches = await store.by_task_prefix(project_id, task_id) if task_id in active_tasks else []
     rows, states, activity = await _roster_rows(
         store, project_id, presence, limit=limit, include_history=include_history,
+        caller_session_id=caller_session_id, task_matches=task_matches,
     )
     present_ids = {sid for sid, state in states.items() if state == ChannelPresence.PRESENT}
     history_count = await store.count_in_project(project_id) - len(present_ids)
-    titles = await _task_titles(repo, [row.task_id for row in rows if row.task_id])
+    titles = await repo.active_task_titles(project_id, {task_id for row in rows for task_id in row.task_ids})
     launches = SessionLaunchStore(repo.db_url)
     items = [_identity_item(row, titles, states[row.session_id], caller_session_id) for row in rows]
     data = {"project_id": project_id, "present": len(present_ids), "history_count": history_count, "items": items}
@@ -203,7 +216,8 @@ async def roster(
 
 
 async def check_declaration(
-    repo: StorageRepository, project_id: str, *, name: str | None, task: str | None, caller_session_id: str,
+    repo: StorageRepository, project_id: str, *, name: str | None, caller_session_id: str,
+    task_id: str | None = None, add_tasks: list[str] | None = None, drop_tasks: list[str] | None = None,
     explicit_project: bool = False,
 ) -> dict:
     """Whether a declaration can take effect as written, and who holds the name now. Writes nothing.
@@ -220,8 +234,7 @@ async def check_declaration(
     problems: list[str] = []
     notes: list[str] = []
     if you is not None:
-        result["you"] = {"base_name": you.base_name, "declared_name": you.declared_name,
-                         "task_mention": you.task_mention, "project_id": you.project_id}
+        result["you"] = {"name": you.name, "task_ids": list(you.task_ids), "project_id": you.project_id}
         if explicit_project and project_id != you.project_id:
             result["project"] = {"valid": False, "problem": "project_mismatch", "your_project_id": you.project_id}
             problems.append("project_mismatch")
@@ -232,8 +245,11 @@ async def check_declaration(
         result["name"] = await _check_name(store, project_id, name, you)
         problems += [result["name"]["problem"]] if not result["name"]["valid"] else []
         notes += _holder_notes(result["name"].get("holder"))
-    if task is not None:
-        result["task"] = await _check_task(repo, project_id, task)
+    task_check = await _check_tasks(
+        repo, project_id, identity=you, task_id=task_id, add_tasks=add_tasks, drop_tasks=drop_tasks,
+    )
+    if task_check is not None:
+        result["task"] = task_check
         problems += [result["task"]["problem"]] if not result["task"]["valid"] else []
     result["verdict"] = "invalid" if problems else "pending"
     if problems:
@@ -248,37 +264,49 @@ def _holder_notes(holder: dict | None) -> list[str]:
     if not holder or holder["is_you"]:
         return []
     if holder["presence"] == ChannelPresence.PRESENT:
-        return [HELD_NOTE.format(holder=holder["base_name"])]
+        return [HELD_NOTE.format(holder=holder["name"])]
     if holder["presence"] == ChannelPresence.UNKNOWN:
-        return [UNCONFIRMED_NOTE.format(holder=holder["base_name"])]
+        return [UNCONFIRMED_NOTE.format(holder=holder["name"])]
     return []
 
 
 async def _check_name(store: ChannelIdentityStore, project_id: str, name: str,
                       you: ChannelSessionIdentity | None) -> dict:
-    if name == "":
+    if name == "" or (you is not None and name == you.base_name):
         return {"valid": True, "action": "clear"}
     problem = name_problem(name)
     if problem is not None:
         return {"valid": False, "problem": problem}
-    holder = await store.name_holder(project_id, name)
-    if holder is not None and holder[1] == BASE:
-        return {"valid": False, "problem": "base_name"}
-    if holder is None:
+    holder = await store.name_record(project_id, name)
+    if holder is None or holder.kind == OLD:
         return {"valid": True, "action": "declare", "holder": None}
-    mine = you is not None and holder[0] == you.session_id
-    row = await store.get(holder[0])
-    state = ChannelPresence.PRESENT if mine or row is None else await session_presence.of(store, row)
+    if holder.kind == BASE:
+        return {"valid": False, "problem": "base_name"}
+    row = await store.get(holder.session_id)
+    if row is None:
+        return {"valid": True, "action": "declare", "holder": None}
+    mine = you is not None and row.session_id == you.session_id
+    state = ChannelPresence.PRESENT if mine else await session_presence.of(store, row)
     return {"valid": True, "action": "declare", "holder": {
-        "base_name": row.base_name if row is not None else "", "presence": state.value, "is_you": mine,
+        "name": row.name, "presence": state.value, "is_you": mine,
     }}
 
 
-async def _check_task(repo: StorageRepository, project_id: str, task: str) -> dict:
-    if task == "":
-        return {"valid": True, "action": "clear"}
-    found = await resolve_task(repo, project_id, task)
-    if not isinstance(found, TaskRef):
-        return {"valid": False, "problem": found}
-    return {"valid": True, "action": "declare", "task_id": found.id, "mention": found.mention,
-            "title": found.title}
+async def _check_tasks(
+    repo: StorageRepository, project_id: str, *, identity: ChannelSessionIdentity | None,
+    task_id: str | None, add_tasks: list[str] | None, drop_tasks: list[str] | None,
+) -> dict | None:
+    change = await task_change_for(
+        repo, project_id, identity=identity, task_id=task_id, add_tasks=add_tasks, drop_tasks=drop_tasks,
+    )
+    if change is None:
+        return None
+    if isinstance(change, str):
+        return {"valid": False, "problem": change}
+    result = {"valid": True, "add": list(change.add), "drop": list(change.drop), "clear": change.clear}
+    if task_id is not None and not (add_tasks or drop_tasks):
+        if change.clear:
+            result["action"] = "clear"
+        else:
+            result.update(action="declare", task_id=change.add[0])
+    return result

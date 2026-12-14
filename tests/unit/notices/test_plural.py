@@ -56,7 +56,6 @@ def test_every_english_count_line_uses_the_plural_form():
     no_agreement_needed = {
         ("channel_mention", ""),  # "1 new" / "2 new"
         ("channel_mention", "multi"),  # "1 total" / "2 total"
-        ("channel_shared_mention", "multi"),  # "1 unread" / "2 unread"
     }
     for entry in CATALOG.values():
         for variant, texts in entry.variants.items():

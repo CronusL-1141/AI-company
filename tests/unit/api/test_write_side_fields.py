@@ -26,8 +26,10 @@ from aiteam.api.event_bus import EventBus
 from aiteam.api.hook_translator import HookTranslator
 from aiteam.memory.store import MemoryStore
 from aiteam.orchestrator.team_manager import TeamManager
+from aiteam.storage.channel_identities import ChannelIdentityStore
 from aiteam.storage.connection import close_db
 from aiteam.storage.repository import StorageRepository
+from aiteam.types import ChannelSessionIdentity, HarnessId
 
 RLO, ZWSP, ESC = chr(0x202E), chr(0x200B), chr(0x1B)
 _counter = [0]
@@ -139,8 +141,6 @@ SINGLE_LINE = [
      lambda v: {"agent_id": "a1", "agent_name": v, "content": "c"}),
     ("channel.sender", "POST", "/api/channels/team:fields/messages",
      lambda v: {"sender": v, "content": "c", "project_id": "{pid}"}),
-    ("channel.mentions", "POST", "/api/channels/team:fields/messages",
-     lambda v: {"sender": "s", "content": "c", "mentions": [v], "project_id": "{pid}"}),
     ("memo.author", "POST", "/api/tasks/{task}/memo", lambda v: {"content": "c", "author": v}),
     ("report.topic", "POST", "/api/reports", lambda v: {"author": "a", "topic": v, "content": "c"}),
     ("report.author", "POST", "/api/reports", lambda v: {"author": v, "topic": "t", "content": "c"}),
@@ -199,6 +199,27 @@ def test_single_line_fields_are_stored_cleaned(case, env):
     for text in stored:
         assert _clean(token) in text, f"{label}: stored {text[:120]!r}"
         assert RLO not in text and ZWSP not in text and ESC not in text
+
+
+def test_channel_mentions_are_cleaned_before_address_validation_and_storage(env):
+    client, database, ids = env
+    reader = _token() + "-reader"
+    identity = ChannelSessionIdentity(
+        session_id="reader-session", harness=HarnessId.CLAUDE_CODE,
+        project_id=ids["pid"], base_name=reader,
+    )
+    store = ChannelIdentityStore(deps._repository.db_url)
+    assert asyncio.get_event_loop().run_until_complete(store.create(identity)) == "created"
+
+    resp = client.post("/api/channels/team:fields/messages", json={
+        "sender": "s", "content": "c", "mentions": [f"{RLO}{ZWSP} @{reader}\n{ESC}"],
+        "project_id": ids["pid"],
+    })
+    assert resp.status_code == 201, resp.text
+    with sqlite3.connect(database) as conn:
+        (mentions,) = conn.execute("SELECT mentions FROM channel_messages WHERE id = ?",
+                                   (resp.json()["data"]["id"],)).fetchone()
+    assert json.loads(mentions) == [f"@{reader}"]
 
 
 @pytest.mark.parametrize("case", LONG_TEXT, ids=[c[0] for c in LONG_TEXT])

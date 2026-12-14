@@ -23,7 +23,7 @@ from __future__ import annotations
 import logging
 import re
 import uuid
-from collections.abc import Iterable, Mapping
+from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any
@@ -46,10 +46,10 @@ from aiteam.services.notices.detectors import (
 )
 from aiteam.services.notices.detectors.channels import (
     ChannelMentionDetector,
-    MentionReader,
-    mention_readers,
-    name_prefixes,
+    MentionInbox,
+    legacy_mention_reader,
     offered,
+    prompt_mention_inbox,
 )
 from aiteam.services.notices.waiting import OPEN_STATUSES
 from aiteam.types import (
@@ -506,18 +506,25 @@ async def pending(repo, req: PendingRequest, *, now: datetime | None = None, reg
         note_prompt(repo, project_id, now)
         _memory.prompts[memory_key] = _memory.prompts.get(memory_key, 0) + 1
 
-    readers: tuple[MentionReader, ...] = ()
+    mention_inbox = None
     if timing == "prompt":
-        readers = await mention_readers(repo, session_id=session_id, project_id=project_id, hook_reader=req.reader)
+        mention_inbox = await prompt_mention_inbox(
+            repo, host=req.host, session_id=session_id, project_id=project_id, hook_reader=req.reader,
+        )
     if timing is not None:
         ctx = DetectContext(
             host=req.host, event=event, source=req.source, session_id=session_id, cwd=req.cwd,
-            project_id=project_id, facts={"real_dir": real}, now=now, repo=repo, readers=readers,
+            project_id=project_id, facts={"real_dir": real}, now=now, repo=repo, mention_inbox=mention_inbox,
         )
         runs = await run_detectors(
             ctx, selected(ctx, timing, fresh=False, registry=registry), budget_s=DEADLINE_S.get(event),
         )
         await apply_runs(repo, runs, now, host=req.host)
+        if mention_inbox is not None and mention_inbox.session_id and any(
+            isinstance(run.detector, ChannelMentionDetector) and run.findings is None for run in runs
+        ):
+            # A stale session row may refer to mail that another session has since taken over.
+            mention_inbox = None
 
     response = PendingResponse(language=language, project_id=project_id)
     if timing is None or not session_id:
@@ -531,7 +538,7 @@ async def pending(repo, req: PendingRequest, *, now: datetime | None = None, reg
     # An introduction carried over from startup can outlive the setting that enabled it.
     active = [
         row for row in active
-        if offered(row, readers, project_id)
+        if offered(row, mention_inbox, project_id)
         and (row.catalog_id != session_launch_intro.CATALOG_ID or session_launch_intro.available())
     ]
     picks, own_rows = await _judge(repo, req, ask, active, _memory.carry.get(memory_key, set()), now)
@@ -545,9 +552,9 @@ async def pending(repo, req: PendingRequest, *, now: datetime | None = None, reg
     response.delivery_ids = [delivery_id for _, delivery_id in chosen]
     told, held_now = _told_while_held(req, language, held, memory_key)
     model_notes += list(held_now.values())
-    if event == "UserPromptSubmit" and readers and project_id:
+    if event == "UserPromptSubmit" and mention_inbox is not None:
         reminder = _channel_reminder(
-            readers, project_id, active, own_rows, chosen_keys | set(held_now), told, language, memory_key,
+            mention_inbox, project_id, active, own_rows, chosen_keys | set(held_now), told, language, memory_key,
         )
         if reminder:
             model_notes.append(reminder)
@@ -676,32 +683,28 @@ def _told_while_held(
 
 
 def _channel_reminder(
-    readers: tuple[MentionReader, ...], project_id: str, active: list[Notice], deliveries: list[NoticeDelivery],
+    inbox: MentionInbox, project_id: str, active: list[Notice], deliveries: list[NoticeDelivery],
     sent_keys: set[str], told: set[str], language: str, memory_key: _ContextKey,
 ) -> str:
-    """Every third prompt, one short model-only line per name whose mentions stay uncleared.
+    """Every third prompt, one short model-only line for an inbox that stays unread.
 
-    Only after the model got the full note for a mention of that name in this
+    Only after the model got the full note for this inbox in this
     session (with its user line) or this context (held back by the budget);
-    ``sent_keys`` went out in this very output, so no reminder is added to them.
-    A shared name the session only sees counted has no reminder.
+    ``sent_keys`` went out in this very output and need no reminder.
     """
     if _memory.prompts.get(memory_key, 0) % CHANNEL_REMINDER_EVERY:
         return ""
     from aiteam.services.notices.render import clean_text
 
-    lines = []
-    for reader in readers:
-        if reader.counted:
-            continue
-        prefix = reader.prefix(project_id)
-        open_rows = [row for row in active if row.key.startswith(prefix)]
-        if not open_rows or any(row.key in sent_keys for row in open_rows):
-            continue
-        if any(row.key.startswith(prefix) for row in deliveries) or any(key.startswith(prefix) for key in told):
-            lines.append(CHANNEL_REMINDER[language].format(
-                n=clean_text(open_rows[0].params.get("n", "?")), reader=clean_text(reader.name)))
-    return "\n".join(lines)
+    prefix = inbox.prefix(project_id)
+    notice = next((row for row in active if row.key.startswith(prefix)), None)
+    if notice is None or notice.key in sent_keys:
+        return ""
+    if any(row.key.startswith(prefix) for row in deliveries) or any(key.startswith(prefix) for key in told):
+        return CHANNEL_REMINDER[language].format(
+            n=clean_text(notice.params.get("n", "?")), reader=clean_text(inbox.reader),
+        )
+    return ""
 
 
 async def register(repo, *, key: str, catalog_id: str, variant: str = "", params: Mapping[str, Any] | None = None,
@@ -718,58 +721,62 @@ async def register(repo, *, key: str, catalog_id: str, variant: str = "", params
 _MENTIONS = ChannelMentionDetector()
 
 
-async def recheck_mentions(repo, reader: str, project_id: str, *, now: datetime | None = None) -> None:
-    """A read cursor of ``reader`` moved: rerun the mention detector for every open notice of that name.
-
-    Otherwise a mention that was read stays open until the next prompt of the
-    session it was told to. The detector decides exactly as at a prompt: nothing
-    left unread clears the notice, a partial read keeps it with the remaining
-    count. Every open notice of the name is rechecked under its own host: a task
-    can be declared by sessions of both hosts, and a shared name has its host's
-    full notice and the counted lines of sessions that declared themselves away
-    from it. With none open there is nothing to answer, and the next prompt finds
-    new mentions.
-    """
-    if not reader or not project_id:
-        return
-    now = now or utc_now()
-    by_host: dict[str, set[MentionReader]] = {}
-    for prefix in name_prefixes(reader, project_id):
-        rows, _ = await repo.list_notices(statuses=OPEN_STATUSES, catalog_ids=_MENTIONS.catalog_ids, key_prefix=prefix)
-        for row in rows:
-            by_host.setdefault(row.host, set()).add(MentionReader.of_row(row.catalog_id, reader, row.session_id))
-    for host in sorted(by_host.keys() & _MENTIONS.hosts):
-        ctx = DetectContext(
-            host=host, event="", source="", session_id="", cwd="", project_id=project_id,
-            facts={}, now=now, repo=repo, readers=tuple(sorted(by_host[host])),
-        )
-        await apply_runs(repo, await run_detectors(ctx, [_MENTIONS]), now, host=host)
+async def recheck_mentions(
+    repo, reader: str, project_id: str, *, inbox_names: Collection[str] | None = None,
+    now: datetime | None = None,
+) -> None:
+    """Refresh open notices for inboxes affected by an ACK, including shared and task mail."""
+    names = set(inbox_names if inbox_names is not None else (reader,)) - {""}
+    if project_id and names:
+        await _refresh_open_mentions(repo, project_id, now or utc_now(), acked_names=names)
 
 
-async def release_mentions(repo, project_id: str, *, sessions: Iterable[str], names: Iterable[str]) -> None:
-    """A declaration may have moved names: close open mention notices their session no longer reaches.
+async def release_mentions(repo, project_id: str, *, sessions: Iterable[str]) -> None:
+    """Identity changes can remove mail from an existing session notice."""
+    session_ids = set(sessions)
+    if project_id and session_ids:
+        await _refresh_open_mentions(repo, project_id, utc_now(), session_ids=session_ids)
 
-    Looked at: every notice bound to one of ``sessions``, and every notice of one of
-    ``names`` bound to any session. Delivery already offers a session only what its
-    names reach (``offered`` in ``pending``); this closes the rest, such as the
-    notice of a name the session gave up, or of a name passed on from a session
-    that is gone. Closing again what is closed already changes nothing.
-    """
-    sessions = set(sessions)
-    prefixes = tuple(prefix for name in names for prefix in name_prefixes(name, project_id))
+
+async def _refresh_open_mentions(
+    repo, project_id: str, now: datetime, *,
+    session_ids: set[str] | None = None, acked_names: set[str] | None = None,
+) -> None:
+    """Recount affected open inboxes. New inboxes are detected on their next prompt."""
+    from aiteam.storage.channel_identities import ChannelIdentityStore
+
     rows, _ = await repo.list_notices(
         statuses=OPEN_STATUSES, catalog_ids=_MENTIONS.catalog_ids, project_ids=[project_id],
     )
-    by_session: dict[str, list[Notice]] = {}
+    if session_ids is not None:
+        rows = [row for row in rows if row.session_id in session_ids]
+    identities = {
+        identity.session_id: identity for identity in await ChannelIdentityStore(repo.db_url).get_many(
+            (row.session_id for row in rows if row.session_id), project_id=project_id,
+        )
+    }
+    targets: dict[tuple[str, MentionInbox], None] = {}
     for row in rows:
-        if row.session_id and (row.session_id in sessions or (prefixes and row.key.startswith(prefixes))):
-            by_session.setdefault(row.session_id, []).append(row)
-    unreached: list[str] = []
-    for session_id, bound in by_session.items():
-        readers = await mention_readers(repo, session_id=session_id, project_id=project_id)
-        unreached += [row.key for row in bound if not offered(row, readers, project_id)]
-    if unreached:
-        await repo.clear_notices(sorted(unreached), utc_now())
+        if row.host not in _MENTIONS.hosts:
+            continue
+        if row.session_id:
+            identity = identities.get(row.session_id)
+            if identity is None or (acked_names is not None and acked_names.isdisjoint(identity.inbox_names)):
+                continue
+            inbox = MentionInbox(identity.name, identity.session_id)
+        else:
+            reader = legacy_mention_reader(row.host)
+            if acked_names is None or reader not in acked_names:
+                continue
+            inbox = MentionInbox(reader)
+        if offered(row, inbox, project_id):
+            targets[row.host, inbox] = None
+    for host, inbox in targets:
+        ctx = DetectContext(
+            host=host, event="", source="", session_id=inbox.session_id, cwd="", project_id=project_id,
+            facts={}, now=now, repo=repo, mention_inbox=inbox,
+        )
+        await apply_runs(repo, await run_detectors(ctx, [_MENTIONS]), now, host=host)
 
 
 async def refresh(repo, *, host: str = "cc", now: datetime | None = None, registry=None) -> None:

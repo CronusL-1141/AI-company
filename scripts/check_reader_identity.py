@@ -15,7 +15,7 @@ leader-cc，Codex 侧 surface.py 的 CODEX_HOOK_SURFACE 写 leader-codex。
 1. 两侧各自注册的 reader 集合不相交。
 2. 同一侧内部不出现两个不同的 reader（一个入口只有一个身份）。
 3. reader 非空且形如名字——空串会让 hook 静默退出，等于这个功能没装。
-4. 身份规则的共享名表（src/aiteam/api/channel_identity.py 的 SHARED_NAMES，语法解析
+4. 旧消息使用的共享名表（src/aiteam/types.py 的 SHARED_NAMES，语法解析
    读取，不导入）与两侧注册的 reader 逐个对上，宿主也对上。表没跟上注册面时，新的共享
    名会被当成普通名字（谁都能声明它），声明过名字的会话对它不再只报数。
 
@@ -32,7 +32,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-IDENTITY_RULES = ROOT / "src" / "aiteam" / "api" / "channel_identity.py"
+IDENTITY_RULES = ROOT / "src" / "aiteam" / "types.py"
 # HarnessId members of the shared-name table, as the two sides are named here.
 _SIDE_OF_HARNESS = {"CLAUDE_CODE": "cc", "CODEX": "codex"}
 
@@ -138,7 +138,7 @@ def evaluate_shared(cc: set[str], codex: set[str], table: dict[str, str]) -> lis
         expected = {name for name, host in table.items() if host == side}
         for reader in sorted(readers - expected):
             errors.append(
-                f"{side} 侧注册的 reader {reader!r} 不在共享名表（channel_identity.SHARED_NAMES）里或宿主不对 —— "
+                f"{side} 侧注册的 reader {reader!r} 不在共享名表（types.SHARED_NAMES）里或宿主不对 —— "
                 "它会被当成普通名字，谁都能声明"
             )
         for name in sorted(expected - readers):

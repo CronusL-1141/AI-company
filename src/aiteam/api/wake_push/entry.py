@@ -32,7 +32,8 @@ from weakref import WeakValueDictionary
 from starlette.requests import Request
 
 from aiteam.api import session_presence
-from aiteam.api.channel_identity import Address, address_of, project_presence
+from aiteam.api.channel_identity import project_presence
+from aiteam.api.channel_recipients import resolve_mention
 from aiteam.api.wake_push import addressing, policy
 from aiteam.api.wake_push.registry import RESERVATIONS, TRANSPORTS
 from aiteam.api.wake_push.reservations import Reservation
@@ -47,12 +48,15 @@ from aiteam.storage.wake_push import WakePushStore
 from aiteam.types import (
     WAKE_MESSAGE_TABLE,
     ChannelMessage,
+    ChannelSessionIdentity,
     HarnessId,
     WakeDelivery,
+    WakeLevel,
     WakeReason,
     WakeSender,
     WakeSource,
     WakeStage,
+    mention_target,
 )
 
 logger = logging.getLogger(__name__)
@@ -154,8 +158,8 @@ def wake_on_message(repo: StorageRepository, message: ChannelMessage, origin: Wa
 
 @dataclass(frozen=True)
 class _Candidate:
-    mention: Address
     target: Target
+    target_name: str
     row: WakeDelivery
 
 
@@ -182,21 +186,21 @@ class _Decision:
     now: datetime
     receipt: WakeReceipt
 
-    async def address(self, mention: Address) -> _Candidate | None:
+    async def address(self, mention: str, holder: ChannelSessionIdentity | None) -> _Candidate | None:
         """Find the mention's target, recording the reason if it cannot be addressed."""
         message = self.message
         row = WakeDelivery(
             message_id=message.id, message_source=WAKE_MESSAGE_TABLE[self.origin.source],
-            project_id=message.project_id or "", channel=message.channel, mention=mention.mention,
-            kind=mention.kind, sender=self.origin.sender.value, stage=WakeStage.SKIPPED, decided_at=self.now,
+            project_id=message.project_id or "", channel=message.channel, mention=mention,
+            kind="name", sender=self.origin.sender.value, stage=WakeStage.SKIPPED, decided_at=self.now,
         )
         if self.presence is None:
             await self._skip(row, WakeReason.NO_PROJECT)
             return None
         addressed = await addressing.address(
-            self.identities, self.store, self.presence, project_id=row.project_id, channel=message.channel,
-            mention=mention, sender=self.origin.sender, spec=self.spec,
-            live=self.hosts, now=self.now)
+            self.identities, self.presence, project_id=row.project_id, mention=mention, holder=holder,
+            sender=self.origin.sender, spec=self.spec, live=self.hosts,
+        )
         if addressed is None:
             return None
         if addressed.target is None:
@@ -206,10 +210,11 @@ class _Decision:
         if target.receipt_id:
             self.receipt.has_codex_target = True
         row = row.model_copy(update={"target_harness": target.harness.value, "target_session_id": target.session_id,
-                                     "level": addressed.level.value})
-        return _Candidate(mention, target, row)
+                                     "level": WakeLevel.SOLE.value})
+        return _Candidate(target, addressed.name, row)
 
-    async def reserve(self, candidates: list[_Candidate], targets_so_far: int) -> Callable[[], Awaitable[None]] | None:
+    async def reserve(self, candidates: list[_Candidate], targets_so_far: int,
+                      reply_to: str) -> Callable[[], Awaitable[None]] | None:
         """Reserve a new delivery or return the host's follow-up on a merge."""
         target = candidates[0].target
         pending = await self._unread_candidates(candidates, await _unreachable(target))
@@ -237,9 +242,10 @@ class _Decision:
         push = Push(channel=message.channel, unread=count, from_host=self.origin.sender,
                     from_session=self.origin.from_session, source=self.origin.source)
         if target.receipt_id:
-            push = replace(push, codex_wake_id=target.receipt_id, mention=first.mention.name)
+            push = replace(push, codex_wake_id=target.receipt_id, mention=first.target_name)
         elif self.spec.advance_on_turn:
-            push = replace(push, mention=first.mention.name, sender=message.sender, content=message.content)
+            push = replace(push, mention=first.target_name, sender=message.sender, content=message.content,
+                           reply_to=reply_to)
         return partial(_send, store, _Reserved(target, push, reservation), self.spec)
 
     async def _unread_candidates(self, candidates: list[_Candidate],
@@ -250,7 +256,7 @@ class _Decision:
             return []
         pending = []
         for candidate in candidates:
-            count = await self._unread_count(candidate.mention.name)
+            count = await self._unread_count(mention_target(candidate.row.mention))
             if count:
                 pending.append((candidate, count))
             else:
@@ -287,17 +293,23 @@ async def _push(jobs: _Jobs, repo: StorageRepository, message: ChannelMessage, o
     spec = spec_for(origin.source)
     store = WakePushStore(repo.db_url)
     decision = _Decision(jobs, store, repo, identities, presence, message, origin, spec, hosts, now, receipt)
+    mentions = _distinct(message.mentions)
+    names = set(mentions)
+    if spec.advance_on_turn:
+        names.add(message.sender)
+    holders = await identities.by_names(project_id, names) if project_id else {}
     groups: dict[tuple[HarnessId, str] | str, list[_Candidate]] = {}
-    for mention in _distinct(message.mentions):
-        candidate = await decision.address(mention)
+    for name, mention in mentions.items():
+        candidate = await decision.address(mention, holders.get(name))
         if candidate is None:
             continue
         target = candidate.target
         key = (target.harness, target.session_id) if spec.advance_on_turn else candidate.row.id
         groups.setdefault(key, []).append(candidate)
+    reply_to = _reply_name(message.sender, holders.get(message.sender), origin.from_session)
     reserved: list[Callable[[], Awaitable[None]]] = []
     for candidates in groups.values():
-        item = await decision.reserve(candidates, len(reserved))
+        item = await decision.reserve(candidates, len(reserved), reply_to)
         if item is not None:
             reserved.append(item)
     receipt.scheduled = bool(reserved)
@@ -366,10 +378,16 @@ async def _source_refusal(item: _Reserved) -> str | None:
         return WakeReason.TRANSPORT_ERROR
 
 
-def _distinct(mentions: list[str]) -> list[Address]:
-    """The message's mentions, one per thing named (``x`` and ``@x`` name the same)."""
-    seen: dict[tuple[str, str], Address] = {}
+def _distinct(mentions: list[str]) -> dict[str, str]:
+    """Keep the first spelling of a name (``x`` and ``@x`` name the same)."""
+    by_name: dict[str, str] = {}
     for mention in mentions:
-        address = address_of(mention)
-        seen.setdefault((address.kind, address.name), address)
-    return list(seen.values())
+        by_name.setdefault(mention_target(mention), mention)
+    return by_name
+
+
+def _reply_name(sender: str, holder: ChannelSessionIdentity | None, from_session: str) -> str:
+    """Offer a reply to the current name. The default label may be anonymous."""
+    if holder is None or holder.name != sender or (sender == "agent" and holder.session_id != from_session):
+        return ""
+    return sender if resolve_mention(sender, holder.project_id, holder).reason is None else ""

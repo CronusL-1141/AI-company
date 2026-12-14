@@ -51,6 +51,7 @@ async def test_channel_who_is_compact_for_a_project_with_many_identities_and_win
     channels.register(mcp)
     async with Client(mcp) as client:
         result = await client.call_tool("channel_who", {"project_id": api.project_id})
+        filtered = await client.call_tool("channel_who", {"project_id": api.project_id, "task_id": task_id[:8]})
         expanded = await client.call_tool("channel_who", {
             "project_id": api.project_id, "include_history": True,
             "include_unknown_windows": True, "include_wakes": True, "limit": 4,
@@ -70,10 +71,11 @@ async def test_channel_who_is_compact_for_a_project_with_many_identities_and_win
     assert all((row["pending_wakes"], row["oldest_pending_seconds"]) == (0, 0) for row in data["items"])
     mine, = [row for row in data["items"] if row["is_you"]]
     assert mine == {
-        "base_name": "cc-ai-team-os-f0c0", "declared_name": "roster-review", "harness": "claude-code",
-        "task": {"id": task_id, "mention": f"task-{task_id[:8]}", "title": "核对花名册与唤醒回执"},
+        "name": "roster-review", "harness": "claude-code",
+        "tasks": [{"id": task_id, "title": "核对花名册与唤醒回执"}],
         "presence": "present", "is_you": True, "pending_wakes": 0, "oldest_pending_seconds": 0,
     }
+    assert filtered.structured_content["data"]["items"] == [mine]
     codex, = [row for row in data["items"] if row["harness"] == "codex"]
     assert codex["codex_window"]["thread_id"] == thread
     windows = data["codex_windows"]
@@ -90,6 +92,7 @@ async def test_channel_who_is_compact_for_a_project_with_many_identities_and_win
     )
     assert details["present"] == 3 and details["history_count"] == 13
     assert [row["presence"] for row in details["items"]] == ["present"] * 3 + ["absent"]
+    assert next(row["base_name"] for row in details["items"] if row["is_you"]) == "cc-ai-team-os-f0c0"
     assert details["codex_windows"]["truncated"] is True
     assert len(details["codex_windows"]["items"]) == 4
     assert all(row["thread_id"] is None and row["reason"] == "thread_unknown"

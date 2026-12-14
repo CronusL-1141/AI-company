@@ -1,4 +1,4 @@
-"""Hook observation for wake push: takeovers, reads and turns (design sections 4.7, 6).
+"""Hook observation for wake push: reads and turns (design section 6).
 
 The hook translator hands every event of a main session to ``WakePushObserver.observe``
 (the call points of the channel identity observation), and the prompt-time notice
@@ -7,11 +7,6 @@ no host is live they return before anything else, and a host whose pushes do not
 leaves no trace here. What is recorded, for a session of a live host, goes by what
 the tool did, as its result reports it (``call_receipt``), in the project it worked in:
 
-* a channel_send whose answer is the message it stored moves the session's send time
-  on that message's channel, in that message's project, to its creation time: it
-  took the conversation over. A send refused, or one whose answer did not reach the
-  hook (a result cut for size), takes nothing over; nor does a read or an
-  acknowledgement;
 * a completed read is a read of its channel: channel_read in every project (it takes
   none), channel_read_ack in the project its answer names. A read records its time
   and leaves Codex reminders unconfirmed. A call whose result says it failed (refused by
@@ -50,7 +45,6 @@ logger = logging.getLogger(__name__)
 
 # The notice fetch of this hook event is a turn of the session (both hosts name it so).
 TURN_EVENT = "UserPromptSubmit"
-SEND = "channel_send"
 ACK = "channel_read_ack"
 READS = frozenset({"channel_read", ACK})
 
@@ -61,7 +55,7 @@ _HINT_BUDGET_S = 0.15
 
 
 class WakePushObserver:
-    """Record channel sends and reads reported by main-session hooks."""
+    """Record channel reads reported by main-session hooks."""
 
     def __init__(self, repo: StorageRepository) -> None:
         self._repo = repo
@@ -90,12 +84,14 @@ class WakePushObserver:
             return None
         if claimed is None:
             return None
-        channel, wake_id, count = claimed
-        return {"channel": channel, "wake_id": wake_id, "count": count, "session_id": actor.session_id,
-                "turn_id": turn}
+        return {
+            "channel": claimed.channel, "wake_id": claimed.wake_id, "count": claimed.count,
+            "session_id": actor.session_id, "turn_id": turn,
+            "reader": claimed.reader, "project_id": claimed.project_id,
+        }
 
     async def observe(self, payload: dict, *, main: bool, at: datetime) -> None:
-        """Record what one hook event of a main session says about its channel use."""
+        """Record a read reported by a main-session hook."""
         if not live():
             return
         harness = HarnessId.CODEX if payload.get("harness") == HarnessId.CODEX else HarnessId.CLAUDE_CODE
@@ -105,40 +101,25 @@ class WakePushObserver:
         if payload.get("hook_event_name") != "PostToolUse":
             return
         tool = bare_tool_name(payload.get("tool_name"))
-        if tool != SEND and tool not in READS:
+        if tool not in READS:
             return
         try:
-            store = WakePushStore(self._repo.db_url)
-            await self._channel_call(store, payload, tool, session_id, harness, at)
+            await self._channel_read(payload, tool, session_id, harness, at)
         except Exception:  # noqa: BLE001 - observation must never fail the hook
             logger.warning("wake push observation failed", exc_info=True)
 
-    async def _channel_call(self, store: WakePushStore, payload: dict, tool: str,
-                            session_id: str, harness: HarnessId, at: datetime) -> None:
+    async def _channel_read(self, payload: dict, tool: str, session_id: str, harness: HarnessId, at: datetime) -> None:
         if await ChannelIdentityStore(self._repo.db_url).get(session_id) is None:
             return  # outside every registered project
-        if tool == SEND:
-            await self._took_over(store, call_receipt(payload), session_id, harness, at)
-            return
         channel = (call_arguments(payload) or {}).get("channel")
         if not isinstance(channel, str) or not channel or call_refused(payload):
             return
         project = (call_receipt(payload) or {}).get("project_id") if tool == ACK else None
         if tool == ACK and (not isinstance(project, str) or not project):
             return
+        store = WakePushStore(self._repo.db_url)
         await store.record_read(project, channel, session_id, harness, at, now=at,
                                 delivery_sources=delivery_sources())
-
-    @staticmethod
-    async def _took_over(store: WakePushStore, receipt: dict | None, session_id: str, harness: HarnessId,
-                         at: datetime) -> None:
-        message_id = receipt.get("id") if receipt is not None else None
-        stored = await store.stored_message(message_id) if isinstance(message_id, str) and message_id else None
-        if stored is None:
-            return  # the send stored nothing, or its answer did not reach the hook: no takeover
-        project_id, channel, created_at = stored
-        if project_id:
-            await store.record_sent(project_id, channel, session_id, harness, created_at, now=at)
 
 
 async def observe_turn(repo: StorageRepository, host: str, session_id: str, at: datetime, *,

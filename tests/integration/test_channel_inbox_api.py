@@ -5,6 +5,10 @@ from contextlib import closing
 
 import httpx
 
+from aiteam.storage.channel_identities import ChannelIdentityStore
+from aiteam.storage.connection import close_db
+from aiteam.types import ChannelSessionIdentity, HarnessId
+
 from .test_mcp_process_groups import _isolated_mcp
 
 CHANNEL_PATH = "/api/channels/team:inbox-contract"
@@ -24,8 +28,17 @@ def _read_data(client: httpx.Client, path: str, params: dict):
     return response.json()["data"]
 
 
-def test_inbox_pages_stay_in_project_and_do_not_ack(tmp_path):
+async def test_inbox_pages_stay_in_project_and_do_not_ack(tmp_path):
+    database = tmp_path / "data" / "aiteam.db"
     with _isolated_mcp(tmp_path, "autostart") as (_, _, _, port, _):
+        store = ChannelIdentityStore(f"sqlite+aiosqlite:///{database}")
+        try:
+            for project in ("project-a", "project-b"):
+                identity = ChannelSessionIdentity(session_id=f"session-{project}", harness=HarnessId.CODEX,
+                                                  project_id=project, base_name="reader")
+                assert await store.create(identity) == "created"
+        finally:
+            await close_db()
         with httpx.Client(base_url=f"http://127.0.0.1:{port}", trust_env=False) as client:
             first_id = _send_message(client, "project-a", "First in A")
             _send_message(client, "project-b", "Same channel in B")
@@ -48,7 +61,7 @@ def test_inbox_pages_stay_in_project_and_do_not_ack(tmp_path):
             assert rejected.status_code == 400, rejected.text
 
             # Simulate the retention of other messages after removing this cursor's anchor.
-            with closing(sqlite3.connect(tmp_path / "data/aiteam.db")) as db, db:
+            with closing(sqlite3.connect(database)) as db, db:
                 db.execute("DELETE FROM channel_messages WHERE id = ?", (first_id,))
             expired = client.get(inbox_path, params=continuation)
             assert expired.status_code == 409, expired.text

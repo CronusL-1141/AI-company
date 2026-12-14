@@ -3,17 +3,14 @@
 Every main session of a registered project gets a **base name** at its first
 observed activity: host, project folder and a stretch of the session id
 (``cc-ai-team-os-3ca3``). It is unique in the project, never changes and never
-passes on. A session may also **declare** a name (``pe2-review``) and a task of
-the project's task wall, mentioned as ``task-<first 8 characters of its id>``,
-through channel_identity. Declarations take effect when the hook observes the
-call completing (aiteam.api.channel_identity_observer), because the server cannot
-tell a Codex thread from its MCP request.
+passes on. A session may declare a new current name through channel_identity.
+Its earlier names stay with its inbox until another session claims them. The
+same tool adds or drops tasks of the project's wall. The observed completion of
+the tool call settles a declaration (aiteam.api.channel_identity_observer).
 
-A declared name has one holder in the project: asked for while a present session
-holds it, or one that cannot be confirmed gone, the declaration does not take
-effect; held by a session that is gone, it passes on to the one declaring it. A
-task may be declared by several sessions. The shared names ``leader-cc`` and
-``leader-codex`` stay as they are, for compatibility, and cannot be declared.
+A current name held by another session passes on only once that session is
+absent. A name that the holder renamed away can be claimed at once. Multiple
+sessions may link the same task.
 
 How a call is settled: the rules below decide outside any transaction (who holds
 the name, whether that session is there, which task is meant), and the store
@@ -35,16 +32,26 @@ import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from datetime import datetime
+from functools import partial
 from pathlib import PurePosixPath
 from typing import Literal
 
+from sqlalchemy.exc import SQLAlchemyError
+
 from aiteam.api import codex_views, session_presence
-from aiteam.storage.channel_identities import DECLARED, ChannelIdentityStore, NameChange, Settlement, TaskChange
+from aiteam.storage.channel_identities import (
+    BASE,
+    DECLARED,
+    ChannelIdentityStore,
+    NameChange,
+    Settlement,
+    TaskChange,
+)
 from aiteam.storage.repository import StorageRepository, is_full_uuid, is_uuid_prefix
 from aiteam.storage.session_launches import SessionLaunchStore
-from aiteam.sync import context as sync_context
 from aiteam.types import (
-    TASK_MENTION_ID_CHARS,
+    MAX_CHANNEL_TASKS,
+    SHARED_NAMES,
     TASK_MENTION_PREFIX,
     ChannelClaimRejection,
     ChannelDeclaration,
@@ -52,18 +59,10 @@ from aiteam.types import (
     ChannelPresence,
     ChannelSessionIdentity,
     HarnessId,
-    mention_target,
-    task_mention,
 )
 
 logger = logging.getLogger(__name__)
 
-# The shared reader names each host's unread hook registers (install.py for Claude
-# Code, the Codex adapter's surface for Codex): kept for compatibility, never declared.
-SHARED_NAMES: Mapping[str, HarnessId] = {
-    "leader-cc": HarnessId.CLAUDE_CODE,
-    "leader-codex": HarnessId.CODEX,
-}
 NAME_PATTERN = re.compile(r"[A-Za-z0-9_\-]{1,64}")
 # Longest argument of a channel_identity call kept as given (aiteam.storage.models
 # sizes the declaration table's columns to it); anything longer fails every check.
@@ -77,7 +76,7 @@ _SUFFIX_LENGTHS = (4, 8)
 _SETTLE_ROUNDS = 3
 
 NameProblem = Literal["format", "shared_name", "task_prefix", "base_name"]
-TaskProblem = Literal["malformed", "no_project", "not_found", "prefix_shared"]
+TaskProblem = Literal["malformed", "no_project", "not_found", "prefix_shared", "task_limit", "task_conflict"]
 
 # Why a declaration does not take effect, one sentence per problem, for the model's
 # confirmation and the check's answer. {wanted}: the name or task asked for (only
@@ -87,14 +86,16 @@ PROBLEM_TEXT: Mapping[str, tuple[str, str]] = {
                "a name is 1 to 64 letters, digits, '-' and '_'"),
     "shared_name": ("leader-cc、leader-codex 是共享名，只作兼容，不能声明",
                     "leader-cc and leader-codex are shared names, kept for compatibility, never declared"),
-    "task_prefix": ("以 task- 开头的名字留给任务点名", "names starting with task- are kept for task mentions"),
+    "task_prefix": ("会话名不能以 task- 开头", "session names cannot start with task-"),
     "base_name": ("它是一个会话的基础名，基础名不转让", "it is a session's base name, and base names never pass on"),
     "malformed": ("任务要写任务 id 或至少 8 位前缀", "a task is its id or a prefix of 8+ characters"),
     "no_project": ("任务只在项目内有效", "a task only means something within a project"),
     "not_found": ("本项目任务墙上没有这个任务", "no such task on this project's wall"),
-    "prefix_shared": ("这个任务的前 8 位与本项目另一个任务相同，目前无法用 task- 点名区分它们",
-                      "this task's first 8 characters are another task's too, so task- mentions cannot tell "
-                      "them apart"),
+    "prefix_shared": ("这个前缀匹配多个任务，请写更长的前缀或完整 id",
+                      "the prefix matches multiple tasks; use a longer prefix or the full ID"),
+    "task_limit": (f"每个会话最多负责 {MAX_CHANNEL_TASKS} 个任务，请先撤掉不再负责的任务",
+                   f"a session can hold up to {MAX_CHANNEL_TASKS} tasks; drop tasks you no longer handle first"),
+    "task_conflict": ("同一个任务不能同时追加和撤掉", "a task cannot be added and dropped in the same declaration"),
     "project_mismatch": ("这次调用传了一个不是本会话所属的项目", "the call named a project this session is not in"),
     "name_held": ("本项目在场的会话 {holder} 正持有它", "{holder}, a present session of this project, holds it"),
     "name_unconfirmed": ("持有它的会话 {holder} 现在无法确认是否已离场（可能是 API 重启后它还没活动过）；"
@@ -186,115 +187,72 @@ async def ensure_identity(
 
 @dataclass(frozen=True)
 class TaskRef:
-    """A task of the project's wall a session can declare, and how it is mentioned."""
+    """A task a session can link to its name on the project wall."""
 
     id: str
     title: str
 
-    @property
-    def mention(self) -> str:
-        return task_mention(self.id)
-
 
 async def resolve_task(repo: StorageRepository, project_id: str, reference: str) -> TaskRef | TaskProblem:
-    """The project's task a reference names (a whole id, or a prefix of 8+ characters).
-
-    A leading ``task-`` is accepted. The task's 8-character prefix must name it
-    alone in the project, since that prefix is how it is mentioned.
-    """
+    """Resolve a task of this project's wall by its full ID or a unique 8+ character prefix."""
     if not project_id:
         return "no_project"
     ref = reference.strip().lower().removeprefix(TASK_MENTION_PREFIX)
     scoped = StorageRepository(repo.db_url, project_scope=project_id)
-    if is_full_uuid(ref):
-        task = await scoped.get_task(ref, include_memos=False)
-        if task is None or task.project_id != project_id:
-            return "not_found"
-        found = TaskRef(id=task.id, title=task.title or "")
-    elif is_uuid_prefix(ref):
-        candidates = await scoped.find_task_prefix_candidates(ref)
-        if not candidates:
-            return "not_found"
-        if len(candidates) > 1:
-            return "prefix_shared"  # a prefix of 8+ characters: the tasks share their mention
-        found = TaskRef(id=candidates[0]["id"], title=candidates[0]["title"] or "")
-    else:
+    if not (is_full_uuid(ref) or is_uuid_prefix(ref)):
         return "malformed"
-    if len(await scoped.find_task_prefix_candidates(found.id[:TASK_MENTION_ID_CHARS])) > 1:
+    candidates = await scoped.find_task_prefix_candidates(ref)
+    if not candidates:
+        return "not_found"
+    if len(candidates) > 1:
         return "prefix_shared"
-    return found
+    return TaskRef(id=candidates[0]["id"], title=candidates[0]["title"] or "")
 
 
-class MentionError(ValueError):
-    """A mention the channel refuses to store (a task mention that names no single task)."""
+async def task_change_for(
+    repo: StorageRepository, project_id: str, *, identity: ChannelSessionIdentity | None = None,
+    task_id: str | None = None, add_tasks: list[str] | None = None, drop_tasks: list[str] | None = None,
+) -> TaskChange | TaskProblem | None:
+    """Resolve a declaration's task arguments once, for either check or settlement.
 
-
-def _task_reference(mention: str) -> str | None:
-    """The task part of ``task-...`` (with or without one ``@``), or None for any other mention."""
-    bare = mention_target(mention)
-    return bare[len(TASK_MENTION_PREFIX):] if bare.lower().startswith(TASK_MENTION_PREFIX) else None
-
-
-async def normalize_mentions(repo: StorageRepository, project_id: str | None, mentions: list[str]) -> list[str]:
-    """Mentions as stored: every ``task-<id or prefix>`` becomes ``task-<first 8 characters>``.
-
-    Raises MentionError when a task mention names no task of the message's project,
-    or more than one. Other mentions pass through unchanged.
+    With an identity, also check the current task count. This is advisory: the
+    write transaction checks its own count after excluding superseded changes.
     """
-    normalized = []
-    for mention in mentions:
-        reference = _task_reference(mention)
-        if reference is None:
-            normalized.append(mention)
-            continue
-        found = await resolve_task(repo, project_id or "", reference)
-        if not isinstance(found, TaskRef):
-            raise MentionError(f"点名 {mention} 不能存：{PROBLEM_TEXT[found][0]}")
-        normalized.append(mention[: len(mention) - len(mention_target(mention))] + found.mention)
-    return normalized
+    change = await _resolve_task_change(repo, project_id, task_id, add_tasks, drop_tasks)
+    if not isinstance(change, TaskChange):
+        return change
+    if identity is None:
+        return "task_limit" if len(change.add) > MAX_CHANNEL_TASKS else change
+    fits = await ChannelIdentityStore(repo.db_url).check_task_change(identity, change)
+    return change if fits else "task_limit"
 
 
-# ---------------------------------------------------------------- holders
+async def _resolve_task_change(
+    repo: StorageRepository, project_id: str, task_id: str | None,
+    add_tasks: list[str] | None, drop_tasks: list[str] | None,
+) -> TaskChange | TaskProblem | None:
+    add = list(add_tasks or [])
+    drop = drop_tasks or []
+    if task_id:
+        add.append(task_id)
+    clear = task_id == ""
+    if not (add or drop or clear):
+        return None
+
+    resolved: dict[str, str] = {}
+    for ref in dict.fromkeys(add + drop):
+        found = await resolve_task(repo, project_id, ref)
+        if isinstance(found, str):
+            return found
+        resolved[ref] = found.id
+    add_ids = tuple(dict.fromkeys(resolved[ref] for ref in add))
+    drop_ids = tuple(dict.fromkeys(resolved[ref] for ref in drop))
+    if set(add_ids).intersection(drop_ids):
+        return "task_conflict"
+    return TaskChange(add=add_ids, drop=drop_ids, clear=clear)
 
 
-@dataclass(frozen=True)
-class Address:
-    """What a mention names: a session's name, a task, or a shared name."""
-
-    mention: str
-    name: str
-    kind: Literal["name", "task", "shared"]
-
-
-def address_of(mention: str) -> Address:
-    """Classify a stored mention (one ``@`` is dropped, as the unread count does)."""
-    name = mention_target(mention)
-    if name in SHARED_NAMES:
-        return Address(mention, name, "shared")
-    if _task_reference(mention) is not None:
-        return Address(mention, name.lower(), "task")
-    return Address(mention, name, "name")
-
-
-async def holders(
-    store: ChannelIdentityStore, project_id: str, address: Address, presence: session_presence.Presence,
-) -> list[tuple[ChannelSessionIdentity, ChannelPresence]]:
-    """The sessions holding the address, each with its presence.
-
-    A shared name is held by the sessions of its host that declared nothing; only
-    those that may be there are listed (sessions gone long ago would be every one ever).
-    """
-    if address.kind == "shared":
-        rows = await store.get_many(presence.active_ids(), project_id=project_id)
-        harness = SHARED_NAMES[address.name]
-        rows = [row for row in rows if row.harness == harness and row.answers_shared_name
-                and presence.state(row) != ChannelPresence.ABSENT]
-    elif address.kind == "task":
-        rows = await store.by_task_prefix(project_id, address.name[len(TASK_MENTION_PREFIX):])
-    else:
-        row = await store.by_name(project_id, address.name)
-        rows = [row] if row is not None else []
-    return [(row, presence.state(row)) for row in rows]
+# ---------------------------------------------------------------- project windows
 
 
 async def _bound_roots(windows: codex_views.WindowSnapshot, project_id: str,
@@ -341,55 +299,6 @@ async def project_presence(
     return replace(presence, windows=scoped)
 
 
-def unidentified_codex_holder(address: Address, presence: session_presence.Presence) -> bool:
-    """A generic Codex mention may belong to an interface with no observable address."""
-    return SHARED_NAMES.get(address.name) == HarnessId.CODEX and any(
-        not view.thread_id and view.reason != "vscode_unclassified_panel" for view in presence.windows.windows
-    )
-
-
-async def unheld_mentions(repo: StorageRepository, project_id: str | None, mentions: list[str]) -> list[dict]:
-    """The mentions of a message nobody present answers to right now, with why.
-
-    Not a delivery result: the message is stored either way. Only on a standalone
-    node, where the identity table holds every session the mention could mean.
-    """
-    if not project_id or not mentions or sync_context.node_id():
-        return []
-    store = ChannelIdentityStore(repo.db_url)
-    presence = await project_presence(repo, store, project_id)
-    unheld = []
-    for mention in dict.fromkeys(mentions):
-        address = address_of(mention)
-        if codex_views.is_window_handle(presence.windows, address.name):
-            unheld.append({"mention": mention, "kind": address.kind, "status": "holder_unknown",
-                           "explain": "窗口编号只用于显示。当前线程未确认时不推送，请按花名册中的会话名点名。"})
-            continue
-        states = {state for _, state in await holders(store, project_id, address, presence)}
-        if ChannelPresence.PRESENT in states:
-            continue
-        if ChannelPresence.UNKNOWN in states or (not states and unidentified_codex_holder(address, presence)):
-            status = "holder_unknown"
-        else:
-            status = "holder_absent" if states else "no_holder"
-        unheld.append({"mention": mention, "kind": address.kind, "status": status,
-                       "explain": _UNHELD_EXPLAIN[(address.kind, status)]})
-    return unheld
-
-
-_UNHELD_EXPLAIN: Mapping[tuple[str, str], str] = {
-    ("name", "no_holder"): "没有会话持有这个名字；对方可以用 channel_identity 声明它",
-    ("name", "holder_absent"): "持有这个名字的会话现在不在场；它回来后能读到",
-    ("name", "holder_unknown"): "持有这个名字的会话现在无法确认是否在场（可能是 API 重启后它还没活动过）",
-    ("task", "no_holder"): "没有会话声明这个任务",
-    ("task", "holder_absent"): "声明这个任务的会话现在都不在场",
-    ("task", "holder_unknown"): "声明这个任务的会话现在都无法确认是否在场",
-    ("shared", "no_holder"): "这个宿主没有在场的、既没声明名字也没声明任务的会话",
-    # Only sessions that may be there are listed for a shared name, so it is never "absent".
-    ("shared", "holder_unknown"): "这个宿主里既没声明名字也没声明任务的会话，现在都无法确认是否在场",
-}
-
-
 # ---------------------------------------------------------------- declarations
 
 
@@ -404,9 +313,23 @@ def wanted(arguments: Mapping[str, object], key: str) -> str | None:
     value = arguments.get(key)
     if value is None:
         return None
+    return _wanted_text(value)
+
+
+def _wanted_text(value: object) -> str:
     if not isinstance(value, str):
         return f"<{type(value).__name__}>"
     return value if len(value) <= MAX_ARGUMENT_CHARS else "<too long>"
+
+
+def _wanted_tasks(arguments: Mapping[str, object], key: str) -> list[str] | None:
+    """Keep the ordered arguments, replacing malformed entries with invalid ID tokens."""
+    value = arguments.get(key)
+    if value is None:
+        return None
+    if not isinstance(value, list):
+        return [f"<{type(value).__name__}>"]
+    return [_wanted_text(item) for item in value]
 
 
 def declaration(identity: ChannelSessionIdentity, arguments: Mapping[str, object], *, call_id: str | None,
@@ -416,6 +339,7 @@ def declaration(identity: ChannelSessionIdentity, arguments: Mapping[str, object
     return ChannelDeclaration(
         session_id=identity.session_id, project_id=identity.project_id, call_id=call_id,
         want_name=wanted(arguments, "name"), want_task=wanted(arguments, "task_id"),
+        add_tasks=_wanted_tasks(arguments, "add_tasks"), drop_tasks=_wanted_tasks(arguments, "drop_tasks"),
         want_project=wanted(arguments, "project_id") if isinstance(project, str) else "",
         state=ChannelDeclarationState.PENDING, started_at=started_at,
     )
@@ -423,17 +347,10 @@ def declaration(identity: ChannelSessionIdentity, arguments: Mapping[str, object
 
 @dataclass(frozen=True)
 class NamesTouched:
-    """Who a declaration that set a name or a task may have taken a name from.
-
-    ``session_ids``: the declaring session (it may have dropped its former name or
-    task). ``names``: the name it declared, whoever held it before. Mention notices
-    bound to them may no longer reach their session. Judged against the state now,
-    so a call that comes again (or a redelivery of it) names the same ones.
-    """
+    """Sessions and names whose open mention notices a committed change may affect."""
 
     project_id: str
     session_ids: tuple[str, ...]
-    names: tuple[str, ...]
 
 
 async def settle(repo: StorageRepository, identity: ChannelSessionIdentity, call: ChannelDeclaration, *,
@@ -449,17 +366,35 @@ async def settle(repo: StorageRepository, identity: ChannelSessionIdentity, call
         if current is None:
             return None
         plan = await _decide(repo, store, current, call.model_copy(update={"settled_at": at}), at)
-        if await store.settle(plan) in ("settled", "already"):
-            return _touched(plan)
+        outcome = await store.settle(plan)
+        if isinstance(outcome, ChannelDeclaration):
+            return await names_touched(store, outcome)
+        if outcome == "already" and call.call_id is not None:
+            recorded = await store.declaration(call.session_id, call.call_id)
+            return await names_touched(store, recorded) if recorded is not None else None
     logger.warning("channel_identity call of session %s kept moving; left unsettled", identity.session_id[:8])
     return None
 
 
-def _touched(plan: Settlement) -> NamesTouched | None:
-    if plan.call.state != ChannelDeclarationState.APPLIED or (plan.name is None and plan.task is None):
+def _asks_for_tasks(call: ChannelDeclaration) -> bool:
+    return call.want_task is not None or bool(call.add_tasks or call.drop_tasks)
+
+
+async def names_touched(store: ChannelIdentityStore, call: ChannelDeclaration) -> NamesTouched | None:
+    """Notice targets from the committed outcome, also on duplicate completion."""
+    if call.state != ChannelDeclarationState.APPLIED:
         return None
-    names = (plan.name.name,) if plan.name is not None and plan.name.name else ()
-    return NamesTouched(plan.call.project_id, (plan.call.session_id,), names)
+    stale = call.superseded.split(",")
+    name_changed = call.want_name is not None and "name" not in stale
+    tasks_changed = _asks_for_tasks(call) and "task" not in stale
+    if not (name_changed or tasks_changed):
+        return None
+    previous = call.from_session_id
+    if name_changed and call.want_name and not previous and not (call.details and call.details.new_name):
+        # Reasserting an unchanged name can repair a failed notice refresh after a transfer.
+        previous = await store.previous_name_holder(call)
+    sessions = (call.session_id, previous) if previous else (call.session_id,)
+    return NamesTouched(call.project_id, sessions)
 
 
 @dataclass(frozen=True)
@@ -472,12 +407,13 @@ class _Refusal:
 async def _decide(repo: StorageRepository, store: ChannelIdentityStore, identity: ChannelSessionIdentity,
                   call: ChannelDeclaration, at: datetime) -> Settlement:
     """The outcome of one call against the state now; nothing is written here."""
+    asked_name, asked_tasks = call.want_name is not None, _asks_for_tasks(call)
     stale = [field for field, asked, applied in (
-        ("name", call.want_name, identity.name_applied_at), ("task", call.want_task, identity.task_applied_at),
-    ) if asked is not None and applied is not None and at <= applied]
+        ("name", asked_name, identity.name_applied_at), ("task", asked_tasks, identity.task_applied_at),
+    ) if asked and applied is not None and at <= applied]
     call = call.model_copy(update={"superseded": ",".join(stale)})
-    set_name = call.want_name is not None and "name" not in stale
-    set_task = call.want_task is not None and "task" not in stale
+    set_name = asked_name and "name" not in stale
+    set_task = asked_tasks and "task" not in stale
     if stale and not (set_name or set_task):
         return Settlement(call=call.model_copy(update={"state": ChannelDeclarationState.SUPERSEDED, "told_at": at}),
                           at=at)
@@ -489,46 +425,60 @@ async def _decide(repo: StorageRepository, store: ChannelIdentityStore, identity
 
     if call.want_project and call.want_project != identity.project_id:
         return refused(_Refusal(ChannelClaimRejection.PROJECT_MISMATCH, "project_mismatch"))
-    name = await _name_change(store, identity, call.want_name) if set_name else None
+    name = await _name_change(store, identity, call.want_name) if call.want_name is not None and set_name else None
     if isinstance(name, _Refusal):
         return refused(name)
     task = None
     if set_task:
-        found = await resolve_task(repo, identity.project_id, call.want_task) if call.want_task else None
-        if call.want_task and not isinstance(found, TaskRef):
-            return refused(_Refusal(ChannelClaimRejection.TASK_INVALID, found))
-        task = TaskChange(found.id if isinstance(found, TaskRef) else None)
+        task = await _resolve_task_change(repo, identity.project_id, call.want_task, call.add_tasks, call.drop_tasks)
+        if isinstance(task, str):
+            return refused(_Refusal(ChannelClaimRejection.TASK_INVALID, task))
+    holder = name.holder if name is not None else None
+    applied = call.model_copy(update={"state": ChannelDeclarationState.APPLIED})
+    if name is None or holder is None or holder.session_id == identity.session_id:
+        return Settlement(call=applied, at=at, name=name, task=task)
     released = None
-    if name is not None and name.kind == "transfer":
-        released = ChannelDeclaration(session_id=name.from_session, project_id=identity.project_id,
+    if holder.kind == DECLARED:
+        released = ChannelDeclaration(session_id=holder.session_id, project_id=identity.project_id,
                                       want_name=name.name, state=ChannelDeclarationState.RELEASED,
                                       holder=identity.base_name, settled_at=at)
-    applied = call.model_copy(update={
-        "state": ChannelDeclarationState.APPLIED,
-        "from_session_id": name.from_session if name is not None and name.from_session else None})
-    return Settlement(call=applied, at=at, name=name, task=task, released=released)
+    return Settlement(
+        call=applied.model_copy(update={"from_session_id": holder.session_id}),
+        at=at, name=name, task=task, released=released,
+        count_takeover_unread=partial(_count_takeover_unread, repo, identity.project_id, name.name),
+    )
+
+
+async def _count_takeover_unread(repo: StorageRepository, project_id: str, name: str) -> int | None:
+    try:
+        channels, truncated = await repo.count_channel_unread(name, project_id)
+    except SQLAlchemyError:
+        logger.warning("could not count unread messages for a transferred channel name", exc_info=True)
+        return None
+    return None if truncated else sum(channel["count"] for channel in channels)
 
 
 async def _name_change(store: ChannelIdentityStore, identity: ChannelSessionIdentity,
                        name: str) -> NameChange | _Refusal:
     """What declaring ``name`` does to the session's declared name, or why it cannot."""
-    if name == "":
-        return NameChange("clear")
+    if name in ("", identity.base_name):
+        return NameChange()
     problem = name_problem(name)
     if problem is not None:
         return _Refusal(ChannelClaimRejection.NAME_INVALID, problem)
-    holder = await store.name_holder(identity.project_id, name)
+    holder = await store.name_record(identity.project_id, name)
     if holder is None:
-        return NameChange("take", name)
-    session_id, kind = holder
-    if kind != DECLARED:
+        return NameChange(name)
+    if holder.kind == BASE:
         return _Refusal(ChannelClaimRejection.NAME_INVALID, "base_name")
-    if session_id == identity.session_id:
-        return NameChange("keep", name)
-    other = await store.get(session_id)
-    state = await session_presence.of(store, other) if other is not None else ChannelPresence.ABSENT
+    if holder.kind != DECLARED or holder.session_id == identity.session_id:
+        return NameChange(name, holder)
+    other = await store.get(holder.session_id)
+    if other is None:
+        return NameChange(name, holder)
+    state = await session_presence.of(store, other)
     if state == ChannelPresence.PRESENT:
-        return _Refusal(ChannelClaimRejection.NAME_HELD, "name_held", other.base_name)
+        return _Refusal(ChannelClaimRejection.NAME_HELD, "name_held", other.name)
     if state == ChannelPresence.UNKNOWN:
-        return _Refusal(ChannelClaimRejection.NAME_UNCONFIRMED, "name_unconfirmed", other.base_name)
-    return NameChange("transfer", name, session_id)
+        return _Refusal(ChannelClaimRejection.NAME_UNCONFIRMED, "name_unconfirmed", other.name)
+    return NameChange(name, holder)

@@ -11,6 +11,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
 from aiteam.api import channel_identity_reads
 from aiteam.api.cc_config_scope import SESSION_HEADER
+from aiteam.api.channel_identity import PROBLEM_TEXT, resolve_task
 from aiteam.api.deps import get_repository
 from aiteam.api.schemas import APIResponse
 from aiteam.api.wake_push import receipts
@@ -36,6 +37,7 @@ def _project(project_id: str) -> str:
 async def list_channel_identities(
     request: Request,
     project_id: str = Query(max_length=64, description="Project id"),
+    task_id: str | None = Query(default=None, max_length=64, description="Only show sessions handling this task"),
     limit: int = Query(default=ROSTER_DEFAULT, ge=1, le=ROSTER_MAX),
     message_id: str = Query(default="", max_length=64),
     session_id: str = Query(default="", max_length=256),
@@ -46,10 +48,16 @@ async def list_channel_identities(
     repo: StorageRepository = Depends(get_repository),
 ) -> APIResponse[dict]:
     """Present identities, with counts and optional details for other sessions and wakes."""
+    project_id = _project(project_id)
+    if task_id is not None:
+        task = await resolve_task(repo, project_id, task_id)
+        if isinstance(task, str):
+            raise HTTPException(status_code=400, detail={"problem": task, "message": PROBLEM_TEXT[task][0]})
+        task_id = task.id
     caller = request.headers.get(SESSION_HEADER, "")
     data, presence = await channel_identity_reads.roster(
-        repo, _project(project_id), limit=limit, caller_session_id=caller,
-        include_history=include_history, include_unknown_windows=include_unknown_windows,
+        repo, project_id, limit=limit, caller_session_id=caller,
+        include_history=include_history, include_unknown_windows=include_unknown_windows, task_id=task_id,
     )
     if include_wakes or message_id or session_id:
         data["codex_wakes"] = await receipts.inventory(
@@ -71,7 +79,9 @@ async def check_channel_identity(
     project_id: str = Query(default="", max_length=64,
                             description="Project id; empty: the calling session's own"),
     name: str | None = Query(default=None, max_length=200, description="Name to declare; empty clears"),
-    task_id: str | None = Query(default=None, max_length=64, description="Task to declare; empty clears"),
+    task_id: str | None = Query(default=None, max_length=64, description="Legacy: add one task; empty clears all"),
+    add_tasks: list[str] | None = Query(default=None, description="Task IDs or prefixes to add"),
+    drop_tasks: list[str] | None = Query(default=None, description="Task IDs or prefixes to drop"),
     explicit_project: bool = Query(default=False, description="The caller named project_id itself"),
     repo: StorageRepository = Depends(get_repository),
 ) -> APIResponse[dict]:
@@ -80,7 +90,7 @@ async def check_channel_identity(
     Writes nothing.
     """
     data = await channel_identity_reads.check_declaration(
-        repo, project_id.strip(), name=name, task=task_id,
+        repo, project_id.strip(), name=name, task_id=task_id, add_tasks=add_tasks, drop_tasks=drop_tasks,
         caller_session_id=request.headers.get(SESSION_HEADER, ""), explicit_project=explicit_project,
     )
     return APIResponse(data=data)

@@ -38,7 +38,7 @@ Parallel agents are useful only when you can tell who owns the work, what actual
 
 - **Tasks and handoffs**: ownership, progress memos, blockers and completion records stay on the project task wall.
 - **Project memory and reports**: retrieve earlier decisions and evidence instead of rebuilding context from scratch.
-- **Team communication**: send and read project-scoped messages across hosts, with explicit reader identities and acknowledgements.
+- **Team communication** lets sessions across hosts mention one another by current name, read their project inbox and acknowledge messages.
 - **Operational visibility**: inspect Leaders, members, tool activity and project-level totals in one Dashboard.
 
 The OS records and exposes the work. Your chosen host runs the agents, and you decide what they are authorized to do.
@@ -168,7 +168,7 @@ Coordinate native agents and peer Leaders without flattening their identities:
 - **8 agent templates** organized by the kind of work: builder, reviewer, researcher and architect, plus the meeting facilitator, two debate roles and a general team member. A project fills the templates' slots with its own rules and `aiteam agents compose` writes its project-level versions. Claude Code installs them as native templates; the Codex adapter installs builder, reviewer, researcher and architect as Codex roles.
 - **Department grouping** — Engineering / QA / Research with cross-team coordination
 - **Channel communication**: `team:` / `project:` / `global` channels with `@mention` support
-- **Cross-host messaging**: sending, reading and acknowledging use shared channels with distinct reader identities. Prompt-time unread hints have been measured on Claude Code and on Codex CLI/Desktop; the Codex hint uses structured `additionalContext`, not plain hook stdout.
+- **Cross-host messaging** gives each session one current name and one project inbox. Claude Code and Codex CLI/Desktop have shown unread hints at prompt time. Codex feeds the hint into structured `additionalContext`.
 - **Debate mode**: 4-round structured debate (Advocate→Critic→Response→Judge) via `debate_start` / `debate_code_review`
 
 ### 12. Full Transparency
@@ -706,12 +706,18 @@ See [the external execution guide](src/aiteam/data/USAGE.external-exec.md).
 
 | Tool | Description |
 |------|-------------|
-| `channel_send` | Send a message to a channel (team:/project:/global) with @mention support |
+| `channel_send` | Send to a channel and optionally mention current session names in the project |
 | `channel_read` | Read messages from a channel |
-| `channel_mentions` | Get unread @mentions for an agent |
-| `channel_identity` | Declare this session's channel name and task (every session also has a generated base name) |
-| `channel_who` | Count observable Codex windows and unknown threads, and list sessions and their channel names |
+| `channel_unread` | Count unread messages for the session across the project's channels |
+| `channel_read_ack` | Acknowledge messages through the last one actually read in a channel |
+| `channel_mentions` | Look up mention history for a specific name |
+| `channel_identity` | Rename the session, restore its system name, or add and drop task assignments |
+| `channel_who` | Find current session names, task owners and observable Codex windows |
 | `session_launch` | Start a visible Claude Code or Codex session in a registered project with a first message and its source |
+
+Use `channel_who` for the recipient's current `name` or pass `task_id` to find owners. To leave a note on the task itself, use `task_memo_add`. To send a mention, the project must resolve from your working directory or be supplied as `project_id`. A bad mention rejects the entire message and returns guidance in `rejected`. If a known recipient is away, the message is stored and the receipt lists them under `unheld`. Use your current name as `sender` so the recipient can reply. The API fills it in when it can identify a Claude Code caller in the same project.
+
+Follow the unread hint to read messages, then acknowledge once per channel through the last message you actually read there. Codex uses the current name from the hint as `reader`. The inbox retains unread mail from a session's previous names and legacy mentions to host or task names. When another session claims a released name, the unread mail for that name transfers with it.
 
 The agent launch switch in Settings defaults to on. Turning it off leaves the CLI and Dashboard available.
 Launches require a standalone API listening on loopback. The host may ask you to trust the folder in the window first.

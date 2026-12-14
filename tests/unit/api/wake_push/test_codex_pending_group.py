@@ -33,7 +33,9 @@ async def test_one_pending_reminder_covers_unread_mentions_across_channels(wake)
     assert [row["id"] for row in page] == messages
     text = await text_for(*delivery)
     assert f'channel_read(channel="team:first", wake_id="{marker}", limit=200)' in text
-    assert "channel_read_ack(" in text and name in text and wake.project_id in text
+    assert "channel_read_ack(" in text
+    assert f'reader="{name}", project_id="{wake.project_id}"' in text
+    assert "<wake_reader>" not in text
     assert "hello" not in text
     for channel in ("team:first", "team:second"):
         assert await wake.repo.get_channel_cursor(name, channel, wake.project_id) is None
@@ -41,29 +43,35 @@ async def test_one_pending_reminder_covers_unread_mentions_across_channels(wake)
 
 async def test_group_returns_only_the_addressed_reader_for_each_message(wake):
     # The messages mention another session too. Its name must not be used to ACK this group.
-    name = await wake.codex_session(codex_thread("a19e"))
+    thread = codex_thread("a19e")
+    name = await wake.codex_session(thread)
     other = await wake.cc_session("b035310e-1f35-4236-abe2-c50a06092caf")
-    for channel, reader in (("team:first", name), ("team:second", "leader-codex")):
-        await wake.send([other, f"@{reader}"], channel=channel)
-        await wake.settled()
+    first = await wake.send([other, f"@{name}"], channel="team:first")
+    assert first.status_code == 201, first.text
+    await wake.settled()
+    await wake.declare(thread, codex=True, name="codex-reviewer")
+    second = await wake.send([other, "@codex-reviewer"], channel="team:second")
+    assert second.status_code == 201, second.text
+    await wake.settled()
     [delivery] = wake.transports[HarnessId.CODEX].delivered
     assert delivery[1].mention == name
     url = "/api/channels/team:first/messages"
     page = await wake.get(url, wake_id=await _marker(delivery), project_id=wake.project_id)
     assert [(m["channel"], m["wake_reader"]) for m in page] == [
-        ("team:first", name), ("team:second", "leader-codex"),
+        ("team:first", name), ("team:second", "codex-reviewer"),
     ]
     [ordinary] = await wake.get(url)
     assert "wake_reader" not in ordinary
 
 
 async def test_group_reads_are_anchored_scoped_and_paginate_unread_messages(wake):
-    # Given two aliases for the same target and an unrelated message.
+    # Given one recipient and an unrelated message in the starting channel.
     thread = codex_thread("aa13")
     name = await wake.codex_session(thread)
     sent = []
     for channel in ("team:early", "team:later"):
-        result = await wake.send([name, "leader-codex"], channel=channel)
+        result = await wake.send([name], channel=channel)
+        assert result.status_code == 201, result.text
         sent.append(result.json()["data"])
         await wake.settled()
     await wake.send([], channel="team:early")
@@ -79,7 +87,7 @@ async def test_group_reads_are_anchored_scoped_and_paginate_unread_messages(wake
         assert page["total"] == 2
         assert [m["id"] for m in page["data"]] == [message["id"]]
         assert page["data"][0]["wake_reader"] == name
-    # Reading one channel via its alias retires only that message, even after a restart.
+    # Reading one channel retires only that message, even after a restart.
     await wake.read_as("codex", thread, "team:early", tool="channel_read_ack",
                        reader=name, last_read_at=sent[0]["created_at"])
     await wake.restart()

@@ -12,6 +12,7 @@ from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from pathlib import Path
+from sqlite3 import Connection as SQLiteConnection
 
 from sqlalchemy import text
 from sqlalchemy.dialects import sqlite
@@ -21,10 +22,11 @@ from sqlalchemy.ext.asyncio import (
 )
 from sqlalchemy.schema import CreateIndex
 
+from aiteam.clock import utc_now
 from aiteam.paths import DB_NAME, os_data_dir
 from aiteam.storage import schema_generation
 from aiteam.storage.engine_pool import engine_pool
-from aiteam.storage.models import CODEX_HINT_PENDING_INDEX, Base
+from aiteam.storage.models import CHANNEL_CURRENT_NAME_INDEX, CODEX_HINT_PENDING_INDEX, Base
 from aiteam.sync.changelog import reinstall_change_triggers
 from aiteam.sync.tables import ORIGIN_COLUMN, SYNCED_TABLES
 
@@ -333,6 +335,9 @@ COLUMNS_TO_ENSURE: list[tuple[str, str, str]] = [
     # 信道未读：消息的归属项目，未读判定按项目隔离以免读错项目的信。历史行留 NULL。
     # 同批新增的 channel_read_cursors 是整张新表，走 create_all，**不**登记在此。
     ("channel_messages", "project_id", "VARCHAR(36)"),
+    ("channel_identity_declarations", "add_tasks", "JSON"),
+    ("channel_identity_declarations", "drop_tasks", "JSON"),
+    ("channel_identity_declarations", "details", "JSON"),
     # 点名唤醒台账：写入时目标的空闲状态，旧行缺少这项观测，留 NULL。
     ("channel_wake_deliveries", "target_idle", "BOOLEAN"),
     # 只有正文投递能随回合推进水位。升级前的行缺少正文证据，留 NULL。
@@ -560,6 +565,10 @@ def _sqlite_migrate(db_path: str) -> None:
                         "Skip ALTER TABLE %s ADD COLUMN %s: %s", table, col, exc
                     )
 
+        # The channel identity upgrade runs after create_all builds the new task table.
+        if _table_exists(con, "channel_session_tasks"):
+            _migrate_channel_identity(con)
+
         if _column_exists(con, "channel_wake_deliveries", "codex_hint_pending"):
             hint_index = CreateIndex(CODEX_HINT_PENDING_INDEX, if_not_exists=True)
             try:
@@ -605,6 +614,36 @@ def _sqlite_migrate(db_path: str) -> None:
             _backfill_discovered_events(con)
     finally:
         con.close()
+
+
+def _migrate_channel_identity(con: SQLiteConnection) -> None:
+    """Upgrade local channel identity state after create_all (single-name design §4.4)."""
+    with con:
+        con.execute("BEGIN IMMEDIATE")
+        current_names_index = CreateIndex(CHANNEL_CURRENT_NAME_INDEX, if_not_exists=True)
+        con.execute(str(current_names_index.compile(dialect=sqlite.dialect())))
+        con.execute("DROP INDEX IF EXISTS uq_channel_names_session_kind")
+        con.execute(
+            """
+            INSERT INTO channel_session_tasks (session_id, task_id, project_id, active, applied_at, source)
+            SELECT session_id, task_id, project_id, 1, COALESCE(task_applied_at, updated_at), 'upgrade'
+            FROM channel_session_identities
+            WHERE task_id IS NOT NULL AND task_id <> ''
+            ON CONFLICT (session_id, task_id) DO NOTHING
+            """
+        )
+        # The old E10 keys include a name after the colon. The new session keys
+        # use a separate prefix, even if an old declared name was literally "session".
+        con.execute(
+            """
+            UPDATE notices
+            SET status = 'cleared', cleared_at = ?
+            WHERE status IN ('active', 'snoozed')
+              AND (catalog_id = 'channel_shared_mention'
+                   OR (catalog_id = 'channel_mention' AND key GLOB 'channel_mention:*'))
+            """,
+            (utc_now().strftime("%Y-%m-%d %H:%M:%S.%f"),),
+        )
 
 
 # The payload's ISO time as the stored UtcDateTime text ("YYYY-MM-DD HH:MM:SS.ffffff").

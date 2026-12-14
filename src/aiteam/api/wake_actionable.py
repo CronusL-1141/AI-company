@@ -259,17 +259,16 @@ async def _memo_count(
 
 
 async def _new_mentions(
-    repo: Any, reader: str, project_id: str, since: datetime | None
+    repo: Any, reader: str, project_id: str, since: datetime | None, *, reader_session_id: str
 ) -> int:
-    """since 之后新到达的、点名 reader 的信道消息数（跨 harness 有人叫你）。
-
-    reader 缺省时恒为 0：唤醒者没自报身份就不能替它判断谁在叫它，宁可不唤醒。
-    用"新到达"而非"当前未读"是刻意的，理由见 repository.count_new_mentions_since。
-    """
-    if not reader or not project_id:
+    """按轮询水位统计收件箱的新点名，独立于信道的已读水位。"""
+    if not (reader or reader_session_id) or not project_id or since is None:
         return 0
     try:
-        return int(await repo.count_new_mentions_since(reader, project_id, since))
+        return await repo.count_new_inbox_mentions_since(reader, project_id, since, session_id=reader_session_id)
+    except LookupError:
+        logger.debug("wake_actionable: no channel identity for the reader session in this project")
+        return 0
     except Exception:  # noqa: BLE001
         logger.warning("wake_actionable: mention signal failed", exc_info=True)
         return 0
@@ -299,6 +298,8 @@ async def compute_actionable(
     since_raw: str | None = None,
     reader: str = "",
     signals_raw: str | None = None,
+    *,
+    reader_session_id: str = "",
 ) -> dict:
     """计算唤醒判据。绝不抛出：任何内部失败降级为保守值。
 
@@ -306,9 +307,7 @@ async def compute_actionable(
                  OR new_mentions_since>0
     （briefings 不计入触发；busy_agents/live_runs 供 guard 判"有无活在飞"）。
 
-    new_mentions_since 是跨 harness 通信的唤醒信号：对端在信道里点名叫你，而你正
-    在等用户开口——没有这一项，那条消息要躺到下次有人跟你说话才被看见（实测躺过
-    半小时）。仅在调用方显式传 reader 时参与判定：没自报身份就不替它猜谁在叫它。
+    new_mentions_since 统计 reader 或会话请求头所对应的收件箱的新点名。
 
     warning: non-empty when the project stays unresolved and a requested signal is
     counted per project; deaf: every requested signal is, so the request can never be
@@ -331,14 +330,14 @@ async def compute_actionable(
         repo, session_id, resolved_project, since
     )
     new_memos = await _memo_count(repo, resolved_project, since, reader)
-    new_mentions = await _new_mentions(repo, reader, resolved_project, since)
+    new_mentions = await _new_mentions(repo, reader, resolved_project, since, reader_session_id=reader_session_id)
     pending_briefings = await _pending_briefings(repo, resolved_project)
 
     reasons = agent_reasons + run_reasons
     if new_memos > 0:
         reasons.append(f"{new_memos} 条新 task_memo（子 agent 报进展）")
     if new_mentions > 0:
-        reasons.append(f"{new_mentions} 条信道消息点名 {reader}（对端在等你）")
+        reasons.append(f"{new_mentions} 条信道点名（收件箱：{reader or '本会话'}）")
 
     # 计数照报，只有参与判定的那几类才决定 actionable
     trigger_counts = {

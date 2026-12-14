@@ -29,6 +29,8 @@ FILES = (
     # Item 7: the channel identity code
     "src/aiteam/storage/channel_identities.py",
     "src/aiteam/api/channel_identity.py",
+    "src/aiteam/api/channel_recipients.py",
+    "src/aiteam/services/notices/_identity_note_text.py",
     "src/aiteam/api/channel_identity_reads.py",
     "src/aiteam/api/codex_vscode.py",
     "src/aiteam/api/channel_identity_observer.py",
@@ -502,15 +504,16 @@ def test_branching_on_source_outside_spec_lookup_fails(tmp_path, branch):
     assert POLICY in result.stdout and "按来源分支" in result.stdout, result.stdout
 
 
-def test_watermark_write_at_an_unregistered_site_fails(tmp_path):
+@pytest.mark.parametrize("writer", ["set_channel_cursor", "ack_inbox"])
+def test_watermark_write_at_an_unregistered_site_fails(tmp_path, writer):
     tree = _tree(tmp_path)
     _append(tree / "src/aiteam/api/routes/channels.py",
-            "\n\nasync def _second_writer(repo):\n    await repo.set_channel_cursor('x', 'global', 'p', None)\n")
+            f"\n\nasync def _second_writer(repo):\n    await repo.{writer}('x', 'global', 'p', None)\n")
 
     result = _check(tree)
 
     assert result.returncode == 1
-    assert "_second_writer" in result.stdout and "set_channel_cursor" in result.stdout, result.stdout
+    assert "_second_writer" in result.stdout and writer in result.stdout, result.stdout
 
 
 @pytest.mark.parametrize(("path", "name", "oversize"), [
@@ -542,6 +545,18 @@ def test_presence_cannot_override_the_shared_silence_limit(tmp_path):
     result = _check(tree)
     assert result.returncode == 1
     assert "CODEX_SILENCE_SECONDS 定义了 2 次" in result.stdout
+
+
+@pytest.mark.parametrize("source", [
+    "TAKEOVER_WINDOW_HOURS = 1",
+    "async def choose(store): return await store.latest_sender()",
+    "async def observe_again(store): await store.record_sent()",
+], ids=["old-limit", "pick-a-sender", "record-takeover"])
+def test_the_push_entry_cannot_restore_sender_based_addressing(tmp_path, source):
+    tree = _tree(tmp_path)
+    _append(tree / ENTRY, f"\n{source}\n")
+    result = _check(tree)
+    assert result.returncode == 1 and "最近发件人" in result.stdout, result.stdout
 
 
 @pytest.mark.parametrize(("old", "new", "message"), [
@@ -591,11 +606,12 @@ def test_delivery_cursor_advances_only_from_turn_observation(tmp_path, mutation)
     (TEMPLATE, "def render_local(", "def render_local(extra, ", "形参须恰为"),
     (TEMPLATE, ", codex_wake_id: str | None = None", "", "形参须恰为"),
     (TEMPLATE, ', project_id: str = ""', "", "形参须恰为"),
+    (TEMPLATE, 'reply_to: str = "") -> str:', ') -> str:', "形参须恰为"),
     (TEMPLATE, "return spec.renderer(*spec.render_args(target, push, language))",
      "return push.content", "只许返回由来源规格选定的渲染函数"),
     (TEMPLATE, "spec_for(push.source)", "spec_for(WakeSource.CHANNEL)", "只许返回由来源规格选定的渲染函数"),
 ], ids=["missing-renderer", "wrong-row", "rebound-renderer", "missing-local", "extra-parameter", "no-receipt-id",
-        "no-project-id", "raw-return", "fixed-source"])
+        "no-project-id", "no-reply-name", "raw-return", "fixed-source"])
 def test_local_renderer_uses_the_registered_source_path(tmp_path, path, old, new, expected):
     tree = _tree(tmp_path)
     _replace(tree / path, old, new)

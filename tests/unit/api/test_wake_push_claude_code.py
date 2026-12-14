@@ -94,7 +94,8 @@ def _target(config_dir: Path | None, cwd: Path) -> Target:
 
 def _push(channel: str = CHANNEL) -> Push:
     return Push(channel=channel, unread=3, from_host=WakeSender.CODEX, from_session="", source=WakeSource.CHANNEL,
-                mention="demo-cc", sender="demo-codex", content='First line\n第二行 with "quotes"')
+                mention="demo-cc", sender="demo-codex", reply_to="demo-codex",
+                content='First line\n第二行 with "quotes"')
 
 
 def _expected_line() -> bytes:

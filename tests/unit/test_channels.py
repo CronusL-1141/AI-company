@@ -14,8 +14,10 @@ from aiteam.api.event_bus import EventBus
 from aiteam.api.hook_translator import HookTranslator
 from aiteam.memory.store import MemoryStore
 from aiteam.orchestrator.team_manager import TeamManager
+from aiteam.storage.channel_identities import ChannelIdentityStore
 from aiteam.storage.connection import close_db
 from aiteam.storage.repository import StorageRepository
+from aiteam.types import ChannelSessionIdentity, HarnessId
 
 
 @pytest.fixture()
@@ -51,6 +53,21 @@ def app_client():
     deps._event_bus = None
     deps._manager = None
     deps._hook_translator = None
+
+
+@pytest.fixture
+def register_readers(app_client):
+    store = ChannelIdentityStore(deps._repository.db_url)
+
+    def register(project_id, *readers):
+        for reader in readers:
+            identity = ChannelSessionIdentity(
+                session_id=f"{project_id}:{reader}", harness=HarnessId.CLAUDE_CODE,
+                project_id=project_id, base_name=reader,
+            )
+            assert asyncio.get_event_loop().run_until_complete(store.create(identity)) == "created"
+
+    return register
 
 
 # ============================================================
@@ -153,14 +170,16 @@ def test_channel_isolation(app_client):
 # ============================================================
 
 
-def test_send_message_with_mentions(app_client):
+def test_send_message_with_mentions(app_client, register_readers):
     """Send a message with @mention tags."""
+    register_readers(_PROJ, "alice", "bob")
     resp = app_client.post(
         "/api/channels/global/messages",
         json={
             "sender": "leader",
             "content": "Hey @alice and @bob, please review",
             "mentions": ["@alice", "@bob"],
+            "project_id": _PROJ,
         },
     )
     assert resp.status_code == 201
@@ -169,18 +188,13 @@ def test_send_message_with_mentions(app_client):
     assert "@bob" in data["mentions"]
 
 
-def test_get_mentions_for_agent(app_client):
+def test_get_mentions_for_agent(app_client, register_readers):
     """Get messages that @mention a specific agent."""
-    # Send one message mentioning alice
-    app_client.post(
-        "/api/channels/global/messages",
-        json={"sender": "leader", "content": "Hi @alice", "mentions": ["@alice"]},
-    )
-    # Send one message NOT mentioning alice
-    app_client.post(
-        "/api/channels/global/messages",
-        json={"sender": "leader", "content": "Hi @bob", "mentions": ["@bob"]},
-    )
+    register_readers(_PROJ, "alice", "bob")
+    for reader in ("alice", "bob"):
+        sent = _send(app_client, sender="leader", mentions=[f"@{reader}"],
+                     channel="global", content=f"Hi @{reader}")
+        assert sent.status_code == 201, sent.text
 
     resp = app_client.get("/api/channels/mentions/alice")
     assert resp.status_code == 200
@@ -242,6 +256,7 @@ def test_limit_parameter(app_client):
 
 _PROJ = "proj-unread-test"
 _CHAN = "team:bridge"
+_READER = "cc-unread-reviewer"
 
 
 def _send(client, *, sender, mentions, project_id=_PROJ, channel=_CHAN, content="正文"):
@@ -256,7 +271,7 @@ def _send(client, *, sender, mentions, project_id=_PROJ, channel=_CHAN, content=
     )
 
 
-def _unread(client, reader="leader-cc", project_id=_PROJ):
+def _unread(client, reader=_READER, project_id=_PROJ):
     return client.get(
         "/api/channels/unread", params={"reader": reader, "project_id": project_id}
     )
@@ -273,9 +288,10 @@ def test_unread_route_is_not_shadowed_by_channel_wildcard(app_client):
     assert resp.json()["data"]["total"] == 0
 
 
-def test_unread_counts_then_clears_across_requests(app_client):
+def test_unread_counts_then_clears_across_requests(app_client, register_readers):
     """完整闭环：发 → 有未读 → 推进到实际读到那条 → 归零 → 再查仍是零。"""
-    sent = _send(app_client, sender="leader-codex", mentions=["leader-cc"])
+    register_readers(_PROJ, _READER)
+    sent = _send(app_client, sender="leader-codex", mentions=[_READER])
     assert sent.status_code == 201, sent.text
     created_at = sent.json()["data"]["created_at"]
 
@@ -286,7 +302,7 @@ def test_unread_counts_then_clears_across_requests(app_client):
 
     adv = app_client.post(
         f"/api/channels/{_CHAN}/read-cursor",
-        json={"reader": "leader-cc", "project_id": _PROJ, "last_read_at": created_at},
+        json={"reader": _READER, "project_id": _PROJ, "last_read_at": created_at},
     )
     assert adv.status_code == 200, adv.text
     assert adv.json()["data"]["advanced"] is True
@@ -295,27 +311,31 @@ def test_unread_counts_then_clears_across_requests(app_client):
     assert _unread(app_client).json()["data"]["total"] == 0
 
 
-def test_reading_unread_does_not_clear_it(app_client):
+def test_reading_unread_does_not_clear_it(app_client, register_readers):
     """取摘要绝不消未读——否则 hook 一查，用户还没看见就已经"已读"了。"""
-    _send(app_client, sender="leader-codex", mentions=["leader-cc"])
+    register_readers(_PROJ, _READER)
+    sent = _send(app_client, sender="leader-codex", mentions=[_READER])
+    assert sent.status_code == 201, sent.text
     assert _unread(app_client).json()["data"]["total"] == 1
     assert _unread(app_client).json()["data"]["total"] == 1
     assert _unread(app_client).json()["data"]["total"] == 1
 
 
-def test_cursor_advance_is_monotonic_across_requests(app_client):
+def test_cursor_advance_is_monotonic_across_requests(app_client, register_readers):
     """水位不回退：拿旧时间戳再推一次应当 advanced=false 且未读不复活。"""
-    sent = _send(app_client, sender="leader-codex", mentions=["leader-cc"])
+    register_readers(_PROJ, _READER)
+    sent = _send(app_client, sender="leader-codex", mentions=[_READER])
+    assert sent.status_code == 201, sent.text
     created_at = sent.json()["data"]["created_at"]
 
     app_client.post(
         f"/api/channels/{_CHAN}/read-cursor",
-        json={"reader": "leader-cc", "project_id": _PROJ, "last_read_at": created_at},
+        json={"reader": _READER, "project_id": _PROJ, "last_read_at": created_at},
     )
     again = app_client.post(
         f"/api/channels/{_CHAN}/read-cursor",
         json={
-            "reader": "leader-cc",
+            "reader": _READER,
             "project_id": _PROJ,
             "last_read_at": "2000-01-01T00:00:00+00:00",
         },
@@ -324,15 +344,18 @@ def test_cursor_advance_is_monotonic_across_requests(app_client):
     assert _unread(app_client).json()["data"]["total"] == 0
 
 
-def test_unread_is_scoped_to_project(app_client):
+def test_unread_is_scoped_to_project(app_client, register_readers):
     """指定项目的收件人才看得到，避免读错项目的信。"""
-    _send(app_client, sender="leader-codex", mentions=["leader-cc"], project_id="other-proj")
+    register_readers(_PROJ, _READER)
+    register_readers("other-proj", _READER)
+    sent = _send(app_client, sender="leader-codex", mentions=[_READER], project_id="other-proj")
+    assert sent.status_code == 201, sent.text
     assert _unread(app_client).json()["data"]["total"] == 0
     assert _unread(app_client, project_id="other-proj").json()["data"]["total"] == 1
 
 
-def test_unread_requires_reader_and_project(app_client):
-    assert app_client.get("/api/channels/unread", params={"project_id": _PROJ}).status_code == 422
+def test_unread_requires_project_and_resolvable_reader(app_client):
+    assert app_client.get("/api/channels/unread", params={"project_id": _PROJ}).status_code == 400
     assert app_client.get("/api/channels/unread", params={"reader": "leader-cc"}).status_code == 422
     bad = app_client.get(
         "/api/channels/unread", params={"reader": "not a reader!", "project_id": _PROJ}
@@ -340,26 +363,39 @@ def test_unread_requires_reader_and_project(app_client):
     assert bad.status_code == 400
 
 
-def test_message_without_project_stays_sendable_but_uncounted(app_client):
-    """发送侧宽容：不带 project_id 照发照存，只是不进任何项目的未读。
-
-    这条守的是一个刻意的取舍——曾经写成"推断不出项目就 400"，那会把约束加在整个
-    channel API 上，连从不用未读功能的历史调用方一起打死。
-    """
+def test_mention_without_project_is_rejected_without_storing_message(app_client):
     resp = app_client.post(
         f"/api/channels/{_CHAN}/messages",
-        json={"sender": "legacy", "content": "老调用方", "mentions": ["leader-cc"]},
+        json={"sender": "peer", "content": "没有项目的点名", "mentions": ["reviewer"]},
+    )
+    assert resp.status_code == 400, resp.text
+    failure = resp.json()
+    assert failure["success"] is False and failure["error"]
+    (rejected,) = failure["rejected"]
+    assert (rejected["mention"], rejected["reason"]) == ("reviewer", "no_project")
+    assert rejected["explain"]
+    assert app_client.get(f"/api/channels/{_CHAN}/messages").json()["data"] == []
+
+
+def test_message_without_project_or_mentions_stays_sendable_but_uncounted(app_client):
+    resp = app_client.post(
+        f"/api/channels/{_CHAN}/messages",
+        json={"sender": "legacy", "content": "老调用方"},
     )
     assert resp.status_code == 201, resp.text
     assert resp.json()["data"]["project_id"] is None
+    (stored,) = app_client.get(f"/api/channels/{_CHAN}/messages").json()["data"]
+    assert stored["id"] == resp.json()["data"]["id"]
+    assert stored["project_id"] is None
     assert _unread(app_client).json()["data"]["total"] == 0
 
 
-def test_project_channel_infers_its_own_project(app_client):
+def test_project_channel_infers_its_own_project(app_client, register_readers):
     """project:<id> 频道不必手填 project_id。"""
+    register_readers("abc123", _READER)
     resp = app_client.post(
         "/api/channels/project:abc123/messages",
-        json={"sender": "leader-codex", "content": "x", "mentions": ["leader-cc"]},
+        json={"sender": "leader-codex", "content": "x", "mentions": [_READER]},
     )
     assert resp.status_code == 201, resp.text
     assert resp.json()["data"]["project_id"] == "abc123"

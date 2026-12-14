@@ -173,6 +173,23 @@ async def test_read_records_evidence_without_deciding_delivery(ledger):
     assert await rows() == {"channel": ("written", read_at), "peer": ("read_confirmed", read_at)}
 
 
+async def test_read_updates_preserve_the_historical_sent_time(ledger):
+    path, url, store = ledger
+    await init_db(url)
+    read_at = NOW + timedelta(seconds=5)
+    await store.record_read("project", "team:dev", "thread", HarnessId.CODEX, NOW,
+                            now=NOW, delivery_sources=DELIVERY_SOURCES)
+    with closing(sqlite3.connect(path)) as connection, connection:
+        connection.execute("UPDATE channel_wake_bindings SET sent_at = ?", (NOW.replace(tzinfo=None).isoformat(" "),))
+
+    await store.record_read("project", "team:dev", "thread", HarnessId.CODEX, read_at,
+                            now=read_at, delivery_sources=DELIVERY_SOURCES)
+    await store.record_read("project", "team:dev", "thread", HarnessId.CODEX, NOW,
+                            now=NOW, delivery_sources=DELIVERY_SOURCES)
+    binding = await store.binding("project", "team:dev", "thread")
+    assert binding is not None and (binding.sent_at, binding.read_at) == (NOW, read_at)
+
+
 async def test_one_failed_alias_update_rolls_back_all_transport_outcomes(ledger):
     path, url, store = ledger
     await init_db(url)

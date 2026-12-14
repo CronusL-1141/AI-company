@@ -47,7 +47,7 @@ def _target(session_id: str = THREAD, *, home: Path | None = None,
 
 def _push(channel: str = "team:demo-bridge") -> Push:
     return Push(channel=channel, unread=3, from_host=WakeSender.CLAUDE, from_session="a1b2c3d4-0000",
-                source=WakeSource.CHANNEL, mention="demo-codex", sender="demo-cc", content=BODY)
+                source=WakeSource.CHANNEL, mention="demo-codex", sender="demo-cc", reply_to="demo-cc", content=BODY)
 
 
 @pytest.fixture(autouse=True)
