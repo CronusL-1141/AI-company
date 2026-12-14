@@ -21,9 +21,11 @@ from pathlib import PurePosixPath
 from aiteam.api import codex_views, session_presence
 from aiteam.api.channel_identity import PROBLEM_TEXT, TaskRef, name_problem, project_presence, resolve_task
 from aiteam.api.codex_windows import CodexWindow, WindowSnapshot, WindowTarget
+from aiteam.api.wake_push.specs import delivery_sources
 from aiteam.storage.channel_identities import BASE, ChannelIdentityStore
 from aiteam.storage.repository import StorageRepository
 from aiteam.storage.session_launches import SessionLaunchStore
+from aiteam.storage.wake_push import WakePushStore
 from aiteam.types import ChannelPresence, ChannelSessionIdentity, HarnessId
 
 PENDING_NOTE = "这只是校验，没有写入。结果在你下一次开口时告诉你。"
@@ -182,7 +184,14 @@ async def roster(
     visible = [confirmed[row.session_id] for row in rows if row.session_id in confirmed]
     launch_views = visible + unknown if include_unknown_windows else visible
     opened = await launches.codex_launches(project_id, (v.launch_id for v in launch_views if v.launch_id))
+    backlogs = await WakePushStore(repo.db_url).codex_recipient_backlogs(
+        project_id, delivery_sources(), [row.session_id for row in rows if row.harness == HarnessId.CODEX],
+        now=presence.now, live_threads=presence.possible_codex_threads(), open_windows=presence.open_window_ids,
+    )
     for row, item in zip(rows, items, strict=True):
+        count, oldest = backlogs.get(row.session_id, (0, None))
+        item["pending_wakes"] = count
+        item["oldest_pending_seconds"] = max(0, int((presence.now - oldest).total_seconds())) if oldest else 0
         if view := confirmed.get(row.session_id):
             writer, = windows.targets[row.session_id]
             item["codex_window"] = _window_item(view, opened, writer=writer)

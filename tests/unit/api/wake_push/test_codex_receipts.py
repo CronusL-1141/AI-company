@@ -124,6 +124,8 @@ async def test_channel_ack_retires_only_the_read_prefix_of_the_target_backlog(wa
     backlog = await _inventory(wake, session_id=thread, limit=1)
     assert (backlog["total"], backlog["truncated"]) == (3, True)
     assert [(row["message_id"], row["state"]) for row in backlog["items"]] == [(first.id, "overdue")]
+    [target] = await wake.roster(limit=1)
+    assert (target["pending_wakes"], target["oldest_pending_seconds"]) == (3, backlog["items"][0]["age_seconds"])
 
     await wake.read_as("codex", thread, tool="channel_read_ack", reader=name, last_read_at=first.created_at.isoformat())
     await wake.restart()
@@ -134,6 +136,8 @@ async def test_channel_ack_retires_only_the_read_prefix_of_the_target_backlog(wa
     page = await _inventory(wake, session_id=thread, limit=1, wake_offset=1)
     assert (page["total"], page["truncated"]) == (2, False)
     assert [row["message_id"] for row in page["items"]] == [other.id]
+    [target] = await wake.roster(limit=1)
+    assert (target["pending_wakes"], target["oldest_pending_seconds"]) == (2, backlog["items"][0]["age_seconds"])
     [read] = (await _inventory(wake, message_id=first.id))["items"]
     assert (read["state"], read["queue_item_id"], read["turn_at"]) == ("channel_acknowledged", item_id, None)
     assert read["queued_at"]
@@ -370,10 +374,15 @@ async def test_summary_needs_its_sender_and_positive_evidence_before_hiding_a_cl
         headers = {"X-CC-Session-Id": sender} if sender else {}
         return await wake.get("/api/channels/identities", project_id=wake.project_id, headers=headers)
 
-    assert (await who(alice))["my_pending_wakes"]["count"] == 1
+    alice_view = await who(alice)
+    assert alice_view["my_pending_wakes"]["count"] == 1
     assert (await who(bob))["my_pending_wakes"]["count"] == 2
     assert "my_pending_wakes" not in await who("")
-    assert "codex_wakes" not in await who(alice)
+    assert "codex_wakes" not in alice_view
+    assert {item["codex_window"]["thread_id"]: item["pending_wakes"]
+            for item in alice_view["items"] if "codex_window" in item} == {
+        thread: 1, codex_thread("bbde"): 1,
+    }
     wake.windows.clear()
     leader, = await wake.repo.find_session_leaders(thread)
     started = codex_windows.codex_process_start(psutil.Process())

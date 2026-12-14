@@ -57,7 +57,9 @@ channel_send(
 - `wake_skipped` 列出未推送的点名和原因。目录不明、不可用或存在冲突时消息保留未读。若 `wake_pending` 为真，投递判定还未全部完成，不要据此重复发送
 - 将 `wake_lookup` 传给 `channel_who` 可按消息编号复查。查某个线程用
   `session_id`，查项目积压用 `include_wakes=true`，按 `limit` 和 `wake_offset` 翻页。
-  默认花名册的 `my_pending_wakes` 是当前 Claude Code 发送会话的待确认条数和最久等待秒数。
+  每行的 `pending_wakes` 和 `oldest_pending_seconds` 是收件会话的待确认 Codex 唤醒组数和最久等待秒数。
+  `my_pending_wakes` 是当前 Claude Code 发送会话的待确认条数和最久等待秒数。
+- 单条消息回执的 `target_turn` 描述可核实的目标回合状态及已运行时长。`sleep_requested_ms` 只表示睡眠请求时长，实际还要等多久可能未知。`age_seconds` 单独表示这条消息已等待的秒数。
 - `codex_route` 指明投递方式。`queue_only` 只确认排队。独立 Orca 窗口在工具完成时还可收到一次未读指引，不能据此确认排队输入已进入回合。没有工具事件时仍等原生队列，中断后无法自动恢复。`queue` 是 OS 共享窗口空闲时入队。`resume` 从最早的队首恢复，本条仍待确认。`steer` 会向当前回合追加，`accepted` 表示追加已受理。
 - 同项目、同线程的点名可以共用首条待处理唤醒。看到「已合并到第 1 条待处理的唤醒」时，将 `merged_wake_lookup` 传给 `channel_who` 查首条。这一顺序只用于 OS 唤醒合并。
 - `pending` 等待传输结果。提交结果待核实或已入队但恢复结果待核实时，先复查，避免重复发送。`turn_started` 表示根会话提示钩子已确认匹配的唤醒，正文已读和模型采样各自确认。`overdue` 表示尚未在期限内收到钩子确认。

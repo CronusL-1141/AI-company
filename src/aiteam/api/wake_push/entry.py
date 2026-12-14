@@ -135,6 +135,7 @@ class WakeReceipt:
 
     skipped: list[tuple[str, str]] = field(default_factory=list)
     has_codex_target: bool = False
+    presence: session_presence.Presence | None = field(default=None, repr=False)
     scheduled: bool = False
     ready: asyncio.Event = field(default_factory=asyncio.Event)
 
@@ -282,6 +283,7 @@ async def _push(jobs: _Jobs, repo: StorageRepository, message: ChannelMessage, o
     identities = ChannelIdentityStore(repo.db_url)
     project_id = message.project_id or ""
     presence = await project_presence(repo, identities, project_id, now=now) if project_id else None
+    receipt.presence = presence
     spec = spec_for(origin.source)
     store = WakePushStore(repo.db_url)
     decision = _Decision(jobs, store, repo, identities, presence, message, origin, spec, hosts, now, receipt)

@@ -394,7 +394,7 @@ class WakePushStore:
                           overdue_at: datetime | None = None, live_threads: frozenset[str] | None = None,
                           open_windows: frozenset[str] = frozenset()) -> tuple[list[WakeDelivery], int]:
         """Filter before counting and paging. Explicit message lookups include closed windows."""
-        filters = [_CODEX, _ROW.project_id == project_id, _ROW.message_source.in_(sorted(sources))]
+        filters: list[ColumnElement[bool]] = []
         acknowledged = _channel_acknowledged()
         if sender_session_id:
             filters.append(_ROW.sender_session_id == sender_session_id)
@@ -403,26 +403,10 @@ class WakePushStore:
         if message_id:
             filters.append(_ROW.message_id == message_id)
         else:
-            filters.extend((
-                _ROW.stage.in_((WakeStage.WRITTEN, WakeStage.ATTEMPTED)),
-                _ROW.codex_wake_id.is_not(None),
-                ~acknowledged,
-            ))
-            if overdue_at is not None and live_threads is not None:
-                filters.append(or_(
-                    _ROW.stage != WakeStage.WRITTEN, _ROW.transport_at.is_(None), _ROW.transport_at > overdue_at,
-                    _ROW.target_session_id.in_(live_threads), _ROW.target_window_id.in_(open_windows),
-                ))
-        # Refusals have no physical submission. Keep their separate reasons on lookup.
-        group = case((_ROW.stage == WakeStage.SKIPPED, _ROW.id),
-                     else_=func.coalesce(_ROW.codex_wake_id, _ROW.message_id))
-        # Prefer an eligible root. A sender-scoped page can only show its own members.
-        representative = func.coalesce(func.min(case((_ROW.merged_into.is_(None), _ROW.id))), func.min(_ROW.id))
-        ids = select(representative.label("id")).where(*filters).group_by(
-            _ROW.target_session_id, _ROW.message_source, _submission_message_id(), group,
-        ).cte("submission_ids")
+            filters.extend(_codex_pending_filters(acknowledged, overdue_at, live_threads, open_windows))
+        ids = _codex_submission_ids(project_id, sources, filters)
         total = select(func.count().label("total")).select_from(ids).subquery()
-        oldest = func.coalesce(_ROW.transport_at, _ROW.reserved_at, _ROW.decided_at)
+        oldest = _codex_wake_started_at()
         page = select(_ROW.id, oldest.label("oldest")).join(ids, _ROW.id == ids.c.id).order_by(
             oldest, _ROW.id,
         ).offset(offset).limit(limit).subquery()
@@ -433,6 +417,24 @@ class WakePushStore:
         async with get_session(self._db_url) as session:
             result = (await session.execute(query)).all()
             return [_delivery_view(row, ack) for row, ack, _ in result if row is not None], result[0].total
+
+    async def codex_recipient_backlogs(
+        self, project_id: str, sources: frozenset[str], session_ids: list[str], *, now: datetime,
+        live_threads: frozenset[str] | None, open_windows: frozenset[str],
+    ) -> dict[str, tuple[int, datetime]]:
+        """Count pending submissions and find the earliest start for each requested Codex session."""
+        if not session_ids:
+            return {}
+        filters = _codex_pending_filters(
+            _channel_acknowledged(), now - _CODEX_CONFIRMATION_TIMEOUT, live_threads, open_windows,
+        )
+        filters.append(_ROW.target_session_id.in_(session_ids))
+        ids = _codex_submission_ids(project_id, sources, filters)
+        query = select(
+            _ROW.target_session_id, func.count(), func.min(_codex_wake_started_at()),
+        ).join(ids, _ROW.id == ids.c.id).group_by(_ROW.target_session_id)
+        async with get_session(self._db_url) as session:
+            return {sid: (count, started_at) for sid, count, started_at in await session.execute(query)}
 
     async def outcomes(self, *, project_id: str = "", since: datetime | None = None,
                        harness: HarnessId | None = None) -> list[tuple[str, str, str, int]]:
@@ -594,6 +596,40 @@ def _codex_group_matches(member, row):
 
 def _submission_message_id():
     return func.coalesce(_ROW.merged_into, _ROW.message_id)
+
+
+def _codex_pending_filters(
+    acknowledged: ColumnElement[bool], overdue_at: datetime | None, live_threads: frozenset[str] | None,
+    open_windows: frozenset[str],
+) -> list[ColumnElement[bool]]:
+    filters: list[ColumnElement[bool]] = [
+        _ROW.stage.in_((WakeStage.WRITTEN, WakeStage.ATTEMPTED)),
+        _ROW.codex_wake_id.is_not(None),
+        ~acknowledged,
+    ]
+    if overdue_at is not None and live_threads is not None:
+        filters.append(or_(
+            _ROW.stage != WakeStage.WRITTEN, _ROW.transport_at.is_(None), _ROW.transport_at > overdue_at,
+            _ROW.target_session_id.in_(live_threads), _ROW.target_window_id.in_(open_windows),
+        ))
+    return filters
+
+
+def _codex_submission_ids(project_id: str, sources: frozenset[str], filters: Iterable[ColumnElement[bool]]):
+    # Refusals have no physical submission. Keep their separate reasons on lookup.
+    group = case((_ROW.stage == WakeStage.SKIPPED, _ROW.id),
+                 else_=func.coalesce(_ROW.codex_wake_id, _ROW.message_id))
+    # Prefer an eligible root. A sender-scoped page can only show its own members.
+    representative = func.coalesce(func.min(case((_ROW.merged_into.is_(None), _ROW.id))), func.min(_ROW.id))
+    return select(representative.label("id")).where(
+        _CODEX, _ROW.project_id == project_id, _ROW.message_source.in_(sorted(sources)), *filters,
+    ).group_by(
+        _ROW.target_session_id, _ROW.message_source, _submission_message_id(), group,
+    ).cte("submission_ids")
+
+
+def _codex_wake_started_at():
+    return func.coalesce(_ROW.transport_at, _ROW.reserved_at, _ROW.decided_at)
 
 
 async def _insert_rows(session: AsyncSession, rows: list[WakeDelivery], shared: dict) -> list[str]:

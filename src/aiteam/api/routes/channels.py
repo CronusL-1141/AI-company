@@ -248,6 +248,7 @@ async def _attach_receipt(repo: StorageRepository, response: ChannelSendResponse
             if msg.project_id and receipt.has_codex_target:
                 response.codex_wakes = await receipts.inventory(
                     WakePushStore(repo.db_url), msg.project_id, utc_now(), message_id=msg.id, limit=200,
+                    presence=receipt.presence,
                 )
     except TimeoutError:
         pass

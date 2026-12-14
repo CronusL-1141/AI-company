@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timedelta
 
+from aiteam.api import codex_turn, codex_views
 from aiteam.api.session_presence import CODEX_SILENCE_SECONDS, Presence
 from aiteam.api.wake_push.specs import delivery_sources
 from aiteam.api.wake_push.status import UNKNOWN_AFTER_MINUTES
@@ -16,6 +18,8 @@ _QUEUE_ROUTES = {
     "queue": "OS 共享窗口空闲时已入队，等待提示钩子确认。",
     "resume": "恢复从最早的队首开始。本条唤醒仍待提示钩子确认。",
 }
+_WAITING_STATES = frozenset({"submitting", "queued", "accepted", "overdue"})
+_TURN_LOOKUP_SECONDS = 0.15
 
 
 def _progress(row: WakeDelivery, age: int) -> tuple[str, str, str]:
@@ -63,7 +67,7 @@ def _queued_at(row: WakeDelivery, state: str) -> datetime | None:
     return None
 
 
-def _route_details(row: WakeDelivery, state: str) -> dict:
+def _route_details(row: WakeDelivery, state: str, age: int) -> dict:
     result: dict = {"codex_route": row.codex_route}
     notices: list[str] = []
     if row.merged_into:
@@ -72,8 +76,10 @@ def _route_details(row: WakeDelivery, state: str) -> dict:
         notices.append("已合并到第 1 条待处理的唤醒")
     if state == "turn_started":
         notices.append("根会话提示钩子已确认这次唤醒。模型采样和信道正文的已读状态需分别确认。")
+    elif row.stage == WakeStage.WRITTEN and not row.merged_into and row.codex_route == "steer":
+        notices.append("已追加到当前回合。若该回合正在可由输入打断的睡眠，输入可使睡眠提前结束。尚无提示钩子确认。")
     elif row.codex_hint_pending is False and state in {"submitting", "queued", "overdue", "unknown"}:
-        notices.append("工具完成响应已附未读指引，排队的输入仍未确认进入回合。")
+        notices.append("工具完成响应已附未读指引，唤醒输入仍未确认进入回合。")
     elif row.stage == WakeStage.WRITTEN and not row.merged_into:
         if row.reason == WakeReason.CODEX_QUEUE_START_UNCERTAIN:
             notices.append("已入队，恢复回合的结果待核实。恢复时会从最早的队首开始。")
@@ -81,10 +87,13 @@ def _route_details(row: WakeDelivery, state: str) -> dict:
             notices.append("已入队，共享窗口尚未确认恢复。请核对窗口和队首状态。")
         elif row.codex_route == "queue_only" and row.codex_hint_pending:
             notices.append("独立 Orca 窗口已排队，中断后无法自动恢复。工具完成时可附带未读指引。")
+        elif row.codex_route == "queue" and row.target_idle is False:
+            notices.append("已入共享窗口队列，等待原生队列处理和提示钩子确认。")
         elif row.codex_route in _QUEUE_ROUTES:
             notices.append(_QUEUE_ROUTES[row.codex_route])
-        elif row.codex_route == "steer":
-            notices.append("已受理，待进入当前回合。" if state == "accepted" else "追加已受理，尚无提示钩子确认。")
+    if state in _WAITING_STATES:
+        subject = "首条唤醒" if row.merged_into and row.transport_at else "本条"
+        notices.append(f"{subject}已等待 {age} 秒。")
     if notices:
         result["notice"] = " ".join(notices)
     return result
@@ -105,7 +114,7 @@ def receipt(row: WakeDelivery, now: datetime, *, presence: Presence | None = Non
         "state": state, "reason": reason,
     }
     if row.codex_route:
-        result.update(_route_details(row, state))
+        result.update(_route_details(row, state, age))
     if state == "overdue" and presence is not None:
         live = presence.possible_codex_threads()
         if (live is not None and row.target_session_id not in live
@@ -119,6 +128,46 @@ def receipt(row: WakeDelivery, now: datetime, *, presence: Presence | None = Non
     return result
 
 
+async def _observed_turn(row: WakeDelivery, presence: Presence) -> codex_turn.Turn | None:
+    view = codex_views.selected(presence.windows, row.target_session_id)
+    if view is None or codex_views.public_id(view) != row.target_window_id:
+        return None
+    writer, = presence.windows.targets[row.target_session_id]
+    try:
+        async with asyncio.timeout(_TURN_LOOKUP_SECONDS):
+            return await asyncio.to_thread(codex_turn.observe, writer)
+    except TimeoutError:
+        return None
+
+
+def _describe_turn(item: dict, turn: codex_turn.Turn | None) -> None:
+    notices = [item["notice"]] if "notice" in item else []
+    if turn is None:
+        notices.append("目标回合状态未知。")
+    else:
+        summary: dict[str, str | int] = {
+            "id": turn.id, "state": turn.state, "observed_at": turn.observed_at.isoformat(),
+        }
+        item["target_turn"] = summary
+        descriptions = {"running": "查询时目标回合仍在运行。", "idle": "最近观察到目标回合已完成。",
+                        "interrupted": "最近观察到目标回合已中断。"}
+        notices.append(descriptions[turn.state])
+        if turn.started_at is not None:
+            summary["started_at"] = turn.started_at.isoformat()
+            if turn.state == "running":
+                elapsed = int((turn.observed_at - turn.started_at).total_seconds())
+                summary["elapsed_seconds"] = elapsed
+                notices.append(f"回合已运行 {elapsed} 秒。")
+        if turn.sleep_requested_ms is not None:
+            summary["sleep_requested_ms"] = turn.sleep_requested_ms
+            seconds = f"{turn.sleep_requested_ms / 1_000:.3f}".rstrip("0").rstrip(".")
+            notices.append(f"睡眠请求时长 {seconds} 秒，开始和结束时间未知。")
+    if item.get("codex_route") == "queue_only":
+        notices.append("对方能处理原生队列时才可能看到这条输入。")
+    notices.append("预计可见时间未知。")
+    item["notice"] = " ".join(notices)
+
+
 async def inventory(store: WakePushStore, project_id: str, now: datetime, *, limit: int,
                     message_id: str = "", session_id: str = "", offset: int = 0,
                     presence: Presence | None = None, sender_session_id: str = "") -> dict:
@@ -130,9 +179,13 @@ async def inventory(store: WakePushStore, project_id: str, now: datetime, *, lim
         live_threads=presence.possible_codex_threads() if presence else None,
         open_windows=presence.open_window_ids if presence else frozenset(),
     )
+    items = [receipt(row, now, presence=presence) for row in rows]
+    if (message_id and presence is not None and len(rows) == 1 and not rows[0].merged_into
+            and items[0]["state"] in _WAITING_STATES):
+        _describe_turn(items[0], await _observed_turn(rows[0], presence))
     return {"total": total, "threshold_seconds": CODEX_SILENCE_SECONDS, "offset": offset,
             "truncated": offset + len(rows) < total,
-            "items": [receipt(row, now, presence=presence) for row in rows]}
+            "items": items}
 
 
 async def sender_summary(store: WakePushStore, project_id: str, caller_session_id: str, now: datetime, *,

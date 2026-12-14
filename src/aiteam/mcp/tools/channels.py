@@ -234,6 +234,9 @@ def register(mcp):
         that can outlive a thread switch. vscode_unbound_editor lacks a binding.
         project_mismatch means the known thread belongs to another project.
 
+        每行的 pending_wakes 是收件会话待确认的 Codex 唤醒组数，oldest_pending_seconds 是最久等待秒数。
+        按单条消息查询时，target_turn 可显示目标回合状态和时长，与本条等待秒数 age_seconds 分开。
+        sleep_requested_ms 仅表示请求时长，不代表剩余时间。
         Codex 唤醒的 codex_route 中，pending 等待传输确认，queue_only 只确认排队。
         独立 Orca 窗口还能在工具完成时收到未读指引。指引不确认排队输入进入回合，也不清未读。
         queue 是 OS 共享窗口空闲时入队，resume 从最早的队首恢复，steer 是向当前回合追加。

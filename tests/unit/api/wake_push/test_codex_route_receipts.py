@@ -63,7 +63,8 @@ def test_steer_receipt_has_no_queue_timestamp_even_after_confirmation():
     row = _delivery(stage=WakeStage.WRITTEN, codex_route="steer", transport_at=_AT)
     accepted = receipt(row, _AT)
     assert (accepted["state"], accepted["queued_at"], accepted["turn_at"]) == ("accepted", None, None)
-    assert "已受理，待进入当前回合" in accepted["notice"]
+    assert "已追加到当前回合" in accepted["notice"]
+    assert "尚无提示钩子确认" in accepted["notice"]
 
     overdue = receipt(row, _AT + timedelta(minutes=11))
     assert (overdue["state"], overdue["queued_at"], overdue["turn_at"]) == ("overdue", None, None)

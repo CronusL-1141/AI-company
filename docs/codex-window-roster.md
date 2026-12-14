@@ -31,7 +31,8 @@
 
 发送回执中，`unheld` 只说明地址有没有人持有。消息保存后，`wake_note` 和 `wake_skipped` 说明是否安排了唤醒。发信不会等待对方处理。将 `wake_lookup` 里的项目和消息编号传给 `channel_who` 查看结果。
 
-- `channel_who()` 默认不返回积压明细。能从请求确认查询者身份且其有未确认投递时，`my_pending_wakes` 返回条数和最早一条的等待秒数。显示名称相同的发件人不会共享这份摘要。
+- `channel_who()` 每行给出该会话尚待确认的 Codex 唤醒组数 `pending_wakes` 和最早一组已等的秒数 `oldest_pending_seconds`。合并的点名只算一组。没有积压时两项都为 0。这两项和频道未读条数独立，默认不返回积压明细。
+- 从请求确认查询者身份且其有未确认投递时，`my_pending_wakes` 返回该发送会话的条数和最早一条的等待秒数。显示名称相同的发件人不会共享这份摘要。
 - `channel_who(include_wakes=true)` 的 `data.codex_wakes` 按等待先后列出本项目待确认的 Codex 本机投递。多个名字共用一次投递时只算一条。`age_seconds` 是等待秒数，`queue_item_id` 是可核实的原生条目编号，缺失时为空。
 - `channel_who(session_id="线程 UUID")` 只查一个线程的积压。`limit` 限制每页行数，`wake_offset` 跳过已经查看的记录。这两个筛选字段不改变窗口计数。
 - `channel_who(message_id="消息 UUID")` 包含这条消息已确认、跳过和失败的结果。`submitting` 表示正在提交，`queued` 表示已入队，`turn_started` 表示目标回合的提示 Hook 回传了这条输入的编号，无法证明模型已处理完毕。

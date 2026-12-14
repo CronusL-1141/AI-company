@@ -67,11 +67,12 @@ async def test_channel_who_is_compact_for_a_project_with_many_identities_and_win
     assert data["present"] == 3 and data["history_count"] == 13
     assert len(data["items"]) == 3
     assert all(row["presence"] == "present" for row in data["items"])
+    assert all((row["pending_wakes"], row["oldest_pending_seconds"]) == (0, 0) for row in data["items"])
     mine, = [row for row in data["items"] if row["is_you"]]
     assert mine == {
         "base_name": "cc-ai-team-os-f0c0", "declared_name": "roster-review", "harness": "claude-code",
         "task": {"id": task_id, "mention": f"task-{task_id[:8]}", "title": "核对花名册与唤醒回执"},
-        "presence": "present", "is_you": True,
+        "presence": "present", "is_you": True, "pending_wakes": 0, "oldest_pending_seconds": 0,
     }
     codex, = [row for row in data["items"] if row["harness"] == "codex"]
     assert codex["codex_window"]["thread_id"] == thread

@@ -7,91 +7,31 @@ Container completion and automatic offline transitions retain session identity.
 from __future__ import annotations
 
 import asyncio
-import json
-import os
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from aiteam.api import session_probe, session_registry
+from aiteam.api import codex_turn, session_probe, session_registry
 from aiteam.clock import ensure_utc, from_timestamp
 from aiteam.storage.partition import is_own
 from aiteam.storage.repository import StorageRepository
 from aiteam.types import Agent, HarnessId, TaskStatus, Team, ctx_tier_of
 
-_NATIVE_TAIL_BYTES = 200_000
-_NATIVE_HEADER_BYTES = 65_536
 # History rows in one summary. Live sessions are always returned, even past this.
 MAX_SUMMARY_SESSIONS = 20
 
 
 def _codex_activity(leader: Agent, now: datetime) -> tuple[str, str] | None:
-    """Exact native identity plus a bounded, coherent lifecycle-tail observation.
-
-    A completed turn is idle, not a closed thread. If the end marker predates
-    later DB activity, it cannot override that activity. Unknown/truncated data
-    preserves the independent DB observation rather than inventing a status.
-    """
+    """Refine a recent project observation with the selected native record."""
     if leader.harness != HarnessId.CODEX or not leader.transcript_path:
         return None
-    try:
-        with Path(leader.transcript_path).open("rb") as stream:
-            before = os.fstat(stream.fileno())
-            first = stream.readline(_NATIVE_HEADER_BYTES + 1)
-            if len(first) > _NATIVE_HEADER_BYTES or not first.endswith(b"\n"):
-                return None
-            metadata = json.loads(first)
-            if (not isinstance(metadata, dict) or metadata.get("type") != "session_meta"
-                    or not isinstance(metadata.get("payload"), dict)
-                    or metadata["payload"].get("id") != leader.session_id):
-                return None
-            offset = max(0, before.st_size - _NATIVE_TAIL_BYTES)
-            stream.seek(offset)
-            tail = stream.read(_NATIVE_TAIL_BYTES)
-            after = os.fstat(stream.fileno())
-        def signature(stat):
-            return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns
-        if signature(before) != signature(after) or not tail.endswith(b"\n"):
-            return None
-        lines = tail.splitlines()
-        if offset:
-            lines = lines[1:]  # the bounded seek may bisect the first record
-        latest = None
-        previous = None
-        current_turn = None
-        for raw in lines:
-            if not raw.strip():
-                continue
-            record = json.loads(raw)
-            if not isinstance(record, dict):
-                return None
-            payload = record.get("payload")
-            if record.get("type") != "event_msg" or not isinstance(payload, dict):
-                continue
-            event = payload.get("type")
-            if event not in {"task_started", "task_complete", "turn_aborted"}:
-                continue
-            timestamp = datetime.fromisoformat(record["timestamp"])
-            if timestamp.tzinfo is None:
-                return None
-            timestamp = ensure_utc(timestamp)
-            if timestamp > now or (previous is not None and timestamp < previous):
-                return None
-            previous = timestamp
-            turn_id = payload.get("turn_id")
-            if event == "task_started":
-                current_turn = turn_id
-            elif current_turn and turn_id and turn_id != current_turn:
-                continue  # delayed completion for an older turn is not this turn's end
-            latest = ("busy" if event == "task_started" else "idle", timestamp)
-        if latest is None:
-            return None
-        state, timestamp = latest
-        observed = ensure_utc(leader.last_active_at) if leader.last_active_at else None
-        if observed is not None and timestamp < observed:
-            return None
-        return state, timestamp.isoformat()
-    except (OSError, ValueError, TypeError, KeyError, RecursionError):
+    lifecycle = codex_turn.record_lifecycle(Path(leader.transcript_path), leader.session_id, now)
+    if lifecycle is None:
         return None
+    state, timestamp = lifecycle
+    # A terminal marker cannot override later activity from an independent hook.
+    if leader.last_active_at and timestamp < ensure_utc(leader.last_active_at):
+        return None
+    return state, timestamp.isoformat()
 
 
 def _time(value: datetime | None) -> str | None:
