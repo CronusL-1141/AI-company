@@ -38,7 +38,12 @@ async def _status(wake, monkeypatch, at, harness):
 
 
 async def _wake_findings(wake, monkeypatch, at):
-    monkeypatch.setattr(detectors, "REGISTRY", (WakePushDetector(),))
+    # These cases check what E38 decides, not how fast it decides: the production
+    # per-detector timeout (0.3s) ran out on a loaded full run and the notice went
+    # missing. Allow the whole fresh-fetch budget instead.
+    detector = WakePushDetector()
+    detector.timeout_s = 3.0
+    monkeypatch.setattr(detectors, "REGISTRY", (detector,))
     monkeypatch.setattr(notices, "utc_now", lambda: at)
     response = await wake.client.get("/api/notices", params={"fresh": 1, "language": "zh"})
     assert response.status_code == 200, response.text
