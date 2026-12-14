@@ -29,7 +29,7 @@ import pytest
 from pydantic import ValidationError
 
 from aiteam.services import pricing_litellm as litellm
-from aiteam.services.pricing import bundled_catalog, catalog_digest, rate_verification
+from aiteam.services.pricing import bundled_catalog, catalog_digest, parse_catalog, rate_verification
 from aiteam.storage.account_usage import AccountUsageRepository
 from aiteam.storage.connection import close_db
 from aiteam.storage.repository import StorageRepository
@@ -47,7 +47,9 @@ PREVIOUS = "03246003"
 PREVIOUS_SCHEMA = jsonschema.Draft202012Validator(
     json.loads((FIXTURES / "pricing" / f"plan_price_snapshot_{PREVIOUS}.schema.json").read_text(encoding="utf-8")),
 )
-# The bundled catalog's digest as the previous version computes it for the same file.
+# A catalog the previous version bundled, frozen here so that updating the bundled catalog
+# leaves it alone, and its digest as the previous version computes it.
+PREVIOUS_BUNDLED = FIXTURES / "pricing" / "openai_pricing_openai-2026-12-09.2.json"
 PREVIOUS_BUNDLED_DIGEST = "80100151a8df0b6da6f7c8bbdedd7c4d4905e57c921b5db95daf5d2d6112a0ae"
 CENTER, EDGE = "mini-c0de", "air-ed9e"
 
@@ -63,15 +65,19 @@ def _rows(path: Path, query: str, *params) -> list[dict]:
         con.close()
 
 
-def test_the_bundled_catalog_reads_back_byte_for_byte_and_keeps_its_digest():
-    """Nothing the model adds on output: the digest stays the one the previous version computed.
-
-    The bundled file is the previous version's; a change to it changes the digest as well.
-    """
+def test_the_bundled_catalog_reads_back_byte_for_byte():
+    """Nothing the model adds on output, and every bundled rate is a manually verified one."""
     raw = json.loads(files("aiteam").joinpath("data", "openai_pricing.json").read_text(encoding="utf-8"))
     catalog = bundled_catalog()
     assert catalog.model_dump(mode="json") == raw
     assert {rate_verification(record) for record in catalog.records} == {"manual"}
+
+
+def test_a_previously_bundled_catalog_keeps_its_digest():
+    """The digest stays the one the previous version computed for the same file."""
+    content = PREVIOUS_BUNDLED.read_bytes()
+    catalog = parse_catalog(content)
+    assert catalog.model_dump(mode="json") == json.loads(content)
     assert catalog_digest(catalog) == PREVIOUS_BUNDLED_DIGEST
 
 
