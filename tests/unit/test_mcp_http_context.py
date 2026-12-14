@@ -25,10 +25,11 @@ def test_retired_proxy_argument_is_a_noop_for_cached_parent_commands(monkeypatch
         "http_headers.py", "--api-url", "http://127.0.0.1:8000",
         "--proxy-state-dir", "/nonexistent/retired-proxy",
     ])
-    monkeypatch.setattr(helper, "_ready", lambda _: True)
+    monkeypatch.setattr(helper, "_ready", lambda *args: "/verified/os.db")
     monkeypatch.setattr(helper.subprocess, "run", lambda *a, **kw: pytest.fail("proxy must not start"))
     assert helper.main() == 0
-    assert json.loads(capsys.readouterr().out) == helper.connection_headers()
+    emitted = json.loads(capsys.readouterr().out)
+    assert emitted["X-Aiteam-Project-Dir"] == helper.connection_headers()["X-Aiteam-Project-Dir"]
 
 
 def test_longest_directory_match_and_unknown_path():
@@ -149,27 +150,34 @@ def test_helper_fails_without_verified_api_and_emits_no_scope(monkeypatch, capsy
     assert "PYTHONPATH=" not in output.err  # A copied helper cannot infer the repository location.
 
 
-def test_helper_emits_cwd_but_does_not_claim_inherited_thread_identity(monkeypatch, capsys):
+def test_helper_emits_cwd_but_does_not_claim_inherited_thread_identity(monkeypatch, capsys, tmp_path):
     monkeypatch.setattr(helper.sys, "argv", ["http_headers.py", "--api-url", "http://127.0.0.1:8000"])
     monkeypatch.setenv("CODEX_THREAD_ID", "not-the-new-thread")
+    db = str(tmp_path / "os.db")
+    monkeypatch.setenv("AITEAM_DB_PATH", db)
     opener = Mock()
-    opener.open.return_value = io.StringIO(json.dumps({"status": "ok", "project_context": "connection-cwd-v1"}))
+    opener.open.side_effect = [
+        io.StringIO(json.dumps({"status": "ok", "db_path": db})),
+        io.StringIO(json.dumps({
+            "status": "ok", "transport": "streamable-http", "project_context": "connection-cwd-v1",
+        })),
+    ]
     monkeypatch.setattr(helper.urllib.request, "build_opener", lambda *args: opener)
     assert helper.main() == 0
     output = capsys.readouterr()
-    assert json.loads(output.out) == helper.connection_headers()
+    assert json.loads(output.out)["X-Aiteam-Project-Dir"] == helper.connection_headers()["X-Aiteam-Project-Dir"]
     assert "not-the-new-thread" not in output.out
 
 
-def test_helper_healthy_connection_does_not_spawn_runtime(monkeypatch, capsys):
+def test_helper_can_check_a_healthy_connection_when_configured_runtime_path_is_missing(monkeypatch, capsys):
     monkeypatch.setattr(helper.sys, "argv", ["http_headers.py", "--api-url", "http://127.0.0.1:8000",
                                             "--runtime-script", "/unused/hot-path.py",
                                             "--runtime-dir", "/unused/runtime"])
-    monkeypatch.setattr(helper, "_ready", lambda *args: True)
-    spawn = Mock(side_effect=AssertionError("healthy calls must not spawn"))
+    monkeypatch.setattr(helper, "_ready", lambda *args: "/verified/os.db")
+    spawn = Mock(side_effect=AssertionError("missing runtime script must not spawn"))
     monkeypatch.setattr(helper.subprocess, "run", spawn)
     assert helper.main() == 0
-    assert json.loads(capsys.readouterr().out) == helper.connection_headers()
+    assert json.loads(capsys.readouterr().out)["X-Aiteam-Database"] == "%2Fverified%2Fos.db"
     spawn.assert_not_called()
 
 

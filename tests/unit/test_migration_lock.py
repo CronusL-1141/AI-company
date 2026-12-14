@@ -95,15 +95,16 @@ def test_autostart_does_not_start_the_api_during_a_migration(data_dir, monkeypat
     def refuse(*args, **kwargs):
         raise AssertionError("autostart went on during a migration")
 
-    monkeypatch.setattr(_autostart, "_get_api_port", refuse)
-    monkeypatch.setattr(_autostart, "_ensure_api_running_locked", refuse)
+    from aiteam.runtime import process
+
+    monkeypatch.setattr(process, "spawn", refuse)
     _autostart._ensure_api_running()
     assert ("api.autostart.skipped", {"reason": "data_dir_migrating"}) in events
 
 
 def test_os_restart_api_refuses_during_a_migration(data_dir, monkeypatch):
     import aiteam.mcp.tools.infra as infra
-    from aiteam.mcp import _autostart
+    from aiteam.runtime import process
 
     _write_lock(data_dir)
 
@@ -122,24 +123,24 @@ def test_os_restart_api_refuses_during_a_migration(data_dir, monkeypatch):
     def refuse(*args, **kwargs):
         raise AssertionError("os_restart_api went on during a migration")
 
-    monkeypatch.setattr(_autostart, "_get_api_port", refuse)
+    monkeypatch.setattr(process, "spawn", refuse)
     result = capture.tools["os_restart_api"](force=True)
     assert result["success"] is False and result["error"] == "data_dir_migrating"
     assert result["lock"] == str(data_dir / paths.MIGRATION_LOCK)
 
 
 def test_aiteam_up_refuses_during_a_migration(data_dir, monkeypatch):
-    import uvicorn
     from typer.testing import CliRunner
 
     from aiteam.cli.app import app
+    from aiteam.runtime import foreground
 
     _write_lock(data_dir)
 
     def refuse(*args, **kwargs):
         raise AssertionError("aiteam up started the API during a migration")
 
-    monkeypatch.setattr(uvicorn, "run", refuse)
+    monkeypatch.setattr(foreground, "serve_listener", refuse)
     result = CliRunner().invoke(app, ["up", "--api-port", "8765"])
     assert result.exit_code == 1, result.output
     assert "正在迁移" in result.output

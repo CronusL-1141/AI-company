@@ -1,97 +1,129 @@
 #!/usr/bin/env python3
-"""Keep a multi-host sync center's API alive with launchd (macOS, center role only).
+"""Manage the LaunchAgent that keeps a multi-host sync center's API running.
 
-The single exception to "no timers or background daemons" (CLAUDE.md, deliberate
-decisions; task 30215c35): the center must come back on its own after the machine
-restarts, without a session to start it. launchd only restarts the API process; it
-schedules nothing. The job runs the same command the MCP autostart runs, from the
-checkout this script lives in, bound to 127.0.0.1, with the PATH of the shell that
-installs it (launchd's bare PATH would hide gh, claude and codex from the API).
+The job uses a fixed loopback port. The default is to preview the configuration;
+--apply installs or migrates the job and --remove --apply unloads it.
 
-Refuses unless this machine's node.json declares the center role and holds here.
-Prints the plist and the launchctl commands and stops, unless given ``--apply``;
-``--remove`` unloads the job and deletes the plist.
-
-Usage: python3 scripts/install_center_launchd.py [--apply] [--remove] [--port 8000]
+Usage: python3 scripts/install_center_launchd.py [--apply] [--remove] [--port PORT]
 """
 
 from __future__ import annotations
 
 import argparse
 import os
-import subprocess
+import plistlib
+import shlex
 import sys
 from pathlib import Path
 from xml.sax.saxutils import escape
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "src"))
+
+from aiteam.paths import API_HOST, DATA_DIR_ENV, DataDirMissing, os_data_dir  # noqa: E402
+from aiteam.runtime import center  # noqa: E402
+from aiteam.session_env import scrub_session_env  # noqa: E402
+
+LABEL = center.LABEL
+SCHEDULING_KEYS = center.SCHEDULING_KEYS
 TEMPLATE = ROOT / "scripts" / "launchd" / "center-api.plist.template"
-LABEL = "com.aiteam-os.center-api"
 LOG_NAME = "center-api.launchd.log"
-# Keys that would make launchd schedule runs: the exception covers keeping alive only.
-SCHEDULING_KEYS = ("StartInterval", "StartCalendarInterval", "WatchPaths", "QueueDirectories", "StartOnMount")
 
 
-def render(*, python: str, repo: Path, port: int, log: Path, path: str, label: str = LABEL) -> str:
-    """The plist; ``path`` is the PATH the API gets (launchd's own lacks homebrew and ~/.local/bin)."""
+def render(
+    *, python: str, repo: Path, port: int, log: Path, path: str, label: str = LABEL,
+    data_dir: Path | None = None, db_path: Path | None = None,
+) -> str:
+    """Render the foreground command with launchd's explicit environment."""
+    environment = {"PATH": path, "PYTHONPATH": str(repo / "src"), center.MANAGER_ENV: "center"}
+    if data_dir is not None:
+        environment[DATA_DIR_ENV] = str(data_dir)
+    if db_path is not None:
+        environment["AITEAM_DB_PATH"] = str(db_path)
+    variables = "\n".join(f"        <key>{key}</key>\n        <string>{escape(value)}</string>"
+                          for key, value in environment.items())
     text = TEMPLATE.read_text(encoding="utf-8")
-    return text.format(label=label, python=python, repo=repo, port=port, log=log, path=escape(path))
+    return text.format(label=escape(label), python=escape(python), repo=escape(str(repo)),
+                       port=port, log=escape(str(log)), environment=variables)
 
 
-def plist_path(home: Path, label: str = LABEL) -> Path:
-    return home / "Library" / "LaunchAgents" / f"{label}.plist"
+def _draft(
+    db: Path, target: Path, label: str, port: int, previous: center.Registration | None,
+) -> center.Registration:
+    if previous is None:
+        data_dir = os_data_dir().resolve() if os.environ.get(DATA_DIR_ENV, "").strip() else None
+        content = render(python=sys.executable, repo=ROOT, port=port, log=db.parent / LOG_NAME,
+                         path=os.environ.get("PATH", ""), label=label, data_dir=data_dir, db_path=db).encode()
+    else:
+        values = dict(previous.values)
+        values["ProgramArguments"] = [
+            previous.args[0], "-m", "aiteam.runtime.serve", "--host", API_HOST, "--port", str(port),
+        ]
+        env = scrub_session_env(previous.environment)
+        env.pop("AITEAM_API_URL", None)
+        env.pop("AITEAM_RUNTIME_URL", None)
+        env.pop("WEB_CONCURRENCY", None)
+        env.update({"AITEAM_DB_PATH": str(db), center.MANAGER_ENV: "center"})
+        values["EnvironmentVariables"] = env
+        content = plistlib.dumps(values, sort_keys=False)
+    return center.Registration.parse(target, content, label)
 
 
 def center_refusal(db_path: Path) -> str:
-    """Why this machine may not run the center service, or ''."""
-    from aiteam.sync.node import load_node_status, node_file
-    from aiteam.types import NodeRole
-
-    status = load_node_status(node_file(db_path))
-    if status.refusal:
-        return status.refusal
-    if status.role is not NodeRole.CENTER:
-        return f"本机节点角色是 {status.role}，只有中心节点才常驻 API"
+    try:
+        center.expected_node_id(db_path)
+    except center.CenterError as exc:
+        return str(exc)
     return ""
 
 
-def main(argv: list[str] | None = None) -> int:
+def _preview(target: Path, label: str, uid: int, db: Path, port: int | None, *, remove: bool) -> None:
+    previous = center.read_registration(target, label)
+    if previous and not center.same_database(previous.database(), db):
+        raise center.CenterError(f"{target} 属于数据库 {previous.database()}，当前选择的是 {db}。")
+    domain = f"gui/{uid}"
+    if remove:
+        print(shlex.join(["launchctl", "bootout", f"{domain}/{label}"]))
+        print(shlex.join(["rm", str(target)]))
+    else:
+        center.expected_node_id(db)
+        selected_port = port or (previous.checked_port() if previous else center.first_port(db))
+        draft = _draft(db, target, label, selected_port, previous)
+        print(f"# {target}\n{draft.content.decode()}")
+        if previous is not None:
+            print("# 已加载的同一作业换配置时才会先卸载。")
+            print(shlex.join(["launchctl", "bootout", f"{domain}/{label}"]))
+        print(shlex.join(["launchctl", "bootstrap", domain, str(target)]))
+    print("（预演：加 --apply 执行上述操作）")
+
+
+def main(argv: list[str] | None = None, *, label: str = LABEL, target: Path | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--apply", action="store_true")
     parser.add_argument("--remove", action="store_true")
-    parser.add_argument("--port", type=int, default=8000)
+    parser.add_argument("--port", type=int)
     args = parser.parse_args(argv)
+    if args.port is not None and not 0 < args.port < 65536:
+        parser.error("--port 必须在 1 到 65535 之间")
     if sys.platform != "darwin":
-        print("launchd 只在 macOS 上")
+        print("launchd 只在 macOS 上。")
         return 2
-    sys.path.insert(0, str(ROOT / "src"))
+    target = target or center.plist_path(Path.home(), label)
+    uid = os.getuid()
     from aiteam.storage.connection import default_db_path
 
-    db_path = default_db_path()
-    target = plist_path(Path.home())
-    domain = f"gui/{os.getuid()}"
-    if args.remove:
-        commands = [["launchctl", "bootout", f"{domain}/{LABEL}"]]
-        print("\n".join(" ".join(c) for c in commands) + f"\nrm {target}")
+    try:
+        db = default_db_path().expanduser().resolve()
         if args.apply:
-            subprocess.run(commands[0], check=False)
-            target.unlink(missing_ok=True)
-        return 0
-    refusal = center_refusal(db_path)
-    if refusal:
-        print(f"拒绝安装：{refusal}")
+            from aiteam.runtime.lifecycle import update_center
+
+            print(update_center(db, target, label, uid, args.port, remove=args.remove, draft=_draft))
+        else:
+            _preview(target, label, uid, db, args.port, remove=args.remove)
+    except (center.CenterError, DataDirMissing, OSError) as exc:
+        print(f"中心作业操作失败：{exc}")
         return 1
-    content = render(python=sys.executable, repo=ROOT, port=args.port, log=db_path.parent / LOG_NAME,
-                     path=os.environ.get("PATH", ""))
-    commands = [["launchctl", "bootstrap", domain, str(target)]]
-    print(f"# {target}\n{content}")
-    print("\n".join(" ".join(c) for c in commands))
-    if not args.apply:
-        print("（预演：加 --apply 写入并加载；先停掉本机正在运行的 API）")
-        return 0
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(content, encoding="utf-8")
-    return subprocess.run(commands[0], check=False).returncode
+    return 0
 
 
 if __name__ == "__main__":

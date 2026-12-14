@@ -3,17 +3,9 @@
 from __future__ import annotations
 
 import asyncio
-import atexit
 import json
-import os
-import subprocess
-import sys
-import tempfile
 import time
-import tomllib
-import urllib.error
 import urllib.parse
-import urllib.request
 from pathlib import Path
 from typing import Any
 
@@ -25,8 +17,8 @@ from aiteam.mcp._base import (
     _get_api_url,
     _resolve_project_id,
     caller_host,
-    contract_refused_answer,
     is_contract_refused,
+    is_http_request,
     pick_active_team,
 )
 from aiteam.mcp.tools.views import (
@@ -36,8 +28,7 @@ from aiteam.mcp.tools.views import (
     compact_event_row,
     resolve_view,
 )
-from aiteam.paths import DataDirMissing, api_url_for, migration_lock, open_api, os_data_dir
-from aiteam.session_env import scrub_session_env
+from aiteam.paths import is_loopback_host, os_data_dir
 
 
 def _release_check_section() -> dict[str, Any]:
@@ -314,241 +305,6 @@ def _sync_section() -> dict[str, Any]:
     return {"status": "ok" if result["healthy"] else "red", **summary}
 
 
-def _restart_pid_alive(pid: int) -> bool:
-    """Return True if *pid* refers to a live (non-zombie) process.
-
-    POSIX 上优雅停机成功后子进程可能滞留为 defunct 僵尸（父 MCP 尚未收尸）：
-    僵尸不占端口、也永远不会再"退出"，必须视为已死——否则重启守卫会把成功的
-    停机误报成 shutdown_timeout（2026-07-06 巡检实录）。Windows 无僵尸语义。
-    Prefers psutil and falls back to os.kill(pid, 0) + ps state check.
-    """
-    try:
-        import psutil
-
-        try:
-            return psutil.Process(pid).status() != psutil.STATUS_ZOMBIE
-        except psutil.NoSuchProcess:
-            return False
-    except ImportError:
-        pass
-    try:
-        os.kill(pid, 0)  # signal 0 = existence check only
-    except (ProcessLookupError, OSError, SystemError):
-        # OSError/SystemError (WinError 87) on Windows when the process is gone
-        return False
-    except PermissionError:
-        # Process exists but is owned by another user — still "alive"
-        return True
-    if sys.platform != "win32":
-        import subprocess
-
-        try:
-            out = subprocess.check_output(
-                ["ps", "-p", str(pid), "-o", "state="],
-                text=True, stderr=subprocess.DEVNULL, timeout=3,
-            ).strip()
-            if out.startswith("Z"):
-                return False  # defunct 僵尸 = 已死
-        except Exception:  # noqa: BLE001 — ps 不可用时保守视为存活
-            pass
-    return True
-
-
-def _restart_local_get(path: str, port: int, timeout: float = 3.0) -> dict[str, Any] | None:
-    """GET a path of the API on this machine directly (no project headers), returning JSON or None.
-
-    Used by os_restart_api for raw health/version probes that must not be subject to
-    project-scoping headers. Returns None on any connection/parse failure, and the
-    service's refusal of this session's interface contract as the answer it makes
-    (_base.contract_refused_answer).
-    """
-    url = f"{api_url_for(port)}{path}"
-    try:
-        with open_api(url, timeout) as resp:
-            return json.loads(resp.read().decode("utf-8"))
-    except urllib.error.HTTPError as error:
-        try:
-            body = error.read()
-        except Exception:  # noqa: BLE001 - an error answer that cannot be read is a failed read
-            return None
-        return contract_refused_answer(error.code, body)
-    except Exception:
-        return None
-
-
-def _restart_busy_refusal(port: int) -> dict[str, Any] | None:
-    """Why a restart without force must not stop the service: members are at work, or
-    whether any is cannot be read (a read that failed is not "nobody"); None when nobody is.
-    """
-    busy = 0
-    teams = _restart_local_get("/api/teams", port, timeout=3.0)
-    rows = _listed_rows(teams)
-    if rows is None:
-        return _busy_unknown(teams, "/api/teams")
-    for team in rows:
-        if team.get("status") != "active" or not team.get("id"):
-            continue
-        path = f"/api/teams/{team['id']}/agents?limit=200"
-        agents = _restart_local_get(path, port, timeout=3.0)
-        members = _listed_rows(agents)
-        if members is None:
-            return _busy_unknown(agents, path)
-        busy += sum(1 for agent in members if agent.get("status") == "busy")
-    if busy:
-        return {"success": False, "error": "busy_agents", "detail": f"{busy} 个 agent 工作中，确需重启传 force=true"}
-    return None
-
-
-def _listed_rows(answer: dict[str, Any] | None) -> list[dict[str, Any]] | None:
-    """The rows of a list answer; None when the read failed or answered anything else."""
-    if not isinstance(answer, dict) or answer.get("success") is False:
-        return None
-    rows = answer.get("data")
-    if not isinstance(rows, list):
-        return None
-    return [row for row in rows if isinstance(row, dict)]
-
-
-def _busy_unknown(answer: dict[str, Any] | None, path: str) -> dict[str, Any]:
-    """The refusal of a restart without force when the member read at *path* failed."""
-    if is_contract_refused(answer):
-        # A restart changes neither installation: the service's line says which to update.
-        return {"success": False, "error": "contract_mismatch",
-                "detail": f"{answer['error']}本会话读不到成员是否在工作，没有重启。"}
-    return {"success": False, "error": "busy_unknown",
-            "detail": f"读不到成员是否在工作（{path} 没有正常应答），没有重启；确认没有成员在工作后可传 force=true。"}
-
-
-def _restart_local_post(path: str, port: int, timeout: float = 5.0) -> dict[str, Any] | None:
-    """POST (empty body) to a path of the API on this machine directly, returning JSON or None."""
-    url = f"{api_url_for(port)}{path}"
-    req = urllib.request.Request(
-        url, data=b"{}", headers={"Content-Type": "application/json"}, method="POST"
-    )
-    try:
-        with open_api(req, timeout) as resp:
-            return json.loads(resp.read().decode("utf-8"))
-    except Exception:
-        return None
-
-
-def _restart_command(port: int) -> list[str]:
-    return [sys.executable, "-m", "uvicorn", "aiteam.api.app:create_app",
-            "--host", "127.0.0.1", "--port", str(port), "--factory"]
-
-
-def _restart_preflight(source_root: str, port: int) -> dict[str, Any]:
-    """Check imports in an isolated child before touching the running service."""
-    try:
-        root = Path(source_root).expanduser().resolve() if source_root else None
-        if root is not None:
-            with (root / "pyproject.toml").open("rb") as handle:
-                project = tomllib.load(handle)
-            if project.get("project", {}).get("name") != "ai-team-os":
-                raise ValueError("source_root must identify the ai-team-os project")
-            if not (root / "src/aiteam/api/app.py").is_file():
-                raise ValueError("source_root is missing src/aiteam/api/app.py")
-        env = scrub_session_env()
-        if root is not None:
-            env["PYTHONPATH"] = str(root / "src")
-        env["PYTHONDONTWRITEBYTECODE"] = "1"
-        with tempfile.TemporaryDirectory(prefix="aiteam-restart-check-") as temporary:
-            env["AITEAM_DB_PATH"] = str(Path(temporary) / "preflight.db")
-            checked = subprocess.run(
-                [sys.executable, "-B", "-c",
-                 "import json, pathlib, uvicorn; import aiteam.api.app as app; "
-                 "assert callable(app.create_app); "
-                 "print(json.dumps({'source_file': str(pathlib.Path(app.__file__).resolve())}))"],
-                env=env, cwd=str(root) if root else None,
-                capture_output=True, text=True, timeout=20, check=True,
-            )
-        actual = Path(json.loads(checked.stdout.splitlines()[-1])["source_file"])
-        if root is not None and actual != (root / "src/aiteam/api/app.py").resolve():
-            raise ValueError("Imported API does not belong to source_root")
-        return {"success": True, "source_file": str(actual),
-                "source_root": str(root) if root else str(actual.parents[3]),
-                "interpreter": sys.executable, "port": port,
-                "command": _restart_command(port)}
-    except (OSError, ValueError, subprocess.SubprocessError, IndexError, KeyError) as exc:
-        return {"success": False, "error": "preflight_failed", "detail": str(exc)}
-
-
-def _restart_spawn_on_port(autostart, port: int, *, source_root: str = "") -> dict[str, Any]:
-    """Spawn a fresh uvicorn API subprocess on *port*, reusing _autostart bookkeeping.
-
-    Mirrors the spawn step of _autostart._ensure_api_running_locked (same uvicorn
-    factory invocation), but pinned to the caller-supplied port and without any
-    port-drift fallback — the os_restart_api guards already ensured the port is free.
-
-    Updates the shared PID file and port file so other MCP sessions discover the new
-    process. Returns {success, new_pid} or {success: False, error, detail}.
-    """
-    import subprocess
-    import sys
-
-    # Detach fully from the MCP server's stdio. Spawning from inside an MCP
-    # *tool call* (unlike _autostart's init-time spawn) inherits the live MCP
-    # stdio pipes; an inherited stdin/stderr handle made the child hang before
-    # imports (observed: stuck at 9MB forever). stderr goes to the SAME
-    # persistent log as _autostart — a tmpdir file survives neither reboots
-    # nor the selfcheck loop's gaze (it only watches api-stderr.log).
-    from aiteam.mcp._autostart import _api_stderr_log
-
-    try:
-        stderr_log = _api_stderr_log()
-    except DataDirMissing as exc:
-        # Never start the API on a new empty database: say where the data was looked for.
-        return {"success": False, "error": "data_dir_missing", "detail": str(exc)}
-    creationflags = 0
-    if sys.platform == "win32":
-        creationflags = (
-            subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.DETACHED_PROCESS
-        )
-    try:
-        # The shared API must not carry this session's inbox token or identity.
-        env = scrub_session_env()
-        cwd = None
-        if source_root:
-            if env.get("AITEAM_DB_PATH"):
-                # Keep the caller's database when the child changes checkout.
-                env["AITEAM_DB_PATH"] = str(Path(env["AITEAM_DB_PATH"]).expanduser().absolute())
-            env["PYTHONPATH"] = str(Path(source_root) / "src")
-            env["PYTHONDONTWRITEBYTECODE"] = "1"
-            cwd = source_root
-        with open(stderr_log, "ab") as log_fh:
-            proc = subprocess.Popen(
-                _restart_command(port),
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,
-                stderr=log_fh,
-                close_fds=True,
-                creationflags=creationflags,
-                # Keep the shared API outside the launching MCP's process group.
-                start_new_session=os.name == "posix",
-                env=env,
-                cwd=cwd,
-            )
-    except Exception as exc:
-        return {
-            "success": False,
-            "error": "spawn_failed",
-            "detail": f"无法启动 uvicorn 子进程: {exc}",
-        }
-
-    previous = autostart._api_process
-    if previous is None or previous.poll() is not None:
-        autostart._api_process = proc
-        atexit.unregister(autostart._cleanup_api)
-        atexit.register(autostart._cleanup_api)
-    try:
-        autostart._write_pid_file(proc.pid)
-        autostart._save_api_port(port)
-    except OSError as exc:
-        return {"success": False, "error": "bookkeeping_failed", "new_pid": proc.pid,
-                "detail": f"服务子进程已启动，台账更新失败；请核验后自愈，不要重复启动: {exc}"}
-    return {"success": True, "new_pid": proc.pid}
-
-
 def _local_record_path(host: str) -> Path:
     """The notice record file hooks import on their next fetch (same place as user_notice.py).
 
@@ -672,9 +428,8 @@ def register(mcp, *, tool_surface=None):
 
         Verifies the API service is running normally by accessing the team list
         endpoint, and reports one line of token-attribution coverage alongside it.
-        When the API is local and on the port this MCP server manages, it also
-        reconciles the shared PID file: a single healthy listener on that port is
-        written into the PID file if the file points elsewhere.
+        For a local API it also checks the reported PID and process start time.
+        Only the serving API publishes its identity and compatibility PID file.
 
         Returns:
             status healthy, unhealthy (the API does not serve: error, hint), or
@@ -684,7 +439,7 @@ def register(mcp, *, tool_surface=None):
             Health status info including API reachability, team count, a
             usage-coverage summary (measured / dispatched per path, plus the
             narrowest link in the attribution chain), pid_reconciliation
-            {status: verified / unverified / not_local / not_managed, pid}, and
+            {status: verified / unverified / not_local, pid}, and
             hook_delivery: hook events whose POST failed in the last 24h, by
             failure class and by event, read from the local ledger (present
             whether or not the API is up); complete=false marks the counts as a
@@ -742,17 +497,16 @@ def register(mcp, *, tool_surface=None):
                 "agent_templates": _agent_templates_section(),
                 "release_check": _release_check_section(),
             }
-        from aiteam.mcp import _autostart
-
-        api_target = urllib.parse.urlparse(api_url)
         reconciliation: dict[str, Any] = {"status": "not_local", "pid": None}
-        if api_target.hostname in {"localhost", "127.0.0.1", "::1"}:
-            port = api_target.port or (443 if api_target.scheme == "https" else 80)
-            if port != _autostart._get_api_port():
-                reconciliation = {"status": "not_managed", "pid": None}
-            else:
-                pid = _autostart._reconcile_api_pid(port)
-                reconciliation = {"status": "verified" if pid else "unverified", "pid": pid}
+        if is_loopback_host(urllib.parse.urlsplit(api_url).hostname or ""):
+            from aiteam.runtime import inspect
+            from aiteam.runtime.identity import api_process_identity
+
+            runtime_status = inspect(url=api_url, timeout=1)
+            pid = runtime_status.pid if runtime_status.ok and runtime_status.state == "running" else None
+            created_at = api_process_identity(pid) if pid else None
+            verified = created_at is not None and created_at == runtime_status.created_at
+            reconciliation = {"status": "verified" if verified else "unverified", "pid": pid if verified else None}
         return {
             "status": "healthy",
             "api_url": api_url,
@@ -772,160 +526,58 @@ def register(mcp, *, tool_surface=None):
     def os_restart_api(
         force: bool = False, source_root: str = "", dry_run: bool = False,
     ) -> dict[str, Any]:
-        """Restart the AI Team OS FastAPI process safely (standardized restart flow).
-
-        Use this after backend code changes to pick up the new version without
-        manually killing processes. The flow has three safety guards:
-
-        1. Busy-agent guard — refuses to restart while any agent is working
-           (status=busy), or while that cannot be read (the member query failed,
-           or the service refused this session's interface contract), unless
-           force=True.
-        2. Port-pin guard — only ever restarts on the ORIGINAL port (default 8000,
-           read from api_port.txt). If that port is held by an unrelated process it
-           aborts rather than drifting to a random port.
-        3. Dead-before-spawn guard — waits until the old process has fully exited and
-           released the port before spawning the new one; never spawns on a timeout.
-
-        If the API is already down there is nothing to shut down: guards 1 and 3
-        do not apply, guard 2 still does, and this becomes a plain start of the API
-        on its configured port.
+        """Restart the local API on its current port using the registered installation.
 
         Args:
-            force: Bypass the busy-agent guard and restart even while agents work.
-            source_root: Explicit ai-team-os repository root to import and start.
-                Empty preserves the current environment. Restore by explicitly
-                passing the original repository root through this same flow.
-            dry_run: Only preflight imports and return the startup plan, without
-                shutting down, spawning, or updating shared runtime files.
+            force: Continue when agents are busy or their state cannot be verified.
+            source_root: Explicitly select an AI Team OS source checkout.
+            dry_run: Import-check the replacement and return its startup plan.
 
-        Returns:
-            On success: {success, old_version, new_version, old_pid, new_pid, elapsed_ms}.
-            On refusal/failure: {success: False, error, detail}; error busy_agents,
-            busy_unknown (members unreadable), contract_mismatch (the service refuses
-            this session: detail names the installation to update) and others.
+        STDIO returns after checking the replacement. HTTP hands off to a separate
+        process and returns its acknowledgement. Use aiteam service restart when
+        the API itself cannot respond.
         """
-        from aiteam.mcp import _autostart
+        from aiteam.runtime import apply
 
-        lock = migration_lock()
-        if lock is not None:
-            # The migration stopped the API on purpose and starts it again itself.
-            return {"success": False, "error": "data_dir_migrating",
-                    "detail": f"OS 数据目录正在迁移（进程 {lock['pid']}），迁移结束会自行拉起服务；不要重启",
-                    "lock": lock["path"]}
-        t0 = time.monotonic()
-        port = _autostart._get_api_port()
-        preflight = None
-        if source_root or dry_run:
-            preflight = _restart_preflight(source_root, port)
-            if not preflight["success"]:
-                return preflight
-            if dry_run:
-                return {**preflight, "dry_run": True,
-                        "detail": "仅完成导入预检；未关闭或启动服务，未修改运行台账"}
-            source_root = preflight["source_root"]
+        started = time.monotonic()
+        if is_http_request():
+            try:
+                url = _get_api_url()
+            except ValueError as exc:
+                return {"success": False, "error": "invalid_address", "detail": str(exc)}
+            if not dry_run:
+                from aiteam.runtime.restart_worker import start_background_restart
 
-        # --- 1. Probe current API + read old version (raw localhost, no project headers) ---
-        health = _restart_local_get("/api/health", port, timeout=2.0)
-        api_was_up = health is not None
-        old_version = health.get("version") if health else None
-        old_pid = _autostart._read_pid_file()  # None if stale/missing/dead
-
-        if api_was_up:
-            # --- 2. Guard: refuse while agents are busy, or that cannot be read (unless force) ---
-            refused = None if force else _restart_busy_refusal(port)
-            if refused is not None:
-                return refused
-
-            # --- 3. Request graceful shutdown ---
-            resp = _restart_local_post("/api/system/shutdown", port, timeout=5.0)
-            if resp is None or not resp.get("success"):
-                return {
-                    "success": False,
-                    "error": "shutdown_failed",
-                    "detail": "POST /api/system/shutdown 未成功返回，已中止重启",
-                }
-
-            shutdown_pid = resp.get("pid")
-            if type(shutdown_pid) is int and shutdown_pid > 0:
-                old_pid = shutdown_pid
-
-            # --- 4. Guard: wait for old process to die AND port to release (≤10s) ---
-            # Iteration cap: even if the monotonic clock misbehaves (frozen/mocked),
-            # this loop must terminate — a runaway here once ate 32GB via mock recording.
-            deadline = time.monotonic() + 10.0
-            _iters = 0
-            while time.monotonic() < deadline and _iters < 200:
-                _iters += 1
-                pid_dead = old_pid is None or not _restart_pid_alive(old_pid)
-                port_free = not _autostart._is_port_open(port=port)
-                if pid_dead and port_free:
-                    break
-                time.sleep(0.3)
-            else:
-                still_alive = old_pid is not None and _restart_pid_alive(old_pid)
-                return {
-                    "success": False,
-                    "error": "shutdown_timeout",
-                    "detail": (
-                        f"旧进程未在 10s 内退出/释放端口 {port} "
-                        f"(pid={old_pid}, still_alive={still_alive})，未拉起新进程"
-                    ),
-                }
+                return start_background_restart(url, force=force, source_root=source_root)
         else:
-            # API already down — make sure the port isn't held by an unrelated process.
-            if _autostart._is_port_open(port=port):
-                return {
-                    "success": False,
-                    "error": "port_occupied",
-                    "detail": f"端口 {port} 被无关进程占用，无法在原端口拉起，已中止",
-                }
-
-        # --- 5. Spawn fresh API on the ORIGINAL port (pinned, never drift) ---
-        if _autostart._is_port_open(port=port):
-            return {
-                "success": False,
-                "error": "port_occupied",
-                "detail": f"端口 {port} 仍被占用，拒绝漂移到随机端口，已中止",
-            }
-        spawned = (
-            _restart_spawn_on_port(_autostart, port, source_root=source_root)
-            if source_root else _restart_spawn_on_port(_autostart, port)
-        )
-        if not spawned.get("success"):
-            return spawned
-
-        # --- 6. Poll new API health (≤15s) for new version ---
-        # Iteration cap mirrors step 4 — terminate even under a frozen clock.
-        new_version = None
-        new_deadline = time.monotonic() + 15.0
-        _iters = 0
-        while time.monotonic() < new_deadline and _iters < 200:
-            _iters += 1
-            health = _restart_local_get("/api/health", port, timeout=2.0)
-            if health is not None:
-                new_version = health.get("version")
-                break
-            time.sleep(0.5)
-        if new_version is None:
-            return {
-                "success": False,
-                "error": "health_timeout",
-                "detail": f"新进程在 15s 内未通过 /api/health（端口 {port}）",
-                "new_pid": spawned.get("new_pid"),
-            }
-
-        return {
+            url = ""
+        result = apply("restart", url=url, force=force, source_root=source_root, dry_run=dry_run)
+        if not result.ok:
+            if result.reason == "busy_status_unverified":
+                return {"success": False, "error": "busy_unknown",
+                        "detail": "无法确认成员是否仍在工作，未重启。确认可以中断后可传 force=true。"}
+            error = {"success": False, "error": result.reason, "detail": result.message}
+            if lock := result.detail.get("lock"):
+                error["lock"] = lock
+            if result.pid and result.detail.get("stopped"):
+                error["new_pid"] = result.pid
+            return error
+        if dry_run:
+            return {**result.detail, "success": True, "dry_run": True, "detail": result.message}
+        response = {
             "success": True,
-            "old_version": old_version,
-            "new_version": new_version,
-            "old_pid": old_pid,
-            "new_pid": spawned.get("new_pid"),
-            "elapsed_ms": int((time.monotonic() - t0) * 1000),
-            **({"source_root": source_root, "source_file": preflight["source_file"],
-                "source_verification": "preflight_import_only"}
-               if preflight else {}),
+            "old_version": result.detail.get("old_version"),
+            "new_version": result.version,
+            "old_pid": result.detail.get("old_pid"),
+            "new_pid": result.pid,
+            "elapsed_ms": int((time.monotonic() - started) * 1000),
         }
+        if source_root and result.detail.get("source_file"):
+            response.update(
+                source_root=result.detail["source_root"], source_file=result.detail["source_file"],
+                source_verification="runtime_verified",
+            )
+        return response
 
     @mcp.tool(meta={"anthropic/maxResultSizeChars": 500000})
     def event_list(

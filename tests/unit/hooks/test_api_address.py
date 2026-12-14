@@ -221,9 +221,10 @@ def test_the_mcp_health_check_reaches_the_api_past_a_proxy(behind_a_proxy):
     env, proxy, api, api_port = behind_a_proxy
     api.answers["/api/health"] = {"status": "ok", "version": "probe"}
     env["PYTHONPATH"] = os.pathsep.join([env["PYTHONPATH"], str(ROOT / "src")])
-    probe = ("import sys\n"
-             "from aiteam.mcp._autostart import _is_api_healthy_on_port\n"
-             "sys.exit(0 if _is_api_healthy_on_port(int(sys.argv[1])) else 3)\n")
+    probe = ("import json, sys\n"
+             "from aiteam.runtime.transport import open_api\n"
+             "with open_api(f'http://127.0.0.1:{sys.argv[1]}/api/health', 2) as response:\n"
+             "    assert json.load(response)['version'] == 'probe'\n")
     proc = _run([sys.executable, "-c", probe, str(api_port)], env, timeout=60)
     assert proc.returncode == 0, proc.stderr
     assert api.gets == ["/api/health"]

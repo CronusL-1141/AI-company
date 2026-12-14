@@ -1,6 +1,7 @@
 """Complete CLI offline path uses a fake executable and a private temporary spool."""
 
 import json
+import socket
 import sqlite3
 import sys
 
@@ -10,6 +11,36 @@ from typer.testing import CliRunner
 
 from aiteam.cli.commands import external_exec_cmd
 from aiteam.cli.commands.external_exec_cmd import _spool_path, app
+
+
+def test_exec_and_replay_declare_the_contract_and_keep_unconfirmed_receipts(tmp_path, monkeypatch):
+    from aiteam.api.contract import refusal
+    from aiteam.paths import API_CONTRACT, CONTRACT_HEADER
+    from aiteam.types import ContractWindow
+
+    refused = refusal(str(API_CONTRACT), None, ContractWindow(current=API_CONTRACT - 1, oldest_client=1))
+    fake = tmp_path / "fake-codex"
+    fake.write_text(f"#!{sys.executable}\nimport sys\nsys.exit(7)\n")
+    fake.chmod(0o700)
+    observed = []
+    original_client = httpx.AsyncClient
+
+    def handler(request):
+        observed.append(request.headers.get(CONTRACT_HEADER))
+        return httpx.Response(426, json=refused.model_dump(mode="json"))
+
+    def factory(*args, **kwargs):
+        return original_client(*args, **kwargs, transport=httpx.MockTransport(handler))
+
+    monkeypatch.setattr(external_exec_cmd.httpx, "AsyncClient", factory)
+    path = tmp_path / "receipts.sqlite"
+    options = ["--spool-db", str(path), "--api-url", "http://test"]
+    result = CliRunner().invoke(app, ["run", *options, "--executable", str(fake), "--", "test"])
+    assert result.exit_code == 7 and "接口版本不兼容" in result.output, result.output
+    replay = CliRunner().invoke(app, ["replay", *options])
+    assert replay.exit_code == 2 and "未确认" in replay.output, replay.output
+    assert len(observed) >= 3 and set(observed) == {str(API_CONTRACT)}
+    assert path.stat().st_size > 0
 
 
 def test_offline_run_preserves_child_stdout_code_and_replayable_minimum_ledger(tmp_path):
@@ -67,6 +98,41 @@ def test_offline_run_preserves_child_stdout_code_and_replayable_minimum_ledger(t
     assert replay.exit_code == 2 and "未获确认" in replay.stderr
     with sqlite3.connect(path) as db:
         assert db.execute("SELECT COUNT(*) FROM external_exec_invocations").fetchone()[0] == 1
+
+
+def test_offline_default_keeps_the_spool_without_posting_to_an_unverified_port(tmp_path, monkeypatch):
+    # The saved address is stale and the user has supplied no explicit API URL.
+    with socket.socket() as reservation:
+        reservation.bind(("127.0.0.1", 0))
+        port = reservation.getsockname()[1]
+        (tmp_path / "api_port.txt").write_text(str(port), encoding="utf-8")
+        monkeypatch.setenv("AITEAM_DATA_DIR", str(tmp_path))
+        monkeypatch.setenv("AITEAM_DB_PATH", str(tmp_path / "os.db"))
+        monkeypatch.delenv("AITEAM_API_URL", raising=False)
+
+        requests = []
+        original_client = httpx.AsyncClient
+
+        def reject(request):
+            requests.append(request)
+            return httpx.Response(503)
+
+        def monitored_client(*args, **kwargs):
+            return original_client(*args, **kwargs, transport=httpx.MockTransport(reject))
+
+        monkeypatch.setattr(httpx, "AsyncClient", monitored_client)
+        fake = tmp_path / "fake-codex"
+        fake.write_text(f"#!{sys.executable}\nprint('child stdout')\n", encoding="utf-8")
+        fake.chmod(0o700)
+        spool = tmp_path / "spool.sqlite"
+        result = CliRunner().invoke(app, ["run", "--spool-db", str(spool), "--executable", str(fake), "--", "test"])
+
+    assert requests == []
+    assert result.exit_code == 0 and result.stdout == "child stdout\n", result.output
+    assert not (tmp_path / "os.db").exists()
+    with sqlite3.connect(spool) as db:
+        uploaded, revision = db.execute("SELECT uploaded_revision, revision FROM external_exec_invocations").fetchone()
+    assert uploaded < revision
 
 
 def test_run_without_ephemeral_keeps_the_rollout_and_says_nothing_about_it(tmp_path):

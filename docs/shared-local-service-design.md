@@ -258,6 +258,8 @@ hook 主链的归属（`CHAIN_OWNERS`）和 MCP 的提供方仍按配置目录�
 
 **请求头**：`X-AITeam-Contract`（客户端代号），可选 `X-AITeam-Contract-Needs`（要求的最低服务代号）。在请求打开的公共入口加一次，hook 的三份 `hook_core.py` 同步修改（I1）。
 
+客户端可用 `X-Aiteam-Database` 指定经百分号编码的数据库绝对路径，服务无法确认当前库或路径不匹配时，在读写前拒绝请求并返回 HTTP 421（`code=db_mismatch`），防止端口被复用后误读或误写其他库。
+
 **不兼容时的响应**：HTTP 426，正文含 `error=contract_mismatch`、服务版本、服务代号窗口、启动来源、给用户的修复指引。
 
 **服务记录**：桌面线已有的 `url、port、pid、manager、paused、state`，加 `provider`（标签、代码位置、启动器）。

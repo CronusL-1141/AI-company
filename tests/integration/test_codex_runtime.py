@@ -30,9 +30,11 @@ def isolated(tmp_path):
         port = probe.getsockname()[1]
     home = tmp_path / "home"
     (home / ".aiteam").mkdir(parents=True)  # the API never starts without a data directory
+    temporary = tmp_path / "runtime-tmp"
+    temporary.mkdir()
     runtime = tmp_path / "runtime"
     url = f"http://127.0.0.1:{port}"
-    env = dict(os.environ, HOME=str(home), CODEX_HOME=str(home / ".codex"),
+    env = dict(os.environ, HOME=str(home), CODEX_HOME=str(home / ".codex"), TMPDIR=str(temporary),
                AITEAM_DB_PATH=str(tmp_path / "isolated.db"), FASTMCP_CHECK_FOR_UPDATES="off")
     env.pop("AITEAM_API_URL", None)
     base = [sys.executable, str(RUNTIME)]
@@ -118,7 +120,8 @@ def test_cold_helper_exit_reconnect_and_stop_restart(isolated):
     assert second.returncode == 0, second.stderr
     assert api_record(info) == record
     initialize(info, json.loads(second.stdout))
-    assert run(info, "stop").returncode == 0
+    stopped = run(info, "stop")
+    assert stopped.returncode == 0, stopped.stderr
     assert not psutil.pid_exists(record["pid"])
     third = subprocess.run(info["helper"], env=info["env"], cwd=info["tmp"],
                            capture_output=True, text=True, timeout=40)
@@ -239,6 +242,37 @@ def test_another_runtime_reuses_but_cannot_stop_foreign_healthy_api(isolated):
     initialize(info, {})
 
 
+def test_configured_helper_checks_database_even_when_fixed_address_is_healthy(isolated):
+    info = isolated
+    assert run(info).returncode == 0
+    first = api_record(info)
+    secondary = info["tmp"] / "secondary"
+    wrong_db = info["tmp"] / "wrong.db"
+    helper = [*info["helper"][:-1], str(secondary)]
+    result = subprocess.run(helper, env=dict(info["env"], AITEAM_DB_PATH=str(wrong_db)), cwd=info["tmp"],
+                            capture_output=True, text=True, timeout=40)
+    assert result.returncode == 1, result
+    assert result.stdout == ""
+    assert str(wrong_db) in result.stderr
+    assert not wrong_db.exists() and not (secondary / "api.json").exists()
+    assert api_record(info) == first
+    initialize(info, {})
+
+
+def test_explicit_environment_address_reuses_service_without_claiming_runtime(isolated):
+    info = isolated
+    assert run(info).returncode == 0
+    first = api_record(info)
+    secondary = info["tmp"] / "external"
+    helper = [*info["helper"][:-1], str(secondary)]
+    result = subprocess.run(helper, env=dict(info["env"], AITEAM_API_URL=info["url"]), cwd=info["tmp"],
+                            capture_output=True, text=True, timeout=40)
+    assert result.returncode == 0, result.stderr
+    assert not secondary.exists()
+    assert api_record(info) == first
+    initialize(info, json.loads(result.stdout))
+
+
 def test_stale_pid_reuse_does_not_block_start_or_signal_unrelated_process(isolated):
     info = isolated
     info["runtime"].mkdir()
@@ -299,15 +333,21 @@ def test_updated_source_requires_restart_and_new_process_serves_new_version(isol
     with httpx.Client(trust_env=False, timeout=5) as client:
         old_version = client.get(info["url"] + "/api/health").json()["version"]
         version_file = checkout / "src/aiteam/__init__.py"
-        version_file.write_text(version_file.read_text() + '\n__version__ = "0.0.0-acceptance"\n')
+        new_version = "99.0.0+acceptance"
+        version_file.write_text(version_file.read_text().replace(
+            f'__version__ = "{old_version}"', f'__version__ = "{new_version}"',
+        ))
         changed = json.loads(run(updated, "status").stdout)
         assert changed["source_changed"] is True and changed["restart_required"] is True
+        reused = run(updated)
+        assert reused.returncode == 0, reused.stderr
+        assert json.loads(reused.stdout)["api"] == "owned"
         assert client.get(info["url"] + "/api/health").json()["version"] == old_version
-        assert api_record(info)["pid"] == first["pid"]  # Inspection must never restart a shared API.
+        assert api_record(info)["pid"] == first["pid"]
         assert run(updated, "stop").returncode == 0
         assert run(updated).returncode == 0
         assert api_record(info)["pid"] != first["pid"]
-        assert client.get(info["url"] + "/api/health").json()["version"] == "0.0.0-acceptance"
+        assert client.get(info["url"] + "/api/health").json()["version"] == new_version
         assert json.loads(run(updated, "status").stdout)["restart_required"] is False
 
 
@@ -325,6 +365,8 @@ def test_legacy_process_record_without_source_fingerprint_is_unknown(isolated):
 @pytest.mark.skipif(not os.environ.get("AITEAM_TEST_CODEX_BINARY"), reason="native Codex binary opt-in required")
 def test_native_codex_cold_start_and_reopen_without_model_turn(isolated):
     info = isolated
+    # Native Codex supplies HOME to its helper but may filter API-specific overrides.
+    info["env"].pop("AITEAM_DB_PATH", None)
     home = Path(info["env"]["CODEX_HOME"])
     home.mkdir()
     helper = shlex.join(info["helper"])
@@ -391,5 +433,10 @@ def test_native_codex_cold_start_and_reopen_without_model_turn(isolated):
     asyncio.run(connect_once())
     original = api_record(info)
     assert psutil.pid_exists(original["pid"])
+    with httpx.Client(trust_env=False, timeout=5) as client:
+        health = client.get(info["url"] + "/api/health").json()
+    assert Path(health["db_path"]) == (info["home"] / ".aiteam" / "aiteam.db").resolve()
+    receipt = Path(info["env"]["TMPDIR"]) / "aiteam-api.pid"
+    assert receipt.read_text().strip() == str(original["pid"])
     asyncio.run(connect_once())
     assert api_record(info) == original

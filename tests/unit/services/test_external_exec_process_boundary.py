@@ -288,6 +288,20 @@ def test_api_names_inside_ordinary_argv_do_not_exempt_work_from_cleanup():
             child.wait(timeout=3)
 
 
+@pytest.mark.parametrize("command, expected", [
+    ("aiteam.runtime.serve", True),
+    ("ordinary.module", False),
+])
+def test_runtime_helper_protects_only_the_api_payload(command, expected):
+    from aiteam.services import external_exec_guard as guard
+
+    args = [
+        sys.executable, "/opt/example/codex_runtime.py", "_child", "/runtime/root", "/runtime/root/local",
+        "http://127.0.0.1:43123", "123.45", json.dumps([sys.executable, "-m", command]), "[]",
+    ]
+    assert guard._is_api_command(args) is expected
+
+
 def test_stale_snapshot_never_adopts_new_unrelated_birth_as_owned_work(monkeypatch):
     from types import SimpleNamespace
 
@@ -352,8 +366,11 @@ async def test_real_api_and_its_separate_group_family_survive_native_cleanup(tmp
         port = reservation.getsockname()[1]
     home = tmp_path / "home"
     home.mkdir()
+    api_tmp = tmp_path / "api-tmp"
+    api_tmp.mkdir()
     site = tmp_path / "api-startup"
     site.mkdir()
+    (site / "aiteam").symlink_to(SRC / "aiteam", target_is_directory=True)
     family = (
         "import os,time\n"
         f"open({str(owned)!r},'w').write(str(os.getpid()))\n"
@@ -361,6 +378,7 @@ async def test_real_api_and_its_separate_group_family_survive_native_cleanup(tmp
     )
     (site / "sitecustomize.py").write_text(
         "import os,sys,subprocess\n"
+        f"sys.path.extend({[p for p in sys.path if p.endswith('site-packages')]!r})\n"
         "if os.environ.pop('AITEAM_TEST_API_FAMILY',None):\n"
         f" subprocess.Popen([sys.executable,'-c',{family!r}],start_new_session=True,"
         "stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)\n"
@@ -372,7 +390,8 @@ async def test_real_api_and_its_separate_group_family_survive_native_cleanup(tmp
         "CLAUDE_CONFIG_DIR": str(home / ".claude"),
         "AITEAM_DB_PATH": str(tmp_path / "api.sqlite"),
         "AITEAM_TEST_API_FAMILY": "1",
-        "PYTHONPATH": os.pathsep.join([str(site), str(SRC), *[p for p in sys.path if p.endswith("site-packages")]]),
+        "PYTHONPATH": str(site),
+        "TMPDIR": str(api_tmp),
     }
     api_command = [
         sys.executable,
@@ -391,24 +410,30 @@ async def test_real_api_and_its_separate_group_family_survive_native_cleanup(tmp
     barrier, before_save = tmp_path / "release", tmp_path / "before-save"
     if launch_mode == "runtime-cold":
         runtime = tmp_path / "codex_runtime.py"
-        original = (SRC.parent / "scripts" / "codex_runtime.py").read_text()
-        original = original.replace(
-            "ROOT = Path(__file__).resolve().parent.parent", f"ROOT = Path({str(SRC.parent)!r})"
-        )
-        original = original.replace(
-            "    save(record, data)",
+        runtime.write_text(
+            "import sys, time\n"
+            "from pathlib import Path\n"
+            f"sys.path.insert(0, {str(SRC.parent / 'scripts')!r})\n"
+            "import codex_runtime\n"
+            "save = codex_runtime.save\n"
+            "def before_receipt(record, data):\n"
             f"    Path({str(before_save)!r}).touch()\n"
             f"    while not Path({str(barrier)!r}).exists(): time.sleep(.01)\n"
-            "    save(record, data)",
+            "    save(record, data)\n"
+            "codex_runtime.save = before_receipt\n"
+            "raise SystemExit(codex_runtime.child_main())\n"
         )
-        runtime.write_text(original)
+        env["AITEAM_RUNTIME_MANAGER"] = "on_demand"
+        serve = [sys.executable, "-m", "aiteam.runtime.serve", "--host", "127.0.0.1", "--port", str(port)]
         api_command = [
             sys.executable,
             str(runtime),
             "_child",
-            str(record),
+            str(tmp_path),
+            str(tmp_path),
             f"http://127.0.0.1:{port}",
-            json.dumps(api_command),
+            str(time.monotonic() + 30),
+            json.dumps(serve),
             "[]",
         ]
     other = f"import os,time;open({str(ordinary)!r},'w').write(str(os.getpid()));time.sleep(40)"
@@ -459,7 +484,11 @@ async def test_real_api_and_its_separate_group_family_survive_native_cleanup(tmp
                         except httpx.TransportError:
                             pass
                         await asyncio.sleep(0.05)
-            assert (await client.get(f"http://127.0.0.1:{port}/api/health")).status_code == 200
+            response = await client.get(f"http://127.0.0.1:{port}/api/health")
+            assert response.status_code == 200
+            if launch_mode == "runtime-cold":
+                assert response.json()["pid"] == ids[1]
+                assert json.loads(record.read_text())["created"] == birth
             evidence(
                 f"api-{launch_mode}",
                 {
@@ -478,6 +507,12 @@ async def test_real_api_and_its_separate_group_family_survive_native_cleanup(tmp
             )
         stored = await repo.get(value.invocation_id)
         assert stored.status == "interrupted" and "process_cleanup_unverified" in stored.diagnostics
+    except Exception as exc:
+        for name in ("api-startup.log", "api.log"):
+            log_file = tmp_path / name
+            if log_file.is_file():
+                exc.add_note(f"{name}\n{log_file.read_text(errors='replace')}")
+        raise
     finally:
         cleanup_recorded([native, api, owned, ordinary])
         if adapter.returncode is None:

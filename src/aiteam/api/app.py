@@ -16,7 +16,7 @@ import logging
 import multiprocessing
 import os
 import sys
-from collections.abc import AsyncGenerator, Iterator
+from collections.abc import AsyncGenerator, Awaitable, Callable, Iterator
 from contextlib import asynccontextmanager, contextmanager
 from pathlib import Path
 
@@ -39,12 +39,13 @@ from aiteam.api.local_boundary import DEV_ORIGIN_PATTERN, LocalBoundaryMiddlewar
 from aiteam.api.routes import api_router
 from aiteam.local_access import configured_hosts
 from aiteam.paths import DataDirMissing, bind_api_data_dir, cc_config_dir, is_loopback_host, resolve_data_dir
+from aiteam.runtime import provider, registry
 from aiteam.services.pricing_refresh import stop_refresh as stop_price_refresh
 from aiteam.storage.connection import default_db_url, sqlite_file
 from aiteam.storage.local_service import ServiceRecordUnreadable, ServiceRefused, hold_service_lock, publish_address
 from aiteam.storage.schema_generation import SchemaTooNew
 from aiteam.sync.surface import route_surface
-from aiteam.types import RouteSurface
+from aiteam.types import RouteSurface, RuntimeStatus
 
 logger = logging.getLogger(__name__)
 
@@ -174,27 +175,79 @@ def _sole_service(app: FastAPI) -> Iterator[Path | None]:
             app.state.service_database = None
 
 
-class _AddressPublisher:
-    """Publishes, once, where the database's service answers: the loopback address of the
-    first request that arrived at one, into the service record (aiteam.storage.local_service).
-    The record outlives the process and its port file; launchers read it.
+class _RuntimePublication:
+    """One publication shared by the listener and any first real request."""
 
-    Other requests leave the publishing to a later one: those run in process (an edge
-    node's replays, EdgeSync.submit, have no listener port), those on another interface
-    (a service started on 0.0.0.0), and any while this process holds no service lock.
-    """
+    def __init__(self, app: FastAPI) -> None:
+        self.app = app
+        self.task: asyncio.Task[None] | None = None
+        self.recorded_url: str | None = None
+        self.previous_port: int | None = None
+        self.complete = False
+        self.published_legacy_pid = False
+
+    async def ready(self) -> None:
+        """The launcher calls this after the server has started listening."""
+        if url := os.environ.get("AITEAM_RUNTIME_URL"):
+            self.app.state.runtime_manager = registry.runtime_manager()
+            await self.publish(url)
+
+    async def publish(self, url: str) -> None:
+        database = getattr(self.app.state, "service_database", None)
+        if self.complete or database is None:
+            return
+        if self.task is None or self.task.done():
+            self.task = asyncio.create_task(self._publish(database, url))
+        # A cancelled first request must not cancel publication or release its slot.
+        await asyncio.shield(self.task)
+
+    async def _publish(self, database: Path, url: str) -> None:
+        state = self.app.state
+        try:
+            running_provider = getattr(state, "runtime_provider", None)
+            if running_provider is None:
+                await asyncio.to_thread(publish_address, database, url)
+            else:
+                if self.recorded_url is None:
+                    status = RuntimeStatus(ok=True, state="running", url=url, manager=state.runtime_manager,
+                                           provider=running_provider, created_at=state.runtime_created_at)
+                    self.previous_port = await asyncio.to_thread(registry.publish_ready, database, status)
+                    self.recorded_url = url
+                await asyncio.to_thread(registry.publish_legacy_port, database, self.recorded_url, self.previous_port)
+                await asyncio.to_thread(registry.publish_legacy_pid)
+                self.published_legacy_pid = True
+        except (OSError, ValueError, ServiceRecordUnreadable, registry.RuntimeConflict) as exc:
+            logger.warning("Service address %s not fully recorded for %s: %s", url, database, exc)
+        else:
+            self.complete = True
+
+    async def close(self) -> None:
+        """Finish pending writes before the service releases the database lock."""
+        if self.task is not None:
+            await self.task
+        if self.published_legacy_pid:
+            try:
+                await asyncio.to_thread(registry.clear_legacy_pid)
+            except (OSError, registry.RuntimeConflict) as exc:
+                logger.warning("Could not clear the legacy API PID: %s", exc)
+
+
+def _publication(app: FastAPI) -> _RuntimePublication:
+    publication = getattr(app.state, "runtime_publication", None)
+    if publication is None:
+        publication = app.state.runtime_publication = _RuntimePublication(app)
+    return publication
+
+
+class _AddressPublisher:
+    """For a hand-started server, the first real loopback connection proves its address."""
 
     def __init__(self, app: ASGIApp) -> None:
         self.app = app
-        self.pending = True
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if self.pending and scope["type"] == "http":
-            database = getattr(scope["app"].state, "service_database", None)
-            url = _service_url(scope.get("server"))
-            if database is not None and url is not None:
-                self.pending = False
-                await _publish_address(database, url)
+        if scope["type"] == "http" and (url := _service_url(scope.get("server"))):
+            await _publication(scope["app"]).publish(url)
         await self.app(scope, receive, send)
 
 
@@ -202,27 +255,22 @@ def _service_url(server: tuple | None) -> str | None:
     """The URL of the loopback TCP listener a request arrived at (its scope's server);
     None for anything else."""
     host, port = server if server and len(server) == 2 else (None, None)
-    if not isinstance(port, int) or not is_loopback_host(host):
+    if type(port) is not int or not 0 < port < 65536 or not is_loopback_host(host):
         return None
     return f"http://[{host}]:{port}" if ":" in host else f"http://{host}:{port}"
 
 
-async def _publish_address(database: Path, url: str) -> None:
-    try:
-        await asyncio.to_thread(publish_address, database, url)
-    except (OSError, ServiceRecordUnreadable) as exc:
-        # Launchers then fall back to the port file; the next start publishes again.
-        logger.warning("Service address %s not recorded for %s: %s", url, database, exc)
-
-
 @asynccontextmanager
-async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
+async def lifespan(app: FastAPI) -> AsyncGenerator[dict[str, Callable[[], Awaitable[None]]], None]:
     """Serve as the database's only API process and observe lifecycle boundaries.
 
     The service lock is the first step and is held until the process exits; a second
     API process of the database ends here, having written nothing to it.
     """
     startup_process = capture_process_snapshot()
+    app.state.runtime_created_at = startup_process.get("start_time")
+    publication = _publication(app)
+    app.state.publish_runtime_address = publication.ready
     selected = getattr(app.state, "data_dir", None) or resolve_data_dir()
     with bind_api_data_dir(selected), observe_signals(startup_process):
         phase = "startup"
@@ -238,7 +286,11 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
                 async with _application_lifespan(app):
                     record_lifecycle_event("api.startup.complete", startup_process=startup_process)
                     phase = "running"
-                    yield
+                    try:
+                        yield {"publish_runtime_address": publication.ready}
+                    finally:
+                        await publication.close()
+                        app.state.runtime_publication = None
                     phase = "shutdown"
                     record_lifecycle_event("api.shutdown.begin", startup_process=startup_process)
             record_lifecycle_event("api.shutdown.complete", startup_process=startup_process)
@@ -310,6 +362,10 @@ def create_app() -> FastAPI:
     if app.state.data_dir.mode == "env":
         # An explicit AITEAM_DATA_DIR (tests, tools) may be created (§5.2).
         app.state.data_dir.path.mkdir(parents=True, exist_ok=True)
+    app.state.runtime_provider = provider.current()
+    app.state.runtime_manager = "external"
+    app.state.runtime_created_at = None  # captured once the real lifespan starts
+    app.state.publish_runtime_address = _publication(app).ready
     logger.info("OS data directory: %s (%s)", app.state.data_dir.path, app.state.data_dir.mode)
 
     # Debug file logging
@@ -352,8 +408,7 @@ def create_app() -> FastAPI:
 
     app.add_middleware(ContractMiddleware)
 
-    # Where this service answers, recorded beside its database on the first request that
-    # gets past the boundary and CORS.
+    # A manual server can publish where it answers after the boundary and CORS.
     app.add_middleware(_AddressPublisher)
 
     # CORS: loopback Dashboard dev servers, the pattern the boundary's Origin rule uses.

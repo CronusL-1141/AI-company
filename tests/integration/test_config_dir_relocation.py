@@ -24,10 +24,13 @@ import sqlite3
 import subprocess
 import sys
 import time
+from contextlib import nullcontext
 from pathlib import Path
 
 import httpx
 import pytest
+
+from tests.integration.install_box import archive
 
 ROOT = Path(__file__).resolve().parents[2]
 CC_HOOKS = ROOT / "plugin" / "hooks"
@@ -62,6 +65,7 @@ class Machine:
         self.tmp = tmp_path
         self.home = tmp_path / "home"
         self.home.mkdir()
+        self.checkout = ROOT
         cache = tmp_path / "cache" / "ai-team-os"
         cache.mkdir(parents=True)
         now = time.time()
@@ -72,7 +76,8 @@ class Machine:
         self.base = f"http://127.0.0.1:{self.port}"
         env = {key: value for key, value in os.environ.items()
                if key not in ("CLAUDE_PLUGIN_ROOT", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "AITEAM_DATA_DIR",
-                              "AITEAM_DB_PATH", "LANG", "LANGUAGE", "LC_MESSAGES", "CLAUDECODE",
+                              "AITEAM_DB_PATH", "AITEAM_RUNTIME_URL", "AITEAM_RUNTIME_MANAGER",
+                              "LANG", "LANGUAGE", "LC_MESSAGES", "CLAUDECODE",
                               "CLAUDE_PROJECT_DIR", "XDG_STATE_HOME", "AITEAM_UNREAD_AUDIT_PATH")}
         env.update({
             "HOME": str(self.home), "PYTHONPATH": str(ROOT / "src"), "PYTHONDONTWRITEBYTECODE": "1",
@@ -84,16 +89,24 @@ class Machine:
         self.process: subprocess.Popen | None = None
         self.client = httpx.Client(base_url=self.base, timeout=10, trust_env=False)
 
-    def start(self, **extra: str) -> None:
-        self.process = subprocess.Popen(
-            [sys.executable, "-m", "uvicorn", "aiteam.api.app:create_app", "--factory",
-             "--host", "127.0.0.1", "--port", str(self.port)],
-            cwd=self.tmp, env={**self.env, **extra}, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
-        )
+    def start(self, *, detached_log: Path | None = None, **extra: str) -> None:
+        env = {**self.env, **extra}
+        if detached_log is not None:
+            # v1.15.2's stdio launcher detaches and writes stderr to this file.
+            env.pop("AITEAM_API_URL", None)
+        stderr_target = detached_log.open("ab") if detached_log is not None else nullcontext(subprocess.PIPE)
+        with stderr_target as stderr:
+            self.process = subprocess.Popen(
+                [sys.executable, "-m", "uvicorn", "aiteam.api.app:create_app",
+                 "--host", "127.0.0.1", "--port", str(self.port), "--factory"],
+                cwd=self.tmp, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=stderr,
+                start_new_session=detached_log is not None,
+            )
         deadline = time.monotonic() + 30
         while time.monotonic() < deadline:
             if self.process.poll() is not None:
-                pytest.fail("isolated API exited: " + self.process.stderr.read().decode(errors="replace")[-2000:])
+                stderr_data = detached_log.read_bytes() if detached_log else self.process.stderr.read()
+                pytest.fail("isolated API exited: " + stderr_data.decode(errors="replace")[-2000:])
             try:
                 if self.client.get("/api/health").json().get("status") == "ok":
                     return
@@ -101,6 +114,18 @@ class Machine:
                 pass
             time.sleep(0.05)
         pytest.fail("isolated API health timeout")
+
+    def upgrade_source(self) -> None:
+        """Replace the source on disk while the old interpreter stays on the same launch path."""
+        assert self.checkout != ROOT
+        self.checkout.rename(self.tmp / "release-v1.15.2")
+        self.checkout.mkdir()
+        ignore = shutil.ignore_patterns("__pycache__")
+        for directory in ("src", "plugin"):
+            shutil.copytree(ROOT / directory, self.checkout / directory, ignore=ignore)
+        (self.checkout / "scripts").mkdir()
+        for path in ("install.py", "pyproject.toml", "scripts/update.py", "scripts/migrate_data_dir.py"):
+            shutil.copy2(ROOT / path, self.checkout / path)
 
     def start_refused(self, **extra: str) -> subprocess.CompletedProcess[str]:
         """Start the API expecting it to refuse; returns the finished process."""
@@ -141,7 +166,7 @@ class Machine:
         return ids
 
     def wait_healthy(self, seconds: float = 30) -> dict:
-        """Health of an API this test did not start (the migration's restart returns before it is up)."""
+        """Read health from the API the migration started."""
         deadline = time.monotonic() + seconds
         while time.monotonic() < deadline:
             try:
@@ -162,7 +187,7 @@ class Machine:
         except (OSError, ValueError):
             return
         probe = subprocess.run(["ps", "-ww", "-o", "args=", "-p", str(pid)], capture_output=True, text=True)
-        if f"--port {self.port}" in probe.stdout and "aiteam.api.app:create_app" in probe.stdout:
+        if f"--port {self.port}" in probe.stdout and "-m aiteam.runtime.serve" in probe.stdout:
             os.kill(pid, 15)
             deadline = time.monotonic() + 15
             while time.monotonic() < deadline and subprocess.run(["kill", "-0", str(pid)],
@@ -186,7 +211,7 @@ class Machine:
         """The source installer's hook step, writing into the default config folder of this HOME."""
         monkeypatch.setenv("HOME", str(self.home))
         monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
-        _installer().register_hooks(ROOT)
+        _installer().register_hooks(self.checkout)
 
     def move_config(self) -> Path:
         """What the tool did: move the whole config folder and point CLAUDE_CONFIG_DIR at it."""
@@ -343,12 +368,13 @@ def test_t6_a_service_on_another_data_directory_is_reported(machine):
 
 
 def _legacy_machine(machine: Machine, tasks: int) -> tuple[Path, list[str], int]:
-    """The v1.15.2 layout: data inside the config folder, the API serving it, its port recorded."""
+    """Start the released v1.15.2 API from its source installation and legacy database."""
+    machine.checkout = archive("v1.15.2", machine.tmp / "installed-source")
+    machine.env["PYTHONPATH"] = str(machine.checkout / "src")
     legacy = machine.home / ".claude" / "data" / "ai-team-os"
-    machine.start(AITEAM_DATA_DIR=str(legacy))  # the old API built its database there
-    machine.stop()
-    machine.start()
-    assert machine.client.get("/api/health").json()["data_dir_mode"] == "legacy"
+    legacy.mkdir(parents=True)
+    machine.start(detached_log=legacy / "api-stderr.log")
+    assert machine.client.get("/api/health").json() == {"status": "ok", "version": "1.15.2"}
     ids = machine.tasks(tasks)
     (legacy / "api_port.txt").write_text(str(machine.port), encoding="utf-8")  # autostart records it
     with sqlite3.connect(f"file:{legacy / 'aiteam.db'}?mode=ro", uri=True) as connection:
@@ -364,6 +390,7 @@ def _real_databases(root: Path) -> list[Path]:
 def test_t7_v1152_layout_moved_by_the_conversation_entry(machine, monkeypatch):
     """T7 through the manual entry (the installer wires the same call in batch 2): every gate on real processes."""
     legacy, ids, user_version = _legacy_machine(machine, 3)
+    machine.upgrade_source()
     machine.install(monkeypatch)
     old_api = machine.process
     result = machine.migrate("-m", "aiteam.data_dir_migration", "--apply", "--user-quote", "好，迁移 OS 数据")
@@ -384,6 +411,27 @@ def test_t7_v1152_layout_moved_by_the_conversation_entry(machine, monkeypatch):
     assert "用户确认: 已记录（api）" in result.stdout
     line, _note = _text(machine.session_start(machine.home / ".claude" / "hooks" / "ai-team-os"))
     assert "数据仍在旧位置" not in line
+
+
+def test_migration_leaves_a_manually_started_api_in_place(machine):
+    legacy = machine.home / ".claude" / "data" / "ai-team-os"
+    legacy.mkdir(parents=True)
+    with sqlite3.connect(legacy / "aiteam.db") as connection:
+        connection.execute("CREATE TABLE migration_probe (value INTEGER)")
+    connection.close()
+    machine.start()
+    task_id = machine.project_with_task()
+    old_pid = machine.process.pid
+    (legacy / "api_port.txt").write_text(str(machine.port), encoding="utf-8")
+
+    result = machine.migrate("-m", "aiteam.data_dir_migration", "--apply", "--json")
+
+    assert result.returncode == 1, result.stdout + result.stderr
+    report = json.loads(result.stdout)
+    assert report["gates"][2]["reason"] == "api_still_running", report
+    assert machine.process.poll() is None and machine.client.get("/api/health").json()["pid"] == old_pid
+    assert machine.task_title(task_id) == "survives the move"
+    assert _real_databases(machine.home) == [legacy / "aiteam.db"]
 
 
 HOLDER = r"""
@@ -408,13 +456,16 @@ print("done", flush=True)
 def test_t8_a_process_holding_the_database_keeps_the_data_in_place(machine):
     """T8, manual-entry variant: db_in_use, nothing moved, the API back on the old place, one database."""
     legacy, ids, _ = _legacy_machine(machine, 3)
+    machine.upgrade_source()
+    old_api = machine.process
     holder = subprocess.Popen([sys.executable, "-c", HOLDER, str(legacy / "aiteam.db"), ids[0]],
                               stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
     try:
         assert holder.stdout.readline().strip() == "ready"
-        result = machine.migrate(str(ROOT / "scripts" / "migrate_data_dir.py"), "--apply")
+        result = machine.migrate(str(machine.checkout / "scripts" / "migrate_data_dir.py"), "--apply")
         assert result.returncode == 1, result.stdout + result.stderr
-        assert "(db_in_use)" in result.stdout and str(holder.pid) in result.stdout
+        assert "(db_in_use)" in result.stdout and str(holder.pid) in result.stdout, result.stdout + result.stderr
+        assert "已恢复并完成核对" in result.stdout, result.stdout + result.stderr
 
         canonical = machine.home / ".aiteam"
         assert not os.path.lexists(canonical)
@@ -423,6 +474,8 @@ def test_t8_a_process_holding_the_database_keeps_the_data_in_place(machine):
         assert not (legacy / "MOVED-TO").exists() and not (legacy / "MIGRATING").exists()
         health = machine.wait_healthy()  # restarted by the migration, on the old place
         assert (health["data_dir"], health["data_dir_mode"]) == (str(legacy), "legacy")
+        assert old_api.wait(timeout=30) is not None and health["pid"] != old_api.pid
+        assert health["db_path"] == str(legacy / "aiteam.db")
         assert machine.task_count() == 3
 
         holder.stdin.write("\n")

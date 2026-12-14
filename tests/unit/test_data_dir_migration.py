@@ -23,7 +23,6 @@ import pytest
 
 from aiteam import data_dir_migration as mig
 from aiteam.data_dir_migration import ApiStop, HolderProbe, Postcheck
-from aiteam.paths import DEFAULT_API_PORT
 
 from ._data_dir_migration_fixtures import (
     DB,
@@ -318,6 +317,43 @@ def test_unusable_probe_counts_as_in_use(home):
     assert not os.path.lexists(canonical_of(home)) and not legacy.is_symlink()
 
 
+@pytest.mark.skipif(os.name == "nt", reason="lsof is a POSIX probe")
+@pytest.mark.parametrize("result", ["timeout", "diagnostic", "invalid-output", "empty"], ids=str)
+def test_holder_probe_reports_an_incomplete_scan(tmp_path, monkeypatch, result):
+    db = tmp_path / DB
+    db.touch()
+    monkeypatch.setattr(mig, "_lsof", lambda: "lsof")
+
+    def lsof(command, *, timeout, **kwargs):
+        assert 0 < timeout <= 0.25
+        if result == "timeout":
+            raise subprocess.TimeoutExpired(command, timeout)
+        if result == "diagnostic":
+            return subprocess.CompletedProcess(command, 0, "", "lsof: can't read process 4\n")
+        if result == "invalid-output":
+            return subprocess.CompletedProcess(command, 0, "malformed\n", "")
+        return subprocess.CompletedProcess(command, 1, "", "")
+
+    monkeypatch.setattr(mig.subprocess, "run", lsof)
+    probe = mig.find_db_holders([db], timeout=0.25)
+    assert probe.method == "lsof" and probe.holders == []
+    assert probe.ok is (result == "empty")
+    assert bool(probe.error) is (result != "empty")
+
+
+@pytest.mark.skipif(os.name == "nt", reason="lsof is a POSIX probe")
+def test_holder_probe_accepts_lsofs_implicit_descriptor_fields(tmp_path, monkeypatch):
+    db = tmp_path / DB
+    db.touch()
+    monkeypatch.setattr(mig, "_lsof", lambda: "lsof")
+    monkeypatch.setattr(mig, "process_command", lambda pid, **kwargs: None)
+    monkeypatch.setattr(mig.subprocess, "run", lambda command, **kwargs: subprocess.CompletedProcess(
+        command, 0, "p4242\ncPython\nf3\nf5\n", "",
+    ))
+    probe = mig.find_db_holders([db])
+    assert probe.ok and probe.holders == [{"pid": 4242, "command": "Python"}]
+
+
 READER = r"""
 import sqlite3, sys
 db = sys.argv[1]
@@ -596,44 +632,8 @@ def test_rollback_refuses_a_stub_that_old_code_wrote_into(home):
 
 
 # ============================================================
-# Gate 3 command check and gate 7 HTTP check
+# Gate 7 HTTP check
 # ============================================================
-
-
-def test_command_matches_the_restart_command_shape_only():
-    from aiteam.mcp.tools.infra import _restart_command
-
-    reference = _restart_command(8123)
-    ok = mig.command_matches_api
-    assert ok(list(reference), 8123)
-    assert ok(["/Applications/My Python/python3", *reference[1:]], 8123)  # argv as psutil reads it
-    assert ok(["python", "-m", "uvicorn", "aiteam.api.app:create_app", "--factory", "--fd", "4"], 8123)
-    assert ok(["python", "-m", "uvicorn", "aiteam.api.app:create_app", "--factory", "--port=8123"], 8123)
-    assert not ok(list(reference), 8000)
-    assert not ok(["python", "-m", "uvicorn", "other.app:create_app", "--factory"], 8123)
-    assert not ok(["python", "-c", "print(1)"], 8123)
-
-
-def test_our_api_is_what_autostart_calls_our_api():
-    """One definition (_autostart._is_api_command) plus the port: the console-script uvicorn
-    autostart reuses as ours must not read as pid_mismatch to the migration."""
-    from aiteam.mcp._autostart import _is_api_command
-
-    ok = mig.command_matches_api
-    shapes = [
-        ["/usr/local/bin/uvicorn", "aiteam.api.app:create_app", "--host", "127.0.0.1", "--port", "8123", "--factory"],
-        ["/usr/bin/python3", "/usr/local/bin/uvicorn", "aiteam.api.app:create_app", "--factory", "--port", "8123"],
-        ["/usr/bin/python3", "/usr/local/bin/aiteam", "up", "--api-port", "8123"],
-        ["/usr/local/bin/aiteam", "up", "--api-port=8123", "--reload"],
-        ["python", "-m", "aiteam.cli.app", "up", "--api-port", "8123", "--no-dashboard"],
-    ]
-    for shape in shapes:
-        assert _is_api_command(shape) and ok(shape, 8123), shape
-        assert not ok(shape, 8124), shape
-    assert ok(["python", "-m", "aiteam.cli.app", "up"], DEFAULT_API_PORT)
-    assert not ok(["python", "-m", "aiteam.cli.app", "up"], 8123)
-    assert not ok(["/usr/local/bin/aiteam", "status"], 8123)
-    assert not ok(["/usr/local/bin/uvicorn", "other.app:create_app", "--port", "8123"], 8123)
 
 
 class _Api(http.server.BaseHTTPRequestHandler):
@@ -665,15 +665,17 @@ def http_api():
     ({"data_dir_mode": "canonical"}, 3, None),
     ({"data_dir_mode": "legacy"}, 3, "data_dir_mismatch"),
     ({}, 3, "health_missing_data_dir"),
+    ({"data_dir_mode": "canonical", "db_path": "/another/aiteam.db"}, 3, "database_mismatch"),
     ({"data_dir_mode": "canonical"}, 2, "task_count_mismatch"),
     ({"data_dir_mode": "canonical"}, None, "task_count_mismatch"),
-], ids=["match", "wrong-mode", "no-fields", "lost-task", "no-count"])
+], ids=["match", "wrong-mode", "no-fields", "wrong-db", "lost-task", "no-count"])
 def test_postcheck_over_http(tmp_path, http_api, health, total, error):
     """The health document's shape is the production one (see the contract test below)."""
     data_dir = tmp_path / "data"
     data_dir.mkdir()
     make_db(data_dir / DB, tasks=3, user_version=4)
-    body = {"status": "ok", **({"data_dir": str(data_dir)} if health else {}), **health,
+    body = {"status": "ok", "db_path": str(data_dir / DB),
+            **({"data_dir": str(data_dir)} if health else {}), **health,
             **({"task_count": total} if total is not None else {})}
     _Api.routes = {mig.HEALTH_COUNT_PATH: body}
     check = mig.postcheck_api(http_api.server_address[1], data_dir, "canonical",
@@ -685,7 +687,9 @@ def test_postcheck_over_http_checks_user_version(tmp_path, http_api):
     data_dir = tmp_path / "data"
     data_dir.mkdir()
     make_db(data_dir / DB, tasks=3, user_version=5)
-    _Api.routes = {mig.HEALTH_COUNT_PATH: {"data_dir": str(data_dir), "data_dir_mode": "canonical", "task_count": 3}}
+    _Api.routes = {mig.HEALTH_COUNT_PATH: {
+        "db_path": str(data_dir / DB), "data_dir": str(data_dir), "data_dir_mode": "canonical", "task_count": 3,
+    }}
     check = mig.postcheck_api(http_api.server_address[1], data_dir, "canonical",
                               {"task_count": 3, "user_version": 4}, polls=1, sleep=lambda s: None)
     assert check.detail["error"] == "user_version_mismatch"
@@ -842,15 +846,98 @@ def test_an_api_that_would_come_back_on_other_code_stops_the_run_before_anything
     assert_untouched(home, legacy, before)
 
 
-def test_the_default_probe_asks_the_interpreter_and_environment_the_api_starts_with(tmp_path, monkeypatch):
-    """Another aiteam first on the import path (what an install without this checkout leaves) is seen."""
-    other = tmp_path / "other"
-    (other / "aiteam").mkdir(parents=True)
-    (other / "aiteam" / "__init__.py").write_text("", encoding="utf-8")
-    monkeypatch.setenv("PYTHONPATH", str(other))
-    assert mig.default_api_package() == Path(os.path.realpath(other / "aiteam"))
-    monkeypatch.setenv("PYTHONPATH", str(ROOT / "src"))
-    assert mig.default_api_package() == mig.THIS_PACKAGE
+def test_a_failed_registered_source_preflight_does_not_stop_the_api(home, monkeypatch):
+    from aiteam import runtime
+    from aiteam.runtime import provider, restart
+    from aiteam.types import RuntimeStatus
+
+    legacy = make_legacy(home)
+    before = snapshot(legacy)
+    chosen = provider.current()
+    status = RuntimeStatus(ok=True, state="running", db_path=str((legacy / DB).resolve()),
+                           manager="on_demand", url="http://127.0.0.1:48123", port=48123,
+                           pid=4242, created_at=501.0, provider=chosen)
+
+    def inspect(**kwargs):
+        assert kwargs["db_path"] == legacy / DB
+        assert kwargs["migration_pid"] == os.getpid()
+        return status
+
+    def preflight(source_root, port, **kwargs):
+        assert not source_root and port == 48123 and kwargs["db_path"] == legacy / DB
+        return {"success": False, "error": "preflight_failed", "detail": "registered launcher import failed"}
+
+    def must_not_stop(*args, **kwargs):
+        pytest.fail("the API was stopped before verifying its replacement")
+
+    monkeypatch.setitem(runtime.__dict__, "inspect", inspect)
+    monkeypatch.setitem(runtime.__dict__, "apply", must_not_stop)
+    monkeypatch.setattr(restart, "preflight", preflight)
+    result = run(home, stop_api=None, start_api=None)
+
+    assert result.failed_gate.gate == 3 and result.reason == mig.CODE_MISMATCH
+    assert "registered launcher import failed" in result.failed_gate.detail["error"]
+    assert_untouched(home, legacy, before)
+
+
+def test_automatic_rollback_leaves_a_replaced_process_running(home, monkeypatch):
+    from aiteam import runtime
+    from aiteam.runtime import provider
+    from aiteam.types import RuntimeStatus
+
+    legacy = make_legacy(home)
+    url = "http://127.0.0.1:48123"
+    status = RuntimeStatus(ok=True, state="running", db_path=str((legacy / DB).resolve()),
+                           manager="on_demand", url=url, port=48123,
+                           pid=4242, created_at=502.0, provider=provider.current())
+    monkeypatch.setitem(runtime.__dict__, "inspect", lambda **kwargs: status)
+
+    def must_not_stop(*args, **kwargs):
+        pytest.fail("the process occupying the old PID must stay running")
+
+    monkeypatch.setitem(runtime.__dict__, "apply", must_not_stop)
+    new_service = {"url": url, "new_pid": 4242, "created_at": 501.0}
+    result = mig.stop_api_default(legacy, expected_start=new_service)
+    assert not result.ok and result.reason == mig.PID_MISMATCH and result.stopped == []
+
+
+@pytest.mark.parametrize("cannot_restart", [False, True], ids=["restored", "restore-failed"])
+def test_failure_after_a_confirmed_stop_reports_api_recovery(home, monkeypatch, cannot_restart):
+    from aiteam import runtime
+    from aiteam.runtime import provider, restart
+    from aiteam.types import RuntimeStatus
+
+    legacy = make_legacy(home)
+    chosen = provider.current()
+    status = RuntimeStatus(ok=True, state="running", db_path=str((legacy / DB).resolve()),
+                           manager="on_demand", url="http://127.0.0.1:48123", port=48123,
+                           pid=4242, created_at=501.0, provider=chosen)
+    monkeypatch.setitem(runtime.__dict__, "inspect", lambda **kwargs: status)
+    monkeypatch.setattr(restart, "preflight", lambda *args, **kwargs: {
+        "success": True, "provider": chosen.model_dump(),
+    })
+
+    def stop(action, **kwargs):
+        assert action == "stop" and kwargs["expected_pid"] == status.pid
+        return RuntimeStatus(ok=False, state="stopped", reason="runtime_state_write_error",
+                             detail={"stopped": True, "old_pid": status.pid})
+
+    monkeypatch.setitem(runtime.__dict__, "apply", stop)
+    api = FakeApi(running=False)
+
+    def start(port):
+        result = api.start(port)
+        return {"success": False, "error": "start_failed"} if cannot_restart else result
+
+    result = run(home, api=api, stop_api=None, start_api=start)
+    assert not result.ok and result.failed_gate.gate == 3
+    assert result.api["stop"]["stopped"] == [4242]
+    assert result.api["restart"]["success"] is not cannot_restart
+    assert api.calls == [("start", 48123)]
+    assert not canonical_of(home).exists()
+    summary = mig.format_result(result)
+    assert ("恢复核对未通过（start_failed）" in summary) is cannot_restart
+    assert ("已恢复并完成核对" in summary) is not cannot_restart
 
 
 # ============================================================

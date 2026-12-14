@@ -971,7 +971,7 @@ fi
 #        直接调 urlopen / build_opener 的行是第二个棘轮，现存的是缺 hook_core 时的降级分支（含 hook_delivery）、
 #        send_event 的兜底，以及本来就不走代理的 opener（ProxyHandler({})）和一个维护脚本。──
 I30B_MAX=7
-I30B_OPENS_MAX=29
+I30B_OPENS_MAX=27
 if [ -f scripts/check_api_address.py ]; then
   I30B_OUT="$(python3 scripts/check_api_address.py --max "$I30B_MAX" --max-opens "$I30B_OPENS_MAX" 2>&1)"
   I30B_RC=$?

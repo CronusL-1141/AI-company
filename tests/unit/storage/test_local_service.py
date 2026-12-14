@@ -12,6 +12,7 @@ import subprocess
 import sys
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -24,6 +25,7 @@ from aiteam.storage.local_service import (
     publish_address,
     published_address,
     service_lock_path,
+    service_owner,
     service_record_path,
     service_running,
 )
@@ -59,6 +61,7 @@ def holder(tmp_path):
 def test_a_second_process_is_refused_and_named_while_the_holder_lives(holder):
     database, child = holder
     assert service_running(database)
+    assert service_owner(database) == child.pid
     with pytest.raises(ServiceLockHeld) as refused:
         with hold_service_lock(database):
             pytest.fail("got the lock another process holds")
@@ -144,3 +147,32 @@ def test_a_malformed_entry_is_unreadable_not_absent(tmp_path, entry):
     service_record_path(database).write_text(json.dumps({"aiteam.db": entry}), encoding="utf-8")
     with pytest.raises(ServiceRecordUnreadable):
         published_address(database)
+
+
+def test_a_conflicting_record_cannot_be_read_or_overwritten(tmp_path):
+    database = tmp_path / "aiteam.db"
+    record = service_record_path(database)
+    malformed = json.dumps({"aiteam.db": {"url": "http://127.0.0.1:8123", "port": 9123}})
+    record.write_text(malformed, encoding="utf-8")
+    with pytest.raises(ServiceRecordUnreadable):
+        published_address(database)
+    with pytest.raises(ServiceRecordUnreadable):
+        publish_address(database, "http://127.0.0.1:9123")
+    assert record.read_text(encoding="utf-8") == malformed
+
+
+def test_the_record_serializes_concurrent_updates_to_two_databases(tmp_path):
+    databases = (tmp_path / "first.db", tmp_path / "second.db")
+    count = 48
+    ready = threading.Barrier(count)
+
+    def change(index):
+        database = databases[index % len(databases)]
+        ready.wait(timeout=10)
+        local_service.update_service_record(database, lambda previous: {**(previous or {}), str(index): index})
+
+    with ThreadPoolExecutor(max_workers=count) as workers:
+        list(workers.map(change, range(count)))
+
+    for offset, database in enumerate(databases):
+        assert local_service.read_service_record(database) == {str(index): index for index in range(offset, count, 2)}

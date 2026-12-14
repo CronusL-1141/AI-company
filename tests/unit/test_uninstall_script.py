@@ -1,8 +1,7 @@
 """scripts/uninstall.py keeps user data, removes the right package and stops only our API.
 
-Home is a temporary directory. No real process is ever signalled: the module's
-subprocess is replaced by a recorder that answers like the real tools, and the
-autostart helpers that find and stop the API are stubbed.
+Home is a temporary directory. Package commands and the runtime control boundary
+are replaced by recorders, while the data directory and purge checks are real.
 """
 
 from __future__ import annotations
@@ -10,42 +9,38 @@ from __future__ import annotations
 import contextlib
 import importlib.util
 import json
-import os
-import socket
 import sqlite3
-import struct
 import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
+from urllib.parse import urlsplit
 
 import pytest
 from testlib import use_home
 
-from aiteam.mcp import _autostart, _listeners
+from aiteam import runtime
+from aiteam.runtime import listeners as _listeners
+from aiteam.runtime import provider
+from aiteam.types import RuntimeProvider, RuntimeStatus
 
-_REAL_LISTENER_PIDS = _autostart._listener_pids  # before the api fixture stubs it
+_REAL_LISTENER_PIDS = _listeners.listener_pids
 
 SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "uninstall.py"
 
 
 class FakeSubprocess:
-    """Answers lsof, kill, taskkill, powershell and pip like the real tools, and runs none of them."""
+    """Answers the pip commands and the distribution lookup without running either."""
 
-    def __init__(self, port_pids: str = ""):
+    def __init__(self):
         self.calls: list[list[str]] = []
         self.installed = {"ai-team-os": "1.15.0"}
         self.sticky = False  # pip reports success but the distribution stays (e.g. a second copy)
-        self.port_pids = port_pids
 
     def run(self, args, **_kwargs):
         args = [str(arg) for arg in args]
         self.calls.append(args)
-        if args[0] == "lsof" or args[0] == "powershell":
-            return SimpleNamespace(returncode=0, stdout=self.port_pids, stderr="")
-        if args[0] in ("kill", "taskkill"):
-            return SimpleNamespace(returncode=0, stdout="", stderr="")
         if args[0] == sys.executable and args[1] == "-c":  # importlib.metadata probe
             version = self.installed.get(args[-1])
             return SimpleNamespace(returncode=0 if version else 1, stdout=f"{version or ''}\n", stderr="")
@@ -59,9 +54,6 @@ class FakeSubprocess:
                 del self.installed[name]
             return SimpleNamespace(returncode=0, stdout=f"Successfully uninstalled {name}", stderr="")
         raise AssertionError(f"unexpected command: {args}")
-
-    def signalled(self) -> list[list[str]]:
-        return [call for call in self.calls if call[0] in ("kill", "taskkill")]
 
 
 @pytest.fixture()
@@ -83,21 +75,38 @@ def fake(monkeypatch):
 
 @pytest.fixture()
 def api(monkeypatch):
-    """Stub the autostart's listener discovery, identity check and termination."""
-    state = SimpleNamespace(listeners={}, ours=set(), terminated=[], port_file=8000)
+    """Record coordination calls and model only the statuses the runtime can return."""
+    state = SimpleNamespace(listeners={}, providers={}, terminated=[], viewed=[], port_file=8000,
+                            manager="on_demand", problem="", stop_problem="")
 
-    def pin(pid, listeners):
-        return [SimpleNamespace(pid=pid, is_running=lambda: True)] if pid in state.ours else None
+    def inspect(*, db_path, url=""):
+        port = urlsplit(url).port or state.port_file
+        state.viewed.append((port, db_path))
+        address = f"http://127.0.0.1:{port}"
+        pids = state.listeners.get(port, set())
+        pid = next(iter(pids), None)
+        base = dict(url=address, port=port, db_path=str(db_path), manager=state.manager)
+        if state.problem or (pid is not None and pid not in state.providers):
+            return RuntimeStatus(ok=False, state="conflict", reason="ownership_unknown",
+                                 message=state.problem or f"Port {port} is held by PID {pid}", **base)
+        return RuntimeStatus(ok=True, state="running" if pid else "stopped", pid=pid,
+                             created_at=501.0 if pid else None, provider=state.providers.get(pid), **base)
 
-    def terminate(family, *, reason, port=None):
-        state.terminated.append(([member.pid for member in family], reason, port))
-        state.listeners.pop(port, None)
+    def stop(action, *, url, db_path, force, pause_on_stop, expected_pid, expected_created_at):
+        port = urlsplit(url).port
+        assert action == "stop" and force and not pause_on_stop
+        assert expected_created_at == 501.0
+        assert state.viewed[-1] == (port, db_path)
+        if state.stop_problem:
+            return RuntimeStatus(ok=False, state="conflict", message=state.stop_problem)
+        assert state.listeners[port] == {expected_pid}
+        state.terminated.append((expected_pid, port))
+        state.listeners.pop(port)
+        return RuntimeStatus(ok=True, state="stopped", detail={"stopped": True})
 
-    monkeypatch.setattr(_autostart, "_listener_pids", lambda port: set(state.listeners.get(port, ())))
-    monkeypatch.setattr(_autostart, "_pin_api_family", pin)
-    monkeypatch.setattr(_autostart, "_pid_is_aiteam_api", lambda pid: pid in state.ours)
-    monkeypatch.setattr(_autostart, "_terminate_api_family", terminate)
-    monkeypatch.setattr(_autostart, "_get_api_port", lambda: state.port_file)
+    monkeypatch.setitem(runtime.__dict__, "inspect", inspect)
+    monkeypatch.setitem(runtime.__dict__, "apply", stop)
+    monkeypatch.setattr(_listeners, "listener_pids", lambda port: set(state.listeners.get(port, ())))
     return state
 
 
@@ -263,102 +272,80 @@ def test_pip_success_is_not_claimed_while_the_package_remains(uninstall, fake, c
 
 # (c) stopping the API ------------------------------------------------------------
 
-@pytest.mark.parametrize("platform", ["darwin", "win32"])
-def test_only_a_verified_listener_is_stopped_through_the_graceful_path(
-        uninstall, fake, api, monkeypatch, capsys, platform):
-    monkeypatch.setattr(sys, "platform", platform)
-    monkeypatch.setenv("AITEAM_API_URL", "http://127.0.0.1:18999")
+def test_only_this_installations_verified_listener_is_stopped(uninstall, home, api, capsys):
+    data = _seed_data(home)
+    api.port_file = 18999
     api.listeners[18999] = {4242}
-    api.ours.add(4242)
-    fake.port_pids = "4242\n5151\n"  # what lsof -ti / PowerShell would list: listener plus a client
+    api.providers[4242] = provider.current()
     uninstall.kill_api_process(dry_run=False)
-    # _terminate_api_family sends SIGTERM and escalates to SIGKILL only after the grace period.
-    assert api.terminated == [([4242], "uninstall", 18999)]
-    assert fake.signalled() == []
+    assert api.terminated == [(4242, 18999)]
+    assert api.viewed == [(18999, (data / "aiteam.db").resolve())]
     assert "[OK]     API stopped" in capsys.readouterr().out
 
 
-@pytest.mark.parametrize("platform", ["darwin", "win32"])
-def test_a_listener_that_is_not_our_api_is_left_running(uninstall, fake, api, monkeypatch, capsys, platform):
-    monkeypatch.setattr(sys, "platform", platform)
-    monkeypatch.setenv("AITEAM_API_URL", "http://127.0.0.1:18999")
+@pytest.mark.parametrize("kind", ["foreign", "other-installation", "managed"], ids=str)
+def test_other_processes_keep_their_listener(uninstall, home, api, capsys, kind):
+    _seed_data(home)
+    api.port_file = 18999
     api.listeners[18999] = {5151}
-    fake.port_pids = "5151\n"
+    if kind == "other-installation":
+        api.providers[5151] = RuntimeProvider(kind="source", code_root=str(home / "other"), python=sys.executable)
+    elif kind == "managed":
+        api.providers[5151] = provider.current()
+        api.manager = "center"
     uninstall.kill_api_process(dry_run=False)
-    assert api.terminated == [] and fake.signalled() == []
-    assert "not a verifiable AI Team OS API; left running" in capsys.readouterr().out
+    assert api.terminated == [] and api.listeners[18999] == {5151}
+    assert "[OK]     API stopped" not in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("stage", ["lookup", "recheck"])
-def test_listeners_that_cannot_all_be_seen_stop_nothing(uninstall, fake, api, monkeypatch, capsys, stage):
-    """A lookup that cannot see every holder, at first or right before the
-    signal, stops the uninstall from signalling anything and says why."""
-    monkeypatch.setenv("AITEAM_API_URL", "http://127.0.0.1:18999")
-    api.ours.add(4242)
-    answers = [{4242}] if stage == "recheck" else []
-
-    def lookup(port):
-        if answers:
-            return answers.pop()
-        raise _autostart.UnverifiedListenersError(port, "a listening socket has no holder this user can inspect")
-
-    monkeypatch.setattr(_autostart, "_listener_pids", lookup)
-    uninstall.kill_api_process(dry_run=False)
-    out = capsys.readouterr().out
-    assert api.terminated == [] and fake.signalled() == []
-    assert "no holder this user can inspect" in out or "listeners_unverified" in out
-    assert "nothing stopped" in out
-
-
-@pytest.mark.parametrize("stage", ["lookup", "recheck", "after_stop"])
-def test_purge_aborts_while_the_api_may_still_run(uninstall, home, fake, api, monkeypatch, capsys, stage):
-    """--purge-data deletes nothing while the port's listeners could not all be
-    verified, before or after the stop: the API may still be using the data."""
+def test_verified_lookup_is_required_to_stop_and_purge(uninstall, home, api, monkeypatch, capsys, stage):
     data = _seed_data(home)
     _answer(monkeypatch, "delete")
     api.listeners[8000] = {4242}
-    api.ours.add(4242)
-    answers = {"lookup": [], "recheck": [{4242}], "after_stop": [{4242}, {4242}]}[stage]
-
-    def lookup(port):
-        if answers:
-            return answers.pop(0)
-        raise _autostart.UnverifiedListenersError(port, "a listening socket has no holder this user can inspect")
-
-    monkeypatch.setattr(_autostart, "_listener_pids", lookup)
-    with pytest.raises(SystemExit) as exited:
-        _run(uninstall, monkeypatch, "--purge-data")
-    assert exited.value.code not in (0, None)
-    with _db(data / "aiteam.db") as db:
-        assert db.execute("select v from marker").fetchone() == ("keep me",)
-    assert "Stop the API" in capsys.readouterr().out
-
-
-@pytest.mark.parametrize("case", ["api_stopped_port_still_held", "owner_unverifiable"])
-def test_purge_requires_a_port_known_to_be_free(uninstall, home, fake, api, monkeypatch, capsys, case):
-    """The data directory goes only once the API port is known to have no
-    listener at all: our API stopped but another process still listens, or a
-    visible listener nobody can vouch for, both keep the data."""
-    data = _seed_data(home)
-    _answer(monkeypatch, "delete")
-    if case == "api_stopped_port_still_held":
-        api.listeners[8000] = {4242}
-        api.ours.add(4242)
-
-        def terminate(family, *, reason, port=None):
-            api.terminated.append(([member.pid for member in family], reason, port))
-            api.listeners[port] = {5151}  # the API is gone; something else took the port
-
-        monkeypatch.setattr(_autostart, "_terminate_api_family", terminate)
+    api.providers[4242] = provider.current()
+    issue = "PID 4242 could not be verified"
+    if stage == "lookup":
+        api.problem = issue
     else:
-        api.listeners[8000] = {5151}
+        api.stop_problem = issue
     with pytest.raises(SystemExit) as exited:
         _run(uninstall, monkeypatch, "--purge-data")
     assert exited.value.code == 1
-    with _db(data / "aiteam.db") as db:
-        assert db.execute("select v from marker").fetchone() == ("keep me",)
+    assert api.terminated == [] and data.exists()
+    assert issue in capsys.readouterr().out
+
+
+def test_purge_requires_a_port_known_to_be_free(uninstall, home, api, monkeypatch, capsys):
+    data = _seed_data(home)
+    _answer(monkeypatch, "delete")
+    api.listeners[8000] = {4242}
+    api.providers[4242] = provider.current()
+    stop = runtime.apply
+
+    def occupied_after_stop(*args, **kwargs):
+        stopped = stop(*args, **kwargs)
+        api.listeners[8000] = {5151}
+        return stopped
+
+    monkeypatch.setitem(runtime.__dict__, "apply", occupied_after_stop)
+    with pytest.raises(SystemExit) as exited:
+        _run(uninstall, monkeypatch, "--purge-data")
+    assert exited.value.code == 1 and data.exists()
     out = capsys.readouterr().out
     assert "5151" in out[out.index("[ABORT]"):]
+
+
+def test_purge_checks_the_database_lock_even_for_a_remote_client(uninstall, home, monkeypatch, capsys):
+    from aiteam.storage import local_service
+
+    data = _seed_data(home)
+    _answer(monkeypatch, "delete")
+    monkeypatch.setenv("AITEAM_API_URL", "http://remote.invalid:18999")
+    with local_service.hold_service_lock(data / "aiteam.db"), pytest.raises(SystemExit) as exited:
+        _run(uninstall, monkeypatch, "--purge-data")
+    assert exited.value.code == 1 and (data / "aiteam.db").exists()
+    assert "service still holds the database" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("failure", [
@@ -366,107 +353,56 @@ def test_purge_requires_a_port_known_to_be_free(uninstall, home, fake, api, monk
     Mock(returncode=0, stdout="", stderr="lsof: can't read process 222\n"),
 ], ids=["timeout", "read_errors_found_nothing"])
 def test_lsof_that_cannot_answer_stops_the_purge_at_the_final_gate(
-        uninstall, home, fake, api, monkeypatch, capsys, failure):
-    """macOS without root asks lsof; one that times out, or exits 0 having
-    failed to read processes and found nothing, shows no free port, so the
-    data stays even though the first lookup found nothing."""
+        uninstall, home, monkeypatch, capsys, failure):
     data = _seed_data(home)
     _answer(monkeypatch, "delete")
-    monkeypatch.setattr(_autostart, "_listener_pids", _REAL_LISTENER_PIDS)
+    monkeypatch.setattr(_listeners, "listener_pids", _REAL_LISTENER_PIDS)
     monkeypatch.setattr(_listeners.sys, "platform", "darwin")
-    monkeypatch.setattr(_autostart.psutil, "net_connections", Mock(side_effect=_autostart.psutil.AccessDenied))
-    answers = [Mock(returncode=1, stdout="", stderr=""), failure]
-    monkeypatch.setattr(_listeners.subprocess, "run", Mock(side_effect=answers))
+    monkeypatch.setattr(_listeners.psutil, "net_connections", Mock(side_effect=_listeners.psutil.AccessDenied))
+    monkeypatch.setattr(_listeners.subprocess, "run", Mock(side_effect=[failure]))
     with pytest.raises(SystemExit) as exited:
         _run(uninstall, monkeypatch, "--purge-data")
-    assert exited.value.code == 1
-    with _db(data / "aiteam.db") as db:
-        assert db.execute("select v from marker").fetchone() == ("keep me",)
+    assert exited.value.code == 1 and data.exists()
     out = capsys.readouterr().out
     assert "No process listening" in out and "lsof" in out[out.index("[ABORT]"):]
 
 
-def test_early_abort_names_the_listeners_it_saw(uninstall, home, fake, api, monkeypatch, capsys):
+def test_final_abort_names_the_listeners_it_saw(uninstall, home, monkeypatch, capsys):
     data = _seed_data(home)
     _answer(monkeypatch, "delete")
-    monkeypatch.setattr(_autostart, "_listener_pids", Mock(side_effect=_autostart.UnverifiedListenersError(
-        8000, "a listening socket has no holder this user can inspect", {4242, 5151})))
+    monkeypatch.setattr(_listeners, "listener_pids", Mock(side_effect=_listeners.UnverifiedListenersError(
+        8000, "the lookup ran past its time budget", {4242, 5151})))
     with pytest.raises(SystemExit):
         _run(uninstall, monkeypatch, "--purge-data")
     assert data.exists()
     abort = capsys.readouterr().out.split("[ABORT]", 1)[1]
-    assert "4242" in abort and "5151" in abort
+    assert "time budget" in abort and "4242" in abort and "5151" in abort
 
 
-def _tcp_row(port: int, inode: int) -> str:
-    """A LISTEN row of /proc/net/tcp on 127.0.0.1 as this host's kernel prints it."""
-    (word,) = struct.unpack("=I", socket.inet_aton("127.0.0.1"))
-    return f"   0: {word:08X}:{port:04X} 00000000:0000 0A 00000000:00000000 00:00000000 00000000 1000 0 {inode} 1"
-
-
-@pytest.mark.skipif(os.name == "nt", reason="stands in Linux /proc (socket links, uids)")
-def test_final_gate_names_the_listener_seen_before_a_deadline(uninstall, home, fake, api, monkeypatch,
-                                                              tmp_path, capsys):
-    """Linux: the gate's lookup finds PID 4242 on the port, then runs past its
-    deadline re-reading the TCP tables; the abort still names 4242."""
-    data = _seed_data(home)
-    _answer(monkeypatch, "delete")
-    proc = tmp_path / "proc"
-    (proc / "net").mkdir(parents=True)
-    (proc / "net" / "tcp").write_text("header\n" + _tcp_row(8000, 11) + "\n")
-    (proc / "4242" / "fd").mkdir(parents=True)
-    (proc / "4242" / "status").write_text(f"State:\tS\nPPid:\t1\nUid:\t{os.getuid()}\t{os.getuid()}\t0\t0\n")
-    (proc / "4242" / "fd" / "3").symlink_to("socket:[11]")
-    monkeypatch.setattr(_listeners, "_PROC", str(proc))
-    monkeypatch.setattr(_listeners.sys, "platform", "linux")
-    monkeypatch.setattr(_autostart, "_listener_pids", _REAL_LISTENER_PIDS)
-    now = [0.0]
-    reads = []
-    read_rows = _listeners._table_rows
-
-    def table_rows(path):
-        reads.append(path)
-        if len(reads) == 7:  # the gate's re-read of the IPv4 table (the stop step read 4 tables)
-            now[0] += _listeners._LOOKUP_SECONDS + 1
-        return read_rows(path)
-
-    monkeypatch.setattr(_listeners, "_monotonic", lambda: now[0])
-    monkeypatch.setattr(_listeners, "_table_rows", table_rows)
-    with pytest.raises(SystemExit) as exited:
-        _run(uninstall, monkeypatch, "--purge-data")
-    assert exited.value.code == 1
-    assert data.exists()
-    abort = capsys.readouterr().out.split("[ABORT]", 1)[1]
-    assert "time budget" in abort and "4242" in abort
-
-
-def test_dry_run_names_the_api_without_stopping_it(uninstall, fake, api, monkeypatch, capsys):
-    monkeypatch.setenv("AITEAM_API_URL", "http://127.0.0.1:18999")
+def test_dry_run_names_the_api_without_stopping_it(uninstall, home, api, capsys):
+    _seed_data(home)
+    api.port_file = 18999
     api.listeners[18999] = {4242}
-    api.ours.add(4242)
-    fake.port_pids = "4242\n"
+    api.providers[4242] = provider.current()
     uninstall.kill_api_process(dry_run=True)
-    assert api.terminated == [] and fake.signalled() == []
+    assert api.terminated == [] and api.listeners[18999] == {4242}
     assert "[STOP]   AI Team OS API PID 4242 on port 18999" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize(("url", "port_file", "expected"), [
-    (None, 8000, 8000),
-    (None, 8123, 8123),  # the autostart moved to a free port and wrote it down
-    ("http://127.0.0.1:18999", 8123, 18999),
-    ("http://localhost:18998/", 8000, 18998),
-    ("http://api.example.invalid:8000", 8000, None),  # remote: nothing local to stop
+    (None, 8123, 8123),
+    ("http://127.0.0.1:18999", 8123, None),
+    ("http://localhost:18998/", 8000, None),
+    ("http://api.example.invalid:8000", 8000, None),
 ])
-def test_the_port_follows_the_configuration(uninstall, fake, api, monkeypatch, url, port_file, expected):
+def test_configured_connection_addresses_are_never_stopped(uninstall, home, api, monkeypatch, url, port_file, expected):
+    _seed_data(home)
     if url:
         monkeypatch.setenv("AITEAM_API_URL", url)
     api.port_file = port_file
-    looked_up = []
-    monkeypatch.setattr(_autostart, "_listener_pids", lambda port: looked_up.append(port) or set())
-    fake.port_pids = "4242\n"
     uninstall.kill_api_process(dry_run=False)
-    assert looked_up == ([expected] if expected else [])
-    assert fake.signalled() == []
+    assert [port for port, _ in api.viewed] == ([expected] if expected else [])
+    assert api.terminated == []
 
 
 def _seed_audit_state(root: Path) -> Path:

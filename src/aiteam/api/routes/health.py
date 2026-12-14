@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 from typing import Literal
 
 from fastapi import APIRouter, Header, Request
@@ -19,6 +20,8 @@ from aiteam.types import HealthAnswer, ReleaseUpdateStatus, RouteSurface
 router = APIRouter(tags=["health"])
 # Sync face of these routes (aiteam.sync.surface): This process's own health and installation.
 ROUTE_SURFACE = RouteSurface.local()
+
+_BUILD = os.environ.get("AITEAM_BUILD_ID") or aiteam.__version__
 
 
 @router.get("/api/health", **declared_answer(HealthAnswer))
@@ -45,8 +48,13 @@ async def health_check(request: Request, task_count: bool = False) -> dict:
     resolution = getattr(request.app.state, "data_dir", None)
     if resolution is None:  # an app assembled without create_app (tests, tools)
         resolution = await asyncio.to_thread(resolve_data_dir)
+    provider = getattr(request.app.state, "runtime_provider", None)
     body: dict = {
         "status": "ok", "version": aiteam.__version__,
+        "pid": os.getpid(), "db_path": str(getattr(request.app.state, "service_database", None) or ""),
+        "manager": getattr(request.app.state, "runtime_manager", "external"),
+        "provider": provider.model_dump(exclude={"launcher"}) if provider else None, "build_id": _BUILD,
+        "dashboard": bool(getattr(request.app.state, "dashboard_dist", "")),
         "data_dir": str(resolution.path), "data_dir_mode": resolution.mode,
         "cc_config_dir": str(own_cc_config_dir()), "schema_generation": SCHEMA_GENERATION,
         "contract": CONTRACT_WINDOW.model_dump(),

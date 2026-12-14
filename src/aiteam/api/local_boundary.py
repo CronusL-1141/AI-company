@@ -33,9 +33,11 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Iterable
+from urllib.parse import quote
 
 from starlette.types import ASGIApp, Receive, Scope, Send
 
+from aiteam.database_path import DATABASE_HEADER
 from aiteam.local_access import ALLOWED_HOSTS_ENV, WRITE_METHODS, normalise_host_name
 from aiteam.paths import is_loopback_host
 
@@ -53,6 +55,7 @@ _DEFAULT_PORTS = {"http": 80, "https": 443}
 _ORIGIN_SCHEME = {"http": "http", "ws": "http", "https": "https", "wss": "https"}
 # WebSocket close code "policy violation": uvicorn answers the handshake with 403.
 _POLICY_VIOLATION = 1008
+_DATABASE_HEADER = DATABASE_HEADER.lower().encode("ascii")
 
 Authority = tuple[str, int | None]
 
@@ -96,6 +99,13 @@ class LocalBoundaryMiddleware:
         if host is None or not self._names_this_machine(host[0]):
             return 400, (f"Host {raw_host!r} 不是本机地址；要从别的名字访问，"
                          f"启动时用 --allow-host 或设 {ALLOWED_HOSTS_ENV}")
+        # An existing client can outlive the process it originally contacted.
+        # Reject a reused port before dispatching any read, write or WebSocket.
+        if _DATABASE_HEADER in headers:
+            state = getattr(scope.get("app"), "state", None)
+            database = str(getattr(state, "service_database", None) or "")
+            if not database or headers[_DATABASE_HEADER] != quote(database, safe=""):
+                return 421, "本机端口已切换数据库，请重新检查服务状态。"
         site = headers.get(b"sec-fetch-site")
         if site == "cross-site" or (site == "same-site" and not is_loopback_host(host[0])):
             return 403, f"跨站请求（Sec-Fetch-Site: {site}），拒绝"
@@ -119,7 +129,10 @@ class LocalBoundaryMiddleware:
             await receive()  # websocket.connect
             await send({"type": "websocket.close", "code": _POLICY_VIOLATION, "reason": message[:120]})
             return
-        body = json.dumps({"success": False, "error": message, "detail": message}, ensure_ascii=False).encode()
+        payload = {"success": False, "error": message, "detail": message}
+        if status == 421:
+            payload["code"] = "db_mismatch"
+        body = json.dumps(payload, ensure_ascii=False).encode()
         await send({"type": "http.response.start", "status": status,
                     "headers": [(b"content-type", b"application/json"),
                                 (b"content-length", str(len(body)).encode())]})

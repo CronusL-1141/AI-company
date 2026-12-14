@@ -72,14 +72,17 @@ async def test_guard_import_isolation_ignores_shadow_stdlib_in_script_directory(
 
     from aiteam.services import external_exec as service
 
-    scripts = tmp_path / "shadow-services"
-    scripts.mkdir()
     source = Path(service.__file__).with_name("external_exec_guard.py")
+    package = tmp_path / "aiteam"
+    scripts = package / "services"
+    scripts.mkdir(parents=True)
+    for module in source.parents[1].iterdir():
+        if module.name not in ("services", "__pycache__"):
+            (package / module.name).symlink_to(module, target_is_directory=module.is_dir())
     (scripts / source.name).write_bytes(source.read_bytes())
     marker = tmp_path / "shadow-loaded"
-    (scripts / "select.py").write_text(
-        f"open({str(marker)!r},'w').write('loaded')\nraise RuntimeError('synthetic shadow module')\n"
-    )
+    for shadow in (scripts / "select.py", tmp_path / "shlex.py"):
+        shadow.write_text(f"open({str(marker)!r},'w').write('loaded')\nraise RuntimeError('synthetic shadow module')\n")
     monkeypatch.setattr(service, "__file__", str(scripts / "external_exec.py"))
     value, output = registration(), io.BytesIO()
     assert await run_external_exec(store, value, ["SAFE"], executable="/bin/echo", stdout=output) == 0

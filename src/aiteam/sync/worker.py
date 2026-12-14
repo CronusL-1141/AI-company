@@ -43,15 +43,18 @@ import sys
 import threading
 import time
 from datetime import timedelta
+from pathlib import Path
 from typing import Any
 
 import httpx
 from sqlalchemy import create_engine, event
-from sqlalchemy.engine import Connection, Engine
+from sqlalchemy.engine import URL, Connection, Engine
 
 from aiteam.clock import parse_utc, utc_now
+from aiteam.database_path import AmbiguousDatabasePathError, resolve_database
 from aiteam.storage.cascade import delete_project_session_rows
 from aiteam.storage.partition import edge_origins
+from aiteam.storage.schema_generation import SchemaTooNew, refuse_newer
 from aiteam.sync import ledger, upload
 from aiteam.sync.changelog import suppressed
 from aiteam.sync.ledger import Peer
@@ -434,7 +437,7 @@ def _worth_writing(current: Peer, updated: Peer) -> bool:
 
 
 def open_engine(db_path: str) -> Engine:
-    engine = create_engine(f"sqlite:///{db_path}", connect_args={"timeout": 30})
+    engine = create_engine(URL.create("sqlite", database=db_path), connect_args={"timeout": 30})
 
     @event.listens_for(engine, "connect")
     def _pragmas(dbapi_conn: Any, _record: Any) -> None:
@@ -460,11 +463,17 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--node-id", required=True)
     parser.add_argument("--center-url", required=True)
     args = parser.parse_args(argv)
+    try:
+        database = resolve_database(Path(args.db))
+        refuse_newer(database)
+    except (SchemaTooNew, AmbiguousDatabasePathError) as exc:
+        print(exc, file=sys.stderr)
+        return 2
     logging.basicConfig(level=logging.INFO, format="%(asctime)s sync-worker %(levelname)s %(message)s")
     logging.getLogger("httpx").setLevel(logging.WARNING)
     wake, stop = threading.Event(), threading.Event()
     threading.Thread(target=_watch_stdin, args=(wake, stop), daemon=True).start()
-    engine = open_engine(args.db)
+    engine = open_engine(str(database))
     probe_every, pull_every = timing("probe_interval", PROBE_INTERVAL_S), timing("pull_interval", PULL_INTERVAL_S)
     last_probe = -probe_every
     with httpx.Client(base_url=args.center_url, trust_env=False) as client:

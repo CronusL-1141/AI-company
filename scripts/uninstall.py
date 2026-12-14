@@ -33,8 +33,7 @@ from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parent.parent
 if __name__ == "__main__":
-    # Stopping the API reuses the MCP autostart's ownership checks; load them
-    # from this checkout so they are available even without the package.
+    # Load the shared ownership checks from this checkout before removing the package.
     sys.path.insert(0, str(ROOT / "src"))
 
 # The distribution name in pyproject.toml; the import package is aiteam.
@@ -62,109 +61,117 @@ def _config_dir() -> Path:
     return _core().cc_config_dir()
 
 
-def _api_port(autostart) -> int | None:
-    """The port hooks and the MCP server use: AITEAM_API_URL, then the port file, then 8000.
-
-    None when AITEAM_API_URL names another host: there is no local API to stop.
-    """
-    url = os.environ.get("AITEAM_API_URL")
-    if not url:
-        return autostart._get_api_port()
-    parts = urlsplit(url)
-    if parts.hostname not in ("localhost", "127.0.0.1", "::1"):
-        return None
-    try:
-        return parts.port or (443 if parts.scheme == "https" else 80)
-    except ValueError:
-        return None
+def _local_api_url() -> str | None:
+    """The configured loopback address, an empty string to discover it, or None for a remote API."""
+    url = os.environ.get("AITEAM_API_URL", "")
+    if url:
+        try:
+            if urlsplit(url).hostname not in ("localhost", "127.0.0.1", "::1"):
+                return None
+        except ValueError:
+            return None
+    return url
 
 
 def kill_api_process(dry_run: bool) -> str | None:
-    """Stop the AI Team OS API on its port, and nothing else.
-
-    Same checks as the MCP autostart: only processes listening on the port
-    count (clients connected to it do not), the listener must be this user's
-    API process, and it gets SIGTERM with a grace period before SIGKILL
-    (on Windows both are TerminateProcess). Anything unverifiable is left running.
-
-    Returns why the API may still be running when the port's listeners could
-    not all be verified, before or after the stop; None otherwise.
-    """
+    """Stop a verified local service only when this installation supplies it."""
     print("[STEP 1] Stop API server")
+    if os.environ.get("AITEAM_API_URL"):
+        if _local_api_url() is None:
+            print("[SKIP]   AITEAM_API_URL points to another host; no local API to stop")
+        else:
+            print("[SKIP]   AITEAM_API_URL specifies a connection address; the service stays running")
+        return None
     try:
-        from aiteam.diagnostics import flush_diagnostics
-        from aiteam.mcp import _autostart
+        from aiteam import runtime
+        from aiteam.paths import DataDirMissing
+        from aiteam.runtime import provider, registry
     except ImportError as exc:
-        print(f"[WARN]   Cannot load the API ownership checks ({exc}); nothing stopped")
-        return
-    port = _api_port(_autostart)
-    if port is None:
-        print("[SKIP]   AITEAM_API_URL points to another host; no local API to stop")
-        return
-    if _autostart.psutil is None:
-        print(f"[WARN]   psutil is not installed, so the process on port {port} cannot be verified; "
-              "nothing stopped")
-        return
+        print(f"[WARN]   Cannot load the API ownership checks ({exc}); left running")
+        return str(exc)
     try:
-        listeners = _autostart._listener_pids(port)
-    except _autostart.UnverifiedListenersError as exc:
-        print(f"[SKIP]   Not every process listening on port {port} can be seen ({_unverified(exc)}); "
-              "nothing stopped")
-        return _unverified(exc)
-    if not listeners:
-        print(f"[SKIP]   No process listening on port {port}")
-        return
-    owner = _autostart._api_listener_owner(listeners)
-    family = _autostart._pin_api_family(owner, listeners) if owner else None
-    if family is None:
-        pids = ", ".join(str(pid) for pid in sorted(listeners))
-        print(f"[SKIP]   Port {port} is held by PID {pids}, not a verifiable AI Team OS API; left running")
-        return
-    print(f"[STOP]   AI Team OS API PID {owner} on port {port}")
+        db = registry.selected_db()
+        status = runtime.inspect(db_path=db)
+    except DataDirMissing:
+        print("[SKIP]   No local database found")
+        return None
+    except (ImportError, OSError, registry.RuntimeConflict) as exc:
+        print(f"[WARN]   Cannot verify the local API ({exc}); left running")
+        return str(exc)
+
+    if not status.ok:
+        print(f"[SKIP]   {status.message}; left running")
+        return status.message or status.reason
+    if status.state in {"stopped", "paused"}:
+        print(f"[SKIP]   No process listening on port {status.port}")
+        return None
+    try:
+        same_install = provider.same(status.provider, provider.current())
+    except (OSError, RuntimeError):
+        same_install = False
+    if (status.state != "running" or status.pid is None or status.created_at is None
+            or status.db_path != str(db) or status.manager in {"center", "resident", "external"}
+            or not same_install):
+        print(f"[KEEP]   API on port {status.port} belongs to another installation or its ownership is unverified")
+        return None
+    print(f"[STOP]   AI Team OS API PID {status.pid} on port {status.port}")
     if dry_run:
-        return
-    changed = _autostart._recheck_before_signal(family, listeners, port)
-    if changed:
-        print(f"[SKIP]   Port {port} changed before the stop ({changed}); nothing stopped")
-        return changed
-    _autostart._terminate_api_family(family, reason="uninstall", port=port)
-    # Write the termination record now, before a --purge-data removal of its directory.
-    flush_diagnostics()
+        return None
     try:
-        remaining = _autostart._listener_pids(port)
-    except _autostart.UnverifiedListenersError as exc:
-        print(f"[WARN]   Cannot confirm port {port} is free ({_unverified(exc)})")
-        return _unverified(exc)
-    if remaining:
-        pids = ", ".join(str(pid) for pid in sorted(remaining))
-        print(f"[WARN]   Port {port} is still held by PID {pids}")
-    else:
-        print("[OK]     API stopped")
+        stopped = runtime.apply(
+            "stop", url=status.url, db_path=db, force=True, pause_on_stop=False,
+            expected_pid=status.pid, expected_created_at=status.created_at,
+        )
+    except ImportError as exc:
+        print(f"[WARN]   Cannot load the API stop checks ({exc}); left running")
+        return str(exc)
+    if not stopped.ok or not stopped.detail.get("stopped"):
+        problem = stopped.message or stopped.reason
+        print(f"[WARN]   API stop could not be confirmed ({problem})")
+        return problem
+    print("[OK]     API stopped")
     return None
 
 
-def purge_blocker() -> str | None:
-    """Why the data directory may not be deleted now, or None.
-
-    The one gate before a --purge-data deletion: the API port must be known
-    to have no listener at all, whoever it belongs to. Any listener, or a port
-    whose listeners cannot all be seen, may be an API still using the database.
-    """
+def purge_blocker(data_dir: Path) -> str | None:
+    """Check the database and its known local addresses before deleting the directory."""
     try:
-        from aiteam.mcp import _autostart
+        from aiteam.api_port import read_api_port
+        from aiteam.data_dir_migration import PORT_FILE_NAME, db_paths, find_db_holders
+        from aiteam.paths import DB_NAME, DEFAULT_API_PORT
+        from aiteam.runtime import listeners, registry
+        from aiteam.storage.local_service import service_running
     except ImportError as exc:
-        return f"the API port cannot be checked ({exc})"
-    port = _api_port(_autostart)
-    if port is None:
-        return None  # AITEAM_API_URL names another host: no local API uses this data
-    if _autostart.psutil is None:
-        return f"port {port} cannot be checked without psutil"
+        return f"the local service cannot be checked ({exc})"
     try:
-        listeners = _autostart._listener_pids(port)
-    except _autostart.UnverifiedListenersError as exc:
-        return f"not every process listening on port {port} can be seen ({_unverified(exc)})"
-    if listeners:
-        return f"PID {_pid_list(listeners)} still listening on port {port}"
+        db = registry.selected_db(data_dir / DB_NAME)
+        if db != (data_dir / DB_NAME).resolve():
+            return f"the database has another registered path ({db})"
+        registry.check_migration(db)
+        if service_running(db):
+            return f"the service still holds the database {db}"
+        record = registry.load(db)
+        saved_port = read_api_port(data_dir / PORT_FILE_NAME)
+        ports = {saved_port or (record.port if record else None) or DEFAULT_API_PORT}
+        if record and record.port:
+            ports.add(record.port)
+        if url := _local_api_url():
+            ports.add(registry.local_address(url)[1])
+        for port in sorted(ports):
+            try:
+                pids = listeners.listener_pids(port)
+            except listeners.UnverifiedListenersError as exc:
+                return f"not every process listening on port {port} can be seen ({_unverified(exc)})"
+            if pids:
+                return f"PID {_pid_list(pids)} still listening on port {port}"
+        if os.name != "nt":
+            probe = find_db_holders(db_paths(data_dir), timeout=5)
+            if not probe.ok:
+                return f"the open database files cannot be checked ({probe.error or probe.method})"
+            if probe.holders:
+                return f"PID {_pid_list(holder['pid'] for holder in probe.holders)} still using {db}"
+    except (OSError, registry.RuntimeConflict) as exc:
+        return f"the local service cannot be checked ({exc})"
     return None
 
 
@@ -597,7 +604,7 @@ def main() -> None:
     remove_commands(args.dry_run)
     remove_loop_md(args.dry_run)
     if purge is not None:
-        blocker = purge_blocker()
+        blocker = purge_blocker(purge)
         if blocker and args.dry_run:
             print(f"[CHECK]  Now {blocker}; the real run deletes {purge} only once the port is free")
         elif blocker:

@@ -6,9 +6,10 @@ import asyncio
 import importlib.util
 import os
 import signal
+import socket
 import sys
 import threading
-from contextlib import asynccontextmanager
+from contextlib import ExitStack, asynccontextmanager
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from unittest.mock import Mock
@@ -365,204 +366,138 @@ def test_request_observer_is_outside_business_middleware(application):
 
 
 @pytest.fixture
-def autostart(lifecycle, monkeypatch, tmp_path):
-    module = load_module("autostart_under_test", SOURCE / "mcp/_autostart.py")
-    for name, filename in {"_PID_FILE": "api.pid", "_STARTUP_LOCK_FILE": "startup.lock"}.items():
-        monkeypatch.setattr(module, name, str(tmp_path / filename))
-    for name, filename in {
-        "_debug_log_dir": "logs", "_debug_log_file": "debug.log", "_api_stderr_log": "stderr.log",
-        "_port_file": "port.txt",
-    }.items():
-        monkeypatch.setattr(module, name, lambda path=str(tmp_path / filename): path)
-    monkeypatch.setattr(module, "_debug_log", Mock())
-    monkeypatch.setattr(module, "_get_api_port", lambda: 43123)
-    monkeypatch.setattr(module, "_is_port_open", Mock(return_value=False))
-    monkeypatch.setattr(module, "_connection_refused", Mock(return_value=True))
-    monkeypatch.setattr(module, "_is_api_healthy_on_port", Mock(return_value=False))
-    monkeypatch.setattr(module, "_read_pid_file", Mock(return_value=None))
-    monkeypatch.setattr(module, "_reconcile_api_pid", Mock())
-    monkeypatch.setattr(module, "time", SimpleNamespace(sleep=Mock()))
-    monkeypatch.setattr(module.atexit, "register", Mock())
+def runtime_start(lifecycle, monkeypatch, tmp_path):
+    from aiteam import runtime
+    from aiteam.runtime import process, startup
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    monkeypatch.setenv("AITEAM_DATA_DIR", str(tmp_path))
     monkeypatch.delenv("AITEAM_API_URL", raising=False)
+    monkeypatch.setattr(startup, "record_lifecycle_event", lifecycle.module.record_lifecycle_event)
 
-    def forbidden(*args, **kwargs):
-        pytest.fail("Process operations must be explicitly replaced by the fixture")
+    with socket.socket() as reservation:
+        reservation.bind(("127.0.0.1", 0))
+        port = reservation.getsockname()[1]
 
-    monkeypatch.setattr(module.os, "kill", forbidden)
-    for name in ("Popen", "call", "check_output"):
-        monkeypatch.setattr(module.subprocess, name, forbidden)
-    return module
+    def spawn(*args, **kwargs):
+        pytest.fail("The runtime must use the test's process boundary")
+
+    monkeypatch.setattr(process, "spawn", spawn)
+
+    def ensure(*, timeout=1):
+        return runtime.ensure(capability="api", timeout=timeout, default_port=port)
+
+    def ready(status, *_):
+        # A real listener publishes its PID and creation time before the
+        # launcher acknowledges it. Exercise the actual registry and lock.
+        from aiteam.runtime import registry
+        from aiteam.storage.local_service import hold_service_lock
+
+        db = Path(status.db_path)
+        owner.enter_context(hold_service_lock(db))
+        observed = status.model_copy(update={"state": "running", "created_at": psutil.Process().create_time()})
+        registry.publish_ready(db, observed)
+        return observed
+
+    with ExitStack() as owner:
+        yield SimpleNamespace(ensure=ensure, process=process, startup=startup, port=port, ready=ready)
 
 
-@pytest.mark.parametrize("outcome", ["ready", "child_exited", "health_timeout"])
-def test_spawn_outcomes_are_recorded(lifecycle, autostart, monkeypatch, outcome):
-    process = Mock(pid=12345, returncode=7 if outcome == "child_exited" else None)
-    process.poll.return_value = process.returncode
-    monkeypatch.setattr(autostart.subprocess, "Popen", Mock(return_value=process))
-    autostart._is_api_healthy_on_port.return_value = outcome == "ready"
-    autostart._ensure_api_running_locked("test-version")
-    assert [event["event"] for event in lifecycle.events[:2]] == [
+@pytest.mark.parametrize("outcome", ["ready", "child_exited", "api_not_answering"])
+def test_spawn_outcomes_are_recorded(lifecycle, runtime_start, monkeypatch, outcome):
+    child = Mock(pid=os.getpid(), returncode=7 if outcome == "child_exited" else None)
+    child.poll.return_value = child.returncode
+    monkeypatch.setattr(runtime_start.process, "spawn", Mock(return_value=child))
+    probe = runtime_start.ready if outcome == "ready" else lambda status, *_: status
+    monkeypatch.setattr(runtime_start.startup, "probe", probe)
+    status = runtime_start.ensure(timeout=0.3 if outcome == "api_not_answering" else 2)
+    events = lifecycle.events
+    assert [event["event"] for event in events[:2]] == [
         "api.autostart.spawn_attempt", "api.autostart.spawned",
     ]
-    result = lifecycle.events[-1]
+    result = events[-1]
     assert result["event"] == ("api.autostart.ready" if outcome == "ready" else "api.autostart.failed")
-    assert result["target_pid"] == 12345
-    if outcome != "ready":
-        assert result["reason"] == outcome
+    assert result["target_pid"] == child.pid == status.pid
+    if outcome == "ready":
+        assert status.ok and status.started
+    else:
+        assert not status.ok and not status.started
+        assert result["reason"] == status.reason == outcome
     if outcome == "child_exited":
         assert result["returncode"] == 7
 
 
-def test_spawn_failure_does_not_log_exception_message(lifecycle, autostart, monkeypatch):
-    monkeypatch.setattr(autostart.subprocess, "Popen", Mock(side_effect=OSError(13, "private-canary")))
-    autostart._ensure_api_running_locked("test-version")
-    assert lifecycle.events[-1] == {
-        "event": "api.autostart.failed", "port": autostart._DEFAULT_PORT,
-        "reason": "spawn_error", "exception_type": "PermissionError",
-    }
+def test_spawn_failure_does_not_log_exception_message(lifecycle, runtime_start, monkeypatch):
+    spawn = Mock(side_effect=OSError(13, "private-canary"))
+    monkeypatch.setattr(runtime_start.process, "spawn", spawn)
+    status = runtime_start.ensure(timeout=2)
+    assert not status.ok and status.reason == "spawn_error"
+    failure = lifecycle.events[-1]
+    assert failure["event"] == "api.autostart.failed"
+    assert failure["port"] == runtime_start.port
+    assert failure["reason"] == "spawn_error"
+    assert failure["exception_type"] == "PermissionError"
     assert "private-canary" not in repr(lifecycle.events)
+    assert "private-canary" not in status.message
 
 
-def test_spawn_state_write_failure_remains_visible_to_caller(lifecycle, autostart, monkeypatch):
-    process = Mock(pid=12345)
-    error = PermissionError("private-canary")
-    monkeypatch.setattr(autostart.subprocess, "Popen", Mock(return_value=process))
-    monkeypatch.setattr(autostart, "_write_pid_file", Mock(side_effect=error))
-    with pytest.raises(PermissionError) as caught:
-        autostart._ensure_api_running_locked("test-version")
-    assert caught.value is error
-    assert lifecycle.events[-1] == {
-        "event": "api.autostart.failed", "target_pid": 12345, "port": autostart._DEFAULT_PORT,
-        "reason": "runtime_state_write_error", "exception_type": "PermissionError",
-    }
+def test_source_confirmation_failure_remains_visible_to_caller(lifecycle, runtime_start, monkeypatch):
+    from aiteam.runtime import registry
+    from aiteam.storage import local_service
+
+    child = Mock(pid=12345)
+    child.poll.return_value = None
+    monkeypatch.setattr(runtime_start.process, "spawn", Mock(return_value=child))
+    monkeypatch.setattr(local_service, "service_owner", lambda db: child.pid)
+    monkeypatch.setattr(runtime_start.startup, "probe", lambda status, *_: status.model_copy(update={
+        "state": "running",
+    }))
+    monkeypatch.setattr(registry, "save", Mock(side_effect=PermissionError("private-canary")))
+    status = runtime_start.ensure(timeout=2)
+    assert not status.ok and not status.started
+    assert status.reason == "runtime_state_write_error"
+    assert all(event["event"] != "api.autostart.ready" for event in lifecycle.events)
     assert "private-canary" not in repr(lifecycle.events)
-    process.terminate.assert_not_called()
+    child.terminate.assert_not_called()
 
 
-class _PinnedProcess:
-    """psutil.Process stand-in: signals go through the handle, never a bare PID."""
+@pytest.mark.parametrize(("kill", "method", "signum"), [
+    pytest.param(False, "terminate", signal.SIGTERM, id="terminate"),
+    pytest.param(True, "kill", getattr(signal, "SIGKILL", signal.SIGTERM), id="kill"),
+])
+def test_internal_signals_are_logged_before_delivery(lifecycle, monkeypatch, kill, method, signum):
+    from aiteam.runtime import termination
 
-    def __init__(self, lifecycle, pid, *, ignores_sigterm):
-        self.pid, self.lifecycle, self.ignores_sigterm = pid, lifecycle, ignores_sigterm
-        self.sent, self.alive = [], True
-
-    def _deliver(self, signum):
-        event = self.lifecycle.events[-1]
-        assert event["event"] == "api.termination.requested"
-        assert event["target_pid"] == self.pid
-        assert event["signal_number"] == int(signum)
-        self.sent.append(signum)
-        if signum == signal.SIGKILL or not self.ignores_sigterm:
-            self.alive = False
-
-    def terminate(self):
-        self._deliver(signal.SIGTERM)
-
-    def kill(self):
-        self._deliver(signal.SIGKILL)
-
-    def is_running(self):
-        return self.alive
-
-    def status(self):
-        return psutil.STATUS_RUNNING
-
-    def ppid(self):
-        return 1
-
-    def children(self):
-        return []
-
-    def uids(self):
-        return SimpleNamespace(real=os.getuid() if hasattr(os, "getuid") else 0)
-
-    def cmdline(self):
-        return [sys.executable, "-m", "uvicorn", "aiteam.api.app:create_app"]
-
-
-def _pin(monkeypatch, autostart, process):
-    def lookup(pid):
-        if pid != process.pid:
-            raise psutil.NoSuchProcess(pid)
-        return process
-
-    monkeypatch.setattr(autostart.psutil, "Process", lookup)
-
-
-def test_internal_signals_are_logged_before_delivery(lifecycle, autostart, monkeypatch):
-    monkeypatch.setattr(autostart, "sys", SimpleNamespace(platform="darwin"))
-    monkeypatch.setattr(autostart, "_pid_is_aiteam_api", Mock(return_value=True))
-    monkeypatch.setattr(autostart, "_listener_pids", Mock(return_value={12345}))
-    process = _PinnedProcess(lifecycle, 12345, ignores_sigterm=True)
-    _pin(monkeypatch, autostart, process)
-    autostart._kill_port_occupant(43123)
-    assert process.sent == [signal.SIGTERM, signal.SIGKILL]
-    termination = [event for event in lifecycle.events if event["event"] == "api.termination.requested"]
-    assert [event["reason"] for event in termination] == [
-        "stale_port_occupant", "stale_port_occupant_escalation",
-    ]
-    assert all("pid" not in event and "ppid" not in event for event in termination)
-
-
-@pytest.mark.parametrize("platform", ["darwin", "win32"])
-@pytest.mark.parametrize("verified", [False, True])
-def test_port_termination_keeps_identity_guard(lifecycle, autostart, monkeypatch, platform, verified):
-    monkeypatch.setattr(autostart, "sys", SimpleNamespace(platform=platform))
-    if platform == "win32":
-        output = "TCP 127.0.0.1:43123 0.0.0.0:0 LISTENING 12345"
-        monkeypatch.setattr(autostart.subprocess, "check_output", Mock(return_value=output))
-    else:
-        monkeypatch.setattr(autostart, "_listener_pids", Mock(return_value={12345}))
-    monkeypatch.setattr(autostart, "_pid_is_aiteam_api", Mock(return_value=verified))
-    process = _PinnedProcess(lifecycle, 12345, ignores_sigterm=False)
-    _pin(monkeypatch, autostart, process)
-    kill = Mock()
-    taskkill = Mock(return_value=0)
-    monkeypatch.setattr(autostart.os, "kill", kill)
-    monkeypatch.setattr(autostart.subprocess, "call", taskkill)
-    autostart._kill_port_occupant(43123)
-    event = lifecycle.events[-1]
-    assert event["target_pid"] == 12345
-    assert event["event"] == ("api.termination.requested" if verified else "api.termination.skipped")
-    kill.assert_not_called()
-    if not verified:
-        taskkill.assert_not_called()
-        assert process.sent == []
-    elif platform == "win32":
-        assert event["signal"] == "TerminateProcess"
-        taskkill.assert_called_once()
-    else:
-        assert event["signal"] == "SIGTERM"
-        assert process.sent == [signal.SIGTERM]
-
-
-def test_cleanup_does_not_terminate_shared_api(lifecycle, autostart):
+    monkeypatch.setattr(termination, "_record_event", lifecycle.module.record_lifecycle_event)
     process = Mock(pid=12345)
-    process.poll.return_value = None
-    autostart._api_process = process
-    autostart._cleanup_api()
-    process.terminate.assert_not_called()
-    process.kill.assert_not_called()
-    assert lifecycle.events[-1] == {
-        "event": "api.autostart.retained", "target_pid": 12345, "reason": "mcp_exit_shared_api_retained",
-    }
+
+    def check_recorded_event():
+        assert lifecycle.events == [{
+            "event": "api.termination.requested", "target_pid": process.pid, "port": 43123,
+            "reason": "explicit_restart", "signal": signum.name, "signal_number": int(signum),
+        }]
+
+    getattr(process, method).side_effect = check_recorded_event
+    termination.signal_api_process(process, kill=kill, reason="explicit_restart", port=43123)
+    assert process.method_calls == [(method, (), {})]
 
 
-def test_manual_url_is_not_logged(lifecycle, autostart, monkeypatch):
+def test_manual_url_is_not_logged(lifecycle, monkeypatch):
+    autostart = load_module("autostart_under_test", SOURCE / "mcp/_autostart.py")
     monkeypatch.setenv("AITEAM_API_URL", "https://private-canary:secret@example.test/?token=value")
-    autostart._ensure_api_running()
+    assert autostart._ensure_api_running().reason == "manual_api_url"
     assert lifecycle.events == [
         {"event": "api.autostart.begin"},
         {"event": "api.autostart.skipped", "reason": "manual_api_url"},
     ]
-    autostart._is_api_healthy_on_port.assert_not_called()
 
 
-def test_writer_failure_does_not_prevent_autostart(lifecycle, autostart, monkeypatch):
+def test_writer_failure_does_not_prevent_autostart(lifecycle, runtime_start, monkeypatch):
     lifecycle.writer.record_event = Mock(side_effect=OSError("private-canary"))
-    process = Mock(pid=12345)
-    monkeypatch.setattr(autostart.subprocess, "Popen", Mock(return_value=process))
-    autostart._is_api_healthy_on_port.return_value = True
-    autostart._ensure_api_running_locked("test-version")
-    assert autostart._api_process is process
-    assert Path(autostart._PID_FILE).read_text() == "12345"
+    child = Mock(pid=os.getpid())
+    child.poll.return_value = None
+    monkeypatch.setattr(runtime_start.process, "spawn", Mock(return_value=child))
+    monkeypatch.setattr(runtime_start.startup, "probe", runtime_start.ready)
+    status = runtime_start.ensure(timeout=2)
+    assert status.ok and status.started and status.pid == child.pid

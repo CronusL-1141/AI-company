@@ -7,6 +7,7 @@ when read back through a request the boundary lets in.
 from __future__ import annotations
 
 import asyncio
+from urllib.parse import quote
 
 import pytest
 from starlette.websockets import WebSocketDisconnect
@@ -29,6 +30,25 @@ def _project_names(client) -> list[str]:
 def _create(client, name: str, **headers: str):
     return client.post("/api/projects", json={"name": name, "root_path": f"/tmp/{name}"},
                        headers={**LOCAL, **headers})
+
+
+def test_client_of_the_previous_database_cannot_write_to_a_reused_port(integration_client, tmp_path):
+    headers = {"X-Aiteam-Database": quote(str(tmp_path / "原来.db"), safe="")}
+    refused = _create(integration_client, "misdirected", **headers)
+    assert refused.status_code == 421, refused.text
+    assert refused.json()["code"] == "db_mismatch"
+    assert "misdirected" not in _project_names(integration_client)
+
+
+def test_health_describes_the_running_installation_and_its_database(integration_client):
+    health = integration_client.get("/api/health", headers=LOCAL).json()
+    assert health["pid"] > 0
+    assert health["provider"]["code_root"] and health["provider"]["python"]
+    assert health["manager"] in {"external", "foreground", "on_demand", "center", "resident"}
+    if health["db_path"]:
+        headers = {"X-Aiteam-Database": quote(health["db_path"], safe="")}
+        assert _create(integration_client, "same-db", **headers).status_code == 201
+        assert "same-db" in _project_names(integration_client)
 
 
 @pytest.mark.parametrize("host", [

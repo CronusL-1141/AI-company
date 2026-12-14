@@ -161,6 +161,19 @@ def test_health_declares_the_window(served):
     assert answer["contract"] == {"current": API_CONTRACT, "oldest_client": contract.OLDEST_CLIENT_CONTRACT}
 
 
+@pytest.mark.parametrize("path", ["/api/tasks", "/mcp", "/mcp/"])
+def test_the_listener_refuses_incompatible_clients_before_mcp_or_business_routes(served, path):
+    client, ledger, bus = served
+    health = _get(client, "/api/health").json()
+    response = _get(client, path, {CONTRACT_HEADER: "0"})
+    assert response.status_code == 426
+    refusal_body = response.json()
+    assert refusal_body["provider"] == health["provider"] and health["provider"]["code_root"]
+    assert refusal_body["service_version"] == health["version"]
+    assert refusal_body["error"] == "contract_mismatch" and refusal_body["update"] == "client"
+    assert _counted(ledger, bus)["0 refused|hook-or-mcp"] == 1
+
+
 def test_health_answers_what_it_declares_to_the_interface_check(served):
     """The declared answer (I44) is not enforced on the route: this holds the route to it."""
     client, _, _ = served

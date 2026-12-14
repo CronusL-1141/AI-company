@@ -13,24 +13,154 @@ import os
 import shlex
 import subprocess
 import sys
+import time
 import urllib.request
+from http.client import HTTPException
 from pathlib import Path
+from urllib.error import HTTPError
 from urllib.parse import quote, urlsplit
+
+_DATABASE_HEADER = "X-Aiteam-Database"
+# A copied helper can run with -I -S. Its wire constants are checked against
+# the installed client in test_mcp_http_headers, without importing a project.
+_CONTRACT_HEADER = "X-AITeam-Contract"
+_CONTRACT = "2"
+
+
+class _IncompatibleError(Exception):
+    """The server answered, so starting another service would not help."""
+
+
+class FixedAddress(urllib.request.HTTPRedirectHandler):
+    """Probe the listener that will actually receive the MCP connection."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
 
 
 def connection_headers() -> dict[str, str]:
     return {"X-Aiteam-Project-Dir": quote(os.getcwd(), safe="/:.-_\\")}
 
 
-def _ready(url: str) -> bool:
-    try:
-        handlers = [urllib.request.ProxyHandler({})]
-        opener = urllib.request.build_opener(*handlers)
-        with opener.open(url.rstrip("/") + "/api/mcp/http-readiness", timeout=2) as response:
-            readiness = json.load(response)
-        return readiness.get("status") == "ok" and readiness.get("project_context") == "connection-cwd-v1"
-    except (OSError, ValueError):
+def supports_project_context(readiness: object) -> bool:
+    return (isinstance(readiness, dict) and readiness.get("status") == "ok"
+            and readiness.get("transport") == "streamable-http"
+            and readiness.get("project_context") == "connection-cwd-v1")
+
+
+def _source_root() -> Path | None:
+    entry = Path(__file__).resolve()
+    if entry.parts[-4:] == ("src", "aiteam", "mcp", "http_headers.py"):
+        return entry.parents[2]
+    return None
+
+
+def _selected_db_path() -> Path | None:
+    if override := os.environ.get("AITEAM_DB_PATH"):
+        return Path(override).expanduser()
+    if __name__ == "__main__" and _source_root() is None:
+        # A copied helper without a runtime script cannot infer its installation.
+        return None
+    from aiteam.database_path import default_db_path
+
+    return default_db_path()
+
+
+def _same_database(expected: Path, actual: str) -> bool:
+    candidate = Path(actual)
+    if not candidate.is_absolute():
         return False
+    return (expected.resolve() == candidate.resolve()
+            or (expected.exists() and candidate.exists() and expected.samefile(candidate)))
+
+
+def _ready(url: str, deadline: float) -> str:
+    """Return the listener's database spelling after a read-only verification."""
+    try:
+        expected = _selected_db_path()
+        if expected is None:
+            print("无法确定 HTTP MCP 应连接的数据库，请设置 AITEAM_DB_PATH。", file=sys.stderr)
+            return ""
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), FixedAddress())
+
+        def read(path: str, database: str = ""):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError
+            request = urllib.request.Request(url + path)
+            request.add_unredirected_header(_CONTRACT_HEADER, _CONTRACT)
+            if database:
+                request.add_unredirected_header(_DATABASE_HEADER, quote(database, safe=""))
+            with opener.open(request, timeout=min(2, remaining)) as response:
+                return json.loads(response.read(64 * 1024))
+
+        health = read("/api/health")
+        actual = health.get("db_path") if isinstance(health, dict) and health.get("status") == "ok" else None
+        if not isinstance(actual, str) or not _same_database(expected, actual):
+            print(f"HTTP MCP 数据库核验失败，当前指定的是 {expected.resolve()}。", file=sys.stderr)
+            return ""
+        return actual if supports_project_context(read("/api/mcp/http-readiness", actual)) else ""
+    except HTTPError as exc:
+        with exc:
+            if exc.code == 426:
+                try:
+                    answer = json.loads(exc.read(64 * 1024))
+                except (ValueError, OSError, HTTPException):
+                    answer = None
+                hint = answer.get("detail") if isinstance(answer, dict) else None
+                if not isinstance(hint, str) or not hint.strip():
+                    hint = "本机服务拒绝了当前接口，请检查客户端和服务安装。"
+                raise _IncompatibleError(hint) from exc
+        return ""
+    except (ImportError, OSError, ValueError, RuntimeError, HTTPException):
+        return ""
+
+
+def mcp_installation_error(interpreter: str | Path, cwd: Path, env: dict[str, str], *, timeout: float = 15) -> str:
+    """Check HTTP MCP support in the selected interpreter before launching the service."""
+    command = [str(interpreter), "-c", "from aiteam.mcp.server import mcp; "
+               "mcp.http_app(transport='streamable-http', path='/')"]
+    try:
+        probe = subprocess.run(command, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+                               capture_output=True, text=True, timeout=timeout)
+        if not probe.returncode:
+            return ""
+        detail = f"退出码 {probe.returncode}"
+    except subprocess.TimeoutExpired:
+        detail = "超时"
+    except OSError as error:
+        detail = str(error)
+    return (f"HTTP MCP 依赖/配置预检失败（{detail}），未启动 API。"
+            "请检查所选系统 Python 的项目依赖和 FastMCP 环境配置。")
+
+
+def _ensure_runtime(script: Path, directory: Path, url: str, deadline: float) -> str:
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        print("OS runtime 启动预算已耗尽。", file=sys.stderr)
+        return ""
+    command = [sys.executable, str(script), "ensure", "--api-url", url, "--runtime-dir", str(directory),
+               "--timeout", str(remaining)]
+    try:
+        result = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                                timeout=remaining)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        print(f"OS runtime 启动失败（{type(error).__name__}），请检查服务或运行 aiteam service restart。",
+              file=sys.stderr)
+        return ""
+    if result.stderr:
+        print(result.stderr.strip(), file=sys.stderr)
+    if result.returncode:
+        return ""
+    try:
+        payload = json.loads(result.stdout)
+        actual = payload["db_path"]
+        if isinstance(actual, str) and Path(actual).is_absolute():
+            return actual
+    except (ValueError, TypeError, KeyError):
+        pass
+    print("OS runtime 未返回已核验的数据库，请更新 Codex 安装配置。", file=sys.stderr)
+    return ""
 
 
 def main() -> int:
@@ -38,43 +168,55 @@ def main() -> int:
     parser.add_argument("--api-url", required=True, help="Already running local AI Team OS API base URL")
     parser.add_argument("--runtime-script", type=Path, help="Explicit opt-in to on-demand runtime startup")
     parser.add_argument("--runtime-dir", type=Path)
+    parser.add_argument("--timeout", type=float, default=40, help="Total connection budget in seconds")
     # A running Codex parent can retain its original MCP command and pass it to
     # newly spawned children after files on disk have been upgraded. Accept the
     # retired experimental argument as a no-op; never start a proxy or pass it on.
     parser.add_argument("--proxy-state-dir", help=argparse.SUPPRESS)
     args = parser.parse_args()
-    parsed = urlsplit(args.api_url)
-    if (parsed.scheme != "http" or parsed.hostname not in {"localhost", "127.0.0.1", "::1"}
-            or parsed.username or parsed.password or parsed.query or parsed.fragment or parsed.path not in {"", "/"}):
+    try:
+        parsed = urlsplit(args.api_url)
+        valid = (parsed.scheme == "http" and parsed.hostname in {"localhost", "127.0.0.1", "::1"}
+                 and parsed.username is None and parsed.password is None and not parsed.query
+                 and not parsed.fragment and parsed.path in {"", "/"} and parsed.port != 0)
+    except ValueError:
+        valid = False
+    if not valid:
         print("AI Team OS HTTP MCP requires a local HTTP API base URL.", file=sys.stderr)
         return 1
-    api_ready = _ready(args.api_url)
-    if args.runtime_script and not api_ready:
-        if not args.runtime_script.is_absolute() or not args.runtime_script.is_file() or not args.runtime_dir:
-            print("OS runtime 安装路径失效或缺少 runtime-dir，请修复 Codex 安装配置。", file=sys.stderr)
+    if not 0 < args.timeout <= 60:
+        print("timeout 必须大于 0 秒且不超过 60 秒。", file=sys.stderr)
+        return 1
+    deadline = time.monotonic() + args.timeout
+    url = args.api_url.rstrip("/")
+    script = args.runtime_script
+    if script and script.is_absolute() and script.is_file() and args.runtime_dir is not None:
+        database = _ensure_runtime(script, args.runtime_dir, url, deadline)
+        if not database:
             return 1
-        command = [sys.executable, str(args.runtime_script), "ensure", "--api-url", args.api_url,
-                   "--runtime-dir", str(args.runtime_dir)]
+    else:
         try:
-            result = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=40)
-        except (OSError, subprocess.TimeoutExpired) as error:
-            print(f"OS runtime 启动失败: {type(error).__name__}", file=sys.stderr)
+            database = _ready(url, deadline)
+        except _IncompatibleError as exc:
+            print(str(exc), file=sys.stderr)
             return 1
-        if result.stderr:
-            print(result.stderr.strip(), file=sys.stderr)
-        if result.returncode:
-            return 1
-        api_ready = _ready(args.api_url)
-    if not api_ready:
+    if not database:
+        if script:
+            print("OS runtime 安装路径失效或缺少 runtime-dir，请修复 Codex 安装配置。", file=sys.stderr)
         command = shlex.join([
-            sys.executable, "scripts/codex_adapter.py", "start", "--api-url", args.api_url,
+            sys.executable, "scripts/codex_adapter.py", "start", "--api-url", url,
         ])
         print("AI Team OS HTTP API is not ready or lacks project-context support. "
               f"From the AI Team OS repository, start the service before reconnecting:\n{command}", file=sys.stderr)
         return 1
-    print(json.dumps(connection_headers(), ensure_ascii=True))
+    headers = connection_headers()
+    headers[_CONTRACT_HEADER] = _CONTRACT
+    headers[_DATABASE_HEADER] = quote(database, safe="")
+    print(json.dumps(headers, ensure_ascii=True))
     return 0
 
 
 if __name__ == "__main__":
+    if source := _source_root():
+        sys.path.insert(0, str(source))
     raise SystemExit(main())

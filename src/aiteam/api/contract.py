@@ -40,7 +40,7 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 import aiteam
 from aiteam.api.request_ledger import RequestLedger, classify_source, request_ledger
 from aiteam.paths import API_CONTRACT, CONTRACT_HEADER, CONTRACT_NEEDS_HEADER, CONTRACT_REFUSED_STATUS
-from aiteam.types import ContractMismatch, ContractMismatchReason, ContractWindow
+from aiteam.types import ContractMismatch, ContractMismatchReason, ContractWindow, RuntimeSource
 
 logger = logging.getLogger(__name__)
 
@@ -75,7 +75,8 @@ def _generation(value: str) -> int | None:
 
 
 def refusal(declared: str | None, needs: str | None,
-            window: ContractWindow = CONTRACT_WINDOW) -> ContractMismatch | None:
+            window: ContractWindow = CONTRACT_WINDOW, *, service_version: str | None = None,
+            provider: RuntimeSource | None = None) -> ContractMismatch | None:
     """Why a request declaring *declared* and *needs* (header values, None when absent)
     is refused by a service of *window*; None when it is served.
 
@@ -85,23 +86,24 @@ def refusal(declared: str | None, needs: str | None,
     """
     client = None if declared is None else _generation(declared)
     wanted = client if needs is None else _generation(needs)
+    version = service_version or aiteam.__version__
     if (declared is not None and client is None) or (needs is not None and wanted is None):
         reason, update = ContractMismatchReason.UNREADABLE, "client"
         detail = (f"本会话声明的接口代号读不懂（{_quoted(declared)}，要求 {_quoted(needs)}），"
-                  f"本机服务（{aiteam.__version__}）接受第 {window.oldest_client} 到 {window.current} 代的客户端。"
+                  f"本机服务（{version}）接受第 {window.oldest_client} 到 {window.current} 代的客户端。"
                   f"{_UPDATE_CLIENT}{_LEFT_ALONE}")
     elif client is not None and client < window.oldest_client:
         reason, update = ContractMismatchReason.CLIENT_TOO_OLD, "client"
-        detail = (f"本会话的安装过旧：它的接口是第 {client} 代，本机服务（{aiteam.__version__}）"
+        detail = (f"本会话的安装过旧：它的接口是第 {client} 代，本机服务（{version}）"
                   f"只接受第 {window.oldest_client} 到 {window.current} 代的客户端。{_UPDATE_CLIENT}{_LEFT_ALONE}")
     elif wanted is not None and wanted > window.current:
         reason, update = ContractMismatchReason.SERVICE_TOO_OLD, "service"
-        detail = (f"本机服务（{aiteam.__version__}）的接口是第 {window.current} 代，本会话的安装需要第 {wanted} 代"
+        detail = (f"本机服务（{version}）的接口是第 {window.current} 代，本会话的安装需要第 {wanted} 代"
                   f"或更新的服务。请更新提供本机服务的那份安装，或改由较新的安装提供服务。{_LEFT_ALONE}")
     else:
         return None
     return ContractMismatch(reason=reason, update=update, detail=detail, declared=_cut(declared),
-                            needs=_cut(needs), service_version=aiteam.__version__, contract=window)
+                            needs=_cut(needs), service_version=version, contract=window, provider=provider)
 
 
 def _cut(value: str | None) -> str | None:
@@ -124,7 +126,7 @@ def _tally_name(declared: str | None, refused: ContractMismatch | None, source: 
 
 
 class ContractMiddleware:
-    """Refuses, before anything else runs for it, an /api/ request whose declared
+    """Refuses, before anything else runs for it, an API or HTTP MCP request whose declared
     contract this service does not serve; counts every declaration in the request ledger.
 
     A refusal is logged once per kind of declaration in this process (up to
@@ -138,12 +140,15 @@ class ContractMiddleware:
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         path = scope.get("path", "")
-        if scope["type"] != "http" or not path.startswith("/api/"):
+        if scope["type"] != "http" or not (path.startswith(("/api/", "/mcp/")) or path == "/mcp"):
             await self.app(scope, receive, send)
             return
         headers = Headers(scope=scope)
         declared, needs = headers.get(CONTRACT_HEADER), headers.get(CONTRACT_NEEDS_HEADER)
-        refused = None if path in CONTROL_PLANE_PATHS else refusal(declared, needs)
+        state = getattr(scope.get("app"), "state", None)
+        refused = None if path in CONTROL_PLANE_PATHS else refusal(
+            declared, needs, provider=getattr(state, "runtime_provider", None),
+        )
         self._ledger.note_contract(
             _tally_name(declared, refused, classify_source(headers, headers.get("user-agent", ""))))
         if refused is None:

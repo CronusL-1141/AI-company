@@ -21,6 +21,15 @@ FILES = (
     "src/aiteam/session_env.py",
     "src/aiteam/api/app.py",
     "src/aiteam/mcp/_autostart.py",
+    "src/aiteam/runtime/center.py",
+    "src/aiteam/runtime/identity.py",
+    "src/aiteam/runtime/foreground.py",
+    "src/aiteam/runtime/provider.py",
+    "src/aiteam/runtime/process.py",
+    "src/aiteam/runtime/restart.py",
+    "src/aiteam/runtime/restart_worker.py",
+    "scripts/install_center_launchd.py",
+    "scripts/codex_runtime.py",
     "src/aiteam/services/external_exec_guard.py",
     "src/aiteam/cli/commands/up_cmd.py",
     "plugin/hooks/session_bootstrap.py",
@@ -91,7 +100,7 @@ def test_missing_required_name_fails(tmp_path, name):
 def test_second_unlaunched_command_in_a_registered_scope_fails(tmp_path):
     """A registration covers one string: a second one beside it may not borrow it."""
     tree = _tree(tmp_path)
-    _append(tree / "src/aiteam/mcp/_autostart.py",
+    _append(tree / "src/aiteam/runtime/identity.py",
             '\n_LEAK_CMD = ["python", "-m", "uvicorn", "aiteam.api.app:create_app"]\n')
 
     result = _check(tree)
@@ -114,17 +123,46 @@ def test_launch_without_scrubbed_env_fails(tmp_path):
 
 def test_guard_identity_registration_does_not_exempt_api_launch(tmp_path):
     tree = _tree(tmp_path)
-    guard = tree / "src/aiteam/services/external_exec_guard.py"
+    guard = tree / "src/aiteam/runtime/identity.py"
     source = guard.read_text(encoding="utf-8")
-    anchor = '    app = "aiteam.api.app:create_app"\n'
+    anchor = 'API_APP = "aiteam.api.app:create_app"\n'
     assert source.count(anchor) == 1
     guard.write_text(source.replace(anchor, anchor +
-                     '    subprocess.Popen(["python", "-m", "uvicorn", app])\n'), encoding="utf-8")
+                     'subprocess.Popen(["python", "-m", "uvicorn", API_APP])\n'), encoding="utf-8")
 
     result = _check(tree)
 
     assert result.returncode == 1
     assert "没有带 env=scrub_session_env" in result.stdout, result.stdout
+
+
+@pytest.mark.parametrize("module", ["serve", "restart_worker"])
+def test_new_module_launch_without_clean_environment_fails(tmp_path, module):
+    tree = _tree(tmp_path)
+    _append(tree / "src/aiteam/mcp/_autostart.py",
+            f'\nsubprocess.Popen(["python", "-m", "aiteam.runtime.{module}"])\n')
+    result = _check(tree)
+    assert result.returncode == 1
+    assert "没有带 env=scrub_session_env" in result.stdout, result.stdout
+
+
+@pytest.mark.parametrize(("file", "safe", "leak"), [
+    ("process", "env = scrub_session_env()", "env = dict(os.environ)"),
+    ("process", "env=environment,", "env=os.environ,"),
+    ("process", "os.execve(args[0], args, clean)", "os.execve(args[0], args, env)"),
+    ("foreground", "    scrub_process_env()", "    pass"),
+    ("restart_worker", "env=env,", "env=os.environ,"),
+])
+def test_runtime_launch_paths_always_scrub_before_handoff(tmp_path, file, safe, leak):
+    tree = _tree(tmp_path)
+    target = tree / f"src/aiteam/runtime/{file}.py"
+    source = target.read_text(encoding="utf-8")
+    assert source.count(safe) == 1
+    target.write_text(source.replace(safe, leak), encoding="utf-8")
+    result = _check(tree)
+    assert result.returncode == 1
+    assert f"runtime/{file}.py" in result.stdout, result.stdout
+    assert "scrub_" in result.stdout, result.stdout
 
 
 @pytest.mark.parametrize("line", [

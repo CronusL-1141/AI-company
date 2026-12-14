@@ -44,6 +44,7 @@ import json
 import shlex
 import sqlite3
 import subprocess
+import sys
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -58,18 +59,28 @@ if TYPE_CHECKING:
 
 
 def _db_path(given: str | None) -> Path:
-    if given:
-        return Path(given).expanduser()
-    from aiteam.storage.connection import default_db_path
+    from aiteam.database_path import default_db_path, resolve_database
 
-    return default_db_path()
+    return resolve_database(Path(given) if given else default_db_path())
+
+
+def _checked_db_path(given: str | None) -> Path:
+    from aiteam.storage.schema_generation import refuse_newer
+
+    db = _db_path(given)
+    refuse_newer(db)
+    return db
 
 
 def _connect(path: Path, *, readonly: bool = True) -> sqlite3.Connection:
-    uri = f"file:{path}?mode=ro" if readonly else f"file:{path}"
+    uri = _readonly_uri(path) if readonly else path.absolute().as_uri()
     con = sqlite3.connect(uri, uri=True, timeout=30)
     con.row_factory = sqlite3.Row
     return con
+
+
+def _readonly_uri(path: Path) -> str:
+    return f"{path.absolute().as_uri()}?mode=ro"
 
 
 def _node_status(db: Path) -> NodeStatus:
@@ -79,7 +90,7 @@ def _node_status(db: Path) -> NodeStatus:
 
     from aiteam.sync.node import load_node_status, node_file, registered_node
 
-    engine = create_engine(f"sqlite:///file:{db}?mode=ro&uri=true")
+    engine = create_engine(f"sqlite:///{_readonly_uri(db)}&uri=true")
     try:
         with engine.connect() as conn:
             registration = registered_node(conn)
@@ -119,7 +130,12 @@ def enable(args: argparse.Namespace) -> int:
         print(f"数据库 {db} 不存在：先在本机装好 OS 并启动过一次")
         return 2
     target = node_file(db)
-    existing = _node_status(db) if target.exists() else None
+    has_identity = target.exists()
+    if has_identity or role is NodeRole.CENTER:
+        from aiteam.storage.schema_generation import refuse_newer
+
+        refuse_newer(db)
+    existing = _node_status(db) if has_identity else None
     center_url = args.center_url or (DEFAULT_CENTER_URL if role is NodeRole.EDGE else "")
     plan: list[str] = []
     if existing is not None and existing.identity is not None and existing.channel:
@@ -160,7 +176,7 @@ def leave(args: argparse.Namespace) -> int:
     """
     from aiteam.sync.node import forget_registration, node_file
 
-    db = _db_path(args.db)
+    db = _checked_db_path(args.db)
     node = _node_status(db)
     target = node_file(db)
     print(f"本机现为 {node.mode}（{node.role}，来源 {node.node_id or '-'}）。将清掉库里登记的节点"
@@ -169,8 +185,9 @@ def leave(args: argparse.Namespace) -> int:
         print("（预演：加 --apply 执行；先停掉本机 API）")
         return 0
     from sqlalchemy import create_engine
+    from sqlalchemy.engine import URL
 
-    engine = create_engine(f"sqlite:///{db}")
+    engine = create_engine(URL.create("sqlite", database=str(db)))
     try:
         with engine.begin() as conn:
             forget_registration(conn)
@@ -189,7 +206,7 @@ def repin(args: argparse.Namespace) -> int:
     ``--rebuild`` also replaces the whole replica with the center's on the next attach
     (the queue is kept and replayed): for a center restored from an old backup.
     """
-    db = _db_path(args.db)
+    db = _checked_db_path(args.db)
     with _connect(db) as con:
         peer = con.execute("SELECT center_node_id, cursor FROM sync_peers WHERE peer = 'center'").fetchone()
     if peer is None:
@@ -213,7 +230,7 @@ def status(args: argparse.Namespace) -> int:
     from aiteam.sync import ledger
     from aiteam.sync.worker import open_engine
 
-    db = _db_path(args.db)
+    db = _checked_db_path(args.db)
     node = _node_status(db)
     report: dict[str, object] = {"role": node.role.value, "mode": node.mode.value, "node_id": node.node_id,
                                  "refusal": node.refusal}
@@ -249,7 +266,7 @@ def orphans(args: argparse.Namespace) -> int:
     from aiteam.sync.worker import open_engine
     from aiteam.types import SyncChange
 
-    db = _db_path(args.db)
+    db = _checked_db_path(args.db)
     with _connect(db) as con:
         found = _orphans(con)
     print(json.dumps(found, ensure_ascii=False, indent=2))
@@ -289,7 +306,7 @@ def check_baseline(args: argparse.Namespace) -> int:
     """Two databases fit to start a sync from: same clock convention and schema."""
     problems = []
     facts = []
-    for path in (Path(args.db_a), Path(args.db_b)):
+    for path in (_checked_db_path(args.db_a), _checked_db_path(args.db_b)):
         with _connect(path) as con:
             version = con.execute("PRAGMA user_version").fetchone()[0]
             counts = {table: con.execute(f'SELECT count(*) FROM "{table}"').fetchone()[0]
@@ -369,7 +386,7 @@ def _differences(db_a: Path, db_b: Path, tables: frozenset[str],
     from sqlalchemy import create_engine
 
     def dump(path: Path) -> dict[str, dict[str, dict]]:
-        engine = create_engine(f"sqlite:///file:{path}?mode=ro&uri=true")
+        engine = create_engine(f"sqlite:///{_readonly_uri(path)}&uri=true")
         try:
             with engine.connect() as conn:
                 read = images(conn)
@@ -391,11 +408,12 @@ def _differences(db_a: Path, db_b: Path, tables: frozenset[str],
 
 
 def compare(args: argparse.Namespace) -> int:
+    db_a, db_b = _checked_db_path(args.db_a), _checked_db_path(args.db_b)
     if args.session:
-        differences = session_face_differences(Path(args.db_a), Path(args.db_b), args.session)
+        differences = session_face_differences(db_a, db_b, args.session)
         what = f"{args.session} 的会话面（第一个库是边缘的）"
     else:
-        differences = shared_face_differences(Path(args.db_a), Path(args.db_b))
+        differences = shared_face_differences(db_a, db_b)
         what = "共享面"
     for line in differences:
         print(line)
@@ -414,18 +432,19 @@ def resend_session(args: argparse.Namespace) -> int:
     """
     import httpx
     from sqlalchemy import create_engine
+    from sqlalchemy.engine import URL
 
     from aiteam.sync import upload
     from aiteam.sync.changelog import latest_seq
     from aiteam.sync.tables import SESSION_TABLES
     from aiteam.types import SyncChange, SyncHello
 
-    db = _db_path(args.db)
+    db = _checked_db_path(args.db)
     node = _node_status(db)
     if node.role is not NodeRole.EDGE or node.identity is None or not node.channel:
         print("只有边缘节点需要重传会话面")
         return 2
-    engine = create_engine(f"sqlite:///{db}")
+    engine = create_engine(URL.create("sqlite", database=str(db)))
     try:
         with httpx.Client(base_url=node.identity.center_url, trust_env=False, timeout=60) as client, \
                 engine.connect() as conn:
@@ -620,4 +639,14 @@ def main(argv: list[str] | None = None) -> int:
     sub.set_defaults(run=update_center)
 
     args = parser.parse_args(argv)
-    return int(args.run(args))
+    if args.run is update_center:
+        return update_center(args)
+
+    from aiteam.database_path import AmbiguousDatabasePathError
+    from aiteam.storage.schema_generation import SchemaTooNew
+
+    try:
+        return int(args.run(args))
+    except (SchemaTooNew, AmbiguousDatabasePathError) as exc:
+        print(exc, file=sys.stderr)
+        return 2

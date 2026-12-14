@@ -95,7 +95,7 @@ class _Candidate:
 
 
 def readonly_url(db_path: Path) -> str:
-    return f"sqlite+aiosqlite:///file:{db_path}?mode=ro&uri=true"
+    return f"sqlite+aiosqlite:///{db_path.absolute().as_uri()}?mode=ro&uri=true"
 
 
 def local_day(epoch: int) -> date:
@@ -108,7 +108,8 @@ async def run_backfill(
     progress: Callable[[str], None] | None = None,
 ) -> BackfillReport:
     """Plan (or, with ``apply``, write) the ledger's backfill for the database at ``db_path``."""
-    url = f"sqlite+aiosqlite:///{db_path}" if apply else readonly_url(db_path)
+    url = (f"sqlite+aiosqlite:///{db_path.absolute().as_uri()}?mode=rw&uri=true"
+           if apply else readonly_url(db_path))
     try:
         ledger_present = await _ledger_present(url)
         if apply and not ledger_present:

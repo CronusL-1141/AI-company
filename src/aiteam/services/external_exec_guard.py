@@ -19,9 +19,23 @@ import subprocess
 import sys
 import threading
 import time
+from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
 
 import psutil
+
+if not __package__:
+    # Python -I keeps the script directory off sys.path. Anchor only the
+    # sibling package so its dependencies still use the isolated search path.
+    package_init = Path(__file__).resolve().parents[1] / "__init__.py"
+    spec = spec_from_file_location("aiteam", package_init)
+    if spec is None or spec.loader is None:
+        raise ImportError("cannot load the guardian's aiteam package")
+    package = module_from_spec(spec)
+    sys.modules[spec.name] = package
+    spec.loader.exec_module(package)
+
+from aiteam.runtime.identity import is_api_command, is_api_executable  # noqa: E402
 
 
 class ProcessDiscoveryError(RuntimeError):
@@ -87,27 +101,18 @@ def _trusted_ps() -> str:
 
 
 def _is_api_command(args: list[str]) -> bool:
-    """Pure argv entry-point matching, kept aligned with _autostart; no ports."""
-    app = "aiteam.api.app:create_app"
-    if args[1:3] == ["-m", "uvicorn"]:
-        return app in args[3:]
-    if args[1:4] == ["-m", "aiteam.cli.app", "up"]:
+    """Preserve the API and the compatibility helper before it execs."""
+    if is_api_command(args):
         return True
-    for index in (0, 1):
-        if index >= len(args):
-            continue
-        program = os.path.basename(args[index]).lower().removesuffix(".exe").removesuffix("-script.py")
-        if program == "uvicorn":
-            return app in args[index + 1 :]
-        if program == "aiteam":
-            return args[index + 1 : index + 2] == ["up"]
     # Preserve API cold-start _child before its exec and even before record save.
     # Unknown copies are deliberately protected too, not asserted authenticated.
     if len(args) >= 6 and Path(args[1]).name == "codex_runtime.py" and args[2] == "_child":
         try:
-            launch = json.loads(args[5])
+            # The older helper passes only its file and URL before the argv.
+            # The current helper passes the managed root, folder, URL and deadline.
+            launch = json.loads(args[7] if len(args) == 9 else args[5])
             return (
-                isinstance(launch, list) and all(isinstance(item, str) for item in launch) and _is_api_command(launch)
+                isinstance(launch, list) and all(isinstance(item, str) for item in launch) and is_api_command(launch)
             )
         except (ValueError, RecursionError):
             return True  # Ambiguous runtime launcher is preserved, never killed.
@@ -124,8 +129,7 @@ def _is_api_process(process: psutil.Process) -> bool:
         return False
     # Positive executable evidence prevents `/bin/echo -m uvicorn APP` from
     # becoming an API exemption. Unreadable identity is handled conservatively.
-    executable = Path(process.exe()).name.lower()
-    return executable.startswith("python") or executable in ("uvicorn", "aiteam")
+    return is_api_executable(process.exe())
 
 
 def _tree(root: int) -> dict[int, psutil.Process]:
@@ -372,9 +376,6 @@ class _QueuedWriter:
 async def _save_parent_loss(db_url: str, invocation_id: str, exit_code: int | None, cleanup_verified: bool) -> None:
     # Invoked after parent death and bounded cleanup; failure stays unverified.
     # This is the already-owned local invocation, never the shared API database.
-    # A worktree caller may insert its package path without exporting PYTHONPATH.
-    # Load storage/types beside this guard, never an older installed checkout.
-    sys.path.insert(0, str(Path(__file__).parents[2]))
     from aiteam.storage.engine_pool import engine_pool
     from aiteam.storage.external_exec import ExternalExecRepository
     from aiteam.types import ExternalExecFinish

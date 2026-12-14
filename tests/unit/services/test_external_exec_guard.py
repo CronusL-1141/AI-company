@@ -9,6 +9,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from unittest.mock import Mock
 from uuid import uuid4
 
 import pytest
@@ -27,6 +28,53 @@ def active(pid: int) -> bool:
         .strip()
     )
     return bool(status) and not status.startswith("Z")
+
+
+def test_guard_starts_as_an_isolated_script_using_its_own_installation():
+    from aiteam.services import external_exec_guard as guard
+
+    entry = Path(guard.__file__).resolve()
+    process = subprocess.run(
+        [sys.executable, "-I", str(entry)], capture_output=True, text=True, timeout=10,
+    )
+    assert process.returncode == 2, process.stderr
+    assert "the following arguments are required: --life-fd, --status-fd" in process.stderr
+
+
+@pytest.mark.parametrize(
+    "args, executable, protected",
+    [
+        pytest.param(["python", "-m", "aiteam.runtime.serve", "--fd", "3"], "python3", True, id="serve"),
+        pytest.param(["python", "-m", "uvicorn", "aiteam.api.app:create_app"], "python3", True, id="uvicorn"),
+        pytest.param(["python", "-m", "aiteam", "up"], "python3", True, id="cli-module"),
+        pytest.param(
+            ["python", "/tmp/codex_runtime.py", "_child", "addr", "db",
+             '["python", "-m", "aiteam.runtime.serve"]'],
+            "python3", True, id="pre-exec-helper",
+        ),
+        pytest.param(["echo", "-m", "aiteam.runtime.serve"], "echo", False, id="unrelated-executable"),
+    ],
+)
+def test_signal_tree_preserves_api_entry_points_and_their_children(args, executable, protected, monkeypatch):
+    from aiteam.services import external_exec_guard as guard
+
+    monkeypatch.setattr(guard, "_PROTECTED", {})
+    parent = Mock(pid=901)
+    parent.cmdline.return_value = args
+    parent.exe.return_value = f"/usr/bin/{executable}"
+    parent.create_time.return_value = 100.0
+    parent.ppid.return_value = 1
+    child = Mock(pid=902)
+    child.cmdline.return_value = ["python", "-c", "import time"]
+    child.create_time.return_value = 101.0
+    child.ppid.return_value = parent.pid
+
+    assert guard._signal_tree({901: parent, 902: child}, signal.SIGTERM) is not protected
+    for process in (parent, child):
+        if protected:
+            process.send_signal.assert_not_called()
+        else:
+            process.send_signal.assert_called_once_with(signal.SIGTERM)
 
 
 @pytest.mark.parametrize(

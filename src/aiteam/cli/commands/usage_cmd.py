@@ -92,16 +92,19 @@ def backfill(
 
     退出码：0 完成；1 拒绝执行，数据库未被改动。
     """
-    from aiteam.json_integrity import default_db_path
+    from aiteam.database_path import AmbiguousDatabasePathError, default_db_path, resolve_database
     from aiteam.services.usage_backfill import BackfillRefusedError, run_backfill
+    from aiteam.storage.schema_generation import SchemaTooNew, refuse_newer
 
     target = (db or default_db_path()).expanduser()
     if not target.is_file():
         typer.echo(f"拒绝执行：数据库不存在：{target}", err=True)
         raise typer.Exit(EXIT_REFUSED)
     try:
+        target = resolve_database(target)
+        refuse_newer(target)
         report = asyncio.run(run_backfill(target, apply=apply, progress=lambda line: typer.echo(line, err=True)))
-    except BackfillRefusedError as exc:
+    except (BackfillRefusedError, SchemaTooNew, AmbiguousDatabasePathError) as exc:
         typer.echo(f"拒绝执行：{exc}", err=True)
         raise typer.Exit(EXIT_REFUSED) from exc
     _echo_report(report, days=None if days == 0 else days)

@@ -58,18 +58,14 @@ def _chan(channel=CHAN, count=1, sender="leader-codex", excerpt="摘要", at="20
 
 class TestPortFile:
     def test_port_file_name_matches_the_writer(self, monkeypatch, tmp_path):
-        """必须是 api_port.txt。写这个文件的是 _autostart._save_api_port。
-
-        漏掉 .txt 不会报错,只会永远读不到、永远回落 8000。这条断言把文件名钉死在
-        写入方那一侧,而不是钉在某个当时恰好正确的端口号上。读写两侧都经路径段解析
-        (hook_core.api_port_file 与 _autostart._port_file),这里钉的是两者同一个文件。
-        """
-        from aiteam.mcp import _autostart
+        """hook 能读取 API 发布的兼容端口文件 api_port.txt。"""
+        from aiteam.api_port import write_api_port
 
         monkeypatch.setenv("AITEAM_DATA_DIR", str(tmp_path))
+        write_api_port(43821)
         reader = cu._hook_core().api_port_file()
         assert reader.name == "api_port.txt"
-        assert str(reader) == _autostart._port_file()
+        assert reader.read_text() == "43821"
 
     def test_env_url_wins_over_port_file(self, monkeypatch):
         monkeypatch.setenv("AITEAM_API_URL", "http://127.0.0.1:9999")

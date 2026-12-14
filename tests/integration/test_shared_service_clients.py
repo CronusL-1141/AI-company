@@ -1,32 +1,22 @@
-"""7.2 cases of docs/shared-local-service-design.md on clients of the shared service:
-installations of other versions, an upgrade of the same installation, v1.18.2 sessions,
-a launchd-kept service, and the interface contract.
+"""Client compatibility and upgrades across installations of the shared local service.
 
-Batch 3 brought the contract (request headers, the server's check, the health fields),
-batch 4 the unified runtime (a client of another installation only connects; the same
-installation upgraded replaces its idle service; a launch command v1.18.2 does not
-recognize and its PID file where v1.18.2 looks). Until then the cases fail and are
-marked strict xfail; the batch that makes one pass drops its mark. Batch 6 cases belong
-to the desktop line and are recorded here as skipped placeholders.
-
-Another installation is a copy of this checkout's package reporting its own version
-(service_machine.other_install). A v1.18.2 session is this tree's stdio MCP server
-running the frozen v1.18.2 autostart (tests/fixtures/release-v1.18.2), the code that
-decides what such a session does to a running service.
+Copies of this checkout model alternate installations and in-place upgrades.
+The frozen autostart exercises compatibility against the current API. The tagged
+package also exercises what happens when the old launcher starts its own API.
 """
 
 from __future__ import annotations
 
 import json
 import os
-import plistlib
+import signal
 import sqlite3
 import subprocess
 import sys
-import uuid
 from contextlib import closing
 from pathlib import Path
 
+import api_stand_in
 import pytest
 
 import aiteam
@@ -34,35 +24,35 @@ from aiteam.api.request_ledger import CONTRACTS, ROLLUP_EVENT
 from aiteam.paths import API_CONTRACT
 from tests.integration.install_box import archive
 from tests.integration.service_machine import (
-    API_BOOT_GUARD_S,
+    COLD_START_SECONDS,
     FROZEN_V1_18_2_AUTOSTART,
     ROOT,
     StdioMCP,
     autostart,
     channel_messages,
+    codex_helper,
     eventually,
     http,
+    legacy_install,
     other_install,
     set_version,
+    stop_process,
+    wait_until,
 )
 from tests.integration.service_machine import machine as machine  # noqa: F401 - pytest fixture
 
 pytestmark = pytest.mark.skipif(os.name != "posix", reason="POSIX process groups")
 
-BATCH_4 = pytest.mark.xfail(strict=True, raises=AssertionError,
-                            reason="批 4：统一运行时（跨安装只连接、同一安装升级空闲才换、旧客户端认不出的启动命令）")
 NEXT_VERSION = f"{aiteam.__version__}.post1"
 
 
-def _send_and_read(sender: StdioMCP, reader: StdioMCP, port: int, text: str) -> None:
-    """A tool call of each session succeeds, and the reader sees what the sender wrote."""
-    channel = "team:shared-service"
-    sent = sender.call_tool("channel_send", {"channel": channel, "message": text, "sender": "a",
-                                             "project_id": "shared-service"})
-    assert sent.get("success", True) is not False, sent
-    read = reader.call_tool("channel_read", {"channel": channel})
-    assert text in str(read), read
-    assert text in channel_messages(port, channel)
+def _create_task(machine, writer: StdioMCP, title: str) -> str:
+    status, project = http(machine.port, "/api/projects",
+                           payload={"name": "shared-service", "root_path": str(machine.root)})
+    assert status == 201, project
+    created = writer.call_tool("task_create", {"title": title, "project_id": project["data"]["id"]})
+    assert created.get("success") is True, created
+    return created["data"]["id"]
 
 
 def test_client_outside_the_contract_window_is_refused_with_guidance(machine):
@@ -207,11 +197,10 @@ def test_a_session_refused_at_start_resolves_its_project_once_the_service_serves
     assert machine.stored_messages(channel) == [("after the update", project)]
 
 
-@BATCH_4
 def test_installs_of_different_versions_share_the_service_without_replacing_it(machine, tmp_path):
     """两种装法、不同版本: the later session connects; nothing is terminated."""
     other = other_install(tmp_path / "other-install", NEXT_VERSION)
-    first = StdioMCP(machine, "tmp-first")
+    first = StdioMCP(machine, "tmp-first", wait=COLD_START_SECONDS)
     second = None
     try:
         first.initialize()
@@ -220,13 +209,81 @@ def test_installs_of_different_versions_share_the_service_without_replacing_it(m
         assert len(service) == 1, service
         second = StdioMCP(machine, "tmp-second", source=other)
         second.initialize()
-        assert machine.api_processes() == service
+        assert machine.api_processes() == machine.listeners() == service
         assert machine.events("api.termination.requested") == []
-        _send_and_read(first, second, machine.port, "seen by both installs")
+        task = _create_task(machine, first, "seen by both installs")
+        assert second.call_tool("task_status", {"task_id": task})["data"]["title"] == "seen by both installs"
+        revised = second.call_tool("task_update", {"task_id": task, "status_note": "updated by the other install"})
+        assert revised.get("success") is True, revised
+        read = first.call_tool("task_status", {"task_id": task})
+        assert read["data"]["status_note"] == "updated by the other install"
+        status, stored = http(machine.port, f"/api/tasks/{task}")
+        assert status == 200 and stored["data"]["status_note"] == "updated by the other install", stored
     finally:
         first.close()
         if second is not None:
             second.close()
+
+
+def _switch_candidate(directory, generation):
+    source = _install_of_generation(directory, generation)
+    set_version(source, NEXT_VERSION)
+    (source.parent / "pyproject.toml").write_text('[project]\nname = "ai-team-os"\n', encoding="utf-8")
+    return source
+
+
+def test_an_incompatible_stdio_install_reports_each_refusal_and_leaves_the_service_alone(machine, tmp_path):
+    source = _switch_candidate(tmp_path / "future", API_CONTRACT + 1)
+    writer = StdioMCP(machine, "tmp-owner", wait=COLD_START_SECONDS)
+    guest = None
+    try:
+        writer.initialize()
+        health = machine.wait_answering()
+        task = _create_task(machine, writer, "owner still served")
+        guest = StdioMCP(machine, "tmp-guest", source=source)
+        guest.initialize()
+        for _ in range(2):
+            result = guest.call_tool("task_status", {"task_id": task})
+            assert not result["success"] and result["_error_category"] == "contract_mismatch"
+            assert "更新" in result["hint"] and health["version"] in result["hint"]
+            assert result["contract"] == health["contract"]
+            assert result["provider"] == health["provider"]
+            assert writer.call_tool("task_status", {"task_id": task})["data"]["title"] == "owner still served"
+        assert machine.api_processes() == machine.listeners() == {health["pid"]}
+        assert len(machine.events("api.startup.begin")) == 1
+        assert not machine.events("api.termination.requested") and not machine.events("api.shutdown.requested")
+
+        # After an explicit upgrade, the same held client must query its project before its first write.
+        upgrade = machine.cli("service", "restart", "--source-root", str(source.parent), "--json")
+        assert upgrade.returncode == 0, upgrade.stdout
+        active = machine.wait_answering()
+        assert active["contract"]["current"] == API_CONTRACT + 1 and active["pid"] != health["pid"]
+        sent = guest.call_tool("channel_send", {"channel": "team:after-upgrade", "message": "project verified"})
+        assert sent.get("success", True), sent
+        with closing(sqlite3.connect(machine.database.as_uri() + "?mode=ro", uri=True)) as connection:
+            project, = connection.execute("SELECT project_id FROM tasks WHERE id = ?", (task,)).fetchone()
+            messages = connection.execute(
+                "SELECT content, project_id FROM channel_messages WHERE channel = ?", ("team:after-upgrade",),
+            ).fetchall()
+            assert project and messages == [("project verified", project)]
+    finally:
+        if guest is not None:
+            guest.close()
+        writer.close()
+
+
+def test_incompatible_replacement_is_rejected_before_stopping_the_service(machine, tmp_path):
+    assert autostart(machine, "tmp-original").returncode == 0
+    original = machine.wait_answering()
+    before = machine.service_record.read_bytes()
+    source = _switch_candidate(tmp_path / "older-api", API_CONTRACT - 1)
+    result = machine.cli("service", "restart", "--source-root", str(source.parent), "--json")
+    assert result.returncode != 0, result.stdout
+    status = json.loads(result.stdout)
+    assert status["reason"] == "contract_mismatch" and "更新" in status["message"]
+    assert machine.wait_answering()["pid"] == original["pid"]
+    assert machine.service_record.read_bytes() == before
+    assert not machine.events("api.shutdown.requested")
 
 
 def test_upgraded_install_replaces_its_idle_service(machine, tmp_path):
@@ -236,12 +293,16 @@ def test_upgraded_install_replaces_its_idle_service(machine, tmp_path):
     machine.wait_answering()
     before = machine.api_processes()
     set_version(install, NEXT_VERSION)
-    assert autostart(machine, "tmp-next", source=install).returncode == 0
-    assert eventually(lambda: (machine.wait_answering().get("version") == NEXT_VERSION), API_BOOT_GUARD_S)
-    assert not machine.api_processes() & before
+    upgraded = autostart(machine, "tmp-next", source=install)
+    assert upgraded.returncode == 0, upgraded.stderr
+    assert machine.wait_answering().get("version") == NEXT_VERSION, upgraded.stderr
+    after = machine.api_processes()
+    assert len(after) == 1 and after == machine.listeners() and not after & before
+    assert autostart(machine, "tmp-reused", source=install).returncode == 0
+    assert machine.api_processes() == after
+    assert {event["pid"] for event in machine.events("api.startup.complete")} == before | after
 
 
-@BATCH_4
 def test_upgraded_install_with_members_at_work_keeps_its_service(machine, tmp_path):
     """同一份安装升级残留, busy: the service stays, and the session says why."""
     install = other_install(tmp_path / "install", aiteam.__version__)
@@ -250,14 +311,42 @@ def test_upgraded_install_with_members_at_work_keeps_its_service(machine, tmp_pa
     before = machine.api_processes()
     member = machine.seed_busy_member()
     set_version(install, NEXT_VERSION)
-    autostart(machine, "tmp-next", source=install)
-    assert machine.api_processes() == before
+    result = autostart(machine, "tmp-next", source=install)
+    assert result.returncode == 0, result.stderr
+    assert machine.api_processes() == machine.listeners() == before
     assert machine.events("api.termination.requested") == []
     assert machine.member(member) == ("busy", "T-at-work")
-    assert "没有重启" in machine.debug_log()
+    assert "重启" in result.stderr and ("忙" in result.stderr or "工作" in result.stderr), result.stderr
 
 
-@BATCH_4
+def test_a_fixed_helper_address_does_not_move_the_registered_service(machine):
+    assert autostart(machine, "tmp-first").returncode == 0
+    original = machine.wait_answering()["pid"]
+    before = machine.service_record.read_bytes()
+    fixed = api_stand_in.free_port()
+    assert fixed not in (8000, machine.port)
+
+    rejected = codex_helper(machine, fixed_port=fixed)
+    assert rejected.returncode != 0, (rejected.stdout, rejected.stderr)
+    assert machine.listeners(fixed) == set()
+    assert machine.api_processes() == machine.listeners() == {original}
+    assert machine.service_record.read_bytes() == before
+    assert machine.port_file() == str(machine.port)
+    assert machine.events("api.termination.requested") == []
+
+
+def test_failed_source_preflight_keeps_the_current_install_running(machine, tmp_path):
+    assert autostart(machine, "tmp-first").returncode == 0
+    original = machine.wait_answering()["pid"]
+    before = machine.service_record.read_bytes()
+    broken = tmp_path / "missing-source"
+    result = machine.cli("service", "restart", "--source-root", str(broken), "--force", "--json")
+    assert result.returncode != 0, result.stdout
+    assert machine.service_record.read_bytes() == before
+    assert machine.api_processes() == machine.listeners() == {original}
+    assert machine.events("api.termination.requested") == []
+
+
 @pytest.mark.parametrize("tmpdir", ["same_tmpdir", "other_tmpdir"])
 def test_v1_18_2_session_leaves_the_new_service_running(machine, tmp_path, tmpdir):
     """v1.18.2 客户端遇到新服务: it neither stops the service nor keeps a second one
@@ -268,14 +357,27 @@ def test_v1_18_2_session_leaves_the_new_service_running(machine, tmp_path, tmpdi
     assert machine.wait_answering()["version"] == NEXT_VERSION
     service = machine.api_processes()
     assert len(service) == 1, service
-    old = StdioMCP(machine, "tmp-new" if tmpdir == "same_tmpdir" else "tmp-old",
+    assert machine.listeners() == service
+    original_pid = next(iter(service))
+    same_tmpdir = tmpdir == "same_tmpdir"
+    assert (tmp_path / "tmp-new" / "aiteam-api.pid").read_text().strip() == str(original_pid)
+    old = StdioMCP(machine, "tmp-new" if same_tmpdir else "tmp-old",
                    autostart_file=FROZEN_V1_18_2_AUTOSTART)
     try:
         old.initialize()
         assert service <= machine.api_processes(), "the v1.18.2 session stopped the service"
         assert machine.events("api.termination.requested") == []
-        # A start of its own in another TMPDIR fails to listen and exits.
-        assert eventually(lambda: machine.api_processes() == service, API_BOOT_GUARD_S), machine.api_processes()
+        starts = machine.events("api.autostart.spawned", pid=old.process.pid)
+        if same_tmpdir:
+            assert starts == []
+        else:
+            assert len(starts) == 1 and starts[0]["port"] == machine.port, starts
+            child = starts[0]["target_pid"]
+            # This fixture runs the frozen launcher with the current API, which refuses the second open.
+            wait_until(lambda: machine.events("api.lifecycle.failed", pid=child, exception_type="ServiceLockHeld"),
+                       30, "the old launcher child to be refused")
+            assert machine.events("api.service_lock.acquired", pid=child) == []
+        assert eventually(lambda: machine.api_processes() == machine.listeners() == service, 30)
         sent = old.call_tool("channel_send", {"channel": "team:old-client", "message": "from v1.18.2",
                                               "sender": "old", "project_id": "shared-service"})
         assert sent.get("success", True) is not False, sent
@@ -284,48 +386,81 @@ def test_v1_18_2_session_leaves_the_new_service_running(machine, tmp_path, tmpdi
     assert "from v1.18.2" in channel_messages(machine.port, "team:old-client")
 
 
-def _launchctl(*args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(["/bin/launchctl", *args], capture_output=True, text=True, timeout=30)
+def _schema_and_tasks(machine):
+    with closing(sqlite3.connect(f"file:{machine.database}?mode=ro", uri=True, timeout=30)) as db:
+        return (db.execute("PRAGMA schema_version").fetchone()[0],
+                db.execute("SELECT name, sql FROM sqlite_master WHERE type = 'trigger' ORDER BY name").fetchall(),
+                db.execute("SELECT id, title, status FROM tasks ORDER BY id").fetchall())
 
 
-@pytest.mark.skipif(sys.platform != "darwin" or os.environ.get("AITEAM_TEST_LAUNCHD") != "1",
-                    reason="installs a real LaunchAgent in this user's launchd domain: AITEAM_TEST_LAUNCHD=1")
-@BATCH_4
-def test_launchd_kept_service_is_neither_stopped_nor_duplicated_by_clients(machine, tmp_path):
-    """launchd 常驻: a KeepAlive LaunchAgent with a temporary label and data directory runs
-    the service (another install's version); a current session and a v1.18.2 session
-    start, then launchd restarts the job. No client stops it or starts its own."""
+def test_tagged_api_initializes_before_losing_the_bound_port(machine, tmp_path):
+    """Another TMPDIR hides the PID. The actual old API can reset members before it loses the port."""
+    old_source = legacy_install(tmp_path / "v1.18.2")
     new = other_install(tmp_path / "new-install", NEXT_VERSION)
-    label = f"com.aiteam.test.{uuid.uuid4().hex[:12]}"
-    plist = tmp_path / f"{label}.plist"
-    env = machine.env("tmp-launchd", pythonpath=new)
-    plist.write_bytes(plistlib.dumps({
-        "Label": label, "KeepAlive": True, "RunAtLoad": True, "EnvironmentVariables": env,
-        "ProgramArguments": [sys.executable, "-m", "uvicorn", "aiteam.api.app:create_app", "--factory",
-                             "--host", "127.0.0.1", "--port", str(machine.port)],
-        "WorkingDirectory": str(machine.root),
-        "StandardErrorPath": str(machine.root / "api-stderr.log"),
-    }))
-    domain = f"gui/{os.getuid()}"
-    assert _launchctl("bootstrap", domain, str(plist)).returncode == 0
+    assert autostart(machine, "tmp-new", source=new).returncode == 0
+    service = machine.wait_answering()["pid"]
+    current = StdioMCP(machine, "tmp-current", source=new)
     try:
-        machine.wait_answering()
-        service = machine.api_processes()
-        assert autostart(machine, "tmp-current").returncode == 0
-        old = StdioMCP(machine, "tmp-old", autostart_file=FROZEN_V1_18_2_AUTOSTART)
-        try:
-            old.initialize()
-        finally:
-            old.close()
-        assert machine.api_processes() == service
-        assert _launchctl("kickstart", "-k", f"{domain}/{label}").returncode == 0
-        autostart(machine, "tmp-during-restart")
-        machine.wait_answering()
-        assert len(machine.api_processes()) == 1
-        assert machine.events("api.termination.requested") == []
-        assert machine.events("api.autostart.spawn_attempt") == []
+        current.initialize()
+        task = _create_task(machine, current, "survives the legacy initialization")
     finally:
-        _launchctl("bootout", f"{domain}/{label}")
+        current.close()
+    member = machine.seed_busy_member()
+    before_generation, before_triggers, before_tasks = _schema_and_tasks(machine)
+    assert machine.member(member) == ("busy", "T-at-work")
+
+    old = StdioMCP(machine, "tmp-legacy", source=old_source, autostart_file=FROZEN_V1_18_2_AUTOSTART)
+    old_pid_file = tmp_path / "tmp-legacy" / "aiteam-api.pid"
+    try:
+        old.initialize()
+        starts = machine.events("api.autostart.spawned", pid=old.process.pid)
+        assert len(starts) == 1 and starts[0]["port"] == machine.port, starts
+        child = starts[0]["target_pid"]
+        wait_until(lambda: machine.events("api.startup.complete", pid=child), 30, "legacy API to initialize")
+        assert eventually(lambda: machine.api_processes() == machine.listeners() == {service}, 30)
+        assert old.call_tool("task_status", {"task_id": task})["data"]["id"] == task
+        assert old_pid_file.read_text().strip() == str(child)
+    finally:
+        old.close()
+
+    after_generation, after_triggers, after_tasks = _schema_and_tasks(machine)
+    assert machine.member(member) == ("waiting", None)
+    assert after_generation == before_generation
+    assert after_triggers == before_triggers
+    assert after_tasks == before_tasks
+    assert not old_pid_file.exists()
+    assert machine.events("api.termination.requested") == []
+
+
+@pytest.mark.parametrize("cause", ["different-default", "health-timeout"])
+def test_tagged_launcher_can_bind_a_second_port_without_the_compatibility_pid(machine, tmp_path, cause):
+    old_source = legacy_install(tmp_path / "v1.18.2")
+    new = other_install(tmp_path / "new-install", NEXT_VERSION)
+    assert autostart(machine, "tmp-new", source=new).returncode == 0
+    service = machine.wait_answering()["pid"]
+    default = machine.port if cause == "health-timeout" else api_stand_in.free_port()
+    assert default != 8000
+    if cause == "health-timeout":
+        stop_process(service)
+    old = StdioMCP(machine, "tmp-legacy", source=old_source, autostart_file=FROZEN_V1_18_2_AUTOSTART,
+                   default_port=default)
+    try:
+        old.initialize()
+        starts = machine.events("api.autostart.spawned", pid=old.process.pid)
+        assert len(starts) == 1, starts
+        child, port = starts[0]["target_pid"], starts[0]["port"]
+        assert port not in (8000, machine.port)
+        if cause == "different-default":
+            assert port == default
+        assert machine.listeners() == {service} and machine.listeners(port) == {child}
+        assert machine.api_processes() == {service, child}
+        assert machine.port_file() == str(port)
+        assert machine.events("api.startup.complete", pid=child)
+        assert machine.events("api.termination.requested") == []
+    finally:
+        old.close()
+        if cause == "health-timeout":
+            os.kill(service, signal.SIGCONT)
 
 
 @pytest.mark.skip(reason="批 6：桌面线的登录保活入口不在主干，随桌面线补写")
@@ -334,7 +469,52 @@ def test_login_keepalive_service_is_neither_stopped_nor_duplicated_and_stays_pau
     explicit pause no client connection brings it back."""
 
 
-@pytest.mark.skip(reason="批 6：M3 演练（任务 e04d7355 memo 7df86114）在桌面线重跑")
-def test_desktop_m3_drill_reruns_clean():
-    """M3 重跑: drill 1 unchanged; drill 2 no longer leaves two services on one database;
-    drill 3 no longer has the on-demand package service stopped by a v1.18.2 entry."""
+class LegacyEntryStillStartsServiceError(AssertionError):
+    """An actual new listener, not an unrelated setup or protocol failure."""
+
+
+@pytest.mark.xfail(strict=True, raises=LegacyEntryStillStartsServiceError, reason="批 5 识别旧入口 + 批 6 首装只连接")
+def test_desktop_cold_open_leaves_a_stopped_legacy_registration_alone(machine, tmp_path):
+    """M3②: a stopped pre-lock API can still be relaunched by its registered stdio command."""
+    old_source = legacy_install(tmp_path / "registered")
+    registration = {
+        "command": sys.executable, "args": ["-m", "aiteam.mcp.server"],
+        "env": {"PYTHONPATH": str(old_source)},
+    }
+    config = machine.home / ".claude.json"
+    config.write_text(json.dumps({"mcpServers": {"ai-team-os": registration}}), encoding="utf-8")
+    source = other_install(tmp_path / "desktop", NEXT_VERSION)
+    old = StdioMCP(machine, "tmp-old", source=old_source, autostart_file=FROZEN_V1_18_2_AUTOSTART)
+    try:
+        old.initialize()
+        assert machine.wait_answering()["version"] == "1.18.2"
+        pid, = machine.listeners()
+        os.kill(pid, signal.SIGTERM)
+        wait_until(lambda: not machine.api_processes() and not machine.listeners(), 30, "old API exit")
+        machine.register(machine.port)
+        # Exercise the real desktop connection, with an independent install and the same database.
+        command = (
+            "import json, sys\n"
+            "from aiteam import paths\n"
+            "paths.DEFAULT_API_PORT = int(sys.argv[1])\n"
+            "from aiteam.desktop.connection import connect\n"
+            "from aiteam.runtime import RuntimeConflict\n"
+            "try:\n"
+            "    status = connect('api')\n"
+            "except RuntimeConflict as error:\n"
+            "    print(json.dumps({'error': str(error)}))\n"
+            "else:\n"
+            "    print(status.model_dump_json())\n"
+        )
+        child = subprocess.run(
+            [sys.executable, "-c", command, str(machine.port)], cwd=machine.root, timeout=60,
+            env=machine.env("tmp-desktop", pythonpath=source), capture_output=True, text=True, check=True,
+        )
+        result = json.loads(child.stdout)
+        assert json.loads(config.read_bytes())["mcpServers"]["ai-team-os"] == registration
+        if result.get("started") and machine.listeners() == {result["pid"]}:
+            raise LegacyEntryStillStartsServiceError(f"桌面入口启动了 PID {result['pid']}")
+        assert "更新" in result.get("error", ""), result
+        assert not machine.listeners() and not machine.api_processes()
+    finally:
+        old.close()

@@ -37,20 +37,33 @@ def test_start_requires_local_address_and_does_not_guess_port(tmp_path, monkeypa
 
 
 def test_start_refuses_occupied_incompatible_service(tmp_path, monkeypatch):
+    from aiteam.runtime import RuntimeConflict
+    from aiteam.storage.local_service import service_lock_path, service_record_path
+
     module = _module()
-    monkeypatch.setattr(module, "_ready", lambda url: (False, "incompatible"))
+    database = tmp_path / "isolated.db"
+    monkeypatch.delenv("AITEAM_API_URL", raising=False)
+    monkeypatch.setenv("AITEAM_DB_PATH", str(database))
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
         listener.listen()
-        port = listener.getsockname()[1]
-        with pytest.raises(RuntimeError, match="端口已被占用"):
+        host, port = listener.getsockname()
+        with pytest.raises(RuntimeConflict, match="占用") as refused:
             module.start(ROOT, tmp_path, Path(sys.executable), f"http://127.0.0.1:{port}")
-        assert listener.fileno() != -1
+        assert refused.value.reason in {"port_occupied", "ownership_unknown"}
+        with socket.create_connection((host, port), timeout=1) as peer:
+            assert peer.getpeername() == listener.getsockname()
+    assert not database.exists()
+    assert not service_lock_path(database).exists()
+    assert not service_record_path(database).exists()
 
 
 def test_start_rebinds_while_prior_accepted_socket_is_in_time_wait(tmp_path, monkeypatch):
+    from aiteam.mcp import http_headers
+    from aiteam.runtime import process
+
     module = _module()
-    monkeypatch.setattr(module, "_ready", lambda url: (False, "stopped"))
+    monkeypatch.setenv("AITEAM_DB_PATH", str(tmp_path / "isolated.db"))
     with socket.socket() as old:
         old.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         old.bind(("127.0.0.1", 0))
@@ -60,12 +73,11 @@ def test_start_rebinds_while_prior_accepted_socket_is_in_time_wait(tmp_path, mon
             connection, _ = old.accept()
             connection.close()  # Active close leaves TIME_WAIT on the server side.
             assert peer.recv(1) == b""
-    monkeypatch.setattr(module.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 0))
+    monkeypatch.setattr(http_headers, "mcp_installation_error", lambda *a, **k: "")
 
-    def verify_bound_socket(command, **kwargs):
-        with socket.fromfd(kwargs["pass_fds"][0], socket.AF_INET, socket.SOCK_STREAM) as bound:
-            assert bound.getsockname() == ("127.0.0.1", port)
-            assert bound.getsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR)
+    def verify_bound_socket(bound, provider, env, *, reload):
+        assert bound.getsockname() == ("127.0.0.1", port)
+        assert bound.getsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR)
         with socket.socket() as competing:
             competing.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             with pytest.raises(OSError):
@@ -73,7 +85,7 @@ def test_start_rebinds_while_prior_accepted_socket_is_in_time_wait(tmp_path, mon
                 competing.listen()
         return 0
 
-    monkeypatch.setattr(module.subprocess, "call", verify_bound_socket)
+    monkeypatch.setattr(process, "handoff_foreground", verify_bound_socket)
     assert module.start(ROOT, tmp_path, Path(sys.executable), f"http://127.0.0.1:{port}") == 0
 
 
@@ -91,7 +103,9 @@ def test_real_initialize_repeated_start_and_helper(tmp_path, concurrent):
     config = f'[mcp_servers.ai-team-os]\nurl = "{url}/mcp/"\n'
     (codex_home / "config.toml").write_text(config)
     (home / ".aiteam").mkdir(parents=True, exist_ok=True)  # the API never starts without a data directory
-    env = dict(os.environ, HOME=str(home), CODEX_HOME=str(codex_home),
+    temporary = tmp_path / "runtime-tmp"
+    temporary.mkdir()
+    env = dict(os.environ, HOME=str(home), CODEX_HOME=str(codex_home), TMPDIR=str(temporary),
                AITEAM_DB_PATH=str(tmp_path / "isolated.db"), PYTHONPATH=str(ROOT / "src"),
                FASTMCP_CHECK_FOR_UPDATES="off")
     env.pop("AITEAM_API_URL", None)
@@ -165,7 +179,9 @@ def test_started_api_does_not_inherit_the_invoking_session_env(tmp_path):
     url = f"http://127.0.0.1:{port}"
     (codex_home / "config.toml").write_text(f'[mcp_servers.ai-team-os]\nurl = "{url}/mcp/"\n')
     (home / ".aiteam").mkdir(parents=True, exist_ok=True)  # the API never starts without a data directory
-    env = dict(os.environ, HOME=str(home), CODEX_HOME=str(codex_home),
+    temporary = tmp_path / "runtime-tmp"
+    temporary.mkdir()
+    env = dict(os.environ, HOME=str(home), CODEX_HOME=str(codex_home), TMPDIR=str(temporary),
                AITEAM_DB_PATH=str(tmp_path / "isolated.db"), PYTHONPATH=str(ROOT / "src"),
                FASTMCP_CHECK_FOR_UPDATES="off", **FAKE_SESSION_ENV)
     env.pop("AITEAM_API_URL", None)
@@ -186,16 +202,24 @@ def test_started_api_does_not_inherit_the_invoking_session_env(tmp_path):
                 time.sleep(0.1)
             else:
                 pytest.fail(log_path.read_text()[-5000:])
-        servers = [child for child in psutil.Process(process.pid).children()
-                   if "aiteam.api.app:create_app" in child.cmdline()]
-        assert len(servers) == 1, [child.cmdline() for child in servers]
-        launcher_names = initial_env_names(process.pid)
-        api_names = initial_env_names(servers[0].pid)
+        listener = psutil.Process(process.pid)
+        assert listener.cmdline()[1:3] == ["-m", "aiteam.runtime.serve"]
+        api_names = initial_env_names(listener.pid)
     finally:
         if process.poll() is None:
             os.killpg(process.pid, signal.SIGINT)
             process.wait(timeout=15)
-    assert set(FAKE_SESSION_ENV) <= launcher_names
     assert not set(FAKE_SESSION_ENV) & api_names, sorted(set(FAKE_SESSION_ENV) & api_names)
     assert {"HOME", "CODEX_HOME", "AITEAM_DB_PATH", "PYTHONPATH"} <= api_names
+
+
+def test_start_preview_uses_shared_launcher_without_writing_runtime_state(tmp_path, monkeypatch, capsys):
+    module = _module()
+    monkeypatch.setenv("AITEAM_DB_PATH", str(tmp_path / "isolated.db"))
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    assert module.start(ROOT, tmp_path, Path(sys.executable), f"http://127.0.0.1:{port}", dry_run=True) == 0
+    assert "-m aiteam.runtime.serve" in capsys.readouterr().out
+    assert list(tmp_path.iterdir()) == []
 

@@ -18,18 +18,7 @@ import fastmcp  # noqa: E402
 from fastmcp import FastMCP
 
 import aiteam
-
-# Auto-start infrastructure — extracted to _autostart.py
-from aiteam.mcp._autostart import (  # noqa: F401
-    _cleanup_api,
-    _ensure_api_running,
-    _get_running_api_version,
-    _is_api_healthy,
-    _is_port_open,
-    _kill_port_occupant,
-    _read_pid_file,
-    _write_pid_file,
-)
+from aiteam.mcp._autostart import _ensure_api_running
 
 # Shared infrastructure — extracted to _base.py
 from aiteam.mcp._base import (  # noqa: F401
@@ -38,6 +27,7 @@ from aiteam.mcp._base import (  # noqa: F401
     _resolve_project_id,
     _resolve_team_id,
     _session_project_id,
+    bind_stdio_runtime,
     hold_api_requests,
     logger,
     start_session_project,
@@ -73,23 +63,26 @@ mcp.add_middleware(HTTPProjectContext())
 # Entry point
 # ============================================================
 
-if __name__ == "__main__":
+def main() -> None:
     import anyio
 
     from aiteam.mcp._stdio_lifecycle import run_stdio_server
 
     startup = _ensure_api_running()
-    if startup.held:
-        # The address is silent or another program's: the startup queries would wait
-        # out their timeouts past the host's MCP startup limit, or reach that program.
-        # Requests answer the report until the API answers and the project query,
-        # run then, has settled (_base.api_ready_answer). The always-load list is
-        # skipped: every tool stays deferred.
+    # The earlier stdio launcher returned None after its startup attempt.
+    bind_stdio_runtime(getattr(startup, "status", None))
+    if startup is not None and startup.held:
+        # Complete the stdio handshake while the first API-dependent call waits
+        # for a verified connection and a settled project query.
         hold_api_requests(startup.held_message, resolve_project=True)
-    elif start_session_project():  # held instead when the service refuses this session's contract
+    elif start_session_project():
         # 工具渐进式加载 P1：API 就绪后给近期高频工具挂 alwaysLoad meta 豁免 defer。
         # best-effort，API 不在/超时静默降级为全 defer（见 _alwaysload.apply_always_load_meta）。
         from aiteam.mcp._alwaysload import apply_always_load_meta
 
         apply_always_load_meta(mcp)
     anyio.run(run_stdio_server, mcp)
+
+
+if __name__ == "__main__":
+    main()

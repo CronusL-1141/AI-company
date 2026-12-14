@@ -5,20 +5,27 @@ from __future__ import annotations
 import os
 
 import pytest
-import uvicorn
 from typer.testing import CliRunner
 
 from aiteam.cli.app import app as cli_app
 from aiteam.local_access import ALLOWED_HOSTS_ENV, configured_hosts
+from aiteam.runtime import process
 
 
 @pytest.fixture()
 def up(monkeypatch):
-    """Run `aiteam up ARGS` with uvicorn.run captured: (result, [(run kwargs, allowed hosts at run)])."""
-    monkeypatch.delenv(ALLOWED_HOSTS_ENV, raising=False)
+    """Capture what the CLI hands to the shared foreground launcher."""
+    monkeypatch.setenv(ALLOWED_HOSTS_ENV, "")
+    monkeypatch.delenv(ALLOWED_HOSTS_ENV)
+    monkeypatch.delenv("AITEAM_RUNTIME_MANAGER", raising=False)
     calls: list[tuple[dict, str | None]] = []
-    monkeypatch.setattr(uvicorn, "run", lambda *args, **kwargs: calls.append(
-        (kwargs, os.environ.get(ALLOWED_HOSTS_ENV))))
+
+    def launch(port, *, on_start, **kwargs):
+        calls.append(({"port": port, **kwargs}, os.environ.get(ALLOWED_HOSTS_ENV)))
+        on_start("http://127.0.0.1:17382")
+        return 0
+
+    monkeypatch.setattr(process, "run_foreground", launch)
 
     def run(*args: str):
         return CliRunner().invoke(cli_app, ["up", "--no-dashboard", *args]), calls
@@ -35,6 +42,7 @@ def _served(result, calls) -> tuple[str, dict, str | None]:
 def test_listens_on_loopback_by_default(up):
     output, kwargs, allowed = _served(*up())
     assert kwargs["host"] == "127.0.0.1"
+    assert kwargs["port"] is None
     assert allowed is None
     assert "警告" not in output
 
@@ -68,3 +76,16 @@ def test_allowed_names_reach_the_boundary_and_add_to_a_configured_list(up, monke
     assert allowed == "mybox.lan,nas,tunnel.lan"
     assert configured_hosts(allowed) == {"mybox.lan", "nas", "tunnel.lan"}
     assert "mybox.lan,nas,tunnel.lan" in output
+
+
+def test_reload_preserves_explicit_ephemeral_port_and_prints_bound_address(up):
+    output, kwargs, _ = _served(*up("--api-port", "0", "--reload"))
+    assert kwargs["port"] == 0
+    assert kwargs["reload"] is True
+    assert "API地址: http://127.0.0.1:17382" in output
+
+
+def test_up_returns_the_foreground_process_exit_code(monkeypatch):
+    monkeypatch.setattr(process, "run_foreground", lambda *args, **kwargs: 17)
+    result = CliRunner().invoke(cli_app, ["up", "--api-port", "17382"])
+    assert result.exit_code == 17, result.output

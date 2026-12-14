@@ -8,12 +8,12 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Annotated, Any, NoReturn, get_args
 from urllib.error import HTTPError, URLError
+from urllib.parse import urlsplit
 from urllib.request import Request
 
 import typer
 
 from aiteam import paths
-from aiteam.api_port import read_api_port
 from aiteam.types import LaunchHost, LaunchWhere
 
 # Typer's minimum supported version accepts enums as choices.
@@ -42,26 +42,41 @@ def _http_error(error: HTTPError) -> str:
             body = json.load(error)
         except (OSError, ValueError):
             body = None
-    detail = body.get("detail") if isinstance(body, dict) else None
+    fallback = f"请求失败（HTTP {error.code}）"
+    if not isinstance(body, dict):
+        return fallback
+    detail = body.get("detail")
     if isinstance(detail, dict):
-        reason = detail.get("reason")
-        message = detail.get("message") or f"请求失败（HTTP {error.code}）"
-        return f"{message}（{reason}）" if reason else message
-    return f"请求失败（HTTP {error.code}）"
+        reason, message = detail.get("reason"), detail.get("message")
+    elif error.code in {421, 426}:
+        reason = body.get("reason") or body.get("code") or body.get("error")
+        message = detail if isinstance(detail, str) else body.get("message")
+    else:
+        return fallback
+    return f"{message or fallback}（{reason}）" if reason else message or fallback
 
 
 def _post_launch(payload: dict[str, Any]) -> Any:
-    base_url = os.environ.get("AITEAM_API_URL") or paths.api_url_for(
-        read_api_port() or paths.DEFAULT_API_PORT
-    )
+    from aiteam import runtime
+    from aiteam.runtime import transport
+
+    override = os.environ.get("AITEAM_API_URL", "")
+    headers = {"Content-Type": "application/json"}
     try:
+        base_url = override
+        if not override or paths.is_loopback_host(urlsplit(override).hostname):
+            status = runtime.ensure(capability="api")
+            if not status.ok or status.state != "running" or not status.url:
+                _fail(status.message)
+            base_url = status.url
+            headers.update(transport.database_headers(status.db_path))
         request = Request(
             f"{base_url.rstrip('/')}/api/session-launches",
             data=json.dumps(payload).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
+            headers=headers,
             method="POST",
         )
-        with paths.open_api(request, _REQUEST_TIMEOUT_SECONDS) as response:
+        with transport.open_api(request, _REQUEST_TIMEOUT_SECONDS) as response:
             return json.load(response)
     except HTTPError as error:
         _fail(_http_error(error))

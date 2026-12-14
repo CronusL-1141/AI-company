@@ -14,6 +14,7 @@ from aiteam.cli.commands import (
     launch_cmd,
     paths_cmd,
     pricing_cmd,
+    service_cmd,
     status_cmd,
     task_cmd,
     team_cmd,
@@ -52,6 +53,7 @@ app.add_typer(agents_cmd.app, name="agents", help="Agent 模板：按项目的�
 app.add_typer(task_cmd.app, name="task", help="任务管理")
 app.add_typer(status_cmd.app, name="status", help="查看团队和任务状态")
 app.add_typer(up_cmd.app, name="up", help="启动API服务器")
+app.add_typer(service_cmd.app, name="service", help="查看和管理本机 API 服务")
 app.add_typer(pricing_cmd.app, name="pricing", help="API 等值价格与重算（非订阅扣款）")
 app.add_typer(account_usage_cmd.app, name="account-usage", help="导出本机脱敏逐请求样本（不推断账号）")
 app.add_typer(external_exec_cmd.app, name="codex-exec", help="记录外部 Codex 执行的最小用量账据与重放")

@@ -13,11 +13,39 @@ from unittest.mock import Mock
 import psutil
 import pytest
 
-from aiteam.mcp import _autostart as api
-from aiteam.mcp import _listeners as listeners
+from aiteam.runtime import listeners
 
 PORT = 43123
 _HEADER = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n"
+
+
+def test_old_listener_import_uses_same_probe_and_error():
+    from aiteam.mcp import _listeners as compat
+
+    assert compat.listener_pids is listeners.listener_pids
+    assert compat.UnverifiedListenersError is listeners.UnverifiedListenersError
+
+
+def test_linux_listener_probe_uses_the_callers_remaining_budget(procfs, monkeypatch):
+    monkeypatch.setattr(listeners.sys, "platform", "linux")
+    now = iter([10.0, 10.2])
+    monkeypatch.setattr(listeners, "_monotonic", lambda: next(now))
+    with pytest.raises(listeners.UnverifiedListenersError, match="time budget"):
+        listeners.listener_pids(PORT, timeout=0.1)
+
+
+def test_lsof_listener_probe_uses_the_callers_remaining_budget(monkeypatch):
+    monkeypatch.setattr(listeners.sys, "platform", "darwin")
+    monkeypatch.setattr(listeners, "psutil", None)
+    monkeypatch.setattr(listeners, "_monotonic", lambda: 10.0)
+    run = Mock(return_value=Mock(
+        returncode=0, stdout=f"p111\nn127.0.0.1:{PORT}\np222\nn10.0.0.1:{PORT}\n", stderr="",
+    ))
+    monkeypatch.setattr(listeners.subprocess, "run", run)
+    assert listeners.listener_pids(PORT, timeout=0.25) == {111}
+    assert run.call_args.args[0][0] == "/usr/sbin/lsof"
+    assert "-sTCP:LISTEN" in run.call_args.args[0]
+    assert run.call_args.kwargs["timeout"] == 0.25
 
 
 def _hex(ip: str) -> str:
@@ -251,6 +279,15 @@ def test_lsof_that_cannot_answer_is_unverified(monkeypatch, answer):
     assert listeners._lsof_listener_pids(PORT) == set()
 
 
+def test_lsof_warning_with_some_listeners_reports_partial_result(monkeypatch):
+    monkeypatch.setattr(listeners.subprocess, "run", Mock(return_value=Mock(
+        returncode=0, stdout=f"p111\nn127.0.0.1:{PORT}\n", stderr="lsof: can't read process 222\n",
+    )))
+    with pytest.raises(listeners.UnverifiedListenersError, match="lsof") as raised:
+        listeners._lsof_listener_pids(PORT)
+    assert raised.value.pids == {111}
+
+
 @needs_permissions
 def test_reread_past_the_deadline_names_the_holders_found(procfs, monkeypatch):
     """The TCP tables are read again after the scan; a deadline passed there
@@ -353,9 +390,9 @@ def test_undumpable_process_counts_only_below_a_holder(tmp_path, relation):
             os.listdir(f"/proc/{hidden}/fd")
         if relation == "below_the_holder":
             with pytest.raises(listeners.UnverifiedListenersError, match="hide their descriptors"):
-                api._listener_pids(port)
+                listeners.listener_pids(port)
         else:
-            assert api._listener_pids(port) == {os.getpid()}
+            assert listeners.listener_pids(port) == {os.getpid()}
     finally:
         if ready.exists() and ready.read_text():
             os.kill(int(ready.read_text()), signal.SIGKILL)
@@ -394,7 +431,7 @@ def test_undumpable_launcher_above_the_server_makes_listeners_unknown(tmp_path):
             time.sleep(0.05)
         port, child = (int(field) for field in ready.read_text().split())
         with pytest.raises(listeners.UnverifiedListenersError, match="hide their descriptors") as raised:
-            api._listener_pids(port)
+            listeners.listener_pids(port)
         assert raised.value.pids == {child}
     finally:
         if child:
@@ -418,7 +455,7 @@ def test_reused_descriptor_never_makes_a_listener(monkeypatch):
         stale = Mock(pid=os.getpid(), fd=shared.fileno(), status=psutil.CONN_LISTEN,
                      laddr=Mock(ip="127.0.0.1", port=port))
         monkeypatch.setattr(psutil, "net_connections", Mock(return_value=[stale]))
-        assert api._listener_pids(port) == {os.getpid()}
+        assert listeners.listener_pids(port) == {os.getpid()}
     finally:
         child.kill()
         child.wait(timeout=5)

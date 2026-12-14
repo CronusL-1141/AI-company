@@ -83,11 +83,16 @@ def test_codex_home_that_is_a_link_is_used_through_it(tmp_path, port):
 
 
 def test_runtime_folder_chosen_outside_the_home_may_itself_be_a_link(tmp_path, port):
+    home = tmp_path / ".codex"
+    write_config(home, port)
     store = tmp_path / "store"
     store.mkdir()
     chosen = tmp_path / "chosen-runtime"
     chosen.symlink_to(store)
-    result = cli(tmp_path, tmp_path / ".codex", "status", chosen, port)
+    result = cli(tmp_path, home, "status", chosen, port)
+    assert result.returncode == 0, result.stderr
+    assert list(store.iterdir()) == []
+    result = cli(tmp_path, home, "configure", chosen, port)
     assert result.returncode == 0, result.stderr
     assert chosen.is_symlink() and (store / "runtime.lock").is_file()
 

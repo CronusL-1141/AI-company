@@ -42,6 +42,46 @@ from aiteam.usage_tally import USAGE_BUCKET_SECONDS
 INVISIBLE_TEXT_ERROR = "invisible_unicode"
 
 
+RuntimeCapability = Literal["api", "mcp", "dashboard"]
+RuntimeManager = Literal["on_demand", "foreground", "center", "resident", "external"]
+
+
+class RuntimeSource(BaseModel):
+    """Identity reported by the serving installation."""
+
+    model_config = ConfigDict(frozen=True)
+    kind: str
+    code_root: str
+    python: str
+
+
+class RuntimeProvider(RuntimeSource):
+    """A local choice of installation and launcher for subsequent starts."""
+
+    launcher: str = "aiteam.runtime.serve"
+
+
+class RuntimeStatus(BaseModel):
+    """An observation or action result. Only the service publishes its live identity."""
+
+    ok: bool
+    state: Literal["running", "starting", "stopped", "paused", "unavailable", "conflict"]
+    reason: str = ""
+    message: str = ""
+    url: str = ""
+    port: int | None = None
+    pid: int | None = None
+    created_at: float | None = None
+    db_path: str = ""
+    version: str = ""
+    build_id: str = ""
+    manager: RuntimeManager = "on_demand"
+    provider: RuntimeProvider | None = None
+    started: bool = False
+    paused: bool = False
+    detail: dict[str, Any] = Field(default_factory=dict)
+
+
 def _refuse_invisible(value: str) -> str:
     finding = scan_invisible(value)
     if finding is not None:
@@ -5167,6 +5207,7 @@ class ContractMismatch(BaseModel):
     needs: str | None = None
     service_version: str
     contract: ContractWindow
+    provider: RuntimeSource | None = None
 
 
 # Answers of routes that build a plain dict, declared for the interface check (I44,
@@ -5187,6 +5228,12 @@ class HealthAnswer(BaseModel):
     cc_config_dir: str
     schema_generation: int
     contract: ContractWindow
+    pid: int
+    db_path: str
+    manager: RuntimeManager
+    provider: RuntimeSource | None
+    build_id: str
+    dashboard: bool
     task_count: int | None = None  # with task_count=1 only
 
 

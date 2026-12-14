@@ -254,8 +254,10 @@ def _local_api_listening() -> bool:
                 return ""
             args = shlex.split(fields[7])
             app = "aiteam.api.app:create_app"
-            matched = (args[1:3] == ["-m", "uvicorn"] and app in args[3:]) or (
-                args[1:4] == ["-m", "aiteam.cli.app", "up"]
+            matched = (
+                args[1:3] == ["-m", "aiteam.runtime.serve"]
+                or (args[1:3] == ["-m", "uvicorn"] and app in args[3:])
+                or args[1:4] in (["-m", "aiteam", "up"], ["-m", "aiteam.cli.app", "up"])
             )
             for index in (0, 1):
                 if index < len(args):

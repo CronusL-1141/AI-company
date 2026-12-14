@@ -142,18 +142,19 @@ def repair(
 
     退出码：0 完成（含无事可做）；1 拒绝或已回滚，数据库未被改动。
     """
-    from aiteam.json_integrity import default_db_path
+    from aiteam.database_path import AmbiguousDatabasePathError, default_db_path, resolve_database
     from aiteam.services.attribution_repair import (
         STATUS_APPLIED,
         Probes,
         RepairRefusedError,
         apply_repair,
-        canonical,
         preview,
     )
+    from aiteam.storage.schema_generation import SchemaTooNew, refuse_newer
 
-    target = canonical(db or default_db_path())
     try:
+        target = resolve_database(db or default_db_path())
+        refuse_newer(target)
         if undo is not None:
             raise typer.Exit(_undo(target, undo.expanduser(), apply, sample))
         probes = Probes()
@@ -163,7 +164,7 @@ def repair(
             raise typer.Exit(EXIT_OK)
         outcome = apply_repair(target, out_dir=(out_dir or target.parent / "attribution-repair").expanduser(),
                                probes=probes)
-    except RepairRefusedError as exc:
+    except (RepairRefusedError, SchemaTooNew, AmbiguousDatabasePathError) as exc:
         typer.echo(f"拒绝执行：{exc}", err=True)
         raise typer.Exit(EXIT_REFUSED) from exc
 

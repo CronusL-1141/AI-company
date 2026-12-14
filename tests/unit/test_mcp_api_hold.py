@@ -30,7 +30,7 @@ from fastmcp import Client
 from testlib import serve_in_background
 
 from aiteam.api.contract import refusal
-from aiteam.mcp import _autostart, _base, server
+from aiteam.mcp import _base, server
 from aiteam.paths import API_CONTRACT, CONTRACT_HEADER
 from aiteam.types import ContractWindow
 
@@ -379,10 +379,9 @@ def unusable_port(request):
         thread.join(timeout=5)
 
 
-def test_every_unusable_answer_is_a_failed_probe_for_both_callers(unusable_port):
+def test_every_unusable_answer_is_a_failed_health_probe(unusable_port):
     url = f"http://127.0.0.1:{unusable_port}"
     assert _base.api_health_version(url, 0.5) is None
-    assert _autostart._get_running_api_version_on_port(unusable_port, timeout=0.5) is None
 
 
 def test_held_session_whose_address_speaks_another_protocol_answers_the_report(address, monkeypatch):

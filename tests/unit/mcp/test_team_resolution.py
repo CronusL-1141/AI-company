@@ -218,7 +218,7 @@ class TestContextResolve:
     def _call(self, monkeypatch, teams: list[dict], cwd: str = "/repo/demo"):
         cap = _ToolCapture()
         infra.register(cap)
-        monkeypatch.setattr(infra.os, "getcwd", lambda: cwd)
+        monkeypatch.setattr(infra, "_current_cwd", lambda: cwd)
         monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", SID)
         monkeypatch.setattr(base, "_session_project_id", PROJ)
 
@@ -279,7 +279,7 @@ class TestContextResolve:
         """cwd 匹配不到项目时不借别项目的队（归属铁律）。"""
         cap = _ToolCapture()
         infra.register(cap)
-        monkeypatch.setattr(infra.os, "getcwd", lambda: "/somewhere/else")
+        monkeypatch.setattr(infra, "_current_cwd", lambda: "/somewhere/else")
         monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", SID)
 
         def fake_api(method: str, path: str, *args, **kwargs):

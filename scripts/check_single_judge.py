@@ -120,17 +120,21 @@ EXEMPT: dict[tuple[str, str, str], str] = {
         "hook 自己在数据目录里的状态文件；配置目录只读来报告会话属于哪个目录（0daeae48 划界）",
     ("*hooks/branch_claim.py", "_replace_if_unchanged", "write"):
         "S5 分支认领账本写在数据目录（os_data_dir）；配置目录只读 sessions 登记判宿主进程死活（3adfedf9）",
-    ("src/aiteam/mcp/_listeners.py", "_link_target", "judge"):
+    ("src/aiteam/runtime/listeners.py", "_link_target", "judge"):
         "读 /proc 下进程文件描述符的链接目标，找 API 的监听进程，不是受管目录（c064a433）",
+    ("src/aiteam/runtime/center.py", "read_registration", "judge"):
+        "仅核实本机中心服务的 LaunchAgent 配置是否为普通文件，不读取受管副本（b521604d）",
+    ("src/aiteam/runtime/process.py", "spawn", "write"):
+        "分离服务的标准错误日志写入数据目录，宿主配置目录只用于构造子进程环境（b521604d）",
     ("src/aiteam/api/codex_launch_binding.py", "_owned_directory|_read_endpoint", "judge"):
         "只读本次显式拉起的临时 Unix 套接字。分别核对目录、Codex 发布的链接及实际套接字的属主和 inode，"
         "与配置目录里的受管副本无关（17666122）",
     ("*hooks/teardown_guard.py", "_link_note|_real_dir|_tally|_describe|_Holdings", "judge"):
         "S4 评估要拆的 worktree 里有什么：软链接不算未保存的工作，被忽略内容按可再生清单归类；"
         "判的是 worktree 内的文件，不是受管目录，只读不写（8fd94cd7）",
-    ("src/aiteam/cli/commands/external_exec_cmd.py|src/aiteam/feedback/service.py|src/aiteam/mcp/tools/infra.py"
+    ("src/aiteam/cli/commands/external_exec_cmd.py|src/aiteam/feedback/service.py"
      "|src/aiteam/services/attribution_repair.py", "*", "write"):
-        "写数据目录：外部执行的暂存、反馈草稿、重启日志、归因修复的备份与日志；"
+        "写数据目录：外部执行的暂存、反馈草稿、归因修复的备份与日志；"
         "Codex home 与配置目录只读（0daeae48 划界）",
     ("scripts/backfill_codex_usage.py|scripts/check_usage_coverage.py|scripts/compute_cc_hook_golden.py"
      "|scripts/compute_codex_golden.py|scripts/redact_codex_fixture.py|scripts/check_install_lifecycle.py",

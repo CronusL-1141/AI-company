@@ -20,13 +20,12 @@ import os
 import re
 import shlex
 import shutil
-import socket
 import stat
 import subprocess
 import sys
+import time
 import tomllib
 import types
-import urllib.request
 from collections.abc import Iterable
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -61,7 +60,6 @@ def _load_tree_module(relative: str, name: str, *, directory: str | Path = "src/
     return module
 
 
-scrub_session_env = _load_tree_module("session_env.py", "aiteam_session_env").scrub_session_env
 _paths = _load_tree_module("hooks/hook_core.py", "aiteam_adapter_hook_core")
 # The observer folder's version folders, CURRENT and entry stubs (docs/atomic-install-design.md §3.6),
 # the one implementation the Claude Code installers use too; it brings the link rule.
@@ -1748,27 +1746,23 @@ def _connection(codex_home: Path, explicit_url: str | None) -> tuple[str, dict[s
         raise RuntimeError("缺少 HTTP MCP 地址；配置 mcp_servers.ai-team-os.url 或传 --api-url http://127.0.0.1:端口")
     parsed = urlsplit(url)
     if (parsed.scheme != "http" or parsed.hostname not in {"localhost", "127.0.0.1", "::1"}
-            or parsed.username or parsed.password or parsed.query or parsed.fragment
+            or parsed.username is not None or parsed.password is not None or parsed.query or parsed.fragment
             or parsed.path not in {"", "/", "/mcp", "/mcp/"}):
         raise RuntimeError("仅支持无凭据的本机 HTTP API/MCP 地址")
     # Validate the port before printing or starting anything.
-    port = parsed.port or 80
+    port = 80 if parsed.port is None else parsed.port
     if not 1 <= port <= 65535:
         raise RuntimeError("API 端口无效")
     return f"{parsed.scheme}://{parsed.netloc}", mcp
 
 
 def _ready(url: str) -> tuple[bool, str]:
-    try:
-        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-        with opener.open(url + "/api/mcp/http-readiness", timeout=2) as response:
-            data = json.load(response)
-        if (data.get("status") == "ok" and data.get("transport") == "streamable-http"
-                and data.get("project_context") == "connection-cwd-v1"):
-            return True, "HTTP MCP 已就绪"
-        return False, "服务缺少 HTTP MCP / connection-cwd-v1 支持"
-    except (OSError, ValueError) as error:
-        return False, f"HTTP MCP 不可达或不兼容: {type(error).__name__}"
+    from aiteam.runtime import inspect
+
+    status = inspect(url=url if urlsplit(url).port else f"{url}:80", capability="mcp")
+    if status.ok and status.state == "running":
+        return True, "HTTP MCP 已就绪"
+    return False, status.message or status.reason
 
 
 def connection_status(codex_home: Path, explicit_url: str | None = None) -> int:
@@ -1806,7 +1800,7 @@ def connection_status(codex_home: Path, explicit_url: str | None = None) -> int:
         if result.returncode == 0:
             runtime = json.loads(result.stdout)
             if runtime.get("restart_required") is True:
-                print("运行中的 API 源码已变化：需要显式 stop 所属 runtime 后重连")
+                print("运行中的 API 源码已变化，请运行 aiteam service restart 后重连。")
                 missing = True
             elif runtime.get("api_ready") and runtime.get("restart_required") is None:
                 print("运行中的 API 源码版本未知：不能据此认定更新已生效")
@@ -1815,60 +1809,52 @@ def connection_status(codex_home: Path, explicit_url: str | None = None) -> int:
 
 def start(repo_root: Path, codex_home: Path, interpreter: Path, explicit_url: str | None,
           *, dry_run: bool = False) -> int:
+    from aiteam.runtime import RuntimeConflict, inspect, process, provider
+    from aiteam.runtime.registry import local_address, selected_db
+    from aiteam.types import RuntimeProvider
+
     url, _ = _connection(codex_home, explicit_url)
-    ready, detail = _ready(url)
-    if ready:
+    if urlsplit(url).port is None:
+        url += ":80"
+    status = inspect(url=url, capability="mcp")
+    if status.ok and status.state == "running":
         print(f"复用已运行的服务: {url}")
         return 0
-    parsed = urlsplit(url)
-    host, port = parsed.hostname, parsed.port or 80
-    try:
-        with socket.create_connection((host, port), timeout=1):
-            raise RuntimeError(f"{detail}；端口已被占用，未启动新服务且未停止现有进程: {url}")
-    except ConnectionRefusedError:
-        pass
-    except (TimeoutError, socket.gaierror) as error:
-        raise RuntimeError(f"无法确认端口空闲，未启动服务: {url}") from error
-    if not interpreter.is_file():
-        raise RuntimeError(f"Python 解释器不存在: {interpreter}")
-    if not (repo_root / "src/aiteam/api/app.py").is_file():
-        raise RuntimeError(f"源码路径不存在或不完整: {repo_root}")
-    command = [str(interpreter), "-m", "uvicorn", "aiteam.api.app:create_app", "--factory",
-               "--host", host, "--port", str(port)]
-    print(f"前台启动服务 {url}，Ctrl-C 关闭；另开终端重连 Codex。", flush=True)
+    if os.environ.get("AITEAM_API_URL", "").strip():
+        raise RuntimeError(f"AITEAM_API_URL 指定的服务仅供连接。{status.message}")
+    host, port = local_address(url)
+    fallback = RuntimeProvider(kind="source", code_root=str(repo_root / "src"), python=str(interpreter))
+
     if dry_run:
-        print(shlex.join(command))
+        if not status.ok:
+            raise RuntimeError(status.message or status.reason)
+        if status.manager in {"center", "resident"}:
+            raise RuntimeError("本机服务已交由原管理器运行，请在原管理器中查看。")
+        source = provider.select(selected_db(), fallback=fallback)
+        print(shlex.join(process.command(port, host=host, provider=source)))
         return 0
-    # The API must not carry the invoking session's inbox token or identity.
-    env = scrub_session_env(dict(os.environ, PYTHONPATH=str(repo_root / "src"), AITEAM_API_URL=url))
-    if os.name != "posix":
-        raise RuntimeError("start 的并发安全启动目前仅在 POSIX 支持；其它平台请按 HTTP MCP 文档显式启动服务")
-    # Reserve the listening socket before importing/starting the application.
-    # Uvicorn otherwise runs lifespan (including monitors) *before* bind, so a
-    # preflight TCP check alone cannot prevent two competing lifecycle starts.
-    family = socket.AF_INET6 if host == "::1" else socket.AF_INET
-    with socket.socket(family, socket.SOCK_STREAM) as listener:
-        # Rebind after an orderly shutdown while accepted sockets are in
-        # TIME_WAIT. This does not enable SO_REUSEPORT or concurrent listeners.
-        listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        try:
-            listener.bind((host, port))
-            listener.listen(socket.SOMAXCONN)
-        except OSError as error:
-            raise RuntimeError(f"无法独占启动端口（可能正在由另一会话启动），未启动 API: {url}") from error
-        # The shared app deliberately tolerates unavailable MCP dependencies;
-        # this MCP-specific entry point must not leave a REST-only API alive.
-        probe = subprocess.run([str(interpreter), "-c",
-                                "from aiteam.mcp.server import mcp; "
-                                "mcp.http_app(transport='streamable-http', path='/')"],
-                               cwd=repo_root, env=env, capture_output=True, text=True, timeout=15)
-        if probe.returncode:
-            print(f"HTTP MCP 依赖/配置预检失败（退出码 {probe.returncode}），未启动 API。"
-                  "请检查所选系统 Python 的项目依赖和 FastMCP 环境配置。", file=sys.stderr)
+
+    def announce(actual_url: str) -> None:
+        print(f"前台启动服务 {actual_url}，Ctrl-C 关闭；另开终端重连 Codex。", flush=True)
+
+    try:
+        return process.run_foreground(port, host=host, provider=fallback, capability="mcp", on_start=announce)
+    except RuntimeConflict as error:
+        if error.reason == "mcp_unavailable":
+            print(str(error), file=sys.stderr)
             return 1
-        command = [str(interpreter), "-m", "uvicorn", "aiteam.api.app:create_app", "--factory",
-                   "--fd", str(listener.fileno())]
-        return subprocess.call(command, cwd=repo_root, env=env, pass_fds=(listener.fileno(),))
+        if error.reason not in {"already_running", "starting"}:
+            raise
+        deadline = time.monotonic() + 15
+        while (remaining := deadline - time.monotonic()) > 0:
+            status = inspect(url=url, capability="mcp", timeout=min(remaining, 1.0))
+            if status.ok and status.state == "running":
+                print(f"复用已运行的服务: {url}")
+                return 0
+            if status.reason != "api_not_answering":
+                break
+            time.sleep(min(0.05, remaining))
+        raise RuntimeError(status.message or str(error)) from error
 
 
 

@@ -19,10 +19,8 @@ import os
 import time
 import urllib.error
 import urllib.parse
-import urllib.request
 
-from aiteam.mcp._base import _get_api_url
-from aiteam.paths import open_api
+from aiteam.mcp._base import get_api_connection, make_api_request, open_api
 
 logger = logging.getLogger(__name__)
 
@@ -113,9 +111,11 @@ def _fetch_always_load(registered: list[str]) -> tuple[list[str], str]:
         不足不凑数）；取不到时名单为空且原因说明是超时、HTTP 错误还是 API 不在。
     """
     try:
+        api_url, database_headers = get_api_connection()
+        if not api_url:
+            return [], _REASON_NO_API
         query = urllib.parse.urlencode({"registered": ",".join(registered)})
-        url = f"{_get_api_url()}/api/tools/always-load?{query}"
-        req = urllib.request.Request(url, method="GET")
+        req = make_api_request(f"{api_url}/api/tools/always-load?{query}", database_headers, method="GET")
         with open_api(req, _fetch_timeout_s()) as resp:
             payload = json.loads(resp.read().decode("utf-8"))
         tools = payload.get("tools", [])
@@ -148,11 +148,15 @@ def _post_applied_event(tools: list[str], elapsed_ms: int, reason: str) -> None:
     可以忽略，少一条分支反而更不容易错。
     """
     try:
+        api_url, database_headers = get_api_connection()
+        if not api_url:
+            return
         body = json.dumps(
             {"tools": tools, "elapsed_ms": elapsed_ms, "reason": reason}
         ).encode("utf-8")
-        req = urllib.request.Request(
-            f"{_get_api_url()}/api/tools/always-load/applied",
+        req = make_api_request(
+            f"{api_url}/api/tools/always-load/applied",
+            database_headers,
             data=body,
             headers={"Content-Type": "application/json"},
             method="POST",

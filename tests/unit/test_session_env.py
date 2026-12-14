@@ -1,9 +1,8 @@
 """The API never holds the launching session's inbox credentials or identity.
 
-The launch paths themselves (MCP autostart, os_restart_api, the two Codex scripts)
-are covered by the subprocess tests that read the started API's initial environment
-(tests/integration). This file covers the scrub list, the API module scrubbing its
-own process on import, `aiteam up`, and the PyPI entry point.
+The launch paths, including `aiteam up`, are covered by subprocess tests that read
+the started API's initial environment. This file covers the scrub list, the API
+module scrubbing its own process on import, and the PyPI entry point.
 """
 
 from __future__ import annotations
@@ -89,43 +88,25 @@ def test_importing_the_api_module_scrubs_its_own_process(tmp_path):
     assert {"AITEAM_SCRUB_MARKER", "HOME", "AITEAM_DB_PATH", "PATH"} <= names
 
 
-def test_aiteam_up_scrubs_before_serving(monkeypatch):
-    """`aiteam up` serves in-process and is the parent of any reload worker."""
-    import uvicorn
-
-    from aiteam.cli.commands import up_cmd
-
-    for name, value in {**FAKE_SESSION_ENV, "AITEAM_SCRUB_MARKER": "kept"}.items():
-        monkeypatch.setenv(name, value)
-    seen: list[set[str]] = []
-    monkeypatch.setattr(uvicorn, "run", lambda *args, **kwargs: seen.append(set(os.environ)))
-
-    up_cmd.up(api_port=1, host="127.0.0.1", allow_host=[], no_dashboard=True, reload=False)
-
-    assert len(seen) == 1
-    assert not set(FAKE_SESSION_ENV) & seen[0], sorted(set(FAKE_SESSION_ENV) & seen[0])
-    assert "AITEAM_SCRUB_MARKER" in seen[0]
-
-
 def test_pypi_entry_starts_the_api_as_a_subprocess_and_keeps_its_session(tmp_path):
     """ai-team-os-serve is an MCP server: it keeps the session id it was given and starts the
     API through the launcher that scrubs, never inside its own process."""
     probe = """
-import json, os, sys, threading
+import json, os, sys
 import aiteam.mcp.server as server
 import uvicorn
+from aiteam.mcp import _stdio_lifecycle
 from aiteam.mcp._autostart import ApiStartup
 
 calls = []
 server._ensure_api_running = lambda: calls.append("ensure") or ApiStartup("healthy_saved_port")
+server.start_session_project = lambda: False
 uvicorn.run = lambda *args, **kwargs: calls.append("in-process")
 
-def run(*args, **kwargs):
-    for thread in threading.enumerate():
-        if thread is not threading.current_thread():
-            thread.join(60)
+async def run(*args, **kwargs):
+    pass
 
-server.mcp.run = run
+_stdio_lifecycle.run_stdio_server = run
 from aiteam.mcp import entry
 entry.main()
 print(json.dumps({"calls": calls, "api_imported": "aiteam.api.app" in sys.modules,

@@ -250,10 +250,19 @@ def test_status_reports_stale_helper_without_showing_credentials(tmp_path, monke
 def test_start_preflight_failure_redacts_child_diagnostics(tmp_path, monkeypatch, capsys):
     import socket
     from types import SimpleNamespace
+
     module = _module()
-    monkeypatch.setattr(module, "_ready", lambda url: (False, "offline"))
-    monkeypatch.setattr(module.subprocess, "run", lambda *args, **kwargs: SimpleNamespace(
-        returncode=1, stderr="credential-secret-do-not-show", stdout=""))
+    monkeypatch.delenv("AITEAM_API_URL", raising=False)
+    (Path.home() / ".aiteam").mkdir()
+    monkeypatch.setenv("AITEAM_DB_PATH", str(tmp_path / "isolated.db"))
+    run = module.subprocess.run
+
+    def fail_mcp_probe(command, **kwargs):
+        if len(command) == 3 and command[1] == "-c" and "mcp.http_app" in command[2]:
+            return SimpleNamespace(returncode=1, stderr="credential-secret-do-not-show", stdout="")
+        return run(command, **kwargs)
+
+    monkeypatch.setattr(module.subprocess, "run", fail_mcp_probe)
     with socket.socket() as reserve:
         reserve.bind(("127.0.0.1", 0))
         port = reserve.getsockname()[1]
@@ -367,7 +376,7 @@ def test_legacy_unknown_file_is_not_accepted_by_release_hash_manifest(tmp_path):
 
 
 @pytest.mark.parametrize(("restart_required", "expected", "message"),
-                         [(True, 1, "需要显式 stop"), (None, 0, "源码版本未知")],
+                         [(True, 1, "aiteam service restart"), (None, 0, "源码版本未知")],
                          ids=["old-running-code", "untracked-runtime"])
 def test_connection_status_distinguishes_stale_and_unknown_runtime(
     tmp_path, monkeypatch, capsys, restart_required, expected, message,

@@ -4,12 +4,13 @@ The API stops answering (SIGSTOP: it keeps its listening socket, connections sti
 complete, nothing replies) while clients start. No client starts a second API, moves
 the address or stops the silent one; once it continues, every client uses it.
 
-The CLI of the design's case starts no API on this branch (it reads the database
-directly), so it has no part here until the unified runtime (batch 4) gives it one.
+The CLI also waits on the held service, and explicit recovery exercises its separate
+identity checks before sending a signal.
 """
 
 from __future__ import annotations
 
+import json
 import os
 import signal
 import socket
@@ -29,11 +30,13 @@ from aiteam.mcp import _autostart
 from tests.integration import service_machine
 from tests.integration.service_machine import (
     SOURCE,
+    WAIT_SECONDS,
     StdioMCP,
     autostart,
     autostart_command,
     channel_messages,
     codex_helper,
+    http,
     stop_process,
     wait_until,
 )
@@ -41,15 +44,97 @@ from tests.integration.service_machine import machine as machine  # noqa: F401 -
 
 pytestmark = pytest.mark.skipif(os.name != "posix", reason="SIGSTOP and POSIX process groups")
 
-_DECIDED = ("没有另起服务", "Starting fresh API subprocess", "stopping stuck process")
 # Claude Code gives an MCP server about 30 seconds to answer the handshake; past it the
 # session starts without the server and the user has to reconnect it by hand.
 HOST_STARTUP_LIMIT_S = 30
 
 
+_DELAYED_HEALTH_API = """
+import asyncio
+import sys
+from pathlib import Path
+
+import uvicorn
+from aiteam.api.app import create_app
+
+port, delay_flag, delay = sys.argv[1:]
+app = create_app()
+
+
+@app.middleware("http")
+async def delay_health(request, call_next):
+    if request.url.path == "/api/health" and Path(delay_flag).exists():
+        await asyncio.sleep(float(delay))
+    return await call_next(request)
+
+
+uvicorn.run(app, host="127.0.0.1", port=int(port))
+"""
+
+
+def _start_api_with_slow_health(machine, delay=1.5):
+    delay_flag = machine.root / "delay-health"
+    with (machine.root / "api-stderr.log").open("ab") as output:
+        api = subprocess.Popen(
+            [sys.executable, "-c", _DELAYED_HEALTH_API, str(machine.port), str(delay_flag), str(delay)],
+            cwd=machine.root, env=machine.env("tmp-api"), stdin=subprocess.DEVNULL,
+            stdout=output, stderr=output,
+        )
+    machine.wait_answering(api)
+    delay_flag.touch()
+    return api
+
+
+def _assert_original_api_served_message(machine, api, message):
+    assert channel_messages(machine.port, "team:slow-health") == [message]
+    assert machine.listeners() == {api.pid}
+    assert machine.port_file() == str(machine.port)
+    assert not machine.events("api.autostart.spawn_attempt")
+    assert not machine.events("api.termination.requested")
+
+
+@pytest.mark.parametrize("delay", [1.5, 4.0], ids=["1.5-seconds", "4-seconds"])
+def test_stdio_start_reuses_service_when_health_answers_within_the_budget(machine, delay):
+    api = _start_api_with_slow_health(machine, delay)
+    mcp = StdioMCP(machine, "tmp-mcp", wait=15)
+    try:
+        mcp.initialize()
+        assert not machine.events("api.autostart.skipped"), machine.debug_log()
+        reuse = wait_until(lambda: machine.events("api.autostart.reused", target_pid=api.pid),
+                           5, "stdio startup to reuse the API")
+        began, = machine.events("api.autostart.begin")
+        elapsed = datetime.fromisoformat(reuse[0]["timestamp"]) - datetime.fromisoformat(began["timestamp"])
+        assert elapsed.total_seconds() < 15, elapsed
+        sent = mcp.answer("channel_send", {"channel": "team:slow-health", "message": "reused",
+                                          "sender": "mcp", "project_id": "slow-health"})
+        assert sent.get("success") is True, sent
+    finally:
+        mcp.close()
+
+    _assert_original_api_served_message(machine, api, "reused")
+
+
+def test_held_stdio_session_reuses_service_when_health_resumes_slowly(machine):
+    api = _start_api_with_slow_health(machine)
+    stop_process(api.pid)
+    mcp = StdioMCP(machine, "tmp-mcp", wait=0.25)
+    try:
+        mcp.initialize()
+        assert machine.events("api.autostart.skipped", reason="api_not_answering", target_pid=api.pid)
+        assert psutil.Process(api.pid).status() == psutil.STATUS_STOPPED
+        os.kill(api.pid, signal.SIGCONT)
+        sent = mcp.answer("channel_send", {"channel": "team:slow-health", "message": "resumed",
+                                          "sender": "mcp", "project_id": "slow-health"})
+        assert sent.get("success") is True, sent
+    finally:
+        mcp.close()
+
+    _assert_original_api_served_message(machine, api, "resumed")
+
+
 @pytest.mark.parametrize("ledger", ["other_tmpdir", "recorded_pid"])
 def test_slow_api_is_not_duplicated_or_stopped_by_starting_clients(machine, ledger):
-    """A stdio MCP session and the Codex helper start while the API is stopped.
+    """A stdio MCP session, Codex helper and CLI start while the API is stopped.
 
     other_tmpdir is the 2026-12-08 case: whoever started the API wrote its PID into
     another TMPDIR, and the session took the silent port for another program's.
@@ -64,15 +149,19 @@ def test_slow_api_is_not_duplicated_or_stopped_by_starting_clients(machine, ledg
 
     mcp = StdioMCP(machine, "tmp-mcp")
     try:
-        wait_until(lambda: any(line in machine.debug_log() for line in _DECIDED) or mcp.process.poll() is not None,
-                   180, "the MCP autostart to decide")
+        reports = wait_until(lambda: machine.events("api.autostart.skipped", reason="api_not_answering"),
+                             30, "the MCP autostart to decide")
+        assert reports[0]["target_pid"] == api.pid
         helper = codex_helper(machine)
-        assert helper.returncode != 0 and "未停止现有进程" in helper.stderr, helper.stderr
+        assert helper.returncode != 0 and "aiteam service restart" in helper.stderr, helper.stderr
+        cli = machine.cli("service", "start", "--json")
+        assert cli.returncode != 0 and cli.stdout.strip(), (cli.returncode, cli.stderr, cli.stdout)
+        stalled = json.loads(cli.stdout)
+        assert stalled["reason"] == "api_not_answering" and stalled["pid"] == api.pid, stalled
         # Still stopped: one API, the same address, nothing signalled.
-        assert machine.api_processes() == {api.pid}
+        assert machine.api_processes() == machine.listeners() == {api.pid}
         assert machine.port_file() == str(machine.port)
         assert psutil.Process(api.pid).status() == psutil.STATUS_STOPPED
-        assert f"本机服务（进程 {api.pid}）在运行" in machine.debug_log()
 
         os.kill(api.pid, signal.SIGCONT)
         mcp.initialize()
@@ -81,6 +170,9 @@ def test_slow_api_is_not_duplicated_or_stopped_by_starting_clients(machine, ledg
         assert sent.get("success", True) is not False, sent
         resumed = codex_helper(machine)
         assert resumed.returncode == 0, resumed.stderr
+        cli = machine.cli("service", "start", "--json")
+        assert cli.returncode == 0 and cli.stdout.strip(), (cli.returncode, cli.stderr, cli.stdout)
+        assert json.loads(cli.stdout)["pid"] == api.pid, cli.stdout
     finally:
         mcp.close()
 
@@ -157,6 +249,7 @@ def test_sessions_answer_the_handshake_while_the_api_is_stopped(machine, monkeyp
         for session in sessions:
             held = session.answer("channel_send", {"channel": "team:handshake", "message": "while stopped"})
             assert "没有另起服务" in held.get("tool_error", ""), held
+            assert "aiteam service restart" in held.get("tool_error", ""), held
         assert machine.api_processes() == {api.pid}
         assert psutil.Process(api.pid).status() == psutil.STATUS_STOPPED
 
@@ -284,12 +377,11 @@ def test_program_speaking_another_protocol_on_the_registered_port_gets_the_occup
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
     wait_until(lambda: _listening(machine.port) or other.poll() is not None, 60, "the other program to listen")
     machine.register(machine.port)
-    occupied = f"原服务端口 {machine.port} 已被其他程序占用"
     mcp = StdioMCP(machine, "tmp-mcp")
     try:
         mcp.initialize()
         held = mcp.answer("channel_send", {"channel": "team:other-protocol", "message": "while held"})
-        assert occupied in held.get("tool_error", ""), held
+        assert str(machine.port) in held.get("tool_error", "") and "占用" in held["tool_error"], held
         # A tool that reads the session's project first answers the same report.
         assert mcp.answer("task_list_project", {}) == held
         health = mcp.call_tool("os_health_check", {})
@@ -347,7 +439,7 @@ def test_other_program_on_the_registered_port_gets_no_requests_until_the_api_is_
         held = mcp.call_tool("channel_send", {"channel": "team:other-program", "message": "while held",
                                               "sender": "mcp", "project_id": "slow-api"})
         assert held.get("success") is False, held
-        assert f"原服务端口 {machine.port} 已被其他程序占用" in held["error"], held
+        assert str(machine.port) in held["error"] and "占用" in held["error"], held
         health = mcp.call_tool("os_health_check", {})
         assert health["hint"] == held["error"] and "os_restart_api" not in health["hint"], health
         assert set(log.read_text().splitlines()) == {"GET /api/health"}
@@ -382,13 +474,119 @@ def test_silent_api_started_by_aiteam_up_is_waited_for_never_duplicated(machine)
     machine.wait_answering(up)
     stop_process(up.pid)
 
-    result = autostart(machine, "tmp-mcp")
+    result = autostart(machine, "tmp-mcp", wait=WAIT_SECONDS)
     assert result.returncode == 0, result.stderr
     reported = wait_until(lambda: machine.events("api.autostart.skipped", reason="api_not_answering"), 10,
                           "the session's report in its journal")
     assert [event["target_pid"] for event in reported] == [up.pid]
     assert machine.events("api.autostart.spawn_attempt") == []
     assert machine.events("api.termination.requested") == []
-    assert machine.port_file() is None
+    assert machine.port_file() == str(machine.port)
     assert psutil.Process(up.pid).status() == psutil.STATUS_STOPPED
     assert len(machine.events("api.startup.begin")) == 1
+
+
+@pytest.mark.parametrize("record", ["missing", "stale-address"])
+def test_service_lock_prevents_startup_before_a_usable_address_is_published(machine, record):
+    api = machine.start_api()
+    stop_process(api.pid)
+    if record == "missing":
+        machine.service_record.unlink()
+        (machine.data / "api_port.txt").unlink(missing_ok=True)
+    else:
+        refused_port = api_stand_in.free_port()
+        assert refused_port not in (8000, machine.port) and not machine.listeners(refused_port)
+        state = json.loads(machine.service_record.read_bytes())
+        state[machine.database.name].update(port=refused_port, url=f"http://127.0.0.1:{refused_port}")
+        machine.service_record.write_text(json.dumps(state), encoding="utf-8")
+        machine.register(refused_port)
+    previous = machine.port_file()
+    result = autostart(machine, "tmp-mcp", wait=WAIT_SECONDS)
+    assert result.returncode == 0, result.stderr
+    assert machine.events("api.autostart.skipped", reason="api_not_answering")
+    assert machine.port_file() == previous
+    assert machine.listeners() == machine.api_processes() == {api.pid}
+    assert machine.events("api.autostart.spawn_attempt") == []
+    assert machine.events("api.termination.requested") == []
+    assert psutil.Process(api.pid).status() == psutil.STATUS_STOPPED
+    os.kill(api.pid, signal.SIGCONT)
+    assert machine.wait_answering()["pid"] == api.pid
+
+
+@pytest.mark.skipif("aiteam" in sys.executable.lower(), reason="an interpreter path naming the OS is not unrelated")
+@pytest.mark.parametrize("unknown", [False, True], ids=["unrelated", "unknown-identity"])
+def test_first_start_only_chooses_another_port_for_a_verified_unrelated_process(machine, unknown):
+    log = machine.root / "other-program.log"
+    command = [sys.executable, "-c", _OTHER_PROGRAM, str(machine.port), str(log)]
+    if unknown:
+        command += ["site-wrapper-for-aiteam"]
+    with subprocess.Popen(command, env=machine.env("tmp-other"), cwd=machine.root,
+                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as other:
+        try:
+            wait_until(lambda: _listening(machine.port), 30, "the occupying program's listener")
+            outcome = autostart(machine, "tmp-mcp")
+            assert outcome.returncode == 0, outcome.stderr
+            assert machine.listeners() == {other.pid}
+            if unknown:
+                assert not machine.service_record.exists() and machine.port_file() is None
+                assert machine.events("api.autostart.skipped", reason="ownership_unknown")
+                assert machine.events("api.autostart.spawn_attempt") == []
+            else:
+                adopted = int(machine.port_file())
+                assert adopted not in (8000, machine.port)
+                status, health = http(adopted, "/api/health")
+                assert status == 200 and machine.listeners(adopted) == {health["pid"]}, health
+            assert machine.events("api.termination.requested") == []
+        finally:
+            other.terminate()
+
+
+def test_restart_recovers_a_stalled_idle_service_without_http_or_force(machine):
+    """The recovery command from the timeout message is sufficient when the database proves idle."""
+    started = autostart(machine, "tmp-first")
+    assert started.returncode == 0, started.stderr
+    previous = machine.wait_answering()
+    stop_process(previous["pid"])
+    restarted = machine.cli("service", "restart")
+    assert restarted.returncode == 0, (restarted.stderr, restarted.stdout)
+    current = machine.wait_answering()
+    assert machine.listeners() == machine.api_processes() == {current["pid"]}
+    assert current["pid"] != previous["pid"]
+    assert current["db_path"] == previous["db_path"]
+    assert current["provider"] == previous["provider"]
+    assert machine.port_file() == str(machine.port)
+
+
+@pytest.mark.parametrize("stale_identity", [False, True], ids=["stalled-api", "reused-pid"])
+def test_explicit_cli_restart_checks_the_stalled_service_identity(machine, stale_identity):
+    started = autostart(machine, "tmp-first")
+    assert started.returncode == 0, started.stderr
+    original = machine.wait_answering()["pid"]
+    member = machine.seed_busy_member()
+    stop_process(original)
+    if stale_identity:
+        state = json.loads(machine.service_record.read_bytes())
+        # The PID could have been reused. Keep its numeric value but change the recorded birth time.
+        state[machine.database.name]["created_at"] -= 60
+        machine.service_record.write_text(json.dumps(state), encoding="utf-8")
+    else:
+        ordinary = machine.cli("service", "restart", "--json")
+        assert ordinary.returncode != 0
+        assert json.loads(ordinary.stdout)["reason"] == "busy_agents", ordinary.stdout
+        assert machine.member(member) == ("busy", "T-at-work")
+        assert machine.events("api.termination.requested") == []
+
+    forced = machine.cli("service", "restart", "--force", "--json")
+    outcome = json.loads(forced.stdout)
+    if stale_identity:
+        assert forced.returncode != 0, outcome
+        assert machine.listeners() == machine.api_processes() == {original}
+        assert machine.events("api.termination.requested") == []
+        assert psutil.Process(original).status() == psutil.STATUS_STOPPED
+    else:
+        assert forced.returncode == 0, outcome
+        successor = machine.wait_answering()["pid"]
+        assert successor != original and machine.api_processes() == machine.listeners() == {successor}
+        assert machine.port_file() == str(machine.port)
+        assert {event["target_pid"] for event in machine.events("api.termination.requested")} == {original}
+    assert machine.member(member) == ("busy", "T-at-work")

@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import os
+import sqlite3
 import stat
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from pathlib import Path
 from uuid import uuid4
 
@@ -13,14 +16,15 @@ import httpx
 import typer
 from sqlalchemy.engine import make_url
 
-from aiteam.api_port import read_api_port
-from aiteam.paths import DEFAULT_API_PORT, api_url_for, codex_home
+from aiteam.database_path import AmbiguousDatabasePathError, resolve_database
+from aiteam.paths import codex_home
 from aiteam.services.codex_exec_launch_parser import wrapper_launch_metadata
 from aiteam.services.codex_rollout_usage import resolve_codex_home
 from aiteam.services.codex_usage_journal import source_namespace
 from aiteam.services.external_exec import ExternalExecAssociationError, run_external_exec, upload_invocation
 from aiteam.storage.engine_pool import engine_pool
 from aiteam.storage.external_exec import ExternalExecRepository
+from aiteam.storage.schema_generation import SchemaTooNew, refuse_newer
 from aiteam.types import ExternalExecFinish, ExternalExecRegistration
 
 app = typer.Typer(help="显式采集外部 Codex exec 最小用量；stdout 为原始 JSONL", no_args_is_help=True)
@@ -59,6 +63,12 @@ def _spool_path(path: Path | None) -> Path:
     url = make_url(f"sqlite+aiosqlite:///{path}")
     if url.database != str(path) or url.query:
         raise ValueError("spool_path_not_losslessly_representable")
+    if path.is_file():
+        # A supplied spool path may name an application database or one of its copies.
+        database = resolve_database(path)
+        refuse_newer(database)
+        if database != path.resolve():
+            raise ValueError("spool_path_redirects_to_application_database")
     _mkdir_private(path.parent)
     # An existing symlink/device must never redirect the minimal private ledger.
     descriptor = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
@@ -71,12 +81,41 @@ def _spool_path(path: Path | None) -> Path:
     return path
 
 
-def _api_url(value: str | None) -> str:
-    value = value or os.environ.get("AITEAM_API_URL") or api_url_for(read_api_port() or DEFAULT_API_PORT)
+def _configured_api_url(value: str | None) -> str:
+    value = value or os.environ.get("AITEAM_API_URL", "")
+    if not value:
+        return ""
     url = httpx.URL(value)
     if url.scheme not in ("http", "https") or not url.host or url.username or url.password or url.query:
         raise ValueError("api_url_must_not_include_credentials")
     return value.rstrip("/")
+
+
+@asynccontextmanager
+async def _delivery_client(base_url: str) -> AsyncIterator[httpx.AsyncClient | None]:
+    """Resolve an existing default listener without making the spool depend on starting one."""
+    from aiteam import runtime
+    from aiteam.runtime import transport
+
+    headers = transport.protocol_headers()
+    if not base_url:
+        status = await asyncio.to_thread(runtime.inspect)
+        if not status.ok or status.state != "running" or not status.url:
+            yield None
+            return
+        base_url = status.url
+        headers.update(transport.database_headers(status.db_path))
+    async with httpx.AsyncClient(base_url=base_url, headers=headers, timeout=5, trust_env=False) as client:
+        yield client
+
+
+async def _deliver_receipts(
+    repository: ExternalExecRepository, invocation_id: str, client: httpx.AsyncClient | None,
+    *, allow_quarantine: bool = True,
+) -> bool:
+    if client is None:
+        raise httpx.ConnectError("local_api_unavailable")
+    return await upload_invocation(repository, invocation_id, client, allow_quarantine=allow_quarantine)
 
 
 @app.command("run", context_settings={"allow_extra_args": True, "ignore_unknown_options": True})
@@ -111,8 +150,11 @@ def run(
             ephemeral="--ephemeral" in arguments[:option_end],
             **wrapper_launch_metadata(arguments),
         )
-        path, base_url = _spool_path(spool_db), _api_url(api_url)
-    except (ValueError, OSError):
+        path, base_url = _spool_path(spool_db), _configured_api_url(api_url)
+    except (SchemaTooNew, AmbiguousDatabasePathError) as exc:
+        _warning(str(exc))
+        raise typer.Exit(64) from exc
+    except (ValueError, OSError, sqlite3.Error, httpx.InvalidURL):
         _warning("登记元数据或本地审计账无效；尚未启动 Codex。")
         raise typer.Exit(64) from None
 
@@ -122,9 +164,9 @@ def run(
             await repository.init_db()
             await repository.register(registration)
             _warning(f"外部执行 {registration.invocation_id}；stdout=原始 JSONL，用量账不含正文。")
-            async with httpx.AsyncClient(base_url=base_url, timeout=5, trust_env=False) as client:
+            async with _delivery_client(base_url) as client:
                 try:
-                    await upload_invocation(repository, registration.invocation_id, client, allow_quarantine=False)
+                    await _deliver_receipts(repository, registration.invocation_id, client, allow_quarantine=False)
                 except ExternalExecAssociationError as error:
                     await repository.finish(
                         registration.invocation_id, ExternalExecFinish(status="failed", exit_code=64)
@@ -134,7 +176,10 @@ def run(
                     return 64
                 except httpx.HTTPError as error:
                     await repository.diagnostic(registration.invocation_id, "api_unavailable")
-                    if isinstance(error, httpx.HTTPStatusError) and error.response.status_code == 422:
+                    status_code = error.response.status_code if isinstance(error, httpx.HTTPStatusError) else None
+                    if status_code == 426:
+                        _warning("OS API 接口版本不兼容；执行继续并完整留本地，请更新客户端或服务后重放。")
+                    elif status_code == 422:
                         _warning("OS API 不接受启动证据字段；执行继续并完整留本地，请升级 API 后重放。")
                     else:
                         _warning("OS API 暂不可用；执行继续，关联待校验，最小账据将保留待重放。")
@@ -152,7 +197,7 @@ def run(
                     warn=_warning,
                 )
                 try:
-                    await upload_invocation(repository, registration.invocation_id, client)
+                    await _deliver_receipts(repository, registration.invocation_id, client)
                     current = await repository.get(registration.invocation_id)
                     if current.association_status == "quarantined":
                         _warning(
@@ -175,8 +220,11 @@ def replay(
 ) -> None:
     """重放已持久化的最小账据；未确认的账据不删除，不恢复执行 prompt。"""
     try:
-        path, base_url = _spool_path(spool_db), _api_url(api_url)
-    except (ValueError, OSError):
+        path, base_url = _spool_path(spool_db), _configured_api_url(api_url)
+    except (SchemaTooNew, AmbiguousDatabasePathError) as exc:
+        _warning(str(exc))
+        raise typer.Exit(64) from exc
+    except (ValueError, OSError, sqlite3.Error, httpx.InvalidURL):
         _warning("审计账路径或 API 地址无效。")
         raise typer.Exit(64) from None
 
@@ -186,10 +234,10 @@ def replay(
             await repository.init_db()
             items, total = await repository.list(limit=limit, pending_only=True)
             succeeded = failed = quarantined = 0
-            async with httpx.AsyncClient(base_url=base_url, timeout=5, trust_env=False) as client:
+            async with _delivery_client(base_url) as client:
                 for item in items:
                     try:
-                        succeeded += int(await upload_invocation(repository, item.invocation_id, client))
+                        succeeded += int(await _deliver_receipts(repository, item.invocation_id, client))
                         current = await repository.get(item.invocation_id)
                         if current.association_status == "quarantined":
                             quarantined += 1

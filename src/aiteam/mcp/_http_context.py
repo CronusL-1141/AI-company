@@ -9,6 +9,7 @@ from fastmcp.server.dependencies import get_http_request
 from fastmcp.server.middleware import Middleware
 
 from aiteam.mcp import _base
+from aiteam.paths import CONTRACT_HEADER, CONTRACT_NEEDS_HEADER
 
 # These tools establish/decline registration and need only a verified folder.
 # Read-only discovery tools still require a project, like every other tool.
@@ -59,7 +60,11 @@ class HTTPProjectContext(Middleware):
                 raise ValueError("HTTP MCP requires the ASGI server's actual listening address")
             host = "[::1]" if server[0] in {"::", "::1"} else "127.0.0.1"
             api_url = f"http://{host}:{server[1]}"
-            _base._http_request_context.set({"api_url": api_url})
+            connection = {"api_url": api_url}
+            for name in (CONTRACT_HEADER, CONTRACT_NEEDS_HEADER):
+                if (value := request.headers.get(name)) is not None:
+                    connection[name] = value
+            _base._http_request_context.set(connection)
             directory = unquote(request.headers.get("x-aiteam-project-dir", ""))
             if not directory or "\x00" in directory or not os.path.isabs(directory):
                 raise ValueError("HTTP MCP requires an absolute working directory from its connection helper")
@@ -78,7 +83,7 @@ class HTTPProjectContext(Middleware):
             # connection) is the only per-session identity an HTTP host such as Codex
             # has; the reconcile lease uses it to recognise its holder.
             scope = {
-                "project_dir": directory, "api_url": api_url,
+                **connection, "project_dir": directory,
                 "mcp_session_id": request.headers.get("mcp-session-id", ""),
             }
             if project_id:

@@ -25,11 +25,11 @@ import functools
 import json
 import os
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
-from urllib.parse import urlsplit
 
+from aiteam.api_port import loopback_address
 from aiteam.atomic_write import write_text_atomically
 
 RECORD_NAME = "api-runtime.json"
@@ -63,20 +63,19 @@ class ServiceRecordUnreadable(RuntimeError):  # noqa: N818 - the condition, as t
     """The service record exists but cannot be read: whether the database had an address is unknown."""
 
 
-def _real(database: Path) -> Path:
-    """The database file itself: the key both files are derived from."""
-    return database.expanduser().resolve()
-
-
 def service_lock_path(database: Path) -> Path:
     """The service lock file of *database* (``aiteam.db.service.lock``)."""
-    real = _real(database)
+    from aiteam.database_path import resolve_database
+
+    real = resolve_database(database)
     return real.with_name(real.name + _LOCK_SUFFIX)
 
 
 def service_record_path(database: Path) -> Path:
     """The service record of *database*'s directory (``api-runtime.json``)."""
-    return _real(database).parent / RECORD_NAME
+    from aiteam.database_path import resolve_database
+
+    return resolve_database(database).parent / RECORD_NAME
 
 
 # --- the operating-system lock -------------------------------------------------------
@@ -158,17 +157,18 @@ def _windows_unlock(fd: int) -> None:
 
 
 @contextmanager
-def _locked(path: Path, *, patience: float) -> Iterator[int | None]:
+def lock_file(path: Path, *, patience: float) -> Iterator[int | None]:
     """The descriptor of *path*, locked exclusively; None when another process kept it
     locked for *patience* seconds. Descriptors from os.open are not inherited."""
     fd = os.open(path, os.O_RDWR | os.O_CREAT | getattr(os, "O_BINARY", 0), 0o600)
     try:
         deadline = time.monotonic() + patience
         while not _try_lock(fd, exclusive=True):
-            if time.monotonic() >= deadline:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
                 yield None
                 return
-            time.sleep(_RETRY_S)
+            time.sleep(min(_RETRY_S, remaining))
         yield fd
     finally:
         os.close(fd)
@@ -184,7 +184,7 @@ def hold_service_lock(database: Path) -> Iterator[None]:
     the lock file. The holder writes its process id into the file for that message.
     """
     path = service_lock_path(database)
-    with _locked(path, patience=LOCK_PATIENCE_S) as fd:
+    with lock_file(path, patience=LOCK_PATIENCE_S) as fd:
         if fd is None:
             raise ServiceLockHeld(database, _lock_holder(path))
         os.ftruncate(fd, 0)
@@ -194,15 +194,27 @@ def hold_service_lock(database: Path) -> Iterator[None]:
 
 def _lock_holder(path: Path) -> int | None:
     try:
-        return int(path.read_text(encoding="ascii").strip())
+        pid = int(path.read_text(encoding="ascii").strip())
+        return pid if pid > 0 else None
     except (OSError, ValueError):
         return None  # Read in the instant between the holder's lock and its write.
 
 
 def service_running(database: Path) -> bool:
     """Whether a process holds *database*'s service lock: one shared probe, never waiting."""
+    return lock_held(service_lock_path(database))
+
+
+def service_owner(database: Path) -> int | None:
+    """The PID written by the holder of the service lock, if readable."""
+    path = service_lock_path(database)
+    return _lock_holder(path) if lock_held(path) else None
+
+
+def lock_held(path: Path) -> bool:
+    """Probe an existing exclusive lock without creating the file or waiting."""
     try:
-        fd = os.open(service_lock_path(database), os.O_RDONLY)
+        fd = os.open(path, os.O_RDONLY)
     except FileNotFoundError:
         return False
     try:
@@ -216,38 +228,88 @@ def service_running(database: Path) -> bool:
 
 # --- the service record -----------------------------------------------------------------
 
-def _read_record(path: Path) -> dict:
+def read_directory_records(directory: Path) -> dict[str, dict]:
+    """Read only the shared registry in *directory*, with no path discovery."""
+    path = directory / RECORD_NAME
     try:
         records = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
         return {}
     except (OSError, ValueError) as exc:
         raise ServiceRecordUnreadable(f"无法读取服务记录 {path}：{exc}") from exc
-    if not isinstance(records, dict) or not all(isinstance(entry, dict) for entry in records.values()):
+    if (not isinstance(records, dict)
+            or any(not name or name in (".", "..") or Path(name).name != name or "\x00" in name
+                   or not isinstance(entry, dict) for name, entry in records.items())):
         raise ServiceRecordUnreadable(f"服务记录 {path} 的格式无法识别")
     return records
 
 
+def registered_database_names(directory: Path) -> set[str]:
+    """Find names already used for this directory's registry or a service lock."""
+    return set(read_directory_records(directory)) | {
+        lock.name.removesuffix(_LOCK_SUFFIX) for lock in directory.glob(f"*{_LOCK_SUFFIX}")
+    }
+
+
+def _validate_addresses(database: Path, entry: dict | None) -> None:
+    if entry is None:
+        return
+    try:
+        if "url" in entry:
+            _, port = loopback_address(entry["url"])
+            if "port" in entry and (type(entry["port"]) is not int or entry["port"] != port):
+                raise ValueError("address and port disagree")
+        elif entry.get("port") is not None:
+            raise ValueError("port without address")
+        if "configured_url" in entry:
+            loopback_address(entry["configured_url"])
+    except (AttributeError, TypeError, ValueError) as exc:
+        raise ServiceRecordUnreadable(f"服务记录里数据库 {database} 的地址无法识别") from exc
+
+
+def read_service_record(database: Path) -> dict | None:
+    """Read one database's entry; an unreadable record has unknown history."""
+    from aiteam.database_path import resolve_database
+
+    real = resolve_database(database)
+    entry = read_directory_records(real.parent).get(real.name)
+    _validate_addresses(real, entry)
+    return entry
+
+
+def update_service_record(database: Path, change: Callable[[dict | None], dict | None]) -> dict | None:
+    """Read/modify/write one database's entry atomically, returning its previous value."""
+    from aiteam.database_path import resolve_database
+
+    real = resolve_database(database)
+    path = real.parent / RECORD_NAME
+    with lock_file(path.with_name(_RECORD_LOCK), patience=5.0) as fd:
+        if fd is None:
+            raise TimeoutError(f"服务记录 {path} 一直被别的进程改写")
+        records = read_directory_records(path.parent)
+        previous = records.get(real.name)
+        _validate_addresses(real, previous)
+        updated = change(previous.copy() if previous is not None else None)
+        _validate_addresses(real, updated)
+        if updated == previous:
+            return previous
+        if updated is None:
+            records.pop(real.name)
+        else:
+            records[real.name] = updated
+        write_text_atomically(path, json.dumps(records, ensure_ascii=False, indent=2) + "\n", fsync=True)
+        return previous
+
+
 def published_address(database: Path) -> str | None:
-    """The base URL *database*'s service last published (as ``aiteam.paths.api_url_for``
-    spells one), or None when no service of it ever did. Raises ServiceRecordUnreadable when the record
-    is there but unreadable: the history is then unknown, not empty."""
-    path = service_record_path(database)
-    url = _read_record(path).get(_real(database).name, {}).get("url")
-    if url is not None and (not isinstance(url, str) or not url):
-        raise ServiceRecordUnreadable(f"服务记录 {path} 里数据库 {database} 的地址无法识别")
-    return url
+    """The address a service last published, or None if none ever did."""
+    return (read_service_record(database) or {}).get("url")
 
 
 def publish_address(database: Path, url: str) -> None:
     """Record that *database*'s service answers at *url*, with this process as the
     publisher. Called by the service lock's holder; keeps every other field and every
     other database's entry."""
-    path = service_record_path(database)
-    with _locked(path.with_name(_RECORD_LOCK), patience=5.0) as fd:
-        if fd is None:
-            raise TimeoutError(f"服务记录 {path} 一直被别的进程改写")
-        records = _read_record(path)
-        name = _real(database).name
-        records[name] = {**records.get(name, {}), "url": url, "port": urlsplit(url).port, "pid": os.getpid()}
-        write_text_atomically(path, json.dumps(records, ensure_ascii=False, indent=2) + "\n", fsync=True)
+    _, port = loopback_address(url)
+    update_service_record(database, lambda previous: {**(previous or {}), "url": url, "port": port,
+                                                       "pid": os.getpid()})

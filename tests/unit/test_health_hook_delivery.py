@@ -16,9 +16,11 @@ from unittest.mock import patch
 
 import pytest
 
+from aiteam import runtime
 from aiteam.clock import utc_now
-from aiteam.mcp import _autostart
 from aiteam.mcp.tools import infra
+from aiteam.runtime import identity
+from aiteam.types import RuntimeStatus
 
 ROOT = Path(__file__).resolve().parents[2]
 SEND_EVENT = ROOT / "plugin" / "hooks" / "send_event.py"
@@ -118,14 +120,20 @@ def _expected(home: Path) -> dict:
 
 
 def test_healthy_branch_reports_hook_delivery(ledger_home, monkeypatch):
-    monkeypatch.setenv("AITEAM_API_URL", "http://localhost:8765")
+    url = f"http://127.0.0.1:{_closed_port()}"
+    monkeypatch.setenv("AITEAM_API_URL", url)
+    service = RuntimeStatus(ok=True, state="running", url=url, pid=123, created_at=1000.0)
     with (
         patch.object(infra, "_api_call", return_value={"success": True, "total": 2}),
         patch.object(infra, "_usage_coverage_line", return_value="no data"),
-        patch.object(_autostart, "_get_api_port", return_value=8765),
-        patch.object(_autostart, "_reconcile_api_pid", return_value=123),
+        patch.object(runtime, "inspect", return_value=service) as inspect,
+        patch.object(identity, "api_process_identity", return_value=service.created_at) as process_identity,
     ):
         result = health()
+    inspect.assert_called_once_with(url=url, timeout=1)
+    process_identity.assert_called_once_with(123)
+    assert result["status"] == "healthy"
+    assert result["pid_reconciliation"] == {"status": "verified", "pid": 123}
     section = result["hook_delivery"]
     assert section.pop("last_failure_at") is not None
     assert section.pop("covered_since") is not None

@@ -1,87 +1,56 @@
-"""Tests for MCP Server FastAPI auto-start helpers."""
+"""The stdio startup adapter carries the shared runtime decision to the session."""
 
 from __future__ import annotations
 
-import socket
-from unittest.mock import MagicMock, patch
+from unittest.mock import Mock
 
 import pytest
 
-import aiteam as _aiteam_pkg
+from aiteam import runtime
 from aiteam.mcp import _autostart
-from aiteam.mcp._autostart import _ensure_api_running, _is_port_open
+from aiteam.types import RuntimeStatus
 
 
-def test_is_port_open_returns_false():
-    """未监听的端口应返回 False。"""
-    # 使用一个极不可能被占用的高端口
-    assert _is_port_open("127.0.0.1", 59999) is False
+@pytest.fixture
+def ensure(monkeypatch):
+    start = Mock()
+    monkeypatch.setattr(runtime, "ensure", start)
+    monkeypatch.setattr(_autostart, "_record_event", Mock())
+    monkeypatch.setattr(_autostart, "_debug_log", Mock())
+    monkeypatch.delenv("AITEAM_API_URL", raising=False)
+    return start
 
 
-def test_is_port_open_returns_true():
-    """已监听的端口应返回 True。"""
-    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    srv.bind(("127.0.0.1", 0))
-    srv.listen(1)
-    port = srv.getsockname()[1]
-    try:
-        assert _is_port_open("127.0.0.1", port) is True
-    finally:
-        srv.close()
+@pytest.mark.parametrize("started", [False, True], ids=["reuse", "started"])
+def test_stdio_uses_one_decision_with_a_15_second_budget(ensure, monkeypatch, tmp_path, started):
+    monkeypatch.setattr(_autostart, "_DEFAULT_PORT", 53215)
+    ensure.return_value = RuntimeStatus(
+        ok=True, state="running", url="http://127.0.0.1:53215", db_path=str(tmp_path / "aiteam.db"),
+        pid=31415, started=started,
+    )
+    startup = _autostart._ensure_api_running()
+    ensure.assert_called_once_with(capability="api", timeout=15, default_port=53215)
+    assert startup.status == ensure.return_value
+    assert not startup.held
 
 
-@patch("aiteam.mcp._autostart._is_port_open", return_value=True)
-@patch("aiteam.mcp._autostart._is_api_healthy_on_port", return_value=True)
-@patch(
-    "aiteam.mcp._autostart._get_running_api_version_on_port",
-    # 必须跟随真实包版本——曾硬编码 "1.3.4"，包升级后被判"版本过时"
-    # 走进 kill 占用者路径（fuser/lsof 的 Popen），断言虚假失败
-    return_value=_aiteam_pkg.__version__,
-)
-@patch("aiteam.mcp._autostart.subprocess.Popen")
-# 隔离真实运行时文件：_debug_log 写 ~/.claude/data/ai-team-os/mcp-debug.log，
-# _get_api_port 读真实 api_port.txt——单测不得污染/依赖它们
-@patch("aiteam.mcp._autostart._get_api_port", return_value=8000)
-@patch("aiteam.mcp._autostart._debug_log")
-def test_ensure_api_skips_when_running(
-    mock_debug_log, mock_get_port, mock_popen, mock_version_on_port, mock_healthy, mock_port
-):
-    """Port already occupied with matching version — subprocess must not be spawned."""
-    with patch("aiteam.mcp._autostart._reconcile_api_pid") as reconcile:
-        _ensure_api_running()
-        reconcile.assert_called_once_with(8000)
-    mock_popen.assert_not_called()
+@pytest.mark.parametrize("reason", ["api_not_answering", "ownership_unknown", "port_occupied", "contract_mismatch"])
+def test_stdio_holds_requests_on_a_shared_runtime_conflict(ensure, reason):
+    ensure.return_value = RuntimeStatus(
+        ok=False, state="conflict", reason=reason, message="本机服务暂时不可用", port=53215, pid=31415,
+    )
+    startup = _autostart._ensure_api_running()
+    assert startup.held and startup.held_message == "本机服务暂时不可用"
+    assert startup.status == ensure.return_value and startup.reason == reason
+    journal_reason = "port_held_by_other_program" if reason == "port_occupied" else reason
+    _autostart._record_event.assert_called_with(
+        "api.autostart.skipped", reason=journal_reason, target_pid=31415, port=53215,
+    )
 
 
-@pytest.mark.parametrize("os_name,detached", [("posix", True), ("nt", False)])
-def test_autostart_detaches_only_posix_sessions(tmp_path, monkeypatch, os_name, detached):
-    process = MagicMock(pid=12345)
-    process.poll.return_value = None
-    monkeypatch.setattr(_autostart, "_api_process", None)
-    monkeypatch.setattr(_autostart, "_PID_FILE", str(tmp_path / "api.pid"))
-    monkeypatch.setattr(_autostart, "_debug_log_dir", lambda: str(tmp_path))
-    monkeypatch.setattr(_autostart, "_api_stderr_log", lambda: str(tmp_path / "stderr.log"))
-    monkeypatch.setattr(_autostart, "_DEFAULT_PORT", 8765)
-    with (
-        patch.object(_autostart, "_debug_log"),
-        patch.object(_autostart, "_read_pid_file", return_value=None),
-        patch.object(_autostart, "_is_port_open", return_value=False),
-        patch.object(_autostart, "_connection_refused", return_value=True),
-        patch.object(_autostart, "_registered_api_port", return_value=None),
-        patch.object(_autostart, "_is_api_healthy_on_port", return_value=True),
-        patch.object(_autostart, "_write_pid_file") as write_pid,
-        patch.object(_autostart, "_save_api_port") as save_port,
-        patch.object(_autostart.atexit, "register"),
-        patch.object(_autostart.time, "sleep"),
-        patch.object(_autostart.os, "name", os_name),
-        patch.object(_autostart.subprocess, "Popen", return_value=process) as spawn,
-    ):
-        _autostart._ensure_api_running_locked(_aiteam_pkg.__version__)
-
-    assert spawn.call_args.kwargs["start_new_session"] is detached
-    assert spawn.call_args.kwargs.get("creationflags", 0) == 0
-    assert spawn.call_args.kwargs["stdin"] == _autostart.subprocess.DEVNULL
-    assert spawn.call_args.args[0][-2:] == ["8765", "--factory"]
-    write_pid.assert_called_once_with(12345, lock_held=True)
-    save_port.assert_called_once_with(8765)
+def test_explicit_address_skips_local_startup(ensure, monkeypatch):
+    monkeypatch.setenv("AITEAM_API_URL", "https://api.example.invalid")
+    startup = _autostart._ensure_api_running()
+    ensure.assert_not_called()
+    assert startup.reason == "manual_api_url"
+    assert startup.status is None and not startup.held

@@ -18,6 +18,9 @@ Item 2 - the API process holds no session credentials.
       NOT_LAUNCHED; an in-process start is listed in IN_PROCESS and has to
       scrub its own environment before the launch. Each entry names the file,
       the enclosing function and the literal, and must match exactly one string.
+      A provider selection can supply the module name at run time. The launcher
+      and descriptor handoffs are checked separately, including execve's third
+      argument and the common child_env builder.
   (b) The first statement of the API module (after the docstring and
       __future__ imports) imports the process scrub, and the next one calls it.
       Importing the API module therefore scrubs the importing process, so no
@@ -141,6 +144,9 @@ TOKEN_NAME = "CLAUDE_CODE_MESSAGING_" + "TOKEN"
 API_MODULE = "src/aiteam/api/app.py"
 API_PACKAGE = "src/aiteam/api/"
 API_DOTTED = "aiteam.api.app"
+SERVE_MODULE = "aiteam.runtime.serve"
+RESTART_MODULE = "aiteam.runtime.restart_worker"
+PROCESS = "src/aiteam/runtime/process.py"
 
 # Callables that start a process (matched on the called name or attribute).
 LAUNCHERS = frozenset({
@@ -158,14 +164,35 @@ NOT_LAUNCHED = {
         "read-only listener identity match for compact/clear grace; starts no API",
     ("src/aiteam/hooks/session_bootstrap.py", "_local_api_listening.identity", "aiteam.api.app:create_app"):
         "read-only listener identity match for compact/clear grace; starts no API",
-    ("src/aiteam/services/external_exec_guard.py", "_is_api_command", "aiteam.api.app:create_app"):
-        "process identity match to preserve shared API families; starts no API",
-    ("src/aiteam/mcp/_autostart.py", "<module>", "aiteam.api.app:create_app"):
-        "process identity match in _is_api_command",
+    ("plugin/hooks/session_bootstrap.py", "_local_api_listening.identity", SERVE_MODULE):
+        "read-only listener identity match for the module launcher",
+    ("src/aiteam/hooks/session_bootstrap.py", "_local_api_listening.identity", SERVE_MODULE):
+        "read-only listener identity match for the module launcher",
+    ("src/aiteam/runtime/identity.py", "<module>", "aiteam.api.app:create_app"):
+        "legacy listener identity check",
+    ("src/aiteam/runtime/identity.py", "is_api_command", SERVE_MODULE):
+        "module listener identity check",
+    ("src/aiteam/runtime/center.py", "<module>", "aiteam.api.app:create_app"):
+        "recognition of a previously registered LaunchAgent",
+    ("src/aiteam/runtime/center.py", "<module>", SERVE_MODULE):
+        "recognition of the managed launch command",
+    ("scripts/install_center_launchd.py", "_draft", SERVE_MODULE):
+        "rendering the job definition, not launching the API",
+    ("src/aiteam/types.py", "<module>", SERVE_MODULE): "provider metadata default",
+    ("src/aiteam/runtime/provider.py", "<module>", SERVE_MODULE): "provider validation",
 }
 # In-process starts: the enclosing function calls scrub_process_env() before the launch.
 IN_PROCESS = {
-    ("src/aiteam/cli/commands/up_cmd.py", "up", "aiteam.api.app:create_app"),
+    ("src/aiteam/runtime/foreground.py", "serve_listener", "aiteam.api.app:create_app"),
+}
+
+# argv is selected dynamically or relayed from a descriptor handoff. Match the
+# actual process constructor even if no module literal reaches it in this file.
+RUNTIME_HANDOFFS = {
+    (PROCESS, "spawn", "ServiceProcess"),
+    (PROCESS, "handoff_foreground", "run"),
+    (PROCESS, "handoff_foreground", "execve"),
+    ("scripts/codex_runtime.py", "child_main", "execve"),
 }
 
 # The wake push code: the package, plus the store of its two tables.
@@ -367,7 +394,7 @@ def _launch_carriers(index: FileIndex, start: ast.AST, seen: set) -> list[ast.Ca
         if isinstance(parent, ast.Call):
             if node is parent.func:
                 return []
-            if _called_name(parent) in LAUNCHERS:
+            if _called_name(parent) in LAUNCHERS or _called_name(parent) in {"ServiceProcess", "Config"}:
                 return [parent]
             node = parent
             continue
@@ -403,14 +430,28 @@ def _is_scrub_call(node: ast.AST | None) -> bool:
 
 def _env_from_scrub(index: FileIndex, call: ast.Call) -> bool:
     value = next((kw.value for kw in call.keywords if kw.arg == "env"), None)
-    if _is_scrub_call(value):
+    if _called_name(call) == "execve" and len(call.args) == 3:
+        value = call.args[2]
+
+    def clean(expr: ast.expr | None) -> bool:
+        if _is_scrub_call(expr):
+            return True
+        if not isinstance(expr, ast.Call):
+            return False
+        if index.path == PROCESS:
+            return isinstance(expr.func, ast.Name) and expr.func.id == "child_env"
+        return (index.path in {"src/aiteam/runtime/restart.py", "src/aiteam/runtime/restart_worker.py"}
+                and isinstance(expr.func, ast.Attribute) and expr.func.attr == "child_env"
+                and isinstance(expr.func.value, ast.Name) and expr.func.value.id == "process")
+
+    if clean(value):
         return True
     if not isinstance(value, ast.Name):
         return False
     scope = index.scope.get(id(call), index.tree)
     bindings = index.bindings(value.id, scope)
     return bool(bindings) and all(
-        isinstance(b, (ast.Assign, ast.AnnAssign)) and _is_scrub_call(b.value) for b in bindings
+        isinstance(b, (ast.Assign, ast.AnnAssign)) and clean(b.value) for b in bindings
     )
 
 
@@ -422,12 +463,36 @@ def _scrubs_before(index: FileIndex, call: ast.Call) -> bool:
     )
 
 
-def check_launches(index: FileIndex, docstrings: set[int], problems: list[str], seen_sites: Counter) -> int:
-    """(a): every string naming the API module reaches a checked launch or is registered."""
+def _runtime_launches(index: FileIndex, problems: list[str], seen_sites: Counter) -> set[int]:
+    """Check the shared environment builder and each dynamically selected launch."""
     checked: set[int] = set()
     for node in ast.walk(index.tree):
+        if index.path == PROCESS and isinstance(node, ast.FunctionDef) and node.name == "child_env":
+            seen_sites[PROCESS, "child_env", SCRUB_CALL] += 1
+            returns = [part.value for part in index.walk_scope(node) if isinstance(part, ast.Return)]
+            names = index.bindings("env", node)
+            if (not returns or not all(isinstance(ret, ast.Name) and ret.id == "env" for ret in returns)
+                    or len(names) != 1 or not isinstance(names[0], ast.Assign) or not _is_scrub_call(names[0].value)):
+                problems.append(f"{index.path}:{node.lineno}: child_env 没有返回由 scrub_session_env() 创建的环境")
+        if not isinstance(node, ast.Call):
+            continue
+        site = (index.path, index.scope_name(node), _called_name(node))
+        if site not in RUNTIME_HANDOFFS:
+            continue
+        seen_sites[site] += 1
+        checked.add(id(node))
+        if not _env_from_scrub(index, node):
+            problems.append(f"{index.path}:{node.lineno}: {site[2]}() 没有带 env=scrub_session_env(...)")
+    return checked
+
+
+def check_launches(index: FileIndex, docstrings: set[int], problems: list[str], seen_sites: Counter) -> int:
+    """(a): every string naming the API module reaches a checked launch or is registered."""
+    checked = _runtime_launches(index, problems, seen_sites)
+    for node in ast.walk(index.tree):
         if not (isinstance(node, ast.Constant) and isinstance(node.value, str)
-                and API_DOTTED in node.value and id(node) not in docstrings):
+                and any(name in node.value for name in (API_DOTTED, SERVE_MODULE, RESTART_MODULE))
+                and id(node) not in docstrings):
             continue
         site = (index.path, index.scope_name(node), node.value)
         carriers = _launch_carriers(index, node, set())
@@ -1438,7 +1503,7 @@ def main() -> int:
     delivery_files = check_push_package(push, problems)
     check_codex_command(push.get(CODEX_TRANSPORT), problems)
     check_transport_users(problems, transport_users)
-    for site in sorted(set(NOT_LAUNCHED) | IN_PROCESS):
+    for site in sorted(set(NOT_LAUNCHED) | IN_PROCESS | RUNTIME_HANDOFFS | {(PROCESS, "child_env", SCRUB_CALL)}):
         if seen_sites[site] == 0:
             problems.append(f"{site[0]} {site[1]}: 登记项已找不到对应的 API 模块字符串，删掉这条登记")
         elif seen_sites[site] > 1:

@@ -67,7 +67,7 @@ def _refuse_above(database: str, stored: tuple[int, str]) -> int:
 
 
 @contextmanager
-def _reading(database: Path) -> Iterator[sqlite3.Connection]:
+def _reading(database: Path, *, timeout: float = 30) -> Iterator[sqlite3.Connection]:
     """A connection that reads *database* with what is committed in its WAL, and creates
     no file beside it. A plain ``mode=ro`` connection creates the -wal and -shm it does
     not find and leaves them behind.
@@ -86,9 +86,18 @@ def _reading(database: Path) -> Iterator[sqlite3.Connection]:
         query = f"mode=ro&vfs={_NO_LOCK_VFS}"
     else:
         query = "mode=ro"
-    with closing(sqlite3.connect(f"{database.absolute().as_uri()}?{query}", uri=True, timeout=30)) as connection:
+    with closing(sqlite3.connect(f"{database.absolute().as_uri()}?{query}", uri=True, timeout=timeout)) as connection:
         if private_index:
             connection.execute("PRAGMA locking_mode = EXCLUSIVE")
+        yield connection
+
+
+@contextmanager
+def checked_reader(database: Path, *, timeout: float = 30) -> Iterator[sqlite3.Connection]:
+    """Read the generation and the requested state from the same read-only snapshot."""
+    with _reading(database, timeout=timeout) as connection:
+        connection.execute("BEGIN")
+        _refuse_above(str(database), _stored(connection.execute))
         yield connection
 
 
@@ -100,8 +109,8 @@ def refuse_newer(database: Path) -> None:
     """
     if not database.is_file():
         return
-    with _reading(database) as connection:
-        _refuse_above(str(database), _stored(connection.execute))
+    with checked_reader(database):
+        pass
 
 
 def record(sync_conn: Any) -> None:

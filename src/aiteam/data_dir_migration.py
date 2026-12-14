@@ -15,10 +15,11 @@ none):
 gate  name        passes when                                     reason when it does not
 ====  ==========  ==============================================  ===================================
 1     two_sides   the resolver reports legacy for the old dir      conflict, not_legacy,
-                  and its database can be read (baseline)          baseline_unreadable
+                  and its database can be read (baseline)          schema_too_new, database_path_unresolved,
+                                                                   baseline_unreadable
 2     lock        the MIGRATING lock is ours                       locked
-3     stop_api    the API gate 7 starts runs this code, and our     code_mismatch, pid_mismatch,
-                  API (command line checked) has stopped           api_still_running
+3     stop_api    the registered installation can start the API,  code_mismatch, pid_mismatch,
+                  and the verified original has stopped           api_still_running
 4     db_holders  no process has the database open                 db_in_use
 5     wal         WAL checkpointed down to zero bytes              wal_not_truncated
 6     move        rename; across filesystems copy, sha256, rename  rename_failed, checksum_mismatch
@@ -54,9 +55,9 @@ holds the lock is not blocked by it, so it can restart the API itself.
 
 Standard library and sqlite3 only (plus ``aiteam.clock`` for timestamps and
 ``aiteam.api_port`` for the port file, both standard library at import).
-Defaults that need the rest of the package (the path resolver, the API start,
-the API command shape, the PID file) are imported inside the functions that use
-them, so importing this module needs neither the resolver nor the MCP package.
+Defaults for path resolution and the shared runtime are imported inside the
+functions that use them, so importing this module needs neither the runtime
+nor the MCP package.
 """
 
 from __future__ import annotations
@@ -69,7 +70,6 @@ import json
 import os
 import shlex
 import shutil
-import signal
 import socket
 import sqlite3
 import subprocess
@@ -79,6 +79,7 @@ import time
 import urllib.request
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import asdict, dataclass, field
+from http.client import HTTPException
 from pathlib import Path
 from typing import Any
 
@@ -101,6 +102,9 @@ ROLLBACK_COMMAND = "python3 -m aiteam.data_dir_migration --rollback"
 CONFLICT = "conflict"
 NOT_LEGACY = "not_legacy"
 BASELINE_UNREADABLE = "baseline_unreadable"
+SCHEMA_TOO_NEW = "schema_too_new"
+DATABASE_PATH_UNRESOLVED = "database_path_unresolved"
+_UNSAFE_BASELINE = frozenset({SCHEMA_TOO_NEW, DATABASE_PATH_UNRESOLVED})
 LOCKED = "locked"
 PID_MISMATCH = "pid_mismatch"
 CODE_MISMATCH = "code_mismatch"
@@ -290,6 +294,26 @@ def db_facts(db: Path) -> dict[str, Any]:
     return facts
 
 
+def _baseline_facts(db: Path) -> dict[str, Any]:
+    """Check compatibility before reading database contents for the migration plan."""
+    from aiteam.database_path import AmbiguousDatabasePathError, resolve_database
+    from aiteam.storage.schema_generation import SchemaTooNew, refuse_newer
+
+    try:
+        database = resolve_database(db)
+        refuse_newer(database)
+    except SchemaTooNew as exc:
+        return {"path": str(db), "reason": SCHEMA_TOO_NEW, "error": str(exc)}
+    except AmbiguousDatabasePathError as exc:
+        return {"path": str(db), "reason": DATABASE_PATH_UNRESOLVED, "error": str(exc)}
+    except sqlite3.Error as exc:
+        return {"path": str(db), "error": f"{type(exc).__name__}: {exc}"}
+    if database != db.parent.resolve() / db.name:
+        return {"path": str(db), "reason": DATABASE_PATH_UNRESOLVED,
+                "error": f"数据库原路径为 {database}。请从原路径所在的数据目录执行迁移。"}
+    return db_facts(database)
+
+
 # ============================================================
 # Migration lock
 # ============================================================
@@ -385,15 +409,15 @@ def _release_lock(data_dir: Path | None) -> None:
 
 
 # ============================================================
-# Processes (gate 3 and gate 4): standard library, ps / lsof / procfs
+# Migration lock and database holders: standard library, ps / lsof / procfs
 # ============================================================
 
 
-def _ps(pid: int, column: str) -> str | None:
+def _ps(pid: int, column: str, *, timeout: float = 5) -> str | None:
     try:
         result = subprocess.run(
             ["ps", "-ww", "-o", f"{column}=", "-p", str(pid)],
-            capture_output=True, text=True, timeout=5, check=False,
+            capture_output=True, text=True, timeout=timeout, check=False,
             env={**os.environ, "LC_ALL": "C"},
         )
     except (OSError, subprocess.SubprocessError):
@@ -435,13 +459,11 @@ def pid_alive(pid: int) -> bool:
     return not (state or "").startswith(("Z", "X"))
 
 
-def process_command(pid: int) -> list[str] | None:
+def process_command(pid: int, *, timeout: float = 5) -> list[str] | None:
     """The command line of *pid* as its argv, or None when it cannot be read.
 
-    psutil (a dependency of the package, the source autostart reads too) and procfs
-    give argv exactly. Only without either does ps answer, joining argv with spaces:
-    an interpreter path holding a space then splits, the command no longer reads as
-    our API, and gate 3 refuses (pid_mismatch) rather than guess.
+    psutil and procfs give argv exactly. The ps fallback splits the rendered
+    command for display in the holder report.
     """
     try:
         import psutil
@@ -463,40 +485,8 @@ def process_command(pid: int) -> list[str] | None:
             return None
         words = [part.decode("utf-8", "replace") for part in raw.split(b"\0") if part]
         return words or None
-    out = _ps(pid, "args")
+    out = _ps(pid, "args", timeout=timeout)
     return out.split() if out else None
-
-
-def _option(command: list[str], name: str) -> str | None:
-    """The value of ``name`` (``name VALUE`` or ``name=VALUE``) in *command*; None without it."""
-    for position, word in enumerate(command):
-        if word == name:
-            return command[position + 1] if position + 1 < len(command) else ""
-        if word.startswith(name + "="):
-            return word[len(name) + 1:]
-    return None
-
-
-def command_matches_api(command: list[str], port: int) -> bool:
-    """Whether *command* is our API process on *port*.
-
-    Which commands are our API is ``aiteam.mcp._autostart._is_api_command``'s
-    answer, the one definition autostart and os_restart_api go by (uvicorn as a
-    module or a console script, and ``aiteam up``). On top of it the port must
-    agree: uvicorn's ``--port``, when present, names *port* (a process serving a
-    handed-over socket with ``--fd`` carries none: it was found listening on the
-    port or named by the PID file); ``aiteam up`` serves ``--api-port``, by
-    default the default port (``_default_api_port``, as aiteam.cli.commands.up_cmd).
-    """
-    from aiteam.mcp import _autostart
-
-    if not _autostart._is_api_command(command):
-        return False
-    if _autostart._API_APP in command:  # uvicorn, as a module or a console script
-        named = _option(command, "--port")
-        return named is None or named == str(port)
-    named = _option(command, "--api-port")  # aiteam up runs uvicorn in-process
-    return (named if named is not None else str(_default_api_port())) == str(port)
 
 
 def _lsof() -> str | None:
@@ -516,81 +506,66 @@ def _api_url(port: int) -> str:
     return api_url_for(port)
 
 
-def port_open(port: int) -> bool:
-    """Whether something accepts connections on *port* at the API's address."""
-    from aiteam.paths import API_HOST
-
-    try:
-        with socket.create_connection((API_HOST, port), timeout=0.5):
-            return True
-    except OSError:
-        return False
-
-
-def _proc_listening_inodes(port: int) -> set[str]:
-    inodes: set[str] = set()
-    for table in ("/proc/net/tcp", "/proc/net/tcp6"):
-        try:
-            lines = Path(table).read_text().splitlines()[1:]
-        except OSError:
-            continue
-        for line in lines:
-            fields = line.split()
-            if len(fields) > 9 and fields[3] == "0A" and int(fields[1].rsplit(":", 1)[1], 16) == port:
-                inodes.add(fields[9])
-    return inodes
-
-
-def _proc_fd_owners(match: Callable[[str], bool]) -> set[int] | None:
+def _proc_fd_owners(match: Callable[[str], bool], deadline: float) -> set[int] | None:
     """PIDs with an open descriptor whose link target satisfies *match*; None without procfs."""
     if not os.path.isdir("/proc/self/fd"):
         return None
     owners: set[int] = set()
-    for entry in os.scandir("/proc"):
-        if not entry.name.isdigit():
-            continue
-        fd_dir = f"/proc/{entry.name}/fd"
-        try:
-            descriptors = os.listdir(fd_dir)
-        except OSError:
-            continue
-        for descriptor in descriptors:
-            try:
-                target = os.readlink(f"{fd_dir}/{descriptor}")
-            except OSError:
+    with os.scandir("/proc") as processes:
+        for entry in processes:
+            _probe_time_left(deadline)
+            if not entry.name.isdigit():
                 continue
-            if match(target):
-                owners.add(int(entry.name))
-                break
+            fd_dir = f"/proc/{entry.name}/fd"
+            try:
+                with os.scandir(fd_dir) as descriptors:
+                    for descriptor in descriptors:
+                        _probe_time_left(deadline)
+                        try:
+                            target = os.readlink(descriptor.path)
+                        except (FileNotFoundError, ProcessLookupError):
+                            continue  # the descriptor closed during this scan
+                        if match(target):
+                            owners.add(int(entry.name))
+                            break
+            except (FileNotFoundError, ProcessLookupError):
+                continue  # the process exited during this scan
+            except PermissionError:
+                try:
+                    uid = entry.stat().st_uid
+                except (FileNotFoundError, ProcessLookupError):
+                    continue
+                if uid == os.geteuid():
+                    raise
+    _probe_time_left(deadline)
     return owners
 
 
-def listening_pids(port: int) -> set[int] | None:
-    """PIDs listening on TCP *port*; None when no probe is available or it failed."""
-    lsof = _lsof()
-    if lsof:
-        try:
-            result = subprocess.run([lsof, "-nP", "-t", f"-iTCP:{port}", "-sTCP:LISTEN"],
-                                    capture_output=True, text=True, timeout=10, check=False)
-        except (OSError, subprocess.SubprocessError):
-            return None
-        if result.returncode not in (0, 1):
-            return None
-        return {int(line) for line in result.stdout.split() if line.isdigit()}
-    if sys.platform.startswith("linux"):
-        sockets = {f"socket:[{inode}]" for inode in _proc_listening_inodes(port)}
-        return _proc_fd_owners(sockets.__contains__) if sockets else set()
-    return None
+def _probe_time_left(deadline: float) -> float:
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise TimeoutError("open-file probe timed out")
+    return remaining
 
 
-def find_db_holders(paths: Iterable[Path]) -> HolderProbe:
+def find_db_holders(paths: Iterable[Path], *, timeout: float = 60) -> HolderProbe:
     """Processes holding any of *paths* open (gate 4).
 
     lsof on macOS and Linux; Linux without lsof scans ``/proc/*/fd``. Windows has
     no equivalent in the standard library, so the probe reports itself unusable
     and the gate does not pass there.
     """
-    existing = [os.path.realpath(path) for path in paths if os.path.exists(path)]
+    deadline = time.monotonic() + timeout
+    existing: list[str] = []
+    try:
+        for path in paths:
+            _probe_time_left(deadline)
+            try:
+                existing.append(os.fspath(Path(path).resolve(strict=True)))
+            except FileNotFoundError:
+                continue
+    except OSError as exc:
+        return HolderProbe(False, "unavailable", error=str(exc))
     if not existing:
         return HolderProbe(True, "none")
     if os.name == "nt":
@@ -599,115 +574,45 @@ def find_db_holders(paths: Iterable[Path]) -> HolderProbe:
     if lsof:
         try:
             result = subprocess.run([lsof, "-w", "-F", "pc", "--", *existing], capture_output=True, text=True,
-                                    timeout=60, check=False, env={**os.environ, "LC_ALL": "C"})
-        except (OSError, subprocess.SubprocessError) as exc:
+                                    timeout=_probe_time_left(deadline), check=False,
+                                    env={**os.environ, "LC_ALL": "C"})
+        except (OSError, subprocess.SubprocessError, UnicodeError) as exc:
             return HolderProbe(False, "lsof", error=f"{type(exc).__name__}: {exc}")
         noise = [line for line in result.stderr.splitlines()
                  if line.strip() and "No such file or directory" not in line]
-        if result.returncode not in (0, 1) or (result.returncode == 1 and noise):
+        if result.returncode not in (0, 1) or noise:
             return HolderProbe(False, "lsof", error=(result.stderr.strip() or f"exit {result.returncode}")[:500])
         names: dict[int, str] = {}
         current = None
         for line in result.stdout.splitlines():
-            if line.startswith("p") and line[1:].isdigit():
+            if line.startswith("p") and line[1:].isdigit() and int(line[1:]) > 0:
                 current = int(line[1:])
                 names.setdefault(current, "")
             elif line.startswith("c") and current is not None:
                 names[current] = line[1:]
-        holders = [{"pid": pid, "command": " ".join(process_command(pid) or [name])}
-                   for pid, name in sorted(names.items())]
-        return HolderProbe(True, "lsof", holders)
-    targets = set(existing)
-    owners = _proc_fd_owners(targets.__contains__)
+            elif line.startswith("f") and len(line) > 1 and current is not None:
+                continue  # macOS lsof includes descriptor records even with -F pc
+            elif line.strip():
+                return HolderProbe(False, "lsof", error="unexpected open-file probe output")
+        if result.returncode == 0 and not names:
+            return HolderProbe(False, "lsof", error="open-file probe returned no process identities")
+        return HolderProbe(True, "lsof", _holder_details(names, deadline))
+    try:
+        owners = _proc_fd_owners(set(existing).__contains__, deadline)
+    except OSError as exc:
+        return HolderProbe(False, "proc", error=str(exc))
     if owners is None:
         return HolderProbe(False, "unavailable", error="neither lsof nor /proc is available")
-    return HolderProbe(True, "proc", [{"pid": pid, "command": " ".join(process_command(pid) or [])}
-                                      for pid in sorted(owners)])
+    return HolderProbe(True, "proc", _holder_details(dict.fromkeys(owners, ""), deadline))
 
 
-def _read_pid_file(path: Path) -> int | None:
-    try:
-        pid = int(path.read_text().strip())
-    except (OSError, ValueError):
-        return None
-    return pid if pid > 0 else None
-
-
-def _default_api_port() -> int:
-    from aiteam.mcp import _autostart
-
-    return _autostart._DEFAULT_PORT
-
-
-def _default_pid_file() -> Path:
-    from aiteam.mcp import _autostart
-
-    return Path(_autostart._PID_FILE)
-
-
-def stop_api_processes(
-    data_dir: Path,
-    dry_run: bool = False,
-    *,
-    port: int | None = None,
-    pid_file: Path | None = None,
-    polls: int = 150,
-    interval: float = 0.1,
-    sleep: Callable[[float], None] = time.sleep,
-) -> ApiStop:
-    """Gate 3: find our API by the port file and the PID file, verify, SIGTERM, wait.
-
-    Every process listening on the port must be our API by command line, or
-    nothing is signalled (pid_mismatch); a port that is open with no
-    identifiable listener counts the same. The PID file adds a process only when
-    its command line is ours; a recorded PID now used by something else is a
-    stale record and is ignored. After SIGTERM the gate waits (counted polls)
-    until every process is gone and the port is closed (api_still_running).
-    """
-    if port is None:
-        port = read_api_port(data_dir / PORT_FILE_NAME) or _default_api_port()
-    detail: dict[str, Any] = {"port": port}
-    listening = port_open(port)
-    if os.name == "nt":
-        if listening:
-            return ApiStop(False, port, PID_MISMATCH, was_running=True,
-                           detail={**detail, "error": "command line not verifiable on this platform"})
-        return ApiStop(True, port, detail=detail)
-    listeners = listening_pids(port) if listening else set()
-    if listening and not listeners:
-        return ApiStop(False, port, PID_MISMATCH, was_running=True,
-                       detail={**detail, "error": "port open but its listener is unidentified"})
-    targets: list[int] = []
-    for pid in sorted(listeners or ()):
-        command = process_command(pid)
-        if command is None or not command_matches_api(command, port):
-            return ApiStop(False, port, PID_MISMATCH, was_running=True,
-                           detail={**detail, "pid": pid, "command": " ".join(command or ["?"])})
-        targets.append(pid)
-    recorded = _read_pid_file(Path(pid_file) if pid_file is not None else _default_pid_file())
-    if recorded and recorded not in targets and pid_alive(recorded):
-        command = process_command(recorded)
-        if command is not None and command_matches_api(command, port):
-            targets.append(recorded)
-        else:
-            detail["stale_pid_file"] = recorded
-    if not targets:
-        return ApiStop(True, port, detail=detail)
-    detail["pids"] = targets
-    if dry_run:
-        return ApiStop(True, port, was_running=True, pids=targets, detail=detail)
-    for pid in targets:
-        with contextlib.suppress(ProcessLookupError):
-            os.kill(pid, signal.SIGTERM)
-    for _ in range(polls):
-        if not any(pid_alive(pid) for pid in targets) and not port_open(port):
-            return ApiStop(True, port, was_running=True, pids=targets, stopped=targets, detail=detail)
-        sleep(interval)
-    alive = [pid for pid in targets if pid_alive(pid)]
-    if not alive and not port_open(port):
-        return ApiStop(True, port, was_running=True, pids=targets, stopped=targets, detail=detail)
-    return ApiStop(False, port, API_STILL_RUNNING, was_running=True, pids=targets,
-                   detail={**detail, "alive": alive, "port_open": port_open(port)})
+def _holder_details(names: dict[int, str], deadline: float) -> list[dict[str, Any]]:
+    details = []
+    for pid, name in sorted(names.items()):
+        remaining = deadline - time.monotonic()
+        command = process_command(pid, timeout=min(remaining, 5)) if remaining > 0 else None
+        details.append({"pid": pid, "command": " ".join(command) if command else name})
+    return details
 
 
 # ============================================================
@@ -715,21 +620,105 @@ def stop_api_processes(
 # ============================================================
 
 
-def start_api_default(port: int) -> dict[str, Any]:
-    """Start the API on *port* the same way os_restart_api does."""
-    from aiteam.mcp import _autostart
-    from aiteam.mcp.tools import infra
+def stop_api_default(
+    data_dir: Path, dry_run: bool = False, *, expected_start: dict[str, Any] | None = None,
+) -> ApiStop:
+    """Verify the original database and its launcher before stopping its API."""
+    from aiteam import runtime
+    from aiteam.paths import DEFAULT_API_PORT
+    from aiteam.runtime import provider, registry, restart
+    from aiteam.types import RuntimeProvider
 
-    return infra._restart_spawn_on_port(_autostart, port)
+    db = data_dir / DB_NAME
+    migration_pid = None if dry_run else os.getpid()
+    url = expected_start.get("url", "") if expected_start is not None else ""
+    status = runtime.inspect(db_path=db, url=url, migration_pid=migration_pid)
+    port = status.port or read_api_port(data_dir / PORT_FILE_NAME) or DEFAULT_API_PORT
+    url = status.url or _api_url(port)
+    detail = {**status.detail, "port": port, "url": url}
+    was_running = status.state == "running"
+    pids = [status.pid] if was_running and status.pid else []
+    if not status.ok:
+        reason = (PID_MISMATCH if status.reason in {
+            "ownership_unknown", "ownership_unverified", "db_mismatch", "address_conflict", "port_occupied",
+        } else API_STILL_RUNNING)
+        return ApiStop(False, port, reason, was_running, pids,
+                       detail={**detail, "runtime_reason": status.reason, "error": status.message})
+    if not status.db_path or Path(status.db_path).resolve() != data_dir.resolve() / DB_NAME:
+        return ApiStop(False, port, PID_MISMATCH, detail={**detail, "error": "实际库路径与迁移路径不一致"})
+    managed = status.manager in {"center", "resident"} or (was_running and status.manager == "external")
+    if status.paused or managed:
+        return ApiStop(False, port, API_STILL_RUNNING, was_running, pids,
+                       detail={**detail, "error": "请先通过原管理方式解除托管或暂停，再迁移数据目录。"})
+    if status.state not in {"running", "stopped"} or was_running and (not pids or status.created_at is None):
+        return ApiStop(False, port, PID_MISMATCH, was_running, pids,
+                       detail={**detail, "error": "无法核实当前 API 的运行状态或进程身份"})
+    if expected_start is None:
+        host, _ = registry.local_address(url)
+        plan = restart.preflight("", port, host=host, db_path=db)
+        if not plan["success"]:
+            return ApiStop(False, port, CODE_MISMATCH, was_running, pids,
+                           detail={**detail, "preflight": plan, "error": plan.get("detail", plan.get("error"))})
+        candidate = RuntimeProvider.model_validate(plan["provider"])
+        if was_running and not provider.same(status.provider, candidate):
+            return ApiStop(False, port, PID_MISMATCH, was_running, pids,
+                           detail={**detail, "error": "运行中服务的安装来源与已预检来源不一致"})
+        detail["provider"] = candidate.model_dump()
+    elif was_running and (status.pid, status.created_at) != (
+        expected_start.get("new_pid"), expected_start.get("created_at"),
+    ):
+        return ApiStop(False, port, PID_MISMATCH, was_running, pids,
+                       detail={**detail, "error": "搬库后出现了其他 API 进程，无法自动回滚"})
+    if dry_run and was_running and not restart.pin_process(db, status, time.monotonic() + 5):
+        return ApiStop(False, port, PID_MISMATCH, was_running, pids,
+                       detail={**detail, "error": "无法核实原服务仍在监听并打开了该数据库"})
+    if dry_run or not was_running:
+        return ApiStop(True, port, was_running=was_running, pids=pids, detail=detail)
+    stopped = runtime.apply(
+        "stop", db_path=db, url=url, migration_pid=migration_pid,
+        expected_pid=status.pid, expected_created_at=status.created_at,
+    )
+    detail.update(stopped.detail)
+    stopped_pids = pids if stopped.detail.get("stopped") else []
+    if not stopped.ok or not stopped_pids:
+        return ApiStop(False, port, API_STILL_RUNNING, was_running, pids, stopped_pids,
+                       detail={**detail, "runtime_reason": stopped.reason, "error": stopped.message})
+    return ApiStop(True, port, was_running=True, pids=pids, stopped=stopped_pids, detail=detail)
 
 
-def _http_json(port: int, path: str, timeout: float) -> Any:
-    from aiteam.paths import open_api  # loopback, never through a proxy (I30b)
+def start_api_default(url: str, *, data_dir: Path, expected_provider: dict[str, Any]) -> dict[str, Any]:
+    """Start the preflighted installation at the original address over the current file."""
+    from aiteam import runtime
+    from aiteam.runtime import provider
+    from aiteam.types import RuntimeProvider
+
+    db = data_dir / DB_NAME
+    if not is_sqlite_file(db):
+        return {"success": False, "error": "database_missing", "db_path": str(db), "url": url}
+    expected = RuntimeProvider.model_validate(expected_provider)
+    if not provider.same(provider.select(db), expected):
+        return {"success": False, "error": "provider_changed", "db_path": str(db), "url": url}
+    status = runtime.ensure(url=url, db_path=db, migration_pid=os.getpid(), auto_upgrade=False)
+    outcome = {"url": url, "db_path": status.db_path, "created_at": status.created_at}
+    if not status.ok:
+        return {**outcome, "success": False, "error": status.reason, "detail": status.message}
+    if not status.started:
+        return {**outcome, "success": False, "error": "existing_service"}
+    outcome["new_pid"] = status.pid
+    if (not status.pid or status.created_at is None or not status.db_path
+            or Path(status.db_path).resolve() != data_dir.resolve() / DB_NAME
+            or not provider.same(status.provider, expected)):
+        return {**outcome, "success": False, "error": "runtime_identity_mismatch"}
+    return {**outcome, "success": True}
+
+
+def _http_json(url: str, path: str, timeout: float) -> Any:
+    from aiteam.runtime.transport import open_api
 
     try:
-        with open_api(f"{_api_url(port)}{path}", timeout) as response:
+        with open_api(f"{url.rstrip('/')}{path}", timeout) as response:
             return json.loads(response.read().decode("utf-8"))
-    except (OSError, ValueError):
+    except (OSError, HTTPException, ValueError):
         return None
 
 
@@ -739,6 +728,7 @@ def postcheck_api(
     expected_mode: str,
     baseline: dict[str, Any],
     *,
+    url: str | None = None,
     polls: int = 60,
     interval: float = 0.5,
     sleep: Callable[[float], None] = time.sleep,
@@ -751,7 +741,7 @@ def postcheck_api(
     """
     health = None
     for _ in range(polls):
-        health = _http_json(port, HEALTH_COUNT_PATH, timeout)
+        health = _http_json(url or _api_url(port), HEALTH_COUNT_PATH, timeout)
         if isinstance(health, dict):
             break
         sleep(interval)
@@ -764,6 +754,11 @@ def postcheck_api(
     if reported_mode != expected_mode or not _same_path(reported_dir, expected_dir):
         return Postcheck(False, {**detail, "error": "data_dir_mismatch",
                                  "expected_dir": str(expected_dir), "expected_mode": expected_mode})
+    reported_db = health.get("db_path")
+    if not isinstance(reported_db, str) or not Path(reported_db).is_absolute() or not _same_path(
+        reported_db, expected_dir / DB_NAME,
+    ):
+        return Postcheck(False, {**detail, "error": "database_mismatch", "db_path": reported_db})
     task_count = health.get(HEALTH_TASK_COUNT_KEY)
     detail["task_count"] = task_count
     if type(task_count) is not int or task_count != baseline.get("task_count"):
@@ -832,28 +827,8 @@ def _lock_kept_fresh(lock_dirs: list[Path], every: float | None = None) -> Itera
         thread.join()
 
 
-# The package this module belongs to: what the restarted API has to run (gate 3).
+# The compatibility check for callers supplying their own launcher.
 THIS_PACKAGE = Path(__file__).resolve().parent
-
-
-def default_api_package() -> Path | None:
-    """The aiteam package the API that :func:`start_api_default` starts would import.
-
-    Same interpreter and environment as that start (the session's variables
-    scrubbed, nothing of this process's import path added). An update that did
-    not install the package (``--offline``), or a checkout run by hand, can leave
-    another copy of aiteam installed: the API would then come back on other code,
-    and gate 7 would fail on it. None when it cannot be told.
-    """
-    from aiteam.session_env import scrub_session_env
-
-    probe = "import aiteam, os; print(os.path.dirname(os.path.realpath(aiteam.__file__)))"
-    try:
-        result = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, timeout=60,
-                                check=True, env=scrub_session_env())
-        return Path(result.stdout.strip().splitlines()[-1])
-    except (OSError, subprocess.SubprocessError, IndexError):
-        return None
 
 
 @dataclass
@@ -862,7 +837,7 @@ class _Deps:
     target: Path
     resolve: Callable[[], Any]
     stop_api: Callable[..., ApiStop]
-    start_api: Callable[[int], dict[str, Any]]
+    start_api: Callable[[int], dict[str, Any]] | None
     db_holders: Callable[[list[Path]], HolderProbe]
     postcheck: Callable[[int, Path, str, dict[str, Any]], Postcheck]
     device_of: Callable[[Path], int]
@@ -870,7 +845,7 @@ class _Deps:
     make_symlink: Callable[[Path, Path], None]
     now: Callable[[], float]
     checkpoint_timeout: float
-    api_package: Callable[[], Path | None]
+    api_package: Callable[[], Path | None] | None
 
 
 def _build_deps(legacy_dir, target_dir, resolve, stop_api, start_api, db_holders, postcheck,
@@ -883,8 +858,8 @@ def _build_deps(legacy_dir, target_dir, resolve, stop_api, start_api, db_holders
         legacy=Path(os.path.abspath(os.path.expanduser(os.fspath(legacy_dir)))),
         target=Path(os.path.abspath(os.path.expanduser(os.fspath(target_dir)))),
         resolve=resolve or _default_resolve,
-        stop_api=stop_api or stop_api_processes,
-        start_api=start_api or start_api_default,
+        stop_api=stop_api or stop_api_default,
+        start_api=start_api,
         db_holders=db_holders or find_db_holders,
         postcheck=postcheck or postcheck_api,
         device_of=device_of or (lambda path: os.stat(path).st_dev),
@@ -892,9 +867,7 @@ def _build_deps(legacy_dir, target_dir, resolve, stop_api, start_api, db_holders
         make_symlink=make_symlink or _default_symlink,
         now=now or time.time,
         checkpoint_timeout=checkpoint_timeout,
-        # Which code the restarted API runs matters for the default start only; an
-        # injected start runs whatever its caller decided.
-        api_package=api_package or (default_api_package if start_api is None else (lambda: THIS_PACKAGE)),
+        api_package=api_package,
     )
 
 
@@ -912,6 +885,8 @@ class _Run:
                                       gates=self.gates, command=command)
         self.lock_dirs: list[Path] = []  # where our lock currently sits
         self.port: int | None = None
+        self.url: str | None = None
+        self.provider: dict[str, Any] | None = None
         self.api_was_running = False
         self.api_stopped = False
         self.api_pids: list[int] = []
@@ -951,17 +926,20 @@ class _Run:
         return self._pass(2, **detail)
 
     def _gate_stop_api(self, data_dir: Path) -> bool:
-        package = self.deps.api_package()
-        if package is None or not _same_path(package, THIS_PACKAGE):
-            return self._fail(3, CODE_MISMATCH, this_code=str(THIS_PACKAGE),
-                              api_would_run=None if package is None else str(package),
-                              hint="install this checkout's package first (python3 -m pip install -e .), "
-                                   "then run the update again")
+        if self.deps.api_package is not None:
+            package = self.deps.api_package()
+            if package is None or not _same_path(package, THIS_PACKAGE):
+                return self._fail(3, CODE_MISMATCH, this_code=str(THIS_PACKAGE),
+                                  api_would_run=None if package is None else str(package),
+                                  hint="install this checkout's package first (python3 -m pip install -e .), "
+                                       "then run the update again")
         try:
             stop = self.deps.stop_api(data_dir, dry_run=not self.apply)
         except Exception as exc:  # noqa: BLE001 - any failure to verify means "do not proceed"
             return self._fail(3, PID_MISMATCH, error=f"{type(exc).__name__}: {exc}")
         self.port = stop.port
+        self.url = stop.detail.get("url")
+        self.provider = stop.detail.get("provider")
         self.api_was_running = stop.was_running
         self.api_stopped = bool(stop.stopped)
         self.api_pids = list(stop.pids)
@@ -973,11 +951,14 @@ class _Run:
             detail["would_stop"] = stop.pids
         return self._pass(3, running=stop.was_running, **detail)
 
-    def _gate_holders(self, data_dir: Path) -> bool:
+    def _holders_at(self, data_dir: Path) -> HolderProbe:
         try:
-            probe = self.deps.db_holders(db_paths(data_dir))
+            return self.deps.db_holders(db_paths(data_dir))
         except Exception as exc:  # noqa: BLE001
-            return self._fail(4, DB_IN_USE, probe="failed", error=f"{type(exc).__name__}: {exc}")
+            return HolderProbe(False, "failed", error=f"{type(exc).__name__}: {exc}")
+
+    def _gate_holders(self, data_dir: Path) -> bool:
+        probe = self._holders_at(data_dir)
         holders = probe.holders
         if not self.apply:
             # Applying stops these first: they are our API, verified by gate 3.
@@ -996,7 +977,8 @@ class _Run:
             size = wal.stat().st_size if wal.exists() else 0
             return self._pass(5, wal_bytes=size, checkpoint="not run in a dry run")
         try:
-            with contextlib.closing(sqlite3.connect(os.fspath(db), timeout=self.deps.checkpoint_timeout,
+            uri = db.absolute().as_uri() + "?mode=rw"
+            with contextlib.closing(sqlite3.connect(uri, uri=True, timeout=self.deps.checkpoint_timeout,
                                                     isolation_level=None)) as con:
                 busy, log_frames, checkpointed = con.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
                 user_version, task_count = _read_counts(con)
@@ -1012,17 +994,40 @@ class _Run:
 
     # -- recovery -------------------------------------------------------------
 
-    def _start_api(self) -> dict[str, Any]:
+    def _start_api(self, data_dir: Path) -> dict[str, Any]:
+        assert self.port is not None
         try:
+            if self.deps.start_api is None:
+                if self.url is None or self.provider is None:
+                    return {"success": False, "error": "provider_unverified"}
+                return start_api_default(self.url, data_dir=data_dir, expected_provider=self.provider)
             outcome = self.deps.start_api(self.port)
         except Exception as exc:  # noqa: BLE001
             return {"success": False, "error": f"{type(exc).__name__}: {exc}"}
         return outcome if isinstance(outcome, dict) else {"success": bool(outcome)}
 
-    def _restore_api(self) -> None:
-        """After a failed gate: start the API again when this run stopped it."""
-        if self.apply and self.api_stopped and self.port is not None:
-            self.result.api["restart"] = self._start_api()
+    def _reconcile(self, data_dir: Path, mode: str, started: dict[str, Any]) -> Postcheck:
+        if not started.get("success"):
+            return Postcheck(False, {"error": "start_failed", "start": started})
+        assert self.port is not None
+        try:
+            if self.deps.postcheck is postcheck_api:
+                return postcheck_api(self.port, data_dir, mode, self.baseline, url=self.url)
+            return self.deps.postcheck(self.port, data_dir, mode, self.baseline)
+        except Exception as exc:  # noqa: BLE001
+            return Postcheck(False, {"error": f"{type(exc).__name__}: {exc}"})
+
+    def _recover_api(self, data_dir: Path, mode: str) -> dict[str, Any]:
+        started = self._start_api(data_dir)
+        if started.get("success"):
+            check = self._reconcile(data_dir, mode, started)
+            return {**started, "success": check.ok, "postcheck": check.detail}
+        return started
+
+    def _restore_api(self, data_dir: Path, mode: str) -> None:
+        """After a failed gate: restore an API this run stopped at its original location."""
+        if self.apply and self.api_stopped:
+            self.result.api["restart"] = self._recover_api(data_dir, mode)
 
     def _release(self) -> None:
         for data_dir in self.lock_dirs:
@@ -1081,10 +1086,7 @@ class _Run:
             shutil.rmtree(partial, ignore_errors=True)
             self._fail(gate, CHECKSUM_MISMATCH, source_sha256=source_sum, copy_sha256=copy_sum)
             return None
-        try:
-            probe = self.deps.db_holders(db_paths(src))
-        except Exception as exc:  # noqa: BLE001 - unknown holders mean "do not proceed"
-            probe = HolderProbe(False, "failed", error=f"{type(exc).__name__}: {exc}")
+        probe = self._holders_at(src)
         if not probe.ok or probe.holders:
             shutil.rmtree(partial, ignore_errors=True)
             self._fail(gate, DB_IN_USE, probe=probe.method, error=probe.error, holders=probe.holders,
@@ -1124,13 +1126,16 @@ class _Migration(_Run):
                 self._skip_rest("dry run" if passed else "an earlier gate did not pass")
                 return self.result
             if not passed or not self._gate_move():
-                self._restore_api()
+                self._restore_api(legacy, self._original_mode())
                 self._skip_rest("an earlier gate did not pass")
                 return self.result
             self._gate_postcheck()
             return self.result
         finally:
             self._release()
+
+    def _original_mode(self) -> str:
+        return "env" if self.explicit_source and self.gates[0].detail.get("mode") == "missing" else "legacy"
 
     # -- gate 1 ----------------------------------------------------------------
 
@@ -1143,8 +1148,8 @@ class _Migration(_Run):
         mode, resolved = getattr(resolution, "mode", None), getattr(resolution, "path", None)
         detail: dict[str, Any] = {"mode": mode, "resolved": None if resolved is None else str(resolved)}
         if mode == "conflict":
-            return self._fail(1, CONFLICT, **detail, legacy=db_facts(legacy / DB_NAME),
-                              canonical=db_facts(target / DB_NAME))
+            return self._fail(1, CONFLICT, **detail, legacy=_baseline_facts(legacy / DB_NAME),
+                              canonical=_baseline_facts(target / DB_NAME))
         if self.explicit_source:
             accepted = mode == "missing" or (mode == "legacy" and _same_path(resolved, legacy))
         else:
@@ -1158,9 +1163,9 @@ class _Migration(_Run):
             return self._fail(1, NOT_LEGACY, **detail, error="no SQLite database in the legacy directory")
         if os.path.lexists(target):
             return self._fail(1, NOT_LEGACY, **detail, error="the target already exists", target=str(target))
-        facts = db_facts(db)
+        facts = _baseline_facts(db)
         if "error" in facts:
-            return self._fail(1, BASELINE_UNREADABLE, **detail, legacy=facts)
+            return self._fail(1, facts.get("reason", BASELINE_UNREADABLE), **detail, legacy=facts)
         self.baseline = {"user_version": facts["user_version"], "task_count": facts["task_count"]}
         return self._pass(1, **detail, legacy=facts)
 
@@ -1276,31 +1281,32 @@ class _Migration(_Run):
     # -- gate 7 ----------------------------------------------------------------
 
     def _gate_postcheck(self) -> None:
-        started = self._start_api()
+        started = self._start_api(self.deps.target)
         self.result.api["start"] = started
-        if started.get("success"):
-            try:
-                check = self.deps.postcheck(self.port, self.deps.target, "canonical", self.baseline)
-            except Exception as exc:  # noqa: BLE001
-                check = Postcheck(False, {"error": f"{type(exc).__name__}: {exc}"})
-        else:
-            check = Postcheck(False, {"error": "start_failed", "start": started})
+        check = self._reconcile(self.deps.target, "canonical", started)
         if check.ok:
             self.result.ok = True
             self.result.migrated_at = _now_iso(self.deps.now())
             self._pass(7, **check.detail)
             return
         self._fail(7, POSTCHECK_FAILED, **check.detail)
-        self._rollback_after_postcheck()
+        self._rollback_after_postcheck(started)
 
-    def _rollback_after_postcheck(self) -> None:
+    def _rollback_after_postcheck(self, started: dict[str, Any]) -> None:
         rollback: dict[str, Any] = {}
         try:
-            stop = self.deps.stop_api(self.deps.target, dry_run=False)
+            if self.deps.stop_api is stop_api_default:
+                stop = stop_api_default(self.deps.target, expected_start=started)
+            else:
+                stop = self.deps.stop_api(self.deps.target, dry_run=False)
         except Exception as exc:  # noqa: BLE001
             stop = ApiStop(False, self.port or 0, PID_MISMATCH, detail={"error": f"{type(exc).__name__}: {exc}"})
         rollback["stop"] = asdict(stop)
-        if not stop.ok:
+        probe = self._holders_at(self.deps.target) if stop.ok else None
+        if probe is not None and (not probe.ok or probe.holders):
+            rollback["holders"] = asdict(probe)
+            rollback["error"] = "could not confirm the database was closed; left migrated"
+        elif not stop.ok:
             # Moving the directory under a live API would split it; leave it migrated.
             rollback["error"] = "the API started on the new directory could not be stopped; left migrated"
         else:
@@ -1309,7 +1315,7 @@ class _Migration(_Run):
             if self.result.rolled_back:
                 self.result.method = self.result.legacy_marker = None
                 if self.api_was_running:
-                    rollback["restart"] = self._start_api()
+                    rollback["restart"] = self._recover_api(self.deps.legacy, self._original_mode())
         self.result.api["rollback"] = rollback
 
 
@@ -1428,19 +1434,13 @@ class _Rollback(_Run):
                 return self.result
             if not (self._gate_stop_api(target) and self._gate_holders(target) and self._gate_wal(target)
                     and self._gate_move_back()):
-                self._restore_api()
+                self._restore_api(target, "canonical")
                 self._skip_rest("an earlier gate did not pass")
                 return self.result
-            self.result.ok = True
-            started = self._start_api()
+            started = self._start_api(self.deps.legacy)
             self.result.api["start"] = started
-            if not started.get("success"):
-                self._fail(7, POSTCHECK_FAILED, error="start_failed", start=started)
-                return self.result
-            try:
-                check = self.deps.postcheck(self.port, self.deps.legacy, "legacy", self.baseline)
-            except Exception as exc:  # noqa: BLE001
-                check = Postcheck(False, {"error": f"{type(exc).__name__}: {exc}"})
+            check = self._reconcile(self.deps.legacy, "legacy", started)
+            self.result.ok = check.ok
             if check.ok:
                 self._pass(7, **check.detail)
             else:
@@ -1465,6 +1465,10 @@ class _Rollback(_Run):
         if marker is None:
             return self._fail(1, NOT_MIGRATED, **detail, **problem)
         self.marker = marker
+        facts = _baseline_facts(target / DB_NAME)
+        if "error" in facts:
+            return self._fail(1, facts.get("reason", BASELINE_UNREADABLE), **detail, canonical=facts)
+        self.baseline = {"user_version": facts["user_version"], "task_count": facts["task_count"]}
         try:
             record = json.loads((target / RECORD_NAME).read_text(encoding="utf-8"))
         except (OSError, ValueError):
@@ -1538,14 +1542,14 @@ def migrate(
     Injected callables (each defaults to the production behaviour):
 
     * ``resolve() -> object with .path, .mode, .evidence`` (``aiteam.paths.resolve_data_dir``)
-    * ``stop_api(data_dir, dry_run=bool) -> ApiStop`` (:func:`stop_api_processes`)
-    * ``start_api(port) -> {"success": bool, ...}`` (:func:`start_api_default`)
+    * ``stop_api(data_dir, dry_run=bool) -> ApiStop`` (:func:`stop_api_default`)
+    * ``start_api(port) -> {"success": bool, ...}`` (by default the shared runtime starts
+      the preflighted launcher over the current location of the database)
     * ``db_holders([paths]) -> HolderProbe`` (:func:`find_db_holders`)
     * ``postcheck(port, expected_dir, expected_mode, baseline) -> Postcheck`` (:func:`postcheck_api`)
     * ``device_of(path) -> int`` (``os.stat().st_dev``), ``copy_tree(src, dst)``,
       ``make_symlink(target, link)``, ``now() -> epoch seconds``
-    * ``api_package() -> Path | None``: the aiteam package the restarted API runs
-      (:func:`default_api_package` with the default start; this package otherwise)
+    * ``api_package() -> Path | None``: optional package compatibility guard for injected launchers
 
     ``explicit_source`` marks *legacy_dir* as given by the user (``--from``): it is
     accepted when the resolver finds nothing (mode ``missing``) as well.
@@ -1615,6 +1619,8 @@ def format_result(result: MigrationResult) -> str:
         mode = failed.detail.get("mode")
         lines.append(f"结论: 解析器报 {mode}，" + ("不是旧位置原地沿用的状态，不迁" if failed.reason == NOT_LEGACY
                                                else "不是本工具迁移后的状态，不回滚"))
+    elif failed is not None and failed.reason in _UNSAFE_BASELINE:
+        lines.append("数据留在原位置。")
     elif result.action == "dry_run":
         lines.append(f"结论: 第 1-5 闸都能过，可以迁移: {MANUAL_COMMAND}" if result.ok else
                      f"结论: 第 {failed.gate} 闸不过 ({failed.reason})，现在迁不了；数据留在旧位置照常可用")
@@ -1623,7 +1629,7 @@ def format_result(result: MigrationResult) -> str:
             lines.append(f"结论: 已迁移 ({result.method})，旧位置留了{_MARKER.get(result.legacy_marker, '?')}；"
                          f"回滚: {ROLLBACK_COMMAND}")
         elif result.rolled_back:
-            lines.append(f"结论: 第 7 闸不过 ({result.reason})，已自动回滚；数据留在旧位置照常可用")
+            lines.append(f"结论: 第 7 闸不过 ({result.reason})，已自动回滚，数据已搬回旧位置")
         elif failed is not None and failed.gate == 7:
             lines.append(f"结论: 第 7 闸不过 ({result.reason})，自动回滚没有完成，数据在新位置；"
                          f"排查后可执行 {ROLLBACK_COMMAND}")
@@ -1632,7 +1638,7 @@ def format_result(result: MigrationResult) -> str:
                          f"旧位置不是本工具留下的链接或桩（undo 一项写明原因）。查看旧位置里的内容并移走后，"
                          f"运行 aiteam paths 核对")
         else:
-            lines.append(f"结论: 未迁移 ({result.reason})，数据留在旧位置照常可用；排除原因后重试: {result.command}")
+            lines.append(f"结论: 未迁移 ({result.reason})，数据留在旧位置。排除原因后重试 {result.command}")
     else:
         if result.ok and failed is None:
             lines.append("结论: 已搬回旧位置")
@@ -1640,6 +1646,13 @@ def format_result(result: MigrationResult) -> str:
             lines.append(f"结论: 已搬回旧位置，但 API 核对不过 ({result.reason})，请检查 API")
         else:
             lines.append(f"结论: 未回滚 ({result.reason})，数据仍在新位置")
+    recovery = result.api.get("restart") or result.api.get("rollback", {}).get("restart")
+    if recovery is not None:
+        if recovery.get("success"):
+            lines.append("  原地址的 API 已恢复并完成核对。")
+        else:
+            problem = recovery.get("error") or recovery.get("postcheck", {}).get("error") or "unknown"
+            lines.append(f"  原地址的 API 恢复核对未通过（{problem}）。请运行 aiteam service restart 恢复服务。")
     if result.backup_dir:
         lines.append(f"  另留一份: {result.backup_dir}")
     return "\n".join(lines)
@@ -1675,8 +1688,14 @@ def record_consent(result: MigrationResult, quote: str, *, resolve: Callable[[],
         data_dir = Path((resolve or _default_resolve)().path)
     except Exception:  # noqa: BLE001 - the run itself already reported its outcome
         return "none"
+    failed = result.failed_gate
+    unsafe_baseline = failed is not None and (
+        failed.reason in _UNSAFE_BASELINE or (
+            failed.reason == CONFLICT and failed.detail.get("canonical", {}).get("reason") in _UNSAFE_BASELINE
+        )
+    )
     port = read_api_port(data_dir / PORT_FILE_NAME)
-    if port is not None:
+    if port is not None and not unsafe_baseline:
         from aiteam.paths import open_api  # loopback, never through a proxy (I30b)
 
         request = urllib.request.Request(f"{_api_url(port)}/api/notices/consent",

@@ -55,7 +55,7 @@ def installed(box: Box) -> Path:
     return config
 
 
-def _uninstall(box: Box, config: Path):
+def _uninstall(box: Box, config: Path, *, offline: bool = False):
     """``scripts/uninstall.py --config-dir <config>`` as its own process, stdin empty; (result, stand-in calls)."""
     log = box.tmp / "python-stand-in.log"
     stand_in = box.tmp / "python-stand-in"
@@ -63,8 +63,10 @@ def _uninstall(box: Box, config: Path):
     stand_in.chmod(0o755)
     runner = box.tmp / "run_uninstall.py"
     runner.write_text(RUNNER, encoding="utf-8")
-    result = box.run([sys.executable, str(runner), str(stand_in), str(ROOT / "scripts" / "uninstall.py"),
-                      "--config-dir", str(config)], AITEAM_API_URL="http://os-api.invalid:8000")
+    python = [sys.executable, "-S"] if offline else [sys.executable]
+    api_url = "" if offline else "http://os-api.invalid:8000"
+    result = box.run([*python, str(runner), str(stand_in), str(ROOT / "scripts" / "uninstall.py"),
+                      "--config-dir", str(config)], AITEAM_API_URL=api_url)
     calls = log.read_text(encoding="utf-8").splitlines() if log.exists() else []
     return result, calls
 
@@ -106,6 +108,15 @@ def test_uninstall_keeps_the_users_link_and_files_and_removes_the_rest(box: Box,
     assert not chain.exists(), "versions, CURRENT, the owner record and every stub are gone"
     assert box.registered(config) == [("Stop", OTHER_TOOL)]
     assert "ai-team-os" not in json.loads((config / ".claude.json").read_text(encoding="utf-8")).get("mcpServers", {})
+
+
+def test_uninstall_without_api_dependencies_withdraws_the_config_registration(box: Box, installed: Path) -> None:
+    result, calls = _uninstall(box, installed, offline=True)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "Cannot load the API ownership checks" in result.stdout
+    assert box.registered(installed) == [("Stop", OTHER_TOOL)]
+    assert len(calls) == 1 and calls[0].startswith("-c ")
 
 
 def _register(config: Path, event: str, *commands: str) -> None:

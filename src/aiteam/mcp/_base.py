@@ -25,32 +25,94 @@ from uuid import uuid4
 from weakref import WeakKeyDictionary
 
 from aiteam.api_port import read_api_port
+from aiteam.database_path import DATABASE_HEADER
 from aiteam.diagnostics import proxy_snapshot, record_event, response_snapshot, safe_url
 from aiteam.mcp._error_recovery import classify_http_error, get_connection_recovery
-from aiteam.paths import DEFAULT_API_PORT, api_url_for, cc_config_dir, contract_refusal, open_api
+from aiteam.paths import (
+    CONTRACT_HEADER,
+    CONTRACT_NEEDS_HEADER,
+    DEFAULT_API_PORT,
+    api_url_for,
+    cc_config_dir,
+    is_loopback_host,
+)
+from aiteam.paths import open_api as open_connection
+from aiteam.runtime import transport
 
 if TYPE_CHECKING:
     import anyio
 
+    from aiteam.types import RuntimeStatus
+
 logger = logging.getLogger(__name__)
 
-def _get_api_url() -> str:
-    """Use the HTTP request's listener, or retain stdio environment/port discovery."""
+_stdio_runtime: RuntimeStatus | None = None
+
+
+def bind_stdio_runtime(status: RuntimeStatus | None) -> None:
+    """Use the address and database verified by the shared runtime for this session."""
+    global _stdio_runtime
+    _stdio_runtime = status
+
+
+def is_http_request() -> bool:
+    return _http_request_context.get() is not None
+
+
+def get_api_connection() -> tuple[str, dict[str, str]]:
+    """Return the current API address and the database header scoped to that address."""
     scope = _http_request_context.get()
     if scope is not None:
         if not scope.get("api_url"):
             raise ValueError("HTTP MCP request has no verified local API address")
-        return scope["api_url"]
+        return scope["api_url"], {}
     env_url = os.environ.get("AITEAM_API_URL")
     if env_url:
-        return env_url
-    return api_url_for(read_api_port() or DEFAULT_API_PORT)
+        return env_url, {}
+    status = _stdio_runtime
+    if status is None:
+        return api_url_for(read_api_port() or DEFAULT_API_PORT), {}
+    if not status.ok or status.state != "running":
+        return "", {}
+    target = urllib.parse.urlsplit(status.url)
+    if status.db_path and target.scheme == "http" and is_loopback_host(target.hostname):
+        return status.url, transport.database_headers(status.db_path)
+    return status.url, {}
 
 
-# Same advice as /os-up: the API starts with the MCP server; never start another by hand.
+def _get_api_url() -> str:
+    return get_api_connection()[0]
+
+
+def make_api_request(
+    url: str, database_headers: dict[str, str], *, method: str, headers: dict[str, str] | None = None,
+    data: bytes | None = None,
+) -> urllib.request.Request:
+    request = urllib.request.Request(url, method=method, headers=headers or {}, data=data)
+    scope = _http_request_context.get()
+    if scope is not None:
+        if not scope.get("api_url") or not url.startswith(scope["api_url"] + "/"):
+            raise ValueError("HTTP MCP callback requires its original API listener")
+        for name in (CONTRACT_HEADER, CONTRACT_NEEDS_HEADER):
+            if name in scope:
+                request.add_unredirected_header(name, scope[name])
+    for name, value in database_headers.items():
+        request.add_unredirected_header(name, value)
+    return request
+
+
+def open_api(request: urllib.request.Request | str, timeout: float):
+    """Keep verified requests on their selected listener across redirects."""
+    if is_http_request():
+        # An undeclared client also stays undeclared on internal API calls.
+        return transport.open_api(request, timeout, declare=False)
+    if isinstance(request, urllib.request.Request) and request.has_header(DATABASE_HEADER.capitalize()):
+        return transport.open_api(request, timeout)
+    return open_connection(request, timeout)
+
+
 API_DOWN_HINT = (
-    "API 随 MCP 自动拉起，不需要手动启动：先调 os_health_check 确认，异常时调 os_restart_api；"
-    "MCP 工具也不可用时请用户重启 Claude Code 或 Codex。不要手动再起一个 uvicorn 实例"
+    "先调 os_health_check 确认本机服务状态。服务持续不可用时，运行 aiteam service restart。"
 )
 
 # Project directory for DB isolation — set by Claude Code environment
@@ -72,9 +134,6 @@ _http_thread_limiters: WeakKeyDictionary[asyncio.AbstractEventLoop, anyio.Capaci
 
 
 async def _run_http_sync(fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
-    # Imported here, not with the module: the autostart imports this module for its
-    # health probe, and it loads on the standard library alone (the uninstall script
-    # checks who holds the API port with it).
     import anyio
 
     loop = asyncio.get_running_loop()
@@ -101,13 +160,7 @@ def _current_cwd() -> str:
 
 
 def api_health_version(base_url: str, timeout: float) -> str | None:
-    """The version the API at *base_url* reports on /api/health; None when the probe
-    fails: no connection, no answer in *timeout*, an answer that is not HTTP (another
-    protocol's server), or one without a version (another program's HTTP server).
-
-    The one health probe of the MCP side: the autostart's checks and a held
-    session's readiness check both ask it.
-    """
+    """Read the health version when there is no runtime-bound database."""
     try:
         with open_api(f"{base_url}/api/health", timeout) as response:
             data = json.loads(response.read())
@@ -129,6 +182,7 @@ _PROJECT_UNRESOLVED = (
     "本机服务已恢复应答，但查询本会话所属项目没有成功（服务可能正忙），这次调用没有发出。"
     "稍后重试即可，不用重开会话。"
 )
+_DATABASE_CHANGED = "服务地址已由另一个数据库使用，这次调用未完成。稍后重试会重新查找本会话的数据库。"
 
 
 def _answer_instead(message: str, category: str) -> dict[str, Any]:
@@ -137,9 +191,10 @@ def _answer_instead(message: str, category: str) -> dict[str, Any]:
     return {"success": False, "error": message, "hint": message, "_error_category": category}
 
 
-def _unavailable(message: str) -> dict[str, Any]:
+def _unavailable(message: str, *, reason: str = "") -> dict[str, Any]:
     """A held call's answer: the report (a restart cannot free a port another program holds)."""
-    return _answer_instead(message, "api_unavailable")
+    category = reason if reason in {"db_mismatch", _CONTRACT_REFUSED} else "api_unavailable"
+    return _answer_instead(message, category)
 
 
 # The category of an answer the service refused for this session's interface contract.
@@ -151,8 +206,12 @@ def contract_refused_answer(status: int, body: bytes | str) -> dict[str, Any] | 
     session's interface contract (aiteam.paths.contract_refusal): the service's line,
     which names the installation to update, as error and hint; no restart is advised, as
     a restart does not change either side. None for any other error response."""
-    line = contract_refusal(status, body)
-    return None if line is None else _answer_instead(line, _CONTRACT_REFUSED)
+    refused = transport.refused_response(status, body)
+    return _refusal_answer(refused) if refused else None
+
+
+def _refusal_answer(refused: dict) -> dict[str, Any]:
+    return {**refused, **_answer_instead(refused["detail"], _CONTRACT_REFUSED)}
 
 
 def is_contract_refused(answer: object) -> bool:
@@ -195,7 +254,18 @@ class _SessionHold:
             return None if self.released else dict(self._outcome)
 
     def _address_answer(self) -> dict[str, Any] | None:
-        """The report while the session's address gives no health answer; None once it has."""
+        """Check the same database and capability before retrying a project query."""
+        status = _stdio_runtime
+        if status is not None:
+            from aiteam.mcp._autostart import inspect_stdio_runtime
+
+            current = inspect_stdio_runtime(status, _HOLD_PROBE_TIMEOUT_S)
+            bind_stdio_runtime(current)
+            if current.ok and current.state == "running":
+                return None
+            if current.reason == _CONTRACT_REFUSED and current.detail.get("detail"):
+                return _refusal_answer(current.detail)
+            return _unavailable(current.message or self._report, reason=current.reason)
         if not self._address_answered:
             if api_health_version(_get_api_url(), _HOLD_PROBE_TIMEOUT_S) is None:
                 return _unavailable(self._report)
@@ -208,9 +278,7 @@ class _SessionHold:
         return _init_session_project() if self._resolve_project else None
 
 
-# Set when this stdio session's autostart found its API address unusable: what holds
-# it does not answer, or is another program (design 4.9). A request sent there would
-# wait out its timeout or reach that program.
+# Set until a stdio session can verify its API and resolve its project.
 _api_hold: _SessionHold | None = None
 
 
@@ -232,8 +300,15 @@ def api_ready_answer() -> dict[str, Any] | None:
     (_api_call) and reading the session's project (_resolve_project_id). None when
     it may go on, else what the call answers instead. Only a held session has
     anything to check; tools that need no API never reach it."""
-    hold = _api_hold
+    hold = None if is_http_request() else _api_hold
     return hold.ready_answer() if hold is not None else None
+
+
+def _hold_after_rejection(status: RuntimeStatus | None, report: str) -> None:
+    """On the next tool call, inspect the database again before sending requests."""
+    if (status is not None and _stdio_runtime is status
+            and (_api_hold is None or _api_hold.released)):
+        hold_api_requests(report, resolve_project=True)
 
 
 # ============================================================
@@ -271,9 +346,15 @@ def _send_api_request(
     path: str,
     data: dict[str, Any] | None = None,
     extra_headers: dict[str, str] | None = None,
+    *,
+    timeout: float = 30,
 ) -> dict[str, Any]:
     """_api_call without the readiness check: for the readiness check's own project query."""
-    url = f"{_get_api_url()}{urllib.parse.quote(path, safe='/?&=%')}"
+    api_url, database_headers = get_api_connection()
+    if not api_url:
+        return _unavailable(API_DOWN_HINT)
+    url = f"{api_url}{urllib.parse.quote(path, safe='/?&=%')}"
+    stdio_status = _stdio_runtime if database_headers else None
     headers = {"Content-Type": "application/json"}
     scope = _http_request_context.get()
     project_dir = scope.get("project_dir", "") if scope is not None else PROJECT_DIR
@@ -315,14 +396,14 @@ def _send_api_request(
     if data is not None:
         body_bytes = json.dumps(data).encode("utf-8")
 
-    req = urllib.request.Request(url, data=body_bytes, headers=headers, method=method)
+    req = make_api_request(url, database_headers, data=body_bytes, headers=headers, method=method)
     started = time.monotonic()
     context = {"request_id": request_id, "method": method, "url": safe_url(url)}
     record_event("http.client.started", **context, proxy=proxy_snapshot(url))
     transport: dict[str, Any] = {}
 
     try:
-        with open_api(req, 30) as resp:
+        with open_api(req, timeout) as resp:
             transport = response_snapshot(resp)
             result = json.loads(resp.read().decode("utf-8"))
         record_event("http.client.completed", **context, **transport,
@@ -336,6 +417,9 @@ def _send_api_request(
             error_body = e.read().decode("utf-8")
         except Exception:
             pass
+        if e.code == 421 and stdio_status is not None:
+            _hold_after_rejection(stdio_status, _DATABASE_CHANGED)
+            return _unavailable(_DATABASE_CHANGED, reason="db_mismatch")
         refused = contract_refused_answer(e.code, error_body)
         if refused is not None:
             return refused
@@ -354,9 +438,10 @@ def _send_api_request(
                      elapsed_ms=round((time.monotonic() - started) * 1000, 3))
         reason_str = str(e.reason)
         recovery_info = get_connection_recovery(reason_str)
+        _hold_after_rejection(stdio_status, API_DOWN_HINT)
         return {
             "success": False,
-            "error": f"无法连接到 AI Team OS API ({_get_api_url()}): {e.reason}",
+            "error": f"无法连接到 AI Team OS API ({safe_url(api_url)}): {e.reason}",
             "hint": API_DOWN_HINT,
             "_error_category": recovery_info.get("category", "api_unavailable"),
             "_recovery": recovery_info.get("recovery", ""),
@@ -664,22 +749,15 @@ def _resolve_project_id(project_id: str) -> str:
 
 
 def start_session_project() -> bool:
-    """The startup's project query, in a session whose API answered.
-
-    True when the session goes on. False when the service refused this session's
-    interface contract (design 4.6): the session is held with the service's line, and
-    each call runs the query again until a service that serves it answers, so no call
-    goes out before the session's project is known. A query that fails otherwise leaves
-    the project unresolved, as it always has.
-    """
-    unresolved = _init_session_project()
-    if not is_contract_refused(unresolved):
+    """Hold calls until the session can resolve its own project, including after a refusal."""
+    unresolved = _init_session_project(timeout=2.0)
+    if unresolved is None:
         return True
     hold_api_requests(unresolved["error"], resolve_project=True)
     return False
 
 
-def _init_session_project() -> dict[str, Any] | None:
+def _init_session_project(*, timeout: float = 30) -> dict[str, Any] | None:
     """Resolve the session's project from cwd, once the API serves.
 
     None once settled: a project matched, or the query answered and none did. Else what
@@ -688,7 +766,7 @@ def _init_session_project() -> dict[str, Any] | None:
     that failed (a timeout, a 5xx, no connection, an answer that is not the project list).
     """
     global _session_project_id
-    projects = _send_api_request("GET", "/api/projects")
+    projects = _send_api_request("GET", "/api/projects", timeout=timeout)
     if is_contract_refused(projects):
         logger.warning("Session project unresolved: the service refused this session (%s)", projects["error"])
         return projects
@@ -710,6 +788,7 @@ def _init_session_project() -> dict[str, Any] | None:
             best_p = p
             best_len = len(rp)
     if best_p is None:
+        _session_project_id = ""
         logger.info("No project match for cwd=%s", cwd)
         return None
     _session_project_id = best_p["id"]

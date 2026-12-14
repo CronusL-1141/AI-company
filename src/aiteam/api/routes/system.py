@@ -12,8 +12,9 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+from typing import Annotated
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Header, HTTPException
 
 from aiteam.api.contract import declared_answer
 from aiteam.types import RouteSurface, ShutdownAnswer
@@ -422,7 +423,10 @@ async def _delayed_exit() -> None:
 
 
 @router.post("/shutdown", **declared_answer(ShutdownAnswer))
-async def shutdown() -> dict:
+async def shutdown(
+    expected_pid: Annotated[int | None, Header(alias="X-AITeam-Expected-PID")] = None,
+    expected_created_at: Annotated[float | None, Header(alias="X-AITeam-Expected-Created-At")] = None,
+) -> dict:
     """Gracefully shut down this API process.
 
     Localhost-only by design: the API binds 127.0.0.1, so no external client can
@@ -434,6 +438,17 @@ async def shutdown() -> dict:
     bounded drain of hook background jobs and a best-effort WAL checkpoint.
     """
     pid = os.getpid()
+    if expected_pid is not None or expected_created_at is not None:
+        import psutil
+
+        try:
+            matches = expected_pid == pid and expected_created_at == await asyncio.to_thread(
+                lambda: psutil.Process(pid).create_time(),
+            )
+        except (OSError, psutil.Error):
+            matches = False
+        if not matches:
+            raise HTTPException(status_code=409, detail="本机服务的进程身份已变化，未执行停机。")
     logger.info("Graceful shutdown requested (pid=%d)", pid)
     from aiteam.api.lifecycle_diagnostics import record_lifecycle_event
 

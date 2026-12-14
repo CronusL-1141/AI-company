@@ -16,6 +16,7 @@ import os
 import plistlib
 import sqlite3
 import stat
+import subprocess
 import sys
 from pathlib import Path
 
@@ -132,13 +133,26 @@ def _launchd_module():
 
 def test_the_center_service_only_keeps_the_api_alive(tmp_path: Path) -> None:
     launchd = _launchd_module()
-    plist = plistlib.loads(launchd.render(python=sys.executable, repo=tmp_path, port=8000, log=tmp_path / "x.log",
-                                          path="/opt/homebrew/bin:/usr/bin:/home/u/.local/bin").encode())
+    repo = tmp_path / "center & data"
+    db = repo / "main.db"
+    plist = plistlib.loads(launchd.render(python=sys.executable, repo=repo, port=18437, log=repo / "x.log",
+                                          path="/opt/homebrew/bin:/usr/bin:/home/u/.local/bin",
+                                          label="test.center-api", data_dir=repo, db_path=db).encode())
     assert plist["KeepAlive"] is True and plist["RunAtLoad"] is True
-    # launchd's bare PATH would hide gh, claude and codex from the API.
-    assert plist["EnvironmentVariables"]["PATH"] == "/opt/homebrew/bin:/usr/bin:/home/u/.local/bin"
+    assert plist["Label"] == "test.center-api"
+    assert plist["WorkingDirectory"] == str(repo)
+    assert plist["StandardErrorPath"] == str(repo / "x.log")
+    assert plist["EnvironmentVariables"] == {
+        "PATH": "/opt/homebrew/bin:/usr/bin:/home/u/.local/bin",
+        "PYTHONPATH": str(repo / "src"),
+        "AITEAM_DATA_DIR": str(repo),
+        "AITEAM_DB_PATH": str(db),
+        "AITEAM_RUNTIME_MANAGER": "center",
+    }
     assert not set(plist) & set(launchd.SCHEDULING_KEYS)
-    assert plist["ProgramArguments"][-5:] == ["--host", "127.0.0.1", "--port", "8000", "--factory"]
+    assert plist["ProgramArguments"] == [
+        sys.executable, "-m", "aiteam.runtime.serve", "--host", "127.0.0.1", "--port", "18437",
+    ]
 
 
 def test_the_center_service_is_refused_on_a_node_that_is_not_the_center(tmp_path: Path, machine) -> None:
@@ -151,6 +165,46 @@ def test_the_center_service_is_refused_on_a_node_that_is_not_the_center(tmp_path
     node_module.write_node_identity(tmp_path / "node.json", NodeIdentity(
         node_id="mini-c0de", role=NodeRole.CENTER, hardware_uuid=MACHINE))
     assert launchd.center_refusal(db) == ""
+
+
+def test_center_dry_run_previews_the_existing_job_without_mutating_it(tmp_path, monkeypatch, machine, capsys):
+    launchd = _launchd_module()
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(os, "getuid", lambda: 501, raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("AITEAM_DATA_DIR", str(tmp_path))
+    db = tmp_path / "center.db"
+    monkeypatch.setenv("AITEAM_DB_PATH", str(db))
+    node_module.write_node_identity(tmp_path / "node.json", NodeIdentity(
+        node_id="mini-c0de", role=NodeRole.CENTER, hardware_uuid=MACHINE))
+    target = tmp_path / "old.plist"
+    label = "test.center-api"
+    previous = plistlib.dumps({
+        "Label": label,
+        "ProgramArguments": [sys.executable, "-m", "uvicorn", "aiteam.api.app:create_app", "--factory",
+                             "--host", "127.0.0.1", "--port=18437"],
+        "EnvironmentVariables": {"AITEAM_DB_PATH": str(db), "PATH": "/custom/bin", "TMPDIR": str(tmp_path)},
+        "WorkingDirectory": str(tmp_path),
+        "RunAtLoad": True, "KeepAlive": True, "ThrottleInterval": 17,
+        "StandardErrorPath": str(tmp_path / "custom.log"), "StandardOutPath": str(tmp_path / "custom-out.log"),
+    })
+    target.write_bytes(previous)
+    monkeypatch.setattr(subprocess, "run", lambda *_a, **_kw: pytest.fail("dry run invoked launchctl"))
+
+    assert launchd.main([], label=label, target=target) == 0
+    output = capsys.readouterr().out
+    plan = plistlib.loads(output[output.index("<?xml"):output.index("</plist>") + len("</plist>")].encode())
+    assert plan["Label"] == label
+    assert plan["ProgramArguments"] == [
+        sys.executable, "-m", "aiteam.runtime.serve", "--host", "127.0.0.1", "--port", "18437",
+    ]
+    old = plistlib.loads(previous)
+    for key in ("WorkingDirectory", "ThrottleInterval", "StandardErrorPath", "StandardOutPath"):
+        assert plan[key] == old[key]
+    assert plan["EnvironmentVariables"] | old["EnvironmentVariables"] == plan["EnvironmentVariables"]
+    assert plan["EnvironmentVariables"]["AITEAM_RUNTIME_MANAGER"] == "center"
+    assert target.read_bytes() == previous
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["node.json", "old.plist"]
 
 
 async def test_a_refused_identity_is_a_pending_notice() -> None:

@@ -6,6 +6,7 @@ import json
 import os
 import runpy
 import selectors
+import shutil
 import signal
 import socket
 import stat
@@ -22,8 +23,6 @@ import psutil
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
-API_FACTORY = "aiteam.api.app:create_app"
-BLOCKING_API_FACTORY = "blocking_tool:create_app"
 # Upper bound on waiting for the isolated API to boot. The wait itself ends as soon as
 # the API is healthy or known not to be coming (its MCP host or its own process
 # exited); the bound only catches a boot that hangs. A busy machine (10 cores shared
@@ -225,33 +224,24 @@ def _read_rpc(process: subprocess.Popen) -> dict:
         return json.loads(process.stdout.readline())
 
 
-def _launch_mcp(port: int, start_path: str, api_factory: str) -> None:
+def _launch_mcp(port: int, start_path: str) -> None:
+    from aiteam import runtime
     from aiteam.mcp import _autostart
+    from aiteam.paths import api_url_for
+    from aiteam.runtime import identity, provider
 
     isolated = Path.cwd()
-    for value in (_autostart._PID_FILE, _autostart._STARTUP_LOCK_FILE,
-                  _autostart._debug_log_dir(), os.environ["AITEAM_DB_PATH"]):
+    for value in (identity.pid_record_path(), provider.current().code_root, os.environ["AITEAM_DB_PATH"]):
         assert Path(value).is_relative_to(isolated)
     assert Path.home().is_relative_to(isolated)
     assert port != 8000 and "AITEAM_API_URL" not in os.environ
     _autostart._DEFAULT_PORT = port
-    _autostart._save_api_port(port)
-
-    def refuse_occupant_kill(*args, **kwargs):
-        raise AssertionError("Never signal an unowned port occupant")
-
-    _autostart._kill_port_occupant = refuse_occupant_kill
     if start_path == "restart":
-        from aiteam.mcp.tools.infra import _restart_spawn_on_port
-
-        result = _restart_spawn_on_port(_autostart, port)
-        assert result["success"], result
-    if api_factory == BLOCKING_API_FACTORY:
-        from blocking_tool import run_stdio
-
-        run_stdio(API_FACTORY, api_factory)
-    else:
-        runpy.run_module("aiteam.mcp.server", run_name="__main__")
+        first = runtime.ensure(capability="api", default_port=port, timeout=API_BOOT_GUARD_S)
+        assert first.ok and first.started, first
+        restarted = runtime.apply("restart", url=api_url_for(port), timeout=API_BOOT_GUARD_S)
+        assert restarted.ok and restarted.pid != first.pid, restarted
+    runpy.run_module("aiteam.mcp.server", run_name="__main__")
 
 
 def _finish_parent(parent: subprocess.Popen, identity: ProcessIdentity | None) -> None:
@@ -281,14 +271,22 @@ def _isolated_mcp(
         port = reservation.getsockname()[1]
     assert port != 8000
     (tmp_path / "home" / ".aiteam").mkdir(parents=True, exist_ok=True)  # the API never starts without one
-    api_factory = BLOCKING_API_FACTORY if blocking_tool else API_FACTORY
-    pythonpath = [str(ROOT / "src")]
+    code_root = tmp_path / "src"
+    # The shared launcher sets its working directory from the selected installation.
+    # Keep that installation inside the test's process cleanup boundary.
+    shutil.copytree(ROOT / "src" / "aiteam", code_root / "aiteam", ignore=shutil.ignore_patterns("__pycache__"))
     if blocking_tool:
-        pythonpath.append(str(ROOT / "tests/fixtures"))
+        shutil.copytree(ROOT / "tests" / "fixtures" / "blocking_tool", code_root / "blocking_tool",
+                        ignore=shutil.ignore_patterns("__pycache__"))
+        # Both transports register tools from this isolated installation. The API
+        # child imports it through the same launcher and application as production.
+        with (code_root / "aiteam" / "mcp" / "tools" / "__init__.py").open("a", encoding="utf-8") as tools:
+            tools.write("\nfrom blocking_tool import with_blocking_tool\n"
+                        "\nregister_all = with_blocking_tool(register_all)\n")
     env = {
         "HOME": str(tmp_path / "home"), "TMPDIR": str(tmp_path / "tmp"),
         "AITEAM_DB_PATH": str(tmp_path / "data" / "aiteam.db"),
-        "PYTHONPATH": os.pathsep.join(pythonpath), "PYTHONDONTWRITEBYTECODE": "1",
+        "PYTHONPATH": str(code_root), "PYTHONDONTWRITEBYTECODE": "1",
         "PYTHONNOUSERSITE": "1", "NO_PROXY": "*",
         "PATH": os.environ.get("PATH", os.defpath), "FASTMCP_CHECK_FOR_UPDATES": "off",
         **(extra_env or {}),
@@ -306,9 +304,9 @@ def _isolated_mcp(
         assert process.ppid() == parent.pid
         assert process.create_time() >= parent_identity.created_at
         command = process.cmdline()
-        assert command[1:4] == ["-m", "uvicorn", api_factory]
+        assert command[1:3] == ["-m", "aiteam.runtime.serve"]
         assert command[command.index("--port") + 1] == str(port)
-        api_identity = ProcessIdentity.capture(pid, tmp_path)
+        api_identity = ProcessIdentity.capture(pid, code_root)
         child_env = process.environ()
         for key in ("HOME", "TMPDIR", "AITEAM_DB_PATH"):
             assert child_env.get(key) == env[key]
@@ -332,7 +330,7 @@ def _isolated_mcp(
         # already-running executable so birth-time/command checks remain strict.
         with (tmp_path / "mcp-stderr.log").open("wb") as stderr:
             parent = subprocess.Popen(
-                [psutil.Process().exe(), str(Path(__file__).resolve()), str(port), start_path, api_factory],
+                [psutil.Process().exe(), str(Path(__file__).resolve()), str(port), start_path],
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=stderr,
                 cwd=tmp_path, env=env, start_new_session=True,
             )
@@ -349,7 +347,7 @@ def _isolated_mcp(
         seen_api_pid = None
 
         def api_gone() -> bool:
-            # The autostart removes the pid file when the API it spawned exits early.
+            # A compatibility PID file may outlive the serving process.
             return seen_api_pid is not None and (not pid_file.exists() or not _running(seen_api_pid))
 
         def boot_settled() -> bool:
@@ -421,7 +419,7 @@ def test_api_does_not_inherit_the_launching_session_env(tmp_path, start_path):
 
 @pytest.mark.parametrize("exit_mode", ["group_sigterm", "eof"])
 def test_api_survives_mcp_exit_and_remains_stoppable(isolated_mcp, exit_mode):
-    from aiteam.mcp._autostart import _listener_pids
+    from aiteam.runtime.listeners import listener_pids
 
     parent, parent_identity, api_identity, port, pid_file = isolated_mcp
     _assert_stdin_is_devnull(api_identity)
@@ -443,7 +441,7 @@ def test_api_survives_mcp_exit_and_remains_stoppable(isolated_mcp, exit_mode):
     assert os.getpgid(api_identity.pid) == api_identity.pid
     assert os.getsid(api_identity.pid) == api_identity.pid
     assert api_identity.live() is not None
-    assert _listener_pids(port) == {api_identity.pid}
+    assert listener_pids(port) == {api_identity.pid}
     response = _request(port, "/api/system/shutdown", post=True)
     assert response["success"] and response["pid"] == api_identity.pid
     assert _wait_for(lambda: api_identity.live() is None)
@@ -615,4 +613,4 @@ def test_parent_recheck_failure_still_waits_and_stops_verified_api(tmp_path, mon
 if __name__ == "__main__":
     # EOF before the parent validates this process must not leave an API behind.
     if sys.stdin.buffer.readline() == b"START\n":
-        _launch_mcp(int(sys.argv[1]), sys.argv[2], sys.argv[3])
+        _launch_mcp(int(sys.argv[1]), sys.argv[2])

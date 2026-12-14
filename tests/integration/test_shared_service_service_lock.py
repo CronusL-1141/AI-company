@@ -25,6 +25,7 @@ from testlib import PARK_ON_GATE, release_together, script_module
 
 from tests.integration.service_machine import (
     API_BOOT_GUARD_S,
+    COLD_START_SECONDS,
     HELPER,
     RUNTIME,
     autostart,
@@ -43,10 +44,21 @@ _HELPER_DRIVER = PARK_ON_GATE + (
     "gate, helper = sys.argv[1], sys.argv[2]\n"
     "park_on_gate(gate)\n"
     "sys.argv = [helper] + sys.argv[3:]\n"
-    "try:\n"
-    "    runpy.run_path(helper, run_name='__main__')\n"
-    "except SystemExit:\n"
-    "    pass\n"
+    "runpy.run_path(helper, run_name='__main__')\n"
+)
+
+_CLI_DRIVER = PARK_ON_GATE + (
+    "park_on_gate(sys.argv[1])\n"
+    "os.execv(sys.executable, [sys.executable, '-m', 'aiteam', 'service', 'start', '--json'])\n"
+)
+
+_DESKTOP_DRIVER = PARK_ON_GATE + (
+    "from aiteam import paths\n"
+    "paths.DEFAULT_API_PORT = int(sys.argv[2])\n"
+    "from aiteam.desktop.connection import dashboard\n"
+    "park_on_gate(sys.argv[1])\n"
+    "result = dashboard()\n"
+    "assert result['ok'] and result['url'] == f'http://127.0.0.1:{sys.argv[2]}/tasks', result\n"
 )
 
 
@@ -63,9 +75,11 @@ def test_api_started_by_hand_on_a_served_database_exits_without_writing(machine)
     member = machine.seed_busy_member()
     second = machine.launch_api(tmpdir="tmp-by-hand")
     assert eventually(lambda: second.poll() is not None, API_BOOT_GUARD_S), "the second API kept running"
+    assert second.returncode != 0
     assert machine.member(member) == ("busy", "T-at-work")
     assert len(machine.events("api.startup.complete")) == 1
-    assert machine.api_processes() == {api.pid}
+    assert machine.events("api.service_lock.acquired", pid=second.pid) == []
+    assert machine.api_processes() == machine.listeners() == {api.pid}
 
 
 def test_kill_9_releases_the_service_and_the_next_start_keeps_members_at_work(machine):
@@ -87,37 +101,61 @@ def test_starters_with_different_tmpdirs_initialize_the_database_once(machine, t
     """临时目录不同: two sessions whose startup locks never meet start at the same instant."""
     _existing_database_without_service(machine)
     gate = tmp_path / "gate"
-    release_together([autostart_command(machine, tmp_path / "tmp-a", gate),
-                      autostart_command(machine, tmp_path / "tmp-b", gate)], gate, machine.env("tmp-drivers"))
+    release_together([autostart_command(machine, tmp_path / "tmp-a", gate, wait=COLD_START_SECONDS),
+                      autostart_command(machine, tmp_path / "tmp-b", gate, wait=COLD_START_SECONDS)],
+                     gate, machine.env("tmp-drivers"))
     machine.wait_answering()
     assert eventually(lambda: len(machine.api_processes()) == 1, API_BOOT_GUARD_S), machine.api_processes()
     # The first boot above, and exactly one of the two now.
     assert len(machine.events("api.startup.complete")) == 2
 
 
-def _mixed_cold_start(machine, tmp_path) -> None:
-    """44 session startups over two TMPDIRs and 4 Codex helpers, released at once."""
+def _mixed_cold_start(machine, tmp_path, *, include_desktop_and_cli: bool = False) -> list[int]:
+    """Release 48 startup callers together, with two temporary directories for stdio."""
     gate = tmp_path / "gate"
-    url = f"http://127.0.0.1:{machine.port}"
-    commands = [autostart_command(machine, tmp_path / f"tmp-{index % 2}", gate) for index in range(44)]
-    commands += [[sys.executable, "-c", _HELPER_DRIVER, str(gate), str(HELPER), "--api-url", url,
+    stdio_count = 40 if include_desktop_and_cli else 44
+    commands = [autostart_command(machine, tmp_path / f"tmp-{index % 2}", gate, wait=COLD_START_SECONDS)
+                for index in range(stdio_count)]
+    commands += [[sys.executable, "-c", _HELPER_DRIVER, str(gate), str(HELPER), "--api-url", machine.url,
                   "--runtime-script", str(RUNTIME), "--runtime-dir", str(tmp_path / "codex-runtime")]
                  for _ in range(4)]
-    release_together(commands, gate, machine.env("tmp-drivers"))
-    machine.wait_answering()
+    if include_desktop_and_cli:
+        commands += [[sys.executable, "-c", _CLI_DRIVER, str(gate)] for _ in range(2)]
+        commands += [[sys.executable, "-c", _DESKTOP_DRIVER, str(gate), str(machine.port)] for _ in range(2)]
+    return release_together(commands, gate, machine.env("tmp-drivers"))
 
 
-# Not strict: whether a session's own API wins the lock before a helper's does is timing.
-@pytest.mark.xfail(strict=False, raises=AssertionError,
-                   reason="批 4：启动方先占端口再启动应用（设计 4.3 第三层）。只有服务锁时，抢到锁的会话自起 API "
-                          "完成初始化后，才发现端口已被 Codex helper 预先占住而退出，下一个持锁者再初始化一次")
+def _assert_single_initialization(machine, excluded_pid: int) -> None:
+    service = machine.wait_answering()
+    opened = {event["pid"] for event in machine.events("api.startup.begin")} - {excluded_pid}
+    initialized = [event["pid"] for event in machine.events("api.startup.complete") if event["pid"] != excluded_pid]
+    assert len(initialized) == 1, (opened, initialized)
+    assert opened == machine.api_processes() == machine.listeners() == {initialized[0]}
+    assert service["pid"] == initialized[0]
+    assert machine.port_file() == str(machine.port)
+
+
 def test_48_mixed_cold_starters_initialize_the_database_once(machine, tmp_path):
-    """混合并发冷启动: 44 session startups over two TMPDIRs and 4 Codex helpers at once.
-    The desktop entry joins when the unified runtime (batch 4) brings it to this branch."""
-    _existing_database_without_service(machine)
-    _mixed_cold_start(machine, tmp_path)
-    assert eventually(lambda: len(machine.api_processes()) == 1, API_BOOT_GUARD_S), machine.api_processes()
-    assert len(machine.events("api.startup.complete")) == 2
+    """44 stdio startups and 4 Codex helpers touch the database just once."""
+    original = machine.start_api()
+    machine.register(machine.port)
+    machine.stop_api(original)
+
+    assert _mixed_cold_start(machine, tmp_path) == [0] * 48
+    _assert_single_initialization(machine, original.pid)
+
+
+def test_48_cold_starters_including_cli_and_desktop_initialize_the_database_once(machine, tmp_path):
+    """The real desktop and CLI entries share cold startup with stdio and the helper."""
+    original = machine.start_api()
+    machine.register(machine.port)
+    member = machine.seed_busy_member()
+    machine.stop_api(original)
+
+    assert _mixed_cold_start(machine, tmp_path, include_desktop_and_cli=True) == [0] * 48
+    _assert_single_initialization(machine, original.pid)
+    assert machine.member(member) == ("busy", "T-at-work")
+    assert machine.events("api.termination.requested") == []
 
 
 def _service_terms(machine) -> list[tuple[str, str, int]]:
@@ -140,6 +178,7 @@ def test_48_mixed_cold_starters_take_the_database_one_process_at_a_time(machine,
     member = machine.seed_busy_member()
     machine.stop_api(api)
     _mixed_cold_start(machine, tmp_path)
+    machine.wait_answering()
     assert eventually(lambda: len(machine.api_processes()) == 1, API_BOOT_GUARD_S), machine.api_processes()
     terms = _service_terms(machine)
     assert all(earlier[1] <= later[0] for earlier, later in zip(terms, terms[1:])), terms
@@ -200,15 +239,30 @@ def _generation_column(database: Path) -> tuple[str, str]:
     raise AssertionError("no schema generation column in the database")
 
 
-def test_database_newer_than_the_code_is_not_started_and_stays_unchanged(machine):
+@pytest.mark.parametrize("keep_wal", [False, True], ids=["checkpointed", "in-wal"])
+def test_database_newer_than_the_code_is_not_started_and_stays_unchanged(machine, keep_wal):
     """旧代码碰新库: the database's schema generation is above the code's."""
     api = machine.start_api()
     generation = machine.wait_answering().get("schema_generation")
     assert isinstance(generation, int), "the health response names the schema generation"
     machine.stop_api(api)
     table, column = _generation_column(machine.database)
-    with closing(sqlite3.connect(machine.database)) as connection, connection:
+    with closing(sqlite3.connect(machine.database)) as connection:
+        connection.execute("PRAGMA journal_mode=WAL")
+        connection.execute("PRAGMA wal_autocheckpoint=0")
+        before = file_state(machine.database)
         connection.execute(f'UPDATE "{table}" SET "{column}" = ?', (generation + 1,))
+        connection.commit()
+        if keep_wal:
+            uncheckpointed = file_state(machine.database)
+            assert uncheckpointed[machine.database.name] == before[machine.database.name]
+            assert uncheckpointed[f"{machine.database.name}-wal"] is not None
+            _assert_wrong_schema_refused(machine)
+    if not keep_wal:
+        _assert_wrong_schema_refused(machine)
+
+
+def _assert_wrong_schema_refused(machine) -> None:
     before = file_state(machine.database)
     refused = machine.launch_api(tmpdir="tmp-older-code")
     assert eventually(lambda: refused.poll() is not None, API_BOOT_GUARD_S), "the older code started a service"
@@ -228,7 +282,8 @@ def test_the_service_records_where_it_answers_beside_its_database(machine):
     url = f"http://127.0.0.1:{machine.port}"
     assert eventually(lambda: published_address(machine.database) == url, 30), published_address(machine.database)
     entry = json.loads(service_record_path(machine.database).read_text(encoding="utf-8"))[machine.database.name]
-    assert entry == {"url": url, "port": machine.port, "pid": api.pid}
+    assert (entry["url"], entry["port"], entry["pid"]) == (url, machine.port, api.pid)
+    assert machine.listeners() == {api.pid}
     machine.stop_api(api)
     (machine.data / "api_port.txt").unlink(missing_ok=True)
     assert published_address(machine.database) == url

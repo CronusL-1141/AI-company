@@ -23,7 +23,8 @@ from sqlalchemy.ext.asyncio import (
 from sqlalchemy.schema import CreateIndex
 
 from aiteam.clock import utc_now
-from aiteam.paths import DB_NAME, os_data_dir
+from aiteam.database_path import default_db_path as default_db_path
+from aiteam.database_path import resolve_database, sqlite_url
 from aiteam.storage import schema_generation
 from aiteam.storage.engine_pool import engine_pool
 from aiteam.storage.models import CHANNEL_CURRENT_NAME_INDEX, CODEX_HINT_PENDING_INDEX, Base
@@ -33,21 +34,6 @@ from aiteam.sync.tables import ORIGIN_COLUMN, SYNCED_TABLES
 logger = logging.getLogger(__name__)
 
 
-def default_db_path() -> Path:
-    """The database file the OS uses, without creating anything.
-
-    ``AITEAM_DB_PATH`` (non-empty) names the file exactly; otherwise it is
-    ``aiteam.db`` in the OS data directory (``aiteam.paths``). Raises
-    ``DataDirMissing`` when there is no data directory: run time never creates
-    one, because an empty database would read as "no data"
-    (docs/config-dir-compat-design.md §2, §5.1).
-    """
-    override = os.environ.get("AITEAM_DB_PATH")
-    if override:
-        return Path(override).expanduser()
-    return os_data_dir() / DB_NAME
-
-
 def _default_db_url() -> str:
     """Build the default database URL (resolved now, not cached).
 
@@ -55,10 +41,14 @@ def _default_db_url() -> str:
     isolated database; its parent directory may be created (§5.2). The default
     location is only resolved: its directory is never created here.
     """
-    db_path = default_db_path()
+    configured = default_db_path()
+    if configured == Path(":memory:"):
+        return sqlite_url(configured)
+    db_path = resolve_database(configured)
+    url = sqlite_url(db_path)
     if os.environ.get("AITEAM_DB_PATH"):
         db_path.parent.mkdir(parents=True, exist_ok=True)
-    return f"sqlite+aiosqlite:///{db_path}"
+    return url
 
 
 _default_url: str | None = None

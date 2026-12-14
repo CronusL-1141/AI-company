@@ -18,6 +18,8 @@ from urllib.parse import quote
 import httpx
 import pytest
 
+from .service_machine import autostart, wait_until
+from .service_machine import machine as machine  # noqa: F401 - pytest fixture
 from .test_mcp_process_groups import (
     ProcessIdentity,
     _accept_blocking_peer,
@@ -68,6 +70,48 @@ def _project(port: int, directory: Path, name: str) -> str:
         response = client.post("/api/projects", json={"name": name, "root_path": str(directory)})
         response.raise_for_status()
         return response.json()["data"]["id"]
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX process groups and open log replacement")
+def test_http_restart_reports_worker_creation_separately_from_replacement(machine):
+    """A failed handoff leaves the API usable. Only a later connection proves replacement."""
+    assert autostart(machine, "tmp-original").returncode == 0
+    original = machine.wait_answering()
+    directory = machine.root / "project"
+    project_id = _project(machine.port, directory, "Restart project")
+    log = machine.data / "api-stderr.log"
+
+    async def exercise():
+        async with httpx.AsyncClient(base_url=machine.url, trust_env=False, timeout=30) as client:
+            await _connect(client, directory)
+            preview = await _call(client, 2, "os_restart_api", {"dry_run": True})
+            plan = preview["result"]["structuredContent"]
+            assert plan["success"] and plan["dry_run"] and plan["port"] == machine.port
+            assert plan["provider"]["code_root"] == original["provider"]["code_root"]
+            saved = log.rename(log.with_name("original.log"))
+            log.mkdir()  # Force the detached worker's stderr open to fail.
+            try:
+                failure = (await _call(client, 3, "os_restart_api"))["result"]["structuredContent"]
+                assert not failure["success"] and failure["error"] == "spawn_failed"
+                assert (await client.get("/api/health")).json()["pid"] == original["pid"]
+            finally:
+                log.rmdir()
+                saved.rename(log)
+            reply = (await _call(client, 4, "os_restart_api"))["result"]["structuredContent"]
+            assert reply["success"] and reply["old_pid"] == original["pid"]
+            assert "已交接" in reply["message"] and "new_pid" not in reply
+
+    asyncio.run(exercise())
+    wait_until(lambda: original["pid"] not in machine.listeners(), 45, "HTTP worker to retire the original API")
+    replacement = machine.wait_answering()
+    assert replacement["pid"] != original["pid"]
+    assert machine.listeners() == machine.api_processes() == {replacement["pid"]}
+    assert replacement["provider"] == original["provider"]
+    assert replacement["db_path"] == original["db_path"] == str(machine.database)
+    assert json.loads(machine.service_record.read_bytes())[machine.database.name]["pid"] == replacement["pid"]
+    with httpx.Client(base_url=machine.url, trust_env=False) as client:
+        response = client.get("/api/projects")
+        assert any(project["id"] == project_id for project in response.json()["data"])
 
 
 def test_channel_messaging_without_wait_over_http_and_stdio(tmp_path):
@@ -139,6 +183,10 @@ def test_shared_http_sessions_keep_scope_and_cancel_independently(tmp_path, bloc
             await _connect(first, directory_a)
             await _connect(second, directory_b)
             assert first.headers["Mcp-Session-Id"] != second.headers["Mcp-Session-Id"]
+            listing = _rpc_result(await first.post("/mcp/", json={
+                "jsonrpc": "2.0", "id": 10, "method": "tools/list",
+            }))
+            assert any(tool["name"] == "test_block_until_released" for tool in listing["result"]["tools"])
             a, b = await asyncio.gather(_call(first, 2, "context_resolve"), _call(second, 2, "context_resolve"))
             assert a["result"]["structuredContent"]["project"]["id"] == project_a
             assert b["result"]["structuredContent"]["project"]["id"] == project_b
@@ -277,7 +325,10 @@ def test_native_http_threads_have_distinct_cwd_and_no_resident_python(tmp_path):
     if not binary:
         pytest.skip("Set AITEAM_TEST_CODEX_BINARY for an isolated native app-server contract check")
     expected_tools = {tool.name for tool in asyncio.run(mcp.list_tools())}
-    with _isolated_mcp(tmp_path, "autostart") as runtime:
+    # Native Codex can filter AITEAM_DB_PATH from the helper's environment.
+    # Start the isolated API at the same default path the helper sees via HOME.
+    database = tmp_path / "home" / ".aiteam" / "aiteam.db"
+    with _isolated_mcp(tmp_path, "autostart", {"AITEAM_DB_PATH": str(database)}) as runtime:
         _, _, api_identity, port, _ = runtime
         directory_a, directory_b = tmp_path / "native-project-a", tmp_path / "native-project-b"
         expected = [(_project(port, directory_a, "Native A"), directory_a),

@@ -22,7 +22,9 @@ import os
 import signal
 import subprocess
 import sys
+import threading
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import ModuleType
@@ -46,10 +48,10 @@ V1182 = pytest.param("v1.18.2", marks=pytest.mark.xfail(
     reason="v1.18.2 starts a second API or stops the silent one: the behavior fe83124f removes"))
 BOTH = [V1182, "current"]
 
-# Scaled timing, the same for both implementations: health probes give up after
-# 0.2s instead of 2s, sleeps last at most 0.02s, and the wait for a silent API is 1s.
+# Cap only the frozen implementation's individual probes. The current launcher
+# owns its single deadline including lookup and short-lock acquisition.
 PROBE_TIMEOUT = 0.2
-WAIT_SECONDS = 1.0
+WAIT_SECONDS = 1.5
 
 
 def _load(impl: str) -> ModuleType:
@@ -84,10 +86,17 @@ class Runtime:
     port: int
     monkeypatch: pytest.MonkeyPatch
     events: list[dict] = field(default_factory=list)
-    spawns: list[list[str]] = field(default_factory=list)
+    spawns: list[int] = field(default_factory=list)
     processes: list[subprocess.Popen] = field(default_factory=list)
-    on_event: dict = field(default_factory=dict)
     startup: object = None  # what _ensure_api_running returned
+
+    @property
+    def current(self) -> bool:
+        return self.module.__name__ == "aiteam.mcp._autostart"
+
+    @property
+    def db(self) -> Path:
+        return self.data / "aiteam.db"
 
     # --- the machine before the session starts ---
     def register(self, port: int) -> None:
@@ -97,10 +106,27 @@ class Runtime:
         path = self.data / "api_port.txt"
         return path.read_text() if path.exists() else None
 
-    def api(self, port: int, *, version: str = CURRENT, flags: tuple[str, ...] = ()) -> subprocess.Popen:
+    def api(self, port: int, *, version: str = CURRENT, flags: tuple[str, ...] = (),
+            managed: bool = True) -> subprocess.Popen:
         """The API stand-in on *port* (api_stand_in.command for *flags*)."""
-        process = api_stand_in.start(api_stand_in.write(self.root / "stand-in"), port, version=version,
-                                     flags=flags)
+        stand_in = api_stand_in.write(self.root / "stand-in")
+        if self.current and managed:
+            # Current services own their database's lock even before answering.
+            script_path = stand_in / "uvicorn.py"
+            program = script_path.read_text(encoding="utf-8").replace(
+                "'version': VERSION", "'version': VERSION, 'db_path': str(db), 'pid': os.getpid()",
+            )
+            script_path.write_text(
+                "import os, sys\n"
+                "from pathlib import Path\n"
+                f"sys.path.insert(1, {str(ROOT / 'src')!r})\n"
+                "from aiteam.storage.local_service import hold_service_lock\n"
+                "db = Path(os.environ['AITEAM_DB_PATH'])\n"
+                "service_lock = hold_service_lock(db)\n"
+                "service_lock.__enter__()\n" + program,
+                encoding="utf-8",
+            )
+        process = api_stand_in.start(stand_in, port, version=version, flags=flags)
         self.processes.append(process)
         return process
 
@@ -120,15 +146,32 @@ class Runtime:
         pytest.fail("Unrelated listener did not start")
 
     def record_pid(self, pid: int) -> None:
-        Path(self.module._PID_FILE).write_text(str(pid))
+        self.pid_file().write_text(str(pid))
+
+    def pid_file(self) -> Path:
+        if self.current:
+            from aiteam.runtime.identity import pid_record_path
+
+            return pid_record_path()
+        return Path(self.module._PID_FILE)
 
     # --- the session ---
     def run(self) -> None:
+        if self.current:
+            from aiteam.runtime import process
+
+            def spawn(port, **_):
+                self.spawns.append(port)
+                raise OSError("isolated spawn boundary")
+
+            self.monkeypatch.setattr(process, "spawn", spawn)
+            self.startup = self.module._ensure_api_running()
+            return
         real_popen = subprocess.Popen
 
         def launch(args, **kwargs):
             if "--factory" in args and api_stand_in.API_APP in args:
-                self.spawns.append(list(args))
+                self.spawns.append(int(args[args.index("--port") + 1]))
                 raise OSError("isolated spawn boundary")
             return real_popen(args, **kwargs)
 
@@ -138,14 +181,6 @@ class Runtime:
     # --- what it did ---
     def reasons(self, event: str) -> list[str]:
         return [entry.get("reason") for entry in self.events if entry["event"] == event]
-
-    def spawn_ports(self) -> list[int]:
-        return [int(args[args.index("--port") + 1]) for args in self.spawns]
-
-    def debug_log(self) -> str:
-        path = self.data / "mcp-debug.log"
-        return path.read_text(encoding="utf-8") if path.exists() else ""
-
 
 @pytest.fixture
 def runtime_for(tmp_path, monkeypatch):
@@ -158,25 +193,31 @@ def runtime_for(tmp_path, monkeypatch):
         ledger = tmp_path / "tmp"
         data.mkdir()
         ledger.mkdir()
+        monkeypatch.setenv("HOME", str(tmp_path))
+        monkeypatch.setenv("USERPROFILE", str(tmp_path))
+        monkeypatch.setenv("TMPDIR", str(ledger))
         monkeypatch.setenv("AITEAM_DATA_DIR", str(data))
         monkeypatch.delenv("AITEAM_API_URL", raising=False)
         runtime = Runtime(module, tmp_path, data, api_stand_in.free_port(), monkeypatch)
-        monkeypatch.setattr(module, "_PID_FILE", str(ledger / "aiteam-api.pid"))
-        monkeypatch.setattr(module, "_STARTUP_LOCK_FILE", str(ledger / "aiteam-api-startup.lock"))
+        monkeypatch.setenv("AITEAM_DB_PATH", str(runtime.db))
         monkeypatch.setattr(module, "_DEFAULT_PORT", runtime.port)
-        monkeypatch.setattr(module, "_api_process", None)
-        monkeypatch.setattr(module, "time", _FastTime())
-        monkeypatch.setattr(module, "_TERMINATE_GRACE_SECONDS", 0.5)
-        monkeypatch.setattr(module, "_UNANSWERED_API_WAIT_SECONDS", WAIT_SECONDS, raising=False)
-        probe = module._get_running_api_version_on_port
-        monkeypatch.setattr(module, "_get_running_api_version_on_port",
-                            lambda port, timeout=2.0: probe(port, timeout=min(timeout, PROBE_TIMEOUT)))
+        if runtime.current:
+            from aiteam.runtime import identity
+
+            monkeypatch.setattr(identity, "_PID_FILE", str(ledger / "aiteam-api.pid"))
+            monkeypatch.setattr(module, "_UNANSWERED_API_WAIT_SECONDS", WAIT_SECONDS)
+        else:
+            monkeypatch.setattr(module, "_PID_FILE", str(ledger / "aiteam-api.pid"))
+            monkeypatch.setattr(module, "_STARTUP_LOCK_FILE", str(ledger / "aiteam-api-startup.lock"))
+            monkeypatch.setattr(module, "_api_process", None)
+            monkeypatch.setattr(module, "time", _FastTime())
+            monkeypatch.setattr(module, "_TERMINATE_GRACE_SECONDS", 0.5)
+            probe = module._get_running_api_version_on_port
+            monkeypatch.setattr(module, "_get_running_api_version_on_port",
+                                lambda port, timeout=2.0: probe(port, timeout=min(timeout, PROBE_TIMEOUT)))
 
         def record(event, **fields):
             runtime.events.append({"event": event, **fields})
-            action = runtime.on_event.get((event, fields.get("reason")))
-            if action:
-                action()
 
         monkeypatch.setattr(module, "_record_event", record)
         built.append(runtime)
@@ -206,7 +247,8 @@ def _assert_left_alone(runtime: Runtime, holder: subprocess.Popen, port: int, po
     # A SIGTERM sent to a stopped process stays pending until it continues: only an
     # answer after SIGCONT shows that none was sent.
     os.kill(holder.pid, signal.SIGCONT)
-    assert api_stand_in.health(port, timeout=5) == {"status": "ok", "version": CURRENT}
+    answer = api_stand_in.health(port, timeout=5)
+    assert answer is not None and answer["status"] == "ok" and answer["version"] == CURRENT
     assert holder.poll() is None
 
 
@@ -216,13 +258,13 @@ def _assert_held(runtime: Runtime, says: str) -> None:
     startup = runtime.startup
     assert startup is not None and startup.held, f"not held: {startup!r}"
     assert says in startup.held_message
-    assert startup.reason == runtime.reasons("api.autostart.skipped")[-1]
+    assert startup.held_message in (runtime.data / "mcp-debug.log").read_text(encoding="utf-8")
 
 
-def _assert_not_held(runtime: Runtime, reason: str) -> None:
+def _assert_not_held(runtime: Runtime, pid: int) -> None:
     startup = runtime.startup
     assert startup is not None and not startup.held, f"held: {startup!r}"
-    assert startup.reason == reason
+    assert startup.status.ok and startup.status.pid == pid
 
 
 def test_frozen_v1_18_2_autostart_is_the_released_file():
@@ -243,9 +285,9 @@ def test_silent_api_on_the_port_is_waited_for_never_duplicated(runtime_for, impl
     runtime.run()
     _assert_left_alone(runtime, holder, runtime.port, str(runtime.port) if registered else None)
     assert runtime.reasons("api.autostart.skipped")[-1] == "api_not_answering"
-    log = runtime.debug_log()
-    assert f"本机服务（进程 {holder.pid}）在运行" in log and "没有另起服务，也没有终止它" in log
-    _assert_held(runtime, f"本机服务（进程 {holder.pid}）在运行")
+    _assert_held(runtime, "没有应答")
+    assert runtime.startup.status.pid == holder.pid
+    assert runtime.startup.status.port == runtime.port
 
 
 @pytest.mark.parametrize("impl", BOTH)
@@ -259,10 +301,10 @@ def test_recorded_silent_api_is_reported_not_stopped(runtime_for, impl):
     _stop(holder)
     runtime.run()
     _assert_left_alone(runtime, holder, runtime.port, str(runtime.port))
-    assert Path(runtime.module._PID_FILE).read_text() == str(holder.pid)
+    assert runtime.pid_file().read_text() == str(holder.pid)
     assert runtime.reasons("api.autostart.skipped")[-1] == "api_not_answering"
-    assert "没有另起服务，也没有终止它" in runtime.debug_log()
-    _assert_held(runtime, f"本机服务（进程 {holder.pid}）在运行")
+    _assert_held(runtime, "没有应答")
+    assert runtime.startup.status.pid == holder.pid
 
 
 @pytest.mark.parametrize("impl", BOTH)
@@ -271,34 +313,44 @@ def test_silent_api_that_answers_during_the_wait_is_reused(runtime_for, impl):
     holder = runtime.api(runtime.port)
     runtime.register(runtime.port)
     _stop(holder)
-    runtime.on_event[("api.autostart.waiting", "port_holder_not_answering")] = (
-        lambda: os.kill(holder.pid, signal.SIGCONT))
-    runtime.run()
+    resumed = None
+    if runtime.current:
+        resumed = threading.Timer(0.35, os.kill, args=(holder.pid, signal.SIGCONT))
+        resumed.start()
+    try:
+        runtime.run()
+    finally:
+        if resumed is not None:
+            resumed.cancel()
+            resumed.join()
     assert runtime.spawns == [], f"started a second API: {runtime.spawns}"
     assert runtime.reasons("api.termination.requested") == []
-    assert runtime.reasons("api.autostart.reused") == ["healthy_after_wait"]
     assert runtime.port_file() == str(runtime.port)
-    assert Path(runtime.module._PID_FILE).read_text() == str(holder.pid)
     assert holder.poll() is None
-    _assert_not_held(runtime, "healthy_after_wait")
+    _assert_not_held(runtime, holder.pid)
 
 
 @pytest.mark.parametrize("impl", BOTH)
 def test_unverifiable_port_holder_is_left_as_it_is(runtime_for, impl, monkeypatch):
     """The holder's listeners cannot all be seen: it may be the API, so nothing starts."""
     runtime = runtime_for(impl)
-    holder = runtime.api(runtime.port)
+    holder = runtime.api(runtime.port, managed=False)
     runtime.register(runtime.port)
     _stop(holder)
 
-    def unverified(port):
+    def unverified(port, *, timeout=None):
         raise UnverifiedListenersError(port, "injected: a holder this user cannot inspect", set())
 
-    monkeypatch.setattr(runtime.module, "_listener_pids", unverified)
+    if runtime.current:
+        from aiteam.runtime import identity
+
+        monkeypatch.setattr(identity, "listener_pids", unverified)
+    else:
+        monkeypatch.setattr(runtime.module, "_listener_pids", unverified)
     runtime.run()
     _assert_left_alone(runtime, holder, runtime.port, str(runtime.port))
-    assert runtime.reasons("api.autostart.skipped")[-1] == "port_holder_unverified"
-    _assert_held(runtime, f"端口 {runtime.port} 被占用且没有应答")
+    assert runtime.reasons("api.autostart.skipped")[-1] == "ownership_unknown"
+    _assert_held(runtime, "无法核实")
 
 
 @pytest.mark.parametrize("impl", BOTH)
@@ -315,15 +367,15 @@ def test_silent_api_on_the_registered_port_blocks_a_start_on_the_free_default(ru
     assert runtime.reasons("api.autostart.skipped")[-1] == "api_not_answering"
 
 
-def test_unrelated_holder_of_a_never_registered_default_port_moves_the_first_start(runtime_for):
+def test_unrelated_holder_of_a_never_registered_default_port_moves_the_first_start(runtime_for, monkeypatch):
     """The one case a new port is chosen: another program holds the default port, and
     this database never had an address."""
     runtime = runtime_for("current")
     runtime.unrelated(runtime.port)
+    monkeypatch.setattr(runtime.module, "_UNANSWERED_API_WAIT_SECONDS", 4.0)
     runtime.run()
-    assert len(runtime.spawn_ports()) == 1
-    assert runtime.spawn_ports()[0] != runtime.port
-    _assert_not_held(runtime, "spawn_error")  # the isolated spawn boundary
+    assert runtime.spawns == [0]  # let the launcher reserve an available port in one operation
+    assert runtime.startup.reason == "spawn_error" and runtime.startup.held
 
 
 @pytest.mark.parametrize("impl", BOTH)
@@ -336,8 +388,7 @@ def test_unrelated_holder_of_the_registered_port_is_reported_not_moved(runtime_f
     assert holder.poll() is None
     assert runtime.port_file() == str(runtime.port)
     assert runtime.reasons("api.autostart.skipped")[-1] == "port_held_by_other_program"
-    assert f"原服务端口 {runtime.port} 已被其他程序占用，已有连接地址未更改" in runtime.debug_log()
-    _assert_held(runtime, f"原服务端口 {runtime.port} 已被其他程序占用")
+    _assert_held(runtime, "已被其他程序占用")
 
 
 @pytest.mark.parametrize("impl", BOTH)
@@ -355,11 +406,11 @@ def test_unrelated_holder_of_the_default_port_keeps_another_registered_address(r
         runtime.unrelated(registered)
     runtime.run()
     if registered_port == "free":
-        assert runtime.spawn_ports() == [registered]
+        assert runtime.spawns == [registered]
     else:
         assert runtime.spawns == [], f"drifted to another port: {runtime.spawns}"
         assert runtime.reasons("api.autostart.skipped")[-1] == "port_held_by_other_program"
-        _assert_held(runtime, f"原服务端口 {registered} 已被其他程序占用")
+        _assert_held(runtime, "已被其他程序占用")
     assert runtime.port_file() == str(registered)
 
 
@@ -369,15 +420,14 @@ def test_answering_api_that_cannot_be_replaced_starts_nothing(runtime_for, impl)
     the identity check): it keeps the port, so a start there could only fail to bind,
     after initializing the database. Nothing is started."""
     runtime = runtime_for(impl)
-    holder = runtime.api(runtime.port, version="0.0.0", flags=("-u",))
+    holder = runtime.api(runtime.port, version="0.0.0", flags=("-u",), managed=False)
     runtime.register(runtime.port)
     runtime.run()
     assert runtime.spawns == [], f"started an API on a port that stays held: {runtime.spawns}"
     assert holder.poll() is None
-    assert runtime.reasons("api.termination.skipped")
     assert runtime.port_file() == str(runtime.port)
-    # It answers: requests go to it as before.
-    _assert_not_held(runtime, "ownership_unverified")
+    assert runtime.startup.reason == "ownership_unknown"
+    _assert_held(runtime, "无法")
 
 
 # --- review of batch 1 (task fe83124f): what holds the port, and the answer at step 5 ---
@@ -390,112 +440,51 @@ def test_silent_api_in_a_form_the_launch_list_misses_is_left_as_it_is(runtime_fo
     database never registered an address: its command names the OS, so it is not
     confirmed to be another program, and nothing starts on another port."""
     runtime = runtime_for(impl)
-    holder = runtime.api(runtime.port, flags=("-u",))
+    holder = runtime.api(runtime.port, flags=("-u",), managed=False)
     _stop(holder)
     runtime.run()
     _assert_left_alone(runtime, holder, runtime.port, None)
-    assert runtime.reasons("api.autostart.skipped")[-1] == "port_holder_unverified"
-    _assert_held(runtime, f"端口 {runtime.port} 被占用且没有应答")
+    assert runtime.reasons("api.autostart.skipped")[-1] == "ownership_unknown"
+    _assert_held(runtime, "无法")
 
 
-class _Platform:
-    """The sys module under another platform name: the autostart's Windows branch."""
+@contextmanager
+def _another_session_decides(db: Path, *, finishes: bool):
+    from aiteam.runtime import registry
 
-    def __init__(self, name: str) -> None:
-        self.platform = name
+    acquired = threading.Event()
+    release = threading.Event()
 
-    def __getattr__(self, attr):
-        return getattr(sys, attr)
+    def hold():
+        with registry.startup_lock(db, time.monotonic() + 5):
+            acquired.set()
+            release.wait(0.3 if finishes else 5)
 
-
-def _simulate_windows(module: ModuleType, monkeypatch, listeners: dict[int, int]) -> list[list[str]]:
-    """Run *module* down its Windows branch: netstat lists *listeners* (port: PID) and
-    taskkill is recorded, never run. Returns the taskkill commands."""
-    monkeypatch.setattr(module, "sys", _Platform("win32"))
-    table = "".join(f"  TCP    127.0.0.1:{port}    0.0.0.0:0    LISTENING    {pid}\n"
-                    for port, pid in listeners.items())
-    real_check_output, real_call = subprocess.check_output, subprocess.call
-    taskkills: list[list[str]] = []
-
-    def check_output(args, **kwargs):
-        return table if args[0] == "netstat" else real_check_output(args, **kwargs)
-
-    def call(args, **kwargs):
-        if args[0] == "taskkill":
-            taskkills.append(list(args))
-            return 0
-        return real_call(args, **kwargs)
-
-    monkeypatch.setattr(module.subprocess, "check_output", check_output)
-    monkeypatch.setattr(module.subprocess, "call", call)
-    return taskkills
-
-
-@pytest.mark.parametrize("platform", ["posix", "win32"])
-def test_api_answering_with_this_version_at_step_5_is_reused_never_replaced(runtime_for, monkeypatch, platform):
-    """The API on the registered port misses the health checks before the startup lock
-    (a loaded machine) and answers with this version when step 5 looks again. It is
-    reused as it is: no replacement starts, and on Windows no taskkill."""
-    runtime = runtime_for("current")
-    registered = api_stand_in.free_port()
-    holder = runtime.api(registered)
-    runtime.register(registered)
-    _stop(holder)
-    acquire = runtime.module._acquire_startup_lock
-
-    def acquire_then_answer():
-        fd = acquire()
-        os.kill(holder.pid, signal.SIGCONT)
-        return fd
-
-    monkeypatch.setattr(runtime.module, "_acquire_startup_lock", acquire_then_answer)
-    taskkills = _simulate_windows(runtime.module, monkeypatch, {registered: holder.pid}) if platform == "win32" else []
-    runtime.run()
-    assert taskkills == []
-    assert runtime.reasons("api.autostart.restart_requested") == []
-    assert runtime.reasons("api.termination.requested") == []
-    assert runtime.reasons("api.autostart.reused") == ["healthy_on_recheck"]
-    assert runtime.spawns == [] and holder.poll() is None
-    assert runtime.port_file() == str(registered)
-    _assert_not_held(runtime, "healthy_on_recheck")
-
-
-def test_windows_replacement_leaves_an_api_that_answers_with_the_kept_version(runtime_for, monkeypatch):
-    """A concurrent session already replaced the stale API with one of this version:
-    the Windows branch checks the version it keeps, as the POSIX branch does."""
-    runtime = runtime_for("current")
-    holder = runtime.api(runtime.port)
-    taskkills = _simulate_windows(runtime.module, monkeypatch, {runtime.port: holder.pid})
-    assert runtime.module._kill_port_occupant(runtime.port, keep_version=CURRENT) == "replaced_concurrently"
-    assert taskkills == []
-    assert runtime.reasons("api.termination.requested") == []
-    assert holder.poll() is None
+    thread = threading.Thread(target=hold)
+    thread.start()
+    try:
+        assert acquired.wait(5)
+        yield
+    finally:
+        release.set()
+        thread.join(timeout=5)
 
 
 @pytest.mark.parametrize("other_session", ["still_deciding", "finishes"])
 def test_session_waiting_on_another_startup_decides_within_the_budget(runtime_for, other_session):
-    """Another session (same TMPDIR) holds the startup lock while the API stays silent.
-    This session decides within the same budget a single session has, so its MCP
-    handshake stays inside the host's startup limit: it holds its requests when the
-    other session is still deciding, and decides itself once that one is done."""
+    """A competing session shares the startup budget while another holds the database's short lock."""
     runtime = runtime_for("current")
-    holder = runtime.api(runtime.port)
     runtime.register(runtime.port)
-    _stop(holder)
-    lock = Path(runtime.module._STARTUP_LOCK_FILE)
-    lock.write_text(str(os.getpid()))  # a live session's lock
+    with _another_session_decides(runtime.db, finishes=other_session == "finishes"):
+        started = time.monotonic()
+        runtime.run()
+        elapsed = time.monotonic() - started
+    assert runtime.startup.held
     if other_session == "finishes":
-        runtime.on_event[("api.autostart.waiting", "startup_lock_busy")] = lambda: lock.unlink()
-    started = time.monotonic()
-    runtime.run()
-    elapsed = time.monotonic() - started
-    _assert_left_alone(runtime, holder, runtime.port, str(runtime.port))
-    if other_session == "finishes":
-        _assert_held(runtime, f"本机服务（进程 {holder.pid}）在运行")
+        assert runtime.startup.reason == "spawn_error"  # the isolated spawn boundary
+        assert runtime.spawns == [runtime.port]
     else:
-        _assert_held(runtime, "没有应答")
-        assert runtime.startup.reason == "startup_lock_timeout"
-        assert lock.read_text() == str(os.getpid())
-    # The budget, one health probe past it, and the stand-in's continue: never the
-    # twenty probe rounds the wait used to count.
-    assert elapsed < WAIT_SECONDS + 2.0, elapsed
+        assert runtime.startup.reason == "startup_timeout"
+        assert runtime.spawns == []
+    assert runtime.port_file() == str(runtime.port)
+    assert elapsed < WAIT_SECONDS + 1.0, elapsed

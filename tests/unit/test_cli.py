@@ -152,3 +152,10 @@ class TestSubcommandHelp:
     def test_status_help(self) -> None:
         result = runner.invoke(app, ["status", "--help"])
         assert result.exit_code == 0
+
+    def test_service_help(self) -> None:
+        # Users discover the shared service controls through the main CLI.
+        result = runner.invoke(app, ["service", "--help"])
+        assert result.exit_code == 0, result.output
+        for command in ("status", "start", "stop", "restart"):
+            assert command in result.stdout

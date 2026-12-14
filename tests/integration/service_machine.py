@@ -18,11 +18,13 @@ import signal
 import sqlite3
 import subprocess
 import sys
+import tarfile
 import time
 import urllib.error
 import urllib.request
 from contextlib import closing, suppress
 from dataclasses import dataclass
+from io import BytesIO
 from pathlib import Path
 
 import api_stand_in
@@ -39,23 +41,22 @@ RUNTIME = ROOT / "scripts" / "codex_runtime.py"
 API_BOOT_GUARD_S = 120
 # The wait for a silent API, scaled down from the product's 15s.
 WAIT_SECONDS = 3.0
+COLD_START_SECONDS = 15.0
 
 # A stdio MCP server exactly as a host starts it, with the machine's port as the
 # default one. A third argument names an autostart file to run in place of the
 # installed one (the frozen v1.18.2 autostart: a client of that release). That
-# autostart returns nothing and its server always ran the startup queries: the
-# current server is told it holds nothing.
+# autostart returns nothing. The stdio server accepts that earlier convention.
 MCP_LAUNCHER = (
     "import importlib.machinery, importlib.util, runpy, sys\n"
-    "port, wait, autostart = sys.argv[1], sys.argv[2], sys.argv[3]\n"
+    "port, wait, autostart = sys.argv[1:4]\n"
+    "from aiteam import paths\n"
+    "paths.DEFAULT_API_PORT = int(port)\n"
     "if autostart:\n"
     "    loader = importlib.machinery.SourceFileLoader('aiteam.mcp._autostart', autostart)\n"
     "    module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))\n"
     "    sys.modules[loader.name] = module\n"
     "    loader.exec_module(module)\n"
-    "    import types\n"
-    "    released = module._ensure_api_running\n"
-    "    module._ensure_api_running = lambda: released() or types.SimpleNamespace(held=False, held_message='')\n"
     "from aiteam.mcp import _autostart\n"
     "_autostart._DEFAULT_PORT = int(port)\n"
     "_autostart._UNANSWERED_API_WAIT_SECONDS = float(wait)\n"
@@ -66,10 +67,14 @@ MCP_LAUNCHER = (
 # One MCP session's startup and nothing else: the same autostart in a process of
 # its own with its own TMPDIR, parked until testlib.release_together opens the gate.
 AUTOSTART_DRIVER = PARK_ON_GATE + (
+    "import logging\n"
+    "logging.basicConfig(level=logging.INFO, stream=sys.stderr)\n"
     "port, wait, tmpdir, gate = sys.argv[1:5]\n"
     "os.environ['TMPDIR'] = tmpdir\n"
     "import tempfile\n"
     "tempfile.tempdir = None\n"
+    "from aiteam import paths\n"
+    "paths.DEFAULT_API_PORT = int(port)\n"
     "from aiteam.mcp import _autostart\n"
     "_autostart._DEFAULT_PORT = int(port)\n"
     "_autostart._UNANSWERED_API_WAIT_SECONDS = float(wait)\n"
@@ -106,6 +111,7 @@ class Machine:
         directory.mkdir(exist_ok=True)
         return {
             "HOME": str(self.home), "TMPDIR": str(directory), "CODEX_HOME": str(self.home / ".codex"),
+            "AITEAM_DATA_DIR": str(self.data), "AITEAM_DB_PATH": str(self.database),
             "PYTHONPATH": str(pythonpath or SOURCE), "PYTHONDONTWRITEBYTECODE": "1",
             "PYTHONNOUSERSITE": "1", "NO_PROXY": "*", "FASTMCP_CHECK_FOR_UPDATES": "off",
             "PATH": os.environ.get("PATH", os.defpath),
@@ -113,12 +119,13 @@ class Machine:
 
     # --- the API ---
     def start_api(self, *, tmpdir: str = "tmp-api", source: Path = SOURCE) -> subprocess.Popen:
-        """The real API from *source* on this machine's port, launched as the autostart launches it."""
+        """Start the API directly and wait for it to answer on this machine's port."""
         process = self.launch_api(tmpdir=tmpdir, source=source)
         self.wait_answering(process)
         return process
 
     def launch_api(self, *, tmpdir: str = "tmp-api", source: Path = SOURCE) -> subprocess.Popen:
+        """Start uvicorn directly as if invoked at a terminal, bypassing launcher safeguards."""
         with (self.root / "api-stderr.log").open("ab") as stderr:
             return subprocess.Popen(api_stand_in.command(self.port), cwd=self.root,
                                     env=self.env(tmpdir, pythonpath=source), stdin=subprocess.DEVNULL,
@@ -147,7 +154,20 @@ class Machine:
 
     # --- what is on disk and in the process table ---
     def register(self, port: int) -> None:
+        assert port != 8000
         (self.data / "api_port.txt").write_text(str(port))
+
+    @property
+    def url(self) -> str:
+        return f"http://127.0.0.1:{self.port}"
+
+    @property
+    def service_record(self) -> Path:
+        return self.data / "api-runtime.json"
+
+    def cli(self, *args: str) -> subprocess.CompletedProcess:
+        return subprocess.run([sys.executable, "-m", "aiteam", *args], cwd=self.root,
+                              env=self.env("tmp-cli"), capture_output=True, text=True, timeout=API_BOOT_GUARD_S)
 
     def port_file(self) -> str | None:
         path = self.data / "api_port.txt"
@@ -162,10 +182,24 @@ class Machine:
         found = set()
         for process in self._own_processes():
             with suppress(psutil.Error):
-                if (api_stand_in.API_APP in process.cmdline()
-                        and process.status() not in (psutil.STATUS_ZOMBIE, psutil.STATUS_DEAD)):
+                argv = process.cmdline()
+                module = argv[2] if len(argv) > 2 and argv[1] == "-m" else ""
+                if (module == "aiteam.runtime.serve" or api_stand_in.API_APP in argv
+                        or (module == "aiteam" and argv[3:4] == ["up"])):
                     found.add(process.pid)
         return found
+
+    def listeners(self, port: int | None = None) -> set[int]:
+        """Kernel listeners independently of the launch command and runtime record."""
+        port = port or self.port
+        assert port != 8000
+        if sys.platform == "darwin":
+            found = subprocess.run(["/usr/sbin/lsof", "-nP", "-t", f"-iTCP:{port}", "-sTCP:LISTEN"],
+                                   capture_output=True, text=True, timeout=15)
+            assert found.returncode in (0, 1) and not found.stderr, found.stderr
+            return {int(pid) for pid in found.stdout.splitlines()}
+        return {conn.pid for conn in psutil.net_connections(kind="tcp")
+                if conn.pid is not None and conn.laddr.port == port and conn.status == psutil.CONN_LISTEN}
 
     def events(self, name: str, **matching) -> list[dict]:
         """The *name* events (with *matching* fields) every process of the machine journaled."""
@@ -216,6 +250,7 @@ class Machine:
         for process in psutil.process_iter():
             with suppress(psutil.Error, OSError):
                 if (process.pid != os.getpid() and process.uids().real == os.getuid()
+                        and process.status() not in (psutil.STATUS_ZOMBIE, psutil.STATUS_DEAD)
                         and process.environ().get("HOME") == str(self.home)):
                     found.append(process)
         return found
@@ -237,14 +272,18 @@ class Machine:
 
 @pytest.fixture
 def machine(tmp_path):
+    tmp_path = tmp_path.resolve()
     home = tmp_path / "home"
     data = home / ".aiteam"
     data.mkdir(parents=True)  # an installed machine: the API never starts without one
-    built = Machine(tmp_path, home, data, api_stand_in.free_port())
+    port = api_stand_in.free_port()
+    assert port != 8000
+    built = Machine(tmp_path, home, data, port)
     try:
         yield built
     finally:
         built.reap()
+        assert not built._own_processes()
 
 
 def eventually(predicate, timeout: float):
@@ -282,6 +321,24 @@ def other_install(directory: Path, version: str) -> Path:
     return source
 
 
+def legacy_install(directory: Path) -> Path:
+    """The tagged package, including the API that the frozen launcher would spawn."""
+    archive = subprocess.run(["git", "archive", "v1.18.2", "src/aiteam", "scripts/codex_runtime.py"],
+                             cwd=ROOT, capture_output=True, timeout=30)
+    if archive.returncode != 0:
+        details = archive.stderr.decode(errors="replace")
+        if "not a valid object name" in details:
+            pytest.skip("v1.18.2 tag unavailable in this checkout")
+        pytest.fail(details, pytrace=False)
+    with tarfile.open(fileobj=BytesIO(archive.stdout)) as files:
+        files.extractall(directory, filter="data")
+    source = directory / "src"
+    tagged = source / "aiteam" / "mcp" / "_autostart.py"
+    assert tagged.read_bytes() == FROZEN_V1_18_2_AUTOSTART.read_bytes()
+    (directory / "plugin").symlink_to(ROOT / "plugin")
+    return source
+
+
 def set_version(source: Path, version: str) -> None:
     """The version the installation at *source* reports from now on (an upgrade landing on disk)."""
     init = source / "aiteam" / "__init__.py"
@@ -290,29 +347,34 @@ def set_version(source: Path, version: str) -> None:
     init.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
-def autostart(machine: Machine, tmpdir: str, *, source: Path = SOURCE) -> subprocess.CompletedProcess:
+def autostart(machine: Machine, tmpdir: str, *, source: Path = SOURCE,
+              wait: float | None = None) -> subprocess.CompletedProcess:
     """One MCP session's startup (the autostart alone) from the installation at *source*."""
-    return subprocess.run([sys.executable, "-c", AUTOSTART_DRIVER, str(machine.port), str(WAIT_SECONDS),
+    return subprocess.run([sys.executable, "-c", AUTOSTART_DRIVER, str(machine.port),
+                           str(COLD_START_SECONDS if wait is None else wait),
                            str(machine.root / tmpdir), ""],
                           cwd=machine.root, env=machine.env(tmpdir, pythonpath=source),
                           capture_output=True, text=True, timeout=API_BOOT_GUARD_S)
 
 
-def autostart_command(machine: Machine, tmpdir: Path, gate: Path) -> list[str]:
+def autostart_command(machine: Machine, tmpdir: Path, gate: Path, *, wait: float = WAIT_SECONDS) -> list[str]:
     """The autostart of one session for testlib.release_together."""
     tmpdir.mkdir(exist_ok=True)
-    return [sys.executable, "-c", AUTOSTART_DRIVER, str(machine.port), str(WAIT_SECONDS), str(tmpdir), str(gate)]
+    return [sys.executable, "-c", AUTOSTART_DRIVER, str(machine.port), str(wait), str(tmpdir), str(gate)]
 
 
 class StdioMCP:
     """A stdio MCP server process and its JSON-RPC lines; *env* adds to the machine's environment."""
 
     def __init__(self, machine: Machine, tmpdir: str, *, source: Path = SOURCE, autostart_file: Path | None = None,
-                 env: dict[str, str] | None = None):
+                 env: dict[str, str] | None = None,
+                 wait: float | None = None, default_port: int | None = None):
+        port = machine.port if default_port is None else default_port
+        assert port != 8000
         self.stderr_path = machine.root / f"mcp-{tmpdir}.log"
         with self.stderr_path.open("wb") as stderr:
             self.process = subprocess.Popen(
-                [sys.executable, "-c", MCP_LAUNCHER, str(machine.port), str(WAIT_SECONDS),
+                [sys.executable, "-c", MCP_LAUNCHER, str(port), str(WAIT_SECONDS if wait is None else wait),
                  str(autostart_file or "")],
                 cwd=machine.root, env={**machine.env(tmpdir, pythonpath=source), **(env or {})},
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=stderr, start_new_session=True)
@@ -348,6 +410,7 @@ class StdioMCP:
 
     def call_tool(self, name: str, arguments: dict) -> dict:
         reply = self.request("tools/call", {"name": name, "arguments": arguments})
+        assert "structuredContent" in reply["result"], (name, reply["result"])
         return reply["result"]["structuredContent"]
 
     def answer(self, name: str, arguments: dict) -> dict:
@@ -366,11 +429,12 @@ class StdioMCP:
         self.process.stdout.close()
 
 
-def codex_helper(machine: Machine) -> subprocess.CompletedProcess:
+def codex_helper(machine: Machine, *, fixed_port: int | None = None) -> subprocess.CompletedProcess:
     """The Codex HTTP MCP connection helper, allowed to start the API on demand."""
-    url = f"http://127.0.0.1:{machine.port}"
+    port = machine.port if fixed_port is None else fixed_port
+    assert port != 8000
     return subprocess.run(
-        [sys.executable, str(HELPER), "--api-url", url, "--runtime-script", str(RUNTIME),
+        [sys.executable, str(HELPER), "--api-url", f"http://127.0.0.1:{port}", "--runtime-script", str(RUNTIME),
          "--runtime-dir", str(machine.root / "codex-runtime")],
         cwd=machine.root, env=machine.env("tmp-codex"), capture_output=True, text=True, timeout=120)
 
@@ -381,10 +445,14 @@ def channel_messages(port: int, channel: str) -> list[str]:
         return [message["content"] for message in json.load(response)["data"]]
 
 
-def http(port: int, path: str, headers: dict[str, str] | None = None) -> tuple[int, dict]:
-    """GET *path* on the machine's API: (status, JSON body), error statuses included."""
+def http(port: int, path: str, headers: dict[str, str] | None = None,
+         *, payload: dict | None = None) -> tuple[int, dict]:
+    """Read a JSON endpoint, or POST a fixture payload to it."""
+    assert port != 8000
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-    request = urllib.request.Request(f"http://127.0.0.1:{port}{path}", headers=headers or {})
+    data = json.dumps(payload).encode() if payload is not None else None
+    request = urllib.request.Request(f"http://127.0.0.1:{port}{path}", data=data,
+                                     headers={"Content-Type": "application/json", **(headers or {})})
     try:
         with opener.open(request, timeout=30) as response:
             return response.status, json.load(response)

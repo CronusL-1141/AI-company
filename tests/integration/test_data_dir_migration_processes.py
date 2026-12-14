@@ -1,32 +1,35 @@
-"""Data directory migration against real processes (design §7 T8, U4 gate 3, the old-path link).
-
-Real here: the processes holding the database or the API port, lsof (or procfs)
-for gates 3-4, SIGTERM and the wait, the symbolic link left at the old path and
-code that opens the database by that path from another process. The resolver
-and the API start stay injected (see tests/unit/_data_dir_migration_fixtures.py).
-"""
+"""Real local API processes, open-file probes, and the migration's old-path link."""
 
 from __future__ import annotations
 
-import functools
+import contextlib
+import http.server
 import json
 import os
-import signal
 import socket
+import sqlite3
 import subprocess
 import sys
+import threading
 from pathlib import Path
+from types import SimpleNamespace
+from urllib.request import Request
 
+import psutil
 import pytest
+from testlib import use_home
 
 from aiteam import data_dir_migration as mig
-from aiteam.mcp.tools.infra import _restart_command
+from aiteam import paths, runtime
+from aiteam.runtime import provider
+from aiteam.runtime.transport import open_api
 from tests.unit._data_dir_migration_fixtures import (
     DB,
     FakeApi,
     FilePostcheck,
     canonical_of,
     databases_under,
+    legacy_of,
     make_legacy,
     snapshot,
     spec_resolver,
@@ -35,73 +38,6 @@ from tests.unit._data_dir_migration_fixtures import (
 
 pytestmark = pytest.mark.skipif(os.name == "nt", reason="POSIX process and open-file probes")
 
-# A process whose command line is one of our API entry points for its own port:
-# BOOT binds port 0, then execs the SERVE script saved under the entry point's
-# program name, so ps and procfs show "<python> <dir>/uvicorn <app> --host ... --port
-# N --factory" (uvicorn's console script) or "<python> <dir>/aiteam up --api-port N";
-# the same command lines autostart treats as ours (_autostart._is_api_command).
-BOOT = r"""
-import json, os, socket, sys
-tail = json.loads(sys.argv[1])
-listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-listener.bind(("127.0.0.1", 0))
-listener.listen(16)
-port = listener.getsockname()[1]
-os.set_inheritable(listener.fileno(), True)
-os.environ["FAKE_API_FD"] = str(listener.fileno())
-os.environ["FAKE_API_PORT"] = str(port)
-os.execv(sys.executable, [sys.executable, *[w.replace("{port}", str(port)) for w in tail]])
-"""
-SERVE = r"""
-import os, signal, socket, sqlite3, sys
-listener = socket.socket(fileno=int(os.environ["FAKE_API_FD"]))
-if os.environ.get("FAKE_API_IGNORE_TERM"):
-    signal.signal(signal.SIGTERM, signal.SIG_IGN)
-if os.environ.get("FAKE_API_DB"):
-    con = sqlite3.connect(os.environ["FAKE_API_DB"])
-    con.execute("SELECT COUNT(*) FROM tasks").fetchone()
-print(os.environ["FAKE_API_PORT"], flush=True)
-sys.stdin.read()
-"""
-_SENTINEL = 65432
-# _restart_command runs "-m uvicorn <app> ..."; its console script takes the same arguments.
-API_TAIL = ["{bin}/uvicorn",
-            *["{port}" if word == str(_SENTINEL) else word for word in _restart_command(_SENTINEL)[3:]]]
-FOREIGN_TAIL = ["{bin}/fake_service.py", "--serve", "--port", "{port}"]
-
-
-@pytest.fixture()
-def spawn(tmp_path_factory):
-    """Start processes from this test only and reap every one of them by its own handle."""
-    started: list[subprocess.Popen] = []
-    programs = tmp_path_factory.mktemp("bin")
-    for name in ("uvicorn", "aiteam", "fake_service.py"):
-        (programs / name).write_text(SERVE, encoding="utf-8")
-
-    def start(tail: list[str], *, ignore_term: bool = False, db: Path | None = None) -> tuple[subprocess.Popen, int]:
-        tail = [word.replace("{bin}", str(programs)) for word in tail]
-        env = dict(os.environ)
-        if ignore_term:
-            env["FAKE_API_IGNORE_TERM"] = "1"
-        if db is not None:
-            env["FAKE_API_DB"] = str(db)
-        proc = subprocess.Popen([sys.executable, "-c", BOOT, json.dumps(tail), ""], stdin=subprocess.PIPE,
-                                stdout=subprocess.PIPE, text=True, env=env)
-        started.append(proc)
-        return proc, int(proc.stdout.readline())
-
-    yield start
-    for proc in started:
-        if proc.poll() is None:
-            proc.kill()
-        proc.wait(timeout=10)
-        proc.stdin.close()
-        proc.stdout.close()
-
-
-def stopper(tmp_path: Path, **kwargs):
-    return functools.partial(mig.stop_api_processes, pid_file=tmp_path / "api.pid", interval=0.05, **kwargs)
-
 
 def free_port() -> int:
     with socket.socket() as probe:
@@ -109,64 +45,104 @@ def free_port() -> int:
         return probe.getsockname()[1]
 
 
-# ============================================================
-# Gate 3 with real processes
-# ============================================================
+@pytest.fixture()
+def service(tmp_path, monkeypatch):
+    """Launch through the shared runtime and clean up processes from this test's data root."""
+    home = tmp_path / "home"
+    legacy, target = legacy_of(home), canonical_of(home)
+    legacy.mkdir(parents=True)
+    temp = tmp_path / "api-tmp"
+    temp.mkdir()
+    use_home(monkeypatch, home)
+    monkeypatch.setenv("TMPDIR", str(temp))
+    monkeypatch.setenv("FASTMCP_CHECK_FOR_UPDATES", "off")
+    for key in ("AITEAM_DATA_DIR", "AITEAM_DB_PATH", "AITEAM_API_URL", "CLAUDE_CONFIG_DIR", "CODEX_HOME",
+                "AITEAM_RUNTIME_URL", "AITEAM_RUNTIME_MANAGER"):
+        monkeypatch.delenv(key, raising=False)
+
+    # Put SQLite at the legacy directory so the real resolver recognizes it.
+    # The service builds its own schema before accepting the task creation.
+    with contextlib.closing(sqlite3.connect(legacy / DB)) as db, db:
+        db.execute("CREATE TABLE migration_probe (value TEXT)")
+        db.execute("INSERT INTO migration_probe VALUES ('kept')")
+    port = free_port()
+    url = paths.api_url_for(port)
+    try:
+        status = runtime.ensure(url=url, db_path=legacy / DB, timeout=60, auto_upgrade=False)
+        assert status.ok and status.port == port and status.pid, status
+        assert provider.same(status.provider, provider.current())
+        project = _api_json(url, "/api/projects", {"name": "migration", "root_path": str(home)})["data"]
+        task = _api_json(url, f"/api/projects/{project['id']}/tasks", {"title": "Retained migration task"})["data"]
+        yield SimpleNamespace(home=home, legacy=legacy, target=target, port=port, url=url,
+                              original=status, task_id=task["id"])
+    finally:
+        db_paths = {str(directory.parent.resolve() / directory.name / DB) for directory in (legacy, target)}
+        for process in psutil.process_iter(["cmdline"]):
+            argv = process.info.get("cmdline") or ()
+            if "aiteam.runtime.serve" not in argv or str(port) not in argv:
+                continue
+            with contextlib.suppress(psutil.NoSuchProcess, psutil.AccessDenied):
+                env = process.environ()
+                if env.get("HOME") == str(home) and env.get("AITEAM_DB_PATH") in db_paths:
+                    process.terminate()
+                    try:
+                        process.wait(timeout=10)
+                    except psutil.TimeoutExpired:
+                        process.kill()
+                        process.wait(timeout=10)
 
 
-def test_our_api_is_stopped_and_the_port_waited_for(tmp_path, spawn):
-    proc, port = spawn(API_TAIL)
-    command = mig.process_command(proc.pid)  # argv exactly, as autostart reads it
-    assert os.path.basename(command[1]) == "uvicorn" and command[2:] == _restart_command(port)[3:], command
-    (tmp_path / mig.PORT_FILE_NAME).write_text(str(port))
-    stop = stopper(tmp_path)(tmp_path)
-    assert stop.ok and stop.port == port and stop.stopped == [proc.pid], stop
-    assert proc.wait(timeout=10) == -signal.SIGTERM
-    assert not mig.port_open(port)
+def _api_json(url: str, path: str, body: dict | None = None) -> dict:
+    headers = {"Content-Type": "application/json"} if body is not None else {}
+    request = Request(url + path, data=json.dumps(body).encode() if body is not None else None, headers=headers)
+    with open_api(request, 3) as response:
+        return json.load(response)
 
 
-UP_TAIL = ["{bin}/aiteam", "up", "--api-port", "{port}"]
+def _healthy_database(service, expected_dir: Path, mode: str, old_pid: int) -> int:
+    health = _api_json(service.url, mig.HEALTH_COUNT_PATH)
+    db = expected_dir / DB
+    assert health["db_path"] == str(db.resolve())
+    assert health["data_dir_mode"] == mode
+    assert health["task_count"] == task_count(db) == 1
+    task = _api_json(service.url, f"/api/tasks/{service.task_id}")["data"]
+    assert task["title"] == "Retained migration task"
+    assert health["pid"] != old_pid
+    with contextlib.closing(sqlite3.connect(db)) as connection:
+        assert connection.execute("SELECT value FROM migration_probe").fetchone() == ("kept",)
+    return health["pid"]
 
 
-def test_an_api_started_with_aiteam_up_is_stopped_too(tmp_path, spawn):
-    """aiteam up runs uvicorn in-process; its command line is not the restart command, yet it is ours."""
-    proc, port = spawn(UP_TAIL)
-    (tmp_path / mig.PORT_FILE_NAME).write_text(str(port))
-    stop = stopper(tmp_path)(tmp_path)
-    assert stop.ok and stop.stopped == [proc.pid], stop
-    assert proc.wait(timeout=10) == -signal.SIGTERM
-    assert not mig.port_open(port)
+def test_dry_run_identifies_our_api_without_signalling(service):
+    result = mig.migrate(legacy_dir=service.legacy, target_dir=service.target)
+    gate = result.gates[2]
+    assert result.ok and gate.detail["would_stop"] == [service.original.pid], result.gates
+    assert runtime.inspect(db_path=service.legacy / DB).pid == service.original.pid
+    assert not service.target.exists()
 
 
-def test_dry_run_identifies_our_api_without_signalling(tmp_path, spawn):
-    proc, port = spawn(API_TAIL)
-    stop = stopper(tmp_path, port=port)(tmp_path, dry_run=True)
-    assert stop.ok and stop.was_running and stop.pids == [proc.pid] and stop.stopped == []
-    assert proc.poll() is None and mig.port_open(port)
-
-
-def test_api_alive_after_sigterm_refuses(tmp_path, spawn):
-    proc, port = spawn(API_TAIL, ignore_term=True)
-    stop = stopper(tmp_path, port=port, polls=3, sleep=lambda seconds: None)(tmp_path)
-    assert not stop.ok and stop.reason == mig.API_STILL_RUNNING
-    assert stop.detail["alive"] == [proc.pid] and stop.detail["port_open"] is True
-    assert proc.poll() is None
-
-
-def test_foreign_listener_on_the_port_is_not_signalled(tmp_path, spawn):
-    proc, port = spawn(FOREIGN_TAIL)
-    stop = stopper(tmp_path, port=port)(tmp_path)
-    assert not stop.ok and stop.reason == mig.PID_MISMATCH
-    assert stop.detail["pid"] == proc.pid and "--serve" in stop.detail["command"]
-    assert proc.poll() is None and mig.port_open(port)
-
-
-def test_pid_file_naming_another_program_is_a_stale_record(tmp_path, spawn):
-    proc, _ = spawn(FOREIGN_TAIL)
-    (tmp_path / "api.pid").write_text(str(proc.pid))
-    stop = stopper(tmp_path, port=free_port())(tmp_path)
-    assert stop.ok and not stop.was_running and stop.detail["stale_pid_file"] == proc.pid
-    assert proc.poll() is None
+def test_foreign_listener_on_the_port_is_not_signalled(tmp_path, monkeypatch):
+    monkeypatch.delenv("AITEAM_API_URL", raising=False)
+    monkeypatch.delenv("AITEAM_DATA_DIR", raising=False)
+    monkeypatch.delenv("AITEAM_DB_PATH", raising=False)
+    use_home(monkeypatch, tmp_path)
+    legacy = make_legacy(tmp_path)
+    foreign = http.server.ThreadingHTTPServer(("127.0.0.1", 0), http.server.BaseHTTPRequestHandler)
+    thread = threading.Thread(target=foreign.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+    thread.start()
+    try:
+        port = foreign.server_address[1]
+        (legacy / mig.PORT_FILE_NAME).write_text(str(port), encoding="utf-8")
+        result = mig.migrate(apply=True, legacy_dir=legacy, target_dir=canonical_of(tmp_path))
+        assert result.reason == mig.PID_MISMATCH and result.failed_gate.gate == 3, result
+        assert result.failed_gate.detail["port"] == port
+        assert result.failed_gate.detail["runtime_reason"] in {"port_occupied", "ownership_unknown"}
+        with socket.create_connection(("127.0.0.1", port), timeout=1) as connection:
+            assert connection.getpeername()[1] == port
+    finally:
+        foreign.shutdown()
+        foreign.server_close()
+        thread.join()
 
 
 # ============================================================
@@ -272,27 +248,57 @@ def test_old_code_opening_the_old_path_reaches_the_new_database(tmp_path):
 # ============================================================
 
 
-def test_api_holding_the_database_is_stopped_before_the_holder_check(tmp_path, spawn):
-    home = tmp_path / "home"
-    home.mkdir()
-    legacy = make_legacy(home)
-    proc, port = spawn(API_TAIL, db=legacy / DB)
-    (legacy / mig.PORT_FILE_NAME).write_text(str(port))
-    target = canonical_of(home)
-    resolve = spec_resolver(home)
-    dry = mig.migrate(legacy_dir=legacy, target_dir=target, resolve=resolve, stop_api=stopper(tmp_path),
-                      start_api=None, postcheck=FilePostcheck(resolve))
-    assert dry.ok and dry.gates[2].detail["would_stop"] == [proc.pid], dry.gates
-    assert proc.poll() is None
-    started = []
-    result = mig.migrate(apply=True, legacy_dir=legacy, target_dir=target, resolve=resolve,
-                         stop_api=stopper(tmp_path), start_api=lambda p: started.append(p) or {"success": True},
-                         postcheck=FilePostcheck(resolve))
+def test_real_service_restarts_on_the_moved_db_and_after_explicit_rollback(service):
+    baseline = mig.db_facts(service.legacy / DB)
+    result = mig.migrate(apply=True, legacy_dir=service.legacy, target_dir=service.target)
     assert result.ok, result.gates
-    assert proc.wait(timeout=10) == -signal.SIGTERM
-    assert result.gates[2].detail["pids"] == [proc.pid] and result.gates[3].detail["probe"] in ("lsof", "proc")
-    assert started == [port]
-    assert task_count(target / DB) == 3 and legacy.is_symlink()
+    assert result.api["stop"]["stopped"] == [service.original.pid]
+    assert result.gates[3].detail["probe"] in {"lsof", "proc"}
+    assert result.gates[6].detail["task_count"] == baseline["task_count"]
+    migrated_pid = _healthy_database(service, service.target, "canonical", service.original.pid)
+    assert result.api["start"]["new_pid"] == migrated_pid
+    assert service.legacy.is_symlink()
+
+    rolled_back = mig.rollback(legacy_dir=service.legacy, target_dir=service.target)
+    assert rolled_back.ok and rolled_back.rolled_back, rolled_back.gates
+    assert rolled_back.api["stop"]["stopped"] == [migrated_pid]
+    assert rolled_back.api["start"]["new_pid"] == _healthy_database(service, service.legacy, "legacy", migrated_pid)
+    assert databases_under(service.home) == [service.legacy / DB]
+
+
+def test_failed_target_reconciliation_restarts_the_original_service(service):
+    def reconcile(port, expected_dir, mode, baseline):
+        seen = mig.postcheck_api(port, expected_dir, mode, baseline, polls=1)
+        if mode == "canonical":
+            assert seen.ok, seen
+            return mig.Postcheck(False, {**seen.detail, "error": "target_reconciliation_failed"})
+        return seen
+
+    result = mig.migrate(apply=True, legacy_dir=service.legacy, target_dir=service.target, postcheck=reconcile)
+    assert result.reason == mig.POSTCHECK_FAILED and result.rolled_back, result
+    assert result.api["rollback"]["restart"]["success"]
+    assert result.api["rollback"]["restart"]["new_pid"] == _healthy_database(
+        service, service.legacy, "legacy", result.api["start"]["new_pid"],
+    )
+    assert databases_under(service.home) == [service.legacy / DB]
+
+
+def test_a_holder_after_stop_keeps_the_original_database_and_service(service):
+    holder = subprocess.Popen(
+        [sys.executable, "-c", HOLDER, str(service.legacy / DB)], stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE, text=True,
+    )
+    try:
+        assert holder.stdout.readline().strip() == "ready"
+        result = mig.migrate(apply=True, legacy_dir=service.legacy, target_dir=service.target)
+        assert result.reason == mig.DB_IN_USE and result.api["restart"]["success"], result
+        assert result.api["restart"]["new_pid"] == _healthy_database(
+            service, service.legacy, "legacy", service.original.pid,
+        )
+        assert databases_under(service.home) == [service.legacy / DB]
+    finally:
+        holder.kill()
+        holder.communicate(timeout=10)
 
 
 def test_holder_probe_sees_nothing_on_a_closed_database(tmp_path):
