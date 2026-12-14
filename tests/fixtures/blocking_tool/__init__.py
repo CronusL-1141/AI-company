@@ -48,7 +48,7 @@ def run_stdio(production_api_factory: str, blocking_api_factory: str) -> None:
     def ensure_blocking_api_running():
         # Keep normal autostart, including PID tracking and isolation flags.
         with patch.object(subprocess, "Popen", spawn_with_blocking_api):
-            ensure_api_running()
+            return ensure_api_running()
 
     with (
         patch.object(_autostart, "_ensure_api_running", ensure_blocking_api_running),

@@ -8,7 +8,7 @@ cross-platform port management.
 from __future__ import annotations
 
 import atexit
-import json
+import errno
 import logging
 import os
 import shlex
@@ -18,9 +18,11 @@ import subprocess
 import sys
 import tempfile
 import time
+from typing import NamedTuple
 
 from aiteam.api.lifecycle_diagnostics import record_lifecycle_event as _record_event
 from aiteam.api_port import read_api_port
+from aiteam.mcp._base import api_health_version
 from aiteam.mcp._listeners import UnverifiedListenersError, listener_pids
 from aiteam.paths import (
     API_HOST,
@@ -29,7 +31,6 @@ from aiteam.paths import (
     api_port_file,
     api_url_for,
     migration_lock,
-    open_api,
     os_data_dir,
 )
 from aiteam.session_env import scrub_session_env
@@ -98,12 +99,17 @@ def _find_free_port() -> int:
         return s.getsockname()[1]
 
 
+def _registered_api_port() -> int | None:
+    """The address this database's API was given (the port file); None when it never had one."""
+    try:
+        return read_api_port(_port_file())
+    except DataDirMissing:
+        return None
+
+
 def _get_api_port() -> int:
     """The port the managed API is on: the port file's (aiteam.api_port), else the default port."""
-    try:
-        return read_api_port(_port_file()) or _DEFAULT_PORT
-    except DataDirMissing:
-        return _DEFAULT_PORT
+    return _registered_api_port() or _DEFAULT_PORT
 
 
 def _save_api_port(port: int) -> None:
@@ -130,14 +136,8 @@ def _is_api_healthy_on_port(port: int, timeout: float = 3.0) -> bool:
 
 
 def _get_running_api_version_on_port(port: int, timeout: float = 2.0) -> str | None:
-    """Query /api/health on a specific port and return the version string, or None."""
-    try:
-        url = f"{api_url_for(port)}/api/health"
-        with open_api(url, timeout) as resp:
-            data = json.loads(resp.read())
-            return data.get("version")
-    except Exception:
-        return None
+    """The version the API on *port* reports on /api/health, or None (api_health_version)."""
+    return api_health_version(api_url_for(port), timeout)
 
 
 def _is_api_healthy(timeout: float = 3.0) -> bool:
@@ -237,14 +237,14 @@ def _is_api_command(args: list[str]) -> bool:
     Accepted: uvicorn run as ``python -m uvicorn``, as its console script
     (``uvicorn`` or ``python .../uvicorn``) with the app as any later argument,
     so --reload/--workers may sit on either side; and ``aiteam up`` (console
-    script or ``python -m aiteam.cli.app``), which runs uvicorn in-process.
-    Reload and worker children run multiprocessing's spawn_main and are not
-    matched here; _api_listener_owner accounts for them.
+    script, ``python -m aiteam`` or ``python -m aiteam.cli.app``), which runs
+    uvicorn in-process. Reload and worker children run multiprocessing's
+    spawn_main and are not matched here; _api_listener_owner accounts for them.
     """
     if args[1:3] == ["-m", "uvicorn"]:
         return _API_APP in args[3:]
-    if args[1:4] == ["-m", "aiteam.cli.app", "up"]:
-        return True
+    if args[1:3] in (["-m", "aiteam"], ["-m", "aiteam.cli.app"]):
+        return args[3:4] == ["up"]
     for index in (0, 1):
         if index >= len(args):
             break
@@ -256,10 +256,20 @@ def _is_api_command(args: list[str]) -> bool:
     return False
 
 
-# Identity verdicts. NOT_OURS requires positive evidence (gone, zombie, other
-# owner, or a readable command that is no API entry point); a process that
-# could not be inspected is UNKNOWN.
+# Identity verdicts, the one judgment steps 4 and 5 and every signal go by. _OURS:
+# a launch form of the API (_is_api_command). _NOT_OURS needs evidence that the
+# process is no API: gone, a zombie, another user's, or a readable command that
+# _may_run_api clears. What could not be inspected, or may still run the API in a
+# form the launch list misses, is _UNKNOWN: left as it is, never worked around.
 _OURS, _NOT_OURS, _UNKNOWN = "ours", "not_ours", "unknown"
+
+
+def _may_run_api(command: str) -> bool:
+    """Whether a command outside the launch forms may still run the API: it names the
+    OS (``python -u -m uvicorn aiteam...``, a launcher of its own), or it is a
+    multiprocessing worker, which an API started with --reload or --workers runs and
+    can leave behind its main."""
+    return "aiteam" in command.lower() or "--multiprocessing-fork" in command
 
 
 def _classify_api_process_from_ps(pid: int) -> tuple[str, float | None]:
@@ -286,10 +296,9 @@ def _classify_api_process_from_ps(pid: int) -> tuple[str, float | None]:
         except ValueError:
             matched = False
         if not matched:
-            # Only reached without psutil. ps joins argv with spaces, so an
-            # interpreter path containing a space can hide a real API; only a
-            # command without our name counts as foreign.
-            return (_UNKNOWN if "aiteam" in command else _NOT_OURS), None
+            # ps joins argv with spaces, so an interpreter path containing a space
+            # can hide a real API from the split; the whole line is read instead.
+            return (_UNKNOWN if _may_run_api(command) else _NOT_OURS), None
         return _OURS, time.mktime(time.strptime(" ".join(fields[2:7]), "%a %b %d %H:%M:%S %Y"))
     except (OSError, ValueError, subprocess.SubprocessError):
         return _UNKNOWN, None
@@ -311,7 +320,7 @@ def _classify_api_process(pid: int) -> tuple[str, float | None]:
         if not args:
             return _UNKNOWN, None
         if not _is_api_command(args):
-            return _NOT_OURS, None
+            return (_UNKNOWN if _may_run_api(" ".join(args)) else _NOT_OURS), None
         return _OURS, process.create_time()
     except psutil.NoSuchProcess:
         return _NOT_OURS, None
@@ -608,8 +617,8 @@ def _kill_port_occupant(port: int = 8000, *, keep_version: str | None = None) ->
     """Kill whichever process is listening on *port*.
 
     With *keep_version*, the API is left alone unless it still answers with
-    another version once its processes are pinned: a concurrent session may
-    have replaced it since the caller looked.
+    another version once its process is identified (_kept_by_version): a
+    concurrent session may have replaced it since the caller looked.
 
     Returns "terminated", the reason it was left alone, or None when no
     listener was found.
@@ -642,6 +651,9 @@ def _kill_port_occupant(port: int = 8000, *, keep_version: str | None = None) ->
                 )
                 return "ownership_unverified"
             elif pid:
+                kept = _kept_by_version(port, keep_version, pid)
+                if kept:
+                    return kept
                 _record_event(
                     "api.termination.requested", target_pid=pid, port=port,
                     reason="stale_port_occupant", signal="TerminateProcess", mechanism="taskkill_force",
@@ -677,18 +689,30 @@ def _stop_port_api(port: int, keep_version: str | None) -> str | None:
         orphaned = all(_is_orphaned_worker(listener) for listener in listeners)
         return _skip_termination(port, "orphaned_workers" if orphaned else "ownership_unverified",
                                  target_pid=pid, listener_pids=sorted(listeners))
-    if keep_version is not None:
-        running_version = _get_running_api_version_on_port(port, timeout=2)
-        if running_version in (None, keep_version):
-            skipped = "replaced_concurrently" if running_version else "not_answering"
-            _record_event("api.termination.skipped", target_pid=pid, port=port, reason=skipped)
-            logger.info("API on port %s is no longer a stale version; leaving it", port)
-            return skipped
+    kept = _kept_by_version(port, keep_version, pid)
+    if kept:
+        return kept
     skipped = _recheck_before_signal(family, listeners, port)
     if skipped:
         return _skip_termination(port, skipped, target_pid=pid, listener_pids=sorted(listeners))
     _terminate_api_family(family, reason="stale_port_occupant", port=port)
     return "terminated"
+
+
+def _kept_by_version(port: int, keep_version: str | None, pid: int) -> str | None:
+    """Why the API process *pid* on *port* stays although the caller replaces stale
+    versions: it answers with *keep_version* now (a concurrent session replaced it),
+    or it does not answer, which never ends an API (design 4.11). None when it answers
+    with another version, or the caller keeps none."""
+    if keep_version is None:
+        return None
+    running_version = _get_running_api_version_on_port(port, timeout=2)
+    if running_version not in (None, keep_version):
+        return None
+    skipped = "replaced_concurrently" if running_version else "not_answering"
+    _record_event("api.termination.skipped", target_pid=pid, port=port, reason=skipped)
+    logger.info("API on port %s is no longer a stale version; leaving it", port)
+    return skipped
 
 
 def _skip_termination(port: int, reason: str, **fields) -> str:
@@ -769,36 +793,76 @@ def _release_startup_lock(fd: int) -> None:
         pass
 
 
-def _ensure_api_running() -> None:
-    """Auto-start the FastAPI subprocess if it is not already running.
+class ApiStartup(NamedTuple):
+    """What a session's autostart concluded, for the MCP entry points.
+
+    *reason* is the one its journal event carries (healthy_saved_port, started,
+    api_not_answering ...). *held_message* is set when the API's address cannot be
+    used now: what holds it does not answer, or is another program. The entry point
+    then holds the session's requests until the address answers, and they answer
+    this text (design 4.9) instead of waiting out their timeouts or reaching that
+    program.
+    """
+
+    reason: str
+    held_message: str = ""
+
+    @property
+    def held(self) -> bool:
+        return bool(self.held_message)
+
+
+def _skipped(reason: str, **fields) -> ApiStartup:
+    """Record that the autostart leaves the API as it is; requests go as before."""
+    _record_event("api.autostart.skipped", reason=reason, **fields)
+    return ApiStartup(reason)
+
+
+def _reused(port: int, reason: str, **fields) -> ApiStartup:
+    _record_event("api.autostart.reused", port=port, reason=reason, **fields)
+    return ApiStartup(reason)
+
+
+def _ensure_api_running() -> ApiStartup:
+    """Auto-start the FastAPI subprocess if it is not already running; return what it
+    concluded (ApiStartup).
 
     Uses a PID file (aiteam-api.pid in the system temp directory) and an atomic
     startup lock file to prevent duplicate uvicorn launches when multiple MCP
     sessions start concurrently. The lock is held only during the startup sequence
     and released immediately afterwards.
 
+    The MCP host waits for the session's handshake meanwhile, so every wait for an
+    address that does not answer, the wait for another session's startup included,
+    falls within one budget: _UNANSWERED_API_WAIT_SECONDS from the first probe.
+
     Port discovery logic:
     0. If AITEAM_API_URL env var is set, trust it completely (manual override).
-    1. Fast path — check port file's saved port; if /api/health responds with
+    1. Fast path: check port file's saved port; if /api/health responds with
        correct version, return immediately (reuse existing session).
-    2. Check default port 8000 — if healthy, adopt it and update port file.
-    3. Acquire atomic startup lock before starting a new process.
-    4. PID file exists — wait up to 15s for the process to become healthy.
-    5. Port 8000 occupied by unknown (non-OS) process — find a free port instead.
+    2. Check default port 8000: if healthy, adopt it and update port file.
+    3. Acquire atomic startup lock before starting a new process. While another
+       session holds it, reuse its API once it answers, or take the lock once
+       that session is done; past the budget, hold the session's requests.
+    4. PID file names a live API: wait for it to answer; when it stays silent,
+       report it and leave it running (never stop and replace it).
+    5. Choose the port (_choose_start_port): an API process holding the default or the
+       registered port without answering is waited for and reported, never
+       duplicated; one answering with this version is reused; a holder that may
+       be the API is left alone; a new port only when another program holds the
+       default one and none was ever registered.
     6. Start a fresh uvicorn subprocess on the chosen port, write port file.
     """
     import aiteam as _aiteam_pkg
 
     current_version = _aiteam_pkg.__version__
-    global _api_process
     _debug_log(f"=== _ensure_api_running start (version={current_version}) ===")
     _record_event("api.autostart.begin")
 
     # 0. If user manually set AITEAM_API_URL, do not interfere with port selection
     if os.environ.get("AITEAM_API_URL"):
-        _record_event("api.autostart.skipped", reason="manual_api_url")
         _debug_log("AITEAM_API_URL set by environment, skipping auto port discovery")
-        return
+        return _skipped("manual_api_url")
 
     # No data directory: the API would refuse to start, and starting it on a new
     # empty database would hide where the data went. The session's start hook
@@ -806,17 +870,17 @@ def _ensure_api_running() -> None:
     try:
         os_data_dir()
     except DataDirMissing as exc:
-        _record_event("api.autostart.skipped", reason="data_dir_missing")
         logger.warning("Not starting the API: %s", exc)
-        return
+        return _skipped("data_dir_missing")
     # A data directory migration stopped the API on purpose and restarts it itself
     # at the end; starting one here would open the database under the mover.
     lock = migration_lock()
     if lock is not None:
-        _record_event("api.autostart.skipped", reason="data_dir_migrating")
         logger.warning("Not starting the API: a data directory migration is running (%s)", lock["path"])
-        return
+        return _skipped("data_dir_migrating")
 
+    # The one budget of every wait below (see the docstring).
+    deadline = time.monotonic() + _UNANSWERED_API_WAIT_SECONDS
     # 1. Fast path: check saved port file — another session may already have started
     saved_port = _get_api_port()
     if _is_api_healthy_on_port(saved_port, timeout=2):
@@ -828,12 +892,10 @@ def _ensure_api_running() -> None:
                 running_version,
             )
             _reconcile_api_pid(saved_port)
-            _record_event("api.autostart.reused", port=saved_port, reason="healthy_saved_port")
-            return
+            return _reused(saved_port, "healthy_saved_port")
         if psutil is None:
-            _record_event("api.autostart.skipped", port=saved_port, reason="ownership_unverified")
             logger.warning("Cannot verify old API ownership without psutil; leaving runtime unchanged")
-            return
+            return _skipped("ownership_unverified", port=saved_port)
         # Version mismatch — kill stale process and restart
         _record_event("api.autostart.restart_requested", port=saved_port, reason="version_mismatch")
         logger.info(
@@ -856,43 +918,48 @@ def _ensure_api_running() -> None:
             )
             _save_api_port(_DEFAULT_PORT)
             _reconcile_api_pid(_DEFAULT_PORT)
-            _record_event("api.autostart.reused", port=_DEFAULT_PORT, reason="healthy_default_port")
-            return
+            return _reused(_DEFAULT_PORT, "healthy_default_port")
 
     # 3. Acquire startup lock — prevent multiple MCP sessions from racing to start the API
     startup_lock_fd = _acquire_startup_lock()
     if startup_lock_fd is None:
-        _record_event("api.autostart.waiting", reason="startup_lock_busy")
-        # Another session is currently in the startup sequence — wait for it to finish
-        _debug_log("Startup lock held by another session, waiting up to 20s for API to become healthy")
-        logger.info("Another MCP session is starting the API — waiting up to 20s")
-        for _ in range(20):
-            current_saved_port = _get_api_port()
-            if _is_api_healthy_on_port(current_saved_port, timeout=2):
-                running_version = _get_running_api_version_on_port(current_saved_port, timeout=2)
-                if running_version == current_version:
-                    logger.info(
-                        "API became healthy on port %d while waiting for startup lock (version=%s)",
-                        current_saved_port,
-                        running_version,
-                    )
-                    _reconcile_api_pid(current_saved_port)
-                    _record_event("api.autostart.reused", port=current_saved_port, reason="healthy_after_lock_wait")
-                    return
-            time.sleep(1)
-        # Only the lock acquisition helper may establish that an owner is gone.
-        _debug_log("Timeout waiting for locked startup; checking abandoned lock")
-        startup_lock_fd = _acquire_startup_lock()
-        if startup_lock_fd is None:
-            _record_event("api.autostart.skipped", reason="startup_lock_timeout")
-            logger.warning("Could not acquire startup lock after timeout; leaving API unchanged")
-            return
-
+        waited = _await_other_startup(current_version, deadline)
+        if isinstance(waited, ApiStartup):
+            return waited
+        startup_lock_fd = waited
     try:
-        _ensure_api_running_locked(current_version)
+        return _ensure_api_running_locked(current_version, deadline)
     finally:
-        if startup_lock_fd is not None:
-            _release_startup_lock(startup_lock_fd)
+        _release_startup_lock(startup_lock_fd)
+
+
+def _await_other_startup(current_version: str, deadline: float) -> int | ApiStartup:
+    """Another session holds the startup lock: reuse its API once it answers with this
+    version, or take the lock once that session is done and decide here, before
+    *deadline*. Returns the lock, or the outcome."""
+    _record_event("api.autostart.waiting", reason="startup_lock_busy")
+    _debug_log("Startup lock held by another session, waiting for the API to answer")
+    logger.info("Another MCP session is starting the API - waiting")
+    # Counted as well as timed: the wait ends under a frozen or mocked clock too.
+    for _ in range(_answer_polls()):
+        port = _get_api_port()
+        remaining = deadline - time.monotonic()
+        if remaining > 0 and _get_running_api_version_on_port(port, timeout=min(2.0, remaining)) == current_version:
+            logger.info("API answered on port %d while waiting for the startup lock", port)
+            _reconcile_api_pid(port)
+            return _reused(port, "healthy_after_lock_wait")
+        # Only the lock acquisition helper may establish that an owner is gone.
+        lock_fd = _acquire_startup_lock()
+        if lock_fd is not None:
+            return lock_fd
+        if deadline - time.monotonic() <= 0:
+            break
+        time.sleep(min(_ANSWER_POLL_SECONDS, max(0.0, deadline - time.monotonic())))
+    return _leave_api_alone(
+        "startup_lock_timeout",
+        f"本机服务 {_UNANSWERED_API_WAIT_SECONDS:g} 秒内没有应答，另一个会话正在启动或等待它。"
+        "没有另起服务，也没有终止它。稍后重试即可。",
+    )
 
 
 def _api_port_claim(pid: int) -> str | None:
@@ -906,36 +973,192 @@ def _api_port_claim(pid: int) -> str | None:
     return None
 
 
-def _pin_stuck_api(pid: int, port: int) -> tuple[list | None, str]:
-    """The recorded, unresponsive API's family, re-checked as the last step
-    before it is signalled, or None and why it is left alone."""
-    if _read_pid_file() != pid:
-        return None, "existing_pid_identity_changed"
+# How long a session's autostart waits, in all, for an address that does not answer
+# (a busy machine, a slow startup, another session's startup) before it reports it.
+# It never stops that API, nor starts another, for not answering
+# (docs/shared-local-service-design.md 4.4, 4.11). The MCP host waits for the handshake
+# meanwhile: about 30 seconds in Claude Code, with the imports and a probe past the
+# budget still to come.
+_UNANSWERED_API_WAIT_SECONDS = 15
+_ANSWER_POLL_SECONDS = 0.5
+_FREE, _ANSWERING = "free", "answering"
+
+
+def _answer_polls() -> int:
+    """A count that ends a wait under a frozen or mocked clock too."""
+    return int(_UNANSWERED_API_WAIT_SECONDS / _ANSWER_POLL_SECONDS) + 1
+
+
+class _PortState(NamedTuple):
+    """What holds a port: _FREE, _ANSWERING, or a holder that does not answer judged
+    _OURS, _NOT_OURS or _UNKNOWN."""
+
+    state: str
+    version: str | None = None  # what an answering API reports
+    pid: int | None = None  # the API process holding a silent port
+
+
+def _connection_refused(port: int) -> bool:
+    """Only a refused connection shows that nothing listens. A stopped API whose
+    accept queue is full lets a connection time out instead."""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        probe.settimeout(1)
+        return probe.connect_ex((API_HOST, port)) == errno.ECONNREFUSED
+
+
+def _port_state(port: int) -> _PortState:
+    if _connection_refused(port):
+        return _PortState(_FREE)
+    version = _get_running_api_version_on_port(port, timeout=2)
+    return _PortState(_ANSWERING, version=version) if version is not None else _port_holder(port)
+
+
+def _port_holder(port: int) -> _PortState:
+    """The listeners of a port that does not answer, judged by the identity check
+    every signal is guarded with (M55).
+
+    Waiting on a process never signals it, so one API process among the listeners
+    is enough to wait (the launcher that handed it the socket may hold it as well).
+    Another program needs every listener confirmed unrelated.
+    """
     try:
         listeners = _listener_pids(port)
     except UnverifiedListenersError:
-        return None, "listeners_unverified"
-    family = _pin_api_family(pid, listeners)
-    if not family:
-        return None, "existing_pid_identity_changed"
-    skipped = _recheck_before_signal(family, listeners, port)
-    return (None, skipped) if skipped else (family, "")
+        return _PortState(_UNKNOWN)
+    if not listeners:
+        return _PortState(_FREE)
+    verdicts = {pid: _classify_api_process(pid)[0] for pid in listeners}
+    ours = sorted(pid for pid, verdict in verdicts.items() if verdict == _OURS)
+    if ours:
+        return _PortState(_OURS, pid=ours[0])
+    if set(verdicts.values()) == {_NOT_OURS}:
+        return _PortState(_NOT_OURS)
+    return _PortState(_UNKNOWN)
 
 
-def _ensure_api_running_locked(current_version: str) -> None:
-    """Inner implementation of _ensure_api_running, called while holding the startup lock."""
-    global _api_process
+def _await_api_answer(port: int, deadline: float | None = None) -> str | None:
+    """The version the API on *port* answers with before *deadline* (the session's
+    budget; a whole wait from now when none is given), or None."""
+    if deadline is None:
+        deadline = time.monotonic() + _UNANSWERED_API_WAIT_SECONDS
+    for _ in range(_answer_polls()):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        version = _get_running_api_version_on_port(port, timeout=min(2.0, remaining))
+        if version is not None:
+            return version
+        time.sleep(min(_ANSWER_POLL_SECONDS, max(0.0, deadline - time.monotonic())))
+    return None
 
+
+def _leave_api_alone(reason: str, message: str, **fields) -> ApiStartup:
+    """Record, log and show the user why the API is left as it is and nothing starts.
+    Its address cannot be used now: the session holds its requests, which answer
+    *message* until the address answers."""
+    logger.warning(message)
+    _debug_log(message)
+    return _skipped(reason, **fields)._replace(held_message=message)
+
+
+def _report_unanswered_api(pid: int, port: int) -> ApiStartup:
+    stop = f"taskkill /PID {pid} /F" if sys.platform == "win32" else f"kill {pid}"
+    return _leave_api_alone(
+        "api_not_answering",
+        f"本机服务（进程 {pid}）在运行，但 {_UNANSWERED_API_WAIT_SECONDS:g} 秒内没有应答，可能是机器负载高。"
+        f"没有另起服务，也没有终止它。稍后重试；一直不应答时先结束这个进程（{stop}），"
+        "再重开会话，会自动拉起新的服务。",
+        target_pid=pid, port=port,
+    )
+
+
+def _adopt_api(port: int, reason: str) -> ApiStartup:
+    _save_api_port(port)
+    _reconcile_api_pid(port, lock_held=True)
+    return _reused(port, reason)
+
+
+def _replace_answering_api(port: int, current_version: str) -> int | ApiStartup:
+    """An API of another version answers on *port*: replace it and start there, or
+    the outcome when it stays (a concurrent session replaced it, or it cannot be
+    stopped)."""
+    _record_event("api.autostart.restart_requested", port=port, reason="version_mismatch")
+    logger.warning("Port %d occupied by our API (wrong version); replacing it", port)
+    outcome = _kill_port_occupant(port, keep_version=current_version)
+    if outcome == "replaced_concurrently":
+        return _adopt_api(port, "replaced_concurrently")
+    if outcome not in ("terminated", None):
+        # It still holds the port: a start there would fail to bind only after
+        # initializing the database. _kill_port_occupant recorded why it stayed.
+        return ApiStartup(outcome)
+    time.sleep(1)
+    return port
+
+
+def _choose_start_port(current_version: str, deadline: float | None = None) -> int | ApiStartup:
+    """Step 5: the port to start the API on, or the outcome when none is started.
+
+    The service may already hold the default port or the registered one without
+    answering in time. A port held by an API process is waited for (until
+    *deadline*) and never replaced for its silence; one whose holder may be the API
+    is left alone; one answering with this version is reused as it is. An answering
+    API of another version is replaced in place. Only when another program holds
+    every address is a new port chosen, and only for a database that never
+    registered one (design 4.4).
+    """
+    registered = _registered_api_port()
+    candidates = dict.fromkeys(candidate for candidate in (_DEFAULT_PORT, registered) if candidate)
+    states: dict[int, _PortState] = {}
+    for port in candidates:
+        state, reason = _port_state(port), "healthy_on_recheck"
+        if state.state == _OURS:
+            _record_event("api.autostart.waiting", target_pid=state.pid, port=port,
+                          reason="port_holder_not_answering")
+            version = _await_api_answer(port, deadline)
+            if version is None:
+                return _report_unanswered_api(state.pid, port)
+            state, reason = _PortState(_ANSWERING, version=version), "healthy_after_wait"
+        elif state.state == _UNKNOWN:
+            return _leave_api_alone(
+                "port_holder_unverified",
+                f"端口 {port} 被占用且没有应答，无法核实占用它的是不是本机服务。没有另起服务，也没有终止它。",
+                port=port,
+            )
+        if state.state == _ANSWERING and state.version == current_version:
+            return _adopt_api(port, reason)
+        states[port] = state
+    for port, state in states.items():
+        if state.state == _ANSWERING:
+            return _replace_answering_api(port, current_version)
+    for port, state in states.items():
+        if state.state == _FREE:
+            return port
+    if registered is not None:
+        return _leave_api_alone(
+            "port_held_by_other_program",
+            f"原服务端口 {registered} 已被其他程序占用，已有连接地址未更改，没有另起服务。"
+            "结束占用该端口的程序后重开会话即可。",
+            port=registered,
+        )
+    port = _find_free_port()
+    logger.info("Port %d is held by another program and none was registered; starting on port %d",
+                _DEFAULT_PORT, port)
+    _debug_log(f"Port {_DEFAULT_PORT} held by another program, none registered: using port {port}")
+    return port
+
+
+def _ensure_api_running_locked(current_version: str, deadline: float | None = None) -> ApiStartup:
+    """Inner implementation of _ensure_api_running, called while holding the startup
+    lock; waits end at *deadline*, the session's budget."""
     # Without process inspection, an occupied managed/default port cannot be
     # classified as unrelated. Do not create a second API on another port.
     if psutil is None and any(
         _is_port_open(port=port) for port in {_get_api_port(), _DEFAULT_PORT}
     ):
-        _record_event("api.autostart.skipped", reason="ownership_unverified")
         logger.warning("Port ownership cannot be verified without psutil; skipping auto-start")
-        return
+        return _skipped("ownership_unverified")
 
-    # 4. PID file present — another MCP session may have already started the API
+    # 4. PID file present: another MCP session may have already started the API
     existing_pid = _read_pid_file()
     if existing_pid is None:
         try:
@@ -943,16 +1166,14 @@ def _ensure_api_running_locked(current_version: str) -> None:
                 recorded_pid = int(handle.read().strip())
             if recorded_pid > 0 and _process_exists(recorded_pid) is not False:
                 if _classify_api_process(recorded_pid)[0] != _NOT_OURS:
-                    _record_event("api.autostart.skipped", target_pid=recorded_pid, reason="recorded_pid_unverified")
                     logger.warning("Recorded API process cannot be verified; leaving runtime unchanged")
-                    return
-                # The command check is an allow-list (python -u -m uvicorn is a real
-                # API it misses); a process serving an API port may be ours.
+                    return _skipped("recorded_pid_unverified", target_pid=recorded_pid)
+                # A command that names nothing of the OS may still be a launcher
+                # of the API: one serving an API port may be ours.
                 claim = _api_port_claim(recorded_pid)
                 if claim:
-                    _record_event("api.autostart.skipped", target_pid=recorded_pid, reason=claim)
                     logger.warning("Recorded PID may serve an API port (%s); leaving runtime unchanged", claim)
-                    return
+                    return _skipped(claim, target_pid=recorded_pid)
                 # The recorded API is gone and its PID was reused: drop the
                 # record (we hold the startup lock) and start normally. A record
                 # we cannot remove could not be replaced after the spawn either.
@@ -961,9 +1182,8 @@ def _ensure_api_running_locked(current_version: str) -> None:
                 except FileNotFoundError:
                     pass
                 except OSError:
-                    _record_event("api.autostart.skipped", target_pid=recorded_pid, reason="stale_pid_not_removable")
                     logger.warning("Stale API PID record cannot be removed; leaving runtime unchanged")
-                    return
+                    return _skipped("stale_pid_not_removable", target_pid=recorded_pid)
                 _record_event("api.autostart.stale_pid_cleared", target_pid=recorded_pid, reason="recorded_pid_not_api")
                 logger.info("Recorded API PID=%d now belongs to another process; cleared it", recorded_pid)
         except (OSError, ValueError):
@@ -971,86 +1191,27 @@ def _ensure_api_running_locked(current_version: str) -> None:
     if existing_pid is not None:
         saved_port = _get_api_port()
         _record_event("api.autostart.waiting", target_pid=existing_pid, port=saved_port, reason="existing_pid")
-        logger.info(
-            "PID file found (pid=%d) — waiting up to 15s for API to become healthy on port %d",
-            existing_pid,
-            saved_port,
-        )
-        for _ in range(15):
-            if _is_api_healthy_on_port(saved_port, timeout=2):
-                logger.info("API became healthy while waiting (pid=%d, port=%d)", existing_pid, saved_port)
-                _reconcile_api_pid(saved_port, lock_held=True)
-                _record_event(
-                    "api.autostart.reused", target_pid=existing_pid, port=saved_port, reason="healthy_existing_pid",
-                )
-                return
-            time.sleep(1)
-        # Process exists but is not healthy after 15s — kill it.
-        # D3 阶段B（审计 M55）：按存 PID 杀之前先验明正身——PID 文件残留 + 操作
-        # 系统 PID 复用会把无辜进程当"卡死的 API"杀掉（考古线亦点名此处按存 PID
-        # 盲杀最危险）。身份不确定时保留进程与台账，不启动替代实例。
-        family, skipped = _pin_stuck_api(existing_pid, saved_port)
-        if family is None:
-            _record_event("api.autostart.skipped", target_pid=existing_pid, reason=skipped)
-            logger.warning(
-                "API identity for PID=%d is uncertain (%s); leaving process and PID file unchanged",
-                existing_pid, skipped,
-            )
-            _debug_log(f"Uncertain API identity for PID {existing_pid}; leaving runtime unchanged")
-            return
-        else:
-            logger.warning("API process %d is not healthy after 15s - stopping stuck process", existing_pid)
-            try:
-                if sys.platform == "win32":
-                    _record_event(
-                        "api.termination.requested", target_pid=existing_pid,
-                        reason="existing_pid_health_timeout", signal="TerminateProcess", mechanism="taskkill_force",
-                    )
-                    subprocess.call(
-                        ["taskkill", "/F", "/PID", str(existing_pid)],
-                        stdout=subprocess.DEVNULL,
-                        stderr=subprocess.DEVNULL,
-                    )
-                else:
-                    _terminate_api_family(family, reason="existing_pid_health_timeout", port=saved_port)
-            except Exception as exc:
-                logger.warning("Failed to kill stuck process %d: %s", existing_pid, exc)
-        try:
-            os.unlink(_PID_FILE)
-        except OSError:
-            pass
-        time.sleep(1)
+        logger.info("PID file found (pid=%d); waiting up to %ss for the API on port %d",
+                    existing_pid, _UNANSWERED_API_WAIT_SECONDS, saved_port)
+        if _await_api_answer(saved_port, deadline) is None:
+            # Silent is not gone: the recorded API is reported, never stopped and
+            # replaced (design 4.11, reduction 2). Recovery is an explicit restart.
+            return _report_unanswered_api(existing_pid, saved_port)
+        logger.info("API became healthy while waiting (pid=%d, port=%d)", existing_pid, saved_port)
+        _reconcile_api_pid(saved_port, lock_held=True)
+        return _reused(saved_port, "healthy_existing_pid", target_pid=existing_pid)
 
-    # 5. Determine which port to use
-    #    - If default 8000 is free → use it (normal case, no other projects)
-    #    - If 8000 is occupied but NOT our API → find a free port (multi-project conflict)
-    #    - If 8000 is occupied by our API (healthy) → this was caught in fast path already
-    if _is_port_open(port=_DEFAULT_PORT):
-        # Port is occupied — check if it's an unrelated process
-        if not _is_api_healthy_on_port(_DEFAULT_PORT, timeout=2):
-            # Not our API — another project owns port 8000; find a free port
-            port = _find_free_port()
-            logger.info(
-                "Port %d occupied by unrelated process — auto-selecting free port %d",
-                _DEFAULT_PORT,
-                port,
-            )
-            _debug_log(f"Port {_DEFAULT_PORT} occupied by non-OS process, using port {port}")
-        else:
-            # A healthy API step 2 did not adopt; replace it and reuse the port,
-            # unless it now answers with the current version (replaced meanwhile).
-            _record_event("api.autostart.restart_requested", port=_DEFAULT_PORT, reason="version_mismatch")
-            logger.warning("Port %d occupied by our API (wrong version) — killing it", _DEFAULT_PORT)
-            if _kill_port_occupant(_DEFAULT_PORT, keep_version=current_version) == "replaced_concurrently":
-                _save_api_port(_DEFAULT_PORT)
-                _reconcile_api_pid(_DEFAULT_PORT, lock_held=True)
-                _record_event("api.autostart.reused", port=_DEFAULT_PORT, reason="replaced_concurrently")
-                return
-            time.sleep(1)
-            port = _DEFAULT_PORT
-    else:
-        # Port 8000 is free
-        port = _DEFAULT_PORT
+    # 5. Choose the port to start on, or leave a silent or unidentified holder alone
+    port = _choose_start_port(current_version, deadline)
+    if isinstance(port, ApiStartup):
+        return port
+    return _start_api(port, current_version)
+
+
+def _start_api(port: int, current_version: str) -> ApiStartup:
+    """Steps 6 and 7: start the API on *port* (the startup lock is held), record it,
+    and wait for its health answer."""
+    global _api_process
 
     # 6. Start fresh API subprocess on the chosen port
     _debug_log(f"Starting fresh API subprocess on port {port} (version={current_version})")
@@ -1088,7 +1249,7 @@ def _ensure_api_running_locked(current_version: str) -> None:
         )
         _debug_log(f"Failed to start API: {exc}")
         logger.warning("Failed to start FastAPI subprocess: %s", exc)
-        return
+        return ApiStartup("spawn_error")
 
     _api_process = proc
     _record_event("api.autostart.spawned", target_pid=proc.pid, port=port)
@@ -1111,7 +1272,7 @@ def _ensure_api_running_locked(current_version: str) -> None:
             _record_event("api.autostart.ready", target_pid=proc.pid, port=port)
             _debug_log(f"API healthy (PID={proc.pid}, port={port})")
             logger.info("FastAPI subprocess is ready (pid=%d, port=%d)", proc.pid, port)
-            return
+            return ApiStartup("started")
         if proc.poll() is not None:
             _record_event(
                 "api.autostart.failed", target_pid=proc.pid, port=port,
@@ -1137,7 +1298,8 @@ def _ensure_api_running_locked(current_version: str) -> None:
                 os.unlink(_PID_FILE)
             except OSError:
                 pass
-            return
+            return ApiStartup("child_exited")
     _debug_log(f"API did not become healthy within 10s on port {port}")
     _record_event("api.autostart.failed", target_pid=proc.pid, port=port, reason="health_timeout")
     logger.warning("FastAPI subprocess did not become healthy within 10s on port %d", port)
+    return ApiStartup("health_timeout")

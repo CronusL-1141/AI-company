@@ -376,6 +376,7 @@ def autostart(lifecycle, monkeypatch, tmp_path):
     monkeypatch.setattr(module, "_debug_log", Mock())
     monkeypatch.setattr(module, "_get_api_port", lambda: 43123)
     monkeypatch.setattr(module, "_is_port_open", Mock(return_value=False))
+    monkeypatch.setattr(module, "_connection_refused", Mock(return_value=True))
     monkeypatch.setattr(module, "_is_api_healthy_on_port", Mock(return_value=False))
     monkeypatch.setattr(module, "_read_pid_file", Mock(return_value=None))
     monkeypatch.setattr(module, "_reconcile_api_pid", Mock())
@@ -488,17 +489,16 @@ def _pin(monkeypatch, autostart, process):
 
 
 def test_internal_signals_are_logged_before_delivery(lifecycle, autostart, monkeypatch):
-    autostart._read_pid_file.return_value = 12345
+    monkeypatch.setattr(autostart, "sys", SimpleNamespace(platform="darwin"))
     monkeypatch.setattr(autostart, "_pid_is_aiteam_api", Mock(return_value=True))
-    monkeypatch.setattr(autostart, "_listener_pids", Mock(return_value=set()))
-    monkeypatch.setattr(autostart.subprocess, "Popen", Mock(side_effect=OSError("stop fixture")))
+    monkeypatch.setattr(autostart, "_listener_pids", Mock(return_value={12345}))
     process = _PinnedProcess(lifecycle, 12345, ignores_sigterm=True)
     _pin(monkeypatch, autostart, process)
-    autostart._ensure_api_running_locked("test-version")
+    autostart._kill_port_occupant(43123)
     assert process.sent == [signal.SIGTERM, signal.SIGKILL]
     termination = [event for event in lifecycle.events if event["event"] == "api.termination.requested"]
     assert [event["reason"] for event in termination] == [
-        "existing_pid_health_timeout", "existing_pid_health_timeout_escalation",
+        "stale_port_occupant", "stale_port_occupant_escalation",
     ]
     assert all("pid" not in event and "ppid" not in event for event in termination)
 

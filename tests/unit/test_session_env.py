@@ -114,9 +114,10 @@ def test_pypi_entry_starts_the_api_as_a_subprocess_and_keeps_its_session(tmp_pat
 import json, os, sys, threading
 import aiteam.mcp.server as server
 import uvicorn
+from aiteam.mcp._autostart import ApiStartup
 
 calls = []
-server._ensure_api_running = lambda: calls.append("ensure")
+server._ensure_api_running = lambda: calls.append("ensure") or ApiStartup("healthy_saved_port")
 uvicorn.run = lambda *args, **kwargs: calls.append("in-process")
 
 def run(*args, **kwargs):

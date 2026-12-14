@@ -15,9 +15,13 @@ def main():
     The subprocess launch is the one every other entry point uses, and it
     passes the API a scrubbed environment.
     """
+    from aiteam.mcp._base import hold_api_requests
     from aiteam.mcp.server import _ensure_api_running, mcp
 
-    _ensure_api_running()
+    startup = _ensure_api_running()
+    if startup.held:
+        # Tool calls answer the autostart's report until the API's address answers.
+        hold_api_requests(startup.held_message)
     mcp.run()
 
 

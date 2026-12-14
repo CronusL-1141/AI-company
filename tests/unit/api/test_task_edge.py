@@ -232,6 +232,7 @@ class TestSessionHeader:
 
         from aiteam.mcp import _base
 
-        source = inspect.getsource(_base._api_call)
+        # _api_call checks readiness, then sends through _send_api_request, which builds the headers.
+        source = inspect.getsource(_base._send_api_request)
         assert SESSION_HEADER in source
         assert "_cc_session_id()" in source

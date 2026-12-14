@@ -7,10 +7,12 @@ that all tool modules depend on.
 from __future__ import annotations
 
 import asyncio
+import http.client
 import json
 import logging
 import os
 import re
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -18,16 +20,17 @@ import urllib.request
 from collections.abc import Callable
 from contextvars import ContextVar
 from functools import partial
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 from weakref import WeakKeyDictionary
-
-import anyio
 
 from aiteam.api_port import read_api_port
 from aiteam.diagnostics import proxy_snapshot, record_event, response_snapshot, safe_url
 from aiteam.mcp._error_recovery import classify_http_error, get_connection_recovery
 from aiteam.paths import DEFAULT_API_PORT, api_url_for, cc_config_dir, open_api
+
+if TYPE_CHECKING:
+    import anyio
 
 logger = logging.getLogger(__name__)
 
@@ -53,9 +56,10 @@ API_DOWN_HINT = (
 # Project directory for DB isolation — set by Claude Code environment
 PROJECT_DIR = os.environ.get("CLAUDE_PROJECT_DIR", "")
 
-# Process-level project ID — resolved once at startup from cwd → root_path match.
+# Process-level project ID — resolved once from cwd → root_path match.
 # Safe because each CC session spawns its own MCP server subprocess.
-# Set by _init_session_project() after API is ready, before mcp.run().
+# Set by _init_session_project(): before mcp.run() once the API is ready, or, in a
+# held session, by the readiness check of the first tool call the API can serve.
 _session_project_id: str = ""
 _http_request_context: ContextVar[dict[str, str] | None] = ContextVar(
     "aiteam_mcp_http_request_context", default=None,
@@ -68,6 +72,11 @@ _http_thread_limiters: WeakKeyDictionary[asyncio.AbstractEventLoop, anyio.Capaci
 
 
 async def _run_http_sync(fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+    # Imported here, not with the module: the autostart imports this module for its
+    # health probe, and it loads on the standard library alone (the uninstall script
+    # checks who holds the API port with it).
+    import anyio
+
     loop = asyncio.get_running_loop()
     limiter = _http_thread_limiters.get(loop)
     if limiter is None:
@@ -84,6 +93,123 @@ def _current_project_id() -> str:
 def _current_cwd() -> str:
     scope = _http_request_context.get()
     return scope.get("project_dir", "") if scope is not None else os.getcwd()
+
+
+# ============================================================
+# The API's health answer
+# ============================================================
+
+
+def api_health_version(base_url: str, timeout: float) -> str | None:
+    """The version the API at *base_url* reports on /api/health; None when the probe
+    fails: no connection, no answer in *timeout*, an answer that is not HTTP (another
+    protocol's server), or one without a version (another program's HTTP server).
+
+    The one health probe of the MCP side: the autostart's checks and a held
+    session's readiness check both ask it.
+    """
+    try:
+        with open_api(f"{base_url}/api/health", timeout) as response:
+            data = json.loads(response.read())
+    except (OSError, ValueError, http.client.HTTPException) as exc:
+        logger.debug("No health answer at %s (%s: %s)", base_url, type(exc).__name__, exc)
+        return None
+    version = data.get("version") if isinstance(data, dict) else None
+    return version if isinstance(version, str) and version else None
+
+
+# ============================================================
+# Held tool calls: the session's API cannot serve them yet
+# ============================================================
+
+
+# The autostart's health probe budget; a health answer takes milliseconds.
+_HOLD_PROBE_TIMEOUT_S = 2.0
+_PROJECT_UNRESOLVED = (
+    "本机服务已恢复应答，但查询本会话所属项目没有成功（服务可能正忙），这次调用没有发出。"
+    "稍后重试即可，不用重开会话。"
+)
+
+
+def _unavailable(message: str) -> dict[str, Any]:
+    """A held call's answer. The hint is the report too: the advice that fits the
+    reason (a restart cannot free a port another program holds)."""
+    return {"success": False, "error": message, "hint": message, "_error_category": "api_unavailable"}
+
+
+class _SessionHold:
+    """A stdio session whose tool calls wait for its API (hold_api_requests), and the
+    readiness check that ends the wait."""
+
+    def __init__(self, report: str, *, resolve_project: bool) -> None:
+        self._report = report  # the autostart's report (design 4.9)
+        self._resolve_project = resolve_project  # the startup's project query waits for the API
+        self.released = False
+        self._address_answered = False  # the address gave a health answer
+        self._lock = threading.Lock()  # one readiness check at a time
+        self._checks = 0  # readiness checks finished
+        self._outcome: dict[str, Any] | None = None  # what the last one answered
+
+    def ready_answer(self) -> dict[str, Any] | None:
+        """The readiness check: None once the session's API serves, else what a call
+        answers instead.
+
+        The address must answer a health check; then the project query must settle:
+        a project matched, or the query answered and none did. A query that fails (a
+        timeout, a 5xx, no connection) keeps the session held, and the next call tries
+        again. One check runs at a time, and calls that waited for it answer its
+        outcome instead of repeating it, so concurrent calls query the project once.
+        """
+        checks = self._checks
+        with self._lock:
+            if not self.released and self._checks == checks:  # none finished while this call waited
+                self._outcome = self._address_answer() or self._project_answer()
+                self._checks += 1
+                self.released = self._outcome is None
+                if self.released:
+                    record_event("mcp.api_requests.released")
+            return None if self.released else dict(self._outcome)
+
+    def _address_answer(self) -> dict[str, Any] | None:
+        """The report while the session's address gives no health answer; None once it has."""
+        if not self._address_answered:
+            if api_health_version(_get_api_url(), _HOLD_PROBE_TIMEOUT_S) is None:
+                return _unavailable(self._report)
+            self._address_answered = True
+        return None
+
+    def _project_answer(self) -> dict[str, Any] | None:
+        """Run the project query the startup skipped; what to answer while it has not settled."""
+        if not self._resolve_project or _init_session_project():
+            return None
+        return _unavailable(_PROJECT_UNRESOLVED)
+
+
+# Set when this stdio session's autostart found its API address unusable: what holds
+# it does not answer, or is another program (design 4.9). A request sent there would
+# wait out its timeout or reach that program.
+_api_hold: _SessionHold | None = None
+
+
+def hold_api_requests(report: str, *, resolve_project: bool = False) -> None:
+    """Hold this session's tool calls until its API can serve them.
+
+    Meanwhile they answer *report* (the autostart's) and send nothing. The hold ends
+    when the address answers a health check and, with *resolve_project*, the
+    startup's project query, skipped meanwhile, has settled (_SessionHold.ready_answer).
+    """
+    global _api_hold
+    _api_hold = _SessionHold(report, resolve_project=resolve_project)
+    record_event("mcp.api_requests.held")
+
+
+def api_ready_answer() -> dict[str, Any] | None:
+    """The readiness check on the two ways a tool needs the API: sending a request
+    (_api_call) and reading the session's project (_resolve_project_id). None when
+    it may go on, else what the call answers instead. Only a held session has
+    anything to check; tools that need no API never reach it."""
+    hold = _api_hold
+    return hold.ready_answer() if hold is not None else None
 
 
 # ============================================================
@@ -107,8 +233,22 @@ def _api_call(
             (e.g. {"X-Project-Id": "..."} for ecosystem project scoping).
 
     Returns:
-        API response as a JSON dict
+        API response as a JSON dict; while a held session's API cannot serve yet
+        (api_ready_answer), what the readiness check answers, and nothing sent.
     """
+    held = api_ready_answer()
+    if held is not None:
+        return held
+    return _send_api_request(method, path, data, extra_headers)
+
+
+def _send_api_request(
+    method: str,
+    path: str,
+    data: dict[str, Any] | None = None,
+    extra_headers: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    """_api_call without the readiness check: for the readiness check's own project query."""
     url = f"{_get_api_url()}{urllib.parse.quote(path, safe='/?&=%')}"
     headers = {"Content-Type": "application/json"}
     scope = _http_request_context.get()
@@ -473,13 +613,21 @@ def _resolve_team_id(team_id: str) -> str:
 
 
 def _resolve_project_id(project_id: str) -> str:
-    """Resolve project_id: explicit param > session constant > empty.
+    """Resolve project_id: explicit param > the session's project > empty.
 
-    _session_project_id is set once at startup from cwd matching.
-    No dynamic resolution = no recursion risk.
+    The session's project is resolved once from cwd: at startup, or in a held
+    session by the readiness check run here, once its API serves. Until then the
+    call stops here and answers the check's report as its error, the one a request
+    would answer, rather than going on as if no project were registered.
     """
     if project_id:
         return project_id
+    held = api_ready_answer()
+    if held is not None:
+        # Imported here: this module loads on the standard library alone (_run_http_sync).
+        from fastmcp.exceptions import ToolError
+
+        raise ToolError(held["error"])
     return _current_project_id()
 
 
@@ -488,25 +636,35 @@ def _resolve_project_id(project_id: str) -> str:
 # ============================================================
 
 
-def _init_session_project() -> None:
-    """Resolve project_id once from cwd at startup. No recursion possible."""
+def _init_session_project() -> bool:
+    """Resolve the session's project from cwd, once the API serves.
+
+    True once settled: a project matched, or the query answered and none did. False
+    when the query failed (a timeout, a 5xx, no connection, an answer that is not
+    the project list): the project stays unresolved, for the caller to retry.
+    """
     global _session_project_id
-    try:
-        projects = _api_call("GET", "/api/projects")
-        cwd = os.getcwd().replace("\\", "/").rstrip("/").lower()
-        # Longest-prefix match — multiple projects can match via prefix
-        # (e.g. C:/Users/TUF and C:/Users/TUF/Desktop/AI...); pick the most specific.
-        best_p = None
-        best_len = -1
-        for p in projects.get("data", []):
-            rp = (p.get("root_path") or "").replace("\\", "/").rstrip("/").lower()
-            if rp and (cwd == rp or cwd.startswith(rp + "/")) and len(rp) > best_len:
-                best_p = p
-                best_len = len(rp)
-        if best_p is not None:
-            _session_project_id = best_p["id"]
-            logger.info("Session project: %s (%s)", best_p.get("name"), best_p["id"][:8])
-            return
+    projects = _send_api_request("GET", "/api/projects")
+    rows = projects.get("data") if isinstance(projects, dict) else None
+    if not isinstance(rows, list) or projects.get("success") is False:
+        logger.warning("Session project unresolved: the project query failed (%s)",
+                       projects.get("error") if isinstance(projects, dict) else type(projects).__name__)
+        return False
+    cwd = os.getcwd().replace("\\", "/").rstrip("/").lower()
+    # Longest-prefix match — multiple projects can match via prefix
+    # (e.g. C:/Users/TUF and C:/Users/TUF/Desktop/AI...); pick the most specific.
+    best_p = None
+    best_len = -1
+    for p in rows:
+        if not isinstance(p, dict) or not p.get("id"):
+            continue
+        rp = (p.get("root_path") or "").replace("\\", "/").rstrip("/").lower()
+        if rp and (cwd == rp or cwd.startswith(rp + "/")) and len(rp) > best_len:
+            best_p = p
+            best_len = len(rp)
+    if best_p is None:
         logger.info("No project match for cwd=%s", cwd)
-    except Exception as e:
-        logger.warning("Failed to resolve session project: %s", e)
+        return True
+    _session_project_id = best_p["id"]
+    logger.info("Session project: %s (%s)", best_p.get("name"), best_p["id"][:8])
+    return True

@@ -160,12 +160,12 @@ def test_port_api_is_signalled_only_while_its_listeners_stay_verified(isolated, 
         assert (events[-1]["event"], events[-1]["reason"]) == ("api.termination.skipped", expected)
 
 
-@pytest.mark.parametrize("path", ["recorded_pid", "stuck_api"])
-def test_unverified_listeners_leave_the_recorded_api_alone(isolated, monkeypatch, path):
-    """A recorded PID that may serve the API port, or a stuck API whose port
-    listeners cannot all be seen: nothing is signalled, cleared or started."""
+def test_unverified_listeners_leave_the_recorded_api_alone(isolated, monkeypatch):
+    """A recorded PID that may serve the API port, whose port listeners cannot all
+    be seen: nothing is signalled, cleared or started. (A recorded API that is
+    verified and silent: tests/unit/test_autostart_unanswered_port.py.)"""
     (isolated / "api.pid").write_text("4242")
-    monkeypatch.setattr(api, "_read_pid_file", Mock(return_value=None if path == "recorded_pid" else 4242))
+    monkeypatch.setattr(api, "_read_pid_file", Mock(return_value=None))
     monkeypatch.setattr(api, "_process_exists", lambda pid: True)
     monkeypatch.setattr(api, "_classify_api_process", lambda pid: (api._NOT_OURS, None))
     monkeypatch.setattr(api, "_is_api_healthy_on_port", lambda *a, **kw: False)
@@ -177,59 +177,6 @@ def test_unverified_listeners_leave_the_recorded_api_alone(isolated, monkeypatch
     api._ensure_api_running_locked(aiteam.__version__)
     assert (events[-1]["event"], events[-1]["reason"]) == ("api.autostart.skipped", "listeners_unverified")
     assert (isolated / "api.pid").read_text() == "4242"
-
-
-_STUCK_CASES = {
-    "unchanged": ([{4242}, {4242}], True, None),
-    "listeners_changed": ([{4242}, {4242, 999}], True, "listeners_changed"),
-    "listeners_unverified": ([{4242}, api.UnverifiedListenersError(8000, "hidden holder", {4242})],
-                             True, "listeners_unverified"),
-    "identity_changed": ([{4242}, {4242}], False, "identity_changed"),
-}
-
-
-@pytest.mark.parametrize("case", list(_STUCK_CASES))
-def test_stuck_api_listeners_are_reread_right_before_the_signal(isolated, monkeypatch, case):
-    """The recorded, unresponsive API is signalled only if its port's listeners
-    and its identity still hold when the signal is due, as for a replaced API."""
-    lookups, still_ours, skipped = _STUCK_CASES[case]
-    main = Mock(pid=4242)
-    main.is_running.return_value = True
-    pins = []
-
-    def lookup(port):
-        answer = lookups.pop(0)
-        if isinstance(answer, Exception):
-            raise answer
-        return answer
-
-    def pin(pid, listeners):
-        pins.append(pid)
-        return [main]
-
-    (isolated / "api.pid").write_text("4242")
-    monkeypatch.setattr(api, "_read_pid_file", Mock(return_value=4242))
-    monkeypatch.setattr(api, "_is_api_healthy_on_port", lambda *a, **kw: False)
-    monkeypatch.setattr(api, "_is_port_open", lambda **kw: False)  # never probe this machine's live API
-    monkeypatch.setattr(api.time, "sleep", lambda seconds: None)
-    monkeypatch.setattr(api, "_listener_pids", lookup)
-    monkeypatch.setattr(api, "_pin_api_family", pin)
-    monkeypatch.setattr(api, "_pid_is_aiteam_api", lambda pid: still_ours)
-    terminate = Mock()
-    monkeypatch.setattr(api, "_terminate_api_family", terminate)
-    monkeypatch.setattr(api.subprocess, "Popen", Mock(side_effect=OSError("isolated spawn boundary")))
-    monkeypatch.setattr(api, "_debug_log_dir", lambda: str(isolated))
-    monkeypatch.setattr(api, "_api_stderr_log", lambda: str(isolated / "stderr.log"))
-    events = _capture_events(monkeypatch)
-    api._ensure_api_running_locked(aiteam.__version__)
-    assert lookups == [] and pins == [4242]
-    if skipped is None:
-        terminate.assert_called_once_with([main], reason="existing_pid_health_timeout", port=api._get_api_port())
-    else:
-        terminate.assert_not_called()
-        skips = [event for event in events if event["event"] == "api.autostart.skipped"]
-        assert [event["reason"] for event in skips] == [skipped]
-        assert (isolated / "api.pid").read_text() == "4242"
 
 
 def test_existing_lock_prevents_reconcile(isolated, monkeypatch):
@@ -504,8 +451,8 @@ def test_reused_recorded_pid_is_cleared_and_api_starts(isolated, monkeypatch, mi
     """The ledger names a live process that is no API: start one and overwrite the record."""
     if missing_psutil and os.name != "posix":
         pytest.skip("POSIX ps fallback")
-    if "aiteam" in sys.executable:
-        pytest.skip("The ps fallback treats commands naming aiteam as uncertain")
+    if "aiteam" in sys.executable.lower():
+        pytest.skip("A command naming the OS outside the launch forms is uncertain")
     (isolated / "uvicorn.py").write_text(_SERVE_ON_PORT_FLAG)
     monkeypatch.setenv("PYTHONPATH", str(isolated))
     if missing_psutil:
@@ -702,6 +649,10 @@ def test_missing_psutil_starts_and_reuses_free_loopback_api(isolated, monkeypatc
     (["python.exe", "aiteam.exe", "up"], True),
     (["python", "aiteam-script.py", "up"], True),
     (["python", "-m", "aiteam.cli.app", "up"], True),
+    (["/usr/bin/python3", "-m", "aiteam", "up"], True),
+    (["python3", "-m", "aiteam", "up", "--api-port", "8001", "--no-dashboard"], True),
+    (["python3", "-m", "aiteam", "status"], False),
+    (["python3", "-m", "aiteam"], False),
     (["python", "-m", "uvicorn", "other.app:create_app"], False),
     (["python", "-m", "unrelated_server", "aiteam.api.app:create_app"], False),
     (["/usr/bin/python3", "/usr/local/bin/aiteam", "status"], False),
@@ -725,8 +676,8 @@ def test_classify_real_processes(isolated, monkeypatch, missing_psutil):
         if os.name != "posix":
             pytest.skip("POSIX ps fallback")
         monkeypatch.setattr(api, "psutil", None)
-    if "aiteam" in sys.executable:
-        pytest.skip("The ps fallback treats commands naming aiteam as uncertain")
+    if "aiteam" in sys.executable.lower():
+        pytest.skip("A command naming the OS outside the launch forms is uncertain")
     (isolated / "uvicorn.py").write_text(
         "import pathlib, time; pathlib.Path('ready').touch(); time.sleep(30)\n"
     )
@@ -761,13 +712,28 @@ def test_classify_real_processes(isolated, monkeypatch, missing_psutil):
     ("vanished", "not_ours"),
     ("access_denied", "unknown"),
     ("empty_command", "unknown"),
+    ("other_uvicorn_app", "not_ours"),
+    ("unlisted_api_form", "unknown"),
+    ("own_launcher", "unknown"),
+    ("multiprocessing_worker", "unknown"),
 ])
 def test_classify_with_psutil(monkeypatch, case, expected):
+    """Not ours needs evidence: a command outside the launch forms that names the OS, or
+    a multiprocessing worker (an API's --reload or --workers child), may be the API."""
     process = Mock()
     process.status.return_value = api.psutil.STATUS_RUNNING
     process.uids.return_value = Mock(real=os.getuid() if hasattr(os, "getuid") else 0)
     process.cmdline.return_value = ["python", "-c", "pass"]
-    if case == "other_owner":
+    if case == "other_uvicorn_app":
+        process.cmdline.return_value = ["/usr/bin/python3", "/usr/local/bin/uvicorn", "main:app", "--port", "8000"]
+    elif case == "unlisted_api_form":
+        process.cmdline.return_value = ["python", "-u", "-m", "uvicorn", "aiteam.api.app:create_app"]
+    elif case == "own_launcher":
+        process.cmdline.return_value = ["python", "/opt/AITeam/serve.py"]
+    elif case == "multiprocessing_worker":
+        process.cmdline.return_value = ["python", "-c", "from multiprocessing.spawn import spawn_main; "
+                                         "spawn_main(tracker_fd=5, pipe_handle=7)", "--multiprocessing-fork"]
+    elif case == "other_owner":
         if not hasattr(os, "getuid"):
             pytest.skip("POSIX owner check")
         process.uids.return_value = Mock(real=os.getuid() + 1)
@@ -794,6 +760,7 @@ def test_classify_with_psutil(monkeypatch, case, expected):
     ("unbalanced_quote", "unknown"),
     ("truncated", "unknown"),
     ("ps_failed", "unknown"),
+    ("multiprocessing_worker", "unknown"),
 ])
 def test_classify_with_ps_fallback(monkeypatch, case, expected):
     monkeypatch.setattr(api, "psutil", None)
@@ -808,6 +775,8 @@ def test_classify_with_ps_fallback(monkeypatch, case, expected):
         command = "/opt/my env/python -m uvicorn aiteam.api.app:create_app"
     elif case == "unbalanced_quote":
         command = "/opt/it's/python -m uvicorn aiteam.api.app:create_app"
+    elif case == "multiprocessing_worker":
+        command = "/usr/bin/python3 -c from multiprocessing.spawn import spawn_main --multiprocessing-fork"
     line = f"{uid} {stat} Mon Sep 28 10:00:00 2026 {command}\n"
     if case == "truncated":
         line = f"{uid} {stat}\n"
@@ -1096,8 +1065,8 @@ def test_health_check_verifies_product_launch_forms(isolated, monkeypatch, form)
         assert api._read_pid_file() == proc.pid
 
 
-# Lifespan shutdowns that run past the old SIGTERM-to-SIGKILL gap (none on the
-# upgrade path, 2s on the stuck path) and stay inside the exit grace.
+# A lifespan shutdown that runs past the old SIGTERM-to-SIGKILL gap (there was
+# none on the replacement path) and stays inside the exit grace.
 _SLOW_SHUTDOWN_SECONDS = 3.0
 
 
@@ -1115,36 +1084,6 @@ def test_port_occupant_is_terminated_gently_with_its_workers(isolated, monkeypat
         serving = family[1:] or family[:1]
         assert _released(isolated, serving) == {member.pid for member in serving}
         assert not any(member.is_running() for member in family)
-
-
-@pytest.mark.skipif(os.name != "posix", reason="POSIX process trees")
-@pytest.mark.parametrize("form", ["single", "workers"])
-def test_stuck_api_is_terminated_gently_with_its_workers(isolated, monkeypatch, form):
-    """15s without health: the recorded API gets SIGTERM and the exit grace, workers included."""
-    real_sleep = time.sleep
-    with _api_form(isolated, form, shutdown_seconds=_SLOW_SHUTDOWN_SECONDS) as (proc, port, family):
-        api._save_api_port(port)
-        monkeypatch.setattr(api, "_DEFAULT_PORT", port)
-        monkeypatch.setattr(api, "_debug_log_dir", lambda: str(isolated))
-        monkeypatch.setattr(api, "_api_stderr_log", lambda: str(isolated / "stderr.log"))
-        (isolated / "api.pid").write_text(str(proc.pid))
-        assert api._read_pid_file() == proc.pid
-        monkeypatch.setattr(api, "_is_api_healthy_on_port", lambda *a, **kw: False)
-        # Scaled waits: the 15 health polls and the old 2s gap pass at once; the
-        # exit grace keeps 30s so a contended runner does not escalate.
-        monkeypatch.setattr(api.time, "sleep", lambda seconds: real_sleep(min(seconds, 0.05)))
-        monkeypatch.setattr(api, "_TERMINATE_GRACE_SECONDS", 60.0)
-        spawn = Mock(side_effect=OSError("isolated spawn boundary"))
-        real_popen = subprocess.Popen
-        monkeypatch.setattr(api.subprocess, "Popen", lambda args, **kw: (
-            spawn(args, **kw) if "--factory" in args else real_popen(args, **kw)))
-        api._ensure_api_running_locked(aiteam.__version__)
-        assert proc.wait(timeout=5) in (0, -signal.SIGTERM)
-        assert _port_freed(port)
-        serving = family[1:] or family[:1]
-        assert _released(isolated, serving) == {member.pid for member in serving}
-        assert not (isolated / "api.pid").exists()
-        spawn.assert_called_once()
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX process trees")
@@ -1185,22 +1124,12 @@ def test_escalation_stops_the_workers_of_a_hung_main(isolated, monkeypatch):
     real_sleep = time.sleep
     with _api_form(isolated, "workers", shutdown_seconds=0.5) as (proc, port, family):
         os.kill(proc.pid, signal.SIGSTOP)  # hung: SIGTERM stays pending
-        api._save_api_port(port)
-        monkeypatch.setattr(api, "_DEFAULT_PORT", port)
-        monkeypatch.setattr(api, "_debug_log_dir", lambda: str(isolated))
-        monkeypatch.setattr(api, "_api_stderr_log", lambda: str(isolated / "stderr.log"))
-        (isolated / "api.pid").write_text(str(proc.pid))
-        monkeypatch.setattr(api, "_is_api_healthy_on_port", lambda *a, **kw: False)
         monkeypatch.setattr(api, "_listener_pids", lambda port: {proc.pid})
         monkeypatch.setattr(api.time, "sleep", lambda seconds: real_sleep(min(seconds, 0.05)))
         monkeypatch.setattr(api, "_TERMINATE_GRACE_SECONDS", 1.0)
         monkeypatch.setattr(api, "_WORKER_GRACE_SECONDS", 60.0)
-        spawn = Mock(side_effect=OSError("isolated spawn boundary"))
-        real_popen = subprocess.Popen
-        monkeypatch.setattr(api.subprocess, "Popen", lambda args, **kw: (
-            spawn(args, **kw) if "--factory" in args else real_popen(args, **kw)))
         events = _capture_events(monkeypatch)
-        api._ensure_api_running_locked(aiteam.__version__)
+        api._kill_port_occupant(port)
         assert proc.wait(timeout=5) == -signal.SIGKILL
         monkeypatch.setattr(api, "_listener_pids", listeners)
         assert _port_freed(port)
@@ -1357,7 +1286,8 @@ def test_recorded_pid_serving_the_api_port_is_kept(isolated, monkeypatch):
             time.sleep(0.02)
         else:
             pytest.fail("Local HTTP fixture did not start")
-        assert api._classify_api_process(proc.pid) == (api._NOT_OURS, None)
+        # It names the OS outside the launch forms: unknown, never cleared as another program.
+        assert api._classify_api_process(proc.pid) == (api._UNKNOWN, None)
         api._save_api_port(port)
         monkeypatch.setattr(api, "_DEFAULT_PORT", port)
         monkeypatch.setattr(api, "_debug_log_dir", lambda: str(isolated))
