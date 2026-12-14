@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import json
 import os
+import signal
 import socket
 import sqlite3
 import subprocess
 import sys
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -19,15 +22,6 @@ from testlib import serve_in_background
 
 ROOT = Path(__file__).resolve().parents[2]
 HOOK = ROOT / "plugin/harness/codex/hooks/send_event_codex.py"
-
-
-def _hook_module():
-    """按路径加载被测 hook（它不在包路径上，只能这样拿到模块级常量）。"""
-    import importlib.util
-    spec = importlib.util.spec_from_file_location("send_event_codex_under_test", HOOK)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
 
 
 def _counts(path: Path) -> dict[str, int]:
@@ -220,6 +214,82 @@ def test_corrupt_counter_is_not_replaced(tmp_path, receiver):
     assert len(bodies) == 1
 
 
+@pytest.mark.parametrize("event", ["PreToolUse", "PostToolUse"])
+def test_counter_write_lock_does_not_prevent_delivery(tmp_path, receiver, event):
+    url, bodies = receiver
+    path = tmp_path / "hook-counts.sqlite3"
+    _run(tmp_path, url, "{}")
+    before = _counts(tmp_path)
+    with closing(sqlite3.connect(path)) as holder:
+        holder.execute("BEGIN IMMEDIATE")
+        result = subprocess.run(
+            [sys.executable, str(HOOK), event], input='{"tool_name":"Bash"}',
+            text=True, capture_output=True, env=_env(tmp_path, url), timeout=5,
+        )
+        holder.rollback()
+    assert result.returncode == 0
+    assert result.stdout == ""
+    assert "[aiteam-codex-hook] posted\n" in result.stderr
+    assert "counter_write_skipped invoked busy" in result.stderr
+    assert "counter_write_skipped posted busy" in result.stderr
+    assert [body["hook_event_name"] for body in bodies] == ["PostToolUse", event]
+    assert _counts(tmp_path) == before
+    _run(tmp_path, url, "{}", event)
+    assert _counts(tmp_path)["invoked"] == before["invoked"] + 1
+    assert _counts(tmp_path)["posted"] == before["posted"] + 1
+
+
+def test_terminal_counter_write_recovers_skipped_invocation(tmp_path, receiver):
+    url, bodies = receiver
+    _run(tmp_path, url, "{}")
+    counter_path = tmp_path / "hook-counts.sqlite3"
+    log_path = tmp_path / "hook-stderr"
+    with closing(sqlite3.connect(counter_path)) as holder, log_path.open("wb") as log:
+        holder.execute("BEGIN IMMEDIATE")
+        process = subprocess.Popen(
+            [sys.executable, str(HOOK), "PreToolUse"], stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE, stderr=log, text=True, env=_env(tmp_path, url),
+        )
+        try:
+            # Keep stdin open until the sender has skipped the first write.
+            wait_until = time.monotonic() + 4
+            while "counter_write_skipped invoked busy" not in log_path.read_text():
+                if process.poll() is not None or time.monotonic() >= wait_until:
+                    pytest.fail(f"hook did not skip the locked counter write: {log_path.read_text()}")
+                time.sleep(0.01)
+            holder.rollback()
+            stdout, _ = process.communicate('{"tool_name":"Bash"}', timeout=5)
+            assert process.returncode == 0 and stdout == ""
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.communicate(timeout=5)
+
+    assert len(bodies) == 2
+    assert _counts(tmp_path)["invoked"] == _counts(tmp_path)["posted"] == 2
+    assert {(row["event"], row["status"]) for row in _invocations(tmp_path)} == {
+        ("PreToolUse", "posted"), ("PostToolUse", "posted"),
+    }
+
+
+def test_missing_delivery_module_keeps_inert_and_sender_failure_diagnostics(tmp_path, receiver):
+    url, bodies = receiver
+    script = tmp_path / HOOK.name
+    for name in (HOOK.name, "hook_core.py", "codex_observation.py"):
+        (tmp_path / name).write_bytes(HOOK.with_name(name).read_bytes())
+    for tool in ("update_plan", "Bash"):
+        result = subprocess.run(
+            [sys.executable, str(script), "PreToolUse"], input=json.dumps({"tool_name": tool}),
+            text=True, capture_output=True, env=_env(tmp_path, url), timeout=5,
+        )
+        assert result.returncode == 0 and result.stdout == ""
+        assert str(tmp_path) not in result.stderr
+    assert bodies == []
+    rows = _invocations(tmp_path)
+    assert {row["reason_code"] for row in rows} == {"inert_tool", "sender_exception"}
+    assert {row["exception_class"] for row in rows} == {"", "ModuleNotFoundError"}
+
+
 def test_counter_directory_failure_still_posts(tmp_path, receiver):
     url, bodies = receiver
     path = tmp_path / "not-a-directory"
@@ -245,7 +315,7 @@ def test_concurrent_invocations(tmp_path, receiver):
     url, bodies = receiver
     with ThreadPoolExecutor(max_workers=8) as pool:
         results = list(pool.map(lambda _: _run(tmp_path, url, "{}"), range(32)))
-    assert not any("counter_write_failed" in result.stderr for result in results)
+    assert not any("counter_write_failed" in r.stderr or "counter_write_skipped" in r.stderr for r in results)
     counts = _counts(tmp_path)
     assert counts["invoked"] == counts["posted"] == len(bodies) == 32
     rows = _invocations(tmp_path)
@@ -262,8 +332,6 @@ def test_invoked_committed_before_stdin(tmp_path):
     try:
         # Acquiring the transaction after the invocation marker may race the
         # commit, so wait on the counter with a bounded monotonic deadline.
-        import time
-
         deadline = time.monotonic() + 5
         while time.monotonic() < deadline:
             try:
@@ -365,6 +433,44 @@ def test_real_http_timeout_classified(tmp_path):
         thread.join()
 
 
+@pytest.mark.skipif(not hasattr(signal, "setitimer"), reason="installed Codex adapter requires POSIX")
+def test_trickling_primary_response_still_times_out(tmp_path):
+    received = threading.Event()
+    release = threading.Event()
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:  # noqa: N802
+            self.rfile.read(int(self.headers["Content-Length"]))
+            self.send_response(200)
+            self.end_headers()
+            received.set()
+            try:
+                for _ in range(12):
+                    self.wfile.write(b" ")
+                    if release.wait(0.2):
+                        return
+                self.wfile.write(b"{}")
+            except OSError:
+                pass  # The sender has already closed the connection.
+
+        def log_message(self, *args) -> None:
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = serve_in_background(server)
+    try:
+        _run(tmp_path, f"http://127.0.0.1:{server.server_port}", "{}", "PreToolUse")
+        assert received.is_set()
+        row, = _invocations(tmp_path)
+        assert row["status"] == "error"
+        assert row["reason_code"] == "post_timeout"
+    finally:
+        release.set()
+        server.shutdown()
+        server.server_close()
+        thread.join()
+
+
 @pytest.mark.parametrize("status", [422, 500])
 def test_real_http_rejection_classified(tmp_path, status):
     class Handler(BaseHTTPRequestHandler):
@@ -394,8 +500,8 @@ def test_real_http_rejection_classified(tmp_path, status):
 def test_counter_lock_wait_survives_heavy_contention(tmp_path, receiver):
     """高并发下一次账都不能丢。
 
-    _record() 用 BEGIN IMMEDIATE 抢写锁，等不到就抛 database is locked，被宽 except
-    接住写成 counter_write_failed —— 那一次调用的账就永久没了。锁等待多长决定了这里
+    计数用 BEGIN IMMEDIATE 抢写锁，在预算内等不到就记 counter_write_skipped（busy）
+    继续投递，末笔再补记；首末两笔都抢不到，那一次调用的账就没了。锁等待多长决定了这里
     的成败，而它在本机与在争 CPU 的 CI runner 上表现完全不同：v1.13.0 就是因为原值
     0.25s 在公开仓 runner 上红了一次（私有仓同一个 commit 是绿的）。
 
@@ -407,10 +513,10 @@ def test_counter_lock_wait_survives_heavy_contention(tmp_path, receiver):
     with ThreadPoolExecutor(max_workers=48) as pool:
         results = list(pool.map(lambda _: _run(tmp_path, url, "{}"), range(total)))
 
-    failed = [r for r in results if "counter_write_failed" in r.stderr]
-    assert not failed, (
-        f"{len(failed)}/{total} 次调用没写进计数器 —— 锁等待 "
-        f"{_hook_module()._LOCK_TIMEOUT}s 不够扛住 48 路并发"
-    )
-    assert _counts(tmp_path)["invoked"] == total
-    assert len({row["call_id"] for row in _invocations(tmp_path)}) == total
+    failed = [r for r in results if "counter_write_failed" in r.stderr or "counter_write_skipped" in r.stderr]
+    assert not failed, f"{len(failed)}/{total} 次调用没写进计数器"
+    counts = _counts(tmp_path)
+    assert counts["invoked"] == total
+    rows = _invocations(tmp_path)
+    assert len({row["call_id"] for row in rows}) == total
+    assert all(row["status"] != "pending" for row in rows)

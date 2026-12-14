@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import signal
 import socket
 import sqlite3
 import sys
@@ -16,7 +17,7 @@ import httpx
 import pytest
 import uvicorn
 from fastapi import FastAPI
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 
 from aiteam.api.deps import get_hook_translator
 from aiteam.api.event_bus import EventBus
@@ -64,7 +65,8 @@ async def api(repository):
     app = FastAPI()
     app.dependency_overrides[get_hook_translator] = lambda: translator
     app.include_router(hooks.router)
-    control = {"reject_completion": False, "completions": 0, "first_ack_delay": 0}
+    control = {"reject_completion": False, "completions": 0, "first_ack_delay": 0,
+               "drip_replay_ack": False}
 
     @app.middleware("http")
     async def transient_failure(request, call_next):
@@ -78,6 +80,15 @@ async def api(repository):
         response = await call_next(request)
         if delay:
             await asyncio.sleep(delay)
+        if body.get("_codex_completion_replay") and control["drip_replay_ack"]:
+            async def paced_ack():
+                for _ in range(6):
+                    yield b" "
+                    await asyncio.sleep(0.12)
+                async for chunk in response.body_iterator:
+                    yield chunk
+
+            return StreamingResponse(paced_ack(), media_type="application/json")
         return response
 
     listener = socket.socket()
@@ -155,6 +166,33 @@ async def test_real_sender_recovers_failed_completion_on_later_hook(repo, tmp_pa
         assert original.status == "completed"
         assert len(activities) == 2
         assert control["completions"] >= 2
+
+
+@pytest.mark.skipif(not hasattr(signal, "setitimer"), reason="installed Codex adapter requires POSIX")
+async def test_trickling_replay_receipt_keeps_pending_attempt_for_later_hook(repo, tmp_path):
+    sender = tmp_path / "sender"
+    outbox_path = sender / "completion-outbox.sqlite3"
+    async with api(repo) as (url, control):
+        await send_hook(sender, url, payload("PreToolUse"))
+        control["reject_completion"] = True
+        await send_hook(sender, url, payload("PostToolUse"))
+        control["reject_completion"] = False
+        control["drip_replay_ack"] = True
+
+        await send_hook(sender, url, payload("PreToolUse", "retry-one"))
+        original = next(activity for activity in await repo.list_activities_by_session(SESSION)
+                        if activity.status == "completed")
+        with sqlite3.connect(outbox_path) as outbox:
+            assert outbox.execute("SELECT attempts FROM completions").fetchall() == [(2,)]
+
+        control["drip_replay_ack"] = False
+        await send_hook(sender, url, payload("PreToolUse", "retry-two"))
+        assert control["completions"] == 3
+        with sqlite3.connect(outbox_path) as outbox:
+            assert outbox.execute("SELECT COUNT(*) FROM completions").fetchone() == (0,)
+        completed = [activity for activity in await repo.list_activities_by_session(SESSION)
+                     if activity.status == "completed"]
+        assert [activity.id for activity in completed] == [original.id]
 
 
 @pytest.mark.parametrize("harness,expected", [("codex", "running"), (None, "completed")])
