@@ -55,9 +55,12 @@ channel_send(
 - `mentions` 里裸名与 `@名` 都算数，未读判定两种都认
 - 回执里的 `unheld` 列出现在没有在场会话对应的点名，消息照存，等持有者开口再提示
 - `wake_skipped` 列出未推送的点名和原因。目录不明、不可用或存在冲突时消息保留未读。若 `wake_pending` 为真，投递判定还未全部完成，不要据此重复发送
-- 查一条消息的 Codex 回执用 `channel_who(message_id="<消息 id>")`。查某个线程用
+- 将 `wake_lookup` 传给 `channel_who` 可按消息编号复查。查某个线程用
   `session_id`，查项目积压用 `include_wakes=true`，按 `limit` 和 `wake_offset` 翻页。
   默认花名册的 `my_pending_wakes` 是当前 Claude Code 发送会话的待确认条数和最久等待秒数。
+- `codex_route` 指明投递方式。`queue_only` 只确认排队。独立 Orca 窗口在工具完成时还可收到一次未读指引，不能据此确认排队输入已进入回合。没有工具事件时仍等原生队列，中断后无法自动恢复。`queue` 是 OS 共享窗口空闲时入队。`resume` 从最早的队首恢复，本条仍待确认。`steer` 会向当前回合追加，`accepted` 表示追加已受理。
+- 同项目、同线程的点名可以共用首条待处理唤醒。看到「已合并到第 1 条待处理的唤醒」时，将 `merged_wake_lookup` 传给 `channel_who` 查首条。这一顺序只用于 OS 唤醒合并。
+- `pending` 等待传输结果。提交结果待核实或已入队但恢复结果待核实时，先复查，避免重复发送。`turn_started` 表示根会话提示钩子已确认匹配的唤醒，正文已读和模型采样各自确认。`overdue` 表示尚未在期限内收到钩子确认。
 - `project_id` 留空时按**发送方自己的工作目录**自动归属（cwd 最长前缀匹配），与收件方在
   哪运行无关。现行纪律下 worktree 一律建在仓库内 `.worktrees/`，属子目录，能正常解析；
   只有 cwd 落在所有已注册项目路径之外（例如 worktree 被建到了仓库同级目录）才解析不到。
@@ -67,6 +70,13 @@ channel_send(
   这件事不会报错，只会让消息静悄悄地谁也不通知。
 
 ## 3. 读信与清零
+
+收到 Codex 唤醒提示时，按提示调用 `channel_read`，保留起始频道和完整的 `wake_id`。
+一次可读到同一项目、同一根会话合并的多个频道的未读正文。若 `total` 超过已返回条数，
+用已取回的条数作为 `wake_offset` 接着读。翻完后按各条的 `channel` 和 `wake_reader` 分组，
+分别用该收件名、提示里的 `project_id` 和每组最后实读的 `created_at` 执行 `channel_read_ack`。
+不要跨过更早的未读消息，也不要把同条消息中其他人的名字当作自己的收件名。
+提示进入回合和批量读取都不会自动清零。
 
 ```
 channel_read(channel="team:aiteam-os-bridge")        # 纯读，不清未读

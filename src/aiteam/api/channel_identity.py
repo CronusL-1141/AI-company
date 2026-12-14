@@ -41,6 +41,7 @@ from typing import Literal
 from aiteam.api import codex_views, session_presence
 from aiteam.storage.channel_identities import DECLARED, ChannelIdentityStore, NameChange, Settlement, TaskChange
 from aiteam.storage.repository import StorageRepository, is_full_uuid, is_uuid_prefix
+from aiteam.storage.session_launches import SessionLaunchStore
 from aiteam.sync import context as sync_context
 from aiteam.types import (
     TASK_MENTION_ID_CHARS,
@@ -296,6 +297,24 @@ async def holders(
     return [(row, presence.state(row)) for row in rows]
 
 
+async def _bound_roots(windows: codex_views.WindowSnapshot, project_id: str,
+                       launches: SessionLaunchStore) -> codex_views.WindowSnapshot:
+    """A launch belongs to its first arrived root, even if the TUI later switches threads."""
+    roots = {view.thread_id for view in windows.windows if view.shared_socket and view.thread_id}
+    if not roots:
+        return windows
+    arrived = await launches.for_sessions(roots)
+    views = []
+    for view in windows.windows:
+        if view.shared_socket:
+            owner = arrived.get(view.thread_id) if view.thread_id else None
+            if (not owner or owner.id != view.launch_id or owner.project_id != project_id or owner.host != "codex"):
+                view = replace(view, thread_id=None, shared_socket=None, shared_socket_files=(),
+                               reason="unconfirmed_launch_root")
+        views.append(view)
+    return replace(windows, windows=tuple(views))
+
+
 async def project_presence(
     repo: StorageRepository, store: ChannelIdentityStore, project_id: str, *, now: datetime | None = None,
 ) -> session_presence.Presence:
@@ -311,6 +330,7 @@ async def project_presence(
     known = {row.session_id: row for row in await store.get_many(thread_ids)}
     projects = await repo.list_projects()
     scoped = await asyncio.to_thread(codex_views.in_project, presence.windows, known, projects, project_id)
+    scoped = await _bound_roots(scoped, project_id, SessionLaunchStore(repo.db_url))
     root = next((p.root_path for p in projects if p.id == project_id), None)
     if root:
         for view in scoped.windows:

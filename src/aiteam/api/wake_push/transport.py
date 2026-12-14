@@ -91,9 +91,11 @@ class TransportResult:
     reason: str = ""
     # Non-message metadata for the ledger, such as which Codex home the child used.
     detail: str = ""
-    # Claude Code's registered idle status at write time. Codex leaves it empty.
+    # True only with positive evidence of idleness. Standalone Codex leaves it empty.
     target_idle: bool | None = None
     queue_item_id: str | None = None
+    # The native operation the receiving host accepted, independently of intake.
+    codex_route: str = ""
 
 
 class Transport(Protocol):

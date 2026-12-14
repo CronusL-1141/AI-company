@@ -118,6 +118,7 @@ from aiteam.types import (
     AGENT_TASK_LINK_TO_KIND,
     AGENT_TASK_LINK_TYPE,
     STAGE_TO_STATUS,
+    WAKE_MESSAGE_TABLE,
     Agent,
     AgentActivity,
     AgentStatus,
@@ -180,6 +181,8 @@ from aiteam.types import (
     UsageBucket,
     UsageCoverageReport,
     UsageCoverageRow,
+    WakeChannelMessage,
+    WakeSource,
     WakeStage,
     WorkflowAgent,
     WorkflowRun,
@@ -5674,6 +5677,46 @@ class StorageRepository:
             row = (await session.execute(stmt)).scalar_one_or_none()
             return row.to_pydantic() if row is not None else None
 
+    async def unread_wake_messages(
+        self, project_id: str, channel: str, wake_id: str, *, limit: int, offset: int,
+    ) -> tuple[list[WakeChannelMessage], int]:
+        """Resolve a reminder in its original channel, including later mentions on other channels.
+
+        Multiple names can refer to one recipient. An ACK for any name on the
+        submission covers that message, but never another message in the group.
+        """
+        msg = ChannelMessageModel
+        row = ChannelWakeDeliveryModel
+        batch = select(
+            row.target_session_id, row.message_id, row.channel, row.mention, row.kind, row.merged_into,
+        ).where(
+            row.project_id == project_id, row.codex_wake_id == wake_id,
+            row.target_harness == HarnessId.CODEX, row.codex_route != "",
+            row.message_source == WAKE_MESSAGE_TABLE[WakeSource.CHANNEL],
+        ).cte("wake_batch")
+        owner = select(batch.c.target_session_id).where(
+            batch.c.channel == channel, batch.c.merged_into.is_(None),
+        )
+        acknowledged = channel_cursor_covers_mention(msg.project_id, msg.channel, batch.c.mention, msg.created_at)
+        # Only addresses actually routed to this thread can be acknowledged.
+        # Prefer a personal name over a task or a shared name on the same submission.
+        reader = func.coalesce(
+            func.min(case((batch.c.kind == "name", batch.c.mention))),
+            func.min(case((batch.c.kind == "task", batch.c.mention))),
+            func.min(batch.c.mention),
+        )
+        unread = select(msg.id, reader.label("reader")).join(batch, batch.c.message_id == msg.id).where(
+            msg.project_id == project_id, msg.channel == batch.c.channel, batch.c.target_session_id.in_(owner),
+        ).group_by(msg.id).having(func.max(case((acknowledged, 1), else_=0)) == 0).subquery()
+        query = select(msg, unread.c.reader).join(unread, unread.c.id == msg.id).order_by(msg.created_at, msg.id)
+        async with get_session(self._db_url) as session:
+            total = await session.scalar(select(func.count()).select_from(unread))
+            rows = await session.execute(query.offset(offset).limit(limit))
+            return [
+                WakeChannelMessage(**message.to_pydantic().model_dump(), wake_reader=mention_target(mention))
+                for message, mention in rows
+            ], total or 0
+
     async def delivered_channel_prefix(
         self, reader: str, channel: str, project_id: str, sources: frozenset[str],
     ) -> datetime | None:
@@ -5693,6 +5736,8 @@ class StorageRepository:
             row.message_id == msg.id, row.message_source.in_(sources),
             row.project_id == project_id, row.channel == channel,
             row.mention.in_(_mention_candidates(reader)), row.stage == WakeStage.DELIVERED,
+            # A reminder reaching a turn cannot bridge a gap in the read cursor.
+            or_(row.codex_route.is_(None), row.codex_route == ""),
         ).exists()
         unread = select(msg.created_at, delivered.label("delivered")).where(
             msg.project_id == project_id, msg.channel == channel,

@@ -1429,6 +1429,9 @@ class ChannelWakeDeliveryModel(Base):
     target_idle: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     body_sent: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     codex_wake_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    codex_hint_pending: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    codex_route: Mapped[str] = mapped_column(String(16), nullable=False, server_default="")
+    merged_into: Mapped[str | None] = mapped_column(String(64), nullable=True)
     sender_session_id: Mapped[str | None] = mapped_column(String(256), nullable=True)
     target_window_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     queue_item_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
@@ -1446,9 +1449,19 @@ class ChannelWakeDeliveryModel(Base):
             reason=self.reason or "", decided_at=self.decided_at, reserved_at=self.reserved_at,
             transport_at=self.transport_at, target_idle=self.target_idle, body_sent=self.body_sent,
             codex_wake_id=self.codex_wake_id, queue_item_id=self.queue_item_id,
+            codex_hint_pending=self.codex_hint_pending,
+            codex_route=self.codex_route, merged_into=self.merged_into,
             sender_session_id=self.sender_session_id, target_window_id=self.target_window_id,
             turn_at=self.turn_at, read_at=self.read_at, detail=self.detail or "",
         )
+
+
+CODEX_HINT_PENDING_INDEX = Index(
+    "ix_channel_wake_deliveries_codex_hint_pending",
+    ChannelWakeDeliveryModel.target_session_id,
+    ChannelWakeDeliveryModel.project_id,
+    sqlite_where=ChannelWakeDeliveryModel.codex_hint_pending.is_(True),
+)
 
 
 class ReportModel(OriginNodeMixin, Base):

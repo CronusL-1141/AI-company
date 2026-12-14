@@ -212,6 +212,20 @@ def _prepare_delivery(payload: dict) -> tuple[dict, dict, str]:
     return enriched, trimmed, hook_core._get_api_url()
 
 
+def _emit_unread_context(event: str, context: str, deadline: HookDeadline) -> None:
+    if not context:
+        return
+    try:
+        with deadline.enforce():
+            from user_notice import emit
+
+            emit("codex", event, model_text=context)
+    except _HookDeadlineError:
+        _diagnostic("unread_hint_budget_exhausted")
+    except ImportError as error:
+        _diagnostic(f"unread_hint_emit_failed {type(error).__name__}")
+
+
 def main() -> None:
     source_observed_at = datetime.now(UTC).isoformat()
     parent_pid = os.getppid()
@@ -248,16 +262,18 @@ def main() -> None:
         else:
             reason = "sender_exception"
             # Shared modules log payload-derived details. Keep diagnostics
-            # state-only and guarantee no host-facing stdout.
+            # state-only and reserve stdout for the validated native output.
             with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
                 with deliver_by.enforce():
                     from codex_completion_delivery import post_event
 
                     payload, trimmed, api_url = _prepare_delivery(payload)
-                state, reason = post_event(
+                delivery = post_event(
                     trimmed, api_url, _counter_path().parent, deadline=deliver_by,
                     extra_essential_fields=_EXTRA_ESSENTIAL_FIELDS,
                 )
+            state, reason = delivery.state, delivery.reason
+            _emit_unread_context(event, delivery.unread_context, deliver_by)
     except _HookDeadlineError as error:
         reason = "hook_budget_exhausted"
         exception = type(error).__name__

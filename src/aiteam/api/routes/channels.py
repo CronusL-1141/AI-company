@@ -36,6 +36,7 @@ from aiteam.types import (
     ChannelInboxPage,
     ChannelMessage,
     RouteSurface,
+    WakeChannelMessage,
 )
 
 logger = logging.getLogger(__name__)
@@ -259,18 +260,30 @@ async def _attach_receipt(repo: StorageRepository, response: ChannelSendResponse
     elif not receipt.scheduled:
         response.wake_note = "未安排唤醒。请查看跳过原因，核对收件人和目标宿主的唤醒开关。"
     elif receipt.has_codex_target:
-        response.wake_note = "请用 channel_who 复查 wake_lookup 指定的消息。只有 turn_started 表示该条输入进入了回合。"
+        response.wake_note = (
+            "请用 channel_who 复查 wake_lookup 指定的消息。turn_started 表示根会话提示钩子已确认匹配的唤醒。"
+        )
 
 
-@router.get("/{channel}/messages", response_model=APIListResponse[ChannelMessage])
+@router.get("/{channel}/messages", response_model=APIListResponse[WakeChannelMessage | ChannelMessage])
 async def read_channel_messages(
     channel: str,
     since: datetime | None = Query(default=None, description="Return messages after this timestamp (ISO 8601)"),
     limit: int = Query(default=50, ge=1, le=200),
+    wake_id: str | None = Query(default=None, min_length=36, max_length=36),
+    wake_offset: int = Query(default=0, ge=0),
+    project_id: str = Query(default="", max_length=64),
     repo: StorageRepository = Depends(get_repository),
-) -> APIListResponse[ChannelMessage]:
+) -> APIListResponse[WakeChannelMessage | ChannelMessage]:
     """Read messages from a channel with optional incremental pull via 'since' parameter."""
     _validate_channel(channel)
+    if wake_id is not None or wake_offset:
+        if not wake_id or not project_id or since is not None:
+            raise HTTPException(400, "A grouped read needs a wake ID and project, without since")
+        messages, total = await repo.unread_wake_messages(
+            project_id, channel, wake_id, limit=limit, offset=wake_offset,
+        )
+        return APIListResponse(data=messages, total=total)
     messages = await repo.list_channel_messages(channel=channel, since=since, limit=limit)
     return APIListResponse(data=messages, total=len(messages))
 

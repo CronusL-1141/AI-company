@@ -33,13 +33,15 @@ MAINTENANCE = {
     "src/aiteam/api/deps.py": {
         "files", "files.cleanup_expired", "service", "service.drain", "settings", "settings.start",
     },
+    "src/aiteam/api/codex_launch_binding.py": {"codex_transport.codex_launch_socket"},
     "src/aiteam/api/launch_arrivals.py": {"files.cleanup_launch"},
     "src/aiteam/services/notices/detectors/session_launch_intro.py": {
         "settings", "settings.agent_enabled", "settings.unavailable_reason",
     },
 }
 EXEC = "asyncio.create_subprocess_exec"
-HOST_FLAGS = {"--no-daemon", "-m", "--model", "--session-id"}
+HOST_FLAGS = {"--no-daemon", "-m", "--model", "--session-id", "--listen", "--remote", "-C"}
+HOST_TRANSPORT_SHAPES = {("app-server", "--listen"), ("app-server", "--help"), ("--remote", "-C")}
 WINDOW_FLAGS = {"--json", "--worktree", "--title", "--command", "--focus", "-a", "-g"}
 SCRIPT_FLAGS = {"--", "--help"}
 WINDOW_ENV_NAMES = {"HOME", "USER", "LOGNAME", "SHELL", "LANG", "TMPDIR"}
@@ -420,8 +422,19 @@ def check_host_args(source: Source) -> None:
     literal_args = {item.value for item in items if isinstance(item, ast.Constant) and isinstance(item.value, str)}
     flags = {node.value for node in ast.walk(builder) if isinstance(node, ast.Constant)
              and isinstance(node.value, str) and node.value.startswith("-") and node.value != "-"}
-    if flags != HOST_FLAGS or literal_args - HOST_FLAGS:
-        source.report(2, builder, f"宿主参数只许登记的四个开关与动态值，实际字面量 {sorted(flags | literal_args)!r}")
+    transport_words = set().union(*map(set, HOST_TRANSPORT_SHAPES))
+    shapes = set()
+    for item in items:
+        if not isinstance(item, ast.Constant) or item.value not in transport_words:
+            continue
+        parent = source.parents[item]
+        shape = tuple(map(literal, parent.elts)) if isinstance(parent, (ast.List, ast.Tuple)) else ()
+        if shape not in HOST_TRANSPORT_SHAPES:
+            source.report(2, item, "Codex 专用传输只允许登记的参数组合")
+        shapes.add(shape)
+    if (flags != HOST_FLAGS | {"--help"} or literal_args - (HOST_FLAGS | transport_words)
+            or shapes != HOST_TRANSPORT_SHAPES):
+        source.report(2, builder, f"宿主参数超出登记范围，实际字面量 {sorted(flags | literal_args)!r}")
 
 
 def path_join(node: ast.expr | None) -> tuple[ast.expr, ast.expr] | None:
@@ -454,10 +467,10 @@ def launch_path(source: Source, node: ast.expr | None, scope: ast.AST) -> bool:
     value = literal(child)
     if isinstance(value, str) and (value in {"", ".", ".."} or "/" in value or "\\" in value):
         return False
-    if (scope is source.function("write_script") and isinstance(base, ast.Name)
-            and base.id in {param.arg for param in scope.args.args}
-            and value == "terminal.command"):
-        return True
+    for writer, filename in (("write_script", "terminal.command"), ("write_orca_script", "orca.command")):
+        if (scope is source.function(writer) and isinstance(base, ast.Name)
+                and base.id in {param.arg for param in scope.args.args} and value == filename):
+            return True
     return launch_path(source, base, scope)
 
 

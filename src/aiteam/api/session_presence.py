@@ -36,11 +36,10 @@ from aiteam.api import cc_config_scope, codex_views, codex_windows, session_regi
 from aiteam.clock import ensure_utc, utc_now
 from aiteam.paths import cc_config_dir, own_cc_config_dir
 from aiteam.storage.channel_identities import ChannelIdentityStore
+from aiteam.types import CODEX_SILENCE_SECONDS as CODEX_SILENCE_SECONDS
 from aiteam.types import ChannelPresence, ChannelSessionIdentity, HarnessId
 
 PRESENCE_WINDOW = timedelta(hours=12)
-# A delivery-health threshold only. Window presence never depends on this.
-CODEX_SILENCE_SECONDS = 600
 # The registry's start time is written by the process itself, just after the OS
 # started it; this much earlier still counts as the same process.
 _START_TOLERANCE_S = 1.0

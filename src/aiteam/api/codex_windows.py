@@ -8,6 +8,7 @@ import sys
 from collections import defaultdict
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field, replace
+from functools import partial
 from pathlib import Path
 from threading import Lock
 from time import monotonic
@@ -17,6 +18,7 @@ from uuid import UUID
 
 import psutil
 
+from aiteam.api import _codex_state
 from aiteam.api.codex_window_locks import (
     WRITER_LOCK_DIR,
     WriterLock,
@@ -33,7 +35,7 @@ _VALUE_OPTIONS = {
     "-c", "--config", "--enable", "--disable", "-C", "--cd", "-m", "--model", "-p", "--profile",
     "-a", "--ask-for-approval", "-s", "--sandbox", "--remote", "--remote-token-env",
     "-i", "--image", "--add-dir", "--local-provider", "--profile-v2", "--permission-profile",
-    "--oss-provider", "--cloud-environment",
+    "--oss-provider", "--cloud-environment", "--listen",
 }
 # Codex's CLI forwards an unrecognized positional prompt to the TUI.
 _NON_TUI_COMMANDS = {
@@ -60,6 +62,7 @@ class WindowTarget:
     sqlite_home: Path | None
     routing_known: bool = True
     window_unambiguous: bool = True
+    launch_id: str | None = field(default=None, repr=False)
 
     def home_for(self, reported: Path | None) -> Path | None:
         """Prefer the verified lock owner's home over a hook report."""
@@ -81,6 +84,10 @@ class CodexWindow:
     launch_id: str | None = None
     active: bool | None = None
     tab_thread_id: str | None = None
+    remote_socket: Path | None = field(default=None, repr=False)
+    shared_socket: Path | None = field(default=None, repr=False)
+    shared_socket_files: tuple[tuple[int, int], ...] = field(default=(), repr=False)
+    unregistered_thread_cwd: Path | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True)
@@ -91,6 +98,11 @@ class WindowSnapshot:
     complete: bool
     diagnostics: tuple[str, ...] = ()
     windows: tuple[CodexWindow, ...] = ()
+
+
+def terminal_window_id(pid: int, started: float) -> str:
+    """The same terminal generation is observable from its writer and its live hooks."""
+    return f"{pid}:{started}"
 
 
 def codex_process_start(process: psutil.Process) -> float:
@@ -202,12 +214,12 @@ def _launch_id(value: str) -> str | None:
     return canonical if canonical == value else None
 
 
-def _paths_from_process(process: psutil.Process, cwd: Path | None, *, window: bool) -> _ProcessPaths:
+def _paths_from_process(process: psutil.Process, cwd: Path | None) -> _ProcessPaths:
     # The platform returns the whole environment block. Copy only the allowlisted fields.
     environment = process.environ()
     codex_home = environment.get("CODEX_HOME")
     sqlite_home = environment.get("CODEX_SQLITE_HOME", "").strip()
-    launch_id = _launch_id(environment.get("AITEAM_LAUNCH_ID", "")) if window else None
+    launch_id = _launch_id(environment.get("AITEAM_LAUNCH_ID", ""))
     del environment
 
     # CODEX_HOME is based on the process directory. SQLite paths are relative to
@@ -278,6 +290,36 @@ def _launch_kind(args: list[str]) -> _WindowKind | None:
     return "standalone"
 
 
+def _invocation_options(argv: list[str]) -> list[str]:
+    return argv[1:argv.index("--")] if "--" in argv else argv[1:]
+
+
+def _socket_option(args: list[str], option: str) -> Path | None:
+    values = []
+    remaining = iter(args)
+    for arg in remaining:
+        if arg == option:
+            values.append(next(remaining, ""))
+        elif arg.startswith(option + "="):
+            values.append(arg.split("=", 1)[1])
+        elif arg in _VALUE_OPTIONS:
+            next(remaining, None)
+    if len(values) != 1 or not values[0].startswith("unix:///") or "\0" in values[0]:
+        return None
+    value = values[0].removeprefix("unix://")
+    path = Path(value)
+    return path if str(path) == value and ".." not in path.parts else None
+
+
+def process_socket(process: psutil.Process, *, listener: bool) -> Path | None:
+    """Read a current native invocation's explicit filesystem socket."""
+    args = _invocation_options(process.cmdline())
+    kind = "daemon" if listener else "standalone"
+    if _launch_kind(args) != kind:
+        return None
+    return _socket_option(args, "--listen" if listener else "--remote")
+
+
 def _launch_source(process: psutil.Process) -> Literal["terminal", "orca", "vscode"]:
     # Limit ancestry inspection to this user's process names and executable paths.
     for _ in range(10):
@@ -345,6 +387,25 @@ def _terminal_is_open(pid: int, diagnostics: set[str]) -> bool:
         return False
 
 
+def _root_with_archived_children(
+    process: psutil.Process, locks: tuple[WriterLock, ...], writers: list[tuple[WriterLock, WindowTarget]],
+    sqlite_home: Path | None, diagnostics: set[str],
+) -> str | None:
+    if len(writers) < 2 or len(writers) != len(locks):
+        return None
+    if any(writer.codex_home is None or not writer.routing_known for _, writer in writers):
+        return None
+    # CODEX_HOME proves where the locks belong. State can be in a separate directory.
+    read_root = partial(_codex_state.standalone_root, thread_ids=tuple(lock.thread_id for lock in locks))
+    root = _codex_state.read(process, read_root, sqlite_home=sqlite_home, recheck_open=True)
+    if root is None:
+        return None
+    if set(_read_writer_locks(process.pid, diagnostics)) != set(locks):
+        diagnostics.add("writer-changed-during-scan")
+        return None
+    return root.thread_id
+
+
 def _inspect_process(process: psutil.Process, diagnostics: set[str]) -> _ProcessEvidence:
     # process_iter may cache the object associated with an earlier use of this PID.
     try:
@@ -355,7 +416,7 @@ def _inspect_process(process: psutil.Process, diagnostics: set[str]) -> _Process
     argv = process.cmdline()
     if not argv or not native_executable(argv[0]):
         return _ProcessEvidence()
-    args = argv[1:argv.index("--")] if "--" in argv else argv[1:]
+    args = _invocation_options(argv)
     kind = _launch_kind(args)
     if kind is None:
         return _ProcessEvidence()
@@ -374,7 +435,7 @@ def _inspect_process(process: psutil.Process, diagnostics: set[str]) -> _Process
         diagnostics.add("process-changed-during-scan")
         return _ProcessEvidence()
     try:
-        paths = _paths_from_process(process, cwd, window=is_window)
+        paths = _paths_from_process(process, cwd)
     except (psutil.AccessDenied, OSError, RuntimeError, KeyError):
         paths = _ProcessPaths()
     source = _launch_source(process) if is_window else None
@@ -395,7 +456,17 @@ def _inspect_process(process: psutil.Process, diagnostics: set[str]) -> _Process
             kind=kind, cwd=cwd, codex_home=matched_home, sqlite_home=paths.sqlite_home,
             routing_known=routing_known and (not paths.explicit_home or matched_home is not None),
             window_unambiguous=unambiguous,
+            launch_id=paths.launch_id if kind == "daemon" else None,
         )))
+
+    has_remote = any(arg in {"--remote", "--cloud"} or arg.startswith(("--remote=", "--cloud=")) for arg in args)
+    if is_window and not has_remote and not unambiguous:
+        root = _root_with_archived_children(process, locks, writers, paths.sqlite_home, diagnostics)
+        if root is not None:
+            writers = [
+                (lock, replace(writer, window_unambiguous=True) if writer.thread_id == root else writer)
+                for lock, writer in writers
+            ]
 
     window = None
     if verified_process(process.pid, native=True) != identity:
@@ -403,12 +474,14 @@ def _inspect_process(process: psutil.Process, diagnostics: set[str]) -> _Process
         return _ProcessEvidence()
     if source is not None and _terminal_is_open(process.pid, diagnostics):
         window = CodexWindow(
-            window_id=f"{process.pid}:{identity.started}", pid=process.pid, process_start_token=identity.started,
+            window_id=terminal_window_id(process.pid, identity.started), pid=process.pid,
+            process_start_token=identity.started,
             thread_id=None, cwd=cwd, codex_home=paths.home, launch_source=source,
             mode="standalone" if confirmed_locks or "--no-daemon" in args else "unknown",
             cwd_kind="launch" if cwd is not None else "unknown",
             reason="current-thread-unverified" if cwd is not None else "current-thread-and-workspace-unverified",
             launch_id=paths.launch_id,
+            remote_socket=_socket_option(args, "--remote"),
         )
     return _ProcessEvidence(window, tuple(writers))
 
@@ -461,7 +534,7 @@ def _bind_windows(
     bound = []
     for window in windows:
         target = by_process.get((window.pid, window.process_start_token))
-        if target is not None:
+        if target is not None and window.remote_socket is None:
             window = replace(
                 window, thread_id=target.thread_id, codex_home=target.codex_home, reason="thread-cwd-unverified",
             )

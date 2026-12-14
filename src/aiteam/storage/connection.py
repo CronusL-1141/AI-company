@@ -14,14 +14,16 @@ from contextvars import ContextVar
 from pathlib import Path
 
 from sqlalchemy import text
+from sqlalchemy.dialects import sqlite
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
 )
+from sqlalchemy.schema import CreateIndex
 
 from aiteam.paths import DB_NAME, os_data_dir
 from aiteam.storage.engine_pool import engine_pool
-from aiteam.storage.models import Base
+from aiteam.storage.models import CODEX_HINT_PENDING_INDEX, Base
 from aiteam.sync.changelog import reinstall_change_triggers
 from aiteam.sync.tables import ORIGIN_COLUMN, SYNCED_TABLES
 
@@ -326,6 +328,9 @@ COLUMNS_TO_ENSURE: list[tuple[str, str, str]] = [
     # 只有正文投递能随回合推进水位。升级前的行缺少正文证据，留 NULL。
     ("channel_wake_deliveries", "body_sent", "BOOLEAN"),
     ("channel_wake_deliveries", "codex_wake_id", "VARCHAR(36)"),
+    ("channel_wake_deliveries", "codex_hint_pending", "BOOLEAN"),
+    ("channel_wake_deliveries", "codex_route", "VARCHAR(16) NOT NULL DEFAULT ''"),
+    ("channel_wake_deliveries", "merged_into", "VARCHAR(64)"),
     ("channel_wake_deliveries", "sender_session_id", "VARCHAR(256)"),
     ("channel_wake_deliveries", "target_window_id", "VARCHAR(64)"),
     ("channel_wake_deliveries", "queue_item_id", "VARCHAR(36)"),
@@ -544,6 +549,14 @@ def _sqlite_migrate(db_path: str) -> None:
                     logger.warning(
                         "Skip ALTER TABLE %s ADD COLUMN %s: %s", table, col, exc
                     )
+
+        if _column_exists(con, "channel_wake_deliveries", "codex_hint_pending"):
+            hint_index = CreateIndex(CODEX_HINT_PENDING_INDEX, if_not_exists=True)
+            try:
+                con.execute(str(hint_index.compile(dialect=sqlite.dialect())))
+                con.commit()
+            except sqlite3.OperationalError as exc:
+                logger.warning("Skip Codex tool hint index: %s", exc)
 
         if _table_exists(con, "codex_usage_observations"):
             _backfill_codex_usage_observations(con)

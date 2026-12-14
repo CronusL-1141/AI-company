@@ -3,25 +3,31 @@
 from __future__ import annotations
 
 import hashlib
-import os
-import sqlite3
-import stat
-from collections.abc import Mapping, Sequence
-from contextlib import closing
+from collections.abc import Mapping
 from dataclasses import replace
+from functools import partial
 from pathlib import Path
 
 import psutil
 
-from aiteam.api import codex_tui_state, codex_vscode, codex_windows
+from aiteam.api import _codex_state, codex_launch_binding, codex_tui_state, codex_vscode, codex_windows
 from aiteam.api.codex_windows import CodexWindow, WindowSnapshot, WindowTarget
-from aiteam.api.project_context import registered_directory
-from aiteam.types import ChannelSessionIdentity, Project, WakeReason
+from aiteam.api.project_context import existing_directory, registered_directory
+from aiteam.types import ChannelSessionIdentity, HarnessId, Project, WakeReason
+
+
+def _display_id(window_id: str) -> str:
+    return "window:" + hashlib.blake2s(window_id.encode(), digest_size=10).hexdigest()
+
+
+def terminal_public_id(pid: int, started: float) -> str:
+    """Match an observed local CLI process to the terminal used at delivery time."""
+    return _display_id(codex_windows.terminal_window_id(pid, started))
 
 
 def public_id(view: CodexWindow) -> str:
     """A display handle, outside the character set accepted for declared names."""
-    return "window:" + hashlib.blake2s(view.window_id.encode(), digest_size=10).hexdigest()
+    return _display_id(view.window_id)
 
 
 def is_window_handle(windows: WindowSnapshot, name: str) -> bool:
@@ -30,10 +36,20 @@ def is_window_handle(windows: WindowSnapshot, name: str) -> bool:
 
 
 def same_binding(left: CodexWindow, right: CodexWindow) -> bool:
-    """Ignore display annotations such as a workspace being refined to the thread cwd."""
-    return (left.window_id, left.pid, left.process_start_token, left.thread_id, left.mode, left.codex_home) == (
-        right.window_id, right.pid, right.process_start_token, right.thread_id, right.mode, right.codex_home,
+    """Compare the delivery evidence, including a dedicated root's workspace."""
+    return _binding_identity(left) == _binding_identity(right)
+
+
+def _binding_identity(view: CodexWindow) -> tuple:
+    return (
+        view.window_id, view.pid, view.process_start_token, view.thread_id, view.mode, view.codex_home,
+        view.launch_id, view.shared_socket, view.shared_socket_files,
+        view.cwd if view.shared_socket is not None else None,
     )
+
+
+def _shared_launch_matches(view: CodexWindow, writer: WindowTarget) -> bool:
+    return view.shared_socket is None or (view.launch_id is not None and view.launch_id == writer.launch_id)
 
 
 def selected(snapshot: WindowSnapshot, thread_id: str) -> CodexWindow | None:
@@ -51,7 +67,7 @@ def selected(snapshot: WindowSnapshot, thread_id: str) -> CodexWindow | None:
                 or view.process_start_token != writer.process_start_token):
             return None
     elif view.mode in {"daemon", "app-server"}:
-        if writer.kind != "daemon":
+        if writer.kind != "daemon" or not _shared_launch_matches(view, writer):
             return None
     else:
         return None
@@ -76,11 +92,18 @@ def binding_problem(thread_id: str, writer: WindowTarget, view: CodexWindow | No
     """
     if view is None or thread_id != writer.thread_id or view.thread_id != thread_id:
         return WakeReason.CODEX_WINDOW_UNKNOWN
+    if not _shared_launch_matches(view, writer):
+        return WakeReason.CODEX_WINDOW_UNKNOWN
     if refresh:
         current = snapshot(refresh=True)
         visible = selected(current, thread_id)
         if visible is None or not same_binding(visible, view) or current.targets.get(thread_id) != (writer,):
             return WakeReason.CODEX_WINDOW_UNKNOWN
+        if view.unregistered_thread_cwd is not None:
+            native_cwd = _thread_cwd(writer, standalone_root=True)
+            if (native_cwd is None or existing_directory(str(native_cwd)) != view.unregistered_thread_cwd
+                    or view.cwd is None or existing_directory(str(view.cwd)) != view.cwd):
+                return WakeReason.CODEX_WINDOW_UNKNOWN
     if not writer.routing_known:
         return WakeReason.CODEX_HOME_UNKNOWN
     home = writer.home_for(reported_home)
@@ -89,25 +112,22 @@ def binding_problem(thread_id: str, writer: WindowTarget, view: CodexWindow | No
     return None
 
 
-def _thread_cwd(owner: WindowTarget) -> Path | None:
-    """Read only the displayed thread's cwd in the writer's own open state database."""
+def _thread_cwd(owner: WindowTarget, *, launch_root: bool = False, standalone_root: bool = False) -> Path | None:
+    """Read thread metadata from the writer's own open state database."""
     try:
-        process = codex_windows.verified_process(owner.pid, owner.process_start_token).process
-        paths = {Path(f.path) for f in process.open_files() if Path(f.path).name == "state_5.sqlite"}
-        if len(paths) != 1:
-            return None
-        path = paths.pop()
-        info = path.stat()
-        if info.st_uid != os.getuid() or not stat.S_ISREG(info.st_mode) or path.resolve(strict=True) != path:
-            return None
-        with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=0.05)) as db:
-            db.execute("PRAGMA trusted_schema=OFF")
-            row = db.execute("SELECT cwd FROM threads WHERE id = ?", (owner.thread_id,)).fetchone()
-        if (row and isinstance(row[0], str) and Path(row[0]).is_absolute()
-                and os.path.samestat(info, path.stat())):
-            codex_windows.verified_process(owner.pid, owner.process_start_token)
-            return Path(row[0])
-    except (sqlite3.Error, psutil.Error, OSError, RuntimeError, ValueError):
+        identity = codex_windows.verified_process(owner.pid, owner.process_start_token, native=standalone_root)
+        if standalone_root:
+            query_root = partial(_codex_state.standalone_root, thread_ids=(owner.thread_id,))
+            root = _codex_state.read(identity.process, query_root, sqlite_home=owner.sqlite_home, recheck_open=True)
+            cwd = root.cwd if root else None
+        else:
+            query_cwd = partial(_codex_state.thread_cwd, thread_id=owner.thread_id, launch_root=launch_root)
+            cwd = _codex_state.read(identity.process, query_cwd)
+        if cwd is not None and (
+            codex_windows.verified_process(owner.pid, owner.process_start_token, native=standalone_root) == identity
+        ):
+            return cwd
+    except (psutil.Error, OSError, RuntimeError, ValueError):
         return None
     return None
 
@@ -115,6 +135,7 @@ def _thread_cwd(owner: WindowTarget) -> Path | None:
 def snapshot(*, refresh: bool = False) -> WindowSnapshot:
     """Take an on-demand snapshot on a worker thread, keeping UI and writer evidence separate."""
     native = codex_tui_state.bind(codex_windows.discover(refresh=refresh))
+    native = codex_launch_binding.bind(native, partial(_thread_cwd, launch_root=True))
     # A tab URI is an initial route. Keep it out of every current-thread lookup.
     tabs = tuple(replace(tab, thread_id=None, tab_thread_id=tab.thread_id)
                  for tab in codex_vscode.read_vscode_tabs())
@@ -141,8 +162,26 @@ def _located(view: CodexWindow, windows: WindowSnapshot,
     return replace(view, cwd=cwd, cwd_kind="thread", reason=reason)
 
 
+def _historical_root_directory(
+    view: CodexWindow, windows: WindowSnapshot, identity: ChannelSessionIdentity | None, projects: list[Project],
+) -> tuple[Project, Path] | None:
+    if (view.cwd_kind != "thread" or view.mode != "standalone" or view.thread_id is None
+            or view.remote_socket is not None or view.shared_socket is not None
+            or identity is None or identity.harness != HarnessId.CODEX or identity.session_id != view.thread_id
+            or selected(windows, view.thread_id) is None):
+        return None
+    project, directory = registered_directory(identity.cwd, projects)
+    if project is None or project.id != identity.project_id or directory is None:
+        return None
+    [owner] = windows.targets[view.thread_id]
+    if (owner.codex_home is not None and owner.routing_known and owner.window_unambiguous
+            and _thread_cwd(owner, standalone_root=True) == view.cwd):
+        return project, directory
+    return None
+
+
 def in_project(windows: WindowSnapshot, known: Mapping[str, ChannelSessionIdentity],
-               projects: Sequence[Project], project_id: str) -> WindowSnapshot:
+               projects: list[Project], project_id: str) -> WindowSnapshot:
     """Prefer the thread cwd. A workspace can locate an unbound view, never a daemon process."""
     result = []
     for raw in windows.windows:
@@ -150,14 +189,19 @@ def in_project(windows: WindowSnapshot, known: Mapping[str, ChannelSessionIdenti
         if view.cwd is None:
             continue
         project, directory = registered_directory(str(view.cwd), projects)
+        identity = known.get(view.thread_id or "")
+        if project is None and directory is not None:
+            historical = _historical_root_directory(view, windows, identity, projects)
+            if historical is not None:
+                view = replace(view, cwd_kind="identity", unregistered_thread_cwd=directory)
+                project, directory = historical
         if not project or project.id != project_id or directory is None:
             continue
-        identity = known.get(view.thread_id or "")
         previous = known.get(view.tab_thread_id or "")
         if view.tab_thread_id and (not previous or previous.project_id != project_id):
             # Do not reveal another project's UUID via a stale tab route.
             view = replace(view, tab_thread_id=None)
         elif identity is not None and identity.project_id != project_id:
-            view = replace(view, thread_id=None, reason="project_mismatch")
+            view = replace(view, thread_id=None, reason="project_mismatch", shared_socket=None, shared_socket_files=())
         result.append(replace(view, cwd=directory))
     return replace(windows, windows=tuple(result))

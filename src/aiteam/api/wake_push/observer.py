@@ -14,7 +14,7 @@ the tool did, as its result reports it (``call_receipt``), in the project it wor
   acknowledgement;
 * a completed read is a read of its channel: channel_read in every project (it takes
   none), channel_read_ack in the project its answer names. A read records its time
-  and confirms pointer deliveries. A call whose result says it failed (refused by
+  and leaves Codex reminders unconfirmed. A call whose result says it failed (refused by
   the MCP layer, or a failed answer: ``call_refused``) reads nothing; a result that
   did not reach the hook is no failure, but then an acknowledgement names no project;
 * a prompt-time notice fetch confirms eligible deliveries before the unread
@@ -27,21 +27,24 @@ Observation never fails the hook. A failed turn rolls back both ledger and curso
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from datetime import datetime
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from aiteam.api import codex_views
 from aiteam.api.channel_identity_observer import bare_tool_name, call_arguments, call_receipt, call_refused
 from aiteam.api.wake_push.entry import settlement_lock
 from aiteam.api.wake_push.specs import delivery_sources
 from aiteam.api.wake_push.status import OBSERVED_TURN_SECONDS
 from aiteam.api.wake_push.switches import live, live_for
+from aiteam.clock import utc_now
 from aiteam.storage.channel_identities import ChannelIdentityStore
 from aiteam.storage.connection import unit_of_work
-from aiteam.storage.repository import StorageRepository
+from aiteam.storage.repository import StorageRepository, is_full_uuid
 from aiteam.storage.wake_push import WakePushStore
-from aiteam.types import HarnessId, mention_target
+from aiteam.types import Agent, HarnessId, mention_target
 
 logger = logging.getLogger(__name__)
 
@@ -51,12 +54,45 @@ SEND = "channel_send"
 ACK = "channel_read_ack"
 READS = frozenset({"channel_read", ACK})
 
+# The store stops waiting for its lock first. Leave room for the commit and
+# for the completion response within the sender's 1.5 s primary request.
+_HINT_MAX_AGE_S = 1.2
+_HINT_BUDGET_S = 0.15
+
 
 class WakePushObserver:
     """Record channel sends and reads reported by main-session hooks."""
 
     def __init__(self, repo: StorageRepository) -> None:
         self._repo = repo
+
+    async def tool_hint(self, actor: Agent, payload: dict) -> dict | None:
+        """Offer only a pointer to the live root. Never confirm a queued input here."""
+        pid, started = actor.codex_host_pid, actor.codex_host_started_at
+        turn = payload.get("turn_id")
+        sent = payload.get("_codex_completion_observed_at")
+        if not (live_for(HarnessId.CODEX) and pid and started is not None and actor.session_id
+                and isinstance(turn, str) and is_full_uuid(turn) and turn == turn.lower()
+                and isinstance(sent, str) and len(sent) <= 64):
+            return None
+        try:
+            now = utc_now()
+            if not 0 <= (now - datetime.fromisoformat(sent)).total_seconds() < _HINT_MAX_AGE_S:
+                return None
+            async with asyncio.timeout(_HINT_BUDGET_S):
+                claimed = await WakePushStore(self._repo.db_url).claim_codex_hint(
+                    None, actor.session_id, now=now, window_id=codex_views.terminal_public_id(pid, started),
+                )
+        except (ValueError, TypeError, TimeoutError):
+            return None
+        except Exception as exc:  # noqa: BLE001 - an optional hint must not lose the completion receipt
+            logger.warning("Codex tool hint unavailable (%s)", type(exc).__name__)
+            return None
+        if claimed is None:
+            return None
+        channel, wake_id, count = claimed
+        return {"channel": channel, "wake_id": wake_id, "count": count, "session_id": actor.session_id,
+                "turn_id": turn}
 
     async def observe(self, payload: dict, *, main: bool, at: datetime) -> None:
         """Record what one hook event of a main session says about its channel use."""

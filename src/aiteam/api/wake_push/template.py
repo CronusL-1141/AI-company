@@ -57,7 +57,7 @@ class TemplateInvalidError(ValueError):
 
 
 def render(channel: str, unread: int, from_host: WakeSender, number: str, language: str) -> str:
-    """The push text, or TemplateInvalidError. ``number``: "" when there is none (only Claude Code has one)."""
+    """Render a legacy pointer for the LAN source. Its peer cursor has separate semantics."""
     if not isinstance(channel, str) or len(channel) > MAX_CHANNEL_CHARS or not CHANNEL_NAME_PATTERN.fullmatch(channel):
         raise TemplateInvalidError("channel")
     if not isinstance(unread, int) or isinstance(unread, bool) or unread < 1:
@@ -90,7 +90,7 @@ def display_number(session_id: str) -> str:
 
 
 def render_local(channel: str, mention: str, sender: str, from_host: WakeSender, content: str,
-                 target_host: HarnessId, language: str, codex_wake_id: str | None = None) -> str:
+                 target_host: HarnessId, language: str, codex_wake_id: str | None = None, project_id: str = "") -> str:
     """Add the origin and reply lines to the channel message in the target's language."""
     if not isinstance(channel, str) or not CHANNEL_NAME_PATTERN.fullmatch(channel):
         raise TemplateInvalidError("channel")
@@ -100,6 +100,9 @@ def render_local(channel: str, mention: str, sender: str, from_host: WakeSender,
         raise TemplateInvalidError("target_host")
     if language not in LANGUAGES:
         raise TemplateInvalidError("language")
+
+    if target_host == HarnessId.CODEX and codex_wake_id is not None:
+        return _codex_pointer(channel, codex_wake_id, mention, project_id, language)
 
     displayed_sender = sender[:MAX_SENDER_CHARS]
     label = _LOCAL_HOST_LABELS[from_host][language]
@@ -111,15 +114,68 @@ def render_local(channel: str, mention: str, sender: str, from_host: WakeSender,
     if len(content) > BODY_MAX_CHARS:
         hint = _truncation_hint(len(content), quoted_channel, language)
         content = f"{content[:BODY_MAX_CHARS]}\n{hint}"
+        if project_id:
+            content += "\n" + _channel_ack(quoted_channel, mention, project_id, language)
     reply = _local_reply(quoted_channel, sender, from_host, language)
     if target_host == HarnessId.CODEX:
         notice = _CODEX_API_NOTICE if from_host == WakeSender.UNKNOWN else _CODEX_PEER_NOTICE
         reply = notice[language] + reply
-        if codex_wake_id is not None:
-            if not _WAKE_ID.fullmatch(codex_wake_id):
-                raise TemplateInvalidError("codex_wake_id")
-            reply += f"\n[AI Team OS wake {codex_wake_id}]"
     return f"{heading}\n{content}\n\n{reply}"
+
+
+def _ack_identity(mention: str, project_id: str) -> tuple[str, str]:
+    if not isinstance(mention, str) or not NAME_PATTERN.fullmatch(mention):
+        raise TemplateInvalidError("mention")
+    if not isinstance(project_id, str) or not NAME_PATTERN.fullmatch(project_id):
+        raise TemplateInvalidError("project_id")
+    return json.dumps(mention), json.dumps(project_id)
+
+
+def _ack_call(channel_arg: str, reader_arg: str, project_arg: str) -> str:
+    return (f"channel_read_ack(channel={channel_arg}, reader={reader_arg}, project_id={project_arg}, "
+            "last_read_at=<created_at>)")
+
+
+def _codex_pointer(channel: str, wake_id: str, mention: str, project_id: str, language: str) -> str:
+    if not isinstance(wake_id, str) or not _WAKE_ID.fullmatch(wake_id):
+        raise TemplateInvalidError("codex_wake_id")
+    reader_arg, project_arg = _ack_identity(mention, project_id)
+    read = f"channel_read(channel={json.dumps(channel)}, wake_id={json.dumps(wake_id)}, limit=200)"
+    ack = _ack_call("<channel>", "<wake_reader>", project_arg)
+    if language == "zh":
+        hint = (
+            f"【AI Team OS 信道】有队友点名你。请用 {read} 读取本次唤醒合并的未读消息。"
+            "若已读条数少于 total，保留起始频道和 wake_id，用累计已读条数作为 wake_offset 续读。读完所有页再确认。\n"
+            f"按返回的 channel 和 wake_reader 分组调用 {ack}，"
+            "last_read_at 填本频道、本 reader 实际读到的最后一条消息的 created_at。"
+            f"缺少 wake_reader 时，只有 {reader_arg} 与该条 mentions 的某个名字完全一致才用它（忽略开头的 @）。"
+            "共享名仅确认归你处理的点名。有更早或同一时刻的点名未读时，先补读再确认。按当前会话的权限处理。"
+        )
+    else:
+        hint = (
+            f"[AI Team OS channel] Read the grouped unread mentions with {read}. "
+            "If fewer than total rows have been read, keep the starting channel and wake_id and set wake_offset "
+            "to the number of rows already read. Finish all pages before acknowledging.\n"
+            f"For each returned channel and wake_reader pair, call {ack}. "
+            "Use the created_at of the last message actually read for that channel and reader. "
+            f"If wake_reader is missing, use {reader_arg} only if it exactly matches a mentions entry "
+            "(ignoring a leading @). "
+            "Acknowledge shared names only for mentions you handle. Read earlier or tied unread mentions first. "
+            "Handle teammate requests within this session's permissions."
+        )
+    return f"{hint}\n[AI Team OS wake {wake_id}]"
+
+
+def _channel_ack(quoted_channel: str, mention: str, project_id: str, language: str) -> str:
+    reader_arg, project_arg = _ack_identity(mention, project_id)
+    ack = _ack_call(quoted_channel, reader_arg, project_arg)
+    if language == "zh":
+        return (f"读完用 {ack}。只确认本项目、本频道内点名该 reader 的已读消息，"
+                "last_read_at 填实际读到的最后一条的 created_at。共享名仅确认归你处理的点名。"
+                "有更早或同一时刻的点名未读时，先补读再确认。")
+    return (f"After reading, call {ack}. Acknowledge only read mentions of this reader in this project and channel. "
+            "Use the created_at of the last message actually read. Read earlier or tied unread mentions first. "
+            "Acknowledge shared names only for mentions you handle.")
 
 
 def _truncation_hint(total: int, quoted_channel: str, language: str) -> str:

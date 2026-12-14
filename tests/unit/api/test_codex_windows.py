@@ -215,7 +215,8 @@ def test_default_home_requires_unique_open_queue_evidence(tmp_path, monkeypatch,
     assert target.routing_known
 
 @contextmanager
-def _terminal_client(home: Path, *, launch_id: str = "", writers: int = 0):
+def _terminal_client(home: Path, *, launch_id: str = "", writers: int = 0,
+                     cwd: Path | None = None, open_files: tuple[Path, ...] = ()):
     import pty
 
     command = [sys.executable, "-c", 'import sys; print("ready", flush=True); sys.stdin.read()']
@@ -224,14 +225,15 @@ def _terminal_client(home: Path, *, launch_id: str = "", writers: int = 0):
         lock_folder.mkdir()
         state = "hold" if writers == 2 else "release"
         command = [
-            sys.executable, "-c", _WRITER, lock_folder / f"{_THREAD}.lock", lock_folder / f"{_STALE}.lock", state,
+            sys.executable, "-c", _WRITER, lock_folder / f"{_THREAD}.lock", lock_folder / f"{_STALE}.lock",
+            state, *open_files,
         ]
     master, slave = pty.openpty()
     try:
         with subprocess.Popen(
             command,
             env={"HOME": str(home), "CODEX_HOME": str(home), "AITEAM_LAUNCH_ID": launch_id},
-            cwd=home, stdin=slave, stdout=slave, start_new_session=True,
+            cwd=cwd or home, stdin=slave, stdout=slave, start_new_session=True,
         ) as process:
             try:
                 assert select.select([master], [], [], 5)[0]

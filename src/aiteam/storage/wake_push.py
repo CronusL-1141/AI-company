@@ -4,43 +4,65 @@
   (taking the conversation over) and the latest read;
 * ``channel_wake_deliveries``: the ledger, one row per mention of a message.
 
-The rules (who is addressed, what is merged or held back) live in
-``aiteam.api.wake_push``; this module reads rows and runs the writes those rules
-decide. A row counts as an attempt (merging) from its reservation on, whatever
-the transport made of it, unless nothing was sent after all (stage ``skipped``:
-the switch went off before the transport, or the transport refused).
+The API resolves recipients and selects transports. This module records the
+outcomes and checks whether a Codex group still accepts merges when reserving
+another wake. A row counts as an attempt from its reservation unless the
+transport reports ``skipped``.
 
 Nothing here touches read watermarks (machine check I26, item 7).
 """
 
 from __future__ import annotations
 
+import asyncio
+import logging
 from collections.abc import Iterable
 from datetime import datetime, timedelta
 
-from sqlalchemy import and_, case, func, or_, select, true, update
+from sqlalchemy import and_, case, func, literal_column, or_, select, true, tuple_, update
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
+from sqlalchemy.sql import ColumnElement
 
+from aiteam.clock import utc_now
 from aiteam.storage.connection import begin_write, get_session
 from aiteam.storage.models import (
     ChannelMessageModel,
+    ChannelSessionIdentityModel,
     ChannelWakeBindingModel,
     ChannelWakeDeliveryModel,
 )
 from aiteam.storage.repository import channel_cursor_covers_mention
-from aiteam.types import WAKE_MESSAGE_TABLE, HarnessId, WakeBinding, WakeDelivery, WakeSource, WakeStage
+from aiteam.types import (
+    CODEX_SILENCE_SECONDS,
+    WAKE_MESSAGE_TABLE,
+    HarnessId,
+    WakeBinding,
+    WakeDelivery,
+    WakeSource,
+    WakeStage,
+)
 
 # A transport's failure detail as the ledger keeps it; transports cut it to this length too.
 DETAIL_MAX_CHARS = 200
+CODEX_RESERVATION_TIMEOUT = timedelta(minutes=30)
+_CODEX_CONFIRMATION_TIMEOUT = timedelta(seconds=CODEX_SILENCE_SECONDS)
+_HINT_LOCK_WAIT_S = 0.05
+_HINT_QUERY_TIMEOUT_S = 0.08
+_HINT_ROUTES = ("pending", "queue_only")
+_HINT_IN_FLIGHT: set[tuple[str, str | None, str, str]] = set()
+_CHANNEL = WAKE_MESSAGE_TABLE[WakeSource.CHANNEL]
 _BIND = ChannelWakeBindingModel
 _ROW = ChannelWakeDeliveryModel
 _EFFECT = (WakeStage.DELIVERED.value, WakeStage.OBSERVED_TURN.value, WakeStage.READ_CONFIRMED.value)
 _WRITTEN = (WakeStage.WRITTEN.value, *_EFFECT)
 _CC = _ROW.target_harness == HarnessId.CLAUDE_CODE.value
 _CODEX = _ROW.target_harness == HarnessId.CODEX.value
+_POINTER = _ROW.codex_route != ""
 _COUNTED = and_(_ROW.reserved_at.is_not(None), _ROW.stage != WakeStage.SKIPPED.value)
+logger = logging.getLogger(__name__)
 
 
 def _written_without_news(before: datetime):
@@ -51,28 +73,34 @@ def _written_without_news(before: datetime):
 
 def _confirms_delivery(sources: frozenset[str]):
     """Rows with proof that the transport carried the message body under a direct-delivery spec."""
-    return and_(_ROW.message_source.in_(sorted(sources)), _ROW.body_sent.is_(True))
+    return and_(_ROW.message_source.in_(sorted(sources)), _ROW.body_sent.is_(True), ~_POINTER)
 
 
-def _channel_acknowledged():
+def _channel_acknowledged(row=_ROW):
     """Whether a name addressed by this submission has a cursor covering this message."""
     alias = aliased(_ROW)
     message = ChannelMessageModel
     covered = select(1).select_from(alias).join(
         message, message.id == alias.message_id,
     ).where(
-        alias.codex_wake_id == _ROW.codex_wake_id,
-        alias.target_session_id == _ROW.target_session_id,
-        alias.message_source == _ROW.message_source,
-        alias.message_id == _ROW.message_id,
-        alias.project_id == _ROW.project_id,
-        alias.channel == _ROW.channel,
-        message.project_id == _ROW.project_id,
-        message.channel == _ROW.channel,
+        _codex_group_matches(alias, row),
+        alias.message_id == row.message_id,
+        alias.channel == row.channel,
+        message.project_id == row.project_id,
+        message.channel == row.channel,
         channel_cursor_covers_mention(message.project_id, message.channel, alias.mention, message.created_at),
+    ).correlate(row).exists()
+    return and_(row.target_harness == HarnessId.CODEX, row.message_source == _CHANNEL,
+                row.codex_wake_id.is_not(None), covered)
+
+
+def _codex_group_acknowledged():
+    """Each distinct message in the group is covered by at least one of its addressed names."""
+    member = aliased(_ROW)
+    unread = select(1).where(
+        _codex_group_matches(member, _ROW), ~_channel_acknowledged(member),
     ).correlate(_ROW).exists()
-    return and_(_CODEX, _ROW.message_source == WAKE_MESSAGE_TABLE[WakeSource.CHANNEL],
-                _ROW.codex_wake_id.is_not(None), covered)
+    return and_(_ROW.message_source == _CHANNEL, ~unread)
 
 
 def _delivery_view(row: ChannelWakeDeliveryModel, channel_acknowledged: bool) -> WakeDelivery:
@@ -108,7 +136,7 @@ class WakePushStore:
                 (await session.execute(select(_ROW.project_id).where(rows).distinct())).scalars())
             for project in projects:
                 await self._upsert_in(session, project, channel, session_id, harness, now, read_at=at)
-            keep_stage = or_(_confirms_delivery(delivery_sources), _ROW.stage == WakeStage.DELIVERED.value)
+            keep_stage = or_(_confirms_delivery(delivery_sources), _POINTER, _ROW.stage == WakeStage.DELIVERED.value)
             await session.execute(update(_ROW).where(
                 rows, _ROW.stage.in_(_WRITTEN), _ROW.read_at.is_(None), _ROW.transport_at <= at,
             ).values(read_at=at, stage=case((keep_stage, _ROW.stage), else_=WakeStage.READ_CONFIRMED.value)))
@@ -170,53 +198,145 @@ class WakePushStore:
     async def record(self, row: WakeDelivery) -> bool:
         """Write a decided row; False when the message's mention has one already."""
         async with get_session(self._db_url) as session:
-            written = await session.execute(sqlite_insert(_ROW).values(**_values(row)).on_conflict_do_nothing(
-                index_elements=["message_source", "message_id", "mention"],
+            return bool(await _insert_rows(session, [row], {}))
+
+    async def reserve_codex(self, rows: list[WakeDelivery]) -> tuple[list[str], str | None]:
+        """Return inserted aliases and the existing root message id when they joined a pending pointer."""
+        if not rows:
+            return [], None
+        request = rows[0]
+        async with get_session(self._db_url) as session:
+            # Serialize both the root lookup and the insertion across connections.
+            await begin_write(session)
+            root = await session.scalar(_pending_codex_root(
+                request.project_id, request.message_source, request.target_session_id, now=request.decided_at,
             ))
-        return bool(written.rowcount)
+            if root is None:
+                return await _insert_rows(session, rows, {"codex_route": "pending", "body_sent": False}), None
+            shared = {
+                "codex_route": root.codex_route, "codex_wake_id": root.codex_wake_id,
+                "merged_into": root.message_id,
+                "stage": root.stage, "reason": root.reason, "transport_at": root.transport_at,
+                "target_idle": root.target_idle, "target_window_id": root.target_window_id,
+                "queue_item_id": root.queue_item_id, "body_sent": False, "detail": root.detail,
+            }
+            if root.codex_hint_pending is None or root.target_window_id != request.target_window_id:
+                shared["codex_hint_pending"] = None
+            return await _insert_rows(session, rows, shared), root.message_id
+
+    async def claim_codex_hint(self, project_id: str | None, session_id: str, *, now: datetime,
+                              window_id: str) -> tuple[str, str, int] | None:
+        """Claim a tool hint for the unread additions to a trusted standalone window's pending group."""
+        if project_id == "" or not session_id or not window_id:
+            return None
+        key = (self._db_url, project_id, session_id, window_id)
+        if key in _HINT_IN_FLIGHT:
+            return None
+        _HINT_IN_FLIGHT.add(key)
+        try:
+            deadline = asyncio.get_running_loop().time() + _HINT_QUERY_TIMEOUT_S
+            project = project_id if project_id is not None else _codex_hint_project(session_id)
+            root = _codex_hint_root(project, session_id, window_id, now=now)
+            wake_key = select(root.c.codex_wake_id).scalar_subquery()
+            pending = _pending_codex_hint_ids(project, session_id, window_id, wake_key)
+            # Check for real work before taking the database's write lock.
+            async with asyncio.timeout_at(deadline), get_session(self._db_url) as session:
+                if await session.scalar(pending.limit(1)) is None:
+                    return None
+            claim = update(_ROW).where(_ROW.id.in_(pending)).values(codex_hint_pending=False).returning(_ROW.message_id)
+            async with get_session(self._db_url) as session:
+                async with asyncio.timeout_at(deadline):
+                    await begin_write(session, wait_s=_HINT_LOCK_WAIT_S)
+                # Let the short transaction finish once the lock is ours.
+                claimed = set(await session.scalars(claim))
+                if claimed:
+                    channel, wake_id = (await session.execute(select(root.c.channel, root.c.codex_wake_id))).one()
+                    return channel, wake_id, len(claimed)
+        except (SQLAlchemyError, TimeoutError) as exc:
+            logger.debug("Optional Codex tool hint unavailable (%s)", type(exc).__name__)
+        finally:
+            _HINT_IN_FLIGHT.discard(key)
+        return None
+
+    async def queued_reminder(self, row_id: str, window_id: str) -> bool:
+        """Only a merged, durably queued reminder in that window can wake the native head."""
+        queued = select(*_codex_group_fields(_ROW)).where(
+            _ROW.id == row_id, _CODEX, _ROW.merged_into.is_not(None), _ROW.target_window_id == window_id,
+            _ROW.stage == WakeStage.WRITTEN, _ROW.turn_at.is_(None), _ROW.queue_item_id.is_not(None),
+            _ROW.codex_route.in_(("queue", "resume")), _ROW.reason == "",
+        ).cte("queued_reminder")
+        active = _pending_codex_root(
+            queued.c.project_id, queued.c.message_source, queued.c.target_session_id, now=utc_now(),
+        ).with_only_columns(_ROW.codex_wake_id).scalar_subquery()
+        query = select(queued.c.codex_wake_id).where(queued.c.codex_wake_id == active)
+        async with get_session(self._db_url) as session:
+            return await session.scalar(query) is not None
+
+    async def record_queue_resume(self, row_id: str) -> None:
+        """A later mention started the head. Preserve the original enqueue and any late intake."""
+        group = aliased(_ROW)
+        key = select(*_codex_group_fields(group)).where(group.id == row_id, group.merged_into.is_not(None))
+        async with get_session(self._db_url) as session:
+            await session.execute(update(_ROW).where(
+                _CODEX, tuple_(*_codex_group_fields(_ROW)).in_(key), _ROW.stage == WakeStage.WRITTEN,
+            ).values(codex_route="resume", target_idle=False))
 
     async def finish_many(self, row_ids: list[str], stage: WakeStage, *, reason: str = "", detail: str = "",
                           at: datetime, target_idle: bool | None = None, body_sent: bool | None = None,
-                          queue_item_id: str | None = None) -> None:
+                          queue_item_id: str | None = None, codex_route: str = "") -> None:
         """Store one transport's outcome for all the mentions it carried in one write."""
+        group = aliased(_ROW)
+        groups = select(*_codex_group_fields(group)).where(group.id.in_(row_ids), group.codex_route != "")
+        addressed = or_(_ROW.id.in_(row_ids), and_(_POINTER, tuple_(*_codex_group_fields(_ROW)).in_(groups)))
+        route = case((_POINTER, codex_route), else_=_ROW.codex_route) if codex_route else _ROW.codex_route
         async with get_session(self._db_url) as session:
-            await session.execute(update(_ROW).where(_ROW.id.in_(row_ids), _ROW.stage != WakeStage.DELIVERED).values(
+            await session.execute(update(_ROW).where(addressed, _ROW.stage != WakeStage.DELIVERED).values(
                 stage=stage.value, reason=reason, detail=detail[:DETAIL_MAX_CHARS],
                 transport_at=at if stage != WakeStage.SKIPPED else None,
-                target_idle=target_idle, body_sent=body_sent if stage == WakeStage.WRITTEN else None,
-                queue_item_id=queue_item_id,
+                target_idle=target_idle, queue_item_id=queue_item_id, codex_route=route,
+                body_sent=case((_POINTER, False), else_=body_sent if stage == WakeStage.WRITTEN else None),
             ))
             # A fast target can report its prompt before the CLI returns.
-            if queue_item_id:
+            if queue_item_id or codex_route:
                 await session.execute(update(_ROW).where(
-                    _ROW.id.in_(row_ids), _ROW.stage == WakeStage.DELIVERED, _CODEX,
-                ).values(queue_item_id=queue_item_id))
+                    addressed, _ROW.stage == WakeStage.DELIVERED, _CODEX,
+                    or_(_POINTER, bool(queue_item_id)),
+                ).values(codex_route=route, queue_item_id=func.coalesce(queue_item_id, _ROW.queue_item_id),
+                         target_idle=case((_POINTER, func.coalesce(target_idle, _ROW.target_idle)),
+                                          else_=_ROW.target_idle)))
 
     @staticmethod
     async def confirm_codex_input(session: AsyncSession, session_id: str, wake_id: str, at: datetime,
                                   delivery_sources: frozenset[str]) -> set[tuple[str, str, str]]:
-        """Confirm one direct input, including all aliases carried by its submission."""
+        """Confirm a matched Codex input. Only legacy bodies contribute cursor evidence."""
+        root = aliased(_ROW)
+        root_precedes_hook = select(1).where(
+            tuple_(*_codex_group_fields(root)) == tuple_(*_codex_group_fields(_ROW)),
+            root.codex_route != "", root.merged_into.is_(None), root.reserved_at <= at,
+        ).correlate(_ROW).exists()
         confirmed = await session.execute(update(_ROW).where(
             _CODEX, _ROW.target_session_id == session_id, _ROW.codex_wake_id == wake_id,
-            _ROW.message_source.in_(sorted(delivery_sources)), _ROW.reserved_at <= at,
+            _ROW.message_source.in_(sorted(delivery_sources)),
+            or_(and_(_POINTER, root_precedes_hook), and_(~_POINTER, _ROW.reserved_at <= at)),
             _ROW.stage.in_((WakeStage.ATTEMPTED, WakeStage.WRITTEN, WakeStage.FAILED)),
-        ).values(stage=WakeStage.DELIVERED, turn_at=at, body_sent=True, reason="",
+        ).values(stage=WakeStage.DELIVERED, turn_at=at, body_sent=~_POINTER, reason="",
                  transport_at=func.coalesce(_ROW.transport_at, at)).returning(
-                     _ROW.project_id, _ROW.channel, _ROW.mention))
-        return {(project, channel, mention) for project, channel, mention in confirmed if project}
+                     _ROW.project_id, _ROW.channel, _ROW.mention, _ROW.body_sent))
+        return {(project, channel, mention) for project, channel, mention, body in confirmed if project and body}
 
     async def last_attempt(self, session_id: str, project_id: str, channel: str) -> datetime | None:
-        """When the session was last attempted on the channel."""
+        """When the legacy delivery policy last attempted a push to this session on the channel."""
         query = select(func.max(_ROW.reserved_at)).where(
-            _ROW.target_session_id == session_id, _ROW.project_id == project_id, _ROW.channel == channel, _COUNTED,
+            _ROW.target_session_id == session_id, _ROW.project_id == project_id, _ROW.channel == channel,
+            _COUNTED, ~_POINTER,
         )
         async with get_session(self._db_url) as session:
             return (await session.execute(query)).scalar_one()
 
     async def unturned_write(self, session_id: str) -> bool:
-        """Whether a push written to the session has seen no turn of it since."""
+        """Whether a legacy write to the session has seen no turn since."""
         query = select(_ROW.id).where(_ROW.target_session_id == session_id, _ROW.stage.in_(_WRITTEN),
-                                      _ROW.turn_at.is_(None)).limit(1)
+                                      _ROW.turn_at.is_(None), ~_POINTER).limit(1)
         async with get_session(self._db_url) as session:
             return (await session.execute(query)).first() is not None
 
@@ -239,7 +359,7 @@ class WakePushStore:
         direct = _confirms_delivery(delivery_sources)
         # A manual Codex prompt can leave every queued message untouched.
         pending = and_(_ROW.target_session_id == session_id, _ROW.stage.in_(_WRITTEN), _ROW.turn_at.is_(None),
-                       _ROW.transport_at <= at, ~and_(_CODEX, direct))
+                       _ROW.transport_at <= at, ~_POINTER, ~and_(_CODEX, direct))
         timely = _ROW.transport_at >= since
         written = _ROW.stage == WakeStage.WRITTEN.value
         eligible = or_(timely, _ROW.target_idle.is_(False))
@@ -296,8 +416,10 @@ class WakePushStore:
         # Refusals have no physical submission. Keep their separate reasons on lookup.
         group = case((_ROW.stage == WakeStage.SKIPPED, _ROW.id),
                      else_=func.coalesce(_ROW.codex_wake_id, _ROW.message_id))
-        ids = select(func.min(_ROW.id).label("id")).where(*filters).group_by(
-            _ROW.target_session_id, _ROW.message_id, group,
+        # Prefer an eligible root. A sender-scoped page can only show its own members.
+        representative = func.coalesce(func.min(case((_ROW.merged_into.is_(None), _ROW.id))), func.min(_ROW.id))
+        ids = select(representative.label("id")).where(*filters).group_by(
+            _ROW.target_session_id, _ROW.message_source, _submission_message_id(), group,
         ).cte("submission_ids")
         total = select(func.count().label("total")).select_from(ids).subquery()
         oldest = func.coalesce(_ROW.transport_at, _ROW.reserved_at, _ROW.decided_at)
@@ -349,10 +471,10 @@ class WakePushStore:
         cc_miss = and_(_CC, _ROW.stage == WakeStage.WRITTEN.value, _ROW.target_idle.is_(True),
                        _ROW.transport_at < idle_before)
         codex_miss = and_(_CODEX, _ROW.stage == WakeStage.WRITTEN.value, _ROW.codex_wake_id.is_not(None),
-                          _ROW.turn_at.is_(None), _ROW.transport_at <= codex_before)
-        missed = or_(and_(direct, or_(cc_miss, and_(codex_miss, _ROW.target_idle.is_(True)))),
-                     and_(~direct, _written_without_news(legacy_before)))
-        uncertain = and_(direct, codex_miss, _ROW.target_idle.is_(None))
+                          or_(direct, _POINTER), _ROW.turn_at.is_(None), _ROW.transport_at <= codex_before)
+        missed = or_(and_(direct, cc_miss), and_(codex_miss, _ROW.target_idle.is_(True)),
+                     and_(~direct, ~_POINTER, _written_without_news(legacy_before)))
+        uncertain = and_(codex_miss, _ROW.target_idle.is_(None))
         effect_time = case((_ROW.stage == WakeStage.DELIVERED.value, _ROW.turn_at),
                            else_=func.coalesce(_ROW.read_at, _ROW.turn_at))
         async with get_session(self._db_url) as session:
@@ -362,8 +484,11 @@ class WakePushStore:
             if effect_at is not None:
                 since = and_(since, _ROW.transport_at > effect_at)
             async def streak(condition):
-                # One physical write may address several aliases of a session.
-                attempts = select(_ROW.message_source, _ROW.message_id, _ROW.target_session_id).where(
+                # One physical write may cover aliases and several messages.
+                attempts = select(
+                    _ROW.project_id, _ROW.message_source, _submission_message_id(), _ROW.target_session_id,
+                    case((_POINTER, _ROW.codex_wake_id)),
+                ).where(
                     since, condition,
                 ).distinct().subquery()
                 count = await session.scalar(select(func.count()).select_from(attempts))
@@ -372,7 +497,7 @@ class WakePushStore:
                 # Retain the Claude Code notice key even if an earlier write was busy.
                 anchor = since if harness == HarnessId.CLAUDE_CODE else and_(since, condition)
                 oldest = await session.scalar(select(_ROW).where(anchor).order_by(
-                    _ROW.transport_at, _ROW.id).limit(1))
+                    _ROW.transport_at, _ROW.merged_into.is_not(None), _ROW.id).limit(1))
                 return count, oldest.to_pydantic() if oldest else None
 
             misses, oldest = await streak(missed)
@@ -391,6 +516,94 @@ def _scope(project_id: str, since: datetime | None) -> list:
     return where
 
 
+def _pending_codex_root(project: str | ColumnElement[str], source: str | ColumnElement[str],
+                        session_id: str | ColumnElement[str], *, now: datetime):
+    # Once a replacement exists, a delayed transport outcome for an older root
+    # cannot bring it back. SQLite rowid follows reservation order even when
+    # two requests reach the ledger in a different order than they started.
+    rowid = literal_column(f"{_ROW.__tablename__}.rowid")
+    latest = select(func.max(rowid)).where(
+        _CODEX, _ROW.project_id == project, _ROW.message_source == source,
+        _ROW.target_session_id == session_id, _POINTER,
+        _ROW.merged_into.is_(None), _ROW.codex_wake_id.is_not(None),
+    ).correlate(None)
+
+    # An in-flight reservation keeps its original grace period. Once we know the
+    # transport's outcome, use the same age anchor as the sender's wake receipt.
+    unfinished = and_(
+        _ROW.stage == WakeStage.ATTEMPTED, _ROW.codex_route == "pending",
+        _ROW.transport_at.is_(None), _ROW.reason == "",
+    )
+    anchor = func.coalesce(_ROW.transport_at, _ROW.reserved_at, _ROW.decided_at)
+    within_deadline = case(
+        (unfinished, anchor > now - CODEX_RESERVATION_TIMEOUT),
+        else_=anchor > now - _CODEX_CONFIRMATION_TIMEOUT,
+    )
+    return select(_ROW).where(
+        rowid == latest.scalar_subquery(), _ROW.turn_at.is_(None),
+        _ROW.stage.in_((WakeStage.ATTEMPTED, WakeStage.WRITTEN)),
+        within_deadline, ~_codex_group_acknowledged(),
+    )
+
+
+def _codex_hint_project(session_id: str):
+    identity = ChannelSessionIdentityModel
+    return select(identity.project_id).where(
+        identity.session_id == session_id, identity.harness == HarnessId.CODEX, identity.project_id != "",
+    ).scalar_subquery()
+
+
+def _codex_hint_root(project: str | ColumnElement[str], session_id: str, window_id: str, *, now: datetime):
+    root = _pending_codex_root(project, _CHANNEL, session_id, now=now).with_only_columns(
+        _ROW.channel, _ROW.codex_wake_id, _ROW.codex_hint_pending, _ROW.target_window_id, _ROW.codex_route,
+    ).subquery()
+    return select(root.c.channel, root.c.codex_wake_id).where(
+        root.c.codex_hint_pending.is_not(None), root.c.target_window_id == window_id,
+        root.c.codex_route.in_(_HINT_ROUTES),
+    ).subquery()
+
+
+def _pending_codex_hint_ids(project: str | ColumnElement[str], session_id: str, window_id: str,
+                            wake_id: ColumnElement[str]):
+    alias = aliased(_ROW)
+    # An alias reserved later for the same message is part of the first hint.
+    already_hinted = select(1).where(
+        alias.message_source == _ROW.message_source, alias.message_id == _ROW.message_id,
+        alias.project_id == _ROW.project_id, alias.target_session_id == _ROW.target_session_id,
+        alias.codex_wake_id == _ROW.codex_wake_id, alias.codex_hint_pending.is_(False),
+    ).correlate(_ROW).exists()
+    message = ChannelMessageModel
+    return select(_ROW.id).join(message, message.id == _ROW.message_id).where(
+        _CODEX, _ROW.codex_hint_pending.is_(True), _ROW.project_id == project, _ROW.target_session_id == session_id,
+        _ROW.target_window_id == window_id, _ROW.message_source == _CHANNEL, _ROW.codex_wake_id == wake_id,
+        message.project_id == _ROW.project_id, message.channel == _ROW.channel,
+        ~already_hinted, ~_channel_acknowledged(),
+    )
+
+
+def _codex_group_fields(row):
+    return row.project_id, row.message_source, row.target_session_id, row.codex_wake_id
+
+
+def _codex_group_matches(member, row):
+    return and_(
+        member.target_harness == HarnessId.CODEX,
+        tuple_(*_codex_group_fields(member)) == tuple_(*_codex_group_fields(row)),
+    )
+
+
+def _submission_message_id():
+    return func.coalesce(_ROW.merged_into, _ROW.message_id)
+
+
+async def _insert_rows(session: AsyncSession, rows: list[WakeDelivery], shared: dict) -> list[str]:
+    insert = sqlite_insert(_ROW).values([_values(row) | shared for row in rows])
+    inserted = await session.scalars(insert.on_conflict_do_nothing(
+        index_elements=["message_source", "message_id", "mention"],
+    ).returning(_ROW.id))
+    return list(inserted)
+
+
 def _values(row: WakeDelivery) -> dict:
     return {
         "id": row.id, "message_id": row.message_id, "message_source": row.message_source,
@@ -398,9 +611,11 @@ def _values(row: WakeDelivery) -> dict:
         "sender": row.sender, "target_harness": row.target_harness, "target_session_id": row.target_session_id,
         "level": row.level, "stage": row.stage, "reason": row.reason, "decided_at": row.decided_at,
         "reserved_at": row.reserved_at, "transport_at": row.transport_at, "target_idle": row.target_idle,
-        "body_sent": row.body_sent,
+        "body_sent": False if row.codex_route else row.body_sent,
         "sender_session_id": row.sender_session_id, "target_window_id": row.target_window_id,
         "codex_wake_id": row.codex_wake_id, "queue_item_id": row.queue_item_id,
+        "codex_hint_pending": row.codex_hint_pending,
+        "codex_route": row.codex_route, "merged_into": row.merged_into,
         "turn_at": row.turn_at, "read_at": row.read_at, "detail": row.detail[:DETAIL_MAX_CHARS],
     }
 

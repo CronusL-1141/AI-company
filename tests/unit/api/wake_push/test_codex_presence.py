@@ -197,7 +197,11 @@ async def test_a_quiet_write_does_not_close_an_open_window(wake, monkeypatch, ac
     assert (await session_presence.of(wake.store, await wake.identity(thread))) == "present"
     await wake.send_as("cc", sender, [name], channel="team:quiet")
     assert wake.outcome(name)[0] == "written"
+    # The open window remains addressable, but its unconfirmed reminder has expired.
     assert wake.delivered_to(HarnessId.CODEX) == [thread, thread]
+    first, second = wake.rows()
+    assert not second["merged_into"]
+    assert first["codex_wake_id"] != second["codex_wake_id"]
     if activity == "prompt":
         await wake.prompt(thread, host="codex")
     else:

@@ -1,6 +1,10 @@
-"""The Codex transport: queue the template into a thread with ``codex queue`` (design §5.4).
+"""Submit one unread reminder to the bound Codex thread (task 17666122).
 
-One child process per push, ``codex queue --thread <thread id> --message <template>``,
+An explicitly launched, verified local backend can append to a running
+turn or resume the native queue after interruption. A merged reminder can
+only resume its existing queue. No uncertain write is repeated via the CLI.
+
+For independent windows, one process runs ``codex queue --thread <thread id> --message <template>``,
 its arguments a list (never a shell), stdin empty. The text is the template's
 (aiteam.api.wake_push.template.text_for), in the language the target's host resolves
 to. The child is given QUEUE_TIMEOUT_SECONDS; past that it is terminated, then
@@ -39,15 +43,23 @@ import re
 import stat
 import sys
 import uuid
+from collections.abc import Awaitable, Callable
+from functools import partial
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from aiteam import executables
 from aiteam.api import codex_views, codex_windows
-from aiteam.api.wake_push import codex_first_turn, template
-from aiteam.api.wake_push.transport import Push, Target, TransportResult
+from aiteam.api.wake_push import codex_first_turn, codex_protocol, template
+from aiteam.api.wake_push.reservations import Reservation, Reservations
+from aiteam.api.wake_push.transport import Push, Target, Transport, TransportResult
 from aiteam.paths import codex_home
 from aiteam.session_env import scrub_session_env
 from aiteam.types import WakeReason, WakeStage, WakeUnavailable
+
+if TYPE_CHECKING:
+    from aiteam.storage.wake_push import WakePushStore
+    from aiteam.types import WakeDelivery
 
 logger = logging.getLogger(__name__)
 
@@ -73,6 +85,39 @@ def thread_problem(thread_id: str) -> WakeReason | None:
     except ValueError:
         return WakeReason.THREAD_INVALID
     return None if canonical == thread_id else WakeReason.THREAD_INVALID
+
+
+class CodexReservations(Reservations):
+    """One API runner's local reminders. A merge never submits another input."""
+
+    def __init__(self) -> None:
+        self._resuming: set[str] = set()
+
+    async def reserve(self, store: WakePushStore, target: Target, rows: list[WakeDelivery]) -> Reservation:
+        if not target.receipt_id:
+            return await super().reserve(store, target, rows)
+        view = target.display
+        hint = view and view.launch_source == "orca" and view.mode == "standalone"
+        fields = {"codex_wake_id": target.receipt_id, "codex_hint_pending": True if hint else None}
+        ids, merged = await store.reserve_codex([row.model_copy(update=fields) for row in rows])
+        if merged and ids:
+            return Reservation(ids, after_merge=partial(self._resume, store, target, ids[0]))
+        return Reservation(ids, default_route="queue_only")
+
+    async def _resume(self, store: WakePushStore, target: Target, row_id: str, transport: Transport) -> None:
+        view = target.display
+        if not (view and view.shared_socket and target.window_id and isinstance(transport, CodexTransport)):
+            return
+        thread = target.session_id
+        if thread in self._resuming:
+            return
+        self._resuming.add(thread)
+        try:
+            pending = partial(store.queued_reminder, row_id, target.window_id)
+            if await pending() and await transport.resume(target, pending):
+                await store.record_queue_resume(row_id)
+        finally:
+            self._resuming.remove(thread)
 
 
 class CodexTransport:
@@ -108,11 +153,21 @@ class CodexTransport:
         if refusal is not None:
             return refusal
         assert home is not None
+        view, writer = target.display, target.codex_window
         try:
             text = await template.text_for(target, push)
         except template.TemplateInvalidError as exc:
             logger.info("wake push to thread %s not rendered: its %s failed the check", target.session_id[:8], exc)
             return TransportResult(WakeStage.SKIPPED, WakeReason.TEMPLATE_INVALID)
+        if view and view.shared_socket is not None:
+            if not writer or not view.launch_id or not push.codex_wake_id:
+                return TransportResult(WakeStage.SKIPPED, WakeReason.CODEX_WINDOW_UNKNOWN)
+
+            return await codex_protocol.submit(
+                view.shared_socket, target.session_id, text, push.codex_wake_id,
+                expected_peer_pid=writer.pid, verify=partial(_still_bound, target, writer, view),
+            )
+
         binary = await _find(_api_home())  # never looked for in a reported home
         if binary is None:
             return TransportResult(WakeStage.FAILED, WakeReason.CODEX_CLI_MISSING, detail=HOME_OF_THREAD)
@@ -120,6 +175,32 @@ class CodexTransport:
                              sqlite_home=target.codex_sqlite_home, window=target.codex_window,
                              display=target.display, reported_home=reported)
         return result if result.detail else dataclasses.replace(result, detail=HOME_OF_THREAD)
+
+    async def resume(self, target: Target, pending: Callable[[], Awaitable[bool]]) -> bool:
+        """A follow-up accepts no message or text and cannot fall back to a new submission."""
+        view, writer = target.display, target.codex_window
+        if not (view and view.shared_socket and view.launch_id and writer and target.receipt_id):
+            return False
+        if thread_problem(target.session_id):
+            return False
+        reported = await target.read_home(target.session_id) if target.read_home else target.config_dir
+        if await asyncio.to_thread(home_refusal, _home(writer, reported), target.codex_sqlite_home):
+            return False
+
+        async def verify() -> bool:
+            return await pending() and await _still_bound(target, writer, view)
+
+        return await codex_protocol.resume_pending(
+            view.shared_socket, target.session_id, expected_peer_pid=writer.pid, verify=verify,
+        )
+
+
+async def _still_bound(target: Target, writer: codex_windows.WindowTarget, view: codex_windows.CodexWindow) -> bool:
+    latest = await target.read_home(target.session_id) if target.read_home else target.config_dir
+    problem = await asyncio.to_thread(
+        codex_views.binding_problem, target.session_id, writer, view, latest, refresh=True,
+    )
+    return problem is None
 
 
 def home_refusal(home: Path | None, sqlite_home: Path | None = None) -> TransportResult | None:
@@ -244,3 +325,4 @@ async def _stop(process: asyncio.subprocess.Process) -> None:
 
 
 TRANSPORT = CodexTransport()
+RESERVATIONS = CodexReservations

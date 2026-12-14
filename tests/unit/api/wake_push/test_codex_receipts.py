@@ -9,10 +9,12 @@ from uuid import UUID, uuid4
 import psutil
 
 from aiteam.api import codex_windows
+from aiteam.api.routes import channels
 from aiteam.api.wake_push import template
 from aiteam.api.wake_push.transport import TransportResult
 from aiteam.clock import utc_now
-from aiteam.types import HarnessId, WakeStage
+from aiteam.storage.wake_push import WakePushStore
+from aiteam.types import HarnessId, WakeDelivery, WakeStage
 
 from ..identity.world import cc_session, codex_thread
 
@@ -29,6 +31,23 @@ async def _confirm(wake, thread, marker, event="UserPromptSubmit"):
         "host": "codex", "event": event, "session_id": thread, "cwd": str(wake.root), "codex_wake_id": marker,
     })
     assert result.status_code == 200
+
+
+async def _legacy_body_message(wake, thread, mentions, *, channel="team:wake", queue_item_id=None):
+    """Persist a body delivery produced before the pointer transport was introduced."""
+    message = await wake.repo.create_channel_message(
+        channel, "peer", "fixture text", mentions=mentions, project_id=wake.project_id,
+    )
+    wake_id = str(uuid4())
+    store = WakePushStore(wake.db_url)
+    for name in mentions:
+        assert await store.record(WakeDelivery(
+            message_id=message.id, message_source="channel", project_id=wake.project_id,
+            channel=channel, mention=name, target_harness=HarnessId.CODEX, target_session_id=thread,
+            stage=WakeStage.WRITTEN, body_sent=True, codex_wake_id=wake_id, queue_item_id=queue_item_id,
+            decided_at=message.created_at, reserved_at=message.created_at, transport_at=message.created_at,
+        ))
+    return message, wake_id
 
 
 async def test_manual_input_and_read_do_not_confirm_a_queued_wake(wake):
@@ -57,11 +76,8 @@ async def test_only_the_tagged_input_confirms_its_own_delivery(wake):
     # then the first one remains pending and blocks the read cursor.
     thread = codex_thread("99fb")
     name = await wake.codex_session(thread)
-    for _ in range(2):
-        await wake.send([name], channel="team:wake")
-        await wake.settled()
-    first, second = [await _marker(delivery) for delivery in wake.transports[HarnessId.CODEX].delivered]
-    assert first != second
+    _, first = await _legacy_body_message(wake, thread, [name])
+    _, second = await _legacy_body_message(wake, thread, [name])
     await _confirm(wake, codex_thread("fffa"), first)
     await _confirm(wake, thread, first, "Stop")
     await _confirm(wake, thread, second)
@@ -87,16 +103,11 @@ async def test_channel_ack_retires_only_the_read_prefix_of_the_target_backlog(wa
     # its slot before pagination, without clearing a later or different-channel message.
     thread = codex_thread("99f9")
     name = await wake.codex_session(thread)
-    transport = wake.transports[HarnessId.CODEX]
     item_id = str(uuid4())
-    transport.result = TransportResult(WakeStage.WRITTEN, queue_item_id=item_id)
-    messages = []
-    for channel in ("team:wake", "team:wake", "team:other"):
-        response = await wake.send([f"@{name}", "leader-codex"], channel=channel)
-        assert response.status_code == 201, response.text
-        messages.append(response.json()["data"])
-        await wake.settled()
-    first, second, other = messages
+    mentions = [name, "leader-codex"]
+    first, marker = await _legacy_body_message(wake, thread, mentions, queue_item_id=item_id)
+    second, _ = await _legacy_body_message(wake, thread, mentions)
+    other, _ = await _legacy_body_message(wake, thread, mentions, channel="team:other")
     at = utc_now() + timedelta(minutes=11)
     monkeypatch.setattr("aiteam.api.session_presence.utc_now", lambda: at)
     monkeypatch.setattr("aiteam.api.routes.channel_wake.utc_now", lambda: at)
@@ -104,36 +115,36 @@ async def test_channel_ack_retires_only_the_read_prefix_of_the_target_backlog(wa
     await wake.read_as("codex", thread)
     foreign = await wake.repo.create_project(name="other", root_path=str(wake.tmp_path / "other"))
     for channel, reader, project_id, last_read_at in (
-        ("team:wake", name, foreign.id, first["created_at"]),
-        ("team:wake", "peer", wake.project_id, first["created_at"]),
+        ("team:wake", name, foreign.id, first.created_at.isoformat()),
+        ("team:wake", "peer", wake.project_id, first.created_at.isoformat()),
         ("team:wake", name, wake.project_id, (at - timedelta(days=1)).isoformat()),
     ):
         await wake.read_as("codex", thread, channel, tool="channel_read_ack",
                            reader=reader, project_id=project_id, last_read_at=last_read_at)
     backlog = await _inventory(wake, session_id=thread, limit=1)
     assert (backlog["total"], backlog["truncated"]) == (3, True)
-    assert [(row["message_id"], row["state"]) for row in backlog["items"]] == [(first["id"], "overdue")]
+    assert [(row["message_id"], row["state"]) for row in backlog["items"]] == [(first.id, "overdue")]
 
-    await wake.read_as("codex", thread, tool="channel_read_ack", reader=name, last_read_at=first["created_at"])
+    await wake.read_as("codex", thread, tool="channel_read_ack", reader=name, last_read_at=first.created_at.isoformat())
     await wake.restart()
     for params in ({}, {"session_id": thread}):
         backlog = await _inventory(wake, limit=1, **params)
         assert (backlog["total"], backlog["truncated"]) == (2, True)
-        assert [row["message_id"] for row in backlog["items"]] == [second["id"]]
+        assert [row["message_id"] for row in backlog["items"]] == [second.id]
     page = await _inventory(wake, session_id=thread, limit=1, wake_offset=1)
     assert (page["total"], page["truncated"]) == (2, False)
-    assert [row["message_id"] for row in page["items"]] == [other["id"]]
-    [read] = (await _inventory(wake, message_id=first["id"]))["items"]
+    assert [row["message_id"] for row in page["items"]] == [other.id]
+    [read] = (await _inventory(wake, message_id=first.id))["items"]
     assert (read["state"], read["queue_item_id"], read["turn_at"]) == ("channel_acknowledged", item_id, None)
     assert read["queued_at"]
-    rows = (await wake.get("/api/channels/wake-deliveries", message_id=first["id"]))["rows"]
+    rows = (await wake.get("/api/channels/wake-deliveries", message_id=first.id))["rows"]
     assert {(row["stage"], row["turn_at"], row["codex_wake"]["state"]) for row in rows} == {
         ("written", None, "channel_acknowledged"),
     }
     assert len(rows) == 2
 
-    await _confirm(wake, thread, await _marker(transport.delivered[0]))
-    [confirmed] = (await _inventory(wake, message_id=first["id"]))["items"]
+    await _confirm(wake, thread, marker)
+    [confirmed] = (await _inventory(wake, message_id=first.id))["items"]
     assert confirmed["state"] == "turn_started" and confirmed["turn_at"]
 
 
@@ -145,7 +156,10 @@ async def test_sender_and_roster_distinguish_pending_from_overdue(wake, monkeypa
     transport = wake.transports[HarnessId.CODEX]
     item_id = str(uuid4())
     transport.result = TransportResult(WakeStage.WRITTEN, queue_item_id=item_id)
-    response = (await wake.send([name, "leader-codex"], channel="team:wake")).json()
+    # This case needs the inline response. Test its real deadline separately below.
+    with monkeypatch.context() as inline:
+        inline.setattr(channels, "_WAKE_RECEIPT_SECONDS", 3.0)
+        response = (await wake.send([name, "leader-codex"], channel="team:wake")).json()
     message = response["data"]["id"]
     assert response["wake_lookup"] == {"message_id": message, "project_id": wake.project_id}
     assert response["codex_wakes"]["items"][0]["state"] in {"submitting", "queued"}
@@ -182,6 +196,31 @@ async def test_sender_and_roster_distinguish_pending_from_overdue(wake, monkeypa
     [seen] = (await _inventory(wake, message_id=message))["items"]
     assert seen["state"] == "turn_started" and seen["turn_at"]
     assert all(row["stage"] == "delivered" for row in wake.rows())
+
+
+async def test_expired_inline_receipt_still_resolves_by_message_id(wake, monkeypatch):
+    # Given a slow receipt query, the real send budget can expire after storage.
+    name = await wake.codex_session(codex_thread("99af"))
+    item_id = str(uuid4())
+    transport = wake.transports[HarnessId.CODEX]
+    transport.result = TransportResult(WakeStage.WRITTEN, queue_item_id=item_id)
+
+    async def blocked(*args, **kwargs):
+        await asyncio.Event().wait()
+
+    with monkeypatch.context() as slow:
+        slow.setattr(channels.receipts, "inventory", blocked)
+        async with asyncio.timeout(5):
+            result = (await wake.send([name])).json()
+    assert result["codex_wakes"] is None
+    assert result["wake_lookup"] == {"message_id": result["data"]["id"], "project_id": wake.project_id}
+
+    # When the caller follows the lookup, the original job has still run exactly once.
+    await wake.settled()
+    page = await wake.get("/api/channels/identities", **result["wake_lookup"])
+    [pending] = page["codex_wakes"]["items"]
+    assert (pending["state"], pending["queue_item_id"]) == ("queued", item_id)
+    assert len(transport.delivered) == 1
 
 
 async def test_channel_ack_after_interrupted_submission_leaves_other_target_pending(wake, monkeypatch):
@@ -230,7 +269,8 @@ async def test_prompt_before_cli_exit_cannot_be_lost_or_overwritten(wake, monkey
     await wake.settled()
     [row] = (await _inventory(wake, message_id=sent["data"]["id"]))["items"]
     assert (row["state"], row["queue_item_id"]) == ("turn_started", item)
-    assert await wake.repo.get_channel_cursor(name, "team:wake", wake.project_id)
+    assert await wake.repo.get_channel_cursor(name, "team:wake", wake.project_id) is None
+    assert (await wake.repo.count_channel_unread(name, wake.project_id))[0][0]["count"] == 1
 
 
 async def test_mcp_sender_can_recheck_one_submission_after_an_api_restart(wake, monkeypatch):
@@ -256,36 +296,33 @@ async def test_mcp_sender_can_recheck_one_submission_after_an_api_restart(wake, 
     async def call(name, arguments):
         return (await mcp.call_tool(name, arguments)).structured_content
 
-    # Both messages have the same text and recipient. One must not mask the other.
+    # The same text and recipient can get a new submission once the previous wake is confirmed.
     inputs = {"channel": "team:wake", "message": "private fixture", "mentions": [name]}
     sent = await call("channel_send", inputs)
     await wake.settled()
+    await _confirm(wake, thread, await _marker(wake.transports[HarnessId.CODEX].delivered[0]))
     other = await call("channel_send", inputs)
     await wake.settled()
     await wake.restart()
-    first = (await call("channel_who", {"session_id": thread, "limit": 1}))["data"]["codex_wakes"]
-    assert first["truncated"] and first["total"] == 2
-    assert first["items"][0]["message_id"] == sent["data"]["id"]
-    second = (await call("channel_who", {"include_wakes": True, "wake_offset": 1}))["data"]["codex_wakes"]
+    second = (await call("channel_who", {"session_id": thread, "limit": 1}))["data"]["codex_wakes"]
+    assert second["total"] == 1
     assert second["items"][0]["message_id"] == other["data"]["id"]
-    assert "private fixture" not in str(first) + str(second)
-    await _confirm(wake, thread, await _marker(wake.transports[HarnessId.CODEX].delivered[0]))
     confirmed = (await call("channel_who", sent["wake_lookup"]))["data"]["codex_wakes"]
     assert confirmed["items"][0]["state"] == "turn_started"
-    assert (await _inventory(wake))["total"] == 1
+    assert "private fixture" not in str(confirmed) + str(second)
     foreign = await wake.repo.create_project(name="other", root_path=str(wake.tmp_path / "elsewhere"))
     query = {**sent["wake_lookup"], "project_id": foreign.id}
     assert (await call("channel_who", query))["data"]["codex_wakes"]["items"] == []
 
 
 async def test_unknown_turn_state_does_not_imply_five_idle_misses(wake, monkeypatch):
-    thread = codex_thread("99ff")
-    name = await wake.codex_session(thread)
-    for _ in range(5):
+    for index in range(5):
+        thread = codex_thread(f"99f{index}")
+        name = await wake.codex_session(thread)
         await wake.send([name], channel="team:wake")
         await wake.settled()
-    await wake.prompt(thread, "codex")
-    await wake.read_as("codex", thread)
+        await wake.prompt(thread, "codex")
+        await wake.read_as("codex", thread)
     at = utc_now() + timedelta(minutes=11)
     monkeypatch.setattr("aiteam.api.routes.settings.utc_now", lambda: at)
     report = (await wake.client.get("/api/settings/wake-push")).json()
@@ -326,6 +363,8 @@ async def test_summary_needs_its_sender_and_positive_evidence_before_hiding_a_cl
     await wake.cc_session(bob)
     for sender in (alice, bob, bob):
         await wake.send_as("cc", sender, [name, "leader-codex"], sender="common-name")
+    other_name = await wake.codex_session(codex_thread("bbde"))
+    await wake.send_as("cc", bob, [other_name], sender="common-name")
 
     async def who(sender):
         headers = {"X-CC-Session-Id": sender} if sender else {}
@@ -348,4 +387,4 @@ async def test_summary_needs_its_sender_and_positive_evidence_before_hiding_a_cl
     assert (await _inventory(wake))["total"] == 0
     # A partial scan cannot establish that the window has really gone away.
     monkeypatch.setattr(codex_windows, "discover", lambda **_: codex_windows.WindowSnapshot({}, False))
-    assert (await _inventory(wake))["total"] == 3
+    assert (await _inventory(wake))["total"] == 2

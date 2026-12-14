@@ -61,6 +61,7 @@ docs/*
 !docs/wake-layer-relocation-design.md
 # 唤醒层修订 v3.2：本机信道点名的原生效果（正文直投、送达即已读、Codex 在场、减法清单），wake-layer-relocation-design.md 文首指向它
 !docs/wake-native-local-design.md
+!docs/codex-wake-transport.md
 !docs/codex-tmux-windows.md
 !docs/codex-window-roster.md
 # 数据目录与宿主配置目录的路径模型（解析器、创建权、data_dir_* 通知、I30 机检）的规格来源，代码与机检注释指回它

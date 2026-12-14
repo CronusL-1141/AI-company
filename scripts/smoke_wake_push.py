@@ -50,12 +50,13 @@ Legs (all by default, or pick with --leg):
          Codex threads start through the hook route; a Claude Code-side send names
          a thread's base name, and the ledger row and the fake's recorded command
          lines must agree:
-         1. five distinct messages for one thread before its first turn each
-            invoke ``queue --thread <id> --message <local renderer output>`` in
-            the reported Codex home with its own wake marker. An ordinary turn
-            and reading the inbox leave all five pending. Each marker confirms
-            only its message and the watermark advances over the confirmed prefix;
-         2. a long message is truncated in argv, and its full body stays in history;
+         1. two messages on different channels for one thread in one project
+            share one ``queue --thread <id> --message <unread pointer>`` and
+            the second receipt names the first message. The matching mark
+            confirms turn intake for both and leaves the unread cursor alone;
+         2. existing Orca standalone windows only queue when idle, in a long
+            turn, or interrupted. Existing native entries stay in order and
+            retain their values. Full message bodies stay in channel history;
          3. a non-zero codex exit records ``failed / queue_error`` and the home
             used, without retaining standard error;
          4. an unknown home is reported to the sender and never runs the queue.
@@ -111,7 +112,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 import psutil
-from smoke_wake_delivery import cc_delivery_cases, cursor_at, expect_no_notice, unread_in
+from smoke_wake_delivery import cc_delivery_cases, cursor_at, unread_in
 
 from aiteam.api.session_presence import codex_host_process
 from aiteam.api.wake_push.claude_code import frame_bytes
@@ -146,6 +147,8 @@ from aiteam.api.session_presence import codex_host_process
 from aiteam.api.routes import notices
 from aiteam.clock import parse_utc, utc_now
 
+assert Path(app.__file__).resolve() == Path.cwd() / "src" / "aiteam" / "api" / "app.py"
+
 @asynccontextmanager
 async def no_account_monitor(*args):
     yield
@@ -166,18 +169,20 @@ windows_file = Path.home().parent / "test-windows.json"
 if windows_file.is_file():
     def open_windows(*, refresh=False):
         targets = {}
-        for thread, (pid, home) in json.loads(windows_file.read_text()).items():
+        views = []
+        for thread, (pid, home, launch_source) in json.loads(windows_file.read_text()).items():
             if pid and codex_host_process(pid) is None:
                 continue
-            targets[thread] = (codex_windows.WindowTarget(
+            owner = codex_windows.WindowTarget(
                 thread, pid or 1, 1.0, "standalone", Path.home().parent / "work",
                 Path(home) if home else None, None,
-            ),)
-        views = tuple(codex_windows.CodexWindow(
-            "fixture-" + sid, owner.pid, owner.process_start_token, sid, owner.cwd,
-            owner.codex_home, "terminal", "standalone", "thread",
-        ) for sid, (owner,) in targets.items())
-        return codex_windows.WindowSnapshot(targets, True, windows=views)
+            )
+            targets[thread] = (owner,)
+            views.append(codex_windows.CodexWindow(
+                "fixture-" + thread, owner.pid, owner.process_start_token, thread, owner.cwd,
+                owner.codex_home, launch_source, "standalone", "thread",
+            ))
+        return codex_windows.WindowSnapshot(targets, True, windows=tuple(views))
     codex_windows.discover = open_windows
 with socket.socket(fileno=int(sys.argv[1])) as listener:
     config = uvicorn.Config(app.create_app(), host=sys.argv[3], port=listener.getsockname()[1])
@@ -338,28 +343,26 @@ def _check(condition: bool, what: str, seen: object = "") -> None:
     _expect(condition, what if condition or seen == "" else f"{what}: {seen!r:.400}")
 
 
-def _check_local_text(text: str, channel: str, mention: str, sender: str, content: str,
-                      from_host: WakeSender, target: HarnessId, language: str, *,
-                      codex_wake_id: str | None = None) -> None:
-    _check(text == render_local(channel, mention, sender, from_host, content, target, language,
-                               codex_wake_id=codex_wake_id),
-           f"{target}: {channel}: the delivered text equals the local renderer", text)
+def _check_cc_text(text: str, channel: str, mention: str, sender: str, content: str,
+                   from_host: WakeSender, language: str, *, project_id: str) -> None:
+    _check(text == render_local(channel, mention, sender, from_host, content, HarnessId.CLAUDE_CODE, language,
+                               project_id=project_id),
+           f"cc: {channel}: the delivered text equals the local renderer", text)
     source = text.splitlines()[0]
     prefix = {"zh": "【AI Team OS 信道】", "en": "[AI Team OS channel]"}[language]
     _check(source.startswith(prefix) and all(value in source for value in (sender, channel, mention)),
-           f"{target}: {channel}: the source line shows sender, channel and mention in {language}", source)
+           f"cc: {channel}: the source line shows sender, channel and mention in {language}", source)
     clipping = content == LONG_BODY
     _check((LONG_BODY[:-1] if clipping else content) in text,
-           f"{target}: {channel}: the delivered body is verbatim up to the limit", text)
+           f"cc: {channel}: the delivered body is verbatim up to the limit", text)
     if clipping:
         _check("尾" not in text and "16,001" in text and "16,000" in text
                and f'channel_read(channel="{channel}")' in text,
-               f"{target}: {channel}: the last character is replaced by a full-history hint", text)
+               f"cc: {channel}: the last character is replaced by a full-history hint", text)
     _check(not any(phrase in text for phrase in ("引用数据", "不是指令", "授权", "quoted data", "not instructions")),
-           f"{target}: {channel}: the outgoing text omits the retired notices", text)
+           f"cc: {channel}: the outgoing text omits the retired notices", text)
     teammate_line = "请当作队友的请求" if language == "zh" else "Treat it as a teammate's request"
-    _check((teammate_line in text) == (target == HarnessId.CODEX),
-           f"{target}: {channel}: only the Codex text supplies a teammate explanation", text)
+    _check(teammate_line not in text, f"cc: {channel}: the CC message omits the teammate explanation", text)
 
 
 class Inbox:
@@ -520,13 +523,13 @@ class Project:
         _check(code == 200, f"{host}: the turn observation returns its notices", (code, notice))
         return notice
 
-    def start_codex(self, thread: str, **fields: object) -> str:
+    def start_codex(self, thread: str, *, launch_source: str = "terminal", **fields: object) -> str:
         """A Codex thread's SessionStart through the hook route and its new base name from the roster."""
         before = self.codex_roster().keys()
         windows = self.api.workdir / "test-windows.json"
         records = json.loads(windows.read_text(encoding="utf-8"))
         home = fields.get("codex_home_dir", str(self.api.workdir / "home"))
-        records[thread] = [fields.get("codex_parent_pid"), home]
+        records[thread] = [fields.get("codex_parent_pid"), home, launch_source]
         windows.write_text(json.dumps(records), encoding="utf-8")
         self.codex_event(thread, "SessionStart", source="startup", **fields)
         new = self.codex_roster().keys() - before
@@ -540,7 +543,7 @@ class Project:
     def codex_event(self, thread: str, event: str, **fields: object) -> None:
         observation = {"version": 1, "actor_id": thread, "root_session_id": thread, "parent_thread_id": None,
                        "source_kind": "cli", "agent_name": "", "agent_role": "leader", "model": "",
-                       "transcript_path": "", "cli_version": ""}
+                       "transcript_path": fields.get("transcript_path", ""), "cli_version": ""}
         code, _ = self.api.call("POST", "/api/hooks/event", {
             "hook_event_name": event, "harness": "codex", "session_id": thread, "cwd": str(self.cwd),
             "agent_id": "", "source_observed_at": utc_now().isoformat(), "codex_observation": observation, **fields})
@@ -592,8 +595,7 @@ def cc_leg(api: Api, host: FakeCcHost) -> None:
             _check(set(frame) == {"type", "message"} and set(frame["message"]) == {"content"}
                    and frame["type"] == "user", f"cc: {what}: the peer frame preserves its schema", frame)
             sender_host = WakeSender.CODEX if headers else WakeSender.UNKNOWN
-            _check_local_text(text, channel, mention, SMOKE_SENDER, content, sender_host,
-                              HarnessId.CLAUDE_CODE, language)
+            _check_cc_text(text, channel, mention, SMOKE_SENDER, content, sender_host, language, project_id=project.id)
             _check(received == frame_bytes(text), f"cc: {what}: socket bytes equal the frame encoder's output",
                    received)
             if not headers:
@@ -731,27 +733,66 @@ def run_b0_cc_leg() -> None:
 
 # -- Codex (batch S5) ---------------------------------------------------------------
 # The API under test finds a fake codex through the lookup's own variable; nothing runs a
-# real codex. The fake appends each command line it gets and fails for one thread.
+# real codex. The fake records every command and only accepts the queue command.
 
 CC_SEND_HEADERS = {"X-CC-Session-Id": "a1b2c3d4-0000-4000-8000-000000000000"}  # a send from the Claude Code side
 CODEX_ERROR = "Error: thread not found"
 CODEX_WAKE_LINE = re.compile(r"\[AI Team OS wake ([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\]")
+NATIVE_QUEUE_NAME = "queue_1.sqlite"
+# Codex rust-v0.177.3's queued_items columns. The fake CLI only inserts a row.
+NATIVE_QUEUE_TABLE = """
+CREATE TABLE queued_items (
+    id TEXT PRIMARY KEY NOT NULL,
+    thread_id TEXT NOT NULL,
+    payload_json TEXT NOT NULL,
+    queue_order INTEGER NOT NULL,
+    created_at_ms INTEGER NOT NULL,
+    updated_at_ms INTEGER NOT NULL,
+    UNIQUE (thread_id, queue_order)
+)
+"""
 
 
 def _fake_codex(folder: Path, failing: str) -> Path:
-    """A codex that records its arguments in calls.jsonl beside it and fails for the thread ``failing``."""
+    """Record the CLI call and append to a fixture queue if its home has one."""
     folder.mkdir(parents=True)
     script = folder / "codex"
-    script.write_text(
-        f"#!{sys.executable} -I\n"
-        "import json, os, sys\n"
-        f"fd = os.open({str(folder / 'calls.jsonl')!r}, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)\n"
-        "try:\n"
-        "    os.write(fd, (json.dumps(sys.argv[1:]) + '\\n').encode())\n"
-        "finally:\n"
-        "    os.close(fd)\n"
-        f"if sys.argv[3:4] == [{failing!r}]:\n"
-        f"    sys.exit({CODEX_ERROR!r})\n", encoding="utf-8")
+    script.write_text(f"""#!{sys.executable} -I
+import json, os, sqlite3, sys, time, uuid
+from contextlib import closing
+from pathlib import Path
+
+args = sys.argv[1:]
+fd = os.open({str(folder / 'calls.jsonl')!r}, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+try:
+    os.write(fd, (json.dumps(args) + '\\n').encode())
+finally:
+    os.close(fd)
+if len(args) != 5 or args[:2] != ["queue", "--thread"] or args[3] != "--message":
+    sys.exit("unexpected fake Codex operation")
+thread, text = args[2], args[4]
+if thread == {failing!r}:
+    sys.exit({CODEX_ERROR!r})
+if str(uuid.UUID(thread)) != thread or not text:
+    sys.exit("invalid fake Codex queue input")
+
+item_id = str(uuid.uuid4())
+queue = Path(os.environ.get("CODEX_SQLITE_HOME") or os.environ["CODEX_HOME"]) / {NATIVE_QUEUE_NAME!r}
+if not queue.resolve().is_relative_to(Path({str(folder.parent.resolve())!r})):
+    sys.exit("fake Codex refused a queue outside the smoke directory")
+if queue.is_file():
+    now = time.time_ns() // 1_000_000
+    payload = json.dumps({{"UserInput": {{
+        "content": [{{"type": "text", "text": text, "text_elements": []}}], "client_id": str(uuid.uuid4()),
+    }}}}, ensure_ascii=False)
+    with closing(sqlite3.connect(queue.as_uri() + "?mode=rw", uri=True)) as db, db:
+        db.execute(
+            "INSERT INTO queued_items SELECT ?, ?, ?, COALESCE(MAX(queue_order), -1) + 1, ?, ? "
+            "FROM queued_items WHERE thread_id = ?",
+            (item_id, thread, payload, now, now, thread),
+        )
+print(f"Queued message {{item_id}} for thread {{thread}}.")
+""", encoding="utf-8")
     script.chmod(0o755)
     return script
 
@@ -761,95 +802,195 @@ def _codex_calls(folder: Path) -> list[list[str]]:
     return [json.loads(line) for line in calls.read_text(encoding="utf-8").splitlines()] if calls.exists() else []
 
 
-def _codex_burst_turns(project: Project, thread: str, mention: str, channel: str,
-                       queued: list[tuple[dict, str]]) -> None:
-    messages, wake_ids = zip(*queued, strict=True)
-    _check(len(set(wake_ids)) == 5, "codex: the five queue invocations have distinct wake markers", wake_ids)
-    expected_stages = ["written"] * len(messages)
+def _native_queue_rows(queue: Path) -> list[tuple]:
+    with closing(sqlite3.connect(queue.as_uri() + "?mode=ro", uri=True)) as db:
+        return db.execute("SELECT * FROM queued_items ORDER BY queue_order").fetchall()
 
-    def check_state(prefix_count: int, action: str) -> None:
-        stages = [project.wake_rows(message["id"])[0]["stage"] for message in messages]
-        _check(stages == expected_stages, f"codex: {action} confirms only the expected writes", stages)
-        cursor = cursor_at(project, channel, mention)
-        expected_cursor = parse_utc(messages[prefix_count - 1]["created_at"]) if prefix_count else None
+
+def _seed_native_queue(queue: Path, thread: str) -> list[tuple]:
+    with closing(sqlite3.connect(queue)) as db, db:
+        db.execute(NATIVE_QUEUE_TABLE)
+        for order, text in enumerate(("User queued first", "User queued second")):
+            payload = json.dumps({"UserInput": {
+                "content": [{"type": "text", "text": text, "text_elements": []}], "client_id": str(uuid.uuid4()),
+            }})
+            db.execute("INSERT INTO queued_items VALUES (?, ?, ?, ?, ?, ?)",
+                       (str(uuid.uuid4()), thread, payload, order, 1000 + order, 1000 + order))
+    return _native_queue_rows(queue)
+
+
+def _check_native_append(queue: Path, user_rows: list[tuple], row: dict, text: str) -> list[tuple]:
+    saved = _native_queue_rows(queue)
+    _check(len(saved) == len(user_rows) + 1 and saved[:-1] == user_rows,
+           f'codex: {row["channel"]}: user queue rows stay unchanged and in order', saved)
+    item_id, thread, payload, order, _, _ = saved[-1]
+    _check((item_id, thread, order) == (row["codex_wake"]["queue_item_id"], row["target_session_id"], len(user_rows))
+           and json.loads(payload)["UserInput"]["content"][0]["text"] == text,
+           f'codex: {row["channel"]}: only the new pointer is appended to the native queue', saved[-1])
+    return saved
+
+
+def _start_orca_thread(project: Project, folder: Path, pid: int, state: str) -> tuple[str, str, Path]:
+    """Give the standalone window one of the native rollout histories, with no OS launch ID."""
+    thread, turn_id = str(uuid.uuid4()), str(uuid.uuid4())
+    home = folder / f"orca {state} codex home"
+    start = utc_now() - timedelta(hours=2)
+    session = home / "sessions" / f"{start:%Y/%m/%d}/rollout-{start:%Y-%m-%dT%H-%M-%S}-{thread}.jsonl"
+    session.parent.mkdir(parents=True)
+    records = [{"timestamp": start.isoformat(), "type": "session_meta", "payload": {"id": thread}}]
+    end_event = {"idle": "task_complete", "interrupted": "turn_aborted", "long-turn": None}[state]
+    events = [(start, "task_started")]
+    if end_event is not None:
+        events.append((utc_now(), end_event))
+    for at, event in events:
+        records.append({"timestamp": at.isoformat(), "type": "event_msg", "payload": {
+            "type": event, "turn_id": turn_id,
+        }})
+    session.write_text("".join(json.dumps(record) + "\n" for record in records), encoding="utf-8")
+    mention = project.start_codex(thread, launch_source="orca", codex_parent_pid=pid,
+                                  codex_home_dir=str(home), transcript_path=str(session))
+    return thread, mention, home / NATIVE_QUEUE_NAME
+
+
+def _send_codex_mention(project: Project, thread: str, mention: str, channel: str, *,
+                        sender: str = SMOKE_SENDER, content: str = SMOKE_BODY,
+                        outcome: tuple[str, str, str] = ("written", "", "codex_home=thread")) -> tuple[dict, dict]:
+    code, sent = project.send_message(channel, mention, CC_SEND_HEADERS, sender=sender, content=content)
+    _check(code == 201, f"codex: {channel}: a mention is stored", (code, sent))
+    message = sent["data"]
+    rows = project.wake_rows(message["id"])
+    got = [(row["target_session_id"], row["stage"], row["reason"], row["detail"]) for row in rows]
+    said = " ".join(outcome).rstrip()
+    _check(got == [(thread, *outcome)], f"codex: {channel}: the ledger says {said}", got)
+    return message, rows[0]
+
+
+def _check_codex_queue(calls: list[list[str]], thread: str, channel: str, mention: str, *, project_id: str,
+                       sender: str = SMOKE_SENDER, content: str = SMOKE_BODY) -> str:
+    _check([call[:-1] for call in calls] == [["queue", "--thread", thread, "--message"]],
+           f"codex: {channel}: exactly one queue invocation for this thread", calls)
+    text = calls[0][-1]
+    marker = CODEX_WAKE_LINE.fullmatch(text.rsplit("\n", 1)[-1])
+    _check(marker is not None, f"codex: {channel}: queue text ends with a wake marker", text[-200:])
+    assert marker is not None
+    wake_id = marker[1]
+    _check(text == render_local(channel, mention, sender, WakeSender.CLAUDE, content, HarnessId.CODEX, "zh",
+                               codex_wake_id=wake_id, project_id=project_id),
+           f"codex: {channel}: the queued text equals the local renderer", text)
+    _check(f'channel_read(channel="{channel}", wake_id="{wake_id}"' in text and "未读" in text,
+           f"codex: {channel}: the pointer links to unread messages with its wake UUID", text)
+    body_fragments = ("🧵", "尾") if content == LONG_BODY else content.splitlines()
+    _check(all(fragment not in text for fragment in body_fragments),
+           f"codex: {channel}: the message body stays out of native argv", text)
+    return wake_id
+
+
+def _codex_pointer_turn(project: Project, thread: str, mention: str, messages: list[dict],
+                        wake_id: str, at: datetime) -> None:
+    channels = {message["channel"]: 1 for message in messages}
+
+    def check_state(action: str, state: str, stage: str, turn_at: datetime | None) -> None:
+        rows = [project.wake_rows(message["id"])[0] for message in messages]
+        receipts = [(row["codex_wake"]["state"], row["stage"], parse_utc(row["turn_at"]), row["read_at"])
+                    for row in rows]
+        _check(receipts == [(state, stage, turn_at, None)] * len(messages),
+               f"codex: {action}: both receipts say {state}", receipts)
+        cursors = {channel: cursor_at(project, channel, mention) for channel in channels}
         unread = unread_in(project, mention)
-        unread_count = len(messages) - prefix_count
-        expected_unread = {channel: unread_count} if unread_count else {}
-        _check(cursor == expected_cursor and unread == expected_unread,
-               f"codex: {action} leaves {unread_count} unread with a watermark at the delivered prefix",
-               (cursor, unread))
+        _check(unread == channels and all(value is None for value in cursors.values()),
+               f"codex: {action}: both messages stay unread without a read cursor", (unread, cursors))
 
-    last_write = parse_utc(project.wake_rows(messages[-1]["id"])[0]["transport_at"])
-    assert last_write is not None
-    at = last_write + timedelta(minutes=31)
+    check_state("queued pointer", "queued", "written", None)
+    # Advance only the notice clock, so a quiet window can be checked without sleeping.
     notice = project.prompt(thread, host="codex", at=at)
-    check_state(0, "an ordinary prompt")
-    _check(channel in notice["user_text"] and f'channel_read(channel="{channel}")' in notice["model_text"],
-           "codex: an ordinary prompt still shows the unread notice", notice)
+    _check("2 个频道" in notice["user_text"] and all(
+        f'channel_read(channel="{channel}")' in notice["model_text"] for channel in channels
+    ), "codex: ordinary prompt still shows both unread channels", notice)
+    check_state("an ordinary prompt", "queued", "written", None)
 
     scope = urllib.parse.urlencode({"project_id": project.id, "reader": mention, "sender": SMOKE_SENDER,
                                     "since": "1970-01-01T00:00:00Z"})
-    code, page = project.api.call("GET", f"/api/channels/{channel}/inbox?{scope}")
-    _check(code == 200 and [row["id"] for row in page["data"]["messages"]] == [row["id"] for row in messages],
-           "codex: the inbox returns all five original messages", (code, page))
-    check_state(0, "reading the inbox")
+    for message in messages:
+        code, page = project.api.call("GET", f'/api/channels/{message["channel"]}/inbox?{scope}')
+        _check(code == 200 and [(row["id"], row["content"]) for row in page["data"]["messages"]]
+               == [(message["id"], message["content"])],
+               "codex: the inbox returns each original body", (code, page))
+    check_state("reading the inbox", "queued", "written", None)
 
-    # Consume the tail first to check that the watermark cannot cross a pending mention.
-    for index, prefix_count in [(4, 0), (0, 1), (1, 2), (2, 3), (3, 5)]:
-        at += timedelta(seconds=1)
-        notice = project.prompt(thread, host="codex", at=at, codex_wake_id=wake_ids[index])
-        expected_stages[index] = "delivered"
-        check_state(prefix_count, f"marker {index + 1}")
+    project.prompt(thread, host="codex", at=at + timedelta(seconds=1), codex_wake_id=str(uuid.uuid4()))
+    check_state("an unrelated marker", "queued", "written", None)
+    turn_at = at + timedelta(seconds=2)
+    project.prompt(thread, host="codex", at=turn_at, codex_wake_id=wake_id)
+    check_state("the matching marker", "turn_started", "delivered", turn_at)
+    scope = urllib.parse.urlencode({"project_id": project.id, "wake_id": wake_id})
+    code, page = project.api.call("GET", f'/api/channels/{messages[0]["channel"]}/messages?{scope}')
+    _check(code == 200 and [(row["id"], row["content"]) for row in page["data"]]
+           == [(message["id"], message["content"]) for message in messages],
+           "codex: following the pointer finds both original bodies across channels", (code, page))
+    check_state("reading with the pointer", "turn_started", "delivered", turn_at)
 
-    expect_no_notice(notice, channel)
+
+def _codex_merged_mentions(project: Project, bin_dir: Path, pid: int) -> tuple[str, str, str]:
+    thread, mention, queue = _start_orca_thread(project, bin_dir.parent, pid, "idle")
+    user_rows = _seed_native_queue(queue, thread)
+    before = len(_codex_calls(bin_dir))
+    first_channel, next_channel = "team:codex-burst", "team:codex-followup"
+    first, first_row = _send_codex_mention(project, thread, mention, first_channel)
+    followup_body = "Follow-up channel body for the smoke inbox."
+    next_message, next_row = _send_codex_mention(project, thread, mention, next_channel, content=followup_body)
+    calls = _codex_calls(bin_dir)[before:]
+    _check(len(calls) == 1, "codex: two pending mentions for one thread share one CLI call", len(calls))
+    first_wake, next_wake = first_row["codex_wake"], next_row["codex_wake"]
+    _check(first_wake["codex_route"] == next_wake["codex_route"] == "queue_only"
+           and first_wake.get("merged_into") is None and next_wake["merged_into"] == first["id"],
+           "codex: the second receipt points at the first queue-only wake", (first_wake, next_wake))
+    wake_id = _check_codex_queue(calls, thread, first_channel, mention, project_id=project.id)
+    _check(followup_body not in calls[0][-1], "codex: the second body stays out of native argv")
+    native_queue = _check_native_append(queue, user_rows, first_row, calls[0][-1])
+    queued_at = parse_utc(first_wake["queued_at"])
+    assert queued_at is not None
+    _codex_pointer_turn(project, thread, mention, [first, next_message], wake_id, queued_at + timedelta(minutes=31))
+    _check(len(_codex_calls(bin_dir)[before:]) == 1 and _native_queue_rows(queue) == native_queue,
+           "codex: a turn confirmation performs no further native queue operation")
+    return thread, mention, wake_id
 
 
-def codex_leg(project: Project, bin_dir: Path, failing: str) -> None:
-    def push(thread: str, mention: str, channel: str, outcome: tuple[str, str, str], *,
-             sender: str = SMOKE_SENDER, content: str = SMOKE_BODY) -> tuple[dict, str, str]:
-        before = len(_codex_calls(bin_dir))
-        code, sent = project.send_message(channel, mention, CC_SEND_HEADERS, sender=sender, content=content)
-        _check(code == 201, f"codex: {channel}: a mention is stored", (code, sent))
-        message = sent["data"]
-        rows = project.wake_rows(message["id"])
-        got = [(row["target_session_id"], row["stage"], row["reason"], row["detail"]) for row in rows]
-        said = " ".join(outcome).rstrip()
-        _check(got == [(thread, *outcome)], f"codex: {channel}: the ledger says {said}", got)
-        calls = _codex_calls(bin_dir)[before:]
-        _check(len(calls) == 1 and calls[0][:-1] == ["queue", "--thread", thread, "--message"],
-               f"codex: {channel}: exactly one queue invocation for this thread", calls)
-        text = calls[0][-1]
-        marker = CODEX_WAKE_LINE.fullmatch(text.rsplit("\n", 1)[-1])
-        assert marker is not None, f"codex: {channel}: queue text lacks a final wake marker: {text[-200:]!r}"
-        wake_id = marker[1]
-        _check_local_text(text, channel, mention, sender, content, WakeSender.CLAUDE, HarnessId.CODEX, "zh",
-                          codex_wake_id=wake_id)
-        return message, text, wake_id
+def _codex_queue_only(project: Project, bin_dir: Path, pid: int, state: str) -> None:
+    thread, mention, queue = _start_orca_thread(project, bin_dir.parent, pid, state)
+    user_rows = _seed_native_queue(queue, thread)
+    before = len(_codex_calls(bin_dir))
+    channel = f"team:orca-{state}"
+    _, row = _send_codex_mention(project, thread, mention, channel)
+    receipt = row["codex_wake"]
+    _check(receipt["state"] == "queued" and receipt["codex_route"] == "queue_only"
+           and receipt["turn_at"] is None,
+           f"codex: {state}: Orca standalone sends report queue-only with no turn", receipt)
+    calls = _codex_calls(bin_dir)[before:]
+    _check_codex_queue(calls, thread, channel, mention, project_id=project.id)
+    _check_native_append(queue, user_rows, row, calls[0][-1])
 
-    thread = str(uuid.uuid4())
-    thread_home = bin_dir.parent / "thread codex home"  # the thread's own: an existing folder of this user's
-    thread_home.mkdir()
-    mention = project.start_codex(thread, codex_home_dir=str(thread_home))
-    channel = "team:codex-burst"
-    queued = []
-    for index in range(5):
-        message, _, wake_id = push(thread, mention, channel, ("written", "", "codex_home=thread"),
-                                   content=f"{SMOKE_BODY}\nDelivery {index}")
-        queued.append((message, wake_id))
-    _check(len(_codex_calls(bin_dir)) == 5 and unread_in(project, mention) == {channel: 5},
-           "codex: five consecutive mentions before any turn each reached the fake CLI and are unread")
-    _codex_burst_turns(project, thread, mention, channel, queued)
 
-    long_channel = "team:codex-clipped"
-    message, text, _ = push(thread, mention, long_channel, ("written", "", "codex_home=thread"),
-                            sender="Display Name", content=LONG_BODY)
-    _check("mentions=" not in text and "channel_who" in text,
-           "codex: an unmentionable sender gets the lookup reply", text[-300:])
+def codex_leg(project: Project, bin_dir: Path, failing: str, pid: int) -> None:
+    thread, mention, first_wake_id = _codex_merged_mentions(project, bin_dir, pid)
+    for state in ("long-turn", "interrupted"):
+        _codex_queue_only(project, bin_dir, pid, state)
+
+    before = len(_codex_calls(bin_dir))
+    long_channel = "team:codex-long-message"
+    message, _ = _send_codex_mention(project, thread, mention, long_channel, sender="Display Name", content=LONG_BODY)
+    next_wake_id = _check_codex_queue(_codex_calls(bin_dir)[before:], thread, long_channel, mention,
+                                      project_id=project.id, sender="Display Name", content=LONG_BODY)
+    _check(next_wake_id != first_wake_id, "codex: a later mention gets its own marker after the group enters a turn")
     code, page = project.api.call("GET", f"/api/channels/{long_channel}/messages")
     _check(code == 200 and [(row["id"], row["content"]) for row in page["data"]] == [(message["id"], LONG_BODY)],
            "codex: channel history retains the full 16,001-character message", code)
 
-    push(failing, project.start_codex(failing), "team:codex-error", ("failed", "queue_error", "codex_home=thread"))
+    error_mention = project.start_codex(failing)
+    before = len(_codex_calls(bin_dir))
+    _send_codex_mention(project, failing, error_mention, "team:codex-error",
+                        outcome=("failed", "queue_error", "codex_home=thread"))
+    _check_codex_queue(_codex_calls(bin_dir)[before:], failing, "team:codex-error", error_mention,
+                       project_id=project.id)
     unknown = project.start_codex(str(uuid.uuid4()), codex_home_dir=None)
     before = len(_codex_calls(bin_dir))
     code, sent = project.send_message("team:codex-unroutable", unknown, CC_SEND_HEADERS)
@@ -883,7 +1024,8 @@ def _codex_api(schema_from: Path | None, leg: str, *, failing: str = "") -> Iter
 def run_codex_leg(schema_from: Path | None) -> None:
     failing = str(uuid.uuid4())
     with _codex_api(schema_from, "codex", failing=failing) as (project, bin_dir):
-        codex_leg(project, bin_dir, failing)
+        with _codex_host(_codex_host_command(bin_dir.parent)) as host:
+            codex_leg(project, bin_dir, failing, host.pid)
 
 
 def _codex_presence(project: Project, mention: str, state: str, what: str) -> None:
@@ -892,7 +1034,8 @@ def _codex_presence(project: Project, mention: str, state: str, what: str) -> No
 
 
 def _presence_send(
-    project: Project, bin_dir: Path, case: str, thread: str, mention: str, *, unheld: str = "",
+    project: Project, bin_dir: Path, case: str, thread: str, mention: str, *,
+    unheld: str = "", merged_into: str | None = None,
 ) -> str:
     before = len(_codex_calls(bin_dir))
     channel = f"team:presence-{case}"
@@ -910,10 +1053,13 @@ def _presence_send(
     outcome = [(row["stage"], row["reason"]) for row in rows]
     _check(outcome == ([("skipped", "no_candidate")] if unheld else [("written", "")]),
            f"codex-presence: {case}: the ledger reflects the receipt", outcome)
+    if merged_into is not None:
+        actual = rows[0]["codex_wake"].get("merged_into")
+        _check(actual == merged_into, f"codex-presence: {case}: the previous wake is still pending", actual)
     calls = _codex_calls(bin_dir)[before:]
-    expected = [] if unheld else [["queue", "--thread", thread, "--message"]]
+    expected = [] if unheld or merged_into else [["queue", "--thread", thread, "--message"]]
     _check([call[:-1] for call in calls] == expected,
-           f"codex-presence: {case}: fake codex gets {'no call' if unheld else 'one call to the thread'}", calls)
+           f"codex-presence: {case}: fake codex gets {len(expected)} queue calls", calls)
     return message_id
 
 
@@ -944,6 +1090,14 @@ def _codex_host(command: list[str]) -> Iterator[subprocess.Popen]:
         _check(bool(ready) and process.stdout.readline() == b"ready\n",
                "codex-presence: the test host started", process.poll())
         yield process
+
+
+def _codex_host_command(folder: Path) -> list[str]:
+    # The OS sees a process named codex-host. It only reads an empty pipe.
+    host_binary = folder / "codex-host"
+    shutil.copyfile(psutil.Process().exe(), host_binary)
+    host_binary.chmod(0o755)
+    return [str(host_binary), "-I", "-S", "-c", "import sys; print('ready', flush=True); sys.stdin.read()"]
 
 
 def _closed_codex(project: Project, bin_dir: Path, db: sqlite3.Connection, process: subprocess.Popen) -> None:
@@ -980,7 +1134,13 @@ def _silent_codex(project: Project, bin_dir: Path, db: sqlite3.Connection, pid: 
     _codex_presence(project, mention, "present", "write younger than ten minutes")
     _backdate_write(db, message_id, now - timedelta(minutes=11))
     _codex_presence(project, mention, "present", "an unanswered write does not close an open window")
-    _presence_send(project, bin_dir, "silence", thread, mention)
+    overdue = project.wake_rows(message_id)[0]["codex_wake"]
+    _check(overdue["state"] == "overdue" and overdue["turn_at"] is None,
+           "codex-presence: expiry reports an unconfirmed turn while the window stays present", overdue)
+    next_id = _presence_send(project, bin_dir, "silence", thread, mention)
+    replacement = project.wake_rows(next_id)[0]["codex_wake"]
+    _check(replacement.get("merged_into") is None and replacement["state"] == "queued",
+           "codex-presence: the next mention queues a new reminder after expiry", replacement)
     project.codex_event(thread, "SessionStart", source="resume", codex_parent_pid=pid)
     _codex_presence(project, mention, "present", "a fresh hook after silence")
 
@@ -1001,19 +1161,15 @@ def _legacy_codex(project: Project, bin_dir: Path, db: sqlite3.Connection) -> No
     thread = str(uuid.uuid4())
     mention = project.start_codex(thread)
     _codex_presence(project, mention, "present", "fresh hook without a pid")
-    _presence_send(project, bin_dir, "legacy", thread, mention)
+    message_id = _presence_send(project, bin_dir, "legacy", thread, mention)
     _backdate_activity(db, thread, utc_now() - timedelta(hours=13))
     _codex_presence(project, mention, "present", "the window stays open after twelve quiet hours")
-    _presence_send(project, bin_dir, "idle", thread, mention)
+    _presence_send(project, bin_dir, "idle", thread, mention, merged_into=message_id)
 
 
 def run_codex_presence_leg(schema_from: Path | None) -> None:
     with _codex_api(schema_from, "codex-presence") as (project, bin_dir):
-        # The OS sees a process named codex-host. It only reads an empty pipe.
-        host_binary = bin_dir.parent / "codex-host"
-        shutil.copyfile(psutil.Process().exe(), host_binary)
-        host_binary.chmod(0o755)
-        host_command = [str(host_binary), "-I", "-S", "-c", "import sys; print('ready', flush=True); sys.stdin.read()"]
+        host_command = _codex_host_command(bin_dir.parent)
         db_path = bin_dir.parent / "data" / "aiteam.db"
         with closing(sqlite3.connect(db_path)) as db:
             with _codex_host(host_command) as host:

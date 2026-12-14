@@ -64,7 +64,9 @@ import json, os, sys
 from pathlib import Path
 if sys.argv[1:] == ['--help']:
     print({help_text!r})
+    print('--remote <URL>  unix://PATH')
 else:
+    assert 'app-server' not in sys.argv
     observation = [sys.argv[1:], os.getcwd(), os.environ['CODEX_HOME'], os.environ['AITEAM_LAUNCH_ID']]
     Path({str(observed)!r}).write_text(json.dumps(observation))
 """)
@@ -184,6 +186,147 @@ def record_processes(monkeypatch):
 
 def trace_rows(trace: Path):
     return [json.loads(line) for line in trace.read_text().splitlines()]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("place", ["manual", "terminal", "orca-bash", "orca-zsh"])
+@pytest.mark.parametrize("case", ["connected", "backend_failed", "tui_failed"])
+async def test_explicit_codex_window_owns_one_private_backend(
+    tmp_path, monkeypatch, place, case,
+):
+    # Given a Codex that supports Unix transport and an explicit OS launch
+    account = tmp_path / "selected account"
+    account.mkdir()
+    where = {"manual": "auto", "terminal": "terminal"}.get(place, "orca")
+    row, folder = make_launch(tmp_path, where=where, account_dir=str(account), model="test/model")
+    trace = tmp_path / "codex.jsonl"
+    socket_path = Path(f"/tmp/aiteam-codex-{os.getuid()}-{row.id}/s")
+    endpoint = f"unix://{socket_path}"
+    codex = executable(tmp_path / "codex", f"""\
+import json, os, signal, socket, stat, sys
+from pathlib import Path
+
+args = sys.argv[1:]
+wrapped = os.environ.get('ORCA_TEST_WRAPPER') == '1'
+assert wrapped == {where == 'orca'!r}
+identity = args[:1] == ['-c']
+if identity:
+    assert args[1] == "shell_environment_policy.set.ORCA_TEST='pane'"
+    args = args[2:]
+if args[:1] == ['--no-daemon'] and len(args) > 1:
+    if '--remote' in args:
+        sys.exit(2)
+    if 'app-server' in args or '--help' in args:
+        args = args[1:]
+if args == ['--help']:
+    print('  --no-daemon\\n  --remote <URL>  unix://PATH')
+    sys.exit(0)
+if args == ['app-server', '--help']:
+    print('  --listen <URL>  unix://PATH')
+    sys.exit(0)
+
+home = os.environ.get('CODEX_HOME')
+launch_id = os.environ.get('AITEAM_LAUNCH_ID')
+record = [args, os.getcwd(), home, launch_id, os.getpid()]
+with Path({str(trace)!r}).open('a') as log:
+    log.write(json.dumps(record) + '\\n')
+
+if args == ['app-server', '--listen', {endpoint!r}]:
+    assert identity == wrapped
+    if {case!r} == 'backend_failed':
+        sys.exit(74)
+    assert os.environ['CODEX_INTERNAL_APP_SERVER_REMOTE_CONTROL_DISABLED'] == '1'
+    path = Path({str(socket_path)!r})
+    assert path.parent.stat().st_uid == os.getuid()
+    assert stat.S_IMODE(path.parent.stat().st_mode) == 0o700
+    # Native Codex publishes the control socket through a short rendezvous symlink.
+    physical = path.with_name('physical')
+    def stop(*args):
+        raise SystemExit(0)
+    signal.signal(signal.SIGTERM, stop)
+    try:
+        with socket.socket(socket.AF_UNIX) as listener:
+            listener.bind(str(physical))
+            physical.chmod(0o600)
+            listener.listen()
+            path.symlink_to(physical)
+            with listener.accept()[0] as client:
+                client.sendall(launch_id.encode())
+            signal.pause()
+    finally:
+        path.unlink(missing_ok=True)
+        physical.unlink(missing_ok=True)
+    sys.exit(0)
+if '--remote' in args:
+    assert not identity
+    assert args[:4] == ['--remote', {endpoint!r}, '-C', {row.cwd!r}]
+    with socket.socket(socket.AF_UNIX) as client:
+        client.connect({str(socket_path)!r})
+        assert client.recv(100).decode() == launch_id
+    sys.exit(125 if {case!r} == 'tui_failed' else 0)
+""")
+    environment = {"HOME": str(tmp_path), "PATH": f"{tmp_path}:/usr/bin:/bin", "CODEX_HOME": "shell-account"}
+    if where == "orca":
+        configure_mac(monkeypatch, shell=place.removeprefix("orca-"))
+        project = Path(row.cwd)
+        orca, calls = make_orca(tmp_path, repos=[project], expected_repo=project)
+        install_standin(monkeypatch, orca=orca)
+    else:
+        opened = tmp_path / "opened"
+        opener = executable(tmp_path / "open", f"""\
+from pathlib import Path
+import sys
+assert sys.argv[1:4] == ['-a', 'Terminal', '-g']
+Path({str(opened)!r}).write_text(sys.argv[4])
+""")
+        configure_mac(monkeypatch, opener=opener, graphical=place == "terminal")
+        monkeypatch.setattr(windows, "_find_orca", lambda: None)
+        monkeypatch.setattr(windows.executables, "find_codex", lambda home: codex)
+
+    # When the command is actually run in its destination shell
+    result = await windows.open_window(row, folder, focus=False)
+    assert not trace.exists()
+    if where == "orca":
+        assert result.status == "opened"
+        # An older wrapper injects --no-daemon even for --remote, unless its isolate
+        # switch is set. It still owns binary resolution for all three call shapes.
+        wrapper = """set -m
+codex() {
+    if [ "${ORCA_CODEX_ISOLATE:-1}" != 0 ]; then
+        set -- -c "shell_environment_policy.set.ORCA_TEST='pane'" --no-daemon "$@"
+    fi
+    ORCA_TEST_WRAPPER=1 command codex "$@"
+}
+"""
+        command = wrapper + trace_rows(calls)[-1][0][7] + """
+aiteam_test_rc=$?
+[ "$CODEX_HOME" = shell-account ] || exit 99
+[ -z "${AITEAM_LAUNCH_ID:-}" ] || exit 99
+exit "$aiteam_test_rc"
+"""
+        assert len(trace_rows(calls)) == 3
+    elif place == "terminal":
+        assert result.status == "opened"
+        command = shlex.quote(opened.read_text())
+    else:
+        assert result.status == "manual"
+        command = result.detail["command"]
+    shell = ["/bin/bash", "--noprofile", "--norc"]
+    if place == "orca-zsh":
+        shell = ["/usr/bin/script", "-q", "/dev/null", "/bin/zsh", "-fi"]
+    completed = subprocess.run([*shell, "-c", command], cwd=row.cwd, env=environment,
+                               stdin=subprocess.DEVNULL, timeout=15)
+    assert completed.returncode == (125 if case == "tui_failed" else 0)
+
+    # Then the same account, cwd, prompt and first-turn marker cross both processes
+    # and the private endpoint disappears when the window's TUI invocation ends.
+    backend, tui = trace_rows(trace)
+    assert backend[:4] == [["app-server", "--listen", endpoint], row.cwd, str(account), row.id]
+    flags = ["--no-daemon"] if case == "backend_failed" else ["--remote", endpoint, "-C", row.cwd]
+    assert tui[:4] == [[*flags, "-m", row.model, row.prompt], row.cwd, str(account), row.id]
+    assert not socket_path.parent.exists()
+    with pytest.raises(ProcessLookupError):
+        os.kill(backend[-1], 0)
 
 
 @pytest.mark.asyncio

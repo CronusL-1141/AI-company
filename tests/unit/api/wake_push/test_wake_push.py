@@ -365,13 +365,15 @@ async def test_local_push_has_no_attempt_budget_or_fanout_cap(wake, transports):
     assert len(transports[CC].delivered) == 13
 
 
-async def test_local_messages_reach_the_same_codex_thread_before_it_turns(wake, transports):
+async def test_local_mentions_share_the_pending_codex_reminder_until_it_enters_a_turn(wake, transports):
     cc, _, _, codex_name = await _pair(wake)
     channels = ["team:one", "team:one", "team:two", "team:two", "team:one"]
     for channel in channels:
         await wake.send_as("cc", cc, [codex_name], channel=channel)
     assert [row["stage"] for row in wake.rows()] == ["written"] * len(channels)
-    assert [push.channel for _, push in transports[CODEX].delivered] == channels
+    assert [push.channel for _, push in transports[CODEX].delivered] == channels[:1]
+    first, *merged = wake.rows()
+    assert len(merged) == 4 and all(row["merged_into"] == first["message_id"] for row in merged)
 
 
 async def test_a_switch_turned_off_after_the_decision_stops_the_transport(wake, transports):

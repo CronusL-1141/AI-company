@@ -13,8 +13,10 @@ distinct mention, checks whether its target can be reached and has unread mail,
 and reserves its ledger row under one process lock with any applicable LAN
 holdbacks. A direct delivery checks reachability once for all mentions that
 address the same session in the message.
+The host's reservation policy decides which mentions share an earlier delivery.
 Outside the lock, each push checks the switch and any required source check,
 tries the transport once, and records the result on all of its reserved rows.
+Merging adds no input. Only the host's follow-up can run for a merged message.
 """
 
 from __future__ import annotations
@@ -32,10 +34,11 @@ from starlette.requests import Request
 from aiteam.api import session_presence
 from aiteam.api.channel_identity import Address, address_of, project_presence
 from aiteam.api.wake_push import addressing, policy
-from aiteam.api.wake_push.registry import TRANSPORTS
+from aiteam.api.wake_push.registry import RESERVATIONS, TRANSPORTS
+from aiteam.api.wake_push.reservations import Reservation
 from aiteam.api.wake_push.specs import SourceSpec, spec_for
 from aiteam.api.wake_push.switches import live, live_for
-from aiteam.api.wake_push.transport import Push, Target, TransportResult
+from aiteam.api.wake_push.transport import Push, Target, Transport, TransportResult
 from aiteam.clock import ensure_utc, utc_now
 from aiteam.single_flight import KeyedSingleFlight
 from aiteam.storage.channel_identities import ChannelIdentityStore
@@ -96,6 +99,7 @@ class _Jobs:
         self.flights = KeyedSingleFlight(
             recovery={"wake_push": "is not retried: the mention stays in the unread notice"}, label="wake push")
         self.decide = asyncio.Lock()
+        self.reservations = {host: factory() for host, factory in RESERVATIONS.items()}
 
 
 _jobs: _Jobs | None = None
@@ -158,7 +162,7 @@ class _Candidate:
 class _Reserved:
     target: Target
     push: Push
-    row_ids: list[str]
+    reservation: Reservation
 
 
 @dataclass
@@ -204,39 +208,38 @@ class _Decision:
                                      "level": addressed.level.value})
         return _Candidate(mention, target, row)
 
-    async def reserve(self, candidates: list[_Candidate], targets_so_far: int) -> _Reserved | None:
-        """Reserve eligible mentions for one transport call, in mention order."""
+    async def reserve(self, candidates: list[_Candidate], targets_so_far: int) -> Callable[[], Awaitable[None]] | None:
+        """Reserve a new delivery or return the host's follow-up on a merge."""
         target = candidates[0].target
         pending = await self._unread_candidates(candidates, await _unreachable(target))
         if not pending:
             return None
         message, store = self.message, self.store
-        reserved = []
-        # Aliases of this target travel in one submission and receive one confirmation.
-        wake_id = target.receipt_id
         async with self.jobs.decide:
-            reason = None
             if self.spec.merge:
                 reason = await policy.held_back(store, target, message.channel, self.now, targets_so_far=targets_so_far)
-            for candidate, count in pending:
                 if reason:
-                    await self._skip(candidate.row, reason)
-                    continue
-                row = candidate.row.model_copy(update={
-                    "stage": WakeStage.ATTEMPTED, "reserved_at": self.now, "codex_wake_id": wake_id,
-                    "sender_session_id": self.origin.from_session or None, "target_window_id": target.window_id,
-                })
-                if await store.record(row):
-                    reserved.append((candidate, count))
-        if not reserved:
+                    for candidate, _ in pending:
+                        await self._skip(candidate.row, reason)
+                    return None
+            fields = {
+                "stage": WakeStage.ATTEMPTED, "reserved_at": self.now,
+                "sender_session_id": self.origin.from_session or None, "target_window_id": target.window_id,
+            }
+            rows = [candidate.row.model_copy(update=fields) for candidate, _ in pending]
+            reservation = await self.jobs.reservations[target.harness].reserve(store, target, rows)
+        if not reservation.row_ids:
             return None
-        first, count = reserved[0]
+        if reservation.after_merge is not None:
+            return partial(_after_merge, target.harness, reservation.after_merge)
+        first, count = next(pair for pair in pending if pair[0].row.id == reservation.row_ids[0])
         push = Push(channel=message.channel, unread=count, from_host=self.origin.sender,
                     from_session=self.origin.from_session, source=self.origin.source)
-        if self.spec.advance_on_turn:
-            push = replace(push, mention=first.mention.name, sender=message.sender, content=message.content,
-                           codex_wake_id=wake_id)
-        return _Reserved(target, push, [candidate.row.id for candidate, _ in reserved])
+        if target.receipt_id:
+            push = replace(push, codex_wake_id=target.receipt_id, mention=first.mention.name)
+        elif self.spec.advance_on_turn:
+            push = replace(push, mention=first.mention.name, sender=message.sender, content=message.content)
+        return partial(_send, store, _Reserved(target, push, reservation), self.spec)
 
     async def _unread_candidates(self, candidates: list[_Candidate],
                                  unreachable: TransportResult | None) -> list[tuple[_Candidate, int]]:
@@ -290,24 +293,35 @@ async def _push(jobs: _Jobs, repo: StorageRepository, message: ChannelMessage, o
         target = candidate.target
         key = (target.harness, target.session_id) if spec.advance_on_turn else candidate.row.id
         groups.setdefault(key, []).append(candidate)
-    reserved: list[_Reserved] = []
+    reserved: list[Callable[[], Awaitable[None]]] = []
     for candidates in groups.values():
         item = await decision.reserve(candidates, len(reserved))
         if item is not None:
             reserved.append(item)
     receipt.scheduled = bool(reserved)
     receipt.ready.set()
-    await asyncio.gather(*(_send(store, item, spec) for item in reserved))
+    await asyncio.gather(*(run() for run in reserved))
+
+
+async def _after_merge(host: HarnessId, action: Callable[[Transport], Awaitable[None]]) -> None:
+    transport = TRANSPORTS.get(host)
+    if transport is not None and live_for(host):
+        try:
+            await action(transport)
+        except Exception:  # noqa: BLE001 - the original receipt still owns the merged rows
+            logger.warning("wake push: the %s merge follow-up failed", host, exc_info=True)
 
 
 async def _send(store: WakePushStore, item: _Reserved, spec: SourceSpec) -> None:
     result = await _deliver(item, spec)
     finished_at = utc_now()
-    body_sent = True if spec.advance_on_turn and result.stage == WakeStage.WRITTEN else None
+    written = result.stage == WakeStage.WRITTEN
+    body_sent = not item.target.receipt_id if spec.advance_on_turn and written else None
+    route = result.codex_route or (item.reservation.default_route if written else "")
     async with settlement_lock(item.target.session_id):
-        await store.finish_many(item.row_ids, result.stage, reason=result.reason, detail=result.detail,
+        await store.finish_many(item.reservation.row_ids, result.stage, reason=result.reason, detail=result.detail,
                                 at=finished_at, target_idle=result.target_idle, body_sent=body_sent,
-                                queue_item_id=result.queue_item_id)
+                                queue_item_id=result.queue_item_id, codex_route=route)
 
 
 async def _deliver(item: _Reserved, spec: SourceSpec) -> TransportResult:

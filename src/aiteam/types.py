@@ -1574,6 +1574,12 @@ class ChannelMessage(BaseModel):
     created_at: datetime = Field(default_factory=utc_now)
 
 
+class WakeChannelMessage(ChannelMessage):
+    """A grouped read supplies the actual recipient, even when a message names several sessions."""
+
+    wake_reader: str
+
+
 class ChannelInboxPage(BaseModel):
     """A read-only inbox page with a scope-bound insertion cursor."""
 
@@ -1785,6 +1791,10 @@ class LaunchOutcome(BaseModel):
 # ============================================================
 
 
+# A submitted Codex wake becomes overdue after this long without confirmation.
+CODEX_SILENCE_SECONDS = 600
+
+
 class WakeSource(enum.StrEnum):
     """Which caller hands a stored message to the wake push entry (aiteam.api.wake_push.entry)."""
 
@@ -1851,6 +1861,11 @@ class WakeReason(enum.StrEnum):
     CODEX_HOME_CONFLICT = "codex_home_conflict"  # live writer and root hook name different homes
     CODEX_WINDOW_UNKNOWN = "codex_window_unknown"  # the same window could not be confirmed again
     QUEUE_INCOMPATIBLE = "queue_incompatible"  # native queue contract could not be confirmed
+    CODEX_PROTOCOL_UNSUPPORTED = "codex_protocol_unsupported"
+    CODEX_WRITE_REJECTED = "codex_write_rejected"
+    CODEX_WRITE_UNCERTAIN = "codex_write_uncertain"
+    CODEX_QUEUE_START_UNCERTAIN = "codex_queue_start_uncertain"
+    CODEX_TARGET_UNAVAILABLE = "codex_target_unavailable"
     THREAD_INVALID = "thread_invalid"  # Codex: the thread id is not a canonical UUID (queue takes names too)
     TEMPLATE_INVALID = "template_invalid"  # the template refused its inputs (skipped, nothing sent)
     # The transport failed (stage ``failed``):
@@ -1913,6 +1928,9 @@ class WakeDelivery(BaseModel):
     target_idle: bool | None = None  # whether the target was idle at the write, when observed
     body_sent: bool | None = Field(default=None, exclude=True)  # evidence of direct message delivery
     codex_wake_id: str | None = Field(default=None, exclude=True)  # internal per-transport correlation
+    codex_hint_pending: bool | None = Field(default=None, exclude=True)  # None means no trusted Orca reservation
+    codex_route: str = ""  # empty for legacy delivery, pending until a pointer route is known
+    merged_into: str | None = None  # first message id of the pointer group
     sender_session_id: str | None = Field(default=None, exclude=True)
     target_window_id: str | None = Field(default=None, exclude=True)
     queue_item_id: str | None = None  # native queue id when reported by the Codex CLI

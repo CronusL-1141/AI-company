@@ -21,7 +21,7 @@ LAUNCH_EVENTS = ("SessionStart", "UserPromptSubmit")
 MAX_SESSION_META_BYTES = 65_536
 IDENTITY_FIELDS = {
     "harness", "codex_observation", "model", "transcript_path", "agent_name",
-    "agent_id", "agent_type", "parent_thread_id", "tool_call_id", "tool_use_id",
+    "agent_id", "agent_type", "parent_thread_id", "tool_call_id", "tool_use_id", "turn_id",
     "source_observed_at", "timestamp", "codex_home_dir", "launch_id", "codex_parent_pid",
 }
 

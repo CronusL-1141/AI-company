@@ -42,6 +42,10 @@ def write_script(folder: Path, content: str) -> Path:
     return script
 
 
+def write_orca_script(folder: Path, content: str) -> None:
+    _write(folder / "orca.command", content, 0o600)
+
+
 def _is_launch_id(value: str) -> bool:
     try:
         return str(UUID(value)) == value
@@ -65,6 +69,7 @@ def _remove(launch_id: str) -> None:
     try:
         (folder / "prompt.txt").unlink(missing_ok=True)
         (folder / "terminal.command").unlink(missing_ok=True)
+        (folder / "orca.command").unlink(missing_ok=True)
         folder.rmdir()
     except FileNotFoundError:
         pass  # The terminal also removes its own files.

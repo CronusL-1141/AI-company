@@ -303,6 +303,7 @@ _DEFERRED_JOBS: ContextVar[list[tuple[tuple[str, str], BackgroundJob, bool]] | N
 # 事件都并上这个字段，事后可按它审计。值里带着处理这份载荷的 task：后台作业另起 task、
 # 继承的是 context 副本，它们的事件不是这份载荷直接产生的，不打标。
 GUARDRAIL_FLAGS_FIELD = "guardrail_flags"
+CODEX_UNREAD_CAPABLE = "_codex_unread_capable"
 _GUARDRAIL_FLAGS: ContextVar[tuple[asyncio.Task | None, list[str]] | None] = ContextVar(
     "hook_guardrail_flags", default=None
 )
@@ -566,6 +567,8 @@ class HookTranslator:
         event_name = payload.get("hook_event_name", "")
         harness = _payload_harness(payload)
         observation = self._codex_observation(payload) if harness == HarnessId.CODEX else None
+        can_display_hint = payload.pop(CODEX_UNREAD_CAPABLE, False)
+        hint_recipient = None
         if event_name in launch_arrivals.EVENTS and self._replay() is None:
             launch = await launch_arrivals.observe(
                 self.repo, payload, harness=harness, observation=observation, at=self._event_time(),
@@ -597,6 +600,9 @@ class HookTranslator:
                 if actor is None:
                     return {"status": "skipped", "reason": "codex_identity_unresolved"}
                 child = observation["parent_thread_id"] is not None
+                if (can_display_hint and event_name == "PostToolUse" and self._replay() is None
+                        and not child and observation["source_kind"] == "cli"):
+                    hint_recipient = actor
                 payload = {**payload, "agent_type": actor.name if child else ""}
                 await self._channel_identity.observe(payload, main=not child, at=self._event_time())
                 await self._wake_push.observe(payload, main=not child, at=self._event_time())
@@ -658,7 +664,12 @@ class HookTranslator:
         if handler:
             deferred = _DEFERRED_JOBS.set([])
             try:
-                return await handler(payload)
+                result = await handler(payload)
+                if hint_recipient is not None and result.get("completion_recorded") is True:
+                    hint = await self._wake_push.tool_hint(hint_recipient, payload)
+                    if hint is not None:
+                        result["codex_unread_hint"] = hint
+                return result
             finally:
                 # 处理抛错也照样起跑：用量已按调度记了节流账，SessionEnd 的终测正是
                 # 为了"即便后面的清理抛错也已经在路上"才排在最前。

@@ -278,13 +278,13 @@
 3. 用 Orca 的只读列表判定目录属于哪个已登记项目：等于某个登记路径，或是它的子目录（取最长的那个）。不拿创建命令去试探。目录不属于任何登记项目即不可用，原因 `orca_dir_unregistered`。
 4. 用户的登录 shell 是 zsh 或 bash 才继续（敲进去的那行只在这两种里验证过；登录 shell 取系统账户登记的那个，不看 API 的环境变量），否则不可用，原因 `shell_unsupported`；嵌进那一行的路径含单引号、反斜杠或换行时不可用，原因 `path_unquotable`。
 5. `orca terminal create --worktree path:<登记路径> --title <标题> --command <一行> --json`，需要前台时加 `--focus`。标题由 OS 生成（宿主加拉起号），不含任何他人书写的字符。
-6. 敲进去的一行形如（Codex 为例）：
+6. Codex 只敲进去一行 `. '<一次性 Orca 脚本路径>'`。脚本在当前登录 shell 里调用 `codex`，因此 Orca 的包装能参与启动。Claude Code 继续用一行 subshell：
 
    ```
-   (cd -- '<cwd>' && aiteam_launch_prompt=$(/bin/cat -- '<第一句话文件>' && printf '.') && AITEAM_LAUNCH_ID='<拉起 id>' [CODEX_HOME='<账号目录>'] codex [-m '<模型>'] "${aiteam_launch_prompt%.}")
+   (cd -- '<cwd>' && aiteam_launch_prompt=$(/bin/cat -- '<第一句话文件>' && printf '.') && CLAUDE_CONFIG_DIR='<账号目录>' claude --session-id '<会话 id>' --model '<模型>' "${aiteam_launch_prompt%.}")
    ```
 
-   Claude Code 一侧是 `[CLAUDE_CONFIG_DIR='<账号目录>'] claude --session-id '<会话 id>' [--model '<模型>'] "${aiteam_launch_prompt%.}"`，不带拉起标记。`cwd` 等于登记路径时省掉 `cd`。标签和 shell 历史只显示这条命令。命令替换会去掉行末换行，所以读文件后先补一个点，展开参数时去掉这个点。原文已有的点和所有换行均保留。
+   Claude Code 的账号目录和模型都是可选项。`cwd` 等于登记路径时省掉 `cd`。标签和 shell 历史不含第一句话。两种宿主从文件读第一句话时先补一个点，展开参数时去掉这个点，以保留行末换行。
 7. 命令返回成功记 `opened`，把句柄与标签 id 记进记录的详情；返回失败记 `failed`；超时或回包读不出记 `unknown`。
 
 只用 `status`、`repo list`、`terminal create` 三个子命令（预探若表明要读工作树列表，再加那一个只读命令）。永不调用 `repo add`、`account select`、`agent launch`、`worktree create` 与任何往已有终端里发字的命令。
@@ -292,9 +292,9 @@
 **终端（macOS）。**
 
 1. 解析宿主程序的绝对路径。终端和手动脚本中的交互式 Codex 优先采用当前 PATH 绝对目录中可执行的 `codex`，与用户平时在终端运行的版本一致。没有找到时，才按所选账号目录使用 F2 的查找逻辑，包括 ChatGPT.app 内置副本。一次性 `codex queue` 的顺序保持不变。Claude Code 仍用通用查找。找不到记 `host_cli_missing`。
-2. 生成终端脚本。Codex 的参数带 `--no-daemon`：会话跑在自己的进程里，拉起标记与账号目录才到得了 hook（F33）。脚本在窗口里当场看 `codex --help` 有没有这个参数，有才加（做法与 Orca 的包装相同）；API 自己不运行任何宿主程序。这不是替用户改 Codex 的工作方式，只是 OS 自己这一次的启动参数。
+2. 生成终端脚本。macOS 上支持专用传输的 Codex 使用下节的每窗 app-server。降级时在窗口里查看 `codex --help` 是否支持 `--no-daemon`，支持才加，确保独立进程拿到拉起标记和账号目录（F33）。API 不运行宿主程序。
 3. `open -a Terminal <脚本>`，不需要前台时加 `-g`。退出码 0 记 `opened`，否则 `failed`。
-4. 这条路直接执行宿主程序，**不经过**用户在 shell 里给 `codex`、`claude` 定义的别名或函数；环境是终端登录 shell 的环境（用户 rc 里的代理等设置照常生效）。
+4. 终端脚本直接执行宿主程序的绝对路径，并继承终端登录 shell 的环境，包括用户 rc 文件设置的代理。
 
 **手动（退路）。** `where=auto` 而前两条都不可用时（Linux、没有图形会话）：生成同样的启动文件，记录状态 `manual`，返回一行 `sh '<脚本路径>'`，由用户贴进自己的终端。Windows 不生成，直接返回 `platform_unsupported` 与一句说明。
 
@@ -303,6 +303,14 @@
 | macOS | 可用（Orca 在运行且目录已登记） | 可用 | 可用 |
 | Linux | 未验证，不开放 | 不做（§2.4） | 可用 |
 | Windows | 不开放 | 不做 | 不可用，说明原因 |
+
+#### macOS 的 Codex 专用传输
+
+任务 17666122、裁定 0d13db17。Terminal、返回给用户的手动命令和 Orca 都在所开的窗口里探测 `codex --help` 的 `--remote unix://PATH` 与 `codex app-server --help` 的 `--listen unix://PATH`。功能缺失或服务端启动失败时，使用原来的启动命令；一旦远程 TUI 已开始执行，其退出码原样返回。Linux 保留原启动方式，因为当前无法以同等证据核验 Unix 连接的实际对端。已经运行的窗口按原方式工作。
+
+每次拉起用真实 UID 和拉起 UUID 创建 `/tmp/aiteam-codex-<uid>-<launch-id>/s` 的私有父目录。目录以 `0700` 独占创建，已有目录时停止本次启动。Codex 自身管理物理 socket 及 `0600` 权限，并在 rendezvous 路径建立符号链接。服务端通过 `app-server --listen unix://<path>` 监听，关闭此进程的持久化远程控制启动，TUI 用 `--remote unix://<path> -C <cwd>` 连接。两者使用同一个账号目录、工作目录和 `AITEAM_LAUNCH_ID`；TUI 将选定的 `-m` 传给线程。
+
+Orca 用登录 shell 原地加载一次性脚本，服务端经过原有的 `codex` 包装，保留 Orca 给工作区命令设置的面板环境。TUI 也经过包装，仅在该次调用关闭旧包装强制注入的 `--no-daemon` 和 `-c`。每窗服务端有单独的进程组。等待 socket 只发生在启动阶段且有上限，前台命令退出时向该组发终止信号并清理 rendezvous；无常驻守护或 TCP 监听。
 
 ### 3.7 环境
 
@@ -427,10 +435,10 @@ Codex 的绑定条件，全部满足才绑，写成一条带条件的更新：
 | 条目 | 断言 |
 |---|---|
 | 1 子进程形状 | 拉起包里只用 `asyncio.create_subprocess_exec`，参数是列表，从不经 shell；启动的程序只来自 Orca 与 `open` 两个查找结果；`env=` 实参只能是白名单拼装函数的返回值，包内不出现 `os.environ` 的整份传递 |
-| 2 宿主参数形状 | 宿主的参数只由一个函数拼出，其中以 `-` 开头的字面量集合恰为 `--no-daemon`、`-m`、`--model`、`--session-id`；宿主名之后不出现任何子命令字面量。于是恢复会话、无头运行、权限模式、沙箱一类的参数都进不来，要加一个参数就得先改这条机检 |
-| 3 入口唯一 | 拉起入口在非测试代码里只被拉起路由调用一处；`wake_push` 包、信道路由、回收器、同步、对端面、hook 目录都不得 import 拉起包；拉起包也不得 import `wake_push` 的传输 |
-| 4 无后台 | 拉起包不得 import `threading`、`sched`、`multiprocessing`、`subprocess`、`concurrent`；不得出现 `while` 与 `asyncio.sleep`；超时常量是模块级数字字面量，单个子进程不超过 15 秒 |
-| 5 不碰宿主配置与信任 | 包内不出现 `.claude.json`、`config.toml`、`hasTrustDialogAccepted`、`trust_level` 字面量；写文件只发生在启动文件模块，目标只在 OS 数据目录的拉起目录下 |
+| 2 宿主参数形状 | 宿主参数只由一个函数拼出。除 `--no-daemon`、`-m`、`--model`、`--session-id` 外，专用传输仅登记 `app-server --help`、`app-server --listen` 和 `--remote … -C …` 三种组合。恢复会话、无头运行、权限模式与沙箱参数仍由机检拒绝 |
+| 3 入口唯一 | 拉起入口在非测试代码里只被拉起路由调用一处。窗口绑定器只可导入专用 socket 路径函数。其余调用者仍按既有登记校验，拉起包不导入 `wake_push` 的传输 |
+| 4 无后台 | API 拉起包不得 import `threading`、`sched`、`multiprocessing`、`subprocess`、`concurrent`，不得出现 `while` 与 `asyncio.sleep`。超时常量是模块级数字字面量，单个 API 子进程不超过 15 秒。每窗 app-server 仅由该窗的 shell 启动和收回 |
+| 5 不碰宿主配置与信任 | 包内不出现 `.claude.json`、`config.toml`、`hasTrustDialogAccepted`、`trust_level` 字面量。API 写文件只发生在启动文件模块，目标只在 OS 数据目录的拉起目录下。窗口 shell 自行创建和移除一次性的 Unix rendezvous 目录 |
 | 6 Orca 子命令封闭 | 传给 Orca 的子命令字面量集合恰为设计列出的那几个只读命令加 `terminal create`；不出现 `add`、`select`、`launch`、`send` |
 | 7 来源说明在最前 | 第一句话文件的内容只由一个函数拼出：来源说明函数的返回值在前、正文在后；来源说明函数的形参里没有正文 |
 | 8 工具面不开口 | `src/aiteam/mcp/` 下不出现开关接口的路径字面量 |

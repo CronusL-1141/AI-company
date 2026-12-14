@@ -16,8 +16,8 @@ from aiteam import executables, paths
 from aiteam.text_safety import clean_text
 from aiteam.types import LaunchMethod, LaunchOutcome, SessionLaunch
 
-from .files import write_script
-from .launch_script import manual_command, orca_command, terminal_script
+from .files import write_orca_script, write_script
+from .launch_script import manual_command, orca_command, orca_script, terminal_script
 
 _PROBE_TIMEOUT = 10
 _OPEN_TIMEOUT = 12
@@ -219,6 +219,8 @@ async def _open_orca(row: SessionLaunch, folder: Path, *, focus: bool) -> Launch
     selector = f"path:{project}"
     host_title = "Codex" if row.host == "codex" else "Claude Code"
     title = f"{host_title} {row.id[:8]}"
+    if row.host == "codex":
+        await asyncio.to_thread(write_orca_script, folder, orca_script(row, folder))
     command = orca_command(row, folder, change_dir=change_dir)
     argv: list[str | Path] = [
         orca, "terminal", "create", "--worktree", selector, "--title", title, "--command", command, "--json",
@@ -248,7 +250,8 @@ async def _prepare_script(row: SessionLaunch, folder: Path) -> Path | None:
         return None
     if host is None:
         return None
-    return await asyncio.to_thread(write_script, folder, terminal_script(row, folder, host))
+    script = terminal_script(row, folder, host, shared_transport=sys.platform == "darwin")
+    return await asyncio.to_thread(write_script, folder, script)
 
 
 async def _open_terminal(row: SessionLaunch, folder: Path, *, focus: bool) -> LaunchOutcome | str:

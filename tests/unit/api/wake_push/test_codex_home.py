@@ -162,7 +162,7 @@ async def test_one_message_pushes_the_known_home_and_records_why_the_other_targe
     assert {
         (row["target_session_id"], row["stage"], row["reason"], row["body_sent"])
         for row in wake.rows() if row["message_id"] == message_id
-    } == {(THREADS[0], "skipped", "codex_home_unknown", None), (THREADS[1], "written", "", 1)}
+    } == {(THREADS[0], "skipped", "codex_home_unknown", None), (THREADS[1], "written", "", 0)}
 
 
 async def test_a_missing_reported_directory_is_skipped_with_its_own_reason(wake):

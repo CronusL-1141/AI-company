@@ -95,8 +95,9 @@ def register(mcp):
         前缀不唯一时拒收。回执的 unheld 列出现在没有在场会话对应的点名（消息照存）。
         wake_skipped 列出未尝试推送的点名和原因。codex_home_unknown 表示目标未上报目录，
         codex_home_invalid 表示目录不可用。wake_pending 为真时还有判定未完成。
-        codex_wakes 显示当前进度。queued 只代表入队，turn_started 表示该条输入已进回合，
-        overdue 表示超时未获逐条确认。把 wake_lookup 的参数传给 channel_who 可复查。
+        codex_wakes 显示当前进度。把 wake_lookup 传给 channel_who 可复查本条消息，
+        合并的唤醒可用 merged_wake_lookup 查首条。turn_started 表示根会话提示钩子已确认
+        匹配的唤醒，正文仍在信道，已读和模型采样须分别确认。
 
         Args:
             channel: Target channel (e.g. "team:backend", "project:abc123", "global").
@@ -128,6 +129,8 @@ def register(mcp):
         channel: str,
         since: str | None = None,
         limit: int = 50,
+        wake_id: str = "",
+        wake_offset: int = 0,
     ) -> dict[str, Any]:
         """Read messages from a channel.
 
@@ -141,6 +144,10 @@ def register(mcp):
             since: ISO 8601 timestamp — only return messages after this time.
                    Example: "2026-04-04T10:00:00". Leave empty to get all recent messages.
             limit: Maximum number of messages to return (default 50, max 200).
+            wake_id: Codex 提示末尾的完整唤醒编号。仅查当前项目本次合并的各频道未读，
+                channel 传提示中的起始频道。与 since 互斥。每条的 wake_reader 是本次投递实际使用的收件名。
+            wake_offset: 本次唤醒跳过已取回的条数。翻完后按 channel 和 wake_reader 分别确认，
+                不得跳过更早的未读消息。
 
         Returns:
             List of channel messages sorted oldest-first.
@@ -150,6 +157,8 @@ def register(mcp):
         params: dict[str, Any] = {"limit": limit}
         if since:
             params["since"] = since
+        if wake_id or wake_offset:
+            params.update(wake_id=wake_id, wake_offset=wake_offset, project_id=_resolve_project_id(""))
         query = urllib.parse.urlencode(params)
         return _api_call("GET", f"/api/channels/{channel}/messages?{query}")
 
@@ -225,14 +234,17 @@ def register(mcp):
         that can outlive a thread switch. vscode_unbound_editor lacks a binding.
         project_mismatch means the known thread belongs to another project.
 
-        Wake receipts: transport_pending waits for a submission result;
-        transport_unconfirmed lacks that result; no_correlated_receipt means an
-        older row cannot be matched to a specific input. awaiting_turn confirms
-        queue submission; turn_unconfirmed still lacks a matching turn after the
-        threshold. read_watermark_reached means the message was read via the
-        channel. window_closed means the window closed before delivery was
-        confirmed. The message stays in the channel. Only turn_started confirms
-        the matching native input.
+        Codex 唤醒的 codex_route 中，pending 等待传输确认，queue_only 只确认排队。
+        独立 Orca 窗口还能在工具完成时收到未读指引。指引不确认排队输入进入回合，也不清未读。
+        queue 是 OS 共享窗口空闲时入队，resume 从最早的队首恢复，steer 是向当前回合追加。
+        queued 表示已入队，accepted 表示追加已受理，overdue 表示超时未获提示钩子确认。
+        turn_started 表示根会话提示钩子已确认匹配的唤醒。channel_acknowledged 表示信道已读，
+        window_closed 表示确认送达前窗口已关。合并项用 merged_wake_lookup 复查首条。
+
+        codex_protocol_unsupported 表示协议不受支持，codex_target_unavailable 表示目标不可用，
+        codex_write_rejected 表示提交遭拒，codex_write_uncertain 表示提交结果待核实，
+        codex_queue_start_uncertain 表示已入队但恢复结果待核实。transport_pending 等待提交结果，
+        transport_unconfirmed 表示提交结果未返回，no_correlated_receipt 表示旧记录缺少逐条回执。
 
         Args:
             project_id: Project; empty resolves from the working directory.

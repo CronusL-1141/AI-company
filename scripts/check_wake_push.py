@@ -42,11 +42,11 @@ Item 1 - one way in, one way out.
   object (TRANSPORT, TRANSPORTS) or calls a transport function (.deliver,
   .unreachable), except the files in TRANSPORT_USERS, each with its reason (the
   B0 acceptance script); a listed file that no longer uses one fails. Under src/
-  and plugin/, Unix sockets can only send in the Claude Code transport. The
-  VS Code window reader has a single receive-only, peer-checked endpoint.
+  and plugin/, Unix sockets can only send in the Claude Code transport and
+  the verified Codex backend client. The VS Code window reader only receives.
 Item 3 - what a push delivers comes from a renderer.
   The pointer renderer takes exactly five inputs and the local renderer takes
-  exactly seven. Only the local source's spec may reference the local renderer,
+  exactly nine. Only the local source's spec may reference the local renderer,
   and only the LAN spec may reference the pointer renderer. text_for() returns
   the renderer selected by the message source's spec.
   In the Claude Code transport the bytes reach the socket only through _write(): every
@@ -178,9 +178,9 @@ PUSH_OBSERVER_FILE = PUSH_PACKAGE + "observer.py"
 PUSH_TRANSPORT_FILE = PUSH_PACKAGE + "transport.py"
 
 SOCKET_NAMES = frozenset({"open_unix_connection", "AF_UNIX"})
-# The Claude Code transport is the only writer. The optional editor reader
-# only receives metadata from the installed companion (c08e11f5).
+# The optional editor reader only receives metadata from the installed companion.
 EDITOR_READER = "src/aiteam/api/codex_vscode.py"
+CODEX_RPC = PUSH_PACKAGE + "codex_rpc.py"
 CC_TRANSPORT = PUSH_PACKAGE + "claude_code.py"
 CODEX_TRANSPORT = PUSH_PACKAGE + "codex.py"
 SOCKET_HOME = CC_TRANSPORT
@@ -192,7 +192,7 @@ TEMPLATE_FUNCTION = "render"
 TEMPLATE_PARAMS = ("channel", "unread", "from_host", "number", "language")
 LOCAL_TEMPLATE_FUNCTION = "render_local"
 LOCAL_TEMPLATE_PARAMS = ("channel", "mention", "sender", "from_host", "content", "target_host", "language",
-                         "codex_wake_id")
+                         "codex_wake_id", "project_id")
 TEXT_FUNCTION = "text_for"
 SPECS_FILE = PUSH_PACKAGE + "specs.py"
 SPECS_NAME = "SOURCE_SPECS"
@@ -240,7 +240,7 @@ PUSH_CAPS = {
 }
 BODY_CAP = "BODY_MAX_CHARS"
 SILENCE_CAP = "CODEX_SILENCE_SECONDS"
-PRESENCE_FILE = "src/aiteam/api/session_presence.py"
+SILENCE_FILES = {"src/aiteam/types.py", "src/aiteam/api/session_presence.py"}
 LOCAL_CAPS = {BODY_CAP: 16_000, SILENCE_CAP: 30 * 60}
 
 # Item 8: the tool surface never reaches the push code or its switch endpoint.
@@ -560,11 +560,35 @@ def _check_editor_reader(index: FileIndex, problems: list[str]) -> None:
         problems.append(f"{index.path}: VS Code 窗口读取器须唯一连接、核对对端进程并只接收快照")
 
 
+def _check_codex_rpc(index: FileIndex, problems: list[str]) -> None:
+    """One local socket. Check its peer before the handshake and ownership on each send."""
+    required = {
+        "connect": ["_require_owner", "socket", "sock_connect", "_is_owned_peer", "_require_owner", "unix_connect"],
+        "CodexRpc._send": ["_require_owner", "send"],
+    }
+    tracked = {name for names in required.values() for name in names}
+    observed: dict[str, list[str]] = {}
+    calls = sorted((node for node in ast.walk(index.tree) if isinstance(node, ast.Call)), key=lambda n: n.lineno)
+    for call in calls:
+        name = _called_name(call)
+        if name in tracked:
+            observed.setdefault(index.scope_name(call), []).append(name)
+        if name == "unix_connect":
+            args = {arg.arg: arg.value for arg in call.keywords}
+            peer = args.get("sock")
+            if call.args or "path" in args or None in args or not isinstance(peer, ast.Name) or peer.id != "peer":
+                problems.append(f"{index.path}:{call.lineno}: Codex 共享后端必须复用已核实的连接")
+    if observed != required:
+        problems.append(f"{index.path}: Codex 共享后端须唯一连接、核对对端进程并在每次发送前复核归属")
+
+
 def check_python_file(index: FileIndex, problems: list[str]) -> None:
     """(d), (e) and the unix socket part of item 1 for one parsed file."""
     key_file = _is_push_file(index.path) or index.path == KEY_FILE_OUTSIDE_PUSH
     if index.path == EDITOR_READER:
         _check_editor_reader(index, problems)
+    if index.path == CODEX_RPC:
+        _check_codex_rpc(index, problems)
     for node in ast.walk(index.tree):
         if isinstance(node, ast.Constant) and isinstance(node.value, str):
             if TOKEN_NAME in node.value and index.path != SCRUB_MODULE:
@@ -582,13 +606,17 @@ def check_python_file(index: FileIndex, problems: list[str]) -> None:
             elif isinstance(node, ast.ImportFrom):
                 names = [alias.name for alias in node.names]
             for hit in SOCKET_NAMES.intersection(names):
+                if (index.path == CODEX_RPC and hit == "AF_UNIX"
+                        and isinstance(node, ast.Attribute) and index.scope_name(node) == "connect"):
+                    continue
                 if index.path == EDITOR_READER:
                     if (hit == "AF_UNIX" and isinstance(node, ast.Attribute)
                             and index.scope_name(node) == "_read_endpoint"):
                         continue
                     problems.append(f"{index.path}:{node.lineno}: VS Code 窗口读取器不允许额外的 {hit}")
                     continue
-                problems.append(f"{index.path}:{node.lineno}: 用了 {hit}；unix socket 只许出现在 {SOCKET_HOME}")
+                problems.append(f"{index.path}:{node.lineno}: 用了 {hit}；unix socket 只许出现在 {SOCKET_HOME}、"
+                                "Codex 共享后端受检入口及 VS Code 只读快照")
 
 
 def _parse(path: str, problems: list[str], item: str) -> ast.Module | None:
@@ -855,11 +883,11 @@ def _check_delivery(trees: dict[str, ast.Module], deliveries: list[tuple[str, as
 
 
 def check_push_caps(indexes: list[FileIndex], problems: list[str]) -> None:
-    """Require each cap once. The Codex inactivity limit may live in session presence."""
+    """Require each cap once, including the timeout shared with storage."""
     defined: Counter = Counter()
     push_caps = PUSH_CAPS | LOCAL_CAPS
     for index in indexes:
-        caps = {SILENCE_CAP: LOCAL_CAPS[SILENCE_CAP]} if index.path == PRESENCE_FILE else push_caps
+        caps = {SILENCE_CAP: LOCAL_CAPS[SILENCE_CAP]} if index.path in SILENCE_FILES else push_caps
         _check_caps(index, caps, problems, defined)
     for name in sorted(push_caps):
         if defined[name] != 1:
@@ -1391,7 +1419,7 @@ def main() -> int:
         if _is_push_file(path):
             push[path] = index
             cap_indexes.append(index)
-        elif path == PRESENCE_FILE:
+        elif path in SILENCE_FILES:
             cap_indexes.append(index)
         if path == API_MODULE:
             check_api_module(tree, problems)
@@ -1415,7 +1443,7 @@ def main() -> int:
         print("\n".join(problems))
         return 1
     print(f"{parsed} 个 .py 文件，{launches} 处拉起 API 全部带剔除后的环境，API 模块首句自清；"
-          "必剔名单齐全，token 变量名零外引；unix socket 只在 CC 传输与 VS Code 只读快照；"
+          "必剔名单齐全，token 变量名零外引；unix socket 只在 CC 传输、Codex 共享后端与 VS Code 只读快照；"
           f"身份模块 {identity_files} 个文件不写水位；"
           f"推送代码 {push_files} 个文件：入口唯一调用点、开关判断在前、无后台无重试、常量有上限、"
           "水位调用点封闭、工具面不开口、来源分界集中在规格表；"

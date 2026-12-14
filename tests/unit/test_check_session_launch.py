@@ -62,9 +62,15 @@ WINDOW_SOURCE = """
         return await _run(argv, _OPEN_TIMEOUT)
 """
 HOST_SOURCE = """
-    def _host_args(row, *, no_daemon):
+    def _host_args(row, *, no_daemon, mode):
         args = []
         if row.host == "codex":
+            if mode == "server":
+                return ["app-server", "--listen"]
+            if mode == "server_help":
+                return ["app-server", "--help"]
+            if mode == "remote":
+                args.extend(("--remote", "-C"))
             if no_daemon:
                 args.append("--no-daemon")
             if row.model:
@@ -172,6 +178,8 @@ def test_lifecycle_and_notice_can_use_maintenance_functions(tmp_path):
     (WINDOWS, 'key in _ENV_NAMES or key.startswith("LC_")', "True", 1),
     (WINDOWS, 'env["PATH"] = os.defpath', 'env["UNLISTED"] = os.defpath', 1),
     (HOST, 'args.append("--no-daemon")', 'args.append("--resume")', 2),
+    (HOST, '["app-server", "--listen"]', '["exec", "--listen"]', 2),
+    (HOST, '("--remote", "-C")', '("--remote", "--no-daemon", "-C")', 2),
     (HOST, "args = []", 'args = ["exec"]', 2),
     (ROUTE, "return await launcher.launch()", "await launcher.launch()\n    return await launcher.launch()", 3),
     ("src/aiteam/api/launch_arrivals.py", "", "from .session_launch import launch as run\nrun()\n", 3),
@@ -186,8 +194,9 @@ def test_lifecycle_and_notice_can_use_maintenance_functions(tmp_path):
     (SOURCES, "source, language", "source, language, prompt", 7),
     (FILES, "source=row.source", "source=row.prompt", 7),
     ("src/aiteam/mcp/new_tool.py", "", 'URL = "/api/settings/session-launch"\n', 8),
-], ids=["env", "shell", "alternate-executable", "env-without-filter", "env-extra-key", "resume",
-        "host-subcommand", "second-caller", "observer-launches", "timeout", "threading", "outside-folder", "trust-file",
+], ids=["env", "shell", "alternate-executable", "env-without-filter", "env-extra-key", "resume", "invalid-server",
+        "invalid-remote", "host-subcommand", "second-caller", "observer-launches", "timeout", "threading",
+        "outside-folder", "trust-file",
         "writer-replaces-target", "orca-send", "body-first",
         "source-accepts-body", "body-passed-to-source", "mcp-switch"])
 def test_each_mutation_is_rejected(tmp_path, path, before, after, rule):

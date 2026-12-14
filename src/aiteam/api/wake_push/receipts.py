@@ -9,7 +9,13 @@ from aiteam.api.wake_push.specs import delivery_sources
 from aiteam.api.wake_push.status import UNKNOWN_AFTER_MINUTES
 from aiteam.clock import ensure_utc
 from aiteam.storage.wake_push import WakePushStore
-from aiteam.types import WakeDelivery, WakeStage
+from aiteam.types import WakeDelivery, WakeReason, WakeStage
+
+_QUEUE_ROUTES = {
+    "queue_only": "既有独立窗口只能排队。中断后无法自动恢复，长回合中无法从队列插入。",
+    "queue": "OS 共享窗口空闲时已入队，等待提示钩子确认。",
+    "resume": "恢复从最早的队首开始。本条唤醒仍待提示钩子确认。",
+}
 
 
 def _progress(row: WakeDelivery, age: int) -> tuple[str, str, str]:
@@ -22,39 +28,91 @@ def _progress(row: WakeDelivery, age: int) -> tuple[str, str, str]:
     if row.channel_acknowledged:
         return "channel_acknowledged", "read_watermark_reached", ""
     if row.stage == WakeStage.ATTEMPTED:
+        if row.reason == WakeReason.CODEX_WRITE_UNCERTAIN:
+            return "unknown", row.reason, "提交结果待核实。请先复查该条回执，避免重复发送。"
         if age >= UNKNOWN_AFTER_MINUTES * 60:
-            return "unknown", "transport_unconfirmed", "没有收到入队结果，请先核对目标线程，避免重复发送。"
+            action = "提交" if row.codex_route else "入队"
+            return "unknown", "transport_unconfirmed", f"没有收到{action}结果，请先核对目标线程，避免重复发送。"
         return "submitting", "transport_pending", ""
-    if row.stage != WakeStage.WRITTEN or not row.codex_wake_id or not row.body_sent:
+    steered = row.codex_route == "steer"
+    if row.stage != WakeStage.WRITTEN or not row.codex_wake_id or not (
+        row.body_sent or row.codex_route in _QUEUE_ROUTES or steered
+    ):
         return "unknown", "no_correlated_receipt", "旧记录没有逐条回执，请核对接收方的实际处理结果。"
     if age >= CODEX_SILENCE_SECONDS:
         return ("overdue", "turn_unconfirmed",
                 "尚未收到该条输入的回合确认。请核对窗口是否忙碌、上次是否中断及 Hook 状态，勿盲目重发。")
+    if steered:
+        return "accepted", "awaiting_turn", ""
+    if row.reason == WakeReason.CODEX_QUEUE_START_UNCERTAIN:
+        return "queued", row.reason, "请先核对恢复结果，避免重复发送。"
+    if row.codex_route == "queue_only" and row.target_idle is False:
+        return "queued", row.reason or "awaiting_turn", ""
     return "queued", "awaiting_turn", ""
 
 
+def _queued_at(row: WakeDelivery, state: str) -> datetime | None:
+    if row.codex_route:
+        if row.codex_route in _QUEUE_ROUTES and row.stage in {WakeStage.WRITTEN, WakeStage.DELIVERED}:
+            return row.transport_at if not row.merged_into else None
+        return None
+    if state in {"queued", "overdue", "turn_started"} or (
+        state == "channel_acknowledged" and row.stage == WakeStage.WRITTEN and row.body_sent
+    ):
+        return row.transport_at
+    return None
+
+
+def _route_details(row: WakeDelivery, state: str) -> dict:
+    result: dict = {"codex_route": row.codex_route}
+    notices: list[str] = []
+    if row.merged_into:
+        result.update(merged_into=row.merged_into,
+                      merged_wake_lookup={"message_id": row.merged_into, "project_id": row.project_id})
+        notices.append("已合并到第 1 条待处理的唤醒")
+    if state == "turn_started":
+        notices.append("根会话提示钩子已确认这次唤醒。模型采样和信道正文的已读状态需分别确认。")
+    elif row.codex_hint_pending is False and state in {"submitting", "queued", "overdue", "unknown"}:
+        notices.append("工具完成响应已附未读指引，排队的输入仍未确认进入回合。")
+    elif row.stage == WakeStage.WRITTEN and not row.merged_into:
+        if row.reason == WakeReason.CODEX_QUEUE_START_UNCERTAIN:
+            notices.append("已入队，恢复回合的结果待核实。恢复时会从最早的队首开始。")
+        elif row.codex_route == "queue_only" and row.target_idle is False:
+            notices.append("已入队，共享窗口尚未确认恢复。请核对窗口和队首状态。")
+        elif row.codex_route == "queue_only" and row.codex_hint_pending:
+            notices.append("独立 Orca 窗口已排队，中断后无法自动恢复。工具完成时可附带未读指引。")
+        elif row.codex_route in _QUEUE_ROUTES:
+            notices.append(_QUEUE_ROUTES[row.codex_route])
+        elif row.codex_route == "steer":
+            notices.append("已受理，待进入当前回合。" if state == "accepted" else "追加已受理，尚无提示钩子确认。")
+    if notices:
+        result["notice"] = " ".join(notices)
+    return result
+
+
 def receipt(row: WakeDelivery, now: datetime, *, presence: Presence | None = None) -> dict:
-    """A historical turn or a channel read alone cannot confirm a specific queued message."""
+    """Project the transport and the matching prompt hook's evidence for the sender."""
     since = row.transport_at or row.reserved_at or row.decided_at
     end = row.turn_at if row.stage == WakeStage.DELIVERED and row.codex_wake_id and row.turn_at else now
     age = max(0, int((ensure_utc(end) - ensure_utc(since)).total_seconds()))
     state, reason, next_step = _progress(row, age)
-    queued = state in {"queued", "overdue", "turn_started"} or (
-        state == "channel_acknowledged" and row.stage == WakeStage.WRITTEN and row.body_sent
-    )
     result = {
         "message_id": row.message_id, "thread_id": row.target_session_id, "channel": row.channel,
-        "mention": row.mention, "queue_item_id": row.queue_item_id, "age_seconds": age,
-        "queued_at": row.transport_at if queued else None,
+        "mention": row.mention, "queue_item_id": row.queue_item_id if not row.merged_into else None,
+        "age_seconds": age,
+        "queued_at": _queued_at(row, state),
         "turn_at": row.turn_at if state == "turn_started" else None,
         "state": state, "reason": reason,
     }
+    if row.codex_route:
+        result.update(_route_details(row, state))
     if state == "overdue" and presence is not None:
         live = presence.possible_codex_threads()
         if (live is not None and row.target_session_id not in live
                 and row.target_window_id not in presence.open_window_ids):
+            closed = "窗口已关，未确认送达。消息已存，对方回来后能读到"
             result.update(state="window_closed", reason="window_closed",
-                          notice="窗口已关，未确认送达；消息已存，对方回来后能读到")
+                          notice=f"{result['notice']} {closed}" if "notice" in result else closed)
             return result
     if next_step:
         result["next_step"] = next_step

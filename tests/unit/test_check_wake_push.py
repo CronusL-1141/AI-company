@@ -33,6 +33,7 @@ FILES = (
     "src/aiteam/api/codex_vscode.py",
     "src/aiteam/api/channel_identity_observer.py",
     "src/aiteam/api/session_presence.py",
+    "src/aiteam/types.py",
     "src/aiteam/api/routes/channel_identities.py",
     "src/aiteam/services/notices/identity_note.py",
     # Items 1, 5, 6, 7 and 8: the push code and the entry's one caller
@@ -174,7 +175,7 @@ def test_a_missing_identity_file_fails(tmp_path):
 ENTRY = "src/aiteam/api/wake_push/entry.py"
 SWITCHES = "src/aiteam/api/wake_push/switches.py"
 POLICY = "src/aiteam/api/wake_push/policy.py"
-PRESENCE = "src/aiteam/api/session_presence.py"
+TYPES = "src/aiteam/types.py"
 OBSERVER = "src/aiteam/api/wake_push/observer.py"
 TEMPLATE = "src/aiteam/api/wake_push/template.py"
 CC = "src/aiteam/api/wake_push/claude_code.py"
@@ -254,6 +255,19 @@ def test_editor_window_probe_cannot_become_a_second_transport(tmp_path, line):
     result = _check(tree)
     assert result.returncode != 0
     assert "VS Code" in result.stdout
+
+
+@pytest.mark.parametrize(("old", "new"), [
+    ("if not _is_owned_peer(peer, expected_peer_pid):", "if False:"),
+    ("await _require_owner(self._verify, self._deadline)", "pass"),
+    ("sock=peer,", "path=str(path),"),
+    ("peer.setblocking(False)", "socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)"),
+])
+def test_codex_protocol_has_one_verified_endpoint_and_rechecks_before_send(tmp_path, old, new):
+    tree = _tree(tmp_path)
+    _replace(tree / "src/aiteam/api/wake_push/codex_rpc.py", old, new)
+    result = _check(tree)
+    assert result.returncode == 1 and "Codex 共享后端" in result.stdout, result.stdout
 
 
 ACCEPT = "scripts/wake_push_accept.py"
@@ -501,7 +515,7 @@ def test_watermark_write_at_an_unregistered_site_fails(tmp_path):
 
 @pytest.mark.parametrize(("path", "name", "oversize"), [
     (TEMPLATE, "BODY_MAX_CHARS", 16001),
-    (PRESENCE, "CODEX_SILENCE_SECONDS", 1801),
+    (TYPES, "CODEX_SILENCE_SECONDS", 1801),
 ], ids=["body-length", "no-activity"])
 @pytest.mark.parametrize("mutation", ["missing", "oversize", "duplicate"])
 def test_body_and_silence_limits_are_required_and_bounded(tmp_path, path, name, oversize, mutation):
@@ -520,6 +534,14 @@ def test_body_and_silence_limits_are_required_and_bounded(tmp_path, path, name, 
 
     assert result.returncode == 1
     assert expected in result.stdout, result.stdout
+
+
+def test_presence_cannot_override_the_shared_silence_limit(tmp_path):
+    tree = _tree(tmp_path)
+    _append(tree / "src/aiteam/api/session_presence.py", "\nCODEX_SILENCE_SECONDS = 599\n")
+    result = _check(tree)
+    assert result.returncode == 1
+    assert "CODEX_SILENCE_SECONDS 定义了 2 次" in result.stdout
 
 
 @pytest.mark.parametrize(("old", "new", "message"), [
@@ -568,11 +590,12 @@ def test_delivery_cursor_advances_only_from_turn_observation(tmp_path, mutation)
     (TEMPLATE, "def render_local(", "def _missing_local_renderer(", "render_local() 须恰有一个模块级定义"),
     (TEMPLATE, "def render_local(", "def render_local(extra, ", "形参须恰为"),
     (TEMPLATE, ", codex_wake_id: str | None = None", "", "形参须恰为"),
+    (TEMPLATE, ', project_id: str = ""', "", "形参须恰为"),
     (TEMPLATE, "return spec.renderer(*spec.render_args(target, push, language))",
      "return push.content", "只许返回由来源规格选定的渲染函数"),
     (TEMPLATE, "spec_for(push.source)", "spec_for(WakeSource.CHANNEL)", "只许返回由来源规格选定的渲染函数"),
 ], ids=["missing-renderer", "wrong-row", "rebound-renderer", "missing-local", "extra-parameter", "no-receipt-id",
-        "raw-return", "fixed-source"])
+        "no-project-id", "raw-return", "fixed-source"])
 def test_local_renderer_uses_the_registered_source_path(tmp_path, path, old, new, expected):
     tree = _tree(tmp_path)
     _replace(tree / path, old, new)

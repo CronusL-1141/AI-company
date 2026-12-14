@@ -22,7 +22,7 @@ class SourceSpec:
 
 def _local_args(target: Target, push: Push, language: str) -> tuple[object, ...]:
     return (push.channel, push.mention, push.sender, push.from_host, push.content, target.harness, language,
-            push.codex_wake_id)
+            push.codex_wake_id, target.project_id)
 
 
 def _pointer_args(_target: Target, push: Push, language: str) -> tuple[object, ...]:

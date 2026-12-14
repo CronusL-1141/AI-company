@@ -18,7 +18,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from aiteam.api import background_jobs, cc_config_scope, hook_receipts
 from aiteam.api import request_ledger as request_ledger_module
 from aiteam.api.deps import asset_backup_if_started, get_hook_translator, get_repository
-from aiteam.api.hook_translator import GUARDRAIL_FLAGS_FIELD, HOOK_REPLAY_FIELD, HookTranslator
+from aiteam.api.hook_translator import CODEX_UNREAD_CAPABLE, GUARDRAIL_FLAGS_FIELD, HOOK_REPLAY_FIELD, HookTranslator
 from aiteam.api.middleware import note_hook_ingest
 from aiteam.clock import utc_now
 from aiteam.paths import DEFAULT_DATA_DIR
@@ -295,6 +295,10 @@ async def receive_hook_event(
         # from the bytes the hook sent. Every other payload is recorded as sent.
         _dump_raw_hook_payload(dump_path, data)
     data.pop(GUARDRAIL_FLAGS_FIELD, None)
+    # Only a sender that can display the live reply may consume a reminder.
+    data.pop(CODEX_UNREAD_CAPABLE, None)
+    if request.headers.get("X-Aiteam-Codex-Unread") == "1":
+        data[CODEX_UNREAD_CAPABLE] = True
     flags = getattr(request.state, "guardrail_flags", None)
     if flags:
         data[GUARDRAIL_FLAGS_FIELD] = list(flags)

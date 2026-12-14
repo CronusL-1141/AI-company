@@ -69,6 +69,8 @@ async def test_upgrade_leaves_historical_ledger_rows_intact(ledger):
     # 删掉新增列，得到升级前的台账表结构与已有行。
     with closing(sqlite3.connect(path)) as connection:
         connection.execute("ALTER TABLE channel_wake_deliveries DROP COLUMN target_idle")
+        connection.execute("ALTER TABLE channel_wake_deliveries DROP COLUMN codex_route")
+        connection.execute("ALTER TABLE channel_wake_deliveries DROP COLUMN merged_into")
         connection.execute("ALTER TABLE channel_wake_deliveries DROP COLUMN codex_wake_id")
         connection.execute("ALTER TABLE channel_wake_deliveries DROP COLUMN queue_item_id")
         connection.execute("ALTER TABLE channel_wake_deliveries DROP COLUMN sender_session_id")
@@ -83,6 +85,7 @@ async def test_upgrade_leaves_historical_ledger_rows_intact(ledger):
     assert {(row.stage, row.reason) for row in rows} == prior_outcomes
     assert all(row.target_idle is None and row.decided_at == NOW for row in rows)
     assert all(row.codex_wake_id is None and row.queue_item_id is None for row in rows)
+    assert all(row.codex_route == "" and row.merged_into is None for row in rows)
     assert all(row.sender_session_id is None and row.target_window_id is None for row in rows)
 
 

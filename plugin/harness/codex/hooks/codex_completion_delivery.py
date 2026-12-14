@@ -12,8 +12,8 @@ import time
 from collections.abc import Iterator
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import TYPE_CHECKING
-from uuid import NAMESPACE_URL, uuid5
+from typing import TYPE_CHECKING, NamedTuple
+from uuid import NAMESPACE_URL, UUID, uuid5
 
 if TYPE_CHECKING:
     from send_event_codex import HookDeadline
@@ -24,16 +24,30 @@ PRIMARY_TIMEOUT = 1.5
 REPLAY_BUDGET = 0.35
 _OUTBOX_LOCK_TIMEOUT = 0.025
 _OUTBOX_TRANSACTION_BUDGET = 0.1
+_UNREAD_HEADER = "X-Aiteam-Codex-Unread"
+# The installed hook is standard-library only. Keep in sync with aiteam.types.CHANNEL_NAME_PATTERN.
+_CHANNEL_NAME = re.compile(r"team:[a-zA-Z0-9_\-]+|project:[a-zA-Z0-9_\-]+|global")
+_MAX_UNREAD_COUNT = 2_147_483_647
+
+
+class DeliveryResult(NamedTuple):
+    state: str
+    reason: str
+    unread_context: str = ""
 
 
 def _identifier(value: object) -> str:
     return value if isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_.:-]{1,200}", value) else ""
 
 
+def _call_id(payload: dict) -> str:
+    return _identifier(payload.get("tool_call_id")) or _identifier(payload.get("tool_use_id"))
+
+
 def _metadata(payload: dict) -> dict | None:
     if payload.get("harness") != "codex" or payload.get("hook_event_name") != "PostToolUse":
         return None
-    call_id = _identifier(payload.get("tool_call_id")) or _identifier(payload.get("tool_use_id"))
+    call_id = _call_id(payload)
     session_id = _identifier(payload.get("session_id"))
     tool_name = _identifier(payload.get("tool_name"))
     if not call_id or not session_id or not tool_name:
@@ -58,6 +72,50 @@ def _metadata(payload: dict) -> dict | None:
     return metadata
 
 
+def _is_canonical_uuid(value: object) -> bool:
+    if not isinstance(value, str) or len(value) != 36:
+        return False
+    try:
+        return str(UUID(value)) == value
+    except ValueError:
+        return False
+
+
+def _is_live_cli_root(payload: dict) -> bool:
+    # Only the sender's enriched observation is passed here. The API verifies the
+    # session's standalone Orca binding before returning any hint.
+    session_id = payload.get("session_id")
+    observation = payload.get("codex_observation")
+    return (
+        not payload.get("_codex_completion_replay")
+        and _is_canonical_uuid(session_id)
+        and _is_canonical_uuid(payload.get("turn_id"))
+        and isinstance(observation, dict)
+        and observation.get("source_kind") == "cli"
+        and observation.get("parent_thread_id") is None
+        and observation.get("actor_id") == observation.get("root_session_id") == session_id
+    )
+
+
+def _unread_context(result: dict, payload: dict) -> str:
+    hint = result.get("codex_unread_hint")
+    if not _is_canonical_uuid(result.get("activity_id")) or not isinstance(hint, dict):
+        return ""
+    if hint.get("session_id") != payload["session_id"] or hint.get("turn_id") != payload["turn_id"]:
+        return ""
+    channel, wake_id, count = hint.get("channel"), hint.get("wake_id"), hint.get("count")
+    if (
+        not isinstance(channel, str) or len(channel) > 100 or not _CHANNEL_NAME.fullmatch(channel)
+        or not _is_canonical_uuid(wake_id)
+        or type(count) is not int or not 1 <= count <= _MAX_UNREAD_COUNT
+    ):
+        return ""
+    return (
+        f'AI Team OS 有 {count} 条新的未读点名。可用 channel_read(channel="{channel}", '
+        f'wake_id="{wake_id}", limit=200) 读取。'
+    )
+
+
 @contextlib.contextmanager
 def _outbox(path: Path, deadline: HookDeadline) -> Iterator[sqlite3.Connection]:
     with deadline.write_transaction(path, lock_timeout=_OUTBOX_LOCK_TIMEOUT) as connection:
@@ -73,7 +131,9 @@ def _diagnostic(reason: str) -> None:
     sys.stderr.write(f"[aiteam-codex-completion] {reason}\n")
 
 
-def _post_receipt(payload: dict, api_url: str, deadline: HookDeadline) -> tuple[str, str]:
+def _post_receipt(
+    payload: dict, api_url: str, deadline: HookDeadline, *, request_unread: bool = False,
+) -> DeliveryResult:
     """A HTTP success alone is not acknowledgement of persistent correlation."""
     import http.client
     import urllib.error
@@ -87,27 +147,31 @@ def _post_receipt(payload: dict, api_url: str, deadline: HookDeadline) -> tuple[
             if len(data) > hook_core.MAX_PAYLOAD_BYTES:
                 payload = _metadata(payload)
                 data = json.dumps(payload).encode()
+                request_unread = False
+            headers = {"Content-Type": "application/json"}
+            if request_unread:
+                headers[_UNREAD_HEADER] = "1"
             request = urllib.request.Request(
-                f"{api_url}/api/hooks/event", data=data,
-                headers={"Content-Type": "application/json"}, method="POST",
+                f"{api_url}/api/hooks/event", data=data, headers=headers, method="POST",
             )
             with hook_core.open_api(request, deadline.remaining()) as response:
                 result = json.loads(response.read(16385))
-        call_id = _identifier(payload.get("tool_call_id")) or _identifier(payload.get("tool_use_id"))
+        call_id = _call_id(payload)
         if (isinstance(result, dict) and result.get("completion_recorded") is True
                 and result.get("tool_call_id") == call_id and result.get("activity_id")):
-            return "posted", "posted"
+            context = _unread_context(result, payload) if request_unread else ""
+            return DeliveryResult("posted", "posted", context)
         _diagnostic("completion_unconfirmed")
-        return "error", "post_other"
+        return DeliveryResult("error", "post_other")
     except TimeoutError:
         _diagnostic("completion_timeout")
-        return "post_unreachable", "post_timeout"
+        return DeliveryResult("post_unreachable", "post_timeout")
     except urllib.error.URLError:
         _diagnostic("completion_unreachable")
-        return "post_unreachable", "post_other"
+        return DeliveryResult("post_unreachable", "post_other")
     except (http.client.HTTPException, OSError, ValueError):
         _diagnostic("completion_unconfirmed")
-        return "error", "post_other"
+        return DeliveryResult("error", "post_other")
 
 
 def _queue_current(path: Path, api_url: str, current_id: str, metadata: dict, deadline: HookDeadline) -> bool:
@@ -161,8 +225,8 @@ def _replay_pending(path: Path, api_url: str, current_id: str | None, deadline: 
             payload = json.loads(row[1])
             if not isinstance(payload, dict):
                 raise ValueError("Expected a queued completion object")
-            state, _ = _post_receipt(payload, api_url, deadline)
-            if state == "posted" and _acknowledge(path, row[0], deadline):
+            result = _post_receipt(payload, api_url, deadline)
+            if result.state == "posted" and _acknowledge(path, row[0], deadline):
                 _diagnostic("completion_replayed")
     except (OSError, sqlite3.Error, ValueError):
         _diagnostic("replay_unconfirmed")
@@ -201,7 +265,7 @@ def _post_observation(
 def post_event(
     payload: dict, api_url: str, state_dir: Path, *, deadline: HookDeadline,
     extra_essential_fields: frozenset[str] = frozenset(),
-) -> tuple[str, str]:
+) -> DeliveryResult:
     """Deliver normally, then spend at most one small attempt on this outbox.
 
     Queue records never contain tool input/output, credentials, or transcripts.
@@ -221,13 +285,13 @@ def post_event(
         queue_deadline = deadline.cap(_OUTBOX_TRANSACTION_BUDGET)
         queued = _queue_current(path, api_url, current_id, metadata, queue_deadline)
         primary_deadline = deadline.cap(PRIMARY_TIMEOUT)
-        state, reason = _post_receipt(payload, api_url, primary_deadline)
-        if queued and state == "posted":
+        result = _post_receipt(payload, api_url, primary_deadline, request_unread=_is_live_cli_root(payload))
+        if queued and result.state == "posted":
             ack_deadline = deadline.cap(_OUTBOX_TRANSACTION_BUDGET)
             _acknowledge(path, current_id, ack_deadline)
     else:
         primary_deadline = deadline.cap(PRIMARY_TIMEOUT)
-        state, reason = _post_observation(payload, api_url, primary_deadline, extra_essential_fields)
+        result = DeliveryResult(*_post_observation(payload, api_url, primary_deadline, extra_essential_fields))
 
     _replay_pending(path, api_url, current_id, deadline)
-    return state, reason
+    return result
