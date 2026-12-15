@@ -57,15 +57,15 @@ async def address(identities: ChannelIdentityStore, presence: session_presence.P
     target = Target(session_id=identity.session_id, harness=identity.harness, project_id=project_id,
                     cwd=identity.cwd, config_dir=config_dir)
     if identity.harness == HarnessId.CODEX:
-        codex = await _codex_target(identities, presence, target, spec.advance_on_turn)
+        codex = await codex_target(identities, presence, target, spec.advance_on_turn)
         if codex is None:
             return Addressed(reason=WakeReason.CODEX_WINDOW_UNKNOWN)
         target = codex
     return Addressed(target=target, name=identity.name)
 
 
-async def _codex_target(identities: ChannelIdentityStore, presence: session_presence.Presence,
-                        target: Target, direct: bool) -> Target | None:
+async def codex_target(identities: ChannelIdentityStore, presence: session_presence.Presence,
+                       target: Target, direct: bool) -> Target | None:
     session_id = target.session_id
     view = codex_views.selected(presence.windows, session_id)
     if view is None:

@@ -50,6 +50,8 @@ from aiteam.types import (
 
 # A transport's failure detail as the ledger keeps it; transports cut it to this length too.
 DETAIL_MAX_CHARS = 200
+CODEX_WITHDRAWN = "codex_queue_withdrawn"
+CODEX_SKIP_REQUESTED = "codex_skip_requested"
 CODEX_RESERVATION_TIMEOUT = timedelta(minutes=30)
 _CODEX_CONFIRMATION_TIMEOUT = timedelta(seconds=CODEX_SILENCE_SECONDS)
 _HINT_LOCK_WAIT_S = 0.05
@@ -216,6 +218,53 @@ class WakePushStore:
             same_queue_root = queued is True and candidate == _released_queue_root(found, window)
             root = found[0] if found is not None and (found[1] or same_queue_root) else None
             return await _reserve_codex_rows(session, rows, root)
+
+    async def acknowledged_queues(self, project: str, thread: str, *, channel: str = "",
+                                  wake_id: str = "", intake: bool = False) -> list[WakeDelivery]:
+        """Check one receipt, one channel ACK, or the entire recovered thread.
+
+        A native intake can beat a delete reply, so it also checks closed groups
+        for which withdrawal was never confirmed.
+        """
+        query = select(_ROW).where(*_withdrawable(project, thread, intake=intake))
+        if wake_id:
+            query = query.where(_ROW.codex_wake_id == wake_id)
+        elif channel:
+            member = aliased(_ROW)
+            query = query.where(select(1).where(
+                _codex_group_matches(member, _ROW), member.channel == channel,
+            ).correlate(_ROW).exists())
+        async with get_session(self._db_url) as session:
+            return [row.to_pydantic() for row in await session.scalars(query)]
+
+    async def claim_acknowledged_queue(self, row: WakeDelivery, *, intake: bool = False) -> bool:
+        """Close the group to new merges before submitting a native deletion.
+
+        A reservation can finish while the queue is being inspected. Recheck
+        every member under the same write lock used to reserve new mentions.
+        No RPC runs with this transaction open.
+        """
+        async with get_session(self._db_url) as session:
+            await begin_write(session)
+            current = await session.scalar(select(_ROW.id).where(
+                *_withdrawable(row.project_id, row.target_session_id, intake=intake), _ROW.id == row.id,
+                _ROW.codex_wake_id == row.codex_wake_id, _ROW.queue_item_id == row.queue_item_id,
+                _ROW.target_window_id == row.target_window_id,
+            ))
+            if not current:
+                return False
+            await session.execute(update(_ROW).where(
+                *_same_submission(row), _ROW.stage.in_((WakeStage.WRITTEN, WakeStage.READ_CONFIRMED)),
+            ).values(stage=WakeStage.READ_CONFIRMED, read_at=func.coalesce(_ROW.read_at, utc_now()),
+                     detail=CODEX_SKIP_REQUESTED if intake else _ROW.detail))
+            return True
+
+    async def record_withdrawn(self, row: WakeDelivery) -> None:
+        """Only an affirmative native response proves removal."""
+        async with get_session(self._db_url) as session:
+            await session.execute(update(_ROW).where(
+                *_same_submission(row), _ROW.stage == WakeStage.READ_CONFIRMED, _ROW.turn_at.is_(None),
+            ).values(detail=CODEX_WITHDRAWN))
 
     async def claim_codex_hint(self, project_id: str | None, session_id: str, *, now: datetime,
                               window_id: str) -> CodexHint | None:
@@ -533,6 +582,28 @@ def _scope(project_id: str, since: datetime | None) -> list:
     return where
 
 
+def _withdrawable(project: str, thread: str, *, intake: bool = False):
+    eligible = _ROW.stage == WakeStage.WRITTEN
+    if intake:
+        eligible = or_(eligible, and_(_ROW.stage == WakeStage.READ_CONFIRMED,
+                                      _ROW.detail.not_in((CODEX_WITHDRAWN, CODEX_SKIP_REQUESTED))))
+    return (
+        _CODEX, _ROW.project_id == project, _ROW.message_source == _CHANNEL, _ROW.target_session_id == thread,
+        _ROW.merged_into.is_(None), eligible, _ROW.turn_at.is_(None),
+        _ROW.body_sent.is_(False), _ROW.codex_route.in_(_QUEUE_ROUTES), _ROW.transport_at.is_not(None),
+        _ROW.queue_item_id.is_not(None), _ROW.codex_wake_id.is_not(None), _ROW.target_window_id.is_not(None),
+        _codex_group_acknowledged(),
+    )
+
+
+def _same_submission(row: WakeDelivery):
+    return (
+        _CODEX, _ROW.project_id == row.project_id, _ROW.message_source == _CHANNEL,
+        _ROW.target_session_id == row.target_session_id, _ROW.codex_wake_id == row.codex_wake_id,
+        _ROW.queue_item_id == row.queue_item_id,
+    )
+
+
 def _latest_codex_root(project: str | ColumnElement[str], source: str | ColumnElement[str],
                        session_id: str | ColumnElement[str]):
     # Once a replacement exists, a delayed transport outcome for an older root
@@ -661,7 +732,9 @@ async def _mark_codex_input(session: AsyncSession, session_id: str, wake_id: str
     confirmed = await session.execute(update(_ROW).where(
         *addressed, scope,
         or_(and_(_POINTER, root_precedes_hook), and_(~_POINTER, _ROW.reserved_at <= at)),
-        _ROW.stage.in_((WakeStage.ATTEMPTED, WakeStage.WRITTEN, WakeStage.FAILED)),
+        or_(_ROW.stage.in_((WakeStage.ATTEMPTED, WakeStage.WRITTEN, WakeStage.FAILED)),
+            and_(_POINTER, _ROW.stage == WakeStage.READ_CONFIRMED,
+                 _ROW.detail.not_in((CODEX_WITHDRAWN, CODEX_SKIP_REQUESTED)))),
     ).values(stage=WakeStage.DELIVERED, turn_at=at, body_sent=~_POINTER, reason="",
              transport_at=func.coalesce(_ROW.transport_at, at)).returning(
                  _ROW.project_id, _ROW.channel, _ROW.mention, _ROW.body_sent,

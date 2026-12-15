@@ -1465,6 +1465,7 @@ class PendingRequest(SurrogateTolerantBody):
     facts: PendingFacts = Field(default_factory=PendingFacts)
     codex_launch: dict[str, Any] | None = None
     codex_wake_id: str = Field(default="", max_length=36)
+    codex_wake_proof: str = Field(default="", max_length=64)
 
 
 class PendingResponse(BaseModel):
@@ -1475,6 +1476,7 @@ class PendingResponse(BaseModel):
     user_text: str = ""
     model_text: str = ""
     delivery_ids: list[str] = Field(default_factory=list)
+    codex_skip_wake_id: str = ""
 
 
 class Report(BaseModel):

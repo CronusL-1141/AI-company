@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import subprocess
 import sys
@@ -120,6 +121,17 @@ def test_child_prompt_cannot_confirm_a_wake_for_the_root_session(tmp_path, child
         # Then the child issues no notice request or receipt
         assert not api.requests
     assert result.stdout == result.stderr == ""
+
+
+@pytest.mark.parametrize("reply", [WAKE, OTHER_WAKE, ""])
+def test_stopping_requires_the_matching_wake_receipt_and_transmits_no_prompt_or_turn_id(tmp_path, reply):
+    with FakeApi() as api:
+        api.pending = [{"project_id": "test-project", "codex_skip_wake_id": reply}]
+        result = _run_hook(api, tmp_path, _native_prompt(tmp_path))
+        [body] = api.pending_bodies()
+    assert body.get("codex_wake_proof") == hashlib.sha256(f"{TURN}\n{PROMPT}".encode()).hexdigest()
+    assert TURN not in json.dumps(body) and PRIVATE_TEXT not in json.dumps(body)
+    assert (json.loads(result.stdout or "{}").get("continue") is False) == (reply == WAKE)
 
 
 def test_wake_id_survives_an_owed_start_notice_fetch(tmp_path):

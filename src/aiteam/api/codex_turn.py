@@ -35,6 +35,7 @@ class Turn:
     started_at: datetime | None
     observed_at: datetime
     sleep_requested_ms: int | None = None
+    queued: bool = False
 
 
 @dataclass(frozen=True)
@@ -43,6 +44,7 @@ class _Lifecycle:
     state: TurnState
     at: datetime
     started_at: datetime | None
+    queued: bool = False
 
 
 def record_lifecycle(path: Path, thread_id: str, now: datetime) -> tuple[str, datetime] | None:
@@ -87,7 +89,7 @@ def observe(writer: codex_windows.WindowTarget) -> Turn | None:
             return None
     except (psutil.Error, OSError, RuntimeError, ValueError, TypeError, KeyError):
         return None
-    return Turn(turn.id, turn.state, turn.started_at, observed_at, requested)
+    return Turn(turn.id, turn.state, turn.started_at, observed_at, requested, turn.queued)
 
 
 def _uuid(value: object) -> TypeGuard[str]:
@@ -179,7 +181,10 @@ def _latest(records: list[dict[str, Any]], now: datetime) -> _Lifecycle | None:
             started_at = timestamp
         elif current_turn and turn_id and turn_id != current_turn:
             continue  # a delayed completion does not end a newer turn
-        latest = _Lifecycle(turn_id, state, timestamp, started_at)
+        attribution = payload.get("turn_attribution")
+        queued = (state == "running" and isinstance(attribution, dict)
+                  and attribution.get("turn_trigger") == "queue" and attribution.get("turn_id") == turn_id)
+        latest = _Lifecycle(turn_id, state, timestamp, started_at, queued)
     return latest
 
 

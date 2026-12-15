@@ -2410,7 +2410,7 @@ def release_dispatch_hint(marker: Path) -> None:
 class Pending:
     """What the ledger wants this exit to show."""
 
-    __slots__ = ("language", "user_text", "model_text", "delivery_ids", "project_id")
+    __slots__ = ("language", "user_text", "model_text", "delivery_ids", "project_id", "codex_skip_wake_id")
 
     def __init__(self, language: str, user_text: str, model_text: str, delivery_ids: list,
                  project_id: str = "") -> None:
@@ -2419,6 +2419,7 @@ class Pending:
         self.model_text = model_text
         self.delivery_ids = delivery_ids
         self.project_id = project_id
+        self.codex_skip_wake_id = ""
 
 
 class ContractRefusal(NamedTuple):
@@ -2816,6 +2817,11 @@ def fetch_pending(host: str, event: str, source: str, payload: dict, *, reader: 
                 body["facts"]["codex_home_dir"] = _reported_codex_home()
                 if codex_wake_id is not None:
                     body["codex_wake_id"] = codex_wake_id
+                    # Only the local API can match this digest to the native turn
+                    # and the exact pointer. Neither the prompt nor turn ID leaves the hook.
+                    turn, prompt = payload.get("turn_id"), payload.get("prompt")
+                    if isinstance(turn, str) and isinstance(prompt, str):
+                        body["codex_wake_proof"] = hashlib.sha256(f"{turn}\n{prompt}".encode()).hexdigest()
         request = urllib.request.Request(
             f"{url}/api/notices/pending",
             # ASCII escapes, not raw UTF-8: a lone surrogate (from a path, say) has no
@@ -2859,6 +2865,12 @@ def fetch_pending(host: str, event: str, source: str, payload: dict, *, reader: 
             or any(not isinstance(item, str) or not item for item in ids)):
         _failure("error")
         return None
+    if (codex_wake_id and body.get("codex_wake_proof") and document.get("codex_skip_wake_id") == codex_wake_id
+            and resolved_project_id and not (ids or user_text or model_text)):
+        # No local records were imported or notices claimed for a stopped prompt.
+        skipped = Pending(language, "", "", [], resolved_project_id)
+        skipped.codex_skip_wake_id = codex_wake_id
+        return skipped
     if inode:
         _write_offset(host, inode, end)
         _rotate(host)

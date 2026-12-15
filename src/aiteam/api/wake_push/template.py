@@ -170,6 +170,11 @@ def _codex_pointer(channel: str, wake_id: str, mention: str, project_id: str, la
     return f"{hint}\n[AI Team OS wake {wake_id}]"
 
 
+def queued_pointers(channel: str, wake_id: str, mention: str, project_id: str) -> frozenset[str]:
+    """Match the entire input, even if the recipient changed language since it was queued."""
+    return frozenset(_codex_pointer(channel, wake_id, mention, project_id, lang) for lang in LANGUAGES)
+
+
 def _channel_ack(quoted_channel: str, mention: str, project_id: str, language: str) -> str:
     reader_arg, project_arg = _ack_identity(mention, project_id)
     ack = _ack_call(quoted_channel, reader_arg, project_arg)

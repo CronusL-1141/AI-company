@@ -53,12 +53,14 @@ from typing import TYPE_CHECKING
 from aiteam import executables
 from aiteam.api import codex_views, codex_windows
 from aiteam.api.wake_push import codex_first_turn, codex_protocol, codex_queue_observation, orca, template
+from aiteam.api.wake_push.codex_native_queue import is_queue_id
+from aiteam.api.wake_push.codex_withdraw import withdraw
 from aiteam.api.wake_push.reservations import Reservation, Reservations
 from aiteam.api.wake_push.transport import Push, Target, Transport, TransportResult
 from aiteam.clock import utc_now
 from aiteam.paths import codex_home
 from aiteam.session_env import scrub_session_env
-from aiteam.types import WakeReason, WakeStage, WakeUnavailable
+from aiteam.types import WakeReason, WakeStage, WakeUnavailable, mention_target
 
 if TYPE_CHECKING:
     from aiteam.storage.wake_push import WakePushStore
@@ -217,6 +219,32 @@ class CodexTransport:
         return result if result.detail else dataclasses.replace(result, detail=HOME_OF_THREAD)
 
     @staticmethod
+    async def withdraw_acknowledged(store: WakePushStore, target: Target, rows: list[WakeDelivery], *,
+                                    resumed: bool = False) -> None:
+        """Match the current lock holder, native submission ID and exact original input."""
+        writer, view = target.codex_window, target.display
+        if not writer or not view or not writer.codex_home or not target.window_id or thread_problem(target.session_id):
+            return
+        # A verified native resume acquires the same thread under a new window ID.
+        candidates, expected = _withdrawal_inputs(rows, None if resumed else target.window_id)
+        if not expected or await asyncio.to_thread(home_refusal, writer.codex_home, writer.sqlite_home):
+            return
+        binary = await _find(_api_home())
+        if not binary or not await _still_bound(target, writer, view):
+            return
+
+        async def claim(key: str) -> bool:
+            if not await _still_bound(target, writer, view):
+                return False
+            return await store.claim_acknowledged_queue(candidates[key])
+
+        env = _queue_environment(writer.codex_home, writer.sqlite_home)
+        env["HOME"] = str(Path.home())
+        deleted = await withdraw(binary, env, target.session_id, expected, claim=claim)
+        for key in deleted:
+            await store.record_withdrawn(candidates[key])
+
+    @staticmethod
     async def offer_orca(target: Target, push: Push | WakeDelivery,
                          pending: Callable[[], Awaitable[bool]] | None = None,
                          ) -> TransportResult | orca.QueueFallback | None:
@@ -318,6 +346,38 @@ def _acknowledged_queue_item(stdout: bytes, thread_id: str) -> str | None:
     return match[1].decode("ascii")
 
 
+def _withdrawal_inputs(
+    rows: list[WakeDelivery], window_id: str | None,
+) -> tuple[dict[str, WakeDelivery], dict[str, frozenset[str]]]:
+    """Resolve all spellings of the original pointer, excluding merged messages."""
+    candidates: dict[str, WakeDelivery] = {}
+    expected: dict[str, frozenset[str]] = {}
+    for row in rows:
+        key, wake_id = row.queue_item_id, row.codex_wake_id
+        if ((window_id and row.target_window_id != window_id) or not key or not wake_id
+                or not is_queue_id(key) or not is_queue_id(wake_id)):
+            continue
+        try:
+            texts = template.queued_pointers(row.channel, wake_id, mention_target(row.mention), row.project_id)
+        except template.TemplateInvalidError:
+            continue
+        if key in candidates and candidates[key].codex_wake_id != wake_id:
+            return {}, {}
+        candidates[key] = row
+        expected[key] = expected.get(key, frozenset()) | texts
+    return candidates, expected
+
+
+def _queue_environment(home: Path, sqlite_home: Path | None) -> dict[str, str]:
+    """Give both queue operations the same verified storage environment."""
+    env = scrub_session_env()
+    env["CODEX_HOME"] = str(home)
+    env.pop("CODEX_SQLITE_HOME", None)
+    if sqlite_home is not None:
+        env["CODEX_SQLITE_HOME"] = str(sqlite_home)
+    return env
+
+
 async def queue(binary: Path, home: Path, thread_id: str, text: str, *,
                 sqlite_home: Path | None = None, window: codex_windows.WindowTarget | None = None,
                 display: codex_windows.CodexWindow | None = None,
@@ -330,11 +390,7 @@ async def queue(binary: Path, home: Path, thread_id: str, text: str, *,
         if problem:
             return TransportResult(WakeStage.SKIPPED, problem.reason, detail=problem.detail)
     argv = [str(binary), "queue", "--thread", thread_id, "--message", text]
-    env = scrub_session_env()
-    env["CODEX_HOME"] = str(home)
-    env.pop("CODEX_SQLITE_HOME", None)
-    if sqlite_home is not None:
-        env["CODEX_SQLITE_HOME"] = str(sqlite_home)
+    env = _queue_environment(home, sqlite_home)
     try:
         process = await asyncio.create_subprocess_exec(
             *argv, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,

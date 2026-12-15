@@ -286,6 +286,9 @@ def _collect(notice, start, reader: str, explicit: str, payload: dict, opening, 
             return
         audit.update(resolved_project_id=resolved_project_id)
     got.update(pending=pending, reason=reason)
+    if wake_id and getattr(pending, "codex_skip_wake_id", "") == wake_id:
+        got["stop"] = True
+        return
     if owes_brief:
         got["memories"] = start.direction_memories(notice, payload, pending, reason, explicit=explicit,
                                                    timeout=max(0.05, deadline - time.monotonic()))
@@ -366,6 +369,16 @@ def _deliver(notice, reader: str, explicit: str, payload: dict, audit) -> tuple[
     got = dict(got)
     if got.get("error"):
         return 0, got["error"]
+    if got.get("stop") and not late:
+        # Leave any outstanding start notices and memories for a real prompt.
+        if opening.owner:
+            fetched = notice.Fetched()
+            plan = notice.decide("codex", notice.PROMPT, opening, fetched)
+            notice.finish("codex", session_id, notice.settle(
+                "codex", notice.PROMPT, opening, fetched, plan, delivered=False,
+            ))
+        emitted = notice.emit("codex", "UserPromptSubmit", extra={"continue": False})
+        return int(emitted), "acknowledged_wake"
     pending, reason = got.get("pending"), got.get("reason", "timeout")
     if reason == notice.CONTRACT_REFUSED:
         audit.update(stage="write_stdout")
@@ -415,7 +428,7 @@ def _deliver(notice, reader: str, explicit: str, payload: dict, audit) -> tuple[
 
 
 def main() -> None:
-    """Never block the prompt; isolate invalid channel summaries."""
+    """Only an explicitly confirmed, consumed native reminder may stop the prompt."""
     audit = _new_audit()
     audit.record("started", "started")
     reason = "unread_request_failed"
@@ -441,7 +454,8 @@ def main() -> None:
         output_chars, reason = _deliver(_user_notice(), reader, explicit, payload, audit)
         if audit.metadata.get("render_failed"):
             reason = "render_partial_failure"
-        if reason in ("no_notice", "no_unread", "notification_emitted", "render_partial_failure", "child_thread"):
+        if reason in ("no_notice", "no_unread", "notification_emitted", "render_partial_failure", "child_thread",
+                      "acknowledged_wake"):
             audit.update(stage="complete")
         else:
             sys.stderr.write(

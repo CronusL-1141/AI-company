@@ -23,14 +23,16 @@ Observation never fails the hook. A failed turn rolls back both ledger and curso
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 from datetime import datetime
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from aiteam.api import codex_views
+from aiteam.api import codex_turn, codex_views
 from aiteam.api.channel_identity_observer import bare_tool_name, call_arguments, call_receipt, call_refused
-from aiteam.api.wake_push.entry import settlement_lock
+from aiteam.api.wake_push import codex_queue_observation, template
+from aiteam.api.wake_push.entry import on_codex_resume, settlement_lock
 from aiteam.api.wake_push.specs import delivery_sources
 from aiteam.api.wake_push.status import OBSERVED_TURN_SECONDS
 from aiteam.api.wake_push.switches import live, live_for
@@ -59,6 +61,15 @@ class WakePushObserver:
 
     def __init__(self, repo: StorageRepository) -> None:
         self._repo = repo
+
+    async def resumed(self, actor: Agent) -> None:
+        """A live CLI root may still have reminders from the previous API process."""
+        pid, started = actor.codex_host_pid, actor.codex_host_started_at
+        if actor.session_id and pid and started is not None:
+            try:
+                await on_codex_resume(self._repo, actor.session_id, (pid, started))
+            except Exception:  # noqa: BLE001 - a queue failure cannot prevent session recovery
+                logger.warning("Codex wake withdrawal unavailable on resume")
 
     async def tool_hint(self, actor: Agent, payload: dict) -> dict | None:
         """Offer only a pointer to the live root. Never confirm a queued input here."""
@@ -120,6 +131,37 @@ class WakePushObserver:
         store = WakePushStore(self._repo.db_url)
         await store.record_read(project, channel, session_id, harness, at, now=at,
                                 delivery_sources=delivery_sources())
+
+
+async def skip_acknowledged_input(repo: StorageRepository, project: str, thread: str,
+                                  wake_id: str, proof: str) -> bool:
+    """Stop only a native queue turn matching a fully read pointer that already left the queue."""
+    if not (live_for(HarnessId.CODEX) and project and thread and wake_id and proof):
+        return False
+    try:
+        async with asyncio.timeout(0.5):
+            store = WakePushStore(repo.db_url)
+            rows = await store.acknowledged_queues(project, thread, wake_id=wake_id, intake=True)
+            if not rows or len({row.queue_item_id for row in rows}) != 1:
+                return False
+            windows = await asyncio.to_thread(codex_views.snapshot, refresh=True)
+            if not codex_views.selected(windows, thread):
+                return False
+            writer, = windows.targets[thread]
+            turn = await asyncio.to_thread(codex_turn.observe, writer)
+            if not turn or turn.state != "running" or not turn.queued:
+                return False
+            for row in rows:
+                texts = template.queued_pointers(row.channel, wake_id, mention_target(row.mention), project)
+                if not any(hashlib.sha256(f"{turn.id}\n{text}".encode()).hexdigest() == proof for text in texts):
+                    continue
+                queued = await asyncio.to_thread(codex_queue_observation.still_queued,
+                                                 writer, row.queue_item_id, wake_id)
+                if queued is False:
+                    return await store.claim_acknowledged_queue(row, intake=True)
+    except Exception:  # noqa: BLE001 - incomplete evidence must leave the prompt alone
+        logger.debug("Could not verify receipt of a dequeued Codex wake")
+    return False
 
 
 async def observe_turn(repo: StorageRepository, host: str, session_id: str, at: datetime, *,

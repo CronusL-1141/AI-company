@@ -18,7 +18,7 @@ from pydantic import BaseModel, Field
 from aiteam.api import cc_config_scope, launch_arrivals
 from aiteam.api.deps import get_hook_translator, get_repository
 from aiteam.api.language import resolve_language
-from aiteam.api.wake_push.observer import TURN_EVENT, observe_turn
+from aiteam.api.wake_push.observer import TURN_EVENT, observe_turn, skip_acknowledged_input
 from aiteam.clock import utc_now
 from aiteam.services.notices import ledger
 from aiteam.services.notices.catalog import CATALOG, DESIGN_NUMBER, KIND_RANK, SEVERITY_RANK, render_entry
@@ -188,6 +188,10 @@ async def pending_notices(
         if project_id and body.project_id and body.project_id != project_id:
             wake_id = ""
         project_id = project_id or body.project_id
+        if wake_id and body.codex_wake_proof and await skip_acknowledged_input(
+            repo, project_id, body.session_id, wake_id, body.codex_wake_proof,
+        ):
+            return PendingResponse(project_id=project_id, codex_skip_wake_id=wake_id)
     intake = None
     if body.event == TURN_EVENT or wake_id:
         intake = await observe_turn(

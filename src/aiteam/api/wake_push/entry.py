@@ -326,6 +326,48 @@ async def _after_merge(host: HarnessId, action: Callable[[Transport], Awaitable[
             logger.warning("wake push: the %s merge follow-up failed", host, exc_info=True)
 
 
+async def on_inbox_ack(repo: StorageRepository, project_id: str, channel: str, reader: str) -> None:
+    """The cursor has committed. Remove a reminder only for the recipient's current window."""
+    if not live_for(HarnessId.CODEX):
+        return
+    identities = ChannelIdentityStore(repo.db_url)
+    identity = await identities.by_name(project_id, reader)
+    if not identity or identity.harness != HarnessId.CODEX:
+        return
+    await _withdraw_for_recipient(repo, identities, identity, channel=channel)
+
+
+async def on_codex_resume(repo: StorageRepository, session_id: str, host: tuple[int, float]) -> None:
+    """Reconcile a recovered thread under its new process, without scanning other queues."""
+    if not live_for(HarnessId.CODEX):
+        return
+    identities = ChannelIdentityStore(repo.db_url)
+    identity = await identities.get(session_id)
+    if identity and identity.harness == HarnessId.CODEX:
+        await _withdraw_for_recipient(repo, identities, identity, resumed_host=host)
+
+
+async def _withdraw_for_recipient(repo: StorageRepository, identities: ChannelIdentityStore,
+                                  identity: ChannelSessionIdentity, *, channel: str = "",
+                                  resumed_host: tuple[int, float] | None = None) -> None:
+    withdraw = getattr(TRANSPORTS.get(HarnessId.CODEX), "withdraw_acknowledged", None)
+    if not withdraw or not (channel or resumed_host):
+        return
+    project_id = identity.project_id
+    store = WakePushStore(repo.db_url)
+    rows = await store.acknowledged_queues(project_id, identity.session_id, channel=channel)
+    if not rows:
+        return
+    presence = await project_presence(repo, identities, project_id)
+    base = Target(identity.session_id, HarnessId.CODEX, project_id, identity.cwd, None)
+    target = await addressing.codex_target(identities, presence, base, direct=False)
+    if target and target.codex_window:
+        writer = target.codex_window
+        if resumed_host and (writer.kind != "standalone" or (writer.pid, writer.process_start_token) != resumed_host):
+            return
+        await withdraw(store, target, rows, resumed=resumed_host is not None)
+
+
 async def _send(store: WakePushStore, item: _Reserved, spec: SourceSpec) -> None:
     result = await _deliver(item, spec)
     finished_at = utc_now()
@@ -336,6 +378,16 @@ async def _send(store: WakePushStore, item: _Reserved, spec: SourceSpec) -> None
         await store.finish_many(item.reservation.row_ids, result.stage, reason=result.reason, detail=result.detail,
                                 at=finished_at, target_idle=result.target_idle, body_sent=body_sent,
                                 queue_item_id=result.queue_item_id, codex_route=route)
+    # The recipient can ACK before the transport hands back the native item ID.
+    target = item.target
+    withdraw = getattr(TRANSPORTS.get(target.harness), "withdraw_acknowledged", None)
+    if written and result.queue_item_id and target.receipt_id and withdraw and live_for(target.harness):
+        try:
+            rows = await store.acknowledged_queues(target.project_id, target.session_id, wake_id=target.receipt_id)
+            if rows:
+                await withdraw(store, target, rows)
+        except Exception:  # noqa: BLE001 - a late withdrawal cannot fail a committed delivery
+            logger.warning("Codex wake withdrawal failed after a queue receipt")
 
 
 async def _deliver(item: _Reserved, spec: SourceSpec) -> TransportResult:

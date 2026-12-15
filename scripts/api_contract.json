@@ -1,6 +1,6 @@
 {
 "contract": {"current": 2, "oldest_client": 1},
-"reason": "任务 b521604d 的 Codex 通知请求可携带本次会话的配置目录，避免多个安装共用服务时误发升级指引。旧请求仍可正常取回其他通知，接口保持第 2 代。",
+"reason": "任务 2c637d08 为 notices/pending 增加可选的请求摘要和匹配的跳过回执。旧钩子不发送摘要，旧 API 不返回跳过回执，两者均按原流程投递，接口代号不变。",
 "routes": {
 "DELETE /api/agents/{agent_id}": {},
 "DELETE /api/agents/{agent_id} in path:agent_id": {"required": true, "type": "string"},
@@ -2880,6 +2880,7 @@
 "POST /api/notices/pending in body(application/json).codex_launch": {"nullable": true, "required": false, "type": "object"},
 "POST /api/notices/pending in body(application/json).codex_launch.*": {"required": false},
 "POST /api/notices/pending in body(application/json).codex_wake_id": {"default": "", "maxLength": 36, "required": false, "type": "string"},
+"POST /api/notices/pending in body(application/json).codex_wake_proof": {"default": "", "maxLength": 64, "required": false, "type": "string"},
 "POST /api/notices/pending in body(application/json).context_gen": {"default": "", "maxLength": 64, "required": false, "type": "string"},
 "POST /api/notices/pending in body(application/json).cwd": {"default": "", "maxLength": 4096, "required": false, "type": "string"},
 "POST /api/notices/pending in body(application/json).event": {"maxLength": 64, "minLength": 1, "required": true, "type": "string"},
@@ -2902,6 +2903,7 @@
 "POST /api/notices/pending in body(application/json).transcript_path": {"default": "", "maxLength": 4096, "required": false, "type": "string"},
 "POST /api/notices/pending out 200": {"media": ["application/json"], "required": true},
 "POST /api/notices/pending out 200(application/json)": {"required": true, "type": "object"},
+"POST /api/notices/pending out 200(application/json).codex_skip_wake_id": {"default": "", "required": false, "type": "string"},
 "POST /api/notices/pending out 200(application/json).delivery_ids": {"required": false, "type": "array"},
 "POST /api/notices/pending out 200(application/json).delivery_ids[]": {"required": true, "type": "string"},
 "POST /api/notices/pending out 200(application/json).language": {"default": "en", "enum": ["en", "zh"], "required": false, "type": "string"},

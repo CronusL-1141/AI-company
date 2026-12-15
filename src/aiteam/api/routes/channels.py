@@ -27,7 +27,7 @@ from aiteam.api.schemas import (
     SkippedWake,
 )
 from aiteam.api.wake_push import receipts
-from aiteam.api.wake_push.entry import WakeOrigin, WakeReceipt, wake_on_message
+from aiteam.api.wake_push.entry import WakeOrigin, WakeReceipt, on_inbox_ack, wake_on_message
 from aiteam.clock import utc_now
 from aiteam.services.notices import ledger
 from aiteam.storage.repository import StorageRepository
@@ -159,6 +159,11 @@ async def advance_channel_cursor(
         )
     except LookupError as exc:
         raise HTTPException(400, "无法确认本项目中的收件会话，请传 reader（自己的会话名）。") from exc
+    if advanced:
+        try:
+            await on_inbox_ack(repo, payload.project_id, channel, cursor.reader)
+        except Exception:  # noqa: BLE001 - withdrawal cannot undo a committed read
+            logger.warning("Codex wake withdrawal failed after a channel ACK")
     try:
         await ledger.recheck_mentions(repo, cursor.reader, payload.project_id, inbox_names=inbox_names)
     except Exception:  # noqa: BLE001 - the cursor already moved; the notice ledger must not fail the ack

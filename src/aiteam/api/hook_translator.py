@@ -606,6 +606,9 @@ class HookTranslator:
                 payload = {**payload, "agent_type": actor.name if child else ""}
                 await self._channel_identity.observe(payload, main=not child, at=self._event_time())
                 await self._wake_push.observe(payload, main=not child, at=self._event_time())
+                if (event_name == "SessionStart" and payload.get("source") == "resume"
+                        and not child and observation["source_kind"] == "cli" and self._replay() is None):
+                    await self._wake_push.resumed(actor)
                 if event_name in {"SessionStart", "SubagentStart"}:
                     start_liveness_reason = None
                     if actor.status == AgentStatus.OFFLINE and not child and actor.role == "leader":

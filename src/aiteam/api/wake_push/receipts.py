@@ -11,7 +11,7 @@ from aiteam.api.wake_push.orca import QueueFallback
 from aiteam.api.wake_push.specs import delivery_sources
 from aiteam.api.wake_push.status import UNKNOWN_AFTER_MINUTES
 from aiteam.clock import ensure_utc
-from aiteam.storage.wake_push import WakePushStore
+from aiteam.storage.wake_push import CODEX_SKIP_REQUESTED, CODEX_WITHDRAWN, WakePushStore
 from aiteam.types import WakeDelivery, WakeReason, WakeStage
 
 _QUEUE_ROUTES = {
@@ -71,7 +71,9 @@ def _progress(row: WakeDelivery, age: int) -> tuple[str, str, str]:
 
 def _queued_at(row: WakeDelivery, state: str) -> datetime | None:
     if row.codex_route:
-        if row.codex_route in _QUEUE_ROUTES and row.stage in {WakeStage.WRITTEN, WakeStage.DELIVERED}:
+        if row.codex_route in _QUEUE_ROUTES and row.stage in {
+            WakeStage.WRITTEN, WakeStage.DELIVERED, WakeStage.READ_CONFIRMED,
+        }:
             return row.transport_at if not row.merged_into else None
         return None
     if state in {"queued", "overdue", "turn_started"} or (
@@ -87,7 +89,7 @@ def _route_details(row: WakeDelivery, state: str, age: int) -> dict:
     if row.merged_into:
         result.update(merged_into=row.merged_into,
                       merged_wake_lookup={"message_id": row.merged_into, "project_id": row.project_id})
-        notices.append("已合并到第 1 条待处理的唤醒")
+        notices.append("已合并到首条唤醒。" if row.stage == WakeStage.READ_CONFIRMED else "已合并到第 1 条待处理的唤醒")
     if row.codex_route in _ORCA_ROUTES:
         if row.stage == WakeStage.ATTEMPTED:
             notices.append("已尝试送入，未确认进入回合。请核对窗口，避免重复发送。")
@@ -100,6 +102,10 @@ def _route_details(row: WakeDelivery, state: str, age: int) -> dict:
             notices.append(f"已退回排队，原因是{fallback}。")
     if state == "turn_started":
         notices.append("根会话提示钩子已确认这次唤醒。模型采样和信道正文的已读状态需分别确认。")
+    elif row.stage == WakeStage.READ_CONFIRMED and row.detail == CODEX_WITHDRAWN:
+        notices.append("本组点名已全部确认，已撤回队列中的唤醒。")
+    elif row.stage == WakeStage.READ_CONFIRMED and row.detail == CODEX_SKIP_REQUESTED:
+        notices.append("本组点名已全部确认，已请求钩子跳过这次唤醒。")
     elif row.stage == WakeStage.WRITTEN and not row.merged_into and row.codex_route == "steer":
         notices.append("已追加到当前回合。若该回合正在可由输入打断的睡眠，输入可使睡眠提前结束。尚无提示钩子确认。")
     elif row.codex_hint_pending is False and state in {"submitting", "queued", "overdue", "unknown"}:

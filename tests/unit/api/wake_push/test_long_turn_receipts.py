@@ -66,6 +66,15 @@ def native_record(tmp_path, monkeypatch):
     return writer, path
 
 
+@pytest.mark.parametrize("source,matched", [("queue", True), ("user", True), ("queue", False)])
+def test_only_a_queue_trigger_for_the_current_native_turn_is_queue_evidence(native_record, source, matched):
+    writer, path = native_record
+    event = _lifecycle("task_started", _NOW)
+    event["payload"]["turn_attribution"] = {"turn_id": _TURN if matched else "another", "turn_trigger": source}
+    _write_record(path, writer.thread_id, event)
+    assert codex_turn.observe(writer).queued is (source == "queue" and matched)
+
+
 @pytest.mark.parametrize("events,state", [
     ((), "running"), (("task_complete",), "idle"), (("turn_aborted",), "interrupted"),
 ], ids=["running", "complete", "interrupted"])
