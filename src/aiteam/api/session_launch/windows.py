@@ -37,9 +37,7 @@ def _window_env() -> dict[str, str]:
 
 
 def _find_orca() -> Path | None:
-    layout = "Orca.app/Contents/Resources/bin/orca"
-    bundles = (Path("/Applications") / layout, Path.home() / "Applications" / layout)
-    return executables.find("orca", candidates=bundles)
+    return executables.find("orca", candidates=executables.orca_candidates())
 
 
 def _find_open() -> Path | None:

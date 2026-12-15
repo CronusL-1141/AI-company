@@ -2,15 +2,18 @@
 
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import sqlite3
 from contextlib import closing
+from pathlib import Path
 from types import SimpleNamespace
 
+import psutil
 import pytest
 
-from aiteam.api.codex_window_locks import WriterLock
+from aiteam.api.codex_window_locks import WRITER_LOCK_DIR
 from aiteam.api.codex_windows import WindowTarget
 from aiteam.api.wake_push import codex_first_turn
 from aiteam.types import WakeStage
@@ -77,29 +80,21 @@ INSERT INTO _sqlx_migrations (version, description, success, checksum, execution
 @pytest.fixture()
 def local_window(tmp_path, monkeypatch):
     home = tmp_path.resolve() / "codex home"
-    lock_dir = home / "thread-writer-locks"
+    lock_dir = home / WRITER_LOCK_DIR
     lock_dir.mkdir(parents=True)
-    lock_file = lock_dir / f"{THREAD}.lock"
-    lock_file.touch()
-    lock_info = lock_file.stat()
-    lock = WriterLock(13, lock_file, THREAD, lock_info.st_dev, lock_info.st_ino)
     sqlite_home = tmp_path.resolve() / "separate queue home"
     sqlite_home.mkdir()
     queue_db = sqlite_home / "queue_1.sqlite"
-    with closing(sqlite3.connect(queue_db)) as connection:
+    process = psutil.Process()
+    target = WindowTarget(THREAD, process.pid, 456, "standalone", home, home, None)
+    monkeypatch.setattr(process, "exe", lambda: "/fixture/codex")
+    monkeypatch.setattr(psutil, "Process", lambda pid: process)
+    monkeypatch.setattr("aiteam.api.codex_windows.codex_process_start", lambda process: 456)
+    with (lock_dir / f"{THREAD}.lock").open("wb") as lock, closing(sqlite3.connect(queue_db)) as connection:
+        fcntl.flock(lock, fcntl.LOCK_EX)
         connection.execute("PRAGMA journal_mode = WAL")
         connection.executescript(_CODEX_QUEUE_MIGRATIONS)
-    target = WindowTarget(THREAD, 123, 456, "standalone", home, home, None)
-    owner = SimpleNamespace(real=os.getuid(), effective=os.geteuid())
-    process = SimpleNamespace(
-        uids=lambda: owner,
-        open_files=lambda: [SimpleNamespace(path=str(queue_db))],
-        cmdline=lambda: ["codex", "--no-daemon"],
-    )
-    monkeypatch.setattr(codex_first_turn.psutil, "Process", lambda pid: process)
-    monkeypatch.setattr("aiteam.api.codex_windows.codex_process_start", lambda process: 456)
-    monkeypatch.setattr(codex_first_turn, "writer_locks", lambda pid: (lock,))
-    return target, queue_db, process
+        yield target, queue_db, process
 
 
 async def test_writes_native_message_and_revision_for_only_the_confirmed_window(local_window):
@@ -200,15 +195,21 @@ async def test_refuses_other_queue_path_if_process_state_changes(local_window, t
     target, queue_db, process = local_window
     replacement = tmp_path.resolve() / "other queue home" / "queue_1.sqlite"
     replacement.parent.mkdir()
+    open_files = process.open_files
+
+    def files_in(directory):
+        return [entry for entry in open_files() if Path(entry.path).parent == directory]
+
+    process.open_files = lambda: files_in(queue_db.parent)
+
+    def moved_queue(_):
+        process.open_files = lambda: files_in(replacement.parent)
+        return True
+
     with closing(sqlite3.connect(replacement)) as connection:
         connection.execute("PRAGMA journal_mode = WAL")
         connection.executescript(_CODEX_QUEUE_MIGRATIONS)
-
-    def moved_queue(_):
-        process.open_files = lambda: [SimpleNamespace(path=str(replacement))]
-        return True
-
-    result = await codex_first_turn.queue_first_turn(target, "fixture", verify_live=moved_queue)
+        result = await codex_first_turn.queue_first_turn(target, "fixture", verify_live=moved_queue)
 
     assert result.stage is WakeStage.SKIPPED
     assert result.reason == "codex_window_unknown"
@@ -227,20 +228,51 @@ async def test_missing_queue_file_is_never_created(local_window):
     assert not queue_db.exists()
 
 
-async def test_accepts_owned_lock_via_a_shared_writer_lock_directory(local_window, tmp_path, monkeypatch):
+async def test_accepts_owned_lock_via_a_shared_writer_lock_directory(local_window, tmp_path):
     target, queue_db, _ = local_window
-    lock_dir = target.codex_home / "thread-writer-locks"
-    shared = tmp_path.resolve() / "shared home" / "thread-writer-locks"
+    lock_dir = target.codex_home / WRITER_LOCK_DIR
+    shared = tmp_path.resolve() / "shared home" / WRITER_LOCK_DIR
     shared.parent.mkdir()
     lock_dir.rename(shared)
     lock_dir.symlink_to(shared, target_is_directory=True)
-    held_path = shared / f"{THREAD}.lock"
-    info = held_path.stat()
-    held = WriterLock(13, held_path, THREAD, info.st_dev, info.st_ino)
-    monkeypatch.setattr(codex_first_turn, "writer_locks", lambda pid: (held,))
 
     result = await codex_first_turn.queue_first_turn(target, "shared native writer", verify_live=lambda _: True)
 
     assert result.stage is WakeStage.WRITTEN
     with closing(sqlite3.connect(queue_db)) as connection:
         assert connection.execute("SELECT thread_id FROM queued_items").fetchone() == (THREAD,)
+
+
+
+@pytest.mark.parametrize("sidecar", ["missing", "wrong-file"])
+async def test_refuses_queue_without_a_matching_writer_sidecar_descriptor(local_window, sidecar):
+    target, queue_db, process = local_window
+    shm_path = str(queue_db.with_name(queue_db.name + "-shm"))
+    opened = process.open_files()
+    shm = next(entry for entry in opened if entry.path == shm_path)
+    without_shm = [entry for entry in opened if entry.path != shm_path]
+    if sidecar == "wrong-file":
+        database = next(entry for entry in opened if entry.path == str(queue_db))
+        without_shm.append(shm._replace(fd=database.fd))
+    process.open_files = lambda: without_shm
+
+    result = await codex_first_turn.queue_first_turn(target, "fixture", verify_live=lambda _: True)
+
+    assert result.stage is WakeStage.SKIPPED
+    assert result.reason == "codex_window_unknown"
+    with closing(sqlite3.connect(queue_db)) as connection:
+        assert connection.execute("SELECT count(*) FROM queued_items").fetchone() == (0,)
+
+
+
+async def test_refuses_multiple_writer_locks_on_a_confirmed_standalone_window(local_window):
+    target, queue_db, _ = local_window
+    other_lock = target.codex_home / WRITER_LOCK_DIR / f"{OTHER_THREAD}.lock"
+    with other_lock.open("wb") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        result = await codex_first_turn.queue_first_turn(target, "fixture", verify_live=lambda _: True)
+
+    assert result.stage is WakeStage.SKIPPED
+    assert result.reason == "codex_window_unknown"
+    with closing(sqlite3.connect(queue_db)) as connection:
+        assert connection.execute("SELECT count(*) FROM queued_items").fetchone() == (0,)

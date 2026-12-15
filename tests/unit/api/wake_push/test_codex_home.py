@@ -64,7 +64,8 @@ def _folder(wake, name: str) -> str:
     return str(folder)
 
 
-async def test_cli_envelope_round_trips_through_the_installed_prompt_hook(wake):
+@pytest.mark.parametrize("same_project", [True, False], ids=["matching-project", "other-project"])
+async def test_cli_envelope_round_trips_through_the_installed_prompt_hook(wake, same_project):
     """A real send, fake CLI, real hook subprocess and its unmodified request on the app route."""
     from tests.unit.hooks._notice_fakes import FakeApi
     from tests.unit.test_codex_wake_receipt_hook import _native_prompt, _run_hook
@@ -76,15 +77,17 @@ async def test_cli_envelope_round_trips_through_the_installed_prompt_hook(wake):
     assert call["argv"][:4] == ["queue", "--thread", thread, "--message"]
     prompt = call["argv"][4]
     assert wake.outcome(names[thread])[0] == "written"
+    project = wake.project_id if same_project else "test-project"
+    assert (project == wake.project_id) is same_project
     with FakeApi() as api:
-        api.pending = [{"project_id": "test-project"}]
+        api.pending = [{"project_id": project}]
         payload = _native_prompt(wake.root, prompt=prompt, session_id=thread)
-        await asyncio.to_thread(_run_hook, api, wake.tmp_path / "prompt-home", payload)
+        await asyncio.to_thread(_run_hook, api, wake.tmp_path / "prompt-home", payload, project_id=project)
         [body] = api.pending_bodies()
-    assert body["codex_wake_id"] and "prompt" not in body
+    assert body["project_id"] == project and body["codex_wake_id"] and "prompt" not in body
     result = await wake.client.post("/api/notices/pending", json=body)
     assert result.status_code == 200
-    assert wake.outcome(names[thread])[0] == "delivered"
+    assert wake.outcome(names[thread])[0] == ("delivered" if same_project else "written")
 
 
 async def test_each_thread_is_queued_into_in_the_codex_home_its_hooks_reported(wake):

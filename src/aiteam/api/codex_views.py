@@ -43,7 +43,7 @@ def same_binding(left: CodexWindow, right: CodexWindow) -> bool:
 def _binding_identity(view: CodexWindow) -> tuple:
     return (
         view.window_id, view.pid, view.process_start_token, view.thread_id, view.mode, view.codex_home,
-        view.launch_id, view.shared_socket, view.shared_socket_files,
+        view.launch_id, view.shared_socket, view.shared_socket_files, view.orca_pane,
         view.cwd if view.shared_socket is not None else None,
     )
 

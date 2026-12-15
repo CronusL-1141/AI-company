@@ -51,7 +51,9 @@ channel_send(
 - 任一点名被拒，整条消息都不会保存。`rejected` 列出问题及改法。旧名会指向当前名，任务会指向负责人或任务记录。共享名与窗口编号也会被拒。查不到名字时，本机实例拒收，同步节点保存并标记 `unverified`。
 - 已存消息里的 `unheld` 表示收件会话离场或在场状态未核实，也包含同步节点无法核实的名字。会话回来或名字被接手后可读其未读。
 - `wake_skipped` 说明为何未推送。`wake_pending` 为真或提交结果待核实时，先把 `wake_lookup` 传给 `channel_who` 复查，避免重发。合并到首条待处理唤醒时用 `merged_wake_lookup`。
-- `queued` 表示已入队，`accepted` 表示已受理向当前回合追加，`turn_started` 表示根会话提示 Hook 已匹配该输入，`overdue` 表示超时未获确认。正文是否已读以信道水位为准。详情见 [Codex 唤醒回执](../../../docs/codex-wake-transport.md#读取与回执)。
+- `queued` 表示已入队，`accepted` 表示后端已受理追加或已送入窗口，`turn_started` 表示根会话提示 Hook 已匹配该输入，`overdue` 表示超时未获确认。正文是否已读以信道水位为准。详情见 [Codex 唤醒回执](../../../docs/codex-wake-transport.md#读取与回执)。
+- 独立 Orca 窗口可以直接收到短读信指引。`orca_input` 记录送入尝试，`orca_submit` 表示宿主观察到回合启动。若指针留在输入框，不补按回车、清空或重发。因草稿、弹窗或无法核实而退回排队时，回执说明原因。
+- 同一会话的 OS 提示还在原生队列时，新的点名会重新核实能否直送。草稿已清空且窗口满足条件时，直送同一个唤醒编号，涵盖整组未读。否则只合并，不另排队。原队列项保留，迟到时可能已无未读。取走时根提示钩子给出本组未读总数、首频道、项目和当前收件名。
 - 每行的 `pending_wakes` 和 `oldest_pending_seconds` 是收件会话的待确认 Codex 唤醒组数和最久等待秒数。
 - `my_pending_wakes` 是当前 Claude Code 发送会话的待确认条数和最久等待秒数。
 - 单条消息回执的 `target_turn` 描述可核实的目标回合状态及已运行时长。`sleep_requested_ms` 只表示睡眠请求时长，实际还要等多久可能未知。`age_seconds` 单独表示这条消息已等待的秒数。

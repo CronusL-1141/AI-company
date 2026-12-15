@@ -70,6 +70,26 @@ class WindowTarget:
 
 
 @dataclass(frozen=True)
+class OrcaPane:
+    """Private local delivery coordinates observed on the standalone writer."""
+
+    handle: str
+    pane_key: str
+    worktree: str
+
+    @classmethod
+    def from_environment(cls, environment: Mapping[str, str]) -> OrcaPane | None:
+        handle = environment.get("ORCA_TERMINAL_HANDLE", "")
+        pane_key = environment.get("ORCA_PANE_KEY", "")
+        worktree = environment.get("ORCA_WORKTREE_ID", "")
+        tab, _, leaf = pane_key.partition(":")
+        if (not handle.startswith("term_") or not _launch_id(handle[5:]) or not _launch_id(tab)
+                or not _launch_id(leaf) or not worktree or not worktree.isprintable()):
+            return None
+        return cls(handle, pane_key, worktree)
+
+
+@dataclass(frozen=True)
 class CodexWindow:
     window_id: str
     pid: int
@@ -88,6 +108,7 @@ class CodexWindow:
     shared_socket: Path | None = field(default=None, repr=False)
     shared_socket_files: tuple[tuple[int, int], ...] = field(default=(), repr=False)
     unregistered_thread_cwd: Path | None = field(default=None, repr=False)
+    orca_pane: OrcaPane | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True)
@@ -185,6 +206,7 @@ class _ProcessPaths:
     routing_known: bool = False
     explicit_home: bool = False
     launch_id: str | None = None
+    orca_pane: OrcaPane | None = field(default=None, repr=False)
 
 
 def _default_home_with_open_queue(process: psutil.Process) -> Path | None:
@@ -220,6 +242,7 @@ def _paths_from_process(process: psutil.Process, cwd: Path | None) -> _ProcessPa
     codex_home = environment.get("CODEX_HOME")
     sqlite_home = environment.get("CODEX_SQLITE_HOME", "").strip()
     launch_id = _launch_id(environment.get("AITEAM_LAUNCH_ID", ""))
+    pane = OrcaPane.from_environment(environment)
     del environment
 
     # CODEX_HOME is based on the process directory. SQLite paths are relative to
@@ -236,7 +259,7 @@ def _paths_from_process(process: psutil.Process, cwd: Path | None) -> _ProcessPa
             sqlite = _directory(cwd / sqlite_path)
     return _ProcessPaths(
         home=home, sqlite_home=sqlite, routing_known=not sqlite_home or sqlite is not None,
-        explicit_home=bool(codex_home), launch_id=launch_id,
+        explicit_home=bool(codex_home), launch_id=launch_id, orca_pane=pane,
     )
 
 
@@ -482,6 +505,7 @@ def _inspect_process(process: psutil.Process, diagnostics: set[str]) -> _Process
             reason="current-thread-unverified" if cwd is not None else "current-thread-and-workspace-unverified",
             launch_id=paths.launch_id,
             remote_socket=_socket_option(args, "--remote"),
+            orca_pane=paths.orca_pane if source == "orca" and is_window and not has_remote else None,
         )
     return _ProcessEvidence(window, tuple(writers))
 

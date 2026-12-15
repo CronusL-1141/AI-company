@@ -849,7 +849,8 @@ fi
 #           不超过上限。
 #        ⑦ 水位写入只允许显式清零路由与回合观测的送达推进函数。
 #        ⑧ src/aiteam/mcp/ 下不得 import 推送模块，不得出现开关接口路径。
-#        ⑨ Codex 传输恰有一处 create_subprocess_exec，不经 shell、stdin 接空，参数是同一函数里只赋值一次的
+#        ⑨ 两条 CLI 路径各限一个进程入口，不经 shell，stdin 接空。独立 Orca 仅按需调用固定的本机
+#           show/read/send，发送一次模板生成的读信指针，单条指令等待上限 6 秒。原生队列参数在同一函数里只赋值一次，
 #           六项列表字面量：程序、"queue"、"--thread"、线程 id、"--message"、正文（程序、线程 id、正文都不是
 #           字面量）；文件里除文档字符串外没有以 --resume、--remote 开头的字面量；asyncio.timeout 用
 #           QUEUE_TIMEOUT_SECONDS。

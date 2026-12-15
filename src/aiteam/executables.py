@@ -91,6 +91,12 @@ CODEX_DESKTOP_LAYOUTS = ("Contents/Resources/codex-cli/bin/codex", "Contents/Res
 CODEX_STANDALONE_BIN = "packages/standalone/current/bin"
 
 
+def orca_candidates() -> tuple[Path, Path]:
+    """Local app bundles, independent of the target terminal's environment."""
+    layout = "Orca.app/Contents/Resources/bin/orca"
+    return Path("/Applications") / layout, Path.home() / "Applications" / layout
+
+
 def codex_candidates(home: Path) -> list[Path]:
     """The Codex CLI's fixed install locations for the Codex home ``home``, in lookup order."""
     candidates = []

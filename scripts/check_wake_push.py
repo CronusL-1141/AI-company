@@ -61,6 +61,11 @@ Item 3 - what a push delivers comes from a renderer.
   a parameter of the function that starts the child, never rebound there; that
   function is only ever called, and every call passes there a name its own
   function assigned only from text_for().
+  The Orca command's --text comes directly from orca_pointer(push.codex_wake_id).
+  This independent renderer validates its one argument and uses it twice in a
+  fixed 214-byte pointer. The shared window and native queue use text_for().
+  The CHANNEL renderer gets the target host and wake ID from its source spec
+  and returns the Codex pointer before the message body path.
   The pointer template and the two transports never use a name, attribute,
   parameter or keyword called content, sender, metadata, mentions, name,
   base_name or task_id.
@@ -80,14 +85,18 @@ Item 9 - the Codex transport's command (CODEX_TRANSPORT, which must exist; desig
   takes its time limit, QUEUE_TIMEOUT_SECONDS, and that name is bound once, in
   the Codex file at module level, to a number literal within its item 6 cap: a
   definition moved to another file, or a local of the same name, fails.
+  The Orca adapter uses one exec site with empty stdin. Only the fixed local
+  terminal show, screen read and send commands can reach it, once each and
+  outside loops, with ORCA_TIMEOUT_SECONDS bounding each child. Only the Codex
+  transport's verified standalone-window branch can call the adapter.
 Item 5 - the switch is read first. The two switch defaults are module-level
   boolean literals; the first statement of the entry, and of both observer
   recorders (observe, observe_turn), returns at once when nothing is live; the
   function that calls the transport reads the switch again before the call.
 Item 6 - no background, no retry, bounded. The push code imports none of
   threading, sched, multiprocessing, subprocess or concurrent, and holds no
-  while loop and no asyncio.sleep; each limit in PUSH_CAPS, the two transports'
-  time limits among them (Claude Code 3 s, Codex 20 s), is defined exactly once
+  while loop and no asyncio.sleep; each limit in PUSH_CAPS, including the
+  time limits (Claude Code 3 s, Codex queue 20 s, Orca 6 s), is defined exactly once
   as a module-level number literal within its cap, including the local body and
   inactivity limits.
 Item 7 - two named write sites. Only the acknowledgement route may call
@@ -210,6 +219,9 @@ EDITOR_READER = "src/aiteam/api/codex_vscode.py"
 CODEX_RPC = PUSH_PACKAGE + "codex_rpc.py"
 CC_TRANSPORT = PUSH_PACKAGE + "claude_code.py"
 CODEX_TRANSPORT = PUSH_PACKAGE + "codex.py"
+ORCA_TRANSPORT = PUSH_PACKAGE + "orca.py"
+WAKE_PACKAGE = "aiteam.api.wake_push"
+ORCA_MODULE = WAKE_PACKAGE + ".orca"
 SOCKET_HOME = CC_TRANSPORT
 KEY_FILE_OUTSIDE_PUSH = "src/aiteam/api/session_registry.py"
 
@@ -221,6 +233,11 @@ LOCAL_TEMPLATE_FUNCTION = "render_local"
 LOCAL_TEMPLATE_PARAMS = ("channel", "mention", "sender", "from_host", "content", "target_host", "language",
                          "codex_wake_id", "project_id", "reply_to")
 TEXT_FUNCTION = "text_for"
+ORCA_POINTER = "orca_pointer"
+ORCA_POINTER_TEXT = r"""(
+    f'[AI Team OS channel] channel_read(channel, wake_id="{wake_id}") then '
+    f'channel_read_ack(channel, reader_name, created_at, project_id).\n[AI Team OS wake {wake_id}]'
+)"""
 SPECS_FILE = PUSH_PACKAGE + "specs.py"
 SPECS_NAME = "SOURCE_SPECS"
 SPEC_LOOKUP = "spec_for"
@@ -258,11 +275,13 @@ OBSERVER_RECORDERS = ("observe", "observe_turn")
 PUSH_FORBIDDEN_IMPORTS = frozenset({"threading", "sched", "multiprocessing", "subprocess", "concurrent"})
 # Constant -> upper bound. Each is a module-level number literal of the push code,
 # defined once, above 0.
+ORCA_TIMEOUT = "ORCA_TIMEOUT_SECONDS"
 PUSH_CAPS = {
     "WRITE_BUDGET_S": 3,  # Claude Code transport: connect plus write (design: 2)
     "QUEUE_TIMEOUT_SECONDS": 20,  # Codex transport: one codex queue (design: 15)
     "FANOUT_CAP": 4,  # sessions one message pushes to
     "MERGE_MINUTES": 60,  # an unread push holds the next one this long (design: 30)
+    ORCA_TIMEOUT: 6,  # Orca transport: one local CLI call
 }
 BODY_CAP = "BODY_MAX_CHARS"
 SILENCE_CAP = "CODEX_SILENCE_SECONDS"
@@ -292,6 +311,17 @@ IDENTITY_FILES = (
 CODEX_ARGV = (None, "queue", "--thread", None, "--message", None)
 CODEX_FORBIDDEN_FLAGS = ("--resume", "--remote")
 CODEX_TIMEOUT = "QUEUE_TIMEOUT_SECONDS"
+ORCA_COMMAND_FLAGS = {
+    "show": "",
+    "read": ', "--screen", "--limit", "6"',
+    "send": ', "--text", text, "--enter", "--wait-submit", "2"',
+}
+ORCA_CALL_GUARDS = (
+    "view", 'view.launch_source == "orca"', 'view.mode == "standalone"',
+    "push.codex_wake_id", "target.receipt_id == push.codex_wake_id",
+    "writer", "view.orca_pane", 'writer.kind == "standalone"', "writer.window_unambiguous",
+    "view.pid == writer.pid", "view.process_start_token == writer.process_start_token",
+)
 CURSOR_ACK_SITE = ("src/aiteam/api/routes/channels.py", "advance_channel_cursor")
 CURSOR_TURN_SITE = (PUSH_OBSERVER_FILE, "_advance_delivered_cursor")
 CURSOR_SITES = {"ack_inbox": CURSOR_ACK_SITE, "set_channel_cursor": CURSOR_TURN_SITE}
@@ -336,6 +366,11 @@ def _called_name(call: ast.Call) -> str:
     return ""
 
 
+def _matches_expression(node: ast.AST | None, source: str) -> bool:
+    """Compare syntax without requiring the checked source's formatting."""
+    return node is not None and ast.dump(node) == ast.dump(ast.parse(source, mode="eval").body)
+
+
 class FileIndex:
     """Parent links, enclosing scopes and name bindings for one parsed file."""
 
@@ -367,6 +402,12 @@ class FileIndex:
         for node in ast.walk(scope):
             if node is not scope and self.scope.get(id(node)) is scope:
                 yield node
+
+    def ancestors(self, node: ast.AST):
+        """Yield each node and its parent, out to the module."""
+        while (parent := self.parent.get(id(node))) is not None:
+            yield node, parent
+            node = parent
 
     def bindings(self, name: str, scope: ast.AST) -> list[ast.AST]:
         """Statements or nodes that bind ``name`` in ``scope`` (module scope if unbound there)."""
@@ -656,6 +697,9 @@ def check_python_file(index: FileIndex, problems: list[str]) -> None:
     if index.path == CODEX_RPC:
         _check_codex_rpc(index, problems)
     for node in ast.walk(index.tree):
+        if (isinstance(node, (ast.Import, ast.ImportFrom)) and _imports_orca(index, node)
+                and (index.path != CODEX_TRANSPORT or node is not _wake_package_import(index, "orca", index.tree))):
+            problems.append(f"{index.path}:{node.lineno}: Orca 传输只许由 {CODEX_TRANSPORT} 导入")
         if isinstance(node, ast.Constant) and isinstance(node.value, str):
             if TOKEN_NAME in node.value and index.path != SCRUB_MODULE:
                 problems.append(f"{index.path}:{node.lineno}: 出现收件 token 变量名字面量；"
@@ -683,6 +727,32 @@ def check_python_file(index: FileIndex, problems: list[str]) -> None:
                     continue
                 problems.append(f"{index.path}:{node.lineno}: 用了 {hit}；unix socket 只许出现在 {SOCKET_HOME}、"
                                 "Codex 共享后端受检入口及 VS Code 只读快照")
+
+
+def _imports_orca(index: FileIndex, node: ast.Import | ast.ImportFrom) -> bool:
+    """Imports that can call the adapter. Receipt presentation only needs its enum."""
+    if isinstance(node, ast.Import):
+        return any(alias.name == ORCA_MODULE for alias in node.names)
+    module = node.module
+    if node.level:
+        package = index.path.split("/")[1:-1]
+        if node.level > len(package):
+            return False
+        module = ".".join([*package[:len(package) - node.level + 1], module or ""]).rstrip(".")
+    if module == ORCA_MODULE:
+        return any(alias.name != "QueueFallback" for alias in node.names)
+    return module == WAKE_PACKAGE and any(alias.name == "orca" for alias in node.names)
+
+
+def _wake_package_import(index: FileIndex, name: str, scope: ast.AST) -> ast.ImportFrom | None:
+    bindings = index.bindings(name, scope)
+    if len(bindings) != 1 or not isinstance(bindings[0], ast.ImportFrom):
+        return None
+    imported = bindings[0]
+    if (imported in index.tree.body and (imported.level, imported.module) in {(0, WAKE_PACKAGE), (1, None)}
+            and any(alias.name == name and alias.asname in (None, name) for alias in imported.names)):
+        return imported
+    return None
 
 
 def _parse(path: str, problems: list[str], item: str) -> ast.Module | None:
@@ -1027,6 +1097,11 @@ def _all_bound_from(index: FileIndex, name: ast.Name, producer: str) -> bool:
     return bool(values) and all(_is_call_of(value, producer) for value in values)
 
 
+def _bound_to_expression(index: FileIndex, node: ast.AST, source: str) -> bool:
+    values = _bound_values(index, node) if isinstance(node, ast.Name) else []
+    return bool(values) and all(_matches_expression(value, source) for value in values)
+
+
 def _check_renderer_signature(
     index: FileIndex, render: ast.FunctionDef | ast.AsyncFunctionDef, expected: tuple[str, ...],
     problems: list[str],
@@ -1162,7 +1237,9 @@ def _is_spec_renderer_call(index: FileIndex, value: ast.expr | None) -> bool:
         return False
     spec = value.func.value
     specs = _bound_values(index, spec) if isinstance(spec, ast.Name) else [spec]
-    return bool(specs) and all(_is_message_spec_lookup(spec) for spec in specs)
+    return (bool(specs) and all(_is_message_spec_lookup(spec) for spec in specs)
+            and not value.keywords and len(value.args) == 1 and isinstance(value.args[0], ast.Starred)
+            and _matches_expression(value.args[0].value, f"{ast.unparse(spec)}.render_args(target, push, language)"))
 
 
 def _is_message_spec_lookup(spec: ast.expr | None) -> bool:
@@ -1220,11 +1297,68 @@ def _check_renderer_definition(
     return render
 
 
+def _check_codex_pointer(template: FileIndex, local: ast.FunctionDef, problems: list[str]) -> None:
+    """A receipt-bearing Codex reminder returns before the full-message path."""
+    pointer = _check_renderer_definition(
+        template, "_codex_pointer", ("channel", "wake_id", "mention", "project_id", "language"), problems,
+    )
+    if pointer is not None:
+        _check_others_text(template, problems, scope=pointer)
+    predicate = "target_host == HarnessId.CODEX and codex_wake_id is not None"
+    render = "_codex_pointer(channel, codex_wake_id, mention, project_id, language)"
+    inputs = ("channel", "target_host", "codex_wake_id", "mention", "project_id", "language")
+    for statement in local.body:
+        if (isinstance(statement, ast.If) and _matches_expression(statement.test, predicate)
+                and len(statement.body) == 1 and isinstance(statement.body[0], ast.Return)
+                and _matches_expression(statement.body[0].value, render)
+                and all(_unrebound_parameter(template, local, name) for name in inputs)):
+            return
+        if any(isinstance(node, ast.Return) for node in ast.walk(statement)):
+            break
+    problems.append(f"{template.path}:{local.lineno}: 带唤醒 ID 的 Codex 须直接返回 Codex 指针，先于正文路径")
+
+
+def _check_orca_pointer(template: FileIndex, problems: list[str]) -> None:
+    pointer = _check_renderer_definition(template, ORCA_POINTER, ("wake_id",), problems)
+    if pointer is None:
+        return
+    _check_others_text(template, problems, scope=pointer)
+    body = _body(pointer)
+    guard = body[0] if body else None
+    pattern = r're.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")'
+    if (not isinstance(guard, ast.If) or guard.orelse or len(guard.body) != 1
+            or not _matches_expression(guard.test, "not isinstance(wake_id, str) or not _WAKE_ID.fullmatch(wake_id)")
+            or not isinstance(guard.body[0], ast.Raise) or guard.body[0].cause is not None
+            or not _matches_expression(guard.body[0].exc, 'TemplateInvalidError("codex_wake_id")')
+            or not _matches_expression(_module_literal(template, "_WAKE_ID"), pattern)):
+        problems.append(f"{template.path}:{pointer.lineno}: {ORCA_POINTER}() 须先验证原生唤醒 ID")
+    if (len(body) != 2 or not isinstance(body[1], ast.Return)
+            or not _matches_expression(body[1].value, ORCA_POINTER_TEXT)):
+        problems.append(f"{template.path}:{pointer.lineno}: {ORCA_POINTER}() 须返回固定的 214 字节短指针")
+
+
+def _check_pointer_source(specs: FileIndex, channel: ast.Call, problems: list[str]) -> None:
+    args_fn = _function(specs, "_local_args")
+    args = [kw.value for kw in channel.keywords if kw.arg == "render_args"]
+    body = _body(args_fn) if args_fn is not None else []
+    if (args_fn is not None and len(args) == 1 and _matches_expression(args[0], "_local_args") and len(body) == 1
+            and isinstance(body[0], ast.Return) and isinstance(body[0].value, ast.Tuple)):
+        _check_renderer_signature(specs, args_fn, ("target", "push", "language"), problems)
+        values = body[0].value.elts
+        if (len(values) == len(LOCAL_TEMPLATE_PARAMS)
+                and _matches_expression(values[LOCAL_TEMPLATE_PARAMS.index("target_host")], "target.harness")
+                and _matches_expression(values[LOCAL_TEMPLATE_PARAMS.index("codex_wake_id")], "push.codex_wake_id")):
+            return
+    problems.append(f"{specs.path}: CHANNEL 规格须向渲染函数的相应形参传入 target.harness 与 push.codex_wake_id")
+
+
 def check_push_package(push: dict[str, FileIndex], problems: list[str]) -> int:
     """Items 3 and 11 across the push package; item 4 in the Claude Code transport."""
     rows = _check_source_specs(push, problems)
     _check_renderer_registration(push, rows, "CHANNEL", LOCAL_TEMPLATE_FUNCTION, problems)
     _check_renderer_registration(push, rows, "LAN", TEMPLATE_FUNCTION, problems)
+    if "CHANNEL" in rows:
+        _check_pointer_source(push[SPECS_FILE], rows["CHANNEL"], problems)
     template = push.get(TEMPLATE_FILE)
     if template is None:
         problems.append(f"{TEMPLATE_FILE}: 缺失（指针模板的唯一出处，I26 ③）")
@@ -1232,11 +1366,14 @@ def check_push_package(push: dict[str, FileIndex], problems: list[str]) -> int:
     pointer = _check_renderer_definition(template, TEMPLATE_FUNCTION, TEMPLATE_PARAMS, problems)
     if pointer is not None:
         _check_others_text(template, problems, scope=pointer)
+    _check_orca_pointer(template, problems)
     local = _check_renderer_definition(template, LOCAL_TEMPLATE_FUNCTION, LOCAL_TEMPLATE_PARAMS, problems)
-    if local is not None and not _references(template, BODY_CAP, scope=local):
-        problems.append(f"{template.path}: {LOCAL_TEMPLATE_FUNCTION}() 须使用正文上限 {BODY_CAP}")
+    if local is not None:
+        if not _references(template, BODY_CAP, scope=local):
+            problems.append(f"{template.path}: {LOCAL_TEMPLATE_FUNCTION}() 须使用正文上限 {BODY_CAP}")
+        _check_codex_pointer(template, local, problems)
     _check_renderer_returns(template, problems)
-    for path in (CC_TRANSPORT, CODEX_TRANSPORT):
+    for path in (CC_TRANSPORT, CODEX_TRANSPORT, ORCA_TRANSPORT):
         if path in push:
             _check_others_text(push[path], problems)
     transport = push.get(CC_TRANSPORT)
@@ -1389,7 +1526,7 @@ def _check_codex_text(index: FileIndex, launch: ast.Call, argv: ast.List, proble
         given = next((kw.value for kw in call.keywords if kw.arg == text.id), None)
         if given is None and len(call.args) > position and not any(isinstance(a, ast.Starred) for a in call.args):
             given = call.args[position]
-        if not (isinstance(given, ast.Name) and _all_bound_from(index, given, TEXT_FUNCTION)):
+        if given is None or not _bound_to_expression(index, given, "await template.text_for(target, push)"):
             problems.append(f"{CODEX_TRANSPORT}:{call.lineno}: {where} 须是本函数里只由 {TEXT_FUNCTION}() 赋值的名字")
     if not refs:
         problems.append(f"{CODEX_TRANSPORT}: 没有调用 {launcher.name}()，I26 ③ 无从核对")
@@ -1424,24 +1561,192 @@ def check_codex_command(codex: FileIndex | None, problems: list[str]) -> None:
         stdin = next((kw.value for kw in launch.keywords if kw.arg == "stdin"), None)
         if not (isinstance(stdin, ast.Attribute) and stdin.attr == "DEVNULL"):
             problems.append(f"{CODEX_TRANSPORT}:{launch.lineno}: 子进程的 stdin 须接空（asyncio.subprocess.DEVNULL）")
-    _check_codex_timeout(codex, problems)
+    _check_transport_timeout(codex, CODEX_TIMEOUT, problems)
+    shared = [node for node in ast.walk(codex.tree)
+              if isinstance(node, ast.Call) and _matches_expression(node.func, "codex_protocol.submit")]
+    if (len(shared) != 1 or len(shared[0].args) < 3
+            or not _bound_to_expression(codex, shared[0].args[2], "await template.text_for(target, push)")):
+        problems.append(f"{codex.path}: Codex 共享窗口须使用 template.text_for(target, push) 渲染的文本")
 
 
-def _check_codex_timeout(codex: FileIndex, problems: list[str]) -> None:
-    """Item 9: asyncio.timeout() takes the Codex file's own module-level literal, within its item 6 cap."""
-    uses = [arg for node in ast.walk(codex.tree) if isinstance(node, ast.Call) and _called_name(node) == "timeout"
-            for arg in node.args if isinstance(arg, ast.Name) and arg.id == CODEX_TIMEOUT]
+def _check_transport_timeout(
+    index: FileIndex, limit: str, problems: list[str], *, scope: ast.AST | None = None,
+) -> None:
+    """Item 9: the timeout takes the transport file's own bounded literal."""
+    uses = [arg for node in ast.walk(scope or index.tree)
+            if isinstance(node, ast.Call) and _called_name(node) == "timeout"
+            for arg in node.args if isinstance(arg, ast.Name) and arg.id == limit]
     if not uses:
-        problems.append(f"{CODEX_TRANSPORT}: 没有 asyncio.timeout({CODEX_TIMEOUT}) 限住子进程")
-    cap = PUSH_CAPS[CODEX_TIMEOUT]
+        problems.append(f"{index.path}: 没有 asyncio.timeout({limit}) 限住子进程")
+    cap = PUSH_CAPS[limit]
     for use in uses:
-        bindings = codex.bindings(CODEX_TIMEOUT, codex.scope.get(id(use), codex.tree))
+        bindings = index.bindings(limit, index.scope.get(id(use), index.tree))
         binding = bindings[0] if len(bindings) == 1 else None
-        literal = (isinstance(binding, ast.Assign) and codex.scope.get(id(binding)) is codex.tree
+        literal = (isinstance(binding, ast.Assign) and index.scope.get(id(binding)) is index.tree
                    and _is_number(binding.value) and 0 < binding.value.value <= cap)
         if not literal:
-            problems.append(f"{CODEX_TRANSPORT}:{use.lineno}: asyncio.timeout() 用的 {CODEX_TIMEOUT} 须是本文件模块级"
+            problems.append(f"{index.path}:{use.lineno}: asyncio.timeout() 用的 {limit} 须是本文件模块级"
                             f"只赋值一次的数字字面量，在 (0, {cap}] 之内（不是别处的定义或函数里的同名变量）")
+
+
+def _check_orca_exec(orca: FileIndex, runner: ast.AST, problems: list[str]) -> None:
+    """Only the checked argv reaches the child, and stdin stays empty."""
+    launches = [node for node in ast.walk(orca.tree)
+                if isinstance(node, ast.Call) and _called_name(node) in LAUNCHERS]
+    for node in ast.walk(orca.tree):
+        if isinstance(node, ast.keyword) and node.arg == "shell":
+            problems.append(f"{orca.path}:{node.value.lineno}: 出现 shell= 参数；Orca 命令不经 shell")
+    if (len(launches) != 1 or _enclosing_function(orca, launches[0]) is not runner
+            or not _matches_expression(launches[0].func, "asyncio.create_subprocess_exec")):
+        problems.append(f"{orca.path}: 须恰有一处 asyncio.create_subprocess_exec，且只能在 _run() 中")
+        return
+    launch = launches[0]
+    refs = _references(orca, "argv", scope=runner)
+    if (len(launch.args) != 1 or not isinstance(launch.args[0], ast.Starred)
+            or refs != [launch.args[0].value] or not _unrebound_parameter(orca, runner, "argv")):
+        problems.append(f"{orca.path}:{launch.lineno}: 子进程参数须原样使用 _run() 的 *argv 形参")
+    stdin = [kw.value for kw in launch.keywords if kw.arg == "stdin"]
+    if (len(stdin) != 1 or not _matches_expression(stdin[0], "asyncio.subprocess.DEVNULL")
+            or any(kw.arg is None for kw in launch.keywords)):
+        problems.append(f"{orca.path}:{launch.lineno}: 子进程 stdin 须接空，不得展开额外关键字参数")
+
+
+def _check_orca_timeout(orca: FileIndex, runner: ast.AST, problems: list[str]) -> None:
+    _check_transport_timeout(orca, ORCA_TIMEOUT, problems, scope=runner)
+    waits = _references(orca, "communicate", scope=runner)
+    if len(waits) == 1:
+        call = orca.parent[id(waits[0])]
+        awaited = orca.parent.get(id(call))
+        if isinstance(awaited, ast.Await) and _matches_expression(awaited, "await child.communicate()"):
+            for child, parent in orca.ancestors(awaited):
+                if (isinstance(parent, ast.AsyncWith) and child in parent.body
+                        and any(_matches_expression(item.context_expr, f"asyncio.timeout({ORCA_TIMEOUT})")
+                                for item in parent.items)):
+                    return
+    problems.append(f"{orca.path}: 子进程等待须由 asyncio.timeout({ORCA_TIMEOUT}) 限定")
+
+
+def _inside_loop(index: FileIndex, node: ast.AST) -> bool:
+    loops = (ast.For, ast.AsyncFor, ast.While, ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
+    return any(isinstance(parent, loops) for _, parent in index.ancestors(node))
+
+
+def _check_orca_send_verification(
+    orca: FileIndex, submit: ast.AsyncFunctionDef, send: ast.Call, problems: list[str],
+) -> None:
+    send_block = next(child for child, parent in orca.ancestors(send) if parent is submit)
+    preceding = submit.body[:submit.body.index(send_block)]
+    if (_unrebound_parameter(orca, submit, "verify")
+            and any(isinstance(stmt, ast.If) and _matches_expression(stmt.test, "not await verify()")
+                    and len(stmt.body) == 1 and isinstance(stmt.body[0], ast.Return) for stmt in preceding)):
+        return
+    problems.append(f"{orca.path}:{send.lineno}: Orca 发送前须复核窗口绑定")
+
+
+def _check_orca_commands(orca: FileIndex, submit: ast.AsyncFunctionDef, problems: list[str]) -> None:
+    """Every use of _run is one of the three calls in submit(), outside loops."""
+    if not _unrebound_parameter(orca, submit, "text"):
+        problems.append(f"{orca.path}: submit() 的 text 形参不得重新赋值")
+    finder = _function(orca, "_find")
+    body = _body(finder) if finder is not None else []
+    resolve = 'executables.find("orca", candidates=executables.orca_candidates())'
+    if len(body) != 1 or not isinstance(body[0], ast.Return) or not _matches_expression(body[0].value, resolve):
+        problems.append(f"{orca.path}: _find() 须使用 Orca 可执行文件查找器")
+    allowed = {
+        ast.dump(ast.parse(f'[binary, "terminal", "{op}", "--terminal", pane.handle{flags}, '
+                           '"--environment", "local", "--json"]', mode="eval").body): op
+        for op, flags in ORCA_COMMAND_FLAGS.items()
+    }
+    commands: Counter = Counter()
+    for ref in _references(orca, "_run"):
+        call = orca.parent[id(ref)]
+        if (not isinstance(call, ast.Call) or call.func is not ref or len(call.args) != 1 or call.keywords
+                or _enclosing_function(orca, call) is not submit
+                or not isinstance(orca.parent.get(id(call)), ast.Await)):
+            problems.append(f"{orca.path}:{ref.lineno}: _run() 只许由 submit() 直接等待，传入单个参数列表")
+            continue
+        argv = call.args[0]
+        if not isinstance(argv, ast.List) or (op := allowed.get(ast.dump(argv))) is None:
+            problems.append(f"{orca.path}:{call.lineno}: Orca 只许执行固定的本机命令 terminal show/read/send")
+            continue
+        commands[op] += 1
+        if not _bound_to_expression(orca, argv.elts[0], "await asyncio.to_thread(_find)"):
+            problems.append(f"{orca.path}:{call.lineno}: Orca 命令须使用 Orca 可执行文件查找器的返回值")
+        if _inside_loop(orca, call):
+            problems.append(f"{orca.path}:{call.lineno}: Orca 的 {op} 命令不得在循环中执行")
+        if op == "send":
+            _check_orca_send_verification(orca, submit, call, problems)
+    if commands != Counter(ORCA_COMMAND_FLAGS.keys()):
+        problems.append(f"{orca.path}: Orca 的 show、read、send 命令须各恰好一次，现为 {dict(commands)}")
+
+
+def _check_orca_offers(codex: FileIndex, problems: list[str]) -> None:
+    """One direct path on first delivery, one guarded follow-up for an existing queue."""
+    sites = {
+        "CodexTransport.deliver": "self.offer_orca(target, push)",
+        "CodexReservations._offer_queued": "transport.offer_orca(existing, root, pending)",
+    }
+    for ref in _references(codex, "offer_orca"):
+        call = codex.parent.get(id(ref))
+        expected = sites.pop(codex.scope_name(ref), None)
+        if (not expected or not isinstance(call, ast.Call) or not _matches_expression(call, expected)
+                or not isinstance(codex.parent.get(id(call)), ast.Await) or _inside_loop(codex, call)):
+            problems.append(f"{codex.path}:{ref.lineno}: offer_orca() 只许首投和已排队的合并提醒各直接调用一次")
+    if sites:
+        problems.append(f"{codex.path}: 缺少受检的 offer_orca() 调用：{', '.join(sites)}")
+
+
+def _check_orca_caller(codex: FileIndex, problems: list[str]) -> None:
+    """Only the checked standalone-window branch can send the dedicated pointer."""
+    _check_orca_offers(codex, problems)
+    attrs = [codex.parent[id(ref)] for ref in _references(codex, "orca")]
+    submits = [node for node in attrs if _matches_expression(node, "orca.submit")]
+    attr = submits[0] if len(submits) == 1 else None
+    call = codex.parent.get(id(attr))
+    if (not isinstance(call, ast.Call) or call.func is not attr or len(call.args) != 3
+            or not isinstance(codex.parent.get(id(call)), ast.Await)
+            or codex.scope_name(call) != "CodexTransport.offer_orca"
+            or any(node is not attr and not _matches_expression(node, "orca.QueueFallback") for node in attrs)
+            or _wake_package_import(codex, "orca", codex.scope[id(call)]) is None):
+        problems.append(f"{codex.path}: orca.submit() 只许在 CodexTransport.offer_orca() 中直接调用一次")
+        return
+    if _inside_loop(codex, call):
+        problems.append(f"{codex.path}:{call.lineno}: orca.submit() 不得在循环中调用")
+    pane, writer, text = call.args
+    if not _matches_expression(pane, "view.orca_pane") or not _matches_expression(writer, "writer"):
+        problems.append(f"{codex.path}:{call.lineno}: orca.submit() 须使用已核实的 view.orca_pane 与 writer")
+    if (not _matches_expression(text, f"template.{ORCA_POINTER}(push.codex_wake_id)")
+            or _wake_package_import(codex, "template", codex.scope[id(call)]) is None):
+        problems.append(f"{codex.path}:{call.lineno}: orca.submit() 的 text "
+                        f"只许使用 template.{ORCA_POINTER}(push.codex_wake_id)")
+    if (len(call.keywords) != 1 or call.keywords[0].arg != "verify"
+            or not _matches_expression(call.keywords[0].value, "partial(_still_bound, target, writer, view, pending)")):
+        problems.append(f"{codex.path}:{call.lineno}: orca.submit() 的 verify 须复核同一窗口绑定")
+
+    terms = []
+    for child, parent in codex.ancestors(call):
+        if isinstance(parent, ast.If) and child in parent.body:
+            test = parent.test
+            terms.extend(test.values if isinstance(test, ast.BoolOp) and isinstance(test.op, ast.And) else [test])
+    missing = [guard for guard in ORCA_CALL_GUARDS if not any(_matches_expression(term, guard) for term in terms)]
+    if missing:
+        problems.append(f"{codex.path}:{call.lineno}: orca.submit() 缺少必要条件：{'、'.join(missing)}")
+
+
+def check_orca_command(push: dict[str, FileIndex], problems: list[str]) -> None:
+    orca = push.get(ORCA_TRANSPORT)
+    if orca is None:
+        problems.append(f"{ORCA_TRANSPORT}: 缺失（Orca 传输，I26 ③ ⑨ 的锚点）")
+        return
+    runner, submit = _function(orca, "_run"), _function(orca, "submit")
+    if not isinstance(runner, ast.AsyncFunctionDef) or not isinstance(submit, ast.AsyncFunctionDef):
+        problems.append(f"{orca.path}: 缺少 Orca 的 _run() 或 submit()")
+        return
+    _check_orca_exec(orca, runner, problems)
+    _check_orca_timeout(orca, runner, problems)
+    _check_orca_commands(orca, submit, problems)
+    if CODEX_TRANSPORT in push:
+        _check_orca_caller(push[CODEX_TRANSPORT], problems)
 
 
 def main() -> int:
@@ -1502,6 +1807,7 @@ def main() -> int:
     push_files = check_push_code(push, problems, callers)
     delivery_files = check_push_package(push, problems)
     check_codex_command(push.get(CODEX_TRANSPORT), problems)
+    check_orca_command(push, problems)
     check_transport_users(problems, transport_users)
     for site in sorted(set(NOT_LAUNCHED) | IN_PROCESS | RUNTIME_HANDOFFS | {(PROCESS, "child_env", SCRUB_CALL)}):
         if seen_sites[site] == 0:
@@ -1519,7 +1825,7 @@ def main() -> int:
           "水位调用点封闭、工具面不开口、来源分界集中在规格表；"
           f"模板与 CC 传输 {delivery_files} 个文件：投递体只由渲染函数生成、帧只有 type 与 message.content；"
           "Codex 传输：正文只由渲染函数生成，codex queue 命令形状固定、不经 shell、"
-          "不带 --resume/--remote")
+          "不带 --resume/--remote；Orca 只用固定本机命令读取窗口和发送一次带唤醒 ID 的指针")
     return 0
 
 

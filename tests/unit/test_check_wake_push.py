@@ -220,6 +220,7 @@ OBSERVER = "src/aiteam/api/wake_push/observer.py"
 TEMPLATE = "src/aiteam/api/wake_push/template.py"
 CC = "src/aiteam/api/wake_push/claude_code.py"
 CODEX = "src/aiteam/api/wake_push/codex.py"
+ORCA = "src/aiteam/api/wake_push/orca.py"
 LIVE_GUARD = "\n    if not live():\n        return\n"
 
 
@@ -259,7 +260,7 @@ def test_push_code_violations_fail(tmp_path, path, line, expected):
     (POLICY, "FANOUT_CAP = 4", "FANOUT_CAP = 2 + 2", "FANOUT_CAP 不是数字字面量"),
     (SWITCHES, "CC_ENABLED_DEFAULT = True", "CC_ENABLED_DEFAULT = bool(1)", "CC_ENABLED_DEFAULT 不是模块级布尔字面量"),
     (ENTRY, LIVE_GUARD, "\n    if not message.mentions:\n        return\n", "第一条语句应是开关与可用性判断"),
-    (OBSERVER, LIVE_GUARD, "\n", "observe_turn 的第一条语句应是开关判断"),
+    (OBSERVER, "\n    if not live():\n        return None\n", "\n", "observe_turn 的第一条语句应是开关判断"),
     (ENTRY, "    if not live_for(item.target.harness):\n", "    if not item.target.harness:\n",
      "传输调用之前没有再查一次开关"),
 ], ids=["fanout-over", "not-literal", "default-not-literal", "entry-check-first", "observer-check-first",
@@ -434,7 +435,9 @@ def test_a_push_carrying_more_than_the_template_fails(tmp_path, path, old, new, 
     assert message in result.stdout, result.stdout
 
 
-@pytest.mark.parametrize("path", [TEMPLATE, CC, CODEX], ids=["template", "cc-transport", "codex-transport"])
+@pytest.mark.parametrize(
+    "path", [TEMPLATE, CC, CODEX, ORCA], ids=["template", "cc-transport", "codex-transport", "orca"],
+)
 def test_a_missing_template_or_transport_fails(tmp_path, path):
     tree = _tree(tmp_path)
     (tree / path).unlink()
@@ -474,6 +477,112 @@ def test_a_codex_command_off_its_fixed_shape_fails(tmp_path, old, new, message):
 
     assert result.returncode == 1
     assert CODEX in result.stdout and message in result.stdout, result.stdout
+
+
+ORCA_SEND = '        reply = await _run([binary, "terminal", "send", "--terminal", pane.handle, "--text", text,\n'
+ORCA_CALL = "                return await orca.submit("
+ORCA_POINTER_CALL = "template.orca_pointer(push.codex_wake_id)"
+ORCA_VERIFY = "                    verify=partial(_still_bound, target, writer, view, pending),"
+ORCA_WAITER = "asyncio.timeout(ORCA_TIMEOUT_SECONDS)"
+ORCA_CHILD_WAIT = "            stdout, _ = await child.communicate()"
+ORCA_POINTER_VALIDATION = ('    if not isinstance(wake_id, str) or not _WAKE_ID.fullmatch(wake_id):\n'
+                           '        raise TemplateInvalidError("codex_wake_id")\n'
+                           "    return (f'[AI Team OS channel]")
+
+
+@pytest.mark.parametrize(("path", "old", "new", "message"), [
+    pytest.param(ORCA, '"terminal", "show",', '"terminal", "interrupt",', "固定的本机命令", id="interrupt"),
+    pytest.param(ORCA, '"--screen", "--limit", "6",', '"--limit", "6",', "固定的本机命令", id="read-not-screen"),
+    pytest.param(ORCA, '"--enter", "--wait-submit", "2", "--environment", "local",',
+                 '"--enter", "--wait-submit", "2", "--environment", "remote",', "固定的本机命令", id="remote-send"),
+    pytest.param(ORCA, '"--enter", "--wait-submit",', '"--wait-submit",', "固定的本机命令", id="no-enter"),
+    pytest.param(ORCA, '"--enter", "--wait-submit",', '"--enter", "--enter", "--wait-submit",',
+                 "固定的本机命令", id="extra-enter"),
+    pytest.param(ORCA, '"--enter", "--wait-submit",', '"--clear", "--enter", "--wait-submit",',
+                 "固定的本机命令", id="clear-input"),
+    pytest.param(ORCA, ORCA_SEND, ORCA_SEND.replace('"--text", text', '"--text", screen["tail"]'),
+                 "固定的本机命令", id="screen-text"),
+    pytest.param(ORCA, "    return _outcome(",
+                 '    await _run([binary, "terminal", "send", "--terminal", pane.handle, "--text", text,\n'
+                 '                "--enter", "--wait-submit", "2", "--environment", "local", "--json"])\n'
+                 "    return _outcome(", "各恰好一次", id="two-sends"),
+    pytest.param(ORCA, ORCA_SEND, "        for _ in range(2):\n    " + ORCA_SEND,
+                 "不得在循环中", id="send-loop"),
+    pytest.param(ORCA, '        reply = await _run([binary, "terminal", "send",',
+                 '        def retry():\n            return _run\n'
+                 '        reply = await retry()([binary, "terminal", "send",',
+                 "只许由 submit() 直接等待", id="runner-alias"),
+    pytest.param(ORCA, "create_subprocess_exec(", "create_subprocess_shell(", "create_subprocess_exec", id="shell"),
+    pytest.param(ORCA, "*argv, env=env,", "*argv, env=env, shell=True,", "shell= 参数", id="shell-keyword"),
+    pytest.param(ORCA, "binary = await asyncio.to_thread(_find)", 'binary = Path("/bin/sh")',
+                 "须使用 Orca 可执行文件", id="shell-binary"),
+    pytest.param(ORCA, "    if not await verify():", '    text += "extra"\n    if not await verify():',
+                 "text 形参不得重新赋值", id="rebound-text"),
+    pytest.param(ORCA, "ORCA_TIMEOUT_SECONDS = 6", "ORCA_TIMEOUT_SECONDS = 600",
+                 "ORCA_TIMEOUT_SECONDS = 600", id="cap"),
+    pytest.param(ORCA, ORCA_WAITER, "asyncio.timeout(600)", ORCA_WAITER, id="timeout-unused"),
+    pytest.param(ORCA, ORCA_CHILD_WAIT, "            pass\n" + ORCA_CHILD_WAIT[4:],
+                 "子进程等待须由 asyncio.timeout(ORCA_TIMEOUT_SECONDS) 限定", id="timeout-outside"),
+    pytest.param(CODEX, ORCA_POINTER_CALL, '"other"', "只许使用 template.orca_pointer", id="bypass-renderer"),
+    pytest.param(CODEX, ORCA_POINTER_CALL, "text", "只许使用 template.orca_pointer", id="full-text"),
+    pytest.param(CODEX, ORCA_POINTER_CALL, "template.orca_pointer(target.receipt_id)",
+                 "只许使用 template.orca_pointer", id="different-receipt"),
+    pytest.param(CODEX, "and push.codex_wake_id and target.receipt_id == push.codex_wake_id",
+                 "and target.receipt_id == push.codex_wake_id", "缺少必要条件：push.codex_wake_id", id="no-wake-id"),
+    pytest.param(CODEX, " and target.receipt_id == push.codex_wake_id", "",
+                 "缺少必要条件：target.receipt_id == push.codex_wake_id", id="no-receipt-match"),
+    pytest.param(CODEX, '        if (view and view.launch_source == "orca" and view.mode == "standalone"\n',
+                 '        if (view and view.launch_source == "orca"\n',
+                 '缺少必要条件：view.mode == "standalone"', id="no-standalone"),
+    pytest.param(CODEX, " and writer.window_unambiguous", "",
+                 "缺少必要条件：writer.window_unambiguous", id="no-writer-check"),
+    pytest.param(CODEX, ORCA_VERIFY, "                    verify=None,",
+                 "verify 须复核同一窗口绑定", id="no-binding-check"),
+    pytest.param(CODEX, "transport.offer_orca(existing, root, pending)", "transport.offer_orca(existing, root)",
+                 "只许首投和已排队的合并提醒", id="drop-queued-recheck"),
+    pytest.param(CODEX, "fallback = await self.offer_orca(target, push)",
+                 "await self.offer_orca(target, push)\n        fallback = await self.offer_orca(target, push)",
+                 "只许首投和已排队的合并提醒", id="duplicate-direct-call"),
+    pytest.param(CODEX, "view.shared_socket, target.session_id, text, push.codex_wake_id,",
+                 f"view.shared_socket, target.session_id, {ORCA_POINTER_CALL}, push.codex_wake_id,",
+                 "共享窗口须使用 template.text_for", id="short-pointer-in-shared-window"),
+    pytest.param(CODEX, ORCA_CALL, "                for _ in range(2):\n    " + ORCA_CALL,
+                 "不得在循环中", id="caller-loop"),
+    pytest.param(ORCA, "    if not await verify():", "    if False:",
+                 "发送前须复核窗口绑定", id="no-final-verify"),
+    pytest.param(TEMPLATE, "def orca_pointer(wake_id: str)", "def orca_pointer(wake_id: str, channel: str)",
+                 "orca_pointer() 的形参须恰为 wake_id", id="orca-pointer-extra-input"),
+    pytest.param(TEMPLATE, ORCA_POINTER_VALIDATION, "    return (f'[AI Team OS channel]",
+                 "须先验证原生唤醒 ID", id="orca-pointer-unvalidated"),
+    pytest.param(TEMPLATE, 'project_id).\\n[AI Team OS wake {wake_id}]', 'project_id).\\n[AI Team OS wake {content}]',
+                 "固定的 214 字节短指针", id="orca-pointer-body"),
+    pytest.param(TEMPLATE, 'project_id).\\n[AI Team OS wake {wake_id}]',
+                 'project_id). Extra\\n[AI Team OS wake {wake_id}]', "固定的 214 字节短指针", id="orca-pointer-length"),
+    pytest.param(TEMPLATE, "return _codex_pointer(channel, codex_wake_id, mention, project_id, language)",
+                 "return content", "须直接返回 Codex 指针", id="return-body"),
+    pytest.param(TEMPLATE, '    return f"{hint}\\n[AI Team OS wake {wake_id}]"',
+                 '    return f"{hint}\\n{content}\\n[AI Team OS wake {wake_id}]"', "不碰正文", id="pointer-body"),
+    pytest.param("src/aiteam/api/wake_push/specs.py", "push.codex_wake_id, target.project_id",
+                 "None, target.project_id", "push.codex_wake_id", id="drop-wake-id-in-spec"),
+])
+def test_orca_wake_is_one_local_pointer_send(tmp_path, path, old, new, message):
+    tree = _tree(tmp_path)
+    _replace(tree / path, old, new)
+
+    result = _check(tree)
+
+    assert result.returncode == 1, result.stdout
+    assert path in result.stdout and message in result.stdout, result.stdout
+
+
+def test_orca_adapter_cannot_be_imported_by_another_caller(tmp_path):
+    tree = _tree(tmp_path)
+    _append(tree / POLICY, "\nfrom .orca import submit as submit_to_orca\n")
+
+    result = _check(tree)
+
+    assert result.returncode == 1, result.stdout
+    assert POLICY in result.stdout and "Orca 传输只许由" in result.stdout, result.stdout
 
 
 SWITCHES = "src/aiteam/api/wake_push/switches.py"

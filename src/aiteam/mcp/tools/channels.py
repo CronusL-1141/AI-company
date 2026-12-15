@@ -246,9 +246,12 @@ def register(mcp):
         按单条消息查询时，target_turn 可显示目标回合状态和时长，与本条等待秒数 age_seconds 分开。
         sleep_requested_ms 仅表示请求时长，不代表剩余时间。
         Codex 唤醒的 codex_route 中，pending 等待传输确认，queue_only 只确认排队。
+        orca_input 记录尝试直送，orca_submit 表示宿主观察到回合开始，仍待匹配的提示钩子确认。
+        已排队的独立 Orca 窗口再次被点名时，若输入框已空且通过复核，可直送同一编号，保留原队列项。
+        否则继续合并。首次进入根会话时告知该组还有几条未读。
         独立 Orca 窗口还能在工具完成时收到未读指引。指引不确认排队输入进入回合，也不清未读。
         queue 是 OS 共享窗口空闲时入队，resume 从最早的队首恢复，steer 是向当前回合追加。
-        queued 表示已入队，accepted 表示追加已受理，overdue 表示超时未获提示钩子确认。
+        queued 表示已入队，accepted 表示追加或窗口输入已受理，overdue 表示超时未获提示钩子确认。
         turn_started 表示根会话提示钩子已确认匹配的唤醒。channel_acknowledged 表示信道已读，
         window_closed 表示确认送达前窗口已关。合并项用 merged_wake_lookup 复查首条。
 

@@ -35,10 +35,10 @@ from aiteam.api.wake_push.specs import delivery_sources
 from aiteam.api.wake_push.status import OBSERVED_TURN_SECONDS
 from aiteam.api.wake_push.switches import live, live_for
 from aiteam.clock import utc_now
-from aiteam.storage.channel_identities import ChannelIdentityStore
+from aiteam.storage.channel_identities import ChannelIdentityStore, reader_identity
 from aiteam.storage.connection import unit_of_work
 from aiteam.storage.repository import StorageRepository, is_full_uuid
-from aiteam.storage.wake_push import WakePushStore
+from aiteam.storage.wake_push import CodexHint, WakePushStore
 from aiteam.types import Agent, HarnessId, mention_target
 
 logger = logging.getLogger(__name__)
@@ -123,21 +123,29 @@ class WakePushObserver:
 
 
 async def observe_turn(repo: StorageRepository, host: str, session_id: str, at: datetime, *,
-                       codex_wake_id: str = "") -> None:
-    """Record the first turn after written pushes, at the prompt-time notice fetch."""
+                       codex_wake_id: str = "", codex_project_id: str = "") -> CodexHint | None:
+    """Record the turn and report this pointer using the recipient's current inbox name."""
     if not live():
-        return
+        return None
     harness = HarnessId.CODEX if host == "codex" else HarnessId.CLAUDE_CODE
     if not live_for(harness) or not session_id:
-        return
+        return None
     wake_id = codex_wake_id if harness == HarnessId.CODEX else ""
     try:
         store = WakePushStore(repo.db_url)
         affected: set[tuple[str, str, str]] = set()
+        intake = None
 
         async def record(session: AsyncSession) -> None:
+            nonlocal intake
             if wake_id:
-                confirmed = await store.confirm_codex_input(session, session_id, wake_id, at, delivery_sources())
+                confirmed, group = await store.confirm_codex_prompt(
+                    session, session_id, wake_id, at, delivery_sources(), project_id=codex_project_id,
+                )
+                if group is not None:
+                    project, channel, count = group
+                    identity = await reader_identity(session, project, session_id=session_id)
+                    intake = CodexHint(channel, wake_id, count, identity.name if identity else "", project)
                 affected.update((project, channel, mention_target(name)) for project, channel, name in confirmed)
             rows = await store.record_turn(
                 session_id, at, observed_within_s=OBSERVED_TURN_SECONDS,
@@ -149,12 +157,14 @@ async def observe_turn(repo: StorageRepository, host: str, session_id: str, at: 
         # target asks for notices. Wait for that commit, never for the transport.
         async with settlement_lock(session_id):
             if not wake_id and not await store.unturned_write(session_id):
-                return
+                return None
             async with unit_of_work(record, repo.db_url):
                 for project_id, channel, reader in affected:
                     await _advance_delivered_cursor(repo, project_id, channel, reader)
+        return intake
     except Exception:  # noqa: BLE001 - the notice fetch must not fail for this
         logger.warning("wake push turn observation failed", exc_info=True)
+        return None
 
 
 async def _advance_delivered_cursor(repo: StorageRepository, project_id: str, channel: str, reader: str) -> None:

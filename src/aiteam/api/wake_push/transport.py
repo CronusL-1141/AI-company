@@ -92,7 +92,7 @@ class TransportResult:
     reason: str = ""
     # Non-message metadata for the ledger, such as which Codex home the child used.
     detail: str = ""
-    # True only with positive evidence of idleness. Standalone Codex leaves it empty.
+    # None without a verified turn observation. Direct Orca input requires a non-idle turn.
     target_idle: bool | None = None
     queue_item_id: str | None = None
     # The native operation the receiving host accepted, independently of intake.

@@ -79,9 +79,9 @@ async def test_concurrent_requests_reserve_one_pointer_across_channels(ledger):
     assert all(row.merged_into == (None if row.message_id == root.message_id else root.message_id) for row in rows)
 
 
-async def _confirm(url, store, wake_id, at, *, thread="thread"):
+async def _confirm(url, store, wake_id, at, *, thread="thread", project_id="project"):
     async with get_session(url) as session:
-        return await store.confirm_codex_input(session, thread, wake_id, at, SOURCES)
+        return await store.confirm_codex_prompt(session, thread, wake_id, at, SOURCES, project_id=project_id)
 
 
 @pytest.mark.parametrize("hook_before_finish", [False, True], ids=["finished-first", "hook-first"])
@@ -100,11 +100,13 @@ async def test_transport_and_root_hook_settle_the_whole_pointer_group(ledger, ho
         await store.finish_many(ids, WakeStage.WRITTEN, at=NOW, queue_item_id="item",
                                 body_sent=True, codex_route="queue")
 
-    assert await _confirm(url, store, member.codex_wake_id, turn + timedelta(seconds=1)) == set()
-    assert await _confirm(url, store, root.codex_wake_id, turn + timedelta(seconds=1), thread="wrong-thread") == set()
-    assert await _confirm(url, store, root.codex_wake_id, NOW - timedelta(seconds=1)) == set()
+    assert await _confirm(url, store, member.codex_wake_id, turn + timedelta(seconds=1)) == (set(), None)
+    wrong_thread = await _confirm(url, store, root.codex_wake_id, turn + timedelta(seconds=1), thread="wrong-thread")
+    assert wrong_thread == (set(), None)
+    assert await _confirm(url, store, root.codex_wake_id, NOW - timedelta(seconds=1)) == (set(), None)
+    receipt = (set(), ("project", root.channel, 0))
     if hook_before_finish:
-        assert await _confirm(url, store, root.codex_wake_id, turn) == set()
+        assert await _confirm(url, store, root.codex_wake_id, turn) == receipt
         await finish()
     else:
         await finish()
@@ -112,14 +114,14 @@ async def test_transport_and_root_hook_settle_the_whole_pointer_group(ledger, ho
         assert {(row.stage, row.codex_route, row.queue_item_id, row.body_sent) for row in rows} == {
             ("written", "queue", "item", False),
         }
-        assert await _confirm(url, store, root.codex_wake_id, turn) == set()
+        assert await _confirm(url, store, root.codex_wake_id, turn) == receipt
 
     rows, _ = await WakePushStore(url).rows(limit=2)
     assert {(row.stage, row.codex_route, row.queue_item_id, row.turn_at, row.body_sent) for row in rows} == {
         ("delivered", "queue", "item", turn, False),
     }
     assert not any(row.channel_acknowledged or row.read_at for row in rows)
-    assert await _confirm(url, store, root.codex_wake_id, turn + timedelta(seconds=1)) == set()
+    assert await _confirm(url, store, root.codex_wake_id, turn + timedelta(seconds=1)) == (set(), None)
     later, = _attempt("later", at=NOW + timedelta(seconds=3))
     assert await store.reserve_codex([later]) == ([later.id], None)
 
@@ -206,7 +208,7 @@ async def test_group_expires_from_the_first_transport_outcome_or_unfinished_rese
     assert original.turn_at is None
 
     # A real late acknowledgement still confirms that old group and only that group.
-    assert await _confirm(url, store, root.codex_wake_id, deadline) == set()
+    assert await _confirm(url, store, root.codex_wake_id, deadline) == (set(), ("project", root.channel, 0))
     confirmed, _ = await store.rows(limit=3)
     turns = {row.message_id: row.turn_at for row in confirmed}
     assert turns == {root.message_id: deadline, recent.message_id: deadline, later.message_id: None}
@@ -227,7 +229,9 @@ async def test_a_late_transport_result_cannot_revive_an_abandoned_root(ledger):
     assert await store.reserve_codex([another]) == ([another.id], replacement.message_id)
 
     # The old queue cannot reappear even when the replacement's hook finishes its group.
-    assert await _confirm(url, store, replacement.codex_wake_id, finished) == set()
+    assert await _confirm(url, store, replacement.codex_wake_id, finished) == (
+        set(), ("project", replacement.channel, 0),
+    )
     following, = _attempt("following", at=finished)
     assert await store.reserve_codex([following]) == ([following.id], None)
 
@@ -238,7 +242,7 @@ async def test_root_follows_reservation_order_when_decisions_arrive_out_of_order
     slow, = _attempt("slow")
     assert await store.reserve_codex([fast]) == ([fast.id], None)
     after = NOW + timedelta(seconds=2)
-    assert await _confirm(url, store, fast.codex_wake_id, after) == set()
+    assert await _confirm(url, store, fast.codex_wake_id, after) == (set(), ("project", fast.channel, 0))
 
     # This send started routing earlier, but reached the ledger after the other group closed.
     assert await store.reserve_codex([slow]) == ([slow.id], None)
@@ -263,7 +267,8 @@ async def test_root_key_is_project_source_and_thread_and_ignores_legacy_writes(l
         assert await store.reserve_codex(independent) == ([independent[0].id], None)
 
 
-async def test_matched_pointer_blocks_the_delivered_prefix_of_a_later_body(ledger):
+@pytest.mark.parametrize("project_id", ["project", ""], ids=["explicit-project", "historical-hook"])
+async def test_matched_pointer_blocks_the_delivered_prefix_of_a_later_body(ledger, project_id):
     url, store = ledger
     repo = StorageRepository(db_url=url)
     pointer_message = await repo.create_channel_message(
@@ -273,7 +278,9 @@ async def test_matched_pointer_blocks_the_delivered_prefix_of_a_later_body(ledge
     await store.reserve_codex([pointer])
     await store.finish_many([pointer.id], WakeStage.WRITTEN, at=pointer_message.created_at, codex_route="queue")
     prompt_time = pointer_message.created_at + timedelta(seconds=1)
-    assert await _confirm(url, store, pointer.codex_wake_id, prompt_time) == set()
+    assert await _confirm(url, store, pointer.codex_wake_id, prompt_time, project_id=project_id) == (
+        set(), ("project", "team:dev", 1),
+    )
 
     direct_message = await repo.create_channel_message(
         "team:dev", "sender", "direct text", ["target"], project_id="project",
@@ -281,7 +288,9 @@ async def test_matched_pointer_blocks_the_delivered_prefix_of_a_later_body(ledge
     direct, = _attempt(direct_message.id, at=direct_message.created_at)
     assert await store.record(direct)
     direct_turn = direct_message.created_at + timedelta(seconds=1)
-    assert await _confirm(url, store, direct.codex_wake_id, direct_turn) == {("project", "team:dev", "target")}
+    assert await _confirm(url, store, direct.codex_wake_id, direct_turn, project_id=project_id) == (
+        {("project", "team:dev", "target")}, None,
+    )
     assert await repo.delivered_channel_prefix("target", "team:dev", "project", SOURCES) is None
     assert await repo.get_channel_cursor("target", "team:dev", "project") is None
 

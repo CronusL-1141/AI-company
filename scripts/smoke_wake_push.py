@@ -916,7 +916,7 @@ def _start_orca_thread(project: Project, folder: Path, pid: int, state: str) -> 
 
 def _send_codex_mention(project: Project, thread: str, mention: str, channel: str, *,
                         sender: str = SMOKE_SENDER, content: str = SMOKE_BODY,
-                        outcome: tuple[str, str, str] = ("written", "", "codex_home=thread")) -> tuple[dict, dict]:
+                        outcome: tuple[str, str, str] = ("written", "", "orca_window_unverified")) -> tuple[dict, dict]:
     code, sent = project.send_message(channel, mention, CC_SEND_HEADERS, sender=sender, content=content)
     _check(code == 201, f"codex: {channel}: a mention is stored", (code, sent))
     message = sent["data"]
@@ -924,6 +924,11 @@ def _send_codex_mention(project: Project, thread: str, mention: str, channel: st
     got = [(row["target_session_id"], row["stage"], row["reason"], row["detail"]) for row in rows]
     said = " ".join(outcome).rstrip()
     _check(got == [(thread, *outcome)], f"codex: {channel}: the ledger says {said}", got)
+    # The smoke host has a verified thread and home but no real, writable Orca pane.
+    if outcome[2] == "orca_window_unverified":
+        notice = rows[0]["codex_wake"]["notice"]
+        _check("已退回排队，原因是无法核实同一本机 Codex 窗口" in notice,
+               f"codex: {channel}: the receipt explains why the thread was queued", notice)
     return message, rows[0]
 
 
@@ -985,7 +990,9 @@ def _codex_pointer_turn(project: Project, thread: str, mention: str, messages: l
     project.prompt(thread, host="codex", at=at + timedelta(seconds=1), codex_wake_id=str(uuid.uuid4()))
     check_state("an unrelated marker", "queued", "written", None)
     turn_at = at + timedelta(seconds=2)
-    project.prompt(thread, host="codex", at=turn_at, codex_wake_id=wake_id)
+    intake = project.prompt(thread, host="codex", at=turn_at, codex_wake_id=wake_id)
+    _check("本次唤醒有 2 条未读点名。" in intake["model_text"] and wake_id in intake["model_text"],
+           "codex: one matching prompt reports both mentions and the pointer", intake)
     check_state("the matching marker", "turn_started", "delivered", turn_at)
     scope = urllib.parse.urlencode({"project_id": project.id, "wake_id": wake_id})
     code, page = project.api.call("GET", f'/api/channels/{messages[0]["channel"]}/messages?{scope}')

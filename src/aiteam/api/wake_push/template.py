@@ -137,6 +137,14 @@ def _ack_call(channel_arg: str, reader_arg: str, project_arg: str) -> str:
             "last_read_at=<created_at>)")
 
 
+def orca_pointer(wake_id: str) -> str:
+    """The intake hook supplies the verified starting channel and the project's read instructions."""
+    if not isinstance(wake_id, str) or not _WAKE_ID.fullmatch(wake_id):
+        raise TemplateInvalidError("codex_wake_id")
+    return (f'[AI Team OS channel] channel_read(channel, wake_id="{wake_id}") then '
+            f'channel_read_ack(channel, reader_name, created_at, project_id).\n[AI Team OS wake {wake_id}]')
+
+
 def _codex_pointer(channel: str, wake_id: str, mention: str, project_id: str, language: str) -> str:
     if not isinstance(wake_id, str) or not _WAKE_ID.fullmatch(wake_id):
         raise TemplateInvalidError("codex_wake_id")

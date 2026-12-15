@@ -39,9 +39,9 @@ def _native_prompt(cwd: Path, **overrides) -> dict:
     }
 
 
-def _run_hook(api: FakeApi, home: Path, payload: dict, *, start: bool = False):
+def _run_hook(api: FakeApi, home: Path, payload: dict, *, start: bool = False, project_id: str = "test-project"):
     script = HOOKS / ("session_bootstrap_codex.py" if start else "channel_unread_codex.py")
-    args = [] if start else ["reader", "test-project"]
+    args = [] if start else ["reader", project_id]
     env = hook_env(home, api.url, CODEX_HOME=str(home / "codex"),
                    AITEAM_DATA_DIR=str(home / ".aiteam"),
                    AITEAM_UNREAD_AUDIT_PATH=str(home / "audit.jsonl"))

@@ -200,3 +200,15 @@ def writer_locks(pid: int) -> tuple[WriterLock, ...]:
 
 def writer_lock_still_held(pid: int, lock: WriterLock) -> bool:
     return _read_fd(pid, lock.fd) == lock
+
+
+def file_descriptor_matches(pid: int, fd: int, path: Path, info: os.stat_result) -> bool:
+    """Compare an open regular file's kernel identity with a previously inspected path."""
+    if sys.platform == "linux":
+        link = Path(f"/proc/{pid}/fd/{fd}")
+        return managed_paths.link_target(link) == os.fspath(path) and os.path.samestat(link.stat(), info)
+    if sys.platform == "darwin":
+        vnode = _darwin_vnode(pid, fd)
+        return (vnode is not None and stat.S_ISREG(vnode.mode) and vnode.path == path
+                and (vnode.device, vnode.inode) == (info.st_dev, info.st_ino))
+    return False

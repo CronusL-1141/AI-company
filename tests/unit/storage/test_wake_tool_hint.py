@@ -218,9 +218,9 @@ async def test_tool_hint_drops_an_abandoned_reservation_and_honors_native_intake
     replacement = replacement.model_copy(update={"decided_at": later, "reserved_at": later})
     assert await store.reserve_codex([replacement]) == ([replacement.id], None)
     async with get_session(url) as session:
-        assert await store.confirm_codex_input(
-            session, THREAD, replacement.codex_wake_id, later, frozenset({"channel"}),
-        ) == set()
+        assert await store.confirm_codex_prompt(
+            session, THREAD, replacement.codex_wake_id, later, frozenset({"channel"}), project_id=PROJECT,
+        ) == (set(), (PROJECT, replacement.channel, 1))
     assert await WakePushStore(url).claim_codex_hint(PROJECT, THREAD, now=later, window_id=WINDOW) is None
 
 

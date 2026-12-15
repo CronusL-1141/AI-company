@@ -1,10 +1,12 @@
 """Submit one unread reminder to the bound Codex thread (task 17666122).
 
 An explicitly launched, verified local backend can append to a running
-turn or resume the native queue after interruption. A merged reminder can
-only resume its existing queue. No uncertain write is repeated via the CLI.
+turn or resume the native queue after interruption. A new mention can offer
+the same queued pointer to an independent Orca pane if its input is now empty.
+No uncertain write is repeated via the CLI.
 
-For independent windows, one process runs ``codex queue --thread <thread id> --message <template>``,
+An independent Orca pane can accept a pointer after local binding and empty-input checks.
+Otherwise one process runs ``codex queue --thread <thread id> --message <template>``,
 its arguments a list (never a shell), stdin empty. The text is the template's
 (aiteam.api.wake_push.template.text_for), in the language the target's host resolves
 to. The child is given QUEUE_TIMEOUT_SECONDS; past that it is terminated, then
@@ -50,9 +52,10 @@ from typing import TYPE_CHECKING
 
 from aiteam import executables
 from aiteam.api import codex_views, codex_windows
-from aiteam.api.wake_push import codex_first_turn, codex_protocol, template
+from aiteam.api.wake_push import codex_first_turn, codex_protocol, codex_queue_observation, orca, template
 from aiteam.api.wake_push.reservations import Reservation, Reservations
 from aiteam.api.wake_push.transport import Push, Target, Transport, TransportResult
+from aiteam.clock import utc_now
 from aiteam.paths import codex_home
 from aiteam.session_env import scrub_session_env
 from aiteam.types import WakeReason, WakeStage, WakeUnavailable
@@ -88,7 +91,7 @@ def thread_problem(thread_id: str) -> WakeReason | None:
 
 
 class CodexReservations(Reservations):
-    """One API runner's local reminders. A merge never submits another input."""
+    """A merge may bring the same pointer forward, never enqueue another copy."""
 
     def __init__(self) -> None:
         self._resuming: set[str] = set()
@@ -99,25 +102,56 @@ class CodexReservations(Reservations):
         view = target.display
         hint = view and view.launch_source == "orca" and view.mode == "standalone"
         fields = {"codex_wake_id": target.receipt_id, "codex_hint_pending": True if hint else None}
-        ids, merged = await store.reserve_codex([row.model_copy(update=fields) for row in rows])
+        writer = target.codex_window
+        check = None
+        if writer and view and writer.thread_id == target.session_id == view.thread_id and writer.routing_known:
+            check = partial(asyncio.to_thread, codex_queue_observation.still_queued, writer)
+        ids, merged = await store.reserve_codex([row.model_copy(update=fields) for row in rows], queue_check=check)
         if merged and ids:
             return Reservation(ids, after_merge=partial(self._resume, store, target, ids[0]))
         return Reservation(ids, default_route="queue_only")
 
     async def _resume(self, store: WakePushStore, target: Target, row_id: str, transport: Transport) -> None:
         view = target.display
-        if not (view and view.shared_socket and target.window_id and isinstance(transport, CodexTransport)):
+        if not (view and target.window_id and isinstance(transport, CodexTransport)):
+            return
+        if not view.shared_socket and not view.orca_pane:
             return
         thread = target.session_id
         if thread in self._resuming:
             return
         self._resuming.add(thread)
         try:
+            if not view.shared_socket:
+                await self._offer_queued(store, target, row_id, target.window_id, transport)
+                return
             pending = partial(store.queued_reminder, row_id, target.window_id)
             if await pending() and await transport.resume(target, pending):
                 await store.record_queue_resume(row_id)
         finally:
             self._resuming.remove(thread)
+
+    @staticmethod
+    async def _offer_queued(store: WakePushStore, target: Target, row_id: str, window_id: str,
+                            transport: CodexTransport) -> None:
+        lookup = partial(store.queued_orca_pointer, row_id, window_id)
+        root = await lookup()
+        if (not root or root.target_session_id != target.session_id or root.project_id != target.project_id
+                or thread_problem(target.session_id)):
+            return
+
+        async def pending() -> bool:
+            latest = await lookup()
+            return latest is not None and latest.id == root.id and latest.codex_wake_id == root.codex_wake_id
+
+        existing = dataclasses.replace(target, receipt_id=root.codex_wake_id)
+        outcome = await transport.offer_orca(existing, root, pending)
+        # A refusal or a stale binding leaves the original queue and its receipt intact.
+        if isinstance(outcome, TransportResult) and outcome.codex_route:
+            await store.finish_many(
+                [row_id], outcome.stage, reason=outcome.reason, at=utc_now(), target_idle=outcome.target_idle,
+                queue_item_id=root.queue_item_id, codex_route=outcome.codex_route,
+            )
 
 
 class CodexTransport:
@@ -168,13 +202,36 @@ class CodexTransport:
                 expected_peer_pid=writer.pid, verify=partial(_still_bound, target, writer, view),
             )
 
+        fallback = await self.offer_orca(target, push)
+        if isinstance(fallback, TransportResult):
+            return fallback
+
         binary = await _find(_api_home())  # never looked for in a reported home
         if binary is None:
             return TransportResult(WakeStage.FAILED, WakeReason.CODEX_CLI_MISSING, detail=HOME_OF_THREAD)
         result = await queue(binary, home, target.session_id, text,
                              sqlite_home=target.codex_sqlite_home, window=target.codex_window,
                              display=target.display, reported_home=reported)
+        if fallback and result.stage == WakeStage.WRITTEN:
+            return dataclasses.replace(result, detail=fallback.value)
         return result if result.detail else dataclasses.replace(result, detail=HOME_OF_THREAD)
+
+    @staticmethod
+    async def offer_orca(target: Target, push: Push | WakeDelivery,
+                         pending: Callable[[], Awaitable[bool]] | None = None,
+                         ) -> TransportResult | orca.QueueFallback | None:
+        """Try only direct input. A merged reminder has already been queued."""
+        view, writer = target.display, target.codex_window
+        if (view and view.launch_source == "orca" and view.mode == "standalone"
+                and push.codex_wake_id and target.receipt_id == push.codex_wake_id):
+            if (writer and view.orca_pane and writer.kind == "standalone" and writer.window_unambiguous
+                    and view.pid == writer.pid and view.process_start_token == writer.process_start_token):
+                return await orca.submit(
+                    view.orca_pane, writer, template.orca_pointer(push.codex_wake_id),
+                    verify=partial(_still_bound, target, writer, view, pending),
+                )
+            return orca.QueueFallback.WINDOW
+        return None
 
     async def resume(self, target: Target, pending: Callable[[], Awaitable[bool]]) -> bool:
         """A follow-up accepts no message or text and cannot fall back to a new submission."""
@@ -195,12 +252,13 @@ class CodexTransport:
         )
 
 
-async def _still_bound(target: Target, writer: codex_windows.WindowTarget, view: codex_windows.CodexWindow) -> bool:
+async def _still_bound(target: Target, writer: codex_windows.WindowTarget, view: codex_windows.CodexWindow,
+                       pending: Callable[[], Awaitable[bool]] | None = None) -> bool:
     latest = await target.read_home(target.session_id) if target.read_home else target.config_dir
     problem = await asyncio.to_thread(
         codex_views.binding_problem, target.session_id, writer, view, latest, refresh=True,
     )
-    return problem is None
+    return problem is None and (pending is None or await pending())
 
 
 def home_refusal(home: Path | None, sqlite_home: Path | None = None) -> TransportResult | None:
