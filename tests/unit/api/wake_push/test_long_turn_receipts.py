@@ -40,8 +40,7 @@ def _write_record(path, thread, *records):
     path.write_text("".join(json.dumps(record) + "\n" for record in (header, *records)), encoding="utf-8")
 
 
-@pytest.fixture
-def native_record(tmp_path, monkeypatch):
+def _native_record(tmp_path, monkeypatch):
     if sys.platform not in {"darwin", "linux"}:
         pytest.skip("requires the native Codex writer and no-follow file checks")
     home = tmp_path.resolve()
@@ -64,6 +63,73 @@ def native_record(tmp_path, monkeypatch):
     monkeypatch.setattr(codex_windows, "verified_process", verify)
     monkeypatch.setattr(codex_turn, "utc_now", lambda: _NOW, raising=False)
     return writer, path
+
+
+@pytest.fixture
+def native_record(tmp_path, monkeypatch):
+    return _native_record(tmp_path, monkeypatch)
+
+
+def _linked_record(tmp_path, monkeypatch):
+    writer, path = _native_record(tmp_path, monkeypatch)
+    account = tmp_path.resolve() / "account"
+    account.mkdir()
+    (account / "sessions").symlink_to(path.parent, target_is_directory=True)
+    return replace(writer, codex_home=account), path
+
+
+@pytest.mark.parametrize("spelling", ["physical", "account"])
+def test_linked_sessions_recognize_a_dequeued_turn(tmp_path, monkeypatch, spelling):
+    writer, path = _linked_record(tmp_path, monkeypatch)
+    if spelling == "account":
+        alias = writer.codex_home / "sessions" / path.name
+        with closing(sqlite3.connect(writer.sqlite_home / "state_5.sqlite")) as database, database:
+            database.execute("UPDATE threads SET rollout_path = ?", (str(alias),))
+    started = _lifecycle("task_started", _NOW)
+    started["payload"]["turn_attribution"] = {"turn_id": _TURN, "turn_trigger": "queue"}
+    _write_record(path, writer.thread_id, started)
+    turn = codex_turn.observe(writer)
+    assert turn is not None and turn.id == _TURN and turn.state == "running" and turn.queued
+
+
+@pytest.mark.parametrize("case", [
+    "wrong-root", "switched-root", "replaced-file", "linked-file", "wrong-thread", "linked-subdir",
+])
+def test_a_linked_sessions_root_does_not_authorize_other_records(tmp_path, monkeypatch, case):
+    writer, path = _linked_record(tmp_path, monkeypatch)
+    sessions = writer.codex_home / "sessions"
+    other = tmp_path.resolve() / "other"
+    other.mkdir()
+    _write_record(path, codex_thread("dead") if case == "wrong-thread" else writer.thread_id,
+                  _lifecycle("task_started", _NOW))
+
+    def switch_root():
+        sessions.unlink()
+        sessions.symlink_to(other, target_is_directory=True)
+
+    if case == "wrong-root":
+        switch_root()
+    elif case in {"switched-root", "replaced-file"}:
+        read = codex_turn._record_tail
+
+        def read_and_switch(*args):
+            records = read(*args)
+            if case == "switched-root":
+                switch_root()
+            else:
+                original = path.rename(path.with_name("original.jsonl"))
+                path.write_bytes(original.read_bytes())
+            return records
+
+        monkeypatch.setattr(codex_turn, "_record_tail", read_and_switch)
+    elif case == "linked-file":
+        path.symlink_to(path.rename(path.with_name("original.jsonl")))
+    elif case == "linked-subdir":
+        (path.parent / "day").symlink_to(other, target_is_directory=True)
+        path.rename(other / path.name)
+        with closing(sqlite3.connect(writer.sqlite_home / "state_5.sqlite")) as database, database:
+            database.execute("UPDATE threads SET rollout_path = ?", (str(path.parent / "day" / path.name),))
+    assert codex_turn.observe(writer) is None
 
 
 @pytest.mark.parametrize("source,matched", [("queue", True), ("user", True), ("queue", False)])

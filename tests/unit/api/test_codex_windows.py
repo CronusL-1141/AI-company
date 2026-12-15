@@ -92,6 +92,7 @@ def test_open_without_hooks_in_a_custom_home_sharing_locks(tmp_path, monkeypatch
         assert target.kind == "standalone"
         assert target.window_unambiguous
         assert target.pid == pid
+        assert target.executable == Path(psutil.Process(pid).exe())
         assert isinstance(target.process_start_token, float)
         assert target.cwd == cwd.resolve()
         assert target.codex_home == account.resolve()

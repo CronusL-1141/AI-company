@@ -63,6 +63,7 @@ class WindowTarget:
     routing_known: bool = True
     window_unambiguous: bool = True
     launch_id: str | None = field(default=None, repr=False)
+    executable: Path | None = field(default=None, repr=False)
 
     def home_for(self, reported: Path | None) -> Path | None:
         """Prefer the verified lock owner's home over a hook report."""
@@ -480,6 +481,7 @@ def _inspect_process(process: psutil.Process, diagnostics: set[str]) -> _Process
             routing_known=routing_known and (not paths.explicit_home or matched_home is not None),
             window_unambiguous=unambiguous,
             launch_id=paths.launch_id if kind == "daemon" else None,
+            executable=Path(identity.executable) if identity.executable else None,
         )))
 
     has_remote = any(arg in {"--remote", "--cloud"} or arg.startswith(("--remote=", "--cloud=")) for arg in args)

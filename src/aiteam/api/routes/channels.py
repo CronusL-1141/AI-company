@@ -161,7 +161,7 @@ async def advance_channel_cursor(
         raise HTTPException(400, "无法确认本项目中的收件会话，请传 reader（自己的会话名）。") from exc
     if advanced:
         try:
-            await on_inbox_ack(repo, payload.project_id, channel, cursor.reader)
+            await on_inbox_ack(repo, payload.project_id, cursor.reader)
         except Exception:  # noqa: BLE001 - withdrawal cannot undo a committed read
             logger.warning("Codex wake withdrawal failed after a channel ACK")
     try:

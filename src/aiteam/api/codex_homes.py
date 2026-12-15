@@ -28,7 +28,8 @@ def _directory_identity(path: Path) -> tuple[int, int] | None:
     return None
 
 
-def _same_directory(left: Path, right: Path) -> bool:
+def same_directory(left: Path, right: Path) -> bool:
+    """Compare existing absolute directories by device and inode, including aliases."""
     identity = _directory_identity(left)
     return identity is not None and identity == _directory_identity(right)
 
@@ -57,7 +58,7 @@ def same_storage(home: Path, other: Path, *, sqlite_home: Path | None = None) ->
     reported = _directory_identity(other)
     if writer is None or reported is None:
         return False
-    if writer == reported or _same_directory(home / "sessions", other / "sessions"):
+    if writer == reported or same_directory(home / "sessions", other / "sessions"):
         return True
     try:
         writer_sqlite = _sqlite_directory(home, sqlite_home)
@@ -65,4 +66,4 @@ def same_storage(home: Path, other: Path, *, sqlite_home: Path | None = None) ->
     except (OSError, ValueError, RecursionError):
         log.debug("Could not resolve Codex SQLite storage from local paths")
         return False
-    return _same_directory(writer_sqlite, reported_sqlite)
+    return same_directory(writer_sqlite, reported_sqlite)

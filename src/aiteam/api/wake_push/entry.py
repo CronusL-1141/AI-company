@@ -326,15 +326,15 @@ async def _after_merge(host: HarnessId, action: Callable[[Transport], Awaitable[
             logger.warning("wake push: the %s merge follow-up failed", host, exc_info=True)
 
 
-async def on_inbox_ack(repo: StorageRepository, project_id: str, channel: str, reader: str) -> None:
-    """The cursor has committed. Remove a reminder only for the recipient's current window."""
+async def on_inbox_ack(repo: StorageRepository, project_id: str, reader: str) -> None:
+    """Reconcile the recipient's fully read groups, including ones from an earlier window."""
     if not live_for(HarnessId.CODEX):
         return
     identities = ChannelIdentityStore(repo.db_url)
     identity = await identities.by_name(project_id, reader)
     if not identity or identity.harness != HarnessId.CODEX:
         return
-    await _withdraw_for_recipient(repo, identities, identity, channel=channel)
+    await _withdraw_for_recipient(repo, identities, identity)
 
 
 async def on_codex_resume(repo: StorageRepository, session_id: str, host: tuple[int, float]) -> None:
@@ -348,24 +348,27 @@ async def on_codex_resume(repo: StorageRepository, session_id: str, host: tuple[
 
 
 async def _withdraw_for_recipient(repo: StorageRepository, identities: ChannelIdentityStore,
-                                  identity: ChannelSessionIdentity, *, channel: str = "",
+                                  identity: ChannelSessionIdentity, *,
                                   resumed_host: tuple[int, float] | None = None) -> None:
     withdraw = getattr(TRANSPORTS.get(HarnessId.CODEX), "withdraw_acknowledged", None)
-    if not withdraw or not (channel or resumed_host):
+    if not withdraw:
         return
     project_id = identity.project_id
     store = WakePushStore(repo.db_url)
-    rows = await store.acknowledged_queues(project_id, identity.session_id, channel=channel)
+    rows = await store.acknowledged_queues(project_id, identity.session_id)
     if not rows:
         return
     presence = await project_presence(repo, identities, project_id)
     base = Target(identity.session_id, HarnessId.CODEX, project_id, identity.cwd, None)
     target = await addressing.codex_target(identities, presence, base, direct=False)
-    if target and target.codex_window:
-        writer = target.codex_window
-        if resumed_host and (writer.kind != "standalone" or (writer.pid, writer.process_start_token) != resumed_host):
-            return
-        await withdraw(store, target, rows, resumed=resumed_host is not None)
+    if not target or not target.codex_window:
+        logger.warning("Codex wake withdrawal stopped stage=window reason=no_unique_writer")
+        return
+    writer = target.codex_window
+    if resumed_host and (writer.kind != "standalone" or (writer.pid, writer.process_start_token) != resumed_host):
+        logger.warning("Codex wake withdrawal stopped stage=window reason=resume_host_changed")
+        return
+    await withdraw(store, target, rows)
 
 
 async def _send(store: WakePushStore, item: _Reserved, spec: SourceSpec) -> None:

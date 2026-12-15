@@ -219,28 +219,38 @@ class CodexTransport:
         return result if result.detail else dataclasses.replace(result, detail=HOME_OF_THREAD)
 
     @staticmethod
-    async def withdraw_acknowledged(store: WakePushStore, target: Target, rows: list[WakeDelivery], *,
-                                    resumed: bool = False) -> None:
+    async def withdraw_acknowledged(store: WakePushStore, target: Target, rows: list[WakeDelivery]) -> None:
         """Match the current lock holder, native submission ID and exact original input."""
         writer, view = target.codex_window, target.display
         if not writer or not view or not writer.codex_home or not target.window_id or thread_problem(target.session_id):
+            logger.warning("Codex wake withdrawal stopped stage=window reason=incomplete_target")
             return
-        # A verified native resume acquires the same thread under a new window ID.
-        candidates, expected = _withdrawal_inputs(rows, None if resumed else target.window_id)
-        if not expected or await asyncio.to_thread(home_refusal, writer.codex_home, writer.sqlite_home):
+        candidates, expected = _withdrawal_inputs(rows, target)
+        if not expected:
+            logger.warning("Codex wake withdrawal stopped stage=receipt reason=no_verified_pointer")
             return
-        binary = await _find(_api_home())
-        if not binary or not await _still_bound(target, writer, view):
+        if await asyncio.to_thread(home_refusal, writer.codex_home, writer.sqlite_home):
+            logger.warning("Codex wake withdrawal stopped stage=home reason=invalid_directory")
+            return
+        if not await _still_bound(target, writer, view):
+            logger.warning("Codex wake withdrawal stopped stage=window reason=binding_changed")
+            return
+        # The API installation may speak an older queue protocol. The fresh
+        # binding check above verifies the lock owner's executable as well.
+        binary = writer.executable
+        if not binary or not binary.is_absolute() or not await asyncio.to_thread(executables.is_executable, binary):
+            logger.warning("Codex wake withdrawal stopped stage=writer_binary reason=unavailable")
             return
 
-        async def claim(key: str) -> bool:
+        async def close_group(key: str) -> bool:
             if not await _still_bound(target, writer, view):
                 return False
             return await store.claim_acknowledged_queue(candidates[key])
 
         env = _queue_environment(writer.codex_home, writer.sqlite_home)
         env["HOME"] = str(Path.home())
-        deleted = await withdraw(binary, env, target.session_id, expected, claim=claim)
+        deleted = await withdraw(binary, env, target.session_id, expected,
+                                 claim=close_group, on_absent=close_group)
         for key in deleted:
             await store.record_withdrawn(candidates[key])
 
@@ -347,14 +357,14 @@ def _acknowledged_queue_item(stdout: bytes, thread_id: str) -> str | None:
 
 
 def _withdrawal_inputs(
-    rows: list[WakeDelivery], window_id: str | None,
+    rows: list[WakeDelivery], target: Target,
 ) -> tuple[dict[str, WakeDelivery], dict[str, frozenset[str]]]:
-    """Resolve all spellings of the original pointer, excluding merged messages."""
+    """Queue IDs belong to the thread, even if its window has since changed."""
     candidates: dict[str, WakeDelivery] = {}
     expected: dict[str, frozenset[str]] = {}
     for row in rows:
         key, wake_id = row.queue_item_id, row.codex_wake_id
-        if ((window_id and row.target_window_id != window_id) or not key or not wake_id
+        if (row.project_id != target.project_id or row.target_session_id != target.session_id or not key or not wake_id
                 or not is_queue_id(key) or not is_queue_id(wake_id)):
             continue
         try:

@@ -219,9 +219,9 @@ class WakePushStore:
             root = found[0] if found is not None and (found[1] or same_queue_root) else None
             return await _reserve_codex_rows(session, rows, root)
 
-    async def acknowledged_queues(self, project: str, thread: str, *, channel: str = "",
+    async def acknowledged_queues(self, project: str, thread: str, *,
                                   wake_id: str = "", intake: bool = False) -> list[WakeDelivery]:
-        """Check one receipt, one channel ACK, or the entire recovered thread.
+        """Check one receipt or all fully acknowledged groups of this project and thread.
 
         A native intake can beat a delete reply, so it also checks closed groups
         for which withdrawal was never confirmed.
@@ -229,17 +229,14 @@ class WakePushStore:
         query = select(_ROW).where(*_withdrawable(project, thread, intake=intake))
         if wake_id:
             query = query.where(_ROW.codex_wake_id == wake_id)
-        elif channel:
-            member = aliased(_ROW)
-            query = query.where(select(1).where(
-                _codex_group_matches(member, _ROW), member.channel == channel,
-            ).correlate(_ROW).exists())
         async with get_session(self._db_url) as session:
             return [row.to_pydantic() for row in await session.scalars(query)]
 
     async def claim_acknowledged_queue(self, row: WakeDelivery, *, intake: bool = False) -> bool:
-        """Close the group to new merges before submitting a native deletion.
+        """Close a fully read group to new merges and further withdrawal attempts.
 
+        This also covers absence from a complete queue listing. Intake stays
+        eligible until a deletion is confirmed or a skip has been requested.
         A reservation can finish while the queue is being inspected. Recheck
         every member under the same write lock used to reserve new mentions.
         No RPC runs with this transaction open.

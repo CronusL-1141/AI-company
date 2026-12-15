@@ -14,7 +14,7 @@ from uuid import UUID
 
 import psutil
 
-from aiteam.api import _codex_state, codex_windows
+from aiteam.api import _codex_state, codex_homes, codex_windows
 from aiteam.clock import ensure_utc, utc_now
 
 _NATIVE_TAIL_BYTES = 200_000
@@ -69,14 +69,19 @@ def observe(writer: codex_windows.WindowTarget) -> Turn | None:
         identity = codex_windows.verified_process(writer.pid, writer.process_start_token, native=True, live=True)
         path = _codex_state.read(identity.process, lambda db: _root_path(db, writer.thread_id),
                                  sqlite_home=writer.sqlite_home, recheck_open=True)
-        if path is None or not _within_sessions(path, writer.codex_home, writer.thread_id):
+        sessions = writer.codex_home / "sessions"
+        if path is None or not sessions.is_absolute():
+            return None
+        root = sessions.resolve(strict=True)
+        path = _session_record(path, sessions, root, writer.thread_id)
+        if path is None:
             return None
         with open(path, "rb", opener=_open_record) as stream:
             file = os.fstat(stream.fileno())
             if file.st_uid != os.getuid() or not stat.S_ISREG(file.st_mode):
                 return None
             records = _record_tail(stream, writer.thread_id)
-            if not _same_record(path, file):
+            if not _same_record(path, file) or not codex_homes.same_directory(sessions, root):
                 return None
         observed_at = utc_now()
         if records is None:
@@ -112,10 +117,15 @@ def _root_path(db: sqlite3.Connection, thread_id: str) -> Path | None:
     return Path(row[0])
 
 
-def _within_sessions(path: Path, home: Path, thread_id: str) -> bool:
-    return (path.is_absolute() and home.is_absolute() and path.is_relative_to(home / "sessions")
-            and path.name.startswith("rollout-") and path.name.endswith(f"-{thread_id}.jsonl")
-            and path.resolve(strict=True) == path)
+def _session_record(path: Path, sessions: Path, root: Path, thread_id: str) -> Path | None:
+    # Codex may store the physical rollout path even when the account links
+    # its sessions directory. Only that prefix may be an alias.
+    if path.is_relative_to(sessions):
+        path = root / path.relative_to(sessions)
+    if (path.is_relative_to(root) and path.name.startswith("rollout-")
+            and path.name.endswith(f"-{thread_id}.jsonl") and path.resolve(strict=True) == path):
+        return path
+    return None
 
 
 def _open_record(path: str, flags: int) -> int:

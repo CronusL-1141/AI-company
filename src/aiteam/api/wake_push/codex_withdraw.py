@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager, suppress
@@ -12,6 +13,8 @@ from typing import Any
 
 from aiteam import __version__
 from aiteam.api.wake_push.codex_native_queue import is_queue_id
+
+logger = logging.getLogger(__name__)
 
 _WITHDRAW_TIMEOUT_SECONDS = 3
 _REAP_TIMEOUT_SECONDS = 1
@@ -98,64 +101,97 @@ async def _queue_items(client: _StdioRpc, thread_id: str) -> dict[str, dict[str,
     return items
 
 
-def _matches(item: dict[str, Any], templates: frozenset[str]) -> bool:
-    if (not is_queue_id(item.get("clientUserMessageId"))
-            or "responsesapiClientMetadata" not in item or item["responsesapiClientMetadata"] is not None):
-        return False
+def _mismatch(item: dict[str, Any], templates: frozenset[str]) -> str | None:
+    """Only return fixed diagnostics. Neither queue data nor RPC errors belong in logs."""
+    if "responsesapiClientMetadata" not in item:
+        return "missing_responsesapiClientMetadata"
+    if item["responsesapiClientMetadata"] is not None or not is_queue_id(item.get("clientUserMessageId")):
+        return "unverified_metadata"
     inputs = item.get("input")
     if not isinstance(inputs, list) or len(inputs) != 1 or not isinstance(inputs[0], dict):
-        return False
+        return "input_shape"
     text = inputs[0].get("text")
-    return isinstance(text, str) and text in templates and inputs[0] == {
-        "type": "text", "text": text, "text_elements": [],
-    }
+    if not isinstance(text, str) or text not in templates:
+        return "template_changed"
+    if inputs[0] != {"type": "text", "text": text, "text_elements": []}:
+        return "input_shape"
+    return None
 
 
 async def withdraw(
     binary: Path, env: dict[str, str], thread_id: str, expected: dict[str, frozenset[str]], *,
     claim: Callable[[str], Awaitable[bool]],
+    on_absent: Callable[[str], Awaitable[bool]] | None = None,
 ) -> set[str]:
-    """Return queue IDs with a confirmed deletion. Failure can leave a partial result."""
+    """Report absences from a complete list separately. Return only confirmed deletions."""
     deleted: set[str] = set()
-    if (os.name != "posix" or not expected or len(expected) > _MAX_QUEUE_ITEMS or not binary.is_absolute()
+    if not expected:
+        return deleted
+    if (os.name != "posix" or len(expected) > _MAX_QUEUE_ITEMS or not binary.is_absolute()
             or not is_queue_id(thread_id)
             or not all(Path(env.get(name, "")).is_absolute() for name in ("HOME", "CODEX_HOME"))):
+        logger.warning("Codex wake withdrawal stopped stage=preflight candidates=%d", len(expected))
         return deleted
+    failures: set[str] = set()
+    stage = "launch"
     # Only confirmed replies enter deleted. A lost reply never triggers a retry.
     try:
         async with asyncio.timeout(_WITHDRAW_TIMEOUT_SECONDS), _app_server(binary, env) as client:
+            stage = "initialize"
             initialized = await client.request("initialize", {
                 "clientInfo": {"name": "aiteam_wake_withdraw", "version": __version__},
                 "capabilities": {"experimentalApi": True},
             })
             if (initialized.get("codexHome") != env["CODEX_HOME"] or initialized.get("platformFamily") != "unix"
                     or not isinstance(initialized.get("userAgent"), str)):
-                return deleted
+                raise _ProtocolError
             await client.send({"method": "initialized"})
+            stage = "list"
             items = await _queue_items(client, thread_id)
-            for item_id, original in items.items():
-                templates = expected.get(item_id)
-                if not templates or not _matches(original, templates):
+            for item_id, templates in expected.items():
+                original = items.get(item_id)
+                if original is not None and (problem := _mismatch(original, templates)):
+                    failures.add(f"stage=match reason={problem}")
+                    continue
+                stage = "absent" if original is None else "claim"
+                close_group = on_absent if original is None else claim
+                if close_group is None:
+                    failures.add("stage=match reason=not_listed")
                     continue
                 try:
-                    claimed = await claim(item_id)
+                    closed = await close_group(item_id)
                 except Exception:
-                    # Claim failures must not result in a delete or affect ACK.
-                    return deleted
-                if claimed is not True:
+                    failures.add(f"stage={stage} reason=error")
+                    break
+                if closed is not True:
+                    failures.add(f"stage={stage} reason=refused")
                     continue
+                # A missing input may be on its way to the hook. It was
+                # never deleted by this exchange.
+                if original is None:
+                    continue
+                stage = "recheck"
                 current = (await _queue_items(client, thread_id)).get(item_id)
                 # Abort if an edit or removal occurred during claim. Codex has
                 # no compare-and-delete RPC for the interval after this read.
                 if current != original:
+                    failures.add("stage=recheck reason=changed")
                     continue
+                stage = "delete"
                 result = await client.request(
                     "thread/queue/delete", {"threadId": thread_id, "queuedSubmissionId": item_id},
                 )
                 if result.get("deleted") is True:
                     deleted.add(item_id)
-                elif result.get("deleted") is not False:
+                elif result.get("deleted") is False:
+                    failures.add("stage=delete reason=not_deleted")
+                else:
                     raise _ProtocolError
-    except (_ProtocolError, OSError, TimeoutError, ValueError, RecursionError):
-        pass
+    except TimeoutError:
+        failures.add(f"stage={stage} reason=timeout")
+    except (_ProtocolError, OSError, ValueError, RecursionError):
+        failures.add(f"stage={stage} reason=exchange_failed")
+    if failures:
+        logger.warning("Codex wake withdrawal incomplete thread=%.8s deleted=%d/%d %s",
+                       thread_id, len(deleted), len(expected), " ".join(sorted(failures)))
     return deleted

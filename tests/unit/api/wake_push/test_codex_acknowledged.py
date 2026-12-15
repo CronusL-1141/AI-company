@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import os
+from contextlib import asynccontextmanager
 from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -12,8 +13,8 @@ from uuid import uuid4
 
 import pytest
 
-from aiteam.api import codex_turn, session_presence
-from aiteam.api.wake_push import codex, registry
+from aiteam.api import codex_turn, codex_windows, session_presence
+from aiteam.api.wake_push import codex, codex_withdraw, entry, registry
 from aiteam.api.wake_push.transport import TransportResult
 from aiteam.types import HarnessId, WakeStage
 
@@ -29,17 +30,25 @@ async def window(wake, monkeypatch):
     home = wake.tmp_path / "writer"
     home.mkdir()
     wake.open_codex_window(THREAD, home=home)
+    api_binary = wake.tmp_path / "codex"
+    writer_binary = wake.tmp_path / "native" / "codex"
+    writer_binary.parent.mkdir()
+    writer_binary.touch(mode=0o700)
+    [writer] = wake.windows[THREAD]
+    wake.windows[THREAD] = (replace(writer, executable=writer_binary),)
     pending = {str(uuid4()): "user input"}
-    fixture = SimpleNamespace(name=name, pending=pending, removed=[], before_claim=None, after_claim=None)
+    fixture = SimpleNamespace(name=name, pending=pending, removed=[], binaries=[], before_claim=None, after_claim=None)
 
     async def enqueue(binary, folder, thread, text, **kwargs):
+        assert binary == api_binary
         assert folder == home and thread in {THREAD, OTHER}
         key = str(uuid4())
         pending[key] = text
         return TransportResult(WakeStage.WRITTEN, queue_item_id=key)
 
-    async def withdraw(binary, env, thread, expected, *, claim):
+    async def withdraw(binary, env, thread, expected, *, claim, on_absent=None):
         assert thread == THREAD and env["CODEX_HOME"] == str(home)
+        fixture.binaries.append(binary)
         if fixture.before_claim:
             await fixture.before_claim()
         removed = set()
@@ -52,7 +61,7 @@ async def window(wake, monkeypatch):
         return removed
 
     monkeypatch.setitem(registry.TRANSPORTS, HarnessId.CODEX, codex.TRANSPORT)
-    monkeypatch.setattr(codex, "_find", AsyncMock(return_value=wake.tmp_path / "codex"))
+    monkeypatch.setattr(codex, "_find", AsyncMock(return_value=api_binary))
     monkeypatch.setattr(codex, "queue", enqueue)
     monkeypatch.setattr(codex, "withdraw", withdraw)
     return fixture
@@ -72,6 +81,37 @@ async def _ack(wake, window, message):
         "reader": window.name, "project_id": wake.project_id, "last_read_at": received["created_at"],
     })
     assert response.status_code == 200 and response.json()["data"]["advanced"]
+
+
+async def test_withdrawal_uses_the_writer_executable_even_when_api_discovery_finds_an_older_cli(wake, window):
+    message = await _send(wake, window)
+    [writer] = wake.windows[THREAD]
+    await _ack(wake, window, message)
+    assert window.binaries == [writer.executable]
+    assert list(window.pending.values()) == ["user input"]
+
+
+async def test_withdrawal_never_guesses_another_executable_if_the_writer_binary_is_gone(wake, window, caplog):
+    message = await _send(wake, window)
+    [writer] = wake.windows[THREAD]
+    writer.executable.unlink()
+    await _ack(wake, window, message)
+    assert not window.binaries and len(window.pending) == 2
+    assert "stage=writer_binary" in caplog.text
+
+
+async def test_a_changed_writer_executable_during_claim_preserves_the_item(wake, window):
+    message = await _send(wake, window)
+    [writer] = wake.windows[THREAD]
+
+    async def switch_binary():
+        wake.windows[THREAD] = (replace(writer, executable=wake.tmp_path / "replacement" / "codex"),)
+
+    window.before_claim = switch_binary
+    await _ack(wake, window, message)
+    assert window.binaries == [writer.executable]
+    assert not window.removed and len(window.pending) == 2
+    assert wake.rows()[0]["stage"] == "written"
 
 
 async def test_a_long_turn_can_acknowledge_three_batches_without_scheduling_empty_turns(wake, window):
@@ -184,11 +224,38 @@ async def test_ack_before_transport_returns_also_withdraws_the_input(wake, windo
     assert list(window.pending.values()) == ["user input"]
 
 
-async def test_different_window_cannot_withdraw_an_old_submission(wake, window):
+@pytest.mark.parametrize("channel", ["team:probe", "team:new"])
+async def test_ack_in_the_reopened_thread_retires_old_and_new_items(wake, window, monkeypatch, channel):
+    # An earlier API acknowledged an input without withdrawing it.
+    first = await _send(wake, window)
+    with monkeypatch.context() as old:
+        old.setattr(codex, "withdraw", AsyncMock(return_value=set()))
+        await _ack(wake, window, first)
+    [owner] = wake.windows[THREAD]
+    wake.windows[THREAD] = (replace(owner, process_start_token=2.0),)
+
+    def reopened(*, refresh=False):
+        snapshot = wake.window_snapshot(refresh=refresh)
+        [view] = snapshot.windows
+        return replace(snapshot, windows=(replace(view, window_id="reopened"),))
+
+    monkeypatch.setattr(codex_windows, "discover", reopened)
+    second = await _send(wake, window, channel)
+    previous, current = wake.rows()
+    assert previous["target_window_id"] != current["target_window_id"]
+    assert len(window.pending) == 3
+    await _ack(wake, window, second)
+    assert list(window.pending.values()) == ["user input"]
+    assert len(window.removed) == 2
+    assert len(window.binaries) == 1
+
+
+async def test_a_gone_window_cannot_withdraw_an_old_submission(wake, window, caplog):
     message = await _send(wake, window)
     wake.windows.clear()
     await _ack(wake, window, message)
     assert not window.removed and len(window.pending) == 2
+    assert "stage=window" in caplog.text
 
 
 @pytest.mark.parametrize("source,verified", [("resume", True), ("startup", True), ("resume", False)])
@@ -235,7 +302,7 @@ async def test_read_time_alone_does_not_authorize_cancellation_of_an_unread_suff
 
 
 async def test_an_unconfirmed_withdrawal_leaves_the_cursor_and_accepts_a_real_prompt(wake, window, monkeypatch):
-    async def lost_reply(binary, env, thread, expected, *, claim):
+    async def lost_reply(binary, env, thread, expected, *, claim, on_absent=None):
         [key] = expected
         assert await claim(key)
         return set()
@@ -253,6 +320,58 @@ async def test_an_unconfirmed_withdrawal_leaves_the_cursor_and_accepts_a_real_pr
     assert answer.is_success, answer.text
     [after] = wake.rows()
     assert after["turn_at"] and after["stage"] == "delivered"
+
+
+@pytest.mark.parametrize("case", ["absent", "partial", "invalid", "changed", "rebound"])
+async def test_only_complete_absence_retires_a_candidate_and_preserves_intake(wake, window, monkeypatch, case):
+    message = await _send(wake, window)
+    [row] = wake.rows()
+    prompt = window.pending.pop(row["queue_item_id"])
+    [ordinary] = window.pending
+    page = {"data": [{"id": ordinary}], "nextCursor": None}
+    if case == "partial":
+        page["nextCursor"] = "more"
+    elif case == "invalid":
+        page["data"].append({})
+    elif case == "changed":
+        page["data"].append({"id": row["queue_item_id"]})
+    requests = []
+    [writer] = wake.windows[THREAD]
+
+    @asynccontextmanager
+    async def app_server(binary, env):
+        async def request(method, params):
+            requests.append(method)
+            if method == "initialize":
+                return {"userAgent": "codex", "platformFamily": "unix", "codexHome": env["CODEX_HOME"]}
+            assert method == "thread/queue/list"
+            if case == "rebound":
+                wake.windows[THREAD] = (replace(writer, executable=wake.tmp_path / "codex"),)
+            return page
+
+        yield SimpleNamespace(request=request, send=AsyncMock())
+
+    monkeypatch.setattr(codex, "withdraw", codex_withdraw.withdraw)
+    monkeypatch.setattr(codex_withdraw, "_app_server", app_server)
+    await _ack(wake, window, message)
+    assert requests == ["initialize", "thread/queue/list"]
+    [after] = wake.rows()
+    assert after["detail"] != "codex_queue_withdrawn"
+    if case != "absent":
+        assert after["stage"] == "written"
+        return
+    assert after["stage"] == "read_confirmed"
+    await entry.on_inbox_ack(wake.repo, wake.project_id, window.name)
+    assert requests == ["initialize", "thread/queue/list"]
+    turn = str(uuid4())
+    monkeypatch.setattr(codex_turn, "observe", lambda _: SimpleNamespace(id=turn, state="running", queued=True))
+    monkeypatch.setattr(codex.codex_queue_observation, "still_queued", lambda *args: False)
+    proof = hashlib.sha256((turn + "\n" + prompt).encode()).hexdigest()
+    result = await wake.client.post("/api/notices/pending", json={
+        "host": "codex", "event": "UserPromptSubmit", "session_id": THREAD, "cwd": str(wake.root),
+        "project_id": wake.project_id, "codex_wake_id": row["codex_wake_id"], "codex_wake_proof": proof,
+    })
+    assert result.json().get("codex_skip_wake_id") == row["codex_wake_id"]
 
 
 @pytest.mark.parametrize("case", ["dequeued", "pasted", "edited", "unread", "another-turn", "still-queued"])

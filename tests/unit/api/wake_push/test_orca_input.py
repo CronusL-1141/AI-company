@@ -18,6 +18,7 @@ from aiteam.clock import utc_now
 from aiteam.types import HarnessId, WakeStage
 
 from ..identity.world import codex_thread
+from .test_long_turn_receipts import _NOW, _lifecycle, _linked_record, _write_record
 from .test_window_roster import _observe, _view, _writer
 
 
@@ -41,7 +42,7 @@ def test_pane_requires_the_process_to_report_its_complete_local_binding(pane, ke
 
 
 @pytest.fixture
-async def orca_window(wake, monkeypatch, pane):
+async def orca_surface(wake, monkeypatch, pane):
     from aiteam.api.wake_push import orca
 
     thread = codex_thread("b0ab")
@@ -55,7 +56,6 @@ async def orca_window(wake, monkeypatch, pane):
     queue = AsyncMock(return_value=codex.TransportResult(WakeStage.WRITTEN))
     monkeypatch.setattr(codex, "queue", queue)
     monkeypatch.setattr(orca, "_find", lambda: wake.tmp_path / "orca")
-    monkeypatch.setattr(orca, "_idle", lambda _: False)
     tab, leaf = binding.pane_key.split(":")
     terminal = dict(handle=binding.handle, incarnationId=str(uuid4()), tabId=tab, leafId=leaf,
                     worktreeId=binding.worktree, connected=True, writable=True, orphaned=False,
@@ -72,6 +72,32 @@ async def orca_window(wake, monkeypatch, pane):
     monkeypatch.setattr(orca, "_run", cli)
     return SimpleNamespace(recipient=recipient, view=view, views=views, queue=queue,
                            cli=cli, terminal=terminal, screen=screen, sent=sent)
+
+
+@pytest.fixture
+def orca_window(orca_surface, monkeypatch):
+    monkeypatch.setattr(codex.orca, "_idle", lambda _: False)
+    return orca_surface
+
+
+@pytest.mark.parametrize("state", ["idle", "running", "draft"])
+async def test_orca_with_linked_sessions_uses_the_observed_turn(orca_surface, tmp_path, monkeypatch, state):
+    writer, path = _linked_record(tmp_path, monkeypatch)
+    events = [_lifecycle("task_started", _NOW)]
+    if state == "idle":
+        events.append(_lifecycle("task_complete", _NOW))
+    if state == "draft":
+        orca_surface.screen["draft"] = "unsent text"
+    _write_record(path, writer.thread_id, *events)
+    result = await codex.orca.submit(orca_surface.view.orca_pane, writer, "x" * 214,
+                                     verify=AsyncMock(return_value=True))
+    commands = [call.args[0][2] for call in orca_surface.cli.await_args_list]
+    if state == "idle":
+        assert result is codex.orca.QueueFallback.IDLE and commands == []
+    elif state == "draft":
+        assert result is codex.orca.QueueFallback.DRAFT and commands == ["show", "read"]
+    else:
+        assert result.stage == WakeStage.WRITTEN and commands == ["show", "read", "send"]
 
 
 async def test_initial_send_shares_the_target_observation_with_the_receipt(wake, orca_window, monkeypatch):
