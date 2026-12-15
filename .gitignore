@@ -93,6 +93,8 @@ docs/*
 !docs/channel-single-name-design.md
 # OS 使用引导（常驻地图、统一使用技能、按宿主的情境提示、引导面机检）的规格来源
 !docs/os-guidance-design.md
+# MCP 工具面整改（核心与可选组、合并、参数返回报错规则、核心描述定稿）的设计来源
+!docs/tool-surface-redesign.md
 
 # Node (Dashboard)
 dashboard/node_modules/
