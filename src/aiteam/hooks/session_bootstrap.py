@@ -672,7 +672,7 @@ def _data_dir_conflict_notice(notice, resolution, session_info: dict, source: st
     params = {"used": str(resolution.path), "other": other.path,
               "detail": "; ".join(_describe(c) for c in (used, other) if c is not None and c.state == "database")}
     key = "data_dir_conflict:" + notice.sha8(f"{resolution.path}|{other.path}")
-    return notice.claim_local(
+    return notice.prepare_local(
         "data_dir_conflict", params, host="cc", session_id=str(session_info.get("session_id") or ""),
         cwd=str(session_info.get("cwd") or os.getcwd()), event=f"SessionStart:{source}",
         key=key, variant=variant, reliable=source == "startup",
@@ -690,19 +690,11 @@ def _data_dir_split_notice(notice, resolution, session_info: dict, source: str) 
     if os.path.realpath(api_dir) == os.path.realpath(str(resolution.path)):
         return None
     key = "data_dir_split:" + notice.sha8(f"{resolution.path}|{api_dir}")
-    return notice.claim_local(
+    return notice.prepare_local(
         "data_dir_split", {"hook": str(resolution.path), "api": api_dir}, host="cc",
         session_id=str(session_info.get("session_id") or ""), cwd=str(session_info.get("cwd") or os.getcwd()),
         event=f"SessionStart:{source}", key=key, reliable=source == "startup",
     )
-
-
-def _joined(first: tuple | None, user_text: str, model_text: str) -> tuple:
-    """Put one more local notice in front of a start's output (Claude Code shows several lines)."""
-    if not first or not first[0]:
-        return user_text, model_text
-    return ("\n".join(part for part in (first[0], user_text) if part),
-            "\n".join(part for part in (first[1], model_text) if part))
 
 
 def _orphan_notice(notice, session_info: dict, source: str, *, event: str = "SessionStart") -> tuple | None:
@@ -800,21 +792,20 @@ def main() -> None:
     if gated is not None:
         notice.emit("cc", "SessionStart", user_text=gated[0], model_text=gated[1])
         return
-    data_dir_line = _data_dir_conflict_notice(notice, resolution, session_info, source)
+    conflict = _data_dir_conflict_notice(notice, resolution, session_info, source)
 
     # On record before any request: what this start owes, should the host kill it.
     opening = notice.begin_start("cc", session_id, source)
     # Where is this session? Answering that is the reachability probe too.
     place, located = _locate(notice, os.getcwd().replace("\\", "/"))
     if isinstance(located, notice.ContractRefusal):
-        notice.emit_contract_refusal("cc", "SessionStart", session_info, opening, located, source=source)
-        return
-    if place is None:
+        pending, split = located, None
+    elif place is None:
         # API not reachable. Never point at a manually started uvicorn: it would
         # run next to the MCP auto-started instance (duplicate reapers and wake-ups).
         listening = source in ("clear", "compact") and _local_api_listening()
-        line, note = _joined(data_dir_line, *_api_down_notice(notice, session_info, source, slow_local=listening))
-        emitted = notice.emit("cc", "SessionStart", user_text=line, model_text=note)
+        line, note = _api_down_notice(notice, session_info, source, slow_local=listening)
+        emitted = notice.emit("cc", "SessionStart", user_text=line, model_text=note, local_notices=(conflict,))
         fetched = notice.Fetched(brief=located, listening=listening)
         plan = notice.decide("cc", source, opening, fetched)
         notice.finish("cc", session_id, notice.settle("cc", source, opening, fetched, plan,
@@ -822,17 +813,21 @@ def main() -> None:
         sys.stderr.write(f"[aiteam-bootstrap] AI Team OS API not reachable at {API_URL}\n")
         return
 
-    with ThreadPoolExecutor(max_workers=4) as pool:
-        memories = pool.submit(fetch_memories, notice, place)
-        digest = (pool.submit(fetch_counts, notice, place)
-                  if notice.head_owed(source, opening.record, place.project_id) else None)
-        ledger = pool.submit(_ledger, notice, session_info, source)
-        split = pool.submit(_data_dir_split_notice, notice, resolution, session_info, source)
-        memory_lines, memory_result = memories.result()
-        pending, ledger_reason = ledger.result()
-    if ledger_reason == notice.CONTRACT_REFUSED:
-        notice.emit_contract_refusal("cc", "SessionStart", session_info, opening, pending, source=source)
+    else:
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            memories = pool.submit(fetch_memories, notice, place)
+            digest = (pool.submit(fetch_counts, notice, place)
+                      if notice.head_owed(source, opening.record, place.project_id) else None)
+            ledger = pool.submit(_ledger, notice, session_info, source)
+            split_check = pool.submit(_data_dir_split_notice, notice, resolution, session_info, source)
+            pending, ledger_reason = ledger.result()
+            split = split_check.result()
+    local_notices = (conflict, split)
+    if isinstance(pending, notice.ContractRefusal):
+        notice.emit_contract_refusal("cc", "SessionStart", session_info, opening, pending,
+                                     source=source, local_notices=local_notices)
         return
+    memory_lines, memory_result = memories.result()
     fetched = notice.Fetched.of(ledger_reason, start_source=source, located=located, memories=memory_result,
                                 memory_lines=memory_lines, project=place.project_id)
     plan = notice.decide("cc", source, opening, fetched,
@@ -840,10 +835,8 @@ def main() -> None:
     context = brief_text(notice, place, plan.send, memory_lines,
                          digest.result() if digest is not None else None, source=source)
     user_text, model_text, delivery_ids = with_notices(context, pending)
-    for extra in (split.result(), data_dir_line):
-        user_text, model_text = _joined(extra, user_text, model_text)
     emitted = notice.emit("cc", "SessionStart", user_text=user_text, model_text=model_text,
-                          delivery_ids=delivery_ids)
+                          delivery_ids=delivery_ids, local_notices=local_notices)
     notice.finish("cc", session_id, notice.settle("cc", source, opening, fetched, plan,
                                                   delivered=emitted.delivered))
     sys.stderr.write(

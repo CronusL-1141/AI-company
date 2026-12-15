@@ -6,17 +6,24 @@ import json
 import os
 import subprocess
 import sys
+import threading
 import unicodedata
+from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 from testlib import serve_in_background
 
 from aiteam.api.contract import refusal
+from aiteam.clock import utc_now
 from aiteam.paths import API_CONTRACT, CONTRACT_HEADER, CONTRACT_NEEDS_HEADER, CONTRACT_REFUSED_STATUS
+from aiteam.services.notices import ledger
+from aiteam.storage.connection import close_db
+from aiteam.storage.repository import StorageRepository
 from aiteam.types import ContractWindow, PendingRequest, PendingResponse, RuntimeSource
 
-from ._notice_fakes import PLUGIN_HOOKS, ROOT, FakeApi, data_dir, hook_env, output
+from ._notice_fakes import PLUGIN_HOOKS, ROOT, FakeApi, data_dir, hook_env, local_records, output
+from .test_data_dir_notices import CONFLICT, _db, _start
 
 PENDING = "/api/notices/pending"
 RESOLVE = "/api/context/resolve"
@@ -40,11 +47,16 @@ def listener():
         def log_message(self, *args):
             pass
 
+        def do_GET(self):  # noqa: N802 - health is available to all contract generations
+            self._reply(*replies.get(self.path, (404, {"detail": "Not Found"})))
+
         def do_POST(self):  # noqa: N802 - BaseHTTPRequestHandler dispatch
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             requests.append(self.path)
             if self.path == PENDING:
                 PendingRequest.model_validate(body)
+            if self.path == RESOLVE and service.get("barrier"):
+                service["barrier"].wait(timeout=10)
             window = service["window"]
             rejected = None
             if window is not None and service["only"] in ("", self.path):
@@ -56,6 +68,9 @@ def listener():
                 status, document = CONTRACT_REFUSED_STATUS, rejected.model_dump(mode="json")
             else:
                 status, document = replies.get(self.path, (404, {"detail": "Not Found"}))
+            self._reply(status, document)
+
+        def _reply(self, status, document):
             data = json.dumps(document).encode()
             self.send_response(status)
             self.send_header("Content-Type", "application/json")
@@ -203,6 +218,130 @@ def test_an_alias_to_the_same_codex_home_does_not_repeat_a_refusal(tmp_path, lis
     service["window"] = ContractWindow(current=API_CONTRACT + 1, oldest_client=API_CONTRACT + 1)
     _assert_repair(_run_hook("codex", "SessionStart", tmp_path, url, codex_home=alias), "更新", "本会话")
     assert "systemMessage" not in _run_hook("codex", "UserPromptSubmit", tmp_path, url, codex_home=home)
+
+
+def _conflicting_installations(home):
+    _db(home / ".aiteam/aiteam.db", 9)
+    _db(home / ".claude/data/ai-team-os/aiteam.db", 8)
+
+
+@pytest.mark.parametrize("endpoint", [RESOLVE, PENDING], ids=["resolve", "pending"])
+async def test_cc_start_delivers_local_warnings_with_a_refusal_and_records_only_those_shown(
+    tmp_path, listener, endpoint,
+):
+    # Given a conflict and a service that can also report a different data directory.
+    url, service, requests, replies = listener
+    home = tmp_path / "home"
+    env = hook_env(home, url)
+    _conflicting_installations(home)
+    service.update(window=ContractWindow(current=API_CONTRACT + 1, oldest_client=API_CONTRACT + 1), only=endpoint)
+    replies[RESOLVE] = (200, {"project_id": "", "project_name": ""})
+    replies["/api/health"] = (200, {"status": "ok", "data_dir": str(tmp_path / "service")})
+
+    # When resolution or the notice request refuses the installed client, one document carries all due lines.
+    document = _start(home, env)
+    assert requests.count(endpoint) == 1
+    text = document["systemMessage"]
+    context = document["hookSpecificOutput"]["additionalContext"]
+    assert "接口不兼容" in text and "接口不兼容" in context
+    assert CONFLICT in text and "user_version 9" in context and "user_version 8" in context
+    expected = {"data_dir_conflict"}
+    if endpoint == PENDING:
+        assert "不是同一个数据目录" in text and str(tmp_path / "service") in context
+        expected.add("data_dir_split")
+    assert len(text.splitlines()) == len(expected) + 1
+    assert "systemMessage" not in _start(home, env)
+
+    # Then recovery imports one receipt per written warning, still confirmed after the database reopens.
+    records = local_records(home)
+    shown = [row for row in records if row.get("displayed")]
+    assert len(shown) == len(expected) and {row["catalog_id"] for row in shown} == expected
+    db = f"sqlite+aiosqlite:///{tmp_path / 'receipts.db'}"
+    repo = StorageRepository(db)
+    await repo.init_db()
+    try:
+        await ledger.import_local_records(repo, "cc", records, utc_now())
+    finally:
+        await close_db()
+    try:
+        rows = await StorageRepository(db).list_notice_deliveries(host="cc", session_id="s1")
+        assert {row.key for row in rows} == {record["key"] for record in shown}
+        assert len(rows) == len(shown) and all(row.emitted_at and row.confirmed_at for row in rows)
+    finally:
+        await close_db()
+
+
+def test_repeated_refusal_does_not_hide_a_new_local_warning(tmp_path, listener):
+    # Given a refusal has already reached this session, a later start discovers a second database.
+    url, service, _, _ = listener
+    home = tmp_path / "home"
+    env = hook_env(home, url)
+    service["window"] = ContractWindow(current=API_CONTRACT + 1, oldest_client=API_CONTRACT + 1)
+    assert "接口不兼容" in _start(home, env)["systemMessage"]
+    _conflicting_installations(home)
+    # Only the refusal has been seen. The new warning still reaches the user and the model.
+    again = _start(home, env)
+    assert CONFLICT in again["systemMessage"] and "接口不兼容" not in again["systemMessage"]
+    assert "user_version 9" in again["hookSpecificOutput"]["additionalContext"]
+    assert "systemMessage" not in _start(home, env)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="process-shared directory lock uses flock")
+def test_concurrent_starts_emit_each_warning_once_for_one_session(tmp_path, listener):
+    # Both hooks see the same conflict before either receives the rejection.
+    url, service, requests, _ = listener
+    home = tmp_path / "home"
+    env = hook_env(home, url)
+    _conflicting_installations(home)
+    service.update(window=ContractWindow(current=API_CONTRACT + 1, oldest_client=API_CONTRACT + 1),
+                   barrier=threading.Barrier(2))
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        outputs = list(pool.map(lambda _: _start(home, env), range(2)))
+    assert requests.count(RESOLVE) == 2
+    messages = [doc["systemMessage"] for doc in outputs if doc.get("systemMessage")]
+    assert len(messages) == 1 and CONFLICT in messages[0] and "接口不兼容" in messages[0]
+    assert len(local_records(home)) == 1
+
+
+@pytest.mark.parametrize("interrupt", ["exit", "flush", "short"])
+def test_unwritten_start_is_retried_without_any_false_receipt(tmp_path, listener, interrupt):
+    # Given a process that cannot finish its only stdout write.
+    url, service, _, _ = listener
+    home = tmp_path / "home"
+    env = hook_env(home, url)
+    _conflicting_installations(home)
+    service["window"] = ContractWindow(current=API_CONTRACT + 1, oldest_client=API_CONTRACT + 1)
+    broken_output = """
+import os, runpy, sys
+class Output:
+    def reconfigure(self, **kwargs): pass
+    def write(self, data):
+        if sys.argv[-1] == 'exit':
+            os._exit(73)
+        return 0 if sys.argv[-1] == 'short' else len(data)
+    def flush(self):
+        if sys.argv[-1] == 'flush':
+            raise OSError('output unavailable')
+original = sys.stdout
+sys.stdout = Output()
+try:
+    runpy.run_path(sys.argv[1], run_name='__main__')
+finally:
+    sys.stdout = original
+"""
+    start = PLUGIN_HOOKS / "session_bootstrap.py"
+    failed = subprocess.run([sys.executable, "-c", broken_output, str(start), interrupt],
+                            input=json.dumps({"session_id": "s1", "cwd": str(home), "source": "startup"}),
+                            text=True, capture_output=True, cwd=home, env=env, timeout=15)
+    assert failed.returncode == (73 if interrupt == "exit" else 0), failed.stderr
+    if interrupt != "exit":
+        assert "emit failed" in failed.stderr
+    # Neither the local warning nor the refusal was delivered. The same session still needs both.
+    assert not failed.stdout and not local_records(home)
+    again = _start(home, env)
+    assert CONFLICT in again["systemMessage"] and "接口不兼容" in again["systemMessage"]
+    assert len(local_records(home)) == 1
+    assert "systemMessage" not in _start(home, env)
 
 
 def test_cc_start_shows_a_refusal_when_the_pending_request_itself_is_refused(tmp_path, listener):

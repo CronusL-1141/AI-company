@@ -1226,10 +1226,12 @@ class Emitted(int):
     "failed" (the document could not be written)."""
 
     state: str
+    user_lines: tuple[str, ...]
 
-    def __new__(cls, chars: int, state: str) -> Emitted:
+    def __new__(cls, chars: int, state: str, user_lines: tuple[str, ...] = ()) -> Emitted:
         value = super().__new__(cls, chars)
         value.state = state
+        value.user_lines = user_lines
         return value
 
     @property
@@ -1239,7 +1241,8 @@ class Emitted(int):
 
 
 def emit(host: str, event: str, *, user_text: str = "", model_text: str = "",
-         extra: dict | None = None, delivery_ids: list | tuple | None = None) -> Emitted:
+         extra: dict | None = None, delivery_ids: list | tuple | None = None,
+         local_notices: tuple[LocalNotice | None, ...] = ()) -> Emitted:
     """Write this hook's one stdout JSON document. Nothing at all when there is nothing to say.
 
     Invalid user lines are dropped (with a stderr diagnostic), never raised. When
@@ -1249,9 +1252,11 @@ def emit(host: str, event: str, *, user_text: str = "", model_text: str = "",
     """
     global _WROTE_DOCUMENT
     try:
+        # A parallel startup may have displayed this line while this one was fetching.
+        local = [item for item in local_notices if item is not None and not item.seen(host)]
         kept = []
         dropped = 0
-        for line in (user_text or "").split("\n"):
+        for line in [*(item.line for item in local), *(user_text or "").split("\n")]:
             if not line:
                 continue
             if host == "codex":
@@ -1296,6 +1301,8 @@ def emit(host: str, event: str, *, user_text: str = "", model_text: str = "",
             if kept:
                 if "systemMessage" in allowed:
                     doc["systemMessage"] = "\n".join(kept)
+                    notes = [item.note for item in local if item.line in kept]
+                    model_text = "\n".join(filter(None, [*notes, model_text]))
                 else:
                     _diag(f"{event} shows no user lines; dropped {len(kept)}")
             if model_text:
@@ -1336,16 +1343,21 @@ def emit(host: str, event: str, *, user_text: str = "", model_text: str = "",
             sys.stdout.reconfigure(encoding="utf-8")  # type: ignore[union-attr]
         except Exception:
             pass
-        sys.stdout.write(data)
+        if sys.stdout.write(data) != len(data):
+            raise OSError("incomplete hook output")
         sys.stdout.flush()
         _WROTE_DOCUMENT = True
+        written = tuple(doc.get("systemMessage", "").splitlines())
+        for item in local:
+            if item.line in written:
+                item.record(host, displayed=True)
         delivered = bool(kept) and not dropped
         if host == "codex" and delivery_ids and len(delivery_ids) > 1:
             delivered = False
             _diag("codex multiple delivery ids are ambiguous; not recorded as emitted")
         if delivery_ids and delivered:
             record_local(host, "emitted", delivery_ids=[str(i) for i in delivery_ids][:50], event=event)
-        return Emitted(len(data), "written")
+        return Emitted(len(data), "written", written)
     except Exception as exc:  # a notice must never break its hook
         _diag(f"emit failed: {exc}")
         return Emitted(0, "failed")
@@ -1489,26 +1501,55 @@ def _local_params(catalog_id: str, params: dict) -> dict:
     }
 
 
-def claim_local(catalog_id: str, params: dict, *, host: str, session_id: str, cwd: str,
-                event: str, key: str, variant: str = "", events=None,
-                immediate: bool = False, reliable: bool = True) -> tuple[str, str] | None:
-    """Render a local entry once per session and record it; None means stay silent."""
+class LocalNotice(NamedTuple):
+    """A rendered line and its receipt, still pending until the user line is written."""
+
+    line: str
+    note: str
+    fields: dict
+
+    def seen(self, host: str) -> bool:
+        return seen_local(host, self.fields["session_id"], self.fields["key"])
+
+    def record(self, host: str, *, displayed: bool) -> None:
+        record_local(host, "local_notice", displayed=displayed, **self.fields)
+
+
+def prepare_local(catalog_id: str, params: dict, *, host: str, session_id: str, cwd: str,
+                  event: str, key: str, variant: str = "", reliable: bool = True) -> LocalNotice | None:
+    """Render without claiming. The output that chooses the line handles deduplication."""
     try:
-        if seen_local(host, session_id, key, events=events):
-            return None
         clean = _local_params(catalog_id, params)
-        displayed = not (immediate and _immediate_shown(host, session_id) >= _IMMEDIATE_SESSION_CAP)
         language = resolve_language_local(host, cwd)
         entrypoint = os.environ.get("CLAUDE_CODE_ENTRYPOINT", "") if host == "cc" else ""
         line, note = render_local(catalog_id, clean, host=host, language=language, variant=variant,
                                   entrypoint=entrypoint, reliable=reliable)
-        record_local(host, "local_notice", catalog_id=catalog_id, key=key, variant=variant,
-                     params=clean, session_id=session_id, event=event, displayed=displayed,
-                     language=language)
-        return (line, note) if displayed else None
+        return LocalNotice(line, note, {
+            "catalog_id": catalog_id, "key": key, "variant": variant, "params": clean,
+            "session_id": session_id, "event": event, "language": language,
+        })
     except Exception as exc:
         _diag(f"local notice {catalog_id} not rendered: {exc}")
         return None
+
+
+def claim_local(catalog_id: str, params: dict, *, host: str, session_id: str, cwd: str,
+                event: str, key: str, variant: str = "", events=None,
+                immediate: bool = False, reliable: bool = True) -> tuple[str, str] | None:
+    """Claim a local entry immediately, including the existing cap for immediate actions."""
+    try:
+        if seen_local(host, session_id, key, events=events):
+            return None
+        displayed = not immediate or _immediate_shown(host, session_id) < _IMMEDIATE_SESSION_CAP
+    except Exception as exc:
+        _diag(f"local notice {catalog_id} not claimed: {exc}")
+        return None
+    item = prepare_local(catalog_id, params, host=host, session_id=session_id, cwd=cwd, event=event,
+                         key=key, variant=variant, reliable=reliable)
+    if item is None:
+        return None
+    item.record(host, displayed=displayed)
+    return (item.line, item.note) if displayed else None
 
 
 def clear_local(host: str, key: str) -> None:
@@ -2479,7 +2520,8 @@ def _contract_installation(host: str) -> str:
 
 
 def emit_contract_refusal(host: str, event: str, payload: dict, opening: Opening, refusal: ContractRefusal,
-                          *, source: str = "", model_text: str = "") -> Emitted:
+                          *, source: str = "", model_text: str = "",
+                          local_notices: tuple[LocalNotice | None, ...] = ()) -> Emitted:
     """Show an actionable refusal once per session and keep the skipped notices owed."""
     _api_up(host)
     session_id = str(payload.get("session_id") or "")
@@ -2488,16 +2530,19 @@ def emit_contract_refusal(host: str, event: str, payload: dict, opening: Opening
     reliable = event != "SessionStart" or source == "startup"
     installation, key = _contract_installation(host), sha8(repr(refusal))
     line = note = ""
-    claimed = reliable and _write_record(host, session_id, lambda record: (
-        None if record.refused(installation, key) else _usable(record, time.time()).with_refusal(installation, key)
-    ))
-    if claimed or not _read_record(host, session_id).refused(installation, key):
-        line, note = _render_contract_refusal(refusal, language, reliable)
-    emitted = emit(host, event, user_text=line, model_text="\n".join(part for part in (model_text, note) if part))
-    if claimed and not emitted.delivered:
-        _write_record(host, session_id, lambda record: (
-            record.with_refusal(installation, None) if record.refused(installation, key) else None
-        ))
+    # Serialize competing refusal outputs without a persistent claim before stdout.
+    # The brief writer uses its own subfolder lock. No request runs under either lock.
+    with contextlib.ExitStack() as locks:
+        try:
+            locks.enter_context(_folder_locked(os_data_dir()))
+        except OSError as exc:
+            _diag(f"cannot serialize refusal output: {exc}")
+        if not _read_record(host, session_id).refused(installation, key):
+            line, note = _render_contract_refusal(refusal, language, reliable)
+        emitted = emit(host, event, user_text=line, model_text="\n".join(filter(None, (model_text, note))),
+                       local_notices=local_notices)
+        if reliable and line in emitted.user_lines:
+            _write_record(host, session_id, lambda record: _usable(record, time.time()).with_refusal(installation, key))
     fetched = Fetched(ledger=CONTRACT_REFUSED)
     finish(host, session_id, settle(host, source or PROMPT, opening, fetched, Plan("", False, ()),
                                     delivered=emitted.delivered))

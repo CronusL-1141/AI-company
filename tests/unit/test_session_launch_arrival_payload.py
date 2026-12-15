@@ -1,7 +1,5 @@
 """Codex's adapter sends the launch marker as bounded hook metadata."""
 
-import pytest
-
 from plugin.harness.codex.hooks.codex_observation import enrich_payload, preserve_identity
 from plugin.harness.codex.hooks.hook_core import ESSENTIAL_FIELDS, MAX_PAYLOAD_BYTES
 
@@ -40,16 +38,19 @@ def test_codex_prompt_adds_metadata_to_the_notice_post_without_the_prompt(monkey
     import sys
     from contextlib import closing
     from pathlib import Path
-    from types import SimpleNamespace
+    from unittest.mock import Mock
 
     from testlib import host_stdin
 
     from aiteam.types import PendingRequest, PendingResponse
-    from plugin.harness.codex.hooks import channel_unread_codex, user_notice
+    from plugin.harness.codex.hooks import channel_unread_codex, hook_core, user_notice
 
     home = tmp_path / "codex-home"
     home.mkdir()
     monkeypatch.setenv("CODEX_HOME", str(home))
+    monkeypatch.delenv("CODEX_SQLITE_HOME", raising=False)
+    monkeypatch.setenv("AITEAM_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("AITEAM_API_URL", "http://127.0.0.1:9")
     monkeypatch.setenv("AITEAM_LAUNCH_ID", MARKER)
     monkeypatch.syspath_prepend(str(Path(channel_unread_codex.__file__).parent))
     with closing(sqlite3.connect(home / "state_5.sqlite")) as db:
@@ -61,19 +62,14 @@ def test_codex_prompt_adds_metadata_to_the_notice_post_without_the_prompt(monkey
     captured = []
 
     def open_api(request, timeout):
-        assert request.selector == "/api/notices/pending" and request.get_method() == "POST"
-        assert 0 < timeout <= 1
-        captured.append(PendingRequest.model_validate_json(request.data))
-        assert b"private prompt" not in request.data
+        captured.append((request, timeout, PendingRequest.model_validate_json(request.data)))
         return io.BytesIO(PendingResponse().model_dump_json().encode())
 
-    monkeypatch.setattr(user_notice, "api_url", lambda: "http://test.invalid")
+    # Use the installed hook's real path and loopback decisions.
+    monkeypatch.setattr(user_notice, "_core", lambda: hook_core)
     monkeypatch.setattr(user_notice, "open_api", open_api)
-    monkeypatch.setattr(channel_unread_codex, "_legacy_collect",
-                        lambda *_: pytest.fail("unexpected legacy network path"))
-    monkeypatch.setattr(user_notice, "_core", lambda: SimpleNamespace(
-        codex_home=lambda **_: home, os_data_dir=lambda: tmp_path, migration_lock=lambda: None,
-    ))
+    legacy = Mock(return_value="")
+    monkeypatch.setattr(channel_unread_codex, "_legacy_collect", legacy)
     monkeypatch.setattr(user_notice, "owes_brief", lambda *_, **__: False)
     monkeypatch.setattr(channel_unread_codex, "_user_notice", lambda: user_notice)
     monkeypatch.setattr(channel_unread_codex, "_new_audit", channel_unread_codex._NoAudit)
@@ -82,7 +78,15 @@ def test_codex_prompt_adds_metadata_to_the_notice_post_without_the_prompt(monkey
     monkeypatch.setattr(sys, "stdin", host_stdin(json.dumps(payload)))
     monkeypatch.setattr(sys, "argv", ["channel_unread_codex.py", "leader-codex"])
     channel_unread_codex.main()
+    # The worker catches request failures. Keep assertions in the test thread.
+    legacy.assert_not_called()
     assert len(captured) == 1
-    observed = captured[0].codex_launch
+    request, timeout, body = captured[0]
+    assert request.selector == "/api/notices/pending" and request.get_method() == "POST"
+    assert 0 < timeout <= 1
+    assert b"private prompt" not in request.data
+    assert body.facts.codex_home_dir == str(home)
+    observed = body.codex_launch
+    assert observed["codex_home_dir"] == str(home)
     assert observed["launch_id"] == MARKER and observed["codex_observation"]["root_session_id"] == THREAD
     assert "private prompt" not in json.dumps(observed)

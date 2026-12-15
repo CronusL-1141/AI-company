@@ -175,6 +175,28 @@ def test_delivery_ids_recorded_only_when_every_line_was_written(un, capsys):
     assert [r["delivery_ids"] for r in records] == [["d-1", "d-2"]], "a dropped line is not a delivery"
 
 
+def test_local_receipts_follow_each_written_user_line(un, capsys, tmp_path):
+    # One invalid user line must not borrow another line's successful write.
+    def prepare(kind):
+        return un.prepare_local(kind, {}, host="cc", session_id="s1", cwd=str(tmp_path),
+                                event="SessionStart:startup", key=kind)
+
+    conflict = prepare("data_dir_conflict")
+    split = prepare("data_dir_split")
+    bad = conflict._replace(line="missing prefix", note="must not say this was shown")
+    un.emit("cc", "SessionStart", local_notices=(bad, split))
+    doc = _doc(capsys)
+    assert doc["systemMessage"] == split.line
+    assert bad.note not in doc["hookSpecificOutput"]["additionalContext"]
+    assert [r["key"] for r in un._tail_records("cc")] == ["data_dir_split"]
+
+    # On the next start the corrected line alone is still due.
+    un._WROTE_DOCUMENT = False
+    un.emit("cc", "SessionStart", local_notices=(conflict, split))
+    assert _doc(capsys)["systemMessage"] == conflict.line
+    assert [r["key"] for r in un._tail_records("cc")] == ["data_dir_split", "data_dir_conflict"]
+
+
 def test_emit_never_raises(un, capsys, monkeypatch):
     class Broken:
         def write(self, _):
