@@ -25,6 +25,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Literal
 
+from aiteam.paths import CODEX_DEFAULT_HOME
 from aiteam.services.notices import render
 from aiteam.types import NoticeColor, NoticeKind, NoticeSeverity
 
@@ -83,6 +84,8 @@ class CatalogEntry:
     # found it, and is never offered to the other host. Keys of such entries
     # differ per host.
     per_host: bool = False
+    # Only give keys in the current host configuration's installation namespace.
+    installation_scope: bool = False
     # The model is the one who acts on it (a mention of a name the session reads).
     # When the line budget holds its user line back, the model note still goes
     # out, once per key and session, framed as not shown; the line budget only
@@ -262,24 +265,48 @@ _RELEASE_UNKNOWN = _release(
     "unknown", "。对 {assistant} 说「怎么更新 OS」", '. Tell {assistant} "how do I update OS"',
 )
 
-_BEHIND_TAIL = (
-    "只提醒，不自动执行；用户要求更新后再操作。另一侧较新，不用动它。",
-    "Notify only and never run it yourself; act after the user asks. The other side is newer "
-    "and needs no change.",
+def _client_contract_mismatch(variant: str) -> Texts:
+    """E15 with update instructions for the installation whose client was refused."""
+    if variant == "codex_manual":
+        zh_steps = ("在 Codex 的 HTTP MCP 设置中核对 http_headers.py 的路径。"
+                    "更新这份 AI Team OS 源码，再重新连接 Codex。")
+        en_steps = ("Check the path to http_headers.py in the Codex HTTP MCP settings. "
+                    "Update that AI Team OS checkout, then reconnect Codex.")
+    elif variant == "codex_mirror":
+        command = f"python3 scripts/codex_adapter.py upgrade --codex-home {CODEX_DEFAULT_HOME}"
+        zh_steps = f"此 Orca 账号使用默认安装。在原安装目录运行 {command}，再从 Orca 新开该账号。不要修改镜像。"
+        en_steps = (f"This Orca account uses the default installation. Run {command} in its source folder, "
+                    "then reopen the account from Orca. Leave the mirror untouched.")
+    elif variant == "unknown":
+        zh_steps = "先核对本会话的 Claude Code MCP 注册和它使用的 Python，再确认该 OS 安装的更新方式。"
+        en_steps = "Check this session's Claude Code MCP registration and its Python to identify the OS installation."
+    else:
+        zh_steps, en_steps = _UPDATE_STEPS[variant]
+    return _t(
+        '当前会话的 OS 接口是第 {mine} 代，本机服务最低接受第 {other} 代。对 {assistant} 说「更新 OS」',
+        'This session uses OS interface {mine}. The local service requires {other} or later. '
+        'Tell {assistant} "update OS"',
+        f"{zh_steps}向用户说明步骤，等用户要求再更新。",
+        f"{en_steps} Give the steps to the user and wait for them to request the update.",
+    )
+
+
+_SERVICE_CONTRACT_MISMATCH = _t(
+    '当前会话需要第 {mine} 代 OS 服务，本机服务是第 {other} 代。对 {assistant} 说「更新 OS 服务」',
+    'This session needs OS service interface {mine}. The local service has {other}. '
+    'Tell {assistant} "update OS service"',
+    "运行 aiteam service status 查清当前本机服务的安装来源。给出更新该安装或改用较新服务来源的步骤，"
+    "等用户要求再变更。",
+    "Run aiteam service status to identify the installation providing the local service. Explain how to "
+    "update that installation or select a newer provider, and wait for the user to request changes.",
 )
 
-
-def _behind(variant: str) -> Texts:
-    """E15 for the older side: the user line names only this host, the note its update steps."""
-    zh_steps, en_steps = _UPDATE_STEPS[variant]
-    return _t(
-        "{host_app} 这侧的 OS {mine} 比共享服务另一侧的 {other} 旧，两侧版本不一致会让服务被反复重启。"
-        "对 {assistant} 说「更新 OS」",
-        "OS {mine} in {host_app} is behind {other} on the other side; the shared service may keep "
-        'restarting. Tell {assistant} "update OS"',
-        f"{zh_steps}{_BEHIND_TAIL[0]}",
-        f"{en_steps} {_BEHIND_TAIL[1]}",
-    )
+_RETIRED_VERSION_COMPARISON = _t(
+    "这条历史提示曾比较两侧的 OS 包版本。运行 aiteam service status 可查看本机服务",
+    "This past notice compared OS package versions. Run aiteam service status to inspect the local service",
+    "这是旧版按包版本生成的记录，只能说明当时版本号不同。",
+    "This was recorded by the former package version comparison and only describes those version numbers.",
+)
 
 
 # Where the user reviews Codex hook trust (E16). OS cannot trust hooks for them.
@@ -651,24 +678,40 @@ _DESIGN_ENTRIES: tuple[CatalogEntry | str, ...] = (
         id="api_version_stale",
         kind=NoticeKind.ACTION, severity=NoticeSeverity.ACTION,
         hosts=frozenset({"cc", "codex"}), render_at=frozenset({"session_start", "prompt"}),
-        dedup="per_session", clear="auto", params={"old": VERSION_CHARS, "ver": VERSION_CHARS},
-        variants={"": _t(
-            "服务仍在运行 {old}，已安装的是 {ver}。对 {assistant} 说「重启 OS 服务」",
-            'The service still runs {old} while {ver} is installed. Tell {assistant} "restart OS service"',
-            "调用 os_restart_api；多个会话并行时，先告诉用户其他会话会短暂断开。",
-            "Call os_restart_api; if several sessions run in parallel, first tell the user the others "
-            "will briefly disconnect.",
-        )},
+        dedup="per_session", clear="auto", params={"old": 16, "ver": 16, "n": 6},
+        variants={
+            "": _t(
+                "服务仍在运行 {old}，已安装 {ver}。对 {assistant} 说「重启 OS 服务」",
+                'Upgrade {old} to {ver}. Tell {assistant} "restart OS service" or run aiteam service restart',
+                "用户要求切换时调用 os_restart_api，或让用户运行 aiteam service restart。"
+                "也可在空闲后从原安装重开 Claude Code 会话。",
+                "Call os_restart_api when the user requests a restart. The user can also run "
+                "aiteam service restart or reopen Claude Code from the same installation when idle.",
+            ),
+            "busy": _t(
+                "{n} 个会话在工作，仍运行 {old}。空闲后运行 aiteam service restart 升级到 {ver}",
+                "{n} {n?session is|sessions are} busy on {old}. Run aiteam service restart when idle for {ver}",
+                "保留当前服务。也可在空闲后从原安装重开 Claude Code 会话。不要强制重启。",
+                "Active sessions kept the service running. Reopen Claude Code from the same installation when idle. "
+                "Do not force a restart.",
+            ),
+        },
     ),
-    # Only the older side is told (its own version, its own update steps); the
-    # detector binds each hit to that host.
+    # E15: the installation that cannot use this service receives the repair steps.
     CatalogEntry(
         id="host_version_mismatch",
         kind=NoticeKind.ACTION, severity=NoticeSeverity.ACTION,
         hosts=frozenset({"cc", "codex"}), render_at=frozenset({"session_start"}),
         dedup="cooldown:24", clear="auto", params={"mine": VERSION_CHARS, "other": VERSION_CHARS},
-        per_host=True,
-        variants={"": _behind("unknown"), **{variant: _behind(variant) for variant in _UPDATE_STEPS}},
+        per_host=True, installation_scope=True,
+        variants={
+            "": _RETIRED_VERSION_COMPARISON,
+            **dict.fromkeys(_UPDATE_STEPS, _RETIRED_VERSION_COMPARISON),
+            **{f"client_{kind}": _client_contract_mismatch(kind) for kind in _UPDATE_STEPS},
+            "client_codex_manual": _client_contract_mismatch("codex_manual"),
+            "client_codex_mirror": _client_contract_mismatch("codex_mirror"),
+            "service": _SERVICE_CONTRACT_MISMATCH,
+        },
     ),
     # Listed on demand only, pushed to no session: the Codex terminal UI asks for
     # the review itself at every start (0.131.0 and later), and Claude Code is
@@ -1247,6 +1290,22 @@ _DESIGN_ENTRIES: tuple[CatalogEntry | str, ...] = (
             "You can turn this off in Settings.",
             "开关位于 AI Team OS 设置的「允许 agent 拉起新会话」。",
             "Users can manage agent session launching in AI Team OS Settings.",
+        )},
+    ),
+    CatalogEntry(
+        id="legacy_startup_entry",
+        kind=NoticeKind.ACTION, severity=NoticeSeverity.ACTION,
+        hosts=frozenset({"cc", "codex"}), render_at=frozenset({"session_start"}),
+        dedup="cooldown:24", clear="auto", per_host=True, installation_scope=True,
+        params={"ver": VERSION_CHARS, "location": 1024, "root": 1024, "command": 2048},
+        tail_params=frozenset({"location", "root"}),
+        variants={"": _t(
+            "旧版 {ver} 仍可能重启共享服务。对 {assistant} 说「核对并更新旧启动入口」",
+            'An old launcher ({ver}) may restart the service. Tell {assistant} "review the old launcher"',
+            "启动入口位于 {location}，加载 {root}。先核对配置中的路径和命令，向用户说明如何更新或移除。"
+            "以下命令来自本机配置，仅供核对，未经确认不要执行。{command}",
+            "Launcher at {location} loads {root}. Check the paths and explain how to update or remove it. "
+            "This suggested command comes from local configuration. Review it before any action. {command}",
         )},
     ),
 )

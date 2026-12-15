@@ -131,8 +131,8 @@ After restarting Claude Code:
 
 1. Run `/mcp` in Claude Code - `ai-team-os` should appear as connected. The full toolset contains **127 MCP tools**. <!-- install:mcp-tool-count -->
    This total applies when `AITEAM_TOOLSETS` is unset or `all` and `AITEAM_READONLY` is disabled. The `default` profile, selected groups, or read-only mode may expose fewer tools; verify the count against your configuration.
-2. Run the `os_health_check` MCP tool — expected response: `{"status": "ok"}`
-3. Check the API: `curl http://127.0.0.1:8000/api/health`, expected: `{"status": "ok"}`
+2. Run the `os_health_check` MCP tool and check that it reports `status: healthy`.
+3. Run `aiteam service status` to check the API's address, running version and startup source. A request to `/api/health` at that address should report `"status": "ok"`.
 
 If tools are not showing up, check the **Global MCP registration** in Claude Code's global config `.claude.json` (CC reads global MCP servers from here, **not** `settings.json`):
 - Its location: inside `CLAUDE_CONFIG_DIR` when that is set, else `~/.claude.json` (`%USERPROFILE%\.claude.json` on Windows); `aiteam paths` prints it as `claude.global_config`
@@ -157,10 +157,14 @@ claude plugin marketplace update ai-team-os
 claude plugin update ai-team-os@ai-team-os
 # Restart Claude Code; the first start upgrades dependencies and may ask for one more restart
 
-# Track B (from source):
-git pull
+# Track B (from the checkout you installed)
 python3 install.py --update
+# Restart Claude Code to load the updated hooks and MCP configuration.
 ```
+
+The source updater reloads a verified older on-demand service from that same installation only when no sessions are working. It checks the running version at the original address afterward. Busy sessions keep using the existing process. If the service is still on the old version after work finishes, open a new Claude Code session to retry, or run `aiteam service restart`. This command also works when the local API cannot answer MCP. Resume a paused on-demand service with `aiteam service start`. If a loaded macOS sync center uses the old command, the updater asks you to migrate it on the center with `python3 scripts/install_center_launchd.py --apply`.
+
+Different installations can share the same API when their interfaces are compatible. If a notice identifies a legacy launcher, update that installation using the command it shows or remove the unused installation. See [Shared API and updates](README.md#shared-api-and-updates).
 
 ## Uninstalling
 

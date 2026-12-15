@@ -9,7 +9,7 @@
 |---|---|
 | Python | 要求 `>=3.11`（`pyproject.toml`），Mac 装 3.11+ 即可 |
 | Plugin hooks | 全用 `${CLAUDE_PLUGIN_ROOT}` + `python`，完全可移植 |
-| API 自启动 `_autostart.py` | 已分别处理 win32 / unix（端口探测用 netstat/taskkill ↔ fuser/lsof/kill） |
+| 本机 API 启动 | Claude Code 经 `src/aiteam/runtime/` 复用服务或按需启动，Windows 与 POSIX 使用各自的文件锁实现。Codex 按需适配器要求 POSIX |
 | `.mcp.json` 生成 | `install.py` 用 `sys.executable` 写入，Mac 上自动写 Mac 的 python 路径 |
 
 ## 不随 git 走、必须手动处理的三样

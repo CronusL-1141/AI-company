@@ -18,7 +18,7 @@ from aiteam.database_path import AmbiguousDatabasePathError, default_db_path, re
 from aiteam.database_path import same_database as same_database
 from aiteam.paths import API_HOST, MIGRATION_LOCK, api_port_file, migration_lock, os_data_dir, resolve_data_dir
 from aiteam.storage import local_service
-from aiteam.types import RuntimeManager, RuntimeStatus
+from aiteam.types import RuntimeManager, RuntimeProvider, RuntimeStatus
 
 
 class RuntimeConflict(RuntimeError):  # noqa: N818 - public conflict type used by foreground clients
@@ -189,6 +189,42 @@ def snapshot(db: Path) -> dict | None:
         raise _record_error(db, exc) from exc
 
 
+def defer_legacy_upgrade(db: Path, live: RuntimeStatus) -> None:
+    """Retain only the verified old process's origin when pip has replaced its editable marker.
+
+    This is evidence for one process lifetime, never an address, selection or readiness claim.
+    """
+    if not (live.ok and live.detail.get("legacy") and live.pid and live.created_at and live.provider
+            and live.manager == "on_demand" and not live.paused):
+        raise RuntimeConflict("ownership_unknown", "缺少原安装的进程身份，无法保留升级记录。")
+    proof = live.model_dump(include={"pid", "created_at", "url", "provider"})
+
+    def change(entry: dict | None) -> dict:
+        if entry is not None:
+            current = _status(db, entry)
+            if current.paused or current.provider or current.manager in ("center", "resident"):
+                raise RuntimeConflict("ownership_unknown", "启动来源已变化，未保留升级记录。")
+        return {**(entry or {}), "deferred_upgrade": proof}
+
+    try:
+        local_service.update_service_record(db, change)
+    except (ValueError, local_service.ServiceRecordUnreadable) as exc:
+        raise _record_error(db, exc) from exc
+
+
+def deferred_provider(db: Path, pid: int, started: float, url: str) -> RuntimeProvider | None:
+    """A new listener at the same address must prove its own origin independently."""
+    proof = (snapshot(db) or {}).get("deferred_upgrade")
+    if not isinstance(proof, dict):
+        return None
+    if (proof.get("pid"), proof.get("created_at"), proof.get("url")) != (pid, started, url):
+        return None
+    try:
+        return RuntimeProvider.model_validate(proof.get("provider"))
+    except ValueError:
+        return None
+
+
 def restore(db: Path, checkpoint: dict | None) -> None:
     """Restore one entry after the failed service has stopped, under startup_lock."""
     def change(_: dict | None) -> dict | None:
@@ -211,6 +247,7 @@ def save(db: Path, status: RuntimeStatus, *, configured_url: str | None = None) 
         entry = previous if previous is not None else {}
         if previous is not None:
             _status(db, previous)
+        entry.pop("deferred_upgrade", None)
         receipt = status.state == "running" and configured_url is None
         if receipt and (
             not status.pid or not status.created_at or not entry.get("url")
@@ -259,6 +296,7 @@ def publish_ready(db: Path, status: RuntimeStatus) -> int | None:
         entry = previous if previous is not None else {}
         if previous is not None:
             _status(db, previous)
+        entry.pop("deferred_upgrade", None)
         entry.update(url=status.url, port=port, pid=os.getpid(), created_at=status.created_at,
                      running_provider=publisher, running_manager=status.manager,
                      state="paused" if entry.get("paused", False) else "running")

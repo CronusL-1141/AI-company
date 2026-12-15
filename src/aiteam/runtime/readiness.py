@@ -15,7 +15,7 @@ from pydantic import ValidationError
 from aiteam.paths import API_CONTRACT, CONTRACT_REFUSED_STATUS
 from aiteam.runtime import legacy, registry
 from aiteam.runtime.registry import RuntimeConflict
-from aiteam.runtime.transport import open_api, refused_response
+from aiteam.runtime.transport import open_api, refused_response, with_local_client
 from aiteam.types import (
     ContractMismatch,
     ContractWindow,
@@ -42,7 +42,8 @@ def incompatible(window: object, version: str, source: RuntimeProvider | None) -
     except ValueError as exc:
         message = f"服务 {version} 声明的接口范围无效，请检查提供服务的安装。"
         raise RuntimeConflict("contract_unverified", message) from exc
-    return refusal(str(API_CONTRACT), None, accepted, service_version=version, provider=source)
+    denied = refusal(str(API_CONTRACT), None, accepted, service_version=version, provider=source)
+    return with_local_client(denied) if denied else None
 
 
 def _read(url: str, timeout: float) -> dict | None:
@@ -149,7 +150,7 @@ def _running(base: RuntimeStatus, info: dict, deadline: float) -> RuntimeStatus:
     except ValidationError:
         return failure("ownership_unknown", "服务返回的启动来源格式无效。", base, state="conflict")
     if old_api and pid and manager == "external" and not base.provider:
-        owner = legacy.upgraded_provider(pid, base.url)
+        owner = legacy.upgraded_provider(db, pid, base.url)
         if owner:
             manager = "on_demand"
     created = base.created_at if pid and pid == base.pid else None

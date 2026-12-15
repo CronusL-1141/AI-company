@@ -11,17 +11,16 @@ description: 诊断 AI Team OS 系统健康状态 — 运行时、待处理提�
    归因覆盖率。
    - hook 事件近 24 小时的两本账：`hook_delivery` 是 hook 侧投递失败（API 挂了也在），
      `hook_ingest` 是 API 侧入库结局（跨重启累计）。`body_lost` 大于 0 就是丢了事件；
-     `client_gone` 只丢回执、是下界；`complete=false` 表示数字偏小：有进程没来得及落账
-     （被强杀），或另有一个 API 实例在跑（本就不该出现，见下一条）。
+     `client_gone` 只丢回执，是下界。`complete=false` 表示统计是下界，例如 API 被强杀时没来得及落账。
    - `agent_templates`：配置目录 `agents/` 里的模板按字节归属分类。`counts` 给出在发（current）、
      落后（stale，OS 旧版本）、用户改过（modified，含用户自写的同名文件）、退役残留（retired，
      已退役模板的 OS 原样字节）、退役但改过（retired_modified）与缺失（missing，源码安装才算）
      各多少；每类需要处理的给出文件名与 `hint`，照 `hint` 告诉用户怎么做。用户改过的两类安装器
      不会动，只列不修。有 `project_composed` 时，当前项目的合成版落后于已装的模板源，照提示重新合成。
      `status` 为 attention 才算要处理。
-   - 不健康：调 `os_restart_api`。连 MCP 工具都不可用时，请用户重启 Claude Code（服务随
-     MCP 自动拉起）。**不要手动再起一个 uvicorn 实例**：它会和自动拉起的那份并存，共用
-     同一个库、重复唤醒。
+   - 运行 `aiteam service status` 查看地址、运行版本、启动来源和管理方式。API 持续无应答或 MCP
+     连不通时，在终端执行 `aiteam service restart`。按需服务已暂停时，执行 `aiteam service start`。
+     托管服务已停止时，通过原管理器恢复。接口不兼容时，按工具或终端提示更新指定安装。
 2. **路径**：在会话里运行 `aiteam paths --api`（等价 `python3 -m aiteam.paths --api`，只读），按输出核对：
    - `data_dir.mode` 为 `canonical`、`legacy` 或 `env` 都正常（`legacy` 表示数据还在旧位置原地
      沿用，下次更新时会尝试迁移）；`missing`、`conflict` 照对应的提示处理，**不要**新建目录或库；
@@ -65,7 +64,7 @@ description: 诊断 AI Team OS 系统健康状态 — 运行时、待处理提�
   `AITEAM_DB_PATH` 可单独指定库）。cwd 下的 `aiteam.db` 与 OS 无关——照 cwd 去找会在一台健康的
   机器上报 FAIL，而任何"修复"动作都是在制造第二个库。运行期找不到数据目录时 OS 会提示，
   不会也不要新建一个空的。
-- API 端口不固定，由 MCP autostart 写在数据目录的 `api_port.txt`，不要假设 8000。
+- API 沿用已登记的地址。用 `aiteam service status` 查看实际地址，hook 与旧客户端从数据目录的 `api_port.txt` 读取端口。
 - hook 的注册面是本会话配置目录里的 `settings.json`（插件安装时另有插件自带的一份，配置目录
   那份存在时插件那份自动让位）。项目级 `.claude/settings.local.json` 里出现我方 hook 是会导致
   事件双发的残留，按 `/os-hooks` 处理，**不要往那里补写**。

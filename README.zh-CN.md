@@ -384,9 +384,9 @@ cd AI-company
 # Step 2: Run the Claude Code installer (MCP + CC hooks + CC templates + API)
 python3 install.py
 
-# Step 3: 重启 Claude Code，一切自动激活
-# API 服务器在 MCP 加载时自动启动，无需手动操作
-# 验证：在 CC 中运行 /mcp 查看 ai-team-os 工具是否挂载
+# 重启 Claude Code 以加载 hook 和 MCP 注册
+# MCP 会连接共享 API，必要时按需启动
+# 在 Claude Code 中运行 /mcp 检查 ai-team-os 工具是否已挂载
 ```
 
 > **依赖说明**：`greenlet`（SQLAlchemy async 在 Apple Silicon 上必需）已默认内置。`LangGraph` 为可选 extra —— 仅 CLI 图执行路径需要：`pip install 'ai-team-os[langgraph]'`。
@@ -403,12 +403,14 @@ Codex 复用共享 OS 后端，使用独立适配器。按需 runtime 已在 mac
    python3 scripts/codex_adapter.py status
    ```
 
-   将 `8000` 换成实际端口。安装器写前备份，保留无关配置和 Hook，失败回滚，遵守 `CODEX_HOME`。新 Codex 连接会按需启动 API；关闭终端不会关闭 API。不安装开机服务或定时重启。
+   将 `8000` 换成实际端口。安装器写前备份，保留无关配置和 Hook，失败回滚，遵守 `CODEX_HOME`。新的 Codex 连接会复用兼容的 API，必要时按需启动。关闭终端后 API 继续运行。适配器不安装开机服务或定时重启。
 3. 重新加载 Codex，在 CLI/TUI 或 Desktop 的 Hook 设置中检查首次授信提示。MCP 连接成功与 Hook 获得授权是两个验收项。
-4. 更新仓库和依赖后，执行 `python3 scripts/codex_adapter.py update`，再执行 `status`。更新磁盘文件不会替换 API 已加载的代码。按报告的重启要求协调共享服务使用，只停止 runtime 明确拥有的 API，再重新连接 Codex；外部管理的 API 由其所有者重启。源码状态未知不能当成新版已生效。
+4. 更新仓库和依赖后，执行 `python3 scripts/codex_adapter.py update`，再执行 `status`。重开 Codex 会话，加载更新后的 hook 和 MCP 配置。Codex 连接助手会保留运行中的服务。若共享 API 仍需加载更新后的代码，见[共享 API 与更新](#共享-api-与更新)。
 5. 验证真实 MCP 工具调用，以及已安装 Hook 在 API 和 Dashboard 中的观测记录。复制文件、加载工具表单独都不能证明完整观测链。只改脚本通常保留授信；改变注册声明可能需要重新批准。
 
 普通 `install`、`update` 和 `upgrade` 会检查当前选择的 Codex 配置目录、已核实的在用目录和本源码树的安装登记。用 `--dry-run` 预览范围，或用 `--codex-home` 只处理一个独立目录。更新命令会列出还需要安装的新目录。
+
+多套 Codex 配置共用本机 API 时，接口不兼容和旧启动入口的提醒只发给受影响的配置。旧版 hook 无法报告当前目录时，仍可用安装器或主动检查查看问题。切换账号后，各账号分别记录已显示的修复指引。
 
 Orca 自己管理各账号的配置。更新默认 Codex 安装后，在 Orca 为该账号新开 Codex 窗口同步 Hook 注册。MCP 配置变动后重选账号或重启 Orca。目录未知或互相冲突时，点名消息留作未读，发送回执说明原因。仅能确认 daemon 加载了线程时，花名册显示暂不能确认。
 
@@ -418,15 +420,22 @@ Orca 自己管理各账号的配置。更新默认 Codex 安装后，在 Orca �
 
 已使用 stdio MCP、只需更新 Hook 的用户，执行 `python3 scripts/codex_adapter.py update --hooks-only`。这会逐字节保留 MCP 配置；切换传输方式须另行明确迁移。
 
-Claude Code 配置、启动简报、模板与执行控制保持独立。本次不启用 HTTP/2，也不更改已有 Dashboard 端口。
+Claude Code 使用自己的配置、启动简报、模板与执行控制。Codex 通过配置的 API 地址连接 HTTP MCP。
+
+### 共享 API 与更新
+
+Claude Code 和 Codex 可共用同一份 SQLite 数据库的 API。每份数据库登记提供服务的代码及 Python 解释器。不同安装的客户端在接口兼容时可以连接同一个服务。包版本不同本身不会触发服务替换。接口不兼容时，错误会指明应更新哪份安装。显式设置 `AITEAM_API_URL` 时只连接指定地址。
+
+- **源码安装**。在原安装使用的检出目录运行 `python3 install.py --update`，也可直接运行 `python3 scripts/update.py`。更新收尾时，只有核实运行中的是同一安装按需启动的旧版服务、且没有会话在工作，才会换版并在原地址核对实际运行版本。会话忙时继续使用原服务，能核实时输出仍在运行的版本。等工作结束，重开 Claude Code 会话可再次尝试符合条件的换版，也可运行 `aiteam service restart`。收尾检查对已停止、已暂停、另行托管或来自其他安装的服务不做启停。旧数据目录的搬迁另有独立检查，见下文。
+- **插件安装**。按方式 A 刷新 marketplace 并更新插件。首次重启 Claude Code 会更新 Python 包，再按提示重启以加载更新后的 hook 和 MCP。空闲时，stdio MCP 启动可替换符合条件的同源旧服务。
+- **旧启动入口**。如果提示发现早于共享服务机制的安装，按提示命令更新，或在确认不用后移除那份安装。另一份 Python 解释器下的旧安装仍可能按旧规则启动服务。
+- **macOS 同步中心**。如果更新器提示已加载的 center LaunchAgent 仍在使用旧命令，在同步中心运行 `python3 scripts/install_center_launchd.py --apply` 显式迁移。常规更新不会改写 LaunchAgent 配置。
+
+源码更新后，即使 API 已换版，也要重启 Claude Code，让新会话加载已安装的 hook 与 MCP 配置。用 `aiteam service status` 核对地址、运行版本、启动来源和接口兼容性。本机 API 持续无应答时，从终端执行 `aiteam service restart`。已暂停的按需服务用 `aiteam service start` 恢复，已停止的托管服务交给原管理器恢复。
 
 ### 验证安装
 
-```bash
-# Use the actual running API port; 8000 is the usual default.
-curl http://127.0.0.1:8000/api/health
-# Expected: {"status": "ok"}
-```
+用 `aiteam service status` 查看 API 实际地址。打开该地址的 Dashboard，或请求该地址下的 `/api/health` 并核对 `"status": "ok"`。
 
 只移除 Codex 这一端时，先预览再执行：
 
@@ -630,7 +639,7 @@ OS 只展示能归属的证据。原生元数据缺失时保持未知，工具�
 
 ### 为什么文件已更新，Dashboard 仍可能显示旧行为？
 
-运行 API、构建后的 Dashboard、已安装适配器文件与宿主 Hook 授信是不同层。应配套更新，再用实际事件核验整条链路；仅重载 MCP 不会同时替换所有层。
+文件更新后，旧 API 进程可能仍在服务。用 `aiteam service status` 核对运行版本，重启宿主加载已安装的 hook 与 MCP，再到 Dashboard 核对一条真实事件。详见[共享 API 与更新](#共享-api-与更新)。
 
 ### 终端启动时会提醒 OS 有新版吗？
 
@@ -860,19 +869,17 @@ OS 内最大的单一工具族——从扫描到集成的完整研究漏斗：
 
 | 工具 | 说明 |
 |------|------|
-| `os_health_check` | 健康检查，并按需校正已核验的本地 API PID 台账 |
+| `os_health_check` | 检查 MCP 能否访问 API，并核验本机 API 进程身份 |
 | `os_restart_api` | 安全重启；`dry_run=true` 预检导入，`source_root` 指定开发 checkout |
 | `os_config_change` | 经预览同意后才改用户的安装：先预览（逐文件 sha256 与 10 分钟 token），再带用户原话应用；写前备份并记一条决策事件 |
 | `event_list` | 查看系统事件流 |
 | `agent_activity_query` | 查询 Agent 活动历史和统计数据 |
 | `find_skill` | 三层渐进技能发现（快速推荐 / 分类浏览 / 完整详情） |
 
-开发时可先调用 `os_restart_api(source_root="/绝对仓库路径", dry_run=true)`，只检查导入，
-不关闭服务。正式重启切换工作目录时保留原数据库目标。健康检查仅认领管理端口上身份已核验
-的进程，不认领其他监听者；这是按需自愈，不是后台守护。
-`psutil` 已显式声明为运行依赖。POSIX 缺失该依赖时仍可只读核验已有 API 和已确认死亡
-的锁持有者；身份不明时不杀进程、不启动重复服务。健康检查读取当前端口文件或显式
-API 地址，支持非默认端口。
+开发时可先调用 `os_restart_api(source_root="/绝对仓库路径", dry_run=true)`，预检导入而不启停服务。
+重启沿用原数据库和登记地址。API 无应答或 MCP 连不通时，在终端运行 `aiteam service restart`。
+重启会核实本机服务的归属和会话是否在工作。`aiteam service status` 可查看运行中的 API 地址、
+版本与启动来源。
 
 事件推送以有超时的并发发送隔离慢 WebSocket 客户端；Dashboard 在 200 毫秒窗口内合并
 查询刷新，正常等待中的请求不因新事件被取消。刷新超过 30 秒才取消该次捕获的请求，

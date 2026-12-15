@@ -204,3 +204,37 @@ def test_a_plugin_really_removed_is_still_reported_as_an_orphan(machine):
     (config / "settings.json").write_text(json.dumps(settings))
     line, note = _text(machine.session_start(chain))
     assert E06 in line and "uninstall_main_chain.py" in note
+
+
+def test_busy_default_update_defers_the_move_before_stopping_the_service(machine):
+    """Moving a legacy home must not stop the busy API before the update's final idle check."""
+    legacy, _, _ = _legacy_machine(machine, 1)
+    seed = machine.migrate("-c", """
+import asyncio
+from aiteam.storage.repository import StorageRepository
+
+async def main():
+    repo = StorageRepository()
+    team = await repo.create_team("busy", "coordinate", config={"kind": "session"})
+    member = await repo.create_agent(team.id, "Busy", "leader")
+    await repo.update_agent(member.id, status="busy", current_task="T-active")
+    print(member.id)
+
+asyncio.run(main())
+""")
+    assert seed.returncode == 0, seed.stderr
+    member = seed.stdout.strip().splitlines()[-1]
+    old_api = machine.process
+    machine.upgrade_source()
+    machine.env.pop("AITEAM_API_URL", None)
+    result = _update(machine)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert old_api.poll() is None, result.stdout
+    assert not legacy.is_symlink() and not (machine.home / ".aiteam" / "aiteam.db").exists()
+    assert machine.client.get("/api/health").json()["version"] == "1.15.2"
+    with sqlite3.connect(f"file:{legacy / 'aiteam.db'}?mode=ro", uri=True) as db:
+        assert db.execute("SELECT status, current_task FROM agents WHERE id=?", (member,)).fetchone() == (
+            "busy", "T-active",
+        )
+    db.close()
+    assert "1 个会话在工作" in result.stdout and "重开会话" in result.stdout

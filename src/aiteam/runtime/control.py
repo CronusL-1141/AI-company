@@ -5,9 +5,7 @@ from __future__ import annotations
 import time
 from pathlib import Path
 
-from packaging.version import InvalidVersion, Version
-
-from aiteam.runtime import center, provider, registry, restart, startup
+from aiteam.runtime import center, provider, registry, restart, startup, upgrade
 from aiteam.runtime.inspection import failure, rejected
 from aiteam.types import RuntimeProvider, RuntimeStatus
 
@@ -40,16 +38,6 @@ def _stalled_target(db: Path, status: RuntimeStatus) -> bool:
         and registry.local_address(registered.url) == registry.local_address(status.url)
         and registered.manager == status.manager
     )
-
-
-def strictly_newer(status: RuntimeStatus, target: RuntimeProvider, version: str) -> bool:
-    """Return whether a newer version belongs to the running and calling installation."""
-    if not provider.same(status.provider, target) or not provider.same(provider.current(), target):
-        return False
-    try:
-        return Version(version) > Version(status.version)
-    except InvalidVersion:
-        return False
 
 
 def _start_replacement(db: Path, stopped: RuntimeStatus, target: RuntimeProvider, version: str,
@@ -129,7 +117,8 @@ def change(db: Path, status: RuntimeStatus, *, replacing: bool, force: bool, sou
            automatic: bool = False) -> RuntimeStatus:
     explicit_restart = replacing and not automatic and not migrating
     stalled = explicit_restart and status.reason == "api_not_answering"
-    if not status.ok and not stalled:
+    across_contract = automatic and replacing and upgrade.service_too_old(status)
+    if not status.ok and not (stalled or across_contract):
         return status
     if not stalled and status.state not in ("running", "stopped", "paused"):
         return failure("startup_in_progress", "服务尚未就绪，请稍后再执行启停。", status)
@@ -151,11 +140,13 @@ def change(db: Path, status: RuntimeStatus, *, replacing: bool, force: bool, sou
             return _blocked(status, plan)
         target = RuntimeProvider.model_validate(plan["provider"])
         detail.update(plan)
-        if automatic and (status.manager != "on_demand" or not strictly_newer(status, target, plan["version"])):
+        if automatic and not upgrade.strictly_newer(status, target, plan["version"]):
             return failure("upgrade_unverified", "无法确认同一安装有更新版本，保留原服务。", status)
     if running and not migrating:
+        # A verified in-place upgrade across an interface change may use only
+        # the control plane and the checked local snapshot, never an incompatible data route.
         if problem := restart.guard_idle(port, force=force and not automatic, host=host, db_path=db,
-                                         deadline=deadline, offline=stalled, replacing=replacing):
+                                         deadline=deadline, offline=stalled or across_contract, replacing=replacing):
             return _blocked(status, problem)
     if dry_run:
         return status.model_copy(update={"detail": detail, "message": "预检完成，未启停本机服务。"})

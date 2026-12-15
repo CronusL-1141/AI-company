@@ -132,7 +132,7 @@ I17 核对本次清单与本次锁；I17b 额外对照上次发布基线，阻�
 ```bash
 python3 scripts/codex_adapter.py install --api-url http://127.0.0.1:8000
 python3 scripts/codex_adapter.py update    # 同步当前源码，沿用安装回执的模式与参数
-python3 scripts/codex_adapter.py upgrade   # 干净检查、仅快进拉取、同解释器 pip、update、status
+python3 scripts/codex_adapter.py upgrade   # 检查工作区、快进拉取、安装 Python 包、update、status
 python3 scripts/codex_adapter.py update --dry-run --json # 精确文件预览，不写入
 python3 scripts/codex_adapter.py status    # 检查副本、注册、MCP路径、HTTP就绪与API更新状态
 python3 scripts/codex_adapter.py start     # 可选：以前台方式启动API，已运行则复用
@@ -142,9 +142,9 @@ python3 scripts/codex_adapter.py uninstall --apply
 
 `install/update` 管理所选 Codex home 内的 `config.toml` 中 OS MCP 字段、`bin/aiteam-http-headers.py`、
 `hooks.json` 和 `hooks/ai-team-os-observer/`，包含 `hook_core.py` 等全部运行依赖。
-目录优先级为 `--codex-home`、`CODEX_HOME`、`~/.codex`；按需运行记录默认放在该目录下的
-`ai-team-os/runtime`，可用 `--runtime-dir` 指定。安装只写配置；下次 MCP 连接时 helper 才按需启动
-独立 API，终端退出不停止所属 API。不安装定时器，不扫描或重启其它实例。
+配置目录按 `--codex-home`、`CODEX_HOME`、`~/.codex` 的顺序选择。Codex 的按需启动回执默认放在该目录的
+`ai-team-os/runtime`，可用 `--runtime-dir` 指定。下次建立 MCP 连接时，助手会在登记地址复用兼容的 API，
+或按需启动同一数据库的服务。运行中的 API 会保留，终端退出也不会关闭它。
 
 安装器保留已有模型/认证配置、其它 MCP、timeout、自定义 reader/project 参数与第三方 Hook 索引，
 只在事件尾部追加缺失声明。配置与脚本先整体预检，写前备份，失败恢复原字节。发现用户修改过的
@@ -152,22 +152,15 @@ python3 scripts/codex_adapter.py uninstall --apply
 未知来源或不同目录的旧注册需人工核对，不猜测迁移。新用户必须在 CLI/TUI 的钩子管理入口或
 Desktop「设置 → 编码 → 钩子」审阅并授信；脚本内容更新不改变现有声明，新增声明需单独授信。
 
-运行中的 API 不会因复制脚本或更新源码热替换。`status` 检测到所属运行记录的源码指纹变化时提示需
-重启；旧记录/外部服务缺少指纹时报告未知。合适时机显式停止所属 runtime，再重连 Codex：
+`status` 检测到 Codex 启动的服务对应的源码指纹变化时，会提示运行 `aiteam service restart` 并重连。旧记录或外部服务缺少指纹时，源码状态显示未知。可用 `aiteam service status` 核对运行版本与启动来源。服务需要更新代码时，待会话空闲后在原地址重启。`update` 或 `upgrade` 后重开 Codex 会话，以加载已安装的 hook 与 MCP 配置。
 
-```bash
-python3 scripts/codex_runtime.py stop --api-url http://127.0.0.1:8000 --runtime-dir "$HOME/.codex/ai-team-os/runtime"
-```
-
-`stop` 只停止身份核对成功的所属实例；复用的共享服务不属于安装器。`start` 是另一个前台入口，
-通过原子绑定 socket 防止竞争启动两个 API。完整按需安装和并发安全启动当前仅支持 POSIX；本轮
-实测平台为 macOS，不宣称 Windows 通过。
+`start` 可以前台启动或复用登记地址上的兼容服务。完整按需安装要求 POSIX，已验证的平台为 macOS。
 
 卸载仅摘除尾部注册；会移动第三方授信槽位的中间卸载直接拒绝。MCP 仅恢复仍等于安装值的字段；
 用户新增/修改的配置和文件保留。卸载不停止 API，不删除 SQLite、会话、凭据或 Claude 文件。
-`upgrade` 是显式升级入口：工作区含未提交或未跟踪文件时拒绝，然后依次执行 `git pull --ff-only`、
-所选解释器的 `-m pip install -e .`、新源码中的 `update` 与 `status`；任一步失败即停止，
-不重启运行中的 API。`upgrade --dry-run` 只检查工作区并显示命令。`install/update` 本身不拉取或安装依赖。
+`upgrade` 是显式升级入口。工作区干净时，依次执行 `git pull --ff-only`、用选定解释器运行
+`install.py --package`、执行新源码中的 `update` 与 `status`。任一步失败即停止。
+`upgrade` 不重启 API，`upgrade --dry-run` 只检查工作区并显示命令。`install` 和 `update` 本身不拉取或安装依赖。
 升级只允许在回执 `repo_root` 指向的同一 Git 顶层目录执行，当前分支必须是 `master` 或回执已记录的
 `source_branch`；旧回执未记录分支时只允许 `master`。缺少有效回执、不同源码树（包括另一 worktree）、
 detached HEAD 或不允许的分支都会在拉取/安装前拒绝，并提示在回执安装树核对后运行的命令。
@@ -188,7 +181,7 @@ API 地址不受当前进程的 `AITEAM_API_URL` 覆盖。旧回执没有模式�
 预览不改安装时间，不创建备份或源码 `__pycache__`。只有实际字节变化的文件出现在写清单里。
 安装回执 `.aiteam-codex-install.json` 的 `aiteam_version` 与预览 `baseline.version` 共用本次源码基线，
 只来自目标树 `pyproject.toml` 的 `project.version`；未知时为空，不从当前已加载的 Python 包推断。
-安装和更新都会持久化此字段，供 E15 检测器比较两侧已安装版本。
+安装和更新都会将本次源码的包版本写入回执。共享 API 的兼容性由服务与客户端的接口代号决定。
 同一回执的 `source_branch` 记录本次源码基线分支，供后续 `upgrade` 核对已确认的安装来源。
 从分发清单退役的已安装文件转入 `retired_files`，`retired_sha256` 保留最后已知安装摘要，不用当前用户
 改过的字节替代。后续更新继续保留这些记录，即使文件已不在；重新进入分发清单才移回 `files/sha256`。

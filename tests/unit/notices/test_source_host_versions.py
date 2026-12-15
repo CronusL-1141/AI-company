@@ -1,192 +1,155 @@
-"""E15 reads only the selected CC installation, including source installs (5fb3622a)."""
+"""E15 follows the actual source hook and the registered MCP package."""
 
 from __future__ import annotations
 
-import threading
+import os
+import sys
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
 
+from aiteam import paths
+from aiteam.api import contract
 from aiteam.clock import utc_now
-from aiteam.services.notices import install_kind, ledger
-from aiteam.services.notices.detectors import DetectContext, NoDataError
-from aiteam.services.notices.detectors import host_versions as versions
+from aiteam.hooks import hook_versions
+from aiteam.services.notices import ledger
+from aiteam.types import ContractWindow
 
-from .conftest import request, write_json
+from .conftest import api_client, write_json
+from .test_host_contract_api import _core, _e15_rows, _plugin, _register, _start, contract_detector_only  # noqa: F401
 
 
 @pytest.fixture(autouse=True)
-def local_codex_home(isolated_home, monkeypatch):
-    monkeypatch.setenv("CODEX_HOME", str(isolated_home / ".codex"))
+def later_contract_window(monkeypatch):
+    # A later service can require client generation 2 while still speaking 3.
+    monkeypatch.setattr(contract, "CONTRACT_WINDOW", ContractWindow(current=3, oldest_client=2))
 
 
-def source_install(home: Path, root: Path, version: str = "1.9.0") -> Path:
-    root.mkdir(parents=True, exist_ok=True)
-    (root / "pyproject.toml").write_text(
-        f'[project]\nname = "ai-team-os"\nversion = "{version}"\n', encoding="utf-8",
-    )
-    package = root / "src/aiteam"
-    package.mkdir(parents=True, exist_ok=True)
-    (package / "__init__.py").write_text(f'__version__ = "{version}"\n', encoding="utf-8")
-    pointer = home / ".aiteam/install_path.txt"
-    pointer.parent.mkdir(parents=True, exist_ok=True)
-    pointer.write_text(str(root), encoding="utf-8")
-    return root
+def _source_chain(config: Path, baseline: Path, content: bytes) -> Path:
+    config.mkdir(parents=True, exist_ok=True)
+    chain = paths.cc_main_chain_dir()
+    entry = "session_bootstrap.py"
+    release = hook_versions.Release("1.2.3", {entry: b"", "hook_core.py": content}, (entry,))
+    plan = hook_versions.plan(config, chain, release, installed_by="source")
+    hook_versions.apply(plan, owner={"installed_by": "source", "baseline": str(baseline), "version": "1.2.3"})
+    _register(config / "settings.json", f'python3 "{chain / entry}"')
+    return chain
 
 
-def receipt(home: Path, version: str = "1.10.0") -> None:
-    write_json(home / ".codex/hooks" / versions.CODEX_OBSERVER_DIRNAME / versions.CODEX_RECEIPT_NAME,
-               {"schema": 1, "aiteam_version": version})
+def _source_mcp(checkout: Path, generation: int, *, registration: Path | None = None, **environment) -> None:
+    code = checkout / "src/aiteam"
+    (code / "mcp").mkdir(parents=True)
+    (code / "hooks").mkdir()
+    (code / "__init__.py").write_text('__version__ = "1.2.3"\n')
+    (code / "mcp/server.py").touch()
+    (code / "hooks/hook_core.py").write_bytes(_core(generation))
+    (checkout / "pyproject.toml").write_text('[project]\nname = "ai-team-os"\nversion = "1.2.3"\n')
+    (checkout / "install.py").touch()
+    write_json(registration or paths.cc_global_config(), {"mcpServers": {"ai-team-os": {
+        "command": sys.executable, "args": ["-m", "aiteam.mcp.server"],
+        "env": {"PYTHONPATH": str(code.parent), **environment},
+    }}})
 
 
-def plugin(home: Path, version: str = "1.8.0") -> None:
-    write_json(home / ".claude/plugins/installed_plugins.json", {
-        "plugins": {"ai-team-os@market": [{"version": version, "installPath": "/plugin"}]},
-    })
+async def test_registered_source_copy_uses_source_repair_even_when_the_plugin_is_newer(isolated_home, tmp_path):
+    config = isolated_home / ".claude"
+    baseline = tmp_path / "source-checkout"
+    baseline.mkdir()
+    # Neither the upgraded checkout nor an enabled plugin replaces the active source hook.
+    (baseline / "src/aiteam/hooks").mkdir(parents=True)
+    (baseline / "src/aiteam/hooks/hook_core.py").write_bytes(_core(3))
+    _plugin(config, tmp_path / "plugin", "9.0.0", 3)
+    _source_chain(config, baseline, _core(1))
+    db = f"sqlite+aiosqlite:///{tmp_path / 'contract.db'}"
+    async with api_client(db) as (client, _):
+        pending = await _start(client, "cc", "s1")
+        assert pending["user_text"] == (
+            '[AI Team OS] This session uses OS interface 1. The local service requires 2 or later. '
+            'Tell Claude "update OS"'
+        )
+        assert "python3 install.py --update" in pending["model_text"]
+        assert len(pending["delivery_ids"]) == 1
+    async with api_client(db) as (client, _):
+        [stored] = await _e15_rows(client)
+        assert stored["variant"] == "client_cc_source"
+        _source_chain(config, baseline, _core(2))
+        assert (await _start(client, "cc", "s2"))["delivery_ids"] == []
+        assert await _e15_rows(client) == []
 
 
-def context(repo):
-    return DetectContext(host="cc", event="SessionStart", source="startup", session_id="s1", cwd="",
-                         project_id="", facts={}, now=utc_now(), repo=repo)
+@pytest.mark.parametrize("damaged", [
+    b"# This build does not declare an interface\n",
+    b"API_CONTRACT = True\n",
+    b"API_CONTRACT = int(1)\n",
+    b"API_CONTRACT = 1\nAPI_CONTRACT = 3\n",
+    b"API_CONTRACT = (\n",
+], ids=["undeclared", "boolean", "nonliteral", "ambiguous", "malformed"])
+async def test_unknown_source_keeps_history_without_a_warning(isolated_home, tmp_path, damaged, monkeypatch):
+    config = isolated_home / ".claude"
+    baseline = tmp_path / "source-checkout"
+    _source_chain(config, baseline, _core(4))
+    db = f"sqlite+aiosqlite:///{tmp_path / 'contract.db'}"
+    async with api_client(db) as (client, _):
+        assert len((await _start(client, "cc", "s1"))["delivery_ids"]) == 1
+        [stored] = await _e15_rows(client)
+    # Losing the current evidence does not declare recovery, even after another API process reads the row.
+    _source_chain(config, baseline, damaged)
+    after_cooldown = utc_now() + timedelta(hours=25)
+    monkeypatch.setattr(ledger, "utc_now", lambda: after_cooldown)
+    async with api_client(db) as (client, _):
+        assert (await _start(client, "cc", "s2"))["user_text"] == ""
+        [existing] = await _e15_rows(client)
+        assert existing["key"] == stored["key"]
 
 
-async def test_recorded_source_version_can_trigger_e15(repo, isolated_home, tmp_path):
-    source_install(isolated_home, tmp_path / "installed source", "1.9.0")
-    receipt(isolated_home, "1.10.0")
-    [finding] = await versions.HostVersionsDetector().detect(context(repo))
-    assert finding.host == "cc" and finding.variant == "cc_source"
-    assert finding.key == "host_version_mismatch:1.9.0:1.10.0"
-    assert finding.params == {"mine": "v1.9.0", "other": "v1.10.0"}
+@pytest.mark.skipif(os.name == "nt", reason="uses the source stdio test registration's Python layout")
+async def test_compatible_source_hook_reports_an_incompatible_mcp_package(isolated_home, tmp_path):
+    config = isolated_home / ".claude"
+    baseline = tmp_path / "source-checkout"
+    _source_chain(config, baseline, _core(2))
+    _source_mcp(baseline, 1)
+    db = f"sqlite+aiosqlite:///{tmp_path / 'contract.db'}"
+    async with api_client(db) as (client, _):
+        pending = await _start(client, "cc", "s1", headers={contract.CONTRACT_HEADER: "2"})
+        assert len(pending["delivery_ids"]) == 1
+        assert "uses OS interface 1" in pending["user_text"]
+        assert "python3 install.py --update" in pending["model_text"]
+        [stored] = await _e15_rows(client)
+        assert stored["variant"] == "client_cc_source"
 
 
-@pytest.mark.parametrize(("cc", "codex", "older"), [
-    ("1.9.0", "1.10.0", "cc"),
-    ("1.10.0", "1.9.0", "codex"),
-    ("1.10.0", "1.10.0", None),
-    ("1.10", "1.10.0", None),
-    ("1.10.0rc1", "1.10.0", None),
-    ("v1.9.0", "v1.10.0", "cc"),
-], ids=["cc-older", "codex-older", "equal", "equal-release", "unordered-suffix", "v-prefix"])
-async def test_source_comparison_and_variant(repo, isolated_home, tmp_path, cc, codex, older):
-    source_install(isolated_home, tmp_path / "installed", cc)
-    receipt(isolated_home, codex)
-    findings = await versions.HostVersionsDetector().detect(context(repo))
-    if older is None:
-        assert findings == []
-    else:
-        [finding] = findings
-        assert finding.host == older
-        assert finding.variant == ("cc_source" if older == "cc" else "codex")
+async def test_a_known_mismatch_is_delivered_while_an_unverified_older_notice_stays(isolated_home, tmp_path):
+    config = isolated_home / ".claude"
+    baseline = tmp_path / "source-checkout"
+    _source_chain(config, baseline, _core(2))
+    _source_mcp(baseline, 1)
+    db = f"sqlite+aiosqlite:///{tmp_path / 'contract.db'}"
+    async with api_client(db) as (client, _):
+        await _start(client, "cc", "s1")
+        [stored] = await _e15_rows(client)
+    (baseline / "src/aiteam/hooks/hook_core.py").unlink()
+    _source_chain(config, baseline, _core(4))
+    async with api_client(db) as (client, _):
+        pending = await _start(client, "cc", "s2")
+        assert "needs OS service interface 4" in pending["user_text"]
+        assert len(pending["delivery_ids"]) == 1
+        assert {row["variant"] for row in await _e15_rows(client)} == {stored["variant"], "service"}
 
 
-@pytest.mark.parametrize("enabled", [True, False], ids=["plugin-selected", "disabled-plugin-source"])
-async def test_source_selection_agrees_with_e09(repo, isolated_home, tmp_path, enabled):
-    source_install(isolated_home, tmp_path / "installed")
-    plugin(isolated_home)
-    write_json(isolated_home / ".claude/settings.json", {"enabledPlugins": {"ai-team-os@market": enabled}})
-    receipt(isolated_home)
-    kind = await install_kind.detect("cc")
-    [finding] = await versions.HostVersionsDetector().detect(context(repo))
-    assert finding.variant == kind.variant
-    assert finding.params["mine"] == ("v1.8.0" if enabled else "v1.9.0")
-
-
-@pytest.mark.parametrize("damage", [
-    "no-install", "missing-root", "empty-path", "relative-path", "missing-project", "foreign-project",
-    "broken-project", "missing-package", "broken-package", "dynamic-version", "conflicting-version",
-    "bad-version", "numeric-version", "long-version", "oversized-project", "oversized-package",
-], ids=str)
-async def test_unknown_source_is_no_data_without_api_checkout_fallback(repo, isolated_home, tmp_path, damage):
-    root = source_install(isolated_home, tmp_path / "installed")
-    pointer = isolated_home / ".aiteam/install_path.txt"
-    project = root / "pyproject.toml"
-    package = root / "src/aiteam/__init__.py"
-    if damage == "no-install":
-        pointer.unlink()
-    elif damage == "missing-root":
-        pointer.write_text(str(tmp_path / "gone"))
-    elif damage == "empty-path":
-        pointer.write_text("")
-    elif damage == "relative-path":
-        pointer.write_text(".")  # must not use pytest's current checkout
-    elif damage == "missing-project":
-        project.unlink()
-    elif damage == "foreign-project":
-        project.write_text('[project]\nname = "other-project"\nversion = "1.9.0"\n')
-    elif damage == "broken-project":
-        project.write_text("[broken")
-    elif damage == "missing-package":
-        package.unlink()
-    elif damage == "broken-package":
-        package.write_text("__version__ = (")
-    elif damage == "dynamic-version":
-        package.write_text('raise RuntimeError("must never import source")\n__version__ = str("1.9.0")\n')
-    elif damage == "conflicting-version":
-        package.write_text('__version__ = "1.8.0"\n')
-    elif damage == "bad-version":
-        source_install(isolated_home, root, "not-a-version")
-    elif damage == "numeric-version":
-        project.write_text('[project]\nname = "ai-team-os"\nversion = 19\n')
-    elif damage == "long-version":
-        source_install(isolated_home, root, "1." + "9" * 65)
-    elif damage == "oversized-project":
-        project.write_text(project.read_text() + "#" * (256 * 1024))
-    elif damage == "oversized-package":
-        package.write_text(package.read_text() + "#" * (256 * 1024))
-    receipt(isolated_home)
-    with pytest.raises(NoDataError):
-        await versions.HostVersionsDetector().detect(context(repo))
-
-
-async def test_source_is_read_as_data_and_off_event_loop(repo, isolated_home, tmp_path, monkeypatch):
-    root = source_install(isolated_home, tmp_path / "installed")
-    package = root / "src/aiteam/__init__.py"
-    package.write_text('raise RuntimeError("must never execute")\n__version__: str = "1.9.0"\n')
-    receipt(isolated_home)
-    detect = install_kind.detect_sync
-    worker_threads = []
-
-    def observed(host):
-        worker_threads.append(threading.get_ident())
-        return detect(host)
-
-    monkeypatch.setattr(install_kind, "detect_sync", observed)
-    [finding] = await versions.HostVersionsDetector().detect(context(repo))
-    assert finding.variant == "cc_source"
-    assert worker_threads and all(ident != threading.get_ident() for ident in worker_threads)
-
-
-@pytest.mark.parametrize("missing", ["cc", "codex"], ids=["invalid-selected-plugin", "invalid-codex-receipt"])
-async def test_invalid_selected_version_is_no_data(repo, isolated_home, tmp_path, missing):
-    source_install(isolated_home, tmp_path / "installed")
-    plugin(isolated_home, "not-a-version" if missing == "cc" else "1.9.0")
-    receipt(isolated_home, "not-a-version" if missing == "codex" else "1.10.0")
-    # A broken selected plugin must not silently borrow the valid source version.
-    with pytest.raises(NoDataError):
-        await versions.HostVersionsDetector().detect(context(repo))
-
-
-async def test_source_notice_persists_uses_source_steps_and_clears_after_update(repo, isolated_home,
-                                                                              tmp_path, monkeypatch):
-    root = source_install(isolated_home, tmp_path / "installed")
-    receipt(isolated_home)
-    monkeypatch.setattr(versions.HostVersionsDetector, "timeout_s", 10.0)
-    monkeypatch.setitem(ledger.DEADLINE_S, "SessionStart", 10.0)
-    registry = [versions.HostVersionsDetector()]
-    # Detection from the newer host persists the older host's notice without showing it there.
-    codex = await ledger.pending(repo, request(host="codex", session="x1"), registry=registry)
-    assert codex.user_text == "" and codex.delivery_ids == []
-    [stored] = (await repo.list_notices(statuses=["active"], key_prefix="host_version_mismatch:"))[0]
-    assert stored.host == "cc" and stored.variant == "cc_source"
-    cc = await ledger.pending(repo, request(host="cc", session="c1"), registry=[])
-    assert 'OS v1.9.0 in Claude Code is behind v1.10.0' in cc.user_text
-    assert len(cc.delivery_ids) == 1
-    assert 'python3 install.py --update' in cc.model_text
-    assert 'claude plugin' not in cc.model_text
-    # Missing source is an incomplete observation: it cannot clear the persisted mismatch.
-    (root / "pyproject.toml").unlink()
-    await ledger.pending(repo, request(host="cc", session="c2"), registry=registry)
-    assert (await repo.get_notice(stored.key)).status.value == "active"
-    source_install(isolated_home, root, "1.10.0")
-    await ledger.pending(repo, request(host="cc", session="c3"), registry=registry)
-    assert (await repo.get_notice(stored.key)).status.value == "cleared"
+async def test_project_mcp_registrations_with_same_name_keep_separate_notices(tmp_path, monkeypatch):
+    first, second = tmp_path / "first", tmp_path / "second"
+    _source_mcp(first, 1, registration=first / ".mcp.json")
+    _source_mcp(second, 2, registration=second / ".mcp.json")
+    db = f"sqlite+aiosqlite:///{tmp_path / 'contract.db'}"
+    async with api_client(db) as (client, _):
+        pending = await _start(client, "cc", "first", cwd=first)
+        assert "OS interface 1" in pending["user_text"] and len(pending["delivery_ids"]) == 1
+        [row] = await _e15_rows(client)
+        assert row["folder"] == str(first.resolve())
+    now = utc_now() + timedelta(hours=25)
+    monkeypatch.setattr(ledger, "utc_now", lambda: now)
+    async with api_client(db) as (client, _):
+        assert (await _start(client, "cc", "second", cwd=second))["user_text"] == ""
+        [still_open] = await _e15_rows(client)
+        assert still_open["key"] == row["key"]

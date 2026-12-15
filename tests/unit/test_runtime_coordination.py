@@ -255,7 +255,7 @@ def test_launcher_rechecks_under_lock_when_a_competing_start_disappears(database
 
 
 def test_legacy_port_record_does_not_mask_an_independently_proven_original_source(database):
-    from aiteam.runtime import coordinator, provider
+    from aiteam.runtime import provider, upgrade
     from aiteam.runtime.registry import local_address
     from aiteam.types import RuntimeStatus
 
@@ -264,9 +264,9 @@ def test_legacy_port_record_does_not_mask_an_independently_proven_original_sourc
     (database.parent / "api-runtime.json").write_text(json.dumps({database.name: record}))
     live = RuntimeStatus(ok=True, state="running", manager="on_demand",
                          provider=provider.current(), version="1.0", detail={"legacy": True})
-    assert coordinator._upgrade_available(database, live)
+    assert upgrade.available_version(database, live)
     live.detail.clear()
-    assert not coordinator._upgrade_available(database, live)
+    assert not upgrade.available_version(database, live)
 
 
 def test_foreground_dynamic_port_cannot_override_a_legacy_registration(database):

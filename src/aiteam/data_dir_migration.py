@@ -622,6 +622,7 @@ def _holder_details(names: dict[int, str], deadline: float) -> list[dict[str, An
 
 def stop_api_default(
     data_dir: Path, dry_run: bool = False, *, expected_start: dict[str, Any] | None = None,
+    during_update: bool = False,
 ) -> ApiStop:
     """Verify the original database and its launcher before stopping its API."""
     from aiteam import runtime
@@ -674,6 +675,17 @@ def stop_api_default(
                        detail={**detail, "error": "无法核实原服务仍在监听并打开了该数据库"})
     if dry_run or not was_running:
         return ApiStop(True, port, was_running=was_running, pids=pids, detail=detail)
+    if during_update and expected_start is None:
+        if status.manager != "on_demand" or not provider.same(provider.current(), status.provider):
+            return ApiStop(False, port, API_STILL_RUNNING, True, pids,
+                           detail={**detail, "error": "只在原安装按需启动的服务空闲时自动迁移。"})
+        # The migration lock restricts HTTP. Check this verified database before
+        # the first stop, while leaving rollback and manual migration unchanged.
+        count = restart.busy_in_database(db, time.monotonic() + 2)
+        if count is None or count:
+            message = f"{count} 个会话在工作" if count else "无法确认会话是否空闲"
+            return ApiStop(False, port, API_STILL_RUNNING, True, pids,
+                           detail={**detail, "error": f"{message}，本次暂缓迁移。"})
     stopped = runtime.apply(
         "stop", db_path=db, url=url, migration_pid=migration_pid,
         expected_pid=status.pid, expected_created_at=status.created_at,

@@ -29,7 +29,10 @@ The check is an integer comparison in memory; nothing here blocks.
 from __future__ import annotations
 
 import logging
+import os
 import re
+import shlex
+from pathlib import Path
 from typing import Any
 
 from pydantic import BaseModel
@@ -58,8 +61,39 @@ _GENERATION = re.compile(r"[0-9]{1,9}")
 _QUOTED = 40
 # Kinds of refusal logged one by one in a process; the ledger counts every refusal.
 _LOGGED_KINDS = 32
-_UPDATE_CLIENT = "请更新本会话所在的 AI Team OS 安装，再重开会话。"
+_UPDATE_CLIENT = "请按本会话的安装方式更新客户端，再重开会话。"
 _LEFT_ALONE = "本机服务没有改动，其他会话照常使用。"
+_SOURCE_LABELS = {"source": "源码安装", "package": "Python 包", "desktop": "桌面版"}
+
+
+def source_description(source: RuntimeSource | None) -> str:
+    """Describe the reported kind and location without probing the filesystem."""
+    if source is None:
+        return "来源未知"
+    label = _SOURCE_LABELS.get(source.kind, "来源类型未知")
+    return f"{label} {source.code_root}" if source.code_root else label
+
+
+def installation_update(source: RuntimeSource | None) -> str:
+    """How to update an identified installation using only its reported provenance."""
+    if source is None:
+        return "请确认提供本机服务的安装，并按其原安装方式更新。"
+    if source.kind == "desktop":
+        return "请在该桌面应用中完成更新。"
+    code = Path(source.code_root)
+    if source.kind == "source" and code.is_absolute() and code.name == "src":
+        checkout = str(code.parent)
+        if Path(source.python).is_absolute():
+            args = [source.python, "-m", "pip", "install", "-e", checkout]
+            if os.name == "nt":
+                command = "& " + " ".join("'" + arg.replace("'", "''") + "'" for arg in args)
+            else:
+                command = shlex.join(args)
+            return f"请先将源码目录 {checkout} 更新到所需版本，再运行 {command} 更新该安装的依赖。"
+        return f"请更新源码目录 {checkout}，并按该安装的原有方式更新。"
+    if source.kind == "package" and source.python:
+        return f"请通过原安装渠道更新 {source.python} 中的 AI Team OS 包。"
+    return "请按这份安装的原有渠道更新。"
 
 
 def declared_answer(model: type[BaseModel]) -> dict[str, Any]:
@@ -87,19 +121,22 @@ def refusal(declared: str | None, needs: str | None,
     client = None if declared is None else _generation(declared)
     wanted = client if needs is None else _generation(needs)
     version = service_version or aiteam.__version__
+    service = f"本机服务（{version}，{source_description(provider)}）"
     if (declared is not None and client is None) or (needs is not None and wanted is None):
         reason, update = ContractMismatchReason.UNREADABLE, "client"
         detail = (f"本会话声明的接口代号读不懂（{_quoted(declared)}，要求 {_quoted(needs)}），"
-                  f"本机服务（{version}）接受第 {window.oldest_client} 到 {window.current} 代的客户端。"
+                  f"{service}接受第 {window.oldest_client} 到 {window.current} 代的客户端。"
                   f"{_UPDATE_CLIENT}{_LEFT_ALONE}")
     elif client is not None and client < window.oldest_client:
         reason, update = ContractMismatchReason.CLIENT_TOO_OLD, "client"
-        detail = (f"本会话的安装过旧：它的接口是第 {client} 代，本机服务（{version}）"
-                  f"只接受第 {window.oldest_client} 到 {window.current} 代的客户端。{_UPDATE_CLIENT}{_LEFT_ALONE}")
+        detail = (f"本会话的客户端过旧，使用第 {client} 代接口。"
+                  f"{service}只接受第 {window.oldest_client} 到 {window.current} 代的客户端。"
+                  f"{_UPDATE_CLIENT}{_LEFT_ALONE}")
     elif wanted is not None and wanted > window.current:
         reason, update = ContractMismatchReason.SERVICE_TOO_OLD, "service"
-        detail = (f"本机服务（{version}）的接口是第 {window.current} 代，本会话的安装需要第 {wanted} 代"
-                  f"或更新的服务。请更新提供本机服务的那份安装，或改由较新的安装提供服务。{_LEFT_ALONE}")
+        detail = (f"本机服务过旧，本会话需要第 {wanted} 代或更新的服务。"
+                  f"{service}提供第 {window.current} 代接口。{installation_update(provider)}"
+                  f"更新后按原管理方式重启，或改由支持所需接口的安装提供服务。{_LEFT_ALONE}")
     else:
         return None
     return ContractMismatch(reason=reason, update=update, detail=detail, declared=_cut(declared),

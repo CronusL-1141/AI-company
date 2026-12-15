@@ -289,6 +289,10 @@ def main() -> None:
         opening = notice.begin_start("codex", session_id, source)
         pending, reason = notice.fetch_ledger("codex", "SessionStart", source, payload,
                                               reader="leader-codex", timeout=2.0)
+        if reason == notice.CONTRACT_REFUSED:
+            notice.emit_contract_refusal("codex", "SessionStart", payload, opening, pending,
+                                         source=source, model_text=_tool_index(payload))
+            return
         lines, located, memories = direction_memories(notice, payload, pending, reason)
         line, note, delivery_ids = "", "", []
         if pending is not None:

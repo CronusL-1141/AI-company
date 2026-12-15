@@ -117,9 +117,9 @@ def trusted_hash(event: str, group: dict, handler: dict, *, windows: bool = Fals
     return "sha256:" + hashlib.sha256(serialized.encode()).hexdigest()
 
 
-def _owned(command: object, installed: Path) -> bool:
+def _hook_path(command: object, installed: Path) -> Path | None:
     if not isinstance(command, str):
-        return False
+        return None
     try:
         lexer = shlex.shlex(command, posix=os.name != "nt", punctuation_chars=";&|<>()")
         lexer.whitespace_split = True
@@ -128,7 +128,7 @@ def _owned(command: object, installed: Path) -> bool:
     except ValueError as exc:
         raise UnsupportedDeclarationError from exc
     if not parts:
-        return False
+        return None
 
     def installed_script(part: str) -> bool:
         candidate = Path(part)
@@ -155,24 +155,28 @@ def _owned(command: object, installed: Path) -> bool:
     if any(token and all(char in ";&|<>()" for char in token) for token in parts) and references_install(command):
         raise UnsupportedDeclarationError
     if installed_script(parts[0]):
-        return True
+        return Path(parts[0])
     if re.fullmatch(r"python(?:[0-9]+(?:\.[0-9]+)*)?", Path(parts[0]).name):
         if len(parts) > 1 and not parts[1].startswith("-"):
             if installed_script(parts[1]):
-                return True
+                return Path(parts[1])
             if references_install(parts[1]):
                 raise UnsupportedDeclarationError
-            return False
+            return None
     elif Path(parts[0]).name in {"echo", "printf"}:
-        return False
+        return None
     # Expansion, flags and shell/env wrappers are unknown, not unrelated.
     if references_install(command):
         raise UnsupportedDeclarationError
-    return False
+    return None
 
 
-def _trust_state(home: Path, config: dict, manifest: dict) -> str:
-    """Return trusted/untrusted/unverified, or no-data for no applicable hooks."""
+def _owned(command: object, installed: Path) -> bool:
+    return _hook_path(command, installed) is not None
+
+
+def _hook_states(home: Path, config: dict, manifest: dict) -> tuple[list[tuple[Path, str]], bool]:
+    """Proven adapter paths and native trust states, plus any unverified declarations."""
     hooks = manifest.get("hooks")
     settings = config.get("hooks", {})
     if not isinstance(hooks, dict) or not isinstance(settings, dict):
@@ -190,9 +194,8 @@ def _trust_state(home: Path, config: dict, manifest: dict) -> str:
     if enabled is False:
         raise NoDataError  # deliberate feature disable is not missing trust
     installed = home / "hooks" / OBSERVER_DIRNAME
-    count = 0
+    found: list[tuple[Path, str]] = []
     unknown = False
-    untrusted = False
     for event, groups in hooks.items():
         if not isinstance(groups, list):
             raise NoDataError
@@ -205,9 +208,9 @@ def _trust_state(home: Path, config: dict, manifest: dict) -> str:
                 try:
                     command = (handler.get("commandWindows", handler.get("command_windows", handler.get("command")))
                                if os.name == "nt" else handler.get("command"))
-                    if not _owned(command, installed):
+                    path = _hook_path(command, installed)
+                    if path is None:
                         continue
-                    count += 1
                     event_key = _EVENTS.get(event, event)
                     key = f"{home / 'hooks.json'}:{event_key}:{group_index}:{handler_index}"
                     state = states.get(key, {})
@@ -216,22 +219,52 @@ def _trust_state(home: Path, config: dict, manifest: dict) -> str:
                     if state.get("enabled") is False:
                         # /hooks disabling is an explicit host choice, not a
                         # reason to tell the user to grant trust again.
+                        found.append((path, "disabled"))
                         continue
                     current = trusted_hash(event, group, handler, windows=os.name == "nt")
                     saved = state.get("trusted_hash")
                     if saved is not None and not isinstance(saved, str):
                         raise UnsupportedDeclarationError
-                    if saved != current:
-                        untrusted = True
+                    found.append((path, "trusted" if saved == current else "untrusted"))
                 except UnsupportedDeclarationError:
                     unknown = True
-    if untrusted:
+    return found, unknown
+
+
+def _trust_state(home: Path, config: dict, manifest: dict) -> str:
+    """Return trusted/untrusted/unverified, or no-data for no applicable hooks."""
+    found, unknown = _hook_states(home, config, manifest)
+    if any(state == "untrusted" for _, state in found):
         return "untrusted"
     if unknown:
         return "unverified"
-    if not count:
+    if not found:
         raise NoDataError
     return "trusted"
+
+
+def read_config(home: Path) -> dict:
+    """Read the Codex settings as bounded TOML data."""
+    try:
+        return tomllib.loads(read_bounded(home / "config.toml", _MAX_CONFIG_BYTES).decode("utf-8"))
+    except (ValueError, UnicodeError) as exc:
+        raise NoDataError from exc
+
+
+def trusted_adapter_hooks(home: Path, config: dict) -> frozenset[Path]:
+    """Read the registered, enabled adapter scripts Codex is allowed to execute."""
+    manifest_path = home / "hooks.json"
+    signature = file_signature(manifest_path)
+    try:
+        manifest = json.loads(read_bounded(manifest_path, _MAX_CONFIG_BYTES))
+    except (ValueError, UnicodeError) as exc:
+        raise NoDataError from exc
+    if not isinstance(manifest, dict):
+        raise NoDataError
+    hooks, _ = _hook_states(home, config, manifest)
+    if file_signature(manifest_path) != signature:
+        raise NoDataError
+    return frozenset(path for path, state in hooks if state == "trusted")
 
 
 class CodexTrustDetector:
@@ -261,7 +294,7 @@ class CodexTrustDetector:
         if self._cache is not None and self._cache[0] == identity and now - self._cache[1] < _CACHE_SECONDS:
             return self._cache[2]
         try:
-            config = tomllib.loads(read_bounded(paths[0], _MAX_CONFIG_BYTES).decode("utf-8"))
+            config = read_config(home)
             raw = read_bounded(paths[1], _MAX_CONFIG_BYTES)
             manifest = json.loads(raw)
         except (ValueError, UnicodeError) as exc:

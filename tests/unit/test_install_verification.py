@@ -156,3 +156,12 @@ def test_entry_points_print_through_a_windows_pipe(tmp_path, command):
                           env=env, capture_output=True, timeout=60)
     assert b"Traceback" not in done.stderr, done.stderr.decode("utf-8", "replace")
     assert str(folder).encode("utf-8") in done.stdout, done.stdout.decode("utf-8", "replace")
+
+
+def test_update_does_not_switch_a_service_if_the_new_package_cannot_import(install_mod, monkeypatch):
+    monkeypatch.setattr(install_mod, "pip_install", lambda *args: False)
+    monkeypatch.setattr(install_mod, "verify_runtime_dependencies", lambda project_root: ["aiteam"])
+    assert not install_mod.install_python_package(INSTALLER.parent)
+    assert install_mod.FAILED
+    monkeypatch.setattr(subprocess, "run", lambda *a, **kw: pytest.fail("unverified source attempted replacement"))
+    install_mod._finish_service_update(INSTALLER.parent, (INSTALLER.parent,))

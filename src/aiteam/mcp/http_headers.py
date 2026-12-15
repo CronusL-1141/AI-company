@@ -30,6 +30,10 @@ _CONTRACT = "2"
 class _IncompatibleError(Exception):
     """The server answered, so starting another service would not help."""
 
+    def __init__(self, hint: str, *, update_client: bool = False) -> None:
+        super().__init__(hint)
+        self.update_client = update_client
+
 
 class FixedAddress(urllib.request.HTTPRedirectHandler):
     """Probe the listener that will actually receive the MCP connection."""
@@ -74,13 +78,9 @@ def _same_database(expected: Path, actual: str) -> bool:
             or (expected.exists() and candidate.exists() and expected.samefile(candidate)))
 
 
-def _ready(url: str, deadline: float) -> str:
-    """Return the listener's database spelling after a read-only verification."""
+def _ready(url: str, deadline: float, database: str = "") -> str:
+    """Verify this helper's contract, using the runtime's verified database when supplied."""
     try:
-        expected = _selected_db_path()
-        if expected is None:
-            print("无法确定 HTTP MCP 应连接的数据库，请设置 AITEAM_DB_PATH。", file=sys.stderr)
-            return ""
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), FixedAddress())
 
         def read(path: str, database: str = ""):
@@ -94,12 +94,18 @@ def _ready(url: str, deadline: float) -> str:
             with opener.open(request, timeout=min(2, remaining)) as response:
                 return json.loads(response.read(64 * 1024))
 
-        health = read("/api/health")
-        actual = health.get("db_path") if isinstance(health, dict) and health.get("status") == "ok" else None
-        if not isinstance(actual, str) or not _same_database(expected, actual):
-            print(f"HTTP MCP 数据库核验失败，当前指定的是 {expected.resolve()}。", file=sys.stderr)
-            return ""
-        return actual if supports_project_context(read("/api/mcp/http-readiness", actual)) else ""
+        if not database:
+            expected = _selected_db_path()
+            if expected is None:
+                print("无法确定 HTTP MCP 应连接的数据库，请设置 AITEAM_DB_PATH。", file=sys.stderr)
+                return ""
+            health = read("/api/health")
+            actual = health.get("db_path") if isinstance(health, dict) and health.get("status") == "ok" else None
+            if not isinstance(actual, str) or not _same_database(expected, actual):
+                print(f"HTTP MCP 数据库核验失败，当前指定的是 {expected.resolve()}。", file=sys.stderr)
+                return ""
+            database = actual
+        return database if supports_project_context(read("/api/mcp/http-readiness", database)) else ""
     except HTTPError as exc:
         with exc:
             if exc.code == 426:
@@ -107,13 +113,30 @@ def _ready(url: str, deadline: float) -> str:
                     answer = json.loads(exc.read(64 * 1024))
                 except (ValueError, OSError, HTTPException):
                     answer = None
-                hint = answer.get("detail") if isinstance(answer, dict) else None
+                refusal = isinstance(answer, dict) and answer.get("error") == "contract_mismatch"
+                hint = answer.get("detail") if refusal else None
                 if not isinstance(hint, str) or not hint.strip():
                     hint = "本机服务拒绝了当前接口，请检查客户端和服务安装。"
-                raise _IncompatibleError(hint) from exc
+                raise _IncompatibleError(hint, update_client=refusal and answer.get("update") == "client") from exc
         return ""
     except (ImportError, OSError, ValueError, RuntimeError, HTTPException):
         return ""
+
+
+def _helper_update(script: Path | None) -> str:
+    path = Path(__file__).resolve()
+    installed = path.parts[-2:] == ("bin", "aiteam-http-headers.py")
+    home = path.parent.parent
+    if installed and (home / "config.toml").is_file() and script and script.is_absolute() and (
+        script.parts[-2:] == ("scripts", "codex_runtime.py")
+    ):
+        adapter = script.with_name("codex_adapter.py")
+        if adapter.is_file():
+            command = shlex.join([sys.executable, str(adapter), "update", "--codex-home", str(home),
+                                  "--no-migrate-data"])
+            return (f"当前 Codex 的 HTTP MCP helper 位于 {path}。请先更新源码目录 {adapter.parent.parent}，"
+                    f"再运行 {command} 并重新连接。")
+    return f"请更新当前 Codex 配置使用的 HTTP MCP helper（{path}），再重新连接。"
 
 
 def mcp_installation_error(interpreter: str | Path, cwd: Path, env: dict[str, str], *, timeout: float = 15) -> str:
@@ -190,16 +213,24 @@ def main() -> int:
     deadline = time.monotonic() + args.timeout
     url = args.api_url.rstrip("/")
     script = args.runtime_script
-    if script and script.is_absolute() and script.is_file() and args.runtime_dir is not None:
-        database = _ensure_runtime(script, args.runtime_dir, url, deadline)
-        if not database:
-            return 1
-    else:
-        try:
+    runtime = script and script.is_absolute() and script.is_file() and args.runtime_dir is not None
+    try:
+        if runtime:
+            verified_db = _ensure_runtime(script, args.runtime_dir, url, deadline)
+            if not verified_db:
+                return 1
+            # A copied helper can outlive an update of the source runtime.
+            database = _ready(url, deadline, verified_db)
+            if not database:
+                print("HTTP MCP 未能核验当前连接，请检查运行中的服务后重试。", file=sys.stderr)
+                return 1
+        else:
             database = _ready(url, deadline)
-        except _IncompatibleError as exc:
-            print(str(exc), file=sys.stderr)
-            return 1
+    except _IncompatibleError as exc:
+        print(str(exc), file=sys.stderr)
+        if exc.update_client:
+            print(_helper_update(script), file=sys.stderr)
+        return 1
     if not database:
         if script:
             print("OS runtime 安装路径失效或缺少 runtime-dir，请修复 Codex 安装配置。", file=sys.stderr)

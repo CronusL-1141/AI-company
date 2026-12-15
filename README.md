@@ -382,8 +382,8 @@ cd AI-company
 # Step 2: Run the Claude Code installer (MCP + CC hooks + CC templates + API)
 python3 install.py
 
-# Step 3: Restart Claude Code — everything activates automatically
-# API server starts automatically when MCP loads. No manual startup needed.
+# Step 3: Restart Claude Code to load the hooks and MCP registration
+# MCP connects to the shared API or starts it on demand.
 # Verify: run /mcp in CC and check that ai-team-os tools are mounted
 ```
 
@@ -401,12 +401,14 @@ Codex uses the shared OS backend with its own adapter. The on-demand runtime is 
    python3 scripts/codex_adapter.py status
    ```
 
-   Replace `8000` with your chosen port. The installer backs up changed files, preserves unrelated settings and hooks, and rolls back failed writes. It respects `CODEX_HOME`. Opening a new Codex connection starts the API on demand; closing the terminal does not stop it. No login service or scheduled restart is installed.
+   Replace `8000` with your chosen port. The installer backs up changed files, preserves unrelated settings and hooks, and rolls back failed writes. It respects `CODEX_HOME`. A new Codex connection reuses the compatible API or starts it on demand. Closing the terminal leaves the API running. The adapter installs no login service or scheduled restart.
 3. Reload Codex and review its first-time Hook trust prompts in the CLI/TUI or Desktop Hook settings. MCP connectivity and Hook approval are separate checks.
-4. After updating the repository and dependencies, run `python3 scripts/codex_adapter.py update`, then `status`. Source updates do not replace code already loaded by a running API. Follow the reported restart requirement: coordinate use of the shared service, stop only the runtime-owned API, then reconnect Codex. Externally managed APIs must be restarted by their owner. Unknown source state is not proof that an update is active.
+4. After updating the repository and dependencies, run `python3 scripts/codex_adapter.py update`, then `status`. Open a new Codex session to load the updated hooks and MCP configuration. The Codex connection helper leaves running services in place. If the shared API still needs to load updated code, follow [Shared API and updates](#shared-api-and-updates).
 5. Verify a real MCP tool call and the installed Hook observation in the API and Dashboard. File copies and tool discovery alone do not prove the complete observation chain. Script-body changes normally preserve trust; changed registrations may require approval again.
 
 Ordinary `install`, `update` and `upgrade` commands check the selected home, verified open Codex windows and installations registered to this checkout. Use `--dry-run` to preview the targets. Use `--codex-home` to select one independent directory. An update lists new homes that still need installation.
+
+When several Codex homes share the local API, only the affected home gets a warning about an incompatible interface or a legacy launcher. If an older hook cannot report its home, use the installer or an explicit check to inspect the installation. Each account remembers which repair instructions it has shown.
 
 Orca manages its own account files. Update the default Codex installation, then open a new Codex window for that account in Orca to refresh hook registrations. Reselect the account or restart Orca for MCP configuration changes. A mention with an unknown or conflicting home stays unread and the send receipt reports why it was skipped. Shared daemon threads without a confirmed window remain unconfirmed.
 
@@ -416,15 +418,22 @@ Pass the `wake_lookup` fields from a send receipt to `channel_who` for an update
 
 If you already use a stdio MCP connection and only want to update its Hook adapter, run `python3 scripts/codex_adapter.py update --hooks-only`. This preserves the MCP configuration byte for byte; switching transports requires a separate explicit migration.
 
-Claude Code settings, startup briefings, templates and execution controls remain separate. This release does not enable HTTP/2 or change an existing Dashboard port.
+Claude Code uses its own settings, startup briefings, templates and execution controls. Codex connects to HTTP MCP at the configured API address.
+
+### Shared API and updates
+
+Claude Code and Codex can share one API for the same SQLite database. The database records which installed code and Python interpreter provide the service. Clients from different installations can connect when their API interfaces are compatible. A package version difference alone leaves the service in place. If the interfaces are incompatible, the error identifies which installation to update. An explicit `AITEAM_API_URL` selects an address for connections only.
+
+- **Source install.** From the checkout you installed, run `python3 install.py --update` (or `python3 scripts/update.py`). At the end of the update, the updater can replace an older running API from the same installation when it was started on demand and no sessions are working. It verifies the new running version at the original address. Busy sessions keep using the current process, and the output tells you which version is still running when it can verify it. After work finishes, open a new Claude Code session to retry an eligible upgrade, or run `aiteam service restart`. The service check leaves stopped, paused, separately managed and other installations' services alone. A legacy data directory move has its own checks, described below.
+- **Plugin install.** Refresh the marketplace and update the plugin as shown in Option A. The first Claude Code restart refreshes the Python package. Follow its prompt to restart again and load the updated hooks and MCP. The stdio MCP startup can apply an eligible same-installation service upgrade when idle.
+- **Older launchers.** If a notice identifies an installation from before the shared-service runtime, update it using the command shown or remove that installation if you no longer use it. An older copy under a separate Python interpreter can still launch a service using its old rules.
+- **macOS sync center.** If the updater reports a loaded center LaunchAgent using the old command, run `python3 scripts/install_center_launchd.py --apply` on the center to migrate it explicitly. The regular update leaves the LaunchAgent configuration alone.
+
+After a source update, restart Claude Code even when the API was already upgraded. A new session loads the installed hooks and MCP configuration. Use `aiteam service status` to check the address, running version, startup source and interface compatibility. If a local API stays unresponsive, run `aiteam service restart` from a terminal. Use `aiteam service start` to resume a paused on-demand service, or use the original manager for a stopped managed service.
 
 ### Verify Installation
 
-```bash
-# Use the actual running API port; 8000 is the usual default.
-curl http://127.0.0.1:8000/api/health
-# Expected: {"status": "ok"}
-```
+Use `aiteam service status` to find the running API address. Open its Dashboard or request `/api/health` at that address and check for `"status": "ok"`.
 
 To remove only this host integration, preview first and then apply:
 
@@ -628,7 +637,7 @@ The OS only displays evidence it can attribute. Missing native metadata stays un
 
 ### Why can new files exist while the Dashboard still shows old behavior?
 
-The running API, built Dashboard, installed adapter files and host hook trust are separate layers. Update compatible pieces together and verify an actual event through the chain; reloading MCP alone does not replace them all.
+An update can refresh files while an older API process continues serving. Check the running version with `aiteam service status`, restart the host to load the installed hooks and MCP, then verify an actual event in the Dashboard. See [Shared API and updates](#shared-api-and-updates).
 
 ### Will a terminal session tell me about OS updates?
 
@@ -857,7 +866,7 @@ The single largest tool family — the full research funnel from scan to integra
 
 | Tool | Description |
 |------|-------------|
-| `os_health_check` | Health check with on-demand reconciliation of the verified local API PID |
+| `os_health_check` | Check whether MCP can access the API and verify the local API process identity |
 | `os_restart_api` | Restart safely; `dry_run=true` previews imports and `source_root` selects the checkout |
 | `os_config_change` | Change the user's installation only after a previewed consent: preview with sha256 per file and a 10-minute token, then apply with the user's words; backs up first and records a decision event |
 | `event_list` | View the system event stream |
@@ -865,13 +874,10 @@ The single largest tool family — the full research funnel from scan to integra
 | `find_skill` | 3-layer progressive skill discovery (quick recommend / category browse / full detail) |
 
 Development restarts can first use `os_restart_api(source_root="/absolute/repo", dry_run=true)`
-to verify imports without stopping the service. An actual restart preserves the database target
-when changing the working directory. Health checks reconcile only the managed port and a verified
-process identity; they do not adopt arbitrary listeners. This is on-demand repair, not a daemon.
-`psutil` is an explicit runtime dependency. If it is unavailable on POSIX, read-only process
-checks can still recognize an existing API and a confirmed-dead lock owner; uncertain identities
-do not authorize killing a process or launching a duplicate service. Health checks use the
-current port file or explicit API URL, including non-default ports.
+to verify imports without stopping the service. A restart keeps the database and registered address.
+If the API is unresponsive or the MCP connection is unavailable, use `aiteam service restart`
+from a terminal. A restart checks local service ownership and whether sessions are working.
+`aiteam service status` reports the running API address, version, and startup source.
 
 Event delivery isolates slow WebSocket clients with bounded concurrent sends. Dashboard events
 coalesce query refreshes over 200 ms, preserving in-flight requests until a 30-second refresh

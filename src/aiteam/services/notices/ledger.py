@@ -20,6 +20,7 @@ user line is held back.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 import uuid
@@ -29,7 +30,8 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from aiteam.clock import parse_utc, utc_now
-from aiteam.services.notices import delivery, transcript
+from aiteam.services.codex_home import resolve_installation
+from aiteam.services.notices import delivery, install_scope, transcript
 from aiteam.services.notices.catalog import (
     CATALOG,
     SEVERITY_RANK,
@@ -40,6 +42,7 @@ from aiteam.services.notices.detectors import (
     DetectContext,
     DetectorRun,
     Scope,
+    host_versions,
     run_detectors,
     selected,
     session_launch_intro,
@@ -231,8 +234,13 @@ async def apply_runs(
             await repo.clear_notices(sorted(set(stale)), now)
 
 
-async def expire_ttl(repo, now: datetime) -> None:
-    """Clear active notices whose entry has ``clear=ttl:<seconds>`` and aged out."""
+async def expire_ttl(repo, now: datetime, *, retire_comparisons: bool = True) -> None:
+    """Clear aged-out notices and retire open E15 package-version comparisons."""
+    if retire_comparisons:
+        host_notices, _ = await repo.list_notices(statuses=OPEN_STATUSES, catalog_ids=[host_versions.CATALOG_ID])
+        retired = [row.key for row in host_notices if host_versions.is_legacy_key(row.key)]
+        if retired:
+            await repo.clear_notices(retired, now)
     for entry in CATALOG.values():
         ttl = entry.ttl_seconds
         if ttl is None:
@@ -370,6 +378,18 @@ def _context_key(repo, req: PendingRequest) -> _ContextKey:
     return (_db_key(repo), req.host, req.session_id or "", req.context_gen or "")
 
 
+def _for_installation(notice: Notice, ctx: DetectContext) -> bool:
+    from aiteam.services.notices.detectors.registration import scope_folder
+
+    entry = CATALOG.get(notice.catalog_id)
+    if entry is None or not entry.installation_scope:
+        return True
+    folder = scope_folder(notice.project_id)
+    prefix = (install_scope.project_prefix(notice.catalog_id, ctx.host, folder) if folder
+              else install_scope.key_prefix(notice.catalog_id, ctx.host, ctx.codex))
+    return bool(prefix and notice.key.startswith(prefix))
+
+
 async def _rows_by_key(repo, host: str, session_id: str, shared_keys: list[str]) -> dict[str, list[NoticeDelivery]]:
     """This session's rows, plus every session's rows of the keys whose unit spans sessions."""
     rows = {row.id: row for row in await repo.list_notice_deliveries(host=host, session_id=session_id)}
@@ -498,7 +518,8 @@ async def pending(repo, req: PendingRequest, *, now: datetime | None = None, reg
         _add_receipt(receipts, delivery_id, exit_event)
     await repo.mark_notice_deliveries_emitted(_by_giving(receipts), now)
     await repo.mark_notice_deliveries_lost(claimed_before=now - LOST_AFTER, now=now)
-    await expire_ttl(repo, now)
+    codex = await install_scope.reported_installation(req)
+    await expire_ttl(repo, now, retire_comparisons=req.host != "codex" or codex is not None)
     await registration_sweep(repo, now)
 
     memory_key = _context_key(repo, req)
@@ -507,19 +528,22 @@ async def pending(repo, req: PendingRequest, *, now: datetime | None = None, reg
         _memory.prompts[memory_key] = _memory.prompts.get(memory_key, 0) + 1
 
     mention_inbox = None
+    checked: dict[str, set[str]] = {}
     if timing == "prompt":
         mention_inbox = await prompt_mention_inbox(
             repo, host=req.host, session_id=session_id, project_id=project_id, hook_reader=req.reader,
         )
+    ctx = DetectContext(
+        host=req.host, event=event, source=req.source, session_id=session_id, cwd=req.cwd,
+        project_id=project_id, facts={"real_dir": real}, now=now, repo=repo, mention_inbox=mention_inbox,
+        codex=codex,
+    )
     if timing is not None:
-        ctx = DetectContext(
-            host=req.host, event=event, source=req.source, session_id=session_id, cwd=req.cwd,
-            project_id=project_id, facts={"real_dir": real}, now=now, repo=repo, mention_inbox=mention_inbox,
-        )
         runs = await run_detectors(
             ctx, selected(ctx, timing, fresh=False, registry=registry), budget_s=DEADLINE_S.get(event),
         )
         await apply_runs(repo, runs, now, host=req.host)
+        checked = _verified_installations(runs)
         if mention_inbox is not None and mention_inbox.session_id and any(
             isinstance(run.detector, ChannelMentionDetector) and run.findings is None for run in runs
         ):
@@ -539,9 +563,13 @@ async def pending(repo, req: PendingRequest, *, now: datetime | None = None, reg
     active = [
         row for row in active
         if offered(row, mention_inbox, project_id)
+        and _for_installation(row, ctx)
+        and (row.catalog_id not in checked or row.key in checked[row.catalog_id])
         and (row.catalog_id != session_launch_intro.CATALOG_ID or session_launch_intro.available())
     ]
     picks, own_rows = await _judge(repo, req, ask, active, _memory.carry.get(memory_key, set()), now)
+    if timing == "prompt":
+        picks = await _recheck_deferred_installations(ctx, picks, registry)
     chosen = await _give_within_budget(repo, req, ask, picks, own_rows, now, language)
 
     chosen_keys = {pick.notice.key for pick, _ in chosen}
@@ -570,6 +598,30 @@ async def pending(repo, req: PendingRequest, *, now: datetime | None = None, reg
     response.user_text = "\n".join(user_lines)
     response.model_text = "\n\n".join(model_notes)
     return response
+
+
+def _verified_installations(runs: Iterable[DetectorRun]) -> dict[str, set[str]]:
+    """An unknown installation keeps its history but cannot trigger a repair instruction."""
+    checked: dict[str, set[str]] = {}
+    for run in runs:
+        for item in run.detector.catalog_ids:
+            if (entry := CATALOG.get(item)) and entry.installation_scope:
+                checked[item] = {f.key for f in run.findings or () if f.catalog_id == item}
+    return checked
+
+
+async def _recheck_deferred_installations(ctx: DetectContext, picks: list[_Pick], registry) -> list[_Pick]:
+    """Recheck a held repair instruction only when it is due again, after any user repair."""
+    due = {pick.notice.catalog_id for pick in picks if pick.entry.installation_scope}
+    if not due:
+        return picks
+    detectors = [detector for detector in selected(ctx, "session_start", fresh=False, registry=registry)
+                 if due.intersection(detector.catalog_ids)]
+    runs = await run_detectors(ctx, detectors, budget_s=DEADLINE_S["UserPromptSubmit"])
+    await apply_runs(ctx.repo, runs, ctx.now, host=ctx.host)
+    checked = _verified_installations(runs)
+    return [pick for pick in picks
+            if pick.notice.catalog_id not in checked or pick.notice.key in checked[pick.notice.catalog_id]]
 
 
 async def _judge(
@@ -782,9 +834,11 @@ async def _refresh_open_mentions(
 async def refresh(repo, *, host: str = "cc", now: datetime | None = None, registry=None) -> None:
     """``fresh=1``: run every detector that can run without a session."""
     now = now or utc_now()
+    # An explicit inspection is about the service's own installation, without a calling hook.
     ctx = DetectContext(
         host=host, event="", source="", session_id="", cwd="", project_id="",
         facts={}, now=now, repo=repo,
+        codex=await asyncio.to_thread(resolve_installation) if host == "codex" else None,
     )
     runs = await run_detectors(ctx, selected(ctx, None, fresh=True, registry=registry), budget_s=3.0)
     await apply_runs(repo, runs, now, host=host)

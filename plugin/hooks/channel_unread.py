@@ -384,6 +384,10 @@ def _deliver(notice, start, payload: dict, cwd: str, audit, reader: str, explici
         "cc", opening.record, opening.t0, prompt=True)
     brief = _in_background(_fetch_brief, notice, start, cwd, opening.record, deadline) if owes_brief else None
     pending, reason = _arrived(ledger, deadline, (None, "timeout"))
+    if reason == notice.CONTRACT_REFUSED:
+        emitted = notice.emit_contract_refusal("cc", "UserPromptSubmit", payload, opening, pending)
+        audit.update(output_chars=int(emitted))
+        return reason
     legacy = (_in_background(_legacy_badge, reader, explicit_project, cwd, audit)
               if reason in ("unsupported", "error") else None)
     got = _arrived(brief, deadline, _BriefFetch(located=notice.ERROR)) if brief is not None else _BriefFetch()

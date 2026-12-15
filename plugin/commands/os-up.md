@@ -5,15 +5,13 @@ description: 确认 AI Team OS 服务在跑，异常时按正确方式重启
 
 # /os-up — 启动/确认服务
 
-**API 通常不需要你启动**：MCP 的 autostart 在会话建立时已经把它拉起，并把端口写进
-OS 数据目录的 `api_port.txt`（`aiteam paths` 可查数据目录）。
+MCP 建立连接时会复用同一份数据库的兼容服务，必要时按需启动。API 打开数据库前先取得服务锁，
+同库的第二个新版 API 进程会在打开数据库前退出。日常启停使用共享运行时的入口。
 
-1. 确认：调 MCP 工具 `os_health_check`。
-2. 不健康时：调 MCP 工具 `os_restart_api`。它保留端口发现、所有权校验与版本对齐。
-3. **不要手工 `uvicorn` 起一份**。手工实例绕开端口发现，会和 autostart 那份共用同一个
-   SQLite 库，观测写入互相覆盖。万一确实要手工起：绑 `127.0.0.1`、用 `api_port.txt` 里的
-   端口——这个 API 带写端点且无鉴权，绑 `0.0.0.0` 等于把任务/记忆/团队的增删改暴露给整个
-   局域网，而且服务照样起得来、curl 照样通，你不会察觉。
+1. 调 `os_health_check` 检查 MCP 能否访问 API。运行 `aiteam service status` 查看实际地址、版本、启动来源与管理方式。
+2. 按需服务已停止或已暂停时，运行 `aiteam service start`。托管服务由原管理器恢复。
+3. 本机 API 持续无应答或 MCP 连不通时，在终端运行 `aiteam service restart`。MCP 可用时，也可调用 `os_restart_api` 在原地址重启。
+4. 接口不兼容时，按原提示更新指定安装。发现旧启动入口时，更新对应安装，或移除已不用的那份。
 
 ## Dashboard
 

@@ -148,11 +148,16 @@ class RegistrationDetector:
         return Scope(keys=(notice_key(real),))
 
     async def detect(self, ctx: DetectContext) -> list[Finding]:
-        real = str(ctx.facts.get("real_dir") or "") or await asyncio.to_thread(real_dir, ctx.cwd)
         if ctx.project_id:
             return []
-        project_id, _ = await resolve_project_id(ctx.repo, ctx.cwd)
-        if project_id or await asyncio.to_thread(is_dismissed_sync, real):
+        # Pending resolved this directory and project together. Reuse that result
+        # for registration and the per-project installation notices in this request.
+        real = str(ctx.facts.get("real_dir") or "")
+        if not real:
+            project_id, real = await resolve_project_id(ctx.repo, ctx.cwd)
+            if project_id:
+                return []
+        if await asyncio.to_thread(is_dismissed_sync, real):
             return []
         return [Finding(
             catalog_id=CATALOG_ID,

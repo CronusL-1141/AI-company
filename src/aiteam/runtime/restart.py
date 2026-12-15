@@ -209,8 +209,8 @@ def _busy_through_api(port: int, host: str, db_path: Path | None, deadline: floa
     return busy_total
 
 
-def _busy_in_database(database: Path | None, deadline: float) -> int | None:
-    """An explicitly requested recovery cannot depend on the stalled HTTP server."""
+def busy_in_database(database: Path | None, deadline: float) -> int | None:
+    """Count the active teams' busy members without calling back into the API."""
     if not database or not database.is_file():
         return None
     try:
@@ -239,7 +239,7 @@ def guard_idle(port: int, *, force: bool = False, host: str = API_HOST, db_path:
     busy_total = None
     if is_loopback_host(host):
         if offline:
-            busy_total = _busy_in_database(db_path, deadline)
+            busy_total = busy_in_database(db_path, deadline)
         else:
             try:
                 busy_total = _busy_through_api(port, host, db_path, deadline)
@@ -250,7 +250,7 @@ def guard_idle(port: int, *, force: bool = False, host: str = API_HOST, db_path:
     if busy_total is None:
         return _error("busy_status_unverified", f"无法确认会话是否仍在工作。请稍后重试，{hint}")
     if busy_total:
-        return _error("busy_agents", f"{busy_total} 个会话正在工作。{hint}")
+        return {**_error("busy_agents", f"{busy_total} 个会话正在工作。{hint}"), "busy_count": busy_total}
     return None
 
 

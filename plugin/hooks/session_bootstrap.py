@@ -388,6 +388,12 @@ def _post_json(url: str, body: dict, timeout: float = 2.0) -> tuple[object, Base
 
 
 def locate(notice, cwd: str) -> tuple[_Place | None, str]:
+    """Locate the project for a prompt's parallel brief fetch."""
+    place, outcome = _locate(notice, cwd)
+    return place, notice.NOT_TRIED if isinstance(outcome, notice.ContractRefusal) else outcome
+
+
+def _locate(notice, cwd: str):
     """Where this session runs, as the API answers it (None when it could not say), and R's result.
 
     This is also the start's reachability probe: /api/context/resolve takes the
@@ -402,6 +408,9 @@ def locate(notice, cwd: str) -> tuple[_Place | None, str]:
     if error is not None and notice.failure_reason(error) == "unreachable":
         time.sleep(0.3)
         answer, error = _post_json(url, {"cwd": cwd, "auto_create": False})
+    refused = notice.read_contract_refusal(error)
+    if refused is not None:
+        return None, refused
     project_id = answer.get("project_id") if isinstance(answer, dict) else None
     if not isinstance(project_id, str):
         return None, notice.outcome(notice.failure_reason(error) if error is not None else "error")
@@ -796,7 +805,10 @@ def main() -> None:
     # On record before any request: what this start owes, should the host kill it.
     opening = notice.begin_start("cc", session_id, source)
     # Where is this session? Answering that is the reachability probe too.
-    place, located = locate(notice, os.getcwd().replace("\\", "/"))
+    place, located = _locate(notice, os.getcwd().replace("\\", "/"))
+    if isinstance(located, notice.ContractRefusal):
+        notice.emit_contract_refusal("cc", "SessionStart", session_info, opening, located, source=source)
+        return
     if place is None:
         # API not reachable. Never point at a manually started uvicorn: it would
         # run next to the MCP auto-started instance (duplicate reapers and wake-ups).
@@ -818,6 +830,9 @@ def main() -> None:
         split = pool.submit(_data_dir_split_notice, notice, resolution, session_info, source)
         memory_lines, memory_result = memories.result()
         pending, ledger_reason = ledger.result()
+    if ledger_reason == notice.CONTRACT_REFUSED:
+        notice.emit_contract_refusal("cc", "SessionStart", session_info, opening, pending, source=source)
+        return
     fetched = notice.Fetched.of(ledger_reason, start_source=source, located=located, memories=memory_result,
                                 memory_lines=memory_lines, project=place.project_id)
     plan = notice.decide("cc", source, opening, fetched,

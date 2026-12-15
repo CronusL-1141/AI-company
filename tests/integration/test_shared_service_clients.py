@@ -137,12 +137,39 @@ def _install_of_generation(directory: Path, contract: int) -> Path:
     """This checkout's code at *directory*, same version, speaking interface contract
     *contract*: an installation of another generation. Returns its source root."""
     source = other_install(directory, aiteam.__version__)
+    _set_contract(source, contract)
+    return source
+
+
+def _set_contract(source: Path, contract: int) -> None:
     core = source / "aiteam" / "hooks" / "hook_core.py"
     text = core.read_text(encoding="utf-8")
     assert text.count(f"\nAPI_CONTRACT = {API_CONTRACT}\n") == 1
     core.write_text(text.replace(f"\nAPI_CONTRACT = {API_CONTRACT}\n", f"\nAPI_CONTRACT = {contract}\n"),
                     encoding="utf-8")
-    return source
+
+
+@pytest.mark.parametrize("busy", [False, True], ids=["idle", "busy"])
+def test_in_place_upgrade_across_a_contract_change(machine, tmp_path, busy):
+    source = other_install(tmp_path / "same", aiteam.__version__)
+    assert autostart(machine, "tmp-first", source=source).returncode == 0
+    original = machine.wait_answering()["pid"]
+    member = machine.seed_busy_member() if busy else None
+
+    _set_contract(source, API_CONTRACT + 1)
+    set_version(source, NEXT_VERSION)
+    attempted = autostart(machine, "tmp-next", source=source)
+    health = machine.wait_answering()
+    if busy:
+        assert machine.member(member) == ("busy", "T-at-work")
+        assert machine.api_processes() == {original}
+        assert "1 个会话在工作" in attempted.stderr, attempted.stderr
+        assert not machine.events("api.termination.requested")
+    else:
+        assert attempted.returncode == 0, attempted.stderr
+        assert health["pid"] != original and health["version"] == NEXT_VERSION, attempted.stderr
+        assert health["contract"]["current"] == API_CONTRACT + 1
+        assert machine.api_processes() == machine.listeners() == {health["pid"]}
 
 
 def test_a_refused_session_is_told_to_update_and_restarts_nothing(machine, tmp_path):
@@ -316,7 +343,18 @@ def test_upgraded_install_with_members_at_work_keeps_its_service(machine, tmp_pa
     assert machine.api_processes() == machine.listeners() == before
     assert machine.events("api.termination.requested") == []
     assert machine.member(member) == ("busy", "T-at-work")
-    assert "重启" in result.stderr and ("忙" in result.stderr or "工作" in result.stderr), result.stderr
+    assert f"运行 {aiteam.__version__}" in result.stderr and "1 个会话在工作" in result.stderr
+    assert "重开会话" in result.stderr and NEXT_VERSION in result.stderr
+    assert "aiteam service restart" in result.stderr and "--force" not in result.stderr
+    # An MCP launcher's stderr may be hidden by the host. The same service must
+    # also offer the upgrade notice to the hook, even after the update on disk.
+    status, notice = http(machine.port, "/api/notices/pending", payload={
+        "host": "cc", "event": "UserPromptSubmit", "session_id": "busy-upgrade",
+        "facts": {"fallback_language": "zh", "config_dir": str(machine.home / ".claude")},
+    })
+    assert status == 200, notice
+    assert "1 个会话" in notice["user_text"] and NEXT_VERSION in notice["user_text"], notice
+    assert machine.member(member) == ("busy", "T-at-work")
 
 
 def test_a_fixed_helper_address_does_not_move_the_registered_service(machine):
@@ -473,7 +511,7 @@ class LegacyEntryStillStartsServiceError(AssertionError):
     """An actual new listener, not an unrelated setup or protocol failure."""
 
 
-@pytest.mark.xfail(strict=True, raises=LegacyEntryStillStartsServiceError, reason="批 5 识别旧入口 + 批 6 首装只连接")
+@pytest.mark.xfail(strict=True, raises=LegacyEntryStillStartsServiceError, reason="批 6 首装只连接")
 def test_desktop_cold_open_leaves_a_stopped_legacy_registration_alone(machine, tmp_path):
     """M3②: a stopped pre-lock API can still be relaunched by its registered stdio command."""
     old_source = legacy_install(tmp_path / "registered")

@@ -128,7 +128,7 @@ def _install_python_package(project_root: Path, install_mod) -> None:
     try:
         install_mod.install_python_package(project_root)
     except Exception as exc:  # noqa: BLE001 - a package step must never abort the update
-        print(f"[WARN] Python package step failed: {type(exc).__name__} - continuing")
+        install_mod._fail(f"Python package step failed ({type(exc).__name__}). Continuing with the assets.")
 
 
 def _load_install_module(project_root: Path):
@@ -319,7 +319,7 @@ def run_update(project_root: Path, *, config_dir: str | None = None, migrate_dat
     local_commit_after = _git_local_commit(project_root) if git_repo else "n/a"
 
     print("=" * 50)
-    print("  Update complete!")
+    print("  Update incomplete" if install_mod.FAILED else "  Update complete!")
     print("=" * 50)
     print()
     if local_ver_before != local_ver_after or local_commit_before != local_commit_after:

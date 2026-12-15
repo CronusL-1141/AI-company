@@ -50,7 +50,7 @@ _paths = _load_tree_module("src/aiteam/hooks/hook_core.py", "aiteam_runtime_hook
 _managed = _load_tree_module("src/aiteam/hooks/managed_paths.py", "aiteam_runtime_managed_paths")
 # The one clock (I11), as the adapter stamps its backups.
 _clock = _load_tree_module("src/aiteam/clock.py", "aiteam_runtime_clock")
-_orca = _load_tree_module("scripts/codex_orca.py", "aiteam_codex_orca").Mirrors(_managed)
+_orca = _load_tree_module("src/aiteam/services/codex_orca.py", "aiteam_codex_orca").Mirrors(_managed)
 
 RUNTIME_FILES = ("runtime.lock", "api.json", "api.log")
 _BATCH = "MCP helper 与所选配置是一个事务"

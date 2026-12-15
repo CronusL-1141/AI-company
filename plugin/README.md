@@ -36,8 +36,10 @@ python3 install.py
 - Check Python 3.11+ and Node.js availability
 - Install Python dependencies editable against the working tree (`pip install -e .`; `greenlet` is a core dependency so Apple Silicon installs directly)
 - Build the Dashboard (if Node.js is available)
-- Create the OS data directory (`~/.aiteam` by default; `aiteam paths` shows it) on a machine that has none; an older one is used where it is and moved by `python3 install.py --update`
+- Create the OS data directory (`~/.aiteam` by default, shown by `aiteam paths`) on a machine that has none
 - Generate `.mcp.json` for MCP tool discovery
+
+Use `python3 install.py --update` from the same source checkout to update a source install. An idle on-demand API verified to come from that installation can restart at its existing address and report the running version. Busy sessions keep their current service. A legacy data directory stays in place until an explicit update passes the migration checks. Restart Claude Code to load updated hooks and MCP configuration, even if the API has already restarted. See [Shared API and updates](../README.md#shared-api-and-updates).
 
 ## Features
 
@@ -52,7 +54,7 @@ python3 install.py
 | Watchdog | Health checks, issue reporting, system self-healing |
 | Meeting System | Structured meetings with conclusions and action items |
 | Memory Store | Persistent cross-conversation memory search |
-| Auto Port Discovery | API server finds available port automatically, avoids multi-project conflicts |
+| Shared local API | Compatible installations can use the same API for a database. The service keeps its registered address |
 | MCP HTTP Streamable | `/mcp/` endpoint mounted on FastAPI for HTTP-based MCP access |
 
 ## System Requirements
@@ -66,14 +68,14 @@ python3 install.py
 
 1. Install using one of the methods above
 2. Open your project directory in Claude Code
-3. Create a team: `/os-up`
+3. Check the local API with `/os-up`
 4. Start working: `/os-task`
 
 ## Commands
 
 | Command | Description |
 |---------|-------------|
-| `/os-up` | Start the OS and create a team |
+| `/os-up` | Check or recover the local API |
 | `/os-status` | View team and system status |
 | `/os-task` | Manage tasks |
 | `/os-meeting` | Start or join a meeting |
@@ -86,7 +88,7 @@ python3 install.py
 **Plugin not loading**
 - Ensure Python 3.11+ is installed: `python3 --version`
 - Run the install script: `python3 install.py`
-- Check MCP server is running: `python3 -m aiteam.mcp.server --check`
+- Check the API with `aiteam service status`. If the local API stays unresponsive, use `aiteam service restart` from a terminal
 
 **MCP tools not showing**
 - Verify `.mcp.json` exists in project root

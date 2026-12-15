@@ -1,6 +1,6 @@
 {
 "contract": {"current": 2, "oldest_client": 1},
-"reason": "任务 b521604d 的共享服务补充健康响应中的进程、数据库、管理方式、运行来源、构建和页面状态。显式停机可带预期进程号和启动时间。八处均为新增，保留第 2 代接口和未声明客户端。",
+"reason": "任务 b521604d 的 Codex 通知请求可携带本次会话的配置目录，避免多个安装共用服务时误发升级指引。旧请求仍可正常取回其他通知，接口保持第 2 代。",
 "routes": {
 "DELETE /api/agents/{agent_id}": {},
 "DELETE /api/agents/{agent_id} in path:agent_id": {"required": true, "type": "string"},
@@ -2884,6 +2884,7 @@
 "POST /api/notices/pending in body(application/json).cwd": {"default": "", "maxLength": 4096, "required": false, "type": "string"},
 "POST /api/notices/pending in body(application/json).event": {"maxLength": 64, "minLength": 1, "required": true, "type": "string"},
 "POST /api/notices/pending in body(application/json).facts": {"required": false, "type": "object"},
+"POST /api/notices/pending in body(application/json).facts.codex_home_dir": {"default": "", "maxLength": 4096, "required": false, "type": "string"},
 "POST /api/notices/pending in body(application/json).facts.config_dir": {"default": "", "maxLength": 4096, "required": false, "type": "string"},
 "POST /api/notices/pending in body(application/json).facts.emitted": {"maxItems": 500, "required": false, "type": "array"},
 "POST /api/notices/pending in body(application/json).facts.emitted[]": {"required": true, "type": "string"},

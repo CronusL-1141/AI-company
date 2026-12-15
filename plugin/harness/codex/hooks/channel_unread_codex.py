@@ -276,6 +276,9 @@ def _collect(notice, start, reader: str, explicit: str, payload: dict, opening, 
             pass  # Notice rendering still works if launch observation is unavailable.
     pending, reason = notice.fetch_ledger("codex", event, source, payload, reader=reader, project_id=explicit,
                                           timeout=1.0, deadline=deadline, **options)
+    if reason == notice.CONTRACT_REFUSED:
+        got.update(pending=pending, reason=reason)
+        return
     if pending is not None and pending.project_id:
         resolved_project_id = _identity(pending.project_id)
         if explicit and explicit != resolved_project_id:
@@ -364,6 +367,10 @@ def _deliver(notice, reader: str, explicit: str, payload: dict, audit) -> tuple[
     if got.get("error"):
         return 0, got["error"]
     pending, reason = got.get("pending"), got.get("reason", "timeout")
+    if reason == notice.CONTRACT_REFUSED:
+        audit.update(stage="write_stdout")
+        emitted = notice.emit_contract_refusal("codex", "UserPromptSubmit", payload, opening, pending)
+        return int(emitted), reason
     lines, located, memories = got.get("memories", (None, notice.ERROR if owes_brief else notice.NOT_TRIED,
                                                      notice.NOT_TRIED))
     badge, badge_reason = got.get("legacy", ("", ""))

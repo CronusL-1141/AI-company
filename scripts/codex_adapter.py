@@ -34,8 +34,7 @@ from urllib.parse import urlsplit
 ROOT = Path(__file__).resolve().parent.parent
 ADAPTER_SCRIPT = Path("scripts/codex_adapter.py")
 RUNTIME_SCRIPT = Path("scripts/codex_runtime.py")
-ORCA_SCRIPT = Path("scripts/codex_orca.py")
-ADAPTER_SCRIPTS = (ADAPTER_SCRIPT, RUNTIME_SCRIPT, ORCA_SCRIPT)
+ADAPTER_SCRIPTS = (ADAPTER_SCRIPT, RUNTIME_SCRIPT)
 if __name__ == "__main__":
     # Library callers already provide aiteam; do not change a long-lived MCP
     # process's import precedence just by loading an adapter from a source tree.
@@ -44,7 +43,7 @@ if __name__ == "__main__":
 from aiteam.clock import utc_now  # noqa: E402
 
 
-def _load_tree_module(relative: str, name: str, *, directory: str | Path = "src/aiteam") -> types.ModuleType:
+def _load_tree_module(relative: str, name: str) -> types.ModuleType:
     """A module from this script's own tree, not from an installed aiteam.
 
     The interpreter's installed aiteam may be another checkout or version: what a
@@ -52,7 +51,7 @@ def _load_tree_module(relative: str, name: str, *, directory: str | Path = "src/
     and how files land in them (managed_paths) are decided by the tree the script
     belongs to. Compiled from source, so loading leaves no __pycache__ in the tree.
     """
-    path = ROOT / directory / relative
+    path = ROOT / "src/aiteam" / relative
     module = types.ModuleType(name)
     module.__file__ = str(path)
     sys.modules[module.__name__] = module
@@ -70,7 +69,7 @@ _managed = _versions.managed_paths
 _receipts = _load_tree_module("services/codex_receipt.py", "aiteam_adapter_codex_receipt")
 # What one observer release is (its files, its version): the one rule, shared with E13 and I28.
 _release_rule = _load_tree_module("services/codex_release.py", "aiteam_adapter_codex_release")
-_orca = _load_tree_module(ORCA_SCRIPT.name, "aiteam_codex_orca", directory=ORCA_SCRIPT.parent).Mirrors(_managed)
+_orca = _load_tree_module("services/codex_orca.py", "aiteam_codex_orca").Mirrors(_managed)
 
 CODEX_DIR = ROOT / "plugin" / "harness" / "codex"
 OBSERVER_DIRNAME = "ai-team-os-observer"

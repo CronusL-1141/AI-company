@@ -181,6 +181,12 @@ def _registration_for(db_path: Path) -> Registration | None:
     return None
 
 
+def needs_refresh(db_path: Path) -> bool:
+    """An existing center job still uses the old command. Only its owner may replace it."""
+    registration = _registration_for(db_path)
+    return bool(registration and not registration.modern)
+
+
 def configuration(db_path: Path) -> tuple[bool, int | None]:
     """Read manager and port together. An invalid port still belongs to the manager."""
     registration = _registration_for(db_path)

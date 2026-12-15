@@ -8,7 +8,6 @@ split them and asks each reader where it looks.
 
 from __future__ import annotations
 
-import json
 import os
 from pathlib import Path
 
@@ -19,9 +18,12 @@ from aiteam import paths
 from aiteam.cli.commands.external_exec_cmd import _spool_path
 from aiteam.services import codex_rollout_usage
 from aiteam.services.codex_usage_recorder import CodexUsageRecorder
+from aiteam.services.notices import ledger as notice_ledger
 from aiteam.services.notices.detectors import NoDataError, codex_copies, host_versions
 from aiteam.storage.codex_usage_journal import CodexUsageJournalRepository
 from aiteam.storage.engine_pool import engine_pool
+from aiteam.storage.repository import StorageRepository
+from unit.notices.test_host_contract_api import _codex
 from unit.services.test_codex_usage_journal import encode, ledger, source
 
 SPELLINGS = ["tilde", "padded", "blank"]
@@ -64,11 +66,16 @@ async def test_usage_recorder_reads_the_resolved_home(home, tmp_path):
         await engine_pool.get_engine(url).dispose()
 
 
-def test_host_versions_reads_the_receipt_in_the_resolved_home(home):
-    receipt = home / "hooks" / host_versions.CODEX_OBSERVER_DIRNAME / host_versions.CODEX_RECEIPT_NAME
-    receipt.parent.mkdir(parents=True)
-    receipt.write_text(json.dumps({"aiteam_version": "9.8.7"}), encoding="utf-8")
-    assert host_versions.codex_adapter_version() == "9.8.7"
+async def test_explicit_notice_check_uses_the_registered_observer_in_the_resolved_home(home, tmp_path):
+    _codex(home, "9.8.7", 3)
+    repo = StorageRepository(f"sqlite+aiosqlite:///{tmp_path / 'notices.db'}")
+    await repo.init_db()
+    try:
+        await notice_ledger.refresh(repo, host="codex", registry=[host_versions.HostVersionsDetector()])
+        [finding], _ = await repo.list_notices(catalog_ids=[host_versions.CATALOG_ID])
+        assert finding.variant == "service" and finding.params == {"mine": "3", "other": "2"}
+    finally:
+        await engine_pool.get_engine(repo.db_url).dispose()
 
 
 def test_codex_copies_judges_the_resolved_home(home):

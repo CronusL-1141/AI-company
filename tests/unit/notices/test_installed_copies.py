@@ -1,4 +1,4 @@
-"""E11 installed_copy_stale and E15 host_version_mismatch detectors (batch B).
+"""E11 installed_copy_stale detector (batch B).
 
 The hook chain is installed the way the source installer does it (hook_versions.plan
 and apply: a version folder, CURRENT, an entry stub under every entry name) and judged
@@ -20,7 +20,6 @@ from aiteam.hooks import hook_versions
 from aiteam.services.notices import ledger
 from aiteam.services.notices.detectors import DetectContext, NoDataError
 from aiteam.services.notices.detectors import installed_copies as copies
-from aiteam.services.notices.detectors.host_versions import HostVersionsDetector
 from aiteam.services.notices.detectors.installed_copies import InstalledCopiesDetector
 from aiteam.types import NoticeStatus
 
@@ -255,39 +254,6 @@ async def test_stale_copies_reach_the_session_start_line_and_clear(repo, source_
     await ledger.pending(repo, request(session="s2"))
     [row] = (await repo.list_notices(key_prefix="installed_copy_stale:"))[0]
     assert row.status == NoticeStatus.CLEARED
-
-
-def _receipt(home: Path, **fields) -> None:
-    write_json(home / ".codex" / "hooks" / "ai-team-os-observer" / ".aiteam-codex-install.json",
-               {"schema": 1, **fields})
-
-
-async def test_host_versions_needs_both_sides(repo, isolated_home, monkeypatch):
-    monkeypatch.delenv("CODEX_HOME", raising=False)
-    detector = HostVersionsDetector()
-    with pytest.raises(NoDataError):
-        await detector.detect(_ctx(repo))
-    _plugin(isolated_home, "1.14.0")
-    _receipt(isolated_home, repo_root="/x")  # today's receipt: no version field
-    with pytest.raises(NoDataError):
-        await detector.detect(_ctx(repo))
-    _receipt(isolated_home, aiteam_version="1.14.0")
-    assert await detector.detect(_ctx(repo)) == []
-    _receipt(isolated_home, aiteam_version="1.13.1")
-    [hit] = await detector.detect(_ctx(repo))
-    assert hit.key == "host_version_mismatch:1.14.0:1.13.1"
-    # Codex is older: the hit is Codex's, in its own words and with its own update steps.
-    assert hit.host == "codex" and hit.variant == "codex"
-    assert hit.params == {"mine": "v1.13.1", "other": "v1.14.0"}
-
-
-async def test_host_versions_ignores_a_source_install(repo, isolated_home, monkeypatch):
-    monkeypatch.delenv("CODEX_HOME", raising=False)
-    (isolated_home / ".aiteam").mkdir(parents=True, exist_ok=True)
-    (isolated_home / ".aiteam" / "install_path.txt").write_text("/src", encoding="utf-8")
-    _receipt(isolated_home, aiteam_version="1.13.1")
-    with pytest.raises(NoDataError):
-        await HostVersionsDetector().detect(_ctx(repo))
 
 
 # Who owns the copies is the main chain's owner record of this config folder

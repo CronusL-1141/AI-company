@@ -1,18 +1,8 @@
-"""E15 host_version_mismatch: the Claude Code install and the Codex adapter differ.
+"""E15 compares the requesting host's installed clients with this service's interface window.
 
-Both hosts start the same shared service, and the autostart kills and restarts
-a running service whose version differs from its own, so two different
-package versions keep restarting each other.
-
-* Claude Code side: the install selected by E09's ``install_kind``. A plugin
-  reports its registry version; a source install reports the matching project
-  and package versions in the tree recorded in ``install_path.txt``. Never
-  substitute this API's checkout for another installation.
-* Codex side: ``aiteam_version`` in the adapter's install receipt.
-
-When either side is missing nothing is judged and nothing is cleared. Each host
-only hears about itself: a hit is bound to the older side, whose session gets
-its own version and update steps; the newer side is not told.
+Read only the code selected by registrations and the active hook entry. The package
+version, an inactive hook folder and this API's own tool code cannot prove which
+contract another installation declares.
 """
 
 from __future__ import annotations
@@ -20,125 +10,299 @@ from __future__ import annotations
 import ast
 import asyncio
 import json
+import os
 import re
-import tomllib
+import shlex
+from functools import lru_cache
 from pathlib import Path
 
-from aiteam.paths import codex_home
-from aiteam.services.notices import install_kind
-from aiteam.services.notices.detectors import DetectContext, Finding, NoDataError, Scope
+from aiteam import paths
+from aiteam.api import contract
+from aiteam.hooks import hook_core, hook_versions
+from aiteam.runtime import legacy_entries, registry
+from aiteam.runtime.import_roots import module_literals
+from aiteam.services.notices import install_scope
+from aiteam.services.notices.detectors import (
+    DetectContext,
+    Finding,
+    IncompleteEvidenceError,
+    NoDataError,
+    Scope,
+    codex_trust,
+)
+from aiteam.services.notices.detectors import codex_copies as copies
+from aiteam.services.notices.detectors.registration import dir_scope
+from aiteam.types import CodexInstallation, ContractMismatchReason
 
-CODEX_OBSERVER_DIRNAME = "ai-team-os-observer"
-CODEX_RECEIPT_NAME = ".aiteam-codex-install.json"
-CODEX_VERSION_FIELDS: tuple[str, ...] = ("aiteam_version",)
-_MAX_RECEIPT_BYTES = 256 * 1024
-# A release segment ("1.14.0") and whatever follows it ("rc1", ".dev0", "+local").
-_VERSION = re.compile(r"(\d+(?:\.\d+)*)(.*)", re.DOTALL)
-_MAX_VERSION_CHARS = 64
+CATALOG_ID = "host_version_mismatch"
+_CC_BOOTSTRAP = "session_bootstrap.py"
+_CODEX_BOOTSTRAP = "session_bootstrap_codex.py"
+_CORE = "hook_core.py"
+_MAX_DOCUMENT = 1024 * 1024
+_PYTHON = re.compile(r"python(?:[0-9]+(?:\.[0-9]+)*)?(?:\.exe)?", re.IGNORECASE)
+_HTTP_HELPER = ("src", "aiteam", "mcp", "http_headers.py")
 
 
-def codex_adapter_version() -> str:
-    """Package version recorded by the Codex adapter install, "" when unknown."""
+def is_legacy_key(key: str) -> bool:
+    """Recognize the retired package-version pair, including rows without a host."""
+    catalog_id, _, pair = key.partition(":")
+    left, sep, right = pair.partition(":")
+    return bool(catalog_id == CATALOG_ID and sep
+                and left.removeprefix("v")[:1].isdigit() and right.removeprefix("v")[:1].isdigit())
+
+
+@lru_cache(maxsize=32)
+def _literal_generation(path: Path, signature: tuple[int, ...], symbol: str, digest: str | None) -> int | None:
+    """Read the installed client's top-level declaration as data, without executing it."""
     try:
-        path = codex_home() / "hooks" / CODEX_OBSERVER_DIRNAME / CODEX_RECEIPT_NAME
-        if path.stat().st_size > _MAX_RECEIPT_BYTES:
-            return ""
-        receipt = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, RuntimeError, UnicodeError, ValueError):  # RuntimeError: a "~user" naming no user
-        return ""
-    if not isinstance(receipt, dict):
-        return ""
-    for name in CODEX_VERSION_FIELDS:
-        value = receipt.get(name)
-        if isinstance(value, str) and value.strip():
-            return value.strip().lstrip("v")
-    return ""
+        raw = copies.read_bounded(path, _MAX_DOCUMENT)
+        if copies.file_signature(path) != signature or (digest and hook_versions.sha256(raw) != digest):
+            return None
+        tree = ast.parse(raw)
+    except (NoDataError, SyntaxError, ValueError, RecursionError):
+        return None
+    values = module_literals(tree, symbol)
+    if values is None or len(values) != 1:
+        return None
+    value = values[0]
+    # The standalone Codex MCP header helper stores its wire number as a string.
+    if symbol == "_CONTRACT" and not digest and module_literals(tree, "_CONTRACT_HEADER") != [paths.CONTRACT_HEADER]:
+        return None
+    if symbol == "_CONTRACT" and isinstance(value, str) and re.fullmatch(r"[0-9]{1,9}", value):
+        value = int(value)
+    return value if type(value) is int and 1 <= value <= 999_999_999 else None
 
 
-def _source_version(baseline: str) -> str:
-    """Read the recorded source package as data, without importing or guessing a path.
-
-    The source installer records its own root and installs it editable. Both
-    project identity and the package's literal runtime version must agree; a
-    missing, foreign or partially updated tree is an incomplete observation.
-    """
-    root = Path(baseline)
-    if not baseline or not root.is_absolute():
-        return ""
+def _generation(path: Path, symbol: str = "API_CONTRACT", *, digest: str | None = None) -> int | None:
     try:
-        documents = []
-        for path in (root / "pyproject.toml", root / "src/aiteam/__init__.py"):
-            with path.open(encoding="utf-8") as stream:
-                document = stream.read(_MAX_RECEIPT_BYTES + 1)
-            if len(document) > _MAX_RECEIPT_BYTES:
-                return ""
-            documents.append(document)
-        project = tomllib.loads(documents[0]).get("project")
-        if not isinstance(project, dict) or project.get("name") != "ai-team-os":
-            return ""
-        declared = project.get("version")
-        if not isinstance(declared, str) or not declared.strip():
-            return ""
-        tree = ast.parse(documents[1])
-    except (OSError, UnicodeError, ValueError, SyntaxError):
-        return ""
-    literals = []
-    for node in tree.body:
-        if isinstance(node, ast.Assign):
-            targets = node.targets
-        elif isinstance(node, ast.AnnAssign):
-            targets = [node.target]
-        else:
+        return _literal_generation(path, copies.file_signature(path), symbol, digest)
+    except NoDataError:
+        return None
+
+
+def _matches(path: Path, digest: str | None) -> bool:
+    try:
+        return bool(digest and copies.file_signature(path)
+                    and hook_versions.sha256(copies.read_bounded(path, _MAX_DOCUMENT)) == digest)
+    except NoDataError:
+        return False
+
+
+def _document(path: Path) -> dict:
+    """An absent JSON registration is empty; an unreadable one is unknown."""
+    if not copies.file_signature(path, missing_ok=True):
+        return {}
+    try:
+        value = json.loads(copies.read_bounded(path, _MAX_DOCUMENT))
+    except (ValueError, UnicodeError) as exc:
+        raise NoDataError from exc
+    if not isinstance(value, dict):
+        raise NoDataError
+    return value
+
+
+def _cc_bootstrap_registered(settings: dict, *paths_to_entry: str) -> bool:
+    hooks = settings.get("hooks", {})
+    if not isinstance(hooks, dict):
+        raise NoDataError
+    groups = hooks.get("SessionStart", [])
+    if not isinstance(groups, list):
+        raise NoDataError
+    for group in groups:
+        if not isinstance(group, dict) or not isinstance(group.get("hooks"), list):
+            raise NoDataError
+        for handler in group["hooks"]:
+            if not isinstance(handler, dict):
+                raise NoDataError
+            command = handler.get("command")
+            if handler.get("type") != "command" or not isinstance(command, str):
+                continue
+            try:
+                args = shlex.split(command)
+            except ValueError:
+                continue
+            if (len(args) == 2 and _PYTHON.fullmatch(Path(args[0].replace("\\", "/")).name)
+                    and args[1].replace("\\", "/") in paths_to_entry):
+                return True
+    return False
+
+
+def _chain_generation(home: Path, entry: Path, flat_hashes: dict | None = None) -> int | None:
+    chain = entry.parent
+    name, problem = hook_versions.read_current(home, chain)
+    if problem is not None:
+        return None
+    if name is None:
+        if hook_versions.stub_at(home, entry) or not copies.file_signature(entry, missing_ok=True):
+            return None
+        if flat_hashes is None:
+            return _generation(chain / _CORE)
+        core_hash = flat_hashes.get(_CORE)
+        if not core_hash or not _matches(entry, flat_hashes.get(entry.name)):
+            return None
+        return _generation(chain / _CORE, digest=core_hash)
+    if not hook_versions.stub_at(home, entry):
+        return None
+    manifest = hook_versions.read_manifest(home, chain, name)
+    if manifest is None or entry.name not in manifest.entries or not (digest := manifest.files.get(_CORE)):
+        return None
+    version = chain / hook_versions.VERSIONS / name
+    if not _matches(version / entry.name, manifest.files[entry.name]):
+        return None
+    generation = _generation(version / _CORE, digest=digest)
+    return generation if hook_versions.read_current(home, chain) == (name, None) else None
+
+
+def _cc_hook_clients(config: Path, settings: dict) -> list[tuple[int | None, str]]:
+    if settings.get("disableAllHooks") is True:
+        return []
+    installed = hook_core.enabled_plugin_installs(config)
+    entry = paths.cc_main_chain_dir() / _CC_BOOTSTRAP
+    if _cc_bootstrap_registered(settings, entry.as_posix(), f"{hook_core.cc_main_chain_command_dir()}/{entry.name}"):
+        owner = paths.main_chain_owner().get("installed_by")
+        if owner == "plugin" and not any(installed.values()):
+            return []
+        if owner in ("source", "plugin"):
+            return [(_chain_generation(config, entry), f"cc_{owner}")]
+        return [(None, "unknown")]
+    clients = []
+    for install in (path for roots in installed.values() for path in roots):
+        root = Path(install)
+        hooks = root / "hooks"
+        if (root.is_absolute() and _cc_bootstrap_registered(
+                _document(hooks / "hooks.json"), f"${{CLAUDE_PLUGIN_ROOT}}/hooks/{_CC_BOOTSTRAP}",
+        ) and copies.file_signature(hooks / _CC_BOOTSTRAP, missing_ok=True)):
+            clients.append((_generation(hooks / _CORE), "cc_plugin"))
+    return clients
+
+
+def _service_target(db_url: str) -> tuple[Path | None, str | None]:
+    path = install_scope.database_path(db_url)
+    if path is None:
+        return None, None
+    try:
+        running = registry.load(path)
+    except registry.RuntimeConflict:
+        return path, None
+    return path, running.url if running is not None and running.pid == os.getpid() else None
+
+
+def _cc_clients(db_url: str, project: str) -> tuple[list[tuple[int | None, str]], list[tuple[int | None, str]]]:
+    config = paths.cc_config_dir()
+    try:
+        clients = _cc_hook_clients(config, _document(config / "settings.json"))
+    except NoDataError:
+        clients = [(None, "unknown")]
+    database, url = _service_target(db_url)
+    if database is None:
+        return clients, []
+
+    def stdio(directory: Path | None) -> list[tuple[int | None, str]]:
+        return [(_generation(root / "aiteam" / "hooks" / _CORE), variant)
+                for root, variant in legacy_entries.cc_mcp_registrations(
+                    config, db_path=database, api_url=url, project=directory,
+                )]
+
+    return [*clients, *stdio(None)], stdio(Path(project)) if project else []
+
+
+def _manual_http_helper(server: dict) -> tuple[Path, str] | None:
+    """Recognize the documented direct, read-only source helper and its endpoint."""
+    command, url = server.get("http_headers_helper"), server.get("url")
+    if not isinstance(command, str) or not isinstance(url, str) or not url.rstrip("/").endswith("/mcp"):
+        return None
+    try:
+        argv = shlex.split(command)
+        endpoint = url.rstrip("/").removesuffix("/mcp")
+        if len(argv) != 4 or argv[2] != "--api-url":
+            return None
+        python, helper = map(Path, argv[:2])
+        if (not _PYTHON.fullmatch(python.name) or (not python.is_absolute() and argv[0] != python.name)
+                or not helper.is_absolute() or helper.parts[-4:] != _HTTP_HELPER
+                or registry.local_address(endpoint) != registry.local_address(argv[3])):
+            return None
+    except (ValueError, registry.RuntimeConflict):
+        return None
+    if not legacy_entries.source_version(helper.parents[3]):
+        return None
+    return helper, endpoint
+
+
+def _codex_mcp_clients(install: CodexInstallation, db_url: str, receipt: dict,
+                       config: dict) -> list[tuple[int | None, str]]:
+    servers = config.get("mcp_servers", {})
+    server = servers.get("ai-team-os", {}) if isinstance(servers, dict) else {}
+    if not isinstance(server, dict) or not server or server.get("enabled") is False:
+        return []
+    contract_headers = {paths.CONTRACT_HEADER.lower(), paths.CONTRACT_NEEDS_HEADER.lower()}
+    for field in ("http_headers", "env_http_headers"):
+        headers = server.get(field, {})
+        if not isinstance(headers, dict) or any(name.lower() in contract_headers for name in headers):
+            return [(None, "codex")]
+    registration = legacy_entries.codex_mcp_registration(install, receipt)
+    if registration is None:
+        if install.mirrored:
+            return [(None, "codex")]
+        manual = _manual_http_helper(server)
+        if manual is None:
+            return []
+        helper, url = manual
+        checkout = None
+    else:
+        _, helper, checkout, url, _ = registration
+    _, listening = _service_target(db_url)
+    if listening is None:
+        return [(None, "codex")]
+    if registry.local_address(listening) != registry.local_address(url):
+        return []
+    if checkout is None:
+        return [(_generation(helper, "_CONTRACT"), "codex_manual")]
+    helper_hash = receipt.get("helper_sha256")
+    if not helper_hash:
+        return [(None, "codex")]
+    return [(_generation(helper, "_CONTRACT", digest=helper_hash), "codex"),
+            (_generation(checkout / "src" / "aiteam" / "hooks" / _CORE), "codex")]
+
+
+def _codex_hook_clients(install: CodexInstallation, receipt: dict, config: dict) -> list[tuple[int | None, str]]:
+    """Trust belongs to the requesting account, the active version to the proven observer."""
+    try:
+        trusted = codex_trust.trusted_adapter_hooks(install.home, config)
+    except NoDataError:
+        return [(None, "codex")] if receipt else []
+    observer = install.source / "hooks" / copies.OBSERVER_DIRNAME
+    clients = []
+    for entry in sorted(trusted):
+        if entry.name != _CODEX_BOOTSTRAP:
             continue
-        if any(isinstance(target, ast.Name) and target.id == "__version__" for target in targets):
-            if not isinstance(node.value, ast.Constant) or not isinstance(node.value.value, str):
-                return ""
-            literals.append(node.value.value)
-    if len(literals) != 1 or literals[0] != declared:
-        return ""
-    return declared.strip().lstrip("v")
+        generation = None
+        try:
+            if entry.name in receipt.get("files", ()) and entry.parent.samefile(observer):
+                generation = _chain_generation(install.source, observer / entry.name, receipt["sha256"])
+        except OSError:
+            pass  # A missing registration cannot prove that a previous mismatch was repaired.
+        clients.append((generation, "codex"))
+    return clients
 
 
-def cc_installation_version() -> tuple[str, str]:
-    """Selected Claude Code install's version and catalog variant; empty when unknown."""
-    kind = install_kind.detect_sync("cc")
-    if kind.kind == "cc-plugin":
-        return kind.plugin_version.strip().lstrip("v"), kind.variant
-    if kind.kind == "cc-source":
-        return _source_version(kind.baseline), kind.variant
-    return "", kind.variant
-
-
-def _release(version: str) -> tuple[int, ...] | None:
-    """Numeric release segment; any suffix is ignored (only used when segments differ)."""
-    match = _VERSION.fullmatch(version) if len(version) <= _MAX_VERSION_CHARS else None
-    if match is None:
-        return None
-    numbers = [int(part) for part in match.group(1).split(".")]
-    while len(numbers) > 1 and numbers[-1] == 0:
-        numbers.pop()  # "1.14" and "1.14.0" are the same release
-    return tuple(numbers)
-
-
-def older_side(cc: str, codex: str) -> str | None:
-    """The host whose version is lower, or None when they are equal or have no order.
-
-    Release segments compare as numbers ("1.9.0" < "1.10.0"). Versions that
-    are not numeric, or share a release segment with different suffixes
-    ("1.15.0" and "1.15.0rc1"), have no order here: telling either side it is
-    the older one could be wrong, so neither is told.
-    """
-    left, right = _release(cc), _release(codex)
-    if left is None or right is None or left == right:
-        return None
-    return "cc" if left < right else "codex"
+def _codex_clients(db_url: str, install: CodexInstallation) -> list[tuple[int | None, str]]:
+    config = codex_trust.read_config(install.home)
+    try:
+        receipt = copies.read_receipt(install.source)
+    except NoDataError:
+        receipt = {}
+    clients = _codex_hook_clients(install, receipt, config)
+    clients.extend(_codex_mcp_clients(install, db_url, receipt, config))
+    if install.mirrored:
+        return [(generation, "codex_mirror") for generation, _ in clients]
+    return clients
 
 
 class HostVersionsDetector:
-    """One key per version pair, bound to the older host; the ledger applies the 24-hour cooldown."""
+    """When an installed client would be refused, tell only its host and configuration."""
 
     name = "host_versions"
-    catalog_ids = ("host_version_mismatch",)
+    catalog_ids = (CATALOG_ID,)
     timing = frozenset({"session_start"})
     hosts = frozenset({"cc", "codex"})
     timeout_s = 0.3
@@ -147,22 +311,48 @@ class HostVersionsDetector:
         return True
 
     def scope(self, ctx: DetectContext) -> Scope:
-        return Scope(prefixes=("host_version_mismatch:",))
+        prefix = install_scope.key_prefix(CATALOG_ID, ctx.host, ctx.codex)
+        project = install_scope.project_prefix(CATALOG_ID, ctx.host, install_scope.project_directory(ctx))
+        return Scope(prefixes=tuple(value for value in (prefix, project) if value))
 
     async def detect(self, ctx: DetectContext) -> list[Finding]:
-        (cc, cc_variant), codex = await asyncio.gather(
-            asyncio.to_thread(cc_installation_version), asyncio.to_thread(codex_adapter_version),
-        )
-        if not cc or not codex or _release(cc) is None or _release(codex) is None:
+        prefix = install_scope.key_prefix(CATALOG_ID, ctx.host, ctx.codex)
+        if prefix is None:
             raise NoDataError
-        older = older_side(cc, codex)
-        if older is None:
-            return []
-        mine, other = (cc, codex) if older == "cc" else (codex, cc)
-        return [Finding(
-            catalog_id="host_version_mismatch",
-            key=f"host_version_mismatch:{cc}:{codex}",
-            params={"mine": f"v{mine}", "other": f"v{other}"},
-            variant=cc_variant if older == "cc" else "codex",
-            host=older,
-        )]
+        directory = install_scope.project_directory(ctx)
+        if ctx.host == "cc":
+            clients, project_clients = await asyncio.to_thread(_cc_clients, ctx.repo.db_url, directory)
+        else:
+            if ctx.codex is None:
+                raise NoDataError
+            clients = await asyncio.to_thread(_codex_clients, ctx.repo.db_url, ctx.codex)
+            project_clients = []
+        if not clients and not project_clients:
+            raise NoDataError
+        findings = self._findings(clients, prefix, ctx.host)
+        if project_prefix := install_scope.project_prefix(CATALOG_ID, ctx.host, directory):
+            findings.extend(self._findings(project_clients, project_prefix, ctx.host, dir_scope(directory)))
+        if any(generation is None for generation, _ in (*clients, *project_clients)):
+            raise IncompleteEvidenceError(findings)
+        return findings
+
+    @staticmethod
+    def _findings(clients: list[tuple[int | None, str]], prefix: str, host: str, project: str = "") -> list[Finding]:
+        window = contract.CONTRACT_WINDOW
+        findings = {}
+        for generation, install_variant in clients:
+            if generation is None:
+                continue
+            mismatch = contract.refusal(str(generation), None, window)
+            if mismatch is None:
+                continue
+            if mismatch.reason == ContractMismatchReason.CLIENT_TOO_OLD:
+                variant = f"client_{install_variant}"
+                other = window.oldest_client
+            else:
+                variant = "service"
+                other = window.current
+            key = f"{prefix}{variant}:{generation}:{other}"
+            findings[key] = Finding(CATALOG_ID, key, {"mine": str(generation), "other": str(other)},
+                                    variant=variant, host=host, project_id=project)
+        return list(findings.values())

@@ -9,8 +9,10 @@ from __future__ import annotations
 import enum
 import re
 from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal, localcontext
+from pathlib import Path
 from typing import Annotated, Any, Literal, NamedTuple, get_args
 from urllib.parse import urlsplit
 
@@ -44,6 +46,30 @@ INVISIBLE_TEXT_ERROR = "invisible_unicode"
 
 RuntimeCapability = Literal["api", "mcp", "dashboard"]
 RuntimeManager = Literal["on_demand", "foreground", "center", "resident", "external"]
+
+
+@dataclass(frozen=True)
+class CodexInstallation:
+    """One account's configuration and the installation that can provide its files."""
+
+    home: Path
+    source: Path
+
+    @property
+    def mirrored(self) -> bool:
+        return self.source != self.home
+
+
+@dataclass(frozen=True)
+class LegacyEntry:
+    """An enabled launcher that can still start a pre-lock service."""
+
+    location: Path
+    code_root: Path
+    kind: Literal["source", "plugin", "package"]
+    version: str
+    update_command: str
+    host: Literal["cc", "codex"] = "cc"
 
 
 class RuntimeSource(BaseModel):
@@ -1407,6 +1433,8 @@ class PendingFacts(BaseModel):
     # default); the API reads this session's files there (aiteam.api.cc_config_scope).
     # "" from Codex and from hooks older than this field.
     config_dir: str = Field(default="", max_length=4096)
+    # Only the calling Codex hook can identify its current installation. Older hooks omit it.
+    codex_home_dir: str = Field(default="", max_length=4096)
     # Renderer the Claude Code session's side forces over the ``tui`` setting
     # (screen-reader or flicker environment variables, the fullscreen crash
     # latch in Claude Code's global config); "" when the settings decide. Decides whether a

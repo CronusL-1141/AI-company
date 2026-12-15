@@ -60,7 +60,7 @@ def make_installation(tmp_path, monkeypatch, *, hooks_only=True):
     (source / "src/aiteam/services").mkdir()
     # ...and whether its install receipt can be used, and what one release is, through the rules it shares
     # with E13 and I28.
-    for name in ("codex_receipt.py", "codex_release.py"):
+    for name in ("codex_receipt.py", "codex_release.py", "codex_orca.py"):
         shutil.copy2(ROOT / "src/aiteam/services" / name, source / "src/aiteam/services" / name)
     (source / "pyproject.toml").write_text('[project]\nname = "ai-team-os"\nversion = "8.7.6"\n')
     command = [sys.executable, "-I", "-B", str(source / "scripts/codex_adapter.py"), "install",

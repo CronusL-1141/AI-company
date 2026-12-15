@@ -63,8 +63,7 @@ def upgrade_in_place(machine: Machine) -> Installation:
     # Only replace files on disk, leaving the detached old API alive.
     source.rename(source.with_name("old-src"))
     other_install(machine.root / "candidate", "1.19.0").rename(source)
-    for script in (RUNTIME, RUNTIME.with_name("codex_orca.py")):
-        shutil.copy2(script, source.parent / "scripts")
+    shutil.copy2(RUNTIME, source.parent / "scripts")
     return install
 
 

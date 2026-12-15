@@ -1099,6 +1099,7 @@ A 的代价是多一步显式的重新合成，以及入库的生成文件。这
 | `src/aiteam/loop/auto_assign.py` | `TaskMatcher`（registry.template_names、registry.template_predecessors） |
 | `src/aiteam/mcp/tools/infra.py` | `_agent_templates_section`（registry.installed_template_status） |
 | `src/aiteam/runtime/codex_record.py` | `load`（managed_paths.inspect） |
+| `src/aiteam/runtime/import_roots.py` | `_editable`（managed_paths.inspect、managed_paths.signature） |
 | `src/aiteam/runtime/provider.py` | `_removed`（managed_paths.inspect） |
 | `src/aiteam/services/agent_compose.py` | `_is_ours`（managed_paths.inspect）；`_refusal`（managed_paths.inspect）；`plan_project`（managed_paths.inspect）；`write_project_plan`（managed_paths.unlink、managed_paths.write_bytes） |
 | `src/aiteam/services/config_change.py` | `_chain_target`（managed_paths.inspect）；`_write_copy`（managed_paths.copy_file）；`apply`（managed_paths.backup、managed_paths.check）；`path_identity`（managed_paths.chain_identity） |

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import ast
 import os
 import time
 from collections.abc import Callable, Iterator
@@ -10,7 +9,7 @@ from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from typing import Literal
 
-from aiteam.runtime import provider, registry, startup
+from aiteam.runtime import registry, startup, upgrade
 from aiteam.runtime.inspection import (
     destination,
     failure,
@@ -32,41 +31,7 @@ def _validate(url: str, migration_pid: int | None) -> None:
         registry.local_address(url)
 
 
-def _disk_version(directory: str) -> str | None:
-    """Read the installed version without executing a second copy of the package."""
-    try:
-        tree = ast.parse((Path(directory) / "aiteam" / "__init__.py").read_text(encoding="utf-8"))
-    except (OSError, ValueError, SyntaxError):
-        return None
-    for node in tree.body:
-        if (isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name)
-                and node.targets[0].id == "__version__" and isinstance(node.value, ast.Constant)
-                and isinstance(node.value.value, str)):
-            return node.value.value
-    return None
-
-
-def _upgrade_available(db: Path, live: RuntimeStatus) -> bool:
-    if not live.ok or live.manager != "on_demand" or live.paused or not live.provider:
-        return False
-    registered = registry.load(db)
-    if registered and registered.provider:
-        if not provider.same(registered.provider, live.provider):
-            return False
-    elif not live.detail.get("legacy"):
-        return False
-    caller = provider.current()
-    if not provider.same(caller, live.provider):
-        return False
-    version = _disk_version(caller.code_root)
-    if not version or version == live.version:
-        return False
-    from aiteam.runtime import control
-
-    return control.strictly_newer(live, caller, version)
-
-
-def _upgrade(db: Path, live: RuntimeStatus, deadline: float) -> RuntimeStatus:
+def _upgrade(db: Path, live: RuntimeStatus, version: str, deadline: float) -> RuntimeStatus:
     from aiteam.runtime import control
 
     result = control.change(
@@ -79,11 +44,56 @@ def _upgrade(db: Path, live: RuntimeStatus, deadline: float) -> RuntimeStatus:
     # A busy user or an inconclusive preflight defers the upgrade, not the connection.
     if result.reason in {"busy_agents", "busy_status_unverified", "startup_timeout",
                          "preflight_failed", "upgrade_unverified"}:
-        return live.model_copy(update={
-            "reason": result.reason, "detail": result.detail,
-            "message": f"{result.message} 本机服务仍在运行 {live.version}，空闲后重开会话再试。",
-        })
+        message = f"{result.message} 本机服务仍在运行 {live.version}，空闲后重开会话再试。"
+        if result.reason == "busy_agents":
+            message = upgrade.busy_message(live.version, version, result.detail["busy_count"])
+        elif result.reason == "busy_status_unverified":
+            message = f"无法确认是否有会话在工作，未重启。本机服务仍在运行 {live.version}，请稍后重试。"
+        if not live.ok:
+            # A postponed replacement does not make an incompatible API usable.
+            return live.model_copy(update={"message": f"{message} {live.message}"})
+        return live.model_copy(update={"reason": result.reason, "detail": result.detail, "message": message})
     return result
+
+
+def upgrade_running(db: Path, *, timeout: float = 45, previous: tuple[str, int] | None = None) -> RuntimeStatus:
+    """Finish a source update. Never start a stopped, paused or unregistered service."""
+    from aiteam.runtime import legacy
+
+    deadline = time.monotonic() + timeout
+    try:
+        _validate("", None)
+        registry.check_migration(db)
+        if not db.is_file():
+            return RuntimeStatus(ok=True, state="stopped", db_path=str(db))
+        with registry.startup_lock(db, deadline):
+            registry.check_migration(db)
+            # An installer has no reason to probe the default port of an unrelated
+            # service. Older installations may have only an open DB and a listener.
+            base = destination(db, "", None)
+            if base.paused:
+                return base
+            port = base.port if base.detail["fixed"] else legacy.listening_port(db, deadline - time.monotonic())
+            if not port:
+                if local_service.service_running(db):
+                    return failure("starting", "本机服务正在启动，尚未发布地址。", base)
+                return base
+            current = observe(db, "", "api", deadline - time.monotonic(), default_port=port)
+            # An online update may have refreshed the same editable marker. Its
+            # timestamp from before pip is evidence only for this installation.
+            if (previous and current.ok and current.pid and current.manager == "external"
+                    and current.detail.get("legacy") and not current.provider and not base.provider):
+                if owner := legacy.upgraded_provider(db, current.pid, current.url, previous=previous):
+                    current = current.model_copy(update={"manager": "on_demand", "provider": owner})
+            if version := upgrade.available_version(db, current):
+                result = _upgrade(db, current, version, deadline)
+                if (previous and current.detail.get("legacy") and result.ok and result.pid == current.pid
+                        and result.reason in ("busy_agents", "busy_status_unverified")):
+                    registry.defer_legacy_upgrade(db, current)
+                return result
+            return current
+    except (OSError, RuntimeConflict) as exc:
+        return rejected(exc, db)
 
 
 def _inspect_until_settled(db: Path, url: str, capability: RuntimeCapability, deadline: float,
@@ -120,9 +130,10 @@ def _connect(db: Path, url: str, capability: RuntimeCapability, deadline: float,
         current = _inspect_until_settled(db, url, capability, deadline, default_port, deadline - timeout)
         if current.manager in ("center", "resident") and migration_pid is not None:
             return startup.managed(current)
-        if current.ok and current.state == "running" and not (auto_upgrade and _upgrade_available(db, current)):
-            return current
-        if not current.ok and (current.reason != "port_occupied" or current.detail.get("fixed", True)):
+        if current.state == "running":
+            if not auto_upgrade or not upgrade.available_version(db, current):
+                return current
+        elif not current.ok and (current.reason != "port_occupied" or current.detail.get("fixed", True)):
             return current
         with registry.startup_lock(db, deadline, migration_pid=migration_pid):
             registry.check_migration(db, migration_pid)
@@ -137,8 +148,10 @@ def _connect(db: Path, url: str, capability: RuntimeCapability, deadline: float,
                 # Another launcher won the race. Wait outside the lock, then
                 # decide again if its process disappeared before publication.
                 continue
-            if current.ok and current.state == "running" and auto_upgrade and _upgrade_available(db, current):
-                return _upgrade(db, current, deadline)
+            if auto_upgrade and (version := upgrade.available_version(db, current)):
+                return _upgrade(db, current, version, deadline)
+            if current.state == "running":
+                return current
             return startup.ensure_locked(
                 db, current, capability=capability, deadline=deadline, fixed=current.detail.get("fixed", True),
                 source_root=source_root, wrap_command=wrap_command, resume=resume,

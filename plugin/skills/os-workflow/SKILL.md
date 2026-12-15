@@ -93,4 +93,4 @@ const verified = await parallel(findings.map(f => () =>
 
 ## 要点
 
-- 回写走 **MCP 工具优先**（自动项目隔离）；HTTP 兜底的端口以 OS 数据目录的 `api_port.txt` 为准（`aiteam paths` 可查数据目录；默认 8000，被占用时 autostart 会换端口）。
+- 回写优先用 **MCP 工具**，它会解析项目范围。需要通过 HTTP 回写时，用 `aiteam service status` 核对当前数据库的 API 地址。服务异常时按 `/os-up` 恢复。

@@ -32,6 +32,7 @@ from testlib import serve_in_background
 from aiteam.api.contract import refusal
 from aiteam.mcp import _base, server
 from aiteam.paths import API_CONTRACT, CONTRACT_HEADER
+from aiteam.runtime.transport import with_local_client
 from aiteam.types import ContractWindow
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -254,7 +255,10 @@ async def test_a_project_query_refused_for_the_contract_holds_the_session_until_
     project is resolved before the call goes out."""
     address.api = True
     address.window = NEWER_SERVICE
-    line = refusal(str(API_CONTRACT), None, NEWER_SERVICE).detail
+    denied = refusal(str(API_CONTRACT), None, NEWER_SERVICE)
+    line = with_local_client(denied).detail
+    assert line.startswith(denied.detail)
+    assert str(ROOT / "src") in line and "pip install -e" in line
     assert _base.start_session_project() is False
     async with Client(server.mcp) as client:
         sent = await _call(client, "channel_send", {"channel": "team-x", "message": "refused"})

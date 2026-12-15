@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-import site
 import time
 from pathlib import Path
 
@@ -11,25 +10,9 @@ import psutil
 
 from aiteam.paths import API_HOST, is_loopback_host, os_data_dir
 from aiteam.runtime import codex_record, identity, provider, registry
+from aiteam.runtime.import_roots import import_root
 from aiteam.runtime.registry import RuntimeConflict
 from aiteam.types import RuntimeProvider
-
-
-def _import_root(process: psutil.Process, env: dict[str, str]) -> Path | None:
-    """Resolve the old module invocation without importing code from its working directory."""
-    cwd = Path(process.cwd())
-    search = [] if env.get("PYTHONSAFEPATH") else [cwd]
-    if pythonpath := env.get("PYTHONPATH"):
-        search.extend(cwd / entry for entry in pythonpath.split(os.pathsep))
-    if not env.get("PYTHONNOUSERSITE") and site.ENABLE_USER_SITE:
-        search.append(Path(site.getusersitepackages()))
-    search.extend(Path(entry) for entry in site.getsitepackages())
-    for root in search:
-        if (root / "aiteam.py").is_file() or root.is_file():
-            return None  # An ambiguous shadow module or an archive must not authorize replacement.
-        if (root / "aiteam" / "__init__.py").is_file():
-            return root.resolve()
-    return None
 
 
 def _released_launch(process: psutil.Process, argv: list[str], url: str, root: Path) -> bool:
@@ -41,7 +24,9 @@ def _released_launch(process: psutil.Process, argv: list[str], url: str, root: P
     return codex_record.verified_legacy_launch(process, argv, url, root)
 
 
-def upgraded_provider(pid: int, url: str) -> RuntimeProvider | None:
+def upgraded_provider(
+    db: Path, pid: int, url: str, *, previous: tuple[str, int] | None = None,
+) -> RuntimeProvider | None:
     """Recognize a released stdio or Codex launch after verifying its listener and database.
 
     The old health response identifies neither the installation nor the launcher.
@@ -60,12 +45,16 @@ def upgraded_provider(pid: int, url: str) -> RuntimeProvider | None:
         if not Path(process.exe()).samefile(psutil.Process().exe()):
             return None
         env = process.environ()
-        root = _import_root(process, env)
-        if root is None:
-            return None
         python = env.get("__PYVENV_LAUNCHER__") or argv[0]
-        previous = caller.model_copy(update={"code_root": str(root), "python": python})
-        if provider.same(caller, previous) and _released_launch(process, argv, url, root) and process.is_running():
+        started = process.create_time()
+        root = import_root(Path(caller.python), env, Path(process.cwd()), started=started, previous=previous)
+        if root is None:
+            recorded = registry.deferred_provider(db, pid, started, url)
+            if not recorded or not provider.same(recorded, caller):
+                return None
+            root = Path(recorded.code_root)
+        original = caller.model_copy(update={"code_root": str(root), "python": python})
+        if provider.same(caller, original) and _released_launch(process, argv, url, root) and process.is_running():
             return caller
     except (OSError, ValueError, RuntimeError, psutil.Error):
         pass

@@ -346,6 +346,11 @@ PLUGIN_CHAIN_FILES: tuple[str, ...] = ("uninstall_main_chain.py", "auto_install.
 # the run goes on with the rest and main() / the updater end with exit code 1.
 FAILED: list[str] = []
 
+# The released updater reloads install.py after pulling, but keeps its original
+# update.py. It switches all folders first and calls record_install once per folder.
+_update_folders: tuple[Path, ...] = ()
+_editable_before_pip: tuple[str, int] | None = None
+
 
 @functools.cache
 def _hook_versions():
@@ -556,6 +561,8 @@ def switch_hook_chains(project_root: Path, folders: list[Path]) -> dict[Path, Ch
     whole installs to a few file replaces. Returns the chains that were switched; the
     caller then finishes each (registration, assets, cleanup) with that folder selected.
     """
+    global _update_folders
+    _update_folders = tuple(folders)
     prepared = {}
     for folder in folders:
         apply_config_dir(str(folder))
@@ -1197,12 +1204,23 @@ def verify_runtime_dependencies(project_root: Path) -> list[str]:
 
 def install_python_package(project_root: Path) -> bool:
     """pip install -e . (retried past PEP 668), then the import checks; True when everything imports."""
+    # pip can rebind another checkout's editable install to this one. Preserve
+    # evidence only when the old binding already selected the requested source.
+    global _editable_before_pip
+    import runpy
+
+    source = project_root / "src"
+    reader = source / "aiteam" / "runtime" / "import_roots.py"
+    _editable_before_pip = runpy.run_path(str(reader))["before_pip"](source, _managed()) if reader.is_file() else None
     print("[...] Installing the aiteam package and its dependencies (pip install -e .)...")
     if pip_install(["-e", "."], project_root):
         print("[OK] pip install -e . done")
     else:
         print("[WARN] pip install -e . failed - checking what is missing...")
-    return not verify_runtime_dependencies(project_root)
+    broken = verify_runtime_dependencies(project_root)
+    if broken:
+        _fail(f"Python package verification failed ({', '.join(broken)}).")
+    return not broken
 
 
 def _import_package_module(project_root: Path, name: str):
@@ -1228,9 +1246,13 @@ def migrate_data_dir(project_root: Path, *, apply: bool = True) -> dict | None:
     if resolution.mode != "legacy":
         print(f"[OK] Data directory: {resolution.path} ({resolution.mode}), nothing to migrate")
         return None
+    if FAILED:
+        print("[SKIP] Incomplete installation. The data directory stays where it is.")
+        return {"action": "apply" if apply else "dry_run", "ok": False, "reason": "not_run"}
     try:
         migration = _import_package_module(project_root, "aiteam.data_dir_migration")
-        result = migration.migrate(apply=apply)
+        stop_if_idle = functools.partial(migration.stop_api_default, during_update=True)
+        result = migration.migrate(apply=apply, stop_api=stop_if_idle)
     except Exception as exc:  # noqa: BLE001 - the update goes on with the data in place
         print(f"[WARN] Data directory migration did not run ({type(exc).__name__}: {exc});"
               f" the data stays at {resolution.path}")
@@ -1238,6 +1260,29 @@ def migrate_data_dir(project_root: Path, *, apply: bool = True) -> dict | None:
                 "error": f"{type(exc).__name__}: {exc}"[:300]}
     print(migration.format_result(result))
     return result.outcome()
+
+
+def _finish_service_update(project_root: Path, folders: tuple[Path, ...]) -> None:
+    """Use the just-updated package even if the updater imported the old one."""
+    if FAILED:
+        print("[SKIP] Some installation steps failed. The local service was left alone.")
+        return
+    source = project_root / "src"
+    if not (source / "aiteam" / "runtime" / "installer.py").is_file():
+        print("[WARN] Service check unavailable in this partial checkout. Run aiteam service status.")
+        return
+    print("[..] Checking the local AI Team OS service...", flush=True)
+    try:
+        result = subprocess.run(
+            [sys.executable, "-B", "-P", "-m", "aiteam.runtime.installer", str(project_root),
+             json.dumps(_editable_before_pip), *map(str, folders)],
+            env={**os.environ, "PYTHONPATH": str(source), "PYTHONIOENCODING": "utf-8"}, timeout=90,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        _fail(f"Could not finish the service check ({exc}). Run aiteam service status.")
+        return
+    if result.returncode:
+        _fail("Could not verify the service update. Run aiteam service status.")
 
 
 def record_install(project_root: Path, *, migration: dict | None = None) -> None:
@@ -1255,6 +1300,12 @@ def record_install(project_root: Path, *, migration: dict | None = None) -> None
         print(f"[OK] Install recorded in {_hook_versions().append_install_record(core.os_data_dir(), record)}")
     except OSError as exc:
         print(f"[WARN] Install not recorded: {exc}")
+    # The last registration is also the final callback made by older updaters.
+    # Fresh installs and --rollback never enter switch_hook_chains.
+    global _update_folders
+    if _update_folders and core.cc_config_dir() == _update_folders[-1]:
+        folders, _update_folders = _update_folders, ()
+        _finish_service_update(project_root, folders)
 
 
 def main():

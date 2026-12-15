@@ -6,14 +6,16 @@
 ## 总览：主数据流
 
 ```
-Claude Code (MCP client)      Codex (MCP client，适配器落地中)
-   │  stdio                      │  stdio
-   └──────────────┬──────────────┘
+Claude Code (MCP client)       Codex (MCP client)
+   │  stdio                       │
+   ▼                              │  HTTP MCP（安装时登记的地址）
+src/aiteam/mcp/                   │  连接助手经 runtime/ 复用或启动 API
+   │  MCP Server（fastmcp，113 工具）
+   │  server.py 注册 tools/ 16 个子模块
+   │  _autostart.py 经 runtime/ 连接或按需启动 API
+   │  HTTP                        │
+   └──────────────┬───────────────┘
                   ▼
-src/aiteam/mcp/          MCP Server（fastmcp，113 工具）
-   │  server.py 注册 tools/ 16 个子模块；_autostart.py 自动拉起 uvicorn
-   │  HTTP (端口发现: <数据目录>/api_port.txt)
-   ▼
 src/aiteam/api/          FastAPI 服务（app.py + routes/ 37 个路由模块）
    │  后台任务: state_reaper.py（状态回收/治理循环）、event_bus.py
    ▼
@@ -37,6 +39,8 @@ dashboard/               React 19 + Vite 前端（23 页面，Zustand 状态管�
 | `src/aiteam/memory/` | 记忆系统 v2 双层：情景层 task_memos（agent 工作日志，BM25 按需检索）+ 方向层 memories（偏好/纠正，双 hook 常驻注入）+ reconcile 按需整理（粗筛 reconcile.py，无向量/无常驻 LLM）；设计见 docs/memory-v2-design.md |
 | `src/aiteam/loop/` | 任务墙引擎与治理件（task_wall_engine / watchdog / auto_assign / completion_verifier / failure_alchemy / replay_engine / what_if）。loop 状态机本身已于 v1.10.3 退役，目录名保留；任务墙摘要（简报、MCP、巡检与 Dashboard 共用的一份统计）设计见 docs/task-wall-digest-design.md |
 | `src/aiteam/cli/` | Typer CLI（`aiteam` 入口，commands/ 子命令） |
+| `src/aiteam/runtime/` | 本机 API 的共享发现、地址登记、启动来源选择及启停。stdio MCP、Codex 连接助手与 CLI 共用 |
+| `src/aiteam/storage/local_service.py` | 按解析后的数据库文件持有服务锁，并在数据库旁保存运行记录。API 取锁后才打开数据库 |
 | `src/aiteam/config/` | pydantic-settings 配置（settings.py） |
 | `src/aiteam/integrations/` | 外部集成（notifier.py Slack webhook 等） |
 | `scripts/check_invariants.sh` | 红线机检的唯一编排器。**条数与条目清单不在本表维护**——这一行此前腐烂了两个大版本（写着 11 条到 I10，实为 14 条到 I14），凡是手抄一份就必然如此。真相源是脚本里的 I 段头：`grep -cE '^# ── I[0-9]+:' scripts/check_invariants.sh`；双语 README 顶部的条数由 I6 对着同一条命令核。字母后缀的子编号（I1b 遗留副本禁令 / I1c hook 入口哈希冻结）不占号。I1–I10 每条在脚本内都带着它的事故出处，此处不复述；I11 时钟约定 / I12 用量量纲白名单 / I13 覆盖率同屏 / I14 回采红线 / I15 Codex hook 清单 schema（`check_codex_hook_surface.py`）/ I16 execpolicy 校验（`check_codex_execpolicy.py`，本期 warn 级）/ I17 hook 授信锁（`check_codex_trust_lock.py`）/ I18 AGENTS.md 恒等（`check_agents_md.py`）/ I19 Codex 夹具接 golden（`check_codex_fixtures.py`）/ I20 适配器安装隔离（`check_codex_isolation.py`） |
@@ -97,17 +101,22 @@ docs/config-dir-compat-design.md。
 
 | 文件 | 位置 |
 |------|------|
-| 主数据库 | `<数据目录>/aiteam.db` |
-| API 端口发现 | `<数据目录>/api_port.txt` |
+| 主数据库 | `<数据目录>/aiteam.db`，可用 `AITEAM_DB_PATH` 显式选库 |
+| API 运行记录 | `<实际数据库所在目录>/api-runtime.json`，按数据库文件保存地址、启动来源、管理方式与暂停状态。升级遇到忙碌的旧服务时，可另存仅对其进程有效的来源证据，供空闲重试时核验 |
+| API 服务锁 | `<实际数据库路径>.service.lock`，API 进程在打开数据库前取得，进程退出后由操作系统释放 |
+| API 启动互斥 | `<实际数据库所在目录>/api-startup.lock`，供启动方短暂持有 |
+| hook 与旧客户端的端口发现 | `<数据目录>/api_port.txt`，由就绪的 API 发布，对应数据库记在同目录的 `api_port.owner` |
+| 旧客户端兼容 PID 文件 | `<tmpdir>/aiteam-api.pid`，由就绪的 API 发布供旧客户端读取 |
 | MCP 调试日志 | `<数据目录>/mcp-debug.log` |
-| 安装登记 | `<数据目录>/installs.json`（只供查询，运行期不据此裁决） |
-| API PID 文件 | `<tmpdir>/aiteam-api.pid`（_autostart.py） |
-| API 启动锁 | `<tmpdir>/aiteam-api-startup.lock` |
+| 安装登记 | `<数据目录>/installs.json`（供查询） |
 | 已安装 hooks（主链副本） | `<配置目录>/hooks/ai-team-os/`，归属记录 `.chain-owner.json` |
 | Codex hook 清单 | `<Codex home>/hooks.json`（宿主注册面；仓内 `plugin/harness/codex/hooks.json` 只是参照渲染，不可直投） |
 | Codex 已安装 hooks | `<Codex home>/hooks/ai-team-os-observer/` |
 | Codex skill 落点 | `~/.agents/skills/` |
 | Codex 插件缓存 | `<Codex home>/plugins/cache/`（装插件时宿主自动迁移 commands 的落点） |
+
+每份数据库沿用已登记的地址。只有首次发现默认端口被无关进程占用，且当前入口没有指定固定地址时，才选其他空闲端口。
+本机服务的实际地址、运行版本和启动来源可用 `aiteam service status` 查询。手动设置 `AITEAM_API_URL` 时只连接该地址。
 
 Codex 适配器由 `python3 scripts/codex_adapter.py` 管理；它只写 Codex home 下的 `hooks.json`
 与 `hooks/ai-team-os-observer/`，不会修改 Claude 或共享数据。

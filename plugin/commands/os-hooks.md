@@ -47,9 +47,10 @@ AI Team OS 的 hook **全部注册在本会话 Claude Code 配置目录的 `sett
    ```bash
    python3 install.py --update
    ```
-   该命令按脚本名白名单清理我方旧条目后按 `HOOK_SURFACE` 重建，
-   外来 hook（用户自己的守卫脚本等）会被原样保留。
-3. 复跑 `python3 scripts/check_hook_surface.py` 确认全绿。
+   该命令按脚本名白名单清理 OS 的旧条目后按 `HOOK_SURFACE` 重建，并保留用户自己的 hook。
+   若同一安装的按需旧服务仍在运行且会话空闲，更新器会尝试在原地址换版并核对版本。会话忙时原服务继续运行。
+3. 复跑 `python3 scripts/check_hook_surface.py` 核对注册面。重启 Claude Code 以加载更新后的 hook 与 MCP，
+   用 `aiteam service status` 核对正在服务的版本。
 
 ## 注意
 

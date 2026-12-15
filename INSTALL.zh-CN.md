@@ -2,6 +2,8 @@
 
 本文件供 Claude Code (CC) 辅助安装时阅读。如果你是人类用户，请查看 [README.zh-CN.md](README.zh-CN.md)。
 
+> Codex 用户请按 [README 方式 C](README.zh-CN.md#方式-ccodex-适配器生命周期) 操作。下文的步骤用于配置 Claude Code。
+
 共有**两条受支持的安装路线**：
 
 - **路线 A — 插件 marketplace**（推荐给大多数用户）：无需 clone，自动配置。
@@ -124,8 +126,8 @@ export PIP_BREAK_SYSTEM_PACKAGES=1
 
 1. 运行 `/mcp` — `ai-team-os` 应显示为已连接。完整工具集包含 **127 个 MCP 工具**。 <!-- install:mcp-tool-count -->
    此总数适用于 `AITEAM_TOOLSETS` 未设置或为 `all`，且未启用 `AITEAM_READONLY` 的情况；`default` 档、指定分组或只读模式可能减少实际暴露的工具数，请按配置核对。
-2. 运行 `os_health_check` MCP 工具 — 预期响应：`{"status": "ok"}`
-3. 检查 API：`curl http://127.0.0.1:8000/api/health` — 预期：`{"status": "ok"}`
+2. 运行 MCP 工具 `os_health_check`，核对 `status` 为 `healthy`。
+3. 运行 `aiteam service status`，核对 API 地址、运行版本与启动来源。请求该地址下的 `/api/health` 应返回 `"status": "ok"`。
 
 如果工具未显示，检查 Claude Code 全局配置 `.claude.json` 中的**全局 MCP 注册**（CC 从这里读取全局 MCP 服务器，**不是** `settings.json`）：
 - 文件位置：设了 `CLAUDE_CONFIG_DIR` 时在该目录里，否则为 `~/.claude.json`（Windows 上为 `%USERPROFILE%\.claude.json`）；`aiteam paths` 输出里的 `claude.global_config` 就是它
@@ -145,15 +147,19 @@ export PIP_BREAK_SYSTEM_PACKAGES=1
 ## 更新
 
 ```bash
-# 路线 A（插件）：先刷新市场；只跑 plugin update 会把旧版本报成最新
+# 路线 A（插件）先刷新市场，再更新插件
 claude plugin marketplace update ai-team-os
 claude plugin update ai-team-os@ai-team-os
-# 重启 Claude Code；首次启动会升级依赖，之后可能还要再重启一次
+# 重启 Claude Code 更新依赖，之后可能提示再重启一次
 
-# 路线 B（源码）：
-git pull
+# 路线 B（源码）在原安装使用的检出目录执行
 python3 install.py --update
+# 重启 Claude Code 以加载更新后的 hook 与 MCP 配置
 ```
+
+只有核实运行中的是同一安装按需启动的旧版服务，且没有会话在工作，源码更新器才会换版，并在原地址核对实际运行版本。会话忙时继续使用原服务。工作结束后如果 API 仍是旧版，可重开 Claude Code 会话重试，也可运行 `aiteam service restart`。本机 API 无法响应 MCP 时也可使用这条命令。已暂停的按需服务用 `aiteam service start` 恢复。如果已加载的 macOS 同步中心还在用旧命令，更新器会提示在同步中心运行 `python3 scripts/install_center_launchd.py --apply` 显式迁移。
+
+不同安装可以共用同一个 API，前提是接口兼容。如果提示发现旧启动入口，按提示命令更新，或移除已不用的安装。详见[共享 API 与更新](README.zh-CN.md#共享-api-与更新)。
 
 ## 卸载
 

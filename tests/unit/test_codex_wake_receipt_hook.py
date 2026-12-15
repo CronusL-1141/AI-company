@@ -167,3 +167,4 @@ def test_notice_transport_omits_wake_id_outside_local_codex(tmp_path, monkeypatc
     (body,) = sent
     assert pending is not None and pending.model_text == "test notice"
     assert "codex_wake_id" not in body
+    assert "codex_home_dir" not in body["facts"]

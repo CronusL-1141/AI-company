@@ -76,7 +76,6 @@ import argparse
 import hashlib
 import importlib.util
 import json
-import runpy
 import shlex
 import sys
 import unicodedata
@@ -97,7 +96,7 @@ try:
     from aiteam import paths  # noqa: E402
     from aiteam.clock import from_timestamp  # noqa: E402  — 必须在 sys.path 就位之后
     from aiteam.hooks import hook_versions  # noqa: E402
-    from aiteam.services import codex_receipt, codex_release  # noqa: E402
+    from aiteam.services import codex_orca, codex_receipt, codex_release  # noqa: E402
 finally:
     sys.dont_write_bytecode = _PRIOR_BYTECODE_FLAG
 
@@ -702,7 +701,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.installed:
         configured = list(args.installed)
     else:
-        mirrors = runpy.run_path(str(ROOT / "scripts/codex_orca.py"))["Mirrors"](hook_versions.managed_paths)
+        mirrors = codex_orca.Mirrors(hook_versions.managed_paths)
         codex_home = mirrors.source_home(codex_home, Path(paths.CODEX_DEFAULT_HOME).expanduser().absolute())
         configured = [codex_home.joinpath(*rel) for rel in INSTALLED_RELPATHS]
     configured = dedupe_dirs(configured)

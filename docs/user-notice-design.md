@@ -89,7 +89,7 @@ OS 里需要用户知道或需要用户动手的事，统一登记到 API 侧的
 
 ### 4.2 长度
 
-显示宽度不超过 160 列：East Asian Width 为 W 或 F 的字符记 2 列，其余记 1 列，ANSI 序列不计。中文正文等于不超过 80 字，半角字符（命令、版本号、英文）按半个字计。取这个口径，是因为控噪真正要控的是在终端里占几行；而用户要求版本提醒直接给出命令，命令只能用半角。单测按渲染后最长的实例校验，参数的最长值见 §6 各条。§6 的全部文案已用脚本实测过，最宽的一条是 E15 英文，156 列（2026-09-29 改写后；此前是 E17 英文，155 列）。Codex 只显示一行，另有待发时在行尾加「；另有 N 项」（英文「; N more pending」）。N 封顶，超过 99 显示「99+」（中英文同口径；上限与后缀格式只在 `catalog.codex_pending_suffix` 一处定义，渲染与列宽单测都从那里取），所以 Codex 会显示的条目按加上「99+」后缀的宽度校验，这就是真实的最坏宽度（2026-11-30 补，任务 ce6b92e9：此前的单测不算这个后缀，E32 在 Codex 上另有待发时 172 列，hook 丢掉了这一行；账本传的是实际待发数，不封顶时待发 100 项也会超宽）。按这个口径，E13 unknown、E15、E28、E31、E32 的文案同批缩短；现在最宽的是 E15、E31、E32、E33 的英文（Codex，含后缀），160 列。
+显示宽度不超过 160 列：East Asian Width 为 W 或 F 的字符记 2 列，其余记 1 列，ANSI 序列不计。中文正文等于不超过 80 字，半角字符（命令、版本号、英文）按半个字计。取这个口径，是因为控噪真正要控的是在终端里占几行；而用户要求版本提醒直接给出命令，命令只能用半角。单测按渲染后最长的实例校验，参数的最长值见 §6 各条。§6 的全部文案已用脚本实测过，最宽的一条是 E15 英文，156 列（2026-09-29 改写后；此前是 E17 英文，155 列）。Codex 只显示一行，另有待发时在行尾加「；另有 N 项」（英文「; N more pending」）。N 封顶，超过 99 显示「99+」（中英文同口径；上限与后缀格式只在 `catalog.codex_pending_suffix` 一处定义，渲染与列宽单测都从那里取），所以 Codex 会显示的条目按加上「99+」后缀的宽度校验，这就是真实的最坏宽度（2026-11-30 补，任务 ce6b92e9：此前的单测不算这个后缀，E32 在 Codex 上另有待发时 172 列，hook 丢掉了这一行；账本传的是实际待发数，不封顶时待发 100 项也会超宽）。按这个口径，E13 unknown、E15、E28、E31、E32 的文案同批缩短；当时最宽的是 E15、E31、E32、E33 的英文（Codex，含后缀），160 列。
 
 ### 4.3 颜色与 ANSI
 
@@ -227,7 +227,7 @@ class CatalogEntry:
 - 每个变体都必须有中英双语用户行。E37、E38 只面向用户，没有模型模板，用户行也不拼回模型上下文。其余条目仍要求中英双语模型文本，缺一版单测就红（任务 f6e67d3d）。
 - `hosts` 的总原则（用户 2026-09-29 裁定，任务 5b7fbaea）：**每个宿主只提示自己的事；用户不用的那一侧，它的问题不能跑到在用的一侧去反复提示。** 用户原话：「你要考虑到有些人只用codex或者claude，那不能另一边不用就一直被提示吧」。
   - 只关乎一侧的条目（那一侧的安装、副本、拦截），`hosts` 只含那一侧，例如 E13 只有 codex。
-  - 两侧都可能是当事方的条目（E09 更新命令、E10 点名、E15 版本落后）标 `per_host`：检测器把每条命中绑到当事的那一侧，选候选时只给被点名的宿主，没点名宿主的行谁都不给（§16）。
+  - 两侧都可能是当事方的条目（E09 更新命令、E10 点名、E15 接口不兼容、E40 旧入口）标 `per_host`：检测器把每条命中绑到当事的那一侧，选候选时只给被点名的宿主，没点名宿主的行谁都不给（§16）。
   - 当事的一侧自己提示不了、宿主又已自带提示的，不推送，只在用户主动查看时列出（`render_at` 为 demand），例如 E16。
   - 检测照常跑（demand 条目只在用户查看时跑），Dashboard 与 `notice_list` 仍列出全部活动项：检测和列表都不是推送。
   - 逐条对照涉及两侧的条目：
@@ -236,7 +236,7 @@ class CatalogEntry:
 |---|---|---|---|
 | E09 新版可用 | 各自的安装 | `per_host`，键按宿主区分；每侧只看到本侧安装方式的更新命令 | 只看到自己那侧的更新命令，看不到不用那侧的 |
 | E13 Codex 副本落后 | Codex | `hosts` 只有 codex，由 Codex 启动 hook 取数送达 | 只用 Claude Code 的人不会看到；只用 Codex 的人照常看到 |
-| E15 两侧版本不一致 | 较旧的一侧 | `per_host`，命中绑到较旧一侧，文案只讲本侧；较新一侧不提示；排不出先后时两侧都不提示 | 另一侧没装就不判（缺一侧不判）；装了没在用而恰好是较旧的一侧，提示只出在那一侧的会话里，在用的一侧看不到 |
+| E15 接口不兼容 | 当前安装 | 只显示已经确认的接口冲突，按宿主和配置隔离 | 仅版本不同不提示 |
 | E16 Codex hook 未授信 | Codex | 不在任何会话里推送，只在 `notice_list`、`/os-doctor` 这类主动查看时列出；Codex 终端界面每次启动自己会弹审阅框（§E16） | 只用 Claude Code 的人不会被推送；弱信号变体按「多半是没在用 Codex」措辞 |
 
 ### 5.4 检测器
@@ -573,30 +573,24 @@ def record_local(host: str, kind: str, **fields) -> None: ...
 - en：`[AI Team OS] {n} Codex hook or role copies are behind the adapter and run old rules. Tell {assistant} "update Codex adapter"`（119 列）
 - model_note：按 §5.9 调用 `os_config_change("update_codex_adapter")`。只换脚本内容不需要重新授信；注册声明变了才需要在 Codex 里运行 /hooks 重新授信。角色文件在新开的 Codex 会话里生效。
 
-### E14 `api_version_stale` 服务版本落后（原 N2）
+### E14 `api_version_stale` 同一份安装已有新版
 
-- 类别 action，黄；宿主 cc、codex；时机 session_start 与 prompt（廉价）；按会话去重；消除：两个版本一致。
-- 检测：运行版本取进程内的 `aiteam.__version__`；磁盘版本取在线程里重新读包目录下 `aiteam/__init__.py` 的 `__version__`（可编辑安装也准，不用 `importlib.metadata`）。
-- key：`api_version_stale:<running>:<disk>`
-- zh：`[AI Team OS] 服务仍在运行 {old}，已安装的是 {ver}。对 {assistant} 说「重启 OS 服务」`（85 列）
-- en：`[AI Team OS] The service still runs {old} while {ver} is installed. Tell {assistant} "restart OS service"`（106 列）
-- model_note：调用 `os_restart_api`；多个会话并行时，先告诉用户其他会话会短暂断开。
+本机按需启动的服务发布了地址，进程、启动来源、解释器和数据库可核实，且原安装目录中的版本严格更新，才提示用户。检测器用进程里已加载的版本与磁盘上的版本比较，复用安装器和会话启动时的 `runtime.upgrade.pending_version`。前台、其他安装、托管、暂停、版本相同或倒退均不提示。磁盘版本无法读取时保留原提示。
 
-### E15 `host_version_mismatch` 两侧版本不一致（原 N3）
+会话启动和发送提示时检查，每个会话提示一次。键为 `api_version_stale:<running>:<disk>`。检测到升级后才查询本库活跃团队正在工作的成员数。忙时保留原服务，列出会话数和目标版本，说明在空闲时运行 `aiteam service restart`。用户也可以从该安装重开 Claude Code 会话。Codex 的 HTTP helper 只复用正在运行的服务。无法核实是否空闲时保留已有记录。显式重启仍会核对是否有人在工作。
 
-- 类别 action，黄；宿主 cc、codex，但**只推给较旧的一侧**，较新的一侧不提示（`per_host`，2026-09-29 裁定，§5.3）；时机 session_start；较旧一侧冷却 24 小时；消除：两侧一致，或排不出先后。
-- 检测（`host_versions.py`，批次 B）：CC 侧取 `installed_plugins.json` 里 ai-team-os 的版本（源码安装不判，§12 #4）；Codex 侧取安装回执的 `aiteam_version`。任一侧缺失就不判：不产出，也不清除。命中绑到较旧的宿主，两侧谁的请求先跑到都一样。
-- 比较按版本号，不按字符串：取开头的数字段逐段比数值，末尾的 0 不计（1.9.0 < 1.10.0，1.14 = 1.14.0）。
-- 排不出先后时两侧都不提示，并清掉旧键。排不出先后指：数字段相同而后缀不同（1.15.0 与 1.15.0rc1），或有一侧不以数字开头。
-  - 取舍：裁定只许提示较旧的一侧，判不出谁旧时说哪一侧都可能说错，所以不说。
-  - 这类版本只出自未发布的构建或手改的回执，发布版本都是 X.Y.Z。代价是这种组合下两侧若真在互相重启，没有提示。
-- 事实依据：`_autostart.py` 第 590 行附近，发现运行中的服务版本与自己不同时，会杀掉重启，所以两侧的包版本不同会互相重启。
-- key：`host_version_mismatch:<cc>:<codex>`（版本对决定了较旧的一侧，键因此已按宿主区分）
-- 参数：`mine` 为本侧版本，`other` 为另一侧版本。
-- 变体：取较旧一侧安装方式对应的 E09 变体名，更新步骤与 E09 的 model_note 共用一份（`catalog._UPDATE_STEPS`）。CC 侧目前只判插件安装，所以实际只出 `cc_plugin` 与 `codex`；`cc_source`、`unknown` 与默认变体备而不用。
-- zh：`[AI Team OS] {host_app} 这侧的 OS {mine} 比共享服务另一侧的 {other} 旧，两侧版本不一致会让服务被反复重启。对 {assistant} 说「更新 OS」`（141 列）
-- en：`[AI Team OS] OS {mine} in {host_app} is behind {other} on the other side; the shared service may keep restarting. Tell {assistant} "update OS"`（149 列；2026-11-30 为 Codex 的待发后缀缩短，原为 is older than … , so …，156 列）
-- model_note：本侧的更新步骤（同 E09 的该变体）；只提醒，不自动执行；另一侧较新，不用动它。
+### E15 `host_version_mismatch` 当前安装和服务的接口不兼容
+
+保留已有条目名。会话启动时核对本宿主实际注册且启用的客户端，复用 API 的接口窗口和拒绝判据。包版本不同且接口兼容时保持安静。若请求已收到 HTTP 426，客户端直接显示修复指引，不依赖此时用不了的通知接口。
+
+- Claude Code 按当前请求绑定的配置目录核对启用的插件、实际 hook 链和已注册的 stdio MCP。Codex 的启动和输入 hook 向本机 API 报告本次使用的目录（`facts.codex_home_dir`）。服务按该目录核对启用且授信的 hook、实际版本目录、回执和指向本服务的 HTTP helper。
+- E15 和 E40 共用本次请求核实的配置目录。旧 hook 没有上报目录、目录无效或者无法证实账号归属时，不向这个请求推送这两项，也不让它清掉已有记录。线程换目录后按新目录检查，顺延的提示也遵循这条规则。安装器和显式检查继续检查各自选择的安装。
+- Orca 账号使用自己的注册和授信。共享 hook 必须指向默认安装的实际观察器目录。镜像的 helper 必须和默认安装启用同一命令，已有安装回执时还要核对命令、源码目录和运行目录。只有证据一致才提示更新默认安装，保留镜像由 Orca 自行刷新。
+- HTTP 426 的修复指引在 hook 本地按会话和安装目录去重。同一线程从 A 切到 B 再返回 A，每个目录的相同拒绝只显示一次。B 恢复兼容后只清除 B 的记录。
+- 客户端接口低于服务接受的下限时，只给当前配置显示相应装法的更新指引。客户端接口超过服务上限时，提示查看并更新服务来源。
+- 键为 `host_version_mismatch:install:<宿主>:<配置摘要>:<变体>:<客户端代号>:<边界代号>`。只向对应宿主和配置投递，冷却 24 小时。某个组件缺乏判断依据时，保留未核实的历史记录，仍显示已经确认的冲突。
+- 历史按两个包版本生成的旧提示退出待发送队列，原始记录保留。接口兼容性恢复后自动消除本配置对应的提示。其他配置的请求不能代为清除。
+- E15 和 E40 的项目注册使用独立的 `project` 键和目录范围，仅对已解析的当前目录生效。全局提示仍跨项目去重。启动时未能显示且即将顺延送达的条目会再次核对，用户已经修复就不再提示。
 
 ### E16 `codex_untrusted` Codex hook 未授信（原 N6，Codex 实现检测）
 
@@ -775,6 +769,12 @@ def record_local(host: str, kind: str, **fields) -> None: ...
 - zh `[AI Team OS] agent 现在可以经 AI Team OS 在 Orca 或终端里开新的会话窗口，可在设置里关闭。`
 - en `[AI Team OS] Agents can now open new session windows in Orca or a terminal through AI Team OS. You can turn this off in Settings.`
 
+### E40 `legacy_startup_entry` 已注册的旧启动入口
+
+会话启动时检查当前宿主配置中仍会启动旧服务的入口。即使 API 已停止，安装器也能直接读取注册信息。Claude Code 检查全局 stdio MCP、启用的插件和当前目录的项目注册，Codex 检查 HTTP helper 及其实际指向的运行脚本。仅有旧文件、历史安装记录或停用的入口不会触发此项。检测过程只读文件，不执行配置中的命令。
+
+提示给出旧版本并说明可能重启共享服务。模型同时收到相关配置、代码位置和供核对的更新命令。安装器会列出它能查到的具体入口，不会自行删除任何其他安装。升级或移除入口后自动清除。全局键为 `legacy_startup_entry:install:<宿主>:<配置摘要>:<入口摘要>`，项目键区分实际目录，按配置冷却 24 小时。
+
 ### 6.1 条目属性汇总
 
 | 条目 | 类别与颜色 | 宿主 | 时机 | 去重 | 消除 | 本地副本 |
@@ -793,7 +793,7 @@ def record_local(host: str, kind: str, **fields) -> None: ...
 | E12 installed_copy_synced | done 绿 | cc | local | once | once | 是 |
 | E13 codex_copy_stale | action 黄 | codex | session_start | 每会话 | auto | 否 |
 | E14 api_version_stale | action 黄 | cc codex | session_start、prompt | 每会话 | auto | 否 |
-| E15 host_version_mismatch | action 黄 | cc codex（只给较旧一侧） | session_start | 冷却 24 小时 | auto | 否 |
+| E15 host_version_mismatch | action 黄 | cc codex（仅不兼容的安装） | session_start | 冷却 24 小时 | auto | 否 |
 | E16 codex_untrusted | action 黄 | codex（不推送） | demand | 每会话 | auto | 否 |
 | E17 branch_switched | action 黄 | cc | immediate | 每会话 | ttl 1 小时 | 是 |
 | E18 至 E22 blocked_* | blocked 红 | cc | immediate | 每会话 | once | 是 |
@@ -807,6 +807,7 @@ def record_local(host: str, kind: str, **fields) -> None: ...
 | E37 wake_push_intro | status 灰 | cc codex（各自一次） | session_start | once | auto | 否 |
 | E38 wake_push_degraded | status 灰 | cc codex | session_start | once（每次降级） | auto | 否 |
 | E39 session_launch_intro | status 灰 | cc codex（各自一次） | session_start:startup | once | auto | 否 |
+| E40 legacy_startup_entry | action 黄 | cc codex（本配置） | session_start | 冷却 24 小时 | auto | 否 |
 
 原编号对照：N1 对应 E11；N1b 对应 E12；N1c 对应 E13；N2 对应 E14；N3 对应 E15；N4 对应 E08；N5 作废；N6 对应 E16；N7 并入 E02；N8 对应 E06；N9 对应 E09；N10 至 N10c 移到 P2；N11 对应 E01；N12 对应 E03、E04、E05；N13 对应 E07；N14 对应 E10；N15 对应 E17；N16 移到后续批次。
 
@@ -900,7 +901,7 @@ def record_local(host: str, kind: str, **fields) -> None: ...
 | B-1 | E11 | 源码安装下改动一个主链副本的一个字节，出 E11；说「同步 OS 装机面」，先看到预览，确认后执行；md5 恢复；库里有一条 `decision.user_config_write` |
 | B-2 | E12 | 插件安装下改动一个字节，下次启动出绿色 E12，md5 恢复 |
 | B-3 | E06 | 在隔离 HOME 里移除/停用插件，API 在线及离线时下一个会话均出 E06，且没有 E01、Leader 简报或已缺席工具的引导；卸载前的 owed 简报不会在下一次提示补回；有效源码安装与启用插件不误报；说「清理 OS 残留」，看到预览，确认后 settings.json 里没有 ai-team-os 条目、目录已删除；本地记录里有 consent 记录 |
-| B-4 | E14、E15 | 服务版本落后时出 E14；两侧版本不同时只在较旧一侧出 E15，较新一侧 0 行；冷却生效：较旧一侧的第二个并行会话 0 行 |
+| B-4 | E14、E15、E40 | 同一安装确有更新才出 E14，忙时保留进程。已注册的客户端被接口窗口拒绝才出 E15。E40 识别旧启动入口。后两项按宿主和配置核对投递、清除和冷却。用两个目录交替启动并在同一线程切换目录，验证旧 hook、顺延、恢复兼容和 Orca 镜像。 |
 | B-5 | Dashboard | 横幅只在有 action 或 decision 时出现；角标数与 `/api/notices` 一致；忽略 24 小时后横幅消失；决策页签默认看不到自动项。浏览器截屏，前端必须实际打开 |
 | B-6 | `/os-doctor` | 输出全量清单；对插件用户不提 install.py 和 `check_hook_surface.py` |
 
@@ -999,7 +1000,7 @@ def record_local(host: str, kind: str, **fields) -> None: ...
 - E16 区分已核实的缺失授信与无法核实（`unverified`）。弱信号不再声称“Codex 会话不会被记录”；部分入口未授信也只说明部分观测可能缺失。授信属于宿主，检测器从不代写授权。
 - `preview_update` / `apply_update(expected_preview=...)` 提供完整文件清单、前后 SHA、来源基线、有效参数、漂移检查与备份。`update --dry-run --json` 可供 B 批预览，`--expected-preview` 是漂移校验，不是授权令牌；用户确认/HMAC/decision 事件由 B 批 `os_config_change` 负责。普通更新仍拒绝未知修改，明确预览后确认的更新可覆盖该清单中的确切字节并备份。
 - `upgrade` 先检查工作区（包括未跟踪文件）干净，才执行 `git pull --ff-only`、原解释器 `pip install -e .`、新进程 `update`、`status`；默认保留回执里的 hooks-only、API 地址及 runtime 路径。不自动重启服务。
-- 安装回执新增 `aiteam_version`，只记录目标安装源 `pyproject.toml` 中的版本，未知留空，供 B 批 E15 对齐版本；不使用当前进程加载的其他包版本代填。
+- 安装回执的 `aiteam_version` 只记录目标安装源 `pyproject.toml` 中的版本，未知留空。当前 E15 以已注册入口声明的接口代号判定兼容性。
 - C 的出口和检测可与 B 并行；C-4 的对话确认与 decision 事件使用 B 的 `config_change` 接线，不能仅凭 adapter 测试宣告整个流程通过。对齐后的接线与验证边界见 §13.4。
 
 ### 13.3 官方源码证据与实际验收区分
@@ -1105,6 +1106,8 @@ def record_local(host: str, kind: str, **fields) -> None: ...
 
 ## 16. 宿主归属：每个宿主只提示自己的事（2026-09-29，任务 5b7fbaea）
 
+本节保留当时的裁定和验收记录。当前 E15 以 §6 的接口兼容性判据为准，宿主隔离继续生效，并细分到实际配置目录。
+
 **起因**：CC 会话里出现了 E13「Codex 侧 3 个 hook 副本落后于适配器，仍按旧规则运行。对 Claude 说「更新 Codex 适配器」」。用户 09-29 裁定：每个宿主只提示自己的事（任务 memo 14dff8a0），并补充「你要考虑到有些人只用codex或者claude，那不能另一边不用就一直被提示吧」。E16 按裁定的条件分支处理：调查报告 9ce574f1 实测 Codex 终端界面每次启动都会自己弹审阅框，条件成立，去掉 CC 推送。原则与逐条对照写在 §5.3；§E13、§E15、§E16、§6.1、§9.2 B-4、§9.3 C-5、§10 已就地改写。
 
 | # | 位置 | 做法 | 理由 |
@@ -1160,7 +1163,7 @@ def record_local(host: str, kind: str, **fields) -> None: ...
 - 「提示」页签改调 `GET /api/notices?status=waiting`，判据只在 `services/notices/waiting.py`（kind 为 action/decision、非即时行、active 或暂缓已到期），summary 的 `notices` 与列表 `total` 同源；E08 只参与横幅排序。暂缓到期的判断在分页之前，ledger 选候选时用同一个判断。
 - E10：读取确认之后当场重跑点名检测器（见 E10 一节），不再等同宿主同项目的下一次用户提示。桥接会话在一轮里读完并 ack 的点名因此当场清掉。
 - 卡片按钮：「暂缓 24 小时」加回答按钮（action「已完成」= clear，decision「不用」= dismiss）。decision 的「不用」已随 2026-12-09 裁定删去：E07 不进待处理，见 §5.10。逐条核对：列表里的条目都没有 `clear=once`；clear 之后再次命中都会经 upsert 复活（只有 dismissed 不复活），复活时机见下。
-  - 会话启动时检测：E07、E11、E13、E15、E28；E14 在会话启动和每次 UPS 都检测。
+  - 会话启动时检测：E07、E11、E13、E15、E28、E40；E14 在会话启动和每次 UPS 都检测。
   - 只在按需检测时（`notice_list`、`/os-doctor`）：E16。其 unverified 变体在没有开着的行、但近 7 天有 Codex 事件时按「没有数据」处理，不会复活，要等确认未授信才回来。
   - 本地行：E05、E06、E25、E26、E27 在 hook 下一个会话再次显示并导入时复活；E01 导入即 cleared，不进列表。
   - E28 为 `dedup=once`：行会复活、回到 Dashboard，但终端对同一宿主不再重复显示（与 clear 无关，首次显示后即如此）。E15 为 `cooldown:24`，终端 24 小时内最多再显示一次。
@@ -1203,7 +1206,7 @@ def record_local(host: str, kind: str, **fields) -> None: ...
 | `per_context` | 同会话、同上下文代次 | 送达过 | E08 |
 | `per_session` | 同会话 | 送达过 | E07、E11、E13、E14、E30、E31 |
 | `once` | 不限会话（key 自带范围，E10 的会话收件箱键含会话 id） | 送达过 | E10、E28、E32、E33、E37、E38、E39 |
-| `cooldown:N` | 不限会话 | 最近 N 小时内送达过，或本会话送达过（每会话至多一次，与原行为相同） | E09、E15 |
+| `cooldown:N` | 不限会话 | 最近 N 小时内送达过，或本会话送达过（每会话至多一次，与原行为相同） | E09、E15、E40 |
 
 - 上下文代次由 hook 随请求带上（`context_gen`，§17.8）。请求不带时按空串，`per_context` 的单位于是与 `per_session` 相同，即旧 hook 的行为。
 - 不经账本给出的不进本节：本机行（`render_at` 为 local）、即时行（immediate）、只在查看时列出的条目（demand，E16），以及汇总行 E23。
@@ -1344,7 +1347,7 @@ hook 的本机记录在取数没拿到答复时不推进导入位置，同一条
 | C3 按代处理 | `per_context` 的单位、额度、顺延表、只给模型说过的表，都按宿主、会话、代次 | 每个请求带 `context_gen` |
 | C4 兼容 | 请求不带 `context_gen` 时按空串，`per_context` 等同 `per_session`；旧服务忽略这个字段，行为与现状相同 | 无 |
 
-### 17.9 条目映射（E01 至 E39）
+### 17.9 条目映射（E01 至 E40）
 
 | 条目 | 类别 | 现在 | 新单位 | 行为变化 |
 |---|---|---|---|---|
@@ -1368,6 +1371,7 @@ hook 的本机记录在取数没拿到答复时不推进导入位置，同一条
 | E36 `channel_shared_mention`（任务 0897e062） | 状况，once | 新增 | 范围 | 后续由任务 103fb965 退役，旧未读并入 E10 |
 | E37 `wake_push_intro`、E38 `wake_push_degraded`（任务 0897e062） | 状况，once | 新增 | 范围 | 按本节实现：E37 的 key 带宿主，同 E32；E38 的 key 带宿主与上一次见效之后最早写入的一行 |
 | E39 `session_launch_intro` | 状况，once，只在 startup | 新增 | 宿主 | 同 E32，使用启动回执确认送达 |
+| E40 `legacy_startup_entry` | 状况，冷却 24 小时 | 只计确认 | 宿主和配置 | 入口更新或移除后消除 |
 
 ### 17.10 库结构与升级
 

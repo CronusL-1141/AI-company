@@ -62,6 +62,23 @@ class Mirrors:
         """The install backing an Orca mirror, or the user's own selected home."""
         return default if self.managed_path(home) else home
 
+    def inspection_source(self, home: Path, default: Path) -> Path | None:
+        """A reserved name prevents writes. Reading a mirror also requires an existing account.
+
+        The caller must still verify the particular hook or helper against this source.
+        """
+        if not self.managed_path(home):
+            return home
+        if self.managed_path(default) or not default.is_dir():
+            return None
+        home = home.resolve(strict=True)
+        account = home.parent
+        if account.parent.name == _ACCOUNTS:
+            return default if self._owns_account(home, account) else None
+        if account.name == _LEGACY and self._real_dir(account) and self._real_dir(home):
+            return default
+        return None
+
     def _real_dir(self, path: Path) -> bool:
         return self.paths.signature(path.parent, path)[0] == "present" and path.is_dir()
 

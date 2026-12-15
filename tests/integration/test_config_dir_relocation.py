@@ -28,6 +28,7 @@ from contextlib import nullcontext
 from pathlib import Path
 
 import httpx
+import psutil
 import pytest
 
 from tests.integration.install_box import archive
@@ -186,13 +187,21 @@ class Machine:
             pid = int(pid_file.read_text().strip())
         except (OSError, ValueError):
             return
-        probe = subprocess.run(["ps", "-ww", "-o", "args=", "-p", str(pid)], capture_output=True, text=True)
-        if f"--port {self.port}" in probe.stdout and "-m aiteam.runtime.serve" in probe.stdout:
-            os.kill(pid, 15)
-            deadline = time.monotonic() + 15
-            while time.monotonic() < deadline and subprocess.run(["kill", "-0", str(pid)],
-                                                                 capture_output=True).returncode == 0:
-                time.sleep(0.1)
+        try:
+            process = psutil.Process(pid)
+            args = process.cmdline()
+            if args[1:3] != ["-m", "aiteam.runtime.serve"] or "--port" not in args:
+                return
+            if args[args.index("--port") + 1] != str(self.port):
+                return
+            # A detached service outlives its parent. Never target a recycled
+            # pid without verifying this test's own temporary environment too.
+            if Path(process.environ().get("HOME", "")).resolve() != self.home.resolve():
+                return
+            process.terminate()
+            process.wait(timeout=15)
+        except psutil.NoSuchProcess:
+            return
 
     def migrate(self, *args: str) -> subprocess.CompletedProcess[str]:
         """The manual entry, as a user (or the assistant on their word) runs it."""

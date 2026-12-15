@@ -11,6 +11,7 @@ from aiteam.services.notices.catalog import CATALOG, render_entry
 
 # (entry, variant, extra params, text for n=1, text for n=2)
 CASES = [
+    ("api_version_stale", "busy", {"old": "v1", "ver": "v2"}, "1 session is busy", "2 sessions are busy"),
     ("decisions_pending", "", {"title": "t"}, "1 decision is waiting", "2 decisions are waiting"),
     ("installed_copy_stale", "", {}, "1 installed hook/skill copy is behind",
      "2 installed hook/skill copies are behind"),
