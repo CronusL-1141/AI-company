@@ -7,16 +7,16 @@ import contextlib
 import ctypes
 import json
 import os
-import shutil
 import sys
 from pathlib import Path
 from typing import Any
 
-from aiteam import executables, paths
+from aiteam import executables
 from aiteam.text_safety import clean_text
 from aiteam.types import LaunchMethod, LaunchOutcome, SessionLaunch
 
 from .files import write_orca_script, write_script
+from .host_lookup import find_posix_host
 from .launch_script import manual_command, orca_command, orca_script, terminal_script
 
 _PROBE_TIMEOUT = 10
@@ -43,18 +43,6 @@ def _find_orca() -> Path | None:
 def _find_open() -> Path | None:
     path = Path("/usr/bin/open")
     return path if executables.is_executable(path) else None
-
-
-def _find_host(row: SessionLaunch) -> Path | None:
-    if row.host == "codex":
-        entries = os.environ.get("PATH", os.defpath).split(os.pathsep)
-        search = os.pathsep.join(entry for entry in entries if os.path.isabs(entry))
-        preferred = shutil.which("codex", path=search)
-        if preferred is not None:
-            return Path(preferred)
-        # A missing choice uses the default lookup, independent of API CODEX_HOME.
-        return executables.find_codex(Path(row.account_dir or paths.CODEX_DEFAULT_HOME).expanduser())
-    return executables.find("claude")
 
 
 def _login_shell() -> str:
@@ -243,7 +231,7 @@ async def _open_orca(row: SessionLaunch, folder: Path, *, focus: bool) -> Launch
 
 async def _prepare_script(row: SessionLaunch, folder: Path) -> Path | None:
     try:
-        host = await asyncio.to_thread(_find_host, row)
+        host = await asyncio.to_thread(find_posix_host, row)
     except executables.ExecutableConfigError:
         return None
     if host is None:
@@ -321,6 +309,10 @@ async def open_window(row: SessionLaunch, folder: Path, *, focus: bool) -> Launc
 
 async def availability() -> dict[str, str | None]:
     """Report each backend's machine-level availability without a launch request."""
+    from . import desktop_terminal
+
+    if methods := await desktop_terminal.availability():
+        return methods
     if sys.platform == "linux":
         return {"orca": "platform_unsupported", "terminal": "terminal_unavailable", "manual": None}
     if sys.platform != "darwin":

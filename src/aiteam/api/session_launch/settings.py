@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import sys
 from collections.abc import Mapping
 
 from aiteam.api import settings_file
@@ -18,6 +19,11 @@ _store_lock = asyncio.Lock()
 def start(config: Mapping, process_reason: str | None) -> None:
     """Use the process check performed at startup, independent of host transports."""
     global _enabled, _unavailable
+    if sys.platform == "win32" and process_reason == "platform_unsupported":
+        from . import desktop_terminal
+
+        if desktop_terminal.program():
+            process_reason = None
     value = config.get(KEY)
     _enabled = value if isinstance(value, bool) else AGENT_ENABLED_DEFAULT
     _unavailable = process_reason

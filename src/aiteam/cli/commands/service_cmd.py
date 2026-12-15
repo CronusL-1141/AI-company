@@ -102,3 +102,47 @@ def stop(as_json: _JsonOutput = False, force: _Force = False, dry_run: _DryRun =
 def restart(as_json: _JsonOutput = False, force: _Force = False, dry_run: _DryRun = False,
             source_root: _SourceRoot = "") -> None:
     _run("restart", as_json, force=force, dry_run=dry_run, source_root=source_root)
+
+
+resident = typer.Typer(no_args_is_help=True, help="管理当前用户登录后的 API 保活")
+app.add_typer(resident, name="resident")
+
+
+def _resident(command: str, as_json: bool) -> None:
+    import json
+
+    from aiteam.desktop import layout
+    from aiteam.desktop.login_state import status
+    from aiteam.desktop.resident import set_enabled
+    from aiteam.runtime import RuntimeConflict
+
+    root = layout.user_root()
+    try:
+        if not root.is_dir():
+            raise layout.PackageError("not_installed", "请先安装桌面程序。")
+        result = status(root) if command == "status" else set_enabled(root, command == "on")
+        ok = True
+    except (OSError, RuntimeConflict, layout.PackageError) as exc:
+        result = {"reason": getattr(exc, "reason", "registration_unknown"), "message": str(exc)}
+        ok = False
+    if as_json:
+        typer.echo(json.dumps({"ok": ok, **result}, ensure_ascii=False))
+    else:
+        typer.echo(result["message"], err=not ok)
+    if not ok:
+        raise typer.Exit(1)
+
+
+@resident.command("status", help="查看保活偏好、系统登记和实际就绪状态")
+def resident_status(as_json: _JsonOutput = False) -> None:
+    _resident("status", as_json)
+
+
+@resident.command("on", help="登录后保持本机服务运行，保留已有的主动暂停")
+def resident_on(as_json: _JsonOutput = False) -> None:
+    _resident("on", as_json)
+
+
+@resident.command("off", help="撤销本应用的登录保活，改为按需启动")
+def resident_off(as_json: _JsonOutput = False) -> None:
+    _resident("off", as_json)

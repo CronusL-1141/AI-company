@@ -16,11 +16,13 @@ import subprocess
 import sys
 from pathlib import Path
 
+import check_session_terminal as desktop
+
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 from aiteam.paths import CC_DEFAULT_GLOBAL_CONFIG  # noqa: E402
 
-PACKAGE = "src/aiteam/api/session_launch/"
+PACKAGE = desktop.PACKAGE
 MODULE = "aiteam.api.session_launch"
 ROUTE = "src/aiteam/api/routes/session_launch.py"
 ENTRY = MODULE + ".launch"
@@ -31,7 +33,8 @@ FILES = PACKAGE + "files.py"
 SOURCES = PACKAGE + "sources.py"
 MAINTENANCE = {
     "src/aiteam/api/deps.py": {
-        "files", "files.cleanup_expired", "service", "service.drain", "settings", "settings.start",
+        "files", "files.cleanup_expired", "service", "service.drain",
+        "settings", "settings.start", "settings.unavailable_reason",
     },
     "src/aiteam/api/codex_launch_binding.py": {"codex_transport.codex_launch_socket"},
     "src/aiteam/api/launch_arrivals.py": {"files.cleanup_launch"},
@@ -167,27 +170,36 @@ class Source:
 
 
 def check_package(source: Source) -> None:
+    host_builder = host_arguments(source) if source.path == HOST_SCRIPT else None
+    flags = HOST_FLAGS | WINDOW_FLAGS | SCRIPT_FLAGS | desktop.PLATFORM_FLAGS.get(source.path, set())
     for binding, name in source.imports.items():
-        if name.split(".")[0] in BACKGROUND or binding in BACKGROUND:
+        allowed_process_import = (
+            source.path in desktop.PROCESS_BINDINGS
+            and (name == "subprocess" or name in desktop.PROCESS_BINDINGS[source.path])
+        )
+        if not allowed_process_import and (name.split(".")[0] in BACKGROUND or binding in BACKGROUND):
             source.report(4, source.tree, f"拉起包不得导入后台执行模块 {name}")
         if name == "aiteam.api.wake_push" or name.startswith("aiteam.api.wake_push."):
             source.report(3, source.tree, f"拉起包不得导入推送包：{name}")
         if name == MODULE + ".windows._run":
             source.report(1, source.tree, "一次性进程执行器只许在 windows.py 内调用")
     for node in source.nodes:
-        if isinstance(node, ast.While) or source.name(node) == "asyncio.sleep":
+        if isinstance(node, ast.While) or (
+            source.name(node) == "asyncio.sleep" and not desktop.permitted_sleep(source, node)
+        ):
             source.report(4, node, "拉起包不得使用 while 或 asyncio.sleep")
         value = literal(node)
         if isinstance(value, str):
             if any(text in value for text in HOST_CONFIG):
                 source.report(5, node, f"拉起包不得接触宿主配置或信任项 {value!r}")
-            if value.startswith("-") and value != "-" and value not in HOST_FLAGS | WINDOW_FLAGS | SCRIPT_FLAGS:
+            if value.startswith("-") and value != "-" and value not in flags:
                 source.report(2, node, f"未登记的命令参数字面量 {value!r}")
-            host_builder = source.function("_host_args") if source.path == HOST_SCRIPT else None
             if value in HOST_FLAGS and source.scope(node) is not host_builder:
-                source.report(2, node, "宿主开关只许在 _host_args() 中声明")
+                source.report(2, node, "宿主开关只许在唯一的宿主参数构造函数中声明")
     for call in source.calls:
         name = source.name(call.func)
+        if name.rsplit(".", 1)[-1] in {"create_task", "ensure_future", "call_later", "call_at"}:
+            source.report(4, call, "拉起包不得创建后台任务或调度重复执行")
         if name == "launch" or (in_launch_package(name) and name.endswith(".launch")):
             source.report(3, call, "只有拉起路由可调用 launch()")
         if name.startswith(("os.exec", "os.spawn", "os.posix_spawn")) or name in {
@@ -199,12 +211,13 @@ def check_package(source: Source) -> None:
         if name == EXEC and source.path != WINDOWS:
             source.report(1, call, f"{EXEC} 只许出现在 {WINDOWS}")
     check_environment(source)
+    desktop.check_process_references(source)
 
 
 def check_environment(source: Source) -> None:
     builder = source.function("_window_env")
     for node in source.nodes:
-        if source.name(node) != "os.environ":
+        if source.name(node) != "os.environ" or desktop.permitted_environment(source, node):
             continue
         parent = source.parents[node]
         if source.scope(node) is not builder:
@@ -408,10 +421,16 @@ def check_window_calls(source: Source) -> None:
         source.report(6, source.tree, "Orca 子命令须恰为 status、repo list 和 terminal create")
 
 
+def host_arguments(source: Source) -> ast.FunctionDef | ast.AsyncFunctionDef | None:
+    builders = [node for node in source.tree.body if isinstance(node, FUNCTION)
+                and node.name in {"_host_args", "host_arguments"}]
+    return builders[0] if len(builders) == 1 else None
+
+
 def check_host_args(source: Source) -> None:
-    builder = source.function("_host_args")
+    builder = host_arguments(source)
     if builder is None:
-        source.report(2, source.tree, "缺唯一宿主参数构造函数 _host_args()")
+        source.report(2, source.tree, "缺唯一宿主参数构造函数")
         return
     items = []
     for node in ast.walk(builder):
@@ -502,6 +521,8 @@ def check_writes(source: Source) -> None:
         if target is None and name not in {"open", "os.fdopen"}:
             continue
         if source.path != FILES:
+            if desktop.permitted_read(source, call):
+                continue
             source.report(5, call, "启动文件只许在 files.py 中写入")
             continue
         scope = source.scope(call)
@@ -565,41 +586,40 @@ def check_source_line(source: Source) -> None:
     source.report(7, line or source.tree, "source_line() 的形参只许来源、拉起号、任务和语言")
 
 
-
-
 def permits_launch_access(path: str, name: str) -> bool:
-    return path == ROUTE or name.removeprefix(MODULE + ".") in MAINTENANCE.get(path, ())
+    return (path == ROUTE or name.removeprefix(MODULE + ".") in MAINTENANCE.get(path, ())
+            or (path in desktop.ENTRY_SCOPES and name == desktop.RUN_SESSION))
 
 
-def entry_check(path: str, tree: ast.Module, problems: list[str]) -> None:
-    imports = {}
-    for node in ast.walk(tree):
-        if not isinstance(node, (ast.Import, ast.ImportFrom)):
-            continue
-        current = imported_names(path, node)
-        imports.update(current)
+def launch_imports(source: Source) -> list[tuple[ast.AST, str]]:
+    imports = []
+    for node in source.nodes:
         if isinstance(node, ast.Import):
-            names = (alias.name for alias in node.names)
-        else:
-            names = iter(current.values())
-        for name in names:
-            if in_launch_package(name) and not permits_launch_access(path, name):
-                problems.append(f"{path}:{node.lineno} [3] 此处无拉起包导入登记：{name}")
+            imports.extend((node, alias.name) for alias in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            imports.extend((node, name) for name in imported_names(source.path, node).values())
+    return imports
 
-    parents = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
+
+def entry_check(source: Source, imports: list[tuple[ast.AST, str]]) -> None:
+    for node, name in imports:
+        if in_launch_package(name) and not permits_launch_access(source.path, name):
+            source.report(3, node, f"此处无拉起包导入登记：{name}")
+
     count = 0
-    for node, parent in parents.items():
-        name = name_of(node, imports)
-        if isinstance(node, ast.Attribute) and in_launch_package(name) and not permits_launch_access(path, name):
-            problems.append(f"{path}:{node.lineno} [3] 此处无拉起包访问登记：{name}")
+    for node, parent in source.parents.items():
+        name = source.name(node)
+        if (isinstance(node, ast.Attribute) and in_launch_package(name)
+                and not permits_launch_access(source.path, name)):
+            source.report(3, node, f"此处无拉起包访问登记：{name}")
         if name != ENTRY:
             continue
         if isinstance(parent, ast.Call) and parent.func is node:
             count += 1
         else:
-            problems.append(f"{path}:{node.lineno} [3] launch 只许由拉起路由直接调用")
-    if path == ROUTE and count != 1:
-        problems.append(f"{path} [3] 路由须恰好调用一次 launch()，现有 {count} 处")
+            source.report(3, node, "launch 只许由拉起路由直接调用")
+    if source.path == ROUTE and count != 1:
+        source.report(3, source.tree, f"路由须恰好调用一次 launch()，现有 {count} 处")
 
 
 def check_mcp(path: str, tree: ast.Module, problems: list[str]) -> None:
@@ -618,6 +638,7 @@ def main() -> int:
     problems: list[str] = []
     required = {WINDOWS: 1, HOST_SCRIPT: 2, ROUTE: 3, ENTRY_FILE: 3, FILES: 5, SOURCES: 7}
     parsed = 0
+    seen = set()
     for path in python_files(root):
         full = root / path
         resolved = full.resolve()
@@ -636,13 +657,19 @@ def main() -> int:
         parsed += 1
         key = path.as_posix()
         required.pop(key, None)
+        seen.add(key)
+        source = Source(key, tree, problems)
+        imports = launch_imports(source)
+        desktop.check_access(source, imports)
         if not key.startswith(PACKAGE):
-            entry_check(key, tree, problems)
+            entry_check(source, imports)
             check_mcp(key, tree, problems)
             continue
-        source = Source(key, tree, problems)
         check_package(source)
         check_writes(source)
+        desktop_check = desktop.CHECKS.get(key)
+        if desktop_check is not None:
+            desktop_check(source)
         if key == WINDOWS:
             check_window_calls(source)
         elif key == HOST_SCRIPT:
@@ -653,6 +680,8 @@ def main() -> int:
             check_source_line(source)
         elif key == ENTRY_FILE and not isinstance(source.function("launch"), ast.AsyncFunctionDef):
             source.report(3, source.tree, "拉起包入口须恰有一个 async launch() 定义")
+    if seen & desktop.TERMINAL_REQUIRED:
+        required.update({path: 3 for path in desktop.TERMINAL_REQUIRED | {desktop.SERVICE} if path not in seen})
     problems.extend(f"{path} [{rule}] 文件缺失，无法核对拉起构造" for path, rule in sorted(required.items()))
     if problems:
         print("\n".join(problems))

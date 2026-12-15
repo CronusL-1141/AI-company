@@ -234,7 +234,7 @@ def test_package_reexports_are_the_hook_core_objects():
 
 # ── creation is the installers' alone, and only on an empty machine (§5.2) ──
 
-CREATORS = {"install.py", "plugin/hooks/auto_install.py", "scripts/codex_adapter.py"}
+CREATORS = {"install.py", "plugin/hooks/auto_install.py", "scripts/codex_adapter.py", "src/aiteam/desktop/install.py"}
 
 
 def test_only_the_installers_call_the_creation_helper():

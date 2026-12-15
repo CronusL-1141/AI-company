@@ -13,8 +13,11 @@ Standard library only: the adapter loads it by path from its own tree.
 
 from __future__ import annotations
 
+import os
+import re
 import tomllib
 from collections.abc import Iterable
+from pathlib import PurePath, PurePosixPath, PureWindowsPath
 
 # The modules both harnesses share (scripts/check_codex_isolation.py VERBATIM_COPIES):
 # every observer version folder carries them beside the entries that load them.
@@ -36,3 +39,39 @@ def project_version(text: str) -> str:
     project = tomllib.loads(text).get("project", {})
     version = project.get("version", "") if isinstance(project, dict) else ""
     return version if isinstance(version, str) else ""
+
+
+
+def handler_command_key(handler: dict, *, windows: bool | None = None) -> str:
+    """The command field Codex selects on this platform."""
+    if windows is None:
+        windows = os.name == "nt"
+    if windows:
+        for key in ("commandWindows", "command_windows"):
+            if key in handler:
+                return key
+    return "command"
+
+
+def handler_command(handler: dict, *, windows: bool | None = None) -> object:
+    return handler.get(handler_command_key(handler, windows=windows))
+
+
+def hook_operand(args: list[str], *, windows: bool | None = None) -> PurePath | None:
+    """Recognize a direct script, interpreter operand, or Codex desktop launcher operand."""
+    if windows is None:
+        windows = os.name == "nt"
+    path_type = PureWindowsPath if windows else PurePosixPath
+    if not args:
+        return None
+    executable = path_type(args[0])
+    executable_name = executable.name.lower()
+    if executable_name in {"aiteam-host", "aiteam-host.exe"}:
+        if not executable.is_absolute() or args[1:3] != ["hook", "codex"] or len(args) < 4:
+            return None
+        script = path_type(args[3])
+    elif len(args) >= 2 and re.fullmatch(r"python(?:[0-9]+(?:\.[0-9]+)*)?(?:\.exe)?", executable_name):
+        script = path_type(args[1])
+    else:
+        script = executable
+    return script if script.suffix.lower() in {".py", ".sh"} else None

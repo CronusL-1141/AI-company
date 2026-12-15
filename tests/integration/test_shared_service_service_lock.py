@@ -28,9 +28,12 @@ from tests.integration.service_machine import (
     COLD_START_SECONDS,
     HELPER,
     RUNTIME,
+    SOURCE,
+    StdioMCP,
     autostart,
     autostart_command,
     eventually,
+    http,
 )
 from tests.integration.service_machine import machine as machine  # noqa: F401 - pytest fixture
 
@@ -53,13 +56,32 @@ _CLI_DRIVER = PARK_ON_GATE + (
 )
 
 _DESKTOP_DRIVER = PARK_ON_GATE + (
-    "from aiteam import paths\n"
-    "paths.DEFAULT_API_PORT = int(sys.argv[2])\n"
     "from aiteam.desktop.connection import dashboard\n"
     "park_on_gate(sys.argv[1])\n"
     "result = dashboard()\n"
-    "assert result['ok'] and result['url'] == f'http://127.0.0.1:{sys.argv[2]}/tasks', result\n"
+    "assert result['ok'] and result['url'] == f'{sys.argv[2]}/tasks', result\n"
 )
+
+_DESKTOP_API_DRIVER = PARK_ON_GATE + (
+    "from aiteam.desktop.connection import connect\n"
+    "park_on_gate(sys.argv[1])\n"
+    "result = connect('api')\n"
+    "assert result.ok and result.state == 'running' and result.url == sys.argv[2], result\n"
+)
+
+_READ_RUNNING_PROVIDER = """
+import json, sys
+from pathlib import Path
+
+import psutil
+
+record_path, database, pid = sys.argv[1:]
+record = json.loads(Path(record_path).read_bytes())[database]
+process = psutil.Process(int(pid))
+print(json.dumps({"record": record, "created_at": process.create_time(), "command": process.cmdline(),
+                  "code_root": process.environ()["PYTHONPATH"],
+                  "same_interpreter": Path(process.exe()).samefile(psutil.Process().exe())}))
+"""
 
 
 def _existing_database_without_service(machine) -> None:
@@ -110,22 +132,22 @@ def test_starters_with_different_tmpdirs_initialize_the_database_once(machine, t
     assert len(machine.events("api.startup.complete")) == 2
 
 
-def _mixed_cold_start(machine, tmp_path, *, include_desktop_and_cli: bool = False) -> list[int]:
+def _mixed_cold_start(machine, tmp_path, *, desktop_driver: str = "") -> list[int]:
     """Release 48 startup callers together, with two temporary directories for stdio."""
     gate = tmp_path / "gate"
-    stdio_count = 40 if include_desktop_and_cli else 44
+    stdio_count = 40 if desktop_driver else 44
     commands = [autostart_command(machine, tmp_path / f"tmp-{index % 2}", gate, wait=COLD_START_SECONDS)
                 for index in range(stdio_count)]
     commands += [[sys.executable, "-c", _HELPER_DRIVER, str(gate), str(HELPER), "--api-url", machine.url,
                   "--runtime-script", str(RUNTIME), "--runtime-dir", str(tmp_path / "codex-runtime")]
                  for _ in range(4)]
-    if include_desktop_and_cli:
+    if desktop_driver:
         commands += [[sys.executable, "-c", _CLI_DRIVER, str(gate)] for _ in range(2)]
-        commands += [[sys.executable, "-c", _DESKTOP_DRIVER, str(gate), str(machine.port)] for _ in range(2)]
+        commands += [[sys.executable, "-c", desktop_driver, str(gate), machine.url] for _ in range(2)]
     return release_together(commands, gate, machine.env("tmp-drivers"))
 
 
-def _assert_single_initialization(machine, excluded_pid: int) -> None:
+def _assert_single_initialization(machine, excluded_pid: int | None = None) -> int:
     service = machine.wait_answering()
     opened = {event["pid"] for event in machine.events("api.startup.begin")} - {excluded_pid}
     initialized = [event["pid"] for event in machine.events("api.startup.complete") if event["pid"] != excluded_pid]
@@ -133,6 +155,7 @@ def _assert_single_initialization(machine, excluded_pid: int) -> None:
     assert opened == machine.api_processes() == machine.listeners() == {initialized[0]}
     assert service["pid"] == initialized[0]
     assert machine.port_file() == str(machine.port)
+    return initialized[0]
 
 
 def test_48_mixed_cold_starters_initialize_the_database_once(machine, tmp_path):
@@ -152,10 +175,61 @@ def test_48_cold_starters_including_cli_and_desktop_initialize_the_database_once
     member = machine.seed_busy_member()
     machine.stop_api(original)
 
-    assert _mixed_cold_start(machine, tmp_path, include_desktop_and_cli=True) == [0] * 48
+    assert _mixed_cold_start(machine, tmp_path, desktop_driver=_DESKTOP_DRIVER) == [0] * 48
     _assert_single_initialization(machine, original.pid)
     assert machine.member(member) == ("busy", "T-at-work")
     assert machine.events("api.termination.requested") == []
+
+
+def test_48_mixed_starters_register_the_provider_on_first_start(machine, tmp_path):
+    """All four launch paths race on a new database and leave one verifiable owner."""
+    # The compatibility hint supplies a safe default port for the CLI. The database
+    # has no provider, service lock or runtime record before the race.
+    machine.register(machine.port)
+    assert not machine.database.exists() and not machine.service_record.exists()
+    assert _mixed_cold_start(machine, tmp_path, desktop_driver=_DESKTOP_API_DRIVER) == [0] * 48
+    pid = _assert_single_initialization(machine)
+
+    started = machine.events("api.autostart.begin")
+    assert len(started) == 40
+    connected = {event["pid"]: event["target_pid"] for name in ("ready", "reused")
+                 for event in machine.events(f"api.autostart.{name}")}
+    assert {connected.get(event["pid"]) for event in started} == {pid}
+    assert not machine.events("api.termination.requested")
+
+    status, health = http(machine.port, "/api/health?task_count=true")
+    assert status == 200 and health["db_path"] == str(machine.database)
+    assert health["data_dir"] == str(machine.data) and health["task_count"] == 0
+    assert health["pid"] == pid
+    _assert_registered_provider(machine, pid, health["provider"])
+
+    session = StdioMCP(machine, "tmp-after-first-start")
+    try:
+        session.initialize()
+        projects = session.call_tool("project_list", {})
+        assert projects["success"] and projects["data"] == [], projects
+    finally:
+        session.close()
+    assert machine.listeners() == {pid}
+
+
+def _assert_registered_provider(machine, pid: int, health_provider: dict) -> None:
+    observed = subprocess.run(
+        [sys.executable, "-c", _READ_RUNNING_PROVIDER, str(machine.service_record), machine.database.name, str(pid)],
+        env=machine.env("tmp-record-reader"), cwd=machine.root, capture_output=True, text=True, timeout=15,
+    )
+    assert observed.returncode == 0, observed.stderr
+    live = json.loads(observed.stdout)
+    record = live["record"]
+    assert (record["url"], record["pid"], record["created_at"]) == (machine.url, pid, live["created_at"])
+    provider = record["provider"]
+    assert provider == {**health_provider, "launcher": "aiteam.runtime.serve"}
+    assert record["running_provider"] == provider
+    assert provider["kind"] == "source" and Path(provider["code_root"]).samefile(SOURCE)
+    assert Path(provider["code_root"]).samefile(live["code_root"])
+    # Framework Python can enter a different executable than the launcher on macOS.
+    assert Path(provider["python"]).samefile(sys.executable) and live["same_interpreter"]
+    assert live["command"][1:7] == ["-m", provider["launcher"], "--host", "127.0.0.1", "--port", str(machine.port)]
 
 
 def _service_terms(machine) -> list[tuple[str, str, int]]:

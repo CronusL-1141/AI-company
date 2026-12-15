@@ -59,17 +59,23 @@ def _load_tree_module(relative: str, name: str) -> types.ModuleType:
     return module
 
 
-_paths = _load_tree_module("hooks/hook_core.py", "aiteam_adapter_hook_core")
-# The observer folder's version folders, CURRENT and entry stubs (docs/atomic-install-design.md §3.6),
-# the one implementation the Claude Code installers use too; it brings the link rule.
-_versions = _load_tree_module("hooks/hook_versions.py", "aiteam_adapter_hook_versions")
-# Every write, backup and delete under the Codex home goes through this: nothing at or under a link.
+# Both installation sources use the same rules. The packaged policy already
+# runs inside its own aiteam, while the source script may run inside another checkout.
+if __name__ == "_aiteam_desktop_codex_policy":
+    from aiteam.hooks import hook_core as _paths
+    from aiteam.hooks import hook_versions as _versions
+    from aiteam.services import codex_orca as _orca_rule
+    from aiteam.services import codex_receipt as _receipts
+    from aiteam.services import codex_release as _release_rule
+else:
+    _paths = _load_tree_module("hooks/hook_core.py", "aiteam_adapter_hook_core")
+    _versions = _load_tree_module("hooks/hook_versions.py", "aiteam_adapter_hook_versions")
+    _orca_rule = _load_tree_module("services/codex_orca.py", "aiteam_codex_orca")
+    _receipts = _load_tree_module("services/codex_receipt.py", "aiteam_adapter_codex_receipt")
+    _release_rule = _load_tree_module("services/codex_release.py", "aiteam_adapter_codex_release")
+
 _managed = _versions.managed_paths
-# Whether the install receipt can be used: the one rule, shared with E13.
-_receipts = _load_tree_module("services/codex_receipt.py", "aiteam_adapter_codex_receipt")
-# What one observer release is (its files, its version): the one rule, shared with E13 and I28.
-_release_rule = _load_tree_module("services/codex_release.py", "aiteam_adapter_codex_release")
-_orca = _load_tree_module("services/codex_orca.py", "aiteam_codex_orca").Mirrors(_managed)
+_orca = _orca_rule.Mirrors(_managed)
 
 CODEX_DIR = ROOT / "plugin" / "harness" / "codex"
 OBSERVER_DIRNAME = "ai-team-os-observer"
@@ -105,6 +111,11 @@ def _release(repo_root: Path, surface: Any) -> Any:
     """This checkout's observer hooks as one version (hook_versions.Release); the entries get stubs at the root."""
     return _versions.Release.from_folder(repo_root / "plugin" / "harness" / "codex" / "hooks", _hook_files(surface),
                                          surface.CODEX_HOOK_SCRIPTS, _source_version(repo_root) or "unknown")
+
+
+def hook_release(repo_root: Path) -> Any:
+    """The Codex release that a desktop build selects for its stable launcher."""
+    return _release(repo_root, _surface(repo_root))
 
 
 def _sha256(path: Path) -> str:
@@ -172,56 +183,48 @@ def _config_toml(codex_home: Path) -> str:
     return raw.decode("utf-8") if raw is not None else ""
 
 
-def _installed_manifest(surface: Any, install_dir: Path, interpreter: Path) -> dict[str, list[dict[str, Any]]]:
+def _installed_manifest(
+    surface: Any, install_dir: Path, interpreter: Path, *, package: bool = False,
+) -> dict[str, list[dict[str, Any]]]:
     rendered = surface.render_manifest()
-    windows = os.name == "nt"
     result: dict[str, list[dict[str, Any]]] = {}
     for event, groups in rendered["hooks"].items():
         result[event] = []
         for group in groups:
             item = copy.deepcopy(group)
             for handler in item.get("hooks", []):
-                tokens = shlex.split(handler["command"])
-                tokens = [token.replace(surface.PLACEHOLDER_PY, str(interpreter))
-                          .replace(surface.PLACEHOLDER_HOOKS_DIR, str(install_dir)) for token in tokens]
-                handler["command"] = subprocess.list2cmdline(tokens) if windows else shlex.join(tokens)
+                tokens = _versions.command_args(handler["command"], windows=False)
+                executable, script, *arguments = tokens
+                script = script.replace(surface.PLACEHOLDER_HOOKS_DIR, str(install_dir))
+                executable = executable.replace(surface.PLACEHOLDER_PY, str(interpreter))
+                prefix = [executable, "hook", "codex"] if package else [executable]
+                handler["command"] = _versions.command_line([*prefix, script, *arguments])
                 handler.pop("command_windows", None)
             result[event].append(item)
     return result
 
 
-def _command_files(group: dict[str, Any]) -> list[str]:
-    names: list[str] = []
+def _hook_commands(group: dict[str, Any]) -> Iterable[list[str]]:
     for handler in group.get("hooks", []) if isinstance(group, dict) else []:
-        if not isinstance(handler, dict) or not isinstance(handler.get("command"), str):
-            continue
-        try:
-            tokens = shlex.split(handler["command"])
-        except ValueError:
-            continue
-        names.extend(Path(token).name for token in tokens if Path(token).suffix == ".py")
-    return names
-
-
-def _is_owned(group: dict[str, Any], install_dir: Path) -> bool:
-    """Whether a hooks.json group (or one handler wrapped as one) runs a script of the adapter.
-
-    By the OS's own command signature (design §10.4 B): a handler is the adapter's when
-    its command runs a hook script in the observer folder, whatever its name (a
-    retired hook's registration included) and whether or not a receipt survives.
-    """
-    marker = install_dir.resolve()
-    for handler in group.get("hooks", []) if isinstance(group, dict) else []:
-        command = handler.get("command") if isinstance(handler, dict) else None
+        command = _release_rule.handler_command(handler) if isinstance(handler, dict) else None
         if not isinstance(command, str):
             continue
         try:
-            tokens = shlex.split(command)
+            yield _versions.command_args(command)
         except ValueError:
             continue
-        if any(Path(token).suffix in (".py", ".sh") and Path(token).parent.resolve() == marker for token in tokens):
-            return True
-    return False
+
+
+def _command_files(group: dict[str, Any]) -> list[str]:
+    return [path.name for args in _hook_commands(group) for token in args
+            if (path := Path(token)).suffix == ".py"]
+
+
+def _is_owned(group: dict[str, Any], install_dir: Path) -> bool:
+    """Recognize the source installer's script path even with a custom interpreter."""
+    marker = install_dir.resolve()
+    return any((path := Path(token)).suffix in (".py", ".sh") and path.parent.resolve() == marker
+               for args in _hook_commands(group) for token in args)
 
 
 def _canonical_group(group: dict[str, Any]) -> dict[str, Any]:
@@ -426,38 +429,67 @@ def _agent_plan(repo_root: Path, codex_home: Path,
     return pending, {"agents": owned, "retired_agents": dict(sorted(retired.items()))}, warnings
 
 
-def _config_text(text: str, values: dict[str, Any], *, remove: set[str] | None = None) -> str:
-    """Edit only a standalone OS table and verify the parsed result afterwards."""
+_MCP_TABLE = re.compile(
+    r"(?m)^\[mcp_servers\.ai-team-os\][ \t]*(?P<comment>#[^\r\n]*)?(?P<newline>\r?\n|$)"
+)
+_SIMPLE_MCP_VALUE = re.compile(
+    r"""(?P<value>"(?:[^"\\]|\\.)*"|'[^']*'|[0-9.+_eE-]+)(?P<comment>[ \t]*(?:#.*)?)"""
+)
+
+
+def _edit_mcp_field(block: str, key: str, value: object, newline: str) -> str:
+    assignment = re.compile(rf"(?m)^([ \t]*{re.escape(key)}[ \t]*=[ \t]*)([^\r\n]*)(\r?\n|$)")
+    match = assignment.search(block)
+    if match is None:
+        if value is None:
+            return block
+        separator = newline if block and not block.endswith("\n") else ""
+        return block + separator + f"{key} = {json.dumps(value, ensure_ascii=False)}" + newline
+    tail = _SIMPLE_MCP_VALUE.fullmatch(match[2])
+    if tail is None:
+        raise RuntimeError("Codex MCP 受管字段使用了无法安全原位修改的 TOML 格式")
+    comment = tail["comment"]
+    if value is None:
+        line = comment + match[3] if comment.strip() else ""
+    else:
+        line = match[1] + json.dumps(value, ensure_ascii=False) + comment + match[3]
+    return block[:match.start()] + line + block[match.end():]
+
+
+def _config_text(text: str, values: dict[str, Any], *, remove: set[str] | None = None,
+                 keep_empty: bool = False) -> str:
+    """Edit a standalone OS table without changing surrounding text, then check the TOML tree."""
     before = tomllib.loads(text)
     expected = copy.deepcopy(before)
     server = expected.setdefault("mcp_servers", {}).setdefault("ai-team-os", {})
     server.update(values)
     for key in remove or ():
         server.pop(key, None)
-    match = re.search(r"(?m)^\[mcp_servers\.ai-team-os\][ \t]*(?:#.*)?\r?\n", text)
-    if not match:
+    newline = "\r\n" if "\r\n" in text else "\n"
+    match = _MCP_TABLE.search(text)
+    if match is None:
         if "ai-team-os" in before.get("mcp_servers", {}):
             raise RuntimeError("仅支持独立 [mcp_servers.ai-team-os] 表；其它 TOML 形态需人工核对")
-        text = text.rstrip() + "\n\n[mcp_servers.ai-team-os]\n"
-        match = re.search(r"(?m)^\[mcp_servers\.ai-team-os\]\n", text)
-    following = re.search(r"(?m)^\[", text[match.end():])
+        separator = newline if text and not text.endswith("\n") else ""
+        text += separator + "[mcp_servers.ai-team-os]" + newline
+        match = _MCP_TABLE.search(text)
+    following = re.search(r"(?m)^[ \t]*\[", text[match.end():])
     end = match.end() + following.start() if following else len(text)
     block = text[match.end():end]
-    for key in remove or ():
-        block = re.sub(rf"(?m)^{re.escape(key)}[ \t]*=.*\n?", "", block)
+    for key in sorted(remove or ()):
+        block = _edit_mcp_field(block, key, None, newline)
     for key, value in values.items():
-        line = f"{key} = {json.dumps(value, ensure_ascii=False)}"
-        pattern = rf"(?m)^{re.escape(key)}[ \t]*=.*$"
-        if re.search(pattern, block):
-            block = re.sub(pattern, lambda _: line, block)
-        else:
-            block = block.rstrip() + "\n" + line + "\n\n"
-    rendered = text[:match.end()] + block + text[end:]
-    if not server:
-        rendered = text[:match.start()] + text[end:]
+        block = _edit_mcp_field(block, key, value, newline)
+    if not server and not keep_empty:
+        comment = match["comment"] + match["newline"] if match["comment"] else ""
+        rendered = text[:match.start()] + comment + block + text[end:]
         expected["mcp_servers"].pop("ai-team-os")
         if not expected["mcp_servers"] and "mcp_servers" not in tomllib.loads(rendered):
             expected.pop("mcp_servers")
+    else:
+        start = text[:match.end()]
+        separator = newline if block and not start.endswith("\n") else ""
+        rendered = start + separator + block + text[end:]
     if tomllib.loads(rendered) != expected:
         raise RuntimeError("MCP 配置变更超出允许字段，未写入")
     return rendered
@@ -481,7 +513,7 @@ def _mcp_plan(repo_root: Path, home: Path, interpreter: Path, explicit_url: str 
     runtime = runtime_dir or home / "ai-team-os/runtime"
     command = [str(interpreter), str(helper), "--api-url", url, "--runtime-script",
                str(runtime_script), "--runtime-dir", str(runtime)]
-    updates = {"url": url + "/mcp/", "http_headers_helper": shlex.join(command)}
+    updates = {"url": url + "/mcp/", "http_headers_helper": _versions.command_line(command)}
     if "startup_timeout_sec" not in server:
         updates["startup_timeout_sec"] = 45
     config = home / "config.toml"
@@ -670,6 +702,8 @@ def _prepare_install(repo_root: Path, codex_home: Path, interpreter: Path, *,
     if not interpreter.is_file():
         raise RuntimeError(f"Python 解释器不存在: {interpreter}")
     receipt = _receipt(install_dir)
+    if receipt.get("provider") == "package":
+        raise RuntimeError("此配置根由桌面程序接入，请通过桌面程序切回源码或断开接入。")
     if hooks_only:
         pending = {}
         mcp_meta = {key: receipt[key] for key in
@@ -801,7 +835,63 @@ def _hook_plan(codex_home: Path, install_dir: Path, source_dir: Path, release: A
     return pending, sources, previous, modified, {*release.files, *(set(flat) - retired)}
 
 
-def _write_order(root: Path, path: Path, before: bytes | None) -> tuple:
+def installed_manifest(repo_root: Path, home: Path, executable: Path, *, package: bool = False) -> dict:
+    """Render Codex commands from one distribution, with a fixed launcher for desktop installs."""
+    return _installed_manifest(_surface(repo_root), home / "hooks" / OBSERVER_DIRNAME, executable, package=package)
+
+
+def desktop_hook_plan(
+    repo_root: Path, home: Path, executable: Path, receipt: dict, registered: set[str], *,
+    program_root: Path | None, hooks_only: bool, mcp_metadata: dict,
+) -> tuple[dict[Path, bytes], str, list[str]]:
+    """Build the Codex Hook, roles and receipt edits without touching registration or configuration."""
+    surface = _surface(repo_root)
+    release = _release(repo_root, surface)
+    source = repo_root / "plugin" / "harness" / "codex" / "hooks"
+    observer = home / "hooks" / OBSERVER_DIRNAME
+    hooks, _, previous, _, accounted = _hook_plan(home, observer, source, release, receipt, registered,
+                                                 allow_modified=False)
+    agents, agent_metadata, kept = _agent_plan(repo_root, home, receipt)
+    baseline = (_baseline(repo_root) if program_root is None
+                else {"branch": "", "commit": "", "version": _source_version(repo_root)})
+    metadata = _metadata(repo_root, executable, tuple(release.entries), baseline=baseline,
+                         version=release.name, previous=previous)
+    metadata["installed_at"] = receipt.get("installed_at", "")
+    metadata.update(mcp_metadata, hooks_only=hooks_only)
+    metadata.update(_retired_metadata(receipt, accounted))
+    metadata.update(agent_metadata)
+    if program_root is not None:
+        for name in ("repo_root", "source_commit", "source_branch", "python"):
+            metadata.pop(name)
+        metadata.update(provider="package", program_root=str(program_root))
+    problem = _receipts.problem(metadata)
+    if problem:
+        raise RuntimeError(f"无法记录 Codex 接入：{problem}")
+    return {**hooks, **agents, observer / META_NAME: _json_bytes(metadata)}, release.name, kept
+
+
+def desktop_source_mcp(repo_root: Path, home: Path, interpreter: Path, url: str, receipt: dict) -> tuple[dict, dict]:
+    """Reuse the source installer's HTTP helper format and its original MCP restoration values."""
+    runtime = Path(receipt["runtime_dir"]) if receipt.get("runtime_dir") else None
+    files, metadata = _mcp_plan(repo_root, home, interpreter, url, runtime)
+    files.pop(home / "config.toml")
+    return files, metadata
+
+
+def edit_mcp_config(text: str, updates: dict, remove: set[str], *, keep_empty: bool = False) -> str:
+    """Merge confirmed field edits into the user's current TOML."""
+    return _config_text(text, updates, remove=remove, keep_empty=keep_empty)
+
+
+def normalize_api_url(home: Path, url: str) -> str:
+    """Use the source installer's loopback URL policy without probing it."""
+    address = _connection(home, url)[0]
+    if urlsplit(address).port is None:
+        raise RuntimeError("Codex HTTP MCP 地址需要显式指定本机 API 端口。")
+    return address
+
+
+def hook_write_order(root: Path, path: Path, before: bytes | None) -> tuple:
     """When one transaction file is written (design §3.5): version folders (manifest first), new stubs, CURRENT,
     a flat install's entries turned into stubs (session_bootstrap last), the receipt, the registration, the rest."""
     parts = path.relative_to(root).parts
@@ -864,7 +954,7 @@ def _apply_install(codex_home: Path, preview: dict[str, Any], pending: dict[Path
     created = _new_folders(root, pending)
     changed: list[Path] = []  # each write is atomic: a failed one left its file as it was
     try:
-        for path, content in sorted(pending.items(), key=lambda item: _write_order(root, item[0], saved[item[0]])):
+        for path, content in sorted(pending.items(), key=lambda item: hook_write_order(root, item[0], saved[item[0]])):
             if path == observer / _versions.CURRENT:
                 _versions.switch(root, observer, content.decode("utf-8").strip())
             elif path.name in {META_NAME, MANIFEST_NAME}:
@@ -920,6 +1010,8 @@ def behind(repo_root: Path, codex_home: Path | None = None) -> str:
     home = _orca.source_home(selected, _default_home())
     install_dir = home / "hooks" / OBSERVER_DIRNAME
     if not _managed.inspect(home, install_dir / META_NAME).present:
+        return ""
+    if _receipt(install_dir).get("provider") == "package":
         return ""
     surface = _surface(repo_root)
     status = _versions.current(home, install_dir, known=_hook_files(surface))
@@ -1327,6 +1419,8 @@ def _check_upgrade_source(repo_root: Path, codex_home: Path, interpreter: Path |
     """Never let a convenient worktree become the installed editable source."""
     receipt_path = codex_home / "hooks" / OBSERVER_DIRNAME / META_NAME
     receipt = _receipt(receipt_path.parent)
+    if receipt.get("provider") == "package":
+        raise RuntimeError("此 Codex 配置根由桌面程序接入，请通过桌面程序升级或切回源码。")
     recorded = receipt.get("repo_root")
     python = str(interpreter or receipt.get("python") or sys.executable)
     if not isinstance(recorded, str) or not recorded.strip() or not Path(recorded).expanduser().is_absolute():
@@ -1462,10 +1556,10 @@ def _registration_problems(surface: Any, codex_home: Path, install_dir: Path, in
             f"{_manual_registration(document, merged)}" if linked else "；运行 update 补上")]
     for groups in document.get("hooks", {}).values():
         for group in groups if isinstance(groups, list) else []:
-            for handler in group.get("hooks", []):
-                if not set(_command_files({"hooks": [handler]})) & set(names):
+            for tokens in _hook_commands(group):
+                if not any(Path(token).suffix == ".py" and Path(token).name in names for token in tokens):
                     continue
-                for index, token in enumerate(shlex.split(handler["command"])):
+                for index, token in enumerate(tokens):
                     if not (index == 0 or token.endswith(".py")):
                         continue
                     path = Path(token)
@@ -1492,6 +1586,8 @@ def status(repo_root: Path, codex_home: Path, interpreter: Path) -> int:
     files, entries = _hook_files(surface), tuple(surface.CODEX_HOOK_SCRIPTS)
     install_dir = codex_home / "hooks" / OBSERVER_DIRNAME
     receipt = _receipt(install_dir)
+    if receipt.get("provider") == "package":
+        print("安装来源：桌面程序。请在桌面程序查看接入状态或换回源码。")
     recorded_hooks = _installed_hashes(receipt)
     stub = hashlib.sha256(_versions.stub_bytes()).hexdigest()
     hooks = [(" hook 入口", install_dir / name, *_copy_state(codex_home, install_dir / name, [  # the receipt alone
@@ -1682,6 +1778,8 @@ def uninstall(repo_root: Path, codex_home: Path, interpreter: Path, *, dry_run: 
     _orca.require_direct_home(codex_home, _default_home())
     names = tuple(_surface(repo_root).CODEX_HOOK_SCRIPTS)
     install_dir = codex_home / "hooks" / OBSERVER_DIRNAME
+    if _receipt(install_dir).get("provider") == "package":
+        raise RuntimeError("此配置根由桌面程序接入，请通过桌面程序断开接入。")
     hooks_path = codex_home / MANIFEST_NAME
     try:
         document, _raw = _load_hooks(codex_home)

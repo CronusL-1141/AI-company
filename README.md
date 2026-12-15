@@ -24,7 +24,7 @@ AI Team OS is a shared operating layer for **Claude Code and Codex**. Keep tasks
 [![MCP](https://img.shields.io/badge/MCP-Protocol-orange)](https://modelcontextprotocol.io)
 [![Stars](https://img.shields.io/github/stars/CronusL-1141/AI-company?style=flat)](https://github.com/CronusL-1141/AI-company)
 
-**127** MCP tools · **280** REST endpoints · **26** dashboard pages · **8** agent templates · **42** ecosystem research tools · **44** machine-checked invariants
+**127** MCP tools · **283** REST endpoints · **26** dashboard pages · **8** agent templates · **42** ecosystem research tools · **44** machine-checked invariants
 
 ---
 
@@ -325,6 +325,8 @@ WorktreeRemove   → send_event.py                 - An isolated worktree is gon
 
 ## Choose an Installation Path
 
+**Desktop candidate.** The app includes Python and the Dashboard and can share the local service with the browser, CLI and MCP. Check the release for all five verified installers before treating a build as a desktop release. See the [desktop installation guide](desktop/install.md).
+
 For Claude Code's AI-assisted installation, tell Claude Code:
 > "Read https://github.com/CronusL-1141/AI-company/blob/master/INSTALL.md and follow the instructions to install AI Team OS"
 
@@ -332,7 +334,7 @@ Claude Code can read the install guide and walk through its plugin setup. Codex 
 
 ---
 
-> **Important**: Install AI Team OS to your system Python, not inside a project virtual environment.
+> **For source, plugin and Codex adapter installations**, use your system Python.
 > If installed in a venv, AI Team OS will only work in that specific project.
 > Run `deactivate` first if a venv is currently active, then install.
 
@@ -422,10 +424,11 @@ Claude Code uses its own settings, startup briefings, templates and execution co
 
 ### Shared API and updates
 
-Claude Code and Codex can share one API for the same SQLite database. The database records which installed code and Python interpreter provide the service. Clients from different installations can connect when their API interfaces are compatible. A package version difference alone leaves the service in place. If the interfaces are incompatible, the error identifies which installation to update. An explicit `AITEAM_API_URL` selects an address for connections only.
+Claude Code, Codex and the desktop app can share one API for the same SQLite database. The service records which installed code and Python interpreter provide it for each database. If a registered on-demand service stops, its next launch uses the same installation. Clients can connect when their API interfaces are compatible. A package version difference alone leaves the service in place. If the interfaces are incompatible, the error identifies which installation to update. An explicit `AITEAM_API_URL` selects an address for connections only.
 
 - **Source install.** From the checkout you installed, run `python3 install.py --update` (or `python3 scripts/update.py`). At the end of the update, the updater can replace an older running API from the same installation when it was started on demand and no sessions are working. It verifies the new running version at the original address. Busy sessions keep using the current process, and the output tells you which version is still running when it can verify it. After work finishes, open a new Claude Code session to retry an eligible upgrade, or run `aiteam service restart`. The service check leaves stopped, paused, separately managed and other installations' services alone. A legacy data directory move has its own checks, described below.
 - **Plugin install.** Refresh the marketplace and update the plugin as shown in Option A. The first Claude Code restart refreshes the Python package. Follow its prompt to restart again and load the updated hooks and MCP. The stdio MCP startup can apply an eligible same-installation service upgrade when idle.
+- **Desktop install.** The app defaults to starting the API at login when it first becomes the startup source for the selected database, and keeps any saved preference. Installing or updating the app can leave another installation as the startup source. Use the explicit desktop switch to change it. See [desktop installation and updates](desktop/install.md#common-operations).
 - **Older launchers.** If a notice identifies an installation from before the shared-service runtime, update it using the command shown or remove that installation if you no longer use it. An older copy under a separate Python interpreter can still launch a service using its old rules.
 - **macOS sync center.** If the updater reports a loaded center LaunchAgent using the old command, run `python3 scripts/install_center_launchd.py --apply` on the center to migrate it explicitly. The regular update leaves the LaunchAgent configuration alone.
 
@@ -992,7 +995,7 @@ Claude Code can install the shipped templates as native agent definitions, inclu
 ```
 ai-team-os/
 ├── src/aiteam/
-│   ├── api/           - FastAPI REST endpoints (280 routes)
+│   ├── api/           - FastAPI REST endpoints (283 routes)
 │   ├── mcp/
 │   │   ├── server.py  — MCP server entry point
 │   │   └── tools/     - 20 tool modules (127 MCP tools)

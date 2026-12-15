@@ -1,0 +1,14 @@
+{
+  "bundle": {
+    "createUpdaterArtifacts": false,
+    "license": "MIT",
+    "linux": {
+      "deb": {
+        "depends": ["libc6", "libgcc-s1", "x11-utils", "wayland-utils"]
+      },
+      "rpm": {
+        "depends": ["glibc", "libgcc", "xdpyinfo", "wayland-utils"]
+      }
+    }
+  }
+}

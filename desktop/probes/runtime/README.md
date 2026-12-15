@@ -18,7 +18,7 @@ b0_name=cpython-3.12.16+20261211-aarch64-apple-darwin-install_only_stripped.tar.
 curl --fail --location --output "$b0_assets/$b0_name" \
   "https://github.com/astral-sh/python-build-standalone/releases/download/20261211/$b0_name"
 RUSTC="$(rustup which rustc)" AITEAM_TEST_B0_ASSETS="$b0_assets" PYTHONPATH=src \
-  testlock run --site local -- python3.12 -m pytest tests/unit/desktop/test_b0_runtime.py \
+  testlock run -- python3.12 -m pytest tests/unit/desktop/test_b0_runtime.py \
   --basetemp "$b0_assets/runs" -q
 ```
 

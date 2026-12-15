@@ -11,19 +11,6 @@ from aiteam.runtime.foreground import adopt_listener, bind_listener, check_addre
 _MANAGERS = {"foreground", "on_demand", "center", "resident"}
 
 
-def _verify_managed(host: str, port: int, manager: str) -> None:
-    db = registry.selected_db()
-    registry.check_migration(db)
-    status = registry.load(db)
-    if not status or status.manager != manager or status.paused or not status.url:
-        raise registry.RuntimeConflict("managed", f"数据库 {db} 尚未启用 {manager} 托管启动。")
-    if registry.local_address(status.url) != (host, port):
-        raise registry.RuntimeConflict("address_conflict", f"数据库 {db} 的托管地址为 {status.url}。")
-    source = status.provider
-    if source is None or not provider.same(source, provider.current()) or source.launcher != provider.LAUNCHER:
-        raise registry.RuntimeConflict("source_unavailable", f"数据库 {db} 的托管启动来源与当前安装不符。")
-
-
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--host", required=True)
@@ -40,7 +27,7 @@ def main() -> None:
         host = check_address(args.host, args.port, manager)
         if manager in {"center", "resident"}:
             # The supervisor can hold the startup lock during a verified handoff.
-            _verify_managed(host, args.port, manager)
+            provider.managed(registry.selected_db(), host, args.port, manager)
         if args.fd is not None:
             with adopt_listener(args.fd, host, args.port) as listener:
                 serve_listener(listener, reload=args.reload, detached=manager == "on_demand")

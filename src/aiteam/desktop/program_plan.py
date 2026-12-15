@@ -1,0 +1,114 @@
+"""Resolve a requested program change without taking ownership of unselected host profiles."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from aiteam.desktop import adapters, handoff, install, layout, removal, selection, versions
+from aiteam.desktop import program_state as state
+from aiteam.desktop.layout import PackageError
+from aiteam.runtime import provider as providers
+from aiteam.types import AdapterTarget, DesktopOperation, DesktopRollback, DesktopSelection
+
+
+def _stored_version(root: Path, name: str) -> Path:
+    if not layout.valid_build_id(name):
+        raise PackageError("invalid_pointer", "待切换的构建号不正确。")
+    version = root.resolve() / "versions" / name
+    if version.resolve() != version:
+        raise PackageError("invalid_pointer", "待切换的构建目录不正确。")
+    layout.check_version(version)
+    return version
+
+
+def _upgrade(root: Path, current: DesktopSelection, payload: Path | None,
+             finish: bool, dry_run: bool) -> tuple[DesktopSelection, Path]:
+    if finish:
+        if payload:
+            raise PackageError("unexpected_payload", "完成已准备的更新时无需再指定安装包。")
+        candidate = state.read(root, state.PREPARED, DesktopSelection)
+        if not candidate:
+            raise PackageError("not_prepared", "没有已准备的更新。")
+        return candidate, _stored_version(root, candidate.build_id)
+    seed = payload or install.application_payload(root)
+    if not seed:
+        raise PackageError("missing_payload", "请从新安装的桌面应用打开一次，或用 --payload 指定安装包中的程序目录。")
+    if seed.resolve() == root.resolve():
+        raise PackageError("invalid_payload", "请使用独立安装包中的程序目录。")
+    incoming = versions.inspect_payload(seed) if dry_run else versions.stage(root, seed)
+    candidate = current.model_copy(update={"build_id": incoming.name})
+    if not dry_run:
+        removal.capture(root, incoming.name, seed=seed)
+        state.write(root, state.PREPARED, candidate)
+    return candidate, incoming
+
+
+def _destinations(root: Path, version: Path, url: str, before: DesktopRollback,
+                  switch: DesktopSelection | None, restore: list[AdapterTarget]) -> list[AdapterTarget]:
+    """Only a switch changes host sources. Its inverse applies to the same physical profiles."""
+    previous = {(t.host, t.root, t.root_id): t for t in restore}
+    destinations = []
+    for item in adapters.registered(root):
+        target = item.model_copy(update={"version_dir": version, "api_url": url})
+        source = switch or previous.get((item.host, item.root, item.root_id))
+        if source and (source.source_root, source.source_python) != (item.source_root, item.source_python):
+            before.profiles.append(item)
+            target = target.model_copy(update={
+                "source_root": source.source_root, "source_python": source.source_python,
+            })
+        destinations.append(target)
+    return destinations
+
+
+def plan(root: Path, db: Path, action: str, *, payload: Path | None = None, finish: bool = False,
+         provider: str = "", checkout: Path | None = None, python: Path | None = None,
+         dry_run: bool = False) -> DesktopOperation:
+    before = state.prior_state(root, db)
+    current = before.program
+    target = before.provider
+    version = layout.selected_version(root)
+    restore = []
+    if action == "update":
+        desired, version = _upgrade(root, current, payload, finish, dry_run)
+        if selection.owns(root, target):
+            target = selection.package(version)
+    elif action == "switch" and provider == "package" and not checkout and not python:
+        desired = DesktopSelection(build_id=version.name)
+        target = selection.package(version)
+    elif action == "switch" and provider == "source":
+        desired = selection.source(version, checkout, python)
+        target = selection.target(root, desired)
+    elif action == "rollback":
+        prior = state.rollback_target(root, db)
+        desired = prior.program
+        version = _stored_version(root, desired.build_id)
+        if desired.build_id == current.build_id:
+            target, restore = prior.provider, prior.profiles
+        else:
+            if layout.selected_version(root, previous=True) != version:
+                raise PackageError("version_conflict", "上一版指针已改变，请核实安装记录。")
+            if selection.owns(root, target):
+                target = selection.package(version)
+    elif action in ("repair", "uninstall"):
+        desired = current
+        if action == "uninstall" and selection.owns(root, target):
+            target = None
+    else:
+        raise PackageError("invalid_operation", "切换到安装包用 --to package，切回源码用 --to source --root <目录>。")
+
+    if target and not providers.same(before.provider, target):
+        if limit := providers.desktop_limit(db, switching=True):
+            raise limit
+        providers.validate(target)
+    service = handoff.inspect(db)
+    destinations = _destinations(root, version, service.url, before, desired if action == "switch" else None, restore)
+    operation = "disconnect" if action == "uninstall" else "repair" if action == "repair" else "connect"
+    if dry_run and version.parent.parent != root:
+        # The new files are still on the read-only medium. Check the current registrations here.
+        # A real update checks the selected release again at its final, versioned path.
+        destinations = [t.model_copy(update={"version_dir": layout.selected_version(root)}) for t in destinations]
+    connections, _ = adapters.preview(root, destinations, operation)
+    change = DesktopOperation(action=action, previous=before, desired=desired, service=service,
+                              target=target, connections=connections)
+    handoff.stop(change, preview=True)
+    return change

@@ -66,6 +66,8 @@ def _complete_build(candidate: Path) -> bool:
 def pick_dashboard_dist(project_root: Path, plugin_root: str = "", cache_base: Path | None = None) -> Path | None:
     """The Dashboard build to serve, or None.
 
+    A packaged process is bound to its bundled Dashboard. Otherwise:
+
     1. ``$CLAUDE_PLUGIN_ROOT/dashboard-dist``: a marketplace install serves its own build.
     2. A source checkout has two builds: ``dashboard/dist`` (a local build, never
        tracked) and ``plugin/dashboard-dist`` (tracked, updated by every pull).
@@ -74,6 +76,14 @@ def pick_dashboard_dist(project_root: Path, plugin_root: str = "", cache_base: P
        kept serving the old interface (task e873e445).
     3. The marketplace cache in the Claude Code config folder.
     """
+    from aiteam.desktop import layout
+
+    if version := layout.running_version():
+        dashboard = version / "dashboard"
+        if layout.dashboard_ready(dashboard):
+            return dashboard
+        logger.error("桌面版缺少完整的前端资源，请修复安装。%s", dashboard)
+        return None
     if plugin_root:
         candidate = Path(plugin_root) / "dashboard-dist"
         if candidate.is_dir() and (candidate / "index.html").exists():

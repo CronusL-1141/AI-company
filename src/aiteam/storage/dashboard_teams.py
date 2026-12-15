@@ -84,6 +84,7 @@ async def dashboard_summary(
     task_counts = (
         select(
             TaskModel.team_id,
+            func.count().label("total_task_count"),
             func.count().filter(TaskModel.status.in_(_ACTIVE_TASKS)).label("active_task_count"),
             func.count().filter(TaskModel.status == TaskStatus.COMPLETED).label("completed_task_count"),
         )
@@ -102,6 +103,7 @@ async def dashboard_summary(
         func.coalesce(agent_counts.c.hook_agent_count, 0).label("hook_agent_count"),
         func.coalesce(task_counts.c.active_task_count, 0).label("active_task_count"),
         func.coalesce(task_counts.c.completed_task_count, 0).label("completed_task_count"),
+        func.coalesce(task_counts.c.total_task_count, 0).label("total_task_count"),
     )
     shows_members = or_(
         teams.c.status == TeamStatus.ACTIVE,

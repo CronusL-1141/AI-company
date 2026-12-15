@@ -1,15 +1,17 @@
 #!/usr/bin/env python3
-"""Check the source CLI contract while adding desktop entry points.
+"""Check the CLI contract without invoking a service or executing a task.
 
-Read Typer's registered commands and pyproject's console scripts. Do not
-invoke a service, execute a task or consult an installed copy of the project.
+Default to the source checkout. Use --installed with an isolated packaged
+interpreter to inspect its own Typer commands and wheel entry points.
 """
 
 from __future__ import annotations
 
+import argparse
 import json
 import sys
 import tomllib
+from importlib.metadata import distribution
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -31,7 +33,30 @@ LEGACY = {
     "usage": ("backfill",),
     "paths": (),
 }
+DESKTOP = {
+    "desktop": ("open", "browser", "status", "doctor", "setup", "switch", "repair", "update", "rollback", "uninstall"),
+    "adapter": ("status", "connect", "disconnect", "forget"),
+    "service": ("status", "start", "stop", "restart"),
+    "service resident": ("status", "on", "off"),
+    "launch": (),
+    "mcp": (),
+}
 OPTIONS = {
+    "desktop status": ("--json",),
+    "desktop doctor": ("--json",),
+    "desktop setup": ("--application", "--resident", "--no-resident", "--data-dir", "--dry-run"),
+    "desktop switch": ("--to", "--root", "--python", "--dry-run"),
+    "desktop update": ("--payload", "--finish", "--dry-run"),
+    "desktop repair": ("--dry-run",),
+    "desktop rollback": ("--dry-run",),
+    "desktop uninstall": ("--dry-run",),
+    "adapter status": ("--host", "--root", "--json"),
+    "adapter connect": ("--host", "--root", "--hooks-only", "--dry-run"),
+    "adapter disconnect": ("--host", "--root", "--dry-run", "--no-restore-source"),
+    "adapter forget": ("--host", "--root", "--dry-run"),
+    "service status": ("--json",),
+    "service resident status": ("--json",),
+    "launch": ("--prompt", "--manual", "--where"),
     "paths": ("--locate", "--api"),
     "up": ("--host", "--api-port", "--allow-host", "--no-dashboard", "--reload"),
     "codex-exec run": ("--project-id", "--task-id", "--spool-db", "--api-url", "--executable"),
@@ -69,7 +94,7 @@ def check(commands: dict[str, list[str]], scripts: dict[str, str]) -> list[str]:
     for name, target in ENTRY_POINTS.items():
         if scripts.get(name) != target:
             failures.append(f"missing entry point: {name}")
-    for parent, children in LEGACY.items():
+    for parent, children in (LEGACY | DESKTOP).items():
         for name in (parent, *(f"{parent} {child}" for child in children)):
             if name not in commands:
                 failures.append(f"missing command: {name}")
@@ -81,17 +106,27 @@ def check(commands: dict[str, list[str]], scripts: dict[str, str]) -> list[str]:
 
 
 def main() -> int:
-    sys.path.insert(0, str(ROOT / "src"))
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--installed", action="store_true")
+    if parser.parse_args().installed:
+        if not sys.flags.isolated:
+            parser.error("Run --installed with the packaged interpreter in isolated mode (-I)")
+        entries = distribution("ai-team-os").entry_points.select(group="console_scripts")
+        scripts = {entry.name: entry.value for entry in entries}
+    else:
+        sys.path.insert(0, str(ROOT / "src"))
+        scripts = project_scripts()
+
     from typer.main import get_command
 
-    from aiteam import __version__
+    import aiteam
     from aiteam.cli.app import app
 
     commands = inventory(get_command(app))
-    scripts = project_scripts()
     failures = check(commands, scripts)
     print(json.dumps({
-        "version": __version__, "entry_points": scripts, "commands": commands,
+        "application": aiteam.__file__, "version": aiteam.__version__,
+        "entry_points": scripts, "commands": commands,
         "legacy_top_level": len(LEGACY), "actual_top_level": sum(" " not in name for name in commands),
         "failures": failures,
     }, ensure_ascii=False, indent=2))

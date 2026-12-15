@@ -107,10 +107,10 @@ def ensure_locked(db: Path, status: RuntimeStatus, *, capability: RuntimeCapabil
     """The caller serializes startup. An occupied unregistered default is the only alternate."""
     if status.state == "running":
         return status
-    if status.manager in ("center", "resident"):
-        return managed(status)
     if status.paused and not resume:
         return paused(status)
+    if status.manager in ("center", "resident"):
+        return managed(status)
     alternate = status.reason == "port_occupied" and not fixed and not replacing
     if not status.ok and not alternate:
         return status

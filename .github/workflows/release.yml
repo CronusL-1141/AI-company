@@ -14,10 +14,10 @@ name: Release
 # A lightweight tag, an empty message or an em dash in the message fails the run;
 # there is no default title.
 #
-# A new entry includes the optional VS Code extension. Re-runs check the existing
-# attachment and body without rewriting either. A difference in the body points to
-# step 10 of the release checklist (os-release), where the cases and who runs each fix
-# are defined; no command printed here names a file of this runner.
+# A new entry includes the optional VS Code extension and any verified desktop candidate
+# selected for that tag. Re-runs check the existing attachments and body without rewriting
+# them. Step 10 of the release checklist (os-release) covers mismatches and who fixes them.
+# No command printed here names a file of this runner.
 #
 # Every write to GitHub is the user's, a rerun of this workflow included (a rerun publishes).
 #
@@ -38,6 +38,9 @@ concurrency:
 jobs:
   release:
     if: ${{ !github.event.repository.private && !github.event.repository.fork }}
+    permissions:
+      contents: write
+      actions: read
     runs-on: ubuntu-latest
     timeout-minutes: 10
     env:
@@ -67,6 +70,12 @@ jobs:
         id: prepare
         run: python scripts/release_notes.py "$TAG" --repo "$REPO" --workflow-output "$GITHUB_OUTPUT"
 
+      - name: Verify the selected desktop candidate for this tag
+        id: desktop
+        env:
+          AITEAM_DESKTOP_RELEASE: ${{ vars.AITEAM_DESKTOP_RELEASE }}
+        run: PYTHONPATH=src python -m desktop.release.github --output "$RUNNER_TEMP/candidate"
+
       - name: Set up Node 22
         if: steps.prepare.outputs.action == 'create'
         uses: actions/setup-node@v4
@@ -86,13 +95,25 @@ jobs:
         env:
           TITLE: ${{ steps.prepare.outputs.title }}
           NOTES_FILE: ${{ steps.prepare.outputs.notes_file }}
-        run: gh release create "$TAG" "$RUNNER_TEMP/$VSIX_NAME" --repo "$REPO" --verify-tag --title "$TITLE" --notes-file "$NOTES_FILE"
+          DESKTOP: ${{ steps.desktop.outputs.selected }}
+        run: |
+          assets=("$RUNNER_TEMP/$VSIX_NAME")
+          if [[ "$DESKTOP" == true ]]; then
+            assets+=("$RUNNER_TEMP"/candidate/*)
+          fi
+          gh release create "$TAG" --repo "$REPO" --verify-tag --title "$TITLE" --notes-file "$NOTES_FILE" "${assets[@]}"
 
       - name: Check the VSIX attachment online
         shell: bash
         run: |
           gh release view "$TAG" --repo "$REPO" --json assets \
             --jq '.assets[] | select(.size > 0 and .state == "uploaded") | .name' | grep -Fx -- "$VSIX_NAME"
+
+      - name: Verify all selected desktop assets from the release
+        if: steps.desktop.outputs.selected == 'true'
+        env:
+          AITEAM_DESKTOP_RELEASE: ${{ vars.AITEAM_DESKTOP_RELEASE }}
+        run: PYTHONPATH=src python -m desktop.release.github --readback --output "$RUNNER_TEMP/readback"
 
       # The same check the release checklist runs at step 10: body byte for byte and the
       # latest badge. --in-workflow: report only, the fix is made on the user's machine.

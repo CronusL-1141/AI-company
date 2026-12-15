@@ -15,6 +15,7 @@ from aiteam.api.routes.channel_wake import router as channel_wake_router
 from aiteam.api.routes.channels import router as channels_router
 from aiteam.api.routes.context import router as context_router
 from aiteam.api.routes.decisions import router as decisions_router
+from aiteam.api.routes.desktop import router as desktop_router
 from aiteam.api.routes.ecosystem import router as ecosystem_router
 from aiteam.api.routes.events import router as events_router
 from aiteam.api.routes.execution import router as execution_router
@@ -67,6 +68,7 @@ ROUTERS: tuple[APIRouter, ...] = (
     task_memo_router,
     events_router,
     decisions_router,
+    desktop_router,
     meetings_router,
     activities_router,
     memory_router,

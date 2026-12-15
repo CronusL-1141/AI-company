@@ -268,6 +268,14 @@ else
   ok I5 "无 venv 违规"
 fi
 
+I5D_OUT="$(python3 scripts/check_desktop_sources.py 2>&1)"
+if [ $? -eq 0 ]; then
+  ok I5d "$I5D_OUT"
+else
+  fail I5d "桌面程序的运行边界发生漂移
+$I5D_OUT"
+fi
+
 # ── I6: README 数字机检（事故: 2026-07 审计发现 18 页/631+ 测试/30+ 生态工具三处数字腐烂，全部源于手工维护）──
 I6_OUT="$(bash scripts/check_readme_numbers.sh 2>&1)"
 if [ $? -eq 0 ]; then
@@ -275,6 +283,14 @@ if [ $? -eq 0 ]; then
 else
   fail I6 "README 数字漂移 —— 双语 README 与代码实测不符:
 $I6_OUT"
+fi
+
+I6D_OUT="$(python3 scripts/check_desktop_baseline.py 2>&1)"
+if [ $? -eq 0 ]; then
+  ok I6d "原有 CLI 命令、桌面入口和 MCP 安装入口齐全"
+else
+  fail I6d "桌面命令注册或入口发生漂移
+$I6D_OUT"
 fi
 
 # ── I7: ruff lint 门禁（事故: 2026-07-21/22 两次 agent 交付代码未过 ruff 致公仓 CI Lint 红，人工验收清单靠不住，机器把关）──

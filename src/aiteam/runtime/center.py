@@ -20,6 +20,7 @@ from xml.parsers.expat import ExpatError
 
 from aiteam.database_path import same_database
 from aiteam.paths import API_HOST, DATA_DIR_ENV, DB_NAME, DEFAULT_API_PORT, api_url_for, resolve_data_dir
+from aiteam.runtime.launchd import remaining, run, wait_for_unload
 
 if TYPE_CHECKING:
     from psutil import Process
@@ -31,7 +32,6 @@ MANAGER_ENV = "AITEAM_RUNTIME_MANAGER"
 SCHEDULING_KEYS = ("StartInterval", "StartCalendarInterval", "WatchPaths", "QueueDirectories", "StartOnMount")
 _SERVE = ("-m", "aiteam.runtime.serve")
 _LEGACY = (("-m", "uvicorn", "aiteam.api.app:create_app"), ("-m", "aiteam", "up"), ("-m", "aiteam.cli.app", "up"))
-_LAUNCHCTL = "/bin/launchctl"
 _SERVICE_NOT_FOUND = 113
 
 
@@ -218,10 +218,6 @@ def first_port(db: Path) -> int:
     return DEFAULT_API_PORT
 
 
-def remaining(deadline: float, cap: float) -> float:
-    return max(0.0, min(cap, deadline - time.monotonic()))
-
-
 def _section(text: str, name: str) -> list[str]:
     block = re.search(rf"^\t{re.escape(name)} = \{{\n((?:\t\t[^\n]*\n)*)\t\}}$", text, re.MULTILINE)
     return [line[2:] for line in block[1].splitlines()] if block else []
@@ -288,8 +284,7 @@ class LaunchAgent:
         if not timeout:
             raise CenterError("等待中心作业操作超时。")
         try:
-            return subprocess.run([_LAUNCHCTL, *args], check=False, capture_output=True, text=True,
-                                  timeout=timeout, env={**os.environ, "LC_ALL": "C"})
+            return run(*args, timeout=timeout)
         except (OSError, subprocess.TimeoutExpired) as exc:
             raise CenterError(f"无法完成 launchctl {args[0]}（{type(exc).__name__}）。") from exc
 
@@ -331,17 +326,16 @@ class LaunchAgent:
         if expected is not None and loaded.pid != expected.pid:
             raise CenterError("已加载中心作业的进程已更换，请重试。")
         result = self._run(deadline, "bootout", self.service)
-        # A successful bootout begins removal. The job can still be visible in
-        # the same launchd domain until its process has handled SIGTERM.
-        while delay := remaining(deadline, 0.1):
+
+        def matching_job_loaded() -> bool:
             pending = self.loaded(deadline)
             if pending is None:
-                return
+                return False
             pending.require_match(registration, db)
-            if result.returncode:
-                break
-            time.sleep(delay)
-        raise CenterError(f"无法确认中心作业已卸载（launchctl {result.returncode}）。")
+            return True
+
+        if not wait_for_unload(deadline, matching_job_loaded, retry=result.returncode == 0):
+            raise CenterError(f"无法确认中心作业已卸载（launchctl {result.returncode}）。")
 
     def bootstrap(self, deadline: float) -> None:
         result = self._run(deadline, "bootstrap", self.domain, str(self.path))

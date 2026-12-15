@@ -5,7 +5,8 @@ from __future__ import annotations
 import typer
 
 from aiteam.cli.display import print_error, print_success, print_team, print_teams_table
-from aiteam.cli.manager import get_manager, run_async
+from aiteam.cli.manager import get_local_manager, run_async
+from aiteam.cli.online import has_team_path, open_local_api
 
 app = typer.Typer(name="team", help="团队管理")
 
@@ -19,7 +20,7 @@ def create(
 ) -> None:
     """Create a new team."""
     try:
-        manager = get_manager()
+        manager = get_local_manager()
         team = run_async(manager.create_team(name=name, mode=mode))
         print_success(f"团队 '{team.name}' 创建成功")
         print_team(team)
@@ -32,8 +33,8 @@ def create(
 def list_teams() -> None:
     """List all teams."""
     try:
-        manager = get_manager()
-        teams = run_async(manager.list_teams())
+        with open_local_api() as api:
+            teams = api.list_teams()
         print_teams_table(teams)
     except Exception as e:
         print_error(f"获取团队列表失败: {e}")
@@ -46,8 +47,11 @@ def show(
 ) -> None:
     """View team details."""
     try:
-        manager = get_manager()
-        team = run_async(manager.get_team(name))
+        if has_team_path(name):
+            with open_local_api() as api:
+                team = api.get_team(name)
+        else:
+            team = run_async(get_local_manager().get_team(name))
         print_team(team)
     except Exception as e:
         print_error(f"获取团队详情失败: {e}")
@@ -67,7 +71,7 @@ def delete(
             raise typer.Exit()
 
     try:
-        manager = get_manager()
+        manager = get_local_manager()
         result = run_async(manager.delete_team(name))
         if result:
             print_success(f"团队 '{name}' 已删除")
@@ -87,7 +91,7 @@ def set_mode(
 ) -> None:
     """Set team orchestration mode."""
     try:
-        manager = get_manager()
+        manager = get_local_manager()
         team = run_async(manager.set_mode(name, mode))
         print_success(f"团队 '{team.name}' 编排模式已设为 '{mode}'")
     except Exception as e:

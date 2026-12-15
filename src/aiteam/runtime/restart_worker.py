@@ -6,24 +6,39 @@ import argparse
 import logging
 import os
 import subprocess
+import sys
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import psutil
 
-from aiteam.paths import DataDirMissing
+from aiteam.paths import DATA_DIR_ENV, DataDirMissing
 from aiteam.runtime import process, provider, registry
+from aiteam.runtime.center import MANAGER_ENV
 
 logger = logging.getLogger(__name__)
 
 
-def _start_control_process(db: Path, parameters: list[str]) -> None:
+def start_control_process(db: Path, action: Literal["restart", "resident"], parameters: list[str]) -> None:
+    """Detach a one-shot request from the service job that it may need to stop."""
     target = provider.current()
-    command = [target.python, "-m", "aiteam.runtime.restart_worker", *parameters]
+    module = {"restart": "aiteam.runtime.restart_worker", "resident": "aiteam.desktop.resident_handoff"}[action]
+    command = [target.python, "-m", module, *parameters]
     env = process.child_env(db, provider=target)
+    managed = os.environ.get(MANAGER_ENV) == "resident"
+    env.pop(MANAGER_ENV, None)
     creationflags = 0
     if os.name == "nt":
         creationflags = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.DETACHED_PROCESS
+        if managed:
+            creationflags |= subprocess.CREATE_BREAKAWAY_FROM_JOB
+    elif sys.platform == "linux" and managed:
+        # An ordinary child belongs to the same systemd control group as its parent.
+        names = (DATA_DIR_ENV, "AITEAM_DB_PATH", "AITEAM_DESKTOP_ROOT", "AITEAM_DESKTOP_VERSION_DIR",
+                 "AITEAM_BUILD_ID", "PYTHONNOUSERSITE", "PYTHONSAFEPATH", "PYTHONDONTWRITEBYTECODE")
+        options = [f"--setenv={key}={env[key]}" for key in names if env.get(key)]
+        command = ["systemd-run", "--user", "--collect", "--service-type=exec", "--quiet",
+                   *options, "--", *(word.replace("$", "$$") for word in command)]
     with process.stderr_path().open("ab") as log_file:
         subprocess.Popen(
             command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=log_file,
@@ -54,7 +69,7 @@ def start_background_restart(url: str, *, force: bool, source_root: str) -> dict
     if source_root:
         args.append(f"--source-root={source_root}")
     try:
-        _start_control_process(db, args)
+        start_control_process(db, "restart", args)
     except (OSError, registry.RuntimeConflict) as exc:
         logger.warning("Could not hand off API restart: %s", exc)
         return {"success": False, "error": "spawn_failed", "detail": str(exc)}

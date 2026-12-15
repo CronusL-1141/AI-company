@@ -37,11 +37,13 @@ import importlib.util
 import json
 import os
 import re
+import shlex
+import subprocess
 import sys
 import time
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PurePath, PurePosixPath, PureWindowsPath
 
 
 def _beside(name: str):
@@ -447,7 +449,7 @@ def lacking(root: Path, chain: Path, release: Release) -> tuple[list[tuple[Path,
 def _chain_refusal(root: Path, chain: Path, installed_by: str, owner: str) -> str:
     """Why nothing may be written into ``chain`` at all; "" when it may.
 
-    The ownership rule (W5): a plugin never writes a chain a source install owns. The
+    A plugin leaves chains owned by a source or package install alone. The
     owner record on disk decides; without a usable record, ``owner``, the caller's
     judgment (hook_core.main_chain_owner, the older data directory rule).
     """
@@ -457,9 +459,15 @@ def _chain_refusal(root: Path, chain: Path, installed_by: str, owner: str) -> st
                 "the hook chain is neither installed nor changed there")
     if seen.kind in ("file", "unknown"):
         return f"{chain} is not a folder the OS can use ({seen.kind}); nothing was written"
-    if installed_by == "plugin" and (owner_record(root, chain).get("installed_by") or owner) == "source":
+    if installed_by != "plugin":
+        return ""
+    recorded = owner_record(root, chain).get("installed_by")
+    installed_owner = recorded if recorded in hook_core.CHAIN_OWNERS else owner
+    if installed_owner == "source":
         return (f"{chain} belongs to a source install (its owner record says so); the plugin leaves it alone: "
                 "update it with python3 install.py --update in that checkout")
+    if installed_owner == "package":
+        return f"{chain} belongs to a package install; manage it from the desktop application"
     return ""
 
 
@@ -477,9 +485,9 @@ def plan(root: Path, chain: Path, release: Release, *, installed_by: str, owner:
          known: Iterable[str] = (), retired: Iterable[str] = ()) -> Plan:
     """Decide, without writing, how ``release`` lands in ``chain`` under ``root``.
 
-    ``installed_by``: "source", "plugin" or "codex"; ``owner``: who owns the chain as the
+    ``installed_by``: "source", "plugin", "package" or "codex"; ``owner``: who owns the chain as the
     caller judged it (hook_core.main_chain_owner), "" when unknown: the owner record on
-    disk comes first, and a plugin never writes a chain a source install owns (W5).
+    disk comes first. A plugin leaves chains owned by source and package installs alone.
     ``known``: the names a flat chain of this kind ever held (entries, support modules);
     ``retired``: the entries it no longer ships, which a registration may still name.
     Root files under those names that no version folder records yet are taken over by
@@ -881,7 +889,76 @@ def remove(root: Path, chain: Path, *, registration_file: Path, known: Iterable[
 # --------------------------------------------------------------------------- registration
 
 
-def chain_script(command: object, folder_name: str) -> str | None:
+def command_line(args: list[str], *, windows: bool | None = None) -> str:
+    """Encode an executable and literal arguments for the target platform."""
+    if not args or not args[0] or any("\0" in arg for arg in args):
+        raise ValueError("invalid hook arguments")
+    if windows is None:
+        windows = os.name == "nt"
+    return subprocess.list2cmdline(args) if windows else shlex.join(args)
+
+
+def cc_command_line(prefix: list[str], script: PurePath, args: list[str]) -> str:
+    """Render a Claude Code Hook, resolving the profile in the POSIX host's shell."""
+    if os.name == "nt":
+        return command_line([*prefix, str(script), *args])
+    if not valid_name(script.name) or any("\0" in arg for arg in args):
+        raise ValueError("invalid hook arguments")
+    # Quote literals independently. Only the profile expression should be expanded.
+    entry = f'"{hook_core.cc_main_chain_command_dir()}/{script.name}"'
+    return " ".join([command_line(prefix), entry, *(shlex.quote(arg) for arg in args)])
+
+
+def _windows_args(command: str) -> list[str]:
+    """Split a Windows command line using the backslash and double-quote rules of the CRT."""
+    args = []
+    pos = 0
+    while pos < len(command):
+        if command[pos] in " \t":
+            pos += 1
+            continue
+        parts = []
+        quoted = False
+        while pos < len(command) and (quoted or command[pos] not in " \t"):
+            if command[pos] not in '\\"':
+                parts.append(command[pos])
+                pos += 1
+                continue
+            start = pos
+            while pos < len(command) and command[pos] == "\\":
+                pos += 1
+            slashes = pos - start
+            if pos == len(command) or command[pos] != '"':
+                parts.append("\\" * slashes)
+                continue
+            parts.append("\\" * (slashes // 2))
+            pos += 1
+            if slashes % 2:
+                parts.append('"')
+            elif quoted and command[pos:pos + 1] == '"':
+                parts.append('"')
+                pos += 1
+            else:
+                quoted = not quoted
+        if quoted:
+            raise ValueError("unclosed quote in hook command")
+        args.append("".join(parts))
+    return args
+
+
+def command_args(command: str, *, windows: bool | None = None) -> list[str]:
+    """Read a hook command as arguments without expanding it or invoking a shell."""
+    if "\0" in command:
+        raise ValueError("invalid hook command")
+    if windows is None:
+        windows = os.name == "nt"
+    args = _windows_args(command) if windows else shlex.split(command)
+    if not args or not args[0]:
+        raise ValueError("hook command has no executable")
+    return args
+
+
+def chain_script(command: object, folder_name: str, *, windows: bool | None = None) -> str | None:
     """The script a hook command runs straight from a ``hooks/<folder_name>/`` folder, or None.
 
     Both spellings of the folder count (an absolute path, and ``${CLAUDE_CONFIG_DIR:-...}``).
@@ -889,6 +966,25 @@ def chain_script(command: object, folder_name: str) -> str | None:
     all is ``hook_script``.
     """
     if not isinstance(command, str):
+        return None
+    if windows is None:
+        windows = os.name == "nt"
+    path_type = PureWindowsPath if windows else PurePosixPath
+    try:
+        args = command_args(command, windows=windows)
+    except ValueError:
+        args = []
+    if args and path_type(args[0]).name.lower() in {"aiteam-host", "aiteam-host.exe"}:
+        if not path_type(args[0]).is_absolute() or len(args) < 4 or args[1] != "hook" or args[2] not in {"cc", "codex"}:
+            return None
+        script = path_type(args[3])
+        if script.parent.name != folder_name or script.parent.parent.name != "hooks":
+            return None
+        if script.is_absolute():
+            return script.name
+        if (not windows and os.name == "posix" and args[2] == "cc" and valid_name(script.name)
+                and command == cc_command_line(args[:3], script, args[4:])):
+            return script.name
         return None
     marker = f"/hooks/{folder_name}/"
     normalized = command.replace("\\", "/")
@@ -903,13 +999,13 @@ _MODULE_FORM = re.compile(r'\s*(?:"(?:[^"]*[/\\])?[Pp]ython[\w.]*"|(?:\S*[/\\])?
                           r"\s+-m\s+aiteam\.hooks\.(\w+)(?:\s|$)")
 
 
-def hook_script(command: str, folder_name: str) -> str | None:
+def hook_script(command: str, folder_name: str, *, windows: bool | None = None) -> str | None:
     """The OS hook script a registered command runs, or None: the one test of "is this registration OS's".
 
-    Both families an OS installer wrote count, a script of the ``hooks/<folder_name>/`` chain and
-    the module form above; each caller decides by the name against its own list.
+    OS installers register a script of the ``hooks/<folder_name>/`` chain (directly or through the
+    desktop launcher) or the module form above. Each caller checks the name against its own list.
     """
-    script = chain_script(command, folder_name)
+    script = chain_script(command, folder_name, windows=windows)
     module = None if script else _MODULE_FORM.match(command)
     return f"{module.group(1)}.py" if module else script
 

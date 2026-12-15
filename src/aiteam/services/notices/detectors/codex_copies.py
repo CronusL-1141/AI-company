@@ -41,15 +41,13 @@ import ast
 import asyncio
 import hashlib
 import json
-import os
-import re
-import shlex
 import stat
 from functools import lru_cache
 from pathlib import Path
 from typing import NamedTuple
 
 from aiteam import paths
+from aiteam.desktop import layout
 from aiteam.hooks import hook_versions
 from aiteam.services import codex_receipt, codex_release, managed_paths
 from aiteam.services.codex_home import configured_codex_home
@@ -208,7 +206,7 @@ def _registered_retired(home: Path, names: set[str]) -> set[str]:
     Only a readable manifest and an understood command can prove cleanup.
     The runtime import shares E16's ownership parser without a startup cycle.
     """
-    from aiteam.services.notices.detectors.codex_trust import UnsupportedDeclarationError, _owned
+    from aiteam.services.notices.detectors.codex_trust import UnsupportedDeclarationError, adapter_hook
 
     try:
         document = json.loads(read_bounded(home / "hooks.json", _MAX_JSON_BYTES))
@@ -227,26 +225,19 @@ def _registered_retired(home: Path, names: set[str]) -> set[str]:
             for handler in group["hooks"]:
                 if not isinstance(handler, dict):
                     raise NoDataError
-                command = (handler.get("commandWindows", handler.get("command_windows", handler.get("command")))
-                           if os.name == "nt" else handler.get("command"))
+                command = codex_release.handler_command(handler)
                 if not isinstance(command, str) or not any(name in command for name in names):
                     continue
                 try:
-                    parts = shlex.split(command, posix=os.name != "nt")
-                    if not _owned(command, installed):
-                        operand = (parts[1] if len(parts) > 1 and re.fullmatch(
-                            r"python(?:[0-9]+(?:\.[0-9]+)*)?", Path(parts[0]).name,
-                        ) else parts[0] if parts else "")
-                        if operand and not Path(operand).is_absolute() and Path(operand).name in names:
-                            raise NoDataError  # relative execution cannot prove this registration was cleaned up
-                        continue
-                    # _owned has established a simple direct script or Python
-                    # script operand, not a path hidden in arbitrary arguments.
-                    script = parts[0] if Path(parts[0]).suffix in {".py", ".sh"} else parts[1]
-                except (UnsupportedDeclarationError, ValueError, IndexError) as exc:
+                    args = hook_versions.command_args(command)
+                    operand = codex_release.hook_operand(args)
+                    if operand is not None and not operand.is_absolute() and operand.name in names:
+                        raise NoDataError
+                    hook = adapter_hook(command, installed)
+                    if hook is not None and hook.path.name in names:
+                        registered.add(hook.path.name)
+                except (UnsupportedDeclarationError, ValueError) as exc:
                     raise NoDataError from exc
-                if Path(script).name in names:
-                    registered.add(Path(script).name)
     return registered
 
 
@@ -464,10 +455,16 @@ class CodexCopiesDetector:
         # the read fails the final check below instead of caching old results as current.
         receipt_signature = file_signature(installed / RECEIPT_NAME)
         receipt = _receipt_at(installed / RECEIPT_NAME, receipt_signature)
-        root = receipt.get("repo_root")
-        if not isinstance(root, str) or not Path(root).is_absolute():
-            raise NoDataError
-        repo_root = Path(root)
+        if receipt.get("provider") == "package":
+            try:
+                repo_root = layout.selected_version(Path(receipt["program_root"])) / "materials"
+            except layout.PackageError as exc:
+                raise NoDataError from exc
+        else:
+            root = receipt.get("repo_root")
+            if not isinstance(root, str) or not Path(root).is_absolute():
+                raise NoDataError
+            repo_root = Path(root)
         source = repo_root / ADAPTER_PATH
         surface_path = source.parent / "surface.py"
         surface_signature = file_signature(surface_path)

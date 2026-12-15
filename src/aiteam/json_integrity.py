@@ -15,13 +15,12 @@ import time, which a health check must not do.
 from __future__ import annotations
 
 import json
-import os
 import sqlite3
 import time
 from pathlib import Path
 from typing import Any
 
-from aiteam.paths import DB_NAME, os_data_dir
+from aiteam.database_path import default_db_path as default_db_path
 from aiteam.surrogates import has_lone_surrogate
 
 # Only each table's most recent rows are read. events passes a million rows and the
@@ -30,17 +29,6 @@ from aiteam.surrogates import has_lone_surrogate
 # poisoning is always among the recent rows.
 ROW_WINDOW = 10_000
 _SAMPLE_IDS = 5
-
-
-def default_db_path() -> Path:
-    """The database the API uses: same precedence as storage.connection, no side effects.
-
-    Raises DataDirMissing when there is no data directory and no ``AITEAM_DB_PATH``.
-    """
-    override = os.environ.get("AITEAM_DB_PATH")
-    if override:
-        return Path(override).expanduser()
-    return os_data_dir() / DB_NAME
 
 
 def _poisoned(value: object) -> bool:
@@ -74,7 +62,7 @@ def scan_lone_surrogates(db_path: Path, *, row_window: int = ROW_WINDOW) -> dict
     started = time.monotonic()
     if not db_path.is_file():
         return {"status": "unavailable", "reason": "database not found"}
-    con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=2)
+    con = sqlite3.connect(Path(db_path).resolve().as_uri() + "?mode=ro", uri=True, timeout=2)
     try:
         hits = []
         tables = [row[0] for row in con.execute(

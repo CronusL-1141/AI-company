@@ -76,6 +76,35 @@ def _is_link(info: os.stat_result) -> bool:
     return stat.S_ISLNK(info.st_mode) or getattr(info, "st_reparse_tag", 0) == _JUNCTION_TAG
 
 
+def _metadata(anchor: Path, target: Path, *, member: bool) -> tuple[os.stat_result, str | None] | None:
+    if ".." in target.relative_to(anchor).parts:
+        raise ValueError("An archive path must stay inside its root")
+    levels = _levels(anchor, target)
+    try:
+        if len(levels) == 1:
+            return anchor.stat(), None
+        for level in levels[1:]:
+            info = os.lstat(level)
+            if member and level == target and stat.S_ISLNK(info.st_mode):
+                return info, os.readlink(level)
+            if _is_link(info) or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+                raise LinkedPathError(target, level)
+    except FileNotFoundError:
+        return None
+    return info, None
+
+
+def metadata(anchor: Path, target: Path) -> os.stat_result | None:
+    """Read metadata without opening file contents. Reject links and reparse points below the chosen root."""
+    result = _metadata(anchor, target, member=False)
+    return result[0] if result else None
+
+
+def member_metadata(anchor: Path, target: Path) -> tuple[os.stat_result, str | None] | None:
+    """Inspect an archive member, returning the literal name of a leaf symlink without following it."""
+    return _metadata(anchor, target, member=True)
+
+
 def find_link(root: Path, target: Path) -> Path | None:
     """The first level below ``root`` down to ``target`` (inclusive) that is a link, or None.
 
@@ -93,6 +122,11 @@ def find_link(root: Path, target: Path) -> Path | None:
                 return level  # a loop on the way: named like any link, never an error
             raise
     return None
+
+
+def is_app_execution_alias(path: Path) -> bool:
+    """Read the Windows Store alias tag without opening or resolving the application."""
+    return getattr(path.lstat(), "st_reparse_tag", 0) == getattr(stat, "IO_REPARSE_TAG_APPEXECLINK", 0x8000001B)
 
 
 def link_target(link: Path) -> str:

@@ -87,8 +87,8 @@ def _management_refusal(status: RuntimeStatus, *, restart_center: bool, replacin
     return None
 
 
-def _target_verified(db: Path, status: RuntimeStatus, *, stalled: bool, expected_pid: int | None,
-                     expected_created_at: float | None, deadline: float) -> bool:
+def target_verified(db: Path, status: RuntimeStatus, *, stalled: bool = False, expected_pid: int | None,
+                    expected_created_at: float | None, deadline: float) -> bool:
     """A deferred request may address only the process lifetime it was given."""
     running = status.state == "running" or stalled
     if not running:
@@ -126,8 +126,8 @@ def change(db: Path, status: RuntimeStatus, *, replacing: bool, force: bool, sou
                                       source_root=source_root):
         return blocked
     host, port = registry.local_address(status.url)
-    if not _target_verified(db, status, stalled=stalled, expected_pid=expected_pid,
-                            expected_created_at=expected_created_at, deadline=deadline):
+    if not target_verified(db, status, stalled=stalled, expected_pid=expected_pid,
+                           expected_created_at=expected_created_at, deadline=deadline):
         return _unverified(status)
 
     running = status.state == "running" or stalled

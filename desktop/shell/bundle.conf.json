@@ -1,0 +1,9 @@
+{
+  "bundle": {
+    "active": true,
+    "resources": {
+      "payload/": "payload/",
+      "icons/LICENSE-Lucide.txt": "licenses/Lucide.txt"
+    }
+  }
+}

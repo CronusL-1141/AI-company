@@ -173,6 +173,8 @@ def _refresh_install_surface(project_root: Path, install_mod, folders: list[Path
     chains = install_mod.switch_hook_chains(project_root, folders)
     for folder in folders:
         install_mod.apply_config_dir(str(folder))
+        if install_mod.desktop_owns_config():
+            continue
         if len(folders) > 1:
             print(f"[..] {folder}")
         print("[...] Merging MCP server config ...")
@@ -250,6 +252,8 @@ def run_update(project_root: Path, *, config_dir: str | None = None, migrate_dat
         print("[FAIL] install.py could not be loaded - nothing was updated")
         sys.exit(1)
     install_mod.apply_config_dir(config_dir)
+    if not install_mod.require_source_config():
+        sys.exit(1)
     chosen = config_dir is not None
 
     print("=" * 50)
@@ -277,6 +281,8 @@ def run_update(project_root: Path, *, config_dir: str | None = None, migrate_dat
     print()
     # The rest runs the installer as pulled just now, not the one loaded before the pull.
     install_mod = _load_install_module(project_root) or install_mod
+    if not install_mod.require_source_config():
+        sys.exit(1)
 
     # Step 2 - pip install -e ., then prove the package and its dependencies import
     if offline:
@@ -306,6 +312,8 @@ def run_update(project_root: Path, *, config_dir: str | None = None, migrate_dat
     print("[5/5] Recording the install...")
     for folder in folders:
         install_mod.apply_config_dir(str(folder))
+        if install_mod.desktop_owns_config():
+            continue
         if data_dir is not None:
             install_mod.record_install(project_root, migration=migration)
         else:

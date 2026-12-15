@@ -8,6 +8,7 @@ split them and asks each reader where it looks.
 
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 
@@ -18,6 +19,7 @@ from aiteam import paths
 from aiteam.cli.commands.external_exec_cmd import _spool_path
 from aiteam.services import codex_rollout_usage
 from aiteam.services.codex_usage_recorder import CodexUsageRecorder
+from aiteam.services.notices import install_kind
 from aiteam.services.notices import ledger as notice_ledger
 from aiteam.services.notices.detectors import NoDataError, codex_copies, host_versions
 from aiteam.storage.codex_usage_journal import CodexUsageJournalRepository
@@ -64,6 +66,14 @@ async def test_usage_recorder_reads_the_resolved_home(home, tmp_path):
     finally:
         await recorder.stop()
         await engine_pool.get_engine(url).dispose()
+
+
+def test_install_kind_reads_the_receipt_in_the_resolved_home(home):
+    receipt = home / "hooks" / install_kind.CODEX_OBSERVER_DIRNAME / install_kind.CODEX_RECEIPT_NAME
+    receipt.parent.mkdir(parents=True)
+    receipt.write_text(json.dumps({"schema": 1, "aiteam_version": "9.8.7"}), encoding="utf-8")
+    result = install_kind.detect_sync("codex")
+    assert result.kind == "codex" and result.version == "9.8.7"
 
 
 async def test_explicit_notice_check_uses_the_registered_observer_in_the_resolved_home(home, tmp_path):

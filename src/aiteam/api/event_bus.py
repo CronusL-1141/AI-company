@@ -7,12 +7,22 @@ from datetime import datetime
 
 from aiteam.api.ws.manager import ws_manager
 from aiteam.api.ws.protocol import WSEvent
+from aiteam.clock import utc_now
 from aiteam.config import settings as cfg
 from aiteam.integrations.notifier import send_webhook
 from aiteam.storage.repository import StorageRepository
 from aiteam.types import Event
 
 logger = logging.getLogger(__name__)
+
+
+async def broadcast(event_type: str, data: dict, *, timestamp: datetime | None = None) -> None:
+    """Refresh connected clients after a committed change without writing a second ledger entry."""
+    try:
+        event = WSEvent(channel=event_type, event_type=event_type, data=data, timestamp=timestamp or utc_now())
+        await ws_manager.broadcast_event(event)
+    except Exception:
+        logger.warning("WS broadcast failed for %s", event_type, exc_info=True)
 
 
 class EventBus:
@@ -56,17 +66,7 @@ class EventBus:
             **({"timestamp": timestamp} if timestamp is not None else {}),
         )
 
-        # WS broadcast
-        try:
-            ws_event = WSEvent(
-                channel=event_type,
-                event_type=event_type,
-                data=data,
-                timestamp=event.timestamp,
-            )
-            await ws_manager.broadcast_event(ws_event)
-        except Exception:
-            logger.warning("WS broadcast failed for %s", event_type, exc_info=True)
+        await broadcast(event_type, data, timestamp=event.timestamp)
 
         # Slack/webhook notification
         webhook_url = cfg.SLACK_WEBHOOK_URL

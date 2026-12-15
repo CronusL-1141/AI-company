@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AI Team OS</title>
+  <link rel="stylesheet" href="startup.css">
+</head>
+<body>
+  <main>
+    <h1>AI Team OS</h1>
+    <p id="startup-status" role="status">正在连接本机服务…</p>
+    <p id="startup-login-note" hidden>默认在登录后保持本机服务运行。登录时不会打开窗口。可在设置中关闭。</p>
+    <div id="startup-install" hidden>
+      <a href="install">安装并打开</a>
+      <a href="on-demand">安装并按需启动</a>
+    </div>
+    <ul id="startup-data-choice" hidden aria-label="已有数据库">
+      <li>
+        <p id="candidate-path-0" class="candidate-path"></p>
+        <p id="candidate-details-0" class="candidate-details"></p>
+        <a href="install/0" aria-describedby="candidate-path-0">安装并打开</a>
+        <a href="on-demand/0" aria-describedby="candidate-path-0">安装并按需启动</a>
+      </li>
+      <li>
+        <p id="candidate-path-1" class="candidate-path"></p>
+        <p id="candidate-details-1" class="candidate-details"></p>
+        <a href="install/1" aria-describedby="candidate-path-1">安装并打开</a>
+        <a href="on-demand/1" aria-describedby="candidate-path-1">安装并按需启动</a>
+      </li>
+    </ul>
+    <a id="startup-continue" href="continue" aria-describedby="startup-status" hidden>继续打开任务墙</a>
+    <a id="startup-resume" href="resume" hidden>启动服务</a>
+    <a id="startup-retry" href="retry" hidden>重试</a>
+  </main>
+</body>
+</html>

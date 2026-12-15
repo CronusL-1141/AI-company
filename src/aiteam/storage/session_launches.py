@@ -6,7 +6,7 @@ from collections.abc import Iterable
 from datetime import datetime
 from typing import get_args
 
-from sqlalchemy import case, func, select, type_coerce, update
+from sqlalchemy import case, func, literal, select, type_coerce, update
 from sqlalchemy.dialects.sqlite import insert
 
 from aiteam.clock import utc_now
@@ -17,6 +17,10 @@ from aiteam.types import LaunchHost, LaunchOutcome, LaunchStatus, SessionLaunch
 _TABLE = SessionLaunchModel.__table__
 _COLUMNS = _TABLE.c
 _PENDING = _COLUMNS.status.in_(("preparing", "opened", "manual", "unknown")) & _COLUMNS.arrived_at.is_(None)
+# Distinguish the fixed entry from legacy Terminal scripts and Orca observations.
+_TERMINAL_ENTRY = "$.terminal_entry"
+_USES_TERMINAL_ENTRY = func.json_extract(_COLUMNS.detail, _TERMINAL_ENTRY) == 1
+_ENTRY_OPENED = _USES_TERMINAL_ENTRY & _COLUMNS.opened_at.is_not(None)
 _ROSTER_COLUMNS = (
     _COLUMNS.id, _COLUMNS.host, _COLUMNS.cwd, _COLUMNS.project_id, _COLUMNS.source,
     _COLUMNS.source_name, _COLUMNS.source_session_id, _COLUMNS.session_id, _COLUMNS.status,
@@ -61,10 +65,63 @@ class SessionLaunchStore:
             counts.update((await session.execute(query)).all())
         return {"total": sum(counts.values()), **counts}
 
+    async def note_terminal_attempt(self, launch_id: str) -> bool:
+        """Commit the fixed-entry handoff before the dispatcher can create a terminal."""
+        statement = (
+            update(_TABLE).where(_COLUMNS.id == launch_id, _COLUMNS.status == "preparing", _COLUMNS.where != "orca")
+            .values(actual_where="terminal", detail=func.json_set(_COLUMNS.detail, _TERMINAL_ENTRY, func.json("true")))
+            .returning(_COLUMNS.id)
+        )
+        async with get_session(self._db_url) as session:
+            return await session.scalar(statement) is not None
+
+    async def claim_open(self, launch_id: str, *, manual: bool = False) -> SessionLaunch | None:
+        """Let exactly one fixed entry consume the stored launch and announce an open terminal."""
+        if manual:
+            eligible = (_COLUMNS.status == "manual") & _USES_TERMINAL_ENTRY
+        else:
+            eligible = (
+                _COLUMNS.status.in_(("preparing", "unknown"))
+                & (_COLUMNS.actual_where == "terminal")
+                & _USES_TERMINAL_ENTRY
+            )
+        statement = (
+            update(_TABLE).where(
+                _COLUMNS.id == launch_id, eligible, _COLUMNS.opened_at.is_(None), _COLUMNS.arrived_at.is_(None),
+            )
+            .values(
+                status="opened", actual_where="manual" if manual else "terminal", reason="", opened_at=utc_now(),
+                detail=func.json_set(_COLUMNS.detail, _TERMINAL_ENTRY, func.json("true")),
+            )
+            .returning(*_COLUMNS)
+        )
+        async with get_session(self._db_url) as session:
+            row = (await session.execute(statement)).mappings().one_or_none()
+            return SessionLaunch.model_validate(row) if row is not None else None
+
+    async def fail_open(self, launch_id: str, reason: str, *, exit_code: int | None = None) -> None:
+        """Record a definite CLI failure before a hook arrives."""
+        statement = (
+            update(_TABLE).where(_COLUMNS.id == launch_id, _ENTRY_OPENED, _COLUMNS.status == "opened")
+            .values(status="failed", reason=reason)
+        )
+        if exit_code is not None:
+            statement = statement.values(detail=func.json_set(_COLUMNS.detail, "$.exit_code", exit_code))
+        async with get_session(self._db_url) as session:
+            await session.execute(statement)
+
     async def finish(self, launch_id: str, outcome: LaunchOutcome) -> SessionLaunch:
-        """Save what the window command saw, preserving any hook arrival."""
+        """Save the window observation and preserve the independent entry and hook results."""
         values = outcome.model_dump()
-        values["status"] = case((_COLUMNS.status == "arrived", "arrived"), else_=outcome.status)
+        values["status"] = case(
+            (_ENTRY_OPENED | (_COLUMNS.status == "arrived"), _COLUMNS.status),
+            else_=outcome.status,
+        )
+        values["reason"] = case((_ENTRY_OPENED, _COLUMNS.reason), else_=outcome.reason)
+        keep_entry = _USES_TERMINAL_ENTRY if outcome.status == "unknown" else _ENTRY_OPENED
+        values["actual_where"] = case((keep_entry, _COLUMNS.actual_where), else_=outcome.actual_where)
+        detail = literal(outcome.detail, type_=_COLUMNS.detail.type)
+        values["detail"] = case((keep_entry, func.json_patch(detail, _COLUMNS.detail)), else_=detail)
         if outcome.status == "opened":
             values["opened_at"] = func.coalesce(_COLUMNS.opened_at, type_coerce(utc_now(), _COLUMNS.opened_at.type))
         statement = update(_TABLE).where(_COLUMNS.id == launch_id).values(values).returning(*_COLUMNS)

@@ -389,10 +389,10 @@ def _is_our_hook(command: str) -> bool:
     return _hook_versions().hook_script(command, RUNTIME_HOOKS_DIRNAME) in (*HOOK_SCRIPTS, *RETIRED_HOOK_SCRIPTS)
 
 
-def hook_release(project_root: Path):
+def hook_release(project_root: Path, *, version: str | None = None):
     """The hook files this checkout installs as one version: the entries and the modules they load."""
     return _hook_versions().Release.from_folder(project_root / "plugin" / "hooks", HOOK_SCRIPTS + HOOK_SUPPORT_MODULES,
-                                                HOOK_SCRIPTS, source_version(project_root))
+                                                HOOK_SCRIPTS, version or source_version(project_root))
 
 
 def _quoted(value: Path | str) -> str:
@@ -400,7 +400,7 @@ def _quoted(value: Path | str) -> str:
     return f'"{str(value).replace(chr(92), "/")}"'
 
 
-def hook_command(script: str, arg: str = "") -> str:
+def hook_command(script: str, arg: str = "", *, python: Path | None = None) -> str:
     """The settings.json command for one main-chain script.
 
     ``"<this interpreter>" "<runtime dir>/<script>" [arg]``, with the runtime dir
@@ -410,8 +410,21 @@ def hook_command(script: str, arg: str = "") -> str:
     The commands never change with a version: the stub under each name runs the
     version CURRENT names.
     """
-    command = f"{_quoted(sys.executable)} {_quoted(_hook_core().cc_main_chain_command_dir() + '/' + script)}"
+    command = f"{_quoted(python or sys.executable)} {_quoted(_hook_core().cc_main_chain_command_dir() + '/' + script)}"
     return f"{command} {arg}" if arg else command
+
+
+def desktop_owns_config() -> bool:
+    """Whether this source installer must defer to the desktop app for this profile."""
+    core = _hook_core()
+    return (core.chain_owner() or {}).get("installed_by") == "package"
+
+
+def require_source_config() -> bool:
+    if not desktop_owns_config():
+        return True
+    _fail("The desktop app owns this Claude Code profile. Manage its connection in the desktop app.")
+    return False
 
 
 class ChainUpdate:
@@ -430,6 +443,8 @@ class ChainUpdate:
 
     def prepare(self) -> bool:
         """Steps 0 to 3: the version folder, the new stubs, the owner record; nothing that runs changes yet."""
+        if not require_source_config():
+            return False
         if self.plan.refusal:
             _fail(f"Hook chain not installed: {self.plan.refusal}")
             return False
@@ -442,6 +457,8 @@ class ChainUpdate:
 
     def switch(self) -> bool:
         """Step 4: CURRENT names the new version (one atomic replace); False when it was not switched."""
+        if not require_source_config():
+            return False
         try:
             _hook_versions().commit(self.plan, self.done)
         except (OSError, RuntimeError) as exc:
@@ -485,6 +502,8 @@ def register_settings() -> bool:
     it was. An unreadable settings.json is never rewritten; one at the user's link is
     not written either, and what to add by hand is printed instead.
     """
+    if not require_source_config():
+        return False
     hv = _hook_versions()
     config = _hook_core().cc_config_dir()
     surface, counts = _surface_commands(), {}
@@ -581,6 +600,8 @@ def switch_hook_chains(project_root: Path, folders: list[Path]) -> dict[Path, Ch
 
 def rollback_hooks() -> bool:
     """``--rollback``: point this config folder's hook chain back at its previous version (design D5)."""
+    if not require_source_config():
+        return False
     hv, core = _hook_versions(), _hook_core()
     config, chain = core.cc_config_dir(), core.cc_main_chain_dir()
     try:
@@ -848,6 +869,8 @@ def register_global_mcp(project_root: Path, *, force: bool = False) -> None:
     its own copy of the same MCP server. Pass ``force=True`` (installer flag
     ``--force-mcp``) to register anyway.
     """
+    if not require_source_config():
+        return
     global_config = _hook_core().cc_global_config()
     state = plugin_install_state()
     if state == PLUGIN_ENABLED and not force:
@@ -1102,7 +1125,7 @@ print(json.dumps({"file": aiteam.__file__, "dist": dist}))
 """
 
 
-def package_problem(project_root: Path) -> str | None:
+def package_problem(project_root: Path, *, python: Path | None = None) -> str | None:
     """Why the aiteam package the MCP server will import is not this checkout's; None when it is.
 
     Probed the way Claude Code launches the server (``python -m aiteam.mcp.server``):
@@ -1114,8 +1137,13 @@ def package_problem(project_root: Path) -> str | None:
     import tempfile
 
     env = {key: value for key, value in os.environ.items() if key != "PYTHONPATH"}
+    if python and env.get("AITEAM_DESKTOP_ROOT"):
+        # The launcher's isolation belongs to the bundled interpreter. Probe
+        # the system installation with the same user site its MCP entry uses.
+        env.pop("PYTHONNOUSERSITE", None)
     try:
-        result = subprocess.run([sys.executable, "-c", _PACKAGE_PROBE], capture_output=True, text=True,
+        result = subprocess.run([str(python or sys.executable), "-B", "-c", _PACKAGE_PROBE],
+                                capture_output=True, text=True,
                                 timeout=30, cwd=tempfile.gettempdir(), env=env)
         info = json.loads(result.stdout.strip().splitlines()[-1]) if result.returncode == 0 else None
     except (OSError, subprocess.SubprocessError, ValueError, IndexError):
@@ -1373,6 +1401,8 @@ def main():
     if args.rollback and (args.update or args.package or args.force_mcp):
         parser.error("--rollback goes alone (with --config-dir at most)")
     apply_config_dir(args.config_dir)
+    if not require_source_config():
+        sys.exit(1)
     if args.rollback:
         sys.exit(0 if rollback_hooks() else 1)
 

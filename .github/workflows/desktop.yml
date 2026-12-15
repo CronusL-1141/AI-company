@@ -1,0 +1,245 @@
+name: Desktop candidates
+
+on:
+  workflow_call:
+    inputs:
+      signing:
+        type: string
+        default: none
+  workflow_dispatch:
+    inputs:
+      signing:
+        type: choice
+        description: Signing mode for the candidate build
+        default: none
+        options: [none, release]
+
+permissions:
+  contents: read
+
+env:
+  PYTHONPATH: src
+  PYTHONUTF8: "1"
+
+jobs:
+  dashboard:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24.22.2"
+          cache: npm
+          cache-dependency-path: dashboard/package-lock.json
+      - name: Build the shared Dashboard once
+        working-directory: dashboard
+        run: |
+          npm ci
+          npm run build
+      - name: Compare the production bundle with the plugin
+        run: python scripts/check_dashboard_dist.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-dashboard
+          path: dashboard/dist/
+          include-hidden-files: true
+          if-no-files-found: error
+
+  native:
+    needs: dashboard
+    if: >-
+      ${{ inputs.signing == 'none' ||
+          (inputs.signing == 'release' && github.event_name == 'workflow_dispatch' &&
+           github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
+           !github.event.repository.fork) }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: aarch64-apple-darwin
+            runner: macos-15
+            signer: desktop-sign-macos-arm64
+            environment: desktop-release-macos
+          - target: x86_64-apple-darwin
+            runner: macos-15-intel
+            signer: desktop-sign-macos-intel
+            environment: desktop-release-macos
+          - target: x86_64-pc-windows-msvc
+            runner: windows-2025
+            signer: desktop-sign-windows-x64
+            environment: desktop-release-windows
+          - target: x86_64-unknown-linux-gnu
+            runner: ubuntu-22.04
+            signer: desktop-sign-linux-x64
+            environment: desktop-release-linux
+    runs-on: ${{ inputs.signing == 'release' && matrix.signer || matrix.runner }}
+    environment: ${{ inputs.signing == 'release' && matrix.environment || 'desktop-unsigned' }}
+    timeout-minutes: 100
+    defaults:
+      run:
+        shell: bash
+    env:
+      TARGET: ${{ matrix.target }}
+      SIGNING: ${{ inputs.signing }}
+      RUSTUP_TOOLCHAIN: "1.97.1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24.22.2"
+      - uses: actions/download-artifact@v4
+        with:
+          name: desktop-dashboard
+          path: dashboard/dist
+      - name: Install Linux build and package inspection tools
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config libwebkit2gtk-4.1-dev libxdo-dev libssl-dev \
+            libayatana-appindicator3-dev librsvg2-dev libarchive-tools rpm x11-utils wayland-utils
+      - name: Set up pinned build tools and a headless browser
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target "$TARGET"
+          python -m pip install -e ".[dev]" "playwright==1.61.0"
+          python -m playwright install chromium
+          mkdir -p "$RUNNER_TEMP/desktop/tools"
+          cp desktop/packaging/package.json desktop/packaging/package-lock.json "$RUNNER_TEMP/desktop/tools/"
+          npm --prefix "$RUNNER_TEMP/desktop/tools" ci --include=dev --ignore-scripts
+      - name: Fetch pinned CPython and wheels and prepare two distinct candidate builds
+        run: |
+          python -m desktop.bundle prepare --target "$TARGET" --assets-dir "$RUNNER_TEMP/desktop/assets"
+          python -m desktop.release.native prepare --target "$TARGET" --stage "$RUNNER_TEMP/desktop" --signing "$SIGNING"
+      - name: Package and verify signatures when selected
+        env:
+          AITEAM_SIGN_MAC_IDENTITY: ${{ vars.AITEAM_SIGN_MAC_IDENTITY }}
+          AITEAM_SIGN_MAC_TEAM_ID: ${{ vars.AITEAM_SIGN_MAC_TEAM_ID }}
+          AITEAM_SIGN_MAC_KEYCHAIN: ${{ vars.AITEAM_SIGN_MAC_KEYCHAIN }}
+          AITEAM_SIGN_MAC_NOTARY_PROFILE: ${{ vars.AITEAM_SIGN_MAC_NOTARY_PROFILE }}
+          AITEAM_SIGN_WINDOWS_THUMBPRINT: ${{ vars.AITEAM_SIGN_WINDOWS_THUMBPRINT }}
+          AITEAM_SIGN_WINDOWS_TIMESTAMP_URL: ${{ vars.AITEAM_SIGN_WINDOWS_TIMESTAMP_URL }}
+          AITEAM_SIGN_WINDOWS_SIGNTOOL: ${{ vars.AITEAM_SIGN_WINDOWS_SIGNTOOL }}
+          AITEAM_SIGN_LINUX_GNUPGHOME: ${{ vars.AITEAM_SIGN_LINUX_GNUPGHOME }}
+          AITEAM_SIGN_LINUX_FINGERPRINT: ${{ vars.AITEAM_SIGN_LINUX_FINGERPRINT }}
+        run: |
+          python -m desktop.packaging --target "$TARGET" --signing "$SIGNING" --shell desktop/shell \
+            --payload "$RUNNER_TEMP/desktop/payload" --output "$RUNNER_TEMP/desktop/installers" \
+            --tauri-cli "$RUNNER_TEMP/desktop/tools/node_modules/@tauri-apps/cli/tauri.js"
+      - name: Extract each final installer and exercise its installed entry points
+        env:
+          AITEAM_TEST_DESKTOP_LEGACY_TAG: ${{ vars.AITEAM_TEST_DESKTOP_LEGACY_TAG }}
+        run: python -m desktop.release.native audit --target "$TARGET" --stage "$RUNNER_TEMP/desktop" --signing "$SIGNING"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: native-checks-${{ matrix.target }}
+          path: ${{ runner.temp }}/desktop/*-checks.xml
+          if-no-files-found: warn
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-${{ matrix.target }}
+          path: ${{ runner.temp }}/desktop/tested/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: inputs.signing == 'release' && runner.os == 'Linux'
+        with:
+          name: signed-linux-repositories
+          path: |
+            ${{ runner.temp }}/desktop/installers/apt/
+            ${{ runner.temp }}/desktop/installers/rpm-repo/
+            ${{ runner.temp }}/desktop/installers/release-key.asc
+          if-no-files-found: error
+
+  install:
+    needs: native
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - key: linux-deb
+            target: x86_64-unknown-linux-gnu
+            runner: ubuntu-22.04
+            image: debian:bookworm-slim
+          - key: linux-rpm
+            target: x86_64-unknown-linux-gnu
+            runner: ubuntu-22.04
+            image: fedora:43
+          - key: windows-x64
+            target: x86_64-pc-windows-msvc
+            runner: windows-2025
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@v4
+        with:
+          name: desktop-${{ matrix.target }}
+          path: ${{ runner.temp }}/received
+      - name: Verify the package and its native build record
+        id: package
+        shell: bash
+        env:
+          KEY: ${{ matrix.key }}
+          SIGNING: ${{ inputs.signing }}
+        run: python -m desktop.release.package_input --key "$KEY" --input "$RUNNER_TEMP/received" --signing "$SIGNING"
+      - name: Install, inspect system dependencies and remove the Linux package
+        if: runner.os == 'Linux'
+        env:
+          IMAGE: ${{ matrix.image }}
+          INSTALLER: ${{ steps.package.outputs.filename }}
+          VERSION: ${{ steps.package.outputs.version }}
+        run: |
+          docker run --rm -i -v "$RUNNER_TEMP/received:/candidate:ro" "$IMAGE" \
+            sh -s -- "$INSTALLER" "$VERSION" < desktop/release/install-linux.sh
+      - name: Install and remove the Windows package as the current user
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          INSTALLER: ${{ steps.package.outputs.filename }}
+          VERSION: ${{ steps.package.outputs.version }}
+        run: |
+          $inputFile = Join-Path $env:RUNNER_TEMP "received\$env:INSTALLER"
+          & ./desktop/release/install-windows.ps1 -Installer $inputFile -Version $env:VERSION
+
+  collect:
+    needs: [native, install]
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@v4
+        with:
+          name: desktop-dashboard
+          path: dashboard/dist
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: desktop-*-*
+          path: ${{ runner.temp }}/desktop/jobs
+      - name: Freeze all five installers from the same source and Dashboard
+        env:
+          SIGNING: ${{ inputs.signing }}
+        run: python -m desktop.release.native collect --stage "$RUNNER_TEMP/desktop" --signing "$SIGNING"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-candidate
+          path: ${{ runner.temp }}/desktop/candidate/
+          if-no-files-found: error

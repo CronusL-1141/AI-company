@@ -501,26 +501,126 @@ def test_tagged_launcher_can_bind_a_second_port_without_the_compatibility_pid(ma
             os.kill(service, signal.SIGCONT)
 
 
-@pytest.mark.skip(reason="批 6：桌面线的登录保活入口不在主干，随桌面线补写")
-def test_login_keepalive_service_is_neither_stopped_nor_duplicated_and_stays_paused():
-    """登录保活: as the launchd case, through the desktop line's resident entry; after an
-    explicit pause no client connection brings it back."""
+def _desktop_connection(machine, source: Path) -> dict:
+    # Exercise the real desktop connection, with an independent install and the same database.
+    command = (
+        "import json, sys\n"
+        "from aiteam import paths\n"
+        "paths.DEFAULT_API_PORT = int(sys.argv[1])\n"
+        "from aiteam.desktop.connection import connect\n"
+        "from aiteam.runtime import RuntimeConflict\n"
+        "try:\n"
+        "    status = connect('api')\n"
+        "except RuntimeConflict as error:\n"
+        "    print(json.dumps({'reason': error.reason, 'error': str(error)}))\n"
+        "else:\n"
+        "    print(status.model_dump_json())\n"
+    )
+    child = subprocess.run(
+        [sys.executable, "-c", command, str(machine.port)], cwd=machine.root, timeout=60,
+        env=machine.env("tmp-desktop", pythonpath=source), capture_output=True, text=True, check=True,
+    )
+    return json.loads(child.stdout)
 
 
-class LegacyEntryStillStartsServiceError(AssertionError):
-    """An actual new listener, not an unrelated setup or protocol failure."""
+def _persisted_service(machine) -> dict:
+    record = subprocess.run(
+        [sys.executable, "-I", "-c", "import json, sys; print(json.dumps(json.load(open(sys.argv[1], "
+         "encoding='utf-8'))[sys.argv[2]]))", str(machine.service_record), machine.database.name],
+        cwd=machine.root, env=machine.env("read-back"), capture_output=True, text=True, check=True, timeout=15,
+    )
+    return json.loads(record.stdout)
 
 
-@pytest.mark.xfail(strict=True, raises=LegacyEntryStillStartsServiceError, reason="批 6 首装只连接")
-def test_desktop_cold_open_leaves_a_stopped_legacy_registration_alone(machine, tmp_path):
-    """M3②: a stopped pre-lock API can still be relaunched by its registered stdio command."""
-    old_source = legacy_install(tmp_path / "registered")
+def _register_stdio(machine, source: Path) -> Path:
     registration = {
         "command": sys.executable, "args": ["-m", "aiteam.mcp.server"],
-        "env": {"PYTHONPATH": str(old_source)},
+        "env": {"PYTHONPATH": str(source)},
     }
     config = machine.home / ".claude.json"
     config.write_text(json.dumps({"mcpServers": {"ai-team-os": registration}}), encoding="utf-8")
+    return config
+
+
+def test_unregistered_launcher_stays_in_charge_after_its_first_start_and_on_the_next_cold_open(machine, tmp_path):
+    # Given another enabled installation, the first desktop open can only advise the user.
+    other = other_install(tmp_path / "registered", NEXT_VERSION)
+    desktop = other_install(tmp_path / "desktop", "1.19.0")
+    config = _register_stdio(machine, other)
+    registration = config.read_bytes()
+    machine.register(machine.port)
+    first = _desktop_connection(machine, desktop)
+    assert first["reason"] == "unregistered_source", first
+    assert "打开一次 Claude Code" in first["error"] and "desktop switch --to package" in first["error"]
+    assert not machine.service_record.exists() and not machine.listeners() and not machine.api_processes()
+
+    # Its original host establishes the provider. A later desktop connection reuses that process.
+    session = StdioMCP(machine, "original-launcher", source=other)
+    try:
+        session.initialize()
+        live = machine.wait_answering()
+        status = _desktop_connection(machine, desktop)
+        saved = _persisted_service(machine)
+        assert status["pid"] == live["pid"] == saved["pid"] and not status["started"]
+        assert machine.listeners() == {live["pid"]}
+        assert Path(saved["provider"]["code_root"]) == other and saved["manager"] == "on_demand"
+
+        # Once stopped, only that registered code can start again. The original host is left intact.
+        os.kill(live["pid"], signal.SIGTERM)
+        wait_until(lambda: not machine.api_processes() and not machine.listeners(), 30, "registered API exit")
+        reopened = _desktop_connection(machine, desktop)
+        current = _persisted_service(machine)
+        assert reopened["started"] and reopened["pid"] != live["pid"]
+        assert machine.listeners() == machine.api_processes() == {current["pid"]} == {reopened["pid"]}
+        assert current["provider"] == saved["provider"]
+        assert current["provider"] == {**machine.wait_answering()["provider"], "launcher": "aiteam.runtime.serve"}
+        assert config.read_bytes() == registration
+    finally:
+        session.close()
+
+
+def test_login_keepalive_service_is_neither_stopped_nor_duplicated_and_stays_paused(machine, tmp_path):
+    # Exercise the managed launcher's actual service and the same registry used by the desktop login job.
+    # The packaged job's enable/disable operation is exercised by desktop_resident_probe.
+    from aiteam.runtime import provider, registry
+    from aiteam.types import RuntimeStatus
+
+    desktop = other_install(tmp_path / "desktop", NEXT_VERSION)
+    db = machine.database
+    record = RuntimeStatus(ok=True, state="stopped", manager="resident", provider=provider.current(),
+                           url=machine.url, port=machine.port, db_path=str(db))
+    registry.save(db, record, configured_url=machine.url)
+    args = [sys.executable, "-m", "aiteam.runtime.serve", "--host", "127.0.0.1", "--port", str(machine.port)]
+    env = {**machine.env("login"), "AITEAM_RUNTIME_MANAGER": "resident"}
+    with (machine.root / "api-stderr.log").open("ab") as out:
+        service = subprocess.Popen(args, env=env, cwd=machine.root, stdout=out, stderr=out)
+    try:
+        live = machine.wait_answering(service)
+        assert live["manager"] == "resident" and live["pid"] == service.pid
+        status = _desktop_connection(machine, desktop)
+        assert status["pid"] == service.pid and not status["started"]
+        assert autostart(machine, "new-client").returncode == 0
+        assert machine.listeners() == machine.api_processes() == {service.pid}
+        saved = _persisted_service(machine)
+        assert saved["pid"] == service.pid
+        assert saved["provider"] == {**live["provider"], "launcher": "aiteam.runtime.serve"}
+        assert not machine.events("api.termination.requested")
+    finally:
+        machine.stop_api(service)
+
+    # The manager has exited and explicitly left the user's pause in the database directory.
+    registry.save(db, record.model_copy(update={"state": "paused", "paused": True}))
+    assert _desktop_connection(machine, desktop)["reason"] == "paused"
+    autostart(machine, "after-pause")
+    assert not machine.listeners() and not machine.api_processes()
+    assert _persisted_service(machine)["paused"] is True
+
+
+def test_desktop_cold_open_leaves_a_stopped_legacy_registration_alone(machine, tmp_path):
+    """M3②: a stopped pre-lock API can still be relaunched by its registered stdio command."""
+    old_source = legacy_install(tmp_path / "registered")
+    config = _register_stdio(machine, old_source)
+    original = config.read_bytes()
     source = other_install(tmp_path / "desktop", NEXT_VERSION)
     old = StdioMCP(machine, "tmp-old", source=old_source, autostart_file=FROZEN_V1_18_2_AUTOSTART)
     try:
@@ -530,29 +630,13 @@ def test_desktop_cold_open_leaves_a_stopped_legacy_registration_alone(machine, t
         os.kill(pid, signal.SIGTERM)
         wait_until(lambda: not machine.api_processes() and not machine.listeners(), 30, "old API exit")
         machine.register(machine.port)
-        # Exercise the real desktop connection, with an independent install and the same database.
-        command = (
-            "import json, sys\n"
-            "from aiteam import paths\n"
-            "paths.DEFAULT_API_PORT = int(sys.argv[1])\n"
-            "from aiteam.desktop.connection import connect\n"
-            "from aiteam.runtime import RuntimeConflict\n"
-            "try:\n"
-            "    status = connect('api')\n"
-            "except RuntimeConflict as error:\n"
-            "    print(json.dumps({'error': str(error)}))\n"
-            "else:\n"
-            "    print(status.model_dump_json())\n"
-        )
-        child = subprocess.run(
-            [sys.executable, "-c", command, str(machine.port)], cwd=machine.root, timeout=60,
-            env=machine.env("tmp-desktop", pythonpath=source), capture_output=True, text=True, check=True,
-        )
-        result = json.loads(child.stdout)
-        assert json.loads(config.read_bytes())["mcpServers"]["ai-team-os"] == registration
-        if result.get("started") and machine.listeners() == {result["pid"]}:
-            raise LegacyEntryStillStartsServiceError(f"桌面入口启动了 PID {result['pid']}")
-        assert "更新" in result.get("error", ""), result
+        before = machine.database.read_bytes()
+        assert not machine.service_record.exists()
+        result = _desktop_connection(machine, source)
+        assert config.read_bytes() == original
+        assert result.get("reason") == "legacy_launcher", result
+        assert "更新" in result["error"] and "1.18.2" in result["error"] and str(old_source) in result["error"]
+        assert not machine.service_record.exists() and machine.database.read_bytes() == before
         assert not machine.listeners() and not machine.api_processes()
     finally:
         old.close()

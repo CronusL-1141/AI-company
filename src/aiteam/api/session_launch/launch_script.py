@@ -1,4 +1,4 @@
-"""Construct the host command for a login shell or a terminal script."""
+"""Construct the host command for a login shell, terminal script or fixed entry."""
 
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ def _quote(value: str | Path) -> str:
     return "'" + str(value).replace("'", "'\"'\"'") + "'"
 
 
-def _host_args(row: SessionLaunch, mode: str = "tui") -> list[str]:
+def host_arguments(row: SessionLaunch, mode: str = "tui") -> list[str]:
     args: list[str] = []
     if row.host == "codex":
         if mode == "server":
@@ -42,7 +42,7 @@ def _host_args(row: SessionLaunch, mode: str = "tui") -> list[str]:
     return args
 
 
-def _assignments(row: SessionLaunch) -> list[str]:
+def host_environment(row: SessionLaunch) -> dict[str, str]:
     if row.host == "codex":
         values = {"AITEAM_LAUNCH_ID": row.id}
         account_var = "CODEX_HOME"
@@ -51,7 +51,11 @@ def _assignments(row: SessionLaunch) -> list[str]:
         account_var = "CLAUDE_CONFIG_DIR"
     if row.account_dir:
         values[account_var] = row.account_dir
-    return [f"{name}={_quote(value)}" for name, value in values.items()]
+    return values
+
+
+def _assignments(row: SessionLaunch) -> list[str]:
+    return [f"{name}={_quote(value)}" for name, value in host_environment(row).items()]
 
 
 def _read_prompt(folder: Path) -> str:
@@ -65,7 +69,7 @@ def orca_command(row: SessionLaunch, folder: Path, *, change_dir: bool) -> str:
         return f". {_quote(folder / 'orca.command')}"
     # A subshell limits the prompt variable's lifetime and retains the login
     # shell's host functions. Executing an external script would lose them.
-    invocation = " ".join((*_assignments(row), "claude", *map(_quote, _host_args(row)), _PROMPT_ARG))
+    invocation = " ".join((*_assignments(row), "claude", *map(_quote, host_arguments(row)), _PROMPT_ARG))
     cwd = f"cd -- {_quote(row.cwd)} && " if change_dir else ""
     return f"({cwd}{_read_prompt(folder)} && {invocation})"
 
@@ -79,9 +83,9 @@ def _consume_prompt(folder: Path, script_name: str, *, error_action: str) -> lis
 
 
 def _codex_invocations(row: SessionLaunch, program: str, *, orca: bool) -> tuple[str, str, str, str]:
-    remote, cd, *model = _host_args(row, "remote")
+    remote, cd, *model = host_arguments(row, "remote")
     remote_args = (_quote(remote), _ENDPOINT_ARG, _quote(cd), '"$aiteam_cwd"', *map(_quote, model), _PROMPT_ARG)
-    daemon, *model = _host_args(row, "legacy")
+    daemon, *model = host_arguments(row, "legacy")
     legacy_args = (*map(_quote, model), _PROMPT_ARG)
     if orca:
         # Orca's older wrappers add --no-daemon (some also append -c). The
@@ -92,8 +96,8 @@ def _codex_invocations(row: SessionLaunch, program: str, *, orca: bool) -> tuple
         remote_call = " ".join((program, *remote_args))
         legacy_call = f'case "$aiteam_help" in (*{daemon}*) set -- {_quote(daemon)};; (*) set --;; esac\n'
         legacy_call += " ".join(("exec", program, '"$@"', *legacy_args))
-    server = " ".join((program, *map(_quote, _host_args(row, "server")), _ENDPOINT_ARG))
-    server_help = " ".join((program, *map(_quote, _host_args(row, "server_help"))))
+    server = " ".join((program, *map(_quote, host_arguments(row, "server")), _ENDPOINT_ARG))
+    server_help = " ".join((program, *map(_quote, host_arguments(row, "server_help"))))
     return remote_call, legacy_call, server, server_help
 
 
@@ -200,7 +204,7 @@ def terminal_script(row: SessionLaunch, folder: Path, host: Path, *, shared_tran
     ]
     invocation = [program]
     if row.host == "codex":
-        daemon, *args = _host_args(row, "legacy")
+        daemon, *args = host_arguments(row, "legacy")
         lines.extend((
             "set --",
             f"if {program} --help | /usr/bin/grep -E '(^|[[:space:],]){daemon}([[:space:],=]|$)' >/dev/null; then",
@@ -209,7 +213,7 @@ def terminal_script(row: SessionLaunch, folder: Path, host: Path, *, shared_tran
         ))
         invocation.append('"$@"')
     else:
-        args = _host_args(row)
+        args = host_arguments(row)
     invocation.extend((*map(_quote, args), _PROMPT_ARG))
     lines.append("exec " + " ".join(invocation))
     return "\n".join(lines) + "\n"

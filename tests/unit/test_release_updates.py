@@ -23,6 +23,80 @@ def checker(tmp_path, handler):
     return ReleaseChecker(tmp_path / "release.json", transport=httpx.MockTransport(handler))
 
 
+_DESKTOP_FILES = {
+    "macos-arm64": "AI-Team-OS-1.15.0-macos-arm64.dmg",
+    "macos-x64": "AI-Team-OS-1.15.0-macos-x64.dmg",
+    "windows-x64": "AI-Team-OS-1.15.0-windows-x64-setup.exe",
+    "linux-deb": "AI-Team-OS-1.15.0-linux-deb.deb",
+    "linux-rpm": "AI-Team-OS-1.15.0-linux-rpm.rpm",
+}
+
+
+def _uploaded():
+    return [{"name": name, "state": "uploaded", "size": 800, "browser_download_url": "https://untrusted.invalid"}
+            for name in [*_DESKTOP_FILES.values(), "SHA256SUMS", "desktop-candidate.json"]]
+
+
+async def test_public_desktop_files_use_the_existing_check_and_never_follow_release_links(tmp_path, monkeypatch):
+    from aiteam.api import release_updates
+
+    now = [1000000.0]
+    monkeypatch.setattr(release_updates.time, "time", lambda: now[0])
+    calls = []
+
+    def serve(request):
+        calls.append(str(request.url))
+        return httpx.Response(200, json=release(assets=_uploaded()))
+
+    result = await checker(tmp_path, serve).check("1.14.0")
+    prefix = "https://github.com/CronusL-1141/AI-company/releases/download/v1.15.0/"
+    assert result.desktop_downloads == {key: prefix + path for key, path in _DESKTOP_FILES.items()}
+    assert "untrusted" not in (tmp_path / "release.json").read_text()
+    restarted = checker(tmp_path, lambda _: httpx.Response(503))
+    assert (await restarted.check("1.14.0")).desktop_downloads == result.desktop_downloads
+    assert calls == [RELEASE_API]
+    now[0] += release_updates.SUCCESS_TTL + 1
+    stale = await restarted.check("1.14.0")
+    assert stale.stale and stale.status == "update_available" and stale.desktop_downloads == {}
+
+
+@pytest.mark.parametrize("defect", ["missing", "wrong-version", "duplicate", "started", "empty", "bad-type", "none"])
+async def test_incomplete_uploads_leave_the_source_notice_available(tmp_path, defect):
+    assets = _uploaded()
+    if defect == "missing":
+        assets.pop()
+    elif defect == "wrong-version":
+        assets[1]["name"] = "AI-Team-OS-1.14.0-macos-x64.dmg"
+    elif defect == "duplicate":
+        assets.append(assets[1])
+    elif defect == "started":
+        assets[2]["state"] = "starter"
+    elif defect == "empty":
+        assets[0]["size"] = 0
+    elif defect == "bad-type":
+        assets[0]["name"] = []
+    else:
+        assets = None
+    result = await checker(tmp_path, lambda _: httpx.Response(200, json=release(assets=assets))).check("1.14.0")
+    assert result.status == "update_available" and result.release_url.endswith("/v1.15.0")
+    assert result.desktop_downloads == {}
+
+
+
+@pytest.fixture()
+def source_codex_receipt(tmp_path, monkeypatch):
+    home = tmp_path / "codex"
+    monkeypatch.setenv("CODEX_HOME", str(home))
+    receipt = home / "hooks/ai-team-os-observer/.aiteam-codex-install.json"
+    receipt.parent.mkdir(parents=True)
+    receipt.write_text(json.dumps({
+        "schema": 1,
+        "files": ["send_event_codex.py"],
+        "sha256": {"send_event_codex.py": "0" * 64},
+        "aiteam_version": "1.14.0",
+    }), encoding="utf-8")
+
+
 @pytest.mark.parametrize(("current", "tag", "status"), [
     ("1.14.0", "v1.15.0", "update_available"),
     ("1.14.0", "v1.14.0", "up_to_date"),
@@ -367,6 +441,7 @@ def test_language_negotiation(language, header, expected):
     assert notice_language(language, header) == expected
 
 
+@pytest.mark.usefixtures("source_codex_receipt")
 async def test_language_switch_uses_same_persisted_version_cache(tmp_path, monkeypatch):
     import aiteam
     from aiteam.api.routes import health, settings
@@ -405,6 +480,7 @@ async def test_language_switch_uses_same_persisted_version_cache(tmp_path, monke
     ("unknown", "how do I update OS"),
 ])
 @pytest.mark.parametrize("language", ["zh", "en"])
+@pytest.mark.usefixtures("source_codex_receipt")
 async def test_short_notice_contains_correct_command_and_context(tmp_path, installation, command, language):
     from aiteam.services.notices.render import MAX_WIDTH, PREFIX, display_width
 

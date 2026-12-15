@@ -165,6 +165,28 @@ def _apply(launchctl, *args):
     return installer.main(["--apply", *args], label=launchctl.label, target=launchctl.target)
 
 
+def test_center_preserves_a_foreign_job_that_replaces_the_label_during_unload(job, monkeypatch, capsys):
+    db, _, launchctl = job
+    original = launchctl.target.read_bytes()
+    registry_before = registry.snapshot(db)
+    foreign = launchctl.target.with_name("other.plist")
+    run = launchctl.run
+
+    def replace_while_unloading(command, **kwargs):
+        if command[1:] == ["print", launchctl.service] and launchctl.pending_removal == 1:
+            launchctl.pending_removal = 0
+            launchctl.origin = foreign
+        return run(command, **kwargs)
+
+    monkeypatch.setattr(launchctl, "run", replace_while_unloading)
+    _pretend_api_is_idle(job, monkeypatch)
+
+    assert _apply(launchctl, "--remove") == 1
+    assert "已加载作业与磁盘上的中心配置" in capsys.readouterr().out
+    assert launchctl.actions == ["bootout"] and launchctl.origin == foreign and launchctl.loaded
+    assert launchctl.target.read_bytes() == original and registry.snapshot(db) == registry_before
+
+
 def test_center_apply_preserves_the_old_address_settings_and_loaded_label(job, monkeypatch):
     db, port, launchctl = job
     _pretend_api_is_idle(job, monkeypatch)

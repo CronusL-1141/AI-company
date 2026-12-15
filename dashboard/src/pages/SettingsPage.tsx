@@ -22,6 +22,7 @@ import { useAvailableModels, useDefaultModel, useSetDefaultModel } from '@/api/m
 import { LanguageContext, type LanguageMode, useT } from '@/i18n';
 import { useApiVersion } from '@/api/health';
 import { SessionLaunchCard } from '@/components/settings/SessionLaunchCard';
+import { DesktopSettingsCard } from '@/components/settings/DesktopSettingsCard';
 import { WakePushCard } from '@/components/settings/WakePushCard';
 
 export function SettingsPage() {
@@ -98,6 +99,7 @@ export function SettingsPage() {
 
         {/* Tab 1: 通用设置 */}
         <TabsContent value={0}>
+          <DesktopSettingsCard />
           {/* 模型治理：可用清单=文件真相源自动拉取（docs/model-governance-design.md） */}
           <Card className="mb-6">
             <CardHeader>

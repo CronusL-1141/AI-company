@@ -86,6 +86,7 @@ MANAGED_STRINGS = frozenset({"CLAUDE_CONFIG_DIR", "CODEX_HOME"})
 MANAGED_SEGMENTS = frozenset({(".claude", "agents"), (".codex", "agents")})
 # The abstraction's public functions, by module: what the entry list reports.
 _MANAGED_API = frozenset({
+    "metadata", "member_metadata", "is_app_execution_alias",
     "inspect", "copy_state", "write_bytes", "copy_file", "backup", "unlink", "remove_empty_dir", "check",
     "describe_link", "group_links", "chain_identity", "physical_root", "signature", "make_root", "make_dir",
     "open_append"})

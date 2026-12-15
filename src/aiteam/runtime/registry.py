@@ -238,6 +238,41 @@ def restore(db: Path, checkpoint: dict | None) -> None:
         raise _record_error(db, exc) from exc
 
 
+def switch_provider(db: Path, expected: RuntimeProvider | None, target: RuntimeProvider | None, *,
+                    url: str, paused: bool) -> None:
+    """Change a stopped database's provider inside startup_lock. A repeated journal step is safe."""
+    from aiteam.runtime import provider
+
+    address = local_address(url)
+    if target is not None:
+        provider.validate(target)
+
+    def change(previous: dict | None) -> dict | None:
+        saved = _status(db, previous) if previous is not None else None
+        selected = saved.provider if saved else None
+        if saved and (saved.manager == "center" or saved.url and local_address(saved.url) != address):
+            raise RuntimeConflict("managed", "本机服务的托管方或地址发生变化，未切换启动来源。")
+        if selected == target or provider.same(selected, target):
+            return previous
+        if selected != expected and not provider.same(selected, expected):
+            raise RuntimeConflict("source_mismatch", "启动来源已被另一项操作更改，请核对服务登记。")
+        if local_service.service_running(db):
+            raise RuntimeConflict("service_running", "原服务尚未释放数据库，未切换启动来源。")
+        entry = previous or {}
+        for key in ("pid", "created_at", "running_provider", "running_manager", "deferred_upgrade", "provider"):
+            entry.pop(key, None)
+        entry.update(manager="on_demand", paused=paused, state="paused" if paused else "stopped",
+                     configured_url=url)
+        if target is not None:
+            entry["provider"] = target.model_dump()
+        return entry
+
+    try:
+        local_service.update_service_record(db, change)
+    except (ValueError, local_service.ServiceRecordUnreadable) as exc:
+        raise _record_error(db, exc) from exc
+
+
 def save(db: Path, status: RuntimeStatus, *, configured_url: str | None = None) -> None:
     """Persist explicit control choices. Only the listening API can publish readiness."""
     if configured_url:

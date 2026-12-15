@@ -14,10 +14,12 @@ import anyio
 import httpx
 
 from aiteam.clock import from_timestamp
+from aiteam.desktop import downloads
+from aiteam.services.notices import install_kind
 from aiteam.types import ReleaseUpdateStatus
 
 RELEASE_API = "https://api.github.com/repos/CronusL-1141/AI-company/releases/latest"
-RELEASE_BASE = "https://github.com/CronusL-1141/AI-company/releases/tag/"
+RELEASE_BASE = downloads.RELEASE_ROOT + "tag/"
 SUCCESS_TTL = 6 * 3600
 FAILURE_TTL = 15 * 60
 _MAX_CACHE_BYTES = 8192
@@ -166,7 +168,8 @@ class ReleaseChecker:
         return release
 
     async def check(
-        self, current_version: str, language: str = "en", installation: str = "cc-source",
+        self, current_version: str, language: str = "en",
+        installation: str | install_kind.InstallKind = "cc-source",
     ) -> ReleaseUpdateStatus:
         async with self.lock:
             if self.state is None:
@@ -179,6 +182,8 @@ class ReleaseChecker:
                     release = await self._fetch()
                     self.state = {"source": RELEASE_API, "version": release["tag_name"].lstrip("v"),
                                   "tag": release["tag_name"], "checked_at": now}
+                    if downloads.complete(release):
+                        self.state["desktop_tag"] = release["tag_name"]
                 except Exception as error:
                     # Fail open on anything the fetch raises: the client is built from the
                     # process environment (proxy variables pull in optional packages, e.g. a
@@ -203,18 +208,22 @@ class ReleaseChecker:
         if _version(tag) != remote:
             tag = "v" + latest
         result.release_url = RELEASE_BASE + tag
+        if not state.get("failed") and state.get("desktop_tag") == tag == "v" + latest and latest.isascii():
+            result.desktop_downloads = downloads.links(latest)
         result.status = "update_available" if remote > current else "up_to_date" if remote == current else "ahead"
         if state.get("failed") and result.status == "up_to_date":
             result.status = "unknown"
         if result.status == "update_available":
+            if installation == "codex":
+                # The legacy endpoint only sends a host label for Codex.
+                installation = await install_kind.detect("codex")
+            elif isinstance(installation, str):
+                installation = install_kind.InstallKind(installation)
             _render_notice(result, installation)
         return result
 
 
-_VARIANT = {"cc-plugin": "cc_plugin", "cc-source": "cc_source", "codex": "codex"}
-
-
-def _render_notice(result: ReleaseUpdateStatus, installation: str) -> None:
+def _render_notice(result: ReleaseUpdateStatus, installation: install_kind.InstallKind) -> None:
     """Fill the legacy ``notice`` / ``additional_context`` fields from catalog entry E09.
 
     Hook copies that predate the notice ledger still read these two fields, so
@@ -224,9 +233,9 @@ def _render_notice(result: ReleaseUpdateStatus, installation: str) -> None:
 
     rendered = render_entry(
         CATALOG["release_available"],
-        variant=_VARIANT.get(installation, "unknown"),
+        variant=installation.variant,
         language=result.language,
-        host="codex" if installation == "codex" else "cc",
+        host=installation.host,
         params={
             "ver": f"v{result.latest_version}",
             "old": f"v{result.current_version}",

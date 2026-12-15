@@ -46,7 +46,9 @@ def write_orca_script(folder: Path, content: str) -> None:
     _write(folder / "orca.command", content, 0o600)
 
 
-def _is_launch_id(value: str) -> bool:
+def valid_launch_id(value: str) -> bool:
+    if len(value) != 36:
+        return False
     try:
         return str(UUID(value)) == value
     except ValueError:
@@ -64,7 +66,7 @@ def _unlinked(path: Path) -> bool:
 
 def _remove(launch_id: str) -> None:
     folder = launch_root() / launch_id
-    if not _is_launch_id(launch_id) or not _unlinked(folder):
+    if not valid_launch_id(launch_id) or not _unlinked(folder):
         return
     try:
         (folder / "prompt.txt").unlink(missing_ok=True)
@@ -90,7 +92,7 @@ def _expire() -> None:
 
 
 def _prepare(row: SessionLaunch, language: str) -> Path:
-    if not _is_launch_id(row.id) or not _unlinked(launch_root()):
+    if not valid_launch_id(row.id) or not _unlinked(launch_root()):
         raise ValueError("Invalid launch folder")
     launch_root().mkdir(mode=0o700, exist_ok=True)
     _expire()
@@ -102,6 +104,28 @@ def _prepare(row: SessionLaunch, language: str) -> Path:
         _remove(row.id)
         raise
     return folder
+
+
+def _read_prompt(row: SessionLaunch) -> str:
+    if not valid_launch_id(row.id):
+        raise ValueError("Invalid launch id")
+    folder = launch_root() / row.id
+    path = folder / "prompt.txt"
+    if not _unlinked(path) or not path.is_file():
+        raise FileNotFoundError(path)
+    if folder.stat().st_mtime < time.time() - MAX_AGE_SECONDS:
+        raise FileNotFoundError(path)
+    # Decoding bytes avoids the newline conversion of a text stream on Windows.
+    prompt = path.read_bytes().decode("utf-8")
+    header, separator, body = prompt.partition("\n")
+    if not header or not separator or body != row.prompt:
+        raise ValueError("Launch file does not match the request")
+    return prompt
+
+
+async def read_launch_prompt(row: SessionLaunch) -> str:
+    """Read the original first message, including its source line and final newlines."""
+    return await asyncio.to_thread(_read_prompt, row)
 
 
 async def prepare_files(row: SessionLaunch, language: str) -> Path:

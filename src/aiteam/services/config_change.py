@@ -157,7 +157,10 @@ def _plan_own_installed_copies() -> Plan:
     from aiteam.paths import main_chain_owner
     from aiteam.services.notices.detectors import installed_copies
 
-    if main_chain_owner().get("installed_by") != "source":
+    owner = main_chain_owner().get("installed_by")
+    if owner == "package":
+        raise ConfigChangeError("The desktop app owns this Claude Code profile. Manage its connection there.")
+    if owner != "source":
         raise ConfigChangeError(
             "No source install is recorded for this config folder's hook chain (its owner record, or "
             "install_path.txt for a chain installed before owner records): plugin installs re-sync "

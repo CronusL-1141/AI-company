@@ -30,8 +30,10 @@ class ReleaseDetector:
     async def detect(self, ctx: DetectContext) -> list[Finding]:
         from aiteam.api.release_updates import release_checker
 
-        kind = await install_kind.detect(ctx.host)
-        status = await release_checker.check(aiteam.__version__, "en", kind.kind)
+        kind = await install_kind.detect_for_session(
+            ctx.host, ctx.session_id, ctx.repo.db_url, request_home=ctx.codex.home if ctx.codex else None,
+        )
+        status = await release_checker.check(aiteam.__version__, "en", kind)
         if status.status == "unknown" or not status.latest_version:
             raise NoDataError
         if status.status != "update_available":

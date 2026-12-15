@@ -112,7 +112,10 @@ async def start(config: Mapping) -> str | None:
     _unavailable.clear()
     _unavailable.update(unavailable_now)
     _set_enabled(stored_switches(config))
-    return reasons[0] if reasons else None
+    # The first reason shown by a wake transport can be platform-specific.
+    # Other local features still need to see a simultaneous process restriction.
+    return next((reason for reason in reasons if reason != WakeUnavailable.PLATFORM_UNSUPPORTED.value),
+                reasons[0] if reasons else None)
 
 
 def stop() -> None:

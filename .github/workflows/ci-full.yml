@@ -17,6 +17,9 @@ on:
   workflow_call:
 
 jobs:
+  desktop:
+    uses: ./.github/workflows/desktop.yml
+
   test:
     runs-on: ubuntu-latest
     steps:

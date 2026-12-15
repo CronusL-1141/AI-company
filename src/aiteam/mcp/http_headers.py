@@ -42,8 +42,13 @@ class FixedAddress(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def connection_headers() -> dict[str, str]:
-    return {"X-Aiteam-Project-Dir": quote(os.getcwd(), safe="/:.-_\\")}
+def connection_headers(database: str = "") -> dict[str, str]:
+    """Scope the host's requests to the same project and verified local service."""
+    headers = {"X-Aiteam-Project-Dir": quote(os.getcwd(), safe="/:.-_\\")}
+    if database:
+        headers[_CONTRACT_HEADER] = _CONTRACT
+        headers[_DATABASE_HEADER] = quote(database, safe="")
+    return headers
 
 
 def supports_project_context(readiness: object) -> bool:
@@ -240,10 +245,7 @@ def main() -> int:
         print("AI Team OS HTTP API is not ready or lacks project-context support. "
               f"From the AI Team OS repository, start the service before reconnecting:\n{command}", file=sys.stderr)
         return 1
-    headers = connection_headers()
-    headers[_CONTRACT_HEADER] = _CONTRACT
-    headers[_DATABASE_HEADER] = quote(database, safe="")
-    print(json.dumps(headers, ensure_ascii=True))
+    print(json.dumps(connection_headers(database), ensure_ascii=True))
     return 0
 
 

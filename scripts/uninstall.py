@@ -561,7 +561,7 @@ def pip_uninstall(dry_run: bool) -> None:
 
 
 def main() -> None:
-    _installer()  # loading install.py switches the output to UTF-8 (install.utf8_output)
+    installer = _installer()  # loading install.py switches the output to UTF-8
     parser = argparse.ArgumentParser(description="Uninstall AI Team OS")
     parser.add_argument("--dry-run", action="store_true", help="Preview only")
     parser.add_argument(
@@ -584,7 +584,9 @@ def main() -> None:
     )
     args = parser.parse_args()
 
-    _installer().apply_config_dir(args.config_dir)
+    installer.apply_config_dir(args.config_dir)
+    if not installer.require_source_config():
+        sys.exit(1)
     print("=" * 50)
     print(f"  AI Team OS Uninstaller {'[DRY RUN]' if args.dry_run else ''}")
     print("=" * 50)

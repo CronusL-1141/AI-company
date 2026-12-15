@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
 from aiteam.api.deps import get_event_bus, get_manager, get_repository, get_scoped_repository
 from aiteam.api.errors import refusal_body
-from aiteam.api.event_bus import EventBus
+from aiteam.api.event_bus import EventBus, broadcast
 from aiteam.api.exceptions import NotFoundError
 from aiteam.api.schemas import (
     APIListResponse,
@@ -115,6 +115,9 @@ async def _managed_update(task_id, patch, repo, event_bus):
     except TaskManagementError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
     task = outcome["task"]
+    # A status transition already has its own event below. Ordinary edits only wrote the task ledger.
+    if task.status.value == outcome["old_status"] and patch.keys() - {"expected_revision"}:
+        await broadcast("task.updated", {"project_id": task.project_id, "task_id": task.id})
     transitions = [(task, outcome["old_status"]), *((t, "blocked") for t in outcome["unblocked"])]
     for changed, old_status in transitions:
         if old_status != changed.status.value:
@@ -505,6 +508,7 @@ async def create_project_task(
         task = await repo.create_managed_task(project_id, None, values)
     except TaskManagementError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    await broadcast("task.created", {"project_id": project_id, "task_id": task.id})
     return _write_response({"success": True, "data": task.model_dump(mode="json"), "message": "任务已创建",
                             "blocked_by": task.depends_on if task.block_reason == "dependency" else []}, fields)
 
@@ -525,6 +529,8 @@ async def create_task_batch(
         )
     except TaskManagementError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    if not batch["replayed"]:
+        await broadcast("task.created", {"project_id": project_id, "task_ids": [t.id for t in batch["tasks"]]})
     data = {**batch, "tasks": [t.model_dump(mode="json") for t in batch["tasks"]]}
     return _write_response({"success": True, "data": data,
                             "message": "已回放批次" if batch["replayed"] else "批次已创建"}, fields)

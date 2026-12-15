@@ -7,7 +7,9 @@ from rich.console import Console
 from rich.panel import Panel
 
 from aiteam.cli.display import print_error, print_tasks_table
-from aiteam.cli.manager import get_manager, run_async
+from aiteam.cli.manager import get_local_manager, run_async
+from aiteam.cli.online import has_team_path, open_local_api
+from aiteam.types import Task
 
 app = typer.Typer(name="task", help="任务管理")
 console = Console()
@@ -20,7 +22,7 @@ def run_task(
 ) -> None:
     """Execute a task."""
     try:
-        manager = get_manager()
+        manager = get_local_manager()
         console.print(f"[bold blue]正在执行任务...[/bold blue] 团队: {team}")
         result = run_async(manager.run_task(team_name=team, task_description=task))
 
@@ -56,12 +58,21 @@ def list_tasks(
 ) -> None:
     """List tasks for a team."""
     try:
-        manager = get_manager()
-        tasks = run_async(manager.list_tasks(team))
-        print_tasks_table(tasks)
+        print_tasks_table(_list_tasks(team))
     except Exception as e:
         print_error(f"获取任务列表失败: {e}")
         raise typer.Exit(code=1) from None
+
+
+def _list_tasks(team: str) -> list[Task]:
+    if has_team_path(team):
+        with open_local_api() as api:
+            # This API route filters by a literal team ID. Resolve the CLI's
+            # name-first selector before calling it, even for UUID-shaped names.
+            team_id = api.get_team(team).id
+            if has_team_path(team_id):
+                return api.list_tasks(team_id)
+    return run_async(get_local_manager().list_tasks(team))
 
 
 @app.command("status")
@@ -70,8 +81,15 @@ def task_status(
 ) -> None:
     """View task details."""
     try:
-        manager = get_manager()
-        task = run_async(manager.get_task_status(task_id))
+        from aiteam.storage.repository import is_full_uuid
+
+        if is_full_uuid(task_id):
+            with open_local_api() as api:
+                task = api.get_task(task_id)
+        else:
+            # The API resolves prefixes. The CLI has always done exact lookups,
+            # including for historical IDs outside the current UUID format.
+            task = run_async(get_local_manager().get_task_status(task_id))
 
         status_color = {
             "pending": "yellow",

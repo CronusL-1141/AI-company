@@ -1,0 +1,63 @@
+# 复验桌面发行候选
+
+本页说明如何取得并核对安装包。正式发版、推送和标签仍按仓库原有发版流程办理。开发者本机的构建、没有真实登录的 CI 和使用者在原生系统上的复验，分别记证据。
+
+## 构建入口
+
+完整 CI 通过 [ci-full.yml](../../.github/workflows/ci-full.yml) 调用 [desktop.yml](../../.github/workflows/desktop.yml)。私仓普通分支推送沿用原来的轻量检查。也可以在默认分支手动选择 Desktop candidates 构建。工作流只产出候选文件，不发布 Release。
+
+1. 对同一提交只构建一次 Dashboard，和 `plugin/dashboard-dist` 比对。原生构建机下载这份完整目录，按相对路径及内容摘要复核，不能各自重建。
+2. 在原生系统取得已锁定哈希的 CPython 和 wheel。用同一提交和两种不同构建号组装待交付程序及换版演练用的程序。默认 `signing=none`。签名模式见下文。
+3. 从每份最终安装包取出程序。DMG 先校验映像，确认实际只读挂载后再读应用。核对平台二进制、架构、Python 版本、动态库或内置模块、第一方包版本、程序标识、图标许可、两套宿主接入材料和页面资源。以真包在临时用户目录内首次安装，用包内解释器比对源码与安装版的全部公开命令、选项和入口，实跑版本和帮助。核对任务往返、重启、保活、换版、回滚、卸载、重装及旧版迁移。测试报告中缺少某项必需用例或被跳过，都不能交付该平台的结果。
+4. 在额外的全新 Windows 构建机上跑当前用户安装和同步卸载。在 Debian、Fedora 两个干净容器中用发行版包管理器安装和卸载，检查动态库、系统显示工具及包内命令。此处不启动用户登录项或真实宿主。Windows Server 构建机不能代表 Windows 11 桌面，容器也不能代替真实图形会话。
+5. 四个目标、五个文件都通过后，合并成 `desktop-candidate`。每次传递前后重算安装包 SHA-256，混入其他源码提交、签名模式、Dashboard 或同版本不同构建都会失败。候选清单给出安装包字节数和解包后普通文件逻辑字节数，后者不计文件系统块分配或已安装共享依赖。实际占用还需在验收机记录。
+
+| 目标 | 默认构建机 | 成品和额外工具 |
+|---|---|---|
+| `aarch64-apple-darwin` | macos-15 | Apple 芯片 DMG，系统映像工具、签名校验和隐藏 WKWebView |
+| `x86_64-apple-darwin` | macos-15-intel | Intel DMG，原生 Intel 执行 |
+| `x86_64-pc-windows-msvc` | windows-2025 | 当前用户 NSIS，7-Zip、PowerShell，核对离线 WebView2 |
+| `x86_64-unknown-linux-gnu` | ubuntu-22.04 | DEB 和 RPM，dpkg-deb、rpm、bsdtar，核对 WebKitGTK 4.1 和显示查询依赖 |
+
+构建机规格见 [GitHub 托管运行器](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)和 [Tauri 系统依赖](https://v2.tauri.app/start/prerequisites/)。构建机版本不定义用户最低系统版本。Windows 卸载回调按已锁定的 [Tauri NSIS 模板](https://github.com/tauri-apps/tauri/blob/tauri-cli-v2.13.0/crates/tauri-bundler/src/bundle/windows/nsis/installer.nsi) 接入，只改本次编译目录中新生成的维护页。更新工具链时重新核对模板顺序、交互升级、静默重装和用户主动卸载。同步卸载使用 `_?=` 等待真正的卸载进程，不能只看外层进程退出。
+
+## 从本机已生成的安装包复查
+
+在[完成载荷和打包](../distribution.md)的同一份干净源码检出中使用系统 Python 3.12，保留原始 Dashboard。下例中的 `installer` 是安装包绝对路径，`build_id`、`version` 和 `target` 取自这一批构建。输出目录必须新建在仓库和用户数据目录之外。
+
+```sh
+stage="$(mktemp -d)"
+PYTHONPATH=src testlock run -- python3 -m desktop.installer_check \
+  --installer "$installer" --target "$target" --version "$version" --build-id "$build_id" \
+  --dashboard dashboard/dist --output "$stage/checked"
+```
+
+输出为一行 JSON。取其中的 `payload`，指定同平台不同构建号的第二份程序 `rehearsal`，再指定无界面 Chromium 可执行文件 `browser` 和介质格式 `kind`。需要预装 Playwright。不要把真实账号、生产库或常用服务端口交给测试。
+
+```sh
+AITEAM_TEST_DESKTOP_PAYLOAD="$payload" AITEAM_TEST_DESKTOP_FORMAT="$kind" \
+AITEAM_TEST_DESKTOP_UPDATE="$rehearsal" AITEAM_TEST_DESKTOP_BROWSER="$browser" \
+AITEAM_TEST_DESKTOP_LEGACY_TAG="$old_tag" AITEAM_TEST_INSTALLED_WEBKIT=1 \
+PYTHONPATH=src testlock run -- python3 -m pytest \
+  tests/integration/test_packaged_desktop.py tests/integration/test_desktop_released_install.py \
+  -v -rs --junitxml "$stage/installed.xml"
+```
+
+- 第一个正式桌面版没有上一个正式桌面包。历史迁移必须从真实发布的源码和插件开始。工作流变量 `AITEAM_TEST_DESKTOP_LEGACY_TAG` 选择已在检出中的旧标签，默认采用已核对提交的 `v1.18.2`。随实际发版更新到上一个正式版本。旧代码在临时目录中执行安装函数，宿主启用记录和 Python editable 元数据由夹具提供。双候选切换只说明换版机制。下一次桌面发版起，还需拿上一版真实桌面安装包复验。
+- 浏览器端用两个独立页面实际点击建任务、改名和完成，逐条检查通知和已完成列表。macOS 加一个隐藏的系统 WebView，只看同一服务渲染出的页面。另有 CLI、HTTP MCP、stdio MCP 和跨请求 SQLite 复核。登录管理器用替身，前台 API 使用包内实际程序。Windows 的系统任务进程树和旧版 POSIX Codex 安装器不能用这里的 POSIX 用例代验。
+- 真实系统和可见窗口由使用者在专用账号、隔离数据和项目中核对。验证上次使用的页面、浏览器菜单、关窗、用户登录后服务状态、断线重连、两个宿主分别发现工具、读写和 Hook 报到。记录是否需要重启或再次授信。按[系统终端清单](../../docs/session-launch-design.md#6-验收)检查会话在关闭主窗口和重启 API 后是否仍在。Windows 另验已有及缺失 WebView2、终端别名关闭和被占用的文件。Linux 两种包各查 X11、Wayland 和无图形退路。
+
+## 签名和交付
+
+首版默认不做发行签名。macOS 的临时执行签名只用于本机运行。普通 PR 不使用签名机器或签名资料。后续需在受控的专用运行器上准备已解锁的身份，在三个发布环境里按[签名配置说明](../packaging/USAGE.md)设置对应的 `AITEAM_SIGN_*` 参数。运行器标签、环境名和锁定的工具版本见 `desktop.yml`。签名作业仅限源仓库默认分支的手动运行，选择 `release`。身份不全、签名、公证或验证失败会阻断该构建。Linux 签名模式还会保留单独的仓库元数据产物。首轮正式签名须用真实发行身份复验。
+
+桌面随正式标签发布时，由维护者先核对五份人工验收材料，选择同一提交的成功候选构建。已有 [Release 工作流](../../.github/workflows/release.yml) 只在公开、非派生仓库的正式标签上处理发行条目。`AITEAM_DESKTOP_RELEASE` 是该工作流读取的仓库变量，未选择当前标签时保留原来的源码发行流程。该变量只记录无敏感内容的验收索引。不要填入个人路径、用户资料、宿主令牌或签名密钥。
+
+| 字段 | 所需值 |
+|---|---|
+| `tag`、`run_id`、`manifest_sha256` | 本次正式标签、原仓库成功构建的数字运行号、已核对的 `desktop-candidate.json` 的 SHA-256 |
+| `proofs` | 对象，分别包含 `macos-arm64`、`macos-x64`、`windows-x64`、`linux-deb`、`linux-rpm` 五条记录 |
+| 每条的 `system`、`evidence`、`previous`、`restart_and_trust` | 实测系统和架构、可追溯的验收记录编号、真实旧标签、需要重启或授信的步骤 |
+| 每条的 `passed` | 通过后逐项记录。所需项目以 [evidence.CHECKS](evidence.py) 为准，包括安装、旧版、双界面、命令行和 MCP、运行构建、两宿主、登录、终端、回滚和卸载 |
+
+程序只能检查记录是否完整、是否选对提交、清单和文件。记录中的亲测结论由验收人负责。缺一平台时保留候选状态，不能把可编译写成已验收。用户按原发版流程推送已批准的标签后，工作流用 [原候选产物](https://cli.github.com/manual/gh_run_download)创建条目，随后从[实际发行页回读](https://cli.github.com/manual/gh_release_download)并逐字节核对。已存在的条目只检查，不覆盖。若清单不同或文件不全，停下来核对原候选和发布记录，勿从源码重建后冒充已测文件。

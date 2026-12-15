@@ -1,1 +1,1 @@
-"""Connection entry points shared by the desktop client and its browser view."""
+"""Desktop distribution and window entry points."""

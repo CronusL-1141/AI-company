@@ -222,7 +222,8 @@ async def test_release_line_reaches_only_the_host_it_was_found_for(repo, tmp_pat
 
     codex = await _fetch(repo, registry, session="x1", host="codex")
     assert len(_lines(codex)) == 1, codex.user_text
-    assert "codex_adapter.py upgrade" in codex.user_text and "claude plugin" not in codex.user_text
+    assert 'Tell Codex "how do I update OS"' in codex.user_text
+    assert "If the source adapter is confirmed" in codex.model_text
     assert "claude plugin" not in codex.model_text
 
     # The audience is stored on the row (read back from the database).

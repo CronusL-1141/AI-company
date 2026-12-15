@@ -90,12 +90,13 @@ async def api_client(db_url: str):
     """
     import httpx
 
-    from aiteam.api import deps
+    from aiteam.api import cc_config_scope, deps
     from aiteam.api.app import create_app
     from aiteam.api.event_bus import EventBus
 
     repository = StorageRepository(db_url=db_url)
     await repository.init_db()
+    cc_config_scope.forget_all()
     deps._repository = repository
     deps._event_bus = EventBus(repo=repository)
     app = create_app()
@@ -109,9 +110,17 @@ async def api_client(db_url: str):
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1") as client:
             yield client, repository
     finally:
+        cc_config_scope.forget_all()
         deps._repository = None
         deps._event_bus = None
         await close_db()
+
+
+async def observe_codex_home(repository, session, home):
+    """A Codex root hook has reported its home and the API stored the Leader row."""
+    team = await repository.create_team(f"team-{session}", "coordinate")
+    leader = await repository.create_agent(team.id, "Leader", "leader", session_id=session, harness="codex")
+    await repository.update_agent(leader.id, codex_home_dir=str(home))
 
 
 class StubDetector:

@@ -204,6 +204,8 @@ def plan() -> dict:
     elif seen.kind == "linked":
         refusal = (f"{chain_dir} is at or under a symbolic link ({versions.managed_paths.describe_link(seen.link)}), "
                    "not the folder the plugin created; remove or replace it by hand after checking where it points.")
+    elif (_path_core().chain_owner() or {}).get("installed_by") == "package":
+        refusal = ("The desktop app owns this Claude Code profile. Manage its connection in the desktop app.")
     elif (data_dir := _data_dir()) is None:
         refusal = ("The OS data folder cannot be found, so it is unknown whether a source install owns "
                    "this chain; run aiteam paths --locate and sort that out first.")

@@ -5,7 +5,8 @@ from __future__ import annotations
 import typer
 
 from aiteam.cli.display import print_agents_table, print_error, print_success
-from aiteam.cli.manager import get_manager, run_async
+from aiteam.cli.manager import get_local_manager, run_async
+from aiteam.cli.online import has_team_path, open_local_api
 
 app = typer.Typer(name="agent", help="Agent管理")
 
@@ -19,11 +20,8 @@ def create(
 ) -> None:
     """Create a new Agent."""
     try:
-        manager = get_manager()
-        kwargs: dict[str, str] = {}
-        if model:
-            kwargs["model"] = model
-        agent = run_async(manager.add_agent(team_name=team, name=name, role=role, **kwargs))
+        manager = get_local_manager()
+        agent = run_async(manager.add_agent(team_name=team, name=name, role=role, model=model or ""))
         print_success(f"Agent '{agent.name}' 已添加到团队 '{team}'")
     except Exception as e:
         print_error(f"创建Agent失败: {e}")
@@ -36,8 +34,11 @@ def list_agents(
 ) -> None:
     """List all Agents in a team."""
     try:
-        manager = get_manager()
-        agents = run_async(manager.list_agents(team))
+        if has_team_path(team):
+            with open_local_api() as api:
+                agents = api.list_agents(team)
+        else:
+            agents = run_async(get_local_manager().list_agents(team))
         print_agents_table(agents)
     except Exception as e:
         print_error(f"获取Agent列表失败: {e}")
@@ -51,7 +52,7 @@ def remove(
 ) -> None:
     """Remove an Agent from a team."""
     try:
-        manager = get_manager()
+        manager = get_local_manager()
         result = run_async(manager.remove_agent(team_name=team, agent_name=name))
         if result:
             print_success(f"Agent '{name}' 已从团队 '{team}' 中移除")

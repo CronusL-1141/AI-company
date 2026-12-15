@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <!-- The Bot icon used in the Dashboard sidebar, from Lucide (ISC). -->
+  <rect x="24" y="24" width="464" height="464" rx="104" fill="#171717"/>
+  <g transform="translate(76 76) scale(15)" fill="none" stroke="#fafafa"
+     stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M12 8V4H8"/>
+    <rect width="16" height="12" x="4" y="8" rx="2"/>
+    <path d="M2 14h2m16 0h2m-7-1v2m-6-2v2"/>
+  </g>
+</svg>

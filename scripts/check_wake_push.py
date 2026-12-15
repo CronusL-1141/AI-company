@@ -169,6 +169,9 @@ LAUNCHERS = frozenset({
 # A second string in the same scope, even an identical one, needs its own launch check.
 # Strings naming the API module that start nothing -> reason.
 NOT_LAUNCHED = {
+    ("scripts/check_session_terminal.py", "_service_handoff",
+     'module = {"restart": "aiteam.runtime.restart_worker", "resident": "aiteam.desktop.resident_handoff"}[action]'):
+        "AST pattern verifying the service worker allowlist, never executed",
     ("plugin/hooks/session_bootstrap.py", "_local_api_listening.identity", "aiteam.api.app:create_app"):
         "read-only listener identity match for compact/clear grace; starts no API",
     ("src/aiteam/hooks/session_bootstrap.py", "_local_api_listening.identity", "aiteam.api.app:create_app"):
@@ -439,7 +442,9 @@ def _launch_carriers(index: FileIndex, start: ast.AST, seen: set) -> list[ast.Ca
                 return [parent]
             node = parent
             continue
-        if isinstance(parent, CONTAINERS):
+        if isinstance(parent, CONTAINERS) or (
+            isinstance(parent, ast.Subscript) and node is parent.value and isinstance(node, ast.Dict)
+        ):
             node = parent
             continue
         break

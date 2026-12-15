@@ -84,17 +84,30 @@ def _post_launch(payload: dict[str, Any]) -> Any:
         _fail(f"未收到拉起回执，请查看拉起记录确认窗口状态。{error}")
 
 
+def _manual(launch_id: str) -> NoReturn:
+    from aiteam.api.session_launch.open_session import run_session
+
+    raise typer.Exit(run_session(launch_id, manual=True))
+
+
 def launch(
-    host: Annotated[_LaunchHost, typer.Argument(help="目标宿主")],
-    prompt: Annotated[str, typer.Option("--prompt", help="新会话的第一句话")],
+    host: Annotated[_LaunchHost | None, typer.Argument(help="目标宿主")] = None,
+    prompt: Annotated[str | None, typer.Option("--prompt", help="新会话的第一句话")] = None,
     cwd: Annotated[Path | None, typer.Option("--cwd", help="已登记项目内的工作目录，默认当前目录")] = None,
     where: Annotated[_LaunchWhere, typer.Option("--where", help="开窗方式")] = _LaunchWhere("auto"),
     account_dir: Annotated[str, typer.Option("--account-dir", help="目标宿主的账号配置目录")] = "",
     model: Annotated[str, typer.Option("--model", help="模型名或别名")] = "",
     task_id: Annotated[str, typer.Option("--task-id", help="关联任务 ID")] = "",
     focus: Annotated[bool, typer.Option("--focus/--no-focus", help="是否请求将新窗口切到前台")] = True,
+    manual: Annotated[str | None, typer.Option("--manual", help="在本终端执行已登记的拉起编号")] = None,
 ) -> None:
     """在本机拉起一个新的 Codex 或 Claude Code 交互会话。"""
+    if manual is not None:
+        if (host or prompt is not None or cwd or where.value != "auto" or account_dir or model or task_id or not focus):
+            _fail("--manual 只接受已有的拉起编号，请勿同时指定新请求参数。")
+        _manual(manual)
+    if host is None or prompt is None:
+        _fail("新请求必须给出宿主和 --prompt。已有拉起编号请用 --manual。")
     try:
         directory = cwd.expanduser().absolute() if cwd is not None else Path.cwd()
         account = str(Path(account_dir).expanduser().absolute()) if account_dir else ""

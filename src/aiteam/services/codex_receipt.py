@@ -14,6 +14,7 @@ the aiteam package being importable.
 from __future__ import annotations
 
 import json
+import math
 import re
 from pathlib import Path
 
@@ -22,6 +23,27 @@ _MAX_ENTRIES = 256
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 _HOOKS = (".py", ".sh")
 _ROLES = (".toml",)
+MCP_FIELDS = frozenset({"url", "http_headers_helper", "startup_timeout_sec"})
+
+
+def _mcp_value(key: str, value: object) -> bool:
+    if key == "startup_timeout_sec":
+        return (type(value) is int and value >= 0) or (
+            type(value) is float and math.isfinite(value) and value >= 0
+        )
+    return isinstance(value, str) and bool(value) and "\0" not in value
+
+
+def _mcp_records(before: object, installed: object) -> bool:
+    if not (isinstance(before, dict) and isinstance(installed, dict)
+            and before.keys() <= MCP_FIELDS and installed.keys() <= MCP_FIELDS):
+        return False
+    return all(_mcp_value(key, value) for key, value in installed.items()) and all(
+        isinstance(prior, dict) and set(prior) == {"present", "value"}
+        and type(prior["present"]) is bool
+        and (_mcp_value(key, prior["value"]) if prior["present"] else prior["value"] is None)
+        for key, prior in before.items()
+    )
 
 
 def _file_name(name: object, suffixes: tuple[str, ...]) -> bool:
@@ -57,7 +79,14 @@ def problem(value: object) -> str:
     roles, retired_roles = value.get("agents", {}), value.get("retired_agents", {})
     if not (_digests(roles, _ROLES) and _digests(retired_roles, _ROLES)) or set(roles) & set(retired_roles):
         return "角色记录结构无效"
-    if not all(isinstance(value.get(key, {}), dict) for key in ("mcp_before", "mcp_installed")):
+    provider = value.get("provider", "source")
+    if provider not in ("source", "package"):
+        return "安装来源无效"
+    if provider == "package":
+        root = value.get("program_root")
+        if not isinstance(root, str) or "\0" in root or not Path(root).is_absolute() or "repo_root" in value:
+            return "桌面程序位置无效"
+    if not _mcp_records(value.get("mcp_before", {}), value.get("mcp_installed", {})):
         return "MCP 记录结构无效"
     helper = value.get("helper_sha256")
     return "" if helper is None or (isinstance(helper, str) and _SHA256.fullmatch(helper)) else "helper 摘要无效"

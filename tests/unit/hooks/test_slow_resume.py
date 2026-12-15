@@ -207,6 +207,8 @@ def _identity(uid: int, started: str = "Thu Oct 16 09:00:00 2026", command: str 
 
 @pytest.mark.parametrize("listeners,identities,expected", [
     pytest.param([4242, 4242], [_identity(os.getuid()), _identity(os.getuid())], True, id="stable-api"),
+    pytest.param([4242, 4242], [_identity(os.getuid(), command="python -m aiteam up")] * 2,
+                 True, id="public-up-entry"),
     pytest.param([4242, 5151], [_identity(os.getuid()), _identity(os.getuid())], False,
                  id="listener-changed-between-reads"),
     pytest.param([4242, 4242], [_identity(os.getuid()), _identity(os.getuid(), "Thu Oct 16 09:05:00 2026")],

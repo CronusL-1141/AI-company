@@ -222,7 +222,7 @@ async def test_release_detector_uses_install_kind_and_keeps_data_when_offline(re
     assert hit.variant == "cc_plugin" and hit.key == "release_available:cc:99.1.0"
     assert hit.params["url"].endswith("/v99.1.0") and hit.params["ver"] == "v99.1.0"
     [codex] = await ReleaseDetector().detect(_ctx(repo, host="codex"))
-    assert codex.variant == "codex" and codex.key.startswith("release_available:codex:")
+    assert codex.variant == "codex_unknown" and codex.key.startswith("release_available:codex:")
 
     await ledger.apply_runs(repo, [ledger.DetectorRun(ReleaseDetector(), ReleaseDetector().scope(_ctx(repo)),
                                                       [hit])], utc_now())

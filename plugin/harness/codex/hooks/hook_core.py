@@ -347,7 +347,17 @@ def cc_global_config() -> Path:
     not inside it. Always this process's own: the API binds the folder only, and
     reads no global config.
     """
-    configured = _env_path("CLAUDE_CONFIG_DIR")
+    return _cc_global_config(_env_path("CLAUDE_CONFIG_DIR"))
+
+
+def cc_global_config_for(folder: Path) -> Path:
+    """Global config for a selected logical folder, before its aliases are resolved."""
+    if folder == _expand(CC_DEFAULT_CONFIG_DIR) and folder != _env_path("CLAUDE_CONFIG_DIR"):
+        return _cc_global_config(None)
+    return _cc_global_config(folder)
+
+
+def _cc_global_config(configured: Path | None) -> Path:
     if configured is None:
         return _expand(CC_DEFAULT_GLOBAL_CONFIG)
     return configured / os.path.basename(CC_DEFAULT_GLOBAL_CONFIG)
@@ -377,12 +387,13 @@ def cc_main_chain_command_dir() -> str:
 
 # Who installed this config folder's main chain (docs/config-dir-compat-design.md
 # §4.3): a record next to the copies, so it moves with them. Written by the
-# installers through hook_versions (install.py: "source", auto_install.py: "plugin",
-# with ``previous``, the version a rollback returns to); read by the orphan check,
+# installers through hook_versions ("source", "plugin", or "package", with
+# ``previous``, the version a rollback returns to); read by the orphan check,
 # the install detection, the copy check and the left-over chain removal. Missing
 # means unknown, never "plugin". This section only reads it.
 CHAIN_OWNER_FILE = ".chain-owner.json"
-CHAIN_OWNERS = ("source", "plugin")
+_LEGACY_CHAIN_OWNERS = ("source", "plugin")
+CHAIN_OWNERS = (*_LEGACY_CHAIN_OWNERS, "package")
 
 
 def _json_object(path: Path) -> dict | None:
@@ -419,7 +430,7 @@ def main_chain_owner(data_dir: Path | None = None) -> dict:
     if (data_dir / "install_path.txt").exists():
         return {"installed_by": "source"}
     legacy = _json_object(data_dir / "main-chain.json") or {}
-    return legacy if legacy.get("installed_by") in CHAIN_OWNERS else {}
+    return legacy if legacy.get("installed_by") in _LEGACY_CHAIN_OWNERS else {}
 
 
 # Marketplace plugin keys of AI Team OS in Claude Code's plugin registry.

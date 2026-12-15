@@ -62,7 +62,7 @@ class CodexInstallation:
 
 @dataclass(frozen=True)
 class LegacyEntry:
-    """An enabled launcher that can still start a pre-lock service."""
+    """A verified startup entry. Only pre-lock installations need an update command."""
 
     location: Path
     code_root: Path
@@ -150,6 +150,165 @@ class SurrogateTolerantBody(BaseModel):
         return replace_lone_surrogates(data) if has_lone_surrogate(data) else data
 
 
+AdapterHost = Literal["cc", "codex"]
+AdapterAction = Literal["status", "connect", "disconnect", "repair", "forget", "detach"]
+AdapterPhase = Literal["preview", "prepare", "commit", "undo", "finish"]
+
+
+class AdapterRequest(BaseModel):
+    """One explicit action from this machine's settings page."""
+
+    model_config = ConfigDict(extra="forbid")
+    host: AdapterHost
+    root: Path
+    action: AdapterAction
+    dry_run: bool = False
+
+    @field_validator("root")
+    @classmethod
+    def selected_folder(cls, value: Path) -> Path:
+        if not value.is_absolute() or "\x00" in str(value):
+            raise ValueError("请选择配置根目录的绝对路径")
+        return value
+
+
+class AdapterTarget(BaseModel):
+    """One physical host configuration, one selected source, and the program recording the change."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    host: AdapterHost
+    root: Path
+    program_root: Path
+    version_dir: Path
+    api_url: str
+    root_id: tuple[int, int] | None = None
+    global_config: Path | None = None
+    source_root: Path | None = None
+    source_python: Path | None = None
+    hooks_only: bool = False
+
+    @field_validator("root", "program_root", "version_dir", "global_config", "source_root", "source_python")
+    @classmethod
+    def absolute_paths(cls, value: Path | None) -> Path | None:
+        if value is not None and not value.is_absolute():
+            raise ValueError("接入和程序路径必须是绝对路径")
+        return value
+
+    @model_validator(mode="after")
+    def paired_source(self) -> AdapterTarget:
+        if bool(self.source_root) != bool(self.source_python):
+            raise ValueError("切回源码时需核验源码目录和系统 Python")
+        if self.host == "cc" and self.global_config is None:
+            raise ValueError("Claude Code 需要已解析的用户 MCP 配置路径")
+        if self.host == "codex" and self.global_config is not None:
+            raise ValueError("Codex 不使用 Claude Code 的配置路径")
+        return self
+
+    @property
+    def materials(self) -> Path:
+        return self.source_root or self.version_dir / "materials"
+
+    @property
+    def provider(self) -> Literal["source", "package"]:
+        return "source" if self.source_root else "package"
+
+
+class AdapterResult(BaseModel):
+    """User-visible outcome only. No previous configuration contents or private file values."""
+
+    model_config = ConfigDict(extra="forbid")
+    host: AdapterHost
+    root: Path
+    ok: bool
+    reason: str = ""
+    message: str = ""
+    provider: Literal["source", "package", "plugin", "other", "none", "unknown"] = "unknown"
+    transport: Literal["stdio", "http", "none", "unknown"] = "unknown"
+    hook_version: str = ""
+    skipped: bool = False
+    changed: bool = False
+    needs_reload: bool = False
+    changes: list[str] = Field(default_factory=list)
+    kept: list[str] = Field(default_factory=list)
+
+
+class AdapterOperation(BaseModel):
+    """Durable recovery intent for a user-initiated multi-folder change."""
+
+    model_config = ConfigDict(extra="forbid")
+    operation: str = Field(min_length=1)
+    action: AdapterAction
+    targets: list[AdapterTarget]
+    skipped: list[AdapterResult] = Field(default_factory=list)
+    touched: int = Field(ge=0, default=0)
+    committed: bool = False
+
+    @model_validator(mode="after")
+    def valid_progress(self) -> AdapterOperation:
+        if self.touched > len(self.targets) or self.committed and self.touched != len(self.targets):
+            raise ValueError("接入记录的执行进度与配置目录数不符")
+        return self
+
+
+class DesktopLogin(BaseModel):
+    """The user's login preference is separate from service readiness and a temporary pause."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    database: Path
+    url: str
+    enabled: bool
+    reason: str = ""
+    message: str = ""
+
+
+class DesktopLoginRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    enabled: bool
+
+
+class DesktopSelection(BaseModel):
+    """Program files and host adapter target in an explicit operation."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    build_id: str = Field(min_length=1)
+    source_root: Path | None = None
+    source_python: Path | None = None
+
+    @model_validator(mode="after")
+    def absolute_source(self) -> DesktopSelection:
+        if self.source_root is None and self.source_python is None:
+            return self
+        if not (self.source_root and self.source_python and self.source_root.is_absolute()
+                and self.source_python.is_absolute()):
+            raise ValueError("源码目录与解释器必须同时提供绝对路径")
+        return self
+
+
+class DesktopRollback(BaseModel):
+    """Program rollback is allowed only against the database layout that worked before the change."""
+
+    model_config = ConfigDict(extra="forbid")
+    program: DesktopSelection
+    database: Path
+    schema_digest: str
+    provider: RuntimeProvider | None = None
+    profiles: list[AdapterTarget] = Field(default_factory=list)
+
+
+class DesktopOperation(BaseModel):
+    """A recoverable explicit change. Host configuration originals stay in their individual receipts."""
+
+    model_config = ConfigDict(extra="forbid")
+    action: Literal["update", "switch", "rollback", "repair", "uninstall"]
+    previous: DesktopRollback
+    desired: DesktopSelection
+    service: RuntimeStatus
+    target: RuntimeProvider | None = None
+    connections: AdapterOperation
+    step: Literal["prepare", "stopping", "select", "publish", "finish", "resume"] = "prepare"
+    pending_commands: list[str] = Field(default_factory=list)
+
+
 class ReleaseUpdateStatus(BaseModel):
     """Public release metadata; current_version is the running API version."""
 
@@ -157,6 +316,7 @@ class ReleaseUpdateStatus(BaseModel):
     latest_version: str | None = None
     status: Literal["update_available", "up_to_date", "ahead", "unknown"] = "unknown"
     release_url: str | None = None
+    desktop_downloads: dict[str, str] = Field(default_factory=dict)
     checked_at: float | None = None
     stale: bool = False
     notice: str | None = None
@@ -2614,6 +2774,7 @@ class DashboardTeamSummary(LiveAgentTeam):
     hook_agent_count: int
     active_task_count: int
     completed_task_count: int
+    total_task_count: int
 
 
 # ============================================================

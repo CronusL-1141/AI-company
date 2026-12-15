@@ -12,6 +12,7 @@ import aiteam
 from aiteam.api.contract import CONTRACT_WINDOW, declared_answer
 from aiteam.api.language import resolve_language
 from aiteam.api.release_updates import notice_language, release_checker
+from aiteam.api.service_identity import BUILD_ID, service_database
 from aiteam.paths import own_cc_config_dir, resolve_data_dir
 from aiteam.services.notices import install_kind
 from aiteam.storage.schema_generation import SCHEMA_GENERATION
@@ -20,8 +21,6 @@ from aiteam.types import HealthAnswer, ReleaseUpdateStatus, RouteSurface
 router = APIRouter(tags=["health"])
 # Sync face of these routes (aiteam.sync.surface): This process's own health and installation.
 ROUTE_SURFACE = RouteSurface.local()
-
-_BUILD = os.environ.get("AITEAM_BUILD_ID") or aiteam.__version__
 
 
 @router.get("/api/health", **declared_answer(HealthAnswer))
@@ -51,9 +50,9 @@ async def health_check(request: Request, task_count: bool = False) -> dict:
     provider = getattr(request.app.state, "runtime_provider", None)
     body: dict = {
         "status": "ok", "version": aiteam.__version__,
-        "pid": os.getpid(), "db_path": str(getattr(request.app.state, "service_database", None) or ""),
+        "pid": os.getpid(), "db_path": service_database(request),
         "manager": getattr(request.app.state, "runtime_manager", "external"),
-        "provider": provider.model_dump(exclude={"launcher"}) if provider else None, "build_id": _BUILD,
+        "provider": provider.model_dump(exclude={"launcher"}) if provider else None, "build_id": BUILD_ID,
         "dashboard": bool(getattr(request.app.state, "dashboard_dist", "")),
         "data_dir": str(resolution.path), "data_dir_mode": resolution.mode,
         "cc_config_dir": str(own_cc_config_dir()), "schema_generation": SCHEMA_GENERATION,

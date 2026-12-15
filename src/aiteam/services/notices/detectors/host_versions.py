@@ -12,16 +12,18 @@ import asyncio
 import json
 import os
 import re
-import shlex
 from functools import lru_cache
 from pathlib import Path
 
 from aiteam import paths
 from aiteam.api import contract
+from aiteam.database_path import same_database
+from aiteam.desktop import install as desktop_install
+from aiteam.desktop import layout
 from aiteam.hooks import hook_core, hook_versions
 from aiteam.runtime import legacy_entries, registry
 from aiteam.runtime.import_roots import module_literals
-from aiteam.services.notices import install_scope
+from aiteam.services.notices import install_kind, install_scope
 from aiteam.services.notices.detectors import (
     DetectContext,
     Finding,
@@ -101,7 +103,7 @@ def _document(path: Path) -> dict:
     return value
 
 
-def _cc_bootstrap_registered(settings: dict, *paths_to_entry: str) -> bool:
+def _cc_bootstrap_registered(settings: dict, *paths_to_entry: str, launcher: Path | None = None) -> bool:
     hooks = settings.get("hooks", {})
     if not isinstance(hooks, dict):
         raise NoDataError
@@ -118,11 +120,15 @@ def _cc_bootstrap_registered(settings: dict, *paths_to_entry: str) -> bool:
             if handler.get("type") != "command" or not isinstance(command, str):
                 continue
             try:
-                args = shlex.split(command)
+                args = hook_versions.command_args(command)
             except ValueError:
                 continue
-            if (len(args) == 2 and _PYTHON.fullmatch(Path(args[0].replace("\\", "/")).name)
-                    and args[1].replace("\\", "/") in paths_to_entry):
+            if args[-1].replace("\\", "/") not in paths_to_entry:
+                continue
+            if launcher is not None:
+                if len(args) == 4 and Path(args[0]) == launcher and args[1:3] == ["hook", "cc"]:
+                    return True
+            elif len(args) == 2 and _PYTHON.fullmatch(Path(args[0]).name):
                 return True
     return False
 
@@ -143,14 +149,38 @@ def _chain_generation(home: Path, entry: Path, flat_hashes: dict | None = None) 
         return _generation(chain / _CORE, digest=core_hash)
     if not hook_versions.stub_at(home, entry):
         return None
-    manifest = hook_versions.read_manifest(home, chain, name)
+    generation = _manifest_generation(home, entry, name)
+    return generation if hook_versions.read_current(home, chain) == (name, None) else None
+
+
+def _manifest_generation(home: Path, entry: Path, release: str) -> int | None:
+    chain = entry.parent
+    manifest = hook_versions.read_manifest(home, chain, release)
     if manifest is None or entry.name not in manifest.entries or not (digest := manifest.files.get(_CORE)):
         return None
-    version = chain / hook_versions.VERSIONS / name
+    version = chain / hook_versions.VERSIONS / release
     if not _matches(version / entry.name, manifest.files[entry.name]):
         return None
-    generation = _generation(version / _CORE, digest=digest)
-    return generation if hook_versions.read_current(home, chain) == (name, None) else None
+    return _generation(version / _CORE, digest=digest)
+
+
+def _desktop_hook_generation(program: Path, host: str, home: Path, entry: Path) -> int | None:
+    """The fixed desktop launcher selects its build's release before entering the hook."""
+    launcher = layout.executable(program, "aiteam-host")
+    try:
+        build = layout.launcher_version(launcher, "aiteam-host")
+        if not build:
+            return None
+        releases = _document(build / "build.json").get("hook_releases")
+        release = releases.get(host) if isinstance(releases, dict) else None
+        if not isinstance(release, str) or not hook_versions.valid_name(release):
+            return None
+        if not hook_versions.stub_at(home, entry):
+            return None
+        generation = _manifest_generation(home, entry, release)
+        return generation if layout.launcher_version(launcher, "aiteam-host") == build else None
+    except (NoDataError, layout.PackageError):
+        return None
 
 
 def _cc_hook_clients(config: Path, settings: dict) -> list[tuple[int | None, str]]:
@@ -158,8 +188,16 @@ def _cc_hook_clients(config: Path, settings: dict) -> list[tuple[int | None, str
         return []
     installed = hook_core.enabled_plugin_installs(config)
     entry = paths.cc_main_chain_dir() / _CC_BOOTSTRAP
-    if _cc_bootstrap_registered(settings, entry.as_posix(), f"{hook_core.cc_main_chain_command_dir()}/{entry.name}"):
-        owner = paths.main_chain_owner().get("installed_by")
+    entry_spellings = (entry.as_posix(), f"{hook_core.cc_main_chain_command_dir()}/{entry.name}")
+    owner = paths.main_chain_owner().get("installed_by")
+    if owner == "package":
+        kind = install_kind.detect_sync("cc")
+        if kind.kind == "cc-package":
+            program = Path(kind.baseline)
+            launcher = layout.executable(program, "aiteam-host")
+            if _cc_bootstrap_registered(settings, *entry_spellings, launcher=launcher):
+                return [(_desktop_hook_generation(program, "cc", config, entry), kind.variant)]
+    if _cc_bootstrap_registered(settings, *entry_spellings):
         if owner == "plugin" and not any(installed.values()):
             return []
         if owner in ("source", "plugin"):
@@ -206,39 +244,94 @@ def _cc_clients(db_url: str, project: str) -> tuple[list[tuple[int | None, str]]
     return [*clients, *stdio(None)], stdio(Path(project)) if project else []
 
 
-def _manual_http_helper(server: dict) -> tuple[Path, str] | None:
-    """Recognize the documented direct, read-only source helper and its endpoint."""
+def _http_helper(server: dict) -> tuple[list[str], str] | None:
     command, url = server.get("http_headers_helper"), server.get("url")
     if not isinstance(command, str) or not isinstance(url, str) or not url.rstrip("/").endswith("/mcp"):
         return None
     try:
-        argv = shlex.split(command)
+        argv = hook_versions.command_args(command)
         endpoint = url.rstrip("/").removesuffix("/mcp")
-        if len(argv) != 4 or argv[2] != "--api-url":
-            return None
-        python, helper = map(Path, argv[:2])
-        if (not _PYTHON.fullmatch(python.name) or (not python.is_absolute() and argv[0] != python.name)
-                or not helper.is_absolute() or helper.parts[-4:] != _HTTP_HELPER
+        if (len(argv) != 4 or argv[2] != "--api-url"
                 or registry.local_address(endpoint) != registry.local_address(argv[3])):
             return None
     except (ValueError, registry.RuntimeConflict):
+        return None
+    return argv, endpoint
+
+
+def _manual_http_helper(server: dict) -> tuple[Path, str] | None:
+    """Recognize the documented direct, read-only source helper and its endpoint."""
+    if (selected := _http_helper(server)) is None:
+        return None
+    argv, endpoint = selected
+    python, helper = map(Path, argv[:2])
+    if (not _PYTHON.fullmatch(python.name) or (not python.is_absolute() and argv[0] != python.name)
+            or not helper.is_absolute() or helper.parts[-4:] != _HTTP_HELPER):
         return None
     if not legacy_entries.source_version(helper.parents[3]):
         return None
     return helper, endpoint
 
 
-def _codex_mcp_clients(install: CodexInstallation, db_url: str, receipt: dict,
-                       config: dict) -> list[tuple[int | None, str]]:
+def _desktop_http_helper(server: dict, receipt: dict) -> tuple[Path, str] | None:
+    """The package's receipt must still match the configured fixed command and address."""
+    if (receipt.get("provider") != "package" or server.get("enabled") is False
+            or "http_headers_helper_env_vars" in server):
+        return None
+    recorded = receipt.get("mcp_installed", {})
+    if any(server.get(key) != recorded.get(key) for key in ("url", "http_headers_helper")):
+        return None
+    if (selected := _http_helper(server)) is None:
+        return None
+    argv, endpoint = selected
+    launcher = layout.executable(Path(receipt["program_root"]), "aiteam-host")
+    return (launcher, endpoint) if Path(argv[0]) == launcher and argv[1] == "http-headers" else None
+
+
+def _codex_mcp_server(config: dict) -> dict:
     servers = config.get("mcp_servers", {})
     server = servers.get("ai-team-os", {}) if isinstance(servers, dict) else {}
-    if not isinstance(server, dict) or not server or server.get("enabled") is False:
+    return server if isinstance(server, dict) else {}
+
+
+def _desktop_mcp_clients(selected: tuple[Path, str], install: CodexInstallation, db_url: str,
+                         receipt: dict) -> list[tuple[int | None, str]]:
+    variant = "codex_package"
+    if install.mirrored:
+        try:
+            source = _codex_mcp_server(codex_trust.read_config(install.source))
+            if _desktop_http_helper(source, receipt) != selected:
+                return [(None, variant)]
+        except NoDataError:
+            return [(None, variant)]
+    launcher, endpoint = selected
+    database, listening = _service_target(db_url)
+    if database is None or listening is None:
+        return [(None, variant)]
+    if registry.local_address(listening) != registry.local_address(endpoint):
+        return []
+    try:
+        if not same_database(database, desktop_install.database_path(launcher.parent)):
+            return []
+    except layout.PackageError:
+        return [(None, variant)]
+    code = layout.launcher_code_root(launcher, "aiteam-host")
+    generation = _generation(code / "aiteam" / "hooks" / _CORE) if code is not None else None
+    return [(generation, variant)]
+
+
+def _codex_mcp_clients(install: CodexInstallation, db_url: str, receipt: dict,
+                       config: dict) -> list[tuple[int | None, str]]:
+    server = _codex_mcp_server(config)
+    if not server or server.get("enabled") is False:
         return []
     contract_headers = {paths.CONTRACT_HEADER.lower(), paths.CONTRACT_NEEDS_HEADER.lower()}
     for field in ("http_headers", "env_http_headers"):
         headers = server.get(field, {})
         if not isinstance(headers, dict) or any(name.lower() in contract_headers for name in headers):
             return [(None, "codex")]
+    if desktop := _desktop_http_helper(server, receipt):
+        return _desktop_mcp_clients(desktop, install, db_url, receipt)
     registration = legacy_entries.codex_mcp_registration(install, receipt)
     if registration is None:
         if install.mirrored:
@@ -272,16 +365,23 @@ def _codex_hook_clients(install: CodexInstallation, receipt: dict, config: dict)
         return [(None, "codex")] if receipt else []
     observer = install.source / "hooks" / copies.OBSERVER_DIRNAME
     clients = []
-    for entry in sorted(trusted):
+    package = receipt.get("provider") == "package"
+    variant = "codex_package" if package else "codex"
+    for hook in sorted(trusted, key=lambda hook: hook.path):
+        entry, program = hook
         if entry.name != _CODEX_BOOTSTRAP:
             continue
         generation = None
         try:
             if entry.name in receipt.get("files", ()) and entry.parent.samefile(observer):
-                generation = _chain_generation(install.source, observer / entry.name, receipt["sha256"])
+                selected = observer / entry.name
+                if program is not None and package and program == Path(receipt["program_root"]):
+                    generation = _desktop_hook_generation(program, "codex", install.source, selected)
+                elif not package and program is None:
+                    generation = _chain_generation(install.source, selected, receipt["sha256"])
         except OSError:
             pass  # A missing registration cannot prove that a previous mismatch was repaired.
-        clients.append((generation, "codex"))
+        clients.append((generation, variant))
     return clients
 
 
@@ -294,7 +394,8 @@ def _codex_clients(db_url: str, install: CodexInstallation) -> list[tuple[int | 
     clients = _codex_hook_clients(install, receipt, config)
     clients.extend(_codex_mcp_clients(install, db_url, receipt, config))
     if install.mirrored:
-        return [(generation, "codex_mirror") for generation, _ in clients]
+        return [(generation, "codex_package_mirror" if variant == "codex_package" else "codex_mirror")
+                for generation, variant in clients]
     return clients
 
 

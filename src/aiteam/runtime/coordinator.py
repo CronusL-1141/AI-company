@@ -9,7 +9,7 @@ from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from typing import Literal
 
-from aiteam.runtime import registry, startup, upgrade
+from aiteam.runtime import provider, registry, startup, upgrade
 from aiteam.runtime.inspection import (
     destination,
     failure,
@@ -162,7 +162,7 @@ def _connect(db: Path, url: str, capability: RuntimeCapability, deadline: float,
 def ensure(*, url: str = "", capability: RuntimeCapability = "api", timeout: float = 30,
            auto_upgrade: bool = True, default_port: int | None = None, source_root: str = "",
            db_path: Path | None = None, migration_pid: int | None = None,
-           wrap_command: startup.CommandWrapper | None = None) -> RuntimeStatus:
+           wrap_command: startup.CommandWrapper | None = None, desktop_client: bool = False) -> RuntimeStatus:
     """Connect, or start the registered installation once. A manual URL is connect-only."""
     deadline = time.monotonic() + timeout
     try:
@@ -174,6 +174,15 @@ def ensure(*, url: str = "", capability: RuntimeCapability = "api", timeout: flo
             return current
         _validate(url, migration_pid)
         db_path = registry.selected_db(db_path)
+        if desktop_client or provider.current().kind == "desktop":
+            if limit := provider.desktop_limit(db_path):
+                status = inspect(url=url, capability=capability, timeout=timeout, db_path=db_path,
+                                 default_port=default_port)
+                if status.ok and status.state == "running":
+                    return status.model_copy(update={"reason": limit.reason, "message": str(limit)})
+                if not status.ok:
+                    return status.model_copy(update={"message": f"{status.message}\n{limit}"})
+                return failure(limit.reason, str(limit), status)
         result = _connect(
             db_path, url, capability, deadline, timeout=timeout, default_port=default_port,
             auto_upgrade=auto_upgrade and migration_pid is None, migration_pid=migration_pid,
@@ -202,6 +211,17 @@ def apply(action: Literal["start", "stop", "restart"], *, url: str = "", force: 
             raise RuntimeConflict("unsupported_action", "不支持此服务操作。")
         _validate(url, migration_pid)
         db = registry.selected_db(db_path)
+        saved = registry.load(db)
+        if migration_pid is None and pause_on_stop and saved and saved.manager == "resident":
+            # The manager must be stopped or resumed outside the launcher mutex.
+            from aiteam.desktop.resident import control_service
+
+            return control_service(db, action, source_root=source_root, url=url, deadline=deadline,
+                                   dry_run=dry_run, force=force, expected_pid=expected_pid,
+                                   expected_created_at=expected_created_at)
+        if action != "stop" and migration_pid is None and provider.current().kind == "desktop":
+            if limit := provider.desktop_limit(db):
+                raise limit
         if action == "start" and not dry_run:
             # A competing launcher may still be publishing. Use the caller's
             # full budget and wait outside the lock just as an on-demand client does.

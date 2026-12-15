@@ -7,12 +7,13 @@ add logic here; a second resolver is how two processes end up reading two
 databases (docs/config-dir-compat-design.md §2, §5.1).
 
 Run time only resolves. Creating the data directory is reserved to these
-entries (§5.2); the first three go through ``create_data_dir_if_absent``, which
+entries (§5.2); the installers go through ``create_data_dir_if_absent``, which
 resolves first and creates only when nothing exists anywhere
 (tests/unit/test_paths_resolver.py pins the list of callers):
 
 * ``install.py`` (step 5) and ``scripts/codex_adapter.py install``;
 * ``plugin/hooks/auto_install.py`` on its first run;
+* the desktop installer's explicit "Install and open" action;
 * an explicit ``AITEAM_DATA_DIR`` or ``AITEAM_DB_PATH`` (tests and tools).
 
 The API serves sessions of every Claude Code config folder: per request it binds
@@ -55,6 +56,7 @@ from aiteam.hooks.hook_core import (
     bind_cc_config_dir,
     cc_config_dir,
     cc_global_config,
+    cc_global_config_for,
     cc_main_chain_dir,
     chain_owner,
     codex_home,
@@ -105,6 +107,7 @@ __all__ = [
     "bind_cc_config_dir",
     "cc_config_dir",
     "cc_global_config",
+    "cc_global_config_for",
     "cc_main_chain_dir",
     "chain_owner",
     "codex_home",

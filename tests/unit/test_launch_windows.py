@@ -13,6 +13,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from aiteam import paths
 from aiteam.api.session_launch import windows
 from aiteam.types import SessionLaunch
 
@@ -556,7 +557,7 @@ async def test_macos_without_graphics_returns_a_manual_command(tmp_path, monkeyp
     assert result.detail["fallback_reason"] == "orca_not_running"
     assert result.detail["terminal_reason"] == "terminal_unavailable"
     assert shlex.split(result.detail["command"]) == ["sh", str(folder / "terminal.command")]
-    assert homes == [Path(windows.paths.CODEX_DEFAULT_HOME).expanduser()]
+    assert homes == [Path(paths.CODEX_DEFAULT_HOME).expanduser()]
     assert [argv for argv, _ in trace_rows(trace)] == [["status", "--json"]]
     assert await windows.availability() == {
         "orca": "orca_not_running", "terminal": "terminal_unavailable", "manual": None,

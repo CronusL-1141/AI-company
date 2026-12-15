@@ -1,0 +1,71 @@
+:root {
+  color-scheme: light dark;
+  font: 16px/1.6 system-ui, sans-serif;
+}
+
+body {
+  display: grid;
+  min-height: 100dvh;
+  margin: 0;
+  place-items: center;
+}
+
+main {
+  box-sizing: border-box;
+  width: min(100%, 36rem);
+  padding: 2rem;
+}
+
+h1 {
+  margin: 0 0 .75rem;
+  font-size: 1.6rem;
+}
+
+p {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+a {
+  display: inline-block;
+  margin: .2rem .2rem .2rem 0;
+  padding: .3rem .8rem;
+  border: 1px solid currentColor;
+  border-radius: .4rem;
+  color: LinkText;
+  text-decoration: none;
+}
+
+a[href="install"], a[href^="install/"], a[href="resume"], #startup-continue {
+  color: HighlightText;
+  background-color: Highlight;
+  border-color: Highlight;
+}
+
+#startup-data-choice {
+  display: grid;
+  gap: .75rem;
+  margin: 1rem 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+#startup-data-choice li {
+  padding: .75rem 1rem;
+  border: 1px solid color-mix(in srgb, currentColor 26%, transparent);
+  border-radius: .4rem;
+}
+
+.candidate-path {
+  margin: 0;
+  font-weight: 600;
+}
+
+.candidate-details {
+  margin: .2rem 0 .5rem;
+  font-size: .9rem;
+}
+
+[hidden], #startup-data-choice[hidden] {
+  display: none;
+}

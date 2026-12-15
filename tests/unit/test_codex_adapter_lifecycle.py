@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import runpy
+import shutil
 import sys
 from pathlib import Path
 
@@ -115,6 +117,25 @@ def test_update_keeps_existing_observer_slot_and_does_not_reorder_foreign_group(
     assert pre[0]["matcher"] == "Bash"
     assert "ai-team-os-observer" in json.dumps(pre[1])
     assert len(pre) == 2
+
+
+def test_source_registration_with_custom_interpreter_survives_update_and_passes_strict_check(tmp_path):
+    module = _module()
+    codex_home = tmp_path / "codex"
+    codex_home.mkdir()
+    interpreter = tmp_path / "project runtime"
+    shutil.copy2(sys.executable, interpreter)
+    manifest = codex_home / "hooks.json"
+    manifest.write_text(json.dumps(_foreign_hooks()), encoding="utf-8")
+
+    assert module.install(ROOT, codex_home, interpreter, dry_run=False, hooks_only=True) == 0
+    installed = manifest.read_bytes()
+    assert module.install(ROOT, codex_home, interpreter, dry_run=False, hooks_only=True) == 0
+    assert manifest.read_bytes() == installed
+    checker = runpy.run_path(str(ROOT / "scripts/check_codex_installed_hooks.py"))
+    assert checker["main"](["--codex-home", str(codex_home), "--strict"]) == 0
+    assert module.uninstall(ROOT, codex_home, interpreter, dry_run=False) == 0
+    assert json.loads(manifest.read_bytes()) == _foreign_hooks()
 
 
 def test_mixed_group_custom_arguments_and_foreign_indices_are_unchanged(tmp_path):

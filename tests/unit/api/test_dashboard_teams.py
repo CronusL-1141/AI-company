@@ -80,6 +80,7 @@ async def test_dashboard_summary_preserves_status_counts_and_team_visibility(cli
     old_status = await _get_data(http, f"/{completed_with_project.id}/status")
     assert len(old_status["active_tasks"]) == 2
     assert old_status["completed_tasks"] == 1
+    assert old_status["total_tasks"] == 5
     assert len(old_status["agents"]) == 2
 
     rows = await _get_data(http, "/dashboard/summary")
@@ -94,6 +95,7 @@ async def test_dashboard_summary_preserves_status_counts_and_team_visibility(cli
         "id": completed_with_project.id, "name": "completed-with-project",
         "status": "completed", "project_id": project.id, "origin_node": "node-a",
         "agent_count": 2, "hook_agent_count": 1, "active_task_count": 2, "completed_task_count": 1,
+        "total_task_count": old_status["total_tasks"],
         "agents": completed["agents"],
     }
     assert [a["name"] for a in completed["agents"]] == ["hook-member"]
@@ -103,7 +105,7 @@ async def test_dashboard_summary_preserves_status_counts_and_team_visibility(cli
     assert [a["name"] for a in active["agents"]] == ["hook-member"]
     assert archived["agents"] == []
     assert (archived["agent_count"], archived["hook_agent_count"]) == (1, 1)
-    assert (archived["active_task_count"], archived["completed_task_count"]) == (0, 0)
+    assert (archived["active_task_count"], archived["completed_task_count"], archived["total_task_count"]) == (0, 0, 0)
 
     assert await _get_data(http, "/dashboard/summary", params={"origin": "node-a"}) == [completed]
     assert await _get_data(http, "/dashboard/summary", params={"origin": ""}) == [active]

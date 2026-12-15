@@ -2,7 +2,9 @@
 
 本文件供 Claude Code (CC) 辅助安装时阅读。如果你是人类用户，请查看 [README.zh-CN.md](README.zh-CN.md)。
 
-> Codex 用户请按 [README 方式 C](README.zh-CN.md#方式-ccodex-适配器生命周期) 操作。下文的步骤用于配置 Claude Code。
+桌面安装包自带 Python，请按[桌面安装指南](desktop/install.zh-CN.md)操作。
+
+Codex 适配器请按 [README 方式 C](README.zh-CN.md#方式-ccodex-适配器生命周期) 操作。下文用于配置 Claude Code 的源码或插件安装。
 
 共有**两条受支持的安装路线**：
 

@@ -203,6 +203,12 @@ def test_kind_to_colour_mapping():
 ], ids=[i for i, pair in zip(IDS, VARIANTS) if pair[0].kind in (NoticeKind.ACTION, NoticeKind.DECISION)])
 def test_action_and_decision_items_tell_the_user_what_to_do(entry, variant):
     texts = entry.variants[variant]
+    if entry.id == "host_version_mismatch" and variant in (
+        "client_cc_package", "client_codex_package", "client_codex_package_mirror",
+    ):
+        assert "在桌面应用中查看更新" in texts.user["zh"]
+        assert "Check the desktop app for updates" in texts.user["en"]
+        return
     assert "对 {assistant} 说「" in texts.user["zh"] or "运行" in texts.user["zh"]
     assert 'Tell {assistant} "' in texts.user["en"] or "Run " in texts.user["en"] \
         or "tell {assistant}" in texts.user["en"]

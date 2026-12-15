@@ -18,6 +18,7 @@ ROOT = Path(__file__).resolve().parents[2]
 # The checker, the scrub module, the API module and every file with a registered string.
 FILES = (
     "scripts/check_wake_push.py",
+    "scripts/check_session_terminal.py",
     "src/aiteam/session_env.py",
     "src/aiteam/api/app.py",
     "src/aiteam/mcp/_autostart.py",
@@ -144,6 +145,18 @@ def test_new_module_launch_without_clean_environment_fails(tmp_path, module):
     result = _check(tree)
     assert result.returncode == 1
     assert "没有带 env=scrub_session_env" in result.stdout, result.stdout
+
+
+def test_checked_restart_command_cannot_hide_its_environment_behind_an_action_map(tmp_path):
+    tree = _tree(tmp_path)
+    _append(tree / "src/aiteam/mcp/_autostart.py", """
+def start_selected(action):
+    selected = {"restart": "aiteam.runtime.restart_worker", "status": "inspect"}[action]
+    subprocess.Popen(["python", "-m", selected], env=os.environ)
+""")
+    result = _check(tree)
+    assert result.returncode == 1
+    assert "_autostart.py" in result.stdout and "没有带 env=scrub_session_env" in result.stdout
 
 
 @pytest.mark.parametrize(("file", "safe", "leak"), [

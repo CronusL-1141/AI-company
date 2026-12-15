@@ -3,7 +3,9 @@
 This file is intended to be read by Claude Code (CC) to assist with installation.
 If you are a human reading this, see the main [README.md](README.md) instead.
 
-> **Codex readers:** use [README Option C](README.md#option-c-codex-adapter-lifecycle). The steps below configure Claude Code and must not be applied to Codex.
+For a desktop installer, see the [desktop installation guide](desktop/install.md). The app includes its own Python runtime.
+
+For the Codex adapter, see [README Option C](README.md#option-c-codex-adapter-lifecycle). The steps below configure a Claude Code source or plugin installation.
 
 There are **two supported install tracks**:
 

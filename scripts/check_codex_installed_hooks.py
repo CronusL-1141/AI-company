@@ -51,6 +51,8 @@ mtime 只是线索不是判据：git checkout / worktree 新建会把源码侧 m
 验收（安装后、打 tag 前）与 /os-doctor，两处都直接跑本脚本看退出码。
 所有安装目录都不存在 → 打 [WARN] 跳过说明后退出 0（没有可比副本，不算红也不算绿）。
 清单缺失或坏 JSON → 注册列全标 `清单不可读`，不中断。
+`--strict` 用于安装验收，要求显式指定配置根并核实安装回执、Hook 链和预期注册。
+桌面安装用回执指向的程序所选构建的分发材料对账，严格模式要求注册使用固定程序入口。
 
 I28 是开发期库存对账：以当前仓库为基准，发现现存副本的字节差异、未知脚本，以及适配器
 Hook 链是否就是仓库这一版、是否完整。E13 是运行期安装诊断：以回执里的安装仓库为基准，
@@ -76,7 +78,6 @@ import argparse
 import hashlib
 import importlib.util
 import json
-import shlex
 import sys
 import unicodedata
 from dataclasses import dataclass
@@ -95,6 +96,7 @@ sys.dont_write_bytecode = True
 try:
     from aiteam import paths  # noqa: E402
     from aiteam.clock import from_timestamp  # noqa: E402  — 必须在 sys.path 就位之后
+    from aiteam.desktop import layout  # noqa: E402
     from aiteam.hooks import hook_versions  # noqa: E402
     from aiteam.services import codex_orca, codex_receipt, codex_release  # noqa: E402
 finally:
@@ -420,9 +422,8 @@ def parse_manifest(
     """从 hooks.json 里刨出"哪个已安装脚本被哪些事件调用"。
 
     清单结构：``{"hooks": {"<事件名>": [{"hooks": [{"command": "<shell 串>"}]}]}}``。
-    command 是整条命令行（解释器 + 脚本 + 参数），用 shlex 拆开后取以 .py/.sh 结尾、
-    且父目录解析后正好落在某个安装目录上的 token 当脚本路径。按绝对路径归属，所以同名
-    文件装在两个目录里各记各的注册。一个脚本注册多个事件时全部收集，按清单顺序去重。
+    解释器可由用户自选，按命令中出现的安装路径归属。同名文件装在两个目录里各记各的
+    注册。一个脚本注册多个事件时全部收集，按清单顺序去重。严格模式另核实桌面固定入口。
 
     返回 ((安装目录解析路径, 文件名) -> 事件名列表, 清单是否可读, 解析告警)。
     """
@@ -447,13 +448,13 @@ def parse_manifest(
             if not isinstance(entries, list):
                 continue
             for entry in entries:
-                command = entry.get("command") if isinstance(entry, dict) else None
+                command = codex_release.handler_command(entry) if isinstance(entry, dict) else None
                 if not isinstance(command, str):
                     continue
                 try:
-                    tokens = shlex.split(command)
+                    tokens = hook_versions.command_args(command)
                 except ValueError:
-                    notes.append(f"事件 {event} 有一条命令引号不配对，无法拆解，已跳过")
+                    notes.append(f"事件 {event} 有一条命令引号不配对或无法拆解，已跳过")
                     continue
                 for token in tokens:
                     candidate = Path(token)
@@ -656,15 +657,15 @@ def build_parser() -> argparse.ArgumentParser:
         default=ROOT,
         help="仓库根目录，默认本脚本所在仓",
     )
+    parser.add_argument(
+        "--strict", action="store_true",
+        help="安装验收：要求显式配置根、完整的 observer Hook 链及所有注册，缺失视为失败",
+    )
     return parser
 
 
-def recorded_roles(receipt: Path) -> tuple[dict[str, str], str]:
-    """(回执登记的角色 {文件名: 摘要}, 回执为什么不能用)；没有回执是 ({}, "")，不算问题。
-
-    能不能用只认 codex_receipt.parse（设计 §10.4 B）：不能用的回执等于没有回执，什么都证明不了，
-    与适配器、E13 同一结论。
-    """
+def _receipt(receipt: Path) -> tuple[dict, str]:
+    """读同一份已验证的 Codex 回执，供来源和角色对账使用。"""
     try:
         with receipt.open("rb") as handle:
             raw = handle.read(codex_receipt.MAX_BYTES + 1)
@@ -672,8 +673,7 @@ def recorded_roles(receipt: Path) -> tuple[dict[str, str], str]:
         return {}, ""
     except OSError as exc:
         return {}, f"读不出（{exc}）"
-    value, problem = codex_receipt.parse(raw)
-    return value.get("agents", {}), problem
+    return codex_receipt.parse(raw)
 
 
 def agent_rows(recorded: dict[str, str], codex_home: Path, repo_root: Path) -> list[tuple[str, str]]:
@@ -692,17 +692,79 @@ def agent_rows(recorded: dict[str, str], codex_home: Path, repo_root: Path) -> l
     return rows
 
 
+def _strict_problems(manifest: Path, observers: list[Path], chains: dict[Path, Chain],
+                     registry: dict, manifest_ok: bool, launcher: Path | None, repo_root: Path) -> list[str]:
+    if not manifest_ok or len(observers) != 1 or not chains[observers[0]].judged:
+        return ["缺少可验证的 Codex observer Hook 链或注册文件"]
+    observer = observers[0].resolve()
+    surface = _import_module(repo_root.joinpath(*SURFACE_RELPATH), "_codex_strict_surface")
+    if surface is None or not hasattr(surface, "CODEX_HOOK_SURFACE"):
+        return ["无法读取应安装的 Codex Hook 注册"]
+    expected = {(event, script): [argument] if argument else []
+                for event, _matcher, _kind, entries in surface.CODEX_HOOK_SURFACE
+                for script, argument, _timeout, _limit in entries}
+    if launcher is None:
+        if any(event not in registry.get((observer, script), []) for event, script in expected):
+            return ["缺少预期的 Codex observer Hook 注册"]
+        return []
+    try:
+        raw = json.loads(manifest.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return ["验收期间 Codex 注册文件已变化，请重新检查"]
+    registered: list[tuple[str, str]] = []
+    for event, groups in raw["hooks"].items():
+        for group in groups if isinstance(groups, list) else []:
+            for handler in group.get("hooks", []) if isinstance(group, dict) else []:
+                command = codex_release.handler_command(handler) if isinstance(handler, dict) else None
+                if not isinstance(command, str):
+                    continue
+                try:
+                    args = hook_versions.command_args(command)
+                    operand = codex_release.hook_operand(args)
+                except ValueError:
+                    continue
+                if (operand is not None and operand.is_absolute() and Path(operand).parent.resolve() == observer
+                        and Path(args[0]) == launcher and args[1:3] == ["hook", "codex"]):
+                    slot = (event, operand.name)
+                    if slot in expected and args[4:] == expected[slot]:
+                        registered.append(slot)
+    if set(expected) == set(registered) and len(expected) == len(registered):
+        return []
+    return ["缺少预期的 Codex 桌面固定入口注册，或注册重复"]
+
+
 def main(argv: list[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
-
+    parser = build_parser()
+    command = sys.argv[1:] if argv is None else argv
+    args = parser.parse_args(command)
+    if args.strict and not any(arg == "--codex-home" or arg.startswith("--codex-home=") for arg in command):
+        parser.error("--strict 需要显式 --codex-home")
     codex_home = args.codex_home.expanduser().absolute()
+    if not args.installed:
+        mirrors = codex_orca.Mirrors(hook_versions.managed_paths)
+        codex_home = mirrors.source_home(codex_home, Path(paths.CODEX_DEFAULT_HOME).expanduser().absolute())
     repo_root: Path = args.repo_root
-
+    receipt_path = codex_home.joinpath(*RECEIPT_RELPATH)
+    package_problem = ""
+    receipt, receipt_problem = _receipt(receipt_path)
+    package_launcher = None
+    if receipt.get("provider") == "package":
+        program = Path(receipt["program_root"])
+        package_launcher = layout.executable(program, "aiteam-host")
+        try:
+            version = layout.selected_version(program)
+            build = layout.read_object(version / "build.json")
+            package_repo = version / "materials"
+            if args.strict and (repo_root != ROOT and repo_root.resolve() != package_repo.resolve()
+                                or not package_launcher.is_file()
+                                or build.get("hook_releases", {}).get("codex") != receipt.get("hook_version")):
+                raise layout.PackageError("codex_build", "桌面启动器、选中构建的 Hook 或验收材料与回执不符")
+            repo_root = package_repo
+        except (layout.PackageError, AttributeError) as exc:
+            package_problem = f"无法核实 Codex 桌面构建：{exc}"
     if args.installed:
         configured = list(args.installed)
     else:
-        mirrors = codex_orca.Mirrors(hook_versions.managed_paths)
-        codex_home = mirrors.source_home(codex_home, Path(paths.CODEX_DEFAULT_HOME).expanduser().absolute())
         configured = [codex_home.joinpath(*rel) for rel in INSTALLED_RELPATHS]
     configured = dedupe_dirs(configured)
 
@@ -715,6 +777,9 @@ def main(argv: list[str] | None = None) -> int:
         print("[WARN] 本机没有 Codex 侧已安装副本，跳过字节对账（未验证安装完整性）")
         for directory in configured:
             print(f"ℹ️  {directory} 不存在")
+        if args.strict:
+            print(summarize([]))
+            return 1
         return 0
 
     labels = label_dirs(installed_dirs)
@@ -754,11 +819,9 @@ def main(argv: list[str] | None = None) -> int:
     for note in notes:
         print(f"⚠️  清单解析: {note}")
 
-    receipt = codex_home.joinpath(*RECEIPT_RELPATH)
-    recorded, receipt_problem = recorded_roles(receipt)
     if receipt_problem:
-        print(f"⚠️  安装回执{receipt_problem}；按没有回执处理（角色文件都不算适配器的）: {receipt}")
-    roles = agent_rows(recorded, codex_home, repo_root)
+        print(f"⚠️  安装回执{receipt_problem}；按没有回执处理（角色文件都不算适配器的）: {receipt_path}")
+    roles = agent_rows(receipt.get("agents", {}), codex_home, repo_root)
     if roles:
         print("角色文件（回执登记的 <codex-home>/agents/*.toml 对仓内生成物）: "
               + "，".join(f"{name} {status}" for name, status in roles))
@@ -772,7 +835,15 @@ def main(argv: list[str] | None = None) -> int:
     if stale_chains:
         print(f"❌ {stale_chains} 条 Hook 链不是仓库这一版或不完整 —— 看上面的 Hook 链一行，"
               "用 python3 scripts/codex_adapter.py update 更新，本脚本不代劳")
-    if bad or stale_chains:
+    if package_problem:
+        print(f"❌ {package_problem}")
+    strict_problems = _strict_problems(manifest, observers, chains, registry, manifest_ok, package_launcher,
+                                       repo_root) if args.strict else []
+    if args.strict and not receipt:
+        strict_problems.append("缺少可验证的 Codex 安装回执")
+    for problem in strict_problems:
+        print(f"❌ {problem}")
+    if bad or stale_chains or package_problem or strict_problems:
         return 1
     if any(chain.judged for chain in chains.values()):
         print("✅ 现存副本与仓内基准字节一致，Hook 链是仓库这一版且完整（入口注册、missing / retired 由 E13 判断）")

@@ -24,7 +24,7 @@ AI Team OS 是 **Claude Code 与 Codex 共享的工作底座**。任务、项目
 [![MCP](https://img.shields.io/badge/MCP-Protocol-orange)](https://modelcontextprotocol.io)
 [![Stars](https://img.shields.io/github/stars/CronusL-1141/AI-company?style=flat)](https://github.com/CronusL-1141/AI-company)
 
-**127** 个 MCP 工具 · **280** 个 REST 端点 · **26** 个 Dashboard 页面 · **8** 个 Agent 模板 · **42** 个生态研究工具 · **44** 项红线机检不变量
+**127** 个 MCP 工具 · **283** 个 REST 端点 · **26** 个 Dashboard 页面 · **8** 个 Agent 模板 · **42** 个生态研究工具 · **44** 项红线机检不变量
 
 ---
 
@@ -325,6 +325,8 @@ WorktreeRemove   → send_event.py                 - 隔离工作区消失
 
 ## 选择安装路径
 
+**桌面候选版**自带 Python 和 Dashboard，可与浏览器、CLI 和 MCP 共用本机服务。发行页同时列出同版验收通过的五份安装包，才能作为正式桌面版使用。请查阅[桌面安装指南](desktop/install.zh-CN.md)。
+
 使用 Claude Code 的 AI 辅助安装时，告诉 Claude Code：
 > "Read https://github.com/CronusL-1141/AI-company/blob/master/INSTALL.md and follow the instructions to install AI Team OS"
 
@@ -332,7 +334,7 @@ Claude Code 可读取安装指南并引导完成它的插件配置。Codex 用�
 
 ---
 
-> **重要提示**：请将 AI Team OS 安装到系统 Python，而不是项目虚拟环境中。
+> **从源码、插件或 Codex 适配器安装时**，请使用系统 Python。
 > 如果安装在 venv 中，AI Team OS 将只在该特定项目中可用。
 > 如果当前已激活 venv，请先执行 `deactivate`，再进行安装。
 
@@ -424,10 +426,11 @@ Claude Code 使用自己的配置、启动简报、模板与执行控制。Codex
 
 ### 共享 API 与更新
 
-Claude Code 和 Codex 可共用同一份 SQLite 数据库的 API。每份数据库登记提供服务的代码及 Python 解释器。不同安装的客户端在接口兼容时可以连接同一个服务。包版本不同本身不会触发服务替换。接口不兼容时，错误会指明应更新哪份安装。显式设置 `AITEAM_API_URL` 时只连接指定地址。
+Claude Code、Codex 和桌面版可共用同一份 SQLite 数据库的 API。服务按库记录提供服务的代码及 Python 解释器。已登记的按需服务停止后，下次仍用原安装启动。不同安装的客户端在接口兼容时可以连接同一个服务。包版本不同本身不会触发服务替换。接口不兼容时，错误会指明应更新哪份安装。显式设置 `AITEAM_API_URL` 时只连接指定地址。
 
 - **源码安装**。在原安装使用的检出目录运行 `python3 install.py --update`，也可直接运行 `python3 scripts/update.py`。更新收尾时，只有核实运行中的是同一安装按需启动的旧版服务、且没有会话在工作，才会换版并在原地址核对实际运行版本。会话忙时继续使用原服务，能核实时输出仍在运行的版本。等工作结束，重开 Claude Code 会话可再次尝试符合条件的换版，也可运行 `aiteam service restart`。收尾检查对已停止、已暂停、另行托管或来自其他安装的服务不做启停。旧数据目录的搬迁另有独立检查，见下文。
 - **插件安装**。按方式 A 刷新 marketplace 并更新插件。首次重启 Claude Code 会更新 Python 包，再按提示重启以加载更新后的 hook 和 MCP。空闲时，stdio MCP 启动可替换符合条件的同源旧服务。
+- **桌面安装**。桌面版首次成为所选数据库的启动来源时，默认登录后保持 API 运行，保留已保存的选择。安装或更新桌面版时，已有的其他安装可以继续作为启动来源。可通过桌面版的切换操作更换来源。参见[桌面安装与更新](desktop/install.zh-CN.md#使用与排错)。
 - **旧启动入口**。如果提示发现早于共享服务机制的安装，按提示命令更新，或在确认不用后移除那份安装。另一份 Python 解释器下的旧安装仍可能按旧规则启动服务。
 - **macOS 同步中心**。如果更新器提示已加载的 center LaunchAgent 仍在使用旧命令，在同步中心运行 `python3 scripts/install_center_launchd.py --apply` 显式迁移。常规更新不会改写 LaunchAgent 配置。
 
@@ -993,7 +996,7 @@ Claude Code 可将分发版安装为原生 Agent 定义，包括 Claude Code 配
 ```
 ai-team-os/
 ├── src/aiteam/
-│   ├── api/           — FastAPI REST 端点（280 条路由）
+│   ├── api/           — FastAPI REST 端点（283 条路由）
 │   ├── mcp/
 │   │   ├── server.py  — MCP 服务器入口
 │   │   └── tools/     — 20 个工具模块（共 127 个 MCP 工具）

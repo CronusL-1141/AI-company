@@ -265,7 +265,9 @@ async def test_manual_launch_round_trip_through_a_standin_host(arrivals, tmp_pat
     monkeypatch.setattr(settings, "_unavailable", None)
     monkeypatch.setattr(settings, "_enabled", True)
     observed = tmp_path / "argv.json"
-    standin = tmp_path / "test host"
+    bin_directory = tmp_path / "test host"
+    bin_directory.mkdir()
+    standin = bin_directory / ("codex" if host == "codex" else "claude")
     standin.write_text(
         f"#!{sys.executable}\n"
         "import json, os, sys\n"
@@ -280,7 +282,9 @@ async def test_manual_launch_round_trip_through_a_standin_host(arrivals, tmp_pat
     standin.chmod(0o700)
     monkeypatch.setattr(windows, "_find_orca", lambda: None)
     monkeypatch.setattr(windows, "_find_open", lambda: None)
-    monkeypatch.setattr(windows, "_find_host", lambda _row: standin)
+    monkeypatch.setenv("PATH", str(bin_directory))
+    monkeypatch.setattr(windows.executables, "PATH_EXTRA_DIRS", ())
+    monkeypatch.setattr(windows.executables, "CODEX_APPLICATION_DIRS", ())
     monkeypatch.setattr(windows, "_run", AsyncMock(side_effect=AssertionError("no window commands")))
     prompt = "-line one\n\t'字面' $(echo unchanged)\n\n"
     result = await client.post("/api/session-launches", json={

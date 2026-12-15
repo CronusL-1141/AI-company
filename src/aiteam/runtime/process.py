@@ -139,7 +139,10 @@ def prepare_foreground(
         raise registry.RuntimeConflict("address_conflict", str(exc)) from exc
     with ExitStack() as owner:
         with foreground_claim(listener_url(host, port), manager=manager, db_path=db) as claim:
-            target = providers.select(db, fallback=provider)
+            if manager == "resident":
+                target = providers.managed(db, host, port, manager)
+            else:
+                target = providers.select(db, fallback=provider)
             env = child_env(db, provider=target, manager=manager)
             listener = owner.enter_context(bind_listener(host, port))
             if capability == "mcp":

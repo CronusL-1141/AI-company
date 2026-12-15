@@ -731,8 +731,8 @@ async def _start_local_session_features(repo: StorageRepository) -> None:
     wake_entry.start()
     config = await asyncio.to_thread(settings_file.load_config)
     process_reason = await wake_switches.start(config)
-    launch_settings.start(config, process_reason)
-    await launch_arrivals.start(repo, recover=process_reason is None)
+    await asyncio.to_thread(launch_settings.start, config, process_reason)
+    await launch_arrivals.start(repo, recover=launch_settings.unavailable_reason() is None)
     await launch_files.cleanup_expired()
 
 

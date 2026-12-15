@@ -5,11 +5,13 @@ every branch a release is pushed to, a release commit's run on master or main is
 never cancelled or displaced by a later trigger, a serial diagnosis run installs
 what the parallel job on the same Python installs, and the known load-sensitive
 tests run outside the full matrix's gate, in a job whose failure stays visible but
-does not fail the run.
+does not fail the run. The public tag job publishes the VSIX with or without
+a selected desktop candidate.
 """
 
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import tomllib
@@ -17,6 +19,8 @@ from pathlib import Path
 
 import pytest
 import yaml
+
+from aiteam.desktop.downloads import names
 
 WORKFLOWS = Path(__file__).resolve().parents[2] / ".github" / "workflows"
 
@@ -62,7 +66,7 @@ def _unit_test_jobs() -> dict[str, dict]:
     jobs = {f"{file}:{name}": job for file in ("ci-full.yml", "serial-diagnosis.yml")
             for name, job in _workflow(file)["jobs"].items()}
     return {name: job for name, job in jobs.items()
-            if any("pytest tests/unit/" in str(step.get("run", "")) for step in job["steps"])}
+            if any("pytest tests/unit/" in str(step.get("run", "")) for step in job.get("steps", []))}
 
 
 def test_every_unit_test_job_installs_through_the_one_script():
@@ -198,3 +202,47 @@ def test_pytest_reached_through_a_script_runs_a_fixed_file_without_listed_tests(
         tests = re.search(r'^TESTS = ROOT / (.+)$', source, re.M).group(1)
         assert "/".join(re.findall(r'"([^"]+)"', tests)) == test_file, tests
         assert test_file not in LISTED_FILES
+
+
+@pytest.mark.parametrize("selected", [False, True], ids=["vsix-only", "with-desktop"])
+def test_public_tag_release_includes_the_vsix_and_any_selected_desktop_assets(tmp_path, monkeypatch, selected):
+    bash = shutil.which("bash")
+    if bash is None:
+        pytest.skip("The release runner uses Bash")
+
+    release = _workflow("release.yml")["jobs"]["release"]
+    publish = next(step for step in release["steps"] if "gh release create" in step.get("run", ""))
+    runner_temp = tmp_path / "runner temp"
+    candidate = runner_temp / "candidate"
+    candidate.mkdir(parents=True)
+    tag = "v2.0.0"
+    vsix = runner_temp / release["env"]["VSIX_NAME"]
+    vsix.touch()
+    desktop_assets = [candidate / name for name in names(tag[1:])]
+    for asset in desktop_assets:
+        asset.touch()
+
+    monkeypatch.setenv("TAG", tag)
+    monkeypatch.setenv("REPO", "example/team")
+    monkeypatch.setenv("RUNNER_TEMP", runner_temp.as_posix())
+    monkeypatch.setenv("VSIX_NAME", vsix.name)
+    monkeypatch.setenv("DESKTOP", str(selected).lower())
+    monkeypatch.setenv("TITLE", "v2.0.0 - Example")
+    monkeypatch.setenv("NOTES_FILE", (runner_temp / "release notes.md").as_posix())
+
+    # Exercise the workflow's shell with a local gh stand-in. No release is created.
+    fake_gh = r'gh() { printf "%s\n" "$@"; }'
+    result = subprocess.run(
+        [bash, "-ec", f"{fake_gh}\n{publish['run']}"],
+        capture_output=True,
+        check=True,
+        text=True,
+        timeout=10,
+    )
+    command = result.stdout.splitlines()
+    assert command[:3] == ["release", "create", tag]
+    assert "--verify-tag" in command
+    assert command.count(vsix.as_posix()) == 1
+    actual_desktop = {asset for asset in command if asset.startswith(candidate.as_posix() + "/")}
+    expected_desktop = {asset.as_posix() for asset in desktop_assets} if selected else set()
+    assert actual_desktop == expected_desktop

@@ -10,7 +10,7 @@ from aiteam.single_flight import KeyedSingleFlight
 from aiteam.storage.session_launches import SessionLaunchStore
 from aiteam.types import LaunchOutcome, SessionLaunch
 
-from . import files, windows
+from . import desktop_terminal, files, windows
 
 logger = logging.getLogger(__name__)
 _jobs = KeyedSingleFlight(
@@ -18,13 +18,15 @@ _jobs = KeyedSingleFlight(
 )
 
 
-async def _open(row: SessionLaunch, language: str, focus: bool) -> LaunchOutcome:
+async def _open(store: SessionLaunchStore, row: SessionLaunch, language: str, focus: bool) -> LaunchOutcome:
     try:
         folder = await files.prepare_files(row, language)
     except (OSError, ValueError):
         logger.warning("Could not prepare launch %s", row.id, exc_info=True)
         return LaunchOutcome(status="failed", reason="files_unavailable")
     try:
+        if program := await asyncio.to_thread(desktop_terminal.program):
+            return await desktop_terminal.open_window(row, store, program, focus=focus)
         return await windows.open_window(row, folder, focus=focus)
     except OSError:
         logger.warning("Could not write the launch script for %s", row.id, exc_info=True)
@@ -40,7 +42,7 @@ async def _record(
     await store.create(row)
     launch_arrivals.note_pending()
     try:
-        outcome = await _open(row, language, focus)
+        outcome = await _open(store, row, language, focus)
     except asyncio.CancelledError:
         await store.finish(row.id, LaunchOutcome(status="unknown", reason="interrupted"))
         raise

@@ -1,0 +1,16 @@
+{
+  "bundle": {
+    "createUpdaterArtifacts": false,
+    "license": "MIT",
+    "windows": {
+      "webviewInstallMode": {
+        "type": "offlineInstaller",
+        "silent": true
+      },
+      "nsis": {
+        "installMode": "currentUser",
+        "installerHooks": "windows/installer-hooks.nsh"
+      }
+    }
+  }
+}
