@@ -91,6 +91,8 @@ docs/*
 !docs/shared-local-service-design.md
 # 点名单入口（一个会话一个名字、任务作为会话属性、按会话的收件箱）的规格来源
 !docs/channel-single-name-design.md
+# OS 使用引导（常驻地图、统一使用技能、按宿主的情境提示、引导面机检）的规格来源
+!docs/os-guidance-design.md
 
 # Node (Dashboard)
 dashboard/node_modules/
