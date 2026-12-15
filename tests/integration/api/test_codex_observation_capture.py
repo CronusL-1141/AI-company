@@ -269,6 +269,20 @@ def codex_host_lookup(monkeypatch):
     return looked_up
 
 
+async def test_a_root_event_cannot_attribute_the_previous_process_home_to_a_new_host(
+    capture_api, codex_host_lookup, tmp_path,
+):
+    env = capture_api
+    store = ChannelIdentityStore(env.repo.db_url)
+    _thread(env, ROOT)
+    previous = tmp_path / "previous"
+    await _post(env, _payload(env, ROOT, codex_parent_pid=31001, codex_home_dir=str(previous)))
+    await _post(env, _payload(env, ROOT, "UserPromptSubmit", codex_parent_pid=31001))
+    assert await store.codex_home_dir(ROOT) == previous
+    await _post(env, _payload(env, ROOT, "UserPromptSubmit", codex_parent_pid=31002))
+    assert await store.codex_home_dir(ROOT) is None
+
+
 async def test_live_root_observations_replace_the_leader_process_only(capture_api, codex_host_lookup):
     env = capture_api
     legacy_header = Path(env.cwd) / "legacy-root.jsonl"

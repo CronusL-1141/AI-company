@@ -40,6 +40,17 @@ class _Turn:
     status: str
 
 
+class HomeConflictError(OwnershipError):
+    """A final ownership check failed with two known paths.
+
+    Once queue/add succeeds this is an ownership loss during resume, and
+    the existing queue receipt must survive.
+    """
+
+    def refusal(self) -> TransportResult:
+        return TransportResult(WakeStage.SKIPPED, WakeReason.CODEX_HOME_CONFLICT, detail=str(self))
+
+
 async def submit(
     socket_path: Path, thread_id: str, text: str, wake_id: str, *,
     expected_peer_pid: int, verify: Callable[[], Awaitable[bool]],
@@ -49,6 +60,8 @@ async def submit(
         async with connect(socket_path, expected_peer_pid, verify) as rpc:
             await rpc.initialize()
             return await _submit(rpc, thread_id, text, wake_id)
+    except HomeConflictError as conflict:
+        return conflict.refusal()
     except OwnershipError:
         return TransportResult(WakeStage.SKIPPED, WakeReason.SOCKET_INVALID)
     except FileNotFoundError:

@@ -168,12 +168,12 @@ class CodexTransport:
         if problem is not None:
             return problem
         if target.codex_window is not None:
-            reason = await asyncio.to_thread(
+            problem = await asyncio.to_thread(
                 codex_views.binding_problem, target.session_id, target.codex_window, target.display,
                 target.config_dir, refresh=False,
             )
-            if reason:
-                return TransportResult(WakeStage.SKIPPED, reason)
+            if problem:
+                return TransportResult(WakeStage.SKIPPED, problem.reason, detail=problem.detail)
         return await asyncio.to_thread(home_refusal, _home(target.codex_window, target.config_dir),
                                        target.codex_sqlite_home)
 
@@ -226,10 +226,13 @@ class CodexTransport:
                 and push.codex_wake_id and target.receipt_id == push.codex_wake_id):
             if (writer and view.orca_pane and writer.kind == "standalone" and writer.window_unambiguous
                     and view.pid == writer.pid and view.process_start_token == writer.process_start_token):
-                return await orca.submit(
-                    view.orca_pane, writer, template.orca_pointer(push.codex_wake_id),
-                    verify=partial(_still_bound, target, writer, view, pending),
-                )
+                try:
+                    return await orca.submit(
+                        view.orca_pane, writer, template.orca_pointer(push.codex_wake_id),
+                        verify=partial(_still_bound, target, writer, view, pending),
+                    )
+                except codex_protocol.HomeConflictError as conflict:
+                    return conflict.refusal()
             return orca.QueueFallback.WINDOW
         return None
 
@@ -258,6 +261,8 @@ async def _still_bound(target: Target, writer: codex_windows.WindowTarget, view:
     problem = await asyncio.to_thread(
         codex_views.binding_problem, target.session_id, writer, view, latest, refresh=True,
     )
+    if problem and problem.reason == WakeReason.CODEX_HOME_CONFLICT:
+        raise codex_protocol.HomeConflictError(problem.detail)
     return problem is None and (pending is None or await pending())
 
 
@@ -323,7 +328,7 @@ async def queue(binary: Path, home: Path, thread_id: str, text: str, *,
             codex_views.binding_problem, thread_id, window, display, reported_home or home, refresh=True,
         )
         if problem:
-            return TransportResult(WakeStage.SKIPPED, problem)
+            return TransportResult(WakeStage.SKIPPED, problem.reason, detail=problem.detail)
     argv = [str(binary), "queue", "--thread", thread_id, "--message", text]
     env = scrub_session_env()
     env["CODEX_HOME"] = str(home)

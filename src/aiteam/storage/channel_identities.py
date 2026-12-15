@@ -406,9 +406,12 @@ class ChannelIdentityStore:
         async with get_session(self._db_url) as session:
             return [tuple(row) for row in (await session.execute(query)).all()]
 
-    async def codex_home_dir(self, session_id: str) -> Path | None:
-        """Read the latest Codex Leader's home, rejecting conflicting homes at the same time."""
-        query = select(AgentModel.codex_home_dir, AgentModel.last_active_at).where(
+    async def codex_home_dir(self, session_id: str, *, host: tuple[int, float] | None = None) -> Path | None:
+        """Read the latest root report, with its producer from the very same observation."""
+        query = select(
+            AgentModel.codex_home_dir, AgentModel.last_active_at,
+            AgentModel.codex_host_pid, AgentModel.codex_host_started_at,
+        ).where(
             AgentModel.role == LEADER_ROLE, AgentModel.session_id == session_id,
             AgentModel.harness == HarnessId.CODEX.value,
         ).order_by(AgentModel.last_active_at.desc().nulls_last())
@@ -417,7 +420,13 @@ class ChannelIdentityStore:
         if not rows:
             return None
         latest = rows[0].last_active_at
-        homes = {home for home, active_at in rows if active_at == latest and home}
+        # A different process generation cannot supply the current host's home.
+        # Old adapters without a verified producer still require a storage check.
+        homes = {
+            home for home, active_at, pid, started in rows
+            if active_at == latest and home
+            and (host is None or pid is None or started is None or host == (pid, started))
+        }
         return Path(homes.pop()) if len(homes) == 1 else None
 
     async def leader_activity(

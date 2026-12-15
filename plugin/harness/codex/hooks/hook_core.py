@@ -547,32 +547,42 @@ def codex_home(self_locate: bool = False, script: str | os.PathLike | None = Non
     return _expand(CODEX_DEFAULT_HOME)
 
 
-def _codex_sqlite_home(home: Path) -> Path:
-    try:
-        with (home / "config.toml").open("rb") as config:
-            import tomllib
+def configured_codex_sqlite_home(home: Path, config: bytes, *, expand_user: bool) -> Path | None:
+    """Resolve the top-level SQLite setting relative to its Codex config directory."""
+    import tomllib
 
-            directory = tomllib.load(config).get("sqlite_home")
-        if directory is not None and (not isinstance(directory, str) or "\0" in directory):
-            raise ValueError("sqlite_home must be a path string")
+    directory = tomllib.loads(config.decode("utf-8")).get("sqlite_home")
+    if directory is None:
+        return None
+    if not isinstance(directory, str) or "\0" in directory:
+        raise ValueError("sqlite_home must be a path string")
+    return _codex_sqlite_directory(home, directory, expand_user=expand_user)
+
+
+def _codex_sqlite_directory(base: Path, directory: str, *, expand_user: bool) -> Path:
+    # Codex expands bare ~ and ~/ paths. A leading ~name is a literal component.
+    if directory == "~" or directory.startswith(("~/", f"~{os.sep}")):
+        if not expand_user:
+            raise ValueError("sqlite_home requires the Codex process's user home")
+        return base / _expand(directory)
+    return base / directory
+
+
+def _hook_codex_sqlite_home(home: Path) -> Path:
+    try:
+        configured = configured_codex_sqlite_home(home, (home / "config.toml").read_bytes(), expand_user=True)
     except FileNotFoundError:
-        directory = None
+        configured = None
     except (OSError, ValueError, RecursionError):
         import logging
 
         logging.getLogger(__name__).warning("Unreadable or invalid Codex SQLite configuration; using Codex home")
         return home
 
-    if directory is None:
-        directory = os.environ.get("CODEX_SQLITE_HOME", "").strip()
-        if not directory:
-            return home
-        home = Path.cwd()
-
-    # Codex expands bare ~ and ~/ paths. A leading ~name is a literal component.
-    if directory == "~" or directory.startswith(("~/", f"~{os.sep}")):
-        return home / _expand(directory)
-    return home / directory
+    if configured is not None:
+        return configured
+    override = os.environ.get("CODEX_SQLITE_HOME", "").strip()
+    return _codex_sqlite_directory(Path.cwd(), override, expand_user=True) if override else home
 
 
 def codex_state_db_path(home: Path | None = None) -> Path:
@@ -581,7 +591,7 @@ def codex_state_db_path(home: Path | None = None) -> Path:
     Config paths are relative to the config directory. Environment paths are
     relative to this process's cwd, as in Codex when both run in the same cwd.
     """
-    directory = _codex_sqlite_home(home if home is not None else codex_home())
+    directory = _hook_codex_sqlite_home(home if home is not None else codex_home())
     return Path(os.path.abspath(directory / "state_5.sqlite"))
 
 

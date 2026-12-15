@@ -1,5 +1,5 @@
 {
   "generation": 1,
-  "migration_digest": "b1759e4597d2e5b6b3bc01c208fc6660aef9b06dfbc11a0e340eb1448e06d6a2",
-  "reason": "任务 103fb965 新增本机 channel_session_tasks，声明表增加三列可空 JSON。名字索引改为只约束 base/declared，项目名主键保留，旧任务列冻结，旧提示键可重算。4fc1d580 在升级库验证旧名寻址、花名册及原读者水位，v1.18.2 可开库读旧频道，重新升级后名字、任务挂接、消息和水位逐行一致。结构代号保持 1。"
+  "migration_digest": "a17f1d37073e23d47cbfd1904cdcea76c4f9c853d179df7453c2628b66653776",
+  "reason": "任务 7b19b420 将 channel_wake_deliveries.detail 的 ORM 声明改为 Text，保留冲突的两条完整路径。SQLite 既有 VARCHAR(200) 与 TEXT 均为文本亲和性，无长度约束。旧版本可照常读取，无需改写旧表或已有行，结构代号仍为 1。"
 }

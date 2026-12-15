@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
+from functools import partial
 
 from aiteam.api import codex_views, session_presence
 from aiteam.api.channel_recipients import resolve_mention
@@ -70,7 +71,11 @@ async def _codex_target(identities: ChannelIdentityStore, presence: session_pres
     if view is None:
         return None
     owner, = presence.windows.targets[session_id]
-    return replace(target, config_dir=await identities.codex_home_dir(session_id),
+    # Only a standalone front end and its lock owner are the same process.
+    # The final binding check re-reads this owner's environment and locks.
+    host = (owner.pid, owner.process_start_token) if owner.kind == "standalone" else None
+    read_home = partial(identities.codex_home_dir, host=host)
+    return replace(target, config_dir=await read_home(session_id),
                    codex_window=owner, display=view, codex_sqlite_home=owner.sqlite_home,
                    receipt_id=new_id() if direct else None, window_id=codex_views.public_id(view),
-                   read_home=identities.codex_home_dir)
+                   read_home=read_home)

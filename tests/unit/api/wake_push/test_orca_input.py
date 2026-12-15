@@ -100,6 +100,26 @@ async def _receipt(wake, row):
     return item
 
 
+async def test_home_conflict_during_the_last_pane_check_keeps_both_paths(wake, orca_window):
+    window = orca_window
+    reported = wake.tmp_path / "different-home"
+    reported.mkdir()
+
+    async def observe(command):
+        if command[2] == "read":
+            await wake.codex("UserPromptSubmit", window.view.thread_id, codex_home_dir=str(reported))
+            return {"ok": True, "result": {"terminal": window.screen}}
+        return {"ok": True, "result": {"terminal": window.terminal}}
+
+    window.cli.side_effect = observe
+    row = await _send(wake, window)
+    assert [call.args[0][2] for call in window.cli.await_args_list] == ["show", "read"]
+    window.queue.assert_not_awaited()
+    assert (row["stage"], row["reason"]) == ("skipped", "codex_home_conflict")
+    step = (await _receipt(wake, row))["next_step"]
+    assert repr(str(window.view.codex_home)) in step and repr(str(reported)) in step
+
+
 @pytest.mark.parametrize("value", ["not-an-id", "bad\n", "0" * 36, None])
 def test_no_unchecked_variable_can_enter_the_orca_pointer(value):
     with pytest.raises(template.TemplateInvalidError):

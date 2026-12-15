@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import hashlib
 from collections.abc import Mapping
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from functools import partial
 from pathlib import Path
 
 import psutil
 
 from aiteam.api import _codex_state, codex_launch_binding, codex_tui_state, codex_vscode, codex_windows
+from aiteam.api.codex_homes import same_storage
 from aiteam.api.codex_windows import CodexWindow, WindowSnapshot, WindowTarget
 from aiteam.api.project_context import existing_directory, registered_directory
 from aiteam.types import ChannelSessionIdentity, HarnessId, Project, WakeReason
@@ -74,41 +75,41 @@ def selected(snapshot: WindowSnapshot, thread_id: str) -> CodexWindow | None:
     return view
 
 
-def _same_home(left: Path, right: Path) -> bool:
-    if left == right:
-        return True
-    try:
-        return left.is_absolute() and right.is_absolute() and left.samefile(right)
-    except (OSError, ValueError):
-        return False
+@dataclass(frozen=True)
+class BindingProblem:
+    reason: WakeReason
+    detail: str = ""
 
 
 def binding_problem(thread_id: str, writer: WindowTarget, view: CodexWindow | None,
-                    reported_home: Path | None, *, refresh: bool) -> WakeReason | None:
+                    reported_home: Path | None, *, refresh: bool) -> BindingProblem | None:
     """Validate a selected writer, front end and home together, on a worker thread.
 
     Selection already used the roster snapshot. Re-scan once at the actual write,
     and again only if the CLI refuses before ever queuing the first turn.
     """
     if view is None or thread_id != writer.thread_id or view.thread_id != thread_id:
-        return WakeReason.CODEX_WINDOW_UNKNOWN
+        return BindingProblem(WakeReason.CODEX_WINDOW_UNKNOWN)
     if not _shared_launch_matches(view, writer):
-        return WakeReason.CODEX_WINDOW_UNKNOWN
+        return BindingProblem(WakeReason.CODEX_WINDOW_UNKNOWN)
     if refresh:
         current = snapshot(refresh=True)
         visible = selected(current, thread_id)
         if visible is None or not same_binding(visible, view) or current.targets.get(thread_id) != (writer,):
-            return WakeReason.CODEX_WINDOW_UNKNOWN
+            return BindingProblem(WakeReason.CODEX_WINDOW_UNKNOWN)
         if view.unregistered_thread_cwd is not None:
             native_cwd = _thread_cwd(writer, standalone_root=True)
             if (native_cwd is None or existing_directory(str(native_cwd)) != view.unregistered_thread_cwd
                     or view.cwd is None or existing_directory(str(view.cwd)) != view.cwd):
-                return WakeReason.CODEX_WINDOW_UNKNOWN
+                return BindingProblem(WakeReason.CODEX_WINDOW_UNKNOWN)
     if not writer.routing_known:
-        return WakeReason.CODEX_HOME_UNKNOWN
+        return BindingProblem(WakeReason.CODEX_HOME_UNKNOWN)
     home = writer.home_for(reported_home)
-    if home and any(source and not _same_home(source, home) for source in (reported_home, view.codex_home)):
-        return WakeReason.CODEX_HOME_CONFLICT
+    if home:
+        origin = "持锁进程" if writer.codex_home else "根钩子"
+        for source, path in (("根钩子", reported_home), ("窗口", view.codex_home)):
+            if path and not same_storage(home, path, sqlite_home=writer.sqlite_home):
+                return BindingProblem(WakeReason.CODEX_HOME_CONFLICT, f"{origin} {str(home)!r}，{source} {str(path)!r}")
     return None
 
 

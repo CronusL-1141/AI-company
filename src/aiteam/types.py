@@ -1998,7 +1998,7 @@ class WakeDelivery(BaseModel):
     queue_item_id: str | None = None  # native queue id when reported by the Codex CLI
     turn_at: datetime | None = None
     read_at: datetime | None = None
-    detail: str = ""  # what the transport said about a failure (cleaned, at most 200 characters)
+    detail: str = ""  # two conflicting home paths, or a cleaned transport summary (at most 200 characters)
     channel_acknowledged: bool = Field(default=False, exclude=True)  # read-time projection of the channel cursor
 
     @property

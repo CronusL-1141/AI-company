@@ -43,6 +43,7 @@ from aiteam.types import (
     HarnessId,
     WakeBinding,
     WakeDelivery,
+    WakeReason,
     WakeSource,
     WakeStage,
 )
@@ -306,7 +307,7 @@ class WakePushStore:
         route = case((_POINTER, codex_route), else_=_ROW.codex_route) if codex_route else _ROW.codex_route
         async with get_session(self._db_url) as session:
             await session.execute(update(_ROW).where(addressed, _ROW.stage != WakeStage.DELIVERED).values(
-                stage=stage.value, reason=reason, detail=detail[:DETAIL_MAX_CHARS],
+                stage=stage.value, reason=reason, detail=_detail(reason, detail),
                 transport_at=at if stage != WakeStage.SKIPPED else None,
                 target_idle=target_idle, queue_item_id=queue_item_id, codex_route=route,
                 body_sent=case((_POINTER, False), else_=body_sent if stage == WakeStage.WRITTEN else None),
@@ -745,6 +746,13 @@ async def _reserve_codex_rows(session: AsyncSession, rows: list[WakeDelivery],
     return await _insert_rows(session, rows, shared), root.message_id
 
 
+def _detail(reason: str, detail: str) -> str:
+    # A home conflict records two locally observed paths, never command output.
+    if reason == WakeReason.CODEX_HOME_CONFLICT:
+        return detail
+    return detail[:DETAIL_MAX_CHARS]
+
+
 def _values(row: WakeDelivery) -> dict:
     return {
         "id": row.id, "message_id": row.message_id, "message_source": row.message_source,
@@ -757,6 +765,6 @@ def _values(row: WakeDelivery) -> dict:
         "codex_wake_id": row.codex_wake_id, "queue_item_id": row.queue_item_id,
         "codex_hint_pending": row.codex_hint_pending,
         "codex_route": row.codex_route, "merged_into": row.merged_into,
-        "turn_at": row.turn_at, "read_at": row.read_at, "detail": row.detail[:DETAIL_MAX_CHARS],
+        "turn_at": row.turn_at, "read_at": row.read_at, "detail": _detail(row.reason, row.detail),
     }
 

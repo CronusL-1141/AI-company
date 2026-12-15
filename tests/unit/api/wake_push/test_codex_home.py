@@ -1,19 +1,19 @@
-"""A Codex thread is queued into in its own Codex home: the one its hooks reported (design section 5.4).
+"""A Codex thread uses its lock owner's home or a matching root report (design section 5.4).
 
-The home comes from the target thread's hook reports. Unknown and unusable homes
-leave the message in the channel and record a skipped push. The app and the
+Unknown and unusable homes leave the message in the channel and record a skipped push. The app and the
 Codex transport run here with a fake CLI that records its arguments and environment.
 """
 
 from __future__ import annotations
 
 import asyncio
+import os
 from pathlib import Path
 
 import pytest
 
 from aiteam import executables
-from aiteam.api import codex_views
+from aiteam.api import codex_views, session_presence
 from aiteam.api.wake_push import codex, registry
 from aiteam.types import HarnessId
 from tests.unit._codex_installs import codex_installs, recorded_calls, recording_codex
@@ -97,14 +97,75 @@ async def test_each_thread_is_queued_into_in_the_codex_home_its_hooks_reported(w
     assert [(row["stage"], row["detail"]) for row in wake.rows()] == [("written", "codex_home=thread")] * 2
 
 
-async def test_conflicting_writer_and_hook_leave_the_message_unread_without_guessing(wake):
-    names = await _threads(wake, {THREADS[0]: _folder(wake, "reported")})
-    wake.open_codex_window(THREADS[0], home=Path(_folder(wake, "writer")))
+@pytest.mark.parametrize("known_host", [False, True], ids=["legacy", "current"])
+async def test_conflicting_writer_and_hook_leave_the_message_unread_without_guessing(wake, monkeypatch, known_host):
+    reported = _folder(wake, "reported" + "a" * 95)
+    writer = _folder(wake, "writer" + "b" * 95)
+    if known_host:
+        monkeypatch.setattr(session_presence, "codex_host_process", lambda pid: (pid, 1.0))
+        await wake.codex("SessionStart", THREADS[0], codex_parent_pid=os.getpid(), codex_home_dir=reported)
+    else:
+        await _threads(wake, {THREADS[0]: reported})
+    names = {THREADS[0]: (await wake.identity(THREADS[0])).name}
+    wake.open_codex_window(THREADS[0], home=Path(writer))
     reply = await wake.send(list(names.values()))
     assert reply.json()["wake_skipped"] == [{"mention": names[THREADS[0]], "reason": "codex_home_conflict"}]
     await wake.settled()
     assert not recorded_calls(wake.tmp_path / "bin")
     assert wake.rows()[0]["stage"] == "skipped"
+    [row] = (await wake.get("/api/channels/wake-deliveries", message_id=reply.json()["data"]["id"]))["rows"]
+    receipt = row["codex_wake"]
+    assert reported in receipt["next_step"] and writer in receipt["next_step"]
+
+
+@pytest.mark.parametrize("reuse_pid", [True, False], ids=["pid-reused", "new-pid"])
+async def test_first_mention_after_restart_uses_the_new_writer_before_its_first_hook(wake, monkeypatch, reuse_pid):
+    thread = THREADS[0]
+    old_pid = os.getpid() if reuse_pid else os.getpid() + 1
+    monkeypatch.setattr(session_presence, "codex_host_process", lambda pid: (pid, 0.5))
+    await wake.codex("SessionStart", thread, source="startup", codex_parent_pid=old_pid,
+                     codex_home_dir=_folder(wake, "old"))
+    name = (await wake.identity(thread)).name
+    await wake.restart()
+    current = _folder(wake, "current")
+    wake.open_codex_window(thread, home=Path(current))
+    assert await _push_each(wake, {thread: name}) == {thread: current}
+
+
+@pytest.mark.parametrize("changed", [False, True], ids=["unresolved-home", "writer-moved"])
+async def test_an_old_process_report_cannot_replace_missing_or_changed_writer_evidence(wake, monkeypatch, changed):
+    thread = THREADS[0]
+    monkeypatch.setattr(session_presence, "codex_host_process", lambda pid: (pid, 0.5))
+    await wake.codex("SessionStart", thread, source="startup", codex_parent_pid=os.getpid(),
+                     codex_home_dir=_folder(wake, "old"))
+    if changed:
+        wake.open_codex_window(thread, home=Path(_folder(wake, "live")))
+        preflight = codex.TRANSPORT.unreachable
+
+        async def move_after_preflight(target):
+            result = await preflight(target)
+            wake.open_codex_window(thread, home=wake.tmp_path)
+            return result
+
+        monkeypatch.setattr(codex.TRANSPORT, "unreachable", move_after_preflight)
+
+    assert await _push_each(wake, {thread: (await wake.identity(thread)).name}) == {}
+    [row] = wake.rows()
+    assert row["reason"] == ("codex_window_unknown" if changed else "codex_home_unknown")
+
+
+@pytest.mark.parametrize("shared", ["sessions", "sqlite"])
+async def test_distinct_homes_sharing_thread_storage_use_the_live_writer(wake, shared):
+    actual = Path(_folder(wake, "current"))
+    alias = Path(_folder(wake, "reported"))
+    if shared == "sessions":
+        (actual / "sessions").mkdir()
+        (alias / "sessions").symlink_to(actual / "sessions", target_is_directory=True)
+    else:
+        (alias / "config.toml").write_text(f'sqlite_home = "{actual}"\n')
+    names = await _threads(wake, {THREADS[0]: str(alias)})
+    wake.open_codex_window(THREADS[0], home=actual)
+    assert await _push_each(wake, names) == {THREADS[0]: str(actual)}
 
 
 async def test_delivery_refreshes_the_window_only_once_after_reservation(wake, monkeypatch):

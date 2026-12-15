@@ -36,6 +36,8 @@ _TURN_LOOKUP_SECONDS = 0.15
 
 def _progress(row: WakeDelivery, age: int) -> tuple[str, str, str]:
     if row.stage == WakeStage.SKIPPED:
+        if row.reason == WakeReason.CODEX_HOME_CONFLICT and row.detail:
+            return "skipped", row.reason, f"请核对两个 Codex 目录。{row.detail}"
         return "skipped", row.reason, "检查花名册中的收件人、当前线程和配置目录。"
     if row.stage == WakeStage.FAILED:
         return "failed", row.reason, "核对传输失败原因和目标窗口，确认未送达后再决定是否重发。"

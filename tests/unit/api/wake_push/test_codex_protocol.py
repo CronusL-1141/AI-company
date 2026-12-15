@@ -154,6 +154,25 @@ async def test_idle_enqueues_once_through_app_server():
     assert calls == ["initialize", "initialized", "thread/read", "thread/turns/list", "thread/queue/add"]
 
 
+@pytest.mark.parametrize("after_add", [False, True], ids=["before-add", "already-queued"])
+async def test_conflicting_homes_stop_the_next_write_without_losing_a_queue_ack(after_add):
+    steps = (read(IDLE), latest("interrupted"), add()) if after_add else ()
+    async with app_server(*steps) as (path, calls):
+        async def verify():
+            if not after_add or "thread/queue/add" in calls:
+                raise codex_protocol.HomeConflictError("writer '/current', hook '/reported'")
+            return True
+
+        result = await submit(path, verify=verify)
+    if after_add:
+        assert (result.stage, result.queue_item_id, result.codex_route) == (WakeStage.WRITTEN, QUEUE_ITEM, "queue_only")
+        assert calls[-1] == "thread/queue/add"
+    else:
+        assert not calls
+        assert (result.stage, result.reason) == (WakeStage.SKIPPED, WakeReason.CODEX_HOME_CONFLICT)
+        assert "/current" in result.detail and "/reported" in result.detail
+
+
 async def test_socket_peer_must_be_the_registered_backend():
     # Given the socket actually belongs to another process than the registered listener.
     async with app_server() as (path, calls):

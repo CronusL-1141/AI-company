@@ -1463,7 +1463,7 @@ class ChannelWakeDeliveryModel(Base):
     queue_item_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
     turn_at: Mapped[datetime | None] = mapped_column(UtcDateTime, nullable=True)
     read_at: Mapped[datetime | None] = mapped_column(UtcDateTime, nullable=True)
-    detail: Mapped[str] = mapped_column(String(200), nullable=False, default="")
+    detail: Mapped[str] = mapped_column(Text, nullable=False, default="")
 
     def to_pydantic(self) -> WakeDelivery:
         """Convert to Pydantic model."""

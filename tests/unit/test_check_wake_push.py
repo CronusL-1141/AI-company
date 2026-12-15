@@ -480,9 +480,9 @@ def test_a_codex_command_off_its_fixed_shape_fails(tmp_path, old, new, message):
 
 
 ORCA_SEND = '        reply = await _run([binary, "terminal", "send", "--terminal", pane.handle, "--text", text,\n'
-ORCA_CALL = "                return await orca.submit("
+ORCA_CALL = "return await orca.submit("
 ORCA_POINTER_CALL = "template.orca_pointer(push.codex_wake_id)"
-ORCA_VERIFY = "                    verify=partial(_still_bound, target, writer, view, pending),"
+ORCA_VERIFY = "verify=partial(_still_bound, target, writer, view, pending),"
 ORCA_WAITER = "asyncio.timeout(ORCA_TIMEOUT_SECONDS)"
 ORCA_CHILD_WAIT = "            stdout, _ = await child.communicate()"
 ORCA_POINTER_VALIDATION = ('    if not isinstance(wake_id, str) or not _WAKE_ID.fullmatch(wake_id):\n'
@@ -536,7 +536,7 @@ ORCA_POINTER_VALIDATION = ('    if not isinstance(wake_id, str) or not _WAKE_ID.
                  '缺少必要条件：view.mode == "standalone"', id="no-standalone"),
     pytest.param(CODEX, " and writer.window_unambiguous", "",
                  "缺少必要条件：writer.window_unambiguous", id="no-writer-check"),
-    pytest.param(CODEX, ORCA_VERIFY, "                    verify=None,",
+    pytest.param(CODEX, ORCA_VERIFY, "verify=None,",
                  "verify 须复核同一窗口绑定", id="no-binding-check"),
     pytest.param(CODEX, "transport.offer_orca(existing, root, pending)", "transport.offer_orca(existing, root)",
                  "只许首投和已排队的合并提醒", id="drop-queued-recheck"),
@@ -546,7 +546,7 @@ ORCA_POINTER_VALIDATION = ('    if not isinstance(wake_id, str) or not _WAKE_ID.
     pytest.param(CODEX, "view.shared_socket, target.session_id, text, push.codex_wake_id,",
                  f"view.shared_socket, target.session_id, {ORCA_POINTER_CALL}, push.codex_wake_id,",
                  "共享窗口须使用 template.text_for", id="short-pointer-in-shared-window"),
-    pytest.param(CODEX, ORCA_CALL, "                for _ in range(2):\n    " + ORCA_CALL,
+    pytest.param(CODEX, ORCA_CALL, "for _ in range(2): " + ORCA_CALL,
                  "不得在循环中", id="caller-loop"),
     pytest.param(ORCA, "    if not await verify():", "    if False:",
                  "发送前须复核窗口绑定", id="no-final-verify"),

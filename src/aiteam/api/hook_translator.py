@@ -855,10 +855,11 @@ class HookTranslator:
                 fields[target] = observation[source]
         live = self._replay() is None
         if live and parent_id is None:
-            if "codex_home_dir" in payload or payload.get("hook_event_name") == "SessionStart":
-                # A reopened thread may use a new account that an older adapter cannot report.
-                fields["codex_home_dir"] = _reported_codex_home(payload)
             fields.update(await self._codex_root_presence_fields(payload, actor))
+            if ("codex_home_dir" in payload or payload.get("hook_event_name") == "SessionStart"
+                    or "codex_host_pid" in fields):
+                # Never attach a previous host's directory to a new process generation.
+                fields["codex_home_dir"] = _reported_codex_home(payload)
         updates = {key: value for key, value in fields.items() if getattr(actor, key) != value}
         # A root first seen during replay keeps its default waiting state.
         if created and (live or parent_id is not None):
