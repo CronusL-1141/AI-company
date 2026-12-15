@@ -18,16 +18,14 @@ from uuid import UUID
 
 import psutil
 
-from aiteam.api import _codex_state
+from aiteam.api import _codex_state, codex_homes
 from aiteam.api.codex_window_locks import (
-    WRITER_LOCK_DIR,
     WriterLock,
     has_terminal_stdio,
     writer_lock_still_held,
     writer_locks,
 )
 from aiteam.paths import CODEX_DEFAULT_HOME
-from aiteam.services import managed_paths
 
 _WindowKind = Literal["standalone", "daemon"]
 _CODEX_NATIVE_NAME = re.compile(r"codex(?:-(?:aarch64|x86_64)-(?:apple-darwin|(?:unknown-)?linux-(?:gnu|musl)))?")
@@ -221,12 +219,14 @@ def _default_home_with_open_queue(process: psutil.Process) -> Path | None:
         if home is None:
             return None
         queue_paths = {
-            Path(file.path).resolve() for file in process.open_files()
+            Path(file.path) for file in process.open_files()
             if Path(file.path).name == _QUEUE_DB_NAME
         }
+        if len(queue_paths) == 1 and codex_homes.owned_file(home, next(iter(queue_paths))) is not None:
+            return home
     except (psutil.AccessDenied, OSError, RuntimeError, KeyError):
         return None
-    return home if queue_paths == {home / _QUEUE_DB_NAME} else None
+    return None
 
 
 def _launch_id(value: str) -> str | None:
@@ -262,16 +262,6 @@ def _paths_from_process(process: psutil.Process, cwd: Path | None) -> _ProcessPa
         home=home, sqlite_home=sqlite, routing_known=not sqlite_home or sqlite is not None,
         explicit_home=bool(codex_home), launch_id=launch_id, orca_pane=pane,
     )
-
-
-def _home_matches_lock(home: Path, lock: WriterLock) -> bool:
-    try:
-        directory = home / WRITER_LOCK_DIR
-        target = directory / lock.path.name
-        managed_paths.check(directory, target)
-        return directory.samefile(lock.path.parent) and lock.same_file(target.stat())
-    except FileNotFoundError:
-        return False
 
 
 def _first_positional(args: list[str]) -> str | None:
@@ -413,7 +403,7 @@ def _terminal_is_open(pid: int, diagnostics: set[str]) -> bool:
 
 def _root_with_direct_children(
     process: psutil.Process, locks: tuple[WriterLock, ...], writers: list[tuple[WriterLock, WindowTarget]],
-    sqlite_home: Path | None, diagnostics: set[str],
+    diagnostics: set[str],
 ) -> str | None:
     if len(writers) < 2 or len(writers) != len(locks):
         return None
@@ -421,7 +411,7 @@ def _root_with_direct_children(
         return None
     # CODEX_HOME proves where the locks belong. State can be in a separate directory.
     read_root = partial(_codex_state.standalone_root, thread_ids=tuple(lock.thread_id for lock in locks))
-    root = _codex_state.read(process, read_root, sqlite_home=sqlite_home, recheck_open=True)
+    root = _codex_state.read(process, read_root, writer=writers[0][1])
     if root is None:
         return None
     if set(_read_writer_locks(process.pid, diagnostics)) != set(locks):
@@ -471,7 +461,7 @@ def _inspect_process(process: psutil.Process, diagnostics: set[str]) -> _Process
     for lock in confirmed_locks:
         home = paths.home
         try:
-            matched_home = home if home is not None and _home_matches_lock(home, lock) else None
+            matched_home = home if home is not None and lock.belongs_to(home) else None
         except OSError:
             diagnostics.add("writer-home-unavailable")
             matched_home = None
@@ -486,7 +476,7 @@ def _inspect_process(process: psutil.Process, diagnostics: set[str]) -> _Process
 
     has_remote = any(arg in {"--remote", "--cloud"} or arg.startswith(("--remote=", "--cloud=")) for arg in args)
     if is_window and not has_remote and not unambiguous:
-        root = _root_with_direct_children(process, locks, writers, paths.sqlite_home, diagnostics)
+        root = _root_with_direct_children(process, locks, writers, diagnostics)
         if root is not None:
             writers = [
                 (lock, replace(writer, window_unambiguous=True) if writer.thread_id == root else writer)

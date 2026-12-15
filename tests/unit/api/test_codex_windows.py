@@ -223,7 +223,7 @@ def _terminal_client(home: Path, *, launch_id: str = "", writers: int = 0,
     command = [sys.executable, "-c", 'import sys; print("ready", flush=True); sys.stdin.read()']
     if writers:
         lock_folder = home / "thread-writer-locks"
-        lock_folder.mkdir()
+        lock_folder.mkdir(exist_ok=True)
         state = "hold" if writers == 2 else "release"
         command = [
             sys.executable, "-c", _WRITER, lock_folder / f"{_THREAD}.lock", lock_folder / f"{_STALE}.lock",

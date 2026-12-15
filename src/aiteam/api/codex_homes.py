@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import stat
 from pathlib import Path
 
@@ -34,7 +35,35 @@ def same_directory(left: Path, right: Path) -> bool:
     return identity is not None and identity == _directory_identity(right)
 
 
-def _sqlite_directory(home: Path, override: Path | None = None) -> Path:
+def checked_stat(root: Path, path: Path) -> os.stat_result:
+    """Allow a linked storage root, but no links below it."""
+    managed_paths.check(root, path)
+    info = path.stat()
+    managed_paths.check(root, path)
+    return info
+
+
+def owned_file(directory: Path, observed: Path) -> os.stat_result | None:
+    """Match a direct child of a possibly linked root to a same-user physical file.
+
+    The caller supplies the expected basename. Reject a file-level link
+    even when it points back at the observed inode.
+    """
+    if not same_directory(directory, observed.parent):
+        return None
+    expected = directory / observed.name
+    try:
+        info = checked_stat(directory, expected)
+        if (stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid()
+                and os.path.samestat(info, checked_stat(observed.parent, observed))):
+            return info
+    except FileNotFoundError:
+        pass
+    return None
+
+
+def sqlite_directory(home: Path, override: Path | None = None) -> Path:
+    """Resolve a writer's own config, environment override, then its home."""
     config = managed_paths.inspect(home, home / "config.toml", limit=_MAX_CONFIG_BYTES, follow=True)
     if config.kind == "absent":
         return override or home
@@ -61,8 +90,8 @@ def same_storage(home: Path, other: Path, *, sqlite_home: Path | None = None) ->
     if writer == reported or same_directory(home / "sessions", other / "sessions"):
         return True
     try:
-        writer_sqlite = _sqlite_directory(home, sqlite_home)
-        reported_sqlite = _sqlite_directory(other)
+        writer_sqlite = sqlite_directory(home, sqlite_home)
+        reported_sqlite = sqlite_directory(other)
     except (OSError, ValueError, RecursionError):
         log.debug("Could not resolve Codex SQLite storage from local paths")
         return False

@@ -51,7 +51,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from aiteam import executables
-from aiteam.api import codex_views, codex_windows
+from aiteam.api import codex_homes, codex_views, codex_windows
 from aiteam.api.wake_push import codex_first_turn, codex_protocol, codex_queue_observation, orca, template
 from aiteam.api.wake_push.codex_native_queue import is_queue_id
 from aiteam.api.wake_push.codex_withdraw import withdraw
@@ -425,8 +425,9 @@ async def queue(binary: Path, home: Path, thread_id: str, text: str, *,
     if process.returncode == 0:
         return TransportResult(WakeStage.WRITTEN, queue_item_id=_acknowledged_queue_item(stdout, thread_id))
     if (process.returncode == 1 and window is not None and display is not None
-            and window.codex_home == home and window.window_unambiguous and diagnostic
-            and codex_first_turn.is_missing_rollout(diagnostic.decode("utf-8", "replace"), thread_id)):
+            and window.codex_home is not None and window.window_unambiguous and diagnostic
+            and codex_first_turn.is_missing_rollout(diagnostic.decode("utf-8", "replace"), thread_id)
+            and await asyncio.to_thread(codex_homes.same_directory, window.codex_home, home)):
         return await codex_first_turn.queue_first_turn(
             window, text, verify_live=lambda owner: codex_views.binding_problem(
                 thread_id, owner, display, reported_home or home, refresh=True,

@@ -12,8 +12,9 @@ from unittest.mock import Mock
 import pytest
 
 from aiteam.api import codex_tui_state
-from aiteam.api.codex_window_locks import WriterLock
+from aiteam.api.codex_window_locks import WRITER_LOCK_DIR, WriterLock
 from aiteam.api.codex_windows import CodexWindow, WindowSnapshot, WindowTarget
+from unit.api.codex_layout import make_codex_home
 
 THREAD_ID = "01a27091-1a79-7760-beb2-9ce92b0251ef"
 PREFIX_COLLISION = "01a27091-1a79-7760-beb2-9ce92f0abcd"
@@ -23,13 +24,14 @@ DAEMON_PID = 302
 TMUX_PID = 303
 
 
-@pytest.fixture
-def pane(monkeypatch):
+@pytest.fixture(params=[False, True], ids=["default-home", "linked-home"])
+def pane(request, monkeypatch):
     with TemporaryDirectory(prefix="aiteam-tmux-", dir="/tmp") as directory:
         tmp_path = Path(directory).resolve()
-        locks = tmp_path / "thread-writer-locks"
-        locks.mkdir()
-        lock_file = locks / f"{THREAD_ID}.lock"
+        home = make_codex_home(tmp_path / "profile", linked=request.param)
+        lock_dir = home / WRITER_LOCK_DIR
+        lock_file = lock_dir.resolve(strict=True) / f"{THREAD_ID}.lock"
+        assert (lock_file.parent != lock_dir) is request.param
         lock_file.touch()
         info = lock_file.stat()
         lock = WriterLock(5, lock_file, THREAD_ID, info.st_dev, info.st_ino)
@@ -38,10 +40,10 @@ def pane(monkeypatch):
             server.bind(str(socket_path))
             window = CodexWindow(
                 window_id="pane-window", pid=WINDOW_PID, process_start_token=100.0,
-                thread_id=None, cwd=tmp_path, codex_home=tmp_path, launch_source="terminal",
+                thread_id=None, cwd=tmp_path, codex_home=home, launch_source="terminal",
                 mode="unknown", cwd_kind="launch", reason="current-thread-unverified",
             )
-            writer = WindowTarget(THREAD_ID, DAEMON_PID, 200.0, "daemon", None, tmp_path, None)
+            writer = WindowTarget(THREAD_ID, DAEMON_PID, 200.0, "daemon", None, home, None)
             snapshot = WindowSnapshot({THREAD_ID: (writer,)}, True, windows=(window,))
             pids = {
                 WINDOW_PID: SimpleNamespace(
@@ -51,7 +53,7 @@ def pane(monkeypatch):
                 DAEMON_PID: SimpleNamespace(
                     pid=DAEMON_PID, start=200.0, exe=lambda: "/bin/codex",
                     net_connections=lambda kind: [
-                        SimpleNamespace(laddr=str(tmp_path / "app-server-control" / "app-server-control.sock")),
+                        SimpleNamespace(laddr=str(home / "app-server-control" / "app-server-control.sock")),
                     ],
                 ),
                 TMUX_PID: SimpleNamespace(
@@ -64,9 +66,10 @@ def pane(monkeypatch):
             monkeypatch.setattr(codex_tui_state.psutil, "Process", pids.__getitem__)
             monkeypatch.setattr("aiteam.api.codex_windows.codex_process_start", lambda process: process.start)
             monkeypatch.setattr(codex_tui_state, "has_terminal_stdio", lambda pid: pid == WINDOW_PID)
-            monkeypatch.setattr(codex_tui_state, "writer_locks", lambda pid: (lock,) if pid == writer.pid else ())
+            held_locks = {writer.pid: (lock,)}
+            monkeypatch.setattr(codex_tui_state, "writer_locks", lambda pid: held_locks.get(pid, ()))
             monkeypatch.setattr(
-                codex_tui_state, "writer_lock_still_held", lambda pid, entry: pid == writer.pid and entry == lock,
+                codex_tui_state, "writer_lock_still_held", lambda pid, entry: entry in held_locks.get(pid, ()),
             )
             monkeypatch.setattr(codex_tui_state.executables, "find", lambda name: Path("/bin/tmux"))
             run = Mock(side_effect=[
@@ -76,7 +79,7 @@ def pane(monkeypatch):
             ])
             monkeypatch.setattr(codex_tui_state.subprocess, "run", run)
             yield SimpleNamespace(snapshot=snapshot, window=window, writer=writer, run=run, pids=pids,
-                                  lock=lock, path=socket_path)
+                                  lock=lock, held_locks=held_locks, path=socket_path)
 
 
 def test_binds_requested_pane_to_verified_daemon_writer(pane):
@@ -208,4 +211,14 @@ def test_rejects_writer_replaced_by_link_even_to_same_inode(pane):
     relocated = original.with_name("renamed-lock")
     original.rename(relocated)
     original.symlink_to(relocated)
+    assert codex_tui_state.bind_title(pane.snapshot, pane.window, CANONICAL_TITLE) == pane.window
+
+
+def test_rejects_same_name_lock_held_in_a_different_home(pane, tmp_path):
+    other_home = make_codex_home(tmp_path / "unrelated", linked=False)
+    wrong = other_home / WRITER_LOCK_DIR / pane.lock.path.name
+    wrong.touch()
+    info = wrong.stat()
+    pane.held_locks[DAEMON_PID] = (replace(pane.lock, path=wrong, device=info.st_dev, inode=info.st_ino),)
+
     assert codex_tui_state.bind_title(pane.snapshot, pane.window, CANONICAL_TITLE) == pane.window

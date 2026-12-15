@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
 
+from aiteam.api import codex_homes
 from aiteam.services import managed_paths
 
 WRITER_LOCK_DIR = "thread-writer-locks"
@@ -31,6 +32,22 @@ class WriterLock:
 
     def same_file(self, info: os.stat_result) -> bool:
         return stat.S_ISREG(info.st_mode) and (info.st_dev, info.st_ino) == (self.device, self.inode)
+
+    def belongs_to(self, home: Path) -> bool:
+        """A profile may share its lock directory, never an individual lock link."""
+        if self.path.name != f"{self.thread_id}.lock":
+            return False
+        info = codex_homes.owned_file(home / WRITER_LOCK_DIR, self.path)
+        return info is not None and info.st_nlink == 1 and self.same_file(info)
+
+
+def matching_lock(locks: tuple[WriterLock, ...], home: Path, thread_id: str, *,
+                  exclusive: bool = False) -> WriterLock | None:
+    """A single matching writer is required. First-turn writes need the whole process."""
+    if exclusive and len(locks) != 1:
+        return None
+    matches = [lock for lock in locks if lock.thread_id == thread_id]
+    return matches[0] if len(matches) == 1 and matches[0].belongs_to(home) else None
 
 
 def _writer_lock(fd: int, path: Path, device: int, inode: int) -> WriterLock | None:

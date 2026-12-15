@@ -17,6 +17,7 @@ from aiteam.api.codex_window_locks import WRITER_LOCK_DIR
 from aiteam.api.codex_windows import WindowTarget
 from aiteam.api.wake_push import codex_first_turn
 from aiteam.types import WakeStage
+from unit.api.codex_layout import make_codex_home
 
 THREAD = "01a27051-09ef-71b1-bd8d-c552228af767"
 OTHER_THREAD = "01a27051-0a07-7d63-bb14-11d8573f262a"
@@ -78,25 +79,29 @@ INSERT INTO _sqlx_migrations (version, description, success, checksum, execution
 
 
 @pytest.fixture()
-def local_window(tmp_path, monkeypatch):
-    home = tmp_path.resolve() / "codex home"
+def local_window(request, tmp_path, monkeypatch):
+    linked = getattr(request, "param", False)
+    home = make_codex_home(tmp_path / "profile", linked=linked)
     lock_dir = home / WRITER_LOCK_DIR
-    lock_dir.mkdir(parents=True)
-    sqlite_home = tmp_path.resolve() / "separate queue home"
-    sqlite_home.mkdir()
-    queue_db = sqlite_home / "queue_1.sqlite"
+    lock_path = lock_dir.resolve(strict=True) / f"{THREAD}.lock"
+    assert (lock_path.parent != lock_dir) is linked
+    sqlite_home = home / "sqlite" if linked else None
+    queue_dir = sqlite_home or tmp_path.resolve() / "separate queue home"
+    queue_dir.mkdir(exist_ok=True)
+    queue_db = queue_dir.resolve(strict=True) / "queue_1.sqlite"
     process = psutil.Process()
-    target = WindowTarget(THREAD, process.pid, 456, "standalone", home, home, None)
+    target = WindowTarget(THREAD, process.pid, 456, "standalone", home, home, sqlite_home)
     monkeypatch.setattr(process, "exe", lambda: "/fixture/codex")
     monkeypatch.setattr(psutil, "Process", lambda pid: process)
     monkeypatch.setattr("aiteam.api.codex_windows.codex_process_start", lambda process: 456)
-    with (lock_dir / f"{THREAD}.lock").open("wb") as lock, closing(sqlite3.connect(queue_db)) as connection:
+    with lock_path.open("wb") as lock, closing(sqlite3.connect(queue_db)) as connection:
         fcntl.flock(lock, fcntl.LOCK_EX)
         connection.execute("PRAGMA journal_mode = WAL")
         connection.executescript(_CODEX_QUEUE_MIGRATIONS)
         yield target, queue_db, process
 
 
+@pytest.mark.parametrize("local_window", [False, True], ids=["default-home", "linked-home"], indirect=True)
 async def test_writes_native_message_and_revision_for_only_the_confirmed_window(local_window):
     target, queue_db, _ = local_window
     with closing(sqlite3.connect(queue_db)) as connection, connection:

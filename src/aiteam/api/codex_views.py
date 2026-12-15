@@ -114,18 +114,19 @@ def binding_problem(thread_id: str, writer: WindowTarget, view: CodexWindow | No
 
 
 def _thread_cwd(owner: WindowTarget, *, launch_root: bool = False, standalone_root: bool = False) -> Path | None:
-    """Read thread metadata from the writer's own open state database."""
+    """Read the thread directory using the same writer evidence as root selection."""
+    native = standalone_root or owner.kind == "standalone"
     try:
-        identity = codex_windows.verified_process(owner.pid, owner.process_start_token, native=standalone_root)
+        identity = codex_windows.verified_process(owner.pid, owner.process_start_token, native=native)
         if standalone_root:
             query_root = partial(_codex_state.standalone_root, thread_ids=(owner.thread_id,))
-            root = _codex_state.read(identity.process, query_root, sqlite_home=owner.sqlite_home, recheck_open=True)
+            root = _codex_state.read(identity.process, query_root, writer=owner)
             cwd = root.cwd if root else None
         else:
             query_cwd = partial(_codex_state.thread_cwd, thread_id=owner.thread_id, launch_root=launch_root)
-            cwd = _codex_state.read(identity.process, query_cwd)
+            cwd = _codex_state.read(identity.process, query_cwd, writer=owner)
         if cwd is not None and (
-            codex_windows.verified_process(owner.pid, owner.process_start_token, native=standalone_root) == identity
+            codex_windows.verified_process(owner.pid, owner.process_start_token, native=native) == identity
         ):
             return cwd
     except (psutil.Error, OSError, RuntimeError, ValueError):

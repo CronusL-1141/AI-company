@@ -112,11 +112,9 @@ def test_every_extra_writer_must_be_a_direct_child(tmp_path, archived):
 
 
 @pytest.fixture()
-def native_account(wake, monkeypatch):
-    account = wake.tmp_path / "account"
-    account.mkdir()
+def native_account(profile_home, monkeypatch):
     monkeypatch.setattr(codex_windows, "discover", native_discover)
-    return account
+    return profile_home
 
 
 @pytest.fixture()
@@ -203,13 +201,40 @@ async def test_child_writer_requires_unconflicted_native_lineage(
 
 
 @_NATIVE_TUI
-async def test_resume_does_not_choose_between_two_active_roots(wake, monkeypatch, native_account):
-    state = wake.tmp_path / "state_5.sqlite"
+@pytest.mark.parametrize("writers", [1, 2], ids=["alone", "with-child"])
+@pytest.mark.parametrize("historical", [False, True], ids=["current", "resumed-outside-project"])
+async def test_idle_writer_is_addressed_once_after_closing_state(
+    wake, monkeypatch, native_account, queue_binary, writers, historical,
+):
+    # Given a local writer that kept its locks after the state connection went idle.
+    name = await wake.codex_session(_THREAD)
+    cwd = native_account if historical else wake.root
+    _native_state(native_account / "state_5.sqlite", cwd, archived=False)
+    with _terminal_client(native_account, writers=writers, cwd=cwd) as pid:
+        _inspect_fixture(monkeypatch, pid, "--no-daemon")
+        assert not any(f.path.endswith("state_5.sqlite") for f in psutil.Process(pid).open_files())
+        # When the name is mentioned, only the verified root receives one native pointer.
+        response = await wake.send([name])
+        await wake.settled()
+        assert response.status_code == 201, response.text
+        assert response.json()["wake_skipped"] == []
+        [call] = recorded_calls(queue_binary.parent)
+        assert call["argv"][:3] == ["queue", "--thread", _THREAD]
+        assert call["codex_home"] == str(native_account)
+        [row] = _confirmed(await _roster(wake))
+        assert row["thread_id"] == _THREAD
+        assert row["cwd_kind"] == ("identity" if historical else "thread")
+
+
+@_NATIVE_TUI
+@pytest.mark.parametrize("opened", [True, False], ids=["open-state", "idle"])
+async def test_resume_does_not_choose_between_two_active_roots(wake, monkeypatch, native_account, opened):
+    state = native_account / "state_5.sqlite"
     _native_state(state, wake.root)
     with closing(sqlite3.connect(state)) as db, db:
         db.execute("UPDATE threads SET archived = 0, source = 'cli', thread_source = 'user' WHERE id = ?", (_STALE,))
         db.execute("DELETE FROM thread_spawn_edges WHERE child_thread_id = ?", (_STALE,))
-    with _terminal_client(native_account, writers=2, cwd=wake.root, open_files=(state,)) as pid:
+    with _terminal_client(native_account, writers=2, cwd=wake.root, open_files=(state,) if opened else ()) as pid:
         _inspect_fixture(monkeypatch, pid, "resume", _THREAD, "--no-daemon")
         assert _confirmed(await _roster(wake)) == []
 

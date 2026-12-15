@@ -25,10 +25,9 @@ OTHER = codex_thread("bbc4")
 
 
 @pytest.fixture
-async def window(wake, monkeypatch):
+async def window(wake, monkeypatch, profile_home):
     name = await wake.codex_session(THREAD)
-    home = wake.tmp_path / "writer"
-    home.mkdir()
+    home = profile_home
     wake.open_codex_window(THREAD, home=home)
     api_binary = wake.tmp_path / "codex"
     writer_binary = wake.tmp_path / "native" / "codex"
@@ -278,7 +277,7 @@ async def test_only_a_verified_resume_can_recover_earlier_acknowledged_items(wak
 
 async def test_other_threads_and_same_text_with_another_id_are_never_withdrawn(wake, window):
     other = await wake.codex_session(OTHER)
-    wake.open_codex_window(OTHER, home=wake.tmp_path / "writer")
+    wake.open_codex_window(OTHER, home=wake.windows[THREAD][0].codex_home)
     response = await wake.send([window.name, other], channel="team:both")
     await wake.settled()
     inputs = {row["target_session_id"]: row["queue_item_id"] for row in wake.rows()}

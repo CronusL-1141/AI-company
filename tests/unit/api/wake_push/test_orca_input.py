@@ -18,7 +18,7 @@ from aiteam.clock import utc_now
 from aiteam.types import HarnessId, WakeStage
 
 from ..identity.world import codex_thread
-from .test_long_turn_receipts import _NOW, _lifecycle, _linked_record, _write_record
+from .test_long_turn_receipts import _NOW, _lifecycle, _native_record, _write_record
 from .test_window_roster import _observe, _view, _writer
 
 
@@ -80,19 +80,20 @@ def orca_window(orca_surface, monkeypatch):
     return orca_surface
 
 
-@pytest.mark.parametrize("state", ["idle", "running", "draft"])
-async def test_orca_with_linked_sessions_uses_the_observed_turn(orca_surface, tmp_path, monkeypatch, state):
-    writer, path = _linked_record(tmp_path, monkeypatch)
+@pytest.mark.parametrize("state", ["idle", "idle-draft", "running", "draft"])
+async def test_orca_uses_the_observed_turn(orca_surface, profile_home, monkeypatch, state):
+    idle = state in {"idle", "idle-draft"}
+    writer, path = _native_record(profile_home, monkeypatch, state_open=not idle)
     events = [_lifecycle("task_started", _NOW)]
-    if state == "idle":
+    if idle:
         events.append(_lifecycle("task_complete", _NOW))
-    if state == "draft":
+    if state in {"draft", "idle-draft"}:
         orca_surface.screen["draft"] = "unsent text"
     _write_record(path, writer.thread_id, *events)
     result = await codex.orca.submit(orca_surface.view.orca_pane, writer, "x" * 214,
                                      verify=AsyncMock(return_value=True))
     commands = [call.args[0][2] for call in orca_surface.cli.await_args_list]
-    if state == "idle":
+    if idle:
         assert result is codex.orca.QueueFallback.IDLE and commands == []
     elif state == "draft":
         assert result is codex.orca.QueueFallback.DRAFT and commands == ["show", "read"]

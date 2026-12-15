@@ -15,8 +15,14 @@ from aiteam.api.wake_push import registry, switches
 from aiteam.services.notices import ledger
 from aiteam.types import HarnessId
 
+from ..codex_layout import make_codex_home
 from ..identity.conftest import app, template  # noqa: F401 - shared fixtures
 from .world import RecordingTransport, WakeWorld
+
+
+@pytest.fixture(params=[False, True], ids=["default-home", "account-home"])
+def profile_home(tmp_path, request):
+    return make_codex_home(tmp_path / "user", linked=request.param)
 
 
 @pytest.fixture()

@@ -18,6 +18,7 @@ from aiteam.api.wake_push.transport import TransportResult
 from aiteam.clock import utc_now
 from aiteam.types import HarnessId, WakeStage
 
+from ..codex_layout import make_codex_home
 from ..identity.world import codex_thread
 
 _NOW = datetime(2026, 12, 14, 19, tzinfo=UTC)
@@ -40,20 +41,19 @@ def _write_record(path, thread, *records):
     path.write_text("".join(json.dumps(record) + "\n" for record in (header, *records)), encoding="utf-8")
 
 
-def _native_record(tmp_path, monkeypatch):
+def _native_record(home, monkeypatch, *, state_open=True):
     if sys.platform not in {"darwin", "linux"}:
         pytest.skip("requires the native Codex writer and no-follow file checks")
-    home = tmp_path.resolve()
     thread = codex_thread("b001")
-    path = home / "sessions" / f"rollout-2026-12-14T17-00-00-{thread}.jsonl"
-    path.parent.mkdir()
+    path = (home / "sessions").resolve() / "2026" / "12" / "14" / f"rollout-2026-12-14T17-00-00-{thread}.jsonl"
+    path.parent.mkdir(parents=True)
     state = home / "state_5.sqlite"
     with closing(sqlite3.connect(state)) as database, database:
         database.execute("CREATE TABLE threads (id TEXT PRIMARY KEY, rollout_path TEXT, archived INTEGER, "
                          "thread_source TEXT, attached_thread_parent_id TEXT)")
         database.execute("INSERT INTO threads VALUES (?, ?, 0, 'user', NULL)", (thread, str(path)))
-    writer = codex_windows.WindowTarget(thread, os.getpid(), 1.0, "standalone", home, home, home)
-    process = SimpleNamespace(open_files=lambda: [SimpleNamespace(path=str(state))])
+    writer = codex_windows.WindowTarget(thread, os.getpid(), 1.0, "standalone", home, home, None)
+    process = SimpleNamespace(open_files=lambda: [SimpleNamespace(path=str(state))] if state_open else [])
 
     def verify(pid, started=None, *, native=False, live=False):
         if pid != writer.pid or started not in (None, writer.process_start_token):
@@ -66,24 +66,23 @@ def _native_record(tmp_path, monkeypatch):
 
 
 @pytest.fixture
-def native_record(tmp_path, monkeypatch):
-    return _native_record(tmp_path, monkeypatch)
+def native_record(profile_home, monkeypatch):
+    return _native_record(profile_home, monkeypatch)
 
 
-def _linked_record(tmp_path, monkeypatch):
-    writer, path = _native_record(tmp_path, monkeypatch)
-    account = tmp_path.resolve() / "account"
-    account.mkdir()
-    (account / "sessions").symlink_to(path.parent, target_is_directory=True)
-    return replace(writer, codex_home=account), path
+def test_idle_observation_recovers_the_last_completed_turn_without_an_open_db(profile_home, monkeypatch):
+    writer, path = _native_record(profile_home, monkeypatch, state_open=False)
+    _write_record(path, writer.thread_id, _lifecycle("task_started", _NOW), _lifecycle("task_complete", _NOW))
+    turn = codex_turn.observe(writer)
+    assert turn is not None and turn.id == _TURN and turn.state == "idle"
 
 
 @pytest.mark.parametrize("spelling", ["physical", "account"])
 def test_linked_sessions_recognize_a_dequeued_turn(tmp_path, monkeypatch, spelling):
-    writer, path = _linked_record(tmp_path, monkeypatch)
+    writer, path = _native_record(make_codex_home(tmp_path, linked=True), monkeypatch)
     if spelling == "account":
-        alias = writer.codex_home / "sessions" / path.name
-        with closing(sqlite3.connect(writer.sqlite_home / "state_5.sqlite")) as database, database:
+        alias = writer.codex_home / "sessions" / path.relative_to(tmp_path.resolve() / ".codex" / "sessions")
+        with closing(sqlite3.connect(writer.codex_home / "state_5.sqlite")) as database, database:
             database.execute("UPDATE threads SET rollout_path = ?", (str(alias),))
     started = _lifecycle("task_started", _NOW)
     started["payload"]["turn_attribution"] = {"turn_id": _TURN, "turn_trigger": "queue"}
@@ -96,7 +95,7 @@ def test_linked_sessions_recognize_a_dequeued_turn(tmp_path, monkeypatch, spelli
     "wrong-root", "switched-root", "replaced-file", "linked-file", "wrong-thread", "linked-subdir",
 ])
 def test_a_linked_sessions_root_does_not_authorize_other_records(tmp_path, monkeypatch, case):
-    writer, path = _linked_record(tmp_path, monkeypatch)
+    writer, path = _native_record(make_codex_home(tmp_path, linked=True), monkeypatch)
     sessions = writer.codex_home / "sessions"
     other = tmp_path.resolve() / "other"
     other.mkdir()
@@ -127,7 +126,7 @@ def test_a_linked_sessions_root_does_not_authorize_other_records(tmp_path, monke
     elif case == "linked-subdir":
         (path.parent / "day").symlink_to(other, target_is_directory=True)
         path.rename(other / path.name)
-        with closing(sqlite3.connect(writer.sqlite_home / "state_5.sqlite")) as database, database:
+        with closing(sqlite3.connect(writer.codex_home / "state_5.sqlite")) as database, database:
             database.execute("UPDATE threads SET rollout_path = ?", (str(path.parent / "day" / path.name),))
     assert codex_turn.observe(writer) is None
 

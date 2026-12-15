@@ -1,45 +1,96 @@
-"""Read native thread metadata through the writer's open state database."""
+"""Read native thread metadata from the verified writer's state database."""
 
 from __future__ import annotations
 
 import json
-import os
 import sqlite3
-import stat
 from collections.abc import Callable, Sequence
 from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TypeVar
+from typing import TYPE_CHECKING, TypeVar
 
 import psutil
+
+from aiteam.api import codex_homes
+
+if TYPE_CHECKING:
+    from aiteam.api.codex_windows import WindowTarget
 
 _T = TypeVar("_T")
 _STATE_DB = "state_5.sqlite"
 
 
-def _open_state_paths(process: psutil.Process) -> set[Path]:
-    return {Path(file.path) for file in process.open_files() if Path(file.path).name == _STATE_DB}
+@dataclass(frozen=True)
+class _StateFile:
+    path: Path
+    device: int
+    inode: int
+    opened: bool
+    snapshot: tuple[int, int] | None
+
+    def uri(self) -> str:
+        # A plain read-only open of a checkpointed WAL database can create
+        # sidecars. Immutable reads are safe only for a verified, quiet file.
+        suffix = "&immutable=1" if self.snapshot is not None else ""
+        return self.path.as_uri() + "?mode=ro" + suffix
+
+
+def _has_live_wal(path: Path) -> bool:
+    """Another writer may still have committed rows in the shared WAL."""
+    if path.with_name(_STATE_DB + "-journal").exists():
+        raise ValueError("Unresolved state journal")
+    sidecars = [path.with_name(_STATE_DB + suffix) for suffix in ("-wal", "-shm")]
+    if not any(sidecar.exists() for sidecar in sidecars):
+        return False
+    if any(codex_homes.owned_file(path.parent, sidecar) is None for sidecar in sidecars):
+        raise ValueError("Incomplete state WAL")
+    return True
+
+
+def _state_file(process: psutil.Process, writer: WindowTarget) -> _StateFile | None:
+    files = process.open_files()
+    paths = {Path(file.path) for file in files if Path(file.path).name == _STATE_DB}
+    if len(paths) > 1:
+        return None
+    if paths:
+        path = next(iter(paths))
+        directory = writer.sqlite_home or path.parent
+        if writer.codex_home is not None and writer.routing_known:
+            directory = codex_homes.sqlite_directory(writer.codex_home, directory)
+    else:
+        # Only a successful enumeration with zero state files indicates a possible
+        # idle pool. Shared servers still require an open database.
+        if writer.kind != "standalone" or not writer.routing_known or writer.codex_home is None:
+            return None
+        directory = codex_homes.sqlite_directory(writer.codex_home, writer.sqlite_home)
+        if not directory.is_absolute():
+            return None
+        # A live queue can disprove a profile edited since launch. Its
+        # absence cannot identify a different directory or authorize a read.
+        if any(not codex_homes.same_directory(directory, Path(file.path).parent)
+               for file in files if Path(file.path).name == "queue_1.sqlite"):
+            return None
+        path = directory.resolve(strict=True) / _STATE_DB
+    info = codex_homes.owned_file(directory, path)
+    if info is None or path.resolve(strict=True) != path:
+        return None
+    snapshot = None if paths or _has_live_wal(path) else (info.st_size, info.st_mtime_ns)
+    return _StateFile(path, info.st_dev, info.st_ino, bool(paths), snapshot)
 
 
 def read(process: psutil.Process, query: Callable[[sqlite3.Connection], _T | None],
-         *, sqlite_home: Path | None = None, recheck_open: bool = False) -> _T | None:
+         *, writer: WindowTarget) -> _T | None:
     """Read one owned state file. Callers verify the process generation around the read."""
     try:
-        paths = _open_state_paths(process)
-        if len(paths) != 1:
+        source = _state_file(process, writer)
+        if source is None:
             return None
-        path = next(iter(paths))
-        if sqlite_home is not None and path.parent != sqlite_home:
-            return None
-        info = path.stat()
-        if info.st_uid != os.getuid() or not stat.S_ISREG(info.st_mode) or path.resolve(strict=True) != path:
-            return None
-        with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=0.05)) as db:
+        with closing(sqlite3.connect(source.uri(), uri=True, timeout=0.05)) as db:
             db.execute("PRAGMA trusted_schema=OFF")
+            db.execute("PRAGMA query_only=ON")
             result = query(db)
-        if (result is not None and (not recheck_open or _open_state_paths(process) == paths)
-                and os.path.samestat(info, path.stat())):
+        if result is not None and _state_file(process, writer) == source:
             return result
     except (sqlite3.Error, psutil.Error, OSError, RuntimeError, ValueError):
         return None

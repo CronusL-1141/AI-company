@@ -11,9 +11,9 @@ from collections import defaultdict
 from dataclasses import dataclass
 from pathlib import Path
 
-from aiteam.api.codex_window_locks import WRITER_LOCK_DIR, WriterLock, file_descriptor_matches, writer_locks
+from aiteam.api import codex_homes
+from aiteam.api.codex_window_locks import WriterLock, file_descriptor_matches, matching_lock, writer_locks
 from aiteam.api.codex_windows import VerifiedProcess, WindowTarget, verified_process
-from aiteam.services import managed_paths
 
 _QUEUE_DB_NAME = "queue_1.sqlite"
 _QUEUE_FILES = (_QUEUE_DB_NAME, _QUEUE_DB_NAME + "-wal", _QUEUE_DB_NAME + "-shm")
@@ -51,7 +51,7 @@ def observe_writer_queue(writer: WindowTarget, *, exclusive_lock: bool = False) 
             or _owned_directory(home) is None):
         return None
     identity = verified_process(writer.pid, writer.process_start_token, native=True, live=True)
-    lock = _matching_lock(writer, home, exclusive_lock=exclusive_lock)
+    lock = matching_lock(writer_locks(writer.pid), home, writer.thread_id, exclusive=exclusive_lock)
     if lock is None:
         return None
 
@@ -64,7 +64,7 @@ def observe_writer_queue(writer: WindowTarget, *, exclusive_lock: bool = False) 
     if len(paths) != 1:
         return None
     path = paths[0]
-    if writer.sqlite_home is not None and path.parent != writer.sqlite_home:
+    if writer.sqlite_home is not None and not codex_homes.same_directory(writer.sqlite_home, path.parent):
         return None
     directory = _owned_directory(path.parent)
     if directory is None:
@@ -77,26 +77,6 @@ def observe_writer_queue(writer: WindowTarget, *, exclusive_lock: bool = False) 
     return _WriterQueue(path, identity, lock, directory_identity, files)
 
 
-def _matching_lock(writer: WindowTarget, home: Path, *, exclusive_lock: bool) -> WriterLock | None:
-    locks = writer_locks(writer.pid)
-    if exclusive_lock and len(locks) != 1:
-        return None
-
-    lock_dir = home / WRITER_LOCK_DIR
-    expected = lock_dir / f"{writer.thread_id}.lock"
-    # First-turn writing supports a linked lock root when the held lock belongs to that same directory.
-    root = lock_dir if exclusive_lock else home
-    for lock in locks:
-        if lock.thread_id != writer.thread_id or lock.path.name != expected.name:
-            continue
-        if not exclusive_lock and lock.path != expected:
-            continue
-        info = _checked_stat(root, expected)
-        if _owned_queue_file(info) and lock.same_file(info) and lock_dir.samefile(lock.path.parent):
-            return lock
-    return None
-
-
 def _queue_file_identities(
     pid: int, queue_path: Path, descriptors: dict[Path, list[int]],
 ) -> tuple[tuple[int, int], ...] | None:
@@ -105,7 +85,7 @@ def _queue_file_identities(
     # files held by the writer before either path opens the database.
     for name in _QUEUE_FILES:
         path = queue_path.with_name(name)
-        info = _checked_stat(queue_path.parent, path)
+        info = codex_homes.checked_stat(queue_path.parent, path)
         if not _owned_queue_file(info) or not any(
             file_descriptor_matches(pid, fd, path, info) for fd in descriptors.get(path, ())
         ):
@@ -117,15 +97,8 @@ def _queue_file_identities(
 def _owned_directory(path: Path) -> os.stat_result | None:
     if not path.is_absolute() or path.resolve(strict=True) != path:
         return None
-    info = _checked_stat(path.parent, path)
+    info = codex_homes.checked_stat(path.parent, path)
     return info if stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid() else None
-
-
-def _checked_stat(root: Path, path: Path) -> os.stat_result:
-    managed_paths.check(root, path)
-    info = path.stat()
-    managed_paths.check(root, path)
-    return info
 
 
 def _owned_queue_file(info: os.stat_result) -> bool:

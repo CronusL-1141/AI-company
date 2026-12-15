@@ -67,8 +67,7 @@ def observe(writer: codex_windows.WindowTarget) -> Turn | None:
         return None
     try:
         identity = codex_windows.verified_process(writer.pid, writer.process_start_token, native=True, live=True)
-        path = _codex_state.read(identity.process, lambda db: _root_path(db, writer.thread_id),
-                                 sqlite_home=writer.sqlite_home, recheck_open=True)
+        path = _codex_state.read(identity.process, lambda db: _root_path(db, writer.thread_id), writer=writer)
         sessions = writer.codex_home / "sessions"
         if path is None or not sessions.is_absolute():
             return None

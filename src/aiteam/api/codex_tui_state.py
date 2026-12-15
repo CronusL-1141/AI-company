@@ -12,9 +12,10 @@ from pathlib import Path
 import psutil
 
 from aiteam import executables
+from aiteam.api import codex_homes
 from aiteam.api.codex_window_locks import (
-    WRITER_LOCK_DIR,
     has_terminal_stdio,
+    matching_lock,
     writer_lock_still_held,
     writer_locks,
 )
@@ -54,12 +55,12 @@ def _matching_writer(
 ) -> WindowTarget | None:
     matching = [
         target for sid, targets in snapshot.targets.items() if sid.startswith(prefix)
-        for target in targets if target.codex_home in (home, None)
+        for target in targets if target.codex_home is None or codex_homes.same_directory(target.codex_home, home)
     ]
     if len(matching) != 1 or len(snapshot.targets.get(thread_id, ())) != 1:
         return None
     target = matching[0]
-    if target.thread_id != thread_id or target.codex_home != home:
+    if target.thread_id != thread_id or target.codex_home is None:
         return None
     if target.kind == "standalone" and (target.pid, target.process_start_token) != (
         view.pid, view.process_start_token,
@@ -74,14 +75,11 @@ def _verify_writer(target: WindowTarget, home: Path) -> bool:
     process = verified_process(target.pid, target.process_start_token, native=True).process
     if target.kind == "daemon" and not _bound_to_endpoint(process, home / _DAEMON_SOCKET):
         return False
-    path = home / WRITER_LOCK_DIR / f"{target.thread_id}.lock"
-    matches = [lock for lock in writer_locks(target.pid) if lock.path == path and lock.thread_id == target.thread_id]
-    if len(matches) != 1 or not writer_lock_still_held(target.pid, matches[0]):
+    lock = matching_lock(writer_locks(target.pid), home, target.thread_id)
+    if lock is None or not writer_lock_still_held(target.pid, lock):
         return False
-    managed_paths.check(home, path)
-    info = path.stat()
     verified_process(target.pid, target.process_start_token, native=True)
-    return matches[0].same_file(info) and info.st_uid == os.getuid()
+    return lock.belongs_to(home)
 
 
 def _bound_to_endpoint(process: psutil.Process, endpoint: Path) -> bool:
