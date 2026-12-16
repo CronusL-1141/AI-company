@@ -61,3 +61,18 @@ async def test_a_changed_source_with_the_same_size_and_mtime_is_not_executed(pac
         os.utime(cold, ns=(before.st_atime_ns, before.st_mtime_ns))
         assert importlib.import_module("example_service.cold").value == "old"
         assert source_snapshot.update_hint()
+
+
+async def test_an_unreadable_source_neither_stops_the_service_nor_counts_as_an_update(package):
+    # Emacs keeps a dangling link named after the file beside every unsaved edit.
+    lock = package / ".#cold.py"
+    lock.symlink_to("someone@host.1:2")
+    (package / "folder.py").mkdir()
+    async with source_snapshot.serving("api"):
+        assert source_snapshot.update_hint() is None
+        lock.unlink()
+        assert source_snapshot.update_hint() is None
+        lock.symlink_to("someone@host.1:2")
+        assert source_snapshot.update_hint() is None
+        (package / "cold.py").write_text("value = 'new'\n")
+        assert source_snapshot.update_hint()

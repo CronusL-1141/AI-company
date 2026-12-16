@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import os
 import sys
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from importlib.machinery import ModuleSpec, PathFinder, SourceFileLoader
 from importlib.util import spec_from_file_location
 from pathlib import Path
@@ -47,6 +48,11 @@ class _Source(SourceFileLoader):
         return self.source_to_code(body, self.path)
 
 
+def _files(root: Path) -> list[Path]:
+    """The sources Python could import. An editor's lock link or an unreadable file is not one."""
+    return [path for path in root.rglob("*.py") if path.is_file() and os.access(path, os.R_OK)]
+
+
 def _module_name(root: Path, path: Path) -> str:
     parts = path.relative_to(root).with_suffix("").parts
     if parts[-1] == "__init__":
@@ -59,9 +65,10 @@ class _Snapshot:
         self.root = root
         self.process = process
         self.sources = {}
-        for path in root.rglob("*.py"):
+        for path in _files(root):
             name = _module_name(root, path)
-            self.sources[name] = _Source(name, path)
+            with suppress(OSError):  # removed since it was listed, as while switching branches
+                self.sources[name] = _Source(name, path)
 
     def find_spec(self, fullname: str, path=None, target: ModuleType | None = None) -> ModuleSpec | None:
         if not fullname.startswith(self.root.name + "."):
@@ -77,7 +84,7 @@ class _Snapshot:
     def changed(self) -> bool:
         """Check only on a health or notice request. A timestamp change alone is harmless."""
         try:
-            paths = list(self.root.rglob("*.py"))
+            paths = _files(self.root)
             if len(paths) != len(self.sources):
                 return True
             for path in paths:
