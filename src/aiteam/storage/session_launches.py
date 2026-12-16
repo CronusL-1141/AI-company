@@ -28,6 +28,13 @@ _ROSTER_COLUMNS = (
 )
 
 
+def _read_launch(row: SessionLaunchModel) -> SessionLaunch:
+    launch = row.to_pydantic()
+    if launch.status == "arrived":
+        launch.reason = ""  # An arrival supersedes an older window reason.
+    return launch
+
+
 class SessionLaunchStore:
     """Persistent state of window commands and hook arrivals in one database."""
 
@@ -45,7 +52,7 @@ class SessionLaunchStore:
     async def get(self, launch_id: str) -> SessionLaunch | None:
         async with get_session(self._db_url) as session:
             row = await session.get(SessionLaunchModel, launch_id)
-            return row.to_pydantic() if row is not None else None
+            return _read_launch(row) if row is not None else None
 
     async def list(self, *, project_id: str = "", status: str = "", limit: int = 50) -> list[SessionLaunch]:
         query = select(SessionLaunchModel).order_by(_COLUMNS.created_at.desc(), _COLUMNS.id.desc()).limit(max(0, limit))
@@ -54,7 +61,7 @@ class SessionLaunchStore:
         if status:
             query = query.where(_COLUMNS.status == status)
         async with get_session(self._db_url) as session:
-            return [row.to_pydantic() for row in await session.scalars(query)]
+            return [_read_launch(row) for row in await session.scalars(query)]
 
     async def counts(self, since: datetime) -> dict[str, int]:
         """Total and per-status counts for requests created at or after ``since``."""
@@ -117,7 +124,11 @@ class SessionLaunchStore:
             (_ENTRY_OPENED | (_COLUMNS.status == "arrived"), _COLUMNS.status),
             else_=outcome.status,
         )
-        values["reason"] = case((_ENTRY_OPENED, _COLUMNS.reason), else_=outcome.reason)
+        values["reason"] = case(
+            (_COLUMNS.status == "arrived", ""),
+            (_ENTRY_OPENED, _COLUMNS.reason),
+            else_=outcome.reason,
+        )
         keep_entry = _USES_TERMINAL_ENTRY if outcome.status == "unknown" else _ENTRY_OPENED
         values["actual_where"] = case((keep_entry, _COLUMNS.actual_where), else_=outcome.actual_where)
         detail = literal(outcome.detail, type_=_COLUMNS.detail.type)
@@ -160,7 +171,9 @@ class SessionLaunchStore:
             statement = statement.where(
                 _COLUMNS.id == launch_id, _COLUMNS.cwd == cwd, _COLUMNS.session_id.is_(None), ~taken,
             )
-        statement = statement.values(session_id=session_id, status="arrived", arrived_at=at).returning(*_COLUMNS)
+        statement = statement.values(
+            session_id=session_id, status="arrived", reason="", arrived_at=at,
+        ).returning(*_COLUMNS)
         async with get_session(self._db_url) as session:
             # The conditional UPDATE is itself atomic. Only a caller with a
             # shorter foreground deadline needs to override SQLite's lock wait.

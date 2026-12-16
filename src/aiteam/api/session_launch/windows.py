@@ -107,6 +107,37 @@ def _orca_result(output: dict[str, Any]) -> dict[str, Any]:
     return result if output.get("ok") is True and isinstance(result, dict) else {}
 
 
+def _orca_create_outcome(output: dict[str, Any]) -> LaunchOutcome:
+    result = output.get("result")
+    if output.get("ok") is not True:
+        field = "ok"
+    elif not isinstance(result, dict):
+        field = "result"
+    else:
+        terminal = result.get("terminal")
+        # Orca 1.4.293 nests the terminal. Older receipts put its fields in result.
+        for receipt in (terminal, result):
+            if not isinstance(receipt, dict):
+                continue
+            handle = receipt.get("handle")
+            if not isinstance(handle, str) or not handle.strip():
+                continue
+            detail = {"handle": handle}
+            tab_id, surface = receipt.get("tabId"), receipt.get("surface")
+            if isinstance(tab_id, str) and tab_id.strip():
+                detail["tabId"] = tab_id
+            if surface in ("visible", "background"):
+                detail["surface"] = surface
+            return LaunchOutcome(status="opened", actual_where="orca", detail=detail)
+
+        if isinstance(terminal, dict):
+            field = "result.terminal.handle"
+        else:
+            field = "result.terminal" if "terminal" in result else "result.handle"
+    return LaunchOutcome(status="unknown", actual_where="orca", reason="orca_reply_invalid",
+                         detail={"reply_field": field})
+
+
 async def _orca_running(orca: Path) -> bool:
     try:
         code, stdout, _ = await _run([orca, "status", "--json"], _PROBE_TIMEOUT)
@@ -222,11 +253,7 @@ async def _open_orca(row: SessionLaunch, folder: Path, *, focus: bool) -> Launch
     output = _json_object(stdout)
     if code != 0 or output.get("ok") is False:
         return _open_error("orca", stderr=stderr)
-    result = _orca_result(output)
-    handle, tab_id = result.get("handle"), result.get("tabId")
-    if not all(isinstance(value, str) and value for value in (handle, tab_id)):
-        return LaunchOutcome(status="unknown", actual_where="orca", reason="orca_reply_invalid")
-    return LaunchOutcome(status="opened", actual_where="orca", detail={"handle": handle, "tabId": tab_id})
+    return _orca_create_outcome(output)
 
 
 async def _prepare_script(row: SessionLaunch, folder: Path) -> Path | None:

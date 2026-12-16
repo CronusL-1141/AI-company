@@ -136,7 +136,12 @@ def make_launch(tmp_path, *, host="codex", **fields):
     return row, folder
 
 
-def make_orca(tmp_path, *, repos=(), expected_repo=None, mode="opened", delays=(0, 0)):
+def make_orca(tmp_path, *, repos=(), expected_repo=None, mode="opened", delays=(0, 0), reply=None):
+    if reply is None:
+        # Orca 1.4.293's terminal.create RPC wraps the created terminal inside result.
+        reply = {"ok": True, "result": {"terminal": {
+            "handle": "terminal-handle", "tabId": "tab-7", "surface": "visible",
+        }}}
     trace = tmp_path / "orca.jsonl"
     fake = executable(tmp_path / "orca", f"""\
 import json, os, sys, time
@@ -169,7 +174,7 @@ else:
         print('debug\\x1b\\0\\n' + 'x' * 250, file=sys.stderr)
         sys.exit(1)
     else:
-        print(json.dumps({{'ok': True, 'result': {{'handle': 'terminal-handle', 'tabId': 'tab-7'}}}}))
+        print(json.dumps({reply!r}))
 """)
     return fake, trace
 
@@ -395,7 +400,7 @@ async def test_orca_opens_in_longest_registered_project_via_the_shell_function(
 
     # Then only one terminal is created, argv omits the prompt, and the child environment is clean
     assert (result.status, result.actual_where, result.detail) == (
-        "opened", "orca", {"handle": "terminal-handle", "tabId": "tab-7"},
+        "opened", "orca", {"handle": "terminal-handle", "tabId": "tab-7", "surface": "visible"},
     )
     calls = trace_rows(trace)
     assert len(calls) == 3
@@ -446,6 +451,69 @@ Path({str(observed)!r}).write_text(json.dumps([sys.argv[1:], os.getcwd(), observ
         expected_env = {"AITEAM_LAUNCH_ID": None, "CODEX_HOME": None, "CLAUDE_CONFIG_DIR": str(account)}
     assert json.loads(observed.read_bytes()) == [expected_args, str(cwd), expected_env]
     assert not (cwd / "should-not-run").exists()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("result,detail", [
+    pytest.param(
+        {"terminal": {"handle": "term-1", "tabId": "tab-7", "surface": "background"}},
+        {"handle": "term-1", "tabId": "tab-7", "surface": "background"}, id="background-pty",
+    ),
+    pytest.param(
+        {"terminal": {"handle": "term-1", "surface": "background", "warning": "private response text"}},
+        {"handle": "term-1", "surface": "background"}, id="background-handle-only",
+    ),
+    pytest.param(
+        {"terminal": {"handle": "term-1", "tabId": 17, "surface": "visible"}},
+        {"handle": "term-1", "surface": "visible"}, id="visible-invalid-optional-tab-id",
+    ),
+    pytest.param(
+        {"handle": "term-1", "tabId": "tab-7"}, {"handle": "term-1", "tabId": "tab-7"}, id="legacy",
+    ),
+])
+async def test_orca_accepts_a_created_terminal_without_requiring_a_tab_id(tmp_path, monkeypatch, result, detail):
+    # Given an Orca create receipt with a handle, with or without a visible tab
+    row, folder = make_launch(tmp_path)
+    project = Path(row.cwd)
+    orca, trace = make_orca(tmp_path, repos=(project,), expected_repo=project, reply={"ok": True, "result": result})
+    install_standin(monkeypatch, orca=orca)
+    configure_mac(monkeypatch)
+
+    # When the user requests a launch without switching focus
+    outcome = await windows.open_window(row, folder, focus=False)
+
+    # Then the terminal is recorded as created and its known presentation is preserved
+    assert (outcome.status, outcome.actual_where, outcome.reason, outcome.detail) == ("opened", "orca", "", detail)
+    calls = [argv for argv, _ in trace_rows(trace)]
+    assert [argv[:2] for argv in calls] == [["status", "--json"], ["repo", "list"], ["terminal", "create"]]
+    assert "--focus" not in calls[-1]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reply,field", [
+    pytest.param({"ok": True, "result": "private response text"}, "result", id="invalid-result"),
+    pytest.param(
+        {"ok": True, "result": {"terminal": "private response text"}}, "result.terminal", id="invalid-terminal",
+    ),
+    pytest.param(
+        {"ok": True, "result": {"terminal": {"tabId": "private response text", "surface": "visible"}}},
+        "result.terminal.handle", id="missing-handle",
+    ),
+])
+async def test_unreadable_orca_receipt_names_the_field_without_quoting_the_reply(tmp_path, monkeypatch, reply, field):
+    # Given a success envelope with an unreadable terminal or result field
+    row, folder = make_launch(tmp_path)
+    project = Path(row.cwd)
+    orca, _ = make_orca(tmp_path, repos=(project,), expected_repo=project, reply=reply)
+    install_standin(monkeypatch, orca=orca)
+    configure_mac(monkeypatch)
+
+    # When the user asks Orca to launch a terminal
+    outcome = await windows.open_window(row, folder, focus=False)
+
+    # Then the receipt identifies the unreadable field and includes no reply values
+    assert (outcome.status, outcome.actual_where, outcome.reason) == ("unknown", "orca", "orca_reply_invalid")
+    assert outcome.detail == {"reply_field": field}
 
 
 @pytest.mark.asyncio
@@ -521,6 +589,8 @@ async def test_no_second_window_after_orca_create_starts(tmp_path, monkeypatch, 
         excerpt = result.detail["stderr"]
         assert len(excerpt) == 200
         assert all(char.isprintable() for char in excerpt)
+    elif mode == "bad_reply":
+        assert result.detail == {"reply_field": "ok"}
 
 
 @pytest.mark.asyncio

@@ -22,6 +22,12 @@ async def db_url(tmp_path):
     await close_db()
 
 
+async def stored_reason(db_url, launch_id):
+    async with get_engine(db_url).connect() as connection:
+        result = await connection.exec_driver_sql("SELECT reason FROM session_launches WHERE id = ?", (launch_id,))
+        return result.scalar_one()
+
+
 async def test_create_retry_keeps_the_original_request(db_url):
     launch = SessionLaunch(
         host="codex",
@@ -45,15 +51,19 @@ async def test_create_retry_keeps_the_original_request(db_url):
 
 
 @pytest.mark.parametrize("arrives_first", [True, False], ids=["arrive-first", "finish-first"])
-@pytest.mark.parametrize("outcome_status", ["opened", "unknown", "manual"])
-async def test_arrival_and_window_result_survive_either_order(db_url, arrives_first, outcome_status):
+@pytest.mark.parametrize("outcome_status,reason", [
+    pytest.param("opened", "", id="opened"),
+    pytest.param("manual", "", id="manual"),
+    pytest.param("unknown", "window_timeout", id="timeout"),
+    pytest.param("unknown", "orca_reply_invalid", id="invalid-receipt"),
+])
+async def test_arrival_and_window_result_survive_either_order(db_url, arrives_first, outcome_status, reason):
     launch = SessionLaunch(host="codex", cwd="/project", project_id="project", prompt="private")
     store = SessionLaunchStore(db_url)
     await store.create(launch)
     arrived_at = datetime(2026, 12, 12, 7, tzinfo=timezone(timedelta(hours=-8)))
     binding = dict(host="codex", session_id="thread", cwd="/project", launch_id=launch.id, at=arrived_at)
     actual_where = "manual" if outcome_status == "manual" else "orca"
-    reason = "window_timeout" if outcome_status == "unknown" else ""
     outcome = LaunchOutcome(status=outcome_status, actual_where=actual_where, reason=reason, detail={"tab": "42"})
 
     if arrives_first:
@@ -63,12 +73,13 @@ async def test_arrival_and_window_result_survive_either_order(db_url, arrives_fi
         assert (await store.finish(launch.id, outcome)).status == outcome_status
         assert (await store.bind(**binding)).status == "arrived"
 
+    assert await stored_reason(db_url, launch.id) == ""
     reader = SessionLaunchStore(db_url)
     saved = await reader.get(launch.id)
     assert saved is not None
     assert saved.status == "arrived"
     assert saved.actual_where == actual_where
-    assert saved.reason == reason
+    assert saved.reason == ""
     assert saved.detail == {"tab": "42"}
     assert saved.arrived_at == datetime(2026, 12, 12, 15, tzinfo=UTC)
     assert saved.arrived_at.tzinfo is UTC
@@ -82,6 +93,25 @@ async def test_arrival_and_window_result_survive_either_order(db_url, arrives_fi
     assert roster["thread"].id == launch.id
     assert roster["thread"].prompt == ""
     assert saved.prompt == "private"
+
+
+async def test_historical_arrival_hides_the_stale_reason_without_rewriting_the_record(db_url):
+    # Given a record left by an older version with an Orca diagnostic and a confirmed arrival
+    launch = SessionLaunch(
+        host="codex", cwd="/project", project_id="project", prompt="private", actual_where="orca",
+        status="arrived", reason="orca_reply_invalid", session_id="thread",
+        detail={"reply_field": "result.terminal.handle"}, arrived_at=datetime(2026, 12, 12, 15, tzinfo=UTC),
+    )
+    await SessionLaunchStore(db_url).create(launch)
+
+    # When reviewing the launch individually or in the project history
+    reader = SessionLaunchStore(db_url)
+
+    # Then the arrival is shown without the old reason and the original evidence is preserved
+    expected = launch.model_copy(update={"reason": ""})
+    assert await reader.get(launch.id) == expected
+    assert await reader.list(project_id=launch.project_id, status="arrived") == [expected]
+    assert await stored_reason(db_url, launch.id) == launch.reason
 
 
 async def test_concurrent_codex_claims_bind_once_after_matching_host_and_cwd(db_url):

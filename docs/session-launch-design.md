@@ -109,7 +109,7 @@
 | 编号 | 事实 | 出处 |
 |---|---|---|
 | F20 | `orca status --json` 能判断 Orca 是否在运行（看 `result.app.running` 与 `result.runtime.reachable`），空闲时用时 0.3 到 1.1 秒。高负载时，状态和项目列表两项只读检查单次可达 4.3 秒。按进程名判断可能把无窗口的服务进程当作应用。 | 报告 7a8fe641 与 12 月 12 日复测【实测】 |
-| F21 | `orca terminal create --worktree <选择器> --title <名> --command <文本> --json` 开一个看得见的标签，返回句柄、标签 id、面板键与登录进程号；默认不抢焦点 | 同上 §2.3【实测】；`orca terminal create --help`【文档，本次核对】 |
+| F21 | `orca terminal create --worktree <选择器> --title <名> --command <文本> --json` 创建终端。1.4.293 在 `result.terminal` 返回句柄与展示状态，UI 无法接管时仍可能成功创建后台终端。默认尽量创建可见标签而不切焦点 | 同上 §2.3【可见标签实测】。Orca 1.4.293 应用包内 `cli/specs/core.js` 与 `cli/terminals/terminal.js`【安装包源码】 |
 | F22 | 目录必须在 Orca 已登记的项目里：对没登记的目录，`terminal create` 与 `agent launch` 都返回 `selector_not_found`，什么也不创建 | 同上 §2.1【实测】 |
 | F23 | `--command` 的文本是**敲进宿主启动的登录 shell**里的（帮助原文：`--command is typed into whatever shell the host started`） | `orca terminal create --help`【文档，本次核对】 |
 | F24 | 在 Orca 的终端里，`codex` 是 Orca 注入的同名 shell 函数：默认补 `--no-daemon`，用 `-c shell_environment_policy.set.*` 注入 Orca 的面板身份，`CODEX_HOME` 在用户 rc 之后被恢复成 Orca 选中账号的目录。行内写 `CODEX_HOME=… codex` 可以按次覆盖；`command codex` 或在脚本里 `exec` 会绕过整个函数。`claude` 也有同类函数，显式给出的 `CLAUDE_CONFIG_DIR` 会被尊重 | Orca 生成的包装脚本 `~/Library/Application Support/orca/shell-wrappers/<hash>/shell-ready/zsh/.zshenv` 第 213 至 310 行【源码，本次只读核对】；bash、fish 各有对应文件 |
@@ -264,7 +264,7 @@
 - **发出即不换路**：换路只发生在任何会创建东西的命令启动之前（Orca 没运行、目录没登记、shell 不认识）。创建命令一旦启动，无论超时还是报错都不再试第二条路，也不重试：窗口可能已经开出来了。
 - 探测和创建使用独立参数，调用方不向终端发送输入。宿主在窗口中连接交互式标准流。整次开窗总时限 20 秒。Orca 的两次只读探测共用 10 秒，创建命令最多 12 秒，受剩余总时限约束。
 - 开窗作业登记为后台作业（现有的后台作业设施：强引用、有确定终点），请求等它的结果；调用方中途断开不影响作业落账。
-- macOS 只在 `focus=true` 时请求切到前台（命令行与 Dashboard 缺省给）。Windows 与 Linux 由系统终端决定焦点。用户正在别处打字时，抢到前台的窗口可能接收这些按键。
+- macOS 的命令行与 Dashboard 缺省传 `focus=true`。Orca 将它变成切到新标签的请求，系统终端用它请求切到前台。Windows 与 Linux 由系统终端决定焦点。用户正在别处打字时，抢到前台的窗口可能接收这些按键。
 
 **启动文件。** 每次拉起在 OS 数据目录的 `launches/<拉起 id>/` 下（目录 0700）生成：
 
@@ -278,7 +278,7 @@
 2. `orca status --json` 确认应用在运行且运行时可达后再继续。状态或项目列表的只读探测超时，设置页和拉起回执均显示检查超时。此时尚未开窗，`auto` 与 `orca` 都记 `failed` 和 `orca_probe_timeout`，提示稍后重试或手动选择终端。
 3. 用 Orca 的只读列表判定目录属于哪个已登记项目：等于某个登记路径，或是它的子目录（取最长的那个）。不拿创建命令去试探。目录不属于任何登记项目即不可用，原因 `orca_dir_unregistered`。
 4. 用户的登录 shell 是 zsh 或 bash 才继续（敲进去的那行只在这两种里验证过；登录 shell 取系统账户登记的那个，不看 API 的环境变量），否则不可用，原因 `shell_unsupported`；嵌进那一行的路径含单引号、反斜杠或换行时不可用，原因 `path_unquotable`。
-5. `orca terminal create --worktree path:<登记路径> --title <标题> --command <一行> --json`，需要前台时加 `--focus`。标题由 OS 生成（宿主加拉起号），不含任何他人书写的字符。
+5. `orca terminal create --worktree path:<登记路径> --title <标题> --command <一行> --json`。用户请求切换焦点时加 `--focus`，由 Orca 尝试切到新标签。标题由 OS 生成（宿主加拉起号），不含任何他人书写的字符。
 6. Codex 只敲进去一行 `. '<一次性 Orca 脚本路径>'`。脚本在当前登录 shell 里调用 `codex`，因此 Orca 的包装能参与启动。Claude Code 继续用一行 subshell：
 
    ```
@@ -286,7 +286,7 @@
    ```
 
    Claude Code 的账号目录和模型都是可选项。`cwd` 等于登记路径时省掉 `cd`。标签和 shell 历史不含第一句话。两种宿主从文件读第一句话时先补一个点，展开参数时去掉这个点，以保留行末换行。
-7. 命令返回成功记 `opened`，把句柄与标签 id 记进记录的详情；返回失败记 `failed`；超时或回包读不出记 `unknown`。
+7. 成功回执中的非空终端句柄确认终端已创建，记 `opened`。读取 `result.terminal` 并兼容旧版 `result` 顶层，详情保留句柄及回执里有效的标签 id 和展示状态。`surface=background` 表示终端已创建并留在后台。明确失败记 `failed`，超时或无法确认回执记 `unknown`。无法判读的回执只记缺失或无效的字段路径。
 
 只用 `status`、`repo list`、`terminal create` 三个子命令（预探若表明要读工作树列表，再加那一个只读命令）。永不调用 `repo add`、`account select`、`agent launch`、`worktree create` 与任何往已有终端里发字的命令。
 
@@ -405,9 +405,9 @@ Codex 的绑定条件，全部满足才绑，写成一条带条件的更新：
 | 状态 | 含义 |
 |---|---|
 | `preparing` | 已受理，开窗命令还没返回 |
-| `opened` | 开窗命令成功返回。**不表示**宿主已启动或第一轮已开始 |
+| `opened` | 开窗命令成功返回。Orca 可通过 `detail.surface` 区分可见标签与后台终端。会话报到另由 `arrived` 记录 |
 | `manual` | 已生成启动文件，等用户自己执行 |
-| `arrived` | 会话已经由 hook 报到并绑定 |
+| `arrived` | 会话已经由 Hook 报到并绑定。报到时清空较早的开窗原因，保留已有窗口详情 |
 | `failed` | 没开出来，原因码说明为什么 |
 | `unknown` | 开窗命令超时或回包读不出，窗口可能开了也可能没开；之后会话报到照样转 `arrived` |
 
