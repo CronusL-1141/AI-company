@@ -392,6 +392,8 @@ COLUMNS_TO_ENSURE: list[tuple[str, str, str]] = [
     ("sync_state", "registered_role", "VARCHAR(16) NOT NULL DEFAULT ''"),
     ("sync_state", "hardware_uuid", "VARCHAR(64) NOT NULL DEFAULT ''"),
     ("codex_usage_observations", "origin_seq", "INTEGER"),
+    # The thread a charge counts under (docs/usage-overview-design.md §4.4).
+    ("codex_usage_charges", "source_id", "VARCHAR(256)"),
     # Subagent execution lanes (docs/subagent-execution-lanes-design.md §6.7): the
     # dispatch record table is new and comes from create_all; its non-key columns are
     # listed so a database that got an earlier shape of it is repaired, as for notices.

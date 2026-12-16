@@ -61,7 +61,7 @@ Codex 有效窗口卡片的“重置统计起点”按钮，以服务器最新�
 
 **额度**：采样用 `account/read` 和 `account/rateLimits/read`，前后各核对一次账号。`auth.json` 只看文件的大小与修改时间，不读内容；采样期间登录或配置变了，这次结果作废。切换登录账号或授权不可用会暂停旧绑定，网络失败按配置间隔重试。服务停着的时候不补造额度观测。
 
-**用量**：独立的记录器随 API 运行，把 `CODEX_HOME`（默认 `~/.codex`）下 `sessions` 与 `archived_sessions` 里的 JSONL 记进本机数据库。每 5 秒看一遍哪些文件变了，只读变了的部分，正在用的会话先读，历史文件排在后面。记录的是白名单里的使用事实（`codex_usage_observations`），每次请求的额度窗口与金额（`codex_usage_charges`），以及用过的每份价格表（`pricing_catalog_periods`），不含对话正文和凭据。同一响应在分叉、归档、改写后的文件里重复出现，只计一次。入库之前就被删掉的文件无法恢复。
+**用量**：独立的记录器随 API 运行，把 `CODEX_HOME`（默认 `~/.codex`）下 `sessions` 与 `archived_sessions` 里的 JSONL 记进本机数据库。每 5 秒看一遍哪些文件变了，只读变了的部分，正在用的会话先读，历史文件排在后面。记录的是白名单里的使用事实（`codex_usage_observations`），每次请求的额度窗口与金额（`codex_usage_charges`）及其按会话与 15 分钟的合计（`pricing_usage_buckets`），以及用过的每份价格表（`pricing_catalog_periods`），不含对话正文和凭据。读到的请求不论多旧都计价；会话文件已删、只剩用量记录的历史，用 `aiteam usage backfill` 预览，加 `--apply` 补上。同一响应在分叉、归档、改写后的文件里重复出现，只计一次。入库之前就被删掉的文件无法恢复。
 
 **读取接口**：`GET /api/account-usage/{account_key}` 返回 `snapshot_count`、最近一次采样的 `latest_snapshots`、各窗口估算 `pricing_plan_estimates` 和批次估算；完整额度历史用 `GET /api/account-usage/{account_key}/snapshots?limit=100&before=…` 分页读取（最新在前，把 `next_cursor` 原样传回 `before`）。读取只汇总已经存好的金额，不重新计价。
 

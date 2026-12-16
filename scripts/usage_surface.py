@@ -289,6 +289,7 @@ PRICING_SURFACES: tuple[PricingSurface, ...] = (
     }),
     PricingSurface("PricingUsageCharge", {
         "response_id": FieldSpec(PRICING_NON_NUMERIC, note="Recorded response being priced"),
+        "source_id": FieldSpec(PRICING_NON_NUMERIC, note="Thread it counts under, null if its record names none"),
         "status": FieldSpec(PRICING_NON_NUMERIC, note="Priced for good, provisionally or not at all"),
         "catalog_from": FieldSpec(PRICING_NON_NUMERIC, note="PricingCatalogPeriod priced at, or last tried"),
         "model": FieldSpec(PRICING_NON_NUMERIC, note="Original model identity"),

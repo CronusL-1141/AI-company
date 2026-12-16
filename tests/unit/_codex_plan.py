@@ -20,17 +20,28 @@ from types import SimpleNamespace
 from uuid import uuid4
 
 import httpx
+import pytest
 from fastapi import FastAPI
 
 from aiteam.api.routes import account_usage as routes
 from aiteam.clock import utc_now
+from aiteam.services.codex_exec_launch_parser import wrapper_launch_metadata
 from aiteam.services.codex_usage_recorder import CodexUsageRecorder
+from aiteam.services.codex_usage_sources import source_namespace
+from aiteam.services.pricing import load_catalog
 from aiteam.storage.account_usage import AccountUsageRepository
 from aiteam.storage.codex_usage_journal import CodexUsageJournalRepository
 from aiteam.storage.engine_pool import engine_pool
+from aiteam.storage.external_exec import ExternalExecRepository
 from aiteam.storage.repository import StorageRepository
 from aiteam.storage.usage_buckets import UsageBucketStore
-from aiteam.types import PlanUsageSnapshot, PricingAccount, PricingQuotaSnapshot
+from aiteam.types import (
+    ExternalExecFinish,
+    ExternalExecRegistration,
+    PlanUsageSnapshot,
+    PricingAccount,
+    PricingQuotaSnapshot,
+)
 
 WEEK = timedelta(days=7)
 WEEK_MS = int(WEEK.total_seconds() * 1000)
@@ -125,6 +136,30 @@ def write(path: Path, *lines: str) -> Path:
     return path
 
 
+# ---------------------------------------------------------------- runs of codex exec
+
+
+def exec_run(state, thread: str, response_id: str, at: datetime) -> None:
+    """A ``codex exec`` session of one response, whose log states no tier."""
+    write(state.sessions / f"{thread}.jsonl", session(thread, at - timedelta(minutes=5), source="exec"),
+          line("turn_context", at - timedelta(minutes=4), {"turn_id": "turn-one", "model": "gpt-6-astra"}),
+          response(response_id, at, thread=thread, tier=None, turn_id="turn-one"),
+          quota(at + timedelta(seconds=1), state.first))
+
+
+async def launched_fast(state, thread: str, at: datetime) -> None:
+    """The launch of that run at the fast tier, registered by its wrapper."""
+    launches = ExternalExecRepository(state.url)
+    await launches.init_db()
+    launch = ExternalExecRegistration(
+        invocation_id=str(uuid4()), source_namespace=source_namespace(state.default),
+        started_at=at - timedelta(minutes=6), **wrapper_launch_metadata(["-c", "service_tier=fast", "p"]))
+    await launches.register(launch)
+    await launches.bind_thread(launch.invocation_id, thread)
+    await launches.finish(launch.invocation_id, ExternalExecFinish(
+        status="completed", exit_code=0, finished_at=at + timedelta(minutes=1)))
+
+
 # ---------------------------------------------------------------- observations and the page
 
 
@@ -175,3 +210,10 @@ async def page(url: str, recorder: CodexUsageRecorder | None, key: str) -> list[
 def dollars(tokens: Iterable[int]) -> Decimal:
     """What ``MODEL`` costs for these input tokens at the standard tier."""
     return sum((Decimal(count) for count in tokens), Decimal(0)) * Decimal(10) / Decimal(10**6)
+
+
+def load_packaged() -> dict:
+    """The price catalog this version ships, as plain data to make others from."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.delenv("AITEAM_PRICING_CATALOG", raising=False)
+        return load_catalog().model_dump(mode="json")

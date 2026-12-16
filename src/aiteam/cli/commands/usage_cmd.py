@@ -27,6 +27,11 @@ _SOURCE_LABEL = {
     "not_the_session_row": "同一会话的其他 Leader 行（只算最早一行）",
 }
 
+_LEFT_OUT = {
+    "other_provider": "经其他服务商，没有价格",
+    "copy": "分叉会话重放的副本",
+}
+
 
 @app.callback()
 def usage() -> None:
@@ -58,6 +63,7 @@ def _echo_report(report, *, days: int | None) -> None:
                 typer.echo(f"  {day.isoformat()}  {stat.buckets:>8}  {len(stat.sources):>6}  {stat.requests:>9}")
             if len(shown) < len(rows):
                 typer.echo(f"  …… 更早的 {len(rows) - len(shown)} 天未列出（--days 0 列全部）")
+    _echo_amounts(report)
     if report.unbucketed_requests:
         typer.echo(f"\nClaude Code 没有时间戳、进不了任何桶的请求：{report.unbucketed_requests}")
     if report.rows_behind_file:
@@ -66,6 +72,22 @@ def _echo_report(report, *, days: int | None) -> None:
     if report.codex_skipped or report.codex_unreadable:
         skipped = "，".join(f"{key} {count}" for key, count in sorted(report.codex_skipped.items()))
         typer.echo(f"Codex 不计入的响应记录：{skipped or '无'}；读不了的记录 {report.codex_unreadable}")
+
+
+def _echo_amounts(report) -> None:
+    typer.echo("\n== Codex 的金额 ==")
+    if report.amounts is None:
+        typer.echo("  库里还没有金额汇总的表（API 还没以新版本启动），启动一次后再预览")
+        return
+    verb, charges = "已" if report.applied else "将", report.amounts.charges
+    typer.echo(f"  缺线程的金额行：{verb}补上 {charges.named} 次")
+    typer.echo(f"  没有入账的请求：{verb}补成待计价 {charges.entered} 次"
+               + (f"，由运行中的服务接着计价，约 {report.amounts.minutes_to_price} 分钟" if charges.entered else ""))
+    if charges.left_out:
+        reasons = "，".join(f"{_LEFT_OUT[key]} {count}" for key, count in sorted(charges.left_out.items()))
+        typer.echo(f"  不入账的请求：{reasons}")
+    typer.echo(f"  按会话与 15 分钟求和，与金额行不一致的格：{report.amounts.wrong_sums}"
+               + (f"（{verb}按金额行重写）" if report.amounts.wrong_sums else ""))
 
 
 @app.command("backfill")
@@ -81,6 +103,8 @@ def backfill(
 
     - Claude Code：agents 行登记的（或按 cc id、会话 id 找得到的）会话原件，逐请求按 15 分钟分桶。
     - Codex：本机 Codex 账本的全部桶窗口按账本重算。
+    - Codex 的金额：补上早先版本没记的线程；账本里有、没有入账的请求补成待计价，由运行中的服务
+      接着计价；按会话与 15 分钟的汇总和逐次金额核对，不一致的重写。已经算好的金额不改。
 
     默认只预览：只读打开数据库，按宿主、按本机日期列出能回填的桶数与来源覆盖。
 
@@ -95,6 +119,7 @@ def backfill(
     from aiteam.database_path import AmbiguousDatabasePathError, default_db_path, resolve_database
     from aiteam.services.usage_backfill import BackfillRefusedError, run_backfill
     from aiteam.storage.schema_generation import SchemaTooNew, refuse_newer
+    from aiteam.sync.node import run_as_stored_node
 
     target = (db or default_db_path()).expanduser()
     if not target.is_file():
@@ -103,6 +128,7 @@ def backfill(
     try:
         target = resolve_database(target)
         refuse_newer(target)
+        run_as_stored_node(target)
         report = asyncio.run(run_backfill(target, apply=apply, progress=lambda line: typer.echo(line, err=True)))
     except (BackfillRefusedError, SchemaTooNew, AmbiguousDatabasePathError) as exc:
         typer.echo(f"拒绝执行：{exc}", err=True)

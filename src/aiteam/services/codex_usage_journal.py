@@ -15,7 +15,6 @@ from typing import BinaryIO
 
 from aiteam.clock import utc_now
 from aiteam.services.codex_usage_records import DecodedLine, decode_line
-from aiteam.services.codex_usage_rules import may_still_count
 from aiteam.services.codex_usage_sources import open_source, source_id
 from aiteam.types import (
     CodexUsageContext,
@@ -123,7 +122,6 @@ def scan_journal_file(
         stream.seek(cursor.offset + cursor.pending_bytes)
         observations: list[CodexUsageObservation] = []
         windows: list[CodexUsageWindowEvidence] = []
-        scanned_at = utc_now()
         status = "caught_up"
         while stream.tell() < before.st_size:
             if (
@@ -162,8 +160,7 @@ def scan_journal_file(
                 cursor.context = cursor.context.model_copy(update={"initial_settings_turn_at": None})
                 line = DecodedLine()
             cursor.chain_sha256 = hashlib.sha256((cursor.chain_sha256 + line_hash).encode()).hexdigest()
-            windows += [stated for stated in line.windows
-                        if may_still_count(stated.occurred_at, scanned_at, stated.windows)]
+            windows += line.windows
             if line.observation is not None:
                 observation_id = hashlib.sha256(
                     f"{namespace}:{cursor.chain_sha256}:{cursor.offset}:{end}".encode(),

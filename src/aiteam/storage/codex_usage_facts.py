@@ -5,11 +5,12 @@ from __future__ import annotations
 import asyncio
 
 from pydantic import ValidationError
-from sqlalchemy import Select, Text, select, type_coerce
+from sqlalchemy import ColumnElement, Select, Text, select, true, type_coerce
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from aiteam.storage.models import CodexUsageObservationModel
 from aiteam.storage.partition import own
+from aiteam.sync import context as sync_context
 from aiteam.types import CodexUsageObservation
 
 _Obs = CodexUsageObservationModel
@@ -20,6 +21,14 @@ def ledger_rows(*conditions) -> Select:
     return select(_Obs.seq, type_coerce(_Obs.payload, Text)).where(
         own(_Obs.origin_node), _Obs.kind == "ledger", *conditions,
     )
+
+
+def recorded_here(response_id: ColumnElement[str]) -> ColumnElement[bool]:
+    """Whether a response is this node's. Only a database with other nodes' facts in it has to look it up."""
+    if sync_context.own_origins() is None:
+        return true()
+    return select(_Obs.observation_id).where(
+        _Obs.response_id == response_id, own(_Obs.origin_node)).correlate_except(_Obs).exists()
 
 
 async def decoded(session: AsyncSession, query: Select) -> tuple[list[tuple[int, CodexUsageObservation]], int]:

@@ -11,7 +11,6 @@ from decimal import Decimal
 from types import SimpleNamespace
 
 import pytest
-import pytest_asyncio
 from sqlalchemy.exc import OperationalError
 
 from aiteam.clock import utc_now
@@ -36,17 +35,10 @@ from .._codex_plan import (
     response,
     served,
     session,
-    two_accounts_in_one_log_directory,
     write,
 )
 
 FIRST, SECOND = account_key("first"), account_key("second")
-
-
-@pytest_asyncio.fixture
-async def shared(tmp_path):
-    async with two_accounts_in_one_log_directory(tmp_path) as state:
-        yield state
 
 
 def two_accounts_logs(state) -> None:

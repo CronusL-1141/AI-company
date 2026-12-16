@@ -7,25 +7,15 @@ charges each response once (codex_usage_charges), and the time-bucketed usage le
 
 from __future__ import annotations
 
-from collections.abc import Iterable
-from datetime import datetime, timedelta
+from datetime import timedelta
 
 from aiteam.services.codex_local_usage import CodexLocalUsageError, _Usage, _usage
-from aiteam.types import CodexUsageObservation, CodexUsageTokens, CodexUsageWindow
+from aiteam.types import CodexUsageObservation, CodexUsageTokens
 
 # The provider whose usage the plan's quota windows meter.
 PLAN_PROVIDER = "openai"
 # The longest window a plan is known to have is a week; a day's room on top.
 WINDOW_AT_MOST = timedelta(days=8)
-
-
-def may_still_count(occurred_at: datetime, now: datetime, windows: Iterable[CodexUsageWindow] = ()) -> bool:
-    """Whether a response can count in a quota window still open, so that it is worth charging.
-
-    Reading years of history for the first time would otherwise price all of it, for
-    windows no estimate is asked about any more.
-    """
-    return occurred_at > now - WINDOW_AT_MOST or any(window.resets_at > now for window in windows)
 
 
 def inherited_copy(value: CodexUsageObservation) -> bool:
@@ -36,12 +26,23 @@ def inherited_copy(value: CodexUsageObservation) -> bool:
 def own_response(value: CodexUsageObservation) -> bool:
     """A response written by the session it was made in: the one record its charge rests on.
 
-    A child's record that names no thread cannot be told apart from its parent's
-    replayed history, so it is not taken for the child's own.
+    A record that lost its session (after a line nobody could read) is its thread's own,
+    as in the usage ledger. A child's record that names no thread cannot be told apart
+    from its parent's replayed history, so it is not taken for the child's own.
     """
     if value.kind != "ledger" or value.response_id is None or value.occurred_at is None:
         return False
-    return value.thread_id == value.session_id if value.thread_id is not None else value.session_child is not True
+    return not inherited_copy(value) if value.thread_id is not None else value.session_child is not True
+
+
+def charged_response(value: CodexUsageObservation) -> bool:
+    """Whether this record gives its response a charge: its own session's, from the plan's provider."""
+    return own_response(value) and value.provider == PLAN_PROVIDER
+
+
+def owner_thread(value: CodexUsageObservation) -> str | None:
+    """The thread a record counts under: the session whose log it is in, else the thread it names."""
+    return value.session_id or value.thread_id
 
 
 def child_record(value: CodexUsageObservation) -> bool:

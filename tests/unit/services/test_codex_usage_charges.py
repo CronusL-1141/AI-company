@@ -16,31 +16,27 @@ from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
-import pytest_asyncio
 from sqlalchemy.exc import OperationalError
 from typer.testing import CliRunner
 
 from aiteam.cli.app import app as cli
 from aiteam.services import codex_usage_charges, codex_usage_pricer
-from aiteam.services.codex_exec_launch_parser import wrapper_launch_metadata
 from aiteam.services.codex_usage_charges import LAUNCH_WAIT
 from aiteam.services.codex_usage_sources import source_namespace
-from aiteam.services.pricing import load_catalog
 from aiteam.storage.account_usage import AccountUsageRepository
 from aiteam.storage.connection import get_session
-from aiteam.storage.external_exec import ExternalExecRepository
 from aiteam.storage.models import CodexExecLaunchModel
 from aiteam.types import (
     CodexExecLaunchObservation,
-    ExternalExecFinish,
-    ExternalExecRegistration,
     PricingPlanAnchorReset,
 )
 
 from .._codex_plan import (
     WEEK_MS,
     account_key,
-    line,
+    exec_run,
+    launched_fast,
+    load_packaged,
     new_recorder,
     observe,
     page,
@@ -48,7 +44,6 @@ from .._codex_plan import (
     response,
     served,
     session,
-    two_accounts_in_one_log_directory,
     write,
 )
 
@@ -57,47 +52,6 @@ NEW_MODEL = "gpt-9-nova"  # a model only some of the catalogs here know
 # A catalog an earlier version shipped, frozen here, and its digest as that version computed it.
 SHIPPED_BEFORE = Path(__file__).parents[2] / "fixtures/pricing/openai_pricing_openai-2026-12-09.2.json"
 SHIPPED_BEFORE_DIGEST = "80100151a8df0b6da6f7c8bbdedd7c4d4905e57c921b5db95daf5d2d6112a0ae"
-
-
-@pytest_asyncio.fixture
-async def shared(tmp_path):
-    async with two_accounts_in_one_log_directory(tmp_path) as state:
-        yield state
-
-
-@pytest.fixture
-def clock(shared, monkeypatch):
-    """The pricer's clock, standing where a test puts it: it dates the catalogs and ends waits."""
-    moving = SimpleNamespace(now=shared.now - timedelta(hours=4))
-    monkeypatch.setattr(codex_usage_pricer, "utc_now", lambda: moving.now)
-    return moving
-
-
-@pytest.fixture
-def prices(shared, monkeypatch):
-    """Puts a catalog in use, as an upgrade or the automatic refresh does: a file with other content."""
-    path = shared.tmp / "catalog.json"
-    monkeypatch.setenv("AITEAM_PRICING_CATALOG", str(path))
-
-    def use(version: str, *, tiers: tuple[str, ...] = ("standard", "fast"), **input_rates: str) -> None:
-        """Standard dollars per million input tokens, by model with ``_`` for ``-``; ``fast`` is twice that."""
-        catalog = load_packaged()
-        (shape,) = [item for item in catalog["records"] if (item["model"], item["tier"], item["min_input_tokens"]) == (
-            "gpt-6-astra", "standard", 0)]
-        catalog.update(version=version, unpriced_models=[], aliases={}, speed_modes=[], records=[
-            {**shape, "model": model.replace("_", "-"), "tier": tier,
-             "rates": {**shape["rates"], "input": str(Decimal(rate) * times)}}
-            for model, rate in input_rates.items() for tier, times in (("standard", 1), ("fast", 2)) if tier in tiers])
-        path.write_text(json.dumps(catalog), encoding="utf-8")
-
-    use.path = path
-    return use
-
-
-def load_packaged() -> dict:
-    with pytest.MonkeyPatch.context() as patch:
-        patch.delenv("AITEAM_PRICING_CATALOG", raising=False)
-        return load_catalog().model_dump(mode="json")
 
 
 def stored(state) -> dict[str, tuple]:
@@ -505,27 +459,6 @@ async def test_an_unreadable_catalog_leaves_amounts_alone_and_the_last_one_in_us
 # ---------------------------------------------------------------- tiers a launch asked for
 
 
-def exec_run(state, thread: str, response_id: str, at: datetime) -> None:
-    """A ``codex exec`` session of one response, whose log states no tier."""
-    write(state.sessions / f"{thread}.jsonl", session(thread, at - timedelta(minutes=5), source="exec"),
-          line("turn_context", at - timedelta(minutes=4), {"turn_id": "turn-one", "model": "gpt-6-astra"}),
-          response(response_id, at, thread=thread, tier=None, turn_id="turn-one"),
-          quota(at + timedelta(seconds=1), state.first))
-
-
-async def launched_fast(state, thread: str, at: datetime) -> None:
-    """The launch of that run at the fast tier, registered by its wrapper."""
-    launches = ExternalExecRepository(state.url)
-    await launches.init_db()
-    launch = ExternalExecRegistration(
-        invocation_id=str(uuid4()), source_namespace=source_namespace(state.default),
-        started_at=at - timedelta(minutes=6), **wrapper_launch_metadata(["-c", "service_tier=fast", "p"]))
-    await launches.register(launch)
-    await launches.bind_thread(launch.invocation_id, thread)
-    await launches.finish(launch.invocation_id, ExternalExecFinish(
-        status="completed", exit_code=0, finished_at=at + timedelta(minutes=1)))
-
-
 async def test_a_launch_registered_late_corrects_the_tier_once_and_a_day_settles_the_rest(shared, clock, prices):
     """``codex exec`` is bound to its session when it ends; its log may state no tier."""
     ago = lambda minutes: shared.now - timedelta(minutes=minutes)  # noqa: E731
@@ -692,17 +625,18 @@ def _statuses(state) -> dict[str, str]:
 # ---------------------------------------------------------------- history and the check by hand
 
 
-async def test_history_no_window_can_hold_any_more_is_recorded_without_being_priced(shared, clock, prices):
+async def test_usage_older_than_any_open_window_is_priced_and_counts_in_none(shared, clock, prices):
+    """The overview adds up every day there was; the account page only its current window."""
     prices("only", gpt_6_astra="10")
     long_ago = shared.now - timedelta(days=40)
     write(shared.sessions / "old.jsonl", session("old", long_ago),
-          served("ended", long_ago, long_ago + timedelta(days=3), thread="old"),
+          served("ended", long_ago, long_ago + timedelta(days=3), thread="old", tokens=7000),
           served("recent", shared.now - timedelta(hours=1), shared.first, thread="old"))
     recorder = new_recorder(shared.url, shared.default)
-    await shown(shared, recorder)
-    assert amounts(shared) == {"recent": Decimal("0.01")}
-    with sqlite3.connect(shared.path) as db:
-        assert db.execute("SELECT COUNT(*) FROM codex_usage_observations WHERE kind = 'ledger'").fetchone() == (2,)
+    estimate = await shown(shared, recorder)
+    assert amounts(shared) == {"ended": Decimal("0.07"), "recent": Decimal("0.01")}
+    assert Decimal(estimate["delta_usd"]) == Decimal("0.01") and catalogs_of(estimate) == [("only", 1)]
+    assert (estimate["pending_request_count"], estimate["unattributed_request_count"]) == (None, 0)
     await recorder.stop()
 
 

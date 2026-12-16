@@ -35,7 +35,7 @@ async def test_init_creates_only_the_journal_tables(stores):
     with sqlite3.connect(f"file:{path}?mode=ro", uri=True) as connection:
         tables = {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     assert tables == {"codex_usage_observations", "codex_usage_source_cursors", "codex_usage_charges",
-                      "pricing_catalog_periods"}
+                      "pricing_catalog_periods", "pricing_usage_buckets"}
 
 
 async def test_stale_cursor_cannot_save_any_facts_and_rescan_does_not_lose_append(stores, tmp_path):

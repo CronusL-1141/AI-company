@@ -17,6 +17,7 @@ from aiteam.storage.models import (
     CodexUsageObservationModel,
     CodexUsageSourceCursorModel,
     PricingCatalogPeriodModel,
+    PricingUsageBucketModel,
 )
 from aiteam.types import CodexUsageObservation, CodexUsageScanBatch, CodexUsageSourceCursor
 
@@ -76,6 +77,7 @@ class CodexUsageJournalRepository:
             await connection.run_sync(Base.metadata.create_all, tables=[
                 CodexUsageObservationModel.__table__, CodexUsageSourceCursorModel.__table__,
                 CodexUsageChargeModel.__table__, PricingCatalogPeriodModel.__table__,
+                PricingUsageBucketModel.__table__,
             ])
 
     async def get_cursor(self, source_id: str) -> CodexUsageSourceCursor | None:

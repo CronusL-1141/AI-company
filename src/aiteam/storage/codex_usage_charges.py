@@ -31,7 +31,6 @@ from sqlalchemy import (
     literal_column,
     or_,
     select,
-    true,
     type_coerce,
     update,
 )
@@ -40,10 +39,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
 from aiteam.clock import parse_utc
-from aiteam.services.codex_usage_rules import PLAN_PROVIDER, WINDOW_AT_MOST, may_still_count, own_response
+from aiteam.services.codex_usage_rules import PLAN_PROVIDER, WINDOW_AT_MOST, charged_response
 from aiteam.services.plan_window_usage import ChargedGroup, WindowInterval, WindowUsage, add_up_window, belongs
 from aiteam.services.pricing import AppliedRate
-from aiteam.storage.codex_usage_facts import decoded, ledger_rows
+from aiteam.storage.codex_usage_facts import decoded, ledger_rows, recorded_here
 from aiteam.storage.connection import begin_write, get_session
 from aiteam.storage.models import (
     AccountPlanSnapshotModel,
@@ -52,7 +51,7 @@ from aiteam.storage.models import (
     PricingCatalogPeriodModel,
 )
 from aiteam.storage.partition import own
-from aiteam.sync import context as sync_context
+from aiteam.storage.pricing_usage_buckets import add_up
 from aiteam.types import (
     CodexUsageObservation,
     CodexUsageScanBatch,
@@ -107,14 +106,14 @@ async def enter(session: AsyncSession, batch: CodexUsageScanBatch) -> None:
             "secondary_window_ms": item.secondary.duration_ms if item.secondary else None,
             "secondary_resets_at": item.secondary.resets_at if item.secondary else None,
         } for item in batch.windows])
-    responses = [
-        {"response_id": fact.response_id, "occurred_at": fact.occurred_at, "status": "awaiting"}
-        for fact in batch.observations
-        if own_response(fact) and fact.provider == PLAN_PROVIDER
-        and may_still_count(fact.occurred_at, batch.cursor.checked_at)
-    ]
-    if responses:
-        await session.execute(insert(_Charge).on_conflict_do_nothing(), responses)
+    await enter_responses(session, filter(charged_response, batch.observations))
+
+
+async def enter_responses(session: AsyncSession, facts: Iterable[CodexUsageObservation]) -> None:
+    """Enter the responses of these records, to be priced; one already entered stays as it is."""
+    rows = [{"response_id": fact.response_id, "occurred_at": fact.occurred_at, "status": "awaiting"} for fact in facts]
+    if rows:
+        await session.execute(insert(_Charge).on_conflict_do_nothing(), rows)
 
 
 class CodexUsageChargeRepository:
@@ -191,6 +190,7 @@ class CodexUsageChargeRepository:
         async with get_session(self._db_url) as session:
             await begin_write(session)
             await (await session.connection()).execute(statement, rows)
+            await add_up(session, [row["charged_id"] for row in rows])
 
     async def settle_provisional(self, through: datetime) -> None:
         """Make the provisional amounts of responses made up to ``through`` final."""
@@ -213,7 +213,8 @@ class CodexUsageChargeRepository:
         query = select(
             _Charge.limit_id, _resets_at(interval), _Charge.response_id, _pending(_LATEST_CATALOG),
             _Charge.amount_pico_usd, _REQUESTED_TIER,
-        ).where(_within(_Charge.occurred_at, interval), _mine()).order_by(_Charge.occurred_at)
+        ).where(_within(_Charge.occurred_at, interval), recorded_here(_Charge.response_id)).order_by(
+            _Charge.occurred_at)
         async with get_session(self._db_url) as session:
             known = await _account_windows(session, interval)
             rows = (await session.execute(query)).all()
@@ -284,14 +285,6 @@ def _usd(amount: int) -> Decimal:
     return Decimal(amount) / _PICO
 
 
-def _mine() -> ColumnElement[bool]:
-    """This node's responses. Only a database with other nodes' facts in it has to look them up."""
-    if sync_context.own_origins() is None:
-        return true()
-    return select(_Fact.observation_id).where(
-        _Fact.response_id == _Charge.response_id, own(_Fact.origin_node)).correlate(_Charge).exists()
-
-
 async def _charged_groups(session: AsyncSession, interval: WindowInterval) -> list[ChargedGroup]:
     """The interval's stored amounts, added up over everything the estimate tells apart."""
     key = (_Charge.limit_id, _resets_at(interval), _pending(_LATEST_CATALOG), _Charge.status, _Charge.catalog_from,
@@ -299,7 +292,7 @@ async def _charged_groups(session: AsyncSession, interval: WindowInterval) -> li
            _Charge.service_tier, _Charge.tier_basis)
     rows = (await session.execute(
         select(*key, func.count(), func.sum(_Charge.amount_pico_usd))
-        .where(_within(_Charge.occurred_at, interval), _mine()).group_by(*key)
+        .where(_within(_Charge.occurred_at, interval), recorded_here(_Charge.response_id)).group_by(*key)
     )).all()
     periods = (await session.execute(select(_Period.in_use_from, _Period.version, _Period.catalog_sha256))).all()
     catalogs = {period.in_use_from: tuple(period) for period in periods}

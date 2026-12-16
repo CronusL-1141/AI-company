@@ -14,7 +14,7 @@ from datetime import datetime
 from decimal import Decimal
 
 from aiteam.services.codex_usage_charges import charge_responses, counted_once
-from aiteam.services.codex_usage_rules import PLAN_PROVIDER, own_response
+from aiteam.services.codex_usage_rules import charged_response
 from aiteam.services.plan_pricing import MAIN_LIMIT
 from aiteam.services.plan_window_usage import WindowInterval
 from aiteam.storage.account_usage import AccountUsageRepository, window_interval
@@ -69,7 +69,7 @@ async def _check(
             if not item.pending and item.amount_usd != again:
                 check.differing.append((item.response_id, item.amount_usd, again))
     unlisted = await charges.recorded_not_entered(interval)
-    check.not_entered = sum(own_response(fact) and fact.provider == PLAN_PROVIDER for _, fact in unlisted)
+    check.not_entered = sum(charged_response(fact) for _, fact in unlisted)
     return check
 
 

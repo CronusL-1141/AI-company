@@ -52,7 +52,7 @@ from typing import TYPE_CHECKING, Any
 from aiteam.paths import api_url_for
 from aiteam.sync.protocol import CENTER_API_PORT, DEFAULT_CENTER_URL, SESSION_BATCH_ROWS, schema_version
 from aiteam.sync.tables import SHARED_TABLES, SHARED_TABLES_SQL
-from aiteam.types import NodeRole, NodeStatus
+from aiteam.types import NodeRole
 
 if TYPE_CHECKING:
     from sqlalchemy.engine import Connection
@@ -83,24 +83,6 @@ def _readonly_uri(path: Path) -> str:
     return f"{path.absolute().as_uri()}?mode=ro"
 
 
-def _node_status(db: Path) -> NodeStatus:
-    """How the node of ``db`` runs: node.json checked against this machine and the database's record."""
-    from sqlalchemy import create_engine
-    from sqlalchemy.exc import OperationalError
-
-    from aiteam.sync.node import load_node_status, node_file, registered_node
-
-    engine = create_engine(f"sqlite:///{_readonly_uri(db)}&uri=true")
-    try:
-        with engine.connect() as conn:
-            registration = registered_node(conn)
-    except OperationalError:  # a database from before the record existed
-        registration = None
-    finally:
-        engine.dispose()
-    return load_node_status(node_file(db), registration)
-
-
 # -- enable, leave and repin -------------------------------------------------------
 
 def _write_db(db: Path, statement: str, *params: object) -> None:
@@ -119,7 +101,7 @@ def enable(args: argparse.Namespace) -> int:
     is the origin of its rows. A file written on another machine is not this node's:
     a new identity is made for this machine instead.
     """
-    from aiteam.sync.node import new_node_identity, node_file, write_node_identity
+    from aiteam.sync.node import new_node_identity, node_file, stored_node_status, write_node_identity
 
     role = NodeRole(args.role)
     if role is NodeRole.STANDALONE:
@@ -135,7 +117,7 @@ def enable(args: argparse.Namespace) -> int:
         from aiteam.storage.schema_generation import refuse_newer
 
         refuse_newer(db)
-    existing = _node_status(db) if has_identity else None
+    existing = stored_node_status(db) if has_identity else None
     center_url = args.center_url or (DEFAULT_CENTER_URL if role is NodeRole.EDGE else "")
     plan: list[str] = []
     if existing is not None and existing.identity is not None and existing.channel:
@@ -174,10 +156,10 @@ def leave(args: argparse.Namespace) -> int:
     Forgets the database's record of its node and removes node.json. Rows keep the
     origins they were written with. Stop this machine's API first.
     """
-    from aiteam.sync.node import forget_registration, node_file
+    from aiteam.sync.node import forget_registration, node_file, stored_node_status
 
     db = _checked_db_path(args.db)
-    node = _node_status(db)
+    node = stored_node_status(db)
     target = node_file(db)
     print(f"本机现为 {node.mode}（{node.role}，来源 {node.node_id or '-'}）。将清掉库里登记的节点"
           + (f"并删除 {target}" if target.exists() else "") + "，此后本机按单机运行、不同步。")
@@ -228,10 +210,11 @@ def repin(args: argparse.Namespace) -> int:
 
 def status(args: argparse.Namespace) -> int:
     from aiteam.sync import ledger
+    from aiteam.sync.node import stored_node_status
     from aiteam.sync.worker import open_engine
 
     db = _checked_db_path(args.db)
-    node = _node_status(db)
+    node = stored_node_status(db)
     report: dict[str, object] = {"role": node.role.value, "mode": node.mode.value, "node_id": node.node_id,
                                  "refusal": node.refusal}
     engine = open_engine(str(db))
@@ -262,6 +245,7 @@ def orphans(args: argparse.Namespace) -> int:
     import httpx
 
     from aiteam.sync.changelog import raise_floor, suppressed
+    from aiteam.sync.node import stored_node_status
     from aiteam.sync.replica import Replica
     from aiteam.sync.worker import open_engine
     from aiteam.types import SyncChange
@@ -272,7 +256,7 @@ def orphans(args: argparse.Namespace) -> int:
     print(json.dumps(found, ensure_ascii=False, indent=2))
     if not found or not args.revert:
         return 1 if found else 0
-    node = _node_status(db)
+    node = stored_node_status(db)
     if node.role is not NodeRole.EDGE or node.identity is None or not node.channel:
         print("只有身份有效的边缘节点有孤儿写入可还原")
         return 2
@@ -436,11 +420,12 @@ def resend_session(args: argparse.Namespace) -> int:
 
     from aiteam.sync import upload
     from aiteam.sync.changelog import latest_seq
+    from aiteam.sync.node import stored_node_status
     from aiteam.sync.tables import SESSION_TABLES
     from aiteam.types import SyncChange, SyncHello
 
     db = _checked_db_path(args.db)
-    node = _node_status(db)
+    node = stored_node_status(db)
     if node.role is not NodeRole.EDGE or node.identity is None or not node.channel:
         print("只有边缘节点需要重传会话面")
         return 2

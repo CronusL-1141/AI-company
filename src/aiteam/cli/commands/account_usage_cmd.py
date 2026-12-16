@@ -95,8 +95,12 @@ def check_amounts(
 
     退出码：0 全部一致；1 拒绝执行；2 有出入，或有请求还没计价。
     """
+    from aiteam.clock import utc_now
     from aiteam.database_path import AmbiguousDatabasePathError, default_db_path, resolve_database
+    from aiteam.services.codex_charge_check import check_current_windows
+    from aiteam.services.usage_backfill import readonly_url
     from aiteam.storage.schema_generation import SchemaTooNew, refuse_newer
+    from aiteam.sync.node import run_as_stored_node
 
     target = (db or default_db_path()).expanduser()
     if not target.is_file():
@@ -108,30 +112,14 @@ def check_amounts(
     except (SchemaTooNew, AmbiguousDatabasePathError) as exc:
         typer.echo(f"拒绝执行：{exc}", err=True)
         raise typer.Exit(1) from exc
-    checks = asyncio.run(_checked(target))
+    run_as_stored_node(target)
+    checks = asyncio.run(check_current_windows(readonly_url(target), now=utc_now()))
     for check in checks:
         _echo_check(check)
     if not checks:
         typer.echo("没有账号处在有效的额度窗口里，没有可核对的金额。")
     if not all(check.agrees for check in checks):
         raise typer.Exit(2)
-
-
-async def _checked(database: Path) -> list[ChargeCheck]:
-    """The check, run as the node the database belongs to: as in its API, another node's rows are left out."""
-    from aiteam.clock import utc_now
-    from aiteam.services.codex_charge_check import check_current_windows
-    from aiteam.services.usage_backfill import readonly_url
-    from aiteam.storage.connection import get_session
-    from aiteam.sync import context as sync_context
-    from aiteam.sync.node import governance_scope, load_node_status, node_file, registered_node
-
-    url = readonly_url(database)
-    async with get_session(url) as session:
-        registration = await (await session.connection()).run_sync(registered_node)
-    status = await asyncio.to_thread(load_node_status, node_file(database), registration)
-    sync_context.set_process_node(status.node_id, status.role.value, own_origins=governance_scope(status).origins)
-    return await check_current_windows(url, now=utc_now())
 
 
 def _echo_check(check: ChargeCheck) -> None:

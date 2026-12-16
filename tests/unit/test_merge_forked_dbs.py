@@ -29,12 +29,14 @@ from aiteam.storage.models import (
     AccountPlanSummaryModel,
     AgentActivityModel,
     AgentModel,
+    CodexUsageChargeModel,
     CodexUsageObservationModel,
     CodexUsageSourceCursorModel,
     EventModel,
     GovernanceLeaseModel,
     MeetingModel,
     MemoryModel,
+    PricingUsageBucketModel,
     ProjectModel,
     ReportModel,
     TaskMemoModel,
@@ -293,6 +295,24 @@ def test_the_centers_journal_is_renumbered_after_the_edges_and_positions_follow(
     # snapshot, which is not the center's partition: it starts after the edge's facts.
     assert positions == {"snap-base": 3, "snap-air": 5, "snap-mini": 7, "snap-mini-early": 5}
     assert report["renumbering"]["codex_usage_observations"]["center_new"] == [6, 8]
+
+
+def test_the_amounts_of_both_sides_are_kept_each_under_its_own_node(snapshot_db: Path, tmp_path: Path) -> None:
+    """Neither side prices or adds up the other's usage: what both had settled before the merge stands."""
+    edge, center = _fork(snapshot_db, tmp_path)
+    for db, thread, amount in ((edge, "air-thread", 5), (center, "mini-thread", 7)):
+        _put(db, CodexUsageChargeModel(response_id=f"r-{thread}", source_id=thread, occurred_at=at(10), status="priced",
+                                       model="m", tier_basis="logged", service_tier="default", amount_pico_usd=amount),
+             PricingUsageBucketModel(source_id=thread, bucket_epoch=int(at(10).timestamp()), model="m",
+                                     service_tier="default", amount_pico_usd=amount, priced_requests=1,
+                                     assumed_tier_requests=0))
+    assert _run(edge, center, tmp_path / "out", "--center-node", CENTER_NODE) == 0
+    merged_db = tmp_path / "out" / "preview" / "merged.db"
+    assert _read(merged_db, "SELECT source_id, amount_pico_usd, priced_requests, origin_node "
+                            "FROM pricing_usage_buckets ORDER BY 1") == [
+        ("air-thread", 5, 1, ""), ("mini-thread", 7, 1, CENTER_NODE)]
+    assert _read(merged_db, "SELECT source_id, amount_pico_usd FROM codex_usage_charges ORDER BY 1") == [
+        ("air-thread", 5), ("mini-thread", 7)]
 
 
 def test_deletions_stay_unless_the_other_side_changed_the_row(merged) -> None:

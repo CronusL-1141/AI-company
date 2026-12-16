@@ -3146,6 +3146,8 @@ class CodexUsageChargeModel(Base):
     )
 
     response_id: Mapped[str] = mapped_column(String(256), primary_key=True)
+    # The thread it counts under, as in usage_time_buckets; written with its price.
+    source_id: Mapped[str | None] = mapped_column(String(256), nullable=True)
     occurred_at: Mapped[datetime] = mapped_column(UtcDateTime, nullable=False)
     limit_id: Mapped[str | None] = mapped_column(String(256), nullable=True)
     primary_window_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
@@ -3190,6 +3192,27 @@ class UsageTimeBucketModel(OriginNodeMixin, Base):
     harness: Mapped[str] = mapped_column(String(20), nullable=False)
     project_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
     measured_at: Mapped[datetime] = mapped_column(UtcDateTime, nullable=False)
+
+
+class PricingUsageBucketModel(OriginNodeMixin, Base):
+    """What the priced requests of one usage_time_buckets row cost, under the same key.
+
+    Sums of codex_usage_charges, never a price of their own: this node's rows can be
+    computed again from there at any time (aiteam.storage.pricing_usage_buckets).
+    ``requests`` there less ``priced_requests`` here is how many have no amount, also
+    where there is no row here. Project and harness are the usage row's.
+    """
+
+    __tablename__ = "pricing_usage_buckets"
+
+    source_id: Mapped[str] = mapped_column(String(256), primary_key=True)
+    bucket_epoch: Mapped[int] = mapped_column(Integer, primary_key=True)
+    model: Mapped[str] = mapped_column(String(256), primary_key=True)
+    service_tier: Mapped[str] = mapped_column(String(256), primary_key=True)
+    # 10^-12 dollars, as in codex_usage_charges; null when none of the requests has a price.
+    amount_pico_usd: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    priced_requests: Mapped[int] = mapped_column(Integer, nullable=False)
+    assumed_tier_requests: Mapped[int] = mapped_column(Integer, nullable=False)
 
 
 class UsageProjectionCursorModel(Base):

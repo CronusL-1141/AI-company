@@ -3538,6 +3538,7 @@ class PricingUsageCharge(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True)
     response_id: str = Field(min_length=1, max_length=256)
+    source_id: str | None = None  # the thread it counts under, null when its record names none
     status: Literal["priced", "provisional", "unpriced"]
     catalog_from: AwareDatetime
     model: str | None = None
@@ -4004,10 +4005,6 @@ class CodexUsageWindowEvidence(BaseModel):
     limit_id: str = Field(min_length=1, max_length=256)
     primary: CodexUsageWindow | None = None
     secondary: CodexUsageWindow | None = None
-
-    @property
-    def windows(self) -> list[CodexUsageWindow]:
-        return [window for window in (self.primary, self.secondary) if window is not None]
 
 
 class CodexUsageContext(BaseModel):

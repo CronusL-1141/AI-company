@@ -48,6 +48,9 @@ SESSION_TABLES = frozenset({
     # The time-bucketed usage ledger: written by the node that measured the session
     # (its transcripts, its Codex journal), never projected again on the center.
     "usage_time_buckets",
+    # What those rows cost: added up where the requests were priced, so the center gets
+    # an edge's amounts without its single charges.
+    "pricing_usage_buckets",
 })
 
 SHARED_TABLES = frozenset({

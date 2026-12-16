@@ -1,5 +1,5 @@
 {
   "generation": 1,
-  "migration_digest": "4990fdb285e62c62694796acdeb1099d9243f7944fb66c3bcce5b0f9f713e165",
-  "reason": "新增 codex_usage_charges（每次请求算定的金额与所属额度窗口）与 pricing_catalog_periods（每份价格表从何时起在用）两张表，codex_usage_observations 加一个部分索引；旧代码不读它们、照常可用；结构代号不变（任务 203a103f）"
+  "migration_digest": "fadff3eb74b9e8967dcdb4f981cf0fa0aa2c367f73dd5a44682cedda36f5c7eb",
+  "reason": "新增 pricing_usage_buckets（按会话与 15 分钟汇总的金额，由 codex_usage_charges 求和）一张表，codex_usage_charges 加可空列 source_id（这次请求算在哪个线程）；旧代码不读它们、照常可用；结构代号不变（任务 5d463ec0）"
 }

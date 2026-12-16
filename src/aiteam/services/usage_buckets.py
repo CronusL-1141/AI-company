@@ -20,7 +20,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 
 from aiteam.services.codex_local_usage import usage_layers
-from aiteam.services.codex_usage_rules import inherited_copy, ledger_usage, unanchored_child
+from aiteam.services.codex_usage_rules import inherited_copy, ledger_usage, owner_thread, unanchored_child
 from aiteam.types import TOKEN_LAYERS, CodexUsageObservation, UsageBucket
 from aiteam.usage_tally import BucketRow, BucketTally, Layers, bucket_of
 
@@ -91,7 +91,7 @@ def codex_window_buckets(
         if layers is None:
             window.skipped[reason or "invalid_usage"] += 1
             continue
-        owner = value.session_id or value.thread_id or ""
+        owner = owner_thread(value) or ""
         key = (bucket_of(value.occurred_at), value.model or "", value.service_tier or "")  # type: ignore[arg-type]
         tallies.setdefault(owner, BucketTally()).count(key, layers)
     window.buckets = {owner: as_buckets(tally.rows()) for owner, tally in tallies.items()}
@@ -107,6 +107,6 @@ def _skip_reason(seq: int, value: CodexUsageObservation, counted: dict[str, int]
         # An inherited copy, an unanchored child record, or a later copy of a
         # response already counted.
         return "not_counted_occurrence"
-    if not (value.session_id or value.thread_id):
+    if not owner_thread(value):
         return "missing_owner"
     return ""

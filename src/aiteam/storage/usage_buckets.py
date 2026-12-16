@@ -113,6 +113,7 @@ async def write_source_buckets(
     project_id: str | None,
     buckets: Iterable[UsageBucket],
     epochs: Collection[int] | None = None,
+    relabel: bool = True,
     apply: bool = True,
     ledger_present: bool = True,
 ) -> BucketWrite:
@@ -121,7 +122,8 @@ async def write_source_buckets(
     Runs in the caller's transaction, which must already hold the write lock when
     ``apply`` (``connection.begin_write``, or a write made before). ``epochs`` limits
     the comparison to those buckets (a Codex window); otherwise ``buckets`` is the
-    source's whole measurement. With ``apply=False`` nothing is written and the
+    source's whole measurement. ``relabel=False`` when its rows were given
+    ``project_id`` before in the same run. With ``apply=False`` nothing is written and the
     result says what would have been; ``ledger_present=False`` plans against a
     database whose ledger table does not exist yet (every bucket would be new).
     """
@@ -161,12 +163,16 @@ async def write_source_buckets(
             ).values(**facts, harness=harness.value, measured_at=now))
     if inserts and apply:
         await session.execute(insert(_Bucket), inserts)
-    relabel = (_Bucket.source_id == source_id) & _Bucket.project_id.is_distinct_from(project_id)
+    relabelled = await _relabel(session, source_id, project_id, apply=apply) if relabel else 0
+    return BucketWrite(len(inserts), updated, unchanged, len(stored), relabelled)
+
+
+async def _relabel(session: AsyncSession, source_id: str, project_id: str | None, *, apply: bool) -> int:
+    """Give every row of a source its current project; how many had another."""
+    others = (_Bucket.source_id == source_id) & _Bucket.project_id.is_distinct_from(project_id)
     if apply:
-        relabelled = (await session.execute(update(_Bucket).where(relabel).values(project_id=project_id))).rowcount
-    else:
-        relabelled = int(await session.scalar(select(func.count()).select_from(_Bucket).where(relabel)) or 0)
-    return BucketWrite(len(inserts), updated, unchanged, len(stored), relabelled or 0)
+        return (await session.execute(update(_Bucket).where(others).values(project_id=project_id))).rowcount
+    return int(await session.scalar(select(func.count()).select_from(_Bucket).where(others)) or 0)
 
 
 class UsageBucketStore:
@@ -225,7 +231,8 @@ class UsageBucketStore:
             if not rows:
                 return CodexRecompute()
             windows = {bucket_of(at) for _, at in rows if at is not None}
-            result = await _recompute_codex_windows(session, windows, apply=True, ledger_present=True)
+            result = await _recompute_codex_windows(
+                session, windows, apply=True, ledger_present=True, labelled=set())
             result.facts = len(rows)
             cursor.seq = int(rows[-1][0])
             cursor.updated_at = utc_now()
@@ -243,16 +250,24 @@ class UsageBucketStore:
 
     async def recompute_codex(
         self, windows: Collection[int], *, apply: bool, ledger_present: bool = True,
+        labelled: set[str] | None = None,
     ) -> CodexRecompute:
-        """Recompute these windows from the journal in one transaction (the backfill's unit)."""
+        """Recompute these windows from the journal in one transaction (the backfill's unit).
+
+        ``labelled``: the threads whose rows earlier transactions of the run gave their
+        project, added to here. A thread's rows are all labelled with its first window; a
+        preview, which writes nothing, would count them again with each one.
+        """
         async with get_session(self._db_url) as session:
             if apply:
                 await begin_write(session)
-            return await _recompute_codex_windows(session, set(windows), apply=apply, ledger_present=ledger_present)
+            return await _recompute_codex_windows(
+                session, set(windows), apply=apply, ledger_present=ledger_present,
+                labelled=set() if labelled is None else labelled)
 
 
 async def _recompute_codex_windows(
-    session: AsyncSession, windows: set[int], *, apply: bool, ledger_present: bool,
+    session: AsyncSession, windows: set[int], *, apply: bool, ledger_present: bool, labelled: set[str],
 ) -> CodexRecompute:
     result = CodexRecompute(windows=len(windows))
     tallied = {window: await _tally_window(session, window, result) for window in sorted(windows)}
@@ -262,8 +277,10 @@ async def _recompute_codex_windows(
         for owner, buckets in tally.buckets.items():
             result.write += await write_source_buckets(
                 session, source_id=owner, harness=HarnessId.CODEX, project_id=projects.get(owner),
-                buckets=buckets, epochs=(window,), apply=apply, ledger_present=ledger_present,
+                buckets=buckets, epochs=(window,), relabel=owner not in labelled,
+                apply=apply, ledger_present=ledger_present,
             )
+            labelled.add(owner)
             result.buckets += [(owner, bucket) for bucket in buckets]
     return result
 

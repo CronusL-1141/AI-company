@@ -8,11 +8,15 @@ production code; assertions read the database file. What they pin:
 * the report's days are local calendar days, as this machine's time zone rules say;
 * applying twice gives the same rows, ``measured_at`` included;
 * a source the live capture already wrote is not counted again;
-* rows of a transcript deleted since stay as they are.
+* rows of a transcript deleted since stay as they are;
+* charges an earlier version left without their thread, or did not enter, are completed,
+  and the sums of the amounts are a function of the charges: made again, the same rows;
+* on a node that syncs it runs as that node.
 """
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import sqlite3
@@ -28,6 +32,7 @@ from typer.testing import CliRunner
 from aiteam.api import agent_context, session_probe
 from aiteam.cli.commands import usage_cmd
 from aiteam.clock import utc_now
+from aiteam.services import usage_backfill
 from aiteam.services.token_attribution import parse_transcript_usage
 from aiteam.services.usage_backfill import BackfillRefusedError, run_backfill
 from aiteam.services.usage_buckets import as_buckets
@@ -35,8 +40,11 @@ from aiteam.storage.codex_usage_journal import CodexUsageJournalRepository
 from aiteam.storage.engine_pool import engine_pool
 from aiteam.storage.repository import StorageRepository
 from aiteam.storage.usage_buckets import UsageBucketStore
+from aiteam.sync import context as sync_context
+from aiteam.sync import node as node_module
 from aiteam.types import HarnessId
 from aiteam.usage_tally import bucket_epoch
+from unit import _codex_plan as plan
 from unit._codex_journal import START, log, meta, modeled_ledger, record_all
 
 # Twelve hours apart: two different local days in every time zone.
@@ -241,3 +249,136 @@ def test_the_command_previews_by_default(world):
     assert result.exit_code == 0, result.output
     assert "只读打开" in result.output and "预览：没有写入任何数据" in result.output
     assert world.rows() == []
+
+
+# ---------------------------------------------------------------- Codex labels and amounts
+
+
+@pytest.mark.asyncio
+async def test_the_preview_counts_a_row_to_be_relabelled_once(world, monkeypatch):
+    """A session spans several transactions of the backfill; applying relabels all its rows in the first."""
+    monkeypatch.setattr(usage_backfill, "CODEX_WINDOWS_PER_TRANSACTION", 1)
+    log(world.home, "thread", [meta("thread"), *(modeled_ledger(f"r{n}", 20 * n) for n in range(4))])
+    await record_all(CodexUsageJournalRepository(world.url), world.home)
+    await run_backfill(world.database, apply=True)
+    assert {row[10] for row in world.rows()} == {None} and len(world.rows()) == 4
+    team = await world.repo.create_team(name="codex-team", mode="coordinate")
+    lead = await world.repo.create_agent(team_id=team.id, name="lead", role="leader", source="hook",
+                                         session_id="thread", harness="codex")
+    await world.repo.update_agent(lead.id, project_id="proj-late")
+
+    planned = (await run_backfill(world.database, apply=False)).writes["codex"]
+    done = (await run_backfill(world.database, apply=True)).writes["codex"]
+    assert planned == done and planned.relabelled == 4
+    assert {row[10] for row in world.rows()} == {"proj-late"}
+
+
+def dump(state, table: str) -> list[tuple]:
+    with sqlite3.connect(f"file:{state.path}?mode=ro", uri=True) as conn:
+        return conn.execute(f"SELECT * FROM {table} ORDER BY 1, 2, 3, 4").fetchall()
+
+
+async def command(state, *options: str) -> str:
+    """``aiteam usage backfill`` as a process of its own would run it, and what it printed."""
+    result = await asyncio.to_thread(
+        CliRunner().invoke, usage_cmd.app, ["backfill", "--db", str(state.path), *options])
+    assert result.exit_code == 0, result.output
+    return result.output
+
+
+async def used_for_weeks(state) -> None:
+    """Sessions of three weeks, recorded and priced: one through another provider, one a fork's replay."""
+    def ago(days: float) -> datetime:
+        return state.now - timedelta(days=days)
+
+    for number, days in enumerate((21, 12, 9, 1)):
+        thread = f"s{number}"
+        plan.write(state.sessions / f"{thread}.jsonl", plan.session(thread, ago(days)), *(
+            plan.served(f"{thread}-{n}", ago(days) + timedelta(minutes=10 * n), state.first, thread=thread,
+                        tokens=1000 * (n + 1)) for n in range(5)))
+    plan.write(state.sessions / "routed.jsonl", plan.session("routed", ago(11), provider="some-gateway"),
+               plan.response("routed-1", ago(11), thread="routed"))
+    plan.write(state.sessions / "fork.jsonl", plan.session("fork", ago(10), parent_thread_id="elsewhere"),
+               plan.response("copied-1", ago(15), thread="elsewhere"))
+    recorder = plan.new_recorder(state.url, state.default)
+    await recorder.run_once()
+    await recorder.stop()
+
+
+@pytest.mark.asyncio
+async def test_the_backfill_completes_what_an_earlier_version_left_out(shared, clock, prices):
+    """Charges without their thread, and none at all for usage of more than eight days."""
+    prices("only", gpt_6_astra="10")
+    await used_for_weeks(shared)
+    charges, amounts = dump(shared, "codex_usage_charges"), dump(shared, "pricing_usage_buckets")
+    assert len(charges) == 20 and amounts
+    with sqlite3.connect(shared.path) as conn:  # the same database as the version before this one would have it
+        conn.execute("DELETE FROM codex_usage_charges WHERE response_id NOT LIKE 's3-%'")
+        conn.execute("UPDATE codex_usage_charges SET source_id = NULL")
+        conn.execute("DELETE FROM pricing_usage_buckets")
+
+    preview = await command(shared)
+    assert "缺线程的金额行：将补上 5 次" in preview
+    assert "没有入账的请求：将补成待计价 15 次" in preview
+    assert "经其他服务商，没有价格 1" in preview and "分叉会话重放的副本 1" in preview
+    assert dump(shared, "pricing_usage_buckets") == [] and len(dump(shared, "codex_usage_charges")) == 5
+
+    applied = await command(shared, "--apply")
+    assert "已补上 5 次" in applied and "已补成待计价 15 次" in applied
+    assert dump(shared, "pricing_usage_buckets") == [row for row in amounts if row[0] == "s3"]
+    again = await command(shared)  # also while what was entered still waits for its price
+    assert "将补上 0 次" in again and "将补成待计价 0 次" in again and "与金额行不一致的格：0" in again
+
+    recorder = plan.new_recorder(shared.url, shared.default)
+    await recorder.run_once()  # the running service prices them
+    await recorder.stop()
+    assert dump(shared, "pricing_usage_buckets") == amounts
+    with sqlite3.connect(shared.path) as conn:
+        found = conn.execute("SELECT response_id, source_id, occurred_at, status, catalog_from, amount_pico_usd "
+                             "FROM codex_usage_charges ORDER BY 1").fetchall()
+    assert len(found) == 20 and all(row[1] and row[3] == "priced" for row in found)
+    await command(shared, "--apply")
+    assert dump(shared, "pricing_usage_buckets") == amounts
+
+
+@pytest.mark.asyncio
+async def test_the_sums_can_be_made_again_from_the_charges_alone(shared, clock, prices):
+    prices("only", gpt_6_astra="10")
+    await used_for_weeks(shared)
+    charges, amounts = dump(shared, "codex_usage_charges"), dump(shared, "pricing_usage_buckets")
+    with sqlite3.connect(shared.path) as conn:
+        conn.execute("DELETE FROM pricing_usage_buckets WHERE source_id != 's1'")
+        conn.execute("UPDATE pricing_usage_buckets SET amount_pico_usd = 1")
+    prices("another", gpt_6_astra="99")  # adding up again is not pricing again
+    assert f"与金额行不一致的格：{len(amounts)}" in await command(shared)
+    await command(shared, "--apply")
+    assert dump(shared, "pricing_usage_buckets") == amounts
+    assert dump(shared, "codex_usage_charges") == charges
+
+
+@pytest.mark.asyncio
+async def test_the_backfill_of_a_center_leaves_its_edges_usage_alone(shared, clock, prices, monkeypatch):
+    """A center holds its edges' journals too: their usage and amounts come from the edges, already added up."""
+    prices("only", gpt_6_astra="10")
+    try:
+        for node, origins in (("edge-1", ("", "edge-1")), ("center-1", ("center-1",))):
+            sync_context.set_process_node(node, node.partition("-")[0], own_origins=origins)
+            plan.write(shared.sessions / f"{node}.jsonl", plan.session(node, shared.now - timedelta(days=12)),
+                       plan.served(f"r-{node}", shared.now - timedelta(days=12), shared.first, thread=node))
+            await record_all(CodexUsageJournalRepository(shared.url), shared.default)
+    finally:
+        sync_context.set_process_node("", "standalone")
+    with sqlite3.connect(shared.path) as conn:
+        conn.execute("DELETE FROM codex_usage_charges")  # only its own ever had one on the center
+        conn.execute("INSERT OR REPLACE INTO sync_state (id, node_id, capture, registered_node, registered_role, "
+                     "hardware_uuid) VALUES (1, 'center-1', 0, 'center-1', 'center', 'THIS-MACHINE')")
+    monkeypatch.setattr(node_module, "hardware_uuid", lambda: "THIS-MACHINE")
+    try:
+        assert "已补成待计价 1 次" in await command(shared, "--apply")
+        recorder = plan.new_recorder(shared.url, shared.default)
+        await recorder._price({})
+    finally:
+        sync_context.set_process_node("", "standalone")
+    for table in ("usage_time_buckets", "pricing_usage_buckets"):
+        with sqlite3.connect(shared.path) as conn:
+            assert conn.execute(f"SELECT source_id, origin_node FROM {table}").fetchall() == [("center-1", "center-1")]

@@ -15,6 +15,11 @@ and a source the live capture already wrote is not counted again.
   file another row already claimed.
 * Codex: every bucket window of this node's usage journal is recomputed from the
   journal.
+* What the Codex requests cost: charges an earlier version left without their thread get
+  it, requests it did not charge are entered for the running service to price, and the
+  sums per session and bucket are compared with the charges and made again where they
+  differ (aiteam.storage.codex_charge_history, aiteam.storage.pricing_usage_buckets).
+  Nothing is priced here, and no amount is changed.
 
 Nothing is ever deleted: a bucket whose file has since disappeared stays as it is.
 Runs in its own process (the ``aiteam usage backfill`` command); parsing every
@@ -28,6 +33,7 @@ from collections import Counter, defaultdict
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from datetime import date, datetime
+from itertools import batched
 from pathlib import Path
 
 from sqlalchemy import or_, select, text
@@ -38,10 +44,18 @@ from aiteam.clock import from_timestamp, utc_now
 from aiteam.services.token_attribution import parse_transcript_usage
 from aiteam.services.usage_buckets import as_buckets
 from aiteam.services.usage_coverage import LEADER_ROLE, is_in_flight
+from aiteam.storage.codex_charge_history import ChargeCompletion, CodexChargeHistory
 from aiteam.storage.connection import begin_write, get_session
 from aiteam.storage.engine_pool import engine_pool
-from aiteam.storage.models import AgentModel, ProjectModel, UsageTimeBucketModel
+from aiteam.storage.models import (
+    AgentModel,
+    CodexUsageChargeModel,
+    PricingUsageBucketModel,
+    ProjectModel,
+    UsageTimeBucketModel,
+)
 from aiteam.storage.partition import own
+from aiteam.storage.pricing_usage_buckets import write_sums, wrong_sums
 from aiteam.storage.usage_buckets import BucketWrite, UsageBucketStore, write_source_buckets
 from aiteam.types import TOKEN_LAYERS, HarnessId, UsageBucket
 
@@ -49,6 +63,12 @@ logger = logging.getLogger(__name__)
 
 # Codex windows recomputed per transaction: a few thousand facts, a short write lock.
 CODEX_WINDOWS_PER_TRANSACTION = 40
+# Codex responses completed per transaction, and buckets whose sums are made again in one.
+_RESPONSES_PER_TRANSACTION = 2000
+_SUMS_PER_TRANSACTION = 200
+# About what the running service prices beside its other work, a second of every tick
+# (codex_usage_recorder): 65,000 measured on a busy machine, 170,000 on an idle one.
+PRICED_PER_MINUTE = 100_000
 
 
 class BackfillRefusedError(RuntimeError):
@@ -62,6 +82,19 @@ class DayStat:
     buckets: int = 0
     requests: int = 0
     sources: set[str] = field(default_factory=set)
+
+
+@dataclass
+class AmountsReport:
+    """What the charges lacked, and how many sums were not what the charges come to."""
+
+    charges: ChargeCompletion = field(default_factory=ChargeCompletion)
+    wrong_sums: int = 0
+
+    @property
+    def minutes_to_price(self) -> int:
+        """About how long the running service takes to price what was entered, rounded up."""
+        return -(-self.charges.entered // PRICED_PER_MINUTE)
 
 
 @dataclass
@@ -81,6 +114,8 @@ class BackfillReport:
     # Claude Code sources whose buckets do not add up to their agents row (a row
     # measured before its file last grew; the next measurement rewrites it).
     rows_behind_file: int = 0
+    # The amounts of Codex requests; None on a database whose tables lack what they need.
+    amounts: AmountsReport | None = None
 
     def earliest_day(self, harness: str) -> date | None:
         days = [day for (name, day) in self.days if name == harness]
@@ -117,24 +152,26 @@ async def run_backfill(
     """Plan (or, with ``apply``, write) the ledger's backfill for the database at ``db_path``."""
     url = _backfill_url(db_path, apply=apply)
     try:
-        ledger_present = await _ledger_present(url)
-        if apply and not ledger_present:
+        ledger_present = bool(await _columns(url, UsageTimeBucketModel.__tablename__))
+        amounts_present = bool(await _columns(url, PricingUsageBucketModel.__tablename__)) and (
+            "source_id" in await _columns(url, CodexUsageChargeModel.__tablename__))
+        if apply and not (ledger_present and amounts_present):
             raise BackfillRefusedError(
-                "数据库里还没有分时账本的表：先以新版本启动一次 API（启动时建表），再执行 --apply")
+                "数据库里还没有分时账本或金额汇总的表：先以新版本启动一次 API（启动时建表），再执行 --apply")
         report = BackfillReport(db=str(db_path), applied=apply, ledger_present=ledger_present)
         await _backfill_claude(url, report, now=now or utc_now(), progress=progress)
         await _backfill_codex(url, report, progress=progress)
+        if amounts_present:
+            report.amounts = await _backfill_amounts(url, apply=apply, progress=progress)
         return report
     finally:
         await engine_pool.get_engine(url).dispose()
 
 
-async def _ledger_present(url: str) -> bool:
+async def _columns(url: str, table: str) -> set[str]:
+    """The columns of a table; none before the API has made it."""
     async with get_session(url) as session:
-        found = await session.scalar(text(
-            "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = :name",
-        ).bindparams(name=UsageTimeBucketModel.__tablename__))
-    return bool(found)
+        return set(await session.scalars(text("SELECT name FROM pragma_table_info(:name)").bindparams(name=table)))
 
 
 def _note(report: BackfillReport, harness: HarnessId, source_id: str, buckets: list[UsageBucket]) -> None:
@@ -250,11 +287,13 @@ async def _backfill_codex(url: str, report: BackfillReport, *, progress: Callabl
     windows = await store.codex_windows()
     counts = report.sources[HarnessId.CODEX.value]
     owners: set[str] = set()
+    labelled: set[str] = set()
     for offset in range(0, len(windows), CODEX_WINDOWS_PER_TRANSACTION):
         if progress is not None and offset and offset % (CODEX_WINDOWS_PER_TRANSACTION * 25) == 0:
             progress(f"Codex：已重算 {offset}/{len(windows)} 个桶窗口")
         chunk = windows[offset:offset + CODEX_WINDOWS_PER_TRANSACTION]
-        result = await store.recompute_codex(chunk, apply=report.applied, ledger_present=report.ledger_present)
+        result = await store.recompute_codex(
+            chunk, apply=report.applied, ledger_present=report.ledger_present, labelled=labelled)
         report.writes[HarnessId.CODEX.value] += result.write
         report.codex_skipped.update(result.skipped)
         report.codex_unreadable += result.unreadable
@@ -262,3 +301,25 @@ async def _backfill_codex(url: str, report: BackfillReport, *, progress: Callabl
             owners.add(owner)
             _note(report, HarnessId.CODEX, owner, [bucket])
     counts["found"] = len(owners)
+
+
+# ---------------------------------------------------------------- what the Codex requests cost
+
+
+async def _backfill_amounts(url: str, *, apply: bool, progress: Callable[[str], None] | None) -> AmountsReport:
+    report = AmountsReport()
+    history = CodexChargeHistory(url)
+    unfinished = await history.unfinished()
+    for done, chunk in enumerate(batched(unfinished, _RESPONSES_PER_TRANSACTION)):
+        if progress is not None and done and done % 25 == 0:
+            progress(f"金额：已核对 {done * _RESPONSES_PER_TRANSACTION}/{len(unfinished)} 次请求")
+        report.charges.add(await history.complete(chunk, apply=apply))
+    async with get_session(url) as session:
+        wrong = await wrong_sums(session)
+    report.wrong_sums = sum(wrong.values())
+    if apply:
+        for chunk in batched(wrong, _SUMS_PER_TRANSACTION):
+            async with get_session(url) as session:
+                await begin_write(session)
+                await write_sums(session, chunk)
+    return report
