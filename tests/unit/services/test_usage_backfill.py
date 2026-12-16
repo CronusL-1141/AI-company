@@ -325,9 +325,10 @@ async def test_claude_amount_cli_previews_and_applies_without_touching_existing_
     assert "已补上金额 2 次" in applied
     for output in (preview, applied):
         assert "仍无金额 7 次" in output
-        assert "登记的原件缺失：2 次" in output
+        assert "找不到原始记录：2 次" in output
+        assert "已不在磁盘" not in output
         assert "与已有用量格不符：1 次" in output
-        assert "未登记原件且找不到：1 次" in output
+        assert "未登记路径，找不到原始记录：1 次" in output
         assert "未匹配到可回填的来源：1 次" in output
         assert "仍在采集：1 次" in output
         assert "缺少适用价格、请求编号或计价明细，或沿用已有金额：1 次" in output
@@ -550,3 +551,190 @@ async def test_previous_price_with_a_different_local_origin_is_not_reported_as_m
             assert claude_prices(world.database) == {agent.id: (777, 1)}
     finally:
         sync_context.set_process_node("", "standalone")
+
+
+def installed_profiles(tmp_path: Path, monkeypatch, *profiles: Path) -> None:
+    from aiteam.paths import INSTALLS_FILE
+
+    data = tmp_path / "backfill-data"
+    data.mkdir()
+    monkeypatch.setenv("AITEAM_DATA_DIR", str(data))
+    records = [{"host": "cc", "config_dir": str(root)} for root in profiles]
+    (data / INSTALLS_FILE).write_text(json.dumps(records), encoding="utf-8")
+
+
+@pytest.mark.asyncio
+async def test_cli_recovers_a_moved_transcript_only_for_identical_existing_usage(world, tmp_path, monkeypatch):
+    # Given the former config no longer exists and the current profile has never run this session.
+    original = tmp_path / "previous" / "projects" / "-work" / "renamed.jsonl"
+    agent = await world.agent("renamed", role="leader", session="renamed", stored=original)
+    await old_claude_bucket(world, agent.id)
+    other = tmp_path / "profile B"
+    installed_profiles(tmp_path, monkeypatch, other)
+    transcript(other / "projects" / "-moved" / original.name,
+               priced_assistant("one", T0, 5),
+               priced_assistant("unrelated", T0 + timedelta(minutes=15), 8))
+
+    # When a user previews, applies and repeats the same backfill.
+    before, facts = world.digest(), world.rows()
+    assert "将补上金额 1 次，仍无金额 0 次" in await command(world.database)
+    assert before == world.digest() and claude_prices(world.database) == {}
+    assert "已补上金额 1 次，仍无金额 0 次" in await command(world.database, "--apply")
+    assert "已补上金额 0 次，仍无金额 0 次" in await command(world.database, "--apply")
+
+    # Then a filename alone can neither create usage nor redirect a registered path.
+    assert world.rows() == facts
+    assert claude_prices(world.database) == {agent.id: (285_000_000, 1)}
+    assert (await world.repo.get_agent(agent.id)).transcript_path == str(original)
+    assert not original.parent.exists()
+
+
+@pytest.mark.asyncio
+async def test_duplicate_member_names_select_by_ledger_facts_instead_of_first_file(world, tmp_path, monkeypatch):
+    # Given a matching copy in a later profile and a wrong one in the current profile.
+    old = tmp_path / "old" / "projects" / "-p" / "main" / "subagents" / "agent-worker.jsonl"
+    member = await world.agent("worker", session="main", cc_id="worker", stored=old)
+    await old_claude_bucket(world, member.id)
+    other = tmp_path / "another"
+    installed_profiles(tmp_path, monkeypatch, other)
+    transcript(world.projects / "-p" / "main" / "subagents" / old.name, priced_assistant("wrong", T0, 9))
+    transcript(other / "projects" / "-p" / "main" / "subagents" / "workflows" / "nested" / old.name,
+               priced_assistant("right", T0, 5))
+    facts = world.rows()
+
+    # When the first file has the right name but different counters.
+    result = await run_backfill(world.database, apply=True)
+
+    # Then a later exact match supplies the price only once.
+    assert result.claude_amounts.newly_priced == 1 and result.claude_amounts.remaining_requests == 0
+    assert claude_prices(world.database) == {member.id: (285_000_000, 1)}
+    assert world.rows() == facts
+
+
+@pytest.mark.asyncio
+async def test_moved_transcript_must_match_existing_usage_and_cannot_invent_a_new_quarter(world, tmp_path, monkeypatch):
+    original = tmp_path / "retired" / "projects" / "-a" / "moved.jsonl"
+    agent = await world.agent("moved", role="leader", session="moved", stored=original)
+    await old_claude_bucket(world, agent.id)
+    other = tmp_path / "different"
+    installed_profiles(tmp_path, monkeypatch, other)
+    transcript(other / "projects" / "-b" / original.name,
+               priced_assistant("different", T0, 10), priced_assistant("extra", T0 + timedelta(minutes=30), 8))
+    facts = world.rows()
+
+    for apply in (False, True):
+        report = await run_backfill(world.database, apply=apply)
+        assert report.claude_amounts.newly_priced == 0
+        assert report.claude_amounts.remaining_requests == report.claude_amounts.unpriced["mismatched_usage"] == 1
+        assert world.rows() == facts
+        assert claude_prices(world.database) == {}
+        assert (await world.repo.get_agent(agent.id)).transcript_path == str(original)
+
+
+@pytest.mark.asyncio
+async def test_a_corrupt_copy_does_not_mask_the_matching_registered_profile(world, tmp_path, monkeypatch):
+    from aiteam.storage.cc_session_config_dirs import CcSessionConfigDirStore
+
+    old = tmp_path / "gone" / "projects" / "-work" / "job.jsonl"
+    row = await world.agent("history", role="leader", session="job", stored=old)
+    await old_claude_bucket(world, row.id)
+    broken = priced_assistant("r", T0, 5)
+    broken["message"]["usage"]["input_tokens"] = "corrupt"
+    transcript(world.projects / "-work" / old.name, broken)
+    root = tmp_path / "only-reported"
+    transcript(root / "projects" / "-work" / old.name, priced_assistant("r", T0, 5))
+    await CcSessionConfigDirStore(world.url).save(
+        "different-session", str(root), seen_at=T0, forget_before=T0 - timedelta(days=1),
+    )
+
+    report = await run_backfill(world.database, apply=True)
+
+    assert report.claude_amounts.newly_priced == 1
+    assert claude_prices(world.database) == {row.id: (285_000_000, 1)}
+
+
+@pytest.mark.asyncio
+async def test_moved_copies_are_checked_independently_per_quarter(world, tmp_path, monkeypatch):
+    first, second = tmp_path / "one", tmp_path / "two"
+    installed_profiles(tmp_path, monkeypatch, first, second, first)
+    row = await world.agent("main", role="leader", session="main", stored=tmp_path / "lost" / "main.jsonl")
+    original = [priced_assistant("a", T0, 5), priced_assistant("b", T0 + timedelta(minutes=15), 6)]
+    prior = transcript(tmp_path / "old.jsonl", *original)
+    await UsageBucketStore(world.url).write_agent(
+        row.id, harness=HarnessId.CLAUDE_CODE, buckets=as_buckets(parse_transcript_usage(prior)["buckets"]),
+    )
+    initial = world.rows()
+    transcript(first / "projects" / "-work" / "main.jsonl",
+               original[0], priced_assistant("wrong-b", T0 + timedelta(minutes=15), 7))
+    transcript(second / "projects" / "-work" / "main.jsonl", priced_assistant("wrong-a", T0, 9), original[1])
+
+    report = await run_backfill(world.database, apply=True)
+
+    assert report.claude_amounts.newly_priced == 2 and report.claude_amounts.remaining_requests == 0
+    assert world.rows() == initial
+    with closing(sqlite3.connect(world.database)) as conn:
+        assert conn.execute(
+            "SELECT amount_pico_usd FROM pricing_usage_buckets ORDER BY bucket_epoch"
+        ).fetchall() == [(285_000_000,), (335_000_000,)]
+
+
+@pytest.mark.asyncio
+async def test_scans_each_tree_once_and_prefers_existing_paths(world, tmp_path, monkeypatch):
+    from collections import Counter
+
+    profile = tmp_path / "additional"
+    elsewhere = profile / "projects"
+    installed_profiles(tmp_path, monkeypatch, profile, profile)
+    existing = transcript(world.projects / "-work" / "active.jsonl", priced_assistant("live", T0, 9))
+    direct = await world.agent("registered", role="leader", session="active", stored=existing)
+    await old_claude_bucket(world, direct.id)
+    transcript(elsewhere / "-work" / existing.name, priced_assistant("other", T0, 5))
+    moved = []
+    for i in range(12):
+        stem = f"lost-{i}"
+        old = tmp_path / "absent" / "projects" / "-work" / f"{stem}.jsonl"
+        agent = await world.agent(stem, role="leader", session=stem, stored=old)
+        await old_claude_bucket(world, agent.id)
+        transcript(elsewhere / "-work" / old.name, priced_assistant("exact", T0, 5))
+        moved.append(agent.id)
+    calls = Counter()
+    scan = Path.rglob
+
+    def count_scans(path, *args, **kwargs):
+        if path in (elsewhere, world.projects):
+            calls[path] += 1
+        return scan(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "rglob", count_scans)
+    report = await run_backfill(world.database, apply=True)
+
+    assert calls == {world.projects: 1, elsewhere: 1}
+    assert report.claude_amounts.newly_priced == len(moved)
+    assert report.claude_amounts.unpriced["mismatched_usage"] == 1
+    assert claude_prices(world.database) == dict.fromkeys(moved, (285_000_000, 1))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("difference", [
+    "input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens", "requests",
+])
+async def test_filename_recovery_requires_every_counter(world, tmp_path, monkeypatch, difference):
+    old = tmp_path / "retired" / "projects" / "-work" / "counter.jsonl"
+    agent = await world.agent("counter", role="leader", session="counter", stored=old)
+    await old_claude_bucket(world, agent.id, requests=2 if difference == "requests" else 1)
+    other = tmp_path / "other"
+    installed_profiles(tmp_path, monkeypatch, other)
+    candidate = priced_assistant("found", T0, 5)
+    observed = candidate["message"]["usage"]
+    if difference == "requests":
+        observed.update(input_tokens=2, cache_read_input_tokens=200)
+    else:
+        observed[difference] += 1
+    transcript(other / "projects" / "-p" / old.name, candidate)
+    before = world.rows()
+
+    report = await run_backfill(world.database, apply=True)
+
+    assert report.claude_amounts.unpriced["mismatched_usage"] == (2 if difference == "requests" else 1)
+    assert world.rows() == before
+    assert claude_prices(world.database) == {}

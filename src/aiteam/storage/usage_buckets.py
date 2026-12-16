@@ -234,6 +234,29 @@ def _unpriced(requests: int, price: Row | None) -> int:
     return max(0, requests - price.priced_requests)
 
 
+async def confirmed_claude_buckets(
+    session: AsyncSession, source_id: str,
+    measurements: Iterable[tuple[list[UsageBucket], dict[BucketKey, PricingClaudeBucket]]],
+) -> tuple[list[UsageBucket], dict[BucketKey, PricingClaudeBucket]]:
+    """A filename match authorizes only the prices of matching, locally measured cells."""
+    stored = await _stored_buckets(session, source_id)
+    origins = measured_origins()
+    confirmed = []
+    pricing = {}
+    for buckets, quotes in measurements:
+        for bucket in buckets:
+            key = _key_of(bucket)
+            row = stored.get(key)
+            if row is None or row.harness != HarnessId.CLAUDE_CODE.value or row.origin_node not in origins:
+                continue
+            if _facts_of(row) == _facts_of(bucket):
+                confirmed.append(bucket)
+                if key in quotes:
+                    pricing[key] = quotes[key]
+                del stored[key]
+    return confirmed, pricing
+
+
 async def backfill_claude_source_buckets(
     session: AsyncSession,
     *,

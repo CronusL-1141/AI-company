@@ -25,19 +25,20 @@ _HARNESS_LABEL = {"claude-code": "Claude Code", "codex": "Codex"}
 _SOURCE_LABEL = {
     "found": "有用量、可回填",
     "no_usage": "原件未能定位分时用量",
-    "transcript_gone": "登记的原件已不在磁盘",
-    "no_transcript": "没有登记原件、也找不到",
+    "transcript_gone": "找不到原始记录",
+    "no_match": "同名文件没有与账本相符的用量格",
+    "no_transcript": "未登记路径，找不到原始记录",
     "in_flight": "还在跑（实时采集在写，本次跳过）",
     "shared_transcript": "与另一行共用同一份原件（只算一次）",
     "not_the_session_row": "同一会话的其他 Leader 行（只算最早一行）",
 }
 
 _CLAUDE_AMOUNT_REASONS = {
-    "transcript_gone": "登记的原件缺失",
+    "transcript_gone": "找不到原始记录",
     "mismatched_usage": "与已有用量格不符",
     "unpriced_usage": "缺少适用价格、请求编号或计价明细，或沿用已有金额",
     "no_usage": "原件未能定位分时用量",
-    "no_transcript": "未登记原件且找不到",
+    "no_transcript": "未登记路径，找不到原始记录",
     "unmatched_source": "未匹配到可回填的来源",
     "in_flight": "仍在采集",
     "shared_transcript": "与另一来源共用原件",
@@ -136,7 +137,8 @@ def backfill(
     """把磁盘上还在的用量原件回填进分时账本。
 
     - Claude Code：读取能找到的会话原件，逐请求按 15 分钟分桶，为新增或与账本一致的格补上可计算的金额。
-      已有用量和金额保留，预览列出能补上金额的请求次数及剩余缺价原因。
+      登记路径失效时在本机已知的 Claude 配置目录中找同名文件，只补四层用量和请求数都相同的旧格。
+      保留登记路径、已有用量和金额。预览列出能补上金额的请求次数及其余请求没有金额的原因。
     - Codex：本机 Codex 账本的全部桶窗口按账本重算。
     - Codex 的金额：补上早先版本没记的线程；账本里有、没有入账的请求补成待计价，由运行中的服务
       接着计价；按会话与 15 分钟的汇总和逐次金额核对，不一致的重写。已经算好的金额不改。

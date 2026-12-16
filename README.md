@@ -233,7 +233,7 @@ Usage recording is independent of these readings. An API-lifetime recorder incre
 
 Usage overview calculates the API equivalent of each Claude Code request from the model, actual speed, full input length and cache write durations. Requests through gateways use the same [public rates](src/aiteam/data/README.claude-pricing.md). Usage remains visible when a request ID or pricing detail is missing. A rate change leaves settled amounts for unchanged usage intact.
 
-Run `aiteam usage backfill` to preview how many requests can be priced and how many will still lack an amount. Review the preview before running `aiteam usage backfill --apply`. Existing usage stays intact when a transcript is missing or its counters differ from the recorded ones.
+Run `aiteam usage backfill` to preview how many requests can be priced and how many will still lack an amount. Review the preview before running `aiteam usage backfill --apply`. If a profile has moved, the command searches known Claude configuration folders on this machine for the original filename. A recovered file can supply a missing amount only when all four token counters and the request count match the recorded interval. Existing usage and registered paths stay intact.
 
 ## Combine usage from several computers
 
