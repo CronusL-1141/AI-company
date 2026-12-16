@@ -20,7 +20,7 @@ src/aiteam/api/          FastAPI 服务（app.py + routes/ 37 个路由模块）
    │  后台任务: state_reaper.py（状态回收/治理循环）、event_bus.py
    ▼
 src/aiteam/storage/      存储层（StorageRepository + SQLAlchemy async + SQLite）
-   │  connection.py（含手写幂等迁移）、engine_pool.py、models.py
+   │  connection.py（含手写幂等迁移）、engine_pool.py、sqlite_connection.py（取消后放锁）、models.py
    │  真相源: <数据目录>/aiteam.db（WAL）
    ▼
 dashboard/               React 19 + Vite 前端（23 页面，Zustand 状态管理）

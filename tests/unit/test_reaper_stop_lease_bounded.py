@@ -2,10 +2,8 @@
 
 stop() hands the governance lease back so a new instance can govern at once. That
 is a write; with another process holding the SQLite write lock it used to wait for
-the lock (up to the 30s busy timeout). A cancel-based timeout cannot help: the
-cancel's cleanup waits for the lock too, and on this path asyncio.run cancels any
-task left behind at loop teardown, which waits the same way. So the release is
-bounded at the lock wait itself, and the lease's TTL covers a release that gives up.
+the lock (up to the 30s busy timeout). The release is bounded at the lock wait
+itself, and the lease's TTL covers a release that gives up.
 """
 
 from __future__ import annotations

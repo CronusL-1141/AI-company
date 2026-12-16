@@ -185,11 +185,14 @@ async def begin_write(session: AsyncSession, *, wait_s: float | None = None) -> 
         await session.execute(text("BEGIN IMMEDIATE"))
         return
     busy = (await session.execute(text("PRAGMA busy_timeout"))).scalar_one()
+    restore = text(f"PRAGMA busy_timeout = {int(busy)}")
     await session.execute(text(f"PRAGMA busy_timeout = {round(wait_s * 1000)}"))
     try:
         await session.execute(text("BEGIN IMMEDIATE"))
-    finally:
-        await session.execute(text(f"PRAGMA busy_timeout = {int(busy)}"))
+    except Exception:  # not a cancellation: that one takes the connection with it
+        await session.execute(restore)
+        raise
+    await session.execute(restore)
 
 
 COLUMNS_TO_ENSURE: list[tuple[str, str, str]] = [

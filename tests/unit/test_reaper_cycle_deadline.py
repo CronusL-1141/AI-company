@@ -112,8 +112,7 @@ async def test_step_overrunning_on_a_locked_db_leaves_no_connection_behind(
             (("w1", write), ("w2", write)), deadline=loop.time() + 1.0,
         )
         await asyncio.to_thread(locker.join)
-        # The cancelled statement finishes on its worker thread once the lock is
-        # free, then the connection is invalidated; give that a bounded while.
+        # Each cancelled write gives its slot back before its step ends; the wait is slack.
         deadline = time.monotonic() + 3.0
         while get_engine(url).pool.checkedout() and time.monotonic() < deadline:
             await asyncio.sleep(0.05)

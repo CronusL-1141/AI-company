@@ -87,9 +87,9 @@ class KeyedSingleFlight:
         Returns True when everything finished. Two ways to end, one per exit path:
 
         * default (lifespan, ``close_db`` follows): cancel the leftovers and wait for
-          them, so nothing writes after the engine is gone. Not bounded by ``timeout``
-          when a job is stuck on the SQLite write lock: the cancel's cleanup (closing
-          the connection) queues behind the statement waiting for the lock. A
+          them, so nothing writes after the engine is gone. A job stuck on the SQLite
+          write lock adds up to CANCEL_WAIT_SECONDS (storage/sqlite_connection) to
+          ``timeout``; its write is rolled back once the lock is free. A
           cancelled job waiting on ``asyncio.to_thread`` leaves its thread to finish
           unclaimed; it does not write, so nothing lands after ``close_db``.
         * ``leave_leftovers`` (HTTP shutdown, ``os._exit`` follows): stop waiting and

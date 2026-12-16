@@ -36,6 +36,7 @@ from aiteam.api.routes import system
 from aiteam.api.state_reaper import StateReaper
 from aiteam.loop.watchdog import WatchdogChecker, WatchdogRunner
 from aiteam.services.codex_usage_recorder import CodexUsageRecorder
+from aiteam.storage import sqlite_connection
 from aiteam.storage.connection import get_engine
 from aiteam.storage.repository import StorageRepository
 from tests.integration.test_hook_ingest_counts_restart import (
@@ -126,8 +127,8 @@ def test_sigterm_exit_does_not_wait_out_a_locked_database(tmp_path):
 
     SIGTERM is sent once the Codex usage recorder's next tick has sent its write (every
     tick opens one) while the lock is held, so that write is waiting on the lock.
-    Stopping the recorder cancels it, and the cancel finishes only once the lock frees:
-    the exit used to wait for the outside writer, up to the 30s busy timeout. Every
+    Stopping the recorder cancels it, and that cancel used to finish only once the lock
+    was free: the exit waited for the outside writer, up to the 30s busy timeout. Every
     background loop stopped on this path can be caught the same way; the recorder is
     the one a test can catch on demand. The request ledger's flush and StateReaper's
     lease release meet the same lock.
@@ -292,6 +293,9 @@ async def test_governance_stop_reaches_the_reaper_while_the_watchdog_waits_on_th
     and the lease, which either loop would renew, goes back only after the watchdog has
     stopped too, here once the lock frees after the budget.
     """
+    # A cancelled write leaves its lock wait behind after a moment; here it has to outlast
+    # the budget, to stand for a loop that does.
+    monkeypatch.setattr(sqlite_connection, "CANCEL_WAIT_SECONDS", 30.0)
     caplog.set_level(logging.INFO, logger="aiteam")
     repo, database = await _governance_on_file(tmp_path)
     bus = EventBus(repo=repo)

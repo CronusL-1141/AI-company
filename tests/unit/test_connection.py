@@ -6,6 +6,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from aiteam.storage import sqlite_connection
 from aiteam.storage.connection import get_engine
 from aiteam.storage.engine_pool import EnginePool, engine_pool
 
@@ -55,7 +56,9 @@ class TestGetEnginePoolConfig:
 
         mock_create.assert_called_once()
         kwargs = mock_create.call_args
-        assert kwargs[1]["connect_args"] == {"check_same_thread": False, "timeout": 30}
+        assert kwargs[1]["connect_args"] == {
+            "check_same_thread": False, "timeout": 30, "factory": sqlite_connection.Connection,
+        }
         # SQLite 不应有连接池参数
         assert "pool_size" not in kwargs[1]
         assert "max_overflow" not in kwargs[1]

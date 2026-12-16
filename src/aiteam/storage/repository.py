@@ -8930,10 +8930,9 @@ class StorageRepository:
         矛盾态自愈等修复看起来"没生效"。优雅关闭时把租约让出来，新实例即刻接管。
 
         ``lock_wait``（秒）给退出路径用：库被别的进程锁着时最多等这么久就放弃并抛
-        ``sqlite3.OperationalError``，由 TTL 兜底。异步引擎做不到——连接的 busy_timeout
-        固定 30s，而超时取消的收尾（关连接）排在等锁的语句后面，照样等到锁释放——
-        所以文件库走一条独立的标准库连接，busy 超时就是 ``lock_wait``，在工作线程里跑，
-        不取消任何东西。内存库没有别的进程能锁它，照常走引擎。
+        ``sqlite3.OperationalError``，由 TTL 兜底。文件库走一条独立的标准库连接，
+        busy 超时就是 ``lock_wait``，在工作线程里跑，不取消任何东西。内存库没有别的
+        进程能锁它，照常走引擎。
         """
         sql = (
             "UPDATE governance_lease SET holder = '', expires_at = NULL, "

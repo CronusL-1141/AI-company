@@ -1,19 +1,13 @@
 """Exit-path database work that gives up on a locked database instead of waiting it out.
 
-A timeout that cancels does not bound a write stuck on the SQLite lock. With
-SQLAlchemy over aiosqlite the cancel reaches the statement on time, but the
-cleanup it triggers (invalidating and closing the connection) is queued on the
-connection's worker thread behind the statement that is waiting for the lock, so
-the cancelled call returns only when the lock frees, up to the 30s busy timeout.
-SQLite's busy wait does not stop for an interrupt either. os_restart_api gives
-the old process 10s.
-
-So the exit writes are waited for, not cancelled: past the budget they are left
-running and the exit goes on. Stopping a background loop on the lifespan path is
-the same case and goes through the same budget: the stop cancels the loop and
-waits for it, and a loop whose write is waiting on the lock finishes its cancel
-only when the lock frees. What is left would have been written, or would have
-cleaned up, and the log says which.
+A write stuck on the SQLite lock waits up to the 30s busy timeout, and os_restart_api
+gives the old process 10s. Cancelling it would lose the write for a lock that may free
+within the budget, so the exit writes are waited for, not cancelled: past the budget
+they are left running and the exit goes on. Stopping a background loop on the lifespan
+path goes through the same budget: the stop cancels the loop and waits for it, which
+takes a loop caught with its write on the lock up to CANCEL_WAIT_SECONDS
+(storage/sqlite_connection), and what the stop does next may wait on the lock itself.
+What is left would have been written, or would have cleaned up, and the log says which.
 
 Left work ends with the process. On the HTTP shutdown path os._exit follows. On
 SIGTERM uvicorn's ``capture_signals`` re-raises the signal once ``serve()``
@@ -23,10 +17,9 @@ tests/integration/test_http_exit_bounds.py hangs if that changes.
 
 A host that keeps the process does close the event loop with the leftovers in it
 (TestClient's portal, ``asyncio.run`` after Ctrl-C): ``asyncio.Runner.close``
-cancels them once more and waits until their statements return, at most the busy
-timeout. That second cancel used to leave a connection's close waiting forever;
-storage/engine_pool answers every stop of a connection, and
-tests/unit/storage/test_cancelled_statement_close.py fails without that.
+cancels them once more and waits for that cancel. A second cancel used to leave a
+connection's close waiting forever; tests/unit/storage/test_cancelled_statement_close.py
+keeps it from coming back.
 """
 
 from __future__ import annotations
