@@ -7,6 +7,7 @@ import logging
 import math
 import sqlite3
 import subprocess
+import sys
 import tempfile
 import time
 from http.client import HTTPException
@@ -284,7 +285,14 @@ def pin_process(
 
 def _process_exited(candidate: psutil.Process) -> bool:
     try:
-        return not candidate.is_running() or candidate.status() in (psutil.STATUS_ZOMBIE, psutil.STATUS_DEAD)
+        if not candidate.is_running():
+            return True
+        if candidate.status() not in (psutil.STATUS_ZOMBIE, psutil.STATUS_DEAD):
+            return False
+        # On Linux the leader can be a zombie while other threads still share the service lock FD.
+        return sys.platform != "linux" or candidate.num_threads() == 1
+    except psutil.ZombieProcess:
+        return sys.platform != "linux"
     except psutil.NoSuchProcess:
         return True
     except (psutil.Error, OSError):
@@ -306,6 +314,10 @@ def release_error(db: Path, status: RuntimeStatus, deadline: float) -> dict[str,
     """Require the old address and the per-database service lock to be free."""
     host, port = registry.local_address(status.url)
     if service_running(db):
+        if sys.platform == "linux":
+            owner = service_owner(db)
+            recorded = f"锁文件记录的进程号为 {owner}" if owner else "持锁进程号未知"
+            return _error("service_lock_held", f"数据库的服务锁仍被持有（{recorded}），已中止启动。")
         return _error("service_lock_held", "数据库的服务锁仍被持有，已中止启动。")
     timeout = _remaining(deadline, 0.25)
     if not timeout:
