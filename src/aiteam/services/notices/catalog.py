@@ -707,6 +707,12 @@ _DESIGN_ENTRIES: tuple[CatalogEntry | str, ...] = (
         hosts=frozenset({"cc", "codex"}), render_at=frozenset({"session_start", "prompt"}),
         dedup="per_session", clear="auto", params={"old": 16, "ver": 16, "n": 6},
         variants={
+            "source": _t(
+                "源码已更新。成员空闲后，对 {assistant} 说「重启 OS 服务」",
+                'Source updated. Tell {assistant} "restart the OS service" when idle',
+                "服务仍使用启动时的代码。等成员空闲且用户要求重启后，再按原启动方式重启。",
+                "The service is using its startup code. Wait until idle and restart only at the user's request.",
+            ),
             "": _t(
                 "服务仍在运行 {old}，已安装 {ver}。对 {assistant} 说「重启 OS 服务」",
                 'Upgrade {old} to {ver}. Tell {assistant} "restart OS service" or run aiteam service restart',

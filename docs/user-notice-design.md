@@ -573,11 +573,15 @@ def record_local(host: str, kind: str, **fields) -> None: ...
 - en：`[AI Team OS] {n} Codex hook or role copies are behind the adapter and run old rules. Tell {assistant} "update Codex adapter"`（119 列）
 - model_note：按 §5.9 调用 `os_config_change("update_codex_adapter")`。只换脚本内容不需要重新授信；注册声明变了才需要在 Codex 里运行 /hooks 重新授信。角色文件在新开的 Codex 会话里生效。
 
-### E14 `api_version_stale` 同一份安装已有新版
+### E14 `api_version_stale` 同一份安装已有新版或源码已变
 
-本机按需启动的服务发布了地址，进程、启动来源、解释器和数据库可核实，且原安装目录中的版本严格更新，才提示用户。检测器用进程里已加载的版本与磁盘上的版本比较，复用安装器和会话启动时的 `runtime.upgrade.pending_version`。前台、其他安装、托管、暂停、版本相同或倒退均不提示。磁盘版本无法读取时保留原提示。
+**版本升级。** 本机按需启动的服务发布了地址，进程、启动来源、解释器和数据库可核实，且原安装目录中的版本严格更新，才提示目标版本。检测器用进程里已加载的版本与磁盘上的版本比较，复用安装器和会话启动时的 `runtime.upgrade.pending_version`。前台、其他安装、托管、暂停、版本相同或倒退均不产生版本升级提示。磁盘版本无法读取时保留原提示。
 
 会话启动和发送提示时检查，每个会话提示一次。键为 `api_version_stale:<running>:<disk>`。检测到升级后才查询本库活跃团队正在工作的成员数。忙时保留原服务，列出会话数和目标版本，说明在空闲时运行 `aiteam service restart`。用户也可以从该安装重开 Claude Code 会话。Codex 的 HTTP helper 只复用正在运行的服务。无法核实是否空闲时保留已有记录。显式重启仍会核对是否有人在工作。
+
+**源码变更。** 运行中的 API 在同一目录遇到 Python 源码新增、替换或删除时，即使版本号相同，也通过 E14 的 `source` 变体提醒用户在成员空闲后重启。优先显示已有的明确升级提示。源码提示键为 `api_version_stale:source:<pid>`，沿用每会话一次及自动清除。检测只在已有的通知和健康查询中按需执行，既不重启服务，也不改安装器的换版条件。
+
+HTTP MCP 与 API 共用启动时的代码。长驻的 stdio MCP 使用自己的启动快照。`os_health_check` 发现所在进程的源码变化时附加 `source_update`，分别建议重启原服务或重新连接 MCP。新启动的进程重新读取磁盘。
 
 ### E15 `host_version_mismatch` 当前安装和服务的接口不兼容
 

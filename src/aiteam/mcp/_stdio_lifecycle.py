@@ -12,6 +12,8 @@ from contextlib import asynccontextmanager
 
 import anyio
 
+from aiteam.runtime import source_snapshot
+
 logger = logging.getLogger(__name__)
 
 
@@ -92,5 +94,5 @@ async def run_stdio_server(server) -> None:
         fd = sys.stdin.fileno()
     except (AttributeError, OSError, ValueError):
         fd = None
-    async with _cancel_on_pipe_eof(fd):
+    async with source_snapshot.serving("stdio"), _cancel_on_pipe_eof(fd):
         await server.run_async(transport="stdio")

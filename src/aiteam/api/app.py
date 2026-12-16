@@ -39,7 +39,7 @@ from aiteam.api.local_boundary import DEV_ORIGIN_PATTERN, LocalBoundaryMiddlewar
 from aiteam.api.routes import api_router
 from aiteam.local_access import configured_hosts
 from aiteam.paths import DataDirMissing, bind_api_data_dir, cc_config_dir, is_loopback_host, resolve_data_dir
-from aiteam.runtime import provider, registry
+from aiteam.runtime import provider, registry, source_snapshot
 from aiteam.services.pricing_refresh import stop_refresh as stop_price_refresh
 from aiteam.storage.connection import default_db_url, sqlite_file
 from aiteam.storage.local_service import ServiceRecordUnreadable, ServiceRefused, hold_service_lock, publish_address
@@ -293,7 +293,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[dict[str, Callable[[], Awaita
                 if database is not None:  # from here until this process exits, it is the database's service
                     record_lifecycle_event("api.service_lock.acquired", database=str(database),
                                            startup_process=startup_process)
-                async with _application_lifespan(app):
+                async with source_snapshot.serving("api"), _application_lifespan(app):
                     record_lifecycle_event("api.startup.complete", startup_process=startup_process)
                     phase = "running"
                     try:

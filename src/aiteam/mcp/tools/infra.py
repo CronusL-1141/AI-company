@@ -29,6 +29,7 @@ from aiteam.mcp.tools.views import (
     resolve_view,
 )
 from aiteam.paths import is_loopback_host, os_data_dir
+from aiteam.runtime import source_snapshot
 
 
 def _release_check_section() -> dict[str, Any]:
@@ -440,6 +441,8 @@ def register(mcp, *, tool_surface=None):
             usage-coverage summary (measured / dispatched per path, plus the
             narrowest link in the attribution chain), pid_reconciliation
             {status: verified / unverified / not_local, pid}, and
+            source_update when local Python sources changed, with the next
+            step for this service or stdio process, and
             hook_delivery: hook events whose POST failed in the last 24h, by
             failure class and by event, read from the local ledger (present
             whether or not the API is up); complete=false marks the counts as a
@@ -485,9 +488,12 @@ def register(mcp, *, tool_surface=None):
         }
         api_url = _get_api_url()
         result = _api_call("GET", "/api/teams")
+        update = source_snapshot.update_hint()
+        source_notice = {"source_update": update} if update else {}
         if result.get("success") is False:
             return {
                 "status": "incompatible" if is_contract_refused(result) else "unhealthy",
+                **source_notice,
                 "api_url": api_url,
                 "error": result.get("error", "未知错误"),
                 "hint": result.get("hint", API_DOWN_HINT),
@@ -509,6 +515,7 @@ def register(mcp, *, tool_surface=None):
             reconciliation = {"status": "verified" if verified else "unverified", "pid": pid if verified else None}
         return {
             "status": "healthy",
+            **source_notice,
             "api_url": api_url,
             "teams_count": result.get("total", 0),
             "usage_coverage": _usage_coverage_line(),

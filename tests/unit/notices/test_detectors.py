@@ -110,6 +110,23 @@ def upgraded_service(tmp_path, monkeypatch):
     return package, entry
 
 
+@pytest.mark.parametrize("host", ["cc", "codex"])
+async def test_same_version_source_update_reaches_the_session_without_restarting(repo, monkeypatch, host):
+    from aiteam.runtime import source_snapshot
+
+    monkeypatch.setenv("AITEAM_RUNTIME_MANAGER", "external")
+    monkeypatch.setattr(source_snapshot, "update_hint", lambda: "源码已更新")
+    detectors = [ApiVersionDetector()]
+    first = await ledger.pending(repo, request(host=host, fallback_language="zh"), registry=detectors)
+    assert "源码已更新" in first.user_text and "重启" in first.user_text
+    assert "空闲" in first.user_text
+    [row], _ = await repo.list_notices(catalog_ids=["api_version_stale"])
+    assert row.variant == "source"
+    monkeypatch.setattr(source_snapshot, "update_hint", lambda: None)
+    await ledger.pending(repo, request(host=host, session="fresh"), registry=detectors)
+    assert (await repo.get_notice(row.key)).status == NoticeStatus.CLEARED
+
+
 async def test_api_version_detector(repo, upgraded_service):
     package, _ = upgraded_service
     detector = ApiVersionDetector()
