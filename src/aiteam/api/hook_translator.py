@@ -1917,8 +1917,8 @@ class HookTranslator:
                     or tool_input.get("description", "")
                     or str(tool_input)[:200]
                 )
-            for field in self._SUMMARY_FIELDS.get(tool_name, ()):
-                value = tool_input.get(field)
+            for key in self._SUMMARY_FIELDS.get(tool_name, ()):
+                value = tool_input.get(key)
                 if value:
                     return str(value)[:200]
             return (
