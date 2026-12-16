@@ -65,6 +65,26 @@ _session_env.scrub_process_env()
 # the same way; the runner's own variables stay until each test runs (_hide_runner_variables).
 for _name in inherited_settings(os.environ):
     del os.environ[_name]
+# Git's repository-local environment (git rev-parse --local-env-vars) can
+# redirect config, index and object writes even with cwd set to a test repo.
+for _name in (
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_COMMON_DIR",
+    "GIT_CONFIG",
+    "GIT_CONFIG_COUNT",
+    "GIT_CONFIG_PARAMETERS",
+    "GIT_DIR",
+    "GIT_GRAFT_FILE",
+    "GIT_IMPLICIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_NO_REPLACE_OBJECTS",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_PREFIX",
+    "GIT_REPLACE_REF_BASE",
+    "GIT_SHALLOW_FILE",
+    "GIT_WORK_TREE",
+):
+    os.environ.pop(_name, None)
 # Modules this process loads from the source tree (by import or by path) leave no bytecode
 # beside them: the tree under test is only read. Child processes that run hooks from a
 # temporary install still compile there, as the hosts do.
