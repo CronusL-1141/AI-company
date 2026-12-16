@@ -50,6 +50,12 @@ class ProcessIdentity:
         assert process.cwd() == str(cwd)
         return cls(pid, process.create_time(), tuple(process.cmdline()), str(cwd))
 
+    @classmethod
+    def capture_gated(cls, process: subprocess.Popen, cwd: Path) -> ProcessIdentity:
+        # Popen may return before Linux publishes argv. The child waits for START after this reply.
+        assert _read_rpc(process, timeout=MCP_INITIALIZE_GUARD_S) == {"ready_pid": process.pid}
+        return cls.capture(process.pid, cwd)
+
     def live(self) -> psutil.Process | None:
         try:
             process = psutil.Process(self.pid)
@@ -57,11 +63,19 @@ class ProcessIdentity:
             if process.status() in (psutil.STATUS_ZOMBIE, psutil.STATUS_DEAD):
                 return None
             assert process.uids().real == os.getuid()
-            assert tuple(process.cmdline()) == self.command
+            command = tuple(process.cmdline())
+            # Linux can clear the command line before the process becomes a zombie.
+            if not command:
+                return None
+            assert command == self.command
             assert process.cwd() == self.cwd
             return process
         except psutil.NoSuchProcess:
             return None
+
+    def exited(self) -> bool:
+        # An exiting process with no command line can still hold the fixture's cwd.
+        return self.live() is None and not _running(self.pid)
 
 
 def _wait_for(predicate, timeout: float = 10.0) -> bool:
@@ -89,14 +103,14 @@ def _request(port: int, path: str, *, post: bool = False) -> dict | None:
 
 
 def _stop_owned(identity: ProcessIdentity | None) -> None:
-    if identity is None or identity.live() is None:
+    if identity is None:
         return
-    identity.live().send_signal(signal.SIGTERM)
-    if not _wait_for(lambda: identity.live() is None, 8):
-        process = identity.live()
-        if process is not None:
+    if (process := identity.live()) is not None:
+        process.send_signal(signal.SIGTERM)
+    if not _wait_for(identity.exited, 8):
+        if (process := identity.live()) is not None:
             process.send_signal(signal.SIGKILL)
-        assert _wait_for(lambda: identity.live() is None, 5)
+        assert _wait_for(identity.exited, 5)
 
 
 def _running(pid: int) -> bool:
@@ -217,10 +231,10 @@ def _send_rpc(process: subprocess.Popen, message: dict) -> None:
     process.stdin.flush()
 
 
-def _read_rpc(process: subprocess.Popen) -> dict:
+def _read_rpc(process: subprocess.Popen, *, timeout: float = 5) -> dict:
     with selectors.DefaultSelector() as selector:
         selector.register(process.stdout, selectors.EVENT_READ)
-        assert selector.select(timeout=5), "MCP response timed out"
+        assert selector.select(timeout=timeout), "MCP response timed out"
         return json.loads(process.stdout.readline())
 
 
@@ -339,7 +353,7 @@ def _isolated_mcp(
         cleanup.callback(lambda: _stop_owned(api_identity))
         cleanup.callback(lambda: _finish_parent(parent, parent_identity))
         cleanup.callback(capture_for_cleanup)
-        parent_identity = ProcessIdentity.capture(parent.pid, tmp_path)
+        parent_identity = ProcessIdentity.capture_gated(parent, tmp_path)
         assert os.getpgid(parent.pid) == parent.pid != os.getpgrp()
         assert parent_identity.live() is not None
         parent.stdin.write(b"START\n")
@@ -494,8 +508,9 @@ def test_mcp_exits_when_stdio_host_exits(tmp_path, host_exit):
         env = api_identity.live().environ()
         env["AITEAM_API_URL"] = f"http://127.0.0.1:{port}"
         host_program = """
-import json, subprocess, sys
+import json, os, subprocess, sys
 import psutil
+print(json.dumps({"ready_pid": os.getpid()}), flush=True)
 if sys.stdin.buffer.readline() != b"START\\n":
     raise SystemExit(0)
 child = subprocess.Popen(
@@ -521,7 +536,7 @@ for line in sys.stdin.buffer:
             cleanup.callback(host.stdout.close)
             cleanup.callback(lambda: _stop_owned(child_identity))
             cleanup.callback(lambda: _finish_parent(host, host_identity))
-            host_identity = ProcessIdentity.capture(host.pid, tmp_path)
+            host_identity = ProcessIdentity.capture_gated(host, tmp_path)
             host.stdin.write(b"START\n")
             host.stdin.flush()
             child_pid = _read_rpc(host)["child_pid"]
@@ -612,5 +627,6 @@ def test_parent_recheck_failure_still_waits_and_stops_verified_api(tmp_path, mon
 
 if __name__ == "__main__":
     # EOF before the parent validates this process must not leave an API behind.
+    print(json.dumps({"ready_pid": os.getpid()}), flush=True)
     if sys.stdin.buffer.readline() == b"START\n":
         _launch_mcp(int(sys.argv[1]), sys.argv[2])

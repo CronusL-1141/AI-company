@@ -48,6 +48,8 @@ def _start_replacement(db: Path, stopped: RuntimeStatus, target: RuntimeProvider
     except (OSError, registry.RuntimeConflict) as exc:
         problem = rejected(exc, db)
         result = failure(problem.reason, problem.message, stopped, detail=problem.detail)
+    # Read the live declaration before merging the candidate's preflight fields.
+    actual_contract = result.detail.get("contract")
     result.detail = {**stopped.detail, **result.detail}
     if not result.ok:
         if stopped.detail["stopped"]:
@@ -56,8 +58,9 @@ def _start_replacement(db: Path, stopped: RuntimeStatus, target: RuntimeProvider
     if (not result.pid or not result.created_at or result.pid == stopped.detail["old_pid"] or result.version != version
             or not result.url or registry.local_address(result.url) != registry.local_address(stopped.url)
             or not result.db_path or not registry.same_database(db, Path(result.db_path))
+            or actual_contract != stopped.detail.get("contract")
             or result.provider is None or not provider.same(result.provider, target)):
-        return failure("replacement_unverified", "无法确认原地址上的新进程、数据库、版本和启动来源。", result)
+        return failure("replacement_unverified", "无法确认原地址上的新进程、数据库、版本、接口和启动来源。", result)
     try:
         registry.save(db, result)
     except (OSError, registry.RuntimeConflict) as exc:
@@ -117,7 +120,10 @@ def change(db: Path, status: RuntimeStatus, *, replacing: bool, force: bool, sou
            automatic: bool = False) -> RuntimeStatus:
     explicit_restart = replacing and not automatic and not migrating
     stalled = explicit_restart and status.reason == "api_not_answering"
-    across_contract = automatic and replacing and upgrade.service_too_old(status)
+    # An explicit restart can install a new interface without a package version bump.
+    # The old service must still identify itself through the compatible health endpoint.
+    across_contract = (replacing and not migrating and status.manager == "on_demand"
+                       and not status.paused and upgrade.service_too_old(status))
     if not status.ok and not (stalled or across_contract):
         return status
     if not stalled and status.state not in ("running", "stopped", "paused"):
