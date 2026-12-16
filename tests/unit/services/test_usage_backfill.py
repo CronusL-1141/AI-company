@@ -17,6 +17,7 @@ import hashlib
 import json
 import sqlite3
 import time
+from contextlib import closing
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
@@ -165,6 +166,30 @@ async def test_preview_works_before_the_api_built_the_table_and_apply_refuses(wo
     with pytest.raises(BackfillRefusedError):
         await run_backfill(world.database, apply=True)
     assert world.digest() == before
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("apply", [False, True], ids=["preview", "apply"])
+async def test_backfill_targets_the_literal_percent_filename(world, tmp_path, apply):
+    # Both names are valid databases. Decoding the literal %20 again selects the other one.
+    await populate(world)
+    selected = tmp_path / "usage backup%20literal.sqlite"
+    other = tmp_path / "usage backup literal.sqlite"
+    with closing(sqlite3.connect(world.database)) as source:
+        for path in (selected, other):
+            with closing(sqlite3.connect(path)) as copy:
+                source.backup(copy)
+    with closing(sqlite3.connect(other)) as copy, copy:
+        copy.execute("DELETE FROM agents")
+    before = other.read_bytes()
+
+    report = await run_backfill(selected, apply=apply)
+
+    assert other.read_bytes() == before
+    assert report.writes["claude-code"].inserted == 3
+    with closing(sqlite3.connect(selected)) as target:
+        count = target.execute("SELECT count(*) FROM usage_time_buckets").fetchone()[0]
+    assert count == (4 if apply else 0)
 
 
 @pytest.mark.asyncio

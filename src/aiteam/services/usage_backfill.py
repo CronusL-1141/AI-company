@@ -31,6 +31,7 @@ from datetime import date, datetime
 from pathlib import Path
 
 from sqlalchemy import or_, select, text
+from sqlalchemy.engine import URL
 
 from aiteam.api import agent_context, session_probe
 from aiteam.clock import from_timestamp, utc_now
@@ -94,8 +95,14 @@ class _Candidate:
     layers: tuple[int | None, ...]  # the row's stored four layers
 
 
+def _backfill_url(db_path: Path, *, apply: bool) -> str:
+    # The pool takes a string. Let SQLAlchemy encode its layer around SQLite's file URI.
+    return str(URL.create("sqlite+aiosqlite", database=db_path.absolute().as_uri(),
+                          query={"mode": "rw" if apply else "ro", "uri": "true"}))
+
+
 def readonly_url(db_path: Path) -> str:
-    return f"sqlite+aiosqlite:///{db_path.absolute().as_uri()}?mode=ro&uri=true"
+    return _backfill_url(db_path, apply=False)
 
 
 def local_day(epoch: int) -> date:
@@ -108,8 +115,7 @@ async def run_backfill(
     progress: Callable[[str], None] | None = None,
 ) -> BackfillReport:
     """Plan (or, with ``apply``, write) the ledger's backfill for the database at ``db_path``."""
-    url = (f"sqlite+aiosqlite:///{db_path.absolute().as_uri()}?mode=rw&uri=true"
-           if apply else readonly_url(db_path))
+    url = _backfill_url(db_path, apply=apply)
     try:
         ledger_present = await _ledger_present(url)
         if apply and not ledger_present:
