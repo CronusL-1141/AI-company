@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+from asyncio import to_thread
 from collections.abc import AsyncIterator
 
 from sqlalchemy import and_, func, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from aiteam.services.claude_tariff import first_catalog as claude_first_catalog
 from aiteam.services.usage_coverage import LEADER_ROLE
 from aiteam.storage.codex_usage_charges import pending_count
 from aiteam.storage.models import (
@@ -75,6 +77,7 @@ async def export_metadata(session: AsyncSession) -> dict:
     return {
         "projects": [{"id": key, "name": name or key} for key, name in projects],
         "first_catalog": {"version": first.version, "in_use_from": first.in_use_from.isoformat()} if first else None,
+        "claude_first_catalog": await to_thread(claude_first_catalog),
         "pending_requests": await pending_count(session),
         "omitted_requests": omitted or 0,
     }

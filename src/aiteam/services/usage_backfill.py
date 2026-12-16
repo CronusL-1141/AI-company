@@ -1,18 +1,18 @@
 """Backfill of the time-bucketed usage ledger from what is still on disk (docs/usage-overview-design.md §4.5).
 
 Previews by default: opens the database read-only and reports, per harness and local
-day, the buckets a backfill would hold and where they come from. ``apply`` writes
-through the same compare-and-overwrite entry the live capture uses
-(aiteam.storage.usage_buckets), so running it twice changes nothing the second time
-and a source the live capture already wrote is not counted again.
+day, the buckets a backfill would hold and where they come from. Applying compares
+with the same ledger the live capture writes. A second run over the same facts
+changes nothing and usage the live capture already wrote is counted once.
 
-* Claude Code: the transcripts still on disk of agents rows. A sub-agent's file is
-  found as the re-measure finds it (stored path, else by its cc id); a main session's
-  by its stored path, else ``<projects>/*/<session id>.jsonl``, for the oldest Leader
-  row of each session (the row the live capture writes). Left out: Codex rows, rows
+* Claude Code: a registered transcript takes precedence. If it moved, a single
+  filename index covers the known local profiles. Compare each candidate with
+  stored measurements before using its prices. A main session belongs to its
+  oldest Leader row (the row the live capture writes). Left out: Codex rows, rows
   marked as excluded from attribution, rows still in flight (busy or active in the
   last 30 minutes: the live capture is still writing them), and a second row on a
-  file another row already claimed.
+  file another row already claimed. Prices are filled on new or matching buckets
+  using the same parser as live capture. Existing usage and amounts are retained.
 * Codex: every bucket window of this node's usage journal is recomputed from the
   journal.
 * What the Codex requests cost: charges an earlier version left without their thread get
@@ -31,34 +31,42 @@ from __future__ import annotations
 
 import logging
 from collections import Counter, defaultdict
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from itertools import batched
 from pathlib import Path
 
-from sqlalchemy import or_, select, text
+from sqlalchemy import func, or_, select, text
 from sqlalchemy.engine import URL
 
-from aiteam.api import agent_context, session_probe
 from aiteam.clock import from_timestamp, utc_now
+from aiteam.services.claude_backfill_sources import TranscriptFiles, TranscriptIndex
 from aiteam.services.token_attribution import parse_transcript_usage
-from aiteam.services.usage_buckets import as_buckets
+from aiteam.services.usage_buckets import as_claude_buckets
 from aiteam.services.usage_coverage import LEADER_ROLE, is_in_flight
 from aiteam.storage.codex_charge_history import ChargeCompletion, CodexChargeHistory
 from aiteam.storage.connection import begin_write, get_session
 from aiteam.storage.engine_pool import engine_pool
 from aiteam.storage.models import (
     AgentModel,
+    CcSessionConfigDirModel,
     CodexUsageChargeModel,
     PricingUsageBucketModel,
     ProjectModel,
     UsageTimeBucketModel,
 )
-from aiteam.storage.partition import own
-from aiteam.storage.pricing_usage_buckets import without_usage, write_sums, wrong_sums
-from aiteam.storage.usage_buckets import BucketWrite, UsageBucketStore, write_source_buckets
-from aiteam.types import TOKEN_LAYERS, HarnessId, UsageBucket
+from aiteam.storage.partition import measured_origins, within
+from aiteam.storage.pricing_usage_buckets import SAME_CELL, without_usage, write_sums, wrong_sums
+from aiteam.storage.usage_buckets import (
+    BucketWrite,
+    ClaudeBucketBackfill,
+    UsageBucketStore,
+    backfill_claude_source_buckets,
+    confirmed_claude_buckets,
+)
+from aiteam.types import TOKEN_LAYERS, HarnessId, PricingClaudeBucket, UsageBucket
+from aiteam.usage_tally import BucketKey
 
 logger = logging.getLogger(__name__)
 
@@ -103,10 +111,23 @@ class AmountsReport:
 
 
 @dataclass
+class ClaudeAmountsReport:
+    """How many locally measured Claude Code requests gain or still lack an amount."""
+
+    newly_priced: int = 0
+    unpriced: Counter[str] = field(default_factory=Counter)
+
+    @property
+    def remaining_requests(self) -> int:
+        return self.unpriced.total()
+
+
+@dataclass
 class BackfillReport:
     db: str
     applied: bool
     ledger_present: bool
+    claude_amounts_present: bool = False
     # harness -> how its candidate sources fared (found, transcript_gone, in_flight, ...)
     sources: dict[str, Counter[str]] = field(default_factory=lambda: defaultdict(Counter))
     days: dict[tuple[str, date], DayStat] = field(default_factory=lambda: defaultdict(DayStat))
@@ -121,6 +142,7 @@ class BackfillReport:
     rows_behind_file: int = 0
     # The amounts of Codex requests; None on a database whose tables lack what they need.
     amounts: AmountsReport | None = None
+    claude_amounts: ClaudeAmountsReport = field(default_factory=ClaudeAmountsReport)
 
     def earliest_day(self, harness: str) -> date | None:
         days = [day for (name, day) in self.days if name == harness]
@@ -130,7 +152,7 @@ class BackfillReport:
 @dataclass(frozen=True)
 class _Candidate:
     agent_id: str
-    path: Path
+    files: TranscriptFiles
     project_id: str | None
     layers: tuple[int | None, ...]  # the row's stored four layers
 
@@ -158,12 +180,16 @@ async def run_backfill(
     url = _backfill_url(db_path, apply=apply)
     try:
         ledger_present = bool(await _columns(url, UsageTimeBucketModel.__tablename__))
-        amounts_present = ledger_present and bool(await _columns(url, PricingUsageBucketModel.__tablename__)) and (
+        claude_amounts_present = bool(await _columns(url, PricingUsageBucketModel.__tablename__))
+        amounts_present = ledger_present and claude_amounts_present and (
             "source_id" in await _columns(url, CodexUsageChargeModel.__tablename__))
         if apply and not amounts_present:
             raise BackfillRefusedError(
                 "数据库里还没有分时账本或金额汇总的表：先以新版本启动一次 API（启动时建表），再执行 --apply")
-        report = BackfillReport(db=str(db_path), applied=apply, ledger_present=ledger_present)
+        report = BackfillReport(
+            db=str(db_path), applied=apply, ledger_present=ledger_present,
+            claude_amounts_present=claude_amounts_present,
+        )
         await _backfill_claude(url, report, now=now or utc_now(), progress=progress)
         await _backfill_codex(url, report, progress=progress)
         if amounts_present:
@@ -190,41 +216,106 @@ def _note(report: BackfillReport, harness: HarnessId, source_id: str, buckets: l
 # ---------------------------------------------------------------- Claude Code
 
 
+async def _claude_unpriced(url: str, report: BackfillReport) -> dict[str, int]:
+    """The baseline of unpriced requests per source, using only this machine's usage and amounts."""
+    if not report.ledger_present:
+        return {}
+    usage, price = UsageTimeBucketModel, PricingUsageBucketModel
+    query = select(usage.source_id).where(
+        usage.harness == HarnessId.CLAUDE_CODE.value,
+        within(usage.origin_node, measured_origins()),
+    ).group_by(usage.source_id)
+    unpriced = usage.requests
+    if report.claude_amounts_present:
+        query = query.outerjoin(price, SAME_CELL)
+        unpriced = func.max(usage.requests - func.coalesce(price.priced_requests, 0), 0)
+    async with get_session(url) as session:
+        return dict((await session.execute(query.add_columns(func.sum(unpriced)))).tuples().all())
+
+
 async def _backfill_claude(
     url: str, report: BackfillReport, *, now: datetime, progress: Callable[[str], None] | None,
 ) -> None:
-    counts = report.sources[HarnessId.CLAUDE_CODE.value]
-    candidates = list(_claude_candidates(await _claude_rows(url), counts, now=now))
+    harness = HarnessId.CLAUDE_CODE
+    counts = report.sources[harness.value]
+    unpriced = await _claude_unpriced(url, report)
+    reasons = report.claude_amounts.unpriced
+    write = ClaudeBucketBackfill()
+
+    def skip(source_id: str, reason: str) -> None:
+        counts[reason] += 1
+        reasons[reason] += unpriced.pop(source_id, 0)
+
+    candidates = await _claude_candidates(url, skip=skip, now=now)
     for done, candidate in enumerate(candidates, 1):
         if progress is not None and done % 100 == 0:
             progress(f"Claude Code：已解析 {done}/{len(candidates)} 份 transcript")
-        usage = parse_transcript_usage(candidate.path)
-        if not usage or not usage["buckets"]:
-            counts["no_usage"] += 1
+        measurements = _measure(candidate, report)
+        if not measurements:
+            found_file = any(path.is_file() for path in candidate.files.paths)
+            skip(candidate.agent_id, "no_usage" if found_file else "transcript_gone")
             continue
-        counts["found"] += 1
-        report.unbucketed_requests += int(usage.get("unbucketed_requests") or 0)
-        buckets = as_buckets(usage["buckets"])
-        if candidate.layers != tuple(usage[name] for name in TOKEN_LAYERS):
-            report.rows_behind_file += 1
-        _note(report, HarnessId.CLAUDE_CODE, candidate.agent_id, buckets)
-        report.writes[HarnessId.CLAUDE_CODE.value] += await _write_claude(url, report, candidate, buckets)
+        result, buckets = await _write_claude(url, report, candidate, measurements)
+        counts["found" if buckets else "no_match"] += 1
+        _note(report, harness, candidate.agent_id, buckets)
+        write += result
+        unpriced.pop(candidate.agent_id, None)
+    if counts["found"] or counts["no_match"]:
+        report.writes[harness.value] = write.write
+    report.claude_amounts.newly_priced = write.newly_priced
+    # Compared sources use the counts from their transaction, which incorporate both additions
+    # and new prices. Only sources that were left alone keep their earlier counts.
+    reasons["unmatched_source"] = sum(unpriced.values())
+    reasons["mismatched_usage"] = write.mismatched_requests
+    reasons["unpriced_usage"] = write.matching_unpriced_requests
+
+
+_Measurement = tuple[list[UsageBucket], dict[BucketKey, PricingClaudeBucket]]
+
+
+def _measure(candidate: _Candidate, report: BackfillReport) -> list[_Measurement]:
+    """Read all copies outside the writer transaction. Count only confirmed recovered cells later."""
+    measurements = []
+    for path in candidate.files.paths:
+        try:
+            usage = parse_transcript_usage(path)
+            if not usage:
+                continue
+            if usage["buckets"]:
+                measurements.append(as_claude_buckets(usage["buckets"]))
+        except (ValueError, TypeError, OverflowError):
+            if not candidate.files.recovered:
+                raise
+            # A damaged same-name copy must not mask the next one.
+            continue
+        if not candidate.files.recovered:
+            report.unbucketed_requests += int(usage.get("unbucketed_requests") or 0)
+            if usage["buckets"] and candidate.layers != tuple(usage[name] for name in TOKEN_LAYERS):
+                report.rows_behind_file += 1
+    return measurements
 
 
 async def _write_claude(
-    url: str, report: BackfillReport, candidate: _Candidate, buckets: list[UsageBucket],
-) -> BucketWrite:
+    url: str, report: BackfillReport, candidate: _Candidate, measurements: list[_Measurement],
+) -> tuple[ClaudeBucketBackfill, list[UsageBucket]]:
     async with get_session(url) as session:
         if report.applied:
             await begin_write(session)
-            project_id = await session.scalar(
-                select(AgentModel.project_id).where(AgentModel.id == candidate.agent_id))
+        project_id = candidate.project_id
+        if candidate.files.recovered:
+            if not report.ledger_present:
+                return ClaudeBucketBackfill(), []
+            buckets, pricing = await confirmed_claude_buckets(session, candidate.agent_id, measurements)
         else:
-            project_id = candidate.project_id
-        return await write_source_buckets(
-            session, source_id=candidate.agent_id, harness=HarnessId.CLAUDE_CODE, project_id=project_id,
-            buckets=buckets, apply=report.applied, ledger_present=report.ledger_present,
+            buckets, pricing = measurements[0]
+            if report.applied:
+                project_id = await session.scalar(
+                    select(AgentModel.project_id).where(AgentModel.id == candidate.agent_id))
+        result = await backfill_claude_source_buckets(
+            session, source_id=candidate.agent_id, project_id=project_id, buckets=buckets, pricing=pricing,
+            apply=report.applied, ledger_present=report.ledger_present, amounts_present=report.claude_amounts_present,
         )
+        return result, buckets
 
 
 async def _claude_rows(url: str) -> list:
@@ -236,7 +327,7 @@ async def _claude_rows(url: str) -> list:
         )
         .outerjoin(ProjectModel, ProjectModel.id == AgentModel.project_id)
         .where(
-            own(AgentModel.origin_node),
+            within(AgentModel.origin_node, measured_origins()),
             or_(AgentModel.harness.is_(None), AgentModel.harness != HarnessId.CODEX.value),
             AgentModel.attribution_exclusion.is_(None),
         )
@@ -246,42 +337,41 @@ async def _claude_rows(url: str) -> list:
         return list((await session.execute(query)).all())
 
 
-def _claude_candidates(rows: list, counts: Counter[str], *, now: datetime) -> Iterator[_Candidate]:
-    """Rows to backfill with their transcript, oldest first; ``counts`` notes why others are left out."""
-    index = agent_context.build_transcript_index(force=True)
-    projects = session_probe._claude_projects_dir()  # noqa: SLF001 - the one place this layout is spelled
+async def _claude_candidates(
+    url: str, *, skip: Callable[[str, str], None], now: datetime,
+) -> list[_Candidate]:
+    """Register normal sources before reserving any of the paths found by filename alone."""
+    rows = await _claude_rows(url)
+    reported = []
+    if "config_dir" in await _columns(url, CcSessionConfigDirModel.__tablename__):
+        async with get_session(url) as session:
+            reported = list(await session.scalars(select(CcSessionConfigDirModel.config_dir).distinct()))
+    index = TranscriptIndex(reported, (row.transcript_path for row in rows))
     sessions_seen: set[str] = set()
-    claimed: set[Path] = set()
+    candidates = []
+    moved = []
     for (agent_id, role, session_id, cc_id, stored, root, status, active_at, project_id, *layers) in rows:
         if role == LEADER_ROLE:
             if not session_id or session_id in sessions_seen:
-                counts["not_the_session_row"] += 1
+                skip(agent_id, "not_the_session_row")
                 continue
             sessions_seen.add(session_id)
         if is_in_flight(status, active_at, now):
-            counts["in_flight"] += 1
+            skip(agent_id, "in_flight")
             continue
-        if role == LEADER_ROLE:
-            path = _main_transcript(projects, stored, session_id)
+        files = index.locate(stored=stored, role=role, session_id=session_id, cc_id=cc_id, project_root=root)
+        if files is None:
+            skip(agent_id, "transcript_gone" if stored else "no_transcript")
+            continue
+        (moved if files.recovered else candidates).append(_Candidate(agent_id, files, project_id, tuple(layers)))
+    selected = []
+    for row in candidates + moved:
+        files = index.claim(row.files)
+        if files:
+            selected.append(_Candidate(row.agent_id, files, row.project_id, row.layers))
         else:
-            path = agent_context.locate_transcript(
-                stored_path=stored, cc_tool_use_id=cc_id, session_id=session_id, project_root=root, index=index,
-            )
-        if path is None:
-            counts["transcript_gone" if stored else "no_transcript"] += 1
-            continue
-        resolved = path.resolve()
-        if resolved in claimed:
-            counts["shared_transcript"] += 1
-            continue
-        claimed.add(resolved)
-        yield _Candidate(agent_id, path, project_id, tuple(layers))
-
-
-def _main_transcript(projects: Path, stored: str | None, session_id: str) -> Path | None:
-    if stored and Path(stored).is_file():
-        return Path(stored)
-    return next((path for path in projects.glob(f"*/{session_id}.jsonl") if path.is_file()), None)
+            skip(row.agent_id, "shared_transcript")
+    return selected
 
 
 # ---------------------------------------------------------------- Codex

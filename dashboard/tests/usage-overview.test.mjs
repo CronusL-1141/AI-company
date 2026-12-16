@@ -243,7 +243,7 @@ test('requests without an amount leave a lower bound, and are named with how man
   }
 });
 
-test('a host without prices is said once and shows no $0', () => {
+test('a host with usage and no amount is said once and shows no $0', () => {
   const week = [used({ [BETA]: value(1) }), used({ [ALPHA]: value(1), [BETA]: value(1) })];
   for (const lang of ['zh', 'en']) {
     const { html, tips, text } = page({
@@ -253,6 +253,10 @@ test('a host without prices is said once and shows no $0', () => {
     assert.equal(prose(html).split(text.hostsWithoutAmounts('Claude Code')).length - 1, 1);
     const [strip] = html.match(/<div class="space-y-1 rounded-lg border border-amber.*?<div class="grid/s);
     assert.ok(!strip.includes('beta'), 'not again by its models');
+    const hostNote = lang === 'zh'
+      ? 'Claude Code 有用量，暂时没有可用的金额'
+      : 'Usage is recorded for Claude Code, but no amounts are available yet';
+    assert.ok(prose(strip).includes(hostNote) && strip.includes(`title="${text.leftOutHint}"`));
     // A day of that host alone: there was usage, and no amount for it.
     assert.equal(attribute(cell(html, dayAt(363)), 'data-shade'), 'none');
     assert.match(html, new RegExp(`data-day="${dayAt(363)}"[^>]*></rect><path data-mark`));
@@ -266,14 +270,41 @@ test('a host without prices is said once and shows no $0', () => {
 test('usage without any amount yet points to the other measures instead of drawing nothing', () => {
   for (const lang of ['zh', 'en']) {
     const all = { lang, yearly: year([used({ [BETA]: value(1) })]), hourly: day({ 20: used({ [BETA]: value(1) }) }),
-      costs: () => [null], amounts: { unpriced_hosts: [CC], catalog_version: null } };
+      costs: () => [null], amounts: { unpriced_hosts: [CC], catalog_version: null, catalog_versions: [] } };
     const { html, text } = page(all);
     assert.equal(prose(html).split(text.noAmounts).length - 1, 2, 'in place of both column charts');
     assert.ok(prose(html).includes(text.noAmountsHint) && prose(html).includes('beta △'));
+    assert.ok(html.includes(`<p>${text.leftOutHint}</p>`), 'the reason is visible when the host has no amounts');
     assert.ok(html.includes(text.last7Meta('—', '—')));
     assert.doesNotMatch(prose(html), /\$\d/);
     const tokens = page({ ...all, measure: 'tokens' });
     assert.ok(!prose(tokens.html).includes(text.noAmounts) && tokens.html.includes('<g data-step'));
+  }
+});
+
+test('partly priced Claude Code shows its amounts and explains the gap while Tokens counts both', () => {
+  const missingModel = `${CC}:gamma`;
+  const usedToday = used({ [BETA]: value(10), [missingModel]: value(20) });
+  const groups = [MODELS[1], { key: missingModel, label: 'gamma', harness: CC, color: 3, members: [] }];
+  const options = {
+    yearly: year([usedToday], { groups }), hourly: day({ 20: usedToday }, { groups }),
+    costs: (_, key) => key === BETA ? ['3.000000000000'] : [null],
+    amounts: { catalog_version: null, catalog_versions: [{ harness: CC, version: 'claude-list' }] },
+  };
+  for (const lang of ['zh', 'en']) {
+    const { html, text } = page({ ...options, lang });
+    const pageText = prose(html);
+    assert.ok(pageText.includes('≥ $3.00') && pageText.includes(text.amountBasis));
+    assert.ok(pageText.includes(text.leftOut([text.leftOutItem('gamma', '3')])));
+    const explanation = html.match(/title="([^"]+)"[^>]*>△ [^<]+<\/span>/)?.[1] ?? '';
+    assert.match(explanation, lang === 'zh'
+      ? /缺少对应价格.*原始记录缺少请求编号/
+      : /no matching price.*original Claude Code transcript lacks a request ID/);
+    assert.ok(!pageText.includes(text.hostsWithoutAmounts('Claude Code')));
+    assert.match(pageText, /本机现用价格表为 Claude Code claude-list|This machine currently uses Claude Code claude-list/);
+
+    const tokens = page({ ...options, lang, measure: 'tokens' });
+    assert.ok(tokens.html.includes(text.last7Meta('4', '30')), 'Tokens still counts both models');
   }
 });
 
@@ -285,6 +316,8 @@ test('history not priced yet says why, and how to fill it in', () => {
     assert.equal(said(codex(() => [null])), 2, 'in the strip as well as in the tip of the thirty days');
     assert.equal(said(codex((start) => [start === dayAt(364) ? '1.000000000000' : null])), 1);
     assert.match(text.leftOutHint, /aiteam usage backfill --apply/);
+    assert.match(text.leftOutHint, /Codex/);
+    assert.match(text.leftOutHint, /原始记录|transcript/);
   }
 });
 
@@ -333,15 +366,65 @@ test('the strip says how many requests are still being priced', () => {
   }
 });
 
-test('amounts from before the first price list on record say which one they use', () => {
-  const first = { origin: 'desk', version: 'list-1', in_use_from: `${dayAt(362)}T05:19:19-08:00` };
-  const syncing = { role: 'center', node_id: 'desk', nodes: ['desk', 'lab'], center_url: '' };
-  for (const lang of ['zh', 'en']) {
-    const { html, text } = page({ lang, amounts: { first_catalogs: [first] } });
-    const line = text.firstCatalog(dayAt(362), 'list-1');
-    assert.ok(prose(html).includes(line));
-    assert.ok(html.includes(`<p>${line}</p>`), 'one machine needs no name');
-    assert.ok(prose(page({ lang, nodes: syncing, amounts: { first_catalogs: [first] } }).html).includes(`desk: ${line}`));
+test('first-price notes distinguish both hosts on one computer in either language', () => {
+  const origin = 'desk';
+  const first_catalogs = [
+    { origin, harness: 'codex', version: 'catalog-a', in_use_from: '2026-12-11T05:19:19-08:00' },
+    { origin, harness: CC, version: 'catalog-b', in_use_from: '2026-12-12T05:19:19-08:00' },
+  ];
+  const nodes = { role: 'center', node_id: origin, nodes: [origin, 'lab'], center_url: '' };
+  const historicalUse = used({ [ALPHA]: value(1), [BETA]: value(2) });
+  const yearly = year([historicalUse, ...Array.from({ length: 6 }, () => ({}))]);
+  const hourly = day();
+  const catalog_versions = [
+    { harness: 'codex', version: 'catalog-a-current' }, { harness: CC, version: 'catalog-b-current' },
+  ];
+  const recorded = {
+    day: { usage: yearly, amounts: amountsOf(yearly, undefined, {
+      first_catalogs, catalog_version: 'catalog-a-current', catalog_versions,
+    }) },
+    hour: { usage: hourly, amounts: amountsOf(hourly, undefined, { catalog_version: null, catalog_versions: [] }) },
+  };
+  for (const [lang, codex, claude] of [
+    ['zh', 'Codex 在 2026-12-11 之前的金额按 catalog-a', 'Claude Code 在 2026-12-12 之前的金额按 catalog-b'],
+    ['en', 'For Codex, amounts before 2026-12-11 use price list catalog-a', 'For Claude Code, amounts before 2026-12-12 use price list catalog-b'],
+  ]) {
+    const options = { lang, recorded };
+    const single = prose(page(options).html);
+    assert.ok(single.includes(codex) && single.includes(claude), `${lang} on one computer`);
+    assert.match(single, /官方公布的生效日|published effective date/);
+    assert.match(single, /没有历史单价|no historical rate/);
+    assert.ok(!single.includes('desk · '));
+    const multiple = prose(page({ ...options, nodes }).html);
+    const device = (host) => host.replace(/Codex|Claude Code/, (name) => `desk · ${name}`);
+    assert.ok(multiple.includes(device(codex)) && multiple.includes(device(claude)), `${lang} with multiple computers`);
+  }
+});
+
+test('a first-price note without a host is Codex regardless of its version name', () => {
+  const first = { origin: 'desk', version: 'anthropic-catalog', in_use_from: '2026-12-11T05:19:19-08:00' };
+  const { html } = page({ lang: 'en', amounts: { first_catalogs: [first] } });
+  assert.ok(prose(html).includes('For Codex, amounts before 2026-12-11 use price list anthropic-catalog'));
+});
+
+test('the amount tooltip names current local price lists for both hosts', () => {
+  const bothHosts = used({ [ALPHA]: value(1), [BETA]: value(1) });
+  const yearly = year([bothHosts]);
+  const hourly = day({ 20: bothHosts });
+  const amounts = {
+    catalog_version: 'local-a',
+    catalog_versions: [
+      { harness: 'codex', version: 'local-a' },
+      { harness: CC, version: 'local-b' },
+    ],
+  };
+  for (const [lang, current] of [
+    ['zh', '本机现用价格表为 Codex local-a、Claude Code local-b'],
+    ['en', 'This machine currently uses Codex local-a, Claude Code local-b'],
+  ]) {
+    const pageText = prose(page({ lang, yearly, hourly, amounts }).html);
+    assert.ok(pageText.includes(current), lang);
+    assert.ok(!pageText.includes('amounts before') && !pageText.includes('之前的金额'), 'there are no historical notices');
   }
 });
 
@@ -351,8 +434,10 @@ test('amounts settled on another machine come without a price list of this one',
     const theirs = page({ lang, recorded: RECORDED.edge, nodes: syncing });
     assert.ok(theirs.html.includes(theirs.text.last7Meta('$0.43', '$3.00')));
     assert.ok(!theirs.html.includes('openai-'));
+    assert.doesNotMatch(prose(theirs.html), /本机现用价格表|This machine currently uses/);
     const ours = page({ lang });
-    assert.ok(prose(ours.html).includes(ours.text.amountHint('list-2')), 'named in the tip of the thirty days');
+    assert.match(prose(ours.html), /本机现用价格表为 Codex list-2|This machine currently uses Codex list-2/,
+      'an older service names only the Codex list in the amount tooltip');
   }
 });
 
@@ -832,14 +917,14 @@ test('first-price notes name the imported computer rather than its internal orig
     exported_at: '2026-12-16T04:00:00Z', imported_at: '2026-12-16T04:00:00Z',
   };
   const imported = {
-    origin: 'import:' + computer.computer_id, version: 'studio-rate-list', in_use_from: '2026-12-15T18:30:00-08:00',
+    origin: 'import:' + computer.computer_id, harness: CC, version: 'studio-rate-list', in_use_from: '2026-12-15T18:30:00-08:00',
   };
   const local = { origin: '', version: 'local-rate-list', in_use_from: '2026-12-14T18:30:00-08:00' };
-  const { html, t, text } = page({
+  const { html } = page({
     lang: 'en', imports: [computer], amounts: { first_catalogs: [local, imported] },
   });
-  assert.ok(html.includes(`${computer.name}: ${text.firstCatalog('2026-12-15', imported.version)}`));
-  assert.ok(html.includes(`${t.sync.thisMachine}: ${text.firstCatalog('2026-12-14', local.version)}`));
+  assert.ok(html.includes('For Studio workstation · Claude Code, amounts before 2026-12-15 use price list studio-rate-list'));
+  assert.ok(html.includes('For This machine · Codex, amounts before 2026-12-14 use price list local-rate-list'));
   assert.ok(!html.includes(imported.origin));
 });
 

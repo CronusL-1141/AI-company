@@ -31,8 +31,9 @@ Two writers:
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Collection, Iterable
+from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import NamedTuple
 
 from sqlalchemy import Row, Text, and_, func, insert, or_, select, type_coerce, update
@@ -42,6 +43,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from aiteam.clock import from_timestamp, utc_now
 from aiteam.services.usage_buckets import CodexWindow, codex_window_buckets
 from aiteam.services.usage_coverage import LEADER_ROLE
+from aiteam.storage.claude_usage_amounts import ClaudeAmountCell, stored_claude_amounts, write_claude_amounts
 from aiteam.storage.codex_usage_facts import counted_here, decoded, id_chunks, ledger_rows
 from aiteam.storage.connection import begin_write, get_session
 from aiteam.storage.models import (
@@ -50,10 +52,11 @@ from aiteam.storage.models import (
     UsageProjectionCursorModel,
     UsageTimeBucketModel,
 )
-from aiteam.storage.partition import imported, own
+from aiteam.storage.partition import Origins, imported, measured_origins, own, within
 from aiteam.storage.usage_displacement import claude_aliases, displace_imports, portable_claude_source
-from aiteam.types import TOKEN_LAYERS, HarnessId, UsageBucket
-from aiteam.usage_tally import USAGE_BUCKET_SECONDS, bucket_of
+from aiteam.sync import context as sync_context
+from aiteam.types import TOKEN_LAYERS, HarnessId, PricingClaudeBucket, UsageBucket
+from aiteam.usage_tally import USAGE_BUCKET_SECONDS, BucketKey, bucket_of
 
 CODEX_CURSOR = "codex_ledger"
 # Facts one realtime pass reads at most; a backlog drains over later passes.
@@ -77,6 +80,22 @@ class BucketWrite(NamedTuple):
         return BucketWrite(*(a + b for a, b in zip(self, other, strict=True)))
 
 
+class ClaudeBucketBackfill(NamedTuple):
+    """Usage, amounts and remaining gaps for a transcript compared with its local ledger."""
+
+    write: BucketWrite = BucketWrite()
+    prices_inserted: int = 0
+    prices_filled: int = 0
+    usage_mismatches: int = 0
+    added_requests: int = 0
+    newly_priced: int = 0
+    mismatched_requests: int = 0
+    matching_unpriced_requests: int = 0
+
+    def __add__(self, other: tuple) -> ClaudeBucketBackfill:  # type: ignore[override]
+        return ClaudeBucketBackfill(*(a + b for a, b in zip(self, other, strict=True)))
+
+
 @dataclass
 class CodexRecompute:
     """One recompute of Codex windows: the write, and the facts left out by reason."""
@@ -94,8 +113,47 @@ def _facts_of(row: Row | UsageBucket) -> tuple[int | None, ...]:
     return tuple(getattr(row, name) for name in _FACTS)
 
 
-def _key_of(row: Row | UsageBucket) -> tuple[int, str, str]:
+def _key_of(row: Row | UsageBucket) -> BucketKey:
     return row.bucket_epoch, row.model, row.service_tier
+
+
+async def _stored_buckets(
+    session: AsyncSession, source_id: str, epochs: Collection[int] | None = None,
+) -> dict[BucketKey, Row]:
+    # Columns, not ORM objects: a long session has a thousand buckets, compared on every capture.
+    query = select(
+        _Bucket.bucket_epoch, _Bucket.model, _Bucket.service_tier, *(getattr(_Bucket, name) for name in _FACTS),
+        _Bucket.harness, _Bucket.origin_node,
+    ).where(_Bucket.source_id == source_id, ~imported(_Bucket.origin_node))
+    if epochs is not None:
+        query = query.where(_Bucket.bucket_epoch.in_(list(epochs)))
+    return {_key_of(row): row for row in (await session.execute(query)).all()}
+
+
+def _usage_values(
+    source_id: str, harness: HarnessId, project_id: str | None, bucket: UsageBucket, now: datetime,
+) -> dict:
+    return dict(
+        source_id=source_id, bucket_epoch=bucket.bucket_epoch, model=bucket.model,
+        service_tier=bucket.service_tier, harness=harness.value, project_id=project_id, measured_at=now,
+        **dict(zip(_FACTS, _facts_of(bucket), strict=True)),
+    )
+
+
+def _append_price(
+    cells: list[ClaudeAmountCell], pricing: Mapping[BucketKey, PricingClaudeBucket] | None,
+    bucket: UsageBucket, row: Row | None, *, replace: bool = False,
+) -> None:
+    if not pricing:
+        return
+    key = _key_of(bucket)
+    quote = pricing.get(key)
+    if quote is None:
+        return
+    if quote.priced_requests > bucket.requests:
+        raise ValueError("priced requests exceed measured usage requests")
+    origin = row.origin_node if row is not None else sync_context.current_origin()
+    cells.append(ClaudeAmountCell(key, origin, quote, replace))
 
 
 async def write_source_buckets(
@@ -105,6 +163,7 @@ async def write_source_buckets(
     harness: HarnessId,
     project_id: str | None,
     buckets: Iterable[UsageBucket],
+    pricing: Mapping[BucketKey, PricingClaudeBucket] | None = None,
     epochs: Collection[int] | None = None,
     relabel: bool = True,
     apply: bool = True,
@@ -119,6 +178,8 @@ async def write_source_buckets(
     ``project_id`` before in the same run. With ``apply=False`` nothing is written and the
     result says what would have been; ``ledger_present=False`` plans against a
     database whose ledger table does not exist yet (every bucket would be new).
+    Claude Code amounts share the transaction with their usage. An unchanged
+    cell can gain an amount, and retains any amount already settled.
     """
     if not ledger_present:
         if apply:
@@ -128,40 +189,138 @@ async def write_source_buckets(
     if apply and buckets:
         conn = await session.connection()
         await conn.run_sync(_displace_measured, source_id, harness, {bucket.bucket_epoch for bucket in buckets})
-    # Columns, not ORM objects: a long session has a thousand buckets, compared on every capture.
-    query = select(
-        _Bucket.bucket_epoch, _Bucket.model, _Bucket.service_tier, *(getattr(_Bucket, name) for name in _FACTS),
-        _Bucket.harness,
-    ).where(_Bucket.source_id == source_id, ~imported(_Bucket.origin_node))
-    if epochs is not None:
-        query = query.where(_Bucket.bucket_epoch.in_(list(epochs)))
-    stored = {_key_of(row): row for row in (await session.execute(query)).all()}
+    stored = await _stored_buckets(session, source_id, epochs)
+    is_claude = harness == HarnessId.CLAUDE_CODE
+    claude_origins = measured_origins() if is_claude else None
     now = utc_now()
     inserts: list[dict] = []
-    updated = unchanged = 0
+    amounts: list[ClaudeAmountCell] = []
+    updated = unchanged = retained = 0
     for bucket in buckets:
         row = stored.pop(_key_of(bucket), None)
-        facts = dict(zip(_FACTS, _facts_of(bucket), strict=True))
-        if row is None:
-            inserts.append({
-                "source_id": source_id, "bucket_epoch": bucket.bucket_epoch, "model": bucket.model,
-                "service_tier": bucket.service_tier, **facts, "harness": harness.value,
-                "project_id": project_id, "measured_at": now,
-            })
+        if row is not None and claude_origins is not None and row.origin_node not in claude_origins:
+            retained += 1
             continue
-        if _facts_of(row) == _facts_of(bucket) and row.harness == harness.value:
+        same_facts = row is not None and _facts_of(row) == _facts_of(bucket)
+        if is_claude:
+            _append_price(amounts, pricing, bucket, row, replace=row is not None and not same_facts)
+        if row is None:
+            inserts.append(_usage_values(source_id, harness, project_id, bucket, now))
+            continue
+        if same_facts and row.harness == harness.value:
             unchanged += 1
             continue
         updated += 1
         if apply:
+            facts = dict(zip(_FACTS, _facts_of(bucket), strict=True))
             await session.execute(update(_Bucket).where(
                 _Bucket.source_id == source_id, _Bucket.bucket_epoch == bucket.bucket_epoch,
                 _Bucket.model == bucket.model, _Bucket.service_tier == bucket.service_tier,
             ).values(**facts, harness=harness.value, measured_at=now))
     if inserts and apply:
         await session.execute(insert(_Bucket), inserts)
-    relabelled = await _relabel(session, source_id, project_id, apply=apply) if relabel else 0
-    return BucketWrite(len(inserts), updated, unchanged, len(stored), relabelled)
+    if apply and amounts:
+        await write_claude_amounts(
+            session, source_id, amounts, await stored_claude_amounts(session, source_id), apply=True,
+        )
+    origins = claude_origins if is_claude else sync_context.own_origins()
+    relabelled = await _relabel(session, source_id, project_id, origins=origins, apply=apply) if relabel else 0
+    return BucketWrite(len(inserts), updated, unchanged, retained + len(stored), relabelled)
+
+
+def _unpriced(requests: int, price: Row | None) -> int:
+    if price is None:
+        return requests
+    return max(0, requests - price.priced_requests)
+
+
+async def confirmed_claude_buckets(
+    session: AsyncSession, source_id: str,
+    measurements: Iterable[tuple[list[UsageBucket], dict[BucketKey, PricingClaudeBucket]]],
+) -> tuple[list[UsageBucket], dict[BucketKey, PricingClaudeBucket]]:
+    """A filename match authorizes only the prices of matching, locally measured cells."""
+    stored = await _stored_buckets(session, source_id)
+    origins = measured_origins()
+    confirmed = []
+    pricing = {}
+    for buckets, quotes in measurements:
+        for bucket in buckets:
+            key = _key_of(bucket)
+            row = stored.get(key)
+            if row is None or row.harness != HarnessId.CLAUDE_CODE.value or row.origin_node not in origins:
+                continue
+            if _facts_of(row) == _facts_of(bucket):
+                confirmed.append(bucket)
+                if key in quotes:
+                    pricing[key] = quotes[key]
+                del stored[key]
+    return confirmed, pricing
+
+
+async def backfill_claude_source_buckets(
+    session: AsyncSession,
+    *,
+    source_id: str,
+    project_id: str | None,
+    buckets: Iterable[UsageBucket],
+    pricing: Mapping[BucketKey, PricingClaudeBucket] | None = None,
+    apply: bool = True,
+    ledger_present: bool = True,
+    amounts_present: bool = True,
+) -> ClaudeBucketBackfill:
+    """Backfill this node's transcript with the caller's write lock when applying.
+
+    An existing measured usage row can gain a price when its facts match. The
+    original row stays as measured. A new cell takes precedence over an import.
+    """
+    if apply and not (ledger_present and amounts_present):
+        raise ValueError("cannot write a ledger whose tables do not exist")
+    stored = await _stored_buckets(session, source_id) if ledger_present else {}
+    prices = await stored_claude_amounts(session, source_id) if ledger_present and amounts_present else {}
+    origins = measured_origins()
+    harness = HarnessId.CLAUDE_CODE
+    now = utc_now()
+    inserts: list[dict] = []
+    amounts: list[ClaudeAmountCell] = []
+    mismatches: list[Row] = []
+    epochs: set[int] = set()
+    unchanged = retained = matching_unpriced = existing_prices_for_new_usage = 0
+    for bucket in buckets:
+        key = _key_of(bucket)
+        row = stored.pop(key, None)
+        if row is None:
+            inserts.append(_usage_values(source_id, harness, project_id, bucket, now))
+            unpriced = _unpriced(bucket.requests, prices.get(key))
+            # Sync may deliver the matching amount before its usage row. It now has measured usage to count against.
+            existing_prices_for_new_usage += bucket.requests - unpriced
+        else:
+            if row.origin_node not in origins or row.harness != harness.value:
+                retained += 1
+                continue
+            if _facts_of(row) != _facts_of(bucket):
+                mismatches.append(row)
+                retained += 1
+                continue
+            unchanged += 1
+            unpriced = _unpriced(row.requests, prices.get(key))
+        matching_unpriced += unpriced
+        epochs.add(bucket.bucket_epoch)
+        _append_price(amounts, pricing, bucket, row)
+    mismatches.extend(row for row in stored.values() if row.origin_node in origins and row.harness == harness.value)
+    if apply and epochs:
+        conn = await session.connection()
+        await conn.run_sync(_displace_measured, source_id, harness, epochs)
+        if inserts:
+            await session.execute(insert(_Bucket), inserts)
+    costs = await write_claude_amounts(session, source_id, amounts, prices, apply=apply)
+    return ClaudeBucketBackfill(
+        write=BucketWrite(inserted=len(inserts), unchanged=unchanged, retained=retained + len(stored)),
+        prices_inserted=costs.inserted, prices_filled=costs.filled, usage_mismatches=len(mismatches),
+        added_requests=sum(values["requests"] for values in inserts),
+        newly_priced=costs.newly_priced + existing_prices_for_new_usage,
+        mismatched_requests=sum(_unpriced(row.requests, prices.get(_key_of(row))) for row in mismatches),
+        matching_unpriced_requests=matching_unpriced - costs.newly_priced,
+    )
 
 
 def _displace_measured(conn: Connection, source_id: str, harness: HarnessId, epochs: set[int]) -> None:
@@ -171,9 +330,11 @@ def _displace_measured(conn: Connection, source_id: str, harness: HarnessId, epo
     displace_imports(conn, ((source, epoch) for source in sources for epoch in epochs))
 
 
-async def _relabel(session: AsyncSession, source_id: str, project_id: str | None, *, apply: bool) -> int:
+async def _relabel(
+    session: AsyncSession, source_id: str, project_id: str | None, *, origins: Origins, apply: bool,
+) -> int:
     """Give this node's measurements of a source its current project."""
-    others = and_(_Bucket.source_id == source_id, own(_Bucket.origin_node), ~imported(_Bucket.origin_node),
+    others = and_(_Bucket.source_id == source_id, within(_Bucket.origin_node, origins), ~imported(_Bucket.origin_node),
                   _Bucket.project_id.is_distinct_from(project_id))
     if apply:
         return (await session.execute(update(_Bucket).where(others).values(project_id=project_id))).rowcount
@@ -186,7 +347,10 @@ class UsageBucketStore:
     def __init__(self, db_url: str) -> None:
         self._db_url = db_url
 
-    async def write_agent(self, agent_id: str, *, harness: HarnessId, buckets: Iterable[UsageBucket]) -> BucketWrite:
+    async def write_agent(
+        self, agent_id: str, *, harness: HarnessId, buckets: Iterable[UsageBucket],
+        pricing: Mapping[BucketKey, PricingClaudeBucket] | None = None,
+    ) -> BucketWrite:
         """Write an agents row's whole measurement (the row is the source) in a transaction of its own.
 
         The project is read from the row in the same transaction, so the buckets
@@ -197,6 +361,7 @@ class UsageBucketStore:
             project_id = await session.scalar(select(AgentModel.project_id).where(AgentModel.id == agent_id))
             return await write_source_buckets(
                 session, source_id=agent_id, harness=harness, project_id=project_id, buckets=buckets,
+                pricing=pricing,
             )
 
     # ------------------------------------------------------------ Codex projection

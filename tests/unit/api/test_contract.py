@@ -69,17 +69,23 @@ def test_the_window_is_this_code_s_contract_and_serves_releases_before_it():
     ``include_pricing`` (task 5d463ec0): no hook, MCP tool or command used either, and a
     page opened before the upgrade is answered as before.
     Generation 5 adds the usage transfer routes and longer origin filters (task 5d463ec0).
-    Its clients need the new routes, while earlier clients keep their existing ones."""
+    Generation 6 adds per-harness catalog fields to the pricing usage series (task 2aac4977)."""
     assert CONTRACT_WINDOW == ContractWindow(current=API_CONTRACT, oldest_client=1)
-    assert API_CONTRACT == 5
+    assert API_CONTRACT == 6
 
 
-def test_usage_transfer_clients_need_a_newer_service_but_the_previous_clients_still_work():
-    before_transfer = ContractWindow(current=4, oldest_client=1)
-    assert refusal(str(before_transfer.current), None) is None
-    rejected = refusal(str(API_CONTRACT), None, before_transfer)
+@pytest.mark.parametrize(("previous", "current"), [
+    (4, 5),
+    (5, API_CONTRACT),
+], ids=["usage-transfer", "per-harness-catalogs"])
+def test_clients_can_explicitly_read_the_previous_contract(previous, current):
+    old_service = ContractWindow(current=previous, oldest_client=1)
+    new_service = ContractWindow(current=current, oldest_client=1)
+    assert refusal(str(previous), None, new_service) is None
+    rejected = refusal(str(current), None, old_service)
     assert rejected is not None and rejected.reason == ContractMismatchReason.SERVICE_TOO_OLD
-    assert rejected.update == "service" and rejected.contract == before_transfer
+    assert rejected.update == "service" and rejected.contract == old_service
+    assert refusal(str(current), str(previous), old_service) is None
 
 
 # ---------------------------------------------------------------- in the app

@@ -28,11 +28,18 @@ export interface PricingUnpricedUsage {
   requests: number;
 }
 
-/** The first price list a machine noted: what it used before is priced at it. `in_use_from` is its local moment. */
+/** The first price list a machine noted for this host. Earlier requests are priced at it. */
 export interface PricingFirstCatalog {
   origin: string;
+  /** Older services omit this field and report Codex only. */
+  harness?: string;
   version: string;
   in_use_from: string;
+}
+
+export interface PricingCatalogVersion {
+  harness: string;
+  version: string;
 }
 
 export interface PricingUsageSeries {
@@ -45,8 +52,10 @@ export interface PricingUsageSeries {
   unpriced_hosts: string[];
   /** Requests still being priced: their amounts are yet to come. */
   pending_requests: number;
-  /** The price list in use on the service's machine; null where none of the amounts was settled there. */
+  /** The local Codex version when this machine settled a Codex amount in the series. */
   catalog_version: string | null;
+  /** Current local versions for hosts with amounts settled here. Older services omit this field. */
+  catalog_versions?: PricingCatalogVersion[];
   /** Only where some of these amounts are from before it. */
   first_catalogs: PricingFirstCatalog[];
 }

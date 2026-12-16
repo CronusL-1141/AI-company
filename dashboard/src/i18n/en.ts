@@ -1565,20 +1565,22 @@ export const en: Translations = {
 
     amountName: 'Amount',
     amountBasis: 'API-equivalent estimate, not an actual bill',
-    amountHint: (version: string) => `Each request is taken at the price list in use when it was made, and stays at it. In use now on the service machine: ${version}`,
+    amountHint: (versions: string) => `Each amount keeps the prices it was calculated with. This machine currently uses ${versions}`,
     noAmount: 'no amount',
-    hostsWithoutAmounts: (hosts: string) => `No prices for ${hosts} yet: only its usage is shown`,
+    hostsWithoutAmounts: (hosts: string) => `Usage is recorded for ${hosts}, but no amounts are available yet`,
     leftOut: (items: string[]) => `△ No amount: ${items.join(', ')}`,
     leftOutItem: (model: string | null, n: string) => (model ? `${model} (${n} requests)` : `${n} requests`),
     leftOutRest: (models: number, n: string) => `${models} more ${models === 1 ? 'model' : 'models'} (${n} requests)`,
     leftOutChip: (n: string) => `△ ${n} without an amount`,
     leftOutTitle: 'Requests without an amount, not included',
-    leftOutHint: 'Why there is no amount: the model has no price yet, the request went through another provider, it is still being worked out, or older history was not filled in (aiteam usage backfill --apply does that)',
+    leftOutHint: 'A request may lack an amount because there is no matching price for its model or tier, the original Claude Code transcript lacks a request ID, Codex used another provider, or the calculation is pending. Preview recoverable history with aiteam usage backfill, then run aiteam usage backfill --apply to fill it in.',
     times: (n: string) => `${n} requests`,
     listOf: (names: string[]) => names.join(', '),
     pendingAmounts: (n: string) => `The amounts of ${n} requests are still being worked out, so the numbers will grow`,
-    firstCatalog: (day: string, version: string) =>
-      `Amounts before ${day} use price list ${version}. OS has recorded which list is in use only since that day; earlier prices were not kept`,
+    firstCatalog: (source: string, day: string, version: string) =>
+      `For ${source}, amounts before ${day} use price list ${version}. OS has recorded which list was in use since that day. Earlier prices were not kept.`,
+    firstClaudeCatalog: (source: string, day: string, version: string) =>
+      `For ${source}, amounts before ${day} use price list ${version}. Rate changes apply from their published effective date. Where no historical rate is available, the first recorded rate applies.`,
     usedWithoutAmount: 'Used, no amount',
     noAmounts: 'None of this usage has an amount yet',
     noAmountsHint: 'Switch to Tokens or Messages to see it',

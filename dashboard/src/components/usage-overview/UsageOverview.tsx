@@ -15,7 +15,7 @@ import { useNodeFilter } from '@/stores/nodeFilter';
 import { CoverageStrip } from './CoverageStrip';
 import { layerName, messagesMeasure, tokensMeasure } from './measures';
 import { amountMeasure } from './amountMeasure';
-import { AmountNotes } from './AmountNotes';
+import { AmountNotes, currentCatalogNote } from './AmountNotes';
 import { RecentCards } from './RecentCards';
 import { SeriesLegend } from './SeriesLegend';
 import { shownGroups } from './seriesView';
@@ -79,7 +79,7 @@ export function UsageOverview({ project, heading, controls, beforeCharts, afterC
       </div>
     );
   } else {
-    const { usage } = year.data;
+    const { usage, amounts: yearlyAmounts } = year.data;
     const showsProjects = usage.group_by === 'project' || day.data.usage.group_by === 'project';
     const projectNames = showsProjects ? importedProjectNames(computers, text.transfer) : undefined;
     const groups = shownGroups(usage, t, nodes, projectNames);
@@ -89,9 +89,9 @@ export function UsageOverview({ project, heading, controls, beforeCharts, afterC
     body = (
       <div className={cn('space-y-3 transition-opacity', pending && 'opacity-60')} aria-busy={pending}>
         {usage.last_used_at !== null && (
-          <CoverageStrip series={usage}><AmountNotes amounts={year.data.amounts} nodes={nodes} imports={computers} /></CoverageStrip>
+          <CoverageStrip series={usage}><AmountNotes amounts={yearlyAmounts} nodes={nodes} imports={computers} /></CoverageStrip>
         )}
-        <SummaryTiles series={usage} amounts={amounts} catalog={year.data.amounts.catalog_version} />
+        <SummaryTiles series={usage} amounts={amounts} catalogNote={currentCatalogNote(t, yearlyAmounts)} />
         <YearCard series={usage} measure={measure} only={only} />
         {groups.length > 0 && (
           <SeriesLegend groups={groups} withoutNumber={withoutNumber} only={only?.key ?? null} onOnly={setWantedOnly} />

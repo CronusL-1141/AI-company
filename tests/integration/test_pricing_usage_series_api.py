@@ -13,7 +13,7 @@ import pytest
 from aiteam.api.routes import pricing_usage as pricing_routes
 from aiteam.api.routes import usage as usage_routes
 from aiteam.clock import from_timestamp
-from aiteam.storage.models import CodexUsageChargeModel, PricingCatalogPeriodModel
+from aiteam.storage.models import CodexUsageChargeModel, PricingCatalogPeriodModel, UsageImportModel
 from aiteam.sync import context as sync_context
 
 from ._usage_page import CC, CODEX, TODAY, Page, days_ago, local
@@ -190,10 +190,56 @@ def test_the_first_price_list_is_named_where_amounts_are_from_before_it(page):
     # Then the first comes with the local moment it came into use
     series = page.amounts(grain="day", span=30)
     since = datetime.fromtimestamp(local(days_ago(9), 5, 19)).astimezone().isoformat()
-    assert series["first_catalogs"] == [{"origin": "", "version": "first", "in_use_from": since}]
+    assert series["first_catalogs"] == [
+        {"origin": "", "harness": CODEX, "version": "first", "in_use_from": since},
+    ]
     assert series["catalog_version"] == "second"
     # But not over a week that does not reach back to it
     assert page.amounts(grain="day", span=7)["catalog_version"] is None
+
+
+def test_price_history_and_current_versions_are_per_host_in_the_requested_scope(page):
+    # Given old Claude amounts, unpriced dotted models, and recent Codex amounts on this computer.
+    from aiteam.services.claude_tariff import first_catalog
+
+    page.price_list("codex-local", local(days_ago(5)))
+    page.used(local(days_ago(10), 10), harness=CC, model="claude-opus-5", amount=12, project="cc")
+    page.used(local(days_ago(10), 11), harness=CC, model="claude-opus-5.5", project="cc")
+    page.used(local(TODAY, 11), amount=USD, project="cx")
+
+    # When the overview combines the hosts, the price history of one must not be attributed to the other.
+    series = page.amounts(grain="day", span=30)
+    version = first_catalog()["version"]
+    assert series["catalog_version"] == "codex-local"
+    assert {c["harness"]: c["version"] for c in series["catalog_versions"]} == {CC: version, CODEX: "codex-local"}
+    assert [(c["harness"], c["version"]) for c in series["first_catalogs"]] == [(CC, version)]
+    assert series["unpriced_hosts"] == []
+    assert [(row["model"], row["requests"]) for row in series["unpriced"]] == [("claude-opus-5.5", 1)]
+
+    # Then the old Codex field is empty when only Claude has a price. A narrower span can have neither.
+    cc = page.amounts(grain="day", span=30, project_id="cc")
+    assert cc["catalog_version"] is None
+    assert cc["catalog_versions"] == [{"harness": CC, "version": version}]
+    empty = page.amounts(grain="day", span=7, project_id="cc")
+    assert empty["catalog_versions"] == empty["first_catalogs"] == []
+
+
+def test_two_imported_catalogs_keep_separate_hosts_even_when_their_version_names_do_not_help(page):
+    imported = "import:" + "a" * 64
+    since = from_timestamp(local(days_ago(2), 9))
+    page.add(UsageImportModel(
+        computer_id="a" * 64, name="desk", file_sha256="b" * 64, complete=True,
+        imported_at=since, exported_at=since, requests=2, projects={},
+        first_catalog={"version": "list-a", "in_use_from": since.isoformat(),
+                       "claude": {"version": "list-b", "in_use_from": since.isoformat()}},
+    ))
+    for host in (CODEX, CC):
+        page.used(local(days_ago(4), 9), harness=host, node=imported, amount=USD)
+    series = page.amounts(grain="day", span=7, origin=imported)
+    assert series["catalog_version"] is None and not series["catalog_versions"]
+    assert {(c["origin"], c["harness"], c["version"]) for c in series["first_catalogs"]} == {
+        (imported, CODEX, "list-a"), (imported, CC, "list-b"),
+    }
 
 
 def test_price_lists_are_only_named_beside_amounts_settled_here(page):
@@ -254,3 +300,25 @@ def test_a_local_day_starts_at_local_midnight(page):
     page.used(local(TODAY), amount=5 * USD)
     series = page.amounts(grain="day", span=7)
     assert (total(day_of(series, days_ago(1))), total(day_of(series))) == (3, 5)
+
+
+def test_price_and_version_follow_the_usage_key_across_a_change_of_node_id(page):
+    from aiteam.storage.models import PricingUsageBucketModel
+
+    # The usage was measured before joining the sync. Its price was filled afterwards.
+    at = local(TODAY, 9)
+    page.used(at, harness=CC, model="claude-haiku-5-5")
+    page.add(PricingUsageBucketModel(
+        source_id="source-1", bucket_epoch=at, model="claude-haiku-5-5", service_tier="",
+        amount_pico_usd=USD, priced_requests=1, assumed_tier_requests=0, origin_node="desk",
+    ))
+    sync_context.set_process_node("desk", "edge", own_origins=("", "desk"))
+    try:
+        result = page.amounts(grain="day", span=30, group_by="model", origin="")
+    finally:
+        sync_context.set_process_node("", "standalone")
+    entry = day_of(result)["values"]["claude-code:claude-haiku-5-5"]
+    assert (entry["amount_usd"], entry["priced_requests"], entry["unpriced_requests"]) == (
+        "1.000000000000", 1, 0)
+    assert result["unpriced_hosts"] == []
+    assert [item["harness"] for item in result["catalog_versions"]] == [CC]

@@ -166,6 +166,7 @@ from aiteam.types import (
     OrchestrationMode,
     Phase,
     PhaseStatus,
+    PricingClaudeBucket,
     Project,
     Report,
     ScanProfile,
@@ -191,6 +192,7 @@ from aiteam.types import (
     derive_status_from_stage,
     mention_target,
 )
+from aiteam.usage_tally import BucketKey
 
 # Workflow run 状态单调推进的秩序（upsert 时不许降级，见 upsert_workflow_run）。
 # killed/failed 与 completed 同为终态同秩：真实数据约 10% 的 run 以 killed/failed
@@ -3970,6 +3972,7 @@ class StorageRepository:
     async def update_remeasured_usage(
         self, agent_id: str, *, measured_at: datetime | None, values: dict[str, object],
         buckets: list[UsageBucket] | None = None,
+        pricing: Mapping[BucketKey, PricingClaudeBucket] | None = None,
     ) -> bool:
         """Write a re-measured sub-agent's usage only over the state it was picked in.
 
@@ -4004,7 +4007,7 @@ class StorageRepository:
                     async with session.begin_nested():
                         await write_source_buckets(
                             session, source_id=agent_id, harness=HarnessId.CLAUDE_CODE,
-                            project_id=updated.project_id, buckets=buckets,
+                            project_id=updated.project_id, buckets=buckets, pricing=pricing,
                         )
                 except Exception:  # noqa: BLE001 - the ledger must not cost the row its usage
                     logger.warning("usage buckets not written (agent=%s)", agent_id[:8], exc_info=True)

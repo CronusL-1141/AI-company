@@ -3202,8 +3202,8 @@ class UsageTimeBucketModel(OriginNodeMixin, Base):
 class PricingUsageBucketModel(OriginNodeMixin, Base):
     """What the priced requests of one usage_time_buckets row cost, under the same key.
 
-    Sums of codex_usage_charges, never a price of their own: this node's rows can be
-    computed again from there at any time (aiteam.storage.pricing_usage_buckets).
+    Codex sums can be recovered from codex_usage_charges. Claude amounts are
+    settled from the transcript and can outlive the last copy of that file.
     ``requests`` there less ``priced_requests`` here is how many have no amount, also
     where there is no row here. Project and harness are the usage row's.
     """

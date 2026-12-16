@@ -66,14 +66,18 @@ async def hosts_with_amounts(session: AsyncSession) -> set[str]:
         select(_Usage.harness).join(_Cost, SAME_CELL).where(_Cost.priced_requests > 0).distinct()))
 
 
-async def first_settled_by_origin(session: AsyncSession, axis: StepAxis, scope: UsageScope) -> dict[str, int]:
-    """The earliest priced quarter in scope on each computer that has one."""
+async def first_settled(
+    session: AsyncSession, axis: StepAxis, scope: UsageScope,
+) -> dict[tuple[str, str], int]:
+    """The earliest priced quarter per computer and host in the current selection."""
     rows = await session.execute(
-        select(_Cost.origin_node, func.min(_Usage.bucket_epoch)).select_from(_Usage).join(_Cost, SAME_CELL).where(
+        select(_Usage.origin_node, _Usage.harness, func.min(_Usage.bucket_epoch)).join_from(
+            _Usage, _Cost, SAME_CELL,
+        ).where(
             _Cost.priced_requests > 0,
             _Usage.bucket_epoch >= axis.start, _Usage.bucket_epoch < axis.end,
-            in_scope(scope, PROJECT, _Usage.origin_node)).group_by(_Cost.origin_node))
-    return dict(rows.tuples().all())
+            in_scope(scope, PROJECT, _Usage.origin_node)).group_by(_Usage.origin_node, _Usage.harness))
+    return {(origin, host): epoch for origin, host, epoch in rows}
 
 
 async def catalogs_in_use(session: AsyncSession) -> tuple[CatalogInUse, CatalogInUse] | None:

@@ -1,13 +1,14 @@
 """What usage over time costs: the settled amounts by local day or hour (docs/usage-overview-design.md section 5).
 
-Amounts are read, never computed: each request got its price once, when it was recorded
-(aiteam.services.codex_usage_charges), and stays at it. They add up by the moment of the
+Read settled amounts from the ledger. Codex prices at recording time and Claude
+prices while measuring its transcript. They add up by the moment of the
 request, so the reset of a plan limit changes nothing here. What has no amount is
 counted by model and never shown as 0.
 """
 
 from __future__ import annotations
 
+import asyncio
 from collections import Counter, defaultdict
 from collections.abc import Iterable
 from datetime import datetime
@@ -15,15 +16,19 @@ from decimal import Decimal
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from aiteam.clock import parse_utc
+from aiteam.services import claude_tariff
 from aiteam.services.series_frame import Palette, SeriesFrame, model_key, read_frame
 from aiteam.storage import pricing_usage_series as store
 from aiteam.storage.codex_usage_charges import pending_count
 from aiteam.storage.connection import get_session
-from aiteam.storage.partition import is_imported, is_own
+from aiteam.storage.partition import measured_origins
 from aiteam.storage.pricing_usage_series import StepAmount
+from aiteam.storage.usage_imports import first_catalogs as imported_first_catalogs
 from aiteam.sync import context as sync_context
 from aiteam.types import (
     HarnessId,
+    PricingCatalogVersion,
     PricingFirstCatalog,
     PricingUnpricedUsage,
     PricingUsageSeries,
@@ -39,14 +44,14 @@ async def pricing_usage_series(db_url: str, query: SeriesQuery, *, now: datetime
     """The last ``span`` local days or hours of usage in scope at API prices, split by ``group_by``."""
     # Only local work is waiting for this machine's pricer.
     origin = query.scope.origin
-    here = origin is None or (not is_imported(origin) and is_own(origin))
+    here = origin is None or origin in measured_origins()
     async with get_session(db_url) as session:
         frame = await read_frame(session, query, now=now)
         axis = frame.axis
         amounts = await store.step_amounts(session, axis, query.group_by, query.scope)
         priced_hosts = await store.hosts_with_amounts(session)
         pending = await pending_count(session) if here else 0
-        catalog_version, first_catalogs = await _catalogs(session, frame, query)
+        versions, first_catalogs = await _catalogs(session, frame, query)
 
     steps: dict[int, list[StepAmount]] = defaultdict(list)
     for row in amounts:
@@ -58,33 +63,58 @@ async def pricing_usage_series(db_url: str, query: SeriesQuery, *, now: datetime
         # Codex has prices even where nothing of it is priced yet.
         unpriced_hosts=sorted({row.harness for row in amounts} - priced_hosts - {HarnessId.CODEX.value}),
         pending_requests=pending,
-        catalog_version=catalog_version,
+        catalog_version=versions.get(HarnessId.CODEX.value),
+        catalog_versions=[PricingCatalogVersion(harness=key, version=value) for key, value in versions.items()],
         first_catalogs=first_catalogs,
     )
 
 
 async def _catalogs(
     session: AsyncSession, frame: SeriesFrame, query: SeriesQuery,
-) -> tuple[str | None, list[PricingFirstCatalog]]:
-    """Report the current local version and each computer's own historical price notice."""
-    settled = await store.first_settled_by_origin(session, frame.axis, query.scope)
-    local = min((at for key, at in settled.items() if not is_imported(key) and is_own(key)), default=None)
-    catalogs = None if local is None else await store.catalogs_in_use(session)
+) -> tuple[dict[str, str], list[PricingFirstCatalog]]:
+    """Each host has its own price history. Only a local amount can name a current version."""
+    settled = await store.first_settled(session, frame.axis, query.scope)
+    local = measured_origins()
+    starts: dict[str, int] = {}
+    for (origin, host), epoch in settled.items():
+        if origin in local:
+            starts[host] = min(epoch, starts.get(host, epoch))
+    versions: dict[str, str] = {}
     notices: list[PricingFirstCatalog] = []
-
-    def note(origin: str, earliest: int, version: str, start: datetime) -> None:
-        since = int(start.timestamp())
-        if frame.clock.day(earliest) < frame.clock.day(since):
-            notices.append(PricingFirstCatalog(
-                origin=origin, version=version, in_use_from=frame.clock.moment(since)))
-
-    if catalogs and local is not None:
-        first, _ = catalogs
-        note(sync_context.node_id(), local, first.version, first.since)
+    own = sync_context.node_id()
+    codex, claude = HarnessId.CODEX.value, HarnessId.CLAUDE_CODE.value
+    if codex in starts and (catalogs := await store.catalogs_in_use(session)):
+        first, latest = catalogs
+        versions[codex] = latest.version
+        _note(notices, frame, own, codex, starts[codex], first)
+    if claude in starts:
+        period = await asyncio.to_thread(claude_tariff.first_catalog)
+        versions[claude] = period["version"]
+        _note(notices, frame, own, claude, starts[claude], _period(period))
     for origin, computer in frame.computers.items():
-        if origin in settled and (period := computer.first_catalog):
-            note(origin, settled[origin], period["version"], datetime.fromisoformat(period["in_use_from"]))
-    return catalogs[1].version if catalogs else None, notices
+        for host, period in imported_first_catalogs(computer).items():
+            epoch = settled.get((origin, host))
+            if epoch is not None:
+                _note(notices, frame, origin, host, epoch, _period(period))
+    return versions, notices
+
+
+def _period(period: dict[str, str]) -> store.CatalogInUse:
+    # The import reader and the bundled catalog validate the timestamp before it is stored.
+    since = parse_utc(period["in_use_from"])
+    if since is None:
+        raise ValueError("invalid first catalog timestamp")
+    return store.CatalogInUse(period["version"], since)
+
+
+def _note(
+    notices: list[PricingFirstCatalog], frame: SeriesFrame, origin: str, harness: str,
+    earliest: int, first: store.CatalogInUse,
+) -> None:
+    since = int(first.since.timestamp())
+    if frame.clock.day(earliest) < frame.clock.day(since):
+        notices.append(PricingFirstCatalog(
+            origin=origin, harness=harness, version=first.version, in_use_from=frame.clock.moment(since)))
 
 
 def _bucket(start: str, rows: list[StepAmount], palette: Palette) -> PricingUsageSeriesBucket:
