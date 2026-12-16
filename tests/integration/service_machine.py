@@ -43,6 +43,15 @@ API_BOOT_GUARD_S = 120
 WAIT_SECONDS = 3.0
 COLD_START_SECONDS = 15.0
 
+# The CLI should discover published addresses as usual, using this machine's
+# port as the default even before the API publishes a record or a port file.
+CLI_LAUNCHER = (
+    "import runpy, sys\n"
+    "from aiteam.hooks import hook_core\n"
+    "hook_core.DEFAULT_API_PORT = int(sys.argv.pop(1))\n"
+    "runpy.run_module('aiteam', run_name='__main__', alter_sys=True)\n"
+)
+
 # A stdio MCP server exactly as a host starts it, with the machine's port as the
 # default one. A third argument names an autostart file to run in place of the
 # installed one (the frozen v1.18.2 autostart: a client of that release). That
@@ -166,7 +175,7 @@ class Machine:
         return self.data / "api-runtime.json"
 
     def cli(self, *args: str) -> subprocess.CompletedProcess:
-        return subprocess.run([sys.executable, "-m", "aiteam", *args], cwd=self.root,
+        return subprocess.run([sys.executable, "-c", CLI_LAUNCHER, str(self.port), *args], cwd=self.root,
                               env=self.env("tmp-cli"), capture_output=True, text=True, timeout=API_BOOT_GUARD_S)
 
     def port_file(self) -> str | None:
