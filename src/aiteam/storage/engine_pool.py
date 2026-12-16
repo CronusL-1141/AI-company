@@ -9,9 +9,11 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections import OrderedDict
+from functools import partial
 from typing import Any
 
 from sqlalchemy import event
+from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
@@ -60,11 +62,14 @@ def _answer_every_stop(connection: Any) -> None:
     connection.stop = stop_once
 
 
-def _prepare_sqlite_connection(dbapi_conn: Any, _connection_record: Any) -> None:
+def _prepare_sqlite_connection(dbapi_conn: Any, _connection_record: Any, *, readonly: bool = False) -> None:
     """Set up every new SQLite connection: a stop() that is always answered, and the pragmas."""
     _answer_every_stop(dbapi_conn.driver_connection)
     cursor = dbapi_conn.cursor()
-    cursor.execute("PRAGMA journal_mode=WAL")
+    # A merged database can use a rollback journal. Asking to change that is
+    # itself a write, even when the caller just wants to list or export usage.
+    if not readonly:
+        cursor.execute("PRAGMA journal_mode=WAL")
     cursor.execute("PRAGMA busy_timeout=30000")
     cursor.execute("PRAGMA synchronous=NORMAL")
     cursor.execute("PRAGMA cache_size=20000")
@@ -118,7 +123,8 @@ class EnginePool:
 
         engine = create_async_engine(db_url, **kwargs)
         if "sqlite" in db_url:
-            event.listens_for(engine.sync_engine, "connect")(_prepare_sqlite_connection)
+            readonly = make_url(db_url).query.get("mode") == "ro"
+            event.listens_for(engine.sync_engine, "connect")(partial(_prepare_sqlite_connection, readonly=readonly))
 
         self._engines[db_url] = engine
         return engine

@@ -2,12 +2,14 @@ import { useState, type ReactNode } from 'react';
 import { RefreshCw } from 'lucide-react';
 import { useQueryClient } from '@tanstack/react-query';
 import { useSyncNodes } from '@/api/sync';
+import { useUsageImports } from '@/api/usageTransfer';
 import { LAYER_KEYS, seriesQueries, useUsageSeries, type LayerKey, type SeriesSplit } from '@/api/usageSeries';
 import { SegmentedControl, type SegmentedOption } from '@/components/shared/SegmentedControl';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useT, type Translations } from '@/i18n';
-import { severalNodes } from '@/lib/nodes';
+import { hasUsageDeviceFilter, usageDeviceScope } from '@/lib/usageDevices';
+import { importedProjectNames } from '@/lib/usageProjects';
 import { cn } from '@/lib/utils';
 import { useNodeFilter } from '@/stores/nodeFilter';
 import { CoverageStrip } from './CoverageStrip';
@@ -31,25 +33,30 @@ import { YearCard } from './YearCard';
  * costs. The coverage strip above them says since when each host's usage is in the
  * numbers, and what has no amount.
  */
-export function UsageOverview({ project, heading, controls }: {
+export function UsageOverview({ project, heading, controls, beforeCharts, afterCharts }: {
   project: string;
   heading: ReactNode;
   controls?: ReactNode;
+  beforeCharts?: ReactNode;
+  afterCharts?: ReactNode;
 }) {
   const t = useT();
   const text = t.usageOverview;
   const client = useQueryClient();
   const { data: nodes } = useSyncNodes();
+  const { data: imports } = useUsageImports();
   const node = useNodeFilter((state) => state.node);
+  const usageNode = useNodeFilter((state) => state.usageNode);
+  const computers = imports ?? [];
   const [measureId, setMeasureId] = useState('amount');
   const [layer, setLayer] = useState<LayerKey>('output_tokens');
   const [wantedSplit, setWantedSplit] = useState<SeriesSplit>('model');
   const [wantedOnly, setWantedOnly] = useState<string | null>(null);
 
-  const splits = splitOptions(project === '', severalNodes(nodes), text);
+  const splits = splitOptions(project === '', hasUsageDeviceFilter(nodes, computers), text);
   const split = splits.some(({ value }) => value === wantedSplit) ? wantedSplit : 'model';
 
-  const scope = { project, node };
+  const scope = { project, node: usageDeviceScope(node, usageNode, imports) };
   const year = useUsageSeries('day', 365, split, scope);
   const day = useUsageSeries('hour', 24, split, scope);
   const error = year.error ?? day.error;
@@ -73,14 +80,16 @@ export function UsageOverview({ project, heading, controls }: {
     );
   } else {
     const { usage } = year.data;
-    const groups = shownGroups(usage, t, nodes);
+    const showsProjects = usage.group_by === 'project' || day.data.usage.group_by === 'project';
+    const projectNames = showsProjects ? importedProjectNames(computers, text.transfer) : undefined;
+    const groups = shownGroups(usage, t, nodes, projectNames);
     const only = groups.find(({ key }) => key === wantedOnly) ?? null;
     const withoutNumber = new Set(groups.filter(({ key }) => measure.read(usage.buckets, key)?.amount === null).map(({ key }) => key));
     const pending = year.isPlaceholderData || day.isPlaceholderData;
     body = (
       <div className={cn('space-y-3 transition-opacity', pending && 'opacity-60')} aria-busy={pending}>
         {usage.last_used_at !== null && (
-          <CoverageStrip series={usage}><AmountNotes amounts={year.data.amounts} nodes={nodes} /></CoverageStrip>
+          <CoverageStrip series={usage}><AmountNotes amounts={year.data.amounts} nodes={nodes} imports={computers} /></CoverageStrip>
         )}
         <SummaryTiles series={usage} amounts={amounts} catalog={year.data.amounts.catalog_version} />
         <YearCard series={usage} measure={measure} only={only} />
@@ -89,7 +98,7 @@ export function UsageOverview({ project, heading, controls }: {
         )}
         <RecentCards
           year={{ series: usage, groups }}
-          day={{ series: day.data.usage, groups: shownGroups(day.data.usage, t, nodes) }}
+          day={{ series: day.data.usage, groups: shownGroups(day.data.usage, t, nodes, projectNames) }}
           measure={measure} only={only} scope={scope}
           splitControl={splits.length > 1 && (
             <SegmentedControl small label={text.splitLabel} options={splits} value={split} onChange={setWantedSplit} />
@@ -116,10 +125,12 @@ export function UsageOverview({ project, heading, controls }: {
           </Button>
         </div>
       </header>
+      {beforeCharts}
       {measure.id === 'tokens' && layer === 'cache_creation_tokens' && (
         <p className="text-xs text-muted-foreground">{text.codexCacheWrite}: {t.usage.layerUnverifiedHint}</p>
       )}
       {body}
+      {afterCharts}
       <p className="text-[11px] leading-relaxed text-muted-foreground">{text.footnote}</p>
     </div>
   );

@@ -24,7 +24,7 @@ AI Team OS is a shared operating layer for **Claude Code and Codex**. Keep tasks
 [![MCP](https://img.shields.io/badge/MCP-Protocol-orange)](https://modelcontextprotocol.io)
 [![Stars](https://img.shields.io/github/stars/CronusL-1141/AI-company?style=flat)](https://github.com/CronusL-1141/AI-company)
 
-**127** MCP tools · **283** REST endpoints · **27** dashboard pages · **8** agent templates · **42** ecosystem research tools · **44** machine-checked invariants
+**127** MCP tools · **288** REST endpoints · **27** dashboard pages · **8** agent templates · **42** ecosystem research tools · **44** machine-checked invariants
 
 ---
 
@@ -228,6 +228,23 @@ The independent `/usage/accounts` Dashboard page shows the native **percentage u
 Allowance readings start by default after the local Codex account is verified. Users can choose a 30-second to 30-minute interval or explicitly pause them; saved choices survive API restarts. The estimate divides the API-equivalent dollars used since the allowance window began by the percentage points used since then, and multiplies by 100. An amount appears only when the session logs of that interval have been read completely: until then the card says the data is incomplete and how much is left. Requests that match no known account, or more than one, are counted beside the amount instead of being assigned, and models without a price are named. Spark usage remains separate. This is not an AI-session heartbeat and never launches a model turn.
 
 Usage recording is independent of these readings. An API-lifetime recorder incrementally saves available native usage events, including missing-model and unknown-provider observations, with persistent file cursors; sessions in use are read before older history. Pausing the readings or closing the page does not stop recording. Complete lines and cursors are committed together; partial tails and late records can be read later. Existing logs can be backfilled after restart, but deleted, never-recorded history and unobserved quota readings cannot be reconstructed. The recorder stores usage fields, not conversation text or credentials; retaining an event does not automatically attribute it to the current account. See the [account usage guide](src/aiteam/data/USAGE.account-usage.md).
+
+## Combine usage from several computers
+
+In **Usage overview** (`/usage/overview`), export the full history measured on each computer. Open the same page on the receiving computer and import the downloaded `.jsonl.gz` file. The **From other computers** list lets you rename the source, link unmatched projects to local projects, or remove an import. After an interruption, import the same file again.
+
+The commands work without a running service after the new version has initialized the database once.
+
+```sh
+aiteam usage export --output desk.jsonl.gz
+aiteam usage import desk.jsonl.gz --name Desk
+aiteam usage imports
+aiteam usage imports --remove Desk
+```
+
+The file includes computer and project names, host session IDs, model names, 15-minute usage and the original API-equivalent amounts. Keep it private. The export omits requests with no portable session ID and reports their count. Usage from imports and sync stays out of the export. A session in a given quarter-hour counts only once. Local measurements and synchronized usage take precedence. Imports do not change plan capacity estimates.
+
+**Before downgrading**, keep the files and remove imported computers. Import them again after upgrading. Older writers cannot distinguish imported rows from local measurements.
 
 ## Used to Build This Project
 
@@ -993,7 +1010,7 @@ Claude Code can install the shipped templates as native agent definitions, inclu
 ```
 ai-team-os/
 ├── src/aiteam/
-│   ├── api/           - FastAPI REST endpoints (283 routes)
+│   ├── api/           - FastAPI REST endpoints (288 routes)
 │   ├── mcp/
 │   │   ├── server.py  — MCP server entry point
 │   │   └── tools/     - 20 tool modules (127 MCP tools)

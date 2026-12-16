@@ -102,6 +102,7 @@ function harness(overrides = {}) {
     '@tanstack/react-query': hooks,
     '@/i18n': { useT: () => translations },
     '@/api/accountUsage': apiMock,
+    '@/api/usageTransfer': { useUsageImports: () => ({ data: state.imports }) },
     '@/api/pricingPlanUsage': {
       usePricingPlanCapacity: (key) => {
         detailReads.push(key);
@@ -434,6 +435,20 @@ test('the plan page says it covers one limit window and leads to usage by date',
   for (const lang of ['zh', 'en']) {
     const h = harness({ lang, detail: planDetail([planFixtures.shown_standard]) });
     assert.match(h.html(), new RegExp(`${h.t.planWindowOnly} <a href="/usage/overview">[^<]+</a>`));
+  }
+});
+
+test('the plan page marks estimates as local after importing a computer', () => {
+  for (const lang of ['zh', 'en']) {
+    const h = harness({ lang, detail: planDetail([planFixtures.shown_standard]), imports: [] });
+    assert.ok(!h.html().includes(h.t.planThisComputer));
+    h.state.imports = [{
+      computer_id: '1'.repeat(64), name: 'Studio workstation', complete: true, requests: 12,
+      first_bucket: null, last_bucket: null, exported_at: '2026-12-16T04:00:00Z',
+      imported_at: '2026-12-16T04:00:00Z', projects: [],
+    }];
+    assert.ok(h.html().includes(h.t.planThisComputer));
+    assert.ok(h.html().includes('$1,234.56'));
   }
 });
 

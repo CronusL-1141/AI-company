@@ -3633,6 +3633,46 @@ class UsageBucket(BaseModel):
     requests: int = Field(strict=True, ge=1)
 
 
+class UsageImportProject(BaseModel):
+    """An exported project and the local project it currently contributes to, if any."""
+
+    id: str
+    name: str
+    scope_id: str
+    project_id: str | None = None
+
+
+class UsageImportItem(BaseModel):
+    """One computer and what remains of its imports in this ledger."""
+
+    computer_id: str
+    name: str
+    requests: int
+    first_bucket: AwareDatetime | None
+    last_bucket: AwareDatetime | None
+    exported_at: AwareDatetime
+    imported_at: AwareDatetime
+    complete: bool
+    projects: list[UsageImportProject]
+
+
+class UsageImportResult(BaseModel):
+    """Counts on the import surface. Amounts travel only in the downloaded file."""
+
+    computer_id: str
+    name: str
+    added_requests: int
+    existing_requests: int
+
+
+class UsageImportChange(BaseModel):
+    """An optional display name and changes to the remote-to-local project assignments."""
+
+    model_config = ConfigDict(extra="forbid")
+    name: SingleLineText | None = Field(default=None, min_length=1, max_length=255)
+    projects: dict[str, str | None] = Field(default_factory=dict)
+
+
 class UsageSeriesGrain(enum.StrEnum):
     """How long one step of a usage series is: a local day or a local hour."""
 
@@ -3788,6 +3828,40 @@ class UsageSeries(BaseModel):
     generated_at: str
 
 
+class PricingUsageTransferRow(BaseModel):
+    """One machine's settled usage and cost for one UTC quarter, model and tier."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+    harness: str
+    session: str
+    agent: str | None
+    bucket: int = Field(json_schema_extra={"dimension": "count"})
+    model: str
+    tier: str
+    input_tokens: int | None = Field(json_schema_extra={"dimension": "token", "metric": "usage_sum"})
+    output_tokens: int | None = Field(json_schema_extra={"dimension": "token", "metric": "usage_sum"})
+    cache_creation_tokens: int | None = Field(json_schema_extra={"dimension": "token", "metric": "usage_sum"})
+    cache_read_tokens: int | None = Field(json_schema_extra={"dimension": "token", "metric": "usage_sum"})
+    requests: int = Field(json_schema_extra={"dimension": "count"})
+    amount_pico_usd: int | None = Field(json_schema_extra={"dimension": "money_usd"})
+    priced_requests: int | None = Field(json_schema_extra={"dimension": "count"})
+    assumed_tier_requests: int | None = Field(json_schema_extra={"dimension": "count"})
+    project: int | None = Field(json_schema_extra={"dimension": "count"})
+    measured_at: str
+
+
+class PricingUsageTransferFile(BaseModel):
+    """Fully validated rows and only the header fields needed to install them."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    computer: dict[str, str]
+    exported_at: AwareDatetime
+    first_catalog: dict[str, str] | None
+    projects: list[dict[str, str]]
+    rows: list[PricingUsageTransferRow]
+    digest: str
+
+
 class PricingUsageSeriesValue(BaseModel):
     """What one group's requests in one step come to at API prices.
 
@@ -3846,9 +3920,9 @@ class PricingUsageSeries(BaseModel):
     one of their requests, whenever and wherever, has an amount. ``pending_requests`` are all
     this machine still has to price.
 
-    Catalogs are named for amounts settled on this machine, as another's are not known here:
-    ``catalog_version`` is the one in use where the series has such an amount, and
-    ``first_catalogs`` the first one where one of them is from a day before it.
+    ``catalog_version`` names the local price list only where this machine settled
+    an amount in the series. Each computer in ``first_catalogs`` has an amount from
+    before its own first price list. Imported files supply that list, sync does not.
     """
 
     model_config = ConfigDict(extra="forbid")

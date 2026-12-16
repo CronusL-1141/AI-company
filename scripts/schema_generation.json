@@ -1,5 +1,5 @@
 {
   "generation": 1,
-  "migration_digest": "fadff3eb74b9e8967dcdb4f981cf0fa0aa2c367f73dd5a44682cedda36f5c7eb",
-  "reason": "新增 pricing_usage_buckets（按会话与 15 分钟汇总的金额，由 codex_usage_charges 求和）一张表，codex_usage_charges 加可空列 source_id（这次请求算在哪个线程）；旧代码不读它们、照常可用；结构代号不变（任务 5d463ec0）"
+  "migration_digest": "b56ba4cd202e1710e213456cf3468f3ecb88bcd1e57e75cacdc03980ea5e846b",
+  "reason": "任务 5d463ec0 新增本机表 usage_imports 与 usage_source_aliases。同步表集合和原有行不变，用量触发器只排除新增的 import: 来源。回退前先撤掉导入，旧版重建触发器后照常处理其余行，结构代号保持 1。"
 }

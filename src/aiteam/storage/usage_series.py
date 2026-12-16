@@ -20,13 +20,30 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from aiteam.clock import from_timestamp
 from aiteam.local_steps import DAY, HOUR, StepAxis
-from aiteam.storage.models import AgentModel, ProjectModel, UsageTimeBucketModel
+from aiteam.storage.models import AgentModel, ProjectModel, UsageImportModel, UsageTimeBucketModel
+from aiteam.storage.partition import IMPORT_PREFIX, import_origin, imported
 from aiteam.types import TOKEN_LAYERS, USAGE_UNASSIGNED, UsageScope, UsageSeriesGrain, UsageSeriesGrouping
 
 _Bucket = UsageTimeBucketModel
+
+
+def _project():
+    """Keep original IDs on disk so a choice can be changed even after combining projects."""
+    assignments = func.json_each(UsageImportModel.projects).table_valued("key", "value", joins_implicitly=True)
+    mapped = (
+        select(func.json_extract(assignments.c.value, "$.scope_id"))
+        .select_from(UsageImportModel, assignments)
+        .where(UsageImportModel.computer_id == func.substr(_Bucket.origin_node, len(IMPORT_PREFIX) + 1),
+               assignments.c.key == _Bucket.project_id)
+        .correlate(_Bucket).scalar_subquery()
+    )
+    return case((imported(_Bucket.origin_node), func.coalesce(mapped, _Bucket.project_id)), else_=_Bucket.project_id)
+
+
+PROJECT = _project()
 GROUP_COLUMNS: dict[UsageSeriesGrouping, ColumnElement[Any]] = {
     UsageSeriesGrouping.MODEL: _Bucket.model,
-    UsageSeriesGrouping.PROJECT: _Bucket.project_id,
+    UsageSeriesGrouping.PROJECT: PROJECT,
     UsageSeriesGrouping.NODE: _Bucket.origin_node,
     UsageSeriesGrouping.NONE: literal(None),
 }
@@ -100,11 +117,11 @@ async def ledger_parts(session: AsyncSession, recent_from: int) -> list[LedgerPa
     recent = _Bucket.bucket_epoch >= recent_from
     rows = await session.execute(
         select(
-            _Bucket.harness, _Bucket.model, _Bucket.project_id, _Bucket.origin_node,
+            _Bucket.harness, _Bucket.model, PROJECT, _Bucket.origin_node,
             func.sum(case((recent, _Bucket.requests), else_=0)),
             func.min(case((recent, _Bucket.bucket_epoch))),
             func.min(_Bucket.bucket_epoch), func.max(_Bucket.bucket_epoch), func.min(_Bucket.measured_at),
-        ).group_by(_Bucket.harness, _Bucket.model, _Bucket.project_id, _Bucket.origin_node)
+        ).group_by(_Bucket.harness, _Bucket.model, PROJECT, _Bucket.origin_node)
     )
     return [LedgerPart(*row) for row in rows]
 
@@ -118,7 +135,7 @@ async def step_usage(
         select(step, _Bucket.harness, group, func.sum(_Bucket.requests),
                *(func.sum(getattr(_Bucket, layer)) for layer in TOKEN_LAYERS))
         .where(_Bucket.bucket_epoch >= axis.start, _Bucket.bucket_epoch < axis.end,
-               in_scope(scope, _Bucket.project_id, _Bucket.origin_node))
+               in_scope(scope, PROJECT, _Bucket.origin_node))
         .group_by(step, _Bucket.harness, group)
     )
     return [StepUsage(key, harness, value, tuple(layers), requests) for key, harness, value, requests, *layers in rows]
@@ -151,6 +168,12 @@ async def first_agent_at(session: AsyncSession, scope: UsageScope) -> datetime |
     return await session.scalar(
         select(func.min(AgentModel.created_at)).where(in_scope(scope, AgentModel.project_id, AgentModel.origin_node))
     )
+
+
+async def imported_machines(session: AsyncSession) -> dict[str, UsageImportModel]:
+    """Labels and original catalog metadata travel with the file and stay local."""
+    computers = await session.scalars(select(UsageImportModel).order_by(UsageImportModel.computer_id))
+    return {import_origin(c.computer_id): c for c in computers}
 
 
 async def project_names(session: AsyncSession, project_ids: Collection[str]) -> dict[str, str]:

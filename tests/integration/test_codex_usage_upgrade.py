@@ -25,6 +25,7 @@ from fastapi import FastAPI
 from aiteam.api.deps import get_repository
 from aiteam.api.routes import pricing_usage, usage
 from aiteam.services.usage_backfill import run_backfill
+from aiteam.storage.partition import import_origin
 from aiteam.storage.repository import StorageRepository
 from tests.integration.service_machine import legacy_install
 from tests.unit._codex_plan import (
@@ -36,6 +37,8 @@ from tests.unit._codex_plan import (
     two_accounts_in_one_log_directory,
     write,
 )
+
+from .usage_transfer_helpers import Machine
 
 # A day three weeks ago, at noon: no open window, and no midnight near.
 AT = (datetime.now(UTC) - timedelta(days=20)).replace(hour=12, minute=0, second=0, microsecond=0)
@@ -70,9 +73,9 @@ def minutes(count: float) -> datetime:
     return AT + timedelta(minutes=count)
 
 
-def recorded_by_the_release(state, tmp_path: Path) -> Path:
+def recorded_by_the_release(state, tmp_path: Path, *, database: Path | None = None) -> Path:
     """A database as v1.18.2 leaves it after reading the logs."""
-    database = tmp_path / "upgraded.db"
+    database = database if database is not None else tmp_path / "upgraded.db"
     source = legacy_install(tmp_path / "v1.18.2")
     done = subprocess.run([sys.executable, "-c", RECORD, f"sqlite+aiosqlite:///{database}", str(state.default)],
                           env={**os.environ, "PYTHONPATH": str(source)}, capture_output=True, text=True, timeout=120)
@@ -128,21 +131,26 @@ def came_to(answer: dict) -> tuple[int, Decimal, int]:
     return used["requests"], Decimal(cost["amount_usd"]), cost["unpriced_requests"]
 
 
-@pytest.mark.parametrize("logs", ["still there", "deleted since"])
-async def test_a_forks_usage_and_its_amount_are_the_forks_after_an_upgrade(shared, tmp_path, logs):
+def write_fork_logs(directory: Path) -> tuple[Path, Path]:
     """The release read a fork's log as its parent's from the repeated session line on."""
     inherited = served("inherited", minutes(0), RESET, thread="root", tokens=50_000)
-    write(shared.sessions / "root.jsonl", session("root", minutes(-5)), inherited,
+    write(directory / "root.jsonl", session("root", minutes(-5)), inherited,
           served("root-later", minutes(70), RESET, thread="root", tokens=10_000))
-    write(shared.sessions / "fork.jsonl", session("fork", minutes(50), forked_from_id="root"),
-          session("root", minutes(-5)), inherited,
-          served("fork-1", minutes(60), RESET, thread="fork", tokens=2_000),
-          served("fork-2", minutes(62), RESET, thread="fork", tokens=3_000, tier="fast"),
-          served("fork-3", minutes(80), RESET, thread="fork", tokens=4_000))
+    fork = write(directory / "fork.jsonl", session("fork", minutes(50), forked_from_id="root"),
+                 session("root", minutes(-5)), inherited,
+                 served("fork-1", minutes(60), RESET, thread="fork", tokens=2_000),
+                 served("fork-2", minutes(62), RESET, thread="fork", tokens=3_000, tier="fast"),
+                 served("fork-3", minutes(80), RESET, thread="fork", tokens=4_000))
     # Forked from a sub-agent: the session line repeated last is a child's too.
-    write(shared.sessions / "nested.jsonl", session("nested", minutes(90), parent_thread_id="helper"),
-          session("helper", minutes(85), parent_thread_id="root"),
-          served("nested-1", minutes(100), RESET, thread="nested", tokens=7_000))
+    nested = write(directory / "nested.jsonl", session("nested", minutes(90), parent_thread_id="helper"),
+                   session("helper", minutes(85), parent_thread_id="root"),
+                   served("nested-1", minutes(100), RESET, thread="nested", tokens=7_000))
+    return fork, nested
+
+
+@pytest.mark.parametrize("logs", ["still there", "deleted since"])
+async def test_a_forks_usage_and_its_amount_are_the_forks_after_an_upgrade(shared, tmp_path, logs):
+    write_fork_logs(shared.sessions)
     fresh = await brought_up_to_date(shared, shared.path)
     assert came_to(fresh) == (6, Decimal("0.79"), 0)  # 76,000 tokens at $10 per million, 3,000 of them twice that
 
@@ -151,6 +159,42 @@ async def test_a_forks_usage_and_its_amount_are_the_forks_after_an_upgrade(share
         for path in shared.sessions.glob("*.jsonl"):
             path.unlink()
     assert await brought_up_to_date(shared, old) == fresh
+
+
+async def test_transferring_upgraded_codex_forks_after_their_logs_were_deleted(shared, tmp_path):
+    fork_logs = write_fork_logs(shared.sessions)
+    source = Machine(tmp_path / "source")
+    (source.home / ".aiteam").mkdir(parents=True)
+    recorded_by_the_release(shared, tmp_path, database=source.db)
+    for path in fork_logs:
+        path.unlink()
+
+    destination = await Machine.create(tmp_path / "destination")
+    try:
+        await brought_up_to_date(shared, source.db)
+        assert source.sql("""
+            SELECT source_id, sum(requests), sum(input_tokens)
+            FROM usage_time_buckets GROUP BY source_id ORDER BY source_id
+        """) == [("fork", 3, 9_000), ("nested", 1, 7_000), ("root", 2, 60_000)]
+        assert source.sql("""
+            SELECT source_id, sum(priced_requests), sum(amount_pico_usd)
+            FROM pricing_usage_buckets GROUP BY source_id ORDER BY source_id
+        """) == [("fork", 3, 120_000_000_000), ("nested", 1, 70_000_000_000), ("root", 2, 600_000_000_000)]
+
+        assert destination.snapshot() == ([], [])
+        archive = source.export(tmp_path / "forks.jsonl.gz", hardware="55555555-5555-5555-5555-555555555555")
+        destination.import_file(archive, "Upgraded computer", hardware="66666666-6666-6666-6666-666666666666")
+        [registration] = destination.sql("SELECT computer_id, requests, complete FROM usage_imports")
+        computer, requests, complete = registration
+        assert (requests, complete) == (6, 1)
+        origin = import_origin(computer).encode()
+        for source_rows, imported_rows in zip(source.snapshot(), destination.snapshot(), strict=True):
+            # Both tables end in origin_node. The remaining columns must survive byte for byte.
+            assert {row[-1] for row in source_rows} == {b""}
+            assert imported_rows == [(*row[:-1], origin) for row in source_rows]
+    finally:
+        await source.engine.dispose()
+        await destination.engine.dispose()
 
 
 async def test_the_preview_says_how_many_amounts_have_no_usage_to_be_shown_with(shared, tmp_path):

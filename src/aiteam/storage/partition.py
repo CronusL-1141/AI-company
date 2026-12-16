@@ -16,12 +16,44 @@ from typing import Any
 
 from sqlalchemy import ColumnElement, TextClause, bindparam, false, text, true
 
+from aiteam.services.usage_coverage import LEADER_ROLE
 from aiteam.sync import context as sync_context
+from aiteam.types import HarnessId
 
 # Every way of reading a partition below is written once, here: an ORM condition, a
 # text clause, a fragment for plain driver SQL, a test of one origin.
 
 Origins = tuple[str, ...] | None  # None: every row
+IMPORT_PREFIX = "import:"
+_IMPORT_GLOB = IMPORT_PREFIX + "*"
+
+
+def is_imported(origin: str) -> bool:
+    return origin.startswith(IMPORT_PREFIX)
+
+
+def import_origin(computer_id: str) -> str:
+    return IMPORT_PREFIX + computer_id
+
+
+def imported(column: Any) -> ColumnElement[bool]:
+    return column.op("GLOB", is_comparison=True)(_IMPORT_GLOB)
+
+
+def imported_sql(origin_sql: str) -> str:
+    """The imported-origin condition for a trusted SQL column expression."""
+    return f"{origin_sql} GLOB '{_IMPORT_GLOB}'"
+
+
+def claude_source(session: str, agent: str | None) -> str:
+    return f"{HarnessId.CLAUDE_CODE.value}:{session}" + (f":{agent}" if agent else "")
+
+
+def claude_agent_source(session: str | None, role: str, cc_tool_use_id: str | None) -> str | None:
+    """The portable transcript id of a Claude Code agent row, when known."""
+    if not session or (role != LEADER_ROLE and not cc_tool_use_id):
+        return None
+    return claude_source(session, None if role == LEADER_ROLE else cc_tool_use_id)
 
 
 def edge_origins(node_id: str) -> tuple[str, str]:

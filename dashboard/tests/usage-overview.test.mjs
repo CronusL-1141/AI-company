@@ -125,19 +125,20 @@ function amountsOf(series, costs = () => ['1.000000000000'], changes = {}) {
 /** The page module with its answers, the machines that sync, the machine filter, and the measure pressed. */
 function page({
   lang = 'zh', yearly = year(WEEK), hourly = day({ 20: used({ 'codex:alpha': value(9) }) }), costs, amounts = {},
-  nodes, node = null, error = null, measure = 'amount', recorded = null,
+  nodes, node = null, imports = [], usageNode = null, error = null, measure = 'amount', split = 'model', recorded = null,
 } = {}) {
   const t = languages[lang];
   const asked = [];
   const tips = [];
   const answers = { day: yearly, hour: hourly };
   const load = loader({
-    react: { ...React, useState: (initial) => React.useState(initial === 'amount' ? measure : initial) },
+    react: { ...React, useState: (initial) => React.useState(({ amount: measure, model: split })[initial] ?? initial) },
     '@/i18n': { useT: () => t, useLang: () => lang },
     '@tanstack/react-query': { useQueryClient: () => ({}) },
     '@/api/client': {},
     '@/api/sync': { useSyncNodes: () => ({ data: nodes }) },
-    '@/stores/nodeFilter': { useNodeFilter: (select) => select({ node }) },
+    '@/api/usageTransfer': { useUsageImports: () => ({ data: imports }) },
+    '@/stores/nodeFilter': { useNodeFilter: (select) => select({ node, usageNode }) },
     '@/api/usageSeries': {
       ...loader({ '@tanstack/react-query': {}, '@/api/client': {} })('api/usageSeries.ts'),
       useUsageSeries: (grain, span, split, scope) => {
@@ -606,4 +607,379 @@ test('the page has a route and stays out of the sidebar; the attribution page le
   assert.match(source('App.tsx'), /path="usage\/overview"/);
   assert.match(source('pages/UsagePage.tsx'), /to="\/usage\/overview"/);
   assert.match(source('pages/UsageOverviewPage.tsx'), /to="\/usage"/);
+});
+
+test('usage file transfer uploads the original file, pages imports, and preserves empty device scope', async () => {
+  // Given more imported computers than one page and a file picked in the browser.
+  const picked = new Blob(['usage file'], { type: 'application/gzip' });
+  const computer = (index) => ({
+    computer_id: 'computer-' + index, name: 'Computer ' + index, requests: index,
+    first_bucket: null, last_bucket: null, exported_at: '2026-12-15T10:30:00Z',
+    imported_at: '2026-12-15T10:31:00Z', complete: true, projects: [],
+  });
+  const first = Array.from({ length: 100 }, (_, index) => computer(index));
+  const result = { computer_id: 'computer-100', name: 'Computer 100', added_requests: 100, existing_requests: 2 };
+  const requests = [];
+  const load = loader({
+    '@tanstack/react-query': { useQuery: (options) => options },
+    '@/api/client': {
+      apiFetch: async (path, options) => {
+        requests.push({ path, options });
+        if (options?.method === 'POST') return { success: true, data: result, message: '' };
+        if (path === '/api/usage/imports?offset=0') return { success: true, data: first, total: 101, message: '' };
+        if (path === '/api/usage/imports?offset=100') return { success: true, data: [computer(100)], total: 101, message: '' };
+        return { success: true, data: {}, message: '' };
+      },
+    },
+  });
+
+  // When the user imports their file and then filters to the local computer.
+  const { listUsageImports, uploadUsage } = load('api/usageTransfer.ts');
+  assert.deepEqual(await uploadUsage(picked), result);
+  assert.strictEqual(requests[0].options.body, picked);
+  assert.deepEqual(await listUsageImports(), [...first, computer(100)]);
+  const { useUsageSeries } = load('api/usageSeries.ts');
+  requests.length = 0;
+  await useUsageSeries('day', 365, 'model', { project: '', node: '' }).queryFn();
+
+  // Then both amounts and usage keep the empty origin as an explicit filter.
+  const origins = requests.map(({ path }) => new URL(path, 'https://example.test').searchParams.get('origin'));
+  assert.deepEqual(origins, ['', '']);
+});
+
+test('an imported computer adds a device split without multi-machine sync', () => {
+  // Given usage from an imported computer on a standalone service.
+  const imports = [{
+    computer_id: 'other-machine', name: 'Studio workstation', projects: [], complete: true,
+    requests: 3, first_bucket: '2026-12-16T00:00:00Z', last_bucket: '2026-12-16T00:00:00Z',
+    exported_at: '2026-12-16T04:00:00Z', imported_at: '2026-12-16T04:00:00Z',
+  }];
+  const local = { role: 'standalone', node_id: '', nodes: [], center_url: '' };
+  const importedOrigin = 'import:other-machine';
+  const state = page({ lang: 'en', nodes: local, imports, usageNode: importedOrigin });
+
+  // Then the device split becomes available and both charts ask for that origin.
+  assert.ok(state.html.includes('By device'));
+  assert.deepEqual(state.asked.map(({ scope }) => scope.node), [importedOrigin, importedOrigin]);
+  const gone = page({ lang: 'en', nodes: local, imports: [], usageNode: importedOrigin });
+  assert.ok(!gone.html.includes('By device'));
+  assert.deepEqual(gone.asked.map(({ scope }) => scope.node), [null, null]);
+});
+
+test('file actions stay visible and computer management appears only after an import', () => {
+  for (const lang of ['en', 'zh']) {
+    // Given a fresh ledger, then a partially imported file from another computer.
+    const t = languages[lang];
+    const load = loader({
+      '@/i18n': { useT: () => t, useLang: () => lang },
+      '@/api/client': {},
+      '@/api/usageTransfer': { useRefreshUsageTransfer: () => async () => undefined },
+      '@/stores/nodeFilter': { useNodeFilter: Object.assign(() => {}, { getState: () => ({}) }) },
+    });
+    const { UsageTransferControls } = load('components/usage-overview/UsageTransferControls.tsx');
+    const { ImportedComputers } = load('components/usage-overview/ImportedComputers.tsx');
+    const render = (computers) => renderToStaticMarkup(React.createElement(React.Fragment, null,
+      React.createElement(UsageTransferControls),
+      React.createElement(ImportedComputers, {
+        computers, projects: [{ id: 'local-project', name: 'Local project' }],
+      }),
+    ));
+    const empty = render([]);
+    assert.match(empty, /type="file"/);
+    assert.ok(empty.includes(t.usageOverview.transfer.exportFile));
+    assert.ok(empty.includes(t.usageOverview.transfer.importFile));
+    assert.ok(!empty.includes(t.usageOverview.transfer.computers));
+    const partial = render([{
+      computer_id: 'first-id', name: 'Studio workstation', requests: 9,
+      first_bucket: null, last_bucket: null, exported_at: '2026-12-16T04:00:00Z',
+      imported_at: '2026-12-16T04:00:00Z', complete: false,
+      projects: [{ id: 'web', name: 'Website', project_id: null, scope_id: 'import:first:web' }],
+    }]);
+    assert.ok(partial.includes(t.usageOverview.transfer.computers));
+    assert.ok(partial.includes(t.usageOverview.transfer.incompleteImport));
+    assert.ok(partial.includes('Studio workstation'));
+    assert.ok(partial.includes('Website'));
+    assert.ok(partial.includes('Local project'));
+  }
+});
+
+test('the overview project picker shows unmatched imported projects by name and machine', () => {
+  const t = languages.en;
+  const asked = [];
+  const imports = [{
+    computer_id: '1'.repeat(64), name: 'Studio workstation', requests: 10, complete: true,
+    first_bucket: null, last_bucket: null, exported_at: '2026-12-16T04:00:00Z',
+    imported_at: '2026-12-16T04:00:00Z',
+    projects: [
+      { id: 'same-web', name: 'Website', project_id: null, scope_id: 'import:studio:web' },
+      { id: 'remote-docs', name: 'Docs', project_id: 'local-docs', scope_id: 'local-docs' },
+    ],
+  }];
+  imports.push({
+    ...imports[0], computer_id: '2'.repeat(64), name: 'Field laptop',
+    projects: [{ id: 'same-web', name: 'Website', project_id: null, scope_id: 'import:field:web' }],
+  });
+  let search = new URLSearchParams('project=import:studio:web');
+  let change;
+  const load = loader({
+    'react-router-dom': {
+      Link: ({ children }) => children,
+      useSearchParams: () => [search, (update) => { search = update(search); }],
+    },
+    '@/i18n': { useT: () => t },
+    '@/api/client': {},
+    '@/api/projects': { useProjects: () => ({ data: { data: [
+      { id: 'local-docs', name: 'Library' }, { id: 'same-web', name: 'Local website' },
+    ] } }) },
+    '@/api/usageTransfer': { useUsageImports: () => ({ data: imports }) },
+    '@/components/usage-overview/UsageOverview': { UsageOverview: ({ controls, project, afterCharts }) => {
+      asked.push(project);
+      change = afterCharts.props.onChange;
+      return controls;
+    } },
+  });
+  const { UsageOverviewPage } = load('pages/UsageOverviewPage.tsx');
+  const html = renderToStaticMarkup(React.createElement(UsageOverviewPage));
+  assert.ok(html.includes('Website (Studio workstation)'));
+  assert.ok(html.includes('Website (Field laptop)'));
+  assert.ok(html.includes('Local website'));
+  assert.ok(html.includes('Library'));
+  assert.ok(!html.includes('Docs (Studio workstation)'));
+  assert.deepEqual(asked, ['import:studio:web']);
+  change(imports[1], null);
+  assert.equal(search.get('project'), 'import:studio:web');
+  change(imports[0], { ...imports[0], projects: [{
+    ...imports[0].projects[0], project_id: 'same-web', scope_id: 'same-web',
+  }] });
+  assert.equal(search.get('project'), 'same-web');
+  renderToStaticMarkup(React.createElement(UsageOverviewPage));
+  change(imports[0], null);
+  assert.equal(search.get('project'), 'same-web', 'the other computer has the same source ID as the local project');
+  search.set('project', 'import:studio:web');
+  renderToStaticMarkup(React.createElement(UsageOverviewPage));
+  change(imports[0], null);
+  assert.equal(search.get('project'), null);
+});
+
+test('the exported file keeps the service file name and archive errors have distinct translations', async () => {
+  const t = languages.en;
+  const blob = new Blob(['data'], { type: 'application/gzip' });
+  let omittedHeader = '12001';
+  class ApiHttpError extends Error {
+    constructor(detail) {
+      super(detail.message);
+      this.detail = detail;
+    }
+  }
+  const load = loader({
+    '@tanstack/react-query': {},
+    '@/api/client': {
+      ApiHttpError, ApiConnectionError: class extends Error {},
+      apiFetchFile: async (path) => {
+        assert.equal(path, '/api/usage/export');
+        return { blob, headers: new Headers({
+          'Content-Disposition': "attachment; filename*=utf-8''aiteam-usage-%E7%94%B5%E8%84%91-2026-12-16.jsonl.gz",
+          ...(omittedHeader === null ? {} : { 'X-Aiteam-Omitted-Requests': omittedHeader }),
+        }) };
+      },
+    },
+  });
+  const { downloadUsage } = load('api/usageTransfer.ts');
+  assert.deepEqual(await downloadUsage(), { blob, filename: 'aiteam-usage-电脑-2026-12-16.jsonl.gz', omittedRequests: 12001n });
+  for (const [header, expected] of [[null, 0n], ['0', 0n], ['-12', 0n], ['9007199254740993', 9007199254740993n]]) {
+    omittedHeader = header;
+    assert.equal((await downloadUsage()).omittedRequests, expected);
+  }
+  const { transferReason } = load('components/usage-overview/TransferFeedback.tsx');
+  const reasons = ['not_usage', 'incomplete', 'newer', 'older'].map((code) => (
+    transferReason(new ApiHttpError({ code, message: 'Server diagnostic' }), t)
+  ));
+  assert.deepEqual(reasons, [
+    'This is not a usage file.',
+    'The file is incomplete or damaged. Export a new copy and try again.',
+    'This file requires a newer version. Update this installation before importing.',
+    'This file is older than the one already imported. No changes were made.',
+  ]);
+});
+
+
+test('the header offers imported devices and an explicit standalone local choice only in usage views', () => {
+  const t = languages.en;
+  const nodes = { role: 'standalone', node_id: '', nodes: [], center_url: '' };
+  const computer = {
+    computer_id: '1'.repeat(64), name: 'Studio workstation', complete: true, requests: 5, projects: [],
+    first_bucket: null, last_bucket: null, exported_at: '2026-12-16T04:00:00Z', imported_at: '2026-12-16T04:00:00Z',
+  };
+  const load = loader({
+    '@/api/sync': { useSyncNodes: () => ({ data: nodes }) },
+    '@/api/usageTransfer': { useUsageImports: () => ({ data: [computer] }) },
+    '@/stores/nodeFilter': { useNodeFilter: () => ({ node: null, usageNode: '' }) },
+    '@/i18n': { useT: () => t },
+  });
+  const { NodeFilter } = load('components/sync/NodeFilter.tsx');
+  const render = (usageView) => renderToStaticMarkup(React.createElement(NodeFilter, { usageView }));
+  const usage = render(true);
+  assert.match(usage, /<option value="\*"[^>]*>All (?:machines|devices)<\/option>/);
+  assert.match(usage, /<option value="" selected="">This machine<\/option>/);
+  assert.ok(usage.includes('Studio workstation'));
+  assert.ok(!render(false).includes('<select'));
+});
+
+test('first-price notes name the imported computer rather than its internal origin', () => {
+  const computer = {
+    computer_id: 'd'.repeat(64), name: 'Studio workstation', complete: true, requests: 16, projects: [],
+    first_bucket: '2026-12-13T04:00:00Z', last_bucket: '2026-12-16T04:00:00Z',
+    exported_at: '2026-12-16T04:00:00Z', imported_at: '2026-12-16T04:00:00Z',
+  };
+  const imported = {
+    origin: 'import:' + computer.computer_id, version: 'studio-rate-list', in_use_from: '2026-12-15T18:30:00-08:00',
+  };
+  const local = { origin: '', version: 'local-rate-list', in_use_from: '2026-12-14T18:30:00-08:00' };
+  const { html, t, text } = page({
+    lang: 'en', imports: [computer], amounts: { first_catalogs: [local, imported] },
+  });
+  assert.ok(html.includes(`${computer.name}: ${text.firstCatalog('2026-12-15', imported.version)}`));
+  assert.ok(html.includes(`${t.sync.thisMachine}: ${text.firstCatalog('2026-12-14', local.version)}`));
+  assert.ok(!html.includes(imported.origin));
+});
+
+
+test('new transfer error codes are localized and unknown diagnostics stay out of the UI', () => {
+  class ApiHttpError extends Error {
+    constructor(detail) {
+      super(detail.message);
+      this.detail = detail;
+    }
+  }
+  const load = loader({ '@/api/client': { ApiHttpError, ApiConnectionError: class extends Error {} } });
+  const { transferReason } = load('components/usage-overview/TransferFeedback.tsx');
+  const codes = ['duplicate_name', 'invalid_name', 'unknown_project', 'invalid', 'file_error', 'db_error', 'operation_failed'];
+  for (const lang of ['zh', 'en']) {
+    const t = languages[lang];
+    const labels = codes.map((code) => transferReason(new ApiHttpError({ code, message: 'Backend text' }), t));
+    const fallback = transferReason(new Error('未知服务错误'), t);
+    assert.equal(new Set(labels).size, codes.length);
+    assert.ok(!labels.includes('Backend text'));
+    assert.ok(!fallback.includes('未知服务错误'));
+    assert.equal(fallback, t.usageOverview.transfer.errors.unknown);
+    assert.equal(transferReason(new ApiHttpError({ code: 'UNRECOGNIZED', message: '未知服务错误' }), t), fallback);
+  }
+});
+
+
+function findElement(tree, matches) {
+  if (!React.isValidElement(tree)) return undefined;
+  if (matches(tree.props)) return tree;
+  for (const child of React.Children.toArray(tree.props.children)) {
+    const found = findElement(child, matches);
+    if (found) return found;
+  }
+  return undefined;
+}
+
+test('successful download reports omitted requests only when at least one was omitted', async (context) => {
+  const blob = new Blob(['data'], { type: 'application/gzip' });
+  const link = { click: () => undefined, remove: () => undefined };
+  globalThis.document = { body: { append: () => undefined }, createElement: () => link };
+  globalThis.window = { setTimeout: (callback) => callback() };
+  context.after(() => {
+    delete globalThis.document;
+    delete globalThis.window;
+  });
+  for (const lang of ['zh', 'en']) {
+    const t = languages[lang];
+    for (const [omittedRequests, displayed] of [[0n, ''], [12001n, '12,001'], [9007199254740993n, '9,007,199,254,740,993']]) {
+      const notices = [];
+      const load = loader({
+        react: { ...React, useRef: (current) => ({ current }), useState: (initial) => [initial, (next) => {
+          if (next?.text) notices.push(next.text);
+        }] },
+        '@/i18n': { useT: () => t },
+        '@/api/client': {},
+        '@/api/usageTransfer': {
+          downloadUsage: async () => ({ blob, filename: 'aiteam-usage-computer.jsonl.gz', omittedRequests }),
+          useRefreshUsageTransfer: () => undefined,
+        },
+      });
+      const { UsageTransferControls } = load('components/usage-overview/UsageTransferControls.tsx');
+      const exportFile = findElement(UsageTransferControls(), ({ children, onClick }) => (
+        onClick && React.Children.toArray(children).includes(t.usageOverview.transfer.exportFile)
+      ));
+      await exportFile.props.onClick();
+      const text = t.usageOverview.transfer;
+      assert.deepEqual(notices, [omittedRequests ? `${text.downloadStarted} ${text.exportOmitted(displayed)}` : text.downloadStarted]);
+      assert.equal(link.download, 'aiteam-usage-computer.jsonl.gz');
+    }
+  }
+});
+
+test('assignment writes the source project ID and removal retains the session device selection', async () => {
+  const t = languages.en;
+  const computer = {
+    computer_id: '1'.repeat(64), name: 'Studio workstation', complete: true, requests: 5,
+    projects: [{ id: 'same-web', name: 'Website', project_id: null, scope_id: 'import:studio:web' }],
+    first_bucket: null, last_bucket: null, exported_at: '2026-12-16T04:00:00Z', imported_at: '2026-12-16T04:00:00Z',
+  };
+  const origin = 'import:' + computer.computer_id;
+  const state = { node: 'synced-machine', usageNode: origin };
+  const requests = [];
+  const load = loader({
+    react: { ...React, useState: (initial) => [initial, () => undefined] },
+    '@/i18n': { useT: () => t },
+    '@/api/client': {},
+    '@/api/usageTransfer': {
+      changeUsageImport: async (id, change) => {
+        requests.push({ id, change });
+        return { ...computer, projects: [{ ...computer.projects[0], project_id: 'local-target', scope_id: 'local-target' }] };
+      },
+      removeUsageImport: async (id) => { requests.push({ id }); return computer; },
+      useRefreshUsageTransfer: () => async () => undefined,
+    },
+    '@/stores/nodeFilter': {
+      useNodeFilter: { getState: () => ({
+        ...state, setUsageNode: (node) => { state.usageNode = node; },
+        setNode: (node) => { state.node = node; state.usageNode = null; },
+      }) },
+    },
+  });
+  const { ImportedComputers } = load('components/usage-overview/ImportedComputers.tsx');
+  const project = { id: 'local-target', name: 'Local project' };
+  const row = findElement(ImportedComputers({ computers: [computer], projects: [project] }), ({ computer: item }) => item === computer);
+  const renderedRow = row.type(row.props);
+  const assignments = findElement(renderedRow, ({ entries }) => entries?.[0]?.id === 'same-web');
+  const select = findElement(assignments.type(assignments.props), (props) => props['aria-label'] === t.usageOverview.transfer.assignProject('Website'));
+  await select.props.onChange({ target: { value: project.id } });
+  const remove = findElement(renderedRow, ({ children, onClick }) => onClick && children === t.usageOverview.transfer.remove);
+  await remove.props.onClick();
+  assert.deepEqual(requests, [
+    { id: computer.computer_id, change: { projects: { 'same-web': project.id } } },
+    { id: computer.computer_id },
+  ]);
+  assert.deepEqual(state, { node: 'synced-machine', usageNode: null });
+});
+
+test('the project legend localizes each imported scope independently of its source ID', () => {
+  const computer = {
+    computer_id: '1'.repeat(64), name: 'Studio workstation', complete: true, requests: 5,
+    first_bucket: null, last_bucket: null, exported_at: '2026-12-16T04:00:00Z', imported_at: '2026-12-16T04:00:00Z',
+    projects: [{ id: 'same-web', name: 'Website', project_id: null, scope_id: 'import:studio:web' }],
+  };
+  const secondComputer = {
+    ...computer, computer_id: '2'.repeat(64), name: 'Field laptop',
+    projects: [{ ...computer.projects[0], scope_id: 'import:field:web' }],
+  };
+  const groups = [
+    { key: 'same-web', label: 'Local website', harness: null, color: 1, members: [] },
+    { key: 'import:studio:web', label: 'Website（Studio workstation）', harness: null, color: 2, members: [] },
+    { key: 'import:field:web', label: 'Website（Field laptop）', harness: null, color: 3, members: [] },
+  ];
+  const { html } = page({
+    lang: 'en', split: 'project', imports: [computer, secondComputer],
+    yearly: year([used({ 'same-web': value(1), 'import:studio:web': value(2), 'import:field:web': value(3) })],
+      { group_by: 'project', groups }),
+  });
+  assert.ok(html.includes('Local website'));
+  assert.ok(html.includes('Website (Studio workstation)'));
+  assert.ok(html.includes('Website (Field laptop)'));
+  assert.ok(!html.includes('Website（Studio workstation）'));
 });

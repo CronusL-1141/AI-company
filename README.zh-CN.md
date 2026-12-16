@@ -24,7 +24,7 @@ AI Team OS 是 **Claude Code 与 Codex 共享的工作底座**。任务、项目
 [![MCP](https://img.shields.io/badge/MCP-Protocol-orange)](https://modelcontextprotocol.io)
 [![Stars](https://img.shields.io/github/stars/CronusL-1141/AI-company?style=flat)](https://github.com/CronusL-1141/AI-company)
 
-**127** 个 MCP 工具 · **283** 个 REST 端点 · **27** 个 Dashboard 页面 · **8** 个 Agent 模板 · **42** 个生态研究工具 · **44** 项红线机检不变量
+**127** 个 MCP 工具 · **288** 个 REST 端点 · **27** 个 Dashboard 页面 · **8** 个 Agent 模板 · **42** 个生态研究工具 · **44** 项红线机检不变量
 
 ---
 
@@ -228,6 +228,23 @@ OS 不要求另购一套托管模型服务：
 本机 Codex 账号核验后默认开启额度采样，用户可设置 30 秒至 30 分钟的间隔或明确暂停，服务重启保留已保存选择。估算用额度窗口开始以来的 API 等值美元，除以同期已用百分点，再乘 100。这段时间的会话记录全部读完才给出金额，没读完时卡片写明数据不完整、还差多少。对不上任何账号或同时对上多个账号的请求不并入金额，在旁边单列次数；没有价格的型号会点名。Spark 消耗保持独立。这不是 AI 会话的 heartbeat，不启动模型回合。
 
 用量自动保存独立于额度采样。API 生命周期内的记录器通过持久文件游标增量保存现存原生日志中的用量事件，包括缺模型和未知 provider 的记录，正在使用的会话先读、历史文件排在后面；暂停采样或关闭页面不停止保存。完整行与游标同事务提交，半行和迟到记录可在后续补读。重启后可补扫仍存在的日志，但从未保存且已删除的历史、停机期间未测到的额度读数无法凭空恢复。只保存用量字段，不保存对话正文或凭据；保存记录不等于把它归到当前账号。参见[账号用量说明](src/aiteam/data/USAGE.account-usage.md)。
+
+## 合并多台电脑的用量
+
+在每台电脑的「用量概览」页（`/usage/overview`）导出这台电脑实测的全部历史。到接收端打开同一页，选择下载的 `.jsonl.gz` 文件导入。在「来自其他电脑」中可以改名、把未匹配的项目算到本机项目，或撤掉一台电脑的导入。中途停止后，重新导入同一文件即可。
+
+新版本首次启动建表后，以下命令不依赖服务在线。
+
+```sh
+aiteam usage export --output desk.jsonl.gz
+aiteam usage import desk.jsonl.gz --name 书房
+aiteam usage imports
+aiteam usage imports --remove 书房
+```
+
+文件含电脑名、项目名、宿主会话编号、型号、每 15 分钟的用量与原先入账的 API 等值金额，请妥善保管。找不到宿主会话号的请求会跳过并提示次数。导入和同步来的记录不再转出。同一会话在同一个刻钟只计一次，本机实测和同步记录优先。导入不会改变套餐页的预计可用量。
+
+**回退到旧版本之前**，请保存文件并先撤掉导入的电脑。旧版无法区分导入行与本机实测行，升级回来后再重新导入。
 
 ## 用它开发这个项目
 
@@ -994,7 +1011,7 @@ Claude Code 可将分发版安装为原生 Agent 定义，包括 Claude Code 配
 ```
 ai-team-os/
 ├── src/aiteam/
-│   ├── api/           — FastAPI REST 端点（283 条路由）
+│   ├── api/           — FastAPI REST 端点（288 条路由）
 │   ├── mcp/
 │   │   ├── server.py  — MCP 服务器入口
 │   │   └── tools/     — 20 个工具模块（共 127 个 MCP 工具）

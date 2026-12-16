@@ -20,6 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from aiteam.local_steps import LocalClock, StepAxis
 from aiteam.storage import usage_series as store
+from aiteam.storage.models import UsageImportModel
 from aiteam.storage.usage_series import LedgerPart, StepUsage
 from aiteam.types import (
     USAGE_GROUP_ALL,
@@ -45,13 +46,24 @@ class SeriesFrame:
     axis: StepAxis
     parts: list[LedgerPart]
     palette: Palette
+    computers: dict[str, UsageImportModel]
 
 
 async def read_frame(session: AsyncSession, query: SeriesQuery, *, now: datetime) -> SeriesFrame:
     clock, at = LocalClock(), int(now.timestamp())
     parts = await store.ledger_parts(session, clock.axis(UsageSeriesGrain.DAY, _YEAR_DAYS, at).start)
-    names = await store.project_names(session, {part.project_id for part in parts if part.project_id})
-    return SeriesFrame(clock, clock.axis(query.grain, query.span, at), parts, Palette(query.group_by, parts, names))
+    computers = await store.imported_machines(session)
+    names: dict[str, str] = {}
+    if query.group_by == UsageSeriesGrouping.NODE:
+        names = {key: computer.name for key, computer in computers.items()}
+    elif query.group_by == UsageSeriesGrouping.PROJECT:
+        names = await store.project_names(session, {part.project_id for part in parts if part.project_id})
+        for computer in computers.values():
+            for project in computer.projects.values():
+                if project["project_id"] is None:
+                    names.setdefault(project["scope_id"], f"{project['name']}（{computer.name}）")
+    return SeriesFrame(clock, clock.axis(query.grain, query.span, at), parts,
+                       Palette(query.group_by, parts, names), computers)
 
 
 def model_key(harness: str, model: str) -> str:
@@ -99,7 +111,7 @@ class Palette:
             case UsageSeriesGrouping.PROJECT:
                 return UsageSeriesGroup(key=value, label=self._names.get(value))
             case UsageSeriesGrouping.NODE:
-                return UsageSeriesGroup(key=f"node:{value}", label=value or None)
+                return UsageSeriesGroup(key=f"node:{value}", label=self._names.get(value, value) or None)
             case _:
                 return UsageSeriesGroup(key=USAGE_GROUP_ALL)
 

@@ -1,8 +1,8 @@
 """Writes of the time-bucketed usage ledger (docs/usage-overview-design.md §4.2-4.3).
 
-A ledger, not a cache. Once the host deletes a Claude Code transcript, the rows it
-gave are the only record of when that usage happened, so nothing here deletes or
-zeroes a row. Every write compares and then writes the difference:
+Once the host deletes a Claude Code transcript, its measured rows are the only
+record of when that usage happened. They are never deleted or zeroed here.
+Every write compares and then writes the difference:
 
 * a bucket whose facts are unchanged is left alone (its ``measured_at`` too), so a
   repeated or restarted measurement changes nothing;
@@ -10,8 +10,8 @@ zeroes a row. Every write compares and then writes the difference:
 * a stored bucket the new measurement does not contain is kept as it is
   (``retained``): a source whose file is gone or shorter loses nothing.
 
-Rows of one source carry its current project: when it changes, every row of the
-source is relabelled.
+This node's measured rows carry the source's current project. A measurement
+replaces imported rows of the same source and quarter hour in both ledgers.
 
 Two writers:
 
@@ -36,6 +36,7 @@ from dataclasses import dataclass, field
 from typing import NamedTuple
 
 from sqlalchemy import Row, Text, and_, func, insert, or_, select, type_coerce, update
+from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from aiteam.clock import from_timestamp, utc_now
@@ -49,7 +50,8 @@ from aiteam.storage.models import (
     UsageProjectionCursorModel,
     UsageTimeBucketModel,
 )
-from aiteam.storage.partition import own
+from aiteam.storage.partition import imported, own
+from aiteam.storage.usage_displacement import claude_aliases, displace_imports, portable_claude_source
 from aiteam.types import TOKEN_LAYERS, HarnessId, UsageBucket
 from aiteam.usage_tally import USAGE_BUCKET_SECONDS, bucket_of
 
@@ -122,11 +124,15 @@ async def write_source_buckets(
         if apply:
             raise ValueError("cannot write a ledger whose table does not exist")
         return BucketWrite(inserted=sum(1 for _ in buckets))
+    buckets = list(buckets)
+    if apply and buckets:
+        conn = await session.connection()
+        await conn.run_sync(_displace_measured, source_id, harness, {bucket.bucket_epoch for bucket in buckets})
     # Columns, not ORM objects: a long session has a thousand buckets, compared on every capture.
     query = select(
         _Bucket.bucket_epoch, _Bucket.model, _Bucket.service_tier, *(getattr(_Bucket, name) for name in _FACTS),
         _Bucket.harness,
-    ).where(_Bucket.source_id == source_id)
+    ).where(_Bucket.source_id == source_id, ~imported(_Bucket.origin_node))
     if epochs is not None:
         query = query.where(_Bucket.bucket_epoch.in_(list(epochs)))
     stored = {_key_of(row): row for row in (await session.execute(query)).all()}
@@ -158,9 +164,17 @@ async def write_source_buckets(
     return BucketWrite(len(inserts), updated, unchanged, len(stored), relabelled)
 
 
+def _displace_measured(conn: Connection, source_id: str, harness: HarnessId, epochs: set[int]) -> None:
+    sources = {source_id}
+    if harness == HarnessId.CLAUDE_CODE:
+        sources = claude_aliases(conn, source_id, portable_claude_source(conn, source_id))
+    displace_imports(conn, ((source, epoch) for source in sources for epoch in epochs))
+
+
 async def _relabel(session: AsyncSession, source_id: str, project_id: str | None, *, apply: bool) -> int:
-    """Give every row of a source its current project; how many had another."""
-    others = (_Bucket.source_id == source_id) & _Bucket.project_id.is_distinct_from(project_id)
+    """Give this node's measurements of a source its current project."""
+    others = and_(_Bucket.source_id == source_id, own(_Bucket.origin_node), ~imported(_Bucket.origin_node),
+                  _Bucket.project_id.is_distinct_from(project_id))
     if apply:
         return (await session.execute(update(_Bucket).where(others).values(project_id=project_id))).rowcount
     return int(await session.scalar(select(func.count()).select_from(_Bucket).where(others)) or 0)

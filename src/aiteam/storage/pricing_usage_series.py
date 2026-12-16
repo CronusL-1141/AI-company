@@ -15,9 +15,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from aiteam.local_steps import StepAxis
 from aiteam.storage.models import PricingCatalogPeriodModel, PricingUsageBucketModel, UsageTimeBucketModel
-from aiteam.storage.partition import own
 from aiteam.storage.pricing_usage_buckets import SAME_CELL
-from aiteam.storage.usage_series import GROUP_COLUMNS, in_scope, step_key
+from aiteam.storage.usage_series import GROUP_COLUMNS, PROJECT, in_scope, step_key
 from aiteam.types import UsageScope, UsageSeriesGrouping
 
 _Usage, _Cost, _Period = UsageTimeBucketModel, PricingUsageBucketModel, PricingCatalogPeriodModel
@@ -55,7 +54,7 @@ async def step_amounts(
             func.sum(func.coalesce(_Cost.assumed_tier_requests, 0)),
         ).select_from(_Usage).outerjoin(_Cost, SAME_CELL)
         .where(_Usage.bucket_epoch >= axis.start, _Usage.bucket_epoch < axis.end,
-               in_scope(scope, _Usage.project_id, _Usage.origin_node))
+               in_scope(scope, PROJECT, _Usage.origin_node))
         .group_by(*key)
     )
     return [StepAmount(*row) for row in rows]
@@ -67,13 +66,14 @@ async def hosts_with_amounts(session: AsyncSession) -> set[str]:
         select(_Usage.harness).join(_Cost, SAME_CELL).where(_Cost.priced_requests > 0).distinct()))
 
 
-async def first_settled_here(session: AsyncSession, axis: StepAxis, scope: UsageScope) -> int | None:
-    """The bucket of the earliest usage on the axis whose amount is this machine's own; None without any."""
-    return await session.scalar(
-        select(func.min(_Usage.bucket_epoch)).join(_Cost, SAME_CELL).where(
-            own(_Cost.origin_node), _Cost.priced_requests > 0,
+async def first_settled_by_origin(session: AsyncSession, axis: StepAxis, scope: UsageScope) -> dict[str, int]:
+    """The earliest priced quarter in scope on each computer that has one."""
+    rows = await session.execute(
+        select(_Cost.origin_node, func.min(_Usage.bucket_epoch)).select_from(_Usage).join(_Cost, SAME_CELL).where(
+            _Cost.priced_requests > 0,
             _Usage.bucket_epoch >= axis.start, _Usage.bucket_epoch < axis.end,
-            in_scope(scope, _Usage.project_id, _Usage.origin_node)))
+            in_scope(scope, PROJECT, _Usage.origin_node)).group_by(_Cost.origin_node))
+    return dict(rows.tuples().all())
 
 
 async def catalogs_in_use(session: AsyncSession) -> tuple[CatalogInUse, CatalogInUse] | None:

@@ -24,7 +24,7 @@ _DATABASE_HEADER = "X-Aiteam-Database"
 # A copied helper can run with -I -S. Its wire constants are checked against
 # the installed client in test_mcp_http_headers, without importing a project.
 _CONTRACT_HEADER = "X-AITeam-Contract"
-_CONTRACT = "4"
+_CONTRACT = "5"
 
 
 class _IncompatibleError(Exception):

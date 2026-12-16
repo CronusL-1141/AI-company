@@ -15,15 +15,21 @@ import json
 import shutil
 import sqlite3
 import stat
+import subprocess
 import sys
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+import httpx
 import pytest
+from fastapi import FastAPI
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
+from aiteam.api.deps import get_repository
+from aiteam.database_path import sqlite_url
 from aiteam.storage.connection import close_db
+from aiteam.storage.engine_pool import engine_pool
 from aiteam.storage.models import (
     AccountPlanSnapshotModel,
     AccountPlanSummaryModel,
@@ -42,6 +48,9 @@ from aiteam.storage.models import (
     TaskMemoModel,
     TaskModel,
     TeamModel,
+    UsageImportModel,
+    UsageSourceAliasModel,
+    UsageTimeBucketModel,
 )
 from aiteam.storage.repository import StorageRepository
 from aiteam.sync.merge import STATUS_RANKS
@@ -313,6 +322,244 @@ def test_the_amounts_of_both_sides_are_kept_each_under_its_own_node(snapshot_db:
         ("air-thread", 5, 1, ""), ("mini-thread", 7, 1, CENTER_NODE)]
     assert _read(merged_db, "SELECT source_id, amount_pico_usd FROM codex_usage_charges ORDER BY 1") == [
         ("air-thread", 5), ("mini-thread", 7)]
+
+
+def test_merge_keeps_imported_buckets_under_the_original_computers(snapshot_db: Path, tmp_path: Path) -> None:
+    edge, center = _fork(snapshot_db, tmp_path)
+    edge_computer, center_computer = "a" * 64, "b" * 64
+    for db, computer, thread, requests, amount in (
+        (edge, edge_computer, "edge-import", 2, 5),
+        (center, center_computer, "center-import", 3, 7),
+    ):
+        key = dict(source_id=thread, bucket_epoch=int(at(10).timestamp()), model="example", service_tier="default")
+        origin = f"import:{computer}"
+        _put(
+            db,
+            UsageTimeBucketModel(**key, requests=requests, harness="codex", measured_at=at(10), origin_node=origin),
+            PricingUsageBucketModel(**key, amount_pico_usd=amount, priced_requests=requests,
+                                    assumed_tier_requests=0, origin_node=origin),
+        )
+
+    assert _run(edge, center, tmp_path / "out", "--center-node", CENTER_NODE) == 0
+    merged_db = tmp_path / "out" / "preview" / "merged.db"
+    assert _read(merged_db, "SELECT source_id, requests, origin_node FROM usage_time_buckets ORDER BY 1") == [
+        ("center-import", 3, f"import:{center_computer}"), ("edge-import", 2, f"import:{edge_computer}")]
+    assert _read(merged_db, "SELECT source_id, amount_pico_usd, priced_requests, origin_node "
+                            "FROM pricing_usage_buckets ORDER BY 1") == [
+        ("center-import", 7, 3, f"import:{center_computer}"), ("edge-import", 5, 2, f"import:{edge_computer}")]
+
+
+def _bucket_rows(
+    source: str, requests: int, origin: str, tier: str = "default", *, minute: int = 0,
+    priced: bool = True, project: str | None = None, harness: str = "codex",
+) -> list[UsageTimeBucketModel | PricingUsageBucketModel]:
+    moment = at(10) + timedelta(minutes=minute)
+    key = dict(source_id=source, bucket_epoch=int(moment.timestamp()), model="example", service_tier=tier)
+    rows: list[UsageTimeBucketModel | PricingUsageBucketModel] = [UsageTimeBucketModel(
+        **key, requests=requests, harness=harness, measured_at=moment, origin_node=origin, project_id=project,
+    )]
+    if priced:
+        rows.append(PricingUsageBucketModel(**key, amount_pico_usd=requests * 100, priced_requests=requests,
+                                            assumed_tier_requests=0, origin_node=origin))
+    return rows
+
+
+def _import_record(
+    computer: str, name: str, exported: datetime, requests: int, *, complete: bool = True, **projects: str,
+) -> UsageImportModel:
+    return UsageImportModel(
+        computer_id=computer, name=name, exported_at=exported, imported_at=at(11), file_sha256="1" * 64,
+        requests=requests, first_bucket=int(at(10).timestamp()), last_bucket=int(at(10).timestamp()),
+        projects={key: {"name": label, "project_id": None, "manual": False, "scope_id": f"remote-{key}"}
+                  for key, label in projects.items()},
+        first_catalog=None, complete=complete,
+    )
+
+
+def _bucket_rows_on_disk(database: Path) -> tuple[list[tuple], list[tuple]]:
+    return (
+        _read(database, "SELECT source_id, service_tier, requests, origin_node FROM usage_time_buckets ORDER BY 1, 2"),
+        _read(database, "SELECT source_id, service_tier, amount_pico_usd, origin_node "
+                        "FROM pricing_usage_buckets ORDER BY 1, 2"),
+    )
+
+
+async def test_merge_settles_whole_imported_quarters_and_keeps_them_removable(snapshot_db, tmp_path, monkeypatch):
+    # One computer exported twice, and the other two each have their own imported usage.
+    edge, center = _fork(snapshot_db, tmp_path)
+    shared, edge_only, center_only = "a" * 64, "b" * 64, "c" * 64
+    shared_origin, edge_origin, center_origin = (f"import:{computer}" for computer in (shared, edge_only, center_only))
+    _put(edge,
+         _import_record(shared, "Older copy", at(10, 30), 64, old="Earlier project"),
+         _import_record(edge_only, "Portable computer", at(10, 30), 2),
+         *_bucket_rows("updated", 3, shared_origin, "fast"),
+         *_bucket_rows("updated", 4, shared_origin, "default"),
+         *_bucket_rows("earlier", 2, shared_origin, minute=-15, project="old"),
+         *_bucket_rows("two-imports", 2, edge_origin, "fast"),
+         *_bucket_rows("edge-measured", 5, "synced-node"),
+         *_bucket_rows("center-measured", 55, shared_origin, "fast"))
+    _put(center,
+         _import_record(shared, "Newer copy", at(10, 45), 7, new="Later project"),
+         _import_record(center_only, "Office computer", at(10, 45), 74),
+         *_bucket_rows("updated", 7, shared_origin, "", priced=False, project="new"),
+         *_bucket_rows("earlier", 4, center_origin, minute=-15),
+         *_bucket_rows("two-imports", 8, center_origin),
+         *_bucket_rows("office", 12, center_origin, minute=15),
+         *_bucket_rows("edge-measured", 50, center_origin, "fast"),
+         *_bucket_rows("center-measured", 6, ""))
+
+    assert _run(edge, center, tmp_path / "out", "--center-node", CENTER_NODE) == 0
+    merged_db = tmp_path / "out" / "preview" / "merged.db"
+    measured_usage = [("center-measured", "default", 6, CENTER_NODE), ("edge-measured", "default", 5, "synced-node")]
+    measured_prices = [
+        ("center-measured", "default", 600, CENTER_NODE), ("edge-measured", "default", 500, "synced-node"),
+    ]
+    assert _bucket_rows_on_disk(merged_db) == (
+        sorted([*measured_usage, ("earlier", "default", 4, center_origin), ("office", "default", 12, center_origin),
+                ("two-imports", "fast", 2, edge_origin), ("updated", "", 7, shared_origin)]),
+        sorted([*measured_prices, ("earlier", "default", 400, center_origin),
+                ("office", "default", 1200, center_origin), ("two-imports", "fast", 200, edge_origin)]),
+    )
+
+    from aiteam.api.routes import usage, usage_transfer
+
+    monkeypatch.setattr(usage, "utc_now", lambda: at(11))
+    repo = StorageRepository(db_url=sqlite_url(merged_db))
+    app = FastAPI()
+    app.include_router(usage.router)
+    app.include_router(usage_transfer.router)
+    app.dependency_overrides[get_repository] = lambda: repo
+    try:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            listed = await client.get("/api/usage/imports")
+            assert listed.status_code == 200, listed.text
+            by_computer = {row["computer_id"]: row for row in listed.json()["data"]}
+            assert {key: (row["name"], row["requests"]) for key, row in by_computer.items()} == {
+                shared: ("Newer copy", 7), edge_only: ("Portable computer", 2), center_only: ("Office computer", 16),
+            }
+            assert [project["name"] for project in by_computer[shared]["projects"]] == ["Later project"]
+            saved_ranges = _read(merged_db, "SELECT first_bucket, last_bucket FROM usage_imports WHERE computer_id = ?",
+                                 (shared,))
+            assert saved_ranges == [(int(at(10).timestamp()), int(at(10).timestamp()))]
+            series = await client.get(
+                "/api/usage/series", params={"span": 7, "group_by": "node", "origin": center_origin},
+            )
+            for computer in by_computer:
+                removed = await client.delete(f"/api/usage/imports/{computer}")
+                assert removed.status_code == 200, removed.text
+            listed = await client.get("/api/usage/imports")
+            assert listed.status_code == 200 and listed.json()["data"] == []
+    finally:
+        await engine_pool.get_engine(repo.db_url).dispose()
+
+    assert _bucket_rows_on_disk(merged_db) == (measured_usage, measured_prices)
+    assert series.status_code == 200, series.text
+    data = series.json()["data"]
+    (group,) = data["groups"]
+    assert group["key"] == f"node:{center_origin}"
+    assert sum(bucket["values"].get(group["key"], {}).get("requests", 0) for bucket in data["buckets"]) == 16
+
+
+@pytest.mark.parametrize(
+    ("edge_complete", "center_complete", "center_exported_at", "winner"),
+    [
+        pytest.param(True, True, at(10, 15), "Edge", id="older"),
+        pytest.param(True, True, at(10, 30), "Edge", id="tied"),
+        pytest.param(True, False, at(10, 45), "Edge", id="newer-incomplete"),
+        pytest.param(False, True, at(10, 15), "Center", id="older-complete"),
+        pytest.param(False, False, at(10, 45), "Center", id="both-incomplete"),
+    ],
+)
+def test_same_computer_keeps_only_the_selected_export(
+    snapshot_db, tmp_path, edge_complete, center_complete, center_exported_at, winner,
+):
+    edge, center = _fork(snapshot_db, tmp_path)
+    computer = "a" * 64
+    origin = f"import:{computer}"
+    _put(edge, _import_record(computer, "Edge", at(10, 30), 7, complete=edge_complete, edge="Edge project"),
+         *_bucket_rows("common", 4, origin, "fast"), *_bucket_rows("edge-only", 3, origin, minute=15))
+    _put(center, _import_record(computer, "Center", center_exported_at, 7, complete=center_complete,
+                                center="Center project"),
+         *_bucket_rows("common", 2, origin), *_bucket_rows("center-only", 5, origin, minute=30))
+
+    assert _run(edge, center, tmp_path / "out", "--center-node", CENTER_NODE) == 0
+    merged_db = tmp_path / "out" / "preview" / "merged.db"
+    if winner == "Edge":
+        usage = [("common", "fast", 4, origin), ("edge-only", "default", 3, origin)]
+        prices = [("common", "fast", 400, origin), ("edge-only", "default", 300, origin)]
+    else:
+        usage = [("center-only", "default", 5, origin), ("common", "default", 2, origin)]
+        prices = [("center-only", "default", 500, origin), ("common", "default", 200, origin)]
+    assert _bucket_rows_on_disk(merged_db) == (usage, prices)
+    ((name, complete, projects, requests),) = _read(
+        merged_db, "SELECT name, complete, projects, requests FROM usage_imports",
+    )
+    assert (name, bool(complete), requests) == (winner, edge_complete if winner == "Edge" else center_complete, 7)
+    assert [project["name"] for project in json.loads(projects).values()] == [f"{winner} project"]
+    if not complete:
+        listed = subprocess.run([sys.executable, "-m", "aiteam", "usage", "imports", "--db", str(merged_db)],
+                                capture_output=True, text=True, timeout=15, check=False)
+        assert listed.returncode == 0, listed.stderr
+        assert "没导完，重新导入同一个文件即可" in listed.stdout
+
+
+def test_merge_assigns_unique_names_so_the_cli_removes_only_the_selected_import(snapshot_db, tmp_path):
+    edge, center = _fork(snapshot_db, tmp_path)
+    edge_computer, reserved, center_computer = "d" * 64, "e" * 64, "a" * 64
+    for db, computer, name in ((edge, edge_computer, "Desk"), (edge, reserved, "Desk (2)"),
+                               (center, center_computer, "desk")):
+        _put(db, _import_record(computer, name, at(10, 30), 1), *_bucket_rows(computer, 1, f"import:{computer}"))
+
+    assert _run(edge, center, tmp_path / "out", "--center-node", CENTER_NODE) == 0
+    merged_db = tmp_path / "out" / "preview" / "merged.db"
+    assert dict(_read(merged_db, "SELECT computer_id, name FROM usage_imports")) == {
+        edge_computer: "Desk", reserved: "Desk (2)", center_computer: "desk (3)",
+    }
+    removed = subprocess.run([sys.executable, "-m", "aiteam", "usage", "imports", "--db", str(merged_db),
+                              "--remove", "dEsK (3)", "--json"], capture_output=True, text=True, timeout=15, check=True)
+    assert json.loads(removed.stdout)["computer_id"] == center_computer
+    for table in ("usage_time_buckets", "pricing_usage_buckets"):
+        assert _read(merged_db, f"SELECT source_id FROM {table} ORDER BY source_id") == [(edge_computer,), (reserved,)]
+
+
+def test_measured_claude_session_replaces_the_import_with_its_portable_identity(snapshot_db, tmp_path):
+    edge, center = _fork(snapshot_db, tmp_path)
+    computer = "a" * 64
+    imported = _bucket_rows("claude-code:shared-session", 2, f"import:{computer}", "fast",
+                            priced=False, harness="claude-code")
+    _put(edge, _import_record(computer, "Portable computer", at(10, 30), 2), *imported)
+    agent = AgentModel(id="measured-agent", session_id="shared-session", team_id="team-air", name="Agent",
+                       role="leader", status="busy", created_at=at(8), last_active_at=at(10), harness="claude-code")
+    _put(center, agent, *_bucket_rows("measured-agent", 5, "", priced=False, harness="claude-code"))
+
+    assert _run(edge, center, tmp_path / "out", "--center-node", CENTER_NODE) == 0
+    merged_db = tmp_path / "out" / "preview" / "merged.db"
+    assert _bucket_rows_on_disk(merged_db) == ([("measured-agent", "default", 5, CENTER_NODE)], [])
+    assert _read(merged_db, "SELECT requests, first_bucket, last_bucket FROM usage_imports") == [(0, None, None)]
+
+
+@pytest.mark.parametrize("has_agent", [False, True], ids=["stored-alias", "agent-wins"])
+def test_merge_matches_native_claude_usage_with_an_import_after_an_agent_collision(snapshot_db, tmp_path, has_agent):
+    edge, center = _fork(snapshot_db, tmp_path)
+    computer, source, origin = "a" * 64, "foreign-agent", "synced-node"
+    portable = "claude-code:shared-transcript"
+    _put(edge, _import_record(computer, "Imported computer", at(10, 30), 2),
+         *_bucket_rows(portable, 2, f"import:{computer}", "fast", priced=False, harness="claude-code"),
+         UsageSourceAliasModel(upload_node="another-node", source_id=source, portable_source="claude-code:another"))
+    fallback = "claude-code:outdated" if has_agent else portable
+    _put(center, UsageSourceAliasModel(upload_node=origin, source_id=source, portable_source=fallback),
+         *_bucket_rows(source, 5, origin, priced=False, harness="claude-code"))
+    if has_agent:
+        _put(center, AgentModel(id=source, session_id="shared-transcript", team_id="team-air", name="Agent",
+                                role="leader", status="busy", created_at=at(8), last_active_at=at(10),
+                                harness="claude-code", origin_node=origin))
+
+    assert _run(edge, center, tmp_path / "out", "--center-node", CENTER_NODE) == 0
+    merged_db = tmp_path / "out" / "preview" / "merged.db"
+    assert _bucket_rows_on_disk(merged_db) == ([(source, "default", 5, CENTER_NODE)], [])
+    assert _read(merged_db, "SELECT upload_node, source_id, portable_source FROM usage_source_aliases ORDER BY 1") == [
+        ("another-node", source, "claude-code:another"), (origin, source, fallback),
+    ]
 
 
 def test_deletions_stay_unless_the_other_side_changed_the_row(merged) -> None:

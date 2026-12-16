@@ -67,9 +67,19 @@ def test_the_window_is_this_code_s_contract_and_serves_releases_before_it():
     GET /api/wake/actionable (task 9120da71); its last users fail open, so 1 is still served.
     Generation 4 removed POST /api/account-usage/{account_key}/batches and the detail's
     ``include_pricing`` (task 5d463ec0): no hook, MCP tool or command used either, and a
-    page opened before the upgrade is answered as before."""
+    page opened before the upgrade is answered as before.
+    Generation 5 adds the usage transfer routes and longer origin filters (task 5d463ec0).
+    Its clients need the new routes, while earlier clients keep their existing ones."""
     assert CONTRACT_WINDOW == ContractWindow(current=API_CONTRACT, oldest_client=1)
-    assert API_CONTRACT == 4
+    assert API_CONTRACT == 5
+
+
+def test_usage_transfer_clients_need_a_newer_service_but_the_previous_clients_still_work():
+    before_transfer = ContractWindow(current=4, oldest_client=1)
+    assert refusal(str(before_transfer.current), None) is None
+    rejected = refusal(str(API_CONTRACT), None, before_transfer)
+    assert rejected is not None and rejected.reason == ContractMismatchReason.SERVICE_TOO_OLD
+    assert rejected.update == "service" and rejected.contract == before_transfer
 
 
 # ---------------------------------------------------------------- in the app

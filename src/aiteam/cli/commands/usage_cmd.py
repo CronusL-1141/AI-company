@@ -1,7 +1,7 @@
-"""``aiteam usage``: the time-bucketed usage ledger's backfill (preview by default).
+"""``aiteam usage``: backfill and portable snapshots of the time-bucketed usage ledger.
 
-The logic lives in :mod:`aiteam.services.usage_backfill`; this module parses options
-and prints. The service is imported inside the command so ``aiteam --help`` stays light.
+Register the transfer commands and print the backfill report. Services are
+imported inside the commands so ``aiteam --help`` stays light.
 """
 
 from __future__ import annotations
@@ -11,7 +11,12 @@ from pathlib import Path
 
 import typer
 
-app = typer.Typer(help="分时用量账本：从磁盘上还在的会话原件与 Codex 账本回填（默认只预览）", no_args_is_help=True)
+from aiteam.cli.commands import usage_transfer_cmd
+
+app = typer.Typer(help="分时用量账本的回填、导出和跨电脑合并", no_args_is_help=True)
+app.command("export")(usage_transfer_cmd.export_file)
+app.command("import")(usage_transfer_cmd.import_file)
+app.command("imports")(usage_transfer_cmd.imports)
 
 EXIT_OK = 0
 EXIT_REFUSED = 1

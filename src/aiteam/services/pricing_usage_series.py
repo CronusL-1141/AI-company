@@ -19,7 +19,7 @@ from aiteam.services.series_frame import Palette, SeriesFrame, model_key, read_f
 from aiteam.storage import pricing_usage_series as store
 from aiteam.storage.codex_usage_charges import pending_count
 from aiteam.storage.connection import get_session
-from aiteam.storage.partition import is_own
+from aiteam.storage.partition import is_imported, is_own
 from aiteam.storage.pricing_usage_series import StepAmount
 from aiteam.sync import context as sync_context
 from aiteam.types import (
@@ -37,8 +37,9 @@ _PICO_DIGITS = 12  # amounts are stored in 10^-12 dollars
 
 async def pricing_usage_series(db_url: str, query: SeriesQuery, *, now: datetime) -> PricingUsageSeries:
     """The last ``span`` local days or hours of usage in scope at API prices, split by ``group_by``."""
-    # What still waits is this machine's own; another's is not known here.
-    here = query.scope.origin is None or is_own(query.scope.origin)
+    # Only local work is waiting for this machine's pricer.
+    origin = query.scope.origin
+    here = origin is None or (not is_imported(origin) and is_own(origin))
     async with get_session(db_url) as session:
         frame = await read_frame(session, query, now=now)
         axis = frame.axis
@@ -65,17 +66,25 @@ async def pricing_usage_series(db_url: str, query: SeriesQuery, *, now: datetime
 async def _catalogs(
     session: AsyncSession, frame: SeriesFrame, query: SeriesQuery,
 ) -> tuple[str | None, list[PricingFirstCatalog]]:
-    """The catalog in use, and the first one where usage from before it has an amount: only for amounts settled here."""
-    settled = await store.first_settled_here(session, frame.axis, query.scope)
-    catalogs = None if settled is None else await store.catalogs_in_use(session)
-    if catalogs is None:
-        return None, []
-    (first, latest), clock = catalogs, frame.clock
-    since = int(first.since.timestamp())
-    if clock.day(settled) >= clock.day(since):
-        return latest.version, []
-    return latest.version, [PricingFirstCatalog(
-        origin=sync_context.node_id(), version=first.version, in_use_from=clock.moment(since))]
+    """Report the current local version and each computer's own historical price notice."""
+    settled = await store.first_settled_by_origin(session, frame.axis, query.scope)
+    local = min((at for key, at in settled.items() if not is_imported(key) and is_own(key)), default=None)
+    catalogs = None if local is None else await store.catalogs_in_use(session)
+    notices: list[PricingFirstCatalog] = []
+
+    def note(origin: str, earliest: int, version: str, start: datetime) -> None:
+        since = int(start.timestamp())
+        if frame.clock.day(earliest) < frame.clock.day(since):
+            notices.append(PricingFirstCatalog(
+                origin=origin, version=version, in_use_from=frame.clock.moment(since)))
+
+    if catalogs and local is not None:
+        first, _ = catalogs
+        note(sync_context.node_id(), local, first.version, first.since)
+    for origin, computer in frame.computers.items():
+        if origin in settled and (period := computer.first_catalog):
+            note(origin, settled[origin], period["version"], datetime.fromisoformat(period["in_use_from"]))
+    return catalogs[1].version if catalogs else None, notices
 
 
 def _bucket(start: str, rows: list[StepAmount], palette: Palette) -> PricingUsageSeriesBucket:

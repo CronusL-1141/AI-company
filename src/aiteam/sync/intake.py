@@ -16,6 +16,7 @@ Rows are rows of their origin's sessions, and only that node writes them:
   baseline: the first edge the center ever heard from); anything else is refused;
 * a row the center holds with another owner is skipped and stays as it is (written
   on two machines: the owner wins, aiteam.types.SyncSessionAck);
+* a measurement replaces any imported rows for the same session and quarter hour;
 * a unique value held by another row of the same owner moves to the incoming row
   (the edge re-created it under another id); one held by another owner skips it;
 * columns numbered per database get the center's next number, the edge's number
@@ -31,34 +32,61 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterable
 from contextlib import asynccontextmanager
 from typing import Any
 
 from sqlalchemy.engine import Connection
 
 from aiteam.clock import utc_now
+from aiteam.services.usage_coverage import LEADER_ROLE
 from aiteam.storage.connection import get_engine
-from aiteam.storage.partition import driver_sql, edge_origins
+from aiteam.storage.partition import claude_agent_source, driver_sql, edge_origins, is_imported
+from aiteam.storage.usage_displacement import (
+    USAGE_LEDGER_TABLES,
+    claude_aliases,
+    displace_imports,
+    displace_recognized_quarters,
+    portable_claude_source,
+    remember_claude_member_conflict,
+    retire_claude_alias,
+)
 from aiteam.sync import context as sync_context
 from aiteam.sync.changelog import suppressed
 from aiteam.sync.protocol import INTAKE_DUTY, timing
 from aiteam.sync.rows import Rows, quote
 from aiteam.sync.tables import KEPT_ON_DELETE, ORIGIN_COLUMN, SESSION_RENUMBERED, SESSION_TABLES
-from aiteam.types import SyncIntakeOutcome, SyncIntakeStatus, SyncSessionAck, SyncSessionBatch, SyncSessionKeys
+from aiteam.types import (
+    HarnessId,
+    SyncChange,
+    SyncIntakeOutcome,
+    SyncIntakeStatus,
+    SyncSessionAck,
+    SyncSessionBatch,
+    SyncSessionKeys,
+)
 
 logger = logging.getLogger(__name__)
 
 _APPLIED, _SKIPPED, _REFUSED = "applied", "skipped", "refused"
 
 
+def _claude_agent_identity(row: dict[str, Any] | None) -> str | None:
+    if row is None or row.get("harness") not in (None, HarnessId.CLAUDE_CODE.value):
+        return None
+    role = row.get("role")
+    return claude_agent_source(row.get("session_id"), role, row.get("cc_tool_use_id")) if role else None
+
+
 class _SessionRows(Rows):
     """The center's session rows, written for one origin."""
 
-    def __init__(self, conn: Connection, origin: str, owns_baseline: bool) -> None:
+    def __init__(self, conn: Connection, origin: str, owns_baseline: bool, changes: Iterable[SyncChange]) -> None:
         super().__init__(conn, SESSION_TABLES)
-        self.owners = set(_owners(origin, owns_baseline))
+        self.owners = _owners(origin, owns_baseline)
         self.origin = origin
+        self._claude_sources = self._batch_claude_sources(changes)
+        self._usage_aliases: dict[str, set[str]] = {}
 
     def take(self, table: str, pk: str, row: dict[str, Any] | None) -> str:
         """Apply one row of the batch (None: its deletion); the verdict for the counts."""
@@ -67,8 +95,15 @@ class _SessionRows(Rows):
         claimed = self._claim(row)
         if claimed is not None:
             return claimed
+        measurement = row is not None and table in USAGE_LEDGER_TABLES
+        if measurement and row is not None:
+            shape = self.shape(table)
+            if tuple(shape.key_values(pk)) != tuple(row.get(column) for column in shape.key):
+                return _REFUSED
         current = self.read(table, pk)
-        if current is not None and not self._owned(current):
+        if current is not None and not self._owned(current) and not (
+            measurement and is_imported(current[ORIGIN_COLUMN])
+        ):
             return _SKIPPED
         if row is None:
             if current is not None and table not in KEPT_ON_DELETE:
@@ -77,15 +112,59 @@ class _SessionRows(Rows):
         incoming = self._numbered_here(table, row, current)
         if not self._free_unique_values(table, pk, incoming):
             return _SKIPPED
+        if measurement:
+            self._displace_usage(incoming)
         self.upsert(table, incoming, [c for c in self.shape(table).columns if c in incoming])
+        if table == "agents" and incoming.get("id") == pk:
+            self._confirm_agent(pk, incoming, current)
         return _APPLIED
+
+    def _batch_claude_sources(self, changes: Iterable[SyncChange]) -> dict[str, str]:
+        """Read the incoming identities before any of their measurements are applied."""
+        sources = {}
+        for change in changes:
+            row = change.row
+            if change.table_name != "agents" or row is None or self._claim(row) is not None:
+                continue
+            if row.get("id") == change.pk and (source := _claude_agent_identity(row)):
+                sources[change.pk] = source
+        return sources
+
+    def _confirm_agent(self, pk: str, incoming: dict[str, Any], current: dict[str, Any] | None) -> None:
+        portable = _claude_agent_identity(incoming)
+        previous = _claude_agent_identity(current)
+        reassigned = portable is not None and portable != previous
+        became_codex = incoming.get("harness") == HarnessId.CODEX.value and (
+            current is None or current.get("harness") != HarnessId.CODEX.value
+        )
+        if not (reassigned or became_codex):
+            return
+        retired = retire_claude_alias(self.conn, origin=self.origin, source_id=pk, portable_source=portable)
+        self._usage_aliases.pop(pk, None)
+        # Data already measured under a former identity is not evidence for a reassignment.
+        if portable is not None and previous is None and not retired:
+            self._reconcile_usage(pk, portable)
+
+    def _displace_usage(self, row: dict[str, Any]) -> None:
+        source = row["source_id"]
+        sources = {source}
+        # A pricing row has no harness. Its source can still name a Claude Code agent.
+        if row.get("harness") != HarnessId.CODEX.value:
+            if source not in self._usage_aliases:
+                portable = portable_claude_source(
+                    self.conn, source, origins=self.owners, batch_source=self._claude_sources.get(source),
+                    sync_origin=self.origin,
+                )
+                self._usage_aliases[source] = claude_aliases(self.conn, source, portable)
+            sources = self._usage_aliases[source]
+        displace_imports(self.conn, ((alias, row["bucket_epoch"]) for alias in sources))
 
     def _claim(self, row: dict[str, Any] | None) -> str | None:
         """The verdict on the origin the row claims, when it is not to be taken."""
         if row is None:
             return None
         claimed = row.get(ORIGIN_COLUMN) or ""
-        if claimed not in (self.origin, ""):
+        if claimed not in (self.origin, "") or is_imported(claimed):
             return _REFUSED
         return None if claimed in self.owners else _SKIPPED
 
@@ -115,10 +194,24 @@ class _SessionRows(Rows):
             holders = self.conn.exec_driver_sql(
                 f"SELECT {quote(ORIGIN_COLUMN)} FROM {quote(table)} WHERE {where}", params).all()
             if any((origin or "") not in self.owners for (origin,) in holders):
+                if table == "agents" and unique == ["cc_tool_use_id"]:
+                    self._remember_skipped_member(pk, row)
                 return False
             if holders:
                 self.conn.exec_driver_sql(f"DELETE FROM {quote(table)} WHERE {where}", params)
         return True
+
+    def _remember_skipped_member(self, pk: str, row: dict[str, Any]) -> None:
+        portable = self._claude_sources.get(pk)
+        if portable and row["role"] != LEADER_ROLE:
+            recorded = remember_claude_member_conflict(self.conn, origin=self.origin, source_id=pk,
+                                                      cc_agent_id=row["cc_tool_use_id"], portable_source=portable)
+            self._usage_aliases.pop(pk, None)
+            if recorded:
+                self._reconcile_usage(pk, portable)
+
+    def _reconcile_usage(self, source_id: str, portable: str) -> None:
+        displace_recognized_quarters(self.conn, source_id=source_id, portable_source=portable, origins=self.owners)
 
     def _next_number(self, table: str, column: str) -> int:
         return int(self.conn.exec_driver_sql(
@@ -164,7 +257,7 @@ def take_in(conn: Connection, batch: SyncSessionBatch) -> SyncSessionAck:
         return SyncSessionAck(cursor=cursor, outcome=SyncIntakeOutcome.GAP)
     if batch.snapshot < snapshot:
         return SyncSessionAck(cursor=cursor, outcome=SyncIntakeOutcome.STALE)
-    rows = _SessionRows(conn, batch.origin_node, bool(owns_baseline))
+    rows = _SessionRows(conn, batch.origin_node, bool(owns_baseline), batch.changes)
     counts = {_APPLIED: 0, _SKIPPED: 0, _REFUSED: 0}
     for change in batch.changes:
         verdict = rows.take(change.table_name, change.pk, change.row)
