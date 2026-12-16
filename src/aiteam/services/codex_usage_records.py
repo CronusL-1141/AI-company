@@ -14,7 +14,7 @@ from datetime import datetime, timedelta
 
 from aiteam.clock import from_timestamp
 from aiteam.services.codex_initial_settings import initial_settings_match, row_time
-from aiteam.services.codex_usage_export import _unique_object, parse_usage_time
+from aiteam.services.codex_local_usage import parse_usage_time, unique_object
 from aiteam.types import (
     CodexUsageContext,
     CodexUsagePendingResponse,
@@ -73,7 +73,7 @@ def decode_line(raw: bytes, context: CodexUsageContext) -> tuple[CodexUsageConte
     if pending_turn_at is not None:
         context = context.model_copy(update={"initial_settings_turn_at": None})
     try:
-        row = json.loads(raw, object_pairs_hook=_unique_object)
+        row = json.loads(raw, object_pairs_hook=unique_object)
     except (ValueError, RecursionError):
         return CodexUsageContext(), _diagnostic("invalid_json")
     if not isinstance(row, dict):

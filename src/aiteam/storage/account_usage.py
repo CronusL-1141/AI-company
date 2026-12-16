@@ -1,4 +1,4 @@
-"""Explicit-database storage for immutable account quota and request evidence."""
+"""Explicit-database storage for immutable account quota evidence."""
 
 from __future__ import annotations
 
@@ -12,7 +12,6 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from aiteam.clock import utc_now
-from aiteam.services.account_usage import validate_batch_window
 from aiteam.services.plan_pricing import (
     CountingStart,
     counting_start,
@@ -27,14 +26,9 @@ from aiteam.storage.codex_usage_charges import CodexUsageChargeRepository
 from aiteam.storage.connection import get_session
 from aiteam.storage.engine_pool import engine_pool
 from aiteam.storage.models import (
-    AccountPlanCycleRequestModel,
     AccountPlanPriceAnchorModel,
-    AccountPlanPriceSnapshotModel,
     AccountPlanSnapshotModel,
-    AccountPlanSummaryModel,
     AccountUsageAccountModel,
-    AccountUsageBatchModel,
-    AccountUsageRequestModel,
     AccountUsageSnapshotModel,
     Base,
 )
@@ -47,7 +41,6 @@ from aiteam.types import (
     PricingPlanAnchorReset,
     PricingPlanCapacityEstimate,
     PricingQuotaSnapshot,
-    PricingUsageBatch,
 )
 
 if TYPE_CHECKING:
@@ -60,8 +53,7 @@ class AccountUsageRepository:
     """Store account evidence in the explicitly selected SQLite database.
 
     SQLite's write reservation precedes all validation reads. Independent
-    repository instances and processes therefore share the same arbitration,
-    including atomic request ownership across differently named batches.
+    repository instances and processes therefore share the same arbitration.
     """
 
     def __init__(self, db_url: str) -> None:
@@ -81,13 +73,8 @@ class AccountUsageRepository:
         tables = [
             AccountUsageAccountModel.__table__,
             AccountUsageSnapshotModel.__table__,
-            AccountUsageBatchModel.__table__,
-            AccountUsageRequestModel.__table__,
             AccountPlanSnapshotModel.__table__,
-            AccountPlanPriceSnapshotModel.__table__,
             AccountPlanPriceAnchorModel.__table__,
-            AccountPlanSummaryModel.__table__,
-            AccountPlanCycleRequestModel.__table__,
         ]
         async with engine_pool.get_engine(self._db_url).begin() as connection:
             await connection.execute(text("BEGIN IMMEDIATE"))
@@ -467,11 +454,6 @@ class AccountUsageRepository:
             )).all()
             return [PlanUsageSnapshot.model_validate(row.payload) for row in rows]
 
-    async def get_snapshot(self, snapshot_id: str) -> PricingQuotaSnapshot | None:
-        async with get_session(self._db_url) as session:
-            row = await session.get(AccountUsageSnapshotModel, snapshot_id)
-            return None if row is None else PricingQuotaSnapshot.model_validate(row.payload)
-
     async def list_snapshots(self, account_key: str) -> list[PricingQuotaSnapshot]:
         async with get_session(self._db_url) as session:
             rows = (await session.scalars(
@@ -483,69 +465,6 @@ class AccountUsageRepository:
                 ),
             )).all()
             return [PricingQuotaSnapshot.model_validate(row.payload) for row in rows]
-
-    async def add_batch(self, batch: PricingUsageBatch) -> PricingUsageBatch:
-        """Validate a snapshot interval and claim every request in one commit."""
-        batch = PricingUsageBatch.model_validate(batch.model_dump(mode="python"))
-        async with self._write_session() as session:
-            row = await session.get(AccountUsageBatchModel, batch.batch_id)
-            if row is not None:
-                stored = PricingUsageBatch.model_validate(row.payload)
-                if stored != batch:
-                    raise ValueError("batch_id already exists with different content")
-                return stored
-            start = await session.get(AccountUsageSnapshotModel, batch.start_snapshot_id)
-            end = await session.get(AccountUsageSnapshotModel, batch.end_snapshot_id)
-            if start is None or end is None:
-                raise ValueError("both batch snapshots must exist")
-            validate_batch_window(
-                batch,
-                PricingQuotaSnapshot.model_validate(start.payload),
-                PricingQuotaSnapshot.model_validate(end.payload),
-            )
-            request_ids = [entry.request.request_id for entry in batch.entries]
-            if len(request_ids) != len(set(request_ids)):
-                raise ValueError("request_id must be unique within the batch")
-            if request_ids:
-                existing = await session.scalar(
-                    select(AccountUsageRequestModel.request_id)
-                    .where(
-                        AccountUsageRequestModel.request_id.in_(request_ids),
-                    )
-                    .limit(1),
-                )
-                if existing is not None:
-                    raise ValueError("a request_id already belongs to another account batch")
-            session.add(AccountUsageBatchModel(
-                batch_id=batch.batch_id,
-                account_key=batch.account_key,
-                created_at=utc_now(),
-                payload=batch.model_dump(mode="json"),
-            ))
-            session.add_all([
-                AccountUsageRequestModel(
-                    account_key=batch.account_key,
-                    request_id=request_id,
-                    batch_id=batch.batch_id,
-                )
-                for request_id in request_ids
-            ])
-            await session.flush()
-            return batch
-
-    async def get_batch(self, batch_id: str) -> PricingUsageBatch | None:
-        async with get_session(self._db_url) as session:
-            row = await session.get(AccountUsageBatchModel, batch_id)
-            return None if row is None else PricingUsageBatch.model_validate(row.payload)
-
-    async def list_batches(self, account_key: str) -> list[PricingUsageBatch]:
-        async with get_session(self._db_url) as session:
-            rows = (await session.scalars(
-                select(AccountUsageBatchModel)
-                .where(AccountUsageBatchModel.account_key == account_key)
-                .order_by(AccountUsageBatchModel.created_at, AccountUsageBatchModel.batch_id),
-            )).all()
-            return [PricingUsageBatch.model_validate(row.payload) for row in rows]
 
 
 async def _latest_observations(session: AsyncSession, account_key: str) -> list[PlanUsageSnapshot]:

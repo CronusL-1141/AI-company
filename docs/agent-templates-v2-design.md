@@ -1143,7 +1143,7 @@ A 的代价是多一步显式的重新合成，以及入库的生成文件。这
 | `scripts/check_codex_isolation.py`、`scripts/check_owner_title.py` | 整个文件 | judge | I20、I27 扫本仓库的源码文件，跳过链接（0daeae48） |
 | `src/aiteam/data_dir_migration.py`、`src/aiteam/diagnostics.py`、`src/aiteam/cli/commands/paths_cmd.py` | 整个文件 | judge | 数据目录的迁移、诊断日志与数据库查找，有自己的链接规则，不是受管目录（5160c89c） |
 | `src/aiteam/assets/process.py`、`src/aiteam/assets/walk.py` | 整个文件 | judge | 资产备份遍历配置目录时只读、遇链接按自己的规则跳过并记账，不写不删副本（b9c2de0f） |
-| `src/aiteam/api/workflow_ingest.py`、`src/aiteam/services/codex_activity.py`、`src/aiteam/services/codex_rollout_usage.py`、`src/aiteam/services/codex_usage_export.py`、`src/aiteam/services/codex_usage_sources.py`、`src/aiteam/services/local_plan_capture.py` | 整个文件 | judge | 读会话记录、Codex 会话与计划文件做观测和用量统计，遍历时跳过链接，不判定受管副本（0daeae48 划界） |
+| `src/aiteam/api/workflow_ingest.py`、`src/aiteam/services/codex_activity.py`、`src/aiteam/services/codex_rollout_usage.py`、`src/aiteam/services/codex_usage_sources.py`、`src/aiteam/services/local_plan_capture.py` | 整个文件 | judge | 读会话记录、Codex 会话与计划文件做观测和用量统计，遍历时跳过链接，不判定受管副本（0daeae48 划界） |
 
 <!-- I37 生成段结束 -->
 

@@ -1,4 +1,4 @@
-"""Account evidence must survive sessions and concurrent duplicate imports."""
+"""Account evidence must survive sessions and concurrent duplicate captures."""
 
 from __future__ import annotations
 
@@ -11,14 +11,8 @@ import pytest
 
 from aiteam.storage.account_usage import AccountUsageRepository
 from aiteam.storage.engine_pool import engine_pool
-from aiteam.types import (
-    PlanUsageSnapshot,
-    PricingAccount,
-    PricingQuotaSnapshot,
-    PricingRequestLine,
-    PricingUsageBatch,
-    PricingUsageEntry,
-)
+from aiteam.types import PlanUsageSnapshot, PricingAccount, PricingQuotaSnapshot
+from tests.unit.storage._quota_snapshots import saved_snapshot
 
 ACCOUNT_KEY = "a" * 64
 OTHER_KEY = "b" * 64
@@ -44,26 +38,6 @@ def snapshot(snapshot_id="start", **updates) -> PricingQuotaSnapshot:
     })
 
 
-def entry(request_id="request-1", occurred_at=END) -> PricingUsageEntry:
-    return PricingUsageEntry(
-        occurred_at=occurred_at,
-        request=PricingRequestLine(
-            request_id=request_id, model="gpt-5.6-sol", service_tier="standard",
-            input_tokens=1200, output_tokens=40, cached_input_tokens=200,
-        ),
-    )
-
-
-def batch(batch_id="batch-1", **updates) -> PricingUsageBatch:
-    return PricingUsageBatch.model_validate({
-        "batch_id": batch_id, "account_key": ACCOUNT_KEY,
-        "start_snapshot_id": "start", "end_snapshot_id": "end",
-        "coverage": "local_only", "coverage_statement": "This workstation only.",
-        "coverage_confirmed_at": None, "entries": [entry()],
-        **updates,
-    })
-
-
 @pytest.fixture
 async def repositories(tmp_path):
     db_path = tmp_path / "account-usage.db"
@@ -75,10 +49,8 @@ async def repositories(tmp_path):
     await engine_pool.get_engine(db_url).dispose()
 
 
-async def seed(repository, *, end_updates=None):
-    await repository.save_capture(account(), [
-        snapshot(), snapshot("end", observed_at=END, used_percent="15", **(end_updates or {})),
-    ])
+async def seed(repository):
+    await repository.save_capture(account(), [snapshot(), snapshot("end", observed_at=END, used_percent="15")])
 
 
 def rows(db_path, table):
@@ -94,9 +66,7 @@ async def test_initialization_creates_only_own_tables(repositories):
             "SELECT name FROM sqlite_master WHERE type='table'",
         )}
     assert table_names == {
-        "account_usage_accounts", "account_usage_snapshots", "account_usage_batches",
-        "account_usage_request_dedupe", "account_plan_snapshots", "account_plan_price_snapshots",
-        "account_plan_price_anchors", "account_plan_summaries", "account_plan_cycle_requests",
+        "account_usage_accounts", "account_usage_snapshots", "account_plan_snapshots", "account_plan_price_anchors",
     }
 
 
@@ -107,22 +77,14 @@ def test_database_selection_is_explicit(db_url):
 
 
 async def test_cross_session_readback_and_alias_update_preserve_evidence(repositories):
-    first, second, db_path = repositories
+    first, second, _ = repositories
     await seed(first)
-    original_batch = batch(
-        coverage="account_complete", coverage_statement="All clients are included.",
-        coverage_confirmed_at=END + timedelta(minutes=5),
-    )
-    await first.add_batch(original_batch)
     await second.upsert_account(account(label="Renamed account", created_at=END))
 
     assert await first.get_account(ACCOUNT_KEY) == account(label="Renamed account")
-    assert await second.get_snapshot("start") == snapshot()
-    assert await second.get_batch("batch-1") == original_batch
+    assert await saved_snapshot(second, "start") == snapshot()
     assert await first.list_accounts() == [account(label="Renamed account")]
     assert [value.snapshot_id for value in await second.list_snapshots(ACCOUNT_KEY)] == ["start", "end"]
-    assert await second.list_batches(ACCOUNT_KEY) == [original_batch]
-    assert len(rows(db_path, "account_usage_request_dedupe")) == 1
 
 
 async def test_account_keys_are_validated_before_storage_even_after_model_copy(repositories):
@@ -137,10 +99,8 @@ async def test_account_keys_are_validated_before_storage_even_after_model_copy(r
 async def test_missing_reads_are_empty_and_do_not_create_accounts(repositories):
     first, _, db_path = repositories
     assert await first.get_account(ACCOUNT_KEY) is None
-    assert await first.get_snapshot("missing") is None
-    assert await first.get_batch("missing") is None
+    assert await saved_snapshot(first, "missing") is None
     assert await first.list_snapshots(ACCOUNT_KEY) == []
-    assert await first.list_batches(ACCOUNT_KEY) == []
     assert rows(db_path, "account_usage_accounts") == []
 
 
@@ -148,7 +108,7 @@ async def test_snapshot_without_account_is_rejected(repositories):
     first, second, _ = repositories
     with pytest.raises(ValueError, match="account does not exist"):
         await first.add_snapshot(snapshot())
-    assert await second.get_snapshot("start") is None
+    assert await saved_snapshot(second, "start") is None
 
 
 async def test_snapshot_idempotence_and_conflict_are_persistent(repositories):
@@ -159,7 +119,7 @@ async def test_snapshot_idempotence_and_conflict_are_persistent(repositories):
     assert await second.add_snapshot(original) == original
     with pytest.raises(ValueError, match="different content"):
         await second.add_snapshot(snapshot(used_percent="10.126"))
-    assert await first.get_snapshot("start") == original
+    assert await saved_snapshot(first, "start") == original
     assert len(rows(db_path, "account_usage_snapshots")) == 1
 
 
@@ -171,7 +131,7 @@ async def test_snapshot_index_and_identity_handle_equivalent_timezones(repositor
     assert await second.add_snapshot(snapshot()) == local
     raw = rows(db_path, "account_usage_snapshots")[0]
     assert raw[2] == "2026-09-13 08:00:00.000000"
-    assert (await second.get_snapshot("start")).observed_at == START
+    assert (await saved_snapshot(second, "start")).observed_at == START
 
 
 async def test_capture_conflict_rolls_back_account_alias_and_all_new_snapshots(repositories):
@@ -182,8 +142,8 @@ async def test_capture_conflict_rolls_back_account_alias_and_all_new_snapshots(r
             snapshot("fresh"), snapshot(used_percent="99"),
         ])
     assert await first.get_account(ACCOUNT_KEY) == account()
-    assert await first.get_snapshot("fresh") is None
-    assert await first.get_snapshot("start") == snapshot()
+    assert await saved_snapshot(first, "fresh") is None
+    assert await saved_snapshot(first, "start") == snapshot()
 
 
 async def test_capture_rejects_cross_account_before_creating_alias(repositories):
@@ -191,53 +151,6 @@ async def test_capture_rejects_cross_account_before_creating_alias(repositories)
     with pytest.raises(ValueError, match="captured account"):
         await first.save_capture(account(), [snapshot(account_key=OTHER_KEY)])
     assert await second.list_accounts() == []
-
-
-async def test_batch_replay_is_idempotent_but_confirmation_is_immutable(repositories):
-    first, second, db_path = repositories
-    await seed(first)
-    original = batch()
-    await first.add_batch(original)
-    assert await second.add_batch(original) == original
-    with pytest.raises(ValueError, match="different content"):
-        await second.add_batch(batch(
-            coverage="account_complete", coverage_statement="All clients included.",
-            coverage_confirmed_at=END,
-        ))
-    assert await first.get_batch("batch-1") == original
-    assert len(rows(db_path, "account_usage_batches")) == 1
-    assert len(rows(db_path, "account_usage_request_dedupe")) == 1
-
-
-async def test_duplicate_request_in_another_batch_rolls_back_every_claim(repositories):
-    first, second, db_path = repositories
-    await seed(first)
-    await first.add_batch(batch())
-    with pytest.raises(ValueError, match="another account batch"):
-        await second.add_batch(batch("rejected", entries=[entry("fresh"), entry()]))
-    assert await first.get_batch("rejected") is None
-    assert len(rows(db_path, "account_usage_request_dedupe")) == 1
-    await second.add_batch(batch("accepted", entries=[entry("fresh")]))
-    assert len(rows(db_path, "account_usage_request_dedupe")) == 2
-
-
-async def test_same_request_id_cannot_belong_to_different_accounts(repositories):
-    first, second, db_path = repositories
-    await seed(first)
-    await first.add_batch(batch())
-    await second.save_capture(account(account_key=OTHER_KEY), [
-        snapshot("other-start", account_key=OTHER_KEY),
-        snapshot("other-end", account_key=OTHER_KEY, observed_at=END),
-    ])
-    other = batch(
-        "other-batch", account_key=OTHER_KEY,
-        start_snapshot_id="other-start", end_snapshot_id="other-end",
-    )
-    with pytest.raises(ValueError, match="another account batch"):
-        await second.add_batch(other)
-    assert [value.batch_id for value in await first.list_batches(ACCOUNT_KEY)] == ["batch-1"]
-    assert await first.list_batches(OTHER_KEY) == []
-    assert len(rows(db_path, "account_usage_request_dedupe")) == 1
 
 
 async def test_capture_requires_observations_without_creating_an_account(repositories):
@@ -265,39 +178,7 @@ async def test_concurrent_capture_cannot_overwrite_account_rename(repositories):
         second.upsert_account(account(label="User renamed")),
     )
     assert await first.get_account(ACCOUNT_KEY) == account(label="User renamed")
-    assert await second.get_snapshot("start") == snapshot()
-
-
-@pytest.mark.parametrize("end_updates, batch_updates, reason", [
-    ({"limit_id": "other"}, {}, "quota bucket"),
-    ({"window_duration_ms": 18000000}, {}, "weekly window"),
-    ({"resets_at": RESET + timedelta(days=7)}, {}, "quota reset"),
-    ({"observed_at": START}, {}, "strictly increasing"),
-    ({"observed_at": RESET}, {}, "inside the same reset window"),
-    ({}, {"entries": [entry(occurred_at=START)]}, "request timestamps"),
-    ({}, {"entries": [entry(occurred_at=END + timedelta(microseconds=1))]}, "request timestamps"),
-    ({}, {"account_key": OTHER_KEY}, "same account"),
-])
-async def test_batch_window_validation_runs_inside_storage(
-    repositories, end_updates, batch_updates, reason,
-):
-    first, second, db_path = repositories
-    await first.save_capture(account(), [
-        snapshot(), snapshot("end", **{"observed_at": END, **end_updates}),
-    ])
-    with pytest.raises(ValueError, match=reason):
-        await second.add_batch(batch(**batch_updates))
-    assert await first.list_batches(ACCOUNT_KEY) == []
-    assert rows(db_path, "account_usage_request_dedupe") == []
-
-
-async def test_batch_missing_snapshots_cannot_leave_request_claims(repositories):
-    first, second, db_path = repositories
-    await first.upsert_account(account())
-    with pytest.raises(ValueError, match="both batch snapshots"):
-        await first.add_batch(batch())
-    assert await second.get_batch("batch-1") is None
-    assert rows(db_path, "account_usage_request_dedupe") == []
+    assert await saved_snapshot(second, "start") == snapshot()
 
 
 async def test_concurrent_snapshot_replays_are_all_idempotent(repositories):
@@ -321,36 +202,8 @@ async def test_concurrent_conflicting_snapshots_have_one_winner(repositories):
     )
     assert sum(isinstance(result, ValueError) for result in results) == 1
     assert sum(isinstance(result, PricingQuotaSnapshot) for result in results) == 1
-    assert (await first.get_snapshot("start")).used_percent in {Decimal(20), Decimal(30)}
+    assert (await saved_snapshot(first, "start")).used_percent in {Decimal(20), Decimal(30)}
     assert len(rows(db_path, "account_usage_snapshots")) == 1
-
-
-async def test_concurrent_batch_replays_are_all_idempotent(repositories):
-    first, second, db_path = repositories
-    await seed(first)
-    original = batch()
-    results = await asyncio.gather(*[
-        repository.add_batch(original) for repository in [first, second] * 4
-    ])
-    assert results == [original] * 8
-    assert len(rows(db_path, "account_usage_batches")) == 1
-    assert len(rows(db_path, "account_usage_request_dedupe")) == 1
-
-
-async def test_concurrent_batches_cannot_claim_the_same_request(repositories):
-    first, second, db_path = repositories
-    await seed(first)
-    results = await asyncio.gather(
-        first.add_batch(batch("contender-a")), second.add_batch(batch("contender-b")),
-        return_exceptions=True,
-    )
-    assert sum(isinstance(result, ValueError) for result in results) == 1
-    assert sum(isinstance(result, PricingUsageBatch) for result in results) == 1
-    saved = await second.list_batches(ACCOUNT_KEY)
-    assert len(saved) == 1
-    claims = rows(db_path, "account_usage_request_dedupe")
-    assert len(claims) == 1
-    assert claims[0][2] == saved[0].batch_id
 
 
 async def test_distinct_database_urls_do_not_share_account_state(repositories, tmp_path):
@@ -390,19 +243,15 @@ def plan_snapshot(quota=None, **updates):
 
 
 async def test_plan_capture_persists_across_sessions_without_changing_existing_ledger(repositories):
-    first, second, db_path = repositories
+    first, second, _ = repositories
     await seed(first)
-    await first.add_batch(batch())
-    original_quota = await second.get_snapshot("start")
-    original_batch = await second.get_batch("batch-1")
+    original_quota = await saved_snapshot(second, "start")
     plan = plan_snapshot()
     result = await first.save_capture(account(), [snapshot()], plan_snapshots=[plan])
     assert result == (account(), [snapshot()])
     assert await second.list_plan_snapshots(ACCOUNT_KEY) == [plan]
     assert await second.list_plan_snapshots(OTHER_KEY) == []
-    assert await second.get_snapshot("start") == original_quota
-    assert await second.get_batch("batch-1") == original_batch
-    assert len(rows(db_path, "account_usage_request_dedupe")) == 1
+    assert await saved_snapshot(second, "start") == original_quota
 
 
 async def test_plan_snapshot_replays_are_immutable_and_concurrent(repositories):
@@ -461,7 +310,7 @@ async def test_plan_conflict_rolls_back_new_quota_in_same_capture(repositories):
             account(), [fresh, snapshot()],
             plan_snapshots=[plan_snapshot(fresh), plan_snapshot(activity_tokens=2)],
         )
-    assert await first.get_snapshot("fresh") is None
+    assert await saved_snapshot(first, "fresh") is None
     assert await first.list_plan_snapshots(ACCOUNT_KEY) == [original]
 
 
@@ -478,5 +327,5 @@ async def test_plan_capture_cannot_attach_an_unrelated_existing_quota(repositori
     await first.save_capture(account(), [snapshot()])
     with pytest.raises(ValueError, match="in the capture"):
         await first.save_capture(account(), [snapshot("new")], plan_snapshots=[plan_snapshot()])
-    assert await second.get_snapshot("new") is None
+    assert await saved_snapshot(second, "new") is None
     assert await second.list_plan_snapshots(ACCOUNT_KEY) == []

@@ -153,7 +153,7 @@ def table_server(monkeypatch):
 def test_a_missing_price_on_the_page_refreshes_the_catalog_and_the_recorder_prices_it_then(serve, table_server):
     with serve() as (connected, state):
         use_a_model_the_catalog_lacks(connected, state)
-        first = connected.get(PAGE, params={"include_pricing": "false"})
+        first = connected.get(PAGE)
         assert first.status_code == 200, first.text
         (before,) = first.json()["data"]["pricing_plan_estimates"]
         assert before["unpriced_models"] == ["gpt-6-luna"] and before["estimated_total_usd"] is None
@@ -167,7 +167,7 @@ def test_a_missing_price_on_the_page_refreshes_the_catalog_and_the_recorder_pric
         assert status["last_attempt"]["outcome"] == "updated" and status["last_attempt"]["error"] is None
         assert status["last_success_at"] and (state.data / "pricing" / "openai_pricing.json").is_file()
         connected.portal.call(state.recorder.run_once)  # its next round, within seconds in the API
-        after_page = connected.get(PAGE, params={"include_pricing": "false"}).json()["data"]
+        after_page = connected.get(PAGE).json()["data"]
         (after,) = after_page["pricing_plan_estimates"]
         catalog = after_page["price_catalog"]
         assert (catalog["origin"], catalog["verification"]) == ("local", "fetched")
@@ -197,7 +197,7 @@ def test_a_manual_capture_reads_the_quota_and_asks_for_no_refresh(serve, monkeyp
         assert captured.status_code == 200, captured.text
         (estimate,) = captured.json()["data"]["pricing_plan_estimates"]
         assert estimate["unpriced_models"] == ["gpt-6-luna"] and asked == []
-        assert connected.get(PAGE, params={"include_pricing": "false"}).status_code == 200
+        assert connected.get(PAGE).status_code == 200
         assert asked == [["gpt-6-luna"]]
 
 
@@ -219,7 +219,7 @@ def test_a_hanging_refresh_does_not_hold_up_the_read_that_started_it(serve, monk
     with serve() as (connected, state):
         use_a_model_the_catalog_lacks(connected, state)
         started = time.monotonic()
-        response = connected.get(PAGE, params={"include_pricing": "false"})
+        response = connected.get(PAGE)
         answered_while_hanging = not returned.is_set()
         elapsed = time.monotonic() - started
         release.set()
@@ -247,7 +247,7 @@ def test_the_switch_persists_and_stops_the_refresh(serve, monkeypatch):
         assert switched.status_code == 200 and switched.json()["data"]["enabled"] is False
         assert pricing_refresh.read_state().enabled is False  # stored, not only answered
         use_a_model_the_catalog_lacks(connected, state)
-        assert connected.get(PAGE, params={"include_pricing": "false"}).status_code == 200
+        assert connected.get(PAGE).status_code == 200
         finish_refresh(connected)
         assert starts == [] and connected.get(STATUS).json()["data"]["last_attempt"] is None
 
@@ -321,7 +321,7 @@ def gone(pid, within=5.0):
 
 def start_a_slow_refresh(connected, state, sleeper):
     use_a_model_the_catalog_lacks(connected, state)
-    assert connected.get(PAGE, params={"include_pricing": "false"}).status_code == 200
+    assert connected.get(PAGE).status_code == 200
     assert sleeper.event.wait(timeout=30), "the refresh child did not start"
     (pid,) = sleeper.pids
     return pid

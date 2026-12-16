@@ -84,7 +84,7 @@
 
 ## 4 接口
 
-- `GET /api/account-usage/{account_key}` 返回摘要：`snapshot_count`、`latest_snapshots`（最近一次采样的各额度窗口）、批次估算 `estimates`、`pricing_plan_estimates`、现在在用的价格表 `price_catalog`。估算的 `price_catalogs` 列出窗口里的请求各按哪份价格表计价、每份几次、从何时起在用。旧的 Token 口径 `plan_estimates` 已去掉。
+- `GET /api/account-usage/{account_key}` 返回摘要：`snapshot_count`、`latest_snapshots`（最近一次采样的各额度窗口）、`pricing_plan_estimates`、现在在用的价格表 `price_catalog`（读不出时为 null，其余照常返回）。估算的 `price_catalogs` 列出窗口里的请求各按哪份价格表计价、每份几次、从何时起在用。旧的 Token 口径 `plan_estimates` 与批次估算 `estimates`、`estimates_error` 已去掉，参数 `include_pricing` 随之取消，旧页面带上它也照常应答。
 - `GET /api/account-usage/{account_key}/snapshots?limit=&before=`：额度观测分页，最新在前；`limit` 为 1 到 500，默认 100；把返回的 `next_cursor`（形如 `<observed_at ISO>|<snapshot_id>`）原样传回 `before` 取下一页；游标无效返回 422；另带 `total`。
 - 监控状态的 `last_skipped_at` 是上次空闲跳过的时间。
 - Dashboard：账号列表轮询 60 秒；只有「有前值、`last_finished_at` 变了、状态不是 error 或 paused」时才刷新估算；估算处于「数据不完整」时每 10 秒重读一次，读全、计完价后自动停。
@@ -112,7 +112,7 @@
 - 升级时在用的价格表成为第一份记录，当前窗口里升级前的请求都按它计价。
 - 当前周期没读完、没计完价之前，页面显示「数据不完整」和剩余量，之后显示金额，本周期从窗口开始算起，不必等下一个周期。
 - 用户选过的统计起点继续有效，直到它所在的窗口结束。
-- `account_plan_price_snapshots`、`account_plan_summaries`、`account_plan_cycle_requests` 不再写入也不再读取，留作历史。旧身份的游标留在表里，不再使用。
+- `account_plan_price_snapshots`、`account_plan_summaries`、`account_plan_cycle_requests`，以及手工导入批次的 `account_usage_batches`、`account_usage_request_dedupe`，不再写入也不再读取，留作历史。旧身份的游标留在表里，不再使用。
 
 ## 6 验证
 
@@ -220,3 +220,4 @@
 - **换来源就从零开新基线、接入账号时不归入历史用量**：原因是当时没有归属证据，只能假定「当前登录的账号产生了接入之后的用量」。额度窗口的重置时间就是证据，所以不再需要绑定与基线。
 - **采样时逐请求存报价、读时补算缺价、增量摘要与重建子进程**（551aee38 第 2 节、79ba5f70）：报价挂在采样上，所以同一次请求会在多份样本里各有一份，需要摘要去重、重建与补算来拼出一个周期的合计。现在金额挂在请求上：一次请求一行、算一次，汇总就是求和，缺价的补算也落在这一行里。「采样当时的报价」这层含义由「请求发生时的价格」取代。
 - **用量口径的可用 Token 估算**：页面早已不显示，随之去掉。
+- **手工导出、导入请求批次**（`aiteam account-usage export` 与 `POST /api/account-usage/{account_key}/batches`）：它回答「某两次采样之间值多少钱」，要人选两次采样、指定档位并声明覆盖范围，一批最多 1000 次请求，页面也从未接上入口。现在每次请求入库时自动归到额度窗口并计价，同一件事不再需要手工做，命令与端点一并删除（任务 5d463ec0）。旧表和已有的行保留。

@@ -16,17 +16,6 @@ const start = { snapshot_id: 'start', account_key: KEY, limit_id: 'weekly', used
   window_duration_ms: 604800000, resets_at: '2026-09-20T00:00:00Z',
   observed_at: '2026-09-14T10:00:00Z', source: 'codex_app_server' };
 const end = { ...start, snapshot_id: 'end', used_percent: '12', observed_at: '2026-09-14T11:00:00Z' };
-const entry = { occurred_at: '2026-09-14T10:30:00Z', request: { request_id: 'req-one', model: 'model-one',
-  service_tier: 'standard', input_tokens: 100, output_tokens: 20, cached_input_tokens: 30, cache_write_input_tokens: 0 } };
-const raw = JSON.stringify([entry]);
-const quote = { basis: 'api_equivalent_at_catalog_version', currency: 'USD', catalog_version: 'test-v1',
-  catalog_sha256: 'b'.repeat(64), verified_at: '2026-09-14T09:00:00Z', request_count: 1,
-  priced_request_count: 1, unpriced_request_count: 0, complete: true, total_usd: '1.2300',
-  priced_subtotal_usd: '1.2300', items: [], missing_models: [] };
-const estimate = { batch_id: 'batch-one', account_key: KEY, start_snapshot_id: 'start', end_snapshot_id: 'end',
-  coverage: 'local_only', coverage_statement: '', coverage_confirmed_at: null,
-  interval_start: start.observed_at, interval_end: end.observed_at, delta_used_percent: '2', quote,
-  estimated_full_week_usd: null, status: 'sample_only', reason: '仅本地样本，未外推。' };
 const pricingPlanEstimate = { account_key: KEY, limit_id: 'codex', window_duration_ms: 604800000,
   resets_at: start.resets_at, observed_at: end.observed_at, used_percent: 12,
   estimated_total_usd: '1234.56', delta_usd: '12.3456', delta_used_percent: 1,
@@ -51,7 +40,7 @@ function harness(overrides = {}) {
   const mutations = [];
   const invalidations = [];
   const detailReads = [];
-  const state = { accounts: [account], detail: { account, snapshots: [start, end], estimates: [], pricing_plan_estimates: [pricingPlanEstimate] },
+  const state = { accounts: [account], detail: { account, pricing_plan_estimates: [pricingPlanEstimate] },
     monitor: structuredClone(monitorState), cachedMonitor: undefined, ...overrides };
   function useSlot(initial) {
     const path = activePath;
@@ -79,22 +68,13 @@ function harness(overrides = {}) {
   const emptyMutation = { isPending: false, isError: false, isSuccess: false };
   const apiMock = {
     usePricingAccounts: () => ({ data: { accounts: state.accounts, current_account_key: state.currentAccountKey ?? null }, error: state.connectionError, isError: Boolean(state.connectionError), isLoading: false, isFetching: false }),
-    usePricingAccount: (key, includePricing = true) => {
-      detailReads.push({ key, includePricing });
-      return { data: state.detail, isError: false, isLoading: false, isFetching: false };
-    },
     useCapturePricingAccount: () => ({ ...emptyMutation, mutate: (_input, options) => {
-      calls.push({ capture: true }); options.onSuccess({ account, snapshots: [start, end] });
+      calls.push({ capture: true }); options.onSuccess({ account });
     } }),
     useLabelPricingAccount: () => ({ ...emptyMutation, mutateAsync: async (input) => {
       calls.push(input);
       if (state.labelError) throw new Error(state.labelError);
       return { ...account, label: input.label };
-    } }),
-    useImportPricingBatch: () => ({ ...emptyMutation, mutateAsync: async (input) => {
-      calls.push(input);
-      if (state.saveError) throw new Error(state.saveError);
-      return { ...estimate, batch_id: input.batch_id, coverage: input.coverage };
     } }),
     usePricingMonitor: () => ({ data: state.monitor, isError: false, isLoading: false }),
     useUpdatePricingMonitor: () => ({ ...emptyMutation, mutateAsync: async (input) => {
@@ -123,7 +103,10 @@ function harness(overrides = {}) {
     '@/i18n': { useT: () => translations },
     '@/api/accountUsage': apiMock,
     '@/api/pricingPlanUsage': {
-      usePricingPlanCapacity: () => ({ data: state.detail, isLoading: false, isError: false }),
+      usePricingPlanCapacity: (key) => {
+        detailReads.push(key);
+        return { data: state.detail, isLoading: false, isError: false, isFetching: false };
+      },
       useResetPricingPlanAnchor: (key) => {
         const mutation = load('api/pricingPlanUsage.ts').useResetPricingPlanAnchor(key);
         return { ...emptyMutation, mutateAsync: async (input) => {
@@ -213,89 +196,8 @@ function currentPricingPlan(changes = {}) {
 }
 
 function planDetail(estimates) {
-  return { account, snapshots: [], estimates: [], pricing_plan_estimates: estimates };
+  return { account, pricing_plan_estimates: estimates };
 }
-
-test('parser preserves complete request data and rejects duplicate IDs, extra data, unsafe counts and absent timezone', () => {
-  const { parseAccountEntries } = harness().load('lib/account-usage.ts');
-  assert.deepEqual(parseAccountEntries(raw), [entry]);
-  assert.throws(() => parseAccountEntries(JSON.stringify([entry, entry])));
-  assert.throws(() => parseAccountEntries(JSON.stringify([{ ...entry, credential: 'never-send' }])));
-  assert.throws(() => parseAccountEntries(JSON.stringify([{ ...entry, occurred_at: '2026-09-14T10:30:00' }])));
-  for (const value of [-1, 1.5, Number.MAX_SAFE_INTEGER + 1, '100']) {
-    assert.throws(() => parseAccountEntries(JSON.stringify([{ ...entry, request: { ...entry.request, input_tokens: value } }])));
-  }
-  assert.throws(() => parseAccountEntries(JSON.stringify([{ ...entry, request: { ...entry.request, cached_input_tokens: 101 } }])));
-  for (const service_tier of ['', '   ', null, 42]) {
-    assert.throws(() => parseAccountEntries(JSON.stringify([{ ...entry, request: { ...entry.request, service_tier } }])));
-  }
-  assert.throws(() => parseAccountEntries('[]'));
-});
-
-test('ultrafast and unknown request imports preserve the observed tier and real token counts', () => {
-  const lib = harness().load('lib/account-usage.ts');
-  const observed = { ...entry, request: { ...entry.request, service_tier: 'ultrafast' } };
-  const raw = JSON.stringify([observed]);
-  assert.deepEqual(lib.parseAccountEntries(raw), [observed]);
-  const draft = { ...lib.initialAccountImport(KEY), startId: start.snapshot_id, endId: end.snapshot_id, raw };
-  const batch = lib.buildAccountBatch(draft, start, end, 'ultrafast-import');
-  assert.deepEqual(batch.entries, [observed]);
-  assert.equal(batch.entries[0].request.input_tokens, 100);
-  assert.equal(batch.entries[0].request.output_tokens, 20);
-  const unknown = { ...observed, request: { ...observed.request, service_tier: 'future-tier' } };
-  assert.deepEqual(lib.parseAccountEntries(JSON.stringify([unknown])), [unknown]);
-});
-
-test('confirmation invalidates when any form input, account or snapshot content changes', () => {
-  const lib = harness().load('lib/account-usage.ts');
-  const draft = { ...lib.initialAccountImport(KEY), startId: 'start', endId: 'end', raw, statement: 'Checked all clients' };
-  const confirmed = lib.accountImportReducer(draft, { type: 'confirm', key: lib.importConfirmationKey(draft, start, end), at: '2026-09-14T11:01:00Z' });
-  assert.equal(lib.buildAccountBatch(confirmed, start, end, 'batch').coverage, 'account_complete');
-  for (const field of ['startId', 'endId', 'raw', 'statement']) {
-    const edited = lib.accountImportReducer(confirmed, { type: 'edit', field, value: confirmed[field] });
-    assert.equal(edited.confirmationKey, null);
-    assert.equal(edited.confirmedAt, null);
-  }
-  assert.equal(lib.buildAccountBatch(confirmed, start, { ...end, used_percent: '13' }, 'batch').coverage, 'local_only');
-  assert.throws(() => lib.buildAccountBatch({ ...confirmed, accountKey: 'b'.repeat(64) }, start, end, 'batch'));
-});
-
-test('JSON duplicate keys are rejected before decoding, including nested and escaped spellings', () => {
-  const { parseAccountEntries } = harness().load('lib/account-usage.ts');
-  assert.throws(() => parseAccountEntries(raw.replace('"input_tokens":100', '"input_tokens":100,"input_tokens":200')));
-  assert.throws(() => parseAccountEntries(raw.replace('"request":{', '"request":{},"request":{')));
-  assert.throws(() => parseAccountEntries(raw.replace('"input_tokens":100', '"input_tokens":100,"input_\\u0074okens":200')));
-  assert.throws(() => parseAccountEntries(raw.replace('"request":{', '"re\\u0071uest":{},"request":{')));
-  const quoted = { ...entry, request: { ...entry.request, request_id: 'escaped-"quote-\\slash-{key:1}' } };
-  assert.deepEqual(parseAccountEntries(JSON.stringify([quoted])), [quoted]);
-  assert.deepEqual(parseAccountEntries(JSON.stringify([entry, { ...entry, request: { ...entry.request, request_id: 'req-two' } }])),
-    [entry, { ...entry, request: { ...entry.request, request_id: 'req-two' } }]);
-  for (const invalid of ['[', '{} garbage', '[{}', '[{"a":1,}]', '[[[]]']) {
-    assert.throws(() => parseAccountEntries(invalid));
-  }
-});
-
-test('import interval excludes its start, includes its end and rejects other buckets or reset cycles', () => {
-  const lib = harness().load('lib/account-usage.ts');
-  const draft = { ...lib.initialAccountImport(KEY), raw, startId: 'start', endId: 'end' };
-  assert.equal(lib.buildAccountBatch(draft, start, end, 'stable-retry').batch_id, 'stable-retry');
-  assert.equal(lib.buildAccountBatch(draft, start, end, 'stable-retry').coverage_confirmed_at, null);
-  const boundary = (at) => ({ ...draft, raw: JSON.stringify([{ ...entry, occurred_at: at }]) });
-  assert.throws(() => lib.buildAccountBatch(boundary(start.observed_at), start, end, 'batch'));
-  assert.doesNotThrow(() => lib.buildAccountBatch(boundary(end.observed_at), start, end, 'batch'));
-  for (const changed of [{ limit_id: 'other' }, { resets_at: '2026-09-21T00:00:00Z' }, { window_duration_ms: 18000000 }]) {
-    assert.equal(lib.compatibleSnapshotPair(start, { ...end, ...changed }), false);
-  }
-});
-
-test('saved drafts clear content only after success', () => {
-  const lib = harness().load('lib/account-usage.ts');
-  const draft = { ...lib.initialAccountImport(KEY), raw, startId: 'start', endId: 'end', statement: 'basis' };
-  const saved = lib.accountImportReducer(draft, { type: 'saved' });
-  assert.equal(saved.raw, '');
-  assert.equal(saved.statement, '');
-  assert.equal(saved.startId, 'start');
-});
 
 test('empty account page has a real capture action without fabricated quota or OAuth', () => {
   const h = harness({ accounts: [], detail: undefined });
@@ -308,7 +210,7 @@ test('empty account page has a real capture action without fabricated quota or O
 });
 
 test('plan page shows standard API-equivalent dollars and usage without Token or import forms', () => {
-  const h = harness({ detail: { account, snapshots: [start, end], estimates: [estimate], pricing_plan_estimates: [pricingPlanEstimate] } });
+  const h = harness({ detail: { account, pricing_plan_estimates: [pricingPlanEstimate] } });
   const tree = h.render();
   const html = renderToStaticMarkup(tree);
   const articles = nodes(tree, (node) => node.type === 'article');
@@ -320,7 +222,6 @@ test('plan page shows standard API-equivalent dollars and usage without Token or
   assert.ok(!html.includes('Token'));
   assert.ok(html.includes('12%'));
   assert.ok(html.includes(h.t.planApiEquivalent));
-  assert.ok(!html.includes(h.t.sampleCost));
   assert.equal(nodes(tree, (node) => node.type === 'textarea' || (node.type === 'input' && node.props.type === 'file')).length, 0);
   const settings = nodes(tree, (node) => node.type === 'details')[0];
   assert.ok(settings);
@@ -540,7 +441,7 @@ test('dollar formatting preserves decimal precision and never rounds a positive 
   for (const [value, expected] of [
     ['999.999', '$1,000.00'], ['1E-7', '&lt; $0.01'], ['9007199254740991.995', '$9,007,199,254,740,992.00'],
   ]) {
-    const h = harness({ detail: { account, snapshots: [], estimates: [], pricing_plan_estimates: [{
+    const h = harness({ detail: { account, pricing_plan_estimates: [{
       ...pricingPlanEstimate, estimated_total_usd: value,
     }] } });
     const article = nodes(h.render(), (node) => node.type === 'article')[0];
@@ -551,7 +452,7 @@ test('dollar formatting preserves decimal precision and never rounds a positive 
 test('main-bucket dollars are never shown for Spark or another account', () => {
   const cycle = { ...pricingPlanEstimate, reason_code: 'pricing_incomplete', estimated_total_usd: '333.00' };
   const unattributed = { status: 'unavailable', reason_code: 'bucket_activity_unattributed', estimated_total_usd: null, delta_usd: null };
-  const h = harness({ detail: { account, snapshots: [], estimates: [], pricing_plan_estimates: [
+  const h = harness({ detail: { account, pricing_plan_estimates: [
     { ...cycle, ...unattributed, limit_id: 'codex_bengalfox', used_percent: 17 },
     { ...cycle, ...unattributed, limit_id: 'codex_bengalfox', window_duration_ms: 18000000, used_percent: 0 },
     { ...cycle, account_key: 'b'.repeat(64) },
@@ -569,7 +470,7 @@ test('dollar view preserves both Spark windows, unknown names and raw quota keys
     delta_used_percent: null, start_snapshot_id: null, interval_start: null, used_percent: 17 };
   const short = { ...spark, window_duration_ms: 18000000, used_percent: 0 };
   const unknown = { ...spark, limit_id: 'constructor' };
-  const h = harness({ detail: { account, snapshots: [], estimates: [], pricing_plan_estimates: [pricingPlanEstimate, short, spark, unknown] } });
+  const h = harness({ detail: { account, pricing_plan_estimates: [pricingPlanEstimate, short, spark, unknown] } });
   const articles = nodes(h.render(), (node) => node.type === 'article');
   assert.equal(articles.length, 4);
   assert.equal(articles[0].props['aria-label'], 'Codex ' + h.t.planWeek);
@@ -588,7 +489,7 @@ test('dollar query keeps the monitor-refreshed plan cache and renders updated se
   const query = h.queries.at(-1);
   assert.deepEqual(query.queryKey, ['account-usage', KEY, 'plan']);
   await query.queryFn();
-  assert.equal(h.calls.at(-1).path, '/api/account-usage/' + KEY + '?include_pricing=false');
+  assert.equal(h.calls.at(-1).path, '/api/account-usage/' + KEY);
   assert.ok(h.html().includes('$1,234.56'));
   h.state.detail.pricing_plan_estimates = [{ ...pricingPlanEstimate, estimated_total_usd: '9876.54' }];
   assert.ok(h.html().includes('$9,876.54'));
@@ -721,27 +622,17 @@ test('reset mutation encodes account paths, strips unsupported request fields an
   assert.deepEqual(h.invalidations, [{ queryKey: ['account-usage', 'account/one', 'plan'], exact: true }]);
 });
 
-test('plan page and selector skip pricing and share a cache separate from legacy details', async () => {
+test('every part of the page reads the one account detail', async () => {
   const h = harness();
   h.render();
-  assert.deepEqual(h.detailReads, [{ key: KEY, includePricing: false }]);
-  h.load('api/accountUsage.ts').usePricingAccount(KEY);
-  const legacyQuery = h.queries.at(-1);
-  h.load('api/accountUsage.ts').usePricingAccount(KEY, false);
-  const accountQuery = h.queries.at(-1);
+  assert.deepEqual([...new Set(h.detailReads)], [KEY]);
   h.load('api/pricingPlanUsage.ts').usePricingPlanCapacity(KEY);
-  const planQuery = h.queries.at(-1);
-  assert.deepEqual(planQuery.queryKey, accountQuery.queryKey);
-  assert.notDeepEqual(planQuery.queryKey, legacyQuery.queryKey);
-  assert.deepEqual(planQuery.queryKey, ['account-usage', KEY, 'plan']);
-  assert.equal(planQuery.refetchInterval({ state: { status: 'success' } }), false);
-  assert.equal(planQuery.refetchInterval({ state: { status: 'error' } }), 10000);
-  await legacyQuery.queryFn();
+  const query = h.queries.at(-1);
+  assert.deepEqual(query.queryKey, ['account-usage', KEY, 'plan']);
+  assert.equal(query.refetchInterval({ state: { status: 'success' } }), false);
+  assert.equal(query.refetchInterval({ state: { status: 'error' } }), 10000);
+  await query.queryFn();
   assert.equal(h.calls.at(-1).path, '/api/account-usage/' + KEY);
-  await accountQuery.queryFn();
-  assert.equal(h.calls.at(-1).path, '/api/account-usage/' + KEY + '?include_pricing=false');
-  await planQuery.queryFn();
-  assert.equal(h.calls.at(-1).path, '/api/account-usage/' + KEY + '?include_pricing=false');
 });
 
 test('account alias editing remains available and failure preserves the draft', async () => {
@@ -761,7 +652,8 @@ test('account alias editing remains available and failure preserves the draft', 
 test('read hooks recover connections without replaying capture mutations', async () => {
   const h = harness();
   const api = h.load('api/accountUsage.ts');
-  api.usePricingAccounts(); api.usePricingAccount(KEY);
+  api.usePricingAccounts();
+  h.load('api/pricingPlanUsage.ts').usePricingPlanCapacity(KEY);
   assert.equal(h.calls.length, 0);
   for (const query of h.queries) {
     assert.equal(query.refetchOnWindowFocus, true);
@@ -775,9 +667,6 @@ test('read hooks recover connections without replaying capture mutations', async
   api.useCapturePricingAccount();
   await h.mutations.at(-1).mutationFn();
   assert.deepEqual(h.calls.at(-1), { path: '/api/account-usage/capture', options: { method: 'POST', body: '{}' } });
-  api.useImportPricingBatch();
-  await h.mutations.at(-1).mutationFn({ batch_id: 'batch', account_key: KEY, entries: [] });
-  assert.equal(h.calls.at(-1).path, `/api/account-usage/${KEY}/batches`);
 });
 
 test('monitor intervals only accept whole seconds from 30 through 1800', () => {
@@ -890,7 +779,7 @@ test('pause submits only disabled settings and preserves the saved interval', as
   assert.deepEqual(h.calls.at(-1), { monitor: { key: KEY, settings: { enabled: false } } });
   assert.equal(h.state.monitor.settings.interval_ms, 600000);
   assert.ok(h.html().includes(h.t.monitorPaused));
-  assert.equal(h.calls.some((call) => call.batch_id || call.capture), false);
+  assert.equal(h.calls.some((call) => call.capture), false);
 });
 
 test('monitor polling is a lightweight GET and refreshes detail only after a new completion', async () => {
@@ -905,22 +794,21 @@ test('monitor polling is a lightweight GET and refreshes detail only after a new
   h.state.monitor.last_finished_at = '2026-09-14T11:05:00Z';
   await query.queryFn();
   assert.deepEqual(h.invalidations, [
-    { queryKey: ['account-usage', KEY], exact: true },
     { queryKey: ['account-usage', KEY, 'plan'], exact: true },
   ]);
   h.state.cachedMonitor = structuredClone(h.state.monitor);
   await query.queryFn();
-  assert.equal(h.invalidations.length, 2);
+  assert.equal(h.invalidations.length, 1);
   // An idle round is skipped without finishing a sample: nothing new to load.
   h.state.cachedMonitor = structuredClone(h.state.monitor);
   h.state.monitor.last_skipped_at = '2026-09-14T11:05:30Z';
   await query.queryFn();
-  assert.equal(h.invalidations.length, 2);
+  assert.equal(h.invalidations.length, 1);
   // A failed round finishes but saves nothing.
   h.state.cachedMonitor = structuredClone(h.state.monitor);
   h.state.monitor = { ...h.state.monitor, status: 'error', last_error: 'x', last_finished_at: '2026-09-14T11:06:00Z' };
   await query.queryFn();
-  assert.equal(h.invalidations.length, 2);
+  assert.equal(h.invalidations.length, 1);
   assert.ok(h.calls.every((call) => call.path === `/api/account-usage/${KEY}/monitor` && !call.options));
   api.useUpdatePricingMonitor();
   const mutation = h.mutations.at(-1);
@@ -955,60 +843,17 @@ test('legacy twenty-four-hour monitoring can pause without resubmitting or short
   assert.deepEqual(h.calls.at(-1), { monitor: { key: KEY, settings: { enabled: true, interval_ms: 30000 } } });
 });
 
-test('quota trends keep all account, bucket, reset and duration groups separate', () => {
-  const { quotaTrends } = harness().load('lib/account-usage.ts');
-  const now = Date.parse(end.observed_at);
-  const secondary = [start, end].map((item) => ({ ...item, limit_id: 'secondary', snapshot_id: `secondary-${item.snapshot_id}` }));
-  const otherWindow = [start, end].map((item) => ({ ...item, window_duration_ms: 18000000,
-    resets_at: '2026-09-14T14:00:00Z', snapshot_id: `short-${item.snapshot_id}` }));
-  const otherAccount = [start, end].map((item) => ({ ...item, account_key: 'b'.repeat(64), snapshot_id: `other-${item.snapshot_id}` }));
-  const otherReset = [{ ...start, resets_at: '2026-09-13T00:00:00Z', snapshot_id: 'old-reset' }];
-  const rows = quotaTrends([start, end, ...secondary, ...otherWindow, ...otherAccount, ...otherReset], now);
-  assert.equal(rows.length, 5);
-  assert.equal(rows.filter((row) => row.limit_id === 'secondary').length, 1);
-  assert.equal(rows.filter((row) => row.account_key !== KEY).length, 1);
-  assert.equal(rows.find((row) => row.end_snapshot_id === 'old-reset').status, 'expired');
-});
-
 test('a monitor completion arriving with a settings response also refreshes its account detail', () => {
   const h = harness({ cachedMonitor: structuredClone(monitorState) });
   h.load('api/accountUsage.ts').useUpdatePricingMonitor();
   const result = { ...monitorState, last_finished_at: '2026-09-14T11:05:00Z' };
   h.mutations.at(-1).onSuccess(result, { key: KEY });
   assert.deepEqual(h.invalidations, [
-    { queryKey: ['account-usage', KEY], exact: true },
     { queryKey: ['account-usage', KEY, 'plan'], exact: true },
     { queryKey: ['account-usage', KEY, 'monitor'], exact: true },
   ]);
   assert.equal(h.state.cachedMonitor, result);
 });
-
-test('quota forecasts require five minutes and more than one percentage point, without filling missing data', () => {
-  const { quotaTrends } = harness().load('lib/account-usage.ts');
-  const check = (a, b) => quotaTrends([a, b], Date.parse('2026-09-14T12:00:00Z'))[0];
-  assert.equal(check(start, { ...end, observed_at: '2026-09-14T10:04:59Z' }).status, 'insufficient');
-  assert.equal(check(start, { ...end, used_percent: '11' }).estimated_exhaustion_at, null);
-  assert.equal(check(start, { ...end, used_percent: null }).status, 'insufficient');
-  assert.equal(check({ ...start, used_percent: '30' }, end).status, 'insufficient');
-  assert.equal(check(start, { ...end, used_percent: '100' }).status, 'exhausted');
-  const enough = check(start, { ...end, observed_at: '2026-09-14T10:05:00Z' });
-  assert.equal(enough.status, 'before_reset');
-  assert.equal(enough.interval_ms, 300000);
-  assert.equal(enough.delta_used_percent, 2);
-  assert.equal(enough.estimated_exhaustion_at, '2026-09-14T13:45:00.000Z');
-});
-
-test('a forecast exactly at reset reports reset first and every bucket remains visible', () => {
-  const { quotaTrends } = harness().load('lib/account-usage.ts');
-  const a = { ...start, used_percent: '10', window_duration_ms: 18000000, resets_at: '2026-09-14T15:00:00Z' };
-  const b = { ...end, used_percent: '13', window_duration_ms: 18000000,
-    resets_at: a.resets_at, observed_at: '2026-09-14T10:10:00Z' };
-  const trend = quotaTrends([a, b], Date.parse(b.observed_at))[0];
-  assert.equal(trend.status, 'reset_first');
-  assert.equal(trend.estimated_exhaustion_at, '2026-09-14T15:00:00.000Z');
-  assert.equal(trend.limit_id, a.limit_id);
-});
-
 
 test('confirmed login changes select existing accounts until the user chooses history', () => {
   const other = { ...account, account_key: 'b'.repeat(64), label: 'Other' };
@@ -1040,7 +885,7 @@ test('capture publishes its verified account before a list refresh and retains e
     { accounts: [other, { ...account, label: 'Old label' }], current_account_key: other.account_key }]) {
     const h = harness({ cachedAccounts });
     h.load('api/accountUsage.ts').useCapturePricingAccount();
-    h.mutations.at(-1).onSuccess({ account, snapshots: [] });
+    h.mutations.at(-1).onSuccess({ account });
     assert.equal(h.state.cachedAccounts.current_account_key, KEY);
     assert.deepEqual(h.state.cachedAccounts.accounts, cachedAccounts ? [other, account] : [account]);
     assert.deepEqual(h.invalidations, [{ queryKey: ['account-usage'] }]);
@@ -1088,7 +933,7 @@ test('query failure retains cached plan results and a later read restores the qu
     await assert.rejects(client.fetchQuery({ ...options, queryFn: async () => { throw new Error('offline'); } }));
     assert.deepEqual(client.getQueryData(options.queryKey), data);
     assert.equal(options.refetchInterval({ state: client.getQueryState(options.queryKey) }), 10000);
-    const recovered = { ...data, snapshots: [end] };
+    const recovered = { ...data, snapshot_count: 2 };
     await client.fetchQuery({ ...options, queryFn: async () => recovered });
     assert.deepEqual(client.getQueryData(options.queryKey), recovered);
     assert.equal(options.refetchInterval({ state: client.getQueryState(options.queryKey) }), false);

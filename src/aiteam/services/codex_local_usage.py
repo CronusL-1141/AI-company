@@ -1,7 +1,7 @@
-"""Shared primitives for local Codex logs: safe access and token arithmetic.
+"""Shared primitives for local Codex logs: strict decoding, safe access and token arithmetic.
 
-Used by the thread usage reader (``codex_rollout_usage``), the usage journal and the
-rules that count its records.
+Used by the thread usage reader (``codex_rollout_usage``), the usage journal, the
+rules that count its records, and whoever reads a single line of Codex's own JSON.
 """
 
 from __future__ import annotations
@@ -11,10 +11,8 @@ import threading
 import time
 from collections import Counter
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
-
-from aiteam.services.codex_usage_export import CodexUsageExportError, parse_usage_time
 
 _MAX_LINE_BYTES = 8 * 1024 * 1024
 _MAX_SCAN_SECONDS = 8.0
@@ -99,10 +97,33 @@ def _stat_signature(value: os.stat_result) -> tuple[int, int, int, int, int]:
     return value.st_dev, value.st_ino, value.st_size, value.st_mtime_ns, value.st_ctime_ns
 
 
+def unique_object(pairs: list[tuple[str, object]]) -> dict:
+    """``object_pairs_hook`` that refuses a repeated key, where ``json`` keeps its last value."""
+    result: dict = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate JSON key")
+        result[key] = value
+    return result
+
+
+def parse_usage_time(value: object) -> datetime:
+    """An ISO time that states its own offset, in UTC; a ``ValueError`` for anything else.
+
+    Unlike ``clock.parse_utc`` a bare time is refused: whose clock it was is unknown.
+    """
+    if not isinstance(value, str):
+        raise ValueError("a usage time must be an ISO string")
+    parsed = datetime.fromisoformat(value)
+    if parsed.utcoffset() is None:
+        raise ValueError("a usage time must carry its UTC offset")
+    return parsed.astimezone(UTC)
+
+
 def _timestamp(value: object) -> datetime:
     try:
         return parse_usage_time(value)
-    except CodexUsageExportError:
+    except ValueError:
         raise CodexLocalUsageError("invalid_log") from None
 
 

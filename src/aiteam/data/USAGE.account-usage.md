@@ -63,7 +63,7 @@ Codex 有效窗口卡片的“重置统计起点”按钮，以服务器最新�
 
 **用量**：独立的记录器随 API 运行，把 `CODEX_HOME`（默认 `~/.codex`）下 `sessions` 与 `archived_sessions` 里的 JSONL 记进本机数据库。每 5 秒看一遍哪些文件变了，只读变了的部分，正在用的会话先读，历史文件排在后面。记录的是白名单里的使用事实（`codex_usage_observations`），每次请求的额度窗口与金额（`codex_usage_charges`）及其按会话与 15 分钟的合计（`pricing_usage_buckets`），以及用过的每份价格表（`pricing_catalog_periods`），不含对话正文和凭据。读到的请求不论多旧都计价；会话文件已删、只剩用量记录的历史，用 `aiteam usage backfill` 预览，加 `--apply` 补上。同一响应在分叉、归档、改写后的文件里重复出现，只计一次。入库之前就被删掉的文件无法恢复。
 
-**读取接口**：`GET /api/account-usage/{account_key}` 返回 `snapshot_count`、最近一次采样的 `latest_snapshots`、各窗口估算 `pricing_plan_estimates` 和批次估算；完整额度历史用 `GET /api/account-usage/{account_key}/snapshots?limit=100&before=…` 分页读取（最新在前，把 `next_cursor` 原样传回 `before`）。读取只汇总已经存好的金额，不重新计价。
+**读取接口**：`GET /api/account-usage/{account_key}` 返回 `snapshot_count`、最近一次采样的 `latest_snapshots`、各窗口估算 `pricing_plan_estimates` 与在用的价格表 `price_catalog`；完整额度历史用 `GET /api/account-usage/{account_key}/snapshots?limit=100&before=…` 分页读取（最新在前，把 `next_cursor` 原样传回 `before`）。读取只汇总已经存好的金额，不重新计价。
 
 **手动核对**：怀疑金额不对时运行 `aiteam account-usage check`。它把各账号当前窗口的请求按同样的规则整段重算一遍，列出存下的合计、重算的合计、相差多少，以及哪几次不一致、有没有还没计价或没入账的。只读打开数据库，不改任何金额；退出码 0 为一致，2 为有出入，1 为拒绝执行（例如数据库不存在）。页面和后台都不会自己跑它。
 
@@ -71,4 +71,4 @@ Codex 有效窗口卡片的“重置统计起点”按钮，以服务器最新�
 
 原生 Codex 按以下顺序查找，取第一个存在且可执行的：设了 `AITEAM_CODEX_BINARY` 就只用它（须为绝对路径，不合法直接报错，不再往下找）；macOS 上 ChatGPT 桌面版内置的 CLI，先找新布局 `ChatGPT.app/Contents/Resources/codex-cli/bin/codex`，再找旧布局 `ChatGPT.app/Contents/Resources/codex`，`/Applications` 与 `~/Applications` 都查；`CODEX_HOME` 下的独立安装 `packages/standalone/current/bin/codex`；最后在 PATH 加上 `/opt/homebrew/bin`、`/usr/local/bin`、`~/.local/bin`、`~/bin`、`~/.nix-profile/bin` 里找 `codex`，不启动登录 shell。都找不到时报错列出查过的位置，此时安装 Codex CLI 或桌面版，或用 `AITEAM_CODEX_BINARY` 指定绝对路径。采样子进程拿到的 `CODEX_HOME` 就是 OS 解析出的那个目录，与本机来源核对用的是同一处。提示未登录时先运行 `codex login`。OS 不复制凭据、邮箱或原始账号 ID，只保存单向账号摘要与用户别名；不发起登录、切号或授权刷新。只读采样子进程有时间上限并在结束时回收。
 
-价格 API、批次 API 与 `aiteam account-usage export` 命令独立保留，套餐页面不需要导入价格或 JSON。以前版本存下的逐请求报价（`account_plan_price_snapshots`）原样留着，不再使用。
+套餐页面不需要导入价格或 JSON，给一组请求单独报价用 `aiteam pricing quote`，见[定价说明](USAGE.pricing.md)。以前版本存下的逐请求报价（`account_plan_price_snapshots`）和手工导入的请求批次（`account_usage_batches`）原样留着，不再使用。

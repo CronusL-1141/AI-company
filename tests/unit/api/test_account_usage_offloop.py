@@ -95,7 +95,7 @@ async def test_pricing_a_busy_window_and_reading_it_do_not_block_the_loop(tmp_pa
         for index in range(RESPONSES)))
     recorder = new_recorder(url, home, seconds=120)
     app = app_with(url, recorder)
-    detail = f"/api/account-usage/{KEY}?include_pricing=false"
+    detail = f"/api/account-usage/{KEY}"
     try:
         await recorder.run_once()
         with closing(sqlite3.connect(database)) as connection, connection:  # recorded, not priced yet
@@ -111,7 +111,7 @@ async def test_pricing_a_busy_window_and_reading_it_do_not_block_the_loop(tmp_pa
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
             # Warm-up outside the measured window: FastAPI builds a route's state on
             # its first match, which would otherwise be measured here.
-            assert (await client.get(f"/api/account-usage/{'f' * 64}?include_pricing=false")).status_code == 404
+            assert (await client.get(f"/api/account-usage/{'f' * 64}")).status_code == 404
             for reading in ("first", "refresh"):
                 turn, response = await _longest_turn_during(lambda: client.get(detail))
                 assert response.status_code == 200, response.text[:300]

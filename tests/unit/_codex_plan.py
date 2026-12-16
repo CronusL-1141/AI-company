@@ -200,7 +200,7 @@ async def page(url: str, recorder: CodexUsageRecorder | None, key: str) -> list[
     """The estimates the account page receives."""
     transport = httpx.ASGITransport(app=app_with(url, recorder))
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
-        reply = await client.get(f"/api/account-usage/{key}?include_pricing=false")
+        reply = await client.get(f"/api/account-usage/{key}")
     assert reply.status_code == 200, reply.text[:300]
     if recorder is not None and recorder.last_result:
         assert "bucket_facts_projected" in recorder.last_result  # a tick did all that the API's does

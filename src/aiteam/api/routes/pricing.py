@@ -11,7 +11,6 @@ from aiteam.types import PricingAutoUpdateSwitch, PricingCatalog, PricingQuoteRe
 router = APIRouter(prefix="/api/pricing", tags=["pricing"])
 # Sync face of these routes (aiteam.sync.surface): Static price catalog and arithmetic.
 ROUTE_SURFACE = RouteSurface.local()
-CATALOG_UNAVAILABLE = "价格目录不可用；请校验已配置目录后重试"
 
 
 def _catalog() -> PricingCatalog:
@@ -19,7 +18,7 @@ def _catalog() -> PricingCatalog:
         return load_catalog()
     except (OSError, ValueError) as exc:
         # Do not leak server paths or a caller-supplied malformed catalog body.
-        raise HTTPException(503, detail=CATALOG_UNAVAILABLE) from exc
+        raise HTTPException(503, detail="价格目录不可用；请校验已配置目录后重试") from exc
 
 
 @router.get("/catalog")

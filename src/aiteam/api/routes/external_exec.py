@@ -7,6 +7,7 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Body, Depends, HTTPException, Query
 
 from aiteam.api.deps import get_repository
+from aiteam.services.codex_local_usage import parse_usage_time
 from aiteam.services.external_exec_reconciliation import reconcile_external_exec
 from aiteam.storage.codex_exec_launch import CodexExecLaunchRepository
 from aiteam.storage.connection import default_db_url
@@ -145,8 +146,6 @@ async def reconciliation(
     summary: bool = False,
     repository: ExternalExecRepository = Depends(get_external_exec_repository),
 ) -> dict:
-    from aiteam.services.codex_usage_export import parse_usage_time
-
     try:
         data = await reconcile_external_exec(
             repository,

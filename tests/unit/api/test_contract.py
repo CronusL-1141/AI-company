@@ -64,9 +64,12 @@ def test_refusal_decides_by_the_window(declared, needs, reason):
 
 def test_the_window_is_this_code_s_contract_and_serves_releases_before_it():
     """Design 4.6: the check began at generation 2 serving 1. Generation 3 removed
-    GET /api/wake/actionable (task 9120da71); its last users fail open, so 1 is still served."""
+    GET /api/wake/actionable (task 9120da71); its last users fail open, so 1 is still served.
+    Generation 4 removed POST /api/account-usage/{account_key}/batches and the detail's
+    ``include_pricing`` (task 5d463ec0): no hook, MCP tool or command used either, and a
+    page opened before the upgrade is answered as before."""
     assert CONTRACT_WINDOW == ContractWindow(current=API_CONTRACT, oldest_client=1)
-    assert API_CONTRACT == 3
+    assert API_CONTRACT == 4
 
 
 # ---------------------------------------------------------------- in the app

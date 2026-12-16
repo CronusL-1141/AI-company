@@ -27,7 +27,7 @@ LEGACY = {
     "status": (),
     "up": (),
     "pricing": ("catalog", "validate", "quote", "supplement"),
-    "account-usage": ("export",),
+    "account-usage": ("check",),
     "codex-exec": ("run", "replay"),
     "attribution": ("repair",),
     "usage": ("backfill",),

@@ -15,6 +15,7 @@ from aiteam.storage.account_usage import AccountUsageRepository
 from aiteam.storage.engine_pool import engine_pool
 from aiteam.storage.models import AccountUsageMonitorModel
 from aiteam.types import PlanUsageSnapshot, PricingAccount, PricingMonitorSettings, PricingQuotaSnapshot
+from tests.unit.storage._quota_snapshots import saved_snapshot
 
 KEY = "a" * 64
 OTHER_KEY = "b" * 64
@@ -233,7 +234,7 @@ async def test_finish_saves_snapshot_and_next_due_atomically(stores):
     now[0] += timedelta(seconds=12)
     captured = snapshot(observed_at=now[0])
     assert await first.finish(claim, account(), [captured]) is True
-    assert await accounts.get_snapshot("sample") == captured
+    assert await saved_snapshot(accounts, "sample") == captured
     assert (await accounts.get_account(KEY)).label == "User renamed"
     state = await second.get(KEY)
     assert state.status == "waiting"
@@ -250,7 +251,7 @@ async def test_snapshot_conflict_rolls_back_partial_capture_and_state(stores):
     conflict = snapshot("existing").model_copy(update={"observed_at": START + timedelta(seconds=1)})
     with pytest.raises(ValueError, match="different content"):
         await first.finish(claim, account(), [snapshot("fresh"), conflict])
-    assert await accounts.get_snapshot("fresh") is None
+    assert await saved_snapshot(accounts, "fresh") is None
     assert (await second.get(KEY)).status == "sampling"
     assert await second.claim_due("other", now[0]) is None
     assert await first.release_claim(claim) is True
@@ -266,7 +267,7 @@ async def test_disable_rejects_old_capture_but_retains_source_until_cancel(store
     assert await second.claim_due("new", now[0]) is None
     assert await first.finish(old, account(), [snapshot()]) is False
     assert await first.renew_claim(old, now[0]) is False
-    assert await accounts.get_snapshot("sample") is None
+    assert await saved_snapshot(accounts, "sample") is None
     assert await first.release_claim(old) is True
     new = await second.claim_due("new", now[0])
     assert new["state"].account_key == OTHER_KEY
@@ -286,7 +287,7 @@ async def test_reenable_invalidates_old_generation_and_old_release_cannot_clear_
     assert new["fence"] > old["fence"]
     assert await first.release_claim(old) is False
     assert await first.renew_claim(old, now[0]) is False
-    assert await accounts.get_snapshot("old") is None
+    assert await saved_snapshot(accounts, "old") is None
 
 
 async def test_expired_worker_cannot_commit_and_restart_can_reclaim(stores):
@@ -300,8 +301,8 @@ async def test_expired_worker_cannot_commit_and_restart_can_reclaim(stores):
     assert fresh["fence"] > old["fence"]
     assert await second.release_claim(old) is False
     assert await restarted.finish(fresh, account(), [snapshot("fresh", observed_at=now[0])]) is True
-    assert await accounts.get_snapshot("stale") is None
-    assert await accounts.get_snapshot("fresh") is not None
+    assert await saved_snapshot(accounts, "stale") is None
+    assert await saved_snapshot(accounts, "fresh") is not None
 
 
 async def test_renewal_extends_exclusion_and_expired_lease_cannot_renew(stores):
@@ -357,7 +358,7 @@ async def test_account_switch_pause_writes_no_other_account_data(stores):
     assert state.status == "paused_account_changed"
     assert state.settings.enabled is True
     assert state.next_run_at is None
-    assert await accounts.get_snapshot("other") is None
+    assert await saved_snapshot(accounts, "other") is None
     now[0] += timedelta(days=2)
     assert await second.claim_due("worker-b", now[0]) is None
     await second.configure(KEY, enabled())
@@ -370,7 +371,7 @@ async def test_unmarked_account_switch_is_rejected_without_data(stores):
     claim = await first.claim_due("worker", now[0])
     with pytest.raises(ValueError, match="account changed"):
         await first.finish(claim, account(OTHER_KEY), [snapshot("other", OTHER_KEY)])
-    assert await accounts.get_snapshot("other") is None
+    assert await saved_snapshot(accounts, "other") is None
     assert (await second.get(KEY)).status == "sampling"
 
 
@@ -424,14 +425,14 @@ async def test_manual_capture_commits_only_before_source_lease_expires(stores):
     stale = await first.claim_source("manual", now[0])
     now[0] += timedelta(seconds=60)
     assert await first.save_source_capture(stale, account(), [snapshot("expired")]) is None
-    assert await accounts.get_snapshot("expired") is None
+    assert await saved_snapshot(accounts, "expired") is None
     fresh = await second.claim_source("manual-new", now[0])
     await accounts.upsert_account(account(label="User renamed"))
     captured = snapshot("fresh", observed_at=now[0])
     assert await second.save_source_capture(fresh, account(), [captured]) == (
         account(label="User renamed"), [captured],
     )
-    assert await accounts.get_snapshot("fresh") == captured
+    assert await saved_snapshot(accounts, "fresh") == captured
     assert await second.release_source(fresh) is False
     assert await first.claim_source("next", now[0]) is not None
 
@@ -449,7 +450,7 @@ async def test_first_confirmed_capture_creates_only_that_accounts_default_plan(s
     assert state.runtime_running is False
     assert not (await second.get(KEY)).settings.enabled
     assert not (await second.get(OTHER_KEY)).settings.enabled
-    assert await accounts.get_snapshot("current") is not None
+    assert await saved_snapshot(accounts, "current") is not None
     assert await second.claim_due("not-yet", now[0]) is None
     now[0] += timedelta(minutes=30)
     assert (await second.claim_due("scheduled", now[0]))["state"].account_key == actual
@@ -523,7 +524,7 @@ async def test_expired_bootstrap_rolls_back_default_on_and_account_switch(stores
     assert await first.save_source_capture(claim, account(OTHER_KEY), [snapshot("new", OTHER_KEY)]) is None
     assert await second.get(KEY) == before
     assert (await second.get(OTHER_KEY)).revision == 0
-    assert await accounts.get_snapshot("new") is None
+    assert await saved_snapshot(accounts, "new") is None
 
 
 async def test_source_renewal_cannot_revive_expired_or_replaced_bootstrap(stores):
@@ -563,7 +564,7 @@ async def test_lease_expiring_during_snapshot_write_rolls_back_everything(stores
     await first.configure(KEY, enabled())
     claim = await first.claim_due("worker", now[0])
     assert await first.finish(claim, account(), [snapshot()]) is False
-    assert await accounts.get_snapshot("sample") is None
+    assert await saved_snapshot(accounts, "sample") is None
     assert (await second.get(KEY)).last_finished_at is None
 
 
@@ -611,7 +612,7 @@ async def test_expired_claim_saves_neither_quota_nor_plan(stores, manual):
         assert result is None
     else:
         assert await first.finish(claim, account(), [snapshot()], plan_snapshots=[plan_snapshot()]) is False
-    assert await accounts.get_snapshot("sample") is None
+    assert await saved_snapshot(accounts, "sample") is None
     assert await accounts.list_plan_snapshots(KEY) == []
 
 
@@ -628,7 +629,7 @@ async def test_mixed_account_plan_cannot_cross_capture_transaction(stores, manua
             await first.save_source_capture(claim, account(), [snapshot()], plan_snapshots=[foreign_plan])
         else:
             await first.finish(claim, account(), [snapshot()], plan_snapshots=[foreign_plan])
-    assert await accounts.get_snapshot("sample") is None
+    assert await saved_snapshot(accounts, "sample") is None
     assert await accounts.list_plan_snapshots(KEY) == []
     assert await accounts.list_plan_snapshots(OTHER_KEY) == []
     if not manual:
@@ -655,7 +656,7 @@ async def test_lease_expiring_after_plan_write_rolls_back_all_capture_data(store
         assert result is None
     else:
         assert await first.finish(claim, account(), [snapshot()], plan_snapshots=[plan_snapshot()]) is False
-    assert await accounts.get_snapshot("sample") is None
+    assert await saved_snapshot(accounts, "sample") is None
     assert await accounts.list_plan_snapshots(KEY) == []
     assert (await second.get(KEY)).last_finished_at is None
 
@@ -710,4 +711,4 @@ async def test_successful_source_capture_clears_error_without_postponing_due_sam
     assert recovered.settings == failed.settings
     assert recovered.revision == failed.revision
     assert recovered.next_run_at == failed.next_run_at
-    assert await accounts.get_snapshot("recovered") is not None
+    assert await saved_snapshot(accounts, "recovered") is not None

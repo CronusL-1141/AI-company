@@ -21,7 +21,7 @@ from typing import BinaryIO
 import httpx
 from pydantic import ValidationError
 
-from aiteam.services.codex_usage_export import _unique_object
+from aiteam.services.codex_local_usage import unique_object
 from aiteam.storage.external_exec import ExternalExecConflictError, ExternalExecRepository
 from aiteam.types import (
     CodexUsageTokens,
@@ -157,7 +157,7 @@ class ExecEventCollector:
 
     async def _event(self, raw: bytes) -> None:
         try:
-            event = json.loads(raw, object_pairs_hook=_unique_object)
+            event = json.loads(raw, object_pairs_hook=unique_object)
         except (ValueError, RecursionError):
             self.diagnose("invalid_event")
             return

@@ -72,7 +72,7 @@ def client(tmp_path, monkeypatch):
 
 
 def get_estimates(connected, key=KEY):
-    result = connected.get(f"/api/account-usage/{key}", params={"include_pricing": "false"})
+    result = connected.get(f"/api/account-usage/{key}")
     assert result.status_code == 200, result.text
     return result.json()["data"]["pricing_plan_estimates"]
 

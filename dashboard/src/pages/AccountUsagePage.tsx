@@ -10,10 +10,10 @@ import { OtherNodesPlan } from '@/components/sync/OtherNodesPlan';
 import { useT } from '@/i18n';
 import { formatDateTimeSystemLocale } from '@/lib/datetime';
 import {
-  useCapturePricingAccount, useLabelPricingAccount, usePricingAccount,
-  usePricingAccounts, usePricingMonitor, useUpdatePricingMonitor,
-  type PricingAccount,
+  useCapturePricingAccount, useLabelPricingAccount, usePricingAccounts,
+  usePricingMonitor, useUpdatePricingMonitor, type PricingAccount,
 } from '@/api/accountUsage';
+import { usePricingPlanCapacity } from '@/api/pricingPlanUsage';
 import { monitorIntervalMilliseconds } from '@/lib/account-usage';
 import { accountErrorMessage } from '@/lib/account-connection';
 
@@ -133,7 +133,7 @@ export function AccountUsagePage() {
   const preferredKey = selected || accounts.data?.current_account_key;
   const accountKey = knownAccounts.find((account) => account.account_key === preferredKey)?.account_key
     || knownAccounts[0]?.account_key || '';
-  const detail = usePricingAccount(accountKey, false);
+  const detail = usePricingPlanCapacity(accountKey);
   const capture = useCapturePricingAccount();
   const busy = panelBusy || capture.isPending;
   return (

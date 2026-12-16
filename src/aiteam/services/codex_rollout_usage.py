@@ -19,7 +19,6 @@ from pathlib import Path
 import aiteam
 from aiteam import paths
 from aiteam.services import codex_local_usage as local
-from aiteam.services.codex_usage_export import _unique_object
 from aiteam.services.codex_usage_sources import JOURNAL_DIRECTORIES, journal_directories
 
 _FIELDS = local._FIELDS
@@ -93,7 +92,7 @@ def _read_rows(path: Path) -> list[dict]:
                     break  # writer's partial tail is not a completed event
                 if not raw.strip():
                     continue
-                row = json.loads(raw, object_pairs_hook=_unique_object)
+                row = json.loads(raw, object_pairs_hook=local.unique_object)
                 if not isinstance(row, dict):
                     _fail("invalid_log")
                 # Never retain conversation text in memory or IPC.

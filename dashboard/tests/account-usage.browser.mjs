@@ -43,7 +43,7 @@ function spark(key, window, percent) {
     reason_code: 'bucket_activity_unattributed' });
 }
 const details = Object.fromEntries(accounts.map((account) => [account.account_key, {
-  account, snapshots: [], estimates: [], pricing_plan_estimates: [
+  account, snapshot_count: 0, latest_snapshots: [], pricing_plan_estimates: [
     plan(account.account_key, 18000000, { pricing_mode: 'standard_equivalent',
       estimated_total_usd: '345.67', used_percent: 12 }),
     plan(account.account_key, 604800000),
@@ -142,7 +142,7 @@ try {
     const match = /^\/api\/account-usage\/([ab]{64})(?:\/(monitor|label|plan-anchor\/reset))?$/.exec(url.pathname);
     if (!match) { failures.push('unexpected API: ' + url.pathname); await route.abort(); return; }
     const [, key, action] = match;
-    if (!action) { assert.equal(url.search, '?include_pricing=false'); await send(details[key]); return; }
+    if (!action) { assert.equal(url.search, ''); await send(details[key]); return; }
     if (action === 'monitor') {
       if (request.method() === 'PUT') {
         const settings = request.postDataJSON();

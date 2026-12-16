@@ -2,7 +2,7 @@
 
 from datetime import datetime, timedelta
 
-from aiteam.services.codex_usage_export import parse_usage_time
+from aiteam.services.codex_local_usage import parse_usage_time
 
 
 def row_time(row: dict) -> datetime | None:

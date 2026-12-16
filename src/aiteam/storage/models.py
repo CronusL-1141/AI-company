@@ -2959,7 +2959,11 @@ class AccountUsageSnapshotModel(OriginNodeMixin, Base):
 
 
 class AccountUsageBatchModel(OriginNodeMixin, Base):
-    """Immutable request batches that retain their capture evidence."""
+    """No longer read or written: request samples imported by hand between two captures.
+
+    Plan estimates price this machine's own usage journal instead
+    (docs/account-usage-monitor-design.md section 7). Kept, and still synced, for databases that have rows in it.
+    """
 
     __tablename__ = "account_usage_batches"
     __table_args__ = (
@@ -2973,7 +2977,7 @@ class AccountUsageBatchModel(OriginNodeMixin, Base):
 
 
 class AccountUsageRequestModel(Base):
-    """Globally unique request ownership, committed with its account batch."""
+    """No longer read or written: which ``AccountUsageBatchModel`` row had claimed a request."""
 
     __tablename__ = "account_usage_request_dedupe"
 

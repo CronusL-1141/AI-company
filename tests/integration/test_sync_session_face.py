@@ -203,10 +203,10 @@ def test_usage_rows_arrive_as_observed_and_the_center_does_not_project_them(clus
         elsewhere = center.get("/api/account-usage/other-nodes").json()["data"]["items"]
         assert [(item["origin_node"], item["snapshot_id"]) for item in elsewhere] == [(EDGE_ID, "air-plan")]
         assert edge.get("/api/account-usage/other-nodes").json()["data"]["items"] == []
-        raw = center.get(f"/api/account-usage/{key}", params={"include_pricing": "false"})
+        raw = center.get(f"/api/account-usage/{key}")
         assert raw.status_code == 200, raw.text
         center_view = raw.json()["data"]
-        edge_view = edge.get(f"/api/account-usage/{key}", params={"include_pricing": "false"}).json()["data"]
+        edge_view = edge.get(f"/api/account-usage/{key}").json()["data"]
     assert center_view["pricing_plan_estimates"] == [] and len(edge_view["pricing_plan_estimates"]) == 1
 
 
@@ -644,7 +644,7 @@ def test_a_plan_anchor_reset_on_the_edge_is_set_at_the_edges_own_sample(cluster:
         cluster.converge()
         assert cluster.center.sql("SELECT json_extract(payload, '$.snapshot_id'), origin_node "
                                   "FROM account_plan_price_anchors") == [("air-sample-1", EDGE_ID)]
-        estimates = edge.get(f"/api/account-usage/{key}", params={"include_pricing": "false"}).json()["data"]
+        estimates = edge.get(f"/api/account-usage/{key}").json()["data"]
         assert [(e["start_snapshot_id"], e["status"]) for e in estimates["pricing_plan_estimates"]] == [
             ("air-sample-1", "collecting")]
         _quota_observation(cluster.edge, key, "air-sample-2", 21)

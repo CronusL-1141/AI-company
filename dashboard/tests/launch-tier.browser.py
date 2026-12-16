@@ -61,8 +61,7 @@ launches = [CodexExecLaunchObservation.model_validate({
     "execution_failed": index == 2, "background": index % 4 == 0,
     "started_at": at(-100 - index), "finished_at": None,
 }).model_dump(mode="json") for index in range(21)]
-detail = {"account": account, "snapshot_count": 0, "latest_snapshots": [], "estimates": [],
-          "pricing_plan_estimates": [plan]}
+detail = {"account": account, "snapshot_count": 0, "latest_snapshots": [], "pricing_plan_estimates": [plan]}
 
 
 class Handler(BaseHTTPRequestHandler):

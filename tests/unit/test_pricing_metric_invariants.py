@@ -389,8 +389,8 @@ def test_account_dimensions_stay_attached_to_numeric_fields():
     for model, field, dimension in [
         (types.PricingQuotaSnapshot, "used_percent", "percent"),
         (types.PricingQuotaSnapshot, "window_duration_ms", "duration_ms"),
-        (types.PricingAccountEstimate, "delta_used_percent", "percent"),
-        (types.PricingAccountEstimate, "estimated_full_week_usd", "money_usd"),
+        (types.PricingPlanCapacityEstimate, "delta_used_percent", "percent"),
+        (types.PricingPlanCapacityEstimate, "estimated_total_usd", "money_usd"),
     ]:
         assert model.model_fields[field].json_schema_extra["dimension"] == dimension
 

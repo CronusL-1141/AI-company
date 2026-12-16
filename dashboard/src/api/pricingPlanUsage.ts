@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { apiFetch } from './client';
 import type { APIResponse } from '@/types';
-import type { PricingVerificationSignal } from './accountUsage';
+import type { PricingAccount, PricingVerificationSignal } from './accountUsage';
 import { accountReadOptions } from '@/lib/account-connection';
 
 /** Requests of a window priced at one price list, in use since ``in_use_from``. */
@@ -78,6 +78,7 @@ export interface PricingCatalogInUse {
 }
 
 interface AccountPlanPricingDetail {
+  account: PricingAccount;
   pricing_plan_estimates?: PricingPlanCapacityEstimate[];
   /** Absent on older servers. */
   price_catalog?: PricingCatalogInUse | null;
@@ -95,7 +96,7 @@ export function usePricingPlanCapacity(key: string) {
       (estimate) => estimate.reason_code === 'local_usage_incomplete')
       ? INCOMPLETE_REFETCH_MS : accountReadOptions.refetchInterval(query),
     queryFn: async () => (await apiFetch<APIResponse<AccountPlanPricingDetail>>(
-      '/api/account-usage/' + encodeURIComponent(key) + '?include_pricing=false',
+      '/api/account-usage/' + encodeURIComponent(key),
     )).data,
   });
 }

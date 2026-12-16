@@ -11,7 +11,6 @@ import pytest
 from pydantic import TypeAdapter, ValidationError
 
 from aiteam.services.codex_exec_launch_parser import wrapper_launch_metadata
-from aiteam.services.codex_usage_export import CodexUsageExportError, export_codex_usage
 from aiteam.types import (
     CODEX_SERVICE_TIERS,
     CodexExecLaunchObservation,
@@ -24,7 +23,6 @@ ROOT = Path(__file__).resolve().parents[2]
 SCANNED = ("src/aiteam", "scripts", "plugin")
 # Words only the full request vocabulary carries: the priced-tier and speed-mode subsets lack aliases.
 MARKERS = frozenset({"default", "priority", "flex", "batch"})
-START, END = "2026-09-14T01:00:00Z", "2026-09-14T02:00:00Z"
 
 
 def _owner(statement: ast.stmt) -> str:
@@ -65,7 +63,7 @@ def test_shared_set_matches_the_literal():
 
 
 @pytest.mark.parametrize("tier", [*get_args(CodexServiceTier), "future-tier"])
-def test_every_input_surface_accepts_exactly_the_shared_vocabulary(tmp_path, tier):
+def test_every_input_surface_accepts_exactly_the_shared_vocabulary(tier):
     known = tier in CODEX_SERVICE_TIERS
     metadata = wrapper_launch_metadata(["-c", f'service_tier="{tier}"'])
     assert metadata["requested_service_tier"] == (tier if known else None)
@@ -76,9 +74,3 @@ def test_every_input_surface_accepts_exactly_the_shared_vocabulary(tmp_path, tie
         else:
             with pytest.raises(ValidationError):
                 adapter.validate_python(tier)
-    if known:
-        entries, _ = export_codex_usage(tmp_path, START, END, tier)
-        assert entries == []
-    else:
-        with pytest.raises(CodexUsageExportError, match="service-tier"):
-            export_codex_usage(tmp_path, START, END, tier)
