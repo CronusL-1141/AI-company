@@ -12,21 +12,16 @@ from uuid import uuid4
 from aiteam.clock import utc_now
 from aiteam.paths import codex_home
 from aiteam.services.codex_account_capture import CodexAccountCaptureError
-from aiteam.services.local_plan_capture import _sample_source, _source_fence, capture_local_plan_account
+from aiteam.services.local_plan_capture import capture_local_plan, login_fence
 from aiteam.storage.account_monitor import MonitorRepository
-from aiteam.storage.account_usage import AccountUsageRepository, SummaryUnavailableError
-from aiteam.storage.codex_usage_journal import CodexUsageJournalUnavailableError
-from aiteam.types import PlanUsageSnapshot, PricingAccount, PricingPlanSnapshot, PricingQuotaSnapshot
+from aiteam.storage.account_usage import AccountUsageRepository
+from aiteam.types import PlanUsageSnapshot, PricingAccount, PricingQuotaSnapshot
 
-_CaptureResult = (
-    tuple[PricingAccount, list[PricingQuotaSnapshot]]
-    | tuple[PricingAccount, list[PricingQuotaSnapshot], list[PlanUsageSnapshot]]
-    | tuple[PricingAccount, list[PricingQuotaSnapshot], list[PlanUsageSnapshot], list[PricingPlanSnapshot]]
-)
+_CaptureResult = tuple[PricingAccount, list[PricingQuotaSnapshot], list[PlanUsageSnapshot]]
 
 _POLL_SECONDS = 10.0
 _RENEW_SECONDS = 10.0
-_CAPTURE_DEADLINE_SECONDS = 30.0  # native read/reap (19s) + bounded journal projection
+_CAPTURE_DEADLINE_SECONDS = 30.0  # native read/reap (19s), with room to spare
 _ROUND_DEADLINE_SECONDS = 35.0
 _RELEASE_DEADLINE_SECONDS = 3.0
 _LEASE_MS = 60_000
@@ -50,30 +45,14 @@ ActivityProbe = Callable[[datetime], Awaitable[bool | None]]
 def _login_source_stamp() -> tuple:
     """Cheap login-change hint; never read authentication or configuration contents."""
     root = codex_home().resolve()
-    return root, _source_fence(root)
-
-
-async def capture_monitor_account(*, repository: AccountUsageRepository) -> _CaptureResult:
-    """Require stable local source metadata as well as the native account fence."""
-    try:
-        before = await asyncio.to_thread(_sample_source)
-    except (OSError, ValueError) as error:
-        raise CodexAccountCaptureError("本机账号来源暂不可确认，此次额度未保存，请重试。") from error
-    result = await capture_local_plan_account(repository=repository)
-    try:
-        after = await asyncio.to_thread(_sample_source)
-    except (OSError, ValueError) as error:
-        raise CodexAccountCaptureError("采样期间账号来源发生变化，此次额度未保存，请重试。") from error
-    if before != after:
-        raise CodexAccountCaptureError("采样期间账号来源发生变化，此次额度未保存，请重试。")
-    return result
+    return root, login_fence(root)
 
 
 class AccountMonitorRunner:
     """Coordinate due sampling with persistent source leases and fencing.
 
     No native process is started until the repository grants a source or due claim.
-    The injected collector uses the same typed contract as capture_account;
+    The injected collector uses the same typed contract as capture_local_plan;
     storage revalidates all returned observations before committing them.
     """
 
@@ -86,7 +65,7 @@ class AccountMonitorRunner:
         activity_probe: ActivityProbe | None = None,
     ) -> None:
         self._repository = repository
-        self._capture = capture or self._capture_local
+        self._capture = capture or capture_local_plan
         self._clock = clock or utc_now
         # None: every due round samples (tests, and any caller without a probe).
         self._activity_probe = activity_probe
@@ -102,11 +81,6 @@ class AccountMonitorRunner:
         self._bootstrap_next_at: datetime | None = None
         self._source_stamp: tuple | None = None
         self._current_account_key: str | None = None
-
-    async def _capture_local(self) -> _CaptureResult:
-        return await capture_monitor_account(
-            repository=AccountUsageRepository(self._repository._db_url),
-        )
 
     @property
     def current_account_key(self) -> str | None:
@@ -222,11 +196,9 @@ class AccountMonitorRunner:
                     result = await self._collect_while_leased(claim)
                     if result is None:
                         return True
-                    account, snapshots = result[:2]
-                    plans = result[2] if len(result) >= 3 else []
-                    prices = result[3] if len(result) >= 4 else None
+                    account, snapshots, plans = result
                     saved = await self._repository.save_source_capture(
-                        claim, account, snapshots, plan_snapshots=plans, pricing_plan_snapshots=prices,
+                        claim, account, snapshots, plan_snapshots=plans,
                     )
                     if saved is not None:
                         self._bootstrap_remaining = 0
@@ -372,12 +344,6 @@ class AccountMonitorRunner:
                 return "原生账号采样超时，已安排下次重试。", False
         if isinstance(error, TimeoutError):
             return "原生账号采样超时，已安排下次重试。", False
-        if isinstance(error, SummaryUnavailableError):
-            # Infrastructure, not a data gap: nothing is saved and the next round retries.
-            return "套餐统计摘要暂时无法更新，此次额度未保存，已安排下次重试。", False
-        if isinstance(error, CodexUsageJournalUnavailableError):
-            # Same: the usage segment stays intact and the next round resumes it.
-            return "本机用量记录暂时无法读取，此次额度未保存，已安排下次重试。", False
         return "原生账号采样失败，已安排下次重试。", False
 
     async def _sample_claim(self, claim: dict[str, Any]) -> None:
@@ -395,9 +361,7 @@ class AccountMonitorRunner:
             return
         if not await self._repository.renew_claim(claim, self._clock(), lease_ms=_LEASE_MS):
             return
-        account, snapshots = result[:2]
-        plans = result[2] if len(result) >= 3 else []
-        prices = result[3] if len(result) == 4 else None
+        account, snapshots, plans = result
         expected_key = claim["state"].account_key
         if account.account_key != expected_key or any(snapshot.account_key != expected_key for snapshot in snapshots):
             await self._repository.finish(
@@ -409,7 +373,5 @@ class AccountMonitorRunner:
         elif not snapshots:
             await self._repository.finish(claim, None, [], error="此次未取得可用的周额度数据，已安排下次重试。")
         else:
-            if await self._repository.finish(
-                claim, account, snapshots, plan_snapshots=plans, pricing_plan_snapshots=prices,
-            ):
+            if await self._repository.finish(claim, account, snapshots, plan_snapshots=plans):
                 self._current_account_key = account.account_key

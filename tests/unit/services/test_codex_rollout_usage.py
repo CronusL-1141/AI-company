@@ -12,6 +12,8 @@ from aiteam.clock import from_timestamp
 from aiteam.services import codex_activity
 from aiteam.services import codex_rollout_usage as reader
 
+from .._codex_plan import make_home
+
 
 def usage(i=100, o=20, c=60, w=0, r=5):
     return dict(
@@ -335,6 +337,18 @@ def test_archived_wrong_path_identity_and_conflicting_copy(tmp_path):
     log(tmp_path, [meta(), ledger(raw=usage(i=200))])
     with pytest.raises(reader.CodexRolloutUsageError, match="conflicting_rollouts"):
         read(tmp_path)
+
+
+@pytest.mark.parametrize("archived", [False, True], ids=["active", "archived"])
+def test_homes_linking_to_the_same_logs_read_the_same_rollout(tmp_path, archived):
+    """An account home links its log directories; the session reports paths in its own home's spelling."""
+    default = make_home(tmp_path / ".codex")
+    accounts = [make_home(tmp_path / name, shares=default) for name in ("first", "second")]
+    actual = log(default, [meta(), ledger()], archived=archived)
+    spellings = [None, *(home / actual.relative_to(default) for home in (default, *accounts))]
+    results = [read(home, path) for home in (default, *accounts) for path in spellings]
+    assert results[0]["transcript_path"] == str(actual.resolve()) and results[0]["api_calls"] == 1
+    assert all(result == results[0] for result in results)
 
 
 def test_partial_tail_no_data_and_symlink_refusal(tmp_path):

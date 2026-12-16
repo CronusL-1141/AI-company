@@ -31,18 +31,19 @@ function plan(key, window, changes = {}) {
     estimated_total_usd: '2345.67', delta_usd: '23.4567', delta_used_percent: 1,
     start_snapshot_id: key + '-start-' + window, end_snapshot_id: key + '-end-' + window,
     interval_start: at(-3600000), status: 'estimated', source: 'codex_local_logs',
-    pricing_mode: 'logged_tier', catalog_version: 'browser-fixture', catalog_sha256: 'c'.repeat(64),
-    reason_code: null, ...changes };
+    pricing_mode: 'logged_tier', priced_request_count: 12, reason_code: null,
+    price_catalogs: [{ version: 'browser-fixture', catalog_sha256: 'c'.repeat(64), in_use_from: at(-7200000),
+      request_count: 12 }], ...changes };
 }
 function spark(key, window, percent) {
   return plan(key, window, { limit_id: 'codex_bengalfox', used_percent: percent,
     estimated_total_usd: null, delta_usd: null, delta_used_percent: null,
     start_snapshot_id: null, interval_start: null, status: 'unavailable',
-    pricing_mode: null, catalog_version: null, catalog_sha256: null,
+    pricing_mode: null, priced_request_count: null, price_catalogs: [],
     reason_code: 'bucket_activity_unattributed' });
 }
 const details = Object.fromEntries(accounts.map((account) => [account.account_key, {
-  account, snapshots: [], estimates: [], plan_estimates: [], pricing_plan_estimates: [
+  account, snapshots: [], estimates: [], pricing_plan_estimates: [
     plan(account.account_key, 18000000, { pricing_mode: 'standard_equivalent',
       estimated_total_usd: '345.67', used_percent: 12 }),
     plan(account.account_key, 604800000),
@@ -122,7 +123,16 @@ try {
       await route.fulfill({ json: { notices: 0, briefings: 0, tasks: 0, total: 0,
         top_count: 0, others: 0, top: null, language: url.searchParams.get('language') } }); return;
     }
+    if (url.pathname === '/api/sync/nodes') {
+      assert.equal(request.method(), 'GET');
+      await route.fulfill({ json: { role: 'standalone', node_id: 'fixture', nodes: [], center_url: '' } }); return;
+    }
     if (offline) { await route.abort('connectionrefused'); return; }
+    if (url.pathname === '/api/account-usage/other-nodes') { await send({ items: [] }); return; }
+    if (url.pathname === '/api/pricing/auto-update') {
+      assert.equal(request.method(), 'GET');
+      await send({ enabled: true, last_attempt: null, last_success_at: null }); return;
+    }
     if (url.pathname === '/api/account-usage') { await send({ accounts, current_account_key: current }); return; }
     if (breakBody && url.pathname === '/api/account-usage/' + B) { await route.continue(); return; }
     if (url.pathname === '/api/account-usage/capture') {

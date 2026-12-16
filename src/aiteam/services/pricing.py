@@ -11,12 +11,12 @@ import hashlib
 import json
 import logging
 import os
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from datetime import datetime, timedelta
 from decimal import Decimal, localcontext
 from importlib.resources import files
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from aiteam.paths import os_data_dir
 from aiteam.types import (
@@ -36,13 +36,12 @@ logger = logging.getLogger(__name__)
 
 PRICE_VERIFICATION_MAX_AGE = timedelta(days=30)
 # The notes of every rate the automatic refresh writes open with a mark; what they say
-# for people follows it and may be reworded freely. A sample stores its rates whole,
-# notes included, so a stored rate is told fetched by the mark: rate records carry no
-# field of their own for it, as samples are immutable, sync to other nodes and are read
-# by older versions that reject a key they do not know. The mark is a stored format:
-# after its fixed opening it names the source and its own version, and any mark with
-# that opening reads as fetched, so a later version may write another without an older
-# one taking its rates for verified by a person.
+# for people follows it and may be reworded freely. A stored rate is told fetched by the
+# mark: rate records carry no field of their own for it, as stored catalogs are read by
+# older versions that reject a key they do not know. The mark is a stored format: after
+# its fixed opening it names the source and its own version, and any mark with that
+# opening reads as fetched, so a later version may write another without an older one
+# taking its rates for verified by a person.
 _FETCHED_MARK_OPENING = "[aiteam:fetched:"
 FETCHED_RATE_MARK = f"{_FETCHED_MARK_OPENING}litellm:v1]"
 # What the refresh's notes opened with before the mark (task 79ba5f70, never released);
@@ -57,39 +56,43 @@ def rate_verification(record: PricingRateRecord) -> RateVerification:
     return "fetched" if record.notes.startswith((_FETCHED_MARK_OPENING, _FETCHED_RATE_SENTENCE)) else "manual"
 
 
-def price_verification_signals(
-    items: Sequence[PricingQuoteItem], *, now: datetime,
-) -> list[PricingVerificationSignal]:
-    """Describe only the rates used in a sample, without changing its amounts.
+class AppliedRate(NamedTuple):
+    """The rate a request was priced with: when and how it was verified. Both None: it had none."""
+
+    model: str | None
+    canonical_model: str | None
+    verified_at: datetime | None = None
+    verification: RateVerification | None = None
+
+
+def price_verification_signals(rates: Iterable[AppliedRate], *, now: datetime) -> list[PricingVerificationSignal]:
+    """Describe the rates requests were priced with, by model, without changing their amounts.
 
     The oldest applied rate wins for a model; unrelated tiers, models and the
     catalog's top-level timestamp cannot refresh it. Missing prices remain a
-    separate signal. Invalid, absent or future dates never imply freshness.
+    separate signal. A future date never implies freshness.
     """
     if not isinstance(now, datetime) or now.tzinfo is None or now.utcoffset() is None:
         raise ValueError("now must be a timezone-aware datetime")
-    groups: dict[str, list[PricingQuoteItem]] = {}
-    for item in items:
-        groups.setdefault(item.model, []).append(item)
+    groups: dict[str, list[AppliedRate]] = {}
+    for rate in rates:
+        groups.setdefault(rate.model, []).append(rate)
     signals = []
     for model, group in sorted(groups.items()):
-        rates = [item.rate_record for item in group if item.rate_record is not None]
-        dates = [getattr(record, "verified_at", None) for record in rates]
-        valid = all(
-            isinstance(value, datetime) and value.tzinfo is not None
-            and value.utcoffset() is not None and value <= now for value in dates
-        )
-        verified_at = min(dates) if dates and valid else None
-        status = "unpriced" if not rates else "unverified" if verified_at is None else (
+        applied = [rate for rate in group if rate.verified_at is not None]
+        verified_at = min((rate.verified_at for rate in applied), default=None)
+        if any(rate.verified_at > now for rate in applied):
+            verified_at = None
+        status = "unpriced" if not applied else "unverified" if verified_at is None else (
             "stale" if now - verified_at >= PRICE_VERIFICATION_MAX_AGE else "fresh"
         )
-        verification = None if not rates else (
-            "fetched" if any(rate_verification(record) == "fetched" for record in rates) else "manual"
+        verification = None if not applied else (
+            "fetched" if any(rate.verification == "fetched" for rate in applied) else "manual"
         )
         signals.append(PricingVerificationSignal(
             model=model, canonical_model=group[0].canonical_model,
             status=status, verified_at=verified_at, verification=verification,
-            missing_price=any(item.status == "unpriced" for item in group),
+            missing_price=len(applied) < len(group),
         ))
     return signals
 

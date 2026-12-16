@@ -30,19 +30,18 @@ Two writers:
 
 from __future__ import annotations
 
-import asyncio
 from collections import Counter
 from collections.abc import Collection, Iterable, Iterator
 from dataclasses import dataclass, field
 from typing import NamedTuple
 
-from pydantic import ValidationError
 from sqlalchemy import Row, Text, and_, func, insert, or_, select, type_coerce, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from aiteam.clock import from_timestamp, utc_now
 from aiteam.services.usage_buckets import CodexWindow, codex_counted_occurrences, codex_window_buckets
 from aiteam.services.usage_coverage import LEADER_ROLE
+from aiteam.storage.codex_usage_facts import decoded, ledger_rows
 from aiteam.storage.connection import begin_write, get_session
 from aiteam.storage.models import (
     AgentModel,
@@ -51,7 +50,7 @@ from aiteam.storage.models import (
     UsageTimeBucketModel,
 )
 from aiteam.storage.partition import own
-from aiteam.types import TOKEN_LAYERS, CodexUsageObservation, HarnessId, UsageBucket
+from aiteam.types import TOKEN_LAYERS, HarnessId, UsageBucket
 from aiteam.usage_tally import USAGE_BUCKET_SECONDS, bucket_of
 
 CODEX_CURSOR = "codex_ledger"
@@ -272,12 +271,12 @@ async def _recompute_codex_windows(
 async def _tally_window(session: AsyncSession, window: int, result: CodexRecompute) -> CodexWindow:
     """One window's response records by owner, counted against every occurrence of their responses."""
     start, end = from_timestamp(window), from_timestamp(window + USAGE_BUCKET_SECONDS)
-    facts, unreadable = await _decoded(session, _ledger_rows(_Obs.occurred_at >= start, _Obs.occurred_at < end))
+    facts, unreadable = await decoded(session, ledger_rows(_Obs.occurred_at >= start, _Obs.occurred_at < end))
     result.unreadable += unreadable
     # Copies of these responses outside the window: usually none, so nothing to decode twice.
     occurrences = list(facts)
     for chunk in _id_chunks(value.response_id for _, value in facts if value.response_id):
-        found, _ = await _decoded(session, _ledger_rows(
+        found, _ = await decoded(session, ledger_rows(
             _Obs.response_id.in_(chunk),
             or_(_Obs.occurred_at.is_(None), _Obs.occurred_at < start, _Obs.occurred_at >= end),
         ))
@@ -287,29 +286,6 @@ async def _tally_window(session: AsyncSession, window: int, result: CodexRecompu
     tally = codex_window_buckets(facts, counted)
     result.skipped.update(tally.skipped)
     return tally
-
-
-def _ledger_rows(*conditions):
-    """This node's response records meeting ``conditions``, as ``(seq, payload text)``."""
-    return select(_Obs.seq, type_coerce(_Obs.payload, Text)).where(
-        own(_Obs.origin_node), _Obs.kind == "ledger", *conditions,
-    )
-
-
-async def _decoded(session: AsyncSession, query) -> tuple[list[tuple[int, CodexUsageObservation]], int]:
-    """``(seq, payload text)`` rows decoded off the event loop; returns the facts and the unreadable count."""
-    rows = (await session.execute(query)).all()
-    return await asyncio.to_thread(_decode, rows)
-
-
-def _decode(rows: list) -> tuple[list[tuple[int, CodexUsageObservation]], int]:
-    facts, unreadable = [], 0
-    for seq, payload in rows:
-        try:
-            facts.append((int(seq), CodexUsageObservation.model_validate_json(payload)))
-        except ValidationError:
-            unreadable += 1
-    return facts, unreadable
 
 
 async def _ledger_sessions(session: AsyncSession, sessions: set[str]) -> set[str]:

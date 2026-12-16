@@ -14,7 +14,6 @@ from decimal import Decimal
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
-from uuid import uuid4
 
 import pytest
 from fastapi import FastAPI
@@ -26,27 +25,35 @@ from aiteam.api import deps, request_ledger
 from aiteam.api.routes import account_usage as routes
 from aiteam.api.routes import pricing as pricing_routes
 from aiteam.api.routes import system
+from aiteam.clock import utc_now
 from aiteam.services import pricing_refresh
 from aiteam.services.pricing import bundled_catalog, load_catalog
-from aiteam.storage import account_monitor as monitor_storage
 from aiteam.storage.account_monitor import MonitorRepository
 from aiteam.storage.account_usage import AccountUsageRepository
 from aiteam.storage.connection import close_db
+from aiteam.types import PricingAccount, PricingQuotaSnapshot
 
 from .._child_probes import exists
-from .._plan_pricing_fixtures import BASE, KEY, account, entry, price_snapshot, quota
+from .._codex_plan import (
+    WEEK,
+    WEEK_MS,
+    account_key,
+    make_home,
+    new_database,
+    new_recorder,
+    observe,
+    served,
+    session,
+    write,
+)
 
 TABLE = (Path(__file__).resolve().parents[2] / "fixtures" / "litellm" / "model_prices_sample.json").read_bytes()
 REAL_START = pricing_refresh._start_child
+KEY = account_key("refresh")
 PAGE = f"/api/account-usage/{KEY}"
 STATUS = "/api/pricing/auto-update"
-# The refresh child only sleeps, ending by itself long after any test's deadline; other
-# children (the account page's repricing) run as they would.
-SLEEPER = (
-    "import importlib, sys, time; sys.path.insert(0, sys.argv[1]); "
-    f"time.sleep(20) if sys.argv[2] == {pricing_refresh.__name__!r} "
-    "else importlib.import_module(sys.argv[2]).child_main()"
-)
+# The refresh child only sleeps, ending by itself long after any test's deadline.
+SLEEPER = "import time; time.sleep(20)"
 
 
 @pytest.fixture
@@ -61,23 +68,12 @@ def serve(tmp_path, monkeypatch):
     data.mkdir()
     monkeypatch.setenv("AITEAM_DATA_DIR", str(data))
     monkeypatch.delenv("AITEAM_PRICING_CATALOG", raising=False)
-    state = SimpleNamespace(now=BASE, previous_at=BASE, previous_usd=Decimal(0), entries=[], percent=20,
-                            complete=True, data=data, price_catalog=None, at_cleanup=None)
     repository = AccountUsageRepository(f"sqlite+aiosqlite:///{tmp_path / 'prices.sqlite'}")
-    monkeypatch.setattr(routes, "utc_now", lambda: state.now)
-    monkeypatch.setattr(monitor_storage, "utc_now", lambda: state.now)
-
-    async def capture(*, repository=None):
-        value = price_snapshot(
-            str(uuid4()), at=state.now, start=state.previous_at, previous_usd=state.previous_usd,
-            entries=state.entries, percent=state.percent, complete=state.complete, price_catalog=state.price_catalog,
-        )
-        state.previous_at, state.previous_usd = state.now, value.activity_usd
-        return account(), [quota(value)], [], [value]
+    state = SimpleNamespace(data=data, at_cleanup=None, url=repository.db_url, home=make_home(tmp_path / ".codex"))
 
     async def initialize(app):
-        await repository.init_db()
-        await MonitorRepository(repository._db_url).init_db()
+        await new_database(repository.db_url)
+        await MonitorRepository(repository.db_url).init_db()
 
     async def cleanup():
         if state.at_cleanup is not None:
@@ -86,9 +82,10 @@ def serve(tmp_path, monkeypatch):
 
     @asynccontextmanager
     async def no_account_monitor(app, db_url):
+        state.recorder = app.state.codex_usage_recorder = new_recorder(repository.db_url, state.home)
         yield
+        await state.recorder.stop()
 
-    monkeypatch.setattr(routes, "capture_account", capture)
     monkeypatch.setattr(app_module, "init_dependencies", initialize)
     monkeypatch.setattr(app_module, "cleanup_dependencies", cleanup)
     monkeypatch.setattr(app_module, "_get_mcp_http_app", lambda: None)
@@ -106,12 +103,13 @@ def serve(tmp_path, monkeypatch):
     return served
 
 
-def capture_a_model_the_catalog_lacks(connected, state):
-    """Two samples: the second has one gpt-6-luna request, which neither its catalog nor the bundled one prices."""
-    assert connected.post("/api/account-usage/capture", json={}).status_code == 200
-    state.now += timedelta(seconds=1)
-    state.entries, state.percent, state.complete = [entry("luna", model="gpt-6-luna")], 21, False
-    assert connected.post("/api/account-usage/capture", json={}).status_code == 200
+def use_a_model_the_catalog_lacks(connected, state):
+    """One observed window whose only recorded request is of gpt-6-luna, which the bundled catalog lacks."""
+    now = utc_now().replace(microsecond=0)
+    write(state.home / "sessions" / "luna.jsonl", session("luna", now - timedelta(hours=1)),
+          served("luna", now - timedelta(minutes=30), now + WEEK - timedelta(hours=2), thread="luna",
+                 model="gpt-6-luna"))
+    connected.portal.call(observe, state.url, KEY, 21, now + WEEK - timedelta(hours=2))
 
 
 def finish_refresh(connected):
@@ -152,13 +150,13 @@ def table_server(monkeypatch):
     server.server_close()
 
 
-def test_a_missing_price_on_the_page_refreshes_the_catalog_and_the_next_read_prices_it(serve, table_server):
+def test_a_missing_price_on_the_page_refreshes_the_catalog_and_the_recorder_prices_it_then(serve, table_server):
     with serve() as (connected, state):
-        capture_a_model_the_catalog_lacks(connected, state)
+        use_a_model_the_catalog_lacks(connected, state)
         first = connected.get(PAGE, params={"include_pricing": "false"})
         assert first.status_code == 200, first.text
         (before,) = first.json()["data"]["pricing_plan_estimates"]
-        assert before["unpriced_models"] == ["gpt-6-luna"] and before["repriced_request_count"] == 0
+        assert before["unpriced_models"] == ["gpt-6-luna"] and before["estimated_total_usd"] is None
         bundled = first.json()["data"]["price_catalog"]
         assert (bundled["origin"], bundled["verification"], bundled["version"]) == (
             "bundled", "manual", bundled_catalog().version)
@@ -168,24 +166,39 @@ def test_a_missing_price_on_the_page_refreshes_the_catalog_and_the_next_read_pri
         assert set(status) == {"enabled", "last_attempt", "last_success_at"}  # the switch and the attempt only
         assert status["last_attempt"]["outcome"] == "updated" and status["last_attempt"]["error"] is None
         assert status["last_success_at"] and (state.data / "pricing" / "openai_pricing.json").is_file()
+        connected.portal.call(state.recorder.run_once)  # its next round, within seconds in the API
         after_page = connected.get(PAGE, params={"include_pricing": "false"}).json()["data"]
         (after,) = after_page["pricing_plan_estimates"]
         catalog = after_page["price_catalog"]
         assert (catalog["origin"], catalog["verification"]) == ("local", "fetched")
         assert catalog["version"].startswith("litellm-") and catalog["version"] == load_catalog().version
-        # One read, one catalog: the version the page shows is the one that repriced.
-        assert after["unpriced_models"] == [] and after["repriced_request_count"] == 1
-        assert after["repricing_catalog_version"] == catalog["version"]
-        # 1000 input (200 cached, 300 written), 100 output at 0.1 / 0.01 / 0.125 / 0.5 per million.
-        assert Decimal(after["repriced_usd"]) == Decimal("0.0001395")
-
-        # A sample priced at the fetched catalog is stored and read back saying so.
-        state.price_catalog, state.now = load_catalog(), state.now + timedelta(seconds=1)
-        state.entries, state.percent = [entry("luna-2", model="gpt-6-luna")], 22
-        assert connected.post("/api/account-usage/capture", json={}).status_code == 200
-        (latest,) = connected.get(PAGE, params={"include_pricing": "false"}).json()["data"]["pricing_plan_estimates"]
-        (signal,) = latest["price_verification"]
+        assert after["unpriced_models"] == [] and after["priced_request_count"] == 1
+        assert [item["version"] for item in after["price_catalogs"]] == [catalog["version"]]
+        assert Decimal(after["delta_usd"]) == Decimal("0.0001")  # 1000 input at 0.1 per million
+        (signal,) = after["price_verification"]
         assert (signal["model"], signal["verification"]) == ("gpt-6-luna", "fetched")
+
+
+def test_a_manual_capture_reads_the_quota_and_asks_for_no_refresh(serve, monkeypatch):
+    """Only the account page asks for one (docs/pricing-auto-maintenance-design.md section 6)."""
+    asked = []
+    monkeypatch.setattr(pricing_refresh, "request_refresh", lambda choice, models, *, now: asked.append(list(models)))
+
+    async def capture():
+        now = utc_now()
+        return (PricingAccount(account_key=KEY, label="refresh", created_at=now), [PricingQuotaSnapshot(
+            snapshot_id="captured", account_key=KEY, limit_id="codex", window_duration_ms=WEEK_MS, observed_at=now,
+            resets_at=now + WEEK, used_percent=1, source="codex_app_server")], [])
+
+    monkeypatch.setattr(routes, "capture_local_plan", capture)
+    with serve() as (connected, state):
+        use_a_model_the_catalog_lacks(connected, state)
+        captured = connected.post("/api/account-usage/capture", json={})
+        assert captured.status_code == 200, captured.text
+        (estimate,) = captured.json()["data"]["pricing_plan_estimates"]
+        assert estimate["unpriced_models"] == ["gpt-6-luna"] and asked == []
+        assert connected.get(PAGE, params={"include_pricing": "false"}).status_code == 200
+        assert asked == [["gpt-6-luna"]]
 
 
 def test_a_hanging_refresh_does_not_hold_up_the_read_that_started_it(serve, monkeypatch):
@@ -204,7 +217,7 @@ def test_a_hanging_refresh_does_not_hold_up_the_read_that_started_it(serve, monk
 
     monkeypatch.setattr(pricing_refresh, "_start_child", Hanging().start)
     with serve() as (connected, state):
-        capture_a_model_the_catalog_lacks(connected, state)
+        use_a_model_the_catalog_lacks(connected, state)
         started = time.monotonic()
         response = connected.get(PAGE, params={"include_pricing": "false"})
         answered_while_hanging = not returned.is_set()
@@ -233,7 +246,7 @@ def test_the_switch_persists_and_stops_the_refresh(serve, monkeypatch):
         switched = connected.put(STATUS, json={"enabled": False})
         assert switched.status_code == 200 and switched.json()["data"]["enabled"] is False
         assert pricing_refresh.read_state().enabled is False  # stored, not only answered
-        capture_a_model_the_catalog_lacks(connected, state)
+        use_a_model_the_catalog_lacks(connected, state)
         assert connected.get(PAGE, params={"include_pricing": "false"}).status_code == 200
         finish_refresh(connected)
         assert starts == [] and connected.get(STATUS).json()["data"]["last_attempt"] is None
@@ -260,7 +273,7 @@ def test_a_corrupt_local_catalog_reads_as_the_bundled_one_without_503(serve):
     with serve() as (connected, state):
         (state.data / "pricing").mkdir()
         (state.data / "pricing" / "openai_pricing.json").write_text("{ half a catalog")
-        capture_a_model_the_catalog_lacks(connected, state)
+        use_a_model_the_catalog_lacks(connected, state)
         page = connected.get(PAGE)
         assert page.status_code == 200, page.text
         catalog = page.json()["data"]["price_catalog"]
@@ -271,7 +284,7 @@ def test_a_corrupt_local_catalog_reads_as_the_bundled_one_without_503(serve):
 def test_an_unreadable_configured_catalog_reads_as_no_catalog(serve, monkeypatch, tmp_path):
     monkeypatch.setenv("AITEAM_PRICING_CATALOG", str(tmp_path / "removed.json"))
     with serve() as (connected, state):
-        capture_a_model_the_catalog_lacks(connected, state)
+        use_a_model_the_catalog_lacks(connected, state)
         page = connected.get(PAGE)
         assert page.status_code == 200 and page.json()["data"]["price_catalog"] is None
 
@@ -307,7 +320,7 @@ def gone(pid, within=5.0):
 
 
 def start_a_slow_refresh(connected, state, sleeper):
-    capture_a_model_the_catalog_lacks(connected, state)
+    use_a_model_the_catalog_lacks(connected, state)
     assert connected.get(PAGE, params={"include_pricing": "false"}).status_code == 200
     assert sleeper.event.wait(timeout=30), "the refresh child did not start"
     (pid,) = sleeper.pids

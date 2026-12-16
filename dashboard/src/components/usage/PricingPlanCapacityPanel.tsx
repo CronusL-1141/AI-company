@@ -2,7 +2,7 @@ import { useRef, useState } from 'react';
 import { usePricingPlanCapacity, useResetPricingPlanAnchor } from '@/api/pricingPlanUsage';
 import type { PricingPlanCapacityEstimate } from '@/api/pricingPlanUsage';
 import { Button } from '@/components/ui/button';
-import { useT } from '@/i18n';
+import { useT, type Translations } from '@/i18n';
 import { formatDateTimeSystemLocale, parseServerTime } from '@/lib/datetime';
 import { accountErrorMessage } from '@/lib/account-connection';
 
@@ -11,7 +11,7 @@ const LIMIT_DISPLAY_NAMES = new Map<string, string>([
   ['codex_bengalfox', 'GPT-5.3-Codex-Spark'],
 ]);
 
-function formatPlanUsd(value: string | null | undefined, allowZero = false): string | null {
+function formatPlanUsd(value: string | null | undefined): string | null {
   if (typeof value !== 'string' || value.length > 1000) return null;
   const match = /^(\d+)(?:\.(\d+))?(?:[eE]([+-]?\d+))?$/.exec(value);
   if (!match) return null;
@@ -19,7 +19,7 @@ function formatPlanUsd(value: string | null | undefined, allowZero = false): str
   if (!Number.isSafeInteger(exponent)) return null;
   const digits = match[1] + (match[2] ?? '');
   const first = digits.search(/[1-9]/);
-  if (first < 0) return allowZero ? '$0.00' : null;
+  if (first < 0) return null;
   const point = match[1].length + exponent;
   if (point - first <= -2) return '< $0.01';
   if (point > 100) return null;
@@ -75,17 +75,32 @@ function PricingPlanAnchorResetButton({ estimate }: { estimate: PricingPlanCapac
   );
 }
 
+/** The line beside the amount's label when there is no amount, and what explains it. */
+function missingAmount(estimate: PricingPlanCapacityEstimate, t: Translations['accountUsage']): { label: string; note?: string } {
+  if (estimate.status === 'expired') return { label: t.planExpired };
+  if (estimate.status === 'collecting') return { label: t.planCollecting };
+  switch (estimate.reason_code) {
+    case 'local_usage_incomplete':
+      return { label: t.planUsageIncomplete, note: estimate.pending_request_count
+        ? t.planUsageUnpricedYetNote(estimate.pending_request_count)
+        : t.planUsageIncompleteNote(estimate.pending_file_count ?? 0, estimate.pending_bytes ?? 0) };
+    case 'local_usage_unavailable':
+      return { label: t.planLocalUsageUnavailable, note: t.planLocalUsageUnavailableNote };
+    case 'pricing_unavailable':
+      return { label: t.planPriceListUnavailable };
+    case 'pricing_incomplete':
+      return { label: t.planNoPrice };
+    default:
+      return { label: t.planUnavailable };
+  }
+}
+
+const NOTICE_CLASS = 'mt-4 rounded-lg border border-amber-500/40 bg-amber-50 p-3 text-sm text-amber-800 dark:bg-amber-950/30 dark:text-amber-200';
+
 export function PricingPlanCapacityPanel({ accountKey }: { accountKey: string }) {
   const t = useT().accountUsage;
   const query = usePricingPlanCapacity(accountKey);
-  const windowKey = (item: { account_key: string; limit_id: string; window_duration_ms: number; resets_at: string }) =>
-    JSON.stringify([item.account_key, item.limit_id, item.window_duration_ms, item.resets_at]);
-  const priced = query.data?.pricing_plan_estimates ?? [];
-  const pricedKeys = new Set(priced.map(windowKey));
-  const legacy = (query.data?.plan_estimates ?? []).filter((item) => !pricedKeys.has(windowKey(item)));
-  const estimates = [...priced, ...legacy].filter((item) => item.account_key === accountKey);
-  const statuses = { estimated: t.planUnavailable, collecting: t.planCollecting,
-    unavailable: t.planUnavailable, expired: t.planExpired };
+  const estimates = (query.data?.pricing_plan_estimates ?? []).filter((item) => item.account_key === accountKey);
   const windowLabel = (duration: number) => duration === 604_800_000 ? t.planWeek
     : duration % 86_400_000 === 0 ? t.planDays(duration / 86_400_000)
       : duration % 3_600_000 === 0 ? t.planHours(duration / 3_600_000) : t.planMinutes(duration / 60_000);
@@ -96,71 +111,28 @@ export function PricingPlanCapacityPanel({ accountKey }: { accountKey: string })
       {query.isError && <p role="alert" className="rounded-lg border border-destructive/40 p-3 text-sm">{accountErrorMessage(query.error, t.connectionUnavailable, t.saveError)}</p>}
       {!query.isLoading && !query.isError && estimates.length === 0 && <p className="rounded-lg border p-5 text-sm text-muted-foreground">{t.planUnavailable}</p>}
       <div className="grid gap-4 lg:grid-cols-2">{estimates.map((estimate) => {
-        const pricing = priced.find((item) => item === estimate) ?? null;
-        const cyclePrediction = pricing?.prediction_basis === 'cycle_anchor_missing_zero';
-        const amount = formatPlanUsd(pricing?.estimated_total_usd, cyclePrediction);
-        const standard = pricing?.pricing_mode === 'standard_equivalent';
-        const loggedTier = pricing?.pricing_mode === 'logged_tier';
-        const metadata = (standard || loggedTier || pricing?.pricing_mode === 'launch_requested') && typeof pricing?.catalog_version === 'string' && Boolean(pricing.catalog_version.trim())
-          && typeof pricing?.catalog_sha256 === 'string' && /^[a-f0-9]{64}$/.test(pricing.catalog_sha256);
-        const noMetadata = pricing?.pricing_mode === null && pricing?.catalog_version === null
-          && pricing?.catalog_sha256 === null;
-        const predictionMetadata = cyclePrediction ? metadata || noMetadata : metadata;
-        const predictionReason = pricing?.reason_code == null || (cyclePrediction
-          && (pricing.reason_code === 'pricing_incomplete' || pricing.reason_code === 'pricing_unavailable'));
-        const available = pricing?.source === 'codex_local_logs' && pricing.limit_id === 'codex'
-          && pricing.status === 'estimated' && predictionReason && predictionMetadata
-          && amount !== null && formatPlanUsd(pricing.delta_usd, cyclePrediction) !== null
-          && Number.isInteger(pricing.delta_used_percent) && pricing.delta_used_percent !== null
-          && pricing.delta_used_percent > 0 && pricing.delta_used_percent <= 100
-          && Number.isInteger(pricing.used_percent) && pricing.used_percent !== null
-          && pricing.used_percent >= 0 && pricing.used_percent <= 100
-          && typeof pricing.start_snapshot_id === 'string' && Boolean(pricing.start_snapshot_id)
-          && typeof pricing.interval_start === 'string' && Boolean(pricing.interval_start);
-        const lastAmount = formatPlanUsd(pricing?.last_estimated_total_usd ?? null, cyclePrediction);
-        const lastObservedAt = pricing?.last_estimate_observed_at ?? null;
-        const lastObservation = typeof lastObservedAt === 'string'
-          && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(lastObservedAt)
-          ? parseServerTime(lastObservedAt) : null;
-        const latestObservation = parseServerTime(pricing?.observed_at);
-        const lastAvailable = pricing?.source === 'codex_local_logs' && pricing.limit_id === 'codex'
-          && pricing.status !== 'expired' && lastAmount !== null && lastObservation !== null
-          && latestObservation !== null && lastObservation.getTime() <= latestObservation.getTime();
-        const displayedAmount = available ? amount : lastAvailable ? lastAmount : null;
-        const unavailableLabel = estimate.reason_code === 'local_usage_unavailable' ? t.planLocalUsageUnavailable
-          : estimate.reason_code === 'activity_coverage_unknown' ? t.planAlignedUsageUnavailable
-            : pricing ? statuses[pricing.status] : estimate.status === 'expired' ? t.planExpired : t.planUnavailable;
+        // An amount only with an estimate: usage still being read never shows as a smaller number.
+        const amount = estimate.status === 'estimated' ? formatPlanUsd(estimate.estimated_total_usd) : null;
+        const missing = amount === null ? missingAmount(estimate, t) : null;
         const limitName = LIMIT_DISPLAY_NAMES.get(estimate.limit_id) ?? estimate.limit_id;
         // Unpriced usage adds nothing to the amount: name the models so $0 never reads as "spent nothing".
-        const unpricedModels = pricing && pricing.status !== 'expired'
-          ? (pricing.unpriced_models ?? []).filter((model) => typeof model === 'string' && Boolean(model.trim()))
-          : [];
-        const unpricedRequests = Number.isSafeInteger(pricing?.unpriced_request_count)
-          ? pricing?.unpriced_request_count ?? null : null;
-        // Requests no sample priced, priced at the current catalog when read: already in the cycle's
-        // subtotal, shown with it whether or not an amount could be extrapolated yet.
-        const repricedRequests = Number.isSafeInteger(pricing?.repriced_request_count)
-          ? pricing?.repriced_request_count ?? 0 : 0;
-        const repricedAmount = formatPlanUsd(pricing?.repriced_usd, true);
-        const repricedSubtotal = formatPlanUsd(pricing?.delta_usd, true);
-        const repricingVersion = pricing?.repricing_catalog_version?.trim() ?? '';
-        const repriced = repricedRequests > 0 && repricedAmount !== null && repricedSubtotal !== null
-          && Boolean(repricingVersion);
+        const unpricedModels = (estimate.unpriced_models ?? []).filter((model) => Boolean(model.trim()));
+        const unattributed = estimate.unattributed_request_count ?? 0;
         return (
           <article key={estimate.account_key + '-' + estimate.limit_id + '-' + estimate.window_duration_ms + '-' + estimate.resets_at}
             className="rounded-xl border bg-card p-5" aria-label={limitName + ' ' + windowLabel(estimate.window_duration_ms)}>
             <header className="mb-5 flex flex-wrap items-center justify-between gap-2">
               <h2 className="font-semibold">{windowLabel(estimate.window_duration_ms)}</h2>
               <span className="text-xs text-muted-foreground">{limitName}
-                {estimate.source === 'codex_local_logs' && <span className="ml-2">{t.planLocalSampleEstimate}</span>}
+                <span className="ml-2">{t.planLocalSampleEstimate}</span>
               </span>
             </header>
             <dl className="grid grid-cols-2 gap-4">
               <div><dt className="text-sm text-muted-foreground">{t.planDollarCapacity}</dt>
                 <dd className="mt-2 break-words tabular-nums" data-dimension="money_usd">
-                  <span className={displayedAmount !== null ? 'text-3xl font-semibold tracking-tight' : 'text-lg font-medium'}>{displayedAmount ?? unavailableLabel}</span>
+                  <span className={missing === null ? 'text-3xl font-semibold tracking-tight' : 'text-lg font-medium'}>{missing?.label ?? amount}</span>
                   {/* 只说明金额口径，不展示档位构成（用户 2026-10-16 裁定）；没有金额就不出说明。 */}
-                  {displayedAmount !== null && <p className="mt-1 text-xs text-muted-foreground">{t.planApiEquivalent}</p>}
+                  {missing === null && <p className="mt-1 text-xs text-muted-foreground">{t.planApiEquivalent}</p>}
                 </dd>
               </div>
               <div><dt className="text-sm text-muted-foreground">{t.planUsed}</dt>
@@ -170,22 +142,26 @@ export function PricingPlanCapacityPanel({ accountKey }: { accountKey: string })
                 </dd>
               </div>
             </dl>
-            {unpricedModels.length > 0 && <p role="note" data-testid="unpriced-models"
-              className="mt-4 rounded-lg border border-amber-500/40 bg-amber-50 p-3 text-sm text-amber-800 dark:bg-amber-950/30 dark:text-amber-200">
-              {t.planUnpricedModels(unpricedModels, unpricedRequests)}
+            {missing?.note && <p role="note" data-testid="usage-incomplete" className={NOTICE_CLASS}>{missing.note}</p>}
+            {unpricedModels.length > 0 && <p role="note" data-testid="unpriced-models" className={NOTICE_CLASS}>
+              {t.planUnpricedModels(unpricedModels, estimate.unpriced_request_count ?? null)}
             </p>}
-            {repriced && <p data-testid="repriced-requests" className="mt-4 text-sm text-muted-foreground">
-              {t.planRepriced(repricedRequests, repricedAmount!, repricingVersion, repricedSubtotal!)}
+            {unattributed > 0 && <p data-testid="unattributed-requests" className="mt-4 text-sm text-muted-foreground">
+              {t.planUnattributed(unattributed)}
             </p>}
-            {pricing && Boolean(pricing.price_verification?.length) && <details className="mt-4 border-t pt-3 text-xs">
+            {Boolean(estimate.price_verification?.length) && <details className="mt-4 border-t pt-3 text-xs">
               <summary className="cursor-pointer font-medium">{t.priceSource}
-                {pricing.price_verification?.some((signal) => signal.status !== 'fresh' || signal.missing_price)
+                {estimate.price_verification?.some((signal) => signal.status !== 'fresh' || signal.missing_price)
                   && <span className="ml-2 text-amber-700 dark:text-amber-300">{t.priceReviewNeeded}</span>}
               </summary>
-              {pricing.catalog_version && <p className="mt-2 font-mono text-muted-foreground">{pricing.catalog_version}</p>}
+              {estimate.price_catalogs?.map((used, index, all) => <p key={used.in_use_from} data-testid="catalog-used" className="mt-2 text-muted-foreground">
+                <span className="font-mono">{used.version}</span>
+                {/* The first also covers usage from before it was noted, so it has no start to show. */}
+                {all.length > 1 && t.priceCatalogUse(used.request_count, index > 0 ? formatDateTimeSystemLocale(used.in_use_from) : null)}
+              </p>)}
               <p className="mt-2 text-muted-foreground">{t.priceVerificationScope}</p>
               <ul className="mt-2 space-y-2" aria-label={t.priceSource}>
-                {pricing.price_verification?.map((signal) => <li key={signal.model}>
+                {estimate.price_verification?.map((signal) => <li key={signal.model}>
                   <span className="font-mono">{signal.model}</span>
                   {signal.canonical_model && signal.canonical_model !== signal.model
                     && <span className="text-muted-foreground"> → {signal.canonical_model}</span>}
@@ -202,7 +178,7 @@ export function PricingPlanCapacityPanel({ accountKey }: { accountKey: string })
                 </li>)}
               </ul>
             </details>}
-            {pricing && <PricingPlanAnchorResetButton estimate={pricing} />}
+            <PricingPlanAnchorResetButton estimate={estimate} />
           </article>
         );
       })}</div>

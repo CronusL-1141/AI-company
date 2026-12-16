@@ -2997,7 +2997,7 @@ class AccountUsageMonitorModel(Base):
 
 
 class AccountPlanSnapshotModel(OriginNodeMixin, Base):
-    """Immutable activity-token observations paired with quota snapshots."""
+    """Immutable plan observations paired with quota snapshots; early ones also carry activity tokens."""
 
     __tablename__ = "account_plan_snapshots"
     __table_args__ = (
@@ -3011,7 +3011,7 @@ class AccountPlanSnapshotModel(OriginNodeMixin, Base):
 
 
 class AccountPlanPriceSnapshotModel(OriginNodeMixin, Base):
-    """Independent immutable monetary samples linked to quota snapshot IDs."""
+    """No longer written: the request prices earlier versions sampled with each quota snapshot."""
 
     __tablename__ = "account_plan_price_snapshots"
     __table_args__ = (
@@ -3036,10 +3036,10 @@ class AccountPlanPriceAnchorModel(OriginNodeMixin, Base):
 
 
 class AccountPlanSummaryModel(Base):
-    """Per-window state derived from one account's plan or price snapshots.
+    """No longer read or written: per-window sums once derived from the sampled prices.
 
-    Maintained in the insert transaction and rebuildable from the immutable rows at
-    any time (services/plan_summary.py); never the only copy of anything.
+    Kept for databases that have rows in it; plan estimates add up the usage journal
+    (docs/account-usage-monitor-design.md section 8).
     """
 
     __tablename__ = "account_plan_summaries"
@@ -3051,12 +3051,7 @@ class AccountPlanSummaryModel(Base):
 
 
 class AccountPlanCycleRequestModel(Base):
-    """Request IDs already counted in a window's current price cycle.
-
-    The de-duplication set of ``plan_summary.advance_cycle``; ``kind`` is "auto" for
-    the automatic cycle and "manual" for the one starting at a saved anchor. Derived
-    and rebuildable like the summaries.
-    """
+    """No longer read or written: the requests ``AccountPlanSummaryModel`` had counted."""
 
     __tablename__ = "account_plan_cycle_requests"
 
@@ -3072,7 +3067,7 @@ class AccountPlanCycleRequestModel(Base):
 class CodexUsageObservationModel(OriginNodeMixin, Base):
     """Append-only minimal native usage evidence, independent of predictions.
 
-    ``seq`` is the order in which facts were recorded: the prediction consumes
+    ``seq`` is the order in which facts were recorded: the bucket ledger consumes
     facts by it, so late facts are still consumed once. The other key columns
     copy payload fields for indexed lookups. Existing databases receive these
     columns through ``connection.COLUMNS_TO_ENSURE`` and a payload backfill.
@@ -3086,6 +3081,8 @@ class CodexUsageObservationModel(OriginNodeMixin, Base):
         # Covering: "does this session/source have a ledger fact by then" never reads a payload.
         Index("ix_codex_usage_observations_session_kind_seq", "session_id", "kind", "seq"),
         Index("ix_codex_usage_observations_source_kind_seq", "source_id", "kind", "seq"),
+        # Covering: which sessions counted usage in a period, when none of them recorded responses.
+        Index("ix_codex_usage_observations_counts", "occurred_at", "session_id", sqlite_where=text("kind = 'legacy'")),
     )
 
     observation_id: Mapped[str] = mapped_column(String(64), primary_key=True)
@@ -3114,6 +3111,58 @@ class CodexUsageSourceCursorModel(Base):
     source_namespace: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
     revision: Mapped[int] = mapped_column(Integer, nullable=False)
     payload: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
+
+
+class PricingCatalogPeriodModel(Base):
+    """Every price catalog that was in use here, from when, and its content (types.PricingCatalogPeriod).
+
+    Append-only. A catalog stays in use until the next row's moment; the same content
+    coming back into use is a new row.
+    """
+
+    __tablename__ = "pricing_catalog_periods"
+
+    in_use_from: Mapped[datetime] = mapped_column(UtcDateTime, primary_key=True)
+    version: Mapped[str] = mapped_column(String(200), nullable=False)
+    catalog_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    origin: Mapped[str] = mapped_column(String(16), nullable=False)  # types.PricingCatalogChoice.origin
+    payload: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
+
+
+class CodexUsageChargeModel(Base):
+    """One row per response this machine's logs recorded: its quota windows and what it costs.
+
+    Entered with the response's fact (``awaiting``), completed with the windows when the
+    log states them, and priced once (aiteam.storage.codex_usage_charges): a ``priced``
+    amount never changes. The window says which account the response counts for. Kept
+    beside the facts, not in them, because facts are never rewritten.
+    """
+
+    __tablename__ = "codex_usage_charges"
+    __table_args__ = (
+        Index("ix_codex_usage_charges_occurred_at", "occurred_at"),
+        # What is still to be priced: a handful of rows, however long the table gets.
+        Index("ix_codex_usage_charges_open", "status", "catalog_from", sqlite_where=text("status != 'priced'")),
+    )
+
+    response_id: Mapped[str] = mapped_column(String(256), primary_key=True)
+    occurred_at: Mapped[datetime] = mapped_column(UtcDateTime, nullable=False)
+    limit_id: Mapped[str | None] = mapped_column(String(256), nullable=True)
+    primary_window_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    primary_resets_at: Mapped[datetime | None] = mapped_column(UtcDateTime, nullable=True)
+    secondary_window_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    secondary_resets_at: Mapped[datetime | None] = mapped_column(UtcDateTime, nullable=True)
+    # "awaiting", then one of types.PricingUsageCharge.status; the columns below follow that type.
+    status: Mapped[str] = mapped_column(String(16), nullable=False)
+    catalog_from: Mapped[datetime | None] = mapped_column(UtcDateTime, nullable=True)
+    model: Mapped[str | None] = mapped_column(String(256), nullable=True)
+    canonical_model: Mapped[str | None] = mapped_column(String(256), nullable=True)
+    service_tier: Mapped[str | None] = mapped_column(String(256), nullable=True)
+    tier_basis: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    # Millionths of a millionth of a dollar: whole numbers, so that SQL adds them up exactly.
+    amount_pico_usd: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    rate_verified_at: Mapped[datetime | None] = mapped_column(UtcDateTime, nullable=True)
+    rate_verification: Mapped[str | None] = mapped_column(String(16), nullable=True)
 
 
 class UsageTimeBucketModel(OriginNodeMixin, Base):

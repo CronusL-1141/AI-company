@@ -1,17 +1,23 @@
-"""Export a local, explicitly scoped request sample as importable JSON."""
+"""Export a local request sample as importable JSON; check the stored plan amounts by hand."""
 
 from __future__ import annotations
 
+import asyncio
 import json
+from decimal import Decimal
 from pathlib import Path
-from typing import get_args
+from typing import TYPE_CHECKING, get_args
 
 import typer
 
 from aiteam.services.codex_usage_export import CodexUsageExportError, export_codex_usage
 from aiteam.types import CodexServiceTier
 
-app = typer.Typer(help="导出本地 Codex 逐请求用量样本（不绑定账号）", no_args_is_help=True)
+if TYPE_CHECKING:
+    from aiteam.services.codex_charge_check import ChargeCheck
+
+app = typer.Typer(help="导出本地 Codex 逐请求用量样本；手动核对套餐估算存下的金额", no_args_is_help=True)
+_DIFFERING_SHOWN = 20
 
 _GAPS = {
     "missing_request_id": "缺少真实 response_id",
@@ -28,7 +34,7 @@ _GAPS = {
 
 @app.callback()
 def account_usage() -> None:
-    """只读导出本地账本，不保存账号或导入批次。"""
+    """只读：导出本地账本，或核对存下的金额；不保存账号或导入批次。"""
 
 
 @app.command("export")
@@ -73,3 +79,76 @@ def export_usage(
     ))
     if has_gaps:
         raise typer.Exit(2)
+
+
+@app.command("check")
+def check_amounts(
+    db: Path | None = typer.Option(
+        None, "--db",
+        help="数据库路径；默认与 API 相同（AITEAM_DB_PATH，或 OS 数据目录里的 aiteam.db，aiteam paths 可查）",
+    ),
+) -> None:
+    """把各账号当前额度窗口的请求整段重算一遍，和存下的金额比对。
+
+    页面只汇总入库时存下的金额，从不重算；怀疑数字不对时手动跑这个。时段、价格表与计价规则
+    都和页面一致：每次请求按发生时在用的价格表。只读打开数据库，不改任何金额。
+
+    退出码：0 全部一致；1 拒绝执行；2 有出入，或有请求还没计价。
+    """
+    from aiteam.database_path import AmbiguousDatabasePathError, default_db_path, resolve_database
+    from aiteam.storage.schema_generation import SchemaTooNew, refuse_newer
+
+    target = (db or default_db_path()).expanduser()
+    if not target.is_file():
+        typer.echo(f"拒绝执行：数据库不存在：{target}", err=True)
+        raise typer.Exit(1)
+    try:
+        target = resolve_database(target)
+        refuse_newer(target)
+    except (SchemaTooNew, AmbiguousDatabasePathError) as exc:
+        typer.echo(f"拒绝执行：{exc}", err=True)
+        raise typer.Exit(1) from exc
+    checks = asyncio.run(_checked(target))
+    for check in checks:
+        _echo_check(check)
+    if not checks:
+        typer.echo("没有账号处在有效的额度窗口里，没有可核对的金额。")
+    if not all(check.agrees for check in checks):
+        raise typer.Exit(2)
+
+
+async def _checked(database: Path) -> list[ChargeCheck]:
+    """The check, run as the node the database belongs to: as in its API, another node's rows are left out."""
+    from aiteam.clock import utc_now
+    from aiteam.services.codex_charge_check import check_current_windows
+    from aiteam.services.usage_backfill import readonly_url
+    from aiteam.storage.connection import get_session
+    from aiteam.sync import context as sync_context
+    from aiteam.sync.node import governance_scope, load_node_status, node_file, registered_node
+
+    url = readonly_url(database)
+    async with get_session(url) as session:
+        registration = await (await session.connection()).run_sync(registered_node)
+    status = await asyncio.to_thread(load_node_status, node_file(database), registration)
+    sync_context.set_process_node(status.node_id, status.role.value, own_origins=governance_scope(status).origins)
+    return await check_current_windows(url, now=utc_now())
+
+
+def _echo_check(check: ChargeCheck) -> None:
+    window = check.interval
+    typer.echo(f"账号 {window.account_key[:8]}，{window.window_duration_ms / 3_600_000:g} 小时窗口，"
+               f"{window.since.astimezone():%m-%d %H:%M} 到 {window.until.astimezone():%m-%d %H:%M}（本机时间）")
+    typer.echo(f"  请求 {check.requests} 次；存下 ${check.stored_usd:,.4f}，重算 ${check.recomputed_usd:,.4f}，"
+               f"相差 ${check.stored_usd - check.recomputed_usd:,.4f}")
+    if check.pending:
+        typer.echo(f"  还没计价 {check.pending} 次：记录器下一轮会补上")
+    if check.not_entered:
+        typer.echo(f"  有记录、没有入账 {check.not_entered} 次")
+    for response_id, stored, again in check.differing[:_DIFFERING_SHOWN]:
+        typer.echo(f"  不一致 {response_id}：存下 {_amount(stored)}，重算 {_amount(again)}")
+    if len(check.differing) > _DIFFERING_SHOWN:
+        typer.echo(f"  …… 共 {len(check.differing)} 次不一致")
+
+
+def _amount(value: Decimal | None) -> str:
+    return "没有价格" if value is None else f"${value:,.6f}"

@@ -19,8 +19,8 @@ from pathlib import Path
 import aiteam
 from aiteam import paths
 from aiteam.services import codex_local_usage as local
-from aiteam.services.codex_home import configured_codex_home
 from aiteam.services.codex_usage_export import _unique_object
+from aiteam.services.codex_usage_sources import JOURNAL_DIRECTORIES, journal_directories
 
 _FIELDS = local._FIELDS
 _MAX_BYTES = 512 * 1024 * 1024
@@ -47,35 +47,29 @@ def _configured_codex_home(codex_home: str | Path | None = None) -> Path:
 
 
 def resolve_codex_home(codex_home: str | Path | None = None) -> Path:
-    """Canonicalize the configured root only; internal paths remain NOFOLLOW."""
+    """Canonicalize the configured root; its log directories follow ``journal_directories``."""
     return _configured_codex_home(codex_home).resolve()
 
 
-def _source_path(path: str | Path | None, codex_home: str | Path | None) -> Path | None:
+def _source_path(path: str | Path | None, home: Path) -> Path | None:
+    """A reported path as its file is found below the home's own log directories.
+
+    The session reports it in the spelling of the home it runs with: an alias of this
+    home, or another account's home that links to the same logs.
+    """
     if not path:
         return None
     source = Path(os.path.abspath(Path(path).expanduser()))
-    home = resolve_codex_home(codex_home)
-    # Alias comparison, not resolution: a reported path may carry the configured CODEX_HOME
-    # spelling or the default one instead of the resolved home, so both are tried as spelled.
-    roots = [codex_home, configured_codex_home(), paths.CODEX_DEFAULT_HOME]
-    for root in roots:
-        if root is None:
-            continue
-        lexical_root = Path(os.path.abspath(Path(root).expanduser()))
-        if lexical_root.resolve() != home:
-            continue
-        try:
-            relative = source.relative_to(lexical_root)
-        except ValueError:
-            continue
-        return home / relative
+    storages = journal_directories(home)
+    for parent in source.parents:
+        if parent.name in JOURNAL_DIRECTORIES and (storage := parent.resolve()) in storages:
+            return storage / source.relative_to(parent)
     return source
 
 
 def _read_rows(path: Path) -> list[dict]:
     try:
-        # Refuse symbolic links, including ancestors. Reuse the bounded reader's
+        # Refuse symbolic links at every component of the located path. Reuse the bounded reader's
         # filesystem boundary without reusing its account/provider restriction.
         descriptor = local._open_directory(path.parent)
         try:
@@ -151,10 +145,7 @@ def _session_id(rows: list[dict]) -> str | None:
 def _candidate_paths(home: Path, session_id: str, supplied_name: str | None = None):
     deadline = time.monotonic() + _MAX_SECONDS
     count = 0
-    for name in ("sessions", "archived_sessions"):
-        root = home / name
-        if not root.exists():
-            continue
+    for root in journal_directories(home):
         for folder, dirs, files in os.walk(root, followlinks=False):
             dirs[:] = [d for d in dirs if not (Path(folder) / d).is_symlink()]
             count += len(dirs) + len(files)
@@ -247,7 +238,7 @@ def resolve_codex_rollout_path(
 ) -> Path | None:
     """Locate identity, including exact archived basenames and suffixed segments."""
     home = resolve_codex_home(codex_home)
-    found = _load_rollouts(session_id, _source_path(transcript_path, codex_home), home)
+    found = _load_rollouts(session_id, _source_path(transcript_path, home), home)
     return found[0] if found else None
 
 
@@ -560,7 +551,7 @@ def parse_codex_rollout_usage_observation(
     """
     home = resolve_codex_home(codex_home)
     try:
-        loaded = _load_rollouts(expected_session_id, _source_path(path, codex_home), home)
+        loaded = _load_rollouts(expected_session_id, _source_path(path, home), home)
         if loaded is None:
             return None, None
         result = _parse(loaded[0], expected_session_id, home, set(), loaded=loaded)

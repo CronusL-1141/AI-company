@@ -5,7 +5,8 @@ from copy import deepcopy
 
 import pytest
 
-from aiteam.services.codex_usage_journal import scan_journal_file, source_namespace
+from aiteam.services.codex_usage_journal import scan_journal_file
+from aiteam.services.codex_usage_sources import source_namespace
 
 
 def rows(tier="ultrafast"):
@@ -92,15 +93,15 @@ def test_settings_after_initial_pair_does_not_reprice_active_turn(tmp_path):
 
 
 def test_old_cursor_cannot_invent_a_first_turn_candidate(tmp_path):
-    from aiteam.services.codex_usage_journal import _decode
+    from aiteam.services.codex_usage_records import decode_line
     from aiteam.types import CodexUsageContext
 
     # Old cursors had no usage_seen field, even when earlier usage was consumed.
     context = CodexUsageContext(session_id="thread", turn_context_seen=False)
-    context, _ = _decode(encoded([rows()[1]]), context)
-    context, _ = _decode(encoded([rows()[2]]), context)
-    _, fact = _decode(encoded([rows()[3]]), context)
-    assert fact["service_tier"] is None
+    context, _ = decode_line(encoded([rows()[1]]), context)
+    context, _ = decode_line(encoded([rows()[2]]), context)
+    _, line = decode_line(encoded([rows()[3]]), context)
+    assert line.observation["service_tier"] is None
 
 
 def test_blank_line_also_breaks_adjacent_pair(tmp_path):

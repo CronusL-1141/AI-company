@@ -1,8 +1,13 @@
 """API-lifetime local usage recording, independent of account prediction.
 
-Each tick also advances the time-bucketed usage ledger over the facts recorded so far
-(aiteam.storage.usage_buckets), when the recorder is given the ledger: no timer of its
-own, and a failed projection is retried on the next tick without holding up recording.
+Each tick looks for session logs that changed and reads them, most recently written
+first, until its time is up (codex_usage_schedule). ``coverage`` says how far that has
+got, so that a reader of the recorded usage can tell "none" from "not read yet".
+
+Each tick then prices the responses it entered (codex_usage_pricer), and advances the
+time-bucketed usage ledger over the facts recorded so far (aiteam.storage.usage_buckets)
+when the recorder is given the ledger: no timer of their own, and what fails is retried
+on the next tick without holding up recording.
 """
 
 from __future__ import annotations
@@ -10,20 +15,24 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections import deque
+from datetime import datetime
 from pathlib import Path
 
 from aiteam import paths
-from aiteam.services.codex_usage_journal import (
-    CodexJournalDiscovery,
-    probe_source,
-    scan_journal_file,
-    source_namespace,
-)
+from aiteam.services.codex_usage_journal import scan_journal_file
+from aiteam.services.codex_usage_pricer import CodexUsagePricer
+from aiteam.services.codex_usage_schedule import SourceSchedule
+from aiteam.services.codex_usage_sources import SourceFile, source_namespace
 from aiteam.storage.codex_usage_journal import CodexUsageJournalRepository
 from aiteam.storage.usage_buckets import UsageBucketStore
+from aiteam.types import CodexUsageCoverage
 
 _logger = logging.getLogger(__name__)
+
+# One committed slice of a file: reading gives way to the database between slices.
+_SLICE_BYTES = 2 * 1024 * 1024 + 32768
+# The most an estimate waits for the tick that brings the record up to its moment.
+COVERAGE_WAIT_SECONDS = 10.0
 
 
 class CodexUsageRecorder:
@@ -32,20 +41,16 @@ class CodexUsageRecorder:
     def __init__(
         self, repository: CodexUsageJournalRepository, *, codex_home: Path | None = None,
         interval_seconds: float = 5, max_scan_seconds: float = 1,
-        max_scan_bytes: int = 8 * 1024 * 1024, max_files: int = 32,
         buckets: UsageBucketStore | None = None,
     ) -> None:
         self._repository = repository
         self._buckets = buckets
         self._projection_started = False
         self._home = codex_home if codex_home is not None else paths.codex_home()
-        self._namespace = source_namespace(self._home)
-        self._discovery = CodexJournalDiscovery(self._home)
-        self._pending: deque[Path] = deque()
+        self._pricer = CodexUsagePricer(repository.db_url, self._home)
+        self._schedule: SourceSchedule | None = None
         self._interval = max(0.01, interval_seconds)
         self._max_seconds = max(0.01, max_scan_seconds)
-        self._max_bytes = max(32768, max_scan_bytes)
-        self._max_files = max(1, max_files)
         self._task: asyncio.Task | None = None
         self._stop = asyncio.Event()
         self._lifecycle_lock = asyncio.Lock()
@@ -94,62 +99,107 @@ class CodexUsageRecorder:
                     pass
                 self._task = None
             async with self._tick_lock:
-                await self._thread(self._discovery.close)
+                if self._schedule is not None:
+                    await self._thread(self._schedule.close)
+
+    async def coverage(self, *, since: datetime, through: datetime) -> CodexUsageCoverage:
+        """How completely usage after ``since`` is recorded, after reading up to ``through`` if need be.
+
+        A sample taken just now is later than the last tick: one tick more usually
+        covers it. What that tick cannot finish is reported as still pending.
+        """
+        coverage = self._coverage(since)
+        if coverage.complete_through is None or coverage.complete_through < through:
+            try:
+                async with asyncio.timeout(COVERAGE_WAIT_SECONDS):
+                    await self.run_once()
+            except Exception as error:  # noqa: BLE001 - reported as not covered, never raised to a reader
+                _logger.warning("Codex usage could not be brought up to date (%s)", type(error).__name__)
+            coverage = self._coverage(since)
+        return coverage
+
+    def _coverage(self, since: datetime) -> CodexUsageCoverage:
+        return CodexUsageCoverage() if self._schedule is None else self._schedule.coverage(since)
 
     async def run_once(self) -> dict[str, int | str]:
-        """Perform a bounded fair pass; database arbitration protects other workers."""
+        """Read what changed for a bounded time; database arbitration protects other workers."""
         async with self._tick_lock:
             if self._buckets is not None and not self._projection_started:
                 # Before this tick records anything: what is recorded from here on is
                 # projected as it comes, what was recorded before is the backfill's.
                 self._projection_started = await self._start_projection()
-            deadline = time.monotonic() + self._max_seconds
             result: dict[str, int | str] = {
                 "files_checked": 0, "bytes_read": 0, "committed_batches": 0,
                 "observations_seen": 0, "cursor_conflicts": 0, "source_errors": 0,
                 "status": "scan_complete",
             }
-            if not self._pending:
-                try:
-                    self._pending.extend(await self._thread(
-                        self._discovery.next_paths, max_files=self._max_files,
-                        max_entries=1024, deadline=deadline,
-                    ))
-                    if self._discovery.budget_exhausted:
-                        result["status"] = "scan_limited"
-                except (OSError, ValueError, RecursionError):
-                    result["source_errors"] += 1
-                    await self._thread(self._discovery.close)
-            for _ in range(self._max_files):
-                if not self._pending:
-                    break
-                remaining = self._max_bytes - result["bytes_read"]
-                if time.monotonic() >= deadline or remaining <= 32768:
-                    result["status"] = "scan_limited"
-                    break
-                path = self._pending.popleft()
-                try:
-                    source_id = await self._thread(probe_source, path, self._namespace)
-                    previous = await self._repository.get_cursor(source_id)
-                    batch = await self._thread(
-                        scan_journal_file, path, self._namespace, previous,
-                        max_bytes=min(2 * 1024 * 1024 + 32768, remaining), deadline=deadline,
-                    )
-                    result["files_checked"] += 1
-                    result["bytes_read"] += batch.bytes_read
-                    if await self._repository.commit_batch(batch):
-                        result["committed_batches"] += 1
-                        result["observations_seen"] += len(batch.observations)
-                    else:
-                        result["cursor_conflicts"] += 1
-                    if batch.cursor.status == "scan_limited":
-                        result["status"] = "scan_limited"
-                except (OSError, ValueError, RecursionError):
-                    result["source_errors"] += 1
+            await self._read_changes(time.monotonic(), result)
+            await self._price(result)
             if self._projection_started:
                 await self._project_buckets(result)
             self.last_result = result
             return result
+
+    async def _current_schedule(self) -> SourceSchedule:
+        """The schedule of the storage the home uses now (an account home may get its links later)."""
+        namespace = await self._thread(source_namespace, self._home)
+        if self._schedule is None or self._schedule.namespace != namespace:
+            if self._schedule is not None:
+                await self._thread(self._schedule.close)
+            self._schedule = SourceSchedule(namespace, await self._repository.read_states(namespace))
+        return self._schedule
+
+    async def _read_changes(self, started: float, result: dict) -> None:
+        deadline = started + self._max_seconds
+        schedule = await self._current_schedule()
+        try:
+            # Half the time at most, so that a home too large for one sweep is still being read.
+            if not await self._thread(schedule.sweep, self._home, started + self._max_seconds / 2):
+                result["status"] = "scan_limited"
+        except OSError:
+            result["source_errors"] += 1
+            await self._thread(schedule.close)
+        failed: set[str] = set()
+        seen: set[str] = set()
+        while (source := schedule.next_due(failed)) is not None:
+            if time.monotonic() >= deadline:
+                result["status"] = "scan_limited"
+                break
+            try:
+                committed = await self._read_slice(schedule, source, deadline, result)
+            except (OSError, ValueError, RecursionError):
+                result["source_errors"] += 1
+                committed = False
+            if not committed:
+                failed.add(source.source_id)  # still due: the next tick tries again
+            seen.add(source.source_id)
+        result["files_checked"] = len(seen)
+        schedule.settle()
+
+    async def _read_slice(
+        self, schedule: SourceSchedule, source: SourceFile, deadline: float, result: dict,
+    ) -> bool:
+        """Record the next part of one file; False when another recorder got there first."""
+        previous = await self._repository.get_cursor(source.source_id)
+        batch = await self._thread(
+            scan_journal_file, source.path, schedule.namespace, previous, max_bytes=_SLICE_BYTES, deadline=deadline,
+        )
+        result["bytes_read"] += batch.bytes_read
+        if not await self._repository.commit_batch(batch):
+            result["cursor_conflicts"] += 1
+            return False
+        result["committed_batches"] += 1
+        result["observations_seen"] += len(batch.observations)
+        schedule.record(batch.cursor)
+        return True
+
+    async def _price(self, result: dict[str, int | str]) -> None:
+        """Price what is entered, in as much time as reading gets; the rest waits for the next tick."""
+        try:
+            result["responses_priced"] = await self._pricer.run(deadline=time.monotonic() + self._max_seconds)
+        except Exception as error:  # noqa: BLE001 - recording must not depend on prices
+            result["pricing_error"] = type(error).__name__
+            _logger.warning("Codex usage pricing failed (%s)", type(error).__name__)
 
     async def _start_projection(self) -> bool:
         try:

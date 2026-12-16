@@ -1,45 +1,51 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { apiFetch } from './client';
 import type { APIResponse } from '@/types';
-import type { PlanCapacityEstimate } from './planUsage';
 import type { PricingVerificationSignal } from './accountUsage';
 import { accountReadOptions } from '@/lib/account-connection';
 
+/** Requests of a window priced at one price list, in use since ``in_use_from``. */
+export interface PricingPlanCatalogUse {
+  version: string;
+  catalog_sha256: string;
+  in_use_from: string;
+  request_count: number;
+}
+
+/** One quota window of an account; an amount only when the local usage behind it is complete. */
 export interface PricingPlanCapacityEstimate {
-  /** Rates involved in the latest local sample only; absent on older servers. */
-  price_verification?: PricingVerificationSignal[];
   account_key: string;
   limit_id: string;
   window_duration_ms: number;
   resets_at: string;
   observed_at: string;
   used_percent: number | null;
+  status: 'estimated' | 'collecting' | 'unavailable' | 'expired';
+  /** local_usage_incomplete: session logs still unread, or requests read but not priced yet (pending_*). */
+  reason_code: 'bucket_activity_unattributed' | 'local_usage_incomplete' | 'local_usage_unavailable'
+    | 'pricing_unavailable' | 'pricing_incomplete' | null;
+  source: 'codex_local_logs';
   estimated_total_usd: string | null;
-  assumed_tier_request_count?: number | null;
-  requested_tier_request_count?: number | null;
-  priced_request_count?: number | null;
-  /** Cycle models the price catalog cannot price; absent on older servers. */
-  unpriced_models?: string[];
-  unpriced_request_count?: number | null;
-  /** Never-priced cycle requests priced at the current catalog, already in delta_usd; absent on older servers. */
-  repriced_request_count?: number | null;
-  repriced_usd?: string | null;
-  repricing_catalog_version?: string | null;
-  repricing_catalog_sha256?: string | null;
-  prediction_basis?: 'cycle_anchor_missing_zero' | null;
-  last_estimated_total_usd?: string | null;
-  last_estimate_observed_at?: string | null;
   delta_usd: string | null;
   delta_used_percent: number | null;
+  interval_start: string | null;
   start_snapshot_id: string | null;
   end_snapshot_id: string;
-  interval_start: string | null;
-  status: 'estimated' | 'collecting' | 'unavailable' | 'expired';
-  source: 'codex_local_logs';
+  pending_file_count?: number | null;
+  pending_bytes?: number | null;
+  pending_request_count?: number | null;
+  priced_request_count?: number | null;
+  assumed_tier_request_count?: number | null;
+  requested_tier_request_count?: number | null;
+  /** Models of the interval that no price list so far prices. */
+  unpriced_models?: string[];
+  unpriced_request_count?: number | null;
+  /** Usage of the interval that no one account can claim; not in delta_usd. */
+  unattributed_request_count?: number | null;
   pricing_mode: 'standard_equivalent' | 'logged_tier' | 'launch_requested' | null;
-  catalog_version: string | null;
-  catalog_sha256: string | null;
-  reason_code: 'local_usage_unavailable' | 'bucket_activity_unattributed' | 'pricing_unavailable' | 'pricing_incomplete' | null;
+  /** Oldest first; every priced request at the one in use when it was made. */
+  price_catalogs?: PricingPlanCatalogUse[];
+  price_verification?: PricingVerificationSignal[];
 }
 
 export interface PricingPlanAnchorReset {
@@ -59,7 +65,7 @@ export interface PricingPlanAnchor {
   revision: number;
 }
 
-/** The catalog the account read priced with; null when it could not be read. */
+/** The catalog new requests are priced at; null when it could not be read. */
 export interface PricingCatalogInUse {
   version: string;
   catalog_sha256: string;
@@ -73,16 +79,21 @@ export interface PricingCatalogInUse {
 
 interface AccountPlanPricingDetail {
   pricing_plan_estimates?: PricingPlanCapacityEstimate[];
-  plan_estimates?: PlanCapacityEstimate[];
   /** Absent on older servers. */
   price_catalog?: PricingCatalogInUse | null;
 }
+
+/** While usage is still being read or priced, ask again this often: each read also moves that on. */
+const INCOMPLETE_REFETCH_MS = 10_000;
 
 export function usePricingPlanCapacity(key: string) {
   return useQuery({
     ...accountReadOptions,
     queryKey: ['account-usage', key, 'plan'],
     enabled: Boolean(key),
+    refetchInterval: (query) => query.state.data?.pricing_plan_estimates?.some(
+      (estimate) => estimate.reason_code === 'local_usage_incomplete')
+      ? INCOMPLETE_REFETCH_MS : accountReadOptions.refetchInterval(query),
     queryFn: async () => (await apiFetch<APIResponse<AccountPlanPricingDetail>>(
       '/api/account-usage/' + encodeURIComponent(key) + '?include_pricing=false',
     )).data,

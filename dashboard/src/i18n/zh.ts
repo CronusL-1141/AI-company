@@ -67,16 +67,13 @@ export const zh = {
   },
   accountUsage: {
     title: '套餐用量（Codex）',
-    planCapacity: '预计套餐可用量',
     planDollarCapacity: '预计套餐可用量（美元）',
     planApiEquivalent: 'API 等值估算，非现金余额',
     // 价格表没有的模型照常记账但不计价：点名提醒，不让 $0 读起来像没花钱（用户 2026-11-04 裁定）。
     planUnpricedModels: (models: string[], requests: number | null) =>
       `有未知/新模型的消耗，暂无价格表：${models.join('、')}${requests ? `（${requests} 次请求）` : ''}。这部分没有计入金额，预计可用量偏低。`,
     planUsed: '已使用百分比',
-    // 补算：样本采样时没算出价、读估算时按当前价格表补上的请求（任务 79ba5f70）。
-    planRepriced: (count: number, amount: string, version: string, subtotal: string) =>
-      `按当前价格表 ${version} 补算了 ${count} 条请求，计 ${amount}，已计入本周期小计 ${subtotal}。`,
+    planUnattributed: (count: number) => `另有 ${count} 次请求确认不了属于哪个账号，没有计入金额。`,
     catalogStatusTitle: '价格表',
     catalogBuiltIn: (version: string, at: string) => `价格表：内置版本 ${version}，核对于 ${at}。`,
     catalogFromLiteLLM: (version: string, at: string) =>
@@ -106,8 +103,16 @@ export const zh = {
     },
     planCollecting: '采样中',
     planUnavailable: '暂无数据',
-    planAlignedUsageUnavailable: '缺少同步用量数据',
-    planLocalUsageUnavailable: '本机日志暂不可用',
+    // 会话记录没读完、读到的请求还没计完价时不给金额，直接说明数据不完整（任务 203a103f）。
+    planUsageIncomplete: '数据不完整',
+    planUsageIncompleteNote: (files: number, bytes: number) => files > 0
+      ? `本机会话记录还有 ${files} 个文件（${(bytes / 1e6).toFixed(1)} MB）没读完，读完后显示金额。`
+      : '还没有核对完本机会话记录，核对完后显示金额。',
+    planUsageUnpricedYetNote: (requests: number) => `还有 ${requests} 次请求刚读到、还没计价，计完后显示金额。`,
+    planLocalUsageUnavailable: '没有本机用量',
+    planLocalUsageUnavailableNote: '本机会话记录里没有读到这个账号在本周期的用量，无法估算金额。',
+    planPriceListUnavailable: '价格表读不到',
+    planNoPrice: '暂无价格',
     planLocalSampleEstimate: '本机样本估算',
     planExpired: '待刷新',
     planAnchorReset: '重置统计起点',
@@ -213,11 +218,12 @@ export const zh = {
     percentagePoints: '个百分点',
     missingModels: '未定价模型',
     priceSource: '价格版本与缺价明细',
-    priceVerificationScope: '仅检查最新本机采样中请求实际使用的价格，核验年龄按读取页面时计算；不代表整个周期或全账号。',
+    priceCatalogUse: (requests: number, since: string | null) => `：${requests} 次请求${since ? `，${since} 起使用` : ''}`,
+    priceVerificationScope: '每次请求按发生时使用的价格表计价，算好后不再变，之后换价格表只影响新的请求。下面是本周期本机请求实际用到的价格，核验年龄按读取页面时计算，不代表全账号。',
     priceReviewNeeded: '需核对价格',
     priceStale: '已有价格至少 30 天未核验；尚未确认价格发生变化。',
     priceUnverified: '没有可用的价格核验日期；未来日期也不代表已核验。',
-    priceMissing: '最新采样中该型号存在缺价。',
+    priceMissing: '本周期该型号有请求缺价。',
     priceRecentlyVerified: '最近 30 天内核验过。',
     priceFetchedAt: (at: string) => `${at} 从 LiteLLM 公共价格表自动拉取，未经人工核对。`,
     verifiedAt: '价格核对时间',

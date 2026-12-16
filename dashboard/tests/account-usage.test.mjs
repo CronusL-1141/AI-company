@@ -27,17 +27,13 @@ const estimate = { batch_id: 'batch-one', account_key: KEY, start_snapshot_id: '
   coverage: 'local_only', coverage_statement: '', coverage_confirmed_at: null,
   interval_start: start.observed_at, interval_end: end.observed_at, delta_used_percent: '2', quote,
   estimated_full_week_usd: null, status: 'sample_only', reason: '仅本地样本，未外推。' };
-const planEstimate = { account_key: KEY, limit_id: 'codex', window_duration_ms: 604800000,
-  resets_at: start.resets_at, observed_at: end.observed_at, used_percent: 12,
-  estimated_total_tokens: 12300000, delta_tokens: 246000, delta_used_percent: 2,
-  start_snapshot_id: start.snapshot_id, end_snapshot_id: end.snapshot_id,
-  interval_start: start.observed_at, status: 'estimated', source: 'codex_local_logs' };
 const pricingPlanEstimate = { account_key: KEY, limit_id: 'codex', window_duration_ms: 604800000,
   resets_at: start.resets_at, observed_at: end.observed_at, used_percent: 12,
   estimated_total_usd: '1234.56', delta_usd: '12.3456', delta_used_percent: 1,
   start_snapshot_id: start.snapshot_id, end_snapshot_id: end.snapshot_id,
-  interval_start: start.observed_at, status: 'estimated', source: 'codex_local_logs',
-  pricing_mode: 'standard_equivalent', catalog_version: 'test-v1', catalog_sha256: 'b'.repeat(64), reason_code: null };
+  interval_start: start.observed_at, status: 'estimated', source: 'codex_local_logs', priced_request_count: 12,
+  pricing_mode: 'standard_equivalent', reason_code: null, price_catalogs: [{ version: 'test-v1',
+    catalog_sha256: 'b'.repeat(64), in_use_from: start.observed_at, request_count: 12 }] };
 // Production-shaped plan rows; tests/unit/test_dashboard_fixture_contract.py validates each one.
 const planFixtures = JSON.parse(readFileSync(new URL('./fixtures/pricing-plan-estimates.json', import.meta.url), 'utf8'));
 const monitorState = { account_key: KEY, settings: { enabled: false, interval_ms: 300000 }, revision: 0,
@@ -55,7 +51,7 @@ function harness(overrides = {}) {
   const mutations = [];
   const invalidations = [];
   const detailReads = [];
-  const state = { accounts: [account], detail: { account, snapshots: [start, end], estimates: [], plan_estimates: [planEstimate], pricing_plan_estimates: [pricingPlanEstimate] },
+  const state = { accounts: [account], detail: { account, snapshots: [start, end], estimates: [], pricing_plan_estimates: [pricingPlanEstimate] },
     monitor: structuredClone(monitorState), cachedMonitor: undefined, ...overrides };
   function useSlot(initial) {
     const path = activePath;
@@ -125,7 +121,6 @@ function harness(overrides = {}) {
     '@tanstack/react-query': hooks,
     '@/i18n': { useT: () => translations },
     '@/api/accountUsage': apiMock,
-    '@/api/planUsage': { usePlanCapacity: () => ({ data: state.detail?.plan_estimates ?? [], isLoading: false, isError: false }) },
     '@/api/pricingPlanUsage': {
       usePricingPlanCapacity: () => ({ data: state.detail, isLoading: false, isError: false }),
       useResetPricingPlanAnchor: (key) => {
@@ -192,9 +187,9 @@ function harness(overrides = {}) {
       ...children.map((child, index) => expand(child, `${path}/${child?.key ?? index}`)));
   }
   translations = state.lang === 'en' ? load('i18n/en.ts').en : load('i18n/zh.ts').zh;
-  const page = state.tokenView ? load('components/usage/PlanCapacityPanel.tsx').PlanCapacityPanel : load('pages/AccountUsagePage.tsx').AccountUsagePage;
+  const page = load('pages/AccountUsagePage.tsx').AccountUsagePage;
   return { load, state, calls, queries, mutations, invalidations, detailReads, t: translations.accountUsage,
-    render: () => expand(React.createElement(page, state.tokenView ? { accountKey: KEY } : {})), html: () => renderToStaticMarkup(expand(React.createElement(page, state.tokenView ? { accountKey: KEY } : {}))) };
+    render: () => expand(React.createElement(page)), html: () => renderToStaticMarkup(expand(React.createElement(page))) };
 }
 
 function nodes(tree, predicate) {
@@ -217,7 +212,7 @@ function currentPricingPlan(changes = {}) {
 }
 
 function planDetail(estimates) {
-  return { account, snapshots: [], estimates: [], plan_estimates: [], pricing_plan_estimates: estimates };
+  return { account, snapshots: [], estimates: [], pricing_plan_estimates: estimates };
 }
 
 test('parser preserves complete request data and rejects duplicate IDs, extra data, unsafe counts and absent timezone', () => {
@@ -312,7 +307,7 @@ test('empty account page has a real capture action without fabricated quota or O
 });
 
 test('plan page shows standard API-equivalent dollars and usage without Token or import forms', () => {
-  const h = harness({ detail: { account, snapshots: [start, end], estimates: [estimate], plan_estimates: [planEstimate], pricing_plan_estimates: [pricingPlanEstimate] } });
+  const h = harness({ detail: { account, snapshots: [start, end], estimates: [estimate], pricing_plan_estimates: [pricingPlanEstimate] } });
   const tree = h.render();
   const html = renderToStaticMarkup(tree);
   const articles = nodes(tree, (node) => node.type === 'article');
@@ -332,21 +327,6 @@ test('plan page shows standard API-equivalent dollars and usage without Token or
   assert.ok(html.includes(h.t.accountSettings));
 });
 
-test('dollar capacity requires explicit standard pricing and every required price field', () => {
-  // Malformed responses exercise fail-closed rendering, not accepted API fixtures.
-  for (const field of ['estimated_total_usd', 'delta_usd', 'pricing_mode', 'catalog_version', 'catalog_sha256', 'start_snapshot_id', 'interval_start']) {
-    for (const value of [null, undefined]) {
-      const item = { ...pricingPlanEstimate, [field]: value };
-      const h = harness({ detail: { account, snapshots: [], estimates: [], pricing_plan_estimates: [item] } });
-      const article = nodes(h.render(), (node) => node.type === 'article')[0];
-      const values = nodes(article, (node) => node.type === 'dd').map((node) => renderToStaticMarkup(node));
-      assert.ok(values[0].includes(h.t.planUnavailable), field);
-      assert.ok(!values[0].includes('$'));
-      assert.ok(values[1].includes('12%'));
-    }
-  }
-});
-
 // The amount carries one neutral basis note. Tier composition (logged, assumed or
 // launch-requested counts) stays in the API for our records and is never shown.
 const amountCell = (h) => nodes(nodes(h.render(), (node) => node.type === 'article')[0], (node) => node.type === 'dd')[0];
@@ -356,7 +336,7 @@ const TIER_WORDING = { zh: /档位|标准|Fast|启动参数|按日志|次按/, e
 test('every displayed amount carries only the neutral API-equivalent note, never its tier composition', () => {
   const shown = { shown_standard: '$1,234.56', shown_logged_tier: '$2,469.12', shown_logged_tier_assumed: '$1,325.71',
     shown_launch_requested: '$2,651.42', shown_launch_requested_assumed: '$2,651.42', shown_cycle_incomplete: '$2,651.42',
-    shown_retained_previous: '$111.00', standard_review: '$1,234.56', cycle_incomplete_review: '$82.30' };
+    shown_unattributed: '$1,234.56', standard_review: '$1,234.56', cycle_incomplete_review: '$82.30' };
   for (const lang of ['zh', 'en']) {
     for (const [name, amount] of Object.entries(shown)) {
       const h = harness({ lang, detail: planDetail([planFixtures[name]]) });
@@ -371,30 +351,59 @@ test('every displayed amount carries only the neutral API-equivalent note, never
   }
 });
 
-test('without a displayed amount the card shows its status and no pricing note at all', () => {
+test('without an amount the card says why, shows no dollars and no pricing note', () => {
+  const labels = { hidden_collecting: 'planCollecting', hidden_unavailable: 'planUnavailable', hidden_expired: 'planExpired',
+    hidden_reading: 'planUsageIncomplete', hidden_unpriced_yet: 'planUsageIncomplete', hidden_unchecked: 'planUsageIncomplete', hidden_no_local_usage: 'planLocalUsageUnavailable',
+    hidden_no_price_list: 'planPriceListUnavailable', hidden_unpriced_only: 'planNoPrice' };
   for (const lang of ['zh', 'en']) {
-    for (const mode of ['standard_equivalent', 'logged_tier', 'launch_requested']) {
-      for (const [state, label] of [['collecting', 'planCollecting'], ['unavailable', 'planUnavailable'], ['expired', 'planExpired']]) {
-        const h = harness({ lang, detail: planDetail([planFixtures[`hidden_${mode}_${state}`]]) });
-        const cell = amountCell(h);
-        const html = renderToStaticMarkup(cell);
-        assert.ok(!html.includes('$'), `${lang} ${mode} ${state}`);
-        assert.ok(html.includes(h.t[label]), `${lang} ${mode} ${state}`);
-        assert.deepEqual(amountNotes(cell), [], `${lang} ${mode} ${state}`);
-        assert.ok(!TIER_WORDING[lang].test(html.replace(/<[^>]+>/g, ' ')), `${lang} ${mode} ${state}`);
-      }
+    for (const [name, label] of Object.entries(labels)) {
+      const h = harness({ lang, detail: planDetail([planFixtures[name]]) });
+      const cell = amountCell(h);
+      const html = renderToStaticMarkup(cell);
+      assert.ok(!h.html().includes('$'), `${lang} ${name}`);
+      assert.ok(html.includes(h.t[label]), `${lang} ${name}`);
+      assert.deepEqual(amountNotes(cell), [], `${lang} ${name}`);
     }
   }
-  // Malformed responses fail closed: no amount, and so no note qualifying one.
-  for (const changes of [{ catalog_sha256: 'invalid' }, { catalog_version: null }, { reason_code: 'pricing_incomplete' }]) {
-    const h = harness({ detail: planDetail([
-      { ...pricingPlanEstimate, pricing_mode: 'launch_requested', requested_tier_request_count: 910, ...changes },
-    ]) });
-    const cell = amountCell(h);
-    assert.ok(!renderToStaticMarkup(cell).includes('$1,234.56'));
-    assert.deepEqual(amountNotes(cell), []);
-    assert.ok(h.html().includes('12%'));
+});
+
+const cardNote = (h, id) => nodes(h.render(), (node) => node.props?.['data-testid'] === id).map(textOf);
+
+test('usage that is not complete is told as incomplete data with what is left to read, never as an amount', () => {
+  for (const lang of ['zh', 'en']) {
+    const reading = harness({ lang, detail: planDetail([planFixtures.hidden_reading]) });
+    const [note] = cardNote(reading, 'usage-incomplete');
+    assert.equal(note, reading.t.planUsageIncompleteNote(3, 120400000));
+    assert.ok(note.includes('3') && note.includes('120.4 MB'), lang);
+    assert.ok(reading.html().includes('12%'));  // the observed percentage stays
+    const unpriced = harness({ lang, detail: planDetail([planFixtures.hidden_unpriced_yet]) });
+    assert.deepEqual(cardNote(unpriced, 'usage-incomplete'), [unpriced.t.planUsageUnpricedYetNote(37)]);
+    assert.ok(unpriced.t.planUsageUnpricedYetNote(37).includes('37'), lang);
+    const unchecked = harness({ lang, detail: planDetail([planFixtures.hidden_unchecked]) });
+    assert.deepEqual(cardNote(unchecked, 'usage-incomplete'), [unchecked.t.planUsageIncompleteNote(0, 0)]);
+    const absent = harness({ lang, detail: planDetail([planFixtures.hidden_no_local_usage]) });
+    assert.deepEqual(cardNote(absent, 'usage-incomplete'), [absent.t.planLocalUsageUnavailableNote]);
+    assert.deepEqual(cardNote(harness({ lang, detail: planDetail([planFixtures.shown_standard]) }), 'usage-incomplete'), []);
   }
+});
+
+test('requests that belong to no one account are counted beside the amount', () => {
+  for (const lang of ['zh', 'en']) {
+    const h = harness({ lang, detail: planDetail([planFixtures.shown_unattributed]) });
+    assert.deepEqual(cardNote(h, 'unattributed-requests'), [h.t.planUnattributed(287)]);
+    assert.deepEqual(cardNote(harness({ lang, detail: planDetail([planFixtures.shown_standard]) }), 'unattributed-requests'), []);
+  }
+});
+
+test('the estimate is read again by itself only while session logs are being read or priced', () => {
+  const h = harness();
+  h.load('api/pricingPlanUsage.ts').usePricingPlanCapacity(KEY);
+  const { refetchInterval } = h.queries.at(-1);
+  const after = (row) => refetchInterval({ state: { status: 'success', data: planDetail([planFixtures.shown_standard, planFixtures[row]]) } });
+  assert.equal(after('hidden_reading'), 10000);
+  assert.equal(after('hidden_unpriced_yet'), 10000);
+  assert.equal(after('hidden_no_local_usage'), false);
+  assert.equal(after('shown_standard'), false);
 });
 
 const priceDetails = (h) => nodes(nodes(h.render(), (node) => node.type === 'article')[0], (node) => node.type === 'details')[0];
@@ -433,6 +442,19 @@ test('fully fresh price verification lists the catalog without asking for a pric
     for (const text of [h.t.priceStale, h.t.priceUnverified, h.t.priceMissing]) assert.ok(!html.includes(text));
     assert.ok(h.html().includes('$1,234.56'));
   }
+});
+
+test('a window priced at two lists names both, how much each priced, and when the later one came into use', () => {
+  const catalogs = (h) => nodes(priceDetails(h), (node) => node.props['data-testid'] === 'catalog-used').map(textOf);
+  for (const lang of ['zh', 'en']) {
+    const h = harness({ lang, detail: planDetail([planFixtures.two_price_lists]) });
+    assert.deepEqual(catalogs(h), ['test-v1' + h.t.priceCatalogUse(9, null),
+      'test-v2' + h.t.priceCatalogUse(3, localTime('2026-09-14T10:30:00Z'))], lang);
+    // One list for everything needs no more than its version.
+    assert.deepEqual(catalogs(harness({ lang, detail: planDetail([planFixtures.standard_fresh]) })), ['test-v1'], lang);
+  }
+  const { price_catalogs: _absent, ...older } = planFixtures.standard_fresh;
+  assert.deepEqual(catalogs(harness({ detail: planDetail([older]) })), []);
 });
 
 test('stale, unverified, unpriced and missing-price signals each carry their own wording in both languages', () => {
@@ -499,33 +521,10 @@ test('usage from models without a price is named beside the amount in both langu
     // The known part still shows as an amount.
     assert.ok(renderToStaticMarkup(article).includes('$2,651.42'), lang);
   }
-  for (const changes of [{ unpriced_models: [] }, { unpriced_models: undefined }, { status: 'expired', used_percent: null }]) {
+  for (const changes of [{ unpriced_models: [] }, { unpriced_models: undefined }]) {
     const h = harness({ detail: planDetail([{ ...planFixtures.shown_cycle_unpriced, ...changes }]) });
     const article = nodes(h.render(), (node) => node.type === 'article')[0];
     assert.equal(nodes(article, (node) => node.props['data-testid'] === 'unpriced-models').length, 0);
-  }
-});
-
-test('Token-only responses retain window percentages without conversion to dollar capacity', () => {
-  const h = harness({ detail: { account, snapshots: [], estimates: [], plan_estimates: [planEstimate] } });
-  const article = nodes(h.render(), (node) => node.type === 'article')[0];
-  const values = nodes(article, (node) => node.type === 'dd').map((node) => renderToStaticMarkup(node));
-  assert.ok(values[0].includes(h.t.planUnavailable));
-  assert.ok(!values[0].includes('12.3M'));
-  assert.ok(!values[0].includes('Token'));
-  assert.ok(!values[0].includes('$'));
-  assert.ok(values[1].includes('12%'));
-});
-
-test('one percentage point is sufficient for a complete dollar quote but zero is not', () => {
-  const h = harness();
-  assert.ok(h.html().includes('$1,234.56'));
-  for (const changes of [{ delta_used_percent: 0 }, { delta_usd: '0' }, { estimated_total_usd: '0' }, { catalog_sha256: 'invalid' }]) {
-    h.state.detail.pricing_plan_estimates = [{ ...pricingPlanEstimate, ...changes }];
-    const values = nodes(nodes(h.render(), (node) => node.type === 'article')[0], (node) => node.type === 'dd')
-      .map((node) => renderToStaticMarkup(node));
-    assert.ok(values[0].includes(h.t.planUnavailable));
-    assert.ok(!values[0].includes('$'));
   }
 });
 
@@ -541,125 +540,12 @@ test('dollar formatting preserves decimal precision and never rounds a positive 
   }
 });
 
-test('missing or incomplete model pricing keeps actual usage without an invented price', () => {
-  for (const reason of ['pricing_unavailable', 'pricing_incomplete']) {
-    const h = harness({ detail: { account, snapshots: [], estimates: [], pricing_plan_estimates: [{
-      ...pricingPlanEstimate, status: 'unavailable', reason_code: reason,
-      estimated_total_usd: null, delta_usd: null, used_percent: 25,
-      delta_used_percent: null, start_snapshot_id: null, interval_start: null,
-    }] } });
-    const values = nodes(nodes(h.render(), (node) => node.type === 'article')[0], (node) => node.type === 'dd')
-      .map((node) => renderToStaticMarkup(node));
-    assert.ok(values[0].includes(h.t.planUnavailable));
-    assert.ok(!values[0].includes('$'));
-    assert.ok(values[1].includes('25%'));
-  }
-});
-
-test('cycle-anchor predictions display server totals through incomplete pricing with the latest percentage', () => {
-  const h = harness({ detail: { account, snapshots: [], estimates: [], pricing_plan_estimates: [{
-    ...pricingPlanEstimate, prediction_basis: 'cycle_anchor_missing_zero',
-    reason_code: 'pricing_incomplete', used_percent: 25, delta_used_percent: 15,
-    estimated_total_usd: '82.3040',
-    last_estimated_total_usd: '111.00', last_estimate_observed_at: '2026-09-14T10:55:00Z',
-  }] } });
-  const article = nodes(h.render(), (node) => node.type === 'article')[0];
-  const html = renderToStaticMarkup(article);
-  assert.ok(html.includes('$82.30'));
-  assert.ok(!html.includes('$111.00'));
-  assert.ok(html.includes('25%'));
-  assert.ok(html.includes(h.t.planApiEquivalent));
-  assert.ok(!html.includes('缺失'));
-  assert.ok(!html.includes('沿用'));
-  assert.equal(nodes(article, (node) => node.props.role === 'tooltip' || node.props.title).length, 0);
-  h.state.detail.pricing_plan_estimates = [{ ...h.state.detail.pricing_plan_estimates[0],
-    used_percent: 26, delta_used_percent: 16, delta_usd: '20', estimated_total_usd: '125',
-  }];
-  assert.ok(h.html().includes('$125.00'));
-  assert.ok(h.html().includes('26%'));
-  assert.ok(!h.html().includes('$82.30'));
-});
-
-test('explicit cycle-anchor predictions accept zero contributions and entirely absent price metadata', () => {
-  for (const metadata of [
-    {}, { pricing_mode: null, catalog_version: null, catalog_sha256: null },
-  ]) {
-    const h = harness({ detail: { account, snapshots: [], estimates: [], pricing_plan_estimates: [{
-      ...pricingPlanEstimate, ...metadata, prediction_basis: 'cycle_anchor_missing_zero',
-      reason_code: 'pricing_unavailable', estimated_total_usd: '0', delta_usd: '0.0000', used_percent: 25,
-    }] } });
-    const values = nodes(nodes(h.render(), (node) => node.type === 'article')[0], (node) => node.type === 'dd')
-      .map((node) => renderToStaticMarkup(node));
-    assert.ok(values[0].includes('$0.00'));
-    assert.ok(values[0].includes(h.t.planApiEquivalent));
-    assert.ok(values[1].includes('25%'));
-  }
-});
-
-test('unmarked partial responses and incomplete metadata cannot opt into cycle-anchor predictions', () => {
-  const partial = { ...pricingPlanEstimate, prediction_basis: 'cycle_anchor_missing_zero',
-    reason_code: 'pricing_incomplete', estimated_total_usd: '0', delta_usd: '0',
-    pricing_mode: null, catalog_version: null, catalog_sha256: null };
-  // These deliberately malformed responses must not pass the rendering contract.
-  for (const changes of [
-    { prediction_basis: undefined }, { prediction_basis: null }, { prediction_basis: 'unknown' },
-    { pricing_mode: 'standard_equivalent' }, { catalog_version: 'test-v1' }, { catalog_sha256: 'b'.repeat(64) },
-    { pricing_mode: undefined, catalog_version: undefined, catalog_sha256: undefined },
-    { reason_code: 'bucket_activity_unattributed' },
-  ]) {
-    const h = harness({ detail: { account, snapshots: [], estimates: [], pricing_plan_estimates: [{ ...partial, ...changes }] } });
-    const html = renderToStaticMarkup(nodes(h.render(), (node) => node.type === 'article')[0]);
-    assert.ok(!html.includes('$'), JSON.stringify(changes));
-    assert.ok(html.includes('12%'));
-  }
-});
-
-test('cycle-anchor predictions never derive an absent total from a partial quote or treat it as actual zero', () => {
-  for (const missing of [null, undefined]) {
-    const h = harness({ detail: { account, snapshots: [start, end], estimates: [estimate], pricing_plan_estimates: [{
-      ...pricingPlanEstimate, prediction_basis: 'cycle_anchor_missing_zero',
-      reason_code: 'pricing_incomplete', estimated_total_usd: missing, used_percent: 25,
-    }] } });
-    const html = renderToStaticMarkup(nodes(h.render(), (node) => node.type === 'article')[0]);
-    assert.ok(!html.includes('$'));
-    assert.ok(html.includes('25%'));
-  }
-});
-
-test('cycle-anchor predictions still require valid decimal amounts and a positive percentage interval', () => {
-  for (const changes of [
-    { estimated_total_usd: -1 }, { estimated_total_usd: '-1' }, { estimated_total_usd: 'NaN' },
-    { delta_usd: null }, { delta_usd: '-1' }, { delta_used_percent: 0 }, { delta_used_percent: null },
-    { used_percent: null }, { start_snapshot_id: null }, { interval_start: null },
-  ]) {
-    const h = harness({ detail: { account, snapshots: [], estimates: [], pricing_plan_estimates: [{
-      ...pricingPlanEstimate, prediction_basis: 'cycle_anchor_missing_zero', ...changes,
-    }] } });
-    const values = nodes(nodes(h.render(), (node) => node.type === 'article')[0], (node) => node.type === 'dd')
-      .map((node) => renderToStaticMarkup(node));
-    assert.ok(!values[0].includes('$'), JSON.stringify(changes));
-  }
-});
-
-test('zero cycle-anchor fallback remains available while the percentage interval is collecting', () => {
-  const h = harness({ detail: { account, snapshots: [], estimates: [], pricing_plan_estimates: [{
-    ...pricingPlanEstimate, prediction_basis: 'cycle_anchor_missing_zero', status: 'collecting',
-    reason_code: 'pricing_unavailable', estimated_total_usd: null, delta_usd: null, delta_used_percent: null,
-    start_snapshot_id: null, interval_start: null, pricing_mode: null, catalog_version: null, catalog_sha256: null,
-    last_estimated_total_usd: '0.00', last_estimate_observed_at: '2026-09-14T10:55:00Z', used_percent: 25,
-  }] } });
-  const html = renderToStaticMarkup(nodes(h.render(), (node) => node.type === 'article')[0]);
-  assert.ok(html.includes('$0.00'));
-  assert.ok(html.includes('25%'));
-  assert.ok(!html.includes(h.t.planCollecting));
-});
-
-test('cycle-anchor estimates cannot assign main-bucket dollars to Spark or another account', () => {
-  const cycle = { ...pricingPlanEstimate, prediction_basis: 'cycle_anchor_missing_zero',
-    reason_code: 'pricing_incomplete', estimated_total_usd: '333.00' };
+test('main-bucket dollars are never shown for Spark or another account', () => {
+  const cycle = { ...pricingPlanEstimate, reason_code: 'pricing_incomplete', estimated_total_usd: '333.00' };
+  const unattributed = { status: 'unavailable', reason_code: 'bucket_activity_unattributed', estimated_total_usd: null, delta_usd: null };
   const h = harness({ detail: { account, snapshots: [], estimates: [], pricing_plan_estimates: [
-    { ...cycle, limit_id: 'codex_bengalfox', used_percent: 17 },
-    { ...cycle, limit_id: 'codex_bengalfox', window_duration_ms: 18000000, used_percent: 0 },
+    { ...cycle, ...unattributed, limit_id: 'codex_bengalfox', used_percent: 17 },
+    { ...cycle, ...unattributed, limit_id: 'codex_bengalfox', window_duration_ms: 18000000, used_percent: 0 },
     { ...cycle, account_key: 'b'.repeat(64) },
   ] } });
   const articles = nodes(h.render(), (node) => node.type === 'article');
@@ -674,8 +560,8 @@ test('dollar view preserves both Spark windows, unknown names and raw quota keys
     reason_code: 'bucket_activity_unattributed', estimated_total_usd: null, delta_usd: null,
     delta_used_percent: null, start_snapshot_id: null, interval_start: null, used_percent: 17 };
   const short = { ...spark, window_duration_ms: 18000000, used_percent: 0 };
-  const unknown = { ...planEstimate, limit_id: 'constructor' };
-  const h = harness({ detail: { account, snapshots: [], estimates: [], pricing_plan_estimates: [pricingPlanEstimate, short, spark], plan_estimates: [planEstimate, unknown] } });
+  const unknown = { ...spark, limit_id: 'constructor' };
+  const h = harness({ detail: { account, snapshots: [], estimates: [], pricing_plan_estimates: [pricingPlanEstimate, short, spark, unknown] } });
   const articles = nodes(h.render(), (node) => node.type === 'article');
   assert.equal(articles.length, 4);
   assert.equal(articles[0].props['aria-label'], 'Codex ' + h.t.planWeek);
@@ -723,7 +609,7 @@ test('reset buttons target only their current Codex window and never target Spar
   assert.ok(!h.html().includes('dialog'));
 });
 
-test('reset hides for invalid, expired, foreign and legacy-only plan windows', () => {
+test('reset hides for invalid, expired and foreign plan windows', () => {
   const now = Date.now();
   const valid = currentPricingPlan();
   for (const changes of [
@@ -741,10 +627,6 @@ test('reset hides for invalid, expired, foreign and legacy-only plan windows', (
       .flatMap((article) => nodes(article, (node) => node.type === 'button')).length, 0, JSON.stringify(changes));
     assert.equal(h.calls.length, 0);
   }
-  const legacy = harness({ detail: { ...planDetail([]), plan_estimates: [{ ...planEstimate,
-    observed_at: valid.observed_at, resets_at: valid.resets_at }] } });
-  assert.equal(nodes(legacy.render(), (node) => node.type === 'article')
-    .flatMap((article) => nodes(article, (node) => node.type === 'button')).length, 0);
 });
 
 test('reset permits valid collecting and incomplete windows without requiring an existing amount', () => {
@@ -831,363 +713,6 @@ test('reset mutation encodes account paths, strips unsupported request fields an
   assert.deepEqual(h.invalidations, [{ queryKey: ['account-usage', 'account/one', 'plan'], exact: true }]);
 });
 
-test('incomplete pricing retains a valid previous amount with the latest percentage and no extra provenance label', () => {
-  const lastAt = '2026-09-14T10:55:00Z';
-  const h = harness({ detail: { account, snapshots: [], estimates: [], pricing_plan_estimates: [{
-    ...pricingPlanEstimate, status: 'unavailable', reason_code: 'pricing_incomplete',
-    estimated_total_usd: null, delta_usd: null, delta_used_percent: null,
-    start_snapshot_id: null, interval_start: null, used_percent: 25,
-    pricing_mode: null, catalog_version: null, catalog_sha256: null,
-    last_estimated_total_usd: '111.00', last_estimate_observed_at: lastAt,
-  }] } });
-  const article = nodes(h.render(), (node) => node.type === 'article')[0];
-  const values = nodes(article, (node) => node.type === 'dd').map((node) => renderToStaticMarkup(node));
-  assert.equal(values.length, 2);
-  assert.ok(values[0].includes('$111.00'));
-  assert.ok(values[0].includes(h.t.planApiEquivalent));
-  assert.ok(!values[0].includes(h.t.planUnavailable));
-  assert.ok(values[1].includes('25%'));
-  const html = renderToStaticMarkup(article);
-  assert.ok(!html.includes(lastAt));
-  assert.ok(!html.includes('沿用上次'));
-  assert.ok(!html.includes('本轮数据待补齐'));
-});
-
-test('a current valid dollar estimate takes priority over an older retained estimate', () => {
-  const h = harness({ detail: { account, snapshots: [], estimates: [], pricing_plan_estimates: [{
-    ...pricingPlanEstimate, last_estimated_total_usd: '111.00', last_estimate_observed_at: '2026-09-14T10:55:00Z',
-  }] } });
-  const html = renderToStaticMarkup(nodes(h.render(), (node) => node.type === 'article')[0]);
-  assert.ok(html.includes('$1,234.56'));
-  assert.ok(!html.includes('$111.00'));
-  assert.ok(html.includes('12%'));
-});
-
-test('retained estimates require a positive decimal string paired with a valid past timestamp', () => {
-  const prior = { ...pricingPlanEstimate, status: 'unavailable', reason_code: 'pricing_incomplete',
-    estimated_total_usd: null, delta_usd: null, delta_used_percent: null,
-    start_snapshot_id: null, interval_start: null,
-    last_estimated_total_usd: '111.00', last_estimate_observed_at: '2026-09-14T10:55:00Z' };
-  for (const changes of [
-    { last_estimated_total_usd: null }, { last_estimated_total_usd: undefined },
-    { last_estimated_total_usd: 111 }, { last_estimated_total_usd: '0' }, { last_estimated_total_usd: 'invalid' },
-    { last_estimate_observed_at: null }, { last_estimate_observed_at: undefined },
-    { last_estimate_observed_at: 1789383300000 }, { last_estimate_observed_at: 'invalid' },
-    { last_estimate_observed_at: '2026-09-14T10:55:00' },
-    { last_estimate_observed_at: '2026-09-14T11:01:00Z' },
-  ]) {
-    const h = harness({ detail: { account, snapshots: [], estimates: [], pricing_plan_estimates: [{ ...prior, ...changes }] } });
-    const values = nodes(nodes(h.render(), (node) => node.type === 'article')[0], (node) => node.type === 'dd')
-      .map((node) => renderToStaticMarkup(node));
-    assert.ok(values[0].includes(h.t.planUnavailable));
-    assert.ok(!values[0].includes('$'));
-    assert.ok(values[1].includes('12%'));
-  }
-});
-
-test('previous estimates never bleed into Spark buckets or expired windows', () => {
-  const previous = { ...pricingPlanEstimate, status: 'unavailable', reason_code: 'pricing_incomplete',
-    estimated_total_usd: null, delta_usd: null, delta_used_percent: null,
-    start_snapshot_id: null, interval_start: null,
-    last_estimated_total_usd: '111.00', last_estimate_observed_at: '2026-09-14T10:55:00Z' };
-  for (const changes of [
-    { limit_id: 'codex_bengalfox', reason_code: 'bucket_activity_unattributed' },
-    { status: 'expired', reason_code: null, used_percent: null },
-  ]) {
-    const h = harness({ detail: { account, snapshots: [], estimates: [], pricing_plan_estimates: [{ ...previous, ...changes }] } });
-    const article = nodes(h.render(), (node) => node.type === 'article')[0];
-    const html = renderToStaticMarkup(article);
-    assert.ok(!html.includes('$111.00'));
-    if (changes.limit_id) {
-      assert.equal(article.props['aria-label'], 'GPT-5.3-Codex-Spark ' + h.t.planWeek);
-      assert.ok(html.includes('12%'));
-    }
-  }
-});
-
-test('old API responses with missing or null previous estimate fields keep existing behavior', () => {
-  for (const changes of [{}, { last_estimated_total_usd: null, last_estimate_observed_at: null }]) {
-    const h = harness({ detail: { account, snapshots: [], estimates: [], pricing_plan_estimates: [{ ...pricingPlanEstimate, ...changes }] } });
-    assert.ok(h.html().includes('$1,234.56'));
-    h.state.detail.pricing_plan_estimates = [{ ...pricingPlanEstimate, ...changes, status: 'unavailable',
-      reason_code: 'pricing_incomplete', estimated_total_usd: null, delta_usd: null,
-      delta_used_percent: null, start_snapshot_id: null, interval_start: null }];
-    const values = nodes(nodes(h.render(), (node) => node.type === 'article')[0], (node) => node.type === 'dd')
-      .map((node) => renderToStaticMarkup(node));
-    assert.ok(values[0].includes(h.t.planUnavailable));
-    assert.ok(!values[0].includes('$'));
-  }
-});
-
-test('plan status placeholders preserve unknown versus zero and hide expired percentages', () => {
-  for (const [status, text, used] of [
-    ['collecting', 'planCollecting', 25], ['unavailable', 'planUnavailable', null], ['expired', 'planExpired', 25],
-  ]) {
-    const h = harness({ tokenView: true, detail: { account, snapshots: [], estimates: [], plan_estimates: [{
-      ...planEstimate, estimated_total_tokens: null, used_percent: used,
-      delta_tokens: null, delta_used_percent: null, start_snapshot_id: null, interval_start: null, status,
-    }] } });
-    const article = nodes(h.render(), (node) => node.type === 'article')[0];
-    const html = renderToStaticMarkup(article);
-    assert.ok(html.includes(h.t[text]));
-    assert.ok(!html.includes('0%'));
-    if (status === 'collecting') assert.ok(html.includes('25%'));
-    if (status === 'expired') assert.ok(!html.includes('25%'));
-  }
-  const h = harness({ tokenView: true, detail: { account, snapshots: [], estimates: [], plan_estimates: [{
-    ...planEstimate, status: 'unavailable', used_percent: 0, estimated_total_tokens: null,
-    delta_tokens: null, delta_used_percent: null, start_snapshot_id: null, interval_start: null,
-  }] } });
-  assert.ok(h.html().includes('0%'));
-});
-
-test('missing aligned activity is visible in both languages while the real percentage remains', () => {
-  for (const [lang, expected] of [['zh', '缺少同步用量数据'], ['en', 'Aligned usage unavailable']]) {
-    const h = harness({ tokenView: true, lang, detail: { account, snapshots: [], estimates: [], plan_estimates: [{
-      ...planEstimate, source: 'codex_account_activity', status: 'unavailable', reason_code: 'activity_coverage_unknown',
-      estimated_total_tokens: null, delta_tokens: null, delta_used_percent: null,
-      start_snapshot_id: null, interval_start: null, used_percent: 37,
-    }] } });
-    const article = nodes(h.render(), (node) => node.type === 'article')[0];
-    const values = nodes(article, (node) => node.type === 'dd').map((node) => renderToStaticMarkup(node));
-    assert.equal(values.length, 2);
-    assert.ok(values[0].includes(expected));
-    assert.ok(!values[0].includes(h.t.planCollecting));
-    assert.ok(!values[0].includes('Token'));
-    assert.ok(values[1].includes('37%'));
-  }
-});
-
-test('unattributed bucket keeps no-data text and its real zero percentage', () => {
-  const h = harness({ tokenView: true, detail: { account, snapshots: [], estimates: [], plan_estimates: [{
-    ...planEstimate, status: 'unavailable', reason_code: 'bucket_activity_unattributed',
-    estimated_total_tokens: null, delta_tokens: null, delta_used_percent: null,
-    start_snapshot_id: null, interval_start: null, used_percent: 0,
-  }] } });
-  const article = nodes(h.render(), (node) => node.type === 'article')[0];
-  const values = nodes(article, (node) => node.type === 'dd').map((node) => renderToStaticMarkup(node));
-  assert.ok(values[0].includes(h.t.planUnavailable));
-  assert.ok(values[1].includes('0%'));
-});
-
-test('contradictory estimated responses with a valid rejection reason never display capacity', () => {
-  // Exercise inconsistent data without inventing status or reason enum members.
-  for (const [reason, expected] of [
-    ['activity_coverage_unknown', '缺少同步用量数据'],
-    ['bucket_activity_unattributed', '暂无数据'],
-    ['local_usage_unavailable', '本机日志暂不可用'],
-  ]) {
-    const h = harness({ tokenView: true, detail: { account, snapshots: [], estimates: [], plan_estimates: [{
-      ...planEstimate, reason_code: reason,
-    }] } });
-    const article = nodes(h.render(), (node) => node.type === 'article')[0];
-    const values = nodes(article, (node) => node.type === 'dd').map((node) => renderToStaticMarkup(node));
-    assert.ok(values[0].includes(expected));
-    assert.ok(!values[0].includes('12.3M'));
-    assert.ok(!values[0].includes('Token'));
-    assert.ok(values[1].includes('12%'));
-  }
-});
-
-test('local estimates without a reason and explicit null reasons retain their capacity', () => {
-  for (const item of [planEstimate, { ...planEstimate, reason_code: null }]) {
-    const h = harness({ tokenView: true, detail: { account, snapshots: [], estimates: [], plan_estimates: [item] } });
-    const article = nodes(h.render(), (node) => node.type === 'article')[0];
-    const html = renderToStaticMarkup(article);
-    assert.ok(html.includes('12.3M'));
-    assert.ok(html.includes('12%'));
-  }
-});
-
-test('local estimated and collecting cards carry the short source label with the real percentage', () => {
-  for (const [lang, label] of [['zh', '本机样本估算'], ['en', 'Local-sample estimate']]) {
-    for (const status of ['estimated', 'collecting']) {
-      const item = status === 'estimated' ? { ...planEstimate, used_percent: 37 } : {
-        ...planEstimate, status, used_percent: 37, estimated_total_tokens: null,
-        delta_tokens: null, delta_used_percent: null, start_snapshot_id: null, interval_start: null,
-      };
-      const h = harness({ tokenView: true, lang, detail: { account, snapshots: [], estimates: [], plan_estimates: [item] } });
-      const article = nodes(h.render(), (node) => node.type === 'article')[0];
-      const html = renderToStaticMarkup(article);
-      const values = nodes(article, (node) => node.type === 'dd').map((node) => renderToStaticMarkup(node));
-      assert.equal(values.length, 2);
-      assert.ok(html.includes(label));
-      assert.ok(values[1].includes('37%'));
-      if (status === 'estimated') assert.ok(values[0].includes('12.3M'));
-      else {
-        assert.ok(values[0].includes(h.t.planCollecting));
-        assert.ok(!values[0].includes('12.3M'));
-      }
-    }
-  }
-});
-
-test('unavailable local logs show their short reason without replacing the observed percentage', () => {
-  for (const [lang, expected] of [['zh', '本机日志暂不可用'], ['en', 'Local logs unavailable']]) {
-    const h = harness({ tokenView: true, lang, detail: { account, snapshots: [], estimates: [], plan_estimates: [{
-      ...planEstimate, status: 'unavailable', reason_code: 'local_usage_unavailable',
-      estimated_total_tokens: null, delta_tokens: null, delta_used_percent: null,
-      start_snapshot_id: null, interval_start: null, used_percent: 41,
-    }] } });
-    const article = nodes(h.render(), (node) => node.type === 'article')[0];
-    const values = nodes(article, (node) => node.type === 'dd').map((node) => renderToStaticMarkup(node));
-    assert.ok(values[0].includes(expected));
-    assert.ok(!values[0].includes(h.t.planCollecting));
-    assert.ok(!values[0].includes('Token'));
-    assert.ok(values[1].includes('41%'));
-  }
-});
-
-test('legacy activity source cannot revive a cached estimate or imply an eligible sampling window', () => {
-  for (const changes of [{}, { reason_code: null }, { status: 'collecting', estimated_total_tokens: null }]) {
-    const h = harness({ tokenView: true, detail: { account, snapshots: [], estimates: [], plan_estimates: [{
-      ...planEstimate, ...changes, source: 'codex_account_activity',
-    }] } });
-    const article = nodes(h.render(), (node) => node.type === 'article')[0];
-    const html = renderToStaticMarkup(article);
-    const values = nodes(article, (node) => node.type === 'dd').map((node) => renderToStaticMarkup(node));
-    assert.ok(values[0].includes(h.t.planUnavailable));
-    assert.ok(!values[0].includes('12.3M'));
-    assert.ok(!values[0].includes(h.t.planCollecting));
-    assert.ok(!html.includes(h.t.planLocalSampleEstimate));
-    assert.ok(values[1].includes('12%'));
-  }
-});
-
-test('plan cards abbreviate large valid counts and reject unsafe values without dollar arithmetic', () => {
-  for (const [value, expected] of [[999, '999'], [1000, '1K'], [12300000, '12.3M'], [2500000000, '2.5B'], [9000000000000, '9T']]) {
-    const h = harness({ tokenView: true, detail: { account, snapshots: [], estimates: [], plan_estimates: [{
-      ...planEstimate, estimated_total_tokens: value,
-    }] } });
-    const html = renderToStaticMarkup(nodes(h.render(), (node) => node.type === 'article')[0]);
-    assert.ok(html.includes(expected), html);
-    assert.ok(html.includes('native_activity'));
-  }
-  const h = harness({ tokenView: true, detail: { account, snapshots: [], estimates: [], plan_estimates: [{
-    ...planEstimate, estimated_total_tokens: Number.MAX_SAFE_INTEGER + 1,
-  }] } });
-  const html = renderToStaticMarkup(nodes(h.render(), (node) => node.type === 'article')[0]);
-  assert.ok(html.includes(h.t.planUnavailable));
-});
-
-test('every plan bucket has its own window and the page reads the latest capacity result', () => {
-  const second = { ...planEstimate, limit_id: 'short-bucket', window_duration_ms: 18000000, estimated_total_tokens: 2500000000 };
-  const h = harness({ tokenView: true, detail: { account, snapshots: [], estimates: [], plan_estimates: [planEstimate, second] } });
-  const articles = nodes(h.render(), (node) => node.type === 'article').map((node) => renderToStaticMarkup(node));
-  assert.equal(articles.length, 2);
-  assert.ok(articles[0].includes('12.3M'));
-  assert.ok(articles[0].includes(h.t.planWeek));
-  assert.ok(articles[1].includes('short-bucket'));
-  assert.ok(articles[1].includes('2.5B'));
-  assert.ok(articles[1].includes(h.t.planHours(5)));
-  h.state.detail.plan_estimates = [{ ...planEstimate, estimated_total_tokens: 99000000 }];
-  assert.ok(h.html().includes('99M'));
-  assert.ok(!h.html().includes('12.3M'));
-});
-
-test('known plan IDs render formal model names in visible labels and accessibility names', () => {
-  for (const lang of ['zh', 'en']) {
-    const spark = {
-      ...planEstimate, limit_id: 'codex_bengalfox', status: 'unavailable',
-      reason_code: 'bucket_activity_unattributed', used_percent: 0,
-      estimated_total_tokens: null, delta_tokens: null, delta_used_percent: null,
-      start_snapshot_id: null, interval_start: null,
-    };
-    const h = harness({ tokenView: true, lang, detail: { account, snapshots: [], estimates: [], plan_estimates: [planEstimate, spark] } });
-    const articles = nodes(h.render(), (node) => node.type === 'article');
-    assert.equal(articles.length, 2);
-    for (const [index, name] of [[0, 'Codex'], [1, 'GPT-5.3-Codex-Spark']]) {
-      const header = nodes(articles[index], (node) => node.type === 'header')[0];
-      const nameNode = nodes(header, (node) => node.type === 'span')[0];
-      const visibleName = React.Children.toArray(nameNode.props.children)
-        .filter((child) => typeof child === 'string').join('').trim();
-      assert.equal(visibleName, name);
-      assert.equal(articles[index].props['aria-label'], name + ' ' + h.t.planWeek);
-      assert.ok(!renderToStaticMarkup(header).includes('codex_bengalfox'));
-      assert.ok(!articles[index].props['aria-label'].includes('codex_bengalfox'));
-    }
-    const sparkValues = nodes(articles[1], (node) => node.type === 'dd').map((node) => renderToStaticMarkup(node));
-    assert.ok(sparkValues[0].includes(h.t.planUnavailable));
-    assert.ok(sparkValues[1].includes('0%'));
-  }
-});
-
-test('unknown plan IDs remain verbatim, including object prototype property names', () => {
-  const ids = ['unlisted-model', 'constructor'];
-  const planEstimates = ids.map((id) => ({
-    ...planEstimate, limit_id: id, status: 'unavailable', reason_code: 'bucket_activity_unattributed',
-    estimated_total_tokens: null, delta_tokens: null, delta_used_percent: null,
-    start_snapshot_id: null, interval_start: null,
-  }));
-  const h = harness({ tokenView: true, detail: { account, snapshots: [], estimates: [], plan_estimates: planEstimates } });
-  const articles = nodes(h.render(), (node) => node.type === 'article');
-  assert.equal(articles.length, ids.length);
-  for (const [index, id] of ids.entries()) {
-    const header = nodes(articles[index], (node) => node.type === 'header')[0];
-    const nameNode = nodes(header, (node) => node.type === 'span')[0];
-    const visibleName = React.Children.toArray(nameNode.props.children)
-      .filter((child) => typeof child === 'string').join('').trim();
-    assert.equal(visibleName, id);
-    assert.equal(articles[index].props['aria-label'], id + ' ' + h.t.planWeek);
-  }
-});
-
-test('renamed Codex five-hour and weekly cards stay separate with unchanged values and raw-ID keys', () => {
-  const short = { ...planEstimate, window_duration_ms: 18000000, resets_at: '2026-09-14T15:00:00Z',
-    estimated_total_tokens: 2500000, delta_tokens: 50000, used_percent: 25 };
-  const h = harness({ tokenView: true, detail: { account, snapshots: [], estimates: [], plan_estimates: [short, planEstimate] } });
-  const articles = nodes(h.render(), (node) => node.type === 'article');
-  assert.equal(articles.length, 2);
-  assert.notEqual(articles[0].key, articles[1].key);
-  for (const [index, item, window, capacity, used] of [
-    [0, short, h.t.planHours(5), '2.5M', '25%'],
-    [1, planEstimate, h.t.planWeek, '12.3M', '12%'],
-  ]) {
-    assert.equal(articles[index].props['aria-label'], 'Codex ' + window);
-    assert.ok(articles[index].key.includes(item.limit_id + '-' + item.window_duration_ms));
-    const values = nodes(articles[index], (node) => node.type === 'dd').map((node) => renderToStaticMarkup(node));
-    assert.equal(values.length, 2);
-    assert.ok(values[0].includes(capacity));
-    assert.ok(values[1].includes(used));
-  }
-});
-
-test('Spark five-hour and weekly unavailable cards both retain their own observed percentages', () => {
-  const sparkWeek = {
-    ...planEstimate, limit_id: 'codex_bengalfox', status: 'unavailable',
-    reason_code: 'bucket_activity_unattributed', used_percent: 17,
-    estimated_total_tokens: null, delta_tokens: null, delta_used_percent: null,
-    start_snapshot_id: null, interval_start: null,
-  };
-  const sparkShort = { ...sparkWeek, window_duration_ms: 18000000,
-    resets_at: '2026-09-14T15:00:00Z', used_percent: 0 };
-  const h = harness({ tokenView: true, detail: { account, snapshots: [], estimates: [], plan_estimates: [sparkShort, sparkWeek] } });
-  const articles = nodes(h.render(), (node) => node.type === 'article');
-  assert.equal(articles.length, 2);
-  assert.notEqual(articles[0].key, articles[1].key);
-  for (const [index, item, window, used] of [
-    [0, sparkShort, h.t.planHours(5), '0%'],
-    [1, sparkWeek, h.t.planWeek, '17%'],
-  ]) {
-    assert.equal(articles[index].props['aria-label'], 'GPT-5.3-Codex-Spark ' + window);
-    assert.ok(!articles[index].props['aria-label'].includes('codex_bengalfox'));
-    assert.ok(articles[index].key.includes(item.limit_id + '-' + item.window_duration_ms));
-    const values = nodes(articles[index], (node) => node.type === 'dd').map((node) => renderToStaticMarkup(node));
-    assert.equal(values.length, 2);
-    assert.ok(values[0].includes(h.t.planUnavailable));
-    assert.ok(!values[0].includes('Token'));
-    assert.ok(values[1].includes(used));
-  }
-});
-
-test('plan results never mix another account into the selected account card', () => {
-  const h = harness({ tokenView: true, detail: { account, snapshots: [], estimates: [], plan_estimates: [
-    planEstimate, { ...planEstimate, account_key: 'b'.repeat(64), estimated_total_tokens: 999000000 },
-  ] } });
-  assert.equal(nodes(h.render(), (node) => node.type === 'article').length, 1);
-  assert.ok(!h.html().includes('999M'));
-});
-
 test('plan page and selector skip pricing and share a cache separate from legacy details', async () => {
   const h = harness();
   h.render();
@@ -1196,7 +721,7 @@ test('plan page and selector skip pricing and share a cache separate from legacy
   const legacyQuery = h.queries.at(-1);
   h.load('api/accountUsage.ts').usePricingAccount(KEY, false);
   const accountQuery = h.queries.at(-1);
-  h.load('api/planUsage.ts').usePlanCapacity(KEY);
+  h.load('api/pricingPlanUsage.ts').usePricingPlanCapacity(KEY);
   const planQuery = h.queries.at(-1);
   assert.deepEqual(planQuery.queryKey, accountQuery.queryKey);
   assert.notDeepEqual(planQuery.queryKey, legacyQuery.queryKey);
@@ -1209,8 +734,6 @@ test('plan page and selector skip pricing and share a cache separate from legacy
   assert.equal(h.calls.at(-1).path, '/api/account-usage/' + KEY + '?include_pricing=false');
   await planQuery.queryFn();
   assert.equal(h.calls.at(-1).path, '/api/account-usage/' + KEY + '?include_pricing=false');
-  assert.deepEqual(planQuery.select({ ...h.state.detail, plan_estimates: [planEstimate] }), [planEstimate]);
-  assert.deepEqual(planQuery.select({ account, snapshots: [], estimates: [] }), []);
 });
 
 test('account alias editing remains available and failure preserves the draft', async () => {
@@ -1606,7 +1129,7 @@ const at = (value) => harness().load('lib/datetime.ts').formatDateTimeSystemLoca
 const unescape = (text) => text.replace(/&#x27;/g, "'").replace(/&gt;/g, '>').replace(/&amp;/g, '&');
 const textOf = (node) => unescape(renderToStaticMarkup(node).replace(/<[^>]+>/g, ''));
 
-test('the price list status line names the catalog the account read priced with, in both languages', () => {
+test('the price list status line names the catalog in use, in both languages', () => {
   for (const lang of ['zh', 'en']) {
     const builtIn = harness({ lang, detail: withCatalog(bundledCatalog), autoUpdate });
     assert.equal(unescape(statusText(builtIn)), builtIn.t.catalogBuiltIn(bundledCatalog.version, at(bundledCatalog.verified_at)), lang);
@@ -1634,12 +1157,9 @@ test('the price list status line names the catalog the account read priced with,
     .some((node) => textOf(node) === harness().t.catalogStatusUnavailable));
 });
 
-test('the version on the status line is the one the same read repriced with, not a second read', async () => {
-  const repriced = { ...planFixtures.shown_cycle_repriced, repricing_catalog_version: fetchedCatalog.version };
-  const h = harness({ detail: withCatalog(fetchedCatalog, [repriced]), autoUpdate });
+test('the version on the status line comes with the estimates, not from a second read', async () => {
+  const h = harness({ detail: withCatalog(fetchedCatalog, [planFixtures.fetched_rates]), autoUpdate });
   assert.ok(statusText(h).includes(fetchedCatalog.version));
-  const line = nodes(h.render(), (node) => node.props['data-testid'] === 'repriced-requests')[0];
-  assert.ok(textOf(line).includes(fetchedCatalog.version));
   // The switch has a read of its own, for the switch and the last attempt; no catalog comes from it.
   h.load('api/pricingAutoUpdate.ts').usePricingAutoUpdate();
   await h.queries.at(-1).queryFn();
@@ -1690,32 +1210,14 @@ test('the switch turns the refresh off and on through the pricing route', async 
 
 test('fetched rates read as fetched at a time, never as verified within 30 days', () => {
   for (const lang of ['zh', 'en']) {
-    const h = harness({ lang, detail: planDetail([planFixtures.shown_cycle_repriced]) });
+    const h = harness({ lang, detail: planDetail([planFixtures.fetched_rates]) });
     const rows = priceRows(priceDetails(h));
-    const fetchedAt = planFixtures.shown_cycle_repriced.price_verification[0].verified_at;
+    const fetchedAt = planFixtures.fetched_rates.price_verification[0].verified_at;
     assert.ok(unescape(rows['gpt-6-luna']).includes(h.t.priceFetchedAt(localTime(fetchedAt))), lang);
     assert.ok(!rows['gpt-6-luna'].includes(h.t.priceRecentlyVerified), lang);
     assert.ok(!rows['gpt-6-luna'].includes(h.t.verifiedAt), lang);
     // A person's verification keeps its wording.
     const manual = priceRows(priceDetails(harness({ lang, detail: planDetail([planFixtures.standard_fresh]) })));
     assert.ok(manual['model-one'].includes(h.t.priceRecentlyVerified), lang);
-  }
-});
-
-test('repriced requests get one line with their count, amount, catalog and the cycle subtotal they are in', () => {
-  for (const lang of ['zh', 'en']) {
-    for (const row of [planFixtures.shown_cycle_repriced, planFixtures.shown_cycle_repriced_collecting]) {
-      const h = harness({ lang, detail: planDetail([row]) });
-      const article = nodes(h.render(), (node) => node.type === 'article')[0];
-      const lines = nodes(article, (node) => node.props['data-testid'] === 'repriced-requests');
-      assert.equal(lines.length, 1, `${lang} ${row.status}`);
-      assert.equal(textOf(lines[0]), h.t.planRepriced(945, '$57.28', 'litellm-2026-12-10-5a4edff9', '$100.95'), lang);
-      assert.equal(nodes(article, (node) => node.props['data-testid'] === 'unpriced-models').length, 0, lang);
-    }
-  }
-  for (const row of [planFixtures.shown_cycle_unpriced, planFixtures.shown_standard,
-    { ...planFixtures.shown_cycle_repriced, repriced_request_count: 0, repriced_usd: '0' }]) {
-    const article = nodes(harness({ detail: planDetail([row]) }).render(), (node) => node.type === 'article')[0];
-    assert.equal(nodes(article, (node) => node.props['data-testid'] === 'repriced-requests').length, 0);
   }
 });

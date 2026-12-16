@@ -27,7 +27,6 @@ from aiteam.sync import hlc  # noqa: E402
 from aiteam.types import (  # noqa: E402
     PlanUsageSnapshot,
     PricingAccount,
-    PricingPlanSnapshot,
     PricingQuotaSnapshot,
 )
 
@@ -208,7 +207,7 @@ def test_usage_rows_arrive_as_observed_and_the_center_does_not_project_them(clus
         assert raw.status_code == 200, raw.text
         center_view = raw.json()["data"]
         edge_view = edge.get(f"/api/account-usage/{key}", params={"include_pricing": "false"}).json()["data"]
-    assert center_view["plan_estimates"] == [] and len(edge_view["plan_estimates"]) == 1
+    assert center_view["pricing_plan_estimates"] == [] and len(edge_view["pricing_plan_estimates"]) == 1
 
 
 # -- acceptance 5 -------------------------------------------------------------------
@@ -614,28 +613,28 @@ def test_every_offline_capable_shared_write_of_an_edge_session_leaves_one_writer
 
 # -- review S3: an anchor is set at the sample of the node that resets ------------------
 
-def _paired_sample(node, key: str, snapshot_id: str, percent: int) -> None:
-    """A price sample and its quota twin saved on ``node``, as its capture saves them."""
+def _quota_observation(node, key: str, snapshot_id: str, percent: int) -> None:
+    """One quota observation saved on ``node``, as its capture saves it."""
     observed = utc_now() - timedelta(seconds=5)
     fields = {"snapshot_id": snapshot_id, "account_key": key, "limit_id": "codex", "window_duration_ms": 604_800_000,
               "resets_at": observed + timedelta(days=3), "observed_at": observed, "used_percent": percent}
     quota = PricingQuotaSnapshot(**fields, source="codex_app_server")
-    price = PricingPlanSnapshot(**fields)
+    plan = PlanUsageSnapshot(**fields, activity_tokens=None, activity_scope=None, activity_observed_at=None)
     node.write("INSERT INTO account_usage_snapshots (snapshot_id, account_key, observed_at, payload, origin_node) "
                "VALUES (?, ?, ?, ?, ?)", snapshot_id, key, _stamp(observed), quota.model_dump_json(), node.node_id)
-    node.write("INSERT INTO account_plan_price_snapshots (id, account_key, observed_at, payload, origin_node) "
-               "VALUES (?, ?, ?, ?, ?)", snapshot_id, key, _stamp(observed), price.model_dump_json(), node.node_id)
+    node.write("INSERT INTO account_plan_snapshots (id, account_key, observed_at, payload, origin_node) "
+               "VALUES (?, ?, ?, ?, ?)", snapshot_id, key, _stamp(observed), plan.model_dump_json(), node.node_id)
 
 
 def test_a_plan_anchor_reset_on_the_edge_is_set_at_the_edges_own_sample(cluster: Cluster) -> None:
-    """The price summaries are partitioned: the edge folds its own samples. Its reset picks
+    """Observations are partitioned: the edge reads its own. Its reset picks
     its own latest sample and the center stores it for everyone, so the edge's manual
     cycle starts there; a center that picked from its own samples would have none."""
     key = "d" * 64
     account = PricingAccount(account_key=key, label="work", created_at=utc_now())
     cluster.edge.write("INSERT INTO account_usage_accounts (account_key, created_at, payload, origin_node) "
                        "VALUES (?, ?, ?, ?)", key, _stamp(utc_now()), account.model_dump_json(), EDGE_ID)
-    _paired_sample(cluster.edge, key, "air-sample-1", 20)
+    _quota_observation(cluster.edge, key, "air-sample-1", 20)
     with cluster.edge.client() as edge:
         response = edge.post(f"/api/account-usage/{key}/plan-anchor/reset",
                              json={"limit_id": "codex", "window_duration_ms": 604_800_000})
@@ -648,7 +647,7 @@ def test_a_plan_anchor_reset_on_the_edge_is_set_at_the_edges_own_sample(cluster:
         estimates = edge.get(f"/api/account-usage/{key}", params={"include_pricing": "false"}).json()["data"]
         assert [(e["start_snapshot_id"], e["status"]) for e in estimates["pricing_plan_estimates"]] == [
             ("air-sample-1", "collecting")]
-        _paired_sample(cluster.edge, key, "air-sample-2", 21)
+        _quota_observation(cluster.edge, key, "air-sample-2", 21)
         again = edge.post(f"/api/account-usage/{key}/plan-anchor/reset",
                           json={"limit_id": "codex", "window_duration_ms": 604_800_000}).json()["data"]
         assert (again["snapshot_id"], again["revision"]) == ("air-sample-2", 2)

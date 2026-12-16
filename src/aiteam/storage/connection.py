@@ -652,6 +652,8 @@ _JOURNAL_INDEXES = (
     "ON codex_usage_observations (session_id, kind, seq)",
     "CREATE INDEX IF NOT EXISTS ix_codex_usage_observations_source_kind_seq "
     "ON codex_usage_observations (source_id, kind, seq)",
+    "CREATE INDEX IF NOT EXISTS ix_codex_usage_observations_counts "
+    "ON codex_usage_observations (occurred_at, session_id) WHERE kind = 'legacy'",
 )
 
 

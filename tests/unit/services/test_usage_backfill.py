@@ -36,8 +36,7 @@ from aiteam.storage.repository import StorageRepository
 from aiteam.storage.usage_buckets import UsageBucketStore
 from aiteam.types import HarnessId
 from aiteam.usage_tally import bucket_epoch
-from unit._codex_journal import record_all
-from unit.services.test_codex_usage_projection import START, log, meta, modeled_ledger
+from unit._codex_journal import START, log, meta, modeled_ledger, record_all
 
 # Twelve hours apart: two different local days in every time zone.
 T0 = datetime(2026, 11, 21, 6, 0, tzinfo=UTC)

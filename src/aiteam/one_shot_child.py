@@ -17,7 +17,7 @@ then reach their end only when that process lets go of them, and leaving ``start
 waits until they do. The children started here only read, compute and write, and
 start no process.
 
-Standard library only: the storage layer and the services both start children.
+Standard library only: it belongs to no layer, and any may start children.
 """
 
 from __future__ import annotations
@@ -125,11 +125,3 @@ async def _reap(process: asyncio.subprocess.Process) -> None:
         process.stdin.transport.abort()
     outputs = [stream.read() for stream in (process.stdout, process.stderr) if stream is not None]
     await asyncio.gather(*outputs, process.wait())
-
-
-async def run_child(
-    module: str, request: dict[str, Any], keys: set[str], *, what: str, timeout: float,
-) -> dict[str, Any]:
-    """Run ``module.child_main`` once on ``request`` (see ``OneShotChild.reply``)."""
-    async with started(module, what=what) as child:
-        return await child.reply(request, keys, timeout=timeout)

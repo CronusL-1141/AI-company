@@ -14,6 +14,7 @@ import pytest
 import pytest_asyncio
 
 from aiteam.services import account_monitor as monitor_module
+from aiteam.services import local_plan_capture
 from aiteam.services.account_monitor import AccountMonitorRunner
 from aiteam.services.codex_account_capture import CodexAccountCaptureError, _stop_process
 from aiteam.storage import account_monitor as repository_module
@@ -21,6 +22,8 @@ from aiteam.storage.account_monitor import MonitorRepository
 from aiteam.storage.account_usage import AccountUsageRepository
 from aiteam.storage.engine_pool import engine_pool
 from aiteam.types import PricingAccount, PricingMonitorSettings, PricingQuotaSnapshot
+
+from .._codex_plan import make_home
 
 ACCOUNT = "a" * 64
 OTHER_ACCOUNT = "b" * 64
@@ -49,7 +52,7 @@ def _capture_result(clock, key=ACCOUNT):
             window_duration_ms=604800000, resets_at=clock.now + timedelta(days=3),
             observed_at=clock.now, source="codex_app_server",
         ),
-    ]
+    ], []
 
 
 async def _enable(repository):
@@ -207,16 +210,15 @@ async def test_bootstrap_timeout_reaps_collector_without_defaulting_account(stor
 @pytest.mark.asyncio
 async def test_native_wrapper_enforces_source_fence_before_default_on(stores, monkeypatch, tmp_path, source_change):
     repository, usage, clock = stores
-    source = (tmp_path, "stable-source", ((1, 2, 3), None))
-    current = [source]
-    monkeypatch.setattr(monitor_module, "_sample_source", lambda: current[0])
+    home = make_home(tmp_path / "account")
+    monkeypatch.setenv("CODEX_HOME", str(home))
 
-    async def capture(*, repository):
+    async def quota():
         if source_change:
-            current[0] = (tmp_path, "changed-source", ((4, 5, 6), None))
+            (home / "auth.json").write_text("another synthetic login")
         return _capture_result(clock)
 
-    monkeypatch.setattr(monitor_module, "capture_local_plan_account", capture)
+    monkeypatch.setattr(local_plan_capture, "capture_plan_quota", quota)
     runner = AccountMonitorRunner(repository, clock=lambda: clock.now)
     assert await runner.bootstrap()
     state = await repository.get(ACCOUNT)
@@ -225,17 +227,14 @@ async def test_native_wrapper_enforces_source_fence_before_default_on(stores, mo
 
 
 @pytest.mark.asyncio
-async def test_native_wrapper_missing_source_never_calls_native_capture(stores, monkeypatch):
+async def test_native_wrapper_missing_source_never_calls_native_capture(stores, monkeypatch, tmp_path):
     repository, usage, clock = stores
 
-    def missing_source():
-        raise OSError("source unavailable")
-
-    async def unexpected_capture(**kwargs):
+    async def unexpected_capture():
         pytest.fail("an unknown source cannot bootstrap account monitoring")
 
-    monkeypatch.setattr(monitor_module, "_sample_source", missing_source)
-    monkeypatch.setattr(monitor_module, "capture_local_plan_account", unexpected_capture)
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "missing"))
+    monkeypatch.setattr(local_plan_capture, "capture_plan_quota", unexpected_capture)
     runner = AccountMonitorRunner(repository, clock=lambda: clock.now)
     assert await runner.bootstrap()
     assert not (await repository.get(ACCOUNT)).settings.enabled

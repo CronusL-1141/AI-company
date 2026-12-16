@@ -48,20 +48,6 @@ async def test_no_account_or_prediction_setting_is_needed_and_restart_is_idempot
         await restarted.stop()
 
 
-async def test_small_file_budget_is_fair_across_ticks(store, tmp_path):
-    repository, _ = store
-    first = source(tmp_path, encode(ledger("first")))
-    for number in range(8):
-        (first.parent / f"{number}.jsonl").write_bytes(encode(ledger(str(number))))
-    recorder = CodexUsageRecorder(repository, codex_home=tmp_path, max_files=1)
-    try:
-        for _ in range(12):
-            await recorder.run_once()
-        assert await repository.count_observations() == 9
-    finally:
-        await recorder.stop()
-
-
 async def test_explicitly_paused_prediction_does_not_disable_fact_recording(store, tmp_path):
     repository, url = store
     accounts, monitor = AccountUsageRepository(url), MonitorRepository(url)

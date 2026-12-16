@@ -76,7 +76,7 @@ app.add_typer(adapter_cmd.app, name="adapter", help="查看、连接或断开单
 app.add_typer(service_cmd.app, name="service", help="查看和管理本机 API 服务")
 app.add_typer(up_cmd.app, name="up", help="启动API服务器")
 app.add_typer(pricing_cmd.app, name="pricing", help="API 等值价格与重算（非订阅扣款）")
-app.add_typer(account_usage_cmd.app, name="account-usage", help="导出本机脱敏逐请求样本（不推断账号）")
+app.add_typer(account_usage_cmd.app, name="account-usage", help="导出本机脱敏逐请求样本；手动核对套餐估算的金额")
 app.add_typer(external_exec_cmd.app, name="codex-exec", help="记录外部 Codex 执行的最小用量账据与重放")
 app.add_typer(attribution_cmd.app, name="attribution", help="用量归因的历史行修正（默认只预览）")
 app.add_typer(usage_cmd.app, name="usage", help="分时用量账本的回填（默认只预览）")

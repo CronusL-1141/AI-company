@@ -6,7 +6,8 @@ import sqlite3
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from aiteam.services.codex_usage_journal import scan_journal_file, source_namespace
+from aiteam.services.codex_usage_journal import scan_journal_file
+from aiteam.services.codex_usage_sources import source_namespace
 from aiteam.storage.codex_usage_journal import CodexUsageJournalRepository
 from aiteam.storage.engine_pool import engine_pool
 from aiteam.storage.models import CodexUsageSourceCursorModel
@@ -29,11 +30,12 @@ def test_requires_explicit_sqlite(url):
         CodexUsageJournalRepository(url)
 
 
-async def test_init_creates_only_two_tables(stores):
+async def test_init_creates_only_the_journal_tables(stores):
     _, _, path, _ = stores
     with sqlite3.connect(f"file:{path}?mode=ro", uri=True) as connection:
         tables = {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-    assert tables == {"codex_usage_observations", "codex_usage_source_cursors"}
+    assert tables == {"codex_usage_observations", "codex_usage_source_cursors", "codex_usage_charges",
+                      "pricing_catalog_periods"}
 
 
 async def test_stale_cursor_cannot_save_any_facts_and_rescan_does_not_lose_append(stores, tmp_path):
@@ -154,7 +156,6 @@ async def test_facts_are_numbered_in_recording_order_with_their_lookup_keys(stor
     copy = tmp_path / "sessions" / "copy.jsonl"
     copy.write_bytes(path.read_bytes() + encode(ledger("three")))
     assert await second.commit_batch(scan_journal_file(copy, namespace, None))  # same facts keep their numbers
-    assert await second.recorded_through() == 3
     with sqlite3.connect(f"file:{path_db}?mode=ro", uri=True) as connection:
         rows = connection.execute(
             "SELECT seq, kind, response_id, session_id, occurred_at FROM codex_usage_observations ORDER BY seq",
@@ -193,8 +194,6 @@ async def test_upgrade_fills_the_lookup_columns_of_existing_facts_once(tmp_path)
     url = f"sqlite+aiosqlite:///{path}"
     try:
         await init_db(url)
-        repository = CodexUsageJournalRepository(url)
-        assert await repository.recorded_through() == 4
         await init_db(url)  # a second start changes nothing
     finally:
         await engine_pool.get_engine(url).dispose()

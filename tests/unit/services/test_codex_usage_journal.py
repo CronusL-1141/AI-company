@@ -5,7 +5,8 @@ import time
 
 import pytest
 
-from aiteam.services.codex_usage_journal import CodexJournalDiscovery, scan_journal_file, source_namespace
+from aiteam.services.codex_usage_journal import scan_journal_file
+from aiteam.services.codex_usage_sources import SourceSweep, source_namespace
 
 
 def encode(*rows):
@@ -137,7 +138,7 @@ def test_oversized_line_advances_in_bounded_chunks_without_its_body(tmp_path):
     assert "PRIVATE" not in "".join(fact.model_dump_json() for fact in facts)
 
 
-def test_discovery_resumes_across_small_entry_budgets_and_skips_symlinks(tmp_path):
+def test_a_sweep_resumes_across_small_budgets_and_skips_links_below_the_log_directories(tmp_path):
     sessions = tmp_path / "sessions"
     sessions.mkdir()
     for number in range(6):
@@ -147,15 +148,12 @@ def test_discovery_resumes_across_small_entry_budgets_and_skips_symlinks(tmp_pat
     (sessions / "secret.jsonl").symlink_to(other)
     (tmp_path / "archived_sessions").mkdir()
     (tmp_path / "archived_sessions" / "old.jsonl").write_bytes(encode(ledger("old")))
-    discovery = CodexJournalDiscovery(tmp_path)
-    names = set()
-    try:
-        for _ in range(40):
-            names.update(path.name for path in discovery.next_paths(
-                max_files=1, max_entries=1, deadline=time.monotonic() + 1,
-            ))
-    finally:
-        discovery.close()
+    sweep = SourceSweep(tmp_path)
+    names, steps = set(), 0
+    while not sweep.finished:
+        names.update(found.path.name for found in sweep.advance(deadline=time.monotonic()))  # one entry a step
+        steps += 1
+    assert steps > 7 and sweep.found and not sweep.unreadable
     assert names == {f"{number}.jsonl" for number in range(6)} | {"old.jsonl"}
 
 

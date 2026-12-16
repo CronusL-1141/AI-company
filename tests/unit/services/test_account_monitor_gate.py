@@ -69,7 +69,7 @@ class _Capture:
     async def __call__(self):
         self.calls += 1
         account = PricingAccount(account_key=ACCOUNT, label="Native", created_at=self.clock.now)
-        return account, [_quota(self.clock.now, self.clock.now + timedelta(days=3))]
+        return account, [_quota(self.clock.now, self.clock.now + timedelta(days=3))], []
 
 
 class _Probe:

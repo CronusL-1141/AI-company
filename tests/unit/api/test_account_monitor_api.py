@@ -78,7 +78,7 @@ def test_manual_capture_defaults_on_and_preserves_explicit_settings(client, monk
         assert client.put(url, json={"enabled": previous, "interval_ms": 300000}).status_code == 200
     before = client.get(url).json()["data"]
 
-    async def capture(*, repository):
+    async def capture():
         now = utc_now()
         return PricingAccount(account_key=KEY, label="Native source", created_at=now), [
             PricingQuotaSnapshot(
@@ -86,9 +86,9 @@ def test_manual_capture_defaults_on_and_preserves_explicit_settings(client, monk
                 window_duration_ms=604800000, resets_at=now + timedelta(days=2),
                 observed_at=now, source="codex_app_server",
             ),
-        ]
+        ], []
 
-    monkeypatch.setattr(routes, "capture_account", capture)
+    monkeypatch.setattr(routes, "capture_local_plan", capture)
     response = client.post("/api/account-usage/capture")
     assert response.status_code == 200, response.text
     state = client.get(url).json()["data"]

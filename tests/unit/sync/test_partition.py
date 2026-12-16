@@ -3,28 +3,34 @@
 The center holds an edge's usage facts and quota samples (its session face), but the
 edge computed what derives from them: the projection's journal positions are numbered
 in the edge's database, and two machines' samples of one account folded together
-break each other's quota cycles. So the projection's reads, the sampling's starting
-point and the quota summaries see only this node's partition (aiteam.storage.partition):
+break each other's quota cycles. So adding up an account's usage, the sampling's
+starting point and the plan estimates see only this node's partition (aiteam.storage.partition):
 every row standalone, the center's own rows on the center. Rows are written with
 another origin directly, as the center's intake writes them.
 """
 
 from __future__ import annotations
 
-import json
+import asyncio
+import math
 import sqlite3
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
+from typer.testing import CliRunner
 
+from aiteam import clock
+from aiteam.cli.app import app as cli
+from aiteam.services.codex_usage_pricer import CodexUsagePricer
+from aiteam.services.plan_window_usage import WindowInterval
 from aiteam.storage.account_usage import AccountUsageRepository
-from aiteam.storage.codex_usage_journal import CodexUsageJournalRepository
-from aiteam.storage.connection import close_db, get_session
-from aiteam.storage.plan_summary_store import compute_account_summaries, fingerprint
+from aiteam.storage.codex_usage_charges import CodexUsageChargeRepository
+from aiteam.storage.connection import close_db
 from aiteam.storage.repository import StorageRepository
 from aiteam.sync import context as sync_context
-from aiteam.types import PlanUsageSnapshot
+from aiteam.sync import node as node_module
+from aiteam.types import CodexUsageObservation, CodexUsageTokens, PlanUsageSnapshot, PricingAccount
 
 CENTER, EDGE, KEY = "mini-c0de", "air-ed9e", "a" * 64
 T0 = datetime(2026, 11, 15, 8, 0, tzinfo=UTC)
@@ -53,64 +59,89 @@ def _write(path: Path, sql: str, *params) -> None:
         con.close()
 
 
-def _fact(path: Path, observation: str, seq: int, origin: str, occurred: datetime) -> None:
-    payload = {"observation_id": observation, "kind": "ledger"}
+RESETS = T0 + timedelta(hours=4)
+
+
+def _fact(path: Path, response: str, seq: int, origin: str, occurred: datetime) -> None:
+    """A response and the quota window its log stated, as the recorder stores them."""
+    observation = CodexUsageObservation(
+        observation_id=f"{seq:064x}", source_namespace="e" * 64, source_id="f" * 64, generation=0, byte_start=0,
+        byte_end=1, line_sha256="0" * 64, kind="ledger", occurred_at=occurred, saved_at=occurred,
+        response_id=response, session_id="s1", thread_id="s1", provider="openai", model="gpt-6-astra",
+        model_source="payload", usage=CodexUsageTokens(
+            input_tokens=1000, cached_input_tokens=0, cache_write_input_tokens=0, output_tokens=0))
+    moment = occurred.strftime("%Y-%m-%d %H:%M:%S.%f")
     _write(path, "INSERT INTO codex_usage_observations (observation_id, source_namespace, source_id, saved_at, "
                  "payload, seq, kind, occurred_at, response_id, session_id, origin_node, origin_seq) "
                  "VALUES (?, 'ns', 'src', ?, ?, ?, 'ledger', ?, ?, 's1', ?, ?)",
-           observation, occurred.strftime("%Y-%m-%d %H:%M:%S.%f"), json.dumps(payload), seq,
-           occurred.strftime("%Y-%m-%d %H:%M:%S.%f"), f"r-{observation}", origin, seq + 100 if origin else None)
+           observation.observation_id, moment, observation.model_dump_json(), seq, moment, response, origin,
+           seq + 100 if origin else None)
+    _write(path, "INSERT INTO codex_usage_charges (response_id, occurred_at, limit_id, primary_window_ms, "
+                 "primary_resets_at, status) VALUES (?, ?, 'codex', 18000000, ?, 'awaiting')",
+           response, moment, RESETS.strftime("%Y-%m-%d %H:%M:%S.%f"))
 
 
 def _plan(path: Path, snapshot_id: str, origin: str, observed: datetime) -> None:
     snapshot = PlanUsageSnapshot(
         snapshot_id=snapshot_id, account_key=KEY, limit_id="codex", used_percent=10, window_duration_ms=18_000_000,
-        resets_at=observed + timedelta(hours=5), observed_at=observed, activity_observed_at=observed,
-        activity_tokens=1000, activity_scope="c" * 64, source="codex_account_activity")
+        resets_at=RESETS, observed_at=observed, activity_tokens=None, activity_scope=None, activity_observed_at=None)
     _write(path, "INSERT INTO account_plan_snapshots (id, account_key, observed_at, payload, origin_node) "
                  "VALUES (?, ?, ?, ?, ?)", snapshot_id, KEY, observed.strftime("%Y-%m-%d %H:%M:%S.%f"),
            snapshot.model_dump_json(), origin)
 
 
-async def test_the_usage_projection_reads_only_this_nodes_facts(node) -> None:
+async def test_a_windows_usage_adds_up_this_nodes_responses_only(node, tmp_path) -> None:
+    """A database merged from two machines' holds both machines' responses, each with what it cost."""
     url, path = node
-    _fact(path, "own", 1, CENTER, T0)
-    _fact(path, "edge", 2, EDGE, T0 + timedelta(minutes=1))
-    journal = CodexUsageJournalRepository(url)
-    assert await journal.recorded_through() == 2  # standalone: every fact
+    _plan(path, "own", CENTER, T0)
+    _fact(path, "r-own", 1, CENTER, T0)
+    _fact(path, "r-edge", 2, EDGE, T0 + timedelta(minutes=1))
+    assert await CodexUsagePricer(url, tmp_path).run(deadline=math.inf) == 2
+    interval = WindowInterval(KEY, "codex", 18_000_000, RESETS, since=RESETS - timedelta(hours=5), until=RESETS)
+
+    async def priced() -> int:
+        return (await CodexUsageChargeRepository(url).window_usage(interval, now=T0)).priced
+
+    assert await priced() == 2  # standalone: every response
     _as_center()
-    assert await journal.recorded_through() == 1
-    window = dict(after=0, through=10, since=T0 - timedelta(hours=1), until=T0 + timedelta(hours=1),
-                  binding=T0 - timedelta(hours=2))
-    assert [row[0] for row in await journal.consumable(**window)] == [1]
-    assert [row[0] for row in await journal.ledger_occurrences(["r-own", "r-edge"], through=10)] == [1]
-    assert await journal.ledger_sessions(["s1"], through=10) == {"s1"}
-    assert [row[0] for row in await journal.session_facts(["s1"], kind="ledger", through=10)] == [1]
+    assert await priced() == 1
 
 
-async def test_sampling_continues_from_this_nodes_latest_snapshot(node) -> None:
+async def test_the_check_by_hand_takes_the_same_rows_as_the_page(node, tmp_path, monkeypatch) -> None:
+    """On the center: an edge's later reading and its responses, which come without their charges, are not its own."""
+    url, path = node
+    _write(path, "INSERT INTO account_usage_accounts (account_key, created_at, payload) VALUES (?, ?, ?)", KEY,
+           T0.strftime("%Y-%m-%d %H:%M:%S.%f"),
+           PricingAccount(account_key=KEY, label="one", created_at=T0).model_dump_json())
+    sampled = T0 + timedelta(minutes=2)
+    _plan(path, "own", CENTER, sampled)
+    _plan(path, "edge-newer", EDGE, T0 + timedelta(minutes=5))
+    _fact(path, "r-own", 1, CENTER, T0)
+    assert await CodexUsagePricer(url, tmp_path).run(deadline=math.inf) == 1
+    _fact(path, "r-edge", 2, EDGE, T0 + timedelta(minutes=1))
+    _write(path, "DELETE FROM codex_usage_charges WHERE response_id = 'r-edge'")
+    _write(path, "INSERT OR REPLACE INTO sync_state (id, node_id, capture, registered_node, registered_role, "
+                 "hardware_uuid) VALUES (1, ?, 0, ?, 'center', 'THIS-MACHINE')", CENTER, CENTER)
+    monkeypatch.setattr(node_module, "hardware_uuid", lambda: "THIS-MACHINE")
+    monkeypatch.setattr(clock, "utc_now", lambda: T0 + timedelta(minutes=6))
+    result = await asyncio.to_thread(CliRunner().invoke, cli, ["account-usage", "check", "--db", str(path)])
+    assert result.exit_code == 0, result.output
+    assert "请求 1 次" in result.output and f"到 {sampled.astimezone():%m-%d %H:%M}" in result.output
+
+
+async def test_estimates_read_this_nodes_latest_observation(node) -> None:
     url, path = node
     _plan(path, "own-older", CENTER, T0)
     _plan(path, "edge-newer", EDGE, T0 + timedelta(minutes=5))
     accounts = AccountUsageRepository(url)
-    assert (await accounts.latest_plan_snapshot(KEY)).snapshot_id == "edge-newer"
-    _as_center()
-    assert (await accounts.latest_plan_snapshot(KEY)).snapshot_id == "own-older"
 
+    async def shown() -> list[str]:
+        return [item.end_snapshot_id for item in await accounts.pricing_plan_estimates(
+            KEY, now=T0 + timedelta(minutes=6), recorder=None)]
 
-async def test_quota_summaries_fold_this_nodes_rows_only(node) -> None:
-    url, path = node
-    _plan(path, "own", CENTER, T0)
-    _plan(path, "edge", EDGE, T0 + timedelta(minutes=5))
+    assert await shown() == ["edge-newer"]
     _as_center()
-    async with get_session(url) as session:
-        assert await fingerprint(session, "plan", KEY) == (1, "own")
-    con = sqlite3.connect(path, isolation_level=None)
-    try:
-        assert compute_account_summaries(con, KEY, [CENTER])["fingerprints"]["plan"] == [1, "own"]
-        assert compute_account_summaries(con, KEY)["fingerprints"]["plan"] == [2, "edge"]
-    finally:
-        con.close()
+    assert await shown() == ["own-older"]
 
 
 async def test_other_nodes_quota_is_shown_as_their_latest_observation(node) -> None:

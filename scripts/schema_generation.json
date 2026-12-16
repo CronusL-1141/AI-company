@@ -1,5 +1,5 @@
 {
   "generation": 1,
-  "migration_digest": "a17f1d37073e23d47cbfd1904cdcea76c4f9c853d179df7453c2628b66653776",
-  "reason": "任务 7b19b420 将 channel_wake_deliveries.detail 的 ORM 声明改为 Text，保留冲突的两条完整路径。SQLite 既有 VARCHAR(200) 与 TEXT 均为文本亲和性，无长度约束。旧版本可照常读取，无需改写旧表或已有行，结构代号仍为 1。"
+  "migration_digest": "4990fdb285e62c62694796acdeb1099d9243f7944fb66c3bcce5b0f9f713e165",
+  "reason": "新增 codex_usage_charges（每次请求算定的金额与所属额度窗口）与 pricing_catalog_periods（每份价格表从何时起在用）两张表，codex_usage_observations 加一个部分索引；旧代码不读它们、照常可用；结构代号不变（任务 203a103f）"
 }

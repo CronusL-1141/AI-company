@@ -20,7 +20,7 @@ from aiteam.database_path import AmbiguousDatabasePathError, resolve_database
 from aiteam.paths import codex_home
 from aiteam.services.codex_exec_launch_parser import wrapper_launch_metadata
 from aiteam.services.codex_rollout_usage import resolve_codex_home
-from aiteam.services.codex_usage_journal import source_namespace
+from aiteam.services.codex_usage_sources import source_namespace
 from aiteam.services.external_exec import ExternalExecAssociationError, run_external_exec, upload_invocation
 from aiteam.storage.engine_pool import engine_pool
 from aiteam.storage.external_exec import ExternalExecRepository

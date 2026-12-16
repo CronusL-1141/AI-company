@@ -5,24 +5,25 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
-import math
 import os
 import re
 import sqlite3
 import stat
 import time
+from collections.abc import Collection
+from contextlib import closing
 from datetime import datetime
 from pathlib import Path
 from uuid import UUID
 
 from pydantic import ValidationError
-from sqlalchemy import bindparam, func, select, text
-from sqlalchemy.engine import make_url
+from sqlalchemy import func, select, text
 
 from aiteam.paths import codex_state_db_path
 from aiteam.services.codex_exec_launch_parser import classify_bash_launches
 from aiteam.services.codex_rollout_usage import resolve_codex_home
-from aiteam.services.codex_usage_journal import parse_usage_time, source_namespace
+from aiteam.services.codex_usage_export import parse_usage_time
+from aiteam.services.codex_usage_sources import source_namespace
 from aiteam.storage.codex_exec_launch import CodexExecLaunchRepository
 from aiteam.storage.connection import default_db_url, get_session
 from aiteam.storage.models import CodexExecLaunchModel
@@ -36,7 +37,11 @@ _MODEL_REFRESH_DIAGNOSTIC = re.compile(
     r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z ERROR "
     r"codex_models_manager::manager: failed to refresh available models: request timed out\r?\n\Z"
 )
-_MAX_RECORDS = 1000
+# Every launch of the threads given as a JSON list, in one namespace; receipts only replay progress.
+_LAUNCHES_OF_THREADS = (
+    "SELECT json_remove(payload,'$.receipts') FROM {table} "
+    "WHERE thread_id IN (SELECT value FROM json_each(?)) AND json_extract(payload,'$.source_namespace')=?"
+)
 
 
 def _home(configured: Path | None = None) -> Path:
@@ -197,7 +202,8 @@ async def observe_cc_bash_launch(db_url: str, payload: dict, *, at: datetime, pr
                     home = await asyncio.to_thread(_home, launch.codex_home)
                     native_start = await asyncio.to_thread(_native_thread_start, home, thread)
                     if native_start is not None and native_start >= started:
-                        namespace, reason, state = source_namespace(home), "bound", "bound"
+                        namespace = await asyncio.to_thread(source_namespace, home)
+                        reason, state = "bound", "bound"
                     else:
                         thread, turns, reason = None, [], "native_thread_unverified"
             elif reason == "awaiting_completion":
@@ -291,7 +297,7 @@ async def reconcile_output_launches(db_url: str, *, codex_home: Path | None = No
             elif native_start < item.started_at:
                 thread, reason = None, "stale_output_file"
             else:
-                namespace = source_namespace(candidate_home)
+                namespace = await asyncio.to_thread(source_namespace, candidate_home)
         update = {
             "state": "bound" if thread else "unbound",
             "thread_id": thread,
@@ -305,139 +311,47 @@ async def reconcile_output_launches(db_url: str, *, codex_home: Path | None = No
         await repository.record(item.model_copy(update=update), "reconcile")
 
 
-def _recent_thread_ids(home: Path, since: datetime) -> list[str] | None:
-    """Only prune by an indexed native update boundary; it does not assign tier."""
-    try:
-        state_uri = codex_state_db_path(home).as_uri() + "?mode=ro"
-        deadline = time.monotonic() + 0.1
-        with sqlite3.connect(state_uri, uri=True, timeout=0.025) as db:
-            db.execute("PRAGMA query_only=ON")
-            db.set_progress_handler(lambda: time.monotonic() > deadline, 1000)
-            columns = {row[1]: row[2] for row in db.execute("PRAGMA table_info(threads)")}
-            indexes = {row[1] for row in db.execute("PRAGMA index_list(threads)")}
-            if columns.get("updated_at") != "INTEGER" or "idx_threads_updated_at" not in indexes:
-                return None
-            index_columns = [row[2] for row in db.execute("PRAGMA index_info(idx_threads_updated_at)")]
-            if not index_columns or index_columns[0] != "updated_at":
-                return None
-            rows = db.execute(
-                "SELECT id FROM threads INDEXED BY idx_threads_updated_at WHERE updated_at>=? "
-                "ORDER BY updated_at LIMIT ?",
-                (math.floor(since.timestamp()), _MAX_RECORDS + 1),
-            ).fetchall()
-        return None if len(rows) > _MAX_RECORDS else [row[0] for row in rows]
-    except (OSError, sqlite3.Error):
-        return None
+async def load_launch_tier_evidence(
+    db_url: str, *, codex_home: Path, threads: Collection[str],
+) -> list[CodexLaunchTierEvidence]:
+    """The tiers that the launches of these threads asked for; refreshes explicit log channels on demand.
+
+    A store that cannot be read raises: that is not the same as having no launch.
+    """
+    await reconcile_output_launches(db_url, codex_home=codex_home)
+    namespace = await asyncio.to_thread(source_namespace, codex_home)
+    asked = (json.dumps(sorted(threads)), namespace)
+    async with get_session(db_url) as session:
+        connection = await session.connection()
+        wrapped, observed = [
+            list((await connection.exec_driver_sql(_LAUNCHES_OF_THREADS.format(table=table), asked)).scalars())
+            for table in ("external_exec_invocations", "codex_exec_launches")
+        ]
+    wrapped += await asyncio.to_thread(_spooled, codex_home, asked)
+    return _sole_launches([
+        *(("wrapper_thread_started", json.loads(raw)) for raw in wrapped),
+        *(("cc_stdout_thread_started", json.loads(raw)) for raw in observed),
+    ], namespace)
 
 
-def _spool_rows(home: Path, since: datetime, until: datetime, thread_ids: list[str] | None = None) -> list[dict] | None:
+def _spooled(home: Path, asked: tuple[str, str]) -> list[str]:
+    """What the wrapper kept beside the sessions while the API was away. Never initializes a spool."""
     path = home / "data/ai-team-os/external-exec.db"
     if not path.exists():
         return []
-    try:
-        deadline = time.monotonic() + 0.1
-        with sqlite3.connect(path.absolute().as_uri() + "?mode=ro", uri=True, timeout=0.025) as db:
-            db.execute("PRAGMA query_only=ON")
-            db.set_progress_handler(lambda: time.monotonic() > deadline, 1000)
-            batches = (
-                [None]
-                if thread_ids is None
-                else [thread_ids[index : index + 400] for index in range(0, len(thread_ids), 400)]
-            )
-            rows = []
-            for batch in batches:
-                restriction = (" AND thread_id IN (" + ",".join("?" for _ in batch) + ")") if batch else ""
-                rows.extend(
-                    db.execute(
-                        "SELECT json_remove(payload,'$.receipts') FROM external_exec_invocations "
-                        "WHERE json_extract(payload,'$.source_namespace')=? "
-                        "AND json_extract(payload,'$.thread_id') IS NOT NULL "
-                        "AND julianday(json_extract(payload,'$.started_at'))<=julianday(?) "
-                        "AND (json_extract(payload,'$.finished_at') IS NULL "
-                        "OR julianday(json_extract(payload,'$.finished_at'))>=julianday(?)) "
-                        + restriction
-                        + " ORDER BY started_at DESC LIMIT ?",
-                        (
-                            source_namespace(home),
-                            until.isoformat(),
-                            since.isoformat(),
-                            *(batch or []),
-                            _MAX_RECORDS + 1,
-                        ),
-                    ).fetchall()
-                )
-                if len(rows) > _MAX_RECORDS:
-                    return None
-        return [] if len(rows) > _MAX_RECORDS else [json.loads(row[0]) for row in rows]
-    except (OSError, sqlite3.Error, ValueError):
-        return None  # Unreadable/over-budget is not proof that no competing launch exists.
+    with closing(sqlite3.connect(path.absolute().as_uri() + "?mode=ro", uri=True, timeout=0.025)) as db:
+        return [raw for (raw,) in db.execute(_LAUNCHES_OF_THREADS.format(table="external_exec_invocations"), asked)]
 
 
-async def load_launch_tier_evidence(
-    db_url: str, *, codex_home: Path, since: datetime, until: datetime
-) -> list[CodexLaunchTierEvidence]:
-    """Load bounded exact new-exec bindings; refresh explicit log channels on demand."""
-    db_url = db_url or default_db_url()
-    await reconcile_output_launches(db_url, codex_home=codex_home)
-    thread_ids = await asyncio.to_thread(_recent_thread_ids, codex_home, since)
-    rows: list[tuple[str, dict]] = []
-    async with get_session(db_url) as session:
-        tables = set(await session.scalars(text("SELECT name FROM sqlite_master WHERE type='table'")))
-        for table, source in (
-            ("external_exec_invocations", "wrapper_thread_started"),
-            ("codex_exec_launches", "cc_stdout_thread_started"),
-        ):
-            if table not in tables:
-                continue
-            batches = (
-                [None]
-                if thread_ids is None
-                else [thread_ids[index : index + 400] for index in range(0, len(thread_ids), 400)]
-            )
-            result = []
-            for batch in batches:
-                restriction = " AND thread_id IN :threads" if batch else ""
-                statement = text(
-                    f"SELECT json_remove(payload,'$.receipts') FROM {table} "
-                    "WHERE json_extract(payload,'$.source_namespace')=:namespace "
-                    "AND json_extract(payload,'$.thread_id') IS NOT NULL "
-                    "AND julianday(json_extract(payload,'$.started_at'))<=julianday(:until) "
-                    "AND (json_extract(payload,'$.finished_at') IS NULL "
-                    "OR julianday(json_extract(payload,'$.finished_at'))>=julianday(:since)) "
-                    + restriction
-                    + " ORDER BY started_at DESC LIMIT :limit"
-                )
-                values = {
-                    "limit": _MAX_RECORDS + 1,
-                    "namespace": source_namespace(codex_home),
-                    "since": since.isoformat(),
-                    "until": until.isoformat(),
-                }
-                if batch:
-                    statement = statement.bindparams(bindparam("threads", expanding=True))
-                    values["threads"] = batch
-                result.extend((await session.execute(statement, values)).scalars().all())
-                if len(result) > _MAX_RECORDS:
-                    return []  # Resource-limited is unknown; never silently truncate coverage.
-            rows.extend((source, json.loads(raw) if isinstance(raw, str) else raw) for raw in result)
-    # Local wrapper evidence survives API unavailability. Never initialize a spool.
-    own_db = make_url(db_url).database
-    spool = codex_home / "data/ai-team-os/external-exec.db"
-    if own_db != str(spool.absolute()):
-        local_rows = await asyncio.to_thread(_spool_rows, codex_home, since, until, thread_ids)
-        if local_rows is None:
-            return []
-        rows.extend(("wrapper_thread_started", row) for row in local_rows)
-    namespace = source_namespace(codex_home)
+def _sole_launches(rows: list[tuple[str, dict]], namespace: str) -> list[CodexLaunchTierEvidence]:
+    """The new runs that named a tier, without the threads that several launches claim."""
     unique: dict[str, CodexLaunchTierEvidence] = {}
-    conflicts: set[str] = set()
     owners: dict[str, set[str]] = {}
     for _, row in rows:
-        if row.get("source_namespace") == namespace and row.get("thread_id"):
-            owners.setdefault(row["thread_id"], set()).add(row.get("launch_id") or row.get("invocation_id"))
-    conflicts.update(thread for thread, launches in owners.items() if len(launches) != 1)
+        owners.setdefault(row["thread_id"], set()).add(row.get("launch_id") or row.get("invocation_id"))
+    conflicts = {thread for thread, launches in owners.items() if len(launches) != 1}
     for source, row in rows:
-        if row.get("source_namespace") != namespace or not row.get("thread_id") or row.get("ephemeral"):
+        if row.get("ephemeral"):
             continue
         if row.get("exec_mode") != "new" or row.get("requested_service_tier") is None:
             continue
@@ -459,8 +373,6 @@ async def load_launch_tier_evidence(
                 binding_source="cc_output_header" if row.get("output_path") else source,
             )
         except (ValidationError, KeyError):
-            continue
-        if evidence.started_at > until or (evidence.finished_at is not None and evidence.finished_at < since):
             continue
         previous = unique.get(evidence.thread_id)
         if (

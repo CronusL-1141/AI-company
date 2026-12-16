@@ -6,7 +6,7 @@
 
 原始 `input_tokens` 包含缓存读取和缓存写入。写入 agents 时，input = input − cached_input − cache_write，cache_read = cached_input，cache_creation = cache_write。`reasoning_output_tokens` 已包含在 output 中，只单独保存，永不与四层相加。
 
-源字段不存在时保存 NULL，不能把未采集伪装成测得零。保留 types.py 对 Codex cache_creation 的 `WIRE_PRESENT_UNVERIFIED` 定义；线上字段存在且恒零，不足以证明缓存写入能力已经验证。任何 provider 的真实请求都可计量，不能继承套餐估价读取器的官方 provider 过滤条件。
+源字段不存在时保存 NULL，不能把未采集伪装成测得零。保留 types.py 对 Codex cache_creation 的 `WIRE_PRESENT_UNVERIFIED` 定义；线上字段存在且恒零，不足以证明缓存写入能力已经验证。任何 provider 的真实请求都可计量；套餐估价只算写明了额度窗口的请求，那是它自己的条件，不影响这里。
 
 ## 身份、去重和完整性
 
@@ -18,7 +18,9 @@ fork 首累计可能包含父线程继承基数。只有该基数精确匹配父
 
 ## 路径与隔离
 
-配置根按显式 codex_home、CODEX_HOME、用户主目录的 `.codex` 依次选择，仅对配置根 resolve。根内的目录和文件读取继续使用 O_NOFOLLOW，不解析内部符号链接来绕过读取边界。
+配置根按显式 codex_home、CODEX_HOME、用户主目录的 `.codex` 依次选择并 resolve。`sessions` 与 `archived_sessions` 两个目录本身可以是链接：多账号时每个账号目录各有登录与配置，会话目录则链接到同一份。两处都取实际所在（`codex_usage_sources.journal_directories`，与用量流水、套餐采样同一个入口）；其下任何一级都不跟随链接，逐级以 O_NOFOLLOW 打开。
+
+会话上报的日志路径带着它自己那个目录的写法，可能是配置根的别名，也可能是另一个账号目录。只要它经过的会话目录与本配置根的是同一处，就换成实际路径再读；对不上的按原样处理，读取边界不变。
 
 定位覆盖 sessions 和 archived_sessions；迁归档的原 basename 和 UUID 后带 suffix 的分段都须纳入，逐份验证首 meta 身份。归档表示原件存在，错误旧路径可以恢复。解析受目录、字节、行长和时间预算约束，诊断只返回静态原因码。
 

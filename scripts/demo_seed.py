@@ -22,8 +22,8 @@ What it creates (all DB-backed, portable):
   * 4 briefings            three decisions waiting on the user, one resolved
   * 8 user notices         four queued (one snoozed; terminal deliveries) + four
                            recent blocks, written through the notice ledger itself
-  * 1 Codex plan account   three days of quota observations and priced local
-                           requests (5-hour and weekly windows)
+  * 1 Codex plan account   three days of quota observations (5-hour and weekly
+                           windows) and a session log of the requests behind them
   * 2 reports              a design doc and an analysis
   * 1 meeting + 6 messages sprint planning, two discussion rounds
   * ~130 agent activities  spread across the last ~20h (fills swimlane / analytics)
@@ -37,6 +37,10 @@ Live state decays: the API resets busy agents on startup and its reaper takes a
 busy hook agent offline after five quiet minutes. Run with ``--refresh-live``
 against an existing demo database (API running) to put the working agents,
 the running workflow and the fixture transcripts back to "a minute ago".
+
+The plan's dollar amounts are read from that session log, not from the database.
+It is written to ``aurora-codex-home`` next to the project root: start the demo API
+with ``CODEX_HOME`` set to that folder to see them.
 
 Two of the project-detail cards are LIVE probes, NOT rows in the DB (探查结论):
   * Leaders (with context %) come from ``session_probe`` reading
@@ -74,6 +78,7 @@ import sqlite3
 import subprocess
 import sys
 import uuid
+from collections.abc import Callable
 from datetime import datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -84,8 +89,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
 from aiteam.clock import utc_now
 from aiteam.services.notices import ledger  # noqa: E402
-from aiteam.services.plan_summary import pricing_sample_total  # noqa: E402
-from aiteam.services.pricing import catalog_digest, load_catalog, quote_requests  # noqa: E402
+from aiteam.services.pricing import load_catalog, quote_requests  # noqa: E402
 from aiteam.storage.account_monitor import MonitorRepository  # noqa: E402
 from aiteam.storage.account_usage import AccountUsageRepository  # noqa: E402
 from aiteam.storage.connection import get_session, init_db  # noqa: E402
@@ -126,13 +130,11 @@ from aiteam.types import (  # noqa: E402
     NoticeDelivery,
     NoticeStatus,
     OrchestrationMode,
+    PlanUsageSnapshot,
     PricingAccount,
-    PricingPlanSample,
-    PricingPlanSnapshot,
     PricingQuotaSnapshot,
     PricingQuoteRequest,
     PricingRequestLine,
-    PricingUsageEntry,
     Project,
     Report,
     Task,
@@ -1359,7 +1361,7 @@ async def seed(db_url: str, root_path: str) -> dict[str, int]:
             session.add_all(rows)
             counts[label] = len(rows)
     counts["notices"] = await seed_notices(db_url)
-    counts["plan_quota_snapshots"] = await seed_plan_account(db_url)
+    counts["plan_quota_snapshots"] = await seed_plan_account(db_url, demo_session_home(root_path))
     return counts
 
 
@@ -1448,15 +1450,19 @@ async def seed_notices(db_url: str) -> int:
     return len(written)
 
 
-async def seed_plan_account(db_url: str) -> int:
-    """Three days of Codex quota observations with priced local requests.
+def demo_session_home(root_path: str) -> Path:
+    """The Codex home holding the demo account's session log."""
+    return Path(root_path).parent / "aurora-codex-home"
 
-    Requests are simulated for a ten-hour working day that ends now and priced
-    with the bundled catalog; the 5-hour and weekly percentages are drawn from
-    PLAN_CAPACITY_*. Each capture then goes through the same steps the local
-    capture takes (price the requests since the previous observation, carry the
-    cumulative amount, preview the prediction value) and is saved with the
-    repository, which maintains the incremental summaries the page reads.
+
+async def seed_plan_account(db_url: str, session_home: Path) -> int:
+    """Three days of Codex quota observations, and the session log the dollars come from.
+
+    Requests are simulated for a ten-hour working day that ends now; the 5-hour and
+    weekly percentages are what they cost at the bundled catalog, drawn from
+    PLAN_CAPACITY_*. The observations go through the repository. The requests become a
+    session log under ``session_home``: an API started with that Codex home records it and
+    prices it like any other.
     """
     import math
 
@@ -1465,9 +1471,7 @@ async def seed_plan_account(db_url: str) -> int:
     monitors = MonitorRepository(db_url)
     await monitors.init_db()
     catalog = load_catalog()
-    digest = catalog_digest(catalog)
     account_key = hashlib.sha256(b"aurora-demo:codex-account").hexdigest()
-    scope = hashlib.sha256(b"aurora-demo:local-usd-scope").hexdigest()
     rng = random.Random(20260930)
 
     week_start = NOW - timedelta(days=3, hours=2)
@@ -1498,6 +1502,7 @@ async def seed_plan_account(db_url: str) -> int:
                 cached_input_tokens=int(input_tokens * rng.uniform(0.75, 0.92)),
                 output_tokens=rng.randint(900, 7_000),
             )))
+    requests.sort(key=lambda item: item[0])
     amounts: dict[str, Decimal] = {}
     for offset in range(0, len(requests), 1000):
         chunk = [request for _, request in requests[offset:offset + 1000]]
@@ -1513,64 +1518,61 @@ async def seed_plan_account(db_url: str) -> int:
         spent = sum((amounts[r.request_id] for when, r in requests if start < when <= at), Decimal(0))
         return min(100, int(spent * 100 / capacity))
 
+    _write_codex_log(session_home, requests, lambda at: window_start_5h(at) + five_hours, week_resets)
     for index, at in enumerate(times):
         start_5h = window_start_5h(at)
         windows = [
             (PLAN_WEEK_MS, week_resets, used(week_start, at, PLAN_CAPACITY_WEEK_USD)),
             (PLAN_5H_MS, start_5h + five_hours, used(start_5h, at, PLAN_CAPACITY_5H_USD)),
         ]
-        quotas = [
-            PricingQuotaSnapshot(
-                snapshot_id=_uuid(f"quota:{index}:{duration}"), account_key=account_key, limit_id="codex",
-                used_percent=Decimal(percent), window_duration_ms=duration, resets_at=resets,
-                observed_at=at, source="codex_app_server",
-            )
+        shared = [
+            dict(snapshot_id=_uuid(f"quota:{index}:{duration}"), account_key=account_key, limit_id="codex",
+                 used_percent=percent, window_duration_ms=duration, resets_at=resets, observed_at=at)
             for duration, resets, percent in windows
         ]
-        state = (await repo.summaries(account_key)).price.windows if index else {}
-        prices = []
-        for quota, (duration, resets, percent) in zip(quotas, windows):
-            window = state.get(("codex", duration))
-            previous = await repo.get_price_snapshot(window.last_id) if window is not None else None
-            if previous is None:
-                start = binding = at
-                cumulative = Decimal(0)
-            else:
-                start, binding, cumulative = previous.observed_at, previous.activity_binding_at, previous.activity_usd
-            entries = [
-                PricingUsageEntry(occurred_at=when, request=request, model_source="payload",
-                                  service_tier_source="payload")
-                for when, request in requests if start < when <= at
-            ]
-            quotes = [
-                quote_requests(PricingQuoteRequest(requests=[e.request for e in entries[o:o + 1000]]), catalog)
-                for o in range(0, len(entries), 1000)
-            ]
-            sample = PricingPlanSample(
-                pricing_mode="standard_equivalent", catalog_version=catalog.version, catalog_sha256=digest,
-                interval_start=start, interval_end=at, entries=entries, quotes=quotes, complete=True,
-            )
-            candidate = PricingPlanSnapshot(
-                snapshot_id=quota.snapshot_id, account_key=account_key, limit_id="codex",
-                window_duration_ms=duration, resets_at=resets, observed_at=at, used_percent=percent,
-                source="codex_local_logs", activity_scope=scope, activity_binding_at=binding,
-                activity_usd=cumulative + pricing_sample_total(sample), pricing=sample,
-            )
-            prices.append(candidate.model_copy(update={
-                "prediction_activity_usd": await repo.preview_prediction(account_key, window, candidate),
-            }))
+        quotas = [PricingQuotaSnapshot(**values, source="codex_app_server") for values in shared]
+        plans = [PlanUsageSnapshot(**values, activity_observed_at=None, activity_tokens=None, activity_scope=None)
+                 for values in shared]
         if index < len(times) - 1:
-            await repo.save_capture(account, quotas, pricing_plan_snapshots=prices)
+            await repo.save_capture(account, quotas, plan_snapshots=plans)
             continue
         # The last capture goes through the source fence, like a manual capture:
         # it also turns monitoring on for the account with its default interval.
         claim = await monitors.claim_source("demo-seed", utc_now())
         if claim is None or await monitors.save_source_capture(
-            claim, account, quotas, pricing_plan_snapshots=prices,
+            claim, account, quotas, plan_snapshots=plans,
         ) is None:
             raise RuntimeError("could not save the final demo capture")
         await monitors.release_source(claim)
     return len(times) * 2
+
+
+def _write_codex_log(
+    session_home: Path, requests: list[tuple[datetime, PricingRequestLine]],
+    resets_5h: Callable[[datetime], datetime], week_resets: datetime,
+) -> None:
+    """One session log with each request and the quota windows it was served under."""
+    thread = _uuid("codex-thread")
+
+    def line(at: datetime, kind: str, payload: dict) -> str:
+        return json.dumps({"timestamp": at.isoformat(), "type": kind, "payload": payload}) + "\n"
+
+    lines = [line(requests[0][0], "session_meta", {"id": thread, "model_provider": "openai"})]
+    for at, request in requests:
+        usage = {"input_tokens": request.input_tokens, "cached_input_tokens": request.cached_input_tokens,
+                 "cache_write_input_tokens": 0, "output_tokens": request.output_tokens}
+        lines += [
+            line(at, "token_usage_record", {
+                "response_id": request.request_id, "thread_id": thread, "model": request.model,
+                "service_tier": request.service_tier, "usage": usage}),
+            line(at, "event_msg", {"type": "token_count", "info": {"last_token_usage": usage}, "rate_limits": {
+                "limit_id": "codex",
+                "primary": {"window_minutes": PLAN_5H_MS // 60_000, "resets_at": int(resets_5h(at).timestamp())},
+                "secondary": {"window_minutes": PLAN_WEEK_MS // 60_000, "resets_at": int(week_resets.timestamp())}}}),
+        ]
+    path = session_home / "sessions" / f"rollout-{thread}.jsonl"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("".join(lines), encoding="utf-8")
 
 
 def refresh_live(db_path: Path) -> list[str]:
@@ -1759,6 +1761,7 @@ def main() -> None:
 
     print(f"Seeded demo database at {target}")
     print(f"  project root_path: {root_path}")
+    print(f"  plan usage log:    CODEX_HOME={demo_session_home(root_path)}")
     for label, n in counts.items():
         print(f"  {label:24s} {n}")
     print(f"  {'TOTAL rows':24s} {sum(counts.values())}")

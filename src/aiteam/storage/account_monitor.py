@@ -21,7 +21,6 @@ from aiteam.types import (
     PricingAccount,
     PricingMonitorSettings,
     PricingMonitorState,
-    PricingPlanSnapshot,
     PricingQuotaSnapshot,
 )
 
@@ -234,7 +233,6 @@ class MonitorRepository:
         self, claim: dict[str, Any], account: PricingAccount,
         snapshots: Sequence[PricingQuotaSnapshot],
         *, plan_snapshots: Sequence[PlanUsageSnapshot] = (),
-        pricing_plan_snapshots: Sequence[PricingPlanSnapshot] | None = None,
     ) -> tuple[PricingAccount, list[PricingQuotaSnapshot]] | None:
         """Commit a confirmed source capture and new defaults under one fence."""
         if claim.get("source_key") != _SOURCE_KEY:
@@ -255,9 +253,6 @@ class MonitorRepository:
             plans = AccountUsageRepository._validate_plan_snapshots(
                 account.account_key, validated, plan_snapshots,
             )
-            prices = AccountUsageRepository._validate_pricing_plan_snapshots(
-                account.account_key, validated, pricing_plan_snapshots,
-            )
             existing = await session.get(AccountUsageAccountModel, account.account_key)
             stored_account = (
                 await AccountUsageRepository._upsert_account(session, account)
@@ -269,8 +264,6 @@ class MonitorRepository:
             ]
             for plan in plans:
                 await AccountUsageRepository._add_plan_snapshot(session, plan)
-            for price in prices:
-                await AccountUsageRepository._add_pricing_plan_snapshot(session, price)
             await self._default_on_captured_account(session, account.account_key, utc_now())
             if row.lease_until <= utc_now():
                 await session.rollback()
@@ -404,7 +397,6 @@ class MonitorRepository:
         snapshots: Sequence[PricingQuotaSnapshot], error: str | None = None,
         pause: bool = False,
         *, plan_snapshots: Sequence[PlanUsageSnapshot] = (),
-        pricing_plan_snapshots: Sequence[PricingPlanSnapshot] | None = None,
     ) -> bool:
         """Commit a current capture and its next due time in one transaction."""
         async with self._write_session() as session:
@@ -427,15 +419,10 @@ class MonitorRepository:
                 plans = AccountUsageRepository._validate_plan_snapshots(
                     state.account_key, validated, plan_snapshots,
                 )
-                prices = AccountUsageRepository._validate_pricing_plan_snapshots(
-                    state.account_key, validated, pricing_plan_snapshots,
-                )
                 for snapshot in validated:
                     await AccountUsageRepository._add_snapshot(session, snapshot)
                 for plan in plans:
                     await AccountUsageRepository._add_plan_snapshot(session, plan)
-                for price in prices:
-                    await AccountUsageRepository._add_pricing_plan_snapshot(session, price)
             completed_at = utc_now()
             if not self._current(row, claim, completed_at):
                 await session.rollback()

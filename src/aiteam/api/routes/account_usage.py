@@ -21,15 +21,15 @@ from aiteam.api.routes.pricing import CATALOG_UNAVAILABLE, _validate_json_keys
 from aiteam.clock import parse_utc, utc_now
 from aiteam.services import pricing_refresh
 from aiteam.services.account_monitor import AccountMonitorRunner
-from aiteam.services.account_monitor import capture_monitor_account as capture_account
 from aiteam.services.account_usage import estimate_batch
 from aiteam.services.codex_account_capture import (
     CodexAccountCaptureError,
 )
+from aiteam.services.codex_usage_recorder import CodexUsageRecorder
+from aiteam.services.local_plan_capture import capture_local_plan
 from aiteam.services.pricing import catalog_in_use, choose_catalog
 from aiteam.storage.account_monitor import MonitorRepository
-from aiteam.storage.account_usage import AccountUsageRepository, SummaryUnavailableError
-from aiteam.storage.codex_usage_journal import CodexUsageJournalUnavailableError
+from aiteam.storage.account_usage import AccountUsageRepository
 from aiteam.storage.connection import default_db_url
 from aiteam.storage.repository import StorageRepository
 from aiteam.sync.edge import EdgeSync
@@ -72,6 +72,11 @@ def get_monitor_runner(request: Request) -> AccountMonitorRunner | None:
     return getattr(request.app.state, "account_monitor_runner", None)
 
 
+def get_usage_recorder(request: Request) -> CodexUsageRecorder | None:
+    """What reads this machine's session logs, when the API runs it."""
+    return getattr(request.app.state, "codex_usage_recorder", None)
+
+
 async def _require_account(repository: AccountUsageRepository, key: str) -> PricingAccount:
     account = await repository.get_account(key)
     if account is None:
@@ -95,7 +100,7 @@ async def list_accounts(
 @router.get("/other-nodes")
 async def other_nodes_latest(repository: AccountUsageRepository = Depends(get_account_repository)) -> dict:
     """Other nodes' latest quota observation per account and window (multi-host sync, on
-    the center): shown as each node observed it, its cycles folded on that node."""
+    the center): shown as each node observed it, its amounts worked out on that node."""
     latest = await repository.latest_plan_snapshots_elsewhere()
     return {"success": True, "data": {"items": [
         {"origin_node": origin, **snapshot.model_dump(mode="json")} for origin, snapshot in latest]}}
@@ -105,6 +110,7 @@ async def other_nodes_latest(repository: AccountUsageRepository = Depends(get_ac
 async def capture(
     repository: AccountUsageRepository = Depends(get_account_repository),
     monitors: MonitorRepository = Depends(get_monitor_repository),
+    recorder: CodexUsageRecorder | None = Depends(get_usage_recorder),
 ) -> dict:
     """Capture the native current account and weekly limits, without a model turn."""
     if _capture_lock.locked():
@@ -115,37 +121,29 @@ async def capture(
             raise HTTPException(409, detail="本机 Codex 登录源正在采样，请稍后再试")
         try:
             try:
-                captured = await capture_account(repository=repository)
-                account, snapshots = captured[:2]
-                plans = captured[2] if len(captured) >= 3 else []
-                prices = captured[3] if len(captured) >= 4 else []
+                account, snapshots, plans = await capture_local_plan()
             except CodexAccountCaptureError as exc:
                 # Only curated errors, never native stderr or credentials.
                 raise HTTPException(503, detail=str(exc)) from exc
-            except SummaryUnavailableError as exc:
-                raise HTTPException(503, detail="套餐统计摘要暂时无法更新，此次额度未保存，请稍后重试") from exc
-            except CodexUsageJournalUnavailableError as exc:
-                raise HTTPException(503, detail="本机用量记录暂时无法读取，此次额度未保存，请稍后重试") from exc
-            saved = await monitors.save_source_capture(
-                claim, account, snapshots, plan_snapshots=plans, pricing_plan_snapshots=prices,
-            )
+            saved = await monitors.save_source_capture(claim, account, snapshots, plan_snapshots=plans)
             if saved is None:
                 raise HTTPException(409, detail="采样占用已过期，旧结果未保存；请重新采样")
             account, snapshots = saved
         finally:
             await monitors.release_source(claim)
+    estimates = await repository.pricing_plan_estimates(account.account_key, now=utc_now(), recorder=recorder)
     return {
         "success": True,
         "data": {
             "account": account.model_dump(mode="json"),
             "snapshots": [s.model_dump(mode="json") for s in snapshots],
-            **await _estimates(repository, account.account_key, catalog=None),
+            "pricing_plan_estimates": [item.model_dump(mode="json") for item in estimates],
         },
     }
 
 
 class _CatalogRead(NamedTuple):
-    """The catalog a read prices with, and what the page is told of it."""
+    """The catalog in use at a read, and what the page is told of it."""
 
     choice: PricingCatalogChoice
     in_use: PricingCatalogInUse
@@ -163,41 +161,6 @@ async def _catalog_read() -> _CatalogRead | None:
     except (OSError, ValueError) as exc:
         logger.warning("Price catalog unreadable: %s", exc)
         return None
-
-
-async def _estimates(
-    repository: AccountUsageRepository, account_key: str, *, catalog: PricingCatalogChoice | None,
-) -> dict:
-    """Both plan estimates from the incremental summaries: O(1) in the history length.
-
-    With a ``catalog`` (the account page reads the one sampling uses), requests no
-    sample priced are priced at it; without one (a capture, or a catalog that cannot
-    be read) the estimates keep the samples' prices, so sampling never waits for
-    it. Requests that catalog still cannot price, or its age, may start a catalog
-    refresh in the background (services.pricing_refresh) this read does not wait for.
-    """
-    now = utc_now()
-    try:
-        plan = await repository.plan_estimates(account_key, now=now)
-        pricing = await repository.pricing_plan_estimates(
-            account_key, now=now, catalog=None if catalog is None else catalog.catalog,
-        )
-    except SummaryUnavailableError as exc:
-        raise HTTPException(503, detail="套餐统计摘要正在重建，请稍后刷新") from exc
-    if catalog is not None:
-        pricing_refresh.request_refresh(
-            catalog, (model for estimate in pricing for model in estimate.unpriced_models), now=now,
-        )
-    # Project only latest applied-rate metadata; do not reparse full evidence.
-    for estimate in pricing:
-        signals = await repository.price_verification_for_snapshot(account_key, estimate.end_snapshot_id, now=now)
-        if signals is None:
-            raise HTTPException(503, detail="套餐价格核验信息暂时不可用，请稍后刷新")
-        estimate.price_verification = signals
-    return {
-        "plan_estimates": [item.model_dump(mode="json") for item in plan],
-        "pricing_plan_estimates": [item.model_dump(mode="json") for item in pricing],
-    }
 
 
 async def _batch_estimates(
@@ -222,6 +185,7 @@ async def _batch_estimates(
 async def get_account(
     account_key: AccountKey,
     repository: AccountUsageRepository = Depends(get_account_repository),
+    recorder: CodexUsageRecorder | None = Depends(get_usage_recorder),
     include_pricing: bool = True,
 ) -> dict:
     """Account summary: estimates, batch estimates and the latest capture.
@@ -230,7 +194,10 @@ async def get_account(
     30-second interval and was re-read on every page refresh): page through it with
     ``GET /{account_key}/snapshots``. Without a readable price catalog the batch
     estimates are left out and ``estimates_error`` says so; the rest is answered.
-    ``price_catalog`` is the catalog this read priced with (null when unreadable).
+    ``price_catalog`` is the catalog in use now (null when unreadable); what each window's
+    requests were priced at is in its estimate. Requests without a price, or the age of
+    that catalog, may start a catalog refresh in the background (services.pricing_refresh)
+    this read does not wait for; the recorder prices them once it is in use.
     """
     account = await _require_account(repository, account_key)
     batches = await repository.list_batches(account_key) if include_pricing else []
@@ -239,6 +206,10 @@ async def get_account(
     estimates = await _batch_estimates(repository, account_key, batches, choice.catalog) if batches and choice else []
     latest, _ = await repository.page_snapshots(account_key, limit=16)
     latest_time = latest[0].observed_at if latest else None
+    plan_estimates = await repository.pricing_plan_estimates(account_key, now=utc_now(), recorder=recorder)
+    if choice is not None:
+        pricing_refresh.request_refresh(
+            choice, (model for item in plan_estimates for model in item.unpriced_models), now=utc_now())
     return {
         "success": True,
         "data": {
@@ -250,7 +221,7 @@ async def get_account(
             "estimates": estimates,
             "estimates_error": "price_catalog_unavailable" if batches and choice is None else None,
             "price_catalog": None if read is None else read.in_use.model_dump(mode="json"),
-            **await _estimates(repository, account_key, catalog=choice),
+            "pricing_plan_estimates": [item.model_dump(mode="json") for item in plan_estimates],
         },
     }
 
@@ -283,7 +254,7 @@ async def list_account_snapshots(
 
 
 @router.post("/{account_key}/plan-anchor/reset", dependencies=[Depends(_validate_json_keys)])
-# The anchor is chosen here, from this node's own samples (the price summaries are
+# The anchor is chosen here, from this node's own samples (observations are
 # partitioned by node); on an edge the center stores it (PUT .../plan-anchor below).
 @route_surface(RouteSurface.local())
 async def reset_plan_anchor(
@@ -329,8 +300,6 @@ def _anchor_errors() -> Iterator[None]:
         yield
     except LookupError as exc:
         raise HTTPException(404, detail="账号尚未采样；请先采样当前 Codex 账号") from exc
-    except SummaryUnavailableError as exc:
-        raise HTTPException(503, detail="套餐统计摘要正在重建，请稍后重试") from exc
     except ValueError as exc:
         raise HTTPException(409, detail=str(exc)) from exc
 

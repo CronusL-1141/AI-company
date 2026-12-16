@@ -150,9 +150,9 @@ EXEMPT: dict[tuple[str, str, str], str] = {
      "*", "judge"): "数据目录的迁移、诊断日志与数据库查找，有自己的链接规则，不是受管目录（5160c89c）",
     ("src/aiteam/assets/process.py|src/aiteam/assets/walk.py", "*", "judge"):
         "资产备份遍历配置目录时只读、遇链接按自己的规则跳过并记账，不写不删副本（b9c2de0f）",
-    ("src/aiteam/api/workflow_ingest.py|src/aiteam/services/codex_activity.py|src/aiteam/services/codex_local_usage.py"
+    ("src/aiteam/api/workflow_ingest.py|src/aiteam/services/codex_activity.py"
      "|src/aiteam/services/codex_rollout_usage.py|src/aiteam/services/codex_usage_export.py"
-     "|src/aiteam/services/codex_usage_journal.py|src/aiteam/services/local_plan_capture.py", "*", "judge"):
+     "|src/aiteam/services/codex_usage_sources.py|src/aiteam/services/local_plan_capture.py", "*", "judge"):
         "读会话记录、Codex 会话与计划文件做观测和用量统计，遍历时跳过链接，不判定受管副本（0daeae48 划界）",
 }
 

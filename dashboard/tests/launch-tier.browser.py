@@ -42,8 +42,9 @@ plan = PricingPlanCapacityEstimate.model_validate({
     "start_snapshot_id": "start", "end_snapshot_id": "end", "interval_start": at(-3600),
     "status": "estimated", "source": "codex_local_logs", "pricing_mode": "launch_requested",
     "requested_tier_request_count": 910, "assumed_tier_request_count": 739, "priced_request_count": 1649,
-    "prediction_basis": "cycle_anchor_missing_zero", "catalog_version": "browser-fixture",
-    "catalog_sha256": "b" * 64, "reason_code": "pricing_incomplete",
+    "price_catalogs": [{"version": "browser-fixture", "catalog_sha256": "b" * 64, "in_use_from": at(-7200),
+                        "request_count": 1649}],
+    "reason_code": "pricing_incomplete",
 }).model_dump(mode="json")
 states = [
     ("unbound", "background_or_redirect"), ("planned", "awaiting_completion"),
@@ -61,7 +62,7 @@ launches = [CodexExecLaunchObservation.model_validate({
     "started_at": at(-100 - index), "finished_at": None,
 }).model_dump(mode="json") for index in range(21)]
 detail = {"account": account, "snapshot_count": 0, "latest_snapshots": [], "estimates": [],
-          "plan_estimates": [], "pricing_plan_estimates": [plan]}
+          "pricing_plan_estimates": [plan]}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -110,10 +111,16 @@ def route_request(route):
         payload = {"mode": "follow", "effective": language, "source": "system"}
     elif url.path == "/api/health":
         payload = {"status": "healthy", "version": "fixture"}
+    elif url.path == "/api/sync/nodes":
+        payload = {"role": "standalone", "node_id": "fixture", "nodes": [], "center_url": ""}
     else:
         data = None
         if url.path == "/api/account-usage":
             data = {"accounts": [account], "current_account_key": key}
+        elif url.path == "/api/account-usage/other-nodes":
+            data = {"items": []}
+        elif url.path == "/api/pricing/auto-update":
+            data = {"enabled": True, "last_attempt": None, "last_success_at": None}
         elif url.path == "/api/account-usage/" + key:
             data = detail
         elif url.path == "/api/account-usage/" + key + "/monitor":

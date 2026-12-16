@@ -3092,7 +3092,7 @@ class PricingAutoUpdateSwitch(BaseModel):
 
 
 class PricingCatalogInUse(BaseModel):
-    """The catalog an account read priced with: version and content, where it came from, and
+    """The catalog in use at an account read: version and content, where it came from, and
     how and when its rates were verified."""
 
     model_config = ConfigDict(extra="forbid")
@@ -3487,178 +3487,6 @@ class PlanUsageSnapshot(BaseModel):
         return self
 
 
-class PlanCapacityEstimate(BaseModel):
-    """A single usage-window capacity prediction in native activity tokens."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    account_key: str = Field(pattern=r"^[0-9a-f]{64}$")
-    limit_id: str = Field(min_length=1)
-    window_duration_ms: int = Field(strict=True, gt=0, json_schema_extra={"dimension": "duration_ms"})
-    resets_at: AwareDatetime
-    observed_at: AwareDatetime
-    used_percent: int | None = Field(strict=True, ge=0, le=100, json_schema_extra={"dimension": "percent"})
-    estimated_total_tokens: int | None = Field(
-        strict=True, ge=0, le=9_007_199_254_740_991,
-        json_schema_extra={"dimension": "token", "metric": "native_activity"},
-    )
-    delta_tokens: int | None = Field(
-        strict=True, ge=0, le=9_007_199_254_740_991,
-        json_schema_extra={"dimension": "token", "metric": "native_activity"},
-    )
-    delta_used_percent: int | None = Field(strict=True, ge=0, le=100, json_schema_extra={"dimension": "percent"})
-    start_snapshot_id: str | None
-    end_snapshot_id: str
-    interval_start: AwareDatetime | None
-    status: Literal["estimated", "collecting", "unavailable", "expired"]
-    source: Literal["codex_account_activity", "codex_local_logs"] = "codex_account_activity"
-    reason_code: Literal[
-        "activity_coverage_unknown", "bucket_activity_unattributed", "local_usage_unavailable",
-    ] | None = None
-
-    @model_validator(mode="after")
-    def validate_prediction(self) -> PlanCapacityEstimate:
-        if self.reason_code is not None and self.status != "unavailable":
-            raise ValueError("an unavailable activity reason must not accompany an estimate")
-        if self.reason_code is not None and any(value is not None for value in (
-            self.estimated_total_tokens, self.delta_tokens, self.delta_used_percent,
-            self.start_snapshot_id, self.interval_start,
-        )):
-            raise ValueError("unverified activity coverage must not contain a derived interval")
-        if self.status == "estimated":
-            if (
-                self.estimated_total_tokens is None or self.used_percent is None
-                or self.delta_tokens is None or self.delta_tokens <= 0
-                or self.delta_used_percent is None or self.delta_used_percent <= 0
-                or self.start_snapshot_id is None or self.interval_start is None
-            ):
-                raise ValueError("capacity estimate requires a positive measured interval")
-        elif self.estimated_total_tokens is not None:
-            raise ValueError("unavailable capacity must not contain a predicted total")
-        return self
-
-
-class PricingPlanSample(BaseModel):
-    """Local request prices consumed between two quota observations.
-
-    Entries are the requests first consumed in ``(interval_start, interval_end]``.
-    A request recorded late can have occurred before ``interval_start``; none
-    occurs after ``interval_end``. Cycles still count only requests that
-    occurred after their anchor.
-    """
-
-    model_config = ConfigDict(extra="forbid")
-
-    pricing_mode: Literal["standard_equivalent", "logged_tier", "launch_requested"] = "standard_equivalent"
-    catalog_version: str = Field(min_length=1)
-    catalog_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
-    interval_start: AwareDatetime
-    interval_end: AwareDatetime
-    entries: list[PricingUsageEntry] = Field(max_length=10000)
-    quotes: list[PricingQuoteResponse] = Field(max_length=10)
-    complete: bool = Field(strict=True)
-
-    @model_validator(mode="after")
-    def validate_sample(self) -> PricingPlanSample:
-        if self.interval_end < self.interval_start:
-            raise ValueError("pricing interval must not run backwards")
-        if any(entry.service_tier_source == "launch_requested" for entry in self.entries) != (
-            self.pricing_mode == "launch_requested"
-        ):
-            raise ValueError("launch-requested entries require an explicit launch-requested pricing mode")
-        requests = {entry.request.request_id: entry.request for entry in self.entries}
-        if len(requests) != len(self.entries):
-            raise ValueError("pricing sample request IDs must be unique")
-        if any(entry.occurred_at > self.interval_end for entry in self.entries):
-            raise ValueError("pricing entries must not occur after interval_end")
-        if self.pricing_mode == "standard_equivalent" and any(
-            request.service_tier not in {"standard", "default"} for request in requests.values()
-        ):
-            raise ValueError("standard equivalent mode requires the standard service tier")
-        items = [item for quote in self.quotes for item in quote.items]
-        if len(items) != len(requests) or {item.request_id for item in items} != requests.keys():
-            raise ValueError("pricing quotes must match each request exactly once")
-        for quote in self.quotes:
-            if not 1 <= len(quote.items) <= 1000:
-                raise ValueError("pricing quote chunks must contain between one and 1000 requests")
-            if quote.catalog_sha256 != self.catalog_sha256 or quote.catalog_version != self.catalog_version:
-                raise ValueError("pricing sample cannot mix catalog versions")
-        for item in items:
-            request = requests[item.request_id]
-            if item.model != request.model or item.service_tier != request.service_tier:
-                raise ValueError("pricing quote identity must match the observed request")
-            if item.rate_record is not None and (
-                item.rate_record.tier != {"default": "standard", "priority": "fast"}.get(
-                    request.service_tier, request.service_tier,
-                ) or item.rate_record.model != item.canonical_model
-                or request.input_tokens < item.rate_record.min_input_tokens
-                or (
-                    item.rate_record.max_input_tokens is not None
-                    and request.input_tokens > item.rate_record.max_input_tokens
-                )
-            ):
-                raise ValueError("pricing rate record must match the model, mode and request context")
-        if self.complete and any(not quote.complete for quote in self.quotes):
-            raise ValueError("an incomplete quote cannot make a complete pricing sample")
-        if self.complete and any(
-            entry.service_tier_source in {"standard_assumption", "launch_requested"} for entry in self.entries
-        ):
-            raise ValueError("assumed service tiers cannot make a complete pricing sample")
-        return self
-
-
-class PricingPlanSnapshot(BaseModel):
-    """Independent monetary evidence linked to a quota snapshot by identity."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    snapshot_id: str = Field(min_length=1)
-    account_key: str = Field(pattern=r"^[0-9a-f]{64}$")
-    limit_id: str = Field(min_length=1)
-    window_duration_ms: int = Field(strict=True, gt=0, json_schema_extra={"dimension": "duration_ms"})
-    resets_at: AwareDatetime
-    observed_at: AwareDatetime
-    used_percent: int = Field(strict=True, ge=0, le=100, json_schema_extra={"dimension": "percent"})
-    source: Literal["codex_local_logs"] = "codex_local_logs"
-    activity_scope: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
-    activity_binding_at: AwareDatetime | None = None
-    activity_usd: Decimal | None = Field(
-        default=None, ge=0, allow_inf_nan=False, json_schema_extra={"dimension": "money_usd"},
-    )
-    # Known prices accumulated for prediction; missing evidence contributes zero.
-    prediction_activity_usd: Decimal | None = Field(
-        default=None, ge=0, allow_inf_nan=False, json_schema_extra={"dimension": "money_usd"},
-    )
-    pricing: PricingPlanSample | None = None
-
-    @field_validator("activity_usd", "prediction_activity_usd", mode="before")
-    @classmethod
-    def validate_decimal_source(cls, value: Any) -> Any:
-        if value is not None and not isinstance(value, (str, Decimal)):
-            raise ValueError("plan values must be decimal strings")
-        return value
-
-    @model_validator(mode="after")
-    def validate_pricing_snapshot(self) -> PricingPlanSnapshot:
-        if self.prediction_activity_usd is not None and self.limit_id != "codex":
-            raise ValueError("prediction values require attributed main-bucket evidence")
-        if (self.activity_scope is None) != (self.activity_binding_at is None):
-            raise ValueError("pricing scope and binding must be supplied together")
-        if self.activity_binding_at is not None and self.activity_binding_at > self.observed_at:
-            raise ValueError("pricing binding must not be later than its observation")
-        if self.pricing is None:
-            if self.activity_usd is not None:
-                raise ValueError("sample values require pricing evidence")
-            return self
-        if self.activity_scope is None or self.activity_binding_at is None:
-            raise ValueError("pricing evidence requires its source binding")
-        if self.pricing.interval_end != self.observed_at or self.pricing.interval_start < self.activity_binding_at:
-            raise ValueError("pricing interval must match the bound allowance observation")
-        if not self.pricing.complete and self.activity_usd is not None:
-            raise ValueError("only complete pricing evidence may carry cumulative values")
-        return self
-
-
 class PricingPlanAnchorReset(BaseModel):
     """Select the latest saved main-bucket observation on the server."""
 
@@ -3690,88 +3518,74 @@ class PricingPlanAnchor(BaseModel):
         return self
 
 
-# A cycle names at most this many unpriced models (sorted); more are counted only.
-PRICING_UNPRICED_MODELS_MAX = 20
+class PricingCatalogPeriod(BaseModel):
+    """A price catalog and the moment it came into use here; it stays in use until the next one's."""
 
-# A plan cycle shown for a window: limit_id, window_duration_ms and which cycle.
-PlanCycleKey = tuple[str, int, Literal["auto", "manual"]]
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    in_use_from: AwareDatetime
+    catalog: PricingCatalog
 
 
-class PricingPlanRepricing(BaseModel):
-    """What the current catalog adds to one plan cycle: the requests no sample priced (task 79ba5f70).
+class PricingUsageCharge(BaseModel):
+    """What one recorded response costs at API prices, and what that rests on.
 
-    ``priced`` of them the catalog prices, for ``total``; ``assumed`` and
-    ``requested`` count those as the sample settlement does. ``unpriced`` counts
-    the distinct requests it cannot price either and ``unpriced_models`` names their
-    models (sorted, bounded). Also the repricing child's reply per cycle: a result
-    that disagrees with itself or is out of range is no result.
+    ``priced`` is final. ``provisional`` is an amount at the standard tier of a run whose
+    launch was not looked up yet, or may still be registered, and can correct it once.
+    ``unpriced``: no catalog from the one in use when the response was made to the one of
+    ``catalog_from`` prices it.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    response_id: str = Field(min_length=1, max_length=256)
+    status: Literal["priced", "provisional", "unpriced"]
+    catalog_from: AwareDatetime
+    model: str | None = None
+    canonical_model: str | None = None
+    service_tier: str | None = None
+    tier_basis: Literal["logged", "requested", "assumed"]
+    amount_usd: Decimal | None = Field(
+        default=None, ge=0, allow_inf_nan=False, json_schema_extra={"dimension": "money_usd"},
+    )
+    rate_verified_at: AwareDatetime | None = None
+    rate_verification: RateVerification | None = None
+
+    @model_validator(mode="after")
+    def validate_amount(self) -> PricingUsageCharge:
+        rate = (self.amount_usd, self.rate_verified_at, self.rate_verification)
+        if any((value is None) != (self.status == "unpriced") for value in rate):
+            raise ValueError("an amount comes with the rate it rests on, and an unpriced response has neither")
+        return self
+
+
+class PricingPlanCatalogUse(BaseModel):
+    """How many requests of an estimate were priced at one catalog, in use since ``in_use_from``.
+
+    Usage from before the first catalog was noted is priced at that one.
     """
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    catalog_version: str = Field(min_length=1)
+    version: str = Field(min_length=1)
     catalog_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
-    # A sum of request amounts: far below a trillion, with the few decimal places catalog rates carry.
-    total: Decimal = Field(
-        ge=0, lt=Decimal(10) ** 12, decimal_places=28, allow_inf_nan=False,
-        json_schema_extra={"dimension": "money_usd"},
-    )
-    priced: int = Field(ge=0, strict=True, json_schema_extra={"dimension": "count"})
-    assumed: int = Field(ge=0, strict=True, json_schema_extra={"dimension": "count"})
-    requested: int = Field(ge=0, strict=True, json_schema_extra={"dimension": "count"})
-    unpriced: int = Field(ge=0, strict=True, json_schema_extra={"dimension": "count"})
-    unpriced_models: list[str] = Field(max_length=PRICING_UNPRICED_MODELS_MAX)
+    in_use_from: AwareDatetime
+    request_count: int = Field(gt=0, strict=True, json_schema_extra={"dimension": "count"})
 
-    @field_validator("total", mode="before")
-    @classmethod
-    def validate_decimal_source(cls, value: Any) -> Any:
-        return PricingRates.validate_decimal_source(value)
 
-    @model_validator(mode="after")
-    def validate_counts(self) -> PricingPlanRepricing:
-        models = self.unpriced_models
-        if self.assumed + self.requested > self.priced:
-            raise ValueError("assumed and launch-requested requests are among the priced ones")
-        if not self.priced and self.total:
-            raise ValueError("a total needs a priced request")
-        if (not all(models) or list(models) != sorted(set(models)) or len(models) > self.unpriced
-                or bool(models) != bool(self.unpriced)):
-            raise ValueError("unpriced models are named once each, sorted, for unpriced requests only")
-        return self
+# An estimate names at most this many unpriced models (sorted); more are counted only.
+PRICING_UNPRICED_MODELS_MAX = 20
 
 
 class PricingPlanCapacityEstimate(BaseModel):
-    """Standard API-equivalent plan capacity for one local sample window."""
+    """What a quota window is worth at API prices, extrapolated from the account's recorded usage.
+
+    ``estimated_total_usd`` is ``delta_usd`` (the account's requests since ``interval_start``)
+    over the percentage used since then. It is given only when the logs written since then have
+    been read up to ``observed_at`` and what they hold is priced; otherwise ``reason_code``
+    says what is missing.
+    """
 
     model_config = ConfigDict(extra="forbid")
-
-    price_verification: list[PricingVerificationSignal] = Field(default_factory=list)
-
-    assumed_tier_request_count: int | None = Field(
-        default=None, ge=0, strict=True, json_schema_extra={"dimension": "count"},
-    )
-    requested_tier_request_count: int | None = Field(
-        default=None, ge=0, strict=True, json_schema_extra={"dimension": "count"},
-    )
-    priced_request_count: int | None = Field(
-        default=None, ge=0, strict=True, json_schema_extra={"dimension": "count"},
-    )
-    # Models used in this cycle that the price catalog cannot price: their usage
-    # contributes nothing to the amount, so the page names them instead.
-    unpriced_models: list[str] = Field(default_factory=list, max_length=PRICING_UNPRICED_MODELS_MAX)
-    unpriced_request_count: int | None = Field(
-        default=None, ge=0, strict=True, json_schema_extra={"dimension": "count"},
-    )
-    # Requests no sample of the cycle priced, priced at the current catalog when the
-    # estimate was read (services.plan_repricing); already in delta_usd. All four or none.
-    repriced_request_count: int | None = Field(
-        default=None, ge=0, strict=True, json_schema_extra={"dimension": "count"},
-    )
-    repriced_usd: Decimal | None = Field(
-        default=None, ge=0, allow_inf_nan=False, json_schema_extra={"dimension": "money_usd"},
-    )
-    repricing_catalog_version: str | None = Field(default=None, min_length=1)
-    repricing_catalog_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
 
     account_key: str = Field(pattern=r"^[0-9a-f]{64}$")
     limit_id: str = Field(min_length=1)
@@ -3779,33 +3593,61 @@ class PricingPlanCapacityEstimate(BaseModel):
     resets_at: AwareDatetime
     observed_at: AwareDatetime
     used_percent: int | None = Field(strict=True, ge=0, le=100, json_schema_extra={"dimension": "percent"})
+    status: Literal["estimated", "collecting", "unavailable", "expired"]
+    # local_usage_incomplete: logs are still unread, or requests read from them not priced yet
+    # (pending_*), or how far they were read is unknown. local_usage_unavailable: no log
+    # directory, or nothing of this account in it.
+    reason_code: Literal[
+        "bucket_activity_unattributed", "local_usage_incomplete", "local_usage_unavailable",
+        "pricing_unavailable", "pricing_incomplete",
+    ] | None = None
+    source: Literal["codex_local_logs"] = "codex_local_logs"
     estimated_total_usd: Decimal | None = Field(
-        default=None, ge=0, allow_inf_nan=False, json_schema_extra={"dimension": "money_usd"},
+        default=None, gt=0, allow_inf_nan=False, json_schema_extra={"dimension": "money_usd"},
     )
     delta_usd: Decimal | None = Field(
         default=None, ge=0, allow_inf_nan=False, json_schema_extra={"dimension": "money_usd"},
     )
-    last_estimated_total_usd: Decimal | None = Field(
-        default=None, ge=0, allow_inf_nan=False, json_schema_extra={"dimension": "money_usd"},
-    )
-    last_estimate_observed_at: AwareDatetime | None = None
     delta_used_percent: int | None = Field(
         default=None, strict=True, ge=0, le=100, json_schema_extra={"dimension": "percent"},
     )
+    interval_start: AwareDatetime | None = None
+    # The sample counted from (chosen by the user, or where the percentage last fell);
+    # None when counting from the window's start.
     start_snapshot_id: str | None = None
     end_snapshot_id: str
-    interval_start: AwareDatetime | None = None
-    status: Literal["estimated", "collecting", "unavailable", "expired"]
-    source: Literal["codex_local_logs"] = "codex_local_logs"
+    pending_file_count: int | None = Field(
+        default=None, ge=0, strict=True, json_schema_extra={"dimension": "count"},
+    )
+    pending_bytes: int | None = Field(default=None, ge=0, strict=True, json_schema_extra={"dimension": "count"})
+    pending_request_count: int | None = Field(
+        default=None, ge=0, strict=True, json_schema_extra={"dimension": "count"},
+    )
+    priced_request_count: int | None = Field(
+        default=None, ge=0, strict=True, json_schema_extra={"dimension": "count"},
+    )
+    assumed_tier_request_count: int | None = Field(
+        default=None, ge=0, strict=True, json_schema_extra={"dimension": "count"},
+    )
+    requested_tier_request_count: int | None = Field(
+        default=None, ge=0, strict=True, json_schema_extra={"dimension": "count"},
+    )
+    # Models used in this interval that no catalog so far prices: their usage
+    # contributes nothing to the amount, so the page names them instead.
+    unpriced_models: list[str] = Field(default_factory=list, max_length=PRICING_UNPRICED_MODELS_MAX)
+    unpriced_request_count: int | None = Field(
+        default=None, ge=0, strict=True, json_schema_extra={"dimension": "count"},
+    )
+    # Usage of the same interval that could not be told to belong to one account; not in delta_usd.
+    unattributed_request_count: int | None = Field(
+        default=None, ge=0, strict=True, json_schema_extra={"dimension": "count"},
+    )
     pricing_mode: Literal["standard_equivalent", "logged_tier", "launch_requested"] | None = None
-    prediction_basis: Literal["cycle_anchor_missing_zero"] | None = None
-    catalog_version: str | None = Field(default=None, min_length=1)
-    catalog_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
-    reason_code: Literal[
-        "local_usage_unavailable", "bucket_activity_unattributed", "pricing_unavailable", "pricing_incomplete",
-    ] | None = None
+    # The catalogs the priced requests were priced at, each at the one in use when it was made.
+    price_catalogs: list[PricingPlanCatalogUse] = Field(default_factory=list)
+    price_verification: list[PricingVerificationSignal] = Field(default_factory=list)
 
-    @field_validator("estimated_total_usd", "delta_usd", "last_estimated_total_usd", "repriced_usd", mode="before")
+    @field_validator("estimated_total_usd", "delta_usd", mode="before")
     @classmethod
     def validate_decimal_source(cls, value: Any) -> Any:
         if value is not None and not isinstance(value, (str, Decimal)):
@@ -3814,44 +3656,20 @@ class PricingPlanCapacityEstimate(BaseModel):
 
     @model_validator(mode="after")
     def validate_prediction(self) -> PricingPlanCapacityEstimate:
-        cycle_prediction = self.prediction_basis == "cycle_anchor_missing_zero"
-        metadata = (self.pricing_mode, self.catalog_version, self.catalog_sha256)
-        if any(value is not None for value in metadata) and not all(value is not None for value in metadata):
-            raise ValueError("pricing metadata must be present together")
-        repricing = (self.repriced_request_count, self.repriced_usd, self.repricing_catalog_version,
-                     self.repricing_catalog_sha256)
-        if any(value is not None for value in repricing) and not all(value is not None for value in repricing):
-            raise ValueError("repricing disclosure must be present together")
-        if (self.last_estimated_total_usd is None) != (self.last_estimate_observed_at is None):
-            raise ValueError("previous estimate value and observation time must be present together")
-        if self.last_estimate_observed_at is not None and (
-            self.last_estimate_observed_at > self.observed_at or self.status == "expired"
-            or self.used_percent is None
-            or (not cycle_prediction and not all(value is not None for value in metadata))
+        if bool(self.price_catalogs) != (self.pricing_mode is not None) or (
+            sum(used.request_count for used in self.price_catalogs) != (self.priced_request_count or 0)
         ):
-            raise ValueError("previous estimate requires a current window and matching pricing metadata")
-        if not cycle_prediction and self.last_estimated_total_usd is not None and self.last_estimated_total_usd <= 0:
-            raise ValueError("previous legacy estimates require positive values")
-        if self.reason_code is not None and not (cycle_prediction and self.reason_code in (
-            "pricing_unavailable", "pricing_incomplete", "local_usage_unavailable",
-        )) and (
-            self.status != "unavailable" or any(value is not None for value in (
-                self.estimated_total_usd, self.delta_usd, self.delta_used_percent,
-                self.start_snapshot_id, self.interval_start,
-            ))
-        ):
-            raise ValueError("unavailable pricing cannot contain a derived interval")
+            raise ValueError("every priced request names the catalog it was priced at")
+        if (self.status == "estimated") != (self.estimated_total_usd is not None):
+            raise ValueError("a total is given for an estimated window, and only for one")
         if self.status == "estimated":
-            if (
-                self.estimated_total_usd is None or (not cycle_prediction and self.estimated_total_usd <= 0)
-                or self.delta_usd is None or (not cycle_prediction and self.delta_usd <= 0)
-                or self.delta_used_percent is None or self.delta_used_percent <= 0
-                or self.used_percent is None or self.start_snapshot_id is None or self.interval_start is None
-                or (not cycle_prediction and not all(value is not None for value in metadata))
-            ):
-                raise ValueError("capacity requires positive priced evidence and catalog metadata")
-        elif self.estimated_total_usd is not None:
-            raise ValueError("non-estimated pricing cannot contain total plan values")
+            if not (self.delta_usd and self.delta_used_percent and self.priced_request_count
+                    and self.interval_start is not None):
+                raise ValueError("an estimate requires priced usage over a positive percentage")
+            if self.reason_code not in (None, "pricing_incomplete"):
+                raise ValueError("an estimate requires complete local usage")
+        elif self.delta_usd:
+            raise ValueError("usage without an estimate is not an amount to show")
         if self.status == "expired" and self.used_percent is not None:
             raise ValueError("expired pricing cannot claim a current percentage")
         return self
@@ -4152,6 +3970,46 @@ class CodexLaunchTierEvidence(BaseModel):
         return self
 
 
+class CodexUsagePendingResponse(BaseModel):
+    """A recorded response whose session log has not stated its usage window yet.
+
+    The token fields (``native_activity``) only match a later count to this response.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+    response_id: str = Field(min_length=1, max_length=256)
+    occurred_at: AwareDatetime
+    input_tokens: int | None = Field(default=None, strict=True, ge=0)
+    output_tokens: int | None = Field(default=None, strict=True, ge=0)
+
+
+class CodexUsageWindow(BaseModel):
+    """One usage window as a session log states it; ``resets_at`` is what tells accounts apart."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    duration_ms: int = Field(strict=True, gt=0, json_schema_extra={"dimension": "duration_ms"})
+    resets_at: AwareDatetime
+
+
+class CodexUsageWindowEvidence(BaseModel):
+    """The usage windows a response was served under, as its own session log states them.
+
+    Each account's window resets at its own moment, so this says whose usage the
+    response is. The log's account name or login is neither read nor stored.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+    response_id: str = Field(min_length=1, max_length=256)
+    occurred_at: AwareDatetime
+    limit_id: str = Field(min_length=1, max_length=256)
+    primary: CodexUsageWindow | None = None
+    secondary: CodexUsageWindow | None = None
+
+    @property
+    def windows(self) -> list[CodexUsageWindow]:
+        return [window for window in (self.primary, self.secondary) if window is not None]
+
+
 class CodexUsageContext(BaseModel):
     """Minimal parse context, with no authentication or conversation content."""
 
@@ -4184,6 +4042,8 @@ class CodexUsageContext(BaseModel):
     # thread level and frozen into the current turn.
     thread_service_tier_present: bool | None = Field(default=None, strict=True)
     service_tier_present: bool | None = Field(default=None, strict=True)
+    # This session's responses no token count has accounted for yet.
+    awaiting_window: list[CodexUsagePendingResponse] = Field(default_factory=list)
 
 
 class CodexUsageObservation(BaseModel):
@@ -4217,7 +4077,7 @@ class CodexUsageObservation(BaseModel):
         "invalid_json", "invalid_schema", "invalid_timestamp", "invalid_tokens",
         "oversized_line", "missing_model", "missing_provider", "missing_response_id", "missing_service_tier",
     ]] = Field(default_factory=list)
-    # Session and tier evidence the prediction projection needs; None on facts
+    # Session and tier evidence for finding a run's requested tier; None on facts
     # saved before these fields existed means unknown.
     provider_evidence_at: AwareDatetime | None = None
     session_child: bool | None = Field(default=None, strict=True)
@@ -4254,6 +4114,24 @@ class CodexUsageSourceCursor(BaseModel):
     context: CodexUsageContext = Field(default_factory=CodexUsageContext)
     status: Literal["caught_up", "partial_tail", "scan_limited"] = "caught_up"
     checked_at: AwareDatetime = Field(default_factory=utc_now)
+    # The file as this scan found it: unchanged since a finished scan, there is nothing to read.
+    source_size: int | None = Field(default=None, ge=0, strict=True)
+    source_mtime_ns: int | None = Field(default=None, strict=True)
+
+
+class CodexUsageCoverage(BaseModel):
+    """How completely this machine's session logs written since a moment have been read.
+
+    ``complete_through``: everything written up to then is recorded; None while files
+    are unread or it is not known. ``sources_found``: whether the Codex home has a log
+    directory at all; None before anyone looked. Not knowing is never zero usage.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    complete_through: AwareDatetime | None = None
+    sources_found: bool | None = Field(default=None, strict=True)
+    pending_files: int = Field(default=0, ge=0, strict=True, json_schema_extra={"dimension": "count"})
+    pending_bytes: int = Field(default=0, ge=0, strict=True)
 
 
 class CodexUsageScanBatch(BaseModel):
@@ -4263,6 +4141,7 @@ class CodexUsageScanBatch(BaseModel):
     expected_revision: int | None = Field(default=None, ge=0, strict=True)
     cursor: CodexUsageSourceCursor
     observations: list[CodexUsageObservation] = Field(default_factory=list)
+    windows: list[CodexUsageWindowEvidence] = Field(default_factory=list)
     bytes_read: int = Field(default=0, ge=0, strict=True)
 
 

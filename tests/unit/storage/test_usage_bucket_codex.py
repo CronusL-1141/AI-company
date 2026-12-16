@@ -32,8 +32,7 @@ from aiteam.storage.repository import StorageRepository
 from aiteam.storage.usage_buckets import CODEX_CURSOR, UsageBucketStore
 from aiteam.sync import context as sync_context
 from aiteam.usage_tally import bucket_of
-from unit._codex_journal import record_all
-from unit.services.test_codex_usage_projection import START, log, meta, modeled_ledger
+from unit._codex_journal import START, log, meta, modeled_ledger, record_all
 
 COLUMNS = ("source_id", "bucket_epoch", "model", "service_tier", "input_tokens", "output_tokens",
            "cache_creation_tokens", "cache_read_tokens", "requests", "harness", "project_id", "measured_at")

@@ -69,14 +69,13 @@ export const en: Translations = {
   },
   accountUsage: {
     title: 'Plan usage (Codex)',
-    planCapacity: 'Estimated plan capacity',
     planDollarCapacity: 'Estimated plan capacity (USD)',
     planApiEquivalent: 'API-equivalent estimate, not a cash balance',
     planUnpricedModels: (models: string[], requests: number | null) =>
       `Usage from unknown or new models has no price list yet: ${models.join(', ')}${requests ? ` (${requests} ${requests === 1 ? 'request' : 'requests'})` : ''}. That usage is not counted in the amount, so the estimate runs low.`,
     planUsed: 'Used percentage',
-    planRepriced: (count: number, amount: string, version: string, subtotal: string) =>
-      `${count} ${count === 1 ? 'request' : 'requests'} without a sampled price priced afterwards at the current price list ${version}: ${amount}, included in this cycle's subtotal of ${subtotal}.`,
+    planUnattributed: (count: number) =>
+      `${count} more ${count === 1 ? 'request' : 'requests'} could not be matched to one account and ${count === 1 ? 'is' : 'are'} not in the amount.`,
     catalogStatusTitle: 'Price list',
     catalogBuiltIn: (version: string, at: string) => `Price list: built-in version ${version}, verified ${at}.`,
     catalogFromLiteLLM: (version: string, at: string) =>
@@ -106,8 +105,16 @@ export const en: Translations = {
     },
     planCollecting: 'Sampling',
     planUnavailable: 'No data',
-    planAlignedUsageUnavailable: 'Aligned usage unavailable',
-    planLocalUsageUnavailable: 'Local logs unavailable',
+    planUsageIncomplete: 'Incomplete data',
+    planUsageIncompleteNote: (files: number, bytes: number) => files > 0
+      ? `${files} local session ${files === 1 ? 'log' : 'logs'} (${(bytes / 1e6).toFixed(1)} MB) still to be read. The amount appears once they are.`
+      : 'Local session logs have not been checked yet. The amount appears once they are.',
+    planUsageUnpricedYetNote: (requests: number) =>
+      `${requests} ${requests === 1 ? 'request was' : 'requests were'} just read and not priced yet. The amount appears once ${requests === 1 ? 'it is' : 'they are'}.`,
+    planLocalUsageUnavailable: 'No local usage',
+    planLocalUsageUnavailableNote: "This account's usage in the current window was not found in the local session logs, so no amount can be estimated.",
+    planPriceListUnavailable: 'Price list unavailable',
+    planNoPrice: 'No price yet',
     planLocalSampleEstimate: 'Local-sample estimate',
     planExpired: 'Refresh needed',
     planAnchorReset: 'Reset calculation start',
@@ -213,11 +220,13 @@ export const en: Translations = {
     percentagePoints: 'percentage points',
     missingModels: 'Unpriced models',
     priceSource: 'Price version and coverage gaps',
-    priceVerificationScope: 'Only rates used by requests in the latest local sample are checked when this page is read. This does not cover the entire cycle or account.',
+    priceCatalogUse: (requests: number, since: string | null) =>
+      `: ${requests} ${requests === 1 ? 'request' : 'requests'}${since ? `, in use since ${since}` : ''}`,
+    priceVerificationScope: 'Each request is priced at the price list in use when it was made, and its amount then stays: a later price list applies to new requests only. Below are the rates used by local requests in this cycle, with their age when this page is read; they do not cover the whole account.',
     priceReviewNeeded: 'Review prices',
     priceStale: 'Existing prices have not been verified for at least 30 days; a price change has not been confirmed.',
     priceUnverified: 'No usable price verification date; future dates do not confirm verification.',
-    priceMissing: 'This model has unpriced requests in the latest sample.',
+    priceMissing: 'This model has unpriced requests in this cycle.',
     priceRecentlyVerified: 'Verified within the last 30 days.',
     priceFetchedAt: (at: string) => `Fetched automatically from the LiteLLM public price table at ${at}, not reviewed by a person.`,
     verifiedAt: 'Prices verified at',

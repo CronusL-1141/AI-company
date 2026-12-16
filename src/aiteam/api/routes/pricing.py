@@ -59,7 +59,7 @@ def quote(request: PricingQuoteRequest) -> dict:
 async def get_auto_update() -> dict:
     """The automatic refresh of the price catalog from LiteLLM's public price table: the switch,
     and the last attempt (when it started, its outcome and error code, together) and last success.
-    The catalog an account read priced with comes with that read (GET /api/account-usage/{key})."""
+    The catalog in use comes with an account read (GET /api/account-usage/{key})."""
     return {"success": True, "data": (await pricing_refresh.auto_update_state()).model_dump(mode="json")}
 
 

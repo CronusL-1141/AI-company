@@ -93,7 +93,7 @@ class TestMetricVocabulary:
         assert NATIVE_ACTIVITY_METRIC == "native_activity"
         assert NATIVE_ACTIVITY_METRIC not in {m.value for m in TokenMetric}
         plan_surfaces = [s for s in registry.PY_SURFACES if s.model.startswith("Plan")]
-        assert {s.model for s in plan_surfaces} == {"PlanUsageSnapshot", "PlanCapacityEstimate"}
+        assert {s.model for s in plan_surfaces} == {"PlanUsageSnapshot"}
         for surface in plan_surfaces:
             assert surface.kind == "row"
             assert not surface.coverage_gap

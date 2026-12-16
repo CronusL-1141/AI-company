@@ -2,32 +2,57 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
-from datetime import datetime
+from typing import NamedTuple
 
-from sqlalchemy import bindparam, func, select, text
+from sqlalchemy import func, insert, select, text
 from sqlalchemy.engine import make_url
-from sqlalchemy.exc import DBAPIError
+from sqlalchemy.ext.asyncio import AsyncSession
 
-from aiteam.clock import to_naive_utc
+from aiteam.storage import codex_usage_charges
 from aiteam.storage.connection import get_session
 from aiteam.storage.engine_pool import engine_pool
-from aiteam.storage.models import Base, CodexUsageObservationModel, CodexUsageSourceCursorModel
-from aiteam.storage.partition import own_text
+from aiteam.storage.models import (
+    Base,
+    CodexUsageChargeModel,
+    CodexUsageObservationModel,
+    CodexUsageSourceCursorModel,
+    PricingCatalogPeriodModel,
+)
 from aiteam.types import CodexUsageObservation, CodexUsageScanBatch, CodexUsageSourceCursor
 
 _LOOKUP_CHUNK = 400
 
-# (seq, source_id, payload JSON text): parsed and validated by the caller off the event loop.
-JournalRow = tuple[int, str, str]
+
+class SourceReadState(NamedTuple):
+    """A log file as its last scan found it, and how far that scan got."""
+
+    size: int
+    mtime_ns: int
+    offset: int
+    finished: bool  # read to the end of what the file held then
 
 
-class CodexUsageJournalUnavailableError(RuntimeError):
-    """The journal could not be read; infrastructure, never an empty result.
-
-    Deliberately not a ValueError: a prediction round that meets it saves nothing
-    and retries, instead of recording a break in its usage segment.
-    """
+async def _insert_new_facts(session: AsyncSession, observations: list[CodexUsageObservation]) -> None:
+    """Append the facts not recorded yet, numbered after the latest one."""
+    known: set[str] = set()
+    ids = [observation.observation_id for observation in observations]
+    for offset in range(0, len(ids), _LOOKUP_CHUNK):
+        known.update((await session.scalars(select(CodexUsageObservationModel.observation_id).where(
+            CodexUsageObservationModel.observation_id.in_(ids[offset:offset + _LOOKUP_CHUNK]),
+        ))).all())
+    fresh = list({item.observation_id: item for item in observations if item.observation_id not in known}.values())
+    if not fresh:
+        return
+    last = int(await session.scalar(select(func.coalesce(func.max(CodexUsageObservationModel.seq), 0))))
+    await session.execute(insert(CodexUsageObservationModel), [
+        {
+            "observation_id": item.observation_id, "source_namespace": item.source_namespace,
+            "source_id": item.source_id, "saved_at": item.saved_at, "payload": item.model_dump(mode="json"),
+            "seq": seq, "kind": item.kind, "occurred_at": item.occurred_at,
+            "response_id": item.response_id, "session_id": item.session_id,
+        }
+        for seq, item in enumerate(fresh, last + 1)
+    ])
 
 
 class CodexUsageJournalRepository:
@@ -40,11 +65,17 @@ class CodexUsageJournalRepository:
             raise ValueError("usage journaling requires an explicit SQLite database")
         self._db_url = db_url
 
+    @property
+    def db_url(self) -> str:
+        """The explicitly selected database, for what is derived from its facts."""
+        return self._db_url
+
     async def init_db(self) -> None:
         async with engine_pool.get_engine(self._db_url).begin() as connection:
             await connection.execute(text("BEGIN IMMEDIATE"))
             await connection.run_sync(Base.metadata.create_all, tables=[
                 CodexUsageObservationModel.__table__, CodexUsageSourceCursorModel.__table__,
+                CodexUsageChargeModel.__table__, PricingCatalogPeriodModel.__table__,
             ])
 
     async def get_cursor(self, source_id: str) -> CodexUsageSourceCursor | None:
@@ -74,7 +105,8 @@ class CodexUsageJournalRepository:
         """Reject stale scans before inserting anything; facts and cursor commit together.
 
         New facts are numbered in recording order inside the write reservation,
-        so the numbering has no gaps or races between writers.
+        so the numbering has no gaps or races between writers. What an earlier scan
+        already recorded (the same bytes, the same response) is left as it is.
         """
         batch = CodexUsageScanBatch.model_validate(batch.model_dump(mode="python"))
         cursor = batch.cursor
@@ -101,22 +133,8 @@ class CodexUsageJournalRepository:
                     or (cursor.generation == previous.generation and cursor.offset < previous.offset)
                 ):
                     raise ValueError("a cursor cannot rewind within its generation")
-            seq = None
-            for observation in batch.observations:
-                if await session.get(CodexUsageObservationModel, observation.observation_id) is None:
-                    if seq is None:
-                        seq = int(await session.scalar(select(func.coalesce(
-                            func.max(CodexUsageObservationModel.seq), 0,
-                        ))))
-                    seq += 1
-                    session.add(CodexUsageObservationModel(
-                        observation_id=observation.observation_id,
-                        source_namespace=observation.source_namespace, source_id=observation.source_id,
-                        saved_at=observation.saved_at, payload=observation.model_dump(mode="json"),
-                        seq=seq, kind=observation.kind, occurred_at=observation.occurred_at,
-                        response_id=observation.response_id, session_id=observation.session_id,
-                    ))
-                    await session.flush()
+            await _insert_new_facts(session, batch.observations)
+            await codex_usage_charges.enter(session, batch)
             if row is None:
                 row = CodexUsageSourceCursorModel(source_id=cursor.source_id)
                 session.add(row)
@@ -126,87 +144,17 @@ class CodexUsageJournalRepository:
             await session.flush()
             return True
 
-    # ------------------------------------------------------------ projection reads
-    # Bounded, indexed reads for the prediction projection. Each returns raw payload
-    # text: decoding thousands of facts belongs off the event loop. Every read is
-    # bounded by a recording position, so later writes cannot change its answer.
-    # Each sees only this node's facts (aiteam.storage.partition): on the center the
-    # facts of an edge are kept, never projected again.
+    async def read_states(self, namespace: str) -> dict[str, SourceReadState]:
+        """How far each source of a storage has been read, for telling which files changed since.
 
-    async def _rows(self, statement, values: dict) -> list:
-        try:
-            async with get_session(self._db_url) as session:
-                return list((await session.execute(statement, values)).all())
-        except DBAPIError as error:
-            raise CodexUsageJournalUnavailableError(type(error.orig).__name__) from error
-
-    async def recorded_through(self) -> int:
-        """The latest recording position; 0 for an empty journal."""
-        rows = await self._rows(own_text("SELECT COALESCE(MAX(seq), 0) FROM codex_usage_observations WHERE {own}"), {})
-        return int(rows[0][0])
-
-    async def consumable(
-        self, *, after: int, through: int, since: datetime, until: datetime, binding: datetime,
-    ) -> list[JournalRow]:
-        """Facts first consumable in ``(since, until]`` after consuming ``(after, since]``.
-
-        Recorded in ``(after, through]`` and not occurring after ``until``, or
-        recorded by ``after`` but occurring in ``(since, until]`` (they were not
-        yet due). Either way they occurred after ``binding``; a fact without a
-        valid time is consumed once, by its recording position.
+        Sources read before their file's size and time were kept are left out: they
+        are read again, and what they already recorded is recognised.
         """
-        statement = own_text(
-            "SELECT seq, source_id, payload FROM codex_usage_observations WHERE {own} AND ("
-            "   (seq > :after AND seq <= :through AND (occurred_at IS NULL "
-            "       OR (occurred_at > :binding AND occurred_at <= :until))) "
-            "   OR (seq <= :after AND occurred_at > :since AND occurred_at <= :until AND occurred_at > :binding)) "
-            "ORDER BY seq"
-        )
-        return await self._rows(statement, {
-            "after": after, "through": through, "since": _stored(since),
-            "until": _stored(until), "binding": _stored(binding),
-        })
-
-    async def ledger_occurrences(self, response_ids: Iterable[str], *, through: int) -> list[JournalRow]:
-        """Every recorded ledger fact of these responses up to ``through``."""
-        statement = own_text(
-            "SELECT seq, source_id, payload FROM codex_usage_observations "
-            "WHERE {own} AND kind = 'ledger' AND seq <= :through AND response_id IN :ids ORDER BY seq",
-        ).bindparams(bindparam("ids", expanding=True))
-        return await self._chunked(statement, response_ids, through=through)
-
-    async def session_facts(self, session_ids: Iterable[str], *, kind: str, through: int) -> list[JournalRow]:
-        """Every recorded fact of one kind for these sessions up to ``through``."""
-        statement = own_text(
-            "SELECT seq, source_id, payload FROM codex_usage_observations "
-            "WHERE {own} AND session_id IN :ids AND kind = :kind AND seq <= :through ORDER BY seq",
-        ).bindparams(bindparam("ids", expanding=True))
-        return await self._chunked(statement, session_ids, through=through, kind=kind)
-
-    async def ledger_sessions(self, session_ids: Iterable[str], *, through: int) -> set[str]:
-        """The sessions among these with at least one recorded ledger fact."""
-        statement = own_text(
-            "SELECT DISTINCT session_id FROM codex_usage_observations "
-            "WHERE {own} AND session_id IN :ids AND kind = 'ledger' AND seq <= :through",
-        ).bindparams(bindparam("ids", expanding=True))
-        return {row[0] for row in await self._chunked(statement, session_ids, through=through)}
-
-    async def ledger_sources(self, source_ids: Iterable[str], *, through: int) -> set[str]:
-        """The physical sources among these with at least one recorded ledger fact."""
-        statement = own_text(
-            "SELECT DISTINCT source_id FROM codex_usage_observations "
-            "WHERE {own} AND source_id IN :ids AND kind = 'ledger' AND seq <= :through",
-        ).bindparams(bindparam("ids", expanding=True))
-        return {row[0] for row in await self._chunked(statement, source_ids, through=through)}
-
-    async def _chunked(self, statement, keys: Iterable[str], **values) -> list:
-        ordered = sorted({key for key in keys if key})
-        rows: list = []
-        for offset in range(0, len(ordered), _LOOKUP_CHUNK):
-            rows.extend(await self._rows(statement, {**values, "ids": ordered[offset:offset + _LOOKUP_CHUNK]}))
-        return rows
-
-
-def _stored(value: datetime) -> str:
-    """The text a UtcDateTime column holds for ``value``, for raw comparisons."""
-    return to_naive_utc(value).strftime("%Y-%m-%d %H:%M:%S.%f")
+        statement = text(
+            "SELECT source_id, json_extract(payload, '$.source_size'), json_extract(payload, '$.source_mtime_ns'), "
+            "json_extract(payload, '$.offset'), json_extract(payload, '$.status') FROM codex_usage_source_cursors "
+            "WHERE source_namespace = :namespace AND json_extract(payload, '$.source_mtime_ns') IS NOT NULL")
+        async with get_session(self._db_url) as session:
+            rows = (await session.execute(statement, {"namespace": namespace})).all()
+        return {source: SourceReadState(size, mtime_ns, offset, status != "scan_limited")
+                for source, size, mtime_ns, offset, status in rows}
