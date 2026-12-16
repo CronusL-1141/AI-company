@@ -22,7 +22,7 @@ from itertools import batched
 from pydantic import ValidationError
 
 from aiteam.services.codex_local_usage import _FIELDS
-from aiteam.services.codex_usage_rules import inherited_copy, ledger_usage, owner_thread
+from aiteam.services.codex_usage_rules import charged_thread, ledger_usage
 from aiteam.services.pricing import quote_requests, rate_verification
 from aiteam.types import (
     CodexLaunchTierEvidence,
@@ -40,18 +40,6 @@ LAUNCH_WAIT = timedelta(hours=24)
 
 ASSUMED_TIER = "standard"
 _QUOTED_AT_ONCE = 1000  # the most requests one quote takes
-
-
-def counted_once(facts: Iterable[tuple[int, CodexUsageObservation]]) -> list[CodexUsageObservation]:
-    """One record per response: its own thread's before a fork's copy, then the first recorded."""
-    chosen: dict[str, tuple[tuple[bool, int], CodexUsageObservation]] = {}
-    for seq, fact in facts:
-        if fact.response_id is None:
-            continue
-        rank = (inherited_copy(fact), seq)
-        if fact.response_id not in chosen or rank < chosen[fact.response_id][0]:
-            chosen[fact.response_id] = (rank, fact)
-    return [fact for _, fact in chosen.values()]
 
 
 # ---------------------------------------------------------------- service tiers
@@ -108,9 +96,10 @@ def _launched_by(fact: CodexUsageObservation, record: CodexLaunchTierEvidence) -
 def charge_responses(
     facts: Sequence[CodexUsageObservation], periods: Sequence[PricingCatalogPeriod], requested: Mapping[str, str],
 ) -> list[PricingUsageCharge]:
-    """Price each response (``counted_once``) at the first of ``periods`` that can, from the one then in use.
+    """Price each response at the first of ``periods`` that can, from the one then in use.
 
-    ``periods``: every catalog known, oldest first. ``requested``: the tiers launches asked for.
+    ``facts``: the record each counts by. ``periods``: every catalog known, oldest first.
+    ``requested``: the tiers launches asked for.
     """
     charges: list[PricingUsageCharge] = []
     waiting: dict[str, tuple[CodexUsageObservation, PricingRequestLine, int]] = {}
@@ -166,7 +155,7 @@ def _priced(
     tier, basis = _tier(fact, requested)
     correctable = basis == "assumed" and launch_candidate(fact)
     return PricingUsageCharge(
-        response_id=fact.response_id, source_id=owner_thread(fact),
+        response_id=fact.response_id, source_id=charged_thread(fact),
         status="provisional" if correctable else "priced",
         catalog_from=period.in_use_from, model=item.model, canonical_model=item.canonical_model,
         service_tier=tier, tier_basis=basis, amount_usd=item.amount_usd,
@@ -181,7 +170,7 @@ def _unpriced(
     """``item``: the last catalog's answer; None when the record itself cannot be priced, whatever its model."""
     tier, basis = _tier(fact, requested)
     return PricingUsageCharge(
-        response_id=fact.response_id, source_id=owner_thread(fact), status="unpriced", catalog_from=tried.in_use_from,
+        response_id=fact.response_id, source_id=charged_thread(fact), status="unpriced", catalog_from=tried.in_use_from,
         model=None if item is None else item.model, canonical_model=None if item is None else item.canonical_model,
         service_tier=tier, tier_basis=basis,
     )

@@ -6,21 +6,19 @@ Claude Code, the transcript parser that tallies while it sums).
 * :func:`as_buckets` validates plain bucket rows (aiteam.usage_tally.BucketRow, the
   form they cross a process boundary in) into the shared type.
 * :func:`codex_window_buckets` applies the usage journal's counting rules to the
-  response records of one bucket window: a response counts once, by its earliest
-  recorded occurrence; a copy under another owner thread (a fork's replayed history)
-  never counts, nor does a child's record that cannot be told apart from replay
-  (codex_usage_rules, shared with the plan prediction). Unlike the prediction,
-  every provider counts: this is usage, not a price.
+  response records of one bucket window: a response counts once, by the record
+  codex_usage_rules.counted_records picks, as its amount does. Every provider
+  counts: this is usage, not a price.
 """
 
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable
 from dataclasses import dataclass, field
 
 from aiteam.services.codex_local_usage import usage_layers
-from aiteam.services.codex_usage_rules import inherited_copy, ledger_usage, owner_thread, unanchored_child
+from aiteam.services.codex_usage_rules import ledger_usage, owner_thread
 from aiteam.types import TOKEN_LAYERS, CodexUsageObservation, UsageBucket
 from aiteam.usage_tally import BucketRow, BucketTally, Layers, bucket_of
 
@@ -44,24 +42,6 @@ class CodexWindow:
     skipped: Counter[str] = field(default_factory=Counter)
 
 
-def codex_counted_occurrences(
-    occurrences: Iterable[tuple[int, CodexUsageObservation]], ledger_sessions: set[str],
-) -> dict[str, int]:
-    """Response id -> recording position (seq) of the occurrence that counts.
-
-    The earliest recorded occurrence that is neither an inherited copy nor an
-    unanchored child record. ``occurrences`` are response records from anywhere in
-    the journal; ``ledger_sessions`` the threads with at least one response record.
-    """
-    counted: dict[str, int] = {}
-    for seq, value in occurrences:
-        if value.response_id is None or inherited_copy(value) or unanchored_child(value, ledger_sessions):
-            continue
-        if seq < counted.get(value.response_id, seq + 1):
-            counted[value.response_id] = seq
-    return counted
-
-
 def codex_layers(value: CodexUsageObservation) -> Layers | None:
     """A response record's four layers; None when its counters are absent or inconsistent."""
     usage = ledger_usage(value.usage)
@@ -74,12 +54,11 @@ def codex_layers(value: CodexUsageObservation) -> Layers | None:
 
 
 def codex_window_buckets(
-    facts: Iterable[tuple[int, CodexUsageObservation]], counted: dict[str, int],
+    facts: Iterable[tuple[int, CodexUsageObservation]], counted: Collection[int],
 ) -> CodexWindow:
-    """Tally response records (``(seq, fact)``) by owner thread; ``counted`` from :func:`codex_counted_occurrences`.
+    """Tally response records (``(seq, fact)``) by owner thread; ``counted``: the seqs of those that count.
 
-    A record counts when it is the counted occurrence of its response, has a time and
-    valid counters, and names its owner thread (the session, else the thread).
+    Such a record is tallied when it has a time, valid counters and an owner thread.
     """
     window = CodexWindow()
     tallies: dict[str, BucketTally] = {}
@@ -98,12 +77,12 @@ def codex_window_buckets(
     return window
 
 
-def _skip_reason(seq: int, value: CodexUsageObservation, counted: dict[str, int]) -> str:
+def _skip_reason(seq: int, value: CodexUsageObservation, counted: Collection[int]) -> str:
     if value.response_id is None:
         return "missing_response_id"
     if value.occurred_at is None:
         return "missing_time"
-    if counted.get(value.response_id) != seq:
+    if seq not in counted:
         # An inherited copy, an unanchored child record, or a later copy of a
         # response already counted.
         return "not_counted_occurrence"

@@ -11,9 +11,8 @@ from aiteam.api.schemas import APIResponse
 from aiteam.api.series_query import series_query
 from aiteam.clock import utc_now
 from aiteam.services import pricing_usage_series
-from aiteam.services.series_frame import SeriesQuery
 from aiteam.storage.repository import StorageRepository
-from aiteam.types import PricingUsageSeries, RouteSurface
+from aiteam.types import PricingUsageSeries, RouteSurface, SeriesQuery
 
 router = APIRouter(prefix="/api/pricing", tags=["pricing"])
 # Sync face of these routes (aiteam.sync.surface): the sums travel with the sessions they belong to.

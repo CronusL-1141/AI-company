@@ -1505,7 +1505,7 @@ export const zh = {
     // 金额
     amountName: '折算金额',
     amountBasis: 'API 等值估算，不是实际账单',
-    amountHint: (version: string) => `每次请求按它发生时在用的价格表折算，算好后不变。现在用的是 ${version} 版`,
+    amountHint: (version: string) => `每次请求按它发生时在用的价格表折算，算好后不变。服务所在机器现在用的是 ${version} 版`,
     noAmount: '没有金额',
     hostsWithoutAmounts: (hosts: string) => `${hosts} 还没有价格，只显示用量`,
     leftOut: (items: string[]) => `△ 没有金额：${items.join('、')}`,
@@ -1580,6 +1580,8 @@ export const zh = {
     emptyScope: '当前筛选下没有分时用量记录',
     emptyDay: '最近 24 小时没有用量',
     emptyDayHint: (at: string) => `上一次使用是 ${at}`,
+    unmeteredDay: '最近 24 小时没有测到用量',
+    unmeteredDayHint: (at: string) => `昨天以来有会话或派工没有计量，不等于没有用量。上一次测到用量是 ${at}`,
 
     footnote: '口径：金额按每次请求发生时在用的价格表折算，算好后不变，是 API 等值估算，不是实际账单；没有金额的请求不计入，数字前加「≥」，图上标 △。Tokens 默认显示输出层，输入、缓存写入、缓存读取在悬浮里分列，四层不相加。消息 = 模型回复次数，一次计费请求算一条。按日期累计，额度重置不影响。日期与钟点按服务所在机器的时区。',
   },

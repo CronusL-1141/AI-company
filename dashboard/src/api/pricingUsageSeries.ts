@@ -28,7 +28,7 @@ export interface PricingUnpricedUsage {
   requests: number;
 }
 
-/** The first price list a machine noted: all it used before is priced at it. `in_use_from` is its local moment. */
+/** The first price list a machine noted: what it used before is priced at it. `in_use_from` is its local moment. */
 export interface PricingFirstCatalog {
   origin: string;
   version: string;
@@ -45,7 +45,9 @@ export interface PricingUsageSeries {
   unpriced_hosts: string[];
   /** Requests still being priced: their amounts are yet to come. */
   pending_requests: number;
+  /** The price list in use on the service's machine; null where none of the amounts was settled there. */
   catalog_version: string | null;
+  /** Only where some of these amounts are from before it. */
   first_catalogs: PricingFirstCatalog[];
 }
 

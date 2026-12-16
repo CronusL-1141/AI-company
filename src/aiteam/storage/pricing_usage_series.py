@@ -10,17 +10,17 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, NamedTuple
 
-from sqlalchemy import and_, func, select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from aiteam.local_steps import StepAxis
 from aiteam.storage.models import PricingCatalogPeriodModel, PricingUsageBucketModel, UsageTimeBucketModel
-from aiteam.storage.usage_series import GROUP_COLUMNS, UsageScope, in_scope, step_key
-from aiteam.types import UsageSeriesGrouping
+from aiteam.storage.partition import own
+from aiteam.storage.pricing_usage_buckets import SAME_CELL
+from aiteam.storage.usage_series import GROUP_COLUMNS, in_scope, step_key
+from aiteam.types import UsageScope, UsageSeriesGrouping
 
 _Usage, _Cost, _Period = UsageTimeBucketModel, PricingUsageBucketModel, PricingCatalogPeriodModel
-_SAME_CELL = and_(*(getattr(_Cost, name) == getattr(_Usage, name)
-                    for name in ("source_id", "bucket_epoch", "model", "service_tier")))
 
 
 class StepAmount(NamedTuple):
@@ -53,7 +53,7 @@ async def step_amounts(
             # The recorder prices a response a moment before it counts it: never less than none.
             func.sum(func.max(_Usage.requests - priced, 0)),
             func.sum(func.coalesce(_Cost.assumed_tier_requests, 0)),
-        ).select_from(_Usage).outerjoin(_Cost, _SAME_CELL)
+        ).select_from(_Usage).outerjoin(_Cost, SAME_CELL)
         .where(_Usage.bucket_epoch >= axis.start, _Usage.bucket_epoch < axis.end,
                in_scope(scope, _Usage.project_id, _Usage.origin_node))
         .group_by(*key)
@@ -64,7 +64,16 @@ async def step_amounts(
 async def hosts_with_amounts(session: AsyncSession) -> set[str]:
     """The hosts any of whose usage, whenever and wherever, has an amount."""
     return set(await session.scalars(
-        select(_Usage.harness).join(_Cost, _SAME_CELL).where(_Cost.priced_requests > 0).distinct()))
+        select(_Usage.harness).join(_Cost, SAME_CELL).where(_Cost.priced_requests > 0).distinct()))
+
+
+async def first_settled_here(session: AsyncSession, axis: StepAxis, scope: UsageScope) -> int | None:
+    """The bucket of the earliest usage on the axis whose amount is this machine's own; None without any."""
+    return await session.scalar(
+        select(func.min(_Usage.bucket_epoch)).join(_Cost, SAME_CELL).where(
+            own(_Cost.origin_node), _Cost.priced_requests > 0,
+            _Usage.bucket_epoch >= axis.start, _Usage.bucket_epoch < axis.end,
+            in_scope(scope, _Usage.project_id, _Usage.origin_node)))
 
 
 async def catalogs_in_use(session: AsyncSession) -> tuple[CatalogInUse, CatalogInUse] | None:

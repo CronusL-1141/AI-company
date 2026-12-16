@@ -32,13 +32,13 @@ from aiteam.api.schemas import APIResponse
 from aiteam.api.series_query import series_query
 from aiteam.clock import utc_now
 from aiteam.services import codex_rollout_usage, usage_series
-from aiteam.services.series_frame import SeriesQuery
 from aiteam.storage.repository import ANY_HARNESS, StorageRepository
 from aiteam.types import (
     AttributionScope,
     DispatchPopulation,
     HarnessId,
     RouteSurface,
+    SeriesQuery,
     TokenAttribution,
     TokenMetric,
     UsageCoverageReport,

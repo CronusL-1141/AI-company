@@ -3150,7 +3150,8 @@ class CodexUsageChargeModel(Base):
     )
 
     response_id: Mapped[str] = mapped_column(String(256), primary_key=True)
-    # The thread it counts under, as in usage_time_buckets; written with its price.
+    # The thread it counts under, as in usage_time_buckets; written with its price. Null then: only
+    # the plan's estimate counts it (codex_usage_rules.charged_thread).
     source_id: Mapped[str | None] = mapped_column(String(256), nullable=True)
     occurred_at: Mapped[datetime] = mapped_column(UtcDateTime, nullable=False)
     limit_id: Mapped[str | None] = mapped_column(String(256), nullable=True)

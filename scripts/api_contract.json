@@ -1,6 +1,6 @@
 {
 "contract": {"current": 4, "oldest_client": 1},
-"reason": "任务 5d463ec0 删除手工导入用量批次：去掉 POST /api/account-usage/{account_key}/batches 与账号详情的参数 include_pricing，属不兼容改动，接口代号升到第 4 代。最低接受代号仍为 1：OS 自己的 hook、MCP、CLI 都没有用过这个端点，升级前打开的页面带着 include_pricing 照常应答，直接调用过旧端点的脚本会得到 405。",
+"reason": "任务 5d463ec0 删除手工导入用量批次：去掉 POST /api/account-usage/{account_key}/batches 与账号详情的参数 include_pricing，属不兼容改动，接口代号升到第 4 代。最低接受代号仍为 1：OS 自己的 hook、MCP、CLI 都没有用过这个端点，升级前打开的页面带着 include_pricing 照常应答，直接调用过旧端点的脚本会得到 405。同一批新增的 GET /api/usage/series 与 GET /api/pricing/usage-series 一并记录：金额字段用自己声明的十进制格式，不随 pydantic 版本变。",
 "routes": {
 "DELETE /api/agents/{agent_id}": {},
 "DELETE /api/agents/{agent_id} in path:agent_id": {"required": true, "type": "string"},
@@ -975,7 +975,7 @@
 "GET /api/pricing/usage-series out 200(application/json).data.buckets[].unpriced.*": {"required": false, "type": "integer"},
 "GET /api/pricing/usage-series out 200(application/json).data.buckets[].values": {"required": true, "type": "object"},
 "GET /api/pricing/usage-series out 200(application/json).data.buckets[].values.*": {"closed": true, "required": false, "type": "object"},
-"GET /api/pricing/usage-series out 200(application/json).data.buckets[].values.*.amount_usd": {"nullable": true, "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$", "required": true, "type": "string"},
+"GET /api/pricing/usage-series out 200(application/json).data.buckets[].values.*.amount_usd": {"nullable": true, "pattern": "^[0-9]+(\\.[0-9]+)?$", "required": true, "type": "string"},
 "GET /api/pricing/usage-series out 200(application/json).data.buckets[].values.*.assumed_tier_requests": {"minimum": 0.0, "required": true, "type": "integer"},
 "GET /api/pricing/usage-series out 200(application/json).data.buckets[].values.*.priced_requests": {"minimum": 0.0, "required": true, "type": "integer"},
 "GET /api/pricing/usage-series out 200(application/json).data.buckets[].values.*.unpriced_requests": {"minimum": 0.0, "required": true, "type": "integer"},

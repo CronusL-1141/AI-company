@@ -31,7 +31,7 @@ Two writers:
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Collection, Iterable, Iterator
+from collections.abc import Collection, Iterable
 from dataclasses import dataclass, field
 from typing import NamedTuple
 
@@ -39,9 +39,9 @@ from sqlalchemy import Row, Text, and_, func, insert, or_, select, type_coerce, 
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from aiteam.clock import from_timestamp, utc_now
-from aiteam.services.usage_buckets import CodexWindow, codex_counted_occurrences, codex_window_buckets
+from aiteam.services.usage_buckets import CodexWindow, codex_window_buckets
 from aiteam.services.usage_coverage import LEADER_ROLE
-from aiteam.storage.codex_usage_facts import decoded, ledger_rows
+from aiteam.storage.codex_usage_facts import counted_here, decoded, id_chunks, ledger_rows
 from aiteam.storage.connection import begin_write, get_session
 from aiteam.storage.models import (
     AgentModel,
@@ -56,8 +56,6 @@ from aiteam.usage_tally import USAGE_BUCKET_SECONDS, bucket_of
 CODEX_CURSOR = "codex_ledger"
 # Facts one realtime pass reads at most; a backlog drains over later passes.
 CODEX_FACTS_PER_PASS = 2000
-# Ids per IN (...) list.
-_CHUNK = 400
 
 _Obs = CodexUsageObservationModel
 _Bucket = UsageTimeBucketModel
@@ -96,13 +94,6 @@ def _facts_of(row: Row | UsageBucket) -> tuple[int | None, ...]:
 
 def _key_of(row: Row | UsageBucket) -> tuple[int, str, str]:
     return row.bucket_epoch, row.model, row.service_tier
-
-
-def _id_chunks(ids: Iterable[str]) -> Iterator[list[str]]:
-    """``ids`` sorted and deduplicated, in slices short enough for one ``IN (...)`` list."""
-    ordered = sorted(set(ids))
-    for offset in range(0, len(ordered), _CHUNK):
-        yield ordered[offset:offset + _CHUNK]
 
 
 async def write_source_buckets(
@@ -292,27 +283,16 @@ async def _tally_window(session: AsyncSession, window: int, result: CodexRecompu
     result.unreadable += unreadable
     # Copies of these responses outside the window: usually none, so nothing to decode twice.
     occurrences = list(facts)
-    for chunk in _id_chunks(value.response_id for _, value in facts if value.response_id):
+    for chunk in id_chunks(value.response_id for _, value in facts if value.response_id):
         found, _ = await decoded(session, ledger_rows(
             _Obs.response_id.in_(chunk),
             or_(_Obs.occurred_at.is_(None), _Obs.occurred_at < start, _Obs.occurred_at >= end),
         ))
         occurrences += found
-    parents = {value.parent_thread_id for _, value in occurrences if value.parent_thread_id}
-    counted = codex_counted_occurrences(occurrences, await _ledger_sessions(session, parents))
-    tally = codex_window_buckets(facts, counted)
+    counted = await counted_here(session, occurrences)
+    tally = codex_window_buckets(facts, {seq for seq, _ in counted.values()})
     result.skipped.update(tally.skipped)
     return tally
-
-
-async def _ledger_sessions(session: AsyncSession, sessions: set[str]) -> set[str]:
-    """The threads among ``sessions`` with at least one response record of this node."""
-    found: set[str] = set()
-    for chunk in _id_chunks(sessions):
-        found.update((await session.scalars(select(_Obs.session_id).distinct().where(
-            own(_Obs.origin_node), _Obs.kind == "ledger", _Obs.session_id.in_(chunk),
-        ))).all())
-    return found
 
 
 async def _codex_parents(session: AsyncSession, owners: Collection[str]) -> dict[str, str | None]:
@@ -326,7 +306,7 @@ async def _codex_parents(session: AsyncSession, owners: Collection[str]) -> dict
     """
     parent = func.json_extract(type_coerce(_Obs.payload, Text), "$.parent_thread_id")
     found: dict[str, str | None] = dict.fromkeys(owners)
-    for chunk in _id_chunks(owners):
+    for chunk in id_chunks(owners):
         found.update((await session.execute(
             select(_Obs.session_id, func.min(parent))
             .where(own(_Obs.origin_node), _Obs.kind == "ledger",
@@ -344,7 +324,7 @@ async def _codex_projects(session: AsyncSession, parents: dict[str, str | None])
     for one thread, the oldest with a project wins.
     """
     by_thread: dict[str, str] = {}
-    for chunk in _id_chunks([*parents, *(parent for parent in parents.values() if parent)]):
+    for chunk in id_chunks([*parents, *(parent for parent in parents.values() if parent)]):
         rows = (await session.execute(
             select(AgentModel.role, AgentModel.session_id, AgentModel.cc_tool_use_id, AgentModel.project_id)
             .where(

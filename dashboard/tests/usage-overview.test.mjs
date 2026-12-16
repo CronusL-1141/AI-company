@@ -15,6 +15,10 @@ const ts = require('typescript');
 const SRC = fileURLToPath(new URL('../src/', import.meta.url));
 const CC = 'claude-code';
 const LIVE_SINCE = '2026-11-27';
+// Answers of the two routes as the service gave them, by project: "unmetered" was last used through
+// Codex 40 days ago and had a session today of a host never metered, "silent" one of Codex that left
+// no usage, "idle" none at all; "edge" was used on another machine, before this one's first price list.
+const RECORDED = JSON.parse(readFileSync(new URL('./fixtures/usage-series-answers.json', import.meta.url), 'utf8'));
 
 function loader(mocks) {
   const cache = new Map();
@@ -121,7 +125,7 @@ function amountsOf(series, costs = () => ['1.000000000000'], changes = {}) {
 /** The page module with its answers, the machines that sync, the machine filter, and the measure pressed. */
 function page({
   lang = 'zh', yearly = year(WEEK), hourly = day({ 20: used({ 'codex:alpha': value(9) }) }), costs, amounts = {},
-  nodes, node = null, error = null, measure = 'amount',
+  nodes, node = null, error = null, measure = 'amount', recorded = null,
 } = {}) {
   const t = languages[lang];
   const asked = [];
@@ -139,7 +143,8 @@ function page({
       useUsageSeries: (grain, span, split, scope) => {
         asked.push({ grain, span, split, scope });
         const usage = answers[grain];
-        return { data: { usage, amounts: amountsOf(usage, costs, amounts) }, error, isPlaceholderData: false };
+        const data = recorded ? recorded[grain] : { usage, amounts: amountsOf(usage, costs, amounts) };
+        return { data, error, isPlaceholderData: false };
       },
     },
     '@/components/usage-overview/ChartTip': {
@@ -290,6 +295,35 @@ test('days without usage cost nothing, which is not the same as no amount', () =
   assert.ok(!html.includes('△</text>') && !html.includes('data-mark'));
 });
 
+test('usage nobody metered is no zero, in any measure, and the day is not said to be without use', () => {
+  const figures = (html) => [...html.matchAll(/class="text-2xl[^>]*>([^<]*)</g)].map(([, figure]) => figure);
+  for (const lang of ['zh', 'en']) {
+    for (const measure of ['amount', 'tokens', 'messages']) {
+      const zero = { amount: '$0', tokens: '0', messages: '0' }[measure];
+      for (const project of ['unmetered', 'silent']) {
+        const { html, text } = page({ lang, measure, recorded: RECORDED[project] });
+        const said = `${lang} ${measure} ${project}`;
+        assert.deepEqual(figures(html).slice(0, 3), ['—', '—', '—'], `${said}: amount, messages and output of thirty days`);
+        assert.ok(html.includes(text.last7Meta('—', '—')), said);
+        assert.ok(prose(html).includes(text.unmeteredDay) && !prose(html).includes(text.emptyDay), said);
+        assert.ok(prose(html).includes(text.unmeteredDayHint('11-06 09:00')), said);
+      }
+      const { html, text } = page({ lang, measure, recorded: RECORDED.idle });
+      assert.deepEqual(figures(html).slice(0, 3), ['$0', '0', '0']);
+      assert.ok(html.includes(text.last7Meta(zero, zero)));
+      assert.ok(prose(html).includes(text.emptyDay) && !prose(html).includes(text.unmeteredDay));
+    }
+  }
+});
+
+test('a group pressed is not at zero where a session went unmetered', () => {
+  const yearly = year([...WEEK.slice(0, 6), { state: 'unmeasured', complete: false, active: true, unmeasured: { [CC]: 1 } }]);
+  const { load, t } = page({ yearly });
+  const { headline, messagesMeasure } = load('components/usage-overview/measures.ts');
+  const of = (steps) => headline(messagesMeasure(t), steps, messagesMeasure(t).read(steps, `${CC}:beta`));
+  assert.deepEqual([of(yearly.buckets.slice(-2, -1)), of(yearly.buckets.slice(-2))], ['0', '—']);
+});
+
 test('the strip says how many requests are still being priced', () => {
   for (const lang of ['zh', 'en']) {
     const { html, text } = page({ lang, amounts: { pending_requests: 12_300 } });
@@ -307,9 +341,17 @@ test('amounts from before the first price list on record say which one they use'
     assert.ok(prose(html).includes(line));
     assert.ok(html.includes(`<p>${line}</p>`), 'one machine needs no name');
     assert.ok(prose(page({ lang, nodes: syncing, amounts: { first_catalogs: [first] } }).html).includes(`desk: ${line}`));
-    // Where nothing from before has an amount there is nothing to explain.
-    const late = page({ lang, yearly: year([used({ [ALPHA]: value(1) })]), amounts: { first_catalogs: [first] } });
-    assert.ok(!late.html.includes('list-1'));
+  }
+});
+
+test('amounts settled on another machine come without a price list of this one', () => {
+  const syncing = { role: 'center', node_id: 'desk', nodes: ['desk', 'lab'], center_url: '' };
+  for (const lang of ['zh', 'en']) {
+    const theirs = page({ lang, recorded: RECORDED.edge, nodes: syncing });
+    assert.ok(theirs.html.includes(theirs.text.last7Meta('$0.43', '$3.00')));
+    assert.ok(!theirs.html.includes('openai-'));
+    const ours = page({ lang });
+    assert.ok(prose(ours.html).includes(ours.text.amountHint('list-2')), 'named in the tip of the thirty days');
   }
 });
 

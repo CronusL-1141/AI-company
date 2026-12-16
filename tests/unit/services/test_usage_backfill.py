@@ -328,6 +328,7 @@ async def test_the_backfill_completes_what_an_earlier_version_left_out(shared, c
     assert dump(shared, "pricing_usage_buckets") == [row for row in amounts if row[0] == "s3"]
     again = await command(shared)  # also while what was entered still waits for its price
     assert "将补上 0 次" in again and "将补成待计价 0 次" in again and "与金额行不一致的格：0" in again
+    assert "有金额、对不上用量的格：0\n" in again
 
     recorder = plan.new_recorder(shared.url, shared.default)
     await recorder.run_once()  # the running service prices them

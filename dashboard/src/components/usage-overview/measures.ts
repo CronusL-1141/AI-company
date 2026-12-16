@@ -43,9 +43,17 @@ export function atLeast(figure: string, leftOut: LeftOut[]): string {
   return leftOut.length > 0 ? `≥ ${figure}` : figure;
 }
 
-/** A sum in short, or its mean over `parts`; a dash for usage without a number. */
-export function headline(measure: Measure, sum: Reading | null, parts = 1): string {
-  if (sum === null) return measure.format(0);
+/**
+ * Whether steps without a number had no usage, not merely none that was metered. Only then may
+ * they be called a zero or said to be without use.
+ */
+export function nothingUsed(steps: SeriesStep[]): boolean {
+  return steps.every(({ state }) => state === 'measured');
+}
+
+/** What `steps` come to (`sum`) in short, or its mean over `parts`; a dash where there is no number to give. */
+export function headline(measure: Measure, steps: SeriesStep[], sum: Reading | null, parts = 1): string {
+  if (sum === null) return nothingUsed(steps) ? measure.format(0) : '—';
   return sum.amount === null ? '—' : atLeast(measure.format(sum.amount / parts), sum.leftOut);
 }
 

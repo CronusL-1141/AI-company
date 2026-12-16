@@ -23,11 +23,14 @@ from sqlalchemy.sql.base import ReadOnlyColumnCollection
 
 from aiteam.clock import from_timestamp
 from aiteam.storage.codex_usage_facts import recorded_here
-from aiteam.storage.models import CodexUsageChargeModel, PricingUsageBucketModel
+from aiteam.storage.models import CodexUsageChargeModel, PricingUsageBucketModel, UsageTimeBucketModel
+from aiteam.storage.partition import own
 from aiteam.usage_tally import USAGE_BUCKET_SECONDS, bucket_of
 
-_Charge, _Cell = CodexUsageChargeModel, PricingUsageBucketModel
+_Charge, _Cell, _Usage = CodexUsageChargeModel, PricingUsageBucketModel, UsageTimeBucketModel
 _KEY = ("source_id", "bucket_epoch", "model", "service_tier")
+# A cell and the usage it is the amount of.
+SAME_CELL = and_(*(getattr(_Cell, name) == getattr(_Usage, name) for name in _KEY))
 _SUMS = ("amount_pico_usd", "priced_requests", "assumed_tier_requests")
 _IDS_AT_ONCE = 400  # ids per IN (...) list
 
@@ -75,6 +78,13 @@ async def wrong_sums(session: AsyncSession) -> dict[int, int]:
     return dict((await session.execute(
         select(cells.c.bucket_epoch, func.count()).outerjoin(_Cell, same_key).where(_differs(cells.c))
         .group_by(cells.c.bucket_epoch).order_by(cells.c.bucket_epoch))).tuples().all())
+
+
+async def without_usage(session: AsyncSession) -> int:
+    """How many of this node's cells have no usage row, or more requests than it: amounts no page can show."""
+    return await session.scalar(
+        select(func.count()).select_from(_Cell).outerjoin(_Usage, SAME_CELL).where(
+            own(_Cell.origin_node), or_(_Usage.requests.is_(None), _Cell.priced_requests > _Usage.requests))) or 0
 
 
 def _differs(summed: ReadOnlyColumnCollection) -> ColumnElement[bool]:

@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from decimal import Decimal
 
-from aiteam.services.codex_usage_charges import charge_responses, counted_once
+from aiteam.services.codex_usage_charges import charge_responses
 from aiteam.services.codex_usage_rules import charged_response
 from aiteam.services.plan_pricing import MAIN_LIMIT
 from aiteam.services.plan_window_usage import WindowInterval
@@ -79,5 +79,5 @@ async def _recomputed(
     if not periods:
         return {}
     requested = {item.response_id: item.requested_tier for item in chunk if item.requested_tier is not None}
-    facts = counted_once(await charges.recorded([item.response_id for item in chunk]))
+    facts = await charges.counted(item.response_id for item in chunk)
     return {charge.response_id: charge.amount_usd for charge in charge_responses(facts, periods, requested)}

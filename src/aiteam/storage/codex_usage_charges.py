@@ -42,7 +42,7 @@ from aiteam.clock import parse_utc
 from aiteam.services.codex_usage_rules import PLAN_PROVIDER, WINDOW_AT_MOST, charged_response
 from aiteam.services.plan_window_usage import ChargedGroup, WindowInterval, WindowUsage, add_up_window, belongs
 from aiteam.services.pricing import AppliedRate
-from aiteam.storage.codex_usage_facts import decoded, ledger_rows, recorded_here
+from aiteam.storage.codex_usage_facts import counted_here, decoded, id_chunks, ledger_rows, recorded_here
 from aiteam.storage.connection import begin_write, get_session
 from aiteam.storage.models import (
     AccountPlanSnapshotModel,
@@ -91,7 +91,8 @@ async def enter(session: AsyncSession, batch: CodexUsageScanBatch) -> None:
     """Enter the responses a scan found, and the windows it states for them, in the journal's transaction.
 
     What is already entered stays: a copy of a response adds no row, and the first
-    windows stated for it stand.
+    windows stated for it stand. One that states windows is entered whoever served it, for
+    the plan whose windows they are.
     """
     if batch.windows:
         statement = insert(_Charge)
@@ -161,10 +162,13 @@ class CodexUsageChargeRepository:
         async with get_session(self._db_url) as session:
             return [OpenCharge(*row) for row in (await session.execute(query)).all()]
 
-    async def recorded(self, response_ids: Collection[str]) -> list[tuple[int, CodexUsageObservation]]:
-        """Every record of these responses on this node, with its place in the journal."""
+    async def counted(self, response_ids: Iterable[str]) -> list[CodexUsageObservation]:
+        """The record each of these responses counts by on this node, its usage like its amount."""
+        records: list[tuple[int, CodexUsageObservation]] = []
         async with get_session(self._db_url) as session:
-            return (await decoded(session, ledger_rows(_Fact.response_id.in_(list(response_ids)))))[0]
+            for chunk in id_chunks(response_ids):
+                records += (await decoded(session, ledger_rows(_Fact.response_id.in_(chunk))))[0]
+            return [fact for _, fact in (await counted_here(session, records)).values()]
 
     async def sessions_without_tier(self, now: datetime) -> list[str]:
         """The sessions with a response whose launch may still name its tier."""
@@ -172,12 +176,11 @@ class CodexUsageChargeRepository:
         async with get_session(self._db_url) as session:
             return list(await session.scalars(query))
 
-    async def recorded_without_tier(
-        self, sessions: Collection[str], now: datetime,
-    ) -> list[tuple[int, CodexUsageObservation]]:
+    async def recorded_without_tier(self, sessions: Collection[str], now: datetime) -> list[CodexUsageObservation]:
         """The records of those responses in ``sessions``."""
         async with get_session(self._db_url) as session:
-            return (await decoded(session, _without_tier(now).where(_Fact.session_id.in_(list(sessions)))))[0]
+            records, _ = await decoded(session, _without_tier(now).where(_Fact.session_id.in_(list(sessions))))
+            return [fact for _, fact in records]
 
     async def save(self, charges: Iterable[PricingUsageCharge]) -> None:
         """Store what responses cost; one whose amount is final is left as it is."""

@@ -8,9 +8,14 @@ from __future__ import annotations
 
 from fastapi import HTTPException, Query
 
-from aiteam.services.series_frame import SeriesQuery
-from aiteam.storage.usage_series import UsageScope
-from aiteam.types import USAGE_SERIES_SPANS, USAGE_UNASSIGNED, UsageSeriesGrain, UsageSeriesGrouping
+from aiteam.types import (
+    USAGE_SERIES_SPANS,
+    USAGE_UNASSIGNED,
+    SeriesQuery,
+    UsageScope,
+    UsageSeriesGrain,
+    UsageSeriesGrouping,
+)
 
 
 async def series_query(

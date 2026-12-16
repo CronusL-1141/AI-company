@@ -73,6 +73,15 @@ def test_a_days_amount_is_the_exact_sum_of_its_requests(page):
     assert (series["basis"], series["currency"]) == ("api_equivalent", "USD")
 
 
+def test_an_amount_is_written_out_whatever_its_size(page):
+    page.used(local(days_ago(1), 9), amount=1)
+    page.used(local(TODAY, 9), amount=9_000_000 * USD)
+    page.used(local(days_ago(2), 9), amount=0)
+    amounts = [day_of(page.amounts(grain="day", span=7), day)["values"]["codex:m-1"]["amount_usd"]
+               for day in (days_ago(2), days_ago(1), TODAY)]
+    assert amounts == ["0.000000000000", "0.000000000001", "9000000.000000000000"]
+
+
 def test_one_day_comes_to_the_same_amount_in_every_view(page):
     # Given a day of two models in two projects
     page.used(local(TODAY, 9), model="m-1", project="p-1", amount=USD // 3)
@@ -166,25 +175,50 @@ def test_requests_being_priced_are_counted_until_they_are_done(page):
     assert page.amounts(grain="day", span=365)["pending_requests"] == 3
 
 
-def test_the_first_price_list_says_since_when(page):
-    # Given no price list yet
-    series = page.amounts(grain="day", span=365)
-    assert (series["catalog_version"], series["first_catalogs"]) == (None, [])
-
-    # Given two
+def test_the_first_price_list_is_named_where_amounts_are_from_before_it(page):
+    # Given two price lists, and usage priced from the first one's day on
     page.price_list("second", local(days_ago(1), 8))
     page.price_list("first", local(days_ago(9), 5, 19))
+    page.used(local(days_ago(9), 4), amount=USD)
+    page.used(local(days_ago(20), 4))
+    series = page.amounts(grain="day", span=30)
+    assert (series["catalog_version"], series["first_catalogs"]) == ("second", [])
 
-    # Then the first comes with the local moment it came into use, and the latest is the one in use
-    series = page.amounts(grain="day", span=365)
+    # When an earlier day has an amount too
+    page.used(local(days_ago(10), 23, 45), amount=USD)
+
+    # Then the first comes with the local moment it came into use
+    series = page.amounts(grain="day", span=30)
     since = datetime.fromtimestamp(local(days_ago(9), 5, 19)).astimezone().isoformat()
     assert series["first_catalogs"] == [{"origin": "", "version": "first", "in_use_from": since}]
     assert series["catalog_version"] == "second"
+    # But not over a week that does not reach back to it
+    assert page.amounts(grain="day", span=7)["catalog_version"] is None
+
+
+def test_price_lists_are_only_named_beside_amounts_settled_here(page):
+    # Given a center's price lists; its project "both" also ran on an edge, "theirs" there alone, long before
+    page.price_list("first", local(days_ago(9)))
+    page.used(local(days_ago(2), 9), node="desk", project="both", amount=USD)
+    for project in ("both", "theirs"):
+        page.used(local(days_ago(20), 9), node="lab", project=project, amount=USD)
+    sync_context.set_process_node("desk", "center", own_origins=("desk",))
+    try:
+        seen = {name: page.amounts(grain="day", span=30, **query) for name, query in {
+            "all": {}, "both": {"project_id": "both"}, "theirs": {"project_id": "theirs"},
+            "lab": {"origin": "lab"}, "desk": {"origin": "desk"}}.items()}
+    finally:
+        sync_context.set_process_node("", "standalone", own_origins=None)
+
+    # Then an edge's amounts come without one, however old: which list it used is not known here
+    assert {name: (series["catalog_version"], series["first_catalogs"]) for name, series in seen.items()} == {
+        "all": ("first", []), "both": ("first", []), "theirs": (None, []), "lab": (None, []), "desk": ("first", [])}
 
 
 def test_another_machines_view_says_nothing_about_this_ones_pricing(page):
     # Given a node that syncs, with requests being priced here
     page.used(local(TODAY, 9), node="desk", amount=USD)
+    page.used(local(days_ago(10), 9), node="desk", amount=USD)
     page.used(local(TODAY, 9), node="lab", amount=3 * USD)
     page.price_list("first", local(days_ago(9)))
     page.charge(local(TODAY, 9), status="awaiting")

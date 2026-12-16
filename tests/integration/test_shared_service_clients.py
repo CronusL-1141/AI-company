@@ -427,12 +427,26 @@ def test_v1_18_2_session_leaves_the_new_service_running(machine, tmp_path, tmpdi
 def _schema_and_tasks(machine):
     with closing(sqlite3.connect(f"file:{machine.database}?mode=ro", uri=True, timeout=30)) as db:
         return (db.execute("PRAGMA schema_version").fetchone()[0],
-                db.execute("SELECT name, sql FROM sqlite_master WHERE type = 'trigger' ORDER BY name").fetchall(),
+                db.execute("SELECT name, tbl_name, sql FROM sqlite_master WHERE type = 'trigger' "
+                           "ORDER BY name").fetchall(),
                 db.execute("SELECT id, title, status FROM tasks ORDER BY id").fetchall())
 
 
+def _synced_tables(source: Path) -> set[str]:
+    """The tables the version at *source* syncs, as its own code lists them."""
+    listed = subprocess.run([sys.executable, "-c", "import json; from aiteam.sync.tables import SYNCED_TABLES; "
+                             "print(json.dumps(sorted(SYNCED_TABLES)))"],
+                            env={**os.environ, "PYTHONPATH": str(source)}, capture_output=True, text=True, timeout=60)
+    assert listed.returncode == 0, listed.stderr
+    return set(json.loads(listed.stdout))
+
+
 def test_tagged_api_initializes_before_losing_the_bound_port(machine, tmp_path):
-    """Another TMPDIR hides the PID. The actual old API can reset members before it loses the port."""
+    """Another TMPDIR hides the PID. The actual old API can reset members before it loses the port.
+
+    It also drops the change triggers of tables added since, which it takes for leftovers.
+    The next start of the current service puts them back.
+    """
     old_source = legacy_install(tmp_path / "v1.18.2")
     new = other_install(tmp_path / "new-install", NEXT_VERSION)
     assert autostart(machine, "tmp-new", source=new).returncode == 0
@@ -463,11 +477,19 @@ def test_tagged_api_initializes_before_losing_the_bound_port(machine, tmp_path):
 
     after_generation, after_triggers, after_tasks = _schema_and_tasks(machine)
     assert machine.member(member) == ("waiting", None)
-    assert after_generation == before_generation
-    assert after_triggers == before_triggers
+    known = _synced_tables(old_source)
+    kept = [trigger for trigger in before_triggers if trigger[1] in known]
+    assert after_triggers == kept
+    assert after_generation == before_generation + len(before_triggers) - len(kept)  # the drops alone
     assert after_tasks == before_tasks
     assert not old_pid_file.exists()
     assert machine.events("api.termination.requested") == []
+
+    os.kill(service, signal.SIGTERM)
+    assert eventually(lambda: not machine.api_processes(), 30)
+    assert autostart(machine, "tmp-new", source=new).returncode == 0
+    assert machine.wait_answering()["pid"] != service
+    assert _schema_and_tasks(machine)[1:] == (before_triggers, before_tasks)
 
 
 @pytest.mark.parametrize("cause", ["different-default", "health-timeout"])

@@ -55,10 +55,11 @@ function AmountTile({ series, amounts, catalog, incomplete }: {
   series: UsageSeries; amounts: Measure; catalog: string | null; incomplete: [string, string] | null;
 }) {
   const t = useT().usageOverview;
-  const sum = amounts.read(series.buckets.slice(-30), null);
+  const month = series.buckets.slice(-30);
+  const sum = amounts.read(month, null);
   const leftOut = sum?.leftOut ?? [];
   return (
-    <Tile label={t.last30(amounts.name)} value={series.last_used_at === null ? '—' : headline(amounts, sum)}
+    <Tile label={t.last30(amounts.name)} value={series.last_used_at === null ? '—' : headline(amounts, month, sum)}
       note={t.amountBasis} incomplete={incomplete}
       hint={sum && (
         <div className="space-y-1">
@@ -98,7 +99,7 @@ export function SummaryTiles({ series, amounts, catalog }: {
   const shown = (figure: string) => (empty ? '—' : figure);
   const [messages, output] = [messagesMeasure(all), tokensMeasure(all, 'output_tokens')].map((measure) => {
     const sum = measure.read(month, null);
-    return { value: shown(headline(measure, sum)), details: sum?.details };
+    return { value: shown(headline(measure, month, sum)), details: sum?.details };
   });
   const run = streaks(series.buckets.map((step) => step.active));
   return (

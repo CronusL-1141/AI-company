@@ -13,7 +13,7 @@ export function AmountNotes({ amounts, nodes }: { amounts: PricingUsageSeries; n
   const leftOut = amounts.unpriced
     .filter(({ harness }) => !amounts.unpriced_hosts.includes(harness))
     .map(({ model, requests }) => ({ name: model ?? t.unknownModel, messages: requests }));
-  const firstAmount = amounts.buckets.find(({ values }) => Object.values(values).some((value) => value.amount_usd !== null));
+  const someAmount = amounts.buckets.some(({ values }) => Object.values(values).some((value) => value.amount_usd !== null));
   return (
     <>
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
@@ -23,16 +23,12 @@ export function AmountNotes({ amounts, nodes }: { amounts: PricingUsageSeries; n
         {leftOut.length > 0 && <span title={t.leftOutHint} className="cursor-help">{leftOutNote(all, leftOut)}</span>}
         {amounts.pending_requests > 0 && <span role="status">{t.pendingAmounts(wholeCount(amounts.pending_requests))}</span>}
       </div>
-      {leftOut.length > 0 && firstAmount === undefined && <p>{t.leftOutHint}</p>}
-      {amounts.first_catalogs.map(({ origin, version, in_use_from }) => {
-        const since = in_use_from.slice(0, 10);
-        if (firstAmount === undefined || firstAmount.start.slice(0, 10) >= since) return null;
-        return (
-          <p key={origin}>
-            {severalNodes(nodes) && `${nodeName(origin, nodes, all)}: `}{t.firstCatalog(since, version)}
-          </p>
-        );
-      })}
+      {leftOut.length > 0 && !someAmount && <p>{t.leftOutHint}</p>}
+      {amounts.first_catalogs.map(({ origin, version, in_use_from }) => (
+        <p key={origin}>
+          {severalNodes(nodes) && `${nodeName(origin, nodes, all)}: `}{t.firstCatalog(in_use_from.slice(0, 10), version)}
+        </p>
+      ))}
     </>
   );
 }

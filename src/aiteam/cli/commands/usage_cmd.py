@@ -88,6 +88,9 @@ def _echo_amounts(report) -> None:
         typer.echo(f"  不入账的请求：{reasons}")
     typer.echo(f"  按会话与 15 分钟求和，与金额行不一致的格：{report.amounts.wrong_sums}"
                + (f"（{verb}按金额行重写）" if report.amounts.wrong_sums else ""))
+    unmatched = report.amounts.without_usage
+    outlook = "这部分金额没有显示，请反馈给维护者" if report.applied else "写入用量之后应为 0"
+    typer.echo(f"  有金额、对不上用量的格：{unmatched}" + (f"（{outlook}）" if unmatched else ""))
 
 
 @app.command("backfill")

@@ -3,7 +3,7 @@ import { UNASSIGNED, type SeriesScope, type SeriesStep, type UsageSeries } from 
 import { useLang, useT, type Translations } from '@/i18n';
 import { calendarNames } from './calendarNames';
 import { ChartCard } from './ChartCard';
-import { headline, type Measure } from './measures';
+import { headline, nothingUsed, type Measure } from './measures';
 import { SeriesTable } from './SeriesTable';
 import { stepColumn, type ShownGroup } from './seriesView';
 import { StackedColumns, type ChartColumn } from './StackedColumns';
@@ -21,6 +21,17 @@ function Nothing({ title, hint }: { title: string; hint?: string }) {
       {hint && <p>{hint}</p>}
     </div>
   );
+}
+
+/** Twenty-four hours without a number: they had no usage, or none that was metered. */
+function QuietDay({ hours, week, lastUsed }: { hours: SeriesStep[]; week: SeriesStep[]; lastUsed: string }) {
+  const text = useT().usageOverview;
+  const at = `${lastUsed.slice(5, 10)} ${lastUsed.slice(11, 16)}`;
+  // A host metered by now raises no doubt about single hours: there the day says that a session went unmetered.
+  const dates = new Set(hours.map(({ start }) => start.slice(0, 10)));
+  return nothingUsed([...hours, ...week.filter(({ start }) => dates.has(start))])
+    ? <Nothing title={text.emptyDay} hint={text.emptyDayHint(at)} />
+    : <Nothing title={text.unmeteredDay} hint={text.unmeteredDayHint(at)} />;
 }
 
 /** The last seven days and the last twenty-four hours side by side, and both as tables. */
@@ -48,7 +59,7 @@ export function RecentCards({ year, day, measure, only, scope, splitControl }: {
     title: `${start.slice(5, 10)} ${start.slice(11, 16)}`,
   }));
   const sum = measure.read(week, singled);
-  const meta = text.last7Meta(headline(measure, sum, week.length), headline(measure, sum));
+  const meta = text.last7Meta(headline(measure, week, sum, week.length), headline(measure, week, sum));
 
   const lastUsed = year.series.last_used_at;
   const never = lastUsed === null && emptyLedger(scope, text);
@@ -60,9 +71,7 @@ export function RecentCards({ year, day, measure, only, scope, splitControl }: {
   );
   let hourly = chart(day.series.buckets, hours, text.last24);
   if (never) hourly = <Nothing {...never} />;
-  else if (quiet && lastUsed !== null) {
-    hourly = <Nothing title={text.emptyDay} hint={text.emptyDayHint(`${lastUsed.slice(5, 10)} ${lastUsed.slice(11, 16)}`)} />;
-  }
+  else if (quiet && lastUsed !== null) hourly = <QuietDay hours={day.series.buckets} week={week} lastUsed={lastUsed} />;
 
   return (
     <>

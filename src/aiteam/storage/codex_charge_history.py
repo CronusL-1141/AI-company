@@ -15,10 +15,9 @@ from dataclasses import dataclass, field
 
 from sqlalchemy import and_, bindparam, func, or_, select, update
 
-from aiteam.services.codex_usage_charges import counted_once
-from aiteam.services.codex_usage_rules import charged_response, own_response, owner_thread
+from aiteam.services.codex_usage_rules import charged_response, charged_thread, own_response
 from aiteam.storage.codex_usage_charges import enter_responses
-from aiteam.storage.codex_usage_facts import decoded, ledger_rows
+from aiteam.storage.codex_usage_facts import counted_here, decoded, ledger_rows
 from aiteam.storage.connection import begin_write, get_session
 from aiteam.storage.models import CodexUsageChargeModel, CodexUsageObservationModel
 from aiteam.storage.partition import own
@@ -67,18 +66,15 @@ class CodexChargeHistory:
         async with get_session(self._db_url) as session:
             charged = set(await session.scalars(
                 select(_Charge.response_id).where(_Charge.response_id.in_(response_ids))))
-            facts, _ = await decoded(session, ledger_rows(_Fact.response_id.in_(response_ids)).order_by(_Fact.seq))
-        threads = {fact.response_id: thread for fact in counted_once(facts)
-                   if fact.response_id in charged and (thread := owner_thread(fact))}
-        missing: dict[str, CodexUsageObservation] = {}
-        for _, fact in facts:
-            if fact.response_id not in charged and charged_response(fact):
-                missing.setdefault(fact.response_id, fact)
+            facts, _ = await decoded(session, ledger_rows(_Fact.response_id.in_(response_ids)))
+            counted = {key: fact for key, (_, fact) in (await counted_here(session, facts)).items()}
+        threads = {key: thread for key, fact in counted.items() if key in charged and (thread := charged_thread(fact))}
+        missing = {key: fact for key, fact in counted.items() if key not in charged and charged_response(fact)}
         if apply and (threads or missing):
             await self._write(threads, list(missing.values()))
-        left_out = {fact.response_id: "other_provider" if own_response(fact) else "copy"
-                    for _, fact in facts if fact.response_id not in charged and fact.response_id not in missing}
-        return ChargeCompletion(len(threads), len(missing), Counter(left_out.values()))
+        left_out = Counter("other_provider" if key in counted and own_response(counted[key]) else "copy"
+                           for key in set(response_ids) - charged - missing.keys())
+        return ChargeCompletion(len(threads), len(missing), left_out)
 
     async def _write(self, threads: dict[str, str], missing: list[CodexUsageObservation]) -> None:
         name_thread = update(_Charge).where(

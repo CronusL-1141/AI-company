@@ -20,12 +20,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from aiteam.local_steps import LocalClock, StepAxis
 from aiteam.storage import usage_series as store
-from aiteam.storage.usage_series import LedgerPart, StepUsage, UsageScope
+from aiteam.storage.usage_series import LedgerPart, StepUsage
 from aiteam.types import (
     USAGE_GROUP_ALL,
     USAGE_GROUP_OTHER,
     USAGE_SERIES_SPANS,
     USAGE_UNASSIGNED,
+    SeriesQuery,
     UsageSeriesGrain,
     UsageSeriesGroup,
     UsageSeriesGrouping,
@@ -34,14 +35,6 @@ from aiteam.types import (
 
 PALETTE_SIZE = 7
 _YEAR_DAYS = max(USAGE_SERIES_SPANS[UsageSeriesGrain.DAY])
-
-
-@dataclass(frozen=True)
-class SeriesQuery:
-    grain: UsageSeriesGrain
-    span: int
-    group_by: UsageSeriesGrouping
-    scope: UsageScope
 
 
 @dataclass(frozen=True)

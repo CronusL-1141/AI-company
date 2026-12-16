@@ -18,10 +18,10 @@ from pathlib import Path
 
 from aiteam.clock import utc_now
 from aiteam.services import codex_exec_launch
-from aiteam.services.codex_usage_charges import LAUNCH_WAIT, charge_responses, counted_once, launch_tiers
+from aiteam.services.codex_usage_charges import LAUNCH_WAIT, charge_responses, launch_tiers
 from aiteam.services.pricing import catalog_digest, choose_catalog
 from aiteam.storage.codex_usage_charges import CodexUsageChargeRepository
-from aiteam.types import CodexUsageObservation, PricingCatalogPeriod, PricingUsageCharge
+from aiteam.types import PricingCatalogPeriod, PricingUsageCharge
 
 logger = logging.getLogger(__name__)
 
@@ -49,9 +49,9 @@ class CodexUsagePricer:
             return 0
         done = 0
         while batch := await self._charges.to_price(self._periods[-1].in_use_from, limit=_BATCH):
-            facts = await self._charges.recorded([response.response_id for response in batch])
+            facts = await self._charges.counted([response.response_id for response in batch])
             requested = {item.response_id: item.requested_tier for item in batch if item.requested_tier is not None}
-            charges = await asyncio.to_thread(self._charge, facts, requested)
+            charges = await asyncio.to_thread(charge_responses, facts, self._periods, requested)
             charged = {charge.response_id for charge in charges}
             # Entered together with its record, so this takes a record that can no longer be read.
             charges += [PricingUsageCharge(response_id=item.response_id, status="unpriced", tier_basis="assumed",
@@ -65,9 +65,6 @@ class CodexUsagePricer:
             await self._settle_launches()
             self._launches_checked = time.monotonic()
         return done
-
-    def _charge(self, facts: list[tuple[int, CodexUsageObservation]], requested: dict[str, str]) -> list:
-        return charge_responses(counted_once(facts), self._periods, requested)
 
     async def _note_catalog_in_use(self) -> None:
         """Learn of a catalog that came into use, whether with an upgrade or an automatic refresh.
@@ -106,9 +103,9 @@ class CodexUsagePricer:
             logger.warning("Codex launch tier evidence unavailable (%s)", type(error).__name__)
             return
         facts = await self._charges.recorded_without_tier({record.thread_id for record in evidence}, now)
-        if requested := launch_tiers((fact for _, fact in facts), evidence):
-            await self._charges.save(await asyncio.to_thread(
-                self._charge, [item for item in facts if item[1].response_id in requested], requested))
+        if requested := launch_tiers(facts, evidence):
+            facts = await self._charges.counted(requested)
+            await self._charges.save(await asyncio.to_thread(charge_responses, facts, self._periods, requested))
         await self._charges.settle_provisional(now - LAUNCH_WAIT)
 
 

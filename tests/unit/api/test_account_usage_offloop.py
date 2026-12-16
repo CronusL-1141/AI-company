@@ -26,7 +26,7 @@ import httpx
 import pytest
 
 from aiteam.clock import utc_now
-from aiteam.services.codex_usage_charges import charge_responses, counted_once
+from aiteam.services.codex_usage_charges import charge_responses
 from aiteam.services.pricing import load_catalog
 from aiteam.storage.engine_pool import engine_pool
 from aiteam.types import CodexUsageObservation, PricingCatalogPeriod
@@ -75,10 +75,10 @@ def _cost_to_price(database) -> float:
     """Calibration: what pricing the window from the journal computes when it is done in one go."""
     started = time.thread_time()
     with closing(sqlite3.connect(database)) as connection:
-        facts = [(seq, CodexUsageObservation.model_validate_json(payload)) for seq, payload in connection.execute(
-            "SELECT seq, payload FROM codex_usage_observations WHERE kind = 'ledger'")]
+        facts = [CodexUsageObservation.model_validate_json(payload) for payload, in connection.execute(
+            "SELECT payload FROM codex_usage_observations WHERE kind = 'ledger'")]
     charges = charge_responses(
-        counted_once(facts), [PricingCatalogPeriod(in_use_from=utc_now(), catalog=load_catalog())], {})
+        facts, [PricingCatalogPeriod(in_use_from=utc_now(), catalog=load_catalog())], {})
     assert len(charges) == RESPONSES
     return time.thread_time() - started
 

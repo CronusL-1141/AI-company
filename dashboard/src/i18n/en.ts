@@ -1511,7 +1511,7 @@ export const en: Translations = {
 
     amountName: 'Amount',
     amountBasis: 'API-equivalent estimate, not an actual bill',
-    amountHint: (version: string) => `Each request is taken at the price list in use when it was made, and stays at it. In use now: ${version}`,
+    amountHint: (version: string) => `Each request is taken at the price list in use when it was made, and stays at it. In use now on the service machine: ${version}`,
     noAmount: 'no amount',
     hostsWithoutAmounts: (hosts: string) => `No prices for ${hosts} yet: only its usage is shown`,
     leftOut: (items: string[]) => `△ No amount: ${items.join(', ')}`,
@@ -1581,6 +1581,8 @@ export const en: Translations = {
     emptyScope: 'No usage metered by the hour for this filter',
     emptyDay: 'No usage in the last 24 hours',
     emptyDayHint: (at: string) => `Last used ${at}`,
+    unmeteredDay: 'No usage measured in the last 24 hours',
+    unmeteredDayHint: (at: string) => `A session or dispatch since yesterday was not metered, which does not mean it used nothing. Last measured ${at}`,
 
     footnote: 'Amount takes each request at the price list in use when it was made and never changes it afterwards: an API-equivalent estimate, not an actual bill. Requests without an amount are not in it; the number is then marked ≥ and the chart △. Tokens shows the output layer by default; input, cache write and cache read are listed on hover, and the four layers are never summed. Messages counts model replies, one per billed request. Usage adds up by date and a plan limit reset does not change it. Days and hours follow the service machine\'s time zone.',
   },

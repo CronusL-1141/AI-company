@@ -14,11 +14,12 @@ from typing import get_args
 import pytest
 from pydantic import BaseModel
 
-from aiteam.types import CodexExecLaunchObservation, PricingPlanCapacityEstimate
+from aiteam.types import CodexExecLaunchObservation, PricingPlanCapacityEstimate, PricingUsageSeries, UsageSeries
 
 FIXTURES = Path(__file__).resolve().parents[2] / "dashboard/tests/fixtures"
 LAUNCHES = FIXTURES / "codex-launch-observations.json"
 PLANS = FIXTURES / "pricing-plan-estimates.json"
+SERIES = FIXTURES / "usage-series-answers.json"
 
 
 def _load(path: Path) -> list[tuple[str, dict]]:
@@ -30,12 +31,16 @@ def _load(path: Path) -> list[tuple[str, dict]]:
 
 CASES = [(LAUNCHES.name, name, row, CodexExecLaunchObservation) for name, row in _load(LAUNCHES)] + [
     (PLANS.name, name, row, PricingPlanCapacityEstimate) for name, row in _load(PLANS)
+] + [
+    (SERIES.name, f"{name}-{grain}-{part}", row, model) for name, answers in _load(SERIES)
+    for grain, answer in answers.items()
+    for (part, row), model in zip(answer.items(), (UsageSeries, PricingUsageSeries), strict=True)
 ]
 
 
 @pytest.mark.parametrize(("file", "name", "row", "model"), CASES, ids=[f"{case[0]}:{case[1]}" for case in CASES])
 def test_fixture_row_matches_api_serialization(file: str, name: str, row: dict, model: type[BaseModel]):
-    # Both routes return model_dump(mode="json"); an exact round trip pins the
+    # The routes return model_dump(mode="json"); an exact round trip pins the
     # accepted values and the full field set the frontend receives.
     assert model.model_validate(row).model_dump(mode="json") == row
 

@@ -18,7 +18,8 @@ and a source the live capture already wrote is not counted again.
 * What the Codex requests cost: charges an earlier version left without their thread get
   it, requests it did not charge are entered for the running service to price, and the
   sums per session and bucket are compared with the charges and made again where they
-  differ (aiteam.storage.codex_charge_history, aiteam.storage.pricing_usage_buckets).
+  differ (aiteam.storage.codex_charge_history, aiteam.storage.pricing_usage_buckets). Sums
+  without a usage row of the same session and bucket are counted: no page shows them.
   Nothing is priced here, and no amount is changed.
 
 Nothing is ever deleted: a bucket whose file has since disappeared stays as it is.
@@ -55,7 +56,7 @@ from aiteam.storage.models import (
     UsageTimeBucketModel,
 )
 from aiteam.storage.partition import own
-from aiteam.storage.pricing_usage_buckets import write_sums, wrong_sums
+from aiteam.storage.pricing_usage_buckets import without_usage, write_sums, wrong_sums
 from aiteam.storage.usage_buckets import BucketWrite, UsageBucketStore, write_source_buckets
 from aiteam.types import TOKEN_LAYERS, HarnessId, UsageBucket
 
@@ -86,10 +87,14 @@ class DayStat:
 
 @dataclass
 class AmountsReport:
-    """What the charges lacked, and how many sums were not what the charges come to."""
+    """What the charges lacked, how many sums were not what the charges come to, and how many have no usage.
+
+    ``without_usage`` is counted last: a preview also finds the cells whose usage it has yet to fill in.
+    """
 
     charges: ChargeCompletion = field(default_factory=ChargeCompletion)
     wrong_sums: int = 0
+    without_usage: int = 0
 
     @property
     def minutes_to_price(self) -> int:
@@ -153,9 +158,9 @@ async def run_backfill(
     url = _backfill_url(db_path, apply=apply)
     try:
         ledger_present = bool(await _columns(url, UsageTimeBucketModel.__tablename__))
-        amounts_present = bool(await _columns(url, PricingUsageBucketModel.__tablename__)) and (
+        amounts_present = ledger_present and bool(await _columns(url, PricingUsageBucketModel.__tablename__)) and (
             "source_id" in await _columns(url, CodexUsageChargeModel.__tablename__))
-        if apply and not (ledger_present and amounts_present):
+        if apply and not amounts_present:
             raise BackfillRefusedError(
                 "数据库里还没有分时账本或金额汇总的表：先以新版本启动一次 API（启动时建表），再执行 --apply")
         report = BackfillReport(db=str(db_path), applied=apply, ledger_present=ledger_present)
@@ -322,4 +327,6 @@ async def _backfill_amounts(url: str, *, apply: bool, progress: Callable[[str], 
             async with get_session(url) as session:
                 await begin_write(session)
                 await write_sums(session, chunk)
+    async with get_session(url) as session:
+        report.without_usage = await without_usage(session)
     return report

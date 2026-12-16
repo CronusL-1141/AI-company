@@ -12,7 +12,6 @@ matches ``Step.key`` (aiteam.local_steps).
 from __future__ import annotations
 
 from collections.abc import Collection
-from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, NamedTuple
 
@@ -22,7 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from aiteam.clock import from_timestamp
 from aiteam.local_steps import DAY, HOUR, StepAxis
 from aiteam.storage.models import AgentModel, ProjectModel, UsageTimeBucketModel
-from aiteam.types import TOKEN_LAYERS, USAGE_UNASSIGNED, UsageSeriesGrain, UsageSeriesGrouping
+from aiteam.types import TOKEN_LAYERS, USAGE_UNASSIGNED, UsageScope, UsageSeriesGrain, UsageSeriesGrouping
 
 _Bucket = UsageTimeBucketModel
 GROUP_COLUMNS: dict[UsageSeriesGrouping, ColumnElement[Any]] = {
@@ -31,18 +30,6 @@ GROUP_COLUMNS: dict[UsageSeriesGrouping, ColumnElement[Any]] = {
     UsageSeriesGrouping.NODE: _Bucket.origin_node,
     UsageSeriesGrouping.NONE: literal(None),
 }
-
-
-@dataclass(frozen=True)
-class UsageScope:
-    """Whose usage: one project (or ``USAGE_UNASSIGNED``), one machine; None keeps all."""
-
-    project: str | None = None
-    origin: str | None = None
-
-    def keeps(self, project: str | None, origin: str) -> bool:
-        wanted = None if self.project == USAGE_UNASSIGNED else self.project
-        return (self.project is None or project == wanted) and self.origin in (None, origin)
 
 
 class LedgerPart(NamedTuple):

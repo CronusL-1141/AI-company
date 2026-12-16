@@ -22,6 +22,7 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    PlainSerializer,
     ValidationInfo,
     ValidatorFunctionWrapHandler,
     computed_field,
@@ -2788,6 +2789,17 @@ CodexServiceTier = Literal["standard", "default", "fast", "priority", "ultrafast
 CODEX_SERVICE_TIERS: frozenset[str] = frozenset(get_args(CodexServiceTier))
 
 
+# An amount of money in an answer: exact, and written out as a plain decimal string, never with
+# an exponent. The format is stated here because the one pydantic derives for Decimal changes
+# with its version, and with it the recorded interface (scripts/check_api_contract.py).
+ExactAmount = Annotated[
+    Decimal,
+    Field(ge=0, allow_inf_nan=False),
+    PlainSerializer(lambda amount: format(amount, "f"), when_used="json",
+                    return_type=Annotated[str, Field(pattern=r"^[0-9]+(\.[0-9]+)?$")]),
+]
+
+
 class PricingRates(BaseModel):
     """USD per million tokens; null means the rate is not published."""
 
@@ -3449,7 +3461,7 @@ class PricingUsageCharge(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True)
     response_id: str = Field(min_length=1, max_length=256)
-    source_id: str | None = None  # the thread it counts under, null when its record names none
+    source_id: str | None = None  # the thread its usage counts under; null: only a plan's estimate counts it
     status: Literal["priced", "provisional", "unpriced"]
     catalog_from: AwareDatetime
     model: str | None = None
@@ -3651,6 +3663,28 @@ USAGE_UNASSIGNED = "unassigned"
 USAGE_GROUP_ALL = "all"
 
 
+@dataclass(frozen=True)
+class UsageScope:
+    """Whose usage: one project (or ``USAGE_UNASSIGNED``), one machine; None keeps all."""
+
+    project: str | None = None
+    origin: str | None = None
+
+    def keeps(self, project: str | None, origin: str) -> bool:
+        wanted = None if self.project == USAGE_UNASSIGNED else self.project
+        return (self.project is None or project == wanted) and self.origin in (None, origin)
+
+
+@dataclass(frozen=True)
+class SeriesQuery:
+    """The steps and groups asked of a series, and whose usage: one query for both of its answers."""
+
+    grain: UsageSeriesGrain
+    span: int
+    group_by: UsageSeriesGrouping
+    scope: UsageScope
+
+
 class UsageStepState(enum.StrEnum):
     """What a step without a number means, and whether a number is all of it.
 
@@ -3763,7 +3797,7 @@ class PricingUsageSeriesValue(BaseModel):
     """
 
     model_config = ConfigDict(extra="forbid")
-    amount_usd: Decimal | None = Field(ge=0, allow_inf_nan=False, json_schema_extra={"dimension": "money_usd"})
+    amount_usd: ExactAmount | None = Field(json_schema_extra={"dimension": "money_usd"})
     priced_requests: int = Field(ge=0, json_schema_extra={"dimension": "count"})
     unpriced_requests: int = Field(ge=0, json_schema_extra={"dimension": "count"})
     assumed_tier_requests: int = Field(ge=0, json_schema_extra={"dimension": "count"})
@@ -3795,7 +3829,7 @@ class PricingUnpricedUsage(BaseModel):
 class PricingFirstCatalog(BaseModel):
     """The first price catalog a machine noted, and the local moment it came into use there.
 
-    Everything that machine used before is priced at it: which prices applied then was not recorded.
+    What that machine used before is priced at it: which prices applied then was not recorded.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -3811,6 +3845,10 @@ class PricingUsageSeries(BaseModel):
     for with the same parameters. ``unpriced_hosts`` have usage here and no prices yet: not
     one of their requests, whenever and wherever, has an amount. ``pending_requests`` are all
     this machine still has to price.
+
+    Catalogs are named for amounts settled on this machine, as another's are not known here:
+    ``catalog_version`` is the one in use where the series has such an amount, and
+    ``first_catalogs`` the first one where one of them is from a day before it.
     """
 
     model_config = ConfigDict(extra="forbid")
