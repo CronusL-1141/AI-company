@@ -24,6 +24,8 @@ import sqlite3
 import sys
 from pathlib import Path
 
+from pydantic import create_model
+
 from aiteam.services.usage_coverage import classify_unattributed
 from aiteam.storage.connection import COLUMNS_TO_ENSURE, _sqlite_migrate
 from aiteam.storage.models import AgentActivityModel, AgentModel
@@ -46,6 +48,8 @@ from aiteam.types import (
     TokenSource,
     UnattributedReason,
     UsageCoverageRow,
+    UsageSeriesBucket,
+    UsageSeriesValue,
 )
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -319,6 +323,50 @@ class TestI13Coverage:
         monkeypatch.setattr(coverage, "PY_SURFACES", (surface,))
         problems, _ = coverage.check_python()
         assert any("缺口已收口" in p for p in problems)
+
+
+class TestI13Series:
+    """A series sums over time, where "how many dispatches of how many" has no meaning.
+
+    Its completeness is said per step (``state``) and per host (``coverage``) instead, and
+    both have to travel with the numbers. Fakes keep the real models and drop one field.
+    """
+
+    @staticmethod
+    def _problems(monkeypatch, *, value=None, bucket=None, series=None) -> list[str]:
+        import aiteam.types as t
+
+        surface = next(s for s in registry.PY_SURFACES if s.model == "UsageSeriesValue")
+        assert surface.kind == "series"
+        monkeypatch.setattr(coverage, "PY_SURFACES", (surface,))
+        for name, model in (("UsageSeriesValue", value), ("UsageSeriesBucket", bucket), ("UsageSeries", series)):
+            if model is not None:
+                monkeypatch.setattr(t, name, model)
+        return coverage.check_python()[0]
+
+    def test_the_real_series_is_green(self, monkeypatch):
+        assert self._problems(monkeypatch) == []
+
+    def test_steps_without_a_state_are_red(self, monkeypatch):
+        bucket = create_model("UsageSeriesBucket", values=(dict[str, UsageSeriesValue], ...))
+        series = create_model("UsageSeries", buckets=(list[bucket], ...), coverage=(dict[str, str], ...))
+        problems = self._problems(monkeypatch, bucket=bucket, series=series)
+        assert any("UsageSeriesBucket" in p and "state" in p for p in problems)
+
+    def test_an_answer_without_coverage_is_red(self, monkeypatch):
+        series = create_model("UsageSeries", buckets=(list[UsageSeriesBucket], ...))
+        problems = self._problems(monkeypatch, series=series)
+        assert any("UsageSeries " in p and "coverage" in p for p in problems)
+
+    def test_a_layer_that_cannot_be_unknown_is_red(self, monkeypatch):
+        value = create_model("UsageSeriesValue", input_tokens=(int, 0), requests=(int, 1))
+        problems = self._problems(monkeypatch, value=value)
+        assert any("input_tokens" in p and "'未采集'" in p for p in problems)
+
+    def test_numbers_nothing_carries_are_red(self, monkeypatch):
+        bucket = create_model("UsageSeriesBucket", state=(str, ...))
+        problems = self._problems(monkeypatch, bucket=bucket)
+        assert any("没有任何模型携带" in p for p in problems)
 
 
 class TestHarnessColumnsStayInSync:

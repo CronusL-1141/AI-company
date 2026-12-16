@@ -68,6 +68,8 @@ function harness(options = {}) {
     '@/components/tasks/useTaskWriteWarnings': { useTaskWriteWarnings: () => ({
       warningNotice: null, recordWarnings: () => {}, dismissWarnings: () => {} }) },
     '@/components/ecosystem/EcosystemSettingsPanel': { EcosystemSettingsPanel: () => null },
+    '@/components/usage-overview/UsageOverview': { UsageOverview: ({ project: whose, heading }) =>
+      React.createElement('div', { 'data-usage-of': whose }, heading) },
     '@/pages/WorkflowsPage': { fmtDuration: () => '', StatusBadge: () => null },
     '@/components/agents/ActivityLog': {}, '@/components/shared/LiveIndicator': { LiveIndicator: () => null },
     '@/components/shared/ContextWatermarkBar': { ContextWatermarkBar: () => null },
@@ -102,6 +104,14 @@ function harness(options = {}) {
   return { t: translations, queries, calls, load,
     render: () => renderToStaticMarkup(React.createElement(load('pages/ProjectDetailPage.tsx').ProjectDetailPage)) };
 }
+
+test('the usage tab shows this project and leads to the overview page', () => {
+  const h = harness();
+  const html = h.render();
+  assert.ok(html.includes(`data-usage-of="${project.id}"`));
+  assert.ok(html.includes(`href="/usage/overview?project=${project.id}"`));
+  assert.ok(html.includes(h.t.projectDetail.tabUsage));
+});
 
 for (const lang of ['zh', 'en']) {
   test(`${lang}: records persist across busy, idle and offline without claiming completion`, () => {

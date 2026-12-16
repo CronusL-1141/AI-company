@@ -16,6 +16,7 @@ export const zh = {
     prompts: 'Prompt Registry',
     ecosystem: '生态档案',
     usage: '用量归因',
+    usageOverview: '用量概览',
     accountUsage: '套餐用量（Codex）',
     workflowAssets: '工作流资产',
     settings: '设置',
@@ -518,6 +519,7 @@ export const zh = {
     meetingTopicLabel: '主题',
     initiate: '发起',
     tabTeams: '团队总览',
+    tabUsage: '用量',
     tabEcosystem: 'Ecosystem 设置',
     deptQA: 'QA部门',
     deptFrontend: '前端工程',
@@ -1336,6 +1338,7 @@ export const zh = {
   usage: {
     title: 'Token 用量归因',
     subtitle: '内部诊断页：先看测到了多少，再看测到的部分是谁烧的',
+    trendsIn: '按天、按小时的走势见',
     windowLabel: '统计窗口',
     windowAll: '全部历史',
     windowDays: (n: number) => `近 ${n} 天`,
@@ -1531,6 +1534,94 @@ export const zh = {
     legendWhyNoSumBody:
       '实测四层里 cache_read 占 95.6%，任何"总量"实际上是"缓存读取量"的同义词，跨模型、跨派工路径的比较会被系统性带偏。四层始终可分列，合计要算由看的人自己负责并自己承担解释责任。',
   },
+
+  usageOverview: {
+    title: '用量概览',
+    subtitle: '整体与分项目的用量走势；归因覆盖率与明细见',
+    attributionLink: '用量归因',
+    openPage: '在用量概览页打开',
+    scopeLabel: '项目范围',
+    unassigned: '未归属项目',
+    refresh: '重新取数',
+
+    // 口径
+    measureLabel: '口径',
+    measureTokens: 'Tokens',
+    measureMessages: '消息',
+    layerLabel: '用量分层',
+    layerOutput: '输出',
+    layerInput: '输入',
+    layerCacheWrite: '缓存写入',
+    layerCacheRead: '缓存读取',
+    codexCacheWrite: 'Codex 缓存写入',
+
+    // 覆盖范围
+    coverageTitle: '分时计量范围',
+    coverageSince: (host: string, from: string) => `${host} 自 ${from} 起`,
+    coveragePartly: (host: string, from: string, complete: string) => `${host} 自 ${from} 起（${complete} 前只有部分）`,
+    coverageBackfilled: (day: string) => `${day} 之前的部分由事后回填得到`,
+    otherClock: (offset: string) => `日期与钟点按服务所在机器的时区（${offset}）`,
+
+    // 汇总
+    last30: (what: string) => `近 30 天 · ${what}`,
+    messagesNote: '模型回复次数',
+    outputTile: '输出 Tokens',
+    outputNote: '四层分列见悬浮，不给合计',
+    activeDays: '活跃天数',
+    activeDaysNote: '共 30 天',
+    activeDaysHint: '当天有用量，或有会话、派工新建或最后活动',
+    streak: '连续使用',
+    streakNote: (days: number) => `最长 ${days} 天`,
+    streakHint: '截至今天连续活跃的天数；今天还没有活动时从昨天算起。最长取近一年',
+    days: (n: number) => `${n} 天`,
+    incomplete: '含未完整计量的日子',
+    incompleteRange: (from: string, to: string) => `${from} 至 ${to} 有未计入的用量`,
+
+    // 热力图
+    heatmap: '活动热力图',
+    heatmapMeta: (what: string) => `近一年 · 每格一天 · 颜色深浅：${what}`,
+    onlyGroup: (name: string) => `只看 ${name}`,
+    less: '少',
+    more: '多',
+    noRecord: '无记录',
+    noRecordSince: (day: string) => `无记录（OS 自 ${day} 起记录）`,
+    unmeasured: '有活动、未分时计量',
+    partial: '部分计量',
+
+    // 柱图
+    last7: '近 7 天',
+    last7Meta: (average: string, sum: string) => `日均 ${average} · 合计 ${sum}`,
+    last24: '每小时用量 · 最近 24 小时',
+    splitLabel: '拆分方式',
+    byModel: '按模型',
+    byProject: '按项目',
+    byNode: '按设备',
+    legendHint: '点一项只看它，再点一次恢复',
+    other: '其他',
+    unknownModel: '未知模型',
+    deletedProject: (id: string) => `已删除的项目 ${id}`,
+    unknownHost: '未标注宿主',
+    table: '查看数据表',
+    tableStep: '时间',
+
+    // 一步的说明
+    stepNoRecord: 'OS 尚未开始记录',
+    stepNothing: '没有用量',
+    stepUnmeasured: (n: number) => `有 ${n} 个会话或派工，用量没有分时计量，不显示为 0`,
+    stepMissing: (host: string, n: number) => `未计入 ${host}：${n} 个会话或派工的用量没有分时计量`,
+    stepIncomplete: '早于完整计量的起点，可能还有没计入的用量',
+    stepSoFar: '到目前为止',
+
+    // 空状态
+    emptyFresh: '还没有分时用量记录',
+    emptyFreshHint: '会话进行时会自动计入，不需要设置',
+    emptyProject: '这个项目还没有分时用量记录',
+    emptyScope: '当前筛选下没有分时用量记录',
+    emptyDay: '最近 24 小时没有用量',
+    emptyDayHint: (at: string) => `上一次使用是 ${at}`,
+
+    footnote: '口径：Tokens 默认显示输出层，输入、缓存写入、缓存读取在悬浮里分列，四层不相加。消息 = 模型回复次数，一次计费请求算一条。按日期累计，额度重置不影响。日期与钟点按服务所在机器的时区。',
+  },
   execution: {
     pageTitle: '会话泳道',
     backToProject: '返回项目',
@@ -1633,6 +1724,7 @@ export const zh = {
     nodeFilter: '来源机器',
     everyNode: '全部机器',
     beforeCutOver: '切换前',
+    thisMachine: '本机',
     originTitle: (node: string) => `来自 ${node}`,
     centerView: '全量视图在中心',
     centerViewHint: '本机只保存本机会话；全部机器的会话在中心的面板里',

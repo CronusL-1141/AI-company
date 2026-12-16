@@ -1,0 +1,86 @@
+"""Days and hours of a wall clock as steps of a time axis (aiteam.local_steps).
+
+Expected boundaries come from the zone rules themselves (``zoneinfo`` and ``datetime``),
+a second source beside the module's own arithmetic. Named zones put the awkward clocks on
+every machine; the last test asks this machine's own.
+"""
+
+from __future__ import annotations
+
+from datetime import UTC, date, datetime, timedelta
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+import pytest
+
+from aiteam.local_steps import LocalClock
+from aiteam.types import UsageSeriesGrain as Grain
+
+
+def zone_rules(zone: str) -> ZoneInfo:
+    try:
+        return ZoneInfo(zone)
+    except ZoneInfoNotFoundError:  # Windows ships no zone database
+        pytest.skip(f"no rules for {zone} on this machine")
+
+
+def clock_of(zone: str) -> LocalClock:
+    info = zone_rules(zone)
+    return LocalClock(lambda at: int(datetime.fromtimestamp(at, info).utcoffset().total_seconds()))
+
+
+def at(zone: str, *wall: int) -> int:
+    return int(datetime(*wall, tzinfo=zone_rules(zone)).timestamp())
+
+
+@pytest.mark.parametrize(("zone", "day", "hours"), [
+    ("America/Los_Angeles", date(2026, 3, 8), 23),
+    ("America/Los_Angeles", date(2026, 11, 1), 25),
+    ("Europe/Berlin", date(2026, 3, 29), 23),
+    ("Australia/Lord_Howe", date(2026, 4, 5), 24.5),
+    ("Asia/Kathmandu", date(2026, 11, 1), 24),
+])
+def test_a_day_runs_from_local_midnight_to_the_next(zone, day, hours):
+    axis = clock_of(zone).axis(Grain.DAY, 7, at(zone, day.year, day.month, day.day, 12) + 2 * 86400)
+    step = next(step for step in axis.steps if step.label == day.isoformat())
+    following = day + timedelta(days=1)
+    assert step.start == at(zone, day.year, day.month, day.day)
+    assert step.end == at(zone, following.year, following.month, following.day)
+    assert (step.end - step.start) / 3600 == hours
+
+
+def test_a_year_has_every_day_once_and_ends_today():
+    zone = "America/Los_Angeles"
+    axis = clock_of(zone).axis(Grain.DAY, 365, at(zone, 2026, 12, 16, 5, 55))
+    assert [step.label for step in axis.steps] == [
+        (date(2025, 12, 17) + timedelta(days=n)).isoformat() for n in range(365)
+    ]
+    assert all(step.end == after.start for step, after in zip(axis.steps, axis.steps[1:], strict=False))
+
+
+def test_the_hour_the_clock_repeats_is_two_steps():
+    zone = "America/Los_Angeles"
+    axis = clock_of(zone).axis(Grain.HOUR, 24, at(zone, 2026, 11, 1, 12, 20))
+    labels = [step.label for step in axis.steps]
+    assert labels[-1] == "2026-11-01T12:00:00-08:00"
+    assert [label for label in labels if "T01:" in label] == ["2026-11-01T01:00:00-07:00", "2026-11-01T01:00:00-08:00"]
+    assert {step.end - step.start for step in axis.steps} == {3600}
+
+
+def test_the_hour_the_clock_skips_is_no_step():
+    zone = "America/Los_Angeles"
+    axis = clock_of(zone).axis(Grain.HOUR, 24, at(zone, 2026, 3, 8, 12, 20))
+    assert not [step.label for step in axis.steps if step.label.startswith("2026-03-08T02:")]
+    assert all(step.end == after.start for step, after in zip(axis.steps, axis.steps[1:], strict=False))
+
+
+def test_hours_of_a_quarter_hour_zone_start_on_its_own_hours():
+    axis = clock_of("Asia/Kathmandu").axis(Grain.HOUR, 24, at("Asia/Kathmandu", 2026, 11, 1, 12, 20))
+    assert axis.steps[-1].label == "2026-11-01T12:00:00+05:45"
+    assert axis.steps[-1].start % 3600 == 900
+
+
+def test_this_machines_days_are_the_ones_its_own_clock_draws():
+    now = int(datetime.now(tz=UTC).timestamp())
+    for step in LocalClock().axis(Grain.DAY, 365, now).steps:
+        day = datetime.fromisoformat(step.label)  # naive: this machine's wall clock
+        assert (step.start, step.end) == (int(day.timestamp()), int((day + timedelta(days=1)).timestamp()))

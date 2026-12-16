@@ -622,6 +622,10 @@ class PySurface:
       区分**（列可为 None）。
     * ``aggregate``：跨行聚合面。数值必与分母、未归因同层返回，否则就是"局部冒充
       全貌"（§2.5 / §4.4 红线）。
+    * ``series``：按时间聚合的序列面。一天里"多少次派工测到了多少次"没有意义，
+      全不全改由每一步的状态和各宿主的计量起点来说：携带数值的模型必须有
+      ``SERIES_STEP_FIELD``，再往外的响应必须有 ``SERIES_ANSWER_FIELD``，四层与 row
+      面一样必须可空。
     """
 
     model: str
@@ -820,6 +824,32 @@ PY_SURFACES: tuple[PySurface, ...] = (
             "requests": FieldSpec("count", note="Billed replies in the bucket, each request id once"),
         },
     ),
+    PySurface(
+        # Usage over time (docs/usage-overview-design.md §5): the ledger's rows summed per
+        # local day or hour and group. How complete a step is travels as its state.
+        model="UsageSeriesValue",
+        kind="series",
+        fields={
+            "input_tokens": FieldSpec("token", metric="usage_sum"),
+            "output_tokens": FieldSpec("token", metric="usage_sum"),
+            "cache_creation_tokens": FieldSpec("token", metric="usage_sum"),
+            "cache_read_tokens": FieldSpec("token", metric="usage_sum"),
+            "requests": FieldSpec("count", note="Billed replies of the group in the step"),
+        },
+    ),
+    PySurface(model="UsageSeriesMember", kind="row", fields={
+        "requests": FieldSpec("count", note="Billed replies over the series of a group folded into the rest"),
+    }),
+    PySurface(model="UsageSeriesGroup", kind="row", fields={
+        "color": FieldSpec(NON_USAGE, note="Place in the palette, 1 to 7"),
+    }),
+    PySurface(model="UsageSeriesBucket", kind="row", fields={
+        "unmeasured": FieldSpec("count", note="Sessions and dispatches open in the step and not metered, by host"),
+    }),
+    PySurface(model="UsageSeries", kind="row", fields={
+        "span": FieldSpec(NON_USAGE, note="How many steps were asked for"),
+        "utc_offset_minutes": FieldSpec(NON_USAGE, note="The service's clock, for a reader in another zone"),
+    }),
     PySurface(model="ExternalExecReceipt", kind="row", fields={}),
     PySurface(model="ExternalExecFinish", kind="row", fields={
         "exit_code": FieldSpec(NON_USAGE, note="Native process exit status, not consumed resources"),
@@ -921,6 +951,12 @@ FRONTEND_SURFACES: tuple[str, ...] = (
     "dashboard/src/components/execution/LaneLedgerTable.tsx",
     "dashboard/src/components/execution/LaneTimeline.tsx",
     "dashboard/src/components/execution/laneFormat.ts",
+    # Usage over time: one layer at a time, the four side by side in the tips. Since
+    # when each host is metered stands above the charts; each step carries its state.
+    "dashboard/src/api/usageSeries.ts",
+    "dashboard/src/components/usage-overview/SummaryTiles.tsx",
+    "dashboard/src/components/usage-overview/UsageOverview.tsx",
+    "dashboard/src/components/usage-overview/measures.ts",
     # The active team card, split out of ProjectDetailPage: the context watermark bar.
     "dashboard/src/components/projects/ActiveTeamCard.tsx",
     "dashboard/src/pages/WorkflowsPage.tsx",
@@ -956,6 +992,8 @@ FRONTEND_IDENTIFIERS: dict[str, str] = {
     "tokens_measured": "token",
     "leader_output_tokens": "token",
     "subagent_output_tokens": "token",
+    # Usage over time: the label of the measure that shows one token layer.
+    "measureTokens": "token",
     # Native activity capacity is a separate metric, not a request usage sum.
     # 展示文案里的量纲词本身。i18n 文件是呈现面，"token"这个词出现在给人看的
     # 句子里时，它指的就是 token 量纲 —— 登记它，第五类量纲词表才拦得住
@@ -980,6 +1018,10 @@ COVERAGE_MARKERS: tuple[str, ...] = (
 # aggregate 面必须同层具备的两样东西：分母，以及未归因的分类计数（§2.5 的
 # TokenAttribution 结构）。少任何一样，数值就能脱离分母被单独渲染。
 AGGREGATE_REQUIRED_FIELDS: tuple[str, ...] = ("dispatches_total", "unattributed_reasons")
+
+# series 面的两样：每一步说自己是测到了、只测到一部分、还是没测到；响应说每个宿主从哪天起有数。
+SERIES_STEP_FIELD = "state"
+SERIES_ANSWER_FIELD = "coverage"
 
 # 阶段 5 已把口径徽标铺满：WorkflowsPage 的三处 ctx_last、ContextWatermarkBar 的
 # ctx_watermark（AgentLive / ProjectDetail 两页共用）、/usage 页各处的

@@ -1,5 +1,5 @@
 import { useSyncNodes } from '@/api/sync';
-import { EVERY_NODE, nodeChoices } from '@/lib/nodes';
+import { EVERY_NODE, nodeChoices, nodeName, severalNodes } from '@/lib/nodes';
 import { useNodeFilter } from '@/stores/nodeFilter';
 import { useT } from '@/i18n';
 
@@ -9,10 +9,9 @@ export function NodeFilter() {
   const { data: nodes } = useSyncNodes();
   const { node, setNode } = useNodeFilter();
   const t = useT();
-  const choices = nodeChoices(nodes);
   return (
     <div className="flex items-center gap-2 text-xs">
-      {choices.length > 2 && (
+      {severalNodes(nodes) && (
         <label className="flex items-center gap-1 text-muted-foreground">
           {t.sync.nodeFilter}
           <select
@@ -21,8 +20,8 @@ export function NodeFilter() {
             onChange={(event) => setNode(event.target.value === '*' ? EVERY_NODE : event.target.value)}
           >
             <option value="*">{t.sync.everyNode}</option>
-            {choices.map((choice) => (
-              <option key={choice || 'before'} value={choice}>{choice || t.sync.beforeCutOver}</option>
+            {nodeChoices(nodes).map((choice) => (
+              <option key={choice || 'before'} value={choice}>{nodeName(choice, nodes, t)}</option>
             ))}
           </select>
         </label>

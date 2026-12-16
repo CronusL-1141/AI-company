@@ -1,0 +1,171 @@
+"""SQL reads behind usage over time (aiteam.services.usage_series).
+
+Everything is grouped in SQL, in one scan per question: what the whole ledger holds
+(:func:`ledger_parts`), what each step of an axis used (:func:`step_usage`) and which
+sessions were open when (:func:`open_rows`). What comes back is hundreds of rows however
+many the tables hold, so the event loop never folds a ledger.
+
+A step is a local day or hour. Its key is computed here from the axis's clock offsets and
+matches ``Step.key`` (aiteam.local_steps).
+"""
+
+from __future__ import annotations
+
+from collections.abc import Collection
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Any, NamedTuple
+
+from sqlalchemy import ColumnElement, Integer, case, cast, func, literal, select, true
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from aiteam.clock import from_timestamp
+from aiteam.local_steps import DAY, HOUR, StepAxis
+from aiteam.storage.models import AgentModel, ProjectModel, UsageTimeBucketModel
+from aiteam.types import TOKEN_LAYERS, USAGE_UNASSIGNED, UsageSeriesGrain, UsageSeriesGrouping
+
+_Bucket = UsageTimeBucketModel
+_GROUP_COLUMNS: dict[UsageSeriesGrouping, ColumnElement[Any]] = {
+    UsageSeriesGrouping.MODEL: _Bucket.model,
+    UsageSeriesGrouping.PROJECT: _Bucket.project_id,
+    UsageSeriesGrouping.NODE: _Bucket.origin_node,
+    UsageSeriesGrouping.NONE: literal(None),
+}
+
+
+@dataclass(frozen=True)
+class UsageScope:
+    """Whose usage: one project (or ``USAGE_UNASSIGNED``), one machine; None keeps all."""
+
+    project: str | None = None
+    origin: str | None = None
+
+    def keeps(self, project: str | None, origin: str) -> bool:
+        wanted = None if self.project == USAGE_UNASSIGNED else self.project
+        return (self.project is None or project == wanted) and self.origin in (None, origin)
+
+
+class LedgerPart(NamedTuple):
+    """The ledger's rows of one host, model, project and machine, summed up.
+
+    ``recent_*`` count from the instant asked about; ``written`` is when the first of the
+    rows was stored.
+    """
+
+    harness: str
+    model: str
+    project_id: str | None
+    origin_node: str
+    recent_requests: int
+    recent_first: int | None
+    first: int
+    last: int
+    written: datetime
+
+
+class StepUsage(NamedTuple):
+    """One group's usage in one step, of one host; ``layers`` in TOKEN_LAYERS order."""
+
+    step: int
+    harness: str
+    group: str | None
+    layers: tuple[int | None, ...]
+    requests: int
+
+
+class OpenRows(NamedTuple):
+    """How many agents rows (sessions and dispatches) of a host span these steps, both ends included."""
+
+    harness: str
+    first_step: int
+    last_step: int
+    count: int
+
+
+def _step_key(axis: StepAxis, at: ColumnElement[int]) -> ColumnElement[int]:
+    """The key of the local day or hour an epoch second falls in."""
+    changes = list(zip(axis.spans, axis.spans[1:], strict=False))
+    last = axis.spans[-1]
+
+    def in_force(field: str) -> ColumnElement[int]:
+        if not changes:
+            return literal(getattr(last, field), Integer)
+        return case(*((at < after.start, getattr(span, field)) for span, after in changes), else_=getattr(last, field))
+
+    wall = at + in_force("offset")
+    if axis.grain is UsageSeriesGrain.DAY:
+        return wall // DAY
+    return func.max(in_force("start"), at - wall % HOUR, type_=Integer)
+
+
+def _scoped(scope: UsageScope, project: Any, origin: Any) -> ColumnElement[bool]:
+    condition = true()
+    if scope.project is not None:
+        condition &= project.is_(None) if scope.project == USAGE_UNASSIGNED else project == scope.project
+    if scope.origin is not None:
+        condition &= origin == scope.origin
+    return condition
+
+
+async def ledger_parts(session: AsyncSession, recent_from: int) -> list[LedgerPart]:
+    """The whole ledger by host, model, project and machine, whatever the scope."""
+    recent = _Bucket.bucket_epoch >= recent_from
+    rows = await session.execute(
+        select(
+            _Bucket.harness, _Bucket.model, _Bucket.project_id, _Bucket.origin_node,
+            func.sum(case((recent, _Bucket.requests), else_=0)),
+            func.min(case((recent, _Bucket.bucket_epoch))),
+            func.min(_Bucket.bucket_epoch), func.max(_Bucket.bucket_epoch), func.min(_Bucket.measured_at),
+        ).group_by(_Bucket.harness, _Bucket.model, _Bucket.project_id, _Bucket.origin_node)
+    )
+    return [LedgerPart(*row) for row in rows]
+
+
+async def step_usage(
+    session: AsyncSession, axis: StepAxis, grouping: UsageSeriesGrouping, scope: UsageScope,
+) -> list[StepUsage]:
+    """What each step used, by host and group."""
+    step, group = _step_key(axis, _Bucket.bucket_epoch), _GROUP_COLUMNS[grouping]
+    rows = await session.execute(
+        select(step, _Bucket.harness, group, func.sum(_Bucket.requests),
+               *(func.sum(getattr(_Bucket, layer)) for layer in TOKEN_LAYERS))
+        .where(_Bucket.bucket_epoch >= axis.start, _Bucket.bucket_epoch < axis.end,
+               _scoped(scope, _Bucket.project_id, _Bucket.origin_node))
+        .group_by(step, _Bucket.harness, group)
+    )
+    return [StepUsage(key, harness, value, tuple(layers), requests) for key, harness, value, requests, *layers in rows]
+
+
+async def open_rows(session: AsyncSession, axis: StepAxis, scope: UsageScope) -> list[OpenRows]:
+    """Sessions and dispatches still active on the axis, by host and the steps they span.
+
+    Rows excluded from attribution (empty resume shells, second rows of one transcript)
+    stand for no work of their own and are left out.
+    """
+    last_active = func.max(AgentModel.created_at, func.coalesce(AgentModel.last_active_at, AgentModel.created_at))
+    first, last = (
+        _step_key(axis, cast(func.strftime("%s", moment), Integer)) for moment in (AgentModel.created_at, last_active)
+    )
+    harness = func.coalesce(AgentModel.harness, "")
+    rows = await session.execute(
+        select(harness, first, last, func.count())
+        .where(AgentModel.attribution_exclusion.is_(None),
+               AgentModel.created_at < from_timestamp(axis.end),
+               func.coalesce(AgentModel.last_active_at, AgentModel.created_at) >= from_timestamp(axis.start),
+               _scoped(scope, AgentModel.project_id, AgentModel.origin_node))
+        .group_by(harness, first, last)
+    )
+    return [OpenRows(*row) for row in rows]
+
+
+async def first_agent_at(session: AsyncSession, scope: UsageScope) -> datetime | None:
+    """When the first session or dispatch in scope was recorded."""
+    return await session.scalar(
+        select(func.min(AgentModel.created_at)).where(_scoped(scope, AgentModel.project_id, AgentModel.origin_node))
+    )
+
+
+async def project_names(session: AsyncSession, project_ids: Collection[str]) -> dict[str, str]:
+    """Names of these projects; one that no longer exists is missing."""
+    rows = await session.execute(select(ProjectModel.id, ProjectModel.name).where(ProjectModel.id.in_(project_ids)))
+    return dict(rows.tuples().all())

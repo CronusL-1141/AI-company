@@ -3710,6 +3710,139 @@ class UsageBucket(BaseModel):
     requests: int = Field(strict=True, ge=1)
 
 
+class UsageSeriesGrain(enum.StrEnum):
+    """How long one step of a usage series is: a local day or a local hour."""
+
+    DAY = "day"
+    HOUR = "hour"
+
+
+# The lengths a series comes in, in steps of its grain.
+USAGE_SERIES_SPANS: dict[UsageSeriesGrain, tuple[int, ...]] = {
+    UsageSeriesGrain.DAY: (7, 30, 90, 365),
+    UsageSeriesGrain.HOUR: (24, 48, 72),
+}
+
+
+class UsageSeriesGrouping(enum.StrEnum):
+    """What a usage series is split by."""
+
+    MODEL = "model"
+    PROJECT = "project"
+    NODE = "node"
+    NONE = "none"
+
+
+# Group keys that name no single model, project or machine. The second is also the
+# project filter's value for usage no project could be found for.
+USAGE_GROUP_OTHER = "other"
+USAGE_UNASSIGNED = "unassigned"
+USAGE_GROUP_ALL = "all"
+
+
+class UsageStepState(enum.StrEnum):
+    """What a step without a number means, and whether a number is all of it.
+
+    Only MEASURED may be read as a quantity, zero included: no data is not zero.
+    """
+
+    MEASURED = "measured"  # metered; no values: nothing was used
+    PARTIAL = "partial"  # one host's usage is there, another was active without metering
+    UNMEASURED = "unmeasured"  # active, and none of it metered by the hour
+    NO_RECORD = "no_record"  # before this database's first record
+
+
+class UsageSeriesValue(BaseModel):
+    """One group's ``usage_sum`` in one step of a series: four layers apart, no total.
+
+    A layer no row of the group measured is None, never 0.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+    input_tokens: int | None = None
+    output_tokens: int | None = None
+    cache_creation_tokens: int | None = None
+    cache_read_tokens: int | None = None
+    requests: int = Field(ge=1)
+
+
+class UsageSeriesMember(BaseModel):
+    """One of the groups folded into ``USAGE_GROUP_OTHER``; key and label as a group has them."""
+
+    model_config = ConfigDict(extra="forbid")
+    key: str
+    label: str | None
+    harness: str | None
+    requests: int = Field(ge=1)
+
+
+class UsageSeriesGroup(BaseModel):
+    """A model, project or machine of a series.
+
+    ``color`` is its place in the palette, 1 to 7: the same in every series of a
+    grouping, whatever the filter; None for the groups that name nothing single.
+    ``label`` is None where there is no name to give: an unrecorded model, a project
+    that no longer exists, the machine of rows without an origin. A machine's label is
+    its recorded origin; what to call it is the reader's (dashboard ``lib/nodes.ts``).
+    """
+
+    model_config = ConfigDict(extra="forbid")
+    key: str
+    label: str | None = None
+    harness: str | None = None
+    color: int | None = Field(default=None, ge=1, le=7)
+    members: list[UsageSeriesMember] = Field(default_factory=list)
+
+
+class UsageSeriesBucket(BaseModel):
+    """One step of a series: a local day (``YYYY-MM-DD``) or the start of a local hour.
+
+    ``unmeasured`` counts, per host, the sessions and dispatches open in the step whose
+    usage is not metered (an empty key: rows that name no host). ``complete`` is whether
+    the values are all there was: False too for a day filled in afterwards, from the
+    transcripts still there. ``active`` is whether there was usage, or a session or
+    dispatch began or was last active in the step; one merely left open says neither.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+    start: str
+    state: UsageStepState
+    complete: bool
+    active: bool
+    values: dict[str, UsageSeriesValue]
+    unmeasured: dict[str, int]
+
+
+class UsageMetering(BaseModel):
+    """Since when a host's usage is metered by the hour, in local days.
+
+    Before ``complete_from`` some of it may be missing. ``backfilled_until`` is the day
+    live metering began, where older usage was filled in afterwards.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+    measured_from: str
+    complete_from: str
+    backfilled_until: str | None
+
+
+class UsageSeries(BaseModel):
+    """Usage over time (docs/usage-overview-design.md §5), in the service's local time."""
+
+    model_config = ConfigDict(extra="forbid")
+    metric: Literal["usage_sum"] = "usage_sum"
+    grain: UsageSeriesGrain
+    span: int
+    group_by: UsageSeriesGrouping
+    utc_offset_minutes: int
+    groups: list[UsageSeriesGroup]
+    buckets: list[UsageSeriesBucket]
+    coverage: dict[str, UsageMetering]
+    recorded_from: str | None
+    last_used_at: str | None
+    generated_at: str
+
+
 # External exec retains minimal native observations, independently of account billing.
 ExternalExecIdentifier = Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._:/+-]{0,255}$")]
 ExternalExecDiagnostic = Literal[

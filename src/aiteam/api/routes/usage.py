@@ -13,6 +13,9 @@
   **不读 agents 表的 token 五列** —— 那张卡豁免于覆盖率闸，代价就是数据只能来自
   单次解析；从聚合视图取数会让豁免变成绕过闸门的后门。
 
+``/series`` 是「用量概览」页的取数口：分时账本按本机的天或小时汇总，数值与每一步的
+状态、各宿主的计量起点同层返回（docs/usage-overview-design.md §5）。
+
 **只读**：本模块不写任何表，也不触发任何采集。按需触发、零新增守护（P3）。
 """
 
@@ -25,10 +28,14 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 
 from aiteam.api import usage_probe
 from aiteam.api.deps import get_repository
+from aiteam.api.schemas import APIResponse
 from aiteam.clock import utc_now
-from aiteam.services import codex_rollout_usage
+from aiteam.services import codex_rollout_usage, usage_series
 from aiteam.storage.repository import ANY_HARNESS, StorageRepository
+from aiteam.storage.usage_series import UsageScope
 from aiteam.types import (
+    USAGE_SERIES_SPANS,
+    USAGE_UNASSIGNED,
     AttributionScope,
     DispatchPopulation,
     HarnessId,
@@ -36,6 +43,9 @@ from aiteam.types import (
     TokenAttribution,
     TokenMetric,
     UsageCoverageReport,
+    UsageSeries,
+    UsageSeriesGrain,
+    UsageSeriesGrouping,
 )
 
 logger = logging.getLogger(__name__)
@@ -232,6 +242,37 @@ async def sample_unattributed_dispatches(
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return {"success": True, "data": data}
+
+
+def _series_span(grain: UsageSeriesGrain, span: int) -> int:
+    allowed = USAGE_SERIES_SPANS[grain]
+    if span not in allowed:
+        raise HTTPException(status_code=400, detail=f"grain={grain} 的 span 只能是 {'、'.join(map(str, allowed))}")
+    return span
+
+
+@router.get("/series", response_model=APIResponse[UsageSeries])
+async def get_usage_series(
+    grain: UsageSeriesGrain = Query(UsageSeriesGrain.DAY, description="一步多长：day 本机一天 / hour 本机一小时"),
+    span: int = Query(365, description="最近多少步，含当前这一步：day 取 7/30/90/365，hour 取 24/48/72"),
+    group_by: UsageSeriesGrouping = Query(
+        UsageSeriesGrouping.MODEL, description="拆分方式：model / project / node（设备）/ none",
+    ),
+    project_id: str = Query("", max_length=64, description=f"只看这个项目；{USAGE_UNASSIGNED}=未归属项目；留空=全部"),
+    origin: str | None = Query(None, max_length=64, description="只看这台机器（多机同步）；空串=未记录；不传=全部"),
+    repo: StorageRepository = Depends(get_repository),
+) -> APIResponse[UsageSeries]:
+    """用量随时间的走势：分时账本按本机的天或小时汇总（docs/usage-overview-design.md §5）。
+
+    四层分列、没有合计字段；每一步带状态，分得开「没用」「没测到」「只测到一部分」
+    「还没开始记录」。按日期累计，与额度窗口和重置无关。天与小时按服务所在机器的时区划，
+    返回的就是本地日期与本地钟点，调用方不要再换算。
+    """
+    query = usage_series.SeriesQuery(
+        grain=grain, span=_series_span(grain, span), group_by=group_by,
+        scope=UsageScope(project=project_id or None, origin=origin),
+    )
+    return APIResponse(data=await usage_series.usage_series(repo.db_url, query, now=utc_now()))
 
 
 @router.get("/probe")

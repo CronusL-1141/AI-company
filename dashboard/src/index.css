@@ -38,6 +38,23 @@
     --sidebar-accent-foreground: oklch(0.205 0 0);
     --sidebar-border: oklch(0.922 0 0);
     --sidebar-ring: oklch(0.708 0 0);
+    /* Usage charts: seven series in this order (checked for colour blindness side by
+       side), the rest in greys, and five shades from no usage to most. */
+    --usage-series-1: #257de0;
+    --usage-series-2: #f47230;
+    --usage-series-3: #00b894;
+    --usage-series-4: #f2a600;
+    --usage-series-5: #ee7fac;
+    --usage-series-6: #008a17;
+    --usage-series-7: #6a4ce2;
+    --usage-series-other: #a3a3a3;
+    --usage-series-unassigned: #6b6b6b;
+    --usage-shade-0: #ebedf0;
+    --usage-shade-1: #b6d5f8;
+    --usage-shade-2: #6aabf1;
+    --usage-shade-3: #257de0;
+    --usage-shade-4: #0f4a96;
+    --usage-hatch: #c2c2c2;
 }
 
 .dark {
@@ -72,6 +89,21 @@
     --sidebar-accent-foreground: oklch(0.985 0 0);
     --sidebar-border: oklch(1 0 0 / 10%);
     --sidebar-ring: oklch(0.556 0 0);
+    --usage-series-1: #338ced;
+    --usage-series-2: #e76624;
+    --usage-series-3: #00a888;
+    --usage-series-4: #d28e05;
+    --usage-series-5: #e24d8b;
+    --usage-series-6: #0aac23;
+    --usage-series-7: #9887ef;
+    --usage-series-other: #737373;
+    --usage-series-unassigned: #a8a8a8;
+    --usage-shade-0: #262626;
+    --usage-shade-1: #0e3d7e;
+    --usage-shade-2: #1b64be;
+    --usage-shade-3: #338ced;
+    --usage-shade-4: #9dc8f7;
+    --usage-hatch: #474747;
 }
 
 @theme inline {

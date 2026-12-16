@@ -10,6 +10,8 @@ type NavTitles = Translations['nav'];
 // Every routed page, longest prefix first: detail pages take their section's title.
 const TITLE_KEYS: Array<[string, Exclude<keyof NavTitles, 'label'>]> = [
   ['/usage/accounts', 'accountUsage'],
+  // Reached from token attribution and from a project's usage tab (no global entry, by design).
+  ['/usage/overview', 'usageOverview'],
   ['/agent-live', 'agentLive'],
   ['/projects', 'projects'],
   // A session's lanes are reached from its project (no global entry, by design).

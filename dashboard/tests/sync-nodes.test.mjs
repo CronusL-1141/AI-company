@@ -28,6 +28,20 @@ test('a syncing node offers its nodes and the rows from before the cut-over', ()
   assert.deepEqual(nodes.nodeChoices(center), ['mini-c0de', 'air-ed9e', '']);
 });
 
+test('a choice of machine needs two of them, whatever the rows from before the cut-over', () => {
+  assert.equal(nodes.severalNodes(center), true);
+  assert.equal(nodes.severalNodes({ ...center, nodes: ['mini-c0de'] }), false);
+  assert.equal(nodes.severalNodes({ ...center, role: 'standalone' }), false);
+  assert.equal(nodes.severalNodes(undefined), false);
+});
+
+test('a machine has one name everywhere', () => {
+  const t = { sync: { beforeCutOver: 'before', thisMachine: 'here' } };
+  assert.equal(nodes.nodeName('air-ed9e', center, t), 'air-ed9e');
+  assert.equal(nodes.nodeName('', center, t), 'before');
+  assert.equal(nodes.nodeName(undefined, undefined, t), 'here');
+});
+
 test('the filter keeps one node, the rows from before the cut-over, or everything', () => {
   assert.deepEqual(nodes.byNode(rows, null).map((row) => row.id), [1, 2, 3, 4]);
   assert.deepEqual(nodes.byNode(rows, 'air-ed9e').map((row) => row.id), [1]);

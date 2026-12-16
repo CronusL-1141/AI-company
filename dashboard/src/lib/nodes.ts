@@ -6,6 +6,8 @@
  * whose session wrote them; an empty origin marks rows from before the cut-over.
  */
 
+import type { Translations } from '@/i18n';
+
 export type NodeRole = 'standalone' | 'edge' | 'center';
 
 export interface SyncNodes {
@@ -27,6 +29,17 @@ export function showsOrigins(nodes: SyncNodes | undefined): boolean {
 export function nodeChoices(nodes: SyncNodes | undefined): string[] {
   if (!showsOrigins(nodes)) return [];
   return [...new Set(nodes!.nodes.filter(Boolean)), ''];
+}
+
+/** Whether rows of two machines or more can be told apart: the one test for offering a choice or a split by machine. */
+export function severalNodes(nodes: SyncNodes | undefined): boolean {
+  return nodeChoices(nodes).filter(Boolean).length > 1;
+}
+
+/** What the dashboard calls the machine a row came from: the one place that turns an origin into a name. */
+export function nodeName(origin: string | null | undefined, nodes: SyncNodes | undefined, t: Translations): string {
+  if (origin) return origin;
+  return showsOrigins(nodes) ? t.sync.beforeCutOver : t.sync.thisMachine;
 }
 
 /** Whether a row of ``origin`` passes the filter (null: every node). */

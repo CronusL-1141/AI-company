@@ -30,6 +30,7 @@ import { teamWfId } from '@/components/projects/sessionTeam';
 import { agentKindLabel, readableAgentName } from '@/lib/agentPresentation';
 import { LiveIndicator } from '@/components/shared/LiveIndicator';
 import { ContextWatermarkBar } from '@/components/shared/ContextWatermarkBar';
+import { UsageOverview } from '@/components/usage-overview/UsageOverview';
 import { useT } from '@/i18n';
 import { formatDate, formatDateTime } from '@/lib/datetime';
 
@@ -392,10 +393,11 @@ export function ProjectDetailPage() {
         </CardContent>
       </Card>
 
-      {/* Tabs: 团队总览 / Ecosystem 设置 */}
+      {/* Tabs: 团队总览 / 用量 / Ecosystem 设置 */}
       <Tabs defaultValue="teams">
         <TabsList variant="line" className="gap-3">
           <TabsTrigger value="teams">{t.projectDetail.tabTeams}</TabsTrigger>
+          <TabsTrigger value="usage">{t.projectDetail.tabUsage}</TabsTrigger>
           <TabsTrigger value="ecosystem">{t.projectDetail.tabEcosystem}</TabsTrigger>
         </TabsList>
 
@@ -433,6 +435,17 @@ export function ProjectDetailPage() {
 
           {/* Completed Teams */}
           {projectId && <ProjectHistory projectId={projectId} sessions={sessionOwners} />}
+        </TabsContent>
+
+        <TabsContent value="usage" className="mt-4">
+          <UsageOverview
+            project={project.id}
+            heading={(
+              <Link to={`/usage/overview?project=${project.id}`} className="text-sm text-primary underline underline-offset-2">
+                {t.usageOverview.openPage}
+              </Link>
+            )}
+          />
         </TabsContent>
 
         <TabsContent value="ecosystem" className="mt-4">

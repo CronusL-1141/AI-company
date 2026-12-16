@@ -24,7 +24,7 @@ AI Team OS 是 **Claude Code 与 Codex 共享的工作底座**。任务、项目
 [![MCP](https://img.shields.io/badge/MCP-Protocol-orange)](https://modelcontextprotocol.io)
 [![Stars](https://img.shields.io/github/stars/CronusL-1141/AI-company?style=flat)](https://github.com/CronusL-1141/AI-company)
 
-**127** 个 MCP 工具 · **282** 个 REST 端点 · **26** 个 Dashboard 页面 · **8** 个 Agent 模板 · **42** 个生态研究工具 · **44** 项红线机检不变量
+**127** 个 MCP 工具 · **283** 个 REST 端点 · **27** 个 Dashboard 页面 · **8** 个 Agent 模板 · **42** 个生态研究工具 · **44** 项红线机检不变量
 
 ---
 
@@ -279,7 +279,7 @@ Codex native agents       -> Codex MCP / hook adapter /       |
 ### 五层技术架构
 
 ```
-Layer 5: Web Dashboard    — React 19 + TypeScript + Shadcn UI（26 个页面）
+Layer 5: Web Dashboard    — React 19 + TypeScript + Shadcn UI（27 个页面）
 Layer 4: CLI + REST API   — Typer + FastAPI
 Layer 3: Team Orchestrator — LangGraph StateGraph（可选 extra — 仅 CLI 图执行需要）
 Layer 2: Memory Manager   — 内置 SQLite 存储 + 纯 Python BM25 检索
@@ -941,7 +941,7 @@ Claude Code 可将分发版安装为原生 Agent 定义，包括 Claude Code 配
 - [x] 8 种结构化会议模板，支持关键词自动匹配
 - [x] Agent 模板库与推荐引擎；2026-11 按工作形态改版为 8 个 Agent 模板，带项目槽位
 - [x] 四层防线规则体系（37 条规则）+ 行为强制
-- [x] Dashboard 指挥中心（React 19）— 26 个页面，含 `/workflows` 泳道、Workflow 详情、Ecosystem 套件、`/usage` 用量归因、`/usage/accounts` 套餐可用量与模型治理 Settings
+- [x] Dashboard 指挥中心（React 19）— 27 个页面，含 `/workflows` 泳道、Workflow 详情、Ecosystem 套件、`/usage` 用量归因、`/usage/overview` 用量走势、`/usage/accounts` 套餐可用量与模型治理 Settings
 - [x] 127 个 MCP 工具，分布在 20 个模块中
 - [x] CC Workflow 观测层（自动追踪 + /workflows Dashboard + workflow_list / workflow_get / workflow_reconcile）
 - [x] 知识层——零 LLM 引用图谱 + 三臂 RRF 统一检索（v1.8.0）
@@ -994,7 +994,7 @@ Claude Code 可将分发版安装为原生 Agent 定义，包括 Claude Code 配
 ```
 ai-team-os/
 ├── src/aiteam/
-│   ├── api/           — FastAPI REST 端点（282 条路由）
+│   ├── api/           — FastAPI REST 端点（283 条路由）
 │   ├── mcp/
 │   │   ├── server.py  — MCP 服务器入口
 │   │   └── tools/     — 20 个工具模块（共 127 个 MCP 工具）
@@ -1011,7 +1011,7 @@ ai-team-os/
 │   ├── agent-templates/ — 带项目槽位的模板源（aiteam agents compose）
 │   ├── harness/codex/ — 独立 Codex 适配器、Hook 清单与 helper
 │   └── .claude-plugin/ — Claude Code 插件清单
-├── dashboard/         — React 19 前端（26 个页面）
+├── dashboard/         — React 19 前端（27 个页面）
 ├── scripts/           — 预检 + 红线不变量机检（含 README 数字机检）
 ├── docs/              — 设计文档 + 生态集成配方
 ├── tests/             — 单测、集成与端到端检查

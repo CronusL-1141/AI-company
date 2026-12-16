@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { Link } from 'react-router-dom';
 import { RefreshCw } from 'lucide-react';
 import { useQueryClient } from '@tanstack/react-query';
 import { Button } from '@/components/ui/button';
@@ -70,7 +71,12 @@ export function UsagePage() {
       <header className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h1 className="text-2xl font-semibold">{t.usage.title}</h1>
-          <p className="text-sm text-muted-foreground">{t.usage.subtitle}</p>
+          <p className="text-sm text-muted-foreground">
+            {t.usage.subtitle}
+          </p>
+          <p className="text-sm text-muted-foreground">
+            {t.usage.trendsIn} <Link to="/usage/overview" className="text-primary underline underline-offset-2">{t.usageOverview.title}</Link>
+          </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <div className="flex items-center gap-1" role="group" aria-label={t.usage.windowLabel}>

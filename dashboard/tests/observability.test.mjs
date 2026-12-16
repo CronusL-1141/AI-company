@@ -404,7 +404,7 @@ test('every sidebar page has its own header title', () => {
     '/agent-live': nav.agentLive, '/reports': nav.reports, '/briefings': nav.briefings,
     '/workflows/wf1': nav.workflows, '/failures': nav.failures, '/prompts': nav.prompts,
     '/ecosystem/batches/b1': nav.ecosystem, '/assets': nav.workflowAssets, '/usage': nav.usage,
-    '/usage/accounts': nav.accountUsage,
+    '/usage/accounts': nav.accountUsage, '/usage/overview': nav.usageOverview,
     '/settings': nav.settings,
   };
   for (const [path, title] of Object.entries(expected)) assert.equal(pageTitle(path, nav), title, path);

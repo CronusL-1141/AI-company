@@ -130,6 +130,15 @@ export function formatDateTimeSystemLocale(
   return d.toLocaleString();
 }
 
+/**
+ * 服务端已经划好的本地日期（`YYYY-MM-DD`）。它是日历上的一天，不是一个时刻：按 UTC
+ * 零点装进 Date，取星期与月份、格式化时也用 UTC，读者在哪个时区都是同一天。
+ */
+export function calendarDate(day: string): Date {
+  const [year, month, date] = day.split('-').map(Number);
+  return new Date(Date.UTC(year, month - 1, date));
+}
+
 /** 毫秒时长 → "12s" / "3m 5s" / "2h 7m"。负数或 NaN 返回 fallback。 */
 export function formatDurationMs(ms: number, fallback = '—'): string {
   if (!Number.isFinite(ms) || ms < 0) return fallback;

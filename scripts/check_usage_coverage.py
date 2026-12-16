@@ -9,7 +9,7 @@
 以及它的前置条件——**任何一个 token 数值，脱离口径标签就没有意义**（§0.2）。本库同时
 存在两个正交口径，实测差 5~25 倍；把它们并列或相加，就是刚在时间戳上栽过的同类事故。
 
-四条守卫：
+五条守卫：
 
 1. **口径必标**：注册表里每个 token 量纲字段都要有口径，且口径 ∈ ``aiteam.types``
    认可的封闭集合（TokenMetric 两个成员 + 不参与归因的上下文水位）。
@@ -21,6 +21,8 @@
    —— 归因数字的分母没有例外。
 4. **row 面 no-data ≠ zero**：一行一条事实的记录面，未采集必须能与"真的是 0"区分
    （列可为 None）；做不到的必须具名申报缺口，机检每次都把它打印出来。
+5. **series 面必带状态与计量起点**：按时间聚合的数没有"派工分母"，于是携带它的每一步
+   必须带 ``state``，响应必须带 ``coverage``；四层同 row 面一样必须可空。
 
 第 3、4 两条今天分别处在"上膛未击发"与"两处已申报缺口"的状态，这是如实的：
 阶段 0 只做口径正名，聚合面由阶段 2 落地，前端徽标由阶段 5 落地。
@@ -86,6 +88,8 @@ from usage_surface import (  # noqa: E402  — 必须在 sys.path 就位之后
     FRONTEND_COVERAGE_GAP,
     FRONTEND_SURFACES,
     PY_SURFACES,
+    SERIES_ANSWER_FIELD,
+    SERIES_STEP_FIELD,
 )
 
 TYPES_PY = ROOT / "src" / "aiteam" / "types.py"
@@ -146,6 +150,35 @@ def _is_optional(annotation: object) -> bool:
     return type(None) in typing.get_args(annotation)
 
 
+def _carriers(types_module: object, model: type) -> list[type]:
+    """``types_module`` 里有字段直接装着 ``model`` 的模型。"""
+
+    def holds(annotation: object) -> bool:
+        return annotation is model or any(holds(arg) for arg in typing.get_args(annotation))
+
+    members = (getattr(types_module, name) for name in dir(types_module))
+    return [m for m in members if isinstance(getattr(m, "model_fields", None), dict)
+            and any(holds(info.annotation) for info in m.model_fields.values())]
+
+
+def _check_series(types_module: object, model: type) -> list[str]:
+    """守卫 5：序列的每一步说得出自己全不全，整份响应说得出从哪天起有数。"""
+    steps = _carriers(types_module, model)
+    if not steps:
+        return [f"{model.__name__}: 序列数值没有任何模型携带 —— 注册表腐烂，或状态与覆盖信息无处可查"]
+    problems = []
+    for step in steps:
+        if SERIES_STEP_FIELD not in step.model_fields:
+            problems.append(f"{step.__name__} 携带序列数值却没有 {SERIES_STEP_FIELD} —— "
+                            f"没测到的一步会被读成 0")
+        answers = _carriers(types_module, step)
+        if not answers:
+            problems.append(f"{step.__name__} 没有任何响应携带 —— 无处核对 {SERIES_ANSWER_FIELD}")
+        problems += [f"{answer.__name__} 返回序列却没有 {SERIES_ANSWER_FIELD} —— 读的人不知道从哪天起有数"
+                     for answer in answers if SERIES_ANSWER_FIELD not in answer.model_fields]
+    return problems
+
+
 def check_python() -> tuple[list[str], list[str]]:
     import aiteam.types as t
 
@@ -158,8 +191,8 @@ def check_python() -> tuple[list[str], list[str]]:
         if model is None:
             problems.append(f"注册表声明的模型 aiteam.types.{surface.model} 不存在")
             continue
-        if surface.kind not in ("row", "aggregate"):
-            problems.append(f"{surface.model}: kind='{surface.kind}' 非法，只能是 row / aggregate")
+        if surface.kind not in ("row", "aggregate", "series"):
+            problems.append(f"{surface.model}: kind='{surface.kind}' 非法，只能是 row / aggregate / series")
             continue
         source = _model_source(surface.model)
         fields = model.model_fields
@@ -203,7 +236,10 @@ def check_python() -> tuple[list[str], list[str]]:
                 )
             continue
 
-        # 守卫 4：row 面 no-data ≠ zero
+        if surface.kind == "series":
+            problems += _check_series(t, model)
+
+        # 守卫 4：row 与 series 面 no-data ≠ zero
         for name in sorted(token_fields):
             info = fields.get(name)
             if info is None:
