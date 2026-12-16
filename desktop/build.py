@@ -106,6 +106,19 @@ def _wheel(directory: Path) -> Path:
     return directory / build_wheel(str(directory))
 
 
+# Windows refuses paths of 260 characters unless the machine opted in. This is where the
+# program files go, below an account name of the longest length Windows allows.
+_WINDOWS_ROOT = "C:/Users/" + "x" * 20 + "/AppData/Local/Programs/AI Team OS/desktop/"
+WINDOWS_PATH_BUDGET = 259 - len(_WINDOWS_ROOT)
+
+
+def check_path_lengths(payload: Path) -> None:
+    """Refuse a payload with a file Windows could not write where the installer puts it."""
+    longest = max((path.relative_to(payload).as_posix() for path in payload.rglob("*")), key=len)
+    if len(longest) > WINDOWS_PATH_BUDGET:
+        raise BuildError(f"Path too long for Windows ({len(longest)} > {WINDOWS_PATH_BUDGET}): {longest}")
+
+
 def build(*, target: str, build_id: str, assets: Path, dashboard: Path, output: Path,
           rustc: str = "rustc") -> Path:
     """No network during assembly. Publish the payload only after validating its contents."""
@@ -137,6 +150,8 @@ def build(*, target: str, build_id: str, assets: Path, dashboard: Path, output: 
         verify_resources(version)
         (stage / "CURRENT").write_text(build_id + "\n", encoding="utf-8")
         layout.check_version(layout.selected_version(stage))
+        if target.endswith("-windows-msvc"):
+            check_path_lengths(stage)
         stage.rename(output)
     return output
 

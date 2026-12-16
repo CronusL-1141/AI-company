@@ -41,6 +41,9 @@ def _macos_sandbox(folder, payload, port, update=None):
     quote = json.dumps
     roots = (folder, payload, update) if update else (folder, payload)
     allowed = " ".join(f"(subpath {quote(str(root))})" for root in roots)
+    # The launcher resolves its own path, which looks up every directory above it. A CI
+    # runner unpacks the build inside the account's home.
+    above = " ".join(f"(literal {quote(str(path))})" for path in sorted({p for root in roots for p in root.parents}))
     # The real account is unreadable apart from the checkout and the supplied build.
     # Only the fixture, the interpreter and process inspection helpers can execute.
     profile = (
@@ -51,6 +54,7 @@ def _macos_sandbox(folder, payload, port, update=None):
         f'(deny network-bind (local ip "*:{paths.DEFAULT_API_PORT}")) '
         f'(deny file-read* (subpath {quote(str(account))})) '
         f'(allow file-read* {allowed} (subpath {quote(str(project))})) '
+        f'(allow file-read-metadata {above}) '
         f'(allow file-write* (subpath {quote(str(folder))}) (literal "/dev/null")) '
         f'(allow process-exec {allowed} (literal {quote(str(python))}) (literal {quote(str(python_process))}) '
         '(literal "/bin/sh") (literal "/bin/bash") (literal "/bin/ps") (literal "/usr/sbin/lsof"))'

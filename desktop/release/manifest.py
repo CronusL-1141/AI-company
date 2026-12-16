@@ -36,7 +36,10 @@ class Build:
         names(self.version)
 
     def build_id(self, target: str) -> str:
-        return f"v{self.version}-{self.revision[:16]}-{self.signing}-{target}"
+        """Short, because it names a directory above the deepest files of the payload
+        (WINDOWS_PATH_BUDGET in desktop/build.py). The last part stands for signing and target."""
+        variant = hashlib.sha256(f"{self.signing}/{target}".encode()).hexdigest()[:4]
+        return f"v{self.version}-{self.revision[:8]}-{variant}"
 
 
 def dashboard_digest(directory: Path) -> str:

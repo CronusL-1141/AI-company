@@ -107,7 +107,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y build-essential pkg-config libwebkit2gtk-4.1-dev libxdo-dev libssl-dev \
-            libayatana-appindicator3-dev librsvg2-dev libarchive-tools rpm x11-utils wayland-utils
+            libayatana-appindicator3-dev librsvg2-dev libarchive-tools rpm x11-utils
       - name: Set up pinned build tools and a headless browser
         run: |
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target "$TARGET"
