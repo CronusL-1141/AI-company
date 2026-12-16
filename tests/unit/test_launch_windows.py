@@ -17,6 +17,8 @@ from aiteam import paths
 from aiteam.api.session_launch import windows
 from aiteam.types import SessionLaunch
 
+ZSH = Path("/bin/zsh")
+
 
 def executable(path: Path, body: str) -> Path:
     path.write_text(f"#!{sys.executable}\n{body}", encoding="utf-8")
@@ -190,7 +192,12 @@ def trace_rows(trace: Path):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("place", ["manual", "terminal", "orca-bash", "orca-zsh"])
+@pytest.mark.parametrize("place", [
+    "manual", "terminal", "orca-bash",
+    pytest.param("orca-zsh", marks=pytest.mark.skipif(
+        not ZSH.is_file(), reason="Orca's interactive zsh login shell requires zsh",
+    )),
+])
 @pytest.mark.parametrize("case", ["connected", "backend_failed", "tui_failed"])
 async def test_explicit_codex_window_owns_one_private_backend(
     tmp_path, monkeypatch, place, case,
@@ -306,16 +313,28 @@ aiteam_test_rc=$?
 exit "$aiteam_test_rc"
 """
         assert len(trace_rows(calls)) == 3
-    elif place == "terminal":
-        assert result.status == "opened"
-        command = shlex.quote(opened.read_text())
+        argv = ["/bin/bash", "--noprofile", "--norc", "-c", command]
+        if place == "orca-zsh":
+            zsh = [str(ZSH), "-fi", "-c", command]
+            if os.uname().sysname == "Darwin":
+                argv = ["/usr/bin/script", "-q", "/dev/null", *zsh]
+            else:
+                argv = ["/usr/bin/script", "-q", "-e", "-c", shlex.join(zsh), "/dev/null"]
     else:
-        assert result.status == "manual"
-        command = result.detail["command"]
-    shell = ["/bin/bash", "--noprofile", "--norc"]
-    if place == "orca-zsh":
-        shell = ["/usr/bin/script", "-q", "/dev/null", "/bin/zsh", "-fi"]
-    completed = subprocess.run([*shell, "-c", command], cwd=row.cwd, env=environment,
+        script = folder / "terminal.command"
+        if place == "terminal":
+            assert result.status == "opened"
+            assert opened.read_text() == str(script)
+            argv = [str(script)]
+        else:
+            assert result.status == "manual"
+            argv = shlex.split(result.detail["command"])
+            assert argv == ["sh", str(script)]
+        if os.uname().sysname != "Darwin":
+            # These calls emulate macOS, where /bin/sh uses Bash job control.
+            assert script.read_bytes().startswith(b"#!/bin/sh\n")
+            argv = ["/bin/bash", "--posix", str(script)]
+    completed = subprocess.run(argv, cwd=row.cwd, env=environment,
                                stdin=subprocess.DEVNULL, timeout=15)
     assert completed.returncode == (125 if case == "tui_failed" else 0)
 
@@ -333,8 +352,8 @@ exit "$aiteam_test_rc"
 @pytest.mark.asyncio
 @pytest.mark.parametrize("host,shell", [
     ("codex", "/bin/bash"),
-    pytest.param("claude_code", "/bin/zsh", marks=pytest.mark.skipif(
-        not Path("/bin/zsh").is_file(), reason="zsh is not installed",
+    pytest.param("claude_code", str(ZSH), marks=pytest.mark.skipif(
+        not ZSH.is_file(), reason="zsh is not installed",
     )),
 ])
 async def test_orca_opens_in_longest_registered_project_via_the_shell_function(

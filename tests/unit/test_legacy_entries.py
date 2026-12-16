@@ -158,8 +158,7 @@ def test_enabled_plugin_uses_the_interpreters_real_package_version(tmp_path, old
     assert legacy_entries.find_startup_entries() == ()
 
 
-def test_independent_python_resolves_a_package_without_using_the_callers_editable_install(tmp_path, old_checkout):
-    prefix = tmp_path / "other Python"
+def _independent_python(prefix: Path) -> tuple[Path, Path]:
     if os.name == "nt":
         python = prefix / "python.exe"
         site_packages = prefix / "Lib" / "site-packages"
@@ -170,6 +169,11 @@ def test_independent_python_resolves_a_package_without_using_the_callers_editabl
     python.parent.mkdir(parents=True)
     shutil.copy2(sys.executable, python)
     site_packages.parent.mkdir(parents=True)
+    return python, site_packages
+
+
+def test_independent_python_resolves_a_package_without_using_the_callers_editable_install(tmp_path, old_checkout):
+    python, site_packages = _independent_python(tmp_path / "other Python")
     (old_checkout / "src").rename(site_packages)
     config = tmp_path / ".claude.json"
     _write_mcp(config, _stdio(command=str(python), env={"PYTHONNOUSERSITE": "1"}))
@@ -182,15 +186,12 @@ def test_independent_python_resolves_a_package_without_using_the_callers_editabl
     assert "-m pip install --upgrade" in entry.update_command
 
 
-def test_source_installer_registration_selects_its_editable_package(tmp_path, old_checkout, monkeypatch):
-    from aiteam.runtime import import_roots
-
-    site_packages = tmp_path / "site-packages"
+def test_source_installer_registration_selects_its_editable_package(tmp_path, old_checkout):
+    python, site_packages = _independent_python(tmp_path / "source Python")
     site_packages.mkdir()
     (site_packages / "_editable_impl_ai_team_os.pth").write_text(str(old_checkout / "src"), encoding="utf-8")
-    monkeypatch.setattr(import_roots.site, "getsitepackages", lambda: [str(site_packages)])
     config = tmp_path / ".claude.json"
-    _write_mcp(config, _stdio(env={"PYTHONNOUSERSITE": "1"}))
+    _write_mcp(config, _stdio(command=str(python), env={"PYTHONNOUSERSITE": "1"}))
 
     entry, = find_legacy_entries()
     assert entry.kind == "source"

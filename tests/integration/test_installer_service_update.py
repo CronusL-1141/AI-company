@@ -7,6 +7,7 @@ import json
 import os
 import shutil
 import signal
+import site
 import subprocess
 import sys
 import time
@@ -83,9 +84,14 @@ def _installer_env(machine: Machine, checkout: Path, *, editable: bool = False) 
     return env
 
 
+def _installer_python(*, editable: bool) -> Path:
+    # A source installation uses the base Python even when pytest runs in a venv.
+    return Path(sys._base_executable if editable else sys.executable)
+
+
 def _run(machine: Machine, checkout: Path, *args: str, editable: bool = False, cwd: Path | None = None) -> str:
     env = _installer_env(machine, checkout, editable=editable)
-    result = subprocess.run([sys.executable, *args], cwd=cwd or checkout, env=env,
+    result = subprocess.run([_installer_python(editable=editable), *args], cwd=cwd or checkout, env=env,
                             capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL)
     output = result.stdout + result.stderr
     assert result.returncode == 0, output
@@ -144,7 +150,8 @@ def tagged_service(machine: Machine) -> tuple[Path, int]:
 
 
 def _assert_editable_import(machine: Machine, checkout: Path, version: str) -> None:
-    probe = "import json, aiteam; print(json.dumps([aiteam.__file__, aiteam.__version__]))"
+    probe = ("import json, sys, aiteam; assert sys.prefix == sys.base_prefix; "
+             "print(json.dumps([aiteam.__file__, aiteam.__version__]))")
     output = _run(machine, checkout, "-c", probe, editable=True, cwd=machine.root)
     assert json.loads(output) == [str(checkout / "src" / "aiteam" / "__init__.py"), version], output
 
@@ -158,6 +165,11 @@ def editable_tagged_service(machine: Machine) -> tuple[Path, Path, psutil.Proces
     user_site.mkdir(parents=True)
     editable_path = user_site / "_editable_impl_ai_team_os.pth"
     editable_path.write_text(f"{checkout / 'src'}\n", encoding="utf-8")
+    if sys.prefix != sys.base_prefix:
+        # Load the runner's installed dependencies after the isolated Hatch marker.
+        # A path entry does not execute the runner's own .pth files.
+        dependencies = "\n".join(site.getsitepackages([sys.prefix]))
+        (user_site / "zz_test_dependencies.pth").write_text(f"{dependencies}\n", encoding="utf-8")
     _assert_editable_import(machine, checkout, LEGACY_VERSION)
 
     machine.register(machine.port)
@@ -189,7 +201,9 @@ def running_checkout(machine: Machine) -> tuple[Path, dict]:
     return checkout, before
 
 
-def _assert_upgraded_listener(machine: Machine, checkout: Path, old_pid: int, diagnostic: str) -> dict:
+def _assert_upgraded_listener(
+    machine: Machine, checkout: Path, old_pid: int, diagnostic: str, *, editable: bool = False,
+) -> dict:
     status, after = http(machine.port, "/api/health")
     assert status == 200 and after["version"] == UPGRADED_VERSION, (status, after, diagnostic)
     assert after["pid"] != old_pid
@@ -197,14 +211,14 @@ def _assert_upgraded_listener(machine: Machine, checkout: Path, old_pid: int, di
     assert after["manager"] == "on_demand"
     assert after["provider"]["kind"] == "source"
     assert after["provider"]["code_root"] == str(checkout / "src")
-    assert Path(after["provider"]["python"]).samefile(sys.executable)
+    assert Path(after["provider"]["python"]).samefile(_installer_python(editable=editable))
     assert after["db_path"] == str(machine.database)
     assert machine.port_file() == str(machine.port)
     return after
 
 
-def _assert_replacement(machine: Machine, checkout: Path, old_pid: int, output: str) -> None:
-    after = _assert_upgraded_listener(machine, checkout, old_pid, output)
+def _assert_replacement(machine: Machine, checkout: Path, old_pid: int, output: str, *, editable: bool = False) -> None:
+    after = _assert_upgraded_listener(machine, checkout, old_pid, output, editable=editable)
     verified = (LEGACY_VERSION, UPGRADED_VERSION, machine.url, str(after["pid"]), "已核实", "数据库", "启动来源")
     assert any(all(part in line for part in verified) for line in output.splitlines()), output
 
@@ -244,7 +258,7 @@ def _set_tagged_member_waiting(machine: Machine, member: str) -> None:
 async def _read_task_in_reopened_editable_mcp(machine: Machine, checkout: Path, task_id: str) -> dict | None:
     config = json.loads((machine.home / ".claude.json").read_text(encoding="utf-8"))
     entry = config["mcpServers"]["ai-team-os"]
-    assert Path(entry["command"]).samefile(sys.executable)
+    assert Path(entry["command"]).samefile(_installer_python(editable=True))
     assert entry["args"] == ["-m", "aiteam.mcp.server"]
     server = StdioServerParameters(command=entry["command"], args=entry["args"], cwd=machine.root,
                                   env=_installer_env(machine, checkout, editable=True))
@@ -289,7 +303,7 @@ def test_offline_update_replaces_tagged_api_started_through_user_site_editable(
     _assert_editable_import(machine, checkout, UPGRADED_VERSION)
     output = _run(machine, checkout, *INSTALLER_ARGS, editable=True)
 
-    _assert_replacement(machine, checkout, old.pid, output)
+    _assert_replacement(machine, checkout, old.pid, output, editable=True)
     after = editable_path.stat()
     assert os.path.samestat(before, after) and before.st_ctime_ns == after.st_ctime_ns
 
@@ -352,7 +366,7 @@ def test_busy_editable_update_resumes_after_user_site_refresh_and_mcp_reopen(
     _assert_editable_import(machine, checkout, UPGRADED_VERSION)
     found = asyncio.run(_read_task_in_reopened_editable_mcp(machine, checkout, task_id))
 
-    restarted = _assert_upgraded_listener(machine, checkout, old.pid, repr(found))
+    restarted = _assert_upgraded_listener(machine, checkout, old.pid, repr(found), editable=True)
     assert psutil.Process(restarted["pid"]).create_time() > started
     assert found and (found["data"]["id"], found["data"]["title"]) == (task_id, title), found
     entry = json.loads(machine.service_record.read_bytes())[machine.database.name]

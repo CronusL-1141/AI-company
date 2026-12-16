@@ -44,8 +44,8 @@ def test_editable_evidence_must_predate_process_and_already_match_the_checkout(t
         (path / "aiteam").mkdir(parents=True)
         (path / "aiteam" / "__init__.py").touch()
     marker = root / "_editable_impl_ai_team_os.pth"
-    monkeypatch.setattr(import_roots.site, "getsitepackages", lambda: [str(root)])
-    monkeypatch.setenv("PYTHONNOUSERSITE", "1")
+    # The provenance check should see the same marker regardless of pytest's Python layout.
+    monkeypatch.setattr(import_roots, "_site_roots", lambda python, env: iter((root,)))
     marker.write_text(str(old))
     before = import_roots.before_pip(old)
     assert before and import_roots.before_pip(other) is None
