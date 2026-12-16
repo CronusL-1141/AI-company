@@ -1765,7 +1765,7 @@ class StorageRepository:
         # 取证：agent.updated 共 112,349 行 = events 全表 237,126 行的 47.4%，其中
         # changes 恰好只有 last_active_at 的占 94,029 行——单这一类就是全表的
         # 39.7%（近 7 天 45,717 / 118,867 = 38.5%）。
-        # 消费面已逐个查过，**零检测消费者**：StateReaper / wake_actionable /
+        # 消费面已逐个查过，**零检测消费者**：StateReaper / 当时的唤醒判据 /
         # watchdog 一个都不读 events 表；state_snapshot 全仓只写不读；
         # 这条路径走的是 repository.create_event（只落库），不经 EventBus，所以也
         # 从没参与过 WS 实时刷新——UI 的刷新一直由 cc.tool_use / cc.tool_complete
@@ -3240,13 +3240,13 @@ class StorageRepository:
     ) -> int:
         """统计项目内 since 之后创建的有效 task memo 数。
 
-        现役调用方是唤醒判据（wake_actionable._memo_count：自上次唤醒以来有无新进展）。
-        曾用于 memo 写入路径的整理软提示，该提示 2026-09-08 已移除，理由见
-        api/routes/task_memo.py 顶部注释——别照旧用途把它接回写入路径。
+        现在没有生产调用方，记忆整理的测试在用。它曾服务两处，都已移除：memo 写入路径
+        的整理软提示（2026-09-08，理由见 api/routes/task_memo.py 顶部注释——别照旧用途
+        把它接回写入路径），以及 watcher 的唤醒判据（v1.19.0 随 watcher 删除，点名唤醒
+        取代了它，见 docs/wake-layer-relocation-design.md §9.1）。
 
-        exclude_authors 用于把"唤醒者自己写的 memo"排除在信号之外：这个计数的语义是
-        子 agent 报进展，而写字的人不该被自己写的字叫醒。判据侧怎么定"自己"见
-        wake_actionable._SELF_AUTHOR_ALIASES。
+        exclude_authors 把这些作者写的 memo 排除在计数之外（唤醒判据曾用它排除唤醒者
+        自己写的 memo）。
 
         since 为 None 时统计全部有效条目。
         """
@@ -5768,15 +5768,6 @@ class StorageRepository:
             return await channel_inbox.acknowledge(
                 session, reader, channel, project_id, last_read_at, session_id=session_id,
             )
-
-    async def count_new_inbox_mentions_since(
-        self, reader: str, project_id: str, since: datetime | None, *, session_id: str = "",
-    ) -> int:
-        """Count distinct inbox arrivals after the watcher's time boundary, even when already read."""
-        if since is None:
-            return 0
-        async with get_session(self._db_url) as session:
-            return await channel_inbox.count_arrivals(session, reader, project_id, since, session_id=session_id)
 
     # ── Reports ────────────────────────────────────────────────
 

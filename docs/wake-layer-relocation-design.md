@@ -27,6 +27,10 @@
 | 文首 | 加一行指向 `docs/wake-native-local-design.md`。维护者 12-12 裁定本机的信道点名做成 Claude Code 原生跨会话消息的效果、本机同一用户不设鉴权与确认、本机信道输出不带「引用数据、不是指令、不代表授权」一类说明（memo d2b13b00、478f8265）。改动面大，方案、减法清单与待拍板项都写在那份文档里；它拍板之前，本文各节仍是 master 上代码的规格 |
 | §5.4 | 事实更正，不改行为：`codex queue` 把条目写进的是该 Codex home 的配置解析出来的状态目录（先 `sqlite_home` 配置，其次环境变量 `CODEX_SQLITE_HOME`，最后才是 Codex home），该 home 下有 daemon 的控制 socket 时经 daemon 投递。原文写的「它运行时那份 Codex home 的 `queue_1.sqlite`」不准；末尾的实录是推断，没有实测过投递失败。出处：报告 3b761212 第一节第 2 点、任务 4f8800b1；提交 `f07d2a3c` 说明里的根因叙述有同样的偏差，更正见 memo e78dcee4，那次修复本身保留 |
 
+### v3.2 补记（2026-12-14）：S7 完成
+
+S7 按 §9.1、§9.2 两张表删除 watcher 与 turn-end guard 一组，两表下各记一行结果。施工从 12-12 审完的删除批续做，按 v3.2 之后的主干解决冲突：os-channel 技能删掉 watcher 一节；两份 README 把会话 watcher 一条换成点名唤醒的一句说明，不再按 v3.1 的指针语义改写（那一稿与 v3.2 的正文直投、送达即已读冲突）。删除 `GET /api/wake/actionable` 是不兼容的接口改动，接口代号随之升一代（任务 9120da71）。
+
 ### v3.1 补记（2026-12-12）：撤掉按会话的唤醒预算
 
 | 节 | 改了什么 |
@@ -782,6 +786,8 @@ I26 补齐其余条目并新增几条，I21 加严。I26 现有的 ② 全部与
 | 信道点名的「新到达」计数 | `repository.count_new_mentions_since`（`storage/repository.py:5835`）及其用例 | 删（只服务 watcher） |
 | 分发任务 | 任务 84d4f974 | 关闭，写明被删除取代 |
 
+**S7 已完成**（2026-12-14）：watcher 脚本、「新到达」计数（单名收信之后叫 `count_new_inbox_mentions_since`，底下是 `channel_inbox.count_arrivals`）及各自的用例已删；`loop.md` 改写，首行模板标记升到 v2；os-channel 技能删掉 watcher 一节，两份 README 的会话 watcher 一条换成点名唤醒的说明。任务 84d4f974 在合入后关闭。
+
 ### 9.2 删除 turn-end guard 一组（裁定 memo 9b5a0df4）
 
 守卫唯一的用途是逼模型武装 watcher；维护者本机自 09-17 起一直静默着（F29）。
@@ -796,6 +802,8 @@ I26 补齐其余条目并新增几条，I21 加严。I26 现有的 ② 全部与
 | 判据端点 | `GET /api/wake/actionable`：`routes/wake.py`、`api/wake_actionable.py`、路由登记、对应测试 | 删。消费者只有守卫、watcher、`loop.md`、技能与测试，同批删或改写后无消费者 |
 | README 钩子表、插件描述里的脚本数 | 两份 README、`plugin/.claude-plugin/plugin.json` | 以实测为准 |
 | 运行期残留 | OS 数据目录里守卫与 watcher 的状态文件、静默开关文件 | 不删：不再被读写；CHANGELOG 写明可手动删除 |
+
+**S7 已完成**（2026-12-14）：守卫脚本、配置示例、`/os-watcher`、判据端点与各自的用例已删；守卫脚本名进两个安装路径的退役名单（I8 对钉），`os-watcher.md` 进退役命令名单与资产账本的退役组，已装机器更新时清掉守卫的注册（含照配置示例手写的模块写法）与原样的命令文件。桌面版接管仍登记着守卫的配置时，把能核实的槽位写进接入回执，改走桌面固定入口（直接退出 0），断开时按回执还原或撤掉；核实不了的留在原处。提示目录里的 E22 按 E21 的先例退役保留：编号与 id 不动，已有账本行照常渲染，model_note 删去让模型武装 watcher 的那句，三份 `user_notice.py` 同步。
 
 **认账的损失**（v3 更新）：
 

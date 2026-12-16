@@ -97,6 +97,7 @@ RETIRED_HOOK_SCRIPTS = (
     "autopilot_auto_stop.py",
     "cc_task_bridge.py",
     "meeting_ecosystem_writeback.py",
+    "turn_end_guard.py",
 )
 
 

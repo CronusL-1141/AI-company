@@ -9,8 +9,8 @@
 
 停的是什么、没停什么：
 - 停：``update_agent(last_active_at=…)`` 之后顺手再写的那一行事件。
-- 没停：``agents.last_active_at`` 这一列照写。StateReaper 的超时判据、
-  wake_actionable 的"刚收工"判据读的都是这一列，不是事件流。
+- 没停：``agents.last_active_at`` 这一列照写。StateReaper 的超时判据读的是这一列，
+  不是事件流。
 """
 
 from __future__ import annotations
@@ -111,14 +111,3 @@ class TestDetectionIsUnaffected:
 
         assert reaped is True
         assert (await repo.get_agent(agent.id)).status.value == "offline"
-
-    @pytest.mark.asyncio
-    async def test_wake_actionable_still_sees_the_heartbeat(self, repo, agent):
-        """`/api/wake/actionable` 的"刚从 busy 收工"判据也读这一列。"""
-        from aiteam.api import wake_actionable
-
-        beat = utc_now()
-        await repo.update_agent(agent.id, status="waiting", last_active_at=beat)
-        row = await repo.get_agent(agent.id)
-
-        assert wake_actionable._after(row.last_active_at, beat - timedelta(minutes=1))

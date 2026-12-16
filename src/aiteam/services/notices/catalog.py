@@ -135,16 +135,14 @@ _BLOCK_NOTE = (
     "The block reason arrives with the tool result; the [OS BLOCK] note delivered with it gives the full "
     "cause and the next step.",
 )
-# The Stop block (E22) hands the model this note as additionalContext every
-# time it holds the turn; Claude Code shows it to the user as "Stop hook
-# feedback", so it is written for both readers: third person, plain words,
-# with the model's next step kept.
+# The retired Stop block (E22) handed the model this note as additionalContext
+# every time it held the turn; Claude Code showed it to the user as "Stop hook
+# feedback", so it is written for both readers: third person, plain words. Its
+# instruction to arm the watcher went with the watcher (wake design §9.2).
 _TURN_END_NOTE = (
-    "后台还有 {n} 项在运行，{assistant} 继续等待：{assistant} 需以后台任务方式运行 bash scripts/os-watch.sh "
-    "<session_id> <team_id> 武装 watcher 后再停，或回复用户后收工；用户说「停」即结束。",
-    '{n} background {n?task is|tasks are} still running, so {assistant} keeps waiting: {assistant} should arm '
-    "a watcher with bash scripts/os-watch.sh <session_id> <team_id> as a background task before stopping, or "
-    'reply to the user and stop. The user can say "stop" to end.',
+    "后台还有 {n} 项在运行，{assistant} 继续等待；用户说「停」即结束。",
+    '{n} background {n?task is|tasks are} still running, so {assistant} keeps waiting. '
+    'The user can say "stop" to end.',
 )
 
 # The workflow backup's tools are an on-demand group (AITEAM_TOOLSETS): a session may not have them.
@@ -870,6 +868,10 @@ _DESIGN_ENTRIES: tuple[CatalogEntry | str, ...] = (
             ),
         },
     ),
+    # E22, retired in v1.19.0 with the Stop guard (wake design §9.2): a mention now wakes
+    # an idle session itself, so nothing emits this any more. The entry stays so ledger
+    # rows already recorded, and local records written by hooks from before the removal,
+    # still render and import. Do not reuse the id.
     CatalogEntry(
         id="blocked_turn_end",
         kind=NoticeKind.BLOCKED, severity=NoticeSeverity.BLOCK,

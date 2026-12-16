@@ -254,11 +254,11 @@ class TestStatus:
         """逐字节比对 —— 只差一个换行也是漂移，不做"看起来差不多"的宽容。"""
         codex_home, repo = make_tree(
             tmp_path,
-            installed={"turn_end_guard.py": "same\n"},
-            source={"turn_end_guard.py": "same"},
+            installed={"context_tracker.py": "same\n"},
+            source={"context_tracker.py": "same"},
         )
         code, out = run(capsys, codex_home, repo)
-        assert check.STATUS_DRIFT in row_of(out, "turn_end_guard.py")
+        assert check.STATUS_DRIFT in row_of(out, "context_tracker.py")
         assert code == 1
 
     def test_installed_only(self, tmp_path, capsys):
@@ -544,12 +544,12 @@ class TestRegistration:
         body = "x\n"
         codex_home, repo = make_tree(
             tmp_path,
-            installed={"send_event.py": body, "turn_end_guard.py": body},
-            source={"send_event.py": body, "turn_end_guard.py": body},
+            installed={"send_event.py": body, "context_tracker.py": body},
+            source={"send_event.py": body, "context_tracker.py": body},
             manifest=manifest_for(installed_dir_of(tmp_path), {"send_event.py": ["PreToolUse"]}),
         )
         code, out = run(capsys, codex_home, repo)
-        assert check.REG_NONE in row_of(out, "turn_end_guard.py")
+        assert check.REG_NONE in row_of(out, "context_tracker.py")
         assert "已注册: PreToolUse" in row_of(out, "send_event.py")
         assert "装了没人调 1" in out
         assert code == 0
@@ -942,8 +942,8 @@ class TestSummaryAndExitCode:
         body = "same\n"
         codex_home, repo = make_tree(
             tmp_path,
-            installed={"send_event.py": body, "turn_end_guard.py": body},
-            source={"send_event.py": body, "turn_end_guard.py": body},
+            installed={"send_event.py": body, "context_tracker.py": body},
+            source={"send_event.py": body, "context_tracker.py": body},
             manifest={"hooks": {}},
         )
         code, out = run(capsys, codex_home, repo)

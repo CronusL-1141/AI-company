@@ -82,19 +82,17 @@ async def _begin_read_snapshot(session: AsyncSession) -> None:
         await session.execute(text("BEGIN"))
 
 
-def _addressed_reader_names(names: tuple[str, ...], *, unread_only: bool):
-    """Select individual inbox names addressed by a message's original mentions."""
+def _unread_addressed_names(names: tuple[str, ...]):
+    """Select the inbox names a message's original mentions address and whose cursor has not passed it."""
     msg = ChannelMessageModel
     safe_json = case((func.json_valid(msg.mentions), msg.mentions), else_="[]")
     mentions = func.json_each(safe_json).table_valued("value", "type", joins_implicitly=True)
     mention = mentions.c.value
     reader = case((func.substr(mention, 1, 1) == "@", func.substr(mention, 2)), else_=mention)
-    targets = select(reader).select_from(mentions).where(
+    return select(reader).select_from(mentions).where(
         func.json_type(safe_json) == "array", mentions.c.type == "text", reader.in_(names),
+        ~channel_cursor_covers_mention(msg.project_id, msg.channel, reader, msg.created_at),
     )
-    if unread_only:
-        targets = targets.where(~channel_cursor_covers_mention(msg.project_id, msg.channel, reader, msg.created_at))
-    return targets
 
 
 async def count_unread(
@@ -112,22 +110,10 @@ async def count_unread_for_names(
 ) -> tuple[list[dict[str, Any]], bool]:
     """Summarize the newest unique unread messages addressed to these names."""
     msg = ChannelMessageModel
-    unread = _addressed_reader_names(names, unread_only=True).correlate(msg).exists()
+    unread = _unread_addressed_names(names).correlate(msg).exists()
     query = select(msg).where(msg.project_id == project_id, unread).order_by(msg.created_at.desc()).limit(limit + 1)
     rows = (await session.scalars(query)).all()
     return _summarize_unread(rows[:limit]), len(rows) > limit
-
-
-async def count_arrivals(
-    session: AsyncSession, reader: str, project_id: str, since: datetime, *, session_id: str,
-) -> int:
-    """Count recently arrived messages once, independent of their read watermarks."""
-    await _begin_read_snapshot(session)
-    scope = await _resolve_reader(session, project_id, reader, session_id)
-    msg = ChannelMessageModel
-    addressed = _addressed_reader_names(scope.inbox_names, unread_only=False).correlate(msg).exists()
-    query = select(func.count()).select_from(msg).where(msg.project_id == project_id, msg.created_at > since, addressed)
-    return (await session.scalar(query)) or 0
 
 
 async def acknowledge(
@@ -142,7 +128,7 @@ async def acknowledge(
         return cursor, advanced, scope.inbox_names
 
     msg = ChannelMessageModel
-    names = _addressed_reader_names(scope.inbox_names, unread_only=True).select_from(msg).where(
+    names = _unread_addressed_names(scope.inbox_names).select_from(msg).where(
         msg.project_id == project_id, msg.channel == channel, msg.created_at <= last_read_at,
     ).distinct()
     advanced = False

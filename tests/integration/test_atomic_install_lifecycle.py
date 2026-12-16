@@ -9,6 +9,7 @@ probe that records which module files each process loaded from the chain.
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import shutil
@@ -26,6 +27,17 @@ pytestmark = pytest.mark.skipif(os.name == "nt", reason="POSIX shell commands an
 CHAIN = Path("hooks") / "ai-team-os"
 STUB = (ROOT / "plugin" / "hooks" / "entry_stub.py").read_bytes()
 BASE = "7ddd9ae20a4cbd184d00a0ea6030a376eda7ca68"  # master before the versioned layout
+
+
+def _retired_hook_scripts() -> frozenset[str]:
+    """install.py's RETIRED_HOOK_SCRIPTS: hook scripts an update unregisters on purpose."""
+    spec = importlib.util.spec_from_file_location("_lifecycle_installer", ROOT / "install.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return frozenset(module.RETIRED_HOOK_SCRIPTS)
+
+
+RETIRED = _retired_hook_scripts()
 
 
 @pytest.fixture()
@@ -117,7 +129,10 @@ def test_l2_l3_upgrading_a_flat_chain_keeps_it_as_the_rollback_target(box: Box, 
                      str(box.checkout), str(config)]))
     else:
         _ok(box.install_into(config))
-    assert set(commands) <= set(_commands(box, config))  # every registered command kept, byte for byte
+    retired = {(event, command) for event, command in commands if Path(Box.script_of(command)).name in RETIRED}
+    after = set(_commands(box, config))
+    assert set(commands) - retired <= after  # every registered command kept, byte for byte
+    assert not retired & after  # but a retired script's registrations are gone
     owner = json.loads((chain / ".chain-owner.json").read_text(encoding="utf-8"))
     legacy = owner["previous"]
     assert "-legacy-" in legacy

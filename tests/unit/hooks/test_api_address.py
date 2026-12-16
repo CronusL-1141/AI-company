@@ -348,8 +348,6 @@ WRAPPER_HOOKS = [
     ("inject_subagent_context.py", [], "SubagentStart"),
     ("permission_denied_recovery.py", [], "PermissionDenied"),
     ("session_bootstrap.py", [], "SessionStart"),
-    ("turn_end_guard.py", [], "Stop"),
-    ("turn_end_guard.py", ["user-prompt"], "UserPromptSubmit"),
     ("workflow_reminder.py", ["PreToolUse"], "PreToolUse"),
 ]
 

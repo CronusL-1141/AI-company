@@ -24,6 +24,11 @@ from aiteam.types import ContractWindow
 
 from .conftest import api_client, write_json
 
+# Installed generations relative to the one this service speaks, so the cases
+# hold whichever generation the checkout is at.
+SERVED = contract.CONTRACT_WINDOW.current
+NEWER = SERVED + 1
+
 
 @pytest.fixture(autouse=True)
 def contract_detector_only(isolated_home, monkeypatch):
@@ -94,8 +99,8 @@ async def _e15_rows(client, status: str = "active") -> list[dict]:
 
 async def test_compatible_installations_with_different_versions_stay_quiet(isolated_home, tmp_path):
     # Given both installed hook generations are accepted by the running service.
-    _plugin(isolated_home / ".claude", tmp_path / "plugin", "1.2.0", 2)
-    _codex(isolated_home / ".codex", "9.0.0", 2)
+    _plugin(isolated_home / ".claude", tmp_path / "plugin", "1.2.0", SERVED)
+    _codex(isolated_home / ".codex", "9.0.0", SERVED)
     db = f"sqlite+aiosqlite:///{tmp_path / 'contract.db'}"
     # When each host checks notices at session start.
     async with api_client(db) as (client, _):
@@ -111,21 +116,21 @@ async def test_compatible_installations_with_different_versions_stay_quiet(isola
 
 async def test_incompatible_codex_is_the_only_host_told_and_active_update_clears_it(isolated_home, tmp_path):
     # Given the selected Codex hook requires a newer service despite its older package version.
-    _plugin(isolated_home / ".claude", tmp_path / "plugin", "9.0.0", 2)
+    _plugin(isolated_home / ".claude", tmp_path / "plugin", "9.0.0", SERVED)
     home = isolated_home / ".codex"
-    installed = _codex(home, "1.2.0", 3)
+    installed = _codex(home, "1.2.0", NEWER)
     stale_version = (installed / hook_versions.CURRENT).read_text().strip()
     db = f"sqlite+aiosqlite:///{tmp_path / 'contract.db'}"
     async with api_client(db) as (client, _):
         cc = await _start(client, "cc", "c1")
         assert cc["user_text"] == ""
         # The real protocol rejects a normal request declaring generation 3.
-        refused = await client.post("/api/notices/pending", json={}, headers={contract.CONTRACT_HEADER: "3"})
+        refused = await client.post("/api/notices/pending", json={}, headers={contract.CONTRACT_HEADER: str(NEWER)})
         assert refused.status_code == 426 and refused.json()["reason"] == "service_too_old"
         # An undeclared request still checks the installed clients and carries the queued notice.
         codex = await _start(client, "codex", "x1")
         assert codex["user_text"] == (
-            '[AI Team OS] This session needs OS service interface 3. The local service has 2. '
+            f'[AI Team OS] This session needs OS service interface {NEWER}. The local service has {SERVED}. '
             'Tell Codex "update OS service"'
         )
         assert "aiteam service status" in codex["model_text"]
@@ -135,7 +140,7 @@ async def test_incompatible_codex_is_the_only_host_told_and_active_update_clears
         assert row["host"] == "codex" and row["status"] == "active"
         assert (await _start(client, "cc", "c2"))["delivery_ids"] == []
         assert (await _start(client, "codex", "x2"))["delivery_ids"] == []  # in-flight or delivered for this key
-        _codex(home, "1.2.0", 2)
+        _codex(home, "1.2.0", SERVED)
         assert (installed / hook_versions.VERSIONS / stale_version / "hook_core.py").is_file()
         assert (await _start(client, "codex", "x3"))["user_text"] == ""
     async with api_client(db) as (client, _):
@@ -146,26 +151,26 @@ async def test_incompatible_codex_is_the_only_host_told_and_active_update_clears
 async def test_codex_installs_share_the_service_but_not_its_upgrade_notices(isolated_home, tmp_path):
     # Given the service sees home A, but B is the first Codex installation to ask.
     first, second = isolated_home / ".codex", isolated_home / "second-codex"
-    _codex(first, "1.2.0", 3)
-    _codex(second, "1.3.0", 2)
+    _codex(first, "1.2.0", NEWER)
+    _codex(second, "1.3.0", SERVED)
     db = f"sqlite+aiosqlite:///{tmp_path / 'contract.db'}"
     async with api_client(db) as (client, _):
         # When the same thread switches installations, B cannot claim A's warning.
         assert not (await _start(client, "codex", "shared", second))["delivery_ids"]
         assert await _e15_rows(client) == []
         a = await _start(client, "codex", "shared", first)
-        assert len(a["delivery_ids"]) == 1 and "interface 3" in a["user_text"]
+        assert len(a["delivery_ids"]) == 1 and f"interface {NEWER}" in a["user_text"]
         [row_a] = await _e15_rows(client)
 
     # Then each affected installation has its own delivery, cooldown and clearing.
-    _codex(second, "1.3.0", 4)
+    _codex(second, "1.3.0", NEWER + 1)
     async with api_client(db) as (client, _):
         b = await _start(client, "codex", "shared", second, emitted=a["delivery_ids"])
-        assert len(b["delivery_ids"]) == 1 and "interface 4" in b["user_text"]
+        assert len(b["delivery_ids"]) == 1 and f"interface {NEWER + 1}" in b["user_text"]
         assert len(await _e15_rows(client)) == 2
         for home in first, second:
             assert not (await _start(client, "codex", "shared", home, emitted=b["delivery_ids"]))["delivery_ids"]
-        _codex(second, "1.3.0", 2)
+        _codex(second, "1.3.0", SERVED)
         assert not (await _start(client, "codex", "again", second))["user_text"]
     async with api_client(db) as (client, _):
         [active] = await _e15_rows(client)
@@ -211,7 +216,7 @@ async def test_an_old_codex_hook_does_not_retire_someone_elses_history(tmp_path)
 async def test_a_missing_or_unusable_codex_home_neither_claims_nor_clears(isolated_home, tmp_path):
     # Given an explicit check found a mismatch in the API's own installation.
     home = isolated_home / ".codex"
-    _codex(home, "1.2.0", 3)
+    _codex(home, "1.2.0", NEWER)
     db = f"sqlite+aiosqlite:///{tmp_path / 'contract.db'}"
     async with api_client(db) as (client, _):
         checked = await client.get("/api/notices", params={"host": "codex", "fresh": 1})
@@ -232,7 +237,7 @@ async def test_a_missing_or_unusable_codex_home_neither_claims_nor_clears(isolat
         await unknown({"codex_home_dir": "relative"})
         await unknown({"codex_home_dir": str(home / ".." / home.name)})
         await unknown({"codex_home_dir": str(home / "absent")})
-        _codex(home, "1.2.0", 2)
+        _codex(home, "1.2.0", SERVED)
         await unknown({})
     # Then the pending item survives until a request actually identifies the installation.
     async with api_client(db) as (client, _):
@@ -244,8 +249,8 @@ async def test_a_missing_or_unusable_codex_home_neither_claims_nor_clears(isolat
 
 async def test_cc_configuration_folders_have_independent_persisted_observations(isolated_home, tmp_path, monkeypatch):
     first, second = isolated_home / "first-cc", isolated_home / "second-cc"
-    _plugin(first, tmp_path / "first-plugin", "9.0.0", 3)
-    _plugin(second, tmp_path / "second-plugin", "1.0.0", 2)
+    _plugin(first, tmp_path / "first-plugin", "9.0.0", NEWER)
+    _plugin(second, tmp_path / "second-plugin", "1.0.0", SERVED)
     db = f"sqlite+aiosqlite:///{tmp_path / 'contract.db'}"
     async with api_client(db) as (client, _):
         assert len((await _start(client, "cc", "s1", first))["delivery_ids"]) == 1
@@ -254,19 +259,19 @@ async def test_cc_configuration_folders_have_independent_persisted_observations(
     async with api_client(db) as (client, _):
         assert (await _start(client, "cc", "s2", second))["user_text"] == ""
         [first_row] = await _e15_rows(client)
-        _plugin(second, tmp_path / "second-plugin", "1.0.0", 3)
+        _plugin(second, tmp_path / "second-plugin", "1.0.0", NEWER)
         assert len((await _start(client, "cc", "s3", second))["delivery_ids"]) == 1
     async with api_client(db) as (client, _):
         assert len(await _e15_rows(client)) == 2
-        _plugin(first, tmp_path / "first-plugin", "9.0.0", 2)
+        _plugin(first, tmp_path / "first-plugin", "9.0.0", SERVED)
         assert (await _start(client, "cc", "s4", first))["user_text"] == ""
         [active] = await _e15_rows(client)
         assert active["key"] != first_row["key"]
 
 
 async def test_each_host_gets_its_own_warning_for_the_same_contract_mismatch(isolated_home, tmp_path):
-    _plugin(isolated_home / ".claude", tmp_path / "plugin", "9.0.0", 3)
-    _codex(isolated_home / ".codex", "1.0.0", 3)
+    _plugin(isolated_home / ".claude", tmp_path / "plugin", "9.0.0", NEWER)
+    _codex(isolated_home / ".codex", "1.0.0", NEWER)
     db = f"sqlite+aiosqlite:///{tmp_path / 'contract.db'}"
     async with api_client(db) as (client, _):
         cc = await _start(client, "cc", "c1")
@@ -281,7 +286,7 @@ async def test_each_host_gets_its_own_warning_for_the_same_contract_mismatch(iso
 @pytest.mark.parametrize("updated", [True, False], ids=["updated", "still-incompatible"])
 async def test_a_held_start_warning_is_rechecked_only_when_due_at_prompt(isolated_home, tmp_path, monkeypatch, updated):
     home = isolated_home / ".codex"
-    _codex(home, "1.2.0", 3)
+    _codex(home, "1.2.0", NEWER)
     seen_events = []
     detect = HostVersionsDetector.detect
 
@@ -300,12 +305,12 @@ async def test_a_held_start_warning_is_rechecked_only_when_due_at_prompt(isolate
         assert len(await _e15_rows(client)) == 1
         # A prompt after a resume in another home may acknowledge the first line, but not take the held one.
         other = isolated_home / "other"
-        _codex(other, "1.2.0", 2)
+        _codex(other, "1.2.0", SERVED)
         away = await _start(client, "codex", "x1", other, emitted=start["delivery_ids"], event="UserPromptSubmit")
         assert not away["delivery_ids"] and "update OS service" not in away["model_text"]
         assert len(await _e15_rows(client)) == 1
         if updated:
-            _codex(home, "1.2.0", 2)
+            _codex(home, "1.2.0", SERVED)
         prompt = await _start(client, "codex", "x1", event="UserPromptSubmit")
         assert ("update OS service" in prompt["user_text"]) is not updated
         assert len(await _e15_rows(client, "cleared" if updated else "active")) == 1
@@ -316,7 +321,7 @@ async def test_a_held_start_warning_is_rechecked_only_when_due_at_prompt(isolate
 @pytest.mark.parametrize("registration", ["active", "disabled", "unregistered"])
 async def test_codex_only_uses_hooks_enabled_in_its_home(isolated_home, tmp_path, registration):
     home = isolated_home / ".codex"
-    _codex(home, "1.2.0", 3)
+    _codex(home, "1.2.0", NEWER)
     config = home / "config.toml"
     if registration == "disabled":
         config.write_text(config.read_text() + "enabled = false\n")
@@ -330,19 +335,19 @@ async def test_codex_only_uses_hooks_enabled_in_its_home(isolated_home, tmp_path
 
 @pytest.mark.parametrize("target", ["current-service", "other-service", "changed-helper"])
 async def test_codex_mcp_uses_the_receipted_helper_at_this_services_address(isolated_home, tmp_path, target):
-    # The observer hook and runtime are compatible, but the helper that sends HTTP headers requires interface 3.
+    # The observer hook and runtime are compatible, but the helper that sends HTTP headers requires a newer interface.
     home = isolated_home / ".codex"
-    installed = _codex(home, "1.2.0", 2)
+    installed = _codex(home, "1.2.0", SERVED)
     checkout = tmp_path / "adapter-source"
     runtime = checkout / "scripts/codex_runtime.py"
     runtime.parent.mkdir(parents=True)
     runtime.touch()
     core = checkout / "src/aiteam/hooks/hook_core.py"
     core.parent.mkdir(parents=True)
-    core.write_bytes(_core(2))
+    core.write_bytes(_core(SERVED))
     helper = home / "bin/aiteam-http-headers.py"
     helper.parent.mkdir()
-    helper.write_bytes(b'_CONTRACT = "3"\n')
+    helper.write_bytes(f'_CONTRACT = "{NEWER}"\n'.encode())
     db = tmp_path / "contract.db"
     with socket.socket() as local, socket.socket() as other:
         for bound in (local, other):
@@ -360,11 +365,11 @@ async def test_codex_mcp_uses_the_receipted_helper_at_this_services_address(isol
         receipt.update(helper_sha256=hook_versions.sha256(helper.read_bytes()), hooks_only=False)
         write_json(installed / RECEIPT_NAME, receipt)
         if target == "changed-helper":
-            helper.write_bytes(b'_CONTRACT = "4"\n')
+            helper.write_bytes(f'_CONTRACT = "{NEWER + 1}"\n'.encode())
         async with api_client(f"sqlite+aiosqlite:///{db}") as (client, _):
-            pending = await _start(client, "codex", "x1", headers={contract.CONTRACT_HEADER: "2"})
+            pending = await _start(client, "codex", "x1", headers={contract.CONTRACT_HEADER: str(SERVED)})
             if target == "current-service":
-                assert "needs OS service interface 3" in pending["user_text"]
+                assert f"needs OS service interface {NEWER}" in pending["user_text"]
                 assert len(pending["delivery_ids"]) == 1
             else:
                 assert pending["user_text"] == "" and await _e15_rows(client) == []

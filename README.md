@@ -24,7 +24,7 @@ AI Team OS is a shared operating layer for **Claude Code and Codex**. Keep tasks
 [![MCP](https://img.shields.io/badge/MCP-Protocol-orange)](https://modelcontextprotocol.io)
 [![Stars](https://img.shields.io/github/stars/CronusL-1141/AI-company?style=flat)](https://github.com/CronusL-1141/AI-company)
 
-**127** MCP tools · **283** REST endpoints · **26** dashboard pages · **8** agent templates · **42** ecosystem research tools · **44** machine-checked invariants
+**127** MCP tools · **282** REST endpoints · **26** dashboard pages · **8** agent templates · **42** ecosystem research tools · **44** machine-checked invariants
 
 ---
 
@@ -290,7 +290,7 @@ Layer 1: Storage          — SQLite (WAL journaling) · PostgreSQL support on t
 
 Claude Code's plugin and Codex's adapter feed the same OS through separate installation and trust surfaces. The Codex adapter lives in `plugin/harness/codex/`; its observation entry and matching helper modules must be installed together. The following event map describes the Claude Code adapter only.
 
-### Hook System (12 scripts across 16 Lifecycle Events - Claude Code Adapter)
+### Hook System (11 scripts across 16 Lifecycle Events - Claude Code Adapter)
 
 ```
 SessionStart     → auto_install.py, session_bootstrap.py, send_event.py
@@ -309,11 +309,9 @@ TaskCreated      → send_event.py                 - Record a CC task creation (
 TeammateIdle     → send_event.py                 - CC's own teammate-idle signal, recorded alongside the OS liveness track (observation only, changes no status)
 UserPromptSubmit → context_tracker.py            - Track context usage
                  → channel_unread.py             - Unread channel badge
-                 → turn_end_guard.py             - Mark the user as present (user-prompt mode)
                  → agent_watermark.py user-prompt - Mark a delivered sub-agent report with its context size and reuse advice
 SessionEnd       → send_event.py                 - Record session end event
 Stop             → send_event.py                 - Record stop event
-                 → turn_end_guard.py             - Keep the turn going while work runs with no watcher armed
 PermissionDenied → permission_denied_recovery.py - Permission-denied self-recovery
 PreCompact       → pre_compact_save.py           - Note which context is being compacted (a triggered compaction can still be cancelled)
 PostCompact      → send_event.py                 - Confirm the compaction actually happened
@@ -559,7 +557,7 @@ The search box in the header finds tasks, memos, reports and workflow IDs locall
 ![Unified Search](docs/screenshots/unified-search-en.png)
 
 ### Pending - Notices
-One bilingual ledger holds what OS tells you at session start, on your next message or when a turn ends: waiting decisions, mentions addressed to the Claude or Codex Leader, and a Codex-only hook trust finding snoozed for a day. Blocks and branch switches that were shown on the spot stay below as a read-only record.
+One bilingual ledger holds what OS tells you at session start or on your next message: waiting decisions, mentions addressed to the Claude or Codex Leader, and a Codex-only hook trust finding snoozed for a day. Blocks and branch switches that were shown on the spot stay below as a read-only record.
 ![Pending Notices](docs/screenshots/pending-notices-en.png)
 
 ### Pending - Decisions
@@ -596,8 +594,8 @@ The tracked open-source repositories with stars, language and topic tags, each r
 
 These are different operations, not one universal background scheduler:
 
+- **Wake on mention**: an idle session on this machine that a peer mentions on a channel starts a turn to read it. It is on by default and can be turned off per host in Settings.
 - **Prompt-time notification**: an installed unread hook can show a message when the host starts the next prompted turn.
-- **Claude Code session watcher**: the existing CC-specific watcher can drive a live Claude session when enabled with the appropriate reader identity and permissions.
 
 Keep authorization and execution separate from notification. A pending task or new message does not grant permission to start unrelated work.
 
@@ -995,7 +993,7 @@ Claude Code can install the shipped templates as native agent definitions, inclu
 ```
 ai-team-os/
 ├── src/aiteam/
-│   ├── api/           - FastAPI REST endpoints (283 routes)
+│   ├── api/           - FastAPI REST endpoints (282 routes)
 │   ├── mcp/
 │   │   ├── server.py  — MCP server entry point
 │   │   └── tools/     - 20 tool modules (127 MCP tools)

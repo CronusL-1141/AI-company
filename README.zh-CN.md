@@ -24,7 +24,7 @@ AI Team OS 是 **Claude Code 与 Codex 共享的工作底座**。任务、项目
 [![MCP](https://img.shields.io/badge/MCP-Protocol-orange)](https://modelcontextprotocol.io)
 [![Stars](https://img.shields.io/github/stars/CronusL-1141/AI-company?style=flat)](https://github.com/CronusL-1141/AI-company)
 
-**127** 个 MCP 工具 · **283** 个 REST 端点 · **26** 个 Dashboard 页面 · **8** 个 Agent 模板 · **42** 个生态研究工具 · **44** 项红线机检不变量
+**127** 个 MCP 工具 · **282** 个 REST 端点 · **26** 个 Dashboard 页面 · **8** 个 Agent 模板 · **42** 个生态研究工具 · **44** 项红线机检不变量
 
 ---
 
@@ -290,7 +290,7 @@ Layer 1: Storage          — SQLite（WAL 日志）· PostgreSQL 支持在路�
 
 Claude Code 插件与 Codex 适配器通过独立的安装和授信面向同一个 OS 供数。Codex 适配器位于 `plugin/harness/codex/`，观测入口必须与匹配的 helper 模块一同安装。下方事件映射只描述 Claude Code 适配器。
 
-### Hook 系统（12 个脚本 / 16 个生命周期事件 - Claude Code 适配器）
+### Hook 系统（11 个脚本 / 16 个生命周期事件 - Claude Code 适配器）
 
 ```
 SessionStart     → auto_install.py, session_bootstrap.py, send_event.py
@@ -309,11 +309,9 @@ TaskCreated      → send_event.py                 - 记录 CC 任务创建（�
 TeammateIdle     → send_event.py                 - CC 自己的队友空闲信号，与 OS 存活判据并列记录（只观察，不改任何状态）
 UserPromptSubmit → context_tracker.py            - 上下文追踪
                  → channel_unread.py             - 信道未读徽章
-                 → turn_end_guard.py             - 标记用户在场（user-prompt 模式）
                  → agent_watermark.py user-prompt - 子 agent 交付报告时标上下文水位与复用建议
 SessionEnd       → send_event.py                 - 记录会话结束事件
 Stop             → send_event.py                 - 记录停止事件
-                 → turn_end_guard.py             - 有活在飞却没武装 watcher 时让本轮继续
 PermissionDenied → permission_denied_recovery.py - 权限拒绝自愈
 PreCompact       → pre_compact_save.py           - 记下正在压缩的是哪一代上下文（触发后仍可能取消）
 PostCompact      → send_event.py                 - 确认压缩真的发生了
@@ -561,7 +559,7 @@ npm run dev
 ![统一检索](docs/screenshots/unified-search.png)
 
 ### 待处理 — 提示
-OS 在会话开始、你下一条消息或一轮结束时告诉你的事，都记在同一本中英双语账上：等你决定的事项、发给 Claude 或 Codex Leader 的点名消息，以及一条只关乎 Codex 的 hook 授信提示（已暂缓一天）。当场显示过的拦截与分支切换留在下方，只读存档。
+OS 在会话开始或你下一条消息时告诉你的事，都记在同一本中英双语账上：等你决定的事项、发给 Claude 或 Codex Leader 的点名消息，以及一条只关乎 Codex 的 hook 授信提示（已暂缓一天）。当场显示过的拦截与分支切换留在下方，只读存档。
 ![待处理提示](docs/screenshots/pending-notices.png)
 
 ### 待处理 — 决策
@@ -598,8 +596,8 @@ agent 提给你的问题，每条附可选方案、建议、标签和紧急程�
 
 这些是不同的操作，不是一套通用后台调度器：
 
+- **点名唤醒**：对端在信道里点名本机会话时，空闲会话会自己起一轮去读。默认开启，可在设置页按宿主关闭。
 - **开口时提示**：已安装未读 Hook 可在宿主开始下一次用户触发的回合时显示消息。
-- **Claude Code 会话 watcher**：既有 CC 专属 watcher 在启用并具备相应读者身份与权限时，可驱动存活的 Claude 会话。
 
 通知、授权与执行分别判断。存在待办或收到新消息，不等于获准启动无关工作。
 
@@ -996,7 +994,7 @@ Claude Code 可将分发版安装为原生 Agent 定义，包括 Claude Code 配
 ```
 ai-team-os/
 ├── src/aiteam/
-│   ├── api/           — FastAPI REST 端点（283 条路由）
+│   ├── api/           — FastAPI REST 端点（282 条路由）
 │   ├── mcp/
 │   │   ├── server.py  — MCP 服务器入口
 │   │   └── tools/     — 20 个工具模块（共 127 个 MCP 工具）

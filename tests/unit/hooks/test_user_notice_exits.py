@@ -9,7 +9,8 @@ Covers design §5.8: session start (ledger lines, or locally E24 / E01 / E02 /
 E06), the resume/fork tick, the prompt exit (ledger lines, E01 fallback after an
 unreliable start, the legacy channel badge for a pre-ledger API), blocks
 E18-E21 as a deny whose reason is the user line (§14), E17 on a switched
-branch, E22 on a held turn end, and the permission-denied hook filing nothing.
+branch, and the permission-denied hook filing nothing. (E22 went with the Stop
+guard; wake design §9.2.)
 """
 
 from __future__ import annotations
@@ -441,86 +442,6 @@ def test_workflow_reminder_source_has_no_direct_user_output():
     assert "systemMessage" not in source and "permissionDecisionReason" not in source
     exits = [line for line in source.splitlines() if line.strip().startswith("sys.exit(2)")]
     assert len(exits) == 1, "every block goes through _block"
-
-
-# ---------------------------------------------------------------------------
-# Stop guard (E22)
-# ---------------------------------------------------------------------------
-
-
-def _stop(home: Path, env: dict, session: str = "s1"):
-    return run_hook("turn_end_guard.py", {"session_id": session, "cwd": str(home), "stop_hook_active": False}, env,
-                    cwd=home)
-
-
-def _new_turn(home: Path, env: dict, session: str = "s1") -> None:
-    assert run_hook("turn_end_guard.py", {"session_id": session, "cwd": str(home)}, env, "user-prompt",
-                    cwd=home).returncode == 0
-    state = data_dir(home) / "wake-state" / f"{session}.json"
-    document = json.loads(state.read_text())
-    document["manual_until"] = 0  # the user walked away: the guard applies again
-    state.write_text(json.dumps(document))
-
-
-E22_NOTE = ("后台还有 3 项在运行，Claude 继续等待：Claude 需以后台任务方式运行 bash scripts/os-watch.sh "
-            "<session_id> <team_id> 武装 watcher 后再停，或回复用户后收工；用户说「停」即结束。")
-
-
-def _held(doc: dict) -> str:
-    """A held turn end (design §14): the reason rides as additionalContext, never decision:block."""
-    assert "decision" not in doc and "reason" not in doc
-    specific = doc["hookSpecificOutput"]
-    assert specific["hookEventName"] == "Stop"
-    return specific["additionalContext"]
-
-
-def test_blocked_turn_end_shows_e22_once_per_turn(home):
-    with FakeApi() as api:
-        api.routes[("GET", "/api/wake/actionable")] = lambda _: (200, {"busy_agents": 2, "live_runs": 1})
-        env = hook_env(home, api.url)
-        _new_turn(home, env)
-        first = _stop(home, env)
-        assert first.returncode == 0, first.stderr
-        doc = output(first.stdout)
-        line = "[AI Team OS] \x1b[31m还有 3 项在后台运行，已拦下收工让 Claude 继续等；说「停」即可结束\x1b[39m"
-        assert doc["systemMessage"] == line
-        # Shown to the user as "Stop hook feedback": plain words, no hedge about the line.
-        assert _held(doc) == E22_NOTE
-        second = output(_stop(home, env).stdout)
-        assert "systemMessage" not in second and _held(second) == E22_NOTE, "the model hears it every time"
-        _new_turn(home, env)
-        third = output(_stop(home, env).stdout)
-        assert third["systemMessage"] == line, "a new user turn shows it again"
-        english = output(_stop(home, hook_env(home, api.url, language="en_US.UTF-8"), session="s-en").stdout)
-        assert _held(english).startswith("3 background tasks are still running, so Claude keeps waiting: ")
-        # Read by the user too: third person, no "you" aimed at the model.
-        assert " you" not in _held(english).lower() and "你" not in _held(doc)
-
-
-def test_held_turn_end_without_the_notice_module_still_holds(home, tmp_path):
-    hooks = tmp_path / "hooks-without-notice"
-    hooks.mkdir()
-    source = Path(__file__).resolve().parents[3] / "plugin" / "hooks" / "turn_end_guard.py"
-    (hooks / "turn_end_guard.py").write_bytes(source.read_bytes())
-    with FakeApi() as api:
-        api.routes[("GET", "/api/wake/actionable")] = lambda _: (200, {"busy_agents": 1, "live_runs": 0})
-        result = subprocess.run(
-            [sys.executable, str(hooks / "turn_end_guard.py")],
-            input=json.dumps({"session_id": "s1", "cwd": str(home), "stop_hook_active": False}),
-            text=True, capture_output=True, env=hook_env(home, api.url), cwd=str(home), timeout=30)
-    assert result.returncode == 0
-    assert "os-watch.sh" in _held(output(result.stdout))
-
-
-def test_the_next_stop_after_a_hold_is_let_through(home):
-    """stop_hook_active on the Stop that follows a hold: no output, no loop."""
-    with FakeApi() as api:
-        api.routes[("GET", "/api/wake/actionable")] = lambda _: (200, {"busy_agents": 1, "live_runs": 0})
-        env = hook_env(home, api.url)
-        payload = {"session_id": "s1", "cwd": str(home), "stop_hook_active": True}
-        result = run_hook("turn_end_guard.py", payload, env, cwd=home)
-        assert result.returncode == 0 and result.stdout == ""
-        assert "/api/wake/actionable" not in api.paths()
 
 
 # ---------------------------------------------------------------------------

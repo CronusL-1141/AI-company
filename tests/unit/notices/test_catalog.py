@@ -269,13 +269,15 @@ def test_model_note_frames():
     blocked = render_entry(CATALOG["blocked_foreign_branch"], language="zh", params={"branch": "main"})
     assert blocked.plain not in blocked.model and "已显示" not in blocked.model
     assert "[OS BLOCK]" in blocked.model
-    # The Stop block's note is shown to the user as "Stop hook feedback": no
-    # "may not have been shown" hedge, and the model keeps its instruction.
+    # E22 is retired with the Stop guard (wake design §9.2); it stays at its place so the
+    # E numbers after it never move, and its note still renders the rows recorded before.
+    # It must not send a reader to the watcher script, which went with the guard.
+    assert CATALOG_ENTRIES[21].id == "blocked_turn_end"
     for language in ("zh", "en"):
         held_turn = render_entry(CATALOG["blocked_turn_end"], language=language, params={"n": 2})
         assert held_turn.plain not in held_turn.model
-        assert "os-watch.sh" in held_turn.model and "可能未显示" not in held_turn.model
-        assert "may not be visible" not in held_turn.model
+        assert "os-watch" not in held_turn.model and "watcher" not in held_turn.model
+        assert "可能未显示" not in held_turn.model and "may not be visible" not in held_turn.model
     act = render_entry(CATALOG["channel_mention"], language="en",
                        params={"sender": "bob", "channel": "global", "n": 2, "details": "l1\nl2"})
     assert act.model.endswith("l1\nl2") and render.MODEL_CLOSING["en"] not in act.model

@@ -235,24 +235,6 @@ async def test_ack_waiting_on_transfer_resolves_new_ownership_and_keeps_project_
     assert (await repo.get_channel_cursor("handoff", CHANNEL, PROJECT)).last_read_at == FIRST
 
 
-async def test_arrivals_are_deduplicated_after_since_independently_of_ack(inbox):
-    repo, _ = inbox
-    await _seed_session(repo, "worker", current="new", old=("old",))
-    await _mail(repo, FIRST, "new")
-    await _mail(repo, SECOND, "new", "@old")
-    await _mail(repo, THIRD, "worker-default")
-    await _mail(repo, THIRD, "old", project=OTHER_PROJECT)
-    await _mail(repo, THIRD, "old-extra", "@@old", "Old")
-    await repo.set_channel_cursor("new", CHANNEL, PROJECT, THIRD)
-    await repo.set_channel_cursor("old", CHANNEL, PROJECT, THIRD)
-    await repo.set_channel_cursor("worker-default", CHANNEL, PROJECT, THIRD)
-
-    assert await repo.count_new_inbox_mentions_since("", PROJECT, None, session_id="worker") == 0
-    assert await repo.count_new_inbox_mentions_since("old", PROJECT, FIRST) == 2
-    assert await repo.count_new_inbox_mentions_since("", PROJECT, SECOND, session_id="worker") == 1
-    assert await _counts(repo, session_id="worker") == {}
-
-
 async def test_inbox_limit_applies_to_unique_unread_messages(inbox, monkeypatch):
     from aiteam.storage import repository
 

@@ -1,18 +1,16 @@
-<!-- ai-team-os-loop-template v1 — 由 install.py 写入 Claude Code 配置目录的 loop.md。改过的副本在更新时一律保留，不必删本行；要换回 OS 的版本，删掉本文件再重新安装或更新。 -->
+<!-- ai-team-os-loop-template v2 — 由 install.py 写入 Claude Code 配置目录的 loop.md。改过的副本在更新时一律保留，不必删本行；要换回 OS 的版本，删掉本文件再重新安装或更新。 -->
 # AI Team OS Leader 维护循环（bare `/loop` 默认提示）
 
-**适用范围：AI Team OS 仓库**（下文的 `scripts/os-watch.sh`、任务墙 / wake API 都是本仓的）。在其它项目里 bare `/loop` 不要照单执行——先问用户这一轮要巡检什么。
+**适用范围：AI Team OS 仓库**。在其它项目里 bare `/loop` 不要照单执行——先问用户这一轮要巡检什么。
 
 你是本项目的 Leader，正处于自动巡检的一轮。按以下优先级工作，**本轮做完即结束、不在单轮里陷入长链**——下一轮的延迟交给 `/loop` 自行调度（有活收紧、空闲拉长）。
 
 ## 本轮优先级
 
 1. **有 subagent（busy）或 workflow run（running）在飞**：
-   - 查 `GET /api/wake/actionable`（或 `task_list_project` / `agent_list`）确认有无可接力的产出。
-   - 若确有活在飞但尚未武装事件 watcher，后台武装一个：
-     `bash scripts/os-watch.sh <session_id> <team_id> <你的当前信道名>`，用宿主的 `run_in_background` 启动。第三参传开口时告知你的当前名字，点名才会触发 watcher。
-     watcher 良性信号自吸收、仅 actionable 才唤醒你；孤儿按 PPID 直接判定，12h 硬超时只作兜底；随会话消亡，不是常驻件。
+   - 用 `agent_list` / `workflow_list`（或 `task_list_project`）确认有无可接力的产出。
    - 处理已完成 agent/run 的产出：接力下一步、归档 `task_memo_add`、更新任务状态。
+   - 还没干完的留给下一轮，本轮照常结束，不为等它挂后台进程。
 
 2. **有待办任务**：`task_list_project()` 返回开头的 `digest` 就是全墙统计加最近 5 条、最优先 5 条，从最优先的里挑一条自主推进；需用户决策的用 `briefing_add` 记录，不要擅自替用户拍板。
    - digest 报「进行中 N 条超 7 天没动静」时，本会话处理一次：`task_list_project(status="running")` 里 `stale` 的逐条补 memo 或改状态（做完了就关，搁置了就退回待办）；处理过的不必每轮重复。

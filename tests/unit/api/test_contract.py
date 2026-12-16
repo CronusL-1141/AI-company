@@ -63,9 +63,10 @@ def test_refusal_decides_by_the_window(declared, needs, reason):
 
 
 def test_the_window_is_this_code_s_contract_and_serves_releases_before_it():
-    """Design 4.6: the first generation with the check speaks 2 and serves 1."""
+    """Design 4.6: the check began at generation 2 serving 1. Generation 3 removed
+    GET /api/wake/actionable (task 9120da71); its last users fail open, so 1 is still served."""
     assert CONTRACT_WINDOW == ContractWindow(current=API_CONTRACT, oldest_client=1)
-    assert API_CONTRACT == 2
+    assert API_CONTRACT == 3
 
 
 # ---------------------------------------------------------------- in the app

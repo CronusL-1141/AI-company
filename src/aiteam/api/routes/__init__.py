@@ -50,7 +50,6 @@ from aiteam.api.routes.teams import router as teams_router
 from aiteam.api.routes.templates import router as templates_router
 from aiteam.api.routes.tools import router as tools_router
 from aiteam.api.routes.usage import router as usage_router
-from aiteam.api.routes.wake import router as wake_router
 from aiteam.api.routes.watchdog import router as watchdog_router
 from aiteam.api.routes.workflows import router as workflows_router
 from aiteam.api.routes.ws import router as ws_router
@@ -97,7 +96,6 @@ ROUTERS: tuple[APIRouter, ...] = (
     channel_identities_router,
     channel_wake_router,
     channels_router,
-    wake_router,
     watchdog_router,
     ecosystem_router,
     workflows_router,

@@ -25,7 +25,7 @@ from aiteam.services.notices.detectors import NoDataError, codex_copies, host_ve
 from aiteam.storage.codex_usage_journal import CodexUsageJournalRepository
 from aiteam.storage.engine_pool import engine_pool
 from aiteam.storage.repository import StorageRepository
-from unit.notices.test_host_contract_api import _codex
+from unit.notices.test_host_contract_api import NEWER, SERVED, _codex
 from unit.services.test_codex_usage_journal import encode, ledger, source
 
 SPELLINGS = ["tilde", "padded", "blank"]
@@ -77,13 +77,13 @@ def test_install_kind_reads_the_receipt_in_the_resolved_home(home):
 
 
 async def test_explicit_notice_check_uses_the_registered_observer_in_the_resolved_home(home, tmp_path):
-    _codex(home, "9.8.7", 3)
+    _codex(home, "9.8.7", NEWER)
     repo = StorageRepository(f"sqlite+aiosqlite:///{tmp_path / 'notices.db'}")
     await repo.init_db()
     try:
         await notice_ledger.refresh(repo, host="codex", registry=[host_versions.HostVersionsDetector()])
         [finding], _ = await repo.list_notices(catalog_ids=[host_versions.CATALOG_ID])
-        assert finding.variant == "service" and finding.params == {"mine": "3", "other": "2"}
+        assert finding.variant == "service" and finding.params == {"mine": str(NEWER), "other": str(SERVED)}
     finally:
         await engine_pool.get_engine(repo.db_url).dispose()
 

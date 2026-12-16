@@ -108,11 +108,11 @@ _ROTATE_BYTES = 1024 * 1024
 _IMPORT_MAX_RECORDS = 200
 _IMPORT_MAX_BYTES = 256 * 1024
 _IMPORTED_KINDS = frozenset({"emitted", "local_notice", "consent", "notice_dismiss"})
-# Immediate lines (branch switched, a held turn end): one per key per session,
-# and at most this many per session; beyond it they are recorded but not shown.
-# A PreToolUse block reason is not one of them: the host shows a reason with
-# every block, so emit_block states it every time.
-_IMMEDIATE_IDS = frozenset({"branch_switched", "blocked_turn_end"})
+# Immediate lines (branch switched): one per key per session, and at most this
+# many per session; beyond it they are recorded but not shown. A PreToolUse block
+# reason is not one of them: the host shows a reason with every block, so
+# emit_block states it every time.
+_IMMEDIATE_IDS = frozenset({"branch_switched"})
 _IMMEDIATE_SESSION_CAP = 5
 # Install state older than this is a killed attempt, not one in progress.
 INSTALL_STALE_S = 300
@@ -631,6 +631,8 @@ LOCAL_CATALOG = {
             },
         },
     },
+    # Retired in v1.19.0 (E22) with the Stop guard: nothing emits it. Kept verbatim with
+    # the API catalog entry, which still renders rows recorded before.
     "blocked_turn_end": {
         "kind": "blocked",
         "frame": "raw",
@@ -646,16 +648,10 @@ LOCAL_CATALOG = {
                     ),
                 },
                 "model": {
-                    "zh": (
-                        "后台还有 {n} 项在运行，{assistant} 继续等待：{assistant} 需以后台任务方式运行 bash "
-                        "scripts/os-watch.sh <session_id> <team_id> 武装 watcher 后再停，或回复用户后收工；"
-                        "用户说「停」即结束。"
-                    ),
+                    "zh": "后台还有 {n} 项在运行，{assistant} 继续等待；用户说「停」即结束。",
                     "en": (
-                        "{n} background {n?task is|tasks are} still running, so {assistant} keeps waiting: "
-                        "{assistant} should arm a watcher with bash scripts/os-watch.sh <session_id> <team_id> as "
-                        "a background task before stopping, or reply to the user and stop. The user can say "
-                        "\"stop\" to end."
+                        "{n} background {n?task is|tasks are} still running, so {assistant} keeps waiting. "
+                        "The user can say \"stop\" to end."
                     ),
                 },
             },
@@ -1566,16 +1562,6 @@ def block_key(catalog_id: str, params: dict, session_id: str, variant: str = "")
     if catalog_id == "blocked_foreign_branch":
         return f"blocked_foreign_branch:{session_id}:{params.get('branch', '')}"
     return f"{catalog_id}:{session_id}:{variant}"
-
-
-def local_model_note(catalog_id: str, params: dict, *, host: str, cwd: str, variant: str = "") -> str:
-    """A local entry's model note in the session's language, without claiming or recording it."""
-    try:
-        return render_local(catalog_id, _local_params(catalog_id, params), host=host,
-                            language=resolve_language_local(host, cwd), variant=variant)[1]
-    except Exception as exc:
-        _diag(f"local note {catalog_id} not rendered: {exc}")
-        return ""
 
 
 def emit_block(catalog_id: str, params: dict, *, session_id: str, cwd: str,

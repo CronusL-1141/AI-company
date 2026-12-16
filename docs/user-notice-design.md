@@ -311,7 +311,7 @@ MCP 工具（加法，参数描述按 I9 要求写）：
 | SessionStart（一个会话的所有来源合计） | 2 条 |
 | UPS（一个会话合计，含兜底补发） | 3 条 |
 | 会话合计 | 5 条；汇总行不计入 |
-| 即时行（E17、E22） | 同 key 每会话 1 次；每会话最多 5 行，之后只登记不显示。E18 至 E20 的拦截理由每次都出，不计入也不受这 5 行约束（§14）；E21 已退役 |
+| 即时行（E17） | 同 key 每会话 1 次；每会话最多 5 行，之后只登记不显示。E18 至 E20 的拦截理由每次都出，不计入也不受这 5 行约束（§14）；E21 已退役；E22 随 Stop 守卫于 v1.19.0 退役，不再计入 |
 | 工具事件、SubagentStart/Stop、PreCompact、PostCompact、PermissionDenied、TaskCompleted、SessionEnd | 除即时行外 0 行 |
 
 排序：严重度降序；同严重度按 kind 排，action 先于 decision，再到 status，再到 done；最后按首次出现时间升序。被预算裁掉的条目保持活动，会在后续取数中按预算继续出，也随时能在 Dashboard 和 `notice_list` 里看到。
@@ -361,7 +361,7 @@ def record_local(host: str, kind: str, **fields) -> None: ...
 | cc UPS | `channel_unread.py leader-cc` | `fetch_pending(event="UserPromptSubmit", reader="leader-cc")`，然后 `emit`。项目解析不出来时仍然取数（全局事项与兜底不依赖项目），API 只是跳过信道部分。API 不可达时：若本会话还没在 UPS 出过 E01，就本地出一次（这是 resume 和 clear 的本地兜底，不读转录）。本会话有欠账启动时，这一轮改为补上那次启动；仍不可达且在启动宽限期内不出声（§15） |
 | cc PreToolUse 拦截 | `workflow_reminder._block`（S3、S4 的四种、S5 全部经它；S6 已于 2026-12-06 删除） | `emit_block(model_text=[OS BLOCK] 全文)`：stdout 为 JSON deny，理由是 E18 至 E20 的无色用户行，additionalContext 是 [OS BLOCK] 全文，不发 systemMessage；stderr 同样写 [OS BLOCK] 全文作兜底（只在 JSON 坏掉或 `user_notice` 加载失败时被宿主采用，那时会暴露命令路径）；exit 2。理由每次都出，本地记录每会话每键一次。不发任何 HTTP，守卫仍然先于 HTTP。本地记录由下一次取数导入，进入 Dashboard |
 | cc PreToolUse 分支被换 | `workflow_reminder.py` 的 S5 分支所有权警告处 | 本地即时出一行 E17，按会话去重；原来给模型的提醒保留 |
-| cc Stop 拦截 | `turn_end_guard.py` | exit 0，`{"systemMessage": 红色 E22 行, "hookSpecificOutput": {"hookEventName": "Stop", "additionalContext": E22 的 model_note}}`，不用 `decision:block`。E22 行每轮一次，additionalContext 每次都出（宿主显示为「Stop hook feedback」，用户可读）。`user_notice` 加载失败时只出 additionalContext，文字取 `decide()` 的 reason。`stop_hook_active` 分支不变 |
+| cc Stop 拦截（v1.19.0 随守卫删除，下为退役前的输出） | 守卫脚本（已删） | exit 0，`{"systemMessage": 红色 E22 行, "hookSpecificOutput": {"hookEventName": "Stop", "additionalContext": E22 的 model_note}}`，不用 `decision:block`。E22 行每轮一次，additionalContext 每次都出（宿主显示为「Stop hook feedback」，用户可读）。`user_notice` 加载失败时只出 additionalContext，文字取 `decide()` 的 reason。`stop_hook_active` 分支不变 |
 | cc SessionStart（resume、fork） | `session_bootstrap.py resume-tick`（matcher `resume\|fork` 的第二个注册） | 只出一段每次不同的 additionalContext（「[AI Team OS] 会话于 <UTC 毫秒时间> 恢复（UTC）」或「…从原会话分叉」，按 `resolve_language_local` 取中英），让本批有新键，主 hook 的 systemMessage 不被整批去重（§3 2.1.281 第 1 条）。不调 API，在重模块导入前退出（实测中位 30 毫秒）。插件副本只在主链自己也注册了 tick 时让位（`_tick_superseded`），不按脚本名让位 |
 | codex SessionStart | `session_bootstrap_codex.py` | 同 cc，`host="codex"`，API 不可达时只有 E24 与 E01。Codex 的 SessionStart 与首轮 UPS 在同一回合，靠原子认领去重；同回合的 UPS 已出 E01 时不再出 E24 |
 | codex UPS | `channel_unread_codex.py leader-codex` | 同 cc，保留现有审计与计数；欠账启动同 cc（§15），宽限期内的审计原因记为 `api_starting`。子线程（载荷带 `agent_id` 或 `agent_type`）的 UPS 带着根会话的 id，不取数、不出声，审计原因记为 `child_thread` |
@@ -662,14 +662,15 @@ def record_local(host: str, kind: str, **fields) -> None: ...
 - en：`[AI Team OS] Blocked a dispatch: no model tier was given. {assistant} must add it and dispatch again`（95 列）
 - 输出与 model_note：同 E18。
 
-### E22 `blocked_turn_end` 拦截收工（Stop 守卫）
+### E22 `blocked_turn_end` 拦截收工（Stop 守卫，v1.19.0 退役）
 
+- **已退役**（v1.19.0，裁定 memo 9b5a0df4，任务 0897e062；`docs/wake-layer-relocation-design.md` §9.2）：Stop 守卫唯一的用途是逼会话武装 watcher，点名唤醒取代 watcher 后两者同批删除，hook 不再发出这一条。目录条目（API 侧与 hook 侧 `LOCAL_CATALOG`）保留不删，已记下的账本行和旧 hook 写下的本地记录照常渲染与导入；编号与 id 不复用。model_note 删去了让模型武装 watcher 的那句（脚本已删），其余照旧。以下为退役前的规格，留作历史。
 - 类别 blocked，红；宿主 cc；immediate；同 key 只出一次。key 含本轮用户消息的时间戳（`turn_end_guard` 在 UPS 时写入状态），所以同一轮里连拦只出第一次，用户再开口后如又被拦会再出。
 - 前提已核实：systemMessage 在 Stop 拦截时可见（db627adc 第 4 节、b7dc9eae 写法 G）。输出改用 additionalContext，不再用 `decision:block`（§14）。
 - key：`blocked_turn_end:<session>:<本轮用户消息时间戳>`
 - zh：`[AI Team OS] 还有 {n} 项在后台运行，已拦下收工让 {assistant} 继续等；说「停」即可结束`（80 列）
 - en：`[AI Team OS] {n} tasks are still running in the background, so {assistant} keeps waiting. Say "stop" to end`（102 列）
-- model_note（§14）：每次拦下都作为 additionalContext 输出，宿主显示为「Stop hook feedback: …」，用户也读得到，所以用第三人称写，用户与模型读着都通顺，并保留模型的动作指引。zh：「后台还有 {n} 项在运行，{assistant} 继续等待：{assistant} 需以后台任务方式运行 bash scripts/os-watch.sh <session_id> <team_id> 武装 watcher 后再停，或回复用户后收工；用户说「停」即结束。」en：「{n} background {n?task is|tasks are} still running, so {assistant} keeps waiting: {assistant} should arm a watcher with bash scripts/os-watch.sh <session_id> <team_id> as a background task before stopping, or reply to the user and stop. The user can say "stop" to end.」
+- model_note（§14）：每次拦下都作为 additionalContext 输出，宿主显示为「Stop hook feedback: …」，用户也读得到，所以用第三人称写，用户与模型读着都通顺。退役前还有一句让模型以后台任务武装 watcher 后再停，或回复用户后收工；退役时删去。现文：zh「后台还有 {n} 项在运行，{assistant} 继续等待；用户说「停」即结束。」en「{n} background {n?task is|tasks are} still running, so {assistant} keeps waiting. The user can say "stop" to end.」
 
 ### E23 `more_pending` 汇总行
 
@@ -887,7 +888,7 @@ def record_local(host: str, kind: str, **fields) -> None: ...
 | A-3 | resume 丢失 | 用 r2 的方法反复 `--continue`，直到出现一次不显示；截屏确认随后第一条消息下方出现兜底行，送达记录里有 `refired_at`。找一次显示成功的 resume，确认没有补发（`confirmed_at` 有值） |
 | A-4 | `/clear` | clear 之后第一条消息下方出现兜底行 |
 | A-5 | 拦截（批次 D 改写） | 分别触发 S3、S4（unsaved）、S5、S6：普通视图里工具折叠行下方只有一行红色「Error: PreToolUse:<工具> hook error: [AI Team OS] …」，理由即 E18 至 E21 的用户行，没有 says 行，也不出现 python 或 hook 脚本的路径；模型收到同一行理由，另有 [OS BLOCK] 全文作为附加上下文；同一操作在同一会话里重复被拦，每次都出这一行理由，Dashboard 的拦截分组只登记一条 |
-| A-6 | Stop 守卫（批次 D 改写） | 构造有子 agent 在跑、watcher 未武装、用户离场超过 15 分钟且未关守卫的情形：回复下方出现红色 E22 行与默认色「Stop hook feedback: …」（第三人称，含 os-watch.sh 指引），状态栏没有「Stop hook error occurred」；模型继续工作，下一次 Stop 放行 |
+| A-6 | Stop 守卫（批次 D 改写；v1.19.0 随守卫删除，留作历史） | 构造有子 agent 在跑、watcher 未武装、用户离场超过 15 分钟且未关守卫的情形：回复下方出现红色 E22 行与默认色「Stop hook feedback: …」（第三人称，含武装 watcher 的指引），状态栏没有「Stop hook error occurred」；模型继续工作，下一次 Stop 放行 |
 | A-7 | 子 agent 里的拦截 | 记录主界面能否看到；不管能否看到，Dashboard 的拦截分组都要有这一条 |
 | A-8 | 语言 | Dashboard 分别手选 zh 和 en，看 E01 与 E09 的语言；设为跟随时按 CC 设置的 language 走 |
 | A-9 | 版本提醒 | 插件安装出 cc_plugin 变体（命令正确，且会话由主链副本输出）；24 小时内另开一个会话不再出 |

@@ -21,6 +21,7 @@ from aiteam.types import AdapterTarget
 ROOT = Path(__file__).resolve().parents[2]
 CHAIN = Path("hooks/ai-team-os")
 SERVER = "ai-team-os"
+GUARD = "turn_end_guard.py"  # Retired. Releases up to v1.18.2 register it on Stop and UserPromptSubmit.
 VENDOR = {"type": "command", "command": "echo vendor", "timeout": 42}
 
 
@@ -312,6 +313,126 @@ def test_source_previous_values_and_third_party_slots_survive_round_trip(profile
     assert (chain / "CURRENT").read_bytes() == original_pointer
     assert read(chain / ".chain-owner.json")["baseline"] == str(source)
     assert execute(profile, "status").provider == "source"
+
+
+def another_build(target, name, *, registers_guard=False):
+    """A further build of the same program, optionally from before the guard was retired."""
+    from aiteam.assets.os_manifest import installer
+
+    version = target.version_dir.with_name(name)
+    materials = version / "materials"
+    copy_materials(materials)
+    with (materials / "plugin/hooks/send_event.py").open("a", encoding="utf-8") as script:
+        script.write(f"\n# {name}\n")
+    if registers_guard:
+        (materials / "plugin/hooks" / GUARD).write_text("", encoding="utf-8")
+        with (materials / "install.py").open("a", encoding="utf-8") as script:
+            script.write(
+                f'\nHOOK_SURFACE.append(("Stop", "", [("{GUARD}", "", 5)]))\nHOOK_SCRIPTS += ("{GUARD}",)\n'
+                f'RETIRED_HOOK_SCRIPTS = tuple(name for name in RETIRED_HOOK_SCRIPTS if name != "{GUARD}")\n')
+    release = installer(materials).hook_release(materials)
+    write(version / "build.json", {"version": release.version, "hook_releases": {"cc": release.name}})
+    return target.model_copy(update={"version_dir": version})
+
+
+def registered_commands(target):
+    return [handler["command"] for groups in read(target.root / "settings.json").get("hooks", {}).values()
+            for group in groups for handler in group["hooks"]]
+
+
+def run_guard(target):
+    """What the desktop launcher does for a session that still has the retired entry registered."""
+    from aiteam.desktop.hooks import run_hook
+
+    release = read(target.version_dir / "build.json")["hook_releases"]["cc"]
+    return run_hook("cc", target.root / CHAIN / GUARD, [], release)
+
+
+def guarded_source_install(profile, tmp_path, monkeypatch):
+    """A source install with the guard's entry in its hook chain; returns how it registers a script."""
+    from aiteam.hooks import hook_versions
+
+    _source, chain, python = source_install(profile, tmp_path, monkeypatch)
+    (chain / GUARD).write_bytes(hook_versions.stub_bytes())
+    write(profile.global_config, {"mcpServers": {SERVER: {
+        "command": str(python), "args": ["-m", "aiteam.mcp.server"]}}})
+
+    def registered(script, arg=""):
+        return {"type": "command", "command": install.hook_command(script, arg, python=python), "timeout": 5}
+
+    return registered
+
+
+@pytest.mark.parametrize("ending", ["disconnect", "detach"])
+def test_retired_source_registrations_follow_the_connection(profile, tmp_path, monkeypatch, ending):
+    from aiteam.hooks import hook_versions
+
+    # Given a source install that still registers the guard.
+    registered = guarded_source_install(profile, tmp_path, monkeypatch)
+    original = {"theme": "dark", "hooks": {
+        "Stop": [{"hooks": [registered("send_event.py", "Stop"), registered(GUARD), VENDOR]}],
+        "UserPromptSubmit": [{"hooks": [registered(GUARD, "user-prompt")]}],
+    }}
+    write(profile.root / "settings.json", original)
+
+    # When the desktop app takes the profile over, then updates and repairs it.
+    transact(profile, "connect", "take-over")
+    newer = another_build(profile, "newer")
+    transact(newer, "connect", "update")
+    transact(newer, "repair", "repair")
+
+    # Then every OS command goes through the launcher, where the guard runs nothing.
+    launcher = str(layout.executable(profile.program_root, "aiteam-host"))
+    commands = registered_commands(newer)
+    assert {hook_versions.command_args(command)[0] for command in commands} == {launcher, "echo"}
+    assert sum(GUARD in command for command in commands) == 2 and run_guard(newer) == 0
+    assert execute(newer, "status").ok
+    transact(newer, ending, "leave")
+    if ending == "disconnect":
+        assert read(profile.root / "settings.json") == original
+        assert execute(newer, "status").provider == "source"
+    else:
+        assert registered_commands(newer) == [VENDOR["command"]]
+        assert execute(newer, "status").provider == "none"
+
+
+def test_update_accepts_a_script_the_new_build_retired(profile):
+    # Given a profile connected by a build that still ships and registers the guard.
+    older = another_build(profile, "older", registers_guard=True)
+    transact(older, "connect", "connect")
+    assert any(GUARD in command for command in registered_commands(older))
+    # When the program moves to a build that retired it.
+    transact(profile, "connect", "update")
+    # Then the profile is on the new build, the leftover entry runs nothing and withdrawing removes it.
+    result = execute(profile, "status")
+    assert result.ok and result.hook_version == read(profile.version_dir / "build.json")["hook_releases"]["cc"]
+    assert run_guard(profile) == 0
+    transact(profile, "disconnect", "leave")
+    assert not (profile.root / "settings.json").exists()
+
+
+@pytest.mark.parametrize("line", ["pasted", "reused"])
+def test_users_own_guard_line_stays_with_the_user(profile, tmp_path, monkeypatch, line):
+    # Given the installer's two registrations and a line of the user's own: the module form v1.18.2's
+    # settings example had users paste, or the installed command reused on an event no release used.
+    registered = guarded_source_install(profile, tmp_path, monkeypatch)
+    event, own = {
+        "pasted": ("Stop", {"type": "command", "command": "python3 -m aiteam.hooks.turn_end_guard", "timeout": 5}),
+        "reused": ("SubagentStop", registered(GUARD)),
+    }[line]
+    hooks = {"Stop": [{"hooks": [registered(GUARD)]}],
+             "UserPromptSubmit": [{"hooks": [registered(GUARD, "user-prompt")]}]}
+    hooks.setdefault(event, []).append({"hooks": [own]})
+    write(profile.root / "settings.json", {"hooks": hooks})
+    # When the profile is connected, updated, repaired and released without its source registrations.
+    newer = another_build(profile, "newer")
+    transact(profile, "connect", "take-over")
+    transact(newer, "connect", "update")
+    transact(newer, "repair", "repair")
+    transact(newer, "detach", "leave")
+    # Then only the user's line is left, as it was.
+    assert registered_commands(newer) == [own["command"]]
+    assert read(profile.root / "settings.json")["hooks"][event][-1] == {"hooks": [own]}
 
 
 def test_project_mcp_duplicate_is_left_in_its_project(profile, tmp_path, monkeypatch):

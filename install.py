@@ -256,17 +256,12 @@ HOOK_SURFACE: list[tuple[str, str, list[tuple[str, str, int]]]] = [
     ]),
     ("Stop", "", [
         ("send_event.py", "Stop", 5),
-        # 盲停守卫：有活在飞却没武装 watcher 时拦一道。脚本与测试早就在，
-        # 却一直零注册面——本该拦住"忘记武装"的守卫自己没上岗。
-        ("turn_end_guard.py", "", 5),
     ]),
     ("UserPromptSubmit", "", [
         ("context_tracker.py", "", 5),
         # 信道未读徽章。argv 显式带角色标识——身份不嗅探环境，也不用 session_id
         # （按会话记水位会让每开一个新会话就把历史消息重算成未读）。
         ("channel_unread.py", "leader-cc", 5),
-        # 用户在场标记：用户每次发言刷新 manual 窗口，Stop 守卫在窗口内不拦收工。
-        ("turn_end_guard.py", "user-prompt", 5),
         # 子 agent 交付（hand-back 消息、任务完成通知）那一轮标上水位与复用建议。
         ("agent_watermark.py", "user-prompt", 5),
     ]),
@@ -325,6 +320,9 @@ RETIRED_HOOK_SCRIPTS: tuple[str, ...] = (
     # retired 2026-09-23: its PostToolUse stdout never reached the model; the
     # ecosystem writeback hint now rides in the meeting_conclude result instead
     "meeting_ecosystem_writeback.py",
+    # retired in v1.19.0 with the watcher it made the session arm: a mention now
+    # wakes an idle session itself (docs/wake-layer-relocation-design.md §9.2)
+    "turn_end_guard.py",
 )
 
 # Slash commands retired from plugin/commands/. The installers no longer decide by this
@@ -333,6 +331,7 @@ RETIRED_HOOK_SCRIPTS: tuple[str, ...] = (
 # the OS shipped. The asset backup's manifest still reads it from here.
 RETIRED_COMMAND_FILES: tuple[str, ...] = (
     "os-init.md",   # retired 2026-09-14: it wrote aiteam.yaml, which nothing reads
+    "os-watcher.md",  # retired in v1.19.0: it muted the turn-end guard, retired with it
 )
 
 RUNTIME_HOOKS_DIRNAME = "ai-team-os"

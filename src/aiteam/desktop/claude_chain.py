@@ -15,6 +15,9 @@ from aiteam.paths import install_records
 from aiteam.services import managed_paths
 from aiteam.types import AdapterTarget
 
+# Where released source installers registered a script this release retired. A line anywhere else is the user's.
+_RETIRED_SOURCE_SLOTS = (("Stop", "turn_end_guard.py", ""), ("UserPromptSubmit", "turn_end_guard.py", "user-prompt"))
+
 
 def read_chain(root: Path, chain: Path) -> dict:
     document, exists = config.read_document(root, chain / versions.OWNER_FILE)
@@ -133,18 +136,18 @@ def source_python_for(mcp: dict | None, candidates: set[Path]) -> Path | None:
     return python
 
 
-def _surface(target: AdapterTarget, chain: Path, install) -> dict:
+def _command(target: AdapterTarget, chain: Path, script: str, arg: str) -> str:
     if target.source_python is not None:
         prefix = [str(target.source_python)]
     else:
         prefix = [str(layout.executable(target.program_root, "aiteam-host")), "hook", "cc"]
-    desired = {}
-    for event, matcher, hooks in install.HOOK_SURFACE:
-        for script, arg, timeout in hooks:
-            key = (event, script, arg)
-            command = versions.cc_command_line(prefix, chain / script, [arg] if arg else [])
-            desired[key] = (matcher, {"type": "command", "command": command, "timeout": timeout})
-    return desired
+    return versions.cc_command_line(prefix, chain / script, [arg] if arg else [])
+
+
+def _surface(target: AdapterTarget, chain: Path, install) -> dict:
+    return {(event, script, arg): (matcher, {"type": "command", "command": _command(target, chain, script, arg),
+                                             "timeout": timeout})
+            for event, matcher, hooks in install.HOOK_SURFACE for script, arg, timeout in hooks}
 
 
 def registration(target: AdapterTarget, chain: Path, document: dict, *, prior_source: bool,
@@ -167,12 +170,17 @@ def registration(target: AdapterTarget, chain: Path, document: dict, *, prior_so
                     or previous["after"] != config.fingerprint(handler)):
                 raise PackageError("hook_conflict", "Claude Code 的 AI Team OS Hook 已被修改。")
         elif prior_source and active is None:
-            for candidate in desired:
+            for candidate in (*desired, *_RETIRED_SOURCE_SLOTS):
                 if candidate[:2] == (event, script) and (python := _legacy_args(command, chain, script, candidate[2])):
                     key = candidate
                     break
-            if script in install.RETIRED_HOOK_SCRIPTS:
-                continue  # The original registration can still be withdrawn by its source installer.
+        if script in install.RETIRED_HOOK_SCRIPTS:
+            # This release runs nothing for it. A confirmed slot stays in the receipt so leaving can undo it;
+            # any other line stays with whoever wrote it, now and at later updates.
+            if command in prior or (key is not None and (chain / script).is_file()):
+                desired[key] = (group.get("matcher", ""), {"command": _command(target, chain, script, key[2])})
+            elif prior_source or active is not None:
+                continue
         if key not in desired or key in found:
             raise PackageError("hook_conflict", "Claude Code 存在无法核验或重复的 AI Team OS Hook。")
         found[key] = (group.get("matcher", ""), handler)
