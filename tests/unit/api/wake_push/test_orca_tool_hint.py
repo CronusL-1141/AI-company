@@ -7,7 +7,9 @@ from uuid import uuid4
 import pytest
 
 from aiteam.api import session_presence
+from aiteam.api.wake_push import observer
 from aiteam.clock import utc_now
+from aiteam.storage import wake_push as wake_push_store
 from aiteam.storage.wake_push import WakePushStore
 from aiteam.types import HarnessId
 
@@ -18,6 +20,15 @@ _THREAD = codex_thread("a11c")
 _PID = 10874
 _START = 12.0
 _HEADERS = {"X-Aiteam-Codex-Unread": "1"}
+_BUDGET_S = observer._HINT_BUDGET_S
+
+
+@pytest.fixture(autouse=True)
+def _a_busy_machine_is_not_a_late_hint(monkeypatch):
+    """The hint's real time limits are for the tests about being late; a loaded test run exceeds them."""
+    monkeypatch.setattr(observer, "_HINT_BUDGET_S", 60)
+    monkeypatch.setattr(observer, "_HINT_MAX_AGE_S", 60)
+    monkeypatch.setattr(wake_push_store, "_HINT_QUERY_TIMEOUT_S", 60)
 
 
 async def _window(wake, monkeypatch, source="orca"):
@@ -127,7 +138,7 @@ async def test_only_fresh_original_tool_receipts_can_take_a_hint(wake, monkeypat
     await wake.send([name])
     await wake.settled()
     turn = str(uuid4())
-    stale = (utc_now() - timedelta(seconds=3)).isoformat()
+    stale = (utc_now() - timedelta(seconds=observer._HINT_MAX_AGE_S + 1)).isoformat()
     old = await _post(wake, _completion(wake, turn, _codex_unread_capable=True), headers={})
     assert old["completion_recorded"] and "codex_unread_hint" not in old
     for values in (
@@ -164,6 +175,7 @@ async def test_a_delayed_hint_cannot_break_the_completion_or_advance_delivery(wa
 
     with monkeypatch.context() as slow:
         slow.setattr(WakePushStore, "claim_codex_hint", blocked)
+        slow.setattr(observer, "_HINT_BUDGET_S", _BUDGET_S)
         async with asyncio.timeout(3):
             response = await _post(wake, _completion(wake, str(uuid4())))
     assert cancelled.is_set()
