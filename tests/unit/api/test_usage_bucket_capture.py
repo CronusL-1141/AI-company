@@ -10,6 +10,7 @@ boundary. What they pin:
 * repeating a capture ten times, or after a restart (a new translator, whose cursor
   starts from nothing), changes no row, not even ``measured_at``;
 * a streamed reply whose last line comes in a later capture counts once;
+* the three capture entries settle Claude API equivalents under the measured usage keys;
 * rows stay when the transcript is gone;
 * a project change relabels every row of the source.
 """
@@ -42,20 +43,35 @@ from aiteam.types import TOKEN_LAYERS
 from aiteam.usage_tally import bucket_epoch
 
 T0 = datetime(2026, 11, 20, 18, 0, tzinfo=UTC)
+SONNET_CHANGE = datetime(2026, 10, 7, tzinfo=UTC)
+OPUS = "claude-opus-5-5"
+SONNET = "claude-sonnet-5-5"
 COLUMNS = ("source_id", "bucket_epoch", "model", "service_tier", *TOKEN_LAYERS, "requests",
            "harness", "project_id", "origin_node", "measured_at")
 
 
 def assistant(req: str, minute: float, *, out: int, inp: int = 3, cc: int = 50, cr: int = 900,
-              model: str = "claude-test-1") -> dict:
+              model: str = "claude-test-1", start: datetime = T0) -> dict:
     return {
         "type": "assistant", "requestId": req,
-        "timestamp": (T0 + timedelta(minutes=minute)).isoformat().replace("+00:00", "Z"),
+        "timestamp": (start + timedelta(minutes=minute)).isoformat().replace("+00:00", "Z"),
         "message": {"role": "assistant", "model": model, "usage": {
             "input_tokens": inp, "output_tokens": out, "cache_creation_input_tokens": cc,
             "cache_read_input_tokens": cr, "service_tier": "standard",
         }},
     }
+
+
+def claude_request(
+    req: str, minute: float, *, out: int, model: str = OPUS, speed: str = "standard",
+    start: datetime = T0,
+) -> dict:
+    row = assistant(req, minute, out=out, model=model, start=start)
+    row["message"]["usage"].update(
+        speed=speed,
+        cache_creation={"ephemeral_5m_input_tokens": 20, "ephemeral_1h_input_tokens": 30},
+    )
+    return row
 
 
 def append(path: Path, *rows: dict) -> Path:
@@ -75,6 +91,28 @@ def bucket_rows(database: Path, source_id: str) -> list[tuple]:
             f"SELECT {', '.join(COLUMNS)} FROM usage_time_buckets WHERE source_id = ? "
             "ORDER BY bucket_epoch, model, service_tier", (source_id,),
         ).fetchall()
+
+
+def amount_rows(database: Path, source_id: str) -> list[tuple]:
+    with sqlite3.connect(database) as conn:
+        return conn.execute(
+            "SELECT source_id, bucket_epoch, model, service_tier, "
+            "amount_pico_usd, priced_requests, assumed_tier_requests, origin_node "
+            "FROM pricing_usage_buckets WHERE source_id = ? "
+            "ORDER BY bucket_epoch, model, service_tier", (source_id,),
+        ).fetchall()
+
+
+def assert_amounts(database: Path, source_id: str, expected: dict[tuple, tuple]) -> None:
+    """Expected (requests, amount_pico_usd, priced_requests) under each measured key."""
+    usage = {row[1:4]: (row[8], row[11]) for row in bucket_rows(database, source_id)}
+    amounts = {row[1:4]: row[4:] for row in amount_rows(database, source_id)}
+    assert amounts.keys() == usage.keys() == expected.keys()
+    assert {
+        key: (requests, *amounts[key]) for key, (requests, _) in usage.items()
+    } == {
+        key: (*values, 0, usage[key][1]) for key, values in expected.items()
+    }
 
 
 def facts(rows: list[tuple]) -> dict[int, tuple]:
@@ -223,6 +261,49 @@ async def test_a_reply_finished_in_a_later_capture_counts_once(stack, tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_main_capture_prices_the_final_snapshot_at_the_request_date(stack, tmp_path):
+    # Given an assistant reply whose first snapshot is before the Sonnet cache-read price cut.
+    session_id = "sess-claude-priced"
+    row = await leader(stack.repo, session_id)
+    new_bucket = int(SONNET_CHANGE.timestamp())
+    old_bucket = new_bucket - 900
+    old_cell = (old_bucket, SONNET, "standard")
+    new_cell = (new_bucket, SONNET, "standard")
+    transcript = append(
+        tmp_path / f"{session_id}.jsonl", claude_request("stream", -0.1, out=3, model=SONNET, start=SONNET_CHANGE),
+    )
+
+    await stack.post(**capture(session_id, transcript))
+    assert_amounts(stack.database, row.id, {old_cell: (1, 386_000_000, 1)})
+
+    # When the stream ends across the boundary and another call uses the old rate.
+    relay = claude_request("relay-request", 0, out=10, model=SONNET, start=SONNET_CHANGE)
+    relay["message"]["provider"] = "third-party-relay"
+    append(
+        transcript,
+        claude_request("before", -0.05, out=8, model=SONNET, start=SONNET_CHANGE),
+        claude_request("stream", 0, out=777, model=SONNET, start=SONNET_CHANGE),
+        relay,
+        claude_request("unsupported-speed", 0, out=12, model=SONNET, speed="fast", start=SONNET_CHANGE),
+        claude_request("unverified-model", 0, out=13, model="claude-opus-5.5", start=SONNET_CHANGE),
+    )
+    await stack.post(**capture(session_id, transcript, "PostCompact"))
+
+    # Then keep the stream in its original quarter, adding 8,126M + 436M picos there.
+    assert_amounts(stack.database, row.id, {
+        old_cell: (2, 8_562_000_000, 2),
+        new_cell: (2, 366_000_000, 1),  # Only the relay's recognized standard-speed request has a rate.
+        (new_bucket, "claude-opus-5.5", "standard"): (1, None, 0),
+    })
+    assert_adds_up(stack.database, row.id)
+    settled = (bucket_rows(stack.database, row.id), amount_rows(stack.database, row.id))
+
+    stack.restart()
+    await stack.post(**capture(session_id, transcript, "SessionStart"))
+    assert (bucket_rows(stack.database, row.id), amount_rows(stack.database, row.id)) == settled
+
+
+@pytest.mark.asyncio
 async def test_rows_stay_when_the_transcript_is_gone(stack, tmp_path):
     row = await leader(stack.repo, "sess-gone")
     transcript = main_session(tmp_path, "sess-gone")
@@ -260,17 +341,28 @@ async def test_subagent_stop_writes_the_sub_agents_buckets(stack, tmp_path):
     agent = await stack.repo.create_agent(team_id=team.id, name="worker", role="worker", source="hook",
                                           session_id="sess-parent", cc_tool_use_id="cc-sub-1")
     await stack.repo.update_agent(agent.id, project_id="proj-a")
-    transcript = append(tmp_path / "sess-parent" / "subagents" / "agent-cc-sub-1.jsonl",
-                        assistant("s1", 1, out=10), assistant("s2", 20, out=20), assistant("s2", 20.1, out=25))
+    transcript = append(
+        tmp_path / "sess-parent" / "subagents" / "agent-cc-sub-1.jsonl",
+        claude_request("s1", 1, out=10), claude_request("s2", 20, out=20), claude_request("s2", 20.1, out=25),
+    )
+    event = dict(hook_event_name="SubagentStop", session_id="sess-parent", agent_id="cc-sub-1",
+                 agent_type="worker", agent_transcript_path=str(transcript), cwd=str(tmp_path))
 
-    await stack.post(hook_event_name="SubagentStop", session_id="sess-parent", agent_id="cc-sub-1",
-                     agent_type="worker", agent_transcript_path=str(transcript), cwd=str(tmp_path))
+    await stack.post(**event)
 
-    assert facts(bucket_rows(stack.database, agent.id)) == {
+    usage = bucket_rows(stack.database, agent.id)
+    assert facts(usage) == {
         epoch(0): (3, 10, 50, 900, 1),
         epoch(15): (3, 25, 50, 900, 1),
     }
     assert_adds_up(stack.database, agent.id)
+    assert_amounts(stack.database, agent.id, {
+        (epoch(0), OPUS, "standard"): (1, 732_000_000, 1),
+        (epoch(15), OPUS, "standard"): (1, 1_032_000_000, 1),
+    })
+    amounts = amount_rows(stack.database, agent.id)
+    await stack.post(**event)
+    assert (bucket_rows(stack.database, agent.id), amount_rows(stack.database, agent.id)) == (usage, amounts)
 
 
 @pytest.fixture()
@@ -284,7 +376,7 @@ def projects(tmp_path, monkeypatch):
 async def offline_subagent(repo, projects: Path, cc_id: str):
     team = await repo.create_team(name=f"team-{cc_id}", mode="coordinate")
     path = append(projects / "-work" / "sess-r" / "subagents" / f"agent-{cc_id}.jsonl",
-                  assistant("r1", 1, out=10), assistant("r2", 31, out=30))
+                  claude_request("r1", 1, out=10), claude_request("r2", 31, out=30))
     old = (utc_now() - timedelta(minutes=5)).timestamp()
     os.utime(path, (old, old))
     agent = await repo.create_agent(team_id=team.id, name=cc_id, role="worker", source="hook",
@@ -316,6 +408,18 @@ async def test_the_reapers_re_measure_writes_buckets_with_the_row(stack, project
     }
     assert {r[10] for r in bucket_rows(stack.database, agent.id)} == {"proj-r"}
     assert_adds_up(stack.database, agent.id)
+    assert_amounts(stack.database, agent.id, {
+        (epoch(0), OPUS, "standard"): (1, 732_000_000, 1),
+        (epoch(30), OPUS, "standard"): (1, 1_132_000_000, 1),
+    })
+    settled = (bucket_rows(stack.database, agent.id), amount_rows(stack.database, agent.id))
+    restarted = StateReaper(stack.repo, EventBus(repo=stack.repo))
+    try:
+        await reaper_cycle(restarted, stack.repo)
+        await reaper_cycle(restarted, stack.repo)
+    finally:
+        await restarted.stop()
+    assert (bucket_rows(stack.database, agent.id), amount_rows(stack.database, agent.id)) == settled
 
 
 @pytest.mark.asyncio
@@ -331,3 +435,4 @@ async def test_a_re_measure_the_row_outran_writes_no_buckets(stack, projects):
         await reaper.stop()
 
     assert bucket_rows(stack.database, agent.id) == []
+    assert amount_rows(stack.database, agent.id) == []

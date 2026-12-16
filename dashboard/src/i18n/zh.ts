@@ -1557,20 +1557,22 @@ export const zh = {
     // 金额
     amountName: '折算金额',
     amountBasis: 'API 等值估算，不是实际账单',
-    amountHint: (version: string) => `每次请求按它发生时在用的价格表折算，算好后不变。服务所在机器现在用的是 ${version} 版`,
+    amountHint: (versions: string) => `每次折算完成后，金额保持不变。本机现用价格表为 ${versions}`,
     noAmount: '没有金额',
-    hostsWithoutAmounts: (hosts: string) => `${hosts} 还没有价格，只显示用量`,
+    hostsWithoutAmounts: (hosts: string) => `${hosts} 有用量，暂时没有可用的金额`,
     leftOut: (items: string[]) => `△ 没有金额：${items.join('、')}`,
     leftOutItem: (model: string | null, n: string) => (model ? `${model} ${n} 次` : `${n} 次`),
     leftOutRest: (models: number, n: string) => `另 ${models} 个模型 ${n} 次`,
     leftOutChip: (n: string) => `△ ${n} 次没有金额`,
     leftOutTitle: '没有金额、没有计入的请求',
-    leftOutHint: '没有金额的原因：模型还没有价格，请求经其他服务商转发，还在计算，或更早的历史没有补算（运行 aiteam usage backfill --apply 补上）',
+    leftOutHint: '没有金额可能是因为模型或档位缺少对应价格、Claude Code 原始记录缺少请求编号、Codex 请求经其他服务商转发，或金额尚未算出。用 aiteam usage backfill 预览可补算的历史，确认后运行 aiteam usage backfill --apply。',
     times: (n: string) => `${n} 次`,
     listOf: (names: string[]) => names.join('、'),
     pendingAmounts: (n: string) => `还有 ${n} 次请求正在计算金额，数字会继续增加`,
-    firstCatalog: (day: string, version: string) =>
-      `${day} 之前的金额按 ${version} 版价格表折算。OS 从那天起才记录用的是哪份价格表，更早的单价没有留存`,
+    firstCatalog: (source: string, day: string, version: string) =>
+      `${source} 在 ${day} 之前的金额按 ${version} 版价格表折算。OS 从那天起才记录用的是哪份价格表，更早的单价没有留存。`,
+    firstClaudeCatalog: (source: string, day: string, version: string) =>
+      `${source} 在 ${day} 之前的金额按 ${version} 版价格表折算。调价按官方公布的生效日计算，没有历史单价时用首份记录的单价。`,
     usedWithoutAmount: '有用量、没有金额',
     noAmounts: '这段时间的用量还没有金额',
     noAmountsHint: '切到 Tokens 或消息可以看用量',

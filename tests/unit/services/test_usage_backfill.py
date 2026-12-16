@@ -42,7 +42,7 @@ from aiteam.storage.repository import StorageRepository
 from aiteam.storage.usage_buckets import UsageBucketStore
 from aiteam.sync import context as sync_context
 from aiteam.sync import node as node_module
-from aiteam.types import HarnessId
+from aiteam.types import HarnessId, PricingClaudeBucket, UsageBucket
 from aiteam.usage_tally import bucket_epoch
 from unit import _codex_plan as plan
 from unit._codex_journal import START, log, meta, modeled_ledger, record_all
@@ -251,6 +251,154 @@ def test_the_command_previews_by_default(world):
     assert world.rows() == []
 
 
+CLAUDE_PRICED_MODEL = "claude-fable-5-1"
+
+
+def priced_assistant(req: str, at: datetime, out: int, *, model: str = CLAUDE_PRICED_MODEL) -> dict:
+    row = assistant(req, at, out)
+    row["message"]["model"] = model
+    row["message"]["usage"].update(cache_creation_input_tokens=0, speed="standard")
+    return row
+
+
+async def old_claude_bucket(
+    world, source: str, *, out: int = 5, requests: int = 1, previous_amount: int | None = None,
+) -> None:
+    epoch = bucket_epoch(T0.timestamp())
+    pricing = None if previous_amount is None else {
+        (epoch, CLAUDE_PRICED_MODEL, "standard"): PricingClaudeBucket(
+            amount_pico_usd=previous_amount, priced_requests=1,
+        ),
+    }
+    await UsageBucketStore(world.url).write_agent(
+        source, harness=HarnessId.CLAUDE_CODE, pricing=pricing,
+        buckets=[UsageBucket(
+            bucket_epoch=epoch, model=CLAUDE_PRICED_MODEL, service_tier="standard",
+            input_tokens=requests, output_tokens=out, cache_creation_tokens=0, cache_read_tokens=100 * requests,
+            requests=requests,
+        )],
+    )
+
+
+def claude_prices(path: Path) -> dict:
+    with closing(sqlite3.connect(path)) as conn:
+        return {key: (amount, count) for key, amount, count in conn.execute(
+            "SELECT source_id, amount_pico_usd, priced_requests FROM pricing_usage_buckets"
+        )}
+
+
+@pytest.mark.asyncio
+async def test_claude_amount_cli_previews_and_applies_without_touching_existing_usage(world):
+    # Given old usage, retained prices, and a mix of usable and unusable originals.
+    main = await world.agent("matched", role="leader", session="matched")
+    transcript(world.projects / "-work" / "matched.jsonl",
+               priced_assistant("first", T0, 2), priced_assistant("first", T0, 5),
+               priced_assistant("new", T0 + timedelta(minutes=15), 7),
+               priced_assistant("unknown", T0, 9, model="claude-unknown-for-test"))
+    await old_claude_bucket(world, main.id)
+    mismatch = await world.agent("mismatch", role="leader", session="mismatch")
+    transcript(world.projects / "-work" / "mismatch.jsonl",
+               priced_assistant("first", T0, 5), priced_assistant("second", T0, 10))
+    await old_claude_bucket(world, mismatch.id, out=6, requests=2, previous_amount=777)
+    gone = await world.agent("gone", role="leader", session="gone", stored=world.projects / "gone.jsonl")
+    unregistered = await world.agent("unregistered", role="leader", session="unregistered")
+    in_flight = await world.agent("busy", role="leader", session="busy", status="busy")
+    transcript(world.projects / "-work" / "busy.jsonl", priced_assistant("live", T0, 5))
+    for agent, count in ((gone, 2), (unregistered, 1), (in_flight, 1)):
+        await old_claude_bucket(world, agent.id, requests=count)
+    with closing(sqlite3.connect(world.database)) as conn, conn:
+        # A local ledger row left without a registered agent, and two remote rows.
+        for label, origin in (("orphan", ""), ("imported", "import:test"), ("synced", "other-node")):
+            conn.execute(
+                "INSERT INTO usage_time_buckets "
+                "SELECT ?, bucket_epoch, model, service_tier, input_tokens, output_tokens, cache_creation_tokens, "
+                "cache_read_tokens, requests, harness, project_id, measured_at, ? FROM usage_time_buckets "
+                "WHERE source_id = ?", (label, origin, in_flight.id),
+            )
+    rows, before = world.rows(), world.digest()
+
+    # When previewing and then applying via the CLI.
+    preview = await command(world.database)
+    assert "将补上金额 2 次" in preview
+    assert world.digest() == before and claude_prices(world.database) == {mismatch.id: (777, 1)}
+    applied = await command(world.database, "--apply")
+    assert "已补上金额 2 次" in applied
+    for output in (preview, applied):
+        assert "仍无金额 7 次" in output
+        assert "登记的原件缺失：2 次" in output
+        assert "与已有用量格不符：1 次" in output
+        assert "未登记原件且找不到：1 次" in output
+        assert "未匹配到可回填的来源：1 次" in output
+        assert "仍在采集：1 次" in output
+        assert "缺少适用价格、请求编号或计价明细，或沿用已有金额：1 次" in output
+
+    # Then only missing facts are written, and the next run sees the persisted result.
+    after = world.rows()
+    old_keys = {row[:4] for row in rows}
+    assert [row for row in after if row[:4] in old_keys] == rows
+    assert len(after) == len(rows) + 2
+    with closing(sqlite3.connect(world.database)) as conn:
+        assert conn.execute(
+            "SELECT amount_pico_usd, priced_requests FROM pricing_usage_buckets "
+            "WHERE source_id = ? ORDER BY bucket_epoch, model", (main.id,),
+        ).fetchall() == [(285_000_000, 1), (None, 0), (385_000_000, 1)]
+    assert claude_prices(world.database)[mismatch.id] == (777, 1)
+    assert "已补上金额 0 次，仍无金额 7 次" in await command(world.database, "--apply")
+    assert world.rows() == after
+
+
+@pytest.mark.asyncio
+async def test_claude_amount_preview_works_before_the_amount_table_exists(world):
+    agent = await world.agent("old", role="leader", session="old")
+    transcript(world.projects / "-work" / "old.jsonl", priced_assistant("old", T0, 5))
+    await old_claude_bucket(world, agent.id)
+    with closing(sqlite3.connect(world.database)) as conn, conn:
+        conn.execute("DROP TABLE pricing_usage_buckets")
+    before = world.digest()
+
+    preview = await command(world.database)
+
+    assert "库里还没有金额汇总的表，预览按尚未入账计算" in preview
+    assert "将补上金额 1 次，仍无金额 0 次" in preview
+    with pytest.raises(BackfillRefusedError):
+        await run_backfill(world.database, apply=True)
+    assert world.digest() == before
+
+
+@pytest.mark.asyncio
+async def test_claude_amount_backfill_displaces_a_portable_import(world, tmp_path, monkeypatch):
+    remote = World(tmp_path / "remote.sqlite", world.projects, world.home)
+    await remote.repo.init_db()
+    archive = tmp_path / "remote.jsonl.gz"
+    try:
+        monkeypatch.setattr(node_module, "hardware_uuid", lambda: "fixture-remote")
+        for session, amount in (("overlap", 70), ("remote-only", 80)):
+            agent = await remote.agent(session, role="leader", session=session)
+            await old_claude_bucket(remote, agent.id, previous_amount=amount)
+        assert "已导出 2 次请求" in await command(remote.database, "--output", str(archive), action="export")
+    finally:
+        await engine_pool.get_engine(remote.url).dispose()
+
+    monkeypatch.setattr(node_module, "hardware_uuid", lambda: "fixture-local")
+    assert "新增 2 次请求" in await command(world.database, str(archive), "--name", "测试电脑", action="import")
+    assert claude_prices(world.database) == {"claude-code:overlap": (70, 1), "claude-code:remote-only": (80, 1)}
+
+    # The native agent row appears only after importing, so the imported source has the portable ID.
+    agent = await world.agent("local", role="leader", session="overlap")
+    transcript(world.projects / "-work" / "overlap.jsonl", priced_assistant("local", T0, 5))
+    before = world.digest()
+    assert "将补上金额 1 次，仍无金额 0 次" in await command(world.database)
+    assert world.digest() == before
+    assert "已补上金额 1 次，仍无金额 0 次" in await command(world.database, "--apply")
+    assert len(world.rows()) == 2
+    assert claude_prices(world.database) == {agent.id: (285_000_000, 1), "claude-code:remote-only": (80, 1)}
+
+    assert "新增 0 次请求" in await command(world.database, str(archive), action="import")
+    assert "已撤掉「测试电脑」的用量" in await command(world.database, "--remove", "测试电脑", action="imports")
+    assert [row[0] for row in world.rows()] == [agent.id]
+    assert claude_prices(world.database) == {agent.id: (285_000_000, 1)}
+
+
 # ---------------------------------------------------------------- Codex labels and amounts
 
 
@@ -278,10 +426,10 @@ def dump(state, table: str) -> list[tuple]:
         return conn.execute(f"SELECT * FROM {table} ORDER BY 1, 2, 3, 4").fetchall()
 
 
-async def command(state, *options: str) -> str:
-    """``aiteam usage backfill`` as a process of its own would run it, and what it printed."""
+async def command(path: Path, *options: str, action: str = "backfill") -> str:
+    """Run the usage CLI with the synthetic database and return its output."""
     result = await asyncio.to_thread(
-        CliRunner().invoke, usage_cmd.app, ["backfill", "--db", str(state.path), *options])
+        CliRunner().invoke, usage_cmd.app, [action, "--db", str(path), *options])
     assert result.exit_code == 0, result.output
     return result.output
 
@@ -317,16 +465,16 @@ async def test_the_backfill_completes_what_an_earlier_version_left_out(shared, c
         conn.execute("UPDATE codex_usage_charges SET source_id = NULL")
         conn.execute("DELETE FROM pricing_usage_buckets")
 
-    preview = await command(shared)
+    preview = await command(shared.path)
     assert "缺线程的金额行：将补上 5 次" in preview
     assert "没有入账的请求：将补成待计价 15 次" in preview
     assert "经其他服务商，没有价格 1" in preview and "分叉会话重放的副本 1" in preview
     assert dump(shared, "pricing_usage_buckets") == [] and len(dump(shared, "codex_usage_charges")) == 5
 
-    applied = await command(shared, "--apply")
+    applied = await command(shared.path, "--apply")
     assert "已补上 5 次" in applied and "已补成待计价 15 次" in applied
     assert dump(shared, "pricing_usage_buckets") == [row for row in amounts if row[0] == "s3"]
-    again = await command(shared)  # also while what was entered still waits for its price
+    again = await command(shared.path)  # also while what was entered still waits for its price
     assert "将补上 0 次" in again and "将补成待计价 0 次" in again and "与金额行不一致的格：0" in again
     assert "有金额、对不上用量的格：0\n" in again
 
@@ -338,7 +486,7 @@ async def test_the_backfill_completes_what_an_earlier_version_left_out(shared, c
         found = conn.execute("SELECT response_id, source_id, occurred_at, status, catalog_from, amount_pico_usd "
                              "FROM codex_usage_charges ORDER BY 1").fetchall()
     assert len(found) == 20 and all(row[1] and row[3] == "priced" for row in found)
-    await command(shared, "--apply")
+    await command(shared.path, "--apply")
     assert dump(shared, "pricing_usage_buckets") == amounts
 
 
@@ -351,8 +499,8 @@ async def test_the_sums_can_be_made_again_from_the_charges_alone(shared, clock, 
         conn.execute("DELETE FROM pricing_usage_buckets WHERE source_id != 's1'")
         conn.execute("UPDATE pricing_usage_buckets SET amount_pico_usd = 1")
     prices("another", gpt_6_astra="99")  # adding up again is not pricing again
-    assert f"与金额行不一致的格：{len(amounts)}" in await command(shared)
-    await command(shared, "--apply")
+    assert f"与金额行不一致的格：{len(amounts)}" in await command(shared.path)
+    await command(shared.path, "--apply")
     assert dump(shared, "pricing_usage_buckets") == amounts
     assert dump(shared, "codex_usage_charges") == charges
 
@@ -375,7 +523,7 @@ async def test_the_backfill_of_a_center_leaves_its_edges_usage_alone(shared, clo
                      "hardware_uuid) VALUES (1, 'center-1', 0, 'center-1', 'center', 'THIS-MACHINE')")
     monkeypatch.setattr(node_module, "hardware_uuid", lambda: "THIS-MACHINE")
     try:
-        assert "已补成待计价 1 次" in await command(shared, "--apply")
+        assert "已补成待计价 1 次" in await command(shared.path, "--apply")
         recorder = plan.new_recorder(shared.url, shared.default)
         await recorder._price({})
     finally:
@@ -383,3 +531,22 @@ async def test_the_backfill_of_a_center_leaves_its_edges_usage_alone(shared, clo
     for table in ("usage_time_buckets", "pricing_usage_buckets"):
         with sqlite3.connect(shared.path) as conn:
             assert conn.execute(f"SELECT source_id, origin_node FROM {table}").fetchall() == [("center-1", "center-1")]
+
+
+@pytest.mark.parametrize("has_file", [True, False], ids=["readable", "missing"])
+async def test_previous_price_with_a_different_local_origin_is_not_reported_as_missing(world, has_file):
+    agent = await world.agent("priced-before-sync", role="leader", session="previous")
+    if has_file:
+        transcript(world.projects / "-work" / "previous.jsonl", priced_assistant("request", T0, 5))
+    await old_claude_bucket(world, agent.id, previous_amount=777)
+    with closing(sqlite3.connect(world.database)) as conn, conn:
+        conn.execute("UPDATE pricing_usage_buckets SET origin_node = 'desk'")
+    sync_context.set_process_node("desk", "edge", own_origins=("", "desk"))
+    try:
+        for apply in (False, True):
+            report = await run_backfill(world.database, apply=apply)
+            assert report.claude_amounts.remaining_requests == 0
+            assert report.claude_amounts.newly_priced == 0
+            assert claude_prices(world.database) == {agent.id: (777, 1)}
+    finally:
+        sync_context.set_process_node("", "standalone")

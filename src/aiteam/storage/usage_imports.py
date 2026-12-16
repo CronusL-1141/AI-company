@@ -15,6 +15,7 @@ from aiteam.storage.partition import import_origin, imported
 from aiteam.storage.usage_import_cells import batches, install_cells
 from aiteam.sync.changelog import suppressed
 from aiteam.types import (
+    HarnessId,
     PricingUsageTransferFile,
     UsageImportChange,
     UsageImportItem,
@@ -81,6 +82,28 @@ async def _name(session: AsyncSession, computer_id: str, preferred: str, *, auto
     return available_name(preferred, used)
 
 
+def _catalog_history(archive: PricingUsageTransferFile) -> dict | None:
+    """A nonempty history must still expose a version and date to older installations sharing the database."""
+    codex, claude = archive.first_catalog, archive.claude_first_catalog
+    if claude is None:
+        return codex
+    if codex is None:
+        return {**claude, "harness": HarnessId.CLAUDE_CODE.value}
+    return {**codex, "claude": claude}
+
+
+def first_catalogs(computer: UsageImportModel) -> dict[str, dict[str, str]]:
+    """First price list by host. The original untagged list always belonged to Codex."""
+    history = computer.first_catalog
+    if not history:
+        return {}
+    first = {key: history[key] for key in ("version", "in_use_from")}
+    catalogs = {history.get("harness", HarnessId.CODEX.value): first}
+    if "claude" in history:
+        catalogs[HarnessId.CLAUDE_CODE.value] = history["claude"]
+    return catalogs
+
+
 async def _start(session: AsyncSession, archive: PricingUsageTransferFile, name: str | None) -> UsageImportModel:
     computer = archive.computer
     key, moment = computer["id"], archive.exported_at
@@ -95,7 +118,7 @@ async def _start(session: AsyncSession, archive: PricingUsageTransferFile, name:
     record.exported_at = moment
     record.imported_at = utc_now()
     record.file_sha256 = archive.digest
-    record.first_catalog = archive.first_catalog
+    record.first_catalog = _catalog_history(archive)
     record.projects = await _projects(session, record, archive.projects)
     record.complete = False
     session.add(record)

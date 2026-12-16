@@ -456,17 +456,34 @@ async def test_a_stale_stored_path_is_replaced_by_the_file_found_by_cc_id(reaper
     assert (row.transcript_path, row.output_tokens) == (str(path), 300)
 
 
-def test_the_parse_child_imports_the_parser_and_nothing_heavier():
-    """The child boot, run for real: no repository, SQLAlchemy or FastAPI among its imports."""
+@pytest.mark.parametrize("with_priced_request", [False, True], ids=["empty", "priced-request"])
+def test_the_parse_child_imports_the_parser_and_nothing_heavier(tmp_path, with_priced_request):
+    """The child boot, run for real, also stays light when it reads a priced request."""
+    paths = []
+    if with_priced_request:
+        transcript = tmp_path / "priced-request.jsonl"
+        lines = _turn("priced", 100)
+        for line in lines:
+            line["message"]["usage"].update(
+                speed="standard",
+                cache_creation={"ephemeral_5m_input_tokens": 2, "ephemeral_1h_input_tokens": 3},
+            )
+        _write_lines(transcript, *lines)
+        paths.append(str(transcript))
+
     root = str(Path(usage_remeasure.__file__).resolve().parents[2])
     proc = subprocess.run(
         [sys.executable, "-X", "importtime", "-c", usage_remeasure._CHILD_BOOT, root],
-        input=b'{"paths": []}', capture_output=True, check=True, timeout=120,
+        input=json.dumps({"paths": paths}).encode(), capture_output=True, check=True, timeout=120,
     )
-    assert proc.stdout == b"[]"
+    if with_priced_request:
+        [measurement] = json.loads(proc.stdout)
+        assert measurement["usage"]["output_tokens"] == 100
+    else:
+        assert proc.stdout == b"[]"
     imported = {line.rsplit("|", 1)[-1].strip() for line in proc.stderr.decode().splitlines() if "|" in line}
     assert "aiteam.services.token_attribution" in imported
-    heavy = sorted(m for m in imported if m.split(".")[0] in {"sqlalchemy", "fastapi", "starlette", "pydantic"}
+    heavy = sorted(m for m in imported if m.split(".")[0] in {"sqlalchemy", "fastapi", "starlette", "pydantic", "httpx"}
                    or m.startswith(("aiteam.storage", "aiteam.api.agent_context", "aiteam.api.usage_remeasure")))
     assert heavy == []
 

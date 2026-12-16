@@ -134,7 +134,8 @@ def _read_lines(stream: BinaryIO) -> PricingUsageTransferFile:
         raise ArchiveError()
     return PricingUsageTransferFile(
         computer=header["computer"], exported_at=header["exported_at"], projects=header["projects"],
-        first_catalog=header["first_catalog"], rows=rows, digest=digest.hexdigest(),
+        first_catalog=header["first_catalog"], claude_first_catalog=header["claude_first_catalog"],
+        rows=rows, digest=digest.hexdigest(),
     )
 
 

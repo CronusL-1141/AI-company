@@ -62,10 +62,11 @@ from aiteam.api import agent_context
 from aiteam.api.usage_parse_child import unbilled
 from aiteam.clock import from_timestamp
 from aiteam.config.settings import REAPER_CHECK_INTERVAL
-from aiteam.services.usage_buckets import as_buckets
+from aiteam.services.usage_buckets import as_claude_buckets
 from aiteam.services.usage_coverage import is_in_flight
 from aiteam.storage.repository import StorageRepository, UsageRemeasureCandidate
-from aiteam.types import AgentStatus, TokenSource, UnattributedReason, UsageBucket
+from aiteam.types import AgentStatus, PricingClaudeBucket, TokenSource, UnattributedReason, UsageBucket
+from aiteam.usage_tally import BucketKey
 
 logger = logging.getLogger(__name__)
 
@@ -254,13 +255,15 @@ async def run_batch(jobs: list[RemeasureJob]) -> list[RemeasureResult]:
         raise RemeasureChildError(f"usage parse returned a malformed result: {exc}") from exc
 
 
-def _buckets(job: RemeasureJob, usage: dict[str, Any]) -> list[UsageBucket] | None:
-    """The child's bucket rows, validated; None (the row is written without them) if malformed."""
+def _buckets(
+    job: RemeasureJob, usage: dict[str, Any],
+) -> tuple[list[UsageBucket] | None, dict[BucketKey, PricingClaudeBucket] | None]:
+    """The child's two ledgers. A malformed result must not separate the usage from its price."""
     try:
-        return as_buckets(usage.get("buckets") or ())
-    except (ValueError, TypeError, IndexError):  # ValidationError is a ValueError
+        return as_claude_buckets(usage.get("buckets") or ())
+    except (ValueError, TypeError, IndexError, KeyError):
         logger.warning("Usage re-measure returned malformed buckets for %s", job.path, exc_info=True)
-        return None
+        return None, None
 
 
 def file_signature(path: str) -> tuple[int, int] | None:
@@ -328,8 +331,9 @@ async def land_results(
             updates["transcript_path"] = job.path
         if row.usage_unmeasurable is not None:
             updates["usage_unmeasurable"] = None  # billed calls now: the verdict no longer holds
+        buckets, pricing = _buckets(job, usage)
         if await repo.update_remeasured_usage(
-            job.agent_id, measured_at=job.measured_at, values=updates, buckets=_buckets(job, usage),
+            job.agent_id, measured_at=job.measured_at, values=updates, buckets=buckets, pricing=pricing,
         ):
             ledger.written(job.agent_id)
             written += 1

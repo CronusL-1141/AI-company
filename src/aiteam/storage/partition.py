@@ -55,6 +55,12 @@ def edge_origins(node_id: str) -> tuple[str, str]:
     return ("", node_id)
 
 
+def measured_origins() -> tuple[str, ...]:
+    """Origins measured here, excluding known remote rows even after leaving a sync."""
+    origins = sync_context.own_origins()
+    return edge_origins(sync_context.node_id()) if origins is None else origins
+
+
 def within(column: Any, origins: Origins) -> ColumnElement[bool]:
     """A condition keeping the rows of ``origins`` (``column`` is a table's origin_node)."""
     if origins is None:

@@ -172,6 +172,7 @@ def validate_metadata(metadata: dict[str, Any]) -> dict[str, Any]:
         "computer": {"id": _sha256(computer.get("id")), "name": _text(computer.get("name"))},
         "projects": _projects(metadata["projects"]),
         "first_catalog": _first_catalog(metadata["first_catalog"]),
+        "claude_first_catalog": _first_catalog(metadata.get("claude_first_catalog")),
         "pending_requests": _count(metadata["pending_requests"]),
         "omitted_requests": _count(metadata.get("omitted_requests", 0)),
     }

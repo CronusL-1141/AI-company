@@ -1,4 +1,6 @@
-"""What each session cost in each 15-minute bucket (``pricing_usage_buckets``): sums of the settled prices.
+"""Codex sums of settled prices in each 15-minute bucket (``pricing_usage_buckets``).
+
+Claude Code writes to the same ledger via ``claude_usage_amounts`` at measurement time.
 
 A request is priced once, in codex_usage_charges; here its amount is only added up,
 under the key its tokens have in usage_time_buckets (docs/usage-overview-design.md

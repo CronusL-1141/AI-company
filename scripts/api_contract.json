@@ -1,6 +1,6 @@
 {
 "contract": {"current": 5, "oldest_client": 1},
-"reason": "任务 5d463ec0 在已上线的第 4 代基础上新增本机用量下载、导入、列表、修改与撤掉 5 个端点。用量和金额序列的 origin 上限从 64 放宽到 71，容纳导入来源。新客户端需要这些端点，接口升至第 5 代，让旧服务明确提示更新。未删除或收紧原接口，最低接受的客户端仍为第 1 代。",
+"reason": "任务 2aac4977 在第 5 代上线前按宿主增加用量金额序列的 catalog_versions 和 first_catalogs.harness，catalog_version 仍表示本机 Codex。兼容旧客户端，最低接受第 1 代。保留本代用量导出等新增端点（任务 5d463ec0）。",
 "routes": {
 "DELETE /api/agents/{agent_id}": {},
 "DELETE /api/agents/{agent_id} in path:agent_id": {"required": true, "type": "string"},
@@ -1001,9 +1001,14 @@
 "GET /api/pricing/usage-series out 200(application/json).data.buckets[].values.*.priced_requests": {"minimum": 0.0, "required": true, "type": "integer"},
 "GET /api/pricing/usage-series out 200(application/json).data.buckets[].values.*.unpriced_requests": {"minimum": 0.0, "required": true, "type": "integer"},
 "GET /api/pricing/usage-series out 200(application/json).data.catalog_version": {"nullable": true, "required": true, "type": "string"},
+"GET /api/pricing/usage-series out 200(application/json).data.catalog_versions": {"required": false, "type": "array"},
+"GET /api/pricing/usage-series out 200(application/json).data.catalog_versions[]": {"closed": true, "required": true, "type": "object"},
+"GET /api/pricing/usage-series out 200(application/json).data.catalog_versions[].harness": {"required": true, "type": "string"},
+"GET /api/pricing/usage-series out 200(application/json).data.catalog_versions[].version": {"required": true, "type": "string"},
 "GET /api/pricing/usage-series out 200(application/json).data.currency": {"default": "USD", "enum": ["USD"], "required": false, "type": "string"},
 "GET /api/pricing/usage-series out 200(application/json).data.first_catalogs": {"required": true, "type": "array"},
 "GET /api/pricing/usage-series out 200(application/json).data.first_catalogs[]": {"closed": true, "required": true, "type": "object"},
+"GET /api/pricing/usage-series out 200(application/json).data.first_catalogs[].harness": {"default": "codex", "required": false, "type": "string"},
 "GET /api/pricing/usage-series out 200(application/json).data.first_catalogs[].in_use_from": {"required": true, "type": "string"},
 "GET /api/pricing/usage-series out 200(application/json).data.first_catalogs[].origin": {"required": true, "type": "string"},
 "GET /api/pricing/usage-series out 200(application/json).data.first_catalogs[].version": {"required": true, "type": "string"},

@@ -88,6 +88,36 @@ def _write_plain(path, header, *rows):
     )
 
 
+def test_claude_amount_and_first_catalog_round_trip_in_version_one(tmp_path):
+    from aiteam.services.usage_archive import read_archive, write_archive
+
+    # Given a priced Claude cell with both harnesses represented in the header.
+    metadata = _metadata()
+    claude_catalog = {"version": "claude-example", "in_use_from": _EXPORTED_AT}
+    metadata["claude_first_catalog"] = {**claude_catalog, "extra": "excluded"}
+    claude = _claude_row().model_copy(update=dict(amount_pico_usd=13, priced_requests=1, assumed_tier_requests=0))
+    path = tmp_path / "usage"
+
+    # When the file is written and reopened.
+    header = write_archive(path, metadata, [_codex_row(), claude])
+    saved = read_archive(path)
+
+    # Then each catalog and the exact amount survive in the original format.
+    assert header["version"] == 1
+    assert header["claude_first_catalog"] == saved.claude_first_catalog == claude_catalog
+    assert header["first_catalog"] == saved.first_catalog == metadata["first_catalog"]
+    assert header["totals"]["claude-code"]["amount_pico_usd"] == 13
+    assert saved.rows == [_codex_row(), claude]
+
+    # A version-one file written before this header field was added still opens.
+    del header["claude_first_catalog"]
+    _write_plain(path, header, _codex_row(), claude)
+    legacy = read_archive(path)
+    assert legacy.claude_first_catalog is None
+    assert legacy.first_catalog == metadata["first_catalog"]
+    assert legacy.rows == saved.rows
+
+
 def test_plain_file_uses_column_names_and_ignores_future_columns(tmp_path):
     # Given a browser has unpacked the file and a same-version writer adds a column.
     from aiteam.services.usage_archive import read_archive, write_archive
@@ -236,7 +266,8 @@ def test_export_only_serializes_portable_metadata_and_allows_known_zero_amount(t
 
 @pytest.mark.parametrize("damage", [
     "uppercase-computer-id", "computer-email", "project-path", "project-name-control",
-    "repeated-project-id", "naive-export-time", "non-utc-catalog-time", "negative-pending",
+    "repeated-project-id", "naive-export-time", "non-utc-catalog-time", "non-utc-claude-catalog-time",
+    "negative-pending",
 ])
 def test_read_and_write_validate_header_metadata(tmp_path, damage):
     from aiteam.services.usage_archive import ArchiveError, read_archive, write_archive
@@ -258,6 +289,8 @@ def test_read_and_write_validate_header_metadata(tmp_path, damage):
         header["exported_at"] = "2026-01-02T03:04:05"
     elif damage == "non-utc-catalog-time":
         header["first_catalog"]["in_use_from"] = "2026-01-01T03:04:05+01:00"
+    elif damage == "non-utc-claude-catalog-time":
+        header["claude_first_catalog"] = {"version": "claude-example", "in_use_from": "2026-01-01T03:04:05+01:00"}
     elif damage == "negative-pending":
         header["pending_requests"] = -1
 

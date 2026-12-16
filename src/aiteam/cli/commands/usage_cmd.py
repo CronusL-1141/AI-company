@@ -24,12 +24,24 @@ EXIT_REFUSED = 1
 _HARNESS_LABEL = {"claude-code": "Claude Code", "codex": "Codex"}
 _SOURCE_LABEL = {
     "found": "有用量、可回填",
-    "no_usage": "原件里没有计费调用",
+    "no_usage": "原件未能定位分时用量",
     "transcript_gone": "登记的原件已不在磁盘",
     "no_transcript": "没有登记原件、也找不到",
     "in_flight": "还在跑（实时采集在写，本次跳过）",
     "shared_transcript": "与另一行共用同一份原件（只算一次）",
     "not_the_session_row": "同一会话的其他 Leader 行（只算最早一行）",
+}
+
+_CLAUDE_AMOUNT_REASONS = {
+    "transcript_gone": "登记的原件缺失",
+    "mismatched_usage": "与已有用量格不符",
+    "unpriced_usage": "缺少适用价格、请求编号或计价明细，或沿用已有金额",
+    "no_usage": "原件未能定位分时用量",
+    "no_transcript": "未登记原件且找不到",
+    "unmatched_source": "未匹配到可回填的来源",
+    "in_flight": "仍在采集",
+    "shared_transcript": "与另一来源共用原件",
+    "not_the_session_row": "同会话的其他 Leader 行",
 }
 
 _LEFT_OUT = {
@@ -68,6 +80,7 @@ def _echo_report(report, *, days: int | None) -> None:
                 typer.echo(f"  {day.isoformat()}  {stat.buckets:>8}  {len(stat.sources):>6}  {stat.requests:>9}")
             if len(shown) < len(rows):
                 typer.echo(f"  …… 更早的 {len(rows) - len(shown)} 天未列出（--days 0 列全部）")
+    _echo_claude_amounts(report)
     _echo_amounts(report)
     if report.unbucketed_requests:
         typer.echo(f"\nClaude Code 没有时间戳、进不了任何桶的请求：{report.unbucketed_requests}")
@@ -77,6 +90,19 @@ def _echo_report(report, *, days: int | None) -> None:
     if report.codex_skipped or report.codex_unreadable:
         skipped = "，".join(f"{key} {count}" for key, count in sorted(report.codex_skipped.items()))
         typer.echo(f"Codex 不计入的响应记录：{skipped or '无'}；读不了的记录 {report.codex_unreadable}")
+
+
+def _echo_claude_amounts(report) -> None:
+    typer.echo("\n== Claude Code 的本机金额 ==")
+    if report.ledger_present and not report.claude_amounts_present:
+        typer.echo("  库里还没有金额汇总的表，预览按尚未入账计算")
+    amounts = report.claude_amounts
+    verb = "已" if report.applied else "将"
+    typer.echo(f"  {verb}补上金额 {amounts.newly_priced} 次，仍无金额 {amounts.remaining_requests} 次")
+    for reason, label in _CLAUDE_AMOUNT_REASONS.items():
+        count = amounts.unpriced[reason]
+        if count:
+            typer.echo(f"  {label}：{count} 次")
 
 
 def _echo_amounts(report) -> None:
@@ -109,16 +135,16 @@ def backfill(
 ) -> None:
     """把磁盘上还在的用量原件回填进分时账本。
 
-    - Claude Code：agents 行登记的（或按 cc id、会话 id 找得到的）会话原件，逐请求按 15 分钟分桶。
+    - Claude Code：读取能找到的会话原件，逐请求按 15 分钟分桶，为新增或与账本一致的格补上可计算的金额。
+      已有用量和金额保留，预览列出能补上金额的请求次数及剩余缺价原因。
     - Codex：本机 Codex 账本的全部桶窗口按账本重算。
     - Codex 的金额：补上早先版本没记的线程；账本里有、没有入账的请求补成待计价，由运行中的服务
       接着计价；按会话与 15 分钟的汇总和逐次金额核对，不一致的重写。已经算好的金额不改。
 
     默认只预览：只读打开数据库，按宿主、按本机日期列出能回填的桶数与来源覆盖。
 
-    --apply：与实时采集走同一个「比对后写」入口，事实没变的桶不动；重跑结果不变；
-    与实时采集重叠的来源不会重复计；不删除、不清零任何已有的桶。宿主会按保留期清理
-    旧会话原件，越早执行，能回填的日子越多。
+    --apply：与账本比对后写入。重跑结果不变，与实时采集重叠的来源只算一次。
+    宿主会按保留期清理旧会话原件，越早执行，能回填的日子越多。
 
     aiteam 不在 PATH 上时，用运行 OS 的解释器：python3 -m aiteam usage backfill
 

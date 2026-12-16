@@ -17,7 +17,7 @@ agents 表此前只有"上下文水位"口径（ctx_tokens/ctx_pct），**没有
 累加算法是本模块唯一容易做错的地方，单独说明见 :func:`parse_transcript_usage`。
 
 同一遍解析还按 15 分钟的 UTC 桶分出用量（分时账本，docs/usage-overview-design.md §4.3）：
-结果里的 ``buckets`` 是 :data:`aiteam.usage_tally.BucketRow` 的列表，各桶之和与四层
+结果里的 ``buckets`` 是 :data:`aiteam.usage_tally.PricedBucketRow` 的列表，各桶之和与四层
 累计逐列相等（没有时间戳的请求除外，另计在 ``unbucketed_requests``）。
 """
 
@@ -34,7 +34,8 @@ from typing import Any, NamedTuple
 # 一个字面量抄成两份，就会在其中一份忘记跳过时长出两种"模型识别"行为，而这
 # 恰好就是本函数被 §1.3 点名的那个缺陷。
 from aiteam.api.session_probe import SYNTHETIC_MODEL
-from aiteam.usage_tally import BucketKey, BucketTally, Layers, bucket_of_text
+from aiteam.services.claude_tariff import amount_pico_usd
+from aiteam.usage_tally import BucketKey, Layers, TranscriptTally, bucket_of_text
 
 logger = logging.getLogger(__name__)
 
@@ -118,6 +119,14 @@ class _UsageLine(NamedTuple):
     model: str  # synthetic placeholder removed; empty = this line names no model
     bucket: int | None  # the bucket of the line's timestamp, None when it has none
     service_tier: str  # observed usage.service_tier, empty when absent
+    speed: str | None
+    short_write: int | None
+    long_write: int | None
+
+
+def _duration_tokens(cache: dict, name: str) -> int | None:
+    value = cache.get(name)
+    return value if type(value) is int and value >= 0 else None
 
 
 def _usage_row(raw: bytes) -> _UsageLine | None:
@@ -152,14 +161,25 @@ def _usage_row(raw: bytes) -> _UsageLine | None:
     if raw_model and str(raw_model) == SYNTHETIC_MODEL:
         return None
     model = str(raw_model) if raw_model else ""
-    snapshot = tuple(int(usage.get(src) or 0) for src in _USAGE_MAP)
+    counters = tuple(usage.get(src) for src in _USAGE_MAP)
+    snapshot = tuple(int(value or 0) for value in counters)
     tier = usage.get("service_tier")
+    speed = usage.get("speed")
+    cache = usage.get("cache_creation")
+    if not isinstance(cache, dict):
+        cache = {}
+    # Historically a missing counter contributes zero to usage. It is not evidence
+    # of a zero-dollar charge, so require all four counters before pricing.
+    can_price = isinstance(speed, str) and all(type(value) is int and value >= 0 for value in counters)
     return _UsageLine(
         request_id=str(row.get("requestId") or ""),
         layers=snapshot,  # type: ignore[arg-type]
         model=model,
         bucket=bucket_of_text(row.get("timestamp")),
         service_tier=tier if isinstance(tier, str) else "",
+        speed=speed if can_price else None,
+        short_write=_duration_tokens(cache, "ephemeral_5m_input_tokens"),
+        long_write=_duration_tokens(cache, "ephemeral_1h_input_tokens"),
     )
 
 
@@ -238,11 +258,11 @@ class TranscriptUsageCursor:
         self._ident = ident
         self._offset = 0
         self._anchor = b""
-        # requestId（或 _off<字节偏移>）-> (该次调用所在的桶, 最后一条 usage 快照)
-        self._snapshots: dict[str, tuple[BucketKey | None, Layers]] = {}
+        # A later streaming line replaces this request's last counters and price together.
+        self._snapshots: dict[str, tuple[BucketKey | None, Layers, int | None]] = {}
         self._totals = [0, 0, 0, 0]
         self._model = ""
-        self._tally = BucketTally()
+        self._tally = TranscriptTally()
         self._unbucketed = 0  # requests none of whose lines so far carried a timestamp
 
     @property
@@ -296,7 +316,7 @@ class TranscriptUsageCursor:
         key = line.request_id or f"_off{offset}"
         snapshot = line.layers
         totals = self._totals
-        bucket, previous = self._snapshots.get(key, (None, None))
+        bucket, previous, old_amount = self._snapshots.get(key, (None, None, None))
         if previous is not None:
             for i, value in enumerate(previous):
                 totals[i] -= value
@@ -312,7 +332,13 @@ class TranscriptUsageCursor:
                 self._unbucketed -= 1
         elif previous is None:
             self._unbucketed += 1
-        self._snapshots[key] = (bucket, snapshot)
+        amount = None
+        # Byte offsets preserve the established usage count but cannot tell
+        # two updates of one streamed request from two billable requests.
+        if bucket is not None and line.request_id:
+            amount = amount_pico_usd(bucket, snapshot, line.speed, line.short_write, line.long_write)
+            self._tally.revise_amount(bucket, old_amount, amount)
+        self._snapshots[key] = (bucket, snapshot, amount)
         if line.model:
             self._model = line.model
 
@@ -330,8 +356,8 @@ class TranscriptUsageCursor:
         totals["model"] = self._model
         # 记下型号是怎么来的：transcript 定真 vs 别名兜底，事后可审计。
         totals["model_source"] = "transcript" if self._model else "unknown"
-        # 分时账本：同一遍解析分出的桶（usage_tally.BucketRow，纯值，能原样跨进程）。
-        totals["buckets"] = self._tally.rows()
+        # Plain values also cross the offline measurement child process boundary.
+        totals["buckets"] = self._tally.priced_rows()
         totals["unbucketed_requests"] = self._unbucketed
         return totals
 

@@ -1,0 +1,183 @@
+{
+  "schema_version": 1,
+  "version": "anthropic-2026-12-16",
+  "in_use_from": "2026-12-16T15:53:44Z",
+  "currency": "USD",
+  "records": [
+    {
+      "model": "claude-fable-5-1",
+      "speed": "standard",
+      "min_input_tokens": 0,
+      "max_input_tokens": null,
+      "rates": {
+        "input": "10",
+        "output": "50",
+        "cache_write_5m": "12.50",
+        "cache_write_1h": "20",
+        "cache_read": "0.25"
+      },
+      "source_url": "https://platform.claude.com/docs/en/models/fable-5-1/overview",
+      "verified_at": "2026-12-16T15:53:44Z"
+    },
+    {
+      "model": "claude-fable-5-2",
+      "speed": "standard",
+      "min_input_tokens": 0,
+      "max_input_tokens": null,
+      "rates": {
+        "input": "8",
+        "output": "40",
+        "cache_write_5m": "10",
+        "cache_write_1h": "16",
+        "cache_read": "0.20"
+      },
+      "source_url": "https://platform.claude.com/docs/en/models/fable-5-2/overview",
+      "verified_at": "2026-12-16T15:53:31Z"
+    },
+    {
+      "model": "claude-fable-5-2",
+      "speed": "fast",
+      "min_input_tokens": 0,
+      "max_input_tokens": null,
+      "rates": {
+        "input": "16",
+        "output": "80",
+        "cache_write_5m": "20",
+        "cache_write_1h": "32",
+        "cache_read": "0.40"
+      },
+      "source_url": "https://platform.claude.com/docs/en/about-claude/pricing#fast-mode-pricing",
+      "verified_at": "2026-12-16T15:53:44Z"
+    },
+    {
+      "model": "claude-haiku-5-5",
+      "speed": "standard",
+      "min_input_tokens": 0,
+      "max_input_tokens": 100000,
+      "rates": {
+        "input": "0.10",
+        "output": "0.50",
+        "cache_write_5m": "0.125",
+        "cache_write_1h": "0.20",
+        "cache_read": "0.01"
+      },
+      "source_url": "https://platform.claude.com/docs/en/models/haiku-5-5/overview",
+      "verified_at": "2026-12-16T15:53:31Z"
+    },
+    {
+      "model": "claude-haiku-5-5",
+      "speed": "standard",
+      "min_input_tokens": 100001,
+      "max_input_tokens": null,
+      "rates": {
+        "input": "0.50",
+        "output": "2.50",
+        "cache_write_5m": "0.625",
+        "cache_write_1h": "1",
+        "cache_read": "0.05"
+      },
+      "source_url": "https://platform.claude.com/docs/en/models/haiku-5-5/overview",
+      "verified_at": "2026-12-16T15:53:31Z"
+    },
+    {
+      "model": "claude-opus-5",
+      "speed": "standard",
+      "min_input_tokens": 0,
+      "max_input_tokens": null,
+      "rates": {
+        "input": "5",
+        "output": "25",
+        "cache_write_5m": "6.25",
+        "cache_write_1h": "10",
+        "cache_read": "0.50"
+      },
+      "source_url": "https://platform.claude.com/docs/en/models/opus-5/overview",
+      "verified_at": "2026-12-16T15:53:44Z"
+    },
+    {
+      "model": "claude-opus-5",
+      "speed": "fast",
+      "min_input_tokens": 0,
+      "max_input_tokens": null,
+      "rates": {
+        "input": "10",
+        "output": "50",
+        "cache_write_5m": "12.50",
+        "cache_write_1h": "20",
+        "cache_read": "1"
+      },
+      "source_url": "https://platform.claude.com/docs/en/about-claude/pricing#fast-mode-pricing",
+      "verified_at": "2026-12-16T15:53:44Z"
+    },
+    {
+      "model": "claude-opus-5-5",
+      "speed": "standard",
+      "min_input_tokens": 0,
+      "max_input_tokens": null,
+      "rates": {
+        "input": "4",
+        "output": "20",
+        "cache_write_5m": "5",
+        "cache_write_1h": "8",
+        "cache_read": "0.20"
+      },
+      "source_url": "https://platform.claude.com/docs/en/models/opus-5-5/overview",
+      "verified_at": "2026-12-16T15:53:44Z"
+    },
+    {
+      "model": "claude-opus-5-5",
+      "speed": "fast",
+      "min_input_tokens": 0,
+      "max_input_tokens": null,
+      "rates": {
+        "input": "8",
+        "output": "40",
+        "cache_write_5m": "10",
+        "cache_write_1h": "16",
+        "cache_read": "0.40"
+      },
+      "source_url": "https://platform.claude.com/docs/en/about-claude/pricing#fast-mode-pricing",
+      "verified_at": "2026-12-16T15:53:44Z"
+    },
+    {
+      "model": "claude-sonnet-5-5",
+      "speed": "standard",
+      "min_input_tokens": 0,
+      "max_input_tokens": null,
+      "rates": {
+        "input": "2",
+        "output": "10",
+        "cache_write_5m": "2.50",
+        "cache_write_1h": "4",
+        "cache_read": "0.10"
+      },
+      "source_url": "https://platform.claude.com/docs/en/models/sonnet-5-5/overview",
+      "verified_at": "2026-12-16T15:53:31Z",
+      "effective_from": "2026-10-07T00:00:00Z"
+    },
+    {
+      "model": "claude-sonnet-5-5",
+      "speed": "standard",
+      "min_input_tokens": 0,
+      "max_input_tokens": null,
+      "rates": {
+        "input": "2",
+        "output": "10",
+        "cache_write_5m": "2.50",
+        "cache_write_1h": "4",
+        "cache_read": "0.20"
+      },
+      "source_url": "https://platform.claude.com/docs/en/release-notes/overview#october-7-2026",
+      "verified_at": "2026-12-16T18:20:46Z",
+      "effective_from": null
+    }
+  ],
+  "unpriced_models": [
+    {
+      "model": "claude-opus-5.5",
+      "reason": "model_id_unverified",
+      "source_url": "https://platform.claude.com/docs/en/models/overview",
+      "verified_at": "2026-12-16T15:57:58Z"
+    }
+  ]
+}
