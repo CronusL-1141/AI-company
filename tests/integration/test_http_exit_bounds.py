@@ -126,8 +126,8 @@ def test_sigterm_exit_does_not_wait_out_a_locked_database(tmp_path):
 
     SIGTERM is sent once the Codex usage recorder's next tick has sent its write (every
     tick opens one) while the lock is held, so that write is waiting on the lock.
-    Stopping the recorder cancels it, and the cancel finishes only once the lock frees:
-    the exit used to wait for the outside writer, up to the 30s busy timeout. Every
+    Stopping the recorder cancels it, and that cancel used to finish only once the lock
+    was free: the exit waited for the outside writer, up to the 30s busy timeout. Every
     background loop stopped on this path can be caught the same way; the recorder is
     the one a test can catch on demand. The request ledger's flush and StateReaper's
     lease release meet the same lock.
@@ -282,15 +282,15 @@ async def test_lifespan_cleanup_does_not_wait_out_governance_loops_stuck_on_the_
     assert left, "the governance loops' stop was not left behind"
 
 
-async def test_governance_stop_reaches_the_reaper_while_the_watchdog_waits_on_the_lock(
+async def test_governance_stop_reaches_the_reaper_while_the_watchdog_is_slow_to_stop(
     tmp_path, monkeypatch, caplog,
 ):
     """Both loops are told to stop at once; the lease goes back only once both have stopped.
 
-    The reaper is between cycles and the watchdog's lease write waits on the lock. The
-    reaper must still be stopped within the exit budget, not left behind the watchdog;
-    and the lease, which either loop would renew, goes back only after the watchdog has
-    stopped too, here once the lock frees after the budget.
+    The reaper is between cycles and the watchdog's cycle takes longer than the exit
+    budget to clean up. The reaper must still be stopped within the budget, not left
+    behind the watchdog; and the lease, which either loop would renew, goes back only
+    after the watchdog has stopped too.
     """
     caplog.set_level(logging.INFO, logger="aiteam")
     repo, database = await _governance_on_file(tmp_path)
@@ -298,26 +298,34 @@ async def test_governance_stop_reaches_the_reaper_while_the_watchdog_waits_on_th
     reaper, watchdog = StateReaper(repo, bus), WatchdogRunner(WatchdogChecker(repo), bus)
     holder = reaper._lease_holder  # noqa: SLF001
     assert await repo.try_acquire_governance_lease(holder, ttl_seconds=180)
-    reaper_idle = asyncio.Event()
+    reaper_idle, watchdog_busy, watchdog_cleaned_up = asyncio.Event(), asyncio.Event(), asyncio.Event()
 
     async def idle_cycle() -> None:  # the reaper between cycles; what a cycle does is not this test's
         reaper_idle.set()
 
+    async def slow_to_stop_cycle() -> None:
+        watchdog_busy.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            await watchdog_cleaned_up.wait()
+
     monkeypatch.setattr(reaper, "_reap_cycle", idle_cycle)
+    monkeypatch.setattr(watchdog, "_run_cycle", slow_to_stop_cycle)
     reaper.start()
-    await asyncio.wait_for(reaper_idle.wait(), 10)
+    watchdog.start()
+    await asyncio.wait_for(asyncio.gather(reaper_idle.wait(), watchdog_busy.wait()), 10)
     left: set = set()
     try:
         async with _OutsideLock(database) as lock:
-            with _LeaseWrites(get_engine(repo.db_url)) as lease_writes:
-                watchdog.start()
-                await lease_writes.sent(1)  # the watchdog's: the reaper is between cycles
-                # Past the budget, and past the release's own lock wait: a release that did
-                # not wait for the watchdog would have given up by then.
-                lock.release_in(EXIT_WRITE_BUDGET_SECONDS + 2.0)
-                elapsed, left = await _run_cleanup(monkeypatch, reaper, watchdog)
-                stopped_in_budget = [r.getMessage() for r in caplog.records]
-                await _finished(left)  # once the lock frees, as timed above
+            # Past the budget, and past the release's own lock wait: a release that did
+            # not wait for the watchdog would have given up by then.
+            held = EXIT_WRITE_BUDGET_SECONDS + 2.0
+            lock.release_in(held)
+            asyncio.get_running_loop().call_later(held, watchdog_cleaned_up.set)
+            elapsed, left = await _run_cleanup(monkeypatch, reaper, watchdog)
+            stopped_in_budget = [r.getMessage() for r in caplog.records]
+            await _finished(left)  # once the watchdog has cleaned up, as timed above
         # Read before the cleanup below, whose own stops would hand the lease back anyway.
         lease = await asyncio.to_thread(_holder, database)
         messages = [r.getMessage() for r in caplog.records]
@@ -325,7 +333,7 @@ async def test_governance_stop_reaches_the_reaper_while_the_watchdog_waits_on_th
         await watchdog.stop()  # idempotent; stops the loops if the cleanup never ran
         await reaper.stop()
         await get_engine(repo.db_url).dispose()
-    print(f"governance stop with the watchdog's write on a held lock: {elapsed:.2f}s")
+    print(f"governance stop with a watchdog slow to stop: {elapsed:.2f}s")
     assert elapsed < EXIT_WRITE_BUDGET_SECONDS + 1.0, elapsed
     assert "StateReaper stopped" in stopped_in_budget, stopped_in_budget
     assert lease == "", messages

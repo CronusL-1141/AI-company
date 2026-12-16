@@ -186,8 +186,8 @@ class StateReaper:
         await self.stop_loop()
         # 让出治理租约，新实例无需等满 TTL（180s）即可接管治理动作。
         # best-effort：失败只记日志，租约自身的 TTL 仍是兜底。库被锁时最多等
-        # EXIT_WRITE_BUDGET_SECONDS 就放弃（lock_wait 在等锁本身上设限；取消式超时在
-        # 这条 lifespan 退出路径上无效，见 release_governance_lease）。
+        # EXIT_WRITE_BUDGET_SECONDS 就放弃（lock_wait 在等锁本身上设限，见
+        # release_governance_lease）。
         try:
             if await self._repo.release_governance_lease(
                 self._lease_holder, lock_wait=EXIT_WRITE_BUDGET_SECONDS,

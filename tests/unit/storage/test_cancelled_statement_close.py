@@ -3,21 +3,17 @@
 The lifespan exit leaves steps still waiting on the database at the exit budget
 (api/exit_writes). In an in-process host (TestClient's portal, asyncio.run after
 Ctrl-C) the loop is then closed with them still running, and asyncio.Runner.close
-cancels every task once more and waits for all of them. A statement cancelled once
-(the loop's stop) has its connection closed behind it; the second cancel makes
-SQLAlchemy stop the connection's worker thread outright, and the close still
-waiting then asked aiosqlite to stop the thread again. The thread ends at the first
-stop, so the second one was never answered and Runner.close waited forever: the
-full suite once hung 12 hours in TestClient.__exit__.
+cancels every task once more and waits for all of them. Both cancels used to stop the
+connection's worker thread and wait for its answer, but the thread answers only the
+first stop, so Runner.close waited forever: the full suite once hung 12 hours in
+TestClient.__exit__. Now a cancel leaves the thread behind (storage/sqlite_connection).
 """
 
 from __future__ import annotations
 
 import asyncio
-import gc
 import threading
 
-import pytest
 from sqlalchemy import text
 
 from aiteam.storage.engine_pool import EnginePool
@@ -36,8 +32,6 @@ async def _until(condition, what: str) -> None:
     raise AssertionError(f"never reached: {what}")
 
 
-# The cancelled statement's connection never goes back to the pool; collected here, not in a later test.
-@pytest.mark.filterwarnings("ignore:The garbage collector is trying to clean up non-checked-in connection")
 def test_loop_close_ends_a_statement_cancelled_twice(tmp_path):
     pool = EnginePool()
     url = f"sqlite+aiosqlite:///{tmp_path / 'cancel.db'}"
@@ -71,10 +65,11 @@ def test_loop_close_ends_a_statement_cancelled_twice(tmp_path):
     async def leave_a_statement_cancelled_twice() -> None:
         task = asyncio.create_task(statement())
         assert await asyncio.to_thread(in_flight.wait, CLOSE_LIMIT), "the statement never started"
-        task.cancel()  # a loop's stop(): the connection's close is queued behind the statement
+        task.cancel()  # a loop's stop()
         await _until(lambda: queued_behind_statement() >= 1, "the close queued behind the statement")
-        task.cancel()  # a second cancel: the connection's thread is told to stop
-        await _until(lambda: queued_behind_statement() >= 2, "the stop queued behind the statement")
+        task.cancel()
+        await _until(task.done, "the statement's task ended by the second cancel")
+        assert pool.get_engine(url).pool.checkedout() == 0
         asyncio.create_task(release_when_the_loop_closes())
         # Returns with the statement still in flight; Runner.close cancels what is left.
 
@@ -89,5 +84,3 @@ def test_loop_close_ends_a_statement_cancelled_twice(tmp_path):
     release.set()
     assert not closer.is_alive(), "closing the event loop waits forever on a statement cancelled twice"
     assert not driver[0]._thread.is_alive(), "the connection's thread outlived the loop"  # noqa: SLF001
-    driver.clear()
-    gc.collect()
