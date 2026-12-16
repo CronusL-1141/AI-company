@@ -351,6 +351,14 @@ def _record_config_write(data: dict[str, Any]) -> dict[str, Any]:
             "note": "API unreachable and the local record could not be written"}
 
 
+def _restart_reply(reply: dict[str, Any]) -> dict[str, Any]:
+    """Keep the same MCP error for an unreadable busy state on both transports."""
+    if reply.get("error") == "busy_status_unverified":
+        return {"success": False, "error": "busy_unknown",
+                "detail": "无法确认成员是否仍在工作，未重启。确认可以中断后可传 force=true。"}
+    return reply
+
+
 def register(mcp, *, tool_surface=None):
     """Register all infrastructure MCP tools."""
 
@@ -540,9 +548,9 @@ def register(mcp, *, tool_surface=None):
             source_root: Explicitly select an AI Team OS source checkout.
             dry_run: Import-check the replacement and return its startup plan.
 
-        STDIO returns after checking the replacement. HTTP hands off to a separate
-        process and returns its acknowledgement. Use aiteam service restart when
-        the API itself cannot respond.
+        STDIO verifies the replacement. HTTP returns status "accepted" and null
+        success on handoff. Reconnect and check the new PID before reporting success.
+        Use aiteam service restart when the API itself cannot respond.
         """
         from aiteam.runtime import apply
 
@@ -555,20 +563,17 @@ def register(mcp, *, tool_surface=None):
             if not dry_run:
                 from aiteam.runtime.restart_worker import start_background_restart
 
-                return start_background_restart(url, force=force, source_root=source_root)
+                return _restart_reply(start_background_restart(url, force=force, source_root=source_root))
         else:
             url = ""
         result = apply("restart", url=url, force=force, source_root=source_root, dry_run=dry_run)
         if not result.ok:
-            if result.reason == "busy_status_unverified":
-                return {"success": False, "error": "busy_unknown",
-                        "detail": "无法确认成员是否仍在工作，未重启。确认可以中断后可传 force=true。"}
             error = {"success": False, "error": result.reason, "detail": result.message}
             if lock := result.detail.get("lock"):
                 error["lock"] = lock
             if result.pid and result.detail.get("stopped"):
                 error["new_pid"] = result.pid
-            return error
+            return _restart_reply(error)
         if dry_run:
             return {**result.detail, "success": True, "dry_run": True, "detail": result.message}
         response = {

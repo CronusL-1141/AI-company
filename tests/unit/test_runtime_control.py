@@ -72,6 +72,71 @@ def test_preflight_failure_keeps_original_process_and_registration(running):
     control.registry.save.assert_not_called()
 
 
+@pytest.fixture
+def older_service(running):
+    db, status = running
+    return db, status.model_copy(update={
+        "ok": False, "reason": "contract_mismatch", "detail": {"reason": "service_too_old"},
+    })
+
+
+@pytest.mark.parametrize("busy", ["busy_agents", "busy_status_unverified"])
+def test_restart_across_contract_checks_busy_in_the_verified_database(older_service, busy):
+    db, old = older_service
+    control.restart.guard_idle.return_value = {"success": False, "error": busy, "detail": "未确认空闲。"}
+
+    result = _change(db, old)
+
+    assert not result.ok and result.reason == busy
+    check = control.restart.guard_idle.call_args.kwargs
+    assert check["offline"] and check["db_path"] == db and not check["force"]
+    control.restart.stop_local_api.assert_not_called()
+
+
+@pytest.mark.parametrize("reason", ["client_too_old", "unreadable", None])
+def test_force_cannot_override_other_contract_refusals(running, reason):
+    db, status = running
+    refused = status.model_copy(update={
+        "ok": False, "reason": "contract_mismatch", "detail": {"reason": reason},
+    })
+
+    assert _change(db, refused, force=True) == refused
+    control.restart.stop_local_api.assert_not_called()
+
+
+def test_force_cannot_override_unverified_identity_across_contracts(older_service):
+    db, old = older_service
+    control.restart.pin_process.return_value = None
+
+    assert _change(db, old, force=True).reason == "ownership_unverified"
+    control.restart.stop_local_api.assert_not_called()
+
+
+def test_automatic_upgrade_still_requires_a_version_increase_across_contracts(older_service):
+    db, old = older_service
+    control.restart.preflight.return_value["version"] = old.version
+
+    assert _change(db, old, automatic=True).reason == "upgrade_unverified"
+    control.restart.stop_local_api.assert_not_called()
+
+
+@pytest.mark.parametrize("detail", [{}, {"contract": {"current": 3, "oldest_client": 1}}])
+def test_matching_version_alone_does_not_confirm_the_preflighted_interface(running, monkeypatch, detail):
+    db, status = running
+    plan = control.restart.preflight.return_value
+    plan["contract"] = {"current": 4, "oldest_client": 1}
+    ready = status.model_copy(update={
+        "pid": 137, "created_at": 30.0, "version": plan["version"], "started": True,
+        "detail": detail,
+    })
+    monkeypatch.setattr(control.startup, "ensure_locked", Mock(return_value=ready))
+
+    outcome = _change(db, status)
+
+    assert not outcome.ok and outcome.reason == "replacement_unverified"
+    control.registry.save.assert_not_called()
+
+
 def test_failed_restart_reveals_old_process_has_exited(running, monkeypatch):
     db, status = running
     failure = RuntimeStatus(ok=False, state="unavailable", reason="health_timeout", message="新进程未就绪。")

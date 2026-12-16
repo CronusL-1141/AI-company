@@ -98,8 +98,9 @@ def test_http_restart_reports_worker_creation_separately_from_replacement(machin
                 log.rmdir()
                 saved.rename(log)
             reply = (await _call(client, 4, "os_restart_api"))["result"]["structuredContent"]
-            assert reply["success"] and reply["old_pid"] == original["pid"]
-            assert "已交接" in reply["message"] and "new_pid" not in reply
+            assert reply["success"] is None and reply["status"] == "accepted"
+            assert reply["old_pid"] == original["pid"] and "new_pid" not in reply
+            assert "尚未确认" in reply["message"] and "aiteam service status" in reply["message"]
 
     asyncio.run(exercise())
     wait_until(lambda: original["pid"] not in machine.listeners(), 45, "HTTP worker to retire the original API")

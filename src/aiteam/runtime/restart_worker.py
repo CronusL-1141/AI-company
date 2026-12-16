@@ -13,7 +13,7 @@ from typing import Any, Literal
 import psutil
 
 from aiteam.paths import DATA_DIR_ENV, DataDirMissing
-from aiteam.runtime import process, provider, registry
+from aiteam.runtime import process, provider, registry, restart
 from aiteam.runtime.center import MANAGER_ENV
 
 logger = logging.getLogger(__name__)
@@ -52,7 +52,7 @@ def start_background_restart(url: str, *, force: bool, source_root: str) -> dict
     if os.environ.get("AITEAM_API_URL"):
         return {"success": False, "error": "manual_api_url", "detail": "已设置固定 API 连接地址，无法启停服务。"}
     try:
-        _, port = registry.local_address(url)
+        host, port = registry.local_address(url)
         if not port:
             return {"success": False, "error": "invalid_address", "detail": "无法确定本机服务的原地址。"}
         db = registry.selected_db()
@@ -63,6 +63,10 @@ def start_background_restart(url: str, *, force: bool, source_root: str) -> dict
         reason = "missing_data_dir" if isinstance(exc, DataDirMissing) else "ownership_unverified"
         return {"success": False, "error": reason, "detail": str(exc)}
 
+    # Report a refusal while the HTTP caller is still connected. The worker repeats
+    # the check under the startup lock immediately before stopping this service.
+    if problem := restart.guard_idle(port, host=host, force=force, db_path=db, offline=True):
+        return problem
     args = [url, str(db), str(current.pid), str(created_at)]
     if force:
         args.append("--force")
@@ -74,8 +78,9 @@ def start_background_restart(url: str, *, force: bool, source_root: str) -> dict
         logger.warning("Could not hand off API restart: %s", exc)
         return {"success": False, "error": "spawn_failed", "detail": str(exc)}
     return {
-        "success": True, "status": "started", "old_pid": current.pid, "api_url": url,
-        "message": "已交接本机重启。运行 aiteam service status 查看实际结果。",
+        "success": None, "status": "accepted", "old_pid": current.pid, "api_url": url,
+        "message": (f"重启请求已受理，尚未确认完成。原进程号为 {current.pid}。"
+                    "请运行 aiteam service status 核对新进程号。"),
     }
 
 
