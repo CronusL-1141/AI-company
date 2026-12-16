@@ -48,6 +48,9 @@ async def _export_snapshot(db_url: str, path: Path, computer: dict[str, str]) ->
                 # The recorder commits the charges just before it projects the corresponding usage.
                 if (row.priced_requests or 0) > row.requests:
                     raise ProjectionInProgressError("用量和金额正在更新，请稍后重新导出")
+                model = portable_label(row.model, "model-private", key=True)
+                if model != row.model:
+                    row = row.model_copy(update={"model": model})
                 writer.add(row)
         return writer.publish(path)
 

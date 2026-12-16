@@ -1500,8 +1500,8 @@ export const en: Translations = {
       importing: 'Importing usage…',
       downloadStarted: 'Download started.',
       exportOmitted: (n: string) => n === '1'
-        ? '1 request was left out because its session ID could not be found.'
-        : `${n} requests were left out because their session IDs could not be found.`,
+        ? '1 request was left out because its source computer or session ID could not be verified.'
+        : `${n} requests were left out because their source computers or session IDs could not be verified.`,
       cancel: 'Cancel',
       computers: 'From other computers',
       added: (name: string, added: string, existing: string) =>

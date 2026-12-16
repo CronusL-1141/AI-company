@@ -10,9 +10,16 @@ from sqlalchemy import insert, select
 
 from aiteam.clock import from_timestamp
 from aiteam.storage.connection import begin_write, get_engine, get_session, init_db
-from aiteam.storage.models import AgentModel, CodexUsageChargeModel, PricingUsageBucketModel, UsageTimeBucketModel
+from aiteam.storage.models import (
+    AgentModel,
+    CodexUsageChargeModel,
+    CodexUsageObservationModel,
+    PricingUsageBucketModel,
+    UsageTimeBucketModel,
+)
 from aiteam.storage.pricing_usage_buckets import add_up
 from aiteam.storage.usage_buckets import UsageBucketStore, write_source_buckets
+from aiteam.sync import context as sync_context
 from aiteam.types import HarnessId, UsageBucket
 
 EPOCH = 1_800_000_000
@@ -123,3 +130,41 @@ async def test_settling_a_charge_displaces_both_ledgers_even_when_the_amount_is_
     assert await usage_rows(database) == [
         ("other-thread", EPOCH, "model", "fast", 12, "imported-project", "import:other"),
     ]
+
+
+@pytest.mark.parametrize("role, origins", [("center", ("desk",)), ("edge", ("", "desk"))])
+async def test_pricing_across_quarters_displaces_only_the_sync_nodes_own_measurements(database, role, origins):
+    # The second response on an edge predates sync. A different node's
+    # journal entry shares the same time window but must not evict an import.
+    records = [
+        ("first", "desk", EPOCH, 10),
+        ("second", origins[0], EPOCH + 900, 20),
+        ("foreign", "other", EPOCH + 900, 30),
+    ]
+    for source, _, epoch, _ in records:
+        await add_import(database, source, epoch)
+    sync_context.set_process_node("desk", role, own_origins=origins)
+    try:
+        async with get_session(database) as session:
+            for source, origin, epoch, amount in records:
+                at = from_timestamp(epoch + 30)
+                session.add(CodexUsageObservationModel(
+                    observation_id=source, source_namespace="codex", source_id=source, saved_at=at,
+                    occurred_at=at, response_id=source, kind="ledger", origin_node=origin, payload={},
+                ))
+                session.add(CodexUsageChargeModel(
+                    response_id=source, source_id=source, occurred_at=at, status="priced",
+                    model="model", tier_basis="logged", service_tier="", amount_pico_usd=amount,
+                ))
+            await session.flush()
+            await add_up(session, ["first", "second", "foreign"])
+        assert await pricing_rows(database) == [
+            ("first", EPOCH, "", 10, "desk"),
+            ("foreign", EPOCH + 900, "fast", 8, "import:other"),
+            ("second", EPOCH + 900, "", 20, "desk"),
+        ]
+        assert await usage_rows(database) == [
+            ("foreign", EPOCH + 900, "model", "fast", 12, "imported-project", "import:other"),
+        ]
+    finally:
+        sync_context.set_process_node("", "standalone")

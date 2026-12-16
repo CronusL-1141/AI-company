@@ -335,17 +335,20 @@ async def test_using_the_real_cli_propagates_invalid_archive_reason(initialized_
     assert response.json()["detail"] == {"code": "not_usage", "message": "不是用量文件"}
     assert (await client.get("/api/usage/imports")).json()["data"] == []
 
-async def test_download_reports_the_requests_missing_a_portable_session_id(initialized_usage_client):
+
+async def test_download_counts_missing_session_ids_and_unknown_sources_after_sync(initialized_usage_client):
     client, database = initialized_usage_client
     with sqlite3.connect(database) as connection:
         connection.execute(
             "INSERT INTO usage_time_buckets "
             "(source_id, bucket_epoch, model, service_tier, requests, harness, measured_at, origin_node) "
-            "VALUES ('gone', 900, '', '', 17, 'claude-code', '2026-12-15 00:00:00', '')"
+            "VALUES ('gone', 900, '', '', 17, 'claude-code', '2026-12-15 00:00:00', ''), "
+            "('old-node', 900, '', '', 5, 'codex', '2026-12-15 00:00:00', 'edge-old'), "
+            "('import', 900, '', '', 8, 'codex', '2026-12-15 00:00:00', 'import:elsewhere')"
         )
     result = await client.get("/api/usage/export")
     assert result.status_code == 200
-    assert result.headers["X-Aiteam-Omitted-Requests"] == "17"
+    assert result.headers["X-Aiteam-Omitted-Requests"] == "22"
     header, = gzip.decompress(result.content).splitlines()
-    assert json.loads(header)["omitted_requests"] == 17
+    assert json.loads(header)["omitted_requests"] == 22
     assert json.loads(header)["totals"] == {}

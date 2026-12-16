@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import importlib.util
 import sqlite3
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -15,6 +17,14 @@ from aiteam.sync import changelog, hlc, tables
 from aiteam.sync.tables import SYNCED_TABLES
 
 ROOT = Path(__file__).resolve().parents[3]
+
+
+def test_changelog_can_be_the_first_module_loaded():
+    result = subprocess.run(
+        [sys.executable, "-c", "import aiteam.sync.changelog"],
+        cwd=ROOT / "src", check=False, text=True, capture_output=True, timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
 
 
 def _url(path: Path) -> str:

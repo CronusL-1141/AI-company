@@ -180,6 +180,7 @@ def test_unusable_file_has_a_specific_error(tmp_path, damage, message):
     pytest.param({"session": "a/b"}, id="session-separator"),
     pytest.param({"session": "a\\b"}, id="session-windows-separator"),
     pytest.param({"session": "a\x00b"}, id="session-control"),
+    pytest.param({"model": "/models/sample.gguf"}, id="private-model-path"),
     pytest.param({"model": "a\ud800b"}, id="unpaired-surrogate"),
     pytest.param({"agent": "subagent"}, id="codex-agent"),
 ])

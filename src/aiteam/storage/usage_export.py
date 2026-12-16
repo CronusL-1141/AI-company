@@ -14,6 +14,7 @@ from aiteam.storage.models import (
     PricingCatalogPeriodModel,
     PricingUsageBucketModel,
     ProjectModel,
+    SyncIntakeModel,
     UsageTimeBucketModel,
 )
 from aiteam.storage.partition import imported, within
@@ -22,14 +23,16 @@ from aiteam.sync import context
 from aiteam.types import TOKEN_LAYERS, HarnessId, PricingUsageTransferRow
 
 _Usage, _Price = UsageTimeBucketModel, PricingUsageBucketModel
+_NATIVE = ~imported(_Usage.origin_node)
 
 
 def _measured_here():
-    # Even after leaving a sync, a known foreign node is not this machine.
     origins = context.own_origins()
-    if origins is None:
-        origins = ("", context.node_id())
-    return within(_Usage.origin_node, origins) & ~imported(_Usage.origin_node)
+    if origins is not None:
+        return within(_Usage.origin_node, origins) & _NATIVE
+    # A former center can hold an edge's baseline under the empty origin too.
+    edge_baseline = select(SyncIntakeModel.node).where(SyncIntakeModel.baseline_owner).exists()
+    return (_Usage.origin_node == "") & ~edge_baseline
 
 
 _AGENT_JOIN = and_(_Usage.harness == HarnessId.CLAUDE_CODE.value, AgentModel.id == _Usage.source_id)
@@ -46,13 +49,19 @@ _PORTABLE = or_(
 async def export_metadata(session: AsyncSession) -> dict:
     """Pin metadata and usage to one SQLite snapshot, including the pricing backlog."""
     await session.execute(text("BEGIN"))
+    local = _measured_here()
     project_ids = (
         select(_Usage.project_id).outerjoin(AgentModel, _AGENT_JOIN)
-        .where(_measured_here(), _PORTABLE, _Usage.project_id.is_not(None)).distinct().subquery()
+        .where(local, _PORTABLE, _Usage.project_id.is_not(None)).distinct().subquery()
     )
+    omitted_rows = local & ~_PORTABLE
+    if context.own_origins() is None:
+        # Leaving clears the local node identity. Count unresolved origins, excluding known incoming rows.
+        incoming_nodes = select(SyncIntakeModel.node)
+        omitted_rows |= _NATIVE & ~local & _Usage.origin_node.not_in(incoming_nodes)
     omitted = await session.scalar(
         select(func.sum(_Usage.requests)).outerjoin(AgentModel, _AGENT_JOIN)
-        .where(_measured_here(), ~_PORTABLE)
+        .where(omitted_rows)
     )
     projects = await session.execute(
         select(project_ids.c.project_id, ProjectModel.name)
@@ -75,13 +84,12 @@ async def export_rows(session: AsyncSession, projects: list[dict[str, str]]) -> 
     """Select only portable fields. A stored local agent UUID is not a host session ID."""
     numbers = {p["id"]: i for i, p in enumerate(projects)}
     # The ledgers already carry the owning thread selected by codex_usage_rules.
-    same_cell = and_(SAME_CELL, _Price.origin_node == _Usage.origin_node)
     query = (
         select(_Usage.harness, _Usage.source_id, AgentModel.session_id, AgentModel.role, AgentModel.cc_tool_use_id,
                _Usage.bucket_epoch, _Usage.model, _Usage.service_tier, *(getattr(_Usage, k) for k in TOKEN_LAYERS),
                _Usage.requests, _Price.amount_pico_usd, _Price.priced_requests, _Price.assumed_tier_requests,
                _Usage.project_id, _Usage.measured_at)
-        .select_from(_Usage).outerjoin(_Price, same_cell)
+        .select_from(_Usage).outerjoin(_Price, SAME_CELL)
         .outerjoin(AgentModel, _AGENT_JOIN)
         .where(_measured_here(), _PORTABLE)
         .order_by(_Usage.source_id, _Usage.bucket_epoch, _Usage.model, _Usage.service_tier)

@@ -888,7 +888,7 @@ test('successful download reports omitted requests only when at least one was om
   });
   for (const lang of ['zh', 'en']) {
     const t = languages[lang];
-    for (const [omittedRequests, displayed] of [[0n, ''], [12001n, '12,001'], [9007199254740993n, '9,007,199,254,740,993']]) {
+    for (const [omittedRequests, displayed] of [[0n, ''], [1n, '1'], [12001n, '12,001'], [9007199254740993n, '9,007,199,254,740,993']]) {
       const notices = [];
       const load = loader({
         react: { ...React, useRef: (current) => ({ current }), useState: (initial) => [initial, (next) => {
@@ -908,6 +908,10 @@ test('successful download reports omitted requests only when at least one was om
       await exportFile.props.onClick();
       const text = t.usageOverview.transfer;
       assert.deepEqual(notices, [omittedRequests ? `${text.downloadStarted} ${text.exportOmitted(displayed)}` : text.downloadStarted]);
+      if (omittedRequests) {
+        assert.match(notices[0], lang === 'zh' ? /来源/ : /source/);
+        assert.ok(notices[0].includes(displayed));
+      }
       assert.equal(link.download, 'aiteam-usage-computer.jsonl.gz');
     }
   }

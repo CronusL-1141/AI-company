@@ -1491,7 +1491,7 @@ export const zh = {
       exporting: '正在准备下载…',
       importing: '正在导入用量…',
       downloadStarted: '已开始下载。',
-      exportOmitted: (n: string) => `另有 ${n} 次请求找不到会话号，没有导出。`,
+      exportOmitted: (n: string) => `另有 ${n} 次请求无法确认来源电脑或会话编号，未导出。`,
       cancel: '取消',
       computers: '来自其他电脑',
       added: (name: string, added: string, existing: string) =>

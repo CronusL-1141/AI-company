@@ -85,7 +85,7 @@ def export_file(
         result = await export_usage(url, output)
         message = f"已导出 {result['requests']:,} 次请求"
         if omitted := result["omitted_requests"]:
-            message += f"。另有 {omitted:,} 次请求找不到会话号，没有导出。"
+            message += f"。另有 {omitted:,} 次请求无法确认来源电脑或会话编号，未导出。"
         return result, f"{message}\n{result['path']}"
 
     _run(db, run, write=False, as_json=as_json)

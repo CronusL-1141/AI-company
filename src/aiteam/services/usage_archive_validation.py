@@ -26,6 +26,7 @@ _PRIVATE_LABEL = re.compile(
     r"(?:^|[\s(\[{])(?:~?[\\/]|[A-Za-z]:[\\/])|[\\/](?:users|home)[\\/]|@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b",
     re.IGNORECASE,
 )
+_EXPLICIT_PATH = re.compile(r"^\s*(?:\.{1,2}[\\/]|file:)", re.IGNORECASE)
 _IDENTIFIER_SEPARATOR = re.compile(r"[:/\\]")
 
 
@@ -84,12 +85,19 @@ def _text(value: object, *, allow_empty: bool = False) -> str:
     return value
 
 
-def portable_label(value: str, kind: str) -> str:
-    """Keep a stable, neutral label if a host or project name itself contains private text."""
+def portable_label(value: str, kind: str, *, key: bool = False) -> str:
+    """Replace private text with a stable alias. Keys keep blanks and reserve the alias prefix."""
+    prefix = f"{kind}-"
     try:
-        return _text(value)
+        label = _text(value, allow_empty=key)
     except ArchiveError:
-        return f"{kind}-{hashlib.sha256(value.encode('utf-8', 'replace')).hexdigest()[:12]}"
+        label = None
+    if label is None or (key and _EXPLICIT_PATH.match(label)):
+        digest = hashlib.sha256(value.encode("utf-8", "surrogatepass")).hexdigest()
+        return prefix + (digest if key else digest[:12])
+    if key and label.startswith(prefix):
+        return f"{prefix}label-{label}"
+    return label
 
 
 def _identifier(value: object) -> None:

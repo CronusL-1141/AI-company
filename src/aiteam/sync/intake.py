@@ -16,7 +16,8 @@ Rows are rows of their origin's sessions, and only that node writes them:
   baseline: the first edge the center ever heard from); anything else is refused;
 * a row the center holds with another owner is skipped and stays as it is (written
   on two machines: the owner wins, aiteam.types.SyncSessionAck);
-* a measurement replaces any imported rows for the same session and quarter hour;
+* when the center has imports, a measurement replaces imported rows for the same
+  session and quarter hour;
 * a unique value held by another row of the same owner moves to the incoming row
   (the edge re-created it under another id); one held by another owner skips it;
 * columns numbered per database get the center's next number, the edge's number
@@ -43,7 +44,6 @@ from aiteam.services.usage_coverage import LEADER_ROLE
 from aiteam.storage.connection import get_engine
 from aiteam.storage.partition import claude_agent_source, driver_sql, edge_origins, is_imported
 from aiteam.storage.usage_displacement import (
-    USAGE_LEDGER_TABLES,
     claude_aliases,
     displace_imports,
     displace_recognized_quarters,
@@ -55,7 +55,7 @@ from aiteam.sync import context as sync_context
 from aiteam.sync.changelog import suppressed
 from aiteam.sync.protocol import INTAKE_DUTY, timing
 from aiteam.sync.rows import Rows, quote
-from aiteam.sync.tables import KEPT_ON_DELETE, ORIGIN_COLUMN, SESSION_RENUMBERED, SESSION_TABLES
+from aiteam.sync.tables import KEPT_ON_DELETE, ORIGIN_COLUMN, SESSION_RENUMBERED, SESSION_TABLES, USAGE_LEDGER_TABLES
 from aiteam.types import (
     HarnessId,
     SyncChange,
@@ -85,6 +85,8 @@ class _SessionRows(Rows):
         super().__init__(conn, SESSION_TABLES)
         self.owners = _owners(origin, owns_baseline)
         self.origin = origin
+        # Import rows and their computer record are written or removed in the same transaction.
+        self._has_usage_imports = bool(conn.exec_driver_sql("SELECT EXISTS (SELECT 1 FROM usage_imports)").scalar_one())
         self._claude_sources = self._batch_claude_sources(changes)
         self._usage_aliases: dict[str, set[str]] = {}
 
@@ -112,7 +114,7 @@ class _SessionRows(Rows):
         incoming = self._numbered_here(table, row, current)
         if not self._free_unique_values(table, pk, incoming):
             return _SKIPPED
-        if measurement:
+        if measurement and self._has_usage_imports:
             self._displace_usage(incoming)
         self.upsert(table, incoming, [c for c in self.shape(table).columns if c in incoming])
         if table == "agents" and incoming.get("id") == pk:
@@ -211,7 +213,9 @@ class _SessionRows(Rows):
                 self._reconcile_usage(pk, portable)
 
     def _reconcile_usage(self, source_id: str, portable: str) -> None:
-        displace_recognized_quarters(self.conn, source_id=source_id, portable_source=portable, origins=self.owners)
+        # Keep confirming aliases even before the first import: the importer uses them too.
+        if self._has_usage_imports:
+            displace_recognized_quarters(self.conn, source_id=source_id, portable_source=portable, origins=self.owners)
 
     def _next_number(self, table: str, column: str) -> int:
         return int(self.conn.exec_driver_sql(

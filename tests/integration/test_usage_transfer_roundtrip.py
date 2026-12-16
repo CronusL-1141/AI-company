@@ -14,7 +14,9 @@ from tempfile import TemporaryDirectory
 import pytest
 import pytest_asyncio
 
+from aiteam.sync import cli as sync_cli
 from aiteam.sync import context as sync_context
+from aiteam.sync import node as sync_node
 from aiteam.types import NodeRole
 
 from .usage_transfer_helpers import MODEL_A, MODEL_B, QUARTER, UNPRICED, CodexReply, Machine
@@ -248,6 +250,83 @@ async def test_copied_codex_log_measured_locally_replaces_the_imported_usage_and
     """, FIRST_EPOCH) == [(MODEL_B, "fast", 24 * MILLI_USD, "")]
     local.remove("source")
     assert totals(local) == (3, 3_400, 38 * MILLI_USD, 3)
+
+
+async def test_edge_exports_the_price_settled_after_joining_for_a_baseline_request(machines):
+    source = await Machine.create(machines / "source")
+    target = await Machine.create(machines / "target", rate=90)
+    try:
+        await source.record_codex(CodexReply("baseline", 1_000))
+        await source.enable_sync(EDGE, NodeRole.EDGE, EDGE_HARDWARE)
+        # This is the persisted shape of a pre-sync bucket priced after its machine joined.
+        async with source.engine.begin() as conn:
+            await conn.exec_driver_sql("UPDATE pricing_usage_buckets SET origin_node = ?", (EDGE,))
+        assert source.sql("SELECT origin_node FROM usage_time_buckets") == [("",)]
+        path = source.export(machines / "edge-baseline.jsonl.gz", hardware=EDGE_HARDWARE)
+        target.import_file(path, "edge")
+        assert totals(target) == (1, 1_000, 10 * MILLI_USD, 1)
+    finally:
+        await source.engine.dispose()
+        await target.engine.dispose()
+
+
+def leave_sync(machine: Machine, hardware: str, monkeypatch) -> None:
+    with monkeypatch.context() as patch:
+        patch.setattr(sync_node, "hardware_uuid", lambda: hardware)
+        assert sync_cli.main(["leave", "--db", str(machine.db), "--apply"]) == 0
+
+
+async def test_leaving_an_edge_counts_its_old_node_requests_but_keeps_standalone_use(machines, transfers, monkeypatch):
+    source = await sync_source(machines)
+    target = await Machine.create(machines / "target")
+    path = machines / "detached-edge.jsonl.gz"
+    try:
+        source.import_file(transfers.earlier, "other", hardware=EDGE_HARDWARE)
+        before = json.loads(source.cli("export", "--json", "--output", str(path), hardware=EDGE_HARDWARE))
+        assert (before["requests"], before["omitted_requests"]) == (1, 0)
+
+        leave_sync(source, EDGE_HARDWARE, monkeypatch)
+        await source.record_codex(CodexReply("after-leave", 2_000))
+        after = json.loads(source.cli("export", "--json", "--output", str(path), hardware=EDGE_HARDWARE))
+        assert (after["requests"], after["omitted_requests"]) == (1, 1)
+        header = json.loads(gzip.decompress(path.read_bytes()).splitlines()[0])
+        assert header["omitted_requests"] == 1
+        target.import_file(path, "edge")
+        assert totals(target) == (1, 2_000, 20 * MILLI_USD, 1)
+        assert target.sql("SELECT source_id FROM usage_time_buckets") == [("after-leave",)]
+    finally:
+        await source.engine.dispose()
+        await target.engine.dispose()
+
+
+async def test_leaving_a_center_does_not_export_its_edges_baseline_as_local_usage(machines, monkeypatch):
+    baseline = await Machine.create(machines / "baseline")
+    edge = await sync_source(machines)
+    try:
+        await baseline.record_codex(CodexReply("copied-edge-baseline", 2_000))
+        center = await Machine.create(machines / "center", from_database=baseline.db)
+        try:
+            await center.enable_sync(CENTER, NodeRole.CENTER, SOURCE_HARDWARE)
+            await edge.send_usage_to(center, origin=EDGE, destination=CENTER)
+            sync_context.set_process_node(CENTER, "center", own_origins=(CENTER,))
+            try:
+                await center.record_codex(CodexReply("local-center", 3_000))
+            finally:
+                sync_context.set_process_node("", "standalone")
+            assert center.sql("SELECT source_id, origin_node FROM usage_time_buckets ORDER BY source_id") == [
+                ("copied-edge-baseline", ""), ("local-center", CENTER), ("synced", EDGE),
+            ]
+
+            leave_sync(center, SOURCE_HARDWARE, monkeypatch)
+            path = machines / "detached-center.jsonl.gz"
+            result = json.loads(center.cli("export", "--json", "--output", str(path), hardware=SOURCE_HARDWARE))
+            assert (result["requests"], result["omitted_requests"]) == (0, 2)
+            assert len(gzip.decompress(path.read_bytes()).splitlines()) == 1
+        finally:
+            await center.engine.dispose()
+    finally:
+        await baseline.engine.dispose()
+        await edge.engine.dispose()
 
 
 async def test_sync_intake_supersedes_the_identical_rows_previously_imported_from_that_edge(machines):

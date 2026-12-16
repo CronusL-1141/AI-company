@@ -23,6 +23,11 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from sqlalchemy import Table
 
+# Both ledgers are measured on the session's node. File imports stay local.
+USAGE_LEDGER_TABLES = frozenset({"usage_time_buckets", "pricing_usage_buckets"})
+IMPORT_PREFIX = "import:"
+IMPORT_GLOB = IMPORT_PREFIX + "*"
+
 SESSION_TABLES = frozenset({
     "events",
     "agent_activities",
@@ -45,12 +50,7 @@ SESSION_TABLES = frozenset({
     "feedback_submissions",
     # Dispatches, wakes and handbacks of this node's sessions, append-only.
     "agent_dispatches",
-    # The time-bucketed usage ledger: written by the node that measured the session
-    # (its transcripts, its Codex journal), never projected again on the center.
-    "usage_time_buckets",
-    # What those rows cost: added up where the requests were priced, so the center gets
-    # an edge's amounts without its single charges.
-    "pricing_usage_buckets",
+    *USAGE_LEDGER_TABLES,
 })
 
 SHARED_TABLES = frozenset({

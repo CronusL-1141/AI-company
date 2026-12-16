@@ -1,5 +1,5 @@
 {
   "generation": 1,
-  "migration_digest": "b56ba4cd202e1710e213456cf3468f3ecb88bcd1e57e75cacdc03980ea5e846b",
-  "reason": "任务 5d463ec0 新增本机表 usage_imports 与 usage_source_aliases。同步表集合和原有行不变，用量触发器只排除新增的 import: 来源。回退前先撤掉导入，旧版重建触发器后照常处理其余行，结构代号保持 1。"
+  "migration_digest": "b80fd7b746111ddcec3df29c1f6de0d09eecf8da0c0812101380d18310e9bdab",
+  "reason": "任务 5d463ec0 新增本机表 usage_imports 和 usage_source_aliases，用量触发器只排除 import: 来源。回退前先撤掉导入。归拢常量解开循环导入后，与 63406a8f 的 54 张同步表和 170 条触发器定义逐项相同，结构代号保持 1。"
 }

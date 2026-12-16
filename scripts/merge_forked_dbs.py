@@ -106,7 +106,6 @@ from sqlalchemy import DateTime  # noqa: E402
 from aiteam.ids import content_id  # noqa: E402
 from aiteam.storage.models import Base, TaskMemoModel  # noqa: E402
 from aiteam.storage.partition import claude_agent_source, import_origin, is_imported  # noqa: E402
-from aiteam.storage.usage_displacement import USAGE_LEDGER_TABLES  # noqa: E402
 from aiteam.storage.usage_imports import available_name  # noqa: E402
 from aiteam.sync.merge import STATUS_RANKS, decode, revision_of  # noqa: E402
 from aiteam.sync.rows import quote, stored_form  # noqa: E402
@@ -119,6 +118,7 @@ from aiteam.sync.tables import (  # noqa: E402
     SESSION_TABLES,
     SHARED_TABLES,
     SYNC_BOOKKEEPING_TABLES,
+    USAGE_LEDGER_TABLES,
     sync_key,
 )
 from aiteam.types import NODE_ID_PATTERN, HarnessId, NodeIdentity, NodeRole, TaskMemo  # noqa: E402

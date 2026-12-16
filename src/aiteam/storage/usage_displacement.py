@@ -15,7 +15,6 @@ from aiteam.storage.partition import Origins, claude_agent_source, imported, wit
 from aiteam.types import HarnessId
 
 _LEDGERS = (UsageTimeBucketModel.__table__, PricingUsageBucketModel.__table__)
-USAGE_LEDGER_TABLES = frozenset(table.name for table in _LEDGERS)
 _Alias = UsageSourceAliasModel
 
 

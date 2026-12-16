@@ -242,7 +242,7 @@ aiteam usage imports
 aiteam usage imports --remove Desk
 ```
 
-The file includes computer and project names, host session IDs, model names, 15-minute usage and the original API-equivalent amounts. Keep it private. The export omits requests with no portable session ID and reports their count. Usage from imports and sync stays out of the export. A session in a given quarter-hour counts only once. Local measurements and synchronized usage take precedence. Imports do not change plan capacity estimates.
+The file includes computer and project names, host session IDs, model names, 15-minute usage and the original API-equivalent amounts. Keep it private. The export replaces local model paths with neutral labels. It reports how many requests were left out because their session IDs or source computers could not be verified. This can happen after leaving sync. Imported and synchronized usage stays out of the export. A session in a given quarter-hour counts only once. Local measurements and synchronized usage take precedence. Imports do not change plan capacity estimates.
 
 **Before downgrading**, keep the files and remove imported computers. Import them again after upgrading. Older writers cannot distinguish imported rows from local measurements.
 

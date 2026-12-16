@@ -57,19 +57,19 @@ from contextlib import contextmanager
 from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import AsyncEngine
 
-from aiteam.storage.partition import imported_sql
-from aiteam.storage.usage_displacement import USAGE_LEDGER_TABLES
 from aiteam.sync import hlc as clock
 from aiteam.sync.hlc import tick_sql
 from aiteam.sync.rows import quote
 from aiteam.sync.tables import (
     CONFIG_FIELDS,
     FIELD_CLOCK_TABLES,
+    IMPORT_GLOB,
     LOCAL_COLUMNS,
     ORIGIN_COLUMN,
     SHARED_TABLES,
     SYNCED_TABLES,
     TOMBSTONE_TABLES,
+    USAGE_LEDGER_TABLES,
     sync_key,
 )
 from aiteam.types import SyncFace
@@ -124,7 +124,7 @@ def _record(table: str, key_sql: str, kind: str, alias: str, condition: str = ""
     conditions = [condition] if condition else []
     if table in USAGE_LEDGER_TABLES:
         origin = f"{alias}.{quote(ORIGIN_COLUMN)}"
-        conditions.append(f"NOT ({imported_sql(origin)})")
+        conditions.append(f"NOT ({origin} GLOB '{IMPORT_GLOB}')")
     where = " WHERE " + " AND ".join(conditions) if conditions else ""
     return (
         f"INSERT INTO sync_changes (table_name, pk, kind, hlc) "

@@ -14,18 +14,17 @@ from __future__ import annotations
 
 from typing import Any
 
-from sqlalchemy import ColumnElement, TextClause, bindparam, false, text, true
+from sqlalchemy import ColumnElement, TextClause, bindparam, false, literal, text, true
 
 from aiteam.services.usage_coverage import LEADER_ROLE
 from aiteam.sync import context as sync_context
+from aiteam.sync.tables import IMPORT_GLOB, IMPORT_PREFIX
 from aiteam.types import HarnessId
 
 # Every way of reading a partition below is written once, here: an ORM condition, a
 # text clause, a fragment for plain driver SQL, a test of one origin.
 
 Origins = tuple[str, ...] | None  # None: every row
-IMPORT_PREFIX = "import:"
-_IMPORT_GLOB = IMPORT_PREFIX + "*"
 
 
 def is_imported(origin: str) -> bool:
@@ -37,12 +36,7 @@ def import_origin(computer_id: str) -> str:
 
 
 def imported(column: Any) -> ColumnElement[bool]:
-    return column.op("GLOB", is_comparison=True)(_IMPORT_GLOB)
-
-
-def imported_sql(origin_sql: str) -> str:
-    """The imported-origin condition for a trusted SQL column expression."""
-    return f"{origin_sql} GLOB '{_IMPORT_GLOB}'"
+    return column.op("GLOB", is_comparison=True)(IMPORT_GLOB)
 
 
 def claude_source(session: str, agent: str | None) -> str:
@@ -63,7 +57,12 @@ def edge_origins(node_id: str) -> tuple[str, str]:
 
 def within(column: Any, origins: Origins) -> ColumnElement[bool]:
     """A condition keeping the rows of ``origins`` (``column`` is a table's origin_node)."""
-    return true() if origins is None else column.in_(origins)
+    if origins is None:
+        return true()
+    # A center binds its own ID, an edge also binds its baseline. The list is
+    # fixed for the whole batch. An expanding IN bind would break executemany
+    # for both imported-row removal and the matching quarter-hour sums.
+    return column.in_([literal(origin) for origin in origins]) if origins else false()
 
 
 def own(column: Any) -> ColumnElement[bool]:

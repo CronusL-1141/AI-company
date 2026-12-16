@@ -15,6 +15,7 @@ import pytest
 
 from aiteam.storage import codex_usage_charges as charge_store
 from aiteam.storage.engine_pool import engine_pool
+from aiteam.sync import context as sync_context
 from aiteam.usage_tally import bucket_of
 
 from .._codex_plan import exec_run, launched_fast, new_database, new_recorder, response, served, session, write
@@ -43,6 +44,31 @@ async def cells(state) -> dict[tuple[str, int, str, str], Cell]:
             "assumed_tier_requests FROM pricing_usage_buckets ORDER BY 1, 2, 3, 4")}
     finally:
         db.close()
+
+
+@pytest.mark.parametrize("role, origins", [("center", ("desk",)), ("edge", ("", "desk"))])
+async def test_a_sync_node_settles_several_quarters_in_one_pass(shared, clock, prices, role, origins):
+    """A batch crossing a quarter boundary must not stay pending after a retryable SQL error."""
+    prices("only", gpt_6_astra="10")
+    start = shared.now - timedelta(hours=3)
+    later = start + timedelta(minutes=15)
+    write(shared.sessions / "desk.jsonl", session("desk-thread", start),
+          served("first", start, shared.first, thread="desk-thread", tokens=1000),
+          served("second", later, shared.first, thread="desk-thread", tokens=2000))
+    sync_context.set_process_node("desk", role, own_origins=origins)
+    try:
+        recorder = new_recorder(shared.url, shared.default)
+        try:
+            await recorder.run_once()
+        finally:
+            await recorder.stop()
+        assert await charges(shared) == {"first": ("priced", USD // 100), "second": ("priced", USD // 50)}
+        assert await cells(shared) == {
+            ("desk-thread", bucket_of(start), "gpt-6-astra", "default"): Cell(USD // 100, 1, 0),
+            ("desk-thread", bucket_of(later), "gpt-6-astra", "default"): Cell(USD // 50, 1, 0),
+        }
+    finally:
+        sync_context.set_process_node("", "standalone")
 
 
 async def test_a_priced_response_is_in_the_sum_of_its_session_and_quarter_hour(shared, clock, prices):

@@ -6,19 +6,27 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import pytest
-from sqlalchemy import delete, insert, select, update
+from sqlalchemy import delete, event, insert, select, update
 
 from aiteam.clock import from_timestamp
 from aiteam.storage.connection import get_engine, get_session, init_db
 from aiteam.storage.models import AgentModel, PricingUsageBucketModel, UsageImportModel, UsageTimeBucketModel
-from aiteam.storage.usage_imports import remove_import
+from aiteam.storage.partition import import_origin
+from aiteam.storage.usage_imports import install, remove_import
 from aiteam.sync import context as sync_context
 from aiteam.sync.changelog import set_node, suppressed
 from aiteam.sync.intake import Intake
 from aiteam.sync.rows import Rows, stored_form
 from aiteam.sync.tables import SESSION_TABLES
 from aiteam.sync.upload import read_batch, resend_pages
-from aiteam.types import SyncChange, SyncFace, SyncIntakeOutcome, SyncSessionBatch
+from aiteam.types import (
+    PricingUsageTransferFile,
+    PricingUsageTransferRow,
+    SyncChange,
+    SyncFace,
+    SyncIntakeOutcome,
+    SyncSessionBatch,
+)
 
 EPOCH = 1_800_000_000
 EDGE, CENTER, IMPORT = "edge", "center", "import:away"
@@ -66,6 +74,23 @@ async def ledger(url, table):
         ).order_by(table.c.source_id, table.c.bucket_epoch, table.c.service_tier))).all()
 
 
+async def register_import(session, *, complete: bool = True):
+    time = from_timestamp(EPOCH)
+    await session.execute(insert(UsageImportModel).values(
+        computer_id="away", name="Away", exported_at=time, imported_at=time, file_sha256="file",
+        complete=complete,
+    ))
+
+
+async def stage_member_on_both_nodes(databases, *, session_id="session", member_id="member"):
+    edge, center = databases
+    agent = dict(name="member", team_id="team", role="worker", session_id=session_id,
+                 cc_tool_use_id=member_id, harness="claude-code")
+    for url, origin, agent_id in ((edge, EDGE, "b-agent"), (center, CENTER, "a-agent")):
+        async with get_session(url) as session:
+            await session.execute(insert(AgentModel).values(**agent, id=agent_id, origin_node=origin))
+
+
 async def send_next(edge: str, intake: Intake, after: int):
     async with get_engine(edge).connect() as conn:
         batch = await conn.run_sync(read_batch, EDGE, after)
@@ -79,10 +104,40 @@ async def resend_page(center: str, changes: list[SyncChange]):
     ), pace=False)
 
 
+async def test_an_intake_batch_without_imports_skips_displacement_sql(databases):
+    edge, center = databases
+    async with get_session(edge) as session:
+        for table in (USAGE, PRICING):
+            await session.execute(insert(table), [
+                values(table, EDGE, source="codex"),
+                values(table, EDGE, source="claude", harness="claude-code"),
+            ])
+
+    engine = get_engine(center).sync_engine
+    statements = []
+
+    def record_sql(conn, cursor, statement, parameters, context, executemany):
+        statements.append(statement.upper())
+
+    event.listen(engine, "before_cursor_execute", record_sql)
+    try:
+        _, ack = await send_next(edge, Intake(center, CENTER), 0)
+    finally:
+        event.remove(engine, "before_cursor_execute", record_sql)
+    assert (ack.applied, ack.skipped_foreign, ack.refused) == (4, 0, 0)
+    expected = [("claude", EPOCH, "", EDGE), ("codex", EPOCH, "", EDGE)]
+    assert await ledger(center, USAGE) == await ledger(center, PRICING) == expected
+    delete_prefixes = tuple(f"DELETE FROM {table.name.upper()} " for table in (USAGE, PRICING))
+    assert not any(sql.startswith(delete_prefixes) for sql in statements)
+    assert not any("FROM AGENTS" in sql or "FROM USAGE_SOURCE_ALIASES" in sql for sql in statements)
+    assert sum("USAGE_IMPORTS" in sql for sql in statements) == 1
+
+
 @pytest.mark.parametrize("first", [USAGE, PRICING], ids=["usage-first", "amount-first"])
 async def test_a_baseline_measurement_displaces_both_imports_regardless_of_arrival_order(databases, first):
     _, center = databases
     async with get_session(center) as session:
+        await register_import(session, complete=False)
         for table in (USAGE, PRICING):
             await session.execute(insert(table), [
                 values(table, IMPORT), values(table, IMPORT, tier="fast"),
@@ -146,6 +201,7 @@ async def test_intake_knows_the_claude_member_even_if_its_agent_row_is_later_in_
     edge, center = databases
     agent = dict(name="member", team_id="team", role="worker", cc_tool_use_id="member", harness="claude-code")
     async with get_session(center) as session:
+        await register_import(session)
         await session.execute(insert(AgentModel).values(
             **agent, id="center-member", session_id="center-session", origin_node=CENTER,
         ))
@@ -171,16 +227,9 @@ async def test_intake_knows_the_claude_member_even_if_its_agent_row_is_later_in_
 @pytest.mark.parametrize("usage_first", [False, True], ids=["agent-first", "usage-first"])
 async def test_resend_displaces_claude_import_after_a_differently_named_agent_was_skipped(databases, usage_first):
     edge, center = databases
-    agent = dict(name="member", team_id="team", role="worker", session_id="session",
-                 cc_tool_use_id="member", harness="claude-code")
-    for url, origin, agent_id in ((edge, EDGE, "b-agent"), (center, CENTER, "a-agent")):
-        async with get_session(url) as session:
-            await session.execute(insert(AgentModel).values(**agent, id=agent_id, origin_node=origin))
+    await stage_member_on_both_nodes(databases)
     async with get_session(center) as session:
-        time = from_timestamp(EPOCH)
-        await session.execute(insert(UsageImportModel).values(
-            computer_id="away", name="Away", exported_at=time, imported_at=time, file_sha256="file",
-        ))
+        await register_import(session)
         await session.execute(insert(USAGE).values(**values(USAGE, IMPORT, source="a-agent", harness="claude-code")))
         await session.execute(insert(PRICING).values(**values(PRICING, IMPORT, source="a-agent")))
     async with get_session(edge) as session:
@@ -205,16 +254,46 @@ async def test_resend_displaces_claude_import_after_a_differently_named_agent_wa
     assert await ledger(center, USAGE) == [("b-agent", EPOCH, "", EDGE)]
 
 
+async def test_an_alias_learned_before_the_first_import_prevents_double_counting(databases):
+    edge, center = databases
+    await stage_member_on_both_nodes(databases)
+    intake = Intake(center, CENTER)
+    _, identified = await send_next(edge, intake, 0)
+    assert (identified.applied, identified.skipped_foreign) == (0, 1)
+    async with get_session(edge) as session:
+        await session.execute(insert(USAGE).values(**values(USAGE, EDGE, source="b-agent", harness="claude-code")))
+    _, measured = await send_next(edge, intake, identified.cursor)
+    assert measured.applied == 1
+
+    next_epoch = EPOCH + 900
+    computer_id = "a" * 64
+    origin = import_origin(computer_id)
+    archive = PricingUsageTransferFile(
+        computer={"id": computer_id, "name": "Away"}, exported_at=from_timestamp(next_epoch),
+        first_catalog=None, projects=[], digest="b" * 64,
+        rows=[PricingUsageTransferRow(
+            harness="claude-code", session="session", agent="member", bucket=epoch,
+            model="model", tier="", input_tokens=12, output_tokens=0, cache_creation_tokens=0, cache_read_tokens=0,
+            requests=1, amount_pico_usd=8, priced_requests=1, assumed_tier_requests=0, project=None,
+            measured_at=from_timestamp(epoch).isoformat(),
+        ) for epoch in (EPOCH, next_epoch)],
+    )
+    result = await install(center, archive, name=None)
+    assert (result.added_requests, result.existing_requests) == (1, 1)
+    assert await ledger(center, USAGE) == [("a-agent", next_epoch, "", origin), ("b-agent", EPOCH, "", EDGE)]
+    assert await ledger(center, PRICING) == [("a-agent", next_epoch, "", origin)]
+
+    async with get_session(edge) as session:
+        await session.execute(insert(PRICING).values(**values(PRICING, EDGE, source="b-agent", epoch=next_epoch)))
+    _, priced = await send_next(edge, intake, measured.cursor)
+    assert priced.applied == 1
+    assert await ledger(center, USAGE) == [("b-agent", EPOCH, "", EDGE)]
+    assert await ledger(center, PRICING) == [("b-agent", next_epoch, "", EDGE)]
+
+
 async def test_a_confirmed_new_member_identity_retires_the_old_alias_after_agent_deletion(databases):
     edge, center = databases
-    agent = dict(name="member", team_id="team", role="worker", session_id="old-session",
-                 cc_tool_use_id="old-member", harness="claude-code")
-    for url, origin, agent_id in ((edge, EDGE, "b-agent"), (center, CENTER, "a-agent")):
-        async with get_session(url) as session:
-            await session.execute(insert(AgentModel).values(**agent, id=agent_id, origin_node=origin))
-    async with get_session(center) as session:
-        await session.execute(insert(USAGE).values(**values(USAGE, IMPORT, source="a-agent", harness="claude-code")))
-
+    await stage_member_on_both_nodes(databases, session_id="old-session", member_id="old-member")
     intake = Intake(center, CENTER)
 
     first, skipped = await send_next(edge, intake, 0)
@@ -231,6 +310,9 @@ async def test_a_confirmed_new_member_identity_retires_the_old_alias_after_agent
     _, deleted = await send_next(edge, intake, updated.cursor)
     assert (deleted.applied, deleted.skipped_foreign) == (1, 0)
     assert (await intake.apply(first, pace=False)).outcome is SyncIntakeOutcome.STALE
+    async with get_session(center) as session:
+        await register_import(session)
+        await session.execute(insert(USAGE).values(**values(USAGE, IMPORT, source="a-agent", harness="claude-code")))
     async with get_session(edge) as session:
         await session.execute(insert(USAGE).values(**values(USAGE, EDGE, source="b-agent", harness="claude-code")))
     _, measured = await send_next(edge, intake, deleted.cursor)
@@ -249,6 +331,7 @@ async def test_reassigned_agent_does_not_use_its_old_measurements_to_displace_an
     _, initial = await send_next(edge, intake, 0)
     assert (initial.applied, initial.skipped_foreign) == (2, 0)
     async with get_session(center) as session:
+        await register_import(session)
         await session.execute(insert(USAGE).values(
             **values(USAGE, IMPORT, source="claude-code:new-session:new-member", harness="claude-code"),
         ))
@@ -268,6 +351,7 @@ async def test_a_late_agent_clears_imports_only_where_its_edge_has_a_measured_am
     portable = "claude-code:session:member"
     other_quarter = EPOCH + 900
     async with get_session(center) as session:
+        await register_import(session)
         await session.execute(insert(USAGE), [
             values(USAGE, IMPORT, source=portable, harness="claude-code"),
             values(USAGE, IMPORT, source=portable, epoch=other_quarter, harness="claude-code"),

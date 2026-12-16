@@ -42,9 +42,9 @@ async def ledgers(tmp_path, monkeypatch):
             await engine_pool.get_engine(url).dispose()
 
 
-def usage(source="source", *, count=4, bucket=BUCKET, project=None, origin="", harness="codex"):
+def usage(source="source", *, count=4, bucket=BUCKET, project=None, origin="", harness="codex", model="model-x"):
     return UsageTimeBucketModel(
-        source_id=source, bucket_epoch=bucket, model="model-x", service_tier="standard",
+        source_id=source, bucket_epoch=bucket, model=model, service_tier="standard",
         harness=harness, input_tokens=17, output_tokens=21, cache_creation_tokens=None,
         cache_read_tokens=31, requests=count, project_id=project, origin_node=origin, measured_at=MOMENT,
     )
@@ -116,6 +116,42 @@ async def test_export_carries_only_measured_local_facts(ledgers, tmp_path, monke
     assert rows["claude-code"]["session"] == "parent" and rows["claude-code"]["agent"] == "worker"
     assert rows["claude-code"]["amount_pico_usd"] is None and rows["claude-code"]["priced_requests"] is None
     assert rows["claude-code"]["measured_at"] == MOMENT.isoformat()
+
+
+async def test_private_model_paths_export_as_distinct_stable_labels_in_the_same_cell(ledgers, tmp_path):
+    from aiteam.services.usage_archive import read_archive
+    from aiteam.services.usage_transfer import export_usage, import_usage
+
+    source, target = ledgers
+    path = tmp_path / "private-models.jsonl.gz"
+    paths = ("/models/first.gguf", "~/models/second.gguf", "C:/models/third.gguf",
+             "./models/fourth.gguf", "file:///models/fifth.gguf")
+    async with get_session(source) as session:
+        session.add_all([usage(count=count, model=model) for count, model in enumerate(paths, 1)])
+        session.add_all([usage(count=6, model=""), usage(count=7, model="provider/model")])
+
+    await export_usage(source, path)
+    first = {row.requests: row.model for row in read_archive(path).rows}
+    assert len(set(first.values())) == 7 and first[6] == "" and first[7] == "provider/model"
+    assert all(first[count].startswith("model-") for count in range(1, 6))
+
+    # A real model may already use a string an export generated as an alias.
+    async with get_session(source) as session:
+        session.add(usage(count=8, model=first[1]))
+    result = await export_usage(source, path)
+    assert result["requests"] == 36
+    raw = gzip.decompress(path.read_bytes()).decode()
+    assert all(private_path not in raw for private_path in paths)
+    exported = {row.requests: row.model for row in read_archive(path).rows}
+    assert {count: exported[count] for count in first} == first
+    assert len(set(exported.values())) == 8
+
+    result = await import_usage(target, path)
+    assert result.added_requests == 36
+    async with get_session(target) as session:
+        rows = await session.execute(select(UsageTimeBucketModel.requests, UsageTimeBucketModel.model))
+        assert dict(rows.tuples().all()) == exported
+
 
 async def test_import_keeps_remote_prices_and_can_remove_the_machine(ledgers, tmp_path):
     from aiteam.services import usage_transfer as transfer
