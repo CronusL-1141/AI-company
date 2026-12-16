@@ -443,8 +443,9 @@ def register(mcp, *, tool_surface=None):
         Returns:
             status healthy, unhealthy (the API does not serve: error, hint), or
             incompatible: the service refuses this session's interface contract,
-            and error and hint are its line naming the installation to update (a
-            restart does not help).
+            and error and hint are its line naming the installation to update.
+            Once that installation is updated, os_restart_api switches the
+            service to it; a restart alone does not help.
             Health status info including API reachability, team count, a
             usage-coverage summary (measured / dispatched per path, plus the
             narrowest link in the attribution chain), pid_reconciliation

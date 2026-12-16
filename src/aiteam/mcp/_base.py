@@ -204,8 +204,8 @@ _CONTRACT_REFUSED = "contract_mismatch"
 def contract_refused_answer(status: int, body: bytes | str) -> dict[str, Any] | None:
     """What a call answers when an error response is the service's refusal of this
     session's interface contract (aiteam.paths.contract_refusal): the service's line,
-    which names the installation to update, as error and hint; no restart is advised, as
-    a restart does not change either side. None for any other error response."""
+    which names the installation to update, as error and hint. A restart helps only once
+    that installation is updated. None for any other error response."""
     refused = transport.refused_response(status, body)
     return _refusal_answer(refused) if refused else None
 
