@@ -7,17 +7,19 @@ export interface ChartColumn {
   key: string;
   /** Under the column; empty where the axis skips one. */
   label: string;
-  /** From the bottom up. */
-  parts: { key: string; color: string; amount: number; faded: boolean }[];
+  /** From the bottom up; `text` is the amount in full, or why there is none. */
+  parts: { key: string; color: string; amount: number; text: string; faded: boolean }[];
   /** `none`: active without a number, drawn as a striped stub; `part`: the number is not all of it. */
   known: 'all' | 'part' | 'none';
+  /** Some of its usage has no number in this measure: a triangle on top, and no height for it. */
+  leavesOut: boolean;
   tip: TipContent;
 }
 
 const HEIGHT = 210;
-const TOP = 12;
+const TOP = 16;
 const BOTTOM = 22;
-const LEFT = 46;
+const LEFT = 52;
 const RIGHT = 4;
 const PLOT = HEIGHT - TOP - BOTTOM;
 const STUB = 46;
@@ -87,21 +89,24 @@ function Stack({ column, x, width, floor, height }: {
 }) {
   const marks: { key: string; color: string; faded: boolean; top: number; size: number }[] = [];
   let top = floor;
-  for (const { amount, ...part } of column.parts) {
+  for (const { key, color, faded, amount } of column.parts) {
     if (amount <= 0) continue;
     const size = height(amount);
     top -= size;
-    marks.push({ ...part, top, size });
+    marks.push({ key, color, faded, top, size });
   }
   return (
     <>
       {marks.map((mark) => (
-        <rect key={mark.key} x={x} y={mark.top + GAP / 2} width={width} height={Math.max(mark.size - GAP, 1)} rx={2}
+        <rect key={mark.key} x={x} y={Math.min(mark.top + GAP / 2, floor - 1)} width={width} height={Math.max(mark.size - GAP, 1)} rx={2}
           style={{ fill: mark.color }} opacity={mark.faded ? 0.2 : 1} />
       ))}
       {column.known === 'part' && (
         <rect x={x - 2} y={top - 2} width={width + 4} height={floor - top + 2} rx={3} fill="none"
           style={{ stroke: 'var(--muted-foreground)', strokeDasharray: '2 2' }} />
+      )}
+      {column.leavesOut && (
+        <text x={x + width / 2} y={top - 5} textAnchor="middle" className="fill-muted-foreground text-[10px]">△</text>
       )}
     </>
   );

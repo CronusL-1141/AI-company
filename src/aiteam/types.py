@@ -3843,6 +3843,76 @@ class UsageSeries(BaseModel):
     generated_at: str
 
 
+class PricingUsageSeriesValue(BaseModel):
+    """What one group's requests in one step come to at API prices.
+
+    ``amount_usd`` is null, never 0, while none of them has an amount; ``unpriced_requests``
+    are not in it. ``assumed_tier_requests`` of the priced ones were taken at the standard tier
+    because their log names none.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+    amount_usd: Decimal | None = Field(ge=0, allow_inf_nan=False, json_schema_extra={"dimension": "money_usd"})
+    priced_requests: int = Field(ge=0, json_schema_extra={"dimension": "count"})
+    unpriced_requests: int = Field(ge=0, json_schema_extra={"dimension": "count"})
+    assumed_tier_requests: int = Field(ge=0, json_schema_extra={"dimension": "count"})
+
+
+class PricingUsageSeriesBucket(BaseModel):
+    """One step, with the start and group keys it has in the usage series.
+
+    ``unpriced`` counts the requests without an amount by model (``PricingUnpricedUsage.key``),
+    whatever the usage is split by.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+    start: str
+    values: dict[str, PricingUsageSeriesValue]
+    unpriced: dict[str, int] = Field(json_schema_extra={"dimension": "count"})
+
+
+class PricingUnpricedUsage(BaseModel):
+    """A host's model with requests that have no amount, and how many over the whole series."""
+
+    model_config = ConfigDict(extra="forbid")
+    key: str
+    harness: str
+    model: str | None
+    requests: int = Field(ge=1, json_schema_extra={"dimension": "count"})
+
+
+class PricingFirstCatalog(BaseModel):
+    """The first price catalog a machine noted, and the local moment it came into use there.
+
+    Everything that machine used before is priced at it: which prices applied then was not recorded.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+    origin: str
+    version: str
+    in_use_from: str
+
+
+class PricingUsageSeries(BaseModel):
+    """What usage over time costs at API prices (docs/usage-overview-design.md section 5).
+
+    An equivalent, not a bill. The steps and group keys are those of the usage series asked
+    for with the same parameters. ``unpriced_hosts`` have usage here and no prices yet: not
+    one of their requests, whenever and wherever, has an amount. ``pending_requests`` are all
+    this machine still has to price.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+    basis: Literal["api_equivalent"] = "api_equivalent"
+    currency: Literal["USD"] = "USD"
+    buckets: list[PricingUsageSeriesBucket]
+    unpriced: list[PricingUnpricedUsage]
+    unpriced_hosts: list[str]
+    pending_requests: int = Field(ge=0, json_schema_extra={"dimension": "count"})
+    catalog_version: str | None
+    first_catalogs: list[PricingFirstCatalog]
+
+
 # External exec retains minimal native observations, independently of account billing.
 ExternalExecIdentifier = Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._:/+-]{0,255}$")]
 ExternalExecDiagnostic = Literal[

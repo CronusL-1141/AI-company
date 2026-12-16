@@ -11,7 +11,9 @@ import { severalNodes } from '@/lib/nodes';
 import { cn } from '@/lib/utils';
 import { useNodeFilter } from '@/stores/nodeFilter';
 import { CoverageStrip } from './CoverageStrip';
-import { layerName, measuresOf } from './measures';
+import { layerName, messagesMeasure, tokensMeasure } from './measures';
+import { amountMeasure } from './amountMeasure';
+import { AmountNotes } from './AmountNotes';
 import { RecentCards } from './RecentCards';
 import { SeriesLegend } from './SeriesLegend';
 import { shownGroups } from './seriesView';
@@ -25,8 +27,9 @@ import { YearCard } from './YearCard';
  * Usage adds up by date; a plan limit that resets changes nothing here.
  *
  * Two answers draw everything, split the same way: the year by day, whose end is also
- * the last 30 and 7 days, and the last day by hour. The coverage strip above them says
- * since when each host's usage is in the numbers.
+ * the last 30 and 7 days, and the last day by hour. Each brings the usage and what it
+ * costs. The coverage strip above them says since when each host's usage is in the
+ * numbers, and what has no amount.
  */
 export function UsageOverview({ project, heading, controls }: {
   project: string;
@@ -38,13 +41,11 @@ export function UsageOverview({ project, heading, controls }: {
   const client = useQueryClient();
   const { data: nodes } = useSyncNodes();
   const node = useNodeFilter((state) => state.node);
-  const [measureId, setMeasureId] = useState('tokens');
+  const [measureId, setMeasureId] = useState('amount');
   const [layer, setLayer] = useState<LayerKey>('output_tokens');
   const [wantedSplit, setWantedSplit] = useState<SeriesSplit>('model');
   const [wantedOnly, setWantedOnly] = useState<string | null>(null);
 
-  const measures = measuresOf(t, layer);
-  const measure = measures.find(({ id }) => id === measureId) ?? measures[0];
   const splits = splitOptions(project === '', severalNodes(nodes), text);
   const split = splits.some(({ value }) => value === wantedSplit) ? wantedSplit : 'model';
 
@@ -52,6 +53,10 @@ export function UsageOverview({ project, heading, controls }: {
   const year = useUsageSeries('day', 365, split, scope);
   const day = useUsageSeries('hour', 24, split, scope);
   const error = year.error ?? day.error;
+
+  const amounts = amountMeasure(t, [year.data, day.data].flatMap((answer) => answer?.amounts ?? []));
+  const measures = [amounts, tokensMeasure(t, layer), messagesMeasure(t)];
+  const measure = measures.find(({ id }) => id === measureId) ?? amounts;
 
   let body: ReactNode;
   if (error) {
@@ -67,18 +72,24 @@ export function UsageOverview({ project, heading, controls }: {
       </div>
     );
   } else {
-    const groups = shownGroups(year.data, t, nodes);
+    const { usage } = year.data;
+    const groups = shownGroups(usage, t, nodes);
     const only = groups.find(({ key }) => key === wantedOnly) ?? null;
+    const withoutNumber = new Set(groups.filter(({ key }) => measure.read(usage.buckets, key)?.amount === null).map(({ key }) => key));
     const pending = year.isPlaceholderData || day.isPlaceholderData;
     body = (
       <div className={cn('space-y-3 transition-opacity', pending && 'opacity-60')} aria-busy={pending}>
-        {year.data.last_used_at !== null && <CoverageStrip series={year.data} />}
-        <SummaryTiles series={year.data} />
-        <YearCard series={year.data} measure={measure} only={only} />
-        {groups.length > 0 && <SeriesLegend groups={groups} only={only?.key ?? null} onOnly={setWantedOnly} />}
+        {usage.last_used_at !== null && (
+          <CoverageStrip series={usage}><AmountNotes amounts={year.data.amounts} nodes={nodes} /></CoverageStrip>
+        )}
+        <SummaryTiles series={usage} amounts={amounts} catalog={year.data.amounts.catalog_version} />
+        <YearCard series={usage} measure={measure} only={only} />
+        {groups.length > 0 && (
+          <SeriesLegend groups={groups} withoutNumber={withoutNumber} only={only?.key ?? null} onOnly={setWantedOnly} />
+        )}
         <RecentCards
-          year={{ series: year.data, groups }}
-          day={{ series: day.data, groups: shownGroups(day.data, t, nodes) }}
+          year={{ series: usage, groups }}
+          day={{ series: day.data.usage, groups: shownGroups(day.data.usage, t, nodes) }}
           measure={measure} only={only} scope={scope}
           splitControl={splits.length > 1 && (
             <SegmentedControl small label={text.splitLabel} options={splits} value={split} onChange={setWantedSplit} />

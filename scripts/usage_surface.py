@@ -306,6 +306,38 @@ PRICING_SURFACES: tuple[PricingSurface, ...] = (
         "in_use_from": FieldSpec(PRICING_NON_NUMERIC, note="Moment that catalog came into use"),
         "request_count": FieldSpec("count", note="Requests of the estimate priced at it"),
     }),
+    PricingSurface("PricingUsageSeriesValue", {
+        "amount_usd": FieldSpec("money_usd", note="API equivalent of the priced requests, null without any"),
+        "priced_requests": FieldSpec("count"),
+        "unpriced_requests": FieldSpec("count", note="Requests contributing no dollars"),
+        "assumed_tier_requests": FieldSpec("count", note="Priced ones whose log names no tier"),
+    }),
+    PricingSurface("PricingUsageSeriesBucket", {
+        "start": FieldSpec(PRICING_NON_NUMERIC, note="The usage series' step: a local day or hour"),
+        "values": FieldSpec(PRICING_NON_NUMERIC, note="Registered PricingUsageSeriesValue by group key"),
+        "unpriced": FieldSpec("count", note="Requests without an amount by host and model"),
+    }),
+    PricingSurface("PricingUnpricedUsage", {
+        "key": FieldSpec(PRICING_NON_NUMERIC, note="The host and model as a bucket names them"),
+        "harness": FieldSpec(PRICING_NON_NUMERIC, note="Host the requests ran under"),
+        "model": FieldSpec(PRICING_NON_NUMERIC, note="Observed model, null if its log names none"),
+        "requests": FieldSpec("count", note="Requests without an amount over the series"),
+    }),
+    PricingSurface("PricingFirstCatalog", {
+        "origin": FieldSpec(PRICING_NON_NUMERIC, note="Machine that noted the catalog"),
+        "version": FieldSpec(PRICING_NON_NUMERIC, note="Version of the first catalog noted there"),
+        "in_use_from": FieldSpec(PRICING_NON_NUMERIC, note="Local moment it came into use"),
+    }),
+    PricingSurface("PricingUsageSeries", {
+        "basis": FieldSpec(PRICING_NON_NUMERIC, note="API-equivalent pricing basis, not a bill"),
+        "currency": FieldSpec(PRICING_NON_NUMERIC, note="Currency identity"),
+        "buckets": FieldSpec(PRICING_NON_NUMERIC, note="Registered PricingUsageSeriesBucket per step"),
+        "unpriced": FieldSpec(PRICING_NON_NUMERIC, note="Registered PricingUnpricedUsage, the most first"),
+        "unpriced_hosts": FieldSpec(PRICING_NON_NUMERIC, note="Hosts with usage here and no amount anywhere"),
+        "pending_requests": FieldSpec("count", note="This machine's requests still to be priced"),
+        "catalog_version": FieldSpec(PRICING_NON_NUMERIC, note="Catalog new requests are priced at"),
+        "first_catalogs": FieldSpec(PRICING_NON_NUMERIC, note="Registered PricingFirstCatalog per machine"),
+    }),
     PricingSurface("PricingPlanCapacityEstimate", {
         "account_key": FieldSpec(PRICING_NON_NUMERIC, note="One-way account identity digest"),
         "limit_id": FieldSpec(PRICING_NON_NUMERIC, note="Native usage bucket identity"),
@@ -513,7 +545,8 @@ PRICING_FRONTEND_SURFACES: tuple[PricingFrontendSurface, ...] = (
             "PricingPlanCapacityPanel": FieldSpec(PRICING_NON_NUMERIC, note="Independent monetary plan panel"),
             "PricingPlanCapacityEstimate": FieldSpec(PRICING_NON_NUMERIC, note="Registered reset eligibility input"),
             "PricingPlanAnchorResetButton": FieldSpec(PRICING_NON_NUMERIC, note="Explicit window reset action"),
-            "formatPlanUsd": FieldSpec(PRICING_NON_NUMERIC, note="Decimal formatting, not a pricing calculator"),
+            "formatUsd": FieldSpec(PRICING_NON_NUMERIC, note="Decimal formatting, not a pricing calculator"),
+            "usd": FieldSpec(PRICING_NON_NUMERIC, note="Module of that formatting"),
             "estimated_total_usd": FieldSpec("money_usd"),
             "planDollarCapacity": FieldSpec(PRICING_NON_NUMERIC, note="Registered monetary capacity label"),
             "planPriceListUnavailable": FieldSpec(PRICING_NON_NUMERIC, note="No amount: no rates could be read"),
@@ -521,13 +554,58 @@ PRICING_FRONTEND_SURFACES: tuple[PricingFrontendSurface, ...] = (
             "money_usd": FieldSpec(PRICING_NON_NUMERIC, note="Explicit display dimension label"),
         },
     ),
+    # What usage over time costs (docs/usage-overview-design.md §5): the amounts stay in these
+    # files, and the charts beside them draw plain numbers without knowing the dimension.
+    PricingFrontendSurface(
+        "dashboard/src/lib/usd.ts",
+        identifiers={
+            "formatUsd": FieldSpec(PRICING_NON_NUMERIC, note="Decimal formatting, not a pricing calculator"),
+            "roundUsd": FieldSpec(PRICING_NON_NUMERIC, note="Short form for a heading or an axis"),
+            "sumUsd": FieldSpec(PRICING_NON_NUMERIC, note="Exact sum of decimal strings, no rates involved"),
+        },
+    ),
+    PricingFrontendSurface(
+        "dashboard/src/api/pricingUsageSeries.ts",
+        identifiers={
+            "PricingUsageSeries": FieldSpec(PRICING_NON_NUMERIC, note="Registered amounts over time"),
+            "PricingUsageSeriesBucket": FieldSpec(PRICING_NON_NUMERIC, note="Registered step of the series"),
+            "PricingUsageSeriesValue": FieldSpec(PRICING_NON_NUMERIC, note="Registered amount of a group in a step"),
+            "PricingUnpricedUsage": FieldSpec(PRICING_NON_NUMERIC, note="Registered model with requests left out"),
+            "PricingFirstCatalog": FieldSpec(PRICING_NON_NUMERIC, note="Registered first catalog of a machine"),
+            "amount_usd": FieldSpec("money_usd"),
+            "USD": FieldSpec(PRICING_NON_NUMERIC, note="Currency identity"),
+        },
+        interfaces=(
+            "PricingUsageSeries", "PricingUsageSeriesBucket", "PricingUsageSeriesValue", "PricingUnpricedUsage",
+            "PricingFirstCatalog",
+        ),
+    ),
+    PricingFrontendSurface(
+        "dashboard/src/components/usage-overview/amountMeasure.ts",
+        identifiers={
+            "PricingUsageSeries": FieldSpec(PRICING_NON_NUMERIC, note="Registered amounts over time"),
+            "PricingUsageSeriesBucket": FieldSpec(PRICING_NON_NUMERIC, note="Registered step of the series"),
+            "amount_usd": FieldSpec("money_usd"),
+            "formatUsd": FieldSpec(PRICING_NON_NUMERIC, note="Decimal formatting, not a pricing calculator"),
+            "roundUsd": FieldSpec(PRICING_NON_NUMERIC, note="Short form for a heading or an axis"),
+            "sumUsd": FieldSpec(PRICING_NON_NUMERIC, note="Exact sum of decimal strings, no rates involved"),
+            "usd": FieldSpec(PRICING_NON_NUMERIC, note="Module of those"),
+        },
+    ),
+    PricingFrontendSurface(
+        "dashboard/src/components/usage-overview/AmountNotes.tsx",
+        identifiers={
+            "PricingUsageSeries": FieldSpec(PRICING_NON_NUMERIC, note="Registered amounts over time"),
+            "amount_usd": FieldSpec("money_usd"),
+        },
+    ),
 )
 
 # Existing translation files retain their old guards; only these exact message
-# properties can carry the explicitly registered account-page vocabulary.
+# properties can carry the explicitly registered vocabulary of the account and overview pages.
 PRICING_I18N_FIELDS: dict[str, dict[str, dict[str, FieldSpec]]] = {
     "dashboard/src/i18n/en.ts": {
-        key: {word: FieldSpec(PRICING_NON_NUMERIC, note="Account page translation word") for word in words}
+        key: {word: FieldSpec(PRICING_NON_NUMERIC, note="Account and overview page wording") for word in words}
         for key, words in {
             "accountUsage.subtitle": ("quota", "costs"),
             "accountUsage.captured": ("quota",),
@@ -574,6 +652,11 @@ PRICING_I18N_FIELDS: dict[str, dict[str, dict[str, FieldSpec]]] = {
             "accountUsage.catalogStatusUnavailable": ("price",),
             "accountUsage.catalogErrors": ("price",),
             "externalExec.launchNotice": ("costs",),
+            "usageOverview.amountHint": ("price",),
+            "usageOverview.hostsWithoutAmounts": ("prices",),
+            "usageOverview.leftOutHint": ("price",),
+            "usageOverview.firstCatalog": ("price", "prices"),
+            "usageOverview.footnote": ("price",),
         }.items()
     },
     "dashboard/src/i18n/zh.ts": {
@@ -994,6 +1077,7 @@ FRONTEND_IDENTIFIERS: dict[str, str] = {
     "subagent_output_tokens": "token",
     # Usage over time: the label of the measure that shows one token layer.
     "measureTokens": "token",
+    "tokensMeasure": "token",
     # Native activity capacity is a separate metric, not a request usage sum.
     # 展示文案里的量纲词本身。i18n 文件是呈现面，"token"这个词出现在给人看的
     # 句子里时，它指的就是 token 量纲 —— 登记它，第五类量纲词表才拦得住

@@ -266,6 +266,12 @@ def _pending(latest_catalog: datetime | ColumnElement[datetime]) -> ColumnElemen
                and_(_Charge.status == "unpriced", _Charge.catalog_from < latest_catalog))
 
 
+async def pending_count(session: AsyncSession) -> int:
+    """How many responses are still to be priced, whenever they were made."""
+    return await session.scalar(
+        select(func.count()).select_from(_Charge).where(_OPEN, _pending(_LATEST_CATALOG))) or 0
+
+
 # ---------------------------------------------------------------- one interval
 
 

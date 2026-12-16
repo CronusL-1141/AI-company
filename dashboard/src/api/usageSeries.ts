@@ -1,5 +1,6 @@
 import { useQuery } from '@tanstack/react-query';
 import { apiFetch } from './client';
+import { readAmounts } from './pricingUsageSeries';
 import type { APIResponse } from '@/types';
 
 // Usage over time: GET /api/usage/series (aiteam.types.UsageSeries). The four layers
@@ -80,13 +81,17 @@ const SERIES_KEY = ['usage', 'series'];
 /** Every series the page has read, for a refresh. */
 export const seriesQueries = { queryKey: SERIES_KEY };
 
+/** Usage over time, with what it costs: read together, so that the two always have the same steps and groups. */
 export function useUsageSeries(grain: 'day' | 'hour', span: number, split: SeriesSplit, scope: SeriesScope) {
   return useQuery({
     queryKey: [...SERIES_KEY, scope.project, scope.node, grain, span, split],
     queryFn: async () => {
       const query = new URLSearchParams({ grain, span: String(span), group_by: split, project_id: scope.project });
       if (scope.node !== null) query.set('origin', scope.node);
-      return (await apiFetch<APIResponse<UsageSeries>>(`/api/usage/series?${query}`)).data;
+      const [usage, amounts] = await Promise.all([
+        apiFetch<APIResponse<UsageSeries>>(`/api/usage/series?${query}`), readAmounts(query),
+      ]);
+      return { usage: usage.data, amounts };
     },
     // Another split of the same usage replaces the charts in place; another scope's never stand in.
     placeholderData: (previous, query) =>

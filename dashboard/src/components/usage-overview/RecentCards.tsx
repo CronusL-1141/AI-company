@@ -3,10 +3,10 @@ import { UNASSIGNED, type SeriesScope, type SeriesStep, type UsageSeries } from 
 import { useLang, useT, type Translations } from '@/i18n';
 import { calendarNames } from './calendarNames';
 import { ChartCard } from './ChartCard';
-import type { Measure } from './measures';
+import { headline, type Measure } from './measures';
 import { SeriesTable } from './SeriesTable';
-import { stepAmount, stepColumn, type ShownGroup } from './seriesView';
-import { StackedColumns } from './StackedColumns';
+import { stepColumn, type ShownGroup } from './seriesView';
+import { StackedColumns, type ChartColumn } from './StackedColumns';
 
 /** A series with its groups as the page names and colours them. */
 export interface ShownSeries {
@@ -47,13 +47,18 @@ export function RecentCards({ year, day, measure, only, scope, splitControl }: {
     label: Number(start.slice(11, 13)) % 3 === 0 ? start.slice(11, 13) : '',
     title: `${start.slice(5, 10)} ${start.slice(11, 16)}`,
   }));
-  const sum = week.reduce((total, step) => total + stepAmount(step, measure, singled), 0);
-  const meta = text.last7Meta(measure.format(Math.round(sum / week.length)), measure.format(sum));
+  const sum = measure.read(week, singled);
+  const meta = text.last7Meta(headline(measure, sum, week.length), headline(measure, sum));
 
   const lastUsed = year.series.last_used_at;
   const never = lastUsed === null && emptyLedger(scope, text);
   const quiet = day.series.buckets.every((step) => Object.keys(step.values).length === 0);
-  let hourly = <StackedColumns columns={hours} format={measure.format} label={`${text.last24} · ${measure.name}`} />;
+  const chart = (steps: SeriesStep[], drawn: ChartColumn[], title: string) => (
+    measure.read(steps, null)?.amount === null
+      ? <Nothing title={text.noAmounts} hint={text.noAmountsHint} />
+      : <StackedColumns columns={drawn} format={measure.format} label={`${title} · ${measure.name}`} />
+  );
+  let hourly = chart(day.series.buckets, hours, text.last24);
   if (never) hourly = <Nothing {...never} />;
   else if (quiet && lastUsed !== null) {
     hourly = <Nothing title={text.emptyDay} hint={text.emptyDayHint(`${lastUsed.slice(5, 10)} ${lastUsed.slice(11, 16)}`)} />;
@@ -63,8 +68,7 @@ export function RecentCards({ year, day, measure, only, scope, splitControl }: {
     <>
       <div className="grid gap-3 lg:grid-cols-2">
         <ChartCard title={text.last7} aside={!never && (only ? `${text.onlyGroup(only.name)} · ${meta}` : meta)}>
-          {never ? <Nothing {...never} />
-            : <StackedColumns columns={days} format={measure.format} label={`${text.last7} · ${measure.name}`} />}
+          {never ? <Nothing {...never} /> : chart(week, days, text.last7)}
         </ChartCard>
         <ChartCard title={text.last24} aside={splitControl}>{hourly}</ChartCard>
       </div>
@@ -73,10 +77,10 @@ export function RecentCards({ year, day, measure, only, scope, splitControl }: {
           <summary className="cursor-pointer text-xs text-muted-foreground">{text.table}</summary>
           <div className="mt-2 space-y-4">
             <SeriesTable caption={`${text.last7} · ${measure.name}`} stepLabel={text.tableStep}
-              columns={days} groups={year.groups} format={measure.format} />
+              columns={days} groups={year.groups} />
             {!quiet && (
               <SeriesTable caption={`${text.last24} · ${measure.name}`} stepLabel={text.tableStep}
-                columns={hours} groups={day.groups} format={measure.format} />
+                columns={hours} groups={day.groups} />
             )}
           </div>
         </details>

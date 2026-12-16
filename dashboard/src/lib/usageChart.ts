@@ -53,3 +53,31 @@ export function calendarLayout(days: string[]): { places: CalendarPlace[]; month
   });
   return { places, months };
 }
+
+/** A rectangle in the window, as `getBoundingClientRect` gives it. */
+export interface Box {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
+
+type Size = Pick<Box, 'width' | 'height'>;
+
+const TIP_GAP = 6;
+const WINDOW_EDGE = 8;
+
+/**
+ * Where a tip of this size goes: right of its mark, else left of it, else below or above; never
+ * over the edge of the window, and over the mark only where no side has the room.
+ */
+export function placeBeside(mark: Box, tip: Size, view: Size): { left: number; top: number } {
+  const within = (wanted: number, size: number, room: number) => (
+    Math.max(WINDOW_EDGE, Math.min(wanted, room - size - WINDOW_EDGE)));
+  const [right, left] = [mark.left + mark.width + TIP_GAP, mark.left - tip.width - TIP_GAP];
+  const beside = [right, left].find((x) => x === within(x, tip.width, view.width));
+  if (beside !== undefined) return { left: beside, top: within(mark.top, tip.height, view.height) };
+  const [below, above] = [mark.top + mark.height + TIP_GAP, mark.top - tip.height - TIP_GAP];
+  const clear = [below, above].find((y) => y === within(y, tip.height, view.height)) ?? below;
+  return { left: within(mark.left, tip.width, view.width), top: within(clear, tip.height, view.height) };
+}

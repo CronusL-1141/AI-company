@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { RefreshCw, ScanLine } from 'lucide-react';
+import { Link } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -122,7 +123,8 @@ function AccountLabelForm({ account, externalBusy, onBusyChange }: {
 }
 
 export function AccountUsagePage() {
-  const t = useT().accountUsage;
+  const all = useT();
+  const t = all.accountUsage;
   const client = useQueryClient();
   const accounts = usePricingAccounts();
   const [selected, setSelected] = useState('');
@@ -164,6 +166,9 @@ export function AccountUsagePage() {
       {detail.isLoading && Boolean(accountKey) && <p role="status" className="text-sm">{t.loading}</p>}
       {Boolean(accountKey) && <PricingCatalogStatusLine accountKey={accountKey} />}
       {Boolean(accountKey) && <PricingPlanCapacityPanel accountKey={accountKey} />}
+      {Boolean(accountKey) && <p className="text-sm text-muted-foreground">
+        {t.planWindowOnly} <Link to="/usage/overview" className="text-primary underline underline-offset-2">{all.usageOverview.title}</Link>
+      </p>}
       {Boolean(accountKey) && <details className="rounded-lg border">
         <summary className="cursor-pointer px-4 py-3 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">{t.accountSettings}</summary>
         <div className="space-y-5 border-t p-4">

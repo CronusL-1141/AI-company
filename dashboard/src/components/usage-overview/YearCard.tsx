@@ -6,7 +6,7 @@ import { calendarNames } from './calendarNames';
 import { CalendarHeatmap, HeatmapSwatch } from './CalendarHeatmap';
 import { ChartCard } from './ChartCard';
 import type { Measure } from './measures';
-import { dayTip, stepAmount, type ShownGroup } from './seriesView';
+import { dayTip, type ShownGroup } from './seriesView';
 
 /** The year, a cell a day. The shades are quarters of the days shown, so they move with the measure and the group. */
 export function YearCard({ series, measure, only }: { series: UsageSeries; measure: Measure; only: ShownGroup | null }) {
@@ -14,14 +14,17 @@ export function YearCard({ series, measure, only }: { series: UsageSeries; measu
   const t = all.usageOverview;
   const names = calendarNames(useLang());
   const cells = useMemo(() => {
-    const amounts = series.buckets.map((step) => stepAmount(step, measure, only?.key ?? null));
-    const limits = quartiles(amounts);
-    return series.buckets.map((step, index) => ({
-      day: step.start,
-      state: step.state,
-      shade: shadeOf(amounts[index], limits),
-      tip: dayTip(step, measure, only, all),
-    }));
+    const readings = series.buckets.map((step) => measure.read([step], only?.key ?? null));
+    const limits = quartiles(readings.map((reading) => reading?.amount ?? 0));
+    return series.buckets.map((step, index) => {
+      const reading = readings[index];
+      return {
+        day: step.start,
+        state: step.state,
+        shade: reading?.amount === null ? null : shadeOf(reading?.amount ?? 0, limits),
+        tip: dayTip(step, reading, only, all),
+      };
+    });
   }, [series, measure, only, all]);
   const meta = t.heatmapMeta(measure.name);
   return (
@@ -35,6 +38,9 @@ export function YearCard({ series, measure, only }: { series: UsageSeries; measu
           </span>
           <span className="inline-flex items-center gap-1.5"><HeatmapSwatch state="unmeasured" />{t.unmeasured}</span>
           <span className="inline-flex items-center gap-1.5"><HeatmapSwatch state="partial" shade={2} />{t.partial}</span>
+          {cells.some(({ shade }) => shade === null) && (
+            <span className="inline-flex items-center gap-1.5"><HeatmapSwatch state="measured" shade={null} />{t.usedWithoutAmount}</span>
+          )}
         </div>
         <span className="inline-flex items-center gap-1">
           {t.less}

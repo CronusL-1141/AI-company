@@ -1,4 +1,4 @@
-"""SQL reads behind usage over time (aiteam.services.usage_series).
+"""SQL reads behind usage over time (aiteam.services.usage_series), and the steps and scope its costs share.
 
 Everything is grouped in SQL, in one scan per question: what the whole ledger holds
 (:func:`ledger_parts`), what each step of an axis used (:func:`step_usage`) and which
@@ -25,7 +25,7 @@ from aiteam.storage.models import AgentModel, ProjectModel, UsageTimeBucketModel
 from aiteam.types import TOKEN_LAYERS, USAGE_UNASSIGNED, UsageSeriesGrain, UsageSeriesGrouping
 
 _Bucket = UsageTimeBucketModel
-_GROUP_COLUMNS: dict[UsageSeriesGrouping, ColumnElement[Any]] = {
+GROUP_COLUMNS: dict[UsageSeriesGrouping, ColumnElement[Any]] = {
     UsageSeriesGrouping.MODEL: _Bucket.model,
     UsageSeriesGrouping.PROJECT: _Bucket.project_id,
     UsageSeriesGrouping.NODE: _Bucket.origin_node,
@@ -82,7 +82,7 @@ class OpenRows(NamedTuple):
     count: int
 
 
-def _step_key(axis: StepAxis, at: ColumnElement[int]) -> ColumnElement[int]:
+def step_key(axis: StepAxis, at: ColumnElement[int]) -> ColumnElement[int]:
     """The key of the local day or hour an epoch second falls in."""
     changes = list(zip(axis.spans, axis.spans[1:], strict=False))
     last = axis.spans[-1]
@@ -98,7 +98,8 @@ def _step_key(axis: StepAxis, at: ColumnElement[int]) -> ColumnElement[int]:
     return func.max(in_force("start"), at - wall % HOUR, type_=Integer)
 
 
-def _scoped(scope: UsageScope, project: Any, origin: Any) -> ColumnElement[bool]:
+def in_scope(scope: UsageScope, project: Any, origin: Any) -> ColumnElement[bool]:
+    """A condition keeping the scope's rows, given the columns that name their project and machine."""
     condition = true()
     if scope.project is not None:
         condition &= project.is_(None) if scope.project == USAGE_UNASSIGNED else project == scope.project
@@ -125,12 +126,12 @@ async def step_usage(
     session: AsyncSession, axis: StepAxis, grouping: UsageSeriesGrouping, scope: UsageScope,
 ) -> list[StepUsage]:
     """What each step used, by host and group."""
-    step, group = _step_key(axis, _Bucket.bucket_epoch), _GROUP_COLUMNS[grouping]
+    step, group = step_key(axis, _Bucket.bucket_epoch), GROUP_COLUMNS[grouping]
     rows = await session.execute(
         select(step, _Bucket.harness, group, func.sum(_Bucket.requests),
                *(func.sum(getattr(_Bucket, layer)) for layer in TOKEN_LAYERS))
         .where(_Bucket.bucket_epoch >= axis.start, _Bucket.bucket_epoch < axis.end,
-               _scoped(scope, _Bucket.project_id, _Bucket.origin_node))
+               in_scope(scope, _Bucket.project_id, _Bucket.origin_node))
         .group_by(step, _Bucket.harness, group)
     )
     return [StepUsage(key, harness, value, tuple(layers), requests) for key, harness, value, requests, *layers in rows]
@@ -144,7 +145,7 @@ async def open_rows(session: AsyncSession, axis: StepAxis, scope: UsageScope) ->
     """
     last_active = func.max(AgentModel.created_at, func.coalesce(AgentModel.last_active_at, AgentModel.created_at))
     first, last = (
-        _step_key(axis, cast(func.strftime("%s", moment), Integer)) for moment in (AgentModel.created_at, last_active)
+        step_key(axis, cast(func.strftime("%s", moment), Integer)) for moment in (AgentModel.created_at, last_active)
     )
     harness = func.coalesce(AgentModel.harness, "")
     rows = await session.execute(
@@ -152,7 +153,7 @@ async def open_rows(session: AsyncSession, axis: StepAxis, scope: UsageScope) ->
         .where(AgentModel.attribution_exclusion.is_(None),
                AgentModel.created_at < from_timestamp(axis.end),
                func.coalesce(AgentModel.last_active_at, AgentModel.created_at) >= from_timestamp(axis.start),
-               _scoped(scope, AgentModel.project_id, AgentModel.origin_node))
+               in_scope(scope, AgentModel.project_id, AgentModel.origin_node))
         .group_by(harness, first, last)
     )
     return [OpenRows(*row) for row in rows]
@@ -161,7 +162,7 @@ async def open_rows(session: AsyncSession, axis: StepAxis, scope: UsageScope) ->
 async def first_agent_at(session: AsyncSession, scope: UsageScope) -> datetime | None:
     """When the first session or dispatch in scope was recorded."""
     return await session.scalar(
-        select(func.min(AgentModel.created_at)).where(_scoped(scope, AgentModel.project_id, AgentModel.origin_node))
+        select(func.min(AgentModel.created_at)).where(in_scope(scope, AgentModel.project_id, AgentModel.origin_node))
     )
 
 

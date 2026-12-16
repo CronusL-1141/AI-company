@@ -1,4 +1,4 @@
-import { useLayoutEffect, useMemo, useRef } from 'react';
+import { Fragment, useLayoutEffect, useMemo, useRef } from 'react';
 import type { StepState } from '@/api/usageSeries';
 import { calendarLayout } from '@/lib/usageChart';
 import { useChartTip, type TipContent } from './ChartTip';
@@ -7,8 +7,8 @@ import { HatchPattern, useHatchId } from './HatchPattern';
 export interface HeatmapCell {
   day: string;
   state: StepState;
-  /** 0 (nothing) to 4 (most). */
-  shade: number;
+  /** 0 (nothing) to 4 (most); null: used, but without a number in the measure shown. */
+  shade: number | null;
   tip: TipContent;
 }
 
@@ -17,7 +17,7 @@ const PITCH = 19;
 const LEFT = 30;
 const TOP = 18;
 
-/** How a state is drawn. Only measured and partly measured days carry a shade. */
+/** How a state is drawn. Only measured and partly measured days carry a shade, the lowest under a Mark. */
 function cellStyle(cell: Pick<HeatmapCell, 'state' | 'shade'>, hatch: string): React.CSSProperties {
   switch (cell.state) {
     case 'no_record':
@@ -25,10 +25,18 @@ function cellStyle(cell: Pick<HeatmapCell, 'state' | 'shade'>, hatch: string): R
     case 'unmeasured':
       return { fill: `url(#${hatch})` };
     case 'partial':
-      return { fill: `var(--usage-shade-${cell.shade})`, stroke: 'var(--muted-foreground)', strokeDasharray: '2 2' };
+      return { fill: `var(--usage-shade-${cell.shade ?? 0})`, stroke: 'var(--muted-foreground)', strokeDasharray: '2 2' };
     case 'measured':
-      return { fill: `var(--usage-shade-${cell.shade})` };
+      return { fill: `var(--usage-shade-${cell.shade ?? 0})` };
   }
+}
+
+/** Usage without a number: the triangle that stands for it on every chart of the page. */
+function Mark({ x, y }: { x: number; y: number }) {
+  return (
+    <path data-mark d={`M${x + CELL / 2} ${y + 4.5}l3.6 6.2h-7.2z`} fill="none" pointerEvents="none"
+      style={{ stroke: 'var(--muted-foreground)' }} strokeLinejoin="round" />
+  );
 }
 
 /** One cell a day, one column a week, the last day at the right. */
@@ -50,22 +58,28 @@ export function CalendarHeatmap({ cells, label, monthNames, weekdayNames }: {
     if (scroller.current) scroller.current.scrollLeft = scroller.current.scrollWidth;
   }, [cells.length]);
 
-  const grid = useMemo(() => cells.map((cell, index) => (
-    <rect
-      key={cell.day}
-      data-day={cell.day}
-      data-state={cell.state}
-      data-shade={cell.shade}
-      x={LEFT + places[index].column * PITCH}
-      y={TOP + places[index].row * PITCH}
-      width={CELL}
-      height={CELL}
-      rx={3}
-      pointerEvents="all"
-      style={cellStyle(cell, hatch)}
-      {...bind(cell.tip)}
-    />
-  )), [cells, places, hatch, bind]);
+  const grid = useMemo(() => cells.map((cell, index) => {
+    const x = LEFT + places[index].column * PITCH;
+    const y = TOP + places[index].row * PITCH;
+    return (
+      <Fragment key={cell.day}>
+        <rect
+          data-day={cell.day}
+          data-state={cell.state}
+          data-shade={cell.shade ?? 'none'}
+          x={x}
+          y={y}
+          width={CELL}
+          height={CELL}
+          rx={3}
+          pointerEvents="all"
+          style={cellStyle(cell, hatch)}
+          {...bind(cell.tip)}
+        />
+        {cell.shade === null && <Mark x={x} y={y} />}
+      </Fragment>
+    );
+  }), [cells, places, hatch, bind]);
 
   return (
     <div ref={scroller} className="overflow-x-auto">
@@ -87,12 +101,13 @@ export function CalendarHeatmap({ cells, label, monthNames, weekdayNames }: {
 }
 
 /** A single cell as it looks in the map, for its legend. */
-export function HeatmapSwatch({ state, shade = 0 }: { state: StepState; shade?: number }) {
+export function HeatmapSwatch({ state, shade = 0 }: { state: StepState; shade?: number | null }) {
   const hatch = useHatchId();
   return (
     <svg viewBox="0 0 17 17" className="inline-block size-[13px]" aria-hidden>
       {state === 'unmeasured' && <HatchPattern id={hatch} />}
       <rect x={1} y={1} width={CELL} height={CELL} rx={3} style={cellStyle({ state, shade }, hatch)} />
+      {shade === null && <Mark x={1} y={1} />}
     </svg>
   );
 }

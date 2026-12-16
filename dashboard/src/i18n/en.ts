@@ -72,6 +72,7 @@ export const en: Translations = {
     title: 'Plan usage (Codex)',
     planDollarCapacity: 'Estimated plan capacity (USD)',
     planApiEquivalent: 'API-equivalent estimate, not a cash balance',
+    planWindowOnly: 'This page covers the current limit window only and starts over when the limit resets. For usage and amounts added up by date, with everything from before a reset, see',
     planUnpricedModels: (models: string[], requests: number | null) =>
       `Usage from unknown or new models has no price list yet: ${models.join(', ')}${requests ? ` (${requests} ${requests === 1 ? 'request' : 'requests'})` : ''}. That usage is not counted in the amount, so the estimate runs low.`,
     planUsed: 'Used percentage',
@@ -1554,6 +1555,7 @@ export const en: Translations = {
     refresh: 'Refresh',
 
     measureLabel: 'Measure',
+    measureAmount: 'Amount',
     measureTokens: 'Tokens',
     measureMessages: 'Messages',
     layerLabel: 'Token layer',
@@ -1568,6 +1570,26 @@ export const en: Translations = {
     coveragePartly: (host: string, from: string, complete: string) => `${host} from ${from} (only part of it before ${complete})`,
     coverageBackfilled: (day: string) => `Usage before ${day} was filled in afterwards`,
     otherClock: (offset: string) => `Days and hours are in the service machine's time zone (${offset})`,
+
+    amountName: 'Amount',
+    amountBasis: 'API-equivalent estimate, not an actual bill',
+    amountHint: (version: string) => `Each request is taken at the price list in use when it was made, and stays at it. In use now: ${version}`,
+    noAmount: 'no amount',
+    hostsWithoutAmounts: (hosts: string) => `No prices for ${hosts} yet: only its usage is shown`,
+    leftOut: (items: string[]) => `△ No amount: ${items.join(', ')}`,
+    leftOutItem: (model: string | null, n: string) => (model ? `${model} (${n} requests)` : `${n} requests`),
+    leftOutRest: (models: number, n: string) => `${models} more ${models === 1 ? 'model' : 'models'} (${n} requests)`,
+    leftOutChip: (n: string) => `△ ${n} without an amount`,
+    leftOutTitle: 'Requests without an amount, not included',
+    leftOutHint: 'Why there is no amount: the model has no price yet, the request went through another provider, it is still being worked out, or older history was not filled in (aiteam usage backfill --apply does that)',
+    times: (n: string) => `${n} requests`,
+    listOf: (names: string[]) => names.join(', '),
+    pendingAmounts: (n: string) => `The amounts of ${n} requests are still being worked out, so the numbers will grow`,
+    firstCatalog: (day: string, version: string) =>
+      `Amounts before ${day} use price list ${version}. OS has recorded which list is in use only since that day; earlier prices were not kept`,
+    usedWithoutAmount: 'Used, no amount',
+    noAmounts: 'None of this usage has an amount yet',
+    noAmountsHint: 'Switch to Tokens or Messages to see it',
 
     last30: (what: string) => `Last 30 days · ${what}`,
     messagesNote: 'model replies',
@@ -1622,7 +1644,7 @@ export const en: Translations = {
     emptyDay: 'No usage in the last 24 hours',
     emptyDayHint: (at: string) => `Last used ${at}`,
 
-    footnote: 'Tokens shows the output layer by default; input, cache write and cache read are listed on hover, and the four layers are never summed. Messages counts model replies, one per billed request. Usage adds up by date and a plan limit reset does not change it. Days and hours follow the service machine\'s time zone.',
+    footnote: 'Amount takes each request at the price list in use when it was made and never changes it afterwards: an API-equivalent estimate, not an actual bill. Requests without an amount are not in it; the number is then marked ≥ and the chart △. Tokens shows the output layer by default; input, cache write and cache read are listed on hover, and the four layers are never summed. Messages counts model replies, one per billed request. Usage adds up by date and a plan limit reset does not change it. Days and hours follow the service machine\'s time zone.',
   },
   execution: {
     pageTitle: 'Session lanes',

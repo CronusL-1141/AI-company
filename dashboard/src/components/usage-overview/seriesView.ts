@@ -1,7 +1,7 @@
 // From the answer of /api/usage/series to what the charts draw: names, colours, the
 // words for a step that is not a plain number, and the days a sum does not fully cover.
 import {
-  addValues, OTHER_GROUP, UNASSIGNED,
+  OTHER_GROUP, UNASSIGNED,
   type SeriesGroup, type SeriesSplit, type SeriesStep, type UsageSeries,
 } from '@/api/usageSeries';
 import type { Translations } from '@/i18n';
@@ -9,7 +9,7 @@ import { readableHarness } from '@/lib/agentPresentation';
 import { nodeName, type SyncNodes } from '@/lib/nodes';
 import type { TipContent } from './ChartTip';
 import type { Figure } from './FigureList';
-import type { Measure } from './measures';
+import { leftOutNote, type Measure, type Reading } from './measures';
 import type { ChartColumn } from './StackedColumns';
 
 /** A group as shown: its name and its colour, the same on every chart of the page. */
@@ -50,8 +50,12 @@ export function hostName(t: Translations, harness: string): string {
   return readableHarness(harness, t.usageOverview.unknownHost);
 }
 
-/** What has to be said about a step besides its number; `used` is whether it has one. */
-function stepNotes(step: SeriesStep, used: boolean, t: Translations): string[] {
+/** What has to be said about a step besides its number; `reading` is what it comes to, null for nothing. */
+function stepNotes(step: SeriesStep, reading: Reading | null, t: Translations): string[] {
+  return [...stateNotes(step, reading !== null, t), ...(reading?.leftOut.length ? [leftOutNote(t, reading.leftOut)] : [])];
+}
+
+function stateNotes(step: SeriesStep, used: boolean, t: Translations): string[] {
   const text = t.usageOverview;
   switch (step.state) {
     case 'no_record':
@@ -65,19 +69,12 @@ function stepNotes(step: SeriesStep, used: boolean, t: Translations): string[] {
   }
 }
 
-/** One step's amount in a measure: every group, or the one the legend singles out. */
-export function stepAmount(step: SeriesStep, measure: Measure, only: string | null): number {
-  const value = only === null ? addValues(Object.values(step.values)) : step.values[only];
-  return value ? measure.read(value) ?? 0 : 0;
-}
-
 /** The tip of a day in the heatmap: one number, and what it is made of. */
-export function dayTip(step: SeriesStep, measure: Measure, only: ShownGroup | null, t: Translations): TipContent {
-  const value = only === null ? addValues(Object.values(step.values)) : step.values[only.key] ?? null;
+export function dayTip(step: SeriesStep, reading: Reading | null, only: ShownGroup | null, t: Translations): TipContent {
   return {
     title: only ? `${step.start} · ${only.name}` : step.start,
-    rows: value === null ? [] : measure.details(value),
-    notes: stepNotes(step, value !== null, t),
+    rows: reading?.details ?? [],
+    notes: stepNotes(step, reading, t),
   };
 }
 
@@ -87,22 +84,29 @@ const KNOWN = { measured: 'all', partial: 'part', unmeasured: 'none', no_record:
 export function stepColumn(step: SeriesStep, shown: ShownGroup[], measure: Measure, options: {
   label: string; title: string; only: string | null; soFar: boolean; t: Translations;
 }): ChartColumn {
-  const used = shown.filter((group) => step.values[group.key]);
-  const amount = (group: ShownGroup) => measure.read(step.values[group.key]) ?? 0;
+  const whole = measure.read([step], null);
+  const parts = shown.flatMap((group) => {
+    const reading = measure.read([step], group.key);
+    return reading ? [{ group, reading }] : [];
+  });
   return {
     key: step.start,
     label: options.label,
-    parts: used.map((group) => ({
-      key: group.key, color: group.fill, amount: amount(group),
+    parts: parts.map(({ group, reading }) => ({
+      key: group.key, color: group.fill, amount: reading.amount ?? 0, text: reading.text,
       faded: options.only !== null && options.only !== group.key,
     })),
     known: KNOWN[step.state],
+    leavesOut: Boolean((options.only === null ? whole : measure.read([step], options.only))?.leftOut.length),
     tip: {
       title: options.title,
-      rows: [...used].reverse().map((group) => (
-        { label: group.name, value: measure.format(amount(group)), color: group.fill })),
+      rows: [
+        // What the column stands for, where its parts do not already say it.
+        ...(whole && parts.length > 1 ? [{ label: measure.name, value: whole.text }] : []),
+        ...[...parts].reverse().map(({ group, reading }) => ({ label: group.name, value: reading.text, color: group.fill })),
+      ],
       notes: [
-        ...stepNotes(step, used.length > 0, options.t),
+        ...stepNotes(step, whole, options.t),
         ...(options.soFar ? [options.t.usageOverview.stepSoFar] : []),
       ],
     },

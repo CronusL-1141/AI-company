@@ -3,12 +3,11 @@ import type { ShownGroup } from './seriesView';
 import type { ChartColumn } from './StackedColumns';
 
 /** The numbers of a column chart as a table, for reading without colours. */
-export function SeriesTable({ caption, stepLabel, columns, groups, format }: {
+export function SeriesTable({ caption, stepLabel, columns, groups }: {
   caption: string;
   stepLabel: string;
   columns: ChartColumn[];
   groups: ShownGroup[];
-  format: (amount: number) => string;
 }) {
   return (
     <Table>
@@ -26,7 +25,7 @@ export function SeriesTable({ caption, stepLabel, columns, groups, format }: {
             <TableCell className="tabular-nums">{column.tip.title}</TableCell>
             {groups.map((group) => {
               const part = column.parts.find(({ key }) => key === group.key);
-              return <TableCell key={group.key} className="text-right tabular-nums">{part ? format(part.amount) : ''}</TableCell>;
+              return <TableCell key={group.key} className="text-right tabular-nums">{part?.text}</TableCell>;
             })}
             <TableCell className="text-xs text-muted-foreground">{column.tip.notes.join(' · ')}</TableCell>
           </TableRow>

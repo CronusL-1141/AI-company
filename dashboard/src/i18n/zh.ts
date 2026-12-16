@@ -70,6 +70,7 @@ export const zh = {
     title: '套餐用量（Codex）',
     planDollarCapacity: '预计套餐可用量（美元）',
     planApiEquivalent: 'API 等值估算，非现金余额',
+    planWindowOnly: '这里只算当前额度窗口，额度重置后从头算。重置之前用掉的也在内、按日期累计的用量与金额，见',
     // 价格表没有的模型照常记账但不计价：点名提醒，不让 $0 读起来像没花钱（用户 2026-11-04 裁定）。
     planUnpricedModels: (models: string[], requests: number | null) =>
       `有未知/新模型的消耗，暂无价格表：${models.join('、')}${requests ? `（${requests} 次请求）` : ''}。这部分没有计入金额，预计可用量偏低。`,
@@ -1546,6 +1547,7 @@ export const zh = {
 
     // 口径
     measureLabel: '口径',
+    measureAmount: '金额',
     measureTokens: 'Tokens',
     measureMessages: '消息',
     layerLabel: '用量分层',
@@ -1561,6 +1563,27 @@ export const zh = {
     coveragePartly: (host: string, from: string, complete: string) => `${host} 自 ${from} 起（${complete} 前只有部分）`,
     coverageBackfilled: (day: string) => `${day} 之前的部分由事后回填得到`,
     otherClock: (offset: string) => `日期与钟点按服务所在机器的时区（${offset}）`,
+
+    // 金额
+    amountName: '折算金额',
+    amountBasis: 'API 等值估算，不是实际账单',
+    amountHint: (version: string) => `每次请求按它发生时在用的价格表折算，算好后不变。现在用的是 ${version} 版`,
+    noAmount: '没有金额',
+    hostsWithoutAmounts: (hosts: string) => `${hosts} 还没有价格，只显示用量`,
+    leftOut: (items: string[]) => `△ 没有金额：${items.join('、')}`,
+    leftOutItem: (model: string | null, n: string) => (model ? `${model} ${n} 次` : `${n} 次`),
+    leftOutRest: (models: number, n: string) => `另 ${models} 个模型 ${n} 次`,
+    leftOutChip: (n: string) => `△ ${n} 次没有金额`,
+    leftOutTitle: '没有金额、没有计入的请求',
+    leftOutHint: '没有金额的原因：模型还没有价格，请求经其他服务商转发，还在计算，或更早的历史没有补算（运行 aiteam usage backfill --apply 补上）',
+    times: (n: string) => `${n} 次`,
+    listOf: (names: string[]) => names.join('、'),
+    pendingAmounts: (n: string) => `还有 ${n} 次请求正在计算金额，数字会继续增加`,
+    firstCatalog: (day: string, version: string) =>
+      `${day} 之前的金额按 ${version} 版价格表折算。OS 从那天起才记录用的是哪份价格表，更早的单价没有留存`,
+    usedWithoutAmount: '有用量、没有金额',
+    noAmounts: '这段时间的用量还没有金额',
+    noAmountsHint: '切到 Tokens 或消息可以看用量',
 
     // 汇总
     last30: (what: string) => `近 30 天 · ${what}`,
@@ -1620,7 +1643,7 @@ export const zh = {
     emptyDay: '最近 24 小时没有用量',
     emptyDayHint: (at: string) => `上一次使用是 ${at}`,
 
-    footnote: '口径：Tokens 默认显示输出层，输入、缓存写入、缓存读取在悬浮里分列，四层不相加。消息 = 模型回复次数，一次计费请求算一条。按日期累计，额度重置不影响。日期与钟点按服务所在机器的时区。',
+    footnote: '口径：金额按每次请求发生时在用的价格表折算，算好后不变，是 API 等值估算，不是实际账单；没有金额的请求不计入，数字前加「≥」，图上标 △。Tokens 默认显示输出层，输入、缓存写入、缓存读取在悬浮里分列，四层不相加。消息 = 模型回复次数，一次计费请求算一条。按日期累计，额度重置不影响。日期与钟点按服务所在机器的时区。',
   },
   execution: {
     pageTitle: '会话泳道',

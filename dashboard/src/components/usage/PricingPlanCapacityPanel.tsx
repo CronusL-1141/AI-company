@@ -5,30 +5,12 @@ import { Button } from '@/components/ui/button';
 import { useT, type Translations } from '@/i18n';
 import { formatDateTimeSystemLocale, parseServerTime } from '@/lib/datetime';
 import { accountErrorMessage } from '@/lib/account-connection';
+import { formatUsd } from '@/lib/usd';
 
 const LIMIT_DISPLAY_NAMES = new Map<string, string>([
   ['codex', 'Codex'],
   ['codex_bengalfox', 'GPT-5.3-Codex-Spark'],
 ]);
-
-function formatPlanUsd(value: string | null | undefined): string | null {
-  if (typeof value !== 'string' || value.length > 1000) return null;
-  const match = /^(\d+)(?:\.(\d+))?(?:[eE]([+-]?\d+))?$/.exec(value);
-  if (!match) return null;
-  const exponent = Number(match[3] ?? 0);
-  if (!Number.isSafeInteger(exponent)) return null;
-  const digits = match[1] + (match[2] ?? '');
-  const first = digits.search(/[1-9]/);
-  if (first < 0) return null;
-  const point = match[1].length + exponent;
-  if (point - first <= -2) return '< $0.01';
-  if (point > 100) return null;
-  const boundary = point + 2;
-  let cents = BigInt(digits.padEnd(boundary, '0').slice(0, boundary));
-  if ((digits[boundary] ?? '0') >= '5') cents += 1n;
-  const whole = (cents / 100n).toString().replace(/\B(?=(\d{3})+(?!\d))/g, ',');
-  return '$' + whole + '.' + (cents % 100n).toString().padStart(2, '0');
-}
 
 function canResetPlanAnchor(estimate: PricingPlanCapacityEstimate): boolean {
   const observed = parseServerTime(estimate.observed_at)?.getTime();
@@ -112,7 +94,7 @@ export function PricingPlanCapacityPanel({ accountKey }: { accountKey: string })
       {!query.isLoading && !query.isError && estimates.length === 0 && <p className="rounded-lg border p-5 text-sm text-muted-foreground">{t.planUnavailable}</p>}
       <div className="grid gap-4 lg:grid-cols-2">{estimates.map((estimate) => {
         // An amount only with an estimate: usage still being read never shows as a smaller number.
-        const amount = estimate.status === 'estimated' ? formatPlanUsd(estimate.estimated_total_usd) : null;
+        const amount = estimate.status === 'estimated' ? formatUsd(estimate.estimated_total_usd) : null;
         const missing = amount === null ? missingAmount(estimate, t) : null;
         const limitName = LIMIT_DISPLAY_NAMES.get(estimate.limit_id) ?? estimate.limit_id;
         // Unpriced usage adds nothing to the amount: name the models so $0 never reads as "spent nothing".

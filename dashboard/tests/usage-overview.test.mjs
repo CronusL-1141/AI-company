@@ -1,6 +1,6 @@
 // The usage overview as rendered, in both languages. The answers follow
-// aiteam.types.UsageSeries; tests/integration/test_usage_series_api.py checks the same
-// fields against the real API.
+// aiteam.types.UsageSeries and PricingUsageSeries; tests/integration/test_usage_series_api.py
+// and test_pricing_usage_series_api.py check the same fields against the real API.
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -91,12 +91,44 @@ function day(hours = {}, changes = {}) {
 const used = (values, changes = {}) => ({ active: true, values, ...changes });
 const WEEK = [1, 2, 3, 4, 5, 6, 7].map((output) => used({ 'codex:alpha': value(output * 10) }));
 
-/** The page module with its two answers, the machines that sync, and the machine filter. */
-function page({ lang = 'zh', yearly = year(WEEK), hourly = day({ 20: used({ 'codex:alpha': value(9) }) }), nodes, node = null, error = null } = {}) {
+/**
+ * The amounts beside a series: the steps and groups are its own. `costs(start, key)` is what a
+ * group's requests in a step come to, and how many of them have no amount.
+ */
+function amountsOf(series, costs = () => ['1.000000000000'], changes = {}) {
+  const left = new Map();
+  const buckets = series.buckets.map(({ start, values }) => {
+    const unpriced = {};
+    const amounts = Object.fromEntries(Object.entries(values).map(([key, { requests }]) => {
+      const [amount, missing = amount === null ? requests : 0] = costs(start, key);
+      if (missing > 0) {
+        unpriced[key] = missing;
+        left.set(key, (left.get(key) ?? 0) + missing);
+      }
+      return [key, { amount_usd: amount, priced_requests: requests - missing, unpriced_requests: missing, assumed_tier_requests: 0 }];
+    }));
+    return { start, values: amounts, unpriced };
+  });
+  return {
+    basis: 'api_equivalent', currency: 'USD', buckets,
+    unpriced: [...left].sort(([, a], [, b]) => b - a).map(([key, requests]) => (
+      { key, harness: key.split(':')[0], model: key.split(':')[1] || null, requests })),
+    unpriced_hosts: [], pending_requests: 0, catalog_version: 'list-2', first_catalogs: [],
+    ...changes,
+  };
+}
+
+/** The page module with its answers, the machines that sync, the machine filter, and the measure pressed. */
+function page({
+  lang = 'zh', yearly = year(WEEK), hourly = day({ 20: used({ 'codex:alpha': value(9) }) }), costs, amounts = {},
+  nodes, node = null, error = null, measure = 'amount',
+} = {}) {
   const t = languages[lang];
   const asked = [];
   const tips = [];
+  const answers = { day: yearly, hour: hourly };
   const load = loader({
+    react: { ...React, useState: (initial) => React.useState(initial === 'amount' ? measure : initial) },
     '@/i18n': { useT: () => t, useLang: () => lang },
     '@tanstack/react-query': { useQueryClient: () => ({}) },
     '@/api/client': {},
@@ -106,7 +138,8 @@ function page({ lang = 'zh', yearly = year(WEEK), hourly = day({ 20: used({ 'cod
       ...loader({ '@tanstack/react-query': {}, '@/api/client': {} })('api/usageSeries.ts'),
       useUsageSeries: (grain, span, split, scope) => {
         asked.push({ grain, span, split, scope });
-        return { data: grain === 'day' ? yearly : hourly, error, isPlaceholderData: false };
+        const usage = answers[grain];
+        return { data: { usage, amounts: amountsOf(usage, costs, amounts) }, error, isPlaceholderData: false };
       },
     },
     '@/components/usage-overview/ChartTip': {
@@ -122,36 +155,210 @@ const cell = (html, date) => html.match(new RegExp(`<rect data-day="${date}"[^>]
 const attribute = (tag, name) => tag.match(new RegExp(` ${name}="([^"]*)"`))?.[1];
 const cellsOf = (html) => [...html.matchAll(/<rect data-day="[^>]*>/g)].map(([tag]) => tag);
 
-test('opens on output tokens and offers messages', () => {
+test('opens on the amount; Tokens opens on its output layer', () => {
+  const pressed = (html, label) => [...html.match(new RegExp(`role="group" aria-label="${label}"[^>]*>(.*?)</div>`))[1]
+    .matchAll(/aria-pressed="(\w+)"[^>]*>([^<]+)</g)].filter(([, on]) => on === 'true').map(([, , name]) => name);
   for (const lang of ['zh', 'en']) {
-    const { html, text, asked } = page({ lang });
-    const measures = html.match(new RegExp(`role="group" aria-label="${text.measureLabel}"[^>]*>(.*?)</div>`))[1];
-    assert.deepEqual([...measures.matchAll(/aria-pressed="(\w+)"[^>]*>([^<]+)</g)].map(([, on, label]) => [label, on]),
-      [['Tokens', 'true'], [text.measureMessages, 'false']]);
-    assert.match(html, new RegExp(`aria-pressed="true"[^>]*>${text.layerOutput}<`));
+    const opened = page({ lang });
+    const { text } = opened;
+    assert.deepEqual(pressed(opened.html, text.measureLabel), [text.measureAmount]);
+    assert.ok(opened.html.includes(text.heatmapMeta(text.amountName)));
+    assert.ok(opened.html.includes(text.last7Meta('$1.00', '$7.00')), 'a dollar a day');
+    assert.deepEqual(opened.asked.map(({ grain, span, split }) => [grain, span, split]), [['day', 365, 'model'], ['hour', 24, 'model']]);
+
+    const { html } = page({ lang, measure: 'tokens' });
+    assert.deepEqual(pressed(html, text.measureLabel), ['Tokens']);
+    assert.deepEqual(pressed(html, text.layerLabel), [text.layerOutput]);
     assert.ok(html.includes(text.heatmapMeta(`${text.layerOutput} Tokens`)));
-    assert.doesNotMatch(html, /\$|金额|cost/i);
     // 10 + 20 + ... + 70 output tokens; the input layer, a hundred times that, is not in it.
     assert.ok(html.includes(text.last7Meta('40', '280')), 'the week counts output tokens');
-    assert.deepEqual(asked.map(({ grain, span, split }) => [grain, span, split]), [['day', 365, 'model'], ['hour', 24, 'model']]);
   }
 });
 
 test('each measure reads its own number, and the four layers are never added up', () => {
   const { load, t } = page();
-  const { measuresOf } = load('components/usage-overview/measures.ts');
-  const usage = value(1_500, { cache_creation_tokens: null });
-  const [tokens, messages] = measuresOf(t, 'output_tokens');
-  assert.equal(tokens.format(tokens.read(usage)), '1.5K');
-  assert.deepEqual(tokens.details(usage).map((row) => row.value), ['1.5K', '150K', t.execution.notMeasured, '1.5M']);
-  assert.equal(measuresOf(t, 'input_tokens')[0].read(usage), 150_000);
-  assert.equal(messages.format(messages.read({ ...usage, requests: 182_340 })), '182,340');
+  const { messagesMeasure, tokensMeasure } = load('components/usage-overview/measures.ts');
+  const steps = [value(1_000, { cache_creation_tokens: null }), value(500, { cache_creation_tokens: null })]
+    .map((usage) => used({ 'codex:alpha': usage }));
+  const output = tokensMeasure(t, 'output_tokens').read(steps, null);
+  assert.deepEqual([output.amount, output.text], [1_500, '1.5K']);
+  assert.deepEqual(output.details.map((row) => row.value), ['1.5K', '150K', t.execution.notMeasured, '1.5M']);
+  assert.equal(tokensMeasure(t, 'input_tokens').read(steps, null).amount, 150_000);
+  const many = [used({ 'codex:alpha': value(1, { requests: 182_340 }) })];
+  assert.equal(messagesMeasure(t).read(many, null).text, '182,340');
+  assert.equal(messagesMeasure(t).read(many, `${CC}:beta`), null);
 });
+
+// ---------------------------------------------------------------- amounts
+
+const ALPHA = 'codex:alpha';
+const BETA = `${CC}:beta`;
+/** The text of a page without its markup. */
+const prose = (html) => html.replace(/<[^>]+>/g, ' ');
+const column = (html, date) => html.match(new RegExp(`<g data-step="${date}"[^>]*>.*?</g>`))[0];
+
+test('a day is the exact sum of its amounts, the same in the heatmap, the week and the table', () => {
+  // Added up as floats these three round to $7,596.30.
+  const usd = { [ALPHA]: '0.040000000000', [BETA]: '0.030000000000', 'codex:gamma': '7596.235000000000' };
+  const today = used({ [ALPHA]: value(1), [BETA]: value(1), 'codex:gamma': value(1) });
+  const groups = [...MODELS, { key: 'codex:gamma', label: 'gamma', harness: 'codex', color: 3, members: [] }];
+  for (const lang of ['zh', 'en']) {
+    const { html, tips, text } = page({ lang, yearly: year([today], { groups }), costs: (_, key) => [usd[key]] });
+    const ofToday = tips.filter(({ title }) => title.startsWith(dayAt(364)));
+    assert.deepEqual(ofToday.map(({ rows }) => [rows[0].label, rows[0].value]), [
+      [text.amountName, '$7,596.31'], [text.amountName, '$7,596.31'],
+    ], 'the day in the heatmap and its column');
+    assert.deepEqual(ofToday[1].rows.slice(1).map(({ label, value: shown }) => [label, shown]),
+      [['gamma', '$7,596.24'], ['beta', '$0.03'], ['alpha', '$0.04']]);
+    assert.ok(html.includes(text.last7Meta('$1,085', '$7,596')));
+    assert.match(html, /data-ui="TableCell"[^>]*>\$7,596\.24</);
+    assert.ok(html.includes(text.amountBasis));
+  }
+});
+
+test('requests without an amount leave a lower bound, and are named with how many', () => {
+  const week = [used({ [ALPHA]: value(1) }), used({ [ALPHA]: value(1), 'codex:gamma': value(1) })];
+  const groups = [MODELS[0], { key: 'codex:gamma', label: 'gamma', harness: 'codex', color: 3, members: [] }];
+  const costs = (start, key) => (key === 'codex:gamma' ? [null] : ['5.000000000000', start === dayAt(364) ? 1 : 0]);
+  for (const lang of ['zh', 'en']) {
+    const { html, tips, t, text, load } = page({ lang, yearly: year(week, { groups }), costs });
+    const { leftOutNote } = load('components/usage-overview/measures.ts');
+    const gap = leftOutNote(t, [{ name: 'gamma', messages: 3 }, { name: 'alpha', messages: 1 }]);
+    const [before, today] = [dayAt(363), dayAt(364)].map((date) => tips.filter(({ title }) => title.startsWith(date)));
+    assert.deepEqual(before.map(({ rows, notes }) => [rows[0].value, notes]), [['$5.00', []], ['$5.00', []]]);
+    assert.ok(today.every(({ rows, notes }) => rows[0].value === '≥ $5.00' && notes.includes(gap)), gap);
+    assert.ok(!column(html, dayAt(363)).includes('△') && column(html, dayAt(364)).includes('△'));
+    assert.ok(html.includes(text.last7Meta('≥ $1.43', '≥ $10')));
+    assert.ok(prose(html).includes(text.leftOutChip('4')), 'beside the thirty days');
+    // In the legend only what has no amount at all carries the mark.
+    assert.match(prose(html), /gamma △/);
+    assert.doesNotMatch(prose(html), /alpha △/);
+    assert.ok(prose(html).includes(gap), 'and in the strip');
+  }
+});
+
+test('a host without prices is said once and shows no $0', () => {
+  const week = [used({ [BETA]: value(1) }), used({ [ALPHA]: value(1), [BETA]: value(1) })];
+  for (const lang of ['zh', 'en']) {
+    const { html, tips, text } = page({
+      lang, yearly: year(week), costs: (_, key) => (key === BETA ? [null] : ['5.000000000000']),
+      amounts: { unpriced_hosts: [CC] },
+    });
+    assert.equal(prose(html).split(text.hostsWithoutAmounts('Claude Code')).length - 1, 1);
+    const [strip] = html.match(/<div class="space-y-1 rounded-lg border border-amber.*?<div class="grid/s);
+    assert.ok(!strip.includes('beta'), 'not again by its models');
+    // A day of that host alone: there was usage, and no amount for it.
+    assert.equal(attribute(cell(html, dayAt(363)), 'data-shade'), 'none');
+    assert.match(html, new RegExp(`data-day="${dayAt(363)}"[^>]*></rect><path data-mark`));
+    const alone = tips.filter(({ title }) => title.startsWith(dayAt(363)));
+    assert.deepEqual(alone.map(({ rows }) => rows[0].value), [text.noAmount, text.noAmount]);
+    assert.ok(prose(html).includes(text.usedWithoutAmount) && !prose(page({ lang }).html).includes(text.usedWithoutAmount));
+    assert.match(html, new RegExp(`data-ui="TableCell"[^>]*>${text.noAmount}<`));
+  }
+});
+
+test('usage without any amount yet points to the other measures instead of drawing nothing', () => {
+  for (const lang of ['zh', 'en']) {
+    const all = { lang, yearly: year([used({ [BETA]: value(1) })]), hourly: day({ 20: used({ [BETA]: value(1) }) }),
+      costs: () => [null], amounts: { unpriced_hosts: [CC], catalog_version: null } };
+    const { html, text } = page(all);
+    assert.equal(prose(html).split(text.noAmounts).length - 1, 2, 'in place of both column charts');
+    assert.ok(prose(html).includes(text.noAmountsHint) && prose(html).includes('beta △'));
+    assert.ok(html.includes(text.last7Meta('—', '—')));
+    assert.doesNotMatch(prose(html), /\$\d/);
+    const tokens = page({ ...all, measure: 'tokens' });
+    assert.ok(!prose(tokens.html).includes(text.noAmounts) && tokens.html.includes('<g data-step'));
+  }
+});
+
+test('history not priced yet says why, and how to fill it in', () => {
+  for (const lang of ['zh', 'en']) {
+    const codex = (costs) => prose(page({ lang, yearly: year([used({ [ALPHA]: value(1) }), used({ [ALPHA]: value(1) })]), costs }).html);
+    const { text } = page({ lang });
+    const said = (html) => html.split(text.leftOutHint).length - 1;
+    assert.equal(said(codex(() => [null])), 2, 'in the strip as well as in the tip of the thirty days');
+    assert.equal(said(codex((start) => [start === dayAt(364) ? '1.000000000000' : null])), 1);
+    assert.match(text.leftOutHint, /aiteam usage backfill --apply/);
+  }
+});
+
+test('days without usage cost nothing, which is not the same as no amount', () => {
+  const { html, tips, text } = page({ yearly: year([used({ [ALPHA]: value(1) }), ...Array.from({ length: 7 }, () => ({}))]) });
+  assert.ok(html.includes(text.last7Meta('$0', '$0')));
+  assert.equal(attribute(cell(html, dayAt(364)), 'data-shade'), '0');
+  assert.deepEqual(tips.find(({ title }) => title === dayAt(364)), { title: dayAt(364), rows: [], notes: [text.stepNothing] });
+  assert.ok(!html.includes('△</text>') && !html.includes('data-mark'));
+});
+
+test('the strip says how many requests are still being priced', () => {
+  for (const lang of ['zh', 'en']) {
+    const { html, text } = page({ lang, amounts: { pending_requests: 12_300 } });
+    assert.ok(prose(html).includes(text.pendingAmounts('12,300')));
+    assert.ok(!prose(page({ lang }).html).includes(text.pendingAmounts('0')));
+  }
+});
+
+test('amounts from before the first price list on record say which one they use', () => {
+  const first = { origin: 'desk', version: 'list-1', in_use_from: `${dayAt(362)}T05:19:19-08:00` };
+  const syncing = { role: 'center', node_id: 'desk', nodes: ['desk', 'lab'], center_url: '' };
+  for (const lang of ['zh', 'en']) {
+    const { html, text } = page({ lang, amounts: { first_catalogs: [first] } });
+    const line = text.firstCatalog(dayAt(362), 'list-1');
+    assert.ok(prose(html).includes(line));
+    assert.ok(html.includes(`<p>${line}</p>`), 'one machine needs no name');
+    assert.ok(prose(page({ lang, nodes: syncing, amounts: { first_catalogs: [first] } }).html).includes(`desk: ${line}`));
+    // Where nothing from before has an amount there is nothing to explain.
+    const late = page({ lang, yearly: year([used({ [ALPHA]: value(1) })]), amounts: { first_catalogs: [first] } });
+    assert.ok(!late.html.includes('list-1'));
+  }
+});
+
+test('a group pressed in the legend has its own amount and its own gap', () => {
+  const yearly = year([used({ [ALPHA]: value(1), [BETA]: value(1) })]);
+  const { load, t, tips } = page({ yearly });
+  const { amountMeasure } = load('components/usage-overview/amountMeasure.ts');
+  const { shownGroups } = load('components/usage-overview/seriesView.ts');
+  const { YearCard } = load('components/usage-overview/YearCard.tsx');
+  const measure = amountMeasure(t, [amountsOf(yearly, (_, key) => (key === BETA ? ['2.500000000000', 1] : ['5.000000000000', 2]))]);
+  tips.length = 0;
+  renderToStaticMarkup(React.createElement(YearCard, { series: yearly, measure, only: shownGroups(yearly, t)[1] }));
+  const { rows, notes } = tips.at(-1);
+  assert.equal(rows[0].value, '≥ $2.50');
+  assert.deepEqual(notes, [t.usageOverview.leftOut([t.usageOverview.leftOutItem('beta', '1')])]);
+});
+
+test('amounts add up digit by digit, however the service writes them', () => {
+  const { formatUsd, roundUsd, sumUsd } = loader({})('lib/usd.ts');
+  assert.equal(sumUsd(['0.100000000000', '0.200000000000']), '0.300000000000');
+  // More digits than a float holds, and the smallest unit, which may come with an exponent.
+  assert.equal(sumUsd(['9007199254740993.000000000001', '1E-12', '2']), '9007199254740995.000000000002');
+  assert.equal(sumUsd([]), '0.000000000000');
+  assert.throws(() => sumUsd(['-1']));
+  assert.deepEqual(['7596.804999999999', '7596.805', '0.009999999999', '0.000000000000'].map(formatUsd), ['$7,596.80', '$7,596.81', '< $0.01', null]);
+  assert.deepEqual([0, 0.004, 1.5, 9.99, 10, 4_812.4].map(roundUsd), ['$0', '< $0.01', '$1.50', '$9.99', '$10', '$4,812']);
+});
+
+test('a tip sits beside its mark and stays inside the window', () => {
+  const { placeBeside } = loader({})('lib/usageChart.ts');
+  const tip = { width: 125, height: 60 };
+  const view = { width: 1280, height: 800 };
+  const mark = (left, top = 300) => ({ left, top, width: 12, height: 12 });
+  assert.deepEqual(placeBeside(mark(400), tip, view), { left: 418, top: 300 });
+  // At the right edge it turns to the left of the mark, as close as on the right.
+  assert.deepEqual(placeBeside(mark(1240), tip, view), { left: 1109, top: 300 });
+  assert.deepEqual(placeBeside(mark(400, 780), tip, view), { left: 418, top: 732 });
+  // A window too narrow for either side: below the mark, or above it at the bottom.
+  const phone = { width: 200, height: 800 };
+  assert.deepEqual(placeBeside(mark(100), tip, phone), { left: 67, top: 318 });
+  assert.deepEqual(placeBeside(mark(100, 780), tip, phone), { left: 67, top: 714 });
+});
+
+// ---------------------------------------------------------------- what every measure shares
 
 test('the heatmap tells five kinds of day apart', () => {
   const alpha = { 'codex:alpha': value(10) };
   for (const lang of ['zh', 'en']) {
-    const { html, tips, text } = page({ lang, yearly: year([
+    const { html, tips, text } = page({ lang, measure: 'tokens', yearly: year([
       { state: 'unmeasured', complete: false, active: true, unmeasured: { [CC]: 2 } },
       used(alpha, { state: 'partial', complete: false, unmeasured: { [CC]: 1 } }),
       {},
@@ -192,11 +399,11 @@ test('a year is drawn whole: seven rows, today at the end of the last column', (
 test('an unmetered day stands in the week as a stub that moves no scale', () => {
   const week = [...WEEK];
   week[2] = { state: 'unmeasured', complete: false, active: true, unmeasured: { [CC]: 4 } };
-  const { html } = page({ yearly: year(week) });
-  const column = html.match(new RegExp(`<g data-step="${dayAt(360)}"[^>]*>.*?</g>`))[0];
-  assert.match(column, /data-known="none"/);
-  assert.match(column, /url\(#hatch/);
-  assert.doesNotMatch(column, /--usage-series/);
+  const { html } = page({ measure: 'tokens', yearly: year(week) });
+  const stub = column(html, dayAt(360));
+  assert.match(stub, /data-known="none"/);
+  assert.match(stub, /url\(#hatch/);
+  assert.doesNotMatch(stub, /--usage-series/);
   assert.match(html, />80<\/text>/); // the largest day is 70
 });
 
@@ -208,7 +415,7 @@ test('three empty states say three things', () => {
     const { text } = fresh;
     assert.equal(fresh.html.split(text.emptyFresh).length - 1, 2, 'in place of both column charts');
     assert.ok(fresh.html.includes(text.emptyFreshHint));
-    assert.equal(fresh.html.split('>—<').length - 1, 4, 'no number is made up');
+    assert.equal(fresh.html.split('>—<').length - 1, 5, 'no number is made up');
     assert.ok(!fresh.html.includes(text.coverageTitle));
     assert.ok(cellsOf(fresh.html).every((tag) => attribute(tag, 'data-state') === 'no_record'));
 
@@ -220,7 +427,7 @@ test('three empty states say three things', () => {
 
     const quiet = page({ lang, hourly: day() });
     assert.ok(says(quiet.html, text.emptyDay) && says(quiet.html, text.emptyDayHint('12-15 21:45')));
-    assert.ok(!says(quiet.html, text.emptyFresh) && quiet.html.includes(text.last7Meta('40', '280')));
+    assert.ok(!says(quiet.html, text.emptyFresh) && quiet.html.includes(text.last7Meta('$1.00', '$7.00')));
   }
 });
 
@@ -253,10 +460,10 @@ test('a pressed legend entry narrows the heatmap and fades the other bars', () =
   ]);
   const { load, t, tips } = page({ yearly });
   const { shownGroups } = load('components/usage-overview/seriesView.ts');
-  const { measuresOf } = load('components/usage-overview/measures.ts');
+  const { tokensMeasure } = load('components/usage-overview/measures.ts');
   const groups = shownGroups(yearly, t);
   const beta = groups[1];
-  const [measure] = measuresOf(t, 'output_tokens');
+  const measure = tokensMeasure(t, 'output_tokens');
   tips.length = 0;
   const { YearCard } = load('components/usage-overview/YearCard.tsx');
   const map = renderToStaticMarkup(React.createElement(YearCard, { series: yearly, measure, only: beta }));
@@ -267,9 +474,9 @@ test('a pressed legend entry narrows the heatmap and fades the other bars', () =
   assert.equal(tips.at(-1).rows[0].value, '500');
 
   const { stepColumn } = load('components/usage-overview/seriesView.ts');
-  const column = stepColumn(yearly.buckets[364], groups, measure, { label: '', title: '', only: beta.key, soFar: true, t });
-  assert.deepEqual(column.parts.map(({ key, faded }) => [key, faded]), [['codex:alpha', true], [beta.key, false]]);
-  assert.deepEqual(column.tip.notes, [t.usageOverview.stepSoFar]);
+  const drawn = stepColumn(yearly.buckets[364], groups, measure, { label: '', title: '', only: beta.key, soFar: true, t });
+  assert.deepEqual(drawn.parts.map(({ key, faded }) => [key, faded]), [['codex:alpha', true], [beta.key, false]]);
+  assert.deepEqual(drawn.tip.notes, [t.usageOverview.stepSoFar]);
 });
 
 test('groups without a name of their own say what they are', () => {
@@ -297,7 +504,7 @@ test('a sum over days not fully metered says so, and which days', () => {
   const short = used({ 'codex:alpha': value(10) }, { complete: false });
   const { html, text } = page({ yearly: year([short, short, ...WEEK]) });
   const said = `title="${text.incompleteRange(dayAt(356), dayAt(357))}"`;
-  assert.equal(html.split(said).length - 1, 2, 'on messages and on output tokens');
+  assert.equal(html.split(said).length - 1, 3, 'on the amount, on messages and on output tokens');
   assert.ok(!page().html.includes(text.incomplete));
 });
 
@@ -332,15 +539,18 @@ test('a request names its scope, and only its own scope stands in while it runs'
   const urls = [];
   const { useUsageSeries } = loader({
     '@tanstack/react-query': { useQuery: (options) => { queries.push(options); return options; } },
-    '@/api/client': { apiFetch: async (url) => { urls.push(url); return { data: 'answer' }; } },
+    '@/api/client': { apiFetch: async (url) => { urls.push(url); return { data: url.split('?')[0] }; } },
   })('api/usageSeries.ts');
   const whole = useUsageSeries('day', 365, 'model', { project: '', node: null });
   const before = useUsageSeries('hour', 24, 'project', { project: 'p 1', node: '' });
-  assert.equal(await whole.queryFn(), 'answer');
+  // The usage and its amounts are one answer, so a new split never shows one without the other.
+  assert.deepEqual(await whole.queryFn(), { usage: '/api/usage/series', amounts: '/api/pricing/usage-series' });
   await before.queryFn();
   assert.deepEqual(urls, [
     '/api/usage/series?grain=day&span=365&group_by=model&project_id=',
+    '/api/pricing/usage-series?grain=day&span=365&group_by=model&project_id=',
     '/api/usage/series?grain=hour&span=24&group_by=project&project_id=p+1&origin=',
+    '/api/pricing/usage-series?grain=hour&span=24&group_by=project&project_id=p+1&origin=',
   ]);
   const resplit = useUsageSeries('day', 365, 'project', { project: '', node: null });
   assert.equal(resplit.placeholderData('earlier', { queryKey: whole.queryKey }), 'earlier');

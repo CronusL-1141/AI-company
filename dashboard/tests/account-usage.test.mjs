@@ -118,6 +118,7 @@ function harness(overrides = {}) {
         return [value, (action) => setValue((previous) => reducer(previous, action))];
       } },
     'lucide-react': { RefreshCw: () => null, ScanLine: () => null },
+    'react-router-dom': { Link: ({ to, children }) => React.createElement('a', { href: to }, children) },
     '@tanstack/react-query': hooks,
     '@/i18n': { useT: () => translations },
     '@/api/accountUsage': apiMock,
@@ -525,6 +526,13 @@ test('usage from models without a price is named beside the amount in both langu
     const h = harness({ detail: planDetail([{ ...planFixtures.shown_cycle_unpriced, ...changes }]) });
     const article = nodes(h.render(), (node) => node.type === 'article')[0];
     assert.equal(nodes(article, (node) => node.props['data-testid'] === 'unpriced-models').length, 0);
+  }
+});
+
+test('the plan page says it covers one limit window and leads to usage by date', () => {
+  for (const lang of ['zh', 'en']) {
+    const h = harness({ lang, detail: planDetail([planFixtures.shown_standard]) });
+    assert.match(h.html(), new RegExp(`${h.t.planWindowOnly} <a href="/usage/overview">[^<]+</a>`));
   }
 });
 

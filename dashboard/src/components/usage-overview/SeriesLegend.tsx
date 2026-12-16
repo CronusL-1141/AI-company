@@ -5,8 +5,10 @@ import { FigureList } from './FigureList';
 import { hostName, type ShownGroup } from './seriesView';
 
 /** What each colour is, by host where the groups have one; pressing an entry singles it out. */
-export function SeriesLegend({ groups, only, onOnly }: {
+export function SeriesLegend({ groups, withoutNumber, only, onOnly }: {
   groups: ShownGroup[];
+  /** Keys of the groups none of whose usage has a number in the measure shown. */
+  withoutNumber: Set<string>;
   only: string | null;
   onOnly: (key: string | null) => void;
 }) {
@@ -29,7 +31,7 @@ export function SeriesLegend({ groups, only, onOnly }: {
                 )}
               >
                 <i className="inline-block size-2.5 rounded-[3px]" style={{ background: group.fill }} />
-                {group.name}
+                {group.name}{withoutNumber.has(group.key) && ' △'}
               </TooltipTrigger>
               <TooltipContent>
                 {group.holds.length > 0 ? <FigureList figures={group.holds} /> : t.usageOverview.legendHint}
