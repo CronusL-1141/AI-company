@@ -19,7 +19,9 @@ import time
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager, closing
 from pathlib import Path
+from types import SimpleNamespace
 
+import aiosqlite
 import anyio
 import pytest
 import uvicorn
@@ -36,7 +38,7 @@ from aiteam.storage.connection import begin_write, get_engine, get_session, unit
 # How long a statement or an outside lock lasts when nothing ends it sooner: past every
 # bound checked here, short enough for a run without the fix to finish.
 HELD_SECONDS = 4.0
-# A cancelled call is back within the cleanup's own limit plus what a loaded machine adds.
+# A cancelled call waits for nothing: all of this is what a loaded machine may add.
 CANCEL_RETURNS_WITHIN = 2.5
 EVENT_TIMEOUT = 20.0
 
@@ -154,18 +156,10 @@ def no_collector():
 
 
 @pytest.fixture
-async def db(tmp_path, no_collector, monkeypatch):
-    # Long enough that a cancelled call is back only once its connection is closed, however
-    # slow the machine; the tests of what outlasts the wait shorten it (``brief_wait``).
-    monkeypatch.setattr(sqlite_connection, "CANCEL_WAIT_SECONDS", EVENT_TIMEOUT)
+async def db(tmp_path, no_collector):
     database = _Database(tmp_path / "cancel.db")
     yield database
     await get_engine(database.url).dispose()
-
-
-@pytest.fixture
-def brief_wait(db, monkeypatch):
-    monkeypatch.setattr(sqlite_connection, "CANCEL_WAIT_SECONDS", 0.05)
 
 
 @asynccontextmanager
@@ -264,7 +258,6 @@ async def test_cancelled_while_a_statement_runs(db, path, cancel):
             await session.execute(text(f"{RUNNING_ROWS} SELECT max(i) FROM n"))
 
     await cancel(work, db.while_running)
-    assert db.unlocked(), "the cancelled call was back before its lock was free"
     await _assert_cancelled(db, rows=[])
 
 
@@ -278,7 +271,6 @@ async def test_cancelled_before_the_rows_are_read(db, path, cancel):
             await session.execute(text("SELECT x FROM writes /* unread */"))
 
     await cancel(work, db.before_its_result)
-    assert db.unlocked(), "the cancelled call was back before its lock was free"
     await _assert_cancelled(db, rows=[])
 
 
@@ -290,7 +282,34 @@ async def test_cancelled_before_the_returned_rows_of_a_write_are_read(db, cancel
             await session.execute(text("INSERT INTO writes VALUES (1) RETURNING x /* unread */"))
 
     await cancel(work, db.before_its_result)
-    assert db.unlocked(), "the cancelled call was back before its lock was free"
+    await _assert_cancelled(db, rows=[])
+
+
+@every_cancel
+async def test_cancelled_while_a_cursor_closes_stays_a_cancellation(db, cancel, monkeypatch):
+    """SQLAlchemy 2.1 closes a cursor after its statement, and goes on to roll back on the
+    same connection if that is cancelled: with the connection gone, an error took the
+    place of the cancellation, and asyncio.timeout raised that instead of TimeoutError."""
+    close, has_run = aiosqlite.Cursor.close, threading.Event()
+
+    async def work() -> None:
+        async with get_session(db.url) as session:
+            await session.execute(text("INSERT INTO writes VALUES (1)"))
+            await session.execute(text("SELECT x FROM writes /* closing */"))
+            await asyncio.sleep(EVENT_TIMEOUT)
+
+    async def as_the_cursor_closes(issue: Callable[[], object]) -> None:
+        async def cancelled_close(cursor: aiosqlite.Cursor) -> None:
+            if has_run.is_set():
+                has_run.clear()
+                db.cancelled_at = time.monotonic()
+                asyncio.get_running_loop().call_soon(issue)
+            await close(cursor)
+
+        monkeypatch.setattr(aiosqlite.Cursor, "close", cancelled_close)
+        db.when_starts("/* closing */", has_run.set)
+
+    await cancel(work, as_the_cursor_closes)
     await _assert_cancelled(db, rows=[])
 
 
@@ -308,7 +327,7 @@ async def test_cancelled_while_a_new_connection_is_set_up(db, cancel):
 
 @every_cancel
 @every_path
-async def test_cancelled_while_waiting_for_the_write_lock(db, path, cancel, brief_wait):
+async def test_cancelled_while_waiting_for_the_write_lock(db, path, cancel):
     """SQLite's lock wait cannot be interrupted; the caller leaves it behind."""
     async def work() -> None:
         async with path(db.url) as session:
@@ -339,7 +358,7 @@ async def test_cancelled_between_statements(db, path, cancel):
 
 @every_cancel
 @every_path
-async def test_cancelled_during_the_commit_keeps_the_write(db, path, cancel, brief_wait):
+async def test_cancelled_during_the_commit_keeps_the_write(db, path, cancel):
     """A COMMIT handed to the connection runs to its end: all of the write, never part of it."""
     finish = threading.Event()
 
@@ -381,7 +400,7 @@ def test_a_wait_left_behind_by_a_closed_loop_does_not_keep_the_lock(tmp_path, no
     assert db.unlocked()
 
 
-async def test_a_deadline_on_a_bounded_lock_wait_stays_a_timeout(db, brief_wait):
+async def test_a_deadline_on_a_bounded_lock_wait_stays_a_timeout(db):
     """begin_write(wait_s=...) changes busy_timeout and puts it back; with its connection
     gone there is nothing to put back, and trying replaced the cancellation with an error."""
     writer = _OtherWriter(db.path)
@@ -403,6 +422,18 @@ async def test_a_bounded_lock_wait_that_fails_leaves_the_connection_as_it_was(db
             assert (await session.execute(text("PRAGMA busy_timeout"))).scalar_one() == 30_000
     finally:
         writer.done()
+
+
+async def test_a_driver_older_than_declared_still_opens_the_database(tmp_path, monkeypatch, caplog):
+    """The code can be newer than its dependencies: pip failed, or the update ran offline."""
+    monkeypatch.setattr(sqlite_connection, "aiosqlite", SimpleNamespace(Connection=object, __version__="0.21.0"))
+    url = f"sqlite+aiosqlite:///{tmp_path / 'old-driver.db'}"
+    async with get_session(url) as session:
+        await session.execute(text("CREATE TABLE writes (x INTEGER)"))
+    async with get_session(url) as session:
+        assert (await session.execute(text("SELECT count(*) FROM writes"))).scalar_one() == 0
+    await get_engine(url).dispose()
+    assert "aiosqlite 0.21.0 is too old" in caplog.text
 
 
 def _writing_app(db: _Database) -> FastAPI:
@@ -524,7 +555,7 @@ async def _storm(db: _Database, *, writers: int, rounds: int, seed: int) -> dict
     return cancelled
 
 
-async def test_writers_cancelled_at_random_leave_nothing_behind(db, brief_wait):
+async def test_writers_cancelled_at_random_leave_nothing_behind(db):
     cancelled = await _storm(db, writers=STORM_WRITERS, rounds=STORM_ROUNDS, seed=20261216)
     assert all(cancelled.values()), cancelled
     await _assert_database_is_back(db, rows=db.rows())

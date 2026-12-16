@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "python_version": "3.12.16",
-  "requirements_sha256": "8ed150126d069c829b644147583bc90c55b37c0c765bab969f6997639b436955",
+  "requirements_sha256": "fae8433d24def040f88ac89886f1b7b849307214684afb0858c7709d388254fd",
   "exclude_newer": "2026-12-12T17:00:00Z",
   "wheels": [
     {

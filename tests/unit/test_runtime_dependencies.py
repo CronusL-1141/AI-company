@@ -8,7 +8,8 @@ from pathlib import Path
 from packaging.requirements import Requirement
 
 ROOT = Path(__file__).resolve().parents[2]
-REQUIRED = {"httpx": ">=0.28.1", "websockets": ">=15.0", "psutil": ">=5.9.8"}
+REQUIRED = {"httpx": ">=0.28.1", "websockets": ">=15.0", "psutil": ">=5.9.8",
+            "aiosqlite": ">=0.22.1", "sqlalchemy": ">=2.0.38"}
 # httpx builds its client from the proxy variables; a SOCKS proxy needs socksio, without
 # which the release check fails on every attempt and no update notice ever appears.
 EXTRAS = {"httpx": {"socks"}}

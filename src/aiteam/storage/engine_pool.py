@@ -26,16 +26,12 @@ logger = logging.getLogger(__name__)
 
 def _prepare_sqlite_connection(dbapi_conn: Any, _connection_record: Any) -> None:
     """Set the pragmas every new SQLite connection runs with."""
-    try:
-        cursor = dbapi_conn.cursor()
-        cursor.execute("PRAGMA journal_mode=WAL")
-        cursor.execute("PRAGMA busy_timeout=30000")
-        cursor.execute("PRAGMA synchronous=NORMAL")
-        cursor.execute("PRAGMA cache_size=20000")
-        cursor.close()
-    except BaseException:  # the pool forgets a connection whose set-up fails or is cancelled
-        sqlite_connection.end_connection(dbapi_conn)
-        raise
+    cursor = dbapi_conn.cursor()
+    cursor.execute("PRAGMA journal_mode=WAL")
+    cursor.execute("PRAGMA busy_timeout=30000")
+    cursor.execute("PRAGMA synchronous=NORMAL")
+    cursor.execute("PRAGMA cache_size=20000")
+    cursor.close()
 
 
 class EnginePool:
@@ -76,9 +72,7 @@ class EnginePool:
         # Stored JSON is otherwise byte-identical to json.dumps.
         kwargs: dict[str, Any] = {"echo": False, "json_serializer": json_dumps}
         if "sqlite" in db_url:
-            kwargs["connect_args"] = {
-                "check_same_thread": False, "timeout": 30, "factory": sqlite_connection.Connection,
-            }
+            kwargs["connect_args"] = {"check_same_thread": False, "timeout": 30}
         elif "postgresql" in db_url:
             kwargs["pool_size"] = 10
             kwargs["max_overflow"] = 20
@@ -88,7 +82,7 @@ class EnginePool:
         engine = create_async_engine(db_url, **kwargs)
         if "sqlite" in db_url:
             event.listens_for(engine.sync_engine, "connect")(_prepare_sqlite_connection)
-            engine.dialect.do_terminate = sqlite_connection.end_connection
+            sqlite_connection.adopt(engine.dialect)
 
         self._engines[db_url] = engine
         return engine

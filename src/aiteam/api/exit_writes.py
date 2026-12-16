@@ -4,9 +4,8 @@ A write stuck on the SQLite lock waits up to the 30s busy timeout, and os_restar
 gives the old process 10s. Cancelling it would lose the write for a lock that may free
 within the budget, so the exit writes are waited for, not cancelled: past the budget
 they are left running and the exit goes on. Stopping a background loop on the lifespan
-path goes through the same budget: the stop cancels the loop and waits for it, which
-takes a loop caught with its write on the lock up to CANCEL_WAIT_SECONDS
-(storage/sqlite_connection), and what the stop does next may wait on the lock itself.
+path goes through the same budget: cancelling a loop caught with its write on the lock
+does not wait for the lock (storage/sqlite_connection), but what the stop does next may.
 What is left would have been written, or would have cleaned up, and the log says which.
 
 Left work ends with the process. On the HTTP shutdown path os._exit follows. On

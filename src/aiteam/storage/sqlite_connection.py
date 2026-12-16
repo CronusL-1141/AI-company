@@ -1,141 +1,104 @@
-"""AI Team OS - The SQLite connection every engine opens, and how an abandoned one ends.
+"""AI Team OS - How a SQLite connection ends when the call running on it is cancelled.
 
-SQLAlchemy discards the connection of a cancelled statement: it closes it from the
-connection's worker thread. That alone gave neither the write lock nor the pool slot
-back until the garbage collector ran:
+SQLAlchemy discards such a connection, but every step of that waits for the connection's
+thread, and the thread is busy with the cancelled statement: until it is done or, for a
+write, until another writer lets go of the lock. A second cancel (anyio cancels again at
+every await) breaks off the wait before the pool has taken its slot back. The
+connections opened here notice the cancel themselves: they interrupt the statement and
+close on their own thread, and nobody waits for that.
 
-* ``sqlite3.Connection.close()`` is ``sqlite3_close_v2``, which keeps the connection
-  and its transaction open while a statement is unfinished. A statement that returns
-  rows is unfinished until they are read, and after a cancel its cursor lives on in the
-  traceback of the CancelledError, a reference cycle. ``Connection.close()`` here
-  finishes the cursors and the transaction first.
-* SQLAlchemy waits for that close, and a cancelled anyio scope (Starlette, MCP) cancels
-  the wait as well, before the pool has taken its slot back. ``end_connection`` hands
-  the close to the worker thread, where nothing can cancel it.
-
-A cancelled transaction is rolled back as a whole, unless its COMMIT had been handed to
-the connection: that one runs to its end, and the write stays although its caller sees
-the cancellation.
+Closing needs help too. ``sqlite3.Connection.close()`` leaves the connection open,
+transaction and write lock included, while one of its statements is unfinished. A
+statement that returns rows is unfinished until they are read, and the cursor of a
+cancelled one lives on in the traceback of the CancelledError, a reference cycle, until
+the garbage collector runs.
 """
 
 from __future__ import annotations
 
 import asyncio
+import logging
 import sqlite3
-import threading
 import weakref
+from collections.abc import Callable
+from functools import partial
 from typing import Any
 
-import anyio
-from sqlalchemy.util.concurrency import await_only, in_greenlet
+import aiosqlite
+from sqlalchemy.engine import Dialect
 
-# The longest a cancelled call waits for its connection to be closed. An interrupted
-# statement ends within milliseconds; what can outlast this is a wait for another
-# writer's lock, which SQLite does not let anyone interrupt, or a COMMIT. Either goes on
-# without the caller, and the connection is closed right after it. Kept well under
-# EXIT_WRITE_BUDGET_SECONDS, so a loop stopped at exit is done inside that budget.
-CANCEL_WAIT_SECONDS = 0.5
+logger = logging.getLogger(__name__)
 
 
-class Connection(sqlite3.Connection):
-    """A connection whose close() ends its transaction, whoever still holds a cursor.
-
-    Used from one thread, its worker's, except for ``abandon``.
-    """
+class _Connection(sqlite3.Connection):
+    """A connection whose close() ends its transaction, whoever still holds a cursor."""
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
         self._cursors: weakref.WeakSet[sqlite3.Cursor] = weakref.WeakSet()
-        self._closed = False
-        self._abandoned = False
-        self._committing = False
-        # Held to change what ``abandon`` looks at, so that looking and interrupting are one step.
-        self._state = threading.Lock()
 
-    def cursor(self, factory: type[sqlite3.Cursor] | None = None) -> sqlite3.Cursor:
-        cursor = super().cursor(factory or _Cursor)
+    def cursor(self, *args: Any, **kwargs: Any) -> sqlite3.Cursor:
+        cursor = super().cursor(*args, **kwargs)
         self._cursors.add(cursor)
         return cursor
 
-    def commit(self) -> None:
-        with self._state:
-            self._committing = True
-        try:
-            super().commit()
-        finally:
-            self._committing = False
-
     def close(self) -> None:
-        with self._state:
-            if self._closed:
-                return
-            self._closed = True
+        cursors, self._cursors = self._cursors, weakref.WeakSet()
+        for cursor in cursors:
+            cursor.close()
+        super().close()
+
+
+class _Driver(aiosqlite.Connection):
+    """An aiosqlite connection that stops when one of its calls is cancelled."""
+
+    _stopped = False
+
+    def stop(self) -> asyncio.Future | None:
+        if self._stopped:  # the thread ends at the first stop; a later one would never be answered
+            return None
+        self._stopped = True
+        return super().stop()
+
+    async def _execute(self, fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+        """Every call to the connection's thread goes through here."""
         try:
-            # The rollback frees the write lock, the cursors the read snapshot that
-            # would otherwise keep the WAL from being reset.
-            for cursor in list(self._cursors):
-                cursor.close()
-            if self.in_transaction:
-                self.rollback()
-        finally:
-            super().close()
+            return await super()._execute(self._call, fn, *args, **kwargs)
+        except asyncio.CancelledError:
+            # A COMMIT runs to its end, so a write that got that far is kept. A cursor's
+            # close does too: SQLAlchemy goes on using the connection after that one.
+            if not self._stopped and fn.__name__ not in ("commit", "close"):
+                await self.interrupt()
+                self.stop()
+            raise
 
-    def abandon(self) -> None:
-        """Have the connection close once its running statement returns, and make that soon:
-        the statement is interrupted, unless it is a COMMIT. From any thread."""
-        with self._state:
-            self._abandoned = True
-            if not self._committing and not self._closed:
-                self.interrupt()
+    def _call(self, fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+        """On the connection's thread: run ``fn``, and close if stop() was called meanwhile.
 
-    def close_if_abandoned(self) -> None:
-        if self._abandoned:
-            self.close()
-
-
-class _Cursor(sqlite3.Cursor):
-    """Closes an abandoned connection as soon as its statement returns.
-
-    The close queued on the worker thread comes next anyway, unless the event loop is
-    gone by then: reporting the statement's result fails and ends the thread, while a
-    statement that was waiting for the write lock has just got it.
-    """
-
-    def execute(self, *args: Any) -> sqlite3.Cursor:
+        stop() has queued a close as well, but a thread whose event loop is gone ends when
+        it reports the result of ``fn``, which may just have got the write lock: waiting
+        for that is the one thing SQLite does not interrupt.
+        """
         try:
-            return super().execute(*args)
+            return fn(*args, **kwargs)
         finally:
-            self.connection.close_if_abandoned()
-
-    def executemany(self, *args: Any) -> sqlite3.Cursor:
-        try:
-            return super().executemany(*args)
-        finally:
-            self.connection.close_if_abandoned()
+            if self._stopped and self._connection is not None:
+                self._connection.close()
 
 
-def end_connection(adapted: Any) -> None:
-    """Close a connection nobody will use again; the dialect's ``do_terminate``.
+def _open(database: str, **options: Any) -> _Driver:
+    driver = _Driver(partial(sqlite3.connect, database, factory=_Connection, **options), iter_chunk_size=64)
+    driver._thread.daemon = True  # noqa: SLF001 - as SQLAlchemy does for the connections it opens itself
+    return driver
 
-    Interrupts its statement and leaves the closing to its worker thread, whatever
-    happens to the caller. Waits at most CANCEL_WAIT_SECONDS for that.
-    """
-    driver = adapted.driver_connection
-    connection = driver._connection  # noqa: SLF001 - aiosqlite's interrupt() is a coroutine
-    if connection is None:  # closed already, its thread with it
+
+def adopt(dialect: Dialect) -> None:
+    """Have the engine of ``dialect`` open its connections here, and discard them without waiting."""
+    if not hasattr(aiosqlite.Connection, "stop"):
+        # Below the declared version: the code was updated, pip did not get through. Work as
+        # before rather than not at all.
+        logger.warning("aiosqlite %s is too old: a cancelled write can keep the database locked. "
+                       "Run install.py --update again.", aiosqlite.__version__)
         return
-    connection.abandon()
-    if not hasattr(driver, "stop"):  # aiosqlite before 0.22.1: SQLAlchemy's own close has to do
-        adapted.terminate()
-        return
-    stopped = driver.stop()
-    if stopped is not None and in_greenlet():  # else collected as garbage: nobody waits
-        await_only(_wait_until(stopped))
-
-
-async def _wait_until(stopped: asyncio.Future) -> None:
-    try:
-        with anyio.move_on_after(CANCEL_WAIT_SECONDS, shield=True):
-            await stopped
-    except asyncio.CancelledError:
-        pass  # a second cancel of the same task: the first is already on its way out
+    dialect.connect = partial(dialect.connect, async_creator_fn=_open)
+    dialect.do_terminate = lambda adapted: adapted.driver_connection.stop()

@@ -3,11 +3,10 @@
 The lifespan exit leaves steps still waiting on the database at the exit budget
 (api/exit_writes). In an in-process host (TestClient's portal, asyncio.run after
 Ctrl-C) the loop is then closed with them still running, and asyncio.Runner.close
-cancels every task once more and waits for all of them. The first cancel hands the
-connection's close to its worker thread and waits for it briefly
-(storage/sqlite_connection); the second ends that wait. Both used to stop the
-thread, which answers only the first stop, so Runner.close waited forever: the full
-suite once hung 12 hours in TestClient.__exit__.
+cancels every task once more and waits for all of them. Both cancels used to stop the
+connection's worker thread and wait for its answer, but the thread answers only the
+first stop, so Runner.close waited forever: the full suite once hung 12 hours in
+TestClient.__exit__. Now a cancel leaves the thread behind (storage/sqlite_connection).
 """
 
 from __future__ import annotations
@@ -66,7 +65,7 @@ def test_loop_close_ends_a_statement_cancelled_twice(tmp_path):
     async def leave_a_statement_cancelled_twice() -> None:
         task = asyncio.create_task(statement())
         assert await asyncio.to_thread(in_flight.wait, CLOSE_LIMIT), "the statement never started"
-        task.cancel()  # a loop's stop(): the connection's close is queued behind the statement
+        task.cancel()  # a loop's stop()
         await _until(lambda: queued_behind_statement() >= 1, "the close queued behind the statement")
         task.cancel()
         await _until(task.done, "the statement's task ended by the second cancel")
