@@ -78,6 +78,12 @@ def _artifact(stage: Path, spec: Installer) -> Path:
     return files[0]
 
 
+def candidate_ids(identity: manifest.Build, target: str) -> dict[str, str]:
+    """The payload to package, and a second build of it to rehearse an update with."""
+    build_id = identity.build_id(target)
+    return {"payload": build_id, "rehearsal": build_id + "-next"}
+
+
 def audit(stage: Path, target: str, identity: manifest.Build, *, browser: Path) -> None:
     """Publish a target only after all of its formats pass extraction and lifecycle checks."""
     selected = [spec for spec in INSTALLERS if spec.target == target]
@@ -135,8 +141,7 @@ def main() -> None:
     elif not target:
         parser.error("Choose the native target")
     elif options.action == "prepare":
-        for name in ("payload", "rehearsal"):
-            build_id = identity.build_id(target) + ("-rehearsal" if name == "rehearsal" else "")
+        for name, build_id in candidate_ids(identity, target).items():
             build.build(target=target, build_id=build_id, assets=stage / "assets", dashboard=_DASHBOARD,
                         output=stage / name)
     else:
