@@ -7,10 +7,8 @@ import select
 import subprocess
 import sys
 from contextlib import contextmanager
-from pathlib import Path
-from tempfile import TemporaryDirectory
 
-from desktop_webkit_fixture import compile_probe, sandbox_environment
+from desktop_webkit_fixture import compile_probe, darwin_probe_directory, sandbox_environment
 
 from aiteam.paths import DEFAULT_API_PORT
 
@@ -21,14 +19,15 @@ def observer(program):
         yield lambda _step: None
         return
     assert program.port != DEFAULT_API_PORT and program.root.is_relative_to(program.home)
-    with TemporaryDirectory(prefix="desktop-webkit-") as tmp:
-        folder = Path(tmp)
+    with darwin_probe_directory(program.env) as folder:
         binary = compile_probe(folder)
         view_home = folder / "observer"
         view_home.mkdir()
         env = sandbox_environment(view_home)
+        # WebKit compiles origin rules in Darwin's temporary directory.
+        env["DIRHELPER_USER_DIR_SUFFIX"] = folder.name
         with (folder / "webkit.log").open("w+b") as log, subprocess.Popen(
-            [*program.prefix, str(binary), program.url + "/tasks"], cwd=folder, env=env,
+            [*program.sandbox_prefix(folder), str(binary), program.url + "/tasks"], cwd=folder, env=env,
             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=log, bufsize=0,
         ) as child:
             def expect(step: str) -> None:

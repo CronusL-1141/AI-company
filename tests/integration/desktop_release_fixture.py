@@ -127,4 +127,10 @@ def _register_editable(program, source: Path, python: Path, project: dict) -> No
     (dist / "METADATA").write_text(
         f"Metadata-Version: 2.1\nName: {project['name']}\nVersion: {project['version']}\n", encoding="utf-8",
     )
-    (site / "aiteam_release.pth").write_text(str(source / "src") + "\n", encoding="utf-8")
+    (site / "_editable_impl_ai_team_os.pth").write_text(str(source / "src") + "\n", encoding="utf-8")
+    # Unlike the archived installer, the registered command runs with normal site discovery.
+    imported = subprocess.check_output(
+        [*program.prefix, str(python), "-B", "-c", "import aiteam; print(aiteam.__file__)"],
+        cwd=program.work, env=program.env, timeout=10, encoding="utf-8",
+    ).strip()
+    assert Path(imported).samefile(source / "src/aiteam/__init__.py"), imported

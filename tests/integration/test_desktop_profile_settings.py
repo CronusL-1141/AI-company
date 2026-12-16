@@ -83,10 +83,12 @@ def _exercise(program, cc, codex):
 
 
 def test_installed_settings_recover_one_missing_source_and_one_offline_profile(program, released_install):
+    # Start the service before registering a competing launcher. The recovery scenario
+    # begins with a running desktop, which then takes over the released installation.
+    assert program.window("--install")["ok"]
     cc, codex = program.home / "迁移的 Claude", program.home / "离线的 Codex"
     settings, config = _seed_cc(program, released_install, cc)
     codex.mkdir()
-    assert program.window("--install")["ok"]
     assert _adapter(program, "cc", cc, "connect")["changed"]
     assert _adapter(program, "codex", codex, "connect", "--hooks-only")["changed"]
     released_install.source.rename(released_install.source.with_name("离线源码"))

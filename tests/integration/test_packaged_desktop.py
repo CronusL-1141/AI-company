@@ -31,7 +31,7 @@ PAYLOAD = os.environ.get("AITEAM_TEST_DESKTOP_PAYLOAD", "")
 pytestmark = pytest.mark.skipif(not PAYLOAD, reason="set AITEAM_TEST_DESKTOP_PAYLOAD to the payload root or DMG")
 
 
-def _macos_sandbox(folder, payload, port, update=None):
+def _macos_sandbox(folder, port, *sources):
     import pwd
 
     account = Path(pwd.getpwuid(os.getuid()).pw_dir).resolve()
@@ -39,7 +39,7 @@ def _macos_sandbox(folder, payload, port, update=None):
     python = Path(sys.executable).resolve()
     python_process = Path(psutil.Process().exe()).resolve()
     quote = json.dumps
-    roots = (folder, payload, update) if update else (folder, payload)
+    roots = (folder, *sources)
     allowed = " ".join(f"(subpath {quote(str(root))})" for root in roots)
     # The launcher resolves its own path, which looks up every directory above it. A CI
     # runner unpacks the build inside the account's home.
@@ -129,7 +129,11 @@ class Program:
         assert self.port != paths.DEFAULT_API_PORT
         self.url = paths.api_url_for(self.port)
         paths.api_port_file().write_text(str(self.port), encoding="utf-8")
-        self.prefix = _macos_sandbox(folder, payload, self.port, self.update) if sys.platform == "darwin" else []
+        sources = (payload, self.update) if self.update else (payload,)
+        self.prefix = self.sandbox_prefix(folder, *sources)
+
+    def sandbox_prefix(self, folder, *sources):
+        return _macos_sandbox(folder, self.port, *sources) if sys.platform == "darwin" else []
 
     def command(self, name, *args, seed=False):
         entry = layout.executable(self.payload if seed else self.root, name)

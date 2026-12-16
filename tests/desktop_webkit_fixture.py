@@ -1,9 +1,35 @@
 """Build a hidden macOS WebKit observer in a clean, short-lived directory."""
 
 import subprocess
+from contextlib import contextmanager, suppress
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 SOURCE = Path(__file__).resolve().parents[1] / "desktop/probes/window/task_wall.swift"
+
+
+def _darwin_directory(name, env):
+    directory = Path(subprocess.check_output(
+        ["/usr/bin/getconf", name], env=env, text=True, timeout=10,
+    ).strip())
+    assert directory.is_absolute(), directory
+    return directory.resolve(strict=True)
+
+
+@contextmanager
+def darwin_probe_directory(env):
+    temp_root = _darwin_directory("DARWIN_USER_TEMP_DIR", env)
+    cache_root = _darwin_directory("DARWIN_USER_CACHE_DIR", env)
+    with TemporaryDirectory(prefix="desktop-webkit-", dir=temp_root) as tmp:
+        directory = Path(tmp)
+        # Darwin can create a cache directory with the same suffix while WebKit runs.
+        cache = cache_root / directory.name
+        cache.mkdir(mode=0o700)
+        try:
+            yield directory
+        finally:
+            with suppress(FileNotFoundError):
+                cache.rmdir()
 
 
 def sandbox_environment(directory):
