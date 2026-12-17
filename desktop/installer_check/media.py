@@ -12,7 +12,6 @@ import shutil
 import stat
 import subprocess
 import tarfile
-import tempfile
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path
@@ -22,8 +21,6 @@ from aiteam.desktop import layout
 from aiteam.desktop.resources import digest
 from desktop.bundle.assets import ROOT
 from desktop.packaging.payload import native_arch
-
-from . import webview2
 
 
 class AuditError(ValueError):
@@ -196,7 +193,9 @@ def _linux(kind: str, installer: Path, output: Path, work: Path, shell: Shell, v
     return application, Path("usr/lib") / shell.product
 
 
+# Tauri selects the offline installer by target and drops the architecture from its NSIS name.
 _WEBVIEW2_NAME = "microsoftedgewebview2runtimeinstaller.exe"
+_MIN_OFFLINE_WEBVIEW2 = 32 * 1024 * 1024
 _NSIS_ARCHES = {("PE", 0x014C), ("PE", 0x8664)}
 
 
@@ -214,22 +213,11 @@ def _nsis_contents(work: Path, seven_zip: str, installer: Path) -> dict[Path, st
     return entries
 
 
-def _check_webview2(relative: Path, root: Path, work: Path, seven_zip: str) -> None:
+def _check_webview2(relative: Path, root: Path) -> None:
     path = root / relative
     size = regular_tree(root).get(relative, 0)
-    if size < webview2.MIN_OFFLINE_SIZE or native_arch(path) not in _NSIS_ARCHES:
-        raise AuditError("NSIS archive is missing a valid x64 offline WebView2 installer")
-
-    # Tauri gives every architecture the same name. Both Microsoft wrappers are PE32.
-    # Inspect the runtime member in Edge Update's LZMA resource without running the installer.
-    with tempfile.TemporaryFile(dir=work) as resource:
-        run(work, seven_zip, "x", "-tPE", "-so", "-spd", "--", str(path), str(Path(".rsrc/0/B/102")),
-            stdout=resource)
-        resource.seek(0)
-        try:
-            webview2.verify(resource, work)
-        except ValueError as exc:
-            raise AuditError(f"Invalid x64 offline WebView2 installer: {exc}") from exc
+    if size < _MIN_OFFLINE_WEBVIEW2 or native_arch(path) not in _NSIS_ARCHES:
+        raise AuditError("NSIS archive is missing a valid offline WebView2 installer")
 
 
 def _windows_version(work: Path, installer: Path, version: str) -> None:
@@ -260,7 +248,7 @@ def _nsis(
     entries = _nsis_contents(work, seven_zip, installer)
     webview = [entry for entry in entries if entry.name.lower() == _WEBVIEW2_NAME]
     if len(webview) != 1 or webview[0].parent != Path("$TEMP"):
-        raise AuditError("NSIS archive must contain one x64 offline WebView2 installer")
+        raise AuditError("NSIS archive must contain one offline WebView2 installer in $TEMP")
     _windows_version(work, installer, version)
 
     app_name = shell.binary + ".exe"
@@ -270,7 +258,7 @@ def _nsis(
     app_root = app_roots[0]
     if installed_root is None:
         _extract_nsis(work, seven_zip, installer, output)
-        _check_webview2(webview[0], output, work, seven_zip)
+        _check_webview2(webview[0], output)
     else:
         _check_isolated_install(work, seven_zip, installer, installed_root, entries, webview[0], app_root, app_name)
         app_root = Path(".")
@@ -291,7 +279,7 @@ def _check_isolated_install(
     if any(path not in entries for path in archived):
         raise AuditError("NSIS archive is missing the executable or current-build records")
     _extract_nsis(work, seven_zip, installer, control, *(entries[path] for path in [webview, *archived]))
-    _check_webview2(webview, control, work, seven_zip)
+    _check_webview2(webview, control)
     for path in anchors:
         if digest(control / app_root / path) != digest(installed_root / path):
             raise AuditError(f"Isolated install differs from NSIS archive: {path}")

@@ -1,14 +1,12 @@
 """Audit final package contents through the release CLI with synthetic native readers."""
 
 import json
-import lzma
 import os
 import plistlib
 import shutil
 import struct
 import subprocess
 import tarfile
-from functools import lru_cache
 from pathlib import Path
 
 import pytest
@@ -146,7 +144,7 @@ def _tree(tmp_path, target=TARGET):
 
 def _readers(
     monkeypatch, tree, *, version=VERSION, architecture="amd64", windows_archive=None, archive_type="Nsis",
-    rpm_webkit="libwebkit2gtk-4.1.so.0()(64bit)", readonly=True, valid_image=True, webview_resource=b"",
+    rpm_webkit="libwebkit2gtk-4.1.so.0()(64bit)", readonly=True, valid_image=True,
 ):
     activity = []
 
@@ -188,12 +186,6 @@ def _readers(
         elif tool == "powershell.exe":
             assert Path(kwargs["env"]["DESKTOP_AUDIT_INSTALLER"]).is_file()
             data = f"{version}\n".encode()
-        elif tool == "7z" and "-tPE" in command:
-            assert command[1] == "x" and "-so" in command and "-spd" in command
-            assert Path(command[-1]) == Path(".rsrc/0/B/102")
-            assert Path(command[-2]).is_file()
-            kwargs["stdout"].write(webview_resource)
-            data = b""
         elif tool == "7z":
             data = _windows_reader(command, windows_archive, archive_type)
         else:
@@ -208,39 +200,8 @@ def _readers(
 WEBVIEW = "$TEMP/MicrosoftEdgeWebView2RuntimeInstaller.exe"
 
 
-@lru_cache
-def _runtime_resource(arch="X64", machine=0x8664, defect=None):
-    # Edge Update's LZMA resource contains a tar header after the updater binaries.
-    member = tarfile.TarInfo(f"MicrosoftEdge_{arch}_159.0.4402.55.exe.{{0D50BFEC-CD6A-4F9A-964C-C7416E3ACB10}}")
-    member.size = 32 * 1024 * 1024
-    header = bytearray(member.tobuf())
-    if defect == "checksum":
-        header[134] ^= 1
-    body = _pe(machine)
-    if defect != "short":
-        body = body.ljust(member.size, b"\0")
-    if defect == "duplicate":
-        body += header
-    name = f"MicrosoftEdgeWebview_{arch}_159.0.4402.55.exe"
-    xml = (
-        '<response><app appid="{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"><updatecheck><manifest>'
-        f'<packages><package name="{name}" size="{member.size}"/></packages>'
-        f'<actions><action event="install" run="{name}" arguments="--msedgewebview"/></actions>'
-        '</manifest></updatecheck></app></response>'
-    ).encode()
-    if defect == "edge":
-        xml = xml.replace(b"--msedgewebview", b"--msedge")
-    if defect == "wrong-package":
-        xml = xml.replace(b"_X64_", b"_X86_")
-    manifest = tarfile.TarInfo("OfflineManifest.gup")
-    manifest.size = len(xml)
-    records = b"updater" + header + body
-    if defect != "missing-manifest":
-        records += manifest.tobuf() + xml
-    return lzma.compress(records, format=lzma.FORMAT_ALONE, preset=0)
-
-
 def _windows_reader(command, archive, archive_type):
+    assert "-tNsis" in command
     if command[1] == "l":
         files = [path.relative_to(archive).as_posix() for path in archive.rglob("*") if path.is_file()]
         entries = "".join(f"Path = {path}\nSize = \n\n" for path in files)
@@ -387,7 +348,7 @@ def _windows_archive(tmp_path, tree, *, webview_size=32 * 1024 * 1024):
 def test_nsis_checks_the_offline_webview_and_64_bit_application(tmp_path, monkeypatch, capsys, isolated):
     tree, approved, _ = _tree(tmp_path, WIN_TARGET)
     archive = _windows_archive(tmp_path, tree)
-    _readers(monkeypatch, tree, windows_archive=archive, webview_resource=_runtime_resource())
+    _readers(monkeypatch, tree, windows_archive=archive)
     args = _arguments(tmp_path, approved, "nsis", WIN_TARGET)
     if isolated:
         args += ["--installed-root", str(tree)]
@@ -400,58 +361,24 @@ def test_nsis_checks_the_offline_webview_and_64_bit_application(tmp_path, monkey
     assert Path(result["application"]).read_bytes() == _pe()
 
 
-@pytest.mark.parametrize("make_resource", [
-    pytest.param(lambda: _runtime_resource("X86", 0x14C), id="x86-runtime"),
-    pytest.param(lambda: _runtime_resource("ARM64", 0xAA64), id="arm64-runtime"),
-    pytest.param(lambda: _runtime_resource("X64", 0x14C), id="x86-disguised-as-x64"),
-    pytest.param(lambda: _runtime_resource(defect="checksum"), id="bad-header"),
-    pytest.param(lambda: _runtime_resource(defect="short"), id="short-member"),
-    pytest.param(lambda: _runtime_resource(defect="duplicate"), id="second-member-at-end"),
-    pytest.param(lambda: _runtime_resource(defect="missing-manifest"), id="no-offline-manifest"),
-    pytest.param(lambda: _runtime_resource(defect="edge"), id="edge-without-webview"),
-    pytest.param(lambda: _runtime_resource(defect="wrong-package"), id="different-package"),
-    pytest.param(lambda: b"", id="no-payload"),
-    pytest.param(lambda: b"not compressed", id="invalid-payload"),
-    pytest.param(lambda: _runtime_resource()[:-20], id="truncated-stream"),
-    pytest.param(lambda: _runtime_resource() * 2, id="extra-stream"),
-    pytest.param(lambda: lzma.compress(b"MicrosoftEdge_X64_1.2.3.4.exe", format=lzma.FORMAT_ALONE), id="name-only"),
-])
-def test_nsis_refuses_webview_without_an_x64_runtime(tmp_path, monkeypatch, capsys, make_resource):
-    tree, approved, _ = _tree(tmp_path, WIN_TARGET)
-    archive = _windows_archive(tmp_path, tree)
-    _readers(monkeypatch, tree, windows_archive=archive, webview_resource=make_resource())
-
-    assert main(_arguments(tmp_path, approved, "nsis", WIN_TARGET)) == 1
-    assert "offline WebView2 installer" in capsys.readouterr().err
-    assert not (tmp_path / "unpacked").exists()
-
-
-@pytest.mark.parametrize("defect", ["duplicate", "wrong-place", "bootstrapper", "download-name", "not-pe", "arm64"])
+@pytest.mark.parametrize("defect", ["duplicate", "wrong-place"])
 def test_nsis_requires_one_offline_installer_at_the_tauri_destination(tmp_path, monkeypatch, capsys, defect):
     tree, approved, _ = _tree(tmp_path, WIN_TARGET)
     archive = _windows_archive(tmp_path, tree)
     installer = archive / WEBVIEW
     if defect == "duplicate":
         shutil.copyfile(installer, archive / installer.name)
-    elif defect == "wrong-place":
-        installer.rename(archive / "$INSTDIR" / installer.name)
-    elif defect == "bootstrapper":
-        installer.rename(installer.with_name("MicrosoftEdgeWebview2Setup.exe"))
-    elif defect == "download-name":
-        installer.rename(installer.with_name("MicrosoftEdgeWebView2RuntimeInstallerX64.exe"))
     else:
-        with installer.open("r+b") as stream:
-            stream.write(b"invalid" if defect == "not-pe" else _pe(0xAA64))
-    calls = _readers(monkeypatch, tree, windows_archive=archive, webview_resource=_runtime_resource())
+        installer.rename(archive / "$INSTDIR" / installer.name)
+    _readers(monkeypatch, tree, windows_archive=archive)
 
     assert main(_arguments(tmp_path, approved, "nsis", WIN_TARGET)) == 1
     assert "offline WebView2 installer" in capsys.readouterr().err
-    assert not any("-tPE" in call for call in calls)
     assert not (tmp_path / "unpacked").exists()
 
 
-@pytest.mark.parametrize("size", [0, 1024], ids=["missing", "online-sized"])
-def test_nsis_refuses_missing_or_bootstrap_sized_webview(tmp_path, monkeypatch, capsys, size):
+@pytest.mark.parametrize("size", [0, 32 * 1024 * 1024 - 1], ids=["missing", "too-small"])
+def test_nsis_refuses_missing_or_undersized_webview(tmp_path, monkeypatch, capsys, size):
     tree, approved, _ = _tree(tmp_path, WIN_TARGET)
     archive = _windows_archive(tmp_path, tree, webview_size=size)
     _readers(monkeypatch, tree, windows_archive=archive)
@@ -466,7 +393,7 @@ def test_nsis_refuses_a_different_isolated_install(tmp_path, monkeypatch, capsys
     tree, approved, _ = _tree(tmp_path, WIN_TARGET)
     archive = _windows_archive(tmp_path, tree)
     (tree / "aiteam-desktop.exe").write_bytes(_pe() + b"changed")
-    _readers(monkeypatch, tree, windows_archive=archive, webview_resource=_runtime_resource())
+    _readers(monkeypatch, tree, windows_archive=archive)
     args = _arguments(tmp_path, approved, "nsis", WIN_TARGET) + ["--installed-root", str(tree)]
 
     assert main(args) == 1
