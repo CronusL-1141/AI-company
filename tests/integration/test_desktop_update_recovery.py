@@ -11,7 +11,7 @@ from contextlib import closing
 from pathlib import Path
 
 import pytest
-from unit.desktop.payload_fixture import build_payload
+from unit.desktop.payload_fixture import SelfChecks, build_payload
 from unit.desktop.test_codex_adapter import MATERIALS
 
 import install
@@ -50,6 +50,8 @@ def _release(seed: Path, build: str) -> None:
 _CRASH = """
 import os, sys
 from pathlib import Path
+import pytest
+from unit.desktop.payload_fixture import SelfChecks
 from aiteam import runtime
 from aiteam.desktop import adapters, maintenance, program_state
 from aiteam.runtime import registry
@@ -57,6 +59,7 @@ from aiteam.types import RuntimeStatus
 status = RuntimeStatus.model_validate_json(sys.argv[1])
 runtime.inspect = lambda **kw: status
 runtime.apply = lambda *a, **kw: sys.exit("offline service must not start")
+SelfChecks(pytest.MonkeyPatch())
 cut = sys.argv[2]
 def crash_after(call, point):
     def wrapped(*args, **kw):
@@ -117,16 +120,19 @@ def test_repair_from_durable_files_after_abrupt_exit(tmp_path, monkeypatch, stag
     adapters.change(targets, "connect")
     registered = [home / "cc/settings.json", home / "codex/hooks.json"]
     commands = [path.read_bytes() for path in registered]
+    code = os.pathsep.join([str(ROOT / "src"), str(ROOT / "tests")])
     child = subprocess.run(
         [sys.executable, "-B", "-c", _CRASH, status.model_dump_json(), stage, str(update)],
-        env={**os.environ, "PYTHONPATH": str(ROOT / "src")}, cwd=home, timeout=60, capture_output=True,
+        env={**os.environ, "PYTHONPATH": code}, cwd=home, timeout=60, capture_output=True,
     )
     assert child.returncode == 93, child.stderr
     assert program_state.pending(root)
     if stage == "registered-provider":
         assert registry.load(database).paused
     expected = "one" if stage in ("prepare", "cc-prepare", "codex-prepare") else "two"
+    checks = SelfChecks(monkeypatch)
     assert maintenance.run("repair")["build_id"] == expected
+    assert not checks.checked, "the release passed its own check before the service was touched"
     assert not program_state.pending(root) and not adapters.pending(root)
     active = layout.selected_version(root)
     assert active.name == expected

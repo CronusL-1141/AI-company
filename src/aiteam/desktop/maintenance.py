@@ -5,9 +5,11 @@ from __future__ import annotations
 from contextlib import nullcontext
 from pathlib import Path
 
-from aiteam.desktop import adapters, handoff, install, layout, program_plan, removal, versions
+from aiteam import runtime
+from aiteam.desktop import adapters, handoff, install, layout, program_plan, removal, resident, selection, versions
 from aiteam.desktop import program_state as state
 from aiteam.desktop.layout import PackageError
+from aiteam.runtime import upgrade
 from aiteam.runtime.registry import RuntimeConflict, same_database
 from aiteam.services import managed_paths
 from aiteam.types import DesktopOperation, DesktopSelection
@@ -37,11 +39,15 @@ def _report(change: DesktopOperation, *, preview: bool = False, removed: dict | 
             "profiles": targets, "pending_commands": change.pending_commands}
 
 
-def _abort_preparation(root: Path, change: DesktopOperation) -> None:
+def _undo_preparation(root: Path, change: DesktopOperation) -> None:
     if pending := adapters.pending(root):
         if pending.operation != change.connections.operation or pending.committed:
             raise PackageError("invalid_record", "程序和宿主的恢复记录不一致，保留当前状态。")
         adapters.complete(root, pending)
+
+
+def _abort_preparation(root: Path, change: DesktopOperation) -> None:
+    _undo_preparation(root, change)
     state.write(root, state.OPERATION, None)
 
 
@@ -86,7 +92,12 @@ def _continue(root: Path, change: DesktopOperation) -> dict:
         _select(root, change)
     if change.step in ("publish", "finish"):
         _publish(root, change)
-    handoff.resume(change)
+    try:
+        handoff.resume(change)
+    except (PackageError, RuntimeConflict) as exc:
+        if change.action != "update" or exc.reason not in handoff.NEVER_READY:
+            raise
+        return _revert(root, change, exc)
     if change.action in ("uninstall", "update", "switch", "rollback"):
         state.write(root, state.PREPARED, None)
     if change.action == "uninstall":
@@ -94,8 +105,43 @@ def _continue(root: Path, change: DesktopOperation) -> dict:
         state.write(root, state.PREVIOUS, None)
         state.write(root, state.LOGIN, None)
     state.write(root, state.OPERATION, None)
+    if change.action == "update":
+        program_plan.discard_unused(root)
     removed = removal.remove(root) if change.action == "uninstall" else None
     return _report(change, removed=removed)
+
+
+def _revert(root: Path, failed: DesktopOperation, cause: PackageError | RuntimeConflict) -> dict:
+    """Put back the release that was serving when the one just installed cannot start."""
+    build = failed.previous.program.build_id
+    new, old = (layout.release_version(root / "versions" / item) for item in (failed.desired.build_id, build))
+    try:
+        _replace(root, failed, "rollback")
+    except (PackageError, RuntimeConflict) as exc:
+        raise PackageError(exc.reason, f"更新到 {new} 没成功，换回 {old} 也没有成功。{exc}") from exc
+    state.write(root, state.PREVIOUS, None)  # The release left behind cannot start, so nothing to go back to.
+    why = "新版没有在规定时间内就绪。" if cause.reason in ("api_not_answering", "startup_timeout") else str(cause)
+    return {"ok": False, "action": failed.action, "reason": "update_reverted", "build_id": build,
+            "message": f"更新到 {new} 没成功，已换回 {old}，任务和记录都在。这一版不会再自动安装。{why}"}
+
+
+def _replace(root: Path, unfinished: DesktopOperation, action: str, **options) -> dict:
+    """Let another change take over one whose release was put in place but never became ready.
+
+    The unfinished record stays in place until the new change is ready to stop and start
+    services, so an interruption before that resumes from it. It also holds the user's
+    login and pause choices: the current pause is the unfinished change's own.
+    """
+    service = unfinished.service
+    resident.withdraw_unready(root, service.url, root.resolve() / "versions" / unfinished.desired.build_id)
+    change = program_plan.plan(root, unfinished.previous.database, action, service=service, **options)
+    try:
+        adapters.prepare(root, change.connections)
+    except Exception:
+        _undo_preparation(root, change)
+        raise
+    _advance(root, change, "stopping")
+    return _continue(root, change)
 
 
 def _recover(root: Path, database: Path, change: DesktopOperation) -> dict:
@@ -114,9 +160,9 @@ def run(action: str, *, dry_run: bool = False, **options) -> dict:
         raise PackageError("not_installed", "请先安装桌面程序。")
     with nullcontext() if dry_run else adapters.program_lock(root), state.program_data(root) as database:
         if prior := state.pending(root):
-            if action != "repair":
-                raise PackageError("pending_operation", "上次程序切换尚未完成，请运行 aiteam-app desktop repair。")
-            return _report(prior, preview=True) if dry_run else _recover(root, database, prior)
+            result = _take_up(root, database, prior, action, dry_run=dry_run, **options)
+            if result:
+                return result
         if action == "uninstall" and state.read(root, state.RETIRED, DesktopSelection):
             return {"ok": True, "action": action, **removal.remove(root, dry_run=dry_run)}
         if action == "repair" and (pending := adapters.pending(root)):
@@ -156,6 +202,42 @@ def uninstall_from_installer(*, dry_run: bool = False) -> dict:
             return {**result, "ok": False, "reason": "removal_incomplete",
                     "message": "用户程序尚未清理完成，请保留安装介质并检查程序文件。"}
     return result
+
+
+def _take_up(root: Path, database: Path, prior: DesktopOperation, action: str, *,
+             dry_run: bool, **options) -> dict | None:
+    """Repair finishes a change that was cut off. An update does so first and then goes on (None)."""
+    if action == "repair" and dry_run:
+        return _report(prior, preview=True)
+    if action not in ("repair", "update") or dry_run or (action == "update" and prior.action == "uninstall"):
+        raise PackageError("pending_operation", "上次程序切换尚未完成，请运行 aiteam-app desktop repair。")
+    if prior.step == "resume" and (unused := adapters.pending(root)):
+        adapters.complete(root, unused)  # Prepared for a replacement that never took over.
+    if action == "repair":
+        return _recover(root, database, prior)
+    if prior.step == "resume" and runtime.inspect(db_path=database, url=prior.service.url).state != "running":
+        return _replace(root, prior, action, **options)  # That release did not start. Another one may.
+    _recover(root, database, prior)
+    return None
+
+
+def update_from_application(root: Path) -> str:
+    """Opening a newer installation medium updates the program. The answer is what to tell the user."""
+    seed, installed = layout.running_version(), layout.selected_version(root)
+    if not seed or seed.name in (installed.name, versions.previous_build(root)):
+        return ""  # The release that the current one replaced was rolled back, so it waits for a request.
+    offered = layout.release_version(seed)
+    if not upgrade.is_upgrade(offered, layout.release_version(installed)):
+        return ""
+    generation, known = (upgrade.schema_generation(Path(selection.package(version).code_root)) or 0
+                         for version in (seed, installed))
+    if generation > known:
+        return f"新版 {offered} 会升级数据库，升级后不能退回旧版。请先看说明，再手动更新。"
+    try:
+        result = run("update", payload=seed.parents[1])
+    except (PackageError, RuntimeConflict, OSError) as exc:
+        return f"新版 {offered} 还没有装上，下次打开窗口会再试。{exc}"
+    return f"已更新到 {offered}。" if result["ok"] else result["message"]
 
 
 def setup(application: Path | None, *, dry_run: bool = False, login: bool = True,

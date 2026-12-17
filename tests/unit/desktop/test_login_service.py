@@ -9,6 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 from typer.testing import CliRunner
+from unit.desktop.payload_fixture import SelfChecks, build_payload
 
 from aiteam import paths, runtime
 from aiteam.cli.app import app
@@ -78,7 +79,7 @@ class System:
         assert base.state == "starting", "A bound socket can precede HTTP readiness"
         self.ready_budgets.append(deadline - resident.time.monotonic())
         if not self.live:
-            return base.model_copy(update={"ok": False, "reason": "health_timeout", "message": "not ready"})
+            return inspection.unanswered(base, started_at=0)
         return self.live.model_copy()
 
     def start_on_demand(self, db, status, **kwargs):
@@ -111,6 +112,7 @@ def isolated_service(sandbox, monkeypatch):
     monkeypatch.setenv("AITEAM_DB_PATH", str(db))
     paths.api_port_file().write_text("46379")
     system = System(root, db, 46379)
+    system.checks = SelfChecks(monkeypatch)
     monkeypatch.setattr(inspection, "observe", system.observe)
     monkeypatch.setattr(coordinator, "observe", system.observe)
     monkeypatch.setattr(inspection, "listening", lambda *_args, **_kw: bool(system.live))
@@ -377,7 +379,7 @@ def test_only_a_removed_source_without_old_launchers_permits_desktop_takeover(sy
 def test_registration_and_running_build_are_independent(system):
     system.publish = False
     result = _cli("resident", "on", ok=False)
-    assert result["reason"] == "health_timeout"
+    assert result["reason"] == "api_not_answering"
     assert not _cli("resident", "status")["running"]
     assert system.job
     assert registry.load(system.db).manager == "resident"
@@ -613,8 +615,6 @@ def test_setup_can_leave_the_login_manager_untouched(package, sandbox, monkeypat
 
 
 def test_explicit_upgrade_suspends_the_manager_then_restarts_the_program_under_the_same_manager(system, monkeypatch):
-    from unit.desktop.payload_fixture import build_payload
-
     from aiteam.desktop import maintenance
 
     now = int(resident.time.monotonic())

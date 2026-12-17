@@ -13,7 +13,7 @@ from aiteam import runtime
 from aiteam.desktop import SERVICE_START_TIMEOUT, adapters, install, layout, login_state, resident_manager, selection
 from aiteam.desktop import program_state as state
 from aiteam.desktop.layout import PackageError
-from aiteam.runtime import control, inspection, provider, registry, restart, startup
+from aiteam.runtime import control, inspection, provider, registry, restart, startup, upgrade
 from aiteam.storage import local_service
 from aiteam.types import DesktopLogin, RuntimeStatus
 
@@ -43,10 +43,38 @@ def _wait_exit(service: RuntimeStatus, birth: float, deadline: float) -> None:
     raise PackageError("shutdown_timeout", "旧服务或端口尚未释放，未启动第二个服务。")
 
 
-def _require(service: RuntimeStatus) -> RuntimeStatus:
-    if not service.ok:
+def require(service: RuntimeStatus) -> RuntimeStatus:
+    """Accept a verified service. One of another interface generation is still identified,
+    which is all that replacing it, or confirming the release just installed, takes."""
+    if not service.ok and not upgrade.contract_differs(service):
         raise PackageError(service.reason or "service_unavailable", service.message or "不能确认当前服务状态。")
     return service
+
+
+class _ExitWatch:
+    """Notice a login job whose service keeps exiting, instead of waiting out the whole start budget.
+
+    The manager relaunches it after a pause of several seconds, forever. One exit can have a
+    passing cause, such as an address not yet released. A second one means it cannot start.
+    """
+
+    _INTERVAL = 1.0  # After each answer, which takes a process of its own on every platform.
+
+    def __init__(self, root: Path) -> None:
+        self._root = root
+        self._due = time.monotonic() + self._INTERVAL
+        self._running = False
+        self._exits = 0
+
+    def __call__(self) -> bool:
+        if time.monotonic() < self._due:
+            return False
+        job = resident_manager.inspect(self._root)
+        self._due = time.monotonic() + self._INTERVAL
+        if job["registered"]:  # Otherwise the manager did not answer, which says nothing about the job.
+            self._exits += self._running and not job["running"]
+            self._running = job["running"]
+        return self._exits == 2
 
 
 def _check(root: Path, service: RuntimeStatus) -> str:
@@ -83,7 +111,8 @@ def _withdraw(root: Path, current: RuntimeStatus, deadline: float, *, dry_run: b
         raise PackageError("ownership_unverified", "无法确认托管进程，未执行停止。")
     if running:
         host, port = registry.local_address(current.url)
-        if problem := restart.guard_idle(port, force=force, host=host, db_path=db, deadline=deadline):
+        if problem := restart.guard_idle(port, force=force, host=host, db_path=db, deadline=deadline,
+                                         offline=upgrade.contract_differs(current)):
             raise PackageError(problem["error"], problem["detail"])
     if not dry_run and info["registered"]:
         resident_manager.disable(root)
@@ -99,7 +128,7 @@ def _activate(root: Path, reserved: RuntimeStatus, deadline: float | None = None
     if deadline is None:
         deadline = time.monotonic() + SERVICE_START_TIMEOUT
     starting = reserved.model_copy(update={"state": "starting"})
-    ready = _require(startup.wait_ready(starting, "api", deadline))
+    ready = require(startup.wait_ready(starting, "api", deadline, job_exited=_ExitWatch(root)))
     if ready.manager != "resident" or not provider.same(ready.provider, reserved.provider):
         raise PackageError("running_build_mismatch", "登录项已登记，服务未运行预期构建。")
     return ready
@@ -108,7 +137,7 @@ def _activate(root: Path, reserved: RuntimeStatus, deadline: float | None = None
 def _ensure_manager(root: Path, db: Path, current: RuntimeStatus, deadline: float) -> RuntimeStatus:
     login_state.manager_status(root)
     if current.state == "running" and current.manager == "on_demand":
-        _require(control.change(db, current, replacing=False, force=False, source_root="", dry_run=False,
+        require(control.change(db, current, replacing=False, force=False, source_root="", dry_run=False,
                                 expected_pid=current.pid, expected_created_at=current.created_at, migrating=False,
                                 deadline=deadline, pause_on_stop=False))
     record = DesktopLogin(enabled=True, database=db, url=current.url)
@@ -130,7 +159,7 @@ def _restore_on_demand(root: Path, db: Path, previous: DesktopLogin | None,
         state.write(root, state.LOGIN, previous)
         stopped = _put(db, before, enabled=False, paused=False)
         if before.state == "running":
-            _require(startup.ensure_locked(db, stopped, capability="api", deadline=deadline, replacing=True))
+            require(startup.ensure_locked(db, stopped, capability="api", deadline=deadline, replacing=True))
 
 
 def _eligible(root: Path, db: Path, *, first: bool, enabling: bool = True) -> tuple[RuntimeStatus, str]:
@@ -150,7 +179,7 @@ def _eligible(root: Path, db: Path, *, first: bool, enabling: bool = True) -> tu
                                              "port": port, "url": listener_url(host, port)})
     if first and current.paused:
         raise PackageError("paused", "本机服务已暂停，未更改原有启动方式。")
-    notice = _check(root, _require(current))
+    notice = _check(root, require(current))
     current.provider = selection.package(layout.selected_version(root))
     return current, notice
 
@@ -200,7 +229,7 @@ def _turn_off(root: Path, db: Path, current: RuntimeStatus, deadline: float) -> 
         stopped = _put(db, current, enabled=False, paused=current.paused)
         state.write(root, state.LOGIN, DesktopLogin(enabled=False, database=db, url=current.url))
         if current.state == "running" and not provider.desktop_limit(db):
-            _require(startup.ensure_locked(db, stopped, capability="api", deadline=deadline, replacing=True))
+            require(startup.ensure_locked(db, stopped, capability="api", deadline=deadline, replacing=True))
     else:
         state.write(root, state.LOGIN, DesktopLogin(enabled=False, database=db, url=current.url))
     return login_state.status(root)
@@ -245,7 +274,7 @@ def service_action(root: Path, db: Path, action: str, *, url: str = "", deadline
         raise PackageError("address_conflict", "保活服务必须使用已登记的端口。")
     with nullcontext() if dry_run else registry.startup_lock(db, deadline):
         registry.check_migration(db)
-        current = _require(runtime.inspect(db_path=db, url=record.url))
+        current = require(runtime.inspect(db_path=db, url=record.url))
         if action != "stop" and (limit := provider.desktop_limit(db)):
             raise limit
         if current.manager != "resident" or not selection.owns(root, current.provider):
@@ -263,6 +292,14 @@ def service_action(root: Path, db: Path, action: str, *, url: str = "", deadline
     if prepared.paused:
         return prepared
     return _activate(root, prepared, deadline)
+
+
+def withdraw_unready(root: Path, url: str, program: Path) -> None:
+    """Take down a release that never became ready, so that another can have its address."""
+    restart.stop_unready(url, program)
+    record = login_state.preference(root)
+    if record and record.enabled:
+        resident_manager.disable(root)
 
 
 def control_service(db: Path, operation: str, *, source_root: str, **options) -> RuntimeStatus:
@@ -290,7 +327,7 @@ def after_change(root: Path, db: Path, before: RuntimeStatus, *, default_on: boo
     deadline = _transition_deadline()
     with registry.startup_lock(db, deadline):
         registry.check_migration(db)
-        current = _require(runtime.inspect(db_path=db, url=before.url))
+        current = require(runtime.inspect(db_path=db, url=before.url))
         saved = registry.load(db)
         if not saved or not selection.owns(root, saved.provider):
             raise PackageError("source_mismatch", "服务的启动来源已经变化，未开启登录保活。"
@@ -336,4 +373,4 @@ def serve(root: Path) -> None:
     with prepare_foreground(port, host=host, manager="resident", db_path=record.database) as (listener, _, env):
         os.environ.clear()
         os.environ.update(env)
-        serve_listener(listener)
+        serve_listener(listener, manager="resident")

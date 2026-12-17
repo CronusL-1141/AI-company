@@ -13,29 +13,40 @@ from aiteam.runtime.import_roots import module_literals
 from aiteam.types import ContractMismatchReason, RuntimeProvider, RuntimeStatus
 
 
-def package_version(code_root: Path) -> str:
-    """Read a single literal version without importing another installation."""
-    path = code_root / "aiteam" / "__init__.py"
+def _declared(path: Path, symbol: str) -> object | None:
+    """The single literal *symbol* is assigned in another installation's module, without importing it."""
     try:
         if not stat.S_ISREG(path.stat().st_mode):
-            return ""
+            return None
         with path.open("rb") as stream:
             data = stream.read(256 * 1024 + 1)
         if len(data) > 256 * 1024:
-            return ""
+            return None
         tree = ast.parse(data.decode("utf-8"))
     except (OSError, ValueError, SyntaxError, RecursionError):
-        return ""
-    versions = module_literals(tree, "__version__")
-    if not versions or len(versions) != 1 or not isinstance(versions[0], str):
-        return ""
-    return versions[0]
+        return None
+    values = module_literals(tree, symbol)
+    return values[0] if values and len(values) == 1 else None
+
+
+def package_version(code_root: Path) -> str:
+    version = _declared(code_root / "aiteam" / "__init__.py", "__version__")
+    return version if isinstance(version, str) else ""
+
+
+def schema_generation(code_root: Path) -> int | None:
+    """The database structure an installation writes (storage.schema_generation)."""
+    generation = _declared(code_root / "aiteam" / "storage" / "schema_generation.py", "SCHEMA_GENERATION")
+    return generation if type(generation) is int else None
+
+
+def contract_differs(live: RuntimeStatus) -> bool:
+    """A verified service that can only identify itself to this program and handle a shutdown."""
+    return not live.ok and live.reason == "contract_mismatch" and live.state == "running"
 
 
 def service_too_old(live: RuntimeStatus) -> bool:
-    """The old service can still identify itself and handle a verified shutdown."""
-    return (not live.ok and live.reason == "contract_mismatch" and live.state == "running"
-            and live.detail.get("reason") == ContractMismatchReason.SERVICE_TOO_OLD)
+    return contract_differs(live) and live.detail.get("reason") == ContractMismatchReason.SERVICE_TOO_OLD
 
 
 def _on_demand(live: RuntimeStatus) -> bool:
@@ -43,7 +54,8 @@ def _on_demand(live: RuntimeStatus) -> bool:
                 and (live.ok or service_too_old(live)))
 
 
-def _is_upgrade(version: str, running: str) -> bool | None:
+def is_upgrade(version: str, running: str) -> bool | None:
+    """None when either version cannot be ordered."""
     try:
         return Version(version) > Version(running)
     except InvalidVersion:
@@ -53,7 +65,7 @@ def _is_upgrade(version: str, running: str) -> bool | None:
 def strictly_newer(live: RuntimeStatus, target: RuntimeProvider, version: str) -> bool:
     """Repeat the ownership and version checks against the actual preflight result."""
     return (_on_demand(live) and provider.same(live.provider, target)
-            and provider.same(provider.current(), target) and _is_upgrade(version, live.version) is True)
+            and provider.same(provider.current(), target) and is_upgrade(version, live.version) is True)
 
 
 def pending_version(live: RuntimeStatus, registered: RuntimeStatus | None) -> str | None:
@@ -71,7 +83,7 @@ def pending_version(live: RuntimeStatus, registered: RuntimeStatus | None) -> st
     if not provider.same(caller, live.provider):
         return ""
     version = package_version(Path(caller.code_root))
-    newer = _is_upgrade(version, live.version)
+    newer = is_upgrade(version, live.version)
     if newer is None:
         return None
     return version if newer else ""

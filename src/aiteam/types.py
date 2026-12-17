@@ -287,12 +287,12 @@ class DesktopSelection(BaseModel):
 
 
 class DesktopRollback(BaseModel):
-    """Program rollback is allowed only against the database layout that worked before the change."""
+    """The selection before a change, with the clock marker its database had then."""
 
     model_config = ConfigDict(extra="forbid")
     program: DesktopSelection
     database: Path
-    schema_digest: str
+    clock: int
     provider: RuntimeProvider | None = None
     profiles: list[AdapterTarget] = Field(default_factory=list)
 

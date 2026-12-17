@@ -42,7 +42,8 @@ def _preflight_mcp(db: Path, target: RuntimeProvider, deadline: float) -> str:
 
 
 def wait_ready(pending: RuntimeStatus, capability: RuntimeCapability, deadline: float,
-               child: subprocess.Popen | None = None) -> RuntimeStatus:
+               child: subprocess.Popen | None = None, *,
+               job_exited: Callable[[], bool] = lambda: False) -> RuntimeStatus:
     """Wait for a child or a supervising manager. Only the serving API publishes."""
     db = Path(pending.db_path)
     started_at = time.monotonic()
@@ -52,6 +53,9 @@ def wait_ready(pending: RuntimeStatus, capability: RuntimeCapability, deadline: 
         if exited and not local_service.service_running(db):
             return failure("child_exited", f"本机服务启动失败（退出码 {child.returncode}），请检查 api-stderr.log。",
                            pending, state="unavailable", detail={"returncode": child.returncode})
+        if job_exited():
+            return failure("child_exited", "登录保活启动的服务反复退出，请检查 api-stderr.log。",
+                           pending, state="unavailable")
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             return unanswered(pending, started_at=started_at)

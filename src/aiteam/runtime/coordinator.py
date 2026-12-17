@@ -96,8 +96,8 @@ def upgrade_running(db: Path, *, timeout: float = 45, previous: tuple[str, int] 
         return rejected(exc, db)
 
 
-def _inspect_until_settled(db: Path, url: str, capability: RuntimeCapability, deadline: float,
-                           default_port: int | None, started_at: float) -> RuntimeStatus:
+def inspect_until_settled(db: Path, url: str, capability: RuntimeCapability, deadline: float,
+                          default_port: int | None, started_at: float) -> RuntimeStatus:
     """Waiting clients never monopolize the startup mutex while a service is busy."""
     while True:
         # Pre-binding precedes API imports. A socket in this interval has no
@@ -127,7 +127,7 @@ def _connect(db: Path, url: str, capability: RuntimeCapability, deadline: float,
              source_root: str, wrap_command: startup.CommandWrapper | None, resume: bool = False) -> RuntimeStatus:
     while time.monotonic() < deadline:
         registry.check_migration(db, migration_pid)
-        current = _inspect_until_settled(db, url, capability, deadline, default_port, deadline - timeout)
+        current = inspect_until_settled(db, url, capability, deadline, default_port, deadline - timeout)
         if current.manager in ("center", "resident") and migration_pid is not None:
             return startup.managed(current)
         if current.state == "running":
@@ -165,6 +165,7 @@ def ensure(*, url: str = "", capability: RuntimeCapability = "api", timeout: flo
            wrap_command: startup.CommandWrapper | None = None, desktop_client: bool = False) -> RuntimeStatus:
     """Connect, or start the registered installation once. A manual URL is connect-only."""
     deadline = time.monotonic() + timeout
+    unsettled = None
     try:
         manual = os.environ.get("AITEAM_API_URL") if migration_pid is None else None
         if manual:
@@ -183,6 +184,9 @@ def ensure(*, url: str = "", capability: RuntimeCapability = "api", timeout: flo
                 if not status.ok:
                     return status.model_copy(update={"message": f"{status.message}\n{limit}"})
                 return failure(limit.reason, str(limit), status)
+            from aiteam.desktop import recovery
+
+            unsettled = recovery.settle(db_path, deadline)
         result = _connect(
             db_path, url, capability, deadline, timeout=timeout, default_port=default_port,
             auto_upgrade=auto_upgrade and migration_pid is None, migration_pid=migration_pid,
@@ -190,6 +194,8 @@ def ensure(*, url: str = "", capability: RuntimeCapability = "api", timeout: flo
         )
     except (RuntimeConflict, OSError) as exc:
         result = rejected(exc, db_path)
+    if not result.ok and unsettled:
+        result = unsettled.model_copy(update={"db_path": str(db_path)})
     if not result.ok:
         fields = {key: result.detail[key] for key in ("exception_type", "returncode") if key in result.detail}
         startup.event("failed", result, reason=result.reason, **fields)
@@ -201,8 +207,12 @@ def ensure(*, url: str = "", capability: RuntimeCapability = "api", timeout: flo
 def apply(action: Literal["start", "stop", "restart"], *, url: str = "", force: bool = False,
           source_root: str = "", dry_run: bool = False, expected_pid: int | None = None,
           expected_created_at: float | None = None, timeout: float = 30, db_path: Path | None = None,
-          migration_pid: int | None = None, pause_on_stop: bool = True) -> RuntimeStatus:
-    """Explicit lifecycle operations, including recovery when HTTP is not available."""
+          migration_pid: int | None = None, pause_on_stop: bool = True,
+          changing_program: bool = False) -> RuntimeStatus:
+    """Explicit lifecycle operations, including recovery when HTTP is not available.
+
+    *changing_program* marks a desktop update starting its own release, which must not wait for itself.
+    """
     from aiteam.runtime import control
 
     deadline = time.monotonic() + timeout
@@ -211,6 +221,13 @@ def apply(action: Literal["start", "stop", "restart"], *, url: str = "", force: 
             raise RuntimeConflict("unsupported_action", "不支持此服务操作。")
         _validate(url, migration_pid)
         db = registry.selected_db(db_path)
+        if (action != "stop" and not dry_run and not changing_program and migration_pid is None
+                and provider.current().kind == "desktop"):
+            from aiteam.desktop import SERVICE_START_TIMEOUT, recovery
+
+            if unsettled := recovery.settle(db, time.monotonic() + SERVICE_START_TIMEOUT):
+                return unsettled.model_copy(update={"db_path": str(db)})
+            deadline = time.monotonic() + timeout
         saved = registry.load(db)
         if migration_pid is None and pause_on_stop and saved and saved.manager == "resident":
             # The manager must be stopped or resumed outside the launcher mutex.

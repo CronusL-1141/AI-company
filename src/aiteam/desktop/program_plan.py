@@ -8,7 +8,12 @@ from aiteam.desktop import adapters, handoff, install, layout, removal, selectio
 from aiteam.desktop import program_state as state
 from aiteam.desktop.layout import PackageError
 from aiteam.runtime import provider as providers
-from aiteam.types import AdapterTarget, DesktopOperation, DesktopRollback, DesktopSelection
+from aiteam.runtime import restart, upgrade
+from aiteam.runtime.registry import RuntimeConflict
+from aiteam.types import AdapterTarget, DesktopOperation, DesktopRollback, DesktopSelection, RuntimeStatus
+
+# The first read of a fresh copy is slow, above all while a Windows scanner inspects it.
+_SELF_CHECK_SECONDS = 120
 
 
 def _stored_version(root: Path, name: str) -> Path:
@@ -21,7 +26,46 @@ def _stored_version(root: Path, name: str) -> Path:
     return version
 
 
-def _upgrade(root: Path, current: DesktopSelection, payload: Path | None,
+def _self_check(version: Path, db: Path) -> None:
+    """A release imports itself and says whether it knows this database's structure. The service keeps running."""
+    result = restart.preflight("", 0, db_path=db, target=selection.package(version), limit=_SELF_CHECK_SECONDS)
+    # The program is replaced as a whole, so its service need not accept this release's clients.
+    if not result["success"] and result["error"] != "contract_mismatch":
+        raise PackageError("self_check_failed",
+                           f"构建 {version.name} 没有通过启动自检，没有切换过去。{result['detail']}")
+
+
+def _stage(root: Path, seed: Path, db: Path) -> Path:
+    """Copy a release and admit it as the prepared update only once it passed its own check."""
+    version = versions.stage(root, seed)
+    removal.capture(root, version.name, seed=seed)
+    try:
+        _self_check(version, db)
+    except (PackageError, RuntimeConflict):
+        state.write(root, state.PREPARED, None)
+        discard_unused(root)
+        raise
+    return version
+
+
+def discard_unused(root: Path) -> None:
+    """Keep the current release, the one it replaced and a prepared update."""
+    prepared = state.read(root, state.PREPARED, DesktopSelection)
+    kept = {layout.selected_version(root).name, versions.previous_build(root), prepared and prepared.build_id}
+    removal.prune(root, {build for build in kept if build})
+
+
+def _last_opened(root: Path) -> Path:
+    seed = install.application_payload(root)
+    if not seed:
+        raise PackageError("missing_payload", "请从新安装的桌面应用打开一次，或用 --payload 指定安装包中的程序目录。")
+    installed, offered = (layout.release_version(layout.selected_version(place)) for place in (root, seed))
+    if upgrade.is_upgrade(installed, offered):
+        raise PackageError("older_payload", f"最近打开的安装包 {offered} 比已安装的 {installed} 旧，没有可用的更新。")
+    return seed
+
+
+def _upgrade(root: Path, db: Path, current: DesktopSelection, payload: Path | None,
              finish: bool, dry_run: bool) -> tuple[DesktopSelection, Path]:
     if finish:
         if payload:
@@ -30,15 +74,12 @@ def _upgrade(root: Path, current: DesktopSelection, payload: Path | None,
         if not candidate:
             raise PackageError("not_prepared", "没有已准备的更新。")
         return candidate, _stored_version(root, candidate.build_id)
-    seed = payload or install.application_payload(root)
-    if not seed:
-        raise PackageError("missing_payload", "请从新安装的桌面应用打开一次，或用 --payload 指定安装包中的程序目录。")
+    seed = payload or _last_opened(root)
     if seed.resolve() == root.resolve():
         raise PackageError("invalid_payload", "请使用独立安装包中的程序目录。")
-    incoming = versions.inspect_payload(seed) if dry_run else versions.stage(root, seed)
+    incoming = versions.inspect_payload(seed) if dry_run else _stage(root, seed, db)
     candidate = current.model_copy(update={"build_id": incoming.name})
     if not dry_run:
-        removal.capture(root, incoming.name, seed=seed)
         state.write(root, state.PREPARED, candidate)
     return candidate, incoming
 
@@ -62,14 +103,16 @@ def _destinations(root: Path, version: Path, url: str, before: DesktopRollback,
 
 def plan(root: Path, db: Path, action: str, *, payload: Path | None = None, finish: bool = False,
          provider: str = "", checkout: Path | None = None, python: Path | None = None,
-         dry_run: bool = False) -> DesktopOperation:
+         service: RuntimeStatus | None = None, dry_run: bool = False) -> DesktopOperation:
+    """*service* is what an unfinished change recorded before it stopped the service. The pause
+    seen now is that change's own and must not pass for the user's."""
     before = state.prior_state(root, db)
     current = before.program
     target = before.provider
     version = layout.selected_version(root)
     restore = []
     if action == "update":
-        desired, version = _upgrade(root, current, payload, finish, dry_run)
+        desired, version = _upgrade(root, db, current, payload, finish, dry_run)
         if selection.owns(root, target):
             target = selection.package(version)
     elif action == "switch" and provider == "package" and not checkout and not python:
@@ -87,6 +130,7 @@ def plan(root: Path, db: Path, action: str, *, payload: Path | None = None, fini
         else:
             if layout.selected_version(root, previous=True) != version:
                 raise PackageError("version_conflict", "上一版指针已改变，请核实安装记录。")
+            _self_check(version, db)
             if selection.owns(root, target):
                 target = selection.package(version)
     elif action in ("repair", "uninstall"):
@@ -100,7 +144,8 @@ def plan(root: Path, db: Path, action: str, *, payload: Path | None = None, fini
         if limit := providers.desktop_limit(db, switching=True):
             raise limit
         providers.validate(target)
-    service = handoff.inspect(db)
+    recorded = service is not None
+    service = service or handoff.inspect(db)
     destinations = _destinations(root, version, service.url, before, desired if action == "switch" else None, restore)
     operation = "disconnect" if action == "uninstall" else "repair" if action == "repair" else "connect"
     if dry_run and version.parent.parent != root:
@@ -110,5 +155,6 @@ def plan(root: Path, db: Path, action: str, *, payload: Path | None = None, fini
     connections, _ = adapters.preview(root, destinations, operation)
     change = DesktopOperation(action=action, previous=before, desired=desired, service=service,
                               target=target, connections=connections)
-    handoff.stop(change, preview=True)
+    if not recorded:
+        handoff.stop(change, preview=True)
     return change

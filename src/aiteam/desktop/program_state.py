@@ -2,8 +2,7 @@
 
 from __future__ import annotations
 
-import hashlib
-import json
+import logging
 import os
 import sqlite3
 from collections.abc import Iterator
@@ -19,6 +18,8 @@ from aiteam.runtime import registry
 from aiteam.runtime.registry import same_database
 from aiteam.services import managed_paths
 from aiteam.types import DesktopOperation, DesktopRollback, DesktopSelection
+
+logger = logging.getLogger(__name__)
 
 T = TypeVar("T", bound=BaseModel)
 PREVIOUS = "program-previous.json"
@@ -56,7 +57,7 @@ def prior_state(root: Path, db: Path) -> DesktopRollback:
     saved = registry.load(db)
     source = saved.provider if saved else None
     program = DesktopSelection(build_id=active.name)
-    return DesktopRollback(program=program, database=db, schema_digest=schema_digest(db), provider=source)
+    return DesktopRollback(program=program, database=db, clock=clock_marker(db), provider=source)
 
 
 def pending(root: Path) -> DesktopOperation | None:
@@ -66,33 +67,31 @@ def pending(root: Path) -> DesktopOperation | None:
     return change
 
 
-def schema_digest(database: Path) -> str:
-    """Only a known matching schema, migration head and clock convention allow an automatic downgrade."""
+def clock_marker(database: Path) -> int:
+    """The convention the stored times follow (storage.connection.UTC_CLOCK_MARKER), 0 when unmarked."""
     if not database.exists():
-        return "absent"
+        return 0
     try:
         with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True, timeout=3)) as db:
-            db.execute("BEGIN")
-            clock = db.execute("PRAGMA user_version").fetchone()[0]
-            definition = db.execute(
-                "SELECT type, name, tbl_name, sql FROM sqlite_schema "
-                "WHERE name NOT LIKE 'sqlite_%' ORDER BY type, name"
-            ).fetchall()
-            migration = []
-            if any(row[1] == "alembic_version" for row in definition):
-                migration = db.execute("SELECT version_num FROM alembic_version ORDER BY version_num").fetchall()
+            return db.execute("PRAGMA user_version").fetchone()[0]
     except sqlite3.Error as exc:
-        raise PackageError("database_unavailable", "无法核对原库结构和迁移状态，已保留原程序。") from exc
-    return hashlib.sha256(json.dumps([clock, definition, migration]).encode()).hexdigest()
+        raise PackageError("database_unavailable", "无法核对原库的时钟标记，已保留原程序。") from exc
 
 
 def rollback_target(root: Path, db: Path) -> DesktopRollback:
-    prior = read(root, PREVIOUS, DesktopRollback)
+    """The release itself says whether it knows the database's structure (program_plan)."""
+    try:
+        prior = read(root, PREVIOUS, DesktopRollback)
+    except PackageError as exc:
+        if exc.reason != "invalid_record":
+            raise
+        # An earlier release described the database differently, so nothing here can be compared.
+        logger.warning("The rollback record is not readable: %s", exc)
+        prior = None
     if not prior:
         raise PackageError("no_previous", "没有可回滚的桌面程序记录。")
-    if not same_database(db, prior.database) or schema_digest(db) != prior.schema_digest:
-        raise PackageError("database_changed",
-                           "原库结构、迁移版本或时钟制式已有变化，无法确认兼容性，已保留当前版本和数据。")
+    if not same_database(db, prior.database) or clock_marker(db) != prior.clock:
+        raise PackageError("database_changed", "当前数据库或它的时钟标记与更新前不同，已保留当前版本和数据。")
     return prior
 
 

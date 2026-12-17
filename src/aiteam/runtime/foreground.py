@@ -14,7 +14,13 @@ from aiteam.session_env import scrub_process_env
 if TYPE_CHECKING:
     from uvicorn import Config
 
+    from aiteam.types import RuntimeManager
+
 _ALL_INTERFACES = "0.0.0.0"
+# An open event stream (a Codex window holds one) never ends by itself. Without a limit
+# the server waits for it, and the stop outlasts the system manager's and the updater's patience.
+_UNATTENDED_STOP_SECONDS = 5
+_UNATTENDED = ("on_demand", "resident")
 
 
 def check_address(host: str, port: int, manager: str, *, allow_zero: bool = False) -> str:
@@ -95,7 +101,7 @@ def _run(config: Config, sockets: list[socket.socket]) -> None:
         raise SystemExit(STARTUP_FAILURE)
 
 
-def serve_listener(listener: socket.socket, *, reload: bool = False, detached: bool = False) -> None:
+def serve_listener(listener: socket.socket, *, manager: RuntimeManager, reload: bool = False) -> None:
     """Serve on the reserved socket, including after a development reload."""
     scrub_process_env()
     # The managed listener always runs one worker, including when a supervisor
@@ -109,7 +115,7 @@ def serve_listener(listener: socket.socket, *, reload: bool = False, detached: b
 
     config = Config(
         "aiteam.api.app:create_app", host=host, port=port, factory=True, reload=reload, workers=1,
-        timeout_graceful_shutdown=5 if detached else None,
+        timeout_graceful_shutdown=_UNATTENDED_STOP_SECONDS if manager in _UNATTENDED else None,
     )
     if config.should_reload:
         ChangeReload(config, target=partial(_run, config), sockets=[listener]).run()

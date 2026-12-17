@@ -1105,7 +1105,7 @@ A 的代价是多一步显式的重新合成，以及入库的生成文件。这
 | `src/aiteam/desktop/layout.py` | `launcher_version`（managed_paths.check） |
 | `src/aiteam/desktop/maintenance.py` | `uninstall_from_installer`（managed_paths.metadata） |
 | `src/aiteam/desktop/program_state.py` | `read`（managed_paths.inspect）；`write`（managed_paths.unlink、managed_paths.write_bytes） |
-| `src/aiteam/desktop/removal.py` | `_delete`（managed_paths.metadata、managed_paths.remove_empty_dir、managed_paths.unlink）；`_digest`（managed_paths.metadata）；`_file_candidate`（managed_paths.metadata）；`_folder_candidate`（managed_paths.metadata）；`_read_record`（managed_paths.inspect、managed_paths.metadata）；`_release_files`（managed_paths.member_metadata）；`_seed_build`（managed_paths.metadata）；`capture`（managed_paths.metadata、managed_paths.write_bytes）；`remove`（managed_paths.metadata） |
+| `src/aiteam/desktop/removal.py` | `_delete`（managed_paths.metadata、managed_paths.remove_empty_dir、managed_paths.unlink）；`_digest`（managed_paths.metadata）；`_file_candidate`（managed_paths.metadata）；`_folder_candidate`（managed_paths.metadata）；`_read_record`（managed_paths.inspect、managed_paths.metadata）；`_release_files`（managed_paths.member_metadata）；`_seed_build`（managed_paths.metadata）；`_write_builds`（managed_paths.write_bytes）；`capture`（managed_paths.metadata）；`prune`（managed_paths.metadata、managed_paths.unlink）；`remove`（managed_paths.metadata） |
 | `src/aiteam/desktop/resident_manager/__init__.py` | `Registration`（managed_paths.inspect、managed_paths.unlink、managed_paths.write_bytes） |
 | `src/aiteam/desktop/resident_manager/_common.py` | `Config`（managed_paths.inspect、managed_paths.unlink、managed_paths.write_bytes） |
 | `src/aiteam/desktop/resources.py` | `files`（managed_paths.inspect） |

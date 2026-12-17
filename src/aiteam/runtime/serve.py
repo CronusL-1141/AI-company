@@ -30,12 +30,12 @@ def main() -> None:
             provider.managed(registry.selected_db(), host, args.port, manager)
         if args.fd is not None:
             with adopt_listener(args.fd, host, args.port) as listener:
-                serve_listener(listener, reload=args.reload, detached=manager == "on_demand")
+                serve_listener(listener, manager=manager, reload=args.reload)
         elif manager == "foreground":
             _launch_foreground(host, args.port, args.reload)
         else:
             with bind_listener(host, args.port) as listener:
-                serve_listener(listener, reload=args.reload, detached=manager == "on_demand")
+                serve_listener(listener, manager=manager, reload=args.reload)
     except (registry.RuntimeConflict, OSError, ValueError) as exc:
         parser.error(f"无法监听 {args.host}:{args.port}（{exc}）")
     except ModuleNotFoundError as exc:
@@ -50,7 +50,7 @@ def _launch_foreground(host: str, port: int, reload: bool) -> None:
             raise SystemExit(process.handoff_foreground(listener, target, env, reload=reload))
         os.environ.clear()
         os.environ.update(env)
-        serve_listener(listener, reload=reload)
+        serve_listener(listener, manager="foreground", reload=reload)
 
 
 if __name__ == "__main__":
