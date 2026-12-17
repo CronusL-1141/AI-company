@@ -17,6 +17,7 @@ else adds nothing to it.
 from __future__ import annotations
 
 import asyncio
+import gc
 import sqlite3
 import time
 from contextlib import closing
@@ -50,7 +51,11 @@ KEY = account_key("busy")
 
 
 async def _longest_turn_during(call):
-    """Run ``call()`` on this loop; return the most the loop computed between two turns of others, and the result."""
+    """Run ``call()`` on this loop; return the most the loop computed between two turns of others, and the result.
+
+    Without garbage collection: a full one runs on whichever thread allocates next, and
+    takes as long as everything the test process holds, not what this code computes.
+    """
     stop = asyncio.Event()
 
     async def probe() -> float:
@@ -61,13 +66,15 @@ async def _longest_turn_during(call):
             longest = max(longest, time.thread_time() - before)
         return longest
 
+    gc.disable()
     turns = asyncio.create_task(probe())
-    await asyncio.sleep(0.02)
     try:
+        await asyncio.sleep(0.02)
         result = await call()
     finally:
         stop.set()
         longest = await turns
+        gc.enable()
     return longest, result
 
 
