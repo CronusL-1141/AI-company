@@ -15,7 +15,7 @@ interface MemoResponse {
 
 export function useTaskMemo(taskId?: string) {
   return useQuery({
-    queryKey: ['task-memo', taskId],
+    queryKey: ['tasks', taskId, 'memo'],
     queryFn: () => apiFetch<MemoResponse>(`/api/tasks/${taskId}/memo`),
     enabled: !!taskId,
   });

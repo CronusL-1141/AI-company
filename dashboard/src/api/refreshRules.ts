@@ -4,13 +4,14 @@
  * The service pushes two things: the tables it has just written rows of, whoever wrote
  * them (aiteam.api.table_changes), and the events of its log. The tables are what keeps
  * a page complete: not every write has an event. Events only make some changes show
- * sooner. A write the service cannot see (another process, a lost connection) is picked
- * up by the query's own FALLBACK_REFRESH_MS.
+ * sooner. What no message brings (a write of another process, or of a service from before
+ * this update, which pushes events only) a poll picks up: pollPushedQueries.
  *
  * Which tables a query reads is not decided here but recorded from the service's real
  * reads and writes in tests/fixtures/page-refresh.json, which both test suites hold to:
  * tests/integration/api/test_page_refresh.py and dashboard/tests/page-refresh.test.mjs.
  */
+import type { QueryClient } from '@tanstack/react-query';
 import { TEAM_DASHBOARD_SUMMARY, TEAM_LIVE_AGENTS } from './teamOverviewKeys';
 
 /** Query family (first element of the query key) -> shortest time between two refreshes. */
@@ -50,3 +51,10 @@ export const EVENT_READERS: Record<string, Refresh> = {
   'task.': { 'failure-events': CHANGE_MS },
   'decision.': { decisions: CHANGE_MS },
 };
+
+/** Every query of a pushed family also polls, unless it sets a shorter interval itself. */
+export function pollPushedQueries(client: QueryClient) {
+  for (const family of new Set(Object.values(TABLE_READERS).flatMap(Object.keys))) {
+    client.setQueryDefaults([family], { refetchInterval: FALLBACK_REFRESH_MS });
+  }
+}

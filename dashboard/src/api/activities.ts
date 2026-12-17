@@ -1,6 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
 import { apiFetch } from './client';
-import { FALLBACK_REFRESH_MS } from './refreshRules';
 import type { APIListResponse, AgentActivity } from '@/types';
 
 export type { AgentActivity };
@@ -13,7 +12,6 @@ export function useAgentActivities(agentId?: string, limit = 50) {
         `/api/agents/${agentId}/activities?limit=${limit}`,
       ),
     enabled: !!agentId,
-    refetchInterval: FALLBACK_REFRESH_MS,
   });
 }
 

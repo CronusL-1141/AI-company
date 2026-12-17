@@ -57,6 +57,7 @@ REQUESTS = [
     ("activities", "/api/agents/AGENT/activities?limit=50"),
     ("tasks", "/api/tasks/TASK"),
     ("tasks", "/api/tasks/TASK/subtasks"),
+    ("tasks", "/api/tasks/TASK/memo"),
     ("task-wall", "/api/task-wall/waiting-user"),
     ("project-task-wall", "/api/projects/PROJECT/task-wall?limit=500&fields=card"),
     ("events", "/api/events?limit=50"),

@@ -30,6 +30,7 @@ import { useToast } from '@/components/shared/useToast';
 import { useProjects } from '@/api/projects';
 import { useProjectTaskWall, useCreateTask, useTask } from '@/api/tasks';
 import { useTeamNames } from '@/api/teams';
+import { useServiceIsOld } from '@/api/health';
 import { useT } from '@/i18n';
 import { Plus, LayoutGrid } from 'lucide-react';
 import type { Task } from '@/types';
@@ -84,8 +85,11 @@ export function TasksPage() {
   const { showToast, toastNode } = useToast();
   const { warningNotice, recordWarnings, dismissWarnings } = useTaskWriteWarnings();
 
-  // 当前项目下的团队，只有新建对话框用到
-  const { data: teamsData } = useTeamNames(activeProjectId, newTaskOpen && !!activeProjectId);
+  // 当前项目下的团队，只有新建对话框用到；旧服务没有这个接口（对话框里由 NeedsCurrentService 说明）
+  const serviceIsOld = useServiceIsOld();
+  const { data: teamsData } = useTeamNames(
+    activeProjectId, newTaskOpen && !!activeProjectId && serviceIsOld === false,
+  );
   const projectTeams = teamsData?.data ?? [];
 
   const HORIZON_COLUMNS = [

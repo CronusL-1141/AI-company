@@ -85,6 +85,14 @@
       ]
     },
     {
+      "family": "tasks",
+      "request": "/api/tasks/TASK/memo",
+      "tables": [
+        "task_memos",
+        "tasks"
+      ]
+    },
+    {
       "family": "task-wall",
       "request": "/api/task-wall/waiting-user",
       "tables": [
@@ -306,7 +314,6 @@
       ],
       "events": [],
       "tables": [
-        "agents",
         "teams"
       ]
     },
@@ -525,7 +532,6 @@
       ],
       "events": [],
       "tables": [
-        "agents",
         "teams"
       ]
     },
@@ -548,7 +554,6 @@
       ],
       "events": [],
       "tables": [
-        "meeting_messages",
         "phases",
         "projects",
         "task_create_batches",

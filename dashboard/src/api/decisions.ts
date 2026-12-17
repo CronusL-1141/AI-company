@@ -1,6 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
 import { apiFetch } from './client';
-import { FALLBACK_REFRESH_MS } from './refreshRules';
 
 export interface DecisionEvent {
   id: string;
@@ -24,7 +23,6 @@ export function useDecisions(teamId: string, limit = 50) {
     queryKey: ['decisions', teamId],
     queryFn: () => apiFetch<{ data: DecisionEvent[] }>(`/api/decisions?team_id=${teamId}&limit=${limit}`),
     enabled: !!teamId,
-    refetchInterval: FALLBACK_REFRESH_MS,
   });
 }
 

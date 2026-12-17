@@ -1,9 +1,12 @@
 """Watchdog 巡检事件必须通过生产枚举校验，并能跨数据库连接读回。"""
 
+import asyncio
 from datetime import timedelta
+from pathlib import Path
 
 import pytest
 import pytest_asyncio
+from sqlalchemy import event
 
 from aiteam.api.event_bus import EventBus
 from aiteam.clock import utc_now
@@ -12,6 +15,7 @@ from aiteam.loop.watchdog import WatchdogChecker, WatchdogRunner
 from aiteam.storage.connection import get_engine
 from aiteam.storage.repository import StorageRepository
 from aiteam.types import AgentStatus, Event, TaskStatus
+from tests.unit.storage.test_cancelled_write import _OtherWriter
 
 
 @pytest_asyncio.fixture
@@ -126,3 +130,36 @@ async def test_retry_limit_persists_alert_and_failure_analysis(watchdog_repo):
     memos = await reader.list_task_memos(task.id)
     assert len(memos) == 1
     assert memos[0].meta["type"] == "failure_alchemy"
+
+
+@pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")  # the wait left behind
+@pytest.mark.asyncio
+async def test_a_patrol_stopped_while_it_waits_for_the_lock_changes_no_task(watchdog_repo):
+    """Stopping cancels the wait for the governance lease. Anything but the cancellation
+    coming out of it reads as a broken lease, with which a patrol goes on and retries."""
+    repo, url = watchdog_repo
+    team = await repo.create_team("stopping", "coordinate")
+    task = await repo.create_task(team.id, "失败后等重试", status="failed")
+    engine, asked = get_engine(url), asyncio.Event()
+
+    def sent(_conn, _cursor, statement, *_rest) -> None:
+        if "governance_lease" in statement:
+            asked.set()
+
+    event.listen(engine.sync_engine, "before_cursor_execute", sent)
+    runner = WatchdogRunner(WatchdogChecker(repo), EventBus(repo))
+    writer = _OtherWriter(Path(engine.url.database))
+    try:
+        runner.start()
+        await asyncio.wait_for(asked.wait(), 5)
+        await asyncio.sleep(0.05)  # the statement is waiting in SQLite
+        stopping = asyncio.create_task(runner.stop())
+        await asyncio.wait([stopping], timeout=0.5)
+        assert stopping.done(), "the stop waited for the other writer"
+    finally:
+        writer.done()
+        await runner.stop()
+    await engine.dispose()
+    reader = StorageRepository(db_url=url)
+    assert await reader.get_task(task.id) == task
+    assert await reader.list_events(type_prefix="watchdog.") == []

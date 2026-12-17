@@ -11,7 +11,7 @@ interface ServiceHealth {
 /** The first interface generation (API_CONTRACT in hook_core.py) with every endpoint the pages use. */
 const PAGES_NEED_CONTRACT = 8;
 
-export function isOutdated({ contract }: ServiceHealth) {
+function isOutdated({ contract }: ServiceHealth) {
   return (contract?.current ?? 0) < PAGES_NEED_CONTRACT;
 }
 
@@ -34,4 +34,12 @@ export function useApiVersion() {
     // Until an old service is replaced: the pages come back on their own.
     refetchInterval: ({ state }) => (state.data && isOutdated(state.data) ? 5_000 : false),
   });
+}
+
+/** Whether the service is too old for the pages; undefined until it has answered. One that
+ *  cannot be asked is taken for current: the page's own requests then say what is wrong. */
+export function useServiceIsOld() {
+  const { data, failureCount } = useApiVersion();
+  if (data) return isOutdated(data);
+  return failureCount > 0 ? false : undefined;
 }

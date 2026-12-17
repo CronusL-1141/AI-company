@@ -14,7 +14,7 @@ export function useRealtimeEvents() {
   const addEvent = useWSStore((state) => state.addEvent);
   const setConnected = useWSStore((state) => state.setConnected);
   const cutOff = useRef(false);
-  const enqueue = useRef<((family: string, interval: number) => void) | null>(null);
+  const queue = useRef<{ add: (family: string, interval: number) => void; catchUp: () => void } | null>(null);
 
   useEffect(() => {
     // Family -> the shortest interval any waiting event accepts.
@@ -91,21 +91,26 @@ export function useRealtimeEvents() {
       void refetch.then(settled, settled);
     }
 
-    enqueue.current = (family, interval) => {
+    /** Fetch all that waits now, however short a time ago it was last fetched. */
+    function catchUp() {
+      for (const family of pending.keys()) refreshedAt.delete(family);
+      flush();
+    }
+
+    function add(family: string, interval: number) {
       pending.set(family, Math.min(pending.get(family) ?? interval, interval));
       schedule();
-    };
+    }
+
+    queue.current = { add, catchUp };
     // The same signal TanStack Query stops its polling on. This runs before its own
     // refetch on return, which then joins the requests started here.
     const unsubscribe = focusManager.subscribe((focused) => {
-      if (!focused) return;
-      // Whoever comes back sees what happened meanwhile, however short they were away.
-      for (const family of pending.keys()) refreshedAt.delete(family);
-      flush();
+      if (focused) catchUp();
     });
     return () => {
       active = false;
-      enqueue.current = null;
+      queue.current = null;
       unsubscribe();
       if (timer !== null) clearTimeout(timer);
       for (const deadline of deadlines.values()) clearTimeout(deadline);
@@ -115,7 +120,7 @@ export function useRealtimeEvents() {
   }, [queryClient]);
 
   const refresh = useCallback((families: Record<string, number> = {}) => {
-    for (const [family, interval] of Object.entries(families)) enqueue.current?.(family, interval);
+    for (const [family, interval] of Object.entries(families)) queue.current?.add(family, interval);
   }, []);
 
   const onMessage = useCallback(
@@ -151,7 +156,10 @@ export function useRealtimeEvents() {
       setConnected(true);
       sendJsonMessage({ type: 'subscribe', channel: '*' });
       // Nobody told this page of the writes made while it was cut off.
-      if (cutOff.current) Object.values(TABLE_READERS).forEach(refresh);
+      if (cutOff.current) {
+        Object.values(TABLE_READERS).forEach(refresh);
+        queue.current?.catchUp();
+      }
       cutOff.current = false;
     },
     onClose: () => {

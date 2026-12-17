@@ -129,17 +129,40 @@ async def get_session(
         # Inside a unit of work: one transaction for the whole operation. A savepoint
         # keeps the failure of one call from undoing the others, as separate
         # sessions never did either.
-        async with ambient[1].begin_nested():
+        async with savepoint(ambient[1]):
             yield ambient[1]
         return
     factory = engine_pool.get_session_factory(url)
     async with factory() as session:
         try:
             yield session
-            await session.commit()
+            await _commit(session)
         except Exception:
             await session.rollback()
             raise
+
+
+async def _commit(session: AsyncSession) -> None:
+    """Commit, then tell which tables were written (aiteam.storage.table_writes). The only
+    place a session commits: a commit elsewhere would reach no open page."""
+    written = session.sync_session.written
+    if not session.in_transaction():  # rolled back by its user, with nothing done since
+        written.forget()
+    try:
+        await session.commit()
+    except BaseException as error:
+        if not isinstance(error, Exception):  # cancelled, and a COMMIT under way runs to its end
+            written.tell(observed=False)
+        raise
+    written.tell()
+
+
+@asynccontextmanager
+async def savepoint(session: AsyncSession) -> AsyncGenerator[None, None]:
+    """A part of the session's transaction that can fail without undoing the rest."""
+    with session.sync_session.written.savepoint():
+        async with session.begin_nested():
+            yield
 
 
 # The session every get_session() of one database shares inside a unit of work.
@@ -167,7 +190,7 @@ async def unit_of_work(
         try:
             await first_write(session)
             yield session
-            await session.commit()
+            await _commit(session)
         except BaseException:
             await session.rollback()
             raise

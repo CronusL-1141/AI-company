@@ -7,6 +7,7 @@ import { NeedsCurrentService } from '@/components/shared/NeedsCurrentService';
 import { NotFoundPage } from '@/components/shared/NotFoundPage';
 import { useLanguage, LanguageContext } from '@/i18n';
 import { prefetchApiVersion } from '@/api/health';
+import { pollPushedQueries } from '@/api/refreshRules';
 import { ProjectProvider } from '@/context/ProjectContext';
 
 /** A page whose code loads when it is first opened. */
@@ -50,6 +51,7 @@ const queryClient = new QueryClient({
   },
 });
 
+pollPushedQueries(queryClient);
 void prefetchApiVersion(queryClient);
 
 function AppWithLanguage() {

@@ -41,7 +41,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from aiteam.clock import utc_now
 from aiteam.ids import time_ordered_id
-from aiteam.storage.connection import get_engine, unit_of_work
+from aiteam.storage.connection import get_engine, get_session, unit_of_work
 from aiteam.sync import context as sync_context
 from aiteam.sync import effects as session_effects
 from aiteam.sync import ledger, upload
@@ -157,9 +157,12 @@ class EdgeSync:
 
     async def _ledger(self, work: Callable[..., Any], *args: Any, write: bool = False) -> Any:
         """Run one ledger function (aiteam.sync.ledger) on this node's database."""
-        engine = get_engine(self._db_url)
-        async with (engine.begin() if write else engine.connect()) as conn:
-            return await conn.run_sync(work, *args)
+        if not write:
+            async with get_engine(self._db_url).connect() as conn:
+                return await conn.run_sync(work, *args)
+        # Through a session: a settled write applies rows that open pages show.
+        async with get_session(self._db_url) as session:
+            return await (await session.connection()).run_sync(work, *args)
 
     @property
     def routes(self) -> RouteTable:
