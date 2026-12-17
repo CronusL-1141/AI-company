@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import stat
 import tempfile
@@ -183,6 +184,30 @@ def _copy_launchers(source: Path, destination: Path) -> None:
     _check_launchers(destination)
 
 
+def _stage_location(root: Path) -> tuple[Path, str]:
+    """The parent and name prefix of a staging directory."""
+    if os.name == "nt":
+        # It takes the place of "versions" in every path until the checked build is
+        # moved there, so its name is only the eight characters tempfile picks.
+        return root, ""
+    return root / "versions", ".desktop-stage-"
+
+
+def abandoned_stages(root: Path) -> list[Path]:
+    """Copies that a killed process never finished. The caller holds the installation lock."""
+    parent, prefix = _stage_location(root)
+    if prefix:
+        return list(parent.glob(prefix + "*"))
+    return [path for path in parent.iterdir()
+            if path.name != "versions" and re.fullmatch(r"[a-z0-9_]{8}", path.name)
+            and any(path.glob(f"*/{_LAUNCHERS}"))]
+
+
+def previous_build(root: Path) -> str | None:
+    """The release that CURRENT replaced, if any."""
+    return _pointer(root, "PREVIOUS", optional=True)
+
+
 def stage(root: Path, seed: Path) -> Path:
     """Copy one checked release into the program directory without making it current."""
     incoming = inspect_payload(seed)
@@ -196,11 +221,9 @@ def stage(root: Path, seed: Path) -> Path:
             return destination
 
         managed_paths.make_dir(root, destination.parent)
-        # The Windows staging directory takes the place of "versions" until the
-        # checked build is moved into it. Keep the real build ID for validation.
-        parent, prefix = (root, "") if os.name == "nt" else (destination.parent, ".desktop-stage-")
+        parent, prefix = _stage_location(root)
         with tempfile.TemporaryDirectory(prefix=prefix, dir=parent) as temporary:
-            copied = Path(temporary) / incoming.name
+            copied = Path(temporary) / incoming.name  # The checks need the real build ID.
             copied.mkdir()
             _copy_launchers(seed, copied / _LAUNCHERS)
             shutil.copytree(incoming, copied, symlinks=True, copy_function=_copy_synced, dirs_exist_ok=True)
@@ -242,8 +265,7 @@ def activate(root: Path, build_id: str, previous: str) -> None:
             return
 
         _version_dir(root, previous)
-        prior = _pointer(root, "PREVIOUS", optional=True)
-        if prior != previous:
+        if previous_build(root) != previous:
             _write_pointer(root, "PREVIOUS", previous)
         if current != build_id:
             _write_pointer(root, "CURRENT", build_id)
@@ -287,7 +309,7 @@ def refresh_launchers(root: Path, build_id: str) -> list[str]:
         root = _install_root(root)
         selected = _version_dir(root, build_id)
         current = _pointer(root, "CURRENT", optional=True)
-        previous = _pointer(root, "PREVIOUS", optional=True)
+        previous = previous_build(root)
         old_build = previous if current == build_id else current
         entries = {name: layout.executable(root, name) for name in layout.ENTRIES}
         for entry in entries.values():

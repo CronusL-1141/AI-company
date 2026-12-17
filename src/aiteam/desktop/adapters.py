@@ -15,12 +15,14 @@ from aiteam import paths
 from aiteam.api_port import read_api_port
 from aiteam.desktop import adapter_state, install, layout
 from aiteam.desktop.layout import PackageError
+from aiteam.file_lock import lock_held
 from aiteam.runtime import registry
 from aiteam.services import managed_paths
 from aiteam.types import AdapterAction, AdapterHost, AdapterOperation, AdapterPhase, AdapterResult, AdapterTarget
 
 _PROFILES = "connections.json"
 _OPERATION = "adapter-operation.json"
+_PROGRAM_LOCK = "program-change.lock"
 _TARGETS = TypeAdapter(list[AdapterTarget])
 
 
@@ -139,12 +141,17 @@ def checkpoint(root: Path, record: AdapterOperation) -> None:
     managed_paths.write_bytes(root, root / _OPERATION, record.model_dump_json(indent=2).encode(), mode=0o600)
 
 
+def program_locked(root: Path) -> bool:
+    """Whether someone holds program_lock right now. Never waits and never keeps it."""
+    return lock_held(root / _PROGRAM_LOCK)
+
+
 @contextmanager
 def program_lock(root: Path) -> Iterator[None]:
     """Serialize explicit program changes, without blocking service status or ordinary connections."""
     if not root.is_dir():
         raise PackageError("not_installed", "请先打开 AI Team OS 桌面应用完成安装。")
-    lock = root / "program-change.lock"
+    lock = root / _PROGRAM_LOCK
     managed_paths.check(root, lock)
     with ExitStack() as scope:
         try:

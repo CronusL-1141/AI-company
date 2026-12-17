@@ -11,7 +11,6 @@ from pathlib import Path
 
 from aiteam.desktop import SERVICE_START_TIMEOUT, install, layout
 from aiteam.desktop.layout import PackageError
-from aiteam.session_env import scrub_session_env
 
 # Allow for login setup or resume, then a separate wait for the Dashboard.
 _WINDOW_TIMEOUT = 900
@@ -19,21 +18,32 @@ _WINDOW_TIMEOUT = 900
 
 def _open_window(application: Path, explicit: bool, *, login: bool = False, resume: bool = False,
                  data_dir: Path | None = None) -> dict:
+    from aiteam.desktop import maintenance
+
     first_install = explicit and not layout.user_root().exists()
     root = install.window_installation(application, explicit=explicit, data_dir=data_dir, login=login)
-    # Always enter through the selected launcher. The bundled seed may be newer or older.
-    env = scrub_session_env()
-    for key in ("AITEAM_DESKTOP_ROOT", "AITEAM_DESKTOP_VERSION_DIR", "AITEAM_BUILD_ID"):
-        env.pop(key, None)
-    env.update(install.bound_environment(root))
-    command = [str(layout.executable(root, "aiteam-host")), "dashboard"]
+    options = []
     if first_install and login:
-        command.append("--first-login")
+        options.append("--first-login")
     elif resume:
-        command.append("--resume")
+        options.append("--resume")
+    page = _open_installed(root, options)
+    # The installed release is running by now, so a newer one that cannot start is replaced by it again.
+    notice = maintenance.update_from_application(root)
+    if notice:
+        page = _open_installed(root, [])
+        page.setdefault("notice", notice)
+    return page
+
+
+def _open_installed(root: Path, options: list[str]) -> dict:
+    """Always enter through the selected launcher. The bundled seed may be newer or older."""
+    from aiteam.desktop.recovery import launcher_environment
+
+    command = [str(layout.executable(root, "aiteam-host")), "dashboard", *options]
     try:
         response = subprocess.run(
-            command, env=env, stdin=subprocess.DEVNULL, capture_output=True, encoding="utf-8",
+            command, env=launcher_environment(root), stdin=subprocess.DEVNULL, capture_output=True, encoding="utf-8",
             timeout=_WINDOW_TIMEOUT, check=False,
         )
     except subprocess.TimeoutExpired as exc:

@@ -2,14 +2,17 @@
 
 The installation transaction serializes capture and removal. The caller stops
 services and withdraws registrations before asking this module to remove files.
+An update also retires the releases that nothing points to any more.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import re
+import shutil
 import stat
 import sys
 from collections.abc import Iterable, Iterator
@@ -20,6 +23,8 @@ from aiteam import paths
 from aiteam.desktop import layout, removal_processes, versions
 from aiteam.desktop.layout import PackageError
 from aiteam.services import managed_paths
+
+logger = logging.getLogger(__name__)
 
 _RECEIPT = "program-ownership.json"
 _INSTALLATION = "installation.json"
@@ -234,35 +239,43 @@ def capture(root: Path, build_id: str, *, seed: Path | None = None) -> None:
                 return
             raise PackageError("build_conflict", f"同名构建 {build_id} 与已有文件回执不一致。")
         builds[build_id] = incoming
-        document = {
-            "schema": 1,
-            "root": [info.st_dev, info.st_ino],
-            "builds": {key: {"files": build.files, "entries": build.entries} for key, build in builds.items()},
-        }
-        payload = (json.dumps(document, ensure_ascii=True, sort_keys=True) + "\n").encode("ascii")
-        if len(payload) > _RECEIPT_LIMIT:
-            raise _ownership_error(root / _RECEIPT)
-        managed_paths.write_bytes(root.parent, root / _RECEIPT, payload, mode=0o600)
-        if os.name != "nt":
-            handle = os.open(root, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
-            try:
-                os.fsync(handle)
-            finally:
-                os.close(handle)
+        _write_builds(root, info, builds)
     except PackageError:
         raise
     except (OSError, RuntimeError) as exc:
         raise PackageError("ownership_failed", "无法记录桌面程序文件所有权。") from exc
 
 
+def _write_builds(root: Path, info: os.stat_result, builds: dict[str, _Build]) -> None:
+    document = {
+        "schema": 1,
+        "root": [info.st_dev, info.st_ino],
+        "builds": {key: {"files": build.files, "entries": build.entries} for key, build in builds.items()},
+    }
+    payload = (json.dumps(document, ensure_ascii=True, sort_keys=True) + "\n").encode("ascii")
+    if len(payload) > _RECEIPT_LIMIT:
+        raise _ownership_error(root / _RECEIPT)
+    managed_paths.write_bytes(root.parent, root / _RECEIPT, payload, mode=0o600)
+    if os.name != "nt":
+        handle = os.open(root, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+        try:
+            os.fsync(handle)
+        finally:
+            os.close(handle)
+
+
+def _version_candidates(version: Path, build: _Build) -> dict[Path, set[Proof]]:
+    return {
+        **{version / name: {proof} for name, proof in build.files.items()},
+        **{version / _LAUNCHERS / name: {proof} for name, proof in build.entries.items()},
+    }
+
+
 def _candidates(root: Path, builds: dict[str, _Build]) -> dict[Path, set[Proof]]:
     result: dict[Path, set[Proof]] = {}
     for build_id, build in builds.items():
-        version = root / "versions" / build_id
-        for name, proof in build.files.items():
-            result[version / name] = {proof}
+        result.update(_version_candidates(root / "versions" / build_id, build))
         for name, proof in build.entries.items():
-            result[version / _LAUNCHERS / name] = {proof}
             result.setdefault(root / name, set()).add(proof)
 
     # Older Windows first installs wrote CURRENT in text mode, producing CRLF.
@@ -359,10 +372,10 @@ def _folder_candidate(plan: _Plan, root: Path, target: Path, data: _UserData) ->
         plan.pending.add(target)
 
 
-def _plan(root: Path, builds: dict[str, _Build], data: _UserData) -> _Plan:
+def _plan(root: Path, candidates: dict[Path, set[Proof]], data: _UserData) -> _Plan:
     plan = _Plan()
     folders: set[Path] = set()
-    for target, proofs in _candidates(root, builds).items():
+    for target, proofs in candidates.items():
         _file_candidate(plan, root, target, proofs, data)
         # Siblings share the same ancestors. Only deduplicate names, never file metadata.
         for parent in target.parents:
@@ -446,7 +459,7 @@ def remove(root: Path, *, dry_run: bool = False) -> dict:
         if not dry_run and Path(sys.executable).is_relative_to(root / "versions"):
             plan.pending.add(root)
             return _result(root, plan, "仍有进程使用桌面程序。" + retry)
-        plan = _plan(root, builds, data)
+        plan = _plan(root, _candidates(root, builds), data)
     except (OSError, PackageError) as exc:
         plan.kept.add(root)
         return _result(root, plan, f"无法确认可清理的程序文件，已保留程序目录。{exc}")
@@ -471,3 +484,40 @@ def remove(root: Path, *, dry_run: bool = False) -> dict:
     if plan.pending:
         message += retry
     return _result(root, plan, message, removed=removed)
+
+
+def _retire(root: Path, build_id: str, build: _Build, data: _UserData) -> bool:
+    """Whether the release is gone. An open session can still run it: it then waits for a later update."""
+    version = root / "versions" / build_id
+    if not version.exists():
+        return True  # An earlier pass ended before it could update the receipt.
+    if removal_processes.program_in_use(version, ()) is not False:
+        return False
+    plan = _plan(root, _version_candidates(version, build), data)
+    if plan.pending or removal_processes.first_windows_delete_blocker(plan.files) is not None:
+        return False
+    _delete(root, plan)
+    return not version.exists()
+
+
+def prune(root: Path, kept: set[str]) -> None:
+    """Delete the releases outside *kept* and the copies an interrupted update left behind.
+
+    The caller holds the installation lock. The change that asked for this is already
+    complete, so a failure is logged and the next update tries again.
+    """
+    try:
+        root = _program_root(root)
+        for folder in versions.abandoned_stages(root):
+            shutil.rmtree(folder)
+        info = managed_paths.metadata(root.parent, root)
+        builds = _read_builds(root, info)
+        data = _user_data(root)
+        remaining = {build_id: build for build_id, build in builds.items()
+                     if build_id in kept or not _retire(root, build_id, build, data)}
+        if remaining and remaining != builds:
+            _write_builds(root, info, remaining)
+        elif builds and not remaining:  # The kept releases predate this receipt.
+            managed_paths.unlink(root.parent, root / _RECEIPT)
+    except (OSError, PackageError) as exc:
+        logger.warning("Earlier desktop releases were not removed: %s", exc)

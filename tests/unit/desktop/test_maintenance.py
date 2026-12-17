@@ -6,13 +6,15 @@ from contextlib import closing
 
 import pytest
 from typer.testing import CliRunner
-from unit.desktop.payload_fixture import build_payload
+from unit.desktop.payload_fixture import SelfChecks, build_payload
 
 from aiteam import paths, runtime
 from aiteam.cli.app import app
 from aiteam.desktop import layout, selection, versions
 from aiteam.desktop.layout import PackageError
 from aiteam.runtime import provider, registry
+from aiteam.runtime.readiness import failure
+from aiteam.storage import local_service
 from aiteam.types import RuntimeStatus
 
 
@@ -46,6 +48,9 @@ class TestProgram:
         registry.save(self.db, self.status, configured_url=self.url)
         self.effects = []
         self.busy = False
+        self.checks = SelfChecks(monkeypatch)
+        self.cannot_start = set()
+        self.launcher_confirms = True
         monkeypatch.setattr(runtime, "inspect", self.inspect)
         monkeypatch.setattr(runtime, "apply", self.apply)
 
@@ -64,6 +69,9 @@ class TestProgram:
             return self.status.model_copy()
         build = layout.selected_version(self.root).name
         self.effects.append((action, build))
+        if action == "start" and build in self.cannot_start:
+            return failure("child_exited", "本机服务启动失败（退出码 1），请检查 api-stderr.log。",
+                           self.status, state="unavailable")
         if action == "stop":
             self.status = self.status.model_copy(update={"state": "paused", "paused": True, "pid": None})
         else:
@@ -71,7 +79,17 @@ class TestProgram:
             self.status = self.status.model_copy(update={"state": "running", "paused": False,
                                                          "build_id": build, "pid": 10002,
                                                          "provider": registry.load(self.db).provider})
+            self.publish()
+            if self.launcher_confirms:
+                registry.save(self.db, self.status)
         return self.status.model_copy()
+
+    def publish(self):
+        """What registry.publish_ready writes in the serving process. A pause stays until it is lifted."""
+        local_service.update_service_record(self.db, lambda entry: {
+            **entry, "url": self.url, "port": self.status.port, "pid": self.status.pid,
+            "created_at": self.status.created_at, "state": "paused" if entry.get("paused") else "running",
+        })
 
     def task(self):
         with closing(sqlite3.connect(self.db.as_uri() + "?mode=ro", uri=True)) as db:
@@ -174,16 +192,33 @@ def test_source_rollback_restores_each_profiles_own_choice(program, sandbox, mon
     assert provider.same(registry.load(program.db).provider, original)
 
 
-def test_incompatible_schema_is_preserved_and_does_not_restart_the_program(program):
+def test_rollback_accepts_columns_the_newer_release_added(program):
     _cli("update", "--payload", str(program.seed))
     with closing(sqlite3.connect(program.db)) as db:
         db.execute("ALTER TABLE tasks ADD COLUMN detail TEXT")
-        db.execute("UPDATE tasks SET title='after update'")
+        db.execute("UPDATE tasks SET title='after update', detail='kept'")
         db.commit()
-    assert _cli("rollback", ok=False)["reason"] == "database_changed"
-    assert program.effects == [("stop", "old"), ("start", "new")]
-    assert layout.selected_version(program.root).name == "new"
-    assert program.task() == ("after update",)
+    assert _cli("rollback")["build_id"] == "old"
+    assert program.effects[-2:] == [("stop", "new"), ("start", "old")]
+    with closing(sqlite3.connect(program.db)) as db:
+        assert db.execute("SELECT title, detail FROM tasks").fetchall() == [("after update", "kept")]
+
+
+@pytest.mark.parametrize(("change", "reason"), [
+    ("""CREATE TABLE aiteam_schema (id INTEGER PRIMARY KEY, generation INTEGER, written_by TEXT);
+        INSERT INTO aiteam_schema VALUES (1, 2, '2.0.0');""", "self_check_failed"),
+    ("PRAGMA user_version = 20260728;", "database_changed"),
+], ids=["structure-generation", "clock"])
+def test_rollback_refuses_a_database_the_older_release_would_misread(program, change, reason):
+    program.checks.known = {"old": 1, "new": 2}
+    _cli("update", "--payload", str(program.seed))
+    with closing(sqlite3.connect(program.db)) as db:
+        db.executescript(change)
+    refused = _cli("rollback", ok=False)
+    assert refused["reason"] == reason
+    assert program.effects == [("stop", "old"), ("start", "new")], "the newer service kept running"
+    assert layout.selected_version(program.root).name == "new" and program.status.state == "running"
+    assert program.task() == ("keep",)
 
 
 def test_pause_and_data_survive_offline_upgrade_and_rollback(program):

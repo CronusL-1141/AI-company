@@ -86,6 +86,9 @@ def install_desktop(profile: AdapterTarget, medium: Path, monkeypatch: pytest.Mo
 
 
 def test_desktop_update_and_rollback_restore_the_selected_release(profile, tmp_path, monkeypatch):
+    from unit.desktop.payload_fixture import SelfChecks
+
+    SelfChecks(monkeypatch)
     # Given the old build and its release ledger lack both the later bytes and later paths.
     skill = "skills/previous-guide/SKILL.md"
     old_files = {HELP: b"old help\n", skill: b"retired skill\n"}

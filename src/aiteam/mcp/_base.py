@@ -197,6 +197,13 @@ def _unavailable(message: str, *, reason: str = "") -> dict[str, Any]:
     return _answer_instead(message, category)
 
 
+def _update_notice() -> str:
+    """Asked only once the service could not be reached. Empty outside a desktop installation."""
+    from aiteam.desktop.recovery import update_notice
+
+    return update_notice()
+
+
 # The category of an answer the service refused for this session's interface contract.
 _CONTRACT_REFUSED = "contract_mismatch"
 
@@ -265,7 +272,7 @@ class _SessionHold:
                 return None
             if current.reason == _CONTRACT_REFUSED and current.detail.get("detail"):
                 return _refusal_answer(current.detail)
-            return _unavailable(current.message or self._report, reason=current.reason)
+            return _unavailable(_update_notice() or current.message or self._report, reason=current.reason)
         if not self._address_answered:
             if api_health_version(_get_api_url(), _HOLD_PROBE_TIMEOUT_S) is None:
                 return _unavailable(self._report)
@@ -439,6 +446,8 @@ def _send_api_request(
         reason_str = str(e.reason)
         recovery_info = get_connection_recovery(reason_str)
         _hold_after_rejection(stdio_status, API_DOWN_HINT)
+        if updating := _update_notice():
+            return _unavailable(updating)
         return {
             "success": False,
             "error": f"无法连接到 AI Team OS API ({safe_url(api_url)}): {e.reason}",

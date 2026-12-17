@@ -143,6 +143,11 @@ def read_object(path: Path) -> dict:
     return data
 
 
+def release_version(version: Path) -> str:
+    """The published version of a release directory. Its build ID cannot be ordered."""
+    return str(read_object(version / "build.json").get("version") or "")
+
+
 def check_version(version: Path) -> dict:
     build = read_object(version / "build.json")
     if (build.get("schema") != 1 or build.get("build_id") != version.name

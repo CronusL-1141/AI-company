@@ -120,9 +120,9 @@ def change(db: Path, status: RuntimeStatus, *, replacing: bool, force: bool, sou
            automatic: bool = False) -> RuntimeStatus:
     explicit_restart = replacing and not automatic and not migrating
     stalled = explicit_restart and status.reason == "api_not_answering"
-    # An explicit restart can install a new interface without a package version bump.
+    # A newer program can stop or replace a service whose interface it no longer speaks.
     # The old service must still identify itself through the compatible health endpoint.
-    across_contract = (replacing and not migrating and status.manager == "on_demand"
+    across_contract = (not migrating and status.manager == "on_demand"
                        and not status.paused and upgrade.service_too_old(status))
     if not status.ok and not (stalled or across_contract):
         return status

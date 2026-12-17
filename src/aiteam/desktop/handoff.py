@@ -8,23 +8,25 @@ from pathlib import Path
 from aiteam import runtime
 from aiteam.desktop import SERVICE_START_TIMEOUT, layout, resident
 from aiteam.desktop.layout import PackageError
-from aiteam.runtime import provider, registry
+from aiteam.runtime import coordinator, provider, registry
 from aiteam.types import DesktopOperation, RuntimeStatus
+
+# The release that was started never answered. Other reasons are a refusal to start it
+# (another owner, running tasks, the system manager), which going back would meet as well.
+NEVER_READY = {"child_exited", "api_not_answering", "spawn_error", "startup_timeout"}
 
 
 def _require(status: RuntimeStatus) -> RuntimeStatus:
-    if not status.ok:
-        if status.reason in {"busy_agents", "busy"}:
-            raise PackageError("busy", "当前仍有任务在运行。任务结束后可继续本次操作。")
-        raise PackageError(status.reason or "service_error", status.message or "无法确认正在使用的服务。")
-    return status
+    if not status.ok and status.reason in {"busy_agents", "busy"}:
+        raise PackageError("busy", "当前仍有任务在运行。任务结束后可继续本次操作。")
+    return resident.require(status)
 
 
 def inspect(database: Path) -> RuntimeStatus:
     status = _require(runtime.inspect(db_path=database))
     if status.manager == "center":
         raise PackageError("managed", "这份数据库由 center 管理，请先通过原管理器处理。")
-    return status.model_copy(update={"detail": {}})
+    return status.model_copy(update={"ok": True, "reason": "", "message": "", "detail": {}})
 
 
 def changes_source(change: DesktopOperation) -> bool:
@@ -85,6 +87,13 @@ def stop(change: DesktopOperation, *, preview: bool = False) -> None:
                            expected_pid=service.pid, expected_created_at=service.created_at))
 
 
+def _let_start_finish(db: Path, url: str) -> None:
+    """A change that was cut off can leave its release starting, which deserves the full time to answer."""
+    if runtime.inspect(db_path=db, url=url).reason == "api_not_answering":
+        now = time.monotonic()
+        coordinator.inspect_until_settled(db, url, "api", now + SERVICE_START_TIMEOUT, None, now)
+
+
 def resume(change: DesktopOperation) -> None:
     if not changes_source(change) or change.target is None:
         return
@@ -93,6 +102,7 @@ def resume(change: DesktopOperation) -> None:
     if not saved or not provider.same(saved.provider, change.target):
         raise PackageError("source_mismatch", "本机服务登记与本次切换目标不同，未启动服务。"
                            "请通过原入口核对并恢复目标服务的登记，再运行 aiteam-app desktop repair。")
+    _let_start_finish(db, original.url)
     if change.target.kind == "desktop" and resident.after_change(
         layout.user_root(), db, original, default_on=change.action == "switch",
     ):
@@ -110,6 +120,10 @@ def resume(change: DesktopOperation) -> None:
         return
     active = _require(runtime.inspect(db_path=db, url=original.url))
     if active.state != "running":
-        active = _require(runtime.apply("start", db_path=db, url=original.url, timeout=SERVICE_START_TIMEOUT))
+        active = _require(runtime.apply("start", db_path=db, url=original.url, timeout=SERVICE_START_TIMEOUT,
+                                        changing_program=True))
     if active.state != "running" or active.url != original.url or not provider.same(active.provider, change.target):
         raise PackageError("running_build_mismatch", "原地址上的服务尚未切换到指定版本，请核实并运行 desktop repair。")
+    if registry.load(db).paused:
+        # The launcher that lifts this change's own pause was cut off, or cannot talk to the new service.
+        registry.save(db, active.model_copy(update={"paused": False}))

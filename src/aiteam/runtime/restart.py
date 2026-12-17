@@ -67,7 +67,8 @@ def _error(reason: str, detail: str) -> dict[str, Any]:
 
 
 def preflight(source_root: str, port: int, *, host: str = API_HOST, db_path: Path | None = None,
-              deadline: float | None = None, target: RuntimeProvider | None = None) -> dict[str, Any]:
+              deadline: float | None = None, target: RuntimeProvider | None = None,
+              limit: float = 20) -> dict[str, Any]:
     """Import a target API in isolation and check the real database without writing it."""
     try:
         db = registry.selected_db(db_path)
@@ -78,7 +79,7 @@ def preflight(source_root: str, port: int, *, host: str = API_HOST, db_path: Pat
         with tempfile.TemporaryDirectory(prefix="aiteam-restart-check-") as temporary:
             env = process.child_env(Path(temporary) / "preflight.db", provider=target)
             env[DATA_DIR_ENV] = temporary
-            timeout = _remaining(deadline, 20)
+            timeout = _remaining(deadline, limit)
             if not timeout:
                 return _error("startup_timeout", "服务启动来源预检已超时，保留原服务。")
             checked = subprocess.run(
@@ -325,6 +326,35 @@ def release_error(db: Path, status: RuntimeStatus, deadline: float) -> dict[str,
     if listening(host, port, timeout) is not False:
         return _error("port_occupied", f"无法确认原端口 {port} 已释放，已中止启动。")
     return None
+
+
+_UNREADY_STOP_SECONDS = 5
+
+
+def stop_unready(url: str, program: Path) -> None:
+    """End the listeners of a release in *program* that never became ready.
+
+    No client was ever served, so there is no task to protect. A hung startup ignores
+    the first signal. Any other program keeps the port, and the next start reports it.
+    """
+    _, port = registry.local_address(url)
+    try:
+        listeners = identity.listener_pids(port, timeout=3)
+    except UnverifiedListenersError as exc:
+        logger.warning("Cannot list the listeners left on port %s: %s", port, exc)
+        return
+    for pid in listeners:
+        try:
+            candidate = psutil.Process(pid)
+            if not Path(candidate.exe()).resolve().is_relative_to(program):
+                continue
+        except (psutil.Error, OSError) as exc:
+            logger.warning("Cannot identify the listener PID=%s on port %s: %s", pid, port, type(exc).__name__)
+            continue
+        for kill in (False, True):
+            termination.signal_api_process(candidate, kill=kill, reason="unready_release", port=port)
+            if _wait_exit(candidate, time.monotonic() + _UNREADY_STOP_SECONDS):
+                break
 
 
 def stop_local_api(db: Path, status: RuntimeStatus, *, deadline: float,
