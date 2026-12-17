@@ -256,6 +256,15 @@ class _ReleaseHandler(BaseHTTPRequestHandler):
             if body is None:
                 self.close_connection = True  # The unread body would pass for the next request.
             self._xml(error.status, _result("Error", Code=error.code))
+            if body is None:
+                self._drain()
+
+    def _drain(self) -> None:
+        """Like a real server's lingering close: a client still sending its body gets to read the refusal."""
+        with suppress(OSError):
+            self.connection.shutdown(socket.SHUT_WR)
+            while self.rfile.read1():
+                pass
 
     # BaseHTTPRequestHandler dispatches to these exact HTTP method names.
     do_GET = do_HEAD = do_PUT = do_POST = do_DELETE = _dispatch  # noqa: N815
