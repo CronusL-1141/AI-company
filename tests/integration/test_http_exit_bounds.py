@@ -278,8 +278,9 @@ async def test_lifespan_cleanup_does_not_wait_out_governance_loops_stuck_on_the_
         await reaper.stop()
         await get_engine(repo.db_url).dispose()
     print(f"lifespan cleanup with both governance loops on a held lock: {elapsed:.2f}s")
-    assert elapsed < EXIT_WRITE_BUDGET_SECONDS + 1.0, elapsed
-    assert left, "the governance loops' stop was not left behind"
+    # The exit budget and the lease release's own lock wait are equally long, so either may
+    # end the stop first. Both are in time; one that never met the lock ends at once.
+    assert EXIT_WRITE_BUDGET_SECONDS - 1.0 < elapsed < EXIT_WRITE_BUDGET_SECONDS + 1.0, elapsed
 
 
 async def test_governance_stop_reaches_the_reaper_while_the_watchdog_is_slow_to_stop(
