@@ -9,24 +9,17 @@
 <body>
   <main>
     <h1>AI Team OS</h1>
-    <p id="startup-status" role="status">正在连接本机服务…第一次打开可能需要一两分钟。</p>
-    <p id="startup-login-note" hidden>默认在登录后保持本机服务运行。登录时不会打开窗口。可在设置中关闭。</p>
-    <div id="startup-install" hidden>
-      <a href="install">安装并打开</a>
-      <a href="on-demand">安装并按需启动</a>
-    </div>
+    <p id="startup-status" role="status">正在准备 AI Team OS…第一次打开可能需要一两分钟。</p>
     <ul id="startup-data-choice" hidden aria-label="已有数据库">
       <li>
         <p id="candidate-path-0" class="candidate-path"></p>
         <p id="candidate-details-0" class="candidate-details"></p>
-        <a href="install/0" aria-describedby="candidate-path-0">安装并打开</a>
-        <a href="on-demand/0" aria-describedby="candidate-path-0">安装并按需启动</a>
+        <a href="choose-data/0" aria-describedby="candidate-path-0">使用此数据库</a>
       </li>
       <li>
         <p id="candidate-path-1" class="candidate-path"></p>
         <p id="candidate-details-1" class="candidate-details"></p>
-        <a href="install/1" aria-describedby="candidate-path-1">安装并打开</a>
-        <a href="on-demand/1" aria-describedby="candidate-path-1">安装并按需启动</a>
+        <a href="choose-data/1" aria-describedby="candidate-path-1">使用此数据库</a>
       </li>
     </ul>
     <a id="startup-continue" href="continue" aria-describedby="startup-status" hidden>继续打开任务墙</a>

@@ -92,6 +92,7 @@ def test_cli_previews_and_binds_either_existing_database(two_databases, sandbox,
 def test_first_window_lists_existing_data_and_opens_with_the_chosen_database(
     two_databases, sandbox, monkeypatch, capsys,
 ):
+    # Given both libraries, automatic setup waits for a selection and keeps it on subsequent opens.
     from aiteam.desktop import host
 
     shell = sandbox / "first-window"
@@ -106,19 +107,21 @@ def test_first_window_lists_existing_data_and_opens_with_the_chosen_database(
         return host.subprocess.CompletedProcess(command, 0, json.dumps(response), "")
 
     monkeypatch.setattr(host.subprocess, "run", child)
-    args = ["desktop-window", "--executable", str(shell)]
+    args = ["desktop-window", "--executable", str(shell), "--install", "--resident"]
     assert host.main(args) == 1
     reply = json.loads(capsys.readouterr().out)
     assert reply["reason"] == "data_conflict"
     assert [candidate["database"] for candidate in reply["candidates"]] == list(map(str, two_databases))
     assert not opened and _snapshot(sandbox) == before
 
-    assert host.main([*args, "--install", "--data-dir", str(chosen.parent)]) == 0
+    assert host.main([*args, "--data-dir", str(chosen.parent)]) == 0
     assert json.loads(capsys.readouterr().out)["url"].endswith("/tasks")
     assert host.main(args) == 0
-    assert opened == [(
-        [str(layout.executable(layout.user_root(), "aiteam-host")), "dashboard"], str(chosen.parent), str(chosen),
-    )] * 2
+    dashboard = [str(layout.executable(layout.user_root(), "aiteam-host")), "dashboard"]
+    assert opened == [
+        ([*dashboard, "--first-login"], str(chosen.parent), str(chosen)),
+        (dashboard, str(chosen.parent), str(chosen)),
+    ]
     assert all(db.read_bytes() == before[db.relative_to(sandbox)][1] for db in two_databases)
 
 

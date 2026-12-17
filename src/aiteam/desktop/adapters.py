@@ -143,7 +143,7 @@ def checkpoint(root: Path, record: AdapterOperation) -> None:
 def program_lock(root: Path) -> Iterator[None]:
     """Serialize explicit program changes, without blocking service status or ordinary connections."""
     if not root.is_dir():
-        raise PackageError("not_installed", "请先在桌面窗口选择安装并打开。")
+        raise PackageError("not_installed", "请先打开 AI Team OS 桌面应用完成安装。")
     lock = root / "program-change.lock"
     managed_paths.check(root, lock)
     with ExitStack() as scope:

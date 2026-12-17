@@ -526,11 +526,9 @@ def test_login_job_rechecks_its_manager_under_the_startup_lock_before_binding(sy
     assert registry.load(system.db).manager == "on_demand"
 
 
-def test_install_window_requests_login_service_only_for_the_first_choice(package, sandbox, monkeypatch):
+def _capture_dashboard_commands(monkeypatch):
     from aiteam.desktop import host
 
-    shell = sandbox / "application"
-    shell.touch()
     commands = []
 
     def child(command, **kwargs):
@@ -540,9 +538,19 @@ def test_install_window_requests_login_service_only_for_the_first_choice(package
         return host.subprocess.CompletedProcess(command, 0, json.dumps(response), "")
 
     monkeypatch.setattr(host.subprocess, "run", child)
-    assert host.main(["desktop-window", "--executable", str(shell), "--install", "--resident"]) == 0
+    return commands
+
+
+def test_automatic_window_setup_requests_login_only_on_first_open(package, sandbox, monkeypatch):
+    from aiteam.desktop import host
+
+    shell = sandbox / "application"
+    shell.touch()
+    commands = _capture_dashboard_commands(monkeypatch)
+    open_window = ["desktop-window", "--executable", str(shell), "--install", "--resident"]
+    assert host.main(open_window) == 0
     assert commands[-1][1:] == ["dashboard", "--first-login"]
-    assert host.main(["desktop-window", "--executable", str(shell)]) == 0
+    assert host.main(open_window) == 0
     assert commands[-1][1:] == ["dashboard"]
     assert host.main(["desktop-window", "--executable", str(shell), "--resume"]) == 0
     assert commands[-1][1:] == ["dashboard", "--resume"]
@@ -566,7 +574,7 @@ def test_window_honours_the_first_choice_after_interruption_before_the_child_run
     root = layout.user_root()
     assert root.is_dir() and not (root / "login-service.json").exists()
 
-    # Run the actual child entry, as on the next ordinary open, with no new install flags.
+    # Reopening an existing installation starts the child without a new first-login flag.
     monkeypatch.setenv("AITEAM_DESKTOP_ROOT", str(root))
     monkeypatch.setenv("AITEAM_DESKTOP_VERSION_DIR", str(layout.selected_version(root)))
     for key, value in install.bound_environment(root).items():
@@ -598,14 +606,22 @@ def test_first_setup_enables_login_by_default_without_reapplying(package, sandbo
     assert requests == [(layout.user_root(), True)]
 
 
-def test_setup_can_leave_the_login_manager_untouched(package, sandbox, monkeypatch):
-    from aiteam.desktop import maintenance
+def test_opening_the_window_keeps_a_cli_opt_out(package, sandbox, monkeypatch):
+    from aiteam.desktop import host, login_state
 
     shell = sandbox / "window"
     shell.touch()
     monkeypatch.setattr(resident_manager, "_registration", lambda *_: pytest.fail("declined"))
-    maintenance.setup(shell, login=False)
+    setup = CliRunner().invoke(app, ["desktop", "setup", "--application", str(shell), "--no-resident"])
+    assert setup.exit_code == 0, setup.output
+
+    # The normal window always sends the default flags, even for a prior on-demand installation.
+    commands = _capture_dashboard_commands(monkeypatch)
+    assert host.main(["desktop-window", "--executable", str(shell), "--install", "--resident"]) == 0
+    assert commands[-1][1:] == ["dashboard"]
     root = layout.user_root()
+    assert install.login_on_install(root) is False
+    assert login_state.preference(root).enabled is False
     saved = registry.load(install.database_path(root))
     assert saved and saved.manager == "on_demand" and saved.provider.kind == "desktop"
     assert not (root / "program-selection.json").exists()

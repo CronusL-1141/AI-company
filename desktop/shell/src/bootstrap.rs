@@ -13,10 +13,7 @@ pub const BOOTSTRAP: &str = "tauri://localhost/";
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Action {
     Open,
-    Install {
-        login: bool,
-        candidate: Option<usize>,
-    },
+    ChooseData(usize),
     Resume,
     Continue,
 }
@@ -36,21 +33,12 @@ pub enum Startup {
 }
 
 pub fn bootstrap_action(url: &Url) -> Option<Action> {
-    let action = url.as_str().strip_prefix(BOOTSTRAP)?;
-    let (action, candidate) = match action.split_once('/') {
-        None => (action, None),
-        Some((action, "0")) => (action, Some(0)),
-        Some((action, "1")) => (action, Some(1)),
-        _ => return None,
-    };
-    match (action, candidate) {
-        ("retry", None) => Some(Action::Open),
-        ("install" | "on-demand", candidate) => Some(Action::Install {
-            login: action == "install",
-            candidate,
-        }),
-        ("resume", None) => Some(Action::Resume),
-        ("continue", None) => Some(Action::Continue),
+    match url.as_str().strip_prefix(BOOTSTRAP)? {
+        "retry" => Some(Action::Open),
+        "choose-data/0" => Some(Action::ChooseData(0)),
+        "choose-data/1" => Some(Action::ChooseData(1)),
+        "resume" => Some(Action::Resume),
+        "continue" => Some(Action::Continue),
         _ => None,
     }
 }
@@ -89,27 +77,13 @@ impl Startup {
                 return Some(StartupStep::Navigate(target));
             }
             (Startup::Initial | Startup::Awaiting(StartupError::Failed(_)), Action::Open) => {
-                Intent::Open
+                Intent::Open { data_dir: None }
             }
             (Startup::Awaiting(StartupError::Paused(_)), Action::Resume) => Intent::Resume,
             (
-                Startup::Awaiting(StartupError::SetupRequired(_)),
-                Action::Install {
-                    login,
-                    candidate: None,
-                },
-            ) => Intent::Install {
-                login,
-                data_dir: None,
-            },
-            (
                 Startup::Awaiting(StartupError::DataChoice(_, choices)),
-                Action::Install {
-                    login,
-                    candidate: Some(index),
-                },
-            ) => Intent::Install {
-                login,
+                Action::ChooseData(index),
+            ) => Intent::Open {
                 data_dir: Some(choices.get(index)?.data_dir.clone()),
             },
             _ => return None,
@@ -119,15 +93,12 @@ impl Startup {
     }
 
     pub fn script(&self) -> Option<String> {
-        let (message, action, choices) = match self {
+        let (message, english_message, action, choices) = match self {
             Startup::Awaiting(StartupError::Failed(message)) => {
-                (message.as_str(), Some("retry"), None)
+                (message.as_str(), None, Some("retry"), None)
             }
             Startup::Awaiting(StartupError::Paused(message)) => {
-                (message.as_str(), Some("resume"), None)
-            }
-            Startup::Awaiting(StartupError::SetupRequired(message)) => {
-                (message.as_str(), Some("install"), None)
+                (message.as_str(), None, Some("resume"), None)
             }
             Startup::Awaiting(StartupError::DataChoice(message, candidates)) => {
                 let details: Vec<_> = candidates
@@ -140,29 +111,52 @@ impl Startup {
                         )
                     })
                     .collect();
-                (message.as_str(), None, Some(serde_json::json!(details)))
+                (
+                    message.as_str(),
+                    Some("Found two databases. Choose one to open. Both will be kept."),
+                    None,
+                    Some(serde_json::json!(details)),
+                )
             }
-            Startup::AwaitingContinue { notice, .. } => (notice.as_str(), Some("continue"), None),
-            Startup::Initial | Startup::Connecting => {
-                ("正在连接本机服务…第一次打开可能需要一两分钟。", None, None)
+            Startup::AwaitingContinue { notice, .. } => {
+                (notice.as_str(), None, Some("continue"), None)
             }
+            Startup::Initial | Startup::Connecting => (
+                "正在准备 AI Team OS…第一次打开可能需要一两分钟。",
+                Some("Preparing AI Team OS… The first launch may take a minute or two."),
+                None,
+                None,
+            ),
             Startup::Ready(_) => return None,
         };
         let message = serde_json::json!(message);
+        let english_message = serde_json::json!(english_message);
         let action = serde_json::json!(action);
         let choices = choices.unwrap_or(serde_json::Value::Null);
         Some(format!(
             r#"((visibleAction, choices) => {{
-            document.getElementById('startup-status').textContent = {message};
-            for (const action of ['retry', 'install', 'resume', 'continue']) {{
+            const english = /^en(?:-|$)/i.test(navigator.language);
+            const status = document.getElementById('startup-status');
+            const translation = english ? {english_message} : null;
+            status.textContent = translation ?? {message};
+            status.lang = translation === null ? document.documentElement.lang : 'en';
+            for (const action of ['retry', 'resume', 'continue']) {{
                 document.getElementById('startup-' + action).hidden = action !== visibleAction;
             }}
-            document.getElementById('startup-login-note').hidden = !(visibleAction === 'install' || choices);
-            document.getElementById('startup-data-choice').hidden = !choices;
+            const dataChoice = document.getElementById('startup-data-choice');
+            dataChoice.hidden = !choices;
+            if (english && choices) {{
+                dataChoice.lang = 'en';
+                dataChoice.setAttribute('aria-label', 'Existing databases');
+                for (const link of dataChoice.querySelectorAll('a')) {{
+                    link.textContent = 'Use this database';
+                }}
+            }}
+            const modified = english ? ' bytes · Modified ' : ' 字节 · 修改于 ';
             choices?.forEach(([path, bytes, mtime], index) => {{
                 document.getElementById('candidate-path-' + index).textContent = path;
                 document.getElementById('candidate-details-' + index).textContent =
-                    bytes + ' 字节 · 修改于 ' + mtime;
+                    bytes + modified + mtime;
             }});
         }})({action}, {choices});"#
         ))
@@ -175,36 +169,46 @@ mod tests {
         bootstrap_action, Action, Connection, Intent, Startup, StartupError, StartupStep, Url,
         BOOTSTRAP,
     };
-    use crate::host::DataCandidate;
 
-    const INSTALL: Action = Action::Install {
-        login: true,
-        candidate: None,
-    };
-    const ON_DEMAND: Action = Action::Install {
-        login: false,
-        candidate: None,
-    };
-    const WAITING_STATUS: &str = "正在连接本机服务…第一次打开可能需要一两分钟。";
+    const WAITING_STATUS: &str = "正在准备 AI Team OS…第一次打开可能需要一两分钟。";
+    const ENGLISH_WAITING_STATUS: &str =
+        "Preparing AI Team OS… The first launch may take a minute or two.";
 
     #[test]
-    fn startup_waiting_page_explains_the_first_open_delay() {
-        // Given the window has just opened, the initial page already shows the wait estimate.
+    fn startup_waiting_page_shows_the_estimate_without_install_controls() {
+        // Given the window has just opened, show the wait estimate without an installation choice.
         let page = include_str!("../bootstrap/index.html");
         assert!(page.contains(&format!(r#"role="status">{WAITING_STATUS}</p>"#)));
+        for obsolete in [
+            "startup-login-note",
+            "startup-install",
+            "href=\"install",
+            "on-demand",
+        ] {
+            assert!(!page.contains(obsolete), "{obsolete}");
+        }
     }
 
     #[test]
     fn startup_waiting_status_keeps_the_first_open_delay_while_connecting() {
-        // When the window starts connecting, the wait estimate remains visible.
+        // The localized wait estimate remains available while the window is connecting.
         let mut startup = Startup::Initial;
-        let expected = serde_json::json!(WAITING_STATUS).to_string();
-        assert!(startup.script().unwrap().contains(&expected));
+        let assert_waiting_status = |startup: &Startup| {
+            let script = startup.script().unwrap();
+            for text in [WAITING_STATUS, ENGLISH_WAITING_STATUS] {
+                assert!(
+                    script.contains(&serde_json::json!(text).to_string()),
+                    "{text}"
+                );
+            }
+            assert!(script.contains("navigator.language"));
+        };
+        assert_waiting_status(&startup);
         assert_eq!(
             startup.begin(Action::Open),
-            Some(StartupStep::Connect(Intent::Open))
+            Some(StartupStep::Connect(Intent::Open { data_dir: None }))
         );
-        assert!(startup.script().unwrap().contains(&expected));
+        assert_waiting_status(&startup);
     }
 
     #[test]
@@ -225,7 +229,7 @@ mod tests {
             assert_eq!(state.begin(proceed), None);
             assert_eq!(
                 state.begin(Action::Open),
-                Some(StartupStep::Connect(Intent::Open))
+                Some(StartupStep::Connect(Intent::Open { data_dir: None }))
             );
             let connection = Connection {
                 tasks_url: tasks_url.clone(),
@@ -234,13 +238,14 @@ mod tests {
             assert_eq!(state.complete(Ok(connection), saved), None);
             assert!(state.dashboard().is_none());
 
-            for action in [Action::Open, Action::Resume, INSTALL, ON_DEMAND] {
+            for action in [Action::Open, Action::Resume, Action::ChooseData(0)] {
                 assert_eq!(state.begin(action), None);
             }
             let script = state
                 .script()
                 .expect("the notice remains on the startup page");
             assert!(script.contains(&serde_json::json!(notice).to_string()));
+            assert!(!script.contains(ENGLISH_WAITING_STATUS));
 
             let expected = Url::parse(expected).unwrap();
             assert_eq!(
@@ -272,29 +277,6 @@ mod tests {
     }
 
     #[test]
-    fn install_requires_its_own_action_after_the_host_reports_setup_required() {
-        let mut state = Startup::Initial;
-        assert_eq!(state.begin(INSTALL), None);
-        assert_eq!(
-            state.begin(Action::Open),
-            Some(StartupStep::Connect(Intent::Open))
-        );
-        assert_eq!(state.begin(Action::Open), None);
-        assert_eq!(state.begin(INSTALL), None);
-
-        let mut state = Startup::Awaiting(StartupError::SetupRequired("fixture".into()));
-        assert_eq!(state.begin(Action::Open), None);
-        assert_eq!(
-            state.begin(INSTALL),
-            Some(StartupStep::Connect(Intent::Install {
-                login: true,
-                data_dir: None
-            }))
-        );
-        assert_eq!(state.begin(INSTALL), None);
-    }
-
-    #[test]
     fn only_a_user_can_resume_the_paused_service() {
         let boot = Url::parse(BOOTSTRAP).unwrap();
         assert_eq!(
@@ -303,7 +285,7 @@ mod tests {
         );
         let mut state = Startup::Awaiting(StartupError::Paused("fixture".into()));
         assert_eq!(state.begin(Action::Open), None);
-        assert_eq!(state.begin(INSTALL), None);
+        assert_eq!(state.begin(Action::ChooseData(0)), None);
         assert_eq!(
             state.begin(Action::Resume),
             Some(StartupStep::Connect(Intent::Resume))
@@ -311,74 +293,27 @@ mod tests {
         assert_eq!(state.begin(Action::Resume), None);
         let mut initial = Startup::Initial;
         assert_eq!(initial.begin(Action::Resume), None);
-        let mut fresh = Startup::Awaiting(StartupError::SetupRequired("fixture".into()));
-        assert_eq!(
-            fresh.begin(ON_DEMAND),
-            Some(StartupStep::Connect(Intent::Install {
-                login: false,
-                data_dir: None
-            }))
-        );
     }
 
     #[test]
-    fn only_the_bootstrap_page_can_request_a_retry_or_install() {
+    fn only_the_bootstrap_page_can_request_a_retry_or_database_choice() {
         let boot = Url::parse(BOOTSTRAP).unwrap();
         assert_eq!(
             bootstrap_action(&boot.join("retry").unwrap()),
             Some(Action::Open)
         );
         assert_eq!(
-            bootstrap_action(&boot.join("install").unwrap()),
-            Some(INSTALL)
-        );
-        assert_eq!(
-            bootstrap_action(&boot.join("install?automatic=1").unwrap()),
+            bootstrap_action(&Url::parse("http://127.0.0.1:49123/choose-data/0").unwrap()),
             None
         );
-        assert_eq!(
-            bootstrap_action(&Url::parse("http://127.0.0.1:49123/install/0").unwrap()),
-            None
-        );
-    }
-
-    #[test]
-    fn install_actions_accept_only_the_listed_candidates() {
-        let boot = Url::parse(BOOTSTRAP).unwrap();
-        let paths = [
-            std::env::temp_dir().join("library 0"),
-            std::env::temp_dir().join("第二 库"),
-        ];
-        for (action, index, login) in [("install/0", 0, true), ("on-demand/1", 1, false)] {
-            let action = bootstrap_action(&boot.join(action).unwrap()).unwrap();
-            let mut fresh = Startup::Awaiting(StartupError::SetupRequired("fixture".into()));
-            assert_eq!(fresh.begin(action), None);
-            let choices = paths.clone().map(|data_dir| DataCandidate {
-                database: data_dir.join("aiteam.db"),
-                data_dir,
-                size_bytes: 4096,
-                modified_at: "2026-12-14T00:00:00-08:00".into(),
-            });
-            let mut state = Startup::Awaiting(StartupError::DataChoice(
-                "fixture".into(),
-                Box::new(choices),
-            ));
-            assert_eq!(state.begin(INSTALL), None);
-            assert_eq!(state.begin(ON_DEMAND), None);
-            assert_eq!(
-                state.begin(action),
-                Some(StartupStep::Connect(Intent::Install {
-                    login,
-                    data_dir: Some(paths[index].clone())
-                }))
-            );
-            assert_eq!(state.begin(action), None);
-        }
         for invalid in [
-            "install/../../other",
-            "on-demand/2",
-            "install/0?data-dir=/tmp",
-            "install/0/extra",
+            "choose-data/2",
+            "choose-data/0?data-dir=/tmp",
+            "choose-data/0/extra",
+            "install",
+            "install/0",
+            "on-demand",
+            "on-demand/1",
         ] {
             assert_eq!(bootstrap_action(&boot.join(invalid).unwrap()), None);
         }

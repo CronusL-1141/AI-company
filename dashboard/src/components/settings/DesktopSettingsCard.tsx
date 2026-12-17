@@ -42,9 +42,9 @@ function BuildStatus({ desktop }: { desktop: DesktopStatus }) {
 export function DesktopSettingsCard() {
   const t = useT().desktopSettings;
   const desktop = useDesktopSettings();
-  const diagnosis = desktop.data?.installed === false && desktop.data.message;
-  const error = desktop.isError ? t.loadFailed : diagnosis;
   const resident = desktop.data?.installed ? desktop.data.resident : undefined;
+  const diagnosis = desktop.data?.installed === false && desktop.data.message;
+  const error = desktop.isError && !resident ? t.loadFailed : diagnosis;
   if (!error && !desktop.data?.installed) return null;
 
   return (
@@ -57,10 +57,8 @@ export function DesktopSettingsCard() {
         {error && (
           <div className="flex flex-wrap items-center gap-2">
             <p role="alert" className="min-w-0 break-words text-destructive">{error}</p>
-            {!resident && (
-              <Button type="button" variant="outline" onClick={() => void desktop.refetch()}
-                disabled={desktop.isFetching}>{t.retry}</Button>
-            )}
+            <Button type="button" variant="outline" onClick={() => void desktop.refetch()}
+              disabled={desktop.isFetching}>{t.retry}</Button>
           </div>
         )}
         {desktop.data?.installed && (
@@ -69,7 +67,10 @@ export function DesktopSettingsCard() {
             <DesktopUpdates target={desktop.data.target} />
             {resident && (
               <ResidentSettings resident={resident} fetching={desktop.isFetching} readFailed={desktop.isError}
-                refresh={async () => (await desktop.refetch()).isSuccess} />
+                refresh={async () => {
+                  const result = await desktop.refetch({ cancelRefetch: false });
+                  return result.isSuccess && result.data?.installed ? result.data.resident : undefined;
+                }} />
             )}
             <DesktopHostForm hosts={desktop.data.hosts}
               unavailable={desktop.isFetching || desktop.isError} />

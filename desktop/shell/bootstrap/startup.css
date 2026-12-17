@@ -36,7 +36,7 @@ a {
   text-decoration: none;
 }
 
-a[href="install"], a[href^="install/"], a[href="resume"], #startup-continue {
+a[href^="choose-data/"], a[href="resume"], #startup-continue {
   color: HighlightText;
   background-color: Highlight;
   border-color: Highlight;

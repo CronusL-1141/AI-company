@@ -33,17 +33,12 @@ pub struct DataCandidate {
 
 #[derive(Debug, Eq, PartialEq)]
 pub enum Intent {
-    Open,
-    Install {
-        login: bool,
-        data_dir: Option<PathBuf>,
-    },
+    Open { data_dir: Option<PathBuf> },
     Resume,
 }
 
 #[derive(Debug, Eq, PartialEq)]
 pub enum StartupError {
-    SetupRequired(String),
     DataChoice(String, Box<[DataCandidate; 2]>),
     Paused(String),
     Failed(String),
@@ -66,18 +61,22 @@ impl DesktopHost {
     }
 
     pub fn start(&self, intent: Intent) -> Result<Connection, StartupError> {
+        let output = self.window_command(intent).output().map_err(|error| {
+            StartupError::Failed(format!("无法运行随应用附带的启动程序：{error}"))
+        })?;
+        decode_reply(output.status.success(), &output.stdout)
+    }
+
+    fn window_command(&self, intent: Intent) -> Command {
         let mut command = Command::new(&self.program);
         command
             .arg("desktop-window")
             .arg("--executable")
             .arg(&self.executable);
         match intent {
-            Intent::Open => {}
-            Intent::Install { login, data_dir } => {
-                command.arg("--install");
-                if login {
-                    command.arg("--resident");
-                }
+            Intent::Open { data_dir } => {
+                // The host applies the default login preference only on first installation.
+                command.arg("--install").arg("--resident");
                 if let Some(data_dir) = data_dir {
                     command.arg("--data-dir").arg(data_dir);
                 }
@@ -92,10 +91,7 @@ impl DesktopHost {
             const CREATE_NO_WINDOW: u32 = 0x0800_0000;
             command.creation_flags(CREATE_NO_WINDOW);
         }
-        let output = command.output().map_err(|error| {
-            StartupError::Failed(format!("无法运行随应用附带的启动程序：{error}"))
-        })?;
-        decode_reply(output.status.success(), &output.stdout)
+        command
     }
 }
 
@@ -134,7 +130,6 @@ fn decode_reply(success: bool, stdout: &[u8]) -> Result<Connection, StartupError
             },
         ) if !message.trim().is_empty() && !reason.trim().is_empty() => {
             Err(match reason.as_str() {
-                "setup_required" => StartupError::SetupRequired(message),
                 "data_conflict" => {
                     let options = candidates
                         .filter(|choices| {
@@ -182,7 +177,45 @@ fn loopback_tasks_url(raw: &str) -> Option<Url> {
 }
 #[cfg(test)]
 mod tests {
-    use super::{decode_reply, StartupError};
+    use super::{decode_reply, DesktopHost, StartupError};
+    use crate::bootstrap::{bootstrap_action, Action, Startup, StartupStep, BOOTSTRAP};
+    use std::{
+        ffi::{OsStr, OsString},
+        path::Path,
+    };
+
+    fn window_options(startup: &mut Startup, action: Action) -> Vec<OsString> {
+        let executable = std::env::temp_dir().join("AI Team OS");
+        let host = DesktopHost::new(Path::new("Resources"), executable.clone());
+        let Some(StartupStep::Connect(intent)) = startup.begin(action) else {
+            panic!("{action:?} must start the host");
+        };
+        let command = host.window_command(intent);
+        let mut args = command.get_args();
+        assert_eq!(args.next(), Some(OsStr::new("desktop-window")));
+        assert_eq!(args.next(), Some(OsStr::new("--executable")));
+        assert_eq!(args.next(), Some(executable.as_os_str()));
+        args.map(OsStr::to_os_string).collect()
+    }
+
+    #[test]
+    fn first_open_uses_the_default_installation_and_opens_the_task_wall() {
+        // Given a newly opened window, the host receives the default installation request.
+        let mut startup = Startup::Initial;
+        assert_eq!(
+            window_options(&mut startup, Action::Open),
+            ["--install", "--resident"],
+        );
+        assert_eq!(startup.begin(Action::Open), None);
+
+        // A successful first open lands on the task wall without a button click.
+        let reply = decode_reply(
+            true,
+            br#"{"ok":true,"url":"http://127.0.0.1:49123/tasks","message":""}"#,
+        );
+        let page = startup.complete(reply, None).expect("task wall URL");
+        assert_eq!(page.as_str(), "http://127.0.0.1:49123/tasks");
+    }
 
     #[test]
     fn ready_window_opens_the_host_tasks_page() {
@@ -225,34 +258,54 @@ mod tests {
     }
 
     #[test]
-    fn presents_first_install_separately_from_retryable_host_failures() {
+    fn presents_paused_service_separately_from_retryable_host_failures() {
         let paused = br#"{"ok":false,"reason":"paused","message":"Paused."}"#;
         assert_eq!(
             decode_reply(false, paused),
             Err(StartupError::Paused("Paused.".into()))
         );
-        let setup = br#"{"ok":false,"reason":"setup_required","message":"Install the app."}"#;
         let failure = br#"{"ok":false,"reason":"port_in_use","message":"Port already in use."}"#;
-        assert_eq!(
-            decode_reply(false, setup),
-            Err(StartupError::SetupRequired("Install the app.".into()))
-        );
         assert_eq!(
             decode_reply(false, failure),
             Err(StartupError::Failed("Port already in use.".into()))
         );
         assert!(matches!(
-            decode_reply(true, setup),
+            decode_reply(true, failure),
             Err(StartupError::Failed(_))
         ));
     }
 
     #[test]
-    fn displays_a_data_choice_instead_of_a_generic_retry() {
+    fn retry_opens_normally_and_explicit_resume_does_not_request_installation() {
+        let boot = url::Url::parse(BOOTSTRAP).unwrap();
+        let cases: [(&[u8], &str, &[&str]); 2] = [
+            (
+                br#"{"ok":false,"reason":"port_in_use","message":"Port already in use."}"#,
+                "retry",
+                &["--install", "--resident"],
+            ),
+            (
+                br#"{"ok":false,"reason":"paused","message":"Paused."}"#,
+                "resume",
+                &["--resume"],
+            ),
+        ];
+        for (reply, link, options) in cases {
+            let mut startup = Startup::Initial;
+            startup.begin(Action::Open).expect("first open");
+            assert_eq!(startup.complete(decode_reply(false, reply), None), None);
+
+            let action = bootstrap_action(&boot.join(link).unwrap()).expect("startup action");
+            assert_eq!(window_options(&mut startup, action), options, "{link}");
+        }
+    }
+
+    #[test]
+    fn choosing_a_database_passes_its_exact_directory_to_the_host() {
         let absolute = std::env::temp_dir();
         let first = absolute.join("candidate 0");
         let second = absolute.join("candidate 1");
-        let message = "Choose existing data.";
+        let message = "找到了两份数据。请选择这次要打开的那一份，另一份会保留。";
         let reply = serde_json::json!({
             "ok": false, "reason": "data_conflict", "message": message,
             "candidates": [
@@ -276,6 +329,40 @@ mod tests {
             decode_reply(true, reply.to_string().as_bytes()),
             Err(StartupError::Failed(_))
         ));
+
+        // The two links are available only for this conflict and each forwards its own directory.
+        let boot = url::Url::parse(BOOTSTRAP).unwrap();
+        let page = include_str!("../bootstrap/index.html");
+        for (index, chosen) in [first, second].iter().enumerate() {
+            let link = format!("choose-data/{index}");
+            assert!(page.contains(&format!("href=\"{link}\"")));
+            let action = bootstrap_action(&boot.join(&link).unwrap()).expect("database choice");
+            let mut startup = Startup::Initial;
+            assert_eq!(startup.begin(action), None);
+            startup.begin(Action::Open).expect("first open");
+            let outcome = decode_reply(false, reply.to_string().as_bytes());
+            assert_eq!(startup.complete(outcome, None), None);
+            let script = startup.script().expect("database choice stays visible");
+            for text in [
+                message,
+                "Found two databases. Choose one to open. Both will be kept.",
+                "Use this database",
+                " bytes · Modified ",
+                " 字节 · 修改于 ",
+            ] {
+                assert!(script.contains(text), "{text}");
+            }
+            assert_eq!(
+                window_options(&mut startup, action),
+                [
+                    OsStr::new("--install"),
+                    OsStr::new("--resident"),
+                    OsStr::new("--data-dir"),
+                    chosen.as_os_str(),
+                ],
+            );
+            assert_eq!(startup.begin(action), None);
+        }
 
         let no_candidates =
             br#"{"ok":false,"reason":"data_conflict","message":"Choose existing data."}"#;

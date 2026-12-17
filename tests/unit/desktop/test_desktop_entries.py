@@ -183,7 +183,8 @@ def test_host_preserves_real_connection_directory_and_reserves_its_fixed_url(san
     assert not captured.out and "其他库" in captured.err
 
 
-def test_the_window_requests_setup_without_preparing_or_opening_anything(package, sandbox, capsys, monkeypatch):
+def test_host_probe_points_to_the_app_without_suggesting_an_install_button(package, sandbox, capsys, monkeypatch):
+    # Given an uninstalled profile, a read-only probe must direct the user to open the app.
     from aiteam.desktop import host, layout
 
     shell = sandbox / "app"
@@ -192,6 +193,7 @@ def test_the_window_requests_setup_without_preparing_or_opening_anything(package
     assert host.main(["desktop-window", "--executable", str(shell)]) != 0
     result = json.loads(capsys.readouterr().out)
     assert result["reason"] == "setup_required" and not result["ok"]
+    assert result["message"] == "请打开 AI Team OS 桌面应用，首次打开时会自动安装。"
     assert not layout.user_root().exists()
     assert paths.resolve_data_dir().mode == "missing"
 

@@ -206,7 +206,7 @@ def window_installation(application: Path, *, explicit: bool = False, data_dir: 
     if not root.exists():
         location = _new_data_location(data_dir)
         if not explicit:
-            raise PackageError("setup_required", "安装并打开 AI Team OS。Claude Code 和 Codex 可稍后在设置中接入。")
+            raise PackageError("setup_required", "请打开 AI Team OS 桌面应用，首次打开时会自动安装。")
         version = layout.running_version()
         if version is None:
             raise PackageError("missing_build", "请从安装包内打开 AI Team OS。")
@@ -215,7 +215,7 @@ def window_installation(application: Path, *, explicit: bool = False, data_dir: 
         _installed_data(root, data_dir)
         version = layout.running_version()
         if not explicit or not version or version.parents[1] == root.resolve():
-            raise PackageError("setup_required", "已移除桌面接入。请从安装包选择安装并打开。")
+            raise PackageError("setup_required", "已移除桌面接入。请从安装包重新打开 AI Team OS。")
         with adapters.program_lock(root):
             _installed_data(root, data_dir)
             versions.reinstall(root, version.parents[1])

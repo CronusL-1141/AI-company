@@ -169,34 +169,61 @@ test('missing unregistered folders and user configuration conflicts offer no dis
   }
 });
 
-test('desktop settings show the saved login preference and observed service status separately', () => {
-  // Given the installed desktop reports the saved choice and the actual manager status
+function loginSetting(state, language = 'en') {
+  const resident = {
+    enabled: true, available: true, registered: true, running: true, paused: false,
+    reason: 'running', message: '登录保活正在运行。', ...state,
+  };
+  const html = renderDesktop(desktopStatus({ resident }), language);
+  const setting = html.match(/<section[^>]*aria-labelledby="desktop-resident-label"[^>]*>[\s\S]*?<\/section>/)?.[0];
+  assert.ok(setting);
+  const control = setting.match(/<[^>]*\brole="switch"[^>]*>/)?.[0];
+  assert.ok(control);
+  return { control, text: setting.replace(/<[^>]*>/g, ''), setting };
+}
+
+test('normal on and off login preferences show only one labeled switch in both languages', () => {
+  // Given the desktop service reports a working login item or an on-demand service
+  // When I open Settings in Chinese or English
+  // Then only the label and the switch show the saved choice
+  const off = { enabled: false, registered: false, running: false, reason: 'off', message: '登录保活已关闭，可按需启动。' };
+  for (const [language, label] of [['zh', '登录时启动'], ['en', 'Start at login']]) {
+    for (const [state, checked] of [[{}, true], [off, false]]) {
+      const row = loginSetting(state, language);
+      assert.equal(row.text, label);
+      assert.match(row.control, /aria-labelledby="desktop-resident-label"/);
+      assert.ok(row.control.includes(`aria-checked="${checked}"`));
+      assert.doesNotMatch(row.control, /\s(?:disabled=""|aria-disabled="true")/);
+      assert.equal((row.setting.match(/role="switch"/g) ?? []).length, 1);
+      assert.doesNotMatch(row.setting, /<button\b/);
+    }
+  }
+});
+
+test('login status adds only one translated sentence when the service is unavailable or paused', () => {
+  // Given the API returns Chinese diagnostics about the system manager, another installation, or a pause
   // When I open Settings
-  // Then the switch reflects my choice, and the status tells me what the manager is doing
+  // Then the switch shows the saved choice, with one localized sentence and a way to refresh
   const cases = [
-    [{ running: true }, 'Managed service is running.', true, false],
-    [{}, 'Registered for login. The managed service is not ready.', true, false],
-    [{ running: false, paused: true }, 'Login keep-alive is paused.', true, false],
-    [{ registered: false }, 'Login keep-alive is not registered.', true, false],
-    [{ enabled: false, registered: false }, 'The service starts on demand.', false, false],
-    [{ available: false, registered: false, reason: 'manager_unavailable' },
-      'No user service manager is available. You can still start the service on demand.', true, true],
+    [
+      { reason: 'manager_unavailable', available: false, message: '当前系统没有可用的用户服务管理器，仍可按需启动。' },
+      'No user service manager is available.', true, true,
+    ],
+    [
+      { reason: 'different_provider', available: false, enabled: false,
+        message: '本机服务由其他安装提供。切换到桌面版后可以开启登录保活。' },
+      'The local service is provided by another installation.', false, true,
+    ],
+    [
+      { reason: 'paused', paused: true, message: '本机服务已暂停。运行 aiteam service start 后，登录保活也会恢复。' },
+      'The local service is paused.', true, false,
+    ],
   ];
-  for (const [state, status, checked, disabled] of cases) {
-    const resident = {
-      enabled: true, available: true, registered: true, running: false, paused: false,
-      reason: '', message: '', ...state,
-    };
-    const html = renderDesktop(desktopStatus({ resident }));
-    const control = html.match(/<[^>]*\brole="switch"[^>]*>/)?.[0];
-    assert.ok(control, status);
-    assert.ok(control.includes(`aria-checked="${checked}"`), status);
-    assert.equal(/\s(?:disabled=""|aria-disabled="true")/.test(control), disabled, status);
-    assert.ok(html.includes(status), status);
-    assert.equal(html.includes('Managed service is running.'), resident.running, status);
-    if (!resident.available) assert.doesNotMatch(html, /Login keep-alive is not registered/);
-    assert.match(html, /Keep the local service running after login/);
-    assert.match(html, /Closing the desktop window leaves the service running/);
-    assert.match(html, />Refresh status<\/button>/);
+  for (const [state, message, checked, disabled] of cases) {
+    const { control, text, setting } = loginSetting({ registered: false, running: false, ...state });
+    assert.ok(control.includes(`aria-checked="${checked}"`), state.reason);
+    assert.equal(/\s(?:disabled=""|aria-disabled="true")/.test(control), disabled, state.reason);
+    assert.equal(text, `Start at login${message}Refresh status`, state.reason);
+    assert.match(setting, />Refresh status<\/button>/);
   }
 });

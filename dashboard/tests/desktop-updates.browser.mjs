@@ -1,5 +1,6 @@
 // Arguments: isolated Dashboard build, installed Playwright module, headless Chromium executable.
 import assert from 'node:assert/strict';
+import { EventEmitter, once } from 'node:events';
 import { stat } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { createServer } from 'node:net';
@@ -12,6 +13,8 @@ const build = resolve(buildDir);
 const { chromium } = createRequire(import.meta.url)(driver);
 const ORIGIN = 'http://dashboard-fixture.invalid';
 const RELEASE_PATH = '/api/releases/latest?host=system&installation=unknown';
+const DESKTOP_PATH = '/api/settings/desktop';
+const RESIDENT_PATH = DESKTOP_PATH + '/resident';
 const checkLabels = { en: 'Check for updates', zh: '检查更新' };
 const wake = {
   available: true, enabled: false, live: false, health: 'idle',
@@ -49,24 +52,32 @@ async function fixture(browser, { language = 'en', width = 1440, desktop = {} } 
   const requests = [];
   const unexpected = [];
   const pending = [];
+  const loginChanges = [];
+  const responsesHeld = new EventEmitter();
   await context.routeWebSocket('**/*', () => {});
   await context.route('**/*', async (route) => {
     const request = route.request();
     const url = new URL(request.url());
-    if (url.origin !== ORIGIN || request.method() !== 'GET') {
+    const loginChange = url.pathname === RESIDENT_PATH && request.method() === 'POST' && desktop.resident;
+    if (url.origin !== ORIGIN || (request.method() !== 'GET' && !loginChange)) {
       unexpected.push(request.url());
       await route.abort();
       return;
     }
-    if (url.pathname === '/api/releases/latest') {
-      requests.push(url.pathname + url.search);
-      await new Promise((done) => pending.push(async (options) => {
-        try {
-          await route.fulfill(options);
-        } finally {
-          done();
-        }
-      }));
+    if (url.pathname === '/api/releases/latest' || loginChange) {
+      if (loginChange) loginChanges.push(request.postDataJSON());
+      else requests.push(url.pathname + url.search);
+      await new Promise((done) => {
+        pending.push(async (options) => {
+          try {
+            if (options) await route.fulfill(options);
+            else await route.abort();
+          } finally {
+            done();
+          }
+        });
+        if (loginChange) responsesHeld.emit('login-change');
+      });
       return;
     }
     if (url.pathname.startsWith('/api/')) {
@@ -87,7 +98,16 @@ async function fixture(browser, { language = 'en', width = 1440, desktop = {} } 
   await page.goto(ORIGIN + '/settings');
   const updates = page.getByRole('region', { name: language === 'en' ? 'Desktop updates' : '桌面版更新' });
   const check = updates.getByRole('button', { name: checkLabels[language], exact: true });
-  return { context, page, updates, check, requests, unexpected, errors, pending };
+  const waitForLoginChange = () => once(responsesHeld, 'login-change', { signal: AbortSignal.timeout(5_000) });
+  return { context, page, updates, check, requests, unexpected, errors, pending, loginChanges, waitForLoginChange };
+}
+
+async function submitLoginChange({ pending, waitForLoginChange }, action) {
+  const received = waitForLoginChange();
+  await action();
+  await received;
+  assert.equal(pending.length, 1);
+  return pending.shift();
 }
 
 async function startCheck({ page, check, updates, requests }, language, count, click) {
@@ -201,6 +221,104 @@ try {
     await page.getByRole('tab', { name: 'General', exact: true }).waitFor();
     assert.equal(await check.count(), 0);
     assert.deepEqual(requests, []);
+  });
+
+  const onDemand = {
+    enabled: false, available: true, registered: false, running: false, paused: false,
+    reason: 'off', message: '登录保活已关闭，可按需启动。',
+  };
+  const resident = { ...onDemand };
+  await run(browser, 'login switch waits for readback and offers refresh after a refused change', {
+    desktop: { resident },
+  }, async (env) => {
+    const { page, loginChanges } = env;
+    // Given the local service currently starts on demand
+    const setting = page.getByRole('region', { name: 'Start at login', exact: true });
+    const control = setting.getByRole('switch', { name: 'Start at login', exact: true });
+    const refresh = setting.getByRole('button', { name: 'Refresh status' });
+    await control.waitFor({ timeout: 5_000 });
+    await page.clock.install();
+    assert.equal(await control.getAttribute('aria-checked'), 'false');
+    assert.equal(await refresh.count(), 0);
+
+    // When I switch it on and the API only acknowledges the request
+    const acknowledge = await submitLoginChange(env, () =>
+      control.evaluate((element) => { element.click(); element.click(); }));
+    assert.deepEqual(loginChanges, [{ enabled: true }]);
+    assert.equal(await control.getAttribute('aria-checked'), 'false');
+    assert.ok(await control.isDisabled());
+    const firstRead = page.waitForResponse(ORIGIN + DESKTOP_PATH);
+    await acknowledge({ json: { data: { accepted: true, message: '已请求切换。' } } });
+    const { data } = await (await firstRead).json();
+    assert.equal(data.resident.enabled, false);
+    assert.equal(await control.getAttribute('aria-checked'), 'false');
+    assert.ok(await control.isDisabled());
+    assert.equal(await refresh.count(), 0);
+    assert.equal(await setting.innerText(), 'Start at login');
+
+    // Then the switch moves only after a new read reports the saved choice
+    Object.assign(resident, {
+      enabled: true, registered: true, running: true, reason: 'running', message: '登录保活正在运行。',
+    });
+    await page.clock.runFor(1_000);
+    await setting.getByRole('switch', { name: 'Start at login', checked: true }).waitFor({ timeout: 5_000 });
+    assert.ok(await control.isEnabled());
+    assert.equal(await setting.innerText(), 'Start at login');
+
+    // A rejected change keeps the current choice and gives one diagnosis and a safe refresh.
+    const reject = await submitLoginChange(env, () => control.press('Space'));
+    await reject({ status: 409, json: { detail: 'Please stop the active session first.' } });
+    await setting.getByRole('alert').getByText('Please stop the active session first.').waitFor();
+    assert.ok(await control.isDisabled());
+    assert.equal(await control.getAttribute('aria-checked'), 'true');
+    await refresh.click();
+    await setting.getByRole('alert').waitFor({ state: 'hidden' });
+    assert.ok(await control.isEnabled());
+    assert.deepEqual(loginChanges, [{ enabled: true }, { enabled: false }]);
+
+    // The handoff can cut the POST connection after taking effect.
+    const disconnect = await submitLoginChange(env, () => control.click());
+    Object.assign(resident, onDemand);
+    await disconnect();
+    await setting.getByRole('switch', { name: 'Start at login', checked: false }).waitFor();
+    assert.ok(await control.isEnabled());
+    assert.equal(await setting.innerText(), 'Start at login');
+    assert.deepEqual(loginChanges, [{ enabled: true }, { enabled: false }, { enabled: false }]);
+  });
+
+  const unchanged = { ...onDemand };
+  await run(browser, 'unconfirmed login change reports one warning after bounded readback', {
+    desktop: { resident: unchanged },
+  }, async (env) => {
+    const { page, loginChanges } = env;
+    const setting = page.getByRole('region', { name: 'Start at login', exact: true });
+    const control = setting.getByRole('switch', { name: 'Start at login', exact: true });
+    const refresh = setting.getByRole('button', { name: 'Refresh status' });
+    await control.waitFor({ timeout: 5_000 });
+    await page.clock.install();
+    const acknowledge = await submitLoginChange(env, () => control.click());
+    let read = page.waitForResponse(ORIGIN + DESKTOP_PATH);
+    await acknowledge({ json: { data: { accepted: true, message: '已请求切换。' } } });
+    await (await read).finished();
+    for (const delay of [500, 1_000, 2_000, 4_000]) {
+      read = page.waitForResponse(ORIGIN + DESKTOP_PATH, { timeout: 5_000 });
+      await page.clock.runFor(delay + 200);
+      await (await read).finished();
+    }
+    const alert = setting.getByRole('alert');
+    await alert.getByText('Could not confirm the login setting changed.', { exact: true }).waitFor();
+    assert.equal(await control.getAttribute('aria-checked'), 'false');
+    assert.ok(await control.isDisabled());
+
+    // A later explicit refresh reads the current setting without sending another change.
+    Object.assign(unchanged, {
+      enabled: true, registered: true, running: true, reason: 'running', message: '登录保活正在运行。',
+    });
+    await refresh.click();
+    await alert.waitFor({ state: 'hidden' });
+    assert.equal(await control.getAttribute('aria-checked'), 'true');
+    assert.ok(await control.isEnabled());
+    assert.deepEqual(loginChanges, [{ enabled: true }]);
   });
 } finally {
   await browser?.close();
