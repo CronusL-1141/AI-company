@@ -1,6 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
 import { apiFetch } from './client';
-import { FALLBACK_REFRESH_MS } from './refreshRules';
 import type { Team, APIListResponse } from '../types';
 
 export type TeamName = Pick<Team, 'id' | 'name' | 'project_id' | 'status'>;
@@ -15,7 +14,6 @@ export function useActiveTeams(projectId: string) {
     // A service that does not know these filters answers with every team.
     select: (page) => page.data.filter((team) => team.project_id === projectId && team.status === 'active'),
     enabled: !!projectId,
-    refetchInterval: FALLBACK_REFRESH_MS,
   });
 }
 
@@ -30,6 +28,5 @@ export function useTeamNames(projectId: string, enabled = true) {
       `/api/teams/dashboard/names${projectId ? `?project_id=${encodeURIComponent(projectId)}` : ''}`,
     ),
     enabled,
-    refetchInterval: FALLBACK_REFRESH_MS,
   });
 }

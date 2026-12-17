@@ -176,6 +176,12 @@ test('the task page asks for team names only once the new-task dialog is open', 
   const opened = harness({ answers: { projects }, state: ['', 'all', null, true] });
   opened.render('pages/TasksPage.tsx', 'TasksPage');
   assert.ok((await opened.requests()).includes(names));
+  // A service from before the pages has no such endpoint; one that has not answered may not either.
+  for (const health of [{ data: { contract: { current: 7 } } }, {}]) {
+    const old = harness({ answers: { projects }, state: ['', 'all', null, true], health });
+    old.render('pages/TasksPage.tsx', 'TasksPage');
+    assert.ok(!(await old.requests()).includes(names));
+  }
 });
 
 test('an address without a page says so and leads back to the overview', () => {

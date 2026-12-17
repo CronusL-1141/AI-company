@@ -304,14 +304,18 @@ test('a hidden page fetches nothing and catches up once when it is shown again',
   assert.equal(requests, 1);
 });
 
-test('a connection that comes back refreshes everything, for the writes nobody told it of', (t) => {
+test('a connection that comes back refreshes everything at once, for the writes nobody told it of', async (t) => {
   const h = harness(t);
   h.open();
   t.mock.timers.tick(1_000);
   assert.deepEqual(h.invalidations, [], 'the first connection: the page has just loaded');
-  h.close();
-  h.open();
+  h.changed('events', 'tasks');
   t.mock.timers.tick(200);
+  await flushMicrotasks();
+  h.close();
+  t.mock.timers.tick(3_000);
+  h.invalidations.length = 0;
+  h.open();
   assert.deepEqual(h.invalidations.sort(), ['activities', 'decisions', 'events', 'failure-events', 'meetings', 'project-task-wall', 'projects', 'task-wall', 'tasks', 'team-dashboard-summary', 'team-live-agents', 'team-names', 'teams', 'workflows']);
 });
 

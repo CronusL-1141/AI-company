@@ -11,8 +11,7 @@ from aiteam.storage import table_writes
 
 
 def _write(*tables: str) -> None:
-    for listener in list(table_writes._listeners):
-        listener(frozenset(tables))
+    table_writes._tell(frozenset(tables))  # noqa: SLF001 - as a commit does, on any thread
 
 
 async def test_a_burst_from_any_thread_is_one_message(monkeypatch):
@@ -27,9 +26,23 @@ async def test_a_burst_from_any_thread_is_one_message(monkeypatch):
         assert (message.type, message.channel, message.tables) == ("changed", "tables", ["agents", "events", "tasks"])
         _write("teams")
         assert (await asyncio.wait_for(sent.get(), 5)).tables == ["teams"], "the next write starts a new message"
-    _write("teams")
-    await asyncio.sleep(0)
-    assert sent.empty() and table_writes._listeners == []
+
+
+async def test_nothing_is_sent_once_the_feed_has_stopped(monkeypatch):
+    """What was told just before the stop is on its way through the loop, or being gathered."""
+    sent: list = []
+
+    async def broadcast(message) -> None:
+        sent.append(message.tables)
+
+    monkeypatch.setattr(table_changes.ws_manager, "broadcast_event", broadcast)
+    async with table_change_feed(gather_seconds=0.01):
+        _write("teams")
+        await asyncio.sleep(0)
+        _write("tasks")
+    _write("agents")
+    await asyncio.sleep(0.05)
+    assert sent == []
 
 
 async def test_a_message_that_cannot_be_sent_is_logged_and_the_next_one_goes_out(monkeypatch, caplog):

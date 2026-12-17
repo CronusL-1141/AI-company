@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react';
 import { Outlet } from 'react-router-dom';
 import { RefreshCw } from 'lucide-react';
-import { isOutdated, useApiVersion } from '@/api/health';
+import { useServiceIsOld } from '@/api/health';
 import { Loading } from '@/components/shared/Loading';
 import { useT } from '@/i18n';
 
@@ -12,9 +12,9 @@ import { useT } from '@/i18n';
  */
 export function NeedsCurrentService({ children }: { children?: ReactNode }) {
   const t = useT();
-  const { data: service, isPending, failureCount } = useApiVersion();
-  if (isPending && failureCount === 0) return <Loading />;
-  if (service && isOutdated(service)) {
+  const isOld = useServiceIsOld();
+  if (isOld === undefined) return <Loading />;
+  if (isOld) {
     return (
       <div role="alert" className="flex flex-col items-center gap-2 py-8 text-center">
         <RefreshCw className="h-8 w-8 text-muted-foreground/40" />

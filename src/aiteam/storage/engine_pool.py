@@ -89,7 +89,7 @@ class EnginePool:
             readonly = make_url(db_url).query.get("mode") == "ro"
             event.listens_for(engine.sync_engine, "connect")(partial(_prepare_sqlite_connection, readonly=readonly))
             sqlite_connection.adopt(engine.dialect)
-        table_writes.observe(engine.sync_engine)
+            table_writes.observe(engine.sync_engine)
 
         self._engines[db_url] = engine
         return engine
@@ -105,7 +105,8 @@ class EnginePool:
         """
         if db_url not in self._factories:
             engine = self.get_engine(db_url)
-            self._factories[db_url] = async_sessionmaker(engine, expire_on_commit=False)
+            self._factories[db_url] = async_sessionmaker(
+                engine, expire_on_commit=False, sync_session_class=table_writes.TrackedSession)
         return self._factories[db_url]
 
     async def dispose_all(self) -> None:

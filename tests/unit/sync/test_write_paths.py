@@ -21,6 +21,7 @@ from fastapi import FastAPI
 
 from aiteam.clock import utc_now
 from aiteam.ids import time_ordered_id
+from aiteam.storage import table_writes
 from aiteam.storage.connection import close_db
 from aiteam.storage.repository import StorageRepository
 from aiteam.sync import context as sync_context
@@ -204,6 +205,27 @@ async def test_a_forward_carries_its_session_tail_only_when_it_fits_one_envelope
         assert await edge._forwardable(too_many) is None
     finally:
         await edge.stop()
+
+
+async def test_open_pages_are_told_of_the_rows_a_settled_write_applies(repo) -> None:
+    repository, _ = repo
+    edge = EdgeSync(app=None, db_url=repository.db_url, node_id="air-3f9c", center_url="http://center", db_path="")
+    op = _op("/api/reports")
+    with sync_context.operation(op.op_id, origin="air-3f9c", staged=False) as done:
+        await repository.create_event("task.created", "test", {"n": 1})  # handed back, not written here
+    assert await repository.list_events() == []
+    told: list[frozenset[str]] = []
+    stop = table_writes.subscribe(told.append)
+    try:
+        await edge._ledger(ledger.record, op, write=True)
+        await edge._ledger(ledger.settle, op.op_id, SyncOpResult(
+            op_id=op.op_id, outcome=OpOutcome.APPLIED, status_code=201, effects=done.effects), write=True)
+        await asyncio.sleep(0)
+    finally:
+        stop()
+        await edge.stop()
+    assert ["events" in tables for tables in told] == [False, True]
+    assert len(await repository.list_events()) == 1
 
 
 async def test_an_online_only_write_the_center_declined_is_reported_as_not_done(repo) -> None:

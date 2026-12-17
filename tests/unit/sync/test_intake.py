@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pytest
 
+from aiteam.storage import table_writes
 from aiteam.storage.connection import close_db
 from aiteam.storage.repository import StorageRepository
 from aiteam.sync import context as sync_context
@@ -77,6 +78,21 @@ async def test_rows_of_the_batch_origin_are_taken_and_the_cursor_moves(center) -
     assert await intake.cursor(EDGE) == 2
     gone = await intake.apply(_batch(EDGE, ("events", "e1", None), after=2))
     assert gone.applied == 1 and _sql(path, "SELECT id FROM events") == [("e2",)]
+
+
+async def test_open_pages_are_told_of_the_rows_taken_in(center) -> None:
+    intake, path = center
+    told: list[tuple[frozenset[str], int]] = []
+    stop = table_writes.subscribe(
+        lambda tables: told.append((tables, _sql(path, "SELECT count(*) FROM events")[0][0])))
+    batch = _batch(EDGE, ("events", "e1", _event("e1", EDGE)), ("teams", "t1", _team("t1", "one", EDGE)))
+    try:
+        await intake.apply(batch, pace=False)
+        await asyncio.sleep(0)
+    finally:
+        stop()
+    [(tables, events)] = told
+    assert {"events", "teams"} <= tables and events == 1
 
 
 async def test_the_first_edge_owns_the_baseline_and_no_other_node_writes_it(center) -> None:

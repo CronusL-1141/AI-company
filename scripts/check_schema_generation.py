@@ -63,7 +63,8 @@ COVERED = (MODELS, CONNECTION, SYNC_TABLES, SYNC_CHANGELOG, DEPS, REPOSITORY)
 # Engine and session plumbing of connection.py: everything else there shapes databases.
 _CONNECTION_PLUMBING = frozenset({
     "logger", "default_db_path", "_default_db_url", "_default_url", "default_db_url", "sqlite_file",
-    "__getattr__", "get_engine", "get_session", "_unit_of_work", "unit_of_work", "begin_write", "close_db",
+    "__getattr__", "get_engine", "get_session", "_commit", "savepoint", "_unit_of_work", "unit_of_work",
+    "begin_write", "close_db",
 })
 # What init_dependencies runs that rewrites rows once the schema is current.
 _STARTUP_STEPS = ("_run_migrations", "_run_startup_backfills", "_auto_create_projects")

@@ -1,6 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
 import { apiFetch } from './client';
-import { FALLBACK_REFRESH_MS } from './refreshRules';
 import type { Event, APIListResponse } from '../types';
 
 export interface EventFilters {
@@ -29,7 +28,6 @@ export function useEvents(filters?: EventFilters) {
   return useQuery({
     queryKey: ['events', filters],
     queryFn: () => apiFetch<APIListResponse<Event>>(eventsUrl(filters)),
-    refetchInterval: FALLBACK_REFRESH_MS,
   });
 }
 
@@ -42,6 +40,5 @@ export function useFailureEvents(projectId?: string) {
     queryKey: ['failure-events', projectId],
     queryFn: () => apiFetch<APIListResponse<Event>>(`/api/events?${params}`),
     select: (page) => page.data,
-    refetchInterval: FALLBACK_REFRESH_MS,
   });
 }

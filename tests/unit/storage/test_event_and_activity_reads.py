@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import random
 import sqlite3
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
 
 import pytest
 
+from aiteam.storage import repository
 from aiteam.storage.connection import close_db, get_session
 from aiteam.storage.models import TeamModel
 from aiteam.storage.repository import StorageRepository
@@ -168,6 +170,34 @@ async def test_utilization_counts_a_short_span_as_an_hour_and_ranks_by_count(rep
     assert [(r["agent_name"], r["activity_count"], r["tools_used"], r["span_hours"], r["activities_per_hour"])
             for r in rows] == [("steady", 5, 2, 4.0, 1.25), ("burst", 3, 1, 1.0, 3.0)]
     assert rows[0]["first_active"] == START.isoformat()
+
+
+async def test_the_densest_agents_are_the_first_by_rounded_rate_then_count(repo, monkeypatch):
+    """SQL narrows the agents down; which are listed, and in what order, is decided on the
+    figures the rows show. Rates here differ by less than they are rounded to, or not at all."""
+    rng = random.Random(20261217)
+    team = await repo.create_team("team", "coordinate")
+    for number in range(60):
+        agent = await repo.create_agent(team.id, f"agent-{number}", "builder")
+        # 1.00 an hour in many ways: one call, several within the hour, or spread over as many hours.
+        count = rng.choice([1, 1, 2, 3, 4])
+        span = timedelta(hours=rng.choice([0, count, count, 2]), seconds=rng.choice([0, 0, 1, 17, -17, 40]),
+                         microseconds=rng.randrange(3))
+        for call in range(count):
+            at = START + timedelta(days=number) + max(span, timedelta()) * call / max(count - 1, 1)
+            await repo.create_activity(agent.id, "s", "Bash", timestamp=at)
+    everyone = await repo.get_agent_utilization()
+    ranked = sorted(everyone, key=lambda agent: agent["activities_per_hour"], reverse=True)
+    assert len({agent["activities_per_hour"] for agent in ranked[:40]}) < 20, "many are equal"
+
+    rows, utilization = [], repository._utilization  # noqa: SLF001
+    monkeypatch.setattr(repository, "_utilization", lambda row: rows.append(row) or utilization(row))
+    for limit in (1, 5, 20, 59, 60, 100):
+        assert await repo.get_densest_agents(limit) == ranked[:limit], limit
+    rows.clear()
+    assert await repo.get_densest_agents(5, team_id=team.id) == ranked[:5]
+    assert len(rows) < 30, "not every agent is read for five"
+    assert await repo.get_densest_agents(5, team_id="other") == []
 
 
 async def test_a_teams_activities_are_its_newest_whole_rows(repo):

@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { apiFetch } from './client';
+import { FALLBACK_REFRESH_MS } from './refreshRules';
 import type { APIListResponse, APIResponse } from '@/types';
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -130,8 +131,8 @@ function unwrapRun(res: APIResponse<WorkflowRun> | WorkflowRun): WorkflowRun {
 }
 
 /**
- * 运行列表。含 running 的列表挂 refetchInterval≈15s（对齐 decisions.ts:26），
- * 兜底某次 completed 事件丢失时靠轮询 + 文件对账补齐；全 terminal 态则停轮询省流量。
+ * 运行列表。含 running 的列表每 15 秒轮询一次：某次 completed 事件丢失时，靠它触发文件对账补齐；
+ * 全部结束后退回兜底周期。
  */
 export function useWorkflows(filters?: WorkflowFilters) {
   // A run's result and whole summary are most of its row; its own page reads them.
@@ -148,9 +149,8 @@ export function useWorkflows(filters?: WorkflowFilters) {
       const res = await apiFetch<APIListResponse<WorkflowRun> | WorkflowRun[]>(url);
       return toList(res);
     },
-    // 无 running 时保留 60s 慢轮询兜底：新 run 出现依赖 WS 失效，断连时曾"永不更新"
     refetchInterval: (query) =>
-      (query.state.data ?? []).some((r) => r.status === 'running') ? 15000 : 60000,
+      (query.state.data ?? []).some((r) => r.status === 'running') ? 15000 : FALLBACK_REFRESH_MS,
   });
 }
 
@@ -165,14 +165,14 @@ export function useWorkflow(wfId: string) {
       );
       return unwrapRun(res);
     },
-    refetchInterval: (query) => (query.state.data?.status === 'running' ? 15000 : false),
+    refetchInterval: (query) => (query.state.data?.status === 'running' ? 15000 : FALLBACK_REFRESH_MS),
   });
 }
 
 /**
  * 逐-agent 遥测（供详情表格 / 相位泳道）。
- * live=true（run 处于 running/interrupted）时挂 15s 轮询，对齐 useWorkflows/useWorkflow
- * 的既有节奏；终态停轮询省流量。不做本地秒级 ticker（design §10.8）。
+ * live=true（run 处于 running/interrupted）时每 15 秒轮询一次，与 useWorkflows/useWorkflow 相同；
+ * 终态退回兜底周期。不做本地秒级 ticker（design §10.8）。
  */
 export function useWorkflowAgents(wfId: string, live = false) {
   return useQuery({
@@ -184,7 +184,7 @@ export function useWorkflowAgents(wfId: string, live = false) {
       );
       return toList(res);
     },
-    refetchInterval: live ? 15000 : false,
+    refetchInterval: live ? 15000 : FALLBACK_REFRESH_MS,
   });
 }
 

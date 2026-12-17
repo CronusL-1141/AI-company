@@ -41,7 +41,7 @@ from sqlalchemy.engine import Connection
 
 from aiteam.clock import utc_now
 from aiteam.services.usage_coverage import LEADER_ROLE
-from aiteam.storage.connection import get_engine
+from aiteam.storage.connection import get_engine, get_session
 from aiteam.storage.partition import claude_agent_source, driver_sql, edge_origins, is_imported
 from aiteam.storage.usage_displacement import (
     claude_aliases,
@@ -307,8 +307,8 @@ class Intake:
         loop = asyncio.get_running_loop()
         async with self._held(batch.origin_node):
             started = loop.time()
-            async with get_engine(self._db_url).begin() as conn:
-                ack = await conn.run_sync(_take_in_suppressed, batch)
+            async with get_session(self._db_url) as session:  # tells open pages of the rows
+                ack = await (await session.connection()).run_sync(_take_in_suppressed, batch)
             took = loop.time() - started
         if ack.outcome is SyncIntakeOutcome.APPLIED and not sync_context.baseline_owner():
             sync_context.set_baseline_owner(await self.baseline_owner())

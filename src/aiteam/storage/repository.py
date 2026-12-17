@@ -67,7 +67,7 @@ from aiteam.services.usage_coverage import (
 from aiteam.storage import channel_inbox
 from aiteam.storage.cascade import delete_project_session_rows, project_team_ids
 from aiteam.storage.channel_inbox import channel_cursor_covers_mention
-from aiteam.storage.connection import begin_write, get_engine, get_session
+from aiteam.storage.connection import begin_write, get_engine, get_session, savepoint
 from aiteam.storage.connection import init_db as _init_db
 from aiteam.storage.models import (
     AgentActivityModel,
@@ -901,6 +901,21 @@ def _release_lease_sync(db_file: str, sql: str, params: dict[str, Any], lock_wai
         return cursor.rowcount > 0
     finally:
         con.close()
+
+
+def _utilization(row: Any) -> dict:
+    """An agent's row of StorageRepository._activity_spans with its activity density."""
+    span_hours = max((row.last_active - row.first_active).total_seconds() / 3600, 1.0)
+    return {
+        "agent_id": row.agent_id,
+        "agent_name": row.agent_name or "unknown",
+        "activity_count": row.activity_count,
+        "tools_used": row.tools_used,
+        "span_hours": round(span_hours, 2),
+        "activities_per_hour": round(row.activity_count / span_hours, 2),
+        "first_active": row.first_active.isoformat(),
+        "last_active": row.last_active.isoformat(),
+    }
 
 
 class StorageRepository:
@@ -4118,7 +4133,7 @@ class StorageRepository:
             updated = row.to_pydantic()
             if buckets is not None:
                 try:
-                    async with session.begin_nested():
+                    async with savepoint(session):
                         await write_source_buckets(
                             session, source_id=agent_id, harness=HarnessId.CLAUDE_CODE,
                             project_id=updated.project_id, buckets=buckets, pricing=pricing,
@@ -5009,36 +5024,59 @@ class StorageRepository:
         self,
         team_id: str | None = None,
         project_id: str | None = None,
+        *,
+        limit: int | None = None,
     ) -> list[dict]:
         """Activity density of each agent, most active first: its activities over the hours
         between its first and last. A span under an hour counts as one."""
+        spans = self._activity_spans(team_id, project_id)
+        stmt = select(spans).order_by(spans.c.activity_count.desc(), spans.c.agent_id.asc()).limit(limit)
+        async with get_session(self._db_url) as session:
+            return [_utilization(row) for row in await session.execute(stmt)]
+
+    async def get_densest_agents(
+        self, limit: int, *, team_id: str | None = None, project_id: str | None = None,
+    ) -> list[dict]:
+        """The first ``limit`` rows of get_agent_utilization by activities per hour; equal
+        ones stay in its order.
+
+        SQLite reads times and rounds a little more coarsely than the rows are computed, so
+        it only narrows them down: to the agents whose rate can round to one of the first,
+        and of agents with the same count and span to as many as can be listed.
+        """
+        spans = self._activity_spans(team_id, project_id)
+        hours = (func.julianday(spans.c.last_active) - func.julianday(spans.c.first_active)) * 24
+        span_hours = case((hours > 1.0, hours), else_=1.0)
+        rate = spans.c.activity_count / span_hours
+        ranked = select(
+            spans, rate.label("rate"),
+            func.nth_value(rate, limit).over(order_by=rate.desc(), rows=(None, None)).label("last_listed_rate"),
+            func.row_number().over(
+                partition_by=(spans.c.activity_count, span_hours), order_by=spans.c.agent_id,
+            ).label("place_among_equals"),
+        ).subquery()
+        stmt = select(ranked).where(
+            ranked.c.place_among_equals <= limit,
+            ranked.c.rate > func.coalesce(ranked.c.last_listed_rate, 0) - 0.02,
+        )
+        async with get_session(self._db_url) as session:
+            agents = [_utilization(row) for row in await session.execute(stmt)]
+        agents.sort(key=lambda agent: (-agent["activities_per_hour"], -agent["activity_count"], agent["agent_id"]))
+        return agents[:limit]
+
+    def _activity_spans(self, team_id: str | None, project_id: str | None) -> Any:
+        """Count, tools and first and last activity of each agent, with its name."""
         totals = self._activity_totals(
             func.min(AgentActivityModel.timestamp).label("first_active"),
             func.max(AgentActivityModel.timestamp).label("last_active"),
             func.count(AgentActivityModel.tool_name.distinct()).label("tools_used"),
             team_id=team_id, project_id=project_id,
         )
-        stmt = (
+        return (
             select(totals, AgentModel.name.label("agent_name"))
             .join(AgentModel, AgentModel.id == totals.c.agent_id)
-            .order_by(totals.c.activity_count.desc(), totals.c.agent_id.asc())
+            .subquery()
         )
-        async with get_session(self._db_url) as session:
-            rows = (await session.execute(stmt)).all()
-        output: list[dict] = []
-        for row in rows:
-            span_hours = max((row.last_active - row.first_active).total_seconds() / 3600, 1.0)
-            output.append({
-                "agent_id": row.agent_id,
-                "agent_name": row.agent_name or "unknown",
-                "activity_count": row.activity_count,
-                "tools_used": row.tools_used,
-                "span_hours": round(span_hours, 2),
-                "activities_per_hour": round(row.activity_count / span_hours, 2),
-                "first_active": row.first_active.isoformat(),
-                "last_active": row.last_active.isoformat(),
-            })
-        return output
 
     # ================================================================
     # Cross-project messages — always in the global default DB
@@ -9038,7 +9076,6 @@ class StorageRepository:
 
         async with get_session(self._db_url) as session:
             result = await session.execute(text(sql), params)
-            await session.commit()
             return bool(result.rowcount and result.rowcount > 0)
 
     def _sqlite_file_path(self) -> str | None:
@@ -9109,7 +9146,6 @@ class StorageRepository:
                 ),
                 {"holder": holder, "expires": expires_str, "now": now_str},
             )
-            await session.commit()
             acquired = bool(result.rowcount and result.rowcount > 0)
 
         if acquired and prior is not None:

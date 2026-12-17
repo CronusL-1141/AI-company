@@ -8,12 +8,13 @@ import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { test } from 'node:test';
 import ts from 'typescript';
+import { QueryClient } from '@tanstack/react-query';
 import { harness } from './realtime-harness.mjs';
 
 const require = createRequire(import.meta.url);
 const record = JSON.parse(readFileSync(new URL('./fixtures/page-refresh.json', import.meta.url), 'utf8'));
 
-/** Every query the hooks of src/api repeat on demand, as [family, address, its own poll]. */
+/** Every query the hooks of src/api repeat on demand: family, address, and how often it polls. */
 async function queries() {
   const asked = [];
   let address;
@@ -33,6 +34,8 @@ async function queries() {
     return module.exports;
   };
   const { EVERY_NODE } = load('lib/nodes');
+  const client = new QueryClient();
+  load('api/refreshRules').pollPushedQueries(client);
   load('api/teams').useActiveTeams('PROJECT');
   load('api/teams').useTeamNames('');
   load('api/agents').useAgents('TEAM');
@@ -44,6 +47,7 @@ async function queries() {
   load('api/activities').useAgentActivities('AGENT');
   load('api/tasks').useTask('TASK');
   load('api/tasks').useTaskSubtasks('TASK', true);
+  load('api/taskMemo').useTaskMemo('TASK');
   load('api/tasks').useWaitingUserTasks('');
   load('api/tasks').useProjectTaskWall('PROJECT');
   load('api/events').useEvents({ limit: 50 });
@@ -59,7 +63,9 @@ async function queries() {
   const result = [];
   for (const query of asked) {
     await query.queryFn({ signal: new AbortController().signal });
-    result.push({ family: query.queryKey[0], request: address, poll: query.refetchInterval });
+    const { refetchInterval } = client.defaultQueryOptions(query);
+    const poll = typeof refetchInterval === 'function' ? refetchInterval({ state: {} }) : refetchInterval;
+    result.push({ family: query.queryKey[0], request: address, poll });
   }
   return result;
 }
@@ -79,9 +85,10 @@ test('the recorded requests are the ones the pages make', async () => {
   assert.deepEqual(pages, record.reads.map(({ family, request }) => `${family} ${request}`).sort());
 });
 
-test('a request left to its poll has one of a minute or less', async () => {
-  const polls = new Map((await queries()).map(({ request, poll }) => [request, poll]));
-  for (const request of Object.keys(LEFT_TO_THE_POLL)) assert.ok(polls.get(request) <= 60_000, request);
+test('every request polls within a minute, for what no message brings', async () => {
+  for (const { request, poll } of await queries()) assert.ok(poll > 0 && poll <= 60_000, `${request}: ${poll}`);
+  const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
+  assert.match(app, /^pollPushedQueries\(queryClient\);$/m);
 });
 
 for (const [what, { changed, events, tables }] of Object.entries(record.writes)) {
