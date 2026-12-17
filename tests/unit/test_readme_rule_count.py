@@ -15,6 +15,7 @@ few run the whole script end to end.
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -23,6 +24,7 @@ from pathlib import Path
 import pytest
 from testlib import python_launcher
 
+from aiteam import __version__
 from aiteam.api.routes.system import _ADVISORY_RULES, _AUTOMATED_RULES
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
@@ -61,6 +63,11 @@ def _copy_checked_files(base: Path) -> Path:
     # The script imports the package from ./src and greps the tool modules.
     shutil.rmtree(root / "src")
     (root / "src").symlink_to(REPO_ROOT / "src", target_is_directory=True)
+    # Invariant I6 holds the real READMEs to the version. These tests are about the counts.
+    for path in (root / "README.md", root / "README.zh-CN.md"):
+        text, changed = re.subn(r"(?m)^(> ⚡ \*\*)v\S+", rf"\g<1>v{__version__}", path.read_text(encoding="utf-8"))
+        assert changed == 1, path
+        path.write_text(text, encoding="utf-8")
     return root
 
 

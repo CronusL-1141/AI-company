@@ -330,6 +330,12 @@ def _no_price_table_download(monkeypatch):
 
 
 @pytest.fixture()
+def public_release(monkeypatch) -> None:
+    """Run as an older public release, which is told about newer ones. The checkout may be a beta, which is not."""
+    monkeypatch.setattr("aiteam.__version__", "1.14.0")
+
+
+@pytest.fixture()
 def tmp_project_dir(tmp_path: Path) -> Path:
     """创建临时目录作为项目目录."""
     project_dir = tmp_path / "test-project"

@@ -1,4 +1,4 @@
-"""Prepare an offline desktop release, rehearse it, publish it or withdraw the beta offer."""
+"""Prepare an offline desktop release, rehearse it, publish it or withdraw a channel's offer."""
 
 from __future__ import annotations
 
@@ -33,7 +33,8 @@ def _parser() -> argparse.ArgumentParser:
     promote.add_argument("manifest", type=Path)
     promote.add_argument("--tested", nargs="+", choices=SYSTEMS, required=True)
 
-    rollback = actions.add_parser("rollback", help="把测试通道退回指定归档版本")
+    rollback = actions.add_parser("rollback", help="把一条通道的清单退回它的上一版")
+    rollback.add_argument("channel", choices=feeds.PUBLIC)
     rollback.add_argument("version")
     return parser
 
@@ -47,7 +48,7 @@ def _online(args: argparse.Namespace) -> None:
     with S3(endpoint, _BUCKET, access, secret) as store:
         publisher = Publisher(store, site)
         if args.command == "rollback":
-            publisher.rollback(args.version)
+            publisher.rollback(args.channel, args.version)
         elif args.command == "rehearse":
             publisher.rehearse(args.candidate, args.manifest.read_bytes())
         else:

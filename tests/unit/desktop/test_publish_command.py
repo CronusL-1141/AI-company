@@ -59,6 +59,13 @@ def test_prepare_needs_no_configuration_or_network(tmp_path, monkeypatch):
     assert publish.main(["rehearse", str(folder), "--manifest", str(raw)]) != 0
 
 
+def test_rollback_must_name_the_channel(capsys):
+    for arguments in ([VERSION], ["rehearsal", VERSION]):
+        with pytest.raises(SystemExit):
+            publish.main(["rollback", *arguments])
+        assert "stable" in capsys.readouterr().err
+
+
 def assert_redacted(capsys):
     captured = capsys.readouterr()
     for value in (*ENV.values(), FakeReleaseSite.invite):
@@ -82,7 +89,7 @@ def test_credentials_must_be_complete_private_and_literal(monkeypatch, capsys, r
         path.symlink_to(path.rename(path.with_suffix(".real")))
     if reason == "mixed":
         monkeypatch.setenv("R2_ACCOUNT_ID", ACCOUNT)
-    assert publish.main(["rollback", VERSION]) == 1
+    assert publish.main(["rollback", "beta", VERSION]) == 1
     assert_redacted(capsys)
 
 
@@ -117,12 +124,12 @@ def test_operator_can_prepare_rehearse_promote_and_withdraw(tmp_path, monkeypatc
             assert publish.main(["promote", str(path), *SYSTEMS]) == 0
             assert site.objects["update/beta.json"] == path.read_bytes()
             first = first or path.read_bytes()
-        assert publish.main(["rollback", VERSION]) == 0
+        assert publish.main(["rollback", "beta", VERSION]) == 0
         assert site.objects["update/beta.json"] == first
         monkeypatch.setenv("AITEAM_DESKTOP_INVITE", site.invite + "x")
-        assert publish.main(["rollback", VERSION]) == 1
+        assert publish.main(["rollback", "beta", VERSION]) == 1
         for key, value in ENV.items():
             monkeypatch.setenv(key, value)
         monkeypatch.setenv("R2_SECRET_ACCESS_KEY", site.secret_access_key + "x")
-        assert publish.main(["rollback", VERSION]) == 1
+        assert publish.main(["rollback", "beta", VERSION]) == 1
         assert_redacted(capsys)

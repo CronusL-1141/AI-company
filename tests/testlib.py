@@ -251,7 +251,8 @@ XDG_BASE_DIRS = ("XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STAT
 #: AITEAM_* names the suite reads from its caller on purpose, kept: opt-ins named AITEAM_TEST_*,
 #: CI's demand that the sdist backend be installed, where external-exec tests leave evidence.
 TEST_INPUT_PREFIX = "AITEAM_TEST_"
-TEST_INPUTS = frozenset({"AITEAM_REQUIRE_HATCHLING", "AITEAM_EXTERNAL_EVIDENCE_DIR"})
+REQUIRE_HATCHLING = "AITEAM_REQUIRE_HATCHLING"
+TEST_INPUTS = frozenset({REQUIRE_HATCHLING, "AITEAM_EXTERNAL_EVIDENCE_DIR"})
 
 #: What a scheduler hands the test runner itself: its options and plugins, testlock's run and
 #: slots, the remote runner's settings. CI is not among them: tests read it on purpose.
@@ -272,6 +273,16 @@ def runner_variables(names) -> list[str]:
     read them at start-up, so tests/conftest.py leaves them through loading and hides them only while
     each test runs, from the test and every process it starts."""
     return sorted(name for name in names if name in RUNNER_ENV or name.startswith(RUNNER_ENV_PREFIXES))
+
+
+def hatchling(module: str) -> types.ModuleType:
+    """A module of the real build backend: skipped where it is not installed, an error where CI requires it."""
+    name = "hatchling." + module
+    if os.environ.get(REQUIRE_HATCHLING, "").strip() not in ("", "0"):
+        return importlib.import_module(name)  # a missing backend fails, never skips
+    import pytest
+
+    return pytest.importorskip(name, reason=f"hatchling is a dev extra; CI sets {REQUIRE_HATCHLING}=1")
 
 
 # ============================================================

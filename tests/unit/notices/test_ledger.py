@@ -201,6 +201,7 @@ def _lines(response):
     return [line for line in response.user_text.split("\n") if line]
 
 
+@pytest.mark.usefixtures("public_release")
 async def test_release_line_reaches_only_the_host_it_was_found_for(repo, tmp_path, monkeypatch, isolated_home):
     """A Codex session must not get the Claude Code plugin command (and vice versa)."""
     import httpx

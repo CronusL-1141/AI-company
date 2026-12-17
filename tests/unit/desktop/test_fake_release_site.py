@@ -18,7 +18,7 @@ def _http(site, method, target, *, body=b"", headers=None):
     port = urlsplit(site.origin).port
     connection = HTTPConnection("127.0.0.1", port, timeout=5)
     try:
-        connection.request(method, target, body=body, headers=headers or {})
+        connection.request(method, target, body=body, headers={"User-Agent": "fixture-test", **(headers or {})})
         response = connection.getresponse()
         return response.status, response.headers, response.read()
     finally:

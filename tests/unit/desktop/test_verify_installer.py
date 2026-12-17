@@ -7,9 +7,12 @@ import shutil
 import struct
 import subprocess
 import tarfile
+import tomllib
 from pathlib import Path
+from zipfile import ZipFile
 
 import pytest
+from testlib import hatchling
 
 from aiteam.desktop import resources
 from desktop.bundle.assembly import WINDOWS_MODULE_PATH
@@ -79,7 +82,28 @@ def _pe(machine=0x8664):
     return bytes(header)
 
 
-def _tree(tmp_path, target=TARGET, *, version=VERSION, wheel_version=VERSION):
+def _handwritten_metadata(version):
+    return {f"ai_team_os-{version}.dist-info/METADATA": f"Name: ai-team-os\nVersion: {version}\n\n".encode()}
+
+
+def _built_metadata(tmp_path, version):
+    """The metadata the real build backend writes for this project, as pip would install it."""
+    source = tmp_path / "project"
+    pyproject = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
+    settings = tomllib.loads(pyproject)
+    declaration = 'version = "{}"'.format
+    assert pyproject.count(declaration(settings["project"]["version"])) == 1
+    _write(source, "pyproject.toml", pyproject.replace(
+        declaration(settings["project"]["version"]), declaration(version)).encode())
+    shipped = settings["tool"]["hatch"]["build"]["targets"]["wheel"]["force-include"]
+    for name in ("README.md", "src/aiteam/__init__.py", *shipped):
+        _write(source, name, b"")
+    wheel = next(hatchling("builders.wheel").WheelBuilder(str(source)).build(directory=str(tmp_path / "wheels")))
+    with ZipFile(wheel) as archive:
+        return {name: archive.read(name) for name in archive.namelist() if ".dist-info/" in name}
+
+
+def _tree(tmp_path, target=TARGET, *, version=VERSION, wheel=None):
     root, approved = tmp_path / "packaged-tree", tmp_path / "approved"
     if target == MAC_TARGET:
         bundle = root / "AI Team OS.app"
@@ -138,8 +162,8 @@ def _tree(tmp_path, target=TARGET, *, version=VERSION, wheel_version=VERSION):
     for name in ("aiteam/__main__.py", "aiteam/desktop/host.py", "aiteam/mcp/entry.py"):
         _write(site, name, b"# module\n")
         _write(build / "materials/src", name, b"# module\n")
-    wheel_metadata = f"Name: ai-team-os\nVersion: {wheel_version}\n\n".encode()
-    _write(site, f"ai_team_os-{wheel_version}.dist-info/METADATA", wheel_metadata)
+    for name, data in (wheel or _handwritten_metadata(version)).items():
+        _write(site, name, data)
     _write(build, "resources.json", json.dumps(resources.inventory(build)).encode())
     return root, approved, build
 
@@ -301,7 +325,7 @@ def test_linux_audits_beta_version_in_package_metadata(
     tmp_path, monkeypatch, capsys, kind, architecture, package_version, status,
 ):
     version = "1.2.3-beta.2"
-    tree, approved, _ = _tree(tmp_path, version=version, wheel_version="1.2.3b2")
+    tree, approved, _ = _tree(tmp_path, version=version)
     _readers(monkeypatch, tree, version=package_version, architecture=architecture)
 
     assert main(_arguments(tmp_path, approved, kind, version=version)) == status
@@ -336,20 +360,35 @@ def test_dmg_checks_the_mounted_bundle_and_detaches(tmp_path, monkeypatch, capsy
     ]
 
 
-@pytest.mark.parametrize(("wheel_version", "status"), [("1.2.3b2", 0), ("1.2.3b1", 1), ("1.2.3", 1)])
-def test_beta_installer_matches_normalized_wheel_version(tmp_path, monkeypatch, capsys, wheel_version, status):
+# Build backends in the supported range disagree on the notation: 1.32.0 writes 1.2.3b2, 1.33.0 keeps the project's.
+@pytest.mark.parametrize(("wheel_version", "status"), [
+    ("1.2.3b2", 0), ("1.2.3-beta.2", 0), ("1.2.3b1", 1), ("1.2.3-beta.1", 1), ("1.2.3", 1), ("not a version", 1),
+])
+def test_beta_installer_matches_either_notation_of_the_wheel_version(
+    tmp_path, monkeypatch, capsys, wheel_version, status,
+):
     version = "1.2.3-beta.2"
-    tree, approved, _ = _tree(tmp_path, MAC_TARGET, version=version, wheel_version=wheel_version)
+    tree, approved, _ = _tree(tmp_path, MAC_TARGET, version=version, wheel=_handwritten_metadata(wheel_version))
     _readers(monkeypatch, tree)
 
     assert main(_arguments(tmp_path, approved, "dmg", MAC_TARGET, version=version)) == status
 
     result = capsys.readouterr()
     if status:
-        assert "wheel must report version 1.2.3b2" in result.err
+        assert f"wheel must report version {version}, got {wheel_version}" in result.err
         assert not (tmp_path / "unpacked").exists()
     else:
         assert json.loads(result.out)["version"] == version
+
+
+@pytest.mark.parametrize("version", ["1.2.3", "1.2.3-beta.2"])
+def test_installer_accepts_the_wheel_its_own_build_backend_writes(tmp_path, monkeypatch, capsys, version):
+    tree, approved, _ = _tree(tmp_path, MAC_TARGET, version=version, wheel=_built_metadata(tmp_path, version))
+    _readers(monkeypatch, tree)
+
+    assert main(_arguments(tmp_path, approved, "dmg", MAC_TARGET, version=version)) == 0
+
+    assert json.loads(capsys.readouterr().out)["version"] == version
 
 
 @pytest.mark.parametrize("declared", [None, "11.x", "10.13", 11], ids=["missing", "invalid", "too-low", "number"])
@@ -460,7 +499,7 @@ def test_nsis_checks_the_offline_webview_and_64_bit_application(tmp_path, monkey
 
 def test_nsis_retains_product_version_with_beta_suffix(tmp_path, monkeypatch, capsys):
     version = "1.2.3-beta.2"
-    tree, approved, _ = _tree(tmp_path, WIN_TARGET, version=version, wheel_version="1.2.3b2")
+    tree, approved, _ = _tree(tmp_path, WIN_TARGET, version=version)
     _readers(monkeypatch, tree, version=version, windows_archive=_windows_archive(tmp_path, tree))
 
     assert main(_arguments(tmp_path, approved, "nsis", WIN_TARGET, version=version)) == 0

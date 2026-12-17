@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import importlib.util
 import io
-import os
 import subprocess
 import sys
 import tarfile
@@ -17,21 +16,9 @@ import tomllib
 from pathlib import Path
 
 import pytest
+from testlib import REQUIRE_HATCHLING, hatchling
 
 ROOT = Path(__file__).resolve().parents[2]
-REQUIRE_HATCHLING = "AITEAM_REQUIRE_HATCHLING"
-
-
-def sdist_builder():
-    """Hatchling's SdistBuilder: skipped where it is not installed, an error where CI requires it."""
-    if os.environ.get(REQUIRE_HATCHLING, "").strip() not in ("", "0"):
-        from hatchling.builders.sdist import SdistBuilder  # a missing backend fails, never skips
-
-        return SdistBuilder
-    return pytest.importorskip(
-        "hatchling.builders.sdist", reason="hatchling is a dev extra; CI sets AITEAM_REQUIRE_HATCHLING=1",
-    ).SdistBuilder
-
 SCRIPT = ROOT / "scripts" / "check_sdist_contents.py"
 spec = importlib.util.spec_from_file_location("sdist_check", SCRIPT)
 check = importlib.util.module_from_spec(spec)
@@ -99,7 +86,7 @@ def test_backend_excludes_pollution_without_gitignore_and_keeps_source(tmp_path:
     write_source(source, exclude_artifacts=True)
     assert not (source / ".git").exists()
     assert not (source / ".gitignore").exists()
-    path = Path(next(sdist_builder()(str(source)).build(directory=str(tmp_path / "out"))))
+    path = Path(next(hatchling("builders.sdist").SdistBuilder(str(source)).build(directory=str(tmp_path / "out"))))
     names = archive_names(path)
     assert not (set(POLLUTION) & names)
     assert set(LEGAL_EXTRA) <= names
@@ -114,7 +101,7 @@ def test_prior_configuration_leaks_real_environment_directory(tmp_path: Path) ->
     # without any regression in pyproject.toml.
     source = tmp_path / "source"
     write_source(source, exclude_artifacts=False)
-    path = Path(next(sdist_builder()(str(source)).build(directory=str(tmp_path / "out"))))
+    path = Path(next(hatchling("builders.sdist").SdistBuilder(str(source)).build(directory=str(tmp_path / "out"))))
     assert ".venv-test/lib/python3.12/site-packages/local.py" in archive_names(path)
     assert "dashboard/node_modules/react/package.json" in archive_names(path)
     assert any("本地环境或开发产物" in issue for issue in check.check_archive(path))
@@ -169,7 +156,7 @@ def test_missing_hatchling_skips_locally_but_fails_where_required(monkeypatch, r
     monkeypatch.setenv(REQUIRE_HATCHLING, required)
     expected = ImportError if required else pytest.skip.Exception
     with pytest.raises(expected):
-        sdist_builder()
+        hatchling("builders.sdist")
 
 
 def test_build_backend_range_matches_the_tested_range() -> None:

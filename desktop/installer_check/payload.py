@@ -131,17 +131,25 @@ def _check_runtime_architectures(root: Path, release: Release) -> None:
             raise AuditError(f"Wrong architecture for Python/{name}: expected {release.target}, got {architecture}")
 
 
-def _application_metadata(site: Path, release: Release) -> None:
+def _same_version(wheel: str | None, release: str) -> bool:
+    """Build backends write the project's own notation or the canonical one: 1.19.0-beta.1 or 1.19.0b1."""
     # Release manifest commands can import the auditor before build dependencies are installed.
-    from packaging.version import Version
+    from packaging.version import InvalidVersion, Version
 
+    try:
+        return Version(wheel or "") == Version(release)
+    except InvalidVersion:
+        return False
+
+
+def _application_metadata(site: Path, release: Release) -> None:
     metadata_files = list(site.glob("ai_team_os-*.dist-info/METADATA"))
     if len(metadata_files) != 1:
         raise AuditError(f"Expected one installed {APP_NAME} wheel, found {len(metadata_files)}")
     metadata = BytesParser().parsebytes(metadata_files[0].read_bytes(), headersonly=True)
-    wheel_version = str(Version(release.version))
-    if (metadata.get("Name"), metadata.get("Version")) != (APP_NAME, wheel_version):
-        raise AuditError(f"Bundled {APP_NAME} wheel must report version {wheel_version}")
+    reported = metadata.get("Version")
+    if metadata.get("Name") != APP_NAME or not _same_version(reported, release.version):
+        raise AuditError(f"Bundled {APP_NAME} wheel must report version {release.version}, got {reported}")
     for path in ("aiteam/__main__.py", "aiteam/desktop/host.py", "aiteam/mcp/entry.py"):
         if not (site / path).is_file():
             raise AuditError(f"Missing installed application entry: {path}")

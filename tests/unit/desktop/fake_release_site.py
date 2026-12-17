@@ -1,15 +1,15 @@
-"""Loopback-only S3 and website stand-in for desktop release tests."""
+"""In-process S3 and website stand-in for desktop release tests."""
 
 import base64
 import hashlib
 import hmac
 import re
+import socket
+from contextlib import closing, suppress
 from dataclasses import dataclass, field
-from functools import partial
 from http.client import HTTPMessage
 from http.server import BaseHTTPRequestHandler
-from socketserver import TCPServer
-from threading import Thread
+from threading import Lock, Thread
 from typing import Self
 from urllib.parse import quote, quote_from_bytes, unquote, unquote_to_bytes, urlsplit
 from uuid import uuid4
@@ -140,19 +140,56 @@ class _Upload:
         return b"".join(pieces)
 
 
+class _ClientSocket(socket.socket):
+    def setsockopt(self, level, *args) -> None:
+        if level != socket.IPPROTO_TCP:  # http.client asks for TCP_NODELAY
+            super().setsockopt(level, *args)
+
+
+class _IdleConnections:
+    """Open S3 connections, each with the number of site requests served since its last use."""
+
+    def __init__(self, limit: int) -> None:
+        self._limit = limit
+        self._lock = Lock()
+        self._waited: dict[socket.socket, int] = {}
+
+    def used(self, connection: socket.socket) -> None:
+        with self._lock:
+            self._waited[connection] = 0
+
+    def site_served(self) -> None:
+        with self._lock:
+            self._waited = {connection: waited + 1 for connection, waited in self._waited.items()}
+            for connection in [c for c, waited in self._waited.items() if waited >= self._limit]:
+                del self._waited[connection]
+                with suppress(OSError):  # The client let go of it first.
+                    connection.shutdown(socket.SHUT_RDWR)
+
+
 class FakeReleaseSite:
-    """Serve seeded objects over loopback and record method and request target.
+    """Serve seeded objects over HTTP and record method and request target.
+
+    Clients dial `origin` as usual and get one end of a socket pair. The tests open thousands of
+    connections, and a packet filter on the machine may stall or drop a few of those over loopback.
 
     Faults use the wire target as a key, including any query string. ETags are
     opaque, consistent values across fake S3 and site reads.
+
+    S3 keeps connections open and drops one left unused for too long, as R2 does. Here that is
+    while the site serves `idle_limit` requests, fewer than the nine files of one release.
     """
 
     bucket = "ai-team-os-desktop"
     access_key_id = "fake-access-key"
     secret_access_key = "fake-secret-key"
     invite = "test-invite"
+    _address = ("127.0.0.1", 1)
+    origin = endpoint = "http://127.0.0.1:1"
 
-    def __init__(self, *, max_request_bytes: int = 16 * 1024**2, page_size: int = 1000) -> None:
+    def __init__(
+        self, *, max_request_bytes: int = 16 * 1024**2, page_size: int = 1000, idle_limit: int = 5,
+    ) -> None:
         if not 1 <= page_size <= 1000:
             raise ValueError("page_size must be between 1 and 1000")
         self.max_request_bytes = max_request_bytes
@@ -162,23 +199,33 @@ class FakeReleaseSite:
         self.errors: dict[tuple[str, str], int] = {}
         self.readback: dict[str, bytes] = {}
         self._uploads: dict[str, _Upload] = {}
+        self._idle = _IdleConnections(idle_limit)
 
     def __enter__(self) -> Self:
-        self._server = TCPServer(("127.0.0.1", 0), partial(_ReleaseHandler, self))
-        self.origin = f"http://127.0.0.1:{self._server.server_address[1]}"
-        self.endpoint = self.origin
-        self._thread = Thread(target=self._server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
-        self._thread.start()
+        self._dial = socket.create_connection
+        socket.create_connection = self._connect
         return self
 
     def __exit__(self, *_) -> None:
-        self._server.shutdown()
-        self._thread.join()
-        self._server.server_close()
+        socket.create_connection = self._dial
+
+    def _connect(self, address: tuple[str, int], timeout: float, source_address: None = None) -> socket.socket:
+        if address != self._address:
+            return self._dial(address, timeout, source_address)
+        client, server = socket.socketpair()
+        Thread(target=self._serve, args=(server,), daemon=True).start()
+        client = _ClientSocket(fileno=client.detach())
+        client.settimeout(timeout)
+        return client
+
+    def _serve(self, connection: socket.socket) -> None:
+        with closing(connection), suppress(ConnectionError):  # A client hangs up once it has seen an error status.
+            _ReleaseHandler(self, connection, self._address, None)
 
 
 class _ReleaseHandler(BaseHTTPRequestHandler):
-    timeout = 5
+    protocol_version = "HTTP/1.1"
+    timeout = 60  # Only a guard against a stuck client. `idle_limit` decides when a connection is dropped.
 
     def __init__(self, site, *args):
         self.site = site
@@ -192,8 +239,11 @@ class _ReleaseHandler(BaseHTTPRequestHandler):
         target = urlsplit(self.path)
         bucket, _, key = target.path[1:].partition("/")
         if bucket != self.site.bucket:
+            self.site._idle.site_served()
             self._website(unquote(target.path))
             return
+        self.site._idle.used(self.connection)
+        body = None
         try:
             query_fields = _query_fields(target.query)
             body = self._authenticated_body(target.path, query_fields)
@@ -203,12 +253,17 @@ class _ReleaseHandler(BaseHTTPRequestHandler):
                 raise _ProtocolError(400, "InvalidRequest")
             self._s3_request(unquote(key), query, body)
         except _ProtocolError as error:
+            if body is None:
+                self.close_connection = True  # The unread body would pass for the next request.
             self._xml(error.status, _result("Error", Code=error.code))
 
     # BaseHTTPRequestHandler dispatches to these exact HTTP method names.
     do_GET = do_HEAD = do_PUT = do_POST = do_DELETE = _dispatch  # noqa: N815
 
     def _website(self, path: str) -> None:
+        if "User-Agent" not in self.headers:
+            self._send(403)  # Cloudflare's browser integrity check
+            return
         key = self._website_key(path)
         if key is None or self.command not in {"GET", "HEAD"}:
             self._send(404)
@@ -371,6 +426,8 @@ class _ReleaseHandler(BaseHTTPRequestHandler):
     def _send(self, status: int, body: bytes = b"", *, headers: dict[str, str] | None = None) -> None:
         self.send_response(status)
         self.send_header("Content-Length", str(len(body)))
+        if self.close_connection:
+            self.send_header("Connection", "close")
         for name, value in (headers or {}).items():
             self.send_header(name, value)
         self.end_headers()

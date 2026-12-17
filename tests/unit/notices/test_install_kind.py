@@ -132,6 +132,7 @@ def _stable_release(cache):
     )))
 
 
+@pytest.mark.usefixtures("public_release")
 async def test_release_endpoint_ignores_the_hook_guess_for_cc(isolated_home, tmp_path, monkeypatch):
     """Old hook copies send installation=cc-source; a plugin user still gets the plugin command."""
     from aiteam.api.routes import health
@@ -164,6 +165,7 @@ def _codex_receipt(home, *, version="1.15.2", provider="source", program=None):
     return write_json(home / "hooks/ai-team-os-observer/.aiteam-codex-install.json", receipt)
 
 
+@pytest.mark.usefixtures("public_release")
 @pytest.mark.parametrize(("host", "language", "message"), [
     ("cc", "zh", "在桌面应用中查看更新"),
     ("cc", "en", "Check the desktop app for updates"),
@@ -204,6 +206,7 @@ async def test_release_endpoint_for_desktop_owners(host, language, message, tmp_
     assert "codex_adapter.py" not in result["additional_context"]
 
 
+@pytest.mark.usefixtures("public_release")
 @pytest.mark.parametrize("origin", ["package", "source", "unobserved", "invalid-receipt", "linked-receipt"])
 async def test_pending_release_uses_only_the_calling_codex_home(origin, tmp_path, monkeypatch):
     from aiteam.api import release_updates
@@ -258,6 +261,7 @@ async def test_pending_release_uses_only_the_calling_codex_home(origin, tmp_path
         assert "If the source adapter is confirmed" in model
 
 
+@pytest.mark.usefixtures("public_release")
 async def test_pending_release_uses_the_new_codex_home_when_a_session_resumes(tmp_path, monkeypatch):
     from aiteam.api import release_updates
     from aiteam.services.notices import detectors
@@ -283,6 +287,7 @@ async def test_pending_release_uses_the_new_codex_home_when_a_session_resumes(tm
         assert "reopen Codex" in response.json()["model_text"]
 
 
+@pytest.mark.usefixtures("public_release")
 async def test_pending_release_uses_only_the_calling_claude_profile(tmp_path, monkeypatch):
     from aiteam.api import release_updates
     from aiteam.services.notices import detectors
