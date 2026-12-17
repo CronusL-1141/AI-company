@@ -63,7 +63,6 @@ def windows(monkeypatch):
     "http://127.0.0.2:58433/api/health",
     "http://[::ffff:127.0.0.1]:58433/api/health",
     "http://[::1]:58433/api/health",
-    "https://localhost/api/health",
 ])
 def test_open_api_refuses_proven_empty_loopback_without_connecting(windows, monkeypatch, url):
     # Given empty IPv4 and IPv6 listener tables
@@ -96,7 +95,7 @@ def test_open_api_preserves_transport_when_listener_evidence_is_inconclusive(
     refused_or_slow = TimeoutError("transport timed out")
 
     def connect(connection):
-        assert 0 < connection.timeout <= 0.2
+        assert connection.timeout == 0.2
         raise refused_or_slow
 
     monkeypatch.setattr(http.client.HTTPConnection, "connect", connect)

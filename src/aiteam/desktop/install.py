@@ -6,7 +6,6 @@ import json
 import os
 import shutil
 import tempfile
-from contextlib import ExitStack
 from pathlib import Path
 
 from aiteam import paths
@@ -159,15 +158,12 @@ def _install(seed: Path, root: Path, application: Path, data_dir: Path | None, l
     version = layout.selected_version(seed)
     layout.check_version(version)
     root.parent.mkdir(parents=True, exist_ok=True)
-    with ExitStack() as cleanup:
-        if os.name == "nt":
-            # Replace the desktop component during staging. An extra directory
-            # would put the deepest dependencies beyond the Windows path budget.
-            stage = Path(tempfile.mkdtemp(prefix="", dir=root.parent))
-            cleanup.callback(shutil.rmtree, stage)
-        else:
-            temp = cleanup.enter_context(tempfile.TemporaryDirectory(prefix=".desktop-", dir=root.parent))
-            stage = Path(temp) / "program"
+    # On Windows the short temporary name replaces desktop to stay within MAX_PATH.
+    prefix = "" if os.name == "nt" else ".desktop-"
+    with tempfile.TemporaryDirectory(prefix=prefix, dir=root.parent) as temp:
+        stage = Path(temp)
+        if os.name != "nt":
+            stage /= "program"
             stage.mkdir()
         removal.capture(stage, version.name, seed=seed)
         destination = stage / "versions" / version.name
@@ -194,10 +190,6 @@ def _install(seed: Path, root: Path, application: Path, data_dir: Path | None, l
         except OSError:
             if not (root / "CURRENT").is_file():
                 raise
-        else:
-            if os.name == "nt":
-                # The scratch name no longer belongs to us after publication.
-                cleanup.pop_all()
 
 
 def window_installation(application: Path, *, explicit: bool = False, data_dir: Path | None = None,

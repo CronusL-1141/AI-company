@@ -76,7 +76,6 @@ import ipaddress
 import json
 import os
 import sys
-import time
 import unicodedata
 import urllib.error
 import urllib.parse
@@ -776,69 +775,41 @@ class _LoopbackDirectProxyHandler(urllib.request.ProxyHandler):
         return super().proxy_open(req, proxy, kind)
 
 
-def _windows_port_has_no_listener(port: int, deadline: float) -> bool:
-    """Both Windows TCP listener tables must rule out the port within the request budget."""
+def _windows_port_is_free(port: int) -> bool:
+    """Both Windows TCP listener tables must be readable and neither may name the port."""
     try:
         import ctypes
         import socket
 
         get_table = ctypes.WinDLL("iphlpapi.dll").GetExtendedTcpTable
-        get_table.argtypes = (ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32), ctypes.c_int,
-                              ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32)
-        get_table.restype = ctypes.c_uint32
         target = port.to_bytes(2, "big")
-        # MIB_TCP[6]TABLE_OWNER_PID starts with a DWORD entry count. Each
-        # MIB_TCP[6]ROW_OWNER_PID holds dwLocalPort in network byte order.
-        for family, row_size, port_offset in ((socket.AF_INET, 24, 8), (socket.AF_INET6, 56, 20)):
-            if time.monotonic() >= deadline:
-                return False
+        # MIB_TCP[6]TABLE_OWNER_PID starts with a DWORD count. Each row stores
+        # the local port in network byte order at the offset for its family.
+        for family, row_size, port_at in ((socket.AF_INET, 24, 8), (socket.AF_INET6, 56, 20)):
             size = ctypes.c_uint32()
-            # Table class 3 is TCP_TABLE_OWNER_PID_LISTENER.
+            # Table class 3 lists listeners. The size query returns ERROR_INSUFFICIENT_BUFFER.
             if get_table(None, ctypes.byref(size), False, family, 3, 0) != 122 or size.value < 4:
-                return False  # ERROR_INSUFFICIENT_BUFFER is expected for the size query.
-            if time.monotonic() >= deadline:
                 return False
             table = ctypes.create_string_buffer(size.value)
-            if get_table(table, ctypes.byref(size), False, family, 3, 0) != 0:
+            if get_table(table, ctypes.byref(size), False, family, 3, 0):
                 return False
-            count = int.from_bytes(table[:4], "little")
-            if 4 + count * row_size > min(len(table), size.value):
+            end = 4 + row_size * int.from_bytes(table[:4], "little")
+            if end > min(len(table), size.value):
                 return False
-            # Any listener on this port prevents a shortcut, including wildcard
-            # or dual-stack sockets. Leave address selection to the HTTP client.
-            start = 4 + port_offset
-            offsets = range(start, start + count * row_size, row_size)
-            if any(table[offset:offset + 2] == target for offset in offsets):
+            if any(table[i:i + 2] == target for i in range(4 + port_at, end, row_size)):
                 return False
     except (AttributeError, ImportError, OSError):
         return False
-    return time.monotonic() < deadline
+    return True
 
 
 class _WindowsLoopbackRefusal(urllib.request.BaseHandler):
-    """Report a verified empty loopback port without waiting for Winsock to refuse."""
+    """Report an empty loopback port immediately. Winsock can take two seconds to refuse."""
 
     def http_request(self, request):
         target = urllib.parse.urlsplit(request.full_url)
-        timeout = request.timeout
-        if not is_loopback_host(target.hostname) or not (
-            isinstance(timeout, (float, int)) and timeout > 0
-        ):
-            return request
-        try:
-            port = target.port
-        except ValueError:
-            return request
-        if port is None:
-            port = 443 if target.scheme == "https" else 80
-        if not port:
-            return request
-        deadline = time.monotonic() + timeout
-        if _windows_port_has_no_listener(port, deadline):
+        if is_loopback_host(target.hostname) and target.port and _windows_port_is_free(target.port):
             raise urllib.error.URLError(ConnectionRefusedError(errno.ECONNREFUSED, "Connection refused"))
-        request.timeout = deadline - time.monotonic()
-        if request.timeout <= 0:
-            raise urllib.error.URLError(TimeoutError("timed out"))
         return request
 
     https_request = http_request
