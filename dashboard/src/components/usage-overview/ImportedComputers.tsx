@@ -22,7 +22,7 @@ function ComputerFacts({ computer }: { computer: UsageImportItem }) {
   return (
     <ul className="flex flex-wrap gap-x-3 gap-y-0.5 text-xs tabular-nums text-muted-foreground">
       {first && last && <li>{t.transfer.dateRange(date(first), date(last))}</li>}
-      <li>{t.times(wholeCount(computer.requests))}</li>
+      <li>{t.transfer.times(wholeCount(computer.requests))}</li>
       <li><time dateTime={computer.exported_at}>{t.transfer.exportedAt(date(computer.exported_at, true))}</time></li>
       <li><time dateTime={computer.imported_at}>{t.transfer.importedAt(date(computer.imported_at, true))}</time></li>
     </ul>

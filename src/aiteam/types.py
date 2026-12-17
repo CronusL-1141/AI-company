@@ -731,8 +731,9 @@ class LayerState(enum.StrEnum):
 
 # (harness, layer) -> LayerState —— 覆盖 HarnessId x (TOKEN_LAYERS + 子集层)，无空格。
 # 空格 = 某个 harness 的某一层没人回答过"能不能测"，而呈现面照样会给它画一个 0。
-# I12 对这张表做满覆盖机检，并要求每个 wire_present_unverified 格在双语 i18n 里
-# 都有对应文案 —— 没有文案的未验证态，在页面上与已定真的 0 无从区分。
+# I12 对这张表做满覆盖机检，并要求 wire_present_unverified 格在双语 i18n 里都有对应
+# 文案 —— 没有文案的未验证态，在页面上与已定真的 0 无从区分。用户裁定不上页面的格
+# 点名在 scripts/usage_surface.py 的 UNVERIFIED_OFF_PAGE。
 LAYER_AVAILABILITY: dict[tuple[str, str], LayerState] = {
     # CC：四层俱全，reasoning 不单独上报（混在 output 里，源头没有这个字段）。
     (HarnessId.CLAUDE_CODE, "input_tokens"): LayerState.AVAILABLE,
@@ -895,9 +896,9 @@ UsageUnmeasurable = UnattributedReason | CodexParserRejection
 class AttributionExclusion(enum.StrEnum):
     """``agents.attribution_exclusion`` 的取值 —— 这一行为什么不计入任何用量统计。
 
-    用户于 2026-09-30 裁定「用量归因页全部显示真实修正后的数据」：不是真实派工/会话的
-    行不删（agents 表是审计留痕，token 归因也写在行上），打标后统计一律排除，页面同屏
-    写明排除了多少行。只收**证据确凿**的两类；认不准的行留在分母里如实算未归因——
+    用户于 2026-09-30 裁定用量归因「全部显示真实修正后的数据」：不是真实派工/会话的
+    行不删（agents 表是审计留痕，token 归因也写在行上），打标后统计一律排除，覆盖率
+    报告同层写明排除了多少行。只收**证据确凿**的两类；认不准的行留在分母里如实算未归因——
     把说不清的行移出分母，覆盖率就会被悄悄做好看（R2）。
     """
 
@@ -912,21 +913,21 @@ class AttributionExclusion(enum.StrEnum):
 
 
 class CoverageNote(enum.StrEnum):
-    """覆盖率矩阵每行、每一跳说明文字的键。文字本身在前端 i18n（中英两份）里。
+    """覆盖率矩阵每行、每一跳该怎么读，以键给出；含义写在每个成员旁。
 
-    后端只给键和参数：说明是给人看的，要随界面语言切换；写死在后端就只有一种语言，
-    而且会在后端与前端各长一份。
+    读者是 ``usage_attribution`` 工具与 ``/api/usage/coverage`` 的调用方。原先渲染这些
+    说明的页面已撤（docs/token-attribution-v1-design.md 开头），文字不再另存一份。
     """
 
-    SUBAGENT_DENOMINATOR = "subagent_denominator"
-    LEADER_SEPARATE = "leader_separate"
-    WORKFLOW_SELF_REPORT = "workflow_self_report"
-    TOOL_CALL_NOT_COLLECTED = "tool_call_not_collected"  # params: activities
-    HOP_SESSION = "hop_session"
-    HOP_PROJECT = "hop_project"
-    HOP_WORKFLOW = "hop_workflow"
-    HOP_TRANSCRIPT = "hop_transcript"
-    HOP_TASK = "hop_task"
+    SUBAGENT_DENOMINATOR = "subagent_denominator"  # 分母是登记过的派工行；早期同名重派会合并，历史分母偏小
+    LEADER_SEPARATE = "leader_separate"  # 主会话用量远超全部子 agent 之和，单列、不合并
+    WORKFLOW_SELF_REPORT = "workflow_self_report"  # 另一个口径，不能与上面的行相加；缺失的自报值补不回来
+    TOOL_CALL_NOT_COLLECTED = "tool_call_not_collected"  # 设计上不采集；params: activities
+    HOP_SESSION = "hop_session"  # 会话由 transcript 路径推出
+    HOP_PROJECT = "hop_project"  # 项目由派工的团队带入
+    HOP_WORKFLOW = "hop_workflow"  # 分母只含 workflow 派出的子 agent
+    HOP_TRANSCRIPT = "hop_transcript"  # 登记过 transcript 路径，回采的前提
+    HOP_TASK = "hop_task"  # 记账时顺带写下的边；task 级归因不会高于它
 
 
 class TokenAttribution(BaseModel):
@@ -1003,7 +1004,7 @@ class UsageCoverageRow(BaseModel):
     dispatches_total: int | None
     dispatches_attributed: int | None
     unattributed_reasons: dict[str, int] = Field(default_factory=dict)
-    # 说明文字的键与参数，文字由前端按界面语言渲染（CoverageNote）。
+    # 这一行该怎么读（CoverageNote）与它的参数。
     note_key: CoverageNote
     note_params: dict[str, int | str] = Field(default_factory=dict)
     # 这一行是哪个 harness 的。None = 该桶里的行没有标注 harness（历史行），**不是
@@ -1030,7 +1031,7 @@ class EdgeCoverage(BaseModel):
 
 
 class UsageCoverageReport(BaseModel):
-    """覆盖率向量的完整答案 —— 页面第一屏第一块的数据源（§5.2 ①②）。
+    """覆盖率向量的完整答案。
 
     刻意**不含任何 token 数值**：本结构回答"测到了多少比例"，token 值一律走
     :class:`TokenAttribution`（那里每个数字都自带分母）。因此它不进
@@ -1044,8 +1045,8 @@ class UsageCoverageReport(BaseModel):
     rows: list[UsageCoverageRow]
     hops: list[EdgeCoverage]
     window: tuple[datetime, datetime] | None  # 按 created_at 落窗，不是 tokens_measured_at
-    # 本窗口内因 attribution_exclusion 被排除出全部统计的行数，按排除原因分。页面同屏
-    # 写明这个数：排除是修正，不是藏起来，看的人必须能追溯。
+    # 本窗口内因 attribution_exclusion 被排除出全部统计的行数，按排除原因分，与分子分母
+    # 同层给出：排除是修正，不是藏起来，看的人必须能追溯。
     excluded_rows: dict[str, int] = Field(default_factory=dict)
     generated_at: datetime = Field(default_factory=utc_now)
 
@@ -3870,14 +3871,16 @@ USAGE_GROUP_ALL = "all"
 
 @dataclass(frozen=True)
 class UsageScope:
-    """Whose usage: one project (or ``USAGE_UNASSIGNED``), one machine; None keeps all."""
+    """Whose usage: one project (or ``USAGE_UNASSIGNED``), one machine, one host; None keeps all."""
 
     project: str | None = None
     origin: str | None = None
+    harness: HarnessId | None = None
 
-    def keeps(self, project: str | None, origin: str) -> bool:
+    def keeps(self, project: str | None, origin: str, harness: str) -> bool:
         wanted = None if self.project == USAGE_UNASSIGNED else self.project
-        return (self.project is None or project == wanted) and self.origin in (None, origin)
+        return ((self.project is None or project == wanted)
+                and self.origin in (None, origin) and self.harness in (None, harness))
 
 
 @dataclass(frozen=True)
@@ -3888,6 +3891,7 @@ class SeriesQuery:
     span: int
     group_by: UsageSeriesGrouping
     scope: UsageScope
+    fold: bool = True  # whether the groups without a colour are one, USAGE_GROUP_OTHER
 
 
 class UsageStepState(enum.StrEnum):

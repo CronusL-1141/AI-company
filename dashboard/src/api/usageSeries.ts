@@ -3,10 +3,9 @@ import { apiFetch } from './client';
 import { readAmounts } from './pricingUsageSeries';
 import type { APIResponse } from '@/types';
 
-// Usage over time: GET /api/usage/series (aiteam.types.UsageSeries). The four layers
-// stay apart and nothing sums them; how complete a number is comes with it, as the
-// step's `state` and the series' `coverage`. Dates and hours are the service's local
-// ones: shown as they are, never converted.
+// Usage over time: GET /api/usage/series (aiteam.types.UsageSeries), the fields the page
+// reads. The four layers stay apart and nothing sums them. Dates and hours are the
+// service's local ones: shown as they are, never converted.
 
 export type SeriesSplit = 'model' | 'project' | 'node';
 
@@ -40,40 +39,30 @@ export type StepState = 'measured' | 'partial' | 'unmeasured' | 'no_record';
 export interface SeriesStep {
   /** `YYYY-MM-DD`, or the hour as ISO 8601 with the service's offset. */
   start: string;
+  /** Only a `measured` step without values had no usage. */
   state: StepState;
-  /** Whether the values are all there was. */
-  complete: boolean;
   active: boolean;
   values: Record<string, StepValue>;
-  /** Host -> sessions and dispatches whose usage was not metered by the hour. */
-  unmeasured: Record<string, number>;
-}
-
-export interface HostMetering {
-  measured_from: string;
-  complete_from: string;
-  backfilled_until: string | null;
 }
 
 export interface UsageSeries {
   group_by: SeriesSplit;
-  utc_offset_minutes: number;
   groups: SeriesGroup[];
   buckets: SeriesStep[];
-  coverage: Record<string, HostMetering>;
-  recorded_from: string | null;
+  /** Every host with usage on record, whatever the project or host asked for. */
+  coverage: Record<string, unknown>;
   last_used_at: string | null;
-  generated_at: string;
 }
 
 /** The groups without a palette place, and the project filter for usage without a project. */
 export const OTHER_GROUP = 'other';
 export const UNASSIGNED = 'unassigned';
 
-/** Whose usage: a project id, `unassigned` or '' for all; a machine ('' names the unrecorded) or null for all. */
+/** Whose usage: a project id, `unassigned` or '' for all; a machine ('' names the unrecorded) or null for all; a host or '' for all. */
 export interface SeriesScope {
   project: string;
   node: string | null;
+  harness: string;
 }
 
 const SERIES_KEY = ['usage', 'series'];
@@ -81,23 +70,43 @@ const SERIES_KEY = ['usage', 'series'];
 /** Every series the page has read, for a refresh. */
 export const seriesQueries = { queryKey: SERIES_KEY };
 
-/** Usage over time, with what it costs: read together, so that the two always have the same steps and groups. */
-export function useUsageSeries(grain: 'day' | 'hour', span: number, split: SeriesSplit, scope: SeriesScope) {
+/**
+ * Usage over time, with what it costs: read together, so that the two always have the same steps and
+ * groups. Unless `fold` is off, the groups without a colour are one (`other`), without a number each.
+ */
+export function useUsageSeries(
+  grain: 'day' | 'hour', span: number, split: SeriesSplit, scope: SeriesScope, { fold = true }: { fold?: boolean } = {},
+) {
   return useQuery({
-    queryKey: [...SERIES_KEY, scope.project, scope.node, grain, span, split],
+    queryKey: [...SERIES_KEY, scope.project, scope.node, scope.harness, grain, span, split, fold],
     queryFn: async () => {
       const query = new URLSearchParams({ grain, span: String(span), group_by: split, project_id: scope.project });
       if (scope.node !== null) query.set('origin', scope.node);
+      if (scope.harness) query.set('harness', scope.harness);
+      if (!fold) query.set('fold', 'false');
       const [usage, amounts] = await Promise.all([
         apiFetch<APIResponse<UsageSeries>>(`/api/usage/series?${query}`), readAmounts(query),
       ]);
       return { usage: usage.data, amounts };
     },
     // Another split of the same usage replaces the charts in place; another scope's never stand in.
-    placeholderData: (previous, query) =>
-      query?.queryKey[2] === scope.project && query.queryKey[3] === scope.node ? previous : undefined,
+    placeholderData: (previous, query) => (
+      query?.queryKey[2] === scope.project && query.queryKey[3] === scope.node && query.queryKey[4] === scope.harness
+        ? previous : undefined),
   });
 }
+
+/** The hosts with usage on record, in everything the service has: asked apart from the charts, so a choice never narrows it. */
+export function useUsageHarnesses() {
+  return useQuery({
+    queryKey: [...SERIES_KEY, 'harnesses'],
+    queryFn: async () => Object.keys(
+      (await apiFetch<APIResponse<UsageSeries>>('/api/usage/series?grain=hour&span=24&group_by=none')).data.coverage),
+  });
+}
+
+/** One answer of {@link useUsageSeries}: the usage and what it costs, step by step the same. */
+export type SeriesAnswer = NonNullable<ReturnType<typeof useUsageSeries>['data']>;
 
 /** Several groups' usage together, layer by layer; null when there is none. */
 export function addValues(values: StepValue[]): StepValue | null {

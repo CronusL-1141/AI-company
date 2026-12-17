@@ -1,4 +1,4 @@
-import { Link, useSearchParams } from 'react-router-dom';
+import { useSearchParams } from 'react-router-dom';
 import { useProjects } from '@/api/projects';
 import { useUsageImports, type UsageImportItem } from '@/api/usageTransfer';
 import { UNASSIGNED } from '@/api/usageSeries';
@@ -7,6 +7,7 @@ import { UsageOverview } from '@/components/usage-overview/UsageOverview';
 import { ImportedComputers } from '@/components/usage-overview/ImportedComputers';
 import { UsageTransferControls } from '@/components/usage-overview/UsageTransferControls';
 import { TransferFeedback, transferReason } from '@/components/usage-overview/TransferFeedback';
+import { withParam } from '@/lib/searchParams';
 import { importedProjectNames } from '@/lib/usageProjects';
 import { useT } from '@/i18n';
 
@@ -14,8 +15,8 @@ const ALL = 'all';
 
 /**
  * /usage/overview: usage over time, overall or for one project. The project is in the
- * address, so a reload or a shared link keeps it. Not in the sidebar: Token Attribution
- * and every project's usage tab lead here.
+ * address, so a reload or a shared link keeps it; the picker and the rows of the usage by
+ * project choose it.
  */
 export function UsageOverviewPage() {
   const t = useT();
@@ -24,15 +25,9 @@ export function UsageOverviewPage() {
   const { data: imports, error, isPending: importsLoading } = useUsageImports();
   const text = t.usageOverview.transfer;
   const project = search.get('project') ?? '';
-  const choose = (value: string | null) => setSearch(
-    (previous) => {
-      const next = new URLSearchParams(previous);
-      if (value && value !== ALL) next.set('project', value);
-      else next.delete('project');
-      return next;
-    },
-    { replace: true },
-  );
+  const choose = (key: string) => setSearch(withParam('project', key), { replace: true });
+  // Going into a project from its row is a step of its own: Back returns to all of them.
+  const enter = (key: string) => setSearch(withParam('project', key));
   const projects = data?.data ?? [];
   const knownProjects = new Map([
     ...projects.map(({ id, name }) => [id, name] as const),
@@ -42,7 +37,7 @@ export function UsageOverviewPage() {
   const currentProjectChanged = (previous: UsageImportItem, next: UsageImportItem | null) => {
     const selected = previous.projects.find(({ scope_id, project_id }) => scope_id === project && project_id === null);
     if (!selected) return;
-    if (next === null) choose(null);
+    if (next === null) choose('');
     else {
       const newScope = next.projects.find(({ id }) => id === selected.id)?.scope_id;
       if (newScope && newScope !== project) choose(newScope);
@@ -51,16 +46,15 @@ export function UsageOverviewPage() {
   return (
     <UsageOverview
       project={project}
+      onProject={enter}
       heading={(
         <>
           <h1 className="text-2xl font-semibold">{t.usageOverview.title}</h1>
-          <p className="text-sm text-muted-foreground">
-            {t.usageOverview.subtitle} <Link to="/usage" className="text-primary underline underline-offset-2">{t.usageOverview.attributionLink}</Link>
-          </p>
+          <p className="text-sm text-muted-foreground">{t.usageOverview.subtitle(t.usageOverview.amountBasis)}</p>
         </>
       )}
       controls={(
-        <Select value={project || ALL} onValueChange={choose}>
+        <Select value={project || ALL} onValueChange={(value) => choose(value === ALL ? '' : value ?? '')}>
           <SelectTrigger className="w-48 max-w-full" aria-label={t.usageOverview.scopeLabel}><SelectValue /></SelectTrigger>
           <SelectContent>
             <SelectItem value={ALL}>{t.common.allProjects}</SelectItem>

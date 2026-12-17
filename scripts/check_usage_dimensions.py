@@ -64,6 +64,7 @@ from usage_surface import (  # noqa: E402  — 必须在 sys.path 就位之后
     PRICING_NON_NUMERIC,
     PRICING_SURFACES,
     PY_SURFACES,
+    UNVERIFIED_OFF_PAGE,
 )
 
 # 标识符里带 token 词干 = 一个 token 量纲的数值（或它的展示载体）。
@@ -697,8 +698,8 @@ def check_layer_availability() -> list[str]:
       （``TOKEN_LAYERS`` + ``TOKEN_SUBSET_LAYERS``）。缺一格 = 有一层没人回答过
       "这个 harness 测不测得到"，而页面照画 0；多一格 = 表里留着一个已删的 harness
       或已改名的层，满覆盖于是变成一句空话。双向比对，两侧都红。
-    * 文案：标成 ``wire_present_unverified`` 的格必须在 **zh 与 en 两份** i18n 里
-      都有 ``layerUnverified`` 键。没有文案的"未验证态"在页面上与已定真的 0 无从
+    * 文案：标成 ``wire_present_unverified`` 的格，除了 ``UNVERIFIED_OFF_PAGE`` 点名的，
+      必须在 **zh 与 en 两份** i18n 里都有 ``layerUnverified`` 键。没有文案的"未验证态"在页面上与已定真的 0 无从
       区分——那正是这个态被引入要解决的问题，缺文案等于把它引入了又不用。
 
     i18n 那半边在 ``dashboard/src`` 缺失时（未构建环境 / 纯后端 CI）跳过：文件不在
@@ -731,7 +732,7 @@ def check_layer_availability() -> list[str]:
     unverified = sorted(
         tuple(map(str, key))
         for key, state in t.LAYER_AVAILABILITY.items()
-        if state == t.LayerState.WIRE_PRESENT_UNVERIFIED
+        if state == t.LayerState.WIRE_PRESENT_UNVERIFIED and tuple(map(str, key)) not in UNVERIFIED_OFF_PAGE
     )
     if unverified:
         marker = re.compile(rf"\b{re.escape(LAYER_UNVERIFIED_KEY)}\s*:")

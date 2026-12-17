@@ -91,6 +91,16 @@ async def _agent(
         )
 
 
+async def _reasons(repo, *agent_ids: str) -> dict[str, str]:
+    """Why each of these rows has no measured usage, one row at a time."""
+    reasons = {}
+    for agent_id in agent_ids:
+        one = await repo.aggregate_token_attribution(
+            metric=TokenMetric.USAGE_SUM, scope=AttributionScope.AGENT, scope_id=agent_id)
+        (reasons[agent_id],) = one.unattributed_reasons
+    return reasons
+
+
 async def _worked_on(agent_id: str, task_id: str) -> None:
     async with get_session(DB) as session:
         session.add(
@@ -614,14 +624,6 @@ class TestExcludedRows:
         assert all(h.required == 1 for h in report.hops if h.edge != "agent->workflow")
         assert report.excluded_rows == {"duplicate_transcript": 2, "resume_shell": 1}
 
-        samples = await repo.sample_unattributed(population=DispatchPopulation.LEADER_SESSION)
-        assert samples["samples"] == {}
-
-        scopes = await repo.list_attribution_scopes(
-            scope=AttributionScope.PROJECT, population=DispatchPopulation.SUBAGENT
-        )
-        assert [(s["scope_id"], s["dispatches_total"]) for s in scopes] == [("p1", 1)]
-
     @pytest.mark.asyncio
     async def test_marks_survive_a_round_trip_and_unrelated_writes(self, repo):
         """标记在列上，不在 config：别的写方整体替换 config 不会把它抹掉。"""
@@ -675,13 +677,14 @@ class TestReasonsBeyondTheOriginalThree:
             no_usage: 1,
             UnattributedReason.IN_FLIGHT.value: 2,
         }
-        samples = (await repo.sample_unattributed(harness=codex))["samples"]
-        assert {code: {r["agent_id"] for r in rows} for code, rows in samples.items()} == {
-            UnattributedReason.NOT_YET_MEASURED.value: {"live", "nopath"},
-            UnattributedReason.TRANSCRIPT_ARCHIVED.value: {"archived"},
-            UnattributedReason.TRANSCRIPT_GONE.value: {"gone"},
-            no_usage: {"ended-empty"},
-            UnattributedReason.IN_FLIGHT.value: {"running", "recent"},
+        assert await _reasons(repo, "live", "nopath", "archived", "gone", "ended-empty", "running", "recent") == {
+            "live": UnattributedReason.NOT_YET_MEASURED.value,
+            "nopath": UnattributedReason.NOT_YET_MEASURED.value,
+            "archived": UnattributedReason.TRANSCRIPT_ARCHIVED.value,
+            "gone": UnattributedReason.TRANSCRIPT_GONE.value,
+            "ended-empty": no_usage,
+            "running": UnattributedReason.IN_FLIGHT.value,
+            "recent": UnattributedReason.IN_FLIGHT.value,
         }
 
     @pytest.mark.asyncio
@@ -705,8 +708,8 @@ class TestReasonsBeyondTheOriginalThree:
             UnattributedReason.NOT_YET_MEASURED.value: 1,
             UnattributedReason.NO_TRANSCRIPT_PATH.value: 1,
         }
-        samples = await repo.sample_unattributed()
-        assert {r["agent_id"] for r in samples["samples"]["in_flight"]} == {"busy", "recent"}
+        in_flight = UnattributedReason.IN_FLIGHT.value
+        assert await _reasons(repo, "busy", "recent") == {"busy": in_flight, "recent": in_flight}
 
     @pytest.mark.asyncio
     async def test_live_evidence_outranks_a_frozen_verdict(self, repo, tmp_path):

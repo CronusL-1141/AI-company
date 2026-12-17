@@ -33,6 +33,8 @@ import { ContextWatermarkBar } from '@/components/shared/ContextWatermarkBar';
 import { UsageOverview } from '@/components/usage-overview/UsageOverview';
 import { useT } from '@/i18n';
 import { formatDate, formatDateTime } from '@/lib/datetime';
+import { useHarnessChoice } from '@/lib/harnessChoice';
+import { withParam } from '@/lib/searchParams';
 
 /* ── Leader Card ── */
 
@@ -300,6 +302,7 @@ export function ProjectDetailPage() {
   const t = useT();
   const { projectId } = useParams<{ projectId: string }>();
   const [search, setSearch] = useSearchParams();
+  const [harness] = useHarnessChoice();
   const tab = search.get('tab');
   const activeTab = tab === 'usage' || tab === 'ecosystem' ? tab : 'teams';
   const { data: projectData, isLoading: projectLoading, error: projectError } = useProject(projectId ?? '');
@@ -397,12 +400,7 @@ export function ProjectDetailPage() {
       </Card>
 
       {/* Tabs: 团队总览 / 用量 / Ecosystem 设置 */}
-      <Tabs value={activeTab} onValueChange={(value) => setSearch((previous) => {
-        const next = new URLSearchParams(previous);
-        if (value === 'teams') next.delete('tab');
-        else next.set('tab', value);
-        return next;
-      }, { replace: true })}>
+      <Tabs value={activeTab} onValueChange={(value: string) => setSearch(withParam('tab', value === 'teams' ? '' : value), { replace: true })}>
         <TabsList variant="line" className="gap-3">
           <TabsTrigger value="teams">{t.projectDetail.tabTeams}</TabsTrigger>
           <TabsTrigger value="usage">{t.projectDetail.tabUsage}</TabsTrigger>
@@ -449,9 +447,13 @@ export function ProjectDetailPage() {
           <UsageOverview
             project={project.id}
             heading={(
-              <Link to={`/usage/overview?project=${project.id}`} className="text-sm text-primary underline underline-offset-2">
-                {t.usageOverview.openPage}
-              </Link>
+              <p className="flex flex-wrap gap-x-3 text-sm text-muted-foreground">
+                {t.usageOverview.amountBasis}
+                <Link to={`/usage/overview?${withParam('harness', harness)(new URLSearchParams({ project: project.id }))}`}
+                  className="text-primary underline underline-offset-2">
+                  {t.usageOverview.openPage}
+                </Link>
+              </p>
             )}
           />
         </TabsContent>

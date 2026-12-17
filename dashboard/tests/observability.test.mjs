@@ -403,7 +403,7 @@ test('every sidebar page has its own header title', () => {
     '/events': nav.events, '/meetings/m1': nav.meetings, '/analytics': nav.analytics, '/agents': nav.agents,
     '/agent-live': nav.agentLive, '/reports': nav.reports, '/briefings': nav.briefings,
     '/workflows/wf1': nav.workflows, '/failures': nav.failures, '/prompts': nav.prompts,
-    '/ecosystem/batches/b1': nav.ecosystem, '/assets': nav.workflowAssets, '/usage': nav.usage,
+    '/ecosystem/batches/b1': nav.ecosystem, '/assets': nav.workflowAssets,
     '/usage/accounts': nav.accountUsage, '/usage/overview': nav.usageOverview,
     '/settings': nav.settings,
   };
