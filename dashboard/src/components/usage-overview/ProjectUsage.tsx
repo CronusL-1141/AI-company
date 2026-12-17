@@ -1,5 +1,4 @@
-import { useState } from 'react';
-import { UNASSIGNED, useUsageSeries, type SeriesAnswer, type SeriesScope, type SeriesStep } from '@/api/usageSeries';
+import { UNASSIGNED, type SeriesAnswer, type SeriesStep } from '@/api/usageSeries';
 import { SegmentedControl } from '@/components/shared/SegmentedControl';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useT } from '@/i18n';
@@ -9,8 +8,8 @@ import { LoadFailed } from './LoadFailed';
 import { headline, leftOutNotes, stated, type Measure, type Reading } from './measures';
 import { shownGroups, type ShownGroup } from './seriesView';
 
-type Period = 'month' | 'year';
-const DAYS: Record<Period, number> = { month: 30, year: 365 };
+export type Period = 'month' | 'year';
+export const PROJECT_DAYS: Record<Period, number> = { month: 30, year: 365 };
 
 interface ProjectRow {
   key: string;
@@ -31,35 +30,36 @@ function projectRows(projects: ShownGroup[], steps: SeriesStep[], measure: Measu
 
 /**
  * What each project used over the last year or thirty days. Every project with usage has its row:
- * the answer is read unfolded, where the charts fold the projects beyond their colours into one.
+ * its answer is unfolded, where the charts fold the projects beyond their colours into one.
  * Pressing a row narrows the page to that project.
  */
-export function ProjectUsage({ scope, measureOf, projectNames, onProject }: {
-  scope: SeriesScope;
+export function ProjectUsage({ query: { data, error }, measureOf, period, onPeriod, projectNames, onProject }: {
+  /** The last year by project. */
+  query: { data: SeriesAnswer | undefined; error: Error | null };
   /** The measure the page shows, for the steps of this answer. */
   measureOf: (answer: SeriesAnswer) => Measure;
+  period: Period;
+  onPeriod: (period: Period) => void;
   /** Names of the projects other computers brought. */
   projectNames: ReadonlyMap<string, string>;
   onProject: (key: string) => void;
 }) {
   const t = useT();
   const text = t.usageOverview;
-  const [period, setPeriod] = useState<Period>('year');
   const { bind, tip } = useChartTip();
-  const { data, error } = useUsageSeries('day', DAYS.year, 'project', scope, { fold: false });
   if (error) return <LoadFailed error={error} />;
   if (!data) return <Skeleton className="h-64 w-full" />;
   if (data.usage.groups.length === 0) return null;
 
   const measure = measureOf(data);
-  const steps = data.usage.buckets.slice(-DAYS[period]);
+  const steps = data.usage.buckets.slice(-PROJECT_DAYS[period]);
   const rows = projectRows(shownGroups(data.usage, t, undefined, projectNames), steps, measure);
   const most = Math.max(...rows.map(({ reading }) => reading.amount ?? 0));
   return (
     <ChartCard title={text.projects} aside={(
       <div className="flex flex-wrap items-center gap-2">
         {text.projectsSum(measure.name, headline(measure, steps, measure.read(steps, null)))}
-        <SegmentedControl small label={text.periodLabel} value={period} onChange={setPeriod}
+        <SegmentedControl small label={text.periodLabel} value={period} onChange={onPeriod}
           options={[{ value: 'month', label: text.periodMonth }, { value: 'year', label: text.periodYear }]} />
       </div>
     )}>

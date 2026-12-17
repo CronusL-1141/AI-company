@@ -961,8 +961,7 @@ FRONTEND_SURFACES: tuple[str, ...] = (
     "dashboard/src/components/execution/LaneLedgerTable.tsx",
     "dashboard/src/components/execution/LaneTimeline.tsx",
     "dashboard/src/components/execution/laneFormat.ts",
-    # Usage over time: one layer at a time, the four side by side in the tips. Since
-    # when each host is metered stands above the charts; each step carries its state.
+    # Usage over time: one layer at a time, the four side by side in the tips.
     "dashboard/src/api/usageSeries.ts",
     "dashboard/src/components/usage-overview/SummaryTiles.tsx",
     "dashboard/src/components/usage-overview/UsageOverview.tsx",

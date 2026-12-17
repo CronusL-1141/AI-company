@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from 'react';
-import { changeUsageImport, removeUsageImport, useRefreshUsageTransfer, type UsageImportItem, type UsageImportProject } from '@/api/usageTransfer';
+import { changeUsageImport, removeUsageImport, useRefreshUsage, type UsageImportItem, type UsageImportProject } from '@/api/usageTransfer';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { useLang, useT, type Translations } from '@/i18n';
@@ -129,7 +129,7 @@ export function ImportedComputers({ computers, projects, onChange }: {
 }) {
   const all = useT();
   const t = all.usageOverview.transfer;
-  const refresh = useRefreshUsageTransfer();
+  const refresh = useRefreshUsage();
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<TransferNotice | null>(null);
 

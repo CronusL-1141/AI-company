@@ -20,6 +20,17 @@ const LIVE_SINCE = '2026-11-27';
 // no usage, "idle" none at all; "edge" was used on another machine, before this one's first price list.
 const RECORDED = JSON.parse(readFileSync(new URL('./fixtures/usage-series-answers.json', import.meta.url), 'utf8'));
 
+const outputs = new Map();
+/** A source as a module to run; compiled once, however many pages are opened. */
+function compiled(path) {
+  if (!outputs.has(path)) {
+    outputs.set(path, ts.transpileModule(readFileSync(path, 'utf8'), { compilerOptions: {
+      module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX,
+    } }).outputText);
+  }
+  return outputs.get(path);
+}
+
 function loader(mocks) {
   const cache = new Map();
   const ui = new Proxy({}, { get: (_, name) => ({ children, title, value, onClick, ...props }) =>
@@ -30,12 +41,9 @@ function loader(mocks) {
     const absolute = ['', '.ts', '.tsx', '/index.ts'].map((suffix) => target + suffix).find(existsSync);
     assert.ok(absolute, `Missing source: ${path}`);
     if (cache.has(absolute)) return cache.get(absolute).exports;
-    const output = ts.transpileModule(readFileSync(absolute, 'utf8'), { compilerOptions: {
-      module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX,
-    } }).outputText;
     const module = { exports: {} };
     cache.set(absolute, module);
-    new Function('require', 'module', 'exports', output)((name) => {
+    new Function('require', 'module', 'exports', compiled(absolute))((name) => {
       if (name === 'lucide-react') return icons;
       const local = name.startsWith('.') ? '@/' + resolve(dirname(absolute), name).slice(SRC.length) : name;
       if (local in mocks) return mocks[local];
@@ -55,9 +63,11 @@ const languages = {};
 
 const value = (output, extra = {}) => ({ output_tokens: output, input_tokens: output * 100,
   cache_creation_tokens: 0, cache_read_tokens: output * 1000, requests: 3, ...extra });
+const ALPHA = 'codex:alpha';
+const BETA = `${CC}:beta`;
 const MODELS = [
-  { key: 'codex:alpha', label: 'alpha', harness: 'codex', color: 1, members: [] },
-  { key: `${CC}:beta`, label: 'beta', harness: CC, color: 2, members: [] },
+  { key: ALPHA, label: 'alpha', harness: 'codex', color: 1, members: [] },
+  { key: BETA, label: 'beta', harness: CC, color: 2, members: [] },
 ];
 
 const DAY = 86_400_000;
@@ -146,14 +156,14 @@ function page({
     react: { ...React, useState: (initial) => React.useState(({ amount: measure, model: split, year: period })[initial] ?? initial) },
     'react-router-dom': routerOn(history),
     '@/i18n': { useT: () => t, useLang: () => lang },
-    '@tanstack/react-query': { useQueryClient: () => ({}) },
     '@/api/client': {},
     '@/api/sync': { useSyncNodes: () => ({ data: nodes }) },
-    '@/api/usageTransfer': { useUsageImports: () => ({ data: imports }) },
+    '@/api/usageTransfer': { useUsageImports: () => ({ data: imports }), useRefreshUsage: () => undefined },
     '@/stores/nodeFilter': { useNodeFilter: (select) => select({ node, usageNode }) },
     '@/api/usageSeries': {
       ...loader({ '@tanstack/react-query': {}, '@/api/client': {} })('api/usageSeries.ts'),
-      useUsageSeries: (grain, span, split, scope, { fold = true } = {}) => {
+      useUsageSeries: (grain, span, split, scope, { fold = true, enabled = true } = {}) => {
+        if (!enabled) return { data: undefined, error: null };
         asked.push({ grain, span, split, scope });
         if (!fold) return (typeof byProject === 'function' ? byProject(scope) : byProject) ?? { data: undefined, error: null };
         const usage = typeof answers[grain] === 'function' ? answers[grain](scope) : answers[grain];
@@ -322,100 +332,257 @@ test('usage by project says when it did not come, and leaves the rest of the pag
 const pressedIn = (html, label) => [...html.match(new RegExp(`role="group" aria-label="${label}"[^>]*>(.*?)</div>`))?.[1]
   .matchAll(/aria-pressed="(\w+)"[^>]*>([^<]+)</g) ?? []].map(([, on, name]) => (on === 'true' ? `[${name}]` : name));
 
-/** Both hosts used today, in two projects; each scope gets what the service would give it. */
-function providersPage({ address = '', ...options } = {}) {
-  const today = { [CC]: { 'p-ink': 40, 'p-elm': 2 }, codex: { 'p-ink': 300 } };
-  const priced = { [CC]: 2, codex: 5 };
-  const hostsOf = ({ harness }) => Object.keys(today).filter((host) => harness === '' || harness === host);
-  const projectsOf = (scope, host) => Object.entries(today[host]).filter(([key]) => scope.project === '' || scope.project === key);
-  const byModel = (scope) => Object.fromEntries(hostsOf(scope).flatMap((host) => {
-    const output = projectsOf(scope, host).reduce((sum, [, amount]) => sum + amount, 0);
-    return output > 0 ? [[host === CC ? BETA : ALPHA, value(output, { requests: output })]] : [];
-  }));
-  const groupsOf = (scope) => MODELS.filter(({ key }) => key in byModel(scope));
-  const costs = (harness) => (_, key) => [String(priced[harness ?? key.split(':')[0]] )];
-  const byProject = (scope) => {
-    const owned = {};
-    for (const host of hostsOf(scope)) for (const [key, output] of projectsOf(scope, host)) owned[key] = (owned[key] ?? 0) + output;
-    const values = Object.fromEntries(Object.entries(owned).map(([key, output]) => [key, value(output, { requests: output })]));
-    const usage = year([used(values)], { group_by: 'project', groups: OWNERS.filter(({ key }) => key in owned) });
-    const amounts = amountsOf(usage, (_, key) => [String(hostsOf(scope).reduce((sum, host) => sum + (today[host][key] ?? 0) * priced[host], 0))]);
-    return { data: { usage, amounts }, error: null };
+/** Messages of today by host and project; a page opened on it reads what the routes give for each request. */
+const bothHosts = () => ({ [CC]: { 'p-ink': 40, 'p-elm': 2 }, codex: { 'p-ink': 300 } });
+const PRICE = { [CC]: 2, codex: 5, 'new-host': 1 };
+
+function answerOf(today, path) {
+  const url = new URL(path, 'http://os');
+  if (url.pathname === '/api/usage/imports') return { data: [], total: 0 };
+  const ask = Object.fromEntries(url.searchParams);
+  const groupOf = { model: (host) => (host === CC ? BETA : ALPHA), project: (_, project) => project, none: () => 'all' }[ask.group_by];
+  const [messages, dollars] = [{}, {}];
+  for (const [host, projects] of Object.entries(today)) {
+    if (ask.harness && ask.harness !== host) continue;
+    for (const [project, count] of Object.entries(projects)) {
+      if (ask.project_id && ask.project_id !== project) continue;
+      const key = groupOf(host, project);
+      messages[key] = (messages[key] ?? 0) + count;
+      dollars[key] = (dollars[key] ?? 0) + count * PRICE[host];
+    }
+  }
+  const step = used(Object.fromEntries(Object.entries(messages).map(([key, count]) => [key, value(count, { requests: count })])));
+  const changes = {
+    group_by: ask.group_by, groups: [...MODELS, ...OWNERS].filter(({ key }) => key in messages),
+    coverage: Object.fromEntries(Object.keys(today).map((host) => [host, {}])),
   };
-  const opened = page({
-    ...options, address, byProject, costs: costs(),
-    yearly: (scope) => year([used(byModel(scope))], { groups: groupsOf(scope) }),
-    hourly: (scope) => day({ 20: used(byModel(scope)) }, { groups: groupsOf(scope) }),
-  });
-  const { render } = opened;
-  return { ...opened, html: render('', { onProject: () => {} }) };
+  const usage = ask.grain === 'day' ? year([step], changes) : day({ 20: step }, changes);
+  return { data: url.pathname === '/api/usage/series' ? usage : amountsOf(usage, (_, key) => [String(dollars[key])]) };
 }
 
-test('the provider switch counts one host alone in every part of the page', () => {
+/**
+ * The overview page over the real query client, short of a DOM. A component left out of a render loses its state
+ * and its queries, as React drops them; what a render asks for and its effects run after it, until nothing moves.
+ */
+async function opened({ lang = 'zh', today = bothHosts(), address = '' } = {}) {
+  const { QueryClient, QueryObserver, focusManager, onlineManager } = require('@tanstack/react-query');
+  const t = languages[lang];
+  const history = [new URLSearchParams(address)];
+  const device = { node: null, usageNode: null };
+  const [requests, tips, controls, state] = [[], [], new Map(), new Map()];
+  const client = new QueryClient({ defaultOptions: { queries: { staleTime: 30_000, retry: false } } });
+  client.mount();
+  let [html, pass, observers, asked, seen, effects] = ['', 0, [], 0, new Set(), []];
+  const { SegmentedControl } = loader({})('components/shared/SegmentedControl.tsx');
+  const load = loader({
+    react: { ...React,
+      // By what each starts as, which no two on this page share.
+      useState: (initial) => {
+        seen.add(initial);
+        return [state.has(initial) ? state.get(initial) : initial, (next) => { state.set(initial, next); }];
+      },
+      useEffect: (run) => { effects.push(run); },
+    },
+    'react-router-dom': routerOn(history),
+    '@tanstack/react-query': {
+      useQueryClient: () => client,
+      useQuery: (options) => {
+        const place = asked++;
+        if (observers[place]) observers[place].observer.setOptions(options);
+        else observers[place] = { observer: new QueryObserver(client, options), stop: null };
+        return observers[place].observer.getOptimisticResult(client.defaultQueryOptions(options));
+      },
+    },
+    '@/i18n': { useT: () => t, useLang: () => lang },
+    '@/api/client': { apiFetch: async (path) => { requests.push({ pass, path }); return answerOf(today, path); } },
+    '@/api/sync': { useSyncNodes: () => ({ data: undefined }) },
+    '@/api/projects': { useProjects: () => ({ data: { data: [] } }) },
+    '@/stores/nodeFilter': { useNodeFilter: (select) => select(device) },
+    '@/components/shared/SegmentedControl': { SegmentedControl: (props) => {
+      controls.set(props.label, props.onChange);
+      return React.createElement(SegmentedControl, props);
+    } },
+    '@/components/ui/button': { Button: (props) => { controls.set(props['aria-label'], props.onClick); return null; } },
+    '@/components/usage-overview/ChartTip': {
+      useChartTip: () => ({ tip: null, bind: (content) => { tips.push(content); return {}; } }),
+    },
+    '@/components/usage-overview/UsageTransferControls': { UsageTransferControls: () => null },
+    '@/components/usage-overview/ImportedComputers': { ImportedComputers: () => null },
+  });
+  const { UsageOverviewPage } = load('pages/UsageOverviewPage.tsx');
+  const drop = (from) => { for (const { stop } of observers.splice(from)) stop?.(); };
+  const quiet = async () => { do await new Promise((resolve) => { setTimeout(resolve); }); while (client.isFetching() > 0); };
+  const settle = async () => {
+    await quiet();
+    for (let last = null; last !== html + history.at(-1) + requests.length;) {
+      last = html + history.at(-1) + requests.length;
+      [asked, seen, effects] = [0, new Set(), []];
+      pass += 1;
+      tips.length = 0;
+      html = renderToStaticMarkup(React.createElement(UsageOverviewPage));
+      drop(asked);
+      for (const initial of [...state.keys()]) if (!seen.has(initial)) state.delete(initial);
+      for (const each of observers) each.stop ??= each.observer.subscribe(() => {});
+      for (const run of effects) run();
+      await quiet();
+    }
+  };
+  await settle();
+  return {
+    t, text: t.usageOverview, today, history, requests, tips,
+    get html() { return html; },
+    async press(label, choice) { controls.get(label)(choice); await settle(); },
+    async go(change) { change(history, device); await settle(); },
+    async leave() { drop(0); state.clear(); await quiet(); },
+    open: settle,
+    /** The window loses and regains the focus, the machine its network. */
+    async comeBack() {
+      for (const on of [false, true]) { focusManager.setFocused(on); onlineManager.setOnline(on); }
+      await settle();
+    },
+  };
+}
+
+test('opening the page reads every part once and together; staying on it reads nothing more', async (context) => {
+  context.mock.timers.enable({ apis: ['Date'] });
+  const page = await opened();
+  const paths = () => page.requests.map(({ path }) => path).sort();
+  // Given a page just opened: each part was asked for once, at the same moment
+  const once = paths();
+  assert.equal(new Set(once).size, once.length);
+  assert.equal(once.filter((path) => path.includes('fold=false')).length, 2, 'the projects, and what they cost');
+  assert.equal(new Set(page.requests.map(({ pass }) => pass)).size, 1);
+
+  // When minutes pass, and the user comes back to the window, then nothing is read
+  page.today.codex['p-ink'] = 400;
+  context.mock.timers.tick(600_000);
+  await page.comeBack();
+  assert.deepEqual(paths(), once);
+
+  // When the page is left and opened again, even at once, then all of it is read again
+  await page.leave();
+  page.requests.length = 0;
+  await page.open();
+  assert.deepEqual(paths(), once);
+  assert.ok(page.html.includes(page.text.projectsSum(page.text.amountName, '≈ $2,084')));
+});
+
+test('the refresh button brings every part up to date', async () => {
+  const page = await opened();
+  const { text } = page;
+  const says = (sum, week) => {
+    assert.ok(page.html.includes(`tabular-nums">${sum}</span>`), 'thirty days');
+    assert.ok(page.html.includes(text.projectsSum(text.amountName, sum)), 'the projects');
+    assert.ok(page.html.includes(text.last7Meta(week, sum)), 'the week');
+    assert.ok(page.tips.some(({ title, rows }) => title.startsWith('12-16 02') && rows[0].value === `${sum}.00`), 'the hour');
+  };
+  says('≈ $1,584', '≈ $226');
+  const once = page.requests.map(({ path }) => path).sort();
+  page.requests.length = 0;
+  page.today.codex['p-ink'] = 400;
+  await page.press(text.refresh);
+  says('≈ $2,084', '≈ $298');
+  assert.deepEqual(page.requests.map(({ path }) => path).sort(), once, 'the imported computers too');
+});
+
+test('the provider switch counts one host alone in every part of the page', async () => {
   for (const lang of ['zh', 'en']) {
     // Given a page opened on everything
-    const { html, text, asked } = providersPage({ lang });
-    assert.deepEqual(pressedIn(html, text.providerLabel), [`[${text.allProviders}]`, 'Claude', 'Codex']);
-    assert.ok(asked.every(({ scope }) => scope.harness === ''));
-    assert.deepEqual(projectRows(html).map(([key, , figure]) => [key, figure]), [['p-ink', '≈ $1,580'], ['p-elm', '≈ $4.00']]);
+    const page = await opened({ lang });
+    const { text } = page;
+    assert.deepEqual(pressedIn(page.html, text.providerLabel), [`[${text.allProviders}]`, 'Claude', 'Codex']);
+    assert.deepEqual(projectRows(page.html).map(([key, , figure]) => [key, figure]), [['p-ink', '≈ $1,580'], ['p-elm', '≈ $4.00']]);
+    await page.press(text.measureLabel, 'messages');
 
     // When it is on Claude, or on Codex
     for (const [harness, name, other, sum, rows] of [
       [CC, 'Claude', 'alpha', '42', [['p-ink', '40'], ['p-elm', '2']]], ['codex', 'Codex', 'beta', '300', [['p-ink', '300']]],
     ]) {
-      const one = providersPage({ lang, address: `harness=${harness}`, measure: 'messages' });
+      page.requests.length = 0;
+      await page.press(text.providerLabel, harness);
       // Then each request is for that host, and the tiles, the projects, the week and the table hold its numbers alone
-      assert.ok(one.asked.length >= 3 && one.asked.every(({ scope }) => scope.harness === harness));
-      assert.deepEqual(pressedIn(one.html, text.providerLabel), [text.allProviders, 'Claude', 'Codex'].map((each) => (each === name ? `[${each}]` : each)));
-      assert.ok(one.html.includes(`tabular-nums">${sum}</span>`), `${name}: thirty days`);
-      assert.deepEqual(projectRows(one.html).map(([key, , figure]) => [key, figure]), rows);
-      assert.ok(one.html.includes(text.last7Meta(String(Math.round(sum / 7)), sum)));
-      assert.ok(!prose(one.html).includes(other), `${name}: nothing of the other host in the legend or the table`);
-      const ofToday = one.tips.filter(({ title }) => title.startsWith(dayAt(364)) || title.startsWith('12-16 02'));
+      assert.ok(page.requests.length === 6 && page.requests.every(({ path }) => path.includes(`harness=${harness}`)));
+      assert.deepEqual(pressedIn(page.html, text.providerLabel), [text.allProviders, 'Claude', 'Codex'].map((each) => (each === name ? `[${each}]` : each)));
+      assert.ok(page.html.includes(`tabular-nums">${sum}</span>`), `${name}: thirty days`);
+      assert.deepEqual(projectRows(page.html).map(([key, , figure]) => [key, figure]), rows);
+      assert.ok(page.html.includes(text.last7Meta(String(Math.round(sum / 7)), sum)));
+      assert.ok(!prose(page.html).includes(other), `${name}: nothing of the other host in the legend or the table`);
+      const ofToday = page.tips.filter(({ title }) => title.startsWith(dayAt(364)) || title.startsWith('12-16 02'));
       assert.ok(ofToday.length >= 2 && ofToday.every(({ rows: [first] }) => first.value === sum));
     }
   }
 });
 
-test('the provider goes into the address without a step of history, and narrows along with a project', () => {
-  const opened = providersPage({ address: 'project=p-ink&keep=1' });
-  const { load, text, history } = opened;
-  const { ProviderSwitch } = load('components/usage-overview/ProviderSwitch.tsx');
-  const { useHarnessChoice } = load('lib/harnessChoice.ts');
-  const choose = (value) => ProviderSwitch({}).props.onChange(value);
-  assert.equal(ProviderSwitch({}).props.label, text.providerLabel);
-
-  choose(CC);
-  assert.deepEqual([history.length, history[0].toString()], [1, `project=p-ink&keep=1&harness=${CC}`]);
-  assert.equal(useHarnessChoice()[0], CC);
-  opened.asked.length = 0;
-  opened.render('p-ink');
-  assert.deepEqual(opened.asked.map(({ scope }) => scope), Array(2).fill({ project: 'p-ink', node: null, harness: CC }));
-  choose('');
-  assert.deepEqual([history.length, history[0].toString()], [1, 'project=p-ink&keep=1']);
+test('the provider goes into the address without a step of history, and narrows along with a project', async () => {
+  const page = await opened({ address: 'project=p-ink&keep=1' });
+  const address = () => [page.history.length, page.history[0].toString()];
+  page.requests.length = 0;
+  await page.press(page.text.providerLabel, CC);
+  assert.deepEqual(address(), [1, `project=p-ink&keep=1&harness=${CC}`]);
+  assert.ok(page.requests.length === 4 && page.requests.every(({ path }) => path.includes(`project_id=p-ink&harness=${CC}`)));
+  await page.press(page.text.providerLabel, '');
+  assert.deepEqual(address(), [1, 'project=p-ink&keep=1']);
 });
 
-test('a single host on record leaves nothing to switch; the choice stays offered where it finds nothing', () => {
-  for (const hosts of [[], ['codex'], null]) {
-    const { html, text } = providersPage({ hosts });
-    assert.ok(!html.includes(text.providerLabel), String(hosts));
-  }
-  // A host with no name of its own here still gets its place.
-  const { html, text } = providersPage({ hosts: [CC, 'codex', 'new-host'] });
-  assert.deepEqual(pressedIn(html, text.providerLabel), [`[${text.allProviders}]`, 'Claude', 'Codex', 'new-host']);
+test('the period of the projects stays through other providers, machines and projects', async () => {
+  const page = await opened();
+  const { text } = page;
+  const period = () => pressedIn(page.html, text.periodLabel);
+  const month = [`[${text.periodMonth}]`, text.periodYear];
+  assert.deepEqual(period(), [text.periodMonth, `[${text.periodYear}]`]);
+  await page.press(text.periodLabel, 'month');
+  assert.deepEqual(period(), month);
+  await page.press(text.providerLabel, CC);
+  assert.deepEqual(period(), month, 'another provider');
+  await page.go((_, device) => { device.node = 'desk'; });
+  assert.deepEqual(period(), month, 'another machine');
+  await page.go((history) => history.push(new URLSearchParams('project=p-ink')));
+  assert.ok(!page.html.includes(text.periodLabel));
+  await page.go((history) => history.pop());
+  assert.deepEqual(period(), month, 'Back from a project');
+});
 
+test('a single host on record leaves nothing to switch; the choice stays offered where it finds nothing', async () => {
+  const single = await opened({ today: { codex: { 'p-ink': 3 } } });
+  assert.ok(!single.html.includes(single.text.providerLabel));
+  // A host with no name of its own here still gets its place, and one without usage in this project stays chosen.
+  const page = await opened({ today: { ...bothHosts(), 'new-host': {} }, address: 'harness=codex&project=p-elm' });
+  assert.deepEqual(pressedIn(page.html, page.text.providerLabel), [page.text.allProviders, 'Claude', '[Codex]', 'new-host']);
+
+  // Nor does it go while the hosts are unknown, or where the rest of the page did not come.
   const none = { groups: [], coverage: {}, recorded_from: null, last_used_at: null };
-  const quiet = page({ address: 'harness=codex', yearly: year([], none), hourly: day({}, none) });
-  assert.ok(quiet.html.includes(`>${text.emptyScope}<`) && !quiet.html.includes(text.emptyFresh));
-  assert.deepEqual(pressedIn(quiet.html, text.providerLabel), [text.allProviders, 'Claude', '[Codex]']);
-  const failed = page({ address: 'harness=codex', error: new Error('boom') });
-  assert.deepEqual(pressedIn(failed.html, text.providerLabel), [text.allProviders, 'Claude', '[Codex]']);
+  const { text, html } = pageOn({ yearly: year([], none), hourly: day({}, none) });
+  assert.ok(html.includes(`>${text.emptyScope}<`) && !html.includes(text.emptyFresh));
+  assert.deepEqual(pressedIn(html, text.providerLabel), [text.allProviders, 'Claude', '[Codex]']);
+  assert.deepEqual(pressedIn(pageOn({ error: new Error('boom') }).html, text.providerLabel), [text.allProviders, 'Claude', '[Codex]']);
+});
+
+/** A page of set answers with Codex in its address. */
+function pageOn(options) {
+  return page({ address: 'harness=codex', ...options });
+}
+
+test('a provider whose usage is gone gives way to all of them', async () => {
+  // Given Codex chosen, and its usage only from an imported computer
+  for (const [left, switches] of [[{ [CC]: { 'p-ink': 40 } }, false], [{ [CC]: { 'p-ink': 40 }, 'new-host': { 'p-elm': 2 } }, true]]) {
+    const page = await opened({ address: 'keep=1&harness=codex', today: { ...left, codex: { 'p-ink': 300 } } });
+    const { text, today } = page;
+    await page.press(text.measureLabel, 'messages');
+    assert.ok(page.html.includes(`tabular-nums">300</span>`));
+
+    // When that computer is removed, which reads everything again
+    delete today.codex;
+    await page.press(text.refresh);
+
+    // Then the rest of the usage is shown, and the address no longer names Codex
+    assert.deepEqual(page.history.map(String), ['keep=1']);
+    assert.ok(page.html.includes(`tabular-nums">${switches ? 42 : 40}</span>`));
+    assert.equal(page.html.includes(text.providerLabel), switches);
+  }
 });
 
 // ---------------------------------------------------------------- amounts
 
-const ALPHA = 'codex:alpha';
-const BETA = `${CC}:beta`;
 /** The text of a page without its markup. */
 const prose = (html) => html.replace(/<[^>]+>/g, ' ');
 const column = (html, date) => html.match(new RegExp(`<g data-step="${date}"[^>]*>.*?</g>`))[0];
@@ -451,8 +618,9 @@ test('requests without an amount are left out, which a tip says in one sentence'
     ]);
     assert.deepEqual(today[1].rows.slice(1).map(({ label, value: shown }) => [label, shown]), [['beta', '—'], ['alpha', '≈ $5.00']]);
     assert.ok(html.includes(text.last7Meta('≈ $1.43', '≈ $10')));
-    // The tiles say it where they are pointed at, and nowhere else.
-    assert.equal(html.split(text.leftOut('4')).length - 1, 2, 'the tip of the thirty days, and the note in the table');
+    // Said where a number is pointed at and nowhere else: the tip of the thirty days is in the markup, the table has none.
+    assert.equal(html.split(text.leftOut('4')).length - 1, 1);
+    assert.match(html, new RegExp(`data-ui="TableCell"[^>]*>${text.stepSoFar}<`), 'the table still says that today is not over');
   }
 });
 
@@ -848,7 +1016,7 @@ test('file actions stay visible and computer management appears only after an im
     const load = loader({
       '@/i18n': { useT: () => t, useLang: () => lang },
       '@/api/client': {},
-      '@/api/usageTransfer': { useRefreshUsageTransfer: () => async () => undefined },
+      '@/api/usageTransfer': { useRefreshUsage: () => async () => undefined },
       '@/stores/nodeFilter': { useNodeFilter: Object.assign(() => {}, { getState: () => ({}) }) },
     });
     const { UsageTransferControls } = load('components/usage-overview/UsageTransferControls.tsx');
@@ -1088,7 +1256,7 @@ test('successful download reports omitted requests only when at least one was om
         '@/api/client': {},
         '@/api/usageTransfer': {
           downloadUsage: async () => ({ blob, filename: 'aiteam-usage-computer.jsonl.gz', omittedRequests }),
-          useRefreshUsageTransfer: () => undefined,
+          useRefreshUsage: () => undefined,
         },
       });
       const { UsageTransferControls } = load('components/usage-overview/UsageTransferControls.tsx');
@@ -1127,7 +1295,7 @@ test('assignment writes the source project ID and removal retains the session de
         return { ...computer, projects: [{ ...computer.projects[0], project_id: 'local-target', scope_id: 'local-target' }] };
       },
       removeUsageImport: async (id) => { requests.push({ id }); return computer; },
-      useRefreshUsageTransfer: () => async () => undefined,
+      useRefreshUsage: () => async () => undefined,
     },
     '@/stores/nodeFilter': {
       useNodeFilter: { getState: () => ({

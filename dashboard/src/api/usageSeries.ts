@@ -70,14 +70,20 @@ const SERIES_KEY = ['usage', 'series'];
 /** Every series the page has read, for a refresh. */
 export const seriesQueries = { queryKey: SERIES_KEY };
 
+/** Read anew whenever a page opens and on its refresh button. Staying there, or coming back to the window or online, reads nothing. */
+export const readOnOpen = { refetchOnMount: 'always', refetchOnWindowFocus: false, refetchOnReconnect: false } as const;
+
 /**
  * Usage over time, with what it costs: read together, so that the two always have the same steps and
  * groups. Unless `fold` is off, the groups without a colour are one (`other`), without a number each.
  */
 export function useUsageSeries(
-  grain: 'day' | 'hour', span: number, split: SeriesSplit, scope: SeriesScope, { fold = true }: { fold?: boolean } = {},
+  grain: 'day' | 'hour', span: number, split: SeriesSplit, scope: SeriesScope,
+  { fold = true, enabled = true }: { fold?: boolean; enabled?: boolean } = {},
 ) {
   return useQuery({
+    ...readOnOpen,
+    enabled,
     queryKey: [...SERIES_KEY, scope.project, scope.node, scope.harness, grain, span, split, fold],
     queryFn: async () => {
       const query = new URLSearchParams({ grain, span: String(span), group_by: split, project_id: scope.project });
@@ -99,6 +105,7 @@ export function useUsageSeries(
 /** The hosts with usage on record, in everything the service has: asked apart from the charts, so a choice never narrows it. */
 export function useUsageHarnesses() {
   return useQuery({
+    ...readOnOpen,
     queryKey: [...SERIES_KEY, 'harnesses'],
     queryFn: async () => Object.keys(
       (await apiFetch<APIResponse<UsageSeries>>('/api/usage/series?grain=hour&span=24&group_by=none')).data.coverage),

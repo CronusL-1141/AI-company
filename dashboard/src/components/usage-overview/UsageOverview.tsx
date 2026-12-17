@@ -1,9 +1,8 @@
 import { useState, type ReactNode } from 'react';
 import { RefreshCw } from 'lucide-react';
-import { useQueryClient } from '@tanstack/react-query';
 import { useSyncNodes } from '@/api/sync';
-import { useUsageImports } from '@/api/usageTransfer';
-import { LAYER_KEYS, seriesQueries, useUsageSeries, type LayerKey, type SeriesAnswer, type SeriesSplit } from '@/api/usageSeries';
+import { useRefreshUsage, useUsageImports } from '@/api/usageTransfer';
+import { LAYER_KEYS, useUsageSeries, type LayerKey, type SeriesAnswer, type SeriesSplit } from '@/api/usageSeries';
 import { SegmentedControl, type SegmentedOption } from '@/components/shared/SegmentedControl';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -16,7 +15,7 @@ import { useNodeFilter } from '@/stores/nodeFilter';
 import { LoadFailed } from './LoadFailed';
 import { layerName, messagesMeasure, tokensMeasure, type Measure } from './measures';
 import { amountMeasure } from './amountMeasure';
-import { ProjectUsage } from './ProjectUsage';
+import { PROJECT_DAYS, ProjectUsage, type Period } from './ProjectUsage';
 import { ProviderSwitch } from './ProviderSwitch';
 import { RecentCards } from './RecentCards';
 import { SeriesLegend } from './SeriesLegend';
@@ -33,7 +32,7 @@ import { YearCard } from './YearCard';
  * Two answers draw everything, split the same way: the year by day, whose end is also
  * the last 30 and 7 days, and the last day by hour. Each brings the usage and what it
  * costs. Where everyone's usage is shown and a project can be chosen (`onProject`), each
- * project's has a row of its own, read apart from those two.
+ * project's has a row of its own, read apart from those two but along with them.
  *
  * Nothing here tells where this computer's data came from: a text stays only if it holds
  * for any user on any day (docs/usage-overview-design.md section 3.3).
@@ -48,7 +47,7 @@ export function UsageOverview({ project, onProject, heading, controls, beforeCha
 }) {
   const t = useT();
   const text = t.usageOverview;
-  const client = useQueryClient();
+  const refresh = useRefreshUsage();
   const { data: nodes } = useSyncNodes();
   const { data: imports } = useUsageImports();
   const node = useNodeFilter((state) => state.node);
@@ -58,6 +57,7 @@ export function UsageOverview({ project, onProject, heading, controls, beforeCha
   const [layer, setLayer] = useState<LayerKey>('output_tokens');
   const [wantedSplit, setWantedSplit] = useState<SeriesSplit>('model');
   const [wantedOnly, setWantedOnly] = useState<string | null>(null);
+  const [period, setPeriod] = useState<Period>('year');
 
   const splits = splitOptions(project === '', hasUsageDeviceFilter(nodes, computers), text);
   const split = splits.some(({ value }) => value === wantedSplit) ? wantedSplit : 'model';
@@ -66,6 +66,7 @@ export function UsageOverview({ project, onProject, heading, controls, beforeCha
   const scope = { project, node: usageDeviceScope(node, usageNode, imports), harness };
   const year = useUsageSeries('day', 365, split, scope);
   const day = useUsageSeries('hour', 24, split, scope);
+  const projects = useUsageSeries('day', PROJECT_DAYS.year, 'project', scope, { fold: false, enabled: project === '' && onProject !== undefined });
   const error = year.error ?? day.error;
 
   // A measure counts the steps of the answers it was made for: an amount is looked up in them.
@@ -96,8 +97,8 @@ export function UsageOverview({ project, onProject, heading, controls, beforeCha
       <div className={cn('space-y-3 transition-opacity', pending && 'opacity-60')} aria-busy={pending}>
         <SummaryTiles series={usage} amounts={amounts} />
         {project === '' && onProject && (
-          <ProjectUsage scope={scope} measureOf={(answer) => chosen(measuresOver([answer]))}
-            projectNames={projectNames} onProject={onProject} />
+          <ProjectUsage query={projects} measureOf={(answer) => chosen(measuresOver([answer]))}
+            period={period} onPeriod={setPeriod} projectNames={projectNames} onProject={onProject} />
         )}
         <YearCard series={usage} measure={measure} only={only} />
         {groups.length > 0 && (
@@ -128,7 +129,7 @@ export function UsageOverview({ project, onProject, heading, controls, beforeCha
               options={LAYER_KEYS.map((key) => ({ value: key, label: layerName(t, key) }))} />
           )}
           <Button variant="outline" size="sm" aria-label={text.refresh} title={text.refresh}
-            onClick={() => void client.invalidateQueries(seriesQueries)}>
+            onClick={() => void refresh()}>
             <RefreshCw className="h-3.5 w-3.5" aria-hidden />
           </Button>
         </div>

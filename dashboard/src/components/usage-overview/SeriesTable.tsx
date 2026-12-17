@@ -27,7 +27,7 @@ export function SeriesTable({ caption, stepLabel, columns, groups }: {
               const part = column.parts.find(({ key }) => key === group.key);
               return <TableCell key={group.key} className="text-right tabular-nums">{part?.text}</TableCell>;
             })}
-            <TableCell className="text-xs text-muted-foreground">{column.tip.notes.join(' · ')}</TableCell>
+            <TableCell className="text-xs text-muted-foreground">{column.remarks.join(' · ')}</TableCell>
           </TableRow>
         ))}
       </TableBody>
