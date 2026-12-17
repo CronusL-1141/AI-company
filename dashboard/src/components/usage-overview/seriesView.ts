@@ -55,17 +55,12 @@ export function hostName(t: Translations, harness: string): string {
   return readableHarness(harness, t.usageOverview.unknownHost);
 }
 
-/** What has to be said about a step besides its numbers; `reading` is what it comes to, null for nothing. */
-function stepNotes(reading: Reading | null, t: Translations): string[] {
-  return reading ? leftOutNotes(t, reading) : [t.usageOverview.stepNothing];
-}
-
 /** The tip of a day in the heatmap: one number, and what it is made of. */
 export function dayTip(step: SeriesStep, reading: Reading | null, only: ShownGroup | null, t: Translations): TipContent {
   return {
     title: only ? `${step.start} · ${only.name}` : step.start,
     rows: reading?.details ?? [],
-    notes: stepNotes(reading, t),
+    notes: reading ? leftOutNotes(t, reading) : [t.usageOverview.stepNothing],
   };
 }
 
@@ -78,9 +73,12 @@ export function stepColumn(step: SeriesStep, shown: ShownGroup[], measure: Measu
     const reading = measure.read([step], group.key);
     return reading ? [{ group, reading }] : [];
   });
+  const text = options.t.usageOverview;
+  const remarks = [...(whole ? [] : [text.stepNothing]), ...(options.soFar ? [text.stepSoFar] : [])];
   return {
     key: step.start,
     label: options.label,
+    remarks,
     parts: parts.map(({ group, reading }) => ({
       key: group.key, color: group.fill, amount: reading.amount ?? 0, text: reading.text,
       faded: options.only !== null && options.only !== group.key,
@@ -92,10 +90,7 @@ export function stepColumn(step: SeriesStep, shown: ShownGroup[], measure: Measu
         ...(whole && parts.length > 1 ? [whole.details[0]] : []),
         ...[...parts].reverse().map(({ group, reading }) => ({ label: group.name, value: reading.details[0].value, color: group.fill })),
       ],
-      notes: [
-        ...stepNotes(whole, options.t),
-        ...(options.soFar ? [options.t.usageOverview.stepSoFar] : []),
-      ],
+      notes: [...(whole ? leftOutNotes(options.t, whole) : []), ...remarks],
     },
   };
 }

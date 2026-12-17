@@ -1,6 +1,6 @@
 import { useRef, useState, type ChangeEvent } from 'react';
 import { Download, Upload } from 'lucide-react';
-import { downloadUsage, uploadUsage, useRefreshUsageTransfer } from '@/api/usageTransfer';
+import { downloadUsage, uploadUsage, useRefreshUsage } from '@/api/usageTransfer';
 import { Button } from '@/components/ui/button';
 import { useT } from '@/i18n';
 import { wholeCount } from './measures';
@@ -13,7 +13,7 @@ export function UsageTransferControls() {
   const upload = useRef<AbortController | null>(null);
   const [pending, setPending] = useState<'export' | 'import' | null>(null);
   const [notice, setNotice] = useState<TransferNotice | null>(null);
-  const refresh = useRefreshUsageTransfer();
+  const refresh = useRefreshUsage();
 
   async function exportFile() {
     setPending('export');

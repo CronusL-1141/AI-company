@@ -8,6 +8,8 @@ export interface ChartColumn {
   label: string;
   /** From the bottom up; `text` is the amount in full, for the table. */
   parts: { key: string; color: string; amount: number; text: string; faded: boolean }[];
+  /** What the table says beside the numbers; the tip says it too, and how many requests are not in them. */
+  remarks: string[];
   tip: TipContent;
 }
 
