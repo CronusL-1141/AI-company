@@ -320,8 +320,8 @@ def release_error(db: Path, status: RuntimeStatus, deadline: float) -> dict[str,
             recorded = f"锁文件记录的进程号为 {owner}" if owner else "持锁进程号未知"
             return _error("service_lock_held", f"数据库的服务锁仍被持有（{recorded}），已中止启动。")
         return _error("service_lock_held", "数据库的服务锁仍被持有，已中止启动。")
-    timeout = _remaining(deadline, 0.25)
-    if not timeout:
+    timeout = deadline - time.monotonic()
+    if timeout <= 0:
         return _error("startup_timeout", "本机服务操作已超时。")
     if listening(host, port, timeout) is not False:
         return _error("port_occupied", f"无法确认原端口 {port} 已释放，已中止启动。")

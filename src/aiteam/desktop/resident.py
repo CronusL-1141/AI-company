@@ -37,10 +37,15 @@ def _wait_exit(service: RuntimeStatus, birth: float, deadline: float) -> None:
     host, port = registry.local_address(service.url)
     while time.monotonic() < deadline:
         if (process_gone(service.pid, birth) and not local_service.service_running(Path(service.db_path))
-                and inspection.listening(host, port) is False):
+                and inspection.listening(host, port, deadline - time.monotonic()) is False):
             return
         time.sleep(0.08)
     raise PackageError("shutdown_timeout", "旧服务或端口尚未释放，未启动第二个服务。")
+
+
+def inspect_for_change(db: Path, url: str = "") -> RuntimeStatus:
+    """A program or login change ends when the service cannot be identified, so its port gets time to answer."""
+    return runtime.inspect(db_path=db, url=url, timeout=inspection.PORT_ANSWER_SECONDS)
 
 
 def require(service: RuntimeStatus) -> RuntimeStatus:
@@ -153,7 +158,7 @@ def _restore_on_demand(root: Path, db: Path, previous: DesktopLogin | None,
     with registry.startup_lock(db, deadline):
         if reservation is None or registry.snapshot(db) != reservation:
             return
-        observed = runtime.inspect(db_path=db, url=before.url)
+        observed = inspect_for_change(db, before.url)
         if not observed.ok or observed.state != "stopped":
             return
         state.write(root, state.LOGIN, previous)
@@ -168,7 +173,7 @@ def _eligible(root: Path, db: Path, *, first: bool, enabling: bool = True) -> tu
         raise PackageError("manual_api_url", "已指定 API 连接地址，桌面版只连接现有服务。")
     if (first or enabling) and (limit := provider.desktop_limit(db)):
         raise PackageError(limit.reason, str(limit))
-    current = runtime.inspect(db_path=db)
+    current = inspect_for_change(db)
     if current.reason == "port_occupied" and not current.detail.get("fixed", True):
         from aiteam.runtime.foreground import bind_listener, listener_url
 
@@ -274,7 +279,7 @@ def service_action(root: Path, db: Path, action: str, *, url: str = "", deadline
         raise PackageError("address_conflict", "保活服务必须使用已登记的端口。")
     with nullcontext() if dry_run else registry.startup_lock(db, deadline):
         registry.check_migration(db)
-        current = require(runtime.inspect(db_path=db, url=record.url))
+        current = require(inspect_for_change(db, record.url))
         if action != "stop" and (limit := provider.desktop_limit(db)):
             raise limit
         if current.manager != "resident" or not selection.owns(root, current.provider):
@@ -327,7 +332,7 @@ def after_change(root: Path, db: Path, before: RuntimeStatus, *, default_on: boo
     deadline = _transition_deadline()
     with registry.startup_lock(db, deadline):
         registry.check_migration(db)
-        current = require(runtime.inspect(db_path=db, url=before.url))
+        current = require(inspect_for_change(db, before.url))
         saved = registry.load(db)
         if not saved or not selection.owns(root, saved.provider):
             raise PackageError("source_mismatch", "服务的启动来源已经变化，未开启登录保活。"

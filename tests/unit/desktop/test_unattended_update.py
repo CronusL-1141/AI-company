@@ -13,6 +13,7 @@ from unit.desktop.payload_fixture import SelfChecks, build_payload
 from unit.desktop.test_login_service import system as system
 from unit.desktop.test_maintenance import _cli
 from unit.desktop.test_maintenance import program as program
+from unit.slow_port import SlowPort
 
 from aiteam import paths, runtime
 from aiteam.desktop import (
@@ -28,10 +29,12 @@ from aiteam.desktop import (
     resident_manager,
     versions,
 )
-from aiteam.runtime import provider, readiness, registry, restart, startup, upgrade
-from aiteam.runtime.inspection import unanswered
+from aiteam.desktop.layout import PackageError
+from aiteam.runtime import coordinator, inspection, provider, readiness, registry, restart, startup, upgrade
+from aiteam.runtime.inspection import listening, observe, unanswered
 from aiteam.runtime.readiness import failure, incompatible
 from aiteam.runtime.startup import wait_ready
+from aiteam.storage import local_service
 from aiteam.storage.schema_generation import SCHEMA_GENERATION
 from aiteam.types import DesktopLogin, RuntimeStatus
 
@@ -328,6 +331,44 @@ def test_a_release_of_another_interface_generation_replaces_the_running_one(prog
     assert _cli("update")["build_id"] == "new"
     assert program.status.build_id == "new" and not program_state.pending(program.root)
     assert not registry.load(program.db).paused
+
+
+@pytest.fixture
+def slow_port(system, monkeypatch):
+    """The login service behind a real port check. Its port takes eight attempts to say anything."""
+    port = SlowPort(monkeypatch, resident, coordinator, timeouts=8, listens=lambda: bool(system.live) or port.taken)
+    port.taken = False
+    monkeypatch.setattr(inspection, "listening", listening)
+    for module in (inspection, coordinator):
+        monkeypatch.setattr(module, "observe", observe)
+    monkeypatch.setattr(inspection, "answer", lambda *_args, **_kwargs: system.live and system.live.model_copy())
+    monkeypatch.setattr(local_service, "service_running", lambda _db: bool(system.live))
+    monkeypatch.setattr(local_service, "service_owner", lambda _db: system.live and system.live.pid)
+    return port
+
+
+def test_an_update_waits_for_a_port_that_is_slow_to_say_it_is_free(system, slow_port):
+    resident.initialize(system.root)
+    medium = system.root.parent / "next release"
+    build_payload(medium, "next")
+    assert maintenance.run("update", payload=medium)["ok"]
+    assert system.live.build_id == "next" and system.live.manager == "resident"
+    assert system.effects == ["enable", "disable", "enable"]
+
+
+@pytest.mark.parametrize("taken", [False, True], ids=["never-answers", "taken-by-another-program"])
+def test_an_update_starts_nothing_on_a_port_that_is_not_free(system, slow_port, taken):
+    resident.initialize(system.root)
+    medium = system.root.parent / "next release"
+    build_payload(medium, "next")
+    slow_port.taken, slow_port.timeouts = taken, 8 if taken else None
+    with pytest.raises(PackageError) as refused:
+        maintenance.run("update", payload=medium)
+    assert refused.value.reason == "shutdown_timeout" and not system.live
+    assert system.effects == ["enable", "disable"]
+    slow_port.taken, slow_port.timeouts = False, 8
+    assert maintenance.run("update", payload=medium)["build_id"] == "next"
+    assert system.live.build_id == "next" and system.live.manager == "resident"
 
 
 _LISTENER = """

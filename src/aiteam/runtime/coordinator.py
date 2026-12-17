@@ -11,6 +11,7 @@ from typing import Literal
 
 from aiteam.runtime import provider, registry, startup, upgrade
 from aiteam.runtime.inspection import (
+    PORT_ANSWER_SECONDS,
     destination,
     failure,
     inspect,
@@ -142,7 +143,7 @@ def _connect(db: Path, url: str, capability: RuntimeCapability, deadline: float,
                 if local_service.service_running(db):
                     # A service took ownership since discovery. Wait outside the mutex.
                     continue
-                window = min(3, window)
+                window = min(PORT_ANSWER_SECONDS, window)
             current = observe(db, url, capability, window, default_port=default_port)
             if current.reason == "starting":
                 # Another launcher won the race. Wait outside the lock, then
@@ -249,9 +250,10 @@ def apply(action: Literal["start", "stop", "restart"], *, url: str = "", force: 
             registry.check_migration(db, migration_pid)
             if action == "restart" and dry_run:
                 return control.preview_restart(db, url or preferred_url(db), source_root, deadline=deadline)
-            # A stalled process still needs time for identity checks and recovery.
+            # A restart is what people ask for when the service hangs: recovery needs most of its time.
+            window = 2 if action == "restart" else PORT_ANSWER_SECONDS
             probe_started = time.monotonic()
-            status = observe(db, url, "api", min(2, deadline - probe_started))
+            status = observe(db, url, "api", min(window, deadline - probe_started))
             if status.manager in ("center", "resident") and (migration_pid is not None or not pause_on_stop):
                 return startup.managed(status)
             if status.reason == "starting":
@@ -277,7 +279,7 @@ def foreground_claim(url: str, manager: RuntimeManager = "foreground", *,
     with registry.startup_lock(db, time.monotonic() + 30):
         registry.check_migration(db)
         if requested:
-            prior = observe(db, url, "api", 1)
+            prior = observe(db, url, "api", PORT_ANSWER_SECONDS)
         else:
             from aiteam.runtime import legacy
 
