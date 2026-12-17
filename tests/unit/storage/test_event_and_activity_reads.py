@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
+import sqlite3
+from contextlib import closing
 from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from aiteam.storage.connection import close_db
+from aiteam.storage.connection import close_db, get_session
+from aiteam.storage.models import TeamModel
 from aiteam.storage.repository import StorageRepository
 from aiteam.types import MeetingStatus, TeamStatus
+from tests.unit._sent_sql import sent_statements
 
 START = datetime(2026, 9, 1, tzinfo=UTC)
 
@@ -40,14 +44,67 @@ async def test_a_type_prefix_merges_its_types_newest_first(repo):
     assert await repo.list_events(type_prefix="no.such.") == []
 
 
-async def test_several_types_are_one_list_and_yield_to_the_narrower_filters(repo):
-    await _events(repo, "task.created", "task.failed", "cc.tool_use", "task.failure_analyzed")
-    failures = ["task.failed", "task.failure_analyzed"]
-    assert _numbers(await repo.list_events(event_types=failures)) == [3, 1]
-    assert _numbers(await repo.list_events(event_types=failures, limit=1)) == [3]
-    assert _numbers(await repo.list_events(event_types=[*failures, *failures])) == [3, 1], "named twice, listed once"
-    assert _numbers(await repo.list_events(event_types=failures, event_type="cc.tool_use")) == [2]
-    assert _numbers(await repo.list_events(event_types=failures, type_prefix="cc.")) == [2]
+async def test_a_type_prefix_ignores_the_case_of_ascii_letters_as_like_does(repo):
+    await _events(repo, "task.created", "cc.tool_use", "task.failed")
+    assert _numbers(await repo.list_events(type_prefix="TASK.")) == [2, 0]
+    assert _numbers(await repo.list_events(type_prefix="Task.F")) == [2]
+    assert await repo.list_events(type_prefix="tas\u212a.") == [], "KELVIN SIGN lower-cases to k only in Unicode"
+    assert await repo.list_events(event_type="Task.Failed") == [], "an exact type is exact"
+
+
+async def test_each_type_brings_its_own_newest_in_the_order_asked(repo):
+    """One limit over both types would let a burst of failures push the analyses out."""
+    await _events(repo, "task.failure_analyzed", *["task.failed"] * 4, "cc.tool_use", "task.failure_analyzed")
+    kinds = ["task.failure_analyzed", "task.failed"]
+    assert _numbers(await repo.list_newest_of_each_type(kinds, limit=2)) == [6, 0, 4, 3]
+    assert _numbers(await repo.list_newest_of_each_type(reversed(kinds), limit=1)) == [4, 6]
+    assert _numbers(await repo.list_newest_of_each_type(["cc.tool_use", "cc.tool_use"], limit=9)) == [5], "listed once"
+    assert await repo.list_newest_of_each_type(["Task.Failed"], limit=9) == []
+
+
+@pytest.mark.parametrize("kind", ["events", "prefix", "each", "activities"])
+async def test_rows_of_one_moment_are_listed_in_the_order_they_were_written(repo, kind):
+    team = await repo.create_team("team", "coordinate")
+    agents = [await repo.create_agent(team.id, name, "builder") for name in ("b", "a")]
+    for number in range(6):
+        await repo.create_event("task.failed", "source", {"n": number}, timestamp=START)
+        await repo.create_activity(agents[number % 2].id, "s", f"Tool{number}", timestamp=START)
+    listed = {
+        "events": lambda: repo.list_events(limit=4),
+        "prefix": lambda: repo.list_events(type_prefix="task.", limit=4),
+        "each": lambda: repo.list_newest_of_each_type(["task.failed"], limit=4),
+        "activities": lambda: repo.list_activities_by_team(team.id, limit=4),
+    }[kind]
+    rows = await listed()
+    assert [getattr(row, "tool_name", None) or f"Tool{row.data['n']}" for row in rows] == [
+        "Tool0", "Tool1", "Tool2", "Tool3"]
+
+
+async def test_a_projects_events_take_the_same_parameters_however_many_teams_it_has(repo, tmp_path):
+    """Once per team and per type, 3,500 teams under "task." came to 252,254 parameters;
+    SQLite takes 32,766 where it is built with its default."""
+    project = await repo.create_project("many", root_path="/fixture/many")
+    few = await repo.create_project("few", root_path="/fixture/few")
+    async with get_session(repo.db_url) as session:
+        session.add_all(TeamModel(id=f"t{n}", name=f"team-{n}", mode="coordinate", project_id=project.id)
+                        for n in range(3_500))
+    await repo.create_team("only", "coordinate", project_id=few.id)
+    await repo.create_event("task.failed", "team:t3499", {"n": 1}, timestamp=START)
+    await repo.create_event("task.failed", "team:elsewhere", {"n": 2}, timestamp=START)
+
+    with sent_statements(repo.db_url) as sent:
+        for owner, numbers in ((project.id, [1]), (few.id, [])):
+            assert _numbers(await repo.list_events(project_id=owner)) == numbers
+            assert _numbers(await repo.list_events(project_id=owner, type_prefix="task.")) == numbers
+            assert _numbers(await repo.list_newest_of_each_type(
+                ["task.failed", "task.created"], limit=100, project_id=owner)) == numbers
+        assert _numbers(await repo.list_events(team_ids=[f"t{n}" for n in range(3_500)], type_prefix="task.")) == [1]
+    counts = [len(parameters) for _, parameters in sent]
+    assert len(counts) == 7 and counts[:3] == counts[3:6]
+    with closing(sqlite3.connect(tmp_path / "reads.sqlite")) as plain:
+        plain.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, 32_766)
+        for statement, parameters in sent:
+            plain.execute(statement, parameters).fetchall()
 
 
 async def test_the_other_filters_apply_inside_every_type(repo):
@@ -90,8 +147,13 @@ async def test_meetings_of_every_team_are_paged_with_counts_by_status(repo):
     assert await topics(project_id=project.id, status=MeetingStatus.CONCLUDED) == (
         ["first"], {"active": 1, "concluded": 1})
 
+    await repo.update_meeting(meetings[2].id, status=MeetingStatus.CONCLUDED.value)
+    assert (await topics(limit=1))[0] == ["second"], "a meeting in progress is on the first page, however old"
+    await repo.delete_team(other.id)
+    assert await topics() == (["third", "first"], {"concluded": 2}), "a deleted team's meetings have no list"
 
-async def test_utilization_counts_a_short_span_as_an_hour_and_ranks_by_count_or_density(repo):
+
+async def test_utilization_counts_a_short_span_as_an_hour_and_ranks_by_count(repo):
     team = await repo.create_team("team", "coordinate")
     steady = await repo.create_agent(team.id, "steady", "builder")
     burst = await repo.create_agent(team.id, "burst", "builder")
@@ -106,8 +168,6 @@ async def test_utilization_counts_a_short_span_as_an_hour_and_ranks_by_count_or_
     assert [(r["agent_name"], r["activity_count"], r["tools_used"], r["span_hours"], r["activities_per_hour"])
             for r in rows] == [("steady", 5, 2, 4.0, 1.25), ("burst", 3, 1, 1.0, 3.0)]
     assert rows[0]["first_active"] == START.isoformat()
-    assert [r["agent_name"] for r in await repo.get_agent_utilization(limit=1)] == ["steady"]
-    assert [r["agent_name"] for r in await repo.get_agent_utilization(limit=1, by_rate=True)] == ["burst"]
 
 
 async def test_a_teams_activities_are_its_newest_whole_rows(repo):

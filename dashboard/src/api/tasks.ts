@@ -1,5 +1,6 @@
 import { useInfiniteQuery, useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { apiFetch } from './client';
+import { FALLBACK_REFRESH_MS } from './refreshRules';
 import type {
   Task, TaskWallResponse, CompletedTaskPage, DigestItem, APIResponse, APIListResponse,
 } from '../types';
@@ -23,6 +24,7 @@ export function useProjectTaskWall(projectId: string) {
       `/api/projects/${projectId}/task-wall?limit=${OPEN_TASK_CEILING}&fields=card`,
     ),
     enabled: !!projectId,
+    refetchInterval: FALLBACK_REFRESH_MS,
   });
 }
 

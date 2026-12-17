@@ -58,8 +58,10 @@ export function MeetingsPage() {
   const error = meetingsError ?? teamsError ?? projectsError;
   const meetings = useMemo(() => meetingPage?.data ?? [], [meetingPage]);
   const total = meetingPage?.total ?? 0;
-  const activeCount = meetingPage?.by_status.active ?? 0;
-  const concludedCount = meetingPage?.by_status.concluded ?? 0;
+  // Counts of a page not loaded are unknown, not zero.
+  const activeCount = meetingPage ? meetingPage.by_status.active ?? 0 : '--';
+  const concludedCount = meetingPage ? meetingPage.by_status.concluded ?? 0 : '--';
+  const everyCount = meetingPage ? Object.values(meetingPage.by_status).reduce((sum, count) => sum + count, 0) : '--';
   const activeMeetings = useMemo(() => meetings.filter((m) => m.status === 'active'), [meetings]);
   const concludedMeetings = useMemo(() => meetings.filter((m) => m.status === 'concluded'), [meetings]);
 
@@ -127,7 +129,7 @@ export function MeetingsPage() {
                     : 'text-muted-foreground hover:text-foreground'
                 }`}
               >
-                {t.meetings.all(activeCount + concludedCount)}
+                {t.meetings.all(everyCount)}
               </button>
               <button
                 onClick={() => showStatus('active')}

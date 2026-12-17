@@ -144,7 +144,9 @@ export function DecisionTimeline({ teamId }: { teamId: string }) {
       {isLoading ? (
         <Skeleton className="h-16 w-full" />
       ) : allEvents.length === 0 ? (
-        <p className="text-xs text-muted-foreground py-3 text-center">{t.projectDetail.noDecisions}</p>
+        <p className="text-xs text-muted-foreground py-3 text-center">
+          {data ? t.projectDetail.noDecisions : t.common.notLoaded}
+        </p>
       ) : (
         <div className="max-h-72 overflow-y-auto pr-1">
           {allEvents.map((event, i) => (

@@ -3,65 +3,17 @@ import useWebSocket from 'react-use-websocket';
 import { focusManager, useQueryClient } from '@tanstack/react-query';
 import { WS_URL } from '../api/client';
 import { useWSStore } from '../stores/websocket';
-import { TEAM_DASHBOARD_SUMMARY, TEAM_LIVE_AGENTS } from '../api/teamOverviewKeys';
+import { EVENT_READERS, TABLE_READERS } from '../api/refreshRules';
 import type { WSEvent } from '../types';
 
 const REFRESH_TIMEOUT_MS = 30_000;
-
-/** Shortest time between two refreshes of the same queries, by what asks for the second one. */
-const STATE_CHANGE_MS = 3_000;
-// Tool calls never stop while a session works, and change little more than a time or a count.
-const TOOL_CALL_MS = 20_000;
-const TOOL_CALL_WATCHED_MS = 5_000; // what people watch live; its answers are a few KB
-
-/**
- * The query families (first element of the query key; invalidateQueries matches by
- * prefix) an event refreshes, and the interval it accepts between refreshes. An event
- * follows every rule its type starts with.
- */
-const REFRESH_RULES: Array<{ on: string; refresh: Record<string, number> }> = [
-  {
-    on: 'team',
-    refresh: {
-      teams: STATE_CHANGE_MS, 'team-names': STATE_CHANGE_MS,
-      [TEAM_DASHBOARD_SUMMARY]: STATE_CHANGE_MS, [TEAM_LIVE_AGENTS]: STATE_CHANGE_MS,
-    },
-  },
-  {
-    on: 'task',
-    refresh: {
-      tasks: STATE_CHANGE_MS, 'task-wall': STATE_CHANGE_MS, 'project-task-wall': STATE_CHANGE_MS,
-      [TEAM_DASHBOARD_SUMMARY]: STATE_CHANGE_MS,
-    },
-  },
-  { on: 'task.fail', refresh: { 'failure-events': STATE_CHANGE_MS } },
-  {
-    on: 'agent',
-    refresh: {
-      teams: STATE_CHANGE_MS, activities: STATE_CHANGE_MS,
-      [TEAM_DASHBOARD_SUMMARY]: STATE_CHANGE_MS, [TEAM_LIVE_AGENTS]: STATE_CHANGE_MS,
-    },
-  },
-  { on: 'decision', refresh: { decisions: STATE_CHANGE_MS } },
-  { on: 'meeting', refresh: { meetings: STATE_CHANGE_MS } },
-  { on: 'workflow', refresh: { workflows: STATE_CHANGE_MS } },
-  { on: 'project', refresh: { projects: STATE_CHANGE_MS, 'project-task-wall': STATE_CHANGE_MS } },
-  {
-    // Also the only sign of a workflow team's new member (it has no agent event of its own).
-    on: 'cc.',
-    refresh: {
-      teams: TOOL_CALL_MS, activities: TOOL_CALL_WATCHED_MS,
-      [TEAM_DASHBOARD_SUMMARY]: TOOL_CALL_MS, [TEAM_LIVE_AGENTS]: TOOL_CALL_WATCHED_MS,
-    },
-  },
-  { on: '', refresh: { events: TOOL_CALL_MS } },
-];
 
 export function useRealtimeEvents() {
   const queryClient = useQueryClient();
   // Select the actions only: the layout must not render again for every event.
   const addEvent = useWSStore((state) => state.addEvent);
   const setConnected = useWSStore((state) => state.setConnected);
+  const cutOff = useRef(false);
   const enqueue = useRef<((family: string, interval: number) => void) | null>(null);
 
   useEffect(() => {
@@ -146,7 +98,10 @@ export function useRealtimeEvents() {
     // The same signal TanStack Query stops its polling on. This runs before its own
     // refetch on return, which then joins the requests started here.
     const unsubscribe = focusManager.subscribe((focused) => {
-      if (focused) flush();
+      if (!focused) return;
+      // Whoever comes back sees what happened meanwhile, however short they were away.
+      for (const family of pending.keys()) refreshedAt.delete(family);
+      flush();
     });
     return () => {
       active = false;
@@ -159,11 +114,17 @@ export function useRealtimeEvents() {
     };
   }, [queryClient]);
 
+  const refresh = useCallback((families: Record<string, number> = {}) => {
+    for (const [family, interval] of Object.entries(families)) enqueue.current?.(family, interval);
+  }, []);
+
   const onMessage = useCallback(
     (event: MessageEvent) => {
       try {
         const raw = JSON.parse(event.data as string);
-
+        if (raw.type === 'changed') {
+          for (const table of raw.tables as string[]) refresh(TABLE_READERS[table]);
+        }
         // 跳过非事件消息（如ack）
         if (raw.type !== 'event') return;
 
@@ -175,24 +136,28 @@ export function useRealtimeEvents() {
           timestamp: raw.timestamp ?? '',
         };
         addEvent(data);
-
-        for (const { on, refresh } of REFRESH_RULES) {
-          if (!data.type.startsWith(on)) continue;
-          for (const [family, interval] of Object.entries(refresh)) enqueue.current?.(family, interval);
+        for (const [start, families] of Object.entries(EVENT_READERS)) {
+          if (data.type.startsWith(start)) refresh(families);
         }
       } catch {
         // ignore malformed messages
       }
     },
-    [addEvent],
+    [addEvent, refresh],
   );
 
   const { readyState, sendJsonMessage } = useWebSocket(WS_URL, {
     onOpen: () => {
       setConnected(true);
       sendJsonMessage({ type: 'subscribe', channel: '*' });
+      // Nobody told this page of the writes made while it was cut off.
+      if (cutOff.current) Object.values(TABLE_READERS).forEach(refresh);
+      cutOff.current = false;
     },
-    onClose: () => setConnected(false),
+    onClose: () => {
+      setConnected(false);
+      cutOff.current = true;
+    },
     onError: () => setConnected(false),
     onMessage,
     shouldReconnect: () => true,

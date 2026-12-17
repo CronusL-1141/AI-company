@@ -14,6 +14,8 @@ the real health route, the real ledger type with a recording bus.
 from __future__ import annotations
 
 import asyncio
+import re
+from pathlib import Path
 
 import httpx
 import pytest
@@ -72,16 +74,26 @@ def test_the_window_is_this_code_s_contract_and_serves_releases_before_it():
     Generation 6 adds per-harness catalog fields to the pricing usage series (task 2aac4977).
     Generation 7 adds Claude pricing status and retires the dashboard-only PUT (task ccd2c9ec), and
     removes GET /api/usage/scopes, /unattributed and /probe with the attribution page they served
-    (task 1d3a5591): no hook, MCP tool or command ever used them, so 1 is still served."""
+    (task 1d3a5591): no hook, MCP tool or command ever used them, so 1 is still served.
+    Generation 8 adds the reads the Dashboard pages are built on, such as GET /api/meetings and
+    /api/projects/briefs (task 9ff715f0); no answer an older client reads changed."""
     assert CONTRACT_WINDOW == ContractWindow(current=API_CONTRACT, oldest_client=1)
-    assert API_CONTRACT == 7
+    assert API_CONTRACT == 8
+
+
+def test_the_pages_need_a_generation_this_service_speaks():
+    """The Dashboard asks for a restart while the service is older than its pages need."""
+    health = (Path(__file__).parents[3] / "dashboard/src/api/health.ts").read_text(encoding="utf-8")
+    needed = int(re.search(r"^const PAGES_NEED_CONTRACT = (\d+);$", health, re.MULTILINE)[1])
+    assert needed <= API_CONTRACT
 
 
 @pytest.mark.parametrize(("previous", "current"), [
     (4, 5),
     (5, 6),
-    (6, API_CONTRACT),
-], ids=["usage-transfer", "per-harness-catalogs", "claude-prices-and-provider-filter"])
+    (6, 7),
+    (7, API_CONTRACT),
+], ids=["usage-transfer", "per-harness-catalogs", "claude-prices-and-provider-filter", "dashboard-page-reads"])
 def test_clients_can_explicitly_read_the_previous_contract(previous, current):
     old_service = ContractWindow(current=previous, oldest_client=1)
     new_service = ContractWindow(current=current, oldest_client=1)

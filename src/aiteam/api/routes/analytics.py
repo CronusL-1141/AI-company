@@ -74,16 +74,15 @@ async def get_efficiency_metrics(
     task_stats = await repo.get_task_completion_stats(**scope)
     total_activities = (await repo.get_agent_productivity_summary(**scope))["total_activities"]
     completed = task_stats["completed_tasks"]
-    utilization = (
-        [] if utilization_limit == 0 else await repo.get_agent_utilization(**scope, limit=utilization_limit)
-    )
+    utilization = await repo.get_agent_utilization(**scope)
+    densest = sorted(utilization, key=lambda agent: agent["activities_per_hour"], reverse=True)
     return {
         "success": True,
         "data": {
             "task_completion": task_stats,
             "avg_tools_per_task": round(total_activities / completed, 2) if completed > 0 else None,
-            "agent_utilization": utilization,
-            "top_agents": await repo.get_agent_utilization(**scope, limit=TOP_AGENTS, by_rate=True),
+            "agent_utilization": utilization[:utilization_limit],
+            "top_agents": densest[:TOP_AGENTS],
         },
     }
 

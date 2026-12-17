@@ -23,6 +23,7 @@ from uuid import uuid4
 
 from sqlalchemy import (
     Integer,
+    Select,
     and_,
     bindparam,
     case,
@@ -35,7 +36,6 @@ from sqlalchemy import (
     text,
     true,
     tuple_,
-    union_all,
 )
 from sqlalchemy import String as SAString
 from sqlalchemy import update as sa_update
@@ -507,8 +507,17 @@ def _reserved_identity(data: dict, entity_id: str | None) -> str | None:
 STALE_CLAIM_TTL_SECONDS: int = 3600  # 60 min
 
 
-def _team_scope_clause(team_ids: list[str]):
-    """SQL predicate for "this event belongs to one of these teams".
+def _json_list(values: Collection[str], name: str) -> Any:
+    """The values as rows (``key``: position, ``value``) behind a single bound parameter.
+
+    A literal IN list binds one parameter per value wherever it is repeated, and SQLite
+    refuses a statement with too many (32,766 by default).
+    """
+    return func.json_each(json.dumps(list(values))).table_valued("key", "value", name=name)
+
+
+def _team_scope_clause(team_ids: Select):
+    """SQL predicate for "this event belongs to one of these teams" (``team_ids`` selects their ids).
 
     Events do NOT carry a team_id column, and — measured on the live 229k-row
     table — **zero** rows put a team id in ``entity_id``. The old predicate
@@ -529,7 +538,7 @@ def _team_scope_clause(team_ids: list[str]):
     agent_sources = select(literal("agent:") + AgentModel.id).where(
         AgentModel.team_id.in_(team_ids)
     )
-    team_sources = [f"team:{tid}" for tid in team_ids]
+    team_sources = select(literal("team:") + team_ids.subquery().c[0])
     return or_(
         EventModel.source.in_(team_sources),
         EventModel.source.in_(agent_sources),
@@ -539,28 +548,29 @@ def _team_scope_clause(team_ids: list[str]):
     )
 
 
-def _newest_of_types(types: Collection[str], conditions: Sequence[Any], limit: int) -> Any:
-    """The newest events among several types: each type's newest by ix_events_type_timestamp, merged.
+# Rows with one timestamp are listed in the order they were written.
+_EVENT_ROW = literal_column("events.rowid")
+_NEWEST_EVENT_FIRST = (EventModel.timestamp.desc(), _EVENT_ROW)
 
-    Asked for all the types at once, SQLite either sorts every row of them or walks the
-    whole log for a rare one.
+
+def _newest_of_each(wanted: Any, conditions: Sequence[Any], limit: int) -> tuple[Any, Any]:
+    """The newest ``limit`` events of every type ``wanted.c.value`` names, read type by type
+    from ix_events_type_timestamp. Asked for all the types at once, SQLite either sorts
+    every row of them or walks the whole log for a rare one.
+
+    ``conditions`` stand in the statement once, however many types are wanted. Returns the
+    statement, which callers order, and the events it selects.
     """
-    newest = union_all(*(
-        select(
-            select(EventModel.id, EventModel.timestamp)
-            .where(EventModel.type == event_type, *conditions)
-            .order_by(EventModel.timestamp.desc())
-            .limit(limit)
-            .subquery()
-        )
-        for event_type in types
-    )).subquery()
-    return (
-        select(EventModel)
-        .join(newest, newest.c.id == EventModel.id)
-        .order_by(newest.c.timestamp.desc())
+    newest = (
+        select(_EVENT_ROW)
+        .select_from(EventModel)
+        .where(EventModel.type == wanted.c.value, *conditions)
+        .order_by(*_NEWEST_EVENT_FIRST)
         .limit(limit)
+        .correlate(wanted)
     )
+    event = aliased(EventModel, name="event")
+    return select(event).select_from(wanted).join(event, literal_column("event.rowid").in_(newest)), event
 
 
 def _project_session_event_clause(project_id: str):
@@ -583,7 +593,7 @@ def _project_session_event_clause(project_id: str):
     )
 
 
-def _project_event_scope_clause(project_id: str, team_ids: list[str]):
+def _project_event_scope_clause(project_id: str):
     """Prefer a task's explicit project over team or event-source attribution.
 
     Teamless tasks still have a project. Legacy tasks without a project fall
@@ -594,6 +604,7 @@ def _project_event_scope_clause(project_id: str, team_ids: list[str]):
     # Some task emitters (including task.status_changed) only put the primary
     # task id in data. Never infer task ownership from unrelated event payloads,
     # and never replace an explicit entity id with a secondary task reference.
+    team_ids = select(TeamModel.id).where(TeamModel.project_id == project_id)
     task_entity_id = func.coalesce(
         func.nullif(EventModel.entity_id, ""),
         case((EventModel.type.like("task.%"), EventModel.data["task_id"].as_string())),
@@ -2399,14 +2410,15 @@ class StorageRepository:
             rows = result.scalars().all()
             return [r.to_pydantic() for r in rows]
 
-    async def list_wall_tasks(self, project_id: str) -> list[Task]:
-        """All project tasks, including subtasks, in the wall projection (``_wall_task_columns``)."""
+    async def list_wall_tasks(self, project_id: str | None, *, status: TaskStatus | None = None) -> list[Task]:
+        """The project's tasks, or every project's for None, subtasks included, newest first
+        in the wall projection (``_wall_task_columns``)."""
+        in_project = TaskModel.project_id.is_not(None) if project_id is None else TaskModel.project_id == project_id
+        stmt = select(*_wall_task_columns()).where(in_project).order_by(TaskModel.created_at.desc())
+        if status is not None:
+            stmt = stmt.where(TaskModel.status == status.value)
         async with get_session(self._db_url) as session:
-            rows = (await session.execute(
-                select(*_wall_task_columns())
-                .where(TaskModel.project_id == project_id)
-                .order_by(TaskModel.created_at.desc())
-            )).all()
+            rows = (await session.execute(stmt)).all()
         return [_wall_task(row) for row in rows]
 
     async def list_waiting_user_tasks(self, project_id: str | None = None) -> list[tuple[Task, str | None]]:
@@ -2808,7 +2820,6 @@ class StorageRepository:
         team_ids: list[str] | None = None,
         project_id: str | None = None,
         *,
-        event_types: Collection[str] = (),
         origins: Collection[str] | None = None,
     ) -> list[Event]:
         """List events, optionally filtered by type, source, entity, team, project or
@@ -2818,7 +2829,8 @@ class StorageRepository:
             event_type: Exact match on event type (e.g., "agent.created")
             source: Exact match on event source
             limit: Maximum number of results to return
-            type_prefix: Literal prefix (e.g., "decision."); event_type takes precedence.
+            type_prefix: Literal prefix (e.g., "decision."), ASCII letters of either case;
+                event_type takes precedence.
             entity_id: Filter by entity ID — returns all events for a specific entity
             team_ids: Restrict to events belonging to one of these teams — see
                 :func:`_team_scope_clause` for what "belonging" means in practice
@@ -2826,41 +2838,68 @@ class StorageRepository:
                 Explicit task project wins; legacy tasks fall back to their team.
                 Raw session events use registered session ownership, not payload hints.
                 Combined with team_ids this is an intersection, not a union.
-            event_types: Any of these exact types; event_type and type_prefix take precedence.
         """
-        types = sorted(set(event_types))
-        if event_type is not None:
-            types = [event_type]
-        elif type_prefix:
+        if team_ids is not None and not team_ids:
+            # Scope resolved to zero teams - nothing can belong to it.
+            return []
+        conditions = self._event_conditions(source, entity_id, team_ids, project_id, origins)
+        if event_type is None and type_prefix:
             # Every stored type that can be returned is an EventType (Event.type).
-            types = [known.value for known in EventType if known.value.startswith(type_prefix)]
-            if not types:
-                return []
+            known = _json_list([known.value for known in EventType], "known")
+            wanted = select(known.c.value).where(
+                known.c.value.startswith(type_prefix, autoescape=True)).subquery("wanted")
+            stmt, event = _newest_of_each(wanted, conditions, limit)
+            stmt = stmt.order_by(event.timestamp.desc(), literal_column("event.rowid")).limit(limit)
+        else:
+            if event_type is not None:
+                conditions.append(EventModel.type == event_type)
+            stmt = select(EventModel).where(*conditions).order_by(*_NEWEST_EVENT_FIRST).limit(limit)
+        async with get_session(self._db_url) as session:
+            rows = (await session.execute(stmt)).scalars().all()
+            return [r.to_pydantic() for r in rows]
+
+    async def list_newest_of_each_type(
+        self,
+        event_types: Collection[str],
+        *,
+        limit: int,
+        source: str | None = None,
+        entity_id: str | None = None,
+        project_id: str | None = None,
+        origins: Collection[str] | None = None,
+    ) -> list[Event]:
+        """The newest ``limit`` events of each of these exact types, one type after the
+        other in the order given: a busy type does not push a rare one out. The filters
+        are those of list_events."""
+        wanted = _json_list(dict.fromkeys(event_types), "wanted")
+        stmt, event = _newest_of_each(
+            wanted, self._event_conditions(source, entity_id, None, project_id, origins), limit)
+        stmt = stmt.order_by(wanted.c.key, event.timestamp.desc(), literal_column("event.rowid"))
+        async with get_session(self._db_url) as session:
+            rows = (await session.execute(stmt)).scalars().all()
+            return [r.to_pydantic() for r in rows]
+
+    @staticmethod
+    def _event_conditions(
+        source: str | None,
+        entity_id: str | None,
+        team_ids: Collection[str] | None,
+        project_id: str | None,
+        origins: Collection[str] | None,
+    ) -> list[Any]:
+        """The filters of an event list apart from the type; see list_events."""
         conditions: list[Any] = []
         if source is not None:
             conditions.append(EventModel.source == source)
         if entity_id is not None:
             conditions.append(EventModel.entity_id == entity_id)
         if team_ids is not None:
-            if not team_ids:
-                # Scope resolved to zero teams - nothing can belong to it.
-                return []
-            conditions.append(_team_scope_clause(team_ids))
+            conditions.append(_team_scope_clause(select(_json_list(team_ids, "scope_teams").c.value)))
         if project_id is not None:
-            project_teams = await self.list_teams_by_project(project_id)
-            conditions.append(_project_event_scope_clause(project_id, [team.id for team in project_teams]))
+            conditions.append(_project_event_scope_clause(project_id))
         if origins is not None:
             conditions.append(EventModel.origin_node.in_(tuple(origins)))
-
-        if len(types) > 1:
-            stmt = _newest_of_types(types, conditions, limit)
-        else:
-            if types:
-                conditions.append(EventModel.type == types[0])
-            stmt = select(EventModel).where(*conditions).order_by(EventModel.timestamp.desc()).limit(limit)
-        async with get_session(self._db_url) as session:
-            rows = (await session.execute(stmt)).scalars().all()
-            return [r.to_pydantic() for r in rows]
+        return conditions
 
     async def list_event_data_since(
         self, event_type: str, since: datetime,
@@ -3750,20 +3789,21 @@ class StorageRepository:
         limit: int,
         offset: int = 0,
     ) -> tuple[list[Meeting], dict[str, int]]:
-        """Meetings of every team, newest first, and how many there are by status.
+        """Meetings of every team, active ones first, then newest first, and how many there
+        are by status.
 
-        A meeting belongs to the project of the team that holds it. ``status`` narrows the
-        page, not the counts.
+        A meeting belongs to the project of the team that holds it, and is left out once
+        that team is gone. ``status`` narrows the page, not the counts.
         """
-        in_scope = select(MeetingModel)
-        if project_id is not None or self._project_scope:
-            teams = self._apply_project_filter(select(TeamModel.id), TeamModel)
-            if project_id is not None:
-                teams = teams.where(TeamModel.project_id == project_id)
-            in_scope = in_scope.where(MeetingModel.team_id.in_(teams))
+        teams = self._apply_project_filter(select(TeamModel.id), TeamModel)
+        if project_id is not None:
+            teams = teams.where(TeamModel.project_id == project_id)
+        in_scope = select(MeetingModel).where(MeetingModel.team_id.in_(teams))
         counts = in_scope.with_only_columns(MeetingModel.status, func.count()).group_by(MeetingModel.status)
         page = in_scope if status is None else in_scope.where(MeetingModel.status == status)
-        page = page.order_by(MeetingModel.created_at.desc(), MeetingModel.id).limit(limit).offset(offset)
+        page = page.order_by(
+            MeetingModel.status != MeetingStatus.ACTIVE.value, MeetingModel.created_at.desc(), MeetingModel.id,
+        ).limit(limit).offset(offset)
         async with get_session(self._db_url) as session:
             by_status = {row[0]: row[1] for row in await session.execute(counts)}
             rows = (await session.execute(page)).scalars().all()
@@ -4131,8 +4171,10 @@ class StorageRepository:
             row = result.scalar_one_or_none()
             return row.to_pydantic() if row else None
 
-    async def find_agents_by_role(self, role: str, *, project_id: str | None = None) -> list[Agent]:
-        """Find all Agents by role across teams, optionally of one project."""
+    async def find_agents_by_role(
+        self, role: str, *, project_id: str | None = None, active_since: datetime | None = None,
+    ) -> list[Agent]:
+        """Find all Agents by role across teams, optionally of one project or active since a time."""
         async with get_session(self._db_url) as session:
             stmt = (
                 select(AgentModel)
@@ -4141,6 +4183,8 @@ class StorageRepository:
             )
             if project_id is not None:
                 stmt = stmt.where(AgentModel.project_id == project_id)
+            if active_since is not None:
+                stmt = stmt.where(AgentModel.last_active_at >= active_since)
             result = await session.execute(stmt)
             rows = result.scalars().all()
             return [r.to_pydantic() for r in rows]
@@ -4664,20 +4708,21 @@ class StorageRepository:
         if agent_id is not None:
             members = members.where(AgentModel.id == agent_id)
         # A team's agents can have tens of thousands of rows. Their newest are picked from
-        # ix_agent_activities_agent_time alone; only those are read in full.
+        # ix_agent_activities_agent_time alone; only those are read in full. Rows with one
+        # timestamp are listed in the order they were written.
         row_key = literal_column("agent_activities.rowid")
         newest = (
             select(row_key.label("row_key"), AgentActivityModel.timestamp)
             .select_from(AgentActivityModel)
             .where(AgentActivityModel.agent_id.in_(members))
-            .order_by(AgentActivityModel.timestamp.desc())
+            .order_by(AgentActivityModel.timestamp.desc(), row_key)
             .limit(limit)
             .subquery()
         )
         stmt = (
             select(AgentActivityModel)
             .join(newest, newest.c.row_key == row_key)
-            .order_by(newest.c.timestamp.desc())
+            .order_by(newest.c.timestamp.desc(), newest.c.row_key)
         )
         async with get_session(self._db_url) as session:
             rows = (await session.execute(stmt)).scalars().all()
@@ -4741,7 +4786,7 @@ class StorageRepository:
                     AgentActivityModel.status.in_(("failed", "error")),
                     AgentActivityModel.error.isnot(None),
                 )
-                .order_by(AgentActivityModel.timestamp.desc())
+                .order_by(AgentActivityModel.timestamp.desc(), literal_column("agent_activities.rowid"))
                 .limit(error_sample_limit)
             )
             err_rows = (await session.execute(err_stmt)).all()
@@ -4964,46 +5009,36 @@ class StorageRepository:
         self,
         team_id: str | None = None,
         project_id: str | None = None,
-        *,
-        limit: int | None = None,
-        by_rate: bool = False,
     ) -> list[dict]:
-        """Activity density of each agent: its activities over the hours between its first and last.
-
-        Most active first, or densest first with ``by_rate``; ``limit`` rows, or all of them.
-        A span under an hour counts as one.
-        """
+        """Activity density of each agent, most active first: its activities over the hours
+        between its first and last. A span under an hour counts as one."""
         totals = self._activity_totals(
             func.min(AgentActivityModel.timestamp).label("first_active"),
             func.max(AgentActivityModel.timestamp).label("last_active"),
             func.count(AgentActivityModel.tool_name.distinct()).label("tools_used"),
             team_id=team_id, project_id=project_id,
         )
-        hours = (func.julianday(totals.c.last_active) - func.julianday(totals.c.first_active)) * 24
-        span_hours = case((hours > 1.0, hours), else_=1.0)
-        rate = func.round(totals.c.activity_count / span_hours, 2)
-        stmt = select(
-            totals, AgentModel.name.label("agent_name"),
-            func.round(span_hours, 2).label("span_hours"), rate.label("activities_per_hour"),
-        ).join(AgentModel, AgentModel.id == totals.c.agent_id)
-        if by_rate:
-            stmt = stmt.order_by(rate.desc())
-        stmt = stmt.order_by(totals.c.activity_count.desc(), totals.c.agent_id.asc()).limit(limit)
+        stmt = (
+            select(totals, AgentModel.name.label("agent_name"))
+            .join(AgentModel, AgentModel.id == totals.c.agent_id)
+            .order_by(totals.c.activity_count.desc(), totals.c.agent_id.asc())
+        )
         async with get_session(self._db_url) as session:
             rows = (await session.execute(stmt)).all()
-        return [
-            {
+        output: list[dict] = []
+        for row in rows:
+            span_hours = max((row.last_active - row.first_active).total_seconds() / 3600, 1.0)
+            output.append({
                 "agent_id": row.agent_id,
                 "agent_name": row.agent_name or "unknown",
                 "activity_count": row.activity_count,
                 "tools_used": row.tools_used,
-                "span_hours": row.span_hours,
-                "activities_per_hour": row.activities_per_hour,
-                "first_active": row.first_active.isoformat() if row.first_active else None,
-                "last_active": row.last_active.isoformat() if row.last_active else None,
-            }
-            for row in rows
-        ]
+                "span_hours": round(span_hours, 2),
+                "activities_per_hour": round(row.activity_count / span_hours, 2),
+                "first_active": row.first_active.isoformat(),
+                "last_active": row.last_active.isoformat(),
+            })
+        return output
 
     # ================================================================
     # Cross-project messages — always in the global default DB

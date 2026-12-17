@@ -303,11 +303,10 @@ export function ProjectDetailPage() {
   const tab = search.get('tab');
   const activeTab = tab === 'usage' || tab === 'ecosystem' ? tab : 'teams';
   const { data: projectData, isLoading: projectLoading, error: projectError } = useProject(projectId ?? '');
-  const { data: teamsData } = useActiveTeams(projectId ?? '');
+  const { data: activeTeams, isLoading: teamsLoading } = useActiveTeams(projectId ?? '');
   const { data: projSummary, isLoading: summaryLoading, error: summaryError } = useProjectSummary(projectId ?? '');
 
   const project = projectData?.data;
-  const activeTeams = teamsData?.data ?? [];
   // session 队标题按全部已记录会话找 CEO 名；leaders 只含忙碌会话，仅作旧版 API 的兜底。
   const sessionOwners: SummaryLeader[] | null | undefined = projSummary?.sessions ?? projSummary?.leaders;
 
@@ -368,7 +367,7 @@ export function ProjectDetailPage() {
             <div className="flex flex-wrap items-baseline gap-x-8 gap-y-2 border-t pt-3">
               <div className="flex items-baseline gap-2">
                 <span className="text-muted-foreground">{t.projectDetail.activeTeams}</span>
-                <span className="font-medium tabular-nums">{activeTeams.length} {t.projectDetail.teamsUnit}</span>
+                <span className="font-medium tabular-nums">{activeTeams?.length ?? '–'} {t.projectDetail.teamsUnit}</span>
               </div>
               <div className="flex items-baseline gap-2">
                 <span className="text-muted-foreground">{t.projectDetail.historyTeams}</span>
@@ -404,7 +403,7 @@ export function ProjectDetailPage() {
           <WorktreeCard worktrees={projSummary?.worktrees} />
 
           {/* Active Teams */}
-          {activeTeams.length > 0 ? (
+          {activeTeams && activeTeams.length > 0 ? (
             <div className="space-y-4">
               {activeTeams.map((team) => (
                 <ActiveTeamCard key={team.id} team={team} sessions={sessionOwners} />
@@ -415,7 +414,7 @@ export function ProjectDetailPage() {
               <CardContent className="py-8 text-center">
                 <Users className="mx-auto h-8 w-8 text-muted-foreground/50 mb-3" />
                 <p className="text-sm text-muted-foreground">
-                  {t.projectDetail.noActiveTeams}
+                  {activeTeams ? t.projectDetail.noActiveTeams : teamsLoading ? t.common.loading : t.common.notLoaded}
                 </p>
               </CardContent>
             </Card>

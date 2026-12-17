@@ -1457,6 +1457,18 @@ class AgentActivity(BaseModel):
     turn_id: str | None = None
 
 
+class ActivityRow(BaseModel):
+    """What one line of an activity table shows of an AgentActivity."""
+
+    id: str
+    agent_id: str
+    tool_name: str
+    input_summary: str
+    timestamp: datetime
+    duration_ms: int | None
+    status: str
+
+
 class CrossMessageType(enum.StrEnum):
     """Cross-project message type."""
 

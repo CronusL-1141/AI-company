@@ -13,7 +13,7 @@ from aiteam.api import deps
 from aiteam.api.routes import activities, events, meetings, projects, workflows
 from aiteam.storage.connection import close_db
 from aiteam.storage.repository import StorageRepository
-from aiteam.types import MeetingStatus, TaskStatus, WorkflowRun
+from aiteam.types import MeetingStatus, WorkflowRun
 
 
 @pytest.fixture
@@ -39,33 +39,6 @@ async def _get(http, path, **params):
     return response.json()
 
 
-async def test_project_briefs_carry_the_same_state_as_each_projects_summary(client, tmp_path):
-    http, repo = client
-    busy = await repo.create_project("busy", root_path=str(tmp_path / "busy"))
-    quiet = await repo.create_project("quiet", root_path=str(tmp_path / "quiet"))
-    team = await repo.create_team("team", "coordinate", project_id=busy.id)
-    running = await repo.create_task(team.id, "running", project_id=busy.id)
-    await repo.update_task(running.id, status=TaskStatus.RUNNING)
-    await repo.create_task(team.id, "waiting", project_id=busy.id, priority="critical")
-    done = await repo.create_task(team.id, "done", project_id=busy.id)
-    await repo.update_task(done.id, status=TaskStatus.COMPLETED)
-
-    page = await _get(http, "/api/projects/briefs")
-    assert page["total"] == 2
-    briefs = {brief["project_id"]: brief for brief in page["data"]}
-    assert {key: briefs[busy.id][key] for key in ("status", "active_teams", "open_tasks", "completed_tasks")} == {
-        "status": "active", "active_teams": 1, "open_tasks": 2, "completed_tasks": 1}
-    assert [task["title"] for task in briefs[busy.id]["top_tasks"]] == ["waiting"]
-    assert (briefs[quiet.id]["status"], briefs[quiet.id]["open_tasks"]) == ("inactive", 0)
-    for project in (busy, quiet):
-        summary = await _get(http, f"/api/projects/{project.id}/summary")
-        shared = briefs[project.id].keys() & summary.keys()
-        assert shared == {"status", "active_teams", "pending_tasks", "running_tasks", "last_activity_at", "top_tasks"}
-        assert {key: briefs[project.id][key] for key in shared} == {key: summary[key] for key in shared}
-    limited = await _get(http, "/api/projects/briefs", limit=1)
-    assert (len(limited["data"]), limited["total"]) == (1, 2)
-
-
 async def test_meetings_of_every_team_come_in_one_page_with_counts(client):
     http, repo = client
     team = await repo.create_team("team", "coordinate")
@@ -85,12 +58,13 @@ async def test_meetings_of_every_team_come_in_one_page_with_counts(client):
     assert (await http.get("/api/meetings?limit=201")).status_code == 422
 
 
-async def test_events_of_several_types_come_in_one_request(client):
+async def test_one_request_brings_the_newest_events_of_each_type(client):
     http, repo = client
-    for event_type in ("task.failed", "task.created", "task.failure_analyzed"):
+    for event_type in ("task.failure_analyzed", "task.failed", "task.created", "task.failed", "task.failed"):
         await repo.create_event(event_type, "source", {})
-    page = await _get(http, "/api/events", any_type=["task.failed", "task.failure_analyzed"])
-    assert [event["type"] for event in page["data"]] == ["task.failure_analyzed", "task.failed"]
+    page = await _get(http, "/api/events", each_type=["task.failure_analyzed", "task.failed"], limit=2)
+    assert [event["type"] for event in page["data"]] == ["task.failure_analyzed", "task.failed", "task.failed"]
+    assert (await http.get("/api/events?each_type=task.failed&type_prefix=task.")).status_code == 422
 
 
 async def test_workflow_cards_leave_the_result_to_the_runs_own_page(client):
@@ -116,6 +90,7 @@ async def test_activity_rows_leave_out_what_a_table_does_not_show(client):
     path = f"/api/teams/{team.id}/activities"
     [row, _] = (await _get(http, path, fields="row"))["data"]
     [full, _] = (await _get(http, path))["data"]
-    assert row == {**full, "session_id": "", "output_summary": "", "error": None,
-                   "input_summary": "i" * activities.ROW_INPUT_CHARS}
+    assert row == {key: full[key] for key in (
+        "id", "agent_id", "tool_name", "input_summary", "timestamp", "duration_ms", "status")}
+    assert row["input_summary"] == "i" * 400, "the table shows it whole on hover"
     assert (full["output_summary"], full["error"], full["status"]) == ("output", "failed", "error")

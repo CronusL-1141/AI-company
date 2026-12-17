@@ -12,7 +12,7 @@ from math import isfinite
 
 from fastapi import WebSocket
 
-from aiteam.api.ws.protocol import WSEvent
+from aiteam.api.ws.protocol import WSEvent, WSTablesChanged
 
 logger = logging.getLogger(__name__)
 
@@ -76,8 +76,8 @@ class ConnectionManager:
             if not self._channel_index[channel]:
                 del self._channel_index[channel]
 
-    async def broadcast_event(self, event: WSEvent) -> None:
-        """Broadcast events by channel pattern matching.
+    async def broadcast_event(self, event: WSEvent | WSTablesChanged) -> None:
+        """Broadcast a message by channel pattern matching.
 
         Uses fnmatch wildcard matching, e.g. "team.*" matches "team.created" channel.
         """

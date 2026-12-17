@@ -26,19 +26,12 @@ def _reset_engine_pool():
 
 @pytest.fixture(autouse=True)
 def _patch_sqlalchemy_event():
-    """Patch sqlalchemy.event.listens_for to a no-op decorator.
-
-    engine_pool.py attaches a WAL pragma listener via event.listens_for on
-    engine.sync_engine.  In tests, create_async_engine is mocked, so
-    sync_engine is a MagicMock that the real SQLAlchemy event system cannot
-    accept.  This fixture prevents the registration from running at all.
-    """
-    def _noop_listens_for(target, identifier, *args, **kwargs):
-        def decorator(fn):
-            return fn
-        return decorator
-
-    with patch("sqlalchemy.event.listens_for", side_effect=_noop_listens_for):
+    """Register no listeners: create_async_engine is mocked here, and SQLAlchemy's event
+    system refuses a MagicMock as the target."""
+    with (
+        patch("sqlalchemy.event.listens_for", side_effect=lambda *_args, **_kwargs: lambda listener: listener),
+        patch("sqlalchemy.event.listen"),
+    ):
         yield
 
 

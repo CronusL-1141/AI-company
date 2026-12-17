@@ -51,13 +51,13 @@ function harness(options = {}) {
     '@/api/client': { apiFetch: async (url) => { calls.push(url); return summary; } },
     '@/api/projects': { useProject: () => result({ data: project }),
       useProjectSummary: () => ({ ...result(summary, options.error), isLoading: options.loading ?? false }) },
-    '@/api/teams': { useActiveTeams: (projectId) => result({ data: (options.teams ?? []).filter((team) =>
-      team.project_id === projectId && team.status === 'active') }) },
+    '@/api/teams': { useActiveTeams: (projectId) => result(options.teamsMissing ? undefined : (options.teams ?? []).filter((team) =>
+      team.project_id === projectId && team.status === 'active')) },
     '@/api/teamOverview': {
       mergeMembers: (live, recent) => [...live, ...(recent ?? [])],
       useLiveTeamAgents: (node, projectId) => {
         calls.push(['live-agents', projectId]);
-        return result({ data: options.liveTeams ?? [] });
+        return result(options.liveMissing ? undefined : { data: options.liveTeams ?? [] });
       },
       useRecentMembers: (node, filters, enabled) => {
         calls.push(['recent-members', filters, enabled]);
@@ -74,7 +74,7 @@ function harness(options = {}) {
       useWorkflow: (wfId) => result(options.workflowRuns?.[wfId]) },
     '@/api/agents': { useAgents: () => result({ data: [] }), useDeleteAgent: () => mutation },
     '@/api/tasks': { useRunTask: () => mutation }, '@/api/meetings': { useCreateMeeting: () => mutation },
-    '@/api/activities': { useTeamActivities: () => result({ data: [] }) },
+    '@/api/activities': { useTeamActivities: () => result(options.activitiesMissing ? undefined : { data: [] }) },
     '@/api/decisions': { useDecisions: () => result({ data: [] }), useAgentIntents: () => result({ data: [] }) },
     '@/components/tasks/TaskWarnings': { TaskWarnings: () => null },
     '@/components/tasks/useTaskWriteWarnings': { useTaskWriteWarnings: () => ({
@@ -280,6 +280,21 @@ test('an active team card counts every member from one answer for the whole proj
   assert.deepEqual(h.calls.filter(([name]) => name === 'live-agents').map(([, projectId]) => projectId),
     [project.id, project.id], 'the same query for both cards');
   assert.ok(h.calls.filter(([name]) => name === 'recent-members').every(([, , enabled]) => !enabled));
+});
+
+test('what could not be fetched is not shown as none', () => {
+  const teams = [{ id: 'team-a', name: 'team-a', project_id: project.id, status: 'active', config: {}, created_at: project.created_at }];
+  for (const lang of ['zh', 'en']) {
+    const lost = harness({ lang, teams, liveMissing: true, activitiesMissing: true });
+    const html = lost.render();
+    assert.equal(html.split(lost.t.common.notLoaded).length - 1, 2, 'the members and the activity table');
+    for (const none of [lost.t.projectDetail.noMembers, lost.t.projectDetail.noActivityHint, lost.t.projectDetail.memberCount(0)]) {
+      assert.ok(!html.includes(none), none);
+    }
+    const noTeams = harness({ lang, teamsMissing: true });
+    const page = noTeams.render();
+    assert.ok(page.includes(noTeams.t.common.notLoaded) && !page.includes(noTeams.t.projectDetail.noActiveTeams));
+  }
 });
 
 test("a workflow team's card asks for its own latest members, which its run can call working", () => {

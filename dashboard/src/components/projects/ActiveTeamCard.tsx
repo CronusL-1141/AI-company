@@ -178,11 +178,10 @@ export function ActiveTeamCard({
   );
   const liveTeam = live?.data.find(({ id }) => id === team.id);
   const agents = mergeMembers(liveTeam?.agents ?? [], recentMembers).filter((a) => a.role !== 'leader');
-  const memberCount = liveTeam ? liveTeam.agent_count - liveTeam.leader_count : 0;
+  const memberCount = liveTeam && liveTeam.agent_count - liveTeam.leader_count;
   const observedNow = useMemo(() => Date.now(), [agentsUpdatedAt]);
-  const { data: activitiesData } = useTeamActivities(team.id);
+  const { data: activities, isLoading: activitiesLoading } = useTeamActivities(team.id);
   const { data: intentsData } = useAgentIntents(team.id);
-  const activities = activitiesData?.data ?? [];
   const intentMap = useMemo(() => {
     const map = new Map<string, AgentIntent>();
     for (const intent of (intentsData?.data ?? [])) {
@@ -241,7 +240,7 @@ export function ActiveTeamCard({
     [members, observedNow],
   );
 
-  const historyCount = memberCount - activeMembers.length;
+  const historyCount = (memberCount ?? 0) - activeMembers.length;
 
   const DEPT_LABELS: Record<string, string> = {
     qa: t.projectDetail.deptQA,
@@ -289,9 +288,9 @@ export function ActiveTeamCard({
             <NodeBadge origin={team.origin_node} />
             {run ? <WorkflowStatusBadge status={run.status} /> : <TeamStatusBadge status={team.status} />}
             <span className="text-sm text-muted-foreground whitespace-nowrap">
-              {isSession
+              {memberCount !== undefined && (isSession
                 ? t.projectDetail.memberCountSession(busyAgentCount, memberCount)
-                : t.projectDetail.memberCount(memberCount)}
+                : t.projectDetail.memberCount(memberCount))}
             </span>
             {run && (
               <Link
@@ -323,6 +322,8 @@ export function ActiveTeamCard({
       <CardContent>
         {isLoading ? (
           <Skeleton className="h-20 w-full" />
+        ) : memberCount === undefined ? (
+          <p className="py-8 text-center text-sm text-muted-foreground">{t.common.notLoaded}</p>
         ) : memberCount === 0 ? (
           <div className="flex flex-col items-center gap-3 py-8">
             <UserPlus className="h-8 w-8 text-muted-foreground/40" />
@@ -402,7 +403,7 @@ export function ActiveTeamCard({
         )}
 
         {/* Activity tracking table */}
-        <ActivityTable activities={activities} t={t} />
+        <ActivityTable activities={activities?.data} loading={activitiesLoading} t={t} />
 
         {/* Decision timeline */}
         <DecisionTimeline teamId={team.id} />

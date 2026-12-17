@@ -33,6 +33,7 @@ import { useTeamNames } from '@/api/teams';
 import { useT } from '@/i18n';
 import { Plus, LayoutGrid } from 'lucide-react';
 import type { Task } from '@/types';
+import { NeedsCurrentService } from '@/components/shared/NeedsCurrentService';
 import { TeamsNotListed } from '@/components/teams/TeamsNotListed';
 import { TaskManagementFields, managementDraft, managementPayload, managementValid } from '@/components/tasks/TaskManagementFields';
 
@@ -235,10 +236,12 @@ export function TasksPage() {
           <div className="space-y-4">
             <div className="space-y-2">
               <Label htmlFor="task-team">{t.tasks.targetTeam}</Label>
-              <select id="task-team" className="h-9 w-full rounded-md border bg-background px-3 text-sm focus-visible:ring-2 focus-visible:ring-ring" value={newTaskTeamId} onChange={(e) => setNewTaskTeamId(e.target.value)}>
-                <option value="">{t.taskManage.projectOnly}</option>
-                {projectTeams.map((tm) => <option key={tm.id} value={tm.id}>{tm.name}</option>)}
-              </select>
+              <NeedsCurrentService>
+                <select id="task-team" className="h-9 w-full rounded-md border bg-background px-3 text-sm focus-visible:ring-2 focus-visible:ring-ring" value={newTaskTeamId} onChange={(e) => setNewTaskTeamId(e.target.value)}>
+                  <option value="">{t.taskManage.projectOnly}</option>
+                  {projectTeams.map((tm) => <option key={tm.id} value={tm.id}>{tm.name}</option>)}
+                </select>
+              </NeedsCurrentService>
               <TeamsNotListed count={(teamsData?.total ?? 0) - projectTeams.length} />
             </div>
             <div className="space-y-2">

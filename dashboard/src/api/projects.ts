@@ -156,7 +156,7 @@ export interface ProjectBrief {
 export function useProjectBriefs() {
   return useQuery({
     queryKey: ['projects', 'briefs'],
-    queryFn: () => apiFetch<APIListResponse<ProjectBrief>>('/api/projects/briefs?limit=200'),
+    queryFn: () => apiFetch<APIListResponse<ProjectBrief>>('/api/projects/briefs'),
     select: (page) => new Map(page.data.map((brief) => [brief.project_id, brief])),
     refetchInterval: 30_000,
   });

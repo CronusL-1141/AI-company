@@ -6,7 +6,7 @@ import asyncio
 import logging
 import os
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException
 
 from aiteam.api import session_probe, worktree_probe
 from aiteam.api.deps import get_repository
@@ -21,6 +21,7 @@ from aiteam.api.schemas import (
 from aiteam.clock import utc_now
 from aiteam.loop.task_wall_engine import load_task_wall_digest
 from aiteam.services.notices.detectors.registration import clear_registered
+from aiteam.services.project_briefs import BRIEF_TOP_TASKS, project_briefs, project_status
 from aiteam.services.project_sessions import project_sessions
 from aiteam.storage.repository import StorageRepository
 from aiteam.sync import context as sync_context
@@ -30,9 +31,9 @@ from aiteam.types import (
     PhaseStatus,
     Project,
     ProjectBrief,
-    ProjectTopTask,
     RouteSurface,
     TaskStatus,
+    Team,
     TeamStatus,
 )
 
@@ -83,15 +84,13 @@ async def list_projects(
 
 @router.get("/briefs", response_model=APIListResponse[ProjectBrief])
 async def list_project_briefs(
-    limit: int = Query(50, ge=1, le=200),
     repo: StorageRepository = Depends(get_repository),
 ) -> APIListResponse[ProjectBrief]:
-    """Activity and task counts of the projects, in the order of the project list: one
+    """Activity and task counts of every project, in the order of the project list: one
     request for a page that shows a row per project. One project's sessions and
     worktrees are in its summary."""
-    projects = await repo.list_projects()
-    briefs = [(await _observe_project(repo, project))[0] for project in projects[:limit]]
-    return APIListResponse(data=briefs, total=len(projects))
+    briefs = await project_briefs(repo, utc_now())
+    return APIListResponse(data=briefs, total=len(briefs))
 
 
 @router.get("/{project_id}", response_model=APIResponse[dict])
@@ -181,43 +180,22 @@ async def delete_project(
     return APIResponse(data=True, message="项目删除成功")
 
 
-async def _observe_project(repo: StorageRepository, project: Project) -> tuple[ProjectBrief, dict]:
-    """The project's state for a list, and its sessions as ``project_sessions`` reports them."""
-    teams = await repo.list_teams_by_project(project.id)
-    active_teams = sum(team.status == TeamStatus.ACTIVE for team in teams)
-
-    # Task counts and the top of the backlog come from the task-wall digest, the
-    # same numbers the briefing and the task wall report.
-    digest, _ = await load_task_wall_digest(repo, project.id)
-    running = digest.by_status.get(TaskStatus.RUNNING.value, 0)
-
+async def _observe_sessions(repo: StorageRepository, project: Project, teams: list[Team]) -> tuple[dict, bool]:
+    """The project's sessions, and whether one is at work."""
     # Current busy cards and durable history share one read-only projection.
     # Freshness alone never proves that a host is working or has ended.
     probe_complete = True
     try:
         probes = await asyncio.to_thread(session_probe.detect_live_sessions, project.root_path or "")
     except Exception:  # noqa: BLE001 - a failed observation is never an empty-history claim
+        logger.warning("Session probe failed for %s", project.root_path, exc_info=True)
         probes = []
         probe_complete = False
     sessions = await project_sessions(repo, project.id, project.root_path or "", teams, probes, utc_now())
     sessions["sessions_complete"] = sessions["sessions_complete"] and probe_complete
     # Project activity and a currently busy host are different measurements:
     # recent transcript writes still mark activity even when host state is unknown.
-    live_session = bool(sessions["leaders"]) or any(probe.get("live") for probe in probes)
-    return ProjectBrief(
-        project_id=project.id,
-        status="active" if active_teams or running or live_session else "inactive",
-        active_teams=active_teams,
-        pending_tasks=digest.by_status.get(TaskStatus.PENDING.value, 0),
-        running_tasks=running,
-        open_tasks=digest.open_total,
-        completed_tasks=digest.completed_total,
-        last_activity_at=sessions["last_activity_at"],
-        top_tasks=[
-            ProjectTopTask(id=item.id, title=item.title, priority=item.priority, horizon=item.horizon)
-            for item in digest.top[:3]
-        ],
-    ), sessions
+    return sessions, bool(sessions["leaders"]) or any(probe.get("live") for probe in probes)
 
 
 async def _observe_worktrees(root_path: str) -> list[dict]:
@@ -253,17 +231,29 @@ async def project_summary(
     if project is None:
         raise HTTPException(status_code=404, detail=f"项目 {project_id} 不存在")
 
-    # git and the database are read at the same time.
-    (brief, session_summary), worktrees = await asyncio.gather(
-        _observe_project(repo, project), _observe_worktrees(project.root_path or ""))
+    teams = await repo.list_teams_by_project(project_id)
+    active_teams = sum(team.status == TeamStatus.ACTIVE for team in teams)
+
+    # git and the database are read at the same time. Task counts and the top of the
+    # backlog come from the task-wall digest, the same numbers the briefing and the
+    # task wall report.
+    (digest, _), (sessions, live), worktrees = await asyncio.gather(
+        load_task_wall_digest(repo, project_id),
+        _observe_sessions(repo, project, teams),
+        _observe_worktrees(project.root_path or ""),
+    )
+    running = digest.by_status.get(TaskStatus.RUNNING.value, 0)
     return {
-        "status": brief.status,
-        "active_teams": brief.active_teams,
-        "pending_tasks": brief.pending_tasks,
-        "running_tasks": brief.running_tasks,
-        **session_summary,
+        "status": project_status(active_teams, running, live),
+        "active_teams": active_teams,
+        "pending_tasks": digest.by_status.get(TaskStatus.PENDING.value, 0),
+        "running_tasks": running,
+        **sessions,
         "worktrees": worktrees,
-        "top_tasks": [task.model_dump() for task in brief.top_tasks],
+        "top_tasks": [
+            {"id": item.id, "title": item.title, "priority": item.priority, "horizon": item.horizon}
+            for item in digest.top[:BRIEF_TOP_TASKS]
+        ],
     }
 
 

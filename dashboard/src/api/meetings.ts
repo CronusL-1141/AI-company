@@ -1,5 +1,6 @@
 import { keepPreviousData, useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { apiFetch } from './client';
+import { FALLBACK_REFRESH_MS } from './refreshRules';
 import type { Meeting, MeetingMessage, APIResponse, APIListResponse } from '@/types';
 
 /** `total` counts the matching meetings, `by_status` those of the project in every status. */
@@ -20,6 +21,7 @@ export function useMeetings({ projectId, status, page }: {
     queryKey: ['meetings', 'list', projectId, status, page],
     queryFn: () => apiFetch<MeetingPage>(`/api/meetings?${params}`),
     placeholderData: keepPreviousData,
+    refetchInterval: FALLBACK_REFRESH_MS,
   });
 }
 
@@ -39,8 +41,7 @@ export function useMeetingMessages(meetingId: string) {
         `/api/meetings/${meetingId}/messages`,
       ),
     enabled: !!meetingId,
-    // A new message refreshes it (useRealtimeEvents); this covers a lost connection.
-    refetchInterval: 30_000,
+    refetchInterval: FALLBACK_REFRESH_MS,
   });
 }
 

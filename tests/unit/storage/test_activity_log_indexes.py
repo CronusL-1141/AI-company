@@ -13,12 +13,13 @@ import sqlite3
 from pathlib import Path
 
 import pytest
-from sqlalchemy import create_engine, event
+from sqlalchemy import create_engine
 
 from aiteam.storage import connection
 from aiteam.storage.connection import _sqlite_migrate, close_db, get_engine
 from aiteam.storage.models import AgentActivityModel, Base, EventModel
 from aiteam.storage.repository import StorageRepository
+from tests.unit._sent_sql import sent_statements
 
 INDEXES = {
     "ix_events_timestamp": "events (timestamp)",
@@ -83,18 +84,9 @@ async def test_an_index_that_cannot_be_built_is_reported_and_keeps_no_other_from
 
 async def _plans(repo: StorageRepository, read) -> list[str]:
     """The plan of each query ``read`` sends, indexes and tables by name."""
-    sent: list[tuple[str, tuple]] = []
-
-    def capture(_conn, _cursor, statement, parameters, _context, _many):
-        sent.append((statement, tuple(parameters)))
-
-    engine = get_engine(repo.db_url)
-    event.listen(engine.sync_engine, "before_cursor_execute", capture)
-    try:
+    with sent_statements(repo.db_url) as sent:
         await read()
-    finally:
-        event.remove(engine.sync_engine, "before_cursor_execute", capture)
-    async with engine.connect() as con:
+    async with get_engine(repo.db_url).connect() as con:
         return [
             "\n".join(row[3] for row in (await con.exec_driver_sql(f"EXPLAIN QUERY PLAN {sql}", args)).fetchall())
             for sql, args in sent
@@ -105,11 +97,16 @@ async def _plans(repo: StorageRepository, read) -> list[str]:
     ({}, "ix_events_timestamp"),
     ({"event_type": "task.failed"}, "ix_events_type_timestamp"),
     ({"type_prefix": "task."}, "ix_events_type_timestamp"),
-    ({"event_types": ["task.failed", "task.failure_analyzed"]}, "ix_events_type_timestamp"),
-], ids=["latest", "one-type", "prefix", "several-types"])
+], ids=["latest", "one-type", "prefix"])
 async def test_the_latest_events_are_read_newest_first_from_an_index(repo, filters, index):
     [plan] = await _plans(repo, lambda: repo.list_events(limit=5, **filters))
     assert f"INDEX {index}" in plan
+    assert "SCAN events\n" not in f"{plan}\n", "the whole log is read"
+
+
+async def test_the_latest_events_of_each_type_are_read_from_the_type_index(repo):
+    [plan] = await _plans(repo, lambda: repo.list_newest_of_each_type(["task.failed", "cc.tool_use"], limit=5))
+    assert "SEARCH events USING COVERING INDEX ix_events_type_timestamp (type=?)" in plan
     assert "SCAN events\n" not in f"{plan}\n", "the whole log is read"
 
 
@@ -118,7 +115,7 @@ async def test_activity_statistics_are_counted_from_an_index_alone(repo):
         await repo.count_activities_by_tool()
         await repo.get_agent_productivity(limit=20)
         await repo.get_agent_productivity_summary()
-        await repo.get_agent_utilization(limit=5, by_rate=True)
+        await repo.get_agent_utilization()
 
     plans = await _plans(repo, read)
     role_totals = (await _plans(repo, repo.aggregate_activity_stats_by_role))[0]

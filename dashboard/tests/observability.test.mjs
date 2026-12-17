@@ -371,14 +371,15 @@ test('workflow network errors reject instead of being converted to empty lists',
   await assert.rejects(h.queries.at(-1).queryFn, /network unavailable/);
 });
 
-test('failures are one request for both event types, outside the keys every event refreshes', async () => {
+test('failures are one request for the latest of both event types, outside the keys every event refreshes', async () => {
   const h = harness({ apiFetch: async () => ({ data: [], total: 0 }) });
   h.load('api/events.ts').useFailureEvents('project-one');
   await Promise.all(h.queries.map((query) => query.queryFn()));
   assert.equal(h.apiCalls.length, 1);
   const url = new URL(h.apiCalls[0], 'http://test.invalid');
   assert.equal(url.pathname, '/api/events');
-  assert.deepEqual(url.searchParams.getAll('any_type'), ['task.failed', 'task.failure_analyzed']);
+  assert.deepEqual(url.searchParams.getAll('each_type'), ['task.failure_analyzed', 'task.failed']);
+  assert.equal(url.searchParams.get('limit'), '100', 'of each, as when every type was its own request');
   assert.equal(url.searchParams.get('project_id'), 'project-one');
   assert.equal(h.queries[0].queryKey[0], 'failure-events');
 });

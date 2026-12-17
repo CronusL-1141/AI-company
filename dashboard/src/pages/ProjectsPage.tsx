@@ -46,7 +46,8 @@ const priorityVariant: Record<string, 'destructive' | 'default' | 'secondary' | 
 function ProjectStatusBadge({ brief, loading }: { brief: ProjectBrief | undefined; loading: boolean }) {
   const t = useT();
   if (loading) return <Skeleton className="h-5 w-14 inline-block" />;
-  const isActive = brief?.status === 'active';
+  if (!brief) return <span className="text-muted-foreground" title={t.common.notLoaded}>--</span>;
+  const isActive = brief.status === 'active';
   return (
     <Badge variant={isActive ? 'default' : 'secondary'} className={isActive ? 'bg-green-600 hover:bg-green-700' : ''}>
       {isActive ? t.projects.statusActive : t.projects.statusInactive}
@@ -54,9 +55,19 @@ function ProjectStatusBadge({ brief, loading }: { brief: ProjectBrief | undefine
   );
 }
 
-function ProjectExpandedRow({ brief, updatedAt }: { brief: ProjectBrief | undefined; updatedAt: string }) {
+function ProjectExpandedRow({ brief, loading, updatedAt }: {
+  brief: ProjectBrief | undefined; loading: boolean; updatedAt: string;
+}) {
   const t = useT();
-  if (!brief) return null;
+  if (!brief) {
+    return (
+      <TableRow>
+        <TableCell colSpan={5} className="bg-muted/30 py-3 px-6 text-sm text-muted-foreground">
+          {loading ? t.common.loading : t.common.notLoaded}
+        </TableCell>
+      </TableRow>
+    );
+  }
 
   return (
     <TableRow>
@@ -351,7 +362,7 @@ function ProjectRowGroup({
         </TableCell>
       </TableRow>
       {expanded && (
-        <ProjectExpandedRow brief={brief} updatedAt={project.updated_at} />
+        <ProjectExpandedRow brief={brief} loading={briefLoading} updatedAt={project.updated_at} />
       )}
     </>
   );

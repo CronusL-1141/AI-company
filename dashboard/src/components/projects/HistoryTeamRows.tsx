@@ -202,7 +202,7 @@ export function ProjectHistory({ projectId, sessions }: { projectId: string; ses
     <div className="space-y-3">
       <div className="flex flex-wrap items-center gap-2 text-muted-foreground">
         <History className="h-4 w-4" />
-        <h3 className="text-sm font-medium">{t.projectDetail.historyTeamsTitle(page?.total ?? 0)}</h3>
+        <h3 className="text-sm font-medium">{t.projectDetail.historyTeamsTitle(page?.total ?? '–')}</h3>
         <label className="ml-auto flex items-center gap-1.5 text-xs">
           <input type="checkbox" checked={onlyWithSubagents}
             onChange={(event) => { setOnlyWithSubagents(event.target.checked); setCursors([]); }} />

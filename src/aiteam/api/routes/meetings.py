@@ -115,7 +115,7 @@ async def list_all_meetings(
     offset: int = Query(0, ge=0, le=9_223_372_036_854_775_807),
     repo: StorageRepository = Depends(get_scoped_repository),
 ) -> MeetingPage:
-    """Meetings of every team, newest first."""
+    """Meetings of every team, active ones first, then newest first."""
     meetings, by_status = await repo.list_meetings_page(
         project_id=project_id or None, status=status, limit=limit, offset=offset,
     )

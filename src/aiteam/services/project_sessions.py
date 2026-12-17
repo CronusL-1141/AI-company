@@ -7,6 +7,8 @@ Container completion and automatic offline transitions retain session identity.
 from __future__ import annotations
 
 import asyncio
+import logging
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -15,6 +17,8 @@ from aiteam.clock import ensure_utc, from_timestamp
 from aiteam.storage.partition import is_own
 from aiteam.storage.repository import StorageRepository
 from aiteam.types import Agent, HarnessId, TaskStatus, Team, ctx_tier_of
+
+logger = logging.getLogger(__name__)
 
 # History rows in one summary. Live sessions are always returned, even past this.
 MAX_SUMMARY_SESSIONS = 20
@@ -46,10 +50,9 @@ def _fresh(value: str | None, now: datetime) -> bool:
         return False
 
 
-def _file_history(root_path: str) -> tuple[dict[str, dict], dict[str, dict], bool]:
+def _transcripts(root_path: str) -> tuple[dict[str, dict], bool]:
     """Only stat historical transcripts; content/context reads stay in the live probe."""
     rows: dict[str, dict] = {}
-    registry: dict[str, dict] = {}
     complete = True
     try:
         if root_path:
@@ -61,9 +64,17 @@ def _file_history(root_path: str) -> tuple[dict[str, dict], dict[str, dict], boo
                             rows[path.stem] = {"last_active_at": _time(from_timestamp(path.stat().st_mtime))}
                     except OSError:
                         complete = False
-        records = session_registry.read_sessions()
+    except Exception:  # noqa: BLE001 - history is an observation, not an availability gate
+        logger.warning("Session transcripts of %s could not be listed", root_path, exc_info=True)
+        complete = False
+    return rows, complete
+
+
+def _registered_sessions() -> tuple[dict[str, dict], bool]:
+    registry: dict[str, dict] = {}
+    try:
         # Prefer a living registry row if a resumed session appears in two pids.
-        for record in records:
+        for record in session_registry.read_sessions():
             if not record.session_id:
                 continue
             row = registry.setdefault(record.session_id, {})
@@ -72,8 +83,9 @@ def _file_history(root_path: str) -> tuple[dict[str, dict], dict[str, dict], boo
                 continue
             row.update(cc_pid=record.pid, cc_status=record.status or None, cc_process_alive=alive)
     except Exception:  # noqa: BLE001 - history is an observation, not an availability gate
-        complete = False
-    return rows, registry, complete
+        logger.warning("The session registry could not be read", exc_info=True)
+        return registry, False
+    return registry, True
 
 
 def _empty(session_id: str) -> dict:
@@ -93,11 +105,33 @@ def _elsewhere(origin: str) -> bool:
     return not is_own(origin)
 
 
-async def project_sessions(
-    repo: StorageRepository, project_id: str, root_path: str,
-    teams: list[Team], probes: list[dict], now: datetime,
-) -> dict:
-    file_rows, registry, complete = await asyncio.to_thread(_file_history, root_path)
+def _latest_leaders(leaders: list[Agent]) -> dict[str, Agent]:
+    """Each session's most recently active leader record."""
+    latest: dict[str, Agent] = {}
+    for leader in sorted(leaders, reverse=True, key=lambda leader: (
+            _time(leader.last_active_at) or "", _time(leader.created_at), leader.id)):
+        latest.setdefault(leader.session_id, leader)
+    return latest
+
+
+def _codex_observations(latest: dict[str, Agent], now: datetime) -> dict[str, tuple[str, str]]:
+    """The native records of recently active Codex sessions. Call from a worker thread.
+
+    The bounded tail read only refines a recent DB observation; old history
+    keeps its DB status instead of costing a file read per request.
+    """
+    observations = {
+        session_id: _codex_activity(leader, now) for session_id, leader in latest.items()
+        if _fresh(_time(leader.last_active_at), now) and not _elsewhere(leader.origin_node)
+    }
+    return {session_id: observation for session_id, observation in observations.items() if observation}
+
+
+def _session_rows(
+    file_rows: dict[str, dict], registry: dict[str, dict], teams: list[Team], leaders: list[Agent],
+    native: dict[str, tuple[str, str]], probes: list[dict], now: datetime,
+) -> dict[str, dict]:
+    """One row per session that any source knows, by session id."""
     rows = {session_id: _empty(session_id) for session_id in file_rows}
     for session_id, metadata in file_rows.items():
         rows[session_id].update(metadata, harness=HarnessId.CLAUDE_CODE.value,
@@ -105,7 +139,6 @@ async def project_sessions(
 
     # A container's identity survives a missing/rebound Leader. Its lifecycle is
     # deliberately not projected as host-session status.
-    team_by_id = {team.id: team for team in teams}
     for team in teams:
         owner = team.config.get("owner_session_id")
         if team.config.get("kind") != "session" or not isinstance(owner, str) or not owner.strip():
@@ -116,24 +149,13 @@ async def project_sessions(
         if recorded and (not row["started_at"] or recorded < row["started_at"]):
             row["started_at"] = recorded
 
-    try:
-        leaders = [leader for leader in await repo.find_agents_by_role("leader", project_id=project_id)
-                   if leader.session_id and leader.session_id.strip()]
-    except Exception:  # noqa: BLE001
-        leaders = []
-        complete = False
-    leaders.sort(key=lambda leader: (_time(leader.last_active_at) or "", _time(leader.created_at), leader.id),
-                 reverse=True)
-    latest: dict[str, Agent] = {}
     for leader in leaders:
-        session_id = leader.session_id
-        row = rows.setdefault(session_id, _empty(session_id))
+        row = rows.setdefault(leader.session_id, _empty(leader.session_id))
         recorded = _time(leader.created_at)
         if recorded and (not row["started_at"] or recorded < row["started_at"]):
             row["started_at"] = recorded
-        if session_id in latest:
-            continue
-        latest[session_id] = leader
+    for session_id, leader in _latest_leaders(leaders).items():
+        row = rows[session_id]
         row.update(name=leader.name, model=leader.model or "",
                    harness=leader.harness.value if leader.harness is not None else row["harness"],
                    status=str(leader.status), current_task=leader.current_task or "",
@@ -148,27 +170,17 @@ async def project_sessions(
             else "offline" if leader.status == "offline" else "unknown"
         )
 
-    # The bounded tail read only refines a recent DB observation; old history
-    # keeps its DB status instead of costing a file read per request.
-    # Another node's session is shown as that node last reported it: this machine's
-    # files, processes and registry say nothing about it (a copy of its transcript
-    # synced here would read as live).
-    elsewhere = {session_id for session_id, row in rows.items() if _elsewhere(row["origin_node"])}
-    native = await asyncio.to_thread(
-        lambda: {session_id: _codex_activity(leader, now) for session_id, leader in latest.items()
-                 if leader.harness == HarnessId.CODEX and _fresh(_time(leader.last_active_at), now)
-                 and session_id not in elsewhere},
-    )
-    for session_id, observation in native.items():
-        if observation is None:
-            continue
-        state, observed_at = observation
+    for session_id, (state, observed_at) in native.items():
         row = rows[session_id]
         row.update(activity_state=state, status="busy" if state == "busy" else "waiting",
                    status_source="codex_rollout", observation_at=observed_at)
         if not row["last_active_at"] or observed_at > row["last_active_at"]:
             row["last_active_at"] = observed_at
 
+    # Another node's session is shown as that node last reported it: this machine's
+    # files, processes and registry say nothing about it (a copy of its transcript
+    # synced here would read as live).
+    elsewhere = {session_id for session_id, row in rows.items() if _elsewhere(row["origin_node"])}
     for probe in probes:
         session_id = probe["session_id"]
         if session_id in elsewhere:
@@ -200,9 +212,69 @@ async def project_sessions(
             row["activity_state"] = "unknown"
         row["live"] = row["activity_state"] == "busy" and fresh
         row["ctx_tier"] = ctx_tier_of(row["ctx_tokens"])
+    return rows
+
+
+@dataclass(frozen=True)
+class ProjectActivity:
+    """What ``project_sessions`` and the live probe conclude about a project, without its sessions."""
+
+    live: bool  # a session is busy, or one's transcript was just written
+    last_active_at: str | None
+
+
+async def project_activity(
+    roots: dict[str, str], leaders: list[Agent], now: datetime,
+) -> dict[str, ProjectActivity]:
+    """The activity of each project of ``roots`` (project id -> root path).
+
+    ``leaders`` are those of any project active within LIVE_WINDOW: an earlier one cannot
+    be live, and its last activity is the caller's to add. Reads no transcript of a
+    Claude Code session, only when it was written.
+    """
+    leaders_of: dict[str, list[Agent]] = {}
+    for leader in leaders:
+        if leader.project_id and leader.session_id and leader.session_id.strip():
+            leaders_of.setdefault(leader.project_id, []).append(leader)
+
+    def observe() -> dict[str, ProjectActivity]:
+        registry, _ = _registered_sessions()
+        activity = {}
+        for project_id, root_path in roots.items():
+            written = max((row["last_active_at"] for row in _transcripts(root_path)[0].values()), default=None)
+            own = leaders_of.get(project_id, [])
+            rows = _session_rows({}, registry, [], own, _codex_observations(_latest_leaders(own), now), [], now)
+            just_written = written is not None and now - datetime.fromisoformat(written) < session_probe.LIVE_WINDOW
+            activity[project_id] = ProjectActivity(
+                live=just_written or any(row["live"] for row in rows.values()),
+                last_active_at=max(filter(None, [written, *(row["last_active_at"] for row in rows.values())]),
+                                   default=None),
+            )
+        return activity
+
+    return await asyncio.to_thread(observe)
+
+
+async def project_sessions(
+    repo: StorageRepository, project_id: str, root_path: str,
+    teams: list[Team], probes: list[dict], now: datetime,
+) -> dict:
+    (file_rows, listed), (registry, registered) = await asyncio.to_thread(
+        lambda: (_transcripts(root_path), _registered_sessions()))
+    complete = listed and registered
+    try:
+        leaders = [leader for leader in await repo.find_agents_by_role("leader", project_id=project_id)
+                   if leader.session_id and leader.session_id.strip()]
+    except Exception:  # noqa: BLE001
+        logger.warning("The leaders of project %s could not be read", project_id, exc_info=True)
+        leaders = []
+        complete = False
+    native = await asyncio.to_thread(_codex_observations, _latest_leaders(leaders), now)
+    rows = _session_rows(file_rows, registry, teams, leaders, native, probes, now)
 
     # Only exact persisted identifiers carry attribution. A display label in
     # assigned_to and historical worked_on links cannot prove a current executor.
+    team_by_id = {team.id: team for team in teams}
     try:
         running = await repo.list_tasks_by_project(project_id, status=TaskStatus.RUNNING)
         assigned_agents: dict[str, Agent | None] = {}

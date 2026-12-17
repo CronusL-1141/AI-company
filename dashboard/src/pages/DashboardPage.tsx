@@ -61,9 +61,8 @@ function ActiveProjectCard({
   statuses: DashboardTeamSummary[];
 }) {
   const t = useT();
-  const completed = brief?.completed_tasks ?? 0;
-  const total = completed + (brief?.open_tasks ?? 0);
-  const pct = total > 0 ? Math.round((completed / total) * 100) : 0;
+  const total = brief && brief.completed_tasks + brief.open_tasks;
+  const pct = brief && total ? Math.round((brief.completed_tasks / total) * 100) : 0;
   const projectAgents = [...new Map(statuses.flatMap((s) => s.agents).map((a) => [a.id, a])).values()];
   const busyAgents = projectAgents.filter((a) => isFreshWorking(a)).length;
   const hasRunning = statuses.some((s) => s.active_task_count > 0);
@@ -82,8 +81,8 @@ function ActiveProjectCard({
         {/* 进度条 */}
         <div className="space-y-1">
           <div className="flex justify-between text-xs text-muted-foreground">
-            <span>{t.dashboard.taskProgress(completed, total)}</span>
-            <span>{pct}%</span>
+            <span>{t.dashboard.taskProgress(brief?.completed_tasks ?? '--', total ?? '--')}</span>
+            <span>{brief ? `${pct}%` : '--'}</span>
           </div>
           <div className="h-2 w-full rounded-full bg-muted overflow-hidden">
             <div
@@ -282,6 +281,7 @@ export function DashboardPage() {
 
   const { data: eventsData, isLoading: eventsLoading } = useEvents({ limit: 5 });
   const recentEvents = eventsData?.data ?? [];
+  const lastEvent = recentEvents[0];
 
   if (teamsLoading || projectsLoading) {
     return (
@@ -410,14 +410,12 @@ export function DashboardPage() {
               </div>
               <div className="flex items-center justify-between">
                 <span className="text-sm text-muted-foreground">{t.dashboard.teamCount}</span>
-                <span className="text-sm font-medium">{totals?.team_count ?? 0}</span>
+                <span className="text-sm font-medium">{totals?.team_count ?? '--'}</span>
               </div>
               <div className="flex items-center justify-between">
                 <span className="text-sm text-muted-foreground">{t.dashboard.lastActivity}</span>
                 <span className="text-sm font-medium">
-                  {recentEvents.length > 0
-                    ? formatDateTime(recentEvents[0].timestamp)
-                    : t.dashboard.noActivity}
+                  {lastEvent ? formatDateTime(lastEvent.timestamp) : eventsData ? t.dashboard.noActivity : '--'}
                 </span>
               </div>
             </div>
@@ -513,7 +511,7 @@ export function DashboardPage() {
             </div>
           ) : recentEvents.length === 0 ? (
             <p className="py-4 text-center text-sm text-muted-foreground">
-              {t.dashboard.noActivityRecords}
+              {eventsData ? t.dashboard.noActivityRecords : t.common.notLoaded}
             </p>
           ) : (
             <div className="space-y-2">

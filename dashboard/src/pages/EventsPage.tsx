@@ -70,15 +70,15 @@ export function EventsPage() {
     { value: '200', label: t.events.limit200 },
   ];
 
-  // Merge WS events on top of API events. A pushed event has no id, and its source is its
-  // channel: the same event from the API is known by its time and type.
+  // Pushed and stored events as one list, newest first. A pushed event has no id, and its
+  // source is its channel: the same event from the API is known by its time and type.
   const mergedEvents = useMemo(() => {
     const sameEvent = (ev: Event) => `${serverTimeMs(ev.timestamp)} ${ev.type}`;
     const stored = new Set(apiEvents.map(sameEvent));
     const seen = new Set<string>();
     const result: (Event & { _isNew?: boolean })[] = [];
 
-    // WS events first (newer); they name no machine, so a machine filter shows stored events only
+    // Pushed events name no machine, so a machine filter shows stored events only
     for (const ws of node === EVERY_NODE ? wsEvents : []) {
       const ev: Event & { _isNew?: boolean } = {
         id: ws.timestamp + ws.type + ws.source,
@@ -97,15 +97,11 @@ export function EventsPage() {
       }
     }
 
-    // Then API events
-    for (const ev of apiEvents) {
-      if (!seen.has(ev.id)) {
-        seen.add(ev.id);
-        result.push(ev);
-      }
-    }
-
-    return result.slice(0, Number(limit));
+    // A pushed event the store does not have can be older than stored ones.
+    result.push(...apiEvents);
+    return result
+      .sort((a, b) => serverTimeMs(b.timestamp) - serverTimeMs(a.timestamp))
+      .slice(0, Number(limit));
   }, [wsEvents, apiEvents, typeFilter, sourceFilter, limit, node]);
 
   return (

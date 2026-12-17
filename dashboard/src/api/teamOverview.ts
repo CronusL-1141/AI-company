@@ -2,6 +2,7 @@ import { useQuery } from '@tanstack/react-query';
 import { originParam } from '@/lib/nodes';
 import type { Agent, APIResponse, Team } from '@/types';
 import { apiFetch } from './client';
+import { FALLBACK_REFRESH_MS } from './refreshRules';
 import { TEAM_DASHBOARD_SUMMARY, TEAM_LIVE_AGENTS, TEAM_RECENT_MEMBERS } from './teamOverviewKeys';
 
 export type TeamOverviewAgent = Pick<Agent,
@@ -49,6 +50,7 @@ export function useDashboardSummary(node: string | null) {
     queryFn: ({ signal }) => apiFetch<APIResponse<DashboardTeamSummary[]> & { totals: DashboardTotals }>(
       `/api/teams/dashboard/summary?${params}`, { signal },
     ),
+    refetchInterval: FALLBACK_REFRESH_MS,
   });
 }
 

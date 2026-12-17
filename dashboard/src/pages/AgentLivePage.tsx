@@ -27,7 +27,7 @@ function useAllAgents(projectId: string | undefined, showOthers: boolean) {
   const agents = useMemo(() => mergeMembers(teams?.flatMap((team) => team.agents) ?? [], recent), [teams, recent]);
   const total = teams?.reduce((sum, team) => sum + team.agent_count, 0) ?? 0;
 
-  return { agents, total, teams: teams ?? [], isLoading, error, refreshedAt: dataUpdatedAt };
+  return { agents, total, teams: teams ?? [], loaded: !!teams, isLoading, error, refreshedAt: dataUpdatedAt };
 }
 
 const STATUS_ORDER: Record<AgentStatus, number> = { busy: 0, waiting: 1, offline: 2 };
@@ -118,7 +118,7 @@ function StatusBadge({ status }: StatusBadgeProps) {
 interface StatCardProps {
   icon: React.ElementType;
   label: string;
-  value: number;
+  value: number | string;
   colorClass?: string;
 }
 
@@ -189,7 +189,7 @@ export function AgentLivePage() {
 
   const selectedProject = projectFilter === '__all__' ? undefined : projectFilter;
   const [showDormant, setShowDormant] = useState(false);
-  const { agents, total, teams, isLoading, error, refreshedAt } = useAllAgents(selectedProject, showDormant);
+  const { agents, total, teams, loaded, isLoading, error, refreshedAt } = useAllAgents(selectedProject, showDormant);
   const { active: activeAgents, dormant: dormantAgents } = useMemo(
     () => partitionAgents(agents),
     [agents, refreshedAt],
@@ -241,13 +241,13 @@ export function AgentLivePage() {
         <StatCard
           icon={Activity}
           label={t.agentLive.statBusyLeaders}
-          value={leaderCount}
+          value={loaded ? leaderCount : '--'}
           colorClass="text-green-500"
         />
         <StatCard
           icon={Users}
           label={t.agentLive.statBusyMembers}
-          value={activeAgents.length - leaderCount}
+          value={loaded ? activeAgents.length - leaderCount : '--'}
         />
       </div>
 
