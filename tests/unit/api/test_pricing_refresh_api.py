@@ -1,4 +1,4 @@
-"""The account page starts the price catalog refresh; the pricing routes show and switch it.
+"""The overview and account reads start price checks. The status route is read-only.
 
 The app runs the real application lifespan (its dependencies stubbed), so every test
 ends through the API's own shutdown hook. The table is served from a saved slice of
@@ -6,6 +6,7 @@ LiteLLM's real one on an ephemeral local port; nothing reaches the network.
 """
 
 import asyncio
+import json
 import threading
 import time
 from contextlib import asynccontextmanager, contextmanager
@@ -24,7 +25,7 @@ from aiteam.api import app as app_module
 from aiteam.api import deps, request_ledger
 from aiteam.api.routes import account_usage as routes
 from aiteam.api.routes import pricing as pricing_routes
-from aiteam.api.routes import system
+from aiteam.api.routes import pricing_usage, system
 from aiteam.clock import utc_now
 from aiteam.services import pricing_refresh
 from aiteam.services.pricing import bundled_catalog, load_catalog
@@ -52,6 +53,7 @@ REAL_START = pricing_refresh._start_child
 KEY = account_key("refresh")
 PAGE = f"/api/account-usage/{KEY}"
 STATUS = "/api/pricing/auto-update"
+OVERVIEW = "/api/pricing/usage-series?grain=day&span=365"
 # The refresh child only sleeps, ending by itself long after any test's deadline.
 SLEEPER = "import time; time.sleep(20)"
 
@@ -94,9 +96,10 @@ def serve(tmp_path, monkeypatch):
     @contextmanager
     def served():
         app = FastAPI(lifespan=app_module._application_lifespan)
-        for router in (routes.router, pricing_routes.router, system.router):
+        for router in (routes.router, pricing_routes.router, pricing_usage.router, system.router):
             app.include_router(router)
         app.dependency_overrides[routes.get_account_repository] = lambda: repository
+        app.dependency_overrides[pricing_usage.get_repository] = lambda: repository
         with TestClient(app) as connected:
             yield connected, state
 
@@ -114,9 +117,9 @@ def use_a_model_the_catalog_lacks(connected, state):
 
 def finish_refresh(connected):
     async def wait():
-        refresher = pricing_refresh._current()
-        if refresher is not None and refresher.task is not None:
-            await asyncio.wait({refresher.task})
+        task = pricing_refresh._current()
+        if task is not None:
+            await asyncio.wait({task})
 
     connected.portal.call(wait)
 
@@ -125,13 +128,16 @@ def finish_refresh(connected):
 def table_server(monkeypatch):
     """LiteLLM's table on an ephemeral loopback port; proxies are bypassed for it."""
 
+    server_state = SimpleNamespace(calls=0, body=TABLE)
+
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):  # noqa: N802 - the http.server hook name
+            server_state.calls += 1
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(TABLE)))
+            self.send_header("Content-Length", str(len(server_state.body)))
             self.end_headers()
-            self.wfile.write(TABLE)
+            self.wfile.write(server_state.body)
 
         def log_message(self, *args):
             pass
@@ -145,9 +151,113 @@ def table_server(monkeypatch):
     host, port = server.server_address
     monkeypatch.setattr(pricing_refresh, "TABLE_URL", f"http://{host}:{port}/model_prices_and_context_window.json")
     monkeypatch.setattr(pricing_refresh, "_start_child", REAL_START)
-    yield
+    yield server_state
     server.shutdown()
     server.server_close()
+
+
+def test_status_shows_both_catalogs_without_an_account_or_a_download(serve, table_server, monkeypatch):
+    with serve() as (connected, state):
+        status = connected.get(STATUS).json()["data"]
+        assert status["configured"] is False and "enabled" not in status
+        assert status["codex_catalog"]["version"] == bundled_catalog().version
+        assert status["claude_catalog"]["version"] == "anthropic-2026-12-16"
+        for key in ("codex_catalog", "claude_catalog"):
+            assert status[key]["origin"] == "bundled" and status[key]["verified_at"]
+        configured = state.data / "selected.json"
+        configured.write_text(bundled_catalog().model_dump_json())
+        monkeypatch.setenv("AITEAM_PRICING_CATALOG", str(configured))
+        selected = connected.get(STATUS).json()["data"]
+        assert selected["configured"] and selected["codex_catalog"]["origin"] == "env"
+        assert selected["claude_catalog"] == status["claude_catalog"]
+        configured.unlink()
+        unreadable = connected.get(STATUS).json()["data"]
+        assert unreadable["configured"] and unreadable["codex_catalog"] is None
+        assert unreadable["claude_catalog"] == status["claude_catalog"]
+        assert str(configured) not in json.dumps(unreadable)
+        assert table_server.calls == 0
+
+
+def test_overview_checks_both_catalogs_on_first_read_and_again_after_one_day(serve, table_server, monkeypatch):
+    sample = Path(__file__).resolve().parents[2] / "fixtures" / "litellm" / "anthropic_sample.json"
+    table_server.body = json.dumps(json.loads(TABLE) | json.loads(sample.read_bytes())).encode()
+    clock = [utc_now()]
+    monkeypatch.setattr(pricing_refresh, "utc_now", lambda: clock[0])
+    with serve() as (connected, state):
+        def read():
+            response = connected.get(OVERVIEW)
+            assert response.status_code == 200, response.text
+            finish_refresh(connected)
+            return connected.get(STATUS).json()["data"]
+
+        first = read()
+        assert table_server.calls == 1
+        assert first["last_attempt"]["outcome"] == first["claude_last_attempt"]["outcome"] == "updated"
+        assert first["last_success_at"] and first["claude_last_success_at"]
+        for key in ("codex_catalog", "claude_catalog"):
+            assert first[key]["version"].startswith("litellm-") and first[key]["origin"] == "local"
+        clock[0] += timedelta(hours=24, microseconds=-1)
+        assert read() == first and table_server.calls == 1
+        clock[0] += timedelta(microseconds=1)
+        next_day = read()
+        assert table_server.calls == 2
+        assert next_day["last_attempt"]["outcome"] == next_day["claude_last_attempt"]["outcome"] == "unchanged"
+        assert next_day["claude_last_success_at"] != first["claude_last_success_at"]
+
+        saved = json.loads((state.data / "pricing" / "fetch-state.json").read_bytes())
+        assert set(saved) == {"last_attempt", "last_success_at"}
+
+
+def test_a_claude_gap_retries_at_six_hours_and_keeps_each_providers_last_success(serve, table_server, monkeypatch):
+    from aiteam.storage.connection import get_session
+    from aiteam.storage.models import UsageTimeBucketModel
+    from aiteam.usage_tally import bucket_of
+
+    clock = [utc_now()]
+    monkeypatch.setattr(pricing_refresh, "utc_now", lambda: clock[0])
+
+    async def gap(url):
+        async with get_session(url) as session:
+            session.add(UsageTimeBucketModel(
+                source_id="new", bucket_epoch=bucket_of(utc_now()), harness="claude-code", model="claude-example",
+                input_tokens=5, cache_creation_tokens=0, cache_read_tokens=0, output_tokens=8, service_tier="",
+                requests=1, measured_at=utc_now(),
+            ))
+
+    with serve() as (connected, state):
+        connected.portal.call(gap, state.url)
+
+        def read():
+            response = connected.get(OVERVIEW)
+            assert response.status_code == 200 and response.json()["data"]["unpriced"][0]["model"] == "claude-example"
+            finish_refresh(connected)
+            return connected.get(STATUS).json()["data"]
+
+        original = read()
+        assert original["last_attempt"]["outcome"] == "updated"
+        assert original["claude_last_attempt"]["outcome"] == "failed"
+        table_server.body = (Path(__file__).parents[2] / "fixtures/litellm/anthropic_sample.json").read_bytes()
+        clock[0] += timedelta(hours=6, microseconds=-1)
+        assert read() == original and table_server.calls == 1
+        clock[0] += timedelta(microseconds=1)
+        retry = read()
+        assert table_server.calls == 2
+        assert retry["last_attempt"]["outcome"] == "failed"
+        assert retry["last_success_at"] == original["last_success_at"]
+        assert retry["claude_last_attempt"]["outcome"] == "updated"
+        assert retry["claude_last_success_at"]
+        table_server.body = b"not json"
+        clock[0] += timedelta(hours=6)
+        broken = read()
+        assert table_server.calls == 3
+        assert broken["last_attempt"]["error"] == broken["claude_last_attempt"]["error"] == "structure"
+        assert broken["last_success_at"] == retry["last_success_at"]
+        assert broken["claude_last_success_at"] == retry["claude_last_success_at"]
+        clock[0] += timedelta(days=2)
+        monkeypatch.setenv("AITEAM_PRICING_CATALOG", str(state.data / "configured.json"))
+        configured = read()
+        assert configured["configured"] and configured["codex_catalog"] is None
+        assert configured["last_attempt"] == broken["last_attempt"] and table_server.calls == 3
 
 
 def test_a_missing_price_on_the_page_refreshes_the_catalog_and_the_recorder_prices_it_then(serve, table_server):
@@ -163,7 +273,13 @@ def test_a_missing_price_on_the_page_refreshes_the_catalog_and_the_recorder_pric
         finish_refresh(connected)  # the real one-shot child downloads, checks and writes the catalog
 
         status = connected.get(STATUS).json()["data"]
-        assert set(status) == {"enabled", "last_attempt", "last_success_at"}  # the switch and the attempt only
+        assert set(status) == {"last_attempt", "last_success_at",
+                               "claude_last_attempt", "claude_last_success_at",
+                               "configured", "codex_catalog", "claude_catalog"}
+        # This saved price table only lists OpenAI models. Claude must report its own failure.
+        assert status["claude_last_attempt"]["error"] == "structure"
+        assert status["claude_last_attempt"]["started_at"] == status["last_attempt"]["started_at"]
+        assert status["claude_last_success_at"] is None
         assert status["last_attempt"]["outcome"] == "updated" and status["last_attempt"]["error"] is None
         assert status["last_success_at"] and (state.data / "pricing" / "openai_pricing.json").is_file()
         connected.portal.call(state.recorder.run_once)  # its next round, within seconds in the API
@@ -180,7 +296,7 @@ def test_a_missing_price_on_the_page_refreshes_the_catalog_and_the_recorder_pric
 
 
 def test_a_manual_capture_reads_the_quota_and_asks_for_no_refresh(serve, monkeypatch):
-    """Only the account page asks for one (docs/pricing-auto-maintenance-design.md section 6)."""
+    """Capturing a quota sample does not ask for a catalog check."""
     asked = []
     monkeypatch.setattr(pricing_refresh, "request_refresh", lambda choice, models, *, now: asked.append(list(models)))
 
@@ -213,7 +329,8 @@ def test_a_hanging_refresh_does_not_hold_up_the_read_that_started_it(serve, monk
             entered.set()
             await asyncio.to_thread(release.wait, 20)
             returned.set()
-            return pricing_refresh._reply("failed", error="timeout")  # as the child writes it
+            failure = pricing_refresh._reply("failed", error="timeout")
+            return {"codex": failure, "claude": failure}
 
     monkeypatch.setattr(pricing_refresh, "_start_child", Hanging().start)
     with serve() as (connected, state):
@@ -230,43 +347,26 @@ def test_a_hanging_refresh_does_not_hold_up_the_read_that_started_it(serve, monk
         assert connected.get(STATUS).json()["data"]["last_attempt"]["error"] == "timeout"
 
 
-def test_the_switch_persists_and_stops_the_refresh(serve, monkeypatch):
-    starts = []
-
-    @asynccontextmanager
-    async def counted():
-        starts.append(1)
-        raise AssertionError("no child may start with the switch off")
-        yield  # pragma: no cover
-
-    monkeypatch.setattr(pricing_refresh, "_start_child", counted)
+def test_previous_opt_out_no_longer_stops_updates_and_the_status_endpoint_is_read_only(serve, table_server):
     with serve() as (connected, state):
-        status = connected.get(STATUS).json()["data"]
-        assert status == {"enabled": True, "last_attempt": None, "last_success_at": None}
-        switched = connected.put(STATUS, json={"enabled": False})
-        assert switched.status_code == 200 and switched.json()["data"]["enabled"] is False
-        assert pricing_refresh.read_state().enabled is False  # stored, not only answered
-        use_a_model_the_catalog_lacks(connected, state)
-        assert connected.get(PAGE).status_code == 200
+        file = state.data / "pricing" / "fetch-state.json"
+        file.parent.mkdir()
+        file.write_text('{"enabled":false,"last_attempt":null,"last_success_at":null}')
+        assert connected.get(OVERVIEW).status_code == 200
         finish_refresh(connected)
-        assert starts == [] and connected.get(STATUS).json()["data"]["last_attempt"] is None
+        assert table_server.calls == 1
+        status = connected.get(STATUS).json()["data"]
+        assert "enabled" not in status and "enabled" not in json.loads(file.read_bytes())
+        assert status["last_attempt"]["outcome"] == "updated"
+        assert connected.put(STATUS, json={"enabled": False}).status_code == 405
+        assert connected.get(STATUS).json()["data"] == status
 
 
-@pytest.mark.parametrize("body", [
-    '{"enabled": "no"}', '{"enabled": 0}', '{"enabled": null}', "{}",
-    '{"enabled": false, "force": true}', '{"enabled": true, "enabled": false}',
-], ids=["text", "number", "null", "missing", "extra-field", "repeated"])
-def test_the_switch_takes_one_strict_boolean_and_nothing_else(serve, body):
-    """Review finding 7: an extra field and a repeated ``enabled`` (the last one won) were accepted."""
-    with serve() as (connected, state):
-        refused = connected.put(STATUS, content=body, headers={"Content-Type": "application/json"})
-        assert refused.status_code == 422, refused.text
-        assert pricing_refresh.read_state().enabled is True  # nothing saved
-    if body.count('"enabled"') == 2:  # as the quote route answers a repeated key
-        with serve() as (connected, state):
-            quote = connected.post("/api/pricing/quote", content='{"requests": [], "requests": []}',
-                                   headers={"Content-Type": "application/json"})
-            assert quote.status_code == refused.status_code
+def test_quote_still_rejects_duplicate_request_keys(serve):
+    with serve() as (connected, _):
+        quote = connected.post("/api/pricing/quote", content='{"requests": [], "requests": []}',
+                               headers={"Content-Type": "application/json"})
+        assert quote.status_code == 422
 
 
 def test_a_corrupt_local_catalog_reads_as_the_bundled_one_without_503(serve):
@@ -367,15 +467,3 @@ def test_the_http_shutdown_kills_the_refresh_child_before_the_process_exits(serv
     # Its stop waits at most STOP_SECONDS; the rest of the path is stubbed to return at once.
     assert took < pricing_refresh.STOP_SECONDS + 2, f"the exit came {took:.2f}s after the shutdown was asked for"
     assert time.monotonic() - leaving < 5
-
-
-def test_switching_off_kills_the_refresh_child(serve, sleeper):
-    with serve() as (connected, state):
-        pid = start_a_slow_refresh(connected, state, sleeper)
-        switched = connected.put(STATUS, json={"enabled": False})
-        assert switched.status_code == 200 and switched.json()["data"]["enabled"] is False
-        assert gone(pid), "the child was still running after the switch was turned off"
-        leaving = time.monotonic()
-    assert time.monotonic() - leaving < 5
-    attempt = pricing_refresh.read_state().last_attempt
-    assert attempt is not None and attempt.outcome is None  # stopped, never finished: no outcome is invented

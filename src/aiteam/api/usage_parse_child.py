@@ -44,6 +44,10 @@ def measure_file(path: str) -> dict[str, Any]:
     read_at = time.time()
     try:
         usage = parse_transcript_usage(path)
+        if usage and usage.get("prices_pending"):
+            # Treat a publication in progress like a changing file. Never pin a
+            # "no billable usage" verdict to the unchanged transcript signature.
+            return {"usage": usage, "signature": None, "read_at": read_at}
         # Why there is nothing to count, from the same function SubagentStop asks.
         reason = unmeasurable_reason(path) if unbilled(usage) else None
     except Exception as exc:  # noqa: BLE001 - one bad file must not cost the batch

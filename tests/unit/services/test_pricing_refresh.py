@@ -8,7 +8,6 @@ import gzip
 import itertools
 import json
 import logging
-import threading
 import time
 from contextlib import asynccontextmanager
 from datetime import timedelta
@@ -22,7 +21,7 @@ from pydantic import ValidationError
 
 from aiteam import atomic_write, one_shot_child
 from aiteam.one_shot_child import OneShotChildError
-from aiteam.services import pricing_refresh
+from aiteam.services import claude_tariff, pricing_refresh
 from aiteam.services.pricing import bundled_catalog, catalog_in_use, choose_catalog, load_catalog, rate_verification
 from aiteam.services.pricing_litellm import decode_table
 from aiteam.types import CatalogRefreshError, PricingAutoUpdate, PricingCatalogChoice, PricingRefreshAttempt
@@ -50,7 +49,7 @@ def local_file(data_dir):
 
 
 def refresh(table=TABLE):
-    return pricing_refresh.refresh_catalog("https://example.invalid/table.json", download=lambda url: table)
+    return pricing_refresh.refresh_catalog("https://example.invalid/table.json", download=lambda url: table)["codex"]
 
 
 def table_with(change):
@@ -110,6 +109,8 @@ def test_without_a_data_directory_the_bundled_catalog_is_used(tmp_path, monkeypa
     monkeypatch.setenv("AITEAM_DATA_DIR", str(tmp_path / "missing"))
     monkeypatch.delenv("AITEAM_PRICING_CATALOG", raising=False)
     assert choose_catalog().origin == "bundled" and not (tmp_path / "missing").exists()
+    assert pricing_refresh.read_state() == PricingAutoUpdate()
+    assert not (tmp_path / "missing").exists()
 
 
 def test_the_catalog_in_use_says_how_its_rates_were_verified(data_dir):
@@ -122,6 +123,39 @@ def test_the_catalog_in_use_says_how_its_rates_were_verified(data_dir):
 
 
 # ---------------------------------------------------------------- refreshing (the child's work)
+
+
+def test_one_download_updates_both_and_keeps_the_previous_prices_when_one_is_rejected(data_dir):
+    claude = json.loads(FIXTURE.with_name("anthropic_sample.json").read_bytes())
+    table = json.loads(TABLE) | claude
+    calls = []
+
+    def download(url):
+        calls.append(url)
+        return json.dumps(table).encode()
+
+    def run():
+        result = pricing_refresh.refresh_catalog("https://example.invalid/table", download=download)
+        return tuple(result[key]["diagnostics"]["outcome"] for key in ("codex", "claude"))
+
+    assert run() == ("updated", "updated")
+    assert calls == ["https://example.invalid/table"]
+    version = claude_tariff.history().latest["version"]
+    assert version.startswith("litellm-")
+    assert run() == ("unchanged", "unchanged")
+    assert len(list(claude_tariff.catalog_directory().glob("*.json"))) == 1
+
+    table["claude-example"]["input_cost_per_token"] = -1
+    table["gpt-6-luna"]["output_cost_per_token"] = 9e-07
+    assert run() == ("updated", "failed")
+    assert claude_tariff.history().latest["version"] == version
+    codex = local_file(data_dir).read_bytes()
+    table["claude-example"]["input_cost_per_token"] = 3e-06
+    table["gpt-6-luna"]["output_cost_per_token"] = -1
+    assert run() == ("failed", "updated")
+    assert claude_tariff.history().latest["version"] != version
+    assert local_file(data_dir).read_bytes() == codex
+    assert len(calls) == 4
 
 
 def test_a_refresh_writes_a_catalog_that_reads_back_identically(data_dir):
@@ -198,7 +232,8 @@ def test_download_failures_are_recorded_as_codes_without_their_messages(data_dir
     def fail(url):
         raise error
 
-    assert pricing_refresh.refresh_catalog("https://example.invalid/", download=fail) == expected
+    result = pricing_refresh.refresh_catalog("https://example.invalid/", download=fail)
+    assert result == {"codex": expected, "claude": expected}
 
 
 def serve(monkeypatch, handler):
@@ -229,7 +264,7 @@ def test_the_whole_download_has_one_deadline(data_dir, monkeypatch, handler):
     monkeypatch.setattr(pricing_refresh, "DOWNLOAD_SECONDS", 0.05)
     serve(monkeypatch, handler)
     started = time.monotonic()
-    reply = pricing_refresh.refresh_catalog("https://example.invalid/table.json")
+    reply = pricing_refresh.refresh_catalog("https://example.invalid/table.json")["codex"]
     assert reply == failed("timeout") and time.monotonic() - started < 10
 
 
@@ -255,7 +290,7 @@ def test_an_oversized_table_is_cut_off_within_its_budget(data_dir, monkeypatch):
         return httpx.Response(200, stream=body)
 
     serve(monkeypatch, handler)
-    reply = pricing_refresh.refresh_catalog("https://example.invalid/table.json")
+    reply = pricing_refresh.refresh_catalog("https://example.invalid/table.json")["codex"]
     assert reply == failed("too_large")
     assert body.taken == 3  # 400 + 400 kept; the third chunk does not fit what is left and is not kept
     assert asked == ["identity"]
@@ -270,7 +305,7 @@ def test_a_compressed_body_is_refused_without_being_decoded(data_dir, monkeypatc
         return httpx.Response(200, headers={"Content-Encoding": "gzip"}, content=gzip.compress(TABLE))
 
     serve(monkeypatch, handler)
-    reply = pricing_refresh.refresh_catalog("https://example.invalid/table.json")
+    reply = pricing_refresh.refresh_catalog("https://example.invalid/table.json")["codex"]
     assert reply["diagnostics"]["error"] == "http" and not local_file(data_dir).exists()
 
 
@@ -318,9 +353,10 @@ class FakeChild:
             await self.hold.wait()
         if isinstance(self.reply_with, Exception):
             raise self.reply_with
-        if not keys <= self.reply_with.keys():  # as OneShotChild.reply
+        result = {"codex": self.reply_with, "claude": self.reply_with}
+        if not keys <= result.keys():  # as OneShotChild.reply
             raise OneShotChildError("price table refresh returned a malformed result", kind="malformed")
-        return dict(self.reply_with)
+        return result
 
 
 FAILED = failed("connect")
@@ -328,8 +364,7 @@ UPDATED = reply_of("updated", version="litellm-2026-12-10-0123abcd")
 
 
 def running():
-    refresher = pricing_refresh._current()
-    return refresher.task if refresher is not None else None
+    return pricing_refresh._current()
 
 
 async def settle():
@@ -388,43 +423,34 @@ async def test_an_attempt_under_way_never_shows_the_previous_attempts_error(data
     assert pricing_refresh.read_state().last_attempt == PricingRefreshAttempt(started_at=clock[0], outcome="updated")
 
 
-async def test_nothing_due_or_switched_off_fetches_nothing(data_dir, monkeypatch):
+async def test_account_checks_again_only_after_a_full_day_without_a_price_gap(data_dir, monkeypatch):
+    child = FakeChild(monkeypatch, UPDATED)
+    clock = [pricing_refresh.utc_now()]
+    monkeypatch.setattr(pricing_refresh, "utc_now", lambda: clock[0])
+    await trigger(models=())
+    assert child.starts == 1
+    first = pricing_refresh.read_state().last_attempt
+    clock[0] += timedelta(hours=23, minutes=59)
+    await trigger(models=())
+    assert child.starts == 1
+    assert pricing_refresh.read_state().last_attempt == first
+    clock[0] += timedelta(minutes=1)
+    await trigger(models=())
+    assert child.starts == 2 and pricing_refresh.read_state().last_attempt.started_at == clock[0]
+
+
+async def test_unwritable_claude_diagnostics_do_not_block_the_download_or_codex(data_dir, monkeypatch):
+    # A broken auxiliary file must not prevent the shared attempt and Codex outcome from being saved.
+    sidecar = data_dir / "pricing" / "claude-fetch-state.json"
+    sidecar.mkdir(parents=True)
     child = FakeChild(monkeypatch, UPDATED)
     await trigger(models=())
-    assert child.starts == 0 and not pricing_refresh.state_path().exists()
-    await pricing_refresh.set_enabled(False)
-    await trigger()
-    assert child.starts == 0 and pricing_refresh.read_state().last_attempt is None
-
-
-async def test_a_refresh_triggered_while_the_switch_is_saved_off_starts_no_child(data_dir, monkeypatch):
-    """Review finding 1: the switch was checked, then saved off, then the attempt recorded and the child started."""
-    child = FakeChild(monkeypatch, UPDATED)
-    saving, release = threading.Event(), threading.Event()
-    real_write = pricing_refresh._write
-
-    def held_write(path, text):
-        if path == pricing_refresh.state_path() and json.loads(text)["enabled"] is False:
-            saving.set()  # the switch is being saved off
-            assert release.wait(timeout=30)
-        real_write(path, text)
-
-    monkeypatch.setattr(pricing_refresh, "_write", held_write)
-    switching = asyncio.create_task(pricing_refresh.set_enabled(False))
-    assert await asyncio.to_thread(saving.wait, 30)
-    pricing_refresh.request_refresh(choice_of(bundled_catalog()), ["gpt-6-luna"], now=bundled_catalog().verified_at)
-    for _ in range(5):  # the refresh runs as far as it can before the save ends
-        await asyncio.sleep(0)
-    release.set()
-    await switching
-    await settle()
-    assert child.starts == 0
-    assert pricing_refresh.read_state() == PricingAutoUpdate(enabled=False)
+    assert child.starts == 1
+    assert pricing_refresh.read_state().last_attempt.outcome == "updated"
 
 
 async def test_a_second_stop_waits_for_the_first_stops_cleanup(data_dir, monkeypatch):
-    """Review of task 79ba5f70: the switch turned off as the API shut down cancelled the refresh twice. The
-    second cancel cut the first stop's reaping short: the shutdown went on with the child and its pipes."""
+    """Overlapping shutdown paths wait for the same child and both pipes to be reaped."""
     monkeypatch.setattr(one_shot_child, "_BOOT", "import time; time.sleep(30)")  # never replies
     monkeypatch.setattr(pricing_refresh, "STOP_SECONDS", 30.0)  # each stop waits as long as the reaping takes
     started, reaping, release = asyncio.Event(), asyncio.Event(), asyncio.Event()
@@ -447,7 +473,7 @@ async def test_a_second_stop_waits_for_the_first_stops_cleanup(data_dir, monkeyp
     before = open_fds()
     pricing_refresh.request_refresh(choice_of(bundled_catalog()), ["gpt-6-luna"], now=bundled_catalog().verified_at)
     await asyncio.wait_for(started.wait(), 30)
-    switching = asyncio.create_task(pricing_refresh.set_enabled(False))  # the first stop
+    first = asyncio.create_task(pricing_refresh.stop_refresh())
     await asyncio.wait_for(reaping.wait(), 30)
     found = []
 
@@ -459,7 +485,7 @@ async def test_a_second_stop_waits_for_the_first_stops_cleanup(data_dir, monkeyp
     for _ in range(20):  # a second cancel would end the refresh task, and this stop, within these
         await asyncio.sleep(0)
     release.set()
-    await asyncio.wait_for(asyncio.gather(switching, shutting), 30)
+    await asyncio.wait_for(asyncio.gather(first, shutting), 30)
     await until(lambda: not exists(pids[0]))  # however it went, the child is reaped before the test ends
     assert found == [(False, True)], "the second stop returned while the child or a pipe to it was left"
 
@@ -541,18 +567,26 @@ async def test_models_left_out_are_logged_by_the_parent(data_dir, monkeypatch, c
     assert pricing_refresh.read_state().last_attempt.skipped == {"contradictory_bands": 3}
 
 
-async def test_the_switch_and_the_last_attempt_survive_each_other(data_dir, monkeypatch):
-    FakeChild(monkeypatch, FAILED)
+async def test_legacy_preference_is_ignored_but_the_attempt_clock_is_respected(data_dir, monkeypatch):
+    child = FakeChild(monkeypatch, UPDATED)
+    started = pricing_refresh.utc_now()
+    clock = [started + timedelta(hours=5)]
+    monkeypatch.setattr(pricing_refresh, "utc_now", lambda: clock[0])
+    path = pricing_refresh.state_path()
+    path.parent.mkdir()
+    path.write_text(json.dumps({"enabled": False, "last_attempt": {
+        "started_at": started.isoformat(), "outcome": "failed", "error": "timeout",
+    }}))
     await trigger()
-    await pricing_refresh.set_enabled(False)
-    state = pricing_refresh.read_state()
-    assert not state.enabled and state.last_attempt.error == "connect"
-    assert await pricing_refresh.auto_update_state() == state
+    assert child.starts == 0 and pricing_refresh.read_state().last_attempt.error == "timeout"
+    clock[0] += timedelta(hours=1)
+    await trigger()
+    assert child.starts == 1 and "enabled" not in json.loads(path.read_bytes())
 
 
-def test_an_unreadable_state_reads_as_switched_on_and_never_tried(data_dir):
+def test_an_unreadable_state_reads_as_never_tried(data_dir):
     pricing_refresh.state_path().parent.mkdir()
-    pricing_refresh.state_path().write_text('{"enabled": "maybe"}')
+    pricing_refresh.state_path().write_text('{"last_attempt": "invalid"}')
     assert pricing_refresh.read_state() == PricingAutoUpdate()
 
 
@@ -625,7 +659,7 @@ async def test_a_table_whose_every_model_was_left_out_says_why_and_how_many(data
     FakeChild(monkeypatch, reply)
     with caplog.at_level(logging.WARNING, logger=pricing_refresh.__name__):
         await trigger()
-    attempt = (await pricing_refresh.auto_update_state()).last_attempt
+    attempt = pricing_refresh.read_state().last_attempt
     assert (attempt.error, attempt.skipped) == ("structure", {"contradictory_bands": 2})
     assert "2 contradictory_bands" in caplog.text
 

@@ -24,7 +24,7 @@ AI Team OS 是 **Claude Code 与 Codex 共享的工作底座**。任务、项目
 [![MCP](https://img.shields.io/badge/MCP-Protocol-orange)](https://modelcontextprotocol.io)
 [![Stars](https://img.shields.io/github/stars/CronusL-1141/AI-company?style=flat)](https://github.com/CronusL-1141/AI-company)
 
-**127** 个 MCP 工具 · **288** 个 REST 端点 · **27** 个 Dashboard 页面 · **8** 个 Agent 模板 · **42** 个生态研究工具 · **44** 项红线机检不变量
+**127** 个 MCP 工具 · **287** 个 REST 端点 · **27** 个 Dashboard 页面 · **8** 个 Agent 模板 · **42** 个生态研究工具 · **44** 项红线机检不变量
 
 ---
 
@@ -223,7 +223,9 @@ OS 不要求另购一套托管模型服务：
 
 独立、版本化的 OpenAI 价格目录，通过 `aiteam pricing` 和 `/api/pricing` 提供逐请求估值。包含已核实公开费率、精确别名、缓存读写及上下文/服务档位规则；补充价格后可以对原请求重新计算，不把缺价保留成零。结果带价格来源、内容摘要和请求覆盖情况，**不是订阅扣款**。参见[价格使用说明](src/aiteam/data/USAGE.pricing.md)与[价格来源](src/aiteam/data/README.pricing.md)。
 
-独立 Dashboard 页面 `/usage/accounts` 展示原生 **已使用百分比**与 **预计套餐可用量（美元）**，标记为 **本机样本估算**。已识别响应按实际模型、输入、缓存读写及输出用量套用已核实的 Standard API 费率；原生日志记录 `service_tier` 时，Fast/priority 按目录中的 Fast 费率计价（Standard 的 2 倍）。每次请求按发生时使用的价格表计价一次，金额存下后不再变，之后调价只影响新的请求。长上下文按每条请求包含缓存的完整输入判断，不按整个会话累计量判断。金额与百分比始终取同一段时间，通常是整个额度窗口。几个账号的 Codex 目录链接到同一份会话记录时，按每次响应写明的额度窗口区分账号。这是本机工作负载的 API 等值样本，不是订阅实付、现金余额、跨设备全账号完整账或官方固定容量。不需要导入请求日志或接入真实账单。原有 Token 归因和 Claude 配置保持不变。参见[账号用量说明](src/aiteam/data/USAGE.account-usage.md)。
+打开用量概览或查看套餐估算时，API 在后台检查 Codex 和 Claude 价格。首次读取或距上次尝试满 24 小时，两家共用一次 LiteLLM 下载。缺价时最早 6 小时后重试。套餐用量页只列两家价目的版本和时间。下载的价格未经人工核对。即使以前关闭过自动更新，升级后也会恢复检查。如需禁止两家自动下载，可将 `AITEAM_PRICING_CATALOG` 指向有效的本机 OpenAI 价目文件。
+
+独立 Dashboard 页面 `/usage/accounts` 展示原生 **已使用百分比**与 **预计套餐可用量（美元）**，标记为 **本机样本估算**。已识别响应按实际模型、输入、缓存读写及输出用量按现用目录的 Standard API 费率折算；原生日志记录 `service_tier` 时，Fast/priority 按目录中的 Fast 费率计价（Standard 的 2 倍）。每次请求按发生时使用的价格表计价一次，金额存下后不再变，之后调价只影响新的请求。长上下文按每条请求包含缓存的完整输入判断，不按整个会话累计量判断。金额与百分比始终取同一段时间，通常是整个额度窗口。几个账号的 Codex 目录链接到同一份会话记录时，按每次响应写明的额度窗口区分账号。这是本机工作负载的 API 等值样本，不是订阅实付、现金余额、跨设备全账号完整账或官方固定容量。不需要导入请求日志或接入真实账单。原有 Token 归因和 Claude 配置保持不变。参见[账号用量说明](src/aiteam/data/USAGE.account-usage.md)。
 
 本机 Codex 账号核验后默认开启额度采样，用户可设置 30 秒至 30 分钟的间隔或明确暂停，服务重启保留已保存选择。估算用额度窗口开始以来的 API 等值美元，除以同期已用百分点，再乘 100。这段时间的会话记录全部读完才给出金额，没读完时卡片写明数据不完整、还差多少。对不上任何账号或同时对上多个账号的请求不并入金额，在旁边单列次数；没有价格的型号会点名。Spark 消耗保持独立。这不是 AI 会话的 heartbeat，不启动模型回合。
 
@@ -231,7 +233,7 @@ OS 不要求另购一套托管模型服务：
 
 ## Claude Code 用量折算
 
-「用量概览」按每次请求的型号、实际速度、完整输入和缓存写入时长计算 API 等值金额。经网关调用也按[官方价目](src/aiteam/data/README.claude-pricing.md)折算。缺少请求编号或计价依据时，保留用量，金额留空。已有用量不变时，调价不会改写历史金额。
+「用量概览」按每次请求的型号、实际速度、完整输入和缓存写入时长计算 API 等值金额。经网关调用也按[公开价目](src/aiteam/data/README.claude-pricing.md)折算。缺少请求编号或计价依据时，保留用量，金额留空。已有用量不变时，调价不会改写历史金额。
 
 运行 `aiteam usage backfill` 预览可以补算的历史和仍无金额的次数。检查结果后，可用 `aiteam usage backfill --apply` 写入。如果账号目录改了名，命令会在本机已知的 Claude 配置目录中查找同名记录。只有四层用量和请求数都与已有格一致，才用找回的记录补金额。登记路径不变。找不到原始记录或内容不符时不补金额。
 
@@ -1017,7 +1019,7 @@ Claude Code 可将分发版安装为原生 Agent 定义，包括 Claude Code 配
 ```
 ai-team-os/
 ├── src/aiteam/
-│   ├── api/           — FastAPI REST 端点（288 条路由）
+│   ├── api/           — FastAPI REST 端点（287 条路由）
 │   ├── mcp/
 │   │   ├── server.py  — MCP 服务器入口
 │   │   └── tools/     — 20 个工具模块（共 127 个 MCP 工具）

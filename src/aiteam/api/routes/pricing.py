@@ -1,12 +1,14 @@
 """Independent API-equivalent pricing; never reads usage databases or credentials."""
 
-from collections.abc import Awaitable, Callable
+import asyncio
+import os
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 
-from aiteam.services import pricing_refresh
+from aiteam.api.schemas import APIResponse
+from aiteam.services import claude_pricing, pricing, pricing_refresh
 from aiteam.services.pricing import catalog_digest, decode_pricing_json, load_catalog, quote_requests
-from aiteam.types import PricingAutoUpdateSwitch, PricingCatalog, PricingQuoteRequest, RouteSurface
+from aiteam.types import PricingAutoUpdate, PricingCatalog, PricingQuoteRequest, RouteSurface
 
 router = APIRouter(prefix="/api/pricing", tags=["pricing"])
 # Sync face of these routes (aiteam.sync.surface): Static price catalog and arithmetic.
@@ -31,20 +33,12 @@ def get_catalog() -> dict:
     }
 
 
-def _unique_json_keys(detail: str) -> Callable[[Request], Awaitable[None]]:
-    """A dependency refusing a body that is not JSON or repeats a key (FastAPI would keep the last value)."""
-
-    async def check(request: Request) -> None:
-        try:
-            decode_pricing_json(await request.body())
-        except (ValueError, UnicodeDecodeError) as exc:
-            raise HTTPException(422, detail=detail) from exc
-
-    return check
-
-
-_validate_json_keys = _unique_json_keys("报价 JSON 无效或包含重复字段；请逐项保留所有请求")
-_validate_switch_keys = _unique_json_keys("开关 JSON 无效或包含重复字段")
+async def _validate_json_keys(request: Request) -> None:
+    """Reject repeated keys before the quote request can silently discard a value."""
+    try:
+        decode_pricing_json(await request.body())
+    except (ValueError, UnicodeDecodeError) as exc:
+        raise HTTPException(422, detail="报价 JSON 无效或包含重复字段；请逐项保留所有请求") from exc
 
 
 @router.post("/quote", dependencies=[Depends(_validate_json_keys)])
@@ -54,20 +48,24 @@ def quote(request: PricingQuoteRequest) -> dict:
     return {"success": True, "data": result.model_dump(mode="json")}
 
 
-@router.get("/auto-update")
-async def get_auto_update() -> dict:
-    """The automatic refresh of the price catalog from LiteLLM's public price table: the switch,
-    and the last attempt (when it started, its outcome and error code, together) and last success.
-    The catalog in use comes with an account read (GET /api/account-usage/{key})."""
-    return {"success": True, "data": (await pricing_refresh.auto_update_state()).model_dump(mode="json")}
-
-
-@router.put("/auto-update", dependencies=[Depends(_validate_switch_keys)])
-async def put_auto_update(switch: PricingAutoUpdateSwitch) -> dict:
-    """Turn the automatic catalog refresh on or off. Off stops a refresh under way (its download
-    is killed) and fetches nothing more; a catalog a refresh already wrote stays in use. Answers like GET."""
+def _status() -> dict:
+    """Read each catalog independently. No account, network check or quota capture is needed."""
     try:
-        state = await pricing_refresh.set_enabled(switch.enabled)
-    except OSError as exc:
-        raise HTTPException(503, detail="自动更新开关没能保存：OS 数据目录不可写") from exc
-    return {"success": True, "data": state.model_dump(mode="json")}
+        codex = pricing.catalog_in_use(pricing.choose_catalog())
+    except (OSError, ValueError):
+        codex = None
+    try:
+        claude = claude_pricing.catalog_in_use()
+    except (OSError, ValueError):
+        claude = None
+    current = pricing_refresh.read_state().model_copy(update={
+        "configured": bool(os.environ.get("AITEAM_PRICING_CATALOG")),
+        "codex_catalog": codex, "claude_catalog": claude,
+    })
+    return {"success": True, "data": current.model_dump(mode="json")}
+
+
+@router.get("/auto-update", response_model=APIResponse[PricingAutoUpdate], response_model_exclude_unset=True)
+async def get_auto_update() -> dict:
+    """Show the catalogs in use and both results of the last automatic price check."""
+    return await asyncio.to_thread(_status)

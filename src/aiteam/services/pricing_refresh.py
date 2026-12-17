@@ -1,20 +1,13 @@
-"""On-demand refresh of the price catalog from LiteLLM's public price table (task 79ba5f70).
+"""On-demand Codex and Claude price updates from a single LiteLLM download.
 
-No timer and no daemon. ``request_refresh`` is called by a read that met a price
-gap, a catalog 30 days old or a local catalog file it could not use; it returns at
-once. The refresh runs as a background task on the event loop: one at a time, at
-most one attempt per 6 hours (failures count), never while the user has turned it
-off or a catalog is configured (``AITEAM_PRICING_CATALOG``). A one-shot child
-(aiteam.one_shot_child) downloads the table, maps, merges and checks it
-(services.pricing_litellm) and writes the result atomically into the data
-directory; the parent records the attempt in ``fetch-state.json`` beside it. Later
-reads price with it (services.pricing.choose_catalog); the read that triggered the
-refresh keeps the catalog it had.
+A read on either page can start a daily check. Price gaps, stale rates or
+unusable files allow an earlier retry. All attempts, including failures,
+share a six-hour minimum interval. There is no timer. A deployment-supplied
+catalog disables automatic downloads.
 
-The API owns the refresh: ``stop_refresh`` cancels it and kills its child, at the
-lifespan exit, on the HTTP shutdown path and when the switch is turned off. The
-switch is saved under the gate in which a refresh checks it, records its attempt
-and starts its child, so no child starts once the switch is saved off.
+A one-shot child downloads and decodes the table once. Each provider checks
+and publishes its own prices. The parent records both outcomes. Lifespan
+exit and HTTP shutdown cancel the task and reap its child.
 
 Nothing an exception says reaches the log or the state file: httpx names the
 environment's proxy URL, credentials included. The child replies fixed codes, and
@@ -29,12 +22,13 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import re
 import sys
 import threading
 from collections import Counter
-from collections.abc import Callable, Iterable
-from contextlib import AbstractAsyncContextManager, AsyncExitStack
+from collections.abc import Callable, Iterable, Mapping
+from contextlib import AbstractAsyncContextManager
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Annotated, Any
@@ -45,7 +39,9 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_valida
 from aiteam import one_shot_child
 from aiteam.atomic_write import write_text_atomically
 from aiteam.clock import utc_now
+from aiteam.config.pricing import LITELLM_TABLE_URL
 from aiteam.one_shot_child import OneShotChild, OneShotChildError
+from aiteam.services import claude_litellm, claude_pricing, claude_tariff
 from aiteam.services.pricing import (
     PRICE_VERIFICATION_MAX_AGE,
     bundled_catalog,
@@ -61,14 +57,17 @@ from aiteam.types import (
     PricingAutoUpdate,
     PricingCatalog,
     PricingCatalogChoice,
+    PricingClaudeCatalog,
     PricingRefreshAttempt,
     PricingRefreshDiagnostics,
 )
 
 logger = logging.getLogger(__name__)
 
-TABLE_URL = "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json"
+TABLE_URL = LITELLM_TABLE_URL
 MIN_ATTEMPT_INTERVAL = timedelta(hours=6)
+CHECK_INTERVAL = timedelta(days=1)
+_EarlyReason = Callable[[], str | None]
 # A catalog in use this old is refreshed, as old applied rates are flagged (services.pricing).
 MAX_CATALOG_AGE = PRICE_VERIFICATION_MAX_AGE
 # The whole download, from connecting to the last byte (not the time between chunks).
@@ -81,6 +80,9 @@ STOP_SECONDS = 0.2
 # The models a refresh left out are named in its reply up to this many.
 SKIPPED_REPORTED = 20
 _STATE_FILE = "fetch-state.json"
+_CLAUDE_STATE_FILE = "claude-fetch-state.json"
+_CODEX_FIELDS = {"last_attempt", "last_success_at"}
+_CLAUDE_FIELDS = {"claude_last_attempt", "claude_last_success_at"}
 _WHAT = "price table refresh"
 _MODEL_NAME = re.compile(REFRESH_MODEL_NAME_PATTERN)
 _ModelName = Annotated[str, Field(pattern=REFRESH_MODEL_NAME_PATTERN)]
@@ -92,7 +94,7 @@ _DESCRIPTIONS: dict[CatalogRefreshError, str] = {
     "http_status": "the table's host answered with an error status",
     "http": "the download failed",
     "too_large": "the table exceeded the size limit",
-    "structure": "the table was not in the expected format, or listed no usable OpenAI chat model",
+    "structure": "the table was not in the expected format, or listed no usable chat model for this provider",
     "rate_jump": "a rate moved more than tenfold against the catalog in use",
     "rate_order": "a rate broke output >= input >= cached input",
     "write": "the catalog could not be written to the data directory",
@@ -125,15 +127,33 @@ def write_catalog(catalog: PricingCatalog, path: Path) -> None:
     _write(path, json.dumps(catalog.model_dump(mode="json"), ensure_ascii=False, indent=2) + "\n")
 
 
-def read_state() -> PricingAutoUpdate:
-    """The stored switch and last attempt; defaults (switched on, never tried) when absent or unreadable."""
+def _read_state_file(path: Path) -> PricingAutoUpdate:
     try:
-        return PricingAutoUpdate.model_validate_json(state_path().read_bytes())
+        record = json.loads(path.read_bytes())
+        if isinstance(record, dict):
+            record.pop("enabled", None)  # Pre-v7 preference, no longer honored.
+        return PricingAutoUpdate.model_validate(record)
     except FileNotFoundError:
         return PricingAutoUpdate()
     except (OSError, ValueError) as exc:
         logger.warning("Price refresh state unreadable, using the defaults: %s", type(exc).__name__)
         return PricingAutoUpdate()
+
+
+def read_state() -> PricingAutoUpdate:
+    """A v6 rollback can still read its timing and diagnostics without the new keys."""
+    try:
+        path = state_path()
+    except FileNotFoundError:
+        return PricingAutoUpdate()
+    state = _read_state_file(path)
+    claude = _read_state_file(path.with_name(_CLAUDE_STATE_FILE))
+    attempt = claude.claude_last_attempt
+    if attempt and (not state.last_attempt or state.last_attempt.started_at != attempt.started_at):
+        attempt = None  # Never pair an old outcome with a newer download.
+    return state.model_copy(update={
+        "claude_last_attempt": attempt, "claude_last_success_at": claude.claude_last_success_at,
+    })
 
 
 def _update(change: Callable[[PricingAutoUpdate], PricingAutoUpdate | None]) -> PricingAutoUpdate:
@@ -143,32 +163,51 @@ def _update(change: Callable[[PricingAutoUpdate], PricingAutoUpdate | None]) -> 
         changed = change(state)
         if changed is None:
             return state
-        _write(state_path(), changed.model_dump_json(indent=2) + "\n")
+        _write(state_path(), changed.model_dump_json(include=_CODEX_FIELDS, indent=2) + "\n")
+        if changed.claude_last_attempt != state.claude_last_attempt:
+            try:
+                path = state_path().with_name(_CLAUDE_STATE_FILE)
+                _write(path, changed.model_dump_json(include=_CLAUDE_FIELDS) + "\n")
+            except OSError as exc:
+                # The shared attempt is durable. Auxiliary diagnostics must not prevent the fetch.
+                logger.warning("Could not save Claude refresh diagnostics: %s", type(exc).__name__)
         return changed
 
 
-def _begin_attempt(started: datetime) -> bool:
-    """Record an attempt starting at ``started`` when the switch is on and the last one is old enough."""
-    attempt = PricingRefreshAttempt(started_at=started)
+def _begin_attempt(started: datetime, early: _EarlyReason) -> str | None:
+    """Check the durable clock before doing any catalog I/O for an early retry."""
+    reason = None
 
     def begin(state: PricingAutoUpdate) -> PricingAutoUpdate | None:
+        nonlocal reason
         last = state.last_attempt.started_at if state.last_attempt is not None else None
-        if not state.enabled or (last is not None and started - MIN_ATTEMPT_INTERVAL < last <= started):
+        if last is not None and started - MIN_ATTEMPT_INTERVAL < last <= started:
             return None
-        return state.model_copy(update={"last_attempt": attempt})
+        reason = early() if last and started - CHECK_INTERVAL < last <= started else "daily"
+        if not reason:
+            return None
+        attempt = PricingRefreshAttempt(started_at=started)
+        return state.model_copy(update={"last_attempt": attempt, "claude_last_attempt": attempt})
 
-    return _update(begin).last_attempt is attempt
+    _update(begin)
+    return reason
 
 
-def _end_attempt(started: datetime, diagnostics: PricingRefreshDiagnostics) -> None:
+def _end_attempt(started: datetime, replies: _Replies) -> None:
     """Record how the attempt that started at ``started`` ended, unless a later one replaced it meanwhile."""
 
     def end(state: PricingAutoUpdate) -> PricingAutoUpdate | None:
         if state.last_attempt is None or state.last_attempt.started_at != started:
             return None
-        success = utc_now() if diagnostics.error is None else state.last_success_at
-        attempt = PricingRefreshAttempt.ended(started, diagnostics)
-        return state.model_copy(update={"last_attempt": attempt, "last_success_at": success})
+        finished = utc_now()
+        codex = replies.codex.diagnostics
+        claude = replies.claude.diagnostics
+        return state.model_copy(update={
+            "last_attempt": PricingRefreshAttempt.ended(started, codex),
+            "last_success_at": finished if codex.error is None else state.last_success_at,
+            "claude_last_attempt": PricingRefreshAttempt.ended(started, claude),
+            "claude_last_success_at": finished if claude.error is None else state.claude_last_success_at,
+        })
 
     _update(end)
 
@@ -188,8 +227,8 @@ class _Reply(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     diagnostics: PricingRefreshDiagnostics
-    version: str | None = Field(default=None, min_length=1)
-    skipped_models: dict[_ModelName, CatalogSkipReason] = Field(default_factory=dict, max_length=SKIPPED_REPORTED)
+    version: str | None = Field(min_length=1)
+    skipped_models: dict[_ModelName, CatalogSkipReason] = Field(max_length=SKIPPED_REPORTED)
 
     @model_validator(mode="after")
     def validate_reply(self) -> _Reply:
@@ -202,7 +241,14 @@ class _Reply(BaseModel):
         return self
 
 
-_REPLY_KEYS = set(_Reply.model_fields)
+class _Replies(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    codex: _Reply
+    claude: _Reply
+
+
+_REPLY_KEYS = set(_Replies.model_fields)
 
 
 # ---------------------------------------------------------------- child side
@@ -275,26 +321,44 @@ def _reply(outcome: str, *, version: str | None = None, error: str | None = None
     ).model_dump(mode="json")
 
 
-def refresh_catalog(url: str, *, download: Callable[[str], bytes] = _download) -> dict[str, Any]:
-    """Blocking, in the child: fetch, build and check the catalog, and write it when it is new.
+def _refresh_codex(table: Mapping[str, Any], now: datetime) -> dict[str, Any]:
+    choice = choose_catalog()
+    merged, skipped = build_catalog(table, base=bundled_catalog(), current=choice.catalog, fetched_at=now)
+    if content_key(merged) == content_key(choice.catalog) and now - choice.catalog.verified_at < MAX_CATALOG_AGE:
+        return _reply("unchanged", version=choice.catalog.version, skipped_models=skipped)
+    write_catalog(merged, local_catalog_path())
+    return _reply("updated", version=merged.version, skipped_models=skipped)
 
-    Replies a ``_Reply`` whose outcome is ``updated`` (written), ``unchanged`` (prices
-    the same as the catalog in use, which is not yet due for a refresh: nothing
-    written) or ``failed`` (nothing written; the error code says why). The models
-    whose entry was left out are counted by reason, and named, on success and on
-    failure alike.
-    """
+
+def _refresh_claude(table: Mapping[str, Any], now: datetime) -> dict[str, Any]:
+    history = claude_tariff.history()
+    current = PricingClaudeCatalog.model_validate(history.latest)
+    merged, skipped = claude_litellm.build_catalog(
+        table, base=claude_pricing.bundled_catalog(), current=current, fetched_at=now,
+    )
+    if not history.invalid and claude_litellm.content_key(merged) == claude_litellm.content_key(current):
+        return _reply("unchanged", version=current.version, skipped_models=skipped)
+    if current.in_use_from is not None and now <= current.in_use_from:
+        raise CatalogRejected("structure", "a new catalog cannot predate the one in use")
+    claude_pricing.save_catalog(merged, clock=utc_now)
+    return _reply("updated", version=merged.version, skipped_models=skipped)
+
+
+def refresh_catalog(url: str, *, download: Callable[[str], bytes] = _download) -> dict[str, Any]:
+    """Download and decode once. Each provider owns its checks, publication and result."""
     try:
         table = decode_table(download(url))
-        choice = choose_catalog()
-        now = utc_now()
-        merged, skipped_models = build_catalog(table, base=bundled_catalog(), current=choice.catalog, fetched_at=now)
-        if content_key(merged) == content_key(choice.catalog) and now - choice.catalog.verified_at < MAX_CATALOG_AGE:
-            return _reply("unchanged", version=choice.catalog.version, skipped_models=skipped_models)
-        write_catalog(merged, local_catalog_path())
-        return _reply("updated", version=merged.version, skipped_models=skipped_models)
-    except Exception as exc:  # every failure is a reply: the parent records it and keeps the catalog
-        return _failed(exc)
+    except Exception as exc:
+        failure = _failed(exc)
+        return {"codex": failure, "claude": failure}
+
+    results = {}
+    for name, refresh in (("codex", _refresh_codex), ("claude", _refresh_claude)):
+        try:
+            results[name] = refresh(table, utc_now())
+        except Exception as exc:
+            results[name] = _failed(exc)
+    return results
 
 
 def child_main() -> None:
@@ -302,26 +366,29 @@ def child_main() -> None:
     try:
         reply = refresh_catalog(json.loads(sys.stdin.buffer.read())["url"])
     except Exception:  # the request itself was unreadable; refresh_catalog replies its own failures
-        reply = _reply("failed", error="other")
+        failure = _reply("failed", error="other")
+        reply = {"codex": failure, "claude": failure}
     json.dump(reply, sys.stdout, separators=(",", ":"))
 
 
 # ---------------------------------------------------------------- parent side
 
 
-def _checked(reply: dict[str, Any]) -> _Reply:
+def _checked(reply: dict[str, Any]) -> _Replies:
     """The child's reply, as ``refresh_catalog`` writes it (raises OneShotChildError)."""
     try:
-        return _Reply.model_validate(reply, strict=True)
+        return _Replies.model_validate(reply, strict=True)
     except ValidationError:  # its text would quote the reply
         raise OneShotChildError(f"{_WHAT} returned a malformed result", kind="malformed") from None
 
 
-def _child_failed(exc: OneShotChildError) -> _Reply:
+def _child_failed(exc: OneShotChildError) -> _Replies:
     # The message may quote the child's stderr, where an exception can name the proxy URL
     # with its credentials: only the kind is logged, and nothing of it is stored.
     logger.warning("Price table refresh child failed (%s)", exc.kind)
-    return _Reply(diagnostics=PricingRefreshDiagnostics(outcome="failed", error="child"))
+    failure = _Reply(diagnostics=PricingRefreshDiagnostics(outcome="failed", error="child"),
+                     version=None, skipped_models={})
+    return _Replies(codex=failure, claude=failure)
 
 
 def _described(diagnostics: PricingRefreshDiagnostics) -> str:
@@ -355,106 +422,100 @@ def _start_child() -> AbstractAsyncContextManager[OneShotChild]:
     return one_shot_child.started(__name__, what=_WHAT)
 
 
-async def _attempt(gate: asyncio.Lock) -> tuple[datetime, _Reply] | None:
-    """One attempt, when one is due: its start and the child's reply; None when not due.
-
-    Under ``gate``: the switch and the spacing are checked, the attempt recorded and
-    the child started. Leaving kills a child still running (a cancelled task included).
-    """
-    async with AsyncExitStack() as stack:
-        async with gate:
-            started = utc_now()
-            if not await asyncio.to_thread(_begin_attempt, started):
-                return None
-            try:
-                child = await stack.enter_async_context(_start_child())
-            except OneShotChildError as exc:
-                return started, _child_failed(exc)
-        try:
-            return started, _checked(await child.reply({"url": TABLE_URL}, _REPLY_KEYS, timeout=CHILD_TIMEOUT_SECONDS))
-        except OneShotChildError as exc:
-            return started, _child_failed(exc)
+async def _attempt(early: _EarlyReason) -> tuple[datetime, str, _Replies] | None:
+    """Reserve one due attempt. The child context also reaps it on cancellation."""
+    started = utc_now()
+    reason = await asyncio.to_thread(_begin_attempt, started, early)
+    if reason is None:
+        return None
+    try:
+        async with _start_child() as child:
+            reply = await child.reply({"url": TABLE_URL}, _REPLY_KEYS, timeout=CHILD_TIMEOUT_SECONDS)
+            return started, reason, _checked(reply)
+    except OneShotChildError as exc:
+        return started, reason, _child_failed(exc)
 
 
-async def _refresh(gate: asyncio.Lock, reason: str) -> None:
-    attempt = await _attempt(gate)
+async def _refresh(early: _EarlyReason) -> None:
+    attempt = await _attempt(early)
     if attempt is None:
         return
-    started, reply = attempt
+    started, reason, replies = attempt
+    await asyncio.to_thread(_end_attempt, started, replies)
+    _log_result("Codex", reason, replies.codex)
+    _log_result("Claude", reason, replies.claude)
+
+
+def _log_result(provider: str, reason: str, reply: _Reply) -> None:
     diagnostics = reply.diagnostics
-    await asyncio.to_thread(_end_attempt, started, diagnostics)
     if diagnostics.skipped:
         logger.warning(
-            "Price table refresh left out models whose input bands the catalog cannot take as listed: %s; named: %s",
-            ", ".join(f"{count} {why}" for why, count in sorted(diagnostics.skipped.items())),
+            "%s price table refresh left out models whose input bands the catalog cannot take as listed: %s; named: %s",
+            provider, ", ".join(f"{count} {why}" for why, count in sorted(diagnostics.skipped.items())),
             ", ".join(f"{model} ({why})" for model, why in reply.skipped_models.items()) or "none",
         )
     if diagnostics.error is None:
-        logger.info("Price table refresh (%s): %s %s", reason, diagnostics.outcome, reply.version)
+        logger.info("%s price table refresh (%s): %s %s", provider, reason, diagnostics.outcome, reply.version)
     else:
-        logger.warning("Price table refresh (%s) failed, the catalog in use stays: %s: %s",
-                       reason, diagnostics.error, _described(diagnostics))
+        logger.warning("%s price table refresh (%s) failed, the catalog in use stays: %s: %s",
+                       provider, reason, diagnostics.error, _described(diagnostics))
 
 
-class _Refresher:
-    """The refresh on one event loop: at most one task, and the gate the switch shares with it."""
-
-    def __init__(self, loop: asyncio.AbstractEventLoop) -> None:
-        self.loop = loop
-        self.gate = asyncio.Lock()
-        self.task: asyncio.Task[None] | None = None
+# One loop runs the API. A separate loop in a test owns its own task.
+_task: asyncio.Task[None] | None = None
 
 
-# One loop runs the API; a test's new loop starts afresh.
-_refresher: _Refresher | None = None
+def _current() -> asyncio.Task[None] | None:
+    if _task is not None and _task.get_loop() is asyncio.get_running_loop():
+        return _task
+    return None
 
 
-def _current() -> _Refresher | None:
-    """The running loop's refresher, if it has one."""
-    loop = asyncio.get_running_loop()
-    return _refresher if _refresher is not None and _refresher.loop is loop else None
-
-
-def _here() -> _Refresher:
-    """The running loop's refresher, made on first use."""
-    global _refresher
-    current = _current()
-    if current is None:
-        current = _refresher = _Refresher(asyncio.get_running_loop())
-    return current
-
-
-async def _run(gate: asyncio.Lock, reason: str) -> None:
+async def _run(early: _EarlyReason) -> None:
     try:
-        await _refresh(gate, reason)
+        await _refresh(early)
     except Exception as exc:  # a background task: nobody awaits it, so the failure is logged here
         # Its type only: a state file error quotes paths, and a message may quote anything.
-        logger.error("Price table refresh (%s) broke: %s", reason, type(exc).__name__)
+        logger.error("Price table refresh (background) broke: %s", type(exc).__name__)
 
 
-def request_refresh(choice: PricingCatalogChoice, unpriced_models: Iterable[str], *, now: datetime) -> None:
-    """Start a refresh in the background when one is due; never waits for it.
+def request_refresh(
+    choice: PricingCatalogChoice | None, unpriced_models: Iterable[str], *, now: datetime,
+    claude_models: Iterable[str] = (),
+) -> None:
+    """Schedule one nonblocking check from an account or the usage overview.
 
-    Call on the event loop. The switch and the 6-hour spacing are checked by the
-    background task, so a read pays only for ``refresh_reason``.
+    An overview only has ledger amounts, so it can defer reading the catalogs
+    until an early retry actually needs to examine them.
     """
-    reason = refresh_reason(choice, unpriced_models, now=now)
-    if reason is None:
+    if os.environ.get("AITEAM_PRICING_CATALOG") or (choice and choice.origin in ("explicit", "env")):
         return
-    refresher = _here()
-    if refresher.task is None or refresher.task.done():
-        refresher.task = refresher.loop.create_task(_run(refresher.gate, reason), name="pricing-refresh")
+
+    def early() -> str | None:
+        reason = refresh_reason(choice or choose_catalog(), unpriced_models, now=now)
+        if reason:
+            return reason
+        prices = claude_tariff.history()
+        if prices.invalid:
+            return "local Claude catalog invalid"
+        excluded = {row["model"] for row in prices.latest["unpriced_models"]}
+        if any(model not in excluded for model in claude_models):
+            return "unpriced Claude request"
+        return None
+
+    global _task
+    current = _current()
+    if current is None or current.done():
+        _task = asyncio.create_task(_run(early), name="pricing-refresh")
 
 
 async def stop_refresh() -> None:
     """Cancel the refresh running on this loop: its child is killed at once and reaped.
 
-    Waits at most STOP_SECONDS for the reaping; the kill does not wait for it. A stop
-    made while another is under way (the switch turned off as the API shuts down)
-    cancels nothing more, which would cut the reaping short, and waits for the same.
+    Wait at most STOP_SECONDS for reaping. A concurrent shutdown waits for
+    the same cleanup instead of cancelling the child's reaping a second time.
     """
-    refresher = _current()
-    task = refresher.task if refresher is not None else None
+    task = _current()
     if task is None or task.done():
         return
     if not task.cancelling():
@@ -462,16 +523,3 @@ async def stop_refresh() -> None:
     _, pending = await asyncio.wait({task}, timeout=STOP_SECONDS)
     if pending:
         logger.warning("Price table refresh still stopping after %.1fs", STOP_SECONDS)
-
-
-async def auto_update_state() -> PricingAutoUpdate:
-    return await asyncio.to_thread(read_state)
-
-
-async def set_enabled(enabled: bool) -> PricingAutoUpdate:
-    """Save the switch (raises OSError); off also stops a refresh under way in this process."""
-    async with _here().gate:  # a refresh checks the switch and starts its child under it
-        state = await asyncio.to_thread(_update, lambda current: current.model_copy(update={"enabled": enabled}))
-    if not enabled:
-        await stop_refresh()
-    return state

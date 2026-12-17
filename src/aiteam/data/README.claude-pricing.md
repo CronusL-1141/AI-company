@@ -36,7 +36,7 @@ Anthropic 在 2026-10-07 将 Sonnet 5.5 的缓存读取价从每百万 token 0.2
 
 ## 调用
 
-一次加载目录，逐请求传入 `quote_request`。历史报价提供代表请求首次有时间记录的 `bucket_epoch`，单位为 UTC epoch 秒。省略时间时用当前目录最后一期费率。离线重测用 `claude_tariff.amount_pico_usd` 接收原始桶键和计数，选择和计算共用同一规则。保留 `message.model` 的原始拼写。四层计数直接来自 `message.usage`，其中写入的两项时长来自 `usage.cache_creation`，传参时将这两项展开。
+对一份明确提供的目录，调用 `quote_request` 逐请求报价。`bucket_epoch` 在这个单目录接口里用于选择历史费率，省略则取该目录最后一期。四层计数来自 `message.usage`，两种写入时长来自 `usage.cache_creation`。实际采集使用下文的多期价目，保留请求首次有效时间，不把整刻钟当成同一价格期。
 
 ```python
 from aiteam.services.claude_pricing import bundled_catalog, quote_request
@@ -59,4 +59,21 @@ assert quote.amount_pico_usd == 355_200_000
 
 ## 维护
 
-Claude 目录独立于 OpenAI 目录，价格计算无需联网、读取账号或访问数据库。价格变更时保留历史费率及来源，新增带 `effective_from` 的费率记录。同一型号和速度的一期记录应写齐全部已核验的输入档。选择当期后，档位缺失的请求留为空价。逐条复核来源、长输入门槛、快速模式及缓存乘数，更新实际重查行的时间、上表和对应测试。保留首份目录的版本和 `in_use_from` 供说明层引用。
+### 随包记录
+
+随包表保存首份可考价、核验来源及已核实的历史变动。更新随包资料时保留首份目录的版本、起用时刻和历史记录，按型号和速度写齐当期已核验的输入区间。逐条核实价格来源、长输入门槛、快速模式与缓存乘数，更新实际查证行的核验时间、上表和对应测试。新费率记录注明 `effective_from`。不改写过去的费率。自动更新不会写入本文件或 `claude_pricing.json`。
+
+### 按需更新
+
+账号页和用量概览页读金额时共用一次 [LiteLLM 公开表](https://github.com/BerriAI/litellm/blob/main/model_prices_and_context_window.json) 下载。首次读取或距上次尝试满一天可更新，缺价等情形最早 6 小时重试。若部署者已指定 `AITEAM_PRICING_CATALOG`，两家均不自动下载。套餐页只列现用价目的版本和时间。下载内容未逐条人工核对，型号、区间、十倍变价和费率大小关系都按两家各自的规则验证，各自记录成功或失败。
+
+- 取没有路径前缀的 `litellm_provider=anthropic`、`mode=chat` 条目，日期版和无日期版分别收录。按型号、速度覆盖随包现行档，保留未列的型号、速度和 Sonnet 旧档。
+- 普通输入、输出、5 分钟写入、1 小时写入和缓存读取分别取 `input_cost_per_token`、`output_cost_per_token`、`cache_creation_input_token_cost`、`cache_creation_input_token_cost_above_1hr`、`cache_read_input_token_cost`。按十进制精确换算。缺缓存费率时只有实际用到这一层的请求缺价。输入、输出缺失或非法时该方目录未通过结构检查，保留原目录。
+- 超过 100,000 的长档按键名追加 `_above_100k_tokens`，包括 `cache_creation_input_token_cost_above_1hr_above_100k_tokens`。快速模式按 `provider_specific_entry.fast` 乘全部五项，忽略地区加价 `us`。不从其他型号、短档或标准价推测缺失费率。
+- 费率、覆盖范围发生变化或最新快照损坏后重新取得有效表时，在实际数据库所在目录下保存 `pricing/claude/<UTC启用时刻>_<SHA-256>.json`。更新不替换旧快照。下载和核对在后台，计价和回放无需网络。CLI 指向另一份数据库时，从目标数据库所在目录下的 `pricing/claude/` 读快照，迁移时要一并复制。
+
+### 请求按哪期计价
+
+同一 `requestId` 的首条有效时间确定价格期，后续流式快照只更新用量和实际速度等明细。先用当时生效的目录，报不出价时才向后找第一份能计价的目录。早于本机首份记录的请求从随包表开始查，仍遵守 Sonnet 历史分界。主会话、成员、后台重测和手工补算共用这套规则。用户可以用 `aiteam usage backfill` 预览，确认后运行 `aiteam usage backfill --apply`。拉取本身不扫描原始会话。
+
+用量没变时，不覆盖已有金额。部分已计价的格只存小计，不能逐条证明新增部分，因此保留原小计。整格没有金额且用量可核实的，才可补价。新用量到来时按每个请求的历史适用价重算该格。若历史文件读不出或摘要不符，受影响的格继续记用量并保留已有金额。手动移走文件会丢失价格期的起点。详见 `docs/pricing-auto-maintenance-design.md` 与 `docs/usage-overview-design.md` 第 4.4 节。

@@ -88,9 +88,9 @@ async def _catalogs(
         versions[codex] = latest.version
         _note(notices, frame, own, codex, starts[codex], first)
     if claude in starts:
-        period = await asyncio.to_thread(claude_tariff.first_catalog)
-        versions[claude] = period["version"]
-        _note(notices, frame, own, claude, starts[claude], _period(period))
+        prices = await asyncio.to_thread(claude_tariff.history)
+        versions[claude] = prices.latest["version"]
+        _note(notices, frame, own, claude, starts[claude], _period(claude_tariff.first_catalog()))
     for origin, computer in frame.computers.items():
         for host, period in imported_first_catalogs(computer).items():
             epoch = settled.get((origin, host))

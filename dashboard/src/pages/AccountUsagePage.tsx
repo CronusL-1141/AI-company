@@ -166,7 +166,7 @@ export function AccountUsagePage() {
         </select>
       </label>}
       {detail.isLoading && Boolean(accountKey) && <p role="status" className="text-sm">{t.loading}</p>}
-      {Boolean(accountKey) && <PricingCatalogStatusLine accountKey={accountKey} />}
+      {Boolean(accountKey) && <PricingCatalogStatusLine accountCatalog={detail.data?.price_catalog} />}
       {Boolean(accountKey) && <PricingPlanCapacityPanel accountKey={accountKey} />}
       {Boolean(accountKey) && <p className="text-sm text-muted-foreground">
         {t.planWindowOnly} <Link to="/usage/overview" className="text-primary underline underline-offset-2">{all.usageOverview.title}</Link>
