@@ -115,6 +115,19 @@ def test_copy_and_archive_keep_fact_ids_while_rewrites_preserve_generations(tmp_
     assert rewritten.observations[0].observation_id != first.observations[0].observation_id
 
 
+def test_sweep_distinguishes_logs_and_agrees_with_the_open_journal(tmp_path):
+    first = source(tmp_path, encode(ledger("first")))
+    second = first.with_name("two.jsonl")
+    second.write_bytes(encode(ledger("second")))
+
+    sweep = SourceSweep(tmp_path)
+    discovered = {found.path: found.source_id for found in sweep.advance(float("inf"))}
+    assert set(discovered) == {first, second}
+    assert discovered[first] != discovered[second]
+    assert scan(first).cursor.source_id == discovered[first]
+    assert scan(second).cursor.source_id == discovered[second]
+
+
 def test_oversized_line_advances_in_bounded_chunks_without_its_body(tmp_path):
     path = source(tmp_path, b'{"text":"' + b"PRIVATE" * 3000 + b'"}\n' + encode(ledger("after-large")))
     cursor = None

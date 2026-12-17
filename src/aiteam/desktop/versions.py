@@ -196,7 +196,10 @@ def stage(root: Path, seed: Path) -> Path:
             return destination
 
         managed_paths.make_dir(root, destination.parent)
-        with tempfile.TemporaryDirectory(prefix=".desktop-stage-", dir=destination.parent) as temporary:
+        # The Windows staging directory takes the place of "versions" until the
+        # checked build is moved into it. Keep the real build ID for validation.
+        parent, prefix = (root, "") if os.name == "nt" else (destination.parent, ".desktop-stage-")
+        with tempfile.TemporaryDirectory(prefix=prefix, dir=parent) as temporary:
             copied = Path(temporary) / incoming.name
             copied.mkdir()
             _copy_launchers(seed, copied / _LAUNCHERS)

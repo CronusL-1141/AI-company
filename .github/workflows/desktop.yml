@@ -13,6 +13,16 @@ on:
         description: Signing mode for the candidate build
         default: none
         options: [none, release]
+      target:
+        type: choice
+        description: Native target to check (only all produces a release candidate)
+        default: all
+        options:
+          - all
+          - aarch64-apple-darwin
+          - x86_64-apple-darwin
+          - x86_64-pc-windows-msvc
+          - x86_64-unknown-linux-gnu
 
 permissions:
   contents: read
@@ -24,6 +34,9 @@ env:
 jobs:
   dashboard:
     runs-on: ubuntu-22.04
+    outputs:
+      native: ${{ steps.platforms.outputs.native }}
+      install: ${{ steps.platforms.outputs.install }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -36,6 +49,11 @@ jobs:
           node-version: "24.22.2"
           cache: npm
           cache-dependency-path: dashboard/package-lock.json
+      - name: Select native build and installation jobs
+        id: platforms
+        env:
+          TARGET: ${{ inputs.target || 'all' }}
+        run: python3 desktop/release/matrix.py >> "$GITHUB_OUTPUT"
       - name: Build the shared Dashboard once
         working-directory: dashboard
         run: |
@@ -60,23 +78,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - target: aarch64-apple-darwin
-            runner: macos-15
-            signer: desktop-sign-macos-arm64
-            environment: desktop-release-macos
-          - target: x86_64-apple-darwin
-            runner: macos-15-intel
-            signer: desktop-sign-macos-intel
-            environment: desktop-release-macos
-          - target: x86_64-pc-windows-msvc
-            runner: windows-2025
-            signer: desktop-sign-windows-x64
-            environment: desktop-release-windows
-          - target: x86_64-unknown-linux-gnu
-            runner: ubuntu-22.04
-            signer: desktop-sign-linux-x64
-            environment: desktop-release-linux
+        include: ${{ fromJSON(needs.dashboard.outputs.native) }}
     runs-on: ${{ inputs.signing == 'release' && matrix.signer || matrix.runner }}
     environment: ${{ inputs.signing == 'release' && matrix.environment || 'desktop-unsigned' }}
     timeout-minutes: 100
@@ -161,22 +163,12 @@ jobs:
           if-no-files-found: error
 
   install:
-    needs: native
+    needs: [dashboard, native]
+    if: needs.dashboard.outputs.install != '[]'
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - key: linux-deb
-            target: x86_64-unknown-linux-gnu
-            runner: ubuntu-22.04
-            image: debian:bookworm-slim
-          - key: linux-rpm
-            target: x86_64-unknown-linux-gnu
-            runner: ubuntu-22.04
-            image: fedora:43
-          - key: windows-x64
-            target: x86_64-pc-windows-msvc
-            runner: windows-2025
+        include: ${{ fromJSON(needs.dashboard.outputs.install) }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     steps:
@@ -218,6 +210,7 @@ jobs:
 
   collect:
     needs: [native, install]
+    if: inputs.target == '' || inputs.target == 'all'
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4

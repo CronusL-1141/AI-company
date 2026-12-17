@@ -141,6 +141,7 @@ def test_builds_native_candidates_from_a_completed_payload(
     assert not (options["shell"] / "payload").exists()
     if system == "Darwin":
         assert config["bundle"]["macOS"]["signingIdentity"] == "-"
+        assert config["bundle"]["macOS"]["minimumSystemVersion"] == "11.0"
         assert "--no-sign" not in command
         assert any(call[0][:2] == ["codesign", "--verify"] for call in bundler)
     elif system == "Windows":

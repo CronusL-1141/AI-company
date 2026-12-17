@@ -189,6 +189,28 @@ def test_cleans_both_versions_and_old_launchers_after_upgrade(sandbox):
     assert "PREVIOUS" in result["kept"]
 
 
+@pytest.mark.parametrize(("name", "content", "keep"), [
+    pytest.param("CURRENT", b"unknown\r\n", True, id="uncaptured-current"),
+    pytest.param("CURRENT", b"alpha\r\n\r\n", True, id="current-with-extra-line"),
+    pytest.param("PREVIOUS", b"alpha\r\n", True, id="modified-previous"),
+    pytest.param("PREVIOUS", b"alpha\n", False, id="canonical-previous"),
+])
+def test_removal_requires_exact_windows_marker_bytes(sandbox, monkeypatch, name, content, keep):
+    _install(sandbox)
+    sandbox.removal.capture(sandbox.root, "alpha", seed=sandbox.seed)
+    marker = _write(sandbox.root / name, content)
+    if os.name != "nt":
+        monkeypatch.setattr(sandbox.removal, "os", SimpleNamespace(**(vars(os) | {"name": "nt"})))
+
+    result = sandbox.removal.remove(sandbox.root)
+
+    assert not result["pending"] and result["removed"] > 0
+    if keep:
+        assert name in result["kept"] and marker.read_bytes() == content
+    else:
+        assert name not in result["kept"] and not marker.exists()
+
+
 class _Process:
     def __init__(self, path: Path):
         self.path = path
@@ -201,6 +223,34 @@ class _Process:
 
     def open_files(self):
         return []
+
+
+def test_installed_uninstaller_defers_without_hashing_the_program_twice(sandbox, monkeypatch):
+    version = _install(sandbox)
+    sandbox.removal.capture(sandbox.root, "alpha", seed=sandbox.seed)
+    changed = _write(version / "python/lib/library.py", b"user edit")
+    original = sandbox.removal._digest
+    hashed = []
+
+    def observe(anchor, path, before):
+        hashed.append(path)
+        return original(anchor, path, before)
+
+    monkeypatch.setattr(sandbox.removal, "_digest", observe)
+    with monkeypatch.context() as installed:
+        installed.setattr(sys, "executable", str(layout.interpreter(version)))
+        result = sandbox.removal.remove(sandbox.root)
+        assert result["pending"] == ["."] and result["removed"] == 0
+        assert not hashed
+        preview = sandbox.removal.remove(sandbox.root, dry_run=True)
+        assert preview["would_remove"] > 0 and changed in hashed
+        assert "versions/alpha/python/lib/library.py" in preview["kept"]
+
+    hashed.clear()
+    result = sandbox.removal.remove(sandbox.root)
+    assert result["removed"] > 0 and not result["pending"] and changed in hashed
+    assert changed.read_bytes() == b"user edit"
+    assert "versions/alpha/python/lib/library.py" in result["kept"]
 
 
 def test_running_interpreter_keeps_program_until_a_later_explicit_retry(sandbox):

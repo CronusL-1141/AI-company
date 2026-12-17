@@ -169,6 +169,8 @@ def verified_process(pid: int, started: float | None = None, *, native: bool = F
     Only the native client and writer require a Codex executable. A bridge
     or a host without open files also has to pass the zombie check.
     """
+    if sys.platform == "win32":
+        raise OSError("Codex process ownership cannot be verified on Windows")
     process = psutil.Process(pid)
     owners = process.uids()
     if owners.real != os.getuid() or owners.effective != os.geteuid():

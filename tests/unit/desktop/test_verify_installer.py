@@ -87,6 +87,7 @@ def _tree(tmp_path, target=TARGET):
         _write(bundle, "Contents/Info.plist", plistlib.dumps({
             "CFBundleIdentifier": "io.aiteamos.desktop", "CFBundleShortVersionString": VERSION,
             "CFBundleExecutable": "aiteam-desktop", "CFBundlePackageType": "APPL",
+            "LSMinimumSystemVersion": "11.0",
         }))
         binary = _mach_o()
     elif target == WIN_TARGET:
@@ -142,9 +143,27 @@ def _tree(tmp_path, target=TARGET):
     return root, approved, build
 
 
+_MAC_BUILD = """Load command 10
+      cmd LC_BUILD_VERSION
+  cmdsize 32
+ platform MACOS
+    minos 11.0
+      sdk 15.5
+   ntools 1
+     tool LD
+  version 1167.5
+"""
+_MAC_LEGACY = """Load command 7
+      cmd LC_VERSION_MIN_MACOSX
+  cmdsize 16
+  version 10.13
+      sdk 26.5
+"""
+
+
 def _readers(
     monkeypatch, tree, *, version=VERSION, architecture="amd64", windows_archive=None, archive_type="Nsis",
-    rpm_webkit="libwebkit2gtk-4.1.so.0()(64bit)", readonly=True, valid_image=True,
+    rpm_webkit="libwebkit2gtk-4.1.so.0()(64bit)", readonly=True, valid_image=True, mac_builds=None,
 ):
     activity = []
 
@@ -180,6 +199,10 @@ def _readers(
             data = b""
         elif tool == "hdiutil" and command[1] == "detach":
             data = b""
+        elif tool == "vtool":
+            assert command[1] == "-show-build" and Path(command[2]).is_file()
+            build = (mac_builds or {}).get(Path(command[2]).name, _MAC_BUILD)
+            data = f"{command[2]}:\n{build}".encode()
         elif tool == "codesign":
             assert command[1:4] == ("--verify", "--strict", "--deep")
             data = b""
@@ -288,9 +311,47 @@ def test_dmg_checks_the_mounted_bundle_and_detaches(tmp_path, monkeypatch, capsy
     result = json.loads(capsys.readouterr().out)
     assert result["kind"] == "dmg"
     assert Path(result["application"]) == tmp_path / "unpacked/AI Team OS.app/Contents/MacOS/aiteam-desktop"
-    assert [(Path(cmd[0]).name, cmd[1]) for cmd in calls[:4]] == [
+    assert [(Path(cmd[0]).name, cmd[1]) for cmd in calls if Path(cmd[0]).name in {"hdiutil", "codesign"}] == [
         ("hdiutil", "verify"), ("hdiutil", "attach"), ("codesign", "--verify"), ("hdiutil", "detach"),
     ]
+
+
+@pytest.mark.parametrize("declared", [None, "11.x", "10.13", 11], ids=["missing", "invalid", "too-low", "number"])
+def test_dmg_requires_a_truthful_macos_minimum(tmp_path, monkeypatch, capsys, declared):
+    tree, approved, _ = _tree(tmp_path, MAC_TARGET)
+    info = tree / "AI Team OS.app/Contents/Info.plist"
+    fields = plistlib.loads(info.read_bytes())
+    if declared is None:
+        del fields["LSMinimumSystemVersion"]
+    else:
+        fields["LSMinimumSystemVersion"] = declared
+    info.write_bytes(plistlib.dumps(fields))
+    calls = _readers(monkeypatch, tree)
+
+    assert main(_arguments(tmp_path, approved, "dmg", MAC_TARGET)) == 1
+    assert "LSMinimumSystemVersion" in capsys.readouterr().err
+    assert calls[-1][1] == "detach"
+    assert not (tmp_path / "unpacked").exists()
+
+
+@pytest.mark.parametrize(("build", "passes"), [
+    pytest.param(_MAC_LEGACY, True, id="older-intel-command"),
+    pytest.param(_MAC_BUILD.replace("11.0", "11.0.0"), True, id="same-version"),
+    pytest.param(_MAC_BUILD.replace("11.0", "11.0.1"), False, id="patch-level"),
+    pytest.param(_MAC_LEGACY.replace("10.13", "12.1"), False, id="legacy-higher"),
+    pytest.param(_MAC_LEGACY + "helper (architecture arm64):\n" + _MAC_BUILD.replace("11.0", "13.0"),
+                 False, id="second-slice"),
+    pytest.param("", False, id="no-deployment-target"),
+])
+def test_dmg_checks_every_macho_even_outside_python(tmp_path, monkeypatch, capsys, build, passes):
+    tree, approved, _ = _tree(tmp_path, MAC_TARGET)
+    _write(tree, "AI Team OS.app/Contents/Helpers/worker", _mach_o())
+    _readers(monkeypatch, tree, mac_builds={"worker": build})
+
+    assert main(_arguments(tmp_path, approved, "dmg", MAC_TARGET)) == (0 if passes else 1)
+    if not passes:
+        assert "worker" in capsys.readouterr().err
+        assert not (tmp_path / "unpacked").exists()
 
 
 @pytest.mark.parametrize("valid_image", [False, True], ids=["invalid-image", "writable-mount"])

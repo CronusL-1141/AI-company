@@ -265,7 +265,9 @@ def test_macos_signs_payload_then_bundles_and_staples_the_published_dmg(cli_case
     labels = cli_case.labels()
     bundle_index = next(i for i, pair in enumerate(labels) if pair[0] == "node" and i > 0)
     assert labels[1:bundle_index] == [("security", "find-identity")] + [("codesign", "--force")] * 5
-    assert cli_case.config["bundle"]["macOS"] == {"signingIdentity": _FINGERPRINT, "hardenedRuntime": True}
+    assert cli_case.config["bundle"]["macOS"] == {
+        "signingIdentity": _FINGERPRINT, "hardenedRuntime": True, "minimumSystemVersion": "11.0",
+    }
     assert [args[:2] for binary, args in cli_case.commands if binary == "xcrun"] == [
         ("notarytool", "submit"), ("stapler", "staple"), ("stapler", "validate"),
     ]

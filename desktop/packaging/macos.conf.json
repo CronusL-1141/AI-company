@@ -3,6 +3,7 @@
     "createUpdaterArtifacts": false,
     "license": "MIT",
     "macOS": {
+      "minimumSystemVersion": "11.0",
       "signingIdentity": "-",
       "hardenedRuntime": false
     }

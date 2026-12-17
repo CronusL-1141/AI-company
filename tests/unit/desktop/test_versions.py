@@ -4,6 +4,7 @@ import json
 import os
 import shutil
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from unit.desktop.payload_fixture import build_payload as _payload
@@ -90,6 +91,24 @@ def upgrade(tmp_path):
 
 def _entries(root: Path) -> dict[str, bytes]:
     return {name: layout.executable(root, name).read_bytes() for name in layout.ENTRIES}
+
+
+def test_windows_staging_replaces_the_versions_component(upgrade, monkeypatch):
+    root, seed = upgrade
+    original = versions._check_version
+    checked = []
+
+    def verify(version):
+        checked.append(version)
+        original(version)
+
+    monkeypatch.setattr(versions, "os", SimpleNamespace(**(vars(os) | {"name": "nt"})))
+    monkeypatch.setattr(versions, "_check_version", verify)
+    destination = versions.stage(root, seed)
+    staged, = [path for path in checked if path.is_relative_to(root) and path != destination]
+    assert staged.parent.parent == root
+    assert len(staged.parent.name) <= len("versions")
+    assert staged.name == destination.name and not staged.parent.exists()
 
 
 def test_stage_publishes_once_and_leaves_running_program_usable(upgrade, tmp_path):

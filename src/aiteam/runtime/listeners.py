@@ -276,6 +276,8 @@ def _psutil_listener_pids(port: int, timeout: float | None = None) -> set[int]:
             if deadline is not None:
                 _check_deadline(deadline, port, pids)
             return pids
+    if sys.platform == "win32":
+        raise UnverifiedListenersError(port, "the Windows TCP table is unavailable")
     if deadline is None:
         return _lsof_listener_pids(port)
     remaining = deadline - _monotonic()
@@ -287,10 +289,14 @@ def _psutil_listener_pids(port: int, timeout: float | None = None) -> set[int]:
 
 
 def _system_listener_pids(port: int) -> set[int]:
+    from aiteam.paths import is_loopback_host
+
     listening = [
         connection for connection in psutil.net_connections(kind="tcp")
         if connection.status == psutil.CONN_LISTEN and connection.laddr
-        and connection.laddr.port == port and connection.laddr.ip in _LOCAL_ADDRESSES
+        and connection.laddr.port == port
+        and (connection.laddr.ip in _LOCAL_ADDRESSES or
+             (sys.platform == "win32" and is_loopback_host(connection.laddr.ip)))
     ]
     pids = {connection.pid for connection in listening if connection.pid}
     if any(not connection.pid for connection in listening):

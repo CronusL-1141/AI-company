@@ -30,9 +30,13 @@ sys.path.insert(0, str(source / "src"))
 def isolated(event, args):
     if event == "subprocess.Popen":
         # Model a machine without Git or the Claude CLI visible to the old installers.
-        if args[0] in ("git", "claude"):
-            raise FileNotFoundError(args[0])
-        raise AssertionError((event, args[0]))
+        executable, command = args[:2]
+        # Windows audits list2cmdline(argv) with no explicit executable.
+        if executable is None and isinstance(command, str):
+            executable = command.partition(" ")[0]
+        if executable in ("git", "claude"):
+            raise FileNotFoundError(executable)
+        raise AssertionError((event, executable))
     if event in ("socket.connect", "socket.getaddrinfo", "os.system", "os.exec"):
         raise AssertionError(event)
 
@@ -115,8 +119,10 @@ def archive_release(program, tag: str) -> ReleasedInstall:
 
 def _register_editable(program, source: Path, python: Path, project: dict) -> None:
     """Supply local Python registration for the archived source without running pip."""
+    # Isolated mode ignores PYTHONUTF8, so select the pipe encoding on the command line.
     user_site = subprocess.check_output(
-        [*program.prefix, str(python), "-I", "-S", "-B", "-c", "import site; print(site.getusersitepackages())"],
+        [*program.prefix, str(python), "-I", "-S", "-B", "-X", "utf8", "-c",
+         "import site; print(site.getusersitepackages())"],
         cwd=program.work, env=program.env,
         timeout=10, encoding="utf-8",
     ).strip()
@@ -130,7 +136,7 @@ def _register_editable(program, source: Path, python: Path, project: dict) -> No
     (site / "_editable_impl_ai_team_os.pth").write_text(str(source / "src") + "\n", encoding="utf-8")
     # Unlike the archived installer, the registered command runs with normal site discovery.
     imported = subprocess.check_output(
-        [*program.prefix, str(python), "-B", "-c", "import aiteam; print(aiteam.__file__)"],
+        [*program.prefix, str(python), "-B", "-X", "utf8", "-c", "import aiteam; print(aiteam.__file__)"],
         cwd=program.work, env=program.env, timeout=10, encoding="utf-8",
     ).strip()
     assert Path(imported).samefile(source / "src/aiteam/__init__.py"), imported

@@ -19,7 +19,7 @@ from pathlib import Path
 import aiteam
 from aiteam import paths
 from aiteam.services import codex_local_usage as local
-from aiteam.services.codex_usage_sources import JOURNAL_DIRECTORIES, journal_directories
+from aiteam.services.codex_usage_sources import JOURNAL_DIRECTORIES, is_junction, journal_directories
 
 _FIELDS = local._FIELDS
 _MAX_BYTES = 512 * 1024 * 1024
@@ -68,14 +68,17 @@ def _source_path(path: str | Path | None, home: Path) -> Path | None:
 
 def _read_rows(path: Path) -> list[dict]:
     try:
-        # Refuse symbolic links at every component of the located path. Reuse the bounded reader's
-        # filesystem boundary without reusing its account/provider restriction.
-        descriptor = local._open_directory(path.parent)
-        try:
-            fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=descriptor)
-        finally:
-            os.close(descriptor)
-        with os.fdopen(fd, "rb") as stream:
+        if os.name == "nt":
+            stream = path.open("rb")
+        else:
+            # Keep the POSIX no-follow protections at every component.
+            descriptor = local._open_directory(path.parent)
+            try:
+                fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=descriptor)
+            finally:
+                os.close(descriptor)
+            stream = os.fdopen(fd, "rb")
+        with stream:
             before = os.fstat(stream.fileno())
             if not stat.S_ISREG(before.st_mode):
                 _fail("unreadable")
@@ -147,6 +150,8 @@ def _candidate_paths(home: Path, session_id: str, supplied_name: str | None = No
     for root in journal_directories(home):
         for folder, dirs, files in os.walk(root, followlinks=False):
             dirs[:] = [d for d in dirs if not (Path(folder) / d).is_symlink()]
+            if os.name == "nt":
+                dirs[:] = [d for d in dirs if not is_junction(Path(folder) / d)]
             count += len(dirs) + len(files)
             if count > _MAX_FILES or time.monotonic() > deadline:
                 _fail("limit")

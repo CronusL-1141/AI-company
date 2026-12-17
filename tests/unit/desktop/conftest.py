@@ -41,7 +41,7 @@ def package(sandbox, monkeypatch):
     python.parent.mkdir(parents=True, exist_ok=True)
     native_entry(python, b"python")
     service_package(version)
-    (root / "CURRENT").write_text(version.name + "\r\n")
+    (root / "CURRENT").write_bytes(f"{version.name}\r\n".encode())
     for name in layout.ENTRIES:
         native_entry(layout.executable(root, name), name.encode())
     (version / "build.json").write_text(json.dumps({

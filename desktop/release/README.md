@@ -6,6 +6,8 @@
 
 完整 CI 通过 [ci-full.yml](../../.github/workflows/ci-full.yml) 调用 [desktop.yml](../../.github/workflows/desktop.yml)。私仓普通分支推送沿用原来的轻量检查。也可以在默认分支手动选择 Desktop candidates 构建。工作流只产出候选文件，不发布 Release。
 
+手动运行时，`target` 默认为 `all`。复查 Windows 可选 `x86_64-pc-windows-msvc`，只构建共用 Dashboard、Windows 安装包并运行对应的装后和装卸检查。单选 Linux 会检查 DEB 和 RPM，单选 Mac 只检查所选架构的 DMG。只有全平台运行会汇总 `desktop-candidate`。完整 CI 始终运行全部平台。
+
 1. 对同一提交只构建一次 Dashboard，和 `plugin/dashboard-dist` 比对。原生构建机下载这份完整目录，按相对路径及内容摘要复核，不能各自重建。
 2. 在原生系统取得已锁定哈希的 CPython 和 wheel。用同一提交和两种不同构建号组装待交付程序及换版演练用的程序。默认 `signing=none`。签名模式见下文。
 3. 从每份最终安装包取出程序。DMG 先校验映像，确认实际只读挂载后再读应用。核对平台二进制、架构、Python 版本、动态库或内置模块、第一方包版本、程序标识、图标许可、两套宿主接入材料和页面资源。以真包在临时用户目录内首次安装，用包内解释器比对源码与安装版的全部公开命令、选项和入口，实跑版本和帮助。核对任务往返、重启、保活、换版、回滚、卸载、重装及旧版迁移。测试报告中缺少某项必需用例或被跳过，都不能交付该平台的结果。

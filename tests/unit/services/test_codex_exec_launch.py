@@ -8,6 +8,7 @@ import os
 import sqlite3
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from uuid import uuid4
 
 import httpx
@@ -221,6 +222,30 @@ async def test_real_background_shape_reads_only_fresh_closed_header(context, tmp
     assert evidence[0].finished_at is None  # Background Bash return is not native completion.
     stored = (await CodexExecLaunchRepository(db_url).list())[0][0]
     assert stored.background and stored.output_file_key
+
+
+async def test_windows_skips_redirected_launch_files_and_still_reads_known_tiers(context, tmp_path, monkeypatch):
+    db_url, home, _ = context
+    thread = str(uuid4())
+    output = tmp_path / "run.log"
+    redirected = f'codex exec -c service_tier=fast > "{output.as_posix()}"'
+    await service.observe_cc_bash_launch(db_url, event(redirected), at=START)
+    output.write_text(header(thread), encoding="utf-8")
+    stdout_launch = "codex exec --json -c service_tier=fast"
+    await service.observe_cc_bash_launch(db_url, event(stdout_launch, tool="stdout"), at=START)
+    stdout = json.dumps({"type": "thread.started", "thread_id": thread}) + "\n"
+    # The recorded binding was previously verified on a host with POSIX evidence.
+    with monkeypatch.context() as setup:
+        setup.setattr(service, "_native_thread_start", lambda *_: START + timedelta(seconds=1))
+        await service.observe_cc_bash_launch(
+            db_url, event(stdout_launch, "PostToolUse", tool="stdout", stdout=stdout), at=START + timedelta(seconds=2),
+        )
+    monkeypatch.setattr(service, "sys", SimpleNamespace(platform="win32"), raising=False)
+    monkeypatch.setattr(service, "os", SimpleNamespace(open=os.open, O_RDONLY=os.O_RDONLY))
+
+    for _ in range(2):
+        evidence = await service.load_launch_tier_evidence(db_url, codex_home=home, threads=[thread])
+        assert [(item.thread_id, item.binding_source) for item in evidence] == [(thread, "cc_stdout_thread_started")]
 
 
 async def test_background_header_producer_to_native_request_pricing(context, tmp_path):

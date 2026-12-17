@@ -2,6 +2,8 @@
 
 import asyncio
 import json
+import os
+import subprocess
 from datetime import timedelta
 from pathlib import Path
 
@@ -11,6 +13,7 @@ from testlib import use_home
 from aiteam.clock import from_timestamp
 from aiteam.services import codex_activity
 from aiteam.services import codex_rollout_usage as reader
+from aiteam.services.codex_usage_sources import SourceSweep
 
 from .._codex_plan import make_home
 
@@ -68,7 +71,7 @@ def read(home, path=None, sid="s"):
 @pytest.mark.parametrize("configured", [None, "", "relative", "symlink"], ids=["unset", "empty", "relative", "symlink"])
 async def test_activity_and_usage_share_canonical_configured_home(tmp_path, monkeypatch, configured):
     user_home = tmp_path / "user-home"
-    monkeypatch.setenv("HOME", str(user_home))
+    use_home(monkeypatch, user_home)
     monkeypatch.chdir(tmp_path)
     actual = user_home / ".codex" if configured in (None, "") else tmp_path / "codex-data"
     actual = actual.resolve()
@@ -351,10 +354,46 @@ def test_homes_linking_to_the_same_logs_read_the_same_rollout(tmp_path, archived
     assert all(result == results[0] for result in results)
 
 
-def test_partial_tail_no_data_and_symlink_refusal(tmp_path):
+def link_directory(link, target):
+    if os.name == "nt":
+        subprocess.run(["cmd.exe", "/c", "mklink", "/J", str(link), str(target)], check=True)
+    else:
+        link.symlink_to(target, target_is_directory=True)
+
+
+def test_usage_reads_a_linked_sessions_root(tmp_path):
+    shared = log(tmp_path / "共享会话", [meta(), ledger()])
+    home = tmp_path / "account"
+    home.mkdir()
+    link_directory(home / "sessions", shared.parent)
+
+    assert read(home, home / "sessions" / shared.name)["input_tokens"] == 40
+    sweep = SourceSweep(home)
+    assert [entry.path for entry in sweep.advance(float("inf"))] == [shared]
+    assert sweep.finished and not sweep.unreadable
+
+
+def test_usage_counts_a_directory_linked_below_sessions_only_once(tmp_path):
+    session = log(tmp_path, [meta(), ledger()])
+    folder = session.parent / "2026"
+    folder.mkdir()
+    original = session.rename(folder / session.name)
+    link_directory(folder.parent / "alias", folder)
+
+    assert read(tmp_path)["api_calls"] == 1
+    sweep = SourceSweep(tmp_path)
+    assert [entry.path for entry in sweep.advance(float("inf"))] == [original]
+    assert sweep.finished and not sweep.unreadable
+
+
+def test_partial_tail_no_data(tmp_path):
     p = log(tmp_path, [meta()], tail=b"{broken")
     assert read(tmp_path, p) is None
-    p.unlink()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX no-follow policy")
+def test_rollout_symlink_refusal(tmp_path):
+    p = tmp_path / "sessions/rollout-date-s.jsonl"
     p.symlink_to(log(tmp_path, [meta("p"), ledger(sid="p")], sid="p"))
     with pytest.raises(reader.CodexRolloutUsageError, match="unreadable"):
         read(tmp_path)
@@ -657,6 +696,7 @@ def test_a_padded_configured_root_link_still_translates_the_reported_path(tmp_pa
     assert reader.parse_codex_rollout_usage(alias_path, expected_session_id="s")["input_tokens"] == 40
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX no-follow policy")
 def test_resolving_config_root_does_not_resolve_internal_file_links(tmp_path, monkeypatch):
     outside = log(tmp_path / "outside", [meta(), ledger()])
     actual = tmp_path / "actual"

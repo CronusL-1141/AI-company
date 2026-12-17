@@ -1101,6 +1101,7 @@ A 的代价是多一步显式的重新合成，以及入库的生成文件。这
 | `src/aiteam/desktop/codex_adapter.py` | `_connect`（codex_receipt.parse）；`_operate`（managed_paths.physical_root）；`_publish`（managed_paths.write_bytes）；`_read`（managed_paths.inspect）；`_receipt`（codex_receipt.parse）；`_restored_source_receipt`（codex_receipt.parse） |
 | `src/aiteam/desktop/codex_transaction.py` | `_file_bytes`（managed_paths.inspect）；`stage`（managed_paths.write_bytes）；`write_file`（managed_paths.unlink、managed_paths.write_bytes） |
 | `src/aiteam/desktop/hooks.py` | `run_hook`（managed_paths.inspect） |
+| `src/aiteam/desktop/install.py` | `_install`（managed_paths.write_bytes） |
 | `src/aiteam/desktop/layout.py` | `launcher_version`（managed_paths.check） |
 | `src/aiteam/desktop/maintenance.py` | `uninstall_from_installer`（managed_paths.metadata） |
 | `src/aiteam/desktop/program_state.py` | `read`（managed_paths.inspect）；`write`（managed_paths.unlink、managed_paths.write_bytes） |

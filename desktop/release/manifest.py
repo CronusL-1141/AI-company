@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import re
@@ -35,11 +36,14 @@ class Build:
             raise ValueError("Invalid Dashboard digest")
         names(self.version)
 
-    def build_id(self, target: str) -> str:
-        """Short, because it names a directory above the deepest files of the payload
-        (WINDOWS_PATH_BUDGET in desktop/build.py). The last part stands for signing and target."""
+    def build_id(self, target: str, *, rehearsal: bool = False) -> str:
+        """The directory name is short. The manifest retains the full build identity."""
+        if target == "x86_64-pc-windows-msvc":
+            # Eight case-insensitive characters for both builds, including the update rehearsal.
+            key = _encode({**asdict(self), "target": target, "rehearsal": rehearsal})
+            return base64.b32encode(hashlib.sha256(key).digest()[:5]).decode("ascii").lower()
         variant = hashlib.sha256(f"{self.signing}/{target}".encode()).hexdigest()[:4]
-        return f"v{self.version}-{self.revision[:8]}-{variant}"
+        return f"v{self.version}-{self.revision[:8]}-{variant}" + ("-next" if rehearsal else "")
 
 
 def dashboard_digest(directory: Path) -> str:

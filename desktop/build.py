@@ -106,17 +106,20 @@ def _wheel(directory: Path) -> Path:
     return directory / build_wheel(str(directory))
 
 
-# Windows refuses paths of 260 characters unless the machine opted in. This is where the
-# program files go, below an account name of the longest length Windows allows.
-_WINDOWS_ROOT = "C:/Users/" + "x" * 20 + "/AppData/Local/Programs/AI Team OS/desktop/"
-WINDOWS_PATH_BUDGET = 259 - len(_WINDOWS_ROOT)
+# Allow for the longest supported account, initial publication and upgrades.
+# The eight-character temporary component replaces desktop or versions.
+_LOCAL = "C:/Users/" + "x" * 20 + "/AppData/Local/"
+_PROGRAM = _LOCAL + "Programs/AI Team OS/"
+_WINDOWS_ROOTS = (_PROGRAM + "desktop/", _PROGRAM + "xxxxxxxx/", _LOCAL + "AI Team OS/payload/")
+WINDOWS_PATH_BUDGET = 259 - 20 - max(map(len, _WINDOWS_ROOTS))
 
 
 def check_path_lengths(payload: Path) -> None:
     """Refuse a payload with a file Windows could not write where the installer puts it."""
-    longest = max((path.relative_to(payload).as_posix() for path in payload.rglob("*")), key=len)
-    if len(longest) > WINDOWS_PATH_BUDGET:
-        raise BuildError(f"Path too long for Windows ({len(longest)} > {WINDOWS_PATH_BUDGET}): {longest}")
+    paths = (path.relative_to(payload).as_posix() for path in payload.rglob("*"))
+    units, longest = max((len(name.encode("utf-16-le")) // 2, name) for name in paths)
+    if units > WINDOWS_PATH_BUDGET:
+        raise BuildError(f"Path too long for Windows ({units} > {WINDOWS_PATH_BUDGET} UTF-16 units): {longest}")
 
 
 def build(*, target: str, build_id: str, assets: Path, dashboard: Path, output: Path,

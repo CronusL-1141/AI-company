@@ -11,6 +11,7 @@ import json
 import os
 import re
 import stat
+import sys
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
@@ -143,16 +144,32 @@ def _identity(info: os.stat_result) -> tuple[int, ...]:
             info.st_size, info.st_mtime_ns, info.st_ctime_ns)
 
 
+def _matches_open_file(path_info: os.stat_result, opened: os.stat_result) -> bool:
+    if os.name != "nt":
+        return _identity(path_info) == _identity(opened)
+    # Windows adds execute bits from the path extension. Compare creation times
+    # via birthtime on 3.12+ and via ctime on older Python versions.
+    path_creation = getattr(path_info, "st_birthtime_ns", path_info.st_ctime_ns)
+    opened_creation = getattr(opened, "st_birthtime_ns", opened.st_ctime_ns)
+    return (path_info.st_ino != 0 and os.path.samestat(path_info, opened)
+            and (path_info.st_mode & ~0o111) == (opened.st_mode & ~0o111)
+            and path_info.st_nlink == opened.st_nlink and path_info.st_size == opened.st_size
+            and path_info.st_mtime_ns == opened.st_mtime_ns
+            and path_creation == opened_creation)
+
+
 def _digest(anchor: Path, path: Path, before: os.stat_result) -> str:
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     flags |= getattr(os, "O_BINARY", 0)
     with os.fdopen(os.open(path, flags), "rb") as stream:
-        if _identity(os.fstat(stream.fileno())) != _identity(before):
+        opened = os.fstat(stream.fileno())
+        if not _matches_open_file(before, opened):
             raise OSError(f"File changed before hashing: {path.name}")
         digest = hashlib.file_digest(stream, "sha256").hexdigest()
-    after = managed_paths.metadata(anchor, path)
-    if after is None or _identity(before) != _identity(after):
-        raise OSError(f"File changed during hashing: {path.name}")
+        after = managed_paths.metadata(anchor, path)
+        if (after is None or _identity(before) != _identity(after)
+                or _identity(opened) != _identity(os.fstat(stream.fileno()))):
+            raise OSError(f"File changed during hashing: {path.name}")
     return digest
 
 
@@ -248,10 +265,13 @@ def _candidates(root: Path, builds: dict[str, _Build]) -> dict[Path, set[Proof]]
             result[version / _LAUNCHERS / name] = {proof}
             result.setdefault(root / name, set()).add(proof)
 
-    # The installer writes these fixed markers as a captured build ID plus LF.
-    markers = {(None, hashlib.sha256((build_id + "\n").encode("ascii")).hexdigest()) for build_id in builds}
+    # Older Windows first installs wrote CURRENT in text mode, producing CRLF.
     for name in _MARKERS:
-        result[root / name] = markers
+        endings = (b"\n", b"\r\n") if os.name == "nt" and name == "CURRENT" else (b"\n",)
+        result[root / name] = {
+            (None, hashlib.sha256(build_id.encode("ascii") + ending).hexdigest())
+            for build_id in builds for ending in endings
+        }
     return result
 
 
@@ -341,12 +361,15 @@ def _folder_candidate(plan: _Plan, root: Path, target: Path, data: _UserData) ->
 
 def _plan(root: Path, builds: dict[str, _Build], data: _UserData) -> _Plan:
     plan = _Plan()
-    candidates = _candidates(root, builds)
-    for target, proofs in candidates.items():
+    folders: set[Path] = set()
+    for target, proofs in _candidates(root, builds).items():
         _file_candidate(plan, root, target, proofs, data)
+        # Siblings share the same ancestors. Only deduplicate names, never file metadata.
+        for parent in target.parents:
+            if parent == root or parent in folders:
+                break
+            folders.add(parent)
 
-    folders = {parent for path in candidates for parent in path.parents
-               if parent != root and parent.is_relative_to(root)}
     for folder in sorted(folders, key=lambda item: (-len(item.parts), item)):
         _folder_candidate(plan, root, folder, data)
     return plan
@@ -405,6 +428,7 @@ def _result(root: Path, plan: _Plan, message: str, *, removed: int = 0, would_re
 def remove(root: Path, *, dry_run: bool = False) -> dict:
     """Remove owned, unchanged program files. The original receipt makes retry safe."""
     plan = _Plan()
+    retry = "请退出占用程序后，从平台安装介质再次执行卸载。"
     try:
         root = _program_root(root)
         info = managed_paths.metadata(root.parent, root)
@@ -416,12 +440,17 @@ def remove(root: Path, *, dry_run: bool = False) -> dict:
         if not builds:
             plan.kept.add(root)
             return _result(root, plan, "没有程序文件所有权回执，已保留程序目录。")
-        plan = _plan(root, builds, _user_data(root))
+        data = _user_data(root)
+        # Our own interpreter already prevents deletion. The independent installer
+        # must check the files afresh. A preview still needs the full inventory.
+        if not dry_run and Path(sys.executable).is_relative_to(root / "versions"):
+            plan.pending.add(root)
+            return _result(root, plan, "仍有进程使用桌面程序。" + retry)
+        plan = _plan(root, builds, data)
     except (OSError, PackageError) as exc:
         plan.kept.add(root)
         return _result(root, plan, f"无法确认可清理的程序文件，已保留程序目录。{exc}")
 
-    retry = "请退出占用程序后，从平台安装介质再次执行卸载。"
     preview = len(plan.files) if dry_run else 0
     if plan.pending:
         return _result(root, plan, f"无法读取部分桌面程序文件。{retry}", would_remove=preview)

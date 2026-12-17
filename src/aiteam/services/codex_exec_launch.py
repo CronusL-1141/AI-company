@@ -9,6 +9,7 @@ import os
 import re
 import sqlite3
 import stat
+import sys
 import time
 from collections.abc import Collection
 from contextlib import closing
@@ -244,6 +245,8 @@ async def observe_cc_bash_launch(db_url: str, payload: dict, *, at: datetime, pr
 
 async def reconcile_output_launches(db_url: str, *, codex_home: Path | None = None) -> None:
     """At an existing hook/capture, examine at most 20 log headers (80 KiB total)."""
+    if sys.platform == "win32":
+        return
     db_url = db_url or default_db_url()
     home = await asyncio.to_thread(_home, codex_home)
     repository = CodexExecLaunchRepository(db_url)

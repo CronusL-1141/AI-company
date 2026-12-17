@@ -76,6 +76,7 @@ import ipaddress
 import json
 import os
 import sys
+import time
 import unicodedata
 import urllib.error
 import urllib.parse
@@ -775,6 +776,74 @@ class _LoopbackDirectProxyHandler(urllib.request.ProxyHandler):
         return super().proxy_open(req, proxy, kind)
 
 
+def _windows_port_has_no_listener(port: int, deadline: float) -> bool:
+    """Both Windows TCP listener tables must rule out the port within the request budget."""
+    try:
+        import ctypes
+        import socket
+
+        get_table = ctypes.WinDLL("iphlpapi.dll").GetExtendedTcpTable
+        get_table.argtypes = (ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32), ctypes.c_int,
+                              ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32)
+        get_table.restype = ctypes.c_uint32
+        target = port.to_bytes(2, "big")
+        # MIB_TCP[6]TABLE_OWNER_PID starts with a DWORD entry count. Each
+        # MIB_TCP[6]ROW_OWNER_PID holds dwLocalPort in network byte order.
+        for family, row_size, port_offset in ((socket.AF_INET, 24, 8), (socket.AF_INET6, 56, 20)):
+            if time.monotonic() >= deadline:
+                return False
+            size = ctypes.c_uint32()
+            # Table class 3 is TCP_TABLE_OWNER_PID_LISTENER.
+            if get_table(None, ctypes.byref(size), False, family, 3, 0) != 122 or size.value < 4:
+                return False  # ERROR_INSUFFICIENT_BUFFER is expected for the size query.
+            if time.monotonic() >= deadline:
+                return False
+            table = ctypes.create_string_buffer(size.value)
+            if get_table(table, ctypes.byref(size), False, family, 3, 0) != 0:
+                return False
+            count = int.from_bytes(table[:4], "little")
+            if 4 + count * row_size > min(len(table), size.value):
+                return False
+            # Any listener on this port prevents a shortcut, including wildcard
+            # or dual-stack sockets. Leave address selection to the HTTP client.
+            start = 4 + port_offset
+            offsets = range(start, start + count * row_size, row_size)
+            if any(table[offset:offset + 2] == target for offset in offsets):
+                return False
+    except (AttributeError, ImportError, OSError):
+        return False
+    return time.monotonic() < deadline
+
+
+class _WindowsLoopbackRefusal(urllib.request.BaseHandler):
+    """Report a verified empty loopback port without waiting for Winsock to refuse."""
+
+    def http_request(self, request):
+        target = urllib.parse.urlsplit(request.full_url)
+        timeout = request.timeout
+        if not is_loopback_host(target.hostname) or not (
+            isinstance(timeout, (float, int)) and timeout > 0
+        ):
+            return request
+        try:
+            port = target.port
+        except ValueError:
+            return request
+        if port is None:
+            port = 443 if target.scheme == "https" else 80
+        if not port:
+            return request
+        deadline = time.monotonic() + timeout
+        if _windows_port_has_no_listener(port, deadline):
+            raise urllib.error.URLError(ConnectionRefusedError(errno.ECONNREFUSED, "Connection refused"))
+        request.timeout = deadline - time.monotonic()
+        if request.timeout <= 0:
+            raise urllib.error.URLError(TimeoutError("timed out"))
+        return request
+
+    https_request = http_request
+
+
 def api_opener(*handlers, declare: bool = True) -> urllib.request.OpenerDirector:
     """A urllib opener for requests to the API, with ``handlers`` added.
 
@@ -788,6 +857,8 @@ def api_opener(*handlers, declare: bool = True) -> urllib.request.OpenerDirector
     unless the request names one itself. With ``declare=False`` none is added: a request
     sent on behalf of a client from before contracts goes out as that client sent it.
     """
+    if sys.platform == "win32":
+        handlers = (*handlers, _WindowsLoopbackRefusal())
     opener = urllib.request.build_opener(_LoopbackDirectProxyHandler(), *handlers)
     if declare:
         opener.addheaders.append((CONTRACT_HEADER, str(API_CONTRACT)))

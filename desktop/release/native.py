@@ -80,8 +80,7 @@ def _artifact(stage: Path, spec: Installer) -> Path:
 
 def candidate_ids(identity: manifest.Build, target: str) -> dict[str, str]:
     """The payload to package, and a second build of it to rehearse an update with."""
-    build_id = identity.build_id(target)
-    return {"payload": build_id, "rehearsal": build_id + "-next"}
+    return {"payload": identity.build_id(target), "rehearsal": identity.build_id(target, rehearsal=True)}
 
 
 def audit(stage: Path, target: str, identity: manifest.Build, *, browser: Path) -> None:

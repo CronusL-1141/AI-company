@@ -97,6 +97,47 @@ def _read_only_mount(mount: Path) -> bool:
     return mount.is_mount() and bool(os.statvfs(mount).f_flag & os.ST_RDONLY)
 
 
+def _macos_version(value: object, source: str) -> tuple[int, int, int]:
+    if not isinstance(value, str) or not re.fullmatch(r"[1-9][0-9]*\.[0-9]+(?:\.[0-9]+)?", value):
+        raise AuditError(f"Invalid macOS version in {source}: {value!r}")
+    major, minor, *patch = map(int, value.split("."))
+    return major, minor, patch[0] if patch else 0
+
+
+def _macho_minimum(work: Path, path: Path) -> tuple[int, int, int]:
+    # vtool reports each slice separately. A build command's SDK and linker version
+    # describe the build machine, so read only its macOS deployment target.
+    output = run(work, "/usr/bin/vtool", "-show-build", str(path)).decode("utf-8")
+    slices = re.split(r"(?m)^.+:$", output)[1:]
+    versions = []
+    for section in slices:
+        targets = []
+        for command in re.split(r"(?m)^Load command [0-9]+$", section)[1:]:
+            fields = dict(re.findall(r"(?m)^[ \t]+(\w+)[ \t]+(\S+)$", command))
+            if fields.get("cmd") == "LC_BUILD_VERSION" and fields.get("platform") == "MACOS":
+                targets.append(fields.get("minos"))
+            elif fields.get("cmd") == "LC_VERSION_MIN_MACOSX":
+                targets.append(fields.get("version"))
+        if not targets:
+            raise AuditError(f"Missing macOS deployment target in {path}")
+        versions.extend(_macos_version(value, str(path)) for value in targets)
+    if not versions:
+        raise AuditError(f"Missing macOS deployment target in {path}")
+    return max(versions)
+
+
+def _check_macos_minimum(work: Path, app: Path, files: dict[Path, int], declared: object) -> None:
+    minimum = _macos_version(declared, "LSMinimumSystemVersion")
+    for relative in files:
+        path = app / relative
+        arch = native_arch(path)
+        if arch and "Mach-O" in arch[0]:
+            required = _macho_minimum(work, path)
+            if required > minimum:
+                version = ".".join(map(str, required))
+                raise AuditError(f"LSMinimumSystemVersion {declared} is below {version} required by {relative}")
+
+
 def _dmg(installer: Path, output: Path, work: Path, shell: Shell, version: str) -> tuple[Path, Path]:
     _require_magic(installer, b"koly", offset=-512)
     run(work, "/usr/bin/hdiutil", "verify", str(installer))
@@ -113,7 +154,7 @@ def _dmg(installer: Path, output: Path, work: Path, shell: Shell, version: str) 
         if not _read_only_mount(mount):
             raise AuditError("Expected the DMG to be mounted read-only")
         app = mount / bundle
-        regular_tree(app)
+        files = regular_tree(app)
         with (app / "Contents/Info.plist").open("rb") as stream:
             info = plistlib.load(stream)
         for key, expected in (
@@ -123,6 +164,7 @@ def _dmg(installer: Path, output: Path, work: Path, shell: Shell, version: str) 
             if info.get(key) != expected:
                 raise AuditError(f"DMG {key}: expected {expected!r}, got {info.get(key)!r}")
         run(work, "/usr/bin/codesign", "--verify", "--strict", "--deep", str(app))
+        _check_macos_minimum(work, app, files, info.get("LSMinimumSystemVersion"))
         shutil.copytree(app, output / bundle)
     finally:
         if attached or mount.is_mount():

@@ -16,6 +16,12 @@
 | Debian 或 Ubuntu x86_64 | `linux-deb.deb` | 在下载目录执行 `sudo apt install ./AI-Team-OS-X.Y.Z-linux-deb.deb`。 |
 | Fedora x86_64 | `linux-rpm.rpm` | 在下载目录执行 `sudo dnf install ./AI-Team-OS-X.Y.Z-linux-rpm.rpm`。 |
 
+### 系统要求
+
+- 两种芯片的 **Mac** 安装包都要求 macOS 11.0 或更高版本。Dashboard 使用系统 WebKit，需要 [Safari 16.4 支持的功能](https://tailwindcss.com/docs/compatibility)。首次打开前请安装可用的 macOS 和 Safari 更新。Big Sur 初版自带的 WebKit 版本过低，Apple 为该系统提供了 [Safari 16.4 更新](https://support.apple.com/zh-cn/102843)。
+- **Windows** 需要 x64 桌面系统和 Microsoft Edge WebView2 运行时。缺少运行时时，安装程序会调用随包提供的 Evergreen 离线安装器。请确认系统支持当前运行时，且设备策略允许安装。
+- **Linux** 需要 x86_64 图形桌面、glibc 2.34 或更高版本、GTK 3 和 WebKitGTK 4.1。请用 `apt` 或 `dnf` 安装依赖，包括显示查询工具。若发行版无法满足依赖，可以继续使用浏览器版。
+
 将文件的 SHA-256 和发行页同名文件的记录逐字核对。macOS 使用 `shasum -a 256 <文件>`，Windows PowerShell 使用 `Get-FileHash -Algorithm SHA256 <文件>`，Linux 使用 `sha256sum <文件>`。文件内容和发布者身份需要分别核实。
 
 首版不做正式发行签名。macOS 可能提示无法验证开发者。确认下载来源和文件后，在系统策略允许时按 [Apple 的首次打开说明](https://support.apple.com/zh-cn/102445)处理。[Windows SmartScreen](https://learn.microsoft.com/zh-cn/windows/apps/package-and-deploy/smartscreen-reputation) 可能显示警告，受管设备也可能直接拒绝安装。Linux 的 WebKitGTK 和显示查询工具由系统包管理器提供。若设备策略不允许安装，请保留已有的浏览器或源码入口，联系设备管理员。保持系统保护开启。

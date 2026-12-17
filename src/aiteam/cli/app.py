@@ -1,5 +1,10 @@
 """AI Team OS CLI — main entry point."""
 
+import platform
+import sys
+from io import TextIOWrapper
+from typing import Any
+
 import typer
 from rich.console import Console
 
@@ -24,7 +29,18 @@ from aiteam.cli.commands import (
     usage_cmd,
 )
 
-app = typer.Typer(
+
+class _CliApp(typer.Typer):
+    def __call__(self, *args: Any, **kwargs: Any) -> Any:
+        # Windows pipes default to the ANSI code page, but CLI consumers read UTF-8.
+        if platform.system() == "Windows":
+            for stream in (sys.stdout, sys.stderr):
+                if isinstance(stream, TextIOWrapper) and not stream.isatty():
+                    stream.reconfigure(encoding="utf-8", errors=stream.errors)
+        return super().__call__(*args, **kwargs)
+
+
+app = _CliApp(
     name="aiteam",
     help="AI Team OS — 通用可复用的AI Agent团队操作系统",
     no_args_is_help=True,

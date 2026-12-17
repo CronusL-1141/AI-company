@@ -1,9 +1,11 @@
 """Complete CLI offline path uses a fake executable and a private temporary spool."""
 
 import json
+import os
 import socket
 import sqlite3
 import sys
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -11,6 +13,21 @@ from typer.testing import CliRunner
 
 from aiteam.cli.commands import external_exec_cmd
 from aiteam.cli.commands.external_exec_cmd import _spool_path, app
+
+
+@pytest.mark.parametrize("command", ["run", "replay"])
+def test_windows_reports_external_exec_unavailable_without_creating_a_spool(command, tmp_path, monkeypatch):
+    path = tmp_path / "receipts" / "spool.sqlite"
+    monkeypatch.setattr(external_exec_cmd, "sys", SimpleNamespace(platform="win32"), raising=False)
+    windows_os = SimpleNamespace(open=os.open, O_CREAT=os.O_CREAT, O_RDWR=os.O_RDWR)
+    monkeypatch.setattr(external_exec_cmd, "os", windows_os)
+
+    result = CliRunner().invoke(app, [command, "--spool-db", str(path)])
+
+    assert result.exit_code == 64, repr(result.exception)
+    assert result.stdout == ""
+    assert result.stderr.splitlines() == ["Windows 暂不支持外部 Codex 执行记录与重放。"]
+    assert not path.parent.exists()
 
 
 def test_exec_and_replay_declare_the_contract_and_keep_unconfirmed_receipts(tmp_path, monkeypatch):

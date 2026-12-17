@@ -1,5 +1,9 @@
 """Exercise the native job boundaries without a runner, real system service or host CLI."""
 
+import json
+import os
+import subprocess
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -19,6 +23,46 @@ def workflow(name):
     return yaml.safe_load((WORKFLOWS / name).read_text(encoding="utf-8"))
 
 
+def _matrices(target):
+    step = next(s for s in workflow("desktop.yml")["jobs"]["dashboard"]["steps"] if s.get("id") == "platforms")
+    assert step["env"]["TARGET"] == "${{ inputs.target || 'all' }}"
+    assert step["run"] == 'python3 desktop/release/matrix.py >> "$GITHUB_OUTPUT"'
+    return subprocess.run(
+        [sys.executable, "-I", "desktop/release/matrix.py"], cwd=ROOT, env={**os.environ, "TARGET": target},
+        capture_output=True, text=True, timeout=10,
+    )
+
+
+def _selected(target):
+    result = _matrices(target)
+    assert result.returncode == 0, result.stderr
+    return {name: json.loads(value) for name, value in (row.split("=", 1) for row in result.stdout.splitlines())}
+
+
+def test_desktop_dispatch_filters_both_matrices_before_scheduling():
+    desktop = workflow("desktop.yml")
+    triggers = desktop.get("on", desktop.get(True))
+    choice = triggers["workflow_dispatch"]["inputs"]["target"]
+    assert choice["type"] == "choice" and choice["default"] == "all"
+    assert set(choice["options"]) == {"all", *TARGETS}
+    assert "target" not in triggers["workflow_call"]["inputs"]
+    jobs = desktop["jobs"]
+    for name in ("native", "install"):
+        assert jobs["dashboard"]["outputs"][name] == f"${{{{ steps.platforms.outputs.{name} }}}}"
+        assert jobs[name]["strategy"]["matrix"]["include"] == f"${{{{ fromJSON(needs.dashboard.outputs.{name}) }}}}"
+    assert jobs["install"]["if"] == "needs.dashboard.outputs.install != '[]'"
+    assert jobs["collect"]["if"] == "inputs.target == '' || inputs.target == 'all'"
+    all_jobs = _selected("all")
+    for target in TARGETS:
+        selected = _selected(target)
+        assert selected["native"] == [item for item in all_jobs["native"] if item["target"] == target]
+        assert selected["install"] == [item for item in all_jobs["install"] if item["target"] == target]
+        assert {item["key"] for item in selected["install"]} == {
+            item.key for item in INSTALLERS if item.target == target and item.kind != "dmg"
+        }
+    assert _matrices("unknown").returncode != 0
+
+
 def test_desktop_jobs_inherit_the_single_full_gate_and_build_one_dashboard():
     entry = workflow("ci.yml")["jobs"]
     assert "desktop" not in entry
@@ -32,13 +76,14 @@ def test_desktop_jobs_inherit_the_single_full_gate_and_build_one_dashboard():
     jobs = desktop["jobs"]
     assert jobs["native"]["needs"] == "dashboard"
     assert set(jobs["collect"]["needs"]) == {"native", "install"}
-    assert jobs["install"]["needs"] == "native"
-    systems = jobs["install"]["strategy"]["matrix"]["include"]
+    assert set(jobs["install"]["needs"]) == {"dashboard", "native"}
+    matrices = _selected("all")
+    systems = matrices["install"]
     assert {job["key"] for job in systems} == {"linux-deb", "linux-rpm", "windows-x64"}
     assert all(job["runner"] in ("windows-2025", "ubuntu-22.04") for job in systems)
     assert jobs["install"]["strategy"]["fail-fast"] is False
     assert jobs["native"]["strategy"]["fail-fast"] is False
-    jobs_by_target = {item["target"]: item["runner"] for item in jobs["native"]["strategy"]["matrix"]["include"]}
+    jobs_by_target = {item["target"]: item["runner"] for item in matrices["native"]}
     assert jobs_by_target == {
         "aarch64-apple-darwin": "macos-15", "x86_64-apple-darwin": "macos-15-intel",
         "x86_64-pc-windows-msvc": "windows-2025", "x86_64-unknown-linux-gnu": "ubuntu-22.04",

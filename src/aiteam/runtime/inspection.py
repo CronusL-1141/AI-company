@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import os
 import socket
+import sys
 import time
 from pathlib import Path
 
 from aiteam.api_port import read_api_port
-from aiteam.paths import DEFAULT_API_PORT, DataDirMissing, api_port_file, api_url_for
+from aiteam.paths import DEFAULT_API_PORT, DataDirMissing, api_port_file, api_url_for, is_loopback_host
 from aiteam.runtime import center, identity, legacy, registry
 from aiteam.runtime.readiness import answer, failure
 from aiteam.runtime.registry import RuntimeConflict, local_address
@@ -27,9 +28,16 @@ def rejected(exc: Exception, db_path: Path | None = None) -> RuntimeStatus:
 
 
 def listening(host: str, port: int, timeout: float = 0.25) -> bool | None:
-    """Only a refusal proves a port is free. A full accept queue also times out."""
+    """A timeout cannot distinguish a free port from a full accept queue."""
     if not port:
         return False
+    if sys.platform == "win32" and is_loopback_host(host):
+        # Winsock can retry a refused connection for two seconds. Only Windows
+        # supplies the complete system listener table used here to prove absence.
+        try:
+            return bool(identity.listener_pids(port, timeout=timeout))
+        except identity.UnverifiedListenersError:
+            return None
     try:
         with socket.create_connection((host, port), timeout=max(0.001, timeout)):
             return True

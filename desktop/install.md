@@ -16,6 +16,12 @@ Select the package with your version in place of `X.Y.Z`. The application bundle
 | Debian or Ubuntu x86_64 | `linux-deb.deb` | Run `sudo apt install ./AI-Team-OS-X.Y.Z-linux-deb.deb` from the download folder. |
 | Fedora x86_64 | `linux-rpm.rpm` | Run `sudo dnf install ./AI-Team-OS-X.Y.Z-linux-rpm.rpm` from the download folder. |
 
+### System requirements
+
+- Both **Mac** disk images require macOS 11.0 or later. The dashboard uses the system WebKit and needs [Safari 16.4 features](https://tailwindcss.com/docs/compatibility). Install the available macOS and Safari updates before opening the app. The original Big Sur WebKit is too old. [Apple lists Safari 16.4 for Big Sur](https://support.apple.com/en-us/102843).
+- On **Windows**, use an x64 desktop with Microsoft Edge WebView2 Runtime. The package includes the offline Evergreen installer for computers missing the runtime. Check that your Windows version supports the current runtime and that your organization allows it to install.
+- On **Linux**, use an x86_64 graphical session with glibc 2.34 or later, GTK 3 and WebKitGTK 4.1. Let `apt` or `dnf` resolve the package dependencies, including the display utilities. If any are unavailable for your distribution, use the browser installation.
+
 Compare the SHA-256 value for the exact filename in the release. For example, use `shasum -a 256 <file>` on macOS, `Get-FileHash -Algorithm SHA256 <file>` in Windows PowerShell, or `sha256sum <file>` on Linux. This checks the downloaded bytes. Check the source and the publisher separately.
 
 The first desktop distribution uses no commercial release identity. macOS may report an unverified developer. If you trust the source and have verified the file, follow [Apple's first-open instructions](https://support.apple.com/en-us/102445) where your device policy allows. [Windows SmartScreen](https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/smartscreen-reputation) may display a warning. Your organization may block installation. Linux uses the system package manager for WebKitGTK and display dependencies. If the operating system rejects a package, keep your working browser or source installation and consult the device administrator. Leave system protection enabled.

@@ -10,7 +10,6 @@ import subprocess
 import sys
 import tomllib
 from pathlib import Path
-from tempfile import TemporaryDirectory
 
 import pytest
 
@@ -19,7 +18,7 @@ from aiteam.desktop import layout
 from aiteam.runtime import registry
 
 from .desktop_release_fixture import DEFAULT_TAG, ReleasedInstall, archive_release
-from .test_packaged_desktop import PAYLOAD, Program
+from .test_packaged_desktop import PAYLOAD, Program, program_workspace
 
 pytestmark = pytest.mark.skipif(not PAYLOAD, reason="set AITEAM_TEST_DESKTOP_PAYLOAD to an unpacked desktop payload")
 SERVER = "ai-team-os"
@@ -51,7 +50,7 @@ def _contents(root: Path) -> dict[Path, bytes]:
 def program(tmp_path, monkeypatch):
     payload = Path(PAYLOAD).resolve(strict=True)
     assert payload.is_dir(), "Use an already unpacked desktop payload"
-    with TemporaryDirectory(dir=tmp_path) as folder:
+    with program_workspace(tmp_path, nested=True) as folder:
         sandbox = Path(folder).resolve()
         program = Program(sandbox, monkeypatch, payload)
         program.env.update({
@@ -101,7 +100,13 @@ def _adapter(program, host: str, profile: Path, action: str, *options: str, succ
     completed = _invoke(program, [str(launcher), "adapter", action, "--host", host, "--root", str(profile),
                                   "--json", *options])
     assert (completed.returncode == 0) is success, (completed.stdout, completed.stderr)
-    result = json.loads(completed.stdout)
+    try:
+        result = json.loads(completed.stdout)
+    except json.JSONDecodeError as exc:
+        raise AssertionError(
+            f"adapter {action} exited {completed.returncode} without valid JSON\n"
+            f"stdout\n{completed.stdout}\nstderr\n{completed.stderr}"
+        ) from exc
     assert result["ok"] is success
     assert (result["host"], Path(result["root"])) == (host, profile)
     return result

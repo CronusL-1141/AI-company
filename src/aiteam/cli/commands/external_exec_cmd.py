@@ -6,6 +6,7 @@ import asyncio
 import os
 import sqlite3
 import stat
+import sys
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -54,6 +55,9 @@ def _mkdir_private(path: Path) -> None:
 
 
 def _spool_path(path: Path | None) -> Path:
+    if sys.platform == "win32":
+        _warning("Windows 暂不支持外部 Codex 执行记录与重放。")
+        raise typer.Exit(64)
     if path is None:
         path = codex_home() / "data/ai-team-os/external-exec.db"
     path = path.expanduser().absolute()

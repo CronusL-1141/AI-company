@@ -8,9 +8,11 @@ import os
 import plistlib
 import re
 import subprocess
+import sys
 import time
 from hashlib import sha256
 from pathlib import Path
+from subprocess import run as run_subprocess
 from xml.etree import ElementTree
 
 import pytest
@@ -107,7 +109,7 @@ class Launchctl:
 def installation(tmp_path, monkeypatch):
     home = tmp_path / "test-home"
     home.mkdir()
-    root = tmp_path / "程序目录 100% ${HOME}"
+    root = tmp_path / "程序目录 résumé 100% ${HOME}"
     root.mkdir()
     program = layout.executable(root, "aiteam-host")
     program.write_bytes(b"test launcher")
@@ -120,7 +122,7 @@ def installation(tmp_path, monkeypatch):
     (root / "installation.json").write_text(json.dumps({
         "schema": 1, "data_dir": str(data), "database": str(database),
         "initialized": False, "executable": str(root / "window"),
-    }))
+    }), encoding="utf-8")
     values = {
         "HOME": home, "USERPROFILE": home, "TMPDIR": temporary, "TMP": temporary, "TEMP": temporary,
         "AITEAM_DATA_DIR": data, "AITEAM_DB_PATH": database, "CLAUDE_CONFIG_DIR": tmp_path / "claude",
@@ -324,7 +326,7 @@ class Systemctl:
             self.stale_fragment = False
         elif action == "enable":
             assert args == [UNIT]
-            unit = self.path.read_text().splitlines()
+            unit = self.path.read_text(encoding="utf-8").splitlines()
             escaped = str(self.program).replace("%", "%%")
             assert f'ExecStart=":{escaped}" resident' in unit
             assert "Restart=on-failure" in unit and "WantedBy=default.target" in unit
@@ -416,6 +418,7 @@ class TaskScheduler:
         assert node.findtext(".//{*}RestartOnFailure/{*}Interval") == "PT1M"
         assert "RegisterTaskDefinition($name, $definition, 2," in script
         assert "WindowsIdentity]::GetCurrent()" in script
+        assert "[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)" in script
         expected = payload["xml"]
         snapshot = base64.b64encode(sha256(self.definition.encode()).digest()).decode()
         if self.unknown:
@@ -438,7 +441,7 @@ class TaskScheduler:
                 self.definition = ""
                 self.active = False
                 value = {"result": "ok"}
-        return subprocess.CompletedProcess(argv, 0, json.dumps(value), "")
+        return subprocess.CompletedProcess(argv, 0, json.dumps(value, ensure_ascii=False), "")
 
 
 @pytest.fixture()
@@ -470,6 +473,32 @@ def test_windows_current_user_login_only_task_recovers_and_withdraws(windows):
     resident_manager.enable(root)
     resident_manager.disable(root)
     assert resident_manager.inspect(root)["reason"] == "missing"
+
+
+@pytest.mark.parametrize(("codepage", "diagnostic"), [
+    pytest.param("gbk", "操作被拒绝", id="chinese-system-encoding"),
+    pytest.param("cp1252", "Accès refusé", id="western-system-encoding"),
+])
+def test_windows_login_status_decodes_utf8_despite_localized_stderr(windows, monkeypatch, codepage, diagnostic):
+    root, manager = windows
+    stderr = diagnostic.encode(codepage)
+
+    def scheduler_pipe(argv, **options):
+        response = manager(argv, **options)
+        stdout = response.stdout.encode("utf-8")
+        script = f"import sys; sys.stdout.buffer.write({stdout!r}); sys.stderr.buffer.write({stderr!r})"
+        options.setdefault("encoding", codepage)
+        return run_subprocess([sys.executable, "-I", "-c", script], **options)
+
+    monkeypatch.setattr(subprocess, "run", scheduler_pipe)
+    resident_manager.enable(root)
+    assert resident_manager.inspect(root)["running"]
+    manager.unknown = True
+    status = resident_manager.inspect(root)
+    assert status["reason"] == "registration_unknown" and "无法确认" in status["message"]
+    with pytest.raises(layout.PackageError, match="无法确认"):
+        resident_manager.disable(root)
+    assert manager.active and "withdraw" not in manager.calls
 
 
 def test_windows_user_modified_settings_and_unknown_task_cannot_be_withdrawn(windows):

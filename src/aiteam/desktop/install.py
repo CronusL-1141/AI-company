@@ -6,6 +6,7 @@ import json
 import os
 import shutil
 import tempfile
+from contextlib import ExitStack
 from pathlib import Path
 
 from aiteam import paths
@@ -14,6 +15,7 @@ from aiteam.clock import from_timestamp
 from aiteam.database_path import default_db_path
 from aiteam.desktop import layout, resources
 from aiteam.desktop.layout import PackageError
+from aiteam.services import managed_paths
 
 _RECEIPT = "installation.json"
 
@@ -157,9 +159,16 @@ def _install(seed: Path, root: Path, application: Path, data_dir: Path | None, l
     version = layout.selected_version(seed)
     layout.check_version(version)
     root.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix=".desktop-", dir=root.parent) as temp:
-        stage = Path(temp) / "program"
-        stage.mkdir()
+    with ExitStack() as cleanup:
+        if os.name == "nt":
+            # Replace the desktop component during staging. An extra directory
+            # would put the deepest dependencies beyond the Windows path budget.
+            stage = Path(tempfile.mkdtemp(prefix="", dir=root.parent))
+            cleanup.callback(shutil.rmtree, stage)
+        else:
+            temp = cleanup.enter_context(tempfile.TemporaryDirectory(prefix=".desktop-", dir=root.parent))
+            stage = Path(temp) / "program"
+            stage.mkdir()
         removal.capture(stage, version.name, seed=seed)
         destination = stage / "versions" / version.name
         shutil.copytree(version, destination, symlinks=True)
@@ -178,13 +187,17 @@ def _install(seed: Path, root: Path, application: Path, data_dir: Path | None, l
                 raise _missing_data()
         _save(stage, {"schema": 1, "executable": str(application), "payload": str(seed),
                       "login_on_install": login, **location})
-        write_text_atomically(stage / "CURRENT", version.name + "\n", fsync=True)
+        managed_paths.write_bytes(stage, stage / "CURRENT", version.name.encode("ascii") + b"\n", mode=0o600)
         # The new directory appears as a unit. Another installer may have finished first.
         try:
             stage.rename(root)
         except OSError:
             if not (root / "CURRENT").is_file():
                 raise
+        else:
+            if os.name == "nt":
+                # The scratch name no longer belongs to us after publication.
+                cleanup.pop_all()
 
 
 def window_installation(application: Path, *, explicit: bool = False, data_dir: Path | None = None,

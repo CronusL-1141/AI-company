@@ -6,8 +6,8 @@ configuration are its own. Both the storage a home belongs to and the identity o
 file are therefore taken from the physical side, so every home sharing the logs
 names the same storage and the same files (docs/account-usage-monitor-design.md section 2.1).
 
-Links are followed for those two directories only. Below them every component is
-opened without following links.
+Directory links below those roots are skipped during scans. POSIX readers also
+open each component without following links.
 """
 
 from __future__ import annotations
@@ -54,15 +54,30 @@ def source_id(namespace: str, metadata: os.stat_result) -> str:
     return hashlib.sha256(json.dumps(identity).encode()).hexdigest()
 
 
+def is_junction(path: Path) -> bool:
+    """Skip Windows directory junctions but allow cloud-backed directories."""
+    if os.name != "nt":
+        return False
+    if hasattr(os.path, "isjunction"):
+        return os.path.isjunction(path)
+    try:  # Python 3.11
+        return path.lstat().st_reparse_tag == stat.IO_REPARSE_TAG_MOUNT_POINT
+    except OSError:
+        return True
+
+
 def open_source(path: Path) -> BinaryIO:
-    """Open a regular log file without following a link at any component."""
-    parent = _open_directory(path.parent)
-    try:
-        descriptor = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
-    finally:
-        os.close(parent)
-    stream = os.fdopen(descriptor, "rb")
-    if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+    """Open a regular log file using the platform's filesystem APIs."""
+    if os.name == "nt":
+        stream = path.open("rb")
+    else:
+        parent = _open_directory(path.parent)
+        try:
+            descriptor = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
+        finally:
+            os.close(parent)
+        stream = os.fdopen(descriptor, "rb")
+    if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
         stream.close()
         raise ValueError("unsafe_journal_source")
     return stream
@@ -115,24 +130,34 @@ class SourceSweep:
     def _walk(self, directory: Path) -> Iterator[SourceFile | None]:
         """Yield a marker per entry as well as files, so that listing itself is bounded."""
         try:
-            descriptor = _open_directory(directory)
+            if os.name == "nt":
+                descriptor = None
+                entries = os.scandir(directory)
+            else:
+                descriptor = _open_directory(directory)
         except FileNotFoundError:
             return  # removed since it was listed
         except OSError:
             self.unreadable += 1
             return
         try:
-            with os.scandir(descriptor) as entries:
+            if descriptor is not None:
+                entries = os.scandir(descriptor)
+            with entries:
                 for entry in entries:
                     yield None
                     if entry.is_dir(follow_symlinks=False):
-                        yield from self._walk(directory / entry.name)
+                        child = directory / entry.name
+                        if not is_junction(child):
+                            yield from self._walk(child)
                     elif entry.name.endswith(".jsonl") and entry.is_file(follow_symlinks=False):
                         try:
-                            metadata = entry.stat(follow_symlinks=False)
+                            # Windows DirEntry.stat() lacks the file ID used by journal cursors.
+                            metadata = os.stat(entry.path) if os.name == "nt" else entry.stat(follow_symlinks=False)
                         except FileNotFoundError:
                             continue
                         yield SourceFile(directory / entry.name, source_id(self.namespace, metadata),
                                          metadata.st_size, metadata.st_mtime_ns)
         finally:
-            os.close(descriptor)
+            if descriptor is not None:
+                os.close(descriptor)

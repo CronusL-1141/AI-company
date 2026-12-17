@@ -11,8 +11,9 @@ import sqlite3
 import subprocess
 import sys
 import time
-from contextlib import closing
-from pathlib import Path
+from contextlib import closing, nullcontext
+from pathlib import Path, PureWindowsPath
+from tempfile import TemporaryDirectory
 from urllib.parse import unquote
 
 import httpx
@@ -139,13 +140,28 @@ class Program:
         entry = layout.executable(self.payload if seed else self.root, name)
         return [*self.prefix, str(entry), *args]
 
+    def _service_log_tail(self):
+        path = self.data / "api-stderr.log"
+        try:
+            with path.open("rb") as stream:
+                stream.seek(max(0, os.fstat(stream.fileno()).st_size - 8192))
+                return stream.read(8192).decode("utf-8", errors="replace")
+        except OSError as exc:
+            return f"Cannot read {path.name} ({type(exc).__name__})"
+
     def run(self, name, *args, seed=False, success=True):
-        # First installation copies a complete interpreter before the service's own startup budget begins.
-        timeout = 300 if "--install" in args or "setup" in args or "update" in args else 100
+        # Like setup and update, removal from installation media walks the entire
+        # bundled interpreter. Verifying and deleting 12k files exceeded 100s on Intel CI.
+        media_removal = args[:2] == ("desktop", "uninstall") and "--installer" in args
+        timeout = 300 if media_removal or "--install" in args or "setup" in args or "update" in args else 100
         result = subprocess.run(self.command(name, *args, seed=seed), env=self.env, cwd=self.work,
                                 capture_output=True, stdin=subprocess.DEVNULL, timeout=timeout,
                                 text=True, encoding="utf-8")
-        assert (result.returncode == 0) == success, (result.args, result.stdout, result.stderr)
+        if (result.returncode == 0) != success:
+            raise AssertionError(
+                f"{result.args!r} exited {result.returncode}\n{result.stdout}\n{result.stderr}\n"
+                f"api-stderr.log (tail)\n{self._service_log_tail()}"
+            )
         return result.stdout
 
     def window(self, *args, success=True):
@@ -157,29 +173,37 @@ class Program:
         script = ("import sys; from pathlib import Path; from aiteam.runtime.registry import load; "
                   "print(load(Path(sys.argv[1])).model_dump_json())")
         return json.loads(subprocess.check_output(
-            [*self.prefix, str(layout.interpreter(active)), "-I", "-B", "-c", script, str(self.db)],
+            [*self.prefix, str(layout.interpreter(active)), "-I", "-B", "-X", "utf8", "-c", script, str(self.db)],
             cwd=self.work, env=self.env, stdin=subprocess.DEVNULL, timeout=30, text=True, encoding="utf-8",
         ))
 
     def registered_hook(self, host, document, script, event, payload=""):
-        """Run the selected registration the way the host expands it, only after validating the exact command."""
+        """Validate the selected registration and run it the way the host expands it."""
         from aiteam.hooks import hook_versions
 
         profile = script.parents[2]
         assert profile.resolve().is_relative_to(self.home)
         prefix = [str(layout.executable(self.root, "aiteam-host")), "hook", host]
-        argv = [*prefix, str(script), event]
-        expected = (hook_versions.cc_command_line(prefix, script, [event]) if host == "cc"
-                    else hook_versions.command_line(argv))
         found = [slot["command"] for group in document["hooks"][event] for slot in group["hooks"]
                  if slot.get("type") == "command" and script.name in slot.get("command", "")]
-        assert found == [expected]
+        assert len(found) == 1, found
+        command = found[0]
+        if host == "codex" and os.name == "nt":
+            argv = hook_versions.command_args(command, windows=True)
+            assert argv[:3] == prefix and argv[4:] == [event], argv
+            # The registered script can use either Windows directory separator.
+            assert str(PureWindowsPath(argv[3])) == str(script), argv
+        else:
+            argv = [*prefix, str(script), event]
+            expected = (hook_versions.cc_command_line(prefix, script, [event]) if host == "cc"
+                        else hook_versions.command_line(argv))
+            assert command == expected
         env = self.env | {"CLAUDE_CONFIG_DIR" if host == "cc" else "CODEX_HOME": str(profile)}
         if host == "cc" and os.name == "posix":
-            argv = ["/bin/sh", "-c", found[0]]
+            argv = ["/bin/sh", "-c", command]
         result = subprocess.run([*self.prefix, *argv], env=env, cwd=self.work, input=payload,
                                 capture_output=True, timeout=20, text=True, encoding="utf-8")
-        return found[0], result
+        return command, result
 
     def _owns_process(self, proc):
         if proc.pid == os.getpid() or proc.create_time() < self.born:
@@ -229,13 +253,22 @@ class Program:
                 pass
 
 
+def program_workspace(tmp_path, *, nested=False):
+    # A pytest node name above the simulated account can push native DLLs past
+    # MAX_PATH. Keep the Unicode account name and isolate every Windows case.
+    if sys.platform == "win32":
+        return TemporaryDirectory(dir=os.environ.get("RUNNER_TEMP"))
+    return TemporaryDirectory(dir=tmp_path) if nested else nullcontext(tmp_path)
+
+
 @pytest.fixture
 def program(tmp_path, monkeypatch, payload):
-    runner = Program(tmp_path.resolve(), monkeypatch, payload)
-    try:
-        yield runner
-    finally:
-        runner.close()
+    with program_workspace(tmp_path) as folder:
+        runner = Program(Path(folder).resolve(), monkeypatch, payload)
+        try:
+            yield runner
+        finally:
+            runner.close()
 
 
 async def _stdio_read(program, task_id):
@@ -709,7 +742,7 @@ def _temporary_source(program, version):
             path.write_text(original.replace(old, f'{field} = "{version}"'), encoding="utf-8")
     python = Path(sys.executable).resolve()
     probe = subprocess.run([*program.prefix, str(python), "-m", "site", "--user-site"], env=program.env,
-                           cwd=program.work, check=True, timeout=20, text=True, capture_output=True)
+                           cwd=program.work, check=True, timeout=20, encoding="utf-8", capture_output=True)
     site = Path(probe.stdout.strip()).resolve()
     assert site.is_relative_to(program.home)
     metadata = site / f"ai_team_os-{version}.dist-info/METADATA"

@@ -25,8 +25,24 @@ def _payload(root, relative):
 
 def test_release_payloads_fit_below_the_longest_windows_account_name(tmp_path):
     identity = Build(__version__, "f" * 40, "none", "0" * 64)
-    for name, build_id in candidate_ids(identity, "x86_64-pc-windows-msvc").items():
+    target = "x86_64-pc-windows-msvc"
+    builds = candidate_ids(identity, target)
+    assert builds["payload"] == identity.build_id(target)
+    assert len(set(builds.values())) == 2
+    local = "C:/Users/" + "用" * 9 + " " + "户" * 10 + "/AppData/Local/"
+    for name, build_id in builds.items():
         check_path_lengths(_payload(tmp_path / name, f"versions/{build_id}/{DEEPEST}"))
+        for folder in ("desktop/versions", "abcdefgh/versions", "desktop/abcdefgh"):
+            full = f"{local}Programs/AI Team OS/{folder}/{build_id}/{DEEPEST}"
+            assert len(full.encode("utf-16-le")) // 2 <= 239, full
+
+
+def test_budget_counts_utf16_units_and_the_extra_install_staging_character(tmp_path):
+    # 73 units for the longest root and a separator. Reserve 20 below MAX_PATH - 1.
+    fits = "x" * 164 + "\U0001f4c4"
+    check_path_lengths(_payload(tmp_path / "ok", fits))
+    with pytest.raises(BuildError, match="Path too long"):
+        check_path_lengths(_payload(tmp_path / "too-long", fits + "a"))
 
 
 def test_a_path_beyond_the_budget_stops_the_build_and_names_the_file(tmp_path):
