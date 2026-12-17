@@ -11,6 +11,8 @@
 
 载荷是带 `CURRENT`、三个稳定启动器和 `versions/<构建号>/` 的目录。所选版本提供 `build.json`、完整 CPython 3.12、Dashboard 和适配器材料。`build.json` 的 `version` 决定安装包版本。编排在仓库外复制载荷与应用壳，展开载荷内部的相对链接，保留执行权限，并验证启动器及 Python 原生代码的架构。
 
+测试版 `X.Y.Z-beta.N` 在构建记录、安装包文件名和程序版本中保留完整后缀。Python wheel 元数据使用 PEP 440 的 `X.Y.ZbN`。Linux 包版本使用 `X.Y.Z~beta.N`，便于系统升级到同号正式版。构建使用 `bsdtar` 在生成签名仓库索引之前改写 DEB 的版本字段，保留原数据归档。
+
 从仓库根目录运行下面的命令。将 `/path/to/payload` 换成已组装载荷。候选输出路径必须位于仓库外，构建时会创建它。
 
 ```sh

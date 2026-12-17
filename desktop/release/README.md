@@ -1,6 +1,6 @@
 # 复验桌面发行候选
 
-本页说明如何取得并核对安装包。正式发版、推送和标签仍按仓库原有发版流程办理。开发者本机的构建、没有真实登录的 CI 和使用者在原生系统上的复验，分别记证据。
+本页说明如何核对安装包、生成程序更新包，以及按演练结果更新产品站点。正式发版、推送和标签仍按仓库原有发版流程办理。开发者本机的构建、没有真实登录的 CI 和使用者在原生系统上的复验，分别记证据。
 
 ## 构建入口
 
@@ -12,7 +12,7 @@
 2. 在原生系统取得已锁定哈希的 CPython 和 wheel。用同一提交和两种不同构建号组装待交付程序及换版演练用的程序。默认 `signing=none`。签名模式见下文。
 3. 从每份最终安装包取出程序。DMG 先校验映像，确认实际只读挂载后再读应用。核对平台二进制、架构、Python 版本、动态库或内置模块、第一方包版本、程序标识、图标许可、两套宿主接入材料和页面资源。以真包在临时用户目录内首次安装，用包内解释器比对源码与安装版的全部公开命令、选项和入口，实跑版本和帮助。核对任务往返、重启、保活、换版、回滚、卸载、重装及旧版迁移。测试报告中缺少某项必需用例或被跳过，都不能交付该平台的结果。
 4. 在额外的全新 Windows 构建机上跑当前用户安装和同步卸载。在 Debian、Fedora 两个干净容器中用发行版包管理器安装和卸载，检查动态库、系统显示工具及包内命令。此处不启动用户登录项或真实宿主。Windows Server 构建机不能代表 Windows 11 桌面，容器也不能代替真实图形会话。
-5. 四个目标、五个文件都通过后，合并成 `desktop-candidate`。每次传递前后重算安装包 SHA-256，混入其他源码提交、签名模式、Dashboard 或同版本不同构建都会失败。候选清单给出安装包字节数和解包后普通文件逻辑字节数，后者不计文件系统块分配或已安装共享依赖。实际占用还需在验收机记录。
+5. 从核验后的安装包提取程序，在首次运行之前打成每个目标一份的 `tar.xz`。核对 Linux 两种安装包中的文件名和内容摘要完全相同。全部通过后，把五个安装包、四个更新包、`desktop-candidate.json` 和 `SHA256SUMS` 合并成 `desktop-candidate`。每次传递前后重算文件 SHA-256，混入其他源码提交、签名模式、Dashboard 或同版本不同构建都会失败。候选清单给出安装包字节数和解包后普通文件逻辑字节数，后者不计文件系统块分配或已安装共享依赖。实际占用还需在验收机记录。
 
 | 目标 | 默认构建机 | 成品和额外工具 |
 |---|---|---|
@@ -49,7 +49,7 @@ PYTHONPATH=src testlock run -- python3 -m pytest \
 - 浏览器端用两个独立页面实际点击建任务、改名和完成，逐条检查通知和已完成列表。macOS 加一个隐藏的系统 WebView，只看同一服务渲染出的页面。另有 CLI、HTTP MCP、stdio MCP 和跨请求 SQLite 复核。登录管理器用替身，前台 API 使用包内实际程序。Windows 的系统任务进程树和旧版 POSIX Codex 安装器不能用这里的 POSIX 用例代验。
 - 真实系统和可见窗口由使用者在专用账号、隔离数据和项目中核对。验证上次使用的页面、浏览器菜单、关窗、用户登录后服务状态、断线重连、两个宿主分别发现工具、读写和 Hook 报到。记录是否需要重启或再次授信。按[系统终端清单](../../docs/session-launch-design.md#6-验收)检查会话在关闭主窗口和重启 API 后是否仍在。Windows 另验已有及缺失 WebView2、终端别名关闭和被占用的文件。Linux 两种包各查 X11、Wayland 和无图形退路。
 
-## 签名和交付
+## GitHub 正式版签名和交付
 
 首版默认不做发行签名。macOS 的临时执行签名只用于本机运行。普通 PR 不使用签名机器或签名资料。后续需在受控的专用运行器上准备已解锁的身份，在三个发布环境里按[签名配置说明](../packaging/USAGE.md)设置对应的 `AITEAM_SIGN_*` 参数。运行器标签、环境名和锁定的工具版本见 `desktop.yml`。签名作业仅限源仓库默认分支的手动运行，选择 `release`。身份不全、签名、公证或验证失败会阻断该构建。Linux 签名模式还会保留单独的仓库元数据产物。首轮正式签名须用真实发行身份复验。
 
@@ -63,3 +63,64 @@ PYTHONPATH=src testlock run -- python3 -m pytest \
 | 每条的 `passed` | 通过后逐项记录。所需项目以 [evidence.CHECKS](evidence.py) 为准，包括安装、旧版、双界面、命令行和 MCP、运行构建、两宿主、登录、终端、回滚和卸载 |
 
 程序只能检查记录是否完整、是否选对提交、清单和文件。记录中的亲测结论由验收人负责。缺一平台时保留候选状态，不能把可编译写成已验收。用户按原发版流程推送已批准的标签后，工作流用 [原候选产物](https://cli.github.com/manual/gh_run_download)创建条目，随后从[实际发行页回读](https://cli.github.com/manual/gh_release_download)并逐字节核对。已存在的条目只检查，不覆盖。若清单不同或文件不全，停下来核对原候选和发布记录，勿从源码重建后冒充已测文件。
+
+## 在产品站点发布桌面版
+
+从同一提交的 `Desktop candidates` 选择 `all`。五处版本必须完全一致，支持 `X.Y.Z` 和 `X.Y.Z-beta.N`，其中 N 从 1 开始。安装包的文件名用产品版本。测试版在 DEB 和 RPM 里写成 `X.Y.Z~beta.N`，在 Python wheel 元数据里写成 `X.Y.ZbN`。公开仓仍只接受正式版。正式版的 GitHub 附件保留五个安装包、候选清单和校验文件。四个更新包只从产品站点发布。
+
+### 1. 离线准备
+
+在仓库根目录用装有项目依赖的系统 Python 3.12。将 `desktop-candidate` 解到仓库外的空目录，确认清单的 SHA-256 等于构建输出的 `Desktop manifest SHA-256`。`SHA256SUMS` 直接覆盖五个安装包与候选清单，四个更新包的摘要和解开大小记录在候选清单的 `packages` 中。不要用另一次构建凑齐文件。
+
+示例假定发布工作目录为 `$HOME/desktop-release/1.19.0-beta.2`，其中 `candidate/` 含十一件原始文件，`notes.md` 是本版说明。将 `minimum` 设为仍可使用新版程序的最早安装包版本。若外壳能力有变化，需要提高这个下限。
+
+```sh
+work="$HOME/desktop-release/1.19.0-beta.2"
+candidate="$work/candidate"
+feeds="$work/feeds"
+minimum=1.19.0-beta.1
+shasum -a 256 "$candidate/desktop-candidate.json"
+PYTHONPATH=src python3.12 -m desktop.release.publish prepare "$candidate" \
+  --output "$feeds" --minimum-installer "$minimum" --notes-file "$work/notes.md"
+```
+
+生成前逐一复核安装包和更新包。更新包顶层是 `CURRENT`、三个入口程序与 `versions/<build_id>/…`。解开后可直接作为新载荷。测试版生成内容相同的 `rehearsal.json`、`beta.json`，正式版另生成 `stable.json`。`feeds` 须为新目录。留好这一份清单，重试时保持原文，重新生成会改变发布时间。
+
+### 2. 上传并演练
+
+先由站点维护方按[下载路径与发布约定](../../docs/desktop-update-design.md#310-下载页与发布)配置专用桶 `ai-team-os-desktop` 和域名 `os.aiteamos.org`。核实站点可凭有效邀请码下载尚未列出的安装包。核实单次上传、完成分段时都能拒绝覆盖同名对象，以及更新清单时能拒绝旧 ETag。条件写入不可用时停止发布。
+
+只在发布机提供这一个桶的读、列举、写入、分段、取消分段和删除权限。设置 `R2_ACCOUNT_ID`、`R2_ACCESS_KEY_ID`、`R2_SECRET_ACCESS_KEY` 三个环境变量，或使用由当前用户持有、权限为 0600 的普通文件 `~/.config/cloudflare/ai-team-os-r2.env`。文件一行一个 `KEY=VALUE`，不加引号、`export` 或注释。环境变量与文件不能拼用。Windows 上使用环境变量。另通过安全的环境变量注入方式提供 `AITEAM_DESKTOP_INVITE`。避免把凭据和邀请码写入命令行、日志、源码或构建环境。`prepare` 不读取这些值。
+
+每次只运行一个发布操作。下列命令会写入站点。
+
+```sh
+PYTHONPATH=src python3.12 -m desktop.release.publish rehearse "$candidate" \
+  --manifest "$feeds/rehearsal.json"
+```
+
+先上传版本化文件。超过 16 MiB 的文件走 S3 分段上传。已有的文件按原样回读，绝不覆盖。更新包从 `/update/<文件名>` 取，安装包从 `/i/<码>/<文件名>` 取。九个文件的字节数和 SHA-256 全部符合后，将原文存入私有的 `manifests/<版本>.json`，再更新 `update/rehearsal.json`。清单从站点回读时须逐字节相同并带 `Cache-Control: no-store`。此时试用下载页仍列原版，持码且知道文件名的人已经可以直接下载。
+
+### 3. 确认通过后发布
+
+按[三系统验收清单](../../docs/desktop-update-design.md#43-验收清单)从已安装的旧版通过服务真实更新到演练版，逐项记录 macOS、Windows 和 Linux 的结果。发布人用 `--tested` 声明哪些系统已实测通过。脚本检查三种系统是否齐全。三种系统均通过后才执行下一条。
+
+```sh
+PYTHONPATH=src python3.12 -m desktop.release.publish promote \
+  "$feeds/rehearsal.json" --tested macos windows linux
+```
+
+发布脚本逐字节比对本地清单、线上演练清单和私有归档，再从域名复查九个文件。测试版只改 `beta.json`。正式版先改 `stable.json`，回读通过后再改 `beta.json`。试用下载页和自动更新一起切换。两份清单是两次独立写入，中途断开时先核对两份清单，再用相同命令重试。已完成的写入会跳过。
+
+### 4. 撤回或重试
+
+若需撤回试用者看到的版本，以目标旧版本号执行下列命令。程序会先复查旧包，随后把归档原文写回 `update/beta.json`。其余通道保持不变。已升级的电脑不会降级，修复需发更高版本。
+
+```sh
+PYTHONPATH=src python3.12 -m desktop.release.publish rollback 1.19.0-beta.1
+```
+
+- 文件回读不符、邀请码失效或上传被拒时，先排查站点和输入文件。同版本内容发生变化必须升版。未确认写入结果时先查线上清单，勿直接重传另一份新清单。
+- 若跳过了未通过的演练版，必须让新版本的 `rehearse` 清理完那份旧归档。中断后用新版本的原始候选和清单重试 `rehearse`，确认成功后再发布。这样撤回时才会回到试用者用过的版本。
+- 任一通道写入后回读失败，停止后续切换和清理。保留候选目录与原清单并核实当前状态。站点恢复后重试原命令。
+- 成功切换后，保留三个通道各自引用的版本和按版本号排序的测试通道上一版。只清理符合约定的旧文件，最后删旧归档。清理失败不撤销已经写入的清单，可用同一命令重试。发布脚本不读写 `invites/`。

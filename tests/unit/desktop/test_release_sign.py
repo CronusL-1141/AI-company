@@ -1,9 +1,11 @@
 """Exercise the desktop packaging CLI with isolated native-tool substitutes."""
 
+import io
 import json
 import shutil
 import subprocess
 import sys
+import tarfile
 from pathlib import Path
 
 import pytest
@@ -19,6 +21,7 @@ _FINGERPRINT = "A" * 40
 _TEAM = "A1B2C3D4E5"
 _TIMESTAMP = "https://timestamp.example.test/"
 _SECRET = "provider stderr should stay private"
+_NATIVE_RUN = subprocess.run
 
 
 class CliCase:
@@ -42,12 +45,13 @@ class CliCase:
         return ["--target", target, "--payload", str(self.payload), "--shell", str(self.shell),
                 "--output", str(self.output), "--tauri-cli", str(self.cli)]
 
-    def prepare(self, target):
+    def prepare(self, target, release_version="1.2.3"):
         version = self.payload / "versions" / "fixture"
         version.mkdir(parents=True)
         (self.payload / "CURRENT").write_text("fixture\n", encoding="utf-8")
         (version / "build.json").write_text(json.dumps({
-            "schema": 1, "build_id": "fixture", "target": target, "version": "1.2.3", "python_version": "3.12.5",
+            "schema": 1, "build_id": "fixture", "target": target, "version": release_version,
+            "python_version": "3.12.5",
         }), encoding="utf-8")
         for group in ("dashboard", "materials"):
             (version / group).mkdir()
@@ -184,6 +188,8 @@ class CliCase:
                 output = b"    Payload SHA256 digest: OK\n"
         elif binary == "apt-ftparchive":
             output = b"Fixture metadata\n"
+        elif binary == "bsdtar":
+            return _NATIVE_RUN(args, env=env, cwd=cwd, check=check, **_)
         elif binary == "createrepo_c":
             (cwd / "repodata").mkdir()
             (cwd / "repodata/repomd.xml").write_bytes(b"fixture metadata")
@@ -241,6 +247,8 @@ def test_default_build_has_no_release_credentials_or_signers(target, monkeypatch
     monkeypatch.setenv("APPLE_CERTIFICATE", _SECRET)
     monkeypatch.setenv("TAURI_SIGNING_PRIVATE_KEY", _SECRET)
     monkeypatch.setenv("AITEAM_SIGN_WINDOWS_SIGNTOOL", _SECRET)
+    monkeypatch.setenv("R2_SECRET_ACCESS_KEY", _SECRET)
+    monkeypatch.setenv("AITEAM_DESKTOP_INVITE", _SECRET)
 
     paths = packaging.build(target=target, payload=cli_case.payload, shell=cli_case.shell,
                             output=cli_case.output, tauri_cli=cli_case.cli)
@@ -309,6 +317,60 @@ def test_linux_signs_rpm_before_indexing_and_verifies_both_repositories(cli_case
         "apt/InRelease", "apt/Release.gpg", "rpm-repo/fixture.rpm", "rpm-repo/repodata/repomd.xml",
         "rpm-repo/repodata/repomd.xml.asc",
     }
+
+
+def _deb_tar(path, name, data):
+    with tarfile.open(path, "w:gz") as archive:
+        member = tarfile.TarInfo(name)
+        member.size = len(data)
+        archive.addfile(member, io.BytesIO(data))
+
+
+def _deb_control(deb):
+    compressed = _NATIVE_RUN(["bsdtar", "-xOf", deb, "control.tar.gz"], check=True, capture_output=True).stdout
+    with tarfile.open(fileobj=io.BytesIO(compressed), mode="r:gz") as archive:
+        return archive.extractfile("control").read()
+
+
+@pytest.mark.skipif(shutil.which("bsdtar") is None, reason="Linux desktop builder requires bsdtar")
+@pytest.mark.parametrize("signing", ["none", "release"])
+def test_linux_publishes_native_beta_deb_version(cli_case, tmp_path, monkeypatch, signing):
+    cli_case.prepare(_LINUX, "1.2.3-beta.2")
+    if signing == "release":
+        cli_case.enable_signing(_LINUX)
+    fixture = tmp_path / "tauri-deb"
+    fixture.mkdir()
+    (fixture / "debian-binary").write_bytes(b"2.0\n")
+    original_control = b"Package: ai-team-os\nVersion: 1.2.3-beta.2\nArchitecture: amd64\nDescription: Test\n"
+    _deb_tar(fixture / "control.tar.gz", "control", original_control)
+    _deb_tar(fixture / "data.tar.gz", "./usr/bin/example", b"payload bytes")
+    source = fixture / "tauri.deb"
+    _NATIVE_RUN(["bsdtar", "--format=arsvr4", "-cf", source, "debian-binary", "control.tar.gz", "data.tar.gz"],
+                cwd=fixture, check=True)
+    expected_control = b"Package: ai-team-os\nVersion: 1.2.3~beta.2\nArchitecture: amd64\nDescription: Test\n"
+
+    bundle = cli_case._bundle
+
+    def bundle_deb(argv, env, cwd):
+        bundle(argv, env, cwd)
+        shutil.copyfile(source, Path(env["CARGO_TARGET_DIR"]) / _LINUX / "release/bundle/deb/fixture.deb")
+
+    def check_index(args, **kwargs):
+        if list(args[:2]) == ["apt-ftparchive", "packages"]:
+            assert _deb_control(kwargs["cwd"] / "fixture.deb") == expected_control
+        return cli_case.dispatch(args, **kwargs)
+
+    monkeypatch.setattr(cli_case, "_bundle", bundle_deb)
+    monkeypatch.setattr(packaging.subprocess, "run", check_index)
+    cli_case.run(_LINUX, "--signing", signing)
+
+    published = cli_case.output / "fixture.deb"
+    assert _deb_control(published) == expected_control
+    assert _deb_control(source) == original_control
+    if signing == "release":
+        assert published.read_bytes() == (cli_case.output / "apt/fixture.deb").read_bytes()
+    data = _NATIVE_RUN(["bsdtar", "-xOf", published, "data.tar.gz"], check=True, capture_output=True).stdout
+    assert data == (fixture / "data.tar.gz").read_bytes()
 
 
 @pytest.mark.parametrize(("target", "failure", "excerpt"), [

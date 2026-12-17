@@ -217,7 +217,7 @@ Windows 安装包 340 MB，超过管理接口的 300 MB，必须走 R2 的 S3 �
 
 ### 3.4 数据与接口
 
-**更新清单** `https://os.aiteamos.org/update/beta.json`，正式通道为 `stable.json`：
+**更新清单**。试用者读 `https://os.aiteamos.org/update/beta.json`，正式版读 `stable.json`，发布演练读 `rehearsal.json`。下面只展开一个安装包和一个更新包。实际清单含全部五个安装包和四个更新包，摘要为 64 位小写十六进制。
 
 ```json
 {
@@ -227,19 +227,28 @@ Windows 安装包 340 MB，超过管理接口的 300 MB，必须走 R2 的 S3 �
   "schema_generation": 1,
   "minimum_installer": "1.19.0-beta.1",
   "notes": "修复……",
+  "installers": {
+    "macos-arm64": {
+      "file": "AI-Team-OS-1.19.0-beta.3-macos-arm64.dmg",
+      "bytes": 66321211,
+      "sha256": "1111111111111111111111111111111111111111111111111111111111111111"
+    }
+  },
   "packages": {
     "aarch64-apple-darwin": {
       "file": "AI-Team-OS-1.19.0-beta.3-aarch64-apple-darwin.tar.xz",
       "build_id": "v1.19.0-beta.3-0a1b2c3d-adc2",
       "bytes": 45850000,
       "unpacked_bytes": 232000000,
-      "sha256": "……"
+      "sha256": "6666666666666666666666666666666666666666666666666666666666666666"
     }
   }
 }
 ```
 
-- 文件名里的通道只有三个：`beta`、`stable`，以及发布前演练用的 `rehearsal`（见 3.10）。
+- `installers` 按 `macos-arm64`、`macos-x64`、`windows-x64`、`linux-deb`、`linux-rpm` 索引。试用下载页只按 `beta.json` 的这一节列文件。桌面程序忽略这一节。
+- `packages` 按 `aarch64-apple-darwin`、`x86_64-apple-darwin`、`x86_64-pc-windows-msvc`、`x86_64-unknown-linux-gnu` 索引。`build_id` 取对应安装包里的实际构建号，Windows 沿用八位短名。DEB 和 RPM 携带相同的程序，共用一个更新包。
+- `bytes` 计下载字节数。`unpacked_bytes` 是更新包解开后所有普通文件的逻辑字节数之和。`tar.xz` 根目录直接放 `CURRENT`、`aiteam`、`aiteam-app`、`aiteam-host` 和 `versions/<build_id>/…`，Windows 的三个入口加 `.exe`。没有外层 `payload/`、应用外壳或安装器。解压目录直接传给 `desktop update` 作为 `new_payload`。
 - 更新包地址固定为 `https://os.aiteamos.org/update/<file>`。清单里只写文件名，程序不接受别的域名，也不跟随跳转。
 - `schema_generation` 高于本机时不自动更新（见第 5 节第 7 项）。
 - `minimum_installer` 高于本机应用外壳的版本时，提示重新下载安装包。外壳版本取安装记录所指安装包的版本，不另存。安装包已不在原处时视为满足。
@@ -343,28 +352,28 @@ Windows 安装包 340 MB，超过管理接口的 300 MB，必须走 R2 的 S3 �
 
 ### 3.10 下载页与发布
 
-需要站点维护方在 `os.aiteamos.org` 上加的内容：
+站点维护方把 `os.aiteamos.org` 绑定到专用桶 `ai-team-os-desktop`。只有以下公开路径。查不到的文件、失效的邀请码和 `/update/` 下不认识的名字都返回 404，不跳转。
 
-| 路径 | 内容 | 要求 |
+| 域名下的路径 | 桶里的对象 | 要求 |
 |---|---|---|
-| `/i/<码>`、`/i/<码>/<安装包名>` | 试用者的下载页和安装包 | 码作废后返回 404，支持断点续传 |
-| `/update/beta.json`、`/update/stable.json`、`/update/rehearsal.json` | 更新清单 | 不缓存。没有时返回 404，不要转回首页 |
-| `/update/<更新包名>` | 更新包 | 公开可取，文件名限定格式 |
-| 首页 | 下载按钮与说明 | 等正式版再放开 |
+| `/i/<码>` | 站点管理的 `invites/<码>` 和 `update/beta.json` | 验码后按 `installers` 列包，给出各系统的首次放行步骤 |
+| `/i/<码>/<安装包名>` | `installers/<安装包名>` | 验码、校验文件名，支持断点续传 |
+| `/update/rehearsal.json`、`/update/stable.json`、`/update/beta.json` | 同名去掉开头的 `/` | 返回 `Cache-Control: no-store` |
+| `/update/<更新包名>` | `update/<更新包名>` | 公开可取，只允许四种目标的规范文件名 |
 
-另外绑定一个单独的存储桶。下载页按系统分别给出首次打开的放行步骤。首页「只在检查更新……时联网」一句改为「检查和下载更新」。
+`manifests/<版本>.json` 只存该版本的清单原文，Worker 不提供下载。发布脚本不访问 `invites/`，不另建版本保留记录。首页的下载按钮和说明等正式版再放开，联网说明改为「检查和下载更新」。
 
-发布一版的次序：
+按以下次序一次发布一版。具体命令见[桌面发布说明](../desktop/release/README.md)。
 
-1. 由现有的四平台构建产出安装包，同时产出四份更新包。
-2. 上传带版本号的文件，已有的不覆盖。
-3. 从域名下载回来核对 sha256。
-4. 先写演练清单 `rehearsal.json`，用上一版真更新一次到这一版，三种系统都过。
-5. 最后写 `beta.json`。这一步之前，没有任何试用者会看到新版。
+1. 四个平台从同一提交构建。核验五个最终安装包，同时从中取出四份程序载荷，生成更新包，汇总候选清单。只在发布机离线生成该版本适用的更新清单。
+2. 先传带版本号的九个文件。已有文件不覆盖，大文件走 S3 兼容接口分段上传。从域名逐一下载，核对字节数与 SHA-256。更新包直接取，安装包用有效邀请码取。此时下载页尚未列出新版，持有效码且知道准确文件名的人可以提前下载。
+3. 归档清单原文，再写 `update/rehearsal.json` 并从域名核对。由维护者在 macOS、Windows、Linux 上各从已安装的旧版真实更新到这一版。保留验收结果。
+4. 三种系统通过后，对照归档和演练清单，再回读九个文件。正式版先写并核对 `stable.json`。测试版跳过这步。最后写并核对 `beta.json`，下载页和试用者自动更新同时看到新版。
+5. 每次成功切换后，从 `manifests/` 和规范文件名按版本号比较。保留三个清单正在引用的版本，再保留低于 `beta.json` 当前版本的最高归档版本。只清理已过期的安装包、更新包和对应归档。三个通道指向不同版本时会多于两版。
 
-发现问题时把清单改回上一版，还没更新的人就不会再装。已经装上的人不会被降级，要再发一个更高的版本。
+发现问题时，核验上一版文件，将 `manifests/<上一版>.json` 原文写回 `update/beta.json`。这只撤回对试用者的推荐，已安装的程序不会降级，需另发更高版本修复。清单切换前的失败不改用户清单。切换后回读失败就停止清理，先核实已写入的通道，再用原文重试。
 
-上传凭据只给这一个桶的读写权限，只放在发布用的电脑上，不进仓库，也不进构建流水线。
+上传凭据只给这一个桶的读写、列举及清理权限。由发布机通过三个环境变量或权限 0600 的 `~/.config/cloudflare/ai-team-os-r2.env` 提供 `R2_ACCOUNT_ID`、`R2_ACCESS_KEY_ID`、`R2_SECRET_ACCESS_KEY`。回读安装包另用 `AITEAM_DESKTOP_INVITE`。凭据与邀请码不进仓库、构建流水线或日志。
 
 GitHub：正式发版时，公开仓说明和 Release 页放产品页的下载链接，Release 附安装包作备用。自动更新只认产品页。只有 Cloudflare 长期不可用或费用超出预期时，才让同一域名改为转发 GitHub 上的文件，装好的程序不用改。
 

@@ -132,12 +132,16 @@ def _check_runtime_architectures(root: Path, release: Release) -> None:
 
 
 def _application_metadata(site: Path, release: Release) -> None:
+    # Release manifest commands can import the auditor before build dependencies are installed.
+    from packaging.version import Version
+
     metadata_files = list(site.glob("ai_team_os-*.dist-info/METADATA"))
     if len(metadata_files) != 1:
         raise AuditError(f"Expected one installed {APP_NAME} wheel, found {len(metadata_files)}")
     metadata = BytesParser().parsebytes(metadata_files[0].read_bytes(), headersonly=True)
-    if (metadata.get("Name"), metadata.get("Version")) != (APP_NAME, release.version):
-        raise AuditError(f"Bundled {APP_NAME} wheel must report version {release.version}")
+    wheel_version = str(Version(release.version))
+    if (metadata.get("Name"), metadata.get("Version")) != (APP_NAME, wheel_version):
+        raise AuditError(f"Bundled {APP_NAME} wheel must report version {wheel_version}")
     for path in ("aiteam/__main__.py", "aiteam/desktop/host.py", "aiteam/mcp/entry.py"):
         if not (site / path).is_file():
             raise AuditError(f"Missing installed application entry: {path}")

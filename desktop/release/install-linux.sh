@@ -7,18 +7,23 @@ installer="/candidate/$1"
 expected="$2"
 test -f "$installer"
 
+case "$expected" in
+  *-beta.*) package_version="${expected%-beta.*}~beta.${expected##*-beta.}" ;;
+  *) package_version="$expected" ;;
+esac
+
 case "$installer" in
   *.deb)
     export DEBIAN_FRONTEND=noninteractive
     apt-get update
     apt-get install -y --no-install-recommends "$installer"
     package="$(dpkg-deb -f "$installer" Package)"
-    test "$(dpkg-query -W -f='${Version}' "$package")" = "$expected"
+    test "$(dpkg-query -W -f='${Version}' "$package")" = "$package_version"
     ;;
   *.rpm)
     dnf install -y "$installer"
     package="$(rpm -qp --queryformat '%{NAME}' "$installer")"
-    test "$(rpm -q --queryformat '%{VERSION}' "$package")" = "$expected"
+    test "$(rpm -q --queryformat '%{VERSION}' "$package")" = "$package_version"
     ;;
   *) exit 2 ;;
 esac

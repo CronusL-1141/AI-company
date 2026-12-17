@@ -7,13 +7,14 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from unit.desktop.release_fixtures import REVISION, jobs
 
-from aiteam import __version__
-from aiteam.desktop.downloads import CHECKSUMS, INSTALLERS, MANIFEST, names
+from aiteam.desktop.downloads import CHECKSUMS, INSTALLERS, MANIFEST, names, package_filename
 from desktop.packaging import TARGETS
 from desktop.release import evidence, manifest
+from scripts.check_schema_generation import code_generation
 
-REVISION = "0a" * 20
+STABLE = "1.19.0"
 
 
 def digest(path: Path) -> str:
@@ -21,19 +22,13 @@ def digest(path: Path) -> str:
 
 
 @pytest.fixture
-def batch(tmp_path):
-    inputs = tmp_path / "from-jobs"
-    inputs.mkdir()
-    build = manifest.Build(__version__, REVISION, "none", "a" * 64)
-    for code, target in TARGETS.items():
-        folder = inputs / ("desktop-" + code)
-        folder.mkdir()
-        for index, kind in enumerate(target.formats):
-            spec = next(item for item in INSTALLERS if item.target == code and item.kind == kind)
-            installer = tmp_path / ("test-" + spec.key)
-            installer.write_bytes((code + kind).encode())
-            manifest.record(folder, spec, build, installer, unpacked_bytes=500 + index)
-    return inputs, build
+def batch(tmp_path, monkeypatch):
+    # Exercise a stable tag even from a checkout whose own version is a beta.
+    from desktop.release import github
+
+    monkeypatch.setattr(evidence, "__version__", STABLE)
+    monkeypatch.setattr(github, "__version__", STABLE)
+    return jobs(tmp_path, STABLE)
 
 
 def complete(batch, tmp_path):
@@ -45,7 +40,7 @@ def complete(batch, tmp_path):
 
 def approval(output):
     return {
-        "tag": "v" + __version__,
+        "tag": "v" + STABLE,
         "run_id": 142,
         "manifest_sha256": digest(output / MANIFEST),
         "proofs": {item.key: {
@@ -63,9 +58,19 @@ def test_native_targets_and_public_installers_match_exactly(batch, tmp_path):
         (target, kind) for target, config in TARGETS.items() for kind in config.formats
     }
     output = complete(batch, tmp_path)
-    assert sorted(p.name for p in output.iterdir()) == sorted(names(__version__))
+    expected = set(names(STABLE)) | {package_filename(STABLE, target) for target in TARGETS}
+    assert {p.name for p in output.iterdir()} == expected
     content = json.loads((output / MANIFEST).read_text())
     assert len(content["installers"]) == 5 and content["revision"] == REVISION
+    assert content["schema_generation"] == code_generation()
+    assert set(content["packages"]) == set(TARGETS)
+    for target, package in content["packages"].items():
+        path = output / package_filename(STABLE, target)
+        assert package == {
+            "file": path.name, "sha256": digest(path), "bytes": path.stat().st_size,
+            "unpacked_bytes": sum(p.stat().st_size for p in (tmp_path / target).rglob("*") if p.is_file()),
+            "build_id": batch[1].build_id(target),
+        }
     assert content["signing"] == "none" and content["dashboard_sha256"] == "a" * 64
     for entry in content["installers"]:
         file = output / entry["filename"]
@@ -76,7 +81,34 @@ def test_native_targets_and_public_installers_match_exactly(batch, tmp_path):
     other = tmp_path / "repeat"
     manifest.collect(batch[0], other, batch[1])
     assert {path.name: digest(path) for path in other.iterdir()} == {p.name: digest(p) for p in output.iterdir()}
-    evidence.verify(output, approval(output), revision=REVISION, tag="v" + __version__)
+    evidence.verify(output, approval(output), revision=REVISION, tag="v" + STABLE)
+
+
+@pytest.mark.parametrize("change", ["missing", "hash", "target", "size", "schema", "symlink"])
+def test_collection_refuses_invalid_or_substituted_update_archives(batch, tmp_path, change):
+    root, build = batch
+    folder = root / "desktop-x86_64-unknown-linux-gnu"
+    package = next(folder.glob("*.tar.xz"))
+    if change == "missing":
+        package.unlink()
+    elif change == "hash":
+        package.write_bytes(b"not an archive")
+    elif change == "symlink":
+        other = package.rename(tmp_path / "moved")
+        try:
+            package.symlink_to(other)
+        except OSError:
+            pytest.skip("symlinks unavailable")
+    else:
+        receipt = folder / "update.json"
+        data = json.loads(receipt.read_bytes())
+        key, value = {"target": ("target", "other"), "size": ("unpacked_bytes", 100),
+                      "schema": ("schema_generation", True)}[change]
+        data[key] = value
+        receipt.write_text(json.dumps(data))
+    with pytest.raises(ValueError):
+        complete(batch, tmp_path)
+    assert not (tmp_path / "candidates").exists()
 
 
 def test_installer_job_rechecks_the_entire_target_before_using_one_file(batch):
@@ -155,7 +187,7 @@ def test_release_requires_actual_platform_evidence_for_the_exact_candidate(batch
     elif defect == "manifest":
         record["manifest_sha256"] = "8" * 64
     with pytest.raises(ValueError):
-        evidence.verify(output, record, revision=revision, tag="v" + __version__)
+        evidence.verify(output, record, revision=revision, tag="v" + STABLE)
 
 
 @pytest.mark.parametrize("item", ["macos-arm64", "windows-x64", "linux-rpm", CHECKSUMS, MANIFEST])
@@ -165,10 +197,10 @@ def test_release_readback_is_independent_and_checks_final_bytes(batch, tmp_path,
     downloaded = tmp_path / "readback"
     shutil.copytree(output, downloaded)
     spec = next((entry for entry in INSTALLERS if entry.key == item), None)
-    target = downloaded / (spec.filename(__version__) if spec else item)
+    target = downloaded / (spec.filename(STABLE) if spec else item)
     target.write_bytes(target.read_bytes() + b"X")
     with pytest.raises(ValueError):
-        evidence.verify(downloaded, record, revision=REVISION, tag="v" + __version__)
+        evidence.verify(downloaded, record, revision=REVISION, tag="v" + STABLE)
 
 
 @pytest.mark.parametrize("condition", ["ready", "pr", "failed", "wrong-commit", "unrelated", "source", "readback"])
@@ -196,7 +228,14 @@ def test_release_job_only_downloads_an_explicitly_selected_successful_run(batch,
             assert command[3] == "142"
             return subprocess.CompletedProcess(command, 0, stdout=json.dumps(report))
         assert command[1:3] in (["run", "download"], ["release", "download"])
-        shutil.copytree(candidate, Path(command[command.index("--dir") + 1]))
+        destination = Path(command[command.index("--dir") + 1])
+        if command[1] == "run":
+            shutil.copytree(candidate, destination)
+        else:
+            assert {command[n + 1] for n, arg in enumerate(command) if arg == "--pattern"} == set(names(STABLE))
+            destination.mkdir()
+            for name in names(STABLE):
+                shutil.copyfile(candidate / name, destination / name)
         return subprocess.CompletedProcess(command, 0)
 
     monkeypatch.setattr(github.subprocess, "run", run)
@@ -207,6 +246,7 @@ def test_release_job_only_downloads_an_explicitly_selected_successful_run(batch,
     elif condition == "ready":
         assert github.download(**args)
         assert calls == [["run", "view"], ["run", "download"]]
+        assert {p.name for p in args["output"].iterdir()} == set(names(STABLE))
     elif condition == "readback":
         assert github.download(**args, readback=True)
         assert calls == [["release", "download"]]
