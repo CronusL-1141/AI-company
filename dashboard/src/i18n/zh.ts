@@ -177,6 +177,13 @@ export const zh = {
     allProjects: '全部项目',
     previous: '上一页',
     next: '下一页',
+    membersNotListed: (n: number) => `另有 ${n} 个成员未列出`,
+    teamsNotListed: (n: number) => `另有 ${n} 个较早的团队未列出`,
+  },
+  notFound: {
+    title: '没有这一页',
+    hint: (path: string) => `地址 ${path} 没有对应的页面，可能是写错了，或者这一页已经撤掉。`,
+    back: '回到总览',
   },
   agentStatus: {
     busy: '工作中',

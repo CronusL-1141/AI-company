@@ -18,15 +18,12 @@ import {
 } from 'lucide-react';
 import { useProject, useProjectSummary } from '@/api/projects';
 import type { ProjectSummary, SummaryLeader, SummarySession, SummaryWorktree } from '@/api/projects';
-import { useTeams } from '@/api/teams';
-import { useWorkflows } from '@/api/workflows';
-import type { WorkflowRun } from '@/api/workflows';
+import { useActiveTeams } from '@/api/teams';
 import { NodeBadge } from '@/components/sync/NodeBadge';
 import { ActiveTeamCard } from '@/components/projects/ActiveTeamCard';
 import { ProjectHistory } from '@/components/projects/HistoryTeamRows';
 import { useProjectSessionRuns } from '@/api/execution';
 import { AgentStatusBadge } from '@/components/projects/statusBadges';
-import { teamWfId } from '@/components/projects/sessionTeam';
 import { agentKindLabel, readableAgentName } from '@/lib/agentPresentation';
 import { LiveIndicator } from '@/components/shared/LiveIndicator';
 import { ContextWatermarkBar } from '@/components/shared/ContextWatermarkBar';
@@ -306,21 +303,14 @@ export function ProjectDetailPage() {
   const tab = search.get('tab');
   const activeTab = tab === 'usage' || tab === 'ecosystem' ? tab : 'teams';
   const { data: projectData, isLoading: projectLoading, error: projectError } = useProject(projectId ?? '');
-  const { data: teamsData } = useTeams();
+  const { data: teamsData } = useActiveTeams(projectId ?? '');
   const { data: projSummary, isLoading: summaryLoading, error: summaryError } = useProjectSummary(projectId ?? '');
-  // 方案 A：本项目 workflow run 按 wf_id 索引供团队行内摘要使用。
-  // limit 必须 ≤ 后端 Query(le=200)——曾传 500 触发 422 被前端静默兜底成
-  // 空列表，摘要条/泳道链接整体消失（2026-07-08 实录）。
-  const { data: projectRuns } = useWorkflows({ project_id: projectId ?? '', limit: 200 });
-  const runByWfId: Record<string, WorkflowRun> = {};
-  for (const r of projectRuns ?? []) runByWfId[r.wf_id] = r;
 
   const project = projectData?.data;
-  const allTeams = teamsData?.data ?? [];
+  const activeTeams = teamsData?.data ?? [];
   // session 队标题按全部已记录会话找 CEO 名；leaders 只含忙碌会话，仅作旧版 API 的兜底。
   const sessionOwners: SummaryLeader[] | null | undefined = projSummary?.sessions ?? projSummary?.leaders;
 
-  const activeTeams = allTeams.filter((tm) => tm.project_id === projectId && tm.status === 'active');
   // Finished teams are paged by the server; the first page's total is the count here.
   const { data: historyPage } = useProjectSessionRuns(projectId ?? '', undefined, false);
 
@@ -416,17 +406,9 @@ export function ProjectDetailPage() {
           {/* Active Teams */}
           {activeTeams.length > 0 ? (
             <div className="space-y-4">
-              {activeTeams.map((team) => {
-                const wid = teamWfId(team);
-                return (
-                  <ActiveTeamCard
-                    key={team.id}
-                    team={team}
-                    run={wid ? runByWfId[wid] : undefined}
-                    sessions={sessionOwners}
-                  />
-                );
-              })}
+              {activeTeams.map((team) => (
+                <ActiveTeamCard key={team.id} team={team} sessions={sessionOwners} />
+              ))}
             </div>
           ) : (
             <Card>

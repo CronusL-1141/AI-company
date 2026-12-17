@@ -25,6 +25,7 @@ import { useWSStore } from '@/stores/websocket';
 import { useT } from '@/i18n';
 import { FolderOpen, Radio, Wifi, WifiOff } from 'lucide-react';
 import type { Event } from '@/types';
+import { serverTimeMs } from '@/lib/datetime';
 
 const EVENT_TYPE_OPTIONS = [
   { value: '__all__', labelKey: 'allTypes' as const },
@@ -69,8 +70,11 @@ export function EventsPage() {
     { value: '200', label: t.events.limit200 },
   ];
 
-  // Merge WS events on top of API events, deduplicated by id
+  // Merge WS events on top of API events. A pushed event has no id, and its source is its
+  // channel: the same event from the API is known by its time and type.
   const mergedEvents = useMemo(() => {
+    const sameEvent = (ev: Event) => `${serverTimeMs(ev.timestamp)} ${ev.type}`;
+    const stored = new Set(apiEvents.map(sameEvent));
     const seen = new Set<string>();
     const result: (Event & { _isNew?: boolean })[] = [];
 
@@ -87,7 +91,7 @@ export function EventsPage() {
       // Apply filters
       if (typeFilter !== '__all__' && !ev.type.startsWith(`${typeFilter}.`)) continue;
       if (sourceFilter && !ev.source.includes(sourceFilter)) continue;
-      if (!seen.has(ev.id)) {
+      if (!seen.has(ev.id) && !stored.has(sameEvent(ev))) {
         seen.add(ev.id);
         result.push(ev);
       }

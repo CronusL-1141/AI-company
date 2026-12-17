@@ -23,7 +23,8 @@ export function useDecisions(teamId: string, limit = 50) {
     queryKey: ['decisions', teamId],
     queryFn: () => apiFetch<{ data: DecisionEvent[] }>(`/api/decisions?team_id=${teamId}&limit=${limit}`),
     enabled: !!teamId,
-    refetchInterval: 15000,
+    // A new decision refreshes it (useRealtimeEvents); this covers a lost connection.
+    refetchInterval: 60_000,
   });
 }
 

@@ -1,21 +1,11 @@
 import { useMemo, useState } from 'react';
 import { CheckSquare, ChevronDown, ChevronRight, GitBranch, MessageCircle, Star, User } from 'lucide-react';
 import { Skeleton } from '@/components/ui/skeleton';
-import { useDecisions } from '@/api/decisions';
-import { useEvents } from '@/api/events';
+import { useDecisions, type DecisionEvent } from '@/api/decisions';
 import { useT } from '@/i18n';
 import { formatTime, serverTimeMs } from '@/lib/datetime';
 
 /* ── Decision Timeline ── */
-
-// Unified event type merging legacy DecisionEvent and new Event shapes
-type TimelineEvent = {
-  id: string;
-  type: string;
-  source: string;
-  data: Record<string, unknown>;
-  timestamp: string;
-};
 
 // Icon component per event category
 function TimelineIcon({ type }: { type: string }) {
@@ -36,7 +26,7 @@ function timelineDotClass(type: string): string {
   return 'bg-gray-400 text-gray-400';
 }
 
-function timelineNodeLabel(event: TimelineEvent): string {
+function timelineNodeLabel(event: DecisionEvent): string {
   const type = event.type.toLowerCase();
   const d = event.data;
   if (type.includes('agent.created') || type.includes('agent_created')) {
@@ -65,7 +55,7 @@ function timelineNodeLabel(event: TimelineEvent): string {
   return `${event.type}: ${event.source}`;
 }
 
-function timelineNodeDetail(event: TimelineEvent): string | null {
+function timelineNodeDetail(event: DecisionEvent): string | null {
   const type = event.type.toLowerCase();
   const d = event.data;
   if (type.includes('agent')) return d.role ? `Role: ${String(d.role)}` : null;
@@ -85,7 +75,7 @@ function timelineNodeDetail(event: TimelineEvent): string | null {
   return null;
 }
 
-function TimelineNode({ event, isLast }: { event: TimelineEvent; isLast: boolean }) {
+function TimelineNode({ event, isLast }: { event: DecisionEvent; isLast: boolean }) {
   const [expanded, setExpanded] = useState(false);
   const detail = timelineNodeDetail(event);
   const dotClass = timelineDotClass(event.type);
@@ -137,56 +127,14 @@ function TimelineNode({ event, isLast }: { event: TimelineEvent; isLast: boolean
   );
 }
 
-// Event types to aggregate for the decision timeline
-const TIMELINE_EVENT_TYPES = ['meeting.concluded', 'task.status_changed', 'decision.logged'];
-
-export function DecisionTimeline({ teamId, teamName }: { teamId: string; teamName: string }) {
+export function DecisionTimeline({ teamId }: { teamId: string }) {
   const t = useT();
-  // Legacy decisions (agent_created, task_assigned, etc.)
-  const { data: decisionsData, isLoading: decisionsLoading } = useDecisions(teamId);
-  // Rich events from /api/events filtered by relevant types
-  const { data: meetingEventsData } = useEvents({ type: 'meeting', limit: 50 });
-  const { data: taskEventsData } = useEvents({ type: 'task', limit: 50 });
-  const { data: decisionEventsData } = useEvents({ type: 'decision', limit: 50 });
+  const { data, isLoading } = useDecisions(teamId);
+  const allEvents = useMemo(
+    () => [...(data?.data ?? [])].sort((a, b) => serverTimeMs(b.timestamp) - serverTimeMs(a.timestamp)),
+    [data],
+  );
 
-  const allEvents = useMemo<TimelineEvent[]>(() => {
-    const seen = new Set<string>();
-    const result: TimelineEvent[] = [];
-
-    // Merge legacy decision events
-    for (const ev of (decisionsData?.data ?? [])) {
-      if (!seen.has(ev.id)) {
-        seen.add(ev.id);
-        result.push(ev);
-      }
-    }
-
-    // Merge rich events filtered to relevant types and scoped to team
-    const richSources: (typeof meetingEventsData)[] = [meetingEventsData, taskEventsData, decisionEventsData];
-    for (const src of richSources) {
-      for (const ev of (src?.data ?? [])) {
-        // Only include events relevant to this team
-        const evTeamId = String(ev.data?.team_id ?? ev.data?.teamId ?? '');
-        if (evTeamId && evTeamId !== teamId) continue;
-        const evTeamName = String(ev.data?.team_name ?? ev.data?.teamName ?? '');
-        if (evTeamName && teamName && !evTeamName.includes(teamName) && !teamName.includes(evTeamName)) continue;
-
-        // Filter to specific event types
-        const matchesType = TIMELINE_EVENT_TYPES.some((t) => ev.type === t);
-        if (!matchesType) continue;
-
-        if (!seen.has(ev.id)) {
-          seen.add(ev.id);
-          result.push(ev);
-        }
-      }
-    }
-
-    // Sort descending by timestamp (newest first)
-    return result.sort((a, b) => serverTimeMs(b.timestamp) - serverTimeMs(a.timestamp));
-  }, [decisionsData, meetingEventsData, taskEventsData, decisionEventsData, teamId, teamName]);
-
-  const isLoading = decisionsLoading;
 
   return (
     <div className="mt-4 border-t pt-4">

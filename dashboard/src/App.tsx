@@ -1,35 +1,43 @@
+import { lazy, type ComponentType } from 'react';
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { TooltipProvider } from '@/components/ui/tooltip';
 import { AppLayout } from '@/components/layout/AppLayout';
 import { ErrorBoundary } from '@/components/shared/ErrorBoundary';
-import { DashboardPage } from '@/pages/DashboardPage';
-import { ProjectsPage } from '@/pages/ProjectsPage';
-import { ProjectDetailPage } from '@/pages/ProjectDetailPage';
-import { SessionLanesPage } from '@/pages/SessionLanesPage';
-import { TasksPage } from '@/pages/TasksPage';
-import { EventsPage } from '@/pages/EventsPage';
-import { MeetingsPage } from '@/pages/MeetingsPage';
-import { MeetingDetailPage } from '@/pages/MeetingDetailPage';
-import { SettingsPage } from '@/pages/SettingsPage';
-import { AnalyticsPage } from '@/pages/AnalyticsPage';
-import { ReportsPage } from '@/pages/ReportsPage';
-import { AgentsPage } from '@/pages/AgentsPage';
-import { AgentLivePage } from '@/pages/AgentLivePage';
-import { BriefingsPage } from '@/pages/BriefingsPage';
-import { WorkflowsPage, WorkflowDetailPage } from '@/pages/WorkflowsPage';
-import { FailuresPage } from '@/pages/FailuresPage';
-import { PromptsPage } from '@/pages/PromptsPage';
-import { EcosystemListPage } from '@/pages/EcosystemListPage';
-import { EcosystemDetailPage } from '@/pages/EcosystemDetailPage';
-import { EcosystemResearchPage } from '@/pages/EcosystemResearchPage';
-import { EcosystemBatchesPage } from '@/pages/EcosystemBatchesPage';
-import { EcosystemBatchDetailPage } from '@/pages/EcosystemBatchDetailPage';
-import { UsageOverviewPage } from '@/pages/UsageOverviewPage';
-import { AccountUsagePage } from '@/pages/AccountUsagePage';
-import { WorkflowAssetsPage } from '@/pages/WorkflowAssetsPage';
+import { NotFoundPage } from '@/components/shared/NotFoundPage';
 import { useLanguage, LanguageContext } from '@/i18n';
 import { ProjectProvider } from '@/context/ProjectContext';
+
+/** A page whose code loads when it is first opened. */
+function page<Name extends string>(load: () => Promise<Record<Name, ComponentType>>, name: Name) {
+  return lazy(async () => ({ default: (await load())[name] }));
+}
+
+const DashboardPage = page(() => import('@/pages/DashboardPage'), 'DashboardPage');
+const ProjectsPage = page(() => import('@/pages/ProjectsPage'), 'ProjectsPage');
+const ProjectDetailPage = page(() => import('@/pages/ProjectDetailPage'), 'ProjectDetailPage');
+const SessionLanesPage = page(() => import('@/pages/SessionLanesPage'), 'SessionLanesPage');
+const TasksPage = page(() => import('@/pages/TasksPage'), 'TasksPage');
+const EventsPage = page(() => import('@/pages/EventsPage'), 'EventsPage');
+const MeetingsPage = page(() => import('@/pages/MeetingsPage'), 'MeetingsPage');
+const MeetingDetailPage = page(() => import('@/pages/MeetingDetailPage'), 'MeetingDetailPage');
+const SettingsPage = page(() => import('@/pages/SettingsPage'), 'SettingsPage');
+const AnalyticsPage = page(() => import('@/pages/AnalyticsPage'), 'AnalyticsPage');
+const ReportsPage = page(() => import('@/pages/ReportsPage'), 'ReportsPage');
+const AgentsPage = page(() => import('@/pages/AgentsPage'), 'AgentsPage');
+const AgentLivePage = page(() => import('@/pages/AgentLivePage'), 'AgentLivePage');
+const BriefingsPage = page(() => import('@/pages/BriefingsPage'), 'BriefingsPage');
+const WorkflowsPage = page(() => import('@/pages/WorkflowsPage'), 'WorkflowsPage');
+const WorkflowDetailPage = page(() => import('@/pages/WorkflowsPage'), 'WorkflowDetailPage');
+const FailuresPage = page(() => import('@/pages/FailuresPage'), 'FailuresPage');
+const PromptsPage = page(() => import('@/pages/PromptsPage'), 'PromptsPage');
+const EcosystemListPage = page(() => import('@/pages/EcosystemListPage'), 'EcosystemListPage');
+const EcosystemDetailPage = page(() => import('@/pages/EcosystemDetailPage'), 'EcosystemDetailPage');
+const EcosystemResearchPage = page(() => import('@/pages/EcosystemResearchPage'), 'EcosystemResearchPage');
+const EcosystemBatchesPage = page(() => import('@/pages/EcosystemBatchesPage'), 'EcosystemBatchesPage');
+const EcosystemBatchDetailPage = page(() => import('@/pages/EcosystemBatchDetailPage'), 'EcosystemBatchDetailPage');
+const UsageOverviewPage = page(() => import('@/pages/UsageOverviewPage'), 'UsageOverviewPage');
+const AccountUsagePage = page(() => import('@/pages/AccountUsagePage'), 'AccountUsagePage');
+const WorkflowAssetsPage = page(() => import('@/pages/WorkflowAssetsPage'), 'WorkflowAssetsPage');
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -78,6 +86,7 @@ function AppWithLanguage() {
               <Route path="usage/accounts" element={<ErrorBoundary><AccountUsagePage /></ErrorBoundary>} />
               <Route path="assets" element={<ErrorBoundary><WorkflowAssetsPage /></ErrorBoundary>} />
               <Route path="settings" element={<ErrorBoundary><SettingsPage /></ErrorBoundary>} />
+              <Route path="*" element={<NotFoundPage />} />
             </Route>
           </Routes>
         </BrowserRouter>
@@ -89,9 +98,7 @@ function AppWithLanguage() {
 export default function App() {
   return (
     <QueryClientProvider client={queryClient}>
-      <TooltipProvider>
-        <AppWithLanguage />
-      </TooltipProvider>
+      <AppWithLanguage />
     </QueryClientProvider>
   );
 }

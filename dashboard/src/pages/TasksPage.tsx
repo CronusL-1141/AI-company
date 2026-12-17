@@ -29,19 +29,17 @@ import { WallStatsStrip } from '@/components/tasks/WallStatsStrip';
 import { useToast } from '@/components/shared/useToast';
 import { useProjects } from '@/api/projects';
 import { useProjectTaskWall, useCreateTask, useTask } from '@/api/tasks';
-import { useTeams } from '@/api/teams';
+import { useTeamNames } from '@/api/teams';
 import { useT } from '@/i18n';
 import { Plus, LayoutGrid } from 'lucide-react';
 import type { Task } from '@/types';
+import { TeamsNotListed } from '@/components/teams/TeamsNotListed';
 import { TaskManagementFields, managementDraft, managementPayload, managementValid } from '@/components/tasks/TaskManagementFields';
 
 export function TasksPage() {
   const t = useT();
   const { data: projectsData, isLoading: projectsLoading } = useProjects();
   const projects = projectsData?.data ?? [];
-
-  const { data: teamsData } = useTeams();
-  const teams = useMemo(() => teamsData?.data ?? [], [teamsData?.data]);
 
   const [selectedProjectId, setSelectedProjectId] = useState<string>('');
   const activeProjectId = selectedProjectId || projects[0]?.id || '';
@@ -85,11 +83,9 @@ export function TasksPage() {
   const { showToast, toastNode } = useToast();
   const { warningNotice, recordWarnings, dismissWarnings } = useTaskWriteWarnings();
 
-  // 当前项目下的团队
-  const projectTeams = useMemo(() => {
-    if (!activeProjectId) return [];
-    return teams.filter((tm) => tm.project_id === activeProjectId);
-  }, [teams, activeProjectId]);
+  // 当前项目下的团队，只有新建对话框用到
+  const { data: teamsData } = useTeamNames(activeProjectId, newTaskOpen && !!activeProjectId);
+  const projectTeams = teamsData?.data ?? [];
 
   const HORIZON_COLUMNS = [
     { horizon: 'short' as const, title: t.tasks.horizonShort, badgeClassName: 'bg-green-100 text-green-800 dark:bg-green-900/30 dark:text-green-400' },
@@ -243,6 +239,7 @@ export function TasksPage() {
                 <option value="">{t.taskManage.projectOnly}</option>
                 {projectTeams.map((tm) => <option key={tm.id} value={tm.id}>{tm.name}</option>)}
               </select>
+              <TeamsNotListed count={(teamsData?.total ?? 0) - projectTeams.length} />
             </div>
             <div className="space-y-2">
               <Label htmlFor="task-title">{t.tasks.taskTitle}</Label>

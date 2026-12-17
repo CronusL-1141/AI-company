@@ -94,7 +94,7 @@ async def test_dashboard_summary_preserves_status_counts_and_team_visibility(cli
     assert completed == {
         "id": completed_with_project.id, "name": "completed-with-project",
         "status": "completed", "project_id": project.id, "origin_node": "node-a",
-        "agent_count": 2, "hook_agent_count": 1, "active_task_count": 2, "completed_task_count": 1,
+        "agent_count": 2, "leader_count": 0, "hook_agent_count": 1, "active_task_count": 2, "completed_task_count": 1,
         "total_task_count": old_status["total_tasks"],
         "agents": completed["agents"],
     }
@@ -140,7 +140,8 @@ async def test_live_agents_filter_teams_and_keep_member_origin_and_watermark(cli
     all_visible = await _get_data(http, "/dashboard/live-agents")
     assert [team["id"] for team in all_visible] == [empty.id, remote.id, selected.id]
     assert all_visible[0]["agents"] == all_visible[1]["agents"] == []
-    assert set(all_visible[2]) == {"id", "name", "agents"}
+    assert set(all_visible[2]) == {"id", "name", "agent_count", "leader_count", "agents"}
+    assert (all_visible[2]["agent_count"], all_visible[2]["leader_count"]) == (2, 1)
     assert [agent["id"] for agent in all_visible[2]["agents"]] == [busy.id, waiting.id]
 
     filtered = await _get_data(
@@ -159,6 +160,7 @@ async def test_live_agents_filter_teams_and_keep_member_origin_and_watermark(cli
     assert set(projected) == {
         "id", "team_id", "name", "role", "status", "origin_node", "session_id", "harness",
         "last_active_at", "current_task", "ctx_pct", "ctx_tokens", "ctx_window", "ctx_tier",
+        "cc_tool_use_id", "created_at",
     }
     assert projected == {key: old_status["agents"][0][key] for key in projected}
     assert projected["ctx_tier"] == "reuse"
@@ -167,3 +169,83 @@ async def test_live_agents_filter_teams_and_keep_member_origin_and_watermark(cli
     await repo.update_agent(busy.id, status="waiting")
     updated = await _get_data(http, "/dashboard/live-agents", params={"project_id": project.id})
     assert updated[0]["agents"][0]["status"] == "waiting"
+
+
+async def _team_with_members(repo, name: str, *, working: int, others: int, **team):
+    """A team whose other members were active one minute apart, ``other-0`` first."""
+    created = await repo.create_team(name, "coordinate", **team)
+    for number in range(working):
+        member = await repo.create_agent(team_id=created.id, name=f"working-{number}", role="builder")
+        await repo.update_agent(member.id, status="busy", last_active_at=datetime(2026, 9, 1, tzinfo=UTC))
+    for number in range(others):
+        member = await repo.create_agent(team_id=created.id, name=f"other-{number}", role="builder")
+        await repo.update_agent(
+            member.id, status="offline", last_active_at=datetime(2026, 9, 1, 10, number, tzinfo=UTC))
+    return created
+
+
+async def test_recent_members_lists_the_working_ones_and_the_latest_others_of_each_team(client):
+    http, repo = client
+    one = await _team_with_members(repo, "one", working=1, others=4)
+    two = await _team_with_members(repo, "two", working=0, others=3)
+
+    async def listed(path, **params) -> dict:
+        teams_read = await _get_data(http, path, params=params)
+        return {team["id"]: ([agent["name"] for agent in team["agents"]], team["agent_count"]) for team in teams_read}
+
+    for path in ("/dashboard/live-agents", "/dashboard/summary"):
+        assert await listed(path, recent_members=2) == {
+            one.id: (["working-0", "other-2", "other-3"], 5), two.id: (["other-1", "other-2"], 3)}
+        assert await listed(path, recent_members=0) == {one.id: (["working-0"], 5), two.id: ([], 3)}
+        assert await listed(path) == {
+            one.id: (["working-0", "other-0", "other-1", "other-2", "other-3"], 5),
+            two.id: (["other-0", "other-1", "other-2"], 3)}
+    assert await listed("/dashboard/live-agents", recent_members=1, team_id=two.id) == {two.id: (["other-2"], 3)}
+    assert (await http.get("/api/teams/dashboard/live-agents?recent_members=101")).status_code == 422
+
+
+async def test_the_current_summary_lists_teams_with_something_going_on_and_counts_every_team(client):
+    http, repo = client
+    project = await repo.create_project("one", root_path="/fixture/one")
+    active = await _team_with_members(repo, "active", working=0, others=1)
+    quiet = await _team_with_members(repo, "quiet", working=0, others=2)
+    working = await _team_with_members(repo, "still-working", working=1, others=1, project_id=project.id)
+    owing = await _team_with_members(repo, "owing", working=0, others=0)
+    for team in (quiet, working, owing):
+        await repo.update_team(team.id, status="completed")
+    await repo.create_task(owing.id, "open")
+    finished = await repo.create_task(quiet.id, "finished")
+    await repo.update_task(finished.id, status=TaskStatus.COMPLETED)
+
+    async def read(**params) -> tuple[list[str], dict]:
+        response = await http.get("/api/teams/dashboard/summary", params=params)
+        assert response.status_code == 200, response.text
+        return [team["id"] for team in response.json()["data"]], response.json()["totals"]
+
+    totals = {
+        "team_count": 4, "agent_count": 5, "hook_agent_count": 0, "active_task_count": 1, "completed_task_count": 1,
+    }
+    assert await read() == ([owing.id, working.id, quiet.id, active.id], totals)
+    assert await read(current=True, recent_members=0) == ([owing.id, working.id, active.id], totals)
+
+
+async def test_team_names_are_the_newest_matching_teams_with_the_full_count(client):
+    http, repo = client
+    project = await repo.create_project("one", root_path="/fixture/one")
+    old = await repo.create_team("old", "coordinate", project_id=project.id)
+    new = await repo.create_team("new", "coordinate", project_id=project.id)
+    await repo.update_team(old.id, status="completed")
+    elsewhere = await repo.create_team("elsewhere", "coordinate")
+
+    async def names(**params) -> tuple[list[str], int]:
+        body = (await http.get("/api/teams/dashboard/names", params=params)).json()
+        return [team["name"] for team in body["data"]], body["total"]
+
+    assert await names() == (["elsewhere", "new", "old"], 3)
+    assert await names(limit=1) == (["elsewhere"], 3)
+    assert await names(project_id=project.id) == (["new", "old"], 2)
+    assert await names(project_id=project.id, status="active") == (["new"], 1)
+    row = (await _get_data(http, "/dashboard/names", params={"limit": 1}))[0]
+    assert row == {"id": elsewhere.id, "name": "elsewhere", "project_id": None, "status": "active"}
+    whole_rows = await _get_data(http, "", params={"project_id": project.id, "status": "active"})
+    assert [team["id"] for team in whole_rows] == [new.id]

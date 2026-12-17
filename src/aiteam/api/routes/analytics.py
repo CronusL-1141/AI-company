@@ -14,6 +14,8 @@ router = APIRouter(prefix="/api/analytics", tags=["analytics"])
 # Sync face of these routes (aiteam.sync.surface): Statistics over session activity.
 ROUTE_SURFACE = RouteSurface.session()
 
+TOP_AGENTS = 5
+
 
 @router.get("/tool-usage")
 async def get_tool_usage(
@@ -58,35 +60,30 @@ async def get_activity_timeline(
 async def get_efficiency_metrics(
     team_id: str | None = Query(None),
     project_id: str | None = Query(None, description="Project filter, intersected with header and team scope"),
+    utilization_limit: int | None = Query(
+        None, ge=0, le=100, description="Rows of agent_utilization, most active first; absent: every agent",
+    ),
     repo: StorageRepository = Depends(get_scoped_repository),
 ) -> dict[str, Any]:
-    """Efficiency analysis metrics."""
-    # 1. Task completion rate + average completion time
-    task_stats = await repo.get_task_completion_stats(team_id=team_id, project_id=project_id or None)
+    """Task completion, tool calls per completed task, and the densest agents' activity.
 
-    # 2. Agent utilization
-    agent_utilization = await repo.get_agent_utilization(team_id=team_id, project_id=project_id or None)
-
-    # 3. Tool call efficiency: average tool calls per completed task
-    summary = await repo.get_agent_productivity_summary(team_id=team_id, project_id=project_id or None)
-    total_activities = summary["total_activities"]
+    ``agent_utilization`` grows with every agent ever observed: callers that do not read
+    it pass ``utilization_limit=0``.
+    """
+    scope = {"team_id": team_id, "project_id": project_id or None}
+    task_stats = await repo.get_task_completion_stats(**scope)
+    total_activities = (await repo.get_agent_productivity_summary(**scope))["total_activities"]
     completed = task_stats["completed_tasks"]
-    avg_tools_per_task = round(total_activities / completed, 2) if completed > 0 else None
-
-    # 4. Top efficient agents (by activities_per_hour desc)
-    top_agents = sorted(
-        agent_utilization,
-        key=lambda a: a["activities_per_hour"],
-        reverse=True,
-    )[:5]
-
+    utilization = (
+        [] if utilization_limit == 0 else await repo.get_agent_utilization(**scope, limit=utilization_limit)
+    )
     return {
         "success": True,
         "data": {
             "task_completion": task_stats,
-            "avg_tools_per_task": avg_tools_per_task,
-            "agent_utilization": agent_utilization,
-            "top_agents": top_agents,
+            "avg_tools_per_task": round(total_activities / completed, 2) if completed > 0 else None,
+            "agent_utilization": utilization,
+            "top_agents": await repo.get_agent_utilization(**scope, limit=TOP_AGENTS, by_rate=True),
         },
     }
 

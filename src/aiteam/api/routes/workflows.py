@@ -9,6 +9,8 @@ CC ultracode/Workflow 运行档案 + 逐-agent 遥测的只读查询 + 手动对
 
 from __future__ import annotations
 
+from typing import Literal
+
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
 
@@ -21,6 +23,9 @@ from aiteam.types import RouteSurface, WorkflowAgent, WorkflowRun
 router = APIRouter(prefix="/api/workflows", tags=["workflows"])
 # Sync face of these routes (aiteam.sync.surface): Workflow runs observed on the machine they ran on.
 ROUTE_SURFACE = RouteSurface.session()
+
+# A run's result and summary are most of its row; a list shows two lines of the summary.
+CARD_SUMMARY_CHARS = 300
 
 
 class WorkflowReconcileBody(BaseModel):
@@ -46,11 +51,15 @@ async def list_workflow_runs(
     project_id: str = Query("", description="按项目过滤（空=全部项目）"),
     limit: int = Query(50, ge=1, le=200),
     origin: str | None = Query(None, max_length=64, description="只看这台机器的运行（多机同步）；空串=未记录"),
+    fields: Literal["full", "card"] = Query(
+        "full", description=f"card：不带 result，summary 只留前 {CARD_SUMMARY_CHARS} 字；全文读单条运行"),
     repo: StorageRepository = Depends(get_repository),
 ) -> APIListResponse[WorkflowRun]:
     """列出已物化的 workflow 运行（天然排除 workflow-session-* 兜底团队）。"""
     runs = await repo.list_workflow_runs(project_id=project_id, status=status, limit=limit,
                                          origins=None if origin is None else (origin,))
+    if fields == "card":
+        runs = [run.model_copy(update={"result": None, "summary": run.summary[:CARD_SUMMARY_CHARS]}) for run in runs]
     return APIListResponse(data=runs, total=len(runs))
 
 

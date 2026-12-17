@@ -7,7 +7,11 @@ itself), mirroring the convention in tests/test_workflow_reminder.py.
 
 from __future__ import annotations
 
+import contextlib
+import os
 import subprocess
+import threading
+from concurrent.futures import ThreadPoolExecutor
 
 from aiteam.api import worktree_probe
 
@@ -139,3 +143,66 @@ class TestResolveBaseBranch:
         _git(["init", "-b", "master"], main_repo)
         # No origin remote configured at all -> must fall back, not raise.
         assert worktree_probe._resolve_base_branch(str(main_repo)) == "master"
+
+
+class TestParallelProbe:
+    def _repo_with_worktrees(self, tmp_path, count: int) -> tuple[str, list[str]]:
+        main_repo, first = _init_repo_with_worktree(tmp_path)
+        paths = [first]
+        for number in range(1, count):
+            paths.append(str(tmp_path / f"wt-{number}"))
+            _git(["worktree", "add", paths[-1], "-b", f"extra-{number}"], main_repo)
+        return main_repo, paths
+
+    def test_a_worktree_that_hangs_does_not_delay_the_others(self, tmp_path, monkeypatch):
+        """Every other worktree is read while one of them still waits for its timeout."""
+        main_repo, paths = self._repo_with_worktrees(tmp_path, 6)
+        hanging = os.path.realpath(paths[0])
+        others_read = threading.Event()
+        read: set[str] = set()
+        lock = threading.Lock()
+        real = worktree_probe._probe_worktree
+
+        def probe(entry, base_branch):
+            path = os.path.realpath(entry["path"])
+            if path == hanging:
+                assert others_read.wait(timeout=30), "the others waited for the one that hangs"
+                return real(entry, base_branch)
+            found = real(entry, base_branch)
+            with lock:
+                read.add(path)
+                if len(read) == len(paths) - 1:
+                    others_read.set()
+            return found
+
+        monkeypatch.setattr(worktree_probe, "_probe_worktree", probe)
+        result = worktree_probe.detect_worktrees(main_repo)
+        assert [os.path.realpath(found["path"]) for found in result] == [os.path.realpath(path) for path in paths]
+        assert all(found["merged"] is True and found["dirty"] is False for found in result)
+
+    def test_at_most_four_git_processes_run_at_once_for_all_projects(self, tmp_path, monkeypatch):
+        main_repo, _ = self._repo_with_worktrees(tmp_path, 8)
+        running = most = 0
+        lock = threading.Lock()
+        full = threading.Barrier(4)
+        real = worktree_probe._run_git
+
+        def run_git(args, cwd):
+            nonlocal running, most
+            with lock:
+                running += 1
+                most = max(most, running)
+            try:
+                if args[0] == "status":
+                    with contextlib.suppress(threading.BrokenBarrierError):
+                        full.wait(timeout=10)  # meets three others: four do run side by side
+                return real(args, cwd)
+            finally:
+                with lock:
+                    running -= 1
+
+        monkeypatch.setattr(worktree_probe, "_run_git", run_git)
+        with ThreadPoolExecutor(3) as requests:
+            results = list(requests.map(worktree_probe.detect_worktrees, [main_repo] * 3))
+        assert [len(found) for found in results] == [8, 8, 8]
+        assert most == 4

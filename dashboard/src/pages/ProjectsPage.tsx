@@ -28,8 +28,8 @@ import {
   useProjects,
   useCreateProject,
   useDeleteProject,
-  useProjectSummary,
-  type ProjectSummary,
+  useProjectBriefs,
+  type ProjectBrief,
 } from '@/api/projects';
 import { useT } from '@/i18n';
 import type { Project } from '@/types';
@@ -43,11 +43,10 @@ const priorityVariant: Record<string, 'destructive' | 'default' | 'secondary' | 
   low: 'outline',
 };
 
-function ProjectStatusBadge({ projectId }: { projectId: string }) {
+function ProjectStatusBadge({ brief, loading }: { brief: ProjectBrief | undefined; loading: boolean }) {
   const t = useT();
-  const { data, isLoading } = useProjectSummary(projectId);
-  if (isLoading) return <Skeleton className="h-5 w-14 inline-block" />;
-  const isActive = data?.status === 'active';
+  if (loading) return <Skeleton className="h-5 w-14 inline-block" />;
+  const isActive = brief?.status === 'active';
   return (
     <Badge variant={isActive ? 'default' : 'secondary'} className={isActive ? 'bg-green-600 hover:bg-green-700' : ''}>
       {isActive ? t.projects.statusActive : t.projects.statusInactive}
@@ -55,36 +54,30 @@ function ProjectStatusBadge({ projectId }: { projectId: string }) {
   );
 }
 
-function ProjectExpandedRow({
-  summary,
-  updatedAt,
-}: {
-  summary: ProjectSummary | undefined;
-  updatedAt: string;
-}) {
+function ProjectExpandedRow({ brief, updatedAt }: { brief: ProjectBrief | undefined; updatedAt: string }) {
   const t = useT();
-  if (!summary) return null;
+  if (!brief) return null;
 
   return (
     <TableRow>
       <TableCell colSpan={5} className="bg-muted/30 py-3 px-6">
         <div className="flex flex-wrap gap-6 text-sm">
           <div className="flex items-center gap-1.5">
-            <span className="text-muted-foreground">{t.projects.expandActiveTeams(summary.active_teams)}</span>
+            <span className="text-muted-foreground">{t.projects.expandActiveTeams(brief.active_teams)}</span>
           </div>
           <div className="flex items-center gap-1.5">
-            <span className="text-muted-foreground">{t.projects.expandPendingTasks(summary.pending_tasks)}</span>
+            <span className="text-muted-foreground">{t.projects.expandPendingTasks(brief.pending_tasks)}</span>
           </div>
           <div className="flex items-center gap-1.5">
             <span className="text-muted-foreground">{t.projects.expandLastUpdated}:</span>
-            <span>{formatDateTime(summary.last_activity_at ?? updatedAt)}</span>
+            <span>{formatDateTime(brief.last_activity_at ?? updatedAt)}</span>
           </div>
         </div>
-        {summary.top_tasks.length > 0 && (
+        {brief.top_tasks.length > 0 && (
           <div className="mt-2">
             <p className="text-xs text-muted-foreground mb-1.5">{t.projects.expandTopTasks}:</p>
             <div className="flex flex-wrap gap-2">
-              {summary.top_tasks.map((task, i) => (
+              {brief.top_tasks.map((task, i) => (
                 <Badge key={i} variant={priorityVariant[task.priority] ?? 'outline'} className="text-xs font-normal">
                   {task.title}
                 </Badge>
@@ -101,6 +94,7 @@ export function ProjectsPage() {
   const t = useT();
   const { data, isLoading, error } = useProjects();
   const rawProjects: Project[] = data?.data ?? [];
+  const { data: briefs, isLoading: briefsLoading } = useProjectBriefs();
   const createProject = useCreateProject();
   const deleteProject = useDeleteProject();
 
@@ -111,8 +105,6 @@ export function ProjectsPage() {
   const [newDesc, setNewDesc] = useState('');
   const [newRootPath, setNewRootPath] = useState('');
   const [expandedIds, setExpandedIds] = useState<Set<string>>(new Set());
-  // Track loaded summaries per project for sorting
-  const [summaryCache, setSummaryCache] = useState<Record<string, ProjectSummary>>({});
 
   function toggleExpand(id: string) {
     setExpandedIds((prev) => {
@@ -123,14 +115,10 @@ export function ProjectsPage() {
     });
   }
 
-  function handleSummaryLoaded(id: string, summary: ProjectSummary) {
-    setSummaryCache((prev) => (prev[id]?.status === summary.status ? prev : { ...prev, [id]: summary }));
-  }
-
   // Sort: active projects first, then by updated_at desc
   const projects = [...rawProjects].sort((a, b) => {
-    const aActive = summaryCache[a.id]?.status === 'active' ? 0 : 1;
-    const bActive = summaryCache[b.id]?.status === 'active' ? 0 : 1;
+    const aActive = briefs?.get(a.id)?.status === 'active' ? 0 : 1;
+    const bActive = briefs?.get(b.id)?.status === 'active' ? 0 : 1;
     if (aActive !== bActive) return aActive - bActive;
     return serverTimeMs(b.updated_at ?? b.created_at) - serverTimeMs(a.updated_at ?? a.created_at);
   });
@@ -203,8 +191,8 @@ export function ProjectsPage() {
                     project={project}
                     expanded={expandedIds.has(project.id)}
                     onToggleExpand={() => toggleExpand(project.id)}
-                    onSummaryLoaded={(s) => handleSummaryLoaded(project.id, s)}
-                    cachedSummary={summaryCache[project.id]}
+                    brief={briefs?.get(project.id)}
+                    briefLoading={briefsLoading}
                     onDeleteClick={() => {
                       setDeleteTarget(project);
                       setDeleteOpen(true);
@@ -306,24 +294,18 @@ function ProjectRowGroup({
   project,
   expanded,
   onToggleExpand,
-  onSummaryLoaded,
-  cachedSummary,
+  brief,
+  briefLoading,
   onDeleteClick,
 }: {
   project: Project;
   expanded: boolean;
   onToggleExpand: () => void;
-  onSummaryLoaded: (s: ProjectSummary) => void;
-  cachedSummary: ProjectSummary | undefined;
+  brief: ProjectBrief | undefined;
+  briefLoading: boolean;
   onDeleteClick: () => void;
 }) {
   const t = useT();
-  const { data: summary } = useProjectSummary(project.id);
-
-  // Notify parent when summary loads (for sorting)
-  if (summary && summary !== cachedSummary) {
-    onSummaryLoaded(summary);
-  }
 
   return (
     <>
@@ -342,7 +324,7 @@ function ProjectRowGroup({
           {project.description || '--'}
         </TableCell>
         <TableCell>
-          <ProjectStatusBadge projectId={project.id} />
+          <ProjectStatusBadge brief={brief} loading={briefLoading} />
         </TableCell>
         <TableCell className="text-muted-foreground">
           {formatDateTime(project.created_at)}
@@ -369,10 +351,7 @@ function ProjectRowGroup({
         </TableCell>
       </TableRow>
       {expanded && (
-        <ProjectExpandedRow
-          summary={summary}
-          updatedAt={project.updated_at}
-        />
+        <ProjectExpandedRow brief={brief} updatedAt={project.updated_at} />
       )}
     </>
   );

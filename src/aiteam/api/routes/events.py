@@ -18,6 +18,7 @@ ROUTE_SURFACE = RouteSurface.session()
 async def list_events(
     type: str | None = Query(None, description="Event type filter"),
     type_prefix: str | None = Query(None, description="Literal event type prefix; type takes precedence"),
+    any_type: list[str] = Query([], max_length=20, description="Any of these event types; type and type_prefix win"),
     source: str | None = Query(None, description="Event source filter"),
     entity_id: str | None = Query(None, description="Filter by entity ID (task/agent/team/meeting)"),
     limit: int = Query(50, ge=1, le=200, description="Return count limit"),
@@ -29,6 +30,7 @@ async def list_events(
     events = await repo.list_events(
         event_type=type,
         type_prefix=type_prefix,
+        event_types=any_type,
         source=source,
         entity_id=entity_id,
         limit=limit,

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 import os
+import time
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
@@ -32,6 +33,9 @@ from aiteam.sync.changelog import reinstall_change_triggers
 from aiteam.sync.tables import ORIGIN_COLUMN, SYNCED_TABLES
 
 logger = logging.getLogger(__name__)
+
+# An index build at startup that takes longer is worth a line in the log.
+_SLOW_INDEX_SECONDS = 1.0
 
 
 def _default_db_url() -> str:
@@ -417,8 +421,8 @@ COLUMNS_TO_ENSURE: list[tuple[str, str, str]] = [
 ]
 
 
-# K1 perf — composite indexes the SQLAlchemy create_all path emits for new
-# DBs. Existing DBs need explicit CREATE INDEX IF NOT EXISTS migration.
+# Indexes the SQLAlchemy create_all path emits for new DBs. Existing DBs need an
+# explicit CREATE INDEX IF NOT EXISTS migration (_ensure_indexes).
 # Each entry: (index_name, table, columns_csv).
 INDEXES_TO_ENSURE: list[tuple[str, str, str]] = [
     (
@@ -504,6 +508,28 @@ INDEXES_TO_ENSURE: list[tuple[str, str, str]] = [
         "agent_dispatches",
         "subject_host_id",
     ),
+    # The two tables that grow with every tool call (EventModel, AgentActivityModel say
+    # what each index serves). The first start on a large database builds them once.
+    (
+        "ix_events_timestamp",
+        "events",
+        "timestamp",
+    ),
+    (
+        "ix_events_type_timestamp",
+        "events",
+        "type, timestamp",
+    ),
+    (
+        "ix_agent_activities_agent_time",
+        "agent_activities",
+        "agent_id, timestamp, tool_name, status, duration_ms",
+    ),
+    (
+        "ix_agent_activities_time",
+        "agent_activities",
+        "timestamp, agent_id, status",
+    ),
 ]
 
 
@@ -577,7 +603,7 @@ def _sqlite_migrate(db_path: str) -> None:
 
         if _table_exists(con, "ecosystem_repo_profiles"):
             _ensure_ecosystem_profile_project_unique(con)
-            _ensure_ecosystem_perf_indexes(con)
+        _ensure_indexes(con)
 
         # B1: agents.cc_tool_use_id partial UNIQUE (dedup existing rows first).
         if _table_exists(con, "agents"):
@@ -741,27 +767,32 @@ def _ensure_notice_unit_index(con: object) -> None:
         logger.warning("Skip notice delivery index: %s", exc)
 
 
-def _ensure_ecosystem_perf_indexes(con: object) -> None:
-    """K1 — ensure composite perf indexes exist on ecosystem_repo_profiles.
+def _ensure_indexes(con: object) -> None:
+    """Build the INDEXES_TO_ENSURE this database does not have yet.
 
-    Idempotent: ``CREATE INDEX IF NOT EXISTS`` is a no-op when the index
-    already exists. Skips silently when the table is missing (covered by
-    caller) or any individual statement fails (defensive).
+    Each index is committed on its own: one that cannot be built (a locked database, a
+    full disk) is reported and retried at the next start, and keeps none of the others
+    from being built. Reads work without it, only slower.
     """
     import sqlite3
 
     if not isinstance(con, sqlite3.Connection):
         return  # pragma: no cover
 
-    for idx_name, table, cols in INDEXES_TO_ENSURE:
-        try:
-            con.execute(
-                f"CREATE INDEX IF NOT EXISTS {idx_name} ON {table} ({cols})"
-            )
-        except sqlite3.OperationalError:
-            # e.g. column missing in legacy schema — skip silently
+    present = {row[0] for row in con.execute("SELECT name FROM sqlite_master WHERE type IN ('index', 'table')")}
+    for name, table, columns in INDEXES_TO_ENSURE:
+        if name in present or table not in present:
             continue
-    con.commit()
+        started = time.monotonic()
+        try:
+            con.execute(f"CREATE INDEX IF NOT EXISTS {name} ON {table} ({columns})")
+            con.commit()
+        except sqlite3.OperationalError as exc:
+            con.rollback()
+            logger.warning("Skip CREATE INDEX %s: %s", name, exc)
+            continue
+        if (elapsed := time.monotonic() - started) > _SLOW_INDEX_SECONDS:
+            logger.info("Built index %s on %s in %.1fs", name, table, elapsed)
 
 
 def _backfill_v160_repo_profile_fields(con: object) -> None:

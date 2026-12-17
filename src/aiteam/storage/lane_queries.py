@@ -1,11 +1,11 @@
 """SQL reads behind the execution lanes (aiteam.services.execution_lanes).
 
-Every activity read is bounded by a session or a set of agents first, then by time:
-agent_activities has indexes on session_id and agent_id and none on time, and a scan
-by time alone took 9.8 s on a 3.9 GB database (docs/subagent-execution-lanes-design.md
-§4.5). Counting happens in SQL; what comes back is sparse bucket counts and per-agent
-totals, never activity rows. tests/unit/storage/test_lane_queries.py holds every
-statement here to that with EXPLAIN QUERY PLAN.
+Every activity read is bounded by a session or a set of agents first, then by time: a
+time window alone holds the rows of every session on the machine, and reading them took
+9.8 s on a 3.9 GB database (docs/subagent-execution-lanes-design.md §4.5). Counting
+happens in SQL; what comes back is sparse bucket counts and per-agent totals, never
+activity rows. tests/unit/storage/test_lane_queries.py holds every statement here to
+that with EXPLAIN QUERY PLAN.
 """
 
 from __future__ import annotations

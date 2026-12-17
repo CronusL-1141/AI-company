@@ -24,19 +24,23 @@ const summaryTeam = ({ id, name, project_id, status, origin_node = '' }, agents,
 const wireMember = ({
   id, team_id, name, role, status, origin_node = '', session_id = null, harness = null,
   last_active_at, current_task = null, ctx_pct = null, ctx_tokens = null, ctx_window = null,
-  ctx_tier = null,
+  ctx_tier = null, cc_tool_use_id = null, created_at,
 }) => ({
   id, team_id, name, role, status, origin_node, session_id, harness, last_active_at, current_task,
-  ctx_pct, ctx_tokens, ctx_window, ctx_tier,
+  ctx_pct, ctx_tokens, ctx_window, ctx_tier, cc_tool_use_id, created_at,
 });
+
+/** The members a batch lists with recent_members=N: the working ones and the latest N others. */
+const listedMembers = (agents, recent) => {
+  const others = agents.filter((item) => item.status !== 'busy')
+    .sort((a, b) => String(b.last_active_at).localeCompare(String(a.last_active_at))).slice(0, recent);
+  return agents.filter((item) => item.status === 'busy' || others.includes(item)).map(wireMember);
+};
 
 const TEAM_BATCHES = {
   DashboardPage: ['team-dashboard-summary', '/api/teams/dashboard/summary'],
   AgentLivePage: ['team-live-agents', '/api/teams/dashboard/live-agents'],
 };
-const overview = (count, agents = 1) => ({ total_activities: count, total_agents: agents,
-  active_agents: agents, tool_distribution: [{ tool_name: 'Bash', count }],
-  agent_productivity: [] });
 
 function harness(options = {}) {
   const teams = options.teams ?? [team('team-one'), team('team-two')];
@@ -45,7 +49,6 @@ function harness(options = {}) {
     summaryTeam(teams[1], [agent('two', 'team-two'), agent('three', 'team-two')]),
   ];
   const batchData = new Map();
-  const overviews = options.overviews ?? { 'team-one': overview(10), 'team-two': overview(20, 2) };
   const queries = [];
   const apiCalls = [];
   const projects = options.projects ?? [{ id: 'project-one', name: 'Project One',
@@ -60,7 +63,9 @@ function harness(options = {}) {
   const hooks = {
     useQuery: (query) => {
       queries.push(query);
-      return options.queryResult?.(query) ?? snapshot(batchData.get(query.queryKey[0]) ?? options.queryData);
+      const batch = batchData.get(query.queryKey[0]);
+      return options.queryResult?.(query)
+        ?? snapshot(batch && query.select ? query.select(batch) : batch ?? options.queryData);
     },
     useQueries: ({ queries: items }) => items.map((query) => {
       queries.push(query);
@@ -84,9 +89,14 @@ function harness(options = {}) {
       const { pathname, searchParams } = new URL(url, 'http://test.invalid');
       const origin = searchParams.get('origin');
       const teamsFromOrigin = summaries.filter((team) => origin === null || team.origin_node === origin);
+      const recent = Number(searchParams.get('recent_members'));
       if (pathname === TEAM_BATCHES.DashboardPage[1]) {
-        return { success: true, data: teamsFromOrigin.map((team) => ({
-          ...team, agents: team.agents.map(wireMember),
+        const sum = (field) => teamsFromOrigin.reduce((total, item) => total + item[field], 0);
+        return { success: true, totals: {
+          team_count: teamsFromOrigin.length, agent_count: sum('agent_count'), hook_agent_count: sum('hook_agent_count'),
+          active_task_count: sum('active_task_count'), completed_task_count: sum('completed_task_count'),
+        }, data: teamsFromOrigin.filter((item) => item.status === 'active').map((team) => ({
+          ...team, agents: listedMembers(team.agents, recent),
         })) };
       }
       if (pathname === TEAM_BATCHES.AgentLivePage[1]) {
@@ -94,13 +104,15 @@ function harness(options = {}) {
         const active = teamsFromOrigin.filter((team) => team.status === 'active' &&
           (projectId === null || team.project_id === projectId));
         return { success: true, data: active.map(({ id, name, agents }) => ({
-          id, name, agents: agents.map(wireMember),
+          id, name, agent_count: agents.length, leader_count: agents.filter((item) => item.role === 'leader').length,
+          agents: listedMembers(agents, recent),
         })) };
       }
       throw new Error('No test response for ' + url);
     } },
-    '@/api/teams': { useTeams: () => snapshot({ data: teams }, options.teamsError) },
-    '@/api/projects': { useProjects: () => snapshot({ data: projects }, options.projectsError) },
+    '@/api/teams': { useTeamNames: () => snapshot({ data: teams, total: teams.length }, options.teamsError) },
+    '@/api/projects': { useProjects: () => snapshot({ data: projects }, options.projectsError),
+      useProjectBriefs: () => snapshot(new Map(), options.projectsError) },
     '@/api/events': { useEvents: (filters) => {
       apiCalls.push(filters);
       return snapshot({ data: options.events ?? [] }, options.eventsError);
@@ -110,7 +122,6 @@ function harness(options = {}) {
       return select ? select(value) : value;
     } },
     '@/api/analytics': {
-      useTeamOverview: (id) => snapshot(overviews[id]),
       useToolUsage: () => snapshot([{ tool_name: 'Bash', count: 30 }]),
       // Same envelope as GET /api/analytics/agent-productivity.
       useAgentProductivity: () => snapshot({ success: true, data: [], total: 0, total_activities: 0, limit: 20, offset: 0 }),
@@ -153,12 +164,13 @@ function harness(options = {}) {
     const [key, endpoint] = TEAM_BATCHES[component];
     const from = queries.length;
     render(path, component);
-    const query = queries.slice(from).find(({ queryKey }) => queryKey[0] === key);
-    assert.ok(query, `Missing batch query ${key}`);
+    const batches = queries.slice(from).filter(({ queryKey, enabled }) => queryKey[0].startsWith('team-') && enabled !== false);
+    assert.ok(batches.some(({ queryKey }) => queryKey[0] === key), `Missing batch query ${key}`);
     const before = apiCalls.length;
-    const payload = await query.queryFn({ signal: new AbortController().signal });
-    assert.deepEqual(apiCalls.slice(before).map((url) => new URL(url, 'http://test.invalid').pathname), [endpoint]);
-    batchData.set(key, payload);
+    for (const query of batches) {
+      batchData.set(query.queryKey[0], await query.queryFn({ signal: new AbortController().signal }));
+    }
+    assert.ok(apiCalls.slice(before).every((url) => new URL(url, 'http://test.invalid').pathname === endpoint));
     return render(path, component);
   }
   return { load, queries, apiCalls, t: translations, render, renderTeamBatch };
@@ -300,6 +312,23 @@ test('AgentLive current area contains only busy agents grouped under their team'
   assert.ok(!html.includes('TUI') && !html.includes('vscode'));
 });
 
+test('sections of members not at work show the real count and say how many are left out', async () => {
+  const teams = [team('busy-team')];
+  const past = Array.from({ length: 60 }, (_, i) => agent(`past-${i}`, teams[0].id, {
+    name: `PAST_${i}`, status: 'offline', last_active_at: new Date(Date.UTC(2026, 8, 1, 0, i)).toISOString(),
+  }));
+  const options = { teams, summaries: [summaryTeam(teams[0], [agent('worker', teams[0].id), ...past])] };
+  const folded = await harness(options).renderTeamBatch('AgentLivePage');
+  const h = harness({ ...options, state: ['__all__', true] });
+  const opened = await h.renderTeamBatch('AgentLivePage');
+  assert.ok(folded.includes(h.t.agentLive.dormantSection(60)) && opened.includes(h.t.agentLive.dormantSection(60)));
+  assert.ok(!folded.includes('PAST_'));
+  assert.ok(opened.includes('>PAST_59<') && !opened.includes('>PAST_9<'), 'the latest fifty');
+  assert.ok(opened.includes(h.t.common.membersNotListed(10)));
+  const overview = await h.renderTeamBatch('DashboardPage');
+  assert.ok(overview.includes(h.t.common.membersNotListed(50)));
+});
+
 test('current work requires valid evidence newer than fifteen minutes and folds stale busy records', async () => {
   const now = Date.now();
   const teams = [team('freshness-team')];
@@ -342,13 +371,16 @@ test('workflow network errors reject instead of being converted to empty lists',
   await assert.rejects(h.queries.at(-1).queryFn, /network unavailable/);
 });
 
-test('failure queries include current and legacy event names without a new endpoint', async () => {
+test('failures are one request for both event types, outside the keys every event refreshes', async () => {
   const h = harness({ apiFetch: async () => ({ data: [], total: 0 }) });
   h.load('api/events.ts').useFailureEvents('project-one');
   await Promise.all(h.queries.map((query) => query.queryFn()));
-  assert.deepEqual(h.apiCalls.map((value) => new URL(value, 'http://test.invalid').searchParams.get('type')).sort(),
-    ['failure_analysis', 'task.failure_analyzed', 'task.failed', 'task_failed'].sort());
-  assert.ok(h.apiCalls.every((value) => value.startsWith('/api/events?')));
+  assert.equal(h.apiCalls.length, 1);
+  const url = new URL(h.apiCalls[0], 'http://test.invalid');
+  assert.equal(url.pathname, '/api/events');
+  assert.deepEqual(url.searchParams.getAll('any_type'), ['task.failed', 'task.failure_analyzed']);
+  assert.equal(url.searchParams.get('project_id'), 'project-one');
+  assert.equal(h.queries[0].queryKey[0], 'failure-events');
 });
 
 test('failure and prompt request errors do not render zero success states', () => {

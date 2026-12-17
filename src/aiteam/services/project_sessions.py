@@ -117,8 +117,8 @@ async def project_sessions(
             row["started_at"] = recorded
 
     try:
-        leaders = [leader for leader in await repo.find_agents_by_role("leader")
-                   if leader.project_id == project_id and leader.session_id and leader.session_id.strip()]
+        leaders = [leader for leader in await repo.find_agents_by_role("leader", project_id=project_id)
+                   if leader.session_id and leader.session_id.strip()]
     except Exception:  # noqa: BLE001
         leaders = []
         complete = False

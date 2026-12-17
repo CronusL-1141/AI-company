@@ -180,6 +180,13 @@ export const en: Translations = {
     allProjects: 'All Projects',
     previous: 'Previous',
     next: 'Next',
+    membersNotListed: (n: number) => `${n} more ${n === 1 ? 'member' : 'members'} not listed`,
+    teamsNotListed: (n: number) => `${n} older ${n === 1 ? 'team' : 'teams'} not listed`,
+  },
+  notFound: {
+    title: 'No such page',
+    hint: (path: string) => `Nothing is at ${path}. The address may be mistyped, or the page was removed.`,
+    back: 'Back to the overview',
   },
   agentStatus: {
     busy: 'Working',

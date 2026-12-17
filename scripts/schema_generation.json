@@ -1,5 +1,5 @@
 {
   "generation": 1,
-  "migration_digest": "b80fd7b746111ddcec3df29c1f6de0d09eecf8da0c0812101380d18310e9bdab",
-  "reason": "任务 5d463ec0 新增本机表 usage_imports 和 usage_source_aliases，用量触发器只排除 import: 来源。回退前先撤掉导入。归拢常量解开循环导入后，与 63406a8f 的 54 张同步表和 170 条触发器定义逐项相同，结构代号保持 1。"
+  "migration_digest": "f1998ee2023576692d79f5585a8a6f1e87e98898378db84dfacd2397de469d6f",
+  "reason": "任务 9ff715f0 给 events 与 agent_activities 各加两个按时间的索引，启动时在旧库上补建一次（每个单独提交，建不成只记日志）。只加索引，表、列与触发器不变，旧代码照常读写，结构代号保持 1。"
 }

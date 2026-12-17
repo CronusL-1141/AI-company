@@ -109,7 +109,9 @@ with TemporaryDirectory(prefix="aiteam-analytics-pagination-") as temporary:
                     route.continue_()
                     return
                 assert request.method == "GET", f"Unexpected write: {request.method} {url.path}"
-                if url.path.startswith("/api/analytics/") or url.path in ("/api/projects", "/api/teams"):
+                if url.path.startswith("/api/analytics/") or url.path in (
+                    "/api/projects", "/api/teams/dashboard/names",
+                ):
                     response = client.get(url.path + ("?" + url.query if url.query else ""))
                     if url.path.endswith("/agent-productivity"):
                         payload = response.json()

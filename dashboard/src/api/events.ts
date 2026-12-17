@@ -1,4 +1,4 @@
-import { useQueries, useQuery } from '@tanstack/react-query';
+import { useQuery } from '@tanstack/react-query';
 import { apiFetch } from './client';
 import type { Event, APIListResponse } from '../types';
 
@@ -31,16 +31,14 @@ export function useEvents(filters?: EventFilters) {
   });
 }
 
+/** Task failures and their analyses; useRealtimeEvents refreshes them when one is recorded. */
 export function useFailureEvents(projectId?: string) {
-  const types = ['task.failure_analyzed', 'task.failed', 'failure_analysis', 'task_failed'];
-  const queries = useQueries({ queries: types.map((type) => {
-    const filters = { type, project_id: projectId, limit: 100 };
-    return { queryKey: ['events', filters],
-      queryFn: () => apiFetch<APIListResponse<Event>>(eventsUrl(filters)) };
-  }) });
-  return {
-    data: [...new Map(queries.flatMap((q) => q.data?.data ?? []).map((event) => [event.id, event])).values()],
-    isLoading: queries.some((q) => q.isLoading),
-    error: queries.find((q) => q.error)?.error,
-  };
+  const params = new URLSearchParams({ limit: '200' });
+  for (const type of ['task.failed', 'task.failure_analyzed']) params.append('any_type', type);
+  if (projectId) params.set('project_id', projectId);
+  return useQuery({
+    queryKey: ['failure-events', projectId],
+    queryFn: () => apiFetch<APIListResponse<Event>>(`/api/events?${params}`),
+    select: (page) => page.data,
+  });
 }

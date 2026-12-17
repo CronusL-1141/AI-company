@@ -12,18 +12,20 @@ export function useAgentActivities(agentId?: string, limit = 50) {
         `/api/agents/${agentId}/activities?limit=${limit}`,
       ),
     enabled: !!agentId,
-    refetchInterval: 5000,
+    // Tool calls refresh it (useRealtimeEvents); this covers a lost connection.
+    refetchInterval: 30_000,
   });
 }
 
+/** The latest rows of a team's activity table: as many as it shows, without what it does not. */
 export function useTeamActivities(teamId: string) {
   return useQuery({
     queryKey: ['team-activities', teamId],
     queryFn: () =>
       apiFetch<{ data: AgentActivity[] }>(
-        `/api/teams/${teamId}/activities?limit=100`,
+        `/api/teams/${teamId}/activities?limit=50&fields=row`,
       ),
     enabled: !!teamId,
-    refetchInterval: 10000,
+    refetchInterval: 30_000,
   });
 }

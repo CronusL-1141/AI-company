@@ -19,26 +19,16 @@ export interface TimelineItem {
   count: number;
 }
 
-export interface TeamOverview {
-  total_activities: number;
-  total_agents: number;
-  active_agents: number;
-  tool_distribution: ToolUsageItem[];
-  agent_productivity: AgentProductivityItem[];
-}
-
 interface ApiResponse<T> {
   success: boolean;
   data: T;
 }
 
-function analyticsQuery(teamId?: string, projectId?: string, hours?: number, limit?: number, offset?: number): string {
+function analyticsQuery(teamId?: string, projectId?: string, numbers: Record<string, number> = {}): string {
   const params = new URLSearchParams();
   if (teamId) params.set('team_id', teamId);
   if (projectId) params.set('project_id', projectId);
-  if (hours !== undefined) params.set('hours', String(hours));
-  if (limit !== undefined) params.set('limit', String(limit));
-  if (offset !== undefined) params.set('offset', String(offset));
+  for (const [name, value] of Object.entries(numbers)) params.set(name, String(value));
   return params.size ? `?${params}` : '';
 }
 
@@ -66,7 +56,7 @@ export function useAgentProductivity(teamId?: string, projectId?: string, offset
   return useQuery({
     queryKey: ['analytics', 'agent-productivity', teamId, projectId, offset, limit],
     queryFn: () => apiFetch<AgentProductivityPage>(
-      `/api/analytics/agent-productivity${analyticsQuery(teamId, projectId, undefined, limit, offset)}`,
+      `/api/analytics/agent-productivity${analyticsQuery(teamId, projectId, { limit, offset })}`,
     ),
     refetchInterval: 30_000,
   });
@@ -77,7 +67,7 @@ export function useActivityTimeline(teamId?: string, hours = 24, projectId?: str
     queryKey: ['analytics', 'timeline', teamId, hours, projectId],
     queryFn: async () => {
       const res = await apiFetch<ApiResponse<TimelineItem[]>>(
-        `/api/analytics/timeline${analyticsQuery(teamId, projectId, hours)}`,
+        `/api/analytics/timeline${analyticsQuery(teamId, projectId, { hours })}`,
       );
       return res.data;
     },
@@ -115,24 +105,11 @@ export function useEfficiencyMetrics(teamId?: string, projectId?: string) {
     queryKey: ['analytics', 'efficiency', teamId, projectId],
     queryFn: async () => {
       const res = await apiFetch<ApiResponse<EfficiencyMetrics>>(
-        `/api/analytics/efficiency${analyticsQuery(teamId, projectId)}`,
+        // Every agent ever observed is in agent_utilization, megabytes of rows no page shows.
+        `/api/analytics/efficiency${analyticsQuery(teamId, projectId, { utilization_limit: 0 })}`,
       );
       return res.data;
     },
-    refetchInterval: 30_000,
-  });
-}
-
-export function useTeamOverview(teamId: string) {
-  return useQuery({
-    queryKey: ['analytics', 'team-overview', teamId],
-    queryFn: async () => {
-      const res = await apiFetch<ApiResponse<TeamOverview>>(
-        `/api/analytics/team-overview?team_id=${teamId}`,
-      );
-      return res.data;
-    },
-    enabled: !!teamId,
     refetchInterval: 30_000,
   });
 }

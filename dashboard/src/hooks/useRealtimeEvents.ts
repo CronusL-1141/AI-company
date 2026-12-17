@@ -1,108 +1,163 @@
 import { useCallback, useEffect, useRef } from 'react';
 import useWebSocket from 'react-use-websocket';
-import { useQueryClient } from '@tanstack/react-query';
+import { focusManager, useQueryClient } from '@tanstack/react-query';
 import { WS_URL } from '../api/client';
 import { useWSStore } from '../stores/websocket';
 import { TEAM_DASHBOARD_SUMMARY, TEAM_LIVE_AGENTS } from '../api/teamOverviewKeys';
 import type { WSEvent } from '../types';
 
 const REFRESH_TIMEOUT_MS = 30_000;
-const TEAM_REFRESH_INTERVAL_MS = 3_000;
 
-const MIN_REFRESH_INTERVAL_MS: Record<string, number> = {
-  'project-task-wall': 3_000,
-  [TEAM_DASHBOARD_SUMMARY]: TEAM_REFRESH_INTERVAL_MS,
-  [TEAM_LIVE_AGENTS]: TEAM_REFRESH_INTERVAL_MS,
-};
+/** Shortest time between two refreshes of the same queries, by what asks for the second one. */
+const STATE_CHANGE_MS = 3_000;
+// Tool calls never stop while a session works, and change little more than a time or a count.
+const TOOL_CALL_MS = 20_000;
+const TOOL_CALL_WATCHED_MS = 5_000; // what people watch live; its answers are a few KB
+
+/**
+ * The query families (first element of the query key; invalidateQueries matches by
+ * prefix) an event refreshes, and the interval it accepts between refreshes. An event
+ * follows every rule its type starts with.
+ */
+const REFRESH_RULES: Array<{ on: string; refresh: Record<string, number> }> = [
+  {
+    on: 'team',
+    refresh: {
+      teams: STATE_CHANGE_MS, 'team-names': STATE_CHANGE_MS,
+      [TEAM_DASHBOARD_SUMMARY]: STATE_CHANGE_MS, [TEAM_LIVE_AGENTS]: STATE_CHANGE_MS,
+    },
+  },
+  {
+    on: 'task',
+    refresh: {
+      tasks: STATE_CHANGE_MS, 'task-wall': STATE_CHANGE_MS, 'project-task-wall': STATE_CHANGE_MS,
+      [TEAM_DASHBOARD_SUMMARY]: STATE_CHANGE_MS,
+    },
+  },
+  { on: 'task.fail', refresh: { 'failure-events': STATE_CHANGE_MS } },
+  {
+    on: 'agent',
+    refresh: {
+      teams: STATE_CHANGE_MS, activities: STATE_CHANGE_MS,
+      [TEAM_DASHBOARD_SUMMARY]: STATE_CHANGE_MS, [TEAM_LIVE_AGENTS]: STATE_CHANGE_MS,
+    },
+  },
+  { on: 'decision', refresh: { decisions: STATE_CHANGE_MS } },
+  { on: 'meeting', refresh: { meetings: STATE_CHANGE_MS } },
+  { on: 'workflow', refresh: { workflows: STATE_CHANGE_MS } },
+  { on: 'project', refresh: { projects: STATE_CHANGE_MS, 'project-task-wall': STATE_CHANGE_MS } },
+  {
+    // Also the only sign of a workflow team's new member (it has no agent event of its own).
+    on: 'cc.',
+    refresh: {
+      teams: TOOL_CALL_MS, activities: TOOL_CALL_WATCHED_MS,
+      [TEAM_DASHBOARD_SUMMARY]: TOOL_CALL_MS, [TEAM_LIVE_AGENTS]: TOOL_CALL_WATCHED_MS,
+    },
+  },
+  { on: '', refresh: { events: TOOL_CALL_MS } },
+];
 
 export function useRealtimeEvents() {
   const queryClient = useQueryClient();
-  const { setConnected, addEvent } = useWSStore();
-  const enqueue = useRef<((prefix: string, interval?: number) => void) | null>(null);
+  // Select the actions only: the layout must not render again for every event.
+  const addEvent = useWSStore((state) => state.addEvent);
+  const setConnected = useWSStore((state) => state.setConnected);
+  const enqueue = useRef<((family: string, interval: number) => void) | null>(null);
 
   useEffect(() => {
+    // Family -> the shortest interval any waiting event accepts.
     const pending = new Map<string, number>();
     const inFlight = new Set<string>();
+    const refreshedAt = new Map<string, number>();
     const deadlines = new Map<string, ReturnType<typeof setTimeout>>();
-    // Refresh targets waiting out their minimum interval.
-    const cooling = new Map<string, ReturnType<typeof setTimeout>>();
     let timer: ReturnType<typeof setTimeout> | null = null;
+    let timerDue = 0;
     let active = true;
 
-    function canRefresh(key: string, interval: number) {
-      return !inFlight.has(key) && (!interval || !cooling.has(key));
+    /** When the family may be fetched again; 0: now. */
+    function dueAt(family: string, interval: number) {
+      const last = refreshedAt.get(family);
+      return last === undefined ? 0 : last + interval;
     }
 
     function schedule() {
-      if (!active || timer !== null) return;
-      if (![...pending].some(([key, interval]) => canRefresh(key, interval))) return;
-      // Do not extend this window when more events arrive.
-      timer = setTimeout(flush, 200);
+      // Nobody sees a hidden page: what is waiting is fetched once, on return.
+      if (!active || !focusManager.isFocused()) return;
+      const waiting = [...pending].filter(([family]) => !inFlight.has(family)).map((entry) => dueAt(...entry));
+      if (waiting.length === 0) return;
+      // Events of one burst share a refresh; more of them do not postpone it.
+      const due = Math.max(Math.min(...waiting), Date.now() + 200);
+      if (timer !== null) {
+        if (timerDue <= due) return;
+        clearTimeout(timer);
+      }
+      timerDue = due;
+      timer = setTimeout(flush, due - Date.now());
     }
 
     function flush() {
+      if (timer !== null) clearTimeout(timer);
       timer = null;
-      for (const [key, interval] of pending) {
-        if (!canRefresh(key, interval)) continue;
-        if (interval) {
-          cooling.set(key, setTimeout(() => {
-            cooling.delete(key);
-            schedule();
-          }, interval));
-        }
-        const filters = { queryKey: [key] };
-        // A request started before this event may return an older snapshot.
-        // Keep it dirty and refetch once it settles, without cancelling it.
-        if (!queryClient.isFetching({ ...filters, type: 'active' })) pending.delete(key);
-        inFlight.add(key);
-        let finished = false;
-        const settled = () => {
-          if (finished) return;
-          finished = true;
-          clearTimeout(deadlines.get(key));
-          deadlines.delete(key);
-          inFlight.delete(key);
-          schedule();
-        };
-        const refresh = queryClient.invalidateQueries(filters, { cancelRefetch: false });
-        const captured = queryClient.getQueryCache().findAll({ ...filters, type: 'active' })
-          .filter((query) => query.state.fetchStatus === 'fetching')
-          .map((query) => ({ query, promise: query.promise }));
-        deadlines.set(key, setTimeout(() => {
-          if (active && !finished) {
-            for (const { query, promise } of captured) {
-              // A newer request on the same key must not be cancelled by this deadline.
-              if (promise && query.promise === promise && query.state.fetchStatus === 'fetching') {
-                void query.cancel({ silent: true, revert: true });
-              }
-            }
-          }
-          settled();
-        }, REFRESH_TIMEOUT_MS));
-        void refresh.then(settled, settled);
+      if (!focusManager.isFocused()) return;
+      for (const [family, interval] of pending) {
+        if (!inFlight.has(family) && dueAt(family, interval) <= Date.now()) refresh(family);
       }
+      schedule();
     }
 
-    enqueue.current = (prefix, interval = MIN_REFRESH_INTERVAL_MS[prefix] ?? 0) => {
-      // Explicit team changes can satisfy a queued CC refresh sooner.
-      pending.set(prefix, Math.min(pending.get(prefix) ?? interval, interval));
+    function refresh(family: string) {
+      const filters = { queryKey: [family] };
+      refreshedAt.set(family, Date.now());
+      // A request started before this event may return an older snapshot.
+      // Keep it dirty and refetch once it settles, without cancelling it.
+      if (!queryClient.isFetching({ ...filters, type: 'active' })) pending.delete(family);
+      inFlight.add(family);
+      let finished = false;
+      const settled = () => {
+        if (finished) return;
+        finished = true;
+        clearTimeout(deadlines.get(family));
+        deadlines.delete(family);
+        inFlight.delete(family);
+        schedule();
+      };
+      const refetch = queryClient.invalidateQueries(filters, { cancelRefetch: false });
+      const captured = queryClient.getQueryCache().findAll({ ...filters, type: 'active' })
+        .filter((query) => query.state.fetchStatus === 'fetching')
+        .map((query) => ({ query, promise: query.promise }));
+      deadlines.set(family, setTimeout(() => {
+        if (active && !finished) {
+          for (const { query, promise } of captured) {
+            // A newer request on the same key must not be cancelled by this deadline.
+            if (promise && query.promise === promise && query.state.fetchStatus === 'fetching') {
+              void query.cancel({ silent: true, revert: true });
+            }
+          }
+        }
+        settled();
+      }, REFRESH_TIMEOUT_MS));
+      void refetch.then(settled, settled);
+    }
+
+    enqueue.current = (family, interval) => {
+      pending.set(family, Math.min(pending.get(family) ?? interval, interval));
       schedule();
     };
+    // The same signal TanStack Query stops its polling on. This runs before its own
+    // refetch on return, which then joins the requests started here.
+    const unsubscribe = focusManager.subscribe((focused) => {
+      if (focused) flush();
+    });
     return () => {
       active = false;
       enqueue.current = null;
+      unsubscribe();
       if (timer !== null) clearTimeout(timer);
       for (const deadline of deadlines.values()) clearTimeout(deadline);
       deadlines.clear();
-      for (const cool of cooling.values()) clearTimeout(cool);
-      cooling.clear();
       pending.clear();
     };
   }, [queryClient]);
-
-  const invalidate = useCallback((prefix: string, interval?: number) => {
-    enqueue.current?.(prefix, interval);
-  }, []);
 
   const onMessage = useCallback(
     (event: MessageEvent) => {
@@ -121,55 +176,15 @@ export function useRealtimeEvents() {
         };
         addEvent(data);
 
-        // Invalidate relevant queries based on event type
-        // Note: invalidateQueries matches by prefix, so ['teams'] matches
-        // ['teams'], ['teams', id], ['teams', id, 'agents'], etc.
-        const t = data.type;
-        if (t.startsWith('team')) {
-          invalidate('teams');
-          invalidate(TEAM_DASHBOARD_SUMMARY);
-          invalidate(TEAM_LIVE_AGENTS);
+        for (const { on, refresh } of REFRESH_RULES) {
+          if (!data.type.startsWith(on)) continue;
+          for (const [family, interval] of Object.entries(refresh)) enqueue.current?.(family, interval);
         }
-        if (t.startsWith('task')) {
-          // useTasks uses ['teams', teamId, 'tasks'] — covered by ['teams'] invalidation
-          // but also need standalone task queries and task-wall
-          invalidate('teams');
-          invalidate('tasks');
-          invalidate('task-wall');
-          invalidate('project-task-wall');
-          invalidate(TEAM_DASHBOARD_SUMMARY);
-        }
-        if (t.startsWith('agent')) {
-          // useAgents uses ['teams', teamId, 'agents'] — covered by ['teams']
-          invalidate('teams');
-          invalidate('activities');
-          invalidate(TEAM_DASHBOARD_SUMMARY);
-          invalidate(TEAM_LIVE_AGENTS);
-        }
-        if (t.startsWith('meeting')) {
-          invalidate('meetings');
-        }
-        if (t.startsWith('workflow')) {
-          // workflow.planned/started/completed → 失效运行列表与详情（前缀匹配）
-          invalidate('workflows');
-        }
-        if (t.startsWith('project')) {
-          invalidate('projects');
-          invalidate('project-task-wall');
-        }
-        if (t.startsWith('cc.')) {
-          invalidate('teams', TEAM_REFRESH_INTERVAL_MS);
-          invalidate(TEAM_DASHBOARD_SUMMARY);
-          invalidate(TEAM_LIVE_AGENTS);
-          invalidate('activities');
-        }
-        // 所有事件都应刷新事件列表
-        invalidate('events');
       } catch {
         // ignore malformed messages
       }
     },
-    [invalidate, addEvent],
+    [addEvent],
   );
 
   const { readyState, sendJsonMessage } = useWebSocket(WS_URL, {

@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 
 from aiteam.api import session_probe, worktree_probe
 from aiteam.api.deps import get_repository
@@ -24,7 +25,18 @@ from aiteam.services.project_sessions import project_sessions
 from aiteam.storage.repository import StorageRepository
 from aiteam.sync import context as sync_context
 from aiteam.sync.surface import route_surface
-from aiteam.types import Phase, PhaseStatus, Project, RouteSurface, TaskStatus, TeamStatus
+from aiteam.types import (
+    Phase,
+    PhaseStatus,
+    Project,
+    ProjectBrief,
+    ProjectTopTask,
+    RouteSurface,
+    TaskStatus,
+    TeamStatus,
+)
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/projects", tags=["projects"])
 # Sync face of these routes (aiteam.sync.surface): Projects are keyed by root path; deletion is online only.
@@ -67,6 +79,19 @@ async def list_projects(
     """List all projects."""
     projects = await repo.list_projects()
     return APIListResponse(data=projects, total=len(projects))
+
+
+@router.get("/briefs", response_model=APIListResponse[ProjectBrief])
+async def list_project_briefs(
+    limit: int = Query(50, ge=1, le=200),
+    repo: StorageRepository = Depends(get_repository),
+) -> APIListResponse[ProjectBrief]:
+    """Activity and task counts of the projects, in the order of the project list: one
+    request for a page that shows a row per project. One project's sessions and
+    worktrees are in its summary."""
+    projects = await repo.list_projects()
+    briefs = [(await _observe_project(repo, project))[0] for project in projects[:limit]]
+    return APIListResponse(data=briefs, total=len(projects))
 
 
 @router.get("/{project_id}", response_model=APIResponse[dict])
@@ -156,6 +181,58 @@ async def delete_project(
     return APIResponse(data=True, message="项目删除成功")
 
 
+async def _observe_project(repo: StorageRepository, project: Project) -> tuple[ProjectBrief, dict]:
+    """The project's state for a list, and its sessions as ``project_sessions`` reports them."""
+    teams = await repo.list_teams_by_project(project.id)
+    active_teams = sum(team.status == TeamStatus.ACTIVE for team in teams)
+
+    # Task counts and the top of the backlog come from the task-wall digest, the
+    # same numbers the briefing and the task wall report.
+    digest, _ = await load_task_wall_digest(repo, project.id)
+    running = digest.by_status.get(TaskStatus.RUNNING.value, 0)
+
+    # Current busy cards and durable history share one read-only projection.
+    # Freshness alone never proves that a host is working or has ended.
+    probe_complete = True
+    try:
+        probes = await asyncio.to_thread(session_probe.detect_live_sessions, project.root_path or "")
+    except Exception:  # noqa: BLE001 - a failed observation is never an empty-history claim
+        probes = []
+        probe_complete = False
+    sessions = await project_sessions(repo, project.id, project.root_path or "", teams, probes, utc_now())
+    sessions["sessions_complete"] = sessions["sessions_complete"] and probe_complete
+    # Project activity and a currently busy host are different measurements:
+    # recent transcript writes still mark activity even when host state is unknown.
+    live_session = bool(sessions["leaders"]) or any(probe.get("live") for probe in probes)
+    return ProjectBrief(
+        project_id=project.id,
+        status="active" if active_teams or running or live_session else "inactive",
+        active_teams=active_teams,
+        pending_tasks=digest.by_status.get(TaskStatus.PENDING.value, 0),
+        running_tasks=running,
+        open_tasks=digest.open_total,
+        completed_tasks=digest.completed_total,
+        last_activity_at=sessions["last_activity_at"],
+        top_tasks=[
+            ProjectTopTask(id=item.id, title=item.title, priority=item.priority, horizon=item.horizon)
+            for item in digest.top[:3]
+        ],
+    ), sessions
+
+
+async def _observe_worktrees(root_path: str) -> list[dict]:
+    """The project's subordinate worktrees.
+
+    Worktree 观测（docs/worktree-governance-design.md §4/(c)）：按需扫描，不做后台守护——
+    每次 summary 请求触发一次只读 git 探测。探测失败返回空表，绝不让 summary 整体报错。
+    """
+    try:
+        return await asyncio.to_thread(worktree_probe.detect_worktrees, root_path)
+    except Exception:  # noqa: BLE001 - summary must not fail on this metric
+        logger.warning("Worktree probe failed for %s", root_path, exc_info=True)
+        return []
+
+
 @router.get("/{project_id}/summary")
 async def project_summary(
     project_id: str,
@@ -176,56 +253,17 @@ async def project_summary(
     if project is None:
         raise HTTPException(status_code=404, detail=f"项目 {project_id} 不存在")
 
-    # Get all teams for this project
-    teams = await repo.list_teams_by_project(project_id)
-    active_teams = [t for t in teams if t.status == TeamStatus.ACTIVE]
-
-    # Task counts and the top of the backlog come from the task-wall digest, the
-    # same numbers the briefing and the task wall report (top-level tasks only).
-    digest, _ = await load_task_wall_digest(repo, project_id)
-    pending_count = digest.by_status.get(TaskStatus.PENDING.value, 0)
-    running_count = digest.by_status.get(TaskStatus.RUNNING.value, 0)
-
-    # Current busy cards and durable history share one read-only projection.
-    # Freshness alone never proves that a host is working or has ended.
-    probe_complete = True
-    try:
-        probes = await asyncio.to_thread(
-            session_probe.detect_live_sessions, getattr(project, "root_path", "") or ""
-        )
-    except Exception:  # noqa: BLE001 - a failed observation is never an empty-history claim
-        probes = []
-        probe_complete = False
-    session_summary = await project_sessions(
-        repo, project_id, project.root_path or "", teams, probes, utc_now(),
-    )
-    session_summary["sessions_complete"] = session_summary["sessions_complete"] and probe_complete
-    # Project activity and a currently busy host are different measurements:
-    # recent transcript writes still mark activity even when host state is unknown.
-    live_session = bool(session_summary["leaders"]) or any(probe.get("live") for probe in probes)
-    is_active = len(active_teams) > 0 or running_count > 0 or live_session
-
-    # Worktree 观测（docs/worktree-governance-design.md §4/(c)）：按需扫描，
-    # 不做后台守护——每次 summary 请求触发一次只读 git 探测，与本函数其它探测段落
-    # 同一原则（探测失败静默降级，绝不让 summary 整体报错）。
-    try:
-        worktrees = await asyncio.to_thread(
-            worktree_probe.detect_worktrees, getattr(project, "root_path", "") or ""
-        )
-    except Exception:  # noqa: BLE001 — summary must not fail on this metric
-        worktrees = []
-
+    # git and the database are read at the same time.
+    (brief, session_summary), worktrees = await asyncio.gather(
+        _observe_project(repo, project), _observe_worktrees(project.root_path or ""))
     return {
-        "status": "active" if is_active else "inactive",
-        "active_teams": len(active_teams),
-        "pending_tasks": pending_count,
-        "running_tasks": running_count,
+        "status": brief.status,
+        "active_teams": brief.active_teams,
+        "pending_tasks": brief.pending_tasks,
+        "running_tasks": brief.running_tasks,
         **session_summary,
         "worktrees": worktrees,
-        "top_tasks": [
-            {"id": item.id, "title": item.title, "priority": item.priority, "horizon": item.horizon}
-            for item in digest.top[:3]
-        ],
+        "top_tasks": [task.model_dump() for task in brief.top_tasks],
     }
 
 

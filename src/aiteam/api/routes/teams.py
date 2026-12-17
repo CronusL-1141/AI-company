@@ -16,16 +16,25 @@ from aiteam.api.schemas import (
 from aiteam.clock import utc_now
 from aiteam.loop.failure_alchemy import FailureAlchemist
 from aiteam.orchestrator.team_manager import TeamManager
-from aiteam.storage.dashboard_teams import dashboard_summary, live_agents
+from aiteam.storage.dashboard_teams import (
+    TeamFilter,
+    dashboard_summary,
+    dashboard_totals,
+    live_agents,
+    team_names,
+)
 from aiteam.storage.repository import StorageRepository
 from aiteam.sync.surface import route_surface
 from aiteam.types import (
     AgentStatus,
     DashboardTeamSummary,
+    DashboardTotals,
     LiveAgentTeam,
     RouteSurface,
     TaskStatus,
     Team,
+    TeamName,
+    TeamStatus,
     TeamStatusSummary,
 )
 
@@ -36,6 +45,17 @@ ROUTE_SURFACE = RouteSurface.session()
 TeamOrigin = Annotated[
     str | None, Query(max_length=64, description="Only teams of this node; empty: not recorded"),
 ]
+TeamProject = Annotated[str, Query(description="Only teams of this project; empty: every project")]
+RecentMembers = Annotated[
+    int | None,
+    Query(ge=0, le=100, description="Per team: the working members and this many of the latest others; absent: all"),
+]
+
+
+class DashboardSummaryResponse(APIResponse[list[DashboardTeamSummary]]):
+    """The listed teams, plus the counts over every visible one."""
+
+    totals: DashboardTotals
 
 
 def _resolve_cc_pids(teams: list[Team]) -> list[Team]:
@@ -82,34 +102,60 @@ def _resolve_cc_pids(teams: list[Team]) -> list[Team]:
 @router.get("", response_model=APIListResponse[Team])
 async def list_teams(
     origin: TeamOrigin = None,
+    project_id: TeamProject = "",
+    status: TeamStatus | None = Query(None, description="Only teams of this status"),
     repo: StorageRepository = Depends(get_scoped_repository),
 ) -> APIListResponse[Team]:
     """List all teams (``origin``: the node whose session they belong to, multi-host sync)."""
-    teams = _resolve_cc_pids(await repo.list_teams(origins=None if origin is None else (origin,)))
+    teams = _resolve_cc_pids(await repo.list_teams(
+        origins=None if origin is None else (origin,), project_id=project_id or None, status=status,
+    ))
     return APIListResponse(data=teams, total=len(teams))
 
 
-@router.get("/dashboard/summary", response_model=APIResponse[list[DashboardTeamSummary]])
+@router.get("/dashboard/summary", response_model=DashboardSummaryResponse)
 async def get_dashboard_summary(
     origin: TeamOrigin = None,
+    current: bool = Query(False, description="List only teams that are active, at work or with open tasks"),
+    recent_members: RecentMembers = None,
     repo: StorageRepository = Depends(get_scoped_repository),
-) -> APIResponse[list[DashboardTeamSummary]]:
+) -> DashboardSummaryResponse:
     """Read the team counts and card members for the Dashboard overview."""
-    summaries = await dashboard_summary(repo.db_url, origin=origin, project_scope=repo._project_scope)
-    return APIResponse(data=summaries)
+    which = TeamFilter(origin=origin, project_scope=repo._project_scope)
+    return DashboardSummaryResponse(
+        data=await dashboard_summary(repo.db_url, which, current_only=current, recent_members=recent_members),
+        totals=await dashboard_totals(repo.db_url, which),
+    )
 
 
 @router.get("/dashboard/live-agents", response_model=APIResponse[list[LiveAgentTeam]])
 async def get_live_agents(
     origin: TeamOrigin = None,
     project_id: str | None = None,
+    team_id: str = Query("", description="Only this team; empty: every active team"),
+    recent_members: RecentMembers = None,
     repo: StorageRepository = Depends(get_scoped_repository),
 ) -> APIResponse[list[LiveAgentTeam]]:
-    """Read members of active teams for the Agent Live page."""
-    teams = await live_agents(
-        repo.db_url, origin=origin, project_scope=repo._project_scope, project_id=project_id,
+    """Read members of active teams for the Agent Live and project pages."""
+    which = TeamFilter(
+        origin=origin, project_scope=repo._project_scope, project_id=project_id or "", team_id=team_id,
+        status=TeamStatus.ACTIVE,
     )
-    return APIResponse(data=teams)
+    return APIResponse(data=await live_agents(repo.db_url, which, recent_members=recent_members))
+
+
+@router.get("/dashboard/names", response_model=APIListResponse[TeamName])
+async def get_team_names(
+    origin: TeamOrigin = None,
+    project_id: TeamProject = "",
+    status: TeamStatus | None = Query(None, description="Only teams of this status"),
+    limit: int = Query(200, ge=1, le=500, description="The newest this many; total counts every match"),
+    repo: StorageRepository = Depends(get_scoped_repository),
+) -> APIListResponse[TeamName]:
+    """Teams by name, newest first: what the pages' team pickers offer."""
+    which = TeamFilter(origin=origin, project_scope=repo._project_scope, project_id=project_id, status=status)
+    names, total = await team_names(repo.db_url, which, limit=limit)
+    return APIListResponse(data=names, total=total)
 
 
 # NOTE: POST /api/teams retired 2026-07-27 together with the `team_create` MCP tool.
