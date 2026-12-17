@@ -18,6 +18,7 @@ from aiteam.local_steps import LocalClock, StepAxis
 from aiteam.services.series_frame import Palette, read_frame
 from aiteam.storage import usage_series as store
 from aiteam.storage.connection import get_session
+from aiteam.storage.partition import is_imported
 from aiteam.storage.usage_series import LedgerPart, OpenRows, StepUsage
 from aiteam.types import (
     TOKEN_LAYERS,
@@ -101,9 +102,11 @@ class _Metering:
     def of(cls, harness: str, parts: Iterable[LedgerPart]) -> _Metering:
         own = [part for part in parts if part.harness == harness]
         first = min(part.first for part in own)
-        # Several machines: complete once the last of them meters live.
+        # A file is a snapshot, not another live collector. Only when it is all we
+        # have (including a device filter) do we use its original measurement time.
+        collectors = [part for part in own if not is_imported(part.origin_node)]
         started: dict[str, int] = {}
-        for part in own:
+        for part in collectors or own:
             written = int(part.written.timestamp())
             started[part.origin_node] = min(started.get(part.origin_node, written), written)
         live = max(first, *started.values())

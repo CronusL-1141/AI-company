@@ -35,7 +35,7 @@ import httpx
 from sqlalchemy.engine import Connection, Engine
 
 from aiteam.clock import utc_now
-from aiteam.storage.partition import driver_sql, edge_origins
+from aiteam.storage.partition import driver_sql, edge_origins, is_imported
 from aiteam.sync import hlc as clock
 from aiteam.sync import ledger
 from aiteam.sync.changelog import latest_seq, raise_floor
@@ -48,7 +48,7 @@ from aiteam.sync.protocol import (
     timing,
 )
 from aiteam.sync.rows import Rows, quote
-from aiteam.sync.tables import SESSION_TABLES, SESSION_TABLES_SQL
+from aiteam.sync.tables import ORIGIN_COLUMN, SESSION_TABLES, SESSION_TABLES_SQL
 from aiteam.types import SyncChange, SyncSessionAck, SyncSessionBatch
 
 _PRUNE_CHUNK = 5000
@@ -90,6 +90,9 @@ def read_batch(conn: Connection, origin: str, after: int, *, upto: int | None = 
             latest[key] = (seq, latest[key][1])
             continue
         row = rows.read(table, pk)
+        # A logged key is read as it stands now. An import under that key stays here.
+        if row is not None and is_imported(row[ORIGIN_COLUMN]):
+            continue
         if latest and size + _size(row) > max_bytes:
             reached = entries[index - 1][0]
             break

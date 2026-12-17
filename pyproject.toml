@@ -46,8 +46,10 @@ dependencies = [
     "pydantic>=2.0",
     "pydantic-settings>=2.0",
     # Storage
-    "aiosqlite>=0.20.0",
-    "sqlalchemy>=2.0",
+    # 下限见 storage/sqlite_connection.py：aiosqlite 0.22.1 起有 stop()，取消的写靠它立刻放锁；
+    # SQLAlchemy 2.0.38 起文件库才默认用连接池
+    "aiosqlite>=0.22.1",
+    "sqlalchemy>=2.0.38",
     "alembic>=1.14.0",
     # SQLAlchemy async 必需 greenlet，但其自带平台标记不含 Apple Silicon macOS
     # （platform_machine=="arm64" 不在 aarch64/x86_64/... 列表）——漏装则 async

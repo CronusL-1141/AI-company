@@ -51,6 +51,7 @@ from aiteam.api.routes.teams import router as teams_router
 from aiteam.api.routes.templates import router as templates_router
 from aiteam.api.routes.tools import router as tools_router
 from aiteam.api.routes.usage import router as usage_router
+from aiteam.api.routes.usage_transfer import router as usage_transfer_router
 from aiteam.api.routes.watchdog import router as watchdog_router
 from aiteam.api.routes.workflows import router as workflows_router
 from aiteam.api.routes.ws import router as ws_router
@@ -103,6 +104,7 @@ ROUTERS: tuple[APIRouter, ...] = (
     execution_router,
     tools_router,
     usage_router,
+    usage_transfer_router,
     pricing_router,
     pricing_usage_router,
     account_usage_router,

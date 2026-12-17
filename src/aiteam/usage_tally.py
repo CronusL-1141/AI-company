@@ -33,6 +33,8 @@ Layers = tuple[int, int, int, int]
 # One bucket as plain values: key, the four layers, then the request count. The form a
 # bucket crosses a process boundary in; aiteam.services.usage_buckets validates it.
 BucketRow = tuple[int, str, str, int, int, int, int, int]
+# The same facts followed by the priced subtotal (pico USD) and its request count.
+PricedBucketRow = tuple[*BucketRow, int | None, int]
 
 
 def bucket_epoch(seconds: float) -> int:
@@ -80,3 +82,27 @@ class BucketTally:
     def rows(self) -> list[BucketRow]:
         """Every bucket, in key order."""
         return [(*key, *cell) for key, cell in sorted(self._cells.items())]  # type: ignore[misc]
+
+
+class TranscriptTally(BucketTally):
+    """Incremental Claude amounts beside the token counts, with no per-request ledger on disk."""
+
+    __slots__ = ("_prices",)
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._prices: dict[BucketKey, tuple[int, int]] = {}
+
+    def revise_amount(self, key: BucketKey, old: int | None, new: int | None) -> None:
+        if old == new:
+            return
+        subtotal, priced = self._prices.get(key, (0, 0))
+        self._prices[key] = (subtotal + (new or 0) - (old or 0), priced + (new is not None) - (old is not None))
+
+    def priced_rows(self) -> list[PricedBucketRow]:
+        """Keep a measured zero distinct from a quarter with no price."""
+        result = []
+        for key, layers in sorted(self._cells.items()):
+            subtotal, priced = self._prices.get(key, (0, 0))
+            result.append((*key, *layers, subtotal if priced else None, priced))
+        return result

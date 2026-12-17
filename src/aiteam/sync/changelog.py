@@ -26,6 +26,7 @@ They record only while
 A session-face trigger also records while ``sync_guard`` holds a row, whatever the
 capture: the center carrying out another node's operation sets it for that
 operation's transaction, to check that it wrote no session row it does not own.
+Imported usage ledger rows stay in their database, so capture omits their writes.
 
 A trigger must never fail the write it observes: every value it reads is
 coalesced, so a missing ``sync_state`` row means "do not record", not an error.
@@ -62,11 +63,13 @@ from aiteam.sync.rows import quote
 from aiteam.sync.tables import (
     CONFIG_FIELDS,
     FIELD_CLOCK_TABLES,
+    IMPORT_GLOB,
     LOCAL_COLUMNS,
     ORIGIN_COLUMN,
     SHARED_TABLES,
     SYNCED_TABLES,
     TOMBSTONE_TABLES,
+    USAGE_LEDGER_TABLES,
     sync_key,
 )
 from aiteam.types import SyncFace
@@ -117,8 +120,12 @@ def _key_sql(alias: str, columns: tuple[str, ...]) -> str:
     return "json_array(" + ", ".join(f"{alias}.{quote(c)}" for c in columns) + ")"
 
 
-def _record(table: str, key_sql: str, kind: str, condition: str = "") -> str:
-    where = f" WHERE {condition}" if condition else ""
+def _record(table: str, key_sql: str, kind: str, alias: str, condition: str = "") -> str:
+    conditions = [condition] if condition else []
+    if table in USAGE_LEDGER_TABLES:
+        origin = f"{alias}.{quote(ORIGIN_COLUMN)}"
+        conditions.append(f"NOT ({origin} GLOB '{IMPORT_GLOB}')")
+    where = " WHERE " + " AND ".join(conditions) if conditions else ""
     return (
         f"INSERT INTO sync_changes (table_name, pk, kind, hlc) "
         f"SELECT '{table}', {key_sql}, '{kind}', hlc FROM {quote(CLOCK_VIEW)}{where};"
@@ -143,11 +150,11 @@ def trigger_sql(table: str, columns: list[tuple[str, int]]) -> dict[str, str]:
         if event == "UPDATE" and local:
             watched = ", ".join(quote(name) for name, _ in columns if name not in local)
             event = f"UPDATE OF {watched}"
-        body = _record(table, _key_sql(alias, key_columns), kind)
+        body = _record(table, _key_sql(alias, key_columns), kind, alias)
         if kind == "U":
             # A changed key reads as the old key deleted and the new one written.
             old_key, new_key = _key_sql("OLD", key_columns), _key_sql("NEW", key_columns)
-            body = _record(table, old_key, "D", f"{old_key} IS NOT {new_key}") + " " + body
+            body = _record(table, old_key, "D", "OLD", f"{old_key} IS NOT {new_key}") + " " + body
         name = trigger_name(short, table)
         statements[name] = (
             f"CREATE TRIGGER {quote(name)} AFTER {event} ON {quote(table)} "

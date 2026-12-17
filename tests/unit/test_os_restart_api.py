@@ -63,7 +63,7 @@ def test_stdio_reports_refusal_without_success_fields(monkeypatch):
 
 def test_http_restart_acknowledges_handoff_without_waiting_for_shutdown(monkeypatch):
     url = "http://127.0.0.1:27166"
-    handoff = Mock(return_value={"success": True, "status": "started", "api_url": url})
+    handoff = Mock(return_value={"success": None, "status": "accepted", "api_url": url})
     waiting = Mock(side_effect=AssertionError("HTTP MCP cannot wait for its own process to exit"))
     monkeypatch.setattr(infra, "is_http_request", lambda: True)
     monkeypatch.setattr(infra, "_get_api_url", lambda: url)
@@ -71,7 +71,7 @@ def test_http_restart_acknowledges_handoff_without_waiting_for_shutdown(monkeypa
     monkeypatch.setattr(restart_worker, "start_background_restart", handoff)
 
     assert restart_api(force=True, source_root="/source") == {
-        "success": True, "status": "started", "api_url": url,
+        "success": None, "status": "accepted", "api_url": url,
     }
     handoff.assert_called_once_with(url, force=True, source_root="/source")
     waiting.assert_not_called()
@@ -103,7 +103,20 @@ def test_failed_http_worker_handoff_is_reported(monkeypatch, tmp_path):
     monkeypatch.setattr(infra, "is_http_request", lambda: True)
     monkeypatch.setattr(infra, "_get_api_url", lambda: "http://127.0.0.1:27166")
 
-    assert restart_api() == {"success": False, "error": "spawn_failed", "detail": "cannot create process"}
+    assert restart_api(force=True) == {"success": False, "error": "spawn_failed", "detail": "cannot create process"}
+
+
+def test_http_restart_does_not_launch_a_worker_when_busy_state_is_unknown(monkeypatch, tmp_path):
+    monkeypatch.setenv("AITEAM_DB_PATH", str(tmp_path / "missing.db"))
+    monkeypatch.setattr(infra, "is_http_request", lambda: True)
+    monkeypatch.setattr(infra, "_get_api_url", lambda: "http://127.0.0.1:27166")
+    handoff = Mock()
+    monkeypatch.setattr(restart_worker, "start_control_process", handoff)
+
+    reply = restart_api()
+
+    assert reply["success"] is False and reply["error"] == "busy_unknown"
+    handoff.assert_not_called()
 
 
 def test_restart_worker_passes_the_original_database_address_and_birth(monkeypatch, tmp_path):

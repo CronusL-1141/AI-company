@@ -71,8 +71,8 @@ export function countLeftOut(leftOut: LeftOut[]): number {
   return leftOut.reduce((sum, { messages }) => sum + messages, 0);
 }
 
-export function wholeCount(amount: number): string {
-  return Math.round(amount).toLocaleString('en-US');
+export function wholeCount(amount: number | bigint): string {
+  return (typeof amount === 'number' ? Math.round(amount) : amount).toLocaleString('en-US');
 }
 
 /** 41.7M, 500K: compact, and without a decimal that says nothing. */

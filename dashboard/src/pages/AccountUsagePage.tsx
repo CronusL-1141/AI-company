@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { RefreshCw, ScanLine } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
+import { useUsageImports } from '@/api/usageTransfer';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { PricingCatalogStatusLine } from '@/components/usage/PricingCatalogStatusLine';
@@ -127,6 +128,7 @@ export function AccountUsagePage() {
   const t = all.accountUsage;
   const client = useQueryClient();
   const accounts = usePricingAccounts();
+  const { data: imports } = useUsageImports();
   const [selected, setSelected] = useState('');
   const [panelBusy, setPanelBusy] = useState(false);
   const knownAccounts = accounts.data?.accounts ?? [];
@@ -169,6 +171,7 @@ export function AccountUsagePage() {
       {Boolean(accountKey) && <p className="text-sm text-muted-foreground">
         {t.planWindowOnly} <Link to="/usage/overview" className="text-primary underline underline-offset-2">{all.usageOverview.title}</Link>
       </p>}
+      {Boolean(imports?.length) && <p className="text-sm text-muted-foreground">{t.planThisComputer}</p>}
       {Boolean(accountKey) && <details className="rounded-lg border">
         <summary className="cursor-pointer px-4 py-3 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">{t.accountSettings}</summary>
         <div className="space-y-5 border-t p-4">

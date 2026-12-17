@@ -51,8 +51,8 @@ function Tile({ label, value, note, hint, incomplete, children }: {
 }
 
 /** What the last thirty days cost, what the number is, and what is not in it. */
-function AmountTile({ series, amounts, catalog, incomplete }: {
-  series: UsageSeries; amounts: Measure; catalog: string | null; incomplete: [string, string] | null;
+function AmountTile({ series, amounts, catalogNote, incomplete }: {
+  series: UsageSeries; amounts: Measure; catalogNote: string | null; incomplete: [string, string] | null;
 }) {
   const t = useT().usageOverview;
   const month = series.buckets.slice(-30);
@@ -72,7 +72,7 @@ function AmountTile({ series, amounts, catalog, incomplete }: {
               <p className="opacity-80">{t.leftOutHint}</p>
             </>
           )}
-          {catalog && <p className="opacity-80">{t.amountHint(catalog)}</p>}
+          {catalogNote && <p className="break-words opacity-80">{catalogNote}</p>}
         </div>
       )}>
       {leftOut.length > 0 && <Chip title={t.leftOutHint}>{t.leftOutChip(wholeCount(countLeftOut(leftOut)))}</Chip>}
@@ -84,12 +84,11 @@ function AmountTile({ series, amounts, catalog, incomplete }: {
  * The last thirty days in five numbers; a dash where there is nothing to count yet.
  * A sum over days without complete coverage says so beside the number.
  */
-export function SummaryTiles({ series, amounts, catalog }: {
+export function SummaryTiles({ series, amounts, catalogNote }: {
   series: UsageSeries;
   /** The measure of what usage costs. */
   amounts: Measure;
-  /** Version of the list new requests are taken at. */
-  catalog: string | null;
+  catalogNote: string | null;
 }) {
   const all = useT();
   const t = all.usageOverview;
@@ -104,7 +103,7 @@ export function SummaryTiles({ series, amounts, catalog }: {
   const run = streaks(series.buckets.map((step) => step.active));
   return (
     <div className="grid grid-cols-2 gap-3 *:first:col-span-2 lg:grid-cols-5 lg:*:first:col-span-1">
-      <AmountTile series={series} amounts={amounts} catalog={catalog} incomplete={incomplete} />
+      <AmountTile series={series} amounts={amounts} catalogNote={catalogNote} incomplete={incomplete} />
       <Tile label={t.last30(t.measureMessages)} value={messages.value} note={t.messagesNote} incomplete={incomplete} />
       <Tile label={t.last30(t.outputTile)} value={output.value} note={t.outputNote} incomplete={incomplete}
         hint={output.details && <FigureList figures={output.details} />} />

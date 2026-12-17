@@ -43,7 +43,7 @@ from aiteam.services import codex_rollout_usage, token_attribution, transcript_p
 from aiteam.services.agent_identity import pick_reusable_row
 from aiteam.services.agent_liveness import automatic_offline_at, source_activity_time
 from aiteam.services.dispatch_capture import DISPATCH_TOOLS, dispatch_records
-from aiteam.services.usage_buckets import as_buckets
+from aiteam.services.usage_buckets import as_claude_buckets
 from aiteam.single_flight import BackgroundJob, KeyedSingleFlight
 from aiteam.storage.agent_dispatches import AgentDispatchRepository
 from aiteam.storage.repository import StorageRepository
@@ -58,7 +58,7 @@ from aiteam.types import (
     UnattributedReason,
     WorkflowRun,
 )
-from aiteam.usage_tally import BucketRow
+from aiteam.usage_tally import PricedBucketRow
 
 # Agent standardized prompt template path
 _TEMPLATE_PATH = (
@@ -3071,7 +3071,7 @@ class HookTranslator:
         """The time-bucketed usage ledger, over the repository's database."""
         return UsageBucketStore(self.repo.db_url)
 
-    async def _record_usage_buckets(self, agent_id: str, rows: Iterable[BucketRow]) -> None:
+    async def _record_usage_buckets(self, agent_id: str, rows: Iterable[PricedBucketRow]) -> None:
         """Write a Claude Code agent's buckets (the parse's rows) ahead of its agents row.
 
         Ahead, so a crash in between leaves the row unmeasured and the next measurement
@@ -3080,8 +3080,10 @@ class HookTranslator:
         row's own update: the ledger is new, the row's usage is what attribution reads.
         """
         try:
-            buckets = as_buckets(rows)
-            await self._usage_buckets.write_agent(agent_id, harness=HarnessId.CLAUDE_CODE, buckets=buckets)
+            buckets, pricing = as_claude_buckets(rows)
+            await self._usage_buckets.write_agent(
+                agent_id, harness=HarnessId.CLAUDE_CODE, buckets=buckets, pricing=pricing,
+            )
         except Exception:  # noqa: BLE001 - see above
             logger.warning("usage buckets not written (agent=%s)", agent_id[:8], exc_info=True)
 

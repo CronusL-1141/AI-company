@@ -3272,6 +3272,171 @@ class PricingQuoteResponse(BaseModel):
         return self
 
 
+class PricingClaudeRates(BaseModel):
+    """First-party USD per million tokens. Cache writes are priced by retention time."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    input: Decimal = Field(gt=0, allow_inf_nan=False, json_schema_extra={"dimension": "usd_per_million"})
+    output: Decimal = Field(gt=0, allow_inf_nan=False, json_schema_extra={"dimension": "usd_per_million"})
+    cache_write_5m: Decimal = Field(gt=0, allow_inf_nan=False, json_schema_extra={"dimension": "usd_per_million"})
+    cache_write_1h: Decimal = Field(gt=0, allow_inf_nan=False, json_schema_extra={"dimension": "usd_per_million"})
+    cache_read: Decimal = Field(gt=0, allow_inf_nan=False, json_schema_extra={"dimension": "usd_per_million"})
+
+    @field_validator("*", mode="before")
+    @classmethod
+    def validate_decimal_source(cls, value: Any) -> Any:
+        return PricingRates.validate_decimal_source(value)
+
+    @field_validator("*")
+    @classmethod
+    def require_exact_picos(cls, value: Decimal) -> Decimal:
+        # One USD per million tokens is 1,000,000 picodollars per token.
+        if 1_000_000 % value.as_integer_ratio()[1]:
+            raise ValueError("a per-million rate must yield whole picodollars per token")
+        return value
+
+
+class PricingClaudeRateRecord(BaseModel):
+    """One speed and inclusive prompt interval, counting both cache reads and writes."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    model: str = Field(min_length=1)
+    speed: Literal["standard", "fast"]
+    min_input_tokens: int = Field(strict=True, ge=0, json_schema_extra={"dimension": "token", "metric": "usage_sum"})
+    max_input_tokens: int | None = Field(
+        strict=True, ge=0, json_schema_extra={"dimension": "token", "metric": "usage_sum"},
+    )
+    rates: PricingClaudeRates
+    source_url: str
+    verified_at: AwareDatetime
+    effective_from: AwareDatetime | None = None
+
+    @field_validator("source_url")
+    @classmethod
+    def validate_source_url(cls, value: str) -> str:
+        parsed = urlsplit(value)
+        if parsed.scheme != "https" or parsed.netloc != "platform.claude.com":
+            raise ValueError("expected an official Claude Platform HTTPS reference")
+        return value
+
+    @model_validator(mode="after")
+    def validate_interval(self) -> PricingClaudeRateRecord:
+        if self.max_input_tokens is not None and self.max_input_tokens < self.min_input_tokens:
+            raise ValueError("inverted prompt interval")
+        return self
+
+
+class PricingClaudeUnpricedModel(BaseModel):
+    """An observed spelling without a published Claude API rate or an established alias."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    model: str = Field(min_length=1)
+    reason: str = Field(min_length=1)
+    source_url: str
+    verified_at: AwareDatetime
+
+    @field_validator("source_url")
+    @classmethod
+    def validate_source_url(cls, value: str) -> str:
+        return PricingClaudeRateRecord.validate_source_url(value)
+
+
+class PricingClaudeCatalog(BaseModel):
+    """Separate from the OpenAI snapshots stored with Codex amounts."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    schema_version: Literal[1] = Field(json_schema_extra={"dimension": "non_numeric"})
+    version: str = Field(min_length=1)
+    currency: Literal["USD"]
+    records: list[PricingClaudeRateRecord]
+    unpriced_models: list[PricingClaudeUnpricedModel]
+    in_use_from: AwareDatetime | None = None
+
+    @field_validator("schema_version", mode="before")
+    @classmethod
+    def validate_schema_version(cls, value: Any) -> Any:
+        return PricingCatalog.validate_schema_version(value)
+
+    @model_validator(mode="after")
+    def validate_coverage(self) -> PricingClaudeCatalog:
+        priced = {record.model for record in self.records}
+        unknown = {entry.model for entry in self.unpriced_models}
+        if priced & unknown or len(unknown) != len(self.unpriced_models):
+            raise ValueError("an unpriced model must be unique and have no rates")
+        groups: dict[tuple[str, str, datetime | None], list[PricingClaudeRateRecord]] = {}
+        for record in self.records:
+            groups.setdefault((record.model, record.speed, record.effective_from), []).append(record)
+        for group in groups.values():
+            group.sort(key=lambda row: row.min_input_tokens)
+            for left, right in zip(group, group[1:]):
+                if left.max_input_tokens is None or left.max_input_tokens >= right.min_input_tokens:
+                    raise ValueError("overlapping prompt intervals")
+        return self
+
+
+class PricingClaudeRequest(BaseModel):
+    """One Claude response. Ordinary input excludes cache reads and both write durations."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    model: str | None
+    speed: str | None = None
+    service_tier: str | None = None
+    bucket_epoch: int | None = Field(default=None, strict=True, ge=0, json_schema_extra={"dimension": "count"})
+    input_tokens: int = Field(strict=True, ge=0, json_schema_extra={"dimension": "token", "metric": "usage_sum"})
+    output_tokens: int = Field(strict=True, ge=0, json_schema_extra={"dimension": "token", "metric": "usage_sum"})
+    cache_read_input_tokens: int = Field(
+        strict=True, ge=0, json_schema_extra={"dimension": "token", "metric": "usage_sum"},
+    )
+    cache_creation_input_tokens: int = Field(
+        strict=True, ge=0, json_schema_extra={"dimension": "token", "metric": "usage_sum"},
+    )
+    ephemeral_5m_input_tokens: int | None = Field(
+        default=None, strict=True, ge=0, json_schema_extra={"dimension": "token", "metric": "usage_sum"},
+    )
+    ephemeral_1h_input_tokens: int | None = Field(
+        default=None, strict=True, ge=0, json_schema_extra={"dimension": "token", "metric": "usage_sum"},
+    )
+
+
+class PricingClaudeBucket(BaseModel):
+    """Price of the measured requests for one host session, quarter, model and tier."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    amount_pico_usd: int | None = Field(strict=True, ge=0, json_schema_extra={"dimension": "money_usd"})
+    priced_requests: int = Field(strict=True, ge=0, json_schema_extra={"dimension": "count"})
+
+    @model_validator(mode="after")
+    def require_amount_for_priced_requests(self) -> PricingClaudeBucket:
+        if (self.amount_pico_usd is None) != (self.priced_requests == 0):
+            raise ValueError("a bucket has an amount exactly when it has priced requests")
+        return self
+
+
+class PricingClaudeQuote(BaseModel):
+    """An exact integer amount in trillionths of a US dollar, or an explicit coverage gap."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    amount_pico_usd: int | None = Field(default=None, strict=True, ge=0, json_schema_extra={"dimension": "money_usd"})
+    reason: str | None = Field(default=None, min_length=1)
+    rate_record: PricingClaudeRateRecord | None = None
+
+    @model_validator(mode="after")
+    def validate_result(self) -> PricingClaudeQuote:
+        if self.amount_pico_usd is None:
+            if not self.reason or self.rate_record is not None:
+                raise ValueError("an unpriced request requires a reason and no applied rate")
+        elif self.rate_record is None or self.reason is not None:
+            raise ValueError("a priced request requires its applied rate and no failure reason")
+        return self
+
+
 class PricingAccount(BaseModel):
     """A local account label keyed by a hash, without raw account credentials."""
 
@@ -3633,6 +3798,46 @@ class UsageBucket(BaseModel):
     requests: int = Field(strict=True, ge=1)
 
 
+class UsageImportProject(BaseModel):
+    """An exported project and the local project it currently contributes to, if any."""
+
+    id: str
+    name: str
+    scope_id: str
+    project_id: str | None = None
+
+
+class UsageImportItem(BaseModel):
+    """One computer and what remains of its imports in this ledger."""
+
+    computer_id: str
+    name: str
+    requests: int
+    first_bucket: AwareDatetime | None
+    last_bucket: AwareDatetime | None
+    exported_at: AwareDatetime
+    imported_at: AwareDatetime
+    complete: bool
+    projects: list[UsageImportProject]
+
+
+class UsageImportResult(BaseModel):
+    """Counts on the import surface. Amounts travel only in the downloaded file."""
+
+    computer_id: str
+    name: str
+    added_requests: int
+    existing_requests: int
+
+
+class UsageImportChange(BaseModel):
+    """An optional display name and changes to the remote-to-local project assignments."""
+
+    model_config = ConfigDict(extra="forbid")
+    name: SingleLineText | None = Field(default=None, min_length=1, max_length=255)
+    projects: dict[str, str | None] = Field(default_factory=dict)
+
+
 class UsageSeriesGrain(enum.StrEnum):
     """How long one step of a usage series is: a local day or a local hour."""
 
@@ -3788,6 +3993,41 @@ class UsageSeries(BaseModel):
     generated_at: str
 
 
+class PricingUsageTransferRow(BaseModel):
+    """One machine's settled usage and cost for one UTC quarter, model and tier."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+    harness: str
+    session: str
+    agent: str | None
+    bucket: int = Field(json_schema_extra={"dimension": "count"})
+    model: str
+    tier: str
+    input_tokens: int | None = Field(json_schema_extra={"dimension": "token", "metric": "usage_sum"})
+    output_tokens: int | None = Field(json_schema_extra={"dimension": "token", "metric": "usage_sum"})
+    cache_creation_tokens: int | None = Field(json_schema_extra={"dimension": "token", "metric": "usage_sum"})
+    cache_read_tokens: int | None = Field(json_schema_extra={"dimension": "token", "metric": "usage_sum"})
+    requests: int = Field(json_schema_extra={"dimension": "count"})
+    amount_pico_usd: int | None = Field(json_schema_extra={"dimension": "money_usd"})
+    priced_requests: int | None = Field(json_schema_extra={"dimension": "count"})
+    assumed_tier_requests: int | None = Field(json_schema_extra={"dimension": "count"})
+    project: int | None = Field(json_schema_extra={"dimension": "count"})
+    measured_at: str
+
+
+class PricingUsageTransferFile(BaseModel):
+    """Fully validated rows and only the header fields needed to install them."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    computer: dict[str, str]
+    exported_at: AwareDatetime
+    first_catalog: dict[str, str] | None
+    claude_first_catalog: dict[str, str] | None = None
+    projects: list[dict[str, str]]
+    rows: list[PricingUsageTransferRow]
+    digest: str
+
+
 class PricingUsageSeriesValue(BaseModel):
     """What one group's requests in one step come to at API prices.
 
@@ -3826,6 +4066,14 @@ class PricingUnpricedUsage(BaseModel):
     requests: int = Field(ge=1, json_schema_extra={"dimension": "count"})
 
 
+class PricingCatalogVersion(BaseModel):
+    """The current price list for one host with amounts settled here."""
+
+    model_config = ConfigDict(extra="forbid")
+    harness: str
+    version: str
+
+
 class PricingFirstCatalog(BaseModel):
     """The first price catalog a machine noted, and the local moment it came into use there.
 
@@ -3834,6 +4082,7 @@ class PricingFirstCatalog(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
     origin: str
+    harness: str = HarnessId.CODEX.value
     version: str
     in_use_from: str
 
@@ -3846,9 +4095,10 @@ class PricingUsageSeries(BaseModel):
     one of their requests, whenever and wherever, has an amount. ``pending_requests`` are all
     this machine still has to price.
 
-    Catalogs are named for amounts settled on this machine, as another's are not known here:
-    ``catalog_version`` is the one in use where the series has such an amount, and
-    ``first_catalogs`` the first one where one of them is from a day before it.
+    ``catalog_version`` keeps the local Codex version for older clients.
+    ``catalog_versions`` lists all hosts with a local amount in scope.
+    Each host and computer in ``first_catalogs`` has an amount from before its own
+    first price list. Imported files supply that list, sync does not.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -3859,6 +4109,7 @@ class PricingUsageSeries(BaseModel):
     unpriced_hosts: list[str]
     pending_requests: int = Field(ge=0, json_schema_extra={"dimension": "count"})
     catalog_version: str | None
+    catalog_versions: list[PricingCatalogVersion] = Field(default_factory=list)
     first_catalogs: list[PricingFirstCatalog]
 
 

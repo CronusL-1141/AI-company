@@ -3175,9 +3175,9 @@ class CodexUsageChargeModel(Base):
 class UsageTimeBucketModel(OriginNodeMixin, Base):
     """The time-bucketed usage ledger (types.UsageBucket; docs/usage-overview-design.md §4).
 
-    A ledger, not a cache: once the host deletes a Claude Code transcript, its rows
-    here are the only record of when that usage happened. Nothing deletes or zeroes
-    a row; a writer compares and inserts or overwrites (aiteam.storage.usage_buckets).
+    After the host deletes a Claude Code transcript, its measured rows are the
+    only record of that usage. Writers preserve them (aiteam.storage.usage_buckets).
+    Rows copied from an offline file yield to measurements and can be withdrawn.
     ``source_id`` is the agents row for Claude Code and the thread for Codex.
     ``harness`` and ``project_id`` are copied from the source when written.
     """
@@ -3202,8 +3202,8 @@ class UsageTimeBucketModel(OriginNodeMixin, Base):
 class PricingUsageBucketModel(OriginNodeMixin, Base):
     """What the priced requests of one usage_time_buckets row cost, under the same key.
 
-    Sums of codex_usage_charges, never a price of their own: this node's rows can be
-    computed again from there at any time (aiteam.storage.pricing_usage_buckets).
+    Codex sums can be recovered from codex_usage_charges. Claude amounts are
+    settled from the transcript and can outlive the last copy of that file.
     ``requests`` there less ``priced_requests`` here is how many have no amount, also
     where there is no row here. Project and harness are the usage row's.
     """
@@ -3218,6 +3218,38 @@ class PricingUsageBucketModel(OriginNodeMixin, Base):
     amount_pico_usd: Mapped[int | None] = mapped_column(Integer, nullable=True)
     priced_requests: Mapped[int] = mapped_column(Integer, nullable=False)
     assumed_tier_requests: Mapped[int] = mapped_column(Integer, nullable=False)
+
+
+class UsageSourceAliasModel(Base):
+    """Native transcript IDs for synced agents skipped because another node owns the same member ID.
+
+    The center can receive the corresponding ledger in a different batch. No change
+    to a session or to the sync protocol is needed to recognize the transcript.
+    """
+
+    __tablename__ = "usage_source_aliases"
+
+    upload_node: Mapped[str] = mapped_column(String(64), primary_key=True)
+    source_id: Mapped[str] = mapped_column(String(256), primary_key=True)
+    portable_source: Mapped[str] = mapped_column(String(256), nullable=False, index=True)
+
+
+class UsageImportModel(Base):
+    """One portable ledger installed here. Project choices survive later files from the same computer."""
+
+    __tablename__ = "usage_imports"
+
+    computer_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    name: Mapped[str] = mapped_column(String(255), nullable=False)
+    exported_at: Mapped[datetime] = mapped_column(UtcDateTime, nullable=False)
+    imported_at: Mapped[datetime] = mapped_column(UtcDateTime, nullable=False)
+    file_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    requests: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    first_bucket: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    last_bucket: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    first_catalog: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+    projects: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
+    complete: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
 
 
 class UsageProjectionCursorModel(Base):

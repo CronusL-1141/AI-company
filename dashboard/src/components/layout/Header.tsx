@@ -1,9 +1,10 @@
-import { useLocation } from 'react-router-dom';
+import { useLocation, useMatch } from 'react-router-dom';
 import { SidebarTrigger } from '@/components/ui/sidebar';
 import { Separator } from '@/components/ui/separator';
 import { GlobalSearch } from '@/components/layout/GlobalSearch';
 import { NodeFilter } from '@/components/sync/NodeFilter';
 import { useT, type Translations } from '@/i18n';
+import { cn } from '@/lib/utils';
 
 type NavTitles = Translations['nav'];
 
@@ -43,13 +44,16 @@ export function Header() {
   const location = useLocation();
   const t = useT();
   const title = pageTitle(location.pathname, t.nav);
+  const projectDetail = useMatch('/projects/:projectId');
+  const usageView = location.pathname === '/usage/overview'
+    || (projectDetail !== null && new URLSearchParams(location.search).get('tab') === 'usage');
 
   return (
-    <header className="flex h-14 items-center gap-3 border-b px-4">
+    <header className={cn('flex items-center gap-3 border-b px-4', usageView ? 'min-h-14 flex-wrap gap-2 py-2 sm:gap-3' : 'h-14')}>
       <SidebarTrigger />
       <Separator orientation="vertical" className="h-5" />
       <h1 className="text-lg font-semibold">{title}</h1>
-      <NodeFilter />
+      <NodeFilter usageView={usageView} />
       <GlobalSearch />
     </header>
   );

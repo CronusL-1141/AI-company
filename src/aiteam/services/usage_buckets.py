@@ -19,11 +19,11 @@ from dataclasses import dataclass, field
 
 from aiteam.services.codex_local_usage import usage_layers
 from aiteam.services.codex_usage_rules import ledger_usage, owner_thread
-from aiteam.types import TOKEN_LAYERS, CodexUsageObservation, UsageBucket
-from aiteam.usage_tally import BucketRow, BucketTally, Layers, bucket_of
+from aiteam.types import TOKEN_LAYERS, CodexUsageObservation, PricingClaudeBucket, UsageBucket
+from aiteam.usage_tally import BucketKey, BucketRow, BucketTally, Layers, PricedBucketRow, bucket_of
 
 
-def as_buckets(rows: Iterable[BucketRow]) -> list[UsageBucket]:
+def as_buckets(rows: Iterable[BucketRow | PricedBucketRow]) -> list[UsageBucket]:
     """Plain bucket rows as validated buckets (raises ValidationError on a malformed row)."""
     return [
         UsageBucket(
@@ -32,6 +32,25 @@ def as_buckets(rows: Iterable[BucketRow]) -> list[UsageBucket]:
         )
         for row in rows
     ]
+
+
+def as_claude_buckets(
+    rows: Iterable[BucketRow | PricedBucketRow],
+) -> tuple[list[UsageBucket], dict[BucketKey, PricingClaudeBucket]]:
+    """Validate the two ledgers together, including rows received from the measurement child."""
+    facts = list(rows)
+    buckets = as_buckets(facts)
+    prices = {}
+    for row, bucket in zip(facts, buckets, strict=True):
+        if len(row) == 8:  # A measurement made before prices were available.
+            continue
+        amount, priced = row[8:]
+        price = PricingClaudeBucket(amount_pico_usd=amount, priced_requests=priced)
+        key = (bucket.bucket_epoch, bucket.model, bucket.service_tier)
+        if key in prices or price.priced_requests > bucket.requests:
+            raise ValueError("inconsistent Claude usage and price rows")
+        prices[key] = price
+    return buckets, prices
 
 
 @dataclass

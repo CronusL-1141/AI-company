@@ -426,26 +426,40 @@ def test_v1_18_2_session_leaves_the_new_service_running(machine, tmp_path, tmpdi
 
 def _schema_and_tasks(machine):
     with closing(sqlite3.connect(f"file:{machine.database}?mode=ro", uri=True, timeout=30)) as db:
-        return (db.execute("PRAGMA schema_version").fetchone()[0],
-                db.execute("SELECT name, tbl_name, sql FROM sqlite_master WHERE type = 'trigger' "
-                           "ORDER BY name").fetchall(),
-                db.execute("SELECT id, title, status FROM tasks ORDER BY id").fetchall())
+        generation = db.execute("PRAGMA schema_version").fetchone()[0]
+        triggers = {
+            name: (table, sql)
+            for name, table, sql in db.execute("SELECT name, tbl_name, sql FROM sqlite_master WHERE type = 'trigger'")
+        }
+        tasks = db.execute("SELECT id, title, status FROM tasks ORDER BY id").fetchall()
+        return generation, triggers, tasks
 
 
-def _synced_tables(source: Path) -> set[str]:
-    """The tables the version at *source* syncs, as its own code lists them."""
-    listed = subprocess.run([sys.executable, "-c", "import json; from aiteam.sync.tables import SYNCED_TABLES; "
-                             "print(json.dumps(sorted(SYNCED_TABLES)))"],
-                            env={**os.environ, "PYTHONPATH": str(source)}, capture_output=True, text=True, timeout=60)
-    assert listed.returncode == 0, listed.stderr
-    return set(json.loads(listed.stdout))
+def _sync_trigger_definitions(machine, source: Path) -> tuple[set[str], dict[str, str]]:
+    """Ask an installation which sync triggers it expects on the shared database's schema."""
+    command = (
+        "import json, sqlite3, sys\n"
+        "from sqlalchemy import create_engine\n"
+        "from aiteam.sync.changelog import expected_triggers\n"
+        "from aiteam.sync.tables import SYNCED_TABLES\n"
+        "engine = create_engine('sqlite://', creator=lambda: sqlite3.connect(sys.argv[1], uri=True))\n"
+        "with engine.connect() as db:\n"
+        "    print(json.dumps([sorted(SYNCED_TABLES), expected_triggers(db)]))\n"
+    )
+    listed = subprocess.run(
+        [sys.executable, "-c", command, f"{machine.database.as_uri()}?mode=ro"],
+        cwd=machine.root, env=machine.env("tmp-trigger-definitions", pythonpath=source),
+        capture_output=True, text=True, timeout=60, check=True,
+    )
+    tables, triggers = json.loads(listed.stdout)
+    return set(tables), triggers
 
 
 def test_tagged_api_initializes_before_losing_the_bound_port(machine, tmp_path):
     """Another TMPDIR hides the PID. The actual old API can reset members before it loses the port.
 
-    It also drops the change triggers of tables added since, which it takes for leftovers.
-    The next start of the current service puts them back.
+    It drops change triggers for tables it does not sync and reinstalls earlier definitions
+    where they differ. The next start of the current service restores all the triggers.
     """
     old_source = legacy_install(tmp_path / "v1.18.2")
     new = other_install(tmp_path / "new-install", NEXT_VERSION)
@@ -460,6 +474,23 @@ def test_tagged_api_initializes_before_losing_the_bound_port(machine, tmp_path):
     member = machine.seed_busy_member()
     before_generation, before_triggers, before_tasks = _schema_and_tasks(machine)
     assert machine.member(member) == ("busy", "T-at-work")
+    _, current_sql = _sync_trigger_definitions(machine, new)
+    legacy_tables, legacy_sql = _sync_trigger_definitions(machine, old_source)
+    dropped = {
+        name for name, (table, _) in before_triggers.items()
+        if name in current_sql and table not in legacy_tables
+    }
+    rewritten = {
+        name: legacy_sql[name] for name, (_, sql) in before_triggers.items()
+        if name in current_sql and name in legacy_sql and legacy_sql[name] != sql
+    }
+    expected = {
+        name: (table, rewritten.get(name, sql))
+        for name, (table, sql) in before_triggers.items()
+        if name not in dropped
+    }
+    # Each removed/restored trigger takes one DDL statement, and a rewrite takes a DROP and a CREATE.
+    schema_steps = len(dropped) + 2 * len(rewritten)
 
     old = StdioMCP(machine, "tmp-legacy", source=old_source, autostart_file=FROZEN_V1_18_2_AUTOSTART)
     old_pid_file = tmp_path / "tmp-legacy" / "aiteam-api.pid"
@@ -477,10 +508,8 @@ def test_tagged_api_initializes_before_losing_the_bound_port(machine, tmp_path):
 
     after_generation, after_triggers, after_tasks = _schema_and_tasks(machine)
     assert machine.member(member) == ("waiting", None)
-    known = _synced_tables(old_source)
-    kept = [trigger for trigger in before_triggers if trigger[1] in known]
-    assert after_triggers == kept
-    assert after_generation == before_generation + len(before_triggers) - len(kept)  # the drops alone
+    assert after_triggers == expected
+    assert after_generation == before_generation + schema_steps
     assert after_tasks == before_tasks
     assert not old_pid_file.exists()
     assert machine.events("api.termination.requested") == []
@@ -489,7 +518,10 @@ def test_tagged_api_initializes_before_losing_the_bound_port(machine, tmp_path):
     assert eventually(lambda: not machine.api_processes(), 30)
     assert autostart(machine, "tmp-new", source=new).returncode == 0
     assert machine.wait_answering()["pid"] != service
-    assert _schema_and_tasks(machine)[1:] == (before_triggers, before_tasks)
+    restored_generation, restored_triggers, restored_tasks = _schema_and_tasks(machine)
+    assert restored_triggers == before_triggers
+    assert restored_tasks == before_tasks
+    assert restored_generation == after_generation + schema_steps
 
 
 @pytest.mark.parametrize("cause", ["different-default", "health-timeout"])

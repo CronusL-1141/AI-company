@@ -23,6 +23,11 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from sqlalchemy import Table
 
+# Both ledgers are measured on the session's node. File imports stay local.
+USAGE_LEDGER_TABLES = frozenset({"usage_time_buckets", "pricing_usage_buckets"})
+IMPORT_PREFIX = "import:"
+IMPORT_GLOB = IMPORT_PREFIX + "*"
+
 SESSION_TABLES = frozenset({
     "events",
     "agent_activities",
@@ -45,12 +50,7 @@ SESSION_TABLES = frozenset({
     "feedback_submissions",
     # Dispatches, wakes and handbacks of this node's sessions, append-only.
     "agent_dispatches",
-    # The time-bucketed usage ledger: written by the node that measured the session
-    # (its transcripts, its Codex journal), never projected again on the center.
-    "usage_time_buckets",
-    # What those rows cost: added up where the requests were priced, so the center gets
-    # an edge's amounts without its single charges.
-    "pricing_usage_buckets",
+    *USAGE_LEDGER_TABLES,
 })
 
 SHARED_TABLES = frozenset({
@@ -114,6 +114,8 @@ LOCAL_TABLES: dict[str, str] = {
                            "a node only prices its own facts",
     "pricing_catalog_periods": "which price catalogs this machine's installation used, and from when",
     "usage_projection_cursors": "positions in this database's own numbering of usage facts",
+    "usage_imports": "offline files installed on this computer and its own project assignments",
+    "usage_source_aliases": "identities skipped by this center, needed to recognize usage in a later batch",
     "asset_root_state": "the comparison list of this machine's config folders (size, mtime, last stored hash)",
     "asset_restore_plans": "restores of this machine's config folders, written and run by this node",
     "channel_session_identities": "this machine's sessions and what they declared; presence is judged "

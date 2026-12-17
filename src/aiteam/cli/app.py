@@ -79,7 +79,7 @@ app.add_typer(pricing_cmd.app, name="pricing", help="API 等值价格与重算�
 app.add_typer(account_usage_cmd.app, name="account-usage", help="手动核对套餐估算存下的金额")
 app.add_typer(external_exec_cmd.app, name="codex-exec", help="记录外部 Codex 执行的最小用量账据与重放")
 app.add_typer(attribution_cmd.app, name="attribution", help="用量归因的历史行修正（默认只预览）")
-app.add_typer(usage_cmd.app, name="usage", help="分时用量账本的回填（默认只预览）")
+app.add_typer(usage_cmd.app, name="usage", help="回填分时用量账本，导出或合并其他电脑的用量")
 app.add_typer(paths_cmd.app, name="paths", help="本会话的 OS 数据目录、Claude Code 配置目录与 Codex home（JSON，只读）")
 app.command("launch")(launch_cmd.launch)
 # `aiteam hooks` 已退役（2026-07-27，批 8.5）：它往项目级 .claude/settings.local.json

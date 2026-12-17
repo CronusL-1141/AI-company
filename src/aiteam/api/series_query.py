@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from fastapi import HTTPException, Query
 
+from aiteam.storage.partition import IMPORT_PREFIX
 from aiteam.types import (
     USAGE_SERIES_SPANS,
     USAGE_UNASSIGNED,
@@ -25,7 +26,9 @@ async def series_query(
         UsageSeriesGrouping.MODEL, description="拆分方式：model / project / node（设备）/ none",
     ),
     project_id: str = Query("", max_length=64, description=f"只看这个项目；{USAGE_UNASSIGNED}=未归属项目；留空=全部"),
-    origin: str | None = Query(None, max_length=64, description="只看这台机器（多机同步）；空串=未记录；不传=全部"),
+    origin: str | None = Query(
+        None, max_length=len(IMPORT_PREFIX) + 64, description="只看指定的同步或导入电脑，空串为无来源标记，不传为全部",
+    ),
 ) -> SeriesQuery:
     """A dependency: the query these parameters ask for, or 400 for a length the series does not come in."""
     allowed = USAGE_SERIES_SPANS[grain]

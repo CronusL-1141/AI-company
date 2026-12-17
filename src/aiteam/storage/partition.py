@@ -14,9 +14,12 @@ from __future__ import annotations
 
 from typing import Any
 
-from sqlalchemy import ColumnElement, TextClause, bindparam, false, text, true
+from sqlalchemy import ColumnElement, TextClause, bindparam, false, literal, text, true
 
+from aiteam.services.usage_coverage import LEADER_ROLE
 from aiteam.sync import context as sync_context
+from aiteam.sync.tables import IMPORT_GLOB, IMPORT_PREFIX
+from aiteam.types import HarnessId
 
 # Every way of reading a partition below is written once, here: an ORM condition, a
 # text clause, a fragment for plain driver SQL, a test of one origin.
@@ -24,14 +27,48 @@ from aiteam.sync import context as sync_context
 Origins = tuple[str, ...] | None  # None: every row
 
 
+def is_imported(origin: str) -> bool:
+    return origin.startswith(IMPORT_PREFIX)
+
+
+def import_origin(computer_id: str) -> str:
+    return IMPORT_PREFIX + computer_id
+
+
+def imported(column: Any) -> ColumnElement[bool]:
+    return column.op("GLOB", is_comparison=True)(IMPORT_GLOB)
+
+
+def claude_source(session: str, agent: str | None) -> str:
+    return f"{HarnessId.CLAUDE_CODE.value}:{session}" + (f":{agent}" if agent else "")
+
+
+def claude_agent_source(session: str | None, role: str, cc_tool_use_id: str | None) -> str | None:
+    """The portable transcript id of a Claude Code agent row, when known."""
+    if not session or (role != LEADER_ROLE and not cc_tool_use_id):
+        return None
+    return claude_source(session, None if role == LEADER_ROLE else cc_tool_use_id)
+
+
 def edge_origins(node_id: str) -> tuple[str, str]:
     """What an edge owns: its own rows and the baseline's (its database before the sync)."""
     return ("", node_id)
 
 
+def measured_origins() -> tuple[str, ...]:
+    """Origins measured here, excluding known remote rows even after leaving a sync."""
+    origins = sync_context.own_origins()
+    return edge_origins(sync_context.node_id()) if origins is None else origins
+
+
 def within(column: Any, origins: Origins) -> ColumnElement[bool]:
     """A condition keeping the rows of ``origins`` (``column`` is a table's origin_node)."""
-    return true() if origins is None else column.in_(origins)
+    if origins is None:
+        return true()
+    # A center binds its own ID, an edge also binds its baseline. The list is
+    # fixed for the whole batch. An expanding IN bind would break executemany
+    # for both imported-row removal and the matching quarter-hour sums.
+    return column.in_([literal(origin) for origin in origins]) if origins else false()
 
 
 def own(column: Any) -> ColumnElement[bool]:

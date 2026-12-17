@@ -24,6 +24,12 @@ Rules, table by table (every ORM table falls in one group of aiteam.sync.tables)
   ran on (the activity clock of the table, ties to the edge); when that is the center,
   the row moves to the center's origin. Deletions of session rows are not carried
   over: the owner's own governance removes them again after the cut-over.
+* Imported usage keeps its original computer on both ledgers. For each computer,
+  keep the complete import ahead of an incomplete one, then the later export, with
+  ties going to the edge. This selects the computer's whole set of rows. On that set,
+  measurements beat imports of the same session and quarter. For overlapping imports
+  from different computers, the edge wins. Imported names stay distinct so the user
+  can remove each computer by name.
 * Shared face (tasks, memos, reports...): the union. A row both changed is merged
   field by field with the conflict rules of the sync (aiteam.sync.merge): a status
   only moves forward (STATUS_RANKS), together with its companion fields; an
@@ -45,10 +51,10 @@ Rules, table by table (every ORM table falls in one group of aiteam.sync.tables)
 * Dead tables: the union. Sync bookkeeping: reset to a standalone baseline (the
   tombstones are joined).
 
-Every losing value, every deletion decision and every lone row a unique value keeps
-out is listed (report JSON and a readable summary). A unique value held by different
-rows on the two sides (the same project root, team name...) stops the merge: no id
-is rewritten here.
+The JSON report and readable summary list field conflicts, deletions and rows
+excluded by unique collisions. The ledger totals count rows displaced by another
+copy of a quarter. A unique value held by different rows on the two sides (the
+same project root, team name...) stops the merge. The script preserves row IDs.
 
 Without ``--apply`` (the default) the merge runs on a working copy and writes its
 report and the merged database under ``OUT/preview``; nothing else is touched. With
@@ -99,6 +105,8 @@ from sqlalchemy import DateTime  # noqa: E402
 
 from aiteam.ids import content_id  # noqa: E402
 from aiteam.storage.models import Base, TaskMemoModel  # noqa: E402
+from aiteam.storage.partition import claude_agent_source, import_origin, is_imported  # noqa: E402
+from aiteam.storage.usage_imports import available_name  # noqa: E402
 from aiteam.sync.merge import STATUS_RANKS, decode, revision_of  # noqa: E402
 from aiteam.sync.rows import quote, stored_form  # noqa: E402
 from aiteam.sync.tables import (  # noqa: E402
@@ -110,11 +118,12 @@ from aiteam.sync.tables import (  # noqa: E402
     SESSION_TABLES,
     SHARED_TABLES,
     SYNC_BOOKKEEPING_TABLES,
+    USAGE_LEDGER_TABLES,
     sync_key,
 )
-from aiteam.types import NODE_ID_PATTERN, NodeIdentity, NodeRole, TaskMemo  # noqa: E402
+from aiteam.types import NODE_ID_PATTERN, HarnessId, NodeIdentity, NodeRole, TaskMemo  # noqa: E402
 
-SCRIPT_VERSION = 1
+SCRIPT_VERSION = 2
 
 EXIT_OK, EXIT_USAGE, EXIT_MISMATCH, EXIT_COLLISION, EXIT_SYNCED, EXIT_CHANGED = 0, 2, 3, 4, 5, 6
 
@@ -181,6 +190,7 @@ PROJECT_CHILDREN = ("tasks", "task_memos", "meetings", "reports", "leader_briefi
 # Tables decided before the rest: later ones depend on their decisions (project
 # deletions, renumbered observations).
 _FIRST = ("projects", "codex_usage_observations")
+_USAGE_IMPORTS = "usage_imports"
 
 _VALUE_LIMIT = 2000
 
@@ -432,10 +442,12 @@ class Merger:
         # Journal positions up to the edge's last number are not the center's.
         self.seq_floor = int(self.conn.execute(
             "SELECT coalesce(max(seq), 0) FROM e.codex_usage_observations").fetchone()[0])
+        self._settle_usage_imports()
+        self._resolve_usage_cells()
         orm = set(Base.metadata.tables)
         order = [t for t in _FIRST if t in orm] + sorted(orm - set(_FIRST))
         for table in order:
-            if table in SYNC_BOOKKEEPING_TABLES:
+            if table in SYNC_BOOKKEEPING_TABLES or table == _USAGE_IMPORTS:
                 continue
             if table in CLEARED:
                 self._clear(table)
@@ -448,6 +460,7 @@ class Merger:
             else:
                 raise MergeAbortError(EXIT_MISMATCH,
                                       f"{table} 没有归入任何同步分组（aiteam.sync.tables），不知道怎么合并")
+        self._refresh_import_totals()
         self._reset_sync_bookkeeping()
         self._note_other_tables(orm)
         for table, stats in self.report.tables.items():
@@ -461,6 +474,131 @@ class Merger:
         names = [d[0] for d in cursor.description]
         return [dict(zip(names, row, strict=True)) for row in cursor.fetchall()]
 
+    # -- portable usage -----------------------------------------------------------------
+
+    def _register_usage_session_key(self) -> None:
+        """Match native and portable transcript IDs, even when sync skipped the original agent."""
+        agents: dict[str, str] = {}
+        skipped: dict[tuple[str, str], str] = {}
+        for schema in _SCHEMA.values():
+            rows = self.conn.execute(
+                f"SELECT a.id, a.session_id, a.role, a.cc_tool_use_id FROM {schema}.agents a WHERE EXISTS "
+                f"(SELECT 1 FROM {schema}.usage_time_buckets u WHERE u.source_id = a.id AND u.harness = ?)",
+                (HarnessId.CLAUDE_CODE.value,),
+            )
+            for source, *identity in rows:
+                portable = claude_agent_source(*identity)
+                if portable is not None:
+                    agents.setdefault(source, portable)
+            saved = self.conn.execute(
+                f"SELECT upload_node, source_id, portable_source FROM {schema}.usage_source_aliases",
+            )
+            for origin, source, portable in saved:
+                skipped.setdefault((origin, source), portable)
+
+        def session_id(source: str, origin: str) -> str:
+            return agents.get(source) or skipped.get((origin, source), source)
+
+        self.conn.create_function("usage_session_id", 2, session_id, deterministic=True)
+
+    @staticmethod
+    def _discarded_import(schema: str, alias: str) -> str:
+        return ("EXISTS (SELECT 1 FROM temp.discarded_usage_imports i "
+                f"WHERE i.origin_node = {alias}.origin_node AND i.schema_name = '{schema}')")
+
+    def _usage_cell_origins(self, schema: str) -> str:
+        rows = " UNION ALL ".join(
+            f"SELECT source_id, bucket_epoch, origin_node FROM {schema}.{quote(table)} r "
+            f"WHERE NOT {self._discarded_import(schema, 'r')}"
+            for table in sorted(USAGE_LEDGER_TABLES)
+        )
+        return ("SELECT usage_session_id(source_id, origin_node) AS session_id, bucket_epoch, "
+                "coalesce(min(origin_node) FILTER (WHERE NOT is_imported(origin_node)), min(origin_node)) AS origin "
+                f"FROM ({rows}) GROUP BY 1, 2")
+
+    def _resolve_usage_cells(self) -> None:
+        """Choose once for both ledgers when a cell overlaps an import."""
+        self.conn.create_function("is_imported", 1, is_imported, deterministic=True)
+        self._register_usage_session_key()
+        self.conn.execute("CREATE TEMP TABLE usage_cell_winners (session_id TEXT, bucket_epoch INTEGER, "
+                          "winner TEXT, PRIMARY KEY (session_id, bucket_epoch)) WITHOUT ROWID")
+        edge, center = _SCHEMA[EDGE], _SCHEMA[CENTER]
+        pairs = self.conn.execute(
+            f"WITH edge AS ({self._usage_cell_origins(edge)}), center AS ({self._usage_cell_origins(center)}) "
+            "SELECT edge.session_id, edge.bucket_epoch, edge.origin, center.origin FROM edge JOIN center "
+            "USING (session_id, bucket_epoch) WHERE is_imported(edge.origin) OR is_imported(center.origin)"
+        )
+        self.conn.executemany("INSERT INTO usage_cell_winners VALUES (?, ?, ?)", (
+            (source, epoch, center if is_imported(edge_origin) and not is_imported(center_origin) else edge)
+            for source, epoch, edge_origin, center_origin in pairs
+        ))
+
+    def _discarded_usage_row(self, schema: str, alias: str) -> str:
+        return (f"({self._discarded_import(schema, alias)} OR EXISTS (SELECT 1 FROM temp.usage_cell_winners w "
+                f"WHERE w.session_id = usage_session_id({alias}.source_id, {alias}.origin_node) "
+                f"AND w.bucket_epoch = {alias}.bucket_epoch AND w.winner != '{schema}'))")
+
+    def _source_rows(self, table: str, schema: str) -> str:
+        source = f"{schema}.{quote(table)}"
+        if table in USAGE_LEDGER_TABLES:
+            return f"(SELECT r.* FROM {source} r WHERE NOT {self._discarded_usage_row(schema, 'r')})"
+        return source
+
+    @staticmethod
+    def _center_import_wins(edge: dict, center: dict) -> bool:
+        if bool(edge["complete"]) != bool(center["complete"]):
+            return bool(center["complete"])
+        return _center_later(parse_time(edge["exported_at"]), parse_time(center["exported_at"]))
+
+    def _settle_usage_imports(self) -> None:
+        """Select a single receipt and all its rows, before checking overlaps between computers."""
+        edge, center = ({row["computer_id"]: row for row in self._rows(f"SELECT * FROM {schema}.{_USAGE_IMPORTS}")}
+                        for schema in _SCHEMA.values())
+        self._union_plain(_USAGE_IMPORTS, "local")
+        stats = self.report.stats(_USAGE_IMPORTS, "local")
+        chosen = [(EDGE, row) for computer, row in edge.items() if computer not in center]
+        chosen.extend((CENTER, row) for computer, row in center.items() if computer not in edge)
+        discarded = []
+        for computer in edge.keys() & center.keys():
+            left, right = edge[computer], center[computer]
+            stats.both_differ += left != right
+            if self._center_import_wins(left, right):
+                chosen.append((CENTER, right))
+                discarded.append((import_origin(computer), _SCHEMA[EDGE]))
+            else:
+                chosen.append((EDGE, left))
+                discarded.append((import_origin(computer), _SCHEMA[CENTER]))
+        self.conn.execute("CREATE TEMP TABLE discarded_usage_imports (origin_node TEXT PRIMARY KEY NOT NULL, "
+                          "schema_name TEXT NOT NULL) WITHOUT ROWID")
+        self.conn.executemany("INSERT INTO discarded_usage_imports VALUES (?, ?)", discarded)
+        self._write_selected_usage_imports(chosen, edge)
+
+    def _write_selected_usage_imports(self, chosen: list[tuple[str, dict]], edge: dict[str, dict]) -> None:
+        """Reserve retained names first and assign each duplicate a free suffix."""
+        used = {row["name"].casefold() for _, row in chosen}
+        claimed: set[str] = set()
+        for _, row in sorted(chosen, key=lambda item: (item[0] != EDGE, item[1]["computer_id"])):
+            computer, preferred = row["computer_id"], row["name"]
+            label = preferred.casefold()
+            name = available_name(preferred, used) if label in claimed else preferred
+            claimed.add(label)
+            used.add(name.casefold())
+            baseline = edge.get(computer, row)
+            values = {field: value for field, value in {**row, "name": name}.items() if value != baseline[field]}
+            self._write(_USAGE_IMPORTS, ("computer_id",), row, values)
+
+    def _refresh_import_totals(self) -> None:
+        totals = {origin: (requests, first, last) for origin, requests, first, last in self.conn.execute(
+            "SELECT origin_node, sum(requests), min(bucket_epoch), max(bucket_epoch) FROM main.usage_time_buckets "
+            "WHERE is_imported(origin_node) GROUP BY origin_node"
+        )}
+        computers = self.conn.execute(f"SELECT computer_id FROM main.{_USAGE_IMPORTS}").fetchall()
+        self.conn.executemany(f"UPDATE main.{_USAGE_IMPORTS} SET requests = ?, first_bucket = ?, last_bucket = ? "
+                              "WHERE computer_id = ?", [
+                                  (*totals.get(import_origin(computer), (0, None, None)), computer)
+                                  for (computer,) in computers
+                              ])
+
     # -- synced tables ------------------------------------------------------------------
 
     def _merge_synced(self, table: str, group: str) -> None:
@@ -470,6 +608,12 @@ class Merger:
         node_local = _node_local(self.conn, table, key)
         compared = [c for c in columns if c != ORIGIN_COLUMN and c not in node_local]
         stats.edge, stats.center = self._count("e", table), self._count("c", table)
+
+        if table in USAGE_LEDGER_TABLES:
+            stats.deleted = self.conn.execute(f"DELETE FROM main.{quote(table)} AS r WHERE "
+                                              f"{self._discarded_usage_row(_SCHEMA[EDGE], 'r')}").rowcount
+            stats.skipped = self.conn.execute(f"SELECT count(*) FROM c.{quote(table)} r WHERE "
+                                             f"{self._discarded_usage_row(_SCHEMA[CENTER], 'r')}").fetchone()[0]
 
         for edge_row, center_row in self._differing(table, key, compared):
             stats.both_differ += 1
@@ -487,24 +631,24 @@ class Merger:
         else:
             # New on the edge: already in the merged copy. New on the center: its node's.
             stats.lone_edge = self._lone_count(table, key, "e", "c")
-            self._insert_center(table, key, columns, node_local, [(row, self.center_node) for row in lone_center],
-                                stats)
+            rows = [(row, row[ORIGIN_COLUMN] if table in USAGE_LEDGER_TABLES and is_imported(row[ORIGIN_COLUMN])
+                     else self.center_node) for row in lone_center]
+            self._insert_center(table, key, columns, node_local, rows, stats)
 
     def _differing(self, table: str, key: tuple[str, ...], compared: list[str]) -> Iterator[tuple[dict, dict]]:
         """Pairs (edge row, center row) under one key whose compared columns differ."""
         differs = " OR ".join(f"NOT (e.{quote(c)} IS x.{quote(c)})" for c in compared)
         order = ", ".join(f"e.{quote(c)}" for c in key)
         on = _join(key, "e", "x")
-        edge_rows = self._rows(f"SELECT e.* FROM e.{quote(table)} e JOIN c.{quote(table)} x ON {on} "
-                               f"WHERE {differs} ORDER BY {order}")
-        center_rows = self._rows(f"SELECT x.* FROM e.{quote(table)} e JOIN c.{quote(table)} x ON {on} "
-                                 f"WHERE {differs} ORDER BY {order}")
+        edge, center = (self._source_rows(table, schema) for schema in _SCHEMA.values())
+        join = f"FROM {edge} e JOIN {center} x ON {on} WHERE {differs} ORDER BY {order}"
+        edge_rows = self._rows(f"SELECT e.* {join}")
+        center_rows = self._rows(f"SELECT x.* {join}")
         return zip(edge_rows, center_rows, strict=True)
 
-    @staticmethod
-    def _lone_sql(table: str, key: tuple[str, ...], here: str, there: str, what: str) -> str:
-        return (f"SELECT {what} FROM {here}.{quote(table)} h WHERE NOT EXISTS "
-                f"(SELECT 1 FROM {there}.{quote(table)} o WHERE {_join(key, 'o', 'h')})")
+    def _lone_sql(self, table: str, key: tuple[str, ...], here: str, there: str, what: str) -> str:
+        return (f"SELECT {what} FROM {self._source_rows(table, here)} h WHERE NOT EXISTS "
+                f"(SELECT 1 FROM {self._source_rows(table, there)} o WHERE {_join(key, 'o', 'h')})")
 
     def _lone(self, table: str, key: tuple[str, ...], here: str, there: str) -> list[dict[str, Any]]:
         """Rows of ``here`` whose key ``there`` does not hold."""

@@ -54,7 +54,7 @@ from aiteam.clock import from_timestamp, utc_now
 from aiteam.config import settings
 from aiteam.services import token_attribution
 from aiteam.types import TokenSource
-from aiteam.usage_tally import BucketRow
+from aiteam.usage_tally import PricedBucketRow
 
 # 进程内节流状态的上限。一个 API 进程可以横跨很多会话，字典本身很小（每会话两个
 # 时间戳），但无上限的字典在长命进程里就是慢性泄漏。超限时整体丢弃：节流状态丢了
@@ -142,7 +142,7 @@ class UsageSnapshot:
     forced: bool
     # The same parse split into 15-minute buckets (the time-bucketed usage ledger),
     # as plain rows: also a snapshot of the whole session, written by compare-and-overwrite.
-    buckets: tuple[BucketRow, ...] = ()
+    buckets: tuple[PricedBucketRow, ...] = ()
 
     def as_agent_updates(self) -> dict[str, Any]:
         """Fields to write onto the leader row — every one is an assignment.

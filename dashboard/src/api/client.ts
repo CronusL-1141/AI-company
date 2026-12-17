@@ -80,7 +80,7 @@ export function getCurrentProjectId(): string | null {
   return currentProjectId;
 }
 
-export async function apiFetch<T>(path: string, options?: RequestInit): Promise<T> {
+async function fetchResponse(path: string, options?: RequestInit): Promise<Response> {
   const projectHeaders: Record<string, string> = {};
   // Project scope is an ECOSYSTEM-ONLY filter — attach X-Project-Id/Dir ONLY to /api/ecosystem
   // requests. Attaching them globally (the original behavior) leaked the selected/persisted project
@@ -95,21 +95,37 @@ export async function apiFetch<T>(path: string, options?: RequestInit): Promise<
     if (currentProjectId) projectHeaders['X-Project-Id'] = currentProjectId;
   }
 
+  const res = await fetch(`${API_BASE}${path}`, {
+    ...options,
+    headers: { 'Content-Type': 'application/json', ...projectHeaders, ...options?.headers },
+  });
+  if (!res.ok) {
+    const error = await res.json().catch(() => ({ detail: res.statusText }));
+    throw new ApiHttpError(res.status, error.detail ?? error.error ?? 'API request failed');
+  }
+  return res;
+}
+
+export async function apiFetch<T>(path: string, options?: RequestInit): Promise<T> {
   try {
-    const res = await fetch(`${API_BASE}${path}`, {
-      ...options,
-      headers: { 'Content-Type': 'application/json', ...projectHeaders, ...options?.headers },
-    });
-    if (!res.ok) {
-      const error = await res.json().catch(() => ({ detail: res.statusText }));
-      throw new ApiHttpError(res.status, error.detail ?? error.error ?? 'API request failed');
-    }
+    const res = await fetchResponse(path, options);
     // The connection can also close after headers arrive, while reading JSON.
     const body = await res.json();
     if (body && typeof body === 'object' && !Array.isArray(body) && body.success === false) {
       throw refusal(body);
     }
     return body;
+  } catch (error) {
+    if (error instanceof TypeError) throw new ApiConnectionError();
+    throw error;
+  }
+}
+
+/** Download a file through the same API base and HTTP error handling as JSON requests. */
+export async function apiFetchFile(path: string, options?: RequestInit) {
+  try {
+    const res = await fetchResponse(path, options);
+    return { blob: await res.blob(), headers: res.headers };
   } catch (error) {
     if (error instanceof TypeError) throw new ApiConnectionError();
     throw error;

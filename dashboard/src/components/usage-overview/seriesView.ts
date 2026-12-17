@@ -20,7 +20,10 @@ export interface ShownGroup extends SeriesGroup {
   holds: Figure[];
 }
 
-function groupName(group: Pick<SeriesGroup, 'key' | 'label'>, split: SeriesSplit, t: Translations, nodes: SyncNodes | undefined): string {
+function groupName(
+  group: Pick<SeriesGroup, 'key' | 'label'>, split: SeriesSplit, t: Translations,
+  nodes: SyncNodes | undefined, projectNames?: ReadonlyMap<string, string>,
+): string {
   const text = t.usageOverview;
   if (group.key === OTHER_GROUP) return text.other;
   if (group.key === UNASSIGNED) return text.unassigned;
@@ -28,19 +31,21 @@ function groupName(group: Pick<SeriesGroup, 'key' | 'label'>, split: SeriesSplit
     case 'model':
       return group.label ?? text.unknownModel;
     case 'project':
-      return group.label ?? text.deletedProject(group.key.slice(0, 8));
+      return projectNames?.get(group.key) ?? group.label ?? text.deletedProject(group.key.slice(0, 8));
     case 'node':
       return nodeName(group.label, nodes, t);
   }
 }
 
-export function shownGroups(series: UsageSeries, t: Translations, nodes: SyncNodes | undefined): ShownGroup[] {
+export function shownGroups(
+  series: UsageSeries, t: Translations, nodes: SyncNodes | undefined, projectNames?: ReadonlyMap<string, string>,
+): ShownGroup[] {
   return series.groups.map((group) => ({
     ...group,
-    name: groupName(group, series.group_by, t, nodes),
+    name: groupName(group, series.group_by, t, nodes, projectNames),
     fill: `var(--usage-series-${group.color ?? (group.key === UNASSIGNED ? 'unassigned' : 'other')})`,
     holds: group.members.map((member) => ({
-      label: groupName(member, series.group_by, t, nodes),
+      label: groupName(member, series.group_by, t, nodes, projectNames),
       value: `${member.requests.toLocaleString('en-US')} ${t.usageOverview.measureMessages}`,
     })),
   }));

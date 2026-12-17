@@ -1,4 +1,4 @@
-import { Link, useParams } from 'react-router-dom';
+import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -299,6 +299,9 @@ function WorktreeCard({ worktrees }: { worktrees: SummaryWorktree[] | null | und
 export function ProjectDetailPage() {
   const t = useT();
   const { projectId } = useParams<{ projectId: string }>();
+  const [search, setSearch] = useSearchParams();
+  const tab = search.get('tab');
+  const activeTab = tab === 'usage' || tab === 'ecosystem' ? tab : 'teams';
   const { data: projectData, isLoading: projectLoading, error: projectError } = useProject(projectId ?? '');
   const { data: teamsData } = useTeams();
   const { data: projSummary, isLoading: summaryLoading, error: summaryError } = useProjectSummary(projectId ?? '');
@@ -394,7 +397,12 @@ export function ProjectDetailPage() {
       </Card>
 
       {/* Tabs: 团队总览 / 用量 / Ecosystem 设置 */}
-      <Tabs defaultValue="teams">
+      <Tabs value={activeTab} onValueChange={(value) => setSearch((previous) => {
+        const next = new URLSearchParams(previous);
+        if (value === 'teams') next.delete('tab');
+        else next.set('tab', value);
+        return next;
+      }, { replace: true })}>
         <TabsList variant="line" className="gap-3">
           <TabsTrigger value="teams">{t.projectDetail.tabTeams}</TabsTrigger>
           <TabsTrigger value="usage">{t.projectDetail.tabUsage}</TabsTrigger>

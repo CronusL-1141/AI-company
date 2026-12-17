@@ -231,6 +231,10 @@ class InputGuardrailMiddleware(BaseHTTPMiddleware):
         path = request.url.path
         if not path.startswith("/api/") or any(path.startswith(p) for p in _GUARDRAIL_SKIP_PREFIXES):
             return await call_next(request)
+        # This endpoint takes a raw archive, which its parser validates after bounded streaming.
+        # Content-Type can be absent or describe a decompressed JSON Lines file.
+        if request.method == "POST" and path == "/api/usage/imports":
+            return await call_next(request)
 
         if not _is_json_body(request.headers.get("content-type", "")):
             return await call_next(request)
