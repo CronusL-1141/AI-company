@@ -95,6 +95,8 @@ docs/*
 !docs/os-guidance-design.md
 # MCP 工具面整改（核心与可选组、合并、参数返回报错规则、核心描述定稿）的设计来源
 !docs/tool-surface-redesign.md
+# docs/desktop-update-design.md 是桌面版自动更新与内测分发的设计正本（任务 084a9266）
+!docs/desktop-update-design.md
 
 # Node (Dashboard)
 dashboard/node_modules/
