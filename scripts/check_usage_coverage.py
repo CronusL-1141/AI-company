@@ -85,8 +85,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from usage_surface import (  # noqa: E402  — 必须在 sys.path 就位之后
     AGGREGATE_REQUIRED_FIELDS,
     COVERAGE_MARKERS,
+    COVERAGE_OFF_PAGE,
     FRONTEND_COVERAGE_GAP,
     FRONTEND_SURFACES,
+    OFF_PAGE_RULING,
     PY_SURFACES,
     SERIES_ANSWER_FIELD,
     SERIES_STEP_FIELD,
@@ -263,8 +265,8 @@ def check_python() -> tuple[list[str], list[str]]:
 def check_frontend() -> tuple[list[str], list[str]]:
     """前端：usage_sum 数值一旦上页面，必须同屏带未归因标注。
 
-    今天这条是上膛未击发——四层用量列还没有出现在任何页面上。阶段 5 的 ``/usage``
-    页一落地它就自动生效，那正是最容易"先把数字放上去，覆盖率下个版本再说"的时刻。
+    按文件核：提到任一层字段名的前端文件，自己就得带着覆盖率或未归因的字样；
+    ``COVERAGE_OFF_PAGE`` 点名的几个除外，多点了名也红。
     """
     import aiteam.types as t
 
@@ -276,6 +278,7 @@ def check_frontend() -> tuple[list[str], list[str]]:
         return problems, warnings
 
     layers = re.compile("|".join(re.escape(x) for x in t.TOKEN_LAYERS))
+    unmarked: set[str] = set()
     for path in sorted(dash.rglob("*.ts")) + sorted(dash.rglob("*.tsx")):
         try:
             text = path.read_text(encoding="utf-8")
@@ -285,11 +288,16 @@ def check_frontend() -> tuple[list[str], list[str]]:
             continue
         rel = path.relative_to(ROOT).as_posix()
         if not any(m in text for m in COVERAGE_MARKERS):
-            problems.append(
-                f"{rel}: 呈现了 usage_sum 四层用量却没有任何未归因/覆盖率标注 —— "
-                f"同屏红线（需出现其一：{'/'.join(COVERAGE_MARKERS)}）"
-            )
+            unmarked.add(rel)
+    problems += [
+        f"{rel}: 呈现了 usage_sum 四层用量却没有任何未归因/覆盖率标注 —— "
+        f"同屏红线（需出现其一：{'/'.join(COVERAGE_MARKERS)}）"
+        for rel in sorted(unmarked - set(COVERAGE_OFF_PAGE))
+    ]
+    problems += [f"{rel}: COVERAGE_OFF_PAGE 点了名，但它不缺标注或已不在，请清理"
+                 for rel in sorted(set(COVERAGE_OFF_PAGE) - unmarked)]
     warnings.append(f"前端整体缺口: {FRONTEND_COVERAGE_GAP}")
+    warnings.append(f"已裁定不上页面: {OFF_PAGE_RULING}")
     return problems, warnings
 
 

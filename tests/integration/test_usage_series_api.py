@@ -9,6 +9,7 @@ import pytest
 
 from aiteam.api.routes import usage as usage_routes
 from aiteam.clock import from_timestamp
+from aiteam.types import TOKEN_LAYERS
 
 from ._usage_page import CC, CODEX, TODAY, Page, days_ago, local
 
@@ -259,6 +260,25 @@ def test_models_beyond_seven_are_one_group_that_names_them(page):
     ]
 
 
+def test_unfolded_every_project_has_its_own_numbers(page):
+    for n in range(9):
+        page.used(local(days_ago(n), 9), project=f"p-{n}", requests=20 - n)
+    page.used(local(TODAY, 9), project=None, requests=50)
+    asked = {"grain": "day", "span": 30, "group_by": "project"}
+
+    folded = {group["key"]: group for group in page.read(**asked)["groups"]}
+    assert [member["key"] for member in folded.pop("other")["members"]] == ["p-7", "p-8"]
+
+    split = page.read(**asked, fold=False)
+    assert {group["key"] for group in split["groups"]} == {*(f"p-{n}" for n in range(9)), "unassigned"}
+    assert all(group["members"] == [] for group in split["groups"])
+    used = {key: value["requests"] for bucket in split["buckets"] for key, value in bucket["values"].items()}
+    assert used == {**{f"p-{n}": 20 - n for n in range(9)}, "unassigned": 50}
+    # The seven with a colour keep it; the others have none.
+    colours = {key: group["color"] for key, group in folded.items()}
+    assert {group["key"]: group["color"] for group in split["groups"]} == {**colours, "p-7": None, "p-8": None}
+
+
 def test_a_model_keeps_its_colour_in_every_view(page):
     page.used(local(days_ago(90), 9), model="m-old", project="p-1", requests=50)
     page.used(local(days_ago(9), 9), model="m-new", project="p-2", requests=90)
@@ -286,6 +306,47 @@ def test_usage_splits_and_filters_by_machine(page):
         alone = page.read(grain="day", span=365, origin=origin)
         assert alone["buckets"][-1]["values"]["codex:m-1"]["requests"] == requests
         assert alone["recorded_from"] == TODAY.isoformat()  # the other machine's history is not this one's
+
+
+def test_a_host_alone_equals_its_share_of_the_whole(page):
+    # Given two hosts on the same days, projects and model, and a day each was open without usage
+    for back in range(3):
+        for harness, share in ((CC, 1), (CODEX, 10)):
+            for project in ("p-1", None):
+                page.used(local(days_ago(back), 9), harness=harness, project=project, requests=share + back,
+                          layers=(share, 2 * share, 3 * share, back * share))
+    page.opened(local(days_ago(5), 9), harness=CC)
+    page.opened(local(days_ago(6), 9), harness=CODEX)
+    page.opened(local(days_ago(7), 9), harness=None)  # names no host, so it is no one's activity
+
+    # When everything and each host are read
+    for narrowed in ({}, {"project_id": "p-1"}, {"project_id": "unassigned"}):
+        whole, cc, codex = (page.read(grain="day", span=30, group_by="none", **narrowed, **host)["buckets"]
+                            for host in ({}, {"harness": CC}, {"harness": CODEX}))
+
+        # Then the two add up to everything, layer by layer, and each day has only the host asked for
+        for together, *each in zip(whole, cc, codex, strict=True):
+            for count in (*TOKEN_LAYERS, "requests"):
+                shares = [step["values"]["all"][count] for step in each if step["values"]]
+                assert sum(shares) == (together["values"]["all"][count] if together["values"] else 0), count
+    assert cc[-1]["values"]["all"]["output_tokens"] == 2
+    assert {group["harness"] for group in page.read(grain="day", span=7, harness=CC)["groups"]} == {CC}
+
+    # And a day is active for the host that was
+    def active(**host):
+        return [back for back in range(30) if page.days(**host)[days_ago(back).isoformat()]["active"]]
+    assert (active(), active(harness=CC), active(harness=CODEX)) == ([0, 1, 2, 5, 6, 7], [0, 1, 2, 5], [0, 1, 2, 6])
+
+
+def test_which_hosts_have_usage_does_not_depend_on_the_one_asked_for(page):
+    page.used(local(days_ago(40), 9), harness=CC, project="p-1")
+    page.used(local(TODAY, 9), harness=CODEX)
+    for narrowed in ({}, {"harness": CC}, {"harness": CODEX}, {"project_id": "p-1", "harness": CODEX}):
+        assert set(page.read(grain="hour", span=24, **narrowed)["coverage"]) == {CC, CODEX}
+
+
+def test_a_host_the_service_does_not_know_is_refused(page):
+    page.read(expect=422, grain="day", span=7, harness="nobody")
 
 
 def test_everything_can_be_one_group(page):

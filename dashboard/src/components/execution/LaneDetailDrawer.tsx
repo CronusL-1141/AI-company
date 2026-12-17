@@ -7,12 +7,12 @@ import { Sheet, SheetContent, SheetHeader, SheetTitle } from '@/components/ui/sh
 import { Skeleton } from '@/components/ui/skeleton';
 import { StatusIcon } from '@/components/agents/ActivityLog';
 import { ContextWatermarkBar } from '@/components/shared/ContextWatermarkBar';
-import { unattributedReasonLabel } from '@/components/usage/unattributedReasons';
 import { useT } from '@/i18n';
 import type { Translations } from '@/i18n';
 import { formatDateTime, formatTime } from '@/lib/datetime';
+import { formatTokenCount } from '@/lib/usageCount';
 import { LaneStateBadge } from './LaneStateBadge';
-import { formatTokenCount } from './laneFormat';
+import { unmeasuredReason } from './unmeasuredReasons';
 
 const RECENT_TOOLS = 20;
 
@@ -45,6 +45,7 @@ function Note({ note, empty }: { note: LaneNote | null; empty: string }) {
 function Usage({ detail, t }: { detail: LaneDetail; t: Translations }) {
   const usage = detail.usage;
   const measured = usage.measured_at !== null;
+  const reason = usage.unmeasurable ? unmeasuredReason(t, usage.unmeasurable) : undefined;
   const value = (n: number | null) => (measured && n !== null ? formatTokenCount(n) : t.execution.notMeasured);
   const layers: [string, number | null][] = [
     [t.execution.layerOutput, usage.output_tokens],
@@ -73,8 +74,8 @@ function Usage({ detail, t }: { detail: LaneDetail; t: Translations }) {
       </dl>
       {measured && <p className="text-muted-foreground">{t.execution.measuredAt}: {formatDateTime(usage.measured_at)}</p>}
       {usage.unmeasurable && (
-        <p className="text-amber-700 dark:text-amber-300" title={unattributedReasonLabel(t, usage.unmeasurable)?.hint}>
-          {t.execution.unattributedReason(unattributedReasonLabel(t, usage.unmeasurable)?.name ?? usage.unmeasurable)}
+        <p className="text-amber-700 dark:text-amber-300" title={reason?.hint}>
+          {t.execution.unattributedReason(reason?.name ?? usage.unmeasurable)}
         </p>
       )}
       {usage.ctx_pct !== null && (

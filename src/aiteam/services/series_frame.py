@@ -5,7 +5,8 @@ are two answers on one set of steps and group keys, so a reader can put them sid
 
 The groups are :class:`Palette`'s: which models, projects or machines have a colour. One
 list for the last year, whatever the filter or the length asked for, so a model keeps its
-colour in every view; the rest are one group that names its members.
+colour in every view; the rest are one group that names its members, or, in a query that
+does not fold, a group each without a colour.
 """
 
 from __future__ import annotations
@@ -63,7 +64,7 @@ async def read_frame(session: AsyncSession, query: SeriesQuery, *, now: datetime
                 if project["project_id"] is None:
                     names.setdefault(project["scope_id"], f"{project['name']}（{computer.name}）")
     return SeriesFrame(clock, clock.axis(query.grain, query.span, at), parts,
-                       Palette(query.group_by, parts, names), computers)
+                       Palette(query.group_by, parts, names, fold=query.fold), computers)
 
 
 def model_key(harness: str, model: str) -> str:
@@ -87,8 +88,10 @@ class Palette:
     first used, so a newcomer takes the next number instead of renumbering the others.
     """
 
-    def __init__(self, grouping: UsageSeriesGrouping, parts: Iterable[LedgerPart], names: dict[str, str]) -> None:
-        self._grouping, self._names = grouping, names
+    def __init__(
+        self, grouping: UsageSeriesGrouping, parts: Iterable[LedgerPart], names: dict[str, str], *, fold: bool,
+    ) -> None:
+        self._grouping, self._names, self._fold = grouping, names, fold
         requests: Counter[str] = Counter()
         first_used: dict[str, int] = {}
         for part in parts:
@@ -116,7 +119,7 @@ class Palette:
                 return UsageSeriesGroup(key=USAGE_GROUP_ALL)
 
     def _folded(self, key: str) -> bool:
-        return key not in self._colors and key not in (USAGE_UNASSIGNED, USAGE_GROUP_ALL)
+        return self._fold and key not in self._colors and key not in (USAGE_UNASSIGNED, USAGE_GROUP_ALL)
 
     def key(self, harness: str, value: str | None) -> str:
         """The key under which the numbers of one host's model, project or machine are shown."""

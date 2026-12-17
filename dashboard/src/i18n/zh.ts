@@ -15,7 +15,6 @@ export const zh = {
     failures: '失败分析',
     prompts: 'Prompt Registry',
     ecosystem: '生态档案',
-    usage: '用量归因',
     usageOverview: '用量概览',
     accountUsage: '套餐用量（Codex）',
     workflowAssets: '工作流资产',
@@ -1074,103 +1073,6 @@ export const zh = {
     colTopFailureReasons: 'Top 失败原因',
   },
   allFilter: '全部',
-  externalExec: {
-    launchTitle: 'Codex 启动记录（Claude Code 自动观察）',
-    launchNotice: '仅展示已保存的启动参数；实际执行档位未观测。未绑定记录不参与档位计价，不能据此认定费用或完整覆盖。',
-    launchEmpty: '没有已保存的启动记录；不代表没有启动过。',
-    launchRequestedTier: '请求档位',
-    launchRequestedModel: '请求模型',
-    launchRequestedEffort: '请求推理强度',
-    launchBindingReason: '绑定说明',
-    launchExecutionFailed: '命令执行失败',
-    launchStates: { planned: '拟启动，尚未确认启动', unbound: '未绑定', bound: '已绑定线程', failed: '启动失败' },
-    launchExecModes: { new: '新建线程', resume: '续接线程', fork: '分叉线程', review: '代码审查', unknown: '启动方式未知' },
-    launchThread: '线程',
-    launchReasons: {
-      awaiting_completion: '等待命令完成', complex_shell: '复杂 Shell 命令缺少可靠绑定',
-      background_or_redirect: '后台或重定向执行缺少可靠线程证据', not_json: '未启用 JSON 事件输出',
-      ephemeral: '临时执行缺少持久线程证据', missing_thread_started: '未发现线程启动事件',
-      native_thread_unverified: '原生线程未核实', tool_failed: '命令执行失败',
-      multiple_launches: '同一命令含多个启动，无法唯一绑定', missing_pre_event: '缺少启动前记录',
-      conflicting_thread: '线程绑定冲突', dynamic_shell: '动态 Shell 参数无法可靠解析', bound: '已绑定原生线程',
-      output_pending: '等待日志通道产生原生启动头', unsafe_output_file: '日志路径或文件类型无法安全核验',
-      invalid_output_header: '未找到完整且唯一的原生启动头', stale_output_file: '日志中的线程早于本次启动',
-      output_path_conflict: '同一日志路径对应多次启动，归属不唯一',
-    },
-    bucketPageEmpty: '当前页没有条目（总条目数见桶计数）',
-
-    association: '关联状态',
-    associationStates: {'unverified': '未核对', 'accepted': '已确认', 'rejected': '已拒绝', 'quarantined': '隔离保存'},
-    associationReasons: {'project_not_found': '项目不存在', 'task_not_found': '任务不存在', 'task_project_mismatch': '任务与项目不匹配'},
-    requestedAssociation: '原请求关联',
-    quarantineNotice: '用量已隔离保存，未归入原请求的项目或任务。',
-    threadReceipt: '线程累计回执（含先前回合，不按回合相加）',
-    unknownReceipt: '计数层级未知',
-    zeroUnverified: '零值未核实',
-    zeroUnverifiedNotice: '原生事件返回全零，但未证明真实用量为零；保留原值并标为未核实。',
-    receiptPage: '回执页 / 已保存回执数',
-    journalProjectUnknown: 'Journal 项目归属未知',
-    quarantined: '关联失效的隔离执行',
-    metadataUnverified: '计价元数据齐备但未验证',
-    scanLimit: '最多扫描证据数',
-    bucketRange: '各桶当前条目范围',
-    bucketShown: '当前页条目 / 扫描范围条目数',
-    previousBucket: '上一页桶明细',
-    nextBucket: '下一页桶明细',
-
-    title: '外部 Codex exec 对账',
-    hint: '仅比较已保存证据；外部执行为独立观察账，不并入套餐估值。',
-    cursors: 'Journal 游标数',
-    incomplete: '未读完游标',
-    unknownTimes: '样本含未知时间',
-    yes: '是',
-    no: '否',
-    pageCoverage: (observed: number, total: number) => `当前页证据覆盖：${observed}/${total} 条已记录 usage`,
-    pageCoverageEmpty: '当前页证据覆盖：-（没有已保存执行）',
-    pageCoverageHint: '仅描述当前页已保存执行，不是全账户覆盖率；缺失 usage 为未知。',
-    source: '来源范围',
-    denominator: '观察分母',
-    journal: 'Journal 观察 / 线程',
-    agents: '已登记 Codex Agents',
-    invocations: '已登记外部执行',
-    threads: '已发现去重线程（样本）',
-    overlap: '重叠线程',
-    unknownProject: 'Journal 的项目归属未知',
-    saved: '仅已保存证据；未经过适配器且无回执的 ephemeral 执行不可观察。',
-    scopeAll: '全部项目 / 已保存来源',
-    truncated: '结果已截断：',
-    complete: '当前查询未截断（不代表完整历史）',
-    unregistered: '已发现但未登记线程',
-    noUsage: '已结束但无 usage 回执',
-    noPricing: '有 token，但计价信息不完整',
-    noJournal: '外部执行无 journal',
-    noEvidence: '已登记但无用量证据',
-    running: '仍在执行',
-    empty: '该观察范围内暂无记录',
-    unknown: '未知',
-    receipt: '回合累计回执（不是精确请求次数）',
-    list: '外部执行登记明细（全部历史，分页）',
-    tokens: '总 token（回执字段）',
-    input: '输入（含缓存）',
-    cached: '缓存输入（包含于输入）',
-    output: '输出',
-    reasoning: '推理输出（包含于输出）',
-    cacheWrite: '缓存写入（原生字段）',
-    metric: 'native_activity：原生执行活动回执',
-    model: '模型 / provider / tier',
-    account: '账户归属',
-    status: '执行状态',
-    previous: '上一页',
-    next: '下一页',
-    page: '当前展示 / 已登记总数',
-    missing: '无 usage 回执，用量未知',
-    scopeNotice: '原生套餐百分比与本地用量分别有来源与分母；这些 token 不是套餐剩余额度。',
-    scopeWindow: '证据时间范围',
-    allTime: '全部已保存历史',
-    detail: '查看回执与来源',
-    diagnostics: '诊断',
-    noData: '没有已登记执行；不代表没有执行过。',
-  },
   taskManage: {
     writeWarnings: '任务写入提示',
     dismissWarnings: '关闭提示',
@@ -1243,223 +1145,23 @@ export const zh = {
     placeholder: '搜索 memo / 报告 / 任务 / wf_id / commit…',
     noResults: '无匹配结果',
   },
-  // ───────────────────────────────────────────────────────────────────────────
-  // /usage —— token 用量归因（docs/token-attribution-v1-design.md §5）
-  //
-  // metrics 三段口径定义的中文取自 src/aiteam/types.py 的 TOKEN_METRIC_SPECS，
-  // 那份常量是这套解释的**源头**（它存在的理由就是"同一段解释别在页面、文档、
-  // 注释里各写一版然后各自漂移"）。改动口径措辞时请两边一起改。
-  // ───────────────────────────────────────────────────────────────────────────
-  usage: {
-    title: 'Token 用量归因',
-    subtitle: '内部诊断页：先看测到了多少，再看测到的部分是谁烧的',
-    trendsIn: '按天、按小时的走势见',
-    windowLabel: '统计窗口',
-    windowAll: '全部历史',
-    windowDays: (n: number) => `近 ${n} 天`,
-    refresh: '重新取数',
-    generatedAt: (ts: string) => `取数于 ${ts}`,
 
-    // ① 覆盖率矩阵
-    matrixTitle: '覆盖率矩阵',
-    matrixDesc: '每一行是一条派工路径。口径不同的行不可相加，因此这张表没有合计行。',
-    colPath: '派工路径',
-    colDispatches: '派工数',
-    colMeasured: '已测量',
-    colCoverage: '覆盖率',
-    colMetric: '口径',
-    pathSubagent: '子 agent（含 workflow 派生）',
-    pathLeader: 'Leader 主会话',
-    pathWorkflowSelfReport: 'workflow 自报（历史）',
-    pathToolCall: '工具调用级',
-    notCollected: '设计上不采集',
-    unattributedShort: '未归因',
-    noTotalRow: '无合计行 —— usage_sum 与 ctx_last 实测差 5~25 倍，任何跨行合计都是混口径。',
-    hopsTitle: '归因链各跳可解析率',
-    hopsDesc: '端到端覆盖率是各跳的乘积。用一个标量表达会掩盖真正的瓶颈。',
-    narrowestHop: (edge: string, pct: string) => `全链最窄一跳：${edge} = ${pct}`,
-    // 每行、每一跳的说明（键与后端 types.CoverageNote 一一对应）
-    coverageNotes: {
-      subagent_denominator:
-        '分母 = 已登记的派工行数，一行对应一次派工、一份 transcript。早期版本会把同名的多次派工合并成一行，那段历史里分母偏小、覆盖率偏乐观，被合并掉的那几次派工的用量已被覆写，无法恢复。',
-      leader_separate: '主会话的用量远超全部子 agent 之和，与子 agent 分列呈现，默认不合并。',
-      workflow_self_report:
-        '口径不同，不可与上面几行相加；自报值缺失补不回来（那次运行的 JSON 从头就没带遥测）。',
-      tool_call_not_collected: (activities: number) =>
-        `设计上不采集：${activities.toLocaleString()} 条活动记录没有 token 字段。工具调用按调用计、计费按请求计，两者不一一对应，这是主动选择，不是遗漏。`,
-      hop_session: '由 transcript 路径推出所属会话',
-      hop_project: '派工时由所在队带入',
-      hop_workflow: '分母只数 workflow 派出的子 agent；可解析 = 在 workflow 运行记录里找得到这一行',
-      hop_transcript: '登记了 transcript 路径，是回采与单次实测的前提',
-      hop_task: 'task 边靠记账动作顺带写下，端到端的 task 级归因不可能高于它',
-    },
-    hopWithHarness: (edge: string, harness: string) => `${edge}（${harness}）`,
-    harnessOnlyNote: (harness: string) =>
-      `本行只统计 harness = ${harness} 的派工，不与其他 harness 相加。`,
-    // 排除说明：不是真实派工或会话的行打标后不计入任何统计，行仍留在库里供追溯
-    excludedRows: (n: number, detail: string) =>
-      `已排除 ${n.toLocaleString()} 条空壳或重复记录（${detail}），不计入本页任何统计；这些行仍保留在库里供追溯。`,
-    exclusionKinds: {
-      resume_shell: 'resume 启动空壳',
-      duplicate_transcript: '同一份 transcript 的重复记录',
-    } as Record<string, string>,
-
-    // ② 未归因抽屉
-    unattributedTitle: '未归因下钻',
-    unattributedDesc: '把"覆盖率 n%"变成一句可行动的话：剩下的部分能不能救、怎么救。',
-    recoverable: '可救',
-    unrecoverable: '救不回',
-    notApplicable: '不适用',
-    pending: '暂不可测',
-    reasonNoPath: '从未登记 transcript 路径',
-    reasonNoPathHint:
-      '收尾回执没到、事后按 agent id 也找不到文件的派工（多为会话中断的 workflow 派生行）；行上没有路径线索，回采够不着。仍在运行的派工另算「仍在运行」，不进这一类。',
-    reasonGone: 'transcript 已灭失',
-    reasonGoneHint: '路径在、文件不在。随时间只增不减 —— 回采窗口正在关闭。',
-    reasonNotMeasured: '尚未跑过采集',
-    reasonNotMeasuredHint:
-      '文件在，只是还没测，在源码安装里跑一次回采就能补上：CC 行用 scripts/backfill_token_usage.py，Codex 行用 scripts/backfill_codex_usage.py（Codex 行没有登记路径时按线程 id 找原件）。',
-    reasonByDesign: '设计上不采集',
-    reasonByDesignHint: '工具调用是逐调用粒度、计费是逐请求粒度，两者不一一对应 —— 主动选择，不是遗漏。',
-    reasonSelfReportAbsent: '自报值缺失',
-    reasonSelfReportAbsentHint: '那次 run 的 JSON 从头就没带遥测，没有任何采集能补回来。',
-    reasonMultiTask: 'task 级切不开',
-    reasonMultiTaskHint: 'agent 在多个 task 上留过账，四层数是整个生命周期的合计 —— 如实计未归因，不做平均分摊。',
-    reasonHarnessUnsupported: '宿主暂无用量解析器',
-    reasonHarnessUnsupportedHint:
-      '这个宿主本库还没有用量解析器：文件在，但读不了。有了解析器就可以补上。',
-    reasonArchived: 'transcript 已归档',
-    reasonArchivedHint:
-      '文件不在登记的位置，但在宿主的归档目录里找得到，没有灭失。在源码安装里跑 scripts/backfill_codex_usage.py 回采时，会改指归档原件并补上用量。',
-    reasonInFlight: '仍在运行',
-    reasonInFlightHint:
-      '这次派工还在跑（行仍活跃：busy，或近 30 分钟内还有活动记录），结束后才会测。现在回采会把中途值冻成已测量。',
-    reasonApiErrorOnly: '只有 API 错误',
-    reasonApiErrorOnlyHint:
-      'transcript 里只有宿主本地生成的错误提示（限流、服务端错误等），没有一次计费调用。算未测到，不记成 0。',
-    reasonNoUsageLines: '首个回复前就结束',
-    investigate: '需要排查',
-    reasonParserRejected: (code: string) => `解析器拒测：${code}`,
-    reasonParserRejectedHint: '上次回采被解析器拒绝，未生成用量。请按原因码检查身份、分段或扫描限制等证据；原件或解析条件修复后再回采，重复同一次拒测不会补齐用量。',
-    reasonRolloutNotFound: '查无 rollout，且无登记路径',
-    reasonRolloutNotFoundHint: '上次回采按线程 id 查遍 sessions 与归档未找到原件，行也没有登记路径。请排查落盘、归档与登记链；这不能证明零用量或结构性不落盘，恢复原件后才能重新测量。',
-    reasonNoUsageLinesHint:
-      '没有任何一次回复的用量记录（CC transcript 里一条 assistant 行都没有，或 Codex rollout 里没有用量事件）：agent 在首个回复前就被中断。没答完的那次请求用了多少无从得知，这不是 0，也没有回采能补。',
-    // harness 维度带来的五个成因。措辞与 src/aiteam/types.py 的 UnattributedReason
-    // 同源：那份枚举的类文档才是源头，改这里请两边一起改。
-    // 关键分野：前两个是"本来就没有"，第三个是"本该有却没有" —— 并成一个说法，
-    // 就等于让一次真实的采集断链永远伪装成正常现象。
-    reasonSourceLacksLayer: '源头没有这一层',
-    reasonSourceLacksLayerHint:
-      '该 harness 的源头根本不产这一层，问题在这条路径上不适用 —— 画 0 等于宣称"测过了，结果是零"。',
-    reasonThreadEphemeral: '线程结构性不落盘',
-    reasonThreadEphemeralHint:
-      '这类会话两侧皆不留痕（已实测），本来就没有可采的东西 —— 救不回，但它不是故障。',
-    reasonNoRolloutUnknown: '应落盘却没有',
-    reasonNoRolloutUnknownHint:
-      '本该留痕却没有，成因未定、可能复发 —— 这是采集断链的信号，不是设计如此。断流期间的数据不可重建。',
-    reasonSystemThread: '系统线程',
-    reasonSystemThreadHint:
-      '守护 / 压缩 / 记忆抽取一类的系统线程，token 结构性不可测。计入未归因而不是从分母里删掉 —— 删分母会让覆盖率虚高，而这些线程确实用掉了 token。',
-    reasonDispatchEdgeUnresolved: '派工边未解',
-    reasonDispatchEdgeUnresolvedHint:
-      '子 agent 的行在，但"是哪一次派工把它叫起来的"解不出来。三级来源链全失落时如实标注，不猜一条边挂上去。',
-    // 层可用性三态里唯一需要文案的那一态（LayerState.wire_present_unverified）。
-    // 另两态不需要：available 就照常画数，absent_at_source 画"—"。
-    layerUnverified: '未验证层',
-    layerUnverifiedHint:
-      '协议字段在，但本库从未见过非零值 —— 无法区分"确实一直是 0"与"上游压根没填"，故不作已定真的 0。',
-    samplesOf: (n: number) => `${n} 行样例`,
-    sampleScanNote: (scanned: number) =>
-      `样例取自最近 ${scanned} 行未归因派工，不是全量扫描 —— 上方各类计数才是全量分母。`,
-    noSamples: '本次扫描范围内没有取到这一类的样例',
-
-    // ③ 已归因明细
-    detailTitle: '已归因明细',
-    detailDesc:
-      '主会话与子 agent 分列呈现、默认不合并：实测单个主会话的量级远超全部子 agent 之和，混进一张榜里子 agent 会被彻底淹没。',
-    drillLabel: '下钻路径',
-    drillRoot: '全库',
-    sortNote: '子项按 output_tokens 降序 —— 唯一与"干了多少活"强相关的一层，不是四层之和。',
-    levelProject: '项目',
-    levelSession: '会话',
-    levelWorkflowRun: '工作流运行',
-    levelAgent: 'Agent',
-    levelTask: 'Task',
-    drillInto: (level: string) => `下钻到${level}`,
-    noChildren: '这一级没有候选 —— 下钻到此为止',
-    layerInput: 'input',
-    layerOutput: 'output',
-    layerCacheCreation: 'cache_creation',
-    layerCacheRead: 'cache_read',
-    noTotalField: '四层分列，无合计字段',
-    coverageOf: (a: number, b: number) => `已归因 ${a} / ${b} 次派工`,
-    // 覆盖率按 harness 分列（含子 agent 桶）。两个 harness 的分子分母**禁止相加**：
-    // 它们的源头不在同一层，加起来的那个数没有任何办法被证伪。null = 这一桶的行
-    // 没有标注 harness、也没有证据认出来源，不等于 claude-code。
-    coverageByHarness: (harness: string | null) =>
-      harness ? `harness = ${harness}` : '未标注 harness',
-    methodTranscript: 'transcript 定真',
-    methodSelfReport: '自报值',
-    methodAliasFallback: '别名兜底（降级）',
-    methodRollout: 'rollout 定真',
-    methodStateDb: 'state 库镜像（降级）',
-    methodMixed: 'transcript 与 rollout 混合定真',
-    measuredWindow: '测量窗口',
-    probeThis: '取本次实测',
-    copyCard: '复制卡片',
-
-    // task 旁支
-    taskAsideTitle: (pct: string) => `task 级归因（覆盖率 ${pct}，其余为 task 级未归因）`,
-    taskAsideDesc:
-      'task 是归因链的旁支不是第五级：这条边靠寄生在记账行为上采得，可信度与前四档不是一个量级，任何呈现都必须单独标注。',
-    taskAsideEmpty: '当前 agent→task 边为空，没有可下钻的 task 级归因 —— 这就是最窄一跳的真实形态。',
-
-    // ④ 单次实测卡
-    probeTitle: '单次实测',
-    probeStamp: '单次实测，非全量台账',
-    probeExempt:
-      '本卡显式豁免于覆盖率闸：它是单次实测定真，不是全量台账，两条链解耦。豁免的代价是数据只能来自单次 transcript 现场解析，禁止从聚合视图取数。',
-    probePlaceholder: '粘贴一个 agent id，或在上方明细里点「取本次实测」',
-    probeRun: '实测',
-    probeEmpty: '尚未指定要实测的那一次派工',
-    probeApiCalls: 'API 调用次数',
-    probeModel: '模型（观测得来）',
-    probeDuration: '耗时',
-    probeInput: '输入摘要',
-    probeOutput: '产出摘要',
-    probeTranscript: 'transcript 路径',
-    probeModelObserved: '型号是观测值（CC 读自 transcript，Codex 读自宿主事件），不是配置里的层级别名',
-    probeFieldAbsent: '源头没有这个字段（Codex rollout 可能不带）：未采集，不是 0',
-
-    // ⑤ 口径说明
-    legendTitle: '口径说明',
-    legendLead:
-      '页面上每一个 token 数值都挂着口径徽标。三个口径互不相加 —— 把它们并列或相加，就是本仓在时间戳上栽过的同类事故。',
-    legendUsageSum: '用量累加',
-    legendUsageSumWho: '逐行解析那次派工的 transcript，回填到 agent 记录上',
-    legendUsageSumWhat: '按 requestId 分组取末条快照后跨组累加的四层 token；回答一共用掉多少。',
-    legendCtxLast: '末轮上下文水位',
-    legendCtxLastWho: 'workflow 运行入库时，从最后一条 assistant 消息上读得',
-    legendCtxLastWhat: '最后一条 assistant 消息的四字段和；是瞬时水位快照，不是消耗量。',
-    legendCtxWatermark: '上下文水位（复用治理）',
-    legendCtxWatermarkWho: '为复用决策按需测量 agent transcript 得来',
-    legendCtxWatermarkWhat: 'agent 当前占了多少上下文；服务于复用决策，与用量归因无关。',
-    legendWhyNoSum: '为什么不显示合计',
-    legendWhyNoSumBody:
-      '实测四层里 cache_read 占 95.6%，任何"总量"实际上是"缓存读取量"的同义词，跨模型、跨派工路径的比较会被系统性带偏。四层始终可分列，合计要算由看的人自己负责并自己承担解释责任。',
+  metricBadge: {
+    ctxLast: '末轮上下文水位',
+    ctxLastWhat: '最后一条 assistant 消息的四字段和；是瞬时水位快照，不是消耗量。',
+    ctxWatermark: '上下文水位（复用治理）',
+    ctxWatermarkWhat: 'agent 当前占了多少上下文；服务于复用决策，不是消耗量。',
   },
-
   usageOverview: {
     title: '用量概览',
-    subtitle: '整体与分项目的用量走势；归因覆盖率与明细见',
-    attributionLink: '用量归因',
+    subtitle: (basis: string) => `整体与各项目用了多少、花了多少。${basis}`,
+    amountBasis: '金额按 API 公开价折算，不是实际账单',
     openPage: '在用量概览页打开',
     scopeLabel: '项目范围',
     unassigned: '未归属项目',
     refresh: '重新取数',
 
-    // 口径
+    // 导出与导入
     transfer: {
       exportFile: '导出这台电脑的用量',
       importFile: '导入用量文件',
@@ -1468,6 +1170,7 @@ export const zh = {
       downloadStarted: '已开始下载。',
       exportOmitted: (n: string) => `另有 ${n} 次请求无法确认来源电脑或会话编号，未导出。`,
       cancel: '取消',
+      times: (n: string) => `${n} 次`,
       computers: '来自其他电脑',
       added: (name: string, added: string, existing: string) =>
         `已导入「${name}」。新增 ${added} 次请求，跳过了这台电脑已有的 ${existing} 次请求。`,
@@ -1511,6 +1214,9 @@ export const zh = {
       importedProject: (name: string, computer: string) => `${name}（${computer}）`,
     },
 
+    // 筛选与口径
+    providerLabel: '服务商',
+    allProviders: '全部',
     measureLabel: '口径',
     measureAmount: '金额',
     measureTokens: 'Tokens',
@@ -1520,52 +1226,28 @@ export const zh = {
     layerInput: '输入',
     layerCacheWrite: '缓存写入',
     layerCacheRead: '缓存读取',
-    codexCacheWrite: 'Codex 缓存写入',
-
-    // 覆盖范围
-    coverageTitle: '分时计量范围',
-    coverageSince: (host: string, from: string) => `${host} 自 ${from} 起`,
-    coveragePartly: (host: string, from: string, complete: string) => `${host} 自 ${from} 起（${complete} 前只有部分）`,
-    coverageBackfilled: (day: string) => `${day} 之前的部分由事后回填得到`,
-    otherClock: (offset: string) => `日期与钟点按服务所在机器的时区（${offset}）`,
 
     // 金额
     amountName: '折算金额',
-    amountBasis: 'API 等值估算，不是实际账单',
-    amountHint: (versions: string) => `每次折算完成后，金额保持不变。本机现用价格表为 ${versions}`,
-    noAmount: '没有金额',
-    hostsWithoutAmounts: (hosts: string) => `${hosts} 有用量，暂时没有可用的金额`,
-    leftOut: (items: string[]) => `△ 没有金额：${items.join('、')}`,
-    leftOutItem: (model: string | null, n: string) => (model ? `${model} ${n} 次` : `${n} 次`),
-    leftOutRest: (models: number, n: string) => `另 ${models} 个模型 ${n} 次`,
-    leftOutChip: (n: string) => `△ ${n} 次没有金额`,
-    leftOutTitle: '没有金额、没有计入的请求',
-    leftOutHint: '没有金额可能是因为模型或档位缺少对应价格、Claude Code 原始记录缺少请求编号、Codex 请求经其他服务商转发，或金额尚未算出。用 aiteam usage backfill 预览可补算的历史，确认后运行 aiteam usage backfill --apply。',
-    times: (n: string) => `${n} 次`,
-    listOf: (names: string[]) => names.join('、'),
-    pendingAmounts: (n: string) => `还有 ${n} 次请求正在计算金额，数字会继续增加`,
-    firstCatalog: (source: string, day: string, version: string) =>
-      `${source} 在 ${day} 之前的金额按 ${version} 版价格表折算。OS 从那天起才记录用的是哪份价格表，更早的单价没有留存。`,
-    firstClaudeCatalog: (source: string, day: string, version: string) =>
-      `${source} 在 ${day} 之前的金额按 ${version} 版价格表折算。调价按官方公布的生效日计算，没有历史单价时用首份记录的单价。`,
-    usedWithoutAmount: '有用量、没有金额',
+    leftOut: (n: string) => `另有 ${n} 次请求没有价格，未计入`,
     noAmounts: '这段时间的用量还没有金额',
     noAmountsHint: '切到 Tokens 或消息可以看用量',
 
     // 汇总
     last30: (what: string) => `近 30 天 · ${what}`,
-    messagesNote: '模型回复次数',
     outputTile: '输出 Tokens',
-    outputNote: '四层分列见悬浮，不给合计',
     activeDays: '活跃天数',
-    activeDaysNote: '共 30 天',
-    activeDaysHint: '当天有用量，或有会话、派工新建或最后活动',
     streak: '连续使用',
     streakNote: (days: number) => `最长 ${days} 天`,
-    streakHint: '截至今天连续活跃的天数；今天还没有活动时从昨天算起。最长取近一年',
     days: (n: number) => `${n} 天`,
-    incomplete: '含未完整计量的日子',
-    incompleteRange: (from: string, to: string) => `${from} 至 ${to} 有未计入的用量`,
+
+    // 各项目用量
+    projects: '各项目用量',
+    projectsSum: (what: string, sum: string) => `${what} · 合计 ${sum}`,
+    projectsHint: '点一行只看这个项目',
+    periodLabel: '时段',
+    periodMonth: '近 30 天',
+    periodYear: '近一年',
 
     // 热力图
     heatmap: '活动热力图',
@@ -1573,10 +1255,6 @@ export const zh = {
     onlyGroup: (name: string) => `只看 ${name}`,
     less: '少',
     more: '多',
-    noRecord: '无记录',
-    noRecordSince: (day: string) => `无记录（OS 自 ${day} 起记录）`,
-    unmeasured: '有活动、未分时计量',
-    partial: '部分计量',
 
     // 柱图
     last7: '近 7 天',
@@ -1595,11 +1273,7 @@ export const zh = {
     tableStep: '时间',
 
     // 一步的说明
-    stepNoRecord: 'OS 尚未开始记录',
     stepNothing: '没有用量',
-    stepUnmeasured: (n: number) => `有 ${n} 个会话或派工，用量没有分时计量，不显示为 0`,
-    stepMissing: (host: string, n: number) => `未计入 ${host}：${n} 个会话或派工的用量没有分时计量`,
-    stepIncomplete: '早于完整计量的起点，可能还有没计入的用量',
     stepSoFar: '到目前为止',
 
     // 空状态
@@ -1611,8 +1285,6 @@ export const zh = {
     emptyDayHint: (at: string) => `上一次使用是 ${at}`,
     unmeteredDay: '最近 24 小时没有测到用量',
     unmeteredDayHint: (at: string) => `昨天以来有会话或派工没有计量，不等于没有用量。上一次测到用量是 ${at}`,
-
-    footnote: '口径：金额按每次请求发生时在用的价格表折算，算好后不变，是 API 等值估算，不是实际账单；没有金额的请求不计入，数字前加「≥」，图上标 △。Tokens 默认显示输出层，输入、缓存写入、缓存读取在悬浮里分列，四层不相加。消息 = 模型回复次数，一次计费请求算一条。按日期累计，额度重置不影响。日期与钟点按服务所在机器的时区。',
   },
   execution: {
     pageTitle: '会话泳道',
@@ -1692,6 +1364,18 @@ export const zh = {
     usageMetric: '口径',
     measuredAt: '测量时间',
     unattributedReason: (reason: string) => `未归因：${reason}`,
+    // 没测到用量的原因（后端 agents.usage_unmeasurable 会写下的四种）
+    unmeasuredReasons: {
+      apiErrorOnly: '只有 API 错误',
+      apiErrorOnlyHint: 'transcript 里只有宿主本地生成的错误提示（限流、服务端错误等），没有一次计费调用。算未测到，不记成 0。',
+      noUsageLines: '首个回复前就结束',
+      noUsageLinesHint:
+        '没有任何一次回复的用量记录（CC transcript 里一条 assistant 行都没有，或 Codex rollout 里没有用量事件）：agent 在首个回复前就被中断。没答完的那次请求用了多少无从得知，这不是 0，也没有回采能补。',
+      parserRejected: (code: string) => `解析器拒测：${code}`,
+      parserRejectedHint: '上次回采被解析器拒绝，未生成用量。请按原因码检查身份、分段或扫描限制等证据；原件或解析条件修复后再回采，重复同一次拒测不会补齐用量。',
+      rolloutNotFound: '查无 rollout，且无登记路径',
+      rolloutNotFoundHint: '上次回采按线程 id 查遍 sessions 与归档未找到原件，行也没有登记路径。请排查落盘、归档与登记链；这不能证明零用量或结构性不落盘，恢复原件后才能重新测量。',
+    },
     outputCoverage: (measured: number, total: number) => `output 覆盖率：已测量 ${measured}/${total} 条泳道`,
     historyCoverage: (measured: number, total: number) => `（已测量 ${measured}/${total}）`,
     contextWatermark: '上下文水位',

@@ -83,7 +83,7 @@ def test_offline_run_preserves_child_stdout_code_and_replayable_minimum_ledger(t
     assert result.exit_code == 7, result.output
     assert result.stdout == raw
     assert "暂不可用" in result.stderr and "重放" in result.stderr
-    assert "带了 --ephemeral" in result.stderr and "/usage" in result.stderr
+    assert "带了 --ephemeral" in result.stderr and "用量概览" in result.stderr
     assert path.stat().st_mode & 0o777 == 0o600
     with sqlite3.connect(path) as db:
         stored, uploaded, revision = db.execute(

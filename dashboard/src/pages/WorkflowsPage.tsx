@@ -224,7 +224,7 @@ function WorkflowCard({ run }: { run: WorkflowRun }) {
                 fmtTokens(run.total_tokens)
               )}
               {/* 口径徽标（设计 §5.3）：这里的数一直是 ctx_last，v1 只把它标出来，
-                  不改数据也不改算法。完整定义见 /usage 页脚。 */}
+                  不改数据也不改算法。完整定义见后端 aiteam.types 的口径表。 */}
               <MetricBadge metric="ctx_last" compact />
             </span>
             <span className="flex items-center gap-1">

@@ -266,9 +266,7 @@ async def _conclusion_read(db, aid, code):
         metric=TokenMetric.USAGE_SUM, population=DispatchPopulation.LEADER_SESSION, harness="codex",
     )
     assert att.unattributed_reasons[code] == 1
-    samples = await repo.sample_unattributed(population=DispatchPopulation.LEADER_SESSION, harness="codex")
-    assert {r["agent_id"] for r in samples["samples"][code]} == {aid}
-    return samples["samples"][code][0]
+    return actor
 
 
 @pytest.mark.parametrize("failure", ["invalid_log", "ledger_prefix_missing", "limit"])
@@ -314,7 +312,7 @@ async def test_no_rollout_without_registered_path_has_a_conclusion_and_retracts(
     backfill.apply_plan(db, plan, backup=tmp_path / "backup.sqlite", journal=journal)
     reason = "codex_rollout_not_found"
     assert _cells(db, aid) == (0, None, reason)
-    assert (await _conclusion_read(db, aid, reason))["transcript_path"] == ""
+    assert (await _conclusion_read(db, aid, reason)).transcript_path in (None, "")
     assert backfill.create_plan(db, home)["verdicts"] == []
     _restore_verdict(db, journal, aid)
     assert _cells(db, aid) == (0, None, None)
@@ -334,7 +332,7 @@ async def test_no_usage_verdict_records_actual_archived_path_and_retracts(sample
     assert verdict["after"] == {"usage_unmeasurable": "no_usage_lines", "transcript_path": str(archived)}
     journal = tmp_path / "journal.json"
     backfill.apply_plan(db, plan, backup=tmp_path / "backup.sqlite", journal=journal)
-    assert (await _conclusion_read(db, aid, "no_usage_lines"))["transcript_path"] == str(archived)
+    assert (await _conclusion_read(db, aid, "no_usage_lines")).transcript_path == str(archived)
     assert backfill.create_plan(db, home)["verdicts"] == []
     _restore_verdict(db, journal, aid)
     with sqlite3.connect(db) as con:
@@ -369,7 +367,7 @@ async def test_empty_rollout_archived_between_path_capture_and_parse_registers_t
     assert not source.exists() and archived.is_file()
     journal = tmp_path / "journal.json"
     backfill.apply_plan(db, plan, backup=tmp_path / "backup.sqlite", journal=journal)
-    assert (await _conclusion_read(db, aid, "no_usage_lines"))["transcript_path"] == str(archived)
+    assert (await _conclusion_read(db, aid, "no_usage_lines")).transcript_path == str(archived)
     _restore_verdict(db, journal, aid)
     with sqlite3.connect(db) as con:
         assert con.execute(
@@ -420,7 +418,7 @@ async def test_positive_empty_source_verdict_repairs_a_path_and_supersedes_refus
     assert verdict["before"]["usage_unmeasurable"] == previous
     assert verdict["after"] == {"usage_unmeasurable": "no_usage_lines", "transcript_path": str(actual)}
     backfill.apply_plan(db, plan, backup=tmp_path / "backup.sqlite", journal=tmp_path / "journal.json")
-    assert (await _conclusion_read(db, aid, "no_usage_lines"))["transcript_path"] == str(actual)
+    assert (await _conclusion_read(db, aid, "no_usage_lines")).transcript_path == str(actual)
     assert backfill.create_plan(db, home)["verdicts"] == []
 
 

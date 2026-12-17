@@ -102,13 +102,18 @@ def step_key(axis: StepAxis, at: ColumnElement[int]) -> ColumnElement[int]:
     return func.max(in_force("start"), at - wall % HOUR, type_=Integer)
 
 
-def in_scope(scope: UsageScope, project: Any, origin: Any) -> ColumnElement[bool]:
-    """A condition keeping the scope's rows, given the columns that name their project and machine."""
+def in_scope(scope: UsageScope, project: Any, origin: Any, harness: Any) -> ColumnElement[bool]:
+    """A condition keeping the scope's rows, given the columns that name their project, machine and host.
+
+    The same choice as ``UsageScope.keeps``. A row that names no host is none of a chosen one's.
+    """
     condition = true()
     if scope.project is not None:
         condition &= project.is_(None) if scope.project == USAGE_UNASSIGNED else project == scope.project
     if scope.origin is not None:
         condition &= origin == scope.origin
+    if scope.harness is not None:
+        condition &= harness == scope.harness
     return condition
 
 
@@ -135,7 +140,7 @@ async def step_usage(
         select(step, _Bucket.harness, group, func.sum(_Bucket.requests),
                *(func.sum(getattr(_Bucket, layer)) for layer in TOKEN_LAYERS))
         .where(_Bucket.bucket_epoch >= axis.start, _Bucket.bucket_epoch < axis.end,
-               in_scope(scope, PROJECT, _Bucket.origin_node))
+               in_scope(scope, PROJECT, _Bucket.origin_node, _Bucket.harness))
         .group_by(step, _Bucket.harness, group)
     )
     return [StepUsage(key, harness, value, tuple(layers), requests) for key, harness, value, requests, *layers in rows]
@@ -157,7 +162,7 @@ async def open_rows(session: AsyncSession, axis: StepAxis, scope: UsageScope) ->
         .where(AgentModel.attribution_exclusion.is_(None),
                AgentModel.created_at < from_timestamp(axis.end),
                func.coalesce(AgentModel.last_active_at, AgentModel.created_at) >= from_timestamp(axis.start),
-               in_scope(scope, AgentModel.project_id, AgentModel.origin_node))
+               in_scope(scope, AgentModel.project_id, AgentModel.origin_node, AgentModel.harness))
         .group_by(harness, first, last)
     )
     return [OpenRows(*row) for row in rows]
@@ -166,7 +171,8 @@ async def open_rows(session: AsyncSession, axis: StepAxis, scope: UsageScope) ->
 async def first_agent_at(session: AsyncSession, scope: UsageScope) -> datetime | None:
     """When the first session or dispatch in scope was recorded."""
     return await session.scalar(
-        select(func.min(AgentModel.created_at)).where(in_scope(scope, AgentModel.project_id, AgentModel.origin_node))
+        select(func.min(AgentModel.created_at))
+        .where(in_scope(scope, AgentModel.project_id, AgentModel.origin_node, AgentModel.harness))
     )
 
 

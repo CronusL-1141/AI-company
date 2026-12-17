@@ -30,7 +30,7 @@ What it creates (all DB-backed, portable):
   * 80+ events             spread across the last six weeks
   * 4 workflow runs        with per-agent telemetry (swimlanes, one failed lane)
   * token usage            measured on most dispatches, agent->task edges from
-                           memo authorship (Token Attribution page)
+                           memo authorship (the usage_attribution tool)
   * 18 ecosystem profiles  real public open-source repos, neutral metadata
 
 Live state decays: the API resets busy agents on startup and its reaper takes a
@@ -1284,7 +1284,7 @@ def build_dataset(root_path: str) -> dict[str, list]:
 
     all_agents = list(agents.values()) + metrics_member_agents
 
-    # -- Token usage (Token Attribution page) -----------------------------------
+    # -- Token usage (the usage_attribution tool) -------------------------------
     # Measured dispatches carry four-layer usage from their transcript (Claude) or
     # rollout (Codex). Three are left unmeasured on purpose: a sub-agent that never
     # wrote a transcript, a Codex member still starting, and the queued export.

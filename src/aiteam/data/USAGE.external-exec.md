@@ -2,7 +2,7 @@
 
 用于Claude、脚本等直接执行codex exec时留最小回执：谁拉起的、关联哪个任务、每轮用量。需要安装包含codex-exec子命令的新OS版本；旧的直接调用不会自动改写或被拦截。
 
-用量页的套餐估算和/usage只读Codex会话日志。不带--ephemeral时会话日志照常落盘，用量照常进入统计；带--ephemeral时不留会话日志，这次用量只在回执里，入口会在stderr提示。后台运行卡在等待输入是因为stdin没关，加`< /dev/null`即可，不需要--ephemeral。
+用量概览和套餐用量只读Codex会话日志。不带--ephemeral时会话日志照常落盘，用量照常进入统计；带--ephemeral时不留会话日志，这次用量只在回执里，入口会在stderr提示。后台运行卡在等待输入是因为stdin没关，加`< /dev/null`即可，不需要--ephemeral。
 
 ## 调用方式
 
@@ -46,7 +46,7 @@ aiteam codex-exec replay --api-url http://127.0.0.1:8000
 
 ## 查看结果与口径
 
-Dashboard用量页先读精简外部执行列表，展开才读回执并分页，每页最多100条。显示当前页有用量回执的调用占比，缺失为“—”，原生报告0保留0；若未能证明为有效零测量，则标为zero_unverified，不能据此认定没有消耗。该分母不是账户全部调用。输入含缓存，reasoning包含在输出，不能再加一遍；仅显示原生total，不自行编造总量。
+Dashboard没有外部执行的页面，从下面的接口和工具查看。GET /api/external-execs返回精简列表，GET /api/external-execs/{id}才带回执并分页，每页最多100条。缺失的用量为null，原生报告0保留0；若未能证明为有效零测量，则标为zero_unverified，不能据此认定没有消耗。输入含缓存，reasoning包含在输出，不能再加一遍；仅给出原生total，不自行编造总量。
 
 按需对账：`usage_reconciliation(project_id="...", since="...Z", until="...Z", limit=500)`，或GET /api/external-execs/reconciliation。每来源最多扫描500条轻量证据；MCP只返回摘要及每桶最多3例，并限制16KB。HTTP桶用bucket_offset/bucket_limit分页（最多50条），来源总数、样本内桶数量和两种截断分别展示。Codex子agent按自身cc_tool_use_id对账，不借root的session_id。缺计价元数据与元数据齐全但未核价分开显示。没有任何证据的旧ephemeral执行不可恢复。
 

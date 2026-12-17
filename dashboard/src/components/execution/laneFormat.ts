@@ -1,7 +1,7 @@
 import type { Lane, LaneState, SessionRunSummary } from '@/api/execution';
-import { formatTokenCount } from '@/components/usage/AttributionCard';
 import type { Translations } from '@/i18n';
 import { formatDurationMs } from '@/lib/datetime';
+import { formatTokenCount } from '@/lib/usageCount';
 
 /** A state's text: always shown next to its icon, never colour alone (§6.8). */
 export function laneStateLabel(t: Translations, state: LaneState, idleMs: number | null): string {
@@ -47,5 +47,3 @@ export function sessionSummaryText(t: Translations, summary: SessionRunSummary):
   return [t.execution.historySubagents(summary.dispatches_total), active,
     t.execution.historySubagentOutput(output(summary.subagent_output_tokens)) + coverage].join(' · ');
 }
-
-export { formatTokenCount };

@@ -17,7 +17,6 @@ export const en: Translations = {
     failures: 'Failure Analysis',
     prompts: 'Prompt Registry',
     ecosystem: 'Ecosystem',
-    usage: 'Token Attribution',
     usageOverview: 'Usage overview',
     accountUsage: 'Plan usage (Codex)',
     workflowAssets: 'Workflow assets',
@@ -1078,103 +1077,6 @@ export const en: Translations = {
     colTopFailureReasons: 'Top Failure Reasons',
   },
   allFilter: 'All',
-  externalExec: {
-    launchTitle: 'Codex launch records (observed automatically by Claude Code)',
-    launchNotice: 'Saved launch parameters only; actual execution tiers are unobserved. Unbound records are excluded from tier pricing and do not establish costs or complete coverage.',
-    launchEmpty: 'No saved launch records; this does not mean no launches occurred.',
-    launchRequestedTier: 'Requested tier',
-    launchRequestedModel: 'Requested model',
-    launchRequestedEffort: 'Requested reasoning effort',
-    launchBindingReason: 'Binding evidence',
-    launchExecutionFailed: 'Command execution failed',
-    launchStates: { planned: 'Launch planned; startup unconfirmed', unbound: 'Unbound', bound: 'Thread bound', failed: 'Launch failed' },
-    launchExecModes: { new: 'New thread', resume: 'Resumed thread', fork: 'Forked thread', review: 'Code review', unknown: 'Unknown launch mode' },
-    launchThread: 'Thread',
-    launchReasons: {
-      awaiting_completion: 'Awaiting command completion', complex_shell: 'Complex shell command lacks reliable binding',
-      background_or_redirect: 'Background or redirected execution lacks reliable thread evidence', not_json: 'JSON event output not enabled',
-      ephemeral: 'Ephemeral execution lacks persistent thread evidence', missing_thread_started: 'No thread-start event found',
-      native_thread_unverified: 'Native thread unverified', tool_failed: 'Command execution failed',
-      multiple_launches: 'Multiple launches in one command prevent unique binding', missing_pre_event: 'Pre-launch record missing',
-      conflicting_thread: 'Thread binding conflict', dynamic_shell: 'Dynamic shell arguments cannot be parsed reliably', bound: 'Bound to a native thread',
-      output_pending: 'Awaiting a native startup header in the output log', unsafe_output_file: 'Log path or file type cannot be verified safely',
-      invalid_output_header: 'No complete and unique native startup header found', stale_output_file: 'Logged thread predates this launch',
-      output_path_conflict: 'Multiple launches share the output path; ownership is ambiguous',
-    },
-    bucketPageEmpty: 'No items on this page (see the bucket count for the total)',
-
-    association: 'Association status',
-    associationStates: {'unverified': 'Unverified', 'accepted': 'Accepted', 'rejected': 'Rejected', 'quarantined': 'Quarantined'},
-    associationReasons: {'project_not_found': 'Project not found', 'task_not_found': 'Task not found', 'task_project_mismatch': 'Task/project mismatch'},
-    requestedAssociation: 'Requested association',
-    quarantineNotice: 'Usage is saved separately, without attribution to the originally requested project or task.',
-    threadReceipt: 'Thread aggregate receipt (includes earlier turns; do not sum across turns)',
-    unknownReceipt: 'Unknown counting level',
-    zeroUnverified: 'Unverified zero',
-    zeroUnverifiedNotice: 'Native events reported all zeros without proving zero usage. Original values are retained and marked unverified.',
-    receiptPage: 'Receipt page / saved receipts',
-    journalProjectUnknown: 'Unknown journal project attribution',
-    quarantined: 'Executions with quarantined associations',
-    metadataUnverified: 'Complete pricing metadata, verification pending',
-    scanLimit: 'Maximum scanned evidence',
-    bucketRange: 'Current item range in each bucket',
-    bucketShown: 'Page items / items in scanned scope',
-    previousBucket: 'Previous bucket page',
-    nextBucket: 'Next bucket page',
-
-    title: 'External Codex exec reconciliation',
-    hint: 'Compare saved evidence only. External executions are a separate observation ledger, not added to plan estimates.',
-    cursors: 'Journal cursors',
-    incomplete: 'Incomplete cursors',
-    unknownTimes: 'Unknown timestamps in sample',
-    yes: 'Yes',
-    no: 'No',
-    pageCoverage: (observed: number, total: number) => `Page evidence coverage: ${observed}/${total} executions with observed usage`,
-    pageCoverageEmpty: 'Page evidence coverage: - (no saved executions)',
-    pageCoverageHint: 'Saved executions on this page only, not whole-account coverage. Missing usage is unknown.',
-    source: 'Source scope',
-    denominator: 'Observed denominator',
-    journal: 'Journal observations / threads',
-    agents: 'Registered Codex agents',
-    invocations: 'Registered external executions',
-    threads: 'Discovered distinct threads (sample)',
-    overlap: 'Overlapping threads',
-    unknownProject: 'Journal project attribution is unknown',
-    saved: 'Saved evidence only; ephemeral executions without adapter receipts are unobservable.',
-    scopeAll: 'All projects / saved sources',
-    truncated: 'Results truncated:',
-    complete: 'Query not truncated (does not imply complete history)',
-    unregistered: 'Discovered unregistered threads',
-    noUsage: 'Finished without usage receipt',
-    noPricing: 'Tokens with incomplete pricing evidence',
-    noJournal: 'External execution without journal',
-    noEvidence: 'Registered without usage evidence',
-    running: 'Still running',
-    empty: 'No records in this observed scope',
-    unknown: 'Unknown',
-    receipt: 'Turn aggregate receipts (not exact request counts)',
-    list: 'External execution records (all history, paginated)',
-    tokens: 'Total tokens (receipt field)',
-    input: 'Input (including cache)',
-    cached: 'Cached input (included in input)',
-    output: 'Output',
-    reasoning: 'Reasoning output (included in output)',
-    cacheWrite: 'Cache writes (native field)',
-    metric: 'native_activity: native execution receipt',
-    model: 'Model / provider / tier',
-    account: 'Account attribution',
-    status: 'Execution status',
-    previous: 'Previous',
-    next: 'Next',
-    page: 'Shown / registered total',
-    missing: 'No usage receipt; usage unknown',
-    scopeNotice: 'Native plan percentages and local usage have separate sources and denominators. These tokens do not indicate remaining plan capacity.',
-    scopeWindow: 'Evidence time range',
-    allTime: 'All saved history',
-    detail: 'View receipts and provenance',
-    diagnostics: 'Diagnostics',
-    noData: 'No registered execution records; this does not mean no executions occurred.',
-  },
   taskManage: {
     writeWarnings: 'Task write warnings',
     dismissWarnings: 'Dismiss warnings',
@@ -1247,222 +1149,17 @@ export const en: Translations = {
     placeholder: 'Search memo / report / task / wf_id / commit…',
     noResults: 'No matches',
   },
-  usage: {
-    title: 'Token Attribution',
-    subtitle: 'Internal diagnostics: first how much was measured, then who burned the measured part',
-    trendsIn: 'Usage by day and hour is on',
-    windowLabel: 'Window',
-    windowAll: 'All history',
-    windowDays: (n: number) => `Last ${n} days`,
-    refresh: 'Refetch',
-    generatedAt: (ts: string) => `Fetched at ${ts}`,
 
-    matrixTitle: 'Coverage Matrix',
-    matrixDesc:
-      'One row per dispatch path. Rows on different metrics cannot be added up, so this table has no total row.',
-    colPath: 'Dispatch path',
-    colDispatches: 'Dispatches',
-    colMeasured: 'Measured',
-    colCoverage: 'Coverage',
-    colMetric: 'Metric',
-    pathSubagent: 'Sub-agents (incl. workflow-spawned)',
-    pathLeader: 'Leader main session',
-    pathWorkflowSelfReport: 'Workflow self-report (historic)',
-    pathToolCall: 'Tool-call level',
-    notCollected: 'Not collected by design',
-    unattributedShort: 'unattributed',
-    noTotalRow:
-      'No total row: usage_sum and ctx_last differ 5-25x in practice; any cross-row total mixes metrics.',
-    hopsTitle: 'Per-hop resolvability along the attribution chain',
-    hopsDesc: 'End-to-end coverage is the product of the hops. A single scalar hides the real bottleneck.',
-    narrowestHop: (edge: string, pct: string) => `Narrowest hop in the chain: ${edge} = ${pct}`,
-    coverageNotes: {
-      subagent_denominator:
-        'Denominator = registered dispatch rows; one row is one dispatch and one transcript. Early versions merged repeated dispatches of the same name into one row, so that part of history has a smaller denominator and optimistic coverage, and the merged dispatches were overwritten beyond recovery.',
-      leader_separate:
-        'Main-session usage far exceeds all sub-agents combined, so it is shown separately and never merged by default.',
-      workflow_self_report:
-        'Different metric - cannot be added to the rows above. Missing self-reports cannot be recovered (that run\'s JSON never carried telemetry).',
-      tool_call_not_collected: (activities: number) =>
-        `Not collected by design: ${activities.toLocaleString()} activity records carry no token field. Tool calls are counted per call while usage is metered per request; the two do not map one-to-one. A deliberate choice, not an omission.`,
-      hop_session: 'Session derived from the transcript path',
-      hop_project: 'Carried in from the dispatching team',
-      hop_workflow:
-        'Denominator counts only workflow-dispatched sub-agents; resolvable = the row is found in the workflow run records',
-      hop_transcript: 'Transcript path recorded - required for backfill and single measurement',
-      hop_task:
-        'Task edges are written as a side effect of bookkeeping, so end-to-end task-level attribution can never exceed it',
-    },
-    hopWithHarness: (edge: string, harness: string) => `${edge} (${harness})`,
-    harnessOnlyNote: (harness: string) =>
-      `This row counts only harness = ${harness} dispatches; never add it to another harness.`,
-    excludedRows: (n: number, detail: string) =>
-      `${n.toLocaleString()} shell or duplicate records excluded (${detail}); they count toward nothing on this page and stay in the database for tracing.`,
-    exclusionKinds: {
-      resume_shell: 'resume startup shells',
-      duplicate_transcript: 'duplicates of one transcript',
-    } as Record<string, string>,
-
-    unattributedTitle: 'Unattributed Drill-down',
-    unattributedDesc:
-      'Turns "coverage n%" into something actionable: can the rest be recovered, and how.',
-    recoverable: 'Recoverable',
-    unrecoverable: 'Not recoverable',
-    notApplicable: 'Not applicable',
-    pending: 'Not measurable yet',
-    reasonNoPath: 'No transcript path ever recorded',
-    reasonNoPathHint:
-      'Dispatches whose completion receipt never arrived and whose file cannot be found by agent id afterwards (mostly workflow-spawned rows from interrupted sessions). The row carries no path clue, so backfill cannot reach it. Dispatches still running are counted as "Still running", not here.',
-    reasonGone: 'Transcript gone',
-    reasonGoneHint:
-      'Path recorded, file no longer on disk. Only grows over time; the backfill window is closing.',
-    reasonNotMeasured: 'Not yet measured',
-    reasonNotMeasuredHint:
-      'The file exists but has not been measured yet; one backfill run from a source install fixes it: scripts/backfill_token_usage.py for Claude Code rows, scripts/backfill_codex_usage.py for Codex rows (a Codex row without a recorded path is found by its thread id).',
-    reasonByDesign: 'Not collected by design',
-    reasonByDesignHint:
-      'Tool calls are counted per call while usage is metered per request; the two do not map 1:1. This is a deliberate choice, not an omission.',
-    reasonSelfReportAbsent: 'Self-reported value absent',
-    reasonSelfReportAbsentHint:
-      'That run’s JSON never carried telemetry; no amount of re-collection brings it back.',
-    reasonMultiTask: 'Not splittable at task level',
-    reasonMultiTaskHint:
-      'The agent logged work on several tasks; its four layers are a whole-lifetime total, so it is counted as unattributed rather than averaged out.',
-    reasonHarnessUnsupported: 'No usage parser for this harness yet',
-    reasonHarnessUnsupportedHint:
-      'This harness has no usage parser here yet: the file exists but cannot be read. It can be filled in once a parser exists.',
-    reasonArchived: 'Transcript archived',
-    reasonArchivedHint:
-      'The file is not at the recorded path but sits in the harness archive, so it is not gone. scripts/backfill_codex_usage.py, run from a source install, repoints the row to the archived original and fills in the usage.',
-    reasonInFlight: 'Still running',
-    reasonInFlightHint:
-      'This dispatch is still running (the row is active: busy, or with activity recorded in the last 30 minutes) and will be measured when it ends. A backfill now would freeze a partial value as measured.',
-    reasonApiErrorOnly: 'API errors only',
-    reasonApiErrorOnlyHint:
-      'The transcript holds only locally generated error notices (rate limits, server errors and the like), not one billed call. Counted as not measured, never as 0.',
-    reasonNoUsageLines: 'Ended before its first reply',
-    investigate: 'Needs investigation',
-    reasonParserRejected: (code: string) => `Parser refused: ${code}`,
-    reasonParserRejectedHint: 'The last backfill was refused by the parser and produced no measurement. Inspect the reason code for identity, segment or scan-limit evidence; retry after repairing the source or parsing conditions. Repeating the same refusal cannot fill the gap.',
-    reasonRolloutNotFound: 'No rollout found and no path recorded',
-    reasonRolloutNotFoundHint: 'The last backfill found no original by thread id in sessions or archives, and no path is recorded. Check persistence, archives and registration. This does not prove zero usage or structural absence; restore the original before measuring again.',
-    reasonNoUsageLinesHint:
-      'No reply ever recorded any usage (no assistant line in a Claude Code transcript, or no usage event in a Codex rollout): the agent was interrupted before its first reply. What the unfinished request used is unknowable - not 0, and no backfill can recover it.',
-    // The five reasons the harness dimension adds. Wording is same-source with
-    // UnattributedReason in src/aiteam/types.py - that enum's class docstring is
-    // the origin; change both together.
-    // The key split: the first two mean "there was never anything", the third
-    // means "there should have been and there is not". Merging them lets a real
-    // capture outage masquerade as normal forever.
-    reasonSourceLacksLayer: 'Layer absent at source',
-    reasonSourceLacksLayerHint:
-      'This harness never emits that layer, so the question does not apply on this path - rendering 0 would claim it was measured and came back zero.',
-    reasonThreadEphemeral: 'Thread leaves no trace by design',
-    reasonThreadEphemeralHint:
-      'Neither side of such a session is persisted (measured); there was never anything to collect - not recoverable, and not a fault.',
-    reasonNoRolloutUnknown: 'Expected on disk but missing',
-    reasonNoRolloutUnknownHint:
-      'It should have been persisted and was not; cause undetermined and it may recur - a capture-chain fault signal, not a design choice. Data from the outage cannot be rebuilt.',
-    reasonSystemThread: 'System thread',
-    reasonSystemThreadHint:
-      'Guardian / compaction / memory-extraction threads carry no structurally measurable tokens. Counted as unattributed rather than dropped from the denominator: dropping them inflates coverage while those threads really did consume tokens.',
-    reasonDispatchEdgeUnresolved: 'Dispatch edge unresolved',
-    reasonDispatchEdgeUnresolvedHint:
-      'The sub-agent row is there, but which dispatch call started it cannot be resolved. When all three source levels miss it is recorded as-is, never guessed.',
-    // The one layer-availability state that needs wording (wire_present_unverified).
-    // The other two do not: available renders the number, absent_at_source renders a dash.
-    layerUnverified: 'Unverified layer',
-    layerUnverifiedHint:
-      'The wire field is present but this library has never seen a non-zero value - "genuinely always 0" and "upstream never filled it" cannot be told apart, so it is not treated as a verified zero.',
-    samplesOf: (n: number) => `${n} sample row${n > 1 ? 's' : ''}`,
-    sampleScanNote: (scanned: number) =>
-      `Samples come from the ${scanned} most recent unattributed dispatches, not a full scan; the counts above are the full denominator.`,
-    noSamples: 'No sample of this kind within the scanned range',
-
-    detailTitle: 'Attributed Detail',
-    detailDesc:
-      'Leader session and sub-agents are shown side by side and never merged: a single main session dwarfs all sub-agents combined, and merging would drown them.',
-    drillLabel: 'Drill path',
-    drillRoot: 'Whole library',
-    sortNote:
-      'Children sorted by output_tokens desc: the one layer that correlates with work done, not the sum of four.',
-    levelProject: 'Project',
-    levelSession: 'Session',
-    levelWorkflowRun: 'Workflow run',
-    levelAgent: 'Agent',
-    levelTask: 'Task',
-    drillInto: (level: string) => `Drill into ${level}`,
-    noChildren: 'No candidates at this level: the drill ends here',
-    layerInput: 'input',
-    layerOutput: 'output',
-    layerCacheCreation: 'cache_creation',
-    layerCacheRead: 'cache_read',
-    noTotalField: 'Four layers, split; no total field',
-    coverageOf: (a: number, b: number) => `${a} / ${b} dispatches attributed`,
-    // Coverage split by harness (sub-agent bucket included). Numerators and
-    // denominators from two harnesses must never be added: their sources sit at
-    // different layers, and the sum cannot be falsified by anything. null means
-    // the rows in that bucket carry no harness label and no evidence of their
-    // source - it does not mean claude-code.
-    coverageByHarness: (harness: string | null) =>
-      harness ? `harness = ${harness}` : 'harness not labelled',
-    methodTranscript: 'transcript-verified',
-    methodSelfReport: 'self-reported',
-    methodAliasFallback: 'alias fallback (degraded)',
-    methodRollout: 'rollout-verified',
-    methodStateDb: 'state DB mirror (degraded)',
-    methodMixed: 'transcript and rollout, mixed',
-    measuredWindow: 'Measured window',
-    probeThis: 'Measure this one',
-    copyCard: 'Copy card',
-
-    taskAsideTitle: (pct: string) => `Task-level attribution (coverage ${pct}, remainder unattributed)`,
-    taskAsideDesc:
-      'Task is a side branch, not a fifth level: the edge is captured by piggybacking on bookkeeping, so its confidence is an order of magnitude below the first four and must always be labelled separately.',
-    taskAsideEmpty:
-      'The agent-to-task edge is currently empty, so there is nothing to drill into; that is what the narrowest hop actually looks like.',
-
-    probeTitle: 'Single Measurement',
-    probeStamp: 'Single measurement, not a full ledger',
-    probeExempt:
-      'This card is explicitly exempt from the coverage gate: it verifies one dispatch rather than reporting a full ledger. That exemption carries one condition: its data may only come from parsing one transcript live, never from the aggregate view.',
-    probePlaceholder: 'Paste an agent id, or hit "Measure this one" in the detail section above',
-    probeRun: 'Measure',
-    probeEmpty: 'No dispatch selected yet',
-    probeApiCalls: 'API calls',
-    probeModel: 'Model (observed)',
-    probeDuration: 'Duration',
-    probeInput: 'Input excerpt',
-    probeOutput: 'Output excerpt',
-    probeTranscript: 'Transcript path',
-    probeModelObserved:
-      'Model as observed (Claude Code: from the transcript; Codex: from the harness events), not the tier alias in the template',
-    probeFieldAbsent: 'The source does not carry this field (a Codex rollout may not): not recorded, not 0',
-
-    legendTitle: 'Metric Definitions',
-    legendLead:
-      'Every token number on this page carries a metric badge. The three metrics are never added together; mixing them is the same class of incident this repo already hit with timestamps.',
-    legendUsageSum: 'Usage sum',
-    legendUsageSumWho: 'Parsed line by line from the dispatch transcript, then written to the agent record',
-    legendUsageSumWhat:
-      'Four token layers, taken as the last snapshot per requestId and then summed across groups; answers how much was consumed in total.',
-    legendCtxLast: 'Last-turn context level',
-    legendCtxLastWho: 'Read off the final assistant message when a workflow run is ingested',
-    legendCtxLastWhat:
-      'Sum of the four fields on the final assistant message; an instantaneous level snapshot, not consumption.',
-    legendCtxWatermark: 'Context watermark (reuse governance)',
-    legendCtxWatermarkWho: 'Measured on demand from the agent transcript for reuse decisions',
-    legendCtxWatermarkWhat:
-      'How much context an agent currently occupies; serves reuse decisions and is unrelated to usage attribution.',
-    legendWhyNoSum: 'Why no total is shown',
-    legendWhyNoSumBody:
-      'cache_read is 95.6% of the four layers in practice, so any "total" is a synonym for "cache reads" and systematically skews comparisons across models and dispatch paths. The layers stay split; anyone who wants a total must add it themselves and own the explanation.',
+  metricBadge: {
+    ctxLast: 'Last-turn context level',
+    ctxLastWhat: 'Sum of the four fields on the final assistant message; an instantaneous level snapshot, not consumption.',
+    ctxWatermark: 'Context watermark (reuse governance)',
+    ctxWatermarkWhat: 'How much context an agent currently occupies; serves reuse decisions, not a measure of consumption.',
   },
-
   usageOverview: {
     title: 'Usage overview',
-    subtitle: 'Usage over time, overall and per project. Coverage and attribution detail are on',
-    attributionLink: 'Token Attribution',
+    subtitle: (basis: string) => `What was used and what it comes to, overall and by project. ${basis}`,
+    amountBasis: 'Amounts are converted at public API prices, not an actual bill',
     openPage: 'Open in Usage overview',
     scopeLabel: 'Project',
     unassigned: 'No project',
@@ -1478,6 +1175,7 @@ export const en: Translations = {
         ? '1 request was left out because its source computer or session ID could not be verified.'
         : `${n} requests were left out because their source computers or session IDs could not be verified.`,
       cancel: 'Cancel',
+      times: (n: string) => `${n} requests`,
       computers: 'From other computers',
       added: (name: string, added: string, existing: string) =>
         `Imported “${name}”. Added ${added} requests. Skipped ${existing} already recorded here.`,
@@ -1521,6 +1219,8 @@ export const en: Translations = {
       importedProject: (name: string, computer: string) => `${name} (${computer})`,
     },
 
+    providerLabel: 'Provider',
+    allProviders: 'All',
     measureLabel: 'Measure',
     measureAmount: 'Amount',
     measureTokens: 'Tokens',
@@ -1530,59 +1230,31 @@ export const en: Translations = {
     layerInput: 'Input',
     layerCacheWrite: 'Cache write',
     layerCacheRead: 'Cache read',
-    codexCacheWrite: 'Codex cache write',
-
-    coverageTitle: 'Metered by the hour',
-    coverageSince: (host: string, from: string) => `${host} from ${from}`,
-    coveragePartly: (host: string, from: string, complete: string) => `${host} from ${from} (only part of it before ${complete})`,
-    coverageBackfilled: (day: string) => `Usage before ${day} was filled in afterwards`,
-    otherClock: (offset: string) => `Days and hours are in the service machine's time zone (${offset})`,
 
     amountName: 'Amount',
-    amountBasis: 'API-equivalent estimate, not an actual bill',
-    amountHint: (versions: string) => `Each amount keeps the prices it was calculated with. This machine currently uses ${versions}`,
-    noAmount: 'no amount',
-    hostsWithoutAmounts: (hosts: string) => `Usage is recorded for ${hosts}, but no amounts are available yet`,
-    leftOut: (items: string[]) => `△ No amount: ${items.join(', ')}`,
-    leftOutItem: (model: string | null, n: string) => (model ? `${model} (${n} requests)` : `${n} requests`),
-    leftOutRest: (models: number, n: string) => `${models} more ${models === 1 ? 'model' : 'models'} (${n} requests)`,
-    leftOutChip: (n: string) => `△ ${n} without an amount`,
-    leftOutTitle: 'Requests without an amount, not included',
-    leftOutHint: 'A request may lack an amount because there is no matching price for its model or tier, the original Claude Code transcript lacks a request ID, Codex used another provider, or the calculation is pending. Preview recoverable history with aiteam usage backfill, then run aiteam usage backfill --apply to fill it in.',
-    times: (n: string) => `${n} requests`,
-    listOf: (names: string[]) => names.join(', '),
-    pendingAmounts: (n: string) => `The amounts of ${n} requests are still being worked out, so the numbers will grow`,
-    firstCatalog: (source: string, day: string, version: string) =>
-      `For ${source}, amounts before ${day} use price list ${version}. OS has recorded which list was in use since that day. Earlier prices were not kept.`,
-    firstClaudeCatalog: (source: string, day: string, version: string) =>
-      `For ${source}, amounts before ${day} use price list ${version}. Rate changes apply from their published effective date. Where no historical rate is available, the first recorded rate applies.`,
-    usedWithoutAmount: 'Used, no amount',
+    leftOut: (n: string) => `${n} more ${n === '1' ? 'request has' : 'requests have'} no price and ${n === '1' ? 'is' : 'are'} not included`,
     noAmounts: 'None of this usage has an amount yet',
     noAmountsHint: 'Switch to Tokens or Messages to see it',
 
     last30: (what: string) => `Last 30 days · ${what}`,
-    messagesNote: 'model replies',
     outputTile: 'Output tokens',
-    outputNote: 'four layers on hover, never summed',
     activeDays: 'Active days',
-    activeDaysNote: 'of 30',
-    activeDaysHint: 'Days with usage, or with a session or dispatch that began or was last active',
     streak: 'Streak',
     streakNote: (days: number) => `longest ${days} ${days === 1 ? 'day' : 'days'}`,
-    streakHint: 'Active days in a row up to today, or up to yesterday while today has no activity yet. Longest within the last year',
     days: (n: number) => `${n} ${n === 1 ? 'day' : 'days'}`,
-    incomplete: 'includes days not fully metered',
-    incompleteRange: (from: string, to: string) => `Some usage from ${from} to ${to} is not included`,
+
+    projects: 'Usage by project',
+    projectsSum: (what: string, sum: string) => `${what} · sum ${sum}`,
+    projectsHint: 'Press a row to see only that project',
+    periodLabel: 'Period',
+    periodMonth: 'Last 30 days',
+    periodYear: 'Last year',
 
     heatmap: 'Activity heatmap',
     heatmapMeta: (what: string) => `Last year · one cell per day · shade: ${what}`,
     onlyGroup: (name: string) => `${name} only`,
     less: 'Less',
     more: 'More',
-    noRecord: 'No record',
-    noRecordSince: (day: string) => `No record (OS records since ${day})`,
-    unmeasured: 'Active, not metered by the hour',
-    partial: 'Partly metered',
 
     last7: 'Last 7 days',
     last7Meta: (average: string, sum: string) => `avg ${average}/day · sum ${sum}`,
@@ -1599,11 +1271,7 @@ export const en: Translations = {
     table: 'Show data table',
     tableStep: 'Time',
 
-    stepNoRecord: 'OS was not recording yet',
     stepNothing: 'No usage',
-    stepUnmeasured: (n: number) => `${n} ${n === 1 ? 'session or dispatch' : 'sessions or dispatches'}, usage not metered by the hour; not shown as 0`,
-    stepMissing: (host: string, n: number) => `Not included: ${host}, ${n} ${n === 1 ? 'session or dispatch' : 'sessions or dispatches'} not metered by the hour`,
-    stepIncomplete: 'Before metering was complete; some usage may be missing',
     stepSoFar: 'So far',
 
     emptyFresh: 'No usage metered by the hour yet',
@@ -1614,8 +1282,6 @@ export const en: Translations = {
     emptyDayHint: (at: string) => `Last used ${at}`,
     unmeteredDay: 'No usage measured in the last 24 hours',
     unmeteredDayHint: (at: string) => `A session or dispatch since yesterday was not metered, which does not mean it used nothing. Last measured ${at}`,
-
-    footnote: 'Amount takes each request at the price list in use when it was made and never changes it afterwards: an API-equivalent estimate, not an actual bill. Requests without an amount are not in it; the number is then marked ≥ and the chart △. Tokens shows the output layer by default; input, cache write and cache read are listed on hover, and the four layers are never summed. Messages counts model replies, one per billed request. Usage adds up by date and a plan limit reset does not change it. Days and hours follow the service machine\'s time zone.',
   },
   execution: {
     pageTitle: 'Session lanes',
@@ -1695,6 +1361,17 @@ export const en: Translations = {
     usageMetric: 'Metric',
     measuredAt: 'Measured at',
     unattributedReason: (reason: string) => `Unattributed: ${reason}`,
+    // Why a dispatch has no measured usage (the four the backend writes to agents.usage_unmeasurable)
+    unmeasuredReasons: {
+      apiErrorOnly: 'API errors only',
+      apiErrorOnlyHint: 'The transcript holds only locally generated error notices (rate limits, server errors and the like), not one billed call. Counted as not measured, never as 0.',
+      noUsageLines: 'Ended before its first reply',
+      noUsageLinesHint: 'No reply ever recorded any usage (no assistant line in a Claude Code transcript, or no usage event in a Codex rollout): the agent was interrupted before its first reply. What the unfinished request used is unknowable - not 0, and no backfill can recover it.',
+      parserRejected: (code: string) => `Parser refused: ${code}`,
+      parserRejectedHint: 'The last backfill was refused by the parser and produced no measurement. Inspect the reason code for identity, segment or scan-limit evidence; retry after repairing the source or parsing conditions. Repeating the same refusal cannot fill the gap.',
+      rolloutNotFound: 'No rollout found and no path recorded',
+      rolloutNotFoundHint: 'The last backfill found no original by thread id in sessions or archives, and no path is recorded. Check persistence, archives and registration. This does not prove zero usage or structural absence; restore the original before measuring again.',
+    },
     outputCoverage: (measured: number, total: number) => `Output coverage: ${measured}/${total} lanes measured`,
     historyCoverage: (measured: number, total: number) => ` (${measured}/${total} measured)`,
     contextWatermark: 'Context watermark',

@@ -561,19 +561,11 @@ PRICING_FRONTEND_SURFACES: tuple[PricingFrontendSurface, ...] = (
         "dashboard/src/components/usage-overview/amountMeasure.ts",
         identifiers={
             "PricingUsageSeries": FieldSpec(PRICING_NON_NUMERIC, note="Registered amounts over time"),
-            "PricingUsageSeriesBucket": FieldSpec(PRICING_NON_NUMERIC, note="Registered step of the series"),
             "amount_usd": FieldSpec("money_usd"),
             "formatUsd": FieldSpec(PRICING_NON_NUMERIC, note="Decimal formatting, not a pricing calculator"),
             "roundUsd": FieldSpec(PRICING_NON_NUMERIC, note="Short form for a heading or an axis"),
             "sumUsd": FieldSpec(PRICING_NON_NUMERIC, note="Exact sum of decimal strings, no rates involved"),
             "usd": FieldSpec(PRICING_NON_NUMERIC, note="Module of those"),
-        },
-    ),
-    PricingFrontendSurface(
-        "dashboard/src/components/usage-overview/AmountNotes.tsx",
-        identifiers={
-            "PricingUsageSeries": FieldSpec(PRICING_NON_NUMERIC, note="Registered amounts over time"),
-            "amount_usd": FieldSpec("money_usd"),
         },
     ),
 )
@@ -602,12 +594,8 @@ PRICING_I18N_FIELDS: dict[str, dict[str, dict[str, FieldSpec]]] = {
             "accountUsage.planPriceListUnavailable": ("planPriceListUnavailable", "Price"),
             "accountUsage.planNoPrice": ("planNoPrice", "price"),
             "accountUsage.catalogStatusTitle": ("Price",),
-            "externalExec.launchNotice": ("costs",),
-            "usageOverview.amountHint": ("prices",),
-            "usageOverview.leftOutHint": ("price",),
-            "usageOverview.firstCatalog": ("price", "prices"),
-            "usageOverview.firstClaudeCatalog": ("price",),
-            "usageOverview.footnote": ("price",),
+            "usageOverview.amountBasis": ("prices",),
+            "usageOverview.leftOut": ("price",),
         }.items()
     },
     "dashboard/src/i18n/zh.ts": {
@@ -725,7 +713,7 @@ PY_SURFACES: tuple[PySurface, ...] = (
         },
         coverage_gap={
             "total_tokens": "非 Optional，0 兼表'未采到'与'真的 0'（ctx_last 侧历史遗产）。"
-                            "阶段 0 只正名不改数据；未归因的如实呈现由阶段 2 的覆盖率结构 + 阶段 5 的未归因抽屉承担。",
+                            "阶段 0 只正名不改数据；未归因的如实呈现由覆盖率结构（/api/usage/coverage）承担。",
         },
     ),
     PySurface(
@@ -739,7 +727,7 @@ PY_SURFACES: tuple[PySurface, ...] = (
         },
         coverage_gap={
             "tokens": "非 Optional，0 兼表'未采到'与'真的 0'（实测 3,182 行里 273 行为 0）。"
-                      "同上：阶段 0 不改数据，未归因由阶段 2/5 如实呈现。",
+                      "同上：阶段 0 不改数据，未归因由覆盖率结构如实呈现。",
         },
     ),
     PySurface(
@@ -951,18 +939,10 @@ NON_NUMERIC_OBSERVATION_COLUMNS: dict[str, str] = {
 # 标识符的文件都必须在这张表里；表里列了却不存在的文件也是红（改名/删文件后注册表
 # 腐烂，会让机检的覆盖面无声缩水）。
 FRONTEND_SURFACES: tuple[str, ...] = (
-    "dashboard/src/api/externalExecs.ts",
-    "dashboard/src/components/usage/ExternalExecPanel.tsx",
     "dashboard/src/api/projects.ts",
     "dashboard/src/api/teamOverview.ts",
-    # 阶段 5：/usage 页的取数层与四个呈现组件。四层用量只出现在这几个文件里，
-    # 且每一处都与分母同屏（I13 的前端臂逐文件核对）。
-    "dashboard/src/api/usage.ts",
     "dashboard/src/api/workflows.ts",
     "dashboard/src/components/shared/ContextWatermarkBar.tsx",
-    "dashboard/src/components/usage/AttributionCard.tsx",
-    "dashboard/src/components/usage/AttributionDrill.tsx",
-    "dashboard/src/components/usage/SingleProbeCard.tsx",
     "dashboard/src/i18n/en.ts",
     "dashboard/src/i18n/zh.ts",
     # AgentLivePage and ProjectDetailPage hand a whole row to ContextWatermarkBar
@@ -984,6 +964,8 @@ FRONTEND_SURFACES: tuple[str, ...] = (
     "dashboard/src/components/projects/ActiveTeamCard.tsx",
     "dashboard/src/pages/WorkflowsPage.tsx",
     "dashboard/src/types/index.ts",
+    # How a token count is written in short, for the lanes and for usage over time.
+    "dashboard/src/lib/usageCount.ts",
 )
 
 # 前端允许出现的 token 标识符（含展示用的 i18n 键与字面量）→ 量纲。
@@ -997,17 +979,13 @@ FRONTEND_IDENTIFIERS: dict[str, str] = {
     "live_tokens": "token",
     "colTokens": "token",
     "fmtTokens": "token",
-    # 阶段 5 新增。四层分列是硬要求，所以四个层名各自具名登记 —— 没有一个
+    # 四层分列是硬要求，所以四个层名各自具名登记 —— 没有一个
     # "总量"标识符可登记，因为呈现面上不存在这样一个字段（§1.2）。
     "input_tokens": "token",
     "output_tokens": "token",
     "cache_creation_tokens": "token",
     "cache_read_tokens": "token",
-    # Native exec receipts keep subset counters distinct; no cross-layer sum.
-    "cached_input_tokens": "token",
-    "cache_write_input_tokens": "token",
     "reasoning_output_tokens": "token",
-    "tokens_without_complete_pricing": "count",  # displayed number of gap entries, not a token amount
     "formatTokenCount": "token",
     # Execution lanes: the metric label and the measured flag that go with every
     # output figure, and the history row's two populations, shown side by side.
@@ -1024,8 +1002,6 @@ FRONTEND_IDENTIFIERS: dict[str, str] = {
     # "折算成金额/工时"那类改写（那种改写恰恰会先出现在文案里）。
     "token": "token",
     "Token": "token",
-    # 未归因抽屉"尚未测量"的提示里点名的 CC 回采脚本名：它补的就是四层 token 用量。
-    "backfill_token_usage": "token",
 }
 
 # ---------------------------------------------------------------------------
@@ -1039,6 +1015,20 @@ COVERAGE_MARKERS: tuple[str, ...] = (
     "未归因", "覆盖率",
 )
 
+# 用户 2026-12-16 看过用量概览后裁定：讲这份数据来历的说明一律不上页面（docs/usage-overview-design.md
+# D15）。下面几个文件因此不带上面的标记词，未核实的那一层也没有文案。只收窄到点名的这几处：
+# 新的呈现面、新的未核实层照旧要写；I13 每次把 OFF_PAGE_RULING 打印出来。
+OFF_PAGE_RULING = (
+    "用量概览不写数据来历（用户 2026-12-16 裁定，docs/usage-overview-design.md D15）：四层用量旁没有覆盖率字样，"
+    "Codex 未核实的缓存写入层照 0 显示、没有文案。覆盖率从 usage_attribution 工具与健康检查看。"
+)
+COVERAGE_OFF_PAGE: tuple[str, ...] = (
+    "dashboard/src/components/usage-overview/UsageOverview.tsx",
+    "dashboard/src/components/usage-overview/SummaryTiles.tsx",
+    "dashboard/src/components/usage-overview/measures.ts",
+)
+UNVERIFIED_OFF_PAGE: frozenset[tuple[str, str]] = frozenset({("codex", "cache_creation_tokens")})
+
 # aggregate 面必须同层具备的两样东西：分母，以及未归因的分类计数（§2.5 的
 # TokenAttribution 结构）。少任何一样，数值就能脱离分母被单独渲染。
 AGGREGATE_REQUIRED_FIELDS: tuple[str, ...] = ("dispatches_total", "unattributed_reasons")
@@ -1047,16 +1037,15 @@ AGGREGATE_REQUIRED_FIELDS: tuple[str, ...] = ("dispatches_total", "unattributed_
 SERIES_STEP_FIELD = "state"
 SERIES_ANSWER_FIELD = "coverage"
 
-# 阶段 5 已把口径徽标铺满：WorkflowsPage 的三处 ctx_last、ContextWatermarkBar 的
-# ctx_watermark（AgentLive / ProjectDetail 两页共用）、/usage 页各处的
-# usage_sum，前端已无裸 token 数值。
+# 水位类数值都挂着口径徽标：WorkflowsPage 的三处 ctx_last、ContextWatermarkBar 的
+# ctx_watermark（AgentLive / ProjectDetail 两页共用）。
 #
 # 但**剩一个真缺口**，如实登记在这里、每次机检打印一次，不让它变成默认状态：
 # WorkflowsPage 展示的 `total_tokens` / `tokens` 是非 Optional 的 0 兼表"未采到"与
 # "真的是 0"（后端 row 面的同名缺口在 PY_SURFACES 里另有申报）。徽标解决了"这是
-# 什么口径"，解决不了"这个 0 是不是没数据"——那件事今天只在 /usage 的覆盖率矩阵上
-# 说得清（workflow 自报那一行的分子分母）。要收口就得让那两列可空，属数据层改动。
+# 什么口径"，解决不了"这个 0 是不是没数据"——那件事只有 usage_attribution 工具的覆盖率
+# 说得清（workflow 自报那一行的分子分母），页面上看不到。要收口就得让那两列可空，属数据层改动。
 FRONTEND_COVERAGE_GAP = (
     "WorkflowsPage 的 ctx_last 数值已带口径徽标，但 0 仍兼表'未采到'与'真的是 0'"
-    "（列非 Optional）；该路径的真实分子分母只在 /usage 覆盖率矩阵上可见。"
+    "（列非 Optional）；该路径的真实分子分母只有 usage_attribution 工具说得清。"
 )

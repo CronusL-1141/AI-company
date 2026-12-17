@@ -42,15 +42,15 @@ _PICO_DIGITS = 12  # amounts are stored in 10^-12 dollars
 
 async def pricing_usage_series(db_url: str, query: SeriesQuery, *, now: datetime) -> PricingUsageSeries:
     """The last ``span`` local days or hours of usage in scope at API prices, split by ``group_by``."""
-    # Only local work is waiting for this machine's pricer.
-    origin = query.scope.origin
-    here = origin is None or origin in measured_origins()
+    # Only local Codex work is waiting for this machine's pricer.
+    origin, harness = query.scope.origin, query.scope.harness
+    waits = (origin is None or origin in measured_origins()) and harness in (None, HarnessId.CODEX)
     async with get_session(db_url) as session:
         frame = await read_frame(session, query, now=now)
         axis = frame.axis
         amounts = await store.step_amounts(session, axis, query.group_by, query.scope)
         priced_hosts = await store.hosts_with_amounts(session)
-        pending = await pending_count(session) if here else 0
+        pending = await pending_count(session) if waits else 0
         versions, first_catalogs = await _catalogs(session, frame, query)
 
     steps: dict[int, list[StepAmount]] = defaultdict(list)

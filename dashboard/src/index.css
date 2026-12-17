@@ -54,7 +54,7 @@
     --usage-shade-2: #6aabf1;
     --usage-shade-3: #257de0;
     --usage-shade-4: #0f4a96;
-    --usage-hatch: #c2c2c2;
+    --usage-baseline: #c2c2c2;
 }
 
 .dark {
@@ -103,7 +103,7 @@
     --usage-shade-2: #1b64be;
     --usage-shade-3: #338ced;
     --usage-shade-4: #9dc8f7;
-    --usage-hatch: #474747;
+    --usage-baseline: #474747;
 }
 
 @theme inline {
