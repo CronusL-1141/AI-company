@@ -5,6 +5,7 @@ import os
 import socket
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from typer.testing import CliRunner
@@ -31,6 +32,7 @@ class System:
         self.busy = False
         self.publish = True
         self.on_start = None
+        self.ready_budgets = []
 
     def inspect(self, program):
         assert program == self.root
@@ -74,6 +76,7 @@ class System:
 
     def ready(self, base, capability, deadline, *args, **kwargs):
         assert base.state == "starting", "A bound socket can precede HTTP readiness"
+        self.ready_budgets.append(deadline - resident.time.monotonic())
         if not self.live:
             return base.model_copy(update={"ok": False, "reason": "health_timeout", "message": "not ready"})
         return self.live.model_copy()
@@ -531,6 +534,7 @@ def test_install_window_requests_login_service_only_for_the_first_choice(package
     commands = []
 
     def child(command, **kwargs):
+        assert kwargs["timeout"] == 900
         commands.append(command)
         response = {"ok": True, "url": paths.api_url_for(45382) + "/tasks", "message": ""}
         return host.subprocess.CompletedProcess(command, 0, json.dumps(response), "")
@@ -608,11 +612,21 @@ def test_setup_can_leave_the_login_manager_untouched(package, sandbox, monkeypat
     assert not (root / "resident-registration.json").exists()
 
 
-def test_explicit_upgrade_suspends_the_manager_then_restarts_the_program_under_the_same_manager(system):
+def test_explicit_upgrade_suspends_the_manager_then_restarts_the_program_under_the_same_manager(system, monkeypatch):
     from unit.desktop.payload_fixture import build_payload
 
     from aiteam.desktop import maintenance
 
+    now = int(resident.time.monotonic())
+
+    def register():
+        nonlocal now
+        now += 10
+
+    clock = SimpleNamespace(monotonic=lambda: now)
+    monkeypatch.setattr(resident, "time", clock)
+    monkeypatch.setattr(coordinator, "time", clock)
+    system.on_start = register
     resident.initialize(system.root)
     medium = system.root.parent / "new-release"
     build_payload(medium, "upgraded")
@@ -626,10 +640,13 @@ def test_explicit_upgrade_suspends_the_manager_then_restarts_the_program_under_t
     assert system.effects == ["enable", "disable", "enable"]
     assert system.live.build_id == "upgraded" and system.live.manager == "resident"
     assert system.live.url == system.url
+    assert system.ready_budgets == [300, 300]
+    system.on_start = None
     assert _cli("stop")["paused"]
     assert maintenance.run("rollback")["build_id"] == "1.0-mac"
     assert not system.live and not system.job
     assert _cli("start")["build_id"] == "1.0-mac"
+    assert system.ready_budgets[-1] == 30
 
 
 async def test_settings_request_only_acknowledges_the_one_time_handoff(system, monkeypatch):

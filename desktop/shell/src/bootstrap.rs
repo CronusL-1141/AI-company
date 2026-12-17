@@ -143,7 +143,9 @@ impl Startup {
                 (message.as_str(), None, Some(serde_json::json!(details)))
             }
             Startup::AwaitingContinue { notice, .. } => (notice.as_str(), Some("continue"), None),
-            Startup::Initial | Startup::Connecting => ("正在连接本机服务…", None, None),
+            Startup::Initial | Startup::Connecting => {
+                ("正在连接本机服务…第一次打开可能需要一两分钟。", None, None)
+            }
             Startup::Ready(_) => return None,
         };
         let message = serde_json::json!(message);
@@ -183,6 +185,27 @@ mod tests {
         login: false,
         candidate: None,
     };
+    const WAITING_STATUS: &str = "正在连接本机服务…第一次打开可能需要一两分钟。";
+
+    #[test]
+    fn startup_waiting_page_explains_the_first_open_delay() {
+        // Given the window has just opened, the initial page already shows the wait estimate.
+        let page = include_str!("../bootstrap/index.html");
+        assert!(page.contains(&format!(r#"role="status">{WAITING_STATUS}</p>"#)));
+    }
+
+    #[test]
+    fn startup_waiting_status_keeps_the_first_open_delay_while_connecting() {
+        // When the window starts connecting, the wait estimate remains visible.
+        let mut startup = Startup::Initial;
+        let expected = serde_json::json!(WAITING_STATUS).to_string();
+        assert!(startup.script().unwrap().contains(&expected));
+        assert_eq!(
+            startup.begin(Action::Open),
+            Some(StartupStep::Connect(Intent::Open))
+        );
+        assert!(startup.script().unwrap().contains(&expected));
+    }
 
     #[test]
     fn an_update_notice_holds_the_startup_page_until_the_user_continues() {

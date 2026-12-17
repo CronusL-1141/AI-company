@@ -46,25 +46,26 @@ def wait_ready(pending: RuntimeStatus, capability: RuntimeCapability, deadline: 
     """Wait for a child or a supervising manager. Only the serving API publishes."""
     db = Path(pending.db_path)
     started_at = time.monotonic()
-    while time.monotonic() < deadline:
+    while True:
+        # The child can exit during the final probe. Preserve its exit code even at the deadline.
         exited = child is not None and child.poll() is not None
         if exited and not local_service.service_running(db):
             return failure("child_exited", f"本机服务启动失败（退出码 {child.returncode}），请检查 api-stderr.log。",
                            pending, state="unavailable", detail={"returncode": child.returncode})
         remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return unanswered(pending, started_at=started_at)
         if child is None or exited:
             address = pending.url if pending.detail.get("fixed", True) else ""
             current = observe(db, address, capability, remaining, default_port=pending.port)
         else:
             current = probe(pending, capability, remaining)
         if current.state == "running" or current.reason in (
-            "db_mismatch", "contract_mismatch", "contract_unverified", "capability_missing", "address_conflict",
+            "db_mismatch", "contract_mismatch", "contract_unverified", "capability_missing",
+            "address_conflict", "port_occupied",
         ):
             return current
-        if child is None and current.reason == "port_occupied":
-            return current
         time.sleep(max(0, min(0.08, deadline - time.monotonic())))
-    return unanswered(pending, started_at=started_at)
 
 
 def _launch(db: Path, status: RuntimeStatus, target: RuntimeProvider, capability: RuntimeCapability,

@@ -10,6 +10,8 @@ import threading
 import time
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
@@ -67,7 +69,77 @@ def test_desktop_retains_its_own_startup_budget(database, monkeypatch):
 
     monkeypatch.setattr(coordinator, "_connect", connect)
     assert connection.dashboard()["url"] == url + "/tasks"
-    assert budgets == [("dashboard", 30)]
+    assert connection.connect("mcp").url == url
+    assert budgets == [("dashboard", 300), ("mcp", 30)]
+
+
+@pytest.fixture
+def window_start(database, monkeypatch):
+    """Run the window's actual ensure and wait loop with a controllable child and clock."""
+    from aiteam.runtime import coordinator, inspection, startup
+    from aiteam.types import RuntimeStatus
+
+    child = SimpleNamespace(url=free_address(), returncode=None, elapsed=0.0, probe=Mock())
+    child.poll = lambda: child.returncode
+
+    def advance(seconds):
+        child.elapsed += seconds
+
+    def connect(db, address, capability, deadline, **kwargs):
+        assert capability == "dashboard"
+        pending = RuntimeStatus(ok=True, state="starting", db_path=str(db), url=child.url)
+        return startup.wait_ready(pending, capability, deadline, child)
+
+    clock = SimpleNamespace(monotonic=lambda: child.elapsed, sleep=advance)
+    monkeypatch.setattr(coordinator, "time", clock)
+    monkeypatch.setattr(inspection, "time", clock)
+    monkeypatch.setattr(startup, "time", clock)
+    monkeypatch.setattr(coordinator, "_connect", connect)
+    monkeypatch.setattr(startup, "probe", child.probe)
+    return child
+
+
+def test_window_waits_for_a_live_child_beyond_the_old_timeout(window_start):
+    from aiteam.desktop import connection
+
+    def slow_start(pending, capability, remaining):
+        window_start.elapsed += min(1, remaining)
+        return pending.model_copy(update={"state": "running"}) if window_start.elapsed >= 65 else pending
+
+    window_start.probe.side_effect = slow_start
+    assert connection.dashboard()["url"] == window_start.url + "/tasks"
+    assert 65 <= window_start.elapsed < 67
+
+
+@pytest.mark.parametrize("exit_after", [0.5, 300], ids=["during-start", "at-deadline"])
+def test_window_reports_child_exit_during_a_probe(window_start, exit_after):
+    from aiteam import runtime
+    from aiteam.desktop import connection
+
+    def exit_during_probe(pending, capability, remaining):
+        window_start.elapsed += exit_after
+        window_start.returncode = 7
+        return pending
+
+    window_start.probe.side_effect = exit_during_probe
+    with pytest.raises(runtime.RuntimeConflict, match="退出码 7") as failure:
+        connection.dashboard()
+    assert failure.value.reason == "child_exited"
+    assert window_start.elapsed < exit_after + 0.1
+    window_start.probe.assert_called_once()
+
+
+@pytest.mark.parametrize("reason", ["db_mismatch", "port_occupied"])
+def test_window_returns_a_confirmed_conflict_immediately(window_start, reason):
+    from aiteam import runtime
+    from aiteam.desktop import connection
+    from aiteam.types import RuntimeStatus
+
+    window_start.probe.return_value = RuntimeStatus(ok=False, state="conflict", reason=reason)
+    with pytest.raises(runtime.RuntimeConflict) as failure:
+        connection.dashboard()
+    assert failure.value.reason == reason
+    assert window_start.elapsed == 0
 
 
 def test_held_service_with_no_address_never_triggers_a_second_start(database):

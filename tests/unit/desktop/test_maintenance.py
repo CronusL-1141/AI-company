@@ -57,6 +57,7 @@ class TestProgram:
 
     def apply(self, action, *, db_path, url, dry_run=False, **kwargs):
         assert db_path == self.db and url == self.url
+        assert kwargs.get("timeout") == (300 if action == "start" else None)
         if action == "stop" and self.busy:
             return self.status.model_copy(update={"ok": False, "reason": "busy", "message": "active"})
         if dry_run:

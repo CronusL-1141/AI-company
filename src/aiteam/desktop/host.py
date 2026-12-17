@@ -9,9 +9,12 @@ import subprocess
 import sys
 from pathlib import Path
 
-from aiteam.desktop import install, layout
+from aiteam.desktop import SERVICE_START_TIMEOUT, install, layout
 from aiteam.desktop.layout import PackageError
 from aiteam.session_env import scrub_session_env
+
+# Allow for login setup or resume, then a separate wait for the Dashboard.
+_WINDOW_TIMEOUT = 900
 
 
 def _open_window(application: Path, explicit: bool, *, login: bool = False, resume: bool = False,
@@ -28,10 +31,13 @@ def _open_window(application: Path, explicit: bool, *, login: bool = False, resu
         command.append("--first-login")
     elif resume:
         command.append("--resume")
-    response = subprocess.run(
-        command, env=env, stdin=subprocess.DEVNULL, capture_output=True, encoding="utf-8",
-        timeout=90 if first_install and login else 45, check=False,
-    )
+    try:
+        response = subprocess.run(
+            command, env=env, stdin=subprocess.DEVNULL, capture_output=True, encoding="utf-8",
+            timeout=_WINDOW_TIMEOUT, check=False,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise PackageError("startup_timeout", "启动时间过长，服务可能仍在启动，请稍后再打开一次。") from exc
     try:
         data = json.loads(response.stdout)
         if isinstance(data, dict) and data.get("ok") is False and data.get("message"):
@@ -66,7 +72,7 @@ def _dashboard(first_login: bool, resume: bool) -> dict:
     if not resume and choice is not None and not login_state.preference(root):
         initial = resident.initialize(root, login=choice)
     if resume:
-        result = runtime.apply("start")
+        result = runtime.apply("start", timeout=SERVICE_START_TIMEOUT)
         if not result.ok:
             raise PackageError(result.reason, result.message)
     page = connection.dashboard()

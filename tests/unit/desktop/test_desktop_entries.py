@@ -30,6 +30,34 @@ def test_mcp_runs_the_console_script_unchanged(sandbox, monkeypatch):
     serve.assert_called_once_with()
 
 
+def test_window_resume_waits_for_both_start_and_dashboard(sandbox, monkeypatch):
+    from aiteam.desktop import host
+
+    start = Mock(return_value=ready())
+    ensure = Mock(return_value=ready())
+    monkeypatch.setattr(runtime, "apply", start)
+    monkeypatch.setattr(runtime, "ensure", ensure)
+    assert host._dashboard(first_login=False, resume=True)["url"] == paths.api_url_for(8317) + "/tasks"
+    start.assert_called_once_with("start", timeout=300)
+    ensure.assert_called_once_with(url="", capability="dashboard", desktop_client=True, timeout=300)
+
+
+def test_window_timeout_does_not_suggest_reinstalling(package, sandbox, monkeypatch, capsys):
+    from aiteam.desktop import host
+
+    shell = sandbox / "window"
+    shell.touch()
+
+    def timeout(command, **kwargs):
+        raise host.subprocess.TimeoutExpired(command, kwargs["timeout"])
+
+    monkeypatch.setattr(host.subprocess, "run", timeout)
+    assert host.main(["desktop-window", "--executable", str(shell), "--install"]) == 1
+    response = json.loads(capsys.readouterr().out)
+    assert response["reason"] == "startup_timeout"
+    assert response["message"] == "启动时间过长，服务可能仍在启动，请稍后再打开一次。"
+
+
 def test_browser_opens_same_task_wall_only_after_readiness(sandbox, monkeypatch):
     import webbrowser
 
@@ -39,7 +67,7 @@ def test_browser_opens_same_task_wall_only_after_readiness(sandbox, monkeypatch)
     monkeypatch.setattr(webbrowser, "open", opened)
     result = CliRunner().invoke(app, ["desktop", "browser"])
     assert result.exit_code == 0, result.output
-    ensure.assert_called_once_with(url="", capability="dashboard", desktop_client=True)
+    ensure.assert_called_once_with(url="", capability="dashboard", desktop_client=True, timeout=300)
     opened.assert_called_once_with(paths.api_url_for(8317) + "/tasks")
     ensure.return_value = RuntimeStatus(ok=False, state="paused", reason="paused", message="本机服务已暂停。")
     failed = CliRunner().invoke(app, ["desktop", "browser"])

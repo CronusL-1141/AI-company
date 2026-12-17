@@ -10,12 +10,17 @@ from pathlib import Path
 import psutil
 
 from aiteam import runtime
-from aiteam.desktop import adapters, install, layout, login_state, resident_manager, selection
+from aiteam.desktop import SERVICE_START_TIMEOUT, adapters, install, layout, login_state, resident_manager, selection
 from aiteam.desktop import program_state as state
 from aiteam.desktop.layout import PackageError
 from aiteam.runtime import control, inspection, provider, registry, restart, startup
 from aiteam.storage import local_service
 from aiteam.types import DesktopLogin, RuntimeStatus
+
+
+def _transition_deadline() -> float:
+    """Lock and stop the previous service separately from waiting for the new one."""
+    return time.monotonic() + 45
 
 
 def process_gone(pid: int, birth: float) -> bool:
@@ -86,10 +91,13 @@ def _withdraw(root: Path, current: RuntimeStatus, deadline: float, *, dry_run: b
             _wait_exit(current, current.created_at, deadline)
 
 
-def _activate(root: Path, reserved: RuntimeStatus, deadline: float) -> RuntimeStatus:
+def _activate(root: Path, reserved: RuntimeStatus, deadline: float | None = None) -> RuntimeStatus:
     # The foreground process claims the stopped record under the startup lock.
     # Our local probe must allow the interval between bind() and HTTP readiness.
     resident_manager.enable(root)
+    # Desktop setup gets a fresh wait after the old service is gone. Service commands own their deadline.
+    if deadline is None:
+        deadline = time.monotonic() + SERVICE_START_TIMEOUT
     starting = reserved.model_copy(update={"state": "starting"})
     ready = _require(startup.wait_ready(starting, "api", deadline))
     if ready.manager != "resident" or not provider.same(ready.provider, reserved.provider):
@@ -156,7 +164,7 @@ def set_enabled(root: Path, enabled: bool, *, first: bool = False, expected_pid:
         previous = login_state.preference(root)
         if first and previous:
             return login_state.status(root)
-        deadline = time.monotonic() + 45
+        deadline = _transition_deadline()
         with registry.startup_lock(db, deadline):
             current, notice = _eligible(root, db, first=first, enabling=enabled)
             if expected_pid is not None and not control.target_verified(
@@ -176,9 +184,9 @@ def set_enabled(root: Path, enabled: bool, *, first: bool = False, expected_pid:
         if enabled:
             if not prepared.paused:
                 try:
-                    _activate(root, prepared, deadline)
+                    _activate(root, prepared)
                 except PackageError:
-                    _restore_on_demand(root, db, previous, current, reservation, deadline)
+                    _restore_on_demand(root, db, previous, current, reservation, _transition_deadline())
                     raise
             result = login_state.status(root)
         if notice:
@@ -210,7 +218,7 @@ def initialize(root: Path, *, login: bool = True) -> dict:
             raise
         # A missing manager must not prevent on-demand use of the installed program.
         with adapters.program_lock(root), state.program_data(root) as db:
-            with registry.startup_lock(db, time.monotonic() + 45):
+            with registry.startup_lock(db, _transition_deadline()):
                 if login_state.preference(root):
                     return login_state.status(root)
                 current, notice = _eligible(root, db, first=True)
@@ -279,7 +287,7 @@ def after_change(root: Path, db: Path, before: RuntimeStatus, *, default_on: boo
     enabled = record.enabled if record else default_on and install.login_on_install(root) is not False
     if not enabled:
         return False
-    deadline = time.monotonic() + 45
+    deadline = _transition_deadline()
     with registry.startup_lock(db, deadline):
         registry.check_migration(db)
         current = _require(runtime.inspect(db_path=db, url=before.url))
@@ -306,7 +314,7 @@ def after_change(root: Path, db: Path, before: RuntimeStatus, *, default_on: boo
                                                        reason=exc.reason, message=str(exc)))
             return False
     if not prepared.paused:
-        _activate(root, prepared, deadline)
+        _activate(root, prepared)
     return True
 
 

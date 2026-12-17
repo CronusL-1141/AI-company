@@ -6,7 +6,7 @@ import time
 from pathlib import Path
 
 from aiteam import runtime
-from aiteam.desktop import layout, resident
+from aiteam.desktop import SERVICE_START_TIMEOUT, layout, resident
 from aiteam.desktop.layout import PackageError
 from aiteam.runtime import provider, registry
 from aiteam.types import DesktopOperation, RuntimeStatus
@@ -110,6 +110,6 @@ def resume(change: DesktopOperation) -> None:
         return
     active = _require(runtime.inspect(db_path=db, url=original.url))
     if active.state != "running":
-        active = _require(runtime.apply("start", db_path=db, url=original.url))
+        active = _require(runtime.apply("start", db_path=db, url=original.url, timeout=SERVICE_START_TIMEOUT))
     if active.state != "running" or active.url != original.url or not provider.same(active.provider, change.target):
         raise PackageError("running_build_mismatch", "原地址上的服务尚未切换到指定版本，请核实并运行 desktop repair。")
