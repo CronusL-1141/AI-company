@@ -7,11 +7,13 @@ import shlex
 import shutil
 import subprocess
 import sys
-import tomllib
 from pathlib import Path
 
 import pytest
 import yaml
+
+from .test_release_notes import VERSION, Repo
+from .test_release_notes import repo as repo
 
 ROOT = Path(__file__).resolve().parents[3]
 EXTENSION = ROOT / "integrations" / "vscode-codex-windows"
@@ -70,17 +72,15 @@ def test_codex_window_extension_runs_the_node_suite() -> None:
     assert re.search(r"^# pass [1-9]\d*$", result.stdout, re.MULTILINE), result.stdout
 
 
-def test_manual_release_command_builds_and_attaches_the_same_vsix(tmp_path: Path) -> None:
-    version = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
+def test_manual_release_command_builds_and_attaches_the_same_vsix(tmp_path: Path, repo: Repo) -> None:
+    packager = repo.path / PACKAGER.relative_to(ROOT)
+    packager.parent.mkdir(parents=True)
+    shutil.copy2(PACKAGER, packager)
     notes = tmp_path / "release notes.md"
-    result = subprocess.run(
-        [sys.executable, str(ROOT / "scripts" / "release_notes.py"), version,
-         "--repo", "owner/name", "--out", str(notes)],
-        cwd=ROOT, capture_output=True, text=True, timeout=15, check=False,
-    )
+    result = repo.run(VERSION, "--repo", "owner/name", "--out", str(notes))
     assert result.returncode == 0, result.stdout + result.stderr
     command = result.stdout.split("  python3 ", 1)[1].split("\n\n", 1)[0].replace("\\\n", " ")
     before, after = command.split(" && ")
     asset = str(tmp_path / "codex-windows.vsix")
-    assert shlex.split(before) == [str(PACKAGER), asset]
-    assert shlex.split(after)[:5] == ["gh", "release", "create", f"v{version}", asset]
+    assert shlex.split(before) == [str(packager), asset]
+    assert shlex.split(after)[:5] == ["gh", "release", "create", f"v{VERSION}", asset]

@@ -6,6 +6,12 @@ import re
 from urllib.parse import quote
 
 _ORIGIN = "https://os.aiteamos.org"
+_HEADERS = {
+    # The site's edge may refuse a client without a name. This one says nothing about the operator.
+    "User-Agent": "desktop-release/1",
+    "Accept-Encoding": "identity",
+    "Cache-Control": "no-cache",
+}
 
 
 class ReadbackError(RuntimeError):
@@ -34,7 +40,7 @@ class Website:
         client = http.client.HTTPSConnection if scheme == "https" else http.client.HTTPConnection
         connection = client(host, timeout=60)
         try:
-            connection.request("GET", path, headers={"Accept-Encoding": "identity", "Cache-Control": "no-cache"})
+            connection.request("GET", path, headers=_HEADERS)
             with connection.getresponse() as response:
                 if response.status != 200:
                     raise ReadbackError(f"站点回读失败（HTTP {response.status}），不跟随重定向。")

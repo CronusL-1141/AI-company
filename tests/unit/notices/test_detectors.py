@@ -226,6 +226,7 @@ async def test_project_launcher_is_local_to_the_directory_and_cleared_independen
     assert (await repo.get_notice(row.key)).status == NoticeStatus.CLEARED
 
 
+@pytest.mark.usefixtures("public_release")
 async def test_release_detector_uses_install_kind_and_keeps_data_when_offline(repo, tmp_path, monkeypatch,
                                                                              isolated_home):
     from aiteam.api import release_updates

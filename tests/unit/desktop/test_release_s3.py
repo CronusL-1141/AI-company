@@ -351,6 +351,29 @@ def test_release_round_trip_with_independent_s3_and_website(tmp_path: Path) -> N
             assert list(publisher.keys("update/")) == [manifest]
 
 
+def test_idle_connection_is_dropped_unless_released_first() -> None:
+    with FakeReleaseSite(idle_limit=1) as site:
+        site.objects["update/beta.json"] = b"{}"
+        pages = Website(site.invite, origin=site.origin)
+        with S3(site.endpoint, site.bucket, site.access_key_id, site.secret_access_key) as store:
+            assert store.read("update/beta.json") is not None
+            pages.channel("update/beta.json", b"{}")
+            with pytest.raises(S3Error, match="RemoteDisconnected|ConnectionResetError|BrokenPipeError"):
+                store.read("update/beta.json")
+            assert store.read("update/beta.json") is not None
+            store.disconnect()
+            pages.channel("update/beta.json", b"{}")
+            assert store.read("update/beta.json") is not None
+
+
+def test_site_readback_names_the_tool_and_nothing_else(wire):
+    wire.reply(200, b"{}", **{"Cache-Control": "no-store"})
+    Website("fixture", origin=wire.endpoint.rstrip("/")).channel("update/beta.json", b"{}")
+    headers = wire.requests[0][2]
+    assert headers.pop("user-agent") == "desktop-release/1"
+    assert headers.keys() == {"host", "accept-encoding", "cache-control"}
+
+
 @pytest.mark.parametrize("policy", ["", "no-cache", "public, max-age=60", "foo-no-store"])
 def test_user_manifest_readback_requires_no_store(wire, policy):
     raw = b'{"version": "1.19.0"}'

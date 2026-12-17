@@ -13,6 +13,7 @@ from desktop.release.readback import Website
 from desktop.release.s3 import S3, S3Error
 
 MINIMUM = "1.19.0-beta.1"
+SYSTEMS = ("macos", "windows", "linux")
 
 
 @pytest.fixture
@@ -78,9 +79,6 @@ def test_failed_rehearsal_preserves_existing_pointers_and_never_overwrites(tmp_p
         assert site.objects[object_key] == b"existing"
     if failure == "conflict":
         assert site.objects[f"manifests/{MINIMUM}.json"] == raw + b"\n"
-
-
-SYSTEMS = ("macos", "windows", "linux")
 
 
 def publish_version(root, release, version):
@@ -165,18 +163,69 @@ def test_cannot_promote_an_older_release_over_a_newer_one(tmp_path, release, sit
     assert site.objects["update/beta.json"] == after
 
 
-def test_rollback_uses_the_archived_bytes_only_for_beta(tmp_path, release, site):
-    stable = publish_version(tmp_path, release, "1.19.0")
-    after = publish_version(tmp_path, release, "1.20.0-beta.1")
-    release.rollback("1.19.0")
-    assert site.objects["update/beta.json"] == stable
-    assert site.objects["update/stable.json"] == stable
-    assert site.objects["update/rehearsal.json"] == after
+# The table in docs/desktop-update-design.md, section 3.10: what each step leaves in the three feeds and in the store.
+STEPS = (
+    ("publish", "1.19.0", "1.19.0", "1.19.0", "1.19.0", {"1.19.0"}),
+    ("publish", "1.20.0-beta.1", "1.20.0-beta.1", "1.19.0", "1.20.0-beta.1", {"1.19.0", "1.20.0-beta.1"}),
+    ("rehearse", "1.20.0-beta.2", "1.20.0-beta.2", "1.19.0", "1.20.0-beta.1",
+     {"1.19.0", "1.20.0-beta.1", "1.20.0-beta.2"}),
+    ("rehearse", "1.19.1", "1.19.1", "1.19.0", "1.20.0-beta.1", {"1.19.0", "1.19.1", "1.20.0-beta.1"}),
+    ("promote", "1.19.1", "1.19.1", "1.19.1", "1.20.0-beta.1", {"1.19.0", "1.19.1", "1.20.0-beta.1"}),
+    ("rollback stable", "1.19.0", "1.19.1", "1.19.0", "1.20.0-beta.1", {"1.19.0", "1.19.1", "1.20.0-beta.1"}),
+    ("publish", "1.19.2", "1.19.2", "1.19.2", "1.20.0-beta.1", {"1.19.0", "1.19.2", "1.20.0-beta.1"}),
+    ("publish", "1.20.0-beta.2", "1.20.0-beta.2", "1.19.2", "1.20.0-beta.2",
+     {"1.19.0", "1.19.2", "1.20.0-beta.1", "1.20.0-beta.2"}),
+    ("rollback beta", "1.20.0-beta.1", "1.20.0-beta.2", "1.19.2", "1.20.0-beta.1",
+     {"1.19.0", "1.19.2", "1.20.0-beta.1", "1.20.0-beta.2"}),
+    ("publish", "1.20.0", "1.20.0", "1.20.0", "1.20.0", {"1.19.2", "1.20.0-beta.1", "1.20.0"}),
+    ("rollback stable", "1.19.2", "1.20.0", "1.19.2", "1.20.0", {"1.19.2", "1.20.0-beta.1", "1.20.0"}),
+)
+
+
+def test_stable_and_beta_move_and_go_back_on_their_own(tmp_path, site, release):
+    prepared = {version: prepare(tmp_path, version) for version in {step[1] for step in STEPS}}
+    for command, version, *offered, kept in STEPS:
+        folder, body = prepared[version]
+        if command in {"rehearse", "publish"}:
+            release.rehearse(folder, body)
+        if command in {"promote", "publish"}:
+            release.promote(body, tested=SYSTEMS)
+        if command.startswith("rollback"):
+            release.rollback(command.split()[1], version)
+        for channel, expected in zip(feeds.CHANNELS, offered, strict=True):
+            assert site.objects[f"update/{channel}.json"] == prepared[expected][1], (command, version, channel)
+        archives = {key for key in site.objects if key.startswith("manifests/")}
+        assert archives == {f"manifests/{item}.json" for item in kept}, (command, version)
+        assert len(site.objects) == len(feeds.CHANNELS) + 10 * len(kept), (command, version)
+
+
+def test_repeated_rollback_changes_nothing(tmp_path, release, site):
+    publish_version(tmp_path, release, MINIMUM)
+    publish_version(tmp_path, release, "1.19.0-beta.2")
+    release.rollback("beta", MINIMUM)
     site.events.clear()
-    release.rollback("1.19.0")
+    release.rollback("beta", MINIMUM)
     assert not any(method in {"PUT", "POST", "DELETE"} for method, _ in site.events)
-    with pytest.raises(publish.PublicationError):
-        release.rollback("1.20.0-beta.1")
+
+
+@pytest.mark.parametrize(("channel", "version"), [
+    ("stable", "1.20.0-beta.1"), ("stable", "1.19.1"), ("beta", "1.19.1"), ("beta", "1.20.0-beta.2"),
+], ids=["beta-on-stable", "stable-forward", "unreleased", "beta-forward"])
+def test_rollback_only_offers_an_earlier_release_of_that_channel(tmp_path, release, site, channel, version):
+    publish_version(tmp_path, release, "1.19.0")
+    publish_version(tmp_path, release, "1.20.0-beta.1")
+    if version != "1.20.0-beta.1":
+        release.rehearse(*prepare(tmp_path, version))
+    before = dict(site.objects)
+    with pytest.raises(publish.PublicationError, match=f"{channel} 通道现在是"):
+        release.rollback(channel, version)
+    assert site.objects == before
+
+
+def test_rollback_needs_an_offer_to_withdraw(tmp_path, release):
+    publish_version(tmp_path, release, MINIMUM)
+    with pytest.raises(publish.PublicationError, match="stable 通道还没有清单"):
+        release.rollback("stable", MINIMUM)
 
 
 @pytest.mark.parametrize("failure", ["archive", "missing", "files", "traversal"])
@@ -191,7 +240,7 @@ def test_rollback_never_offers_a_damaged_or_misnamed_archive(tmp_path, release, 
     elif failure == "files":
         del site.objects["installers/" + INSTALLERS[0].filename(MINIMUM)]
     with pytest.raises((RuntimeError, ValueError)):
-        release.rollback("../invalid" if failure == "traversal" else MINIMUM)
+        release.rollback("beta", "../invalid" if failure == "traversal" else MINIMUM)
     assert site.objects["update/beta.json"] == after
 
 
@@ -257,12 +306,57 @@ def test_public_readback_failure_after_switch_never_triggers_pruning(tmp_path, s
     assert not any(method == "DELETE" for method, _ in site.events)
 
 
-def test_rehearsal_may_not_silently_replace_a_newer_offer(tmp_path, site, release):
-    current = publish_version(tmp_path, release, "1.19.0-beta.2")
-    older, body = prepare(tmp_path, MINIMUM)
-    with pytest.raises(publish.PublicationError):
-        release.rehearse(older, body)
+@pytest.mark.parametrize(("channel", "newer", "older"), [
+    ("beta", "1.19.0-beta.2", MINIMUM), ("stable", "1.19.1", "1.19.0"), ("beta", "1.19.0", "1.19.0-beta.2"),
+])
+def test_rehearsal_may_not_silently_replace_a_newer_offer(tmp_path, site, release, channel, newer, older):
+    current = publish_version(tmp_path, release, newer)
+    folder, body = prepare(tmp_path, older)
+    with pytest.raises(publish.PublicationError, match=f"{older} 不高于 {channel} 通道现在的 {newer}"):
+        release.rehearse(folder, body)
     assert site.objects["update/rehearsal.json"] == current
+
+
+def test_cleanup_spares_an_upload_that_may_still_be_running(tmp_path, site, release):
+    publish_version(tmp_path, release, "1.19.0")
+    publish_version(tmp_path, release, "1.20.0-beta.1")
+    folder, raw = prepare(tmp_path, "1.19.1")
+    last = f"/{site.bucket}/update/" + sorted(path.name for path in folder.glob("*.tar.xz"))[-1]
+    site.errors["PUT", last] = 403
+    with pytest.raises(S3Error):
+        release.rehearse(folder, raw)
+    uploaded = {key for key in site.objects if "AI-Team-OS-1.19.1-" in key}
+    assert len(uploaded) == 8
+    publish_version(tmp_path, release, "1.20.0-beta.2")
+    release.rollback("beta", "1.20.0-beta.1")
+    assert uploaded <= site.objects.keys()
+    site.errors.clear()
+    site.events.clear()
+    release.rehearse(folder, raw)
+    assert [path for method, path in site.events if method == "PUT" and "AI-Team-OS" in path] == [last]
+
+
+@pytest.mark.parametrize("point", ["first", "partial", "archive"])
+def test_withdrawal_after_an_interrupted_cleanup_does_not_block_later_releases(tmp_path, site, release, point):
+    for number in (1, 2):
+        publish_version(tmp_path, release, f"1.19.0-beta.{number}")
+    folder, raw = prepare(tmp_path, "1.19.0-beta.3")
+    release.rehearse(folder, raw)
+    key = {
+        "first": "installers/" + INSTALLERS[3].filename(MINIMUM),
+        "partial": "installers/" + INSTALLERS[0].filename(MINIMUM),
+        "archive": f"manifests/{MINIMUM}.json",
+    }[point]
+    site.errors["DELETE", f"/{site.bucket}/{key}"] = 403
+    with pytest.raises(publish.PublicationError, match="清单已经切换"):
+        release.promote(raw, tested=SYSTEMS)
+    site.errors.clear()
+    release.rollback("beta", "1.19.0-beta.2")
+    assert len([key for key in site.objects if MINIMUM in key]) == (10 if point == "first" else 0)  # whole or gone
+    publish_version(tmp_path, release, "1.19.0-beta.4")
+    assert {key for key in site.objects if key.startswith("manifests/")} == {
+        "manifests/1.19.0-beta.2.json", "manifests/1.19.0-beta.4.json",
+    }
 
 
 @pytest.mark.parametrize("failure", ["none", "first", "partial", "archive"])
@@ -279,27 +373,36 @@ def test_failed_rehearsal_is_never_retained_instead_of_last_public_beta(tmp_path
             "archive": f"manifests/{skipped}.json",
         }[failure]
         site.errors["DELETE", f"/{site.bucket}/{key}"] = 403
-        with pytest.raises(publish.PublicationError):
+        with pytest.raises(publish.PublicationError, match="演练清单已写入"):
             release.rehearse(folder, raw)
-        site.errors.clear()
-        with pytest.raises(publish.PublicationError, match="演练"):
+        with pytest.raises(publish.PublicationError, match="用户清单尚未切换"):
             release.promote(raw, tested=SYSTEMS)
         assert site.objects["update/beta.json"] == first
-    release.rehearse(folder, raw)
+        site.errors.clear()
+    else:
+        release.rehearse(folder, raw)
     release.promote(raw, tested=SYSTEMS)
     assert not any(skipped in key for key in site.objects)
     assert site.objects[f"manifests/{MINIMUM}.json"] == first
-    release.rollback(MINIMUM)
+    release.rollback("beta", MINIMUM)
     assert site.objects["update/beta.json"] == first
 
 
-def test_lost_rollback_archive_stops_before_new_publication(tmp_path, site, release):
-    original = publish_version(tmp_path, release, MINIMUM)
-    folder, raw = prepare(tmp_path, "1.19.0-beta.2")
-    release.rehearse(folder, raw)
-    del site.objects[f"manifests/{MINIMUM}.json"]
-    with pytest.raises(publish.PublicationError, match="归档"):
-        release.promote(raw, tested=SYSTEMS)
+@pytest.mark.parametrize("lost", [f"manifests/{MINIMUM}.json", "installers/" + INSTALLERS[0].filename(MINIMUM)])
+def test_damaged_current_release_stops_the_next_one_until_restored(tmp_path, site, release, lost):
+    folder, original = prepare(tmp_path, MINIMUM)
+    release.rehearse(folder, original)
+    release.promote(original, tested=SYSTEMS)
+    following = prepare(tmp_path, "1.19.0-beta.2")
+    release.rehearse(*following)
+    del site.objects[lost]
+    with pytest.raises(publish.PublicationError, match=f"{MINIMUM} 的归档或文件不全.*重跑 rehearse"):
+        release.promote(following[1], tested=SYSTEMS)
+    assert site.objects["update/beta.json"] == original
+    release.rehearse(folder, original)
+    release.rehearse(*following)
+    release.promote(following[1], tested=SYSTEMS)
+    release.rollback("beta", MINIMUM)
     assert site.objects["update/beta.json"] == original
 
 

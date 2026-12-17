@@ -48,6 +48,7 @@ from aiteam.api.session_launch import settings as launch_settings
 from aiteam.api.wake_push import switches
 from aiteam.storage.connection import close_db
 from aiteam.storage.repository import StorageRepository
+from tests.integration.service_machine import other_install
 
 ROOT = Path(__file__).resolve().parents[2]
 HOOKS = ROOT / "plugin" / "hooks"
@@ -178,6 +179,8 @@ class LiveAPI:
 @pytest.fixture()
 def live(tmp_path, request):
     api = LiveAPI(tmp_path, launch_intro=getattr(request, "param", None) == "launch_intro")
+    # Start candidates include the newer release in the cache, which a beta checkout would not offer.
+    api.use_code(other_install(tmp_path / "install", "1.18.2").parent)
     api.start()
     try:
         yield api

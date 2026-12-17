@@ -332,19 +332,20 @@ def test_upgraded_install_replaces_its_idle_service(machine, tmp_path):
 
 def test_upgraded_install_with_members_at_work_keeps_its_service(machine, tmp_path):
     """同一份安装升级残留, busy: the service stays, and the session says why."""
-    install = other_install(tmp_path / "install", aiteam.__version__)
+    installed, upgraded = "1.18.2", "1.18.2.post1"  # short enough for the notice line to show in full
+    install = other_install(tmp_path / "install", installed)
     assert autostart(machine, "tmp-first", source=install).returncode == 0
     machine.wait_answering()
     before = machine.api_processes()
     member = machine.seed_busy_member()
-    set_version(install, NEXT_VERSION)
+    set_version(install, upgraded)
     result = autostart(machine, "tmp-next", source=install)
     assert result.returncode == 0, result.stderr
     assert machine.api_processes() == machine.listeners() == before
     assert machine.events("api.termination.requested") == []
     assert machine.member(member) == ("busy", "T-at-work")
-    assert f"运行 {aiteam.__version__}" in result.stderr and "1 个会话在工作" in result.stderr
-    assert "重开会话" in result.stderr and NEXT_VERSION in result.stderr
+    assert f"运行 {installed}" in result.stderr and "1 个会话在工作" in result.stderr
+    assert "重开会话" in result.stderr and upgraded in result.stderr
     assert "aiteam service restart" in result.stderr and "--force" not in result.stderr
     # An MCP launcher's stderr may be hidden by the host. The same service must
     # also offer the upgrade notice to the hook, even after the update on disk.
@@ -353,7 +354,7 @@ def test_upgraded_install_with_members_at_work_keeps_its_service(machine, tmp_pa
         "facts": {"fallback_language": "zh", "config_dir": str(machine.home / ".claude")},
     })
     assert status == 200, notice
-    assert "1 个会话" in notice["user_text"] and NEXT_VERSION in notice["user_text"], notice
+    assert "1 个会话" in notice["user_text"] and upgraded in notice["user_text"], notice
     assert machine.member(member) == ("busy", "T-at-work")
 
 

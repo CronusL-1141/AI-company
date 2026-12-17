@@ -15,11 +15,21 @@ from aiteam.desktop.layout import valid_build_id
 
 from .manifest import load_candidate
 
-CHANNELS = ("rehearsal", "stable", "beta")
+PUBLIC = ("stable", "beta")
+CHANNELS = ("rehearsal", *PUBLIC)
 _FIELDS = {"schema", "version", "published_at", "schema_generation", "minimum_installer",
            "notes", "installers", "packages"}
 _MAX_BYTES = 1024 * 1024
 _UTC_STAMP = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
+
+
+def key(channel: str) -> str:
+    return f"update/{channel}.json"
+
+
+def carriers(version: str) -> tuple[str, ...]:
+    """The public channels that may offer this version. The first one is its own."""
+    return ("beta",) if "-" in version else PUBLIC
 
 
 def _unique(pairs: list[tuple[str, object]]) -> dict:
@@ -110,7 +120,6 @@ def prepare(
     with tempfile.TemporaryDirectory(dir=output.parent) as work:
         stage = Path(work) / "feeds"
         stage.mkdir()
-        for channel in CHANNELS:
-            if channel != "stable" or "-" not in document["version"]:
-                (stage / f"{channel}.json").write_bytes(raw)
+        for channel in ("rehearsal", *carriers(document["version"])):
+            (stage / f"{channel}.json").write_bytes(raw)
         stage.rename(output)

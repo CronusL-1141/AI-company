@@ -326,6 +326,7 @@ def test_health_check_reports_a_good_check_and_no_check(tmp_path, monkeypatch):
     assert summary["status"] == "ok" and summary["latest_version"] == "1.15.0" and "error" not in summary
 
 
+@pytest.mark.usefixtures("public_release")
 async def test_a_failed_refresh_after_a_good_check_still_notifies_and_the_health_check_says_so(tmp_path,
                                                                                             monkeypatch):
     # The failure keeps the last good result: a newer release in it still raises E09
@@ -441,12 +442,9 @@ def test_language_negotiation(language, header, expected):
     assert notice_language(language, header) == expected
 
 
-@pytest.mark.usefixtures("source_codex_receipt")
+@pytest.mark.usefixtures("source_codex_receipt", "public_release")
 async def test_language_switch_uses_same_persisted_version_cache(tmp_path, monkeypatch):
-    import aiteam
     from aiteam.api.routes import health, settings
-    # The route compares against the running version; pin it so a release bump keeps an update pending.
-    monkeypatch.setattr(aiteam, "__version__", "1.14.0")
     service = checker(tmp_path, lambda _: httpx.Response(200, json=release()))
     monkeypatch.setattr(health, "release_checker", service)
     app = FastAPI()

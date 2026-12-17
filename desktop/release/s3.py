@@ -115,6 +115,10 @@ class S3:
         return self
 
     def __exit__(self, *exc: object) -> None:
+        self.disconnect()
+
+    def disconnect(self) -> None:
+        """Let go of the connection before a long pause, or the server drops it. The next request opens another."""
         self._http.close()
 
     def _object_path(self, key: str) -> str:
