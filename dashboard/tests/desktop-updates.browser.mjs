@@ -15,6 +15,7 @@ const ORIGIN = 'http://dashboard-fixture.invalid';
 const RELEASE_PATH = '/api/releases/latest?host=system&installation=unknown';
 const DESKTOP_PATH = '/api/settings/desktop';
 const RESIDENT_PATH = DESKTOP_PATH + '/resident';
+const ADAPTER_PATH = DESKTOP_PATH + '/adapter';
 const checkLabels = { en: 'Check for updates', zh: '检查更新' };
 const wake = {
   available: true, enabled: false, live: false, health: 'idle',
@@ -41,7 +42,7 @@ function apiFixtures(language, desktop) {
   };
 }
 
-async function fixture(browser, { language = 'en', width = 1440, desktop = {} } = {}) {
+async function fixture(browser, { language = 'en', width = 1440, desktop = {}, adapter } = {}) {
   const context = await browser.newContext({
     serviceWorkers: 'block', viewport: { width, height: 960 }, locale: language === 'en' ? 'en-US' : 'zh-CN',
   });
@@ -53,15 +54,23 @@ async function fixture(browser, { language = 'en', width = 1440, desktop = {} } 
   const unexpected = [];
   const pending = [];
   const loginChanges = [];
+  const adapterRequests = [];
   const responsesHeld = new EventEmitter();
   await context.routeWebSocket('**/*', () => {});
   await context.route('**/*', async (route) => {
     const request = route.request();
     const url = new URL(request.url());
     const loginChange = url.pathname === RESIDENT_PATH && request.method() === 'POST' && desktop.resident;
-    if (url.origin !== ORIGIN || (request.method() !== 'GET' && !loginChange)) {
+    const adapterAction = url.pathname === ADAPTER_PATH && request.method() === 'POST' && adapter;
+    if (url.origin !== ORIGIN || (request.method() !== 'GET' && !loginChange && !adapterAction)) {
       unexpected.push(request.url());
       await route.abort();
+      return;
+    }
+    if (adapterAction) {
+      const body = request.postDataJSON();
+      adapterRequests.push(body);
+      await route.fulfill({ json: { data: adapter(body) } });
       return;
     }
     if (url.pathname === '/api/releases/latest' || loginChange) {
@@ -99,7 +108,10 @@ async function fixture(browser, { language = 'en', width = 1440, desktop = {} } 
   const updates = page.getByRole('region', { name: language === 'en' ? 'Desktop updates' : '桌面版更新' });
   const check = updates.getByRole('button', { name: checkLabels[language], exact: true });
   const waitForLoginChange = () => once(responsesHeld, 'login-change', { signal: AbortSignal.timeout(5_000) });
-  return { context, page, updates, check, requests, unexpected, errors, pending, loginChanges, waitForLoginChange };
+  return {
+    context, page, updates, check, requests, unexpected, errors, pending, loginChanges,
+    waitForLoginChange, adapterRequests,
+  };
 }
 
 async function submitLoginChange({ pending, waitForLoginChange }, action) {
@@ -221,6 +233,75 @@ try {
     await page.getByRole('tab', { name: 'General', exact: true }).waitFor();
     assert.equal(await check.count(), 0);
     assert.deepEqual(requests, []);
+  });
+
+  const defaultRoot = {
+    host: 'cc', root: '/fixture/claude', ok: true, reason: '', message: '', provider: 'none',
+    transport: 'none', hook_version: '', changed: false, needs_reload: false, changes: [], kept: [],
+  };
+  const addFiles = '会添加 1 条命令。';
+  const keptByStatus = 'commands/os-help.md';
+  const keptByCommit = 'skills/os-workflow/SKILL.md';
+  const commitChange = 'Claude Code 用户级 MCP';
+  const claude = { ...defaultRoot, changes: [addFiles], kept: [keptByStatus] };
+  const codex = { ...defaultRoot, host: 'codex', root: '/fixture/codex' };
+  const custom = { ...defaultRoot, root: '/fixture/other-claude', changes: [addFiles] };
+  await run(browser, 'Claude Code previews status and keeps file names from a successful connection and repair', {
+    language: 'zh', width: 390, desktop: { hosts: [claude, codex] },
+    adapter: ({ action }) => {
+      if (action === 'status') return custom;
+      Object.assign(claude, { provider: 'package', transport: 'stdio', reason: '', changes: [] });
+      return {
+        ...claude, changed: true, needs_reload: true, changes: [commitChange], kept: [keptByStatus, keptByCommit],
+      };
+    },
+  }, async ({ page, adapterRequests }) => {
+    const settings = page.getByRole('region', { name: '桌面版与宿主接入' });
+    const preview = settings.getByText(addFiles, { exact: true });
+    const receiptFile = settings.getByText(keptByCommit, { exact: true });
+    const disconnect = settings.getByRole('button', { name: '断开连接', exact: true });
+    const repair = settings.getByRole('button', { name: '修复', exact: true });
+
+    // Given the selected Claude Code folder has a file plan and a user file to keep
+    await preview.waitFor({ timeout: 5_000 });
+    await settings.getByText(keptByStatus, { exact: true }).waitFor();
+    assert.equal(await repair.count(), 0);
+    assert.deepEqual(adapterRequests, []);
+
+    // When I connect, the refreshed status and the operation receipt share one kept file
+    await settings.getByRole('button', { name: '连接', exact: true }).click();
+    await disconnect.waitFor();
+    // Then the files are listed once each, the old plan disappears, and the receipt's MCP change never becomes a plan
+    await receiptFile.waitFor({ timeout: 5_000 });
+    assert.equal(await settings.getByText(keptByStatus, { exact: true }).count(), 1);
+    assert.equal(await preview.count(), 0);
+    assert.equal(await settings.getByText(commitChange, { exact: true }).count(), 0);
+
+    // When a later status reports a missing file, I can repair it without disconnecting
+    Object.assign(claude, { reason: 'assets_incomplete', changes: [addFiles] });
+    await page.reload();
+    await repair.click();
+    await repair.waitFor({ state: 'hidden' });
+    await receiptFile.waitFor({ timeout: 5_000 });
+    await disconnect.waitFor();
+    assert.equal(await preview.count(), 0);
+
+    // When I switch to Codex or an unchecked Claude Code folder, the previous folder's files disappear
+    await settings.getByLabel('宿主', { exact: true }).selectOption('codex');
+    assert.equal(await settings.getByText('保留的文件', { exact: true }).count(), 0);
+    await settings.getByLabel('宿主', { exact: true }).selectOption('cc');
+    await settings.getByLabel('配置目录', { exact: true }).selectOption('custom');
+    await settings.getByLabel('绝对路径', { exact: true }).fill(custom.root);
+    assert.equal(await preview.count(), 0);
+    assert.equal(await receiptFile.count(), 0);
+    await settings.getByRole('button', { name: '检查', exact: true }).click();
+    await preview.waitFor();
+    assert.equal(await settings.getByText('保留的文件', { exact: true }).count(), 0);
+    assert.deepEqual(adapterRequests, [
+      { host: 'cc', root: claude.root, action: 'connect' },
+      { host: 'cc', root: claude.root, action: 'repair' },
+      { host: 'cc', root: custom.root, action: 'status' },
+    ]);
   });
 
   const onDemand = {

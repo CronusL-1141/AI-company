@@ -119,6 +119,10 @@ def _maintain(action: str, as_json: bool, dry_run: bool, **kwargs) -> None:
             typer.echo(f"数据库  {result['database']}")
         for profile in result.get("profiles", []):
             typer.echo(f"{profile['host']}  {profile['root']}")
+            for change in profile.get("changes", []):
+                typer.echo(f"  {change}")
+            for path in profile.get("kept", []):
+                typer.echo(f"  保留 {path}")
     if not result["ok"]:
         raise typer.Exit(1)
 

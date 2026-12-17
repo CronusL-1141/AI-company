@@ -84,6 +84,30 @@ test('an installed package shows the installed build, actual service build, and 
   assert.doesNotMatch(html, /role="switch"/);
 });
 
+test('Claude Code connection preview shows the server summary and each kept file once in both languages', () => {
+  // Given a Claude Code folder can be connected and has files to add and preserve
+  // When I open Settings
+  // Then the preview shows one summary and lists the preserved paths before Connect
+  const summary = '会添加 8 条命令、4 个技能、8 个 agent 模板和 loop.md。';
+  const kept = ['commands/os-help.md', 'skills/os-workflow/SKILL.md'];
+  for (const [language, previewLabel, keptLabel, connectLabel] of [
+    ['zh', '文件变更预览', '保留的文件', '连接'],
+    ['en', 'File changes preview', 'Files kept', 'Connect'],
+  ]) {
+    const html = renderDesktop(desktopStatus({
+      hosts: [adapterResult('cc', claudeFolder, { changes: [summary], kept })],
+    }), language);
+    assert.ok(html.includes(previewLabel));
+    assert.ok(html.includes(keptLabel));
+    assert.equal(html.split(summary).length - 1, 1);
+    for (const path of kept) {
+      assert.equal(html.split(path).length - 1, 1);
+      assert.ok(html.indexOf(path) < html.indexOf(`>${connectLabel}</button>`));
+    }
+    assert.equal(html.match(/<li\b/g)?.length, kept.length);
+  }
+});
+
 test('an absent desktop package leaves other settings with no desktop actions', () => {
   // Given the existing API reports there is no desktop package
   // When I open Settings
@@ -119,6 +143,29 @@ test('a verified managed configuration exposes Disconnect and shows that the hos
   assert.match(html, /断开连接<\/button>/);
   assert.match(html, /重新连接|重开/);
   assert.match(html, /\/example\/config\/claude-secondary/);
+});
+
+test('a connected Claude Code folder can repair incomplete files or disconnect', () => {
+  // Given the connection works but the status reports missing files
+  // When I open Settings
+  // Then I can repair the files or disconnect the folder
+  const html = renderDesktop(desktopStatus({
+    hosts: [adapterResult('cc', claudeFolder, {
+      provider: 'package', reason: 'assets_incomplete', changes: ['会添加 1 条命令。'],
+    })],
+  }));
+  assert.match(html, />Repair<\/button>/);
+  assert.match(html, />Disconnect<\/button>/);
+  assert.doesNotMatch(html, />Connect<\/button>/);
+});
+
+test('a connected Claude Code folder with unchanged assets offers only Check and Disconnect', () => {
+  const html = renderDesktop(desktopStatus({
+    hosts: [adapterResult('cc', claudeFolder, { provider: 'package' })],
+  }));
+  assert.match(html, />Check<\/button>/);
+  assert.match(html, />Disconnect<\/button>/);
+  assert.doesNotMatch(html, /File changes preview|Files kept|>Repair<\/button>/);
 });
 
 test('an interrupted adapter operation offers Check and preserves the reported reason', () => {

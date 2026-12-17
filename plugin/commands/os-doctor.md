@@ -21,14 +21,14 @@ description: 诊断 AI Team OS 系统健康状态 — 运行时、待处理提�
    - 运行 `aiteam service status` 查看地址、运行版本、启动来源和管理方式。API 持续无应答或 MCP
      连不通时，在终端执行 `aiteam service restart`。按需服务已暂停时，执行 `aiteam service start`。
      托管服务已停止时，通过原管理器恢复。接口不兼容时，按工具或终端提示更新指定安装。
-2. **路径**：在会话里运行 `aiteam paths --api`（等价 `python3 -m aiteam.paths --api`，只读），按输出核对：
+2. **路径**：在会话里运行 `aiteam paths --api`（只读），按输出核对：
    - `data_dir.mode` 为 `canonical`、`legacy` 或 `env` 都正常（`legacy` 表示数据还在旧位置原地
      沿用，下次更新时会尝试迁移）；`missing`、`conflict` 照对应的提示处理，**不要**新建目录或库；
    - `api.data_dir` 与 `data_dir.path` 不一致，就是本会话与正在运行的服务用的不是同一个数据目录；
    - `claude.config_dir` 是本会话的 Claude Code 配置目录（`CLAUDE_CONFIG_DIR`，未设时为默认目录），
      hook 注册面（`claude.settings`）、主链副本（`claude.main_chain_dir`）与主链归属
      （`claude.chain_owner`）都以它为准；`installs` 列出各配置目录最近一次安装的版本。
-3. **hook 链**：运行 `python3 -m aiteam.hooks.hook_versions`（只读，输出 JSON）。它给出本会话配置目录
+3. **hook 链**：运行 `aiteam hook-versions`（只读，输出 JSON）。它给出本会话配置目录
    主链现在跑的是哪一版，判定与安装器、E11 用的是同一个（`hook_versions.current`）：
    - `layout`：`versioned` 正常；`flat` 是旧的平铺布局，下次 `install.py --update` 或插件自愈时迁移；
      `absent` 是没装主链（只用插件自带的 hook 时正常）；`linked` 是主链目录在用户自己的链接处，OS 不写那里。

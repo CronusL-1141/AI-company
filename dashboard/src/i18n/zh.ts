@@ -675,6 +675,8 @@ export const zh = {
     transport: (name: string) => `MCP：${name === 'http' ? 'HTTP' : name}`,
     hookVersion: (version: string) => `Hook 版本 ${version}`,
     pluginActive: '如需连接桌面版，请先停用此目录中已有的 AI Team OS 插件。',
+    filePreview: '文件变更预览',
+    keptFiles: '保留的文件',
     checkFailed: '无法核实此目录的接入状态。',
     actionFailed: '操作失败。请检查此目录的当前配置。',
     needsReload: '请重新连接或重开所选宿主，使配置变更生效。',

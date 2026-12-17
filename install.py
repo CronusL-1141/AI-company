@@ -639,39 +639,23 @@ def copy_agent_templates(project_root: Path, overwrite: bool | None = None) -> l
     Returns the classified copies (aiteam.services.agent_template_ledger.InstalledCopy).
     """
     ledgers = _template_ledger()
-    tree = ledgers.shipped_tree(project_root / "plugin")  # the templates this installer's own tree ships
+    plugin = project_root / "plugin"
     config = _config_dir()
-    dst_agents = config / "agents"
-    if not tree.agents.is_dir():
-        print(f"[SKIP] No agent templates found in {tree.agents}/")
+    source = ledgers.shipped_tree(plugin).agents
+    if not source.is_dir():
+        print(f"[SKIP] No agent templates found in {source}/")
         return []
-    try:
-        ledger = ledgers.load(tree.ledger)
-    except ledgers.LedgerError as exc:
-        print(f"[WARN] {exc}: installing missing templates only, replacing and removing nothing")
-        ledger = ledgers.Ledger({}, {})
-    copies = ledgers.classify(dst_agents, tree.agents, ledger, root=config)
-    _apply_copies(config, copies, "Agent templates", dst_agents, "agent template(s)")
+    copies, warning = ledgers.classify_install_templates(config, plugin)
+    if warning is not None:
+        print(f"[WARN] {warning}: installing missing templates only, replacing and removing nothing")
+    ledgers.apply_copies(config, copies)
+    _report_copies(copies, "Agent templates", config / "agents", "agent template(s)")
     return copies
 
 
-def _apply_copies(config: Path, copies: list, label: str, where: Path, noun: str) -> None:
-    """Design §10.4 B, install column: each classified copy's state to its action, then what stays and a tally.
-
-    Missing and older OS versions are written, a retired one still in OS bytes is removed
-    (with a skill folder it emptied); everything else is named and left as it is. Every
-    write and delete goes through managed_paths: nothing at or under a link.
-    """
+def _report_copies(copies: list, label: str, where: Path, noun: str) -> None:
+    """Print the copies left alone and the installation tally."""
     ledgers = _template_ledger()
-    managed = ledgers.managed_paths
-    state = ledgers.CopyState
-    for copy in copies:  # state to action, nothing else looked at here
-        if copy.state in (state.MISSING, state.STALE):
-            managed.copy_file(config, copy.shipped, copy.installed)
-        elif copy.state is state.RETIRED:
-            managed.unlink(config, copy.installed)
-            for parent in copy.installed.relative_to(config).parents[:-2]:  # a skill's emptied folders
-                managed.remove_empty_dir(config, config / parent)
     for tag, text in ledgers.kept_lines(copies, noun):
         print(f"[{tag}] {text}")
     tally = ledgers.counts(copies)
@@ -717,14 +701,12 @@ def _sync_assets(project_root: Path, folder: str, label: str) -> list:
     """
     ledgers = _template_ledger()
     config = _config_dir()
-    try:
-        ledger = ledgers.load(project_root / "plugin" / ledgers.ASSET_LEDGER_IN_PLUGIN)
-    except ledgers.LedgerError as exc:
-        print(f"[WARN] {exc}: installing missing {label} only, replacing and removing nothing")
-        ledger = ledgers.Ledger({}, {})
-    copies = [copy for copy in ledgers.classify_assets(config, project_root / "plugin", ledger)
-              if copy.name.startswith(folder)]
-    _apply_copies(config, copies, label.capitalize(), config / folder.rstrip("/"), label)
+    classified, warning = ledgers.classify_install_assets(config, project_root / "plugin")
+    if warning is not None:
+        print(f"[WARN] {warning}: installing missing {label} only, replacing and removing nothing")
+    copies = [copy for copy in classified if copy.name.startswith(folder)]
+    ledgers.apply_copies(config, copies)
+    _report_copies(copies, label.capitalize(), config / folder.rstrip("/"), label)
     return copies
 
 

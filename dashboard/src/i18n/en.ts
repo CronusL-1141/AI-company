@@ -678,6 +678,8 @@ export const en: Translations = {
     transport: (name: string) => `MCP: ${name === 'http' ? 'HTTP' : name}`,
     hookVersion: (version: string) => `Hook version ${version}`,
     pluginActive: 'To connect the desktop app, first disable the existing AI Team OS plugin in this folder.',
+    filePreview: 'File changes preview',
+    keptFiles: 'Files kept',
     checkFailed: 'Could not verify this configuration.',
     actionFailed: 'The operation failed. Check this folder to see its current configuration.',
     needsReload: 'Reconnect or reopen the selected host to load the configuration change.',

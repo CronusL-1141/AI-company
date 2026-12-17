@@ -8,7 +8,7 @@ from aiteam.desktop import adapters, handoff, install, layout, removal, selectio
 from aiteam.desktop import program_state as state
 from aiteam.desktop.layout import PackageError
 from aiteam.runtime import provider as providers
-from aiteam.types import AdapterTarget, DesktopOperation, DesktopRollback, DesktopSelection
+from aiteam.types import AdapterResult, AdapterTarget, DesktopOperation, DesktopRollback, DesktopSelection
 
 
 def _stored_version(root: Path, name: str) -> Path:
@@ -62,7 +62,7 @@ def _destinations(root: Path, version: Path, url: str, before: DesktopRollback,
 
 def plan(root: Path, db: Path, action: str, *, payload: Path | None = None, finish: bool = False,
          provider: str = "", checkout: Path | None = None, python: Path | None = None,
-         dry_run: bool = False) -> DesktopOperation:
+         dry_run: bool = False) -> tuple[DesktopOperation, list[AdapterResult]]:
     before = state.prior_state(root, db)
     current = before.program
     target = before.provider
@@ -107,8 +107,16 @@ def plan(root: Path, db: Path, action: str, *, payload: Path | None = None, fini
         # The new files are still on the read-only medium. Check the current registrations here.
         # A real update checks the selected release again at its final, versioned path.
         destinations = [t.model_copy(update={"version_dir": layout.selected_version(root)}) for t in destinations]
-    connections, _ = adapters.preview(root, destinations, operation)
+    connections, previews = adapters.preview(root, destinations, operation)
+    if dry_run and version.parent.parent != root:
+        # Registration needs the installed launcher, file counts need the incoming release.
+        from aiteam.desktop import adapter_state, claude_adapter
+
+        for item, result in zip(destinations, previews, strict=True):
+            if item.host == "cc" and not item.source_root and not result.skipped:
+                incoming = item.model_copy(update={"version_dir": version})
+                claude_adapter.preview_files(incoming, adapter_state.read_state(item).get("active"), operation, result)
     change = DesktopOperation(action=action, previous=before, desired=desired, service=service,
                               target=target, connections=connections)
     handoff.stop(change, preview=True)
-    return change
+    return change, previews

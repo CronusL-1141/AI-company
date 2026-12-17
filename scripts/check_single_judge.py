@@ -19,8 +19,9 @@ abstraction modules (``ABSTRACTIONS``) it flags three kinds:
   segment, ``agents`` right after a ``plugin`` segment);
 * ``write``: a write primitive (``WRITE_*``, ``open`` in a writing mode) in a module
   that reaches a managed folder (``MANAGED``: the config folder, the Codex home, a
-  project's agents folder), or in a function of any module that such a module calls
-  with a path derived from one (reported where the primitive is, with the caller).
+  project's agents folder, or a call to one of the shared asset installation functions),
+  or in a function of any module that such a module calls with a path derived from one
+  (reported where the primitive is, with the caller).
 
 A spelling counts however it is reached: an attribute, a bare name, an import alias,
 a variable bound to a string (``for name in ("agents", ...)``), a folded string
@@ -53,9 +54,10 @@ SCANNED = ("src/**/*.py", "scripts/**/*.py", "plugin/hooks/**/*.py", "plugin/har
 # package reaches it through its services name (design D8 of docs/atomic-install-design.md).
 MANAGED_PATHS = ("plugin/hooks/managed_paths.py", "src/aiteam/hooks/managed_paths.py",
                  "src/aiteam/services/managed_paths.py")
+TEMPLATE_LEDGER = "src/aiteam/services/agent_template_ledger.py"
 ABSTRACTIONS = frozenset({
     *MANAGED_PATHS,
-    "src/aiteam/services/agent_template_ledger.py",
+    TEMPLATE_LEDGER,
     "src/aiteam/services/agent_template_registry.py",
 })
 DOC = "docs/agent-templates-v2-design.md"
@@ -90,9 +92,12 @@ _MANAGED_API = frozenset({
     "inspect", "copy_state", "write_bytes", "copy_file", "backup", "unlink", "remove_empty_dir", "check",
     "describe_link", "group_links", "chain_identity", "physical_root", "signature", "make_root", "make_dir",
     "open_append"})
+_LEDGER_INSTALL_API = frozenset({"classify_install_assets", "classify_install_templates", "apply_copies",
+                                 "publish_asset"})
 API = {
     **dict.fromkeys(MANAGED_PATHS, _MANAGED_API),
-    "src/aiteam/services/agent_template_ledger.py": frozenset({"shipped_tree", "classify", "kept_lines"}),
+    TEMPLATE_LEDGER: _LEDGER_INSTALL_API | {"shipped_tree", "classify", "kept_lines", "copy_action",
+                                           "install_asset_group"},
     "src/aiteam/services/agent_template_registry.py": frozenset({
         "shipped", "find_template", "collect_templates", "template_dirs", "template_names", "template_name_index",
         "template_predecessors", "installed_template_status", "plugin_agents_dir", "user_agents_dir",
@@ -102,7 +107,7 @@ API = {
 API["src/aiteam/services/codex_receipt.py"] = frozenset({"parse", "problem"})
 SHORT = {"src/aiteam/services/codex_receipt.py": "codex_receipt",
          **dict.fromkeys(MANAGED_PATHS, "managed_paths"),
-         "src/aiteam/services/agent_template_ledger.py": "ledger",
+         TEMPLATE_LEDGER: "ledger",
          "src/aiteam/services/agent_template_registry.py": "registry"}
 
 # (path patterns, outermost functions or "*", kinds) -> reason and task; "|" separates
@@ -625,13 +630,15 @@ def scan() -> tuple[list[Hit], list[str], list[str], dict[str, dict[str, set[str
         visitor.scan()
         module.managed = visitor.managed
         hits += visitor.hits
-        if module.managed:
-            hits += visitor.writes
         for function, node in module.defs:
             if isinstance(node, ast.Call):
                 for file, name in tree.callee(module, node):
+                    if file == TEMPLATE_LEDGER and name in _LEDGER_INSTALL_API:
+                        module.managed = True  # these entry points take a Claude Code config folder
                     if name in API.get(file, ()) and file != path:
                         entries.setdefault(path, {}).setdefault(function, set()).add(f"{SHORT[file]}.{name}")
+        if module.managed:
+            hits += visitor.writes
     hits += _indirect_writes(tree)
     used: set[tuple[tuple[str, str, str], int, str]] = set()
     kept: list[Hit] = []

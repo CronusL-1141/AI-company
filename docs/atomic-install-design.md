@@ -642,7 +642,7 @@ Codex 侧相同，区别是它有回执：根上文件按回执判定，回执�
 
 **新增共享模块 `src/aiteam/services/codex_release.py`。** 纯标准库，给出 Codex observer 一版的文件集（`hook_files`、`SHARED_MODULES`）与版本号（`project_version`）。适配器、E13、I28 原先各有一份实现，改为都用它。
 
-**`/os-doctor` 的 hook 链一段不另写判定。** 它读 `python3 -m aiteam.hooks.hook_versions`：hook_versions 新增的只读 JSON 输出，内容就是 `current()` 的结论。
+**`/os-doctor` 的 hook 链判定。** `aiteam hook-versions` 以只读 JSON 输出 `hook_versions.current()` 的结论。
 
 **I20 的判据来源。** `install.py` 的技能、命令、`loop.md` 改经资产账本（`classify_assets`）取源后，机检改从 `agent_template_ledger.shipped_assets` 实际取用的顶层名推出这三项，判据不放宽。
 

@@ -30,10 +30,12 @@ import json
 import os
 import re
 import sys
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
 from types import ModuleType
+from typing import Literal
 
 
 def _sibling(relative: str, name: str) -> ModuleType:
@@ -221,6 +223,11 @@ _STATES = {
     (False, "stale"): CopyState.RETIRED, (False, "users"): CopyState.RETIRED_MODIFIED,
 }
 REMOVABLE = frozenset({CopyState.CURRENT, CopyState.STALE, CopyState.RETIRED})
+_COPY_ACTIONS: dict[CopyState, Literal["write", "remove"]] = {
+    CopyState.MISSING: "write",
+    CopyState.STALE: "write",
+    CopyState.RETIRED: "remove",
+}
 
 
 @dataclass(frozen=True)
@@ -230,6 +237,7 @@ class InstalledCopy:
     installed: Path
     shipped: Path | None
     link: Path | None = None  # for LINKED: the level that is a link (the file itself, or a folder above it)
+    original: bytes | None = field(default=None, repr=False, compare=False)  # bytes to replace or remove
 
     @property
     def removable(self) -> bool:
@@ -251,41 +259,150 @@ def shipped_assets(plugin: Path) -> dict[str, Path]:
     return found
 
 
-def classify(installed_dir: Path, shipped_dir: Path, ledger: Ledger, *, root: Path) -> list[InstalledCopy]:
+def _relative_path(relative: str) -> Path | None:
+    path = Path(relative)
+    if (not path.parts or path.anchor or path.as_posix() != relative or ".." in path.parts
+            or any(char in relative for char in ("\\", ":", "\0"))):
+        return None
+    return path
+
+
+def install_asset_group(relative: str) -> str | None:
+    """The family of a canonical config-relative POSIX asset path, or None for other paths."""
+    path = _relative_path(relative)
+    if path is None:
+        return None
+    if relative == LOOP:
+        return LOOP
+    if len(path.parts) < 2:
+        return None
+    group = path.parts[0]
+    if group == "skills" or (group in ("agents", "commands") and len(path.parts) == 2
+                             and path.name.lower().endswith(".md")):
+        return group
+    return None
+
+
+def _load_for_install(path: Path) -> tuple[Ledger, LedgerError | None]:
+    try:
+        return load(path), None
+    except LedgerError as exc:
+        return Ledger({}, {}), exc
+
+
+def classify_install_templates(
+    config: Path, plugin: Path, *, known: Mapping[str, str] | None = None
+) -> tuple[list[InstalledCopy], LedgerError | None]:
+    """Template copies against this plugin, and the warning when only missing files can be installed.
+
+    ``known`` optionally records exact last-written SHA-256 digests by config-relative POSIX path.
+    """
+    tree = Shipped(plugin)
+    ledger, warning = _load_for_install(tree.ledger)
+    if warning is not None:
+        known = None
+    known_templates = {name.removeprefix("agents/"): digest for name, digest in (known or {}).items()
+                       if install_asset_group(name) == "agents"}
+    return classify(config / "agents", tree.agents, ledger, root=config, known=known_templates), warning
+
+
+def classify_install_assets(
+    config: Path, plugin: Path, *, known: Mapping[str, str] | None = None
+) -> tuple[list[InstalledCopy], LedgerError | None]:
+    """Fixed-path asset copies against this plugin, and the warning when only missing files can be installed.
+
+    ``known`` has the same meaning as for :func:`classify_install_templates`.
+    """
+    ledger, warning = _load_for_install(plugin / ASSET_LEDGER_IN_PLUGIN)
+    if warning is not None:
+        known = None
+    known_assets = {name: digest for name, digest in (known or {}).items()
+                    if install_asset_group(name) in ("skills", "commands", LOOP)}
+    return classify_assets(config, plugin, ledger, known=known_assets), warning
+
+
+def classify(installed_dir: Path, shipped_dir: Path, ledger: Ledger, *, root: Path,
+             known: Mapping[str, str] | None = None) -> list[InstalledCopy]:
     """Every shipped agent template and every installed file under a ledger name, with its state.
 
     ``root`` is the config folder ``installed_dir`` belongs to (it may itself be a
     link). See :func:`classify_paths`.
     """
     return classify_paths(installed_dir, {path.name: path for path in sorted(shipped_dir.glob("*.md"))}, ledger,
-                          root=root)
+                          root=root, known=known)
 
 
-def classify_assets(config: Path, plugin: Path, ledger: Ledger) -> list[InstalledCopy]:
+def classify_assets(config: Path, plugin: Path, ledger: Ledger, *,
+                    known: Mapping[str, str] | None = None) -> list[InstalledCopy]:
     """The skills, commands and loop.md of the ``plugin/`` tree against the config folder, by the asset ledger."""
-    return classify_paths(config, shipped_assets(plugin), ledger, root=config)
+    return classify_paths(config, shipped_assets(plugin), ledger, root=config, known=known)
 
 
-def classify_paths(base: Path, shipped: dict[str, Path], ledger: Ledger, *, root: Path) -> list[InstalledCopy]:
+def classify_paths(base: Path, shipped: dict[str, Path], ledger: Ledger, *, root: Path,
+                   known: Mapping[str, str] | None = None) -> list[InstalledCopy]:
     """Every shipped file (relative path under ``base``: its source) and every retired one present, with its state.
 
     Each path is judged by ``managed_paths.inspect`` and ``copy_state`` with the
-    ledger's rule, and nothing else: never raises, never follows a link. Files whose
-    names the ledger has never seen are the user's own and are not listed; a retired
-    name is listed only when something is there.
+    ledger's rule, and never follows a link at the installed path. A receipt digest
+    in ``known`` (relative to ``base``) takes precedence for that name. An installed
+    name absent from the shipped set counts as retired when the ledger or receipt
+    knows it. It is listed only when something is there.
     """
     copies: list[InstalledCopy] = []
-    for name in [*shipped, *sorted(set(ledger.retired) - set(shipped))]:
+    known = known or {}
+    retired = (ledger.retired.keys() | known.keys()) - shipped.keys()
+    for name in [*shipped, *sorted(retired)]:
+        relative = _relative_path(name)
+        if relative is None:
+            continue
         source = shipped.get(name)
-        installed = base / name
+        installed = base / relative
         seen = managed_paths.inspect(root, installed)
         if source is None and not seen.present:
             continue
         current = content_sha256(source.read_bytes()) if source is not None else None
-        state = managed_paths.copy_state(seen, owned=ledger.versions(name), current=current, digest=content_sha256)
+        owned = ledger.versions(name)
+        if name in known and seen.kind == "file":
+            owned = (content_sha256(seen.data),) if hashlib.sha256(seen.data).hexdigest() == known[name] else ()
+        state = managed_paths.copy_state(seen, owned=owned, current=current, digest=content_sha256)
         mapped = _STATES.get((source is not None, state)) or CopyState(state)  # linked and unknown as they are
-        copies.append(InstalledCopy(name, mapped, installed, source, seen.link))
+        original = seen.data if mapped in (CopyState.STALE, CopyState.RETIRED) else None
+        copies.append(InstalledCopy(name, mapped, installed, source, seen.link, original))
     return copies
+
+
+def copy_action(copy: InstalledCopy) -> Literal["write", "remove"] | None:
+    """The install/update action for a classified copy. None keeps the existing path."""
+    return _COPY_ACTIONS.get(copy.state)
+
+
+def publish_asset(config: Path, target: Path, content: Path | bytes | None, *, mode: int | None = None) -> None:
+    """Copy a shipped file with its metadata, write captured bytes, or remove a fixed-path asset."""
+    relative = target.relative_to(config)
+    group = install_asset_group(relative.as_posix())
+    if group is None:
+        raise ValueError(f"{target} is not an install asset under {config}")
+    if isinstance(content, Path):
+        managed_paths.copy_file(config, content, target)
+    elif content is not None:
+        managed_paths.check(config, target)
+        managed_paths.write_bytes(config, target, content, mode=mode)
+    else:
+        managed_paths.unlink(config, target)
+        if group == "skills":
+            for parent in relative.parents[:-2]:
+                managed_paths.remove_empty_dir(config, config / parent)
+
+
+def apply_copies(config: Path, copies: list[InstalledCopy]) -> None:
+    """Apply the classified changes, copying source files with their original metadata."""
+    for copy in copies:
+        action = copy_action(copy)
+        if action == "write":
+            assert copy.shipped is not None
+            publish_asset(config, copy.installed, copy.shipped)
+        elif action == "remove":
+            publish_asset(config, copy.installed, None)
 
 
 def _linked_line(link: Path, count: int, noun: str) -> str:

@@ -188,6 +188,68 @@ def test_startup_brings_protocol_counts_and_memories_only(home, wall):
     assert re.fullmatch(r"[0-9a-f]{16}", record["memories"]) and record["start"] is None
 
 
+@pytest.fixture()
+def desktop_cli(home):
+    root = home / "AI Team OS $Test"
+    version = root / "versions" / "test-build"
+    version.mkdir(parents=True)
+    launcher = root / ("aiteam.exe" if os.name == "nt" else "aiteam")
+    launcher.touch(mode=0o700)
+    empty_path = home / "empty-bin"
+    empty_path.mkdir()
+    return launcher, {
+        "PATH": str(empty_path), "AITEAM_DESKTOP_ROOT": str(root),
+        "AITEAM_DESKTOP_VERSION_DIR": str(version), "AITEAM_BUILD_ID": version.name,
+    }
+
+
+def test_desktop_start_shows_a_copyable_cli_path_when_path_lacks_aiteam(home, wall, desktop_cli):
+    # Given a selected desktop build whose command is outside the hook's PATH.
+    launcher, env = desktop_cli
+    # When the desktop environment reaches the startup brief.
+    context = _brief(home, wall, "startup", **env)
+    # Then the on-demand line is followed by a shell-quoted absolute command.
+    expected = str(launcher).replace(os.sep, "/")
+    assert context.splitlines()[2] == f"命令里的 `aiteam` 在本机是 '{expected}'"
+
+
+@pytest.mark.parametrize("state", ["on-path", "missing"])
+def test_desktop_start_without_a_needed_cli_hint_matches_source_brief(home, wall, desktop_cli, state):
+    launcher, env = desktop_cli
+    source = _brief(home, wall, "startup", session="source", PATH=env["PATH"], AITEAM_DESKTOP_ROOT="")
+    if state == "on-path":
+        env["PATH"] = str(launcher.parent)
+    else:
+        launcher.unlink()
+    assert _brief(home, wall, "startup", **env) == source
+
+
+def test_desktop_start_in_an_unregistered_folder_still_gives_the_cli_path(home, wall, desktop_cli):
+    launcher, env = desktop_cli
+    wall.project_id = ""
+    context = _brief(home, wall, "startup", **env)
+    expected = str(launcher).replace(os.sep, "/")
+    assert context.startswith("[AI Team OS] 当前目录未注册为 OS 项目")
+    assert f"命令里的 `aiteam` 在本机是 '{expected}'" in context.splitlines()
+
+
+@pytest.mark.parametrize(("source", "diagnosis"), [
+    ("startup", "OS 服务正在启动"), ("compact", "服务未启动"),
+])
+def test_unreachable_api_adds_the_desktop_cli_path_to_one_existing_notice(home, desktop_cli, source, diagnosis):
+    # Given a desktop CLI outside PATH and an API that refuses connections.
+    launcher, env = desktop_cli
+    original = output(_start(home, None, source, session="source", PATH=env["PATH"], AITEAM_DESKTOP_ROOT="").stdout)
+    # When the desktop session opens with the same local diagnosis.
+    desktop = output(_start(home, None, source, **env).stdout)
+    # Then only the model context gets the path, and repeated starts stay silent.
+    assert diagnosis in original["systemMessage"]
+    assert desktop["systemMessage"] == original["systemMessage"]
+    expected = str(launcher).replace(os.sep, "/")
+    assert _context(desktop) == _context(original) + f"\n命令里的 `aiteam` 在本机是 '{expected}'"
+    assert _start(home, None, source, **env).stdout == ""
+
+
 # §6.2 -------------------------------------------------------------------------
 def test_resume_with_nothing_new_prints_nothing(home, wall):
     _start(home, wall, "startup")

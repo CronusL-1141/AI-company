@@ -33,6 +33,10 @@ Linux 安装包声明了只读显示查询依赖。Debian 使用 [x11-utils](htt
 
 在设置中分别选择 Claude Code 或 Codex 的配置目录，预览后接入。也可在终端指定一个根。
 
+接入 Claude Code 会在选中的目录补齐斜杠命令、技能、agent 模板和 `loop.md`。预览显示变更数量，另外列出保留的文件。重开 Claude Code 后可用 `/os-status` 和 `/os-help`。若命令行找不到 `aiteam`，请用开场提示中带引号的完整路径替换命令里的 `aiteam`。运行 `aiteam hook-versions` 可只读查看当前配置的 Hook 版本。
+
+更新和回退会同步目标版本的文件。若缺文件，在设置中选择「修复」即可补齐。断开或卸载会撤回桌面版实际写入的文件，恢复接入前替换的原件。你改过的文件和链接会保留。主动切回源码时，使用所选源码目录当前提供的版本。
+
 ```sh
 aiteam-app adapter connect --host cc --root "$cc_root" --dry-run
 aiteam-app adapter connect --host cc --root "$cc_root"

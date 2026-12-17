@@ -6,7 +6,7 @@ import logging
 from dataclasses import dataclass
 from pathlib import Path
 
-from aiteam.desktop import claude_chain, layout
+from aiteam.desktop import claude_assets, claude_chain, layout
 from aiteam.desktop import claude_config as config
 from aiteam.desktop.adapter_state import read_state, write_state
 from aiteam.desktop.layout import PackageError
@@ -167,6 +167,9 @@ def _status(target: AdapterTarget, profile: Profile, active: dict | None) -> Ada
                 raise PackageError("hook_conflict", "Claude Code 的 Hook 版本文件缺失或已被修改。")
         elif result.provider == "package":
             raise PackageError("profile_conflict", "桌面版 Claude Code 的接入回执缺失。")
+        preview_files(target, active, "status", result)
+        if active is not None and result.changes:
+            result.reason = "assets_incomplete"
     except PackageError as exc:
         return result.model_copy(update={"ok": False, "reason": exc.reason, "message": str(exc)})
     return result
@@ -302,6 +305,36 @@ def _publish(target: AdapterTarget, profile: Profile, delta: dict, *, reverse: b
     return changes
 
 
+def _file_plan(target: AdapterTarget, active: dict | None, action: AdapterAction) -> tuple[dict, list[str]]:
+    previous = (active or {}).get("assets", {})
+    if action in ("disconnect", "detach"):
+        return claude_assets.restore(target.root, previous)
+    return claude_assets.plan(target.root, target.materials / "plugin", previous)
+
+
+def preview_files(target: AdapterTarget, active: dict | None, action: AdapterAction, result: AdapterResult) -> None:
+    files, result.kept = _file_plan(target, active, action)
+    result.changes = [claude_assets.summary(files, preview=True)] if files else []
+
+
+def _publish_files(target: AdapterTarget, state: dict, pending: dict, *, undo: bool) -> tuple[dict, list[str]]:
+    # Prepare only stages hooks. Capture the files still needing a change just before
+    # publication so a concurrent install between prepare and commit is never ours to undo.
+    kept = []
+    if not undo and "assets" not in pending:
+        edits, kept = _file_plan(target, state.get("active"), pending["action"])
+        if edits:
+            pending["assets"] = edits
+            write_state(target, state)
+    applied, late = claude_assets.publish(target.root, pending.get("assets", {}), undo=undo)
+    if not undo and pending["active_after"] is not None:
+        previous = (state.get("active") or {}).get("assets", {})
+        files = claude_assets.receipt(previous, applied)
+        if files:
+            pending["active_after"]["assets"] = files
+    return applied, sorted(set(kept + late))
+
+
 def _pending(target: AdapterTarget, profile: Profile, state: dict, pending: dict,
              phase: AdapterPhase) -> AdapterResult:
     if phase == "finish":
@@ -333,9 +366,13 @@ def _pending(target: AdapterTarget, profile: Profile, state: dict, pending: dict
             target = target.model_copy(update={"source_root": Path(source[0]), "source_python": Path(source[1])})
         deploy = True
     changes = _publish(target, profile, delta, reverse=reverse, deploy=deploy) if delta else []
+    applied, kept = _publish_files(original_target, state, pending, undo=phase == "undo")
+    if applied:
+        changes.append(claude_assets.summary(applied, preview=False))
     pending["completed"] = phase
     write_state(original_target, state)
     result = profile.result(changed=bool(changes), changes=changes)
+    result.kept = kept
     if changes and reverse and delta.get("skip_source_restore"):
         result.message = "已断开接入，已跳过原源码注册的恢复。请重开所选 Claude Code。"
     return result
@@ -348,6 +385,10 @@ def execute(target: AdapterTarget, action: AdapterAction, phase: AdapterPhase = 
         profile = Profile.selected(target)
         state = read_state(target)
         active, pending = state.get("active"), state.get("pending")
+        # Single-profile status and repair can be requested from the desktop launcher
+        # after an explicit switch back to source. Only connect may change providers.
+        if active and action in ("status", "repair") and (source := active["after"]["source"]):
+            target = target.model_copy(update={"source_root": Path(source[0]), "source_python": Path(source[1])})
         if action == "status":
             if pending:
                 raise PackageError("operation_pending", "Claude Code 有尚待恢复的接入操作。")
@@ -374,10 +415,12 @@ def execute(target: AdapterTarget, action: AdapterAction, phase: AdapterPhase = 
             proposed = bool(delta and (delta["before"] != delta["after"]
                                       or any(item["before"] != item["after"] for item in delta["hooks"])))
             result = profile.result()
-            if proposed:
+            preview_files(target, active, action, result)
+            if proposed or result.changes:
                 result.changed = True
                 result.needs_reload = True
-                result.message = "应用后请重开所选 Claude Code。"
+                if not result.changes:
+                    result.message = "应用后请重开所选 Claude Code。"
                 if delta.get("skip_source_restore"):
                     result.message = "将断开接入，原源码注册不会恢复。应用后请重开所选 Claude Code。"
             return result

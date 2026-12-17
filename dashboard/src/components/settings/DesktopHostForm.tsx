@@ -82,6 +82,30 @@ function ConfigurationStatus({ status }: { status: DesktopAdapterResult | undefi
   );
 }
 
+function ClaudeFileStatus({ summary, kept }: { summary?: string; kept: string[] }) {
+  const t = useT().desktopSettings;
+  if (!summary && kept.length === 0) return null;
+
+  return (
+    <div className="space-y-2 text-sm">
+      {summary && (
+        <div>
+          <p className="font-medium">{t.filePreview}</p>
+          <p className="break-words text-muted-foreground">{summary}</p>
+        </div>
+      )}
+      {kept.length > 0 && (
+        <div>
+          <p className="font-medium">{t.keptFiles}</p>
+          <ul className="list-disc space-y-0.5 pl-5 text-muted-foreground">
+            {[...new Set(kept)].map((path) => <li key={path} className="break-all font-mono text-xs">{path}</li>)}
+          </ul>
+        </div>
+      )}
+    </div>
+  );
+}
+
 function ConfirmRecoveryAction({ action, status, disabled, onConfirm }: {
   action: RecoveryAction;
   status: DesktopAdapterResult;
@@ -164,7 +188,12 @@ export function DesktopHostForm({ hosts, unavailable }: HostFormProps) {
   const needsReload = status?.needs_reload || reloadTargets.has(`${host}:${physicalRoot}`);
   const writeAction = configurationAction(status, Boolean(configured));
   const isRecovery = writeAction === 'forget' || writeAction === 'detach';
+  const repairFiles = host === 'cc' && writeAction === 'disconnect' && status?.reason === 'assets_incomplete';
   const lastAction = update.variables?.action;
+  // Write receipts report completed changes. Only status reads carry a file preview.
+  const fileStatus = configured ?? (lastAction === 'status' ? result : undefined);
+  const keptByOperation = (lastAction === 'connect' || lastAction === 'repair')
+    && result?.ok && !result.skipped && configured === receipt?.refreshedProfile ? result.kept : [];
   const recovered = result?.ok && !result.skipped && (lastAction === 'forget' || lastAction === 'detach')
     ? t.recovery[lastAction].done : undefined;
   let failure: string | undefined;
@@ -239,6 +268,9 @@ export function DesktopHostForm({ hosts, unavailable }: HostFormProps) {
       <div className="space-y-3 border-t pt-3">
         <ConfigurationStatus status={status} />
         {failure && <p role="alert" className="break-words text-sm text-destructive">{failure}</p>}
+        {host === 'cc' && !busy && !failure && status?.ok && !status.skipped && (
+          <ClaudeFileStatus summary={fileStatus?.changes[0]} kept={[...(fileStatus?.kept ?? []), ...keptByOperation]} />
+        )}
         {recovered && <p role="status" className="text-sm">{recovered}</p>}
         {needsReload && (
           <p role="status" className="rounded-md bg-muted px-2.5 py-2 text-sm">{t.needsReload}</p>
@@ -250,6 +282,11 @@ export function DesktopHostForm({ hosts, unavailable }: HostFormProps) {
           {status && isRecovery && (
             <ConfirmRecoveryAction key={JSON.stringify([host, choice, root])}
               action={writeAction} status={status} disabled={!canAct} onConfirm={() => perform(writeAction)} />
+          )}
+          {repairFiles && (
+            <Button type="button" disabled={!canAct} onClick={() => perform('repair')}>
+              {t.repair}
+            </Button>
           )}
           {writeAction && !isRecovery && (
             <Button type="button" variant={writeAction === 'disconnect' ? 'destructive' : 'default'}

@@ -17,7 +17,8 @@ Executed when SessionStart hook fires:
 
 All stdout goes through user_notice.emit (one JSON document).
 Usage: python -m aiteam.hooks.session_bootstrap [resume-tick]
-Uses only Python standard library.
+Runs standalone with the standard library. A desktop launcher can also supply
+the installed CLI location for the briefing.
 
 ``resume-tick`` is a second SessionStart registration, for resume and fork
 only. On those starts Claude Code compares the new SessionStart output with the
@@ -159,6 +160,8 @@ if __name__ == "__main__" and sys.argv[1:2] == ["resume-tick"]:
 
 # The imports the briefing needs; the resume tick above exits before paying for them.
 import re  # noqa: E402
+import shlex  # noqa: E402
+import shutil  # noqa: E402
 import urllib.error  # noqa: E402
 import urllib.request  # noqa: E402
 from concurrent.futures import ThreadPoolExecutor  # noqa: E402
@@ -208,7 +211,6 @@ def _local_api_listening() -> bool:
     is insufficient. Unsupported platforms/tools and inspection failures are
     unknown, never evidence of a live API. Each subprocess has a small timeout.
     """
-    import shlex
     import subprocess
     import urllib.parse
 
@@ -449,7 +451,7 @@ def fetch_counts(notice, place: _Place):
 def _build_unregistered_briefing(cwd: str, is_dismissed: bool, memory_lines: list) -> str:
     """未注册目录的极简简报（2026-07-21 串线事故根治）。
 
-    只输出：① 身份说明 + 注册/忽略引导；② 合法全局纪律（global/user 桶）+ 本目录
+    只输出：① 身份说明 + 注册/忽略引导 + 必要的桌面命令路径；② 合法全局纪律（global/user 桶）+ 本目录
     指纹临时桶记忆（``memory_lines``，API 按 X-Project-Dir 推导，绝不含其他项目的
     project 记忆）。**刻意不输出** 协议与任务墙：那些是注册项目工作台内容，对无关
     目录是噪音（事故实录：未注册目录的会话被灌入其他项目的框架文字）。"""
@@ -467,6 +469,8 @@ def _build_unregistered_briefing(cwd: str, is_dismissed: bool, memory_lines: lis
         lines.append(f"→ 用户说\"注册\"/\"是\"/\"好\" → 执行: project_create(name='{dir_name}', root_path='{cwd}')")
         lines.append("→ 用户说\"不用\"/\"不注册\"/\"不要\" → 执行: dismiss_project_registration(cwd='" + cwd + "')")
         lines.append("")
+    if hint := _desktop_cli_hint():
+        lines.extend([hint, ""])
     lines.extend(memory_lines)
     return "\n".join(lines)
 
@@ -484,10 +488,33 @@ _ON_DEMAND = "任务墙与团队按需查：task_list_project（开头是全墙�
 _OPEN_TOTAL_RE = re.compile(r"未关 (\d+) 条")
 
 
-def _protocol_lines(project_name: str) -> list:
+def _desktop_cli_hint() -> str:
+    """Point this desktop session to its fixed CLI when the host cannot find it on PATH."""
+    if not os.environ.get("AITEAM_DESKTOP_ROOT") or shutil.which("aiteam"):
+        return ""
+    try:
+        from aiteam.desktop import layout
+
+        version = layout.running_version()
+        if version is None:
+            return ""
+        launcher = layout.executable(version.parents[1], "aiteam")
+        # Git Bash accepts a drive-qualified path with forward slashes.
+        path = launcher.as_posix()
+        if path.isprintable() and launcher.is_file() and os.access(launcher, os.X_OK):
+            return f"命令里的 `aiteam` 在本机是 {shlex.quote(path)}"
+    except (ImportError, OSError, ValueError, RuntimeError):
+        pass  # A missing or stale desktop installation cannot supply a usable command.
+    return ""
+
+
+def _protocol_lines(project_name: str) -> list[str]:
     name = _sanitize_inline(project_name)[:_QUOTE_CHARS]
     first = f"[AI Team OS] 项目「{name}」。{_PROTOCOL}" if name else f"[AI Team OS] {_PROTOCOL}"
-    return [first, _ON_DEMAND, ""]
+    lines = [first, _ON_DEMAND]
+    if hint := _desktop_cli_hint():
+        lines.append(hint)
+    return [*lines, ""]
 
 
 def _counts_header(open_total: str) -> str:
@@ -805,6 +832,8 @@ def main() -> None:
         # run next to the MCP auto-started instance (duplicate reapers and wake-ups).
         listening = source in ("clear", "compact") and _local_api_listening()
         line, note = _api_down_notice(notice, session_info, source, slow_local=listening)
+        if note and (hint := _desktop_cli_hint()):
+            note = f"{note}\n{hint}"
         emitted = notice.emit("cc", "SessionStart", user_text=line, model_text=note, local_notices=(conflict,))
         fetched = notice.Fetched(brief=located, listening=listening)
         plan = notice.decide("cc", source, opening, fetched)

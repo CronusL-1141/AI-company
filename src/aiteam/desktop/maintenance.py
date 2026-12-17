@@ -10,7 +10,7 @@ from aiteam.desktop import program_state as state
 from aiteam.desktop.layout import PackageError
 from aiteam.runtime.registry import RuntimeConflict, same_database
 from aiteam.services import managed_paths
-from aiteam.types import DesktopOperation, DesktopSelection
+from aiteam.types import AdapterResult, DesktopOperation, DesktopSelection
 
 
 def _advance(root: Path, change: DesktopOperation, step: str) -> None:
@@ -18,8 +18,16 @@ def _advance(root: Path, change: DesktopOperation, step: str) -> None:
     state.write(root, state.OPERATION, change)
 
 
-def _report(change: DesktopOperation, *, preview: bool = False, removed: dict | None = None) -> dict:
+def _report(change: DesktopOperation, *, preview: bool = False, removed: dict | None = None,
+            results: list[AdapterResult] | None = None) -> dict:
     targets = [{"host": t.host, "root": str(t.root)} for t in change.connections.targets]
+    details = {(r.host, str(r.root)): r for r in results or [] if r.host == "cc" and not r.skipped}
+    for target in targets:
+        if result := details.get((target["host"], target["root"])):
+            if preview and result.changes:
+                target["changes"] = result.changes
+            if result.kept:
+                target["kept"] = result.kept
     message = "已核对计划，未更改程序和接入。" if preview else "已完成桌面程序操作。"
     if removed:
         message = "已处理可用的桌面接入，原数据库和源码保留。" + removed["message"]
@@ -63,7 +71,8 @@ def _select(root: Path, change: DesktopOperation) -> None:
     _advance(root, change, "publish")
 
 
-def _publish(root: Path, change: DesktopOperation) -> None:
+def _publish(root: Path, change: DesktopOperation) -> list[AdapterResult]:
+    results = []
     pending = adapters.pending(root)
     if pending and pending.operation != change.connections.operation:
         raise PackageError("invalid_record", "上次宿主操作与程序切换记录不符，请先核对回执。")
@@ -71,11 +80,12 @@ def _publish(root: Path, change: DesktopOperation) -> None:
         if change.connections.targets and pending is None:
             raise PackageError("invalid_record", "切换中的宿主操作记录缺失。")
         if pending and not pending.committed:
-            adapters.publish(root, pending)
+            results = adapters.publish(root, pending)
         _advance(root, change, "finish")
     if pending:
         adapters.complete(root, pending)
     _advance(root, change, "resume")
+    return results
 
 
 def _continue(root: Path, change: DesktopOperation) -> dict:
@@ -84,8 +94,7 @@ def _continue(root: Path, change: DesktopOperation) -> dict:
         if change.step == "stopping":
             _advance(root, change, "select")
         _select(root, change)
-    if change.step in ("publish", "finish"):
-        _publish(root, change)
+    results = _publish(root, change) if change.step in ("publish", "finish") else []
     handoff.resume(change)
     if change.action in ("uninstall", "update", "switch", "rollback"):
         state.write(root, state.PREPARED, None)
@@ -95,7 +104,7 @@ def _continue(root: Path, change: DesktopOperation) -> dict:
         state.write(root, state.LOGIN, None)
     state.write(root, state.OPERATION, None)
     removed = removal.remove(root) if change.action == "uninstall" else None
-    return _report(change, removed=removed)
+    return _report(change, removed=removed, results=results)
 
 
 def _recover(root: Path, database: Path, change: DesktopOperation) -> dict:
@@ -124,9 +133,9 @@ def run(action: str, *, dry_run: bool = False, **options) -> dict:
                 adapters.complete(root, pending)
             return {"ok": True, "action": "repair", "build_id": layout.selected_version(root).name,
                     "message": "存在未完成的接入操作。" if dry_run else "已按接入记录完成恢复。"}
-        change = program_plan.plan(root, database, action, dry_run=dry_run, **options)
+        change, previews = program_plan.plan(root, database, action, dry_run=dry_run, **options)
         if dry_run:
-            return _report(change, preview=True)
+            return _report(change, preview=True, results=previews)
         state.write(root, state.OPERATION, change)
         try:
             adapters.prepare(root, change.connections)

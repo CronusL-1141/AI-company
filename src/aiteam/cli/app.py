@@ -62,7 +62,7 @@ def main(
     ),
 ) -> None:
     """AI Team OS — 通用可复用的AI Agent团队操作系统."""
-    if ctx.invoked_subcommand not in ("desktop", "adapter"):
+    if ctx.invoked_subcommand not in ("desktop", "adapter", "hook-versions"):
         from aiteam.desktop.connection import bind_program_data
         from aiteam.desktop.layout import PackageError
 
@@ -78,6 +78,13 @@ def serve_mcp() -> None:
     from aiteam.mcp.entry import main as serve
 
     serve()
+
+
+@app.command("hook-versions", help="查看本会话的 Claude Code 主链版本与异常（JSON，只读）")
+def show_hook_versions() -> None:
+    from aiteam.hooks import hook_versions
+
+    hook_versions.main()
 
 
 # Register subcommand groups

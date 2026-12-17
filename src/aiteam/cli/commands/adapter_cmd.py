@@ -21,7 +21,7 @@ _Json = Annotated[bool, typer.Option("--json", help="以 JSON 输出")]
 _DryRun = Annotated[bool, typer.Option("--dry-run", help="只读预览，不会写入配置")]
 
 
-def _show(result: AdapterResult, as_json: bool) -> None:
+def _show(result: AdapterResult, as_json: bool, *, dry_run: bool = False) -> None:
     if as_json:
         typer.echo(result.model_dump_json())
         return
@@ -29,9 +29,11 @@ def _show(result: AdapterResult, as_json: bool) -> None:
     typer.echo(f"来源  {result.provider}   MCP  {result.transport}")
     if result.message:
         typer.echo(result.message, err=not result.ok)
-    for item in (*result.changes, *result.kept):
+    for item in result.changes:
         typer.echo(item)
-    if result.needs_reload:
+    for item in result.kept:
+        typer.echo(f"保留 {item}" if result.host == "cc" else item)
+    if result.needs_reload and not (dry_run and result.host == "cc"):
         typer.echo("请在宿主中重新载入并核对接入状态。")
 
 
@@ -44,7 +46,7 @@ def _operation(host: Host, root: Path, action: AdapterAction, as_json: bool, dry
     except (PackageError, OSError) as exc:
         result = AdapterResult(host=host.value, root=root, ok=False, reason=getattr(exc, "reason", "profile_io"),
                                message=str(exc))
-    _show(result, as_json)
+    _show(result, as_json, dry_run=dry_run)
     if not result.ok:
         raise typer.Exit(1)
 
