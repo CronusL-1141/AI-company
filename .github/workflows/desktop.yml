@@ -81,7 +81,7 @@ jobs:
         include: ${{ fromJSON(needs.dashboard.outputs.native) }}
     runs-on: ${{ inputs.signing == 'release' && matrix.signer || matrix.runner }}
     environment: ${{ inputs.signing == 'release' && matrix.environment || 'desktop-unsigned' }}
-    timeout-minutes: 100
+    timeout-minutes: 180
     defaults:
       run:
         shell: bash
