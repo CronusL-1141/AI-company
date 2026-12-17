@@ -509,12 +509,14 @@ def test_a_stopped_service_is_started_first_so_that_a_bad_release_is_undone(prog
     assert window("1.3.1", "repaired")[0]["notice"] == "已更新到 1.3.1。"
 
 
-def test_a_pause_the_user_chose_puts_the_update_off_until_the_service_runs_again(program, window):
+@pytest.mark.parametrize("reason", ["paused", "not_running"])  # The second with AITEAM_API_URL set.
+def test_a_pause_the_user_chose_puts_the_update_off_until_the_service_runs_again(program, window, monkeypatch, reason):
+    monkeypatch.setattr(startup, "paused", lambda service: failure(reason, "服务没有运行。", service))
     program.status = program.status.model_copy(update={"state": "paused", "paused": True, "pid": None})
     registry.save(program.db, program.status)
     program.cannot_start = {"broken"}
     page, opened = window("1.3.0", "broken")
-    assert page["reason"] == "paused" and "notice" not in page and opened == ["old"]
+    assert page["reason"] == reason and "notice" not in page and opened == ["old"]
     assert _builds(program.root) == ["old"] and not program.effects and registry.load(program.db).paused
     page, opened = window("1.3.0", "broken", resume=True)
     assert "已换回 1.2.3" in page["notice"] and opened == ["old", "old"]

@@ -96,8 +96,9 @@ class Publisher:
         self.site.channel(feeds.key("rehearsal"), body)
         online = Channels.read(self.store)
         _require_new(version, body, online)
-        # Once the channel moves, an abandoned rehearsal left by an interrupted cleanup would count as released.
-        self._prune("用户清单尚未切换")
+        if not online.released(version):
+            # Once the channel moves, an abandoned rehearsal left by an interrupted cleanup would count as released.
+            self._prune("用户清单尚未切换")
         self._read_files(data)
         self._require_rehearsal(body)
         for channel in online.destinations(version):

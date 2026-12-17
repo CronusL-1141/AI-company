@@ -303,7 +303,12 @@ def test_public_readback_failure_after_switch_never_triggers_pruning(tmp_path, s
         release.promote(raw, tested=SYSTEMS)
     assert site.objects["update/beta.json"] == raw
     assert site.objects[f"manifests/{MINIMUM}.json"] == first
-    assert not any(method == "DELETE" for method, _ in site.events)
+    with pytest.raises(publish.PublicationError, match="已写入"):
+        release.promote(raw, tested=SYSTEMS)
+    assert not any(method == "DELETE" for method, _ in site.events), "nor does a retry that still cannot read it"
+    site.readback.clear()
+    release.promote(raw, tested=SYSTEMS)
+    assert f"manifests/{MINIMUM}.json" not in site.objects
 
 
 @pytest.mark.parametrize(("channel", "newer", "older"), [

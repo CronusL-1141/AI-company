@@ -22,7 +22,6 @@ def service(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
     for name in ("AITEAM_API_URL", "AITEAM_DB_PATH"):
         monkeypatch.delenv(name, raising=False)
-    monkeypatch.setattr(inspection.sys, "platform", "darwin")
     status = RuntimeStatus(ok=True, state="stopped", url=URL, port=PORT, db_path=str(tmp_path / "test.db"))
     registry.save(tmp_path / "test.db", status, configured_url=URL)
 

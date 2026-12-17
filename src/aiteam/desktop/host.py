@@ -28,8 +28,6 @@ def _open_window(application: Path, explicit: bool, *, login: bool = False, resu
     elif resume:
         options.append("--resume")
     page = _open_installed(root, options)
-    if page.get("reason") == "paused":
-        return page  # Nothing would show whether a newer release starts. It waits for the user to resume.
     # The installed release is running by now, so a newer one that cannot start is replaced by it again.
     notice = maintenance.update_from_application(root)
     if notice:

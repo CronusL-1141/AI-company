@@ -24,6 +24,7 @@ class SlowPort:
         for module in (inspection, *modules):
             monkeypatch.setattr(module, "time", clock)
         monkeypatch.setattr(inspection, "socket", SimpleNamespace(create_connection=self._connect))
+        monkeypatch.setattr(inspection, "sys", SimpleNamespace(platform="darwin"))  # Windows lists listeners instead.
 
     def wait(self, seconds):
         assert seconds > 0

@@ -9,7 +9,7 @@ from aiteam import runtime
 from aiteam.desktop import adapters, handoff, install, layout, program_plan, removal, resident, selection, versions
 from aiteam.desktop import program_state as state
 from aiteam.desktop.layout import PackageError
-from aiteam.runtime import upgrade
+from aiteam.runtime import registry, upgrade
 from aiteam.runtime.registry import RuntimeConflict, same_database
 from aiteam.services import managed_paths
 from aiteam.types import AdapterResult, DesktopOperation, DesktopSelection
@@ -235,6 +235,14 @@ def _take_up(root: Path, database: Path, prior: DesktopOperation, action: str, *
     return result if finishing else None
 
 
+def _paused_by_user(root: Path) -> bool:
+    """A change that was cut off leaves a pause of its own. Its record holds what the user had chosen."""
+    if change := state.pending(root):
+        return change.service.paused
+    saved = registry.load(install.database_path(root))
+    return bool(saved and saved.paused)
+
+
 def update_from_application(root: Path) -> str:
     """Opening a newer installation medium updates the program. The answer is what to tell the user."""
     seed, installed = layout.running_version(), layout.selected_version(root)
@@ -248,6 +256,8 @@ def update_from_application(root: Path) -> str:
     if generation > known:
         return f"新版 {offered} 会升级数据库，升级后不能退回旧版。请先看说明，再手动更新。"
     try:
+        if _paused_by_user(root):
+            return ""  # Nothing would show whether the new release starts. It waits until the user resumes.
         result = run("update", payload=seed.parents[1])
     except (PackageError, RuntimeConflict, OSError) as exc:
         return f"新版 {offered} 还没有装上，下次打开窗口会再试。{exc}"
