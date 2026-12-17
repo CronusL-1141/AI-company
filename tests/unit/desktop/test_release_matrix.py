@@ -9,9 +9,10 @@ from types import SimpleNamespace
 
 import pytest
 import yaml
+from unit.desktop.update_payload import make_payload
 
 from aiteam import __version__
-from aiteam.desktop.downloads import INSTALLERS
+from aiteam.desktop.downloads import INSTALLERS, package_filename
 from desktop.packaging import TARGETS
 from desktop.release import manifest
 
@@ -92,6 +93,7 @@ def test_desktop_jobs_inherit_the_single_full_gate_and_build_one_dashboard():
     content = (WORKFLOWS / "desktop.yml").read_text()
     assert content.count("npm run build") == 1 and "check_dashboard_dist.py" in content
     assert "desktop.release.package_input" in content
+    assert all(name not in content for name in ("desktop.release.publish", "R2_", "AITEAM_DESKTOP_INVITE"))
     assert "desktop.installer_check" in content or "desktop.release.native" in content
     assert "gh release" not in content and "git push" not in content and "secrets: inherit" not in content
     assert "github.event_name == 'workflow_dispatch'" in jobs["native"]["if"]
@@ -126,7 +128,8 @@ def test_real_package_managers_run_only_on_disposable_install_jobs():
         assert "aiteam-app" in source and "--version" in source
 
 
-@pytest.mark.parametrize("defect", ["none", "changed-after", "no-test", "wrong-build", "failed-test", "missing-rpm"])
+@pytest.mark.parametrize("defect", ["none", "changed-after", "no-test", "wrong-build", "failed-test", "missing-rpm",
+                                     "different-payload"])
 def test_native_job_requires_a_real_report_before_recording_the_bytes(tmp_path, monkeypatch, defect):
     from desktop.release import native
 
@@ -143,7 +146,11 @@ def test_native_job_requires_a_real_report_before_recording_the_bytes(tmp_path, 
     def verify(**args):
         assert args["version"] == build.version and args["build_id"] == build.build_id(target)
         name = args["installer"].suffix[1:]
-        return SimpleNamespace(kind=name, payload=stage / "verified" / name,
+        payload = make_payload(stage / "verified" / name, target=target, version=build.version,
+                               build_id=build.build_id(target))
+        if name == "rpm" and defect == "different-payload":
+            (payload / "aiteam").write_bytes(b"different launcher")
+        return SimpleNamespace(kind=name, payload=payload,
                                build_id="stale" if defect == "wrong-build" else args["build_id"],
                                target=target, version=build.version, unpacked_bytes=1024)
 
@@ -157,6 +164,7 @@ def test_native_job_requires_a_real_report_before_recording_the_bytes(tmp_path, 
         assert "AITEAM_TEST_DESKTOP_BROWSER" in env
         assert env["AITEAM_TEST_DESKTOP_LEGACY_TAG"] == "v1.18.2"
         assert "AITEAM_TEST_CODEX_BINARY" not in env
+        assert "R2_SECRET_ACCESS_KEY" not in env and "AITEAM_DESKTOP_INVITE" not in env
         assert not any(name.startswith("AITEAM_SIGN_") for name in env)
         assert Path(env["AITEAM_TEST_DESKTOP_UPDATE"]) == stage / "rehearsal"
         kind = Path(env["AITEAM_TEST_DESKTOP_PAYLOAD"]).name
@@ -171,6 +179,8 @@ def test_native_job_requires_a_real_report_before_recording_the_bytes(tmp_path, 
         report.write_text("<testsuites><testsuite>" + nodes + "</testsuite></testsuites>", encoding="utf-8")
 
     monkeypatch.setenv("AITEAM_SIGN_LINUX_FINGERPRINT", "test-only")
+    monkeypatch.setenv("R2_SECRET_ACCESS_KEY", "test-only")
+    monkeypatch.setenv("AITEAM_DESKTOP_INVITE", "test-only")
     monkeypatch.setenv("AITEAM_TEST_CODEX_BINARY", "disabled")
     monkeypatch.setenv("AITEAM_TEST_DESKTOP_LEGACY_TAG", "v1.18.2")
     monkeypatch.setattr(native, "verify", verify)
@@ -184,6 +194,7 @@ def test_native_job_requires_a_real_report_before_recording_the_bytes(tmp_path, 
         return
     native.audit(stage, target, build, browser=browser)
     assert performed == ["deb", "rpm"]
+    assert [p.name for p in (stage / "tested").glob("*.tar.xz")] == [package_filename(build.version, target)]
     for item in INSTALLERS:
         if item.target == target:
             assert (stage / "tested" / item.filename(build.version)).read_bytes() == b"checked"

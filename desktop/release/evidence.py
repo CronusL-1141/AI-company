@@ -42,6 +42,8 @@ def _platform(record: dict, key: str) -> None:
 
 def validate(record: dict, tag: str) -> int:
     """These are declared results. The referenced native tests still need human review."""
+    if not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag):
+        raise ValueError("Desktop release evidence requires a stable tag")
     if not isinstance(record, dict) or record.get("tag") != tag or tag != "v" + __version__:
         raise ValueError("Desktop acceptance names a different tag")
     run_id = record.get("run_id")
@@ -55,7 +57,7 @@ def validate(record: dict, tag: str) -> int:
     return run_id
 
 
-def verify(folder: Path, record: dict, *, revision: str, tag: str) -> None:
+def verify(folder: Path, record: dict, *, revision: str, tag: str, public_readback: bool = False) -> None:
     validate(record, tag)
     index = folder / MANIFEST
     if not index.is_file() or index.is_symlink() or digest(index) != record["manifest_sha256"]:
@@ -64,4 +66,4 @@ def verify(folder: Path, record: dict, *, revision: str, tag: str) -> None:
     if not isinstance(data, dict):
         raise ValueError("Invalid release manifest")
     expected = manifest.Build(__version__, revision, data.get("signing"), data.get("dashboard_sha256"))
-    manifest.verify(folder, expected)
+    manifest.verify(folder, expected, public_readback=public_readback)

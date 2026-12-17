@@ -10,9 +10,8 @@ import tempfile
 from pathlib import Path
 from xml.etree import ElementTree
 
-from aiteam import __version__
 from aiteam.desktop.downloads import INSTALLERS, MANIFEST, Installer
-from aiteam.desktop.resources import digest
+from aiteam.desktop.resources import compare, digest, files
 from desktop import build
 from desktop.bundle.assets import ROOT
 from desktop.installer_check import verify
@@ -55,7 +54,7 @@ def _test_installation(spec: Installer, payload: Path, stage: Path, browser: Pat
     if not browser.is_file() or report.exists():
         raise ValueError("A browser and a fresh test report path are required")
     env = {key: value for key, value in os.environ.items()
-           if not key.startswith(("AITEAM_", "APPLE_", "TAURI_SIGNING_", "CLAUDE_", "CODEX_"))}
+           if not key.upper().startswith(("AITEAM_", "APPLE_", "TAURI_SIGNING_", "R2_", "CLAUDE_", "CODEX_"))}
     env.update(PYTHONPATH="src", AITEAM_TEST_DESKTOP_PAYLOAD=str(payload), AITEAM_TEST_DESKTOP_FORMAT=spec.kind,
                AITEAM_TEST_DESKTOP_UPDATE=str(stage / "rehearsal"), AITEAM_TEST_DESKTOP_BROWSER=str(browser))
     if legacy := os.getenv("AITEAM_TEST_DESKTOP_LEGACY_TAG"):
@@ -89,6 +88,7 @@ def audit(stage: Path, target: str, identity: manifest.Build, *, browser: Path) 
     if not selected or (stage / "tested").exists():
         raise ValueError("Expected a new native audit directory")
     with tempfile.TemporaryDirectory(prefix=".native-", dir=stage) as folder:
+        first_payload = None
         for spec in selected:
             installer = _artifact(stage, spec)
             checksum = digest(installer)
@@ -99,6 +99,12 @@ def audit(stage: Path, target: str, identity: manifest.Build, *, browser: Path) 
                 spec.kind, identity.version, target, identity.build_id(target)
             ):
                 raise ValueError("The installer inspection did not match the expected build")
+            if first_payload is None:
+                manifest.record_package(Path(folder), target, identity, inspected.payload)
+                # Linux ships two installers. Compare the extracted programs before the smoke test can write to them.
+                first_payload = files(inspected.payload) if len(selected) > 1 else {}
+            else:
+                compare(files(inspected.payload), first_payload)
             _test_installation(spec, inspected.payload, stage, browser)
             if digest(installer) != checksum:
                 raise ValueError("Native installer changed during testing")
@@ -119,7 +125,7 @@ def _source(signing: str) -> manifest.Build:
         raise ValueError("The current revision differs from the selected workflow commit")
     subprocess.run(["git", "diff", "--quiet", "HEAD", "--"], cwd=ROOT, check=True)
     build.checked_dashboard(_DASHBOARD, ROOT / "plugin/dashboard-dist")
-    return manifest.Build(__version__, revision, signing, manifest.dashboard_digest(_DASHBOARD))
+    return manifest.Build(manifest.checkout_version(), revision, signing, manifest.dashboard_digest(_DASHBOARD))
 
 
 def main() -> None:

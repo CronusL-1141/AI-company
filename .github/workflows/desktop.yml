@@ -137,7 +137,7 @@ jobs:
           python -m desktop.packaging --target "$TARGET" --signing "$SIGNING" --shell desktop/shell \
             --payload "$RUNNER_TEMP/desktop/payload" --output "$RUNNER_TEMP/desktop/installers" \
             --tauri-cli "$RUNNER_TEMP/desktop/tools/node_modules/@tauri-apps/cli/tauri.js"
-      - name: Extract each final installer and exercise its installed entry points
+      - name: Extract installers, archive their program payload and exercise installed entry points
         env:
           AITEAM_TEST_DESKTOP_LEGACY_TAG: ${{ vars.AITEAM_TEST_DESKTOP_LEGACY_TAG }}
         run: python -m desktop.release.native audit --target "$TARGET" --stage "$RUNNER_TEMP/desktop" --signing "$SIGNING"
@@ -227,7 +227,7 @@ jobs:
         with:
           pattern: desktop-*-*
           path: ${{ runner.temp }}/desktop/jobs
-      - name: Freeze all five installers from the same source and Dashboard
+      - name: Freeze five installers and four program updates from the same source and Dashboard
         env:
           SIGNING: ${{ inputs.signing }}
         run: python -m desktop.release.native collect --stage "$RUNNER_TEMP/desktop" --signing "$SIGNING"

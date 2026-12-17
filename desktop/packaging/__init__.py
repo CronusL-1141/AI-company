@@ -12,6 +12,9 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
+from aiteam.desktop.downloads import valid_version
+
+from .debian import rewrite_deb_version
 from .payload import PackagingError, prepare_payload
 from .signing import ENV_PREFIX, release_signer, run_release_command
 
@@ -39,6 +42,13 @@ TARGETS = {
     "x86_64-unknown-linux-gnu": Target("Linux", "x86_64", ("deb", "rpm"), "linux", ("ELF", 62)),
 }
 _EXTENSIONS = {"dmg": ".dmg", "nsis": "-setup.exe", "deb": ".deb", "rpm": ".rpm"}
+
+
+def linux_package_version(version: str) -> str:
+    """Return the native DEB and RPM version with beta sorting before stable."""
+    if valid_version(version) and "-beta." in version:
+        return version.replace("-beta.", "~beta.")
+    return version
 
 
 def _require_native_host(target: Target, triple: str) -> None:
@@ -72,9 +82,10 @@ def _environment(cargo_target: Path) -> dict[str, str]:
     env = {
         name: value
         for name, value in os.environ.items()
-        if not name.upper().startswith(("APPLE_", "TAURI_SIGNING_", ENV_PREFIX))
+        if not name.upper().startswith(("APPLE_", "TAURI_SIGNING_", "R2_", ENV_PREFIX))
         and name.upper()
         not in {
+            "AITEAM_DESKTOP_INVITE",
             "TAURI_PRIVATE_KEY",
             "TAURI_KEY_PASSWORD",
             "TAURI_CONFIG",
@@ -215,6 +226,8 @@ def build(
             try:
                 bundle_dir = cargo_target / target / "release" / "bundle"
                 candidates = _bundle(cli, stage, bundle_dir, target, native, env, release=signer is not None)
+                if "deb" in candidates:
+                    rewrite_deb_version(candidates["deb"], version, linux_package_version(version), env)
                 if signer is not None:
                     signer.finalize(candidates, stage, code, bundle_dir, env)
             finally:

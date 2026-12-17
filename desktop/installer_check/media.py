@@ -20,6 +20,7 @@ from typing import BinaryIO
 from aiteam.desktop import layout
 from aiteam.desktop.resources import digest
 from desktop.bundle.assets import ROOT
+from desktop.packaging import linux_package_version
 from desktop.packaging.payload import native_arch
 
 
@@ -210,7 +211,7 @@ def _rpm(installer: Path, output: Path, work: Path, version: str) -> str:
 
 def _linux(kind: str, installer: Path, output: Path, work: Path, shell: Shell, version: str) -> tuple[Path, Path]:
     unpack = {"deb": _deb, "rpm": _rpm}[kind]
-    dependencies = unpack(installer, output, work, version)
+    dependencies = unpack(installer, output, work, linux_package_version(version))
     if kind == "deb":
         required = {"libc6", "libgcc-s1", "libwebkit2gtk-4.1-0", "libgtk-3-0", "x11-utils", "wayland-utils"}
         declared = {re.split(r"[\s(]", item.strip(), maxsplit=1)[0] for item in dependencies.split(",")}

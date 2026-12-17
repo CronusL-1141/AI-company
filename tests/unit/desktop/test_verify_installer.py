@@ -79,13 +79,13 @@ def _pe(machine=0x8664):
     return bytes(header)
 
 
-def _tree(tmp_path, target=TARGET):
+def _tree(tmp_path, target=TARGET, *, version=VERSION, wheel_version=VERSION):
     root, approved = tmp_path / "packaged-tree", tmp_path / "approved"
     if target == MAC_TARGET:
         bundle = root / "AI Team OS.app"
         application, resource_dir = bundle / "Contents/MacOS/aiteam-desktop", bundle / "Contents/Resources"
         _write(bundle, "Contents/Info.plist", plistlib.dumps({
-            "CFBundleIdentifier": "io.aiteamos.desktop", "CFBundleShortVersionString": VERSION,
+            "CFBundleIdentifier": "io.aiteamos.desktop", "CFBundleShortVersionString": version,
             "CFBundleExecutable": "aiteam-desktop", "CFBundlePackageType": "APPL",
             "LSMinimumSystemVersion": "11.0",
         }))
@@ -106,7 +106,7 @@ def _tree(tmp_path, target=TARGET):
     for name in ("aiteam", "aiteam-app", "aiteam-host"):
         _write(payload, name + ".exe" if target == WIN_TARGET else name, binary, executable=True)
     _write(build, "build.json", json.dumps({
-        "schema": 1, "target": target, "build_id": BUILD, "version": VERSION, "python_version": python_version,
+        "schema": 1, "target": target, "build_id": BUILD, "version": version, "python_version": python_version,
         "hook_releases": {"cc": "test-cc", "codex": "test-codex"},
     }).encode())
     for name, data in DASHBOARD.items():
@@ -138,7 +138,8 @@ def _tree(tmp_path, target=TARGET):
     for name in ("aiteam/__main__.py", "aiteam/desktop/host.py", "aiteam/mcp/entry.py"):
         _write(site, name, b"# module\n")
         _write(build / "materials/src", name, b"# module\n")
-    _write(site, "ai_team_os-1.2.3.dist-info/METADATA", b"Name: ai-team-os\nVersion: 1.2.3\n\n")
+    wheel_metadata = f"Name: ai-team-os\nVersion: {wheel_version}\n\n".encode()
+    _write(site, f"ai_team_os-{wheel_version}.dist-info/METADATA", wheel_metadata)
     _write(build, "resources.json", json.dumps(resources.inventory(build)).encode())
     return root, approved, build
 
@@ -241,7 +242,7 @@ def _windows_reader(command, archive, archive_type):
     return b""
 
 
-def _arguments(tmp_path, approved, kind="deb", target=TARGET):
+def _arguments(tmp_path, approved, kind="deb", target=TARGET, *, version=VERSION):
     suffix, magic = {
         "deb": (".deb", b"!<arch>\n"),
         "rpm": (".rpm", b"\xed\xab\xee\xdb"),
@@ -250,7 +251,7 @@ def _arguments(tmp_path, approved, kind="deb", target=TARGET):
     }[kind]
     installer = _write(tmp_path, "candidate" + suffix, magic)
     return [
-        "--installer", str(installer), "--target", target, "--build-id", BUILD, "--version", VERSION,
+        "--installer", str(installer), "--target", target, "--build-id", BUILD, "--version", version,
         "--dashboard", str(approved), "--output", str(tmp_path / "unpacked"),
     ]
 
@@ -294,6 +295,25 @@ def test_rpm_retains_linux_application_and_payload(tmp_path, monkeypatch, capsys
     assert Path(result["application"]).is_file()
 
 
+@pytest.mark.parametrize(("kind", "architecture"), [("deb", "amd64"), ("rpm", "x86_64")])
+@pytest.mark.parametrize(("package_version", "status"), [("1.2.3~beta.2", 0), ("1.2.3-beta.2", 1)])
+def test_linux_audits_beta_version_in_package_metadata(
+    tmp_path, monkeypatch, capsys, kind, architecture, package_version, status,
+):
+    version = "1.2.3-beta.2"
+    tree, approved, _ = _tree(tmp_path, version=version, wheel_version="1.2.3b2")
+    _readers(monkeypatch, tree, version=package_version, architecture=architecture)
+
+    assert main(_arguments(tmp_path, approved, kind, version=version)) == status
+
+    result = capsys.readouterr()
+    if status:
+        assert "metadata must report version 1.2.3~beta.2" in result.err
+        assert not (tmp_path / "unpacked").exists()
+    else:
+        assert json.loads(result.out)["version"] == version
+
+
 @pytest.mark.parametrize("capability", ["", "libwebkit2gtk-4.1.so.0", "libwebkit2gtk-4.0.so.37()(64bit)"])
 def test_rpm_rejects_missing_or_wrong_webkit_abi(tmp_path, monkeypatch, capsys, capability):
     tree, approved, _ = _tree(tmp_path)
@@ -314,6 +334,22 @@ def test_dmg_checks_the_mounted_bundle_and_detaches(tmp_path, monkeypatch, capsy
     assert [(Path(cmd[0]).name, cmd[1]) for cmd in calls if Path(cmd[0]).name in {"hdiutil", "codesign"}] == [
         ("hdiutil", "verify"), ("hdiutil", "attach"), ("codesign", "--verify"), ("hdiutil", "detach"),
     ]
+
+
+@pytest.mark.parametrize(("wheel_version", "status"), [("1.2.3b2", 0), ("1.2.3b1", 1), ("1.2.3", 1)])
+def test_beta_installer_matches_normalized_wheel_version(tmp_path, monkeypatch, capsys, wheel_version, status):
+    version = "1.2.3-beta.2"
+    tree, approved, _ = _tree(tmp_path, MAC_TARGET, version=version, wheel_version=wheel_version)
+    _readers(monkeypatch, tree)
+
+    assert main(_arguments(tmp_path, approved, "dmg", MAC_TARGET, version=version)) == status
+
+    result = capsys.readouterr()
+    if status:
+        assert "wheel must report version 1.2.3b2" in result.err
+        assert not (tmp_path / "unpacked").exists()
+    else:
+        assert json.loads(result.out)["version"] == version
 
 
 @pytest.mark.parametrize("declared", [None, "11.x", "10.13", 11], ids=["missing", "invalid", "too-low", "number"])
@@ -420,6 +456,16 @@ def test_nsis_checks_the_offline_webview_and_64_bit_application(tmp_path, monkey
     assert result["kind"] == "nsis"
     assert result["inspection"] == ("isolated-install" if isolated else "extracted")
     assert Path(result["application"]).read_bytes() == _pe()
+
+
+def test_nsis_retains_product_version_with_beta_suffix(tmp_path, monkeypatch, capsys):
+    version = "1.2.3-beta.2"
+    tree, approved, _ = _tree(tmp_path, WIN_TARGET, version=version, wheel_version="1.2.3b2")
+    _readers(monkeypatch, tree, version=version, windows_archive=_windows_archive(tmp_path, tree))
+
+    assert main(_arguments(tmp_path, approved, "nsis", WIN_TARGET, version=version)) == 0
+
+    assert json.loads(capsys.readouterr().out)["version"] == version
 
 
 @pytest.mark.parametrize("defect", ["duplicate", "wrong-place"])

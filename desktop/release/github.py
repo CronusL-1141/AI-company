@@ -7,6 +7,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 from aiteam import __version__
@@ -42,11 +43,22 @@ def download(*, raw: str, tag: str, revision: str, repo: str, output: Path, read
         command = ["gh", "release", "download", tag]
         for filename in names(__version__):
             command.extend(["--pattern", filename])
+        subprocess.run([*command, "--repo", repo, "--dir", str(output)], check=True)
+        evidence.verify(output, record, revision=revision, tag=tag, public_readback=True)
     else:
         _get_run(repo, run_id, revision)
         command = ["gh", "run", "download", str(run_id), "--name", "desktop-candidate"]
-    subprocess.run([*command, "--repo", repo, "--dir", str(output)], check=True)
-    evidence.verify(output, record, revision=revision, tag=tag)
+        output.parent.mkdir(parents=True, exist_ok=True)
+        # The tag workflow attaches everything under output. Program updates stay on the product site.
+        with tempfile.TemporaryDirectory(dir=output.parent) as work:
+            candidate = Path(work) / "candidate"
+            subprocess.run([*command, "--repo", repo, "--dir", str(candidate)], check=True)
+            evidence.verify(candidate, record, revision=revision, tag=tag)
+            public = Path(work) / "public"
+            public.mkdir()
+            for name in names(__version__):
+                (candidate / name).rename(public / name)
+            public.rename(output)
     return True
 
 
