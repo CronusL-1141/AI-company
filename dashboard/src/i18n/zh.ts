@@ -78,32 +78,7 @@ export const zh = {
     planUsed: '已使用百分比',
     planUnattributed: (count: number) => `另有 ${count} 次请求确认不了属于哪个账号，没有计入金额。`,
     catalogStatusTitle: '价格表',
-    catalogBuiltIn: (version: string, at: string) => `价格表：内置版本 ${version}，核对于 ${at}。`,
-    catalogFromLiteLLM: (version: string, at: string) =>
-      `价格表：${version}，${at} 从 LiteLLM 公共价格表自动更新，未经人工核对。`,
-    catalogConfigured: (version: string, at: string, fetched: boolean) =>
-      `价格表：${version}，来自部署配置指定的文件（${fetched ? `${at} 自动拉取，未经人工核对` : `核对于 ${at}`}），不自动更新。`,
-    // 中文句子之间不加空格。
-    catalogSentenceGap: '',
-    catalogLocalInvalid: '本机自动更新的价格表文件无法使用，已改用内置版本。',
-    catalogLastFailed: (at: string, reason: string) => `上次自动更新（${at}）没有成功：${reason}。仍用当前价格表。`,
-    catalogAutoOff: '自动更新已关闭。',
-    catalogAutoUpdate: '自动更新价格表',
-    catalogStatusUnavailable: '价格表状态暂时读不到。',
-    catalogErrors: {
-      timeout: '下载超时',
-      proxy: '代理连不上或拒绝了请求',
-      connect: '连不上 GitHub（网络或 DNS）',
-      http_status: 'GitHub 返回了错误状态',
-      http: '与 GitHub 通信出错',
-      too_large: '价格表超出大小上限',
-      structure: '价格表格式不对',
-      rate_jump: '有价格变动超过 10 倍，已拦下',
-      rate_order: '有价格不满足 输出 ≥ 输入 ≥ 缓存读取',
-      write: '写不进 OS 数据目录',
-      child: '更新进程没有正常完成',
-      other: '未归类的失败',
-    },
+    catalogVersionAt: (version: string, at: string) => `版本 ${version}，更新于 ${at}`,
     planCollecting: '采样中',
     planUnavailable: '暂无数据',
     // 会话记录没读完、读到的请求还没计完价时不给金额，直接说明数据不完整（任务 203a103f）。

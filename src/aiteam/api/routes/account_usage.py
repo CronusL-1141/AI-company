@@ -172,9 +172,8 @@ async def get_account(
     30-second interval and was re-read on every page refresh): page through it with
     ``GET /{account_key}/snapshots``. ``price_catalog`` is the catalog in use now (null
     when unreadable); what each window's requests were priced at is in its estimate.
-    Requests without a price, or the age of that catalog, may start a catalog refresh in
-    the background (services.pricing_refresh) this read does not wait for; the recorder
-    prices them once it is in use.
+    This read can start a daily background price check. Gaps, stale rates and unusable
+    files allow an earlier check. The response never waits for the download.
     """
     account = await _require_account(repository, account_key)
     read = await _catalog_read()

@@ -310,9 +310,9 @@ class TestStopRacesTheLastWrite:
         first_parse_done = threading.Event()
         real_parse = token_attribution.parse_transcript_usage
 
-        def parse(path):
+        def parse(path, **kwargs):
             try:
-                return real_parse(path)
+                return real_parse(path, **kwargs)
             finally:
                 first_parse_done.set()
 
@@ -346,8 +346,8 @@ class TestStopRacesTheLastWrite:
         outputs = iter(range(100, 10_000, 100))
         calls = []
 
-        def parse(path):
-            result = real_parse(path)
+        def parse(path, **kwargs):
+            result = real_parse(path, **kwargs)
             calls.append(result["output_tokens"])
             with open(path, "a", encoding="utf-8") as f:  # still being written
                 f.write(json.dumps(self._request(next(outputs))) + "\n")
@@ -447,9 +447,9 @@ class TestStopRecordsApiErrorOnly:
             first_parse = threading.Event()
             real = token_attribution.parse_transcript_usage
 
-            def parse(path):
+            def parse(path, **kwargs):
                 try:
-                    return real(path)
+                    return real(path, **kwargs)
                 finally:
                     first_parse.set()
 

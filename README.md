@@ -24,7 +24,7 @@ AI Team OS is a shared operating layer for **Claude Code and Codex**. Keep tasks
 [![MCP](https://img.shields.io/badge/MCP-Protocol-orange)](https://modelcontextprotocol.io)
 [![Stars](https://img.shields.io/github/stars/CronusL-1141/AI-company?style=flat)](https://github.com/CronusL-1141/AI-company)
 
-**127** MCP tools · **288** REST endpoints · **27** dashboard pages · **8** agent templates · **42** ecosystem research tools · **44** machine-checked invariants
+**127** MCP tools · **287** REST endpoints · **27** dashboard pages · **8** agent templates · **42** ecosystem research tools · **44** machine-checked invariants
 
 ---
 
@@ -223,7 +223,9 @@ The window's **Reset calculation start** button explicitly replaces its statisti
 
 An independent, versioned OpenAI price catalog supports per-request estimates through `aiteam pricing` and `/api/pricing`. It includes verified public rates, exact aliases, cache read/write prices and context/service-tier rules. Supplement a catalog and recompute the same inputs without retaining missing prices as zero. Results include price provenance, a content hash and request coverage; they are **not subscription charges**. See the [pricing guide](src/aiteam/data/USAGE.pricing.md) and [price sources](src/aiteam/data/README.pricing.md).
 
-The independent `/usage/accounts` Dashboard page shows the native **percentage used** and **estimated plan capacity in USD**, labeled **Local-sample estimate**. Identified responses use their actual model, input, cache read/write and output usage at verified Standard API rates; when native `service_tier` is recorded, logged Fast/priority tiers use the catalog Fast rate (2× Standard). Each request is priced once, at the price list in use when it was made, and its amount then stays: a later price change applies to new requests only. Long-context bands use each request's full input, including cache, never the session total. The dollars and the percentage always cover the same interval, normally the whole allowance window. Accounts whose Codex homes link to one shared set of session logs are told apart by the allowance window each response states. This is an API-equivalent local workload sample, not a subscription charge, cash balance, complete cross-device ledger or official fixed capacity. No request-log import or billing access is required. Existing Token attribution and Claude configuration remain unchanged. See the [account guide](src/aiteam/data/USAGE.account-usage.md).
+When you open Usage overview or check a plan estimate, the API checks for new Codex and Claude prices in the background. Both use one download from LiteLLM on the first read and after 24 hours. Missing prices can prompt a retry after six hours. Plan usage shows each price list’s version and date. Downloaded prices have not been manually verified. After an upgrade, automatic checks resume even if you previously turned them off. To prevent downloads for both providers, set `AITEAM_PRICING_CATALOG` to a valid local OpenAI price file.
+
+The independent `/usage/accounts` Dashboard page shows the native **percentage used** and **estimated plan capacity in USD**, labeled **Local-sample estimate**. Identified responses use their actual model, input, cache read/write and output usage at the current catalog’s Standard API rates; when native `service_tier` is recorded, logged Fast/priority tiers use the catalog Fast rate (2× Standard). Each request is priced once, at the price list in use when it was made, and its amount then stays: a later price change applies to new requests only. Long-context bands use each request's full input, including cache, never the session total. The dollars and the percentage always cover the same interval, normally the whole allowance window. Accounts whose Codex homes link to one shared set of session logs are told apart by the allowance window each response states. This is an API-equivalent local workload sample, not a subscription charge, cash balance, complete cross-device ledger or official fixed capacity. No request-log import or billing access is required. Existing Token attribution and Claude configuration remain unchanged. See the [account guide](src/aiteam/data/USAGE.account-usage.md).
 
 Allowance readings start by default after the local Codex account is verified. Users can choose a 30-second to 30-minute interval or explicitly pause them; saved choices survive API restarts. The estimate divides the API-equivalent dollars used since the allowance window began by the percentage points used since then, and multiplies by 100. An amount appears only when the session logs of that interval have been read completely: until then the card says the data is incomplete and how much is left. Requests that match no known account, or more than one, are counted beside the amount instead of being assigned, and models without a price are named. Spark usage remains separate. This is not an AI-session heartbeat and never launches a model turn.
 
@@ -1016,7 +1018,7 @@ Claude Code can install the shipped templates as native agent definitions, inclu
 ```
 ai-team-os/
 ├── src/aiteam/
-│   ├── api/           - FastAPI REST endpoints (288 routes)
+│   ├── api/           - FastAPI REST endpoints (287 routes)
 │   ├── mcp/
 │   │   ├── server.py  — MCP server entry point
 │   │   └── tools/     - 20 tool modules (127 MCP tools)

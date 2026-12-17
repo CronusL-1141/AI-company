@@ -58,7 +58,7 @@ from aiteam.types import (
     UnattributedReason,
     WorkflowRun,
 )
-from aiteam.usage_tally import PricedBucketRow
+from aiteam.usage_tally import BucketRow, PricedBucketRow
 
 # Agent standardized prompt template path
 _TEMPLATE_PATH = (
@@ -3071,7 +3071,7 @@ class HookTranslator:
         """The time-bucketed usage ledger, over the repository's database."""
         return UsageBucketStore(self.repo.db_url)
 
-    async def _record_usage_buckets(self, agent_id: str, rows: Iterable[PricedBucketRow]) -> None:
+    async def _record_usage_buckets(self, agent_id: str, rows: Iterable[BucketRow | PricedBucketRow]) -> None:
         """Write a Claude Code agent's buckets (the parse's rows) ahead of its agents row.
 
         Ahead, so a crash in between leaves the row unmeasured and the next measurement

@@ -62,7 +62,13 @@ function harness(overrides = {}) {
         const slot = key.length === 1 ? 'cachedAccounts' : 'cachedMonitor';
         state[slot] = typeof data === 'function' ? data(state[slot]) : data;
       } }),
-    useQuery: (options) => { queries.push(options); return {}; },
+    useQuery: (options) => {
+      queries.push(options);
+      if (options.queryKey[1] === 'pricing-auto-update') {
+        return { data: state.autoUpdate, error: state.autoUpdateError, isError: Boolean(state.autoUpdateError) };
+      }
+      return {};
+    },
     useMutation: (options) => { mutations.push(options); return options; },
   };
   const emptyMutation = { isPending: false, isError: false, isSuccess: false };
@@ -119,6 +125,10 @@ function harness(overrides = {}) {
     },
     '@/api/client': { apiFetch: async (path, options) => {
       calls.push({ path, options });
+      if (path === '/api/pricing/auto-update') {
+        assert.equal(options, undefined, 'the price status only uses GET');
+        return { success: true, data: state.autoUpdate };
+      }
       if (path.endsWith('/plan-anchor/reset')) {
         if (state.resetWait) await state.resetWait;
         if (state.resetError) throw new Error(state.resetError);
@@ -126,15 +136,8 @@ function harness(overrides = {}) {
       }
       return { success: true, data: path.endsWith('/monitor') ? state.monitor : {} };
     } },
-    '@/api/pricingAutoUpdate': {
-      usePricingAutoUpdate: () => ({ data: state.autoUpdate, error: state.autoUpdateError,
-        isError: Boolean(state.autoUpdateError) }),
-      useSetPricingAutoUpdate: () => ({ ...emptyMutation, mutate: (enabled) => calls.push({ autoUpdate: enabled }) }),
-    },
     '@/components/ui/button': { Button: ({ children, ...props }) => React.createElement('button', props, children) },
     '@/components/ui/input': { Input: (props) => React.createElement('input', props) },
-    '@/components/ui/switch': { Switch: ({ checked, onCheckedChange, ...props }) => React.createElement('button',
-      { ...props, role: 'switch', 'aria-checked': checked, onClick: () => onCheckedChange(!checked) }) },
   };
   function load(path) {
     let absolute = path.startsWith('@/') ? resolve(SRC, path.slice(2)) : resolve(SRC, path);
@@ -988,92 +991,97 @@ const bundledCatalog = { version: 'openai-2026-12-09.2', catalog_sha256: 'd'.rep
   verified_at: '2026-12-09T11:48:06Z', origin: 'bundled', verification: 'manual', local_problem: null };
 const fetchedCatalog = { ...bundledCatalog, version: 'litellm-2026-12-10-5a4edff9', catalog_sha256: 'c'.repeat(64),
   verified_at: '2026-12-10T02:00:00Z', origin: 'local', verification: 'fetched' };
-const autoUpdate = { enabled: true, last_attempt: null, last_success_at: null };
+const autoUpdate = { last_attempt: null, last_success_at: null };
 const withCatalog = (catalog, rows = [planFixtures.shown_standard]) => ({ ...planDetail(rows), price_catalog: catalog });
 const statusLine = (h) => nodes(h.render(), (node) => node.props['data-testid'] === 'catalog-status');
-const statusText = (h) => statusLine(h).map((node) => renderToStaticMarkup(node).replace(/<[^>]+>/g, '')).join('');
-const autoSwitch = (h) => nodes(h.render(), (node) => node.props.role === 'switch');
 const at = (value) => harness().load('lib/datetime.ts').formatDateTimeSystemLocale(value);
 const unescape = (text) => text.replace(/&#x27;/g, "'").replace(/&gt;/g, '>').replace(/&amp;/g, '&');
 const textOf = (node) => unescape(renderToStaticMarkup(node).replace(/<[^>]+>/g, ''));
+function catalogRow(h, name) {
+  const [row] = nodes(statusLine(h), (node) => node.type === 'div'
+    && React.Children.toArray(node.props.children).some((child) => child.type === 'dt' && textOf(child) === name));
+  return row ? textOf(nodes(row, (node) => node.type === 'dd')[0]) : '';
+}
+function expectedCatalogText(lang, catalog) {
+  const time = at(catalog.verified_at);
+  return lang === 'zh' ? `版本 ${catalog.version}，更新于 ${time}` : `Version ${catalog.version} (updated ${time})`;
+}
 
-test('the price list status line names the catalog in use, in both languages', () => {
+const refreshAttempt = (started_at, outcome, details = {}) => ({
+  started_at, outcome, error: null, error_model: null, error_status: null, skipped: {}, ...details,
+});
+
+test('the account price status is read-only even with an older server response', async () => {
+  for (const enabled of [true, false]) {
+    const legacy = { enabled, last_attempt: refreshAttempt('2026-12-10T03:00:00Z', 'unchanged'),
+      last_success_at: '2026-12-10T03:00:14Z' };
+    const h = harness({ detail: withCatalog(fetchedCatalog), autoUpdate: legacy });
+    assert.equal(nodes(h.render(), (node) => node.props.role === 'switch').length, 0);
+    assert.equal(catalogRow(h, 'Codex'), expectedCatalogText('zh', fetchedCatalog));
+    assert.equal(catalogRow(h, 'Claude'), '');
+    const query = h.queries.find((options) => options.queryKey[1] === 'pricing-auto-update');
+    assert.deepEqual(await query.queryFn(), legacy);
+    assert.deepEqual(h.calls, [{ path: '/api/pricing/auto-update', options: undefined }]);
+  }
+});
+
+test('catalog metadata stays visible without exposing the refresh outcome', () => {
+  const startedAt = '2026-12-10T03:00:00Z';
+  const claudeCatalog = { ...fetchedCatalog, version: 'claude-local-v1', verified_at: '2026-12-10T03:00:14Z' };
+  const attempts = [
+    refreshAttempt(startedAt, 'failed', { error: 'rate_jump', error_model: 'model-one' }),
+    refreshAttempt(startedAt, 'updated'),
+    refreshAttempt(startedAt, 'unchanged'),
+  ];
   for (const lang of ['zh', 'en']) {
-    const builtIn = harness({ lang, detail: withCatalog(bundledCatalog), autoUpdate });
-    assert.equal(unescape(statusText(builtIn)), builtIn.t.catalogBuiltIn(bundledCatalog.version, at(bundledCatalog.verified_at)), lang);
-    assert.equal(autoSwitch(builtIn).length, 1, lang);
-    assert.equal(autoSwitch(builtIn)[0].props['aria-checked'], true, lang);
-    const local = harness({ lang, detail: withCatalog(fetchedCatalog), autoUpdate });
-    assert.equal(unescape(statusText(local)), local.t.catalogFromLiteLLM(fetchedCatalog.version, at(fetchedCatalog.verified_at)), lang);
-    assert.ok(statusText(local).includes('LiteLLM'), lang);
-    // A deployment-configured file is never refreshed: no switch to offer; it still says how it was verified.
-    for (const verification of ['manual', 'fetched']) {
-      const configured = harness({ lang, autoUpdate,
-        detail: withCatalog({ ...bundledCatalog, origin: 'env', version: 'configured-v1', verification }) });
-      assert.equal(unescape(statusText(configured)), configured.t.catalogConfigured(
-        'configured-v1', at(bundledCatalog.verified_at), verification === 'fetched'), lang);
-      assert.equal(autoSwitch(configured).length, 0, lang);
+    for (const attempt of attempts) {
+      const state = { ...autoUpdate, configured: false, codex_catalog: bundledCatalog, claude_catalog: claudeCatalog,
+        last_attempt: attempt, claude_last_attempt: attempt };
+      const h = harness({ lang, detail: withCatalog({ ...bundledCatalog, local_problem: 'invalid' }), autoUpdate: state });
+      assert.doesNotMatch(h.html(),
+        /model-one|更新失败|Update failed|价格表已更新|Price list updated|价格表无变化|Price list unchanged/, lang);
+      assert.ok(!h.html().includes(at(startedAt)), lang);
+      assert.equal(catalogRow(h, 'Codex'), expectedCatalogText(lang, bundledCatalog), lang);
+      assert.equal(catalogRow(h, 'Claude'), expectedCatalogText(lang, claudeCatalog), lang);
+      assert.equal(nodes(h.render(), (node) => node.props.role === 'switch').length, 0, lang);
     }
-    // The switch waits for its own state; the catalog sentence does not.
-    const switchLoading = harness({ lang, detail: withCatalog(bundledCatalog) });
-    assert.equal(statusLine(switchLoading).length, 1, lang);
-    assert.equal(autoSwitch(switchLoading).length, 0, lang);
   }
-  assert.equal(statusLine(harness({ detail: planDetail([planFixtures.shown_standard]), autoUpdate })).length, 0);  // older servers
-  const unreadable = harness({ detail: withCatalog(null), autoUpdate }).render();
-  assert.ok(nodes(unreadable, (node) => node.props.role === 'alert')
-    .some((node) => textOf(node) === harness().t.catalogStatusUnavailable));
 });
 
-test('the version on the status line comes with the estimates, not from a second read', async () => {
-  const h = harness({ detail: withCatalog(fetchedCatalog, [planFixtures.fetched_rates]), autoUpdate });
-  assert.ok(statusText(h).includes(fetchedCatalog.version));
-  // The switch has a read of its own, for the switch and the last attempt; no catalog comes from it.
-  h.load('api/pricingAutoUpdate.ts').usePricingAutoUpdate();
-  await h.queries.at(-1).queryFn();
-  assert.deepEqual(h.calls.at(-1), { path: '/api/pricing/auto-update', options: undefined });
-});
-
-test('a failed attempt is told with its own time; an attempt under way shows no earlier error', () => {
+test('existing price list origins share the same version and update time format', () => {
+  const configuredCatalog = { ...bundledCatalog, origin: 'env', version: 'configured-v1' };
   for (const lang of ['zh', 'en']) {
-    const failed = { enabled: false, last_success_at: null, last_attempt: { started_at: '2026-12-10T03:00:00Z',
-      outcome: 'failed', error: 'rate_jump', error_model: 'gpt-6.2-sol', error_status: null, skipped: {} } };
-    const h = harness({ lang, detail: withCatalog({ ...bundledCatalog, local_problem: 'invalid' }), autoUpdate: failed });
-    const reason = h.t.catalogErrors.rate_jump + ' (gpt-6.2-sol)';
-    assert.equal(unescape(statusText(h)), [
-      h.t.catalogBuiltIn(bundledCatalog.version, at(bundledCatalog.verified_at)), h.t.catalogLocalInvalid,
-      h.t.catalogLastFailed(at('2026-12-10T03:00:00Z'), reason), h.t.catalogAutoOff,
-    ].join(h.t.catalogSentenceGap), lang);
-    assert.equal(autoSwitch(h)[0].props['aria-checked'], false, lang);
-    // A retry under way records only its start: nothing pairs this time with the last error.
-    const retrying = { enabled: true, last_success_at: null,
-      last_attempt: { started_at: '2026-12-10T09:00:00Z', outcome: null, error: null, error_model: null,
-        error_status: null, skipped: {} } };
-    const r = harness({ lang, detail: withCatalog(bundledCatalog), autoUpdate: retrying });
-    assert.equal(unescape(statusText(r)), r.t.catalogBuiltIn(bundledCatalog.version, at(bundledCatalog.verified_at)), lang);
-    // An HTTP failure names its status.
-    const refused = { enabled: true, last_success_at: null, last_attempt: { started_at: '2026-12-10T03:00:00Z',
-      outcome: 'failed', error: 'http_status', error_model: null, error_status: '404', skipped: {} } };
-    const s = harness({ lang, detail: withCatalog(bundledCatalog), autoUpdate: refused });
-    assert.ok(unescape(statusText(s)).includes(s.t.catalogErrors.http_status + ' (HTTP 404)'), lang);
+    for (const catalog of [bundledCatalog, fetchedCatalog, configuredCatalog]) {
+      const h = harness({ lang, detail: withCatalog(catalog),
+        autoUpdate: { ...autoUpdate, configured: catalog.origin === 'env' } });
+      assert.equal(catalogRow(h, 'Codex'), expectedCatalogText(lang, catalog), lang);
+      assert.doesNotMatch(h.html(), /不自动拉取更新|suspends automatic downloads/, lang);
+    }
   }
-  assert.equal(harness().t.catalogSentenceGap, '');
-  assert.equal(harness({ lang: 'en' }).t.catalogSentenceGap, ' ');
-  const zh = harness().t.catalogErrors;
-  const en = harness({ lang: 'en' }).t.catalogErrors;
-  const codes = ['timeout', 'proxy', 'connect', 'http_status', 'http', 'too_large', 'structure', 'rate_jump',
-    'rate_order', 'write', 'child', 'other'];
-  assert.deepEqual(Object.keys(zh).sort(), [...codes].sort());
-  assert.deepEqual(Object.keys(en).sort(), [...codes].sort());
 });
 
-test('the switch turns the refresh off and on through the pricing route', async () => {
-  const h = harness({ detail: withCatalog(bundledCatalog), autoUpdate });
-  autoSwitch(h)[0].props.onClick();
-  assert.deepEqual(h.calls, [{ autoUpdate: false }]);
-  const mutation = h.load('api/pricingAutoUpdate.ts').useSetPricingAutoUpdate();
-  await mutation.mutationFn(true);
-  assert.deepEqual(h.calls.at(-1), { path: '/api/pricing/auto-update', options: { method: 'PUT', body: '{"enabled":true}' } });
+test('catalog reads may fail or omit either catalog without displaying a notice', () => {
+  const autoUpdateError = new Error('fixture pricing status read failure');
+  const cases = [
+    { accountCatalog: bundledCatalog, autoUpdateError, visible: ['Codex'] },
+    { accountCatalog: null, autoUpdate: { ...autoUpdate, claude_catalog: fetchedCatalog }, visible: ['Claude'] },
+    { accountCatalog: undefined, autoUpdate: { ...autoUpdate, claude_catalog: null }, visible: [] },
+    { accountCatalog: null, autoUpdateError, visible: [] },
+  ];
+  for (const { accountCatalog, visible, ...status } of cases) {
+    const h = harness({ detail: withCatalog(accountCatalog), ...status });
+    const lines = statusLine(h);
+    assert.equal(lines.length, visible.length > 0 ? 1 : 0);
+    assert.deepEqual(nodes(lines, (node) => node.type === 'dt').map(textOf), visible);
+    assert.equal(nodes(h.render(), (node) => node.props.role === 'alert').length, 0);
+    assert.ok(!h.html().includes(autoUpdateError.message));
+  }
+});
+
+test('the Codex version comes with the estimates even if the refresh status reports a different catalog', () => {
+  const state = { ...autoUpdate, codex_catalog: bundledCatalog, claude_catalog: null };
+  const h = harness({ detail: withCatalog(fetchedCatalog, [planFixtures.fetched_rates]), autoUpdate: state });
+  assert.equal(catalogRow(h, 'Codex'), expectedCatalogText('zh', fetchedCatalog));
 });
 
 test('fetched rates read as fetched at a time, never as verified within 30 days', () => {

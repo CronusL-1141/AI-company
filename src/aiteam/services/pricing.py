@@ -18,7 +18,7 @@ from importlib.resources import files
 from pathlib import Path
 from typing import Any, NamedTuple
 
-from aiteam.paths import os_data_dir
+from aiteam.config.pricing import pricing_directory
 from aiteam.types import (
     PricingCatalog,
     PricingCatalogChoice,
@@ -127,7 +127,7 @@ def bundled_catalog() -> PricingCatalog:
 
 def local_catalog_path() -> Path:
     """Where the automatic refresh keeps its catalog (raises DataDirMissing without a data directory)."""
-    return os_data_dir() / "pricing" / "openai_pricing.json"
+    return pricing_directory() / "openai_pricing.json"
 
 
 _warned_local: tuple[str, int, int] | None = None

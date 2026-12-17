@@ -41,6 +41,7 @@ from sqlalchemy import func, or_, select, text
 from sqlalchemy.engine import URL
 
 from aiteam.clock import from_timestamp, utc_now
+from aiteam.services import claude_tariff
 from aiteam.services.claude_backfill_sources import TranscriptFiles, TranscriptIndex
 from aiteam.services.token_attribution import parse_transcript_usage
 from aiteam.services.usage_buckets import as_claude_buckets
@@ -246,11 +247,12 @@ async def _backfill_claude(
         counts[reason] += 1
         reasons[reason] += unpriced.pop(source_id, 0)
 
+    price_directory = claude_tariff.catalog_directory(Path(report.db))
     candidates = await _claude_candidates(url, skip=skip, now=now)
     for done, candidate in enumerate(candidates, 1):
         if progress is not None and done % 100 == 0:
             progress(f"Claude Code：已解析 {done}/{len(candidates)} 份 transcript")
-        measurements = _measure(candidate, report)
+        measurements = _measure(candidate, report, price_directory)
         if not measurements:
             found_file = any(path.is_file() for path in candidate.files.paths)
             skip(candidate.agent_id, "no_usage" if found_file else "transcript_gone")
@@ -273,12 +275,14 @@ async def _backfill_claude(
 _Measurement = tuple[list[UsageBucket], dict[BucketKey, PricingClaudeBucket]]
 
 
-def _measure(candidate: _Candidate, report: BackfillReport) -> list[_Measurement]:
+def _measure(
+    candidate: _Candidate, report: BackfillReport, price_directory: Path,
+) -> list[_Measurement]:
     """Read all copies outside the writer transaction. Count only confirmed recovered cells later."""
     measurements = []
     for path in candidate.files.paths:
         try:
-            usage = parse_transcript_usage(path)
+            usage = parse_transcript_usage(path, price_directory=price_directory)
             if not usage:
                 continue
             if usage["buckets"]:

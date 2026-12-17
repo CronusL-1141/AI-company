@@ -80,32 +80,7 @@ export const en: Translations = {
     planUnattributed: (count: number) =>
       `${count} more ${count === 1 ? 'request' : 'requests'} could not be matched to one account and ${count === 1 ? 'is' : 'are'} not in the amount.`,
     catalogStatusTitle: 'Price list',
-    catalogBuiltIn: (version: string, at: string) => `Price list: built-in version ${version}, verified ${at}.`,
-    catalogFromLiteLLM: (version: string, at: string) =>
-      `Price list: ${version}, updated automatically from the LiteLLM public price table at ${at}, not reviewed by a person.`,
-    catalogConfigured: (version: string, at: string, fetched: boolean) =>
-      `Price list: ${version}, from the file the deployment configures (${fetched ? `fetched automatically at ${at}, not reviewed by a person` : `verified ${at}`}); not updated automatically.`,
-    catalogSentenceGap: ' ',
-    catalogLocalInvalid: 'The automatically updated price list file cannot be used; the built-in version is used instead.',
-    catalogLastFailed: (at: string, reason: string) =>
-      `The last automatic update (${at}) did not succeed: ${reason}. The current price list stays in use.`,
-    catalogAutoOff: 'Automatic updates are off.',
-    catalogAutoUpdate: 'Update prices automatically',
-    catalogStatusUnavailable: 'The price list status cannot be read right now.',
-    catalogErrors: {
-      timeout: 'the download timed out',
-      proxy: 'the proxy could not be reached or refused the request',
-      connect: 'could not connect to GitHub (network or DNS)',
-      http_status: 'GitHub answered with an error status',
-      http: 'communication with GitHub failed',
-      too_large: 'the price table exceeded the size limit',
-      structure: 'the price table was not in the expected format',
-      rate_jump: 'a price moved more than 10 times and was held back',
-      rate_order: 'a price broke output >= input >= cached input',
-      write: 'could not write to the OS data directory',
-      child: 'the update process did not finish',
-      other: 'an unclassified failure',
-    },
+    catalogVersionAt: (version: string, at: string) => `Version ${version} (updated ${at})`,
     planCollecting: 'Sampling',
     planUnavailable: 'No data',
     planUsageIncomplete: 'Incomplete data',

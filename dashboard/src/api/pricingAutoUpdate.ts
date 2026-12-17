@@ -1,7 +1,8 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQuery } from '@tanstack/react-query';
 import { apiFetch } from './client';
 import type { APIResponse } from '@/types';
 import { accountReadOptions } from '@/lib/account-connection';
+import type { PricingCatalogInUse } from './pricingPlanUsage';
 
 /** Why an automatic catalog refresh failed; the server never sends exception text. */
 export type CatalogRefreshError = 'timeout' | 'proxy' | 'connect' | 'http_status' | 'http' | 'too_large'
@@ -23,15 +24,21 @@ export interface PricingRefreshAttempt {
   skipped: Partial<Record<CatalogSkipReason, number>>;
 }
 
-/** The switch and the last attempt; the catalog in use comes with the account read (price_catalog). */
+/** Status for both providers. The account read reports the Codex catalog used for that account. */
 export interface PricingAutoUpdate {
-  enabled: boolean;
   last_attempt: PricingRefreshAttempt | null;
   last_success_at: string | null;
+  /** Older servers report only Codex refresh attempts. */
+  claude_last_attempt?: PricingRefreshAttempt | null;
+  claude_last_success_at?: string | null;
+  /** Deployment configuration and current catalogs. Older servers omit these fields. */
+  configured?: boolean;
+  codex_catalog?: PricingCatalogInUse | null;
+  claude_catalog?: PricingCatalogInUse | null;
 }
 
 const PATH = '/api/pricing/auto-update';
-// Under the account page's key: its refresh button re-reads the switch as well.
+// The account page's refresh action also re-reads the price status.
 const AUTO_UPDATE_KEY = ['account-usage', 'pricing-auto-update'];
 
 export function usePricingAutoUpdate() {
@@ -39,16 +46,5 @@ export function usePricingAutoUpdate() {
     ...accountReadOptions,
     queryKey: AUTO_UPDATE_KEY,
     queryFn: async () => (await apiFetch<APIResponse<PricingAutoUpdate>>(PATH)).data,
-  });
-}
-
-export function useSetPricingAutoUpdate() {
-  const client = useQueryClient();
-  return useMutation({
-    retry: false,
-    mutationFn: async (enabled: boolean) => (await apiFetch<APIResponse<PricingAutoUpdate>>(
-      PATH, { method: 'PUT', body: JSON.stringify({ enabled }) },
-    )).data,
-    onSuccess: (state: PricingAutoUpdate) => { client.setQueryData(AUTO_UPDATE_KEY, state); },
   });
 }

@@ -138,7 +138,9 @@ def test_a_request_naming_its_own_contract_keeps_it(machine):
     _, recorder, port = machine
     from aiteam.paths import open_api
 
-    request = urllib.request.Request(f"http://127.0.0.1:{port}/api/teams", headers={CONTRACT_HEADER: "7"})
+    requested_contract = str(API_CONTRACT + 1)
+    request = urllib.request.Request(f"http://127.0.0.1:{port}/api/teams",
+                                     headers={CONTRACT_HEADER: requested_contract})
     with open_api(request, 5) as response:
         response.read()
-    assert recorder.seen == [("GET", "/api/teams", ["7"])]
+    assert recorder.seen == [("GET", "/api/teams", [requested_contract])]

@@ -1,0 +1,19 @@
+{
+  "claude-example": {
+    "litellm_provider": "anthropic",
+    "mode": "chat",
+    "max_input_tokens": 200000,
+    "input_cost_per_token": 0.000002,
+    "output_cost_per_token": 0.000010,
+    "cache_creation_input_token_cost": 0.0000025,
+    "cache_creation_input_token_cost_above_1hr": 0.000004,
+    "cache_read_input_token_cost": 0.0000002,
+    "input_cost_per_token_above_100k_tokens": 0.000004,
+    "output_cost_per_token_above_100k_tokens": 0.000020,
+    "cache_creation_input_token_cost_above_100k_tokens": 0.000005,
+    "cache_creation_input_token_cost_above_1hr_above_100k_tokens": 0.000008,
+    "cache_read_input_token_cost_above_100k_tokens": 0.0000004,
+    "input_cost_per_token_above_272k_tokens_batches": 0.000012,
+    "provider_specific_entry": {"fast": 1.25, "us": 1.1}
+  }
+}

@@ -32,6 +32,7 @@ from pydantic import (
 from pydantic_core import PydanticCustomError
 
 from aiteam.clock import utc_now
+from aiteam.config.pricing import LITELLM_TABLE_URL
 from aiteam.hooks.hook_core import watermark_tier
 from aiteam.ids import new_id
 from aiteam.surrogates import has_lone_surrogate, replace_lone_surrogates
@@ -3081,28 +3082,6 @@ class PricingRefreshAttempt(BaseModel):
         return cls(started_at=started_at, **diagnostics.model_dump())
 
 
-class PricingAutoUpdate(BaseModel):
-    """The automatic catalog refresh: the user's switch and its last attempt (task 79ba5f70).
-
-    Also the stored ``fetch-state.json``. ``last_success_at`` is when the last attempt
-    whose table passed every check ended, whether or not it changed the catalog.
-    """
-
-    model_config = ConfigDict(extra="forbid")
-
-    enabled: bool = Field(default=True, strict=True)
-    last_attempt: PricingRefreshAttempt | None = None
-    last_success_at: AwareDatetime | None = None
-
-
-class PricingAutoUpdateSwitch(BaseModel):
-    """The body of PUT /api/pricing/auto-update: the switch and nothing else."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    enabled: bool = Field(strict=True, description="Turn the automatic catalog refresh on (true) or off (false)")
-
-
 class PricingCatalogInUse(BaseModel):
     """The catalog in use at an account read: version and content, where it came from, and
     how and when its rates were verified."""
@@ -3115,6 +3094,21 @@ class PricingCatalogInUse(BaseModel):
     origin: Literal["env", "local", "bundled"]
     verification: RateVerification
     local_problem: LocalCatalogProblem | None = None
+
+
+class PricingAutoUpdate(BaseModel):
+    """Read-only automatic price check status. The original diagnostics describe Codex."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    last_attempt: PricingRefreshAttempt | None = None
+    last_success_at: AwareDatetime | None = None
+    claude_last_attempt: PricingRefreshAttempt | None = None
+    claude_last_success_at: AwareDatetime | None = None
+    # Supplied at read time only. Local configuration and installed versions do not belong to an attempt.
+    configured: bool = False
+    codex_catalog: PricingCatalogInUse | None = None
+    claude_catalog: PricingCatalogInUse | None = None
 
 
 class PricingRequestLine(BaseModel):
@@ -3279,9 +3273,15 @@ class PricingClaudeRates(BaseModel):
 
     input: Decimal = Field(gt=0, allow_inf_nan=False, json_schema_extra={"dimension": "usd_per_million"})
     output: Decimal = Field(gt=0, allow_inf_nan=False, json_schema_extra={"dimension": "usd_per_million"})
-    cache_write_5m: Decimal = Field(gt=0, allow_inf_nan=False, json_schema_extra={"dimension": "usd_per_million"})
-    cache_write_1h: Decimal = Field(gt=0, allow_inf_nan=False, json_schema_extra={"dimension": "usd_per_million"})
-    cache_read: Decimal = Field(gt=0, allow_inf_nan=False, json_schema_extra={"dimension": "usd_per_million"})
+    cache_write_5m: Decimal | None = Field(
+        gt=0, allow_inf_nan=False, json_schema_extra={"dimension": "usd_per_million"},
+    )
+    cache_write_1h: Decimal | None = Field(
+        gt=0, allow_inf_nan=False, json_schema_extra={"dimension": "usd_per_million"},
+    )
+    cache_read: Decimal | None = Field(
+        gt=0, allow_inf_nan=False, json_schema_extra={"dimension": "usd_per_million"},
+    )
 
     @field_validator("*", mode="before")
     @classmethod
@@ -3290,7 +3290,9 @@ class PricingClaudeRates(BaseModel):
 
     @field_validator("*")
     @classmethod
-    def require_exact_picos(cls, value: Decimal) -> Decimal:
+    def require_exact_picos(cls, value: Decimal | None) -> Decimal | None:
+        if value is None:
+            return None
         # One USD per million tokens is 1,000,000 picodollars per token.
         if 1_000_000 % value.as_integer_ratio()[1]:
             raise ValueError("a per-million rate must yield whole picodollars per token")
@@ -3317,8 +3319,8 @@ class PricingClaudeRateRecord(BaseModel):
     @classmethod
     def validate_source_url(cls, value: str) -> str:
         parsed = urlsplit(value)
-        if parsed.scheme != "https" or parsed.netloc != "platform.claude.com":
-            raise ValueError("expected an official Claude Platform HTTPS reference")
+        if value != LITELLM_TABLE_URL and (parsed.scheme != "https" or parsed.netloc != "platform.claude.com"):
+            raise ValueError("expected the LiteLLM table or an official Claude Platform HTTPS reference")
         return value
 
     @model_validator(mode="after")

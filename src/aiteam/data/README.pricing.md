@@ -85,7 +85,7 @@ GPT-5.4 Batch/Flex 短上下文 `cached_input` 保留官网显示的 `0.13`，�
 除下面 4 条外，来源没有确立价格的完整生效区间，记录的 `effective_from/effective_until` 均为 `null`。
 当前价格快照不能自动用于断言过去某次运行当时应付的价格。
 
-GPT-6.2 Astra/Sol 的 4 条 Ultrafast 记录收的是推广价（Standard 的 3 倍），`effective_until` 为 2027-02-28 太平洋时间当天结束；官方没有给出推广起点，`effective_from` 为 `null`。2027-03-01（太平洋时间）起官方改收 6 倍的 list 价。schema v1 同一模型、档位、输入区间只能有一条记录，报价也不按 `effective_until` 切换，所以 list 价没有收录：自动更新开着时，LiteLLM 改收 list 价后的下一次更新即跟进；内置目录仍要在 2027-03-01 之前发布含 list 价的新版本，否则关掉自动更新的机器之后的 GPT-6.2 Ultrafast 请求仍按推广价估算，偏低一半。
+GPT-6.2 Astra/Sol 的 4 条 Ultrafast 记录收的是推广价（Standard 的 3 倍），`effective_until` 为 2027-02-28 太平洋时间当天结束；官方没有给出推广起点，`effective_from` 为 `null`。2027-03-01（太平洋时间）起官方改收 6 倍的 list 价。schema v1 同一模型、档位、输入区间只能有一条记录，报价也不按 `effective_until` 切换，所以 list 价没有收录：LiteLLM 改收 list 价后的下一次自动更新即跟进。内置目录仍要在 2027-03-01 之前发布含 list 价的新版本，否则只用内置目录的离线机器还会按推广价估算，偏低一半。指定价目文件的部署者应同步更新该文件。
 
 
 新增或更新内置目录时应逐条核对主定价表、模型页、缓存和服务档位规则，保留原记录的核验时间；新的核验时间只标记实际重查过的记录。这条人工核对只适用于内置目录，不适用于自动更新。

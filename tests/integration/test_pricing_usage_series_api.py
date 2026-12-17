@@ -224,6 +224,21 @@ def test_price_history_and_current_versions_are_per_host_in_the_requested_scope(
     assert empty["catalog_versions"] == empty["first_catalogs"] == []
 
 
+def test_latest_claude_price_list_does_not_replace_the_first_historical_reference(page, tmp_path, monkeypatch):
+    from aiteam.services import claude_pricing
+    from aiteam.services.claude_tariff import first_catalog
+
+    monkeypatch.setenv("AITEAM_DATA_DIR", str(tmp_path))
+    page.used(local(days_ago(10), 10), harness=CC, model="claude-opus-5", amount=12)
+    current = claude_pricing.bundled_catalog().model_copy(update={
+        "version": "refreshed-claude", "in_use_from": from_timestamp(NOW),
+    })
+    claude_pricing.save_catalog(current, clock=lambda: from_timestamp(NOW))
+    series = page.amounts(grain="day", span=30)
+    assert series["catalog_versions"] == [{"harness": CC, "version": "refreshed-claude"}]
+    assert [(c["harness"], c["version"]) for c in series["first_catalogs"]] == [(CC, first_catalog()["version"])]
+
+
 def test_two_imported_catalogs_keep_separate_hosts_even_when_their_version_names_do_not_help(page):
     imported = "import:" + "a" * 64
     since = from_timestamp(local(days_ago(2), 9))

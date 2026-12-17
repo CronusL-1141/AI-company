@@ -69,15 +69,17 @@ def test_the_window_is_this_code_s_contract_and_serves_releases_before_it():
     ``include_pricing`` (task 5d463ec0): no hook, MCP tool or command used either, and a
     page opened before the upgrade is answered as before.
     Generation 5 adds the usage transfer routes and longer origin filters (task 5d463ec0).
-    Generation 6 adds per-harness catalog fields to the pricing usage series (task 2aac4977)."""
+    Generation 6 adds per-harness catalog fields to the pricing usage series (task 2aac4977).
+    Generation 7 adds Claude pricing status and retires the dashboard-only PUT (task ccd2c9ec)."""
     assert CONTRACT_WINDOW == ContractWindow(current=API_CONTRACT, oldest_client=1)
-    assert API_CONTRACT == 6
+    assert API_CONTRACT == 7
 
 
 @pytest.mark.parametrize(("previous", "current"), [
     (4, 5),
-    (5, API_CONTRACT),
-], ids=["usage-transfer", "per-harness-catalogs"])
+    (5, 6),
+    (6, 7),
+], ids=["usage-transfer", "per-harness-catalogs", "claude-refresh-status"])
 def test_clients_can_explicitly_read_the_previous_contract(previous, current):
     old_service = ContractWindow(current=previous, oldest_client=1)
     new_service = ContractWindow(current=current, oldest_client=1)
@@ -179,6 +181,14 @@ def test_health_declares_the_window(served):
     client, _, _ = served
     answer = _get(client, "/api/health").json()
     assert answer["contract"] == {"current": API_CONTRACT, "oldest_client": contract.OLDEST_CLIENT_CONTRACT}
+
+
+@pytest.mark.parametrize("generation", [6, 7])
+def test_pricing_auto_update_serves_previous_and_current_clients(served, generation):
+    client, _, _ = served
+    response = _get(client, "/api/pricing/auto-update", {CONTRACT_HEADER: str(generation)})
+    assert response.status_code == 200, response.text
+    assert response.json()["success"] is True
 
 
 @pytest.mark.parametrize("path", ["/api/tasks", "/mcp", "/mcp/"])
