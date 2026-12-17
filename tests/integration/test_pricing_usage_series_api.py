@@ -101,6 +101,28 @@ def test_one_day_comes_to_the_same_amount_in_every_view(page):
     assert sum(alone) == expected and len(set(alone)) == 2
 
 
+def test_the_amounts_of_the_hosts_add_up_to_everything(page):
+    # Given both hosts in one project and model, some requests of each without an amount
+    for back in range(3):
+        page.used(local(days_ago(back), 9), harness=CC, project="p-1", requests=5, amount=3 * USD + back, priced=4)
+        page.used(local(days_ago(back), 9), harness=CODEX, project="p-1", requests=9, amount=70 * USD, priced=7)
+    page.charge(local(TODAY, 9), status="awaiting")
+
+    for split in ("model", "project", "none"):
+        everything, cc, codex = (page.amounts(grain="day", span=7, group_by=split, **host)
+                                 for host in ({}, {"harness": CC}, {"harness": CODEX}))
+        for whole, *each in zip(*(answer["buckets"] for answer in (everything, cc, codex)), strict=True):
+            assert total(whole) == sum(map(total, each))
+            for count in ("priced_requests", "unpriced_requests"):
+                assert sum(value[count] for value in whole["values"].values()) == sum(
+                    value[count] for step in each for value in step["values"].values())
+        assert total(day_of(cc)) == Decimal(3)
+        assert [unpriced["harness"] for unpriced in cc["unpriced"]] == [CC]
+    # Only Codex requests wait for a price.
+    assert [answer["pending_requests"] for answer in (everything, cc, codex)] == [1, 0, 1]
+    page.amounts(expect=422, grain="day", span=7, harness="nobody")
+
+
 def test_the_groups_and_steps_are_those_of_the_usage_series(page):
     # Given more models than there are colours, the most used ones first
     for number in range(9):
@@ -115,6 +137,18 @@ def test_the_groups_and_steps_are_those_of_the_usage_series(page):
             [(step["start"], set(step["values"])) for step in amounts["buckets"]])
     folded = day_of(page.amounts(grain="day", span=30))["values"]["other"]
     assert (folded["amount_usd"], folded["priced_requests"]) == ("2.000000000000", 12 + 13)
+
+
+def test_unfolded_every_project_has_its_own_amount(page):
+    for n in range(9):
+        page.used(local(days_ago(n), 9), project=f"p-{n}", requests=20 - n, amount=(n + 1) * USD, priced=19 - n)
+    asked = {"grain": "day", "span": 30, "group_by": "project"}
+    assert "other" in {key for bucket in page.amounts(**asked)["buckets"] for key in bucket["values"]}
+
+    split = page.amounts(**asked, fold=False)
+    amounts = {key: value for bucket in split["buckets"] for key, value in bucket["values"].items()}
+    assert {key: Decimal(value["amount_usd"]) for key, value in amounts.items()} == {f"p-{n}": n + 1 for n in range(9)}
+    assert {value["unpriced_requests"] for value in amounts.values()} == {1}
 
 
 def test_requests_without_an_amount_are_counted_and_never_zero(page):
@@ -222,6 +256,21 @@ def test_price_history_and_current_versions_are_per_host_in_the_requested_scope(
     assert cc["catalog_versions"] == [{"harness": CC, "version": version}]
     empty = page.amounts(grain="day", span=7, project_id="cc")
     assert empty["catalog_versions"] == empty["first_catalogs"] == []
+
+
+def test_latest_claude_price_list_does_not_replace_the_first_historical_reference(page, tmp_path, monkeypatch):
+    from aiteam.services import claude_pricing
+    from aiteam.services.claude_tariff import first_catalog
+
+    monkeypatch.setenv("AITEAM_DATA_DIR", str(tmp_path))
+    page.used(local(days_ago(10), 10), harness=CC, model="claude-opus-5", amount=12)
+    current = claude_pricing.bundled_catalog().model_copy(update={
+        "version": "refreshed-claude", "in_use_from": from_timestamp(NOW),
+    })
+    claude_pricing.save_catalog(current, clock=lambda: from_timestamp(NOW))
+    series = page.amounts(grain="day", span=30)
+    assert series["catalog_versions"] == [{"harness": CC, "version": "refreshed-claude"}]
+    assert [(c["harness"], c["version"]) for c in series["first_catalogs"]] == [(CC, first_catalog()["version"])]
 
 
 def test_two_imported_catalogs_keep_separate_hosts_even_when_their_version_names_do_not_help(page):

@@ -45,7 +45,7 @@ export function ContextWatermarkBar({ watermark, className }: ContextWatermarkBa
         <span className="inline-flex items-center gap-1">
           {t.contextWatermark.label}
           {/* 口径徽标：这个数是 ctx_watermark（复用治理域），既不是用量累加也不是
-              末轮上下文水位。三者互不相加，定义见 /usage 页脚。 */}
+              末轮上下文水位。三者互不相加，定义见后端 aiteam.types 的口径表。 */}
           <MetricBadge metric="ctx_watermark" compact />
         </span>
         <span className={tier ? TEXT_COLOR[tier] : 'text-muted-foreground'}>{clamped.toFixed(1)}%</span>

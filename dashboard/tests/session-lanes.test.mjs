@@ -55,12 +55,13 @@ const languages = {};
   languages.en = load('i18n/en.ts').en;
 }
 
-function world(lang) {
+function world(lang, mocks = {}) {
   const t = languages[lang];
   const load = loader({
     '@/i18n': { useT: () => t },
     'react-router-dom': { Link: ({ children, to, className }) => React.createElement('a', { href: to, className }, children) },
     '@/pages/WorkflowsPage': { StatusBadge: ({ status }) => React.createElement('span', null, status) },
+    ...mocks,
   });
   return { t, load };
 }
@@ -125,6 +126,36 @@ for (const lang of ['zh', 'en']) {
     assert.equal(format.laneOutput(t, { output_tokens: 1200, tokens_measured: true, state: 'running' }), '≈1.2K');
     assert.equal(format.laneOutput(t, { output_tokens: 0, tokens_measured: true, state: 'handed_back' }), '0');
     assert.equal(format.laneOutput(t, { output_tokens: null, tokens_measured: false, state: 'ended' }), t.execution.notMeasured);
+  });
+
+  test(`${lang}: a lane without measured usage says why, and shows no 0`, () => {
+    const reasonShown = (unmeasurable) => {
+      const detail = {
+        lane: lane('refused', { state: 'ended' }), window: WINDOW, dispatch: null, handback: null, segments: [],
+        memo_calls: 0, report_calls: 0, complete: true,
+        usage: { tokens_metric: 'usage_sum', output_tokens: 0, input_tokens: 0, cache_creation_tokens: 0,
+          cache_read_tokens: 0, reasoning_output_tokens: null, measured_at: null, source: null, unmeasurable, ctx_pct: null },
+      };
+      const { t, load } = world(lang, {
+        '@/api/execution': { useLaneDetail: () => ({ data: detail, isLoading: false }) },
+        '@/api/activities': { useAgentActivities: () => ({ data: { data: [] } }) },
+        '@/components/agents/ActivityLog': {}, '@/components/shared/ContextWatermarkBar': {},
+      });
+      const { LaneDetailDrawer } = load('components/execution/LaneDetailDrawer.tsx');
+      const html = renderToStaticMarkup(React.createElement(LaneDetailDrawer, { agentId: 'refused', onClose: () => {} }));
+      assert.equal(html.split(`<dd>${t.execution.notMeasured}</dd>`).length - 1, 4, 'none of the four layers reads as 0');
+      const [, hint, line] = html.match(/<p class="text-amber[^"]*"(?: title="([^"]*)")?>([^<]*)<\/p>/);
+      return [line, hint];
+    };
+    const { t } = world(lang);
+    const reasons = t.execution.unmeasuredReasons;
+    const said = (name) => t.execution.unattributedReason(name);
+    assert.deepEqual(reasonShown('codex_parser_rejected:identity_mismatch')[0], said(reasons.parserRejected('identity_mismatch')));
+    assert.deepEqual(reasonShown('codex_rollout_not_found')[0], said(reasons.rolloutNotFound));
+    assert.deepEqual(reasonShown('no_usage_lines')[0], said(reasons.noUsageLines));
+    assert.ok(reasonShown('api_error_only')[1], 'the hint is on the line');
+    // A reason newer than this page is shown as it is written.
+    assert.deepEqual(reasonShown('brand_new_reason'), [said('brand_new_reason'), undefined]);
   });
 
   test(`${lang}: the timeline draws buckets, marks, quiet stretches, now and workflow runs`, () => {

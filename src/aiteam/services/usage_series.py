@@ -50,8 +50,8 @@ async def usage_series(db_url: str, query: SeriesQuery, *, now: datetime) -> Usa
         first_agent = await store.first_agent_at(session, machine)
 
     clock, axis, palette = frame.clock, frame.axis, frame.palette
-    on_machine = [part for part in frame.parts if machine.keeps(part.project_id, part.origin_node)]
-    in_scope = [part for part in on_machine if query.scope.keeps(part.project_id, part.origin_node)]
+    on_machine = [part for part in frame.parts if machine.keeps(part.project_id, part.origin_node, part.harness)]
+    in_scope = [part for part in on_machine if query.scope.keeps(part.project_id, part.origin_node, part.harness)]
     metering = {harness: _Metering.of(harness, on_machine) for harness in sorted({p.harness for p in on_machine})}
     record_starts = [part.first for part in on_machine] + ([int(first_agent.timestamp())] if first_agent else [])
     recorded_from = min(record_starts, default=None)

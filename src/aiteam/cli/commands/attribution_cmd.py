@@ -121,7 +121,7 @@ def repair(
     ),
     sample: int = typer.Option(10, "--sample", min=0, help="输出里列出的样例条数"),
 ) -> None:
-    """修正升级前留下的历史行，让用量归因页的数字可信。
+    """修正升级前留下的历史行，让归因与覆盖率的数字可信。
 
     判定规则只有一份（aiteam.services.attribution_marks），统计侧只读这里写下的标记。
 

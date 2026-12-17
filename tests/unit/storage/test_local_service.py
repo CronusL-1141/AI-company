@@ -17,6 +17,7 @@ from pathlib import Path
 
 import pytest
 
+from aiteam.file_lock import try_lock
 from aiteam.storage import local_service
 from aiteam.storage.local_service import (
     ServiceLockHeld,
@@ -83,7 +84,7 @@ def test_a_client_probe_never_makes_a_starting_service_give_up(tmp_path):
     """A probe holds the lock shared for an instant; a start in that instant waits it out."""
     database = tmp_path / "aiteam.db"
     probe = os.open(service_lock_path(database), os.O_RDWR | os.O_CREAT)
-    assert local_service._try_lock(probe, exclusive=False)
+    assert try_lock(probe, exclusive=False)
     threading.Timer(0.2, os.close, (probe,)).start()  # a probe stalled 0.2s, far longer than a real one
     with hold_service_lock(database):
         pass

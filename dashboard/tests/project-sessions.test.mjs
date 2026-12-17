@@ -44,6 +44,7 @@ function harness(options = {}) {
   } });
   const mocks = {
     'react-router-dom': { useParams: () => ({ projectId: project.id }), useNavigate: () => () => {},
+      useSearchParams: () => [new URLSearchParams(), () => {}],
       Link: ({ children, to }) => React.createElement('a', { href: to }, children) },
     'lucide-react': new Proxy({}, { get: () => () => null }),
     '@tanstack/react-query': { useQuery: (query) => { queries.push(query); return result(undefined); } },

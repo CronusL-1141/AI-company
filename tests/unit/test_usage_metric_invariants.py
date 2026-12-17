@@ -31,6 +31,7 @@ from aiteam.storage.connection import COLUMNS_TO_ENSURE, _sqlite_migrate
 from aiteam.storage.models import AgentActivityModel, AgentModel
 from aiteam.storage.repository import _TOKEN_LEDGER_COLUMNS
 from aiteam.types import (
+    CODEX_PARSER_REJECTED_PREFIX,
     CTX_WATERMARK_METRIC,
     LAYER_AVAILABILITY,
     NATIVE_ACTIVITY_METRIC,
@@ -623,30 +624,42 @@ class TestClassifierStaysCcShaped:
             assert classify_unattributed(probe) not in new_codes
 
 
-class TestCoverageTextsReachTheDashboard:
-    """说明文字只有键在后端、文字在前端 i18n：键在两边各写一份，漏一个就是页面上一块空白。"""
+class TestWhatIsRuledOffThePage:
+    """用户裁定用量概览不写数据来历：两条机检只对点名的几处放行，多一处、少一处都红。"""
 
-    ROOT = Path(__file__).resolve().parents[2] / "dashboard" / "src"
+    def test_only_the_named_files_go_without_a_coverage_mark(self, monkeypatch):
+        named = registry.COVERAGE_OFF_PAGE
+        monkeypatch.setattr(coverage, "COVERAGE_OFF_PAGE", named[1:])
+        problems, _ = coverage.check_frontend()
+        assert [p.split(":")[0] for p in problems] == [named[0]]
 
-    def test_every_note_key_has_text_in_both_languages(self):
-        import re
+    def test_a_name_without_need_is_red(self, monkeypatch):
+        spare = "dashboard/src/api/usageSeries.ts"
+        monkeypatch.setattr(coverage, "COVERAGE_OFF_PAGE", (*registry.COVERAGE_OFF_PAGE, spare))
+        problems, _ = coverage.check_frontend()
+        assert [p.split(":")[0] for p in problems] == [spare]
 
-        from aiteam.types import CoverageNote
+    def test_the_ruling_is_printed_every_time(self):
+        assert any(registry.OFF_PAGE_RULING in warning for warning in coverage.check_frontend()[1])
 
-        for lang in ("zh", "en"):
-            text = (self.ROOT / "i18n" / f"{lang}.ts").read_text(encoding="utf-8")
-            block = text[text.index("coverageNotes: {"):]
-            block = block[: block.index("\n    },")]
-            keys = set(re.findall(r"^\s{6}(\w+):", block, re.MULTILINE))
-            assert keys == {k.value for k in CoverageNote}, lang
+    def test_another_unverified_layer_still_needs_its_text(self, monkeypatch):
+        monkeypatch.setitem(LAYER_AVAILABILITY, (HarnessId.CODEX, "input_tokens"), LayerState.WIRE_PRESENT_UNVERIFIED)
+        problems = dimensions.check_layer_availability()
+        assert len(problems) == 2 and all("codex/input_tokens" in p for p in problems)
 
-    def test_dashboard_knows_the_new_reason_codes(self):
-        usage_ts = (self.ROOT / "api" / "usage.ts").read_text(encoding="utf-8")
-        for code in (
-            UnattributedReason.HARNESS_UNSUPPORTED,
-            UnattributedReason.TRANSCRIPT_ARCHIVED,
-            UnattributedReason.IN_FLIGHT,
+
+class TestUnmeasuredReasonsReachTheDashboard:
+    """泳道详情写明一次派工为什么没测到用量。会写进 ``usage_unmeasurable`` 的原因码，前端要逐个认得：
+    漏一个，页面上就是一个裸代码。"""
+
+    def test_every_reason_written_to_a_row_has_its_text(self):
+        root = Path(__file__).resolve().parents[2] / "dashboard" / "src"
+        source = (root / "components" / "execution" / "unmeasuredReasons.ts").read_text(encoding="utf-8")
+        written = (
             UnattributedReason.API_ERROR_ONLY,
             UnattributedReason.NO_USAGE_LINES,
-        ):
-            assert f"'{code.value}'" in usage_ts, code
+            UnattributedReason.CODEX_ROLLOUT_NOT_FOUND,
+            CODEX_PARSER_REJECTED_PREFIX,
+        )
+        for code in written:
+            assert f"'{code}'" in source, code

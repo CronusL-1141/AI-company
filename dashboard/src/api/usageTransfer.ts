@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ApiHttpError, apiFetch, apiFetchFile } from './client';
-import { seriesQueries } from './usageSeries';
+import { readOnOpen, seriesQueries } from './usageSeries';
 import type { APIListResponse, APIResponse } from '@/types';
 
 export interface UsageImportProject {
@@ -51,13 +51,15 @@ export async function listUsageImports(signal?: AbortSignal) {
 export function useUsageImports(enabled = true) {
   return useQuery({
     ...importsQuery,
+    ...readOnOpen,
     enabled,
     retry: (count, error) => count < 1 && !(error instanceof ApiHttpError && error.status === 404),
     queryFn: ({ signal }) => listUsageImports(signal),
   });
 }
 
-export function useRefreshUsageTransfer() {
+/** Brings everything the usage page shows up to date: the numbers, and the computers they came from. */
+export function useRefreshUsage() {
   const client = useQueryClient();
   return () => Promise.all([
     client.invalidateQueries(importsQuery),

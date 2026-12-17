@@ -17,8 +17,8 @@ agents 表此前只有"上下文水位"口径（ctx_tokens/ctx_pct），**没有
 累加算法是本模块唯一容易做错的地方，单独说明见 :func:`parse_transcript_usage`。
 
 同一遍解析还按 15 分钟的 UTC 桶分出用量（分时账本，docs/usage-overview-design.md §4.3）：
-结果里的 ``buckets`` 是 :data:`aiteam.usage_tally.PricedBucketRow` 的列表，各桶之和与四层
-累计逐列相等（没有时间戳的请求除外，另计在 ``unbucketed_requests``）。
+结果里的 ``buckets`` 含用量和可确认的金额。价目历史暂时读不全的格只传用量，保留已入账金额。
+各桶之和与四层累计逐列相等（没有时间戳的请求除外，另计在 ``unbucketed_requests``）。
 """
 
 from __future__ import annotations
@@ -34,8 +34,9 @@ from typing import Any, NamedTuple
 # 一个字面量抄成两份，就会在其中一份忘记跳过时长出两种"模型识别"行为，而这
 # 恰好就是本函数被 §1.3 点名的那个缺陷。
 from aiteam.api.session_probe import SYNTHETIC_MODEL
-from aiteam.services.claude_tariff import amount_pico_usd
-from aiteam.usage_tally import BucketKey, Layers, TranscriptTally, bucket_of_text
+from aiteam.clock import parse_utc
+from aiteam.services.claude_tariff import PriceHistoryGap, TariffHistory, history
+from aiteam.usage_tally import BucketKey, Layers, TranscriptTally, bucket_epoch
 
 logger = logging.getLogger(__name__)
 
@@ -117,7 +118,7 @@ class _UsageLine(NamedTuple):
     request_id: str  # may be empty: the caller falls back to the line's byte offset
     layers: Layers  # usage snapshot, in _USAGE_MAP order (= types.TOKEN_LAYERS)
     model: str  # synthetic placeholder removed; empty = this line names no model
-    bucket: int | None  # the bucket of the line's timestamp, None when it has none
+    moment: float | None  # Exact time selects a price even within a quarter.
     service_tier: str  # observed usage.service_tier, empty when absent
     speed: str | None
     short_write: int | None
@@ -171,11 +172,13 @@ def _usage_row(raw: bytes) -> _UsageLine | None:
     # Historically a missing counter contributes zero to usage. It is not evidence
     # of a zero-dollar charge, so require all four counters before pricing.
     can_price = isinstance(speed, str) and all(type(value) is int and value >= 0 for value in counters)
+    timestamp = row.get("timestamp")
+    moment = parse_utc(timestamp) if isinstance(timestamp, str) else None
     return _UsageLine(
         request_id=str(row.get("requestId") or ""),
         layers=snapshot,  # type: ignore[arg-type]
         model=model,
-        bucket=bucket_of_text(row.get("timestamp")),
+        moment=moment.timestamp() if moment is not None else None,
         service_tier=tier if isinstance(tier, str) else "",
         speed=speed if can_price else None,
         short_write=_duration_tokens(cache, "ephemeral_5m_input_tokens"),
@@ -249,17 +252,21 @@ class TranscriptUsageCursor:
     非线程安全：同一个游标同时只能有一个调用方（调用方负责串行化）。
     """
 
-    __slots__ = ("_ident", "_offset", "_anchor", "_snapshots", "_totals", "_model", "_tally", "_unbucketed")
+    __slots__ = ("_ident", "_offset", "_anchor", "_snapshots", "_totals", "_model", "_tally",
+                 "_unbucketed", "_price_revision", "_has_unpriced", "_deferred")
 
     def __init__(self) -> None:
+        self._price_revision: tuple[tuple[float, bool], ...] | None = None
         self._reset(None)
 
     def _reset(self, ident: tuple[int, int] | None) -> None:
         self._ident = ident
+        self._has_unpriced = False
+        self._deferred: set[BucketKey] = set()
         self._offset = 0
         self._anchor = b""
         # A later streaming line replaces this request's last counters and price together.
-        self._snapshots: dict[str, tuple[BucketKey | None, Layers, int | None]] = {}
+        self._snapshots: dict[str, tuple[BucketKey | None, float | None, Layers, int | None]] = {}
         self._totals = [0, 0, 0, 0]
         self._model = ""
         self._tally = TranscriptTally()
@@ -274,7 +281,9 @@ class TranscriptUsageCursor:
     def tracked_requests(self) -> int:
         return len(self._snapshots)
 
-    def advance(self, path: str | Path, *, final: bool = False) -> dict[str, Any] | None:
+    def advance(
+        self, path: str | Path, *, final: bool = False, price_directory: Path | None = None,
+    ) -> dict[str, Any] | None:
         """Consume whatever was appended since the last call; return the running totals.
 
         ``final=True`` 表示调用方不会再来（一次性整份解析）：末尾没有换行的最后一行
@@ -285,21 +294,27 @@ class TranscriptUsageCursor:
         """
         with Path(path).open("rb") as fh:
             st = os.fstat(fh.fileno())
+            prices = history(price_directory, measuring=True)
             ident = (st.st_dev, st.st_ino)
-            if ident != self._ident or st.st_size < self._offset or not self._anchor_holds(fh):
+            # Revisit a price gap only when we next read this transcript with a new catalog.
+            retry_prices = self._has_unpriced and self._price_revision != prices.revision
+            if retry_prices or ident != self._ident or st.st_size < self._offset or not self._anchor_holds(fh):
                 self._reset(ident)
+            self._price_revision = None if prices.pending else prices.revision
             fh.seek(self._offset)
             offset = self._offset
             for raw in fh:
+                if offset + len(raw) > st.st_size:
+                    break  # Appended after this read began. Its price may belong to the next publication.
                 if not raw.endswith(b"\n") and not final:
                     break  # 写到一半的行：不消费，下次从它的行首重读
-                self._ingest(raw, offset)
+                self._ingest(raw, offset, prices)
                 offset += len(raw)
                 self._offset = offset
             start = max(0, self._offset - _ANCHOR_BYTES)
             fh.seek(start)
             self._anchor = fh.read(self._offset - start)
-        return self._result()
+        return self._result(prices.pending)
 
     def _anchor_holds(self, fh: Any) -> bool:
         if not self._anchor:
@@ -307,7 +322,7 @@ class TranscriptUsageCursor:
         fh.seek(self._offset - len(self._anchor))
         return fh.read(len(self._anchor)) == self._anchor
 
-    def _ingest(self, raw: bytes, offset: int) -> None:
+    def _ingest(self, raw: bytes, offset: int, prices: TariffHistory) -> None:
         line = _usage_row(raw)
         if line is None:
             return
@@ -316,7 +331,7 @@ class TranscriptUsageCursor:
         key = line.request_id or f"_off{offset}"
         snapshot = line.layers
         totals = self._totals
-        bucket, previous, old_amount = self._snapshots.get(key, (None, None, None))
+        bucket, moment, previous, old_amount = self._snapshots.get(key, (None, None, None, None))
         if previous is not None:
             for i, value in enumerate(previous):
                 totals[i] -= value
@@ -324,9 +339,10 @@ class TranscriptUsageCursor:
             totals[i] += value
         if bucket is not None:
             self._tally.replace(bucket, previous, snapshot)  # type: ignore[arg-type]
-        elif line.bucket is not None:
-            # First line of this request that carries a time: that fixes its bucket.
-            bucket = (line.bucket, line.model, line.service_tier)
+        elif line.moment is not None:
+            # The first timestamp fixes both the reporting quarter and the exact price period.
+            moment = line.moment
+            bucket = (bucket_epoch(moment), line.model, line.service_tier)
             self._tally.count(bucket, snapshot)
             if previous is not None:
                 self._unbucketed -= 1
@@ -335,14 +351,18 @@ class TranscriptUsageCursor:
         amount = None
         # Byte offsets preserve the established usage count but cannot tell
         # two updates of one streamed request from two billable requests.
-        if bucket is not None and line.request_id:
-            amount = amount_pico_usd(bucket, snapshot, line.speed, line.short_write, line.long_write)
+        if bucket is not None and moment is not None and line.request_id:
+            try:
+                amount = prices.amount(moment, bucket, snapshot, line.speed, line.short_write, line.long_write)
+            except PriceHistoryGap:
+                self._deferred.add(bucket)
+            self._has_unpriced |= amount is None
             self._tally.revise_amount(bucket, old_amount, amount)
-        self._snapshots[key] = (bucket, snapshot, amount)
+        self._snapshots[key] = (bucket, moment, snapshot, amount)
         if line.model:
             self._model = line.model
 
-    def _result(self) -> dict[str, Any] | None:
+    def _result(self, prices_pending: bool) -> dict[str, Any] | None:
         if not self._snapshots:
             return None
         totals: dict[str, Any] = dict(zip(_USAGE_MAP.values(), self._totals, strict=True))
@@ -357,12 +377,20 @@ class TranscriptUsageCursor:
         # 记下型号是怎么来的：transcript 定真 vs 别名兜底，事后可审计。
         totals["model_source"] = "transcript" if self._model else "unknown"
         # Plain values also cross the offline measurement child process boundary.
-        totals["buckets"] = self._tally.priced_rows()
+        rows = self._tally.priced_rows()
+        # The existing eight-column form carries facts only. A missing quote
+        # (ten columns with an empty amount) could clear an earlier subtotal.
+        if self._deferred:
+            totals["buckets"] = [row[:8] if row[:3] in self._deferred else row for row in rows]
+        else:
+            totals["buckets"] = rows
+        if prices_pending:
+            totals["prices_pending"] = True
         totals["unbucketed_requests"] = self._unbucketed
         return totals
 
 
-def parse_transcript_usage(path: str | Path) -> dict[str, Any] | None:
+def parse_transcript_usage(path: str | Path, *, price_directory: Path | None = None) -> dict[str, Any] | None:
     """Sum a transcript's billed token usage in one pass.
 
     **算法要点（做错就会严重虚高）**：一次 API 调用会产出**多条** assistant 行
@@ -382,7 +410,7 @@ def parse_transcript_usage(path: str | Path) -> dict[str, Any] | None:
     if not p.exists():
         return None
     try:
-        return TranscriptUsageCursor().advance(p, final=True)
+        return TranscriptUsageCursor().advance(p, final=True, price_directory=price_directory)
     except OSError:
         logger.debug("token attribution: transcript unreadable %s", p, exc_info=True)
         return None

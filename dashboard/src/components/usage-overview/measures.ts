@@ -1,31 +1,21 @@
 import { addValues, LAYER_KEYS, type LayerKey, type SeriesStep, type StepValue } from '@/api/usageSeries';
-import { formatTokenCount } from '@/components/usage/AttributionCard';
 import type { Translations } from '@/i18n';
+import { formatTokenCount } from '@/lib/usageCount';
 import type { Figure } from './FigureList';
-
-/** Messages a number does not cover; `name`: of which model, null when only their count is known. */
-export interface LeftOut {
-  name: string | null;
-  messages: number;
-}
 
 /** What some usage comes to in a measure. */
 export interface Reading {
   /** The number to draw; null when there was usage and none of it has a number in this measure. */
   amount: number | null;
-  /** The number in full, for a tip or a table. */
+  /** The number in full, as a table has it. */
   text: string;
   /** What a tip lists, the counted number first. */
   details: Figure[];
-  /** What the number does not cover, the most first; empty when it is all of it. */
-  leftOut: LeftOut[];
+  /** Requests that are not in the number. */
+  leftOut: number;
 }
 
-/**
- * A way to count usage. The page draws whichever is selected and knows nothing about it
- * beyond this. How complete the metering is (coverage, the state of a step) is the same
- * for every measure and drawn by the page.
- */
+/** A way to count usage. The page draws whichever is selected and knows nothing about it beyond this. */
 export interface Measure {
   id: string;
   /** On the switch. */
@@ -34,41 +24,34 @@ export interface Measure {
   name: string;
   /** What these steps come to, every group or the one given together; null when nothing was used. */
   read: (steps: SeriesStep[], only: string | null) => Reading | null;
-  /** A number in short, for a heading or an axis. */
+  /** A number in short, on an axis. */
   format: (amount: number) => string;
+  /** The same where it is read on its own: an estimate says that it is one. */
+  say: (amount: number) => string;
 }
 
-/** A number that does not cover everything is a lower bound, and says so. */
-export function atLeast(figure: string, leftOut: LeftOut[]): string {
-  return leftOut.length > 0 ? `≥ ${figure}` : figure;
-}
+/** Where there was usage and none of it has a number. */
+export const NO_NUMBER = '—';
 
-/**
- * Whether steps without a number had no usage, not merely none that was metered. Only then may
- * they be called a zero or said to be without use.
- */
+/** Whether steps without a number had no usage, not merely none that was metered. Only then is their sum a zero. */
 export function nothingUsed(steps: SeriesStep[]): boolean {
   return steps.every(({ state }) => state === 'measured');
 }
 
 /** What `steps` come to (`sum`) in short, or its mean over `parts`; a dash where there is no number to give. */
 export function headline(measure: Measure, steps: SeriesStep[], sum: Reading | null, parts = 1): string {
-  if (sum === null) return nothingUsed(steps) ? measure.format(0) : '—';
-  return sum.amount === null ? '—' : atLeast(measure.format(sum.amount / parts), sum.leftOut);
+  if (sum === null) return nothingUsed(steps) ? measure.say(0) : NO_NUMBER;
+  return stated(measure, sum, parts);
 }
 
-const NAMED_AT_MOST = 3;
-
-/** One line on what a number does not cover: the largest few by name, the rest together. */
-export function leftOutNote(t: Translations, leftOut: LeftOut[]): string {
-  const text = t.usageOverview;
-  const rest = leftOut.slice(NAMED_AT_MOST);
-  const named = leftOut.slice(0, NAMED_AT_MOST).map(({ name, messages }) => text.leftOutItem(name, wholeCount(messages)));
-  return text.leftOut([...named, ...(rest.length > 0 ? [text.leftOutRest(rest.length, wholeCount(countLeftOut(rest)))] : [])]);
+/** A number in short, or its mean over `parts`, as it is read on its own. */
+export function stated(measure: Measure, { amount }: Reading, parts = 1): string {
+  return amount === null ? NO_NUMBER : measure.say(amount / parts);
 }
 
-export function countLeftOut(leftOut: LeftOut[]): number {
-  return leftOut.reduce((sum, { messages }) => sum + messages, 0);
+/** What a tip says besides its numbers: how many requests are not in them, if any. */
+export function leftOutNotes(t: Translations, { leftOut }: Reading): string[] {
+  return leftOut > 0 ? [t.usageOverview.leftOut(wholeCount(leftOut))] : [];
 }
 
 export function wholeCount(amount: number | bigint): string {
@@ -102,7 +85,7 @@ function layerRows(t: Translations, value: StepValue, first: LayerKey): Figure[]
 function reader(read: (value: StepValue) => Omit<Reading, 'leftOut'>): Measure['read'] {
   return (steps, only) => {
     const used = addValues(steps.flatMap((step) => (only === null ? Object.values(step.values) : step.values[only] ?? [])));
-    return used && { ...read(used), leftOut: [] };
+    return used && { ...read(used), leftOut: 0 };
   };
 }
 
@@ -113,6 +96,7 @@ export function tokensMeasure(t: Translations, layer: LayerKey): Measure {
     label,
     name: `${layerName(t, layer)} ${label}`,
     format: compactCount,
+    say: compactCount,
     read: reader((value) => {
       const amount = value[layer] ?? 0;
       return { amount, text: compactCount(amount), details: layerRows(t, value, layer) };
@@ -127,6 +111,7 @@ export function messagesMeasure(t: Translations): Measure {
     label,
     name: label,
     format: wholeCount,
+    say: wholeCount,
     read: reader(({ requests }) => {
       const text = wholeCount(requests);
       return { amount: requests, text, details: [{ label, value: text }] };

@@ -696,7 +696,7 @@ DEFAULT_API_PORT = 8000
 # lowest service generation it works with in CONTRACT_NEEDS_HEADER; without it, its own.
 # The service refuses a client outside its window and says which side to update
 # (aiteam.api.contract); a request without the header is served as before.
-API_CONTRACT = 6
+API_CONTRACT = 7
 CONTRACT_HEADER = "X-AITeam-Contract"
 CONTRACT_NEEDS_HEADER = "X-AITeam-Contract-Needs"
 # The status of that refusal. Its body (aiteam.types.ContractMismatch) says

@@ -4,7 +4,7 @@ The ledger (``usage_time_buckets``) keeps one source's ``usage_sum`` per 15-minu
 bucket, observed model and service tier. Here: which bucket an instant falls in, and
 the running tally a writer keeps while it reads a source's requests.
 
-A leaf module (standard library and aiteam.clock only): the transcript parser runs it
+A leaf module (standard library only): the transcript parser runs it
 in the re-measure child process, which imports nothing it does not need, and
 aiteam.types takes the bucket width from here.
 
@@ -19,8 +19,6 @@ without ever deleting a row: the buckets a growing transcript yields only grow.
 from __future__ import annotations
 
 from datetime import datetime
-
-from aiteam.clock import parse_utc
 
 # 15 minutes, not an hour: local hours of zones with a half- or quarter-hour offset
 # start on a quarter hour of UTC.
@@ -45,14 +43,6 @@ def bucket_epoch(seconds: float) -> int:
 def bucket_of(moment: datetime) -> int:
     """The bucket holding an aware instant."""
     return bucket_epoch(moment.timestamp())
-
-
-def bucket_of_text(raw: object) -> int | None:
-    """The bucket of an ISO-8601 timestamp (transcript lines carry one), None if unreadable."""
-    if not isinstance(raw, str):
-        return None
-    moment = parse_utc(raw)
-    return None if moment is None else bucket_of(moment)
 
 
 class BucketTally:

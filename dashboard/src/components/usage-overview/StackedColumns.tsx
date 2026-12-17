@@ -1,18 +1,15 @@
 import { useLayoutEffect, useRef, useState } from 'react';
 import { axisValues } from '@/lib/usageChart';
 import { useChartTip, type TipContent } from './ChartTip';
-import { HatchPattern, useHatchId } from './HatchPattern';
 
 export interface ChartColumn {
   key: string;
   /** Under the column; empty where the axis skips one. */
   label: string;
-  /** From the bottom up; `text` is the amount in full, or why there is none. */
+  /** From the bottom up; `text` is the amount in full, for the table. */
   parts: { key: string; color: string; amount: number; text: string; faded: boolean }[];
-  /** `none`: active without a number, drawn as a striped stub; `part`: the number is not all of it. */
-  known: 'all' | 'part' | 'none';
-  /** Some of its usage has no number in this measure: a triangle on top, and no height for it. */
-  leavesOut: boolean;
+  /** What the table says beside the numbers; the tip says it too, and how many requests are not in them. */
+  remarks: string[];
   tip: TipContent;
 }
 
@@ -22,7 +19,6 @@ const BOTTOM = 22;
 const LEFT = 52;
 const RIGHT = 4;
 const PLOT = HEIGHT - TOP - BOTTOM;
-const STUB = 46;
 const GAP = 2;
 
 /** Columns stacked from zero on one axis. Drawn at the size it is shown, so text keeps its size on any screen. */
@@ -31,7 +27,6 @@ export function StackedColumns({ columns, format, label }: {
   format: (amount: number) => string;
   label: string;
 }) {
-  const hatch = useHatchId();
   const { bind, tip } = useChartTip();
   const box = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(520);
@@ -52,11 +47,10 @@ export function StackedColumns({ columns, format, label }: {
   return (
     <div ref={box}>
       <svg role="img" aria-label={label} width={width} height={HEIGHT} className="block max-w-full">
-        <HatchPattern id={hatch} />
         {axis.map((amount, line) => (
           <g key={amount}>
             <line x1={LEFT} x2={width - RIGHT} y1={floor - height(amount)} y2={floor - height(amount)}
-              style={{ stroke: line === 0 ? 'var(--usage-hatch)' : 'var(--border)' }} />
+              style={{ stroke: line === 0 ? 'var(--usage-baseline)' : 'var(--border)' }} />
             <text x={LEFT - 6} y={floor - height(amount) + 3.5} textAnchor="end"
               className="fill-muted-foreground text-[10.5px] tabular-nums">{format(amount)}</text>
           </g>
@@ -64,11 +58,9 @@ export function StackedColumns({ columns, format, label }: {
         {columns.map((column, index) => {
           const x = LEFT + band * index + (band - bar) / 2;
           return (
-            <g key={column.key} data-step={column.key} data-known={column.known} {...bind(column.tip)}>
+            <g key={column.key} data-step={column.key} {...bind(column.tip)}>
               <rect x={LEFT + band * index} y={TOP} width={band} height={PLOT} fill="transparent" />
-              {column.known === 'none'
-                ? <rect x={x} y={floor - STUB} width={bar} height={STUB} rx={2} fill={`url(#${hatch})`} />
-                : <Stack column={column} x={x} width={bar} floor={floor} height={height} />}
+              <Stack column={column} x={x} width={bar} floor={floor} height={height} />
               <text x={x + bar / 2} y={HEIGHT - 6} textAnchor="middle"
                 className="fill-muted-foreground text-[10.5px] tabular-nums">{column.label}</text>
             </g>
@@ -95,19 +87,8 @@ function Stack({ column, x, width, floor, height }: {
     top -= size;
     marks.push({ key, color, faded, top, size });
   }
-  return (
-    <>
-      {marks.map((mark) => (
-        <rect key={mark.key} x={x} y={Math.min(mark.top + GAP / 2, floor - 1)} width={width} height={Math.max(mark.size - GAP, 1)} rx={2}
-          style={{ fill: mark.color }} opacity={mark.faded ? 0.2 : 1} />
-      ))}
-      {column.known === 'part' && (
-        <rect x={x - 2} y={top - 2} width={width + 4} height={floor - top + 2} rx={3} fill="none"
-          style={{ stroke: 'var(--muted-foreground)', strokeDasharray: '2 2' }} />
-      )}
-      {column.leavesOut && (
-        <text x={x + width / 2} y={top - 5} textAnchor="middle" className="fill-muted-foreground text-[10px]">△</text>
-      )}
-    </>
-  );
+  return marks.map((mark) => (
+    <rect key={mark.key} x={x} y={Math.min(mark.top + GAP / 2, floor - 1)} width={width} height={Math.max(mark.size - GAP, 1)} rx={2}
+      style={{ fill: mark.color }} opacity={mark.faded ? 0.2 : 1} />
+  ));
 }

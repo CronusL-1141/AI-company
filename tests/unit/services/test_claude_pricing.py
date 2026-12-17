@@ -144,6 +144,21 @@ def test_incomplete_evidence_has_a_reason_and_no_amount(fields, reason):
     assert result.reason == reason
 
 
+def test_a_missing_cache_rate_only_blocks_usage_of_that_layer(data):
+    record = data["records"][0]
+    record["rates"]["cache_write_1h"] = None
+    record["source_url"] = "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json"
+    catalog = claude_pricing.parse_catalog(json.dumps(data))
+    request = PricingClaudeRequest(
+        model=record["model"], speed="standard", input_tokens=1, output_tokens=0,
+        cache_read_input_tokens=0, cache_creation_input_tokens=1,
+        ephemeral_5m_input_tokens=1, ephemeral_1h_input_tokens=0,
+    )
+    assert claude_pricing.quote_request(request, catalog).amount_pico_usd == 22_500_000
+    long_write = request.model_copy(update={"ephemeral_5m_input_tokens": 0, "ephemeral_1h_input_tokens": 1})
+    assert claude_pricing.quote_request(long_write, catalog).reason == "cache_rate_missing"
+
+
 def test_measured_zero_does_not_require_a_write_duration():
     request = PricingClaudeRequest(
         model="claude-opus-5-5", speed="standard", input_tokens=0, output_tokens=0,

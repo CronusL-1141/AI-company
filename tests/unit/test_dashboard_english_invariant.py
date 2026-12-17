@@ -46,15 +46,13 @@ def test_reintroduced_punctuation_fails(scratch: Path, dash: str):
 
 
 def test_missing_data_marker_has_no_exception(scratch: Path):
-    # The empty-coverage marker once kept an em dash by exact-line exemption.
+    # A lone dash for missing data once had an exemption of its own.
     source = scratch / "dashboard/src/i18n/en.ts"
-    text = source.read_text(encoding="utf-8")
-    marker = "Page evidence coverage: - (no saved executions)"
-    assert marker in text
-    source.write_text(text.replace(marker, "Page evidence coverage: \u2014 (no saved executions)"), encoding="utf-8")
+    with source.open("a", encoding="utf-8") as stream:
+        stream.write("\nconst missingData = '\u2014';\n")
     result = run(scratch)
     assert result.returncode == 1
-    assert "pageCoverageEmpty" in result.stdout
+    assert "missingData" in result.stdout
 
 
 @pytest.mark.parametrize("missing", [False, True], ids=["empty", "missing"])

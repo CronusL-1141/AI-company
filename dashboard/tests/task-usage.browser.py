@@ -12,14 +12,7 @@ from pathlib import Path
 from playwright.sync_api import sync_playwright
 
 from aiteam.api.schemas import TaskCompleteBody, TaskCreateBody, TaskUpdateBody
-from aiteam.types import (
-    ExternalExecInvocation,
-    ExternalExecInvocationCompact,
-    ExternalExecReconciliation,
-    ExternalExecReconciliationItem,
-    Task,
-    TaskWallDigest,
-)
+from aiteam.types import Task, TaskWallDigest
 
 ROOT = Path(__file__).resolve().parents[2]
 BUILD = Path(os.environ.get("DASHBOARD_TEST_BUILD", ROOT / "dashboard" / "dist"))
@@ -107,201 +100,10 @@ wall = {
     "digest": digest,
     "stats": {"total": 1, "by_status": {"blocked": 1}, "by_priority": {"medium": 1}, "avg_score": 0},
 }
-receipt = dict(
-    receipt_id="turn-1",
-    thread_id="native-thread-1",
-    turn_id="turn-1",
-    counting_level="turn_aggregate",
-    usage={
-        "input_tokens": 20,
-        "cached_input_tokens": None,
-        "output_tokens": 8,
-        "reasoning_output_tokens": None,
-        "total_tokens": None,
-    },
-    provider=None,
-    model=None,
-    service_tier=None,
-    account_key=None,
-    metadata_source="unknown",
-    observed_at=NOW,
-)
-invocation = dict(
-    invocation_id="44444444-4444-4444-8444-444444444444",
-    project_id=None,
-    task_id=None,
-    caller_harness="claude-code",
-    caller_session_id=None,
-    callee_harness="codex",
-    source_namespace="a" * 64,
-    ephemeral=True,
-    started_at=NOW,
-    thread_id="native-thread-1",
-    status="completed",
-    exit_code=0,
-    finished_at=NOW,
-    revision=1,
-    receipts={"turn-1": receipt},
-    diagnostics=["error_event", "association_quarantined"],
-    association_status="quarantined",
-    association_reason="project_not_found",
-    requested_project_id="77777777-7777-4777-8777-777777777777",
-)
-missing = {
-    **invocation,
-    "invocation_id": "55555555-5555-4555-8555-555555555555",
-    "receipts": {},
-    "status": "interrupted",
-    "exit_code": None,
-    "association_status": "rejected",
-    "association_reason": "task_not_found",
-    "requested_task_id": "88888888-8888-4888-8888-888888888888",
-    "diagnostics": ["association_rejected"],
-}
-report = dict(
-    observed_at=NOW,
-    scope={
-        "project_id": None,
-        "source_namespace": None,
-        "since": None,
-        "until": None,
-        "journal_project_attribution": "unknown",
-        "history": "saved_evidence_only",
-    },
-    counts={
-        "journal_observations": 2,
-        "journal_threads": 2,
-        "registered_codex_agents": 1,
-        "external_invocations": 2,
-        "discovered_threads": 3,
-        "overlap_threads": 1,
-    },
-    buckets={
-        "unregistered_threads": [{"thread_id": "unregistered-thread", "source_namespace": "a" * 64}],
-        "finished_without_usage": [
-            {"invocation_id": "55555555-5555-4555-8555-555555555555", "thread_id": None, "status": "interrupted"}
-        ],
-        "tokens_without_complete_pricing": [
-            {
-                "source": "external_exec",
-                "invocation_id": "44444444-4444-4444-8444-444444444444",
-                "thread_id": "native-thread-1",
-                "reasons": ["model_unknown"],
-            }
-        ],
-        "external_without_journal": [
-            {"invocation_id": "44444444-4444-4444-8444-444444444444", "thread_id": "native-thread-1", "ephemeral": True}
-        ],
-        "registered_without_evidence": [],
-        "running_invocations": [],
-    },
-    truncated={"journal": True, "agents": False, "invocations": False, "cursors": False},
-    statements=["fixture：仅已保存证据，原生套餐百分比另有来源。"],
-)
-receipt_long = {
-    **receipt,
-    "receipt_id": "turn-long",
-    "turn_id": "turn-long",
-    "model": "future-model-" + "x" * 200,
-    "provider": "unknown-provider-" + "x" * 150,
-    "metadata_source": "explicit_observation",
-    "usage": {
-        "input_tokens": 0,
-        "cached_input_tokens": 0,
-        "output_tokens": 0,
-        "reasoning_output_tokens": 0,
-        "cache_write_input_tokens": None,
-        "total_tokens": 0,
-    },
-}
-receipt_null = {**receipt, "receipt_id": "turn-missing", "turn_id": None, "usage": None}
-invocation["receipts"].update({"turn-long": receipt_long, "turn-missing": receipt_null})
-# Enough valid receipts to exercise the real 100-item page boundary.
-for index in range(97):
-    key = f"turn-fill-{index}"
-    invocation["receipts"][key] = {**receipt_null, "receipt_id": key}
-invocation["receipts"]["thread-resumed"] = {
-    **receipt,
-    "receipt_id": "thread-resumed",
-    "turn_id": "turn-resumed",
-    "counting_level": "thread_aggregate",
-}
-invocation["receipts"]["zero-unverified"] = {
-    **receipt_long,
-    "receipt_id": "zero-unverified",
-    "turn_id": None,
-    "counting_level": "thread_aggregate",
-    "usage_evidence": "zero_unverified",
-}
-invocation = ExternalExecInvocation.model_validate(invocation).model_dump(mode="json")
-missing = ExternalExecInvocation.model_validate(missing).model_dump(mode="json")
-report["buckets"]["unregistered_threads"] = [
-    {"thread_id": f"unregistered-thread-{index}", "source_namespace": "a" * 64} for index in range(21)
-]
-report["buckets"].update(
-    {
-        "journal_project_unknown": [],
-        "quarantined_invocations": [
-            {"invocation_id": invocation["invocation_id"], "association_reason": "project_not_found"}
-        ],
-        "pricing_metadata_unverified": [],
-    }
-)
-report["scope"].update(
-    {
-        "registration_existence": "global_all_saved_evidence",
-        "agent_source_namespace": "unknown",
-        "time_basis": {"journal": "occurred_at", "agents": "created_at", "invocations": "started_at"},
-    }
-)
-report["counts"].update(journal_observations=23, journal_threads=22, discovered_threads=23)
-report.update(
-    bucket_counts={key: len(items) for key, items in report["buckets"].items()},
-    bucket_truncated={key: len(items) > 20 for key, items in report["buckets"].items()},
-    bucket_offset=0,
-    bucket_limit=20,
-    sample_limit=500,
-    summary=False,
-    journal_status={"cursor_count": 1, "incomplete_cursors": 0, "unknown_observation_times_in_sample": False},
-)
-report["buckets"] = {
-    key: [ExternalExecReconciliationItem.model_validate(item).model_dump(mode="json") for item in items]
-    for key, items in report["buckets"].items()
-}
-ExternalExecReconciliation.model_validate(report)
-
-
-def reconciliation_page(offset):
-    value = {
-        **report,
-        "buckets": {key: items[offset : offset + 20] for key, items in report["buckets"].items()},
-        "bucket_offset": offset,
-        "bucket_truncated": {key: offset + 20 < len(items) for key, items in report["buckets"].items()},
-    }
-    return ExternalExecReconciliation.model_validate(value).model_dump(mode="json")
-
-
-def invocation_page(value, offset=0, limit=100):
-    pairs = list(value["receipts"].items())
-    data = {
-        **value,
-        "receipts": dict(pairs[offset : offset + limit]),
-        "receipts_count": len(pairs),
-        "receipts_offset": offset,
-        "receipts_limit": limit,
-        "receipts_truncated": offset + limit < len(pairs),
-        "usage_observed": any(
-            receipt["usage"] is not None and any(field is not None for field in receipt["usage"].values())
-            for receipt in value["receipts"].values()
-        ),
-    }
-    return ExternalExecInvocationCompact.model_validate(data).model_dump(mode="json")
-
-
 requests = []
 errors = []
 known_asset_errors = []
-state = {"conflict": True, "complete_count": 0, "create_fail": False, "external_fail": False, "complete_success": False}
+state = {"conflict": True, "complete_count": 0, "create_fail": False, "complete_success": False}
 
 
 class Handler(SimpleHTTPRequestHandler):
@@ -324,11 +126,10 @@ origin = f"http://127.0.0.1:{server.server_port}"
 
 
 def api(route):
-    from urllib.parse import parse_qs, urlsplit
+    from urllib.parse import urlsplit
 
     url = urlsplit(route.request.url)
     path = url.path
-    query = parse_qs(url.query)
     if not path.startswith("/api/"):
         route.continue_()
         return
@@ -417,50 +218,6 @@ def api(route):
         send({"notices": 0, "briefings": 0, "tasks": 1, "total": 1, "top": None, "language": "zh"})
     elif path == "/api/notices" or path == "/api/leader-briefings":
         send({"items": [], "total": 0})
-    elif path == "/api/external-execs/reconciliation":
-        if state["external_fail"]:
-            send({"detail": "对账暂不可用fixture"}, status=503)
-        else:
-            assert query["limit"] == ["500"] and query["bucket_limit"] == ["20"]
-            send(reconciliation_page(int(query["bucket_offset"][0])), True)
-    elif path == "/api/external-execs/44444444-4444-4444-8444-444444444444":
-        assert query["receipt_limit"] == ["100"]
-        send(invocation_page(invocation, int(query["receipt_offset"][0])), True)
-    elif path == "/api/external-execs/55555555-5555-4555-8555-555555555555":
-        send(invocation_page(missing, int(query["receipt_offset"][0])), True)
-    elif path == "/api/external-execs":
-        send(
-            {
-                "items": [invocation_page(invocation, limit=0), invocation_page(missing, limit=0)],
-                "total": 2,
-                "limit": 20,
-                "offset": 0,
-                "truncated": False,
-            },
-            True,
-        )
-    elif path == "/api/usage/coverage":
-        send({"generated_at": NOW, "rows": [], "hops": [], "excluded_rows": {}}, True)
-    elif path == "/api/usage/scopes":
-        send([], True)
-    elif path == "/api/usage/attribution":
-        send(
-            {
-                "scope": "project",
-                "scope_id": "",
-                "metric": "usage_sum",
-                "input_tokens": 0,
-                "output_tokens": 0,
-                "cache_creation_tokens": 0,
-                "cache_read_tokens": 0,
-                "dispatches_attributed": 0,
-                "dispatches_total": 0,
-                "unattributed_reasons": {},
-                "measured_window": None,
-                "method": "transcript_parse",
-            },
-            True,
-        )
     else:
         errors.append("Unexpected API " + path)
         send({"detail": "unexpected fixture endpoint"}, status=500)
@@ -567,73 +324,6 @@ with sync_playwright() as p:
     page.get_by_role("heading", name="等用户决定的任务", exact=True).wait_for()
     page.get_by_text("等用户: 请确认验收范围", exact=True).wait_for()
     page.screenshot(path=str(OUTPUT / "briefings-waiting-user.png"), full_page=True)
-    page.goto(origin + "/usage")
-    page.get_by_text("外部 Codex exec 对账", exact=True).wait_for()
-    page.get_by_text("结果已截断： journal", exact=True).wait_for()
-    scope_text = page.get_by_text("证据时间范围:", exact=False).inner_text()
-    assert " - " in scope_text and " — " not in scope_text
-    page.get_by_text("当前页证据覆盖：1/2 条已记录 usage", exact=False).first.wait_for()
-    page.get_by_text("已结束但无 usage 回执", exact=False).click()
-    page.get_by_text("55555555-5555-4555-8555-555555555555 · interrupted", exact=True).wait_for()
-    assert not any(r["path"] == "/api/external-execs/44444444-4444-4444-8444-444444444444" for r in requests)
-    page.locator("summary").filter(has_text="44444444-4444-4444-8444-444444444444").click()
-    page.get_by_text("模型 / provider / tier: 未知 / 未知 / 未知", exact=True).first.wait_for()
-    assert page.get_by_text("turn-long · turn: turn-long", exact=True).locator("..").locator(
-        "dd"
-    ).all_text_contents() == ["0", "0", "—", "0", "0", "0"]
-    assert (
-        page.get_by_text("turn-missing · turn: 未知", exact=True).locator("..").locator("dd").all_text_contents()
-        == ["—"] * 6
-    )
-    page.get_by_text(
-        "回合累计回执（不是精确请求次数） · native_activity：原生执行活动回执", exact=True
-    ).first.wait_for()
-    page.get_by_text("关联状态: 隔离保存 · 项目不存在", exact=True).wait_for()
-    execution = page.locator("summary").filter(has_text="44444444-4444-4444-8444-444444444444").locator("..")
-    execution.get_by_role("button", name="下一页", exact=True).click()
-    page.get_by_text("thread-resumed · turn: turn-resumed", exact=True).wait_for()
-    page.get_by_text(
-        "线程累计回执（含先前回合，不按回合相加） · native_activity：原生执行活动回执", exact=True
-    ).first.wait_for()
-    zero_fields = (
-        page.get_by_text("zero-unverified · turn: 未知", exact=True).locator("..").locator("dd").all_text_contents()
-    )
-    assert zero_fields == [
-        "0 (零值未核实)",
-        "0 (零值未核实)",
-        "—",
-        "0 (零值未核实)",
-        "0 (零值未核实)",
-        "0 (零值未核实)",
-    ]
-    assert not execution.get_by_role("button", name="下一页", exact=True).is_enabled()
-    page.get_by_text("原生事件返回全零，但未证明真实用量为零；保留原值并标为未核实。", exact=True).wait_for()
-    page.get_by_role("button", name="下一页桶明细", exact=True).click()
-    page.get_by_text("已发现但未登记线程", exact=False).click()
-    page.get_by_text("unregistered-thread-20", exact=False).wait_for()
-    assert not page.get_by_role("button", name="下一页桶明细", exact=True).is_enabled()
-    page.get_by_role("button", name="上一页桶明细", exact=True).click()
-    page.locator("summary").filter(has_text="55555555-5555-4555-8555-555555555555").click()
-    page.get_by_text("无 usage 回执，用量未知", exact=True).wait_for()
-    page.get_by_text("关联状态: 已拒绝 · 任务不存在", exact=True).wait_for()
-    for width in [375, 768, 1024, 1440]:
-        page.set_viewport_size({"width": width, "height": 1000})
-        page.locator("summary").filter(has_text="44444444-4444-4444-8444-444444444444").scroll_into_view_if_needed()
-        assert page.evaluate(
-            "document.documentElement.scrollWidth <= window.innerWidth && "
-            "document.querySelector('main').scrollWidth <= document.querySelector('main').clientWidth"
-        ), f"usage overflow at {width}"
-        page.screenshot(path=str(OUTPUT / f"external-exec-expanded-{width}.png"), full_page=False)
-    page.screenshot(path=str(OUTPUT / "external-exec-reconciliation.png"), full_page=False)
-    page.set_viewport_size({"width": 375, "height": 1000})
-    page.locator("summary").filter(has_text="44444444-4444-4444-8444-444444444444").scroll_into_view_if_needed()
-    page.screenshot(path=str(OUTPUT / "external-exec-reconciliation-mobile.png"), full_page=False)
-    page.get_by_text("zero-unverified · turn: 未知", exact=True).scroll_into_view_if_needed()
-    page.screenshot(path=str(OUTPUT / "external-exec-zero-unverified-375.png"), full_page=False)
-    state["external_fail"] = True
-    page.get_by_role("button", name="重新取数", exact=True).click()
-    page.get_by_text("加载失败: 对账暂不可用fixture", exact=False).wait_for(timeout=10000)
-    page.screenshot(path=str(OUTPUT / "external-exec-error.png"), full_page=True)
     assert not errors, errors
     browser.close()
 server.shutdown()

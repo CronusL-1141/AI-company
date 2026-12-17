@@ -71,18 +71,12 @@ class _GatedParses:
     def __init__(self, monkeypatch) -> None:
         self.gate = threading.Event()
         real_advance = token_attribution.TranscriptUsageCursor.advance
-        real_full = token_attribution.parse_transcript_usage
 
-        def gated_advance(cursor, path, *, final=False):
+        def gated_advance(cursor, path, **kwargs):
             self.gate.wait(timeout=30)
-            return real_advance(cursor, path, final=final)
-
-        def gated_full(path):
-            self.gate.wait(timeout=30)
-            return real_full(path)
+            return real_advance(cursor, path, **kwargs)
 
         monkeypatch.setattr(token_attribution.TranscriptUsageCursor, "advance", gated_advance)
-        monkeypatch.setattr(token_attribution, "parse_transcript_usage", gated_full)
 
 
 class _HardExit:

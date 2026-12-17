@@ -54,7 +54,7 @@ async def step_amounts(
             func.sum(func.coalesce(_Cost.assumed_tier_requests, 0)),
         ).select_from(_Usage).outerjoin(_Cost, SAME_CELL)
         .where(_Usage.bucket_epoch >= axis.start, _Usage.bucket_epoch < axis.end,
-               in_scope(scope, PROJECT, _Usage.origin_node))
+               in_scope(scope, PROJECT, _Usage.origin_node, _Usage.harness))
         .group_by(*key)
     )
     return [StepAmount(*row) for row in rows]
@@ -76,7 +76,8 @@ async def first_settled(
         ).where(
             _Cost.priced_requests > 0,
             _Usage.bucket_epoch >= axis.start, _Usage.bucket_epoch < axis.end,
-            in_scope(scope, PROJECT, _Usage.origin_node)).group_by(_Usage.origin_node, _Usage.harness))
+            in_scope(scope, PROJECT, _Usage.origin_node, _Usage.harness),
+        ).group_by(_Usage.origin_node, _Usage.harness))
     return {(origin, host): epoch for origin, host, epoch in rows}
 
 

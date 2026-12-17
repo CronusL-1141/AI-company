@@ -25,7 +25,6 @@ import { EcosystemDetailPage } from '@/pages/EcosystemDetailPage';
 import { EcosystemResearchPage } from '@/pages/EcosystemResearchPage';
 import { EcosystemBatchesPage } from '@/pages/EcosystemBatchesPage';
 import { EcosystemBatchDetailPage } from '@/pages/EcosystemBatchDetailPage';
-import { UsagePage } from '@/pages/UsagePage';
 import { UsageOverviewPage } from '@/pages/UsageOverviewPage';
 import { AccountUsagePage } from '@/pages/AccountUsagePage';
 import { WorkflowAssetsPage } from '@/pages/WorkflowAssetsPage';
@@ -73,9 +72,8 @@ function AppWithLanguage() {
               <Route path="ecosystem/batches" element={<ErrorBoundary><EcosystemBatchesPage /></ErrorBoundary>} />
               <Route path="ecosystem/batches/:batchId" element={<ErrorBoundary><EcosystemBatchDetailPage /></ErrorBoundary>} />
               <Route path="ecosystem/:repoId" element={<ErrorBoundary><EcosystemDetailPage /></ErrorBoundary>} />
-              {/* 内部诊断页：用量归因（设计文档 §5）。刻意排在 settings 之前、
-                  不占靠前位置——它不是首屏叙事材料。 */}
-              <Route path="usage" element={<ErrorBoundary><UsagePage /></ErrorBoundary>} />
+              {/* 用量归因页已撤（2026-12-16），由用量概览取代；旧书签跳过去 */}
+              <Route path="usage" element={<Navigate to="/usage/overview" replace />} />
               <Route path="usage/overview" element={<ErrorBoundary><UsageOverviewPage /></ErrorBoundary>} />
               <Route path="usage/accounts" element={<ErrorBoundary><AccountUsagePage /></ErrorBoundary>} />
               <Route path="assets" element={<ErrorBoundary><WorkflowAssetsPage /></ErrorBoundary>} />

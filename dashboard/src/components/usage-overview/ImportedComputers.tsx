@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from 'react';
-import { changeUsageImport, removeUsageImport, useRefreshUsageTransfer, type UsageImportItem, type UsageImportProject } from '@/api/usageTransfer';
+import { changeUsageImport, removeUsageImport, useRefreshUsage, type UsageImportItem, type UsageImportProject } from '@/api/usageTransfer';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { useLang, useT, type Translations } from '@/i18n';
@@ -22,7 +22,7 @@ function ComputerFacts({ computer }: { computer: UsageImportItem }) {
   return (
     <ul className="flex flex-wrap gap-x-3 gap-y-0.5 text-xs tabular-nums text-muted-foreground">
       {first && last && <li>{t.transfer.dateRange(date(first), date(last))}</li>}
-      <li>{t.times(wholeCount(computer.requests))}</li>
+      <li>{t.transfer.times(wholeCount(computer.requests))}</li>
       <li><time dateTime={computer.exported_at}>{t.transfer.exportedAt(date(computer.exported_at, true))}</time></li>
       <li><time dateTime={computer.imported_at}>{t.transfer.importedAt(date(computer.imported_at, true))}</time></li>
     </ul>
@@ -129,7 +129,7 @@ export function ImportedComputers({ computers, projects, onChange }: {
 }) {
   const all = useT();
   const t = all.usageOverview.transfer;
-  const refresh = useRefreshUsageTransfer();
+  const refresh = useRefreshUsage();
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<TransferNotice | null>(null);
 

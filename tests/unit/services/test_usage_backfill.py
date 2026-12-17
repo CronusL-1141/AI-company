@@ -288,6 +288,50 @@ def claude_prices(path: Path) -> dict:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("separate", [False, True], ids=["adjacent", "separate-data-and-db"])
+async def test_cli_uses_the_target_ledgers_first_price_for_a_new_model(world, tmp_path, monkeypatch, separate):
+    from aiteam.services import claude_pricing
+
+    source = await world.agent("new-model", role="leader", session="needs-price")
+    transcript(world.projects / "-work" / "needs-price.jsonl",
+               priced_assistant("new", T0, 2, model="new-model"))
+    other = tmp_path / "different-installation"
+    other.mkdir()
+    monkeypatch.setenv("AITEAM_DATA_DIR", str(other))
+    monkeypatch.delenv("AITEAM_DB_PATH", raising=False)
+    await command(world.database, "--apply")
+    original_usage = world.rows()
+    assert claude_prices(world.database) == {source.id: (None, 0)}
+
+    def publish(folder, price, day):
+        monkeypatch.setenv("AITEAM_DATA_DIR", str(folder))
+        catalog = claude_pricing.bundled_catalog().model_dump(mode="json")
+        rate = next(r for r in catalog["records"] if r["model"] == CLAUDE_PRICED_MODEL and r["speed"] == "standard")
+        rate["model"] = "new-model"
+        rate["rates"]["input"] = str(price)
+        catalog.update(version=f"list-{price}", in_use_from=f"2026-12-{day}T00:00:00Z")
+        claude_pricing.save_catalog(claude_pricing.parse_catalog(json.dumps(catalog)),
+                                    clock=lambda: datetime.fromisoformat(catalog["in_use_from"]))
+
+    installation = world.database.parent
+    if separate:
+        installation = tmp_path / "desktop-data"
+        installation.mkdir()
+    with monkeypatch.context() as active:
+        active.setenv("AITEAM_DB_PATH", str(world.database))
+        publish(installation, 2, 20)
+        publish(installation, 3, 21)
+    publish(other, 9, 19)
+    assert "将补上金额 1 次" in await command(world.database)
+    assert claude_prices(world.database) == {source.id: (None, 0)}
+    assert "已补上金额 1 次" in await command(world.database, "--apply")
+    # First applicable price at the target: 1 * 2 + 2 * 50 + 100 * 0.25 millionths.
+    assert claude_prices(world.database) == {source.id: (127_000_000, 1)}
+    assert world.rows() == original_usage
+    assert "已补上金额 0 次" in await command(world.database, "--apply")
+
+
+@pytest.mark.asyncio
 async def test_claude_amount_cli_previews_and_applies_without_touching_existing_usage(world):
     # Given old usage, retained prices, and a mix of usable and unusable originals.
     main = await world.agent("matched", role="leader", session="matched")

@@ -95,20 +95,26 @@ def _per_million(per_token: Decimal) -> Decimal:
     return Decimal((sign, digits, exponent))
 
 
-def _rate(entry: Mapping[str, Any], key: str) -> Decimal | None:
-    """The entry's rate at ``key`` in USD per million tokens; None when it is not listed."""
+def read_table_decimal(entry: Mapping[str, Any], key: str) -> Decimal | None:
+    """Read an optional, finite, non-negative number from a decoded LiteLLM entry."""
     value = entry.get(key)
     if value is None:
         return None
     if isinstance(value, bool) or not isinstance(value, (int, Decimal, str)):
         raise CatalogRejected("structure", f"{key} is not a number")
     try:
-        per_token = Decimal(value)
+        number = Decimal(value)
     except InvalidOperation as exc:
         raise CatalogRejected("structure", f"{key} is not a number") from exc
-    if not per_token.is_finite() or per_token < 0:
+    if not number.is_finite() or number < 0:
         raise CatalogRejected("structure", f"{key} is not a finite non-negative number")
-    return _per_million(per_token)
+    return number
+
+
+def read_rate(entry: Mapping[str, Any], key: str) -> Decimal | None:
+    """Read a LiteLLM per-token rate as USD per million tokens, exactly."""
+    per_token = read_table_decimal(entry, key)
+    return _per_million(per_token) if per_token is not None else None
 
 
 def _source_url(entry: Mapping[str, Any]) -> str:
@@ -126,11 +132,11 @@ def _band_record(
     fetched_at: datetime,
 ) -> PricingRateRecord | None:
     """One tier and input band of ``entry``, when its input and output rates are both listed."""
-    input_rate = _rate(entry, f"input_cost_per_token{band}{suffix}")
-    output_rate = _rate(entry, f"output_cost_per_token{band}{suffix}")
+    input_rate = read_rate(entry, f"input_cost_per_token{band}{suffix}")
+    output_rate = read_rate(entry, f"output_cost_per_token{band}{suffix}")
     if input_rate is None or output_rate is None:
         return None
-    write_rate = _rate(entry, f"cache_creation_input_token_cost{band}{suffix}")
+    write_rate = read_rate(entry, f"cache_creation_input_token_cost{band}{suffix}")
     notes = [FETCHED_RATE_MARK, _NOTE_FETCHED]  # the mark first (services.pricing.rate_verification)
     if band:
         notes.append(_NOTE_LONG)
@@ -141,7 +147,7 @@ def _band_record(
     return PricingRateRecord(
         model=model, tier=TIER_SUFFIXES[suffix], min_input_tokens=interval[0], max_input_tokens=interval[1],
         rates=PricingRates(
-            input=input_rate, cached_input=_rate(entry, f"cache_read_input_token_cost{band}{suffix}"),
+            input=input_rate, cached_input=read_rate(entry, f"cache_read_input_token_cost{band}{suffix}"),
             cache_write=write_rate, output=output_rate,
         ),
         source_url=_source_url(entry), verified_at=fetched_at, effective_from=None, effective_until=None,
@@ -269,6 +275,13 @@ def check_rate_order(catalog: PricingCatalog) -> None:
                                   model=record.model)
 
 
+def rate_move_exceeds_limit(was: Decimal | None, now: Decimal | None) -> bool:
+    """Whether two listed rates differ by more than the allowed factor, exactly."""
+    if was is None or now is None or was == now:
+        return False
+    return not was or not now or max(was, now) > _shifted(min(was, now), MAX_RATE_MOVE_POWER)
+
+
 def check_rate_moves(candidate: PricingCatalog, current: PricingCatalog) -> None:
     """No rate moves more than tenfold either way against ``current`` (raises CatalogRejected).
 
@@ -283,9 +296,7 @@ def check_rate_moves(candidate: PricingCatalog, current: PricingCatalog) -> None
             continue
         for name in ("input", "cached_input", "cache_write", "output"):
             was, now = getattr(old, name), getattr(record.rates, name)
-            if was is None or now is None or was == now:
-                continue
-            if not was or not now or max(was, now) > _shifted(min(was, now), MAX_RATE_MOVE_POWER):
+            if rate_move_exceeds_limit(was, now):
                 raise CatalogRejected(
                     "rate_jump", f"{record.model} {record.tier} from {record.min_input_tokens} {name} {was} -> {now}",
                     model=record.model,

@@ -1,6 +1,6 @@
 # Codex API 等值价格目录使用说明
 
-状态：开发候选。价格目录、独立 API/CLI 不依赖账号登录，不读取订阅凭据，不采集会话，不写 OS 数据库。已有 Token 归因页面和 Claude 路径保持不变。
+状态：开发候选。价格目录、独立 API/CLI 不依赖账号登录，不读取订阅凭据，不采集会话，不写 OS 数据库。已有的 Token 归因和 Claude 路径保持不变。
 
 ## 这次解决什么
 
@@ -40,7 +40,7 @@ aiteam pricing supplement --catalog old-catalog.json --supplement verified-addit
 
 这些命令只向 stdout 输出 JSON，不会覆盖原目录、安装配置或重启服务。`quote` 退出码 0=完整、2=缺价、1=输入/目录无效。补价后用相同 requests.json 指向新目录再算，即可看到被补齐的模型与新的版本摘要。
 
-API：`GET /api/pricing/catalog` 返回有效目录与 SHA；`POST /api/pricing/quote` 接受上例并重新计算，不保存提交数据；`GET /api/pricing/auto-update` 返回自动更新的开关与最近一次尝试（开始时刻、结果、错误码及其点名的型号或 HTTP 状态、按原因计数的被跳过型号），`PUT /api/pricing/auto-update` 只收 `{"enabled": true|false}`，关掉时一并停下正在进行的更新。账号详情（`GET /api/account-usage/{account_key}`）的 `price_catalog` 给出现在在用的目录（版本、来源、人工核对还是自动拉取、时间），每个估算的 `price_catalogs` 给出其中的请求各按哪份计价。客户端不能通过 API 指定服务端任意文件路径。目录错误返回 503，不回传路径或错误原始内容。
+API：`GET /api/pricing/catalog` 返回有效目录与 SHA；`POST /api/pricing/quote` 接受上例并重新计算，不保存提交数据；`GET /api/pricing/auto-update` 返回两家现用目录、最近一次尝试及各自最近成功时间。尝试记录包含开始时刻、结果、错误码及涉及的型号或 HTTP 状态，另按原因统计跳过的型号数。账号详情（`GET /api/account-usage/{account_key}`）的 `price_catalog` 给出现在在用的目录（版本、来源、人工核对还是自动拉取、时间），每个估算的 `price_catalogs` 给出其中的请求各按哪份计价。客户端不能通过 API 指定服务端任意文件路径。目录错误返回 503，不回传路径或错误原始内容。
 
 选用哪份目录（API 与命令行相同）：`--catalog` 显式路径 > `AITEAM_PRICING_CATALOG` > 数据目录里自动更新写下的目录（能读、校验通过、且核验时间不早于内置目录）> 包内目录。本机目录损坏或校验不过时改用包内目录并记一条警告，不返回 503；显式路径与环境变量指定的文件读不出时报错。
 
@@ -60,12 +60,11 @@ Dashboard 账号展示消费独立结果，不能把金额塞回已有 Token 归
 
 ## 自动更新
 
-API 在需要时从 LiteLLM 公共价格表（BerriAI/litellm 仓库的 `model_prices_and_context_window.json`）自动更新目录，没有定时器：
-- 触发：账号用量页读估算时，仍有型号或档位报不出价（目录明确列为未定价的不算），或在用目录满 30 天，或本机目录文件不可用。每 6 小时最多尝试一次，失败也算；配置了 `AITEAM_PRICING_CATALOG` 或在用量页关掉开关时不拉取。
-- 不阻塞：触发它的那次读取照常用原目录返回，下载、解析与检查在一次性子进程里做；之后的读取用新目录。
-- 用法：只取 OpenAI 直连的对话条目，按型号覆盖内置目录（LiteLLM 没有的型号保留内置记录），别名、未定价型号与套餐倍率仍取内置。
-- 检查：结构、任一费率与在用目录相比涨跌不超过 10 倍、每条记录 输出 ≥ 输入 ≥ 缓存读取；任一不过就整份丢弃，继续用原目录，用量页显示原因。
-- 自动更新的价格未经人工核对，用量页的状态行会标明来源。内置目录的补价仍先核验，目录独立版本化。命令行与报价接口不联网。
+打开用量概览读取金额，或打开账号用量页读取估算，都会检查是否该更新。首次读取、或距上次尝试满 24 小时，API 在后台下载一次 [LiteLLM 公共价格表](https://github.com/BerriAI/litellm/blob/main/model_prices_and_context_window.json)。缺价、目录过期或本机文件不可用时可以提前检查。两次尝试至少间隔 6 小时，失败也计入。离开页面后没有定时检查，命令行与报价接口也不触发下载。
+
+- Codex 和 Claude 共用一次下载，分别校验和保存。Codex 延续按型号覆盖内置目录的规则，Claude 取 Anthropic 直连对话条目，区分标准和快速模式、缓存读取与两种写入时长。自动拉取的价格未经人工核对。
+- 套餐用量页只列现用价目的版本和时间。更新失败的原因记入日志。配置 `AITEAM_PRICING_CATALOG` 后两家均不自动下载。只读状态接口保留 Codex 的 `last_attempt` 和 `last_success_at`，Claude 对应 `claude_last_attempt` 和 `claude_last_success_at`。检查失败的一方继续使用上次可用的价格表。
+- 本次读取照常返回已有金额。新价格从本机启用时起适用。过去没有可用价格的 Claude 型号，在再次采集、重测或手工补算时取首份适用价格。可先用 `aiteam usage backfill` 预览，再运行 `aiteam usage backfill --apply`。能核实原件且整格没有金额时才补，部分已有金额的格保留旧小计。复制非默认数据库时同时保留同目录的 `pricing/claude/`。
 
 设计与实测见 `docs/pricing-auto-maintenance-design.md`。
 
