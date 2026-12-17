@@ -62,6 +62,15 @@ def discard_unused(root: Path) -> None:
     removal.prune(root, {build for build in kept if build})
 
 
+def offered_build(root: Path, *, payload: Path | None = None, finish: bool = False) -> str:
+    """The build an update with these options would install, empty when there is none."""
+    if finish:
+        prepared = state.read(root, state.PREPARED, DesktopSelection)
+        return prepared.build_id if prepared else ""
+    seed = payload or install.application_payload(root)
+    return layout.selected_version(seed.resolve()).name if seed else ""
+
+
 def _last_opened(root: Path) -> Path:
     seed = install.application_payload(root)
     if not seed:

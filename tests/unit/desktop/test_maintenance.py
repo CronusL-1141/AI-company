@@ -6,7 +6,7 @@ from contextlib import closing
 
 import pytest
 from typer.testing import CliRunner
-from unit.desktop.payload_fixture import SelfChecks, build_payload
+from unit.desktop.payload_fixture import HealthAnswers, SelfChecks, build_payload
 
 from aiteam import paths, runtime
 from aiteam.cli.app import app
@@ -49,6 +49,7 @@ class TestProgram:
         self.effects = []
         self.busy = False
         self.checks = SelfChecks(monkeypatch)
+        self.health = HealthAnswers(monkeypatch, lambda: self.status)
         self.cannot_start = set()
         self.launcher_confirms = True
         monkeypatch.setattr(runtime, "inspect", self.inspect)

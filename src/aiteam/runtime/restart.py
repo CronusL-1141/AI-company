@@ -332,10 +332,10 @@ _UNREADY_STOP_SECONDS = 5
 
 
 def stop_unready(url: str, program: Path) -> None:
-    """End the listeners of a release in *program* that never became ready.
+    """End the listeners of a release in *program* that never became ready for use.
 
-    No client was ever served, so there is no task to protect. A hung startup ignores
-    the first signal. Any other program keeps the port, and the next start reports it.
+    It served nobody, or could not read the data, so there is no task to protect. A hung startup
+    ignores the first signal. Any other program keeps the port, and the next start reports it.
     """
     _, port = registry.local_address(url)
     try:

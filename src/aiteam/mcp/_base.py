@@ -197,11 +197,12 @@ def _unavailable(message: str, *, reason: str = "") -> dict[str, Any]:
     return _answer_instead(message, category)
 
 
-def _update_notice() -> str:
-    """Asked only once the service could not be reached. Empty outside a desktop installation."""
+def _update_notice(*, written: bool = False) -> str:
+    """Asked only once the service could not be reached or left a request without an answer.
+    Empty outside a desktop installation."""
     from aiteam.desktop.recovery import update_notice
 
-    return update_notice()
+    return update_notice(written=written)
 
 
 # The category of an answer the service refused for this session's interface contract.
@@ -459,6 +460,9 @@ def _send_api_request(
         record_event("http.client.failed", **context, **transport, error_type=type(e).__name__,
                      errno=getattr(e, "errno", None),
                      elapsed_ms=round((time.monotonic() - started) * 1000, 3))
+        no_answer = isinstance(e, (OSError, http.client.HTTPException))  # The request itself went out.
+        if no_answer and (updating := _update_notice(written=method != "GET")):
+            return _unavailable(updating)
         recovery_info = get_connection_recovery(str(e))
         return {
             "success": False,

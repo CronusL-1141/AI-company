@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 from typer.testing import CliRunner
-from unit.desktop.payload_fixture import SelfChecks, build_payload
+from unit.desktop.payload_fixture import HealthAnswers, SelfChecks, build_payload
 
 from aiteam import paths, runtime
 from aiteam.cli.app import app
@@ -113,6 +113,7 @@ def isolated_service(sandbox, monkeypatch):
     paths.api_port_file().write_text("46379")
     system = System(root, db, 46379)
     system.checks = SelfChecks(monkeypatch)
+    system.health = HealthAnswers(monkeypatch, lambda: system.live)
     monkeypatch.setattr(inspection, "observe", system.observe)
     monkeypatch.setattr(coordinator, "observe", system.observe)
     monkeypatch.setattr(inspection, "listening", lambda *_args, **_kw: bool(system.live))

@@ -116,6 +116,20 @@ def _capable(url: str, capability: RuntimeCapability, timeout: float, health: di
     return supports_project_context(data)
 
 
+def unusable(url: str, timeout: float) -> str:
+    """What keeps a service that already answers from being used, empty when nothing does.
+
+    The health answer goes to every interface generation, so this also covers a service that refuses this client.
+    """
+    deadline = time.monotonic() + timeout
+    while (remaining := deadline - time.monotonic()) > 0:
+        health = _read(url + "/api/health?task_count=1", remaining)
+        if health and type(health.get("task_count")) is int:
+            return "" if _capable(url, "dashboard", remaining, health) else "没有可用的页面。"
+        time.sleep(min(0.5, remaining))
+    return "读不到任务数据。"
+
+
 def _process_birth(pid: int | None) -> float | None:
     if not pid:
         return None

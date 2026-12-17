@@ -4,9 +4,11 @@ import json
 import os
 import struct
 import subprocess
+from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
+from urllib.error import HTTPError, URLError
 
 from aiteam.desktop import layout, resources
 
@@ -98,3 +100,33 @@ class SelfChecks:
             "version": "1.19.0", "schema_generation": known,
             "contract": self.contracts.get(build, CONTRACT_WINDOW.model_dump()),
         }))
+
+
+class HealthAnswers:
+    """Answer the health route for a service that exists only as a status, as the route itself would."""
+
+    def __init__(self, monkeypatch, service):
+        from aiteam.runtime import readiness
+
+        self.without_pages = set()
+        self.unreadable = set()
+        self._service = service
+        monkeypatch.setattr(readiness, "open_api", self._open)
+
+    def _open(self, url, timeout):
+        from aiteam.api.contract import CONTRACT_WINDOW
+        from aiteam.types import HealthAnswer
+
+        assert timeout > 0
+        live = self._service()
+        if not live or live.state != "running":
+            raise URLError(ConnectionRefusedError())
+        assert url == f"{live.url}/api/health?task_count=1"
+        if live.build_id in self.unreadable:
+            raise HTTPError(url, 500, "Internal Server Error", {}, BytesIO(b"{}"))
+        return BytesIO(HealthAnswer(
+            status="ok", version="1.19.0", data_dir=str(Path(live.db_path).parent), data_dir_mode="env",
+            cc_config_dir="", schema_generation=1, contract=CONTRACT_WINDOW, pid=live.pid, db_path=live.db_path,
+            manager=live.manager, provider=live.provider.model_dump(exclude={"launcher"}), build_id=live.build_id,
+            dashboard=live.build_id not in self.without_pages, task_count=1,
+        ).model_dump_json().encode())

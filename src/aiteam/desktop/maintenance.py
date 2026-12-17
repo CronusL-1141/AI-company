@@ -103,6 +103,8 @@ def _continue(root: Path, change: DesktopOperation) -> dict:
     results = _publish(root, change) if change.step in ("publish", "finish") else []
     try:
         handoff.resume(change)
+        if change.action == "update":
+            handoff.confirm(change)
     except (PackageError, RuntimeConflict) as exc:
         if change.action != "update" or exc.reason not in handoff.NEVER_READY:
             raise
@@ -215,19 +217,22 @@ def uninstall_from_installer(*, dry_run: bool = False) -> dict:
 
 def _take_up(root: Path, database: Path, prior: DesktopOperation, action: str, *,
              dry_run: bool, **options) -> dict | None:
-    """Repair finishes a change that was cut off. An update does so first and then goes on (None)."""
+    """Repair finishes a change that was cut off, and so does the same update again.
+    Any other update does so first and then goes on (None)."""
     if action == "repair" and dry_run:
         return _report(prior, preview=True)
     if action not in ("repair", "update") or dry_run or (action == "update" and prior.action == "uninstall"):
         raise PackageError("pending_operation", "上次程序切换尚未完成，请运行 aiteam-app desktop repair。")
     if prior.step == "resume" and (unused := adapters.pending(root)):
         adapters.complete(root, unused)  # Prepared for a replacement that never took over.
-    if action == "repair":
-        return _recover(root, database, prior)
-    if prior.step == "resume" and runtime.inspect(db_path=database, url=prior.service.url).state != "running":
+    # Only this record knows what the user had chosen before the service was stopped for its build.
+    finishing = action == "repair" or (prior.step != "prepare"
+                                       and program_plan.offered_build(root, **options) == prior.desired.build_id)
+    if (not finishing and prior.step == "resume" and selection.owns(root, prior.target)
+            and runtime.inspect(db_path=database, url=prior.service.url).state != "running"):
         return _replace(root, prior, action, **options)  # That release did not start. Another one may.
-    _recover(root, database, prior)
-    return None
+    result = _recover(root, database, prior)
+    return result if finishing else None
 
 
 def update_from_application(root: Path) -> str:

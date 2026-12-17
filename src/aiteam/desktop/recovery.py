@@ -21,6 +21,7 @@ from aiteam.types import DesktopOperation, RuntimeStatus
 logger = logging.getLogger(__name__)
 
 UPDATING = "AI Team OS 正在更新，几秒后恢复，请稍后重试这次调用。"
+_UPDATING_AFTER_WRITE = "AI Team OS 正在更新，这次写入可能已经记下。几秒后先查一下，没有再重试。"
 
 
 def _unfinished(root: Path) -> DesktopOperation | None:
@@ -33,8 +34,9 @@ def _unfinished(root: Path) -> DesktopOperation | None:
     return change if change and change.action != "uninstall" else None
 
 
-def update_notice() -> str:
+def update_notice(*, written: bool = False) -> str:
     """What a tool call answers while this installation's service is being replaced, else nothing.
+    *written*: the call was sent to change something, and only its answer is missing.
 
     The record alone is not enough. Nobody is about to bring the service back after a change
     was cut off, or after neither release started, and a pause the user chose outlives the update.
@@ -44,7 +46,9 @@ def update_notice() -> str:
     root = layout.user_root()
     try:
         change = _unfinished(root)
-        return UPDATING if change and not change.service.paused and adapters.program_locked(root) else ""
+        if not change or change.service.paused or not adapters.program_locked(root):
+            return ""
+        return _UPDATING_AFTER_WRITE if written else UPDATING
     except OSError as exc:
         logger.warning("Cannot tell whether the program is being updated: %s", exc)
         return ""

@@ -16,6 +16,7 @@ from unit.desktop.test_maintenance import program as program
 
 from aiteam import paths, runtime
 from aiteam.desktop import (
+    handoff,
     host,
     install,
     layout,
@@ -27,12 +28,12 @@ from aiteam.desktop import (
     resident_manager,
     versions,
 )
-from aiteam.runtime import registry, restart, startup, upgrade
+from aiteam.runtime import provider, readiness, registry, restart, startup, upgrade
 from aiteam.runtime.inspection import unanswered
 from aiteam.runtime.readiness import failure, incompatible
 from aiteam.runtime.startup import wait_ready
 from aiteam.storage.schema_generation import SCHEMA_GENERATION
-from aiteam.types import RuntimeStatus
+from aiteam.types import DesktopLogin, RuntimeStatus
 
 
 @pytest.fixture(autouse=True)
@@ -40,6 +41,17 @@ def no_other_processes(monkeypatch):
     """Other programs on this machine are neither listed nor stopped."""
     monkeypatch.setattr(restart.identity, "listener_pids", lambda *_args, **_kwargs: set())
     monkeypatch.setattr(removal_processes, "program_in_use", lambda *_: False)
+
+
+def _kill_update(monkeypatch, module, call, **options):
+    """End an update the moment it reaches *call*. Its record stays behind."""
+    def killed(*_args, **_kwargs):
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as cut:
+        cut.setattr(module, call, killed)
+        with pytest.raises(KeyboardInterrupt):
+            maintenance.run(options.pop("action", "update"), **options)
 
 
 def _builds(root):
@@ -136,27 +148,63 @@ def test_a_later_release_gets_out_of_two_that_cannot_start(program, sandbox):
 
 
 def test_an_update_first_finishes_the_one_that_was_cut_off(program, sandbox, monkeypatch):
-    def interrupt(*_args, **_kwargs):
-        raise KeyboardInterrupt
-
-    with monkeypatch.context() as cut:
-        cut.setattr(versions, "activate", interrupt)
-        with pytest.raises(KeyboardInterrupt):
-            maintenance.run("update")
+    _kill_update(monkeypatch, versions, "activate")
     later = sandbox / "later installer"
     build_payload(later, "later")
     assert _cli("update", "--payload", str(later))["build_id"] == "later"
     assert program.effects == [("stop", "old"), ("start", "new"), ("stop", "new"), ("start", "later")]
 
 
-def test_a_release_still_starting_after_an_interruption_is_waited_for(program, monkeypatch):
-    def interrupt(*_args, **_kwargs):
-        raise KeyboardInterrupt
+@pytest.mark.parametrize("paused", [False, True], ids=["running", "paused-by-the-user"])
+@pytest.mark.parametrize("again", [(), ("--finish",)], ids=["last-opened", "prepared"])
+def test_the_same_update_again_goes_on_with_the_first_record(program, monkeypatch, again, paused):
+    if paused:
+        program.status = program.status.model_copy(update={"state": "paused", "paused": True, "pid": None})
+        registry.save(program.db, program.status)
+    _kill_update(monkeypatch, handoff, "resume")
+    assert _cli("update", *again)["build_id"] == "new"
+    assert program.effects == ([] if paused else [("stop", "old"), ("start", "new")])
+    assert program.status.state == ("paused" if paused else "running")
+    assert registry.load(program.db).paused is paused and not program_state.pending(program.root)
 
-    with monkeypatch.context() as cut:
-        cut.setattr(maintenance.handoff, "resume", interrupt)
-        with pytest.raises(KeyboardInterrupt):
-            maintenance.run("update")
+
+def test_the_same_update_again_keeps_the_login_choice(system, monkeypatch):
+    resident.initialize(system.root)
+    medium = system.root.parent / "next release"
+    build_payload(medium, "next")
+    _kill_update(monkeypatch, handoff, "resume", payload=medium)
+    assert maintenance.run("update", payload=medium)["build_id"] == "next"
+    assert system.effects == ["enable", "disable", "enable"]
+    assert system.live.build_id == "next" and system.live.manager == "resident"
+    saved = registry.load(system.db)
+    assert saved.manager == "resident" and not saved.paused
+
+
+def test_the_same_update_again_does_not_try_a_release_that_cannot_start_twice(program, monkeypatch):
+    program.cannot_start = {"new"}
+    _kill_update(monkeypatch, versions, "activate")
+    assert _cli("update", ok=False)["reason"] == "update_reverted"
+    assert program.effects == [("stop", "old"), ("start", "new"), ("start", "old")]
+    assert program.status.build_id == "old" and not program_state.pending(program.root)
+
+
+def test_an_update_first_gives_the_service_back_to_another_installation(program, monkeypatch):
+    original = provider.current()
+    program_state.write(program.root, program_state.LOGIN,
+                        DesktopLogin(database=program.db, url=program.url, enabled=False))
+    program.status.provider = original
+    registry.save(program.db, program.status, configured_url=program.url)
+    assert _cli("switch", "--to", "package")["provider"] == "package"
+    _kill_update(monkeypatch, handoff, "resume", action="rollback")
+    program.effects.clear()
+    assert _cli("update")["build_id"] == "new"
+    assert program.effects == [("start", "old")] and program.status.state == "running"
+    saved = registry.load(program.db)
+    assert provider.same(saved.provider, original) and not saved.paused
+
+
+def test_a_release_still_starting_after_an_interruption_is_waited_for(program, monkeypatch):
+    _kill_update(monkeypatch, handoff, "resume")
     stopped = program.status
     program.status = unanswered(stopped, started_at=0)
     program.launcher_confirms = False  # It was the one that was killed.
@@ -167,10 +215,45 @@ def test_a_release_still_starting_after_an_interruption_is_waited_for(program, m
         program.apply("start", db_path=db, url=url, timeout=300)
         return program.status
 
-    monkeypatch.setattr(maintenance.handoff.coordinator, "inspect_until_settled", settle)
+    monkeypatch.setattr(handoff.coordinator, "inspect_until_settled", settle)
     assert _cli("repair")["build_id"] == "new"
     assert program.effects == [("stop", "old"), ("start", "new")] and program.status.build_id == "new"
     assert not registry.load(program.db).paused
+
+
+@pytest.mark.parametrize(("fault", "named"), [("unreadable", "任务数据"), ("without_pages", "页面")],
+                         ids=["no-data", "no-pages"])
+def test_a_release_that_answers_but_cannot_be_used_is_undone(program, monkeypatch, fault, named):
+    def end(url, release):
+        assert (url, release.name) == (program.url, "new") and program_state.pending(program.root)
+        program.status = program.status.model_copy(update={"state": "stopped", "pid": None})
+
+    monkeypatch.setattr(restart, "stop_unready", end)
+    monkeypatch.setattr(handoff, "_USABLE_SECONDS", 0.05)
+    setattr(program.health, fault, {"new"})
+    result = _cli("update", ok=False)
+    assert result["reason"] == "update_reverted" and named in result["message"]
+    assert program.effects == [("stop", "old"), ("start", "new"), ("start", "old")]
+    assert program.status.build_id == "old" and program.status.state == "running"
+    assert not program_state.pending(program.root) and not registry.load(program.db).paused
+
+
+def test_a_login_release_that_cannot_read_its_data_is_undone(system, monkeypatch):
+    resident.initialize(system.root)
+    before = system.live.build_id
+    medium = system.root.parent / "unreadable release"
+    build_payload(medium, "unreadable")
+    system.health.unreadable = {"unreadable"}
+    monkeypatch.setattr(handoff, "_USABLE_SECONDS", 0.05)
+    assert maintenance.run("update", payload=medium)["reason"] == "update_reverted"
+    assert system.effects == ["enable", "disable", "enable", "disable", "enable"]
+    assert system.live.build_id == before and system.live.manager == "resident"
+
+
+def test_a_release_whose_first_read_fails_is_asked_again(program, monkeypatch):
+    program.health.unreadable = {"new"}
+    monkeypatch.setattr(readiness.time, "sleep", lambda _seconds: program.health.unreadable.clear())
+    assert _cli("update")["build_id"] == "new"
 
 
 @pytest.mark.parametrize(("reason", "reverts"), [("child_exited", True), ("ownership_unknown", False)])
@@ -336,18 +419,24 @@ def window(program, monkeypatch):
     opened = []
 
     def launch(command, **_options):
+        """The installed launcher's dashboard command: its answer and exit code, also when it has no page."""
         opened.append((command[1:], layout.selected_version(program.root).name))
-        if program.status.state != "running" and not program.status.paused:
-            runtime.apply("start", db_path=program.db, url=program.url, timeout=300)
-        return subprocess.CompletedProcess(command, 0, stdout=json.dumps({"ok": True, "url": program.url}))
+        service = program.status
+        if service.paused and "--resume" not in command:
+            service = startup.paused(service)
+        elif service.state != "running":
+            service = runtime.apply("start", db_path=program.db, url=program.url, timeout=300)
+        answer = {"ok": True, "url": service.url} if service.ok else {
+            "ok": False, "reason": service.reason, "message": service.message}
+        return subprocess.CompletedProcess(command, 0 if service.ok else 1, stdout=json.dumps(answer))
 
-    def open_application(release, build):
+    def open_application(release, build, **options):
         version = program.root.parent / build / "versions" / build
         if not version.exists():
             build_payload(version.parents[1], build, release)
         monkeypatch.setattr(layout, "running_version", lambda: version)
         opened.clear()
-        return host._open_window(program.application, True), [build for _, build in opened]
+        return host._open_window(program.application, True, **options), [build for _, build in opened]
 
     monkeypatch.setattr(host.subprocess, "run", launch)
     return open_application
@@ -377,6 +466,26 @@ def test_a_stopped_service_is_started_first_so_that_a_bad_release_is_undone(prog
     page, opened = window("1.3.0", "broken")
     assert "notice" not in page and opened == ["old"], "the release that was undone is not tried again"
     assert window("1.3.1", "repaired")[0]["notice"] == "已更新到 1.3.1。"
+
+
+def test_a_pause_the_user_chose_puts_the_update_off_until_the_service_runs_again(program, window):
+    program.status = program.status.model_copy(update={"state": "paused", "paused": True, "pid": None})
+    registry.save(program.db, program.status)
+    program.cannot_start = {"broken"}
+    page, opened = window("1.3.0", "broken")
+    assert page["reason"] == "paused" and "notice" not in page and opened == ["old"]
+    assert _builds(program.root) == ["old"] and not program.effects and registry.load(program.db).paused
+    page, opened = window("1.3.0", "broken", resume=True)
+    assert "已换回 1.2.3" in page["notice"] and opened == ["old", "old"]
+    assert program.status.build_id == "old" and program.status.state == "running"
+
+
+def test_a_newer_installer_replaces_a_release_that_does_not_start(program, window):
+    program.status = program.status.model_copy(update={"state": "stopped", "pid": None})
+    registry.save(program.db, program.status)
+    program.cannot_start = {"old"}
+    page, opened = window("1.3.0", "repaired")
+    assert page["ok"] and page["notice"] == "已更新到 1.3.0。" and opened == ["old", "repaired"]
 
 
 def test_an_open_window_does_not_update_under_running_tasks_or_change_the_database(program, window):

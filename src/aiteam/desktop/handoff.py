@@ -8,12 +8,15 @@ from pathlib import Path
 from aiteam import runtime
 from aiteam.desktop import SERVICE_START_TIMEOUT, layout, resident
 from aiteam.desktop.layout import PackageError
-from aiteam.runtime import coordinator, provider, registry
+from aiteam.runtime import coordinator, provider, readiness, registry
 from aiteam.types import DesktopOperation, RuntimeStatus
 
-# The release that was started never answered. Other reasons are a refusal to start it
-# (another owner, running tasks, the system manager), which going back would meet as well.
-NEVER_READY = {"child_exited", "api_not_answering", "spawn_error", "startup_timeout"}
+# The release that was started never answered, or not with its data and pages. Other reasons are a refusal
+# to start it (another owner, running tasks, the system manager), which going back would meet as well.
+NEVER_READY = {"child_exited", "api_not_answering", "spawn_error", "startup_timeout", "release_unusable"}
+
+# A release that answers does both in milliseconds. This leaves room for a machine under load.
+_USABLE_SECONDS = 60
 
 
 def _require(status: RuntimeStatus) -> RuntimeStatus:
@@ -127,3 +130,9 @@ def resume(change: DesktopOperation) -> None:
     if registry.load(db).paused:
         # The launcher that lifts this change's own pause was cut off, or cannot talk to the new service.
         registry.save(db, active.model_copy(update={"paused": False}))
+
+
+def confirm(change: DesktopOperation) -> None:
+    """A release that answers may still be unable to read the data or to show its pages."""
+    if needs_restart(change) and (problem := readiness.unusable(change.service.url, _USABLE_SECONDS)):
+        raise PackageError("release_unusable", f"新版启动了，但{problem}")

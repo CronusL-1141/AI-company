@@ -1,8 +1,11 @@
 """Every way in first deals with a program change that was cut off, without taking over a live one."""
 
+import contextlib
 import json
 import os
+import socket
 import sys
+import threading
 import time
 from urllib.parse import unquote
 
@@ -232,6 +235,41 @@ def test_tool_calls_say_updating_only_while_someone_is(interrupted, monkeypatch)
             assert_original_wording()
         interrupted.record.write_text("{damaged")
         assert_original_wording()
+
+
+@pytest.fixture(params=["listens-before-it-has-loaded", "is-stopped"])
+def unanswering_service(request):
+    """A port that takes a request and never answers it."""
+    def take_and_hang_up():
+        with contextlib.suppress(OSError):  # The listener is closed at the end.
+            while True:
+                with listener.accept()[0] as connection:
+                    connection.recv(65536)
+
+    with socket.create_server(("127.0.0.1", 0)) as listener:
+        if request.param == "is-stopped":
+            threading.Thread(target=take_and_hang_up, daemon=True).start()
+        yield paths.api_url_for(listener.getsockname()[1])
+
+
+def test_a_request_that_is_never_answered_during_an_update_says_so(interrupted, monkeypatch, unanswering_service):
+    interrupted.cut_off(monkeypatch)
+    monkeypatch.delenv("AITEAM_API_URL", raising=False)
+    monkeypatch.setattr(_base, "_stdio_runtime", RuntimeStatus(
+        ok=True, state="running", db_path=str(interrupted.db), url=unanswering_service))
+
+    def call(method):
+        return _base._send_api_request(method, "/api/tasks", timeout=0.3)
+
+    with adapters.program_lock(interrupted.root):
+        assert call("GET")["error"] == "AI Team OS 正在更新，几秒后恢复，请稍后重试这次调用。"
+        for method in ("POST", "PUT", "DELETE"):
+            answer = call(method)
+            assert answer["error"] == answer["hint"] == (
+                "AI Team OS 正在更新，这次写入可能已经记下。几秒后先查一下，没有再重试。")
+            assert not answer["success"]
+    for method in ("GET", "POST"):
+        assert call(method)["error"].startswith("请求失败")
 
 
 def test_tool_calls_keep_the_pause_wording_while_a_paused_installation_is_updated(interrupted, monkeypatch):
