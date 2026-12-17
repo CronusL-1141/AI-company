@@ -24,7 +24,7 @@ from pydantic import ValidationError
 from aiteam.services.token_attribution import TranscriptUsageCursor, parse_transcript_usage
 from aiteam.services.usage_buckets import as_buckets
 from aiteam.types import TOKEN_LAYERS, UsageBucket
-from aiteam.usage_tally import USAGE_BUCKET_SECONDS, bucket_epoch, bucket_of_text
+from aiteam.usage_tally import USAGE_BUCKET_SECONDS, bucket_epoch
 
 T0 = datetime(2026, 11, 20, 10, 0, tzinfo=UTC)
 
@@ -76,13 +76,16 @@ class TestBucketClock:
         assert bucket_epoch(T0.timestamp() + 899.999) == int(T0.timestamp())
         assert bucket_epoch(T0.timestamp() + 900) == int(T0.timestamp()) + USAGE_BUCKET_SECONDS
 
-    @pytest.mark.parametrize("raw", ["2026-11-20T10:14:59.999Z", "2026-11-20T02:14:59.999-08:00"])
-    def test_reads_transcript_timestamps_with_any_offset(self, raw: str):
-        assert bucket_of_text(raw) == int(T0.timestamp())
-
-    @pytest.mark.parametrize("raw", [None, "", "yesterday", 17])
-    def test_unreadable_timestamps_have_no_bucket(self, raw):
-        assert bucket_of_text(raw) is None
+    @pytest.mark.parametrize(("raw", "placed"), [
+        ("2026-11-20T10:14:59.999Z", True), ("2026-11-20T02:14:59.999-08:00", True),
+        (None, False), ("", False), ("yesterday", False), (17, False),
+    ])
+    def test_transcript_buckets_accept_offsets_and_skip_unreadable_times(self, tmp_path, raw, placed):
+        row = json.loads(line("one", None, out=3))
+        row["timestamp"] = raw
+        usage = parse_transcript_usage(write(tmp_path / "time.jsonl", json.dumps(row) + "\n"))
+        assert [bucket[0] for bucket in usage["buckets"]] == ([int(T0.timestamp())] if placed else [])
+        assert usage["unbucketed_requests"] == (0 if placed else 1)
 
     def test_the_shared_type_rejects_an_unaligned_bucket(self):
         with pytest.raises(ValidationError):

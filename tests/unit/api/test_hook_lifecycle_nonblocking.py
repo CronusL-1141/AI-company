@@ -138,26 +138,21 @@ class _SlowParses:
         self._released.set()
         real_advance = token_attribution.TranscriptUsageCursor.advance
 
-        def unpatched_full(path):
-            # 整份解析内部也走游标，得绕开被打桩的 advance，否则一次解析会被算两次。
-            return real_advance(token_attribution.TranscriptUsageCursor(), path, final=True)
-
-        def slow_advance(cursor, path, *, final=False):
+        def slow_advance(cursor, path, **kwargs):
             self.calls += 1
-            result = real_advance(cursor, path, final=final)
+            result = real_advance(cursor, path, **kwargs)
             self._after_read()
             return result
 
-        def slow_full(path):
-            self.calls += 1
-            result = unpatched_full(path)
-            self._after_read()
-            return result
+        def unpatched_full(path, **kwargs):
+            # 只在后台作业结束后取对照值，使用整份解析的正常文件校验。
+            with monkeypatch.context() as patch:
+                patch.setattr(token_attribution.TranscriptUsageCursor, "advance", real_advance)
+                return token_attribution.parse_transcript_usage(path, **kwargs)
 
         self.unpatched_full = unpatched_full
 
         monkeypatch.setattr(token_attribution.TranscriptUsageCursor, "advance", slow_advance)
-        monkeypatch.setattr(token_attribution, "parse_transcript_usage", slow_full)
 
     def hold(self) -> None:
         self._released.clear()

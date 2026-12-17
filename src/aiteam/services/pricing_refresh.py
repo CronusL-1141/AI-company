@@ -38,7 +38,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_valida
 
 from aiteam import one_shot_child
 from aiteam.atomic_write import write_text_atomically
-from aiteam.clock import utc_now
+from aiteam.clock import parse_utc, utc_now
 from aiteam.config.pricing import LITELLM_TABLE_URL
 from aiteam.one_shot_child import OneShotChild, OneShotChildError
 from aiteam.services import claude_litellm, claude_pricing, claude_tariff
@@ -332,13 +332,14 @@ def _refresh_codex(table: Mapping[str, Any], now: datetime) -> dict[str, Any]:
 
 def _refresh_claude(table: Mapping[str, Any], now: datetime) -> dict[str, Any]:
     history = claude_tariff.history()
-    current = PricingClaudeCatalog.model_validate(history.latest)
+    current = PricingClaudeCatalog.model_validate(history.catalog_at(now.timestamp()))
     merged, skipped = claude_litellm.build_catalog(
         table, base=claude_pricing.bundled_catalog(), current=current, fetched_at=now,
     )
     if not history.invalid and claude_litellm.content_key(merged) == claude_litellm.content_key(current):
         return _reply("unchanged", version=current.version, skipped_models=skipped)
-    if current.in_use_from is not None and now <= current.in_use_from:
+    last = parse_utc(history.latest.get("in_use_from"))
+    if last is not None and now <= last:
         raise CatalogRejected("structure", "a new catalog cannot predate the one in use")
     claude_pricing.save_catalog(merged, clock=utc_now)
     return _reply("updated", version=merged.version, skipped_models=skipped)

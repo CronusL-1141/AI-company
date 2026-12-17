@@ -4,6 +4,7 @@ import json
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
+from io import BufferedReader
 from pathlib import Path
 
 import pytest
@@ -15,6 +16,7 @@ from aiteam.services import claude_pricing, claude_tariff, pricing_refresh
 from aiteam.services.token_attribution import TranscriptUsageCursor, parse_transcript_usage
 
 CHANGE = datetime(2026, 12, 20, 10, 5, 1, 500_000, tzinfo=UTC)
+VERIFIED_DAY = datetime(2026, 12, 16, tzinfo=UTC)  # Verified at 18:20:46 UTC, effective from midnight.
 MODEL = "claude-opus-5-5"
 
 
@@ -23,14 +25,15 @@ def price_data(tmp_path, monkeypatch):
     monkeypatch.setenv("AITEAM_DATA_DIR", str(tmp_path))
 
 
-def install(at, price, *, model=MODEL):
+def install(at, price, *, model=MODEL, only_model=False):
     catalog = claude_pricing.bundled_catalog().model_dump(mode="json")
     record = next(item for item in catalog["records"] if item["model"] == MODEL and item["speed"] == "standard")
-    record["model"] = model
-    record["rates"]["input"] = str(price)
-    catalog.update(version=f"test-{price}", in_use_from=at.isoformat())
-    claude_pricing.save_catalog(claude_pricing.parse_catalog(json.dumps(catalog)),
-                                clock=lambda: datetime.fromisoformat(catalog["in_use_from"]))
+    record.update(model=model, verified_at=at.isoformat())
+    record["rates"].update(input=str(price), output=str(price * 5))
+    if only_model:
+        catalog["records"] = [record]
+    catalog["version"] = f"test-{price}"
+    claude_pricing.save_catalog(claude_pricing.parse_catalog(json.dumps(catalog)), clock=lambda: at)
 
 
 def append(path, request, moment, *, model=MODEL, tokens=1):
@@ -47,6 +50,79 @@ def append(path, request, moment, *, model=MODEL, tokens=1):
 def price(usage):
     row, = usage["buckets"]
     return tuple(row[-2:])
+
+
+def test_upgraded_bundle_prices_an_existing_and_a_new_model_without_writing(tmp_path):
+    # The old table contained Opus at 7, and no Fable prices. The computer is still offline.
+    install(VERIFIED_DAY - timedelta(hours=2), 7, only_model=True)
+    folder = claude_tariff.catalog_directory()
+    before = {p.name: p.read_bytes() for p in folder.iterdir()}
+    source = tmp_path / "upgrade.jsonl"
+    append(source, "opus", VERIFIED_DAY)
+    append(source, "fable", VERIFIED_DAY, model="claude-fable-5-1")
+
+    usage = TranscriptUsageCursor().advance(source)
+    assert {row[1]: row[-2:] for row in usage["buckets"]} == {
+        MODEL: (4_000_000, 1), "claude-fable-5-1": (10_000_000, 1),
+    }
+    assert measure_file(str(source))["usage"] == usage
+    assert {p.name: p.read_bytes() for p in folder.iterdir()} == before
+
+
+def test_upgrade_keeps_the_latest_download_for_models_the_bundle_lacks(tmp_path):
+    install(VERIFIED_DAY - timedelta(days=2), 6, model="download-only")
+    install(VERIFIED_DAY - timedelta(hours=1), 7, model="download-only")
+    source = tmp_path / "local.jsonl"
+    append(source, "retained", VERIFIED_DAY, model="download-only")
+    assert price(parse_transcript_usage(source)) == (7_000_000, 1)
+
+
+def test_requests_before_the_verification_day_retain_their_download(tmp_path):
+    install(VERIFIED_DAY - timedelta(hours=1), 7)
+    source = tmp_path / "boundary.jsonl"
+    append(source, "earlier", VERIFIED_DAY - timedelta(microseconds=1))
+    append(source, "midnight", VERIFIED_DAY)
+    earlier, midnight = measure_file(str(source))["usage"]["buckets"]
+    assert earlier[-2:] == (7_000_000, 1)
+    assert midnight[-2:] == (4_000_000, 1)
+
+
+def test_a_later_download_on_the_verification_day_takes_precedence(tmp_path):
+    install(VERIFIED_DAY - timedelta(days=1), 7)
+    morning = VERIFIED_DAY + timedelta(hours=3)
+    install(morning, 6)
+    source = tmp_path / "morning.jsonl"
+    append(source, "before", morning - timedelta(microseconds=1))
+    append(source, "after", morning)
+    before, after = parse_transcript_usage(source)["buckets"]
+    assert before[-2:] == (4_000_000, 1)
+    assert after[-2:] == (6_000_000, 1)
+    assert claude_pricing.catalog_in_use().version == "test-6"
+
+
+def test_refresh_still_refuses_to_publish_before_the_first_catalog(monkeypatch):
+    day_before = VERIFIED_DAY - timedelta(days=1)
+    monkeypatch.setattr(pricing_refresh, "utc_now", lambda: day_before)
+    sample = Path(__file__).parents[2] / "fixtures/litellm/anthropic_sample.json"
+    result = pricing_refresh.refresh_catalog("local-table", download=lambda _: sample.read_bytes())["claude"]
+    assert result["diagnostics"]["error"] == "structure"
+    assert not claude_tariff.catalog_directory().exists()
+
+
+def test_newly_verified_bundle_unblocks_a_twelvefold_correction_on_the_next_refresh(monkeypatch):
+    install(VERIFIED_DAY - timedelta(days=1), 48, only_model=True)
+    entry = {"litellm_provider": "anthropic", "mode": "chat",
+             "input_cost_per_token": "0.000004", "output_cost_per_token": "0.000020"}
+    body = json.dumps({MODEL: entry, "new-arrival": entry}).encode()
+
+    def refresh(moment):
+        monkeypatch.setattr(pricing_refresh, "utc_now", lambda: moment)
+        return pricing_refresh.refresh_catalog("local-table", download=lambda _: body)["claude"]["diagnostics"]
+
+    # The same correction is too large against the download, but matches the newly checked bundle.
+    assert refresh(VERIFIED_DAY - timedelta(seconds=1))["error"] == "rate_jump"
+    assert refresh(VERIFIED_DAY + timedelta(hours=1))["outcome"] == "updated"
+    assert "new-arrival" in {row["model"] for row in claude_tariff.history().latest["records"]}
 
 
 def test_first_known_price_fills_an_old_request_even_in_a_live_cursor(tmp_path):
@@ -223,3 +299,35 @@ def test_live_and_replayed_requests_straddle_a_price_change_in_the_same_quarter(
     assert price(cursor.advance(transcript)) == expected
     assert price(parse_transcript_usage(transcript)) == expected
     assert price(measure_file(str(transcript))["usage"]) == expected
+
+
+def test_a_request_appended_during_read_waits_for_the_next_price_snapshot(tmp_path, monkeypatch):
+    transcript = tmp_path / "growing.jsonl"
+    cursor = TranscriptUsageCursor()
+    install(CHANGE - timedelta(seconds=1), 3)
+    append(transcript, "before", CHANGE - timedelta(microseconds=1))
+    open_file = Path.open
+
+    class GrowingTranscript(BufferedReader):
+        def __iter__(self):
+            # The first row is already priced when this reader resumes.
+            yield self.readline()
+            install(CHANGE, 6)
+            append(transcript, "after", CHANGE)
+            yield from iter(self.readline, b"")
+
+    def open_growing_transcript(path, mode="r", *args, **kwargs):
+        if path == transcript and mode == "rb":
+            return GrowingTranscript(open_file(path, mode, buffering=0))
+        return open_file(path, mode, *args, **kwargs)
+
+    with monkeypatch.context() as growing:
+        growing.setattr(Path, "open", open_growing_transcript)
+        initial = cursor.advance(transcript)
+    assert price(initial) == (3_000_000, 1)
+    assert initial["api_calls"] == 1
+
+    updated = cursor.advance(transcript)
+    assert price(updated) == (9_000_000, 2)
+    assert updated["api_calls"] == 2
+    assert updated == measure_file(str(transcript))["usage"]

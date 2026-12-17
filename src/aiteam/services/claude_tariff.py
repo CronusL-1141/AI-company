@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
 from decimal import Decimal, InvalidOperation
 from functools import cache, lru_cache
 from hashlib import sha256
@@ -151,19 +151,49 @@ def _first_period() -> _PricePeriod:
     return _PricePeriod(float("-inf"), _bundled_data(), Tariff(_bundled_data()))
 
 
+def _include_upgrade(periods: list[_PricePeriod]) -> _PricePeriod | None:
+    """Reapply the bundle at midnight UTC, ahead of any download at the exact same time."""
+    bundle = _bundled_data()
+    latest = max(parse_utc(row["verified_at"]) for row in bundle["records"] + bundle["unpriced_models"])
+    start = latest.replace(hour=0, minute=0, second=0, microsecond=0)
+    index = bisect_left(periods, start.timestamp(), key=lambda period: period.start)
+    previous = periods[index - 1].catalog
+    if index == 1 or previous is None:
+        return None  # Already on the bundle, or missing the preceding download.
+    known = {row["model"] for row in bundle["records"]}
+    extra = [row for row in previous["records"] if row["model"] not in known]
+    retained = {row["model"] for row in extra}
+    catalog = {
+        **bundle, "in_use_from": start.isoformat(), "records": bundle["records"] + extra,
+        "unpriced_models": [row for row in bundle["unpriced_models"] if row["model"] not in retained],
+    }
+    upgrade = _PricePeriod(start.timestamp(), catalog, Tariff(catalog))
+    periods.insert(index, upgrade)
+    return upgrade
+
+
 class TariffHistory:
     """One immutable view for an entire parse, including the original bundled rates."""
 
     def __init__(self, downloads: list[_PricePeriod], *, pending: bool = False) -> None:
         periods = [_first_period(), *sorted(downloads, key=lambda period: period.start)]
+        upgrade = _include_upgrade(periods) if downloads else None
         current = next(period for period in reversed(periods) if period.catalog is not None)
         self.latest = current.catalog
-        self.downloaded = current is not periods[0]
+        self.downloaded = current is not periods[0] and current is not upgrade
         self.pending = pending
         self.invalid = pending or current is not periods[-1]
         self.revision = tuple((period.start, period.tariff is not None) for period in periods)
         self._starts = tuple(period.start for period in periods[1:])
-        self._tariffs = tuple(period.tariff for period in periods)
+        self._periods = tuple(periods)
+
+    def _index_at(self, moment: float) -> int:
+        return bisect_right(self._starts, moment)
+
+    def catalog_at(self, moment: float) -> dict:
+        """Last readable catalog at the same boundary that prices the request."""
+        active = self._periods[:self._index_at(moment) + 1]
+        return next(period.catalog for period in reversed(active) if period.catalog is not None)
 
     def amount(
         self, moment: float, key: BucketKey, layers: Layers,
@@ -174,8 +204,8 @@ class TariffHistory:
             raise PriceHistoryGap
         _, model, tier = key
         # Only a missing quote can consult later snapshots. The first successful price wins.
-        for index in range(bisect_right(self._starts, moment), len(self._tariffs)):
-            tariff = self._tariffs[index]
+        for index in range(self._index_at(moment), len(self._periods)):
+            tariff = self._periods[index].tariff
             if tariff is None:
                 raise PriceHistoryGap
             result = tariff.quote(moment, model, tier, layers, speed, short, long)
@@ -237,13 +267,3 @@ def history(directory: Path | None = None, *, measuring: bool = False) -> Tariff
             periods.append(_PricePeriod(start.timestamp(), None, None))
             logger.warning("Unreadable Claude price period from %s", start.isoformat())
     return TariffHistory(periods)
-
-
-def amount_pico_usd(
-    key: BucketKey, layers: Layers, speed: str | None, short: int | None, long: int | None,
-) -> int | None:
-    """Quote a request whose only known time is the start of its bucket."""
-    try:
-        return history().amount(key[0], key, layers, speed, short, long)
-    except PriceHistoryGap:
-        return None
