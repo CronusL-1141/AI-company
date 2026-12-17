@@ -11,20 +11,23 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { Users, Activity, Clock, Wifi, FolderOpen, ChevronDown, ChevronRight } from 'lucide-react';
-import { useLiveTeamAgents, type TeamOverviewAgent } from '@/api/teamOverview';
+import { mergeMembers, useLiveTeamAgents, useRecentMembers, type TeamOverviewAgent } from '@/api/teamOverview';
 import { useProjects } from '@/api/projects';
 import { useT } from '@/i18n';
 import { ContextWatermarkBar } from '@/components/shared/ContextWatermarkBar';
 import { serverTimeMs } from '@/lib/datetime';
 import { agentKindLabel, isFreshWorking, readableAgentName } from '@/lib/agentPresentation';
 
-function useAllAgents(projectId?: string) {
+/** Working members of the active teams, with their latest others once `showOthers`; `total` counts all. */
+function useAllAgents(projectId: string | undefined, showOthers: boolean) {
   const node = useNodeFilter((state) => state.node);
   const { data, isLoading, error, dataUpdatedAt } = useLiveTeamAgents(node, projectId);
+  const { data: recent } = useRecentMembers(node, { projectId }, showOthers);
   const teams = data?.data;
-  const agents = useMemo(() => teams?.flatMap((team) => team.agents) ?? [], [teams]);
+  const agents = useMemo(() => mergeMembers(teams?.flatMap((team) => team.agents) ?? [], recent), [teams, recent]);
+  const total = teams?.reduce((sum, team) => sum + team.agent_count, 0) ?? 0;
 
-  return { agents, teams: teams ?? [], isLoading, error, refreshedAt: dataUpdatedAt };
+  return { agents, total, teams: teams ?? [], loaded: !!teams, isLoading, error, refreshedAt: dataUpdatedAt };
 }
 
 const STATUS_ORDER: Record<AgentStatus, number> = { busy: 0, waiting: 1, offline: 2 };
@@ -115,7 +118,7 @@ function StatusBadge({ status }: StatusBadgeProps) {
 interface StatCardProps {
   icon: React.ElementType;
   label: string;
-  value: number;
+  value: number | string;
   colorClass?: string;
 }
 
@@ -185,9 +188,8 @@ export function AgentLivePage() {
   const projects = projectsData?.data ?? [];
 
   const selectedProject = projectFilter === '__all__' ? undefined : projectFilter;
-  const { agents, teams, isLoading, error, refreshedAt } = useAllAgents(selectedProject);
-
   const [showDormant, setShowDormant] = useState(false);
+  const { agents, total, teams, loaded, isLoading, error, refreshedAt } = useAllAgents(selectedProject, showDormant);
   const { active: activeAgents, dormant: dormantAgents } = useMemo(
     () => partitionAgents(agents),
     [agents, refreshedAt],
@@ -202,6 +204,7 @@ export function AgentLivePage() {
       members: [...members].sort((a, b) => Number(b.role === 'leader') - Number(a.role === 'leader')),
     }));
   }, [activeAgents, teams]);
+  const dormantCount = total - activeAgents.length;
   const leaderCount = activeAgents.filter((agent) => agent.role === 'leader').length;
 
   return (
@@ -238,13 +241,13 @@ export function AgentLivePage() {
         <StatCard
           icon={Activity}
           label={t.agentLive.statBusyLeaders}
-          value={leaderCount}
+          value={loaded ? leaderCount : '--'}
           colorClass="text-green-500"
         />
         <StatCard
           icon={Users}
           label={t.agentLive.statBusyMembers}
-          value={activeAgents.length - leaderCount}
+          value={loaded ? activeAgents.length - leaderCount : '--'}
         />
       </div>
 
@@ -268,7 +271,7 @@ export function AgentLivePage() {
         <p className="text-sm text-destructive">
           {t.agentLive.loadFailed((error as Error).message)}
         </p>
-      ) : agents.length === 0 ? (
+      ) : total === 0 ? (
         <div className="py-16 text-center">
           <Users className="mx-auto h-12 w-12 text-muted-foreground/40" />
           <p className="mt-4 text-sm font-medium text-muted-foreground">{t.agentLive.noAgents}</p>
@@ -290,7 +293,7 @@ export function AgentLivePage() {
             </section>
           ))}
 
-          {dormantAgents.length > 0 && (
+          {dormantCount > 0 && (
             <div className="space-y-4 border-t pt-4">
               <button
                 type="button"
@@ -302,7 +305,7 @@ export function AgentLivePage() {
                 ) : (
                   <ChevronRight className="h-4 w-4" />
                 )}
-                <span>{t.agentLive.dormantSection(dormantAgents.length)}</span>
+                <span>{t.agentLive.dormantSection(dormantCount)}</span>
                 <span className="text-xs">
                   {showDormant ? t.agentLive.dormantCollapse : t.agentLive.dormantExpand}
                 </span>
@@ -312,6 +315,11 @@ export function AgentLivePage() {
                   {dormantAgents.map((agent) => (
                     <AgentCard key={agent.id} agent={agent} />
                   ))}
+                  {dormantAgents.length > 0 && dormantCount > dormantAgents.length && (
+                    <p className="p-3 text-sm text-muted-foreground">
+                      {t.common.membersNotListed(dormantCount - dormantAgents.length)}
+                    </p>
+                  )}
                 </div>
               )}
             </div>

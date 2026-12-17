@@ -37,6 +37,7 @@ from aiteam.api.lifecycle_diagnostics import (
 )
 from aiteam.api.local_boundary import DEV_ORIGIN_PATTERN, LocalBoundaryMiddleware
 from aiteam.api.routes import api_router
+from aiteam.api.table_changes import table_change_feed
 from aiteam.local_access import configured_hosts
 from aiteam.paths import DataDirMissing, bind_api_data_dir, cc_config_dir, is_loopback_host, resolve_data_dir
 from aiteam.runtime import provider, registry, source_snapshot
@@ -322,7 +323,7 @@ async def _background_work(app: FastAPI) -> AsyncGenerator[None, None]:
     at once (pricing_refresh.stop_refresh), outside the exit-write budget the
     account monitor's stop uses.
     """
-    async with account_monitor_lifespan(app, default_db_url()):
+    async with account_monitor_lifespan(app, default_db_url()), table_change_feed():
         try:
             yield
         finally:

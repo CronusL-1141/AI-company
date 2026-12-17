@@ -1,7 +1,8 @@
 import { useInfiniteQuery, useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { apiFetch } from './client';
+import { FALLBACK_REFRESH_MS } from './refreshRules';
 import type {
-  Task, TaskWallResponse, TaskWallDigest, CompletedTaskPage, DigestItem, APIResponse, APIListResponse,
+  Task, TaskWallResponse, CompletedTaskPage, DigestItem, APIResponse, APIListResponse,
 } from '../types';
 
 export interface TaskWriteResponse extends APIResponse<Task> {
@@ -14,22 +15,6 @@ export interface TaskWriteResponse extends APIResponse<Task> {
 const OPEN_TASK_CEILING = 500;
 const COMPLETED_PAGE = 50;
 
-export function useTasks(teamId: string) {
-  return useQuery({
-    queryKey: ['teams', teamId, 'tasks'],
-    queryFn: () => apiFetch<APIListResponse<Task>>(`/api/teams/${teamId}/tasks`),
-    enabled: !!teamId,
-  });
-}
-
-export function useTaskWall(teamId: string) {
-  return useQuery({
-    queryKey: ['task-wall', teamId],
-    queryFn: () => apiFetch<TaskWallResponse>(`/api/teams/${teamId}/task-wall`),
-    enabled: !!teamId,
-  });
-}
-
 export function useProjectTaskWall(projectId: string) {
   return useQuery({
     queryKey: ['project-task-wall', projectId],
@@ -39,6 +24,7 @@ export function useProjectTaskWall(projectId: string) {
       `/api/projects/${projectId}/task-wall?limit=${OPEN_TASK_CEILING}&fields=card`,
     ),
     enabled: !!projectId,
+    refetchInterval: FALLBACK_REFRESH_MS,
   });
 }
 
@@ -62,19 +48,6 @@ export function useCompletedTasks(projectId: string, enabled: boolean) {
 
 export function completedTasksKey(projectId: string) {
   return ['project-task-completed', projectId];
-}
-
-/**
- * The digest alone (a few KB): counts for the overview's project cards. Keyed under
- * 'projects' like the full wall these cards read before, so task events do not
- * refetch one digest per card; project events and focus do.
- */
-export function useProjectTaskDigest(projectId: string) {
-  return useQuery({
-    queryKey: ['projects', projectId, 'task-digest'],
-    queryFn: () => apiFetch<TaskWallDigest>(`/api/projects/${projectId}/task-wall/digest`),
-    enabled: !!projectId,
-  });
 }
 
 /**
@@ -112,10 +85,9 @@ export function useRunTask() {
         method: 'POST',
         body: JSON.stringify(data),
       }),
-    onSuccess: (_data, variables) => {
-      void queryClient.invalidateQueries({ queryKey: ['teams', variables.team_id, 'tasks'] });
+    onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ['project-task-wall'] });
-      void queryClient.invalidateQueries({ queryKey: ['task-wall', variables.team_id] });
+      void queryClient.invalidateQueries({ queryKey: ['task-wall'] });
     },
   });
 }

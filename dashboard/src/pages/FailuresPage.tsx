@@ -145,7 +145,7 @@ export function FailuresPage() {
   const { data: eventsData, isLoading, error: eventsError } = useFailureEvents(apiProjectId);
   const error = eventsError ?? projectsError;
   const allEvents = useMemo(() => {
-    return [...eventsData].sort(
+    return [...(eventsData ?? [])].sort(
       (x, y) => serverTimeMs(y.timestamp) - serverTimeMs(x.timestamp),
     );
   }, [eventsData]);

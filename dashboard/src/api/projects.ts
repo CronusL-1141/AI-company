@@ -138,3 +138,26 @@ export function useProjectSummary(projectId: string) {
     refetchInterval: 30_000,
   });
 }
+
+/** One project in a list of projects: counts only, no sessions and worktrees. */
+export interface ProjectBrief {
+  project_id: string;
+  status: 'active' | 'inactive';
+  active_teams: number;
+  pending_tasks: number;
+  running_tasks: number;
+  open_tasks: number;
+  completed_tasks: number;
+  last_activity_at: string | null;
+  top_tasks: ProjectSummary['top_tasks'];
+}
+
+/** Every listed project's brief by project id. */
+export function useProjectBriefs() {
+  return useQuery({
+    queryKey: ['projects', 'briefs'],
+    queryFn: () => apiFetch<APIListResponse<ProjectBrief>>('/api/projects/briefs'),
+    select: (page) => new Map(page.data.map((brief) => [brief.project_id, brief])),
+    refetchInterval: 30_000,
+  });
+}

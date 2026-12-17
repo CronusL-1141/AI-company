@@ -662,6 +662,11 @@ class EventModel(OriginNodeMixin, Base):
     """Events table."""
 
     __tablename__ = "events"
+    __table_args__ = (
+        # The log is read newest first, whole or one type at a time.
+        Index("ix_events_timestamp", "timestamp"),
+        Index("ix_events_type_timestamp", "type", "timestamp"),
+    )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
     type: Mapped[str] = mapped_column(String(50), nullable=False, index=True)
@@ -793,6 +798,13 @@ class AgentActivityModel(OriginNodeMixin, Base):
     """Agent activity records table."""
 
     __tablename__ = "agent_activities"
+    __table_args__ = (
+        # One agent's rows newest first, and per-agent statistics over the whole table
+        # without reading its wide rows (StorageRepository._activity_totals).
+        Index("ix_agent_activities_agent_time", "agent_id", "timestamp", "tool_name", "status", "duration_ms"),
+        # Every agent's rows of a time window, and the latest failures.
+        Index("ix_agent_activities_time", "timestamp", "agent_id", "status"),
+    )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
     agent_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)

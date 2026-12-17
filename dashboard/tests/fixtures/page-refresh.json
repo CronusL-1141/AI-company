@@ -1,0 +1,560 @@
+{
+  "reads": [
+    {
+      "family": "teams",
+      "request": "/api/teams?project_id=PROJECT&status=active",
+      "tables": [
+        "teams"
+      ]
+    },
+    {
+      "family": "teams",
+      "request": "/api/teams/TEAM/agents",
+      "tables": [
+        "agents",
+        "teams"
+      ]
+    },
+    {
+      "family": "team-names",
+      "request": "/api/teams/dashboard/names",
+      "tables": [
+        "teams"
+      ]
+    },
+    {
+      "family": "team-dashboard-summary",
+      "request": "/api/teams/dashboard/summary?current=true&recent_members=10",
+      "tables": [
+        "agents",
+        "tasks",
+        "teams"
+      ]
+    },
+    {
+      "family": "team-live-agents",
+      "request": "/api/teams/dashboard/live-agents?recent_members=0",
+      "tables": [
+        "agents",
+        "teams"
+      ]
+    },
+    {
+      "family": "meetings",
+      "request": "/api/meetings?limit=60&offset=0",
+      "tables": [
+        "meetings",
+        "teams"
+      ]
+    },
+    {
+      "family": "meetings",
+      "request": "/api/meetings/MEETING",
+      "tables": [
+        "meetings"
+      ]
+    },
+    {
+      "family": "meetings",
+      "request": "/api/meetings/MEETING/messages",
+      "tables": [
+        "meeting_messages"
+      ]
+    },
+    {
+      "family": "activities",
+      "request": "/api/agents/AGENT/activities?limit=50",
+      "tables": [
+        "agent_activities"
+      ]
+    },
+    {
+      "family": "tasks",
+      "request": "/api/tasks/TASK",
+      "tables": [
+        "task_memos",
+        "tasks"
+      ]
+    },
+    {
+      "family": "tasks",
+      "request": "/api/tasks/TASK/subtasks",
+      "tables": [
+        "task_memos",
+        "tasks"
+      ]
+    },
+    {
+      "family": "task-wall",
+      "request": "/api/task-wall/waiting-user",
+      "tables": [
+        "tasks"
+      ]
+    },
+    {
+      "family": "project-task-wall",
+      "request": "/api/projects/PROJECT/task-wall?limit=500&fields=card",
+      "tables": [
+        "agents",
+        "events",
+        "projects",
+        "task_memos",
+        "tasks",
+        "teams"
+      ]
+    },
+    {
+      "family": "events",
+      "request": "/api/events?limit=50",
+      "tables": [
+        "events"
+      ]
+    },
+    {
+      "family": "failure-events",
+      "request": "/api/events?limit=100&each_type=task.failure_analyzed&each_type=task.failed",
+      "tables": [
+        "events"
+      ]
+    },
+    {
+      "family": "decisions",
+      "request": "/api/decisions?team_id=TEAM&limit=50",
+      "tables": [
+        "events"
+      ]
+    },
+    {
+      "family": "workflows",
+      "request": "/api/workflows?fields=card",
+      "tables": [
+        "workflow_runs"
+      ]
+    },
+    {
+      "family": "workflows",
+      "request": "/api/workflows/RUN",
+      "tables": [
+        "workflow_runs"
+      ]
+    },
+    {
+      "family": "workflows",
+      "request": "/api/workflows/RUN/agents",
+      "tables": [
+        "workflow_agents"
+      ]
+    },
+    {
+      "family": "projects",
+      "request": "/api/projects",
+      "tables": [
+        "projects"
+      ]
+    },
+    {
+      "family": "projects",
+      "request": "/api/projects/PROJECT",
+      "tables": [
+        "phases",
+        "projects"
+      ]
+    },
+    {
+      "family": "projects",
+      "request": "/api/projects/briefs",
+      "tables": [
+        "agents",
+        "projects",
+        "tasks",
+        "teams"
+      ]
+    },
+    {
+      "family": "projects",
+      "request": "/api/projects/PROJECT/summary",
+      "tables": [
+        "agents",
+        "events",
+        "projects",
+        "task_memos",
+        "tasks",
+        "teams"
+      ]
+    }
+  ],
+  "writes": {
+    "create a project": {
+      "changed": [
+        "phases",
+        "projects"
+      ],
+      "events": [],
+      "tables": [
+        "phases",
+        "projects"
+      ]
+    },
+    "rename a project": {
+      "changed": [
+        "projects"
+      ],
+      "events": [],
+      "tables": [
+        "projects"
+      ]
+    },
+    "hook SessionStart": {
+      "changed": [
+        "channel_session_identities",
+        "channel_session_names",
+        "events"
+      ],
+      "events": [
+        "cc.session_start"
+      ],
+      "tables": [
+        "channel_session_identities",
+        "channel_session_names",
+        "events"
+      ]
+    },
+    "hook SubagentStart": {
+      "changed": [
+        "agents",
+        "events",
+        "teams"
+      ],
+      "events": [
+        "agent.status_changed",
+        "decision.agent_created"
+      ],
+      "tables": [
+        "agents",
+        "events",
+        "teams"
+      ]
+    },
+    "hook PreToolUse": {
+      "changed": [
+        "agent_activities",
+        "agents",
+        "events",
+        "hook_event_receipts"
+      ],
+      "events": [
+        "cc.tool_use"
+      ],
+      "tables": [
+        "agent_activities",
+        "agents",
+        "events",
+        "hook_event_receipts"
+      ]
+    },
+    "hook PostToolUse": {
+      "changed": [
+        "agent_activities",
+        "agents",
+        "events",
+        "hook_event_receipts"
+      ],
+      "events": [
+        "cc.tool_complete"
+      ],
+      "tables": [
+        "agent_activities",
+        "agents",
+        "events",
+        "hook_event_receipts"
+      ]
+    },
+    "hook SubagentStop": {
+      "changed": [
+        "agents",
+        "events"
+      ],
+      "events": [],
+      "tables": [
+        "agents",
+        "events"
+      ]
+    },
+    "hook Stop": {
+      "changed": [],
+      "events": [],
+      "tables": []
+    },
+    "hook SessionEnd": {
+      "changed": [
+        "agents",
+        "events",
+        "teams"
+      ],
+      "events": [
+        "cc.session_end"
+      ],
+      "tables": [
+        "agents",
+        "events",
+        "teams"
+      ]
+    },
+    "a team is reopened in the project": {
+      "changed": [
+        "teams"
+      ],
+      "events": [],
+      "tables": [
+        "agents",
+        "teams"
+      ]
+    },
+    "register an agent": {
+      "changed": [
+        "agents",
+        "events"
+      ],
+      "events": [],
+      "tables": [
+        "agents",
+        "events"
+      ]
+    },
+    "set an agent's status": {
+      "changed": [
+        "agents",
+        "events"
+      ],
+      "events": [
+        "agent.status_changed"
+      ],
+      "tables": [
+        "agents",
+        "events"
+      ]
+    },
+    "create a task": {
+      "changed": [
+        "tasks"
+      ],
+      "events": [
+        "task.created"
+      ],
+      "tables": [
+        "tasks"
+      ]
+    },
+    "start a task": {
+      "changed": [
+        "events",
+        "tasks"
+      ],
+      "events": [
+        "task.status_changed"
+      ],
+      "tables": [
+        "events",
+        "tasks"
+      ]
+    },
+    "add a progress memo": {
+      "changed": [
+        "task_memos"
+      ],
+      "events": [],
+      "tables": [
+        "task_memos"
+      ]
+    },
+    "a task waits on the user": {
+      "changed": [
+        "events",
+        "tasks"
+      ],
+      "events": [
+        "task.status_changed"
+      ],
+      "tables": [
+        "events",
+        "tasks"
+      ]
+    },
+    "a task fails": {
+      "changed": [
+        "events",
+        "tasks"
+      ],
+      "events": [
+        "task.status_changed"
+      ],
+      "tables": [
+        "events",
+        "tasks"
+      ]
+    },
+    "analyse a failure": {
+      "changed": [
+        "events",
+        "task_memos"
+      ],
+      "events": [],
+      "tables": [
+        "events",
+        "task_memos"
+      ]
+    },
+    "diagnose a failure": {
+      "changed": [
+        "events"
+      ],
+      "events": [],
+      "tables": [
+        "events"
+      ]
+    },
+    "complete a task": {
+      "changed": [
+        "agents",
+        "events",
+        "tasks"
+      ],
+      "events": [
+        "task.completed",
+        "task.status_changed"
+      ],
+      "tables": [
+        "agents",
+        "events",
+        "tasks"
+      ]
+    },
+    "report an issue": {
+      "changed": [
+        "tasks"
+      ],
+      "events": [],
+      "tables": [
+        "tasks"
+      ]
+    },
+    "create tasks together": {
+      "changed": [
+        "task_create_batches",
+        "tasks"
+      ],
+      "events": [
+        "task.created"
+      ],
+      "tables": [
+        "task_create_batches",
+        "tasks"
+      ]
+    },
+    "open a meeting": {
+      "changed": [
+        "events",
+        "meetings"
+      ],
+      "events": [
+        "meeting.started"
+      ],
+      "tables": [
+        "events",
+        "meetings"
+      ]
+    },
+    "speak in a meeting": {
+      "changed": [
+        "events",
+        "meeting_messages"
+      ],
+      "events": [
+        "meeting.message"
+      ],
+      "tables": [
+        "events",
+        "meeting_messages",
+        "meetings"
+      ]
+    },
+    "conclude a meeting": {
+      "changed": [
+        "events",
+        "meetings"
+      ],
+      "events": [
+        "meeting.concluded"
+      ],
+      "tables": [
+        "events",
+        "meetings"
+      ]
+    },
+    "a workflow run is read": {
+      "changed": [
+        "events",
+        "workflow_agents",
+        "workflow_runs"
+      ],
+      "events": [
+        "workflow.completed"
+      ],
+      "tables": [
+        "events",
+        "workflow_agents",
+        "workflow_runs"
+      ]
+    },
+    "delete an agent": {
+      "changed": [
+        "agents",
+        "events"
+      ],
+      "events": [
+        "agent.removed"
+      ],
+      "tables": [
+        "agents",
+        "events"
+      ]
+    },
+    "finish a team": {
+      "changed": [
+        "teams"
+      ],
+      "events": [],
+      "tables": [
+        "agents",
+        "teams"
+      ]
+    },
+    "delete a team": {
+      "changed": [
+        "teams"
+      ],
+      "events": [],
+      "tables": [
+        "teams"
+      ]
+    },
+    "delete a project": {
+      "changed": [
+        "phases",
+        "projects",
+        "task_create_batches",
+        "task_memos",
+        "tasks"
+      ],
+      "events": [],
+      "tables": [
+        "meeting_messages",
+        "phases",
+        "projects",
+        "task_create_batches",
+        "task_memos",
+        "tasks"
+      ]
+    }
+  }
+}

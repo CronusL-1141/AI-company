@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import logging
 import subprocess
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 logger = logging.getLogger(__name__)
@@ -19,6 +20,11 @@ logger = logging.getLogger(__name__)
 # Tighter than git_ops._run_git's 30s default: a broken/unreachable worktree
 # must not stall the project_summary response (design §4/(c) point 5).
 _GIT_TIMEOUT = 8
+
+# Every git command of every probe runs in this pool: a project's worktrees are read
+# side by side, and however many projects are asked for, at most this many run at once.
+_GIT_PROCESSES = 4
+_GIT_POOL = ThreadPoolExecutor(max_workers=_GIT_PROCESSES, thread_name_prefix="worktree-git")
 
 # Fallback base branch when `origin/HEAD` has no symbolic ref configured
 # (true for this repo today; see worktree-governance-design.md section 3
@@ -110,17 +116,33 @@ def _is_merged(path: str, base_branch: str) -> bool | None:
     return None  # base branch missing / other git failure — don't guess
 
 
+def _probe_worktree(entry: dict, base_branch: str) -> dict:
+    """One subordinate worktree as reported. Its two commands run one after the other,
+    so a worktree that hangs holds a single slot of the pool until it times out."""
+    path = entry["path"]
+    return {
+        "path": path,
+        "branch": entry.get("branch"),
+        "head": (entry.get("head") or "")[:8],
+        "dirty": _is_dirty(path),
+        "merged": _is_merged(path, base_branch),
+        "locked": bool(entry.get("locked", False)),
+        "locked_reason": entry.get("locked_reason") or None,
+    }
+
+
 def detect_worktrees(root_path: str) -> list[dict]:
     """Detect all non-main worktrees for the project at root_path.
 
     Returns one dict per subordinate worktree: path, branch, head (short),
     dirty, merged, locked, locked_reason. Returns [] on any failure so a
     broken probe never breaks project_summary (same contract as session_probe).
+    Blocks on git: call it from a thread.
     """
     try:
         if not root_path or not Path(root_path).is_dir():
             return []
-        code, out, _ = _run_git(["worktree", "list", "--porcelain"], root_path)
+        code, out, _ = _GIT_POOL.submit(_run_git, ["worktree", "list", "--porcelain"], root_path).result()
         if code != 0 or not out:
             return []
         entries = _parse_porcelain(out)
@@ -128,22 +150,12 @@ def detect_worktrees(root_path: str) -> list[dict]:
             return []  # only the main worktree — nothing subordinate to report
 
         main_path = str(Path(entries[0]["path"]).resolve())
-        base_branch = _resolve_base_branch(root_path)
-
-        result: list[dict] = []
-        for entry in entries[1:]:
-            wt_path = entry.get("path", "")
-            if not wt_path or str(Path(wt_path).resolve()) == main_path:
-                continue  # defensive: never treat the main worktree as subordinate
-            result.append({
-                "path": wt_path,
-                "branch": entry.get("branch"),
-                "head": (entry.get("head") or "")[:8],
-                "dirty": _is_dirty(wt_path),
-                "merged": _is_merged(wt_path, base_branch),
-                "locked": bool(entry.get("locked", False)),
-                "locked_reason": entry.get("locked_reason") or None,
-            })
-        return result
+        # defensive: never treat the main worktree as subordinate
+        subordinate = [
+            entry for entry in entries[1:]
+            if entry.get("path") and str(Path(entry["path"]).resolve()) != main_path
+        ]
+        base_branch = _GIT_POOL.submit(_resolve_base_branch, root_path).result()
+        return list(_GIT_POOL.map(lambda entry: _probe_worktree(entry, base_branch), subordinate))
     except Exception:  # noqa: BLE001 — probe failure must not affect callers
         return []

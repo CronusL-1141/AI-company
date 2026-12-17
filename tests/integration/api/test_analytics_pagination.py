@@ -60,7 +60,8 @@ async def test_ranking_sql_pagination_and_global_metrics(tmp_path, monkeypatch):
             assert first["total_activities"] == 109
             assert first["limit"] == 20 and first["offset"] == 0
             assert len(first["data"]) == 20
-            assert queries and "LIMIT" in queries[-1][0] and queries[-1][1][-2:] == (20, 0)
+            page_query = next(query for query in reversed(queries) if "LIMIT" in query[0])
+            assert page_query[1][-2:] == (20, 0)
             assert [row["agent_id"] for row in first["data"]] == [row[0] for row in expected[0][:20]]
             ids = []
             for offset in range(0, 107, 20):

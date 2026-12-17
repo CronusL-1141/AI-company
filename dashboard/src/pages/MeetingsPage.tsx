@@ -1,5 +1,4 @@
 import { useState, useMemo } from 'react';
-import { useQueries } from '@tanstack/react-query';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -22,23 +21,19 @@ import {
   DialogTrigger,
 } from '@/components/ui/dialog';
 import { MeetingCard } from '@/components/meetings/MeetingCard';
+import { TeamsNotListed } from '@/components/teams/TeamsNotListed';
 import { useToast } from '@/components/shared/useToast';
-import { useTeams } from '@/api/teams';
+import { useTeamNames } from '@/api/teams';
 import { useProjects } from '@/api/projects';
-import { useCreateMeeting } from '@/api/meetings';
-import { apiFetch } from '@/api/client';
+import { MEETINGS_PER_PAGE, useCreateMeeting, useMeetings } from '@/api/meetings';
 import { useT } from '@/i18n';
 import { MessageSquare, Plus, Filter, FolderOpen } from 'lucide-react';
-import type { Meeting, APIListResponse } from '@/types';
-import { serverTimeMs } from '@/lib/datetime';
 
 type StatusFilter = 'all' | 'active' | 'concluded';
 
 export function MeetingsPage() {
   const t = useT();
-  const { data: teamsData, isLoading: teamsLoading, error: teamsError } = useTeams();
   const { data: projectsData, error: projectsError } = useProjects();
-  const allTeams = useMemo(() => teamsData?.data ?? [], [teamsData]);
   const projects = projectsData?.data ?? [];
 
   const [projectFilter, setProjectFilter] = useState('__all__');
@@ -48,59 +43,32 @@ export function MeetingsPage() {
   const [newAgenda, setNewAgenda] = useState('');
   const [newTeamId, setNewTeamId] = useState('');
 
-  const teams = useMemo(() => {
-    if (projectFilter === '__all__') return allTeams;
-    return allTeams.filter((team) => team.project_id === projectFilter);
-  }, [allTeams, projectFilter]);
+  const [page, setPage] = useState(0);
+
+  const projectId = projectFilter === '__all__' ? '' : projectFilter;
+  const { data: teamsData, error: teamsError } = useTeamNames(projectId);
+  const teams = teamsData?.data ?? [];
 
   const createMeeting = useCreateMeeting();
   const { showToast, toastNode } = useToast();
 
-  const meetingQueries = useQueries({
-    queries: teams.map((team) => ({
-      queryKey: ['meetings', team.id],
-      queryFn: () =>
-        apiFetch<APIListResponse<Meeting>>(`/api/teams/${team.id}/meetings`),
-      enabled: !!team.id,
-    })),
+  const { data: meetingPage, isLoading, error: meetingsError } = useMeetings({
+    projectId, status: statusFilter === 'all' ? undefined : statusFilter, page,
   });
+  const error = meetingsError ?? teamsError ?? projectsError;
+  const meetings = useMemo(() => meetingPage?.data ?? [], [meetingPage]);
+  const total = meetingPage?.total ?? 0;
+  // Counts of a page not loaded are unknown, not zero.
+  const activeCount = meetingPage ? meetingPage.by_status.active ?? 0 : '--';
+  const concludedCount = meetingPage ? meetingPage.by_status.concluded ?? 0 : '--';
+  const everyCount = meetingPage ? Object.values(meetingPage.by_status).reduce((sum, count) => sum + count, 0) : '--';
+  const activeMeetings = useMemo(() => meetings.filter((m) => m.status === 'active'), [meetings]);
+  const concludedMeetings = useMemo(() => meetings.filter((m) => m.status === 'concluded'), [meetings]);
 
-  const isLoading = teamsLoading || meetingQueries.some((q) => q.isLoading);
-  const error = teamsError ?? projectsError ?? meetingQueries.find((q) => q.error)?.error;
-
-  const allMeetings = useMemo(() => {
-    const result: Meeting[] = [];
-    for (const q of meetingQueries) {
-      if (q.data?.data) {
-        result.push(...q.data.data);
-      }
-    }
-    result.sort(
-      (a, b) =>
-        serverTimeMs(b.created_at) - serverTimeMs(a.created_at),
-    );
-    return result;
-  }, [meetingQueries]);
-
-  const filteredMeetings = useMemo(() => {
-    if (statusFilter === 'all') return allMeetings;
-    return allMeetings.filter((m) => m.status === statusFilter);
-  }, [allMeetings, statusFilter]);
-
-  const activeMeetings = useMemo(
-    () => filteredMeetings.filter((m) => m.status === 'active'),
-    [filteredMeetings],
-  );
-
-  const concludedMeetings = useMemo(
-    () => filteredMeetings.filter((m) => m.status === 'concluded'),
-    [filteredMeetings],
-  );
-
-  const activeCount = allMeetings.filter((m) => m.status === 'active').length;
-  const concludedCount = allMeetings.filter(
-    (m) => m.status === 'concluded',
-  ).length;
+  function showStatus(status: StatusFilter) {
+    setStatusFilter(status);
+    setPage(0);
+  }
 
   function handleCreate() {
     if (!newTopic.trim() || !newTeamId) return;
@@ -134,7 +102,7 @@ export function MeetingsPage() {
 
         <div className="flex items-center gap-3">
           {/* Project filter */}
-          <Select value={projectFilter} onValueChange={(v) => setProjectFilter(v ?? '__all__')}>
+          <Select value={projectFilter} onValueChange={(v) => { setProjectFilter(v ?? '__all__'); setPage(0); }}>
             <SelectTrigger className="h-8 w-[180px] text-sm">
               <FolderOpen className="mr-1.5 h-3.5 w-3.5" />
               <SelectValue placeholder={t.common.allProjects} />
@@ -154,17 +122,17 @@ export function MeetingsPage() {
             <Filter className="h-3.5 w-3.5 text-muted-foreground" />
             <div className="flex rounded-lg border border-input bg-muted/30 p-0.5">
               <button
-                onClick={() => setStatusFilter('all')}
+                onClick={() => showStatus('all')}
                 className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
                   statusFilter === 'all'
                     ? 'bg-background text-foreground shadow-sm'
                     : 'text-muted-foreground hover:text-foreground'
                 }`}
               >
-                {t.meetings.all(allMeetings.length)}
+                {t.meetings.all(everyCount)}
               </button>
               <button
-                onClick={() => setStatusFilter('active')}
+                onClick={() => showStatus('active')}
                 className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
                   statusFilter === 'active'
                     ? 'bg-background text-foreground shadow-sm'
@@ -174,7 +142,7 @@ export function MeetingsPage() {
                 {t.meetings.active(activeCount)}
               </button>
               <button
-                onClick={() => setStatusFilter('concluded')}
+                onClick={() => showStatus('concluded')}
                 className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
                   statusFilter === 'concluded'
                     ? 'bg-background text-foreground shadow-sm'
@@ -221,6 +189,7 @@ export function MeetingsPage() {
                             {tm.name}
                           </SelectItem>
                         ))}
+                        <TeamsNotListed count={(teamsData?.total ?? 0) - teams.length} />
                       </SelectContent>
                     </Select>
                   </div>
@@ -278,7 +247,7 @@ export function MeetingsPage() {
         </div>
       ) : error ? (
         <p role="alert" className="text-sm text-destructive">{t.common.loadFailed(error.message)}</p>
-      ) : filteredMeetings.length === 0 ? (
+      ) : meetings.length === 0 ? (
         <div className="rounded-lg border bg-muted/30 p-12 text-center">
           <MessageSquare className="mx-auto h-10 w-10 text-muted-foreground/50" />
           <p className="mt-3 text-sm text-muted-foreground">
@@ -295,7 +264,7 @@ export function MeetingsPage() {
           {activeMeetings.length > 0 && (
             <section className="space-y-3">
               <h2 className="text-sm font-medium text-muted-foreground">
-                {t.meetings.activeSection(activeMeetings.length)}
+                {t.meetings.activeSection(activeCount)}
               </h2>
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
                 {activeMeetings.map((meeting) => (
@@ -309,7 +278,7 @@ export function MeetingsPage() {
           {concludedMeetings.length > 0 && (
             <section className="space-y-3">
               <h2 className="text-sm font-medium text-muted-foreground">
-                {t.meetings.concludedSection(concludedMeetings.length)}
+                {t.meetings.concludedSection(concludedCount)}
               </h2>
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
                 {concludedMeetings.map((meeting) => (
@@ -317,6 +286,19 @@ export function MeetingsPage() {
                 ))}
               </div>
             </section>
+          )}
+
+          {total > MEETINGS_PER_PAGE && (
+            <div className="flex items-center justify-end gap-2">
+              <Button size="sm" variant="outline" disabled={page === 0} onClick={() => setPage(page - 1)}>
+                {t.common.previous}
+              </Button>
+              <span className="text-xs tabular-nums text-muted-foreground">{page + 1}</span>
+              <Button size="sm" variant="outline" disabled={(page + 1) * MEETINGS_PER_PAGE >= total}
+                onClick={() => setPage(page + 1)}>
+                {t.common.next}
+              </Button>
+            </div>
           )}
         </>
       )}

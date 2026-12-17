@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 
 from aiteam.api.deps import get_scoped_repository
 from aiteam.api.schemas import APIListResponse
@@ -18,6 +18,11 @@ ROUTE_SURFACE = RouteSurface.session()
 async def list_events(
     type: str | None = Query(None, description="Event type filter"),
     type_prefix: str | None = Query(None, description="Literal event type prefix; type takes precedence"),
+    each_type: list[str] = Query(
+        [], max_length=20,
+        description="The newest `limit` events of each of these types, one type after the other; "
+                    "not combined with type and type_prefix",
+    ),
     source: str | None = Query(None, description="Event source filter"),
     entity_id: str | None = Query(None, description="Filter by entity ID (task/agent/team/meeting)"),
     limit: int = Query(50, ge=1, le=200, description="Return count limit"),
@@ -26,13 +31,14 @@ async def list_events(
     repo: StorageRepository = Depends(get_scoped_repository),
 ) -> APIListResponse[Event]:
     """List system events, optionally filtered by type, source, entity_id, or project."""
-    events = await repo.list_events(
-        event_type=type,
-        type_prefix=type_prefix,
-        source=source,
-        entity_id=entity_id,
-        limit=limit,
-        project_id=project_id or None,
-        origins=None if origin is None else (origin,),
-    )
+    filters = {
+        "source": source, "entity_id": entity_id, "limit": limit,
+        "project_id": project_id or None, "origins": None if origin is None else (origin,),
+    }
+    if each_type:
+        if type or type_prefix:
+            raise HTTPException(status_code=422, detail="each_type cannot be combined with type or type_prefix")
+        events = await repo.list_newest_of_each_type(each_type, **filters)
+    else:
+        events = await repo.list_events(event_type=type, type_prefix=type_prefix, **filters)
     return APIListResponse(data=events, total=len(events))

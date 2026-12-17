@@ -2,14 +2,24 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import TypeVar
 
-from sqlalchemy import Select, and_, func, or_, select
+from sqlalchemy import CTE, ColumnElement, Select, Subquery, and_, func, or_, select, true
 from sqlalchemy.orm import Bundle
 
 from aiteam.storage.connection import get_session
 from aiteam.storage.models import AgentModel, TaskModel, TeamModel
-from aiteam.types import AgentStatus, DashboardAgent, DashboardTeamSummary, LiveAgentTeam, TaskStatus, TeamStatus
+from aiteam.types import (
+    AgentStatus,
+    DashboardAgent,
+    DashboardTeamSummary,
+    DashboardTotals,
+    LiveAgentTeam,
+    TaskStatus,
+    TeamName,
+    TeamStatus,
+)
 
 # Column names match the wire model. The two normalizations match AgentModel.to_pydantic.
 _MEMBER = Bundle(
@@ -27,26 +37,82 @@ _MEMBER = Bundle(
     AgentModel.ctx_pct,
     AgentModel.ctx_tokens,
     AgentModel.ctx_window,
+    AgentModel.cc_tool_use_id,
+    AgentModel.created_at,
 )
 _ACTIVE_TASKS = (TaskStatus.PENDING, TaskStatus.RUNNING)
 TeamProjection = TypeVar("TeamProjection", bound=LiveAgentTeam)
 
 
-def _team_rows(origin: str | None, project_scope: str) -> Select:
+@dataclass(frozen=True)
+class TeamFilter:
+    """Which teams a read is about; a field left out lets every team through."""
+
+    origin: str | None = None
+    project_scope: str = ""  # the project the request was sent for (X-Project-Id)
+    project_id: str = ""
+    team_id: str = ""
+    status: TeamStatus | None = None
+
+
+def _team_rows(which: TeamFilter) -> Select:
+    status = func.coalesce(func.nullif(TeamModel.status, ""), TeamStatus.ACTIVE)
     columns = select(
         TeamModel.id,
         TeamModel.name,
         TeamModel.project_id,
-        func.coalesce(func.nullif(TeamModel.status, ""), TeamStatus.ACTIVE).label("status"),
+        status.label("status"),
         func.coalesce(TeamModel.origin_node, "").label("origin_node"),
         # Keep the team list's order when teams tie on timestamp and the join adds member rows.
         func.row_number().over(order_by=TeamModel.created_at.desc()).label("team_order"),
     )
-    if origin is not None:
-        columns = columns.where(func.coalesce(TeamModel.origin_node, "") == origin)
-    if project_scope:
-        columns = columns.where(TeamModel.project_id == project_scope)
+    if which.origin is not None:
+        columns = columns.where(func.coalesce(TeamModel.origin_node, "") == which.origin)
+    for project in filter(None, (which.project_scope, which.project_id)):
+        columns = columns.where(TeamModel.project_id == project)
+    if which.team_id:
+        columns = columns.where(TeamModel.id == which.team_id)
+    if which.status is not None:
+        columns = columns.where(status == which.status)
     return columns
+
+
+def _member_counts(visible_ids: Select) -> Subquery:
+    return (
+        select(
+            AgentModel.team_id,
+            func.count().label("agent_count"),
+            func.count().filter(AgentModel.role == "leader").label("leader_count"),
+            func.count().filter(AgentModel.source == "hook").label("hook_agent_count"),
+        )
+        .where(AgentModel.team_id.in_(visible_ids))
+        .group_by(AgentModel.team_id)
+        .subquery()
+    )
+
+
+def _is_listed(recent_members: int | None, visible_ids: Select) -> ColumnElement[bool]:
+    """Which members of a team are listed: all, or the working ones and the latest few others.
+
+    A session's team keeps every agent it ever had, hundreds after some days.
+    """
+    if recent_members is None:
+        return true()
+    working = AgentModel.status == AgentStatus.BUSY
+    if recent_members == 0:
+        return working
+    others = (
+        select(
+            AgentModel.id,
+            func.row_number().over(
+                partition_by=AgentModel.team_id,
+                order_by=(AgentModel.last_active_at.desc(), AgentModel.created_at.desc()),
+            ).label("place"),
+        )
+        .where(AgentModel.team_id.in_(visible_ids), ~working)
+        .subquery()
+    )
+    return or_(working, AgentModel.id.in_(select(others.c.id).where(others.c.place <= recent_members)))
 
 
 async def _read_teams_with_members(
@@ -64,24 +130,16 @@ async def _read_teams_with_members(
     return list(teams.values())
 
 
-async def dashboard_summary(
-    db_url: str, *, origin: str | None, project_scope: str,
-) -> list[DashboardTeamSummary]:
-    """Count all visible teams, with member detail for the overview and project cards."""
-    teams = _team_rows(origin, project_scope).cte("visible_teams")
+def _or_zero(*columns: ColumnElement[int]) -> list[ColumnElement[int]]:
+    return [func.coalesce(column, 0).label(column.name) for column in columns]
+
+
+def _counted_teams(teams: CTE) -> CTE:
+    """The teams with their member and task counts, aggregated apart so that the rows of
+    one cannot multiply the counts of the other."""
     visible_ids = select(teams.c.id)
-    # Aggregate member and task rows separately so they cannot multiply each other's counts.
-    agent_counts = (
-        select(
-            AgentModel.team_id,
-            func.count().label("agent_count"),
-            func.count().filter(AgentModel.source == "hook").label("hook_agent_count"),
-        )
-        .where(AgentModel.team_id.in_(visible_ids))
-        .group_by(AgentModel.team_id)
-        .subquery()
-    )
-    task_counts = (
+    members = _member_counts(visible_ids)
+    tasks = (
         select(
             TaskModel.team_id,
             func.count().label("total_task_count"),
@@ -92,47 +150,85 @@ async def dashboard_summary(
         .group_by(TaskModel.team_id)
         .subquery()
     )
-    team = Bundle(
-        "team",
-        teams.c.id,
-        teams.c.name,
-        teams.c.project_id,
-        teams.c.status,
-        teams.c.origin_node,
-        func.coalesce(agent_counts.c.agent_count, 0).label("agent_count"),
-        func.coalesce(agent_counts.c.hook_agent_count, 0).label("hook_agent_count"),
-        func.coalesce(task_counts.c.active_task_count, 0).label("active_task_count"),
-        func.coalesce(task_counts.c.completed_task_count, 0).label("completed_task_count"),
-        func.coalesce(task_counts.c.total_task_count, 0).label("total_task_count"),
+    return (
+        select(teams, *_or_zero(
+            members.c.agent_count, members.c.leader_count, members.c.hook_agent_count,
+            tasks.c.active_task_count, tasks.c.completed_task_count, tasks.c.total_task_count,
+        ))
+        .select_from(teams)
+        .outerjoin(members, members.c.team_id == teams.c.id)
+        .outerjoin(tasks, tasks.c.team_id == teams.c.id)
+        .cte("counted_teams")
     )
+
+
+async def dashboard_totals(db_url: str, which: TeamFilter) -> DashboardTotals:
+    """Teams, members and tasks of every matching team, finished ones included."""
+    counted = _counted_teams(_team_rows(which).cte("visible_teams"))
+    added_up = (
+        func.sum(column).label(column.name) for column in (
+            counted.c.agent_count, counted.c.hook_agent_count,
+            counted.c.active_task_count, counted.c.completed_task_count,
+        )
+    )
+    statement = select(func.count().label("team_count"), *_or_zero(*added_up)).select_from(counted)
+    async with get_session(db_url) as session:
+        return DashboardTotals(**(await session.execute(statement)).one()._mapping)
+
+
+async def dashboard_summary(
+    db_url: str, which: TeamFilter, *, current_only: bool = False, recent_members: int | None = None,
+) -> list[DashboardTeamSummary]:
+    """Read team counts and member detail for the overview's cards.
+
+    ``current_only`` lists the teams something is going on in: active, with a working
+    member or with open tasks. ``recent_members``: see _is_listed.
+    """
+    teams = _team_rows(which).cte("visible_teams")
+    counted = _counted_teams(teams)
     shows_members = or_(
-        teams.c.status == TeamStatus.ACTIVE,
-        and_(teams.c.project_id != "", AgentModel.status == AgentStatus.BUSY),
+        counted.c.status == TeamStatus.ACTIVE,
+        and_(counted.c.project_id != "", AgentModel.status == AgentStatus.BUSY),
     )
+    team = Bundle("team", *(column for column in counted.c if column.name != "team_order"))
     statement = (
         select(team, _MEMBER)
-        .select_from(teams)
-        .outerjoin(agent_counts, agent_counts.c.team_id == teams.c.id)
-        .outerjoin(task_counts, task_counts.c.team_id == teams.c.id)
-        .outerjoin(AgentModel, and_(AgentModel.team_id == teams.c.id, shows_members))
-        .order_by(teams.c.team_order, AgentModel.created_at)
+        .select_from(counted)
+        .outerjoin(AgentModel, and_(
+            AgentModel.team_id == counted.c.id, shows_members, _is_listed(recent_members, select(teams.c.id))))
+        .order_by(counted.c.team_order, AgentModel.created_at)
     )
+    if current_only:
+        statement = statement.where(or_(
+            counted.c.status == TeamStatus.ACTIVE, counted.c.active_task_count > 0, AgentModel.id.is_not(None)))
     return await _read_teams_with_members(db_url, statement, DashboardTeamSummary)
 
 
 async def live_agents(
-    db_url: str, *, origin: str | None, project_scope: str, project_id: str | None,
+    db_url: str, which: TeamFilter, *, recent_members: int | None = None,
 ) -> list[LiveAgentTeam]:
-    """Read members of the active teams selected by Agent Live."""
-    rows = _team_rows(origin, project_scope).subquery()
-    team = Bundle("team", rows.c.id, rows.c.name)
+    """Read the teams' members for Agent Live and the project page (``recent_members``: see _is_listed)."""
+    teams = _team_rows(which).cte("visible_teams")
+    counts = _member_counts(select(teams.c.id))
+    team = Bundle("team", teams.c.id, teams.c.name, *_or_zero(counts.c.agent_count, counts.c.leader_count))
     statement = (
         select(team, _MEMBER)
-        .select_from(rows)
-        .outerjoin(AgentModel, AgentModel.team_id == rows.c.id)
-        .where(rows.c.status == TeamStatus.ACTIVE)
-        .order_by(rows.c.team_order, AgentModel.created_at)
+        .select_from(teams)
+        .outerjoin(counts, counts.c.team_id == teams.c.id)
+        .outerjoin(AgentModel, and_(
+            AgentModel.team_id == teams.c.id, _is_listed(recent_members, select(teams.c.id))))
+        .order_by(teams.c.team_order, AgentModel.created_at)
     )
-    if project_id:
-        statement = statement.where(rows.c.project_id == project_id)
     return await _read_teams_with_members(db_url, statement, LiveAgentTeam)
+
+
+async def team_names(db_url: str, which: TeamFilter, *, limit: int) -> tuple[list[TeamName], int]:
+    """The newest matching teams by name, and how many match."""
+    teams = _team_rows(which).subquery()
+    newest = (
+        select(teams.c.id, teams.c.name, teams.c.project_id, teams.c.status)
+        .order_by(teams.c.team_order).limit(limit)
+    )
+    async with get_session(db_url) as session:
+        total = await session.scalar(select(func.count()).select_from(teams))
+        return [TeamName(**row._mapping) for row in await session.execute(newest)], total or 0

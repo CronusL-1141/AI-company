@@ -1,12 +1,37 @@
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, type QueryClient } from '@tanstack/react-query';
 import { apiFetch } from '@/api/client';
+
+interface ServiceHealth {
+  status: string;
+  version: string;
+  /** Interface generations the service speaks; a service before 1.19 names none. */
+  contract?: { current: number };
+}
+
+/** The first interface generation (API_CONTRACT in hook_core.py) with every endpoint the pages use. */
+const PAGES_NEED_CONTRACT = 8;
+
+export function isOutdated({ contract }: ServiceHealth) {
+  return (contract?.current ?? 0) < PAGES_NEED_CONTRACT;
+}
+
+const versionQuery = {
+  queryKey: ['health', 'version'],
+  queryFn: () => apiFetch<ServiceHealth>('/api/health'),
+  staleTime: 5 * 60_000,
+};
+
+/** Ask ahead: most pages wait for the answer (NeedsCurrentService). */
+export function prefetchApiVersion(client: QueryClient) {
+  return client.prefetchQuery(versionQuery);
+}
 
 /** 后端版本真相源：/api/health 直出 aiteam.__version__（勿在前端写死版本号）。 */
 export function useApiVersion() {
   return useQuery({
-    queryKey: ['health', 'version'],
-    queryFn: () => apiFetch<{ status: string; version: string }>('/api/health'),
-    staleTime: 5 * 60_000,
+    ...versionQuery,
     refetchOnWindowFocus: false,
+    // Until an old service is replaced: the pages come back on their own.
+    refetchInterval: ({ state }) => (state.data && isOutdated(state.data) ? 5_000 : false),
   });
 }

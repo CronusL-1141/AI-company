@@ -49,7 +49,11 @@ function harness({ lang = 'zh', totals = () => 45 } = {}) {
     'lucide-react': new Proxy({}, { get: () => () => null }),
     '@/i18n': { useT: () => translations },
     '@/api/projects': { useProjects: () => snapshot({ data: [project('project-one'), project('project-two')] }) },
-    '@/api/teams': { useTeams: () => snapshot({ data: [team('team-one', 'project-one'), team('team-two', 'project-two')] }) },
+    '@/api/teams': { useTeamNames: (projectId) => {
+      const teams = [team('team-one', 'project-one'), team('team-two', 'project-two')]
+        .filter((item) => !projectId || item.project_id === projectId);
+      return snapshot({ data: teams, total: teams.length });
+    } },
     '@/api/analytics': {
       useToolUsage: () => snapshot([{ tool_name: 'Bash', count: 30 }]),
       useAgentProductivity: (teamId, projectId, offset, limit) => {

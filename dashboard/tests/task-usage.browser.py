@@ -158,7 +158,7 @@ def api(route):
             ],
             True,
         )
-    elif path == "/api/teams":
+    elif path == "/api/teams/dashboard/names":
         send([], True)
     elif path == f"/api/projects/{PROJECT}/task-wall":
         send(wall)

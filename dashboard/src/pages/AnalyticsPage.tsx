@@ -19,7 +19,8 @@ import {
   TableRow,
 } from '@/components/ui/table';
 import { BarChart3, Activity, Users, Wrench, TrendingUp, Clock, Target, Zap, FolderOpen } from 'lucide-react';
-import { useTeams } from '@/api/teams';
+import { useTeamNames } from '@/api/teams';
+import { TeamsNotListed } from '@/components/teams/TeamsNotListed';
 import { useProjects } from '@/api/projects';
 import { useT } from '@/i18n';
 import {
@@ -50,18 +51,15 @@ export function AnalyticsPage() {
   const t = useT();
   const { data: projectsData, error: projectsError } = useProjects();
   const projects = projectsData?.data ?? [];
-  const { data: teamsData, isLoading: teamsLoading, error: teamsError } = useTeams();
-  const allTeams = useMemo(() => teamsData?.data ?? [], [teamsData]);
 
   const [selectedProjectId, setSelectedProjectId] = useState<string>('__all__');
   const [selectedTeamId, setSelectedTeamId] = useState<string>('__all__');
   const [rankingPage, setRankingPage] = useState({ scope: '', offset: 0 });
 
-  // Filter teams by selected project
-  const teams = useMemo(() => {
-    if (selectedProjectId === '__all__') return allTeams;
-    return allTeams.filter((tm) => tm.project_id === selectedProjectId);
-  }, [allTeams, selectedProjectId]);
+  const activeProjectId = selectedProjectId === '__all__' ? undefined : selectedProjectId;
+  const { data: teamsData, isLoading: teamsLoading, error: teamsError } = useTeamNames(activeProjectId ?? '');
+  const teams = useMemo(() => teamsData?.data ?? [], [teamsData]);
+  const teamsNotListed = (teamsData?.total ?? 0) - teams.length;
 
   // Reset team selection when project changes and selected team is no longer in list
   const effectiveTeamId = useMemo(() => {
@@ -71,7 +69,6 @@ export function AnalyticsPage() {
   }, [selectedTeamId, teams]);
 
   const activeTeamId = effectiveTeamId === '__all__' ? undefined : effectiveTeamId;
-  const activeProjectId = selectedProjectId === '__all__' ? undefined : selectedProjectId;
   const rankingScope = `${activeProjectId ?? ''}/${activeTeamId ?? ''}`;
   const rankingOffset = rankingPage.scope === rankingScope ? rankingPage.offset : 0;
   const toolQuery = useToolUsage(activeTeamId, activeProjectId);
@@ -175,6 +172,7 @@ export function AnalyticsPage() {
                     {tm.name}
                   </SelectItem>
                 ))}
+                <TeamsNotListed count={teamsNotListed} />
               </SelectContent>
             </Select>
           ) : null}

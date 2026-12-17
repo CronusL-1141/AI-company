@@ -1,11 +1,25 @@
 import { useState, useEffect, createContext, useContext } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { apiFetch } from '@/api/client';
-import { zh } from './zh';
-import { en } from './en';
+import type { Translations } from './zh';
 
-const langs = { zh, en } as const;
-export type Lang = keyof typeof langs;
+// Each language is a large file of its own; only the one in use is loaded.
+const loaders = {
+  zh: async () => (await import('./zh')).zh,
+  en: async () => (await import('./en')).en,
+} satisfies Record<string, () => Promise<Translations>>;
+export type Lang = keyof typeof loaders;
+const loaded: Partial<Record<Lang, Translations>> = {};
+
+async function loadLanguage(lang: Lang): Promise<void> {
+  loaded[lang] ??= await loaders[lang]();
+}
+
+/** Before the first render: the texts of the language this browser used last. */
+export async function loadInitialLanguage(): Promise<void> {
+  await loadLanguage(detectLang());
+}
+
 export type LanguageMode = 'follow' | Lang;
 export type { Translations } from './zh';
 
@@ -39,6 +53,8 @@ async function fetchLanguage(mode?: LanguageMode, signal?: AbortSignal): Promise
       || !['zh', 'en'].includes(result.effective)) {
     throw new Error('Invalid language setting response');
   }
+  // With its texts, so whoever shows this setting can switch to it at once.
+  await loadLanguage(result.effective);
   return result;
 }
 
@@ -69,7 +85,7 @@ export function useLanguage() {
   });
   const lang = query.data?.effective ?? cachedLang;
   return {
-    t: langs[lang], lang, mode: query.data?.mode ?? 'follow', switchLang: mutation.mutate,
+    t: loaded[lang]!, lang, mode: query.data?.mode ?? 'follow', switchLang: mutation.mutate,
     isLoading: query.isLoading, isSaving: mutation.isPending,
     error: mutation.isError ? 'save' : query.isError ? 'load' : null,
   };
@@ -83,11 +99,8 @@ export function useLang(): Lang {
   return useContext(LanguageContext)?.lang ?? 'zh';
 }
 
-export function useT() {
-  const ctx = useContext(LanguageContext);
-  if (!ctx) {
-    // Fallback: return zh translations directly when used outside provider
-    return langs['zh'];
-  }
-  return ctx.t;
+export function useT(): Translations {
+  const context = useContext(LanguageContext);
+  if (!context) throw new Error('useT must be used within LanguageContext.');
+  return context.t;
 }

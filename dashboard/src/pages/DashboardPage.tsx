@@ -12,8 +12,7 @@ import {
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { useDashboardSummary, type DashboardTeamSummary, type TeamOverviewAgent } from '@/api/teamOverview';
-import { useProjects } from '@/api/projects';
-import { useProjectTaskDigest } from '@/api/tasks';
+import { useProjectBriefs, useProjects, type ProjectBrief } from '@/api/projects';
 import { useEvents } from '@/api/events';
 import { useWSStore } from '@/stores/websocket';
 import { useLang, useT } from '@/i18n';
@@ -54,17 +53,16 @@ function StatCard({
 /** 活跃项目指挥卡片 */
 function ActiveProjectCard({
   project,
+  brief,
   statuses,
 }: {
   project: Project;
+  brief: ProjectBrief | undefined;
   statuses: DashboardTeamSummary[];
 }) {
   const t = useT();
-  // The digest alone (a few KB): this card used to pull every completed task in full.
-  const { data: digest } = useProjectTaskDigest(project.id);
-  const completed = digest?.completed_total ?? 0;
-  const total = completed + (digest?.open_total ?? 0);
-  const pct = total > 0 ? Math.round((completed / total) * 100) : 0;
+  const total = brief && brief.completed_tasks + brief.open_tasks;
+  const pct = brief && total ? Math.round((brief.completed_tasks / total) * 100) : 0;
   const projectAgents = [...new Map(statuses.flatMap((s) => s.agents).map((a) => [a.id, a])).values()];
   const busyAgents = projectAgents.filter((a) => isFreshWorking(a)).length;
   const hasRunning = statuses.some((s) => s.active_task_count > 0);
@@ -83,8 +81,8 @@ function ActiveProjectCard({
         {/* 进度条 */}
         <div className="space-y-1">
           <div className="flex justify-between text-xs text-muted-foreground">
-            <span>{t.dashboard.taskProgress(completed, total)}</span>
-            <span>{pct}%</span>
+            <span>{t.dashboard.taskProgress(brief?.completed_tasks ?? '--', total ?? '--')}</span>
+            <span>{brief ? `${pct}%` : '--'}</span>
           </div>
           <div className="h-2 w-full rounded-full bg-muted overflow-hidden">
             <div
@@ -167,9 +165,10 @@ function getDeptPrefix(name: string): string {
 }
 
 /** 团队Agent状态概览（按部门分组） */
-function TeamAgentOverview({ agents, teamName }: { agents: TeamOverviewAgent[]; teamName: string }) {
+function TeamAgentOverview({ team: { agents, agent_count, name } }: { team: DashboardTeamSummary }) {
   const t = useT();
   if (agents.length === 0) return null;
+  const notListed = agent_count - agents.length;
 
   // 按部门前缀分组
   const groups = new Map<string, TeamOverviewAgent[]>();
@@ -187,7 +186,10 @@ function TeamAgentOverview({ agents, teamName }: { agents: TeamOverviewAgent[]; 
 
   return (
     <div className="space-y-2">
-      <p className="text-xs font-medium text-muted-foreground">{teamName}</p>
+      <p className="text-xs font-medium text-muted-foreground">
+        {name}
+        {notListed > 0 && <span className="ml-2 font-normal">{t.common.membersNotListed(notListed)}</span>}
+      </p>
       {isGrouped ? (
         <div className="space-y-2">
           {Array.from(groups.entries()).map(([dept, deptAgents]) => (
@@ -270,6 +272,7 @@ export function DashboardPage() {
   const t = useT();
   const { data: projectsData, isLoading: projectsLoading, error: projectsError } = useProjects();
   const projects = projectsData?.data ?? [];
+  const { data: briefs } = useProjectBriefs();
 
   const node = useNodeFilter((state) => state.node);
   const { data: summary, isLoading: teamsLoading, error: teamsError } = useDashboardSummary(node);
@@ -278,6 +281,7 @@ export function DashboardPage() {
 
   const { data: eventsData, isLoading: eventsLoading } = useEvents({ limit: 5 });
   const recentEvents = eventsData?.data ?? [];
+  const lastEvent = recentEvents[0];
 
   if (teamsLoading || projectsLoading) {
     return (
@@ -318,22 +322,15 @@ export function DashboardPage() {
     );
   }
 
-  // Counts and cards use the same team snapshot throughout a background refetch.
+  // Counts (every team) and cards (the teams something is going on in) come from one
+  // answer, so they stay consistent throughout a background refetch.
   const teams = summary?.data ?? [];
-  const hasTeams = teams.length > 0;
-  let totalAgents = 0;
-  let hookAgents = 0;
-  let activeTasks = 0;
-  let completedTasks = 0;
+  const totals = summary?.totals;
+  const hasTeams = !!totals && totals.team_count > 0;
   const projectTeamMap = new Map<string, DashboardTeamSummary[]>();
   const activeTeamAgents: DashboardTeamSummary[] = [];
 
   for (const team of teams) {
-    totalAgents += team.agent_count;
-    hookAgents += team.hook_agent_count;
-    activeTasks += team.active_task_count;
-    completedTasks += team.completed_task_count;
-
     if (team.project_id) {
       const projectTeams = projectTeamMap.get(team.project_id) ?? [];
       projectTeams.push(team);
@@ -356,21 +353,21 @@ export function DashboardPage() {
         />
         <StatCard
           title={t.dashboard.agentCount}
-          value={hasTeams ? totalAgents : '--'}
-          description={hasTeams && hookAgents > 0
-            ? t.dashboard.agentCountHookDesc(hookAgents)
+          value={hasTeams ? totals.agent_count : '--'}
+          description={hasTeams && totals.hook_agent_count > 0
+            ? t.dashboard.agentCountHookDesc(totals.hook_agent_count)
             : t.dashboard.agentCountDesc}
           icon={Bot}
         />
         <StatCard
           title={t.dashboard.activeTasks}
-          value={hasTeams ? activeTasks : '--'}
+          value={hasTeams ? totals.active_task_count : '--'}
           description={t.dashboard.activeTasksDesc}
           icon={ListTodo}
         />
         <StatCard
           title={t.dashboard.completedTasks}
-          value={hasTeams ? completedTasks : '--'}
+          value={hasTeams ? totals.completed_task_count : '--'}
           description={t.dashboard.completedTasksDesc}
           icon={CheckCircle}
         />
@@ -413,14 +410,12 @@ export function DashboardPage() {
               </div>
               <div className="flex items-center justify-between">
                 <span className="text-sm text-muted-foreground">{t.dashboard.teamCount}</span>
-                <span className="text-sm font-medium">{teams.length}</span>
+                <span className="text-sm font-medium">{totals?.team_count ?? '--'}</span>
               </div>
               <div className="flex items-center justify-between">
                 <span className="text-sm text-muted-foreground">{t.dashboard.lastActivity}</span>
                 <span className="text-sm font-medium">
-                  {recentEvents.length > 0
-                    ? formatDateTime(recentEvents[0].timestamp)
-                    : t.dashboard.noActivity}
+                  {lastEvent ? formatDateTime(lastEvent.timestamp) : eventsData ? t.dashboard.noActivity : '--'}
                 </span>
               </div>
             </div>
@@ -439,9 +434,7 @@ export function DashboardPage() {
           </CardHeader>
           <CardContent>
             <div className="space-y-4">
-              {activeTeamAgents.map(({ id, name, agents }) => (
-                <TeamAgentOverview key={id} teamName={name} agents={agents} />
-              ))}
+              {activeTeamAgents.map((team) => <TeamAgentOverview key={team.id} team={team} />)}
             </div>
           </CardContent>
         </Card>
@@ -469,6 +462,7 @@ export function DashboardPage() {
                 <ActiveProjectCard
                   key={project.id}
                   project={project}
+                  brief={briefs?.get(project.id)}
                   statuses={projectTeamMap.get(project.id) ?? []}
                 />
               ))}
@@ -517,7 +511,7 @@ export function DashboardPage() {
             </div>
           ) : recentEvents.length === 0 ? (
             <p className="py-4 text-center text-sm text-muted-foreground">
-              {t.dashboard.noActivityRecords}
+              {eventsData ? t.dashboard.noActivityRecords : t.common.notLoaded}
             </p>
           ) : (
             <div className="space-y-2">

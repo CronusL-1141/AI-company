@@ -25,6 +25,7 @@ import { useWSStore } from '@/stores/websocket';
 import { useT } from '@/i18n';
 import { FolderOpen, Radio, Wifi, WifiOff } from 'lucide-react';
 import type { Event } from '@/types';
+import { serverTimeMs } from '@/lib/datetime';
 
 const EVENT_TYPE_OPTIONS = [
   { value: '__all__', labelKey: 'allTypes' as const },
@@ -69,12 +70,15 @@ export function EventsPage() {
     { value: '200', label: t.events.limit200 },
   ];
 
-  // Merge WS events on top of API events, deduplicated by id
+  // Pushed and stored events as one list, newest first. A pushed event has no id, and its
+  // source is its channel: the same event from the API is known by its time and type.
   const mergedEvents = useMemo(() => {
+    const sameEvent = (ev: Event) => `${serverTimeMs(ev.timestamp)} ${ev.type}`;
+    const stored = new Set(apiEvents.map(sameEvent));
     const seen = new Set<string>();
     const result: (Event & { _isNew?: boolean })[] = [];
 
-    // WS events first (newer); they name no machine, so a machine filter shows stored events only
+    // Pushed events name no machine, so a machine filter shows stored events only
     for (const ws of node === EVERY_NODE ? wsEvents : []) {
       const ev: Event & { _isNew?: boolean } = {
         id: ws.timestamp + ws.type + ws.source,
@@ -87,21 +91,17 @@ export function EventsPage() {
       // Apply filters
       if (typeFilter !== '__all__' && !ev.type.startsWith(`${typeFilter}.`)) continue;
       if (sourceFilter && !ev.source.includes(sourceFilter)) continue;
-      if (!seen.has(ev.id)) {
+      if (!seen.has(ev.id) && !stored.has(sameEvent(ev))) {
         seen.add(ev.id);
         result.push(ev);
       }
     }
 
-    // Then API events
-    for (const ev of apiEvents) {
-      if (!seen.has(ev.id)) {
-        seen.add(ev.id);
-        result.push(ev);
-      }
-    }
-
-    return result.slice(0, Number(limit));
+    // A pushed event the store does not have can be older than stored ones.
+    result.push(...apiEvents);
+    return result
+      .sort((a, b) => serverTimeMs(b.timestamp) - serverTimeMs(a.timestamp))
+      .slice(0, Number(limit));
   }, [wsEvents, apiEvents, typeFilter, sourceFilter, limit, node]);
 
   return (

@@ -20,7 +20,7 @@ from sqlalchemy.ext.asyncio import (
     create_async_engine,
 )
 
-from aiteam.storage import sqlite_connection
+from aiteam.storage import sqlite_connection, table_writes
 from aiteam.surrogates import json_dumps
 
 logger = logging.getLogger(__name__)
@@ -89,6 +89,7 @@ class EnginePool:
             readonly = make_url(db_url).query.get("mode") == "ro"
             event.listens_for(engine.sync_engine, "connect")(partial(_prepare_sqlite_connection, readonly=readonly))
             sqlite_connection.adopt(engine.dialect)
+        table_writes.observe(engine.sync_engine)
 
         self._engines[db_url] = engine
         return engine

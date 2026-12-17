@@ -1,5 +1,6 @@
-import { useQueries, useQuery } from '@tanstack/react-query';
+import { useQuery } from '@tanstack/react-query';
 import { apiFetch } from './client';
+import { FALLBACK_REFRESH_MS } from './refreshRules';
 import type { Event, APIListResponse } from '../types';
 
 export interface EventFilters {
@@ -28,19 +29,19 @@ export function useEvents(filters?: EventFilters) {
   return useQuery({
     queryKey: ['events', filters],
     queryFn: () => apiFetch<APIListResponse<Event>>(eventsUrl(filters)),
+    refetchInterval: FALLBACK_REFRESH_MS,
   });
 }
 
+/** The latest 100 task failure analyses, then the latest 100 task failures. */
 export function useFailureEvents(projectId?: string) {
-  const types = ['task.failure_analyzed', 'task.failed', 'failure_analysis', 'task_failed'];
-  const queries = useQueries({ queries: types.map((type) => {
-    const filters = { type, project_id: projectId, limit: 100 };
-    return { queryKey: ['events', filters],
-      queryFn: () => apiFetch<APIListResponse<Event>>(eventsUrl(filters)) };
-  }) });
-  return {
-    data: [...new Map(queries.flatMap((q) => q.data?.data ?? []).map((event) => [event.id, event])).values()],
-    isLoading: queries.some((q) => q.isLoading),
-    error: queries.find((q) => q.error)?.error,
-  };
+  const params = new URLSearchParams({ limit: '100' });
+  for (const type of ['task.failure_analyzed', 'task.failed']) params.append('each_type', type);
+  if (projectId) params.set('project_id', projectId);
+  return useQuery({
+    queryKey: ['failure-events', projectId],
+    queryFn: () => apiFetch<APIListResponse<Event>>(`/api/events?${params}`),
+    select: (page) => page.data,
+    refetchInterval: FALLBACK_REFRESH_MS,
+  });
 }

@@ -19,16 +19,19 @@ import {
 import { StatusIcon, formatDuration } from '@/components/agents/ActivityLog';
 import type { useT } from '@/i18n';
 import { formatTime } from '@/lib/datetime';
-import type { AgentActivity } from '@/types';
+import type { ActivityRow } from '@/api/activities';
 
 /* ── Activity Table ── */
 
 interface ActivityTableProps {
-  activities: AgentActivity[];
+  /** Undefined: not loaded. */
+  activities: ActivityRow[] | undefined;
+  loading: boolean;
   t: ReturnType<typeof useT>;
 }
 
-export function ActivityTable({ activities, t }: ActivityTableProps) {
+export function ActivityTable({ activities: loaded, loading, t }: ActivityTableProps) {
+  const activities = useMemo(() => loaded ?? [], [loaded]);
   const [agentFilter, setAgentFilter] = useState('__all__');
   const [groupByAgent, setGroupByAgent] = useState(false);
 
@@ -48,13 +51,13 @@ export function ActivityTable({ activities, t }: ActivityTableProps) {
   }, [activities, agentFilter]);
 
   // Group rows by agent name when groupByAgent is true
-  const groups = useMemo<Map<string, AgentActivity[]>>(() => {
+  const groups = useMemo<Map<string, ActivityRow[]>>(() => {
     if (!groupByAgent) {
-      const map = new Map<string, AgentActivity[]>();
+      const map = new Map<string, ActivityRow[]>();
       map.set('__all__', filtered.slice(0, 50));
       return map;
     }
-    const map = new Map<string, AgentActivity[]>();
+    const map = new Map<string, ActivityRow[]>();
     for (const a of filtered.slice(0, 100)) {
       const key = a.agent_name ?? a.agent_id;
       if (!map.has(key)) map.set(key, []);
@@ -101,7 +104,9 @@ export function ActivityTable({ activities, t }: ActivityTableProps) {
       </div>
 
       {activities.length === 0 ? (
-        <p className="text-xs text-muted-foreground py-3 text-center">{t.projectDetail.noActivityHint}</p>
+        <p className="text-xs text-muted-foreground py-3 text-center">
+          {loaded ? t.projectDetail.noActivityHint : loading ? t.common.loading : t.common.notLoaded}
+        </p>
       ) : (
         <div className="rounded-md border overflow-hidden">
           <div className="max-h-72 overflow-y-auto">
@@ -130,7 +135,7 @@ export function ActivityTable({ activities, t }: ActivityTableProps) {
                       </TableRow>
                     )}
                     {rows.map((a) => (
-                      <ActivityRow key={a.id} activity={a} />
+                      <ActivityLine key={a.id} activity={a} />
                     ))}
                   </>
                 ))}
@@ -143,7 +148,7 @@ export function ActivityTable({ activities, t }: ActivityTableProps) {
   );
 }
 
-function ActivityRow({ activity: a }: { activity: AgentActivity }) {
+function ActivityLine({ activity: a }: { activity: ActivityRow }) {
   return (
     <TableRow className="text-xs">
       <TableCell className="py-1 text-muted-foreground whitespace-nowrap">

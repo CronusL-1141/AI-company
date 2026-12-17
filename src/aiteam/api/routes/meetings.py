@@ -101,6 +101,28 @@ async def list_meetings(
     return APIListResponse(data=meetings, total=len(meetings))
 
 
+class MeetingPage(APIListResponse[Meeting]):
+    """A page of meetings; ``total`` counts the matches, ``by_status`` every status of the same scope."""
+
+    by_status: dict[str, int]
+
+
+@router.get("/api/meetings", response_model=MeetingPage)
+async def list_all_meetings(
+    project_id: str = Query("", description="Only meetings held by this project's teams; empty: every project"),
+    status: MeetingStatus | None = Query(None, description="active / concluded"),
+    limit: int = Query(50, ge=1, le=200),
+    offset: int = Query(0, ge=0, le=9_223_372_036_854_775_807),
+    repo: StorageRepository = Depends(get_scoped_repository),
+) -> MeetingPage:
+    """Meetings of every team, active ones first, then newest first."""
+    meetings, by_status = await repo.list_meetings_page(
+        project_id=project_id or None, status=status, limit=limit, offset=offset,
+    )
+    total = sum(by_status.values()) if status is None else by_status.get(status, 0)
+    return MeetingPage(data=meetings, total=total, by_status=by_status)
+
+
 @router.get(
     "/api/meetings/{meeting_id}",
     response_model=APIResponse[Meeting],

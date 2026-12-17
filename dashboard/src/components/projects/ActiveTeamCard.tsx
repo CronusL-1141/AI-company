@@ -24,20 +24,22 @@ import { RelativeTime } from '@/components/shared/RelativeTime';
 import { ContextWatermarkBar } from '@/components/shared/ContextWatermarkBar';
 import { useToast } from '@/components/shared/useToast';
 import { StatusBadge as WorkflowStatusBadge } from '@/pages/WorkflowsPage';
-import { useAgents, useDeleteAgent } from '@/api/agents';
+import { useDeleteAgent } from '@/api/agents';
 import { useRunTask } from '@/api/tasks';
 import { useCreateMeeting } from '@/api/meetings';
 import { useTeamActivities } from '@/api/activities';
 import { useAgentIntents } from '@/api/decisions';
 import type { AgentIntent } from '@/api/decisions';
 import type { SummaryLeader } from '@/api/projects';
-import { useWorkflowAgents } from '@/api/workflows';
-import type { WorkflowAgentState, WorkflowRun } from '@/api/workflows';
+import { mergeMembers, useLiveTeamAgents, useRecentMembers, type TeamOverviewAgent } from '@/api/teamOverview';
+import { useWorkflow, useWorkflowAgents } from '@/api/workflows';
+import type { WorkflowAgentState } from '@/api/workflows';
 import { agentKindLabel, isFreshWorking, readableAgentName } from '@/lib/agentPresentation';
 import { resolveWorkflowAgentStatus } from '@/lib/workflowAgentStatus';
 import { serverTimeMs } from '@/lib/datetime';
 import { useT } from '@/i18n';
-import type { Agent, Team } from '@/types';
+import { EVERY_NODE } from '@/lib/nodes';
+import type { Team } from '@/types';
 import { DecisionTimeline } from './DecisionTimeline';
 import { ActivityTable } from './TeamActivityTable';
 import { AgentStatusBadge, TeamStatusBadge } from './statusBadges';
@@ -54,16 +56,16 @@ function getDept(name: string): string {
 }
 
 /** 成员 + 经 workflow 观测层修正后的有效状态（一次算好，分流与渲染共用） */
-type MemberView = { agent: Agent; status: string };
+type MemberView = { agent: TeamOverviewAgent; status: string };
 
 /** 排序用的最后活跃时刻：无活跃记录退化到创建时间，仍不可解析记为 0（排到最后） */
-function lastActiveMs(agent: Agent): number {
+function lastActiveMs(agent: TeamOverviewAgent): number {
   const ms = serverTimeMs(agent.last_active_at ?? agent.created_at);
   return Number.isNaN(ms) ? 0 : ms;
 }
 
 interface MemberCardProps {
-  agent: Agent;
+  agent: TeamOverviewAgent;
   /** 有效状态（resolveWorkflowAgentStatus 的结果），决定徽章与高亮 */
   status: string;
   /** workflow 队成员的阶段标签：有则作主名，agent.name 降级为小字 */
@@ -151,19 +153,35 @@ function MemberCard({ agent, status, wfLabel, intent, onDelete }: MemberCardProp
 
 export function ActiveTeamCard({
   team,
-  run,
   sessions,
 }: {
   team: Team;
-  run?: WorkflowRun;
   sessions?: SummaryLeader[] | null;
 }) {
   const t = useT();
-  const { data: agentsData, isLoading, dataUpdatedAt: agentsUpdatedAt } = useAgents(team.id);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [meetingOpen, setMeetingOpen] = useState(false);
+
+  // workflow 团队：成员主名用观测层阶段标签，wf-<ccid> 降级小字
+  //（与 CompletedTeamRow 同规则——此前活跃团队区漏接，用户 2026-07-07 实测指出）
+  const wfId = teamWfId(team);
+  const { data: run } = useWorkflow(wfId ?? '');
+  const { data: wfAgents } = useWorkflowAgents(wfId ?? '', true);
+
+  // All the project's cards share one answer with the working members; the others are only
+  // counted. A card that shows them asks for its team's latest; so does a workflow team's,
+  // whose own record can say that a member the agents table calls offline still works.
+  const projectId = team.project_id ?? undefined;
+  const { data: live, isLoading, dataUpdatedAt: agentsUpdatedAt } = useLiveTeamAgents(EVERY_NODE, projectId);
+  const { data: recentMembers, isLoading: recentLoading } = useRecentMembers(
+    EVERY_NODE, { projectId, teamId: team.id }, historyOpen || meetingOpen || !!wfId,
+  );
+  const liveTeam = live?.data.find(({ id }) => id === team.id);
+  const agents = mergeMembers(liveTeam?.agents ?? [], recentMembers).filter((a) => a.role !== 'leader');
+  const memberCount = liveTeam && liveTeam.agent_count - liveTeam.leader_count;
   const observedNow = useMemo(() => Date.now(), [agentsUpdatedAt]);
-  const { data: activitiesData } = useTeamActivities(team.id);
+  const { data: activities, isLoading: activitiesLoading } = useTeamActivities(team.id);
   const { data: intentsData } = useAgentIntents(team.id);
-  const activities = activitiesData?.data ?? [];
   const intentMap = useMemo(() => {
     const map = new Map<string, AgentIntent>();
     for (const intent of (intentsData?.data ?? [])) {
@@ -180,12 +198,6 @@ export function ActiveTeamCard({
 
   const isSession = isSessionKind(team);
   const sessionId = isSession ? teamSessionId(team, sessions) : undefined;
-  const agents = (agentsData?.data ?? []).filter((a) => a.role !== 'leader');
-
-  // workflow 团队：成员主名用观测层阶段标签，wf-<ccid> 降级小字
-  //（与 CompletedTeamRow 同规则——此前活跃团队区漏接，用户 2026-07-07 实测指出）
-  const wfId = teamWfId(team);
-  const { data: wfAgents } = useWorkflowAgents(wfId ?? '', true);
   const labelByCc = useMemo(() => {
     const m: Record<string, { label: string; state?: WorkflowAgentState }> = {};
     for (const wa of wfAgents ?? []) {
@@ -228,6 +240,8 @@ export function ActiveTeamCard({
     [members, observedNow],
   );
 
+  const historyCount = (memberCount ?? 0) - activeMembers.length;
+
   const DEPT_LABELS: Record<string, string> = {
     qa: t.projectDetail.deptQA,
     frontend: t.projectDetail.deptFrontend,
@@ -250,12 +264,10 @@ export function ActiveTeamCard({
     return groups;
   }, [activeMembers]);
 
-  const [historyOpen, setHistoryOpen] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<{ id: string; name: string } | null>(null);
   const [taskOpen, setTaskOpen] = useState(false);
   const [taskTitle, setTaskTitle] = useState('');
   const [taskDesc, setTaskDesc] = useState('');
-  const [meetingOpen, setMeetingOpen] = useState(false);
   const [meetingTopic, setMeetingTopic] = useState('');
 
   return (
@@ -276,9 +288,9 @@ export function ActiveTeamCard({
             <NodeBadge origin={team.origin_node} />
             {run ? <WorkflowStatusBadge status={run.status} /> : <TeamStatusBadge status={team.status} />}
             <span className="text-sm text-muted-foreground whitespace-nowrap">
-              {isSession
-                ? t.projectDetail.memberCountSession(busyAgentCount, agents.length)
-                : t.projectDetail.memberCount(agents.length)}
+              {memberCount !== undefined && (isSession
+                ? t.projectDetail.memberCountSession(busyAgentCount, memberCount)
+                : t.projectDetail.memberCount(memberCount))}
             </span>
             {run && (
               <Link
@@ -310,7 +322,9 @@ export function ActiveTeamCard({
       <CardContent>
         {isLoading ? (
           <Skeleton className="h-20 w-full" />
-        ) : agents.length === 0 ? (
+        ) : memberCount === undefined ? (
+          <p className="py-8 text-center text-sm text-muted-foreground">{t.common.notLoaded}</p>
+        ) : memberCount === 0 ? (
           <div className="flex flex-col items-center gap-3 py-8">
             <UserPlus className="h-8 w-8 text-muted-foreground/40" />
             <div className="text-center">
@@ -344,7 +358,7 @@ export function ActiveTeamCard({
             ))}
 
             {/* 历史成员：默认折叠成一行计数，点开才铺开完整列表 */}
-            {historyMembers.length > 0 && (
+            {historyCount > 0 && (
               <div className={deptGroups.size > 0 ? 'border-t pt-3' : ''}>
                 <button
                   type="button"
@@ -359,7 +373,7 @@ export function ActiveTeamCard({
                   )}
                   <History className="h-3.5 w-3.5 shrink-0" />
                   <span className="font-medium tabular-nums">
-                    {t.projectDetail.historyMembers(historyMembers.length)}
+                    {t.projectDetail.historyMembers(historyCount)}
                   </span>
                   <span className="truncate text-muted-foreground/70">
                     {t.projectDetail.historyMembersHint}
@@ -376,6 +390,11 @@ export function ActiveTeamCard({
                         onDelete={() => setDeleteTarget({ id: agent.id, name: agent.name })}
                       />
                     ))}
+                    {!recentLoading && historyCount > historyMembers.length && (
+                      <p className="p-3 text-xs text-muted-foreground">
+                        {t.common.membersNotListed(historyCount - historyMembers.length)}
+                      </p>
+                    )}
                   </div>
                 )}
               </div>
@@ -384,10 +403,10 @@ export function ActiveTeamCard({
         )}
 
         {/* Activity tracking table */}
-        <ActivityTable activities={activities} t={t} />
+        <ActivityTable activities={activities?.data} loading={activitiesLoading} t={t} />
 
         {/* Decision timeline */}
-        <DecisionTimeline teamId={team.id} teamName={team.name} />
+        <DecisionTimeline teamId={team.id} />
       </CardContent>
 
       {/* Delete Agent Dialog */}
@@ -473,7 +492,7 @@ export function ActiveTeamCard({
               </div>
             </div>
             <DialogFooter>
-              <Button type="submit" disabled={createMeeting.isPending}>
+              <Button type="submit" disabled={createMeeting.isPending || recentLoading}>
                 {createMeeting.isPending ? t.common.creating : t.projectDetail.initiate}
               </Button>
             </DialogFooter>

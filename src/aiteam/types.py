@@ -1457,6 +1457,18 @@ class AgentActivity(BaseModel):
     turn_id: str | None = None
 
 
+class ActivityRow(BaseModel):
+    """What one line of an activity table shows of an AgentActivity."""
+
+    id: str
+    agent_id: str
+    tool_name: str
+    input_summary: str
+    timestamp: datetime
+    duration_ms: int | None
+    status: str
+
+
 class CrossMessageType(enum.StrEnum):
     """Cross-project message type."""
 
@@ -2732,6 +2744,39 @@ class TeamStatusSummary(BaseModel):
     total_tasks: int = 0
 
 
+class TeamName(BaseModel):
+    """A team by name: what a list to choose a team from shows."""
+
+    id: str
+    name: str
+    project_id: str | None
+    status: TeamStatus
+
+
+class ProjectTopTask(BaseModel):
+    """A task at the head of a project's backlog."""
+
+    id: str
+    title: str
+    priority: str
+    horizon: str
+
+
+class ProjectBrief(BaseModel):
+    """One project in a list of projects: activity and task counts (TaskWallDigest's),
+    without its sessions and worktrees."""
+
+    project_id: str
+    status: Literal["active", "inactive"]
+    active_teams: int
+    pending_tasks: int
+    running_tasks: int
+    open_tasks: int
+    completed_tasks: int
+    last_activity_at: datetime | None
+    top_tasks: list[ProjectTopTask]
+
+
 class DashboardAgent(BaseModel):
     """Member fields used by the Dashboard and Agent Live pages.
 
@@ -2751,6 +2796,9 @@ class DashboardAgent(BaseModel):
     ctx_pct: float | None
     ctx_tokens: int | None
     ctx_window: int | None
+    # Defaults: a service of an earlier release answers without them.
+    cc_tool_use_id: str | None = None
+    created_at: datetime | None = None
 
     @computed_field  # type: ignore[prop-decorator]
     @property
@@ -2760,10 +2808,12 @@ class DashboardAgent(BaseModel):
 
 
 class LiveAgentTeam(BaseModel):
-    """An active team's members for Agent Live."""
+    """An active team's members for Agent Live; ``agents`` can hold only some of them."""
 
     id: str
     name: str
+    agent_count: int
+    leader_count: int = 0  # default: a service of an earlier release answers without it
     agents: list[DashboardAgent] = Field(default_factory=list)
 
 
@@ -2773,11 +2823,20 @@ class DashboardTeamSummary(LiveAgentTeam):
     project_id: str | None
     status: TeamStatus
     origin_node: str
-    agent_count: int
     hook_agent_count: int
     active_task_count: int
     completed_task_count: int
     total_task_count: int
+
+
+class DashboardTotals(BaseModel):
+    """Counts over every visible team, whichever teams the answer lists."""
+
+    team_count: int
+    agent_count: int
+    hook_agent_count: int
+    active_task_count: int
+    completed_task_count: int
 
 
 # ============================================================

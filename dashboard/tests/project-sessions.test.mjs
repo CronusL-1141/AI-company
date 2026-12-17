@@ -51,20 +51,31 @@ function harness(options = {}) {
     '@/api/client': { apiFetch: async (url) => { calls.push(url); return summary; } },
     '@/api/projects': { useProject: () => result({ data: project }),
       useProjectSummary: () => ({ ...result(summary, options.error), isLoading: options.loading ?? false }) },
-    '@/api/teams': { useTeams: () => result({ data: options.teams ?? [] }) },
+    '@/api/teams': { useActiveTeams: (projectId) => result(options.teamsMissing ? undefined : (options.teams ?? []).filter((team) =>
+      team.project_id === projectId && team.status === 'active')) },
+    '@/api/teamOverview': {
+      mergeMembers: (live, recent) => [...live, ...(recent ?? [])],
+      useLiveTeamAgents: (node, projectId) => {
+        calls.push(['live-agents', projectId]);
+        return result(options.liveMissing ? undefined : { data: options.liveTeams ?? [] });
+      },
+      useRecentMembers: (node, filters, enabled) => {
+        calls.push(['recent-members', filters, enabled]);
+        return result(enabled ? options.recentMembers ?? [] : undefined);
+      },
+    },
     // Finished teams come paged from /api/projects/{id}/session-runs; built here from
     // the same team fixtures the page used to filter client-side.
     '@/api/execution': { useProjectSessionRuns: (projectId, cursor, only) => {
       calls.push(['session-runs', projectId, cursor ?? null, only]);
       return result(options.sessionRuns ?? sessionRunsFrom(options.teams ?? []));
     } },
-    '@/api/workflows': { useWorkflows: () => result([]), useWorkflowAgents: () => result([]),
+    '@/api/workflows': { useWorkflowAgents: () => result(options.workflowAgents ?? []),
       useWorkflow: (wfId) => result(options.workflowRuns?.[wfId]) },
     '@/api/agents': { useAgents: () => result({ data: [] }), useDeleteAgent: () => mutation },
     '@/api/tasks': { useRunTask: () => mutation }, '@/api/meetings': { useCreateMeeting: () => mutation },
-    '@/api/activities': { useTeamActivities: () => result({ data: [] }) },
+    '@/api/activities': { useTeamActivities: () => result(options.activitiesMissing ? undefined : { data: [] }) },
     '@/api/decisions': { useDecisions: () => result({ data: [] }), useAgentIntents: () => result({ data: [] }) },
-    '@/api/events': { useEvents: () => result({ data: [] }) },
     '@/components/tasks/TaskWarnings': { TaskWarnings: () => null },
     '@/components/tasks/useTaskWriteWarnings': { useTaskWriteWarnings: () => ({
       warningNotice: null, recordWarnings: () => {}, dismissWarnings: () => {} }) },
@@ -247,6 +258,60 @@ test('completed workflow teams retain run names and tracing IDs on the project p
   const html = h.render();
   assert.ok(html.includes('Historical review workflow'));
   assert.match(html, /font-mono[^>]*>observed-run<\/span>/);
+});
+
+test('an active team card counts every member from one answer for the whole project', () => {
+  const member = (id, extra = {}) => ({ id, team_id: 'team-a', name: id, role: 'builder', status: 'busy',
+    last_active_at: new Date().toISOString(), created_at: project.created_at, ...extra });
+  const team = (id, config) => ({ id, name: id, project_id: project.id, status: 'active', config, created_at: project.created_at });
+  const h = harness({
+    teams: [team('team-a', { kind: 'session' }), team('team-b', { kind: 'session' })],
+    liveTeams: [
+      { id: 'team-a', name: 'team-a', agent_count: 302, leader_count: 1,
+        agents: [member('WORKING'), member('THE_LEADER', { role: 'leader' })] },
+      { id: 'team-b', name: 'team-b', agent_count: 1, leader_count: 1, agents: [] },
+    ],
+  });
+  const html = h.render();
+  assert.ok(html.includes('WORKING') && !html.includes('THE_LEADER'));
+  assert.ok(html.includes(h.t.projectDetail.memberCountSession(1, 301)));
+  assert.ok(html.includes(h.t.projectDetail.historyMembers(300)), 'members not listed are still counted');
+  assert.ok(html.includes(h.t.projectDetail.noMembers), 'a leader alone is no member');
+  assert.deepEqual(h.calls.filter(([name]) => name === 'live-agents').map(([, projectId]) => projectId),
+    [project.id, project.id], 'the same query for both cards');
+  assert.ok(h.calls.filter(([name]) => name === 'recent-members').every(([, , enabled]) => !enabled));
+});
+
+test('what could not be fetched is not shown as none', () => {
+  const teams = [{ id: 'team-a', name: 'team-a', project_id: project.id, status: 'active', config: {}, created_at: project.created_at }];
+  for (const lang of ['zh', 'en']) {
+    const lost = harness({ lang, teams, liveMissing: true, activitiesMissing: true });
+    const html = lost.render();
+    assert.equal(html.split(lost.t.common.notLoaded).length - 1, 2, 'the members and the activity table');
+    for (const none of [lost.t.projectDetail.noMembers, lost.t.projectDetail.noActivityHint, lost.t.projectDetail.memberCount(0)]) {
+      assert.ok(!html.includes(none), none);
+    }
+    const noTeams = harness({ lang, teamsMissing: true });
+    const page = noTeams.render();
+    assert.ok(page.includes(noTeams.t.common.notLoaded) && !page.includes(noTeams.t.projectDetail.noActiveTeams));
+  }
+});
+
+test("a workflow team's card asks for its own latest members, which its run can call working", () => {
+  const h = harness({
+    teams: [{ id: 'team-w', name: 'workflow-live-run', project_id: project.id, status: 'active',
+      config: { kind: 'workflow' }, created_at: project.created_at }],
+    workflowRuns: { 'live-run': { wf_id: 'live-run', name: 'Live review workflow', status: 'running', summary: 'RUN_SUMMARY' } },
+    workflowAgents: [{ cc_agent_id: 'cc-1', label: 'REVIEW_STAGE', state: 'running' }],
+    liveTeams: [{ id: 'team-w', name: 'workflow-live-run', agent_count: 1, leader_count: 0, agents: [] }],
+    recentMembers: [{ id: 'm1', team_id: 'team-w', name: 'wf-cc-1', role: 'workflow-subagent', status: 'offline',
+      cc_tool_use_id: 'cc-1', last_active_at: new Date().toISOString(), created_at: project.created_at }],
+  });
+  const html = h.render();
+  assert.ok(html.includes('RUN_SUMMARY') && html.includes('href="/workflows/live-run"'));
+  assert.ok(html.includes('REVIEW_STAGE'), 'shown as working, not folded into the past members');
+  assert.deepEqual(h.calls.find(([name]) => name === 'recent-members'),
+    ['recent-members', { projectId: project.id, teamId: 'team-w' }, true]);
 });
 
 // leaders only carries live busy sessions; an idle owner between turns must keep

@@ -134,13 +134,13 @@ function unwrapRun(res: APIResponse<WorkflowRun> | WorkflowRun): WorkflowRun {
  * 兜底某次 completed 事件丢失时靠轮询 + 文件对账补齐；全 terminal 态则停轮询省流量。
  */
 export function useWorkflows(filters?: WorkflowFilters) {
-  const params = new URLSearchParams();
+  // A run's result and whole summary are most of its row; its own page reads them.
+  const params = new URLSearchParams({ fields: 'card' });
   if (filters?.status) params.set('status', filters.status);
   if (filters?.project_id) params.set('project_id', filters.project_id);
   if (filters?.limit) params.set('limit', String(filters.limit));
   if (filters?.origin !== undefined) params.set('origin', filters.origin);
-  const qs = params.toString();
-  const url = `/api/workflows${qs ? `?${qs}` : ''}`;
+  const url = `/api/workflows?${params}`;
 
   return useQuery({
     queryKey: ['workflows', filters ?? {}],
