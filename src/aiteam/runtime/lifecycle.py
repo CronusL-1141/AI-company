@@ -140,7 +140,7 @@ def _release(db: Path, url: str, deadline: float, candidate: psutil.Process | No
 def _require_available(db: Path, url: str, deadline: float) -> None:
     from aiteam.runtime.inspection import listening
 
-    if not (timeout := center.remaining(deadline, 0.25)):
+    if (timeout := deadline - time.monotonic()) <= 0:
         raise center.CenterError("中心作业操作超时。")
     host, port = registry.local_address(url)
     if listening(host, port, timeout) is not False:

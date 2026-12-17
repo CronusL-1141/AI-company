@@ -26,7 +26,7 @@ def _require(status: RuntimeStatus) -> RuntimeStatus:
 
 
 def inspect(database: Path) -> RuntimeStatus:
-    status = _require(runtime.inspect(db_path=database))
+    status = _require(resident.inspect_for_change(database))
     if status.manager == "center":
         raise PackageError("managed", "这份数据库由 center 管理，请先通过原管理器处理。")
     return status.model_copy(update={"ok": True, "reason": "", "message": "", "detail": {}})
@@ -121,7 +121,7 @@ def resume(change: DesktopOperation) -> None:
                 if current.manager == "on_demand" and current.paused:
                     registry.save(db, current.model_copy(update={"state": "stopped", "paused": False}))
         return
-    active = _require(runtime.inspect(db_path=db, url=original.url))
+    active = _require(resident.inspect_for_change(db, original.url))
     if active.state != "running":
         active = _require(runtime.apply("start", db_path=db, url=original.url, timeout=SERVICE_START_TIMEOUT,
                                         changing_program=True))

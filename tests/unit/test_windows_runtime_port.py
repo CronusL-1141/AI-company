@@ -36,7 +36,7 @@ def test_windows_verified_empty_allows_both_start_and_release(windows, monkeypat
 def test_windows_unverified_never_means_free(windows, monkeypatch):
     lookup = Mock(side_effect=identity.UnverifiedListenersError(PORT, "access denied"))
     monkeypatch.setattr(identity, "listener_pids", lookup)
-    assert inspection.listening("127.0.0.1", PORT) is None
+    assert inspection.listening("127.0.0.1", PORT, 1) is None
     assert inspection.probe(windows, "api", 1).reason == "ownership_unknown"
     inspection.socket.create_connection.assert_not_called()
 
@@ -46,7 +46,7 @@ def test_windows_local_listener_blocks_even_without_http(windows, monkeypatch, i
     row = SimpleNamespace(pid=97, laddr=SimpleNamespace(ip=ip, port=PORT), status="LISTEN")
     monkeypatch.setattr(listeners.psutil, "net_connections", lambda kind: [row])
     monkeypatch.setattr(identity, "classify_api_process", lambda pid: (identity.NOT_OURS, None))
-    assert inspection.listening("127.0.0.1", PORT) is True
+    assert inspection.listening("127.0.0.1", PORT, 1) is True
     assert inspection.probe(windows, "api", 1).reason == "port_occupied"
 
 

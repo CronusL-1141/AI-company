@@ -16,6 +16,12 @@ from aiteam.runtime.registry import RuntimeConflict, local_address
 from aiteam.storage import local_service
 from aiteam.types import RuntimeCapability, RuntimeStatus
 
+# How long a loopback port, closed or listening, may take to answer while the machine opens many
+# connections. A probe whose "cannot tell" would abort a start or a program change gets this much.
+PORT_ANSWER_SECONDS = 10
+_ATTEMPT_SECONDS = 0.25  # One connection attempt, or one look at the Windows listener table.
+_IDENTIFY_SECONDS = 0.5  # Naming a listener's process. On macOS this includes an lsof subprocess.
+
 
 def rejected(exc: Exception, db_path: Path | None = None) -> RuntimeStatus:
     if isinstance(exc, RuntimeConflict):
@@ -27,24 +33,30 @@ def rejected(exc: Exception, db_path: Path | None = None) -> RuntimeStatus:
                    db_path=str(db_path or ""), detail={"exception_type": type(exc).__name__})
 
 
-def listening(host: str, port: int, timeout: float = 0.25) -> bool | None:
-    """A timeout cannot distinguish a free port from a full accept queue."""
+def listening(host: str, port: int, timeout: float) -> bool | None:
+    """Whether a program listens there, None when nothing answered in *timeout* seconds.
+
+    An attempt that times out says nothing about the port, so another one follows.
+    """
     if not port:
         return False
     if sys.platform == "win32" and is_loopback_host(host):
         # Winsock can retry a refused connection for two seconds. Only Windows
         # supplies the complete system listener table used here to prove absence.
         try:
-            return bool(identity.listener_pids(port, timeout=timeout))
+            return bool(identity.listener_pids(port, timeout=min(_ATTEMPT_SECONDS, timeout)))
         except identity.UnverifiedListenersError:
             return None
-    try:
-        with socket.create_connection((host, port), timeout=max(0.001, timeout)):
-            return True
-    except ConnectionRefusedError:
-        return False
-    except OSError:
-        return None
+    deadline = time.monotonic() + timeout
+    while (remaining := deadline - time.monotonic()) > 0:
+        try:
+            with socket.create_connection((host, port), timeout=min(_ATTEMPT_SECONDS, remaining)):
+                return True
+        except ConnectionRefusedError:
+            return False
+        except OSError:
+            time.sleep(min(0.05, remaining))
+    return None
 
 
 def _pending(base: RuntimeStatus, pid: int | None = None) -> RuntimeStatus:
@@ -91,7 +103,7 @@ def probe(base: RuntimeStatus, capability: RuntimeCapability, timeout: float) ->
         return _pending(base, local_service.service_owner(db)) if held else base
     host, port = local_address(base.url)
     # A held lock lets health use the full probe window. Without it, leave
-    # time to identify the listener (on macOS this includes an lsof subprocess).
+    # time to look at the port and to identify its listener.
     result = answer(base, capability, deadline, probe_seconds=timeout if held else min(1.0, timeout / 3))
     if result is not None:
         if held and result.state == "running" and result.pid:
@@ -102,7 +114,8 @@ def probe(base: RuntimeStatus, capability: RuntimeCapability, timeout: float) ->
     if held or local_service.service_running(db):
         return _pending(base, local_service.service_owner(db))
     remaining = deadline - time.monotonic()
-    if remaining <= 0 or listening(host, port, min(0.25, remaining)) is not False:
+    port_budget = min(PORT_ANSWER_SECONDS, remaining - min(_IDENTIFY_SECONDS, remaining / 2))
+    if listening(host, port, port_budget) is not False:
         return _silent_listener(base, deadline - time.monotonic())
     return base.model_copy(update={
         "ok": True, "pid": None, "created_at": None, "state": "paused" if base.paused else "stopped",
