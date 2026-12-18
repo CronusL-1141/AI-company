@@ -99,11 +99,13 @@ async def list_project_session_runs(
     repo: StorageRepository = Depends(get_repository),
 ) -> SessionRunsPage:
     """项目的历史团队行（会话、workflow 与其他团队），新的在前；会话行带子 agent 数、活跃时长、用量与活动条。"""
-    if await repo.get_project(project_id) is None:
+    project = await repo.get_project(project_id)
+    if project is None:
         raise HTTPException(status_code=404, detail=f"Project '{project_id}' not found")
     try:
         return await execution_lanes.project_session_runs(
             repo.db_url, project_id, limit=limit, cursor=cursor, only_with_subagents=only_with_subagents,
+            root_path=project.root_path or "",
         )
     except execution_lanes.CursorError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc

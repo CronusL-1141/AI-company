@@ -253,7 +253,7 @@ Leader 调用 `Agent` 工具时，回执里带着子 agent 的 id、派工标题
 
 ```
 window:   { start, end, bucket_seconds }          # 桶数固定不超过 96，桶长随窗口放大
-sessions: [{ session_id, leader_agent_id, leader_name, harness, state, lane_count }]
+sessions: [{ session_id, leader_agent_id, leader_name, title, harness, state, lane_count }]   # title：宿主自己的会话标题，没有为 null
 lanes:    [{ agent_id, session_id, parent_agent_id, kind: leader|subagent,
              title, title_source: dispatch|agent_name,
              agent_type, harness, model,
@@ -270,7 +270,7 @@ complete: bool                                      # 必要数据源是否都�
 next_cursor
 ```
 
-`GET /api/projects/{id}/session-runs?limit=20&cursor=&only_with_subagents=`：历史行的摘要，会话行和 workflow 行按时间合并成一个列表。现在的项目页是一次取全部团队再在前端过滤，这个接口顺带把它换成分页。会话行的子 agent output 是跨行求和，按用量归因的聚合面规则同层带分母与未归因分类（`dispatches_total`、`dispatches_attributed`、`unattributed_reasons`），Leader 的 output 另列、不相加；时长一律毫秒（用量呈现面的量纲白名单）。
+`GET /api/projects/{id}/session-runs?limit=20&cursor=&only_with_subagents=`：历史行的摘要，会话行和 workflow 行按时间合并成一个列表。现在的项目页是一次取全部团队再在前端过滤，这个接口顺带把它换成分页。会话行的子 agent output 是跨行求和，按用量归因的聚合面规则同层带分母与未归因分类（`dispatches_total`、`dispatches_attributed`、`unattributed_reasons`），Leader 的 output 另列、不相加；时长一律毫秒（用量呈现面的量纲白名单）。会话行的 `session.title` 是宿主自己的会话标题，与项目摘要 `sessions[].title`、泳道 `sessions[].title` 出自同一个读取器（`aiteam.api.session_titles`）：Claude Code 取会话记录里最后的 `custom-title`（用户改的名），没有再取最后的 `ai-title`；Codex 取状态库 `threads.name`，没有再取 `threads.title`（首条提示）；取第一行有字的、截到 200 字；都没有为 null，不编。
 
 **详情（单独端点）**
 

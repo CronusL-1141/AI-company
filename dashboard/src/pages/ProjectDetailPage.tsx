@@ -24,7 +24,7 @@ import { ActiveTeamCard } from '@/components/projects/ActiveTeamCard';
 import { ProjectHistory } from '@/components/projects/HistoryTeamRows';
 import { useProjectSessionRuns } from '@/api/execution';
 import { AgentStatusBadge } from '@/components/projects/statusBadges';
-import { agentKindLabel, readableAgentName } from '@/lib/agentPresentation';
+import { agentKindLabel, sessionName } from '@/lib/agentPresentation';
 import { LiveIndicator } from '@/components/shared/LiveIndicator';
 import { ContextWatermarkBar } from '@/components/shared/ContextWatermarkBar';
 import { UsageOverview } from '@/components/usage-overview/UsageOverview';
@@ -109,8 +109,9 @@ function LeaderCard({ leaders }: { leaders: SummarySession[] }) {
                 <div>
                   <p className="text-muted-foreground">{t.projectDetail.agentName}</p>
                   <div className="flex items-center gap-2 mt-1">
-                    <p className={`font-medium ${isActive ? 'text-green-700 dark:text-green-400' : ''}`} title={leader.name}>
-                      {readableAgentName({ ...leader, role: 'leader' }, t.agentLive.sessionLeader, t.agentLive.unnamedAgent)}
+                    <p className={`font-medium line-clamp-2 break-words ${isActive ? 'text-green-700 dark:text-green-400' : ''}`}
+                      title={leader.title || leader.name}>
+                      {sessionName(leader, t.agentLive.sessionLeader, t.agentLive.unnamedAgent)}
                     </p>
                     <AgentStatusBadge status={leader.activity_state} />
                   </div>
@@ -205,7 +206,9 @@ function SessionOverview({
             {history.map((session) => (
               <div key={`${session.harness ?? ''}:${session.session_id}`} className="py-3 first:pt-0 last:pb-0">
                 <div className="flex flex-wrap items-center gap-2 text-sm">
-                  <span className="font-medium">{readableAgentName({ ...session, role: 'leader' }, t.agentLive.sessionLeader, t.agentLive.unnamedAgent)}</span>
+                  <span className="font-medium line-clamp-2 break-words" title={session.title || session.name}>
+                    {sessionName(session, t.agentLive.sessionLeader, t.agentLive.unnamedAgent)}
+                  </span>
                   <Badge variant="outline">{stateLabel(session)}</Badge>
                   <span className="text-xs text-muted-foreground">{agentKindLabel({ ...session, role: 'leader' }, t.agentLive.harnessUnknown)}</span>
                   <span className="text-xs text-muted-foreground">{t.projectDetail.agentModel}: {session.model || t.projectDetail.sessionUnknown}</span>

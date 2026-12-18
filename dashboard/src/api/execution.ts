@@ -67,6 +67,8 @@ export interface LaneSession {
   team_id: string | null;
   leader_agent_id: string | null;
   leader_name: string;
+  /** As the session's host shows it; null when it has none, absent from an older service. */
+  title?: string | null;
   harness: string | null;
   state: LaneState | null;
   idle_ms: number | null;
@@ -138,6 +140,8 @@ export interface LaneDetail {
  *  comes with its coverage (dispatches_attributed of dispatches_total, the rest by reason). */
 export interface SessionRunSummary {
   session_id: string | null;
+  /** As the session's host shows it; null when it has none, absent from an older service. */
+  title?: string | null;
   dispatches_total: number;
   dispatches_attributed: number;
   unattributed_reasons: Record<string, number>;

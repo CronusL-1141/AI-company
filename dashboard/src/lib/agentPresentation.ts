@@ -27,6 +27,13 @@ export function readableAgentName(agent: AgentIdentity, leaderLabel: string, unk
   return name || [unknownLabel, suffix].filter(Boolean).join(' · ');
 }
 
+/** A session as pages name it: the title its own host shows, else its leader's readable name. */
+export function sessionName(
+  session: AgentIdentity & { title?: string | null }, leaderLabel: string, unknownLabel: string,
+): string {
+  return session.title?.trim() || readableAgentName({ ...session, role: 'leader' }, leaderLabel, unknownLabel);
+}
+
 export function readableHarness(harness: string | null | undefined, unknownLabel: string): string {
   if (harness === 'codex') return 'Codex';
   if (harness === 'claude-code') return 'Claude Code';

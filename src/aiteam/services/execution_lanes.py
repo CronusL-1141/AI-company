@@ -29,10 +29,12 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
+from aiteam.api import session_titles
 from aiteam.clock import from_timestamp, parse_utc, utc_now
 from aiteam.services.usage_coverage import classify_unattributed
 from aiteam.storage import lane_queries
 from aiteam.storage.agent_dispatches import AgentDispatchRepository
+from aiteam.storage.repository import StorageRepository
 from aiteam.types import (
     LANE_DEFAULT_WINDOW_SECONDS,
     LANE_IDLE_AFTER_SECONDS,
@@ -343,13 +345,38 @@ def _query_window(query: LaneQuery, agents: Sequence[Agent], now: datetime) -> L
     return default_window(agents, now)
 
 
-def _session_header(session_id: str, agents: Sequence[Agent], leaders: Sequence[Agent], now: datetime) -> LaneSession:
-    anchor = leaders[0] if leaders else agents[0]
+def _anchor(members: Sequence[Agent]) -> Agent:
+    """The member a session's own facts are read off: its first leader, else its first member."""
+    return next((a for a in members if _lane_kind(a) is LaneKind.LEADER), members[0])
+
+
+def _title_source(session_id: str, members: Sequence[Agent], root_path: str = "") -> session_titles.TitleSource:
+    """Where the session's host title is read: its leaders' records name the transcript."""
+    anchor = _anchor(members)
+    leaders = [a for a in members if _lane_kind(a) is LaneKind.LEADER]
+    return session_titles.title_source(session_id, anchor.harness, leaders, root_path=root_path,
+                                       origin_node=anchor.origin_node)
+
+
+async def _session_title(db_url: str, session_id: str, agents: Sequence[Agent]) -> str | None:
+    """The session's host title; a transcript no record names is looked for in its project's folder."""
+    source = _title_source(session_id, agents)
+    project_id = _anchor(agents).project_id
+    if not source.transcript_path and project_id:
+        project = await StorageRepository(db_url).get_project(project_id)
+        if project is not None and project.root_path:
+            source = _title_source(session_id, agents, project.root_path)
+    return (await session_titles.titles([source])).get(session_id)
+
+
+def _session_header(session_id: str, agents: Sequence[Agent], leaders: Sequence[Agent], now: datetime,
+                    title: str | None) -> LaneSession:
+    anchor = _anchor(agents)
     state, idle = lane_state(leaders[0], None, now) if leaders else (None, None)
     return LaneSession(
         session_id=session_id, project_id=anchor.project_id, team_id=anchor.team_id,
         leader_agent_id=leaders[0].id if leaders else None, leader_name=leaders[0].name if leaders else "",
-        harness=anchor.harness, state=state, idle_ms=idle, lane_count=len(agents),
+        title=title, harness=anchor.harness, state=state, idle_ms=idle, lane_count=len(agents),
     )
 
 
@@ -415,7 +442,8 @@ async def session_lanes(db_url: str, query: LaneQuery, *, now: datetime | None =
     shown_ids = frozenset(a.id for a in shown)
     return ExecutionLanes(
         window=window,
-        sessions=[_session_header(query.session_id, agents, leaders, now)],
+        sessions=[_session_header(query.session_id, agents, leaders, now,
+                                  await _session_title(db_url, query.session_id, agents))],
         lanes=[build_lane(a, marks.get(a.id), now=now, window=window, buckets=by_agent.get(a.id, ()),
                           compacts=compacted(a), totals=totals.get(a.id), task_ids=links.get(a.id, ()),
                           session_agent_ids=session_agent_ids) for a in page],
@@ -523,7 +551,8 @@ def _output_sum(agents: Iterable[Agent]) -> int | None:
     return sum(measured) if measured else None
 
 
-def _session_summary(session_id: str, members: Sequence[Agent], now: datetime) -> SessionRunSummary:
+def _session_summary(session_id: str, members: Sequence[Agent], now: datetime,
+                     title: str | None) -> SessionRunSummary:
     """Leader and subagent output side by side, never added; the subagent one with its coverage.
 
     Unmeasured subagents are classified the way usage attribution classifies them
@@ -537,7 +566,7 @@ def _session_summary(session_id: str, members: Sequence[Agent], now: datetime) -
         for a in subagents if not _measured(a)
     )
     return SessionRunSummary(
-        session_id=session_id, dispatches_total=len(subagents),
+        session_id=session_id, title=title, dispatches_total=len(subagents),
         dispatches_attributed=sum(_measured(a) for a in subagents), unattributed_reasons=dict(reasons),
         subagent_output_tokens=_output_sum(subagents),
         leader_output_tokens=_output_sum(a for a in members if _lane_kind(a) is LaneKind.LEADER),
@@ -547,8 +576,11 @@ def _session_summary(session_id: str, members: Sequence[Agent], now: datetime) -
 
 
 async def project_session_runs(db_url: str, project_id: str, *, limit: int, cursor: str | None = None,
-                               only_with_subagents: bool = False) -> SessionRunsPage:
-    """A page of the project's finished teams, newest first, sessions with their summaries."""
+                               only_with_subagents: bool = False, root_path: str = "") -> SessionRunsPage:
+    """A page of the project's finished teams, newest first, sessions with their summaries.
+
+    ``root_path`` is the project's folder, where a session whose records name no transcript keeps it.
+    """
     after = decode_cursor(cursor) if cursor else None
     rows, total = await lane_queries.finished_teams(db_url, project_id, limit=limit + 1, after=after,
                                                     only_with_subagents=only_with_subagents)
@@ -560,7 +592,8 @@ async def project_session_runs(db_url: str, project_id: str, *, limit: int, curs
     for agent in await lane_queries.session_agents(db_url, session_ids):
         members[agent.session_id or ""].append(agent)
     now = utc_now()
-    summaries = {sid: _session_summary(sid, found, now) for sid, found in members.items() if found}
+    titles = await session_titles.titles(_title_source(sid, found, root_path) for sid, found in members.items())
+    summaries = {sid: _session_summary(sid, found, now, titles.get(sid)) for sid, found in members.items()}
     spans = [lane_queries.SessionSpan(
         session_id=sid, agent_ids=tuple(a.id for a in members[sid]), start=summary.started_at,
         end=max(summary.last_active_at, summary.started_at + timedelta(seconds=60)),

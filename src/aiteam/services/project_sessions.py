@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from aiteam.api import codex_turn, session_probe, session_registry
+from aiteam.api import codex_turn, session_probe, session_registry, session_titles
 from aiteam.clock import ensure_utc, from_timestamp
 from aiteam.storage.partition import is_own
 from aiteam.storage.repository import StorageRepository
@@ -56,7 +56,7 @@ def _transcripts(root_path: str) -> tuple[dict[str, dict], bool]:
     complete = True
     try:
         if root_path:
-            directory = session_probe._claude_projects_dir() / session_probe.project_slug(root_path)
+            directory = session_probe.project_transcripts(root_path)
             if directory.is_dir():
                 for path in directory.glob("*.jsonl"):
                     try:
@@ -90,7 +90,7 @@ def _registered_sessions() -> tuple[dict[str, dict], bool]:
 
 def _empty(session_id: str) -> dict:
     return {
-        "session_id": session_id, "name": f"Session-{session_id[:8]}", "model": "",
+        "session_id": session_id, "name": f"Session-{session_id[:8]}", "title": None, "model": "",
         "harness": None, "status": "unknown", "activity_state": "unknown",
         "status_source": "identity_only", "current_task": "", "last_active_at": None,
         "started_at": None, "live": False, "ctx_tokens": None, "ctx_window": None,
@@ -112,6 +112,18 @@ def _latest_leaders(leaders: list[Agent]) -> dict[str, Agent]:
             _time(leader.last_active_at) or "", _time(leader.created_at), leader.id)):
         latest.setdefault(leader.session_id, leader)
     return latest
+
+
+async def _add_titles(rows: list[dict], leaders: list[Agent], root_path: str) -> None:
+    """Each row's title as its host shows it (aiteam.api.session_titles)."""
+    leaders_of: dict[str, list[Agent]] = {}
+    for leader in leaders:
+        leaders_of.setdefault(leader.session_id, []).append(leader)
+    titles = await session_titles.titles(session_titles.title_source(
+        row["session_id"], row["harness"], leaders_of.get(row["session_id"], ()),
+        root_path=root_path, origin_node=row["origin_node"]) for row in rows)
+    for row in rows:
+        row["title"] = titles.get(row["session_id"])
 
 
 def _codex_observations(latest: dict[str, Agent], now: datetime) -> dict[str, tuple[str, str]]:
@@ -310,6 +322,7 @@ async def project_sessions(
     history = [row for row in ordered if row["session_id"] not in kept]
     kept.update(row["session_id"] for row in history[:max(0, MAX_SUMMARY_SESSIONS - len(kept))])
     sessions = [row for row in ordered if row["session_id"] in kept]
+    await _add_titles(sessions, leaders, root_path)
     return {"sessions": sessions, "sessions_complete": complete, "session_count": len(ordered),
             "sessions_truncated": len(sessions) < len(ordered),
             "leaders": current, "leader": current[0] if current else None,

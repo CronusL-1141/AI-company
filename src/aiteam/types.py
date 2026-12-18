@@ -5512,6 +5512,7 @@ class LaneSession(BaseModel):
     team_id: str | None = None
     leader_agent_id: str | None = None
     leader_name: str = ""
+    title: str | None = None  # as the session's host shows it (aiteam.api.session_titles); None: it has none
     harness: HarnessId | None = None
     state: LaneState | None = None  # the leader's; None when the session has no leader row
     idle_ms: int | None = None  # how long a quiet leader has had no tool call
@@ -5677,6 +5678,7 @@ class SessionRunSummary(BaseModel):
     """
 
     session_id: str | None = None
+    title: str | None = None  # as the session's host shows it (aiteam.api.session_titles); None: it has none
     dispatches_total: int = 0  # subagents of the session
     dispatches_attributed: int = 0  # of which with measured usage
     unattributed_reasons: dict[str, int] = Field(default_factory=dict)  # UnattributedReason -> subagents

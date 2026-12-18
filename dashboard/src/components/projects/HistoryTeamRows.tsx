@@ -143,7 +143,7 @@ export function CompletedSessionRow({
         >
           {expanded ? <ChevronDown className="h-4 w-4 shrink-0" /> : <ChevronRight className="h-4 w-4 shrink-0" />}
           <span className="font-medium text-sm truncate">
-            <SessionTeamDisplayName team={team} sessions={sessions} />
+            <SessionTeamDisplayName team={team} sessions={sessions} title={summary?.title} />
           </span>
           <TeamStatusBadge status={team.status} />
           {summary && (

@@ -320,7 +320,7 @@ test('session team titles resolve the owner from all recorded sessions, not only
   const owner = '0b0b0b0b-0000-4000-8000-00000000b0b0';
   const sessionTeam = (status) => ({ id: `team-${status}`, name: 'session-0b0b0b0b', project_id: project.id,
     status, config: { kind: 'session', owner_session_id: owner }, created_at: project.created_at });
-  const titled = (html) => /<span class="inline-flex flex-col leading-tight"><span>CEO-bravo<\/span><span[^>]*>session-0b0b0b0b<\/span>/.test(html);
+  const titled = (html) => /<span class="inline-flex flex-col leading-tight"><span[^>]*>CEO-bravo<\/span><span[^>]*>session-0b0b0b0b<\/span>/.test(html);
   for (const lang of ['zh', 'en']) {
     for (const state of ['busy', 'idle', 'offline']) {
       for (const status of ['active', 'completed']) {
@@ -451,4 +451,44 @@ test('session history rows show the summary, last activity and the lane entry in
   const queried = harness({ sessionRuns });
   queried.render();
   assert.deepEqual(queried.calls.filter((call) => call[0] === 'session-runs')[0], ['session-runs', project.id, null, false]);
+});
+
+// A session is named by the title its own host shows (the summary's and history rows'
+// title); without one, the page keeps the name it showed before.
+test('sessions are named by their host title, and keep their previous name without one', () => {
+  const titled = 'aaaa0000-0000-4000-8000-00000000aaaa';
+  const plain = 'bbbb0000-0000-4000-8000-00000000bbbb';
+  const quiet = 'cccc0000-0000-4000-8000-00000000cccc';
+  const older = 'dddd0000-0000-4000-8000-00000000dddd';
+  const team = (sid, status) => ({ id: `team-${sid.slice(0, 4)}`, name: `session-${sid.slice(0, 8)}`,
+    project_id: project.id, status, config: { kind: 'session', owner_session_id: sid }, created_at: project.created_at });
+  const sessions = [
+    session(titled, 'busy', { name: 'Leader', harness: 'claude-code', title: 'Fix the import path' }),
+    session(plain, 'idle', { name: 'Codex Leader', title: null }),
+    session(quiet, 'offline', { name: 'Codex Leader', title: 'Review the release notes' }),
+  ];
+  const sessionRuns = { total: 1, next_cursor: null, complete: true, items: [
+    { kind: 'session', team: team(older, 'completed'), run: null, has_subagents: false,
+      session: { session_id: older, title: 'An older session', dispatches_total: 0, dispatches_attributed: 0,
+        unattributed_reasons: {}, subagent_output_tokens: null, leader_output_tokens: null, active_ms: 0,
+        started_at: null, last_active_at: null, strip: [], strip_buckets: 24 } },
+  ] };
+  const named = (html, label, teamName) =>
+    new RegExp(`<span class="inline-flex flex-col leading-tight"><span[^>]*>${label}</span><span[^>]*>${teamName}</span>`)
+      .test(html);
+  for (const lang of ['zh', 'en']) {
+    const h = harness({ lang, sessions, teams: [team(titled, 'active')], sessionRuns });
+    const html = h.render();
+    const history = historySection(html);
+    // The current session's card.
+    assert.ok(html.indexOf('Fix the import path') < html.indexOf('<details'), lang);
+    assert.ok(html.includes('title="Fix the import path"'), lang);
+    assert.ok(!html.includes(`${h.t.agentLive.sessionLeader} · aaaa0000`), lang);
+    // The history list: a title where the host has one, the previous name where it has none.
+    assert.ok(history.includes('Review the release notes'), lang);
+    assert.ok(history.includes('Codex Leader'), lang);
+    // The session team's card and a finished session row older than the summary's list.
+    assert.ok(named(html, 'Fix the import path', 'session-aaaa0000'), lang);
+    assert.ok(named(html, 'An older session', 'session-dddd0000'), lang);
+  }
 });

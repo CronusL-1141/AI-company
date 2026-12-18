@@ -1,6 +1,6 @@
 {
 "contract": {"current": 8, "oldest_client": 1},
-"reason": "第 8 代：Dashboard 各页改用新增的列表、计数与按类型取事件的接口，旧服务上这些页提示重启；活动流水的 fields=row 只返回表格显示的字段，默认回答不变（任务 9ff715f0）",
+"reason": "会话列表加 title（宿主自己的会话标题），纯新增，页面缺这个字段时显示原名，不依赖新服务，第 8 代不变（任务 9ff715f0）",
 "routes": {
 "DELETE /api/agents/{agent_id}": {},
 "DELETE /api/agents/{agent_id} in path:agent_id": {"required": true, "type": "string"},
@@ -619,6 +619,7 @@
 "GET /api/execution/lanes out 200(application/json).sessions[].session_id": {"required": true, "type": "string"},
 "GET /api/execution/lanes out 200(application/json).sessions[].state": {"enum": ["ended", "ended_unreported", "handed_back", "idle", "running"], "nullable": true, "required": false, "type": "string"},
 "GET /api/execution/lanes out 200(application/json).sessions[].team_id": {"nullable": true, "required": false, "type": "string"},
+"GET /api/execution/lanes out 200(application/json).sessions[].title": {"nullable": true, "required": false, "type": "string"},
 "GET /api/execution/lanes out 200(application/json).totals": {"required": false, "type": "object"},
 "GET /api/execution/lanes out 200(application/json).totals.lanes_in_window": {"default": 0, "required": false, "type": "integer"},
 "GET /api/execution/lanes out 200(application/json).totals.lanes_measured": {"default": 0, "required": false, "type": "integer"},
@@ -1212,6 +1213,7 @@
 "GET /api/projects/{project_id}/session-runs out 200(application/json).items[].session.strip[][1]": {"required": true, "type": "integer"},
 "GET /api/projects/{project_id}/session-runs out 200(application/json).items[].session.strip_buckets": {"default": 24, "required": false, "type": "integer"},
 "GET /api/projects/{project_id}/session-runs out 200(application/json).items[].session.subagent_output_tokens": {"nullable": true, "required": false, "type": "integer"},
+"GET /api/projects/{project_id}/session-runs out 200(application/json).items[].session.title": {"nullable": true, "required": false, "type": "string"},
 "GET /api/projects/{project_id}/session-runs out 200(application/json).items[].session.unattributed_reasons": {"required": false, "type": "object"},
 "GET /api/projects/{project_id}/session-runs out 200(application/json).items[].session.unattributed_reasons.*": {"required": false, "type": "integer"},
 "GET /api/projects/{project_id}/session-runs out 200(application/json).items[].team": {"required": true, "type": "object"},
