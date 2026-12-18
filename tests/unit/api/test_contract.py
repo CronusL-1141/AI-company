@@ -76,9 +76,10 @@ def test_the_window_is_this_code_s_contract_and_serves_releases_before_it():
     removes GET /api/usage/scopes, /unattributed and /probe with the attribution page they served
     (task 1d3a5591): no hook, MCP tool or command ever used them, so 1 is still served.
     Generation 8 adds the reads the Dashboard pages are built on, such as GET /api/meetings and
-    /api/projects/briefs (task 9ff715f0); no answer an older client reads changed."""
+    /api/projects/briefs (task 9ff715f0); no answer an older client reads changed.
+    Generation 9 adds GET /api/overview, which the side rail on every page reads (task 9ff715f0)."""
     assert CONTRACT_WINDOW == ContractWindow(current=API_CONTRACT, oldest_client=1)
-    assert API_CONTRACT == 8
+    assert API_CONTRACT == 9
 
 
 def test_the_pages_need_a_generation_this_service_speaks():

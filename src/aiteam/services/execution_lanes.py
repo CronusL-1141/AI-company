@@ -456,6 +456,53 @@ async def session_lanes(db_url: str, query: LaneQuery, *, now: datetime | None =
     )
 
 
+# ── What sessions are doing now ──────────────────────────────────────────────
+
+
+@dataclass(frozen=True)
+class SessionWork:
+    """A session's subagents by whether they still work, and its latest tool call."""
+
+    subagents_running: int  # running or idle lanes (_LIVE_STATES)
+    subagents_done: int  # handed back or ended
+    last_tool: str | None  # of any member, within ``since``
+    last_tool_running: bool
+    leader_id: str | None  # the leader seen last: its calls are the session's own steps
+    member_ids: tuple[str, ...]
+
+
+async def session_work(db_url: str, session_ids: Sequence[str], since: datetime, *,
+                       now: datetime | None = None) -> dict[str, SessionWork]:
+    """What each of these sessions is doing, by session id; a session without agents is left out.
+
+    Lane states are the lanes page's (``lane_state`` over each session's own records);
+    the latest call is looked for since ``since`` only.
+    """
+    now = now or utc_now()
+    members: dict[str, list[Agent]] = defaultdict(list)
+    for agent in await lane_queries.session_agents(db_url, session_ids):
+        members[agent.session_id or ""].append(agent)
+    records: dict[str, list[AgentDispatch]] = defaultdict(list)
+    for record in await AgentDispatchRepository(db_url).for_sessions(members):
+        records[record.session_id].append(record)
+    calls = {call.agent_id: call for call in await lane_queries.latest_calls(
+        db_url, [a.id for found in members.values() for a in found], since)}
+    work = {}
+    for session_id, found in members.items():
+        marks = assign_records(found, records.get(session_id, ()))
+        states = [lane_state(a, marks.get(a.id), now)[0] for a in found if _lane_kind(a) is LaneKind.SUBAGENT]
+        running = sum(state in _LIVE_STATES for state in states)
+        latest = max((calls[a.id] for a in found if a.id in calls), key=lambda call: call.at, default=None)
+        leaders = [a for a in found if _lane_kind(a) is LaneKind.LEADER]
+        work[session_id] = SessionWork(
+            subagents_running=running, subagents_done=len(states) - running,
+            last_tool=latest.tool if latest else None, last_tool_running=bool(latest and latest.running),
+            leader_id=max(leaders, key=_last_seen).id if leaders else None,
+            member_ids=tuple(a.id for a in found),
+        )
+    return work
+
+
 # ── One lane ─────────────────────────────────────────────────────────────────
 
 

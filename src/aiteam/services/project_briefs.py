@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from datetime import datetime
 from typing import Literal
 
@@ -16,6 +17,14 @@ from aiteam.types import ProjectBrief, ProjectTopTask, Task, TaskStatus
 BRIEF_TOP_TASKS = 3
 
 
+def backlog_by_project(pending: Iterable[Task], now: datetime) -> dict[str, list[Task]]:
+    """Pending tasks by project id, each project's in backlog order (the task wall's)."""
+    backlog: dict[str, list[Task]] = {}
+    for task in sorted(pending, key=lambda task: backlog_sort_key(task, now)):
+        backlog.setdefault(task.project_id or "", []).append(task)
+    return backlog
+
+
 def project_status(active_teams: int, running_tasks: int, live_session: bool) -> Literal["active", "inactive"]:
     return "active" if active_teams or running_tasks or live_session else "inactive"
 
@@ -28,10 +37,7 @@ async def project_briefs(repo: StorageRepository, now: datetime) -> list[Project
     """
     projects = await repo.list_projects()
     totals = await project_totals(repo.db_url)
-    backlog: dict[str, list[Task]] = {}
-    pending = await repo.list_wall_tasks(None, status=TaskStatus.PENDING)
-    for task in sorted(pending, key=lambda task: backlog_sort_key(task, now)):
-        backlog.setdefault(task.project_id or "", []).append(task)
+    backlog = backlog_by_project(await repo.list_wall_tasks(None, status=TaskStatus.PENDING), now)
     activity = await project_activity(
         {project.id: project.root_path or "" for project in projects},
         await repo.find_agents_by_role("leader", active_since=now - LIVE_WINDOW), now,

@@ -2777,6 +2777,79 @@ class ProjectBrief(BaseModel):
     top_tasks: list[ProjectTopTask]
 
 
+class OverviewTask(BaseModel):
+    """A task as the overview lists it."""
+
+    id: str
+    project_id: str
+    title: str
+
+
+class OverviewBlockedTask(OverviewTask):
+    """A blocked task, with what it waits on and since when."""
+
+    reason: str = ""  # waiting_on.reason, else the status note; empty: none recorded
+    blocked_days: float  # the task-wall digest's: since its last change to blocked
+
+
+class OverviewDoneTask(OverviewTask):
+    completed_at: datetime
+
+
+class OverviewProject(BaseModel):
+    """A project with its task counts (subtasks included, as the task-wall digest counts).
+
+    A count is None when the tasks could not be read, never 0.
+    """
+
+    project_id: str
+    name: str
+    completed_7d: int | None = None
+    running: int | None = None
+    blocked: int | None = None
+    pending: int | None = None
+
+
+class OverviewSession(BaseModel):
+    """A session at work (a project summary's ``leaders``) and what it is doing.
+
+    ``subagents_*`` are None when its lanes could not be read; ``last_tool`` is None
+    when no call was seen within the live window. ``folder`` is only looked for
+    when the session has no title.
+    """
+
+    session_id: str
+    project_id: str
+    harness: HarnessId | None = None
+    title: str | None = None
+    started_at: datetime | None = None
+    last_active_at: datetime | None = None
+    leader_id: str | None = None  # the leader seen last: its calls are the session's own steps
+    last_tool: str | None = None
+    last_tool_running: bool = False
+    subagents_running: int | None = None
+    subagents_done: int | None = None
+    folder: str | None = None  # where it last wrote a file, inside its project when it can be
+
+
+class Overview(BaseModel):
+    """What the Dashboard's side rail and overview show (GET /api/overview).
+
+    A part that could not be read is None, never empty or zero: ``sessions`` when the
+    sessions were not observed (``sessions_complete`` false: a source of them was not
+    read, so some may be missing), ``blocked``, ``next`` and ``done`` when the tasks
+    were not read.
+    """
+
+    as_of: datetime
+    projects: list[OverviewProject]
+    sessions: list[OverviewSession] | None = None
+    sessions_complete: bool = False
+    blocked: list[OverviewBlockedTask] | None = None  # longest blocked first
+    next: list[OverviewTask] | None = None  # the top of each project's backlog
+    done: list[OverviewDoneTask] | None = None  # each project's latest, newest first
+
+
 class DashboardAgent(BaseModel):
     """Member fields used by the Dashboard and Agent Live pages.
 

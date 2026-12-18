@@ -929,10 +929,10 @@ test('a request names its scope, and only its own scope stands in while it runs'
   assert.equal(whole.placeholderData(undefined, undefined), undefined);
 });
 
-test('the sidebar has one entry for usage over time, and the address of the page it replaced leads there', () => {
+test('the navigation has one entry for usage over time, and the address of the page it replaced leads there', () => {
   const source = (path) => readFileSync(resolve(SRC, path), 'utf8');
-  const entries = [...source('components/layout/AppSidebar.tsx').matchAll(/title: t\.nav\.(\w+), path: '(\/usage[^']*)'/g)];
-  assert.deepEqual(entries.map(([, title, path]) => [title, path]), [
+  const entries = [...source('components/layout/navigation.ts').matchAll(/path: '(\/usage[^']*)'[^}]*title: '(\w+)'/g)];
+  assert.deepEqual(entries.map(([, path, title]) => [title, path]), [
     ['usageOverview', '/usage/overview'], ['accountUsage', '/usage/accounts'],
   ]);
   assert.match(source('App.tsx'), /path="usage\/overview" element=\{<ErrorBoundary><UsageOverviewPage \/>/);

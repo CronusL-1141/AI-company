@@ -243,7 +243,7 @@ test('cc burst preserves every event and refetches the active AgentLive batch on
   assert.equal(h.invalidations.length, 0);
   t.mock.timers.tick(200);
   await Promise.resolve();
-  assert.deepEqual(h.invalidations.sort(), ['activities', 'decisions', 'events', 'failure-events', 'team-dashboard-summary', 'team-live-agents', 'teams']);
+  assert.deepEqual(h.invalidations.sort(), ['activities', 'decisions', 'events', 'failure-events', 'overview', 'team-live-agents', 'teams']);
   assert.equal(requests, 1);
 });
 
@@ -254,7 +254,7 @@ test('events and tables naming the same families refresh each once', (t) => {
   h.emit('task.updated');
   h.changed('tasks', 'events');
   t.mock.timers.tick(200);
-  assert.deepEqual(h.invalidations.sort(), ['activities', 'decisions', 'events', 'failure-events', 'project-task-wall', 'task-wall', 'tasks', 'team-dashboard-summary', 'team-live-agents', 'teams']);
+  assert.deepEqual(h.invalidations.sort(), ['activities', 'decisions', 'events', 'failure-events', 'overview', 'project-task-wall', 'task-wall', 'tasks', 'team-live-agents', 'teams']);
 });
 
 test('tool calls that never stop refresh the event list once per interval, the last one included', async (t) => {
@@ -279,7 +279,7 @@ test('a hidden page fetches nothing and catches up once when it is shown again',
   const h = harness(t);
   let requests = 0;
   const observer = new QueryObserver(h.client, {
-    queryKey: ['team-dashboard-summary', null], initialData: [],
+    queryKey: ['overview'], initialData: [],
     queryFn: async () => { requests++; return []; },
   });
   t.after(observer.subscribe(() => {}));
@@ -297,7 +297,7 @@ test('a hidden page fetches nothing and catches up once when it is shown again',
 
   focusManager.setFocused(true);
   await flushMicrotasks();
-  assert.deepEqual(h.invalidations.sort(), ['activities', 'decisions', 'events', 'failure-events', 'team-dashboard-summary', 'team-live-agents', 'teams']);
+  assert.deepEqual(h.invalidations.sort(), ['activities', 'decisions', 'events', 'failure-events', 'overview', 'team-live-agents', 'teams']);
   assert.equal(requests, 1);
   t.mock.timers.tick(60_000);
   await flushMicrotasks();
@@ -316,7 +316,7 @@ test('a connection that comes back refreshes everything at once, for the writes 
   t.mock.timers.tick(3_000);
   h.invalidations.length = 0;
   h.open();
-  assert.deepEqual(h.invalidations.sort(), ['activities', 'decisions', 'events', 'failure-events', 'meetings', 'project-task-wall', 'projects', 'task-wall', 'tasks', 'team-dashboard-summary', 'team-live-agents', 'team-names', 'teams', 'workflows']);
+  assert.deepEqual(h.invalidations.sort(), ['activities', 'decisions', 'events', 'failure-events', 'meetings', 'overview', 'project-task-wall', 'projects', 'task-wall', 'tasks', 'team-live-agents', 'team-names', 'teams', 'workflows']);
 });
 
 test('a page shown again is caught up at once, however recently it was refreshed', async (t) => {
@@ -376,7 +376,7 @@ test('Strict Mode effect cleanup and setup permits fresh events', (t) => {
   h.remountEffects();
   h.changed('tasks');
   t.mock.timers.tick(200);
-  assert.deepEqual(h.invalidations.sort(), ['project-task-wall', 'task-wall', 'tasks', 'team-dashboard-summary']);
+  assert.deepEqual(h.invalidations.sort(), ['overview', 'project-task-wall', 'task-wall', 'tasks']);
 });
 
 test('events are recorded and other messages passed over', (t) => {
@@ -393,7 +393,7 @@ test('events are recorded and other messages passed over', (t) => {
 for (const [type, prefixes] of Object.entries({
   'task.updated': ['failure-events'],
   'decision.logged': ['decisions'],
-  'agent.updated': ['team-dashboard-summary', 'team-live-agents', 'teams'],
+  'agent.updated': ['overview', 'team-live-agents', 'teams'],
 })) {
   test(`${type} does not widen query scope`, (t) => {
     const h = harness(t);
@@ -432,10 +432,10 @@ test('a burst of task writes refreshes the project task wall once per interval, 
   assert.equal(wallRefreshes(), 2);
 });
 
-test('tool calls refresh workflow members and the summary every twenty seconds, live work every five', async (t) => {
+test('tool calls refresh workflow members and the overview every twenty seconds, live work every five', async (t) => {
   const h = harness(t);
   let members = ['first member'];
-  const requests = { teams: 0, summary: 0, live: 0 };
+  const requests = { teams: 0, overview: 0, live: 0 };
   const watch = (name, queryKey) => {
     const observer = new QueryObserver(h.client, {
       queryKey, initialData: members, queryFn: async () => { requests[name]++; return members; },
@@ -444,7 +444,7 @@ test('tool calls refresh workflow members and the summary every twenty seconds, 
   };
   const teamAgents = ['teams', 'workflow-team', 'agents'];
   watch('teams', teamAgents);
-  watch('summary', ['team-dashboard-summary', null]);
+  watch('overview', ['overview']);
   watch('live', ['team-live-agents', null]);
 
   // An existing workflow team does not record the parent as owner_session_id.
@@ -453,19 +453,19 @@ test('tool calls refresh workflow members and the summary every twenty seconds, 
   t.mock.timers.tick(200);
   await flushMicrotasks();
   assert.deepEqual(h.client.getQueryData(teamAgents), ['first member', 'second member']);
-  assert.deepEqual(requests, { teams: 1, summary: 1, live: 1 });
+  assert.deepEqual(requests, { teams: 1, overview: 1, live: 1 });
 
   for (let i = 0; i < 19; i++) {
     h.toolCall({ session_id: 'workflow-parent' });
     t.mock.timers.tick(1000);
     await flushMicrotasks();
   }
-  assert.deepEqual(requests, { teams: 1, summary: 1, live: 4 });
+  assert.deepEqual(requests, { teams: 1, overview: 1, live: 4 });
   members = [...members, 'latest member'];
   h.toolCall({ session_id: 'workflow-parent' });
   t.mock.timers.tick(1000);
   await flushMicrotasks();
-  assert.deepEqual(requests, { teams: 2, summary: 2, live: 5 });
+  assert.deepEqual(requests, { teams: 2, overview: 2, live: 5 });
   assert.deepEqual(h.client.getQueryData(teamAgents), ['first member', 'second member', 'latest member']);
 });
 

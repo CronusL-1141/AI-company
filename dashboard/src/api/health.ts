@@ -9,7 +9,7 @@ interface ServiceHealth {
 }
 
 /** The first interface generation (API_CONTRACT in hook_core.py) with every endpoint the pages use. */
-const PAGES_NEED_CONTRACT = 8;
+const PAGES_NEED_CONTRACT = 9;
 
 function isOutdated({ contract }: ServiceHealth) {
   return (contract?.current ?? 0) < PAGES_NEED_CONTRACT;

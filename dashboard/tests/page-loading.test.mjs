@@ -116,9 +116,6 @@ test('a project or page of meetings not fetched is unknown, not idle or zero', (
     const rooms = harness({ lang, answers: { projects, 'team-names': teamNames } });
     const page = rooms.render('pages/MeetingsPage.tsx', 'MeetingsPage');
     assert.ok(page.includes(rooms.t.meetings.all('--')) && !page.includes(rooms.t.meetings.all(0)));
-    const overview = harness({ lang, answers: { projects, 'team-dashboard-summary': { data: [], totals: { team_count: 3 } } } });
-    const cards = overview.render('pages/DashboardPage.tsx', 'DashboardPage');
-    assert.ok(cards.includes(overview.t.dashboard.taskProgress('--', '--')) && !cards.includes('>0%<'));
   }
 });
 
@@ -143,7 +140,7 @@ test('pushed and stored events are one list by time, and the limit cuts its olde
 test('a service from before this update is named instead of pages it cannot answer', () => {
   const gate = (health) => harness({ health });
   for (const lang of ['zh', 'en']) {
-    for (const data of [{ version: '1.0.0' }, { contract: { current: 7 } }]) {
+    for (const data of [{ version: '1.0.0' }, { contract: { current: 8 } }]) {
       const h = harness({ lang, health: { data } });
       const html = h.render('components/shared/NeedsCurrentService.tsx', 'NeedsCurrentService');
       assert.ok(html.includes(h.t.oldService.title) && html.includes('aiteam service restart'));
@@ -151,7 +148,7 @@ test('a service from before this update is named instead of pages it cannot answ
       assert.ok(h.queries[0].refetchInterval({ state: { data } }) > 0, 'it comes back once the service is restarted');
     }
   }
-  const current = { contract: { current: 8 } };
+  const current = { contract: { current: 9 } };
   const h = gate({ data: current });
   assert.ok(h.render('components/shared/NeedsCurrentService.tsx', 'NeedsCurrentService').includes('THE_PAGE'));
   assert.equal(h.queries[0].refetchInterval({ state: { data: current } }), false);
@@ -177,7 +174,7 @@ test('the task page asks for team names only once the new-task dialog is open', 
   opened.render('pages/TasksPage.tsx', 'TasksPage');
   assert.ok((await opened.requests()).includes(names));
   // A service from before the pages has no such endpoint; one that has not answered may not either.
-  for (const health of [{ data: { contract: { current: 7 } } }, {}]) {
+  for (const health of [{ data: { contract: { current: 8 } } }, {}]) {
     const old = harness({ answers: { projects }, state: ['', 'all', null, true], health });
     old.render('pages/TasksPage.tsx', 'TasksPage');
     assert.ok(!(await old.requests()).includes(names));

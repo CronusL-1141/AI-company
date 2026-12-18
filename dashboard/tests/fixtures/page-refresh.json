@@ -23,15 +23,6 @@
       ]
     },
     {
-      "family": "team-dashboard-summary",
-      "request": "/api/teams/dashboard/summary?current=true&recent_members=10",
-      "tables": [
-        "agents",
-        "tasks",
-        "teams"
-      ]
-    },
-    {
       "family": "team-live-agents",
       "request": "/api/teams/dashboard/live-agents?recent_members=0",
       "tables": [
@@ -186,6 +177,16 @@
         "events",
         "projects",
         "task_memos",
+        "tasks",
+        "teams"
+      ]
+    },
+    {
+      "family": "overview",
+      "request": "/api/overview",
+      "tables": [
+        "agents",
+        "projects",
         "tasks",
         "teams"
       ]

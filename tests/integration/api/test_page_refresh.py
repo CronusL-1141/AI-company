@@ -49,7 +49,6 @@ REQUESTS = [
     ("teams", "/api/teams?project_id=PROJECT&status=active"),
     ("teams", "/api/teams/TEAM/agents"),
     ("team-names", "/api/teams/dashboard/names"),
-    ("team-dashboard-summary", "/api/teams/dashboard/summary?current=true&recent_members=10"),
     ("team-live-agents", "/api/teams/dashboard/live-agents?recent_members=0"),
     ("meetings", "/api/meetings?limit=60&offset=0"),
     ("meetings", "/api/meetings/MEETING"),
@@ -70,6 +69,7 @@ REQUESTS = [
     ("projects", "/api/projects/PROJECT"),
     ("projects", "/api/projects/briefs"),
     ("projects", "/api/projects/PROJECT/summary"),
+    ("overview", "/api/overview"),
 ]
 
 

@@ -39,7 +39,6 @@ async function queries() {
   load('api/teams').useActiveTeams('PROJECT');
   load('api/teams').useTeamNames('');
   load('api/agents').useAgents('TEAM');
-  load('api/teamOverview').useDashboardSummary(EVERY_NODE);
   load('api/teamOverview').useLiveTeamAgents(EVERY_NODE);
   load('api/meetings').useMeetings({ projectId: '', page: 0 });
   load('api/meetings').useMeeting('MEETING');
@@ -60,6 +59,7 @@ async function queries() {
   load('api/projects').useProject('PROJECT');
   load('api/projects').useProjectBriefs();
   load('api/projects').useProjectSummary('PROJECT');
+  load('api/overview').useOverview();
   const result = [];
   for (const query of asked) {
     await query.queryFn({ signal: new AbortController().signal });

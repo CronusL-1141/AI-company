@@ -191,6 +191,50 @@ async def lane_totals(db_url: str, agent_ids: Sequence[str]) -> dict[str, LaneTo
         }
 
 
+@dataclass(frozen=True)
+class LatestCall:
+    """An agent's latest tool call: which tool, when, and whether it had not finished."""
+
+    agent_id: str
+    at: datetime
+    tool: str | None
+    running: bool
+
+
+async def latest_calls(db_url: str, agent_ids: Sequence[str], since: datetime) -> list[LatestCall]:
+    """Each agent's latest tool call since ``since``; an agent without one is left out."""
+    if not agent_ids:
+        return []
+    placeholder, params = _in_list("agent_ids", agent_ids)
+    statement = text(
+        "SELECT agent_id, max(timestamp) AS at, tool_name, status FROM agent_activities"
+        f" WHERE agent_id IN {placeholder} AND timestamp >= :since GROUP BY agent_id"
+    ).bindparams(*params, bindparam("since", since, type_=UtcDateTime)).columns(at=UtcDateTime)
+    async with get_session(db_url) as session:
+        return [LatestCall(agent_id=row.agent_id, at=row.at, tool=row.tool_name, running=row.status == "running")
+                for row in await session.execute(statement)]
+
+
+# Calls whose input summary is the file they write (Claude Code; a Codex patch names none there).
+FILE_WRITE_TOOLS = ("Write", "Edit", "MultiEdit", "NotebookEdit")
+
+
+async def latest_written_files(db_url: str, agent_ids: Sequence[str]) -> dict[str, tuple[datetime, str]]:
+    """The file each agent wrote last, with when, by agent id; an agent that wrote none is left out."""
+    if not agent_ids:
+        return {}
+    placeholder, params = _in_list("agent_ids", agent_ids)
+    tools, tool_params = _in_list("tools", FILE_WRITE_TOOLS)
+    statement = text(
+        "SELECT a.agent_id, a.timestamp AS at, a.input_summary FROM agent_activities AS a"
+        " JOIN (SELECT agent_id, max(timestamp) AS at FROM agent_activities"
+        f" WHERE agent_id IN {placeholder} AND tool_name IN {tools} GROUP BY agent_id) AS w"
+        f" ON a.agent_id = w.agent_id AND a.timestamp = w.at WHERE a.tool_name IN {tools}"
+    ).bindparams(*params, *tool_params).columns(at=UtcDateTime)
+    async with get_session(db_url) as session:
+        return {row.agent_id: (row.at, row.input_summary or "") for row in await session.execute(statement)}
+
+
 async def compact_times(db_url: str, session_id: str, start: datetime, end: datetime) -> list[datetime]:
     """When the session's context was compacted, within the window."""
     statement = text(

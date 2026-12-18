@@ -1,6 +1,4 @@
 import { useLocation, useMatch } from 'react-router-dom';
-import { SidebarTrigger } from '@/components/ui/sidebar';
-import { Separator } from '@/components/ui/separator';
 import { GlobalSearch } from '@/components/layout/GlobalSearch';
 import { NodeFilter } from '@/components/sync/NodeFilter';
 import { useT, type Translations } from '@/i18n';
@@ -47,10 +45,8 @@ export function Header() {
     || (projectDetail !== null && new URLSearchParams(location.search).get('tab') === 'usage');
 
   return (
-    <header className={cn('flex items-center gap-3 border-b px-4', usageView ? 'min-h-14 flex-wrap gap-2 py-2 sm:gap-3' : 'h-14')}>
-      <SidebarTrigger />
-      <Separator orientation="vertical" className="h-5" />
-      <h1 className="text-lg font-semibold">{title}</h1>
+    <header className={cn('d-top', usageView && 'flex-wrap')}>
+      <h1>{title}</h1>
       <NodeFilter usageView={usageView} />
       <GlobalSearch />
     </header>
