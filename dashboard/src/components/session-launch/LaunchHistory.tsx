@@ -17,7 +17,7 @@ function HistoryDetail({ id }: { id: string }) {
   const text = t.sessionLaunch;
   const detail = useSessionLaunchDetail(id);
 
-  if (detail.error) return <p role="alert" className="text-sm text-destructive">{launchError(text, detail.error)}</p>;
+  if (detail.error) return <p role="alert" className="text-sm text-destructive-ink">{launchError(text, detail.error)}</p>;
   if (!detail.data) return <p role="status" className="text-sm text-muted-foreground">{t.common.loading}</p>;
 
   const launch = detail.data;
@@ -111,7 +111,7 @@ export function LaunchHistory({ onRefresh }: { onRefresh: () => void }) {
           <Button type="button" size="sm" variant="outline" onClick={() => { void history.refetch(); onRefresh(); }} disabled={history.isFetching}>{text.refresh}</Button>
         </div>
       </div>
-      {history.error && <p role="alert" className="text-sm text-destructive">{launchError(text, history.error)}</p>}
+      {history.error && <p role="alert" className="text-sm text-destructive-ink">{launchError(text, history.error)}</p>}
       {history.isPending && <p role="status" className="text-sm text-muted-foreground">{t.common.loading}</p>}
       {history.data?.length === 0 && <p className="text-sm text-muted-foreground">{text.noRecords}</p>}
       {!!history.data?.length && <ul className="divide-y overflow-hidden rounded-lg border">

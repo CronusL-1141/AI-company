@@ -81,7 +81,7 @@ export function EcosystemDetailPage() {
           </Button>
         </Link>
         <Card>
-          <CardContent className="p-6 flex items-start gap-3 text-destructive">
+          <CardContent className="p-6 flex items-start gap-3 text-destructive-ink">
             <AlertCircle className="h-5 w-5 mt-0.5 shrink-0" aria-hidden="true" />
             <div>
               <p className="font-medium">未找到该仓档案</p>
@@ -114,18 +114,18 @@ export function EcosystemDetailPage() {
       : null;
 
   const reviewStatusStyle: Record<string, string> = {
-    completed: 'bg-emerald-500/10 text-emerald-600 border-emerald-500/30',
-    running: 'bg-blue-500/10 text-blue-600 border-blue-500/30',
+    completed: 'bg-success-soft text-success-ink border-success-line',
+    running: 'bg-info-soft text-info-ink border-info-line',
     pending: 'bg-muted text-muted-foreground border-border',
-    failed: 'bg-rose-500/10 text-rose-600 border-rose-500/30',
-    skipped: 'bg-amber-500/10 text-amber-600 border-amber-500/30',
+    failed: 'bg-destructive-soft text-destructive-ink border-destructive-line',
+    skipped: 'bg-warning-soft text-warning-ink border-warning-line',
   };
 
   const recommendationStyle: Record<string, string> = {
-    adopt: 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/40',
-    experiment: 'bg-blue-500/15 text-blue-700 dark:text-blue-300 border-blue-500/40',
-    hold: 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/40',
-    avoid: 'bg-rose-500/15 text-rose-700 dark:text-rose-300 border-rose-500/40',
+    adopt: 'bg-success-soft text-success-ink border-success-line',
+    experiment: 'bg-info-soft text-info-ink border-info-line',
+    hold: 'bg-warning-soft text-warning-ink border-warning-line',
+    avoid: 'bg-destructive-soft text-destructive-ink border-destructive-line',
   };
 
   // v1.6.0 SST: stage 来自 backend 单一源 (repo.stage_status), 不再客户端 derive.
@@ -162,7 +162,7 @@ export function EcosystemDetailPage() {
         </div>
 
         {/* 头部卡片 */}
-        <Card className={isFailed ? 'border-rose-300/60 bg-rose-50/30 dark:border-rose-700/40 dark:bg-rose-950/20' : ''}>
+        <Card className={isFailed ? 'border-destructive-line bg-destructive-soft/40' : ''}>
           <CardHeader>
             <div className="flex flex-col md:flex-row md:items-start md:justify-between gap-3">
               <div className="min-w-0 flex-1">
@@ -176,13 +176,13 @@ export function EcosystemDetailPage() {
                     {STAGE_STATUS_LABELS[inferredStage as keyof typeof STAGE_STATUS_LABELS] ?? inferredStage}
                   </span>
                   {repo.is_archived && (
-                    <Badge variant="outline" className="text-amber-600 border-amber-600">
+                    <Badge variant="outline" className="text-warning-ink border-warning">
                       <Archive className="mr-1 h-3 w-3" aria-hidden="true" />
                       已归档
                     </Badge>
                   )}
                   {repo.is_deleted && (
-                    <Badge variant="outline" className="text-rose-600 border-rose-600/40 bg-rose-500/10">
+                    <Badge variant="outline" className="text-destructive-ink border-destructive-line bg-destructive-soft">
                       <AlertTriangle className="mr-1 h-3 w-3" aria-hidden="true" />
                       仓已删除
                     </Badge>
@@ -215,14 +215,14 @@ export function EcosystemDetailPage() {
 
                 {/* failed 红色重试条 */}
                 {isFailed && (
-                  <div className="mt-3 flex items-start gap-2 rounded border border-rose-300/50 bg-rose-100/40 dark:bg-rose-950/30 px-3 py-2">
-                    <AlertTriangle className="h-4 w-4 text-rose-600 mt-0.5 shrink-0" aria-hidden="true" />
+                  <div className="mt-3 flex items-start gap-2 rounded border border-destructive-line bg-destructive-soft px-3 py-2">
+                    <AlertTriangle className="h-4 w-4 text-destructive-ink mt-0.5 shrink-0" aria-hidden="true" />
                     <div className="min-w-0 flex-1">
-                      <p className="text-sm font-medium text-rose-700 dark:text-rose-300">
+                      <p className="text-sm font-medium text-destructive-ink">
                         抓取失败 — 失败次数 {repo.fetch_failure_count ?? 0}
                       </p>
                       {repo.last_fetch_error && (
-                        <p className="text-xs text-rose-700/80 dark:text-rose-300/80 mt-0.5">
+                        <p className="text-xs text-destructive-ink mt-0.5">
                           {repo.last_fetch_error}
                         </p>
                       )}
@@ -230,7 +230,7 @@ export function EcosystemDetailPage() {
                     <Button
                       variant="outline"
                       size="sm"
-                      className="shrink-0 border-rose-400 text-rose-700 hover:bg-rose-100 dark:border-rose-700/50 dark:text-rose-300"
+                      className="shrink-0 border-destructive-line text-destructive-ink hover:bg-destructive-soft"
                       onClick={onRetry}
                       disabled={retry.isPending || retryDone}
                     >
@@ -243,7 +243,7 @@ export function EcosystemDetailPage() {
 
               <div className="flex flex-col items-end gap-1.5 shrink-0">
                 <div className="flex items-center gap-1.5 text-base font-semibold">
-                  <Star className="h-4 w-4 text-yellow-500" aria-hidden="true" />
+                  <Star className="h-4 w-4 text-warning-ink" aria-hidden="true" />
                   {repo.stars.toLocaleString()}
                 </div>
                 <a

@@ -9,6 +9,7 @@ import { useLanguage, LanguageContext } from '@/i18n';
 import { prefetchApiVersion } from '@/api/health';
 import { pollPushedQueries } from '@/api/refreshRules';
 import { ProjectProvider } from '@/context/ProjectContext';
+import { useFollowScheme } from '@/hooks/useScheme';
 
 /** A page whose code loads when it is first opened. */
 function page<Name extends string>(load: () => Promise<Record<Name, ComponentType>>, name: Name) {
@@ -56,6 +57,7 @@ void prefetchApiVersion(queryClient);
 
 function AppWithLanguage() {
   const language = useLanguage();
+  useFollowScheme();
   return (
     <LanguageContext.Provider value={language}>
       <ProjectProvider>

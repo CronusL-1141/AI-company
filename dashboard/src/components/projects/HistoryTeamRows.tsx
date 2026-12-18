@@ -87,11 +87,11 @@ export function CompletedTeamRow({ team, run }: { team: Team; run?: WorkflowRun 
                   <Bot className="h-3 w-3" />
                   <span>{readableMemberName(a, a.cc_tool_use_id ? labelByCc[a.cc_tool_use_id] : undefined, t.agentLive.sessionLeader, t.agentLive.unnamedAgent)}</span>
                   {a.harness !== 'codex' && a.cc_tool_use_id && labelByCc[a.cc_tool_use_id] && (
-                    <span className="font-mono text-[10px] text-muted-foreground/50">
+                    <span className="font-mono text-[10px] text-muted-foreground">
                       {a.name}
                     </span>
                   )}
-                  <span className="text-muted-foreground/60">({a.role})</span>
+                  <span className="text-muted-foreground">({a.role})</span>
                   <span>{agentKindLabel(a, t.agentLive.harnessUnknown)}</span>
                 </div>
               ))}
@@ -172,7 +172,7 @@ export function CompletedSessionRow({
                 <div key={a.id} className="flex items-center gap-2">
                   <Bot className="h-3 w-3" />
                   <span>{readableAgentName(a, t.agentLive.sessionLeader, t.agentLive.unnamedAgent)}</span>
-                  <span className="text-muted-foreground/60">({a.role})</span>
+                  <span className="text-muted-foreground">({a.role})</span>
                   <span>{agentKindLabel(a, t.agentLive.harnessUnknown)}</span>
                 </div>
               ))}
@@ -210,7 +210,7 @@ export function ProjectHistory({ projectId, sessions }: { projectId: string; ses
         </label>
       </div>
       {error && <p role="alert" className="text-xs text-muted-foreground">{t.execution.loadFailed}</p>}
-      {page && !page.complete && <p role="alert" className="text-xs text-amber-700">{t.execution.historyIncomplete}</p>}
+      {page && !page.complete && <p role="alert" className="text-xs text-warning-ink">{t.execution.historyIncomplete}</p>}
       <div className="space-y-2">
         {items.map((item) =>
           item.kind === 'session' ? (

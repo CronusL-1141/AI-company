@@ -38,13 +38,13 @@ interface DeepReviewSectionProps {
 function StatusBadge({ status }: { status: string }) {
   const map: Record<string, { className: string; Icon: typeof CheckCircle2 }> = {
     completed: {
-      className: 'bg-emerald-500/10 text-emerald-600 border-emerald-500/30',
+      className: 'bg-success-soft text-success-ink border-success-line',
       Icon: CheckCircle2,
     },
-    running: { className: 'bg-blue-500/10 text-blue-600 border-blue-500/30', Icon: Loader2 },
+    running: { className: 'bg-info-soft text-info-ink border-info-line', Icon: Loader2 },
     pending: { className: 'bg-muted text-muted-foreground border-border', Icon: Clock },
-    failed: { className: 'bg-rose-500/10 text-rose-600 border-rose-500/30', Icon: XCircle },
-    skipped: { className: 'bg-amber-500/10 text-amber-600 border-amber-500/30', Icon: XCircle },
+    failed: { className: 'bg-destructive-soft text-destructive-ink border-destructive-line', Icon: XCircle },
+    skipped: { className: 'bg-warning-soft text-warning-ink border-warning-line', Icon: XCircle },
   };
   const { className, Icon } = map[status] ?? map.pending;
   const label = DEEP_REVIEW_STATUS_LABELS[status] ?? status;
@@ -60,10 +60,10 @@ function StatusBadge({ status }: { status: string }) {
 function RecommendationBadge({ rec }: { rec: string | null }) {
   if (!rec) return null;
   const styles: Record<string, string> = {
-    adopt: 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/40',
-    experiment: 'bg-blue-500/15 text-blue-700 dark:text-blue-300 border-blue-500/40',
-    hold: 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/40',
-    avoid: 'bg-rose-500/15 text-rose-700 dark:text-rose-300 border-rose-500/40',
+    adopt: 'bg-success-soft text-success-ink border-success-line',
+    experiment: 'bg-info-soft text-info-ink border-info-line',
+    hold: 'bg-warning-soft text-warning-ink border-warning-line',
+    avoid: 'bg-destructive-soft text-destructive-ink border-destructive-line',
   };
   const label = INTEGRATION_RECOMMENDATION_LABELS[rec] ?? rec;
   return (
@@ -226,7 +226,7 @@ function ReviewCard({
               原两个 status 分支已合并删除）。注意不能再叠加 showDeepFields——
               queued 属 shallow-only，叠加即恒假死代码（V2 评审 finding）。 */}
           {!hasDeepContent && !review.report_id && stage === 'queued' && (
-            <div className="flex items-start gap-2 text-xs text-blue-600 dark:text-blue-400 bg-blue-500/10 border border-blue-500/30 rounded p-2">
+            <div className="flex items-start gap-2 text-xs text-info-ink bg-info-soft border border-info-line rounded p-2">
               <Loader2 className="h-3.5 w-3.5 mt-0.5 shrink-0 animate-spin" aria-hidden="true" />
               <span>评审进行中 — 当前 stage 完成后，本卡片对应字段将自动填充。可稍后刷新本页查看。</span>
             </div>

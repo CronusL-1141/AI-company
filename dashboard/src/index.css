@@ -2,119 +2,14 @@
 @import "tw-animate-css";
 @import "./shadcn.css";
 @import "@fontsource-variable/geist";
-
-@custom-variant dark (&:is(.dark *));
+@import "./theme.css";
 
 :root {
-    --background: oklch(1 0 0);
-    --foreground: oklch(0.145 0 0);
-    --card: oklch(1 0 0);
-    --card-foreground: oklch(0.145 0 0);
-    --popover: oklch(1 0 0);
-    --popover-foreground: oklch(0.145 0 0);
-    --primary: oklch(0.205 0 0);
-    --primary-foreground: oklch(0.985 0 0);
-    --secondary: oklch(0.97 0 0);
-    --secondary-foreground: oklch(0.205 0 0);
-    --muted: oklch(0.97 0 0);
-    --muted-foreground: oklch(0.556 0 0);
-    --accent: oklch(0.97 0 0);
-    --accent-foreground: oklch(0.205 0 0);
-    --destructive: oklch(0.577 0.245 27.325);
-    --border: oklch(0.922 0 0);
-    --input: oklch(0.922 0 0);
-    --ring: oklch(0.708 0 0);
-    --chart-1: oklch(0.809 0.105 251.813);
-    --chart-2: oklch(0.623 0.214 259.815);
-    --chart-3: oklch(0.546 0.245 262.881);
-    --chart-4: oklch(0.488 0.243 264.376);
-    --chart-5: oklch(0.424 0.199 265.638);
     --radius: 0.625rem;
-    /* Usage charts: seven series in this order (checked for colour blindness side by
-       side), the rest in greys, and five shades from no usage to most. */
-    --usage-series-1: #257de0;
-    --usage-series-2: #f47230;
-    --usage-series-3: #00b894;
-    --usage-series-4: #f2a600;
-    --usage-series-5: #ee7fac;
-    --usage-series-6: #008a17;
-    --usage-series-7: #6a4ce2;
-    --usage-series-other: #a3a3a3;
-    --usage-series-unassigned: #6b6b6b;
-    --usage-shade-0: #ebedf0;
-    --usage-shade-1: #b6d5f8;
-    --usage-shade-2: #6aabf1;
-    --usage-shade-3: #257de0;
-    --usage-shade-4: #0f4a96;
-    --usage-baseline: #c2c2c2;
-}
-
-.dark {
-    --background: oklch(0.145 0 0);
-    --foreground: oklch(0.985 0 0);
-    --card: oklch(0.205 0 0);
-    --card-foreground: oklch(0.985 0 0);
-    --popover: oklch(0.205 0 0);
-    --popover-foreground: oklch(0.985 0 0);
-    --primary: oklch(0.922 0 0);
-    --primary-foreground: oklch(0.205 0 0);
-    --secondary: oklch(0.269 0 0);
-    --secondary-foreground: oklch(0.985 0 0);
-    --muted: oklch(0.269 0 0);
-    --muted-foreground: oklch(0.708 0 0);
-    --accent: oklch(0.269 0 0);
-    --accent-foreground: oklch(0.985 0 0);
-    --destructive: oklch(0.704 0.191 22.216);
-    --border: oklch(1 0 0 / 10%);
-    --input: oklch(1 0 0 / 15%);
-    --ring: oklch(0.556 0 0);
-    --chart-1: oklch(0.809 0.105 251.813);
-    --chart-2: oklch(0.623 0.214 259.815);
-    --chart-3: oklch(0.546 0.245 262.881);
-    --chart-4: oklch(0.488 0.243 264.376);
-    --chart-5: oklch(0.424 0.199 265.638);
-    --usage-series-1: #338ced;
-    --usage-series-2: #e76624;
-    --usage-series-3: #00a888;
-    --usage-series-4: #d28e05;
-    --usage-series-5: #e24d8b;
-    --usage-series-6: #0aac23;
-    --usage-series-7: #9887ef;
-    --usage-series-other: #737373;
-    --usage-series-unassigned: #a8a8a8;
-    --usage-shade-0: #262626;
-    --usage-shade-1: #0e3d7e;
-    --usage-shade-2: #1b64be;
-    --usage-shade-3: #338ced;
-    --usage-shade-4: #9dc8f7;
-    --usage-baseline: #474747;
 }
 
 @theme inline {
     --font-sans: 'Geist Variable', sans-serif;
-    --color-chart-5: var(--chart-5);
-    --color-chart-4: var(--chart-4);
-    --color-chart-3: var(--chart-3);
-    --color-chart-2: var(--chart-2);
-    --color-chart-1: var(--chart-1);
-    --color-ring: var(--ring);
-    --color-input: var(--input);
-    --color-border: var(--border);
-    --color-destructive: var(--destructive);
-    --color-accent-foreground: var(--accent-foreground);
-    --color-accent: var(--accent);
-    --color-muted-foreground: var(--muted-foreground);
-    --color-muted: var(--muted);
-    --color-secondary-foreground: var(--secondary-foreground);
-    --color-secondary: var(--secondary);
-    --color-primary-foreground: var(--primary-foreground);
-    --color-primary: var(--primary);
-    --color-popover-foreground: var(--popover-foreground);
-    --color-popover: var(--popover);
-    --color-card-foreground: var(--card-foreground);
-    --color-card: var(--card);
-    --color-foreground: var(--foreground);
-    --color-background: var(--background);
     --radius-sm: calc(var(--radius) * 0.6);
     --radius-md: calc(var(--radius) * 0.8);
     --radius-lg: var(--radius);
@@ -254,7 +149,7 @@
   font-weight: 600;
 }
 .md-prose tr:nth-child(even) td {
-  background: var(--muted) / 40%;
+  background: color-mix(in oklab, var(--muted) 40%, transparent);
 }
 
 /* Horizontal rule */
@@ -282,20 +177,4 @@
 }
 .md-prose > :last-child {
   margin-bottom: 0;
-}
-
-/* ============================================================ */
-
-/* 进行中任务 — 柔和呼吸灯 */
-.animate-pulse-subtle {
-  animation: pulse-subtle 2.5s ease-in-out infinite;
-}
-
-@keyframes pulse-subtle {
-  0%, 100% {
-    box-shadow: 0 0 0 0 rgba(59, 130, 246, 0);
-  }
-  50% {
-    box-shadow: 0 0 8px 2px rgba(59, 130, 246, 0.3);
-  }
 }

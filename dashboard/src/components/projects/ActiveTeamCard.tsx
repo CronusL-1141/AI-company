@@ -81,17 +81,17 @@ function MemberCard({ agent, status, wfLabel, intent, onDelete }: MemberCardProp
     <div
       className={`relative rounded-lg border p-3 transition-colors ${
         isBusy
-          ? 'border-l-4 border-l-green-500 bg-green-50/30 dark:bg-green-950/10'
-          : 'border-l-4 border-l-gray-300 dark:border-l-gray-600'
+          ? 'border-l-4 border-l-success bg-success-soft/40'
+          : 'border-l-4 border-l-border'
       }`}
     >
       <div className="flex items-start justify-between">
         <div className="flex items-center gap-2 min-w-0">
-          <Bot className={`h-4 w-4 flex-shrink-0 ${isBusy ? 'text-green-600' : 'text-muted-foreground'}`} />
+          <Bot className={`h-4 w-4 flex-shrink-0 ${isBusy ? 'text-success-ink' : 'text-muted-foreground'}`} />
           {wfLabel && agent.harness !== 'codex' ? (
             <span className="flex flex-col min-w-0 leading-tight">
               <span className="font-medium text-sm truncate">{wfLabel}</span>
-              <span className="font-mono text-[10px] text-muted-foreground/50 truncate">
+              <span className="font-mono text-[10px] text-muted-foreground truncate">
                 {agent.name}
               </span>
             </span>
@@ -117,28 +117,28 @@ function MemberCard({ agent, status, wfLabel, intent, onDelete }: MemberCardProp
       </div>
       <div className="mt-2 space-y-1 text-xs text-muted-foreground">
         <p>{agentKindLabel(agent, t.agentLive.harnessUnknown)}</p>
-        <p><span className="text-muted-foreground/70">{t.projectDetail.agentRole}</span> {agent.role}</p>
+        <p><span className="text-muted-foreground">{t.projectDetail.agentRole}</span> {agent.role}</p>
         {wfLabel && agent.harness === 'codex' && (
-          <p><span className="text-muted-foreground/70">{t.agentLive.roleTemplate}:</span> {wfLabel}</p>
+          <p><span className="text-muted-foreground">{t.agentLive.roleTemplate}:</span> {wfLabel}</p>
         )}
         <p className="truncate">
-          <span className="text-muted-foreground/70">{t.projectDetail.agentTask}</span>{' '}
+          <span className="text-muted-foreground">{t.projectDetail.agentTask}</span>{' '}
           {agent.current_task || <span className="italic">{t.projectDetail.agentPending}</span>}
         </p>
         {isBusy && intent?.tool_name && (
-          <div className="mt-1 rounded bg-green-50/50 dark:bg-green-950/20 px-1.5 py-1 space-y-0.5">
-            <p className="font-medium text-green-700 dark:text-green-400 truncate">
+          <div className="mt-1 rounded bg-success-soft/50 px-1.5 py-1 space-y-0.5">
+            <p className="font-medium text-success-ink truncate">
               {intent.intent_summary}
             </p>
             {intent.input_preview && (
-              <p className="truncate text-muted-foreground/80" title={intent.input_preview}>
+              <p className="truncate text-muted-foreground" title={intent.input_preview}>
                 {intent.input_preview}
               </p>
             )}
           </div>
         )}
         <div className="flex items-center gap-1">
-          <Clock className="h-3 w-3 text-muted-foreground/50" />
+          <Clock className="h-3 w-3 text-muted-foreground" />
           {agent.last_active_at ? (
             <RelativeTime date={agent.last_active_at} />
           ) : (
@@ -277,7 +277,7 @@ export function ActiveTeamCard({
       <CardHeader>
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-3 min-w-0">
-            <Users className="h-5 w-5 text-blue-600 shrink-0" />
+            <Users className="h-5 w-5 text-info-ink shrink-0" />
             <CardTitle className="text-base">
               {isSession ? (
                 <SessionTeamDisplayName team={team} sessions={sessions} />
@@ -326,10 +326,10 @@ export function ActiveTeamCard({
           <p className="py-8 text-center text-sm text-muted-foreground">{t.common.notLoaded}</p>
         ) : memberCount === 0 ? (
           <div className="flex flex-col items-center gap-3 py-8">
-            <UserPlus className="h-8 w-8 text-muted-foreground/40" />
+            <UserPlus className="h-8 w-8 text-muted-foreground" />
             <div className="text-center">
               <p className="text-sm font-medium text-muted-foreground">{t.projectDetail.noMembers}</p>
-              <p className="text-xs text-muted-foreground/70 mt-1">{t.projectDetail.noMembersHint}</p>
+              <p className="text-xs text-muted-foreground mt-1">{t.projectDetail.noMembersHint}</p>
             </div>
           </div>
         ) : (
@@ -375,7 +375,7 @@ export function ActiveTeamCard({
                   <span className="font-medium tabular-nums">
                     {t.projectDetail.historyMembers(historyCount)}
                   </span>
-                  <span className="truncate text-muted-foreground/70">
+                  <span className="truncate text-muted-foreground">
                     {t.projectDetail.historyMembersHint}
                   </span>
                 </button>
@@ -458,7 +458,7 @@ export function ActiveTeamCard({
                 <Textarea value={taskDesc} onChange={(e) => setTaskDesc(e.target.value)} />
               </div>
               {runTask.isError && (
-                <p role="alert" className="text-sm text-destructive">{t.common.submitFailed(runTask.error.message)}</p>
+                <p role="alert" className="text-sm text-destructive-ink">{t.common.submitFailed(runTask.error.message)}</p>
               )}
             </div>
             <DialogFooter>

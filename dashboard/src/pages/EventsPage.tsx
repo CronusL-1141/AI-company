@@ -128,12 +128,12 @@ export function EventsPage() {
           </Select>
 
           {connected ? (
-            <Badge className="bg-green-100 text-green-800 dark:bg-green-900/30 dark:text-green-400">
+            <Badge className="bg-success-soft text-success-ink">
               <Wifi className="h-3 w-3 mr-1" />
               {t.status.connected}
             </Badge>
           ) : (
-            <Badge className="bg-red-100 text-red-800 dark:bg-red-900/30 dark:text-red-400">
+            <Badge className="bg-destructive-soft text-destructive-ink">
               <WifiOff className="h-3 w-3 mr-1" />
               {t.status.disconnected}
             </Badge>
@@ -186,8 +186,8 @@ export function EventsPage() {
           ))}
         </div>
       ) : error ? (
-        <div className="rounded-lg border border-destructive/50 bg-destructive/5 p-6 text-center">
-          <p className="text-sm text-destructive">{t.events.loadFailed((error as Error).message)}</p>
+        <div className="rounded-lg border border-destructive-line bg-destructive-soft p-6 text-center">
+          <p className="text-sm text-destructive-ink">{t.events.loadFailed((error as Error).message)}</p>
         </div>
       ) : mergedEvents.length === 0 ? (
         <div className="rounded-lg border bg-muted/30 p-12 text-center">

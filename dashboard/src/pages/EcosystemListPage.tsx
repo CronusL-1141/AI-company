@@ -165,7 +165,7 @@ export function EcosystemListPage() {
 
         {error && (
           <div
-            className="flex items-start gap-2 p-4 rounded-lg border border-destructive/50 bg-destructive/10 text-destructive"
+            className="flex items-start gap-2 p-4 rounded-lg border border-destructive-line bg-destructive-soft text-destructive-ink"
             role="alert"
           >
             <AlertCircle className="h-5 w-5 mt-0.5 shrink-0" aria-hidden="true" />

@@ -16,14 +16,14 @@ function TimelineIcon({ type }: { type: string }) {
   return <User className="h-3.5 w-3.5" />;
 }
 
-// Dot color by importance/type
+// The node's tint and ring: failures in the danger tone, the rest one series colour per kind; the icon stays readable.
 function timelineDotClass(type: string): string {
   const t = type.toLowerCase();
-  if (t.includes('critical') || t.includes('failed') || t.includes('error')) return 'bg-red-500 text-red-500';
-  if (t.includes('decision') || t.includes('high')) return 'bg-orange-400 text-orange-400';
-  if (t.includes('task') || t.includes('meeting')) return 'bg-blue-500 text-blue-500';
-  if (t.includes('agent') || t.includes('team')) return 'bg-green-500 text-green-500';
-  return 'bg-gray-400 text-gray-400';
+  if (t.includes('critical') || t.includes('failed') || t.includes('error')) return 'bg-destructive-soft border-destructive text-destructive-ink';
+  if (t.includes('decision') || t.includes('high')) return 'bg-series-2-soft border-series-2 text-foreground';
+  if (t.includes('task') || t.includes('meeting')) return 'bg-series-1-soft border-series-1 text-foreground';
+  if (t.includes('agent') || t.includes('team')) return 'bg-series-6-soft border-series-6 text-foreground';
+  return 'bg-muted border-border text-muted-foreground';
 }
 
 function timelineNodeLabel(event: DecisionEvent): string {
@@ -89,7 +89,7 @@ function TimelineNode({ event, isLast }: { event: DecisionEvent; isLast: boolean
     <div className="flex gap-3">
       {/* Left timeline rail */}
       <div className="flex flex-col items-center flex-shrink-0">
-        <div className={`h-6 w-6 rounded-full flex items-center justify-center flex-shrink-0 mt-0.5 ${dotClass} bg-opacity-15 border border-current`}>
+        <div className={`h-6 w-6 rounded-full flex items-center justify-center flex-shrink-0 mt-0.5 border ${dotClass}`}>
           <TimelineIcon type={event.type} />
         </div>
         {!isLast && <div className="w-px flex-1 bg-border mt-1 mb-1" />}
@@ -104,7 +104,7 @@ function TimelineNode({ event, isLast }: { event: DecisionEvent; isLast: boolean
           <div className="flex-1 min-w-0">
             <div className="flex items-center gap-2">
               <span className="text-xs text-muted-foreground tabular-nums flex-shrink-0">{timeStr}</span>
-              <span className="text-xs text-muted-foreground/60 truncate">{event.source}</span>
+              <span className="text-xs text-muted-foreground truncate">{event.source}</span>
             </div>
             <span className="text-sm font-medium block truncate mt-0.5">{timelineNodeLabel(event)}</span>
           </div>

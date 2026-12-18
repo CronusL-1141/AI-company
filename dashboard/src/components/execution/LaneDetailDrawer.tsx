@@ -74,7 +74,7 @@ function Usage({ detail, t }: { detail: LaneDetail; t: Translations }) {
       </dl>
       {measured && <p className="text-muted-foreground">{t.execution.measuredAt}: {formatDateTime(usage.measured_at)}</p>}
       {usage.unmeasurable && (
-        <p className="text-amber-700 dark:text-amber-300" title={reason?.hint}>
+        <p className="text-warning-ink" title={reason?.hint}>
           {t.execution.unattributedReason(reason?.name ?? usage.unmeasurable)}
         </p>
       )}
@@ -127,7 +127,7 @@ export function LaneDetailDrawer({ agentId, onClose }: { agentId: string | null;
             <Skeleton className="h-40 w-full" />
           ) : (
             <>
-              {!detail.complete && <p role="alert" className="text-xs text-amber-700">{t.execution.incomplete}</p>}
+              {!detail.complete && <p role="alert" className="text-xs text-warning-ink">{t.execution.incomplete}</p>}
               <Section title={t.execution.sectionDispatch}>
                 <Note note={detail.dispatch} empty={t.execution.noDispatch} />
                 {detail.lane.task_ids.length > 0 && (

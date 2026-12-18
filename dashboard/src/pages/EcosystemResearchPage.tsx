@@ -229,10 +229,10 @@ export function EcosystemResearchPage() {
               </Button>
             </div>
             {batchResult && (
-              <div className="mt-2 rounded border border-emerald-500/40 bg-emerald-500/10 px-3 py-2">
+              <div className="mt-2 rounded border border-success-line bg-success-soft px-3 py-2">
                 <div className="flex items-start gap-2">
-                  <CheckCircle2 className="h-4 w-4 text-emerald-600 mt-0.5 shrink-0" aria-hidden="true" />
-                  <div className="text-xs text-emerald-700 dark:text-emerald-300">
+                  <CheckCircle2 className="h-4 w-4 text-success-ink mt-0.5 shrink-0" aria-hidden="true" />
+                  <div className="text-xs text-success-ink">
                     已派遣 {batchResult.dispatched} 个 deep_review intent，
                     Leader 需通过 Agent 工具实际派遣 researcher。
                     {batchResult.repo_full_names.length > 0 && (

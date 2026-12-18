@@ -14,7 +14,7 @@ export function Bot({ harness, mood = 'open', className }: {
   harness: string | null | undefined; mood?: keyof typeof EYES; className?: string;
 }) {
   const host = hostClass(harness);
-  const eye = host === 'codex' ? 'var(--d-eye-codex)' : 'var(--d-eye-claude)';
+  const eye = host === 'codex' ? 'var(--codex-eye)' : 'var(--claude-eye)';
   return (
     <span className={cn('d-bot', host !== 'claude-code' && host, mood === 'shut' && 'shut', className)} aria-hidden="true">
       <svg viewBox="1 3 22 18" fill="none" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.8">

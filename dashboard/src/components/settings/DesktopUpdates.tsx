@@ -86,7 +86,7 @@ export function DesktopUpdates({ target }: { target?: string | null }) {
         </Button>
       </div>
       {update.isPending && <p role="status" className="text-muted-foreground">{t.checking}</p>}
-      {update.isError && <p role="status" className="text-destructive">{t.failed}</p>}
+      {update.isError && <p role="status" className="text-destructive-ink">{t.failed}</p>}
       {update.isSuccess && update.data === null && (
         <p role="status" className="text-muted-foreground">{t.oldApi}</p>
       )}

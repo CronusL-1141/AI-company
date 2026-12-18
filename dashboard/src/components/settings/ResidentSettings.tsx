@@ -96,7 +96,7 @@ export function ResidentSettings({ resident, fetching, readFailed, refresh }: Pr
       {message && (
         <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
           <p id="desktop-resident-status" role={alert ? 'alert' : 'status'}
-            className={`min-w-0 break-words text-sm ${alert ? 'text-destructive' : 'text-muted-foreground'}`}>{message}</p>
+            className={`min-w-0 break-words text-sm ${alert ? 'text-destructive-ink' : 'text-muted-foreground'}`}>{message}</p>
           <Button type="button" variant="outline" size="sm" disabled={fetching}
             onClick={() => void refreshStatus()}>{t.refresh}</Button>
         </div>

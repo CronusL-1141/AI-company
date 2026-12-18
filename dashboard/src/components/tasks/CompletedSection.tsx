@@ -59,7 +59,7 @@ export function CompletedSection({ projectId, total, lastWeek, onOpen }: {
         aria-expanded={open}
       >
         <span className="flex items-center gap-2 text-sm font-medium">
-          <CheckCircle2 className="h-4 w-4 text-green-600" />
+          <CheckCircle2 className="h-4 w-4 text-success-ink" />
           {t.tasks.completedHeader(total, lastWeek)}
         </span>
         <ChevronDown className={cn('h-4 w-4 transition-transform', open && 'rotate-180')} />

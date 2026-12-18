@@ -74,7 +74,7 @@ export function ProjectUsage({ query: { data, error }, measureOf, period, onPeri
               <span className="order-last col-span-2 sm:order-none sm:col-span-1">
                 <i className="block h-2.5 rounded-r" style={{
                   width: reading.amount ? `max(2px, ${(reading.amount / most) * 100}%)` : 0,
-                  background: key === UNASSIGNED ? 'var(--usage-series-unassigned)' : 'var(--usage-shade-3)',
+                  background: key === UNASSIGNED ? 'var(--series-unassigned)' : 'var(--heat-3)',
                 }} />
               </span>
               <span data-cell="figure" className="text-right tabular-nums">{stated(measure, reading)}</span>

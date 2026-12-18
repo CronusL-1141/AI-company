@@ -4,19 +4,14 @@ import { Badge } from '@/components/ui/badge';
 import { useT } from '@/i18n';
 import { Terminal, FileText, FileEdit, Search, Bot, Code, Loader2 } from 'lucide-react';
 import { formatTime } from '@/lib/datetime';
+import { toolColours } from '@/lib/seriesColours';
 
-const TOOL_CONFIG: Record<string, { icon: React.ElementType; color: string }> = {
-  Bash: { icon: Terminal, color: 'bg-gray-100 text-gray-800 dark:bg-gray-800 dark:text-gray-200' },
-  Read: { icon: FileText, color: 'bg-blue-100 text-blue-800 dark:bg-blue-900 dark:text-blue-200' },
-  Edit: { icon: FileEdit, color: 'bg-yellow-100 text-yellow-800 dark:bg-yellow-900 dark:text-yellow-200' },
-  Write: { icon: FileEdit, color: 'bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-200' },
-  Grep: { icon: Search, color: 'bg-purple-100 text-purple-800 dark:bg-purple-900 dark:text-purple-200' },
-  Glob: { icon: Search, color: 'bg-purple-100 text-purple-800 dark:bg-purple-900 dark:text-purple-200' },
-  Agent: { icon: Bot, color: 'bg-orange-100 text-orange-800 dark:bg-orange-900 dark:text-orange-200' },
+const TOOL_ICON: Record<string, React.ElementType> = {
+  Bash: Terminal, Read: FileText, Edit: FileEdit, Write: FileEdit, Grep: Search, Glob: Search, Agent: Bot,
 };
 
 function getToolConfig(name: string) {
-  return TOOL_CONFIG[name] ?? { icon: Code, color: 'bg-gray-100 text-gray-700 dark:bg-gray-800 dark:text-gray-300' };
+  return { icon: TOOL_ICON[name] ?? Code, color: toolColours(name).tag };
 }
 
 export function formatDuration(ms: number | null): string {
@@ -28,7 +23,7 @@ export function formatDuration(ms: number | null): string {
 export function StatusIcon({ status }: { status: AgentActivity['status'] }) {
   const t = useT();
   if (status === 'running') {
-    return <Loader2 className="h-3 w-3 animate-spin text-blue-500" aria-label={t.activityLog.ariaRunning} />;
+    return <Loader2 className="h-3 w-3 animate-spin text-info-ink" aria-label={t.activityLog.ariaRunning} />;
   }
   if (status === 'error') {
     return <span aria-label={t.activityLog.ariaError} role="img">❌</span>;
@@ -57,7 +52,7 @@ function ActivityItem({ activity }: { activity: AgentActivity }) {
           <p className="text-muted-foreground truncate mt-0.5">&rarr; {activity.output_summary}</p>
         )}
         {activity.error && (
-          <p className="text-destructive truncate mt-0.5">{activity.error}</p>
+          <p className="text-destructive-ink truncate mt-0.5">{activity.error}</p>
         )}
       </div>
     </div>

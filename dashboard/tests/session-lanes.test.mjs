@@ -122,7 +122,7 @@ for (const lang of ['zh', 'en']) {
     const { LaneStateBadge } = load('components/execution/LaneStateBadge.tsx');
     const markup = renderToStaticMarkup(React.createElement(LaneStateBadge, { state: 'ended_unreported', idleMs: null }));
     assert.match(markup, /data-icon="XCircle"/);
-    assert.ok(markup.includes(t.execution.stateEndedUnreported) && markup.includes('text-red-700'));
+    assert.ok(markup.includes(t.execution.stateEndedUnreported) && markup.includes('text-destructive-ink'));
     assert.equal(format.laneOutput(t, { output_tokens: 1200, tokens_measured: true, state: 'running' }), '≈1.2K');
     assert.equal(format.laneOutput(t, { output_tokens: 0, tokens_measured: true, state: 'handed_back' }), '0');
     assert.equal(format.laneOutput(t, { output_tokens: null, tokens_measured: false, state: 'ended' }), t.execution.notMeasured);
@@ -144,7 +144,7 @@ for (const lang of ['zh', 'en']) {
       const { LaneDetailDrawer } = load('components/execution/LaneDetailDrawer.tsx');
       const html = renderToStaticMarkup(React.createElement(LaneDetailDrawer, { agentId: 'refused', onClose: () => {} }));
       assert.equal(html.split(`<dd>${t.execution.notMeasured}</dd>`).length - 1, 4, 'none of the four layers reads as 0');
-      const [, hint, line] = html.match(/<p class="text-amber[^"]*"(?: title="([^"]*)")?>([^<]*)<\/p>/);
+      const [, hint, line] = html.match(/<p class="text-warning-ink"(?: title="([^"]*)")?>([^<]*)<\/p>/);
       return [line, hint];
     };
     const { t } = world(lang);

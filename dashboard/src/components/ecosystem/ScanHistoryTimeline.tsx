@@ -27,6 +27,7 @@ import {
   type ScanHistoryEntry,
 } from '@/api/ecosystem';
 import { formatDateTimeCompact } from '@/lib/datetime';
+import { categoryTag } from '@/lib/seriesColours';
 
 interface ScanHistoryTimelineProps {
   entries: ScanHistoryEntry[];
@@ -76,28 +77,26 @@ function getIcon(type: string) {
   }
 }
 
-/** event_type → 颜色 tone */
+/** event_type: one series colour per kind of event; the text stays the page's. */
 function getToneClass(type: string): string {
-  if (type.startsWith('deep_review_')) {
-    return 'text-purple-700 dark:text-purple-300 bg-purple-500/10 border-purple-500/30';
-  }
+  if (type.startsWith('deep_review_')) return categoryTag(7);
   switch (type) {
     case 'discovered':
-      return 'text-emerald-700 dark:text-emerald-300 bg-emerald-500/10 border-emerald-500/30';
+      return categoryTag(6);
     case 'rescanned':
     case 'topics_changed':
     case 'shallow_done':
-      return 'text-amber-700 dark:text-amber-300 bg-amber-500/10 border-amber-500/30';
+      return categoryTag(4);
     case 'stars_jumped':
-      return 'text-blue-700 dark:text-blue-300 bg-blue-500/10 border-blue-500/30';
+      return categoryTag(1);
     case 'archived':
     case 'status_changed':
-      return 'text-sky-700 dark:text-sky-300 bg-sky-500/10 border-sky-500/30';
+      return categoryTag(3);
     case 'manual_pinned':
     case 'manual_unpinned':
-      return 'text-orange-700 dark:text-orange-300 bg-orange-500/10 border-orange-500/30';
+      return categoryTag(2);
     case 'removed_from_query':
-      return 'text-rose-700 dark:text-rose-300 bg-rose-500/10 border-rose-500/30';
+      return categoryTag(5);
     default:
       return 'text-muted-foreground bg-muted border-border';
   }
@@ -172,7 +171,7 @@ function TimelineRow({ entry }: { entry: ScanHistoryEntry }) {
             </Badge>
             <span className="text-xs text-muted-foreground">{formatTime(entry.timestamp)}</span>
             {entry.source && entry.source !== 'scanner' && (
-              <span className="text-xs text-muted-foreground/70">· {entry.source}</span>
+              <span className="text-xs text-muted-foreground">· {entry.source}</span>
             )}
             {entry.integration_recommendation && (
               <Badge variant="outline" className="text-xs">

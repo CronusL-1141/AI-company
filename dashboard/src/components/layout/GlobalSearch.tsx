@@ -79,7 +79,7 @@ export function GlobalSearch() {
           onChange={(e) => setQ(e.target.value)}
           onFocus={() => hits.length > 0 && setOpen(true)}
           placeholder={t.search.placeholder}
-          className="w-full bg-transparent outline-none placeholder:text-muted-foreground/60"
+          className="w-full bg-transparent outline-none placeholder:text-muted-foreground"
         />
         {loading && <span className="text-[10px] text-muted-foreground shrink-0">…</span>}
       </div>

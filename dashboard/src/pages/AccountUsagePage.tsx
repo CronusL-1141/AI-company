@@ -61,13 +61,13 @@ function MonitorSettingsPanel({ accountKey, externalBusy, onBusyChange }: {
         <p className="mt-1 max-w-3xl text-sm text-muted-foreground">{t.monitorIdleGate}</p>
       </div>
       {monitor.isLoading && <p role="status" className="text-sm">{t.loading}</p>}
-      {monitor.isError && <p role="alert" className="rounded border border-destructive/40 p-3 text-sm">{accountErrorMessage(monitor.error, t.connectionUnavailable, t.saveError)}</p>}
+      {monitor.isError && <p role="alert" className="rounded border border-destructive-line p-3 text-sm">{accountErrorMessage(monitor.error, t.connectionUnavailable, t.saveError)}</p>}
       {state && <>
         <div className="flex flex-wrap gap-x-5 gap-y-2 text-sm">
           <p>{t.monitorConfiguration}: <span className="font-medium">{state.settings.enabled ? t.monitorEnabled : t.monitorDisabled}</span></p>
           <p>{t.monitorStatus}: <span className="font-medium">{statuses[state.status]}</span></p>
         </div>
-        {!state.runtime_running && <p className="rounded border border-amber-500/50 p-3 text-sm text-amber-800 dark:text-amber-300">{t.monitorRuntimeStopped}</p>}
+        {!state.runtime_running && <p className="rounded border border-warning-line p-3 text-sm text-warning-ink">{t.monitorRuntimeStopped}</p>}
         <dl className="grid gap-3 text-sm md:grid-cols-4">
           <div><dt className="text-muted-foreground">{t.monitorLastStarted}</dt><dd>{state.last_started_at ? time(state.last_started_at) : t.unknown}</dd></div>
           <div><dt className="text-muted-foreground">{t.monitorLastFinished}</dt><dd>{state.last_finished_at ? time(state.last_finished_at) : t.unknown}</dd></div>
@@ -86,7 +86,7 @@ function MonitorSettingsPanel({ accountKey, externalBusy, onBusyChange }: {
         </Button>
         {state?.settings.enabled && <Button type="button" variant="outline" disabled={busy} onClick={() => { void save(false); }}>{t.monitorPause}</Button>}
       </form>
-      {error && <p role="alert" className="rounded border border-destructive/40 p-3 text-sm">{error}</p>}
+      {error && <p role="alert" className="rounded border border-destructive-line p-3 text-sm">{error}</p>}
       {notice && <p role="status" className="text-sm">{notice}</p>}
     </section>
   );
@@ -117,7 +117,7 @@ function AccountLabelForm({ account, externalBusy, onBusyChange }: {
         </label>
         <Button variant="outline" type="submit" disabled={busy || !label.trim()}>{t.saveLabel}</Button>
       </div>
-      {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+      {error && <p role="alert" className="text-sm text-destructive-ink">{error}</p>}
       {notice && <p role="status" className="text-sm">{notice}</p>}
     </form>
   );
@@ -152,9 +152,9 @@ export function AccountUsagePage() {
           }}><ScanLine aria-hidden />{capture.isPending ? t.capturing : t.capture}</Button>
         </div>
       </header>
-      {capture.isError && <p role="alert" className="rounded-lg border border-destructive/40 bg-destructive/10 p-3 text-sm">{accountErrorMessage(capture.error, t.connectionUnavailable, t.saveError)}</p>}
+      {capture.isError && <p role="alert" className="rounded-lg border border-destructive-line bg-destructive-soft p-3 text-sm">{accountErrorMessage(capture.error, t.connectionUnavailable, t.saveError)}</p>}
       {capture.isSuccess && <p role="status" className="text-sm">{t.captured}</p>}
-      {(accounts.isError || detail.isError) && <p role="alert" className="rounded-lg border border-destructive/40 bg-destructive/10 p-3 text-sm">{accountErrorMessage(accounts.error || detail.error, t.connectionUnavailable, t.saveError)}</p>}
+      {(accounts.isError || detail.isError) && <p role="alert" className="rounded-lg border border-destructive-line bg-destructive-soft p-3 text-sm">{accountErrorMessage(accounts.error || detail.error, t.connectionUnavailable, t.saveError)}</p>}
       {accounts.isLoading && <p role="status" className="text-sm">{t.loading}</p>}
       {accounts.data?.accounts.length === 0 && <p className="rounded-lg border p-5 text-sm">{t.noAccounts}</p>}
       {Boolean(accounts.data?.accounts.length) && <label className="block max-w-lg space-y-1 text-sm">

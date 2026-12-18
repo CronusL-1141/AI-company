@@ -24,11 +24,11 @@ function StatusBadge({ status }: { status: string }) {
     case 'pending_approval':
       return <Badge variant="destructive" className="text-[10px]">待批准</Badge>;
     case 'approved':
-      return <Badge variant="outline" className="text-[10px] border-blue-400 text-blue-600">已批准</Badge>;
+      return <Badge variant="outline" className="text-[10px] border-info-line text-info-ink">已批准</Badge>;
     case 'running':
-      return <Badge variant="outline" className="text-[10px] border-orange-400 text-orange-600">运行中</Badge>;
+      return <Badge variant="outline" className="text-[10px] border-info-line text-info-ink">运行中</Badge>;
     case 'completed':
-      return <Badge variant="outline" className="text-[10px] border-green-400 text-green-600">已完成</Badge>;
+      return <Badge variant="outline" className="text-[10px] border-success-line text-success-ink">已完成</Badge>;
     case 'cancelled':
       return <Badge variant="secondary" className="text-[10px]">已取消</Badge>;
     default:
@@ -37,11 +37,11 @@ function StatusBadge({ status }: { status: string }) {
 }
 
 function StatusIcon({ status }: { status: string }) {
-  if (status === 'completed') return <CheckCircle2 className="w-4 h-4 text-green-500" />;
+  if (status === 'completed') return <CheckCircle2 className="w-4 h-4 text-success-ink" />;
   if (status === 'cancelled') return <XCircle className="w-4 h-4 text-muted-foreground" />;
-  if (status === 'running') return <Play className="w-4 h-4 text-orange-500 animate-pulse" />;
-  if (status === 'pending_approval') return <Clock className="w-4 h-4 text-red-500" />;
-  return <RefreshCw className="w-4 h-4 text-blue-500" />;
+  if (status === 'running') return <Play className="w-4 h-4 text-info-ink animate-pulse" />;
+  if (status === 'pending_approval') return <Clock className="w-4 h-4 text-destructive-ink" />;
+  return <RefreshCw className="w-4 h-4 text-info-ink" />;
 }
 
 function BatchRow({ batch, onApprove, onCancel }: {
@@ -67,7 +67,7 @@ function BatchRow({ batch, onApprove, onCancel }: {
       <TableCell>
         <span className="text-xs text-muted-foreground">{batch.triggered_by}</span>
         {batch.trigger_reason && (
-          <p className="text-[10px] text-muted-foreground/60 truncate max-w-[180px]">{batch.trigger_reason}</p>
+          <p className="text-[10px] text-muted-foreground truncate max-w-[180px]">{batch.trigger_reason}</p>
         )}
       </TableCell>
       <TableCell className="text-center font-medium">{batch.candidates_count}</TableCell>
@@ -178,7 +178,7 @@ export function EcosystemBatchesPage() {
       </div>
 
       {pendingCount > 0 && (
-        <div className="flex items-center gap-2 bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-800 rounded-md px-4 py-2 text-sm text-red-700 dark:text-red-400">
+        <div className="flex items-center gap-2 bg-destructive-soft border border-destructive-line rounded-md px-4 py-2 text-sm text-destructive-ink">
           <Clock className="w-4 h-4 flex-shrink-0" />
           <span>
             有 <strong>{pendingCount}</strong> 个批次等待批准 — 点击行进入详情页批准
@@ -187,7 +187,7 @@ export function EcosystemBatchesPage() {
       )}
 
       {actionMsg && (
-        <div className="bg-green-50 dark:bg-green-950/30 border border-green-200 dark:border-green-800 rounded-md px-4 py-2 text-sm text-green-700 dark:text-green-400">
+        <div className="bg-success-soft border border-success-line rounded-md px-4 py-2 text-sm text-success-ink">
           {actionMsg}
         </div>
       )}

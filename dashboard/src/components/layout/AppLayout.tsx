@@ -7,7 +7,7 @@ import '@/components/desk/desk.css';
 import { clockTime } from '@/components/desk/deskModel';
 import { useDeskOverview } from '@/components/desk/useDeskOverview';
 import { Loading } from '@/components/shared/Loading';
-import { useMedia, PHONE, useSystemScheme } from '@/hooks/useMedia';
+import { useMedia, PHONE } from '@/hooks/useMedia';
 import { useRealtimeEvents } from '@/hooks/useRealtimeEvents';
 import { useT } from '@/i18n';
 import { epochMsToIso } from '@/lib/datetime';
@@ -50,16 +50,14 @@ function Trouble({ shownAt, retry }: { shownAt: number | null; retry: () => void
 export function AppLayout() {
   // Connect WebSocket at layout level so it persists across page navigations
   useRealtimeEvents();
-  const scheme = useSystemScheme();
   const phone = useMedia(PHONE);
   const { pathname } = useLocation();
   const { lost, shownAt, retry } = useLost();
-  // The overview is built on the desk's colours; the other pages are light until theirs are semantic.
   const atOverview = pathname === '/';
   return (
-    <div className={cn('desk', lost && 'off')} data-scheme={scheme}>
+    <div className={cn('desk', lost && 'off')}>
       {!phone && <DeskRail />}
-      <section className={cn('d-sheet', atOverview && 'measured')} data-scheme={atOverview ? scheme : 'light'}>
+      <section className={cn('d-sheet', atOverview && 'measured')}>
         <Header />
         <NoticeBanner />
         {lost && <Trouble shownAt={shownAt} retry={retry} />}

@@ -30,9 +30,9 @@ function StatusBadge({ status }: { status: string }) {
   };
   const label = map[status] ?? status;
   if (status === 'pending_approval') return <Badge variant="destructive">{label}</Badge>;
-  if (status === 'completed') return <Badge variant="outline" className="border-green-400 text-green-600">{label}</Badge>;
+  if (status === 'completed') return <Badge variant="outline" className="border-success-line text-success-ink">{label}</Badge>;
   if (status === 'cancelled') return <Badge variant="secondary">{label}</Badge>;
-  if (status === 'running') return <Badge variant="outline" className="border-orange-400 text-orange-600">{label}</Badge>;
+  if (status === 'running') return <Badge variant="outline" className="border-info-line text-info-ink">{label}</Badge>;
   return <Badge variant="outline">{label}</Badge>;
 }
 
@@ -116,7 +116,7 @@ export function EcosystemBatchDetailPage() {
       </div>
 
       {actionMsg && (
-        <div className="bg-green-50 dark:bg-green-950/30 border border-green-200 dark:border-green-800 rounded-md px-4 py-2 text-sm text-green-700 dark:text-green-400">
+        <div className="bg-success-soft border border-success-line rounded-md px-4 py-2 text-sm text-success-ink">
           {actionMsg}
         </div>
       )}
@@ -186,7 +186,7 @@ export function EcosystemBatchDetailPage() {
               <>
                 <div>
                   <dt className="text-muted-foreground text-xs">新增仓</dt>
-                  <dd className="font-medium mt-0.5 text-green-600">{batch.new_repos_count}</dd>
+                  <dd className="font-medium mt-0.5 text-success-ink">{batch.new_repos_count}</dd>
                 </div>
                 <div>
                   <dt className="text-muted-foreground text-xs">更新仓</dt>
@@ -194,11 +194,11 @@ export function EcosystemBatchDetailPage() {
                 </div>
                 <div>
                   <dt className="text-muted-foreground text-xs">Metadata 变化</dt>
-                  <dd className="font-medium mt-0.5 text-amber-600">{batch.metadata_changed_count}</dd>
+                  <dd className="font-medium mt-0.5 text-warning-ink">{batch.metadata_changed_count}</dd>
                 </div>
                 <div>
                   <dt className="text-muted-foreground text-xs">失败</dt>
-                  <dd className="font-medium mt-0.5 text-red-500">{batch.failed_count}</dd>
+                  <dd className="font-medium mt-0.5 text-destructive-ink">{batch.failed_count}</dd>
                 </div>
               </>
             )}
@@ -260,7 +260,7 @@ export function EcosystemBatchDetailPage() {
                     </TableCell>
                     <TableCell className="text-center">
                       <span className="flex items-center justify-center gap-1 text-xs">
-                        <Star className="w-3 h-3 text-amber-400" />
+                        <Star className="w-3 h-3 text-warning-ink" />
                         {item.stars.toLocaleString()}
                       </span>
                     </TableCell>

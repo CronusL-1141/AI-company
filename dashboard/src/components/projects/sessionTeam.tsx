@@ -58,7 +58,7 @@ export function SessionTeamDisplayName({
     <span className="inline-flex flex-col leading-tight">
       <span className="line-clamp-2 break-words" title={label}>{label}</span>
       <span
-        className="font-mono text-[10px] font-normal text-muted-foreground/60"
+        className="font-mono text-[10px] font-normal text-muted-foreground"
         title={team.name}
       >
         {team.name}

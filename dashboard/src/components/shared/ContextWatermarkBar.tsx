@@ -14,14 +14,14 @@ interface ContextWatermarkBarProps {
 // backend's two thresholds; this file holds no threshold, only the mapping. A row
 // without a tier (an older API) keeps the neutral bar.
 const BAR_COLOR: Record<CtxTier, string> = {
-  reuse: 'bg-green-500',
-  small_only: 'bg-yellow-500',
-  handoff: 'bg-red-500',
+  reuse: 'bg-success',
+  small_only: 'bg-warning',
+  handoff: 'bg-destructive',
 };
 const TEXT_COLOR: Record<CtxTier, string> = {
   reuse: 'text-muted-foreground',
-  small_only: 'text-yellow-700 dark:text-yellow-400',
-  handoff: 'text-red-600 dark:text-red-400',
+  small_only: 'text-warning-ink',
+  handoff: 'text-destructive-ink',
 };
 
 /**

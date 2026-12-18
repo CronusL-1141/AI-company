@@ -864,14 +864,14 @@ test('groups without a name of their own say what they are', () => {
     groups: groups.map((group) => ({ label: null, harness: null, color: null, members: [], ...group })) }), t, nodes)
     .map(({ name, fill }) => [name, fill]);
   assert.deepEqual(named('project', [{ key: 'unassigned' }, { key: '4e88824b-0000', color: 3 }, { key: 'other' }]), [
-    [text.unassigned, 'var(--usage-series-unassigned)'],
-    [text.deletedProject('4e88824b'), 'var(--usage-series-3)'],
-    [text.other, 'var(--usage-series-other)'],
+    [text.unassigned, 'var(--series-unassigned)'],
+    [text.deletedProject('4e88824b'), 'var(--series-3)'],
+    [text.other, 'var(--series-other)'],
   ]);
   assert.deepEqual(named('node', [{ key: 'node:desk', label: 'desk', color: 2 }, { key: 'node:', color: 1 }]), [
-    ['desk', 'var(--usage-series-2)'], [t.sync.beforeCutOver, 'var(--usage-series-1)'],
+    ['desk', 'var(--series-2)'], [t.sync.beforeCutOver, 'var(--series-1)'],
   ]);
-  assert.deepEqual(named('node', [{ key: 'node:', color: 1 }], { ...syncing, role: 'standalone' }), [[t.sync.thisMachine, 'var(--usage-series-1)']]);
+  assert.deepEqual(named('node', [{ key: 'node:', color: 1 }], { ...syncing, role: 'standalone' }), [[t.sync.thisMachine, 'var(--series-1)']]);
   const [other] = shownGroups(year([], { groups: [{ key: 'other', label: null, harness: null, color: null,
     members: [{ key: 'codex:m-9', label: 'm-9', harness: 'codex', requests: 1200 }] }] }), t);
   assert.deepEqual(other.holds, [{ label: 'm-9', value: `1,200 ${text.measureMessages}` }]);

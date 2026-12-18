@@ -71,7 +71,7 @@ export function EcosystemProjectFilter() {
     <DropdownMenu>
       <DropdownMenuTrigger
         aria-label="切换生态库项目"
-        className="inline-flex items-center gap-1.5 h-8 px-3 max-w-[260px] rounded-md border border-input bg-background text-sm font-medium shadow-xs hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring transition-colors"
+        className="inline-flex items-center gap-1.5 h-8 px-3 max-w-[260px] rounded-md border border-input bg-background text-sm font-medium shadow-xs hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring transition-colors"
       >
         {projectId ? (
           <FolderOpen className="h-3.5 w-3.5 text-primary shrink-0" aria-hidden="true" />

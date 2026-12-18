@@ -85,7 +85,7 @@ export function MeetingDetailPage() {
           {t.meetingDetail.backToList}
         </Button>
         <div className="py-12 text-center">
-          <p className="text-sm text-destructive">
+          <p className="text-sm text-destructive-ink">
             {meetingError
               ? t.meetingDetail.loadFailed(meetingError.message)
               : t.meetingDetail.notFound}
@@ -117,7 +117,7 @@ export function MeetingDetailPage() {
           {isActive ? (
             <div className="flex items-center gap-1.5">
               <LiveIndicator />
-              <Badge className="bg-green-100 text-green-800 dark:bg-green-900/30 dark:text-green-400">
+              <Badge className="bg-success-soft text-success-ink">
                 {t.meetingDetail.statusActive}
               </Badge>
             </div>

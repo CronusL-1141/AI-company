@@ -30,7 +30,7 @@ function HostRow({ host, status, t }: { host: WakeHost; status: WakePushHost; t:
         </div>
         <p className="text-xs text-muted-foreground">{t.hostDesc[host]}</p>
         <p className="text-xs" data-testid={`${labelId}-status`}>{statusLine(status, t)}</p>
-        {update.isError && <p role="alert" className="text-xs text-destructive">{t.saveFailed}</p>}
+        {update.isError && <p role="alert" className="text-xs text-destructive-ink">{t.saveFailed}</p>}
       </div>
       <Switch
         aria-labelledby={labelId}
@@ -53,7 +53,7 @@ export function WakePushCard() {
         <CardDescription>{t.desc}</CardDescription>
       </CardHeader>
       <CardContent className="space-y-6">
-        {query.isError && <p role="alert" className="text-sm text-destructive">{t.loadFailed}</p>}
+        {query.isError && <p role="alert" className="text-sm text-destructive-ink">{t.loadFailed}</p>}
         {query.data && HOSTS.map((host) => (
           <HostRow key={host} host={host} status={query.data.hosts[host]} t={t} />
         ))}

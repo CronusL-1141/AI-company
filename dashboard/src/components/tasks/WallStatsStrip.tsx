@@ -48,7 +48,7 @@ export function WallStatsStrip({ digest, filter, onFilter }: {
       label: t.tasks.statStale,
       value: digest.stale_running,
       detail: t.tasks.statStaleDetail(digest.stale_days),
-      tone: digest.stale_running ? 'text-amber-700 dark:text-amber-400' : undefined,
+      tone: digest.stale_running ? 'text-warning-ink' : undefined,
       title: t.tasks.staleDefinition(digest.stale_days),
     },
     {
@@ -56,7 +56,7 @@ export function WallStatsStrip({ digest, filter, onFilter }: {
       label: t.tasks.statBlocked,
       value: (digest.by_status.blocked ?? 0) + (digest.by_status.failed ?? 0),
       detail: t.tasks.statBlockedDetail(blockedDays),
-      tone: blockedDays != null ? 'text-rose-700 dark:text-rose-400' : undefined,
+      tone: blockedDays != null ? 'text-destructive-ink' : undefined,
     },
     {
       filter: 'pending',

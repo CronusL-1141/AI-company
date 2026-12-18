@@ -108,7 +108,7 @@ export function SessionLanesPage() {
               {' · '}{t.execution.outputCoverage(first.totals.lanes_measured, first.totals.lanes_in_window)}
             </p>
           )}
-          {first && !first.complete && <p role="alert" className="text-xs text-amber-700">{t.execution.incomplete}</p>}
+          {first && !first.complete && <p role="alert" className="text-xs text-warning-ink">{t.execution.incomplete}</p>}
 
           {query.isLoading ? (
             <div className="space-y-2" role="status" aria-label={t.execution.loading}>

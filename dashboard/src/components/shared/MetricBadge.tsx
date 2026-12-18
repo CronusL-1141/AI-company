@@ -21,10 +21,10 @@ export interface MetricBadgeProps {
 const STYLES: Record<BadgedMetric, string> = {
   // ctx_last = 瞬时水位快照，不是消耗量。琥珀色是刻意的"看清楚这不是同一回事"
   ctx_last:
-    'border-amber-300 bg-amber-100 text-amber-800 dark:border-amber-700 dark:bg-amber-950 dark:text-amber-200',
+    'border-warning-line bg-warning-soft text-warning-ink',
   // ctx_watermark = 复用治理域
   ctx_watermark:
-    'border-sky-300 bg-sky-100 text-sky-800 dark:border-sky-700 dark:bg-sky-950 dark:text-sky-200',
+    'border-info-line bg-info-soft text-info-ink',
 };
 
 export function MetricBadge({ metric, className, compact = false }: MetricBadgeProps) {

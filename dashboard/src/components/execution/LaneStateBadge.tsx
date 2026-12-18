@@ -9,11 +9,11 @@ import { laneStateLabel } from './laneFormat';
 // `fill` colours a lane's activity cells: a quiet lane's cells are its work, drawn like a
 // running one's; the quiet stretch after them carries the amber stripes.
 export const LANE_STATE_STYLE: Record<LaneState, { icon: typeof Circle; tone: string; fill: string }> = {
-  running: { icon: CircleDot, tone: 'text-blue-700 dark:text-blue-300', fill: 'bg-blue-500' },
-  idle: { icon: AlertTriangle, tone: 'text-amber-700 dark:text-amber-300', fill: 'bg-blue-500' },
-  handed_back: { icon: CheckCircle2, tone: 'text-green-700 dark:text-green-300', fill: 'bg-green-600' },
-  ended_unreported: { icon: XCircle, tone: 'text-red-700 dark:text-red-300', fill: 'bg-red-500' },
-  ended: { icon: Circle, tone: 'text-muted-foreground', fill: 'bg-slate-500' },
+  running: { icon: CircleDot, tone: 'text-info-ink', fill: 'bg-info' },
+  idle: { icon: AlertTriangle, tone: 'text-warning-ink', fill: 'bg-info' },
+  handed_back: { icon: CheckCircle2, tone: 'text-success-ink', fill: 'bg-success' },
+  ended_unreported: { icon: XCircle, tone: 'text-destructive-ink', fill: 'bg-destructive' },
+  ended: { icon: Circle, tone: 'text-muted-foreground', fill: 'bg-muted-foreground' },
 };
 
 export function LaneStateBadge({ state, idleMs, className }: {

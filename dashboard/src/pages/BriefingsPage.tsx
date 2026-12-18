@@ -109,7 +109,7 @@ function BriefingCard({ briefing, projectName, onResolve, onDismiss, dismissing 
       )}
 
       {briefing.resolution && (
-        <div className="rounded-md bg-green-50 dark:bg-green-950/30 px-3 py-2">
+        <div className="rounded-md bg-success-soft px-3 py-2">
           <p className="text-xs text-muted-foreground">
             <span className="font-medium text-foreground">{t.briefings.resolution}:</span>{' '}
             {briefing.resolution}
@@ -277,10 +277,10 @@ function DecisionsTab() {
           ))}
         </div>
       ) : error ? (
-        <p role="alert" className="text-sm text-destructive">{t.common.loadFailed(error.message)}</p>
+        <p role="alert" className="text-sm text-destructive-ink">{t.common.loadFailed(error.message)}</p>
       ) : briefings.length === 0 ? (
         <div className="rounded-lg border bg-muted/30 p-12 text-center">
-          <Bell className="mx-auto h-10 w-10 text-muted-foreground/50" />
+          <Bell className="mx-auto h-10 w-10 text-muted-foreground" />
           <p className="mt-3 text-sm text-muted-foreground">{t.briefings.noItems}</p>
         </div>
       ) : (
@@ -320,7 +320,7 @@ function DecisionsTab() {
               rows={4}
             />
             {resolveMutation.isError && (
-              <p role="alert" className="text-sm text-destructive">{t.common.submitFailed(resolveMutation.error.message)}</p>
+              <p role="alert" className="text-sm text-destructive-ink">{t.common.submitFailed(resolveMutation.error.message)}</p>
             )}
           </div>
           <DialogFooter>
@@ -410,10 +410,10 @@ function NoticesTab() {
           {Array.from({ length: 3 }).map((_, i) => <Skeleton key={i} className="h-28" />)}
         </div>
       ) : waiting.error ? (
-        <p role="alert" className="text-sm text-destructive">{t.common.loadFailed(waiting.error.message)}</p>
+        <p role="alert" className="text-sm text-destructive-ink">{t.common.loadFailed(waiting.error.message)}</p>
       ) : items.length === 0 ? (
         <div className="rounded-lg border bg-muted/30 p-12 text-center">
-          <Bell className="mx-auto h-10 w-10 text-muted-foreground/50" />
+          <Bell className="mx-auto h-10 w-10 text-muted-foreground" />
           <p className="mt-3 text-sm text-muted-foreground">{t.notices.noNotices}</p>
         </div>
       ) : (

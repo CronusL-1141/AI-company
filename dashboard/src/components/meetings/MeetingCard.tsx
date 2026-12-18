@@ -36,7 +36,7 @@ export function MeetingCard({ meeting }: { meeting: Meeting }) {
           {isActive ? (
             <div className="flex items-center gap-1.5">
               <LiveIndicator />
-              <Badge className="bg-green-100 text-green-800 dark:bg-green-900/30 dark:text-green-400">
+              <Badge className="bg-success-soft text-success-ink">
                 {t.meetings.statusActive}
               </Badge>
             </div>

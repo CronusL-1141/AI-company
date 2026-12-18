@@ -37,6 +37,7 @@ import type { Task } from '@/types';
 import { NeedsCurrentService } from '@/components/shared/NeedsCurrentService';
 import { TeamsNotListed } from '@/components/teams/TeamsNotListed';
 import { TaskManagementFields, managementDraft, managementPayload, managementValid } from '@/components/tasks/TaskManagementFields';
+import { categoryTag } from '@/lib/seriesColours';
 
 export function TasksPage() {
   const t = useT();
@@ -93,9 +94,9 @@ export function TasksPage() {
   const projectTeams = teamsData?.data ?? [];
 
   const HORIZON_COLUMNS = [
-    { horizon: 'short' as const, title: t.tasks.horizonShort, badgeClassName: 'bg-green-100 text-green-800 dark:bg-green-900/30 dark:text-green-400' },
-    { horizon: 'mid' as const, title: t.tasks.horizonMid, badgeClassName: 'bg-blue-100 text-blue-800 dark:bg-blue-900/30 dark:text-blue-400' },
-    { horizon: 'long' as const, title: t.tasks.horizonLong, badgeClassName: 'bg-purple-100 text-purple-800 dark:bg-purple-900/30 dark:text-purple-400' },
+    { horizon: 'short' as const, title: t.tasks.horizonShort, badgeClassName: categoryTag(6) },
+    { horizon: 'mid' as const, title: t.tasks.horizonMid, badgeClassName: categoryTag(1) },
+    { horizon: 'long' as const, title: t.tasks.horizonLong, badgeClassName: categoryTag(7) },
   ];
 
   function handleSubmitTask() {
@@ -177,8 +178,8 @@ export function TasksPage() {
           ))}
         </div>
       ) : wallError ? (
-        <div className="rounded-lg border border-destructive/50 bg-destructive/5 p-6 text-center">
-          <p className="text-sm text-destructive">{t.tasks.loadFailed((wallError as Error).message)}</p>
+        <div className="rounded-lg border border-destructive-line bg-destructive-soft p-6 text-center">
+          <p className="text-sm text-destructive-ink">{t.tasks.loadFailed((wallError as Error).message)}</p>
         </div>
       ) : !activeProjectId ? (
         <div className="rounded-lg border bg-muted/30 p-12 text-center">
@@ -270,7 +271,7 @@ export function TasksPage() {
             <TaskManagementFields draft={management} onChange={setManagement} prefix="new-task" options={[...grouped.short, ...grouped.mid, ...grouped.long].flatMap((task) => [task, ...(task.subtasks ?? [])])} />
             <label className="flex items-center gap-2 text-sm"><input type="checkbox" className="focus-visible:ring-2 focus-visible:ring-ring" checked={autoStart} onChange={(e) => setAutoStart(e.target.checked)} />{t.taskManage.autoStart}</label>
             {runTask.isError && (
-              <p role="alert" className="text-sm text-destructive">{t.common.submitFailed(runTask.error.message)}</p>
+              <p role="alert" className="text-sm text-destructive-ink">{t.common.submitFailed(runTask.error.message)}</p>
             )}
           </div>
           <DialogFooter>

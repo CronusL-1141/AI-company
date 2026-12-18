@@ -23,31 +23,17 @@ import type { Event } from '@/types';
 import { AlertTriangle, FolderOpen, Shield, Zap, TrendingDown, CheckCircle2, XCircle } from 'lucide-react';
 import { useT } from '@/i18n';
 import { formatDateTime, serverTimeMs } from '@/lib/datetime';
+import { categoryTag, OTHER_TAG } from '@/lib/seriesColours';
 
 // Failure alchemy categories
 type FailureCategory = 'antibody' | 'vaccine' | 'catalyst' | 'unknown';
 
-const CATEGORY_STYLE: Record<FailureCategory, { icon: React.ElementType; color: string; bg: string }> = {
-  antibody: {
-    icon: Shield,
-    color: 'text-blue-600',
-    bg: 'bg-blue-100 dark:bg-blue-900/30',
-  },
-  vaccine: {
-    icon: Zap,
-    color: 'text-yellow-600',
-    bg: 'bg-yellow-100 dark:bg-yellow-900/30',
-  },
-  catalyst: {
-    icon: TrendingDown,
-    color: 'text-purple-600',
-    bg: 'bg-purple-100 dark:bg-purple-900/30',
-  },
-  unknown: {
-    icon: AlertTriangle,
-    color: 'text-gray-500',
-    bg: 'bg-gray-100 dark:bg-gray-800/30',
-  },
+// Each category keeps one series colour: the icon and the bar in it, the tag tinted by it.
+const CATEGORY_STYLE: Record<FailureCategory, { icon: React.ElementType; mark: string; tag: string; bar: string }> = {
+  antibody: { icon: Shield, mark: 'text-series-1', tag: categoryTag(1), bar: 'bg-series-1' },
+  vaccine: { icon: Zap, mark: 'text-series-4', tag: categoryTag(4), bar: 'bg-series-4' },
+  catalyst: { icon: TrendingDown, mark: 'text-series-7', tag: categoryTag(7), bar: 'bg-series-7' },
+  unknown: { icon: AlertTriangle, mark: 'text-muted-foreground', tag: OTHER_TAG, bar: 'bg-muted-foreground' },
 };
 
 function useCategoryLabels(): Record<FailureCategory, string> {
@@ -112,7 +98,7 @@ function StatCard({
       </CardHeader>
       <CardContent>
         {loading ? <Skeleton className="h-8 w-12" /> : (
-          <p className={`text-2xl font-bold ${color}`}>{value}</p>
+          <p className="text-2xl font-bold">{value}</p>
         )}
       </CardContent>
     </Card>
@@ -124,7 +110,7 @@ function CategoryBadge({ category }: { category: FailureCategory }) {
   const style = CATEGORY_STYLE[category];
   const Icon = style.icon;
   return (
-    <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-xs font-medium ${style.bg} ${style.color}`}>
+    <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-xs font-medium ${style.tag}`}>
       <Icon className="h-3 w-3" />
       {labels[category]}
     </span>
@@ -180,7 +166,7 @@ export function FailuresPage() {
   }, [failures]);
 
   if (error) {
-    return <p role="alert" className="text-sm text-destructive">{t.common.loadFailed(error.message)}</p>;
+    return <p role="alert" className="text-sm text-destructive-ink">{t.common.loadFailed(error.message)}</p>;
   }
 
   return (
@@ -188,7 +174,7 @@ export function FailuresPage() {
       <div className="flex items-start justify-between gap-4">
         <div>
           <h1 className="text-2xl font-bold flex items-center gap-2">
-            <AlertTriangle className="h-6 w-6 text-red-500" />
+            <AlertTriangle className="h-6 w-6 text-destructive-ink" />
             {t.failures.title}
           </h1>
           <p className="text-sm text-muted-foreground mt-1">
@@ -212,10 +198,10 @@ export function FailuresPage() {
 
       {/* Stats row */}
       <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-        <StatCard title={t.failures.totalFailures} value={totalCount} icon={XCircle} color="text-red-500" loading={isLoading} />
-        <StatCard title={t.failures.antibodyRecords} value={byCat.antibody} icon={Shield} color="text-blue-600" loading={isLoading} />
-        <StatCard title={t.failures.vaccineRecords} value={byCat.vaccine} icon={Zap} color="text-yellow-600" loading={isLoading} />
-        <StatCard title={t.failures.catalystRecords} value={byCat.catalyst} icon={TrendingDown} color="text-purple-600" loading={isLoading} />
+        <StatCard title={t.failures.totalFailures} value={totalCount} icon={XCircle} color="text-destructive-ink" loading={isLoading} />
+        <StatCard title={t.failures.antibodyRecords} value={byCat.antibody} icon={Shield} color={CATEGORY_STYLE.antibody.mark} loading={isLoading} />
+        <StatCard title={t.failures.vaccineRecords} value={byCat.vaccine} icon={Zap} color={CATEGORY_STYLE.vaccine.mark} loading={isLoading} />
+        <StatCard title={t.failures.catalystRecords} value={byCat.catalyst} icon={TrendingDown} color={CATEGORY_STYLE.catalyst.mark} loading={isLoading} />
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
@@ -259,15 +245,15 @@ export function FailuresPage() {
                 return (
                   <div key={cat} className="space-y-1">
                     <div className="flex items-center justify-between text-xs">
-                      <span className={`flex items-center gap-1 ${cfg.color}`}>
-                        <Icon className="h-3 w-3" />
+                      <span className="flex items-center gap-1">
+                        <Icon className={`h-3 w-3 ${cfg.mark}`} />
                         {labels[cat]}
                       </span>
                       <span className="text-muted-foreground">{count} ({pct}%)</span>
                     </div>
                     <div className="w-full h-1.5 bg-muted rounded-full overflow-hidden">
                       <div
-                        className={`h-full rounded-full transition-all ${cfg.color.replace('text-', 'bg-')}`}
+                        className={`h-full rounded-full transition-all ${cfg.bar}`}
                         style={{ width: `${pct}%` }}
                       />
                     </div>
@@ -289,7 +275,7 @@ export function FailuresPage() {
             ) : (
               <>
                 <div className="text-center py-2">
-                  <p className="text-3xl font-bold text-green-600">
+                  <p className="text-3xl font-bold text-success-ink">
                     {totalCount > 0 ? `${Math.round(((byCat.antibody + byCat.vaccine) / totalCount) * 100)}%` : '-'}
                   </p>
                   <p className="text-xs text-muted-foreground mt-1">{t.failures.convertedToAssets}</p>
@@ -328,7 +314,7 @@ export function FailuresPage() {
             </div>
           ) : filtered.length === 0 ? (
             <div className="py-12 text-center text-muted-foreground">
-              <CheckCircle2 className="h-8 w-8 mx-auto mb-3 opacity-40 text-green-500" />
+              <CheckCircle2 className="h-8 w-8 mx-auto mb-3 opacity-40 text-success-ink" />
               <p>{t.failures.noFailures}</p>
             </div>
           ) : (

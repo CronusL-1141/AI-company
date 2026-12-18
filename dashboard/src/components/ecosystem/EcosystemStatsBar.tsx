@@ -33,8 +33,8 @@ function StatCard({
   const toneClass: Record<string, string> = {
     default: 'text-foreground',
     primary: 'text-primary',
-    warning: 'text-amber-600 dark:text-amber-400',
-    info: 'text-blue-600 dark:text-blue-400',
+    warning: 'text-warning-ink',
+    info: 'text-info-ink',
   };
   return (
     <Card className="px-3 py-2 flex flex-col gap-0.5 min-w-0 flex-1">

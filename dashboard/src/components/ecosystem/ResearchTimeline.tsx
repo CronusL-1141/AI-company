@@ -172,7 +172,7 @@ function TimelineNode({ entry, isLast }: { entry: TimelineEntry; isLast: boolean
   const [expanded, setExpanded] = useState(false);
   const Icon = entry.icon;
   const dotClass = entry.isFailure
-    ? 'bg-rose-500/15 text-rose-600 border-rose-500/40'
+    ? 'bg-destructive-soft text-destructive-ink border-destructive-line'
     : entry.stage === 'queued'
       ? 'bg-muted text-muted-foreground border-border'
       : 'bg-primary/15 text-primary border-primary/30';

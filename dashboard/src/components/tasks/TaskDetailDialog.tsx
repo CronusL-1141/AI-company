@@ -22,6 +22,7 @@ import type { MemoEntry } from '@/api/taskMemo';
 import { useT } from '@/i18n';
 import type { Task } from '@/types';
 import { formatDateTime, formatTime } from '@/lib/datetime';
+import { categoryTag } from '@/lib/seriesColours';
 
 function TimelineItem({ label, time }: { label: string; time: string | null }) {
   if (!time) return null;
@@ -79,10 +80,10 @@ export function TaskDetailDialog({
   };
 
   const MEMO_TYPE_STYLE: Record<string, { label: string; className: string }> = {
-    progress: { label: t.taskDetail.memoTypeProgress, className: 'bg-blue-100 text-blue-800 dark:bg-blue-900/30 dark:text-blue-400' },
-    decision: { label: t.taskDetail.memoTypeDecision, className: 'bg-purple-100 text-purple-800 dark:bg-purple-900/30 dark:text-purple-400' },
-    issue: { label: t.taskDetail.memoTypeIssue, className: 'bg-red-100 text-red-800 dark:bg-red-900/30 dark:text-red-400' },
-    summary: { label: t.taskDetail.memoTypeSummary, className: 'bg-green-100 text-green-800 dark:bg-green-900/30 dark:text-green-400' },
+    progress: { label: t.taskDetail.memoTypeProgress, className: 'bg-info-soft text-info-ink' },
+    decision: { label: t.taskDetail.memoTypeDecision, className: categoryTag(7) },
+    issue: { label: t.taskDetail.memoTypeIssue, className: 'bg-destructive-soft text-destructive-ink' },
+    summary: { label: t.taskDetail.memoTypeSummary, className: 'bg-success-soft text-success-ink' },
   };
 
   return (
@@ -99,7 +100,7 @@ export function TaskDetailDialog({
           <DialogDescription>ID: {task.id}</DialogDescription>
         </DialogHeader>
 
-        {loadError && <p role="alert" className="text-sm text-destructive">{t.common.loadFailed(loadError.message)}</p>}
+        {loadError && <p role="alert" className="text-sm text-destructive-ink">{t.common.loadFailed(loadError.message)}</p>}
         {!ready && !loadError && <p className="text-xs text-muted-foreground">{t.common.loading}</p>}
         <div className="flex flex-wrap gap-2">
           <Button type="button" variant="outline" disabled={!ready} onClick={() => setEditing(!editing)}>{t.taskManage.edit}</Button>
@@ -109,13 +110,13 @@ export function TaskDetailDialog({
         <TaskWarnings notice={warningNotice} onDismiss={onDismissWarnings} />
         {!editing && <TaskWriteFeedback error={complete.error} onOpenTask={onOpenTask} pending={complete.isPending} onAcceptRevision={finish} />}
         {editing ? <TaskEditor key={task.id} task={task} onOpenTask={onOpenTask} onWritten={onWritten} onDone={() => setEditing(false)} /> : <>
-        {task.waiting_on && <p className="text-sm text-rose-700 dark:text-rose-400">{task.waiting_on.kind === 'user' ? t.taskManage.waitingUser : t.taskManage.agent}: {task.waiting_on.reason}</p>}
-        {task.executor_stopped && task.status !== 'completed' && <p className="text-sm text-amber-700 dark:text-amber-400">{t.taskManage.stopped}</p>}
+        {task.waiting_on && <p className="text-sm text-destructive-ink">{task.waiting_on.kind === 'user' ? t.taskManage.waitingUser : t.taskManage.agent}: {task.waiting_on.reason}</p>}
+        {task.executor_stopped && task.status !== 'completed' && <p className="text-sm text-warning-ink">{t.taskManage.stopped}</p>}
         {!!task.management_hints?.length && <ul className="space-y-1 text-xs text-muted-foreground">{task.management_hints.map((hint) => <li key={hint}>{hint}</li>)}</ul>}
         {task.status_note && <p className="text-sm whitespace-pre-wrap break-words">{task.status_note}</p>}
         {task.parent_id && <Button type="button" size="sm" variant="outline" onClick={() => onOpenTask(task.parent_id!)}>{t.taskManage.backToParent}</Button>}
         {children.isLoading && <p className="text-xs text-muted-foreground">{t.common.loading}</p>}
-        {children.error && <p role="alert" className="text-sm text-destructive">{t.common.loadFailed(children.error.message)}</p>}
+        {children.error && <p role="alert" className="text-sm text-destructive-ink">{t.common.loadFailed(children.error.message)}</p>}
         {!!children.data?.data.subtasks.length && <section className="space-y-2" aria-label={t.taskManage.progress}>
           <h4 className="text-sm font-medium">{t.taskManage.progress}</h4>
           <ul className="space-y-1">{children.data.data.subtasks.map((child) => <li key={child.id}><button type="button" onClick={() => onOpenTask(child.id)} className="flex w-full items-center justify-between gap-2 rounded-md border px-3 py-2 text-left text-sm hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"><span className="min-w-0 break-words">{child.title}</span><Badge className={statusConfig(child.status, t).className}>{statusConfig(child.status, t).label}</Badge></button></li>)}</ul>

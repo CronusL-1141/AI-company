@@ -17,6 +17,7 @@ import { useReports, useReportDetail } from '@/api/reports';
 import type { ReportMeta } from '@/api/reports';
 import { useProjects } from '@/api/projects';
 import { useT } from '@/i18n';
+import { categoryTag } from '@/lib/seriesColours';
 
 function formatSize(bytes: number, t: ReturnType<typeof useT>): string {
   if (bytes >= 1024) {
@@ -28,13 +29,13 @@ function formatSize(bytes: number, t: ReturnType<typeof useT>): string {
 function typeBadgeColor(type: string): string {
   switch (type) {
     case 'research':
-      return 'bg-blue-100 text-blue-700 dark:bg-blue-900 dark:text-blue-300';
+      return categoryTag(1);
     case 'design':
-      return 'bg-purple-100 text-purple-700 dark:bg-purple-900 dark:text-purple-300';
+      return categoryTag(7);
     case 'analysis':
-      return 'bg-green-100 text-green-700 dark:bg-green-900 dark:text-green-300';
+      return categoryTag(6);
     case 'meeting-minutes':
-      return 'bg-orange-100 text-orange-700 dark:bg-orange-900 dark:text-orange-300';
+      return categoryTag(2);
     default:
       return '';
   }
@@ -122,7 +123,7 @@ function ReportContent({
 
   if (error || !data) {
     return (
-      <div className="flex h-full items-center justify-center text-destructive">
+      <div className="flex h-full items-center justify-center text-destructive-ink">
         <div className="flex items-center gap-2 text-sm">
           <AlertCircle className="h-4 w-4" />
           <span>{t.reports.loadFailed(error?.message ?? '')}</span>
@@ -262,7 +263,7 @@ export function ReportsPage() {
               </div>
             )}
             {error && (
-              <div className="flex items-center gap-2 p-3 text-destructive text-sm">
+              <div className="flex items-center gap-2 p-3 text-destructive-ink text-sm">
                 <AlertCircle className="h-4 w-4 shrink-0" />
                 <span>{t.reports.loadFailed(error.message)}</span>
               </div>

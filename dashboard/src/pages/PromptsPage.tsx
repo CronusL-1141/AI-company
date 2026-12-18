@@ -25,7 +25,7 @@ import { useT } from '@/i18n';
 
 function SuccessRateBadge({ rate }: { rate: number | null }) {
   if (rate === null) return <span className="text-muted-foreground text-xs">-</span>;
-  const color = rate >= 80 ? 'text-green-600' : rate >= 60 ? 'text-yellow-600' : 'text-red-500';
+  const color = rate >= 80 ? 'text-success-ink' : rate >= 60 ? 'text-warning-ink' : 'text-destructive-ink';
   return <span className={`text-sm font-semibold ${color}`}>{rate}%</span>;
 }
 
@@ -61,7 +61,7 @@ export function PromptsPage() {
   }, [rows]);
 
   if (error) {
-    return <p role="alert" className="text-sm text-destructive">{t.common.loadFailed(error.message)}</p>;
+    return <p role="alert" className="text-sm text-destructive-ink">{t.common.loadFailed(error.message)}</p>;
   }
 
   return (

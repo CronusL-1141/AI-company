@@ -116,7 +116,7 @@ export function EcosystemSettingsPanel({ projectId }: EcosystemSettingsPanelProp
   if (error) {
     return (
       <Card>
-        <CardContent className="p-4 flex items-start gap-2 text-destructive">
+        <CardContent className="p-4 flex items-start gap-2 text-destructive-ink">
           <AlertCircle className="h-4 w-4 mt-0.5 shrink-0" aria-hidden="true" />
           <div className="text-sm">
             <p className="font-medium">加载项目设置失败</p>
@@ -191,7 +191,7 @@ export function EcosystemSettingsPanel({ projectId }: EcosystemSettingsPanelProp
             <p className="text-[10px] text-muted-foreground">
               自动检测周期（每 N 天 cron 触发新批次扫描，检测新增库 + 已入档库的更新）
             </p>
-            <p className="text-[10px] text-muted-foreground/70 mt-0.5">
+            <p className="text-[10px] text-muted-foreground mt-0.5">
               提示：这是 cron 调度周期，不是过期阈值。老库重扫由 GitHub repo 的 push 时间决定（pushed_at &gt; last_shallow_refreshed_at）
             </p>
           </div>
@@ -341,7 +341,7 @@ export function EcosystemSettingsPanel({ projectId }: EcosystemSettingsPanelProp
           </div>
           <div className="flex items-center gap-2">
             {savedAt && (
-              <span className="inline-flex items-center gap-1 text-xs text-emerald-600 dark:text-emerald-400">
+              <span className="inline-flex items-center gap-1 text-xs text-success-ink">
                 <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
                 已保存
               </span>

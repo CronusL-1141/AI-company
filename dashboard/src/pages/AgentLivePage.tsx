@@ -92,10 +92,10 @@ function StatusBadge({ status }: StatusBadgeProps) {
     return (
       <span className="inline-flex items-center gap-1.5">
         <span className="relative flex h-2.5 w-2.5">
-          <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-green-400 opacity-75" />
-          <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-green-500" />
+          <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-success opacity-75" />
+          <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-success" />
         </span>
-        <Badge variant="secondary" className="bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-200">
+        <Badge variant="secondary" className="bg-success-soft text-success-ink">
           {t.agentStatus.busy}
         </Badge>
       </span>
@@ -103,13 +103,13 @@ function StatusBadge({ status }: StatusBadgeProps) {
   }
   if (status === 'waiting') {
     return (
-      <Badge variant="secondary" className="bg-yellow-100 text-yellow-800 dark:bg-yellow-900 dark:text-yellow-200">
+      <Badge variant="secondary" className="bg-warning-soft text-warning-ink">
         {t.agentStatus.waitingLong}
       </Badge>
     );
   }
   return (
-    <Badge variant="secondary" className="bg-gray-100 text-gray-500 dark:bg-gray-800 dark:text-gray-400">
+    <Badge variant="secondary" className="bg-muted text-muted-foreground">
       {t.agentStatus.offline}
     </Badge>
   );
@@ -242,7 +242,7 @@ export function AgentLivePage() {
           icon={Activity}
           label={t.agentLive.statBusyLeaders}
           value={loaded ? leaderCount : '--'}
-          colorClass="text-green-500"
+          colorClass="text-success-ink"
         />
         <StatCard
           icon={Users}
@@ -268,12 +268,12 @@ export function AgentLivePage() {
           ))}
         </div>
       ) : error ? (
-        <p className="text-sm text-destructive">
+        <p className="text-sm text-destructive-ink">
           {t.agentLive.loadFailed((error as Error).message)}
         </p>
       ) : total === 0 ? (
         <div className="py-16 text-center">
-          <Users className="mx-auto h-12 w-12 text-muted-foreground/40" />
+          <Users className="mx-auto h-12 w-12 text-muted-foreground" />
           <p className="mt-4 text-sm font-medium text-muted-foreground">{t.agentLive.noAgents}</p>
           <p className="mt-1 text-xs text-muted-foreground">{t.agentLive.noAgentsHint}</p>
         </div>

@@ -12,12 +12,12 @@ function StatusIcon({ status }: { status: string }) {
   switch (status) {
     case 'completed':
       return (
-        <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" aria-label="完成" />
+        <CheckCircle2 className="h-3.5 w-3.5 text-success-ink" aria-label="完成" />
       );
     case 'running':
-      return <Loader2 className="h-3.5 w-3.5 text-blue-500 animate-spin" aria-label="进行中" />;
+      return <Loader2 className="h-3.5 w-3.5 text-info-ink animate-spin" aria-label="进行中" />;
     case 'failed':
-      return <XCircle className="h-3.5 w-3.5 text-rose-500" aria-label="失败" />;
+      return <XCircle className="h-3.5 w-3.5 text-destructive-ink" aria-label="失败" />;
     default:
       return <Clock className="h-3.5 w-3.5 text-muted-foreground" aria-label={status} />;
   }

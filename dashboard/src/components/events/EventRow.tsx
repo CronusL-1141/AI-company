@@ -5,13 +5,14 @@ import { RelativeTime } from '@/components/shared/RelativeTime';
 import { NodeBadge } from '@/components/sync/NodeBadge';
 import { ChevronRight, ChevronDown } from 'lucide-react';
 import type { Event } from '@/types';
+import { categoryTag, OTHER_TAG } from '@/lib/seriesColours';
 
 const TYPE_COLORS: Record<string, string> = {
-  'team': 'bg-purple-100 text-purple-800 dark:bg-purple-900/30 dark:text-purple-400',
-  'agent': 'bg-blue-100 text-blue-800 dark:bg-blue-900/30 dark:text-blue-400',
-  'task': 'bg-green-100 text-green-800 dark:bg-green-900/30 dark:text-green-400',
-  'cc': 'bg-orange-100 text-orange-800 dark:bg-orange-900/30 dark:text-orange-400',
-  'system': 'bg-gray-100 text-gray-800 dark:bg-gray-900/30 dark:text-gray-400',
+  'team': categoryTag(7),
+  'agent': categoryTag(1),
+  'task': categoryTag(6),
+  'cc': categoryTag(2),
+  'system': OTHER_TAG,
 };
 
 function getTypeColor(type: string): string {

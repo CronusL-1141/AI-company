@@ -87,12 +87,12 @@ function toMs(s: string | null | undefined): number | null {
 }
 
 const STATUS_STYLES: Record<string, string> = {
-  planned: 'border-slate-400 text-slate-600 dark:text-slate-300',
-  running: 'border-blue-400 bg-blue-50 text-blue-700 dark:bg-blue-950/40 dark:text-blue-300',
-  completed: 'border-green-400 bg-green-50 text-green-700 dark:bg-green-950/40 dark:text-green-300',
-  interrupted: 'border-amber-400 bg-amber-50 text-amber-700 dark:bg-amber-950/40 dark:text-amber-300',
-  killed: 'border-red-400 bg-red-50 text-red-700 dark:bg-red-950/40 dark:text-red-300',
-  failed: 'border-rose-400 bg-rose-50 text-rose-700 dark:bg-rose-950/40 dark:text-rose-300',
+  planned: 'border-border text-muted-foreground',
+  running: 'border-info-line bg-info-soft text-info-ink',
+  completed: 'border-success-line bg-success-soft text-success-ink',
+  interrupted: 'border-warning-line bg-warning-soft text-warning-ink',
+  killed: 'border-destructive-line bg-destructive-soft text-destructive-ink',
+  failed: 'border-destructive-line bg-destructive-soft text-destructive-ink',
 };
 
 function statusLabel(t: Translations, status: WorkflowStatus): string {
@@ -177,7 +177,7 @@ function PhaseStepper({ phases }: { phases: WorkflowRun['phases'] }) {
             {p.title}
           </span>
           {i < list.length - 1 && (
-            <ChevronRight className="h-3 w-3 text-muted-foreground/40" />
+            <ChevronRight className="h-3 w-3 text-muted-foreground" />
           )}
         </span>
       ))}
@@ -214,7 +214,7 @@ function WorkflowCard({ run }: { run: WorkflowRun }) {
             <span className="flex items-center gap-1" title={plan.title}>
               <Users className="h-3 w-3" />
               {t.workflows.agentsActualPrefix} <strong>{run.agent_count}</strong>
-              <span className="text-muted-foreground/70">· {plan.text}</span>
+              <span className="text-muted-foreground">· {plan.text}</span>
             </span>
             <span className="flex items-center gap-1">
               <Coins className="h-3 w-3" />
@@ -331,7 +331,7 @@ export function WorkflowsPage() {
           ))}
         </div>
       ) : error ? (
-        <p className="text-sm text-destructive">{t.workflows.loadFailed(error.message)}</p>
+        <p className="text-sm text-destructive-ink">{t.workflows.loadFailed(error.message)}</p>
       ) : runs.length === 0 ? (
         <Card>
           <CardContent className="py-12 text-center text-muted-foreground">
@@ -513,9 +513,9 @@ function AgentTable({ agents }: { agents: WorkflowAgent[] }) {
 
 /** bar 颜色沿 STATUS_STYLES 色系：done→emerald / error·failed→red / running·progress→blue / 其余→muted */
 function agentBarClass(state: string): string {
-  if (state === 'done') return 'bg-emerald-500';
-  if (state === 'error' || state === 'failed') return 'bg-red-500';
-  if (state === 'running' || state === 'progress') return 'bg-blue-500 animate-pulse';
+  if (state === 'done') return 'bg-success';
+  if (state === 'error' || state === 'failed') return 'bg-destructive';
+  if (state === 'running' || state === 'progress') return 'bg-info animate-pulse';
   return 'bg-muted-foreground/40';
 }
 
@@ -635,7 +635,7 @@ export function PhaseSwimLane({ run, agents }: { run: WorkflowRun; agents: Workf
           <p
             className={cn(
               'text-xs font-medium',
-              g.phaseIndex === 0 ? 'text-muted-foreground/70 italic' : 'text-muted-foreground',
+              g.phaseIndex === 0 ? 'text-muted-foreground italic' : 'text-muted-foreground',
             )}
           >
             {g.title}
@@ -673,7 +673,7 @@ export function PhaseSwimLane({ run, agents }: { run: WorkflowRun; agents: Workf
       {/* 底部时间刻度：0/25/50/75/100% */}
       <div className="flex items-center gap-2">
         <span className="w-36 shrink-0" />
-        <div className="flex flex-1 justify-between text-[10px] tabular-nums text-muted-foreground/70">
+        <div className="flex flex-1 justify-between text-[10px] tabular-nums text-muted-foreground">
           {[0, 0.25, 0.5, 0.75, 1].map((f) => (
             <span key={f}>{fmtDuration(Math.round(model.span * f))}</span>
           ))}
@@ -724,7 +724,7 @@ export function WorkflowDetailPage() {
       <div className="space-y-6">
         {backButton}
         <div className="py-12 text-center">
-          <p role="alert" className="text-sm text-destructive">
+          <p role="alert" className="text-sm text-destructive-ink">
             {error || agentsError ? t.workflows.loadFailed((error ?? agentsError)!.message) : t.workflows.notFound}
           </p>
         </div>
@@ -862,7 +862,7 @@ export function WorkflowDetailPage() {
           <CardTitle className="flex items-center gap-2 text-sm">
             {t.workflows.swimLane}
             {isLiveStatus(run.status) && (
-              <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-blue-500" />
+              <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-info" />
             )}
           </CardTitle>
         </CardHeader>

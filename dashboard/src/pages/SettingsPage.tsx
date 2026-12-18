@@ -6,7 +6,6 @@ import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import { Label } from '@/components/ui/label';
 import { Button } from '@/components/ui/button';
-import { Switch } from '@/components/ui/switch';
 import { Separator } from '@/components/ui/separator';
 import { Badge } from '@/components/ui/badge';
 import {
@@ -24,6 +23,8 @@ import { useApiVersion } from '@/api/health';
 import { SessionLaunchCard } from '@/components/settings/SessionLaunchCard';
 import { DesktopSettingsCard } from '@/components/settings/DesktopSettingsCard';
 import { WakePushCard } from '@/components/settings/WakePushCard';
+import { useSchemeChoice } from '@/hooks/useScheme';
+import { SCHEME_CHOICES, type SchemeChoice } from '@/lib/scheme';
 
 export function SettingsPage() {
   const version = useApiVersion();
@@ -47,6 +48,10 @@ export function SettingsPage() {
   };
   const handleLangChange = (v: string | null) => {
     if (v && langCtx) langCtx.switchLang(v as LanguageMode);
+  };
+  const [scheme, chooseScheme] = useSchemeChoice();
+  const schemeLabels: Record<SchemeChoice, string> = {
+    system: t.settings.schemeSystem, light: t.settings.schemeLight, dark: t.settings.schemeDark,
   };
 
   // 基础设施设置
@@ -116,7 +121,7 @@ export function SettingsPage() {
                   {currentDefault && (
                     <button
                       type="button"
-                      className="whitespace-nowrap text-xs text-muted-foreground hover:text-destructive"
+                      className="whitespace-nowrap text-xs text-muted-foreground hover:text-destructive-ink"
                       onClick={() => setDefault.mutate('')}
                     >
                       {t.settings.restoreCcDefault}
@@ -124,7 +129,7 @@ export function SettingsPage() {
                   )}
                 </div>
                 {setDefault.isSuccess && (
-                  <p className="text-xs text-green-600">{t.settings.modelSavedHint}</p>
+                  <p className="text-xs text-success-ink">{t.settings.modelSavedHint}</p>
                 )}
               </div>
               <div className="grid gap-1">
@@ -195,19 +200,23 @@ export function SettingsPage() {
                   {langCtx?.isSaving ? t.settings.langSaving : t.settings.langPreferenceHint}
                 </p>
                 {langCtx?.error && (
-                  <p role="alert" className="text-xs text-destructive">
+                  <p role="alert" className="text-xs text-destructive-ink">
                     {langCtx.error === 'save' ? t.settings.langSaveFailed : t.settings.langLoadFailed}
                   </p>
                 )}
               </div>
 
-              {/* No theme code reads this yet; it stays disabled until semantic colors exist. */}
-              <div className="flex items-center justify-between">
-                <div className="space-y-0.5">
-                  <Label id="dark-mode-label">{t.settings.darkMode}</Label>
-                  <p id="dark-mode-hint" className="text-xs text-muted-foreground">{t.settings.darkModeHint}</p>
-                </div>
-                <Switch checked={false} disabled aria-labelledby="dark-mode-label" aria-describedby="dark-mode-hint" />
+              <div className="grid gap-2">
+                <Label id="scheme-label">{t.settings.appearance}</Label>
+                <Select value={scheme} onValueChange={(value: string | null) => value && chooseScheme(value as SchemeChoice)}>
+                  <SelectTrigger className="w-full" aria-labelledby="scheme-label" aria-describedby="scheme-hint">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {SCHEME_CHOICES.map((choice) => <SelectItem key={choice} value={choice}>{schemeLabels[choice]}</SelectItem>)}
+                  </SelectContent>
+                </Select>
+                <p id="scheme-hint" className="text-xs text-muted-foreground">{t.settings.schemeHint}</p>
               </div>
 
               <Separator />
@@ -229,7 +238,7 @@ export function SettingsPage() {
         {/* Tab 2: 基础设施 */}
         <TabsContent value={1}>
           <div className="space-y-4">
-            <p role="note" className="rounded border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-200">
+            <p role="note" className="rounded border border-warning-line bg-warning-soft px-3 py-2 text-sm text-warning-ink">
               {t.settings.infraExampleNotice}
             </p>
             <Card>

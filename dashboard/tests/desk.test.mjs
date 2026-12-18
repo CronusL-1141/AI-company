@@ -47,7 +47,7 @@ function harness({ overview, overviewState = {}, path = '/', search = '', phone 
     },
     '@/i18n': { useT: () => translations, useLang: () => 'zh' },
     '@/api/client': { apiFetch: async () => ({}) },
-    '@/hooks/useMedia': { useMedia: () => phone, useSystemScheme: () => 'dark', PHONE: '(max-width: 620px)' },
+    '@/hooks/useMedia': { useMedia: () => phone, PHONE: '(max-width: 620px)' },
     '@/hooks/useRealtimeEvents': { useRealtimeEvents: () => ({}) },
     '@/stores/websocket': { useWSStore: (select) => select({ connected: true }) },
     '@/components/layout/GlobalSearch': { GlobalSearch: () => null },
@@ -144,12 +144,13 @@ test('every page is drawn in the frame, and every address of the navigation has 
     else assert.match(routes, new RegExp(`<Route path="${path.slice(1)}" element=`), path);
   }
   const frame = h.render('components/layout/AppLayout.tsx', 'AppLayout');
-  assert.match(frame, /^<div class="desk" data-scheme="dark"><aside class="d-side">/);
-  assert.match(frame, /<section class="d-sheet measured" data-scheme="dark"><header class="d-top"><h1>总览<\/h1>/);
+  assert.match(frame, /^<div class="desk"><aside class="d-side">/);
+  assert.match(frame, /<section class="d-sheet measured"><header class="d-top"><h1>总览<\/h1>/);
   assert.ok(frame.includes('<main class="d-scroll"><div id="the-page">THE_PAGE</div></main>'));
-  // The other pages keep their light colours until those are semantic.
+  // Every page takes the scheme of the whole document (<html data-scheme>); the frame sets none of its own.
   const tasks = harness({ overview: answer(), path: '/tasks' }).render('components/layout/AppLayout.tsx', 'AppLayout');
-  assert.match(tasks, /<aside class="d-side">[\s\S]*<section class="d-sheet" data-scheme="light">/);
+  assert.match(tasks, /<aside class="d-side">[\s\S]*<section class="d-sheet">/);
+  assert.ok(!frame.includes('data-scheme') && !tasks.includes('data-scheme'));
   // A phone has a tab bar at the bottom instead of the rail.
   const phone = harness({ overview: answer(), phone: true }).render('components/layout/AppLayout.tsx', 'AppLayout');
   assert.ok(!phone.includes('d-side') && phone.includes('<nav class="d-tabbar"'));

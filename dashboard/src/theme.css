@@ -1,0 +1,229 @@
+/* The Dashboard's colours: the only file that writes a colour value (tests/semantic-colors.test.mjs).
+   Every name says what the colour is for, never its hue, and has one value per scheme.
+   <html data-scheme> picks the scheme before the first paint (index.html, lib/scheme.ts).
+
+   Surfaces:  frame (window and side rail), sheet (the painted page sheet), background (the sheet's
+              base, fields), card, popover (floating), muted (a well inside a card), secondary
+              (a quiet control), accent (hover tint), accent-press, track (the empty part of a bar),
+              scrim (behind a dialog).
+   Lines:     border, input (field outline), ring (keyboard focus), edge (hairline on lifted parts).
+   Text:      foreground, muted-foreground; primary / primary-foreground is the main button.
+   Tones:     success, warning, destructive (danger), info (in progress). The bare name fills
+              (bars, dots, icons on the desk); -ink is text and icons in that tone on any surface
+              here; -soft tints a tag or a notice; -line outlines it; -foreground is text on the fill.
+              Work in progress is ink, not a hue: the overview's doing segment, a running tag, a
+              running card's edge. Blue is left to keyboard focus.
+   Series:    categories in charts and tags, in the fixed order the colour-blind check passed
+              (series-1 to series-7, then other and unassigned); -soft tints a category tag.
+   Heat:      heat-0 (none) to heat-4 (most), one hue; chart-baseline is a chart's zero line.
+   Agents:    claude and codex colour the robots; -eye is the eyes on them. mark is the product icon. */
+
+:root {
+  color-scheme: light;
+  --frame: #e3e9ef;
+  --sheet: radial-gradient(46% 420px at 100% 0, #fbe6dc, transparent 72%), linear-gradient(165deg, #fff, #f0f4f8);
+  --background: #fff;
+  --card: #fff;
+  --popover: #fff;
+  --muted: #eef2f6;
+  --secondary: #eef2f6;
+  --accent: #18222d0f;
+  --accent-press: #18222d1c;
+  --track: #18222d1c;
+  --scrim: #0b0f1524;
+  --border: #d8e0e8;
+  --input: #c9d3de;
+  --ring: #2c67ee;
+  --edge: #1b2c420d;
+  --foreground: #18222d;
+  --muted-foreground: #52606f;
+  --primary: #18222d;
+  --primary-foreground: #fff;
+
+  --success: #2c9c74;
+  --success-ink: #17694b;
+  --warning: #e2a417;
+  --warning-ink: #805600;
+  --warning-foreground: #2a1d00;
+  --destructive: #cd4045;
+  --destructive-ink: #a32c32;
+  --destructive-foreground: #fff;
+  /* How strongly a tone or a category tints its tag, and its outline. */
+  --tint: 13%;
+  --tint-line: 36%;
+  --tint-series: 16%;
+
+  --series-1: #257de0;
+  --series-2: #f47230;
+  --series-3: #00b894;
+  --series-4: #f2a600;
+  --series-5: #ee7fac;
+  --series-6: #008a17;
+  --series-7: #6a4ce2;
+  --series-other: #a3a3a3;
+  --series-unassigned: #6b6b6b;
+  --heat-0: #ebedf0;
+  --heat-1: #b6d5f8;
+  --heat-2: #6aabf1;
+  --heat-3: #257de0;
+  --heat-4: #0f4a96;
+  --chart-baseline: #c2c2c2;
+
+  --claude: #d97757;
+  --claude-eye: #fff;
+  --codex: #1d2631;
+  --codex-eye: #fff;
+  --mark: #171717;
+  --mark-ink: #fafafa;
+  --mark-edge: transparent;
+
+  --shadow-rest: 0 1px 2px #1b2c420d;
+  --shadow-lift: 0 1px 2px #1b2c420f, 0 8px 22px #1b2c4217;
+  --shadow-float: 0 4px 10px #1b2c4214, 0 22px 60px #1b2c4238;
+  --shadow-sheet: 0 10px 34px #1b2c4212;
+}
+
+/* Dark is its own set, not light turned over: each layer one step lighter than the one under it,
+   lifted parts carry a faint lit top edge, and nothing is pure white. */
+[data-scheme="dark"] {
+  color-scheme: dark;
+  --frame: #0b0f15;
+  --sheet: radial-gradient(50% 440px at 100% 0, #e08a6b21, transparent 72%), linear-gradient(165deg, #161c25, #11161d);
+  --background: #161c25;
+  --card: #1d242e;
+  --popover: #222a35;
+  --muted: #28313d;
+  --secondary: #28313d;
+  --accent: #ffffff0f;
+  --accent-press: #ffffff1c;
+  --track: #ffffff21;
+  --scrim: #000000a0;
+  --border: #2c3643;
+  --input: #3a4553;
+  --ring: #83b4f0;
+  --edge: #ffffff0d;
+  --foreground: #e6ebf1;
+  --muted-foreground: #9ba8b7;
+  --primary: #e2e8ef;
+  --primary-foreground: #141b24;
+
+  --success: #4fb98d;
+  --success-ink: #7bd3ae;
+  --warning: #e3b04a;
+  --warning-ink: #f0ce82;
+  --warning-foreground: #2a1d00;
+  --destructive: #e5676b;
+  --destructive-ink: #ffaeac;
+  --destructive-foreground: #141b24;
+  --tint: 20%;
+  --tint-line: 42%;
+  --tint-series: 26%;
+
+  --series-1: #338ced;
+  --series-2: #e76624;
+  --series-3: #00a888;
+  --series-4: #d28e05;
+  --series-5: #e24d8b;
+  --series-6: #0aac23;
+  --series-7: #9887ef;
+  --series-other: #737373;
+  --series-unassigned: #a8a8a8;
+  --heat-0: #28313d;
+  --heat-1: #0e3d7e;
+  --heat-2: #1b64be;
+  --heat-3: #338ced;
+  --heat-4: #9dc8f7;
+  --chart-baseline: #4a5461;
+
+  --claude: #e08a6b;
+  --claude-eye: #fff8f4;
+  --codex: #d3dce6;
+  --codex-eye: #1d2631;
+  --mark: #171717;
+  --mark-ink: #fafafa;
+  --mark-edge: #ffffff24;
+
+  --shadow-rest: inset 0 1px 0 #ffffff08, 0 1px 2px #0003;
+  --shadow-lift: inset 0 1px 0 #ffffff0a, 0 1px 2px #0005, 0 12px 28px #0004;
+  --shadow-float: inset 0 1px 0 #ffffff12, 0 4px 12px #0006, 0 26px 60px #000a;
+  --shadow-sheet: 0 10px 34px #0006;
+}
+
+/* Tints follow the tone or category they come from, in either scheme; work in progress is the page's ink. */
+:root {
+  --success-soft: color-mix(in oklab, var(--success) var(--tint), transparent);
+  --success-line: color-mix(in oklab, var(--success) var(--tint-line), transparent);
+  --warning-soft: color-mix(in oklab, var(--warning) var(--tint), transparent);
+  --warning-line: color-mix(in oklab, var(--warning) var(--tint-line), transparent);
+  --destructive-soft: color-mix(in oklab, var(--destructive) var(--tint), transparent);
+  --destructive-line: color-mix(in oklab, var(--destructive) var(--tint-line), transparent);
+  --info: color-mix(in srgb, var(--foreground) 78%, transparent);
+  --info-ink: var(--foreground);
+  --info-soft: color-mix(in oklab, var(--foreground) 12%, transparent);
+  --info-line: color-mix(in oklab, var(--foreground) 32%, transparent);
+  --series-1-soft: color-mix(in oklab, var(--series-1) var(--tint-series), transparent);
+  --series-2-soft: color-mix(in oklab, var(--series-2) var(--tint-series), transparent);
+  --series-3-soft: color-mix(in oklab, var(--series-3) var(--tint-series), transparent);
+  --series-4-soft: color-mix(in oklab, var(--series-4) var(--tint-series), transparent);
+  --series-5-soft: color-mix(in oklab, var(--series-5) var(--tint-series), transparent);
+  --series-6-soft: color-mix(in oklab, var(--series-6) var(--tint-series), transparent);
+  --series-7-soft: color-mix(in oklab, var(--series-7) var(--tint-series), transparent);
+  --series-other-soft: color-mix(in oklab, var(--series-other) var(--tint-series), transparent);
+}
+
+/* Tailwind's dark: variant follows the scheme the page picked, not only the system's. */
+@custom-variant dark (&:where([data-scheme="dark"], [data-scheme="dark"] *));
+
+@theme inline {
+  --color-frame: var(--frame);
+  --color-background: var(--background);
+  --color-card: var(--card);
+  --color-popover: var(--popover);
+  --color-muted: var(--muted);
+  --color-secondary: var(--secondary);
+  --color-accent: var(--accent);
+  --color-accent-press: var(--accent-press);
+  --color-track: var(--track);
+  --color-scrim: var(--scrim);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-foreground: var(--foreground);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-success: var(--success);
+  --color-success-ink: var(--success-ink);
+  --color-success-soft: var(--success-soft);
+  --color-success-line: var(--success-line);
+  --color-warning: var(--warning);
+  --color-warning-ink: var(--warning-ink);
+  --color-warning-soft: var(--warning-soft);
+  --color-warning-line: var(--warning-line);
+  --color-warning-foreground: var(--warning-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-ink: var(--destructive-ink);
+  --color-destructive-soft: var(--destructive-soft);
+  --color-destructive-line: var(--destructive-line);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-info: var(--info);
+  --color-info-ink: var(--info-ink);
+  --color-info-soft: var(--info-soft);
+  --color-info-line: var(--info-line);
+  --color-series-1: var(--series-1);
+  --color-series-2: var(--series-2);
+  --color-series-3: var(--series-3);
+  --color-series-4: var(--series-4);
+  --color-series-5: var(--series-5);
+  --color-series-6: var(--series-6);
+  --color-series-7: var(--series-7);
+  --color-series-other: var(--series-other);
+  --color-series-1-soft: var(--series-1-soft);
+  --color-series-2-soft: var(--series-2-soft);
+  --color-series-3-soft: var(--series-3-soft);
+  --color-series-4-soft: var(--series-4-soft);
+  --color-series-5-soft: var(--series-5-soft);
+  --color-series-6-soft: var(--series-6-soft);
+  --color-series-7-soft: var(--series-7-soft);
+  --color-series-other-soft: var(--series-other-soft);
+}

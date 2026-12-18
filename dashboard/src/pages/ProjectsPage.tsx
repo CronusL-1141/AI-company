@@ -49,7 +49,7 @@ function ProjectStatusBadge({ brief, loading }: { brief: ProjectBrief | undefine
   if (!brief) return <span className="text-muted-foreground" title={t.common.notLoaded}>--</span>;
   const isActive = brief.status === 'active';
   return (
-    <Badge variant={isActive ? 'default' : 'secondary'} className={isActive ? 'bg-green-600 hover:bg-green-700' : ''}>
+    <Badge variant={isActive ? 'default' : 'secondary'} className={isActive ? 'bg-success-soft text-success-ink' : ''}>
       {isActive ? t.projects.statusActive : t.projects.statusInactive}
     </Badge>
   );
@@ -176,7 +176,7 @@ export function ProjectsPage() {
               <Skeleton className="h-10 w-full" />
             </div>
           ) : error ? (
-            <p className="text-sm text-destructive">
+            <p className="text-sm text-destructive-ink">
               {t.projects.loadFailed(error.message)}
             </p>
           ) : projects.length === 0 ? (
@@ -285,7 +285,7 @@ export function ProjectsPage() {
                 />
               </div>
               {createProject.isError && (
-                <p role="alert" className="text-sm text-destructive">{t.common.submitFailed(createProject.error.message)}</p>
+                <p role="alert" className="text-sm text-destructive-ink">{t.common.submitFailed(createProject.error.message)}</p>
               )}
             </div>
             <DialogFooter>
@@ -355,7 +355,7 @@ function ProjectRowGroup({
               size="sm"
               onClick={onDeleteClick}
             >
-              <Trash2 className="mr-1 h-3 w-3 text-destructive" />
+              <Trash2 className="mr-1 h-3 w-3 text-destructive-ink" />
               {t.projects.deleteProject}
             </Button>
           </div>

@@ -24,7 +24,7 @@ const GRID = 'grid grid-cols-[minmax(11rem,17rem)_minmax(12rem,1fr)_22rem] items
 const FIGURES = 'grid grid-cols-[8.5rem_3.75rem_5.5rem_3rem] items-center gap-x-1';
 const LEVEL_OPACITY = ['opacity-0', 'opacity-35', 'opacity-65', 'opacity-100'] as const;
 const QUIET_STRIPES: CSSProperties = {
-  backgroundImage: 'repeating-linear-gradient(135deg, rgb(245 158 11 / 0.45) 0 4px, transparent 4px 8px)',
+  backgroundImage: 'repeating-linear-gradient(135deg, color-mix(in oklab, var(--warning) 45%, transparent) 0 4px, transparent 4px 8px)',
 };
 
 const MARKER_ICON: Record<LaneMarkerKind, typeof Play> = {
@@ -71,7 +71,7 @@ function ActivityStrip({ lane, window, maxCalls, nowMs }: {
   nowMs: number;
 }) {
   const t = useT();
-  const fill = lane.kind === 'leader' ? 'bg-slate-500' : LANE_STATE_STYLE[lane.state].fill;
+  const fill = lane.kind === 'leader' ? 'bg-muted-foreground' : LANE_STATE_STYLE[lane.state].fill;
   const quiet = lane.state === 'idle' ? quietSpan(lane.last_active_at, window, nowMs) : null;
   const now = nowPercent(window, nowMs);
   return (
@@ -83,7 +83,7 @@ function ActivityStrip({ lane, window, maxCalls, nowMs }: {
             title={`${calls}`}>
             <div className={cn('h-full w-full rounded-[1px]', fill, LEVEL_OPACITY[intensityLevel(calls, maxCalls)])} />
             {failed > 0 && (
-              <X className="absolute -top-1 left-1/2 h-2.5 w-2.5 -translate-x-1/2 text-red-600" strokeWidth={3}
+              <X className="absolute -top-1 left-1/2 h-2.5 w-2.5 -translate-x-1/2 text-destructive-ink" strokeWidth={3}
                 aria-label={t.execution.legendFailed} />
             )}
           </div>
@@ -167,7 +167,7 @@ function WorkflowRunBar({ run, window }: { run: LaneWorkflowRun; window: LaneWin
         {run.name || run.wf_id}
       </Link>
       <div className="relative h-6 rounded bg-muted/40">
-        <div className="absolute inset-y-1 rounded bg-violet-500/60" style={{ left: `${start}%`, width: `${Math.max(0.5, end - start)}%` }} />
+        <div className="absolute inset-y-1 rounded bg-series-7/60" style={{ left: `${start}%`, width: `${Math.max(0.5, end - start)}%` }} />
       </div>
       <div className="flex items-center gap-2 text-xs">
         <WorkflowStatusBadge status={run.status} />

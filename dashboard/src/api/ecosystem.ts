@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { apiFetch } from './client';
+import { categoryTag, SERIES_SLOTS } from '@/lib/seriesColours';
 
 // 与后端 /api/ecosystem/profiles 返回格式对齐
 export interface EcosystemRepoProfile {
@@ -79,42 +80,22 @@ export const STAGE_STATUS_LABELS: Record<EcosystemStageStatus, string> = {
 };
 
 /** stage 颜色（与设计稿 §8.1 对齐：灰/蓝/黄/橙/绿/紫/红） */
-export const STAGE_STATUS_TONE: Record<
-  EcosystemStageStatus,
-  'gray' | 'blue' | 'yellow' | 'orange' | 'green' | 'purple' | 'red'
-> = {
-  queued: 'gray',
-  shallow_done: 'blue',
-  shallow_failed: 'red',
-  architecture_done: 'yellow',
-  architecture_failed: 'red',
-  debated: 'orange',
-  debated_failed: 'red',
-  referenced: 'green',
-  integrated: 'purple',
+/** Stage badge classes: a failure in the danger tone, queued in grey, every other stage in a series colour of its own. */
+const FAILED = 'bg-destructive-soft text-destructive-ink border-destructive-line';
+const STAGE_BADGE: Record<EcosystemStageStatus, string> = {
+  queued: 'bg-muted text-muted-foreground border-border',
+  shallow_done: categoryTag(1),
+  shallow_failed: FAILED,
+  architecture_done: categoryTag(4),
+  architecture_failed: FAILED,
+  debated: categoryTag(2),
+  debated_failed: FAILED,
+  referenced: categoryTag(6),
+  integrated: categoryTag(7),
 };
 
-/** stage 徽章 className（Tailwind 同构色） */
 export function stageBadgeClass(stage: EcosystemStageStatus | string): string {
-  const tone = STAGE_STATUS_TONE[stage as EcosystemStageStatus] ?? 'gray';
-  switch (tone) {
-    case 'gray':
-      return 'bg-muted text-muted-foreground border-border';
-    case 'blue':
-      return 'bg-blue-500/10 text-blue-700 dark:text-blue-300 border-blue-500/30';
-    case 'yellow':
-      return 'bg-amber-500/10 text-amber-700 dark:text-amber-300 border-amber-500/30';
-    case 'orange':
-      return 'bg-orange-500/10 text-orange-700 dark:text-orange-300 border-orange-500/30';
-    case 'green':
-      return 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/30';
-    case 'purple':
-      return 'bg-purple-500/10 text-purple-700 dark:text-purple-300 border-purple-500/30';
-    case 'red':
-      return 'bg-rose-500/10 text-rose-700 dark:text-rose-300 border-rose-500/30';
-    default:
-      return 'bg-muted text-muted-foreground border-border';
-  }
+  return STAGE_BADGE[stage as EcosystemStageStatus] ?? STAGE_BADGE.queued;
 }
 
 export interface EcosystemFacetCounts {
@@ -490,16 +471,7 @@ export type RelevanceCategory = (typeof RELEVANCE_CATEGORIES)[number];
  * 按位置 idx % length 循环, top N 排名变化时颜色自动跟随位置.
  * 用低饱和度 (secondary variant 基础 + 柔和边框/文字色), 保持简洁不刺眼.
  */
-export const TOPIC_COLOR_PALETTE: readonly string[] = [
-  'border-blue-500/30 text-blue-700 dark:text-blue-300',
-  'border-emerald-500/30 text-emerald-700 dark:text-emerald-300',
-  'border-amber-500/30 text-amber-700 dark:text-amber-300',
-  'border-purple-500/30 text-purple-700 dark:text-purple-300',
-  'border-rose-500/30 text-rose-700 dark:text-rose-300',
-  'border-cyan-500/30 text-cyan-700 dark:text-cyan-300',
-  'border-orange-500/30 text-orange-700 dark:text-orange-300',
-  'border-pink-500/30 text-pink-700 dark:text-pink-300',
-] as const;
+export const TOPIC_COLOR_PALETTE: readonly string[] = Array.from({ length: SERIES_SLOTS }, (_, index) => categoryTag(index + 1));
 
 /**
  * @deprecated v1.6.0 SST: relevance_category 启发式分类已废弃，UI 改用真实 GitHub topics。

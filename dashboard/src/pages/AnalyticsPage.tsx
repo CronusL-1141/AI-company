@@ -30,22 +30,9 @@ import {
   useEfficiencyMetrics,
 } from '@/api/analytics';
 import { parseServerTime, serverTimeMs } from '@/lib/datetime';
+import { toolColours } from '@/lib/seriesColours';
 
 const RANKING_PAGE_SIZE = 20;
-
-const TOOL_COLORS: Record<string, string> = {
-  Bash: 'bg-gray-500',
-  Read: 'bg-blue-500',
-  Edit: 'bg-yellow-500',
-  Write: 'bg-green-500',
-  Grep: 'bg-purple-500',
-  Glob: 'bg-purple-400',
-  Agent: 'bg-orange-500',
-};
-
-function getToolColor(name: string) {
-  return TOOL_COLORS[name] ?? 'bg-primary';
-}
 
 export function AnalyticsPage() {
   const t = useT();
@@ -125,7 +112,7 @@ export function AnalyticsPage() {
     || timelineQuery.isLoading || efficiencyQuery.isLoading;
 
   if (error) {
-    return <p role="alert" className="text-sm text-destructive">{t.common.loadFailed(error.message)}</p>;
+    return <p role="alert" className="text-sm text-destructive-ink">{t.common.loadFailed(error.message)}</p>;
   }
 
   return (
@@ -266,7 +253,7 @@ export function AnalyticsPage() {
                         </div>
                         <div className="h-2 rounded-full bg-muted overflow-hidden">
                           <div
-                            className={`h-full rounded-full transition-all ${getToolColor(item.tool_name)}`}
+                            className={`h-full rounded-full transition-all ${toolColours(item.tool_name).bar}`}
                             style={{ width: `${(item.count / maxToolCount) * 100}%` }}
                           />
                         </div>
@@ -411,7 +398,7 @@ export function AnalyticsPage() {
                     <div className="flex-1">
                       <div className="h-2 rounded-full bg-muted overflow-hidden">
                         <div
-                          className="h-full rounded-full bg-green-500 transition-all"
+                          className="h-full rounded-full bg-success transition-all"
                           style={{ width: `${efficiency.task_completion.completion_rate * 100}%` }}
                         />
                       </div>

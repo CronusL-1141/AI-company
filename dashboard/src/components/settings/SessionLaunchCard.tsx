@@ -25,7 +25,7 @@ export function SessionLaunchCard() {
       </CardHeader>
       <CardContent className="space-y-4">
         {settings.isPending && <p role="status" className="text-sm text-muted-foreground">{t.common.loading}</p>}
-        {settings.error && <p role="alert" className="text-sm text-destructive">{launchError(text, settings.error)}</p>}
+        {settings.error && <p role="alert" className="text-sm text-destructive-ink">{launchError(text, settings.error)}</p>}
         {data && <>
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="min-w-0 space-y-1">
@@ -44,7 +44,7 @@ export function SessionLaunchCard() {
               onCheckedChange={(checked) => update.mutate(checked)}
             />
           </div>
-          {update.error && <p role="alert" className="text-sm text-destructive">{launchError(text, update.error)}</p>}
+          {update.error && <p role="alert" className="text-sm text-destructive-ink">{launchError(text, update.error)}</p>}
           {data.available && <dl className="grid gap-2 rounded-lg border px-3 py-2 text-xs sm:grid-cols-3">
             {methods.map((method) => {
               const reason = data.methods[method];

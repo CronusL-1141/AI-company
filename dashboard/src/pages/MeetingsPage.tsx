@@ -246,10 +246,10 @@ export function MeetingsPage() {
           </div>
         </div>
       ) : error ? (
-        <p role="alert" className="text-sm text-destructive">{t.common.loadFailed(error.message)}</p>
+        <p role="alert" className="text-sm text-destructive-ink">{t.common.loadFailed(error.message)}</p>
       ) : meetings.length === 0 ? (
         <div className="rounded-lg border bg-muted/30 p-12 text-center">
-          <MessageSquare className="mx-auto h-10 w-10 text-muted-foreground/50" />
+          <MessageSquare className="mx-auto h-10 w-10 text-muted-foreground" />
           <p className="mt-3 text-sm text-muted-foreground">
             {statusFilter === 'all'
               ? t.meetings.noMeetings

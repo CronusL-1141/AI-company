@@ -85,7 +85,7 @@ export function RepoCard({ repo, stage: stageProp, topicRankMap }: RepoCardProps
 
   // failed 卡片用红色边框 + 浅色底
   const cardBorder = isFailed
-    ? 'border-rose-300/60 bg-rose-50/40 dark:border-rose-700/40 dark:bg-rose-950/20 hover:border-rose-400'
+    ? 'border-destructive-line bg-destructive-soft/40 hover:border-destructive'
     : 'hover:border-primary/50 hover:bg-accent/30';
 
   return (
@@ -109,7 +109,7 @@ export function RepoCard({ repo, stage: stageProp, topicRankMap }: RepoCardProps
                 )}
               </div>
               <div className="flex items-center gap-1 text-xs text-muted-foreground shrink-0">
-                <Star className="h-3.5 w-3.5 text-yellow-500" aria-hidden="true" />
+                <Star className="h-3.5 w-3.5 text-warning-ink" aria-hidden="true" />
                 <span className="font-medium">{formatStars(repo.stars)}</span>
               </div>
             </div>
@@ -127,13 +127,13 @@ export function RepoCard({ repo, stage: stageProp, topicRankMap }: RepoCardProps
                   </span>
                 )}
                 {isDeleted && (
-                  <span className="inline-flex items-center gap-0.5 rounded border border-rose-500/30 bg-rose-500/10 px-1.5 py-0.5 text-[10px] font-medium text-rose-700 dark:text-rose-300">
+                  <span className="inline-flex items-center gap-0.5 rounded border border-destructive-line bg-destructive-soft px-1.5 py-0.5 text-[10px] font-medium text-destructive-ink">
                     <AlertTriangle className="h-2.5 w-2.5" aria-hidden="true" />
                     已删除
                   </span>
                 )}
                 {isPrivate && (
-                  <span className="inline-flex items-center gap-0.5 rounded border border-rose-500/30 bg-rose-500/10 px-1.5 py-0.5 text-[10px] font-medium text-rose-700 dark:text-rose-300">
+                  <span className="inline-flex items-center gap-0.5 rounded border border-destructive-line bg-destructive-soft px-1.5 py-0.5 text-[10px] font-medium text-destructive-ink">
                     <AlertTriangle className="h-2.5 w-2.5" aria-hidden="true" />
                     被设私有
                   </span>
@@ -148,24 +148,24 @@ export function RepoCard({ repo, stage: stageProp, topicRankMap }: RepoCardProps
 
             {/* 失败错误提示 + 重试按钮 */}
             {isFailed && (
-              <div className="rounded border border-rose-300/40 bg-rose-100/50 dark:bg-rose-950/30 px-2 py-1.5">
+              <div className="rounded border border-destructive-line bg-destructive-soft px-2 py-1.5">
                 <div className="flex items-start gap-1.5">
-                  <AlertTriangle className="h-3 w-3 text-rose-600 mt-0.5 shrink-0" aria-hidden="true" />
+                  <AlertTriangle className="h-3 w-3 text-destructive-ink mt-0.5 shrink-0" aria-hidden="true" />
                   <div className="min-w-0 flex-1">
                     <p
-                      className="text-[10px] text-rose-700 dark:text-rose-300 line-clamp-2"
+                      className="text-[10px] text-destructive-ink line-clamp-2"
                       title={repo.last_fetch_error || ''}
                     >
                       {repo.last_fetch_error || '抓取失败（次数 ≥ 3）'}
                     </p>
-                    <p className="text-[10px] text-rose-600/70 mt-0.5">
+                    <p className="text-[10px] text-destructive-ink mt-0.5">
                       失败次数 {repo.fetch_failure_count ?? 0}
                     </p>
                   </div>
                   <Button
                     variant="outline"
                     size="xs"
-                    className="shrink-0 border-rose-300 text-rose-700 hover:bg-rose-100 dark:border-rose-700/40 dark:text-rose-300"
+                    className="shrink-0 border-destructive-line text-destructive-ink hover:bg-destructive-soft"
                     onClick={onRetry}
                     disabled={retry.isPending || retryDone}
                     aria-label="立即重试"
@@ -210,19 +210,19 @@ export function RepoCard({ repo, stage: stageProp, topicRankMap }: RepoCardProps
                 </span>
               )}
               {repo.is_archived && (
-                <span className="flex items-center gap-1 text-amber-600 dark:text-amber-400">
+                <span className="flex items-center gap-1 text-warning-ink">
                   <Archive className="h-3 w-3" aria-hidden="true" />
                   已归档
                 </span>
               )}
               {isStale && !repo.is_archived && (
-                <span className="flex items-center gap-1 text-amber-600 dark:text-amber-400">
+                <span className="flex items-center gap-1 text-warning-ink">
                   <Calendar className="h-3 w-3" aria-hidden="true" />
                   沉寂
                 </span>
               )}
               {repo.needs_deep_review && !isFailed && (
-                <span className="ml-auto flex items-center gap-1 text-blue-600 dark:text-blue-400">
+                <span className="ml-auto flex items-center gap-1 text-info-ink">
                   <AlertCircle className="h-3 w-3" aria-hidden="true" />
                   待深扫
                 </span>

@@ -36,7 +36,7 @@ function RootCard({ root }: { root: AssetRootStatus }) {
       </CardHeader>
       <CardContent className="space-y-3 text-sm">
         {root.stopped && (
-          <p role="alert" className="rounded border border-destructive/40 p-3">{t.stopped(root.stopped)}</p>
+          <p role="alert" className="rounded border border-destructive-line p-3">{t.stopped(root.stopped)}</p>
         )}
         <div>
           <h3 className="font-medium">{t.backedUp}</h3>
@@ -77,14 +77,14 @@ function HostPanel({ host }: { host: AssetHost }) {
   return (
     <div className="space-y-4">
       {data.warnings.map((warning) => (
-        <p key={warning.code} role="alert" className="rounded border border-destructive/40 p-3 text-sm">
+        <p key={warning.code} role="alert" className="rounded border border-destructive-line p-3 text-sm">
           {warning.code === 'storage_over_limit'
             ? t.storageOverLimit(formatBytes(warning.stored_bytes))
             : t.diskLow(Math.round(warning.free_ratio * 100))}
         </p>
       ))}
       {data.machine_refusal && (
-        <p role="alert" className="rounded border border-destructive/40 p-3 text-sm">{data.machine_refusal}</p>
+        <p role="alert" className="rounded border border-destructive-line p-3 text-sm">{data.machine_refusal}</p>
       )}
       {data.roots.length === 0 ? (
         <p className="text-sm text-muted-foreground">{host === 'claude' ? t.emptyClaude : t.emptyCodex}</p>

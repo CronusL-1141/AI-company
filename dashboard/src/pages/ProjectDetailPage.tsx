@@ -90,10 +90,10 @@ function LeaderCard({ leaders }: { leaders: SummarySession[] }) {
   // 多会话并行（用户裁定 2026-07-10）：每个 CC session 一条 CEO-<英文名>，并列展示
   const anyActive = leaders.some((l) => l.activity_state === 'busy');
   return (
-    <Card className={anyActive ? 'border-green-500/50 bg-green-50/30 dark:bg-green-950/10' : ''}>
+    <Card className={anyActive ? 'border-success-line bg-success-soft/40' : ''}>
       <CardHeader className="pb-3">
         <div className="flex items-center gap-3">
-          <Crown className={`h-5 w-5 ${anyActive ? 'text-green-600' : 'text-muted-foreground'}`} />
+          <Crown className={`h-5 w-5 ${anyActive ? 'text-success-ink' : 'text-muted-foreground'}`} />
           <CardTitle className="text-base">
             {t.projectDetail.currentSessions(leaders.length)}
           </CardTitle>
@@ -109,7 +109,7 @@ function LeaderCard({ leaders }: { leaders: SummarySession[] }) {
                 <div>
                   <p className="text-muted-foreground">{t.projectDetail.agentName}</p>
                   <div className="flex items-center gap-2 mt-1">
-                    <p className={`font-medium line-clamp-2 break-words ${isActive ? 'text-green-700 dark:text-green-400' : ''}`}
+                    <p className={`font-medium line-clamp-2 break-words ${isActive ? 'text-success-ink' : ''}`}
                       title={leader.title || leader.name}>
                       {sessionName(leader, t.agentLive.sessionLeader, t.agentLive.unnamedAgent)}
                     </p>
@@ -265,25 +265,25 @@ function WorktreeCard({ worktrees }: { worktrees: SummaryWorktree[] | null | und
             </div>
             <div className="flex shrink-0 items-center gap-1.5">
               {wt.locked && (
-                <Badge variant="outline" className="gap-1 text-xs bg-blue-50 text-blue-700 border-blue-200 dark:bg-blue-950/30 dark:text-blue-300">
+                <Badge variant="outline" className="gap-1 text-xs bg-info-soft text-info-ink border-info-line">
                   <Lock className="h-3 w-3" />
                   {t.projectDetail.worktreeLocked}
                 </Badge>
               )}
               {wt.dirty && (
-                <Badge variant="outline" className="gap-1 text-xs bg-red-50 text-red-700 border-red-200 dark:bg-red-950/30 dark:text-red-300">
+                <Badge variant="outline" className="gap-1 text-xs bg-destructive-soft text-destructive-ink border-destructive-line">
                   <AlertTriangle className="h-3 w-3" />
                   {t.projectDetail.worktreeDirty}
                 </Badge>
               )}
               {wt.merged === false && (
-                <Badge variant="outline" className="gap-1 text-xs bg-yellow-50 text-yellow-700 border-yellow-200 dark:bg-yellow-950/30 dark:text-yellow-300">
+                <Badge variant="outline" className="gap-1 text-xs bg-warning-soft text-warning-ink border-warning-line">
                   <AlertTriangle className="h-3 w-3" />
                   {t.projectDetail.worktreeUnmerged}
                 </Badge>
               )}
               {!wt.dirty && wt.merged === true && (
-                <Badge variant="outline" className="gap-1 text-xs bg-green-50 text-green-700 border-green-200 dark:bg-green-950/30 dark:text-green-300">
+                <Badge variant="outline" className="gap-1 text-xs bg-success-soft text-success-ink border-success-line">
                   <CheckCircle2 className="h-3 w-3" />
                   {t.projectDetail.worktreeClean}
                 </Badge>
@@ -333,7 +333,7 @@ export function ProjectDetailPage() {
           <ArrowLeft className="mr-2 h-4 w-4" /> {t.projectDetail.backToList}
         </Button>
         <div className="py-12 text-center">
-          <p className="text-sm text-destructive">
+          <p className="text-sm text-destructive-ink">
             {projectError ? t.projectDetail.backToList + ': ' + projectError.message : t.projectDetail.projectNotFound}
           </p>
         </div>
@@ -415,7 +415,7 @@ export function ProjectDetailPage() {
           ) : (
             <Card>
               <CardContent className="py-8 text-center">
-                <Users className="mx-auto h-8 w-8 text-muted-foreground/50 mb-3" />
+                <Users className="mx-auto h-8 w-8 text-muted-foreground mb-3" />
                 <p className="text-sm text-muted-foreground">
                   {activeTeams ? t.projectDetail.noActiveTeams : teamsLoading ? t.common.loading : t.common.notLoaded}
                 </p>

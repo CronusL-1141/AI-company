@@ -10,11 +10,11 @@ import { formatDateTimeCompact, serverTimeMs } from '@/lib/datetime';
 function StatusIcon({ status }: { status: string }) {
   switch (status) {
     case 'completed':
-      return <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" aria-label="完成" />;
+      return <CheckCircle2 className="h-3.5 w-3.5 text-success-ink" aria-label="完成" />;
     case 'running':
-      return <Loader2 className="h-3.5 w-3.5 text-blue-500 animate-spin" aria-label="进行中" />;
+      return <Loader2 className="h-3.5 w-3.5 text-info-ink animate-spin" aria-label="进行中" />;
     case 'failed':
-      return <XCircle className="h-3.5 w-3.5 text-rose-500" aria-label="失败" />;
+      return <XCircle className="h-3.5 w-3.5 text-destructive-ink" aria-label="失败" />;
     default:
       return <Clock className="h-3.5 w-3.5 text-muted-foreground" aria-label={status} />;
   }
@@ -68,7 +68,7 @@ function ScanRunRow({ run, isLatest }: { run: EcosystemScanRun; isLatest?: boole
         >
           更新 <span className="text-foreground font-medium">{run.repos_updated}</span>
           {run.metadata_changed_count != null && run.metadata_changed_count > 0 && (
-            <span className="text-amber-600 dark:text-amber-400">
+            <span className="text-warning-ink">
               {' '}(含 {run.metadata_changed_count} 真实变化)
             </span>
           )}

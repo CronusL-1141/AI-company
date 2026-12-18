@@ -50,7 +50,7 @@ export function StackedColumns({ columns, format, label }: {
         {axis.map((amount, line) => (
           <g key={amount}>
             <line x1={LEFT} x2={width - RIGHT} y1={floor - height(amount)} y2={floor - height(amount)}
-              style={{ stroke: line === 0 ? 'var(--usage-baseline)' : 'var(--border)' }} />
+              style={{ stroke: line === 0 ? 'var(--chart-baseline)' : 'var(--border)' }} />
             <text x={LEFT - 6} y={floor - height(amount) + 3.5} textAnchor="end"
               className="fill-muted-foreground text-[10.5px] tabular-nums">{format(amount)}</text>
           </g>

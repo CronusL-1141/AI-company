@@ -10,10 +10,5 @@ export function useMedia(query: string): boolean {
   return useSyncExternalStore(subscribe, () => window.matchMedia(query).matches, () => false);
 }
 
-/** The colour scheme the system asks for. */
-export function useSystemScheme(): 'light' | 'dark' {
-  return useMedia('(prefers-color-scheme: dark)') ? 'dark' : 'light';
-}
-
 /** The phone layout of the desk: no side rail, a tab bar at the bottom (desk.css). */
 export const PHONE = '(max-width: 620px)';

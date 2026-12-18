@@ -52,7 +52,7 @@ function PricingPlanAnchorResetButton({ estimate }: { estimate: PricingPlanCapac
         aria-busy={busy || reset.isPending} onClick={resetAnchor}>
         {busy || reset.isPending ? t.planAnchorResetting : t.planAnchorReset}
       </Button>
-      {error && <p role="alert" className="mt-2 text-sm text-destructive">{error}</p>}
+      {error && <p role="alert" className="mt-2 text-sm text-destructive-ink">{error}</p>}
     </div>
   );
 }
@@ -77,7 +77,7 @@ function missingAmount(estimate: PricingPlanCapacityEstimate, t: Translations['a
   }
 }
 
-const NOTICE_CLASS = 'mt-4 rounded-lg border border-amber-500/40 bg-amber-50 p-3 text-sm text-amber-800 dark:bg-amber-950/30 dark:text-amber-200';
+const NOTICE_CLASS = 'mt-4 rounded-lg border border-warning-line bg-warning-soft p-3 text-sm text-warning-ink';
 
 export function PricingPlanCapacityPanel({ accountKey }: { accountKey: string }) {
   const t = useT().accountUsage;
@@ -90,7 +90,7 @@ export function PricingPlanCapacityPanel({ accountKey }: { accountKey: string })
   return (
     <section aria-label={t.planDollarCapacity} className="space-y-3">
       {query.isLoading && <p role="status" className="text-sm text-muted-foreground">{t.planCollecting}</p>}
-      {query.isError && <p role="alert" className="rounded-lg border border-destructive/40 p-3 text-sm">{accountErrorMessage(query.error, t.connectionUnavailable, t.saveError)}</p>}
+      {query.isError && <p role="alert" className="rounded-lg border border-destructive-line p-3 text-sm">{accountErrorMessage(query.error, t.connectionUnavailable, t.saveError)}</p>}
       {!query.isLoading && !query.isError && estimates.length === 0 && <p className="rounded-lg border p-5 text-sm text-muted-foreground">{t.planUnavailable}</p>}
       <div className="grid gap-4 lg:grid-cols-2">{estimates.map((estimate) => {
         // An amount only with an estimate: usage still being read never shows as a smaller number.
@@ -134,7 +134,7 @@ export function PricingPlanCapacityPanel({ accountKey }: { accountKey: string })
             {Boolean(estimate.price_verification?.length) && <details className="mt-4 border-t pt-3 text-xs">
               <summary className="cursor-pointer font-medium">{t.priceSource}
                 {estimate.price_verification?.some((signal) => signal.status !== 'fresh' || signal.missing_price)
-                  && <span className="ml-2 text-amber-700 dark:text-amber-300">{t.priceReviewNeeded}</span>}
+                  && <span className="ml-2 text-warning-ink">{t.priceReviewNeeded}</span>}
               </summary>
               {estimate.price_catalogs?.map((used, index, all) => <p key={used.in_use_from} data-testid="catalog-used" className="mt-2 text-muted-foreground">
                 <span className="font-mono">{used.version}</span>
@@ -147,9 +147,9 @@ export function PricingPlanCapacityPanel({ accountKey }: { accountKey: string })
                   <span className="font-mono">{signal.model}</span>
                   {signal.canonical_model && signal.canonical_model !== signal.model
                     && <span className="text-muted-foreground"> → {signal.canonical_model}</span>}
-                  {signal.missing_price && <p className="text-amber-700 dark:text-amber-300">{t.priceMissing}</p>}
-                  {signal.status === 'stale' && <p className="text-amber-700 dark:text-amber-300">{t.priceStale}</p>}
-                  {signal.status === 'unverified' && <p className="text-amber-700 dark:text-amber-300">{t.priceUnverified}</p>}
+                  {signal.missing_price && <p className="text-warning-ink">{t.priceMissing}</p>}
+                  {signal.status === 'stale' && <p className="text-warning-ink">{t.priceStale}</p>}
+                  {signal.status === 'unverified' && <p className="text-warning-ink">{t.priceUnverified}</p>}
                   {/* Fetched rates were checked by no one: their time is the fetch, never a verification. */}
                   {signal.verification === 'fetched' ? signal.verified_at
                     && <p className="text-muted-foreground">{t.priceFetchedAt(formatDateTimeSystemLocale(signal.verified_at))}</p>

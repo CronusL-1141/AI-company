@@ -55,7 +55,7 @@ function getGroupKey(filename: string): string {
 }
 
 function getColorClass(color: string): string {
-  return COLOR_OPTIONS.find((c) => c.value === color)?.cls ?? 'bg-gray-400';
+  return COLOR_OPTIONS.find((c) => c.value === color)?.cls ?? 'bg-muted-foreground';
 }
 
 // Left panel: single agent card
@@ -149,13 +149,13 @@ function AgentEditPanel({ agent }: { agent: AgentTemplate }) {
         </div>
         <div className="flex items-center gap-2">
           {saveStatus === 'success' && (
-            <span className="flex items-center gap-1 text-sm text-green-600">
+            <span className="flex items-center gap-1 text-sm text-success-ink">
               <CheckCircle2 className="h-4 w-4" />
               {t.agents.saveSuccess}
             </span>
           )}
           {saveStatus === 'error' && (
-            <span className="flex items-center gap-1 text-sm text-destructive">
+            <span className="flex items-center gap-1 text-sm text-destructive-ink">
               <AlertCircle className="h-4 w-4" />
               {t.agents.saveFailed(errorMsg)}
             </span>
@@ -346,7 +346,7 @@ export function AgentsPage() {
               </>
             )}
             {error && (
-              <div className="flex items-center gap-2 p-3 text-destructive text-sm">
+              <div className="flex items-center gap-2 p-3 text-destructive-ink text-sm">
                 <AlertCircle className="h-4 w-4 shrink-0" />
                 <span>{t.agents.loadFailed(error.message)}</span>
               </div>

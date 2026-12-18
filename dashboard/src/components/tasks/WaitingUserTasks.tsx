@@ -40,14 +40,14 @@ export function WaitingUserTasks() {
     </div>
     <TaskWarnings notice={warningNotice} onDismiss={dismissWarnings} />
     {(projects.isLoading || waiting.isLoading) && <p className="text-xs text-muted-foreground">{t.common.loading}</p>}
-    {error && <p role="alert" className="text-sm text-destructive">{t.common.loadFailed(error.message)}</p>}
+    {error && <p role="alert" className="text-sm text-destructive-ink">{t.common.loadFailed(error.message)}</p>}
     {waiting.data && items.length === 0 && <p className="text-xs text-muted-foreground">{t.taskManage.waitingEmpty}</p>}
     {items.map((item) => <button key={item.id} type="button" onClick={() => setTaskId(item.id)} className="block w-full rounded-md px-2 py-2 text-left text-sm hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
       {projectId === ALL_PROJECTS && <span className="mr-2 inline-block rounded bg-muted px-1.5 text-xs text-muted-foreground">{projectLabel(item.project_id)}</span>}
       {item.parent_title && <span className="text-muted-foreground">{item.parent_title} / </span>}{item.title}
-      <span className="ml-2 text-xs text-rose-700 dark:text-rose-400">{t.taskManage.waitingUser}: {item.waiting_on?.reason}</span>
+      <span className="ml-2 text-xs text-destructive-ink">{t.taskManage.waitingUser}: {item.waiting_on?.reason}</span>
     </button>)}
-    {task.error && <p role="alert" className="text-sm text-destructive">{t.common.loadFailed(task.error.message)}</p>}
+    {task.error && <p role="alert" className="text-sm text-destructive-ink">{t.common.loadFailed(task.error.message)}</p>}
     <TaskDetailDialog onWritten={recordWarnings} warningNotice={warningNotice} onDismissWarnings={dismissWarnings} onOpenTask={setTaskId} key={taskId} task={task.data?.data ?? null} open={!!taskId && !!task.data?.data} onOpenChange={(open) => { if (!open) setTaskId(''); }} />
   </section>;
 }
