@@ -5,15 +5,19 @@
 <!-- Logo placeholder -->
 <!-- ![AI Team OS Logo](docs/assets/logo.png) -->
 
-### Shared context, accountable work, native agents.
+### A session can end without the work starting over.
 
-AI Team OS is a shared operating layer for **Claude Code and Codex**. Keep tasks, project memory, reports and team messages in one place, and follow work across sessions in one Dashboard. Each host keeps its native agent tools; the OS provides the durable record that makes their work understandable and reusable.
+AI Team OS keeps one record for your **Claude Code and Codex** sessions: tasks and who owns them, progress memos, decisions, reports and messages between sessions. The record lives on your machine, outside any one chat, so when a session ends, the next one, in either host, can read what was recorded instead of rebuilding the context from scratch. Sessions can also reach each other: mention a session by name on a channel, and where wake on mention is available, it is woken to read the message. A local Dashboard shows each project's tasks and the sessions at work.
+
+![Overview: projects with sessions at work on the left; the picked project's tasks, sessions, items on hold and recent activity on the right](docs/screenshots/dashboard-home-en.png)
+
+Each host keeps its own agent tools, permissions and settings. The OS records and shows the work; it does not run the agents.
 
 > 🤝 **Codex is supported.** Use Codex or Claude Code on its own, or connect both to the same OS task wall, project memory, reports, channels and Dashboard. Codex uses its own MCP and hook configuration; native agent tools, host settings and hook trust remain separate. See the installation and capability sections below for the per-host setup and boundaries.
 
 <!-- Keep the Codex compatibility note above across releases. For each release, replace the current-release announcement with that version's verified summary. Keep historical details in CHANGELOG.md. -->
 
-> ⚡ **v1.18.2 - Dashboard dependencies updated, and the dispatch model gate is gone.** The Dashboard drops the shadcn CLI and its dependency tree and moves to React Router 7.18.7 and Vite 7.3.8: npm reports 0 vulnerabilities, and none of the 142 open Dependabot alerts matches the new lock file. The Claude Code hooks no longer block an Agent or Workflow dispatch over its model field, and the read-only profile also leaves out five tools that save reports or hold a lease. A Codex sub-agent bound to a task with many memos gets its binding again once the adapter is updated: in the install checkout, on `master`, run `git pull --ff-only` until it reaches v1.18.2, then `python3 scripts/codex_adapter.py update`, and restart the API; no hook needs approving again. See the changelog.
+> ⚡ **v1.19.0 - A new Dashboard, usage at API prices, and sessions that wake on mention.** The Dashboard has a project rail and an Overview of each project's tasks and sessions, and follows the system's dark mode. A new Usage overview shows Claude Code and Codex usage over time at public API prices; the API now updates those prices from LiteLLM's public price table, and the changelog says how to keep it offline. Mentioning a session on a channel now wakes it, each session has a name of its own, and a visible session can be opened with a first message. One API process serves each database, and the local API refuses cross-site browser requests. After updating, restart the API and every open session, and run `python3 scripts/codex_adapter.py update`; no Codex hook needs approving again. A sync center also needs `python3 scripts/install_center_launchd.py --apply`, and nodes that used scheduled wakes have steps to take before updating. See the changelog.
 >
 > Full version history: [CHANGELOG.md](CHANGELOG.md)
 
@@ -23,12 +27,6 @@ AI Team OS is a shared operating layer for **Claude Code and Codex**. Keep tasks
 [![React](https://img.shields.io/badge/React-19-61DAFB?logo=react)](https://react.dev)
 [![MCP](https://img.shields.io/badge/MCP-Protocol-orange)](https://modelcontextprotocol.io)
 [![Stars](https://img.shields.io/github/stars/CronusL-1141/AI-company?style=flat)](https://github.com/CronusL-1141/AI-company)
-
-**127** MCP tools · **289** REST endpoints · **24** dashboard pages · **8** agent templates · **42** ecosystem research tools · **44** machine-checked invariants
-
----
-
-**A session can end without taking the team's context with it.** Tasks, memos, decisions and reports remain available to the next authorized session, whether it runs in Claude Code or Codex.
 
 ---
 
@@ -77,7 +75,7 @@ Keep team preferences and task evidence available across sessions, without relyi
 
 - **Direction layer** (user preferences / corrections / design intent, 4 kinds): stored with per-bucket character quotas (global 1200 + 1500 per project + user 300 = 3000 chars, <=400 chars per entry), replacement via `supersedes` and auditable invalidation rather than deletion. Writes are scanned for invisible characters, instruction-override patterns and credential shapes. Claude Code's SessionStart and SubagentStart hooks inject this context; Codex retrieves the shared records through its configured tools.
 - **Episodic layer** (`task_memos` ledger): task-level execution memos promoted to a dedicated table (row IDs / invalidation axis / quality score / scope_path), recalled on demand via pure-Python **BM25 Chinese retrieval**; 123 legacy memos backfilled with zero loss.
-- **On-demand reconcile** (`memory_reconcile`): zero-LLM BM25 candidate clustering, then merge / invalidate / score / distill on agent confirmation — "the agent computes, the tool persists", with no background resident process introduced.
+- **On-demand reconcile** (`memory_reconcile`): zero-LLM BM25 candidate clustering, then merge / invalidate / score / distill on agent confirmation - "the agent computes, the tool persists", with no background resident process introduced.
 
 Surfaces: MCP `memory_add` / `memory_list` / `memory_invalidate` / `memory_search` / `memory_reconcile_candidates` / `memory_reconcile_apply`.
 
@@ -92,43 +90,43 @@ Choose the MCP surface for each client instead of loading every capability into 
 
 ### 4. Claude Code Workflow / ultracode Observability (v1.7.0)
 
-The OS does not intercept CC's built-in **ultracode/Workflow** — it becomes its persistent governance layer. Every Workflow run is automatically tracked into the OS, with no manual team setup:
+The OS does not intercept CC's built-in **ultracode/Workflow** - it becomes its persistent governance layer. Every Workflow run is automatically tracked into the OS, with no manual team setup:
 
 - **Auto-tracking**: a hook turns each Workflow run into an OS "team" (`workflow-<wf_id>`) the moment it starts
-- **Dashboard `/workflows`**: a live feed of run cards, a phase swimlane timeline, and per-agent telemetry — tokens / duration / status / tool-call counts, advancing live via incremental journal tailing while a run executes
-- **Calibrated stall detection**: the stall threshold was calibrated on 3,378 real agent intervals (p99 = 77.6s, longest healthy silence 173.8s) and set at 5.2× the worst healthy case — it flags late rather than crying wolf
+- **Dashboard `/workflows`**: a live feed of run cards, a phase swimlane timeline, and per-agent telemetry - tokens / duration / status / tool-call counts, advancing live via incremental journal tailing while a run executes
+- **Calibrated stall detection**: the stall threshold was calibrated on 3,378 real agent intervals (p99 = 77.6s, longest healthy silence 173.8s) and set at 5.2× the worst healthy case - it flags late rather than crying wolf
 - **Project-detail integration**: workflow team rows carry an inline run summary (status / agent count / duration / finish time) plus a "view swimlane" deep link; members display semantic phase labels (e.g. `audit:sourceA`) instead of ids
 - **Claude Leader file observations**: the backend can supplement registered Leaders with session, model and liveness observations from Claude's local records. Codex identity follows its separate native metadata path.
 - **MCP tools**: `workflow_list` (browse runs), `workflow_get` (full archive + per-agent rows), `workflow_reconcile` (repair from on-disk snapshots after the OS was offline)
-- **Self-healing ingestion**: hook receipt anchors + on-disk snapshot reconciliation + a reaper backstop close offline gaps automatically — finished runs on disk are ingested idempotently; cross-project attribution matches the on-disk path slug against registered projects
+- **Self-healing ingestion**: hook receipt anchors + on-disk snapshot reconciliation + a reaper backstop close offline gaps automatically - finished runs on disk are ingested idempotently; cross-project attribution matches the on-disk path slug against registered projects
 
-### 5. Ecosystem Research Platform — 42 tools
+### 5. Ecosystem Research Platform - 42 tools
 
 A project-isolated **knowledge base** that accumulates research findings over time. Each repo progresses through 4 stages (a progressive funnel, since v1.5.0), with token-efficient triggers and append-only history:
 
-- **Stage 0 — Auto shallow-summary on archive**: newly-archived repos automatically get a 200-400 char `researcher` summary (core function / positioning / advantages). 8-class failure handling with **self-learning hooks** (3+ same-class fails surface through `self_learning_pending`; the queue exposes recorder/searcher injection points you can wire to your own lesson store)
-- **Stage 1 — On-demand architecture analysis**: user picks research direction ("memory_system") → batch-dispatch `researcher` agents to read architecture key files
-- **Stage 2 — Multi-perspective debate**: triggers existing `debate_start` (NOT a built-in debate engine — **reuses meeting system**)
-- **Stage 3 — Reference / Integrate marking**: `mark_as_reference` adds tag for future quick recall; `start_integration` triggers existing `task_create` for actual implementation
+- **Stage 0 - Auto shallow-summary on archive**: newly-archived repos automatically get a 200-400 char `researcher` summary (core function / positioning / advantages). 8-class failure handling with **self-learning hooks** (3+ same-class fails surface through `self_learning_pending`; the queue exposes recorder/searcher injection points you can wire to your own lesson store)
+- **Stage 1 - On-demand architecture analysis**: user picks research direction ("memory_system") → batch-dispatch `researcher` agents to read architecture key files
+- **Stage 2 - Multi-perspective debate**: triggers existing `debate_start` (NOT a built-in debate engine - **reuses meeting system**)
+- **Stage 3 - Reference / Integrate marking**: `mark_as_reference` adds tag for future quick recall; `start_integration` triggers existing `task_create` for actual implementation
 - **Active vs Full dual-view**: data is **append-only forever**. Stars-falling repos kept (just `is_active=False`); stars climbing back auto-promotes + re-queues Stage 0
-- **Dashboard `/ecosystem`**: list with stage badges + research timeline + project filter dropdown + candidate-filter page (`/ecosystem/research`) + per-project settings tab — the single largest tool family in the OS
+- **Dashboard `/ecosystem`**: list with stage badges + research timeline + project filter dropdown + candidate-filter page (`/ecosystem/research`) + per-project settings tab - the single largest tool family in the OS
 
-### 6. Knowledge Layer — Reference Graph + Unified Search (v1.8.0)
+### 6. Knowledge Layer - Reference Graph + Unified Search (v1.8.0)
 
-Everything the OS records — task memos, reports, tasks — becomes recallable knowledge:
+Everything the OS records - task memos, reports, tasks - becomes recallable knowledge:
 
-- **Reference graph (P1a)**: a zero-LLM regex extractor mines OS-native ID references (wf_id / commit hash / task uuid / `[[memory]]`) out of memos and reports into an append-only `knowledge_links` table — the graph is a derived view, rebuildable from source text at any time
-- **Unified search (P1b)**: `/api/search` fuses three arms via RRF — BM25 full-text (Chinese bigram native), knowledge-graph fanout (an ID query pulls in everything linked to it), and exact ID-prefix / title match
-- **Global search box** in the Dashboard header, plus MCP tools `unified_search` / `link_query` / `link_trace` — recall past work by natural language ("how was the attribution fix done"), a `wf_` id, or a commit hash
+- **Reference graph (P1a)**: a zero-LLM regex extractor mines OS-native ID references (wf_id / commit hash / task uuid / `[[memory]]`) out of memos and reports into an append-only `knowledge_links` table - the graph is a derived view, rebuildable from source text at any time
+- **Unified search (P1b)**: `/api/search` fuses three arms via RRF - BM25 full-text (Chinese bigram native), knowledge-graph fanout (an ID query pulls in everything linked to it), and exact ID-prefix / title match
+- **Global search box** in the Dashboard header, plus MCP tools `unified_search` / `link_query` / `link_trace` - recall past work by natural language ("how was the attribution fix done"), a `wf_` id, or a commit hash
 
 > **Why zero-LLM retrieval?** ID extraction and search run locally without a model call, and the graph can be rebuilt from source text. Reading retrieved results into an agent's context still consumes that host's normal context budget.
 
 ### 7. Task Wall, Reports and Dashboard
 
-Governance ledger and panoramic visualization — everything leaves a trace:
+Governance ledger and panoramic visualization - everything leaves a trace:
 
 - **Task wall**: a live board of pending / in-progress / done, event-driven + intelligent Agent matching + deadlock detection
-- **8 structured meeting templates** (keyword auto-select, built on Six Thinking Hats / DACI / Design Sprint) — every meeting must produce an actionable conclusion; "we discussed but didn't decide" is not an outcome
+- **8 structured meeting templates** (keyword auto-select, built on Six Thinking Hats / DACI / Design Sprint) - every meeting must produce an actionable conclusion; "we discussed but didn't decide" is not an outcome
 - **Shared React 19 Dashboard**: project task walls, reports, agent activity and the Activity page (the last day's charts above the event stream) sit alongside the Claude-specific Workflow and model-governance views.
 
 ### 8. Work That Can Be Resumed
@@ -157,7 +155,7 @@ Inspect models observed in Claude Code transcripts and choose Claude Code's star
 
 - **Transcript-based discovery**: local CC records supply observed model names, including third-party gateway names, with a 60s cache. This is observation history, not a live account-availability test.
 - **One-click global default startup model**: written to Claude Code's `settings.json` (in the config folder, see "Where Data and Configuration Live") under triple write protection: touches only the `model` key, keeps a `.bak-aiteam` backup, writes atomically, refuses corrupted files
-- **Zero coercion**: soft reminders only, never a block — and CC Workflow runs are fully exempt
+- **Zero coercion**: soft reminders only, never a block - and CC Workflow runs are fully exempt
 
 Surfaces: REST `/api/models/{available,default}` · MCP `model_config_get` / `model_config_set` · the Model Governance card in Dashboard Settings.
 
@@ -166,7 +164,7 @@ Surfaces: REST `/api/models/{available,default}` · MCP `model_config_get` / `mo
 Coordinate native agents and peer Leaders without flattening their identities:
 
 - **8 agent templates** organized by the kind of work: builder, reviewer, researcher and architect, plus the meeting facilitator, two debate roles and a general team member. A project fills the templates' slots with its own rules and `aiteam agents compose` writes its project-level versions. Claude Code installs them as native templates; the Codex adapter installs builder, reviewer, researcher and architect as Codex roles.
-- **Department grouping** — Engineering / QA / Research with cross-team coordination
+- **Department grouping** - Engineering / QA / Research with cross-team coordination
 - **Channel communication**: `team:` / `project:` / `global` channels with `@mention` support
 - **Cross-host messaging** gives each session one current name and one project inbox. Claude Code and Codex CLI/Desktop have shown unread hints at prompt time. Codex feeds the hint into structured `additionalContext`.
 - **Debate mode**: 4-round structured debate (Advocate→Critic→Response→Judge) via `debate_start` / `debate_code_review`
@@ -175,7 +173,7 @@ Coordinate native agents and peer Leaders without flattening their identities:
 
 Trace the observations and records behind the Dashboard:
 
-- **Decision Cockpit**: event stream + decision timeline + intent inspection — every decision has a traceable record
+- **Decision Cockpit**: event stream + decision timeline + intent inspection - every decision has a traceable record
 - **Activity Tracking**: observed agent status, current work and retained history, with explicit unknown values when evidence is missing
 - **What-If Analyzer**: compare multiple approaches before committing, with path simulation and recommendations
 
@@ -190,9 +188,9 @@ OS checks complement each host's native approvals and isolation controls. Instal
 - **Claude Code dispatch reminders**: CC-specific hooks check the task wall when an Agent is dispatched with a name or team, and on the first Workflow call in a session remind you to put the overall task on the wall and write the run's output back to OS; they do not check dispatch fields such as the model
 - **Root and home directory deletion**: left to Claude Code's native dangerous-removal protection
 - **4-layer defense rule system**: 37 rules covering workflow, delegation, session, and safety layers
-- **Concurrent-edit warnings**: hooks flag a file two agents touched in quick succession, read straight from recent edit events (the cooperative file-lock tools were retired in v1.10.3 — the lock file was empty in every real run)
-- **Agent Watchdog**: on-demand `POST /api/teams/{id}/watchdog/check` plus the background patrol — flags BUSY-timeout agents, long-pending tasks and unblockable dependencies
-- **Self-patrol**: watchdog lease patrol + reaper reconciliation backstop + identity verification before any kill — the OS keeps eyes on itself, not just on your agents
+- **Concurrent-edit warnings**: hooks flag a file two agents touched in quick succession, read straight from recent edit events (the cooperative file-lock tools were retired in v1.10.3 - the lock file was empty in every real run)
+- **Agent Watchdog**: on-demand `POST /api/teams/{id}/watchdog/check` plus the background patrol - flags BUSY-timeout agents, long-pending tasks and unblockable dependencies
+- **Self-patrol**: watchdog lease patrol + reaper reconciliation backstop + identity verification before any kill - the OS keeps eyes on itself, not just on your agents
 - **Completion verification**: `verify_completion` checks task status and memo existence; artifact review and relevant tests still establish whether the requested result is correct
 - **Ecosystem integration recipes**: 4 preset recipes (GitHub / Slack / Linear / Full-stack team) under `find_skill(level=2, category="integration")`
 - **`find_skill` 3-layer progressive discovery**: quick recommend → category browse → full detail, reducing tool-call overhead
@@ -206,7 +204,7 @@ The OS does not require its own hosted model service:
 - Agent reasoning, retrieved context and AI-assisted research use the configured host's normal subscription or API budget; external integrations may have their own costs.
 - Full Codex token and cost attribution is not yet available. Unknown usage is not a measured zero.
 
-### More Capabilities (legacy & secondary — still running, queryable on demand)
+### More Capabilities (legacy & secondary - still running, queryable on demand)
 
 - **Failure analysis (frozen)**: `failure_analysis`, `diagnose_task_failure` and `prompt_effectiveness` stay callable but are frozen and no longer developed.
 - **AWARE loop memory · `find_skill` 3-layer discovery (skills + integration recipes) · Prompt Registry**: see the full tool table below. The scheduler (including its last `wake_agent` schedule kind), the loop state machine and `fleet_dispatch` were retired in favour of CC-native `Cron*` and on-demand tools (CC-is-not-always-on principle).
@@ -223,7 +221,7 @@ The window's **Reset calculation start** button explicitly replaces its statisti
 
 An independent, versioned OpenAI price catalog supports per-request estimates through `aiteam pricing` and `/api/pricing`. It includes verified public rates, exact aliases, cache read/write prices and context/service-tier rules. Supplement a catalog and recompute the same inputs without retaining missing prices as zero. Results include price provenance, a content hash and request coverage; they are **not subscription charges**. See the [pricing guide](src/aiteam/data/USAGE.pricing.md) and [price sources](src/aiteam/data/README.pricing.md).
 
-When you open Usage overview or check a plan estimate, the API checks for new Codex and Claude prices in the background. Both use one download from LiteLLM on the first read and after 24 hours, so prices are checked at most once a day. Missing prices, or a check that failed, can prompt a retry after six hours. When the prices have not changed, a check only moves their date and the price list keeps its version. Plan usage shows each price list’s version and date. Downloaded prices have not been manually verified. After an upgrade, automatic checks resume even if you previously turned them off. To prevent downloads for both providers, set `AITEAM_PRICING_CATALOG` to a valid local OpenAI price file.
+When you open Usage overview or check a plan estimate, the API checks for new Codex and Claude prices in the background. Both use one download from LiteLLM on the first read and after 24 hours, so prices are checked at most once a day. Missing prices, or a check that failed, can prompt a retry after six hours. When the prices have not changed, a check only moves their date and the price list keeps its version. Downloaded prices have not been manually verified. To prevent downloads for both providers, set `AITEAM_PRICING_CATALOG` to a valid local OpenAI price file.
 
 The independent `/usage/accounts` Dashboard page shows the native **percentage used** and **estimated plan capacity in USD**, labeled **Local-sample estimate**. Identified responses use their actual model, input, cache read/write and output usage at the current catalog’s Standard API rates; when native `service_tier` is recorded, logged Fast/priority tiers use the catalog Fast rate (2× Standard). Each request is priced once, at the price list in use when it was made, and its amount then stays: a later price change applies to new requests only. Long-context bands use each request's full input, including cache, never the session total. The dollars and the percentage always cover the same interval, normally the whole allowance window. Accounts whose Codex homes link to one shared set of session logs are told apart by the allowance window each response states. This is an API-equivalent local workload sample, not a subscription charge, cash balance, complete cross-device ledger or official fixed capacity. No request-log import or billing access is required. Existing Token attribution and Claude configuration remain unchanged. See the [account guide](src/aiteam/data/USAGE.account-usage.md).
 
@@ -256,12 +254,12 @@ The file includes computer and project names, host session IDs, model names, 15-
 
 ## Used to Build This Project
 
-AI Team OS manages its own development — and since v1.7.0, it can prove it with its own telemetry:
+AI Team OS manages its own development - and since v1.7.0, it can prove it with its own telemetry:
 
 Claude Code and Codex sessions use the same task records and channels to exchange implementation and review evidence. Their native execution histories stay distinct; the OS provides the common project record.
 
-- Every feature line from v1.7.0 to v1.9.0 — the observability layer, the knowledge layer, model governance, Memory System v2, tool-loading governance — shipped through CC Workflow runs that the OS tracked itself. Open `/workflows` and replay how the system built its own features, swimlane by swimlane.
-- Competitive research across CrewAI, AutoGen, LangGraph, and Devin feeds the roadmap through multi-agent brainstorming meetings — the minutes live in the OS's own report store.
+- Every feature line from v1.7.0 to v1.9.0 - the observability layer, the knowledge layer, model governance, Memory System v2, tool-loading governance - shipped through CC Workflow runs that the OS tracked itself. Open `/workflows` and replay how the system built its own features, swimlane by swimlane.
+- Competitive research across CrewAI, AutoGen, LangGraph, and Devin feeds the roadmap through multi-agent brainstorming meetings - the minutes live in the OS's own report store.
 - It learns from its own incidents, too: every machine-checked invariant in `scripts/check_invariants.sh` was distilled from a real accident in this repo's history.
 
 The same task wall, reports and observations used in development are available for your projects.
@@ -270,27 +268,23 @@ The same task wall, reports and observations used in development are available f
 
 ## How It Compares
 
-| Dimension | AI Team OS | CrewAI | AutoGen | LangGraph | Devin |
-|-----------|-----------|--------|---------|-----------|-------|
-| **Category** | Shared OS for native coding agents | Standalone Framework | Standalone Framework | Workflow Engine | Standalone AI Engineer |
-| **Integration** | MCP + independent Claude Code/Codex adapters | Independent Python | Independent Python | Independent Python | SaaS Product |
-| **Memory System** | Shared direction memory + task memos + BM25 retrieval | Short-term context | Short-term context | Checkpoint state | In-session |
-| **Tool-Loading Governance** | alwaysLoad rotation + group switch + read-only profile + template least-privilege | None | None | None | None |
-| **Autonomous Operation** | Durable task coordination; execution depends on the host | Task-by-task | Task-by-task | Workflow-driven | Limited |
-| **Meeting System** | 8 structured templates with auto-select | None | Limited | None | None |
-| **Decision Transparency** | Decision Cockpit + Timeline | None | Limited | Limited | Black box |
-| **Workflow Observability** | Swimlane timeline + per-agent telemetry + offline reconcile over CC Workflow | None | None | Graph state only | None |
-| **State Source** | Host-native metadata + persisted observations and journals | Agent self-report | Agent self-report | In-process state | Black box |
-| **Rule System** | 4-layer defense (37 rules) + behavioral enforcement | Limited | Limited | None | Limited |
-| **Agent Templates** | 8 agent templates with project slots + shared role recommendations | Built-in roles | Built-in roles | None | None |
-| **Dashboard** | React 19 visualization | Commercial tier | None | None | Yes |
-| **Open Source** | MIT | Apache 2.0 | MIT | MIT | No |
-| **Native Coding Hosts** | Claude Code and Codex, with distinct integration paths | No | No | No | No |
-| **Extra Cost** | Local OS; host and integration usage costs still apply | API costs | API costs | API costs | $500+/mo |
+The useful comparison is not a feature list but what it costs to keep work going across sessions without a shared record. These are the alternatives people actually use with Claude Code and Codex:
+
+| Alternative | What it costs you | What it still leaves out |
+|-------------|-------------------|--------------------------|
+| **Re-explain the context in each new session** | Your time at the start of every session, plus whatever you forget to mention | Who owns which task, what already ran, what was decided and why |
+| **Hand-kept notes** (`CLAUDE.md`, `AGENTS.md`, a handoff file) | Someone has to write and update them, and parallel sessions edit the same file | Task status and ownership, progress per task, a record of what actually ran |
+| **An issue tracker** (GitHub Issues, Linear) | Copying between the tracker and the session, or wiring up an integration for each host | Session activity, sub-agent and workflow runs, usage, messages between sessions |
+| **A separate agent framework** (CrewAI, AutoGen, LangGraph) | Moving the work out of Claude Code and Codex into a program of your own, run on your own API keys | The hosts' own agents, permissions, plans and tools |
+| **A hosted AI engineer** | A separate subscription, with the work running on someone else's machines | Your local hosts and your own review loop |
+
+What AI Team OS costs: a local install (Python 3.11 or later, SQLite), a local API process, some context for its MCP tool definitions (trim it with toolsets or the read-only profile), and keeping the hooks and the Codex adapter updated. Your hosts' usage costs still apply. The OS does not run agents itself, so how much a later session can pick up depends on what earlier sessions recorded.
 
 ---
 
 ## Architecture
+
+At a glance: **127** MCP tools · **289** REST endpoints · **24** dashboard pages · **8** agent templates · **42** ecosystem research tools · **44** machine-checked invariants.
 
 ```text
 Claude Code native agents -> CC MCP / hook adapter    \
@@ -305,10 +299,10 @@ The database holds project-scoped tasks, memory, reports, channels and observati
 
 ```
 Layer 5: Web Dashboard    - React 19 + TypeScript + Shadcn UI (24 pages)
-Layer 4: CLI + REST API   — Typer + FastAPI
-Layer 3: Team Orchestrator — LangGraph StateGraph (optional extra — CLI graph execution only)
-Layer 2: Memory Manager   — SQLite-backed store + pure-Python BM25 retrieval
-Layer 1: Storage          — SQLite (WAL journaling) · PostgreSQL support on the roadmap
+Layer 4: CLI + REST API   - Typer + FastAPI
+Layer 3: Team Orchestrator - LangGraph StateGraph (optional extra - CLI graph execution only)
+Layer 2: Memory Manager   - SQLite-backed store + pure-Python BM25 retrieval
+Layer 1: Storage          - SQLite (WAL journaling) · PostgreSQL support on the roadmap
 ```
 
 ### Host Adapters
@@ -412,7 +406,7 @@ python3 install.py
 # Verify: run /mcp in CC and check that ai-team-os tools are mounted
 ```
 
-> **Dependencies**: `greenlet` (needed by SQLAlchemy async on Apple Silicon) is bundled by default. `LangGraph` is an optional extra — only the CLI graph-execution path needs it: `pip install 'ai-team-os[langgraph]'`.
+> **Dependencies**: `greenlet` (needed by SQLAlchemy async on Apple Silicon) is bundled by default. `LangGraph` is an optional extra - only the CLI graph-execution path needs it: `pip install 'ai-team-os[langgraph]'`.
 
 ### Option C: Codex Adapter Lifecycle
 
@@ -676,7 +670,7 @@ With the updated API and SessionStart hooks installed, Codex and Claude Code can
 <details>
 <summary>Expand to see the tool map (127 MCP tools across 20 modules)</summary>
 
-> The tables below are a curated selection — the full inventory lives in `src/aiteam/mcp/tools/` and is machine-counted by `scripts/check_readme_numbers.sh`.
+> The tables below are a curated selection - the full inventory lives in `src/aiteam/mcp/tools/` and is machine-counted by `scripts/check_readme_numbers.sh`.
 
 ### Team Management
 
@@ -755,7 +749,7 @@ Use `channel_who` for the recipient's current `name` or pass `task_id` to find o
 Follow the unread hint to read messages, then acknowledge once per channel through the last message you actually read there. Codex uses the current name from the hint as `reader`. The inbox retains unread mail from a session's previous names and legacy mentions to host or task names. When another session claims a released name, the unread mail for that name transfers with it.
 
 The agent launch switch in Settings defaults to on. Turning it off leaves the CLI and Dashboard available.
-Launches require a standalone API listening on loopback. The host may ask you to trust the folder in the window first.
+Launches require a standalone API that runs one worker and listens on loopback. The host may ask you to trust the folder in the window first.
 Mentions and messages never open windows. Launch history keeps the full first message.
 
 ### Debate System
@@ -779,9 +773,9 @@ Mentions and messages never open windows. Launch history keeps the full first me
 
 | Tool | Description |
 |------|-------------|
-| `memory_search` | Search team memory — recency-window recall within scope + pure-Python BM25 rerank (Chinese bigram, no embeddings) |
+| `memory_search` | Search team memory - recency-window recall within scope + pure-Python BM25 rerank (Chinese bigram, no embeddings) |
 | `memory_add` | Write a direction-layer memory (preference/correction/design intent, 4 kinds; bucket quotas 1200/1500/300 chars, <=400 chars per entry, supersedes swap; swapping a global/user entry needs `confirm_shared_scope=true`) |
-| `memory_invalidate` | Explicitly invalidate a direction-layer memory (by id or unique substring; invalidate, never delete — auditable); global/user entries, which every project inherits, and legacy team/agent entries need `confirm_shared_scope=true` |
+| `memory_invalidate` | Explicitly invalidate a direction-layer memory (by id or unique substring; invalidate, never delete - auditable); global/user entries, which every project inherits, and legacy team/agent entries need `confirm_shared_scope=true` |
 | `memory_list` | List shared direction-layer entries, optionally filtered by kind |
 | `memory_reconcile_candidates` | On-demand reconcile coarse pass (zero-LLM): BM25-paired candidate groups + direction-layer inventory + promotion material + operation guide; takes the project's reconcile lease (`peek=true` only looks) |
 | `memory_reconcile_apply` | Apply agent-confirmed reconcile operations (merge / invalidate / score / promote); idempotent, size guardrails enforced on promote; runs only for the lease holder and only on the current project's memos |
@@ -790,7 +784,7 @@ Mentions and messages never open windows. Launch history keeps the full first me
 
 | Tool | Description |
 |------|-------------|
-| `unified_search` | Three-arm RRF search across memos / reports / tasks — BM25 full-text + knowledge-graph fanout + exact ID match |
+| `unified_search` | Three-arm RRF search across memos / reports / tasks - BM25 full-text + knowledge-graph fanout + exact ID match |
 | `link_query` | Query the cross-domain reference graph by node (what references this / what does this reference) |
 | `link_trace` | Trace a reference chain from any OS ID (wf_id / commit / task uuid) with evidence snippets |
 
@@ -858,7 +852,7 @@ Mentions and messages never open windows. Launch history keeps the full first me
 
 ### Ecosystem Research (42 tools)
 
-The single largest tool family — the full research funnel from scan to integration:
+The single largest tool family - the full research funnel from scan to integration:
 
 | Tool | Description |
 |------|-------------|
@@ -968,28 +962,28 @@ Claude Code can install the shipped templates as native agent definitions, inclu
 - [x] Dashboard Command Center (React 19) - 24 pages including the `/workflows` swimlane, Workflow detail, the Ecosystem suite, `/usage/overview` usage by project and over time with what it comes to at API prices, `/usage/accounts` plan capacity, and Settings with model governance
 - [x] 127 MCP tools across 20 modules
 - [x] CC Workflow observability layer (auto-tracking + /workflows dashboard + workflow_list / workflow_get / workflow_reconcile)
-- [x] Knowledge layer — zero-LLM reference graph + unified 3-arm RRF search (v1.8.0)
+- [x] Knowledge layer - zero-LLM reference graph + unified 3-arm RRF search (v1.8.0)
 - [x] Claude Code model governance - transcript-based discovery and startup defaults (v1.8.1)
 - [x] Machine-checked red-line invariants + one-command preflight (`scripts/preflight.sh`)
 - [x] AWARE loop memory system
 - [x] find_skill 3-layer progressive discovery
 - [x] task_update API for programmatic task management
-- [x] Workflow pipeline orchestration (7 templates + auto phase progression) — fully removed in v1.10.x, superseded by CC Workflow observability (`pipeline_stage_history` stays readable)
+- [x] Workflow pipeline orchestration (7 templates + auto phase progression) - fully removed in v1.10.x, superseded by CC Workflow observability (`pipeline_stage_history` stays readable)
 - [x] Automated unit and frontend regression suites maintained in CI
-- [x] Prompt Registry (version tracking retired in v1.10.3 — nothing ever called `/track`, so every version column rendered "-"; effectiveness metrics live on, sourced from real agent activity)
+- [x] Prompt Registry (version tracking retired in v1.10.3 - nothing ever called `/track`, so every version column rendered "-"; effectiveness metrics live on, sourced from real agent activity)
 - [x] BM25 as the main memory-retrieval chain (pure-Python Okapi BM25, Chinese bigram, recency-window recall + rerank)
 - [x] Event log enhancement (entity_id / entity_type / state_snapshot fields)
 - [x] CC Plugin Marketplace submission
-- [x] File lock / workspace isolation (acquire/release/check/list + TTL=300s) — retired in v1.10.3; the lock file was empty in every real run, and hook-side edit-conflict warnings replaced it
+- [x] File lock / workspace isolation (acquire/release/check/list + TTL=300s) - retired in v1.10.3; the lock file was empty in every real run, and hook-side edit-conflict warnings replaced it
 - [x] Channel communication system (team:/project:/global + @mention)
-- [x] Execution pattern memory (success/failure recording + BM25 retrieval) — retired in v1.10.3; the store never held a row, so the injected section was permanently blank
+- [x] Execution pattern memory (success/failure recording + BM25 retrieval) - retired in v1.10.3; the store never held a row, so the injected section was permanently blank
 - [x] Guardrails L1 (7 dangerous patterns + PII warnings)
 - [x] Alembic database migration system
 - [x] Debate mode (4-round structured debate + code review)
-- [x] Agent trust scoring system (auto-adjust on task success/failure) — scoring chain retired in v1.10.3 (no caller ever existed); the `trust_score` column stays and `auto_assign` still weights it
-- [x] Tool tier draft (informational CORE/ADVANCED grouping — groundwork for context budgeting)
-- [x] Agent Watchdog patrol (BUSY-timeout / stuck-task detection; the file-based heartbeat was retired in v1.10.x — CC subagents are one-shot and never polled)
-- [x] SRE error budget model (GREEN/YELLOW/ORANGE/RED 4-level response) — retired in v1.10.3; its data directory sat empty for its entire lifetime
+- [x] Agent trust scoring system (auto-adjust on task success/failure) - scoring chain retired in v1.10.3 (no caller ever existed); the `trust_score` column stays and `auto_assign` still weights it
+- [x] Tool tier draft (informational CORE/ADVANCED grouping - groundwork for context budgeting)
+- [x] Agent Watchdog patrol (BUSY-timeout / stuck-task detection; the file-based heartbeat was retired in v1.10.x - CC subagents are one-shot and never polled)
+- [x] SRE error budget model (GREEN/YELLOW/ORANGE/RED 4-level response) - retired in v1.10.3; its data directory sat empty for its entire lifetime
 - [x] Completion verification protocol (anti-hallucination completion check)
 - [x] Ecosystem integration recipes (GitHub/Slack/Linear/Full-stack presets, served by `find_skill`)
 - [x] Session bootstrap rule compression (23 → 5 core rules, 60% context reduction)
@@ -1020,29 +1014,29 @@ ai-team-os/
 ├── src/aiteam/
 │   ├── api/           - FastAPI REST endpoints (289 routes)
 │   ├── mcp/
-│   │   ├── server.py  — MCP server entry point
+│   │   ├── server.py  - MCP server entry point
 │   │   └── tools/     - 20 tool modules (127 MCP tools)
 │   │       ├── agent.py, analytics.py, assets.py, briefing.py, channels.py,
 │   │       ├── ecosystem.py, external_exec.py, feedback.py, infra.py, links.py,
 │   │       ├── meeting.py, memory.py, notices.py, project.py, reports.py,
 │   │       ├── task.py, task_analysis.py, team.py, watchdog.py, workflows.py
-│   │       └── __init__.py  — Toolset registration entry
+│   │       └── __init__.py  - Toolset registration entry
 │   ├── loop/          - Task wall engine + watchdog + frozen failure analysis
-│   ├── meeting/       — Meeting system
-│   ├── memory/        — Team memory
-│   ├── orchestrator/  — Team orchestrator
-│   ├── storage/       — Storage layer (SQLite, WAL journaling)
-│   ├── templates/     — Agent template base classes
-│   ├── hooks/         — CC Hook scripts (16 lifecycle events)
-│   └── types.py       — Shared type definitions
+│   ├── meeting/       - Meeting system
+│   ├── memory/        - Team memory
+│   ├── orchestrator/  - Team orchestrator
+│   ├── storage/       - Storage layer (SQLite, WAL journaling)
+│   ├── templates/     - Agent template base classes
+│   ├── hooks/         - CC Hook scripts (16 lifecycle events)
+│   └── types.py       - Shared type definitions
 ├── plugin/
 │   ├── agents/        - 8 Claude Code agent templates (.md); the slotted ones are generated
 │   ├── agent-templates/ - Template sources with project slots (aiteam agents compose)
 │   ├── harness/codex/ - Independent Codex adapter, hook manifest and helpers
 │   └── .claude-plugin/ - Claude Code plugin manifest
 ├── dashboard/         - React 19 frontend (24 pages)
-├── scripts/           — preflight + machine-checked invariants (incl. README number check)
-├── docs/              — Design documents + ecosystem recipes
+├── scripts/           - preflight + machine-checked invariants (incl. README number check)
+├── docs/              - Design documents + ecosystem recipes
 ├── tests/             - Unit, integration and end-to-end checks
 ├── install.py         - Claude Code source installer
 └── pyproject.toml
@@ -1081,7 +1075,7 @@ Release preparation also needs targeted integration/end-to-end checks, Dashboard
 
 ## License
 
-MIT License — see [LICENSE](LICENSE)
+MIT License - see [LICENSE](LICENSE)
 
 ---
 
