@@ -38,11 +38,11 @@ that exited as it should, about this candidate. Every stage ends pass, fail or u
 why and what covers it later); a pass whose details carry an item marked ``?`` (not verified,
 with what covers it) is unverified, and a stage that crashes fails. A stage that does not apply
 is skipped, with why. The results go to ``result.json`` and ``result.md``, the release's fixed
-values to ``state.json`` (read by scripts/release_commands.py), with the commit each stage last
-passed on (``passed``): a pass holds for that commit only. The trial commit takes the candidate's
-commit date, so the same input makes the same commit and a run of some stages (``--only``) keeps
-the passes of the others; a changed draft makes another commit, which the stages not rerun have
-not passed on (release_commands.py --scanned-sha refuses it). The clone, stand-ins and
+values to ``state.json`` (read by scripts/release_commands.py). Each run stands alone: its verdicts
+come only from what it collected for this candidate (audits fetched, scans run with the word list
+as it is), ``passed`` names the stages this run passed and the commit they ran on, and a stage
+this run did not run is not run, whatever an earlier run said. The trial commit takes the
+candidate's commit date, so the same input makes the same commit. The clone, stand-ins and
 isolated folders are removed at the end unless ``--keep``. Judging the results (CHANGELOG,
 upgrade notes, scan hits, failures) is the rehearsal agent's work; this script decides nothing
 it can only guess.
@@ -174,8 +174,8 @@ class Rehearsal:
         # This run's logs and outputs, never an earlier run's.
         self.logs = self.work / "runs" / f"{utc_now().astimezone():%Y%m%d-%H%M%S-%f}-{os.getpid()}"
         self.state_path = self.work / "state.json"
-        self.state: dict = {"version": args.version, "previous": args.previous, "title": args.title}
-        self.state["passed"] = self.earlier_passes()
+        # This run's own verdicts only: ``passed`` names the stages this run passed, and on which commit.
+        self.state: dict = {"version": args.version, "previous": args.previous, "title": args.title, "passed": {}}
         self.results: list[dict] = []
         self.sandbox = sys.platform == "darwin" and not args.no_sandbox
         resolved = core.resolve_data_dir()
@@ -259,32 +259,6 @@ class Rehearsal:
     def save_state(self) -> None:
         self.state_path.write_text(json.dumps(self.state, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
-    def earlier_passes(self) -> dict[str, str]:
-        """The commit each stage last passed on in earlier runs of this release here; none once its version,
-        previous release or tag title changed."""
-        earlier = _json(self.state_path)
-        if not isinstance(earlier, dict) or any(earlier.get(key) != self.state[key]
-                                                for key in ("version", "previous", "title")):
-            return {}
-        passed = earlier.get("passed")
-        return dict(passed) if isinstance(passed, dict) else {}
-
-    def record(self, name: str, status: str) -> None:
-        """Bind a stage's pass to the commit it ran on; a stage that ran and did not pass has no pass left."""
-        if status == PASS and self.state.get("sha"):
-            self.state["passed"][name] = self.state["sha"]
-        else:
-            self.state["passed"].pop(name, None)
-
-    def left_out(self, name: str) -> str:
-        """Why a stage did not run, and whether its last pass holds for this run's commit."""
-        passed = self.state["passed"].get(name)
-        if passed is None:
-            return "按 --only/--skip 没跑"
-        if passed == self.state.get("sha"):
-            return f"按 --only/--skip 没跑；上次在同一个发版提交 {passed[:12]} 上通过"
-        return f"按 --only/--skip 没跑；上次通过是在 {passed[:12]}，不是本次的发版提交"
-
     def facts(self) -> dict:
         """The upgrade fact table, previous release against the trial commit (computed once)."""
         if self._facts is None:
@@ -347,8 +321,8 @@ class Rehearsal:
         return self.git(self.source, "write-tree", env=env)
 
     def dated(self, base: str) -> dict[str, str]:
-        """The candidate's commit date as the trial commit's: the same input makes the same commit, so a rerun of
-        some stages keeps the passes of the others (``passed``), and a changed draft makes a new commit."""
+        """The candidate's commit date as the trial commit's: the same input makes the same commit, and a changed
+        draft another one."""
         when = self.git(self.clone, "log", "-1", "--format=%cd", "--date=raw", base)
         return {"GIT_AUTHOR_DATE": when, "GIT_COMMITTER_DATE": when}
 
@@ -482,16 +456,13 @@ class Rehearsal:
     def stage_dependencies(self) -> Outcome:
         """The alerts, read by the triage's own parser, then triaged with the human judgments given (--judge)."""
         missing, inputs = [], []
-        npm = self.args.npm_audit or self.logs / "npm-audit.json"
-        if not self.args.npm_audit:
-            audit = self.run("npm-audit", ["npm", "--prefix", "dashboard", "audit", "--json"])
-            npm.write_text(audit.stdout, encoding="utf-8")
-        bot = self.args.dependabot or self.logs / "dependabot.json"
-        if not self.args.dependabot:
-            slug = self.public_slug()
-            alerts = self.run("dependabot", ["gh", "api", "--paginate", f"repos/{slug}/dependabot/alerts?state=open"],
-                              env=self.account_env(), sandboxed=False, timeout=120) if slug else None
-            bot.write_text(alerts.stdout if alerts and alerts.returncode == 0 else "", encoding="utf-8")
+        npm = self.logs / "npm-audit.json"
+        npm.write_text(self.run("npm-audit", ["npm", "--prefix", "dashboard", "audit", "--json"]).stdout,
+                       encoding="utf-8")
+        bot, slug = self.logs / "dependabot.json", self.public_slug()
+        alerts = self.run("dependabot", ["gh", "api", "--paginate", f"repos/{slug}/dependabot/alerts?state=open"],
+                          env=self.account_env(), sandboxed=False, timeout=120) if slug else None
+        bot.write_text(alerts.stdout if alerts and alerts.returncode == 0 else "", encoding="utf-8")
         for flag, path, read, what in (("--npm-audit", npm, triage.from_npm_audit, "npm audit 没有可读的结果"),
                                        ("--dependabot", bot, triage.from_dependabot, "公开仓的依赖告警读不到")):
             try:
@@ -515,22 +486,18 @@ class Rehearsal:
         if missing or python_status == UNVERIFIED:
             return Outcome(UNVERIFIED, "依赖告警的来源没取全", details,
                            f"按 {self.logs} 下 npm-audit、dependabot、pip-audit 三份日志查明原因（断网就联网）后重跑"
-                           "本阶段，或用 --npm-audit、--dependabot、--pip-audit 交入结果文件")
+                           "本阶段")
         return Outcome(PASS, "依赖分流没有挡发版项", details)
 
     def python_audit(self) -> tuple[str, list[str]]:
         """The candidate's Python runtime dependencies through pip-audit (it gives no severity: any hit holds)."""
-        if self.args.pip_audit:
-            report = _json(self.args.pip_audit)
-        else:
-            pyproject = tomllib.loads((self.clone / "pyproject.toml").read_text(encoding="utf-8"))
-            specs = triage.runtime_requirements(pyproject)
-            requirements = self.logs / "requirements.txt"
-            requirements.write_text("\n".join(specs) + "\n", encoding="utf-8")
-            audit = self.run("pip-audit", ["uvx", "pip-audit", "-r", str(requirements), "--format", "json",
-                                           "--progress-spinner", "off", "--output", str(self.logs / "pip-audit.json")],
-                             timeout=600)
-            report = _json(self.logs / "pip-audit.json") if audit.returncode in (0, 1) else None
+        pyproject = tomllib.loads((self.clone / "pyproject.toml").read_text(encoding="utf-8"))
+        requirements = self.logs / "requirements.txt"
+        requirements.write_text("\n".join(triage.runtime_requirements(pyproject)) + "\n", encoding="utf-8")
+        audit = self.run("pip-audit", ["uvx", "pip-audit", "-r", str(requirements), "--format", "json",
+                                       "--progress-spinner", "off", "--output", str(self.logs / "pip-audit.json")],
+                         timeout=600)
+        report = _json(self.logs / "pip-audit.json") if audit.returncode in (0, 1) else None
         if not isinstance(report, dict):
             return UNVERIFIED, ["候选的 Python 运行期依赖：pip-audit 没有结果"]
         found = [f"  {dep['name']} {dep['version']}: {v['id']} {v.get('aliases', [])}"
@@ -762,12 +729,13 @@ class Rehearsal:
         for number, (name, title) in enumerate(self.STAGES, 1):
             began, ran_on = time.monotonic(), None
             if not self.wanted(name):
-                outcome = Outcome(SKIPPED, self.left_out(name))
+                outcome = Outcome(SKIPPED, "按 --only/--skip 没跑")
             else:
                 print(f"[{number:>2}] {title} …", flush=True)
                 outcome, tripped = self.stage(name)
                 ran_on = self.state.get("sha")
-                self.record(name, outcome.status)
+                if outcome.status == PASS:
+                    self.state["passed"][name] = ran_on
                 print(f"     {outcome.status}: {outcome.summary}", flush=True)
             self.results.append({"number": number, "stage": name, "title": title, **outcome._asdict(), "sha": ran_on,
                                  "seconds": round(time.monotonic() - began, 1)})
@@ -843,9 +811,6 @@ def arguments() -> argparse.ArgumentParser:
     parser.add_argument("--startup-limit", type=int, default=STARTUP_LIMIT, help="upgrade drill: seconds to healthy")
     parser.add_argument("--force-drill", action="store_true", help="run the upgrade drill whatever the facts say")
     parser.add_argument("--no-trial-commit", action="store_true", help="take the candidate as the release commit")
-    parser.add_argument("--npm-audit", type=Path, help="this npm audit result instead of running npm audit")
-    parser.add_argument("--dependabot", type=Path, help="these public alerts instead of reading them")
-    parser.add_argument("--pip-audit", type=Path, help="this pip-audit JSON instead of running pip-audit")
     parser.add_argument("--judge", type=triage.judgment, action="append", default=[],
                         help="impact class of a build or dev alert, as for dependency_triage.py: GHSA-...=<class>")
     parser.add_argument("--origin-master", help="seed the private stand-in's master here instead of where it is")

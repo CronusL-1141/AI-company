@@ -8,15 +8,15 @@
 The state file (written by scripts/release_rehearsal.py, then by the Leader when the
 release commit and tag are frozen) holds the fixed values of one release: ``version``,
 ``previous``, ``title`` (the tag message's first line), ``sha`` (the frozen commit) and
-``tag_object`` (the frozen annotated tag, once it exists), and ``passed``, the commit each
-rehearsal stage last passed on. Every command is generated from them, so nobody copies a
-commit id by hand, and the rehearsal runs exactly these commands, in zsh and in bash,
-against stand-in remotes before the maintainer runs them for real.
+``tag_object`` (the frozen annotated tag, once it exists), and ``passed``, the stages the
+latest rehearsal run passed and the commit they ran on. Every command is generated from them,
+so nobody copies a commit id by hand, and the rehearsal runs exactly these commands, in zsh
+and in bash, against stand-in remotes before the maintainer runs them for real.
 
-``--scanned-sha`` prints ``sha`` only when the public-surface scan passed on that very commit,
-its message included; otherwise it says which commit the scan passed on and exits 1. The full
-matrix takes the commit it pushes to the public test repository from it (registry 6d73ccdb),
-so a trial commit made again with another message is never pushed unscanned.
+``--scanned-sha`` prints ``sha`` only when the rehearsal run that wrote the state scanned the
+public surface of that very commit, its message included, with the word list as it was then;
+otherwise it says why on stderr and exits 1. The full matrix takes the commit it pushes to the
+public test repository from it (registry 6d73ccdb).
 
 Sections:
   tag     make the annotated tag on the frozen commit and print its object id; fails when
@@ -87,13 +87,13 @@ def render_all(state: dict) -> str:
 
 
 def scanned_sha(state: dict) -> str:
-    """The state's commit, when the public-surface scan passed on exactly that object (raises ValueError)."""
+    """The state's commit, when the run that wrote the state scanned exactly that object (raises ValueError)."""
     sha, scanned = state.get("sha"), (state.get("passed") or {}).get("public_scan")
     if not sha:
         raise ValueError("状态文件缺 sha")
     if scanned != sha:
-        raise ValueError(f"公开面扫描{f'通过的是 {scanned}' if scanned else '没有通过记录'}，不是状态文件的 sha {sha}："
-                         "这个提交没扫过，重跑预演的公开面阶段")
+        where = f"扫的是 {scanned}，不是状态文件的 sha {sha}" if scanned else "写下状态文件的那次预演没跑通公开面扫描"
+        raise ValueError(f"{where}：这个提交没按当前词表扫过，在同一次预演里重跑公开面阶段")
     return sha
 
 

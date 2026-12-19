@@ -120,11 +120,11 @@ python3 scripts/release_rehearsal.py --version <x.y.z> --previous v<上一版> -
 # Leader 执行（见执行分工）：只推挡发版清单里没有公开面挡发版项的候选
 SHA=$(python3 scripts/release_commands.py <状态文件> --scanned-sha) \
   && git -C .worktrees/release-<x.y.z>/clone push <测试仓地址> "${SHA}:refs/heads/ci/v<x.y.z>" \
-  && python3 scripts/release_ci.py --repo <测试仓 owner/name> --sha "$SHA" --branch ci/v<x.y.z> --event push --workflow "AI Team OS CI"
-git -C .worktrees/release-<x.y.z>/clone push <测试仓地址> --delete ci/v<x.y.z>
+  && { python3 scripts/release_ci.py --repo <测试仓 owner/name> --sha "$SHA" --branch ci/v<x.y.z> --event push --workflow "AI Team OS CI"; MATRIX=$?; \
+       git -C .worktrees/release-<x.y.z>/clone push <测试仓地址> --delete ci/v<x.y.z> && (exit "$MATRIX"); }
 ```
 
-通过：`release_ci.py` 退出码 0，完整矩阵（Windows、macOS、多个 Python 版本、三平台生命周期）全绿后才请维护者批准；读完即删测试分支。第一行只在公开面扫描对状态文件里这个提交（含提交说明）通过过时给出提交号；它报「没扫过」时什么也不推，重跑预演的公开面阶段再来。红了：回到阶段二修，重跑预演，再推一次。附录：failures.md「CI 结论」、rationale.md「完整矩阵」。
+通过：整段退出码 0，即 `release_ci.py` 读到完整矩阵（Windows、macOS、多个 Python 版本、三平台生命周期）全绿，之后才请维护者批准。提交号只在写下状态文件的那次预演对这个提交跑通了公开面扫描时给出；取不到就什么也不推、什么也不删，在同一次预演里重跑公开面再来。推上去以后，不论结论如何都删掉这次推的测试分支，整段的退出码仍是结论的（删除失败时是删除的）；推送失败就不删，测试仓上原有的同名分支不动。红了：回到阶段二修，重跑预演，再推一次。附录：failures.md「CI 结论」、rationale.md「完整矩阵」。
 
 ## 阶段四 冻结与放行
 

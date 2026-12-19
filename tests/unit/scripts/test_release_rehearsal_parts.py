@@ -93,7 +93,7 @@ def test_the_matrix_gets_only_a_commit_the_scan_passed_on(tmp_path: Path, passed
     run = subprocess.run([sys.executable, commands.__file__, str(state), "--scanned-sha"], capture_output=True,
                          text=True, encoding="utf-8", check=False)
     assert (run.returncode, run.stdout) == ((0, "a" * 40 + "\n") if prints else (1, ""))
-    assert ("没扫过" in run.stderr) != prints
+    assert ("没按当前词表扫过" in run.stderr) != prints
 
 
 # ---------------------------------------------------------------- the guard
@@ -215,53 +215,52 @@ def test_a_second_run_in_the_same_work_folder_reads_nothing_the_first_run_wrote(
 
 
 def _stages(tmp_path: Path, monkeypatch, *only: str) -> tuple[dict, dict]:
-    """One run of ``only`` (and the trial commit) on the worktree ``repo`` with the draft ``message.txt``, in the
-    same work folder each time; its dependency and scan stages pass. The state and the result it leaves."""
+    """One run of ``only`` (and the trial commit) on the worktree ``repo``, the draft ``message.txt`` and the word
+    list ``words.txt``, in the same work folder each time; the dependency stage passes, the public surface is
+    scanned by the candidate's own scripts/release_scan.py. The state and the result the run leaves."""
     rehearsal, run = _rehearsal(tmp_path, "--no-trial-commit", "--message", str(tmp_path / "message.txt"),
+                                "--words", str(tmp_path / "words.txt"), "--previous", git(tmp_path / "repo",
+                                                                                         "rev-parse", "HEAD").strip(),
                                 "--only", *only, started=False)
     monkeypatch.setattr(run, "link_node_modules", lambda: None)  # no dashboard in this repository
-    for name in ("dependencies", "public_scan"):
-        monkeypatch.setattr(run, f"stage_{name}", lambda: rehearsal.Outcome(rehearsal.PASS, "ok"))
+    monkeypatch.setattr(run, "stage_dependencies", lambda: rehearsal.Outcome(rehearsal.PASS, "ok"))
     # Each run a minute after the one before, as a rerun comes later: git dates a commit to the second.
     later = f"{1_800_000_000 + 60 * len(list((run.work / 'runs').glob('*')))} +0000"
     env = run.env
     monkeypatch.setattr(run, "env", lambda **extra: env(**{"GIT_AUTHOR_DATE": later, "GIT_COMMITTER_DATE": later,
                                                           **extra}))
-    assert run.execute() == 0
+    run.execute()
     return (json.loads(run.state_path.read_text(encoding="utf-8")),
             {row["stage"]: row for row in json.loads((run.work / "result.json").read_text(encoding="utf-8"))["stages"]})
 
 
-def _scanned_then_rejudged(tmp_path: Path, monkeypatch, draft: str) -> tuple[dict, dict, dict]:
-    """Found by the re-check of the release process: a run of the dependency stage alone (to pass on a judgment)
-    made the trial commit again, a new commit id in the state file, while the scan was skipped."""
-    _repo(tmp_path / "repo")
-    (tmp_path / "repo" / "a.txt").write_text("edited\n", encoding="utf-8")
+def test_a_rejudge_passes_on_no_scan_but_its_own_made_with_the_word_list_as_it_is(tmp_path: Path, monkeypatch) -> None:
+    """Re-check of the release process: once a run took the passes of earlier runs of the same commit, a rejudge of
+    the dependencies after the word list gained a word still handed out the commit, scanned with the old list. A
+    run now passes on nothing it did not run; the rejudge with the scan finds the new word."""
+    repo = tmp_path / "repo"
+    _repo(repo)
+    (repo / "scripts").mkdir()
+    shutil.copy2(Path(commands.__file__).with_name("release_scan.py"), repo / "scripts")
+    git(repo, "add", "-A")
+    subprocess.run([*GIT, "-C", str(repo), "commit", "-q", "-m", "scanner"], check=True)
+    (repo / "a.txt").write_text("edited\n", encoding="utf-8")
     (tmp_path / "message.txt").write_text("Prepare release for review\n", encoding="utf-8")
-    scanned, _ = _stages(tmp_path, monkeypatch, "dependencies", "public_scan")
-    (tmp_path / "message.txt").write_text(draft, encoding="utf-8")
-    state, stages = _stages(tmp_path, monkeypatch, "dependencies")
-    return scanned, state, stages
+    (tmp_path / "words.txt").write_text("synthetic-marker-82\n", encoding="utf-8")
+    scanned, stages = _stages(tmp_path, monkeypatch, "dependencies", "public_scan")
+    assert commands.scanned_sha(scanned) == scanned["sha"] and "命中 0 处" in stages["public_scan"]["summary"]
+    (tmp_path / "words.txt").write_text("synthetic-marker-82\nPrepare release\n", encoding="utf-8")
 
+    rejudged, stages = _stages(tmp_path, monkeypatch, "dependencies")
 
-def test_a_rejudge_with_the_same_input_keeps_the_commit_the_scan_passed_on(tmp_path: Path, monkeypatch) -> None:
-    scanned, state, stages = _scanned_then_rejudged(tmp_path, monkeypatch, "Prepare release for review\n")
-    assert state["sha"] == scanned["sha"] and state["tree"] == scanned["tree"]
-    assert commands.scanned_sha(state) == scanned["sha"]
-    assert stages["dependencies"]["sha"] == state["sha"] and stages["public_scan"]["sha"] is None
-    assert stages["public_scan"]["summary"].endswith(f"上次在同一个发版提交 {state['sha'][:12]} 上通过")
-
-
-def test_a_rejudge_with_another_message_is_not_pushed_until_scanned_again(tmp_path: Path, monkeypatch) -> None:
-    """The same tree under another message is another commit: the matrix gets no commit to push until the scan
-    has run on it."""
-    scanned, state, stages = _scanned_then_rejudged(tmp_path, monkeypatch, "Prepare release - a word to scan\n")
-    assert state["sha"] != scanned["sha"] and state["tree"] == scanned["tree"]
-    with pytest.raises(ValueError, match=f"通过的是 {scanned['sha']}"):
-        commands.scanned_sha(state)
-    assert stages["public_scan"]["summary"].endswith(f"上次通过是在 {scanned['sha'][:12]}，不是本次的发版提交")
-    rescanned, _ = _stages(tmp_path, monkeypatch, "public_scan")
-    assert commands.scanned_sha(rescanned) == state["sha"]
+    assert rejudged["sha"] == scanned["sha"]  # the same input, the same commit, a minute later
+    assert rejudged["passed"] == {"trial": rejudged["sha"], "dependencies": rejudged["sha"]}
+    assert (stages["public_scan"]["status"], stages["public_scan"]["summary"]) == ("skipped", "按 --only/--skip 没跑")
+    with pytest.raises(ValueError, match="没跑通公开面扫描"):
+        commands.scanned_sha(rejudged)
+    rescanned, stages = _stages(tmp_path, monkeypatch, "dependencies", "public_scan")
+    assert commands.scanned_sha(rescanned) == scanned["sha"]
+    assert any(line.startswith("[1] Prepare release @") for line in stages["public_scan"]["details"])  # message
 
 
 def _codex(returncode: int, said: str) -> subprocess.CompletedProcess:
@@ -345,33 +344,73 @@ def _alert(number: int, package: str) -> dict:
             "security_vulnerability": {"severity": "high"}}
 
 
-@pytest.mark.parametrize("judged", [False, True], ids=["unjudged", "judged"])
-def test_the_dependency_verdict_reads_every_page_and_rechecks_human_judgments(tmp_path: Path, judged: bool) -> None:
-    """Found by the release review: paged alerts were taken for unreadable, and a judgment given to the triage by
-    hand could not change the stage. The alerts are read by the triage's own parser; the judgment is passed on,
-    re-checked from the alerts, and named in the result."""
+def _audited(tmp_path: Path, monkeypatch, *judge: str, requirement: str = "aiosqlite>=0.22.1",
+             found: tuple[str, ...] = ()) -> tuple:
+    """The dependency stage of a candidate requiring ``requirement``, its audits fetched in this run by stand-ins
+    for npm, gh and pip-audit that answer as those tools do: one paged high alert on a dev tool (eslint), and
+    pip-audit's report on the requirements it was given, ``found`` naming the vulnerable versions."""
     clone = tmp_path / "work" / "clone"
     (clone / "scripts").mkdir(parents=True)
     (clone / "dashboard").mkdir()
     shutil.copy2(script_module("dependency_triage").__file__, clone / "scripts")
     (clone / "dashboard" / "package-lock.json").write_text(json.dumps({"packages": {
         "": {"name": "dashboard"}, "node_modules/eslint": {"dev": True}}}), encoding="utf-8")
-    (clone / "pyproject.toml").write_text('[project]\nname = "x"\ndependencies = []\n', encoding="utf-8")
-    inputs = {"npm-audit.json": json.dumps({"auditReportVersion": 2, "vulnerabilities": {}}),
-              "dependabot.json": json.dumps([_alert(1, "eslint")]) + "\n" + json.dumps([]),
-              "pip-audit.json": json.dumps({"dependencies": []})}
-    for name, text in inputs.items():
-        (tmp_path / name).write_text(text, encoding="utf-8")
-    judge = ["--judge", "GHSA-0001-bbbb-cccc=other"] if judged else []
-    _, run = _rehearsal(tmp_path, *[arg for name in inputs for arg in (f"--{name[:-5]}", str(tmp_path / name))],
-                        *judge)
+    (clone / "pyproject.toml").write_text(f'[project]\nname = "x"\ndependencies = ["{requirement}"]\n',
+                                          encoding="utf-8")
+    _, run = _rehearsal(tmp_path, *judge)
+    git(tmp_path / "repo", "remote", "add", "public", "https://github.com/example/public.git")
     run.state["sha"] = "0" * 40
-    outcome = run.stage("dependencies")[0]
+    real, audited = run.run, []
+
+    def fetch(name: str, argv: list[str], **kwargs) -> subprocess.CompletedProcess:
+        answers = {"npm-audit": json.dumps({"auditReportVersion": 2, "vulnerabilities": {}}),
+                   "dependabot": json.dumps([_alert(1, "eslint")]) + "\n" + json.dumps([])}
+        if name == "pip-audit":
+            pins = Path(argv[argv.index("-r") + 1]).read_text(encoding="utf-8").split()
+            audited.extend(pins)
+            report = [{"name": pin.split(">=")[0], "version": pin.split(">=")[1],
+                       "vulns": [{"id": "PYSEC-0000-1", "aliases": []}] if pin.split(">=")[1] in found else []}
+                      for pin in pins]
+            Path(argv[argv.index("--output") + 1]).write_text(json.dumps({"dependencies": report}), encoding="utf-8")
+            return subprocess.CompletedProcess(argv, 1 if any(dep["vulns"] for dep in report) else 0, "", "")
+        if name in answers:
+            return subprocess.CompletedProcess(argv, 0, answers[name], "")
+        return real(name, argv, **kwargs)
+
+    monkeypatch.setattr(run, "run", fetch)
+    return run.stage("dependencies")[0], audited
+
+
+@pytest.mark.parametrize("judged", [False, True], ids=["unjudged", "judged"])
+def test_the_dependency_verdict_reads_every_page_and_rechecks_human_judgments(tmp_path: Path, monkeypatch,
+                                                                             judged: bool) -> None:
+    """Found by the release review: paged alerts were taken for unreadable, and a judgment given to the triage by
+    hand could not change the stage. The alerts are read by the triage's own parser; the judgment is passed on,
+    re-checked from the alerts, and named in the result."""
+    outcome, _ = _audited(tmp_path, monkeypatch, *(["--judge", "GHSA-0001-bbbb-cccc=other"] if judged else []))
     assert outcome.status == ("pass" if judged else "fail"), outcome
     named = [line for line in outcome.details if line.startswith("按人工判定（--judge）定级：")]
     assert len(named) == judged, outcome
     assert all(line.split("：", 1)[1].startswith("ok ") and " GHSA-0001-bbbb-cccc npm:eslint high judged other: "
                in line for line in named), named
+
+
+def test_a_rejudge_audits_the_candidate_as_it_is_now(tmp_path: Path, monkeypatch) -> None:
+    """Re-check of the release process: the rejudge took the earlier run's audit files, so a candidate whose floor
+    moved (aiosqlite 0.22.1 to 0.22.2) passed on an audit of the old version. The files cannot be given any more,
+    and the audit of this run is of the candidate's own requirements."""
+    rehearsal = script_module("release_rehearsal")
+    for flag in ("--npm-audit", "--dependabot", "--pip-audit"):
+        with pytest.raises(SystemExit) as exited:
+            rehearsal.arguments().parse_args(["--version", "9.9.9", "--previous", "v9.9.8", "--candidate", "HEAD",
+                                              flag, str(tmp_path / "old.json")])
+        assert exited.value.code == 2
+
+    outcome, audited = _audited(tmp_path, monkeypatch, "--judge", "GHSA-0001-bbbb-cccc=other",
+                                requirement="aiosqlite>=0.22.2", found=("0.22.2",))
+
+    assert audited == ["aiosqlite>=0.22.2"]
+    assert outcome.status == "fail" and "  aiosqlite 0.22.2: PYSEC-0000-1 []" in outcome.details, outcome
 
 
 # ---------------------------------------------------------------- release_drill.py (macOS only: copy-on-write cp)

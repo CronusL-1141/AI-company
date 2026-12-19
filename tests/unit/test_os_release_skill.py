@@ -302,10 +302,9 @@ def test_every_release_runs_the_full_matrix_on_the_public_test_repository_before
     public test repository, whose push runs the full matrix (a public repository runs ci.yml's full
     job on every push), and the verdict is read for that commit before the maintainer is asked. The commit is
     the generator's, and only one the public-surface scan passed on: nothing is pushed otherwise."""
-    commands = _commands(_step("完整矩阵"))
-    assert TEST_PUSH in commands and TEST_DELETE in commands
     (chain,) = [_chain(line) for line in _lines(_step("完整矩阵")) if TEST_PUSH in line]
     assert chain[:2] == ["SHA=$(python3 scripts/release_commands.py <状态文件> --scanned-sha)", TEST_PUSH]
+    assert any(TEST_DELETE in command for command in chain[2:])
     query = next(command for command in chain if "release_ci.py" in command)
     ci = _workflow("ci.yml")
     for part in ("--branch ci/v<x.y.z>", '--sha "$SHA"', "--event push", f'--workflow "{ci["name"]}"'):
@@ -313,6 +312,49 @@ def test_every_release_runs_the_full_matrix_on_the_public_test_repository_before
     assert "ci/**" in ci.get("on", ci.get(True))["push"]["branches"]
     assert "!github.event.repository.private" in ci["jobs"]["full"]["if"]
     assert "完整矩阵全绿" in _step("放行条件")
+
+
+@pytest.mark.parametrize("shell", ["bash", "zsh"])
+@pytest.mark.parametrize(("scanned", "push", "matrix", "status"), [
+    (False, 0, 0, 1), (True, 1, 0, 1), (True, 0, 3, 3), (True, 0, 0, 0),
+], ids=["unscanned", "push-fails", "matrix-red", "green"])
+def test_the_matrix_block_deletes_only_the_branch_it_pushed_and_keeps_the_verdict(
+        tmp_path: Path, shell: str, scanned: bool, push: int, matrix: int, status: int) -> None:
+    """Re-check of the release process: with no scanned commit the block still deleted ci/v<x.y.z> on the test
+    repository (perhaps an earlier run's branch) and ended 0. The block as written, in both shells, git and the
+    CI query stood in for: no commit, nothing pushed or deleted; a failed push, nothing deleted; once pushed, the
+    branch is deleted whatever the verdict, and the block ends with the verdict."""
+    executable = shutil.which(shell)
+    if executable is None:
+        pytest.skip(f"no {shell}")
+    state, calls, tools = tmp_path / "state.json", tmp_path / "calls.log", tmp_path / "tools"
+    state.write_text(json.dumps({"version": "9.9.9", "sha": SHA, "passed": {"public_scan": SHA} if scanned else {}}),
+                     encoding="utf-8")
+    block = _blocks(_step("完整矩阵"))[0]
+    for placeholder, value in (("<状态文件>", str(state)), ("<测试仓地址>", "test-repository"),
+                               ("<测试仓 owner/name>", "example/test"), ("<x.y.z>", "9.9.9")):
+        block = block.replace(placeholder, value)
+    tools.mkdir()
+    (tools / "git").write_text(f'#!/bin/sh\necho "git $*" >> "{calls}"\n'
+                               f'case "$*" in *--delete*) exit 0;; esac\nexit {push}\n', encoding="utf-8")
+    (tools / "python3").write_text(f'#!/bin/sh\ncase "$1" in *release_ci.py) echo "ci $*" >> "{calls}"; '
+                                   f'exit {matrix};; esac\nexec "{sys.executable}" "$@"\n', encoding="utf-8")
+    for tool in tools.iterdir():
+        tool.chmod(0o755)
+    (tmp_path / "scripts").mkdir()
+    shutil.copy2(COMMANDS, tmp_path / "scripts")
+
+    run = subprocess.run([executable, *(["-f"] if shell == "zsh" else ["--noprofile", "--norc"]), "-c", block],
+                         cwd=tmp_path, env={"PATH": str(tools), "HOME": str(tmp_path)}, capture_output=True,
+                         text=True, check=False)
+
+    made = calls.read_text(encoding="utf-8").splitlines() if calls.exists() else []
+    assert run.returncode == status, (run.stderr, made)
+    assert [line for line in made if line.startswith("git")] == [
+        line for line, done in ((f'git -C .worktrees/release-9.9.9/clone push test-repository '
+                                 f'{SHA}:refs/heads/ci/v9.9.9', scanned),
+                                ("git -C .worktrees/release-9.9.9/clone push test-repository --delete ci/v9.9.9",
+                                 scanned and not push)) if done]
 
 
 def test_a_release_that_cannot_be_undone_is_judged_by_the_triage_standard_not_by_impression():
@@ -442,9 +484,9 @@ def test_the_release_push_is_generated_private_first_in_one_chain_and_the_checkl
     checklist's own pushes are the Leader's, to the public test repository."""
     assert "--section push --out" in _step("推送")
     assert [_chain(line) for line in _generated_lines(_generate(tmp_path, "push")) if "git push" in line] == [PUSHES]
-    pushes = [command for name in FILES for command in _commands(_read(name))
-              if re.search(r"\bgit\b.*\bpush\b", command)]
-    assert [command for command in pushes if "release_commands.py" not in command] == [TEST_PUSH, TEST_DELETE]
+    pushes = [found.strip() for name in FILES for command in _commands(_read(name))
+              if "release_commands.py" not in command for found in re.findall(r"\bgit\b[^;{}]*\bpush\b[^;]*", command)]
+    assert pushes == [TEST_PUSH, TEST_DELETE]
 
 
 def test_no_variable_is_followed_by_a_colon_unbraced(tmp_path):
