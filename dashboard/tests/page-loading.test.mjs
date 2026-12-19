@@ -1,84 +1,29 @@
 // What a page asks the service for when it opens: a bounded number of requests, however
 // many teams and projects there are, and no code of the pages that are not open.
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
-import { dirname, resolve } from 'node:path';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { control, pageHarness } from './page-harness.mjs';
 
-const require = createRequire(import.meta.url);
-const React = require('react');
-const { renderToStaticMarkup } = require('react-dom/server');
-const ts = require('typescript');
 const SRC = fileURLToPath(new URL('../src/', import.meta.url));
 
-/** Render one component with every query recorded; `answers` by first key part (or the whole key, joined). */
-function harness({ answers = {}, state = [], lang = 'zh', health = { data: { contract: { current: 99 } } } } = {}) {
-  const queries = [];
-  const urls = [];
-  let translations;
-  let stateIndex = 0;
-  const ui = new Proxy({}, { get: () => ({ children, render }) => React.createElement('div', {}, render ?? null, children) });
-  const mocks = {
-    react: { ...React, useState: (initial) => [state[stateIndex++] ?? (typeof initial === 'function' ? initial() : initial), () => {}] },
-    'react-router-dom': { Link: ({ children, to }) => React.createElement('a', { href: to }, children),
-      useLocation: () => ({ pathname: '/agents/live' }), useNavigate: () => () => {},
-      useSearchParams: () => [new URLSearchParams(), () => {}],
-      Outlet: () => React.createElement('main', {}, 'THE_PAGE') },
-    'lucide-react': new Proxy({}, { get: () => () => null }),
-    '@tanstack/react-query': {
-      keepPreviousData: (previous) => previous,
-      useQuery: (query) => {
-        queries.push(query);
-        if (query.queryKey[0] === 'health') return { data: undefined, isPending: !health.data, failureCount: 0, ...health };
-        const answer = answers[query.queryKey.join('/')] ?? answers[query.queryKey[0]];
-        return { data: answer && query.select ? query.select(answer) : answer, error: null, isLoading: false };
-      },
-      useInfiniteQuery: () => ({ data: undefined, isLoading: false }),
-      useMutation: () => ({ mutate() {}, reset() {}, isPending: false }),
-      useQueryClient: () => ({ invalidateQueries() {} }),
-    },
-    '@/api/client': { apiFetch: async (url) => { urls.push(url); return { data: [], total: 0 }; } },
-    '@/i18n': { useT: () => translations, useLang: () => lang },
-  };
-  const cache = new Map();
-  function load(path) {
-    const absolute = ['', '.ts', '.tsx', '/index.ts'].map((suffix) => resolve(SRC, path) + suffix).find(existsSync);
-    assert.ok(absolute, `Missing source: ${path}`);
-    if (cache.has(absolute)) return cache.get(absolute).exports;
-    const output = ts.transpileModule(readFileSync(absolute, 'utf8'), { compilerOptions: {
-      module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX,
-    } }).outputText;
-    const module = { exports: {} };
-    cache.set(absolute, module);
-    new Function('require', 'module', 'exports', output)((name) => {
-      if (name in mocks) return mocks[name];
-      if (name.startsWith('@/components/ui/')) return ui;
-      if (name.startsWith('@/')) return load(name.slice(2));
-      if (name.startsWith('.')) {
-        const target = resolve(dirname(absolute), name).slice(SRC.length);
-        return mocks[`@/${target}`] ?? load(target);
-      }
-      return require(name);
-    }, module, module.exports);
-    return module.exports;
-  }
-  translations = load(`i18n/${lang}.ts`)[lang];
+/** Pages with every query recorded; `answers` by first key part (or the whole key, joined). */
+function harness({ answers = {}, lang = 'zh', health = { data: { contract: { current: 99 } } } } = {}) {
+  const page = pageHarness({
+    lang, path: '/agents/live', outlet: 'THE_PAGE',
+    answer: (key) => (key[0] === 'health' ? { failureCount: 0, ...health } : { data: answers[key.join('/')] ?? answers[key[0]] }),
+    api: async () => ({ data: [], total: 0 }),
+  });
   return {
-    t: translations,
-    load,
-    queries,
-    render(path, name) {
-      stateIndex = 0;
-      return renderToStaticMarkup(React.createElement(load(path)[name]));
-    },
+    ...page,
     /** The URLs the enabled queries of the rendered page fetch. */
     async requests() {
-      for (const query of queries.filter(({ enabled }) => enabled !== false)) {
+      for (const query of page.queries.filter(({ enabled }) => enabled !== false)) {
         await query.queryFn({ signal: new AbortController().signal });
       }
-      return [...new Set(urls)].sort();
+      return [...new Set(page.calls.map((call) => call.path))].sort();
     },
   };
 }
@@ -92,7 +37,9 @@ test('the meetings page reads one page of meetings, not one list per team', asyn
     data: [{ id: 'm1', team_id: 't1', topic: 'Running meeting', status: 'active', participants: [], created_at: '2026-09-10T10:00:00Z' }],
     total: 95, by_status: { active: 1, concluded: 94 },
   } } });
-  const html = h.render('pages/MeetingsPage.tsx', 'MeetingsPage');
+  // The team picker is in the new-meeting dialog, opened from its button.
+  control(h.render('pages/MeetingsPage.tsx', 'MeetingsPage'), h.t.meetings.createMeeting).props.onClick();
+  const html = h.html('pages/MeetingsPage.tsx', 'MeetingsPage');
   assert.deepEqual(await h.requests(), ['/api/meetings?limit=60&offset=0', '/api/projects', '/api/teams/dashboard/names']);
   assert.ok(html.includes('Running meeting'));
   assert.ok(html.includes(h.t.meetings.all(95)) && html.includes(h.t.meetings.concluded(94)), 'counts over every page');
@@ -104,7 +51,7 @@ test('the projects page reads every row from one answer', async () => {
   const brief = (i) => ({ project_id: `p${i}`, status: i === 7 ? 'active' : 'inactive', active_teams: 0, pending_tasks: 3,
     running_tasks: 0, open_tasks: 3, completed_tasks: 1, last_activity_at: null, top_tasks: [] });
   const h = harness({ answers: { projects, 'projects/briefs': many(30, brief) } });
-  const html = h.render('pages/ProjectsPage.tsx', 'ProjectsPage');
+  const html = h.html('pages/ProjectsPage.tsx', 'ProjectsPage');
   // The overview (and the health it waits on) is the frame's own query: the side rail asks for it on every page.
   assert.deepEqual(await h.requests(), ['/api/health', '/api/overview', '/api/projects', '/api/projects/briefs']);
   assert.ok(html.indexOf('Project 7<') < html.indexOf('Project 0<'), 'the active project comes first');
@@ -113,10 +60,10 @@ test('the projects page reads every row from one answer', async () => {
 test('a project or page of meetings not fetched is unknown, not idle or zero', () => {
   for (const lang of ['zh', 'en']) {
     const list = harness({ lang, answers: { projects, 'projects/briefs': { data: [], total: 0 } } });
-    const html = list.render('pages/ProjectsPage.tsx', 'ProjectsPage');
+    const html = list.html('pages/ProjectsPage.tsx', 'ProjectsPage');
     assert.ok(!html.includes(list.t.projects.statusInactive) && html.includes(list.t.common.notLoaded));
     const rooms = harness({ lang, answers: { projects, 'team-names': teamNames } });
-    const page = rooms.render('pages/MeetingsPage.tsx', 'MeetingsPage');
+    const page = rooms.html('pages/MeetingsPage.tsx', 'MeetingsPage');
     assert.ok(page.includes(rooms.t.meetings.all('--')) && !page.includes(rooms.t.meetings.all(0)));
   }
 });
@@ -131,7 +78,7 @@ test('pushed and stored events are one list by time, and the limit cuts its olde
   const h = harness({ answers: { projects, events: { data: stored, total: 50 } } }); // the page starts at 50 rows
   const { useWSStore } = h.load('stores/websocket.ts');
   pushed.toReversed().forEach((event) => useWSStore.getInitialState().events.unshift(event));
-  const html = h.render('pages/EventsPage.tsx', 'EventsPage');
+  const html = h.html('pages/EventsPage.tsx', 'EventsPage');
   const shown = [...html.matchAll(/pushed\.\w+|cc\.tool_use/g)].map(([type]) => type);
   assert.equal(shown.length, 50);
   assert.equal(shown[0], 'pushed.newest', 'a newer stored event does not push it down, nor an old push a new event out');
@@ -144,7 +91,7 @@ test('a service from before this update is named instead of pages it cannot answ
   for (const lang of ['zh', 'en']) {
     for (const data of [{ version: '1.0.0' }, { contract: { current: 8 } }]) {
       const h = harness({ lang, health: { data } });
-      const html = h.render('components/shared/NeedsCurrentService.tsx', 'NeedsCurrentService');
+      const html = h.html('components/shared/NeedsCurrentService.tsx', 'NeedsCurrentService');
       assert.ok(html.includes(h.t.oldService.title) && html.includes('aiteam service restart'));
       assert.ok(!html.includes('THE_PAGE'));
       assert.ok(h.queries[0].refetchInterval({ state: { data } }) > 0, 'it comes back once the service is restarted');
@@ -152,11 +99,11 @@ test('a service from before this update is named instead of pages it cannot answ
   }
   const current = { contract: { current: 9 } };
   const h = gate({ data: current });
-  assert.ok(h.render('components/shared/NeedsCurrentService.tsx', 'NeedsCurrentService').includes('THE_PAGE'));
+  assert.ok(h.html('components/shared/NeedsCurrentService.tsx', 'NeedsCurrentService').includes('THE_PAGE'));
   assert.equal(h.queries[0].refetchInterval({ state: { data: current } }), false);
   // Not answered yet: wait. No answer at all: the page shows its own errors.
-  assert.ok(!gate({}).render('components/shared/NeedsCurrentService.tsx', 'NeedsCurrentService').includes('THE_PAGE'));
-  assert.ok(gate({ failureCount: 1 }).render('components/shared/NeedsCurrentService.tsx', 'NeedsCurrentService').includes('THE_PAGE'));
+  assert.ok(!gate({}).html('components/shared/NeedsCurrentService.tsx', 'NeedsCurrentService').includes('THE_PAGE'));
+  assert.ok(gate({ failureCount: 1 }).html('components/shared/NeedsCurrentService.tsx', 'NeedsCurrentService').includes('THE_PAGE'));
 });
 
 test("an old service's answer of every team is narrowed to the project's active ones", () => {
@@ -168,17 +115,22 @@ test("an old service's answer of every team is narrowed to the project's active 
 
 test('the task page asks for team names only once the new-task dialog is open', async () => {
   const names = '/api/teams/dashboard/names?project_id=p0';
+  const tasks = ['pages/TasksPage.tsx', 'TasksPage'];
+  /** The task page, with its new-task dialog opened from its button. */
+  const openNewTask = (h) => {
+    control(h.render(...tasks), h.t.tasks.createTask).props.onClick();
+    h.render(...tasks);
+  };
   const closed = harness({ answers: { projects } });
-  closed.render('pages/TasksPage.tsx', 'TasksPage');
+  closed.render(...tasks);
   assert.ok(!(await closed.requests()).includes(names));
-  // State in order: the new-task dialog (project, filter and opened task are in the address).
-  const opened = harness({ answers: { projects }, state: [true] });
-  opened.render('pages/TasksPage.tsx', 'TasksPage');
+  const opened = harness({ answers: { projects } });
+  openNewTask(opened);
   assert.ok((await opened.requests()).includes(names));
   // A service from before the pages has no such endpoint; one that has not answered may not either.
   for (const health of [{ data: { contract: { current: 8 } } }, {}]) {
-    const old = harness({ answers: { projects }, state: [true], health });
-    old.render('pages/TasksPage.tsx', 'TasksPage');
+    const old = harness({ answers: { projects }, health });
+    openNewTask(old);
     assert.ok(!(await old.requests()).includes(names));
   }
 });
@@ -186,7 +138,7 @@ test('the task page asks for team names only once the new-task dialog is open', 
 test('an address without a page says so and leads back to the overview', () => {
   for (const lang of ['zh', 'en']) {
     const h = harness({ lang });
-    const html = h.render('components/shared/NotFoundPage.tsx', 'NotFoundPage');
+    const html = h.html('components/shared/NotFoundPage.tsx', 'NotFoundPage');
     assert.ok(html.includes(h.t.notFound.title) && html.includes('/agents/live'), html);
     assert.ok(html.includes('href="/"') && html.includes(h.t.notFound.back));
   }

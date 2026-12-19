@@ -1,15 +1,7 @@
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
-import { dirname, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
+import { React, pageHarness } from './page-harness.mjs';
 
-const require = createRequire(import.meta.url);
-const React = require('react');
-const { renderToStaticMarkup } = require('react-dom/server');
-const ts = require('typescript');
-const SRC = fileURLToPath(new URL('../src/', import.meta.url));
 const project = { id: 'project-one', name: 'Project One', description: '', created_at: '2026-10-01T10:00:00Z' };
 const session = (id, state, extra = {}) => ({ name: id, session_id: id, model: 'observed-model',
   harness: 'codex', status: state === 'busy' ? 'busy' : state === 'idle' ? 'waiting' : state,
@@ -33,88 +25,56 @@ function harness(options = {}) {
   const summary = options.summary ?? { sessions, session_count: sessions.length, sessions_truncated: false,
     sessions_complete: true, unattributed_running_tasks: 0,
     leaders: sessions.filter((s) => s.live === true && s.activity_state === 'busy') };
-  const queries = [];
   const calls = [];
-  let translations;
   const result = (data, error = null) => ({ data, error, isLoading: false });
   const mutation = { mutate: () => {}, reset: () => {}, isPending: false };
-  const ui = new Proxy({}, { get: (_, name) => ({ children, className, role }) => {
-    const tag = name === 'Card' ? 'section' : name === 'CardTitle' ? 'h2' : 'div';
-    return React.createElement(tag, { className, role }, children);
-  } });
-  const mocks = {
-    'react-router-dom': { useParams: () => ({ projectId: project.id }), useNavigate: () => () => {},
-      useSearchParams: () => [new URLSearchParams(), () => {}],
-      Link: ({ children, to }) => React.createElement('a', { href: to }, children) },
-    'lucide-react': new Proxy({}, { get: () => () => null }),
-    '@tanstack/react-query': { useQuery: (query) => { queries.push(query); return result(undefined); } },
-    '@/api/client': { apiFetch: async (url) => { calls.push(url); return summary; } },
-    '@/api/projects': { useProject: () => result({ data: project }),
-      useProjectSummary: () => ({ ...result(summary, options.error), isLoading: options.loading ?? false }) },
-    '@/api/teams': { useActiveTeams: (projectId) => result(options.teamsMissing ? undefined : (options.teams ?? []).filter((team) =>
-      team.project_id === projectId && team.status === 'active')) },
-    '@/api/teamOverview': {
-      mergeMembers: (live, recent) => [...live, ...(recent ?? [])],
-      useLiveTeamAgents: (node, projectId) => {
-        calls.push(['live-agents', projectId]);
-        return result(options.liveMissing ? undefined : { data: options.liveTeams ?? [] });
+  const page = pageHarness({
+    entry: 'pages/ProjectDetailPage.tsx', exportName: 'ProjectDetailPage', params: { projectId: project.id },
+    search: options.search, lang: options.lang ?? 'zh',
+    api: async (url) => { calls.push(url); return summary; },
+    mocks: {
+      // A status label is checked below as `>label</div>`: badges stay divs here, so that check still finds them.
+      '@/components/ui/badge': { Badge: ({ className, children }) => React.createElement('div', { className }, children) },
+      '@/api/projects': { useProject: () => result({ data: project }),
+        useProjectSummary: () => ({ ...result(summary, options.error), isLoading: options.loading ?? false }) },
+      '@/api/teams': { useActiveTeams: (projectId) => result(options.teamsMissing ? undefined : (options.teams ?? []).filter((team) =>
+        team.project_id === projectId && team.status === 'active')) },
+      '@/api/teamOverview': {
+        mergeMembers: (live, recent) => [...live, ...(recent ?? [])],
+        useLiveTeamAgents: (node, projectId) => {
+          calls.push(['live-agents', projectId]);
+          return result(options.liveMissing ? undefined : { data: options.liveTeams ?? [] });
+        },
+        useRecentMembers: (node, filters, enabled) => {
+          calls.push(['recent-members', filters, enabled]);
+          return result(enabled ? options.recentMembers ?? [] : undefined);
+        },
       },
-      useRecentMembers: (node, filters, enabled) => {
-        calls.push(['recent-members', filters, enabled]);
-        return result(enabled ? options.recentMembers ?? [] : undefined);
-      },
+      // Finished teams come paged from /api/projects/{id}/session-runs; built here from
+      // the same team fixtures the page used to filter client-side.
+      '@/api/execution': { useProjectSessionRuns: (projectId, cursor, only) => {
+        calls.push(['session-runs', projectId, cursor ?? null, only]);
+        return result(options.sessionRuns ?? sessionRunsFrom(options.teams ?? []));
+      } },
+      '@/api/workflows': { useWorkflowAgents: () => result(options.workflowAgents ?? []),
+        useWorkflow: (wfId) => result(options.workflowRuns?.[wfId]) },
+      '@/api/agents': { useAgents: () => result({ data: [] }) },
+      '@/api/tasks': { useRunTask: () => mutation }, '@/api/meetings': { useCreateMeeting: () => mutation },
+      '@/api/activities': { useTeamActivities: () => result(options.activitiesMissing ? undefined : { data: [] }) },
+      '@/api/decisions': { useDecisions: () => result({ data: [] }), useAgentIntents: () => result({ data: [] }) },
+      '@/components/tasks/TaskWarnings': { TaskWarnings: () => null },
+      '@/components/tasks/useTaskWriteWarnings': { useTaskWriteWarnings: () => ({
+        warningNotice: null, recordWarnings: () => {}, dismissWarnings: () => {} }) },
+      '@/components/ecosystem/EcosystemSettingsPanel': { EcosystemSettingsPanel: () => null },
+      '@/components/usage-overview/UsageOverview': { UsageOverview: ({ project: whose, heading }) =>
+        React.createElement('div', { 'data-usage-of': whose }, heading) },
+      '@/pages/WorkflowsPage': { fmtDuration: () => '', StatusBadge: () => null },
+      '@/components/agents/ActivityLog': {}, '@/components/shared/LiveIndicator': { LiveIndicator: () => null },
+      '@/components/shared/ContextWatermarkBar': { ContextWatermarkBar: () => null },
+      '@/components/shared/useToast': { useToast: () => ({ showToast: () => {}, toastNode: null }) },
     },
-    // Finished teams come paged from /api/projects/{id}/session-runs; built here from
-    // the same team fixtures the page used to filter client-side.
-    '@/api/execution': { useProjectSessionRuns: (projectId, cursor, only) => {
-      calls.push(['session-runs', projectId, cursor ?? null, only]);
-      return result(options.sessionRuns ?? sessionRunsFrom(options.teams ?? []));
-    } },
-    '@/api/workflows': { useWorkflowAgents: () => result(options.workflowAgents ?? []),
-      useWorkflow: (wfId) => result(options.workflowRuns?.[wfId]) },
-    '@/api/agents': { useAgents: () => result({ data: [] }) },
-    '@/api/tasks': { useRunTask: () => mutation }, '@/api/meetings': { useCreateMeeting: () => mutation },
-    '@/api/activities': { useTeamActivities: () => result(options.activitiesMissing ? undefined : { data: [] }) },
-    '@/api/decisions': { useDecisions: () => result({ data: [] }), useAgentIntents: () => result({ data: [] }) },
-    '@/components/tasks/TaskWarnings': { TaskWarnings: () => null },
-    '@/components/tasks/useTaskWriteWarnings': { useTaskWriteWarnings: () => ({
-      warningNotice: null, recordWarnings: () => {}, dismissWarnings: () => {} }) },
-    '@/components/ecosystem/EcosystemSettingsPanel': { EcosystemSettingsPanel: () => null },
-    '@/components/usage-overview/UsageOverview': { UsageOverview: ({ project: whose, heading }) =>
-      React.createElement('div', { 'data-usage-of': whose }, heading) },
-    '@/pages/WorkflowsPage': { fmtDuration: () => '', StatusBadge: () => null },
-    '@/components/agents/ActivityLog': {}, '@/components/shared/LiveIndicator': { LiveIndicator: () => null },
-    '@/components/shared/ContextWatermarkBar': { ContextWatermarkBar: () => null },
-    '@/components/shared/useToast': { useToast: () => ({ showToast: () => {}, toastNode: null }) },
-    '@/i18n': { useT: () => translations },
-  };
-  const cache = new Map();
-  function load(path) {
-    let absolute = path.startsWith('@/') ? resolve(SRC, path.slice(2)) : resolve(SRC, path);
-    absolute = ['', '.ts', '.tsx', '/index.ts'].map((suffix) => absolute + suffix).find(existsSync);
-    assert.ok(absolute, `Missing source: ${path}`);
-    if (cache.has(absolute)) return cache.get(absolute).exports;
-    const output = ts.transpileModule(readFileSync(absolute, 'utf8'), { compilerOptions: {
-      module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX,
-    } }).outputText;
-    const module = { exports: {} };
-    cache.set(absolute, module);
-    new Function('require', 'module', 'exports', output)((name) => {
-      if (name in mocks) return mocks[name];
-      if (name.startsWith('@/components/ui/')) return ui;
-      if (name.startsWith('@/')) return load(name);
-      if (name.startsWith('.')) {
-        const target = resolve(dirname(absolute), name);
-        const alias = '@/' + target.slice(SRC.length);
-        return alias in mocks ? mocks[alias] : load(target);
-      }
-      return require(name);
-    }, module, module.exports);
-    return module.exports;
-  }
-  translations = load(`i18n/${options.lang ?? 'zh'}.ts`)[options.lang ?? 'zh'];
-  return { t: translations, queries, calls, load,
-    render: () => renderToStaticMarkup(React.createElement(load('pages/ProjectDetailPage.tsx').ProjectDetailPage)) };
+  });
+  return { t: page.t, queries: page.queries, calls, load: page.load, render: page.html };
 }
 
 /** A session's card that carries its own team: the session's name heads it, the team's name sits by its members. */
@@ -125,7 +85,7 @@ const merged = (html, label, teamName) => new RegExp(
 const current = (h, n) => `${h.t.projectDetail.currentSessions}<i class="num">${n}</i>`;
 
 test('the usage tab shows this project and leads to the overview page', () => {
-  const h = harness();
+  const h = harness({ search: 'tab=usage' });
   const html = h.render();
   assert.ok(html.includes(`data-usage-of="${project.id}"`));
   assert.ok(html.includes(`href="/usage/overview?project=${project.id}"`));

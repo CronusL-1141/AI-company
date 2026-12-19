@@ -12,17 +12,33 @@ const require = createRequire(import.meta.url);
 export const React = require('react');
 const { renderToStaticMarkup } = require('react-dom/server');
 const ts = require('typescript');
+const { createStore } = require('zustand/vanilla');
 const SRC = fileURLToPath(new URL('../src/', import.meta.url));
 const h = React.createElement;
 
-/** Plain stand-ins for the UI kit: same props, host elements, dialogs only while open. */
+/** zustand's `create`, reading the store's current state: its own binding needs React's renderer. */
+function bindStore(init) {
+  const api = createStore(init);
+  return Object.assign((select = (state) => state) => select(api.getState()), api);
+}
+
+/**
+ * Plain stand-ins for the UI kit: same props, host elements, dialog content only while open. A
+ * part's `variant` stays on its element, so a test can tell a destructive confirm from a cancel.
+ */
 function uiKit() {
-  const pass = (tag, extra = {}) => ({ children, render, nativeButton: _native, size: _size, variant: _variant, ...props }) =>
-    render ? React.cloneElement(render, { ...props, ...extra }, children) : h(tag, { ...props, ...extra }, children);
-  const DialogOpen = React.createContext(false);
+  // A `render` element keeps its own children unless the part is given some.
+  const pass = (tag, extra = {}) => ({ children, render, nativeButton: _native, size: _size, ...props }) =>
+    render ? React.cloneElement(render, { ...props, ...extra }, ...(children === undefined ? [] : [children]))
+      : h(tag, { ...props, ...extra }, children);
+  const button = pass('button');
+  const DialogState = React.createContext({ open: false });
+  /** A trigger or close: a button that asks its dialog to open or close. */
+  const toggle = (next) => (props) => h(DialogState.Consumer, null, ({ onOpenChange }) => h(button, {
+    ...props, onClick: (clicked) => { props.onClick?.(clicked); onOpenChange?.(next); } }));
   const TabValue = React.createContext(null);
-  const kit = {
-    '@/components/ui/button': { Button: pass('button'), buttonVariants: () => '' },
+  return {
+    '@/components/ui/button': { Button: button, buttonVariants: () => '' },
     '@/components/ui/badge': { Badge: pass('span') },
     '@/components/ui/card': { Card: pass('section'), CardHeader: pass('div'), CardTitle: pass('h3'), CardContent: pass('div'), CardDescription: pass('p'), CardFooter: pass('div') },
     '@/components/ui/input': { Input: (props) => h('input', props) },
@@ -34,12 +50,13 @@ function uiKit() {
     '@/components/ui/progress': { Progress: () => h('progress') },
     '@/components/ui/table': { Table: pass('table'), TableHeader: pass('thead'), TableBody: pass('tbody'), TableRow: pass('tr'), TableHead: pass('th'), TableCell: pass('td') },
     '@/components/ui/dialog': {
-      Dialog: ({ open, onOpenChange, children }) => (open ? h('div', { 'data-dialog-root': true, onOpenChange }, children) : null),
+      Dialog: ({ open, onOpenChange, children }) => h(DialogState.Provider, { value: { open: !!open, onOpenChange } }, children),
       // Where the focus starts is a marker holding the same ref as the element it starts on.
-      DialogContent: ({ children, showCloseButton: _close, initialFocus, ...props }) => h('div', { role: 'dialog', ...props },
-        initialFocus ? h('i', { hidden: true, 'data-initial-focus': true, ref: initialFocus }) : null, children),
+      DialogContent: ({ children, showCloseButton: _close, initialFocus, ...props }) => h(DialogState.Consumer, null, ({ open }) =>
+        (open ? h('div', { role: 'dialog', ...props },
+          initialFocus ? h('i', { hidden: true, 'data-initial-focus': true, ref: initialFocus }) : null, children) : null)),
       DialogHeader: pass('div'), DialogFooter: pass('div'), DialogTitle: pass('h2'), DialogDescription: pass('p'),
-      DialogClose: pass('button'), DialogTrigger: pass('button'),
+      DialogClose: toggle(false), DialogTrigger: toggle(true),
     },
     '@/components/ui/select': {
       Select: ({ value, onValueChange, children }) => h('div', { 'data-select': value, onValueChange }, children),
@@ -55,16 +72,18 @@ function uiKit() {
     '@/components/ui/tooltip': { Tooltip: pass('span'), TooltipTrigger: pass('span'), TooltipContent: () => null, TooltipProvider: pass('span') },
     '@/components/ui/switch': { Switch: (props) => h('input', { type: 'checkbox', ...props }) },
   };
-  kit.DialogOpen = DialogOpen;
-  return kit;
 }
 
 /**
- * entry: source path under src/ and its export; answer(queryKey, query) -> what useQuery returns
- * (default: no data); api(path, options) -> the body an API call answers (throw to fail it).
+ * entry: source path under src/ and its export (optional when a test only loads modules or renders
+ * other exports); answer(queryKey, query) -> what useQuery returns (default: no data);
+ * api(path, options) -> the body an API call answers (throw to fail it); outlet: what a route
+ * outlet shows; client: the query client's getQueryData and setQueryData, and what an
+ * invalidation does besides being recorded.
  */
 export function pageHarness({ entry, exportName, props = {}, answer = () => ({}), api = async () => ({}),
-  params = {}, search = '', path = '/', phone = false, mocks: extra = {} }) {
+  params = {}, search = '', path = '/', phone = false, lang = 'zh', outlet = null, client: clientAnswers = {},
+  mocks: extra = {} }) {
   const cache = new Map();
   const slots = new Map();
   const hookIndexes = new Map();
@@ -72,6 +91,7 @@ export function pageHarness({ entry, exportName, props = {}, answer = () => ({})
   const queries = [];
   const calls = [];
   const navigations = [];
+  const mutations = [];
   const invalidations = [];
   let searchParams = new URLSearchParams(search);
   let translations;
@@ -103,19 +123,21 @@ export function pageHarness({ entry, exportName, props = {}, answer = () => ({})
     useSyncExternalStore: (_subscribe, snapshot) => snapshot(),
   };
 
+  /** As TanStack's: pending until the hook's own onSuccess or onError has finished. */
   function mutation(options) {
+    mutations.push(options);
     const [state, setState] = slot({ status: 'idle', error: null, data: undefined });
     const run = async (variables, callbacks = {}) => {
       setState({ status: 'pending', error: null, data: undefined });
       try {
         const data = await options.mutationFn(variables);
-        setState({ status: 'success', error: null, data });
         await options.onSuccess?.(data, variables);
+        setState({ status: 'success', error: null, data });
         callbacks.onSuccess?.(data, variables);
         return data;
       } catch (error) {
+        await options.onError?.(error, variables);
         setState({ status: 'error', error, data: undefined });
-        options.onError?.(error, variables);
         callbacks.onError?.(error, variables);
         throw error;
       }
@@ -130,11 +152,12 @@ export function pageHarness({ entry, exportName, props = {}, answer = () => ({})
   }
 
   const client = {
-    invalidateQueries: async (query) => { invalidations.push(query); },
     refetchQueries: async () => {},
     setQueryData: () => {},
     getQueryData: () => undefined,
     cancelQueries: async () => {},
+    ...clientAnswers,
+    invalidateQueries: async (query) => { invalidations.push(query); await clientAnswers.invalidateQueries?.(query); },
   };
   const mocks = {
     react: ReactHooks,
@@ -149,8 +172,11 @@ export function pageHarness({ entry, exportName, props = {}, answer = () => ({})
       useNavigate: () => (to) => navigations.push(to),
       useLocation: () => ({ pathname: path, search: `?${searchParams}` }),
       useMatch: () => null,
+      Outlet: () => outlet,
     },
+    zustand: { create: (init) => (init ? bindStore(init) : bindStore) },
     '@tanstack/react-query': {
+      keepPreviousData: (previous) => previous,
       useQuery: (query) => {
         queries.push(query);
         const enabled = query.enabled !== false;
@@ -167,7 +193,7 @@ export function pageHarness({ entry, exportName, props = {}, answer = () => ({})
       useMutation: mutation,
       useQueryClient: () => client,
     },
-    '@/i18n': { useT: () => translations, useLang: () => 'zh' },
+    '@/i18n': { useT: () => translations, useLang: () => lang },
     '@/api/client': {
       apiFetch: async (apiPath, options) => {
         calls.push({ path: apiPath, method: options?.method ?? 'GET', body: options?.body ? JSON.parse(options.body) : undefined });
@@ -228,13 +254,18 @@ export function pageHarness({ entry, exportName, props = {}, answer = () => ({})
     return h(element.type, own, ...children.map((child, index) => expand(child, `${at}/${child?.key ?? index}`)));
   }
 
-  translations = load('i18n/zh.ts').zh;
-  const Page = load(entry)[exportName];
-  assert.ok(Page, `${entry} exports ${exportName}`);
-  const render = () => expand(h(Page, props));
+  translations = load(`i18n/${lang}.ts`)[lang];
+  /** The page given at construction, or another export (hook state is kept by tree position). */
+  function element(source = entry, name = exportName) {
+    const Component = load(source)[name];
+    assert.ok(Component, `${source} exports ${name}`);
+    return h(Component, props);
+  }
+  if (entry) element(); // a missing page fails at construction, before any test step
+  const render = (source, name) => expand(element(source, name));
   return {
-    load, render, queries, calls, navigations, invalidations, t: translations,
-    html: () => renderToStaticMarkup(render()),
+    load, render, queries, calls, navigations, mutations, invalidations, t: translations,
+    html: (source, name) => renderToStaticMarkup(render(source, name)),
     search: () => searchParams,
     /** Lets every write started by a click finish. */
     settle: async () => {

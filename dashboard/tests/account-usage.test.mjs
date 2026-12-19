@@ -1,15 +1,11 @@
 import assert from 'node:assert/strict';
-import { readFileSync, existsSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { resolve, dirname } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
+import { React, all as nodes, pageHarness, textOf } from './page-harness.mjs';
 
 const require = createRequire(import.meta.url);
-const React = require('react');
 const { renderToStaticMarkup } = require('react-dom/server');
-const ts = require('typescript');
-const SRC = fileURLToPath(new URL('../src/', import.meta.url));
 const KEY = 'a'.repeat(64);
 const account = { account_key: KEY, label: 'Work account', created_at: '2026-09-14T09:00:00Z' };
 const start = { snapshot_id: 'start', account_key: KEY, limit_id: 'weekly', used_percent: '10',
@@ -30,47 +26,10 @@ const monitorState = { account_key: KEY, settings: { enabled: false, interval_ms
   next_run_at: null, last_error: null };
 
 function harness(overrides = {}) {
-  const cache = new Map();
-  const slots = new Map();
-  const hookIndexes = new Map();
-  let activePath = '';
-  let translations;
   const calls = [];
-  const queries = [];
-  const mutations = [];
-  const invalidations = [];
   const detailReads = [];
   const state = { accounts: [account], detail: { account, pricing_plan_estimates: [pricingPlanEstimate] },
     monitor: structuredClone(monitorState), cachedMonitor: undefined, ...overrides };
-  function useSlot(initial) {
-    const path = activePath;
-    const index = hookIndexes.get(path) || 0;
-    hookIndexes.set(path, index + 1);
-    const values = slots.get(path) || [];
-    if (!(index in values)) values[index] = typeof initial === 'function' ? initial() : initial;
-    slots.set(path, values);
-    return [values[index], (next) => { values[index] = typeof next === 'function' ? next(values[index]) : next; }];
-  }
-  const hooks = {
-    useQueryClient: () => ({ invalidateQueries: async (query) => {
-      invalidations.push(query);
-      if (state.invalidationWait) await state.invalidationWait;
-      if (state.resetDetail && query.queryKey[2] === 'plan') state.detail = state.resetDetail;
-    },
-      getQueryData: (key) => key.length === 1 ? state.cachedAccounts : state.cachedMonitor,
-      setQueryData: (key, data) => {
-        const slot = key.length === 1 ? 'cachedAccounts' : 'cachedMonitor';
-        state[slot] = typeof data === 'function' ? data(state[slot]) : data;
-      } }),
-    useQuery: (options) => {
-      queries.push(options);
-      if (options.queryKey[1] === 'pricing-auto-update') {
-        return { data: state.autoUpdate, error: state.autoUpdateError, isError: Boolean(state.autoUpdateError) };
-      }
-      return {};
-    },
-    useMutation: (options) => { mutations.push(options); return options; },
-  };
   const emptyMutation = { isPending: false, isError: false, isSuccess: false };
   const apiMock = {
     usePricingAccounts: () => ({ data: { accounts: state.accounts, current_account_key: state.currentAccountKey ?? null }, error: state.connectionError, isError: Boolean(state.connectionError), isLoading: false, isFetching: false }),
@@ -97,33 +56,11 @@ function harness(overrides = {}) {
       return state.monitor;
     } }),
   };
-  const mocks = {
-    react: { ...React, useState: useSlot, useRef: (initial) => useSlot({ current: initial })[0],
-      useReducer: (reducer, initial, init) => {
-        const [value, setValue] = useSlot(() => init ? init(initial) : initial);
-        return [value, (action) => setValue((previous) => reducer(previous, action))];
-      } },
-    'lucide-react': { RefreshCw: () => null, ScanLine: () => null },
-    'react-router-dom': { Link: ({ to, children }) => React.createElement('a', { href: to }, children) },
-    '@tanstack/react-query': hooks,
-    '@/i18n': { useT: () => translations },
-    '@/api/accountUsage': apiMock,
-    '@/api/usageTransfer': { useUsageImports: () => ({ data: state.imports }) },
-    '@/api/pricingPlanUsage': {
-      usePricingPlanCapacity: (key) => {
-        detailReads.push(key);
-        return { data: state.detail, isLoading: false, isError: false, isFetching: false };
-      },
-      useResetPricingPlanAnchor: (key) => {
-        const mutation = load('api/pricingPlanUsage.ts').useResetPricingPlanAnchor(key);
-        return { ...emptyMutation, mutateAsync: async (input) => {
-          const result = await mutation.mutationFn(input);
-          await mutation.onSuccess(result);
-          return result;
-        } };
-      },
-    },
-    '@/api/client': { apiFetch: async (path, options) => {
+  const page = pageHarness({
+    entry: 'pages/AccountUsagePage.tsx', exportName: 'AccountUsagePage', lang: state.lang ?? 'zh',
+    answer: (key) => (key[1] === 'pricing-auto-update'
+      ? { data: state.autoUpdate, error: state.autoUpdateError, isError: Boolean(state.autoUpdateError) } : {}),
+    api: async (path, options) => {
       calls.push({ path, options });
       if (path === '/api/pricing/auto-update') {
         assert.equal(options, undefined, 'the price status only uses GET');
@@ -135,71 +72,34 @@ function harness(overrides = {}) {
         return { success: true, data: state.resetResult ?? {} };
       }
       return { success: true, data: path.endsWith('/monitor') ? state.monitor : {} };
-    } },
-    '@/components/ui/button': { Button: ({ children, ...props }) => React.createElement('button', props, children) },
-    '@/components/ui/input': { Input: (props) => React.createElement('input', props) },
-    '@/components/ui/dialog': {
-      Dialog: ({ open, children }) => (open ? React.createElement('div', null, children) : null),
-      // Where the focus starts is a marker holding the same ref as the element it starts on.
-      DialogContent: ({ children, initialFocus }) => React.createElement('div', { role: 'dialog' },
-        initialFocus ? React.createElement('i', { hidden: true, 'data-initial-focus': true, ref: initialFocus }) : null, children),
-      DialogHeader: ({ children }) => React.createElement('div', null, children),
-      DialogFooter: ({ children }) => React.createElement('div', null, children),
-      DialogTitle: ({ children }) => React.createElement('h2', null, children),
-      DialogDescription: ({ children }) => React.createElement('p', null, children),
     },
-  };
-  function load(path) {
-    let absolute = path.startsWith('@/') ? resolve(SRC, path.slice(2)) : resolve(SRC, path);
-    absolute = ['', '.ts', '.tsx', '/index.ts'].map((suffix) => absolute + suffix).find(existsSync);
-    assert.ok(absolute, path);
-    if (cache.has(absolute)) return cache.get(absolute).exports;
-    const module = { exports: {} };
-    cache.set(absolute, module);
-    const output = ts.transpileModule(readFileSync(absolute, 'utf8'), {
-      compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX },
-    }).outputText;
-    new Function('require', 'module', 'exports', output)((name) => {
-      if (name in mocks) return mocks[name];
-      if (name.startsWith('@/')) return load(name);
-      if (name.startsWith('.')) {
-        const target = resolve(dirname(absolute), name);
-        const alias = '@/' + target.slice(SRC.length);
-        return alias in mocks ? mocks[alias] : load(target);
-      }
-      return require(name);
-    }, module, module.exports);
-    return module.exports;
-  }
-  function expand(element, path = 'root') {
-    if (element == null || typeof element !== 'object') return element;
-    if (Array.isArray(element)) return element.map((child, index) => expand(child, `${path}/${child?.key ?? index}`));
-    if (typeof element.type === 'function') {
-      activePath = path; hookIndexes.set(path, 0);
-      return expand(element.type(element.props), `${path}/body`);
-    }
-    const children = React.Children.toArray(element.props.children);
-    const props = { ...element.props, key: element.key };
-    delete props.children;
-    return React.createElement(element.type, props,
-      ...children.map((child, index) => expand(child, `${path}/${child?.key ?? index}`)));
-  }
-  translations = state.lang === 'en' ? load('i18n/en.ts').en : load('i18n/zh.ts').zh;
-  const page = load('pages/AccountUsagePage.tsx').AccountUsagePage;
-  return { load, state, calls, queries, mutations, invalidations, detailReads, t: translations.accountUsage,
-    render: () => expand(React.createElement(page)), html: () => renderToStaticMarkup(expand(React.createElement(page))) };
-}
-
-function nodes(tree, predicate) {
-  const result = [];
-  function visit(node) {
-    if (node == null || typeof node !== 'object') return;
-    if (Array.isArray(node)) { node.forEach(visit); return; }
-    if (predicate(node)) result.push(node);
-    React.Children.forEach(node.props.children, visit);
-  }
-  visit(tree);
-  return result;
+    client: {
+      invalidateQueries: async (query) => {
+        if (state.invalidationWait) await state.invalidationWait;
+        if (state.resetDetail && query.queryKey[2] === 'plan') state.detail = state.resetDetail;
+      },
+      getQueryData: (key) => key.length === 1 ? state.cachedAccounts : state.cachedMonitor,
+      setQueryData: (key, data) => {
+        const slot = key.length === 1 ? 'cachedAccounts' : 'cachedMonitor';
+        state[slot] = typeof data === 'function' ? data(state[slot]) : data;
+      },
+    },
+    mocks: {
+      // The window note is matched below as `<a href="/usage/overview">`: the link renders bare.
+      'react-router-dom': { Link: ({ to, children }) => React.createElement('a', { href: to }, children) },
+      '@/api/accountUsage': apiMock,
+      '@/api/usageTransfer': { useUsageImports: () => ({ data: state.imports }) },
+      '@/api/pricingPlanUsage': {
+        usePricingPlanCapacity: (key) => {
+          detailReads.push(key);
+          return { data: state.detail, isLoading: false, isError: false, isFetching: false };
+        },
+        useResetPricingPlanAnchor: (key) => page.load('api/pricingPlanUsage.ts').useResetPricingPlanAnchor(key),
+      },
+    },
+  });
+  return { load: page.load, state, calls, queries: page.queries, mutations: page.mutations,
+    invalidations: page.invalidations, detailReads, t: page.t.accountUsage, render: page.render, html: page.html };
 }
 
 /** The reset asks first: the confirm button of its dialog. */
@@ -1041,7 +941,6 @@ const withCatalog = (catalog, rows = [planFixtures.shown_standard]) => ({ ...pla
 const statusLine = (h) => nodes(h.render(), (node) => node.props['data-testid'] === 'catalog-status');
 const at = (value) => harness().load('lib/datetime.ts').formatDateTimeSystemLocale(value);
 const unescape = (text) => text.replace(/&#x27;/g, "'").replace(/&gt;/g, '>').replace(/&amp;/g, '&');
-const textOf = (node) => unescape(renderToStaticMarkup(node).replace(/<[^>]+>/g, ''));
 function catalogRow(h, name) {
   const [row] = nodes(statusLine(h), (node) => node.type === 'div'
     && React.Children.toArray(node.props.children).some((child) => child.type === 'dt' && textOf(child) === name));
