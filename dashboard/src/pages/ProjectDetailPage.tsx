@@ -1,16 +1,15 @@
-import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { AlertTriangle, CheckCircle2, ChevronLeft, Lock } from 'lucide-react';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { figures } from '@/components/desk/deskModel';
-import { Figures } from '@/components/desk/Figures';
+import { FactsToWall, FiguresToWall } from '@/components/desk/ToWall';
 import { useDeskOverview } from '@/components/desk/useDeskOverview';
 import { EcosystemSettingsPanel } from '@/components/ecosystem/EcosystemSettingsPanel';
 import { ActiveTeamCard } from '@/components/projects/ActiveTeamCard';
 import { ProjectHistory } from '@/components/projects/HistoryTeamRows';
 import { SessionCard, SessionEvidence, ShortSessionId } from '@/components/projects/SessionCard';
 import { isSessionKind, teamSessionId } from '@/components/projects/sessionTeam';
-import { wallHref } from '@/components/tasks/wallAddress';
 import { SessionLaunchButton } from '@/components/session-launch/SessionLaunchButton';
 import { UsageOverview } from '@/components/usage-overview/UsageOverview';
 import { useProjectSessionRuns } from '@/api/execution';
@@ -181,7 +180,6 @@ function Worktrees({ worktrees }: { worktrees: SummaryWorktree[] | null | undefi
 export function ProjectDetailPage() {
   const t = useT();
   const d = t.projectDetail;
-  const navigate = useNavigate();
   const { projectId = '' } = useParams<{ projectId: string }>();
   const [search, setSearch] = useSearchParams();
   const [harness] = useHarnessChoice();
@@ -234,13 +232,13 @@ export function ProjectDetailPage() {
       </header>
 
       <section className="d-panel" aria-label={d.standing}>
-        <Figures counts={counts} onPick={(key) => navigate(wallHref(project.id, key))} />
-        <p className="d-meta num">
+        <FiguresToWall projectId={project.id} counts={counts} />
+        <FactsToWall projectId={project.id}>
           <span>{d.activeTeams} {activeTeams?.length ?? '—'}</span>
           <span>{d.historyTeams} {historyPage?.total ?? '—'}</span>
           <span>{d.sessionsCount} {sessionCount}</span>
           <span>{d.createdOn(formatDate(project.created_at))}</span>
-        </p>
+        </FactsToWall>
       </section>
 
       <Tabs value={activeTab} onValueChange={(value: string) => setSearch(withParam('tab', value === 'teams' ? '' : value), { replace: true })}>

@@ -15,6 +15,7 @@ import { ConfirmDialog } from '@/components/shared/ConfirmDialog';
 import { RelativeTime } from '@/components/shared/RelativeTime';
 import { useToast } from '@/components/shared/useToast';
 import { PriorityTag } from '@/components/tasks/PriorityTag';
+import { taskHref } from '@/components/tasks/wallAddress';
 import { useCreateProject, useDeleteProject, useProjectBriefs, useProjects, type ProjectBrief } from '@/api/projects';
 import type { Overview } from '@/api/overview';
 import { useT } from '@/i18n';
@@ -79,7 +80,7 @@ function ProjectCard({ project, brief, briefLoading, overview, onDelete }: {
                     </>
                   );
                   return task.id
-                    ? <Link key={task.id} className="d-row" to={`/tasks?project=${project.id}&task=${task.id}`}>{row}</Link>
+                    ? <Link key={task.id} className="d-row" to={taskHref(project.id, task.id)}>{row}</Link>
                     : <div key={index} className="d-row">{row}</div>;
                 })}
               </div>

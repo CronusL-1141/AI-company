@@ -3,11 +3,11 @@ import { Link } from 'react-router-dom';
 import type { Overview } from '@/api/overview';
 import { useProjectDigest } from '@/api/tasks';
 import { useT } from '@/i18n';
-import { Figures } from './Figures';
 import { figures, span } from './deskModel';
 import { PaneUsage } from './PaneUsage';
 import { Pace, ProjectWork, RecentActivity } from './ProjectRecord';
 import { SessionRow } from './SessionRow';
+import { FiguresToWall } from './ToWall';
 
 const DAY_MS = 86_400_000;
 
@@ -39,8 +39,8 @@ export function ProjectPane({ projectId, overview, now }: { projectId: string; o
         <div className="d-ttl"><h2>{project.name}</h2></div>
         <Link className="d-btn" to={`/projects/${encodeURIComponent(projectId)}`}>{desk.openProject}</Link>
       </header>
-      <Figures counts={figures(overview, projectId)} />
-      <Pace digest={digest} />
+      <FiguresToWall projectId={projectId} counts={figures(overview, projectId)} />
+      <Pace projectId={projectId} digest={digest} />
       <div className="d-sides">
         <div>
           {sessions.length > 0 && (

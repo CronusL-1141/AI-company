@@ -4,6 +4,7 @@ import type { TaskWallDigest } from '@/types';
 import { useReports } from '@/api/reports';
 import { useWorkflows } from '@/api/workflows';
 import { activityLabel } from '@/components/tasks/TaskCard';
+import { taskHref, wallHref } from '@/components/tasks/wallAddress';
 import { LoadFailed } from '@/components/usage-overview/LoadFailed';
 import { RunStatusBadge } from '@/components/workflows/RunStatus';
 import { useT } from '@/i18n';
@@ -11,9 +12,9 @@ import { originParam } from '@/lib/nodes';
 import { cn } from '@/lib/utils';
 import { useNodeFilter } from '@/stores/nodeFilter';
 import { ago } from './deskModel';
+import { FactsToWall } from './ToWall';
 
 const SHOWN = 5;
-const taskHref = (projectId: string, taskId: string) => `/tasks?${new URLSearchParams({ project: projectId, task: taskId })}`;
 
 /**
  * A titled list of rows that lead on, or what kept them from being read; `two`: rows of a title and an
@@ -38,14 +39,13 @@ function latest<T>({ data, error }: { data?: T[]; error: Error | null }) {
   return { rows, error: failed, shown: rows.length > 0 || !!failed };
 }
 
-/** The week's pace on the wall: put up, closed, stale, failed; a number not read is left out. */
-export function Pace({ digest }: { digest: TaskWallDigest | undefined }) {
+/** The week's pace on the wall: put up, closed, stale, failed, a number not read left out; then the way to the wall. */
+export function Pace({ projectId, digest }: { projectId: string; digest: TaskWallDigest | undefined }) {
   const pace = useT().desk.pace;
-  if (!digest) return null;
-  const parts = [pace.created(digest.created_7d), pace.closed(digest.closed_7d)];
-  if (digest.stale_running) parts.push(pace.stale(digest.stale_running));
-  if (digest.by_status.failed) parts.push(pace.failed(digest.by_status.failed));
-  return <p className="d-meta num">{parts.map((part) => <span key={part}>{part}</span>)}</p>;
+  const parts = digest ? [pace.created(digest.created_7d), pace.closed(digest.closed_7d)] : [];
+  if (digest?.stale_running) parts.push(pace.stale(digest.stale_running));
+  if (digest?.by_status.failed) parts.push(pace.failed(digest.by_status.failed));
+  return <FactsToWall projectId={projectId}>{parts.map((part) => <span key={part}>{part}</span>)}</FactsToWall>;
 }
 
 /** What moved last on the project's tasks: when, how (a decision, progress, started...), which task. */
@@ -54,7 +54,7 @@ export function RecentActivity({ projectId, digest, now }: { projectId: string; 
   const rows = (digest?.recent ?? []).slice(0, SHOWN);
   if (rows.length === 0) return null;
   return (
-    <Feed title={t.desk.recentActivity} more={`/tasks?${new URLSearchParams({ project: projectId })}`}>
+    <Feed title={t.desk.recentActivity} more={wallHref(projectId)}>
       {rows.map((item) => (
         <Link key={`${item.id}-${item.activity_at}`} className="d-fi" to={taskHref(projectId, item.id)}>
           <time className="num" dateTime={item.activity_at}>{ago(item.activity_at, now, t.desk)}</time>
