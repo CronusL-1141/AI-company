@@ -1,30 +1,23 @@
-import { useMemo, useState } from 'react';
+import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { ChevronLeft, X } from 'lucide-react';
 import { repoSummary, StarCount } from '@/components/ecosystem/RepoCard';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Skeleton } from '@/components/ui/skeleton';
-import { useEcosystemProfiles, useLifecycleRequestBatch, stageBadgeClass, type EcosystemRepoListItem } from '@/api/ecosystem';
+import { useDeepReviewCandidates, useEcosystemTagNames, useLifecycleRequestBatch, stageBadgeClass } from '@/api/ecosystem';
 import { useT } from '@/i18n';
 import { cn } from '@/lib/utils';
 
-const CANDIDATES_READ = 50;
 const TOPICS_SHOWN = 5;
-
-/** Whether a repository carries every tag, as a topic or in its name, description or summary (as the list gives them). */
-function carriesAll(repo: EcosystemRepoListItem, tags: string[]): boolean {
-  const topics = (repo.topics ?? []).map((topic) => topic.toLowerCase());
-  const text = `${repo.repo_full_name} ${repo.description_excerpt ?? ''} ${repo.one_line_summary ?? ''}`.toLowerCase();
-  return tags.every((tag) => topics.includes(tag.toLowerCase()) || text.includes(tag.toLowerCase()));
-}
 
 /**
  * /ecosystem/research: find the repositories a change to the system should study, and send the
- * picked number of them for an architecture analysis.
+ * picked ones for an architecture analysis.
  *
- * The service picks which repositories by the tags, the stars and the number picked; it is told the
- * number, not the ids, so the result names the repositories it sent.
+ * The candidates are the service's: the repositories a batch for the tags would send, by the
+ * batch's own rule. The picked ones are sent by id; the result names what went, which leaves out
+ * any that stopped being a candidate meanwhile.
  */
 export function EcosystemResearchPage() {
   const t = useT().ecosystem;
@@ -34,12 +27,11 @@ export function EcosystemResearchPage() {
   const [minStars, setMinStars] = useState(1000);
   const [picked, setPicked] = useState<Set<string>>(new Set());
   const [sent, setSent] = useState<{ count: number; names: string[] } | null>(null);
-  // The service matches one topic; the words typed so far go as a keyword.
-  const filters = useMemo(() => ({
-    keyword: tagInput.trim(), topic: tags[0] ?? '', minStars, limit: CANDIDATES_READ, isActive: true as boolean | null,
-  }), [tagInput, tags, minStars]);
-  const { data, isLoading, error } = useEcosystemProfiles(filters);
-  const candidates = useMemo(() => (data?.profiles ?? []).filter((repo) => carriesAll(repo, tags)), [data, tags]);
+  const { data, isLoading, error } = useDeepReviewCandidates(tags, minStars);
+  const known = useEcosystemTagNames().data?.tags ?? [];
+  const candidates = data?.profiles ?? [];
+  // A picked repository that is no longer listed (the tags changed, or it went meanwhile) is not sent.
+  const chosen = candidates.filter((repo) => picked.has(repo.id)).map((repo) => repo.id);
   const dispatch = useLifecycleRequestBatch();
 
   const addTag = (value: string) => {
@@ -55,7 +47,7 @@ export function EcosystemResearchPage() {
   };
   const send = () => {
     setSent(null);
-    dispatch.mutate({ tags, min_stars: minStars, limit: picked.size, research_goal: goal }, {
+    dispatch.mutate({ tags, min_stars: minStars, limit: chosen.length, research_goal: goal, repo_ids: chosen }, {
       onSuccess: (res) => {
         setSent({ count: res.dispatched, names: res.intents.map((intent) => intent.repo_full_name) });
         setPicked(new Set());
@@ -79,9 +71,10 @@ export function EcosystemResearchPage() {
                 {tag}<X className="h-3 w-3" aria-hidden="true" />
               </button>
             ))}
-            <input id="tag-input" value={tagInput} placeholder={tags.length === 0 ? t.tagsPlaceholder : t.tagsMore}
+            <input id="tag-input" list="known-tags" value={tagInput} placeholder={tags.length === 0 ? t.tagsPlaceholder : t.tagsMore}
               onChange={(e) => setTagInput(e.target.value)}
               onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); addTag(tagInput); } }} />
+            <datalist id="known-tags">{known.map((tag) => <option key={tag.id} value={tag.name} />)}</datalist>
           </div>
         </div>
         <div className="grid gap-1.5 max-w-xs">
@@ -93,18 +86,20 @@ export function EcosystemResearchPage() {
 
       <section className="d-panel">
         <div className="d-bar">
-          <h2 className="d-head">{t.candidatesTitle}{data && <i className="num">{candidates.length}</i>}</h2>
-          {picked.size > 0 && <span className="d-tag ok">{t.picked(picked.size)}</span>}
-          <button type="button" className="d-btn solid end" disabled={picked.size === 0 || tags.length === 0 || dispatch.isPending}
+          <h2 className="d-head">{t.candidatesTitle}{data && <i className="num">{data.total}</i>}</h2>
+          {data && data.total > candidates.length && <span className="d-meta num">{t.count(candidates.length, data.total)}</span>}
+          {chosen.length > 0 && <span className="d-tag ok">{t.picked(chosen.length)}</span>}
+          <button type="button" className="d-btn solid end" disabled={chosen.length === 0 || tags.length === 0 || dispatch.isPending}
             title={tags.length === 0 ? t.needTag : undefined} onClick={send}>
-            {dispatch.isPending ? t.dispatching : t.dispatch(picked.size)}
+            {dispatch.isPending ? t.dispatching : t.dispatch(chosen.length)}
           </button>
         </div>
         {dispatch.error && <p role="alert" className="d-trouble inline">{t.dispatchFailed(dispatch.error.message)}</p>}
         {sent && <p role="status" className="d-done">{t.dispatched(sent.count, sent.names.join(', '))}</p>}
         {isLoading && <div className="d-rows">{[0, 1, 2, 3].map((n) => <Skeleton key={n} className="h-16 w-full" />)}</div>}
         {error && <p role="alert" className="d-trouble inline">{t.loadFailed(error.message)}</p>}
-        {data && candidates.length === 0 && <p className="d-none">{tags.length === 0 ? t.startWithTag : t.noCandidates}</p>}
+        {tags.length === 0 && <p className="d-none">{t.startWithTag}</p>}
+        {data && candidates.length === 0 && <p className="d-none">{t.noCandidates}</p>}
         {candidates.length > 0 && (
           <ul className="d-list">
             {candidates.map((repo) => {

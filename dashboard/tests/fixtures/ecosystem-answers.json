@@ -127,6 +127,36 @@
         "last_fetch_error": "GitHub answered 404"
       },
       {
+        "id": "repo-zeta",
+        "repo_full_name": "owner/zeta",
+        "name": "zeta",
+        "owner": "owner",
+        "stars": 1500,
+        "language": "Python",
+        "topics": [
+          "agents"
+        ],
+        "one_line_summary": "zeta in one line",
+        "description_excerpt": "",
+        "is_archived": false,
+        "last_active_status": null,
+        "manual_status": null,
+        "canonical_id": null,
+        "source_kind": "github",
+        "sources": [],
+        "primary_source": "github",
+        "last_commit_at": "2026-10-30T08:30:00+00:00",
+        "last_scanned_at": "2026-11-02T08:30:00+00:00",
+        "pushed_at": null,
+        "stage_status": "shallow_done",
+        "research_count": 0,
+        "needs_deep_review": false,
+        "is_deleted": false,
+        "is_private_now": false,
+        "fetch_failure_count": 0,
+        "last_fetch_error": ""
+      },
+      {
         "id": "repo-epsilon",
         "repo_full_name": "owner/epsilon",
         "name": "epsilon",
@@ -157,28 +187,28 @@
         "last_fetch_error": ""
       }
     ],
-    "total": 5,
+    "total": 6,
     "limit": 100,
     "offset": 0,
     "has_more": false,
     "facet_counts": {
       "category": {
-        "unknown": 5
+        "unknown": 6
       },
       "language": {
-        "Python": 5
+        "Python": 6
       },
       "archived": {
         "true": 1,
-        "false": 4
+        "false": 5
       },
       "stage": {
-        "queued": 3,
+        "queued": 4,
         "shallow_failed": 1,
         "architecture_done": 1
       },
       "topics": {
-        "agents": 3,
+        "agents": 4,
         "agent": 2,
         "mcp": 1,
         "memory": 1,
@@ -232,7 +262,30 @@
       "canonical_id": null,
       "source_kind": "github"
     },
-    "tags": [],
+    "tags": [
+      {
+        "tag_id": "tag-mcp",
+        "name": "mcp",
+        "category": "capability",
+        "aliases": [],
+        "description": "",
+        "confidence": 1.0,
+        "source": "manual",
+        "agent_id": null,
+        "created_at": "2026-11-02T08:30:00+00:00"
+      },
+      {
+        "tag_id": "tag-memory_system",
+        "name": "memory_system",
+        "category": "capability",
+        "aliases": [],
+        "description": "",
+        "confidence": 1.0,
+        "source": "manual",
+        "agent_id": null,
+        "created_at": "2026-11-02T08:30:00+00:00"
+      }
+    ],
     "deep_reviews": [
       {
         "id": "review-repo-alpha",
@@ -385,5 +438,62 @@
     },
     "limit": 50,
     "offset": 0
+  },
+  "candidates": {
+    "profiles": [
+      {
+        "id": "repo-zeta",
+        "repo_full_name": "owner/zeta",
+        "name": "zeta",
+        "owner": "owner",
+        "stars": 1500,
+        "language": "Python",
+        "topics": [
+          "agents"
+        ],
+        "one_line_summary": "zeta in one line",
+        "description_excerpt": "",
+        "is_archived": false,
+        "last_active_status": null,
+        "manual_status": null,
+        "canonical_id": null,
+        "source_kind": "github",
+        "sources": [],
+        "primary_source": "github",
+        "last_commit_at": "2026-10-30T08:30:00+00:00",
+        "last_scanned_at": "2026-11-02T08:30:00+00:00",
+        "pushed_at": null,
+        "stage_status": "shallow_done",
+        "research_count": 0,
+        "needs_deep_review": false,
+        "is_deleted": false,
+        "is_private_now": false,
+        "fetch_failure_count": 0,
+        "last_fetch_error": ""
+      }
+    ],
+    "total": 1,
+    "limit": 50
+  },
+  "tags": {
+    "tags": [
+      {
+        "id": "tag-mcp",
+        "name": "mcp",
+        "aliases": [],
+        "category": "capability",
+        "description": "",
+        "created_at": "2026-11-02T08:30:00+00:00"
+      },
+      {
+        "id": "tag-memory_system",
+        "name": "memory_system",
+        "aliases": [],
+        "category": "capability",
+        "description": "",
+        "created_at": "2026-11-02T08:30:00+00:00"
+      }
+    ],
+    "total": 2
   }
 }

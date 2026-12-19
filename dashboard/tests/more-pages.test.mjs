@@ -92,7 +92,10 @@ function pending({ counts = summary(1, 1, 2), notices = [notice('api_version_sta
   const answer = (key) => {
     // Each may be a function, read at every render: what the service answers after a refresh.
     const now = (value) => (typeof value === 'function' ? value() : value);
-    if (key[0] === 'notices' && key[1] === 'summary') return { data: now(counts) };
+    if (key[0] === 'notices' && key[1] === 'summary') {
+      const figures = now(counts);
+      return figures instanceof Error ? { error: figures } : { data: figures };
+    }
     if (key[0] === 'notices' && key[1] === 'list') {
       const rows = now(notices);
       return { data: { items: rows, total: Math.max(rows.length, now(counts)?.notices ?? 0), limit: 50, offset: 0, language: 'zh' } };
@@ -162,6 +165,36 @@ test('pending: the figures not read yet list nothing, and pick nothing for good'
   counts = summary(0, 0, 2);
   assert.ok(h.html().includes('waiting-tasks'));
   // And when they say otherwise later, the list stays
+  counts = summary(3, 1, 2);
+  assert.ok(h.html().includes('waiting-tasks'));
+});
+
+test('pending: figures that fail to load say so, and the view is chosen from the first that load', () => {
+  // Given the figures fail to load when the page opens from the rail
+  let counts = new Error('service unreachable');
+  const h = pending({ counts: () => counts });
+  const t = h.t;
+  // Then the failure shows, and no list is chosen on it
+  let html = h.html();
+  assert.ok(html.includes(t.common.loadFailed('service unreachable')));
+  assert.ok(!html.includes(t.notices.noNotices) && !html.includes('waiting-tasks'));
+  assert.equal(all(h.render(), (node) => [t.notices.tabNotices, t.notices.tabDecisions].includes(node.props?.['aria-label'])
+    && node.type === 'section').length, 0);
+  // When they load, one decision waiting, Then the decisions open and the failure is gone
+  counts = summary(0, 1, 0);
+  html = h.html();
+  assert.equal(all(h.render(), (node) => node.props?.['aria-label'] === t.notices.tabDecisions).length, 1);
+  assert.ok(!html.includes(t.common.loadFailed('service unreachable')));
+});
+
+test('pending: a view the user picked while the figures failed stays picked when they load', () => {
+  // Given the figures fail, and the user picks the waiting tasks
+  let counts = new Error('service unreachable');
+  const h = pending({ counts: () => counts });
+  h.html();
+  all(h.render(), (node) => node.type === 'button' && textOf(node).includes(h.t.taskManage.waitingTitle))[0].props.onClick();
+  assert.equal(h.search().get('view'), 'tasks');
+  // When the figures load with notices waiting, Then the tasks stay listed
   counts = summary(3, 1, 2);
   assert.ok(h.html().includes('waiting-tasks'));
 });
@@ -362,17 +395,21 @@ function ecosystem(write = async () => ({ success: true })) {
 }
 
 test('ecosystem: figures, the latest scan, topics, filters and every card fact', async () => {
-  // Given 125 repositories, of which the page holds five: researched; failing three fetches while its stage has not failed;
-  // failed at the shallow scan and quiet; gone and waiting for a review; made private and archived
+  // Given 125 repositories, of which the page holds six: researched; failing three fetches while its stage has not failed;
+  // failed at the shallow scan and quiet; gone and waiting for a review; made private and archived; scanned, due a review
   let refuse = false;
-  const h = ecosystem(async (path) => { if (refuse) throw new Error('rate limited'); return { success: true, repo_full_name: path, next_action: 'tick' }; });
+  // The retry answers as the service does: what it cleared (tests/integration/api/test_ecosystem_page_answers.py)
+  const h = ecosystem(async () => {
+    if (refuse) throw new Error('rate limited');
+    return { success: true, repo_id: 'repo-beta', repo_full_name: 'owner/beta', reason: 'manual_retry', fetch_failure_count: 0, last_fetch_error: '' };
+  });
   const t = h.t.ecosystem;
   const html = unescape(h.html());
   // Then the four figures count over every repository, the count says how many of how many are shown
-  for (const [label, value] of [[t.figTotal, 125], [t.figQueued, 3], [t.figResearched, 1], [t.figArchived, 1]]) {
+  for (const [label, value] of [[t.figTotal, 125], [t.figQueued, 4], [t.figResearched, 1], [t.figArchived, 1]]) {
     assert.match(html, new RegExp(`<dd class="num[^"]*">${value}</dd><dt[^>]*>${label}</dt>`), label);
   }
-  assert.ok(html.includes(t.count(5, 125)));
+  assert.ok(html.includes(t.count(6, 125)));
   assert.ok(html.includes(t.range(1, 100, 125)) && html.includes(t.pageOf(1, 2)));
   // And the latest scan in a line, the earlier one folded
   for (const text of [t.latestScan, t.scanStatus.completed, t.strategy.incremental, t.added(4), t.updated(20), t.changed(3), t.earlierScans(1)]) {
@@ -425,7 +462,13 @@ test('ecosystem: figures, the latest scan, topics, filters and every card fact',
   await h.settle();
   assert.equal(h.calls.at(-1).path, '/api/ecosystem/profiles/repo-beta/retry');
   const done = h.html();
-  assert.ok(done.includes(t.retryDone) && done.includes(t.retried) && !done.includes('tick'));
+  assert.ok(done.includes(t.retryDone) && done.includes(t.retried));
+  // And it says only what was done: the failures cleared, not that a scan is queued or comes next
+  const english = pageHarness({ entry: 'pages/EcosystemListPage.tsx', exportName: 'EcosystemListPage', answer: () => ({}), lang: 'en',
+    mocks: ecoMocks }).t.ecosystem;
+  for (const words of [t, english]) {
+    assert.doesNotMatch(`${words.retried} ${words.retryDone}`, /排队|下一轮|重新抓取|queue|next shallow scan|fetches it again/i);
+  }
 });
 
 test('ecosystem repo: one request by id, the deep archive shown, scan history read when opened', async () => {
@@ -599,45 +642,60 @@ test('ecosystem batch: facts, candidates folded past twenty, stages in words, no
   assert.ok(html.includes('acme/repo-24'));
 });
 
-test('ecosystem research: dispatching says which repositories went, a refusal says why', async () => {
-  // Given the service's list, two of which carry the tag "agent"
+test('ecosystem research: the candidates are the ones a batch would send, the picked ones are sent', async () => {
+  // Given the service's candidates for two tags and its tags; the list would also hold repositories worded like them
   let refuse = false;
   const writes = [];
-  const answer = (key) => (key[1] === 'profiles' ? { data: answers.list } : {});
+  const answer = (key) => {
+    if (key[1] === 'candidates') return { data: answers.candidates };
+    if (key[1] === 'tags') return { data: answers.tags };
+    if (key[1] === 'profiles') return { data: answers.list };
+    return {};
+  };
+  const sent = { repo_id: 'repo-zeta', repo_full_name: 'owner/zeta', deep_review_id: 'review-1', prompt: 'p', timeout_seconds: 1800, project_id: null };
   const h = pageHarness({ entry: 'pages/EcosystemResearchPage.tsx', exportName: 'EcosystemResearchPage', answer, path: '/ecosystem/research',
     api: async (path, options) => {
+      if (!options?.method || options.method === 'GET') return {};
       writes.push([path, JSON.parse(options.body)]);
       if (refuse) throw new Error('no candidates');
-      return { dispatched: 1, intents: [{ repo_full_name: 'owner/gamma' }] };
+      return { success: true, dispatched: 1, intents: [sent] };
     } });
   const t = h.t.ecosystem;
-  assert.ok(h.html().includes(t.startWithTag) === false, 'candidates show');
-  const input = () => all(h.render(), (node) => node.props?.id === 'tag-input')[0];
-  input().props.onChange({ target: { value: 'agent' } });
-  input().props.onKeyDown({ key: 'Enter', preventDefault() {} });
+  // Then before a tag nothing is asked for, the existing tags are offered
   let html = unescape(h.html());
-  for (const text of [t.goal, t.tags, t.minStars, t.removeTag('agent'), 'owner/alpha', 'owner/gamma', t.stages.shallow_failed, t.dispatch(0)]) {
+  assert.ok(html.includes(t.startWithTag));
+  assert.ok(html.includes('<option value="memory_system">') && html.includes('<option value="mcp">'));
+  assert.deepEqual(h.queries.filter((q) => q.enabled !== false && ['candidates', 'profiles'].includes(q.queryKey[1])), []);
+  // When the two tags are added
+  const input = () => all(h.render(), (node) => node.props?.id === 'tag-input')[0];
+  for (const tag of ['memory_system', 'mcp']) {
+    input().props.onChange({ target: { value: tag } });
+    input().props.onKeyDown({ key: 'Enter', preventDefault() {} });
+  }
+  // Then the page lists the service's candidates, asked by those tags and the stars floor, and nothing of its own
+  html = unescape(h.html());
+  const asked = h.queries.filter((q) => q.queryKey[1] === 'candidates').at(-1);
+  await asked.queryFn();
+  assert.equal(h.calls.at(-1).path, '/api/ecosystem/lifecycle/candidates?tags=memory_system&tags=mcp&min_stars=1000&limit=50');
+  for (const text of [t.goal, t.tags, t.minStars, t.removeTag('mcp'), 'owner/zeta', 'zeta in one line', t.dispatch(0)]) {
     assert.ok(html.includes(text), text);
   }
-  assert.ok(!html.includes('owner/beta'), 'only the two carrying the tag');
-  // And a tag found only in what the list says of a repository keeps it
-  input().props.onChange({ target: { value: 'line' } });
-  input().props.onKeyDown({ key: 'Enter', preventDefault() {} });
-  assert.ok(unescape(h.html()).includes('owner/gamma'), 'the one-line summary carries "line"');
-  control(h.render(), t.removeTag('line')).props.onClick();
-  // When one is picked and the service refuses, Then the reason shows
-  all(h.render(), (node) => node.props?.['aria-label'] === t.pick('owner/gamma'))[0].props.onChange();
+  assert.ok(!html.includes('owner/alpha'), 'tagged and worded alike, but reviewed: the service does not offer it');
+  assert.deepEqual(h.queries.filter((q) => q.queryKey[1] === 'profiles'), [], 'the list is not asked');
+  // When it is picked and the service refuses, Then the reason shows
+  all(h.render(), (node) => node.props?.['aria-label'] === t.pick('owner/zeta'))[0].props.onChange();
   refuse = true;
   control(h.render(), t.dispatch(1)).props.onClick();
   await h.settle();
   assert.ok(h.html().includes(t.dispatchFailed('no candidates')));
-  // When it goes through, Then the page names what went and says a session has to claim it, with no word for an agent
+  // When it goes through, Then the picked repository is what was asked for, and the page names what went
   refuse = false;
   control(h.render(), t.dispatch(1)).props.onClick();
   await h.settle();
-  assert.deepEqual(writes.at(-1), ['/api/ecosystem/lifecycle/request_batch', { tags: ['agent'], min_stars: 1000, limit: 1, research_goal: '' }]);
+  assert.deepEqual(writes.at(-1), ['/api/ecosystem/lifecycle/request_batch',
+    { tags: ['memory_system', 'mcp'], min_stars: 1000, limit: 1, research_goal: '', repo_ids: ['repo-zeta'] }]);
   html = unescape(h.html());
-  assert.ok(html.includes(t.dispatched(1, 'owner/gamma')));
+  assert.ok(html.includes(t.dispatched(1, 'owner/zeta')));
   assert.ok(!/intent|Leader|Agent 工具|Stage 1/.test(html));
 });
 

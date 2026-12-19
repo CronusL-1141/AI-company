@@ -54,6 +54,9 @@ from aiteam.types import (
 
 logger = logging.getLogger(__name__)
 
+# How many tagged repositories a candidate search reads at a time.
+_CANDIDATES_PAGE = 200
+
 
 # ============================================================
 # Constants
@@ -251,6 +254,43 @@ class EcosystemLifecycleService:
     # Stage 1 — request_deep_review_batch + apply_architecture_md
     # ------------------------------------------------------------------
 
+    async def deep_review_candidates(
+        self,
+        *,
+        tags: list[str] | None = None,
+        min_stars: int | None = None,
+        repo_ids: list[str] | None = None,
+    ) -> list[EcosystemRepoProfile]:
+        """Every repository a Stage 1 batch for these tags would send, in the order it sends them.
+
+        The one rule of what a batch picks, for the batch and for whoever lists its
+        candidates first: carries every tag (stored tag links, AND), at least
+        ``min_stars``, most stars first, and due an architecture review
+        (``_awaits_architecture``). ``repo_ids`` narrows to those repositories.
+
+        Raises:
+            ValueError: tags 为空时。
+        """
+        if not tags:
+            raise ValueError("tags 不能为空：Stage 1 必须按标签筛选候选")
+        floor = await self._min_stars(min_stars)
+        candidates: list[EcosystemRepoProfile] = []
+        offset = 0
+        while True:
+            page, total = await self._repo.search_ecosystem_profiles_extended(
+                min_stars=floor,
+                tags=list(tags),
+                tag_match_mode="all",
+                limit=_CANDIDATES_PAGE,
+                offset=offset,
+                project_id=self._project_id or None,
+                id_filter=repo_ids,
+            )
+            candidates += [p for p in page if await self._awaits_architecture(p)]
+            offset += len(page)
+            if not page or offset >= total:
+                return candidates
+
     async def request_deep_review_batch(
         self,
         *,
@@ -258,85 +298,28 @@ class EcosystemLifecycleService:
         min_stars: int | None = None,
         limit: int = 20,
         research_goal: str = "",
+        repo_ids: list[str] | None = None,
     ) -> list[DeepReviewBatchIntent]:
-        """Stage 1 候选派遣：拉 active+shallow_done+tags 的仓 → 创建 review row。
+        """Stage 1 候选派遣：取前 ``limit`` 个候选（``deep_review_candidates``）→ 创建 review row。
 
         Args:
             tags: 必填候选筛选标签列表（AND 语义）。空则报错。
             min_stars: 项目设置的 min_stars 默认；显式传则覆盖。
-            limit: 最多拉多少候选 (默认 20)。
+            limit: 最多派出多少个候选 (默认 20)。
             research_goal: 研究目标短语，注入 sub-agent prompt。
+            repo_ids: 只在这些仓里选（页面勾选的候选）；None 不限。
 
         Returns:
-            每个候选仓一个 ``DeepReviewBatchIntent``，调用方据此 spawn
+            每个派出的仓一个 ``DeepReviewBatchIntent``，调用方据此 spawn
             researcher agent。
 
         Raises:
             ValueError: tags 为空时。
         """
-        if not tags:
-            raise ValueError("tags 不能为空：Stage 1 必须按标签筛选候选")
-
-        # 解析 min_stars 默认 (项目 settings)
-        if min_stars is None and self._project_id:
-            settings = await self._repo.get_ecosystem_project_settings(
-                self._project_id
-            )
-            if settings is not None:
-                min_stars = settings.min_stars
-        if min_stars is None:
-            min_stars = 1000
-
-        # 拉候选 — 必须 active + shallow_done + 包含所有 tags
-        profiles, _ = await self._repo.search_ecosystem_profiles_extended(
-            min_stars=min_stars,
-            tags=list(tags),
-            tag_match_mode="all",
-            limit=limit,
-            offset=0,
-            project_id=self._project_id or None,
-        )
+        candidates = await self.deep_review_candidates(tags=tags, min_stars=min_stars, repo_ids=repo_ids)
 
         intents: list[DeepReviewBatchIntent] = []
-        for p in profiles:
-            if not p.is_active or p.is_deleted or p.is_private_now:
-                continue
-            # 必须有 shallow_summary 才进入 Stage 1
-            if not p.shallow_summary:
-                continue
-            # 同仓已有未完成 architecture review 则跳过
-            existing = await self._repo.list_deep_reviews_by_stage(
-                EcosystemStageStatus.ARCHITECTURE_DONE,
-                repo_id=p.id,
-                project_id=self._project_id or None,
-            )
-            if existing:
-                continue
-            # D5 收敛：在飞判据只看权威轴 stage_status（status 已停写 running，
-            # 旧 status∈{QUEUED,RUNNING} 条件对新行恒假会导致重复派遣）。
-            # 两种在飞形态：
-            #   ① stage=queued —— Stage 0 浅扫仍在飞；
-            #   ② stage=shallow_done 且 architecture_md 为空且 claimed_by 非空
-            #      —— 本方法此前派出的 Stage 1 架构评审在飞（建行即带
-            #      claimed_by，stage 推进时由 choke point 自动释放）。
-            in_flight = False
-            current = await self._repo.list_deep_reviews(
-                repo_id=p.id, project_id=self._project_id or None
-            )
-            for row in current:
-                if row.stage_status == EcosystemStageStatus.QUEUED:
-                    in_flight = True
-                    break
-                if (
-                    row.stage_status == EcosystemStageStatus.SHALLOW_DONE
-                    and row.architecture_md == ""
-                    and row.claimed_by
-                ):
-                    in_flight = True
-                    break
-            if in_flight:
-                continue
-
+        for p in candidates[:limit]:
             # D5：不传 status（由 create_deep_review 按 stage 派生为 completed，
             # 与回填 F1 映射一致），建行原子携带 claimed_by 表达 Stage 1 在飞，
             # 同时堵住 claim_next_review_repo 对在飞行的双认领。
@@ -381,6 +364,52 @@ class EcosystemLifecycleService:
             len(intents),
         )
         return intents
+
+    async def _min_stars(self, min_stars: int | None) -> int:
+        """The stars floor of a Stage 1 batch: the given one, else the project's setting, else 1000."""
+        if min_stars is None and self._project_id:
+            settings = await self._repo.get_ecosystem_project_settings(
+                self._project_id
+            )
+            if settings is not None:
+                min_stars = settings.min_stars
+        return 1000 if min_stars is None else min_stars
+
+    async def _awaits_architecture(self, p: EcosystemRepoProfile) -> bool:
+        """Whether a tagged repository is due a Stage 1 architecture review now."""
+        if not p.is_active or p.is_deleted or p.is_private_now:
+            return False
+        # 必须有 shallow_summary 才进入 Stage 1
+        if not p.shallow_summary:
+            return False
+        # 同仓已有做完的 architecture review 则不再派
+        existing = await self._repo.list_deep_reviews_by_stage(
+            EcosystemStageStatus.ARCHITECTURE_DONE,
+            repo_id=p.id,
+            project_id=self._project_id or None,
+        )
+        if existing:
+            return False
+        # D5 收敛：在飞判据只看权威轴 stage_status（status 已停写 running，
+        # 旧 status∈{QUEUED,RUNNING} 条件对新行恒假会导致重复派遣）。
+        # 两种在飞形态：
+        #   ① stage=queued —— Stage 0 浅扫仍在飞；
+        #   ② stage=shallow_done 且 architecture_md 为空且 claimed_by 非空
+        #      —— request_deep_review_batch 此前派出的 Stage 1 架构评审在飞（建行即带
+        #      claimed_by，stage 推进时由 choke point 自动释放）。
+        current = await self._repo.list_deep_reviews(
+            repo_id=p.id, project_id=self._project_id or None
+        )
+        for row in current:
+            if row.stage_status == EcosystemStageStatus.QUEUED:
+                return False
+            if (
+                row.stage_status == EcosystemStageStatus.SHALLOW_DONE
+                and row.architecture_md == ""
+                and row.claimed_by
+            ):
+                return False
+        return True
 
     async def apply_architecture_md(
         self,

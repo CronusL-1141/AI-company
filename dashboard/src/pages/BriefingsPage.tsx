@@ -35,21 +35,21 @@ const URGENCY_TONE: Record<string, string> = { high: 'bad', medium: 'warn', low:
 const KIND_TONE: Record<string, string> = { action: 'warn', decision: 'warn', blocked: 'bad', done: 'ok', status: 'mute' };
 
 /** What the page lists when the address names nothing: the first kind that has something waiting. */
-function firstWaiting(summary: NoticeSummary | undefined): View {
-  if (!summary || summary.notices > 0) return 'notices';
+function firstWaiting(summary: NoticeSummary): View {
+  if (summary.notices > 0) return 'notices';
   if (summary.briefings > 0) return 'decisions';
   return summary.tasks > 0 ? 'tasks' : 'notices';
 }
 
 /**
- * The view the page opens on when the address names none: chosen once, from the first answer of
- * the figures (or their failure), and kept. A later refresh never moves the user off the list they
- * are reading or writing in; before the figures answer, nothing is listed on a guess.
+ * The view the page opens on when the address names none: chosen once, from the first figures that
+ * load, and kept. A later refresh never moves the user off the list they are reading or writing in;
+ * until figures load (a failure is no figures), nothing is listed on a guess.
  */
-function useDefaultView(summary: { data?: NoticeSummary; error: unknown }): View | null {
+function useDefaultView(figures: NoticeSummary | undefined): View | null {
   const [chosen, setChosen] = useState<View | null>(null);
-  if (chosen === null && (summary.data || summary.error)) {
-    const first = firstWaiting(summary.data);
+  if (chosen === null && figures) {
+    const first = firstWaiting(figures);
     setChosen(first);
     return first;
   }
@@ -314,7 +314,7 @@ export function BriefingsPage() {
   const summary = useNoticeSummary(lang);
   const [search, setSearch] = useSearchParams();
   const asked = search.get('view') as View | null;
-  const fallback = useDefaultView(summary);
+  const fallback = useDefaultView(summary.data);
   const view: View | null = asked && VIEWS.includes(asked) ? asked : fallback;
   const { showToast, toastNode } = useToast();
   const counts = summary.data;
@@ -327,6 +327,7 @@ export function BriefingsPage() {
           { key: 'decisions', label: all.notices.tabDecisions, value: counts ? counts.briefings : null },
           { key: 'tasks', label: all.taskManage.waitingTitle, value: counts ? counts.tasks : null },
         ]} />
+        {summary.error && <p role="alert" className="d-trouble inline">{all.common.loadFailed(reason(summary.error))}</p>}
       </section>
       {view === 'notices' && <Notices showToast={showToast} />}
       {view === 'decisions' && <Decisions showToast={showToast} />}

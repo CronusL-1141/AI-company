@@ -464,12 +464,12 @@ export function useUpdateProjectSettings(projectId: string | null) {
 // v1.5.0-E: Failed repo retry
 // ============================================================
 
-/** POST /api/ecosystem/profiles/{repo_id}/retry — 立即重试失败的仓 */
+/** POST /api/ecosystem/profiles/{repo_id}/retry: clears the failure count and the last error, no more. */
 export function useRetryFailedRepo() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: async (repoId: string) =>
-      apiFetch<{ success: boolean; repo_full_name: string; next_action: string }>(
+      apiFetch<{ success: boolean; repo_id: string; repo_full_name: string; reason: string; fetch_failure_count: number; last_fetch_error: string }>(
         `/api/ecosystem/profiles/${repoId}/retry`,
         {
           method: 'POST',
@@ -508,9 +508,12 @@ export interface LifecycleBatchInput {
   min_stars?: number | null;
   limit?: number;
   research_goal?: string;
+  /** Only these candidates, the ones picked; the service still sends none it would not offer. */
+  repo_ids?: string[];
 }
 
 export function useLifecycleRequestBatch() {
+  const qc = useQueryClient();
   return useMutation({
     mutationFn: async (input: LifecycleBatchInput) =>
       apiFetch<LifecycleBatchResponse>(`/api/ecosystem/lifecycle/request_batch`, {
@@ -521,8 +524,58 @@ export function useLifecycleRequestBatch() {
           min_stars: input.min_stars ?? null,
           limit: input.limit ?? 20,
           research_goal: input.research_goal ?? '',
+          repo_ids: input.repo_ids ?? [],
         }),
       }),
+    // What went is no longer a candidate, and its stage has moved.
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ['ecosystem', 'candidates'] });
+      void qc.invalidateQueries({ queryKey: ['ecosystem', 'profiles'] });
+    },
+  });
+}
+
+/** Candidates of a Stage 1 batch, as the list gives repositories; `total` counts every one. */
+export interface DeepReviewCandidatesResponse {
+  profiles: EcosystemRepoListItem[];
+  total: number;
+  limit: number;
+}
+
+const CANDIDATES_READ = 50;
+
+/**
+ * GET /api/ecosystem/lifecycle/candidates: the repositories a batch for these tags would send,
+ * by the batch's own rule (stored tags, the stars floor, due a review), in its order. Nothing is
+ * asked before a tag.
+ */
+export function useDeepReviewCandidates(tags: string[], minStars: number) {
+  const params = new URLSearchParams();
+  for (const tag of tags) params.append('tags', tag);
+  params.set('min_stars', String(minStars));
+  params.set('limit', String(CANDIDATES_READ));
+  return useQuery({
+    queryKey: ['ecosystem', 'candidates', tags, minStars],
+    queryFn: () => apiFetch<DeepReviewCandidatesResponse>(`/api/ecosystem/lifecycle/candidates?${params.toString()}`),
+    enabled: tags.length > 0,
+  });
+}
+
+/** A tag of the dictionary (GET /api/ecosystem/tags), what candidates are found by. */
+export interface EcosystemTagName {
+  id: string;
+  name: string;
+  aliases: string[];
+  category: string;
+  description: string;
+  created_at: string | null;
+}
+
+export function useEcosystemTagNames() {
+  return useQuery({
+    queryKey: ['ecosystem', 'tags'],
+    queryFn: () => apiFetch<{ tags: EcosystemTagName[]; total: number }>('/api/ecosystem/tags'),
+    staleTime: 60_000,
   });
 }
 
