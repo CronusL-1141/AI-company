@@ -5,7 +5,8 @@ import { useT } from '@/i18n';
 import { cn } from '@/lib/utils';
 import type { DigestItem, TaskWallDigest } from '@/types';
 import type { WallFilter } from './KanbanColumn';
-import { activityLabel, priorityConfig, statusConfig } from './TaskCard';
+import { activityLabel, statusConfig } from './TaskCard';
+import { PriorityTag } from './PriorityTag';
 import { FILTER_OF } from './wallAddress';
 import { FoldToggle } from '@/components/desk/Fold';
 
@@ -117,14 +118,10 @@ export function WallSummary({ digest, filter, onFilter, onOpen, onShowDone }: {
           )}
         </List>
         <List title={t.desk.next} empty={digest.top.length === 0 && t.tasks.overviewTopEmpty}>
-          {digest.top.map((item) => {
-            const priority = priorityConfig(item.priority, t);
-            return (
-              <Row key={item.id} item={item} onOpen={onOpen}
-                lead={<span className={cn('d-tag', priority.className)}>{priority.label}</span>}
-                trail={<span className="lead num end">{t.tasks.wallDays(days(item.wall_days))}</span>} />
-            );
-          })}
+          {digest.top.map((item) => (
+            <Row key={item.id} item={item} onOpen={onOpen} lead={<PriorityTag priority={item.priority} />}
+              trail={<span className="lead num end">{t.tasks.wallDays(days(item.wall_days))}</span>} />
+          ))}
         </List>
       </div>
     </section>

@@ -2,6 +2,7 @@
 // screen answers, that every number and action the pages had is still on them (folded or moved,
 // never dropped), and that every write ends visibly, in success and in refusal.
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { all, control, event, pageHarness, textOf } from './page-harness.mjs';
 
@@ -211,6 +212,58 @@ test('creating a task says so; a refusal stays in the dialog with the reason', a
       assert.match(html, new RegExp(`role="status"[^>]*>${h.t.common.saved}<`));
     }
   }
+});
+
+/** Every priority a rendered tree shows: its words, and how many of its bars there are and are lit. */
+function priorities(tree) {
+  return all(tree, (node) => String(node.props.className ?? '').split(' ').includes('d-prio')).map((node) => {
+    const bars = all(node, (part) => part.type === 'rect');
+    return { text: textOf(node), critical: String(node.props.className).split(' ').includes('critical'),
+      bars: bars.length, lit: bars.filter((bar) => bar.props.className === 'on').length };
+  });
+}
+
+test('a priority reads by its shape, the same wherever it shows: a solid danger tag, or three, two or one lit bars', () => {
+  // Given a task of each priority on the wall, under next, in the finished list, and the critical one open
+  const levels = ['critical', 'high', 'medium', 'low'];
+  const rows = levels.map((priority) => ({ id: `done-${priority}`, title: `Done ${priority}`, priority, completed_at: at(1),
+    created_at: at(2), parent_id: null }));
+  for (const lang of ['zh', 'en']) {
+    const h = pageHarness({
+      entry: 'pages/TasksPage.tsx', exportName: 'TasksPage', search: 'project=p1&show=done&task=critical', path: '/tasks', lang,
+      answer: ([key, id]) => {
+        if (key === 'health') return health;
+        if (key === 'projects') return { data: { data: [project], total: 1 } };
+        if (key === 'project-task-wall') return { data: { ...wall, digest: { ...digest, top: levels.map((priority) => item(priority, { priority })) },
+          wall: { short: levels.map((priority) => task(priority, { priority })), mid: [], long: [] } } };
+        if (key === 'project-task-completed') return { data: { pages: [{ completed: rows, completed_has_more: false }] } };
+        if (key === 'tasks' && id) return { data: { data: task(id, { priority: id }) } };
+        return {};
+      },
+    });
+    const t = h.t.taskCard;
+    // When the page shows, Then each priority shows as its own shape: on the card, under next, in the finished list, in the detail
+    const words = { critical: t.priorityCritical, high: t.priorityHigh, medium: t.priorityMedium, low: t.priorityLow };
+    const shape = (priority) => (priority === 'critical'
+      ? { text: `!${words.critical}`, critical: true, bars: 0, lit: 0 }
+      : { text: words[priority], critical: false, bars: 3, lit: { high: 3, medium: 2, low: 1 }[priority] });
+    const expected = [...levels, ...levels, ...levels, 'critical'].map(shape);
+    const shown = priorities(h.render());
+    assert.equal(shown.length, expected.length, `${lang}: cards, next, finished and the detail`);
+    assert.deepEqual([...shown].sort((a, b) => a.text.localeCompare(b.text)), [...expected].sort((a, b) => a.text.localeCompare(b.text)), lang);
+  }
+  // And the project list's top tasks show the same
+  const list = listPage();
+  control(all(list.render(), (node) => node.type === 'article')[0], list.t.projects.more(1), { exact: false }).props.onClick();
+  assert.deepEqual(priorities(list.render()), [{ text: list.t.taskCard.priorityHigh, critical: false, bars: 3, lit: 3 }]);
+  // And the colours are the levels': high its own warm colour, medium amber, low grey, the unlit bars faint in the same colour
+  const desk = readFileSync(new URL('../src/components/desk/desk.css', import.meta.url), 'utf8');
+  for (const [level, colour] of [['high', '--priority-high'], ['medium', '--warning'], ['low', '--muted-foreground']]) {
+    assert.match(desk, new RegExp(`\\.d-prio\\.${level} \\{ --prio: var\\(${colour}\\); \\}`), level);
+  }
+  assert.match(desk, /\.d-prio rect \{ fill: var\(--prio\); opacity: \.22; \}/);
+  assert.match(desk, /\.d-prio rect\.on \{ opacity: 1; \}/);
+  assert.match(desk, /\.d-prio\.critical \{[^}]*background: var\(--destructive\); color: var\(--destructive-foreground\);/);
 });
 
 /* ---------- the project list ---------- */

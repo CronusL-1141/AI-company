@@ -119,12 +119,16 @@ test('every exception on the list is still in its file', () => {
 
 const theme = readFileSync(join(SRC, THEME), 'utf8');
 
-/** The custom properties a rule of theme.css declares. */
-function declared(selector) {
+/** The body of the first rule of theme.css with this selector. */
+function block(selector) {
   const start = theme.indexOf(`${selector} {`);
   assert.notEqual(start, -1, `${THEME} has no ${selector} block`);
-  const body = theme.slice(start, theme.indexOf('\n}', start));
-  return [...body.matchAll(/^\s*(--[\w-]+)\s*:/gm)].map((match) => match[1]).sort();
+  return theme.slice(start, theme.indexOf('\n}', start));
+}
+
+/** The custom properties a rule of theme.css declares. */
+function declared(selector) {
+  return [...block(selector).matchAll(/^\s*(--[\w-]+)\s*:/gm)].map((match) => match[1]).sort();
 }
 
 test('every colour has a value in both schemes', () => {
@@ -158,11 +162,21 @@ test('every colour name the code uses is defined', () => {
   assert.deepEqual([...missing], []);
 });
 
-test('work in progress is the overview\'s ink everywhere, and a task still to do is grey', () => {
-  // One ink for running: the overview's doing segment and the tone running tags and edges use.
-  assert.match(theme, /^\s*--info:\s*color-mix\(in srgb, var\(--foreground\) 78%, transparent\);/m);
-  assert.match(theme, /^\s*--info-ink:\s*var\(--foreground\);/m);
+test('work in progress is blue everywhere, and a task still to do is grey', () => {
+  // Running is blue, one per scheme: the maintainer's ruling of 2026-12-19 (decision b603d742 on the task wall) after
+  // the page's ink made a running card's edge hard to tell from the card's own outline. Its tint and outline follow it.
+  for (const [selector, fill, ink] of [[':root', '#2563eb', '#1d4ed8'], ['[data-scheme="dark"]', '#60a5fa', '#93c5fd']]) {
+    assert.match(block(selector), new RegExp(`^\\s*--info:\\s*${fill};`, 'm'), selector);
+    assert.match(block(selector), new RegExp(`^\\s*--info-ink:\\s*${ink};`, 'm'), selector);
+  }
+  assert.match(theme, /^\s*--info-soft:\s*color-mix\(in oklab, var\(--info\) var\(--tint\), transparent\);/m);
+  assert.match(theme, /^\s*--info-line:\s*color-mix\(in oklab, var\(--info\) var\(--tint-line\), transparent\);/m);
+  // The overview's doing segment and the rail's bars, a running card's edge, the workflow dot and the lanes' fill.
   assert.match(readFileSync(join(SRC, 'components/desk/desk.css'), 'utf8'), /\.s-doing \{ background: var\(--info\); \}/);
+  const pages = readFileSync(join(SRC, 'components/desk/pages.css'), 'utf8');
+  assert.match(pages, /\.d-task\.doing \{ box-shadow: inset 3px 0 0 var\(--info\)/);
+  assert.match(readFileSync(join(SRC, 'pages/WorkflowsPage.tsx'), 'utf8'), /'bg-info animate-pulse'/);
+  assert.match(readFileSync(join(SRC, 'components/execution/LaneStateBadge.tsx'), 'utf8'), /running: \{[^}]*fill: 'bg-info'/);
   // The task status map every task view reads: waiting is quiet, only what needs a look is amber.
   const code = ts.transpileModule(readFileSync(join(SRC, 'components/tasks/TaskCard.tsx'), 'utf8'), { compilerOptions: {
     module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX,

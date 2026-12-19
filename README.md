@@ -567,50 +567,50 @@ npm run dev
 
 ## Dashboard Screenshots
 
-These screenshots show the v1.15.0 Dashboard running on a seeded demo database (`scripts/demo_seed.py`): a fictional product team working with Claude Code and Codex sessions. Names, numbers and times are sample data, not measurements from a real project. The captions explain what each view shows.
+These screenshots show the Dashboard running on a seeded demo database (`scripts/demo_seed.py`): a fictional product team working with Claude Code and Codex sessions. Names, numbers and times are sample data, not measurements from a real project. The sidebar keeps Overview, Tasks, Projects, Reports and Usage in view and puts every other page under **More**. The captions explain what each view shows.
 
-### Command Center
-Every active team on one screen, as the hooks recorded it: Claude Code teams, a Codex session whose members keep their native names, and the fan-out agents of a running workflow. The banner and the Pending card show what currently waits on you.
-![Command Center](docs/screenshots/dashboard-home-en.png)
+### Overview
+The overview starts from what is busy. The rail on the left lists the projects with a session at work first, each with a task bar, and folds the quiet ones away. The pane on the right shows the picked project: tasks done in the last 7 days, running, on hold and to do; each session at work with its host, helpers and running time; what is on hold and what comes next; then recent activity, reports and workflow runs. The banner on top shows what currently waits on you.
+![Overview](docs/screenshots/dashboard-home-en.png)
 
 ### Task Board
-The task wall opens with the digest that `task_list_project` also leads with: open work by horizon, stale and blocked counts, recent activity, the top five and what is stuck. Session briefs carry only its counts. Below it, the short-, mid- and long-term columns list running work by latest activity and the backlog by score.
+The task wall opens with the digest that `task_list_project` also leads with: tasks done in the last 7 days, running, on hold and to do; the open, stale, longest-on-hold, long-untouched and newly created counts; then recent activity, what is on hold or stale, and what comes next. Session briefs carry only its counts. Below it, the short-, mid- and long-term columns list running work by latest activity and the backlog by score.
 ![Task Board](docs/screenshots/task-board-en.png)
 
 ### Unified Search
 The search box in the header finds tasks, memos, reports and workflow IDs locally, without a model call.
 ![Unified Search](docs/screenshots/unified-search-en.png)
 
-### Pending - Notices
-One bilingual ledger holds what OS tells you at session start or on your next message: waiting decisions, mentions addressed to the Claude or Codex Leader, and a Codex-only hook trust finding snoozed for a day. Blocks and branch switches that were shown on the spot stay below as a read-only record.
-![Pending Notices](docs/screenshots/pending-notices-en.png)
+### Pending
+One page for what waits on you, in three counts: notices that ask you to act, decisions that agents raised, and tasks waiting on your decision. Pick a count to list it. Here it lists the decisions, each with options, a recommendation, tags and urgency: resolve one with your answer or dismiss it. The total feeds the sidebar badge and the banner.
+![Pending](docs/screenshots/pending-decisions-en.png)
 
-### Pending - Decisions
-Questions that agents raised for you, each with options, a recommendation, tags and urgency. Resolve one with your answer or dismiss it; the count feeds the sidebar badge and the banner.
-![Pending Decisions](docs/screenshots/pending-decisions-en.png)
-
-### Project Detail - Leaders and Worktrees
-The Leaders working in the project right now, from both hosts: two Claude Code sessions with their context watermarks and a Codex Leader, each with its current task. Below them are the project's Git worktrees with uncommitted-change and merge status.
+### Project Detail - Sessions at Work
+A project's page opens with the same task bar as the overview, its current and past teams and recorded sessions, and tabs for teams and sessions, usage and ecosystem settings. The sessions at work come first: each Claude Code Leader card shows the session's title, model, current task, session ID and context watermark. Further down are the Codex Leader with its members, the teams, workflow runs and the project's Git worktrees.
 ![Project Detail](docs/screenshots/project-detail-en.png)
 
 ### Agent Board
-Members with fresh working evidence, grouped by the Leader or workflow that dispatched them. Codex members keep their native nicknames, separate from their roles; waiting and historical members are folded away.
+Members with fresh working evidence, grouped by the Leader or workflow that dispatched them. The order holds from one refresh to the next: teams as they formed, the Leader first, then members as they were sent out. Each card shows what the member was dispatched to do, its latest step (such as the file it is reading) and how long ago, its role and its context watermark. Codex members keep their native nicknames; waiting and earlier members are folded at the bottom.
 ![Agent Board](docs/screenshots/agent-lanes-en.png)
 
 ### Workflows
-Every Claude Code Workflow run is recorded automatically with its phases, planned and actual agent counts, tokens, tool calls and duration. Filter the list by project or status.
+Every Claude Code Workflow run is recorded automatically: running ones on top, then the latest runs, each with its phases, actual and planned agent counts, tokens, tool calls and duration. Filter the list by project or status.
 ![Workflows](docs/screenshots/workflows-en.png)
 
 ### Workflow Detail - Phase Swim Lane and Per-Agent Telemetry
 One Claude Code Workflow run: every phase's agents on a shared timeline, with the failed contract check in red, and a table of tokens, tool calls, duration and state for each agent.
 ![Workflow Detail](docs/screenshots/workflow-detail-en.png)
 
+### Usage Overview
+The Usage page opens on Claude Code and Codex together: the last 30 days in API-equivalent dollars, messages, output tokens, active days and streak; each project's share; a year-long activity heatmap; then the last 7 days and the last 24 hours by model. Filter by project or host, or switch the figures to tokens or messages. Amounts are converted at public API prices, not an actual bill.
+![Usage Overview](docs/screenshots/usage-overview-en.png)
+
 ### Plan Usage (Codex)
-Estimated plan capacity in API-equivalent dollars for the 5-hour and weekly windows, next to the native percentage used, and the monitor that keeps sampling while the page is closed. These are local-sample estimates at standard API rates, not charges or balances.
+The Usage page's Plan (Codex) tab: estimated plan capacity in API-equivalent dollars for the 5-hour and weekly windows, next to the native percentage used, and the monitor that keeps sampling while the page is closed. These are local-sample estimates at standard API rates, not charges or balances.
 ![Plan Usage](docs/screenshots/plan-usage-en.png)
 
 ### Ecosystem Research Platform
-The tracked open-source repositories with stars, language and topic tags, each ready to open for research and integration. This page's interface text is not translated yet, so it appears in Chinese.
+The tracked open-source repositories: counts by research stage and the top topics up top, then each repository with stars, language and topic tags, ready to open for research and integration.
 ![Ecosystem](docs/screenshots/ecosystem-list-en.png)
 
 ---
