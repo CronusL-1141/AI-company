@@ -1,6 +1,5 @@
 import { useState, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
-import { useSyncNodes } from '@/api/sync';
 import { useUsageImports } from '@/api/usageTransfer';
 import { useUsageSeries } from '@/api/usageSeries';
 import { amountMeasure } from '@/components/usage-overview/amountMeasure';
@@ -13,30 +12,28 @@ import { YearCard } from '@/components/usage-overview/YearCard';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useT } from '@/i18n';
 import { useHarnessChoice } from '@/lib/harnessChoice';
-import { usageDeviceScope } from '@/lib/usageDevices';
 import { importedProjectNames } from '@/lib/usageProjects';
-import { useNodeFilter } from '@/stores/nodeFilter';
+import { useReadAgainWhenBack } from './useDeskOverview';
 
 /**
  * A project's usage in its pane: the last 30 days, the year by day, and the models it went to
- * (picking one shades the year by it alone). The usage page has the rest.
+ * (picking one shades the year by it alone). The usage page has the rest. Read on opening, as there;
+ * having no refresh button, a read that failed is asked again when the desk is back in touch.
  */
 export function PaneUsage({ projectId }: { projectId: string }) {
   const t = useT();
-  const { data: nodes } = useSyncNodes();
   const { data: imports } = useUsageImports();
-  const node = useNodeFilter((state) => state.node);
-  const usageNode = useNodeFilter((state) => state.usageNode);
   const [harness] = useHarnessChoice();
   const [only, setOnly] = useState<string | null>(null);
-  const year = useUsageSeries('day', 365, 'model', { project: projectId, node: usageDeviceScope(node, usageNode, imports), harness });
+  const year = useUsageSeries('day', 365, 'model', { project: projectId, harness });
+  useReadAgainWhenBack(year);
 
   let body: ReactNode;
   if (year.error) body = <LoadFailed error={year.error} />;
   else if (!year.data) body = <Skeleton className="h-40 w-full" />;
   else {
     const amounts = amountMeasure(t, [year.data.amounts]);
-    const groups = shownGroups(year.data.usage, t, nodes, importedProjectNames(imports ?? [], t.usageOverview.transfer));
+    const groups = shownGroups(year.data.usage, t, importedProjectNames(imports ?? [], t.usageOverview.transfer));
     const picked = groups.find(({ key }) => key === only) ?? null;
     body = (
       <>

@@ -6,7 +6,6 @@ import {
 } from '@/api/usageSeries';
 import type { Translations } from '@/i18n';
 import { readableHarness } from '@/lib/agentPresentation';
-import { nodeName, type SyncNodes } from '@/lib/nodes';
 import type { TipContent } from './ChartTip';
 import type { Figure } from './FigureList';
 import { leftOutNotes, type Measure, type Reading } from './measures';
@@ -21,8 +20,7 @@ export interface ShownGroup extends SeriesGroup {
 }
 
 function groupName(
-  group: Pick<SeriesGroup, 'key' | 'label'>, split: SeriesSplit, t: Translations,
-  nodes: SyncNodes | undefined, projectNames?: ReadonlyMap<string, string>,
+  group: Pick<SeriesGroup, 'key' | 'label'>, split: SeriesSplit, t: Translations, projectNames?: ReadonlyMap<string, string>,
 ): string {
   const text = t.usageOverview;
   if (group.key === OTHER_GROUP) return text.other;
@@ -32,20 +30,16 @@ function groupName(
       return group.label ?? text.unknownModel;
     case 'project':
       return projectNames?.get(group.key) ?? group.label ?? text.deletedProject(group.key.slice(0, 8));
-    case 'node':
-      return nodeName(group.label, nodes, t);
   }
 }
 
-export function shownGroups(
-  series: UsageSeries, t: Translations, nodes: SyncNodes | undefined, projectNames?: ReadonlyMap<string, string>,
-): ShownGroup[] {
+export function shownGroups(series: UsageSeries, t: Translations, projectNames?: ReadonlyMap<string, string>): ShownGroup[] {
   return series.groups.map((group) => ({
     ...group,
-    name: groupName(group, series.group_by, t, nodes, projectNames),
+    name: groupName(group, series.group_by, t, projectNames),
     fill: `var(--series-${group.color ?? (group.key === UNASSIGNED ? 'unassigned' : 'other')})`,
     holds: group.members.map((member) => ({
-      label: groupName(member, series.group_by, t, nodes, projectNames),
+      label: groupName(member, series.group_by, t, projectNames),
       value: `${member.requests.toLocaleString('en-US')} ${t.usageOverview.measureMessages}`,
     })),
   }));

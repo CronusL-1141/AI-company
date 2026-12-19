@@ -38,13 +38,14 @@ export function RunList({ overview, selection, inline }: Props) {
       </Fragment>
     );
   };
-  const quietRow = (id: string) => row(id, <span className="cut">{name(id)}</span>, 'd-pname');
+  // A name cut short shows in full on hover (data-tip: the rail's useCutTip).
+  const quietRow = (id: string) => row(id, <span className="cut" data-tip="">{name(id)}</span>, 'd-pname');
   const busyRow = (id: string, sessions: OverviewSession[]) => row(id, (
     <>
       <Bot harness={sessions[0].harness} />
       <span className="d-what">
-        <strong className="cut">{name(id)}</strong>
-        <small className="cut num">
+        <strong className="cut" data-tip="">{name(id)}</strong>
+        <small className="cut num" data-tip="">
           {sessions.length === 1
             ? <><SessionName session={sessions[0]} /> · {sessionDoing(sessions[0], desk)}</>
             : t.projects.sessionsRunning(sessions.length)}

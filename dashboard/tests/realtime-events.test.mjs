@@ -316,7 +316,41 @@ test('a connection that comes back refreshes everything at once, for the writes 
   t.mock.timers.tick(3_000);
   h.invalidations.length = 0;
   h.open();
-  assert.deepEqual(h.invalidations.sort(), ['activities', 'briefings', 'decisions', 'events', 'failure-events', 'meetings', 'notices', 'overview', 'project-task-wall', 'projects', 'task-wall', 'tasks', 'team-live-agents', 'team-names', 'teams', 'workflows']);
+  assert.deepEqual(h.invalidations.sort(), ['activities', 'briefings', 'decisions', 'events', 'failure-events', 'meetings', 'notices', 'overview', 'project-task-wall', 'projects', 'reports', 'task-wall', 'tasks', 'team-live-agents', 'team-names', 'teams', 'workflows']);
+});
+
+test("a project's reports follow its writes, come back with the connection after a failed read, and poll", async (t) => {
+  const h = harness(t);
+  // The latest reports of a project, as its pane asks for them: the first read fails, the service being away.
+  const service = { up: false, saved: ['first'] };
+  let reads = 0;
+  const observer = new QueryObserver(h.client, {
+    queryKey: ['reports', 'p1', '', 5],
+    queryFn: async () => { reads++; if (!service.up) throw new Error('Failed to fetch'); return [...service.saved]; },
+  });
+  t.after(observer.subscribe(() => {}));
+  await flushMicrotasks();
+  assert.equal(observer.getCurrentResult().status, 'error');
+  // When the service is back and the page connects again, then the list is read anew, without leaving the pane.
+  h.open();
+  h.close();
+  service.up = true;
+  h.open();
+  t.mock.timers.tick(200);
+  await flushMicrotasks();
+  assert.deepEqual(observer.getCurrentResult().data, ['first']);
+  // When a report is saved while the pane stays open, then the service's word on its table brings it.
+  service.saved.unshift('second');
+  t.mock.timers.tick(3_000);
+  h.changed('reports');
+  t.mock.timers.tick(200);
+  await flushMicrotasks();
+  assert.deepEqual(observer.getCurrentResult().data, ['second', 'first']);
+  assert.equal(reads, 3);
+  // What no message brings (another process wrote it) the minute's poll does.
+  const { pollPushedQueries, FALLBACK_REFRESH_MS } = h.rules;
+  pollPushedQueries(h.client);
+  assert.equal(h.client.getQueryDefaults(['reports', 'p1', '', 5]).refetchInterval, FALLBACK_REFRESH_MS);
 });
 
 test('a page shown again is caught up at once, however recently it was refreshed', async (t) => {

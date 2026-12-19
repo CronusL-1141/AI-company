@@ -6,6 +6,7 @@ import { useMinuteClock } from '@/components/desk/clock';
 import { ago, picked, pickFromSearch, sessionsKnown, type Selection } from '@/components/desk/deskModel';
 import { ProjectPane } from '@/components/desk/ProjectPane';
 import { RunList } from '@/components/desk/RunList';
+import { useCutTip } from '@/components/desk/tip';
 import { useDeskOverview } from '@/components/desk/useDeskOverview';
 import { Loading } from '@/components/shared/Loading';
 import { PHONE, useMedia } from '@/hooks/useMedia';
@@ -15,11 +16,13 @@ import { serverTimeMs } from '@/lib/datetime';
 const RECENT_SHOWN = 6;
 const NEXT_SHOWN = 6;
 
-/** The project picked on the left, on a card of its own. */
+/** The project picked on the left, on a card of its own; a name cut short in it shows in full on hover. */
 function Pane({ overview, selection, now }: { overview: Overview; selection: NonNullable<Selection>; now: number }) {
+  const tip = useCutTip();
   return (
-    <section className="d-pane">
+    <section className="d-pane" {...tip.handlers}>
       <ProjectPane projectId={selection.id} overview={overview} now={now} />
+      {tip.card}
     </section>
   );
 }

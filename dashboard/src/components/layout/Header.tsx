@@ -1,8 +1,7 @@
 import { useLocation, useMatch } from 'react-router-dom';
 import { GlobalSearch } from '@/components/layout/GlobalSearch';
-import { NodeFilter } from '@/components/sync/NodeFilter';
+import { CenterLink, NodeFilter } from '@/components/sync/NodeFilter';
 import { useT, type Translations } from '@/i18n';
-import { cn } from '@/lib/utils';
 
 type NavTitles = Translations['nav'];
 
@@ -42,13 +41,16 @@ export function Header() {
   const t = useT();
   const title = pageTitle(location.pathname, t.nav);
   const projectDetail = useMatch('/projects/:projectId');
+  // Usage counts every machine's and every imported computer's together: its views offer no machine to pick.
+  // An edge still links to the center, where every machine's records are.
   const usageView = location.pathname === '/usage/overview'
     || (projectDetail !== null && new URLSearchParams(location.search).get('tab') === 'usage');
 
   return (
-    <header className={cn('d-top', usageView && 'flex-wrap')}>
+    <header className="d-top">
       <h1>{title}</h1>
-      <NodeFilter usageView={usageView} />
+      {!usageView && <NodeFilter />}
+      <CenterLink />
       <GlobalSearch />
     </header>
   );

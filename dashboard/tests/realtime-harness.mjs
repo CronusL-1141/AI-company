@@ -45,11 +45,14 @@ export function harness(t) {
     return module.exports;
   }
   load(new URL('../src/hooks/useRealtimeEvents.ts', import.meta.url)).useRealtimeEvents();
+  const rules = load(new URL('../src/api/refreshRules.ts', import.meta.url));
   let cleanups = effects.map((effect) => effect());
   const unmount = () => cleanups.forEach((cleanup) => cleanup?.());
   t.after(() => { unmount(); client.clear(); focusManager.setFocused(undefined); });
   return {
     client, events, invalidations,
+    /** src/api/refreshRules.ts, as the hook reads it. */
+    rules,
     emit(type, data = {}) { options.onMessage({ data: JSON.stringify({ type: 'event', event_type: type, data }) }); },
     /** The service wrote rows of these tables. */
     changed(...tables) { options.onMessage({ data: JSON.stringify({ type: 'changed', channel: 'tables', tables }) }); },

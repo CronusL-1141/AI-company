@@ -7,7 +7,7 @@ import type { APIResponse } from '@/types';
 // reads. The four layers stay apart and nothing sums them. Dates and hours are the
 // service's local ones: shown as they are, never converted.
 
-export type SeriesSplit = 'model' | 'project' | 'node';
+export type SeriesSplit = 'model' | 'project';
 
 /** One group's usage in one step; a layer nobody measured is null, not 0. */
 export interface StepValue {
@@ -58,10 +58,12 @@ export interface UsageSeries {
 export const OTHER_GROUP = 'other';
 export const UNASSIGNED = 'unassigned';
 
-/** Whose usage: a project id, `unassigned` or '' for all; a machine ('' names the unrecorded) or null for all; a host or '' for all. */
+/**
+ * Whose usage: a project id, `unassigned` or '' for all; a host or '' for all. Every machine's usage
+ * and every imported computer's count together: no view of usage narrows it to one.
+ */
 export interface SeriesScope {
   project: string;
-  node: string | null;
   harness: string;
 }
 
@@ -84,10 +86,9 @@ export function useUsageSeries(
   return useQuery({
     ...readOnOpen,
     enabled,
-    queryKey: [...SERIES_KEY, scope.project, scope.node, scope.harness, grain, span, split, fold],
+    queryKey: [...SERIES_KEY, scope.project, scope.harness, grain, span, split, fold],
     queryFn: async () => {
       const query = new URLSearchParams({ grain, span: String(span), group_by: split, project_id: scope.project });
-      if (scope.node !== null) query.set('origin', scope.node);
       if (scope.harness) query.set('harness', scope.harness);
       if (!fold) query.set('fold', 'false');
       const [usage, amounts] = await Promise.all([
@@ -97,8 +98,7 @@ export function useUsageSeries(
     },
     // Another split of the same usage replaces the charts in place; another scope's never stand in.
     placeholderData: (previous, query) => (
-      query?.queryKey[2] === scope.project && query.queryKey[3] === scope.node && query.queryKey[4] === scope.harness
-        ? previous : undefined),
+      query?.queryKey[2] === scope.project && query.queryKey[3] === scope.harness ? previous : undefined),
   });
 }
 
