@@ -22,7 +22,7 @@ import { LiveIndicator } from '@/components/shared/LiveIndicator';
 import { RelativeTime } from '@/components/shared/RelativeTime';
 import { ContextWatermarkText } from '@/components/shared/ContextWatermarkBar';
 import { useToast } from '@/components/shared/useToast';
-import { StatusBadge as WorkflowStatusBadge } from '@/pages/WorkflowsPage';
+import { RunStatusBadge as WorkflowStatusBadge } from '@/components/workflows/RunStatus';
 import { useRunTask } from '@/api/tasks';
 import { useCreateMeeting } from '@/api/meetings';
 import { useTeamActivities } from '@/api/activities';

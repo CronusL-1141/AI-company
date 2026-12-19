@@ -60,7 +60,7 @@ function world(lang, mocks = {}) {
   const load = loader({
     '@/i18n': { useT: () => t },
     'react-router-dom': { Link: ({ children, to, className }) => React.createElement('a', { href: to, className }, children) },
-    '@/pages/WorkflowsPage': { StatusBadge: ({ status }) => React.createElement('span', null, status) },
+    '@/components/workflows/RunStatus': { RunStatusBadge: ({ status }) => React.createElement('span', null, status) },
     ...mocks,
   });
   return { t, load };
@@ -139,7 +139,7 @@ for (const lang of ['zh', 'en']) {
       const { t, load } = world(lang, {
         '@/api/execution': { useLaneDetail: () => ({ data: detail, isLoading: false }) },
         '@/api/activities': { useAgentActivities: () => ({ data: { data: [] } }) },
-        '@/components/agents/ActivityLog': {}, '@/components/shared/ContextWatermarkBar': {},
+        '@/components/agents/ToolCallStatus': {}, '@/components/shared/ContextWatermarkBar': {},
       });
       const { LaneDetailDrawer } = load('components/execution/LaneDetailDrawer.tsx');
       const html = renderToStaticMarkup(React.createElement(LaneDetailDrawer, { agentId: 'refused', onClose: () => {} }));
@@ -187,7 +187,7 @@ for (const lang of ['zh', 'en']) {
     assert.ok(html.includes(t.execution.stateIdle(22)) && html.includes(t.execution.notMeasured));
     assert.ok(html.includes(t.execution.pairedByTime) && html.includes(t.execution.titleFromName));
     assert.ok(html.includes(t.execution.resumed(1)) && html.includes('38.0K'));
-    assert.ok(html.includes('href="/workflows/wf_old"') && html.includes('ctx_last'));
+    assert.ok(html.includes('href="/workflows/wf_old"') && html.includes(t.execution.metricNames.ctx_last));
     assert.match(html, /border-dashed/, 'now line inside the window');
     assert.doesNotMatch(render(T0 + 9 * H).split(t.execution.legendQuiet)[0], /w-px border-l border-dashed/,
       'no now line when the window is in the past');

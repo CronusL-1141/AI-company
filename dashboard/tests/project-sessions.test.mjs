@@ -68,8 +68,8 @@ function harness(options = {}) {
       '@/components/ecosystem/EcosystemSettingsPanel': { EcosystemSettingsPanel: () => null },
       '@/components/usage-overview/UsageOverview': { UsageOverview: ({ project: whose, lead }) =>
         React.createElement('div', { 'data-usage-of': whose }, lead) },
-      '@/pages/WorkflowsPage': { fmtDuration: () => '', StatusBadge: () => null },
-      '@/components/agents/ActivityLog': {}, '@/components/shared/LiveIndicator': { LiveIndicator: () => null },
+      '@/components/workflows/RunStatus': { fmtDuration: () => '', RunStatusBadge: () => null },
+      '@/components/agents/ToolCallStatus': {}, '@/components/shared/LiveIndicator': { LiveIndicator: () => null },
       '@/components/shared/useToast': { useToast: () => ({ showToast: () => {}, toastNode: null }) },
     },
   });

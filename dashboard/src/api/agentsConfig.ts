@@ -18,11 +18,16 @@ export interface AgentTemplateUpdate {
   prompt: string;
 }
 
+/** The templates, and the lookup's sentence when the shipped ones are incomplete ('' otherwise). */
+export interface AgentTemplateList {
+  data: AgentTemplate[];
+  problem?: string | null;
+}
+
 export function useAgentTemplates() {
   return useQuery({
     queryKey: ['agent-templates-config'],
-    queryFn: () =>
-      apiFetch<{ data: AgentTemplate[] }>('/api/agents-config').then((r) => r.data),
+    queryFn: () => apiFetch<AgentTemplateList>('/api/agents-config'),
   });
 }
 

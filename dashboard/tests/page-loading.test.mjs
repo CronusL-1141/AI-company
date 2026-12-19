@@ -79,7 +79,8 @@ test('pushed and stored events are one list by time, and the limit cuts its olde
   const { useWSStore } = h.load('stores/websocket.ts');
   pushed.toReversed().forEach((event) => useWSStore.getInitialState().events.unshift(event));
   const html = h.html('pages/EventsPage.tsx', 'EventsPage');
-  const shown = [...html.matchAll(/pushed\.\w+|cc\.tool_use/g)].map(([type]) => type);
+  // Each row names its event's type on its tag.
+  const shown = [...html.matchAll(/title="(pushed\.\w+|cc\.tool_use)"/g)].map(([, type]) => type);
   assert.equal(shown.length, 50);
   assert.equal(shown[0], 'pushed.newest', 'a newer stored event does not push it down, nor an old push a new event out');
   assert.equal(shown.indexOf('pushed.middle'), 26);

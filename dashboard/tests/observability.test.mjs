@@ -77,7 +77,8 @@ function harness(options = {}) {
     react: { ...React, useMemo: (fn) => fn(), useCallback: (fn) => fn,
       useState: (initial) => [options.state?.[stateIndex++] ?? initial, () => {}] },
     'react-router-dom': { Link: ({ children, to }) => React.createElement('a', { href: to }, children),
-      useParams: () => options.params ?? {}, useNavigate: () => () => {} },
+      useParams: () => options.params ?? {}, useNavigate: () => () => {},
+      useSearchParams: () => [new URLSearchParams(options.search ?? ''), () => {}] },
     'lucide-react': new Proxy({}, { get: () => () => null }),
     '@tanstack/react-query': hooks,
     '@/i18n': { useT: () => translations, useLang: () => 'zh', LanguageContext: React.createContext(null) },
@@ -191,7 +192,7 @@ test('analytics queries send identical project/team scope for headline and chart
 });
 
 test('event family selection uses dotted type_prefix and preserves exact-type callers', async () => {
-  const h = harness({ state: ['cc'], apiFetch: async () => ({ data: [], total: 0 }) });
+  const h = harness({ search: 'type=cc', apiFetch: async () => ({ data: [], total: 0 }) });
   h.render('pages/EventsPage.tsx', 'EventsPage');
   assert.equal(h.apiCalls[0].type_prefix, 'cc.');
   assert.equal(h.apiCalls[0].type, undefined);
@@ -274,7 +275,7 @@ test('sections of members not at work show the real count and say how many are l
   }));
   const options = { teams, summaries: [summaryTeam(teams[0], [agent('worker', teams[0].id), ...past])] };
   const folded = await harness(options).renderTeamBatch('AgentLivePage');
-  const h = harness({ ...options, state: ['__all__', true] });
+  const h = harness({ ...options, state: [true] });
   const opened = await h.renderTeamBatch('AgentLivePage');
   assert.ok(folded.includes(h.t.agentLive.dormantSection(60)) && opened.includes(h.t.agentLive.dormantSection(60)));
   assert.ok(!folded.includes('PAST_'));
@@ -303,7 +304,7 @@ test('current work requires valid evidence newer than fifteen minutes and folds 
   assert.ok(html.includes('Codex Leader'));
   for (const record of records.slice(1)) assert.ok(!html.includes(record.name), record.name);
   assert.ok(!html.includes('Codex Leader · Codex Leader'));
-  const expanded = await harness({ ...options, state: ['__all__', true] }).renderTeamBatch('AgentLivePage');
+  const expanded = await harness({ ...options, state: [true] }).renderTeamBatch('AgentLivePage');
   assert.ok(expanded.includes('STALE_BUSY_LEADER') && expanded.includes('WAITING_WORK'));
   assert.equal(records[1].status, 'busy');
 

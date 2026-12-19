@@ -60,12 +60,9 @@ export function ContextWatermarkBar({ watermark, className }: ContextWatermarkBa
   return (
     <div className={className} title={title} data-ctx-tier={tier ?? undefined}>
       <div className="flex items-center justify-between gap-1 text-[10px] text-muted-foreground">
-        <span className="inline-flex items-center gap-1">
-          {t.contextWatermark.label}
-          {/* 口径徽标：这个数是 ctx_watermark（复用治理域），既不是用量累加也不是
-              末轮上下文水位。三者互不相加，定义见后端 aiteam.types 的口径表。 */}
-          <MetricBadge metric="ctx_watermark" compact />
-        </span>
+        {/* 口径徽标：这个数是 ctx_watermark（复用治理域），既不是用量累加也不是
+            末轮上下文水位。三者互不相加，定义见后端 aiteam.types 的口径表。徽标自带名字，不再另写一遍。 */}
+        <MetricBadge metric="ctx_watermark" compact />
         <span className={tier ? TEXT_COLOR[tier] : 'text-muted-foreground'}>{clamped.toFixed(1)}%</span>
       </div>
       <Progress value={clamped} className="h-1.5" indicatorClassName={tier ? BAR_COLOR[tier] : undefined} />

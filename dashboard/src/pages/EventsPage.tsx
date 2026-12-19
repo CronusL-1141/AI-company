@@ -1,222 +1,135 @@
-import { useState, useMemo } from 'react';
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select';
-import { Input } from '@/components/ui/input';
-import { Badge } from '@/components/ui/badge';
-import { Skeleton } from '@/components/ui/skeleton';
-import {
-  Table,
-  TableHeader,
-  TableHead,
-  TableBody,
-  TableRow,
-} from '@/components/ui/table';
-import { EventRow } from '@/components/events/EventRow';
+import { useMemo, useRef, useState } from 'react';
+import { Search } from 'lucide-react';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import { LoadingRows } from '@/components/desk/LoadingRows';
+import { ProjectFilter } from '@/components/desk/ProjectFilter';
+import { useAddressParam } from '@/hooks/useAddressParam';
+import { EventRow, eventTypeName } from '@/components/events/EventRow';
 import { useEvents } from '@/api/events';
 import { EVERY_NODE, originParam } from '@/lib/nodes';
 import { useNodeFilter } from '@/stores/nodeFilter';
-import { useProjects } from '@/api/projects';
 import { useWSStore } from '@/stores/websocket';
-import { useT } from '@/i18n';
-import { FolderOpen, Radio, Wifi, WifiOff } from 'lucide-react';
+import { useT, type Translations } from '@/i18n';
 import type { Event } from '@/types';
 import { serverTimeMs } from '@/lib/datetime';
 
-const EVENT_TYPE_OPTIONS = [
-  { value: '__all__', labelKey: 'allTypes' as const },
-  { value: 'team', label: 'team.*' },
-  { value: 'agent', label: 'agent.*' },
-  { value: 'task', label: 'task.*' },
-  { value: 'cc', label: 'cc.*' },
-  // decision.* 与 session.* 是批 9 起的两族观测事件（方案/人审裁决现场、
-  // 压缩检查点、存活判据双轨分歧）。不进这个下拉就只能在"全部"里大海捞针。
-  { value: 'decision', label: 'decision.*' },
-  { value: 'session', label: 'session.*' },
-  { value: 'workflow', label: 'workflow.*' },
-  { value: 'system', label: 'system.*' },
-];
+const ALL = '__all__';
+const PAGE = 50;
+/** The service lists at most this many (GET /api/events, limit le=200). */
+const MOST = 200;
+/** How long typing rests before the source filter goes to the service. */
+const SETTLE_MS = 250;
+// decision.* and session.* are the two families of observed events (rulings, compactions); without
+// them in the list they could only be found under "every type".
+const FAMILIES = ['team', 'agent', 'task', 'cc', 'decision', 'session', 'workflow', 'system'] as const;
 
+type Shown = Event & { fresh?: boolean };
+
+/** What a type filter asks the service: a family by its prefix, one exact type (`cc.tool_failed`) as it is. */
+function typeQuery(type: string) {
+  if (!type) return {};
+  return type.includes('.') ? { type } : { type_prefix: `${type}.` };
+}
+
+/** Whether a pushed event passes the filters the stored ones were asked with. */
+function passes(event: Event, type: string, source: string): boolean {
+  if (type && !(type.includes('.') ? event.type === type : event.type.startsWith(`${type}.`))) return false;
+  return !source || event.source.includes(source);
+}
+
+/**
+ * Pushed and stored events as one list, newest first, cut to `limit`. A pushed event has no id and
+ * its source is its channel: the same event from the API is known by its time and type.
+ */
+function merged(stored: Event[], pushed: { type: string; source: string; data: Record<string, unknown>; timestamp: string }[],
+  type: string, source: string, limit: number): Shown[] {
+  const sameEvent = (event: Event) => `${serverTimeMs(event.timestamp)} ${event.type}`;
+  const known = new Set(stored.map(sameEvent));
+  const seen = new Set<string>();
+  const fresh: Shown[] = [];
+  for (const push of pushed) {
+    const event: Shown = { id: push.timestamp + push.type + push.source, ...push, fresh: true };
+    if (!passes(event, type, source) || seen.has(event.id) || known.has(sameEvent(event))) continue;
+    seen.add(event.id);
+    fresh.push(event);
+  }
+  // A pushed event the store does not have can be older than stored ones.
+  return [...fresh, ...stored].sort((a, b) => serverTimeMs(b.timestamp) - serverTimeMs(a.timestamp)).slice(0, limit);
+}
+
+function TypeFilter({ value, onChange, t }: { value: string; onChange: (type: string) => void; t: Translations['events'] }) {
+  const name = (type: string) => (type.includes('.') ? eventTypeName(t, type) : t.families[type as keyof typeof t.families] ?? type);
+  return (
+    <Select value={value || ALL} onValueChange={(next) => onChange(!next || next === ALL ? '' : next)}>
+      <SelectTrigger size="sm" aria-label={t.allTypes}>
+        <SelectValue>{(shown: string) => (shown === ALL ? t.allTypes : name(shown))}</SelectValue>
+      </SelectTrigger>
+      <SelectContent>
+        <SelectItem value={ALL}>{t.allTypes}</SelectItem>
+        {FAMILIES.map((type) => <SelectItem key={type} value={type}>{name(type)}</SelectItem>)}
+        {/* An exact type comes from a link (the failures page sends tool failures here). */}
+        {value.includes('.') && <SelectItem value={value}>{name(value)}</SelectItem>}
+      </SelectContent>
+    </Select>
+  );
+}
+
+/**
+ * /events: what just happened, newest first, pushed ones as they come. The project and the type are
+ * in the address; a row unfolds its whole record.
+ */
 export function EventsPage() {
-  const t = useT();
-  const [typeFilter, setTypeFilter] = useState('__all__');
-  const [sourceFilter, setSourceFilter] = useState('');
-  const [limit, setLimit] = useState('50');
-  const [projectFilter, setProjectFilter] = useState('__all__');
-
-  const { data: projectsData } = useProjects();
-  const projects = projectsData?.data ?? [];
-
-  const { connected, events: wsEvents } = useWSStore();
-
+  const t = useT().events;
+  const [project, setProject] = useAddressParam('project');
+  const [type, setType] = useAddressParam('type');
+  const [typed, setTyped] = useState('');
+  const [source, setSource] = useState('');
+  const settle = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [limit, setLimit] = useState(PAGE);
+  const { connected, events: pushed } = useWSStore();
   const node = useNodeFilter((state) => state.node);
   const { data, isLoading, error } = useEvents({
-    type_prefix: typeFilter === '__all__' ? undefined : `${typeFilter}.`,
-    source: sourceFilter || undefined,
-    limit: Number(limit),
-    project_id: projectFilter === '__all__' ? undefined : projectFilter,
-    ...originParam(node),
+    ...typeQuery(type), source: source || undefined, limit, project_id: project || undefined, ...originParam(node),
   });
+  const stored = useMemo(() => data?.data ?? [], [data?.data]);
+  // Pushed events name no machine, so a machine filter shows stored events only.
+  const events = useMemo(() => merged(stored, node === EVERY_NODE ? pushed : [], type, source, limit),
+    [stored, pushed, node, type, source, limit]);
 
-  const apiEvents = useMemo(() => data?.data ?? [], [data?.data]);
-
-  const LIMIT_OPTIONS = [
-    { value: '50', label: t.events.limit50 },
-    { value: '100', label: t.events.limit100 },
-    { value: '200', label: t.events.limit200 },
-  ];
-
-  // Pushed and stored events as one list, newest first. A pushed event has no id, and its
-  // source is its channel: the same event from the API is known by its time and type.
-  const mergedEvents = useMemo(() => {
-    const sameEvent = (ev: Event) => `${serverTimeMs(ev.timestamp)} ${ev.type}`;
-    const stored = new Set(apiEvents.map(sameEvent));
-    const seen = new Set<string>();
-    const result: (Event & { _isNew?: boolean })[] = [];
-
-    // Pushed events name no machine, so a machine filter shows stored events only
-    for (const ws of node === EVERY_NODE ? wsEvents : []) {
-      const ev: Event & { _isNew?: boolean } = {
-        id: ws.timestamp + ws.type + ws.source,
-        type: ws.type,
-        source: ws.source,
-        data: ws.data,
-        timestamp: ws.timestamp,
-        _isNew: true,
-      };
-      // Apply filters
-      if (typeFilter !== '__all__' && !ev.type.startsWith(`${typeFilter}.`)) continue;
-      if (sourceFilter && !ev.source.includes(sourceFilter)) continue;
-      if (!seen.has(ev.id) && !stored.has(sameEvent(ev))) {
-        seen.add(ev.id);
-        result.push(ev);
-      }
-    }
-
-    // A pushed event the store does not have can be older than stored ones.
-    result.push(...apiEvents);
-    return result
-      .sort((a, b) => serverTimeMs(b.timestamp) - serverTimeMs(a.timestamp))
-      .slice(0, Number(limit));
-  }, [wsEvents, apiEvents, typeFilter, sourceFilter, limit, node]);
+  const typeSource = (value: string) => {
+    setTyped(value);
+    if (settle.current) clearTimeout(settle.current);
+    settle.current = setTimeout(() => setSource(value.trim()), SETTLE_MS);
+  };
 
   return (
-    <div className="space-y-4">
-      {/* Header */}
-      <div className="flex items-center justify-between gap-4">
-        <div className="flex items-center gap-2">
-          <Radio className="h-5 w-5 text-muted-foreground" />
-          <h1 className="text-lg font-semibold">{t.events.title}</h1>
-        </div>
-
-        <div className="flex items-center gap-2">
-          <Select value={projectFilter} onValueChange={(v) => setProjectFilter(v ?? '__all__')}>
-            <SelectTrigger className="h-8 w-[200px] text-sm">
-              <FolderOpen className="mr-1.5 h-3.5 w-3.5" />
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="__all__">{t.common.allProjects}</SelectItem>
-              {projects.map((p) => (
-                <SelectItem key={p.id} value={p.id}>{p.name}</SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-
-          {connected ? (
-            <Badge className="bg-success-soft text-success-ink">
-              <Wifi className="h-3 w-3 mr-1" />
-              {t.status.connected}
-            </Badge>
-          ) : (
-            <Badge className="bg-destructive-soft text-destructive-ink">
-              <WifiOff className="h-3 w-3 mr-1" />
-              {t.status.disconnected}
-            </Badge>
-          )}
-        </div>
+    <div className="d-page d-events">
+      <div className="d-bar">
+        <ProjectFilter value={project} onChange={setProject} />
+        <TypeFilter value={type} onChange={setType} t={t} />
+        <label className="d-search">
+          <Search aria-hidden="true" />
+          <input type="search" value={typed} placeholder={t.searchSource} aria-label={t.searchSource}
+            onChange={(event) => typeSource(event.target.value)} />
+        </label>
+        <span className="d-meta num end">
+          <span>{t.count(events.length)}</span>
+          {connected ? <span className="d-tag ok">{t.live}</span> : <span className="d-tag bad">{t.offline}</span>}
+        </span>
       </div>
-
-      {/* Filters */}
-      <div className="flex flex-wrap items-center gap-2">
-        <Select value={typeFilter} onValueChange={(v) => setTypeFilter(v ?? '__all__')}>
-          <SelectTrigger className="w-[140px]">
-            <SelectValue placeholder={t.events.allTypes} />
-          </SelectTrigger>
-          <SelectContent>
-            {EVENT_TYPE_OPTIONS.map((opt) => (
-              <SelectItem key={opt.value} value={opt.value}>
-                {'labelKey' in opt ? (t.events as unknown as Record<string, string>)[opt.labelKey as string] : opt.label}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-
-        <Input
-          placeholder={t.events.filterBySource}
-          value={sourceFilter}
-          onChange={(e) => setSourceFilter(e.target.value)}
-          className="w-[180px]"
-        />
-
-        <Select value={limit} onValueChange={(v) => setLimit(v ?? '50')}>
-          <SelectTrigger className="w-[100px]">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            {LIMIT_OPTIONS.map((opt) => (
-              <SelectItem key={opt.value} value={opt.value}>
-                {opt.label}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-      </div>
-
-      {/* Event Table */}
-      {isLoading ? (
-        <div className="space-y-2">
-          <Skeleton className="h-10 w-full" />
-          {Array.from({ length: 5 }).map((_, i) => (
-            <Skeleton key={i} className="h-10 w-full" />
-          ))}
-        </div>
-      ) : error ? (
-        <div className="rounded-lg border border-destructive-line bg-destructive-soft p-6 text-center">
-          <p className="text-sm text-destructive-ink">{t.events.loadFailed((error as Error).message)}</p>
-        </div>
-      ) : mergedEvents.length === 0 ? (
-        <div className="rounded-lg border bg-muted/30 p-12 text-center">
-          <p className="text-sm text-muted-foreground">{t.events.noEvents}</p>
-        </div>
-      ) : (
-        <div className="rounded-lg border">
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead className="w-8" />
-                <TableHead className="w-[120px]">{t.events.colTime}</TableHead>
-                <TableHead className="w-[140px]">{t.events.colType}</TableHead>
-                <TableHead className="w-[120px]">{t.events.colSource}</TableHead>
-                <TableHead>{t.events.colSummary}</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {mergedEvents.map((event) => (
-                <EventRow
-                  key={event.id}
-                  event={event}
-                  isNew={'_isNew' in event && event._isNew}
-                />
-              ))}
-            </TableBody>
-          </Table>
-        </div>
-      )}
+      <section className="d-panel d-evlist" aria-label={t.listLabel}>
+        {isLoading && <LoadingRows count={5} height="h-8" />}
+        {error && <p role="alert" className="d-trouble inline">{t.loadFailed(error.message)}</p>}
+        {!isLoading && !error && events.length === 0 && <p className="d-none">{t.noEvents}</p>}
+        {events.length > 0 && (
+          <ol className="d-rows">
+            {events.map((event) => <EventRow key={event.id} event={event} fresh={event.fresh} />)}
+          </ol>
+        )}
+        {!error && stored.length >= limit && limit < MOST && (
+          <button type="button" className="d-btn" onClick={() => setLimit((n) => Math.min(n + PAGE, MOST))}>{t.earlier}</button>
+        )}
+      </section>
     </div>
   );
 }

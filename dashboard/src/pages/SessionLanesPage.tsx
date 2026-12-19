@@ -1,17 +1,17 @@
 import { useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
-import { ArrowLeft, ChevronLeft, ChevronRight } from 'lucide-react';
+import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { useSessionLanes } from '@/api/execution';
 import type { LaneWindowRequest } from '@/api/execution';
 import { ApiHttpError } from '@/api/client';
-import { Button } from '@/components/ui/button';
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Skeleton } from '@/components/ui/skeleton';
 import { LaneDetailDrawer } from '@/components/execution/LaneDetailDrawer';
 import { LaneLedgerTable } from '@/components/execution/LaneLedgerTable';
 import { LaneStateBadge } from '@/components/execution/LaneStateBadge';
 import { LaneTimeline } from '@/components/execution/LaneTimeline';
+import { ShortSessionId } from '@/components/projects/SessionCard';
 import { useT } from '@/i18n';
+import { readableHarness } from '@/lib/agentPresentation';
 import { formatDateTime, serverTimeMs } from '@/lib/datetime';
 import { shiftWindow, windowEndingAt } from '@/lib/laneGeometry';
 import { cn } from '@/lib/utils';
@@ -28,8 +28,13 @@ function requestedWindow(params: URLSearchParams): LaneWindowRequest {
   return start && end ? { start, end } : null;
 }
 
+/**
+ * /sessions/:id: who a session sent out, when each worked and how it stands, over a window of time
+ * (the last six hours of activity unless the address names another); a lane opens its details.
+ */
 export function SessionLanesPage() {
   const t = useT();
+  const e = t.execution;
   const { sessionId = '' } = useParams<{ sessionId: string }>();
   const [params, setParams] = useSearchParams();
   const [view, setView] = useState<'lanes' | 'ledger'>('lanes');
@@ -49,90 +54,74 @@ export function SessionLanesPage() {
     else setParams({ start: next.start, end: next.end });
   };
   const windowEnd = first ? serverTimeMs(first.window.end) : nowMs;
+  const all = !!requested && 'span' in requested;
 
   return (
-    <div className="space-y-4">
-      <Button variant="ghost" className="-ml-2" render={<Link to={session?.project_id ? `/projects/${session.project_id}` : '/projects'} />}>
-        <ArrowLeft className="mr-2 h-4 w-4" /> {t.execution.backToProject}
-      </Button>
+    <div className="d-page d-session-lanes">
+      <Link to={session?.project_id ? `/projects/${session.project_id}` : '/projects'} className="d-crumb">
+        <ChevronLeft aria-hidden="true" />{e.backToProject}
+      </Link>
+      <header className="d-phead">
+        <div className="d-ttl">
+          <h2>{session?.title || session?.leader_name || e.pageTitle}</h2>
+          <p className="d-meta num">
+            {session?.state && <LaneStateBadge state={session.state} idleMs={session.idle_ms} />}
+            {session && <span>{readableHarness(session.harness, e.harnessUnknown)}</span>}
+            <span>{e.sessionLabel} <ShortSessionId id={sessionId} /></span>
+            {first && <span>{e.footer(first.totals.lanes_total, first.totals.lanes_in_window)}</span>}
+            {first && <span>{e.peak(first.totals.peak_concurrency)}</span>}
+          </p>
+        </div>
+      </header>
 
-      <Card>
-        <CardHeader className="pb-3">
-          <div className="flex flex-wrap items-center gap-3">
-            <CardTitle className="text-base">{t.execution.pageTitle}</CardTitle>
-            {session && (
-              <>
-                <span className="text-sm font-medium">{session.leader_name}</span>
-                {session.state && <LaneStateBadge state={session.state} idleMs={session.idle_ms} />}
-                <span className="text-xs text-muted-foreground">{session.harness ?? ''}</span>
-              </>
-            )}
-            <span className="font-mono text-xs text-muted-foreground break-all">{t.execution.sessionLabel} {sessionId}</span>
+      <div className="d-bar">
+        <button type="button" className="d-btn" disabled={!first} onClick={() => first && goTo(shiftWindow(first.window, -1))}>
+          <ChevronLeft aria-hidden="true" />{e.earlier}
+        </button>
+        <button type="button" className="d-btn" disabled={!first || windowEnd >= nowMs} onClick={() => first && goTo(shiftWindow(first.window, 1))}>
+          {e.later}<ChevronRight aria-hidden="true" />
+        </button>
+        <div className="d-faces" role="group" aria-label={e.windowLabel}>
+          {SPANS.map(([hours, key]) => (
+            <button key={key} type="button" className="d-face" disabled={!first}
+              onClick={() => goTo(windowEndingAt(Math.min(windowEnd, nowMs), hours * HOUR_MS))}>{e[key]}</button>
+          ))}
+          <button type="button" className={cn('d-face', all && 'on')} aria-pressed={all} onClick={() => goTo({ span: 'all' })}>{e.spanAll}</button>
+          <button type="button" className={cn('d-face', requested === null && 'on')} aria-pressed={requested === null} onClick={() => goTo(null)}>{e.latest}</button>
+        </div>
+        <div className="d-faces end" role="group" aria-label={e.viewLabel}>
+          {(['lanes', 'ledger'] as const).map((key) => (
+            <button key={key} type="button" className={cn('d-face', view === key && 'on')} aria-pressed={view === key} onClick={() => setView(key)}>
+              {key === 'lanes' ? e.lanesView : e.ledgerView}
+            </button>
+          ))}
+        </div>
+      </div>
+      {first && (
+        <p className="d-meta num">
+          <span>{formatDateTime(first.window.start, RANGE)} → {formatDateTime(first.window.end, RANGE)}</span>
+          <span>{e.outputCoverage(first.totals.lanes_measured, first.totals.lanes_in_window)}</span>
+        </p>
+      )}
+      {first && !first.complete && <p role="alert" className="d-note">{e.incomplete}</p>}
+
+      <section className="d-panel" aria-label={e.pageTitle}>
+        {query.isLoading && (
+          <div className="d-rows" role="status" aria-label={e.loading}>
+            <Skeleton className="h-8 w-full" /><Skeleton className="h-8 w-full" /><Skeleton className="h-8 w-full" />
           </div>
-        </CardHeader>
-        <CardContent className="space-y-3">
-          <div className="flex flex-wrap items-center gap-2">
-            <Button size="sm" variant="outline" disabled={!first} onClick={() => first && goTo(shiftWindow(first.window, -1))}>
-              <ChevronLeft className="mr-1 h-3 w-3" />{t.execution.earlier}
-            </Button>
-            <Button size="sm" variant="outline" disabled={!first || windowEnd >= nowMs}
-              onClick={() => first && goTo(shiftWindow(first.window, 1))}>
-              {t.execution.later}<ChevronRight className="ml-1 h-3 w-3" />
-            </Button>
-            {SPANS.map(([hours, key]) => (
-              <Button key={key} size="sm" variant="outline" disabled={!first}
-                onClick={() => goTo(windowEndingAt(Math.min(windowEnd, nowMs), hours * HOUR_MS))}>
-                {t.execution[key]}
-              </Button>
-            ))}
-            <Button size="sm" variant={requested && 'span' in requested ? 'default' : 'outline'} onClick={() => goTo({ span: 'all' })}>
-              {t.execution.spanAll}
-            </Button>
-            <Button size="sm" variant={requested === null ? 'default' : 'outline'} onClick={() => goTo(null)}>
-              {t.execution.latest}
-            </Button>
-            <div className="ml-auto flex gap-1">
-              {(['lanes', 'ledger'] as const).map((key) => (
-                <Button key={key} size="sm" variant={view === key ? 'default' : 'outline'} onClick={() => setView(key)}>
-                  {key === 'lanes' ? t.execution.lanesView : t.execution.ledgerView}
-                </Button>
-              ))}
-            </div>
-          </div>
-
-          {first && (
-            <p className="text-xs text-muted-foreground tabular-nums">
-              {formatDateTime(first.window.start, RANGE)} → {formatDateTime(first.window.end, RANGE)}
-              {' · '}{t.execution.footer(first.totals.lanes_total, first.totals.lanes_in_window)}
-              {' · '}{t.execution.peak(first.totals.peak_concurrency)}
-              {' · '}{t.execution.outputCoverage(first.totals.lanes_measured, first.totals.lanes_in_window)}
-            </p>
-          )}
-          {first && !first.complete && <p role="alert" className="text-xs text-warning-ink">{t.execution.incomplete}</p>}
-
-          {query.isLoading ? (
-            <div className="space-y-2" role="status" aria-label={t.execution.loading}>
-              <Skeleton className="h-8 w-full" /><Skeleton className="h-8 w-full" /><Skeleton className="h-8 w-full" />
-            </div>
-          ) : query.error ? (
-            <p role="alert" className="text-sm text-muted-foreground">{notFound ? t.execution.notFound : t.execution.loadFailed}</p>
-          ) : first && lanes.length === 0 ? (
-            <p className="py-6 text-center text-sm text-muted-foreground">{t.execution.emptyWindow}</p>
-          ) : first && view === 'lanes' ? (
-            <LaneTimeline lanes={lanes} window={first.window} workflowRuns={first.workflow_runs} nowMs={nowMs}
-              onSelect={setSelected} />
-          ) : first ? (
-            <LaneLedgerTable lanes={lanes} onSelect={setSelected} />
-          ) : null}
-
-          {query.hasNextPage && (
-            <Button size="sm" variant="outline" className={cn('w-full')} disabled={query.isFetchingNextPage}
-              onClick={() => void query.fetchNextPage()}>
-              {t.execution.loadMore}
-            </Button>
-          )}
-        </CardContent>
-      </Card>
+        )}
+        {query.error && <p role="alert" className="d-none">{notFound ? e.notFound : e.loadFailed}</p>}
+        {first && lanes.length === 0 && <p className="d-none">{e.emptyWindow}</p>}
+        {first && lanes.length > 0 && (view === 'lanes'
+          ? <LaneTimeline lanes={lanes} window={first.window} workflowRuns={first.workflow_runs} nowMs={nowMs} onSelect={setSelected} />
+          : <LaneLedgerTable lanes={lanes} onSelect={setSelected} />)}
+        {query.hasNextPage && (
+          <button type="button" className="d-btn" disabled={query.isFetchingNextPage} onClick={() => void query.fetchNextPage()}>
+            {e.loadMore}
+          </button>
+        )}
+      </section>
 
       <LaneDetailDrawer agentId={selected} onClose={() => setSelected(null)} />
     </div>

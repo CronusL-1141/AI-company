@@ -7,7 +7,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
-import { StatusIcon, formatDuration } from '@/components/agents/ActivityLog';
+import { StatusIcon, formatDuration } from '@/components/agents/ToolCallStatus';
 import type { useT } from '@/i18n';
 import { formatTime } from '@/lib/datetime';
 import type { ActivityRow } from '@/api/activities';

@@ -2,10 +2,10 @@ import type { ReactNode } from 'react';
 import { useLaneDetail } from '@/api/execution';
 import type { LaneDetail, LaneNote } from '@/api/execution';
 import { useAgentActivities } from '@/api/activities';
-import { Badge } from '@/components/ui/badge';
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from '@/components/ui/sheet';
 import { Skeleton } from '@/components/ui/skeleton';
-import { StatusIcon } from '@/components/agents/ActivityLog';
+import { StatusIcon } from '@/components/agents/ToolCallStatus';
+import { toolDoing } from '@/components/desk/deskModel';
 import { ContextWatermarkBar } from '@/components/shared/ContextWatermarkBar';
 import { useT } from '@/i18n';
 import type { Translations } from '@/i18n';
@@ -13,6 +13,7 @@ import { formatDateTime, formatTime } from '@/lib/datetime';
 import { formatTokenCount } from '@/lib/usageCount';
 import { LaneStateBadge } from './LaneStateBadge';
 import { unmeasuredReason } from './unmeasuredReasons';
+import { metricName } from './laneFormat';
 
 const RECENT_TOOLS = 20;
 
@@ -55,10 +56,7 @@ function Usage({ detail, t }: { detail: LaneDetail; t: Translations }) {
   ];
   return (
     <div className="space-y-2 text-xs">
-      <div className="flex items-center gap-2">
-        <span className="text-muted-foreground">{t.execution.usageMetric}</span>
-        <Badge variant="outline" className="font-mono text-[10px]">{usage.tokens_metric}</Badge>
-      </div>
+      <p className="text-muted-foreground" title={usage.tokens_metric}>{t.execution.usageMetric}: {metricName(t, usage.tokens_metric)}</p>
       <dl className="grid grid-cols-[8rem_1fr] gap-y-0.5 tabular-nums">
         {layers.map(([label, n]) => (
           <div key={label} className="contents">
@@ -78,12 +76,7 @@ function Usage({ detail, t }: { detail: LaneDetail; t: Translations }) {
           {t.execution.unattributedReason(reason?.name ?? usage.unmeasurable)}
         </p>
       )}
-      {usage.ctx_pct !== null && (
-        <div>
-          <p className="text-muted-foreground">{t.execution.contextWatermark}</p>
-          <ContextWatermarkBar watermark={usage} className="mt-1 max-w-xs" />
-        </div>
-      )}
+      {usage.ctx_pct !== null && <ContextWatermarkBar watermark={usage} className="max-w-xs" />}
     </div>
   );
 }
@@ -99,7 +92,7 @@ function RecentTools({ agentId }: { agentId: string }) {
         <li key={row.id} className="flex items-center gap-2 min-w-0">
           <span className="shrink-0 tabular-nums text-muted-foreground">{formatTime(row.timestamp, { hour12: false })}</span>
           <StatusIcon status={row.status} />
-          <span className="shrink-0 font-mono">{row.tool_name}</span>
+          <span className="shrink-0 font-medium" title={row.tool_name}>{t.desk.doing[toolDoing(row.tool_name)]}</span>
           <span className="truncate text-muted-foreground" title={row.input_summary}>{row.input_summary}</span>
         </li>
       ))}

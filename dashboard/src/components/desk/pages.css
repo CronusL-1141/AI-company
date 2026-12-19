@@ -287,3 +287,97 @@ details[open] > summary.d-fold svg { transform: rotate(90deg); }
 @media (prefers-reduced-motion: reduce) {
   .d-page *, .d-page *::before, .d-page *::after { transition: none !important; animation: none !important; }
 }
+
+/* ---------- step six, batch A: events, meetings, agent templates, live agents, failures,
+   workflows and a session's lanes ---------- */
+:is(.d-evlist, .d-talk, .d-tpl-list, .d-tpl-edit) { grid-template-columns: minmax(0, 1fr); }
+:is(.d-ev, .d-fail) { min-width: 0; }
+/* A line of facts inside a row's or a member's small print keeps its gaps (.d-what small is a block). */
+.d-page small.d-meta { display: flex; }
+.d-evlist, .d-talk { gap: 12px; }
+.d-evlist > .d-btn, .d-page .d-block > .d-btn { justify-self: start; }
+/* Plain figures in a row (not a project's four): as many as there are, never on top of each other. */
+.d-figs dl { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); row-gap: 12px; }
+.d-figs dd { white-space: nowrap; }
+.d-figs dd small { font-size: 13px; font-weight: 500; color: var(--muted-foreground); letter-spacing: 0; }
+.d-raw { margin: 2px 0 8px; padding: 10px 12px; border-radius: 10px; background: var(--muted); font: 12px/1.5 ui-monospace, "SF Mono", Menlo, Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 18rem; overflow: auto; }
+.d-page .d-btn svg { width: 15px; height: 15px; flex: none; }
+.d-page a.to, .d-none a.to { color: var(--foreground); text-decoration: underline; text-underline-offset: 3px; text-decoration-thickness: 1px; }
+
+/* events: a row each, its whole record under it */
+.d-ev .d-row { gap: 12px; }
+.d-ev time { flex: none; width: 60px; font-size: 12px; color: var(--muted-foreground); font-variant-numeric: tabular-nums; }
+.d-ev .d-tag { min-width: 76px; justify-content: center; }
+.d-ev .d-what code { margin-inline-end: 8px; font: 12px ui-monospace, "SF Mono", Menlo, Consolas, monospace; color: var(--muted-foreground); }
+.d-ev .d-raw { margin-inline-start: 72px; }
+.d-ev.fresh > .d-row { animation: d-fresh 1.6s ease-out 1; }
+@keyframes d-fresh { from { background: var(--accent); } to { background: transparent; } }
+
+/* meetings: the ones going on, then the ended ones; a meeting's rounds */
+.d-meet { min-height: 50px; }
+.d-meet .d-what { display: grid; line-height: 20px; }
+.d-meet .d-tag, .d-meeting .d-tag { gap: 6px; }
+.d-agenda { color: var(--muted-foreground); white-space: pre-wrap; overflow-wrap: anywhere; max-width: 86ch; }
+.d-round { padding-top: 6px; }
+.d-said { display: grid; grid-template-columns: 30px minmax(0, 1fr); gap: 10px; padding: 6px 0; }
+.d-said-ic { display: grid; place-items: center; width: 30px; height: 30px; border-radius: 99px; font-size: 12px; font-weight: 700; }
+.d-said header strong { color: var(--foreground); font-weight: 620; }
+.d-said header { font-size: 12px; }
+.d-said-body { margin-top: 2px; overflow-wrap: anywhere; max-width: 92ch; }
+.d-said-body.md-prose :is(h1, h2, h3, h4) { margin: .7em 0 .3em; padding: 0; border: 0; font-size: 14px; line-height: 1.45; font-weight: 660; }
+.d-said-body.md-prose > :first-child { margin-top: 0; }
+.d-said-body.folded { max-height: 15em; overflow: hidden; -webkit-mask-image: linear-gradient(var(--foreground) 65%, transparent); mask-image: linear-gradient(var(--foreground) 65%, transparent); }
+
+/* agent templates: the list, and the one opened beside it */
+.d-agents.reading .d-read { grid-template-columns: minmax(240px, 320px) minmax(0, 1fr); }
+.d-agents.reading .d-tpl-list { position: sticky; top: 0; max-height: calc(100dvh - 150px); overflow-y: auto; }
+.d-agents:not(.reading) .d-tpl-list .d-rows { grid-template-columns: repeat(auto-fill, minmax(min(360px, 100%), 1fr)); column-gap: 18px; }
+.d-agents:not(.reading) .d-tpl-edit .d-crumb { display: none; }
+.d-tpl-list { gap: 14px; align-content: start; }
+.d-tpl { min-height: 48px; }
+.d-tpl .d-what { display: grid; line-height: 19px; }
+.d-tpl[aria-pressed="true"] { background: var(--muted); }
+.d-swatch { display: inline-block; flex: none; width: 10px; height: 10px; border-radius: 99px; }
+.d-swatch.big { width: 14px; height: 14px; }
+.d-tpl-edit { gap: 14px; align-content: start; }
+.d-tpl-edit h2 { font-size: 18px; font-weight: 680; }
+.d-tpl-edit .ok { color: var(--success-ink); }
+.d-tpl-edit .bad { color: var(--destructive-ink); }
+.d-tpl-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 14px 16px; }
+.d-tpl-fields > div { display: grid; gap: 6px; min-width: 0; }
+.d-tpl-fields .wide { grid-column: 1 / -1; }
+
+/* failures: how they split, the common causes, the records */
+.d-share { display: grid; gap: 4px; font-size: 13px; }
+.d-share-bar { display: block; height: 6px; border-radius: 99px; background: var(--track); overflow: hidden; }
+.d-share-bar i { display: block; height: 100%; border-radius: 99px; }
+.d-fail .d-what { display: grid; line-height: 19px; }
+.d-fail .d-row { min-height: 48px; }
+.d-fail-body { margin: 2px 0 10px 2px; }
+
+/* workflows: a run a row; a run's figures, summary and phase lanes */
+.d-wf { min-height: 56px; }
+.d-wf .d-what { display: grid; line-height: 19px; }
+.d-wf .d-what > small { font-size: 12px; color: var(--muted-foreground); }
+.d-wf-ctx { display: inline-flex; align-items: center; gap: 5px; }
+.d-wf-summary { white-space: pre-wrap; overflow-wrap: anywhere; color: var(--muted-foreground); max-width: 92ch; }
+.d-live-dot { display: inline-block; width: 6px; height: 6px; margin-inline-start: 8px; border-radius: 99px; background: var(--info); vertical-align: middle; }
+.d-lanes { display: grid; gap: 14px; min-width: 0; }
+.d-lanes-phase { display: grid; gap: 6px; }
+.d-lane { display: grid; grid-template-columns: minmax(80px, 200px) minmax(0, 1fr); align-items: center; gap: 10px; font-size: 12px; color: var(--muted-foreground); }
+.d-lane > .cut { text-align: end; }
+.d-lane-track { position: relative; height: 14px; border-radius: 4px; background: var(--muted); overflow: hidden; }
+.d-lane-track > div { position: absolute; top: 0; height: 100%; border-radius: 4px; }
+.d-lane-ticks { display: flex; justify-content: space-between; font-size: 11px; }
+
+/* Too narrow for both side by side: the opened template alone, its crumb leads back to the list. */
+@media (max-width: 1040px) {
+  .d-agents.reading .d-read { grid-template-columns: minmax(0, 1fr); }
+  .d-agents.reading .d-tpl-list { display: none; }
+}
+@media (max-width: 620px) {
+  .d-ev .d-row { flex-wrap: wrap; row-gap: 2px; }
+  .d-ev .d-what { flex-basis: 100%; order: 3; }
+  .d-ev .d-raw { margin-inline-start: 0; }
+  .d-lane { grid-template-columns: minmax(64px, 96px) minmax(0, 1fr); }
+}

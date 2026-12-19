@@ -1,59 +1,34 @@
-import { NodeBadge } from '@/components/sync/NodeBadge';
-import { originParam } from '@/lib/nodes';
-import { useNodeFilter } from '@/stores/nodeFilter';
 import { useMemo, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
-import { Badge } from '@/components/ui/badge';
-import { Button } from '@/components/ui/button';
+import { ArrowUpDown, ChevronLeft, RefreshCw } from 'lucide-react';
 import { Skeleton } from '@/components/ui/skeleton';
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from '@/components/ui/table';
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select';
-import {
-  Workflow,
-  Coins,
-  Wrench,
-  Timer,
-  ChevronRight,
-  ArrowLeft,
-  ArrowUpDown,
-  FolderOpen,
-  RefreshCw,
-  Users,
-} from 'lucide-react';
-import { cn } from '@/lib/utils';
-import { AgentStateBadge } from '@/components/workflows/AgentStateBadge';
-import { useProjects } from '@/api/projects';
-import {
-  useWorkflows,
-  useWorkflow,
-  useWorkflowAgents,
-  useReconcileWorkflows,
-  type WorkflowRun,
-  type WorkflowAgent,
-  type WorkflowStatus,
-} from '@/api/workflows';
+import { LoadingRows } from '@/components/desk/LoadingRows';
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import { FoldBox } from '@/components/desk/Fold';
+import { ProjectFilter } from '@/components/desk/ProjectFilter';
+import { useAddressParam } from '@/hooks/useAddressParam';
 import { MetricBadge } from '@/components/shared/MetricBadge';
-import { useT } from '@/i18n';
-import type { Translations } from '@/i18n/zh';
+import { useToast } from '@/components/shared/useToast';
+import { NodeBadge } from '@/components/sync/NodeBadge';
+import { AgentStateBadge } from '@/components/workflows/AgentStateBadge';
+import { fmtDuration, isLiveStatus, RunStatusBadge, runStatusLabel } from '@/components/workflows/RunStatus';
+import {
+  useReconcileWorkflows, useWorkflow, useWorkflowAgents, useWorkflows,
+  type WorkflowAgent, type WorkflowRun, type WorkflowStatus,
+} from '@/api/workflows';
+import { originParam } from '@/lib/nodes';
+import { useNodeFilter } from '@/stores/nodeFilter';
+import { useT, type Translations } from '@/i18n';
 import { formatDateTimeSystemLocale, serverTimeMs } from '@/lib/datetime';
+import { cn } from '@/lib/utils';
 
-// ─────────────────────────────────────────────────────────────────────────────
-// 格式化 helpers
-// ─────────────────────────────────────────────────────────────────────────────
+type Texts = Translations['workflows'];
+const ALL = '__all__';
+const STATUSES: WorkflowStatus[] = ['planned', 'running', 'completed', 'interrupted', 'killed', 'failed'];
+const PAGE = 50;
+/** The service lists at most this many (GET /api/workflows, limit le=200). */
+const MOST = 200;
 
 function fmtTokens(n: number | null | undefined): string {
   const v = n ?? 0;
@@ -62,325 +37,164 @@ function fmtTokens(n: number | null | undefined): string {
   return String(v);
 }
 
-export function fmtDuration(ms: number | null | undefined): string {
-  if (ms == null) return '—';
-  if (ms < 1000) return `${ms}ms`;
-  const s = Math.round(ms / 1000);
-  if (s < 60) return `${s}s`;
-  const m = Math.floor(s / 60);
-  const rs = s % 60;
-  if (m < 60) return `${m}m ${rs}s`;
-  const h = Math.floor(m / 60);
-  const rm = m % 60;
-  return `${h}h ${rm}m`;
-}
-
-/** running/interrupted = live 展示口径（token 用 live_tokens 估值 + ≈ 前缀，泳道随轮询推进） */
-function isLiveStatus(status: WorkflowStatus): boolean {
-  return status === 'running' || status === 'interrupted';
-}
-
 function toMs(s: string | null | undefined): number | null {
   if (!s) return null;
   const v = serverTimeMs(s);
   return Number.isFinite(v) ? v : null;
 }
 
-const STATUS_STYLES: Record<string, string> = {
-  planned: 'border-border text-muted-foreground',
-  running: 'border-info-line bg-info-soft text-info-ink',
-  completed: 'border-success-line bg-success-soft text-success-ink',
-  interrupted: 'border-warning-line bg-warning-soft text-warning-ink',
-  killed: 'border-destructive-line bg-destructive-soft text-destructive-ink',
-  failed: 'border-destructive-line bg-destructive-soft text-destructive-ink',
-};
-
-function statusLabel(t: Translations, status: WorkflowStatus): string {
-  switch (status) {
-    case 'planned':
-      return t.workflows.statusPlanned;
-    case 'running':
-      return t.workflows.statusRunning;
-    case 'completed':
-      return t.workflows.statusCompleted;
-    case 'interrupted':
-      return t.workflows.statusInterrupted;
-    case 'killed':
-      return t.workflows.statusKilled;
-    case 'failed':
-      return t.workflows.statusFailed;
-    default:
-      return status;
-  }
-}
-
-export function StatusBadge({ status }: { status: WorkflowStatus }) {
-  const t = useT();
+/**
+ * A run's context figure: the live estimate (≈) while it runs, the final one after. It is a last-turn
+ * context reading, not consumption (aiteam.types names the metrics): badged where nothing else names it.
+ */
+function RunContext({ run, t, badged = false }: { run: WorkflowRun; t: Texts; badged?: boolean }) {
   return (
-    <Badge
-      variant="outline"
-      className={cn('gap-1', STATUS_STYLES[status] ?? STATUS_STYLES.planned)}
-    >
-      {status === 'running' && (
-        <span className="h-1.5 w-1.5 rounded-full bg-current animate-pulse" />
-      )}
-      {statusLabel(t, status)}
-    </Badge>
+    <span className="d-wf-ctx">
+      {isLiveStatus(run.status) ? <span title={t.liveApprox}>≈{fmtTokens(run.live_tokens)}</span> : fmtTokens(run.total_tokens)}
+      {badged && <MetricBadge metric="ctx_last" compact />}
+    </span>
   );
 }
 
 /**
- * 计划数的诚实呈现（任务 cc62ba76）。
- *
- * planned_agent_count 是**静态下限**：hook 只数得到脚本里字面的 agent() 调用，
- * 动态扇出（pipeline / .map / while 跑运行时数组）会乘出多少个 agent 静态不可知，
- * 所以「实际 8 / 计划 2」是正常的，不是算错。这里的规则：
- *  - dynamic_nodes > 0 → 呈现为「计划 ≥N」，tooltip 说明有几个动态扇出节点；
- *  - planned = 0 → 压根没有静态解析结果（多为文件对账补录的历史运行）→「计划未知」，
- *    绝不显示成「/0」；
- *  - 其余 → 「计划 N」，tooltip 仍点明是下限口径。
- * 计划数一律不做棘轮改写（不随实际抬高、终态不改历史），也不画实际/计划比例——
- * 分数条只会把「超出计划」渲染成溢出/报错观感。
+ * The planned agent count as it can be known (task cc62ba76). It is a static lower bound: the
+ * hook counts the literal agent calls of the script, and a fan-out over runtime data adds more,
+ * so "8 actual / plan 2" is normal. With fan-outs it reads "plan ≥N"; with no parse at all (runs
+ * filled in from their files) "plan unknown", never "/0". Never raised to the actual, never drawn
+ * as a share of it.
  */
-function plannedPresentation(
-  t: Translations,
-  run: WorkflowRun,
-): { text: string; title: string } {
+function plannedPresentation(t: Texts, run: WorkflowRun): { text: string; title: string } {
   const planned = run.planned_agent_count ?? 0;
   const dynamic = run.dynamic_nodes ?? 0;
-  if (planned <= 0) {
-    return { text: t.workflows.plannedUnknown, title: t.workflows.plannedUnknownHint };
-  }
-  if (dynamic > 0) {
-    return {
-      text: `${t.workflows.plannedPrefix} ≥${planned}`,
-      title: t.workflows.plannedDynamicHint(dynamic),
-    };
-  }
-  return {
-    text: `${t.workflows.plannedPrefix} ${planned}`,
-    title: t.workflows.plannedStaticHint,
-  };
+  if (planned <= 0) return { text: t.plannedUnknown, title: t.plannedUnknownHint };
+  if (dynamic > 0) return { text: `${t.plannedPrefix} ≥${planned}`, title: t.plannedDynamicHint(dynamic) };
+  return { text: `${t.plannedPrefix} ${planned}`, title: t.plannedStaticHint };
 }
 
-function PhaseStepper({ phases }: { phases: WorkflowRun['phases'] }) {
-  const list = phases ?? [];
-  if (list.length === 0) return null;
-  return (
-    <div className="flex flex-wrap items-center gap-1">
-      {list.map((p, i) => (
-        <span key={`${p.index}-${i}`} className="flex items-center gap-1">
-          <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-muted px-1 text-[10px] font-medium">
-            {i + 1}
-          </span>
-          <span className="max-w-[140px] truncate text-[11px] text-muted-foreground">
-            {p.title}
-          </span>
-          {i < list.length - 1 && (
-            <ChevronRight className="h-3 w-3 text-muted-foreground" />
-          )}
-        </span>
-      ))}
-    </div>
-  );
+/** Where a run's record came from, in words; a source newer than this page as written. */
+function sourceName(t: Texts, source: string): string {
+  return t.sources[source as keyof Texts['sources']] ?? source;
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// 列表页
-// ─────────────────────────────────────────────────────────────────────────────
+function phaseLine(run: WorkflowRun): string {
+  return (run.phases ?? []).map((phase) => phase.title).join(' › ');
+}
 
-function WorkflowCard({ run }: { run: WorkflowRun }) {
-  const t = useT();
+// ─── the list ───────────────────────────────────────────────────────────────
+
+/** One run as a row: its name and phases, its figures, its status; it opens the run. */
+function WorkflowRow({ run, t }: { run: WorkflowRun; t: Texts }) {
   const plan = plannedPresentation(t, run);
   return (
-    <Link to={`/workflows/${encodeURIComponent(run.wf_id)}`} className="block">
-      <Card className="transition-colors hover:border-primary/50 hover:bg-accent/30">
-        <CardHeader className="pb-2">
-          <div className="flex flex-wrap items-center gap-2">
-            <Workflow className="h-4 w-4 shrink-0 text-muted-foreground" />
-            <span className="font-medium">{run.name || run.wf_id}</span>
-            <NodeBadge origin={run.origin_node} />
-            <StatusBadge status={run.status} />
-            {run.source && (
-              <Badge variant="secondary" className="text-[10px]" title={t.workflows.source}>
-                {run.source}
-              </Badge>
-            )}
-          </div>
-        </CardHeader>
-        <CardContent className="space-y-3">
-          <PhaseStepper phases={run.phases} />
-          <div className="flex flex-wrap items-center gap-x-5 gap-y-1 text-xs text-muted-foreground">
-            <span className="flex items-center gap-1" title={plan.title}>
-              <Users className="h-3 w-3" />
-              {t.workflows.agentsActualPrefix} <strong>{run.agent_count}</strong>
-              <span className="text-muted-foreground">· {plan.text}</span>
-            </span>
-            <span className="flex items-center gap-1">
-              <Coins className="h-3 w-3" />
-              {isLiveStatus(run.status) ? (
-                <span title={t.workflows.liveApprox}>≈{fmtTokens(run.live_tokens)}</span>
-              ) : (
-                fmtTokens(run.total_tokens)
-              )}
-              {/* 口径徽标（设计 §5.3）：这里的数一直是 ctx_last，v1 只把它标出来，
-                  不改数据也不改算法。完整定义见后端 aiteam.types 的口径表。 */}
-              <MetricBadge metric="ctx_last" compact />
-            </span>
-            <span className="flex items-center gap-1">
-              <Wrench className="h-3 w-3" />
-              {run.total_tool_calls}
-            </span>
-            <span className="flex items-center gap-1">
-              <Timer className="h-3 w-3" />
-              {fmtDuration(run.duration_ms)}
-            </span>
-            {run.completed_at && (
-              <span>
-                {t.workflows.completedAt}: {formatDateTimeSystemLocale(run.completed_at)}
-              </span>
-            )}
-          </div>
-        </CardContent>
-      </Card>
+    <Link to={`/workflows/${encodeURIComponent(run.wf_id)}`} className="d-row d-wf" data-workflow-row
+      title={[run.wf_id, run.source && `${t.source}: ${sourceName(t, run.source)}`].filter(Boolean).join('\n')}>
+      <span className="d-what">
+        <strong className="cut">{run.name || run.wf_id}</strong>
+        {phaseLine(run) && <small className="cut">{phaseLine(run)}</small>}
+        <small className="d-meta num">
+          <span title={plan.title}>{t.agentsCount(run.agent_count)} · {plan.text}</span>
+          <RunContext run={run} t={t} badged />
+          <span>{t.toolCalls(run.total_tool_calls)}</span>
+          <span>{fmtDuration(run.duration_ms)}</span>
+          {run.completed_at && <span>{t.completedAt} {formatDateTimeSystemLocale(run.completed_at)}</span>}
+        </small>
+      </span>
+      <NodeBadge origin={run.origin_node} />
+      <RunStatusBadge status={run.status} />
     </Link>
   );
 }
 
+/**
+ * /workflows: the workflow runs, the live ones first, then the latest; a row opens a run. The
+ * project and the status are in the address. Syncing reads the runs' files again and says what
+ * it found.
+ */
 export function WorkflowsPage() {
   const t = useT();
-  const [statusFilter, setStatusFilter] = useState<string>('__all__');
-  const [projectFilter, setProjectFilter] = useState<string>('__all__');
-
-  const { data: projectsData } = useProjects();
-  const projects = projectsData?.data ?? [];
-
+  const w = t.workflows;
+  const [project, setProject] = useAddressParam('project');
+  const [status, setStatus] = useAddressParam('status');
+  const [limit, setLimit] = useState(PAGE);
   const node = useNodeFilter((state) => state.node);
-  const filters = useMemo(
-    () => ({
-      status: statusFilter === '__all__' ? undefined : statusFilter,
-      project_id: projectFilter === '__all__' ? undefined : projectFilter,
-      ...originParam(node),
-    }),
-    [statusFilter, projectFilter, node],
-  );
-
+  const filters = useMemo(() => ({
+    status: status || undefined, project_id: project || undefined, limit: limit === PAGE ? undefined : limit, ...originParam(node),
+  }), [status, project, limit, node]);
   const { data, isLoading, error } = useWorkflows(filters);
   const runs = data ?? [];
+  const live = runs.filter((run) => isLiveStatus(run.status));
+  const rest = runs.filter((run) => !isLiveStatus(run.status));
   const reconcile = useReconcileWorkflows();
+  const { showToast, toastNode } = useToast();
+
+  const sync = () => reconcile.mutate(undefined, {
+    onSuccess: (result) => showToast(w.synced(result.ingested ?? 0, result.updated ?? 0)),
+    onError: (failure) => showToast(w.syncFailed(failure.message)),
+  });
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="flex items-center gap-2 text-2xl font-bold">
-            <Workflow className="h-6 w-6" />
-            {t.workflows.title}
-          </h1>
-          <p className="mt-1 text-sm text-muted-foreground">{t.workflows.subtitle}</p>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <Select value={projectFilter} onValueChange={(v) => setProjectFilter(v ?? '__all__')}>
-            <SelectTrigger className="h-8 w-[180px] text-sm">
-              <FolderOpen className="mr-1.5 h-3.5 w-3.5" />
-              <SelectValue placeholder={t.workflows.allProjects} />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="__all__">{t.workflows.allProjects}</SelectItem>
-              {projects.map((p) => (
-                <SelectItem key={p.id} value={p.id}>
-                  {p.name}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-          <Select value={statusFilter} onValueChange={(v) => setStatusFilter(v ?? '__all__')}>
-            <SelectTrigger className="h-8 w-[140px] text-sm">
-              <SelectValue placeholder={t.workflows.allStatus} />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="__all__">{t.workflows.allStatus}</SelectItem>
-              <SelectItem value="planned">{t.workflows.statusPlanned}</SelectItem>
-              <SelectItem value="running">{t.workflows.statusRunning}</SelectItem>
-              <SelectItem value="completed">{t.workflows.statusCompleted}</SelectItem>
-              <SelectItem value="interrupted">{t.workflows.statusInterrupted}</SelectItem>
-              <SelectItem value="killed">{t.workflows.statusKilled}</SelectItem>
-              <SelectItem value="failed">{t.workflows.statusFailed}</SelectItem>
-            </SelectContent>
-          </Select>
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => reconcile.mutate(undefined)}
-            disabled={reconcile.isPending}
-          >
-            <RefreshCw className={cn('mr-1.5 h-3.5 w-3.5', reconcile.isPending && 'animate-spin')} />
-            {reconcile.isPending ? t.workflows.reconciling : t.workflows.reconcile}
-          </Button>
-        </div>
+    <div className="d-page d-workflows">
+      {toastNode}
+      <div className="d-bar">
+        <ProjectFilter value={project} onChange={setProject} />
+        <Select value={status || ALL} onValueChange={(next) => setStatus(!next || next === ALL ? '' : next)}>
+          <SelectTrigger size="sm" aria-label={w.allStatus}>
+            <SelectValue>{(shown: string) => (shown === ALL ? w.allStatus : runStatusLabel(t, shown))}</SelectValue>
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value={ALL}>{w.allStatus}</SelectItem>
+            {STATUSES.map((key) => <SelectItem key={key} value={key}>{runStatusLabel(t, key)}</SelectItem>)}
+          </SelectContent>
+        </Select>
+        <button type="button" className="d-btn end" onClick={sync} disabled={reconcile.isPending} title={w.reconcileHint}>
+          <RefreshCw aria-hidden="true" className={cn(reconcile.isPending && 'animate-spin')} />
+          {reconcile.isPending ? w.reconciling : w.reconcile}
+        </button>
       </div>
 
-      {isLoading ? (
-        <div className="space-y-3">
-          {Array.from({ length: 3 }).map((_, i) => (
-            <Card key={i}>
-              <CardContent className="pt-6">
-                <Skeleton className="h-16 w-full" />
-              </CardContent>
-            </Card>
-          ))}
-        </div>
-      ) : error ? (
-        <p className="text-sm text-destructive-ink">{t.workflows.loadFailed(error.message)}</p>
-      ) : runs.length === 0 ? (
-        <Card>
-          <CardContent className="py-12 text-center text-muted-foreground">
-            <Workflow className="mx-auto mb-3 h-8 w-8 opacity-40" />
-            <p>{t.workflows.noWorkflows}</p>
-            <p className="mt-1 text-xs">{t.workflows.noWorkflowsHint}</p>
-          </CardContent>
-        </Card>
-      ) : (
-        <div className="space-y-3">
-          {runs.map((run) => (
-            <WorkflowCard key={run.wf_id} run={run} />
-          ))}
-        </div>
+      {isLoading && <div className="d-panel"><LoadingRows height="h-14" /></div>}
+      {error && <p role="alert" className="d-trouble inline">{w.loadFailed(error.message)}</p>}
+      {!isLoading && !error && runs.length === 0 && <p className="d-none">{w.noWorkflows}</p>}
+      {live.length > 0 && (
+        <section className="d-panel d-block" aria-label={w.liveSection}>
+          <h3>{w.liveSection}<span className="num"> {live.length}</span></h3>
+          <div className="d-rows">{live.map((run) => <WorkflowRow key={run.wf_id} run={run} t={w} />)}</div>
+        </section>
+      )}
+      {rest.length > 0 && (
+        <section className="d-panel d-block" aria-label={w.recentSection}>
+          <h3>{w.recentSection}<span className="num"> {rest.length}</span></h3>
+          <div className="d-rows">{rest.map((run) => <WorkflowRow key={run.wf_id} run={run} t={w} />)}</div>
+          {runs.length >= limit && limit < MOST && (
+            <button type="button" className="d-btn" onClick={() => setLimit((n) => Math.min(n + PAGE, MOST))}>{w.earlier}</button>
+          )}
+        </section>
       )}
     </div>
   );
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// 详情页
-// ─────────────────────────────────────────────────────────────────────────────
+// ─── a run ──────────────────────────────────────────────────────────────────
 
 type SortKey = 'label' | 'model' | 'tokens' | 'tool_calls' | 'duration_ms' | 'state';
 
-// 模块级组件（不可在 AgentTable 渲染体内定义 — react-hooks/static-components）
-function SortHead({
-  label,
-  k,
-  className,
-  sortKey,
-  onSort,
-}: {
-  label: React.ReactNode;
-  k: SortKey;
-  className?: string;
-  sortKey: SortKey;
-  onSort: (k: SortKey) => void;
+const SORT_VALUE: Record<SortKey, (agent: WorkflowAgent) => number | string> = {
+  label: (agent) => agent.label ?? '',
+  model: (agent) => agent.model ?? '',
+  tokens: (agent) => agent.tokens ?? 0,
+  tool_calls: (agent) => agent.tool_calls ?? 0,
+  duration_ms: (agent) => agent.duration_ms ?? 0,
+  state: (agent) => agent.state ?? '',
+};
+
+// A module-level component (react-hooks/static-components): not defined inside AgentTable.
+function SortHead({ label, k, className, sortKey, onSort }: {
+  label: React.ReactNode; k: SortKey; className?: string; sortKey: SortKey; onSort: (k: SortKey) => void;
 }) {
   return (
     <TableHead className={className}>
-      <button
-        type="button"
-        onClick={() => onSort(k)}
-        className={cn(
-          'inline-flex items-center gap-1 hover:text-foreground',
-          sortKey === k && 'text-foreground font-medium',
-        )}
-      >
+      <button type="button" onClick={() => onSort(k)}
+        className={cn('inline-flex items-center gap-1 hover:text-foreground', sortKey === k && 'font-medium text-foreground')}>
         {label}
         <ArrowUpDown className="h-3 w-3 opacity-60" />
       </button>
@@ -388,130 +202,75 @@ function SortHead({
   );
 }
 
-function StatTile({
-  icon,
-  label,
-  value,
-}: {
-  icon: React.ReactNode;
-  label: string;
-  value: React.ReactNode;
-}) {
-  return (
-    <Card>
-      <CardContent className="pt-6">
-        <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
-          {icon}
-          {label}
-        </p>
-        <p className="mt-1 text-2xl font-bold">{value}</p>
-      </CardContent>
-    </Card>
-  );
+/** An agent's name: its label, else (a label comes late, with the run's final file) its prompt's start. */
+function agentName(agent: WorkflowAgent, cut: number): string {
+  return agent.label || (agent.prompt_preview ? agent.prompt_preview.slice(0, cut) : '') || agent.cc_agent_id.slice(0, 8);
 }
 
-function AgentTable({ agents }: { agents: WorkflowAgent[] }) {
-  const t = useT();
+function AgentTable({ agents, t }: { agents: WorkflowAgent[]; t: Texts }) {
   const [sortKey, setSortKey] = useState<SortKey>('tokens');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
-
   const sorted = useMemo(() => {
-    const arr = [...agents];
-    arr.sort((a, b) => {
-      let cmp = 0;
-      switch (sortKey) {
-        case 'tokens':
-          cmp = (a.tokens ?? 0) - (b.tokens ?? 0);
-          break;
-        case 'tool_calls':
-          cmp = (a.tool_calls ?? 0) - (b.tool_calls ?? 0);
-          break;
-        case 'duration_ms':
-          cmp = (a.duration_ms ?? 0) - (b.duration_ms ?? 0);
-          break;
-        case 'label':
-          cmp = (a.label ?? '').localeCompare(b.label ?? '');
-          break;
-        case 'model':
-          cmp = (a.model ?? '').localeCompare(b.model ?? '');
-          break;
-        case 'state':
-          cmp = (a.state ?? '').localeCompare(b.state ?? '');
-          break;
-      }
-      return sortDir === 'asc' ? cmp : -cmp;
+    const value = SORT_VALUE[sortKey];
+    const ordered = [...agents].sort((a, b) => {
+      const [x, y] = [value(a), value(b)];
+      return typeof x === 'number' && typeof y === 'number' ? x - y : String(x).localeCompare(String(y));
     });
-    return arr;
+    return sortDir === 'asc' ? ordered : ordered.reverse();
   }, [agents, sortKey, sortDir]);
 
   function toggleSort(key: SortKey) {
-    if (key === sortKey) {
-      setSortDir((d) => (d === 'asc' ? 'desc' : 'asc'));
-    } else {
+    if (key === sortKey) setSortDir((d) => (d === 'asc' ? 'desc' : 'asc'));
+    else {
       setSortKey(key);
       setSortDir('desc');
     }
   }
 
-  if (agents.length === 0) {
-    return (
-      <p className="py-8 text-center text-sm text-muted-foreground">{t.workflows.noAgents}</p>
-    );
-  }
-
+  if (agents.length === 0) return <p className="d-none">{t.noAgents}</p>;
   return (
-    <Table>
-      <TableHeader>
-        <TableRow>
-          <SortHead label={t.workflows.colLabel} k="label" sortKey={sortKey} onSort={toggleSort} />
-          <SortHead label={t.workflows.colModel} k="model" sortKey={sortKey} onSort={toggleSort} />
-          <SortHead
-            label={<span className="inline-flex items-center gap-1">{t.workflows.colTokens}<MetricBadge metric="ctx_last" compact /></span>}
-            k="tokens"
-            className="text-right"
-            sortKey={sortKey}
-            onSort={toggleSort}
-          />
-          <SortHead label={t.workflows.colToolCalls} k="tool_calls" className="text-right" sortKey={sortKey} onSort={toggleSort} />
-          <SortHead label={t.workflows.colDuration} k="duration_ms" className="text-right" sortKey={sortKey} onSort={toggleSort} />
-          <SortHead label={t.workflows.colState} k="state" sortKey={sortKey} onSort={toggleSort} />
-          <TableHead>{t.workflows.colLastTool}</TableHead>
-          <TableHead>{t.workflows.colResult}</TableHead>
-        </TableRow>
-      </TableHeader>
-      <TableBody>
-        {sorted.map((a) => (
-          <TableRow key={a.id || a.cc_agent_id}>
-            {/* running 期 label 迟到（终态 wf json 才有）→ 回退 prompt 首行语义预览 */}
-            <TableCell className="font-medium">
-              {a.label || (a.prompt_preview ? <span className="font-normal text-muted-foreground" title={a.prompt_preview}>{a.prompt_preview.slice(0, 60)}{a.prompt_preview.length > 60 ? '…' : ''}</span> : a.cc_agent_id)}
-            </TableCell>
-            <TableCell className="text-xs text-muted-foreground">{a.model ?? '—'}</TableCell>
-            <TableCell className="text-right tabular-nums">{fmtTokens(a.tokens)}</TableCell>
-            <TableCell className="text-right tabular-nums">{a.tool_calls ?? 0}</TableCell>
-            <TableCell className="text-right tabular-nums">{fmtDuration(a.duration_ms)}</TableCell>
-            <TableCell>
-              <AgentStateBadge state={a.state} />
-            </TableCell>
-            <TableCell className="text-xs text-muted-foreground">{a.last_tool_name ?? '—'}</TableCell>
-            <TableCell className="max-w-[280px] truncate text-xs text-muted-foreground" title={a.result_preview ?? ''}>
-              {a.result_preview ?? '—'}
-            </TableCell>
+    <div className="overflow-x-auto">
+      <Table>
+        <TableHeader>
+          <TableRow>
+            <SortHead label={t.colLabel} k="label" sortKey={sortKey} onSort={toggleSort} />
+            <SortHead label={t.colModel} k="model" sortKey={sortKey} onSort={toggleSort} />
+            <SortHead label={<span className="inline-flex items-center gap-1">{t.colTokens}<MetricBadge metric="ctx_last" compact /></span>}
+              k="tokens" className="text-right" sortKey={sortKey} onSort={toggleSort} />
+            <SortHead label={t.colToolCalls} k="tool_calls" className="text-right" sortKey={sortKey} onSort={toggleSort} />
+            <SortHead label={t.colDuration} k="duration_ms" className="text-right" sortKey={sortKey} onSort={toggleSort} />
+            <SortHead label={t.colState} k="state" sortKey={sortKey} onSort={toggleSort} />
+            <TableHead>{t.colLastTool}</TableHead>
+            <TableHead>{t.colResult}</TableHead>
           </TableRow>
-        ))}
-      </TableBody>
-    </Table>
+        </TableHeader>
+        <TableBody>
+          {sorted.map((a) => (
+            <TableRow key={a.id || a.cc_agent_id}>
+              <TableCell className={cn('max-w-[260px] truncate', a.label ? 'font-medium' : 'text-muted-foreground')} title={a.prompt_preview ?? a.cc_agent_id}>
+                {agentName(a, 60)}
+              </TableCell>
+              <TableCell className="text-xs text-muted-foreground">{a.model ?? '—'}</TableCell>
+              <TableCell className="text-right tabular-nums">{fmtTokens(a.tokens)}</TableCell>
+              <TableCell className="text-right tabular-nums">{a.tool_calls ?? 0}</TableCell>
+              <TableCell className="text-right tabular-nums">{fmtDuration(a.duration_ms)}</TableCell>
+              <TableCell><AgentStateBadge state={a.state} /></TableCell>
+              <TableCell className="text-xs text-muted-foreground" title={a.last_tool_summary ?? undefined}>{a.last_tool_name ?? '—'}</TableCell>
+              <TableCell className="max-w-[280px] truncate text-xs text-muted-foreground" title={a.result_preview ?? ''}>{a.result_preview ?? '—'}</TableCell>
+            </TableRow>
+          ))}
+        </TableBody>
+      </Table>
+    </div>
   );
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// 相位泳道（纯 div/CSS，零图表库依赖——design §10.8）
-// 时间轴 t0 = min(started_at)；t1 终态取 completed_at（fallback max(started+duration)），
-// live 取 max(last_activity_at) fallback Date.now()。bar 随 15s 轮询与 workflow.* 事件
-// 失效自然右移，不做本地秒级 ticker。
-// ─────────────────────────────────────────────────────────────────────────────
+// Phase swim lane: plain boxes, no chart library (design §10.8). The axis starts at the earliest
+// start; it ends at completed_at for a finished run (else the latest start plus duration), at the
+// latest activity for a live one. Bars move with the 15 s polling and the workflow events, no local
+// ticker.
 
-/** bar 颜色沿 STATUS_STYLES 色系：done→emerald / error·failed→red / running·progress→blue / 其余→muted */
+/** A bar's colour, as its state reads: done, failed, running, else quiet. */
 function agentBarClass(state: string): string {
   if (state === 'done') return 'bg-success';
   if (state === 'error' || state === 'failed') return 'bg-destructive';
@@ -526,360 +285,163 @@ interface SwimLaneRow {
   durationMs: number | null;
 }
 
-interface SwimLaneGroup {
-  phaseIndex: number;
-  title: string;
-  rows: SwimLaneRow[];
+function axisEnd(run: WorkflowRun, agents: WorkflowAgent[], t0: number, live: boolean): number {
+  if (live) {
+    const acts = [toMs(run.last_activity_at), ...agents.map((a) => toMs(a.last_activity_at))].filter((v): v is number => v != null);
+    return acts.length > 0 ? Math.max(...acts) : Date.now();
+  }
+  const completed = toMs(run.completed_at);
+  if (completed != null) return completed;
+  const ends = agents.map((a) => {
+    const s = toMs(a.started_at);
+    return s == null ? null : s + (a.duration_ms ?? 0);
+  }).filter((v): v is number => v != null);
+  return ends.length > 0 ? Math.max(...ends) : t0;
 }
 
 export function PhaseSwimLane({ run, agents }: { run: WorkflowRun; agents: WorkflowAgent[] }) {
-  const t = useT();
+  const t = useT().workflows;
   const live = isLiveStatus(run.status);
 
   const model = useMemo(() => {
     if (agents.length === 0) return null;
-
-    // ── 时间轴端点 ──
-    const starts = [toMs(run.started_at), ...agents.map((a) => toMs(a.started_at))].filter(
-      (v): v is number => v != null,
-    );
+    const starts = [toMs(run.started_at), ...agents.map((a) => toMs(a.started_at))].filter((v): v is number => v != null);
     const t0 = starts.length > 0 ? Math.min(...starts) : (toMs(run.created_at) ?? Date.now());
+    const t1 = axisEnd(run, agents, t0, live);
+    const span = Math.max(t1 - t0, 1); // a single instant draws a full-width bar, never divides by zero
 
-    let t1: number;
-    if (live) {
-      const acts = [
-        toMs(run.last_activity_at),
-        ...agents.map((a) => toMs(a.last_activity_at)),
-      ].filter((v): v is number => v != null);
-      t1 = acts.length > 0 ? Math.max(...acts) : Date.now();
-    } else {
-      const completed = toMs(run.completed_at);
-      if (completed != null) {
-        t1 = completed;
-      } else {
-        const ends = agents
-          .map((a) => {
-            const s = toMs(a.started_at);
-            if (s == null) return null;
-            return a.duration_ms != null ? s + a.duration_ms : s;
-          })
-          .filter((v): v is number => v != null);
-        t1 = ends.length > 0 ? Math.max(...ends) : t0;
-      }
-    }
-    const span = Math.max(t1 - t0, 1); // 防除零（单点/时钟异常时退化为满宽 bar）
-
-    // ── 逐 agent bar 几何 ──
     const rows: SwimLaneRow[] = agents.map((a) => {
       const start = toMs(a.started_at) ?? toMs(a.queued_at) ?? t0;
-      let end: number;
-      if (a.state === 'running' || a.state === 'progress') {
-        // live bar 右端 = 最后活动水位（随轮询推进）
-        end = toMs(a.last_activity_at) ?? t1;
-      } else if (a.duration_ms != null) {
-        end = start + a.duration_ms;
-      } else {
-        end = toMs(a.last_activity_at) ?? start;
-      }
+      // A live bar ends at its latest activity (it moves with the polling).
+      const end = a.state === 'running' || a.state === 'progress' ? toMs(a.last_activity_at) ?? t1
+        : a.duration_ms != null ? start + a.duration_ms : toMs(a.last_activity_at) ?? start;
       const s = Math.min(Math.max(start, t0), t1);
       const e = Math.min(Math.max(end, s), t1);
-      return {
-        agent: a,
-        leftPct: ((s - t0) / span) * 100,
-        widthPct: Math.max(((e - s) / span) * 100, 0.75),
-        durationMs: a.duration_ms ?? (e > s ? e - s : null),
-      };
+      return { agent: a, leftPct: ((s - t0) / span) * 100, widthPct: Math.max(((e - s) / span) * 100, 0.75), durationMs: a.duration_ms ?? (e > s ? e - s : null) };
     });
 
-    // ── 按 phase_index 分组：>0 升序在前，0/缺失 =「相位待定」置底 ──
+    // By phase: numbered phases in order, then those without one ("phase pending").
     const byPhase = new Map<number, SwimLaneRow[]>();
-    for (const r of rows) {
-      const idx = r.agent.phase_index ?? 0;
-      const bucket = byPhase.get(idx);
-      if (bucket) bucket.push(r);
-      else byPhase.set(idx, [r]);
-    }
-    const phaseTitle = (idx: number, groupRows: SwimLaneRow[]): string => {
-      if (idx === 0) return t.workflows.phasePending;
-      return (
-        groupRows.find((r) => r.agent.phase_title)?.agent.phase_title ||
-        (run.phases ?? []).find((p) => p.index === idx)?.title ||
-        `Phase ${idx}`
-      );
-    };
-    const groups: SwimLaneGroup[] = [...byPhase.entries()]
+    for (const r of rows) byPhase.set(r.agent.phase_index ?? 0, [...(byPhase.get(r.agent.phase_index ?? 0) ?? []), r]);
+    const title = (idx: number, groupRows: SwimLaneRow[]) => (idx === 0 ? t.phasePending
+      : groupRows.find((r) => r.agent.phase_title)?.agent.phase_title || (run.phases ?? []).find((p) => p.index === idx)?.title || t.phaseN(idx));
+    const groups = [...byPhase.entries()]
       .sort(([a], [b]) => (a === 0 ? 1 : b === 0 ? -1 : a - b))
       .map(([idx, groupRows]) => ({
         phaseIndex: idx,
-        title: phaseTitle(idx, groupRows),
-        rows: groupRows.sort(
-          (x, y) =>
-            (toMs(x.agent.started_at) ?? Number.MAX_SAFE_INTEGER) -
-            (toMs(y.agent.started_at) ?? Number.MAX_SAFE_INTEGER),
-        ),
+        title: title(idx, groupRows),
+        rows: groupRows.sort((x, y) => (toMs(x.agent.started_at) ?? Number.MAX_SAFE_INTEGER) - (toMs(y.agent.started_at) ?? Number.MAX_SAFE_INTEGER)),
       }));
-
     return { groups, span };
   }, [run, agents, live, t]);
 
-  if (!model) {
-    return (
-      <p className="py-8 text-center text-sm text-muted-foreground">{t.workflows.noAgents}</p>
-    );
-  }
-
+  if (!model) return <p className="d-none">{t.noAgents}</p>;
   return (
-    <div className="space-y-4">
+    <div className="d-lanes">
       {model.groups.map((g) => (
-        <div key={g.phaseIndex} className="space-y-1.5">
-          <p
-            className={cn(
-              'text-xs font-medium',
-              g.phaseIndex === 0 ? 'text-muted-foreground italic' : 'text-muted-foreground',
-            )}
-          >
-            {g.title}
-          </p>
+        <div key={g.phaseIndex} className="d-lanes-phase">
+          <p className={cn('d-sub-head', g.phaseIndex === 0 && 'italic')}>{g.title}</p>
           {g.rows.map((r) => {
-            // running 期 label 迟到 → 回退 prompt 首行预览（泳道行宽有限截 40）
-            const label = r.agent.label
-              || (r.agent.prompt_preview ? r.agent.prompt_preview.slice(0, 40) : '')
-              || r.agent.cc_agent_id.slice(0, 8);
+            const label = agentName(r.agent, 40);
             return (
-              <div key={r.agent.id || r.agent.cc_agent_id} className="flex items-center gap-2">
-                <span
-                  className="w-36 shrink-0 truncate text-right text-[11px] text-muted-foreground"
-                  title={label}
-                >
-                  {label}
-                </span>
-                <div className="relative h-4 flex-1 overflow-hidden rounded bg-muted/40">
-                  <div
-                    data-swimlane-bar
-                    className={cn('absolute top-0 h-full rounded', agentBarClass(r.agent.state))}
-                    style={{
-                      left: `${r.leftPct}%`,
-                      width: `${r.widthPct}%`,
-                      minWidth: '0.75%',
-                    }}
-                    title={`${label} · ${fmtTokens(r.agent.tokens)} · ${fmtDuration(r.durationMs)}`}
-                  />
+              <div key={r.agent.id || r.agent.cc_agent_id} className="d-lane">
+                <span className="cut" title={label}>{label}</span>
+                <div className="d-lane-track">
+                  <div data-swimlane-bar className={agentBarClass(r.agent.state)}
+                    style={{ left: `${r.leftPct}%`, width: `${r.widthPct}%`, minWidth: '0.75%' }}
+                    title={`${label} · ${fmtTokens(r.agent.tokens)} · ${fmtDuration(r.durationMs)}`} />
                 </div>
               </div>
             );
           })}
         </div>
       ))}
-      {/* 底部时间刻度：0/25/50/75/100% */}
-      <div className="flex items-center gap-2">
-        <span className="w-36 shrink-0" />
-        <div className="flex flex-1 justify-between text-[10px] tabular-nums text-muted-foreground">
-          {[0, 0.25, 0.5, 0.75, 1].map((f) => (
-            <span key={f}>{fmtDuration(Math.round(model.span * f))}</span>
-          ))}
+      <div className="d-lane axis">
+        <span />
+        <div className="d-lane-ticks num">
+          {[0, 0.25, 0.5, 0.75, 1].map((f) => <span key={f}>{fmtDuration(Math.round(model.span * f))}</span>)}
         </div>
       </div>
     </div>
   );
 }
 
+function resultText(result: unknown): string {
+  if (result == null) return '';
+  return typeof result === 'string' ? result : JSON.stringify(result, null, 2);
+}
+
+/**
+ * /workflows/:id: how a run went (its figures and its summary), then each agent: on the phase lanes
+ * and in a table. Its result, script and times are folded.
+ */
 export function WorkflowDetailPage() {
-  const t = useT();
-  const { wfId } = useParams<{ wfId: string }>();
-  const { data: run, isLoading, error } = useWorkflow(wfId ?? '');
-  // live run（running/interrupted）时 agents 挂 15s 轮询，泳道 bar 随水位自然推进
-  const { data: agentsData, error: agentsError } = useWorkflowAgents(
-    wfId ?? '',
-    run?.status === 'running' || run?.status === 'interrupted',
-  );
+  const t = useT().workflows;
+  const { wfId = '' } = useParams<{ wfId: string }>();
+  const { data: run, isLoading, error } = useWorkflow(wfId);
+  // A live run's agents are polled every 15 s, so its lanes move as it goes.
+  const { data: agentsData, error: agentsError } = useWorkflowAgents(wfId, !!run && isLiveStatus(run.status));
   const agents = agentsData ?? [];
 
-  const backButton = (
-    <Button variant="ghost" size="sm" className="-ml-2" render={<Link to="/workflows" />}>
-      <ArrowLeft className="mr-1 h-4 w-4" />
-      {t.workflows.backToList}
-    </Button>
-  );
-
+  const back = <Link to="/workflows" className="d-crumb"><ChevronLeft aria-hidden="true" />{t.backToList}</Link>;
   if (isLoading) {
-    return (
-      <div className="space-y-6">
-        {backButton}
-        <Skeleton className="h-8 w-64" />
-        <div className="grid grid-cols-2 gap-4 md:grid-cols-4">
-          {Array.from({ length: 4 }).map((_, i) => (
-            <Card key={i}>
-              <CardContent className="pt-6">
-                <Skeleton className="h-8 w-20" />
-              </CardContent>
-            </Card>
-          ))}
-        </div>
-      </div>
-    );
+    return <div className="d-page">{back}<Skeleton className="h-8 w-64" /><Skeleton className="h-24 w-full" /></div>;
   }
-
   if (error || agentsError || !run) {
-    return (
-      <div className="space-y-6">
-        {backButton}
-        <div className="py-12 text-center">
-          <p role="alert" className="text-sm text-destructive-ink">
-            {error || agentsError ? t.workflows.loadFailed((error ?? agentsError)!.message) : t.workflows.notFound}
-          </p>
-        </div>
-      </div>
-    );
+    const failure = error ?? agentsError;
+    return <div className="d-page">{back}<p role="alert" className="d-trouble inline">{failure ? t.loadFailed(failure.message) : t.notFound}</p></div>;
   }
 
   const plan = plannedPresentation(t, run);
-  const resultText =
-    run.result == null
-      ? ''
-      : typeof run.result === 'string'
-        ? run.result
-        : JSON.stringify(run.result, null, 2);
-
+  const result = resultText(run.result);
   return (
-    <div className="space-y-6">
-      <div className="flex flex-wrap items-center gap-3">
-        {backButton}
-        <Workflow className="h-5 w-5 text-muted-foreground" />
-        <h1 className="text-xl font-semibold">{run.name || run.wf_id}</h1>
-        <StatusBadge status={run.status} />
-        {run.source && (
-          <Badge variant="secondary" className="text-[10px]">
-            {run.source}
-          </Badge>
-        )}
-        {run.team_id && (
-          <Button
-            variant="outline"
-            size="sm"
-            className="ml-auto"
-            render={<Link to={`/projects/${run.team_id}`} />}
-          >
-            <Users className="mr-1.5 h-3.5 w-3.5" />
-            {t.workflows.viewTeam}
-          </Button>
-        )}
-      </div>
-
-      {/* 顶部总量条 */}
-      <div className="grid grid-cols-2 gap-4 md:grid-cols-4">
-        <StatTile
-          icon={<Coins className="h-3.5 w-3.5" />}
-          label={t.workflows.totalTokens}
-          value={
-            <span className="inline-flex items-baseline gap-1.5">
-              {isLiveStatus(run.status) ? (
-                <span title={t.workflows.liveApprox}>≈{fmtTokens(run.live_tokens)}</span>
-              ) : (
-                fmtTokens(run.total_tokens)
-              )}
-              <MetricBadge metric="ctx_last" />
-            </span>
-          }
-        />
-        <StatTile
-          icon={<Wrench className="h-3.5 w-3.5" />}
-          label={t.workflows.totalToolCalls}
-          value={run.total_tool_calls}
-        />
-        <StatTile
-          icon={<Timer className="h-3.5 w-3.5" />}
-          label={t.workflows.duration}
-          value={fmtDuration(run.duration_ms)}
-        />
-        <StatTile
-          icon={<Users className="h-3.5 w-3.5" />}
-          label={t.workflows.agentsPlanVsActual}
-          value={
-            /* 终态以实际为权威：实际占主号位，计划降为次要注释（见 plannedPresentation） */
-            <span className="inline-flex items-baseline gap-2" title={plan.title}>
-              {run.agent_count}
-              <span className="text-xs font-normal text-muted-foreground">{plan.text}</span>
-            </span>
-          }
-        />
-      </div>
-
-      {/* 运行信息 + 阶段 */}
-      <Card>
-        <CardHeader className="pb-2">
-          <CardTitle className="text-sm">{t.workflows.runInfo}</CardTitle>
-        </CardHeader>
-        <CardContent className="space-y-3 text-xs text-muted-foreground">
-          <PhaseStepper phases={run.phases} />
-          <div className="flex flex-wrap gap-x-6 gap-y-1">
-            {run.started_at && (
-              <span>
-                {t.workflows.startedAt}: {formatDateTimeSystemLocale(run.started_at)}
-              </span>
-            )}
-            {run.completed_at && (
-              <span>
-                {t.workflows.completedAt}: {formatDateTimeSystemLocale(run.completed_at)}
-              </span>
-            )}
-            {run.last_activity_at && (
-              <span>
-                {t.workflows.lastActivity}: {formatDateTimeSystemLocale(run.last_activity_at)}
-              </span>
-            )}
-            {run.script_path && (
-              <span className="max-w-full truncate" title={run.script_path}>
-                {run.script_path}
-              </span>
-            )}
-          </div>
-        </CardContent>
-      </Card>
-
-      {/* 结果摘要 */}
-      <Card>
-        <CardHeader className="pb-2">
-          <CardTitle className="text-sm">{t.workflows.summary}</CardTitle>
-        </CardHeader>
-        <CardContent className="space-y-3">
-          <p className="whitespace-pre-wrap text-sm text-muted-foreground">
-            {run.summary || t.workflows.noSummary}
+    <div className="d-page d-workflow">
+      {back}
+      <header className="d-phead">
+        <div className="d-ttl">
+          <h2>{run.name || run.wf_id}</h2>
+          <p className="d-meta num">
+            <RunStatusBadge status={run.status} />
+            <NodeBadge origin={run.origin_node} />
+            {run.started_at && <span>{t.startedAt} {formatDateTimeSystemLocale(run.started_at)}</span>}
+            {run.completed_at && <span>{t.completedAt} {formatDateTimeSystemLocale(run.completed_at)}</span>}
+            {run.project_id && <Link className="to" to={`/projects/${run.project_id}`}>{t.openProject}</Link>}
           </p>
-          {resultText && (
-            <div>
-              <p className="mb-1 text-xs font-medium text-muted-foreground">{t.workflows.result}</p>
-              <pre className="max-h-64 overflow-auto rounded bg-muted p-3 text-[11px] leading-relaxed">
-                {resultText}
-              </pre>
-            </div>
-          )}
-        </CardContent>
-      </Card>
-
-      {/* 相位泳道（Phase 2：phaseIndex 分组，每 agent 一条 bar） */}
-      <Card>
-        <CardHeader className="pb-2">
-          <CardTitle className="flex items-center gap-2 text-sm">
-            {t.workflows.swimLane}
-            {isLiveStatus(run.status) && (
-              <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-info" />
-            )}
-          </CardTitle>
-        </CardHeader>
-        <CardContent>
-          <PhaseSwimLane run={run} agents={agents} />
-        </CardContent>
-      </Card>
-
-      {/* 逐-agent 表格 */}
-      <Card>
-        <CardHeader className="pb-2">
-          <CardTitle className="text-sm">{t.workflows.agentList}</CardTitle>
-        </CardHeader>
-        <CardContent>
-          <AgentTable agents={agents} />
-        </CardContent>
-      </Card>
+        </div>
+      </header>
+      <div className="d-state d-figs">
+        <dl>
+          {/* The badge is the figure's label: it names the metric (a last-turn context, not consumption). */}
+          <div><dd className="num"><RunContext run={run} t={t} /></dd><dt><MetricBadge metric="ctx_last" /></dt></div>
+          <div><dd className="num">{run.total_tool_calls}</dd><dt>{t.totalToolCalls}</dt></div>
+          <div><dd className="num">{fmtDuration(run.duration_ms)}</dd><dt>{t.duration}</dt></div>
+          {/* The actual count is the authority; the plan is a note beside it (plannedPresentation). */}
+          <div title={plan.title}><dd className="num">{run.agent_count} <small>{plan.text}</small></dd><dt>{t.agentsActual}</dt></div>
+        </dl>
+      </div>
+      <section className="d-panel d-block" aria-label={t.summary}>
+        <h3>{t.summary}</h3>
+        <p className="d-wf-summary">{run.summary || t.noSummary}</p>
+        {result && <FoldBox label={t.result} section="result"><pre className="d-raw">{result}</pre></FoldBox>}
+      </section>
+      <section className="d-panel d-block" aria-label={t.swimLane}>
+        <h3>{t.swimLane}{isLiveStatus(run.status) && <span className="d-live-dot" aria-hidden="true" />}</h3>
+        {/* With agents the lanes are grouped by phase; without, the phases are all there is to show. */}
+        {agents.length === 0 && phaseLine(run) && <p className="d-meta" aria-label={t.phases}>{phaseLine(run)}</p>}
+        <PhaseSwimLane run={run} agents={agents} />
+      </section>
+      <section className="d-panel d-block" aria-label={t.agentList}>
+        <h3>{t.agentList}<span className="num"> {agents.length}</span></h3>
+        <AgentTable agents={agents} t={t} />
+      </section>
+      <FoldBox label={t.runInfo} section="run-info">
+        <dl className="d-setfacts">
+          <div><dt>{t.runId}</dt><dd className="font-mono">{run.wf_id}</dd></div>
+          {run.last_activity_at && <div><dt>{t.lastActivity}</dt><dd>{formatDateTimeSystemLocale(run.last_activity_at)}</dd></div>}
+          {run.script_path && <div><dt>{t.script}</dt><dd className="font-mono">{run.script_path}</dd></div>}
+          {run.source && <div><dt>{t.source}</dt><dd>{sourceName(t, run.source)}</dd></div>}
+        </dl>
+      </FoldBox>
     </div>
   );
 }

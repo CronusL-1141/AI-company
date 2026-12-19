@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { ChevronRight, History } from 'lucide-react';
 import { TeamDisplayName } from '@/components/teams/TeamDisplayName';
-import { fmtDuration, StatusBadge as WorkflowStatusBadge } from '@/pages/WorkflowsPage';
+import { fmtDuration, RunStatusBadge as WorkflowStatusBadge } from '@/components/workflows/RunStatus';
 import { useAgents } from '@/api/agents';
 import type { SummaryLeader } from '@/api/projects';
 import { useWorkflowAgents } from '@/api/workflows';
