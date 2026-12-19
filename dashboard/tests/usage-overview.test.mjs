@@ -157,10 +157,10 @@ const routerOn = (history) => ({
   }],
 });
 
-/** The page module with its answers, the machines that sync, the machine filter, and the measure pressed. */
+/** The page module with its answers, the computers imported, and the measure pressed. */
 function page({
   lang = 'zh', yearly = year(WEEK), hourly = day({ 20: used({ 'codex:alpha': value(9) }) }), costs, amounts = {},
-  nodes, node = null, imports = [], usageNode = null, error = null, measure = 'amount', split = 'model', recorded = null,
+  imports = [], error = null, measure = 'amount', split = 'model', recorded = null,
   byProject = null, period = 'year', address = '', hosts = ['claude-code', 'codex'],
 } = {}) {
   const t = languages[lang];
@@ -173,9 +173,9 @@ function page({
     'react-router-dom': routerOn(history),
     '@/i18n': { useT: () => t, useLang: () => lang },
     '@/api/client': {},
-    '@/api/sync': { useSyncNodes: () => ({ data: nodes }) },
+    // Machines sync in every scenario here: no view of usage splits or narrows by them.
+    '@/api/sync': { useSyncNodes: () => ({ data: { role: 'center', node_id: 'desk', nodes: ['desk', 'lab'], center_url: '' } }) },
     '@/api/usageTransfer': { useUsageImports: () => ({ data: imports }), useRefreshUsage: () => undefined },
-    '@/stores/nodeFilter': { useNodeFilter: (select) => select({ node, usageNode }) },
     '@/api/usageSeries': {
       ...loader({ '@tanstack/react-query': {}, '@/api/client': {} })('api/usageSeries.ts'),
       useUsageSeries: (grain, span, split, scope, { fold = true, enabled = true } = {}) => {
@@ -326,7 +326,7 @@ test('usage by project is asked unfolded, and only where a project can be chosen
   const asksByProject = ({ asked }) => asked.filter(({ split }) => split === 'project').length;
   const { html, text, asked } = projectsPage();
   assert.ok(html.includes(text.projects));
-  assert.deepEqual(asked.at(-1), { grain: 'day', span: 365, split: 'project', scope: { project: '', node: null, harness: '' } });
+  assert.deepEqual(asked.at(-1), { grain: 'day', span: 365, split: 'project', scope: { project: '', harness: '' } });
 
   // A project's own usage tab, or one picked on the page: nothing to compare it with
   const tab = page();
@@ -384,7 +384,6 @@ async function opened({ lang = 'zh', today = bothHosts(), address = '' } = {}) {
   const { QueryClient, QueryObserver, focusManager, onlineManager } = require('@tanstack/react-query');
   const t = languages[lang];
   const history = [new URLSearchParams(address)];
-  const device = { node: null, usageNode: null };
   const [requests, tips, controls, state] = [[], [], new Map(), new Map()];
   /** How many of the next usage reads the service fails (they are not tried again). */
   const service = { failing: 0 };
@@ -420,7 +419,6 @@ async function opened({ lang = 'zh', today = bothHosts(), address = '' } = {}) {
     } },
     '@/api/sync': { useSyncNodes: () => ({ data: undefined }) },
     '@/api/projects': { useProjects: () => ({ data: { data: [] } }) },
-    '@/stores/nodeFilter': { useNodeFilter: (select) => select(device) },
     '@/components/shared/SegmentedControl': { SegmentedControl: (props) => {
       controls.set(props.label, props.onChange);
       return React.createElement(SegmentedControl, props);
@@ -455,7 +453,7 @@ async function opened({ lang = 'zh', today = bothHosts(), address = '' } = {}) {
     t, text: t.usageOverview, today, history, requests, tips, service,
     get html() { return html; },
     async press(label, choice) { controls.get(label)(choice); await settle(); },
-    async go(change) { change(history, device); await settle(); },
+    async go(change) { change(history); await settle(); },
     async leave() { drop(0); state.clear(); await quiet(); },
     open: settle,
     /** The window loses and regains the focus, the machine its network. */
@@ -562,7 +560,7 @@ test('the provider goes into the address without a step of history, and narrows 
   assert.deepEqual(address(), [1, 'project=p-ink&keep=1']);
 });
 
-test('the period of the projects stays through other providers, machines and projects', async () => {
+test('the period of the projects stays through other providers and projects', async () => {
   const page = await opened();
   const { text } = page;
   const period = () => pressedIn(page.html, text.periodLabel);
@@ -572,8 +570,6 @@ test('the period of the projects stays through other providers, machines and pro
   assert.deepEqual(period(), month);
   await page.press(text.providerLabel, CC);
   assert.deepEqual(period(), month, 'another provider');
-  await page.go((_, device) => { device.node = 'desk'; });
-  assert.deepEqual(period(), month, 'another machine');
   await page.go((history) => history.push(new URLSearchParams('project=p-ink')));
   assert.ok(!page.html.includes(text.periodLabel));
   await page.go((history) => history.pop());
@@ -814,8 +810,8 @@ test('three empty states say three things', () => {
     const project = page(empty).render('p-1');
     const says = (html, title) => html.includes(`>${title}<`);
     assert.ok(says(project, text.emptyProject) && !says(project, text.emptyFresh));
-    const machine = page({ ...empty, node: 'desk' }).html;
-    assert.ok(says(machine, text.emptyScope) && !says(machine, text.emptyFresh));
+    const provider = page({ ...empty, address: 'harness=codex' }).html;
+    assert.ok(says(provider, text.emptyScope) && !says(provider, text.emptyFresh));
 
     const quiet = page({ lang, hourly: day() });
     assert.ok(says(quiet.html, text.emptyDay) && says(quiet.html, text.emptyDayHint('12-15 21:45')));
@@ -851,20 +847,25 @@ test('a failed request shows the error and no earlier numbers', () => {
   assert.equal(cellsOf(html).length, 0);
 });
 
-test('splits that cannot say anything are not offered', () => {
-  const syncing = (...names) => ({ role: 'center', node_id: names[0], nodes: names, center_url: '' });
+test('usage splits by model, and by project where there are several; never by machine, imported or synced', () => {
   const offered = (html, text) => {
     const group = html.match(new RegExp(`role="group" aria-label="${text.splitLabel}"[^>]*>(.*?)</div>`));
     return group ? [...group[1].matchAll(/>([^<]+)<\/button>/g)].map(([, label]) => label) : [];
   };
-  const one = page();
-  const { text } = one;
-  assert.deepEqual(offered(one.html, text), [text.byModel, text.byProject]);
-  assert.deepEqual(offered(one.render('p-1'), text), []);
-  assert.deepEqual(offered(page({ nodes: syncing('desk') }).html, text), [text.byModel, text.byProject]);
-  const two = page({ nodes: syncing('desk', 'lab') });
-  assert.deepEqual(offered(two.html, text), [text.byModel, text.byProject, text.byNode]);
-  assert.deepEqual(offered(two.render('p-1'), text), [text.byModel, text.byNode]);
+  const imports = [{
+    computer_id: 'other-machine', name: 'Studio workstation', projects: [], complete: true,
+    requests: 3, first_bucket: '2026-12-16T00:00:00Z', last_bucket: '2026-12-16T00:00:00Z',
+    exported_at: '2026-12-16T04:00:00Z', imported_at: '2026-12-16T04:00:00Z',
+  }];
+  for (const lang of ['zh', 'en']) {
+    // Two machines sync (see page()); a computer imported changes nothing either.
+    for (const one of [page({ lang }), page({ lang, imports })]) {
+      const { text } = one;
+      assert.deepEqual(offered(one.html, text), [text.byModel, text.byProject]);
+      assert.deepEqual(offered(one.render('p-1'), text), [], 'one project: one split, no control');
+      assert.ok(one.asked.every(({ split }) => split !== 'node'));
+    }
+  }
 });
 
 test('a pressed legend entry narrows the heatmap and fades the other bars', () => {
@@ -896,19 +897,14 @@ test('a pressed legend entry narrows the heatmap and fades the other bars', () =
 test('groups without a name of their own say what they are', () => {
   const { load, t, text } = page();
   const { shownGroups } = load('components/usage-overview/seriesView.ts');
-  const syncing = { role: 'center', node_id: 'desk', nodes: ['desk', 'lab'], center_url: '' };
-  const named = (split, groups, nodes = syncing) => shownGroups(year([], { group_by: split,
-    groups: groups.map((group) => ({ label: null, harness: null, color: null, members: [], ...group })) }), t, nodes)
+  const named = (split, groups) => shownGroups(year([], { group_by: split,
+    groups: groups.map((group) => ({ label: null, harness: null, color: null, members: [], ...group })) }), t)
     .map(({ name, fill }) => [name, fill]);
   assert.deepEqual(named('project', [{ key: 'unassigned' }, { key: '4e88824b-0000', color: 3 }, { key: 'other' }]), [
     [text.unassigned, 'var(--series-unassigned)'],
     [text.deletedProject('4e88824b'), 'var(--series-3)'],
     [text.other, 'var(--series-other)'],
   ]);
-  assert.deepEqual(named('node', [{ key: 'node:desk', label: 'desk', color: 2 }, { key: 'node:', color: 1 }]), [
-    ['desk', 'var(--series-2)'], [t.sync.beforeCutOver, 'var(--series-1)'],
-  ]);
-  assert.deepEqual(named('node', [{ key: 'node:', color: 1 }], { ...syncing, role: 'standalone' }), [[t.sync.thisMachine, 'var(--series-1)']]);
   const [other] = shownGroups(year([], { groups: [{ key: 'other', label: null, harness: null, color: null,
     members: [{ key: 'codex:m-9', label: 'm-9', harness: 'codex', requests: 1200 }] }] }), t);
   assert.deepEqual(other.holds, [{ label: 'm-9', value: `1,200 ${text.measureMessages}` }]);
@@ -947,20 +943,20 @@ test('a request names its scope, and only its own scope stands in while it runs'
     '@tanstack/react-query': { useQuery: (options) => { queries.push(options); return options; } },
     '@/api/client': { apiFetch: async (url) => { urls.push(url); return { data: url.split('?')[0] }; } },
   })('api/usageSeries.ts');
-  const whole = useUsageSeries('day', 365, 'model', { project: '', node: null, harness: '' });
-  const before = useUsageSeries('hour', 24, 'project', { project: 'p 1', node: '', harness: 'codex' });
+  const whole = useUsageSeries('day', 365, 'model', { project: '', harness: '' });
+  const before = useUsageSeries('hour', 24, 'project', { project: 'p 1', harness: 'codex' });
   // The usage and its amounts are one answer, so a new split never shows one without the other.
   assert.deepEqual(await whole.queryFn(), { usage: '/api/usage/series', amounts: '/api/pricing/usage-series' });
   await before.queryFn();
   assert.deepEqual(urls, [
     '/api/usage/series?grain=day&span=365&group_by=model&project_id=',
     '/api/pricing/usage-series?grain=day&span=365&group_by=model&project_id=',
-    '/api/usage/series?grain=hour&span=24&group_by=project&project_id=p+1&origin=&harness=codex',
-    '/api/pricing/usage-series?grain=hour&span=24&group_by=project&project_id=p+1&origin=&harness=codex',
+    '/api/usage/series?grain=hour&span=24&group_by=project&project_id=p+1&harness=codex',
+    '/api/pricing/usage-series?grain=hour&span=24&group_by=project&project_id=p+1&harness=codex',
   ]);
-  const resplit = useUsageSeries('day', 365, 'project', { project: '', node: null, harness: '' });
+  const resplit = useUsageSeries('day', 365, 'project', { project: '', harness: '' });
   assert.equal(resplit.placeholderData('earlier', { queryKey: whole.queryKey }), 'earlier');
-  const codex = useUsageSeries('day', 365, 'model', { project: '', node: null, harness: 'codex' });
+  const codex = useUsageSeries('day', 365, 'model', { project: '', harness: 'codex' });
   assert.equal(codex.placeholderData('earlier', { queryKey: whole.queryKey }), undefined, "one host's is not everyone's");
   assert.equal(before.placeholderData('earlier', { queryKey: whole.queryKey }), undefined);
   assert.equal(whole.placeholderData(undefined, undefined), undefined);
@@ -982,14 +978,14 @@ test('a request for every group apart says so, and is not the folded one', async
     '@tanstack/react-query': { useQuery: (options) => options },
     '@/api/client': { apiFetch: async (url) => { urls.push(url); return { data: null }; } },
   })('api/usageSeries.ts');
-  const folded = useUsageSeries('day', 365, 'project', { project: '', node: null, harness: '' });
-  const apart = useUsageSeries('day', 365, 'project', { project: '', node: null, harness: '' }, { fold: false });
+  const folded = useUsageSeries('day', 365, 'project', { project: '', harness: '' });
+  const apart = useUsageSeries('day', 365, 'project', { project: '', harness: '' }, { fold: false });
   await apart.queryFn();
   assert.deepEqual(urls.map((url) => new URL(url, 'http://os').searchParams.get('fold')), ['false', 'false']);
   assert.notDeepEqual(apart.queryKey, folded.queryKey);
 });
 
-test('usage file transfer uploads the original file, pages imports, and preserves empty device scope', async () => {
+test('usage file transfer uploads the original file and pages imports', async () => {
   // Given more imported computers than one page and a file picked in the browser.
   const picked = new Blob(['usage file'], { type: 'application/gzip' });
   const computer = (index) => ({
@@ -1013,37 +1009,11 @@ test('usage file transfer uploads the original file, pages imports, and preserve
     },
   });
 
-  // When the user imports their file and then filters to the local computer.
+  // When the user imports their file, then the file goes as it is and every computer is listed.
   const { listUsageImports, uploadUsage } = load('api/usageTransfer.ts');
   assert.deepEqual(await uploadUsage(picked), result);
   assert.strictEqual(requests[0].options.body, picked);
   assert.deepEqual(await listUsageImports(), [...first, computer(100)]);
-  const { useUsageSeries } = load('api/usageSeries.ts');
-  requests.length = 0;
-  await useUsageSeries('day', 365, 'model', { project: '', node: '', harness: '' }).queryFn();
-
-  // Then both amounts and usage keep the empty origin as an explicit filter.
-  const origins = requests.map(({ path }) => new URL(path, 'https://example.test').searchParams.get('origin'));
-  assert.deepEqual(origins, ['', '']);
-});
-
-test('an imported computer adds a device split without multi-machine sync', () => {
-  // Given usage from an imported computer on a standalone service.
-  const imports = [{
-    computer_id: 'other-machine', name: 'Studio workstation', projects: [], complete: true,
-    requests: 3, first_bucket: '2026-12-16T00:00:00Z', last_bucket: '2026-12-16T00:00:00Z',
-    exported_at: '2026-12-16T04:00:00Z', imported_at: '2026-12-16T04:00:00Z',
-  }];
-  const local = { role: 'standalone', node_id: '', nodes: [], center_url: '' };
-  const importedOrigin = 'import:other-machine';
-  const state = page({ lang: 'en', nodes: local, imports, usageNode: importedOrigin });
-
-  // Then the device split becomes available and both charts ask for that origin.
-  assert.ok(state.html.includes('By device'));
-  assert.deepEqual(state.asked.map(({ scope }) => scope.node), [importedOrigin, importedOrigin]);
-  const gone = page({ lang: 'en', nodes: local, imports: [], usageNode: importedOrigin });
-  assert.ok(!gone.html.includes('By device'));
-  assert.deepEqual(gone.asked.map(({ scope }) => scope.node), [null, null]);
 });
 
 test('file actions stay visible and computer management appears only after an import', () => {
@@ -1054,7 +1024,6 @@ test('file actions stay visible and computer management appears only after an im
       '@/i18n': { useT: () => t, useLang: () => lang },
       '@/api/client': {},
       '@/api/usageTransfer': { useRefreshUsage: () => async () => undefined },
-      '@/stores/nodeFilter': { useNodeFilter: Object.assign(() => {}, { getState: () => ({}) }) },
     });
     const { UsageTransferControls } = load('components/usage-overview/UsageTransferControls.tsx');
     const { ImportedComputers } = load('components/usage-overview/ImportedComputers.tsx');
@@ -1220,30 +1189,86 @@ test('the exported file keeps the service file name and archive errors have dist
 });
 
 
-test('the header offers imported devices and an explicit standalone local choice only in usage views', async () => {
-  const t = languages.en;
-  const nodes = { role: 'standalone', node_id: '', nodes: [], center_url: '' };
-  const computer = {
-    computer_id: '1'.repeat(64), name: 'Studio workstation', complete: true, requests: 5, projects: [],
-    first_bucket: null, last_bucket: null, exported_at: '2026-12-16T04:00:00Z', imported_at: '2026-12-16T04:00:00Z',
-  };
+const IMPORTED_COMPUTER = {
+  computer_id: '1'.repeat(64), name: 'Studio workstation', complete: true, requests: 5, projects: [],
+  first_bucket: null, last_bucket: null, exported_at: '2026-12-16T04:00:00Z', imported_at: '2026-12-16T04:00:00Z',
+};
+
+/** The real header for machines that sync as given, with a computer imported; it renders at an address. */
+async function headerFor(syncing) {
+  let at = { pathname: '/', search: '' };
   const load = loader({
-    '@/api/sync': { useSyncNodes: () => ({ data: nodes }) },
-    '@/api/usageTransfer': { useUsageImports: () => ({ data: [computer] }) },
-    '@/stores/nodeFilter': { useNodeFilter: () => ({ node: null, usageNode: '' }) },
-    '@/i18n': { useT: () => t },
+    'react-router-dom': {
+      useLocation: () => at,
+      useMatch: (pattern) => (pattern === '/projects/:projectId' && /^\/projects\/[^/]+$/.test(at.pathname) ? {} : null),
+    },
+    '@/api/sync': { useSyncNodes: () => ({ data: syncing }) },
+    '@/api/usageTransfer': { useUsageImports: () => ({ data: [IMPORTED_COMPUTER] }) },
+    '@/stores/nodeFilter': { useNodeFilter: () => ({ node: 'lab', setNode() {} }) },
+    '@/components/layout/GlobalSearch': { GlobalSearch: () => null },
+    '@/i18n': { useT: () => languages.en },
   });
-  const { NodeFilter } = load('components/sync/NodeFilter.tsx');
-  const render = (usageView) => renderToStaticMarkup(React.createElement(NodeFilter, { usageView }));
+  const { Header } = load('components/layout/Header.tsx');
+  const header = (pathname, search = '') => {
+    at = { pathname, search };
+    return renderToStaticMarkup(React.createElement(Header));
+  };
   // The picker is a chunk of its own, loaded the first time it is shown.
-  render(true);
+  header('/');
   await new Promise((done) => { setImmediate(done); });
-  const usage = render(true);
-  assert.match(usage, /<span data-ui="SelectItem" data-value="\*">All (?:machines|devices)<\/span>/);
-  assert.match(usage, /<span data-ui="Select" data-value="">/);
-  assert.match(usage, /<span data-ui="SelectItem" data-value="">This machine<\/span>/);
-  assert.ok(usage.includes('Studio workstation'));
-  assert.ok(!render(false).includes('data-ui="Select"'));
+  return header;
+}
+
+const USAGE_VIEWS = [['/usage/overview', ''], ['/projects/p-ink', '?tab=usage']];
+const SESSION_VIEWS = [['/', ''], ['/workflows', ''], ['/projects/p-ink', '?tab=tasks']];
+
+test('usage counts every machine together: its views offer no machine to pick, the other pages still do', async () => {
+  const header = await headerFor({ role: 'center', node_id: 'desk', nodes: ['desk', 'lab'], center_url: '' });
+  // Given machines that sync and a computer imported, when a usage view is open, then no machine can be picked there.
+  for (const [pathname, search] of USAGE_VIEWS) {
+    const html = header(pathname, search);
+    assert.ok(!html.includes('data-ui="Select"') && !html.includes('Studio workstation'), pathname + search);
+  }
+  // On the other pages the picker of the sessions' machine is there as before, its choice kept.
+  for (const [pathname, search] of SESSION_VIEWS) {
+    const html = header(pathname, search);
+    assert.match(html, /<span data-ui="Select" data-value="lab">/, pathname + search);
+    assert.match(html, /<span data-ui="SelectItem" data-value="\*">All machines<\/span>/);
+    assert.ok(['desk', 'lab'].every((node) => html.includes(`data-value="${node}">${node}</span>`)));
+    assert.ok(!html.includes('Studio workstation'), 'an imported computer is no machine of the sessions');
+  }
+});
+
+test('on an edge, every view keeps the way to the center; a usage view still offers no machine to pick', async () => {
+  const t = languages.en;
+  const header = await headerFor({ role: 'edge', node_id: 'lab', nodes: ['desk', 'lab'], center_url: 'http://center.test:8000/' });
+  const link = `<a class="text-xs text-primary underline-offset-2 hover:underline" href="http://center.test:8000/" title="${t.sync.centerViewHint.replace(/'/g, '&#x27;')}" target="_blank" rel="noreferrer">${t.sync.centerView}</a>`;
+  for (const [pathname, search] of USAGE_VIEWS) {
+    const html = header(pathname, search);
+    assert.ok(html.includes(link), pathname + search);
+    assert.ok(!html.includes('data-ui="Select"'), pathname + search);
+  }
+  for (const [pathname, search] of SESSION_VIEWS) {
+    const html = header(pathname, search);
+    assert.ok(html.includes(link) && html.includes('<span data-ui="Select" data-value="lab">'), pathname + search);
+  }
+});
+
+test('a usage view reads every machine and every imported computer: no request names an origin', async () => {
+  const urls = [];
+  const { useUsageSeries } = loader({
+    '@tanstack/react-query': { useQuery: (options) => options },
+    '@/api/client': { apiFetch: async (url) => { urls.push(url); return { data: null }; } },
+  })('api/usageSeries.ts');
+  for (const scope of [{ project: '', harness: '' }, { project: 'p-ink', harness: 'codex' }]) {
+    await useUsageSeries('day', 365, 'model', scope).queryFn();
+    await useUsageSeries('hour', 24, 'project', scope).queryFn();
+  }
+  assert.equal(urls.length, 8);
+  assert.ok(urls.every((url) => !new URL(url, 'http://os').searchParams.has('origin')), urls.join('\n'));
+  // The page and the project tab ask with no machine in their scope, whatever the header chose elsewhere.
+  const { asked } = page();
+  assert.ok(asked.length > 0 && asked.every(({ scope }) => !('node' in scope)), JSON.stringify(asked));
 });
 
 test('new transfer error codes are localized and unknown diagnostics stay out of the UI', () => {
@@ -1319,15 +1344,13 @@ test('successful download reports omitted requests only when at least one was om
   }
 });
 
-test('assignment writes the source project ID and removal retains the session device selection', async () => {
+test('assignment writes the source project ID and removal names the computer', async () => {
   const t = languages.en;
   const computer = {
     computer_id: '1'.repeat(64), name: 'Studio workstation', complete: true, requests: 5,
     projects: [{ id: 'same-web', name: 'Website', project_id: null, scope_id: 'import:studio:web' }],
     first_bucket: null, last_bucket: null, exported_at: '2026-12-16T04:00:00Z', imported_at: '2026-12-16T04:00:00Z',
   };
-  const origin = 'import:' + computer.computer_id;
-  const state = { node: 'synced-machine', usageNode: origin };
   const requests = [];
   const load = loader({
     react: { ...React, useState: (initial) => [initial, () => undefined] },
@@ -1340,12 +1363,6 @@ test('assignment writes the source project ID and removal retains the session de
       },
       removeUsageImport: async (id) => { requests.push({ id }); return computer; },
       useRefreshUsage: () => async () => undefined,
-    },
-    '@/stores/nodeFilter': {
-      useNodeFilter: { getState: () => ({
-        ...state, setUsageNode: (node) => { state.usageNode = node; },
-        setNode: (node) => { state.node = node; state.usageNode = null; },
-      }) },
     },
   });
   const { ImportedComputers } = load('components/usage-overview/ImportedComputers.tsx');
@@ -1363,7 +1380,6 @@ test('assignment writes the source project ID and removal retains the session de
     { id: computer.computer_id, change: { projects: { 'same-web': project.id } } },
     { id: computer.computer_id },
   ]);
-  assert.deepEqual(state, { node: 'synced-machine', usageNode: null });
 });
 
 test('the project legend localizes each imported scope independently of its source ID', () => {

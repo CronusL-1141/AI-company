@@ -1,17 +1,14 @@
 import { useState, type ReactNode } from 'react';
 import { RefreshCw } from 'lucide-react';
 import { clockTime } from '@/components/desk/deskModel';
-import { useSyncNodes } from '@/api/sync';
 import { useRefreshUsage, useUsageImports } from '@/api/usageTransfer';
 import { LAYER_KEYS, useUsageSeries, type LayerKey, type SeriesAnswer, type SeriesSplit } from '@/api/usageSeries';
 import { SegmentedControl, type SegmentedOption } from '@/components/shared/SegmentedControl';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useT, type Translations } from '@/i18n';
 import { useHarnessChoice } from '@/lib/harnessChoice';
-import { hasUsageDeviceFilter, usageDeviceScope } from '@/lib/usageDevices';
 import { importedProjectNames } from '@/lib/usageProjects';
 import { cn } from '@/lib/utils';
-import { useNodeFilter } from '@/stores/nodeFilter';
 import { LoadFailed } from './LoadFailed';
 import { layerName, messagesMeasure, tokensMeasure, type Measure } from './measures';
 import { amountMeasure } from './amountMeasure';
@@ -29,8 +26,8 @@ type Reloaded = 'not yet' | 'failed' | { at: string };
 /**
  * Usage over time: the overview page and a project's usage tab
  * (docs/usage-overview-design.md section 3). `project` is whose usage: '' for all of it,
- * `unassigned` for what no project owns. The machine comes from the header's filter, the
- * host from the address. Usage adds up by date; a plan limit that resets changes nothing here.
+ * `unassigned` for what no project owns; every machine's and every imported computer's together.
+ * The host comes from the address. Usage adds up by date; a plan limit that resets changes nothing here.
  *
  * Two answers draw everything, split the same way: the year by day, whose end is also
  * the last 30 and 7 days, and the last day by hour. Each brings the usage and what it
@@ -53,10 +50,7 @@ export function UsageOverview({ project, onProject, lead, controls, beforeCharts
   const t = useT();
   const text = t.usageOverview;
   const refresh = useRefreshUsage();
-  const { data: nodes } = useSyncNodes();
   const { data: imports } = useUsageImports();
-  const node = useNodeFilter((state) => state.node);
-  const usageNode = useNodeFilter((state) => state.usageNode);
   const computers = imports ?? [];
   const [measureId, setMeasureId] = useState('amount');
   const [layer, setLayer] = useState<LayerKey>('output_tokens');
@@ -75,11 +69,11 @@ export function UsageOverview({ project, onProject, lead, controls, beforeCharts
     }
   };
 
-  const splits = splitOptions(project === '', hasUsageDeviceFilter(nodes, computers), text);
+  const splits = splitOptions(project === '', text);
   const split = splits.some(({ value }) => value === wantedSplit) ? wantedSplit : 'model';
 
   const [harness] = useHarnessChoice();
-  const scope = { project, node: usageDeviceScope(node, usageNode, imports), harness };
+  const scope = { project, harness };
   const year = useUsageSeries('day', 365, split, scope);
   const day = useUsageSeries('hour', 24, split, scope);
   const projects = useUsageSeries('day', PROJECT_DAYS.year, 'project', scope, { fold: false, enabled: project === '' && onProject !== undefined });
@@ -106,7 +100,7 @@ export function UsageOverview({ project, onProject, lead, controls, beforeCharts
   } else {
     const { usage } = year.data;
     const projectNames = importedProjectNames(computers, text.transfer);
-    const groups = shownGroups(usage, t, nodes, projectNames);
+    const groups = shownGroups(usage, t, projectNames);
     const only = groups.find(({ key }) => key === wantedOnly) ?? null;
     const pending = year.isPlaceholderData || day.isPlaceholderData;
     body = (
@@ -122,7 +116,7 @@ export function UsageOverview({ project, onProject, lead, controls, beforeCharts
         )}
         <RecentCards
           year={{ series: usage, groups }}
-          day={{ series: day.data.usage, groups: shownGroups(day.data.usage, t, nodes, projectNames) }}
+          day={{ series: day.data.usage, groups: shownGroups(day.data.usage, t, projectNames) }}
           measure={measure} only={only} scope={scope}
           splitControl={splits.length > 1 && (
             <SegmentedControl small label={text.splitLabel} options={splits} value={split} onChange={setWantedSplit} />
@@ -159,10 +153,9 @@ export function UsageOverview({ project, onProject, lead, controls, beforeCharts
   );
 }
 
-/** The splits that say something here: one project has no split by project, one machine none by device. */
-function splitOptions(everyProject: boolean, severalMachines: boolean, text: Translations['usageOverview']): SegmentedOption<SeriesSplit>[] {
+/** The splits that say something here: by model, and by project where there is more than one. Never by machine. */
+function splitOptions(everyProject: boolean, text: Translations['usageOverview']): SegmentedOption<SeriesSplit>[] {
   const options: SegmentedOption<SeriesSplit>[] = [{ value: 'model', label: text.byModel }];
   if (everyProject) options.push({ value: 'project', label: text.byProject });
-  if (severalMachines) options.push({ value: 'node', label: text.byNode });
   return options;
 }

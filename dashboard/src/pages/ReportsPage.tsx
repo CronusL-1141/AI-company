@@ -9,7 +9,7 @@ import { REPORTS_MOST, useReportDetail, useReports, type ReportMeta } from '@/ap
 import { useProjects } from '@/api/projects';
 import { PHONE, useMedia } from '@/hooks/useMedia';
 import { useT, type Translations } from '@/i18n';
-import { calendarDate } from '@/lib/datetime';
+import { calendarDaysAgo } from '@/lib/datetime';
 import { withParam } from '@/lib/searchParams';
 import { categoryTag, OTHER_TAG } from '@/lib/seriesColours';
 import { cn } from '@/lib/utils';
@@ -36,14 +36,10 @@ function reportName(report: ReportMeta): string {
   return report.title || report.topic;
 }
 
-const DAY_MS = 86_400_000;
-
 /** A day's heading in the list: today, yesterday (on this computer's calendar), else the date as stored. */
 function dayHeading(date: string, t: Texts, now: Date): string {
   if (!date) return t.undated;
-  const pad = (n: number) => String(n).padStart(2, '0');
-  const today = calendarDate(`${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`);
-  const daysAgo = (today.getTime() - calendarDate(date).getTime()) / DAY_MS;
+  const daysAgo = calendarDaysAgo(date, now);
   if (daysAgo === 0) return t.today;
   if (daysAgo === 1) return t.yesterday;
   return date;

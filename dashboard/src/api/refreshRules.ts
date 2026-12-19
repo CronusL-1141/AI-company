@@ -44,6 +44,7 @@ export const TABLE_READERS: Record<string, Refresh> = {
   meeting_messages: { meetings: CHANGE_MS },
   workflow_runs: { workflows: CHANGE_MS },
   workflow_agents: { workflows: CHANGE_MS },
+  reports: { reports: CHANGE_MS },
   projects: { projects: CHANGE_MS, 'project-task-wall': CHANGE_MS, [OVERVIEW]: CHANGE_MS },
   phases: { projects: CHANGE_MS },
   // What waits on the user: the counts (rail, banner, pending page) with the lists they count.

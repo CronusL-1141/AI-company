@@ -59,7 +59,7 @@ export function ProjectUsage({ query: { data, error }, measureOf, period, onPeri
 
   const measure = measureOf(data);
   const steps = data.usage.buckets.slice(-PROJECT_DAYS[period]);
-  const rows = projectRows(shownGroups(data.usage, t, undefined, projectNames), steps, measure);
+  const rows = projectRows(shownGroups(data.usage, t, projectNames), steps, measure);
   const most = Math.max(...rows.map(({ reading }) => reading.amount ?? 0));
   const folds = rows.length > SHOWN + 1;
   return (
