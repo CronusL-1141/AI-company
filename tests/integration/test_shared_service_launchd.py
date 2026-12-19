@@ -130,6 +130,17 @@ class TemporaryLaunchAgent:
         self.target.parent.mkdir(parents=True)
         self.target.write_bytes(plistlib.dumps(config))
 
+    def bootout(self) -> None:
+        """Unload the job, then wait until launchd has forgotten it and its listener has exited."""
+        self.launchctl("bootout", self.job)
+
+        def removed() -> bool:
+            gone = self.launchctl("print", self.job)
+            return gone.returncode != 0 and "Could not find service" in gone.stderr
+
+        wait_until(removed, 30, f"launchd to remove {self.job}")
+        wait_until(lambda: not self.machine.listeners(), 30, "the temporary LaunchAgent listener to exit")
+
     def assert_loaded(self, module: str, pid: int) -> None:
         result = self.launchctl("print", self.job)
         assert result.returncode == 0, result.stderr
@@ -146,16 +157,10 @@ def launch_agent(machine):
     try:
         yield job
     finally:
-        job.launchctl("bootout", job.job)
-        def removed() -> bool:
-            gone = job.launchctl("print", job.job)
-            return gone.returncode != 0 and "Could not find service" in gone.stderr
-
         try:
-            wait_until(removed, 30, f"launchd to remove {job.job}")
+            job.bootout()
         finally:
             job.target.unlink(missing_ok=True)
-        wait_until(lambda: not machine.listeners(), 30, "the temporary LaunchAgent listener to exit")
 
 
 def _center_identity(machine: Machine) -> str:
@@ -275,6 +280,50 @@ def test_loaded_legacy_launchd_job_is_migrated_only_on_apply(machine, launch_age
     launch_agent.installed("--apply")
     assert launch_agent.target.read_bytes() == unchanged
     launch_agent.assert_loaded("aiteam.runtime.serve", successor)
+    launch_agent.installed("--apply", "--remove")
+    assert not launch_agent.target.exists()
+
+
+def test_booted_out_legacy_job_is_rewritten_and_started_on_apply(machine, launch_agent):
+    """The upgrade's stop step unloads a job on the 1.18.2 command; --apply then starts the rewritten one."""
+    node = _center_identity(machine)
+    launch_agent.write_plist(legacy=True)
+    launch_agent.bootstrap()
+    machine.wait_answering()
+    pid, = machine.listeners()
+    launch_agent.bootout()
+
+    launch_agent.installed("--apply")
+    successor = _center_pid(machine, node, after=pid)
+    launch_agent.assert_loaded("aiteam.runtime.serve", successor)
+    rewritten = plistlib.loads(launch_agent.target.read_bytes())
+    assert rewritten["ProgramArguments"][1:3] == ["-m", "aiteam.runtime.serve"]
+    launch_agent.installed("--apply", "--remove")
+    assert not launch_agent.target.exists()
+
+
+def test_allowed_host_added_to_the_job_by_hand_survives_apply(machine, launch_agent):
+    """A Host name added to the job's environment, then reloaded, is kept by a later --apply."""
+    node = _center_identity(machine)
+    launch_agent.write_installer_preview()
+    launch_agent.installed("--apply")
+    pid = _center_pid(machine, node)
+    named = {"Host": "center.test"}
+    assert http(machine.port, "/api/sync/hello", named)[0] == 400
+
+    config = plistlib.loads(launch_agent.target.read_bytes())
+    config["EnvironmentVariables"]["AITEAM_ALLOWED_HOSTS"] = "center.test"
+    launch_agent.target.write_bytes(plistlib.dumps(config))
+    launch_agent.bootout()
+    launch_agent.bootstrap()
+    reloaded = _center_pid(machine, node, after=pid)
+    assert http(machine.port, "/api/sync/hello", named)[0] == 200
+
+    launch_agent.installed("--apply")
+    kept = plistlib.loads(launch_agent.target.read_bytes())
+    assert kept["EnvironmentVariables"]["AITEAM_ALLOWED_HOSTS"] == "center.test"
+    launch_agent.assert_loaded("aiteam.runtime.serve", reloaded)
+    assert http(machine.port, "/api/sync/hello", named)[0] == 200
     launch_agent.installed("--apply", "--remove")
     assert not launch_agent.target.exists()
 

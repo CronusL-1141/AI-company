@@ -632,13 +632,13 @@ export const en: Translations = {
   },
   wakePush: {
     title: 'Wake on mention',
-    desc: 'When a peer mentions a session here on a channel, an idle session starts a turn to read it. One switch per woken host; a host switched off keeps relying on the unread notice.',
+    desc: 'When a peer mentions a session here on a channel, OS delivers it right away and an idle session starts a turn to handle it. One switch per woken host; a host switched off keeps relying on the unread notice.',
     hostTitle: { 'claude-code': 'Wake Claude Code sessions here', codex: 'Wake Codex sessions here' },
     hostDesc: {
       'claude-code':
-        "When a peer mentions a Claude Code session here on a channel, OS puts a note with only the channel name and the count into that session's inbox, and an idle session starts a turn to read it. This relies on an undocumented Claude Code interface and may stop working for a while after a Claude Code update; the unread notice remains. The woken session shows a cross-session message labelled by the host; your Claude Code inbox rules (hold, refuse) still apply; a session may be woken after you pressed stop. Not on Windows. On by default.",
+        "When a peer mentions a Claude Code session here on a channel, OS writes the message itself into that session's inbox: the sender, the channel, the text (cut at 16,000 characters, with the command to read the rest) and how to reply. An idle session starts a turn with it, a busy one gets it as a turn of its own after the current one, and once that turn starts the message counts as read. This relies on an undocumented Claude Code interface and may stop working for a while after a Claude Code update; the unread notice remains. Your Claude Code rules for messages from other sessions (hold, refuse) still apply; a session may be woken after you pressed stop. Not on Windows. On by default.",
       codex:
-        'When a peer mentions a Codex session here on a channel, OS queues a note with only the channel name and the count to that thread with codex queue. Codex does not label its source, so the note starts with "From AI Team OS" and reads as an ordinary input. Once queued it cannot be taken back; if you interrupt the current turn, it waits for your next input. On by default.',
+        'When a peer mentions a Codex session here on a channel, OS sends that thread a short reminder that says how to read the mentions with channel_read and acknowledge them; the text itself stays on the channel. A window AI Team OS opened gets it through its own Codex app-server, a window in Orca with an empty input box can get it typed in, and other windows get it through codex queue. Further mentions join the pending reminder, and once all of them are read, a reminder still waiting in the queue is withdrawn. Only threads whose window is open are woken. Not on Windows. On by default.',
     },
     off: 'Off.',
     attempts: (count: number) => `${count} attempt(s) in the last 24 hours.`,
