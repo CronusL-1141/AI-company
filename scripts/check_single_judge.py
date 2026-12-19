@@ -149,7 +149,8 @@ EXEMPT: dict[tuple[str, str, str], str] = {
     ("scripts/demo_seed.py", "_replace_target|_build_worktrees|write_transcripts|_write_codex_home|_write_rollout",
      "write"):
         "演示数据：写入只落在开工前自检过的演示沙箱（--db 所在目录）内，即演示库、项目根与工作树、"
-        "演示 Codex home 与状态库、Claude 配置目录下的会话记录；有一处解析到沙箱外、沙箱包含家目录，"
+        "演示 Codex home 与状态库、Claude 配置目录下的会话记录；建工作树的 git 不读系统与全局配置、"
+        "不继承 GIT_* 变量、不跑钩子，作者与提交者固定为演示身份；有一处解析到沙箱外、沙箱包含家目录，"
         "或 --db 是当前生效的 OS 数据库（带 --force 也一样），一律拒绝运行（86bb0463）",
     ("scripts/gen_agent_templates.py|scripts/check_agent_templates.py|scripts/check_project_agents.py"
      "|scripts/check_workflow_assets.py", "*", "source"):

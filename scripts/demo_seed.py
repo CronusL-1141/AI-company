@@ -70,7 +70,10 @@ with ``--fixture`` the transcripts in the Claude Code config folder (so point
 ``CLAUDE_CONFIG_DIR`` into the sandbox). Before writing anything it checks where
 these resolve, and refuses to run when one is outside the sandbox, when the
 sandbox holds the account's home folder, or when ``--db`` is the OS database in
-effect (even with ``--force``).
+effect (even with ``--force``). The fixture's git runs apart from the account's git:
+no system or global configuration, no inherited ``GIT_*`` variable, no hooks, and
+a neutral demo identity. Running ``--force --fixture`` again in the same folder
+builds the fixture anew; a fixture that cannot be built exits with an error.
 
 Usage:
     mkdir -p /tmp/aiteam-demo
@@ -2107,10 +2110,27 @@ def _reopen_sessions(con: sqlite3.Connection, now: datetime) -> int:
 # Optional filesystem fixture for the two LIVE-probe project-detail cards.
 # ---------------------------------------------------------------------------
 
-def _git(args: list[str], cwd: Path) -> None:
-    """Run a git command in *cwd*, raising on failure (fixture must be correct)."""
-    subprocess.run(["git", *args], cwd=str(cwd), check=True,
-                   capture_output=True, text=True)
+# The fixture's git runs no hooks and reads none of the account's ignore or attribute
+# rules (git looks for those in default files even without any configuration).
+_GIT_APART = ("-c", f"core.hooksPath={os.devnull}", "-c", f"core.excludesFile={os.devnull}",
+              "-c", f"core.attributesFile={os.devnull}")
+_DEMO_IDENTITY = {"GIT_AUTHOR_NAME": "Aurora Demo", "GIT_AUTHOR_EMAIL": "demo@aurora.local",
+                  "GIT_COMMITTER_NAME": "Aurora Demo", "GIT_COMMITTER_EMAIL": "demo@aurora.local"}
+
+
+def _git_env() -> dict[str, str]:
+    """The environment for the fixture's git: without the system and global configuration
+    (and so the account's trace targets, hooks and identity), without any inherited GIT_*
+    variable (repository, index, identity, trace), and with the demo's own identity."""
+    env = {name: value for name, value in os.environ.items() if not name.startswith("GIT_")}
+    return {**env, "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull, "GIT_ATTR_NOSYSTEM": "1",
+            **_DEMO_IDENTITY}
+
+
+def _git(args: list[str], cwd: Path, *, check: bool = True) -> subprocess.CompletedProcess[str]:
+    """Run a git command in *cwd* apart from the account's git (``_git_env``); raises on failure if ``check``."""
+    return subprocess.run(["git", *_GIT_APART, *args], cwd=str(cwd), check=check,
+                          capture_output=True, text=True, env=_git_env())
 
 
 def build_fixture(root_path: str) -> list[str]:
@@ -2128,15 +2148,18 @@ def _worktrees_beside(root: Path) -> Path:
 
 
 def _build_worktrees(root: Path) -> list[str]:
-    """A git repo at the project root with an initial commit and two worktrees beside it."""
+    """A git repo at the project root with an initial commit and two worktrees beside it.
+
+    Run again over an earlier fixture it builds the same: the scaffold is committed when it
+    differs from what is there, and each worktree is made anew on its branch.
+    """
     notes: list[str] = []
     root.mkdir(parents=True, exist_ok=True)
     _git(["init", "-q", "-b", "master"], root)
-    _git(["config", "user.email", "demo@aurora.local"], root)
-    _git(["config", "user.name", "Aurora Demo"], root)
     (root / "README.md").write_text("# Aurora Web Platform (demo fixture)\n")
     _git(["add", "-A"], root)
-    _git(["commit", "-q", "-m", "chore: initial demo scaffold"], root)
+    if _git(["diff", "--cached", "--quiet"], root, check=False).returncode:
+        _git(["commit", "-q", "-m", "chore: initial demo scaffold"], root)
 
     wt_base = _worktrees_beside(root)
     wt_base.mkdir(parents=True, exist_ok=True)
@@ -2147,7 +2170,7 @@ def _build_worktrees(root: Path) -> list[str]:
     for branch, wt_path, make_dirty in wt_specs:
         if wt_path.exists():
             _git(["worktree", "remove", "--force", str(wt_path)], root)
-        _git(["worktree", "add", "-q", "-b", branch, str(wt_path), "master"], root)
+        _git(["worktree", "add", "-q", "-B", branch, str(wt_path), "master"], root)
         if make_dirty:
             (wt_path / "WORKING.md").write_text("uncommitted work in progress\n")
         notes.append(f"worktree {branch} -> {wt_path}")
@@ -2323,12 +2346,13 @@ def main(argv: list[str] | None = None) -> None:
     if args.fixture:
         print("\nBuilding live-probe fixture (git worktrees + session transcripts)...")
         try:
-            for note in build_fixture(root_path):
-                print(f"  {note}")
-            print("Fixture ready - project-detail Leader/Worktree cards will render "
-                  "while the transcripts are fresh (<15min).")
-        except Exception as exc:  # noqa: BLE001 - fixture is best-effort, DB already built
-            print(f"  fixture build failed (DB is still valid): {exc}")
+            notes = build_fixture(root_path)
+        except subprocess.CalledProcessError as exc:
+            sys.exit(f"Fixture build failed (the database is built, the fixture is not): {exc}\n{exc.stderr}")
+        for note in notes:
+            print(f"  {note}")
+        print("Fixture ready - project-detail Leader/Worktree cards will render "
+              "while the transcripts are fresh (<15min).")
     else:
         print("\n(No --fixture: Leader/Worktree project-detail cards are live probes "
               "and will be empty. Re-run with --fixture to populate them locally.)")

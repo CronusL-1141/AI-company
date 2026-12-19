@@ -12,7 +12,9 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import sqlite3
+import subprocess
 import sys
 from collections.abc import AsyncIterator
 from contextlib import closing
@@ -299,3 +301,70 @@ def test_the_os_database_is_refused_even_with_force(tmp_path: Path, monkeypatch:
         seed_module.main(["--db", str(target), "--refresh-live" if how == "refresh" else "--force"])
     assert "OS database" in str(refused.value.code)
     assert target.read_bytes() == database.read_bytes() == b"the user's data"
+
+
+DEMO_IDENTITY = "Aurora Demo <demo@aurora.local>"
+
+
+def _git_read(root: Path, *args: str) -> str:
+    """Read the demo repository without any account's git configuration."""
+    env = {"PATH": os.environ["PATH"], "HOME": str(root), "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull}
+    return subprocess.run(["git", "-C", str(root), *args], env=env, check=True, capture_output=True, text=True).stdout
+
+
+def _outside(tmp_path: Path, sandbox: Path) -> set[tuple[str, int, int]]:
+    """Everything under ``tmp_path`` but the sandbox: path, size and modification time."""
+    return {(str(path.relative_to(tmp_path)), path.lstat().st_size, path.lstat().st_mtime_ns)
+            for path in tmp_path.rglob("*") if path != sandbox and sandbox not in path.parents}
+
+
+def test_the_fixture_git_keeps_to_the_sandbox_whatever_the_account_configures(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An account whose git would trace, run hooks and sign commits outside the demo leaves the run unchanged."""
+    sandbox, account, outside = tmp_path / "demo", tmp_path / "account", tmp_path / "outside"
+    for folder in (sandbox, account, outside / "hooks"):
+        folder.mkdir(parents=True)
+    for hook in ("post-commit", "post-checkout"):
+        script = outside / "hooks" / hook
+        script.write_text(f"#!/bin/sh\necho {hook} >> '{outside / 'hooks-ran'}'\n")
+        script.chmod(0o755)
+    (account / ".gitconfig").write_text(
+        "[user]\n\tname = Real Person\n\temail = real@example.com\n"
+        f"[trace2]\n\teventTarget = {outside / 'trace.json'}\n"
+        f"[core]\n\thooksPath = {outside / 'hooks'}\n")
+    monkeypatch.setenv("HOME", str(account))
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(sandbox / "claude"))
+    monkeypatch.setenv("GIT_INDEX_FILE", str(outside / "index"))
+    for role in ("AUTHOR", "COMMITTER"):
+        monkeypatch.setenv(f"GIT_{role}_NAME", "Real Person")
+        monkeypatch.setenv(f"GIT_{role}_EMAIL", "real@example.com")
+    before = _outside(tmp_path, sandbox)
+
+    seed_module.main(["--db", str(sandbox / "demo.db"), "--fixture"])
+
+    assert _outside(tmp_path, sandbox) == before
+    signed = _git_read(sandbox / "aurora-web-src", "log", "--format=%an <%ae>|%cn <%ce>").splitlines()
+    assert signed == [f"{DEMO_IDENTITY}|{DEMO_IDENTITY}"]
+
+
+def test_the_fixture_built_again_in_the_same_folder_is_whole(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """--force --fixture over an earlier fixture (here one from before sessions had titles) builds all of it."""
+    sandbox = tmp_path / "demo"
+    root, config = sandbox / "aurora-web-src", sandbox / "claude"
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(config))
+    seed_module.build_fixture(str(root))
+    for transcript in config.rglob("*.jsonl"):
+        kept = [line for line in transcript.read_text().splitlines(keepends=True) if '"ai-title"' not in line]
+        transcript.write_text("".join(kept))
+
+    seed_module.main(["--db", str(sandbox / "demo.db"), "--force", "--fixture"])
+
+    titles = {entry["sessionId"]: entry["aiTitle"] for transcript in config.rglob("*.jsonl")
+              for entry in map(json.loads, transcript.read_text().splitlines()) if entry["type"] == "ai-title"}
+    assert titles == {sid: live.title for sid, live in seed_module.LIVE_SESSIONS.items()
+                      if live.harness.value == "claude-code"}
+    branches = [line for line in _git_read(root, "worktree", "list", "--porcelain").splitlines()
+                if line.startswith("branch ")]
+    assert branches == ["branch refs/heads/master", "branch refs/heads/feature/auth-flow",
+                        "branch refs/heads/fix/session-cache"]
