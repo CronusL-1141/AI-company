@@ -17,6 +17,7 @@ const page = (total, offset, limit = PAGE) => ({ success: true, total, total_act
 function harness({ lang = 'zh', totals = () => 45 } = {}) {
   const requests = [];
   const answer = (key) => {
+    if (key[0] === 'health') return { data: { contract: { current: 99 } } };
     if (key[0] === 'projects') return { data: { data: [project('project-one'), project('project-two')] } };
     if (key[0] === 'team-names') {
       const teams = [team('team-one', 'project-one'), team('team-two', 'project-two')].filter((item) => !key[1] || item.project_id === key[1]);

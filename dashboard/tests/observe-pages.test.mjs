@@ -41,6 +41,7 @@ function eventsPage({ search = '', events = [] } = {}) {
   return pageHarness({
     entry: 'pages/ActivityPage.tsx', exportName: 'ActivityPage', path: '/events', search,
     answer: ([key, what, teamId], query) => {
+      if (key === 'health') return { data: { contract: { current: 99 } } };
       if (key === 'projects') return projects;
       if (key === 'events') return { data: { data: events, total: events.length } };
       if (key === 'team-names') return query.enabled === false ? {} : { data: { data: [{ id: 't1', name: 'Core' }], total: 1 } };

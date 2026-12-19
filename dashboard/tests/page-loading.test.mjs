@@ -107,6 +107,24 @@ test('a service from before this update is named instead of pages it cannot answ
   assert.ok(gate({ failureCount: 1 }).html('components/shared/NeedsCurrentService.tsx', 'NeedsCurrentService').includes('THE_PAGE'));
 });
 
+test('the activity page shows its events whatever the service; only its summary waits for a current one', async () => {
+  // Given a project, one stored event, and a service of this release or of the one before
+  const event = { id: 'e1', type: 'cc.tool_use', source: 'session:s1', timestamp: '2026-09-10T10:00:00Z',
+    data: { tool_name: 'Bash', summary: 'the first step' } };
+  for (const [generation, old] of [[8, true], [9, false]]) {
+    const h = harness({ answers: { projects, events: { data: [event], total: 1 } }, health: { data: { contract: { current: generation } } } });
+    // When the activity page opens
+    const html = h.html('pages/ActivityPage.tsx', 'ActivityPage');
+    const asked = await h.requests();
+    // Then the events are asked for and shown either way
+    assert.ok(asked.includes('/api/events?limit=50'), `${generation}: ${asked.join(' ')}`);
+    assert.ok(html.includes('the first step'), `${generation}: the events are shown`);
+    // and an old service is asked nothing of the summary, which names it instead
+    assert.equal(asked.some((url) => url.startsWith('/api/analytics/')), !old, `${generation}: ${asked.join(' ')}`);
+    assert.equal(html.includes(h.t.oldService.title), old, `${generation}: the old-service notice`);
+  }
+});
+
 test("an old service's answer of every team is narrowed to the project's active ones", () => {
   const team = (id, project_id, status) => ({ id, name: id, project_id, status });
   const everything = { data: [team('mine', 'p1', 'active'), team('finished', 'p1', 'completed'), team('other', 'p2', 'active')] };
@@ -155,6 +173,6 @@ test('every page loads its code when it is opened, and any other address has the
   assert.ok(loaded.size > 20);
   const gated = app.match(/<Route element={<NeedsCurrentService \/>}>([\s\S]*?)\n {14}<\/Route>/)[1];
   assert.deepEqual([...gated.matchAll(/<ErrorBoundary><(\w+)/g)].map(([, name]) => name).sort(), [
-    'ActivityPage', 'AgentLivePage', 'DashboardPage', 'EcosystemResearchPage', 'MeetingsPage', 'ProjectDetailPage', 'ProjectsPage']);
+    'AgentLivePage', 'DashboardPage', 'EcosystemResearchPage', 'MeetingsPage', 'ProjectDetailPage', 'ProjectsPage']);
   assert.match(app, /<Route path="\*" element={<NotFoundPage \/>} \/>/);
 });
