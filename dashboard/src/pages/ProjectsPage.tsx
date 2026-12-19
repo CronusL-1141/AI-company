@@ -14,7 +14,7 @@ import { useDeskOverview } from '@/components/desk/useDeskOverview';
 import { ConfirmDialog } from '@/components/shared/ConfirmDialog';
 import { RelativeTime } from '@/components/shared/RelativeTime';
 import { useToast } from '@/components/shared/useToast';
-import { priorityConfig } from '@/components/tasks/TaskCard';
+import { PriorityTag } from '@/components/tasks/PriorityTag';
 import { useCreateProject, useDeleteProject, useProjectBriefs, useProjects, type ProjectBrief } from '@/api/projects';
 import type { Overview } from '@/api/overview';
 import { useT } from '@/i18n';
@@ -72,10 +72,9 @@ function ProjectCard({ project, brief, briefLoading, overview, onDelete }: {
               </p>
               <div className="d-rows">
                 {brief.top_tasks.map((task, index) => {
-                  const priority = priorityConfig(task.priority, t);
                   const row = (
                     <>
-                      <span className={cn('d-tag', priority.className)}>{priority.label}</span>
+                      <PriorityTag priority={task.priority} />
                       <span className="d-what"><strong className="cut">{task.title}</strong></span>
                     </>
                   );

@@ -1047,6 +1047,7 @@ export const en: Translations = {
     // the list
     batches: 'Shallow scan batches',
     research: 'Find candidates',
+    projectPicker: 'Pick the ecosystem project',
     loadFailed: (reason: string) => `Could not read the ecosystem records: ${reason}`,
     empty: 'No matching repositories',
     emptyFiltered: 'Try other filters',

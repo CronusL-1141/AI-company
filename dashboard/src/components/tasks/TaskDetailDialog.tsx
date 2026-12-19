@@ -14,7 +14,8 @@ import {
   DialogTitle,
   DialogDescription,
 } from '@/components/ui/dialog';
-import { statusConfig, priorityConfig } from './TaskCard';
+import { statusConfig } from './TaskCard';
+import { PriorityTag } from './PriorityTag';
 import { useTaskMemo } from '@/api/taskMemo';
 import type { MemoEntry } from '@/api/taskMemo';
 import { useT } from '@/i18n';
@@ -60,7 +61,6 @@ export function TaskDetailDialog({
   if (!task) return null;
   const finish = (revision = task.revision) => complete.mutate({ id: task.id, expected_revision: revision }, { onSuccess: onWritten });
   const sCfg = statusConfig(task.status, t);
-  const pCfg = priorityConfig(task.priority, t);
 
   const HORIZON_LABEL: Record<string, string> = {
     short: t.taskDetail.horizonShort,
@@ -93,7 +93,7 @@ export function TaskDetailDialog({
           <DialogTitle className="min-w-0 break-words text-base leading-snug">{task.title}</DialogTitle>
           <DialogDescription className="flex flex-wrap items-center gap-1.5">
             <span className={cn('d-tag', sCfg.className)}>{sCfg.label}</span>
-            <span className={cn('d-tag', pCfg.className)}>{pCfg.label}</span>
+            <PriorityTag priority={task.priority} />
             <span className="font-mono text-xs break-all" title={task.id}>ID: {task.id}</span>
           </DialogDescription>
         </DialogHeader>

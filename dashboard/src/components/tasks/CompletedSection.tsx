@@ -4,9 +4,8 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { CheckCircle2 } from 'lucide-react';
 import { completedTasksKey, useCompletedTasks } from '@/api/tasks';
 import { useT } from '@/i18n';
-import { cn } from '@/lib/utils';
 import { formatDate, formatTime, parseServerTime } from '@/lib/datetime';
-import { priorityConfig } from './TaskCard';
+import { PriorityTag } from './PriorityTag';
 import type { CompletedTaskRow } from '@/types';
 import { FoldToggle } from '@/components/desk/Fold';
 
@@ -67,20 +66,17 @@ export function CompletedSection({ projectId, total, lastWeek, open, onOpenChang
                 {' · '}{dayRows.length}
               </h4>
               <div className="d-rows grid">
-                {dayRows.map((row) => {
-                  const priority = priorityConfig(row.priority, t);
-                  return (
-                    <button key={row.id} type="button" className="d-row" onClick={() => onOpen(row.id)}
-                      title={row.parent_id ? `${row.parent_title || row.parent_id} / ${row.title}` : row.title}>
-                      <span className="lead num">{formatTime(row.completed_at, { hour: '2-digit', minute: '2-digit', hour12: false })}</span>
-                      <span className="d-what">
-                        <strong className="cut">{row.title}</strong>
-                        {row.parent_id && <small className="cut">{row.parent_title || row.parent_id}</small>}
-                      </span>
-                      <span className={cn('d-tag', priority.className)}>{priority.label}</span>
-                    </button>
-                  );
-                })}
+                {dayRows.map((row) => (
+                  <button key={row.id} type="button" className="d-row" onClick={() => onOpen(row.id)}
+                    title={row.parent_id ? `${row.parent_title || row.parent_id} / ${row.title}` : row.title}>
+                    <span className="lead num">{formatTime(row.completed_at, { hour: '2-digit', minute: '2-digit', hour12: false })}</span>
+                    <span className="d-what">
+                      <strong className="cut">{row.title}</strong>
+                      {row.parent_id && <small className="cut">{row.parent_title || row.parent_id}</small>}
+                    </span>
+                    <PriorityTag priority={row.priority} />
+                  </button>
+                ))}
               </div>
             </div>
           ))}

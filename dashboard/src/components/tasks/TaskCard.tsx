@@ -1,4 +1,5 @@
 import { RelativeTime } from '@/components/shared/RelativeTime';
+import { PriorityTag } from '@/components/tasks/PriorityTag';
 import { useT } from '@/i18n';
 import { cn } from '@/lib/utils';
 import type { Task, TaskActivityKind } from '@/types';
@@ -12,16 +13,6 @@ export function statusConfig(status: string, t: ReturnType<typeof useT>) {
     failed: { label: t.taskCard.statusFailed, className: 'bg-destructive-soft text-destructive-ink' },
   };
   return map[status] ?? { label: status, className: '' };
-}
-
-export function priorityConfig(priority: string, t: ReturnType<typeof useT>) {
-  const map: Record<string, { label: string; className: string }> = {
-    critical: { label: t.taskCard.priorityCritical, className: 'bg-destructive text-destructive-foreground' },
-    high: { label: t.taskCard.priorityHigh, className: 'bg-warning-soft text-warning-ink' },
-    medium: { label: t.taskCard.priorityMedium, className: 'bg-info-soft text-info-ink' },
-    low: { label: t.taskCard.priorityLow, className: 'bg-muted text-muted-foreground' },
-  };
-  return map[priority] ?? { label: priority, className: '' };
 }
 
 /** "decision", "closed", ...: what the task's latest work action was. */
@@ -63,7 +54,6 @@ export const BLOCKED_TEXT = 'text-destructive-ink';
 export function TaskCard({ task, onOpenTask, staleDays }: { task: Task; onOpenTask: (id: string) => void; staleDays: number }) {
   const t = useT();
   const sCfg = statusConfig(task.status, t);
-  const pCfg = priorityConfig(task.priority, t);
   const stale = task.stale === true;
   const waitingChildren = task.waiting_user_subtasks ?? [];
   const days = (n: number | null | undefined) => Math.floor(n ?? 0);
@@ -88,7 +78,7 @@ export function TaskCard({ task, onOpenTask, staleDays }: { task: Task; onOpenTa
       >
         <div className="top">
           <strong title={task.title}>{task.title}</strong>
-          <span className={cn('d-tag', pCfg.className)}>{pCfg.label}</span>
+          <PriorityTag priority={task.priority} />
         </div>
         <p className="m">
           <span className={cn('d-tag', sCfg.className)}>{sCfg.label}</span>

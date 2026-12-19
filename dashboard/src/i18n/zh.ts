@@ -1043,6 +1043,7 @@ export const zh = {
     // the list
     batches: '浅扫批次',
     research: '查找候选',
+    projectPicker: '切换生态库项目',
     loadFailed: (reason: string) => `没能读取生态档案：${reason}`,
     empty: '没有匹配的仓库',
     emptyFiltered: '换个筛选条件试试',

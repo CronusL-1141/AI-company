@@ -8,7 +8,7 @@ import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { all, control, pageHarness, textOf } from './page-harness.mjs';
+import { React, all, control, pageHarness, textOf } from './page-harness.mjs';
 
 const SRC = fileURLToPath(new URL('../src/', import.meta.url));
 const unescape = (html) => html.replace(/&#x27;/g, "'").replace(/&quot;/g, '"').replace(/&gt;/g, '>').replace(/&lt;/g, '<').replace(/&amp;/g, '&');
@@ -459,6 +459,32 @@ test('ecosystem: figures, the latest scan, topics, filters and every card fact',
   for (const words of [t, english]) {
     assert.doesNotMatch(`${words.retried} ${words.retryDone}`, /排队|下一轮|重新抓取|queue|next shallow scan|fetches it again/i);
   }
+});
+
+test('ecosystem project picker: every word in the page language', () => {
+  // Given one project and the picker with none picked, its menu laid out flat
+  const menu = (tag) => ({ children, className: _c, align: _a, ...props }) => React.createElement(tag, props, children);
+  const mocks = {
+    '@/context/ProjectContext': { useProject: () => ({ projectId: null, projectName: null }) },
+    '@/components/ui/dropdown-menu': { DropdownMenu: menu('div'), DropdownMenuTrigger: menu('button'), DropdownMenuContent: menu('div'),
+      DropdownMenuItem: menu('div'), DropdownMenuSeparator: () => React.createElement('hr') },
+  };
+  const project = { id: 'p1', name: 'Aurora Web Platform', root_path: '' };
+  for (const lang of ['zh', 'en']) {
+    const h = pageHarness({ entry: 'components/ecosystem/EcosystemProjectFilter.tsx', exportName: 'EcosystemProjectFilter', lang, mocks,
+      answer: (key) => (key[0] === 'projects' ? { data: { data: [project] } } : {}) });
+    // When it shows, Then the trigger, its label, the menu's title and its first entry are in the page's language
+    const html = unescape(h.html());
+    assert.ok(html.includes(`aria-label="${h.t.ecosystem.projectPicker}"`), `${lang}: trigger label`);
+    assert.equal(html.split(`>${h.t.common.allProjects}<`).length - 1, 2, `${lang}: trigger and menu entry`);
+    assert.ok(html.includes(`>${h.t.ecosystem.projectPicker}<`), `${lang}: menu title`);
+    // And the English page carries no Chinese
+    if (lang === 'en') assert.doesNotMatch(html, /[\u4e00-\u9fff]/);
+  }
+  // And with no project there is nothing to pick, said in English too
+  const none = pageHarness({ entry: 'components/ecosystem/EcosystemProjectFilter.tsx', exportName: 'EcosystemProjectFilter', lang: 'en',
+    mocks, answer: (key) => (key[0] === 'projects' ? { data: { data: [] } } : {}) });
+  assert.ok(unescape(none.html()).includes(`>${none.t.projects.noProjects}<`));
 });
 
 test('ecosystem repo: one request by id, the deep archive shown, scan history read when opened', async () => {
