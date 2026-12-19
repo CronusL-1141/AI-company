@@ -13,8 +13,9 @@
               here; -soft tints a tag or a notice; -line outlines it; -foreground is text on the fill.
               Work in progress is blue: the overview's doing segment, a running tag, a running
               card's edge, the workflow dot and the lanes.
-   Priority:  priority-high fills the bars of a high priority; medium is warning, low is
-              muted-foreground, critical is the destructive tag.
+   Levels:    how pressing something is (a task's priority, a decision's urgency): level-high
+              fills the bars of a high level; medium is warning, low is muted-foreground,
+              critical is the destructive tag.
    Series:    categories in charts and tags, in the fixed order the colour-blind check passed
               (series-1 to series-7, then other and unassigned); -soft tints a category tag.
    Heat:      heat-0 (none) to heat-4 (most), one hue; chart-baseline is a chart's zero line.
@@ -52,7 +53,7 @@
   --destructive-foreground: #fff;
   --info: #2563eb;
   --info-ink: #1d4ed8;
-  --priority-high: #ea580c;
+  --level-high: #ea580c;
   /* How strongly a tone or a category tints its tag, and its outline. */
   --tint: 13%;
   --tint-line: 36%;
@@ -122,7 +123,7 @@
   --destructive-foreground: #141b24;
   --info: #60a5fa;
   --info-ink: #93c5fd;
-  --priority-high: #fb923c;
+  --level-high: #fb923c;
   --tint: 20%;
   --tint-line: 42%;
   --tint-series: 26%;

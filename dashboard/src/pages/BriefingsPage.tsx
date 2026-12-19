@@ -15,6 +15,7 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { FoldBox } from '@/components/desk/Fold';
+import { LevelTag, type Level } from '@/components/shared/LevelTag';
 import { Tally } from '@/components/desk/Tally';
 import { useToast } from '@/components/shared/useToast';
 import { WaitingUserTasks } from '@/components/tasks/WaitingUserTasks';
@@ -31,7 +32,8 @@ type View = 'notices' | 'decisions' | 'tasks';
 const VIEWS: View[] = ['notices', 'decisions', 'tasks'];
 const ALL = '__all__';
 
-const URGENCY_TONE: Record<string, string> = { high: 'bad', medium: 'warn', low: 'mute' };
+/** A decision's urgency on the scale a task's priority uses: urgent reads as a critical task. */
+const URGENCY_LEVEL: Record<string, Level> = { high: 'critical', medium: 'medium', low: 'low' };
 const KIND_TONE: Record<string, string> = { action: 'warn', decision: 'warn', blocked: 'bad', done: 'ok', status: 'mute' };
 
 /** What the page lists when the address names nothing: the first kind that has something waiting. */
@@ -74,9 +76,8 @@ function BriefingRow({ briefing, projectName, onResolve, onDismiss, dismissing, 
       <div className="d-brief-top">
         <strong>{briefing.title}</strong>
         {projectName && <span className="d-tag mute cut">{projectName}</span>}
-        <span className={cn('d-tag', URGENCY_TONE[briefing.urgency] ?? 'mute')}>
-          {t.urgency[briefing.urgency as keyof typeof t.urgency] ?? briefing.urgency}
-        </span>
+        <LevelTag level={URGENCY_LEVEL[briefing.urgency]}
+          word={t.urgency[briefing.urgency as keyof typeof t.urgency] ?? briefing.urgency} />
       </div>
       {(briefing.tags ?? []).length > 0 && (
         <p className="d-meta text-xs">{briefing.tags!.map((tag) => <span key={tag}>#{tag}</span>)}</p>

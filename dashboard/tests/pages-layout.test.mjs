@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { all, control, event, pageHarness, textOf } from './page-harness.mjs';
+import { all, control, event, levelTags, pageHarness, textOf } from './page-harness.mjs';
 
 const at = (daysAgo) => new Date(Date.now() - daysAgo * 86_400_000).toISOString();
 const project = { id: 'p1', name: 'Alpha', root_path: '/alpha', description: 'Alpha does one thing',
@@ -214,15 +214,6 @@ test('creating a task says so; a refusal stays in the dialog with the reason', a
   }
 });
 
-/** Every priority a rendered tree shows: its words, and how many of its bars there are and are lit. */
-function priorities(tree) {
-  return all(tree, (node) => String(node.props.className ?? '').split(' ').includes('d-prio')).map((node) => {
-    const bars = all(node, (part) => part.type === 'rect');
-    return { text: textOf(node), critical: String(node.props.className).split(' ').includes('critical'),
-      bars: bars.length, lit: bars.filter((bar) => bar.props.className === 'on').length };
-  });
-}
-
 test('a priority reads by its shape, the same wherever it shows: a solid danger tag, or three, two or one lit bars', () => {
   // Given a task of each priority on the wall, under next, in the finished list, and the critical one open
   const levels = ['critical', 'high', 'medium', 'low'];
@@ -248,22 +239,22 @@ test('a priority reads by its shape, the same wherever it shows: a solid danger 
       ? { text: `!${words.critical}`, critical: true, bars: 0, lit: 0 }
       : { text: words[priority], critical: false, bars: 3, lit: { high: 3, medium: 2, low: 1 }[priority] });
     const expected = [...levels, ...levels, ...levels, 'critical'].map(shape);
-    const shown = priorities(h.render());
+    const shown = levelTags(h.render());
     assert.equal(shown.length, expected.length, `${lang}: cards, next, finished and the detail`);
     assert.deepEqual([...shown].sort((a, b) => a.text.localeCompare(b.text)), [...expected].sort((a, b) => a.text.localeCompare(b.text)), lang);
   }
   // And the project list's top tasks show the same
   const list = listPage();
   control(all(list.render(), (node) => node.type === 'article')[0], list.t.projects.more(1), { exact: false }).props.onClick();
-  assert.deepEqual(priorities(list.render()), [{ text: list.t.taskCard.priorityHigh, critical: false, bars: 3, lit: 3 }]);
+  assert.deepEqual(levelTags(list.render()), [{ text: list.t.taskCard.priorityHigh, critical: false, bars: 3, lit: 3 }]);
   // And the colours are the levels': high its own warm colour, medium amber, low grey, the unlit bars faint in the same colour
   const desk = readFileSync(new URL('../src/components/desk/desk.css', import.meta.url), 'utf8');
-  for (const [level, colour] of [['high', '--priority-high'], ['medium', '--warning'], ['low', '--muted-foreground']]) {
-    assert.match(desk, new RegExp(`\\.d-prio\\.${level} \\{ --prio: var\\(${colour}\\); \\}`), level);
+  for (const [level, colour] of [['high', '--level-high'], ['medium', '--warning'], ['low', '--muted-foreground']]) {
+    assert.match(desk, new RegExp(`\\.d-level\\.${level} \\{ --level: var\\(${colour}\\); \\}`), level);
   }
-  assert.match(desk, /\.d-prio rect \{ fill: var\(--prio\); opacity: \.22; \}/);
-  assert.match(desk, /\.d-prio rect\.on \{ opacity: 1; \}/);
-  assert.match(desk, /\.d-prio\.critical \{[^}]*background: var\(--destructive\); color: var\(--destructive-foreground\);/);
+  assert.match(desk, /\.d-level rect \{ fill: var\(--level\); opacity: \.22; \}/);
+  assert.match(desk, /\.d-level rect\.on \{ opacity: 1; \}/);
+  assert.match(desk, /\.d-level\.critical \{[^}]*background: var\(--destructive\); color: var\(--destructive-foreground\);/);
 });
 
 /* ---------- the project list ---------- */
