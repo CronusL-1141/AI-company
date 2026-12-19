@@ -221,13 +221,13 @@ test('the overview opens the picked session, else the first one; a phone picks n
 });
 
 test('a session picked shows its helpers at work and folds the ones done', () => {
-  const lane = (id, state, extra = {}) => ({ agent_id: id, kind: 'subagent', state, title: `Helper ${id}`,
+  const helper = (id, state, extra = {}) => ({ agent_id: id, state, title: `Helper ${id}`,
     harness: 'claude-code', last_tool: 'Edit', started_at: iso(9), last_active_at: iso(2), ...extra });
-  const pages = [{ lanes: [lane('l0', 'running'), lane('l1', 'idle', { last_tool: 'Bash' }), lane('l2', 'handed_back'),
-    { ...lane('lead', 'running'), kind: 'leader' }] }];
   const overview = answer({ projects: [project('p1', 'Shop')],
-    sessions: [session('s1', 'p1', { title: 'Checkout', subagents_running: 2, subagents_done: 1 })] });
-  const h = harness({ overview, search: '?session=s1', answers: { execution: pages } });
+    sessions: [session('s1', 'p1', { title: 'Checkout', subagents_running: 2, subagents_done: 1,
+      subagents_working: [helper('l0', 'running'), helper('l1', 'idle', { last_tool: 'Bash' })],
+      subagents_finished: [helper('l2', 'handed_back')] })] });
+  const h = harness({ overview, search: '?session=s1' });
   const html = h.render('pages/DashboardPage.tsx', 'DashboardPage');
   assert.match(html, /<section class="d-pane claude-code"><header>/);
   assert.match(html, /<h2>Checkout<\/h2><p class="d-meta num"><a href="\/\?project=p1" class="to">Shop<\/a><span>Claude Code<\/span><span>2 个在做<\/span><span>30 分钟<\/span><\/p>/);
@@ -237,12 +237,14 @@ test('a session picked shows its helpers at work and folds the ones done', () =>
   assert.match(html, /aria-expanded="false"><span>已收工 1<\/span>/);
   assert.ok(!h.queries.some((query) => query.queryKey[0] === 'activities' && query.enabled), 'its own steps only without helpers');
 
-  // A session without helpers asks for no lanes and shows its own last steps instead.
+  // The helpers come with the overview: no lanes are asked for.
+  assert.ok(!h.queries.some((query) => query.queryKey[0] === 'execution'));
+  // A session without helpers shows its own last steps instead.
   const steps = { data: [{ id: 'a1', tool_name: 'Edit', input_summary: 'src/pay.ts', timestamp: iso(3) }] };
   const alone = harness({ overview: answer({ projects: [project('p1', 'Shop')], sessions: [session('s1', 'p1')] }),
     answers: { activities: steps } });
   const solo = alone.render('pages/DashboardPage.tsx', 'DashboardPage');
-  assert.ok(alone.queries.some((query) => query.queryKey[0] === 'execution' && query.enabled === false));
+  assert.ok(!alone.queries.some((query) => query.queryKey[0] === 'execution'));
   assert.match(solo, /<ol class="d-log" aria-label="最近几步"><li><time class="num"[^>]*>[^<]+<\/time><b>改文件<\/b><code class="cut">src\/pay.ts<\/code><\/li><\/ol>/);
 });
 
@@ -300,37 +302,52 @@ test('an older service is not asked for the overview', () => {
   assert.ok(asked.length > 0 && asked.every((query) => query.enabled === false));
 });
 
-test("a session's finished helpers are listed from what they are counted from, the rest a link to the whole session", async () => {
+test("a session's helpers are listed from what they are counted from, the rest of the finished a link to them alone", async () => {
   const { pageHarness, all, control, textOf } = await import('./page-harness.mjs');
-  const finished = Array.from({ length: 6 }, (_, n) => ({ agent_id: `f${n}`, title: `Done ${n}`,
-    state: n === 0 ? 'ended_unreported' : 'handed_back', last_active_at: iso(n + 1) }));
-  const crew = { agent_id: 'l0', kind: 'subagent', state: 'running', title: 'At work', harness: 'claude-code',
-    last_tool: 'Edit', started_at: iso(9), last_active_at: iso(1) };
-  // The lanes of its last hours hold none of the finished ones: they worked a day ago, or left nothing to draw.
+  const finished = Array.from({ length: 6 }, (_, n) => ({ agent_id: `f${n}`, title: `Done ${n}`, harness: 'claude-code',
+    state: n === 0 ? 'ended_unreported' : 'handed_back', started_at: iso(90), last_active_at: iso(n + 1), last_tool: null }));
+  // At work: one the lanes' first page would not hold, behind a hundred finished ones.
+  const crew = { agent_id: 'late', state: 'running', title: 'At work', harness: 'codex', last_tool: 'Edit',
+    started_at: iso(9), last_active_at: iso(1) };
   const pane = (extra) => {
-    const one = session('s1', 'p1', { subagents_running: 1, subagents_done: 8, subagents_finished: finished, ...extra });
+    const one = session('s1', 'p1', { subagents_running: 1, subagents_done: 108, subagents_working: [crew],
+      subagents_finished: finished, ...extra });
     return pageHarness({
       entry: 'components/desk/SessionPane.tsx', exportName: 'SessionPane',
       props: { session: one, overview: answer({ projects: [project('p1', 'Shop')], sessions: [one] }), now: NOW },
-      answer: ([key]) => (key === 'execution' ? { data: { pages: [{ lanes: [crew] }] } } : {}),
     });
   };
   const h = pane();
-  control(h.render(), h.t.desk.finished(8)).props.onClick();
+  const desk = h.t.desk;
+  assert.ok(textOf(all(h.render(), (node) => node.props.className === 'd-crew')[0]).includes('At work'));
+  assert.ok(!h.queries.some((query) => query.queryKey[0] === 'execution'), 'no lanes are read for the pane');
+  control(h.render(), desk.finished(108)).props.onClick();
   const tree = h.render();
   const titles = all(tree, (node) => node.props.className === 'd-done-row')
     .flatMap((row) => all(row, (node) => node.props.className === 'cut')).map(textOf);
   assert.deepEqual(titles, finished.map((item) => item.title));
-  const [all8] = all(tree, (node) => node.type === 'a' && textOf(node) === h.t.desk.allFinished(8));
-  assert.equal(all8.props.to ?? all8.props.href, '/sessions/s1?span=all');
-  assert.ok(textOf(tree).includes('At work'), 'the helper at work is shown from its lane');
+  const [link] = all(tree, (node) => node.type === 'a' && textOf(node) === desk.allFinished(108));
 
-  // As many listed as done: no link; none at work: no lanes asked for.
-  const few = pane({ subagents_running: 0, subagents_done: 2, subagents_finished: finished.slice(0, 2) });
+  // The link's page itself: it asks for the whole session's finished ones, and says it shows only them.
+  const [path, search] = (link.props.to ?? link.props.href).split('?');
+  assert.equal(path, '/sessions/s1');
+  const lanes = pageHarness({
+    entry: 'pages/SessionLanesPage.tsx', exportName: 'SessionLanesPage', path, search, params: { sessionId: 's1' },
+    mocks: { '@/components/execution/LaneDetailDrawer': { LaneDetailDrawer: () => null } },
+  });
+  const page = lanes.render();
+  const asked = lanes.queries.find((query) => query.queryKey[0] === 'execution');
+  await asked.queryFn({ pageParam: undefined });
+  const request = new URL(lanes.calls.at(-1).path, 'http://x').searchParams;
+  assert.deepEqual([request.get('session_id'), request.get('span'), request.get('finished_only')], ['s1', 'all', 'true']);
+  assert.ok(textOf(page).includes(lanes.t.execution.onlyFinished));
+
+  // As many listed as done: no link.
+  const few = pane({ subagents_done: 2, subagents_finished: finished.slice(0, 2) });
   control(few.render(), few.t.desk.finished(2)).props.onClick();
   const short = few.render();
   assert.equal(all(short, (node) => node.props.className === 'd-done-row').length, 2);
-  assert.ok(!few.queries.some((query) => query.queryKey[0] === 'execution' && query.enabled !== false));
+  assert.equal(all(short, (node) => node.type === 'a' && textOf(node) === few.t.desk.allFinished(2)).length, 0);
 });
 
 test('the overview follows the machine chosen in the header: its sessions are asked for that node, the frame shares the answer', async () => {

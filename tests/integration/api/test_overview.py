@@ -231,13 +231,20 @@ async def test_finished_subagents_are_listed_from_the_members_they_are_counted_f
     times = [item["last_active_at"] for item in listed]
     assert times == sorted(times, reverse=True)
 
-    # The whole session, where the count's link goes, holds every one of them.
-    answer = await service.http.get("/api/execution/lanes", params={"session_id": session, "span": "all", "limit": 100})
+    # Where the count's link goes: the whole session, its finished ones only. What the page is
+    # answered is the list, as it comes: as many lanes as the count, these and no other.
+    answer = await service.http.get("/api/execution/lanes", params={
+        "session_id": session, "span": "all", "finished_only": "true", "limit": 100})
     assert answer.status_code == 200, answer.text
-    lanes = {lane["agent_id"]: lane for lane in answer.json()["lanes"] if lane["kind"] == "subagent"}
-    assert {agent for agent, lane in lanes.items() if lane["state"] not in {"running", "idle"}} == set(finished)
+    body = answer.json()
+    lanes = {lane["agent_id"]: lane for lane in body["lanes"]}
+    assert len(body["lanes"]) == body["totals"]["lanes_in_window"] == row["subagents_done"]
+    assert set(lanes) == set(finished)
     assert {item["agent_id"]: item["title"] for item in listed} == {
         item["agent_id"]: lanes[item["agent_id"]]["title"] for item in listed}
+    both = await service.http.get("/api/execution/lanes", params={
+        "session_id": session, "live_only": "true", "finished_only": "true"})
+    assert both.status_code == 422
 
 
 async def test_the_sessions_follow_the_chosen_node_and_the_task_facts_do_not(service):
@@ -264,3 +271,28 @@ async def test_the_sessions_follow_the_chosen_node_and_the_task_facts_do_not(ser
         assert studio[part] == unrecorded[part] == every[part], part
     too_long = await service.http.get("/api/overview", params={"origin": "x" * 65})
     assert too_long.status_code == 422
+
+
+async def test_every_helper_at_work_is_listed_with_its_count_after_a_full_page_of_finished_ones(service):
+    _, root = await service.project("shop")
+    session = _session_id(8)
+    await service.at_work(session, root)
+    # A long session: a full page of the lanes (the leader and 99) went out, worked and finished first.
+    for n in range(99):
+        agent = (await service.hook("SubagentStart", session, root, agent_id=f"f{n}", agent_type="builder"))["agent_id"]
+        await service.hook("PreToolUse", session, root, agent_id=f"f{n}", tool_name="Read",
+                           tool_input={"file_path": str(root / "a.py")}, tool_use_id=f"toolu_f{n}")
+        assert (await service.http.put(f"/api/agents/{agent}/status", json={"status": "offline"})).status_code == 200
+    working = (await service.hook("SubagentStart", session, root, agent_id="late", agent_type="reviewer"))["agent_id"]
+    await service.hook("PreToolUse", session, root, agent_id="late", tool_name="Edit",
+                       tool_input={"file_path": str(root / "b.py")}, tool_use_id="toolu_late")
+
+    first = await service.http.get("/api/execution/lanes", params={"session_id": session, "limit": 100})
+    assert first.status_code == 200 and working not in {lane["agent_id"] for lane in first.json()["lanes"]}
+
+    [row] = (await service.overview())["sessions"]
+    assert (row["subagents_running"], row["subagents_done"]) == (1, 99)
+    [helper] = row["subagents_working"]
+    assert (helper["agent_id"], helper["state"], helper["last_tool"], helper["harness"]) == (
+        working, "running", "Edit", "claude-code")
+    assert helper["title"] and helper["started_at"]

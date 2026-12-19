@@ -30,12 +30,16 @@ export interface OverviewProject {
   pending: number | null;
 }
 
-/** A subagent of a session that no longer works, as its lane names it. */
+/** A subagent of a session, as its lane names it and stands. */
 export interface OverviewHelper {
   agent_id: string;
   title: string;
   state: LaneState;
+  harness: string | null;
+  started_at: string | null;
   last_active_at: string | null;
+  /** Its latest call within the live window; null: none seen there. */
+  last_tool: string | null;
 }
 
 export interface OverviewSession {
@@ -55,6 +59,8 @@ export interface OverviewSession {
   /** Null: its lanes could not be read. */
   subagents_running: number | null;
   subagents_done: number | null;
+  /** Every one of the running, in the order they were sent out, from the members they are counted from. */
+  subagents_working: OverviewHelper[] | null;
   /** The latest of the done, newest first, from the members they are counted from. */
   subagents_finished: OverviewHelper[] | null;
   /** Where it last wrote a file; only looked for when it has no title. */

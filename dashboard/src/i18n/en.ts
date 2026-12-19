@@ -1477,6 +1477,8 @@ export const en: Translations = {
     span6h: '6 hours',
     span24h: '24 hours',
     spanAll: 'Whole session',
+    onlyFinished: 'Finished only',
+    everyMember: 'Show every member',
     latest: 'Latest',
     footer: (total: number, inWindow: number) => `${total} lanes in the session, ${inWindow} in this window`,
     peak: (count: number) => `Peak concurrency ${count}`,

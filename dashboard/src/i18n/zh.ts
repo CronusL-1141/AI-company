@@ -1475,6 +1475,8 @@ export const zh = {
     span6h: '6 小时',
     span24h: '24 小时',
     spanAll: '全程',
+    onlyFinished: '只看已收工',
+    everyMember: '看全部成员',
     latest: '回到最新',
     footer: (total: number, inWindow: number) => `全程共 ${total} 个，本窗口内 ${inWindow} 个`,
     peak: (count: number) => `最高并发 ${count}`,

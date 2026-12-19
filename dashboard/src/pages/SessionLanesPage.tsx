@@ -1,8 +1,8 @@
 import { useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
-import { ChevronLeft, ChevronRight } from 'lucide-react';
+import { ChevronLeft, ChevronRight, X } from 'lucide-react';
 import { useSessionLanes } from '@/api/execution';
-import type { LaneWindowRequest } from '@/api/execution';
+import type { LaneMembers, LaneWindowRequest } from '@/api/execution';
 import { ApiHttpError } from '@/api/client';
 import { Skeleton } from '@/components/ui/skeleton';
 import { LaneDetailDrawer } from '@/components/execution/LaneDetailDrawer';
@@ -13,6 +13,7 @@ import { ShortSessionId } from '@/components/projects/SessionCard';
 import { useT } from '@/i18n';
 import { readableHarness } from '@/lib/agentPresentation';
 import { formatDateTime, serverTimeMs } from '@/lib/datetime';
+import { withParam } from '@/lib/searchParams';
 import { shiftWindow, windowEndingAt } from '@/lib/laneGeometry';
 import { cn } from '@/lib/utils';
 
@@ -28,6 +29,11 @@ function requestedWindow(params: URLSearchParams): LaneWindowRequest {
   return start && end ? { start, end } : null;
 }
 
+/** The members in the address: ?only=finished keeps the subagents that no longer work (a session's done count). */
+function requestedMembers(params: URLSearchParams): LaneMembers {
+  return params.get('only') === 'finished' ? 'finished' : 'all';
+}
+
 /**
  * /sessions/:id: who a session sent out, when each worked and how it stands, over a window of time
  * (the last six hours of activity unless the address names another); a lane opens its details.
@@ -40,7 +46,8 @@ export function SessionLanesPage() {
   const [view, setView] = useState<'lanes' | 'ledger'>('lanes');
   const [selected, setSelected] = useState<string | null>(null);
   const requested = requestedWindow(params);
-  const query = useSessionLanes(sessionId, requested);
+  const members = requestedMembers(params);
+  const query = useSessionLanes(sessionId, requested, members);
   const pages = query.data?.pages ?? [];
   const first = pages[0];
   const lanes = pages.flatMap((page) => page.lanes);
@@ -48,11 +55,14 @@ export function SessionLanesPage() {
   const session = first?.sessions[0];
   const notFound = query.error instanceof ApiHttpError && query.error.status === 404;
 
+  // Another window keeps the members asked for.
   const goTo = (next: LaneWindowRequest) => {
-    if (next === null) setParams({});
-    else if ('span' in next) setParams({ span: 'all' });
-    else setParams({ start: next.start, end: next.end });
+    const only: Record<string, string> = members === 'finished' ? { only: 'finished' } : {};
+    if (next === null) setParams(only);
+    else if ('span' in next) setParams({ span: 'all', ...only });
+    else setParams({ start: next.start, end: next.end, ...only });
   };
+  const everyone = () => setParams(withParam('only', ''));
   const windowEnd = first ? serverTimeMs(first.window.end) : nowMs;
   const all = !!requested && 'span' in requested;
 
@@ -89,6 +99,11 @@ export function SessionLanesPage() {
           <button type="button" className={cn('d-face', all && 'on')} aria-pressed={all} onClick={() => goTo({ span: 'all' })}>{e.spanAll}</button>
           <button type="button" className={cn('d-face', requested === null && 'on')} aria-pressed={requested === null} onClick={() => goTo(null)}>{e.latest}</button>
         </div>
+        {members === 'finished' && (
+          <button type="button" className="d-chip" onClick={everyone} aria-label={e.everyMember}>
+            {e.onlyFinished}<X aria-hidden="true" />
+          </button>
+        )}
         <div className="d-faces end" role="group" aria-label={e.viewLabel}>
           {(['lanes', 'ledger'] as const).map((key) => (
             <button key={key} type="button" className={cn('d-face', view === key && 'on')} aria-pressed={view === key} onClick={() => setView(key)}>

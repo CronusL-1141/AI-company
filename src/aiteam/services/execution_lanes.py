@@ -255,6 +255,11 @@ def _lane_markers(marks: _Marks | None, compacts: Sequence[datetime], window: La
     return sorted((m for m in found if window.start <= m.at < window.end), key=lambda m: m.at)
 
 
+def _finished(agent: Agent, state: LaneState) -> bool:
+    """A subagent that no longer works: what a session's done count counts."""
+    return _lane_kind(agent) is LaneKind.SUBAGENT and state not in _LIVE_STATES
+
+
 def _lane_title(agent: Agent, marks: _Marks | None) -> tuple[str, LaneTitleSource]:
     """What a lane is called: its dispatch's title, else the agent's name."""
     dispatch = marks.dispatch if marks else None
@@ -306,6 +311,7 @@ class LaneQuery:
     span_all: bool = False
     harness: HarnessId | None = None
     live_only: bool = False
+    finished_only: bool = False  # the subagents that no longer work, as a session's done count counts them
     limit: int = 50
     cursor: str | None = None
 
@@ -438,7 +444,8 @@ async def session_lanes(db_url: str, query: LaneQuery, *, now: datetime | None =
         return (_in_window(agent, state, agent.id in by_agent, _lane_markers(lane_marks, compacted(agent), window),
                            window)
                 and (query.harness is None or agent.harness == query.harness)
-                and (not query.live_only or state in _LIVE_STATES))
+                and (not query.live_only or state in _LIVE_STATES)
+                and (not query.finished_only or _finished(agent, state)))
 
     shown = [agent for agent in agents if visible(agent)]
     order = _lane_order(leader_ids)
@@ -474,6 +481,7 @@ class SessionWork:
 
     subagents_running: int  # running or idle lanes (_LIVE_STATES)
     subagents_done: int  # handed back or ended
+    working: tuple[OverviewHelper, ...]  # every one of the running, in the order they were sent out
     finished: tuple[OverviewHelper, ...]  # the latest FINISHED_LISTED of the done, newest first
     last_tool: str | None  # of any member, within ``since``
     last_tool_running: bool
@@ -485,10 +493,10 @@ async def session_work(db_url: str, session_ids: Sequence[str], since: datetime,
                        now: datetime | None = None) -> dict[str, SessionWork]:
     """What each of these sessions is doing, by session id; a session without agents is left out.
 
-    Lane states are the lanes page's (``lane_state`` over each session's own records); the
-    subagents that no longer work are counted, and the latest of them listed, from the same
-    members, all of which the whole-session view of the lanes holds. The latest call is
-    looked for since ``since`` only.
+    Lane states are the lanes page's (``lane_state`` over each session's own records). The
+    subagents at work are counted and every one listed, those that no longer work counted and
+    the latest listed, from the same members; the whole-session view of the lanes, finished
+    ones only, holds every one of the done. The latest call is looked for since ``since`` only.
     """
     now = now or utc_now()
     members: dict[str, list[Agent]] = defaultdict(list)
@@ -503,14 +511,23 @@ async def session_work(db_url: str, session_ids: Sequence[str], since: datetime,
     for session_id, found in members.items():
         marks = assign_records(found, records.get(session_id, ()))
         helpers = [(a, lane_state(a, marks.get(a.id), now)[0]) for a in found if _lane_kind(a) is LaneKind.SUBAGENT]
-        done = sorted(((a, state) for a, state in helpers if state not in _LIVE_STATES),
+        working = sorted(((a, state) for a, state in helpers if not _finished(a, state)),
+                         key=lambda item: (item[0].created_at, item[0].id))
+        done = sorted(((a, state) for a, state in helpers if _finished(a, state)),
                       key=lambda item: (_last_seen(item[0]), item[0].id), reverse=True)
         latest = max((calls[a.id] for a in found if a.id in calls), key=lambda call: call.at, default=None)
         leaders = [a for a in found if _lane_kind(a) is LaneKind.LEADER]
+
+        def helper(agent: Agent, state: LaneState) -> OverviewHelper:
+            return OverviewHelper(agent_id=agent.id, title=_lane_title(agent, marks.get(agent.id))[0], state=state,
+                                  harness=agent.harness, started_at=agent.created_at,
+                                  last_active_at=agent.last_active_at,
+                                  last_tool=calls[agent.id].tool if agent.id in calls else None)
+
         work[session_id] = SessionWork(
-            subagents_running=len(helpers) - len(done), subagents_done=len(done),
-            finished=tuple(OverviewHelper(agent_id=a.id, title=_lane_title(a, marks.get(a.id))[0], state=state,
-                                          last_active_at=a.last_active_at) for a, state in done[:FINISHED_LISTED]),
+            subagents_running=len(working), subagents_done=len(done),
+            working=tuple(helper(a, state) for a, state in working),
+            finished=tuple(helper(a, state) for a, state in done[:FINISHED_LISTED]),
             last_tool=latest.tool if latest else None, last_tool_running=bool(latest and latest.running),
             leader_id=max(leaders, key=_last_seen).id if leaders else None,
             member_ids=tuple(a.id for a in found),

@@ -2,7 +2,6 @@ import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Check } from 'lucide-react';
 import { useAgentActivities } from '@/api/activities';
-import { useSessionLanes, type Lane } from '@/api/execution';
 import type { Overview, OverviewSession } from '@/api/overview';
 import { useT } from '@/i18n';
 import { readableHarness } from '@/lib/agentPresentation';
@@ -14,17 +13,13 @@ import { FoldToggle } from './Fold';
 
 const STEPS = 4;
 
-const isLive = (lane: Lane) => lane.state === 'running' || lane.state === 'idle';
-
 /** A picked session: who it is, its helpers at work (else its own last steps), and the helpers done. */
 export function SessionPane({ session, overview, now }: { session: OverviewSession; overview: Overview; now: number }) {
   const t = useT();
   const desk = t.desk;
   const [finishedOpen, setFinishedOpen] = useState(false);
-  // Its lanes only when it may have helpers at work; the finished ones come with their count.
-  const lanes = useSessionLanes(session.subagents_running !== 0 ? session.session_id : '', null);
-  const crew = lanes.data?.pages.flatMap((page) => page.lanes)
-    .filter((lane) => lane.kind === 'subagent' && isLive(lane)) ?? [];
+  // The helpers at work and the latest finished come with their counts, from the same members.
+  const crew = session.subagents_working ?? [];
   const steps = useAgentActivities(crew.length === 0 ? session.leader_id ?? undefined : undefined, STEPS);
   const project = overview.projects.find((p) => p.project_id === session.project_id);
   const since = sinceStart(session, now, desk);
@@ -47,13 +42,13 @@ export function SessionPane({ session, overview, now }: { session: OverviewSessi
       </header>
       {crew.length > 0 && (
         <div className="d-crew">
-          {crew.map((lane) => (
-            <div key={lane.agent_id} className="d-mate">
-              <Bot harness={lane.harness ?? session.harness} />
+          {crew.map((helper) => (
+            <div key={helper.agent_id} className="d-mate">
+              <Bot harness={helper.harness ?? session.harness} />
               <div>
-                <span className="cut">{lane.title}</span>
+                <span className="cut">{helper.title}</span>
                 <small className="num">
-                  {desk.doing[toolDoing(lane.last_tool)]} · {span(now - serverTimeMs(lane.started_at), desk)}
+                  {desk.doing[toolDoing(helper.last_tool)]} · {span(now - serverTimeMs(helper.started_at), desk)}
                 </small>
               </div>
             </div>
@@ -85,8 +80,8 @@ export function SessionPane({ session, overview, now }: { session: OverviewSessi
               ))}
               {finishedCount > finished.length && (
                 <li className="d-done-row">
-                  {/* The whole session: every finished one is there, whenever it worked. */}
-                  <Link to={`/sessions/${encodeURIComponent(session.session_id)}?span=all`}>{desk.allFinished(finishedCount)}</Link>
+                  {/* The whole session, its finished ones only: every one of the count, whenever it worked. */}
+                  <Link to={`/sessions/${encodeURIComponent(session.session_id)}?span=all&only=finished`}>{desk.allFinished(finishedCount)}</Link>
                 </li>
               )}
             </ul>

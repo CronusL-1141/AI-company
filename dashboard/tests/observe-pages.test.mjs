@@ -429,3 +429,32 @@ test('a session reads by its title with a short id, the way back to its project 
   control(tree, e.spanAll).props.onClick();
   assert.equal(page.search().get('span'), 'all');
 });
+
+test("a session's finished ones alone: the address asks for them, another window keeps it, one click shows everyone", async () => {
+  const lanes = { window: { start: ago(360), end: ago(0) }, complete: true, lanes: [], workflow_runs: [], next_cursor: null,
+    sessions: [{ session_id: SESSION, project_id: 'p1', title: 'Release checks', leader_name: 'Leader', state: 'ended', idle_ms: null, harness: 'codex' }],
+    totals: { lanes_total: 12, lanes_in_window: 8, peak_concurrency: 3, lanes_measured: 0 } };
+  const page = pageHarness({
+    entry: 'pages/SessionLanesPage.tsx', exportName: 'SessionLanesPage', path: `/sessions/${SESSION}`, params: { sessionId: SESSION },
+    search: 'span=all&only=finished',
+    answer: ([key, part]) => (key === 'execution' && part === 'lanes' ? { data: { pages: [lanes] } } : {}),
+    mocks: { '@/components/execution/LaneDetailDrawer': { LaneDetailDrawer: () => null } },
+  });
+  const e = page.t.execution;
+  const tree = page.render();
+  await page.queries.find((query) => query.queryKey[0] === 'execution').queryFn({ pageParam: undefined });
+  assert.equal(new URL(page.calls.at(-1).path, 'http://x').searchParams.get('finished_only'), 'true');
+  control(tree, e.span6h).props.onClick();
+  assert.equal(page.search().get('only'), 'finished', 'another window keeps the finished ones');
+  control(page.render(), e.everyMember).props.onClick();
+  assert.equal(page.search().get('only'), null);
+  // Without it, every member is asked for.
+  const everyone = pageHarness({
+    entry: 'pages/SessionLanesPage.tsx', exportName: 'SessionLanesPage', path: `/sessions/${SESSION}`, params: { sessionId: SESSION },
+    answer: ([key, part]) => (key === 'execution' && part === 'lanes' ? { data: { pages: [lanes] } } : {}),
+    mocks: { '@/components/execution/LaneDetailDrawer': { LaneDetailDrawer: () => null } },
+  });
+  assert.ok(!textOf(everyone.render()).includes(e.onlyFinished));
+  await everyone.queries.find((query) => query.queryKey[0] === 'execution').queryFn({ pageParam: undefined });
+  assert.equal(new URL(everyone.calls.at(-1).path, 'http://x').searchParams.get('finished_only'), null);
+});
