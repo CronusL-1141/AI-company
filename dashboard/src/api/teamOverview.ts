@@ -1,8 +1,8 @@
 import { useQuery } from '@tanstack/react-query';
 import { originParam } from '@/lib/nodes';
-import type { Agent, APIResponse, Team } from '@/types';
+import type { Agent, APIResponse } from '@/types';
 import { apiFetch } from './client';
-import { TEAM_DASHBOARD_SUMMARY, TEAM_LIVE_AGENTS, TEAM_RECENT_MEMBERS } from './teamOverviewKeys';
+import { TEAM_LIVE_AGENTS, TEAM_RECENT_MEMBERS } from './teamOverviewKeys';
 
 export type TeamOverviewAgent = Pick<Agent,
   | 'id' | 'team_id' | 'name' | 'role' | 'status'
@@ -18,38 +18,6 @@ interface LiveTeam {
   leader_count: number;
   /** The working members, and the latest others where they were asked for. */
   agents: TeamOverviewAgent[];
-}
-
-export interface DashboardTeamSummary extends LiveTeam {
-  project_id?: string | null;
-  status: Team['status'];
-  origin_node?: string;
-  hook_agent_count: number;
-  active_task_count: number;
-  completed_task_count: number;
-}
-
-/** Counts over every team, finished ones included. */
-export interface DashboardTotals {
-  team_count: number;
-  agent_count: number;
-  hook_agent_count: number;
-  active_task_count: number;
-  completed_task_count: number;
-}
-
-/** Other members listed per team besides the working ones: a session's team keeps hundreds. */
-const RECENT_MEMBERS = 10;
-
-/** The teams something is going on in, and the counts over all teams. */
-export function useDashboardSummary(node: string | null) {
-  const params = new URLSearchParams({ ...originParam(node), current: 'true', recent_members: String(RECENT_MEMBERS) });
-  return useQuery({
-    queryKey: [TEAM_DASHBOARD_SUMMARY, node],
-    queryFn: ({ signal }) => apiFetch<APIResponse<DashboardTeamSummary[]> & { totals: DashboardTotals }>(
-      `/api/teams/dashboard/summary?${params}`, { signal },
-    ),
-  });
 }
 
 function liveAgentsPath(node: string | null, filters: Record<string, string | undefined>, recentMembers: number) {

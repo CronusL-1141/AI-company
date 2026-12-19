@@ -3,6 +3,11 @@
 
 const DECIMAL = /^(\d+)(?:\.(\d+))?(?:[eE]([+-]?\d+))?$/;
 
+/** An amount that is an estimate, marked as one; under a cent there is nothing left to round. */
+export function estimated(amount: number, figure: string): string {
+  return amount < 0.01 ? figure : `≈ ${figure}`;
+}
+
 /** To the cent with thousands separated; null when it is no amount above zero. */
 export function formatUsd(value: string | null | undefined): string | null {
   if (typeof value !== 'string' || value.length > 1000) return null;

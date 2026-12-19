@@ -19,14 +19,11 @@ import {
   Lightbulb,
   Beaker,
 } from 'lucide-react';
-import { Card, CardContent } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
-import {
-  INTEGRATION_RECOMMENDATION_LABELS,
-  STAGE_STATUS_LABELS,
-  type ScanHistoryEntry,
-} from '@/api/ecosystem';
+import type { ScanHistoryEntry } from '@/api/ecosystem';
+import { useT } from '@/i18n';
 import { formatDateTimeCompact } from '@/lib/datetime';
+import { categoryTag } from '@/lib/seriesColours';
 
 interface ScanHistoryTimelineProps {
   entries: ScanHistoryEntry[];
@@ -76,37 +73,35 @@ function getIcon(type: string) {
   }
 }
 
-/** event_type → 颜色 tone */
+/** event_type: one series colour per kind of event; the text stays the page's. */
 function getToneClass(type: string): string {
-  if (type.startsWith('deep_review_')) {
-    return 'text-purple-700 dark:text-purple-300 bg-purple-500/10 border-purple-500/30';
-  }
+  if (type.startsWith('deep_review_')) return categoryTag(7);
   switch (type) {
     case 'discovered':
-      return 'text-emerald-700 dark:text-emerald-300 bg-emerald-500/10 border-emerald-500/30';
+      return categoryTag(6);
     case 'rescanned':
     case 'topics_changed':
     case 'shallow_done':
-      return 'text-amber-700 dark:text-amber-300 bg-amber-500/10 border-amber-500/30';
+      return categoryTag(4);
     case 'stars_jumped':
-      return 'text-blue-700 dark:text-blue-300 bg-blue-500/10 border-blue-500/30';
+      return categoryTag(1);
     case 'archived':
     case 'status_changed':
-      return 'text-sky-700 dark:text-sky-300 bg-sky-500/10 border-sky-500/30';
+      return categoryTag(3);
     case 'manual_pinned':
     case 'manual_unpinned':
-      return 'text-orange-700 dark:text-orange-300 bg-orange-500/10 border-orange-500/30';
+      return categoryTag(2);
     case 'removed_from_query':
-      return 'text-rose-700 dark:text-rose-300 bg-rose-500/10 border-rose-500/30';
+      return categoryTag(5);
     default:
       return 'text-muted-foreground bg-muted border-border';
   }
 }
 
-function getLabel(type: string): string {
+function getLabel(type: string, stages: Record<string, string>): string {
   if (type.startsWith('deep_review_')) {
     const stage = type.replace('deep_review_', '');
-    const stageLabel = STAGE_STATUS_LABELS[stage as keyof typeof STAGE_STATUS_LABELS] ?? stage;
+    const stageLabel = stages[stage] ?? stage;
     return `深扫 · ${stageLabel}`;
   }
   return EVENT_LABELS[type] ?? type;
@@ -149,7 +144,8 @@ function TimelineRow({ entry }: { entry: ScanHistoryEntry }) {
     'aria-hidden': 'true',
   });
   const toneClass = getToneClass(entry.type);
-  const label = getLabel(entry.type);
+  const eco = useT().ecosystem;
+  const label = getLabel(entry.type, eco.stages);
   const hasDetails =
     (entry.payload && Object.keys(entry.payload).length > 0) ||
     (entry.expandable_md &&
@@ -172,13 +168,11 @@ function TimelineRow({ entry }: { entry: ScanHistoryEntry }) {
             </Badge>
             <span className="text-xs text-muted-foreground">{formatTime(entry.timestamp)}</span>
             {entry.source && entry.source !== 'scanner' && (
-              <span className="text-xs text-muted-foreground/70">· {entry.source}</span>
+              <span className="text-xs text-muted-foreground">· {entry.source}</span>
             )}
             {entry.integration_recommendation && (
               <Badge variant="outline" className="text-xs">
-                建议:{' '}
-                {INTEGRATION_RECOMMENDATION_LABELS[entry.integration_recommendation] ??
-                  entry.integration_recommendation}
+                {eco.advice(eco.recommendations[entry.integration_recommendation] ?? entry.integration_recommendation)}
               </Badge>
             )}
           </div>
@@ -224,15 +218,8 @@ function TimelineRow({ entry }: { entry: ScanHistoryEntry }) {
  * v1.6.0: 合并 ResearchTimeline + EventTimeline → 1 个 tab，按时间倒序。
  */
 export function ScanHistoryTimeline({ entries }: ScanHistoryTimelineProps) {
-  if (!entries || entries.length === 0) {
-    return (
-      <Card className="border-dashed">
-        <CardContent className="p-6 text-center text-sm text-muted-foreground">
-          暂无扫描或研究记录 — 在仓被扫描或深扫完成后将自动出现条目
-        </CardContent>
-      </Card>
-    );
-  }
+  const t = useT().ecosystem;
+  if (!entries || entries.length === 0) return <section className="d-panel"><p className="d-none">{t.noHistory}</p></section>;
 
   return (
     <div className="space-y-2.5">

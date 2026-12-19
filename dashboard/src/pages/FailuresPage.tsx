@@ -1,385 +1,187 @@
-import { useState, useMemo } from 'react';
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
-import { Badge } from '@/components/ui/badge';
-import { Skeleton } from '@/components/ui/skeleton';
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select';
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from '@/components/ui/table';
+import { useMemo, useState } from 'react';
+import { Link } from 'react-router-dom';
+import { LoadingRows } from '@/components/desk/LoadingRows';
+import { ProjectFilter } from '@/components/desk/ProjectFilter';
+import { useAddressParam } from '@/hooks/useAddressParam';
 import { useFailureEvents } from '@/api/events';
-import { useProjects } from '@/api/projects';
 import type { Event } from '@/types';
-import { AlertTriangle, FolderOpen, Shield, Zap, TrendingDown, CheckCircle2, XCircle } from 'lucide-react';
-import { useT } from '@/i18n';
+import { useT, type Translations } from '@/i18n';
 import { formatDateTime, serverTimeMs } from '@/lib/datetime';
+import { categoryTag, OTHER_TAG } from '@/lib/seriesColours';
+import { cn } from '@/lib/utils';
 
-// Failure alchemy categories
+type Texts = Translations['failures'];
+// Failure alchemy: what a failure was turned into.
 type FailureCategory = 'antibody' | 'vaccine' | 'catalyst' | 'unknown';
+const CATEGORIES: FailureCategory[] = ['antibody', 'vaccine', 'catalyst', 'unknown'];
 
-const CATEGORY_STYLE: Record<FailureCategory, { icon: React.ElementType; color: string; bg: string }> = {
-  antibody: {
-    icon: Shield,
-    color: 'text-blue-600',
-    bg: 'bg-blue-100 dark:bg-blue-900/30',
-  },
-  vaccine: {
-    icon: Zap,
-    color: 'text-yellow-600',
-    bg: 'bg-yellow-100 dark:bg-yellow-900/30',
-  },
-  catalyst: {
-    icon: TrendingDown,
-    color: 'text-purple-600',
-    bg: 'bg-purple-100 dark:bg-purple-900/30',
-  },
-  unknown: {
-    icon: AlertTriangle,
-    color: 'text-gray-500',
-    bg: 'bg-gray-100 dark:bg-gray-800/30',
-  },
+// Each category keeps one series colour: its tag and its bar.
+const CATEGORY_STYLE: Record<FailureCategory, { tag: string; bar: string }> = {
+  antibody: { tag: categoryTag(1), bar: 'bg-series-1' },
+  vaccine: { tag: categoryTag(4), bar: 'bg-series-4' },
+  catalyst: { tag: categoryTag(7), bar: 'bg-series-7' },
+  unknown: { tag: OTHER_TAG, bar: 'bg-muted-foreground' },
 };
-
-function useCategoryLabels(): Record<FailureCategory, string> {
-  const t = useT();
-  return {
-    antibody: t.failures.catAntibody,
-    vaccine: t.failures.catVaccine,
-    catalyst: t.failures.catCatalyst,
-    unknown: t.failures.catUnknown,
-  };
-}
+const TIME = { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' } as const;
+/** A cause is counted with others by its first this many characters. */
+const CAUSE_KEY = 60;
 
 interface FailureRecord {
   id: string;
-  task_title?: string;
-  root_cause?: string;
-  fix_plan?: string;
+  task_title: string;
+  root_cause: string;
+  fix_plan: string;
   category: FailureCategory;
-  agent_template?: string;
+  agent_template: string;
   timestamp: string;
-  source: string;
-  raw: Event;
 }
 
-function extractFailures(events: Event[]): FailureRecord[] {
-  return events.map((evt): FailureRecord => {
-    const d = evt.data || {};
-    const category = (d.category as FailureCategory) || 'unknown';
-    return {
-      id: evt.id,
-      task_title: (d.task_title as string) || (d.title as string) || (d.task as string) || '',
-      root_cause: (d.root_cause as string) || (d.reason as string) || (d.error as string) || '',
-      fix_plan: (d.fix_plan as string) || (d.solution as string)
-        || (Array.isArray(d.artifacts) ? d.artifacts.filter((value) => typeof value === 'string').join(', ') : ''),
-      category: ['antibody', 'vaccine', 'catalyst'].includes(category) ? category as FailureCategory : 'unknown',
-      agent_template: (d.agent_template as string) || (d.agent as string) || '',
-      timestamp: evt.timestamp,
-      source: evt.source,
-      raw: evt,
-    };
-  });
+const text = (value: unknown) => (typeof value === 'string' ? value : '');
+
+function toRecord(event: Event): FailureRecord {
+  const d = event.data || {};
+  const category = text(d.category) as FailureCategory;
+  return {
+    id: event.id,
+    task_title: text(d.task_title) || text(d.title) || text(d.task),
+    root_cause: text(d.root_cause) || text(d.reason) || text(d.error),
+    fix_plan: text(d.fix_plan) || text(d.solution)
+      || (Array.isArray(d.artifacts) ? d.artifacts.filter((value) => typeof value === 'string').join(', ') : ''),
+    category: CATEGORIES.slice(0, 3).includes(category) ? category : 'unknown',
+    agent_template: text(d.agent_template) || text(d.agent),
+    timestamp: event.timestamp,
+  };
 }
 
-function StatCard({
-  title,
-  value,
-  icon: Icon,
-  color,
-  loading,
-}: {
-  title: string;
-  value: number | string;
-  icon: React.ElementType;
-  color: string;
-  loading?: boolean;
-}) {
+function categoryName(t: Texts, category: FailureCategory): string {
+  return { antibody: t.catAntibody, vaccine: t.catVaccine, catalyst: t.catCatalyst, unknown: t.catUnknown }[category];
+}
+
+function categoryHint(t: Texts, category: FailureCategory): string | undefined {
+  return { antibody: t.antibodyDesc, vaccine: t.vaccineDesc, catalyst: t.catalystDesc, unknown: undefined }[category];
+}
+
+/** A failure as a row: the task and its cause; what fixed it and the template unfold under it. */
+function FailureRow({ failure, t }: { failure: FailureRecord; t: Texts }) {
+  const [open, setOpen] = useState(false);
   return (
-    <Card>
-      <CardHeader className="flex flex-row items-center justify-between pb-2">
-        <CardTitle className="text-sm font-medium text-muted-foreground">{title}</CardTitle>
-        <Icon className={`h-4 w-4 ${color}`} />
-      </CardHeader>
-      <CardContent>
-        {loading ? <Skeleton className="h-8 w-12" /> : (
-          <p className={`text-2xl font-bold ${color}`}>{value}</p>
-        )}
-      </CardContent>
-    </Card>
+    <li className="d-fail">
+      <button type="button" className="d-row" data-failure-row aria-expanded={open} onClick={() => setOpen(!open)}>
+        <span className="d-what">
+          <strong className="cut">{failure.task_title || t.unknownTask}</strong>
+          <small className="cut">{failure.root_cause || t.notRecorded}</small>
+        </span>
+        <span className={cn('d-tag', CATEGORY_STYLE[failure.category].tag)}>{categoryName(t, failure.category)}</span>
+        <time className="lead num">{formatDateTime(failure.timestamp, TIME)}</time>
+      </button>
+      {open && (
+        <dl className="d-setfacts d-fail-body">
+          <div><dt>{t.colRootCause}</dt><dd>{failure.root_cause || t.notRecorded}</dd></div>
+          <div><dt>{t.colFixPlan}</dt><dd>{failure.fix_plan || t.notRecorded}</dd></div>
+          <div><dt>{t.colTemplate}</dt><dd>{failure.agent_template || t.notRecorded}</dd></div>
+        </dl>
+      )}
+    </li>
   );
 }
 
-function CategoryBadge({ category }: { category: FailureCategory }) {
-  const labels = useCategoryLabels();
-  const style = CATEGORY_STYLE[category];
-  const Icon = style.icon;
+/** How the failures read split by category, and the causes met most often. */
+function Spread({ failures, counts, t }: { failures: FailureRecord[]; counts: Record<FailureCategory, number>; t: Texts }) {
+  const causes = new Map<string, number>();
+  for (const failure of failures) {
+    if (failure.root_cause) causes.set(failure.root_cause.slice(0, CAUSE_KEY), (causes.get(failure.root_cause.slice(0, CAUSE_KEY)) ?? 0) + 1);
+  }
+  const top = [...causes].sort((a, b) => b[1] - a[1]).slice(0, 5);
   return (
-    <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-xs font-medium ${style.bg} ${style.color}`}>
-      <Icon className="h-3 w-3" />
-      {labels[category]}
-    </span>
+    <div className="d-sides">
+      <section className="d-panel d-block" aria-label={t.categoryDistribution}>
+        <h3>{t.categoryDistribution}</h3>
+        {CATEGORIES.map((category) => {
+          const share = Math.round((counts[category] / failures.length) * 100);
+          return (
+            <div key={category} className="d-share" title={categoryHint(t, category)}>
+              <span className="d-meta num"><span>{categoryName(t, category)}</span><span className="end">{counts[category]} · {share}%</span></span>
+              <span className="d-share-bar"><i className={CATEGORY_STYLE[category].bar} style={{ width: `${share}%` }} /></span>
+            </div>
+          );
+        })}
+      </section>
+      <section className="d-panel d-block" aria-label={t.topCauses}>
+        <h3>{t.topCauses}</h3>
+        {top.length === 0 && <p className="d-none">{t.notRecorded}</p>}
+        <ol className="d-rows">
+          {top.map(([cause, count]) => (
+            <li key={cause} className="d-row" title={cause}><span className="d-what cut">{cause}</span><span className="lead num">{count}</span></li>
+          ))}
+        </ol>
+      </section>
+    </div>
   );
 }
 
+/**
+ * /failures: the latest task failures and their analyses, what they were turned into and why they
+ * happened. Only those two records are read; tool failures are among the events, a link away.
+ */
 export function FailuresPage() {
   const t = useT();
-  const labels = useCategoryLabels();
-  const [categoryFilter, setCategoryFilter] = useState<string>('all');
-  const [projectFilter, setProjectFilter] = useState('__all__');
+  const f = t.failures;
+  const [project, setProject] = useAddressParam('project');
+  const [categoryParam, setCategory] = useAddressParam('category');
+  const category = CATEGORIES.includes(categoryParam as FailureCategory) ? categoryParam as FailureCategory : null;
+  const { data, isLoading, error } = useFailureEvents(project || undefined);
 
-  const { data: projectsData, error: projectsError } = useProjects();
-  const projects = projectsData?.data ?? [];
-
-  const apiProjectId = projectFilter === '__all__' ? undefined : projectFilter;
-
-  const { data: eventsData, isLoading, error: eventsError } = useFailureEvents(apiProjectId);
-  const error = eventsError ?? projectsError;
-  const allEvents = useMemo(() => {
-    return [...(eventsData ?? [])].sort(
-      (x, y) => serverTimeMs(y.timestamp) - serverTimeMs(x.timestamp),
-    );
-  }, [eventsData]);
-
-  const failures = useMemo(() => extractFailures(allEvents), [allEvents]);
-
-  const filtered = useMemo(() => {
-    if (categoryFilter === 'all') return failures;
-    return failures.filter((f) => f.category === categoryFilter);
-  }, [failures, categoryFilter]);
-
-  // Stats
-  const totalCount = failures.length;
-  const byCat = useMemo(() => {
-    const counts: Record<FailureCategory, number> = { antibody: 0, vaccine: 0, catalyst: 0, unknown: 0 };
-    failures.forEach((f) => { counts[f.category] = (counts[f.category] || 0) + 1; });
-    return counts;
+  const failures = useMemo(() => [...(data ?? [])]
+    .sort((a, b) => serverTimeMs(b.timestamp) - serverTimeMs(a.timestamp)).map(toRecord), [data]);
+  const counts = useMemo(() => {
+    const byCategory: Record<FailureCategory, number> = { antibody: 0, vaccine: 0, catalyst: 0, unknown: 0 };
+    for (const failure of failures) byCategory[failure.category] += 1;
+    return byCategory;
   }, [failures]);
-
-  // Top root causes
-  const topCauses = useMemo(() => {
-    const causeMap: Record<string, number> = {};
-    failures.forEach((f) => {
-      if (f.root_cause && f.root_cause !== '') {
-        const key = f.root_cause.slice(0, 60);
-        causeMap[key] = (causeMap[key] || 0) + 1;
-      }
-    });
-    return Object.entries(causeMap)
-      .sort((a, b) => b[1] - a[1])
-      .slice(0, 5);
-  }, [failures]);
-
-  if (error) {
-    return <p role="alert" className="text-sm text-destructive">{t.common.loadFailed(error.message)}</p>;
-  }
+  const shown = category ? failures.filter((failure) => failure.category === category) : failures;
+  const converted = failures.length ? Math.round(((counts.antibody + counts.vaccine) / failures.length) * 100) : 0;
 
   return (
-    <div className="space-y-6">
-      <div className="flex items-start justify-between gap-4">
-        <div>
-          <h1 className="text-2xl font-bold flex items-center gap-2">
-            <AlertTriangle className="h-6 w-6 text-red-500" />
-            {t.failures.title}
-          </h1>
-          <p className="text-sm text-muted-foreground mt-1">
-            {t.failures.subtitle}
-          </p>
-        </div>
-
-        <Select value={projectFilter} onValueChange={(v) => setProjectFilter(v ?? '__all__')}>
-          <SelectTrigger className="h-8 w-[200px] text-sm shrink-0">
-            <FolderOpen className="mr-1.5 h-3.5 w-3.5" />
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value="__all__">{t.common.allProjects}</SelectItem>
-            {projects.map((p) => (
-              <SelectItem key={p.id} value={p.id}>{p.name}</SelectItem>
+    <div className="d-page d-failures">
+      <div className="d-bar">
+        <ProjectFilter value={project} onChange={setProject} />
+        {failures.length > 0 && (
+          <div className="d-faces" role="group" aria-label={f.categoryLabel}>
+            <button type="button" className={cn('d-face num', !category && 'on')} aria-pressed={!category} onClick={() => setCategory('')}>
+              {f.allCategories}
+            </button>
+            {CATEGORIES.map((key) => (
+              <button key={key} type="button" className={cn('d-face num', category === key && 'on')} aria-pressed={category === key}
+                title={categoryHint(f, key)} onClick={() => setCategory(key)}>
+                {categoryName(f, key)}
+              </button>
             ))}
-          </SelectContent>
-        </Select>
+          </div>
+        )}
       </div>
 
-      {/* Stats row */}
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-        <StatCard title={t.failures.totalFailures} value={totalCount} icon={XCircle} color="text-red-500" loading={isLoading} />
-        <StatCard title={t.failures.antibodyRecords} value={byCat.antibody} icon={Shield} color="text-blue-600" loading={isLoading} />
-        <StatCard title={t.failures.vaccineRecords} value={byCat.vaccine} icon={Zap} color="text-yellow-600" loading={isLoading} />
-        <StatCard title={t.failures.catalystRecords} value={byCat.catalyst} icon={TrendingDown} color="text-purple-600" loading={isLoading} />
-      </div>
-
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        {/* Top failure causes */}
-        <Card>
-          <CardHeader>
-            <CardTitle className="text-base">{t.failures.topCauses}</CardTitle>
-          </CardHeader>
-          <CardContent className="space-y-2">
-            {isLoading ? (
-              Array.from({ length: 3 }).map((_, i) => <Skeleton key={i} className="h-6 w-full" />)
-            ) : topCauses.length === 0 ? (
-              <p className="text-sm text-muted-foreground">{t.common.noData}</p>
-            ) : (
-              topCauses.map(([cause, count]) => (
-                <div key={cause} className="flex items-center justify-between gap-2">
-                  <span className="text-xs text-muted-foreground truncate flex-1" title={cause}>
-                    {cause}
-                  </span>
-                  <Badge variant="secondary" className="shrink-0">{count}</Badge>
-                </div>
-              ))
-            )}
-          </CardContent>
-        </Card>
-
-        {/* Category distribution */}
-        <Card>
-          <CardHeader>
-            <CardTitle className="text-base">{t.failures.categoryDistribution}</CardTitle>
-          </CardHeader>
-          <CardContent className="space-y-3">
-            {isLoading ? (
-              Array.from({ length: 4 }).map((_, i) => <Skeleton key={i} className="h-6 w-full" />)
-            ) : (
-              (Object.keys(CATEGORY_STYLE) as FailureCategory[]).map((cat) => {
-                const count = byCat[cat];
-                const pct = totalCount > 0 ? Math.round((count / totalCount) * 100) : 0;
-                const cfg = CATEGORY_STYLE[cat];
-                const Icon = cfg.icon;
-                return (
-                  <div key={cat} className="space-y-1">
-                    <div className="flex items-center justify-between text-xs">
-                      <span className={`flex items-center gap-1 ${cfg.color}`}>
-                        <Icon className="h-3 w-3" />
-                        {labels[cat]}
-                      </span>
-                      <span className="text-muted-foreground">{count} ({pct}%)</span>
-                    </div>
-                    <div className="w-full h-1.5 bg-muted rounded-full overflow-hidden">
-                      <div
-                        className={`h-full rounded-full transition-all ${cfg.color.replace('text-', 'bg-')}`}
-                        style={{ width: `${pct}%` }}
-                      />
-                    </div>
-                  </div>
-                );
-              })
-            )}
-          </CardContent>
-        </Card>
-
-        {/* Summary */}
-        <Card>
-          <CardHeader>
-            <CardTitle className="text-base">{t.failures.learningConversion}</CardTitle>
-          </CardHeader>
-          <CardContent className="space-y-4">
-            {isLoading ? (
-              <Skeleton className="h-20 w-full" />
-            ) : (
-              <>
-                <div className="text-center py-2">
-                  <p className="text-3xl font-bold text-green-600">
-                    {totalCount > 0 ? `${Math.round(((byCat.antibody + byCat.vaccine) / totalCount) * 100)}%` : '-'}
-                  </p>
-                  <p className="text-xs text-muted-foreground mt-1">{t.failures.convertedToAssets}</p>
-                </div>
-                <div className="text-xs text-muted-foreground space-y-1">
-                  <p>{t.failures.antibodyDesc}</p>
-                  <p>{t.failures.vaccineDesc}</p>
-                  <p>{t.failures.catalystDesc}</p>
-                </div>
-              </>
-            )}
-          </CardContent>
-        </Card>
-      </div>
-
-      {/* Failure list */}
-      <Card>
-        <CardHeader className="flex flex-row items-center justify-between">
-          <CardTitle className="text-base">{t.failures.failureList}</CardTitle>
-          <Select value={categoryFilter} onValueChange={(v) => setCategoryFilter(v ?? 'all')}>
-            <SelectTrigger className="w-36">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="all">{t.failures.allCategories}</SelectItem>
-              {(Object.keys(CATEGORY_STYLE) as FailureCategory[]).map((cat) => (
-                <SelectItem key={cat} value={cat}>{labels[cat]}</SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </CardHeader>
-        <CardContent className="p-0">
-          {isLoading ? (
-            <div className="p-6 space-y-3">
-              {Array.from({ length: 4 }).map((_, i) => <Skeleton key={i} className="h-12 w-full" />)}
-            </div>
-          ) : filtered.length === 0 ? (
-            <div className="py-12 text-center text-muted-foreground">
-              <CheckCircle2 className="h-8 w-8 mx-auto mb-3 opacity-40 text-green-500" />
-              <p>{t.failures.noFailures}</p>
-            </div>
-          ) : (
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>{t.failures.colTask}</TableHead>
-                  <TableHead>{t.failures.colCategory}</TableHead>
-                  <TableHead>{t.failures.colRootCause}</TableHead>
-                  <TableHead>{t.failures.colFixPlan}</TableHead>
-                  <TableHead>{t.failures.colTemplate}</TableHead>
-                  <TableHead>{t.failures.colTime}</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {filtered.map((failure) => (
-                  <TableRow key={failure.id}>
-                    <TableCell className="max-w-[160px] truncate font-medium text-sm" title={failure.task_title}>
-                      {failure.task_title}
-                    </TableCell>
-                    <TableCell>
-                      <CategoryBadge category={failure.category} />
-                    </TableCell>
-                    <TableCell className="max-w-[200px] text-xs text-muted-foreground" title={failure.root_cause}>
-                      <span className="line-clamp-2 whitespace-normal [overflow-wrap:anywhere]">{failure.root_cause}</span>
-                    </TableCell>
-                    <TableCell className="max-w-[200px] text-xs" title={failure.fix_plan}>
-                      <span className="line-clamp-2 whitespace-normal [overflow-wrap:anywhere]">{failure.fix_plan || '-'}</span>
-                    </TableCell>
-                    <TableCell>
-                      {failure.agent_template ? (
-                        <Badge variant="outline" className="text-xs">{failure.agent_template}</Badge>
-                      ) : (
-                        <span className="text-muted-foreground text-xs">-</span>
-                      )}
-                    </TableCell>
-                    <TableCell className="text-xs text-muted-foreground whitespace-nowrap">
-                      {formatDateTime(failure.timestamp, {
-                        month: '2-digit',
-                        day: '2-digit',
-                        hour: '2-digit',
-                        minute: '2-digit',
-                      })}
-                    </TableCell>
-                  </TableRow>
-                ))}
-              </TableBody>
-            </Table>
-          )}
-        </CardContent>
-      </Card>
+      {isLoading && <div className="d-panel"><LoadingRows /></div>}
+      {error && <p role="alert" className="d-trouble inline">{t.common.loadFailed(error.message)}</p>}
+      {!isLoading && !error && failures.length === 0 && (
+        <p className="d-none">{f.noFailures} <Link className="to" to="/events?type=cc.tool_failed">{f.toolFailures}</Link></p>
+      )}
+      {failures.length > 0 && (
+        <>
+          <div className="d-state d-figs">
+            <dl>
+              <div><dd className="num">{failures.length}</dd><dt>{f.latestRecords}</dt></div>
+              <div title={f.convertedHint}><dd className="num">{converted}%</dd><dt>{f.convertedToAssets}</dt></div>
+            </dl>
+          </div>
+          <Spread failures={failures} counts={counts} t={f} />
+          <section className="d-panel d-block" aria-label={f.failureList}>
+            <h3>{f.failureList}<span className="num"> {shown.length}</span></h3>
+            {shown.length === 0 && <p className="d-none">{f.noneInCategory}</p>}
+            <ol className="d-rows">{shown.map((failure) => <FailureRow key={failure.id} failure={failure} t={f} />)}</ol>
+          </section>
+          <p className="d-meta"><Link className="to" to="/events?type=cc.tool_failed">{f.toolFailures}</Link></p>
+        </>
+      )}
     </div>
   );
 }

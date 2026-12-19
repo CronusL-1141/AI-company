@@ -56,7 +56,7 @@ export function DesktopSettingsCard() {
       <CardContent className="space-y-4">
         {error && (
           <div className="flex flex-wrap items-center gap-2">
-            <p role="alert" className="min-w-0 break-words text-destructive">{error}</p>
+            <p role="alert" className="min-w-0 break-words text-destructive-ink">{error}</p>
             <Button type="button" variant="outline" onClick={() => void desktop.refetch()}
               disabled={desktop.isFetching}>{t.retry}</Button>
           </div>

@@ -34,6 +34,7 @@ from aiteam.api.routes.memory import (
 from aiteam.api.routes.memory_reconcile import router as memory_reconcile_router
 from aiteam.api.routes.models import router as models_router
 from aiteam.api.routes.notices import router as notices_router
+from aiteam.api.routes.overview import router as overview_router
 from aiteam.api.routes.pricing import router as pricing_router
 from aiteam.api.routes.pricing_usage import router as pricing_usage_router
 from aiteam.api.routes.projects import router as projects_router
@@ -102,6 +103,7 @@ ROUTERS: tuple[APIRouter, ...] = (
     ecosystem_router,
     workflows_router,
     execution_router,
+    overview_router,
     tools_router,
     usage_router,
     usage_transfer_router,

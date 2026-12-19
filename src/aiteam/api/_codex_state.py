@@ -1,8 +1,13 @@
-"""Read native thread metadata from the verified writer's state database."""
+"""Read native thread metadata from a Codex state database.
+
+``read`` reads the verified writer's own file; ``read_path`` reads the user's file at a
+known path when no writer is verified (metadata that needs none, such as a thread's name).
+"""
 
 from __future__ import annotations
 
 import json
+import logging
 import sqlite3
 from collections.abc import Callable, Sequence
 from contextlib import closing
@@ -19,6 +24,7 @@ if TYPE_CHECKING:
 
 _T = TypeVar("_T")
 _STATE_DB = "state_5.sqlite"
+log = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -30,10 +36,20 @@ class _StateFile:
     snapshot: tuple[int, int] | None
 
     def uri(self) -> str:
-        # A plain read-only open of a checkpointed WAL database can create
-        # sidecars. Immutable reads are safe only for a verified, quiet file.
-        suffix = "&immutable=1" if self.snapshot is not None else ""
-        return self.path.as_uri() + "?mode=ro" + suffix
+        return _read_only_uri(self.path, immutable=self.snapshot is not None)
+
+
+def _read_only_uri(path: Path, *, immutable: bool) -> str:
+    # A plain read-only open of a checkpointed WAL database can create
+    # sidecars. Immutable reads are safe only for a verified, quiet file.
+    return path.as_uri() + "?mode=ro" + ("&immutable=1" if immutable else "")
+
+
+def _query(uri: str, query: Callable[[sqlite3.Connection], _T | None]) -> _T | None:
+    with closing(sqlite3.connect(uri, uri=True, timeout=0.05)) as db:
+        db.execute("PRAGMA trusted_schema=OFF")
+        db.execute("PRAGMA query_only=ON")
+        return query(db)
 
 
 def _has_live_wal(path: Path) -> bool:
@@ -86,15 +102,42 @@ def read(process: psutil.Process, query: Callable[[sqlite3.Connection], _T | Non
         source = _state_file(process, writer)
         if source is None:
             return None
-        with closing(sqlite3.connect(source.uri(), uri=True, timeout=0.05)) as db:
-            db.execute("PRAGMA trusted_schema=OFF")
-            db.execute("PRAGMA query_only=ON")
-            result = query(db)
+        result = _query(source.uri(), query)
         if result is not None and _state_file(process, writer) == source:
             return result
     except (sqlite3.Error, psutil.Error, OSError, RuntimeError, ValueError):
         return None
     return None
+
+
+def read_path(path: Path, query: Callable[[sqlite3.Connection], _T]) -> _T | None:
+    """Read the user's own state file at ``path``; None when it is absent or cannot be read.
+
+    The file must be a same-user regular file with no link below its directory. A quiet
+    file (no WAL sidecars) is read immutable, so the read never creates a sidecar; a live
+    one goes through its writer's sidecars.
+    """
+    try:
+        if codex_homes.owned_file(path.parent, path) is None:
+            return None
+        return _query(_read_only_uri(path, immutable=not _has_live_wal(path)), query)
+    except (sqlite3.Error, OSError, RuntimeError, ValueError) as error:
+        log.warning("Codex state file %s could not be read (%s)", path, type(error).__name__)
+        return None
+
+
+def thread_names(db: sqlite3.Connection, thread_ids: Sequence[str]) -> dict[str, tuple[str, str]]:
+    """Each found thread's (name, title): the host's rename, user or automatic, and its first prompt.
+
+    A column this Codex version does not have reads as empty.
+    """
+    columns = {row[1] for row in db.execute("PRAGMA table_info(threads)")}
+    picked = [f"coalesce({column}, '')" if column in columns else "''" for column in ("name", "title")]
+    rows = db.execute(
+        f"SELECT id, {', '.join(picked)} FROM threads WHERE id IN (SELECT value FROM json_each(?))",
+        (json.dumps(list(thread_ids)),),
+    ).fetchall()
+    return {row[0]: (row[1], row[2]) for row in rows}
 
 
 def thread_cwd(db: sqlite3.Connection, thread_id: str, *, launch_root: bool) -> Path | None:

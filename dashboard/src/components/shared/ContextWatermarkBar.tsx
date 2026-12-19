@@ -14,15 +14,33 @@ interface ContextWatermarkBarProps {
 // backend's two thresholds; this file holds no threshold, only the mapping. A row
 // without a tier (an older API) keeps the neutral bar.
 const BAR_COLOR: Record<CtxTier, string> = {
-  reuse: 'bg-green-500',
-  small_only: 'bg-yellow-500',
-  handoff: 'bg-red-500',
+  reuse: 'bg-success',
+  small_only: 'bg-warning',
+  handoff: 'bg-destructive',
 };
 const TEXT_COLOR: Record<CtxTier, string> = {
   reuse: 'text-muted-foreground',
-  small_only: 'text-yellow-700 dark:text-yellow-400',
-  handoff: 'text-red-600 dark:text-red-400',
+  small_only: 'text-warning-ink',
+  handoff: 'text-destructive-ink',
 };
+
+/**
+ * The reading as a short phrase, coloured by tier, named where nothing else names it: what it
+ * measures and the tokens are on hover. Nothing when unmeasured.
+ */
+export function ContextWatermarkText({ watermark, named = false }: { watermark: ContextWatermark; named?: boolean }) {
+  const t = useT();
+  const { ctx_pct: pct, ctx_tokens: tokens, ctx_tier: tier } = watermark;
+  if (pct === null || pct === undefined) return null;
+  const clamped = Math.min(100, Math.max(0, pct));
+  const reading = tokens !== null && tokens !== undefined ? t.contextWatermark.tooltip(Math.round(clamped * 10) / 10, tokens) : '';
+  return (
+    <span className={tier ? TEXT_COLOR[tier] : undefined} data-ctx-tier={tier ?? undefined}
+      title={[reading, t.metricBadge.ctxWatermarkWhat].filter(Boolean).join('\n')}>
+      {named && `${t.contextWatermark.label} `}{clamped.toFixed(1)}%
+    </span>
+  );
+}
 
 /**
  * Small context-window usage bar for agent/session cards. Renders nothing
@@ -42,12 +60,9 @@ export function ContextWatermarkBar({ watermark, className }: ContextWatermarkBa
   return (
     <div className={className} title={title} data-ctx-tier={tier ?? undefined}>
       <div className="flex items-center justify-between gap-1 text-[10px] text-muted-foreground">
-        <span className="inline-flex items-center gap-1">
-          {t.contextWatermark.label}
-          {/* 口径徽标：这个数是 ctx_watermark（复用治理域），既不是用量累加也不是
-              末轮上下文水位。三者互不相加，定义见后端 aiteam.types 的口径表。 */}
-          <MetricBadge metric="ctx_watermark" compact />
-        </span>
+        {/* 口径徽标：这个数是 ctx_watermark（复用治理域），既不是用量累加也不是
+            末轮上下文水位。三者互不相加，定义见后端 aiteam.types 的口径表。徽标自带名字，不再另写一遍。 */}
+        <MetricBadge metric="ctx_watermark" compact />
         <span className={tier ? TEXT_COLOR[tier] : 'text-muted-foreground'}>{clamped.toFixed(1)}%</span>
       </div>
       <Progress value={clamped} className="h-1.5" indicatorClassName={tier ? BAR_COLOR[tier] : undefined} />

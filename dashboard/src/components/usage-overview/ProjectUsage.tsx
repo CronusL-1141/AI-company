@@ -1,4 +1,6 @@
 import { UNASSIGNED, type SeriesAnswer, type SeriesStep } from '@/api/usageSeries';
+import { useState } from 'react';
+import { FoldToggle } from '@/components/desk/Fold';
 import { SegmentedControl } from '@/components/shared/SegmentedControl';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useT } from '@/i18n';
@@ -7,6 +9,9 @@ import { useChartTip } from './ChartTip';
 import { LoadFailed } from './LoadFailed';
 import { headline, leftOutNotes, stated, type Measure, type Reading } from './measures';
 import { shownGroups, type ShownGroup } from './seriesView';
+
+/** Rows shown before the rest are folded; one more than this is shown whole. */
+const SHOWN = 6;
 
 export type Period = 'month' | 'year';
 export const PROJECT_DAYS: Record<Period, number> = { month: 30, year: 365 };
@@ -47,6 +52,7 @@ export function ProjectUsage({ query: { data, error }, measureOf, period, onPeri
   const t = useT();
   const text = t.usageOverview;
   const { bind, tip } = useChartTip();
+  const [all, setAll] = useState(false);
   if (error) return <LoadFailed error={error} />;
   if (!data) return <Skeleton className="h-64 w-full" />;
   if (data.usage.groups.length === 0) return null;
@@ -55,6 +61,7 @@ export function ProjectUsage({ query: { data, error }, measureOf, period, onPeri
   const steps = data.usage.buckets.slice(-PROJECT_DAYS[period]);
   const rows = projectRows(shownGroups(data.usage, t, undefined, projectNames), steps, measure);
   const most = Math.max(...rows.map(({ reading }) => reading.amount ?? 0));
+  const folds = rows.length > SHOWN + 1;
   return (
     <ChartCard title={text.projects} aside={(
       <div className="flex flex-wrap items-center gap-2">
@@ -65,7 +72,7 @@ export function ProjectUsage({ query: { data, error }, measureOf, period, onPeri
     )}>
       {rows.length === 0 && <p className="text-sm text-muted-foreground">{text.emptyScope}</p>}
       <ul>
-        {rows.map(({ key, name, reading }) => (
+        {(folds && !all ? rows.slice(0, SHOWN) : rows).map(({ key, name, reading }) => (
           <li key={key}>
             <button type="button" data-project={key} onClick={() => onProject(key)}
               {...bind({ title: name, rows: reading.details, notes: [...leftOutNotes(t, reading), text.projectsHint] })}
@@ -74,7 +81,7 @@ export function ProjectUsage({ query: { data, error }, measureOf, period, onPeri
               <span className="order-last col-span-2 sm:order-none sm:col-span-1">
                 <i className="block h-2.5 rounded-r" style={{
                   width: reading.amount ? `max(2px, ${(reading.amount / most) * 100}%)` : 0,
-                  background: key === UNASSIGNED ? 'var(--usage-series-unassigned)' : 'var(--usage-shade-3)',
+                  background: key === UNASSIGNED ? 'var(--series-unassigned)' : 'var(--heat-3)',
                 }} />
               </span>
               <span data-cell="figure" className="text-right tabular-nums">{stated(measure, reading)}</span>
@@ -82,6 +89,7 @@ export function ProjectUsage({ query: { data, error }, measureOf, period, onPeri
           </li>
         ))}
       </ul>
+      {folds && <FoldToggle open={all} onToggle={() => setAll(!all)}>{text.moreProjects(rows.length - SHOWN)}</FoldToggle>}
       {tip}
     </ChartCard>
   );

@@ -16,7 +16,7 @@ const TOP = 18;
 
 /** The colour of a shade, in the map and in its legend. */
 export function shadeColor(shade: number): string {
-  return `var(--usage-shade-${shade})`;
+  return `var(--heat-${shade})`;
 }
 
 /** One cell a day, one column a week, the last day at the right. */

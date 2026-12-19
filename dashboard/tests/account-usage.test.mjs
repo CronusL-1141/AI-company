@@ -1,15 +1,11 @@
 import assert from 'node:assert/strict';
-import { readFileSync, existsSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { resolve, dirname } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
+import { React, all as nodes, pageHarness, textOf } from './page-harness.mjs';
 
 const require = createRequire(import.meta.url);
-const React = require('react');
 const { renderToStaticMarkup } = require('react-dom/server');
-const ts = require('typescript');
-const SRC = fileURLToPath(new URL('../src/', import.meta.url));
 const KEY = 'a'.repeat(64);
 const account = { account_key: KEY, label: 'Work account', created_at: '2026-09-14T09:00:00Z' };
 const start = { snapshot_id: 'start', account_key: KEY, limit_id: 'weekly', used_percent: '10',
@@ -30,47 +26,10 @@ const monitorState = { account_key: KEY, settings: { enabled: false, interval_ms
   next_run_at: null, last_error: null };
 
 function harness(overrides = {}) {
-  const cache = new Map();
-  const slots = new Map();
-  const hookIndexes = new Map();
-  let activePath = '';
-  let translations;
   const calls = [];
-  const queries = [];
-  const mutations = [];
-  const invalidations = [];
   const detailReads = [];
   const state = { accounts: [account], detail: { account, pricing_plan_estimates: [pricingPlanEstimate] },
     monitor: structuredClone(monitorState), cachedMonitor: undefined, ...overrides };
-  function useSlot(initial) {
-    const path = activePath;
-    const index = hookIndexes.get(path) || 0;
-    hookIndexes.set(path, index + 1);
-    const values = slots.get(path) || [];
-    if (!(index in values)) values[index] = typeof initial === 'function' ? initial() : initial;
-    slots.set(path, values);
-    return [values[index], (next) => { values[index] = typeof next === 'function' ? next(values[index]) : next; }];
-  }
-  const hooks = {
-    useQueryClient: () => ({ invalidateQueries: async (query) => {
-      invalidations.push(query);
-      if (state.invalidationWait) await state.invalidationWait;
-      if (state.resetDetail && query.queryKey[2] === 'plan') state.detail = state.resetDetail;
-    },
-      getQueryData: (key) => key.length === 1 ? state.cachedAccounts : state.cachedMonitor,
-      setQueryData: (key, data) => {
-        const slot = key.length === 1 ? 'cachedAccounts' : 'cachedMonitor';
-        state[slot] = typeof data === 'function' ? data(state[slot]) : data;
-      } }),
-    useQuery: (options) => {
-      queries.push(options);
-      if (options.queryKey[1] === 'pricing-auto-update') {
-        return { data: state.autoUpdate, error: state.autoUpdateError, isError: Boolean(state.autoUpdateError) };
-      }
-      return {};
-    },
-    useMutation: (options) => { mutations.push(options); return options; },
-  };
   const emptyMutation = { isPending: false, isError: false, isSuccess: false };
   const apiMock = {
     usePricingAccounts: () => ({ data: { accounts: state.accounts, current_account_key: state.currentAccountKey ?? null }, error: state.connectionError, isError: Boolean(state.connectionError), isLoading: false, isFetching: false }),
@@ -97,99 +56,54 @@ function harness(overrides = {}) {
       return state.monitor;
     } }),
   };
-  const mocks = {
-    react: { ...React, useState: useSlot, useRef: (initial) => useSlot({ current: initial })[0],
-      useReducer: (reducer, initial, init) => {
-        const [value, setValue] = useSlot(() => init ? init(initial) : initial);
-        return [value, (action) => setValue((previous) => reducer(previous, action))];
-      } },
-    'lucide-react': { RefreshCw: () => null, ScanLine: () => null },
-    'react-router-dom': { Link: ({ to, children }) => React.createElement('a', { href: to }, children) },
-    '@tanstack/react-query': hooks,
-    '@/i18n': { useT: () => translations },
-    '@/api/accountUsage': apiMock,
-    '@/api/usageTransfer': { useUsageImports: () => ({ data: state.imports }) },
-    '@/api/pricingPlanUsage': {
-      usePricingPlanCapacity: (key) => {
-        detailReads.push(key);
-        return { data: state.detail, isLoading: false, isError: false, isFetching: false };
-      },
-      useResetPricingPlanAnchor: (key) => {
-        const mutation = load('api/pricingPlanUsage.ts').useResetPricingPlanAnchor(key);
-        return { ...emptyMutation, mutateAsync: async (input) => {
-          const result = await mutation.mutationFn(input);
-          await mutation.onSuccess(result);
-          return result;
-        } };
-      },
-    },
-    '@/api/client': { apiFetch: async (path, options) => {
+  const page = pageHarness({
+    entry: 'pages/AccountUsagePage.tsx', exportName: 'AccountUsagePage', lang: state.lang ?? 'zh', path: '/usage/accounts',
+    api: async (path, options) => {
       calls.push({ path, options });
-      if (path === '/api/pricing/auto-update') {
-        assert.equal(options, undefined, 'the price status only uses GET');
-        return { success: true, data: state.autoUpdate };
-      }
       if (path.endsWith('/plan-anchor/reset')) {
         if (state.resetWait) await state.resetWait;
         if (state.resetError) throw new Error(state.resetError);
         return { success: true, data: state.resetResult ?? {} };
       }
       return { success: true, data: path.endsWith('/monitor') ? state.monitor : {} };
-    } },
-    '@/components/ui/button': { Button: ({ children, ...props }) => React.createElement('button', props, children) },
-    '@/components/ui/input': { Input: (props) => React.createElement('input', props) },
-  };
-  function load(path) {
-    let absolute = path.startsWith('@/') ? resolve(SRC, path.slice(2)) : resolve(SRC, path);
-    absolute = ['', '.ts', '.tsx', '/index.ts'].map((suffix) => absolute + suffix).find(existsSync);
-    assert.ok(absolute, path);
-    if (cache.has(absolute)) return cache.get(absolute).exports;
-    const module = { exports: {} };
-    cache.set(absolute, module);
-    const output = ts.transpileModule(readFileSync(absolute, 'utf8'), {
-      compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX },
-    }).outputText;
-    new Function('require', 'module', 'exports', output)((name) => {
-      if (name in mocks) return mocks[name];
-      if (name.startsWith('@/')) return load(name);
-      if (name.startsWith('.')) {
-        const target = resolve(dirname(absolute), name);
-        const alias = '@/' + target.slice(SRC.length);
-        return alias in mocks ? mocks[alias] : load(target);
-      }
-      return require(name);
-    }, module, module.exports);
-    return module.exports;
-  }
-  function expand(element, path = 'root') {
-    if (element == null || typeof element !== 'object') return element;
-    if (Array.isArray(element)) return element.map((child, index) => expand(child, `${path}/${child?.key ?? index}`));
-    if (typeof element.type === 'function') {
-      activePath = path; hookIndexes.set(path, 0);
-      return expand(element.type(element.props), `${path}/body`);
-    }
-    const children = React.Children.toArray(element.props.children);
-    const props = { ...element.props, key: element.key };
-    delete props.children;
-    return React.createElement(element.type, props,
-      ...children.map((child, index) => expand(child, `${path}/${child?.key ?? index}`)));
-  }
-  translations = state.lang === 'en' ? load('i18n/en.ts').en : load('i18n/zh.ts').zh;
-  const page = load('pages/AccountUsagePage.tsx').AccountUsagePage;
-  return { load, state, calls, queries, mutations, invalidations, detailReads, t: translations.accountUsage,
-    render: () => expand(React.createElement(page)), html: () => renderToStaticMarkup(expand(React.createElement(page))) };
+    },
+    client: {
+      invalidateQueries: async (query) => {
+        if (state.invalidationWait) await state.invalidationWait;
+        if (state.readFails) throw new Error('read failed');
+        if (state.resetDetail && query.queryKey[2] === 'plan') state.detail = state.resetDetail;
+      },
+      getQueryData: (key) => key.length === 1 ? state.cachedAccounts : state.cachedMonitor,
+      setQueryData: (key, data) => {
+        const slot = key.length === 1 ? 'cachedAccounts' : 'cachedMonitor';
+        state[slot] = typeof data === 'function' ? data(state[slot]) : data;
+      },
+    },
+    mocks: {
+      '@/api/accountUsage': apiMock,
+      '@/api/usageTransfer': { useUsageImports: () => ({ data: state.imports }) },
+      '@/api/pricingPlanUsage': {
+        usePricingPlanCapacity: (key) => {
+          detailReads.push(key);
+          return { data: state.detail, isLoading: false, isError: false, isFetching: false };
+        },
+        useResetPricingPlanAnchor: (key) => page.load('api/pricingPlanUsage.ts').useResetPricingPlanAnchor(key),
+      },
+    },
+  });
+  return { load: page.load, state, calls, queries: page.queries, mutations: page.mutations,
+    invalidations: page.invalidations, detailReads, t: page.t.accountUsage, faces: page.t.usageOverview, render: page.render, html: page.html };
 }
 
-function nodes(tree, predicate) {
-  const result = [];
-  function visit(node) {
-    if (node == null || typeof node !== 'object') return;
-    if (Array.isArray(node)) { node.forEach(visit); return; }
-    if (predicate(node)) result.push(node);
-    React.Children.forEach(node.props.children, visit);
-  }
-  visit(tree);
-  return result;
+/** The reset asks first: the confirm button of its dialog. */
+function confirmButton(h) {
+  const dialog = nodes(h.render(), (node) => node.props?.role === 'dialog')[0];
+  assert.ok(dialog, 'the reset asks before it writes');
+  return nodes(dialog, (node) => node.type === 'button' && node.props.variant === 'destructive')[0];
+}
+async function confirmReset(h, trigger) {
+  await trigger.props.onClick();
+  return confirmButton(h).props.onClick();
 }
 
 function currentPricingPlan(changes = {}) {
@@ -235,8 +149,11 @@ test('plan page shows standard API-equivalent dollars and usage without Token or
 
 // The amount carries one neutral basis note. Tier composition (logged, assumed or
 // launch-requested counts) stays in the API for our records and is never shown.
-const amountCell = (h) => nodes(nodes(h.render(), (node) => node.type === 'article')[0], (node) => node.type === 'dd')[0];
-const amountNotes = (cell) => nodes(cell, (node) => node.type === 'p').map((node) => renderToStaticMarkup(node).replace(/<[^>]+>/g, ''));
+/** The amount's figure: its number, what it is, and its note. */
+const figureOf = (article) => nodes(article, (node) => node.type === 'div'
+  && React.Children.toArray(node.props.children).some((child) => child?.props?.['data-dimension'] === 'money_usd'))[0];
+const amountCell = (h) => figureOf(nodes(h.render(), (node) => node.type === 'article')[0]);
+const amountNotes = (cell) => nodes(cell, (node) => node.type === 'small').map((node) => renderToStaticMarkup(node).replace(/<[^>]+>/g, ''));
 const TIER_WORDING = { zh: /档位|标准|Fast|启动参数|按日志|次按/, en: /tier|standard|fast|launch|requests/i };
 
 test('every displayed amount carries only the neutral API-equivalent note, never its tier composition', () => {
@@ -404,7 +321,7 @@ test('cycle predictions with incomplete pricing keep the amount beside price ver
     const h = harness({ lang, detail: planDetail([planFixtures.cycle_incomplete_review]) });
     const article = nodes(h.render(), (node) => node.type === 'article')[0];
     const html = renderToStaticMarkup(article);
-    const amount = renderToStaticMarkup(nodes(article, (node) => node.type === 'dd')[0]);
+    const amount = renderToStaticMarkup(figureOf(article));
     assert.ok(amount.includes('$82.30') && amount.includes(h.t.planApiEquivalent), lang);
     assert.ok(!amount.includes(h.t.planUnavailable));
     assert.ok(html.includes('25%'));
@@ -437,7 +354,24 @@ test('usage from models without a price is named beside the amount in both langu
 test('the plan page says it covers one limit window and leads to usage by date', () => {
   for (const lang of ['zh', 'en']) {
     const h = harness({ lang, detail: planDetail([planFixtures.shown_standard]) });
-    assert.match(h.html(), new RegExp(`${h.t.planWindowOnly} <a href="/usage/overview">[^<]+</a>`));
+    const markup = h.html();
+    assert.ok(markup.includes(h.t.planWindowOnly));
+    // The faces of usage on the page: this one current, the one by date a link away.
+    const by = h.faces;
+    assert.match(markup, new RegExp(`<a href="/usage/overview"[^>]*>${by.faceByDate}</a>`));
+    assert.match(markup, new RegExp(`<a href="/usage/accounts" aria-current="page"[^>]*>${by.faceByPlan.replace(/[()（）]/g, '.')}</a>`));
+  }
+});
+
+test('refreshing the records says when it read, and says nothing of the kind when the read failed', async () => {
+  for (const readFails of [false, true]) {
+    const h = harness({ readFails });
+    nodes(h.render(), (node) => node.type === 'button' && textOf(node) === h.t.refresh)[0].props.onClick();
+    await new Promise((done) => setImmediate(done));
+    assert.deepEqual(h.invalidations.at(-1), { queryKey: ['account-usage'] });
+    const told = h.html().match(/<span role="status">([^<]*)<\/span>/)?.[1];
+    if (readFails) assert.equal(told, undefined);
+    else assert.match(told, new RegExp(`^${h.t.refreshed('\\d{2}:\\d{2}')}$`));
   }
 });
 
@@ -527,7 +461,7 @@ test('reset buttons target only their current Codex window and never target Spar
     const button = nodes(articles[index], (node) => node.type === 'button')[0];
     assert.equal(button.props.disabled, false);
     assert.equal(button.props.children, h.t.planAnchorReset);
-    await button.props.onClick();
+    await confirmReset(h, button);
     assert.deepEqual(h.calls.at(-1), { path: `/api/account-usage/${KEY}/plan-anchor/reset`,
       options: { method: 'POST', body: JSON.stringify({ limit_id: 'codex', window_duration_ms: duration }) } });
   }
@@ -569,6 +503,28 @@ test('reset permits valid collecting and incomplete windows without requiring an
   }
 });
 
+test('resetting the calculation start asks first: what is lost and how far, focus on cancel, and cancel writes nothing', async () => {
+  const h = harness({ detail: planDetail([currentPricingPlan()]) });
+  const article = nodes(h.render(), (node) => node.type === 'article')[0];
+  const window = article.props['aria-label'];
+  await nodes(article, (node) => node.type === 'button')[0].props.onClick();
+  const dialog = nodes(h.render(), (node) => node.props?.role === 'dialog')[0];
+  const text = textOf(dialog);
+  for (const shown of [h.t.planAnchorResetConfirm, h.t.planAnchorResetLoses]) assert.ok(text.includes(shown), shown);
+  assert.ok(text.includes(window), 'the scope names this account\'s limit and window');
+  const cancel = nodes(dialog, (node) => node.type === 'button' && node.props.variant === 'outline')[0];
+  const focus = nodes(dialog, (node) => node.props?.['data-initial-focus'])[0];
+  assert.ok(focus && focus.props.ref && focus.props.ref === cancel.props.ref, 'the focus starts on cancel');
+  await cancel.props.onClick();
+  assert.equal(nodes(h.render(), (node) => node.props?.role === 'dialog').length, 0);
+  assert.equal(h.calls.length, 0);
+  // Asked again and confirmed: one write, and the page says it is done.
+  await confirmReset(h, nodes(nodes(h.render(), (node) => node.type === 'article')[0], (node) => node.type === 'button')[0]);
+  assert.equal(h.calls.length, 1);
+  assert.equal(nodes(h.render(), (node) => node.props?.role === 'dialog').length, 0);
+  assert.match(h.html(), new RegExp(`role="status"[^>]*>${h.t.planAnchorResetDone}<`));
+});
+
 test('reset prevents duplicate clicks and stays pending through successful plan refresh', async () => {
   let finishReset;
   let finishInvalidation;
@@ -581,8 +537,10 @@ test('reset prevents duplicate clicks and stays pending through successful plan 
     invalidationWait: new Promise((resolve) => { finishInvalidation = resolve; }) });
   const article = nodes(h.render(), (node) => node.type === 'article')[0];
   const button = nodes(article, (node) => node.type === 'button')[0];
-  const first = button.props.onClick();
   await button.props.onClick();
+  const confirm = confirmButton(h);
+  const first = confirm.props.onClick();
+  await confirm.props.onClick();
   assert.equal(h.calls.length, 1);
   let pending = nodes(h.render(), (node) => node.type === 'button' && node.props.children === h.t.planAnchorResetting)[0];
   assert.equal(pending.props.disabled, true);
@@ -608,7 +566,7 @@ test('reset prevents duplicate clicks and stays pending through successful plan 
 test('failed reset preserves the old amount, shows the error and allows retry', async () => {
   const h = harness({ detail: planDetail([currentPricingPlan()]), resetError: 'No current saved window' });
   const article = nodes(h.render(), (node) => node.type === 'article')[0];
-  await nodes(article, (node) => node.type === 'button')[0].props.onClick();
+  await confirmReset(h, nodes(article, (node) => node.type === 'button')[0]);
   assert.ok(h.html().includes('$1,234.56'));
   assert.ok(nodes(h.render(), (node) => node.props?.role === 'alert')
     .some((node) => node.props.children === 'No current saved window'));
@@ -616,7 +574,7 @@ test('failed reset preserves the old amount, shows the error and allows retry', 
   const button = nodes(h.render(), (node) => node.type === 'button' && node.props.children === h.t.planAnchorReset)[0];
   assert.equal(button.props.disabled, false);
   delete h.state.resetError;
-  await button.props.onClick();
+  await confirmButton(h).props.onClick();
   assert.ok(!h.html().includes('No current saved window'));
   assert.deepEqual(h.invalidations, [{ queryKey: ['account-usage', KEY, 'plan'], exact: true }]);
   assert.equal(h.calls.length, 2);
@@ -873,27 +831,30 @@ test('a monitor completion arriving with a settings response also refreshes its 
   assert.equal(h.state.cachedMonitor, result);
 });
 
+/** The account picker: which account it shows, and choosing another. */
+const accountPicker = (h) => nodes(h.render(), (node) => node.props?.['data-select'] !== undefined)[0];
+
 test('confirmed login changes select existing accounts until the user chooses history', () => {
   const other = { ...account, account_key: 'b'.repeat(64), label: 'Other' };
   const h = harness({ accounts: [account, other], currentAccountKey: other.account_key });
-  const select = () => nodes(h.render(), (node) => node.type === 'select')[0];
-  assert.equal(select().props.value, other.account_key);
+  const select = () => accountPicker(h);
+  assert.equal(select().props['data-select'], other.account_key);
   h.state.currentAccountKey = KEY;
-  assert.equal(select().props.value, KEY);
-  select().props.onChange({ target: { value: other.account_key } });
-  assert.equal(select().props.value, other.account_key);
+  assert.equal(select().props['data-select'], KEY);
+  select().props.onValueChange(other.account_key);
+  assert.equal(select().props['data-select'], other.account_key);
   assert.equal(h.calls.length, 0);
 });
 
 test('capturing the current account continues following later confirmed logins', () => {
   const other = { ...account, account_key: 'b'.repeat(64), label: 'Other' };
   const h = harness({ accounts: [account, other], currentAccountKey: KEY });
-  const select = () => nodes(h.render(), (node) => node.type === 'select')[0];
+  const select = () => accountPicker(h);
   nodes(h.render(), (node) => node.type === 'button'
     && node.props.children?.includes?.(h.t.capture))[0].props.onClick();
-  assert.equal(select().props.value, KEY);
+  assert.equal(select().props['data-select'], KEY);
   h.state.currentAccountKey = other.account_key;
-  assert.equal(select().props.value, other.account_key);
+  assert.equal(select().props['data-select'], other.account_key);
   assert.deepEqual(h.calls, [{ capture: true }]);
 });
 
@@ -914,14 +875,14 @@ test('capture publishes its verified account before a list refresh and retains e
 test('choosing history after a capture preserves the explicit choice across login changes', () => {
   const other = { ...account, account_key: 'b'.repeat(64), label: 'Other' };
   const h = harness({ accounts: [account, other], currentAccountKey: KEY });
-  const select = () => nodes(h.render(), (node) => node.type === 'select')[0];
+  const select = () => accountPicker(h);
   nodes(h.render(), (node) => node.type === 'button'
     && node.props.children?.includes?.(h.t.capture))[0].props.onClick();
-  select().props.onChange({ target: { value: other.account_key } });
+  select().props.onValueChange(other.account_key);
   h.state.currentAccountKey = other.account_key;
-  assert.equal(select().props.value, other.account_key);
+  assert.equal(select().props['data-select'], other.account_key);
   h.state.currentAccountKey = KEY;
-  assert.equal(select().props.value, other.account_key);
+  assert.equal(select().props['data-select'], other.account_key);
   assert.deepEqual(h.calls, [{ capture: true }]);
 });
 
@@ -987,101 +948,20 @@ test('only a finished, successful round refreshes the estimates', () => {
   assert.equal(monitorSavedNewData(before, { last_finished_at: null, status: 'waiting' }), false);
 });
 
-const bundledCatalog = { version: 'openai-2026-12-09.2', catalog_sha256: 'd'.repeat(64),
-  verified_at: '2026-12-09T11:48:06Z', origin: 'bundled', verification: 'manual', local_problem: null };
-const fetchedCatalog = { ...bundledCatalog, version: 'litellm-2026-12-10-5a4edff9', catalog_sha256: 'c'.repeat(64),
-  verified_at: '2026-12-10T02:00:00Z', origin: 'local', verification: 'fetched' };
-const autoUpdate = { last_attempt: null, last_success_at: null };
-const withCatalog = (catalog, rows = [planFixtures.shown_standard]) => ({ ...planDetail(rows), price_catalog: catalog });
-const statusLine = (h) => nodes(h.render(), (node) => node.props['data-testid'] === 'catalog-status');
-const at = (value) => harness().load('lib/datetime.ts').formatDateTimeSystemLocale(value);
 const unescape = (text) => text.replace(/&#x27;/g, "'").replace(/&gt;/g, '>').replace(/&amp;/g, '&');
-const textOf = (node) => unescape(renderToStaticMarkup(node).replace(/<[^>]+>/g, ''));
-function catalogRow(h, name) {
-  const [row] = nodes(statusLine(h), (node) => node.type === 'div'
-    && React.Children.toArray(node.props.children).some((child) => child.type === 'dt' && textOf(child) === name));
-  return row ? textOf(nodes(row, (node) => node.type === 'dd')[0]) : '';
-}
-function expectedCatalogText(lang, catalog) {
-  const time = at(catalog.verified_at);
-  return lang === 'zh' ? `版本 ${catalog.version}，更新于 ${time}` : `Version ${catalog.version} (updated ${time})`;
-}
 
-const refreshAttempt = (started_at, outcome, details = {}) => ({
-  started_at, outcome, error: null, error_model: null, error_status: null, skipped: {}, ...details,
-});
-
-test('the account price status is read-only even with an older server response', async () => {
-  for (const enabled of [true, false]) {
-    const legacy = { enabled, last_attempt: refreshAttempt('2026-12-10T03:00:00Z', 'unchanged'),
-      last_success_at: '2026-12-10T03:00:14Z' };
-    const h = harness({ detail: withCatalog(fetchedCatalog), autoUpdate: legacy });
-    assert.equal(nodes(h.render(), (node) => node.props.role === 'switch').length, 0);
-    assert.equal(catalogRow(h, 'Codex'), expectedCatalogText('zh', fetchedCatalog));
-    assert.equal(catalogRow(h, 'Claude'), '');
-    const query = h.queries.find((options) => options.queryKey[1] === 'pricing-auto-update');
-    assert.deepEqual(await query.queryFn(), legacy);
-    assert.deepEqual(h.calls, [{ path: '/api/pricing/auto-update', options: undefined }]);
-  }
-});
-
-test('catalog metadata stays visible without exposing the refresh outcome', () => {
-  const startedAt = '2026-12-10T03:00:00Z';
-  const claudeCatalog = { ...fetchedCatalog, version: 'claude-local-v1', verified_at: '2026-12-10T03:00:14Z' };
-  const attempts = [
-    refreshAttempt(startedAt, 'failed', { error: 'rate_jump', error_model: 'model-one' }),
-    refreshAttempt(startedAt, 'updated'),
-    refreshAttempt(startedAt, 'unchanged'),
-  ];
+// The page says nothing of where this computer's prices came from (the maintainer's 12-16 rule): the
+// health check and the tools still report the version.
+test('the account settings fold has no price list version line and the page does not read it', () => {
   for (const lang of ['zh', 'en']) {
-    for (const attempt of attempts) {
-      const state = { ...autoUpdate, configured: false, codex_catalog: bundledCatalog, claude_catalog: claudeCatalog,
-        last_attempt: attempt, claude_last_attempt: attempt };
-      const h = harness({ lang, detail: withCatalog({ ...bundledCatalog, local_problem: 'invalid' }), autoUpdate: state });
-      assert.doesNotMatch(h.html(),
-        /model-one|更新失败|Update failed|价格表已更新|Price list updated|价格表无变化|Price list unchanged/, lang);
-      assert.ok(!h.html().includes(at(startedAt)), lang);
-      assert.equal(catalogRow(h, 'Codex'), expectedCatalogText(lang, bundledCatalog), lang);
-      assert.equal(catalogRow(h, 'Claude'), expectedCatalogText(lang, claudeCatalog), lang);
-      assert.equal(nodes(h.render(), (node) => node.props.role === 'switch').length, 0, lang);
-    }
+    const h = harness({ lang, detail: { ...planDetail([planFixtures.shown_standard]),
+      price_catalog: { version: 'openai-2026-12-09.2', catalog_sha256: 'd'.repeat(64), verified_at: '2026-12-09T11:48:06Z',
+        origin: 'bundled', verification: 'manual', local_problem: null } } });
+    const html = unescape(h.html());
+    assert.ok(html.includes(h.t.accountSettings), lang);
+    assert.doesNotMatch(html, /openai-2026-12-09\.2|data-testid="catalog-status"/, lang);
+    assert.ok(!h.queries.some((query) => query.queryKey.includes('pricing-auto-update')), lang);
   }
-});
-
-test('existing price list origins share the same version and update time format', () => {
-  const configuredCatalog = { ...bundledCatalog, origin: 'env', version: 'configured-v1' };
-  for (const lang of ['zh', 'en']) {
-    for (const catalog of [bundledCatalog, fetchedCatalog, configuredCatalog]) {
-      const h = harness({ lang, detail: withCatalog(catalog),
-        autoUpdate: { ...autoUpdate, configured: catalog.origin === 'env' } });
-      assert.equal(catalogRow(h, 'Codex'), expectedCatalogText(lang, catalog), lang);
-      assert.doesNotMatch(h.html(), /不自动拉取更新|suspends automatic downloads/, lang);
-    }
-  }
-});
-
-test('catalog reads may fail or omit either catalog without displaying a notice', () => {
-  const autoUpdateError = new Error('fixture pricing status read failure');
-  const cases = [
-    { accountCatalog: bundledCatalog, autoUpdateError, visible: ['Codex'] },
-    { accountCatalog: null, autoUpdate: { ...autoUpdate, claude_catalog: fetchedCatalog }, visible: ['Claude'] },
-    { accountCatalog: undefined, autoUpdate: { ...autoUpdate, claude_catalog: null }, visible: [] },
-    { accountCatalog: null, autoUpdateError, visible: [] },
-  ];
-  for (const { accountCatalog, visible, ...status } of cases) {
-    const h = harness({ detail: withCatalog(accountCatalog), ...status });
-    const lines = statusLine(h);
-    assert.equal(lines.length, visible.length > 0 ? 1 : 0);
-    assert.deepEqual(nodes(lines, (node) => node.type === 'dt').map(textOf), visible);
-    assert.equal(nodes(h.render(), (node) => node.props.role === 'alert').length, 0);
-    assert.ok(!h.html().includes(autoUpdateError.message));
-  }
-});
-
-test('the Codex version comes with the estimates even if the refresh status reports a different catalog', () => {
-  const state = { ...autoUpdate, codex_catalog: bundledCatalog, claude_catalog: null };
-  const h = harness({ detail: withCatalog(fetchedCatalog, [planFixtures.fetched_rates]), autoUpdate: state });
-  assert.equal(catalogRow(h, 'Codex'), expectedCatalogText('zh', fetchedCatalog));
 });
 
 test('fetched rates read as fetched at a time, never as verified within 30 days', () => {

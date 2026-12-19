@@ -38,29 +38,22 @@ export function matchSessionLeader(
   });
 }
 
-/** session 容器队主标题：CEO 名贯通——匹配到就显示 CEO-<英文名> 为主标题，
- *  session-<sid8> 技术名降为小号淡色副标题（与 TeamDisplayName 的 workflow 主标题
- *  降级规则一致）。匹配不到（无活跃/历史会话数据）时退化显示原始队名。 */
+/** session 容器队主标题：匹配到的会话有宿主自己的标题就显示标题，没有就显示它的会话名
+ *  （CEO-<英文名> 等）；``title`` 是别处读到的同一会话的标题（历史行的 session-runs），
+ *  匹配不到会话时用它。session-<sid8> 技术名只在悬停提示里。两样都没有时退化显示原始队名。 */
 export function SessionTeamDisplayName({
   team,
   sessions,
+  title,
 }: {
   team: Team;
   sessions: SummaryLeader[] | null | undefined;
+  title?: string | null;
 }) {
   const leader = matchSessionLeader(team, sessions);
-  if (!leader) return <>{team.name}</>;
-  return (
-    <span className="inline-flex flex-col leading-tight">
-      <span>{leader.name}</span>
-      <span
-        className="font-mono text-[10px] font-normal text-muted-foreground/60"
-        title={team.name}
-      >
-        {team.name}
-      </span>
-    </span>
-  );
+  const label = leader?.title?.trim() || title?.trim() || leader?.name;
+  if (!label) return <>{team.name}</>;
+  return <span className="line-clamp-2 break-words" title={`${label}\n${team.name}`}>{label}</span>;
 }
 
 /** workflow 团队 → wf_id（兜底队 workflow-session-* 无对应 run，返回 undefined） */

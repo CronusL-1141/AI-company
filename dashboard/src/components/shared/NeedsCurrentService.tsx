@@ -17,7 +17,7 @@ export function NeedsCurrentService({ children }: { children?: ReactNode }) {
   if (isOld) {
     return (
       <div role="alert" className="flex flex-col items-center gap-2 py-8 text-center">
-        <RefreshCw className="h-8 w-8 text-muted-foreground/40" />
+        <RefreshCw className="h-8 w-8 text-muted-foreground" />
         <h2 className="text-base font-semibold">{t.oldService.title}</h2>
         <p className="max-w-md text-sm text-muted-foreground">{t.oldService.hint}</p>
       </div>

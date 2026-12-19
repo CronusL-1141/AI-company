@@ -1,284 +1,131 @@
 import { useState } from 'react';
-import { useParams, useNavigate } from 'react-router-dom';
-import {
-  CheckCircle2, XCircle, ArrowLeft, Loader2, RefreshCw, Play, Star,
-} from 'lucide-react';
-import { Badge } from '@/components/ui/badge';
-import { Button } from '@/components/ui/button';
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
-import {
-  useShallowBatch,
-  useShallowBatchItems,
-  useApproveBatch,
-  useCancelBatch,
-} from '@/api/ecosystem';
+import { Link, useParams } from 'react-router-dom';
+import { ChevronLeft, ExternalLink } from 'lucide-react';
+import { StarCount } from '@/components/ecosystem/RepoCard';
+import { Skeleton } from '@/components/ui/skeleton';
+import { FoldToggle } from '@/components/desk/Fold';
+import { BatchActions, BatchStatusTag } from '@/components/ecosystem/BatchActions';
+import { useToast } from '@/components/shared/useToast';
+import { useShallowBatch, useShallowBatchItems, type ShallowBatch, type ShallowBatchItem } from '@/api/ecosystem';
+import { ApiHttpError } from '@/api/client';
+import { useT, type Translations } from '@/i18n';
 import { formatDateTime } from '@/lib/datetime';
+import { cn } from '@/lib/utils';
 
-function formatDatetime(iso: string | null) {
-  if (!iso) return '—';
-  return formatDateTime(iso, { hour12: false });
+type Texts = Translations['ecosystem'];
+
+/** Candidates shown before the rest is folded. */
+const ITEMS_SHOWN = 20;
+
+const when = (iso: string | null) => (iso ? formatDateTime(iso, { hour12: false }) : '-');
+
+function BatchFacts({ batch, t }: { batch: ShallowBatch; t: Texts }) {
+  const facts: Array<[string, string | number, string?]> = [
+    [t.trigger, t.triggeredBy[batch.triggered_by] ?? batch.triggered_by],
+    [t.candidateCount, batch.candidates_count],
+    [t.createdAt, when(batch.created_at)],
+    [t.approvedAt, when(batch.approved_at)],
+    [t.completedAt, when(batch.completed_at)],
+  ];
+  if (batch.status !== 'pending_approval') {
+    facts.push([t.newRepos, batch.new_repos_count, 'ok'], [t.updatedRepos, batch.updated_repos_count],
+      [t.metadataChanged, batch.metadata_changed_count, 'warn'], [t.failedRepos, batch.failed_count, batch.failed_count ? 'bad' : undefined]);
+  }
+  return (
+    <dl className="d-facts">
+      {facts.map(([label, value, tone]) => <div key={label}><dt>{label}</dt><dd className={cn('num', tone)}>{value}</dd></div>)}
+      {batch.trigger_reason && <div className="wide"><dt>{t.reason}</dt><dd>{batch.trigger_reason}</dd></div>}
+    </dl>
+  );
 }
 
-function StatusBadge({ status }: { status: string }) {
-  const map: Record<string, string> = {
-    pending_approval: '待批准',
-    approved: '已批准',
-    running: '运行中',
-    completed: '已完成',
-    cancelled: '已取消',
-  };
-  const label = map[status] ?? status;
-  if (status === 'pending_approval') return <Badge variant="destructive">{label}</Badge>;
-  if (status === 'completed') return <Badge variant="outline" className="border-green-400 text-green-600">{label}</Badge>;
-  if (status === 'cancelled') return <Badge variant="secondary">{label}</Badge>;
-  if (status === 'running') return <Badge variant="outline" className="border-orange-400 text-orange-600">{label}</Badge>;
-  return <Badge variant="outline">{label}</Badge>;
+function ItemRow({ item, t }: { item: ShallowBatchItem; t: Texts }) {
+  // The excerpt is the start of a markdown summary: a heading's marks are not words.
+  const excerpt = (item.shallow_summary_excerpt ?? '').replace(/^#+\s*/, '');
+  return (
+    <li className="d-row">
+      <span className="d-what">
+        <Link to={`/ecosystem/${item.repo_id}`} className="to cut">{item.repo_full_name}</Link>
+        {excerpt && <small className="cut" title={excerpt}>{excerpt}</small>}
+      </span>
+      <StarCount stars={item.stars} />
+      <span className="d-tag mute">{t.stages[item.stage_status] ?? item.stage_status}</span>
+      <a href={`https://github.com/${item.repo_full_name}`} target="_blank" rel="noopener noreferrer" className="d-btn icon"
+        aria-label={t.onGitHub(item.repo_full_name)} title={t.onGitHub(item.repo_full_name)}>
+        <ExternalLink className="d-ic" aria-hidden="true" />
+      </a>
+    </li>
+  );
 }
 
 /**
- * 浅扫批次详情页 — 展示批次元信息 + 候选仓清单，支持批准/取消操作。
- * 路由: /ecosystem/batches/:batchId
+ * /ecosystem/batches/:batchId: one shallow scan batch: its status and answers, how far the scan got,
+ * then the candidates. Progress is counted from the candidates' stages, no extra request.
  */
 export function EcosystemBatchDetailPage() {
+  const all = useT();
+  const t = all.ecosystem;
   const { batchId } = useParams<{ batchId: string }>();
-  const navigate = useNavigate();
-  const { data: batchData, isLoading: batchLoading, refetch } = useShallowBatch(batchId ?? null);
-  const { data: itemsData, isLoading: itemsLoading } = useShallowBatchItems(batchId ?? null);
-  const approveBatch = useApproveBatch();
-  const cancelBatch = useCancelBatch();
-  const [actionMsg, setActionMsg] = useState<string | null>(null);
+  const batchQuery = useShallowBatch(batchId ?? null);
+  const itemsQuery = useShallowBatchItems(batchId ?? null);
+  const { showToast, toastNode } = useToast();
+  const [open, setOpen] = useState(false);
+  const back = <Link to="/ecosystem/batches" className="d-crumb"><ChevronLeft aria-hidden="true" />{t.batchesTitle}</Link>;
 
-  const batch = batchData?.batch;
-  const items = itemsData?.items ?? [];
-  const canApprove = batch?.status === 'pending_approval';
-  const canCancel = batch?.status === 'pending_approval' || batch?.status === 'running';
-
-  const handleApprove = () => {
-    if (!batchId) return;
-    approveBatch.mutate(
-      { batchId, approvedBy: 'user' },
-      {
-        onSuccess: (res) => {
-          // worker.tick() 只是把浅扫任务派进队列——真正的深度评审摘要仍需活跃 CC 会话领取
-          // dispatch intent 才会执行，这里把后端 message 和这层诚实说明一起透出（用户 2026-07-14 拍板）。
-          setActionMsg(`${res.message}；深度评审仍需活跃的 CC 会话领取 dispatch intent 才会真正执行。`);
-          refetch();
-          setTimeout(() => setActionMsg(null), 7000);
-        },
-      },
-    );
-  };
-
-  const handleCancel = () => {
-    if (!batchId) return;
-    cancelBatch.mutate(batchId, {
-      onSuccess: () => {
-        setActionMsg('批次已取消');
-        refetch();
-        setTimeout(() => setActionMsg(null), 3000);
-      },
-    });
-  };
-
-  if (batchLoading) {
-    return (
-      <div className="flex items-center justify-center py-24 text-muted-foreground">
-        <Loader2 className="w-5 h-5 animate-spin mr-2" />
-        加载中...
-      </div>
-    );
-  }
-
+  if (batchQuery.isLoading) return <div className="d-page">{back}<Skeleton className="h-40 w-full rounded-2xl" /></div>;
+  const batch = batchQuery.data?.batch;
   if (!batch) {
+    const missing = batchQuery.error instanceof ApiHttpError && batchQuery.error.status === 404;
     return (
-      <div className="p-6 text-center text-muted-foreground">
-        <p>批次不存在或已被删除</p>
-        <Button variant="link" onClick={() => navigate('/ecosystem/batches')}>
-          返回批次列表
-        </Button>
+      <div className="d-page">
+        {back}
+        <p role="alert" className="d-trouble">{missing || !batchQuery.error ? t.batchNotFound : all.common.loadFailed(batchQuery.error.message)}</p>
       </div>
     );
   }
+
+  const items = itemsQuery.data?.items ?? [];
+  const total = itemsQuery.data?.total ?? batch.candidates_count;
+  const scanned = items.filter((item) => item.stage_status !== 'queued').length;
+  const showProgress = batch.status !== 'pending_approval' && batch.status !== 'cancelled' && items.length > 0;
+  const shown = open ? items : items.slice(0, ITEMS_SHOWN);
+  const refresh = () => { void batchQuery.refetch(); void itemsQuery.refetch(); };
 
   return (
-    <div className="p-6 space-y-4 max-w-5xl mx-auto">
-      <div className="flex items-center gap-3">
-        <Button variant="ghost" size="sm" onClick={() => navigate('/ecosystem/batches')}>
-          <ArrowLeft className="w-4 h-4 mr-1" />
-          返回列表
-        </Button>
-        <h1 className="text-xl font-bold">批次详情</h1>
-        <StatusBadge status={batch.status} />
-        {batch.status === 'pending_approval' && (
-          <Badge variant="destructive" className="animate-pulse ml-1">需要批准</Badge>
-        )}
-      </div>
-
-      {actionMsg && (
-        <div className="bg-green-50 dark:bg-green-950/30 border border-green-200 dark:border-green-800 rounded-md px-4 py-2 text-sm text-green-700 dark:text-green-400">
-          {actionMsg}
+    <div className="d-page">
+      {toastNode}
+      {back}
+      <section className="d-panel">
+        <div className="d-phead">
+          <h2 className="d-ttl" title={batch.id}>{t.batchOf(when(batch.created_at))}</h2>
+          <BatchStatusTag status={batch.status} />
         </div>
-      )}
-
-      {/* 批次元信息 */}
-      <Card>
-        <CardHeader className="pb-2">
-          <div className="flex items-center justify-between">
-            <CardTitle className="text-base">批次信息</CardTitle>
-            <div className="flex gap-2">
-              <Button variant="outline" size="sm" onClick={() => refetch()}>
-                <RefreshCw className="w-4 h-4 mr-1" />
-                刷新
-              </Button>
-              {canApprove && (
-                <Button size="sm" onClick={handleApprove} disabled={approveBatch.isPending}>
-                  {approveBatch.isPending ? (
-                    <Loader2 className="w-4 h-4 mr-1 animate-spin" />
-                  ) : (
-                    <CheckCircle2 className="w-4 h-4 mr-1" />
-                  )}
-                  批准
-                </Button>
-              )}
-              {batch.status === 'running' && (
-                <Button size="sm" variant="outline" onClick={() => navigate('/ecosystem/shallow-queue')}>
-                  <Play className="w-4 h-4 mr-1" />
-                  查看进度
-                </Button>
-              )}
-              {canCancel && (
-                <Button size="sm" variant="ghost" className="text-muted-foreground" onClick={handleCancel} disabled={cancelBatch.isPending}>
-                  <XCircle className="w-4 h-4 mr-1" />
-                  取消批次
-                </Button>
-              )}
-            </div>
+        <div className="d-bar">
+          <BatchActions batch={batch} onDone={(message) => { showToast(message, 8000); refresh(); }} />
+          <button type="button" className="d-btn end" disabled={batchQuery.isFetching || itemsQuery.isFetching} onClick={refresh}>{t.refresh}</button>
+        </div>
+        {showProgress && (
+          <div className="d-progress" role="progressbar" aria-valuemin={0} aria-valuemax={items.length} aria-valuenow={scanned}
+            aria-label={t.progress(scanned, items.length)}>
+            <span className="d-meta num">{t.progress(scanned, items.length)}</span>
+            <span className="d-hour-bar"><i style={{ width: `${Math.round((scanned / items.length) * 100)}%` }} /></span>
           </div>
-        </CardHeader>
-        <CardContent>
-          <dl className="grid grid-cols-2 md:grid-cols-3 gap-4 text-sm">
-            <div>
-              <dt className="text-muted-foreground text-xs">批次 ID</dt>
-              <dd className="font-mono text-xs mt-0.5">{batch.id}</dd>
-            </div>
-            <div>
-              <dt className="text-muted-foreground text-xs">触发源</dt>
-              <dd className="font-medium mt-0.5">{batch.triggered_by}</dd>
-            </div>
-            <div>
-              <dt className="text-muted-foreground text-xs">候选仓数</dt>
-              <dd className="font-medium mt-0.5">{batch.candidates_count}</dd>
-            </div>
-            <div>
-              <dt className="text-muted-foreground text-xs">创建时间</dt>
-              <dd className="mt-0.5">{formatDatetime(batch.created_at)}</dd>
-            </div>
-            <div>
-              <dt className="text-muted-foreground text-xs">批准时间</dt>
-              <dd className="mt-0.5">{formatDatetime(batch.approved_at)}</dd>
-            </div>
-            <div>
-              <dt className="text-muted-foreground text-xs">完成时间</dt>
-              <dd className="mt-0.5">{formatDatetime(batch.completed_at)}</dd>
-            </div>
-            {batch.status !== 'pending_approval' && (
-              <>
-                <div>
-                  <dt className="text-muted-foreground text-xs">新增仓</dt>
-                  <dd className="font-medium mt-0.5 text-green-600">{batch.new_repos_count}</dd>
-                </div>
-                <div>
-                  <dt className="text-muted-foreground text-xs">更新仓</dt>
-                  <dd className="font-medium mt-0.5">{batch.updated_repos_count}</dd>
-                </div>
-                <div>
-                  <dt className="text-muted-foreground text-xs">Metadata 变化</dt>
-                  <dd className="font-medium mt-0.5 text-amber-600">{batch.metadata_changed_count}</dd>
-                </div>
-                <div>
-                  <dt className="text-muted-foreground text-xs">失败</dt>
-                  <dd className="font-medium mt-0.5 text-red-500">{batch.failed_count}</dd>
-                </div>
-              </>
-            )}
-            {batch.trigger_reason && (
-              <div className="col-span-2 md:col-span-3">
-                <dt className="text-muted-foreground text-xs">触发原因</dt>
-                <dd className="mt-0.5 text-sm">{batch.trigger_reason}</dd>
-              </div>
-            )}
-          </dl>
-        </CardContent>
-      </Card>
-
-      {/* 候选仓清单 */}
-      <Card>
-        <CardHeader className="pb-2">
-          <CardTitle className="text-base">
-            候选仓清单
-            <span className="ml-2 text-sm text-muted-foreground font-normal">
-              共 {itemsData?.total ?? batch.candidates_count} 仓
-            </span>
-            {batch.status === 'pending_approval' && (
-              <Badge variant="outline" className="ml-2 text-[10px]">预览 — 批准后正式入队</Badge>
-            )}
-          </CardTitle>
-        </CardHeader>
-        <CardContent className="p-0">
-          {itemsLoading ? (
-            <div className="flex items-center justify-center py-8 text-muted-foreground">
-              <Loader2 className="w-4 h-4 animate-spin mr-2" />
-              加载候选仓...
-            </div>
-          ) : items.length === 0 ? (
-            <div className="text-center py-8 text-sm text-muted-foreground">
-              {batch.status === 'pending_approval'
-                ? '候选仓列表为空（所有仓均为最新状态）'
-                : '暂无数据'}
-            </div>
-          ) : (
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>仓库</TableHead>
-                  <TableHead className="text-center">Stars</TableHead>
-                  <TableHead>阶段状态</TableHead>
-                  <TableHead>浅扫摘要预览</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {items.map((item, i) => (
-                  <TableRow key={item.repo_id ?? i}>
-                    <TableCell>
-                      <button
-                        className="font-mono text-xs text-primary hover:underline text-left"
-                        onClick={() => window.open(`https://github.com/${item.repo_full_name}`, '_blank')}
-                      >
-                        {item.repo_full_name}
-                      </button>
-                    </TableCell>
-                    <TableCell className="text-center">
-                      <span className="flex items-center justify-center gap-1 text-xs">
-                        <Star className="w-3 h-3 text-amber-400" />
-                        {item.stars.toLocaleString()}
-                      </span>
-                    </TableCell>
-                    <TableCell>
-                      <Badge variant="outline" className="text-[10px]">
-                        {item.stage_status}
-                      </Badge>
-                    </TableCell>
-                    <TableCell className="text-xs text-muted-foreground max-w-[300px] truncate">
-                      {item.shallow_summary_excerpt || '—'}
-                    </TableCell>
-                  </TableRow>
-                ))}
-              </TableBody>
-            </Table>
-          )}
-        </CardContent>
-      </Card>
+        )}
+        <BatchFacts batch={batch} t={t} />
+      </section>
+      <section className="d-panel">
+        <div className="d-bar">
+          <h2 className="d-head">{t.candidateList}<i className="num">{total}</i></h2>
+          {batch.status === 'pending_approval' && <span className="d-tag mute">{t.preview}</span>}
+        </div>
+        {itemsQuery.isLoading && <div className="d-rows">{[0, 1, 2].map((n) => <Skeleton key={n} className="h-10 w-full" />)}</div>}
+        {itemsQuery.error && <p role="alert" className="d-trouble inline">{all.common.loadFailed(itemsQuery.error.message)}</p>}
+        {itemsQuery.data && items.length === 0 && <p className="d-none">{batch.status === 'pending_approval' ? t.nothingToScan : t.noItems}</p>}
+        {items.length > 0 && <ul className="d-rows">{shown.map((item) => <ItemRow key={item.repo_id} item={item} t={t} />)}</ul>}
+        {items.length > ITEMS_SHOWN && (
+          <FoldToggle open={open} onToggle={() => setOpen(!open)}>{t.moreCandidates(items.length - ITEMS_SHOWN)}</FoldToggle>
+        )}
+      </section>
     </div>
   );
 }

@@ -67,6 +67,8 @@ export interface LaneSession {
   team_id: string | null;
   leader_agent_id: string | null;
   leader_name: string;
+  /** As the session's host shows it; null when it has none, absent from an older service. */
+  title?: string | null;
   harness: string | null;
   state: LaneState | null;
   idle_ms: number | null;
@@ -138,6 +140,8 @@ export interface LaneDetail {
  *  comes with its coverage (dispatches_attributed of dispatches_total, the rest by reason). */
 export interface SessionRunSummary {
   session_id: string | null;
+  /** As the session's host shows it; null when it has none, absent from an older service. */
+  title?: string | null;
   dispatches_total: number;
   dispatches_attributed: number;
   unattributed_reasons: Record<string, number>;
@@ -172,13 +176,18 @@ export type LaneWindowRequest = { start: string; end: string } | { span: 'all' }
 /** Polling interval while a window reaches the present and a lane is live (the workflow page uses the same). */
 export const LANE_REFRESH_MS = 15_000;
 
-export function lanesPath(sessionId: string, window: LaneWindowRequest, cursor?: string, limit = 100): string {
+/** Which of a session's lanes are asked for: all, or the subagents that no longer work (its done count). */
+export type LaneMembers = 'all' | 'finished';
+
+export function lanesPath(sessionId: string, window: LaneWindowRequest, cursor?: string, limit = 100,
+  members: LaneMembers = 'all'): string {
   const params = new URLSearchParams({ session_id: sessionId, limit: String(limit) });
   if (window && 'span' in window) params.set('span', 'all');
   if (window && 'start' in window) {
     params.set('start', window.start);
     params.set('end', window.end);
   }
+  if (members === 'finished') params.set('finished_only', 'true');
   if (cursor) params.set('cursor', cursor);
   return `/api/execution/lanes?${params.toString()}`;
 }
@@ -190,10 +199,10 @@ export function lanesAreLive(page: ExecutionLanes | undefined, nowMs: number): b
   return end >= nowMs && page.lanes.some((lane) => lane.state === 'running' || lane.state === 'idle');
 }
 
-export function useSessionLanes(sessionId: string, window: LaneWindowRequest) {
+export function useSessionLanes(sessionId: string, window: LaneWindowRequest, members: LaneMembers = 'all') {
   return useInfiniteQuery({
-    queryKey: ['execution', 'lanes', sessionId, window],
-    queryFn: ({ pageParam }) => apiFetch<ExecutionLanes>(lanesPath(sessionId, window, pageParam)),
+    queryKey: ['execution', 'lanes', sessionId, window, members],
+    queryFn: ({ pageParam }) => apiFetch<ExecutionLanes>(lanesPath(sessionId, window, pageParam, undefined, members)),
     initialPageParam: undefined as string | undefined,
     getNextPageParam: (last) => last.next_cursor ?? undefined,
     enabled: !!sessionId,

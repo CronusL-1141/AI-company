@@ -36,7 +36,7 @@ const { AgentStateBadge } = compile('../src/components/workflows/AgentStateBadge
 function badge(state, lang) {
   translations = languages[lang];
   const markup = renderToStaticMarkup(React.createElement(AgentStateBadge, { state }));
-  return { text: markup.replace(/<[^>]+>/g, ''), red: markup.includes('text-red-700') };
+  return { text: markup.replace(/<[^>]+>/g, ''), red: markup.includes('text-destructive-ink') };
 }
 
 // Stored runs carry start, running, progress, done and error (a failed agent is
@@ -52,7 +52,7 @@ test('every state the workflow JSON writes has a label in both languages', () =>
   }
 });
 
-test('an error agent (how stored runs record a failure) reads as failed, in red', () => {
+test('an error agent (how stored runs record a failure) reads as failed, in the danger tone', () => {
   for (const state of ['error', 'failed']) {
     assert.deepEqual(badge(state, 'zh'), { text: '失败', red: true });
     assert.deepEqual(badge(state, 'en'), { text: 'Failed', red: true });

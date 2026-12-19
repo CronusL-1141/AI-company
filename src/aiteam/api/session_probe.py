@@ -47,6 +47,16 @@ def project_slug(root_path: str) -> str:
     return re.sub(r"[^a-zA-Z0-9]", "-", root_path)
 
 
+def project_transcripts(root_path: str) -> Path:
+    """The folder of a project's main-session transcripts in the request's config folder."""
+    return _claude_projects_dir() / project_slug(root_path)
+
+
+def main_transcript(root_path: str, session_id: str) -> Path:
+    """Where a project's session keeps its main transcript; it may not exist."""
+    return project_transcripts(root_path) / f"{session_id}.jsonl"
+
+
 def session_last_active(root_path: str, session_id: str) -> datetime | None:
     """Return the transcript file mtime for one specific session, or None if absent.
 
@@ -60,7 +70,7 @@ def session_last_active(root_path: str, session_id: str) -> datetime | None:
     try:
         if not root_path or not session_id:
             return None
-        p = _claude_projects_dir() / project_slug(root_path) / f"{session_id}.jsonl"
+        p = main_transcript(root_path, session_id)
         if not p.is_file():
             return None
         return from_timestamp(p.stat().st_mtime)
@@ -159,7 +169,7 @@ def detect_live_sessions(root_path: str) -> list[dict]:
             registry = {r.session_id: r for r in session_registry.read_sessions() if r.session_id}
         except Exception:  # noqa: BLE001 — 注册表读失败不影响主探测
             registry = {}
-        pdir = _claude_projects_dir() / project_slug(root_path)
+        pdir = project_transcripts(root_path)
         if not pdir.is_dir():
             return []
         entries: list[tuple[Path, float]] = []

@@ -1,7 +1,6 @@
 import { useRef, useState, type ChangeEvent } from 'react';
 import { Download, Upload } from 'lucide-react';
 import { downloadUsage, uploadUsage, useRefreshUsage } from '@/api/usageTransfer';
-import { Button } from '@/components/ui/button';
 import { useT } from '@/i18n';
 import { wholeCount } from './measures';
 import { TransferFeedback, transferReason, type TransferNotice } from './TransferFeedback';
@@ -61,17 +60,17 @@ export function UsageTransferControls() {
   }
 
   return (
-    <div className="space-y-2">
-      <div className="flex flex-wrap items-center gap-2">
-        <Button variant="outline" size="sm" disabled={pending !== null} onClick={() => void exportFile()}>
-          <Download aria-hidden />{pending === 'export' ? t.exporting : t.exportFile}
-        </Button>
-        <Button variant="outline" size="sm" disabled={pending !== null} onClick={() => chooseFile.current?.click()}>
-          <Upload aria-hidden />{pending === 'import' ? t.importing : t.importFile}
-        </Button>
+    <div className="grid gap-2">
+      <div className="d-bar">
+        <button type="button" className="d-btn" disabled={pending !== null} onClick={() => void exportFile()}>
+          <Download className="d-ic" aria-hidden />{pending === 'export' ? t.exporting : t.exportFile}
+        </button>
+        <button type="button" className="d-btn" disabled={pending !== null} onClick={() => chooseFile.current?.click()}>
+          <Upload className="d-ic" aria-hidden />{pending === 'import' ? t.importing : t.importFile}
+        </button>
         <input ref={chooseFile} type="file" hidden accept=".jsonl,.gz,application/gzip,application/x-ndjson"
           aria-label={t.importFile} onChange={(event) => void importFile(event)} />
-        {pending === 'import' && <Button variant="ghost" size="sm" onClick={() => upload.current?.abort()}>{t.cancel}</Button>}
+        {pending === 'import' && <button type="button" className="d-btn" onClick={() => upload.current?.abort()}>{t.cancel}</button>}
       </div>
       <TransferFeedback notice={notice} />
     </div>

@@ -54,6 +54,19 @@ function loader(mocks) {
   };
 }
 
+const runtime = require('react/jsx-runtime');
+/** The JSX runtime, keeping what each plain button named by a label does on a press, as the kit's buttons are kept. */
+function pressable(controls) {
+  const kept = (make) => (type, props, key) => {
+    if (type === 'button' && props?.['aria-label'] && props.onClick) controls.set(props['aria-label'], props.onClick);
+    return make(type, props, key);
+  };
+  return { ...runtime, jsx: kept(runtime.jsx), jsxs: kept(runtime.jsxs) };
+}
+
+/** The figures of the thirty days, as shown: a dash where there is nothing to count. */
+const figuresOf = (html) => [...html.matchAll(/<dd class="num">(?:<span[^>]*>)*([^<]*)</g)].map(([, figure]) => figure);
+
 const languages = {};
 {
   const load = loader({});
@@ -134,6 +147,9 @@ function amountsOf(series, costs = () => ['1.000000000000'], changes = {}) {
 
 /** The address as React Router keeps it: an update is a new entry of `history` unless it says `replace`. */
 const routerOn = (history) => ({
+  // The faces of usage: links by address, this page the current one.
+  NavLink: ({ to, className, children }) => React.createElement('a', {
+    href: to, className: typeof className === 'function' ? className({ isActive: to === '/usage/overview' }) : className }, children),
   useSearchParams: () => [history.at(-1), (update, { replace = false } = {}) => {
     const next = update(history.at(-1));
     if (replace) history.pop();
@@ -370,6 +386,8 @@ async function opened({ lang = 'zh', today = bothHosts(), address = '' } = {}) {
   const history = [new URLSearchParams(address)];
   const device = { node: null, usageNode: null };
   const [requests, tips, controls, state] = [[], [], new Map(), new Map()];
+  /** How many of the next usage reads the service fails (they are not tried again). */
+  const service = { failing: 0 };
   const client = new QueryClient({ defaultOptions: { queries: { staleTime: 30_000, retry: false } } });
   client.mount();
   let [html, pass, observers, asked, seen, effects] = ['', 0, [], 0, new Set(), []];
@@ -383,6 +401,7 @@ async function opened({ lang = 'zh', today = bothHosts(), address = '' } = {}) {
       },
       useEffect: (run) => { effects.push(run); },
     },
+    'react/jsx-runtime': pressable(controls),
     'react-router-dom': routerOn(history),
     '@tanstack/react-query': {
       useQueryClient: () => client,
@@ -394,7 +413,11 @@ async function opened({ lang = 'zh', today = bothHosts(), address = '' } = {}) {
       },
     },
     '@/i18n': { useT: () => t, useLang: () => lang },
-    '@/api/client': { apiFetch: async (path) => { requests.push({ pass, path }); return answerOf(today, path); } },
+    '@/api/client': { ApiHttpError: class ApiHttpError extends Error {}, apiFetch: async (path) => {
+      requests.push({ pass, path });
+      if (service.failing > 0 && path.startsWith('/api/usage/series')) { service.failing -= 1; throw new Error('service down'); }
+      return answerOf(today, path);
+    } },
     '@/api/sync': { useSyncNodes: () => ({ data: undefined }) },
     '@/api/projects': { useProjects: () => ({ data: { data: [] } }) },
     '@/stores/nodeFilter': { useNodeFilter: (select) => select(device) },
@@ -429,7 +452,7 @@ async function opened({ lang = 'zh', today = bothHosts(), address = '' } = {}) {
   };
   await settle();
   return {
-    t, text: t.usageOverview, today, history, requests, tips,
+    t, text: t.usageOverview, today, history, requests, tips, service,
     get html() { return html; },
     async press(label, choice) { controls.get(label)(choice); await settle(); },
     async go(change) { change(history, device); await settle(); },
@@ -471,7 +494,7 @@ test('the refresh button brings every part up to date', async () => {
   const page = await opened();
   const { text } = page;
   const says = (sum, week) => {
-    assert.ok(page.html.includes(`tabular-nums">${sum}</span>`), 'thirty days');
+    assert.ok(figuresOf(page.html).includes(sum), 'thirty days');
     assert.ok(page.html.includes(text.projectsSum(text.amountName, sum)), 'the projects');
     assert.ok(page.html.includes(text.last7Meta(week, sum)), 'the week');
     assert.ok(page.tips.some(({ title, rows }) => title.startsWith('12-16 02') && rows[0].value === `${sum}.00`), 'the hour');
@@ -483,6 +506,21 @@ test('the refresh button brings every part up to date', async () => {
   await page.press(text.refresh);
   says('≈ $2,084', '≈ $298');
   assert.deepEqual(page.requests.map(({ path }) => path).sort(), once, 'the imported computers too');
+});
+
+test('a refresh by hand says when it read, and says so when it could not', async () => {
+  const page = await opened();
+  const { text } = page;
+  const told = (html) => html.match(/<span role="(status|alert)"[^>]*>([^<]*)<\/span>/)?.slice(1);
+  assert.equal(told(page.html), undefined, 'nothing is told before a refresh');
+  await page.press(text.refresh);
+  const [role, said] = told(page.html);
+  assert.equal(role, 'status');
+  assert.match(said, new RegExp(`^${text.refreshed('(\\d{2}:\\d{2})')}$`));
+  page.service.failing = 1;
+  await page.press(text.refresh);
+  assert.deepEqual(told(page.html), ['alert', text.refreshFailed]);
+  await page.leave();
 });
 
 test('the provider switch counts one host alone in every part of the page', async () => {
@@ -503,7 +541,7 @@ test('the provider switch counts one host alone in every part of the page', asyn
       // Then each request is for that host, and the tiles, the projects, the week and the table hold its numbers alone
       assert.ok(page.requests.length === 6 && page.requests.every(({ path }) => path.includes(`harness=${harness}`)));
       assert.deepEqual(pressedIn(page.html, text.providerLabel), [text.allProviders, 'Claude', 'Codex'].map((each) => (each === name ? `[${each}]` : each)));
-      assert.ok(page.html.includes(`tabular-nums">${sum}</span>`), `${name}: thirty days`);
+      assert.ok(figuresOf(page.html).includes(sum), `${name}: thirty days`);
       assert.deepEqual(projectRows(page.html).map(([key, , figure]) => [key, figure]), rows);
       assert.ok(page.html.includes(text.last7Meta(String(Math.round(sum / 7)), sum)));
       assert.ok(!prose(page.html).includes(other), `${name}: nothing of the other host in the legend or the table`);
@@ -568,7 +606,7 @@ test('a provider whose usage is gone gives way to all of them', async () => {
     const page = await opened({ address: 'keep=1&harness=codex', today: { ...left, codex: { 'p-ink': 300 } } });
     const { text, today } = page;
     await page.press(text.measureLabel, 'messages');
-    assert.ok(page.html.includes(`tabular-nums">300</span>`));
+    assert.ok(figuresOf(page.html).includes('300'));
 
     // When that computer is removed, which reads everything again
     delete today.codex;
@@ -576,7 +614,7 @@ test('a provider whose usage is gone gives way to all of them', async () => {
 
     // Then the rest of the usage is shown, and the address no longer names Codex
     assert.deepEqual(page.history.map(String), ['keep=1']);
-    assert.ok(page.html.includes(`tabular-nums">${switches ? 42 : 40}</span>`));
+    assert.ok(figuresOf(page.html).includes(String(switches ? 42 : 40)));
     assert.equal(page.html.includes(text.providerLabel), switches);
   }
 });
@@ -657,20 +695,19 @@ test('days without usage cost nothing, which is not the same as no amount', () =
 });
 
 test('usage nobody metered is no zero, in any measure, and the day is not said to be without use', () => {
-  const figures = (html) => [...html.matchAll(/class="text-2xl[^>]*>([^<]*)</g)].map(([, figure]) => figure);
   for (const lang of ['zh', 'en']) {
     for (const measure of ['amount', 'tokens', 'messages']) {
       const zero = { amount: '$0', tokens: '0', messages: '0' }[measure];
       for (const project of ['unmetered', 'silent']) {
         const { html, text } = page({ lang, measure, recorded: RECORDED[project] });
         const said = `${lang} ${measure} ${project}`;
-        assert.deepEqual(figures(html).slice(0, 3), ['—', '—', '—'], `${said}: amount, messages and output of thirty days`);
+        assert.deepEqual(figuresOf(html).slice(0, 3), ['—', '—', '—'], `${said}: amount, messages and output of thirty days`);
         assert.ok(html.includes(text.last7Meta('—', '—')), said);
         assert.ok(prose(html).includes(text.unmeteredDay) && !prose(html).includes(text.emptyDay), said);
         assert.ok(prose(html).includes(text.unmeteredDayHint('11-06 09:00')), said);
       }
       const { html, text } = page({ lang, measure, recorded: RECORDED.idle });
-      assert.deepEqual(figures(html).slice(0, 3), ['$0', '0', '0']);
+      assert.deepEqual(figuresOf(html).slice(0, 3), ['$0', '0', '0']);
       assert.ok(html.includes(text.last7Meta(zero, zero)));
       assert.ok(prose(html).includes(text.emptyDay) && !prose(html).includes(text.unmeteredDay));
     }
@@ -864,14 +901,14 @@ test('groups without a name of their own say what they are', () => {
     groups: groups.map((group) => ({ label: null, harness: null, color: null, members: [], ...group })) }), t, nodes)
     .map(({ name, fill }) => [name, fill]);
   assert.deepEqual(named('project', [{ key: 'unassigned' }, { key: '4e88824b-0000', color: 3 }, { key: 'other' }]), [
-    [text.unassigned, 'var(--usage-series-unassigned)'],
-    [text.deletedProject('4e88824b'), 'var(--usage-series-3)'],
-    [text.other, 'var(--usage-series-other)'],
+    [text.unassigned, 'var(--series-unassigned)'],
+    [text.deletedProject('4e88824b'), 'var(--series-3)'],
+    [text.other, 'var(--series-other)'],
   ]);
   assert.deepEqual(named('node', [{ key: 'node:desk', label: 'desk', color: 2 }, { key: 'node:', color: 1 }]), [
-    ['desk', 'var(--usage-series-2)'], [t.sync.beforeCutOver, 'var(--usage-series-1)'],
+    ['desk', 'var(--series-2)'], [t.sync.beforeCutOver, 'var(--series-1)'],
   ]);
-  assert.deepEqual(named('node', [{ key: 'node:', color: 1 }], { ...syncing, role: 'standalone' }), [[t.sync.thisMachine, 'var(--usage-series-1)']]);
+  assert.deepEqual(named('node', [{ key: 'node:', color: 1 }], { ...syncing, role: 'standalone' }), [[t.sync.thisMachine, 'var(--series-1)']]);
   const [other] = shownGroups(year([], { groups: [{ key: 'other', label: null, harness: null, color: null,
     members: [{ key: 'codex:m-9', label: 'm-9', harness: 'codex', requests: 1200 }] }] }), t);
   assert.deepEqual(other.holds, [{ label: 'm-9', value: `1,200 ${text.measureMessages}` }]);
@@ -929,10 +966,10 @@ test('a request names its scope, and only its own scope stands in while it runs'
   assert.equal(whole.placeholderData(undefined, undefined), undefined);
 });
 
-test('the sidebar has one entry for usage over time, and the address of the page it replaced leads there', () => {
+test('the navigation has one entry for usage over time, and the address of the page it replaced leads there', () => {
   const source = (path) => readFileSync(resolve(SRC, path), 'utf8');
-  const entries = [...source('components/layout/AppSidebar.tsx').matchAll(/title: t\.nav\.(\w+), path: '(\/usage[^']*)'/g)];
-  assert.deepEqual(entries.map(([, title, path]) => [title, path]), [
+  const entries = [...source('components/layout/navigation.ts').matchAll(/path: '(\/usage[^']*)'[^}]*title: '(\w+)'/g)];
+  assert.deepEqual(entries.map(([, path, title]) => [title, path]), [
     ['usageOverview', '/usage/overview'], ['accountUsage', '/usage/accounts'],
   ]);
   assert.match(source('App.tsx'), /path="usage\/overview" element=\{<ErrorBoundary><UsageOverviewPage \/>/);
@@ -1043,6 +1080,8 @@ test('file actions stay visible and computer management appears only after an im
     assert.ok(partial.includes('Studio workstation'));
     assert.ok(partial.includes('Website'));
     assert.ok(partial.includes('Local project'));
+    // The project picker is the shared select, as every other picker of the page.
+    assert.doesNotMatch(partial, /<select\b/);
   }
 });
 
@@ -1076,7 +1115,8 @@ test('the overview project picker shows unmatched imported projects by name and 
     '@/api/usageTransfer': { useUsageImports: () => ({ data: imports }) },
     '@/components/usage-overview/UsageOverview': { UsageOverview: ({ controls, project, afterCharts }) => {
       asked.push(project);
-      change = afterCharts.props.onChange;
+      // The imported computers, below the charts: what changes when one of them does.
+      change = React.Children.toArray(afterCharts.props.children).find((part) => part.props.onChange).props.onChange;
       return controls;
     } },
   });
@@ -1180,7 +1220,7 @@ test('the exported file keeps the service file name and archive errors have dist
 });
 
 
-test('the header offers imported devices and an explicit standalone local choice only in usage views', () => {
+test('the header offers imported devices and an explicit standalone local choice only in usage views', async () => {
   const t = languages.en;
   const nodes = { role: 'standalone', node_id: '', nodes: [], center_url: '' };
   const computer = {
@@ -1195,11 +1235,15 @@ test('the header offers imported devices and an explicit standalone local choice
   });
   const { NodeFilter } = load('components/sync/NodeFilter.tsx');
   const render = (usageView) => renderToStaticMarkup(React.createElement(NodeFilter, { usageView }));
+  // The picker is a chunk of its own, loaded the first time it is shown.
+  render(true);
+  await new Promise((done) => { setImmediate(done); });
   const usage = render(true);
-  assert.match(usage, /<option value="\*"[^>]*>All (?:machines|devices)<\/option>/);
-  assert.match(usage, /<option value="" selected="">This machine<\/option>/);
+  assert.match(usage, /<span data-ui="SelectItem" data-value="\*">All (?:machines|devices)<\/span>/);
+  assert.match(usage, /<span data-ui="Select" data-value="">/);
+  assert.match(usage, /<span data-ui="SelectItem" data-value="">This machine<\/span>/);
   assert.ok(usage.includes('Studio workstation'));
-  assert.ok(!render(false).includes('<select'));
+  assert.ok(!render(false).includes('data-ui="Select"'));
 });
 
 test('new transfer error codes are localized and unknown diagnostics stay out of the UI', () => {
@@ -1309,8 +1353,10 @@ test('assignment writes the source project ID and removal retains the session de
   const row = findElement(ImportedComputers({ computers: [computer], projects: [project] }), ({ computer: item }) => item === computer);
   const renderedRow = row.type(row.props);
   const assignments = findElement(renderedRow, ({ entries }) => entries?.[0]?.id === 'same-web');
-  const select = findElement(assignments.type(assignments.props), (props) => props['aria-label'] === t.usageOverview.transfer.assignProject('Website'));
-  await select.props.onChange({ target: { value: project.id } });
+  // The shared select names the project it assigns on its trigger; choosing sends the change.
+  const picker = findElement(assignments.type(assignments.props), (props) => typeof props.onValueChange === 'function');
+  assert.ok(findElement(picker, (props) => props['aria-label'] === t.usageOverview.transfer.assignProject('Website')));
+  await picker.props.onValueChange(project.id);
   const remove = findElement(renderedRow, ({ children, onClick }) => onClick && children === t.usageOverview.transfer.remove);
   await remove.props.onClick();
   assert.deepEqual(requests, [

@@ -29,10 +29,12 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
+from aiteam.api import session_titles
 from aiteam.clock import from_timestamp, parse_utc, utc_now
 from aiteam.services.usage_coverage import classify_unattributed
 from aiteam.storage import lane_queries
 from aiteam.storage.agent_dispatches import AgentDispatchRepository
+from aiteam.storage.repository import StorageRepository
 from aiteam.types import (
     LANE_DEFAULT_WINDOW_SECONDS,
     LANE_IDLE_AFTER_SECONDS,
@@ -58,6 +60,7 @@ from aiteam.types import (
     LaneUsage,
     LaneWindow,
     LaneWorkflowRun,
+    OverviewHelper,
     SessionRun,
     SessionRunKind,
     SessionRunsPage,
@@ -78,6 +81,8 @@ _PAIR_BEFORE = timedelta(seconds=10)
 # (the host reports the agent's stop a little later).
 _HANDBACK_GRACE = timedelta(seconds=120)
 _LIVE_STATES = frozenset({LaneState.RUNNING, LaneState.IDLE})
+# A session's subagents that no longer work, listed beside their count (the latest this many).
+FINISHED_LISTED = 6
 
 
 class CursorError(ValueError):
@@ -250,6 +255,20 @@ def _lane_markers(marks: _Marks | None, compacts: Sequence[datetime], window: La
     return sorted((m for m in found if window.start <= m.at < window.end), key=lambda m: m.at)
 
 
+def _finished(agent: Agent, state: LaneState) -> bool:
+    """A subagent that no longer works: what a session's done count counts."""
+    return _lane_kind(agent) is LaneKind.SUBAGENT and state not in _LIVE_STATES
+
+
+def _lane_title(agent: Agent, marks: _Marks | None) -> tuple[str, LaneTitleSource]:
+    """What a lane is called: its dispatch's title, else the agent's name."""
+    dispatch = marks.dispatch if marks else None
+    if dispatch is not None and dispatch.title:
+        return dispatch.title, (LaneTitleSource.DISPATCH_TIME_PAIRED if marks.paired_by_time
+                                else LaneTitleSource.DISPATCH)
+    return agent.name, LaneTitleSource.AGENT_NAME
+
+
 def build_lane(agent: Agent, marks: _Marks | None, *, now: datetime, window: LaneWindow,
                buckets: Sequence[tuple[int, int, int]] = (), compacts: Sequence[datetime] = (),
                totals: lane_queries.LaneTotalsRow | None = None, task_ids: Sequence[str] = (),
@@ -257,11 +276,7 @@ def build_lane(agent: Agent, marks: _Marks | None, *, now: datetime, window: Lan
     kind = _lane_kind(agent)
     state, idle = lane_state(agent, marks, now)
     dispatch = marks.dispatch if marks else None
-    if dispatch is not None and dispatch.title:
-        title = dispatch.title
-        source = LaneTitleSource.DISPATCH_TIME_PAIRED if marks.paired_by_time else LaneTitleSource.DISPATCH
-    else:
-        title, source = agent.name, LaneTitleSource.AGENT_NAME
+    title, source = _lane_title(agent, marks)
     parent = dispatch.caller_agent_id if dispatch and dispatch.caller_agent_id in session_agent_ids else None
     measured = _measured(agent)
     last_running = bool(totals and totals.last_status == "running" and state in _LIVE_STATES)
@@ -296,13 +311,15 @@ class LaneQuery:
     span_all: bool = False
     harness: HarnessId | None = None
     live_only: bool = False
+    finished_only: bool = False  # the subagents that no longer work, as a session's done count counts them
     limit: int = 50
     cursor: str | None = None
 
 
 def _in_window(agent: Agent, state: LaneState, has_buckets: bool, marks: list[LaneMarker],
                window: LaneWindow) -> bool:
-    if has_buckets or marks:
+    # The whole of a session holds every member, one that left nothing to draw included.
+    if window.span_all or has_buckets or marks:
         return True
     overlaps = agent.created_at < window.end and _last_seen(agent) >= window.start
     if _lane_kind(agent) is LaneKind.LEADER:
@@ -343,13 +360,38 @@ def _query_window(query: LaneQuery, agents: Sequence[Agent], now: datetime) -> L
     return default_window(agents, now)
 
 
-def _session_header(session_id: str, agents: Sequence[Agent], leaders: Sequence[Agent], now: datetime) -> LaneSession:
-    anchor = leaders[0] if leaders else agents[0]
+def _anchor(members: Sequence[Agent]) -> Agent:
+    """The member a session's own facts are read off: its first leader, else its first member."""
+    return next((a for a in members if _lane_kind(a) is LaneKind.LEADER), members[0])
+
+
+def _title_source(session_id: str, members: Sequence[Agent], root_path: str = "") -> session_titles.TitleSource:
+    """Where the session's host title is read: its leaders' records name the transcript."""
+    anchor = _anchor(members)
+    leaders = [a for a in members if _lane_kind(a) is LaneKind.LEADER]
+    return session_titles.title_source(session_id, anchor.harness, leaders, root_path=root_path,
+                                       origin_node=anchor.origin_node)
+
+
+async def _session_title(db_url: str, session_id: str, agents: Sequence[Agent]) -> str | None:
+    """The session's host title; a transcript no record names is looked for in its project's folder."""
+    source = _title_source(session_id, agents)
+    project_id = _anchor(agents).project_id
+    if not source.transcript_path and project_id:
+        project = await StorageRepository(db_url).get_project(project_id)
+        if project is not None and project.root_path:
+            source = _title_source(session_id, agents, project.root_path)
+    return (await session_titles.titles([source])).get(session_id)
+
+
+def _session_header(session_id: str, agents: Sequence[Agent], leaders: Sequence[Agent], now: datetime,
+                    title: str | None) -> LaneSession:
+    anchor = _anchor(agents)
     state, idle = lane_state(leaders[0], None, now) if leaders else (None, None)
     return LaneSession(
         session_id=session_id, project_id=anchor.project_id, team_id=anchor.team_id,
         leader_agent_id=leaders[0].id if leaders else None, leader_name=leaders[0].name if leaders else "",
-        harness=anchor.harness, state=state, idle_ms=idle, lane_count=len(agents),
+        title=title, harness=anchor.harness, state=state, idle_ms=idle, lane_count=len(agents),
     )
 
 
@@ -402,7 +444,8 @@ async def session_lanes(db_url: str, query: LaneQuery, *, now: datetime | None =
         return (_in_window(agent, state, agent.id in by_agent, _lane_markers(lane_marks, compacted(agent), window),
                            window)
                 and (query.harness is None or agent.harness == query.harness)
-                and (not query.live_only or state in _LIVE_STATES))
+                and (not query.live_only or state in _LIVE_STATES)
+                and (not query.finished_only or _finished(agent, state)))
 
     shown = [agent for agent in agents if visible(agent)]
     order = _lane_order(leader_ids)
@@ -415,7 +458,8 @@ async def session_lanes(db_url: str, query: LaneQuery, *, now: datetime | None =
     shown_ids = frozenset(a.id for a in shown)
     return ExecutionLanes(
         window=window,
-        sessions=[_session_header(query.session_id, agents, leaders, now)],
+        sessions=[_session_header(query.session_id, agents, leaders, now,
+                                  await _session_title(db_url, query.session_id, agents))],
         lanes=[build_lane(a, marks.get(a.id), now=now, window=window, buckets=by_agent.get(a.id, ()),
                           compacts=compacted(a), totals=totals.get(a.id), task_ids=links.get(a.id, ()),
                           session_agent_ids=session_agent_ids) for a in page],
@@ -426,6 +470,69 @@ async def session_lanes(db_url: str, query: LaneQuery, *, now: datetime | None =
         complete=records_ok and compacts_ok and runs_ok and links_ok,
         next_cursor=encode_cursor(last.created_at, last.id) if last else None,
     )
+
+
+# ── What sessions are doing now ──────────────────────────────────────────────
+
+
+@dataclass(frozen=True)
+class SessionWork:
+    """A session's subagents by whether they still work, and its latest tool call."""
+
+    subagents_running: int  # running or idle lanes (_LIVE_STATES)
+    subagents_done: int  # handed back or ended
+    working: tuple[OverviewHelper, ...]  # every one of the running, in the order they were sent out
+    finished: tuple[OverviewHelper, ...]  # the latest FINISHED_LISTED of the done, newest first
+    last_tool: str | None  # of any member, within ``since``
+    last_tool_running: bool
+    leader_id: str | None  # the leader seen last: its calls are the session's own steps
+    member_ids: tuple[str, ...]
+
+
+async def session_work(db_url: str, session_ids: Sequence[str], since: datetime, *,
+                       now: datetime | None = None) -> dict[str, SessionWork]:
+    """What each of these sessions is doing, by session id; a session without agents is left out.
+
+    Lane states are the lanes page's (``lane_state`` over each session's own records). The
+    subagents at work are counted and every one listed, those that no longer work counted and
+    the latest listed, from the same members; the whole-session view of the lanes, finished
+    ones only, holds every one of the done. The latest call is looked for since ``since`` only.
+    """
+    now = now or utc_now()
+    members: dict[str, list[Agent]] = defaultdict(list)
+    for agent in await lane_queries.session_agents(db_url, session_ids):
+        members[agent.session_id or ""].append(agent)
+    records: dict[str, list[AgentDispatch]] = defaultdict(list)
+    for record in await AgentDispatchRepository(db_url).for_sessions(members):
+        records[record.session_id].append(record)
+    calls = {call.agent_id: call for call in await lane_queries.latest_calls(
+        db_url, [a.id for found in members.values() for a in found], since)}
+    work = {}
+    for session_id, found in members.items():
+        marks = assign_records(found, records.get(session_id, ()))
+        helpers = [(a, lane_state(a, marks.get(a.id), now)[0]) for a in found if _lane_kind(a) is LaneKind.SUBAGENT]
+        working = sorted(((a, state) for a, state in helpers if not _finished(a, state)),
+                         key=lambda item: (item[0].created_at, item[0].id))
+        done = sorted(((a, state) for a, state in helpers if _finished(a, state)),
+                      key=lambda item: (_last_seen(item[0]), item[0].id), reverse=True)
+        latest = max((calls[a.id] for a in found if a.id in calls), key=lambda call: call.at, default=None)
+        leaders = [a for a in found if _lane_kind(a) is LaneKind.LEADER]
+
+        def helper(agent: Agent, state: LaneState) -> OverviewHelper:
+            return OverviewHelper(agent_id=agent.id, title=_lane_title(agent, marks.get(agent.id))[0], state=state,
+                                  harness=agent.harness, started_at=agent.created_at,
+                                  last_active_at=agent.last_active_at,
+                                  last_tool=calls[agent.id].tool if agent.id in calls else None)
+
+        work[session_id] = SessionWork(
+            subagents_running=len(working), subagents_done=len(done),
+            working=tuple(helper(a, state) for a, state in working),
+            finished=tuple(helper(a, state) for a, state in done[:FINISHED_LISTED]),
+            last_tool=latest.tool if latest else None, last_tool_running=bool(latest and latest.running),
+            leader_id=max(leaders, key=_last_seen).id if leaders else None,
+            member_ids=tuple(a.id for a in found),
+        )
+    return work
 
 
 # ── One lane ─────────────────────────────────────────────────────────────────
@@ -523,7 +630,8 @@ def _output_sum(agents: Iterable[Agent]) -> int | None:
     return sum(measured) if measured else None
 
 
-def _session_summary(session_id: str, members: Sequence[Agent], now: datetime) -> SessionRunSummary:
+def _session_summary(session_id: str, members: Sequence[Agent], now: datetime,
+                     title: str | None) -> SessionRunSummary:
     """Leader and subagent output side by side, never added; the subagent one with its coverage.
 
     Unmeasured subagents are classified the way usage attribution classifies them
@@ -537,7 +645,7 @@ def _session_summary(session_id: str, members: Sequence[Agent], now: datetime) -
         for a in subagents if not _measured(a)
     )
     return SessionRunSummary(
-        session_id=session_id, dispatches_total=len(subagents),
+        session_id=session_id, title=title, dispatches_total=len(subagents),
         dispatches_attributed=sum(_measured(a) for a in subagents), unattributed_reasons=dict(reasons),
         subagent_output_tokens=_output_sum(subagents),
         leader_output_tokens=_output_sum(a for a in members if _lane_kind(a) is LaneKind.LEADER),
@@ -547,8 +655,11 @@ def _session_summary(session_id: str, members: Sequence[Agent], now: datetime) -
 
 
 async def project_session_runs(db_url: str, project_id: str, *, limit: int, cursor: str | None = None,
-                               only_with_subagents: bool = False) -> SessionRunsPage:
-    """A page of the project's finished teams, newest first, sessions with their summaries."""
+                               only_with_subagents: bool = False, root_path: str = "") -> SessionRunsPage:
+    """A page of the project's finished teams, newest first, sessions with their summaries.
+
+    ``root_path`` is the project's folder, where a session whose records name no transcript keeps it.
+    """
     after = decode_cursor(cursor) if cursor else None
     rows, total = await lane_queries.finished_teams(db_url, project_id, limit=limit + 1, after=after,
                                                     only_with_subagents=only_with_subagents)
@@ -560,7 +671,8 @@ async def project_session_runs(db_url: str, project_id: str, *, limit: int, curs
     for agent in await lane_queries.session_agents(db_url, session_ids):
         members[agent.session_id or ""].append(agent)
     now = utc_now()
-    summaries = {sid: _session_summary(sid, found, now) for sid, found in members.items() if found}
+    titles = await session_titles.titles(_title_source(sid, found, root_path) for sid, found in members.items())
+    summaries = {sid: _session_summary(sid, found, now, titles.get(sid)) for sid, found in members.items()}
     spans = [lane_queries.SessionSpan(
         session_id=sid, agent_ids=tuple(a.id for a in members[sid]), start=summary.started_at,
         end=max(summary.last_active_at, summary.started_at + timedelta(seconds=60)),

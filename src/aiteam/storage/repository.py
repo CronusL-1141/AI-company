@@ -839,15 +839,32 @@ def task_status_events_stmt(project_id: str, closed_since: datetime):
         TaskModel.status == TaskStatus.COMPLETED.value,
         TaskModel.completed_at >= closed_since,
     )
+    return _status_events_of(
+        or_(EventModel.entity_id.in_(_open_work_ids(project_id)), EventModel.entity_id.in_(recently_closed)))
+
+
+def _status_events_of(tasks: Any):
+    """The ``task.updated`` events naming status among their changes, of the tasks ``tasks`` selects
+    (a condition on ``events.entity_id``); see task_status_events_stmt for the plan."""
     return (
         select(EventModel.entity_id, EventModel.timestamp, EventModel.data, EventModel.state_snapshot)
-        .where(or_(EventModel.entity_id.in_(_open_work_ids(project_id)), EventModel.entity_id.in_(recently_closed)))
+        .where(tasks)
         .where(text("+events.type = 'task.updated'"))
         .where(text(
             "json_valid(events.data) AND EXISTS "
             "(SELECT 1 FROM json_each(events.data, '$.changes') WHERE json_each.value = 'status')"
         ))
     )
+
+
+def _status_record(row: Any) -> TaskActivityRecord | None:
+    """A status-change event row as a digest record; None when its changes do not name status."""
+    changes = (row.data or {}).get("changes") if isinstance(row.data, dict) else None
+    if not isinstance(changes, list) or "status" not in changes:
+        return None
+    snapshot = row.state_snapshot if isinstance(row.state_snapshot, dict) else {}
+    return TaskActivityRecord(
+        task_id=row.entity_id, at=row.timestamp, source="status", status=str(snapshot.get("status") or ""))
 
 
 def window_task_memos_stmt(project_id: str, since: datetime):
@@ -2537,20 +2554,21 @@ class StorageRepository:
             if parent:
                 records.append(records[-1].model_copy(update={"task_id": parent}))
         for row in event_rows:
-            changes = (row.data or {}).get("changes") if isinstance(row.data, dict) else None
-            if not isinstance(changes, list) or "status" not in changes:
+            record = _status_record(row)
+            if record is None:
                 continue
-            snapshot = row.state_snapshot if isinstance(row.state_snapshot, dict) else {}
-            parent = parent_of.get(row.entity_id)
-            records.append(TaskActivityRecord(
-                task_id=row.entity_id,
-                at=row.timestamp,
-                source="status",
-                status=str(snapshot.get("status") or ""),
-            ))
-            if parent:
-                records.append(records[-1].model_copy(update={"task_id": parent, "source": "subtask"}))
+            records.append(record)
+            if parent := parent_of.get(row.entity_id):
+                records.append(record.model_copy(update={"task_id": parent, "source": "subtask"}))
         return records
+
+    async def list_task_status_records(self, task_ids: Sequence[str]) -> list[TaskActivityRecord]:
+        """The status changes of these tasks, as the digest's records (``list_task_activity``)."""
+        if not task_ids:
+            return []
+        async with get_session(self._db_url) as session:
+            rows = (await session.execute(_status_events_of(EventModel.entity_id.in_(task_ids)))).all()
+        return [record for row in rows if (record := _status_record(row)) is not None]
 
     async def update_task(self, task_id: str, **kwargs: object) -> Task:
         """Update task information."""
@@ -4188,8 +4206,10 @@ class StorageRepository:
 
     async def find_agents_by_role(
         self, role: str, *, project_id: str | None = None, active_since: datetime | None = None,
+        session_ids: Sequence[str] | None = None,
     ) -> list[Agent]:
-        """Find all Agents by role across teams, optionally of one project or active since a time."""
+        """Find all Agents by role across teams, optionally of one project, active since a time
+        or of some sessions."""
         async with get_session(self._db_url) as session:
             stmt = (
                 select(AgentModel)
@@ -4200,6 +4220,8 @@ class StorageRepository:
                 stmt = stmt.where(AgentModel.project_id == project_id)
             if active_since is not None:
                 stmt = stmt.where(AgentModel.last_active_at >= active_since)
+            if session_ids is not None:
+                stmt = stmt.where(AgentModel.session_id.in_(session_ids))
             result = await session.execute(stmt)
             rows = result.scalars().all()
             return [r.to_pydantic() for r in rows]
@@ -7858,6 +7880,24 @@ class StorageRepository:
             project_id=project_id,
         )
 
+    async def reset_profile_fetch_failures(
+        self,
+        repo_id: str,
+        *,
+        project_id: str | None = None,
+    ) -> EcosystemRepoProfile | None:
+        """Manual retry: forget the failed fetches so the next shallow scan picks the repo again.
+
+        Only the count and the last error; whether it is gone or private is the scanner's
+        to find again. None when there is no such repo.
+        """
+        return await self._update_profile_failure_state(
+            repo_id,
+            last_fetch_error="",
+            fetch_failure_count_reset=True,
+            project_id=project_id,
+        )
+
     async def _update_profile_failure_state(
         self,
         repo_id: str,
@@ -8136,6 +8176,16 @@ class StorageRepository:
             result = await session.execute(stmt)
             rows = result.scalars().all()
             return [r.to_pydantic() for r in rows], total
+
+    async def count_shallow_batches_by_status(self, project_id: str | None = None) -> dict[str, int]:
+        """How many shallow batches there are of each status, in the same scope as the list."""
+        effective_pid = self._effective_project_id(project_id)
+        async with get_session(self._db_url) as session:
+            stmt = select(EcosystemShallowBatchModel.status, func.count()).group_by(EcosystemShallowBatchModel.status)
+            if effective_pid is not None:
+                stmt = stmt.where(EcosystemShallowBatchModel.project_id == effective_pid)
+            result = await session.execute(stmt)
+            return {status: count for status, count in result.all()}
 
     async def update_shallow_batch(
         self,

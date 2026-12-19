@@ -43,7 +43,7 @@ export function shownGroups(
   return series.groups.map((group) => ({
     ...group,
     name: groupName(group, series.group_by, t, nodes, projectNames),
-    fill: `var(--usage-series-${group.color ?? (group.key === UNASSIGNED ? 'unassigned' : 'other')})`,
+    fill: `var(--series-${group.color ?? (group.key === UNASSIGNED ? 'unassigned' : 'other')})`,
     holds: group.members.map((member) => ({
       label: groupName(member, series.group_by, t, nodes, projectNames),
       value: `${member.requests.toLocaleString('en-US')} ${t.usageOverview.measureMessages}`,

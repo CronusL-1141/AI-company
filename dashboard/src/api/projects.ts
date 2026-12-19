@@ -58,6 +58,9 @@ export function useDeleteProject() {
 
 export interface SummaryLeader {
   name: string;
+  /** The title the session's own host shows (Claude Code's or Codex's); null when it has none,
+   *  absent from an older service. Pages name the session by it before `name`. */
+  title?: string | null;
   model: string;
   harness?: string | null;
   status: string;

@@ -4,12 +4,14 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
 from fastapi import FastAPI
 
 from aiteam.api import deps
+from aiteam.api.event_bus import EventBus
 from aiteam.api.routes import activities, events, meetings, projects, workflows
 from aiteam.storage.connection import close_db
 from aiteam.storage.repository import StorageRepository
@@ -22,6 +24,10 @@ async def client(tmp_path, monkeypatch) -> AsyncIterator[tuple[httpx.AsyncClient
     await repo.init_db()
     app = FastAPI()
     app.dependency_overrides[deps.get_repository] = lambda: repo
+    # Writes announce themselves; nothing here listens.
+    bus = EventBus(repo=repo)
+    bus.emit = AsyncMock(return_value=None)
+    app.dependency_overrides[deps.get_event_bus] = lambda: bus
     # get_scoped_repository calls get_repository directly.
     monkeypatch.setattr(deps, "get_repository", lambda: repo)
     for module in (activities, events, meetings, projects, workflows):
@@ -56,6 +62,39 @@ async def test_meetings_of_every_team_come_in_one_page_with_counts(client):
     page = await _get(http, "/api/meetings", project_id="missing")
     assert (page["data"], page["total"]) == ([], 0)
     assert (await http.get("/api/meetings?limit=201")).status_code == 422
+
+
+async def test_a_meeting_started_from_the_page_keeps_its_agenda_lines_across_requests(client):
+    # The body the Dashboard's new-meeting dialog sends (api/meetings.ts useCreateMeeting).
+    http, repo = client
+    team = await repo.create_team("team", "coordinate")
+    agenda = "Pick a release day\n- who ships\n- who checks"
+    created = await http.post(f"/api/teams/{team.id}/meetings",
+                              json={"topic": "Release day", "participants": [], "agenda": agenda})
+    assert created.status_code == 201, created.text
+    meeting_id = created.json()["data"]["id"]
+
+    one = (await _get(http, f"/api/meetings/{meeting_id}"))["data"]
+    listed = next(m for m in (await _get(http, "/api/meetings"))["data"] if m["id"] == meeting_id)
+    for read in (one, listed):
+        assert read["topic"] == "Release day"
+        assert read["meta_json"]["agenda"] == agenda, "the agenda keeps its lines"
+
+
+async def test_an_agenda_only_comes_in_as_long_text_and_a_topic_stays_one_line(client):
+    http, repo = client
+    team = await repo.create_team("team", "coordinate")
+    hidden = await http.post(f"/api/teams/{team.id}/meetings", json={"topic": "t", "agenda": "a\u200bb"})
+    assert hidden.status_code == 422, "an agenda is held to long text's rules"
+    # Through meta_json it would skip those rules: it is not taken from there.
+    smuggled = await http.post(f"/api/teams/{team.id}/meetings",
+                               json={"topic": "t", "meta_json": {"agenda": "a\u200bb", "kept": 1}})
+    assert smuggled.status_code == 201, smuggled.text
+    meta = (await _get(http, f"/api/meetings/{smuggled.json()['data']['id']}"))["data"]["meta_json"]
+    assert meta == {"kept": 1}
+    # Why the agenda cannot ride in the topic: a topic is one line.
+    folded = await http.post(f"/api/teams/{team.id}/meetings", json={"topic": "Title\n\nline 1\nline 2"})
+    assert folded.json()["data"]["topic"] == "Title line 1 line 2"
 
 
 async def test_one_request_brings_the_newest_events_of_each_type(client):

@@ -207,7 +207,9 @@ def _profile_to_list_dict(
     """P1.B layered return: summary-only fields for list endpoints.
 
     Omits shallow_summary (long text) and other large fields.
-    Use _profile_to_dict for full detail.
+    Use _profile_to_dict for full detail. Keeps what a card says of a repository's
+    fetch: gone, made private, or failing (how often, the last error in short), so the
+    list can offer the retry.
     """
     return {
         "id": p.id,
@@ -234,6 +236,10 @@ def _profile_to_list_dict(
         "stage_status": stage_status or "queued",
         "research_count": research_count,
         "needs_deep_review": p.needs_deep_review,
+        "is_deleted": p.is_deleted,
+        "is_private_now": p.is_private_now,
+        "fetch_failure_count": p.fetch_failure_count,
+        "last_fetch_error": _make_summary_excerpt(p.last_fetch_error, 200),
     }
 
 
@@ -1677,6 +1683,10 @@ class DeepReviewRequestBatchBody(BaseModel):
     min_stars: int | None = None
     limit: int = 20
     research_goal: SingleLineText = ""  # written into each stored dispatch prompt
+    repo_ids: list[str] = Field(
+        default_factory=list,
+        description="Only these candidates (the ones the user picked); empty picks from every candidate.",
+    )
 
 
 class ApplyArchitectureMdBody(BaseModel):
@@ -1750,6 +1760,36 @@ def _get_lifecycle_service(repo: StorageRepository):
     return EcosystemLifecycleService(repo)
 
 
+@router.get("/lifecycle/candidates")
+async def lifecycle_candidates(
+    tags: list[str] = Query(default=[], description="Tag names a candidate must all carry"),
+    min_stars: int | None = Query(default=None, ge=0, description="Stars floor; the project's setting when absent"),
+    limit: int = Query(default=50, ge=1, le=100, description="Candidates per answer"),
+    repo: StorageRepository = Depends(get_scoped_repository),
+) -> dict[str, Any]:
+    """The repositories a Stage 1 batch for these tags would send, in the order it sends them.
+
+    The same rule as ``POST /lifecycle/request_batch``, read without writing: what this
+    lists, a batch of as many sends. Rows are the list projection; ``total`` counts
+    every candidate.
+    """
+    service = _get_lifecycle_service(repo)
+    try:
+        candidates = await service.deep_review_candidates(tags=tags, min_stars=min_stars)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    shown = candidates[:limit]
+    stage_map, count_map = await _build_stage_map(repo, [p.id for p in shown], {p.id: p.shallow_summary for p in shown})
+    return {
+        "profiles": [
+            _profile_to_list_dict(p, stage_status=stage_map.get(p.id, "queued"), research_count=count_map.get(p.id, 0))
+            for p in shown
+        ],
+        "total": len(candidates),
+        "limit": limit,
+    }
+
+
 @router.post("/lifecycle/request_batch")
 async def lifecycle_request_batch(
     body: DeepReviewRequestBatchBody,
@@ -1757,7 +1797,8 @@ async def lifecycle_request_batch(
 ) -> dict[str, Any]:
     """Stage 1: queue a batch of deep_review rows for tag-filtered candidates.
 
-    Returns dispatch intents for researcher sub-agents. Leader is
+    Sends the first ``limit`` of ``GET /lifecycle/candidates``, among ``repo_ids`` when
+    given. Returns dispatch intents for researcher sub-agents. Leader is
     responsible for actually spawning each agent via the Agent tool.
     """
     service = _get_lifecycle_service(repo)
@@ -1767,6 +1808,7 @@ async def lifecycle_request_batch(
             min_stars=body.min_stars,
             limit=body.limit,
             research_goal=body.research_goal,
+            repo_ids=body.repo_ids or None,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -1952,11 +1994,16 @@ async def list_shallow_batches(
     offset: int = Query(0, ge=0),
     repo: StorageRepository = Depends(get_scoped_repository),
 ) -> dict[str, Any]:
-    """列出浅扫批次（按 created_at 倒序）。"""
+    """列出浅扫批次（按 created_at 倒序）。
+
+    ``status_counts`` counts every batch of the scope by status, not only this page's,
+    the same rows ``total`` counts.
+    """
     batches, total = await repo.list_shallow_batches(limit=limit, offset=offset)
     return {
         "batches": [_batch_to_dict(b) for b in batches],
         "total": total,
+        "status_counts": await repo.count_shallow_batches_by_status(),
         "limit": limit,
         "offset": offset,
     }
@@ -2540,24 +2587,21 @@ async def retry_failed_repo(
     body: RetryFailedRepoBody,
     repo: StorageRepository = Depends(get_scoped_repository),
 ) -> dict[str, Any]:
-    """重置 fetch_failure_count + last_fetch_error，让仓重新进入浅扫队列。
+    """清掉仓的失败次数与上次的错误（前端「重试」按钮），答复只说做了这件事。
 
-    用于前端 "立即重试" 按钮。
+    不动 is_deleted/is_private_now，由 scanner 重新判定。下一轮浅扫选不选它由浅扫队列定：
+    不活跃、已删除、转私有的仍被排除，所以答复不承诺重扫。
     """
-    profile = await repo.get_ecosystem_profile_by_id(repo_id)
+    profile = await repo.reset_profile_fetch_failures(repo_id)
     if profile is None:
         raise HTTPException(status_code=404, detail="ecosystem repo not found")
-
-    # 清失败计数 + 错误消息（不动 is_deleted/is_private_now，由 scanner 重新判定）
-    profile.fetch_failure_count = 0
-    profile.last_fetch_error = ""
-    await repo.upsert_ecosystem_profile(profile)
     return {
         "success": True,
         "repo_id": repo_id,
         "repo_full_name": profile.repo_full_name,
         "reason": body.reason,
-        "next_action": "Stage 0 浅扫队列下次 tick 会重新派遣 agent",
+        "fetch_failure_count": profile.fetch_failure_count,
+        "last_fetch_error": profile.last_fetch_error,
     }
 
 

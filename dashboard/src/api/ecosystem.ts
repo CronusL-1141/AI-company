@@ -1,7 +1,8 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { apiFetch } from './client';
+import { categoryTag, SERIES_SLOTS } from '@/lib/seriesColours';
 
-// 与后端 /api/ecosystem/profiles 返回格式对齐
+// A repository as GET /api/ecosystem/profiles/{id}/full answers it (`profile`, every field).
 export interface EcosystemRepoProfile {
   id: string;
   repo_full_name: string;
@@ -65,56 +66,22 @@ export const ECOSYSTEM_STAGE_STATUSES = [
 
 export type EcosystemStageStatus = (typeof ECOSYSTEM_STAGE_STATUSES)[number];
 
-/** stage 中文标签 */
-export const STAGE_STATUS_LABELS: Record<EcosystemStageStatus, string> = {
-  queued: '待浅扫',
-  shallow_done: '浅扫完成',
-  shallow_failed: '浅扫失败',
-  architecture_done: '架构已分析',
-  architecture_failed: '架构失败',
-  debated: '已辩论',
-  debated_failed: '辩论失败',
-  referenced: '✓ 参考',
-  integrated: '★ 已集成',
+/** Stage badge classes: a failure in the danger tone, queued in grey, every other stage in a series colour of its own. */
+const FAILED = 'bg-destructive-soft text-destructive-ink border-destructive-line';
+const STAGE_BADGE: Record<EcosystemStageStatus, string> = {
+  queued: 'bg-muted text-muted-foreground border-border',
+  shallow_done: categoryTag(1),
+  shallow_failed: FAILED,
+  architecture_done: categoryTag(4),
+  architecture_failed: FAILED,
+  debated: categoryTag(2),
+  debated_failed: FAILED,
+  referenced: categoryTag(6),
+  integrated: categoryTag(7),
 };
 
-/** stage 颜色（与设计稿 §8.1 对齐：灰/蓝/黄/橙/绿/紫/红） */
-export const STAGE_STATUS_TONE: Record<
-  EcosystemStageStatus,
-  'gray' | 'blue' | 'yellow' | 'orange' | 'green' | 'purple' | 'red'
-> = {
-  queued: 'gray',
-  shallow_done: 'blue',
-  shallow_failed: 'red',
-  architecture_done: 'yellow',
-  architecture_failed: 'red',
-  debated: 'orange',
-  debated_failed: 'red',
-  referenced: 'green',
-  integrated: 'purple',
-};
-
-/** stage 徽章 className（Tailwind 同构色） */
 export function stageBadgeClass(stage: EcosystemStageStatus | string): string {
-  const tone = STAGE_STATUS_TONE[stage as EcosystemStageStatus] ?? 'gray';
-  switch (tone) {
-    case 'gray':
-      return 'bg-muted text-muted-foreground border-border';
-    case 'blue':
-      return 'bg-blue-500/10 text-blue-700 dark:text-blue-300 border-blue-500/30';
-    case 'yellow':
-      return 'bg-amber-500/10 text-amber-700 dark:text-amber-300 border-amber-500/30';
-    case 'orange':
-      return 'bg-orange-500/10 text-orange-700 dark:text-orange-300 border-orange-500/30';
-    case 'green':
-      return 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/30';
-    case 'purple':
-      return 'bg-purple-500/10 text-purple-700 dark:text-purple-300 border-purple-500/30';
-    case 'red':
-      return 'bg-rose-500/10 text-rose-700 dark:text-rose-300 border-rose-500/30';
-    default:
-      return 'bg-muted text-muted-foreground border-border';
-  }
+  return STAGE_BADGE[stage as EcosystemStageStatus] ?? STAGE_BADGE.queued;
 }
 
 export interface EcosystemFacetCounts {
@@ -129,8 +96,19 @@ export interface EcosystemFacetCounts {
   topics?: Record<string, number>;
 }
 
+/**
+ * A repository as the list answers it (GET /api/ecosystem/profiles, no `detail`): what a card
+ * shows, without the long texts. The service's list projection decides it; the fields a card
+ * reads beyond these are not there.
+ */
+export type EcosystemRepoListItem = Pick<EcosystemRepoProfile,
+  | 'id' | 'repo_full_name' | 'name' | 'owner' | 'stars' | 'language' | 'topics' | 'one_line_summary'
+  | 'description_excerpt' | 'is_archived' | 'last_active_status' | 'canonical_id' | 'source_kind' | 'sources'
+  | 'primary_source' | 'last_commit_at' | 'last_scanned_at' | 'pushed_at' | 'stage_status' | 'research_count'
+  | 'needs_deep_review' | 'is_deleted' | 'is_private_now' | 'fetch_failure_count' | 'last_fetch_error'>;
+
 export interface EcosystemProfilesResponse {
-  profiles: EcosystemRepoProfile[];
+  profiles: EcosystemRepoListItem[];
   total: number;
   limit?: number;
   offset?: number;
@@ -191,25 +169,12 @@ export function useEcosystemProfiles(filters: EcosystemFilters = {}) {
   if (isDeleted !== null) params.set('is_deleted', String(isDeleted));
   if (stageStatus) params.set('stage_status', stageStatus);
 
+  // Topics narrow the page in the browser: picking one does not ask the service again.
+  const sent: EcosystemFilters = { ...filters };
+  delete sent.topics;
   return useQuery({
-    queryKey: ['ecosystem', 'profiles', filters],
+    queryKey: ['ecosystem', 'profiles', sent],
     queryFn: () => apiFetch<EcosystemProfilesResponse>(`/api/ecosystem/profiles?${params.toString()}`),
-  });
-}
-
-/**
- * 单仓档案 hook（基础信息）— 用于不需要深度档案的场景。
- * 通过 /profiles 列表回退查找（保持向后兼容）。
- */
-export function useEcosystemRepoDetail(repoId: string | null) {
-  return useQuery({
-    queryKey: ['ecosystem', 'repo', repoId],
-    queryFn: async (): Promise<EcosystemRepoProfile | null> => {
-      if (!repoId) return null;
-      const data = await apiFetch<EcosystemProfilesResponse>(`/api/ecosystem/profiles?limit=100`);
-      return data.profiles.find((p) => p.id === repoId) ?? null;
-    },
-    enabled: !!repoId,
   });
 }
 
@@ -259,17 +224,37 @@ export interface EcosystemDeepReview {
   integration_task_id?: string | null;
 }
 
-/** 仓与仓的关联关系 */
+/** A relation as the full answer gives it; the other repository's fields are named by direction. */
+interface RelationAnswer {
+  relation_id: string;
+  relation_type: string; // inspired_by / forks / extends / competes / depends_on
+  evidence: string;
+  confidence: number;
+  agent_id: string | null;
+}
+
+/** This repository -> another (`relations_from`). The other is null-named once it is gone. */
+interface OutgoingRelationAnswer extends RelationAnswer {
+  to_repo_id: string;
+  to_repo_full_name: string | null;
+  to_repo_stars: number | null;
+}
+
+/** Another repository -> this one (`relations_to`). */
+interface IncomingRelationAnswer extends RelationAnswer {
+  from_repo_id: string;
+  from_repo_full_name: string | null;
+  from_repo_stars: number | null;
+}
+
+/** A related repository as the page shows it, whichever way the relation points. */
 export interface EcosystemRelation {
   id: string;
-  source_repo_id: string;
-  target_repo_id: string;
-  source_repo_full_name?: string;
-  target_repo_full_name?: string;
-  relation_type: string; // depends_on / inspired_by / fork_of / replaces / ...
+  relation_type: string;
+  repo_id: string;
+  repo_full_name: string | null;
   confidence: number;
-  evidence: string | null;
-  created_at: string;
+  evidence: string;
 }
 
 /** 扫描运行记录（与后端 /api/ecosystem/scan-runs 返回对齐） */
@@ -315,20 +300,33 @@ interface ScanRunsApiResponse {
   total: number;
 }
 
-/** v2 全息响应 — 与后端 EcosystemRepoFullResponse 对齐 */
-export interface EcosystemRepoFullResponse {
+/** GET /api/ecosystem/profiles/{id}/full as the service answers it. */
+interface EcosystemRepoFullAnswer {
   profile: EcosystemRepoProfile;
   tags: EcosystemTag[];
   deep_reviews: EcosystemDeepReview[];
-  relations_from: EcosystemRelation[];
-  relations_to: EcosystemRelation[];
+  relations_from: OutgoingRelationAnswer[];
+  relations_to: IncomingRelationAnswer[];
   scan_run: EcosystemScanRun | null;
 }
 
-/** 深扫列表响应 — 用于统计真实 completed/running/failed 数 */
-export interface EcosystemDeepReviewListResponse {
-  reviews: EcosystemDeepReview[];
-  total: number;
+/** One repository with what belongs to it; its relations as `outgoing` and `incoming`. */
+export interface EcosystemRepoFull extends Omit<EcosystemRepoFullAnswer, 'relations_from' | 'relations_to'> {
+  outgoing: EcosystemRelation[];
+  incoming: EcosystemRelation[];
+}
+
+/** The answer's relations, named by direction, become one shape at this edge. */
+function toRepoFull({ relations_from, relations_to, ...rest }: EcosystemRepoFullAnswer): EcosystemRepoFull {
+  const related = ({ relation_id, relation_type, confidence, evidence }: RelationAnswer, repoId: string,
+    repoFullName: string | null): EcosystemRelation => ({
+    id: relation_id, relation_type, repo_id: repoId, repo_full_name: repoFullName, confidence, evidence,
+  });
+  return {
+    ...rest,
+    outgoing: relations_from.map((r) => related(r, r.to_repo_id, r.to_repo_full_name)),
+    incoming: relations_to.map((r) => related(r, r.from_repo_id, r.from_repo_full_name)),
+  };
 }
 
 /**
@@ -375,143 +373,32 @@ export function useEcosystemRecentScanRuns(limit: number = 5) {
   });
 }
 
-export function useEcosystemDeepReviews(status: string = '') {
-  return useQuery({
-    queryKey: ['ecosystem', 'deep_reviews', status],
-    queryFn: () => {
-      const params = new URLSearchParams();
-      if (status) params.set('status', status);
-      params.set('limit', '100'); // 后端上限 100；当前数据量 < 100 充足
-      return apiFetch<EcosystemDeepReviewListResponse>(
-        `/api/ecosystem/deep_reviews?${params.toString()}`,
-      );
-    },
-    staleTime: 30_000,
-  });
-}
-
 /**
- * v2: GET /api/ecosystem/profiles/{repo_full_name:path}/full — 全息详情
- *
- * 接受 UUID 或 repo_full_name。若传 UUID，会先在缓存的列表里查找对应 full_name。
- * 失败时返回 null（不抛错），上层降级展示基础信息。
+ * GET /api/ecosystem/profiles/{id or owner/name}/full: one repository with its tags, reviews,
+ * relations and latest scan, in one request. The route takes the profile id as it is (an id has no
+ * "/"), so a page reached by id never pages through the list to find the name. A repository that is
+ * not there answers 404, which the page shows as not found; any other failure is shown as such.
  */
 export function useEcosystemRepoFull(repoIdOrName: string | null) {
   return useQuery({
     queryKey: ['ecosystem', 'repo-full', repoIdOrName],
-    queryFn: async (): Promise<EcosystemRepoFullResponse | null> => {
-      if (!repoIdOrName) return null;
-
-      // 判定是 UUID 还是 owner/name
-      let repoFullName = repoIdOrName;
-      const looksLikeUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
-        repoIdOrName,
-      );
-      if (looksLikeUuid) {
-        // 后端 limit 上限 200，分页拉取所有页直到命中
-        const pageSize = 200;
-        let offset = 0;
-        let hit: EcosystemRepoProfile | undefined;
-        // 防御性兜底：最多 10 页（2000 仓），避免循环
-        for (let page = 0; page < 10; page++) {
-          const list = await apiFetch<EcosystemProfilesResponse & { offset?: number }>(
-            `/api/ecosystem/profiles?limit=${pageSize}&offset=${offset}`,
-          );
-          hit = list.profiles.find((p) => p.id === repoIdOrName);
-          if (hit) break;
-          if (list.profiles.length < pageSize) break; // 末页
-          offset += pageSize;
-        }
-        if (!hit) return null;
-        repoFullName = hit.repo_full_name;
-      }
-
-      // path 参数包含斜杠：单段 encode 即可（path-converter 接受 /）
-      const encoded = repoFullName
-        .split('/')
-        .map((seg) => encodeURIComponent(seg))
-        .join('/');
-      try {
-        return await apiFetch<EcosystemRepoFullResponse>(
-          `/api/ecosystem/profiles/${encoded}/full`,
-        );
-      } catch {
-        return null;
-      }
+    queryFn: () => {
+      // A name keeps its "/" (the route's path converter takes it); each part is encoded on its own.
+      const encoded = repoIdOrName!.split('/').map((part) => encodeURIComponent(part)).join('/');
+      return apiFetch<EcosystemRepoFullAnswer>(`/api/ecosystem/profiles/${encoded}/full`);
     },
+    select: toRepoFull,
     enabled: !!repoIdOrName,
     retry: false,
   });
 }
-
-/** 评审 status 中文映射 — 通用语义（v1.5.2: "深扫中" → "评审中"，因为 status 不区分浅/深 stage） */
-export const DEEP_REVIEW_STATUS_LABELS: Record<string, string> = {
-  pending: '待评审',
-  running: '评审中',
-  completed: '已完成',
-  failed: '失败',
-  skipped: '已跳过',
-};
-
-/** 集成建议中文映射 */
-export const INTEGRATION_RECOMMENDATION_LABELS: Record<string, string> = {
-  adopt: '采纳',
-  experiment: '试验',
-  hold: '观望',
-  avoid: '回避',
-};
-
-/** 关联关系类型中文映射 */
-export const RELATION_TYPE_LABELS: Record<string, string> = {
-  depends_on: '依赖',
-  inspired_by: '受启发',
-  fork_of: 'Fork 自',
-  replaces: '替代',
-  similar_to: '相似',
-  extends: '扩展',
-  uses: '使用',
-};
-
-/**
- * 类别选项 — 与后端 EcosystemRepoProfile.relevance_category 对齐。
- */
-export const RELEVANCE_CATEGORIES = [
-  'agent-framework',
-  'mcp-server',
-  'memory-system',
-  'skill-system',
-  'tooling',
-] as const;
-
-export type RelevanceCategory = (typeof RELEVANCE_CATEGORIES)[number];
 
 /**
  * v1.6.0: Topic badge 动态颜色调色板 (StatsBar + RepoCard 共享).
  * 按位置 idx % length 循环, top N 排名变化时颜色自动跟随位置.
  * 用低饱和度 (secondary variant 基础 + 柔和边框/文字色), 保持简洁不刺眼.
  */
-export const TOPIC_COLOR_PALETTE: readonly string[] = [
-  'border-blue-500/30 text-blue-700 dark:text-blue-300',
-  'border-emerald-500/30 text-emerald-700 dark:text-emerald-300',
-  'border-amber-500/30 text-amber-700 dark:text-amber-300',
-  'border-purple-500/30 text-purple-700 dark:text-purple-300',
-  'border-rose-500/30 text-rose-700 dark:text-rose-300',
-  'border-cyan-500/30 text-cyan-700 dark:text-cyan-300',
-  'border-orange-500/30 text-orange-700 dark:text-orange-300',
-  'border-pink-500/30 text-pink-700 dark:text-pink-300',
-] as const;
-
-/**
- * @deprecated v1.6.0 SST: relevance_category 启发式分类已废弃，UI 改用真实 GitHub topics。
- * 此映射保留仅作老数据回显兼容。新代码不应使用。
- */
-export const CATEGORY_LABELS: Record<string, string> = {
-  'agent-framework': 'Agent 框架',
-  'mcp-server': 'MCP 服务器',
-  'memory-system': '记忆系统',
-  'skill-system': '技能系统',
-  tooling: '开发工具',
-};
+export const TOPIC_COLOR_PALETTE: readonly string[] = Array.from({ length: SERIES_SLOTS }, (_, index) => categoryTag(index + 1));
 
 // ============================================================
 // v1.5.0-E: Project Settings (决策 12.1)
@@ -577,12 +464,12 @@ export function useUpdateProjectSettings(projectId: string | null) {
 // v1.5.0-E: Failed repo retry
 // ============================================================
 
-/** POST /api/ecosystem/profiles/{repo_id}/retry — 立即重试失败的仓 */
+/** POST /api/ecosystem/profiles/{repo_id}/retry: clears the failure count and the last error, no more. */
 export function useRetryFailedRepo() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: async (repoId: string) =>
-      apiFetch<{ success: boolean; repo_full_name: string; next_action: string }>(
+      apiFetch<{ success: boolean; repo_id: string; repo_full_name: string; reason: string; fetch_failure_count: number; last_fetch_error: string }>(
         `/api/ecosystem/profiles/${repoId}/retry`,
         {
           method: 'POST',
@@ -621,9 +508,12 @@ export interface LifecycleBatchInput {
   min_stars?: number | null;
   limit?: number;
   research_goal?: string;
+  /** Only these candidates, the ones picked; the service still sends none it would not offer. */
+  repo_ids?: string[];
 }
 
 export function useLifecycleRequestBatch() {
+  const qc = useQueryClient();
   return useMutation({
     mutationFn: async (input: LifecycleBatchInput) =>
       apiFetch<LifecycleBatchResponse>(`/api/ecosystem/lifecycle/request_batch`, {
@@ -634,40 +524,58 @@ export function useLifecycleRequestBatch() {
           min_stars: input.min_stars ?? null,
           limit: input.limit ?? 20,
           research_goal: input.research_goal ?? '',
+          repo_ids: input.repo_ids ?? [],
         }),
       }),
+    // What went is no longer a candidate, and its stage has moved.
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ['ecosystem', 'candidates'] });
+      void qc.invalidateQueries({ queryKey: ['ecosystem', 'profiles'] });
+    },
   });
 }
 
-// v1.6.0 event sourcing
-
-export interface RepoEvent {
-  id: string;
-  event_type: string;
-  payload_json: Record<string, unknown>;
-  source: string;
-  scan_run_id: string | null;
-  from_status: string | null;
-  to_status: string | null;
-  reason: string | null;
-  triggered_at: string;
-}
-
-export interface RepoEventsResponse {
-  success: boolean;
-  repo_id: string;
-  events: RepoEvent[];
+/** Candidates of a Stage 1 batch, as the list gives repositories; `total` counts every one. */
+export interface DeepReviewCandidatesResponse {
+  profiles: EcosystemRepoListItem[];
   total: number;
+  limit: number;
 }
 
-/** GET /api/ecosystem/repos/{repoId}/events */
-export function useRepoEvents(repoId: string | null, limit = 50) {
+const CANDIDATES_READ = 50;
+
+/**
+ * GET /api/ecosystem/lifecycle/candidates: the repositories a batch for these tags would send,
+ * by the batch's own rule (stored tags, the stars floor, due a review), in its order. Nothing is
+ * asked before a tag.
+ */
+export function useDeepReviewCandidates(tags: string[], minStars: number) {
+  const params = new URLSearchParams();
+  for (const tag of tags) params.append('tags', tag);
+  params.set('min_stars', String(minStars));
+  params.set('limit', String(CANDIDATES_READ));
   return useQuery({
-    queryKey: ['ecosystem', 'repo-events', repoId, limit],
-    queryFn: () =>
-      apiFetch<RepoEventsResponse>(`/api/ecosystem/repos/${repoId}/events?limit=${limit}`),
-    enabled: !!repoId,
-    staleTime: 30_000,
+    queryKey: ['ecosystem', 'candidates', tags, minStars],
+    queryFn: () => apiFetch<DeepReviewCandidatesResponse>(`/api/ecosystem/lifecycle/candidates?${params.toString()}`),
+    enabled: tags.length > 0,
+  });
+}
+
+/** A tag of the dictionary (GET /api/ecosystem/tags), what candidates are found by. */
+export interface EcosystemTagName {
+  id: string;
+  name: string;
+  aliases: string[];
+  category: string;
+  description: string;
+  created_at: string | null;
+}
+
+export function useEcosystemTagNames() {
+  return useQuery({
+    queryKey: ['ecosystem', 'tags'],
+    queryFn: () => apiFetch<{ tags: EcosystemTagName[]; total: number }>('/api/ecosystem/tags'),
+    staleTime: 60_000,
   });
 }
 
@@ -754,6 +662,10 @@ export interface ShallowBatchItem {
 export interface ShallowBatchesResponse {
   batches: ShallowBatch[];
   total: number;
+  /** Every batch of the scope by status, not only this page's; absent from a service before it. */
+  status_counts?: Record<string, number>;
+  limit: number;
+  offset: number;
 }
 
 export interface ShallowBatchResponse {
@@ -766,12 +678,12 @@ export interface ShallowBatchItemsResponse {
   total: number;
 }
 
-/** GET /api/ecosystem/shallow_batches */
-export function useShallowBatches(limit = 50) {
+/** GET /api/ecosystem/shallow_batches: a page of the batches, newest first. */
+export function useShallowBatches(limit: number, offset = 0) {
   return useQuery({
-    queryKey: ['ecosystem', 'shallow-batches', limit],
-    queryFn: () =>
-      apiFetch<ShallowBatchesResponse>(`/api/ecosystem/shallow_batches?limit=${limit}`),
+    queryKey: ['ecosystem', 'shallow-batches', limit, offset],
+    queryFn: () => apiFetch<ShallowBatchesResponse>(
+      `/api/ecosystem/shallow_batches?limit=${limit}${offset > 0 ? `&offset=${offset}` : ''}`),
     staleTime: 10_000,
   });
 }
@@ -822,7 +734,7 @@ export function useApproveBatch() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: ({ batchId, approvedBy }: { batchId: string; approvedBy: string }) =>
-      apiFetch<{ success: boolean; batch_id: string; status: string; dr_created: number; message: string }>(
+      apiFetch<{ success: boolean; batch_id: string; status: string; dr_created: number; skipped_count: number; message: string }>(
         `/api/ecosystem/shallow_batches/${batchId}/approve`,
         {
           method: 'POST',

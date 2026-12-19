@@ -1,4 +1,4 @@
-import { serverTimeMs } from './datetime';
+import { parseServerTime, serverTimeMs } from './datetime';
 
 interface AgentIdentity {
   id?: string;
@@ -25,6 +25,32 @@ export function readableAgentName(agent: AgentIdentity, leaderLabel: string, unk
     return [leaderLabel, suffix].filter(Boolean).join(' · ');
   }
   return name || [unknownLabel, suffix].filter(Boolean).join(' · ');
+}
+
+/** A session as pages name it: the title its own host shows, else its leader's readable name. */
+export function sessionName(
+  session: AgentIdentity & { title?: string | null }, leaderLabel: string, unknownLabel: string,
+): string {
+  return session.title?.trim() || readableAgentName({ ...session, role: 'leader' }, leaderLabel, unknownLabel);
+}
+
+/** How the overview names a session, in this order: its host's title, the folder it last
+ *  wrote a file in, when it started. (Its task's name would come first, but no session is
+ *  linked to the task it runs yet.) A start time, not an age, so the name does not change
+ *  every minute. */
+export type DeskName =
+  | { kind: 'title' | 'folder'; text: string }
+  | { kind: 'started'; at: string }
+  | { kind: 'none' };
+
+export function deskSessionName(
+  session: { title?: string | null; folder?: string | null; started_at?: string | null },
+): DeskName {
+  const title = session.title?.trim();
+  if (title) return { kind: 'title', text: title };
+  if (session.folder) return { kind: 'folder', text: session.folder };
+  return session.started_at && parseServerTime(session.started_at)
+    ? { kind: 'started', at: session.started_at } : { kind: 'none' };
 }
 
 export function readableHarness(harness: string | null | undefined, unknownLabel: string): string {

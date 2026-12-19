@@ -59,7 +59,7 @@ test('missing observations retain the existing role and process-status fallback'
   assert.equal(resolveWorkflowAgentStatus(offlineAgent, 'unknown-future-state'), 'done');
 });
 
-test('project agent board shows observed failures in red and in the chosen language', () => {
+test('project agent board shows observed failures in the danger tone and in the chosen language', () => {
   for (const lang of ['zh', 'en']) {
     translations = languages[lang];
     for (const state of ['error', 'failed']) {
@@ -67,8 +67,8 @@ test('project agent board shows observed failures in red and in the chosen langu
       for (const Component of badges) {
         const markup = renderToStaticMarkup(React.createElement(Component, { status, context: 'member' }));
         assert.equal(markup.replace(/<[^>]+>/g, ''), lang === 'zh' ? '失败' : 'Failed');
-        assert.match(markup, /text-red-700/);
-        assert.doesNotMatch(markup, /emerald/);
+        assert.match(markup, /text-destructive-ink/);
+        assert.doesNotMatch(markup, /success/);
       }
     }
   }
@@ -83,21 +83,21 @@ test('completed, running and queued badge labels and colors remain compatible', 
           status: resolveWorkflowAgentStatus(offlineAgent, state), context: 'member',
         }));
         assert.equal(markup.replace(/<[^>]+>/g, ''), translations.agentStatus[key]);
-        assert.doesNotMatch(markup, /text-red-700/);
-        if (state === 'done') assert.match(markup, /emerald/);
+        assert.doesNotMatch(markup, /text-destructive-ink/);
+        if (state === 'done') assert.match(markup, /success/);
       }
     }
   }
 });
 
-test('shared workflow badges retain raw error and failed state labels and red tone', () => {
+test('shared workflow badges retain raw error and failed state labels and the danger tone', () => {
   for (const lang of ['zh', 'en']) {
     translations = languages[lang];
     for (const state of ['error', 'failed']) {
       const markup = renderToStaticMarkup(React.createElement(AgentStateBadge, { state }));
       assert.equal(markup.replace(/<[^>]+>/g, ''), translations.workflows.agentState[state]);
-      assert.match(markup, /text-red-700/);
-      assert.doesNotMatch(markup, /emerald|text-green/);
+      assert.match(markup, /text-destructive-ink/);
+      assert.doesNotMatch(markup, /success/);
     }
   }
 });

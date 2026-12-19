@@ -7,6 +7,7 @@ import { UsageOverview } from '@/components/usage-overview/UsageOverview';
 import { ImportedComputers } from '@/components/usage-overview/ImportedComputers';
 import { UsageTransferControls } from '@/components/usage-overview/UsageTransferControls';
 import { TransferFeedback, transferReason } from '@/components/usage-overview/TransferFeedback';
+import { UsageFaces } from '@/components/usage-overview/UsageFaces';
 import { withParam } from '@/lib/searchParams';
 import { importedProjectNames } from '@/lib/usageProjects';
 import { useT } from '@/i18n';
@@ -16,7 +17,8 @@ const ALL = 'all';
 /**
  * /usage/overview: usage over time, overall or for one project. The project is in the
  * address, so a reload or a shared link keeps it; the picker and the rows of the usage by
- * project choose it.
+ * project choose it. Moving usage between computers (export, import and what came in) is
+ * last, below the charts.
  */
 export function UsageOverviewPage() {
   const t = useT();
@@ -47,15 +49,10 @@ export function UsageOverviewPage() {
     <UsageOverview
       project={project}
       onProject={enter}
-      heading={(
-        <>
-          <h1 className="text-2xl font-semibold">{t.usageOverview.title}</h1>
-          <p className="text-sm text-muted-foreground">{t.usageOverview.subtitle(t.usageOverview.amountBasis)}</p>
-        </>
-      )}
+      lead={<UsageFaces />}
       controls={(
         <Select value={project || ALL} onValueChange={(value) => choose(value === ALL ? '' : value ?? '')}>
-          <SelectTrigger className="w-48 max-w-full" aria-label={t.usageOverview.scopeLabel}><SelectValue /></SelectTrigger>
+          <SelectTrigger size="sm" className="w-44 max-w-full" aria-label={t.usageOverview.scopeLabel}><SelectValue /></SelectTrigger>
           <SelectContent>
             <SelectItem value={ALL}>{t.common.allProjects}</SelectItem>
             {[...knownProjects].map(([id, name]) => <SelectItem key={id} value={id}>{name}</SelectItem>)}
@@ -66,13 +63,13 @@ export function UsageOverviewPage() {
           </SelectContent>
         </Select>
       )}
-      beforeCharts={(
+      beforeCharts={error && <TransferFeedback notice={{ text: text.listFailed(transferReason(error, t)), failed: true }} />}
+      afterCharts={(
         <>
           <UsageTransferControls />
-          {error && <TransferFeedback notice={{ text: text.listFailed(transferReason(error, t)), failed: true }} />}
+          <ImportedComputers computers={imports ?? []} projects={projects} onChange={currentProjectChanged} />
         </>
       )}
-      afterCharts={<ImportedComputers computers={imports ?? []} projects={projects} onChange={currentProjectChanged} />}
     />
   );
 }

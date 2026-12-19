@@ -129,10 +129,6 @@ try {
     }
     if (offline) { await route.abort('connectionrefused'); return; }
     if (url.pathname === '/api/account-usage/other-nodes') { await send({ items: [] }); return; }
-    if (url.pathname === '/api/pricing/auto-update') {
-      assert.equal(request.method(), 'GET');
-      await send({ enabled: true, last_attempt: null, last_success_at: null }); return;
-    }
     if (url.pathname === '/api/account-usage') { await send({ accounts, current_account_key: current }); return; }
     if (breakBody && url.pathname === '/api/account-usage/' + B) { await route.continue(); return; }
     if (url.pathname === '/api/account-usage/capture') {

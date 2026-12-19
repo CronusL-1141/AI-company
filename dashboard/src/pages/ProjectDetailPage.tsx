@@ -1,229 +1,136 @@
-import { Link, useParams, useSearchParams } from 'react-router-dom';
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
-import { Button } from '@/components/ui/button';
-import { Badge } from '@/components/ui/badge';
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { AlertTriangle, CheckCircle2, ChevronLeft, Lock } from 'lucide-react';
 import { Skeleton } from '@/components/ui/skeleton';
-import { SessionLaunchButton } from '@/components/session-launch/SessionLaunchButton';
-import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { figures } from '@/components/desk/deskModel';
+import { Figures } from '@/components/desk/Figures';
+import { useDeskOverview } from '@/components/desk/useDeskOverview';
 import { EcosystemSettingsPanel } from '@/components/ecosystem/EcosystemSettingsPanel';
-import {
-  ArrowLeft,
-  Info,
-  Crown,
-  Users,
-  GitBranch,
-  Lock,
-  AlertTriangle,
-  CheckCircle2,
-} from 'lucide-react';
+import { ActiveTeamCard } from '@/components/projects/ActiveTeamCard';
+import { ProjectHistory } from '@/components/projects/HistoryTeamRows';
+import { SessionCard, SessionEvidence, ShortSessionId } from '@/components/projects/SessionCard';
+import { isSessionKind, teamSessionId } from '@/components/projects/sessionTeam';
+import { wallHref } from '@/components/tasks/wallAddress';
+import { SessionLaunchButton } from '@/components/session-launch/SessionLaunchButton';
+import { UsageOverview } from '@/components/usage-overview/UsageOverview';
+import { useProjectSessionRuns } from '@/api/execution';
 import { useProject, useProjectSummary } from '@/api/projects';
 import type { ProjectSummary, SummaryLeader, SummarySession, SummaryWorktree } from '@/api/projects';
 import { useActiveTeams } from '@/api/teams';
-import { NodeBadge } from '@/components/sync/NodeBadge';
-import { ActiveTeamCard } from '@/components/projects/ActiveTeamCard';
-import { ProjectHistory } from '@/components/projects/HistoryTeamRows';
-import { useProjectSessionRuns } from '@/api/execution';
-import { AgentStatusBadge } from '@/components/projects/statusBadges';
-import { agentKindLabel, readableAgentName } from '@/lib/agentPresentation';
-import { LiveIndicator } from '@/components/shared/LiveIndicator';
-import { ContextWatermarkBar } from '@/components/shared/ContextWatermarkBar';
-import { UsageOverview } from '@/components/usage-overview/UsageOverview';
 import { useT } from '@/i18n';
-import { formatDate, formatDateTime } from '@/lib/datetime';
+import { agentKindLabel, sessionName } from '@/lib/agentPresentation';
+import { formatDate } from '@/lib/datetime';
 import { useHarnessChoice } from '@/lib/harnessChoice';
 import { withParam } from '@/lib/searchParams';
+import type { Team } from '@/types';
+import { FoldBox } from '@/components/desk/Fold';
 
-/* ── Leader Card ── */
+/* ── Sessions ── */
 
-function SessionEvidence({ session }: { session: SummarySession }) {
+/** The recorded sessions that are not at work now (idle, offline or unknown), folded. */
+function SessionHistory({ summary, history, currentCount }: { summary: ProjectSummary; history: SummarySession[]; currentCount: number }) {
   const t = useT();
-  const source = session.status_source;
-  const sourceLabel = source === 'cc_registry' ? t.projectDetail.sessionSourceRegistry
-    : source === 'db_observation' ? t.projectDetail.sessionSourceDatabase
-      : source === 'activity_only' ? t.projectDetail.sessionSourceActivity
-        : source === 'codex_rollout' ? t.projectDetail.sessionSourceRollout
-          : source === 'identity_only' ? t.projectDetail.sessionSourceIdentity
-            : source === 'remote_observation' ? t.sync.lastKnown(
-              session.last_active_at ? formatDateTime(session.last_active_at) : t.projectDetail.sessionUnknown)
-              : t.projectDetail.sessionUnknown;
+  const d = t.projectDetail;
+  // 后端封顶时 live 会话全留，被截掉的只会是历史记录，所以历史总数 = 封顶前总数 - 当前会话数。
+  const historyTotal = summary.sessions_truncated === true && typeof summary.session_count === 'number'
+    ? Math.max(summary.session_count - currentCount, history.length) : null;
+  if (history.length === 0 && historyTotal === null) return null;
+  const stateLabel = (session: SummarySession) => session.activity_state === 'idle'
+    ? d.sessionIdle : session.activity_state === 'offline'
+      ? d.sessionOffline
+      : (session.activity_state === 'busy' || session.activity_state === 'unknown') && session.status === 'busy' && session.live !== true
+        ? d.sessionStaleBusy : d.sessionUnknown;
+  const name = (session: SummarySession) => sessionName(session, t.agentLive.sessionLeader, t.agentLive.unnamedAgent);
+  const kind = (session: SummarySession) => agentKindLabel({ ...session, role: 'leader' }, t.agentLive.harnessUnknown);
   return (
-    <div className="mt-3 space-y-2 text-xs text-muted-foreground">
-      <div className="flex flex-wrap items-center gap-x-5 gap-y-1">
-        {session.origin_node !== undefined && <NodeBadge origin={session.origin_node} />}
-        <span>{t.projectDetail.sessionFirstObserved}: {session.started_at ? formatDateTime(session.started_at) : t.projectDetail.sessionUnknown}</span>
-        <span>{t.projectDetail.sessionLastActivity}: {session.last_active_at ? formatDateTime(session.last_active_at) : t.projectDetail.sessionUnknown}</span>
-        <span>{t.projectDetail.sessionStateSource}: {sourceLabel}</span>
-      </div>
-      {session.in_flight_task_ids?.length > 0 && (
-        <div className="flex flex-wrap gap-2">
-          {session.in_flight_task_ids.map((id) => (
-            <span key={id} className="font-mono" title={id}>
-              {id.slice(0, 8)}
-            </span>
-          ))}
-        </div>
-      )}
-    </div>
-  );
-}
-
-function LeaderCard({ leaders }: { leaders: SummarySession[] }) {
-  const t = useT();
-  if (leaders.length === 0) {
-    // 不再整卡隐藏（用户 2026-07-07：cronus 项目页"没有显示 leader 栏"）——
-    // 显示空态，让每个项目页结构一致、可解释。
-    return (
-      <Card>
-        <CardHeader className="pb-3">
-          <div className="flex items-center gap-3">
-            <Crown className="h-5 w-5 text-muted-foreground" />
-            <CardTitle className="text-base">{t.projectDetail.currentSessions(0)}</CardTitle>
+    <FoldBox section="session-history" label={<span className="num" title={d.sessionHistoryHint}>{historyTotal !== null
+      ? d.historySessionsTruncated(history.length, historyTotal) : d.historySessions(history.length)}</span>}>
+      <div className="d-list d-fold-body">
+        {history.map((session) => (
+          <div key={`${session.harness ?? ''}:${session.session_id}`} className="d-list-item">
+            <p className="d-meta num">
+              <strong className="line-clamp-1 break-all text-foreground" title={session.title || session.name}>{name(session)}</strong>
+              <span className="d-tag mute">{stateLabel(session)}</span>
+              {kind(session) !== name(session) && <span>{kind(session)}</span>}
+              <span>{d.agentModel}: {session.model || d.sessionUnknown}</span>
+              <span>{d.agentSession} <ShortSessionId id={session.session_id} /></span>
+              <span>{d.inFlightTasks}: {session.in_flight_tasks ?? d.sessionUnknown}</span>
+              {session.current_task && <span className="cut">{d.agentCurrentTask}: {session.current_task}</span>}
+            </p>
+            <SessionEvidence session={session} />
           </div>
-        </CardHeader>
-        <CardContent>
-          <p className="text-sm text-muted-foreground">{t.projectDetail.noLeaderYet}</p>
-        </CardContent>
-      </Card>
-    );
-  }
-
-  // 多会话并行（用户裁定 2026-07-10）：每个 CC session 一条 CEO-<英文名>，并列展示
-  const anyActive = leaders.some((l) => l.activity_state === 'busy');
-  return (
-    <Card className={anyActive ? 'border-green-500/50 bg-green-50/30 dark:bg-green-950/10' : ''}>
-      <CardHeader className="pb-3">
-        <div className="flex items-center gap-3">
-          <Crown className={`h-5 w-5 ${anyActive ? 'text-green-600' : 'text-muted-foreground'}`} />
-          <CardTitle className="text-base">
-            {t.projectDetail.currentSessions(leaders.length)}
-          </CardTitle>
-          {anyActive && <LiveIndicator />}
-        </div>
-      </CardHeader>
-      <CardContent className="divide-y divide-border">
-        {leaders.map((leader) => {
-          const isActive = leader.activity_state === 'busy';
-          return (
-            <div key={`${leader.harness ?? ''}:${leader.session_id || leader.name}`} className="py-3 first:pt-0 last:pb-0">
-              <div className="grid grid-cols-2 gap-4 text-sm md:grid-cols-5">
-                <div>
-                  <p className="text-muted-foreground">{t.projectDetail.agentName}</p>
-                  <div className="flex items-center gap-2 mt-1">
-                    <p className={`font-medium ${isActive ? 'text-green-700 dark:text-green-400' : ''}`} title={leader.name}>
-                      {readableAgentName({ ...leader, role: 'leader' }, t.agentLive.sessionLeader, t.agentLive.unnamedAgent)}
-                    </p>
-                    <AgentStatusBadge status={leader.activity_state} />
-                  </div>
-                  <p className="mt-1 text-xs text-muted-foreground">
-                    {agentKindLabel({ ...leader, role: 'leader' }, t.agentLive.harnessUnknown)}
-                  </p>
-                </div>
-                <div>
-                  <p className="text-muted-foreground">{t.projectDetail.agentModel}</p>
-                  <p className="mt-1">{leader.model || '--'}</p>
-                </div>
-                <div>
-                  <p className="text-muted-foreground">{t.projectDetail.agentSession}</p>
-                  <p className="font-mono text-xs mt-1 break-all" title={leader.session_id}>{leader.session_id || t.projectDetail.noActiveSession}</p>
-                </div>
-                <div>
-                  <p className="text-muted-foreground">{t.projectDetail.agentCurrentTask}</p>
-                  <p className="mt-1">{leader.current_task || t.projectDetail.sessionCurrentTaskUnrecorded}</p>
-                </div>
-                <div>
-                  <p className="text-muted-foreground">{t.projectDetail.inFlightTasks}</p>
-                  <p className="mt-1">{leader.in_flight_tasks ?? t.projectDetail.sessionUnknown}</p>
-                </div>
-              </div>
-              <SessionEvidence session={leader} />
-              <ContextWatermarkBar watermark={leader} className="mt-3 max-w-xs" />
-            </div>
-          );
-        })}
-      </CardContent>
-    </Card>
+        ))}
+      </div>
+    </FoldBox>
   );
 }
 
-function SessionOverview({
-  summary,
-  loading,
-  error,
-}: {
+/** Tasks in progress that no session could be matched to: said when there are some, and when that is not known. */
+function UnmatchedTasks({ count }: { count: number | null | undefined }) {
+  const d = useT().projectDetail;
+  if (count === 0) return null;
+  return <span title={d.linkedTasksHint}>{count == null ? d.unattributedRunningTasksUnknown : d.unattributedRunningTasks(count)}</span>;
+}
+
+/** Who is at work in the project: each current session with its own team, then the other teams at work. */
+function AtWork({ summary, loading, error, teams, teamsLoading, owners }: {
   summary?: ProjectSummary;
   loading: boolean;
   error: Error | null;
+  teams: Team[] | undefined;
+  teamsLoading: boolean;
+  owners: SummaryLeader[] | null | undefined;
 }) {
   const t = useT();
+  const d = t.projectDetail;
   // 不用 teams 的完成状态或 leaders 的空列表推断会话历史/结束状态。
   const sessions = summary?.sessions;
-  const unavailable = Boolean(error) || !Array.isArray(sessions);
-  if (loading || unavailable) {
-    return (
-      <Card>
-        <CardHeader><CardTitle className="text-base">{t.projectDetail.sessionsTitle}</CardTitle></CardHeader>
-        <CardContent>
-          <p className="text-sm text-muted-foreground" role={loading ? 'status' : 'alert'}>
-            {loading ? t.projectDetail.sessionsLoading : t.projectDetail.sessionsUnavailable}
-            {!loading && error && ` ${error.message}`}
-          </p>
-        </CardContent>
-      </Card>
-    );
-  }
+  const known = !error && Array.isArray(sessions);
   const isCurrent = (session: SummarySession) => session.live === true && session.activity_state === 'busy';
-  const current = sessions!.filter(isCurrent);
-  const history = sessions!.filter((session) => !isCurrent(session));
-  // 后端封顶时 live 会话全留，被截掉的只会是历史记录，所以历史总数 = 封顶前总数 - 当前会话数。
-  const historyTotal = summary?.sessions_truncated === true && typeof summary.session_count === 'number'
-    ? Math.max(summary.session_count - current.length, history.length) : null;
-  const stateLabel = (session: SummarySession) => session.activity_state === 'idle'
-    ? t.projectDetail.sessionIdle : session.activity_state === 'offline'
-      ? t.projectDetail.sessionOffline
-      : (session.activity_state === 'busy' || session.activity_state === 'unknown') && session.status === 'busy' && session.live !== true
-        ? t.projectDetail.sessionStaleBusy : t.projectDetail.sessionUnknown;
+  const current = known ? sessions!.filter(isCurrent) : [];
+  const history = known ? sessions!.filter((session) => !isCurrent(session)) : [];
+  // A session's container team is drawn inside that session's card.
+  const teamOf = new Map<string, Team>();
+  for (const team of teams ?? []) {
+    const id = isSessionKind(team) ? teamSessionId(team, owners) : undefined;
+    if (id && current.some((session) => session.session_id === id)) teamOf.set(id, team);
+  }
+  const paired = new Set([...teamOf.values()].map((team) => team.id));
+  // One list, each team keyed by itself: a team whose session goes idle moves from beside it to
+  // the other teams as the same card, its open dialog and its draft kept.
+  const cards = [
+    ...current.map((session) => {
+      const team = teamOf.get(session.session_id);
+      return team
+        ? <ActiveTeamCard key={`team:${team.id}`} team={team} sessions={owners} session={session} />
+        : <SessionCard key={`session:${session.harness ?? ''}:${session.session_id}`} session={session} />;
+    }),
+    ...(teams ?? []).filter((team) => !paired.has(team.id))
+      .map((team) => <ActiveTeamCard key={`team:${team.id}`} team={team} sessions={owners} />),
+  ];
+
   return (
-    <div className="space-y-3" aria-label={t.projectDetail.sessionsTitle}>
-      <div className="space-y-1 text-xs text-muted-foreground">
-        {summary?.sessions_complete !== true && <p role="alert">{t.projectDetail.sessionsIncomplete}</p>}
-        <p>{t.projectDetail.linkedTasksHint}</p>
-        <p>{summary?.unattributed_running_tasks == null
-          ? t.projectDetail.unattributedRunningTasksUnknown
-          : t.projectDetail.unattributedRunningTasks(summary.unattributed_running_tasks)}</p>
-      </div>
-      <LeaderCard leaders={current} />
-      {sessions!.length === 0 && <p className="text-sm text-muted-foreground">{t.projectDetail.noSessions}</p>}
-      {(history.length > 0 || historyTotal !== null) && (
-        <details className="rounded-lg border p-4">
-          <summary className="cursor-pointer text-sm font-medium">
-            {historyTotal !== null
-              ? t.projectDetail.historySessionsTruncated(history.length, historyTotal)
-              : t.projectDetail.historySessions(history.length)}
-          </summary>
-          <p className="mt-2 text-xs text-muted-foreground">{t.projectDetail.sessionHistoryHint}</p>
-          <div className="mt-3 divide-y divide-border">
-            {history.map((session) => (
-              <div key={`${session.harness ?? ''}:${session.session_id}`} className="py-3 first:pt-0 last:pb-0">
-                <div className="flex flex-wrap items-center gap-2 text-sm">
-                  <span className="font-medium">{readableAgentName({ ...session, role: 'leader' }, t.agentLive.sessionLeader, t.agentLive.unnamedAgent)}</span>
-                  <Badge variant="outline">{stateLabel(session)}</Badge>
-                  <span className="text-xs text-muted-foreground">{agentKindLabel({ ...session, role: 'leader' }, t.agentLive.harnessUnknown)}</span>
-                  <span className="text-xs text-muted-foreground">{t.projectDetail.agentModel}: {session.model || t.projectDetail.sessionUnknown}</span>
-                </div>
-                <p className="mt-1 break-all font-mono text-xs text-muted-foreground">{session.session_id}</p>
-                <p className="mt-1 text-xs text-muted-foreground">{t.projectDetail.inFlightTasks}: {session.in_flight_tasks ?? t.projectDetail.sessionUnknown}</p>
-                {session.current_task && <p className="mt-1 text-xs text-muted-foreground">{t.projectDetail.agentCurrentTask}: {session.current_task}</p>}
-                <SessionEvidence session={session} />
-              </div>
-            ))}
-          </div>
-        </details>
-      )}
-    </div>
+    <section className="d-work" aria-label={d.sessionsTitle}>
+      <h3 className="d-head">{d.currentSessions}<i className="num">{known ? current.length : '—'}</i></h3>
+      <p className="d-meta num">
+        {loading ? <span role="status">{d.sessionsLoading}</span>
+          : !known ? <span role="alert" className="bad">{d.sessionsUnavailable}{error && ` ${error.message}`}</span>
+            : <>
+              {summary?.sessions_complete !== true && <span role="alert" className="warn">{d.sessionsIncomplete}</span>}
+              <UnmatchedTasks count={summary?.unattributed_running_tasks} />
+            </>}
+      </p>
+      {known && current.length === 0 && <p className="d-none">{d.noLeaderYet}</p>}
+      {cards}
+      {teams?.length === 0 && current.length === 0 && <p className="d-none">{d.noActiveTeams}</p>}
+      {!teams && <p className="d-none">{teamsLoading ? t.common.loading : t.common.notLoaded}</p>}
+      {known && sessions!.length === 0 && <p className="d-none">{d.noSessions}</p>}
+      {known && <SessionHistory summary={summary!} history={history} currentCount={current.length} />}
+    </section>
   );
 }
 
-/* ── Worktree Card ── */
+/* ── Worktrees ── */
 
 // 脱敏展示：只截取 .claude/worktrees/ 之后的相对片段，不暴露本机绝对路径全貌
 // （docs/worktree-governance-design.md §4/(c) 前端一节明确要求）。
@@ -234,213 +141,135 @@ function shortenWorktreePath(path: string): string {
   return path.slice(idx);
 }
 
-function WorktreeCard({ worktrees }: { worktrees: SummaryWorktree[] | null | undefined }) {
-  const t = useT();
+/** The project's worktrees as one line of counts, the list folded under it. */
+function Worktrees({ worktrees }: { worktrees: SummaryWorktree[] | null | undefined }) {
+  const d = useT().projectDetail;
   if (!worktrees || worktrees.length === 0) return null;
-
+  const dirty = worktrees.filter((wt) => wt.dirty).length;
+  const unmerged = worktrees.filter((wt) => wt.merged === false).length;
   return (
-    <Card>
-      <CardHeader className="pb-3">
-        <div className="flex items-center gap-3">
-          <GitBranch className="h-5 w-5 text-muted-foreground" />
-          <CardTitle className="text-base">
-            {t.projectDetail.worktrees}
-            {worktrees.length > 1 ? ` ×${worktrees.length}` : ''}
-          </CardTitle>
-        </div>
-      </CardHeader>
-      <CardContent className="divide-y divide-border">
+    <FoldBox section="worktrees" label={(
+      <span className="d-meta num">
+        <span>{d.worktrees} {worktrees.length}</span>
+        {dirty > 0 && <span className="bad">{d.worktreeDirty} {dirty}</span>}
+        {unmerged > 0 && <span className="warn">{d.worktreeUnmerged} {unmerged}</span>}
+      </span>
+    )}>
+      <div className="d-list d-fold-body">
         {worktrees.map((wt) => (
-          <div key={wt.path} className="flex flex-wrap items-center justify-between gap-2 py-2.5 text-sm first:pt-0 last:pb-0">
+          <div key={wt.path} className="d-list-item row">
             <div className="min-w-0 flex-1">
-              <p className="truncate font-mono text-xs" title={wt.path}>
-                {shortenWorktreePath(wt.path)}
-              </p>
-              <p className="mt-0.5 text-xs text-muted-foreground">
-                {wt.branch ?? t.projectDetail.worktreeDetached} · {wt.head}
-              </p>
+              <p className="truncate font-mono text-xs" title={wt.path}>{shortenWorktreePath(wt.path)}</p>
+              <p className="sub">{wt.branch ?? d.worktreeDetached} · {wt.head}</p>
             </div>
-            <div className="flex shrink-0 items-center gap-1.5">
-              {wt.locked && (
-                <Badge variant="outline" className="gap-1 text-xs bg-blue-50 text-blue-700 border-blue-200 dark:bg-blue-950/30 dark:text-blue-300">
-                  <Lock className="h-3 w-3" />
-                  {t.projectDetail.worktreeLocked}
-                </Badge>
-              )}
-              {wt.dirty && (
-                <Badge variant="outline" className="gap-1 text-xs bg-red-50 text-red-700 border-red-200 dark:bg-red-950/30 dark:text-red-300">
-                  <AlertTriangle className="h-3 w-3" />
-                  {t.projectDetail.worktreeDirty}
-                </Badge>
-              )}
-              {wt.merged === false && (
-                <Badge variant="outline" className="gap-1 text-xs bg-yellow-50 text-yellow-700 border-yellow-200 dark:bg-yellow-950/30 dark:text-yellow-300">
-                  <AlertTriangle className="h-3 w-3" />
-                  {t.projectDetail.worktreeUnmerged}
-                </Badge>
-              )}
-              {!wt.dirty && wt.merged === true && (
-                <Badge variant="outline" className="gap-1 text-xs bg-green-50 text-green-700 border-green-200 dark:bg-green-950/30 dark:text-green-300">
-                  <CheckCircle2 className="h-3 w-3" />
-                  {t.projectDetail.worktreeClean}
-                </Badge>
-              )}
+            <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+              {wt.locked && <span className="d-tag bg-info-soft text-info-ink" title={wt.locked_reason ?? undefined}><Lock className="h-3 w-3 mr-1" />{d.worktreeLocked}</span>}
+              {wt.dirty && <span className="d-tag bad"><AlertTriangle className="h-3 w-3 mr-1" />{d.worktreeDirty}</span>}
+              {wt.merged === false && <span className="d-tag warn"><AlertTriangle className="h-3 w-3 mr-1" />{d.worktreeUnmerged}</span>}
+              {!wt.dirty && wt.merged === true && <span className="d-tag ok"><CheckCircle2 className="h-3 w-3 mr-1" />{d.worktreeClean}</span>}
             </div>
           </div>
         ))}
-      </CardContent>
-    </Card>
+      </div>
+    </FoldBox>
   );
 }
 
 /* ── Main Page ── */
 
+/** One project: where its tasks stand, who is at work in it now, and its usage and ecosystem settings. */
 export function ProjectDetailPage() {
   const t = useT();
-  const { projectId } = useParams<{ projectId: string }>();
+  const d = t.projectDetail;
+  const navigate = useNavigate();
+  const { projectId = '' } = useParams<{ projectId: string }>();
   const [search, setSearch] = useSearchParams();
   const [harness] = useHarnessChoice();
   const tab = search.get('tab');
+  // An old address (?tab=teams or a tab that no longer exists) opens the first tab.
   const activeTab = tab === 'usage' || tab === 'ecosystem' ? tab : 'teams';
-  const { data: projectData, isLoading: projectLoading, error: projectError } = useProject(projectId ?? '');
-  const { data: activeTeams, isLoading: teamsLoading } = useActiveTeams(projectId ?? '');
-  const { data: projSummary, isLoading: summaryLoading, error: summaryError } = useProjectSummary(projectId ?? '');
+  const { data: projectData, isLoading: projectLoading, error: projectError } = useProject(projectId);
+  const { data: activeTeams, isLoading: teamsLoading } = useActiveTeams(projectId);
+  const { data: summary, isLoading: summaryLoading, error: summaryError } = useProjectSummary(projectId);
+  const { data: overview } = useDeskOverview();
+  // Finished teams are paged by the server; the first page's total is the count here.
+  const { data: historyPage } = useProjectSessionRuns(projectId, undefined, false);
 
   const project = projectData?.data;
   // session 队标题按全部已记录会话找 CEO 名；leaders 只含忙碌会话，仅作旧版 API 的兜底。
-  const sessionOwners: SummaryLeader[] | null | undefined = projSummary?.sessions ?? projSummary?.leaders;
-
-  // Finished teams are paged by the server; the first page's total is the count here.
-  const { data: historyPage } = useProjectSessionRuns(projectId ?? '', undefined, false);
+  const owners: SummaryLeader[] | null | undefined = summary?.sessions ?? summary?.leaders;
+  const crumb = (
+    <Link className="d-crumb" to="/projects"><ChevronLeft aria-hidden="true" />{d.backToList}</Link>
+  );
 
   if (projectLoading) {
     return (
-      <div className="space-y-6">
+      <div className="d-page">
         <Skeleton className="h-8 w-48" />
         <Skeleton className="h-32 w-full" />
         <Skeleton className="h-48 w-full" />
       </div>
     );
   }
-
   if (projectError || !project) {
     return (
-      <div className="space-y-6">
-        <Button variant="ghost" render={<Link to="/projects" />}>
-          <ArrowLeft className="mr-2 h-4 w-4" /> {t.projectDetail.backToList}
-        </Button>
-        <div className="py-12 text-center">
-          <p className="text-sm text-destructive">
-            {projectError ? t.projectDetail.backToList + ': ' + projectError.message : t.projectDetail.projectNotFound}
-          </p>
-        </div>
+      <div className="d-page">
+        {crumb}
+        <p role="alert" className="d-trouble inline">{projectError ? t.common.loadFailed(projectError.message) : d.projectNotFound}</p>
       </div>
     );
   }
 
+  const counts = overview ? figures(overview, project.id) : { done: null, doing: null, stuck: null, todo: null };
+  const sessionCount = !summaryError && Array.isArray(summary?.sessions) ? summary?.session_count ?? '—' : '—';
   return (
-    <div className="space-y-6">
-      {/* Back */}
-      <Button variant="ghost" className="-ml-2" render={<Link to="/projects" />}>
-        <ArrowLeft className="mr-2 h-4 w-4" /> {t.projectDetail.backToList}
-      </Button>
+    <div className="d-page">
+      <header className="d-phead">
+        <div className="d-ttl">
+          {crumb}
+          <h2>{project.name}</h2>
+          {project.description && <p className="desc">{project.description}</p>}
+        </div>
+        <SessionLaunchButton key={project.id} cwd={project.root_path} />
+      </header>
 
-      {/* Project Info */}
-      <Card>
-        <CardHeader>
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex min-w-0 items-center gap-3">
-              <Info className="size-5 shrink-0 text-muted-foreground" />
-              <CardTitle className="break-words">{project.name}</CardTitle>
-            </div>
-            <SessionLaunchButton key={project.id} cwd={project.root_path} />
-          </div>
-        </CardHeader>
-        <CardContent>
-          <div className="space-y-4 text-sm">
-            {/* 描述：占满整行，长文本可读性最优 */}
-            <div>
-              <p className="text-muted-foreground">{t.projectDetail.description}</p>
-              <p className="mt-1 leading-relaxed whitespace-pre-wrap">{project.description || '--'}</p>
-            </div>
-            {/* 三个统计：紧凑成一排（各占数字宽度），上方细分隔线 */}
-            <div className="flex flex-wrap items-baseline gap-x-8 gap-y-2 border-t pt-3">
-              <div className="flex items-baseline gap-2">
-                <span className="text-muted-foreground">{t.projectDetail.activeTeams}</span>
-                <span className="font-medium tabular-nums">{activeTeams?.length ?? '–'} {t.projectDetail.teamsUnit}</span>
-              </div>
-              <div className="flex items-baseline gap-2">
-                <span className="text-muted-foreground">{t.projectDetail.historyTeams}</span>
-                <span className="font-medium tabular-nums">{historyPage?.total ?? '–'} {t.projectDetail.teamsUnit}</span>
-              </div>
-              <div className="flex items-baseline gap-2">
-                <span className="text-muted-foreground">{t.projectDetail.sessionsCount}</span>
-                <span className="font-medium tabular-nums">
-                  {!summaryError && Array.isArray(projSummary?.sessions) ? projSummary?.session_count ?? '–' : '–'} {t.projectDetail.teamsUnit}
-                </span>
-              </div>
-              <div className="flex items-baseline gap-2">
-                <span className="text-muted-foreground">{t.projectDetail.createdAt}</span>
-                <span className="font-medium tabular-nums">{formatDate(project.created_at)}</span>
-              </div>
-            </div>
-          </div>
-        </CardContent>
-      </Card>
+      <section className="d-panel" aria-label={d.standing}>
+        <Figures counts={counts} onPick={(key) => navigate(wallHref(project.id, key))} />
+        <p className="d-meta num">
+          <span>{d.activeTeams} {activeTeams?.length ?? '—'}</span>
+          <span>{d.historyTeams} {historyPage?.total ?? '—'}</span>
+          <span>{d.sessionsCount} {sessionCount}</span>
+          <span>{d.createdOn(formatDate(project.created_at))}</span>
+        </p>
+      </section>
 
-      {/* Tabs: 团队总览 / 用量 / Ecosystem 设置 */}
       <Tabs value={activeTab} onValueChange={(value: string) => setSearch(withParam('tab', value === 'teams' ? '' : value), { replace: true })}>
         <TabsList variant="line" className="gap-3">
-          <TabsTrigger value="teams">{t.projectDetail.tabTeams}</TabsTrigger>
-          <TabsTrigger value="usage">{t.projectDetail.tabUsage}</TabsTrigger>
-          <TabsTrigger value="ecosystem">{t.projectDetail.tabEcosystem}</TabsTrigger>
+          <TabsTrigger value="teams">{d.tabTeams}</TabsTrigger>
+          <TabsTrigger value="usage">{d.tabUsage}</TabsTrigger>
+          <TabsTrigger value="ecosystem">{d.tabEcosystem}</TabsTrigger>
         </TabsList>
 
-        <TabsContent value="teams" className="mt-4 space-y-6">
-          <SessionOverview summary={projSummary} loading={summaryLoading} error={summaryError} />
-
-          {/* Worktrees */}
-          <WorktreeCard worktrees={projSummary?.worktrees} />
-
-          {/* Active Teams */}
-          {activeTeams && activeTeams.length > 0 ? (
-            <div className="space-y-4">
-              {activeTeams.map((team) => (
-                <ActiveTeamCard key={team.id} team={team} sessions={sessionOwners} />
-              ))}
-            </div>
-          ) : (
-            <Card>
-              <CardContent className="py-8 text-center">
-                <Users className="mx-auto h-8 w-8 text-muted-foreground/50 mb-3" />
-                <p className="text-sm text-muted-foreground">
-                  {activeTeams ? t.projectDetail.noActiveTeams : teamsLoading ? t.common.loading : t.common.notLoaded}
-                </p>
-              </CardContent>
-            </Card>
-          )}
-
-          {/* Completed Teams */}
-          {projectId && <ProjectHistory projectId={projectId} sessions={sessionOwners} />}
+        <TabsContent value="teams" className="d-tab">
+          <AtWork summary={summary} loading={summaryLoading} error={summaryError} teams={activeTeams} teamsLoading={teamsLoading} owners={owners} />
+          <Worktrees worktrees={summary?.worktrees} />
+          <ProjectHistory projectId={project.id} sessions={owners} />
         </TabsContent>
 
-        <TabsContent value="usage" className="mt-4">
+        <TabsContent value="usage" className="d-tab">
           <UsageOverview
             project={project.id}
-            heading={(
-              <p className="flex flex-wrap gap-x-3 text-sm text-muted-foreground">
-                {t.usageOverview.amountBasis}
-                <Link to={`/usage/overview?${withParam('harness', harness)(new URLSearchParams({ project: project.id }))}`}
-                  className="text-primary underline underline-offset-2">
-                  {t.usageOverview.openPage}
-                </Link>
-              </p>
+            lead={(
+              <Link to={`/usage/overview?${withParam('harness', harness)(new URLSearchParams({ project: project.id }))}`}
+                className="d-btn">
+                {t.usageOverview.openPage}
+              </Link>
             )}
           />
         </TabsContent>
 
-        <TabsContent value="ecosystem" className="mt-4">
-          {projectId && <EcosystemSettingsPanel projectId={projectId} />}
+        <TabsContent value="ecosystem" className="d-tab">
+          <EcosystemSettingsPanel projectId={project.id} />
         </TabsContent>
       </Tabs>
     </div>

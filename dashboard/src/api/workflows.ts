@@ -108,9 +108,14 @@ export interface WorkflowFilters {
   origin?: string;
 }
 
+/** POST /api/workflows/reconcile (WorkflowReconcileResult): `errors` counts the files it could not read. */
 export interface ReconcileResult {
+  success: boolean;
   ingested: number;
   updated: number;
+  errors: number;
+  /** Every run file looked at, unchanged ones included. */
+  scanned: number;
 }
 
 // 兼容两种端点契约：APIListResponse<T>（{data,total,message}，对齐 events/teams）

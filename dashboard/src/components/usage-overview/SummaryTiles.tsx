@@ -6,6 +6,7 @@ import { streaks } from '@/lib/usageChart';
 import { FigureList } from './FigureList';
 import { headline, leftOutNotes, messagesMeasure, NO_NUMBER, tokensMeasure, type Measure, type Reading } from './measures';
 
+/** One figure as the overview's: the number, what it counts, and a note under them. */
 function Tile({ label, value, note, details }: {
   label: string;
   value: string;
@@ -13,21 +14,20 @@ function Tile({ label, value, note, details }: {
   /** What the number is made of, where pointing at it says more than it does. */
   details?: ReactNode;
 }) {
-  const figure = <span className="text-2xl font-semibold tracking-tight tabular-nums">{value}</span>;
   return (
-    <div className="rounded-xl border bg-card p-4">
-      <p className="text-xs text-muted-foreground">{label}</p>
-      <p className="mt-1">
+    <div className={value === NO_NUMBER ? 'nil' : undefined}>
+      <dd className="num">
         {details ? (
           <Tooltip>
             <TooltipTrigger render={<button type="button" className="cursor-help rounded text-left focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none" />}>
-              {figure}
+              {value}
             </TooltipTrigger>
             <TooltipContent>{details}</TooltipContent>
           </Tooltip>
-        ) : figure}
-      </p>
-      {note && <p className="mt-0.5 text-[11px] text-muted-foreground">{note}</p>}
+        ) : value}
+      </dd>
+      <dt>{label}</dt>
+      {note && <small>{note}</small>}
     </div>
   );
 }
@@ -42,7 +42,7 @@ function Details({ reading }: { reading: Reading }) {
   );
 }
 
-/** The last thirty days in five numbers; a dash where there is nothing to count yet. */
+/** The last thirty days in five numbers, named once; a dash where there is nothing to count yet. */
 export function SummaryTiles({ series, amounts }: {
   series: UsageSeries;
   /** The measure of what usage costs. */
@@ -59,12 +59,15 @@ export function SummaryTiles({ series, amounts }: {
   });
   const run = streaks(series.buckets.map((step) => step.active));
   return (
-    <div className="grid grid-cols-2 gap-3 *:first:col-span-2 lg:grid-cols-5 lg:*:first:col-span-1">
-      <Tile label={t.last30(amounts.name)} {...amount} />
-      <Tile label={t.last30(t.measureMessages)} value={messages.value} />
-      <Tile label={t.last30(t.outputTile)} {...output} />
-      <Tile label={t.last30(t.activeDays)} value={shown(t.days(month.filter((step) => step.active).length))} />
-      <Tile label={t.streak} value={shown(t.days(run.current))} note={empty ? undefined : t.streakNote(run.longest)} />
-    </div>
+    <section className="d-panel d-state" aria-label={t.last30}>
+      <p className="d-meta">{t.last30}</p>
+      <dl>
+        <Tile label={amounts.name} {...amount} />
+        <Tile label={t.measureMessages} value={messages.value} />
+        <Tile label={t.outputTile} {...output} />
+        <Tile label={t.activeDays} value={shown(t.days(month.filter((step) => step.active).length))} />
+        <Tile label={t.streak} value={shown(t.days(run.current))} note={empty ? undefined : t.streakNote(run.longest)} />
+      </dl>
+    </section>
   );
 }

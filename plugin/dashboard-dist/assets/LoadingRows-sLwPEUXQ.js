@@ -1,0 +1,1 @@
+import{j as s,x as e,z as n}from"./index-zUxECweX.js";function i({count:r=3,height:a="h-12"}){return s.jsx("div",{className:"d-rows",children:Array.from({length:r},(t,o)=>s.jsx(e,{className:n(a,"w-full")},o))})}export{i as L};

@@ -23,15 +23,6 @@
       ]
     },
     {
-      "family": "team-dashboard-summary",
-      "request": "/api/teams/dashboard/summary?current=true&recent_members=10",
-      "tables": [
-        "agents",
-        "tasks",
-        "teams"
-      ]
-    },
-    {
       "family": "team-live-agents",
       "request": "/api/teams/dashboard/live-agents?recent_members=0",
       "tables": [
@@ -97,6 +88,31 @@
       "request": "/api/task-wall/waiting-user",
       "tables": [
         "tasks"
+      ]
+    },
+    {
+      "family": "notices",
+      "request": "/api/notices/summary?language=en",
+      "tables": [
+        "leader_briefings",
+        "notice_deliveries",
+        "notices",
+        "tasks"
+      ]
+    },
+    {
+      "family": "notices",
+      "request": "/api/notices?status=waiting&language=en&limit=50",
+      "tables": [
+        "notice_deliveries",
+        "notices"
+      ]
+    },
+    {
+      "family": "briefings",
+      "request": "/api/leader-briefings?status=pending&real_only=true",
+      "tables": [
+        "leader_briefings"
       ]
     },
     {
@@ -186,6 +202,16 @@
         "events",
         "projects",
         "task_memos",
+        "tasks",
+        "teams"
+      ]
+    },
+    {
+      "family": "overview",
+      "request": "/api/overview",
+      "tables": [
+        "agents",
+        "projects",
         "tasks",
         "teams"
       ]
@@ -458,6 +484,64 @@
         "tasks"
       ]
     },
+    "a notice waits on the user": {
+      "changed": [
+        "notices"
+      ],
+      "events": [],
+      "tables": [
+        "notices"
+      ]
+    },
+    "snooze a notice": {
+      "changed": [
+        "notices"
+      ],
+      "events": [],
+      "tables": [
+        "notices"
+      ]
+    },
+    "clear a notice": {
+      "changed": [
+        "notices"
+      ],
+      "events": [],
+      "tables": [
+        "notices"
+      ]
+    },
+    "ask the user to decide": {
+      "changed": [
+        "leader_briefings"
+      ],
+      "events": [],
+      "tables": [
+        "leader_briefings"
+      ]
+    },
+    "resolve a decision": {
+      "changed": [
+        "events",
+        "leader_briefings"
+      ],
+      "events": [
+        "decision.briefing_resolved"
+      ],
+      "tables": [
+        "events",
+        "leader_briefings"
+      ]
+    },
+    "dismiss a decision": {
+      "changed": [
+        "leader_briefings"
+      ],
+      "events": [],
+      "tables": [
+        "leader_briefings"
+      ]
+    },
     "open a meeting": {
       "changed": [
         "events",
@@ -546,6 +630,7 @@
     },
     "delete a project": {
       "changed": [
+        "leader_briefings",
         "phases",
         "projects",
         "task_create_batches",
@@ -554,6 +639,7 @@
       ],
       "events": [],
       "tables": [
+        "leader_briefings",
         "phases",
         "projects",
         "task_create_batches",

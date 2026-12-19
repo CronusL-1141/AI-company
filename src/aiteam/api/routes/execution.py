@@ -59,15 +59,20 @@ async def list_execution_lanes(
     span: Literal["window", "all"] = Query("window", description="all：整个会话，不带 start/end"),
     harness: HarnessId | None = Query(None, description="只看这个宿主的泳道"),
     live_only: bool = Query(False, description="只看运行中与无活动的泳道"),
+    finished_only: bool = Query(
+        False, description="只看已收工的子 agent（交卷或结束，不含 Leader），与总览的已收工数同口径；"
+                           "不与 live_only 同用"),
     limit: int = Query(LANE_PAGE_DEFAULT, ge=1, le=LANE_PAGE_MAX),
     cursor: str | None = Query(None, max_length=512),
     repo: StorageRepository = Depends(get_repository),
 ) -> ExecutionLanes:
     """一个会话在时间窗内的泳道：Leader 与子 agent 的活动桶、标记与摘要，按派工时间分页。"""
     window_start, window_end = _window(start, end, span)
+    if live_only and finished_only:
+        raise HTTPException(status_code=422, detail="live_only and finished_only exclude each other")
     query = execution_lanes.LaneQuery(
         session_id=session_id, start=window_start, end=window_end, span_all=span == "all",
-        harness=harness, live_only=live_only, limit=limit, cursor=cursor,
+        harness=harness, live_only=live_only, finished_only=finished_only, limit=limit, cursor=cursor,
     )
     try:
         result = await execution_lanes.session_lanes(repo.db_url, query)
@@ -99,11 +104,13 @@ async def list_project_session_runs(
     repo: StorageRepository = Depends(get_repository),
 ) -> SessionRunsPage:
     """项目的历史团队行（会话、workflow 与其他团队），新的在前；会话行带子 agent 数、活跃时长、用量与活动条。"""
-    if await repo.get_project(project_id) is None:
+    project = await repo.get_project(project_id)
+    if project is None:
         raise HTTPException(status_code=404, detail=f"Project '{project_id}' not found")
     try:
         return await execution_lanes.project_session_runs(
             repo.db_url, project_id, limit=limit, cursor=cursor, only_with_subagents=only_with_subagents,
+            root_path=project.root_path or "",
         )
     except execution_lanes.CursorError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc

@@ -19,6 +19,11 @@ export function laneStateLabel(t: Translations, state: LaneState, idleMs: number
   }
 }
 
+/** A usage metric in words (`usage_sum`, `ctx_last`); a metric newer than this page as written. */
+export function metricName(t: Translations, metric: string): string {
+  return t.execution.metricNames[metric as keyof Translations['execution']['metricNames']] ?? metric;
+}
+
 export function isLive(state: LaneState): boolean {
   return state === 'running' || state === 'idle';
 }

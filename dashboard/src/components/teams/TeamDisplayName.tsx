@@ -14,7 +14,7 @@ export function TeamDisplayName({ team }: { team: Team }) {
   return (
     <span className="inline-flex flex-col leading-tight">
       <span>{run?.name || team.name}</span>
-      <span className="font-mono text-[10px] font-normal text-muted-foreground/60">
+      <span className="font-mono text-[10px] font-normal text-muted-foreground">
         {wfId}
       </span>
     </span>

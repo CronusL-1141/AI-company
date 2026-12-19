@@ -48,7 +48,7 @@ test('each tier the API sends has its own colour, whatever the percentage', () =
   // The same 52.3% under the three tiers: the colour follows the tier, not the share
   // of the window (a 1M window puts 400k at 40% and 600k at 60%).
   const seen = new Map();
-  for (const [tier, bar] of [['reuse', 'bg-green-500'], ['small_only', 'bg-yellow-500'], ['handoff', 'bg-red-500']]) {
+  for (const [tier, bar] of [['reuse', 'bg-success'], ['small_only', 'bg-warning'], ['handoff', 'bg-destructive']]) {
     const markup = render({ ctx_pct: 52.3, ctx_tokens: 523_000, ctx_tier: tier });
     assert.match(markup, new RegExp(`data-ctx-tier="${tier}"`));
     const { bar: barClass, text } = colours(markup);
@@ -60,7 +60,7 @@ test('each tier the API sends has its own colour, whatever the percentage', () =
 
 test('a row without a tier keeps the neutral bar', () => {
   const { bar, text } = colours(render({ ctx_pct: 90, ctx_tokens: 900_000 }));
-  assert.ok(!/bg-(green|yellow|red)-500/.test(bar), bar);
+  assert.ok(!/bg-(success|warning|destructive)\b/.test(bar), bar);
   assert.equal(text, 'text-muted-foreground');
 });
 

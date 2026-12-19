@@ -1,15 +1,22 @@
 import { useQuery, type QueryClient } from '@tanstack/react-query';
 import { apiFetch } from '@/api/client';
 
-interface ServiceHealth {
+/** GET /api/health (aiteam.types.HealthAnswer): what the pages read of it. */
+export interface ServiceHealth {
   status: string;
   version: string;
   /** Interface generations the service speaks; a service before 1.19 names none. */
   contract?: { current: number };
+  pid?: number;
+  db_path?: string;
+  data_dir?: string;
+  cc_config_dir?: string;
+  /** Where the running code came from: a source checkout, the desktop app or an installed package. */
+  provider?: { kind: string; code_root: string; python: string } | null;
 }
 
 /** The first interface generation (API_CONTRACT in hook_core.py) with every endpoint the pages use. */
-const PAGES_NEED_CONTRACT = 8;
+const PAGES_NEED_CONTRACT = 9;
 
 function isOutdated({ contract }: ServiceHealth) {
   return (contract?.current ?? 0) < PAGES_NEED_CONTRACT;

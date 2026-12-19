@@ -16,8 +16,8 @@ export function TaskWriteFeedback({ error, onAcceptRevision, onOpenTask, pending
   const t = useT();
   if (!error) return null;
   const detail = error instanceof ApiHttpError && error.detail && typeof error.detail === 'object' ? error.detail as ConflictDetail : null;
-  return <div role="alert" className="space-y-2 rounded-md border border-destructive/40 p-3 text-sm">
-    <p className="text-destructive">{detail?.current_revision != null ? t.taskManage.conflict : error.message}</p>
+  return <div role="alert" className="space-y-2 rounded-md border border-destructive-line p-3 text-sm">
+    <p className="text-destructive-ink">{detail?.current_revision != null ? t.taskManage.conflict : error.message}</p>
     {detail?.open_subtasks && <div><p>{t.taskManage.openSubtasks}</p><ul className="list-disc pl-5">{detail.open_subtasks.map((child) => <li key={child.id} className="break-words"><button type="button" onClick={() => onOpenTask(child.id)} className="rounded-md px-1 py-1 text-left underline underline-offset-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">{child.title}</button></li>)}</ul></div>}
     {detail?.current_task && <div className="space-y-1 break-words text-xs text-muted-foreground">
       <p>{detail.current_task.title} · {detail.current_task.status} · revision {detail.current_revision}</p>

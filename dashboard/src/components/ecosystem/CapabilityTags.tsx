@@ -1,7 +1,7 @@
 import { Tag, Sparkles, ShieldAlert, Award, Info } from 'lucide-react';
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import type { EcosystemTag } from '@/api/ecosystem';
+import { categoryTag } from '@/lib/seriesColours';
 
 interface CapabilityTagsProps {
   tags: EcosystemTag[];
@@ -13,21 +13,21 @@ function categoryStyle(category: string): { className: string; label: string; Ic
     case 'capability':
       return {
         className:
-          'bg-blue-100 text-blue-700 border-blue-200 dark:bg-blue-900/40 dark:text-blue-300 dark:border-blue-800',
+          categoryTag(1),
         label: '能力',
         Icon: Sparkles,
       };
     case 'maturity':
       return {
         className:
-          'bg-emerald-100 text-emerald-700 border-emerald-200 dark:bg-emerald-900/40 dark:text-emerald-300 dark:border-emerald-800',
+          categoryTag(3),
         label: '成熟度',
         Icon: Award,
       };
     case 'risk':
       return {
         className:
-          'bg-rose-100 text-rose-700 border-rose-200 dark:bg-rose-900/40 dark:text-rose-300 dark:border-rose-800',
+          'bg-destructive-soft text-destructive-ink border-destructive-line',
         label: '风险',
         Icon: ShieldAlert,
       };
@@ -54,18 +54,16 @@ const SOURCE_LABELS: Record<string, string> = {
 export function CapabilityTags({ tags }: CapabilityTagsProps) {
   if (!tags || tags.length === 0) {
     return (
-      <Card>
-        <CardHeader>
-          <CardTitle className="text-base flex items-center gap-2">
+      <section className="d-panel">
+          <h2 className="d-head">
             <Tag className="h-4 w-4" aria-hidden="true" />
             能力标签
-          </CardTitle>
-        </CardHeader>
-        <CardContent className="text-sm text-muted-foreground flex items-center gap-2">
+          </h2>
+        <div className="text-sm text-muted-foreground flex items-center gap-2">
           <Info className="h-4 w-4 shrink-0" aria-hidden="true" />
-          暂无能力标签 — 等待 ecosystem-tagger 处理。
-        </CardContent>
-      </Card>
+          暂无能力标签
+        </div>
+      </section>
     );
   }
 
@@ -84,14 +82,12 @@ export function CapabilityTags({ tags }: CapabilityTagsProps) {
   });
 
   return (
-    <Card>
-      <CardHeader>
-        <CardTitle className="text-base flex items-center gap-2">
+    <section className="d-panel">
+        <h2 className="d-head">
           <Tag className="h-4 w-4" aria-hidden="true" />
           能力标签 ({tags.length})
-        </CardTitle>
-      </CardHeader>
-      <CardContent className="space-y-3">
+        </h2>
+      <div className="space-y-3">
         {sortedCategories.map((cat) => {
           const { className, label, Icon } = categoryStyle(cat);
           return (
@@ -123,7 +119,7 @@ export function CapabilityTags({ tags }: CapabilityTagsProps) {
             </div>
           );
         })}
-      </CardContent>
-    </Card>
+      </div>
+    </section>
   );
 }

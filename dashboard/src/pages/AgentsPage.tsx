@@ -1,22 +1,17 @@
-import { useState, useMemo } from 'react';
+import { useMemo, useState } from 'react';
+import { ChevronLeft, Search } from 'lucide-react';
 import { Input } from '@/components/ui/input';
-import { Card, CardContent } from '@/components/ui/card';
-import { Skeleton } from '@/components/ui/skeleton';
-import { Badge } from '@/components/ui/badge';
-import { Button } from '@/components/ui/button';
+import { LoadingRows } from '@/components/desk/LoadingRows';
 import { Textarea } from '@/components/ui/textarea';
 import { Label } from '@/components/ui/label';
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select';
-import { Bot, Search, AlertCircle, CheckCircle2 } from 'lucide-react';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import { useAddressParam } from '@/hooks/useAddressParam';
 import { useAgentTemplates, useUpdateAgentTemplate } from '@/api/agentsConfig';
-import type { AgentTemplate } from '@/api/agentsConfig';
-import { useT } from '@/i18n';
+import type { AgentTemplate, AgentTemplateUpdate } from '@/api/agentsConfig';
+import { useT, type Translations } from '@/i18n';
+import { cn } from '@/lib/utils';
+
+type Texts = Translations['agents'];
 
 const COLOR_OPTIONS = [
   { value: 'purple', label: 'Purple', cls: 'bg-purple-500' },
@@ -30,369 +25,167 @@ const COLOR_OPTIONS = [
   { value: 'gray', label: 'Gray', cls: 'bg-gray-500' },
 ];
 
-// 值为 CC 层级别名（自动解析为该层级最新版），标签不写死版本号——
-// 具体可用版本清单见 SettingsPage「模型治理」（transcript 真相源自动拉取）
+// The values are the host's tier aliases (each resolves to the newest model of its tier), so no
+// label names a version.
 const MODEL_OPTIONS = [
-  { value: 'fable', labelKey: 'modelFable' as const },
-  { value: 'opus', labelKey: 'modelOpus' as const },
-  { value: 'sonnet', labelKey: 'modelSonnet' as const },
-  { value: 'haiku', labelKey: 'modelHaiku' as const },
-];
+  { value: 'fable', labelKey: 'modelFable' },
+  { value: 'opus', labelKey: 'modelOpus' },
+  { value: 'sonnet', labelKey: 'modelSonnet' },
+  { value: 'haiku', labelKey: 'modelHaiku' },
+] as const;
 
-function getGroupKey(filename: string): string {
-  const prefix = filename.split('-')[0];
-  const knownGroups: Record<string, string> = {
-    engineering: 'engineering',
-    management: 'management',
-    testing: 'testing',
-    support: 'support',
-    specialized: 'specialized',
-    meeting: 'support',
-    team: 'management',
-    tech: 'management',
-  };
-  return knownGroups[prefix] ?? 'other';
+const GROUP_ORDER = ['engineering', 'management', 'testing', 'support', 'specialized', 'other'] as const;
+type Group = (typeof GROUP_ORDER)[number];
+const PREFIX_GROUP: Record<string, Group> = {
+  engineering: 'engineering', management: 'management', testing: 'testing', support: 'support',
+  specialized: 'specialized', meeting: 'support', team: 'management', tech: 'management',
+};
+
+function groupOf(filename: string): Group {
+  return PREFIX_GROUP[filename.split('-')[0]] ?? 'other';
 }
 
-function getColorClass(color: string): string {
-  return COLOR_OPTIONS.find((c) => c.value === color)?.cls ?? 'bg-gray-400';
+function swatch(color: string): string {
+  return COLOR_OPTIONS.find((option) => option.value === color)?.cls ?? 'bg-muted-foreground';
 }
 
-// Left panel: single agent card
-function AgentCard({
-  agent,
-  selected,
-  onClick,
-}: {
-  agent: AgentTemplate;
-  selected: boolean;
-  onClick: () => void;
-}) {
+function modelName(model: string, t: Texts): string {
+  const option = MODEL_OPTIONS.find((item) => item.value === model);
+  return option ? t[option.labelKey] : model;
+}
+
+function TemplateRow({ agent, open, onOpen, t }: { agent: AgentTemplate; open: boolean; onOpen: () => void; t: Texts }) {
   return (
-    <button
-      type="button"
-      onClick={onClick}
-      className={`w-full text-left rounded-lg border p-3 transition-colors hover:bg-accent focus:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
-        selected ? 'border-primary bg-accent' : 'border-border'
-      }`}
-      aria-pressed={selected}
-      aria-label={agent.name}
-    >
-      <div className="flex items-start gap-2">
-        <span
-          className={`mt-1 h-2.5 w-2.5 shrink-0 rounded-full ${getColorClass(agent.color)}`}
-          aria-hidden="true"
-        />
-        <div className="min-w-0 flex-1">
-          <p className="truncate font-medium text-sm leading-snug">{agent.name}</p>
-          {agent.description && (
-            <p className="mt-0.5 line-clamp-2 text-[11px] text-muted-foreground leading-snug">
-              {agent.description}
-            </p>
-          )}
-          <div className="mt-1 flex flex-wrap gap-1">
-            {agent.model && (
-              <Badge variant="secondary" className="text-[10px] px-1.5 py-0">
-                {agent.model}
-              </Badge>
-            )}
-          </div>
-        </div>
-      </div>
+    <button type="button" className="d-row d-tpl" data-template-row aria-pressed={open} onClick={onOpen} title={agent.description}>
+      <i className={cn('d-swatch', swatch(agent.color))} aria-hidden="true" />
+      <span className="d-what">
+        <strong className="cut">{agent.name}</strong>
+        {agent.description && <small className="cut">{agent.description}</small>}
+      </span>
+      {agent.model && <span className="d-tag mute" title={modelName(agent.model, t)}>{agent.model}</span>}
     </button>
   );
 }
 
-// Right panel: edit form
-function AgentEditPanel({ agent }: { agent: AgentTemplate }) {
-  const t = useT();
-  const { mutateAsync, isPending } = useUpdateAgentTemplate();
+/** One template's fields, saved together; what the save did is said beside the button. */
+function TemplateEditor({ agent, onClose, t }: { agent: AgentTemplate; onClose: () => void; t: Texts }) {
+  const save = useUpdateAgentTemplate();
+  const [draft, setDraft] = useState<AgentTemplateUpdate>(() => ({
+    name: agent.name, description: agent.description, model: agent.model, color: agent.color, prompt: agent.prompt,
+  }));
+  const edit = (field: keyof AgentTemplateUpdate, value: string) => setDraft((was) => ({ ...was, [field]: value }));
 
-  const [description, setDescription] = useState(agent.description);
-  const [model, setModel] = useState(agent.model);
-  const [color, setColor] = useState(agent.color);
-  const [prompt, setPrompt] = useState(agent.prompt);
-  const [saveStatus, setSaveStatus] = useState<'idle' | 'success' | 'error'>('idle');
-  const [errorMsg, setErrorMsg] = useState('');
-
-  // Reset fields when switching agents
-  const agentKey = agent.filename;
-
-  // Use key prop on the parent in the parent component to force remount on agent change
-
-  async function handleSave() {
-    setSaveStatus('idle');
-    setErrorMsg('');
-    try {
-      await mutateAsync({
-        filename: agent.filename,
-        data: { name: agent.name, description, model, color, prompt },
-      });
-      setSaveStatus('success');
-      setTimeout(() => setSaveStatus('idle'), 2000);
-    } catch (err) {
-      setSaveStatus('error');
-      setErrorMsg(err instanceof Error ? err.message : String(err));
-    }
-  }
+  const submit = () => save.mutate({ filename: agent.filename, data: draft });
+  // Saved is what the last save sent, while the draft still says the same.
+  const sent = save.variables?.data;
+  const saved = save.isSuccess && !!sent
+    && (Object.keys(draft) as (keyof AgentTemplateUpdate)[]).every((field) => sent[field] === draft[field]);
 
   return (
-    <div key={agentKey} className="flex flex-col h-full overflow-hidden">
-      {/* Header */}
-      <div className="border-b px-4 py-3 shrink-0 flex items-center justify-between">
-        <div className="flex items-center gap-2">
-          <span
-            className={`h-3 w-3 rounded-full ${getColorClass(color)}`}
-            aria-hidden="true"
-          />
-          <h2 className="font-semibold text-base">{agent.name}</h2>
+    <article className="d-panel d-tpl-edit" aria-label={agent.name}>
+      <button type="button" className="d-crumb" onClick={onClose}><ChevronLeft aria-hidden="true" />{t.backToList}</button>
+      <header className="d-bar">
+        <i className={cn('d-swatch big', swatch(draft.color))} aria-hidden="true" />
+        <h2 className="cut" title={agent.filename}>{agent.name}</h2>
+        <span className="d-meta end">
+          {saved && <span role="status" className="ok">{t.saveSuccess}</span>}
+          {save.isError && <span role="alert" className="bad">{t.saveFailed(save.error.message)}</span>}
+        </span>
+        <button type="button" className="d-btn solid" onClick={submit} disabled={save.isPending}>
+          {save.isPending ? t.saving : t.save}
+        </button>
+      </header>
+      <div className="d-tpl-fields">
+        {/* One line: a newline would break the file's front matter. */}
+        <div className="wide">
+          <Label htmlFor="agent-description">{t.fieldDescription}</Label>
+          <Input id="agent-description" value={draft.description} onChange={(e) => edit('description', e.target.value)} placeholder={t.descPlaceholder} />
         </div>
-        <div className="flex items-center gap-2">
-          {saveStatus === 'success' && (
-            <span className="flex items-center gap-1 text-sm text-green-600">
-              <CheckCircle2 className="h-4 w-4" />
-              {t.agents.saveSuccess}
-            </span>
-          )}
-          {saveStatus === 'error' && (
-            <span className="flex items-center gap-1 text-sm text-destructive">
-              <AlertCircle className="h-4 w-4" />
-              {t.agents.saveFailed(errorMsg)}
-            </span>
-          )}
-          <Button
-            onClick={handleSave}
-            disabled={isPending}
-            size="sm"
-            aria-label={t.agents.save}
-          >
-            {isPending ? t.agents.saving : t.agents.save}
-          </Button>
+        <div>
+          <Label htmlFor="agent-model">{t.fieldModel}</Label>
+          <Select value={draft.model} onValueChange={(value) => edit('model', value ?? '')}>
+            <SelectTrigger id="agent-model" className="w-full">
+              <SelectValue placeholder={t.fieldModel}>{(value: string) => modelName(value, t)}</SelectValue>
+            </SelectTrigger>
+            <SelectContent>
+              {MODEL_OPTIONS.map((option) => <SelectItem key={option.value} value={option.value}>{t[option.labelKey]}</SelectItem>)}
+            </SelectContent>
+          </Select>
         </div>
-      </div>
-
-      {/* Form */}
-      <div className="flex-1 overflow-auto p-4 space-y-4">
-        {/* Name (read-only) */}
-        <div className="space-y-1.5">
-          <Label className="text-sm font-medium">{t.agents.fieldName}</Label>
-          <Input value={agent.name} readOnly className="bg-muted text-muted-foreground" />
+        <div>
+          <Label htmlFor="agent-color">{t.fieldColor}</Label>
+          <Select value={draft.color} onValueChange={(value) => edit('color', value ?? '')}>
+            <SelectTrigger id="agent-color" className="w-full"><SelectValue placeholder={t.fieldColor} /></SelectTrigger>
+            <SelectContent>
+              {COLOR_OPTIONS.map((option) => (
+                <SelectItem key={option.value} value={option.value}>
+                  <span className="flex items-center gap-2"><i className={cn('d-swatch', option.cls)} aria-hidden="true" />{option.label}</span>
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
         </div>
-
-        {/* Description — single-line to avoid newlines breaking YAML frontmatter */}
-        <div className="space-y-1.5">
-          <Label htmlFor="agent-description" className="text-sm font-medium">
-            {t.agents.fieldDescription}
-          </Label>
-          <Input
-            id="agent-description"
-            value={description}
-            onChange={(e) => setDescription(e.target.value)}
-            placeholder={t.agents.descPlaceholder}
-          />
-        </div>
-
-        {/* Model + Color row */}
-        <div className="grid grid-cols-2 gap-3">
-          <div className="space-y-1.5">
-            <Label htmlFor="agent-model" className="text-sm font-medium">
-              {t.agents.fieldModel}
-            </Label>
-            <Select value={model} onValueChange={(v) => setModel(v ?? '')}>
-              <SelectTrigger id="agent-model" className="h-9 text-sm">
-                <SelectValue placeholder={t.agents.fieldModel} />
-              </SelectTrigger>
-              <SelectContent>
-                {MODEL_OPTIONS.map((opt) => (
-                  <SelectItem key={opt.value} value={opt.value}>
-                    {t.agents[opt.labelKey]}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
-
-          <div className="space-y-1.5">
-            <Label htmlFor="agent-color" className="text-sm font-medium">
-              {t.agents.fieldColor}
-            </Label>
-            <Select value={color} onValueChange={(v) => setColor(v ?? '')}>
-              <SelectTrigger id="agent-color" className="h-9 text-sm">
-                <SelectValue placeholder={t.agents.fieldColor} />
-              </SelectTrigger>
-              <SelectContent>
-                {COLOR_OPTIONS.map((opt) => (
-                  <SelectItem key={opt.value} value={opt.value}>
-                    <div className="flex items-center gap-2">
-                      <span className={`h-3 w-3 rounded-full ${opt.cls}`} aria-hidden="true" />
-                      {opt.label}
-                    </div>
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
-        </div>
-
-        {/* Prompt */}
-        <div className="space-y-1.5">
-          <Label htmlFor="agent-prompt" className="text-sm font-medium">
-            {t.agents.fieldPrompt}
-          </Label>
-          <Textarea
-            id="agent-prompt"
-            value={prompt}
-            onChange={(e) => setPrompt(e.target.value)}
-            placeholder={t.agents.promptPlaceholder}
-            rows={18}
-            className="font-mono text-sm resize-y"
-          />
+        <div className="wide">
+          <Label htmlFor="agent-prompt">{t.fieldPrompt}</Label>
+          <Textarea id="agent-prompt" value={draft.prompt} onChange={(e) => edit('prompt', e.target.value)} placeholder={t.promptPlaceholder}
+            rows={18} className="resize-y font-mono text-sm" />
         </div>
       </div>
-    </div>
+    </article>
   );
 }
 
-// Empty state for right panel
-function EmptyEditPanel() {
-  const t = useT();
-  return (
-    <div className="flex h-full items-center justify-center text-muted-foreground">
-      <div className="text-center space-y-2">
-        <Bot className="mx-auto h-10 w-10 opacity-30" />
-        <p className="text-sm">{t.agents.selectAgent}</p>
-      </div>
-    </div>
-  );
-}
-
-// Group label mapping
-function groupLabel(key: string, t: ReturnType<typeof useT>): string {
-  const map: Record<string, string> = {
-    engineering: t.agents.groupEngineering,
-    management: t.agents.groupManagement,
-    testing: t.agents.groupTesting,
-    support: t.agents.groupSupport,
-    specialized: t.agents.groupSpecialized,
-    other: t.agents.groupOther,
-  };
-  return map[key] ?? key;
-}
-
+/**
+ * /agents: the agent templates, by group, and the one opened beside them to edit. The open template
+ * is in the address.
+ */
 export function AgentsPage() {
-  const t = useT();
-  const { data: agents = [], isLoading, error } = useAgentTemplates();
+  const t = useT().agents;
+  const { data, isLoading, error } = useAgentTemplates();
+  const agents = useMemo(() => data?.data ?? [], [data?.data]);
   const [search, setSearch] = useState('');
-  const [selectedFilename, setSelectedFilename] = useState<string | null>(null);
+  const [openName, setOpenName] = useAddressParam('template');
+  const opened = agents.find((agent) => agent.filename === openName) ?? null;
 
-  const selectedAgent = useMemo(
-    () => agents.find((a) => a.filename === selectedFilename) ?? null,
-    [agents, selectedFilename],
-  );
-
-  // Filter and group
-  const grouped = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    const filtered = q
-      ? agents.filter(
-          (a) =>
-            a.name.toLowerCase().includes(q) ||
-            a.description.toLowerCase().includes(q),
-        )
+  const groups = useMemo(() => {
+    const needle = search.trim().toLowerCase();
+    const shown = needle
+      ? agents.filter((agent) => agent.name.toLowerCase().includes(needle) || agent.description.toLowerCase().includes(needle))
       : agents;
-
-    const groups: Record<string, AgentTemplate[]> = {};
-    for (const agent of filtered) {
-      const key = getGroupKey(agent.filename);
-      (groups[key] ??= []).push(agent);
-    }
-    return groups;
+    return GROUP_ORDER.map((group) => [group, shown.filter((agent) => groupOf(agent.filename) === group)] as const)
+      .filter(([, members]) => members.length > 0);
   }, [agents, search]);
 
-  const groupOrder = ['engineering', 'management', 'testing', 'support', 'specialized', 'other'];
-
   return (
-    <div className="flex h-full flex-col gap-0">
-      {/* Page header */}
-      <div className="border-b px-6 py-4">
-        <h1 className="text-xl font-semibold">{t.agents.title}</h1>
+    <div className={cn('d-page d-agents', opened && 'reading')}>
+      <div className="d-bar">
+        <label className="d-search">
+          <Search aria-hidden="true" />
+          <input type="search" value={search} placeholder={t.searchPlaceholder} aria-label={t.searchPlaceholder}
+            onChange={(event) => setSearch(event.target.value)} />
+        </label>
+        <span className="d-meta num end">{t.count(agents.length)}</span>
       </div>
-
-      {/* Two-panel layout */}
-      <div className="flex flex-1 overflow-hidden">
-        {/* Left: agent list */}
-        <aside className="flex w-72 shrink-0 flex-col border-r">
-          {/* Search */}
-          <div className="border-b p-3">
-            <div className="relative">
-              <Search className="absolute left-2.5 top-2.5 h-3.5 w-3.5 text-muted-foreground" />
-              <Input
-                placeholder={t.agents.searchPlaceholder}
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                className="pl-8 h-8 text-sm"
-                aria-label={t.agents.searchPlaceholder}
-              />
-            </div>
-          </div>
-
-          {/* List */}
-          <div className="flex-1 overflow-y-auto p-2 space-y-3">
-            {isLoading && (
-              <>
-                <Skeleton className="h-16 w-full rounded-lg" />
-                <Skeleton className="h-16 w-full rounded-lg" />
-                <Skeleton className="h-16 w-full rounded-lg" />
-              </>
-            )}
-            {error && (
-              <div className="flex items-center gap-2 p-3 text-destructive text-sm">
-                <AlertCircle className="h-4 w-4 shrink-0" />
-                <span>{t.agents.loadFailed(error.message)}</span>
+      <div className="d-read">
+        {/* Where there is no room for both, the list steps aside for the opened template (pages.css). */}
+        <nav className="d-panel d-tpl-list" aria-label={t.listLabel}>
+          {isLoading && <LoadingRows height="h-11" />}
+          {error && <p role="alert" className="d-trouble inline">{t.loadFailed(error.message)}</p>}
+          {data?.problem && <p role="alert" className="d-note">{data.problem}</p>}
+          {!isLoading && !error && agents.length === 0 && <p className="d-none">{t.noAgents}</p>}
+          {groups.map(([group, members]) => (
+            <section key={group} className="d-block" aria-label={t.groups[group]}>
+              {groups.length > 1 && <h3>{t.groups[group]}<span className="num"> {members.length}</span></h3>}
+              <div className="d-rows">
+                {members.map((agent) => (
+                  <TemplateRow key={agent.filename} agent={agent} open={agent.filename === openName}
+                    onOpen={() => setOpenName(agent.filename)} t={t} />
+                ))}
               </div>
-            )}
-            {!isLoading && !error && agents.length === 0 && (
-              <div className="p-4 text-center text-sm text-muted-foreground space-y-1">
-                <p>{t.agents.noAgents}</p>
-                <p className="text-xs">{t.agents.noAgentsHint}</p>
-              </div>
-            )}
-            {groupOrder.map((key) => {
-              const items = grouped[key];
-              if (!items || items.length === 0) return null;
-              return (
-                <div key={key}>
-                  <p className="mb-1 px-1 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
-                    {groupLabel(key, t)}
-                  </p>
-                  <div className="space-y-1">
-                    {items.map((agent) => (
-                      <AgentCard
-                        key={agent.filename}
-                        agent={agent}
-                        selected={selectedFilename === agent.filename}
-                        onClick={() => setSelectedFilename(agent.filename)}
-                      />
-                    ))}
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        </aside>
-
-        {/* Right: edit panel */}
-        <main className="flex-1 overflow-hidden">
-          <Card className="h-full rounded-none border-0 shadow-none">
-            <CardContent className="h-full p-0">
-              {selectedAgent ? (
-                <AgentEditPanel key={selectedAgent.filename} agent={selectedAgent} />
-              ) : (
-                <EmptyEditPanel />
-              )}
-            </CardContent>
-          </Card>
-        </main>
+            </section>
+          ))}
+        </nav>
+        {opened && <TemplateEditor key={opened.filename} agent={opened} onClose={() => setOpenName('')} t={t} />}
       </div>
     </div>
   );

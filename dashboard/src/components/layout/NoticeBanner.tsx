@@ -17,9 +17,9 @@ export function NoticeBanner() {
   return (
     <div
       role="status"
-      className="flex flex-wrap items-center gap-2 border-b border-yellow-500/30 bg-yellow-500/10 px-6 py-2 text-sm"
+      className="flex flex-wrap items-center gap-2 border-b border-warning-line bg-warning-soft px-6 py-2 text-sm"
     >
-      <AlertTriangle className="h-4 w-4 shrink-0 text-yellow-600" />
+      <AlertTriangle className="h-4 w-4 shrink-0 text-warning-ink" />
       <span className="min-w-0 flex-1 break-words">{noticeText(top.user_line)}</span>
       {others > 0 && (
         <span className="text-xs text-muted-foreground">{t.notices.bannerMore(others)}</span>

@@ -1,0 +1,483 @@
+/* The pages that sit on the desk's sheet beside the overview: the task wall, the project list, a
+   project's page, the reports, the usage pages and the settings. They speak the overview's language
+   (desk.css: cards, figures, tags, folds) and add the few parts a page of their own needs. Colours
+   are the shared ones of src/theme.css. */
+
+.d-page { display: grid; gap: 20px; align-content: start; font-size: 14px; line-height: 1.5; -webkit-font-smoothing: antialiased; min-width: 0; }
+.d-page :focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+.d-page .num { font-variant-numeric: tabular-nums; }
+.d-page .cut { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.d-page button { cursor: pointer; text-align: start; }
+.d-page button:disabled { cursor: default; opacity: .55; }
+.d-page .end { margin-inline-start: auto; }
+
+/* A grid's one column never grows past its box: long unbroken text is cut, not spilled. */
+:is(.d-panel, .d-task, .d-proj, .d-member, .d-list-item, .d-sec, .d-col, .d-task-wrap, .d-team, .d-work, .d-tab, .d-done-days) { grid-template-columns: minmax(0, 1fr); }
+
+/* ---------- one row of controls above a page ---------- */
+.d-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; min-width: 0; }
+.d-chip { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 8px 0 12px; border-radius: 99px; font-size: 13px; font-weight: 600; background: var(--primary); color: var(--primary-foreground); }
+.d-chip svg { width: 14px; height: 14px; }
+.d-none { color: var(--muted-foreground); font-size: 13px; padding: 4px 2px; }
+.d-trouble.inline { margin: 0; }
+
+/* ---------- a card with room inside, as the overview's panes ---------- */
+.d-panel { display: grid; gap: 16px; min-width: 0; padding: 20px 22px; border-radius: 20px; background: var(--card); box-shadow: var(--shadow-lift), 0 0 0 1px var(--edge); }
+.d-panel > .d-meta { margin-top: -6px; font-size: 13px; }
+.d-meta button.to { color: inherit; }
+.d-meta button.to:hover { color: var(--foreground); text-decoration: underline; text-underline-offset: 3px; text-decoration-thickness: 1px; }
+.d-meta button[aria-pressed="true"] { color: var(--foreground); font-weight: 640; }
+.d-meta .warn { color: var(--warning-ink); }
+.d-meta .bad { color: var(--destructive-ink); }
+.d-sides.three { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+
+/* The figures as filters: each one a button that keeps the figure's look. */
+.d-fig { display: block; margin: -6px -10px; padding: 6px 10px; border-radius: 12px; transition: background .15s; }
+.d-fig:hover { background: var(--accent); }
+.d-fig[aria-pressed="true"] { background: var(--muted); box-shadow: inset 0 0 0 1px var(--border); }
+.d-state .d-fig.nil dd { color: var(--muted-foreground); font-weight: 500; }
+.d-state.compact { gap: 10px; }
+.d-state.compact dd { font-size: 19px; line-height: 24px; }
+.d-state.compact dt { font-size: 12px; gap: 5px; }
+.d-state.compact .d-pcs { height: 6px; }
+
+/* ---------- rows: a list item that opens what it names ---------- */
+.d-rows { display: grid; gap: 1px; min-width: 0; }
+.d-rows.grid { grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); column-gap: 18px; }
+.d-row { display: flex; align-items: center; gap: 10px; width: 100%; min-width: 0; min-height: 34px; padding: 4px 10px; margin-inline: -10px; border-radius: 9px; transition: background .15s; }
+.d-row:hover { background: var(--accent); }
+.d-row .d-what { flex: 1; }
+.d-row strong { font-weight: 560; }
+.d-row .lead { flex: none; min-width: 0; max-width: 132px; font-size: 12px; color: var(--muted-foreground); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.d-row .lead.end { max-width: none; }
+.d-row .d-tag { flex: none; }
+.d-block > h3 .num { color: var(--muted-foreground); font-weight: 500; }
+
+/* ---------- a write's result, at the top right above any dialog (useToast) ---------- */
+.d-toast { position: fixed; top: 16px; right: 16px; z-index: 60; max-width: 24rem; }
+
+/* ---------- tags in every tone ---------- */
+.d-tag.warn { background: var(--warning-soft); color: var(--warning-ink); }
+.d-tag.ok { background: var(--success-soft); color: var(--success-ink); }
+.d-tag.mute { background: var(--muted); color: var(--muted-foreground); }
+.d-fold.warn { color: var(--warning-ink); }
+
+/* ---------- the task wall: three horizon columns of cards ---------- */
+.d-cols { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 22px; align-items: start; min-width: 0; }
+.d-col { display: grid; gap: 14px; min-width: 0; }
+.d-col > .d-head { margin: 0; }
+.d-sec { display: grid; gap: 8px; min-width: 0; }
+.d-sec > h4 { display: flex; gap: 6px; font-size: 12px; font-weight: 600; color: var(--muted-foreground); letter-spacing: .02em; }
+.d-sec > h4 .num { font-weight: 500; }
+.d-task-wrap { display: grid; gap: 3px; min-width: 0; }
+.d-parent { font-size: 12px; color: var(--muted-foreground); padding: 0 4px; border-radius: 6px; }
+.d-parent:hover { color: var(--foreground); }
+.d-task { display: grid; gap: 5px; min-width: 0; padding: 10px 12px 11px; border-radius: 14px; background: var(--card); box-shadow: var(--shadow-rest), 0 0 0 1px var(--edge); cursor: pointer; transition: box-shadow .15s, transform .12s; }
+.d-task:hover { box-shadow: var(--shadow-lift), 0 0 0 1px var(--border); }
+.d-task:active { transform: scale(.995); }
+.d-task.doing { box-shadow: inset 3px 0 0 var(--info), var(--shadow-rest), 0 0 0 1px var(--edge); }
+.d-task.stale { background: var(--muted); box-shadow: inset 3px 0 0 var(--warning), 0 0 0 1px var(--edge); }
+.d-task.stuck { box-shadow: inset 3px 0 0 var(--destructive), var(--shadow-rest), 0 0 0 1px var(--edge); }
+.d-task .top { display: flex; align-items: flex-start; gap: 8px; min-width: 0; }
+.d-task .top strong { flex: 1; min-width: 0; font-weight: 620; line-height: 20px; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
+.d-task .top .d-tag { margin-top: 0; }
+.d-task .m { display: flex; align-items: center; gap: 6px; min-width: 0; font-size: 12px; color: var(--muted-foreground); }
+.d-task .m .d-tag { height: 18px; padding: 0 7px; font-size: 11px; flex: none; }
+.d-task .m .end { flex: none; font-weight: 600; }
+.d-task .n { font-size: 12px; line-height: 17px; color: var(--muted-foreground); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.d-waiting { display: grid; gap: 2px; padding: 8px 12px; border-radius: 12px; border: 1px solid var(--destructive-line); background: var(--card); }
+.d-waiting h5 { font-size: 12px; font-weight: 600; color: var(--destructive-ink); }
+.d-waiting .d-row { margin-inline: -8px; padding-inline: 8px; }
+.d-waiting small { white-space: normal; }
+
+/* finished tasks, folded at the end of the wall */
+.d-done { display: grid; gap: 10px; scroll-margin-top: 12px; }
+.d-done .d-fold { font-size: 14px; color: var(--foreground); font-weight: 560; }
+.d-done .d-fold .ok { color: var(--success); width: 16px; height: 16px; }
+.d-done-days { display: grid; gap: 14px; }
+.d-done-days h4 { font-size: 12px; font-weight: 600; color: var(--muted-foreground); margin-bottom: 2px; }
+.d-done-days > .d-btn { justify-self: start; }
+
+/* a task opened: facts as a small table */
+.d-facts { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px 16px; margin: 0; font-size: 13px; }
+.d-facts dt { font-size: 12px; color: var(--muted-foreground); }
+.d-facts dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.d-facts.times { grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); padding-top: 8px; border-top: 1px solid var(--border); }
+.d-task-dialog .d-block > h3 { font-size: 13px; }
+.d-task-dialog .d-row { margin-inline: 0; }
+
+/* ---------- the project list: one card a project ---------- */
+.d-projects { display: grid; grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); gap: 16px; align-items: start; }
+.d-proj { display: grid; gap: 12px; min-width: 0; padding: 16px 18px 14px; border-radius: 18px; background: var(--card); box-shadow: var(--shadow-rest), 0 0 0 1px var(--edge); }
+.d-proj > header { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.d-proj .name { font-size: 16px; font-weight: 660; letter-spacing: -.01em; color: var(--foreground); }
+.d-proj .name:hover { text-decoration: underline; text-underline-offset: 3px; text-decoration-thickness: 1px; }
+.d-proj .desc { font-size: 13px; line-height: 19px; color: var(--muted-foreground); display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; min-height: 38px; }
+.d-proj > .d-meta { font-size: 12px; }
+.d-proj-run { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+.d-proj-run .bots { display: flex; }
+.d-proj-run .d-bot { width: 22px; }
+.d-proj-run .d-bot + .d-bot { margin-inline-start: -5px; }
+.d-proj-more { display: grid; gap: 6px; padding-top: 4px; border-top: 1px solid var(--border); }
+.d-proj-more .d-fold { margin-top: 4px; }
+.d-icon { display: inline-grid; place-items: center; width: 28px; height: 28px; border-radius: 99px; color: var(--muted-foreground); flex: none; transition: background .15s, color .15s; }
+.d-icon:hover { background: var(--destructive-soft); color: var(--destructive-ink); }
+.d-icon svg { width: 15px; height: 15px; }
+
+/* ---------- a project's page ---------- */
+.d-phead { display: flex; align-items: flex-start; gap: 16px; min-width: 0; }
+.d-phead .d-ttl { display: grid; gap: 4px; min-width: 0; flex: 1; }
+.d-phead h2 { font-size: 22px; font-weight: 680; letter-spacing: -.015em; line-height: 30px; overflow-wrap: anywhere; }
+.d-phead .desc { color: var(--muted-foreground); white-space: pre-wrap; overflow-wrap: anywhere; max-width: 78ch; }
+.d-crumb { display: inline-flex; align-items: center; gap: 2px; justify-self: start; font-size: 13px; color: var(--muted-foreground); border-radius: 6px; margin-inline-start: -4px; padding-inline-end: 4px; }
+.d-crumb:hover { color: var(--foreground); }
+.d-crumb svg { width: 16px; height: 16px; }
+.d-tab { display: grid; gap: 18px; margin-top: 16px; min-width: 0; }
+.d-work { display: grid; gap: 14px; min-width: 0; }
+.d-work > .d-head { margin: 0; }
+.d-work > .d-meta { margin-top: -8px; font-size: 13px; }
+.d-fold-body { margin-top: 8px; }
+summary.d-fold { list-style: none; cursor: pointer; width: fit-content; }
+summary.d-fold::-webkit-details-marker { display: none; }
+details[open] > summary.d-fold svg { transform: rotate(90deg); }
+.d-list { display: grid; border-radius: 14px; background: var(--card); box-shadow: 0 0 0 1px var(--edge); }
+.d-list-item { display: grid; gap: 3px; padding: 10px 14px; min-width: 0; }
+.d-list-item + .d-list-item { border-top: 1px solid var(--border); }
+.d-list-item.row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.d-page .sub { font-size: 12px; line-height: 17px; color: var(--muted-foreground); }
+.d-evidence { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 16px; padding-top: 6px; font-size: 12px; color: var(--muted-foreground); }
+
+/* a session at work, with its team inside: the overview's pane */
+.d-sess > header, .d-team > header { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 16px; min-width: 0; }
+.d-sess-head { display: flex; align-items: center; gap: 14px; min-width: 0; flex: 1 1 320px; }
+.d-sess-head .d-bot { width: 44px; }
+.d-sess-head h3 { font-size: 18px; font-weight: 680; letter-spacing: -.01em; line-height: 25px; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.d-sess-head .d-meta { font-size: 13px; }
+.d-sess .d-facts { font-size: 14px; }
+.d-sess .d-facts .wide { grid-column: span 2; }
+.d-team .acts { display: flex; flex-wrap: wrap; gap: 8px; margin-inline-start: auto; }
+.d-team:not(.d-pane) { display: grid; gap: 14px; padding: 18px 20px; border-radius: 20px; background: var(--card); box-shadow: var(--shadow-rest), 0 0 0 1px var(--edge); min-width: 0; }
+.d-team-name { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; flex: 1 1 320px; }
+.d-team-name h3 { font-size: 16px; font-weight: 660; min-width: 0; overflow-wrap: anywhere; }
+.d-team-name .d-ic { color: var(--muted-foreground); }
+.d-block > h3 .team-id { margin-inline-start: 10px; font-size: 11px; font-weight: 400; color: var(--muted-foreground); }
+.d-sub-head { font-size: 12px; font-weight: 600; color: var(--muted-foreground); }
+/* A member as the overview's helper cell: who, what it is on, how it stands; the rest on hover. */
+.d-members { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 10px; }
+.d-member { display: flex; align-items: center; gap: 10px; min-width: 0; min-height: 54px; padding: 7px 12px; border-radius: 12px; background: var(--muted); }
+.d-member.busy { background: color-mix(in srgb, var(--success) 9%, var(--muted)); box-shadow: inset 3px 0 0 var(--success); }
+.d-member > .d-bot { width: 28px; flex: none; }
+.d-member > div { display: grid; flex: 1; min-width: 0; line-height: 20px; }
+.d-member .name { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.d-member .name strong { font-weight: 620; }
+.d-member small { display: block; font-size: 12px; line-height: 17px; color: var(--muted-foreground); }
+.d-member small.intent { color: var(--success-ink); font-weight: 560; }
+.d-team-folds { display: flex; flex-wrap: wrap; gap: 4px 18px; padding-top: 6px; border-top: 1px solid var(--border); }
+.d-team-log { display: grid; gap: 8px; align-content: start; min-width: 0; max-height: 19rem; overflow: auto; }
+
+/* a team's activity and decisions, read when unfolded: rows as the overview's steps */
+.d-acts { min-width: 560px; }
+.d-acts li { grid-template-columns: 64px minmax(0, 120px) minmax(0, 96px) minmax(0, 1fr) 56px 16px; gap: 10px; height: 30px; font-size: 13px; }
+.d-acts li b { font-weight: 560; color: var(--foreground); }
+.d-acts li.grp { display: block; height: auto; padding: 8px 12px 2px; background: none; font-size: 12px; font-weight: 600; }
+.d-dec { min-height: 34px; }
+.d-dec-ic { display: inline-grid; place-items: center; width: 24px; height: 24px; border-radius: 99px; flex: none; }
+.d-dec-ic svg { width: 13px; height: 13px; }
+.d-dec-body { display: grid; gap: 6px; margin: 0 0 8px 34px; font-size: 12px; color: var(--muted-foreground); overflow-wrap: anywhere; }
+.d-dec-body pre { font: 11px/1.45 ui-monospace, "SF Mono", Menlo, Consolas, monospace; white-space: pre-wrap; max-height: 8rem; overflow: auto; }
+
+/* the project's finished teams: a row each, what they did folded under it */
+.d-hist-line { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.d-hist-line > .d-row { flex: 1; }
+.d-hist-row .d-what { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.d-hist-row .d-ic { flex: none; transition: transform .2s; }
+.d-hist-row[aria-expanded="true"] .d-ic { transform: rotate(90deg); }
+.d-hist-body { display: grid; gap: 4px; margin: 0 0 8px 28px; font-size: 12px; color: var(--muted-foreground); }
+.d-hist-body p { overflow-wrap: anywhere; }
+
+/* ---------- a search field in a page's bar ---------- */
+.d-search { display: inline-flex; align-items: center; gap: 7px; height: 32px; padding: 0 12px; border-radius: 99px; background: var(--muted); flex: 0 1 320px; min-width: 180px; }
+.d-search:focus-within { box-shadow: 0 0 0 2px var(--ring); }
+.d-search svg { width: 15px; height: 15px; flex: none; color: var(--muted-foreground); }
+.d-search input { flex: 1; min-width: 0; height: 100%; background: transparent; border: 0; outline: none; font-size: 13px; color: var(--foreground); }
+.d-search input::placeholder { color: var(--muted-foreground); }
+
+/* ---------- the reports: the newest by day, the one opened beside them ---------- */
+.d-read { display: grid; grid-template-columns: minmax(0, 1fr); gap: 18px; align-items: start; min-width: 0; }
+.d-reports.reading .d-read { grid-template-columns: minmax(260px, 340px) minmax(0, 1fr); }
+.d-replist { gap: 14px; align-content: start; }
+.d-reports.reading .d-replist { position: sticky; top: 0; max-height: calc(100dvh - 150px); overflow-y: auto; padding: 16px 16px 16px 20px; }
+.d-reports:not(.reading) .d-replist .d-rows { grid-template-columns: repeat(auto-fill, minmax(min(400px, 100%), 1fr)); column-gap: 18px; }
+.d-reports:not(.reading) .d-reader .d-crumb { display: none; }
+.d-replist > .d-btn { justify-self: start; }
+.d-rep { min-height: 48px; }
+.d-rep .d-what { display: grid; min-width: 0; line-height: 19px; }
+.d-rep small { font-size: 12px; line-height: 17px; color: var(--muted-foreground); }
+.d-rep[aria-pressed="true"] { background: var(--muted); }
+.d-reader { gap: 12px; align-content: start; }
+.d-reader > .d-meta { font-size: 13px; }
+.d-reader-title { font-size: 20px; font-weight: 680; letter-spacing: -.01em; line-height: 28px; overflow-wrap: anywhere; }
+.d-reader .md-prose { max-width: 86ch; overflow-wrap: anywhere; }
+
+/* ---------- usage: by date and by plan window, two faces of one page ---------- */
+.d-usage { max-width: 1180px; width: 100%; margin-inline: auto; gap: 14px; }
+.d-faces { display: inline-flex; gap: 2px; padding: 3px; border-radius: 99px; background: var(--muted); flex: none; }
+.d-face { display: inline-flex; align-items: center; height: 28px; padding: 0 14px; border-radius: 99px; font-size: 13px; font-weight: 600; color: var(--muted-foreground); white-space: nowrap; transition: background .15s, color .15s; }
+.d-face:hover { color: var(--foreground); }
+.d-face.on { background: var(--card); color: var(--foreground); box-shadow: var(--shadow-rest); }
+.d-usage > .d-basis { margin-top: -6px; font-size: 12px; }
+/* five figures in a row where they fit; fewer a row, never on top of each other, where they do not */
+.d-usage .d-state dl { grid-template-columns: repeat(auto-fit, minmax(132px, 1fr)); row-gap: 14px; }
+.d-usage .d-state dd { white-space: nowrap; }
+.d-usage .d-state dl small { display: block; font-size: 12px; line-height: 17px; color: var(--muted-foreground); }
+.d-chart { gap: 12px; }
+.d-chart > header { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 12px; min-width: 0; }
+.d-chart > header h2 { font-size: 15px; font-weight: 660; line-height: 22px; }
+.d-chart > header .aside { font-size: 12px; color: var(--muted-foreground); font-variant-numeric: tabular-nums; }
+.d-plans { display: grid; grid-template-columns: repeat(auto-fill, minmax(380px, 1fr)); gap: 16px; align-items: start; }
+.d-plan .d-state dl { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.d-plan .d-state dd.word { font-size: 17px; line-height: 32px; font-weight: 600; }
+.d-note { padding: 8px 12px; border-radius: 12px; font-size: 13px; line-height: 19px; background: var(--warning-soft); color: var(--warning-ink); }
+
+/* ---------- settings: one panel a subject, one row a setting ---------- */
+.d-settings { max-width: 980px; }
+.d-settings .d-panel > .d-head { margin: 0; }
+.d-setrows { display: grid; min-width: 0; }
+.d-setrow { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 18px; min-width: 0; min-height: 46px; padding: 9px 0; }
+.d-setrow + .d-setrow { border-top: 1px solid var(--border); }
+.d-setrow > .what { display: grid; gap: 1px; flex: 1 1 260px; min-width: 0; }
+.d-setrow > .what > strong, .d-setrow > .what > label { font-weight: 600; }
+.d-setrow > .how { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; flex: 0 1 auto; min-width: 0; }
+.d-setrow .ok { color: var(--success-ink); }
+.d-setrow .bad { color: var(--destructive-ink); }
+.d-setfacts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 7px 20px; margin: 0; font-size: 13px; }
+.d-setfacts > div { display: contents; }
+.d-setfacts dt { color: var(--muted-foreground); }
+.d-setfacts dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.d-setfacts .nil { color: var(--muted-foreground); font-style: italic; }
+
+@media (max-width: 1280px) {
+  .d-sides.three { grid-template-columns: 1fr 1fr; }
+}
+@media (max-width: 1040px) {
+  .d-cols { grid-template-columns: 1fr 1fr; }
+  .d-panel { padding: 18px; }
+}
+@media (max-width: 760px) {
+  .d-cols, .d-sides.three { grid-template-columns: minmax(0, 1fr); }
+  .d-plans { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 620px) {
+  .d-usage .d-state dl > :first-child { grid-column: 1 / -1; }
+  .d-page { gap: 16px; }
+  .d-reports.reading .d-read { grid-template-columns: minmax(0, 1fr); }
+  .d-search { flex-basis: 100%; }
+  .d-setfacts { grid-template-columns: minmax(0, 1fr); gap: 1px; }
+  .d-setfacts dd { margin-bottom: 7px; }
+  .d-phead { flex-direction: column; }
+  .d-sess .d-facts .wide { grid-column: auto; }
+  .d-team:not(.d-pane) { padding: 16px 14px; }
+  .d-team .acts { margin-inline-start: 0; }
+  .d-projects { grid-template-columns: minmax(0, 1fr); }
+  .d-panel { padding: 16px 14px; border-radius: 18px; }
+  .d-state dd { font-size: 21px; line-height: 28px; }
+  .d-state dt { font-size: 12px; gap: 5px; }
+  .d-row .lead { max-width: 96px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .d-page *, .d-page *::before, .d-page *::after { transition: none !important; animation: none !important; }
+}
+
+/* ---------- step six, batch A: events, meetings, agent templates, live agents, failures,
+   workflows and a session's lanes ---------- */
+:is(.d-evlist, .d-talk, .d-tpl-list, .d-tpl-edit) { grid-template-columns: minmax(0, 1fr); }
+:is(.d-ev, .d-fail) { min-width: 0; }
+/* A line of facts inside a row's or a member's small print keeps its gaps (.d-what small is a block). */
+.d-page small.d-meta { display: flex; }
+.d-evlist, .d-talk { gap: 12px; }
+.d-evlist > .d-btn, .d-page .d-block > .d-btn, .d-page > .d-btn { justify-self: start; }
+/* Plain figures in a row (not a project's four): as many as there are, never on top of each other. */
+.d-figs dl { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); row-gap: 12px; }
+.d-figs dd { white-space: nowrap; }
+.d-figs dd small { font-size: 13px; font-weight: 500; color: var(--muted-foreground); letter-spacing: 0; }
+.d-raw { margin: 2px 0 8px; padding: 10px 12px; border-radius: 10px; background: var(--muted); font: 12px/1.5 ui-monospace, "SF Mono", Menlo, Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 18rem; overflow: auto; }
+.d-page .d-btn svg { width: 15px; height: 15px; flex: none; }
+.d-page a.to, .d-none a.to { color: var(--foreground); text-decoration: underline; text-underline-offset: 3px; text-decoration-thickness: 1px; }
+
+/* events: a row each, its whole record under it */
+.d-ev .d-row { gap: 12px; }
+.d-ev time { flex: none; width: 60px; font-size: 12px; color: var(--muted-foreground); font-variant-numeric: tabular-nums; }
+.d-ev .d-tag { min-width: 76px; justify-content: center; }
+.d-ev .d-what code { margin-inline-end: 8px; font: 12px ui-monospace, "SF Mono", Menlo, Consolas, monospace; color: var(--muted-foreground); }
+.d-ev .d-raw { margin-inline-start: 72px; }
+.d-ev.fresh > .d-row { animation: d-fresh 1.6s ease-out 1; }
+@keyframes d-fresh { from { background: var(--accent); } to { background: transparent; } }
+
+/* meetings: the ones going on, then the ended ones; a meeting's rounds */
+.d-meet { min-height: 50px; }
+.d-meet .d-what { display: grid; line-height: 20px; }
+.d-meet .d-tag, .d-meeting .d-tag { gap: 6px; }
+.d-agenda { color: var(--muted-foreground); white-space: pre-wrap; overflow-wrap: anywhere; max-width: 86ch; }
+.d-round { padding-top: 6px; }
+.d-said { display: grid; grid-template-columns: 30px minmax(0, 1fr); gap: 10px; padding: 6px 0; }
+.d-said-ic { display: grid; place-items: center; width: 30px; height: 30px; border-radius: 99px; font-size: 12px; font-weight: 700; }
+.d-said header strong { color: var(--foreground); font-weight: 620; }
+.d-said header { font-size: 12px; }
+.d-said-body { margin-top: 2px; overflow-wrap: anywhere; max-width: 92ch; }
+.d-said-body.md-prose :is(h1, h2, h3, h4) { margin: .7em 0 .3em; padding: 0; border: 0; font-size: 14px; line-height: 1.45; font-weight: 660; }
+.d-said-body.md-prose > :first-child { margin-top: 0; }
+.d-said-body.folded { max-height: 15em; overflow: hidden; -webkit-mask-image: linear-gradient(var(--foreground) 65%, transparent); mask-image: linear-gradient(var(--foreground) 65%, transparent); }
+
+/* agent templates: the list, and the one opened beside it */
+.d-agents.reading .d-read { grid-template-columns: minmax(240px, 320px) minmax(0, 1fr); }
+.d-agents.reading .d-tpl-list { position: sticky; top: 0; max-height: calc(100dvh - 150px); overflow-y: auto; }
+.d-agents:not(.reading) .d-tpl-list .d-rows { grid-template-columns: repeat(auto-fill, minmax(min(360px, 100%), 1fr)); column-gap: 18px; }
+.d-agents:not(.reading) .d-tpl-edit .d-crumb { display: none; }
+.d-tpl-list { gap: 14px; align-content: start; }
+.d-tpl { min-height: 48px; }
+.d-tpl .d-what { display: grid; line-height: 19px; }
+.d-tpl[aria-pressed="true"] { background: var(--muted); }
+.d-swatch { display: inline-block; flex: none; width: 10px; height: 10px; border-radius: 99px; }
+.d-swatch.big { width: 14px; height: 14px; }
+.d-tpl-edit { gap: 14px; align-content: start; }
+.d-tpl-edit h2 { font-size: 18px; font-weight: 680; }
+.d-tpl-edit .ok { color: var(--success-ink); }
+.d-tpl-edit .bad { color: var(--destructive-ink); }
+.d-tpl-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 14px 16px; }
+.d-tpl-fields > div { display: grid; gap: 6px; min-width: 0; }
+.d-tpl-fields .wide { grid-column: 1 / -1; }
+
+/* failures: how they split, the common causes, the records */
+.d-share { display: grid; gap: 4px; font-size: 13px; }
+.d-share-bar { display: block; height: 6px; border-radius: 99px; background: var(--track); overflow: hidden; }
+.d-share-bar i { display: block; height: 100%; border-radius: 99px; }
+.d-fail .d-what { display: grid; line-height: 19px; }
+.d-fail .d-row { min-height: 48px; }
+.d-fail-body { margin: 2px 0 10px 2px; }
+
+/* workflows: a run a row; a run's figures, summary and phase lanes */
+.d-wf { min-height: 56px; }
+.d-wf .d-what { display: grid; line-height: 19px; }
+.d-wf .d-what > small { font-size: 12px; color: var(--muted-foreground); }
+.d-wf-ctx { display: inline-flex; align-items: center; gap: 5px; }
+.d-wf-summary { white-space: pre-wrap; overflow-wrap: anywhere; color: var(--muted-foreground); max-width: 92ch; }
+.d-live-dot { display: inline-block; width: 6px; height: 6px; margin-inline-start: 8px; border-radius: 99px; background: var(--info); vertical-align: middle; }
+.d-lanes { display: grid; gap: 14px; min-width: 0; }
+.d-lanes-phase { display: grid; gap: 6px; }
+.d-lane { display: grid; grid-template-columns: minmax(80px, 200px) minmax(0, 1fr); align-items: center; gap: 10px; font-size: 12px; color: var(--muted-foreground); }
+.d-lane > .cut { text-align: end; }
+.d-lane-track { position: relative; height: 14px; border-radius: 4px; background: var(--muted); overflow: hidden; }
+.d-lane-track > div { position: absolute; top: 0; height: 100%; border-radius: 4px; }
+.d-lane-ticks { display: flex; justify-content: space-between; font-size: 11px; }
+
+/* Too narrow for both side by side: the opened template alone, its crumb leads back to the list. */
+@media (max-width: 1040px) {
+  .d-agents.reading .d-read { grid-template-columns: minmax(0, 1fr); }
+  .d-agents.reading .d-tpl-list { display: none; }
+}
+@media (max-width: 620px) {
+  .d-ev .d-row { flex-wrap: wrap; row-gap: 2px; }
+  .d-ev .d-what { flex-basis: 100%; order: 3; }
+  .d-ev .d-raw { margin-inline-start: 0; }
+  .d-lane { grid-template-columns: minmax(64px, 96px) minmax(0, 1fr); }
+}
+
+/* ======================================================================================
+   Step six, batch B: analytics, pending, prompts, the ecosystem pages and the workflow assets.
+   ====================================================================================== */
+
+/* a tally: as many labelled numbers as fit a line (Tally.tsx) */
+.d-tally dl { grid-template-columns: repeat(auto-fit, minmax(118px, 1fr)); row-gap: 12px; }
+.d-tally dd.warn, .d-facts dd.warn { color: var(--warning-ink); }
+.d-tally dd.bad, .d-facts dd.bad { color: var(--destructive-ink); }
+.d-tally dd.ok, .d-facts dd.ok { color: var(--success-ink); }
+
+/* a page's own switch sits at the start of its line, as the usage faces do */
+.d-page > .d-faces { justify-self: start; }
+
+/* the workflow assets: a folder a panel, its held-back files folded */
+.d-asset-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
+.d-asset-head .d-head { margin: 0; flex: 0 1 auto; }
+.d-paths { display: grid; gap: 2px; font: 12px/1.5 ui-monospace, "SF Mono", Menlo, Consolas, monospace; color: var(--muted-foreground); overflow-wrap: anywhere; }
+.d-findings { box-shadow: var(--shadow-lift), 0 0 0 1px var(--warning-line); }
+.d-tally dl small { display: block; font-size: 12px; line-height: 17px; color: var(--muted-foreground); }
+
+/* analytics: the day an hour a column, the tools as bars */
+.d-hours { display: grid; grid-template-columns: repeat(24, minmax(0, 1fr)); gap: 3px; align-items: end; min-width: 0; }
+.d-hour { display: grid; gap: 4px; justify-items: center; min-width: 0; }
+.d-hour-bar { display: flex; align-items: flex-end; width: 100%; height: 96px; border-radius: 4px; background: var(--track); overflow: hidden; }
+.d-hour-bar i { display: block; width: 100%; min-height: 0; background: var(--info); border-radius: 4px 4px 0 0; transition: height .3s; }
+.d-hour .num { font-size: 11px; color: var(--muted-foreground); }
+.d-bars { display: grid; gap: 7px; min-width: 0; }
+.d-bars li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 3px 12px; align-items: baseline; font-size: 13px; }
+.d-bars li > i { grid-column: 1 / -1; display: block; height: 6px; border-radius: 6px; }
+.d-bars .lead { margin-inline-end: 6px; font-size: 12px; color: var(--muted-foreground); }
+.d-bars .num { color: var(--muted-foreground); }
+
+/* pending: a notice or a decision a list item, its answers under it */
+.d-brief { gap: 6px; }
+.d-brief-top { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; min-width: 0; }
+.d-brief-top strong { flex: 1 1 260px; min-width: 0; font-weight: 620; overflow-wrap: anywhere; }
+.d-brief-top .d-tag.cut { max-width: 160px; }
+.d-brief-text { font-size: 13px; line-height: 19px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.d-brief-text b { font-weight: 600; margin-inline-end: 4px; }
+.d-brief-done { padding: 6px 10px; border-radius: 10px; background: var(--success-soft); }
+.d-acts-row { display: flex; flex-wrap: wrap; gap: 8px; padding-top: 2px; }
+.d-switch { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; }
+
+/* ecosystem: repository cards, the top topics, the latest scans, the topic picker */
+.d-repos { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 10px; }
+.d-repo { position: relative; display: flex; flex-direction: column; gap: 6px; min-width: 0; padding: 12px 14px; border-radius: 14px; background: var(--muted); }
+.d-repo:hover { box-shadow: 0 0 0 1px var(--border); }
+.d-repo.bad { box-shadow: 0 0 0 1px var(--destructive-line); }
+.d-repo header { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+.d-repo-link { flex: 1; min-width: 0; font-weight: 620; font-size: 14px; }
+.d-repo-link::after { content: ''; position: absolute; inset: 0; border-radius: inherit; }
+.d-repo-link:focus-visible { outline: none; }
+.d-repo-link:focus-visible::after { box-shadow: 0 0 0 2px var(--ring); }
+.d-repo-star { display: inline-flex; align-items: center; gap: 3px; font-size: 12px; color: var(--muted-foreground); }
+.d-repo-star svg { width: 12px; height: 12px; color: var(--warning); }
+.d-repo-sum { font-size: 13px; line-height: 19px; color: var(--muted-foreground); display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+.d-repo-fail { position: relative; z-index: 1; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; font-size: 12px; color: var(--destructive-ink); }
+.d-repo-fail > [role="alert"] { flex-basis: 100%; }
+.d-repo-topics { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; min-width: 0; }
+.d-repo-topics .d-tag { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.d-topic { position: relative; display: inline-flex; gap: 5px; cursor: pointer; }
+.d-topic[aria-pressed="true"] { box-shadow: 0 0 0 1px currentColor; }
+.d-repo-foot { margin-top: auto; }
+.d-scans { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; }
+.d-scans .d-meta { flex-wrap: wrap; }
+.d-scans-rest { flex-basis: 100%; display: grid; gap: 4px; padding-inline-start: 12px; }
+.d-pager { padding-top: 4px; }
+.d-pop { position: absolute; z-index: 30; top: calc(100% + 6px); left: 0; width: 280px; display: grid; gap: 6px; padding: 8px; border-radius: 12px; background: var(--popover); color: var(--foreground); box-shadow: var(--shadow-float), 0 0 0 1px var(--border); }
+.d-pop > input { height: 30px; padding: 0 10px; border-radius: 8px; background: var(--muted); font-size: 13px; outline: none; }
+.d-pop-list { display: grid; max-height: 280px; overflow-y: auto; }
+.d-pop-list .d-row.on { background: var(--accent); }
+.d-panel.bad { box-shadow: var(--shadow-lift), 0 0 0 1px var(--destructive-line); }
+.d-phead .d-repo-star { font-size: 14px; padding-top: 6px; }
+.d-phead .d-repo-star svg { width: 15px; height: 15px; }
+/* shallow scan batches: rows with their answers, the facts, how far the scan got */
+.d-batch { flex-wrap: wrap; min-height: 48px; }
+.d-batch > .d-what { flex: 1 1 260px; display: grid; gap: 2px; min-width: 0; }
+.d-batch > .d-what:hover strong { text-decoration: underline; text-underline-offset: 3px; text-decoration-thickness: 1px; }
+.d-batch .d-meta { font-size: 12px; flex-wrap: nowrap; min-width: 0; }
+.d-facts .wide { grid-column: 1 / -1; }
+.d-progress { display: grid; gap: 6px; }
+.d-btn.icon { width: 30px; padding: 0; }
+.d-row .d-what > a.to { display: block; font-weight: 600; }
+/* finding candidates: the form, the tag box, a pickable candidate, what was sent */
+.d-form { gap: 14px; }
+.d-tags-in { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-height: 36px; padding: 4px 8px; border-radius: 10px; box-shadow: 0 0 0 1px var(--input); }
+.d-tags-in:focus-within { box-shadow: 0 0 0 2px var(--ring); }
+.d-tags-in .d-tag { gap: 4px; cursor: pointer; }
+.d-tags-in input { flex: 1 1 120px; min-width: 0; height: 26px; background: transparent; border: 0; outline: none; font-size: 14px; }
+.d-pick { display: flex; align-items: flex-start; gap: 10px; cursor: pointer; }
+.d-pick > input { margin-top: 3px; width: 16px; height: 16px; flex: none; }
+.d-pick > .d-what { display: grid; gap: 4px; flex: 1; min-width: 0; }
+.d-list-item.on { box-shadow: inset 3px 0 0 var(--primary); }
+.d-done { padding: 8px 12px; border-radius: 12px; background: var(--success-soft); color: var(--success-ink); font-size: 13px; overflow-wrap: anywhere; }
+.d-tags-in input:focus-visible { outline: none; }
+/* a phone: every other hour keeps its label, so the numbers do not run together */
+@media (max-width: 620px) {
+  .d-hour:nth-child(even) .num { visibility: hidden; }
+}

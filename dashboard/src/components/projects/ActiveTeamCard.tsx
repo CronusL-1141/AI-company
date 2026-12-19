@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { Bot, ChevronDown, ChevronRight, Clock, History, MessageSquare, Play, Trash2, UserPlus, Users } from 'lucide-react';
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { MessageSquare, Play, UserPlus, Users } from 'lucide-react';
+import { Bot as BotIcon, hostClass } from '@/components/desk/Bot';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Input } from '@/components/ui/input';
@@ -10,7 +10,6 @@ import { Textarea } from '@/components/ui/textarea';
 import {
   Dialog,
   DialogContent,
-  DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
@@ -21,20 +20,20 @@ import { TeamDisplayName } from '@/components/teams/TeamDisplayName';
 import { NodeBadge } from '@/components/sync/NodeBadge';
 import { LiveIndicator } from '@/components/shared/LiveIndicator';
 import { RelativeTime } from '@/components/shared/RelativeTime';
-import { ContextWatermarkBar } from '@/components/shared/ContextWatermarkBar';
+import { ContextWatermarkText } from '@/components/shared/ContextWatermarkBar';
 import { useToast } from '@/components/shared/useToast';
-import { StatusBadge as WorkflowStatusBadge } from '@/pages/WorkflowsPage';
-import { useDeleteAgent } from '@/api/agents';
+import { RunStatusBadge as WorkflowStatusBadge } from '@/components/workflows/RunStatus';
 import { useRunTask } from '@/api/tasks';
 import { useCreateMeeting } from '@/api/meetings';
 import { useTeamActivities } from '@/api/activities';
 import { useAgentIntents } from '@/api/decisions';
 import type { AgentIntent } from '@/api/decisions';
-import type { SummaryLeader } from '@/api/projects';
+import type { SummaryLeader, SummarySession } from '@/api/projects';
 import { mergeMembers, useLiveTeamAgents, useRecentMembers, type TeamOverviewAgent } from '@/api/teamOverview';
 import { useWorkflow, useWorkflowAgents } from '@/api/workflows';
 import type { WorkflowAgentState } from '@/api/workflows';
-import { agentKindLabel, isFreshWorking, readableAgentName } from '@/lib/agentPresentation';
+import { agentKindLabel, isFreshWorking, readableAgentName, sessionName } from '@/lib/agentPresentation';
+import { cn } from '@/lib/utils';
 import { resolveWorkflowAgentStatus } from '@/lib/workflowAgentStatus';
 import { serverTimeMs } from '@/lib/datetime';
 import { useT } from '@/i18n';
@@ -43,7 +42,9 @@ import type { Team } from '@/types';
 import { DecisionTimeline } from './DecisionTimeline';
 import { ActivityTable } from './TeamActivityTable';
 import { AgentStatusBadge, TeamStatusBadge } from './statusBadges';
+import { SessionFacts, SessionHead } from './SessionCard';
 import { isSessionKind, SessionTeamDisplayName, teamSessionId, teamWfId } from './sessionTeam';
+import { FoldToggle } from '@/components/desk/Fold';
 
 /* ── Active Team Section ── */
 
@@ -71,96 +72,62 @@ interface MemberCardProps {
   /** workflow 队成员的阶段标签：有则作主名，agent.name 降级为小字 */
   wfLabel?: string;
   intent?: AgentIntent;
-  onDelete: () => void;
 }
 
-function MemberCard({ agent, status, wfLabel, intent, onDelete }: MemberCardProps) {
+/**
+ * One member as the overview's helper cell: who, what it is doing this minute (else its task), how it
+ * stands and when it last moved. Its kind, role, task and the call it is making are on hover. Members
+ * are never deleted here.
+ */
+function MemberCard({ agent, status, wfLabel, intent }: MemberCardProps) {
   const t = useT();
+  const d = t.projectDetail;
   const isBusy = status === 'busy';
+  const name = wfLabel && agent.harness !== 'codex' ? wfLabel : readableAgentName(agent, t.agentLive.sessionLeader, t.agentLive.unnamedAgent);
+  const doing = isBusy && intent?.tool_name ? intent.intent_summary : null;
+  const about = [
+    `${agentKindLabel(agent, t.agentLive.harnessUnknown)} · ${d.agentRole} ${agent.role}`,
+    wfLabel && (agent.harness === 'codex' ? `${t.agentLive.roleTemplate}: ${wfLabel}` : agent.name),
+    `${d.agentTask} ${agent.current_task || d.agentPending}`,
+    isBusy && intent?.input_preview,
+  ].filter(Boolean).join('\n');
   return (
-    <div
-      className={`relative rounded-lg border p-3 transition-colors ${
-        isBusy
-          ? 'border-l-4 border-l-green-500 bg-green-50/30 dark:bg-green-950/10'
-          : 'border-l-4 border-l-gray-300 dark:border-l-gray-600'
-      }`}
-    >
-      <div className="flex items-start justify-between">
-        <div className="flex items-center gap-2 min-w-0">
-          <Bot className={`h-4 w-4 flex-shrink-0 ${isBusy ? 'text-green-600' : 'text-muted-foreground'}`} />
-          {wfLabel && agent.harness !== 'codex' ? (
-            <span className="flex flex-col min-w-0 leading-tight">
-              <span className="font-medium text-sm truncate">{wfLabel}</span>
-              <span className="font-mono text-[10px] text-muted-foreground/50 truncate">
-                {agent.name}
-              </span>
-            </span>
-          ) : (
-            <span className="font-medium text-sm truncate">
-              {readableAgentName(agent, t.agentLive.sessionLeader, t.agentLive.unnamedAgent)}
-            </span>
-          )}
-        </div>
-        <div className="flex items-center gap-1 flex-shrink-0">
-          <AgentStatusBadge status={status} context="member" />
-          {isBusy && <LiveIndicator />}
-          <Button
-            size="icon"
-            variant="ghost"
-            className="h-6 w-6"
-            aria-label={`${t.common.delete} ${agent.name}`}
-            onClick={onDelete}
-          >
-            <Trash2 className="h-3 w-3" />
-          </Button>
-        </div>
-      </div>
-      <div className="mt-2 space-y-1 text-xs text-muted-foreground">
-        <p>{agentKindLabel(agent, t.agentLive.harnessUnknown)}</p>
-        <p><span className="text-muted-foreground/70">{t.projectDetail.agentRole}</span> {agent.role}</p>
-        {wfLabel && agent.harness === 'codex' && (
-          <p><span className="text-muted-foreground/70">{t.agentLive.roleTemplate}:</span> {wfLabel}</p>
-        )}
-        <p className="truncate">
-          <span className="text-muted-foreground/70">{t.projectDetail.agentTask}</span>{' '}
-          {agent.current_task || <span className="italic">{t.projectDetail.agentPending}</span>}
-        </p>
-        {isBusy && intent?.tool_name && (
-          <div className="mt-1 rounded bg-green-50/50 dark:bg-green-950/20 px-1.5 py-1 space-y-0.5">
-            <p className="font-medium text-green-700 dark:text-green-400 truncate">
-              {intent.intent_summary}
-            </p>
-            {intent.input_preview && (
-              <p className="truncate text-muted-foreground/80" title={intent.input_preview}>
-                {intent.input_preview}
-              </p>
-            )}
-          </div>
-        )}
-        <div className="flex items-center gap-1">
-          <Clock className="h-3 w-3 text-muted-foreground/50" />
-          {agent.last_active_at ? (
-            <RelativeTime date={agent.last_active_at} />
-          ) : (
-            <span className="italic">{t.projectDetail.agentNoActivity}</span>
-          )}
-        </div>
-        <ContextWatermarkBar watermark={agent} />
+    <div className={cn('d-member', isBusy && 'busy')} title={about}>
+      <BotIcon harness={agent.harness} mood={isBusy ? 'open' : 'shut'} />
+      <div>
+        <span className="name">
+          <strong className="cut">{name}</strong>
+          {isBusy ? <LiveIndicator /> : <AgentStatusBadge status={status} context="member" />}
+        </span>
+        {doing ? <small className="cut intent">{doing}</small>
+          : <small className="cut">{agent.current_task || <span className="italic">{d.agentPending}</span>}</small>}
+        <small className="d-meta num">
+          <span>{agent.last_active_at ? <RelativeTime date={agent.last_active_at} /> : <span className="italic">{d.agentNoActivity}</span>}</span>
+          <ContextWatermarkText watermark={agent} named />
+        </small>
       </div>
     </div>
   );
 }
 
+/**
+ * A team at work in the project: its members (the finished ones folded), what it can be given
+ * (a task, a meeting), and its activity and decisions, folded until asked for. A session's own
+ * team carries that session's head and facts, so the session is one card, not two.
+ */
 export function ActiveTeamCard({
   team,
   sessions,
+  session,
 }: {
   team: Team;
   sessions?: SummaryLeader[] | null;
+  session?: SummarySession;
 }) {
   const t = useT();
   const [historyOpen, setHistoryOpen] = useState(false);
   const [meetingOpen, setMeetingOpen] = useState(false);
+  const [logOpen, setLogOpen] = useState<'activity' | 'decisions' | null>(null);
 
   // workflow 团队：成员主名用观测层阶段标签，wf-<ccid> 降级小字
   //（与 CompletedTeamRow 同规则——此前活跃团队区漏接，用户 2026-07-07 实测指出）
@@ -180,7 +147,8 @@ export function ActiveTeamCard({
   const agents = mergeMembers(liveTeam?.agents ?? [], recentMembers).filter((a) => a.role !== 'leader');
   const memberCount = liveTeam && liveTeam.agent_count - liveTeam.leader_count;
   const observedNow = useMemo(() => Date.now(), [agentsUpdatedAt]);
-  const { data: activities, isLoading: activitiesLoading } = useTeamActivities(team.id);
+  // Read only while shown: the table and the timeline are folded at first.
+  const { data: activities, isLoading: activitiesLoading } = useTeamActivities(logOpen === 'activity' ? team.id : '');
   const { data: intentsData } = useAgentIntents(team.id);
   const intentMap = useMemo(() => {
     const map = new Map<string, AgentIntent>();
@@ -190,7 +158,6 @@ export function ActiveTeamCard({
     return map;
   }, [intentsData]);
   const navigate = useNavigate();
-  const deleteAgent = useDeleteAgent();
   const runTask = useRunTask();
   const createMeeting = useCreateMeeting();
   const { showToast, toastNode } = useToast();
@@ -264,136 +231,84 @@ export function ActiveTeamCard({
     return groups;
   }, [activeMembers]);
 
-  const [deleteTarget, setDeleteTarget] = useState<{ id: string; name: string } | null>(null);
   const [taskOpen, setTaskOpen] = useState(false);
   const [taskTitle, setTaskTitle] = useState('');
   const [taskDesc, setTaskDesc] = useState('');
   const [meetingTopic, setMeetingTopic] = useState('');
 
+  const swimlane = run ? `/workflows/${run.wf_id}` : sessionId ? `/sessions/${sessionId}` : null;
+  const renderMembers = (list: MemberView[], withIntent: boolean) => list.map(({ agent, status }) => (
+    <MemberCard
+      key={agent.id}
+      agent={agent}
+      status={status}
+      wfLabel={agent.cc_tool_use_id ? labelByCc[agent.cc_tool_use_id]?.label : undefined}
+      intent={withIntent ? intentMap.get(agent.id) : undefined}
+    />
+  ));
+
   return (
-    <Card>
+    <article className={cn('d-team', session && `d-pane d-sess ${hostClass(session.harness)}`)}
+      aria-label={session ? sessionName(session, t.agentLive.sessionLeader, t.agentLive.unnamedAgent) : team.name}>
       {toastNode}
       <TaskWarnings notice={warningNotice} onDismiss={dismissWarnings} />
-      <CardHeader>
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-3 min-w-0">
-            <Users className="h-5 w-5 text-blue-600 shrink-0" />
-            <CardTitle className="text-base">
-              {isSession ? (
-                <SessionTeamDisplayName team={team} sessions={sessions} />
-              ) : (
-                <TeamDisplayName team={team} />
-              )}
-            </CardTitle>
+      <header>
+        {session ? <SessionHead session={session} /> : (
+          <div className="d-team-name">
+            <Users className="d-ic" aria-hidden="true" />
+            <h3>{isSession ? <SessionTeamDisplayName team={team} sessions={sessions} /> : <TeamDisplayName team={team} />}</h3>
             <NodeBadge origin={team.origin_node} />
             {run ? <WorkflowStatusBadge status={run.status} /> : <TeamStatusBadge status={team.status} />}
-            <span className="text-sm text-muted-foreground whitespace-nowrap">
-              {memberCount !== undefined && (isSession
-                ? t.projectDetail.memberCountSession(busyAgentCount, memberCount)
-                : t.projectDetail.memberCount(memberCount))}
-            </span>
-            {run && (
-              <Link
-                to={`/workflows/${run.wf_id}`}
-                className="text-xs text-primary hover:underline whitespace-nowrap"
-              >
-                {t.projectDetail.viewSwimlane}
-              </Link>
-            )}
-            {sessionId && (
-              <Link to={`/sessions/${sessionId}`} className="text-xs text-primary hover:underline whitespace-nowrap">
-                {t.projectDetail.viewSwimlane}
-              </Link>
-            )}
           </div>
-          <div className="flex gap-2">
-            <Button size="sm" variant="outline" onClick={() => { runTask.reset(); setTaskOpen(true); }}>
-              <Play className="mr-1 h-3 w-3" /> {t.projectDetail.runTask}
-            </Button>
-            <Button size="sm" variant="outline" onClick={() => setMeetingOpen(true)}>
-              <MessageSquare className="mr-1 h-3 w-3" /> {t.projectDetail.startMeeting}
-            </Button>
-          </div>
-        </div>
-        {run?.summary && (
-          <p className="text-xs text-muted-foreground mt-1 line-clamp-2">{run.summary}</p>
         )}
-      </CardHeader>
-      <CardContent>
+        <div className="acts">
+          {swimlane && <Link className="d-btn" to={swimlane}>{t.projectDetail.viewSwimlane}</Link>}
+          <button type="button" className="d-btn" onClick={() => { runTask.reset(); setTaskOpen(true); }}>
+            <Play className="d-ic" aria-hidden="true" />{t.projectDetail.runTask}
+          </button>
+          <button type="button" className="d-btn" onClick={() => { createMeeting.reset(); setMeetingOpen(true); }}>
+            <MessageSquare className="d-ic" aria-hidden="true" />{t.projectDetail.startMeeting}
+          </button>
+        </div>
+      </header>
+      {session && <SessionFacts session={session} />}
+      {run?.summary && <p className="text-xs text-muted-foreground line-clamp-2">{run.summary}</p>}
+
+      <section className="d-block" aria-label={t.projectDetail.members}>
+        <h3 title={session ? team.name : undefined}>
+          {t.projectDetail.members}
+          {memberCount !== undefined && <span className="num"> {isSession
+            ? t.projectDetail.memberCountSession(busyAgentCount, memberCount)
+            : t.projectDetail.memberCount(memberCount)}</span>}
+        </h3>
         {isLoading ? (
           <Skeleton className="h-20 w-full" />
         ) : memberCount === undefined ? (
-          <p className="py-8 text-center text-sm text-muted-foreground">{t.common.notLoaded}</p>
+          <p className="d-none">{t.common.notLoaded}</p>
         ) : memberCount === 0 ? (
-          <div className="flex flex-col items-center gap-3 py-8">
-            <UserPlus className="h-8 w-8 text-muted-foreground/40" />
-            <div className="text-center">
-              <p className="text-sm font-medium text-muted-foreground">{t.projectDetail.noMembers}</p>
-              <p className="text-xs text-muted-foreground/70 mt-1">{t.projectDetail.noMembersHint}</p>
-            </div>
-          </div>
+          <p className="d-none" title={t.projectDetail.noMembersHint}><UserPlus className="inline h-4 w-4 mr-1" />{t.projectDetail.noMembers}</p>
         ) : (
-          <div className="space-y-5">
+          <div className="grid gap-4">
             {Array.from(deptGroups.entries()).map(([dept, deptMembers]) => (
-              <div key={dept}>
+              <div key={dept} className="grid gap-2">
                 {deptGroups.size > 1 && (
-                  <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wide mb-2">
-                    {DEPT_LABELS[dept] ?? dept}
-                    <span className="ml-1 font-normal normal-case">({deptMembers.length})</span>
-                  </p>
+                  <h4 className="d-sub-head">{DEPT_LABELS[dept] ?? dept}<span className="num"> ({deptMembers.length})</span></h4>
                 )}
-                <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-                  {deptMembers.map(({ agent, status }) => (
-                    <MemberCard
-                      key={agent.id}
-                      agent={agent}
-                      status={status}
-                      wfLabel={agent.cc_tool_use_id ? labelByCc[agent.cc_tool_use_id]?.label : undefined}
-                      intent={intentMap.get(agent.id)}
-                      onDelete={() => setDeleteTarget({ id: agent.id, name: agent.name })}
-                    />
-                  ))}
-                </div>
+                <div className="d-members">{renderMembers(deptMembers, true)}</div>
               </div>
             ))}
 
             {/* 历史成员：默认折叠成一行计数，点开才铺开完整列表 */}
             {historyCount > 0 && (
-              <div className={deptGroups.size > 0 ? 'border-t pt-3' : ''}>
-                <button
-                  type="button"
-                  onClick={() => setHistoryOpen((v) => !v)}
-                  aria-expanded={historyOpen}
-                  className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-muted-foreground transition-colors hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                >
-                  {historyOpen ? (
-                    <ChevronDown className="h-3.5 w-3.5 shrink-0" />
-                  ) : (
-                    <ChevronRight className="h-3.5 w-3.5 shrink-0" />
-                  )}
-                  <History className="h-3.5 w-3.5 shrink-0" />
-                  <span className="font-medium tabular-nums">
-                    {t.projectDetail.historyMembers(historyCount)}
-                  </span>
-                  <span className="truncate text-muted-foreground/70">
-                    {t.projectDetail.historyMembersHint}
-                  </span>
-                </button>
+              <div className="grid gap-2">
+                <FoldToggle open={historyOpen} onToggle={() => setHistoryOpen((v) => !v)} title={t.projectDetail.historyMembersHint}>
+                  <span className="num">{t.projectDetail.historyMembers(historyCount)}</span>
+                </FoldToggle>
                 {historyOpen && (
-                  <div className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-                    {historyMembers.map(({ agent, status }) => (
-                      <MemberCard
-                        key={agent.id}
-                        agent={agent}
-                        status={status}
-                        wfLabel={agent.cc_tool_use_id ? labelByCc[agent.cc_tool_use_id]?.label : undefined}
-                        onDelete={() => setDeleteTarget({ id: agent.id, name: agent.name })}
-                      />
-                    ))}
+                  <div className="d-members">
+                    {renderMembers(historyMembers, false)}
                     {!recentLoading && historyCount > historyMembers.length && (
-                      <p className="p-3 text-xs text-muted-foreground">
-                        {t.common.membersNotListed(historyCount - historyMembers.length)}
-                      </p>
+                      <p className="d-none">{t.common.membersNotListed(historyCount - historyMembers.length)}</p>
                     )}
                   </div>
                 )}
@@ -401,29 +316,17 @@ export function ActiveTeamCard({
             )}
           </div>
         )}
+      </section>
 
-        {/* Activity tracking table */}
-        <ActivityTable activities={activities?.data} loading={activitiesLoading} t={t} />
-
-        {/* Decision timeline */}
-        <DecisionTimeline teamId={team.id} />
-      </CardContent>
-
-      {/* Delete Agent Dialog */}
-      <Dialog open={!!deleteTarget} onOpenChange={() => setDeleteTarget(null)}>
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>{t.projectDetail.confirmDeleteAgent}</DialogTitle>
-            <DialogDescription>{t.projectDetail.confirmDeleteAgentDesc(deleteTarget?.name ?? '')}</DialogDescription>
-          </DialogHeader>
-          <DialogFooter>
-            <Button variant="outline" onClick={() => setDeleteTarget(null)}>{t.common.cancel}</Button>
-            <Button variant="destructive" disabled={deleteAgent.isPending} onClick={() => {
-              if (deleteTarget) deleteAgent.mutate({ id: deleteTarget.id, team_id: team.id }, { onSuccess: () => setDeleteTarget(null) });
-            }}>{deleteAgent.isPending ? t.common.deleting : t.common.confirm_delete}</Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+      <div className="d-team-folds">
+        {(['activity', 'decisions'] as const).map((which) => (
+          <FoldToggle key={which} open={logOpen === which} onToggle={() => setLogOpen(logOpen === which ? null : which)}>
+            {which === 'activity' ? t.projectDetail.activityTracking : t.projectDetail.decisionTimeline}
+          </FoldToggle>
+        ))}
+      </div>
+      {logOpen === 'activity' && <ActivityTable activities={activities?.data} loading={activitiesLoading} t={t} />}
+      {logOpen === 'decisions' && <DecisionTimeline teamId={team.id} />}
 
       {/* Run Task Dialog */}
       <Dialog open={taskOpen} onOpenChange={setTaskOpen}>
@@ -439,14 +342,13 @@ export function ActiveTeamCard({
                   setTaskTitle('');
                   setTaskDesc('');
                   recordWarnings(res);
-                  showToast(res._hint ?? res.message);
+                  showToast(res.message || t.common.saved);
                 },
               },
             );
           }}>
             <DialogHeader>
               <DialogTitle>{t.projectDetail.createTask}</DialogTitle>
-              <DialogDescription>{t.projectDetail.runTaskHint}</DialogDescription>
             </DialogHeader>
             <div className="grid gap-4 py-4">
               <div className="grid gap-2">
@@ -458,7 +360,7 @@ export function ActiveTeamCard({
                 <Textarea value={taskDesc} onChange={(e) => setTaskDesc(e.target.value)} />
               </div>
               {runTask.isError && (
-                <p role="alert" className="text-sm text-destructive">{t.common.submitFailed(runTask.error.message)}</p>
+                <p role="alert" className="text-sm text-destructive-ink">{t.common.submitFailed(runTask.error.message)}</p>
               )}
             </div>
             <DialogFooter>
@@ -483,13 +385,15 @@ export function ActiveTeamCard({
           }}>
             <DialogHeader>
               <DialogTitle>{t.projectDetail.startMeetingDialog}</DialogTitle>
-              <DialogDescription>{t.projectDetail.meetingHint}</DialogDescription>
             </DialogHeader>
             <div className="grid gap-4 py-4">
               <div className="grid gap-2">
                 <Label>{t.projectDetail.meetingTopicLabel}</Label>
                 <Input value={meetingTopic} onChange={(e) => setMeetingTopic(e.target.value)} required />
               </div>
+              {createMeeting.isError && (
+                <p role="alert" className="text-sm text-destructive-ink">{t.common.submitFailed(createMeeting.error.message)}</p>
+              )}
             </div>
             <DialogFooter>
               <Button type="submit" disabled={createMeeting.isPending || recentLoading}>
@@ -499,6 +403,6 @@ export function ActiveTeamCard({
           </form>
         </DialogContent>
       </Dialog>
-    </Card>
+    </article>
   );
 }

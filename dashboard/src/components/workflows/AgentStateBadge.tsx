@@ -10,13 +10,13 @@ import { useT } from '@/i18n';
 // without a result, i.e. failed. queued is the pre-start value; failed is treated
 // like error.
 const TONE = {
-  queued: 'border-slate-400 text-slate-600 dark:text-slate-300',
-  start: 'border-slate-400 text-slate-600 dark:text-slate-300',
-  running: 'border-blue-400 text-blue-700 dark:text-blue-300',
-  progress: 'border-blue-400 text-blue-700 dark:text-blue-300',
-  done: 'border-green-400 text-green-700 dark:text-green-300',
-  error: 'border-red-400 text-red-700 dark:text-red-300',
-  failed: 'border-red-400 text-red-700 dark:text-red-300',
+  queued: 'border-border text-muted-foreground',
+  start: 'border-border text-muted-foreground',
+  running: 'border-info-line text-info-ink',
+  progress: 'border-info-line text-info-ink',
+  done: 'border-success-line text-success-ink',
+  error: 'border-destructive-line text-destructive-ink',
+  failed: 'border-destructive-line text-destructive-ink',
 } as const;
 
 type KnownAgentState = keyof typeof TONE;

@@ -8,7 +8,9 @@ import { NotFoundPage } from '@/components/shared/NotFoundPage';
 import { useLanguage, LanguageContext } from '@/i18n';
 import { prefetchApiVersion } from '@/api/health';
 import { pollPushedQueries } from '@/api/refreshRules';
+import { followWaitingCounts } from '@/api/notices';
 import { ProjectProvider } from '@/context/ProjectContext';
+import { useFollowScheme } from '@/hooks/useScheme';
 
 /** A page whose code loads when it is first opened. */
 function page<Name extends string>(load: () => Promise<Record<Name, ComponentType>>, name: Name) {
@@ -52,10 +54,12 @@ const queryClient = new QueryClient({
 });
 
 pollPushedQueries(queryClient);
+followWaitingCounts(queryClient);
 void prefetchApiVersion(queryClient);
 
 function AppWithLanguage() {
   const language = useLanguage();
+  useFollowScheme();
   return (
     <LanguageContext.Provider value={language}>
       <ProjectProvider>
@@ -70,6 +74,7 @@ function AppWithLanguage() {
                 <Route path="analytics" element={<ErrorBoundary><AnalyticsPage /></ErrorBoundary>} />
                 <Route path="agent-live" element={<ErrorBoundary><AgentLivePage /></ErrorBoundary>} />
                 <Route path="failures" element={<ErrorBoundary><FailuresPage /></ErrorBoundary>} />
+                <Route path="ecosystem/research" element={<ErrorBoundary><EcosystemResearchPage /></ErrorBoundary>} />
               </Route>
               <Route path="sessions/:sessionId" element={<ErrorBoundary><SessionLanesPage /></ErrorBoundary>} />
               <Route path="tasks" element={<ErrorBoundary><TasksPage /></ErrorBoundary>} />
@@ -84,7 +89,6 @@ function AppWithLanguage() {
               <Route path="workflows/:wfId" element={<ErrorBoundary><WorkflowDetailPage /></ErrorBoundary>} />
               <Route path="prompts" element={<ErrorBoundary><PromptsPage /></ErrorBoundary>} />
               <Route path="ecosystem" element={<ErrorBoundary><EcosystemListPage /></ErrorBoundary>} />
-              <Route path="ecosystem/research" element={<ErrorBoundary><EcosystemResearchPage /></ErrorBoundary>} />
               <Route path="ecosystem/batches" element={<ErrorBoundary><EcosystemBatchesPage /></ErrorBoundary>} />
               <Route path="ecosystem/batches/:batchId" element={<ErrorBoundary><EcosystemBatchDetailPage /></ErrorBoundary>} />
               <Route path="ecosystem/:repoId" element={<ErrorBoundary><EcosystemDetailPage /></ErrorBoundary>} />

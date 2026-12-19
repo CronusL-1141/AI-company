@@ -8,7 +8,7 @@ export interface TransferNotice {
 
 export function TransferFeedback({ notice }: { notice: TransferNotice | null }) {
   if (!notice) return null;
-  const style = notice.failed ? 'border-destructive/40 bg-destructive/10 text-destructive'
+  const style = notice.failed ? 'border-destructive-line bg-destructive-soft text-destructive-ink'
     : 'border-border bg-muted/30 text-foreground';
   return <p role={notice.failed ? 'alert' : 'status'} className={`rounded-md border px-3 py-2 text-sm break-words ${style}`}>{notice.text}</p>;
 }

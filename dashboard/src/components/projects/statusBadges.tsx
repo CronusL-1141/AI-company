@@ -23,7 +23,7 @@ export function AgentStatusBadge({
   const offlineLabel = context === 'member' ? t.agentStatus.finished : t.agentStatus.offline;
   const label = s === 'busy' ? t.agentStatus.busy : s === 'waiting' ? t.agentStatus.waiting : s === 'offline' ? offlineLabel : s === 'done' ? t.agentStatus.done : status;
   const className = s === 'done'
-    ? 'border-emerald-500/40 text-emerald-700 bg-emerald-500/10 dark:text-emerald-300'
+    ? 'border-success-line text-success-ink bg-success-soft'
     : s === 'offline'
       ? 'text-muted-foreground'
       : undefined;

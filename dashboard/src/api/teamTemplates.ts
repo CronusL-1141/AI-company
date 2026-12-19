@@ -18,8 +18,9 @@ interface ApiResponse<T> {
   data: T;
 }
 
-export function useTeamTemplates() {
+export function useTeamTemplates(enabled = true) {
   return useQuery({
+    enabled,
     queryKey: ['system', 'team-templates'],
     queryFn: async () => {
       const res = await apiFetch<ApiResponse<TeamTemplate[]>>(

@@ -2777,6 +2777,97 @@ class ProjectBrief(BaseModel):
     top_tasks: list[ProjectTopTask]
 
 
+class OverviewTask(BaseModel):
+    """A task as the overview lists it."""
+
+    id: str
+    project_id: str
+    title: str
+
+
+class OverviewBlockedTask(OverviewTask):
+    """A blocked task, with what it waits on and since when."""
+
+    reason: str = ""  # waiting_on.reason, else the status note; empty: none recorded
+    blocked_days: float  # the task-wall digest's: since its last change to blocked
+
+
+class OverviewDoneTask(OverviewTask):
+    completed_at: datetime
+
+
+class OverviewProject(BaseModel):
+    """A project with its task counts (subtasks included, as the task-wall digest counts).
+
+    A count is None when the tasks could not be read, never 0.
+    """
+
+    project_id: str
+    name: str
+    completed_7d: int | None = None
+    running: int | None = None
+    blocked: int | None = None
+    pending: int | None = None
+
+
+class OverviewHelper(BaseModel):
+    """A subagent of a session, as its lane names it and stands. ``last_tool`` is its latest
+    call within the live window (None: none seen there)."""
+
+    agent_id: str
+    title: str
+    state: LaneState
+    harness: HarnessId | None = None
+    started_at: datetime | None = None
+    last_active_at: datetime | None = None
+    last_tool: str | None = None
+
+
+class OverviewSession(BaseModel):
+    """A session at work (a project summary's ``leaders``) and what it is doing.
+
+    ``subagents_*`` are None when its lanes could not be read; ``subagents_working`` are
+    all the ``subagents_running`` and ``subagents_finished`` the latest of the
+    ``subagents_done``, each counted and listed from the same members.
+    ``last_tool`` is None when no call was seen within the live window. ``folder`` is
+    only looked for when the session has no title.
+    """
+
+    session_id: str
+    project_id: str
+    origin_node: str = ""  # the node whose session it is (multi-host sync); empty: not recorded
+    harness: HarnessId | None = None
+    title: str | None = None
+    started_at: datetime | None = None
+    last_active_at: datetime | None = None
+    leader_id: str | None = None  # the leader seen last: its calls are the session's own steps
+    last_tool: str | None = None
+    last_tool_running: bool = False
+    subagents_running: int | None = None
+    subagents_done: int | None = None
+    subagents_working: list[OverviewHelper] | None = None  # in the order they were sent out
+    subagents_finished: list[OverviewHelper] | None = None  # newest first
+    folder: str | None = None  # where it last wrote a file, inside its project when it can be
+
+
+class Overview(BaseModel):
+    """What the Dashboard's side rail and overview show (GET /api/overview).
+
+    A part that could not be read is None, never empty or zero: ``sessions`` when the
+    sessions were not observed (``sessions_complete`` false: a source of them was not
+    read, so some may be missing), ``blocked``, ``next`` and ``done`` when the tasks
+    were not read.
+    """
+
+    as_of: datetime
+    projects: list[OverviewProject]
+    sessions: list[OverviewSession] | None = None
+    sessions_complete: bool = False
+    blocked: list[OverviewBlockedTask] | None = None  # longest blocked first
+    next: list[OverviewTask] | None = None  # the top of each project's backlog
+    done: list[OverviewDoneTask] | None = None  # each project's latest, newest first
+
+
 class DashboardAgent(BaseModel):
     """Member fields used by the Dashboard and Agent Live pages.
 
@@ -5512,6 +5603,7 @@ class LaneSession(BaseModel):
     team_id: str | None = None
     leader_agent_id: str | None = None
     leader_name: str = ""
+    title: str | None = None  # as the session's host shows it (aiteam.api.session_titles); None: it has none
     harness: HarnessId | None = None
     state: LaneState | None = None  # the leader's; None when the session has no leader row
     idle_ms: int | None = None  # how long a quiet leader has had no tool call
@@ -5677,6 +5769,7 @@ class SessionRunSummary(BaseModel):
     """
 
     session_id: str | None = None
+    title: str | None = None  # as the session's host shows it (aiteam.api.session_titles); None: it has none
     dispatches_total: int = 0  # subagents of the session
     dispatches_attributed: int = 0  # of which with measured usage
     unattributed_reasons: dict[str, int] = Field(default_factory=dict)  # UnattributedReason -> subagents

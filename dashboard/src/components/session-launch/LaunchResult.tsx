@@ -29,7 +29,7 @@ function ManualCommand({ command }: { command: string }) {
         </Button>
       </div>
       <pre className="rounded-md bg-muted px-3 py-2 text-xs whitespace-pre-wrap break-all">{command}</pre>
-      {copyStatus === 'failed' && <p role="alert" className="text-xs text-destructive">{t.copyFailed}</p>}
+      {copyStatus === 'failed' && <p role="alert" className="text-xs text-destructive-ink">{t.copyFailed}</p>}
     </div>
   );
 }

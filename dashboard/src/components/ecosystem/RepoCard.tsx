@@ -1,237 +1,137 @@
+// A repository's card in the list, and the parts of it the repository page and the candidate list reuse.
 import { Link } from 'react-router-dom';
-import { useState } from 'react';
-import {
-  Star,
-  GitBranch,
-  Calendar,
-  AlertCircle,
-  Archive,
-  RefreshCcw,
-  AlertTriangle,
-  FlaskConical,
-} from 'lucide-react';
-import { Card, CardContent } from '@/components/ui/card';
-import { Badge } from '@/components/ui/badge';
-import { Button } from '@/components/ui/button';
-import { useToast } from '@/components/shared/useToast';
-import type { EcosystemRepoProfile } from '@/api/ecosystem';
+import { Star } from 'lucide-react';
+import type { EcosystemRepoListItem, EcosystemRepoProfile } from '@/api/ecosystem';
 import { useRetryFailedRepo, TOPIC_COLOR_PALETTE } from '@/api/ecosystem';
+import { useT, type Translations } from '@/i18n';
 import { serverTimeMs } from '@/lib/datetime';
+import { cn } from '@/lib/utils';
 
-interface RepoCardProps {
-  /** 仓档案数据 */
-  repo: EcosystemRepoProfile;
-  /** 显式 stage（缺省时根据 profile 字段推断） */
-  stage?: string;
-  /** 全局 topic 排名 map (来自 facet_counts.topics)，决定 topic badge 颜色位置 */
-  topicRankMap?: Record<string, number>;
-}
+type Texts = Translations['ecosystem'];
 
-/**
- * 格式化星标数：1234 -> 1.2k，12345 -> 12.3k，1234567 -> 1.2M
- */
-function formatStars(stars: number): string {
+/** Topics a card shows before "+N". */
+const TOPICS_SHOWN = 4;
+
+/** 1234 -> 1.2k, 1234567 -> 1.2M. */
+export function formatStars(stars: number): string {
   if (stars >= 1_000_000) return `${(stars / 1_000_000).toFixed(1)}M`;
   if (stars >= 1_000) return `${(stars / 1_000).toFixed(1)}k`;
   return String(stars);
 }
 
-/**
- * 计算距今天数 — 用于 last_commit_at 显示。
- */
+/** The words a repository has: the list's short ones, and on its own page the long ones too. */
+type RepoWords = Pick<EcosystemRepoListItem, 'one_line_summary' | 'description_excerpt'>
+  & Partial<Pick<EcosystemRepoProfile, 'shallow_summary' | 'description'>>;
+
+/** What a repository is for, in the best words there are: its shallow scan, its summary, its description. */
+export function repoSummary(repo: RepoWords): string | null {
+  return repo.shallow_summary || repo.one_line_summary || repo.description_excerpt || repo.description || null;
+}
+
+/** A repository's stars; `compact` writes 1.2k, the exact count on hover. */
+export function StarCount({ stars, compact = false }: { stars: number; compact?: boolean }) {
+  return (
+    <span className="d-repo-star num" title={compact ? stars.toLocaleString() : undefined}>
+      <Star aria-hidden="true" />{compact ? formatStars(stars) : stars.toLocaleString()}
+    </span>
+  );
+}
+
 function daysSince(iso: string | null | undefined): number | null {
   if (!iso) return null;
   const then = serverTimeMs(iso);
   if (Number.isNaN(then)) return null;
-  return Math.floor((Date.now() - then) / (1000 * 60 * 60 * 24));
+  return Math.floor((Date.now() - then) / 86_400_000);
+}
+
+/** Whether a repository's fetch is failing: its stage failed, or three fetches in a row did. */
+export function fetchFailing(repo: Pick<EcosystemRepoListItem, 'stage_status' | 'fetch_failure_count'>): boolean {
+  return (repo.stage_status ?? 'queued').endsWith('_failed') || (repo.fetch_failure_count ?? 0) >= 3;
 }
 
 /**
- * 单仓卡片 — 列表视图的基本单元。点击跳详情页。
- * v1.5.0-E: 加 stage 徽章 + failed 红色高亮 + 立即重试按钮。
- * v1.6.0 SST: stage 完全由后端 stage_status 派生，前端不再做兜底推断。
+ * Clears a failing repository's failure count and last error; whether a later shallow scan picks it
+ * is the queue's to decide. Done, it says so through `onDone`; refused, the reason stays beside the button.
  */
-export function RepoCard({ repo, stage: stageProp, topicRankMap }: RepoCardProps) {
-  const lastCommitDays = daysSince(repo.last_commit_at);
-  const isStale = lastCommitDays !== null && lastCommitDays > 180;
-  const summary =
-    repo.shallow_summary || repo.one_line_summary || repo.description_excerpt || repo.description || '暂无描述';
-
-  // v1.6.0 SST: 用后端透出的 stage_status；缺省默认 queued
-  const stage = stageProp ?? repo.stage_status ?? 'queued';
-  const researchCount = repo.research_count ?? 0;
-  const isFailed = stage.endsWith('_failed') || (repo.fetch_failure_count ?? 0) >= 3;
-  const isDeleted = !!repo.is_deleted;
-  const isPrivate = !!repo.is_private_now;
-
+function RetryButton({ repoId, onDone, t }: { repoId: string; onDone: (message: string) => void; t: Texts }) {
   const retry = useRetryFailedRepo();
-  const [retryDone, setRetryDone] = useState(false);
-  const { showToast, toastNode } = useToast();
-
-  const onRetry = (e: React.MouseEvent) => {
-    e.preventDefault();
-    e.stopPropagation();
-    if (retry.isPending) return;
-    retry.mutate(repo.id, {
-      onSuccess: (res) => {
-        setRetryDone(true);
-        // 2 秒后清除成功提示
-        setTimeout(() => setRetryDone(false), 2000);
-        // 透出后端诚实提示——重置计数不等于立刻重新抓取，需等下次 tick
-        showToast(res.next_action);
-      },
-    });
-  };
-
-  // failed 卡片用红色边框 + 浅色底
-  const cardBorder = isFailed
-    ? 'border-rose-300/60 bg-rose-50/40 dark:border-rose-700/40 dark:bg-rose-950/20 hover:border-rose-400'
-    : 'hover:border-primary/50 hover:bg-accent/30';
-
   return (
     <>
-      {toastNode}
-      <Link
-        to={`/ecosystem/${repo.id}`}
-        className="block focus:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded-lg"
-        aria-label={`查看 ${repo.repo_full_name} 详情`}
-      >
-        <Card className={`h-full transition-colors ${cardBorder}`}>
-          <CardContent className="p-4 space-y-2.5">
-            {/* 头部：仓名 + star */}
-            <div className="flex items-start justify-between gap-2">
-              <div className="min-w-0 flex-1">
-                <h3 className="font-semibold text-sm leading-snug truncate">
-                  {repo.repo_full_name}
-                </h3>
-                {repo.language && (
-                  <p className="text-xs text-muted-foreground mt-0.5">{repo.language}</p>
-                )}
-              </div>
-              <div className="flex items-center gap-1 text-xs text-muted-foreground shrink-0">
-                <Star className="h-3.5 w-3.5 text-yellow-500" aria-hidden="true" />
-                <span className="font-medium">{formatStars(repo.stars)}</span>
-              </div>
-            </div>
-
-            {/* 徽章条：研究次数 + 异常状态（v1.5.1：去掉 stage 文字徽章，stage 细节在研究历程里看）*/}
-            {(researchCount > 0 || isDeleted || isPrivate) && (
-              <div className="flex flex-wrap items-center gap-1">
-                {researchCount > 0 && (
-                  <span
-                    className="inline-flex items-center gap-0.5 rounded border border-primary/30 bg-primary/10 px-1.5 py-0.5 text-[10px] font-medium text-primary"
-                    title={`已被研究 ${researchCount} 次（点击进详情查看研究历程：每次涉及的系统改动 / 相关性 / 是否采用）`}
-                  >
-                    <FlaskConical className="h-2.5 w-2.5" aria-hidden="true" />
-                    研究 ×{researchCount}
-                  </span>
-                )}
-                {isDeleted && (
-                  <span className="inline-flex items-center gap-0.5 rounded border border-rose-500/30 bg-rose-500/10 px-1.5 py-0.5 text-[10px] font-medium text-rose-700 dark:text-rose-300">
-                    <AlertTriangle className="h-2.5 w-2.5" aria-hidden="true" />
-                    已删除
-                  </span>
-                )}
-                {isPrivate && (
-                  <span className="inline-flex items-center gap-0.5 rounded border border-rose-500/30 bg-rose-500/10 px-1.5 py-0.5 text-[10px] font-medium text-rose-700 dark:text-rose-300">
-                    <AlertTriangle className="h-2.5 w-2.5" aria-hidden="true" />
-                    被设私有
-                  </span>
-                )}
-              </div>
-            )}
-
-            {/* 一句话摘要（优先 shallow_summary） */}
-            <p className="text-xs text-muted-foreground line-clamp-2 min-h-[2rem]">
-              {summary}
-            </p>
-
-            {/* 失败错误提示 + 重试按钮 */}
-            {isFailed && (
-              <div className="rounded border border-rose-300/40 bg-rose-100/50 dark:bg-rose-950/30 px-2 py-1.5">
-                <div className="flex items-start gap-1.5">
-                  <AlertTriangle className="h-3 w-3 text-rose-600 mt-0.5 shrink-0" aria-hidden="true" />
-                  <div className="min-w-0 flex-1">
-                    <p
-                      className="text-[10px] text-rose-700 dark:text-rose-300 line-clamp-2"
-                      title={repo.last_fetch_error || ''}
-                    >
-                      {repo.last_fetch_error || '抓取失败（次数 ≥ 3）'}
-                    </p>
-                    <p className="text-[10px] text-rose-600/70 mt-0.5">
-                      失败次数 {repo.fetch_failure_count ?? 0}
-                    </p>
-                  </div>
-                  <Button
-                    variant="outline"
-                    size="xs"
-                    className="shrink-0 border-rose-300 text-rose-700 hover:bg-rose-100 dark:border-rose-700/40 dark:text-rose-300"
-                    onClick={onRetry}
-                    disabled={retry.isPending || retryDone}
-                    aria-label="立即重试"
-                  >
-                    <RefreshCcw className={`h-3 w-3 ${retry.isPending ? 'animate-spin' : ''}`} aria-hidden="true" />
-                    {retryDone ? '已入队' : '重试'}
-                  </Button>
-                </div>
-              </div>
-            )}
-
-            {/* 标签条：topics（v1.6.0：删除 relevance_category 启发式分类显示，颜色用 TOPIC_COLOR_PALETTE 按位置循环） */}
-            {repo.topics && repo.topics.length > 0 && (
-              <div className="flex flex-wrap items-center gap-1">
-                {repo.topics.slice(0, 4).map((topic, idx) => {
-                  // 优先用全局排名 (topicRankMap)，缺省 fallback 本地 idx
-                  const globalIdx = topicRankMap?.[topic] ?? idx;
-                  return (
-                    <Badge
-                      key={topic}
-                      variant="outline"
-                      className={`text-[10px] px-1.5 py-0 h-4 ${TOPIC_COLOR_PALETTE[globalIdx % TOPIC_COLOR_PALETTE.length]}`}
-                    >
-                      {topic}
-                    </Badge>
-                  );
-                })}
-                {repo.topics.length > 4 && (
-                  <span className="text-[10px] text-muted-foreground">
-                    +{repo.topics.length - 4}
-                  </span>
-                )}
-              </div>
-            )}
-
-            {/* 底部状态条 */}
-            <div className="flex items-center gap-2 text-[10px] text-muted-foreground pt-1 border-t">
-              {lastCommitDays !== null && (
-                <span className="flex items-center gap-1">
-                  <GitBranch className="h-3 w-3" aria-hidden="true" />
-                  {lastCommitDays === 0 ? '今天' : `${lastCommitDays} 天前`}
-                </span>
-              )}
-              {repo.is_archived && (
-                <span className="flex items-center gap-1 text-amber-600 dark:text-amber-400">
-                  <Archive className="h-3 w-3" aria-hidden="true" />
-                  已归档
-                </span>
-              )}
-              {isStale && !repo.is_archived && (
-                <span className="flex items-center gap-1 text-amber-600 dark:text-amber-400">
-                  <Calendar className="h-3 w-3" aria-hidden="true" />
-                  沉寂
-                </span>
-              )}
-              {repo.needs_deep_review && !isFailed && (
-                <span className="ml-auto flex items-center gap-1 text-blue-600 dark:text-blue-400">
-                  <AlertCircle className="h-3 w-3" aria-hidden="true" />
-                  待深扫
-                </span>
-              )}
-              {/* v1.6.1: 删除"相关性 X/10" — relevance_score 硬编码评分无参考价值 */}
-            </div>
-          </CardContent>
-        </Card>
-      </Link>
+      <button type="button" className="d-btn" disabled={retry.isPending || retry.isSuccess}
+        onClick={() => retry.mutate(repoId, { onSuccess: () => onDone(t.retryDone) })}>
+        {retry.isSuccess ? t.retried : t.retry}
+      </button>
+      {retry.isError && <p role="alert" className="d-trouble inline">{t.retryFailed(retry.error.message)}</p>}
     </>
+  );
+}
+
+/** A failing fetch: how many times and the last error, with the retry beside it. */
+export function FetchFailure({ repo, onDone }: {
+  repo: Pick<EcosystemRepoListItem, 'id' | 'fetch_failure_count' | 'last_fetch_error'>;
+  onDone: (message: string) => void;
+}) {
+  const t = useT().ecosystem;
+  return (
+    <div className="d-repo-fail">
+      <span className="d-what">
+        <strong>{t.fetchFailed} · {t.failures(repo.fetch_failure_count ?? 0)}</strong>
+        {repo.last_fetch_error && <small className="cut" title={repo.last_fetch_error}>{repo.last_fetch_error}</small>}
+      </span>
+      <RetryButton repoId={repo.id} onDone={onDone} t={t} />
+    </div>
+  );
+}
+
+/**
+ * One repository of the list: its name opens its page (the whole card does), then stars, language,
+ * the summary, its topics coloured by their rank across the ecosystem, and how fresh it is.
+ */
+export function RepoCard({ repo, topicRankMap, onDone }: {
+  repo: EcosystemRepoListItem;
+  /** Each topic's rank across the ecosystem (facet counts): the colour follows the rank, not the card. */
+  topicRankMap?: Record<string, number>;
+  /** Says a retry went through, in the page's one live region. */
+  onDone: (message: string) => void;
+}) {
+  const t = useT().ecosystem;
+  const lastCommitDays = daysSince(repo.last_commit_at);
+  const quiet = lastCommitDays !== null && lastCommitDays > 180 && !repo.is_archived;
+  const summary = repoSummary(repo) ?? t.noSummary;
+  const researchCount = repo.research_count ?? 0;
+  const failing = fetchFailing(repo);
+  const topics = repo.topics ?? [];
+  return (
+    <li className={cn('d-repo', failing && 'bad')}>
+      <header>
+        <Link to={`/ecosystem/${repo.id}`} className="d-repo-link cut" aria-label={t.open(repo.repo_full_name)}>{repo.repo_full_name}</Link>
+        <StarCount stars={repo.stars} compact />
+      </header>
+      {(repo.language || researchCount > 0 || repo.is_deleted || repo.is_private_now) && (
+        <p className="d-meta text-xs">
+          {repo.language && <span>{repo.language}</span>}
+          {researchCount > 0 && <span className="d-tag ok" title={t.researchedHint(researchCount)}>{t.researched(researchCount)}</span>}
+          {repo.is_deleted && <span className="d-tag bad">{t.deleted}</span>}
+          {repo.is_private_now && <span className="d-tag bad">{t.madePrivate}</span>}
+        </p>
+      )}
+      <p className="d-repo-sum">{summary}</p>
+      {failing && <FetchFailure repo={repo} onDone={onDone} />}
+      {topics.length > 0 && (
+        <p className="d-repo-topics">
+          {topics.slice(0, TOPICS_SHOWN).map((topic, index) => {
+            const rank = topicRankMap?.[topic] ?? index;
+            return <span key={topic} className={cn('d-tag', TOPIC_COLOR_PALETTE[rank % TOPIC_COLOR_PALETTE.length])}>{topic}</span>;
+          })}
+          {topics.length > TOPICS_SHOWN && <span className="sub" title={topics.slice(TOPICS_SHOWN).join(', ')}>+{topics.length - TOPICS_SHOWN}</span>}
+        </p>
+      )}
+      <p className="d-meta text-xs d-repo-foot">
+        {lastCommitDays !== null && <span>{lastCommitDays === 0 ? t.today : t.daysAgo(lastCommitDays)}</span>}
+        {repo.is_archived && <span className="warn">{t.archived}</span>}
+        {quiet && <span className="warn" title={t.quietHint}>{t.quiet}</span>}
+        {repo.needs_deep_review && !failing && <span className="end">{t.needsReview}</span>}
+      </p>
+    </li>
   );
 }

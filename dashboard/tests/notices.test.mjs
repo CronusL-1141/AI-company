@@ -18,7 +18,7 @@ function compile(relative, mocks = {}) {
 }
 
 const client = { apiFetch: async () => ({}) };
-const notices = compile('../src/api/notices.ts', { './client': client });
+const notices = compile('../src/api/notices.ts', { './client': client, './tasks': compile('../src/api/tasks.ts', { './client': client }) });
 const briefings = compile('../src/api/briefings.ts', { './client': client });
 
 test('notice text drops the terminal prefix only at the start', () => {

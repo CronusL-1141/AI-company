@@ -12,7 +12,8 @@
  * tests/integration/api/test_page_refresh.py and dashboard/tests/page-refresh.test.mjs.
  */
 import type { QueryClient } from '@tanstack/react-query';
-import { TEAM_DASHBOARD_SUMMARY, TEAM_LIVE_AGENTS } from './teamOverviewKeys';
+import { OVERVIEW } from './overviewKeys';
+import { TEAM_LIVE_AGENTS } from './teamOverviewKeys';
 
 /** Query family (first element of the query key) -> shortest time between two refreshes. */
 type Refresh = Record<string, number>;
@@ -27,27 +28,33 @@ export const FALLBACK_REFRESH_MS = 60_000;
 export const TABLE_READERS: Record<string, Refresh> = {
   teams: {
     teams: CHANGE_MS, 'team-names': CHANGE_MS, meetings: CHANGE_MS, 'project-task-wall': CHANGE_MS,
-    [TEAM_DASHBOARD_SUMMARY]: CHANGE_MS, [TEAM_LIVE_AGENTS]: CHANGE_MS,
+    [TEAM_LIVE_AGENTS]: CHANGE_MS, [OVERVIEW]: CHANGE_MS,
   },
-  agents: { teams: BUSY_TABLE_MS, [TEAM_DASHBOARD_SUMMARY]: BUSY_TABLE_MS, [TEAM_LIVE_AGENTS]: WATCHED_MS },
-  agent_activities: { activities: WATCHED_MS },
+  agents: { teams: BUSY_TABLE_MS, [TEAM_LIVE_AGENTS]: WATCHED_MS, [OVERVIEW]: BUSY_TABLE_MS },
+  // The overview's "what each session does" line: a word per tool call, not worth more.
+  agent_activities: { activities: WATCHED_MS, [OVERVIEW]: BUSY_TABLE_MS },
   tasks: {
-    tasks: CHANGE_MS, 'task-wall': CHANGE_MS, 'project-task-wall': CHANGE_MS,
-    [TEAM_DASHBOARD_SUMMARY]: CHANGE_MS,
+    tasks: CHANGE_MS, 'task-wall': CHANGE_MS, 'project-task-wall': CHANGE_MS, notices: CHANGE_MS, [OVERVIEW]: CHANGE_MS,
   },
   task_memos: { tasks: CHANGE_MS, 'project-task-wall': CHANGE_MS },
-  events: { events: BUSY_TABLE_MS, 'failure-events': BUSY_TABLE_MS, decisions: BUSY_TABLE_MS },
+  events: {
+    events: BUSY_TABLE_MS, 'failure-events': BUSY_TABLE_MS, decisions: BUSY_TABLE_MS, [OVERVIEW]: BUSY_TABLE_MS,
+  },
   meetings: { meetings: CHANGE_MS },
   meeting_messages: { meetings: CHANGE_MS },
   workflow_runs: { workflows: CHANGE_MS },
   workflow_agents: { workflows: CHANGE_MS },
-  projects: { projects: CHANGE_MS, 'project-task-wall': CHANGE_MS },
+  projects: { projects: CHANGE_MS, 'project-task-wall': CHANGE_MS, [OVERVIEW]: CHANGE_MS },
   phases: { projects: CHANGE_MS },
+  // What waits on the user: the counts (rail, banner, pending page) with the lists they count.
+  notices: { notices: CHANGE_MS },
+  leader_briefings: { notices: CHANGE_MS, briefings: CHANGE_MS },
 };
 
 /** By the start of the event type: changes worth showing before their busy table's turn. */
 export const EVENT_READERS: Record<string, Refresh> = {
-  'agent.': { teams: CHANGE_MS, [TEAM_DASHBOARD_SUMMARY]: CHANGE_MS, [TEAM_LIVE_AGENTS]: CHANGE_MS },
+  // A session that starts or stops shows in the side rail before its busy table's turn.
+  'agent.': { teams: CHANGE_MS, [TEAM_LIVE_AGENTS]: CHANGE_MS, [OVERVIEW]: CHANGE_MS },
   'task.': { 'failure-events': CHANGE_MS },
   'decision.': { decisions: CHANGE_MS },
 };

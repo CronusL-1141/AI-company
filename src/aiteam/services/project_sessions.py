@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from aiteam.api import codex_turn, session_probe, session_registry
+from aiteam.api import codex_turn, session_probe, session_registry, session_titles
 from aiteam.clock import ensure_utc, from_timestamp
 from aiteam.storage.partition import is_own
 from aiteam.storage.repository import StorageRepository
@@ -56,7 +56,7 @@ def _transcripts(root_path: str) -> tuple[dict[str, dict], bool]:
     complete = True
     try:
         if root_path:
-            directory = session_probe._claude_projects_dir() / session_probe.project_slug(root_path)
+            directory = session_probe.project_transcripts(root_path)
             if directory.is_dir():
                 for path in directory.glob("*.jsonl"):
                     try:
@@ -90,7 +90,7 @@ def _registered_sessions() -> tuple[dict[str, dict], bool]:
 
 def _empty(session_id: str) -> dict:
     return {
-        "session_id": session_id, "name": f"Session-{session_id[:8]}", "model": "",
+        "session_id": session_id, "name": f"Session-{session_id[:8]}", "title": None, "model": "",
         "harness": None, "status": "unknown", "activity_state": "unknown",
         "status_source": "identity_only", "current_task": "", "last_active_at": None,
         "started_at": None, "live": False, "ctx_tokens": None, "ctx_window": None,
@@ -112,6 +112,18 @@ def _latest_leaders(leaders: list[Agent]) -> dict[str, Agent]:
             _time(leader.last_active_at) or "", _time(leader.created_at), leader.id)):
         latest.setdefault(leader.session_id, leader)
     return latest
+
+
+async def _add_titles(rows: list[dict], leaders: list[Agent], root_path: str) -> None:
+    """Each row's title as its host shows it (aiteam.api.session_titles)."""
+    leaders_of: dict[str, list[Agent]] = {}
+    for leader in leaders:
+        leaders_of.setdefault(leader.session_id, []).append(leader)
+    titles = await session_titles.titles(session_titles.title_source(
+        row["session_id"], row["harness"], leaders_of.get(row["session_id"], ()),
+        root_path=root_path, origin_node=row["origin_node"]) for row in rows)
+    for row in rows:
+        row["title"] = titles.get(row["session_id"])
 
 
 def _codex_observations(latest: dict[str, Agent], now: datetime) -> dict[str, tuple[str, str]]:
@@ -215,6 +227,47 @@ def _session_rows(
     return rows
 
 
+def _is_current(row: dict) -> bool:
+    """A session at work now: a project summary's ``leaders``."""
+    return row["live"] and row["activity_state"] == "busy"
+
+
+def _leaders_by_project(leaders: list[Agent]) -> dict[str, list[Agent]]:
+    leaders_of: dict[str, list[Agent]] = {}
+    for leader in leaders:
+        if leader.project_id and leader.session_id and leader.session_id.strip():
+            leaders_of.setdefault(leader.project_id, []).append(leader)
+    return leaders_of
+
+
+@dataclass(frozen=True)
+class _RecentRows:
+    """A project's session rows built from what can show recent work, and when its transcripts were last written."""
+
+    rows: dict[str, dict]
+    written: str | None
+
+
+def _recent_rows(
+    roots: dict[str, str], leaders_of: dict[str, list[Agent]], now: datetime,
+) -> tuple[dict[str, _RecentRows], bool]:
+    """Each project's ``_session_rows`` from transcript times, the registry, its ``leaders_of``
+    and their Codex records; and whether every source was read. Call from a worker thread.
+
+    No transcript of a Claude Code session is read, only when it was written.
+    """
+    registry, complete = _registered_sessions()
+    found = {}
+    for project_id, root_path in roots.items():
+        file_rows, listed = _transcripts(root_path)
+        complete = complete and listed
+        own = leaders_of.get(project_id, [])
+        rows = _session_rows(file_rows, registry, [], own, _codex_observations(_latest_leaders(own), now), [], now)
+        found[project_id] = _RecentRows(
+            rows=rows, written=max((row["last_active_at"] for row in file_rows.values()), default=None))
+    return found, complete
+
+
 @dataclass(frozen=True)
 class ProjectActivity:
     """What ``project_sessions`` and the live probe conclude about a project, without its sessions."""
@@ -229,30 +282,53 @@ async def project_activity(
     """The activity of each project of ``roots`` (project id -> root path).
 
     ``leaders`` are those of any project active within LIVE_WINDOW: an earlier one cannot
-    be live, and its last activity is the caller's to add. Reads no transcript of a
-    Claude Code session, only when it was written.
+    be live, and its last activity is the caller's to add.
     """
-    leaders_of: dict[str, list[Agent]] = {}
-    for leader in leaders:
-        if leader.project_id and leader.session_id and leader.session_id.strip():
-            leaders_of.setdefault(leader.project_id, []).append(leader)
+    found, _ = await asyncio.to_thread(_recent_rows, roots, _leaders_by_project(leaders), now)
+    activity = {}
+    for project_id, recent in found.items():
+        just_written = (recent.written is not None
+                        and now - datetime.fromisoformat(recent.written) < session_probe.LIVE_WINDOW)
+        activity[project_id] = ProjectActivity(
+            live=just_written or any(row["live"] for row in recent.rows.values()),
+            last_active_at=max(filter(None, (row["last_active_at"] for row in recent.rows.values())), default=None),
+        )
+    return activity
 
-    def observe() -> dict[str, ProjectActivity]:
-        registry, _ = _registered_sessions()
-        activity = {}
-        for project_id, root_path in roots.items():
-            written = max((row["last_active_at"] for row in _transcripts(root_path)[0].values()), default=None)
-            own = leaders_of.get(project_id, [])
-            rows = _session_rows({}, registry, [], own, _codex_observations(_latest_leaders(own), now), [], now)
-            just_written = written is not None and now - datetime.fromisoformat(written) < session_probe.LIVE_WINDOW
-            activity[project_id] = ProjectActivity(
-                live=just_written or any(row["live"] for row in rows.values()),
-                last_active_at=max(filter(None, [written, *(row["last_active_at"] for row in rows.values())]),
-                                   default=None),
-            )
-        return activity
 
-    return await asyncio.to_thread(observe)
+async def live_sessions(
+    repo: StorageRepository, roots: dict[str, str], now: datetime,
+) -> tuple[dict[str, list[dict]], bool]:
+    """The sessions at work in each project of ``roots`` (project id -> root path), titled,
+    oldest first; and whether every source was read.
+
+    The rows and the test are a project summary's (``leaders`` of ``project_sessions``),
+    read from less: the leaders active within LIVE_WINDOW (an earlier one cannot be live),
+    transcript times, the registry and Codex records. A session's start is its first
+    leader's, among all its leaders.
+    """
+    leaders = await repo.find_agents_by_role("leader", active_since=now - session_probe.LIVE_WINDOW)
+    leaders_of = _leaders_by_project(leaders)
+    found, complete = await asyncio.to_thread(_recent_rows, roots, leaders_of, now)
+    current = {project_id: [row for row in recent.rows.values() if _is_current(row)]
+               for project_id, recent in found.items()}
+    session_ids = [row["session_id"] for rows in current.values() for row in rows]
+    first_seen: dict[str, str] = {}
+    for leader in await repo.find_agents_by_role("leader", session_ids=session_ids) if session_ids else ():
+        recorded = _time(leader.created_at)
+        if recorded and (leader.session_id not in first_seen or recorded < first_seen[leader.session_id]):
+            first_seen[leader.session_id] = recorded
+    live: dict[str, list[dict]] = {}
+    for project_id, rows in current.items():
+        if not rows:
+            continue
+        for row in rows:
+            row["started_at"] = min(filter(None, (row["started_at"], first_seen.get(row["session_id"]))),
+                                    default=None)
+        rows.sort(key=lambda row: (row["started_at"] or "", row["session_id"]))
+        await _add_titles(rows, leaders_of.get(project_id, []), roots[project_id])
+        live[project_id] = rows
+    return live, complete
 
 
 async def project_sessions(
@@ -305,11 +381,12 @@ async def project_sessions(
     ordered = sorted(rows.values(), key=lambda row: (row["last_active_at"] or "", row["session_id"]),
                      reverse=True)
     # Current cards and counts come from the full history, never from the capped page.
-    current = [row for row in ordered if row["live"] and row["activity_state"] == "busy"]
+    current = [row for row in ordered if _is_current(row)]
     kept = {row["session_id"] for row in current}
     history = [row for row in ordered if row["session_id"] not in kept]
     kept.update(row["session_id"] for row in history[:max(0, MAX_SUMMARY_SESSIONS - len(kept))])
     sessions = [row for row in ordered if row["session_id"] in kept]
+    await _add_titles(sessions, leaders, root_path)
     return {"sessions": sessions, "sessions_complete": complete, "session_count": len(ordered),
             "sessions_truncated": len(sessions) < len(ordered),
             "leaders": current, "leader": current[0] if current else None,

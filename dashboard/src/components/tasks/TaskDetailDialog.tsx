@@ -14,24 +14,14 @@ import {
   DialogTitle,
   DialogDescription,
 } from '@/components/ui/dialog';
-import { Badge } from '@/components/ui/badge';
-import { Separator } from '@/components/ui/separator';
 import { statusConfig, priorityConfig } from './TaskCard';
 import { useTaskMemo } from '@/api/taskMemo';
 import type { MemoEntry } from '@/api/taskMemo';
 import { useT } from '@/i18n';
 import type { Task } from '@/types';
 import { formatDateTime, formatTime } from '@/lib/datetime';
-
-function TimelineItem({ label, time }: { label: string; time: string | null }) {
-  if (!time) return null;
-  return (
-    <div className="flex items-center gap-3 text-sm">
-      <span className="text-muted-foreground w-20 shrink-0">{label}</span>
-      <span>{formatDateTime(time)}</span>
-    </div>
-  );
-}
+import { categoryTag } from '@/lib/seriesColours';
+import { cn } from '@/lib/utils';
 
 function TaskLaunchAction({ task, projectId }: { task: Task; projectId: string }) {
   const { data } = useProject(projectId);
@@ -79,143 +69,117 @@ export function TaskDetailDialog({
   };
 
   const MEMO_TYPE_STYLE: Record<string, { label: string; className: string }> = {
-    progress: { label: t.taskDetail.memoTypeProgress, className: 'bg-blue-100 text-blue-800 dark:bg-blue-900/30 dark:text-blue-400' },
-    decision: { label: t.taskDetail.memoTypeDecision, className: 'bg-purple-100 text-purple-800 dark:bg-purple-900/30 dark:text-purple-400' },
-    issue: { label: t.taskDetail.memoTypeIssue, className: 'bg-red-100 text-red-800 dark:bg-red-900/30 dark:text-red-400' },
-    summary: { label: t.taskDetail.memoTypeSummary, className: 'bg-green-100 text-green-800 dark:bg-green-900/30 dark:text-green-400' },
+    progress: { label: t.taskDetail.memoTypeProgress, className: 'bg-info-soft text-info-ink' },
+    decision: { label: t.taskDetail.memoTypeDecision, className: categoryTag(7) },
+    issue: { label: t.taskDetail.memoTypeIssue, className: 'bg-destructive-soft text-destructive-ink' },
+    summary: { label: t.taskDetail.memoTypeSummary, className: 'bg-success-soft text-success-ink' },
   };
+
+  const subtasks = children.data?.data.subtasks ?? [];
+  const facts: Array<[string, React.ReactNode]> = [
+    [t.taskDetail.fieldHorizon, HORIZON_LABEL[task.horizon] ?? task.horizon],
+    ...(task.score != null ? [[t.taskDetail.fieldScore, <span key="score" className="num">{task.score.toFixed(1)}</span>] as [string, React.ReactNode]] : []),
+    ...(task.team_name ? [[t.taskDetail.fieldTeam, task.team_name] as [string, React.ReactNode]] : []),
+    ...(task.assigned_to ? [[t.taskDetail.fieldAssignedTo, task.assigned_to] as [string, React.ReactNode]] : []),
+    ...(task.depends_on?.length ? [[t.taskManage.dependencies, <span key="deps" className="break-all">{task.depends_on.join(', ')}</span>] as [string, React.ReactNode]] : []),
+  ];
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       {/* Capped height with its own scroll: a long description outgrows the viewport,
           and a fixed-positioned popup cannot be scrolled to reach what it pushes off-screen */}
-      <DialogContent className="sm:max-w-lg max-h-[85vh] overflow-y-auto">
+      <DialogContent className="d-task-dialog sm:max-w-xl max-h-[85vh] overflow-y-auto">
         <DialogHeader className="min-w-0 pr-6">
-          <div className="flex items-start gap-2">
-            <DialogTitle className="flex-1 min-w-0 break-words">{task.title}</DialogTitle>
-            <Badge className={pCfg.className}>{pCfg.label}</Badge>
-            <Badge className={sCfg.className}>{sCfg.label}</Badge>
-          </div>
-          <DialogDescription>ID: {task.id}</DialogDescription>
+          <DialogTitle className="min-w-0 break-words text-base leading-snug">{task.title}</DialogTitle>
+          <DialogDescription className="flex flex-wrap items-center gap-1.5">
+            <span className={cn('d-tag', sCfg.className)}>{sCfg.label}</span>
+            <span className={cn('d-tag', pCfg.className)}>{pCfg.label}</span>
+            <span className="font-mono text-xs break-all" title={task.id}>ID: {task.id}</span>
+          </DialogDescription>
         </DialogHeader>
 
-        {loadError && <p role="alert" className="text-sm text-destructive">{t.common.loadFailed(loadError.message)}</p>}
-        {!ready && !loadError && <p className="text-xs text-muted-foreground">{t.common.loading}</p>}
+        {loadError && <p role="alert" className="text-sm text-destructive-ink">{t.common.loadFailed(loadError.message)}</p>}
+        {!ready && !loadError && <p role="status" className="text-xs text-muted-foreground">{t.common.loading}</p>}
         <div className="flex flex-wrap gap-2">
-          <Button type="button" variant="outline" disabled={!ready} onClick={() => setEditing(!editing)}>{t.taskManage.edit}</Button>
           {!editing && task.status !== 'completed' && <Button type="button" disabled={complete.isPending || !ready} onClick={() => finish()}>{t.taskManage.complete}</Button>}
+          <Button type="button" variant="outline" disabled={!ready} onClick={() => setEditing(!editing)}>{t.taskManage.edit}</Button>
           {open && ready && !editing && task.project_id && <TaskLaunchAction task={task} projectId={task.project_id} />}
+          {task.parent_id && <Button type="button" variant="ghost" onClick={() => onOpenTask(task.parent_id!)}>{t.taskManage.backToParent}</Button>}
         </div>
         <TaskWarnings notice={warningNotice} onDismiss={onDismissWarnings} />
         {!editing && <TaskWriteFeedback error={complete.error} onOpenTask={onOpenTask} pending={complete.isPending} onAcceptRevision={finish} />}
         {editing ? <TaskEditor key={task.id} task={task} onOpenTask={onOpenTask} onWritten={onWritten} onDone={() => setEditing(false)} /> : <>
-        {task.waiting_on && <p className="text-sm text-rose-700 dark:text-rose-400">{task.waiting_on.kind === 'user' ? t.taskManage.waitingUser : t.taskManage.agent}: {task.waiting_on.reason}</p>}
-        {task.executor_stopped && task.status !== 'completed' && <p className="text-sm text-amber-700 dark:text-amber-400">{t.taskManage.stopped}</p>}
-        {!!task.management_hints?.length && <ul className="space-y-1 text-xs text-muted-foreground">{task.management_hints.map((hint) => <li key={hint}>{hint}</li>)}</ul>}
+        {task.waiting_on && <p className="text-sm font-medium text-destructive-ink">{task.waiting_on.kind === 'user' ? t.taskManage.waitingUser : t.taskManage.agent}: {task.waiting_on.reason}</p>}
+        {task.executor_stopped && task.status !== 'completed' && <p className="text-sm text-warning-ink">{t.taskManage.stopped}</p>}
         {task.status_note && <p className="text-sm whitespace-pre-wrap break-words">{task.status_note}</p>}
-        {task.parent_id && <Button type="button" size="sm" variant="outline" onClick={() => onOpenTask(task.parent_id!)}>{t.taskManage.backToParent}</Button>}
-        {children.isLoading && <p className="text-xs text-muted-foreground">{t.common.loading}</p>}
-        {children.error && <p role="alert" className="text-sm text-destructive">{t.common.loadFailed(children.error.message)}</p>}
-        {!!children.data?.data.subtasks.length && <section className="space-y-2" aria-label={t.taskManage.progress}>
-          <h4 className="text-sm font-medium">{t.taskManage.progress}</h4>
-          <ul className="space-y-1">{children.data.data.subtasks.map((child) => <li key={child.id}><button type="button" onClick={() => onOpenTask(child.id)} className="flex w-full items-center justify-between gap-2 rounded-md border px-3 py-2 text-left text-sm hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"><span className="min-w-0 break-words">{child.title}</span><Badge className={statusConfig(child.status, t).className}>{statusConfig(child.status, t).label}</Badge></button></li>)}</ul>
-        </section>}
-        {!!task.depends_on?.length && <p className="text-xs break-all">{t.taskManage.dependencies}: {task.depends_on.join(', ')}</p>}
-        {task.subtask_progress && <p className="text-sm">{t.taskManage.progress} {task.subtask_progress.completed}/{task.subtask_progress.total}</p>}
-        {/* Meta info */}
-        <div className="flex items-center gap-3 text-sm flex-wrap">
-          <span className="text-muted-foreground">{t.taskDetail.fieldHorizon}</span>
-          <span>{HORIZON_LABEL[task.horizon] ?? task.horizon}</span>
-          {task.score != null && (
-            <>
-              <span className="text-muted-foreground">{t.taskDetail.fieldScore}</span>
-              <span className="font-mono">{task.score.toFixed(1)}</span>
-            </>
-          )}
-          {task.team_name && (
-            <>
-              <span className="text-muted-foreground">{t.taskDetail.fieldTeam}</span>
-              <span>{task.team_name}</span>
-            </>
-          )}
-          {task.assigned_to && (
-            <>
-              <span className="text-muted-foreground">{t.taskDetail.fieldAssignedTo}</span>
-              <span>{task.assigned_to}</span>
-            </>
-          )}
-        </div>
+        {!!task.management_hints?.length && <ul className="space-y-1 text-xs text-muted-foreground">{task.management_hints.map((hint) => <li key={hint}>{hint}</li>)}</ul>}
 
+        <dl className="d-facts">
+          {facts.map(([label, value]) => <div key={label}><dt>{label.replace(/[:：]$/, '')}</dt><dd>{value}</dd></div>)}
+        </dl>
         {task.tags?.length > 0 && (
           <div className="flex items-center gap-1.5 flex-wrap">
-            {task.tags.map((tag) => (
-              <Badge key={tag} variant="outline">{tag}</Badge>
-            ))}
+            {task.tags.map((tag) => <span key={tag} className="d-tag bg-muted text-muted-foreground">{tag}</span>)}
           </div>
+        )}
+
+        {children.isLoading && <p role="status" className="text-xs text-muted-foreground">{t.common.loading}</p>}
+        {children.error && <p role="alert" className="text-sm text-destructive-ink">{t.common.loadFailed(children.error.message)}</p>}
+        {(subtasks.length > 0 || (task.subtask_progress?.total ?? 0) > 0) && (
+          <section className="d-block" aria-label={t.taskManage.progress}>
+            <h3>{t.taskManage.progress}{task.subtask_progress && <span className="num"> {task.subtask_progress.completed}/{task.subtask_progress.total}</span>}</h3>
+            <div className="d-rows">
+              {subtasks.map((child) => (
+                <button key={child.id} type="button" className="d-row" onClick={() => onOpenTask(child.id)}>
+                  <span className="d-what"><strong>{child.title}</strong></span>
+                  <span className={cn('d-tag', statusConfig(child.status, t).className)}>{statusConfig(child.status, t).label}</span>
+                </button>
+              ))}
+            </div>
+          </section>
         )}
 
         {task.description && (
-          <>
-            <Separator />
-            <div className="min-w-0">
-              <h4 className="text-sm font-medium mb-1">{t.taskDetail.sectionDesc}</h4>
-              <p className="text-sm text-muted-foreground whitespace-pre-wrap break-words">
-                {task.description}
-              </p>
-            </div>
-          </>
+          <section className="d-block min-w-0">
+            <h3>{t.taskDetail.sectionDesc}</h3>
+            <p className="text-sm whitespace-pre-wrap break-words">{task.description}</p>
+          </section>
         )}
 
         {task.result && (
-          <>
-            <Separator />
-            <div className="min-w-0">
-              <h4 className="text-sm font-medium mb-1">{t.taskDetail.sectionResult}</h4>
-              <pre className="text-xs bg-muted rounded-md p-3 overflow-y-auto max-h-48 whitespace-pre-wrap break-words">
-                {task.result}
-              </pre>
-            </div>
-          </>
+          <section className="d-block min-w-0">
+            <h3>{t.taskDetail.sectionResult}</h3>
+            <pre className="text-xs bg-muted rounded-md p-3 overflow-y-auto max-h-48 whitespace-pre-wrap break-words">{task.result}</pre>
+          </section>
         )}
 
         {memos.length > 0 && (
-          <>
-            <Separator />
-            <div className="min-w-0">
-              <h4 className="text-sm font-medium mb-2">{t.taskDetail.sectionMemo} ({memos.length})</h4>
-              <div className="space-y-2 max-h-48 overflow-y-auto">
-                {memos.map((m, i) => {
-                  const style = MEMO_TYPE_STYLE[m.type] ?? MEMO_TYPE_STYLE.progress;
-                  // Meta (time / type / author) sits on its own line at every
-                  // width - sharing the row squeezed the body to a sliver next
-                  // to a long author name (user-reported).
-                  return (
-                    <div key={i} className="flex flex-wrap gap-x-2 gap-y-0.5 text-sm min-w-0">
-                      <span className="text-muted-foreground shrink-0 text-xs pt-0.5">
-                        {formatTime(m.timestamp, { hour: '2-digit', minute: '2-digit' })}
-                      </span>
-                      <Badge className={`${style.className} shrink-0 text-xs`}>{style.label}</Badge>
-                      <span className="text-muted-foreground shrink-0 text-xs pt-0.5">{m.author}</span>
-                      <span className="min-w-0 basis-full break-words whitespace-pre-wrap">
-                        {m.content}
-                      </span>
-                    </div>
-                  );
-                })}
-              </div>
+          <section className="d-block min-w-0">
+            <h3>{t.taskDetail.sectionMemo}<span className="num"> {memos.length}</span></h3>
+            <div className="space-y-2 max-h-64 overflow-y-auto">
+              {memos.map((m, i) => {
+                const style = MEMO_TYPE_STYLE[m.type] ?? MEMO_TYPE_STYLE.progress;
+                // Meta (time / type / author) sits on its own line at every
+                // width - sharing the row squeezed the body to a sliver next
+                // to a long author name (user-reported).
+                return (
+                  <div key={i} className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-sm min-w-0">
+                    <span className="text-muted-foreground shrink-0 text-xs num">{formatTime(m.timestamp, { hour: '2-digit', minute: '2-digit' })}</span>
+                    <span className={cn('d-tag shrink-0', style.className)}>{style.label}</span>
+                    <span className="text-muted-foreground shrink-0 text-xs">{m.author}</span>
+                    <span className="min-w-0 basis-full break-words whitespace-pre-wrap">{m.content}</span>
+                  </div>
+                );
+              })}
             </div>
-          </>
+          </section>
         )}
 
-        <Separator />
-        <div>
-          <h4 className="text-sm font-medium mb-2">{t.taskDetail.sectionTimeline}</h4>
-          <div className="space-y-1">
-            <TimelineItem label={t.taskDetail.timelineCreated} time={task.created_at} />
-            <TimelineItem label={t.taskDetail.timelineStarted} time={task.started_at} />
-            <TimelineItem label={t.taskDetail.timelineCompleted} time={task.completed_at} />
-          </div>
-        </div>
+        <dl className="d-facts times">
+          {([[t.taskDetail.timelineCreated, task.created_at], [t.taskDetail.timelineStarted, task.started_at], [t.taskDetail.timelineCompleted, task.completed_at]] as const)
+            .filter(([, time]) => time)
+            .map(([label, time]) => <div key={label}><dt>{label}</dt><dd className="num">{formatDateTime(time)}</dd></div>)}
+        </dl>
         </>}
       </DialogContent>
     </Dialog>

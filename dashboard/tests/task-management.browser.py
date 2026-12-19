@@ -19,6 +19,7 @@ from playwright.sync_api import sync_playwright
 
 from aiteam.api import deps
 from aiteam.api.app import create_app
+from aiteam.api.contract import CONTRACT_WINDOW
 from aiteam.api.event_bus import EventBus
 from aiteam.api.hook_translator import HookTranslator
 from aiteam.clock import utc_now
@@ -27,6 +28,7 @@ from aiteam.memory.store import MemoryStore
 from aiteam.orchestrator.team_manager import TeamManager
 from aiteam.storage.connection import get_engine
 from aiteam.storage.repository import StorageRepository
+from aiteam.types import NodeRole, Overview, SyncNodes
 
 ROOT = Path(__file__).resolve().parents[2]
 BUILD = Path(os.environ.get("DASHBOARD_TEST_BUILD", ROOT / "dashboard" / "dist"))
@@ -82,7 +84,9 @@ with TemporaryDirectory(prefix="aiteam-dashboard-managed-") as temporary:
     server = ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(Handler, directory=str(BUILD)))
     threading.Thread(target=server.serve_forever, daemon=True).start()
     origin = f"http://127.0.0.1:{server.server_port}"
-    with TestClient(app) as client:
+    # A loopback base URL: the API answers only Hosts that name this machine
+    # (aiteam.api.local_boundary), and TestClient's default is "testserver".
+    with TestClient(app, base_url="http://127.0.0.1") as client:
 
         def write(method, path, payload):
             response = client.request(method, path, json=payload)
@@ -110,7 +114,15 @@ with TemporaryDirectory(prefix="aiteam-dashboard-managed-") as temporary:
             if url.path == "/api/settings/language":
                 route.fulfill(json={"mode": "zh", "effective": "zh", "source": "dashboard"})
             elif url.path == "/api/health":
-                route.fulfill(json={"status": "healthy", "version": "isolated"})
+                # The production contract window: pages gated on it (the team picker) need a current service.
+                route.fulfill(
+                    json={"status": "healthy", "version": "isolated", "contract": CONTRACT_WINDOW.model_dump()}
+                )
+            elif url.path == "/api/overview":
+                # The side rail's overview reads this machine's sessions: answered here as nothing read.
+                route.fulfill(json=Overview(as_of=utc_now(), projects=[]).model_dump(mode="json"))
+            elif url.path == "/api/sync/nodes":
+                route.fulfill(json=SyncNodes(role=NodeRole.STANDALONE).model_dump(mode="json"))
             elif url.path == "/api/notices":
                 route.fulfill(json={"items": [], "total": 0})
             elif url.path == "/api/notices/summary":
@@ -445,7 +457,7 @@ with TemporaryDirectory(prefix="aiteam-dashboard-managed-") as temporary:
             evidence["create_warning_display"] = {"warning": create_reply["_warning"]}
             # Verify the other routed team-create surface uses the same feedback.
             page.goto(origin + f"/projects/{project.id}")
-            page.get_by_role("button", name="任务", exact=True).click()
+            page.get_by_role("button", name="分派任务", exact=True).click()
             dialog = page.get_by_role("dialog")
             dialog.get_by_role("textbox").first.fill("运行 重复 检查")
             dialog.get_by_role("button", name="创建", exact=True).click()

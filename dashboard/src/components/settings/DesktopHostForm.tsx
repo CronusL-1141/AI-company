@@ -71,7 +71,7 @@ function ConfigurationStatus({ status }: { status: DesktopAdapterResult | undefi
         )}
       </div>
       {blocked && (
-        <p role="alert" className="break-words text-sm text-destructive">
+        <p role="alert" className="break-words text-sm text-destructive-ink">
           {diagnostic(status, t.checkFailed)}
         </p>
       )}
@@ -259,7 +259,7 @@ export function DesktopHostForm({ hosts, unavailable }: HostFormProps) {
               update.reset();
             }} />
           {customPath !== '' && !validRoot && (
-            <p id="desktop-path-hint" className="text-xs text-destructive">{t.invalidPath}</p>
+            <p id="desktop-path-hint" className="text-xs text-destructive-ink">{t.invalidPath}</p>
           )}
         </div>
       ) : (
@@ -267,7 +267,7 @@ export function DesktopHostForm({ hosts, unavailable }: HostFormProps) {
       )}
       <div className="space-y-3 border-t pt-3">
         <ConfigurationStatus status={status} />
-        {failure && <p role="alert" className="break-words text-sm text-destructive">{failure}</p>}
+        {failure && <p role="alert" className="break-words text-sm text-destructive-ink">{failure}</p>}
         {host === 'cc' && !busy && !failure && status?.ok && !status.skipped && (
           <ClaudeFileStatus summary={fileStatus?.changes[0]} kept={[...(fileStatus?.kept ?? []), ...keptByOperation]} />
         )}

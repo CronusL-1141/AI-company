@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from datetime import date
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -24,6 +25,8 @@ class ReportMeta(BaseModel):
     filename: str
     author: str
     topic: str
+    # The heading the report opens with, for people; empty when it opens with anything else.
+    title: str = ""
     report_type: str
     date: str
     size_bytes: int
@@ -45,37 +48,37 @@ class ReportCreate(BaseModel):
     team_id: str = ""
 
 
+_HEADING = re.compile(r"#{1,6}\s+(.+?)\s*#*\s*$")
+
+
+def _title_of(content: str) -> str:
+    """The text of the ATX heading on the first non-blank line, else ''."""
+    match = _HEADING.fullmatch(content.lstrip().partition("\n")[0].strip())
+    return match.group(1)[:200] if match else ""
+
+
+def _meta_fields(r: Report) -> dict:
+    return {
+        "id": r.id,
+        "filename": f"{r.author}_{r.topic}_{r.date}.md",
+        "author": r.author,
+        "topic": r.topic,
+        "title": _title_of(r.content),
+        "report_type": r.report_type,
+        "date": r.date,
+        "size_bytes": len(r.content.encode("utf-8")),
+        "project_id": r.project_id,
+        "task_id": r.task_id,
+        "team_id": r.team_id,
+    }
+
+
 def _to_meta(r: Report) -> ReportMeta:
-    filename = f"{r.author}_{r.topic}_{r.date}.md"
-    return ReportMeta(
-        id=r.id,
-        filename=filename,
-        author=r.author,
-        topic=r.topic,
-        report_type=r.report_type,
-        date=r.date,
-        size_bytes=len(r.content.encode("utf-8")),
-        project_id=r.project_id,
-        task_id=r.task_id,
-        team_id=r.team_id,
-    )
+    return ReportMeta(**_meta_fields(r))
 
 
 def _to_detail(r: Report) -> ReportDetail:
-    filename = f"{r.author}_{r.topic}_{r.date}.md"
-    return ReportDetail(
-        id=r.id,
-        filename=filename,
-        author=r.author,
-        topic=r.topic,
-        report_type=r.report_type,
-        date=r.date,
-        size_bytes=len(r.content.encode("utf-8")),
-        content=r.content,
-        project_id=r.project_id,
-        task_id=r.task_id,
-        team_id=r.team_id,
-    )
+    return ReportDetail(**_meta_fields(r), content=r.content)
 
 
 def _get_project_id(request: Request) -> str:

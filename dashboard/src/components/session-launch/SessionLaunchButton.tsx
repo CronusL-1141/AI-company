@@ -92,7 +92,7 @@ function LaunchForm({ cwd, task, setPending }: LaunchTarget & { setPending: (pen
             value={prompt}
             onChange={(event) => setPrompt(event.target.value)}
           />
-          <p id={`${formId}-length`} className={promptLength > MAX_PROMPT_LENGTH ? 'text-xs text-destructive' : 'text-xs text-muted-foreground'}>
+          <p id={`${formId}-length`} className={promptLength > MAX_PROMPT_LENGTH ? 'text-xs text-destructive-ink' : 'text-xs text-muted-foreground'}>
             {text.promptLength(promptLength, MAX_PROMPT_LENGTH)}
           </p>
         </div>
@@ -124,8 +124,8 @@ function LaunchForm({ cwd, task, setPending }: LaunchTarget & { setPending: (pen
           </div>
         </details>
       </fieldset>
-      {unavailable && <p role="alert" className="text-sm text-destructive">{unavailableReason || text.unavailable}</p>}
-      {launch.error && <p role="alert" className="text-sm text-destructive">{launchError(text, launch.error)}</p>}
+      {unavailable && <p role="alert" className="text-sm text-destructive-ink">{unavailableReason || text.unavailable}</p>}
+      {launch.error && <p role="alert" className="text-sm text-destructive-ink">{launchError(text, launch.error)}</p>}
       <DialogFooter>
         <DialogClose render={<Button type="button" variant="outline" disabled={launch.isPending} />}>{text.close}</DialogClose>
         <Button type="submit" disabled={settings.isPending || unavailable || launch.isPending || promptLength > MAX_PROMPT_LENGTH}>

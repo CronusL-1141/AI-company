@@ -60,7 +60,7 @@ function world(lang, mocks = {}) {
   const load = loader({
     '@/i18n': { useT: () => t },
     'react-router-dom': { Link: ({ children, to, className }) => React.createElement('a', { href: to, className }, children) },
-    '@/pages/WorkflowsPage': { StatusBadge: ({ status }) => React.createElement('span', null, status) },
+    '@/components/workflows/RunStatus': { RunStatusBadge: ({ status }) => React.createElement('span', null, status) },
     ...mocks,
   });
   return { t, load };
@@ -122,7 +122,7 @@ for (const lang of ['zh', 'en']) {
     const { LaneStateBadge } = load('components/execution/LaneStateBadge.tsx');
     const markup = renderToStaticMarkup(React.createElement(LaneStateBadge, { state: 'ended_unreported', idleMs: null }));
     assert.match(markup, /data-icon="XCircle"/);
-    assert.ok(markup.includes(t.execution.stateEndedUnreported) && markup.includes('text-red-700'));
+    assert.ok(markup.includes(t.execution.stateEndedUnreported) && markup.includes('text-destructive-ink'));
     assert.equal(format.laneOutput(t, { output_tokens: 1200, tokens_measured: true, state: 'running' }), '≈1.2K');
     assert.equal(format.laneOutput(t, { output_tokens: 0, tokens_measured: true, state: 'handed_back' }), '0');
     assert.equal(format.laneOutput(t, { output_tokens: null, tokens_measured: false, state: 'ended' }), t.execution.notMeasured);
@@ -139,12 +139,12 @@ for (const lang of ['zh', 'en']) {
       const { t, load } = world(lang, {
         '@/api/execution': { useLaneDetail: () => ({ data: detail, isLoading: false }) },
         '@/api/activities': { useAgentActivities: () => ({ data: { data: [] } }) },
-        '@/components/agents/ActivityLog': {}, '@/components/shared/ContextWatermarkBar': {},
+        '@/components/agents/ToolCallStatus': {}, '@/components/shared/ContextWatermarkBar': {},
       });
       const { LaneDetailDrawer } = load('components/execution/LaneDetailDrawer.tsx');
       const html = renderToStaticMarkup(React.createElement(LaneDetailDrawer, { agentId: 'refused', onClose: () => {} }));
       assert.equal(html.split(`<dd>${t.execution.notMeasured}</dd>`).length - 1, 4, 'none of the four layers reads as 0');
-      const [, hint, line] = html.match(/<p class="text-amber[^"]*"(?: title="([^"]*)")?>([^<]*)<\/p>/);
+      const [, hint, line] = html.match(/<p class="text-warning-ink"(?: title="([^"]*)")?>([^<]*)<\/p>/);
       return [line, hint];
     };
     const { t } = world(lang);
@@ -187,7 +187,7 @@ for (const lang of ['zh', 'en']) {
     assert.ok(html.includes(t.execution.stateIdle(22)) && html.includes(t.execution.notMeasured));
     assert.ok(html.includes(t.execution.pairedByTime) && html.includes(t.execution.titleFromName));
     assert.ok(html.includes(t.execution.resumed(1)) && html.includes('38.0K'));
-    assert.ok(html.includes('href="/workflows/wf_old"') && html.includes('ctx_last'));
+    assert.ok(html.includes('href="/workflows/wf_old"') && html.includes(t.execution.metricNames.ctx_last));
     assert.match(html, /border-dashed/, 'now line inside the window');
     assert.doesNotMatch(render(T0 + 9 * H).split(t.execution.legendQuiet)[0], /w-px border-l border-dashed/,
       'no now line when the window is in the past');

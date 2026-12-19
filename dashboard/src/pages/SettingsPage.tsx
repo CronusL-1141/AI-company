@@ -1,14 +1,5 @@
 import { useContext, useState } from 'react';
-import { Save, ExternalLink, Users } from 'lucide-react';
-import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
-import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs';
-import { Input } from '@/components/ui/input';
-import { Textarea } from '@/components/ui/textarea';
-import { Label } from '@/components/ui/label';
-import { Button } from '@/components/ui/button';
-import { Switch } from '@/components/ui/switch';
-import { Separator } from '@/components/ui/separator';
-import { Badge } from '@/components/ui/badge';
+import { ExternalLink } from 'lucide-react';
 import {
   Select,
   SelectContent,
@@ -18,439 +9,187 @@ import {
 } from '@/components/ui/select';
 import { useTeamTemplates } from '@/api/teamTemplates';
 import { ModelSelect } from '@/components/shared/ModelSelect';
+import { FoldBox, FoldToggle } from '@/components/desk/Fold';
 import { useAvailableModels, useDefaultModel, useSetDefaultModel } from '@/api/models';
 import { LanguageContext, type LanguageMode, useT } from '@/i18n';
-import { useApiVersion } from '@/api/health';
 import { SessionLaunchCard } from '@/components/settings/SessionLaunchCard';
 import { DesktopSettingsCard } from '@/components/settings/DesktopSettingsCard';
+import { ServiceFacts } from '@/components/settings/ServiceFacts';
 import { WakePushCard } from '@/components/settings/WakePushCard';
+import { useSchemeChoice } from '@/hooks/useScheme';
+import { SCHEME_CHOICES, type SchemeChoice } from '@/lib/scheme';
 
-export function SettingsPage() {
-  const version = useApiVersion();
-  const { data: availData } = useAvailableModels();
-  const { data: defaultData } = useDefaultModel();
-  const setDefault = useSetDefaultModel();
-  const availModels = (availData?.data ?? []).filter((m) => !m.alias);
-  const currentDefault = defaultData?.data?.model ?? '';
+const REPOSITORY = 'https://github.com/CronusL-1141/AI-company';
 
-  const t = useT();
-
-  // 通用设置
-  const [projectName, setProjectName] = useState('AI Team OS');
-  const [projectDesc, setProjectDesc] = useState(t.settings.defaultProjectDesc);
-
+/** Language and colours: both take effect at once. */
+function LookPanel() {
+  const t = useT().settings;
   const langCtx = useContext(LanguageContext);
-  const currentLang = langCtx?.lang ?? 'zh';
-  const currentMode = langCtx?.mode ?? 'follow';
-  const languageLabels: Record<LanguageMode, string> = {
-    follow: t.settings.langFollow, zh: '中文', en: 'English',
-  };
-  const handleLangChange = (v: string | null) => {
-    if (v && langCtx) langCtx.switchLang(v as LanguageMode);
-  };
-
-  // 基础设施设置
-  const [storageBackend, setStorageBackend] = useState('sqlite');
-  const [dbUrl, setDbUrl] = useState('sqlite:///data/aiteam.db');
-  const [cacheBackend, setCacheBackend] = useState('memory');
-  const [redisUrl, setRedisUrl] = useState('redis://localhost:6379');
-  const [memoryBackend, setMemoryBackend] = useState('file');
-  const [apiPort, setApiPort] = useState('8000');
-  const [dashboardPort, setDashboardPort] = useState('5174');
-
-  // 团队模板
-  const { data: teamTemplates, isLoading: templatesLoading } = useTeamTemplates();
-
-  const [showToast, setShowToast] = useState(false);
-  const [toastMessage, setToastMessage] = useState(t.settings.savedMsg);
-
-  const handleStorageChange = (value: string | null) => {
-    if (!value) return;
-    setStorageBackend(value);
-    setDbUrl(value === 'sqlite' ? 'sqlite:///data/aiteam.db' : 'postgresql://localhost:5432/aiteam');
-  };
-
-  const showNotification = (msg: string) => {
-    setToastMessage(msg);
-    setShowToast(true);
-    setTimeout(() => setShowToast(false), 2500);
-  };
-
-  const handleSave = () => {
-    showNotification(t.settings.savedMsg);
-  };
-
+  const languageLabels: Record<LanguageMode, string> = { follow: t.langFollow, zh: '中文', en: 'English' };
+  const [scheme, chooseScheme] = useSchemeChoice();
+  const schemeLabels: Record<SchemeChoice, string> = { system: t.schemeSystem, light: t.schemeLight, dark: t.schemeDark };
   return (
-    <div className="space-y-6">
-      {/* Toast通知 */}
-      {showToast && (
-        <div className="fixed top-4 right-4 z-50 rounded-lg border bg-background px-4 py-3 text-sm shadow-lg ring-1 ring-foreground/10 animate-in fade-in slide-in-from-top-2">
-          {toastMessage}
+    <section className="d-panel" aria-labelledby="settings-look">
+      <h2 id="settings-look" className="d-head">{t.lookTitle}</h2>
+      <div className="d-setrows">
+        <div className="d-setrow">
+          <div className="what">
+            <label id="language-label" title={t.langPreferenceHint}>{t.interfaceLang}</label>
+            {langCtx?.isSaving && <span role="status" className="sub">{t.langSaving}</span>}
+            {langCtx?.error && (
+              <span role="alert" className="sub bad">{langCtx.error === 'save' ? t.langSaveFailed : t.langLoadFailed}</span>
+            )}
+          </div>
+          <div className="how">
+            <Select value={langCtx?.mode ?? 'follow'} onValueChange={(value) => value && langCtx?.switchLang(value as LanguageMode)}
+              disabled={langCtx?.isLoading || langCtx?.isSaving}>
+              <SelectTrigger className="w-44" aria-labelledby="language-label">
+                {/* The closed trigger shows the item's label, not the stored value. */}
+                <SelectValue>{(value: string) => languageLabels[value as LanguageMode] ?? value}</SelectValue>
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="follow">{languageLabels.follow}</SelectItem>
+                <SelectItem value="zh">{languageLabels.zh}</SelectItem>
+                <SelectItem value="en">{languageLabels.en}</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+        </div>
+        <div className="d-setrow">
+          <div className="what">
+            <label id="scheme-label">{t.appearance}</label>
+            <p id="scheme-hint" className="sub">{t.schemeHint}</p>
+          </div>
+          <div className="how">
+            <Select value={scheme} onValueChange={(value: string | null) => value && chooseScheme(value as SchemeChoice)}>
+              <SelectTrigger className="w-44" aria-labelledby="scheme-label" aria-describedby="scheme-hint">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {SCHEME_CHOICES.map((choice) => <SelectItem key={choice} value={choice}>{schemeLabels[choice]}</SelectItem>)}
+              </SelectContent>
+            </Select>
+          </div>
+        </div>
+      </div>
+    </section>
+  );
+}
+
+/** The model new Claude Code sessions start with, and the models this computer has seen. */
+function ModelPanel() {
+  const all = useT();
+  const t = all.settings;
+  const { data: available } = useAvailableModels();
+  const { data: chosen } = useDefaultModel();
+  const setDefault = useSetDefaultModel();
+  const models = (available?.data ?? []).filter((model) => !model.alias);
+  const current = chosen?.data?.model ?? '';
+  const locale = useContext(LanguageContext)?.lang === 'en' ? 'en-US' : 'zh-CN';
+  return (
+    <section className="d-panel" aria-labelledby="settings-model">
+      <h2 id="settings-model" className="d-head">{t.modelTitle}</h2>
+      <div className="d-setrows">
+        <div className="d-setrow">
+          <div className="what">
+            <strong>{t.defaultModel}</strong>
+            <span className="sub">{t.defaultModelNote}</span>
+            {setDefault.isSuccess && <span role="status" className="sub ok">{t.modelSavedHint}</span>}
+            {setDefault.isError && <span role="alert" className="sub bad">{t.modelSaveFailed(setDefault.error.message)}</span>}
+          </div>
+          <div className="how">
+            <div className="w-72 max-w-full"><ModelSelect value={current} onChange={(model) => setDefault.mutate(model)} /></div>
+            {current && (
+              <button type="button" className="d-btn" disabled={setDefault.isPending} onClick={() => setDefault.mutate('')}>
+                {t.restoreCcDefault}
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+      <FoldBox label={<span className="num">{t.modelsSeen(models.length)}</span>}>
+        <div className="d-list d-fold-body">
+          {models.map((model) => (
+            <div key={model.model} className="d-list-item row">
+              <span className="font-mono">{model.model}</span>
+              <span className="sub end">{t.modelSeenMeta(model.file_count, new Date(model.last_seen_ts * 1000).toLocaleDateString(locale))}</span>
+            </div>
+          ))}
+          {models.length === 0 && <p className="d-list-item sub">{t.noRecords}</p>}
+          <p className="d-list-item sub">{t.modelScope}</p>
+        </div>
+      </FoldBox>
+    </section>
+  );
+}
+
+/** The ready-made teams; read when opened. */
+function TemplatesPanel() {
+  const all = useT();
+  const t = all.settings;
+  const [open, setOpen] = useState(false);
+  const { data: templates, isLoading } = useTeamTemplates(open);
+  return (
+    <section className="d-panel" aria-labelledby="settings-templates">
+      <FoldToggle open={open} onToggle={() => setOpen(!open)}>
+        <span id="settings-templates">{t.templatesTitle}{templates ? ` ${templates.length}` : ''}</span>
+      </FoldToggle>
+      {open && isLoading && <p className="d-none">{all.common.loading}</p>}
+      {open && !isLoading && !templates?.length && <p className="d-none">{t.noTemplates}</p>}
+      {open && Boolean(templates?.length) && (
+        <div className="d-list">
+          {templates!.map((template) => (
+            <div key={template.id} className="d-list-item">
+              <p className="flex flex-wrap items-center gap-2">
+                <strong>{template.name}</strong>
+                <span className="d-tag mute">{t.membersUnit(template.members.length)}</span>
+              </p>
+              {template.description && <p className="sub">{template.description}</p>}
+            </div>
+          ))}
         </div>
       )}
+    </section>
+  );
+}
 
-      <Tabs defaultValue={0}>
-        <TabsList>
-          <TabsTrigger value={0}>{t.settings.tabGeneral}</TabsTrigger>
-          <TabsTrigger value={1}>{t.settings.tabInfra}</TabsTrigger>
-          <TabsTrigger value={2}>{t.settings.tabTeam}</TabsTrigger>
-          <TabsTrigger value={3}>{t.settings.tabAbout}</TabsTrigger>
-        </TabsList>
+/** What is running here, read from the service; what it is built from, folded. */
+function AboutPanel() {
+  const t = useT().settings;
+  return (
+    <section className="d-panel" aria-labelledby="settings-about">
+      <h2 id="settings-about" className="d-head">{t.aboutTitle}</h2>
+      <ServiceFacts />
+      <FoldBox label={t.stackTitle}>
+        <dl className="d-setfacts d-fold-body">
+          <div><dt>{t.techStack}</dt><dd>FastAPI + React + SQLite</dd></div>
+          <div><dt>{t.python}</dt><dd>3.12+</dd></div>
+          <div><dt>{t.nodejs}</dt><dd>18+</dd></div>
+          <div><dt>{t.license}</dt><dd>MIT License</dd></div>
+          <div><dt>{t.coreDeps}</dt><dd>{[t.depLangGraph, t.depFastAPI, t.depReact, t.depDB, t.depZustand].join('；')}</dd></div>
+          <div><dt>GitHub</dt><dd><a className="inline-flex items-center gap-1 underline underline-offset-2" href={REPOSITORY} target="_blank" rel="noopener noreferrer">
+            {REPOSITORY.replace('https://', '')}<ExternalLink className="h-3.5 w-3.5" aria-hidden="true" /></a></dd></div>
+        </dl>
+      </FoldBox>
+    </section>
+  );
+}
 
-        {/* Tab 1: 通用设置 */}
-        <TabsContent value={0}>
-          <DesktopSettingsCard />
-          {/* 模型治理：可用清单=文件真相源自动拉取（docs/model-governance-design.md） */}
-          <Card className="mb-6">
-            <CardHeader>
-              <CardTitle>{t.settings.modelGovTitle}</CardTitle>
-              <CardDescription>{t.settings.modelGovDesc}</CardDescription>
-            </CardHeader>
-            <CardContent className="space-y-4">
-              <div className="grid gap-2">
-                <Label>{t.settings.defaultModel}</Label>
-                <div className="flex items-center gap-2">
-                  <div className="flex-1">
-                    <ModelSelect value={currentDefault} onChange={(v) => setDefault.mutate(v)} />
-                  </div>
-                  {currentDefault && (
-                    <button
-                      type="button"
-                      className="whitespace-nowrap text-xs text-muted-foreground hover:text-destructive"
-                      onClick={() => setDefault.mutate('')}
-                    >
-                      {t.settings.restoreCcDefault}
-                    </button>
-                  )}
-                </div>
-                {setDefault.isSuccess && (
-                  <p className="text-xs text-green-600">{t.settings.modelSavedHint}</p>
-                )}
-              </div>
-              <div className="grid gap-1">
-                <Label className="text-muted-foreground">{t.settings.availableModels}</Label>
-                <div className="divide-y rounded-md border">
-                  {availModels.map((mm) => (
-                    <div key={mm.model} className="flex items-center justify-between px-3 py-1.5 text-sm">
-                      <span className="font-mono">{mm.model}</span>
-                      <span className="text-xs text-muted-foreground">
-                        {t.settings.modelSeenMeta(
-                          mm.file_count,
-                          new Date(mm.last_seen_ts * 1000).toLocaleDateString(
-                            currentLang === 'zh' ? 'zh-CN' : 'en-US',
-                          ),
-                        )}
-                      </span>
-                    </div>
-                  ))}
-                  {availModels.length === 0 && (
-                    <p className="px-3 py-2 text-xs text-muted-foreground">{t.settings.noRecords}</p>
-                  )}
-                </div>
-              </div>
-            </CardContent>
-          </Card>
-          <Card>
-            <CardHeader>
-              <CardTitle>{t.settings.generalTitle}</CardTitle>
-              <CardDescription>{t.settings.generalDesc}</CardDescription>
-            </CardHeader>
-            <CardContent className="space-y-6">
-              <div className="grid gap-2">
-                <Label htmlFor="project-name">{t.settings.projectName}</Label>
-                <Input
-                  id="project-name"
-                  value={projectName}
-                  onChange={(e) => setProjectName(e.target.value)}
-                  placeholder={t.settings.projectNamePlaceholder}
-                />
-              </div>
-
-              <div className="grid gap-2">
-                <Label htmlFor="project-desc">{t.settings.projectDesc}</Label>
-                <Textarea
-                  id="project-desc"
-                  value={projectDesc}
-                  onChange={(e) => setProjectDesc(e.target.value)}
-                  placeholder={t.settings.projectDescPlaceholder}
-                  rows={3}
-                />
-              </div>
-
-              <div className="grid gap-2">
-                <Label>{t.settings.interfaceLang}</Label>
-                <Select value={currentMode} onValueChange={handleLangChange}
-                  disabled={langCtx?.isLoading || langCtx?.isSaving}>
-                  <SelectTrigger className="w-full">
-                    {/* The closed trigger shows the item's label, not the stored value. */}
-                    <SelectValue>{(value: string) => languageLabels[value as LanguageMode] ?? value}</SelectValue>
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="follow">{languageLabels.follow}</SelectItem>
-                    <SelectItem value="zh">{languageLabels.zh}</SelectItem>
-                    <SelectItem value="en">{languageLabels.en}</SelectItem>
-                  </SelectContent>
-                </Select>
-                <p className="text-xs text-muted-foreground">
-                  {langCtx?.isSaving ? t.settings.langSaving : t.settings.langPreferenceHint}
-                </p>
-                {langCtx?.error && (
-                  <p role="alert" className="text-xs text-destructive">
-                    {langCtx.error === 'save' ? t.settings.langSaveFailed : t.settings.langLoadFailed}
-                  </p>
-                )}
-              </div>
-
-              {/* No theme code reads this yet; it stays disabled until semantic colors exist. */}
-              <div className="flex items-center justify-between">
-                <div className="space-y-0.5">
-                  <Label id="dark-mode-label">{t.settings.darkMode}</Label>
-                  <p id="dark-mode-hint" className="text-xs text-muted-foreground">{t.settings.darkModeHint}</p>
-                </div>
-                <Switch checked={false} disabled aria-labelledby="dark-mode-label" aria-describedby="dark-mode-hint" />
-              </div>
-
-              <Separator />
-
-              <div className="flex justify-end">
-                <Button disabled title={t.settings.demoDisabledHint} onClick={handleSave}>
-                  <Save className="size-4" data-icon="inline-start" />
-                  {t.settings.saveDemo}
-                </Button>
-              </div>
-            </CardContent>
-          </Card>
-          <div className="mt-6 space-y-6">
-            <WakePushCard />
-            <SessionLaunchCard />
-          </div>
-        </TabsContent>
-
-        {/* Tab 2: 基础设施 */}
-        <TabsContent value={1}>
-          <div className="space-y-4">
-            <p role="note" className="rounded border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-200">
-              {t.settings.infraExampleNotice}
-            </p>
-            <Card>
-              <CardHeader>
-                <CardTitle>{t.settings.storageTitle}</CardTitle>
-                <CardDescription>{t.settings.storageDesc}</CardDescription>
-              </CardHeader>
-              <CardContent className="space-y-6">
-                <div className="grid gap-2">
-                  <Label>{t.settings.storageBackend}</Label>
-                  <Select value={storageBackend} onValueChange={handleStorageChange}>
-                    <SelectTrigger className="w-full">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="sqlite">SQLite</SelectItem>
-                      <SelectItem value="postgresql">PostgreSQL</SelectItem>
-                    </SelectContent>
-                  </Select>
-                </div>
-
-                <div className="grid gap-2">
-                  <Label htmlFor="db-url">{t.settings.dbUrl}</Label>
-                  <Input
-                    id="db-url"
-                    value={dbUrl}
-                    onChange={(e) => setDbUrl(e.target.value)}
-                    placeholder={storageBackend === 'sqlite' ? 'sqlite:///data/aiteam.db' : 'postgresql://localhost:5432/aiteam'}
-                  />
-                  <p className="text-xs text-muted-foreground">
-                    {storageBackend === 'sqlite' ? t.settings.dbUrlHintSqlite : t.settings.dbUrlHintPg}
-                  </p>
-                </div>
-
-                <Separator />
-
-                <div className="grid gap-2">
-                  <Label>{t.settings.cacheBackend}</Label>
-                  <Select value={cacheBackend} onValueChange={(v) => v && setCacheBackend(v)}>
-                    <SelectTrigger className="w-full">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="memory">{t.settings.cacheMemory}</SelectItem>
-                      <SelectItem value="redis">{t.settings.cacheRedis}</SelectItem>
-                    </SelectContent>
-                  </Select>
-                </div>
-
-                {cacheBackend === 'redis' && (
-                  <div className="grid gap-2">
-                    <Label htmlFor="redis-url">{t.settings.redisUrl}</Label>
-                    <Input
-                      id="redis-url"
-                      value={redisUrl}
-                      onChange={(e) => setRedisUrl(e.target.value)}
-                      placeholder="redis://localhost:6379"
-                    />
-                  </div>
-                )}
-
-                <Separator />
-
-                <div className="grid gap-2">
-                  <Label>{t.settings.memoryBackend}</Label>
-                  <Select value={memoryBackend} onValueChange={(v) => v && setMemoryBackend(v)}>
-                    <SelectTrigger className="w-full">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="file">{t.settings.memoryFile}</SelectItem>
-                    </SelectContent>
-                  </Select>
-                </div>
-              </CardContent>
-            </Card>
-
-            <Card>
-              <CardHeader>
-                <CardTitle>{t.settings.portsTitle}</CardTitle>
-                <CardDescription>{t.settings.portsDesc}</CardDescription>
-              </CardHeader>
-              <CardContent className="space-y-6">
-                <div className="grid gap-2">
-                  <Label htmlFor="api-port">{t.settings.apiPort}</Label>
-                  <Input
-                    id="api-port"
-                    type="number"
-                    value={apiPort}
-                    onChange={(e) => setApiPort(e.target.value)}
-                    placeholder="8000"
-                  />
-                </div>
-
-                <div className="grid gap-2">
-                  <Label htmlFor="dashboard-port">{t.settings.dashboardPort}</Label>
-                  <Input
-                    id="dashboard-port"
-                    type="number"
-                    value={dashboardPort}
-                    onChange={(e) => setDashboardPort(e.target.value)}
-                    placeholder="5174"
-                  />
-                </div>
-              </CardContent>
-            </Card>
-
-            <div className="flex justify-end">
-              <Button disabled title={t.settings.demoDisabledHint} onClick={handleSave}>
-                <Save className="size-4" data-icon="inline-start" />
-                {t.settings.saveDemo}
-              </Button>
-            </div>
-          </div>
-        </TabsContent>
-
-        {/* Tab 3: 团队配置 */}
-        <TabsContent value={2}>
-          <div className="space-y-4">
-            <Card>
-              <CardHeader>
-                <CardTitle>{t.settings.templatesTitle}</CardTitle>
-                <CardDescription>{t.settings.templatesDesc}</CardDescription>
-              </CardHeader>
-              <CardContent>
-                {templatesLoading ? (
-                  <p className="text-sm text-muted-foreground">{t.common.loading}</p>
-                ) : !teamTemplates?.length ? (
-                  <p className="text-sm text-muted-foreground">{t.settings.noTemplates}</p>
-                ) : (
-                  <div className="grid gap-3 sm:grid-cols-2">
-                    {teamTemplates.map((tpl) => (
-                      <div
-                        key={tpl.id}
-                        className="flex items-start justify-between rounded-lg border p-3"
-                      >
-                        <div className="min-w-0 flex-1">
-                          <div className="flex items-center gap-2">
-                            <Users className="size-4 shrink-0 text-muted-foreground" />
-                            <span className="text-sm font-medium">{tpl.name}</span>
-                            <Badge variant="secondary">{t.settings.membersUnit(tpl.members.length)}</Badge>
-                          </div>
-                          <p className="mt-1 text-xs text-muted-foreground">{tpl.description}</p>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </CardContent>
-            </Card>
-          </div>
-        </TabsContent>
-
-        {/* Tab 4: 关于 */}
-        <TabsContent value={3}>
-          <Card>
-            <CardHeader>
-              <CardTitle>{t.settings.aboutTitle}</CardTitle>
-              <CardDescription>{t.settings.aboutDesc}</CardDescription>
-            </CardHeader>
-            <CardContent className="space-y-6">
-              <div className="space-y-4">
-                <div className="flex items-center justify-between">
-                  <span className="text-sm font-medium">{t.settings.version}</span>
-                  <span className="text-sm text-muted-foreground">
-                    {version.isLoading ? t.common.loading : version.error
-                      ? t.common.loadFailed(version.error.message)
-                      : version.data?.version ? `v${version.data.version}` : t.settings.versionUnknown}
-                  </span>
-                </div>
-                <Separator />
-                <div className="flex items-center justify-between">
-                  <span className="text-sm font-medium">{t.settings.techStack}</span>
-                  <span className="text-sm text-muted-foreground">LangGraph + FastAPI + React</span>
-                </div>
-                <Separator />
-                <div className="flex items-center justify-between">
-                  <span className="text-sm font-medium">{t.settings.license}</span>
-                  <span className="text-sm text-muted-foreground">MIT License</span>
-                </div>
-                <Separator />
-                <div className="flex items-center justify-between">
-                  <span className="text-sm font-medium">{t.settings.python}</span>
-                  <span className="text-sm text-muted-foreground">3.12+</span>
-                </div>
-                <Separator />
-                <div className="flex items-center justify-between">
-                  <span className="text-sm font-medium">{t.settings.nodejs}</span>
-                  <span className="text-sm text-muted-foreground">18+</span>
-                </div>
-              </div>
-
-              <Separator />
-
-              <div className="space-y-3">
-                <h4 className="text-sm font-medium">{t.settings.coreDeps}</h4>
-                <div className="grid grid-cols-2 gap-2 text-sm text-muted-foreground">
-                  <span>{t.settings.depLangGraph}</span>
-                  <span>{t.settings.depFastAPI}</span>
-                  <span>{t.settings.depReact}</span>
-                  <span>{t.settings.depDB}</span>
-                  <span>{t.settings.depZustand}</span>
-                </div>
-              </div>
-
-              <Separator />
-
-              <div className="flex gap-3">
-                <Button
-                  variant="outline"
-                  size="sm"
-                  render={<a href="https://github.com/anthropics/ai-team-os" target="_blank" rel="noopener noreferrer" />}
-                >
-                  <ExternalLink className="size-3.5" data-icon="inline-start" />
-                  GitHub
-                </Button>
-              </div>
-            </CardContent>
-          </Card>
-        </TabsContent>
-      </Tabs>
+/**
+ * /settings: what people change here, most used first, one panel a subject. Every switch saves
+ * on its own and says so; nothing waits for a save button.
+ */
+export function SettingsPage() {
+  return (
+    <div className="d-page d-settings">
+      <LookPanel />
+      <WakePushCard />
+      <SessionLaunchCard />
+      <ModelPanel />
+      <DesktopSettingsCard />
+      {/* The desktop's own updates join here as a panel of their own (another task). */}
+      <TemplatesPanel />
+      <AboutPanel />
     </div>
   );
 }

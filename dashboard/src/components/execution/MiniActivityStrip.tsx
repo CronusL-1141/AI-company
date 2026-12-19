@@ -15,7 +15,7 @@ export function MiniActivityStrip({ strip, buckets, className }: {
       {strip.map(([index, calls]) => {
         const box = bucketBox(index, buckets);
         return (
-          <div key={index} className={cn('absolute inset-y-0 bg-slate-500', LEVEL_OPACITY[intensityLevel(calls, max)])}
+          <div key={index} className={cn('absolute inset-y-0 bg-muted-foreground', LEVEL_OPACITY[intensityLevel(calls, max)])}
             style={{ left: `${box.left}%`, width: `${box.width}%` }} />
         );
       })}
