@@ -3133,7 +3133,8 @@ class PricingCatalogPeriodModel(Base):
     """Every price catalog that was in use here, from when, and its content (types.PricingCatalogPeriod).
 
     Append-only. A catalog stays in use until the next row's moment; the same content
-    coming back into use is a new row.
+    coming back into use is a new row. The daily price check finding the same prices is
+    no row: the pricer prices on with the new check dates (services.codex_usage_pricer).
     """
 
     __tablename__ = "pricing_catalog_periods"

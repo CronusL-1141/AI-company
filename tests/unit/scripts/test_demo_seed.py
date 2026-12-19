@@ -249,6 +249,17 @@ def _columns(con: sqlite3.Connection) -> dict[str, tuple]:
     return {row[1]: tuple(row[2:]) for row in con.execute("PRAGMA table_info(threads)")}
 
 
+def test_the_demo_prices_codex_with_rates_the_bundled_catalog_verified_last() -> None:
+    """Offline, the demo prices at the bundled catalog: within the review age of its release, so no
+    price review shows on the plan page (a release re-verifying other models turns this red)."""
+    from aiteam.services.pricing import PRICE_VERIFICATION_MAX_AGE, bundled_catalog
+
+    catalog = bundled_catalog()
+    used = [record for record in catalog.records if record.model in (seed_module.CODEX_MAIN, seed_module.CODEX_CODE)]
+    assert {record.model for record in used} == {seed_module.CODEX_MAIN, seed_module.CODEX_CODE}
+    assert all(catalog.verified_at - record.verified_at < PRICE_VERIFICATION_MAX_AGE for record in used)
+
+
 def test_the_codex_threads_table_declares_columns_as_codex_does() -> None:
     """The demo's titles table is a part of Codex's own, column for column, so the reader meets what it would."""
     fixture = json.loads((ROOT / "tests/fixtures/codex/state/threads.sample.json").read_text(encoding="utf-8"))

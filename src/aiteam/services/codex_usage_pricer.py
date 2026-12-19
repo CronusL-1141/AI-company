@@ -19,9 +19,9 @@ from pathlib import Path
 from aiteam.clock import utc_now
 from aiteam.services import codex_exec_launch
 from aiteam.services.codex_usage_charges import LAUNCH_WAIT, charge_responses, launch_tiers
-from aiteam.services.pricing import catalog_digest, choose_catalog
+from aiteam.services.pricing import catalog_digest, checked_again, choose_catalog
 from aiteam.storage.codex_usage_charges import CodexUsageChargeRepository
-from aiteam.types import PricingCatalogPeriod, PricingUsageCharge
+from aiteam.types import PricingCatalog, PricingCatalogChoice, PricingCatalogPeriod, PricingUsageCharge
 
 logger = logging.getLogger(__name__)
 
@@ -40,6 +40,7 @@ class CodexUsagePricer:
         self._charges = CodexUsageChargeRepository(db_url)
         self._periods: list[PricingCatalogPeriod] = []
         self._catalog_problem: str | None = None
+        self._noted_digest: str | None = None  # of the catalog file last noted
         self._launches_checked: float | None = None
 
     async def run(self, *, deadline: float) -> int:
@@ -70,7 +71,9 @@ class CodexUsagePricer:
         """Learn of a catalog that came into use, whether with an upgrade or an automatic refresh.
 
         While the one in use cannot be read, the last one known stays in use: the file's
-        next readable content is noted when it is first read.
+        next readable content is noted when it is first read. The latest one checked again
+        (``checked_again``) stays in use and prices from now on, carrying its new check dates;
+        the stored history keeps the dates it came into use with.
         """
         try:
             choice, digest = await asyncio.to_thread(_catalog_in_use)
@@ -81,9 +84,28 @@ class CodexUsagePricer:
             self._catalog_problem = problem
         else:
             self._catalog_problem = None
+            if digest != self._noted_digest:
+                await self._note(choice, digest)
+        await self._load_periods()
+
+    async def _note(self, choice: PricingCatalogChoice, digest: str) -> None:
+        """Note a catalog file not seen before, unless it is the latest one checked again."""
+        await self._load_periods()
+        if not await self._checked_again(choice.catalog):
             await self._charges.note_catalog(choice.catalog, digest, choice.origin, now=utc_now())
+        self._noted_digest = digest
+
+    async def _load_periods(self) -> None:
         self._periods += await self._charges.catalog_periods(
             after=self._periods[-1].in_use_from if self._periods else None)
+
+    async def _checked_again(self, catalog: PricingCatalog) -> bool:
+        """Whether ``catalog`` is the latest one known checked again; it then prices in its place."""
+        latest = self._periods[-1] if self._periods else None
+        if latest is None or not await asyncio.to_thread(checked_again, catalog, latest.catalog):
+            return False
+        self._periods[-1] = latest.model_copy(update={"catalog": catalog})
+        return True
 
     async def _settle_launches(self) -> None:
         """Look up the launches of sessions with responses at an assumed tier; nothing else makes those final.
@@ -109,6 +131,6 @@ class CodexUsagePricer:
         await self._charges.settle_provisional(now - LAUNCH_WAIT)
 
 
-def _catalog_in_use():
+def _catalog_in_use() -> tuple[PricingCatalogChoice, str]:
     choice = choose_catalog()
     return choice, catalog_digest(choice.catalog)

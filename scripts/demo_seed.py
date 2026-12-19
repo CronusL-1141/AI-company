@@ -201,9 +201,11 @@ MOBILE = "Mobile Companion App"
 PIPELINE = "Analytics Pipeline"
 DOCS = "Developer Docs Portal"
 
-# Models the bundled price lists carry, so that the demo's usage has amounts.
+# Models the bundled price lists carry, so that the demo's usage has amounts. A demo is
+# offline and prices at the bundled catalog: the Codex models are ones its latest release
+# verified, so the plan page asks for no price review.
 CLAUDE_MAIN, CLAUDE_HELPER, CLAUDE_LIGHT = "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"
-CODEX_MAIN, CODEX_CODE = "gpt-5.5", "gpt-5.3-codex"
+CODEX_MAIN, CODEX_CODE = "gpt-6.3-astra", "gpt-6.2-sol"
 
 # Workflow run identifiers (neutral, Aurora-themed).
 WF_SDKGEN = "wf_aurora_sdkgen_01"       # completed + rich telemetry (view ②)

@@ -12,7 +12,13 @@ from pathlib import Path
 import pytest
 
 from aiteam.services import pricing_litellm as litellm
-from aiteam.services.pricing import FETCHED_RATE_MARK, bundled_catalog, catalog_digest, rate_verification
+from aiteam.services.pricing import (
+    FETCHED_RATE_MARK,
+    bundled_catalog,
+    catalog_digest,
+    content_key,
+    rate_verification,
+)
 from aiteam.types import PricingCatalog
 
 FIXTURE = Path(__file__).resolve().parents[2] / "fixtures" / "litellm" / "model_prices_sample.json"
@@ -177,7 +183,7 @@ def test_the_version_names_the_content_not_the_fetch_time(table):
     first = merged_at(base, table, FETCHED)
     later = datetime(2026, 12, 10, 9, tzinfo=UTC)
     second = merged_at(base, table, later)
-    assert first.version == second.version and litellm.content_key(first) == litellm.content_key(second)
+    assert first.version == second.version and content_key(first) == content_key(second)
     assert catalog_digest(first) != catalog_digest(second)  # verification times differ: another catalog
 
 

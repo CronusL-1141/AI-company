@@ -209,6 +209,26 @@ def catalog_digest(catalog: PricingCatalog) -> str:
     return hashlib.sha256(serialized.encode("utf-8")).hexdigest()
 
 
+def content_key(catalog: PricingCatalog) -> str:
+    """What a catalog prices, without its version and verification times: equal keys price alike."""
+    data = catalog.model_dump(mode="json", exclude={"version", "verified_at"})
+    for record in data["records"]:
+        record.pop("verified_at")
+    for mode in data["speed_modes"]:
+        mode.pop("verified_at")
+    serialized = json.dumps(data, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(serialized.encode("utf-8")).hexdigest()
+
+
+def checked_again(catalog: PricingCatalog, earlier: PricingCatalog) -> bool:
+    """Whether ``catalog`` is ``earlier`` checked again: the same version pricing alike, other check dates.
+
+    The automatic check writes this when it finds the same prices (services/pricing_refresh.py);
+    it is the same catalog in use, not one coming into use.
+    """
+    return catalog.version == earlier.version and content_key(catalog) == content_key(earlier)
+
+
 def _precision(values: list[Decimal], extra_digits: int = 0) -> int:
     """Preserve all decimal places for positive sums and integer products."""
     nonzero = [value for value in values if value]
