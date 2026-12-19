@@ -1,6 +1,6 @@
 import { useMemo } from 'react';
 import { Tally } from '@/components/desk/Tally';
-import type { EcosystemRepoProfile, EcosystemFacetCounts } from '@/api/ecosystem';
+import type { EcosystemRepoListItem, EcosystemFacetCounts } from '@/api/ecosystem';
 import { TOPIC_COLOR_PALETTE } from '@/api/ecosystem';
 import { useT } from '@/i18n';
 import { serverTimeMs } from '@/lib/datetime';
@@ -20,7 +20,7 @@ const RESEARCHED = ['architecture_done', 'debated', 'referenced', 'integrated'] 
  */
 export function EcosystemStatsBar({ allProfiles, facetCounts, total, topics, onTopic }: {
   /** The page's repositories, before the list's own filtering. */
-  allProfiles: EcosystemRepoProfile[];
+  allProfiles: EcosystemRepoListItem[];
   facetCounts?: EcosystemFacetCounts;
   total?: number;
   /** The topics the list is narrowed to. */

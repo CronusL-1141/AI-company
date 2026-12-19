@@ -33,7 +33,9 @@ export const TABLE_READERS: Record<string, Refresh> = {
   agents: { teams: BUSY_TABLE_MS, [TEAM_LIVE_AGENTS]: WATCHED_MS, [OVERVIEW]: BUSY_TABLE_MS },
   // The overview's "what each session does" line: a word per tool call, not worth more.
   agent_activities: { activities: WATCHED_MS, [OVERVIEW]: BUSY_TABLE_MS },
-  tasks: { tasks: CHANGE_MS, 'task-wall': CHANGE_MS, 'project-task-wall': CHANGE_MS, [OVERVIEW]: CHANGE_MS },
+  tasks: {
+    tasks: CHANGE_MS, 'task-wall': CHANGE_MS, 'project-task-wall': CHANGE_MS, notices: CHANGE_MS, [OVERVIEW]: CHANGE_MS,
+  },
   task_memos: { tasks: CHANGE_MS, 'project-task-wall': CHANGE_MS },
   events: {
     events: BUSY_TABLE_MS, 'failure-events': BUSY_TABLE_MS, decisions: BUSY_TABLE_MS, [OVERVIEW]: BUSY_TABLE_MS,
@@ -44,6 +46,9 @@ export const TABLE_READERS: Record<string, Refresh> = {
   workflow_agents: { workflows: CHANGE_MS },
   projects: { projects: CHANGE_MS, 'project-task-wall': CHANGE_MS, [OVERVIEW]: CHANGE_MS },
   phases: { projects: CHANGE_MS },
+  // What waits on the user: the counts (rail, banner, pending page) with the lists they count.
+  notices: { notices: CHANGE_MS },
+  leader_briefings: { notices: CHANGE_MS, briefings: CHANGE_MS },
 };
 
 /** By the start of the event type: changes worth showing before their busy table's turn. */

@@ -932,6 +932,7 @@ export const zh = {
     cleared: '已标为完成',
     answerFailed: (reason: string) => `没能处理这条提示：${reason}`,
     noticeDetails: '来源与送达',
+    noticesShown: (shown: number, total: number) => `列出最新的 ${shown} 条，共 ${total} 条`,
     urgency: {
       high: '紧急',
       medium: '一般',
@@ -1228,9 +1229,8 @@ export const zh = {
     } as Record<string, string>,
     reviewStatus: { pending: '待评审', running: '评审中', completed: '已完成', failed: '失败', skipped: '已跳过' } as Record<string, string>,
     recommendations: { integrate: '集成', reference: '参考', learn: '借鉴', skip: '跳过', adopt: '采纳', experiment: '试验', hold: '观望', avoid: '回避' } as Record<string, string>,
-    relations: {
-      depends_on: '依赖', inspired_by: '受启发', fork_of: 'Fork 自', replaces: '替代', similar_to: '相似', extends: '扩展', uses: '使用',
-    } as Record<string, string>,
+    // The kinds the service records (EcosystemRelationType); one it adds later shows as it is.
+    relations: { depends_on: '依赖', inspired_by: '受启发', forks: 'Fork 自', extends: '扩展', competes: '竞品' } as Record<string, string>,
   },
   allFilter: '全部',
   taskManage: {

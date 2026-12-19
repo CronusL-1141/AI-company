@@ -1,5 +1,6 @@
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { useQuery, useMutation, useQueryClient, type QueryClient, type QueryKey } from '@tanstack/react-query';
 import { apiFetch } from './client';
+import { WAITING_USER_KEY } from './tasks';
 
 // User notices (docs/user-notice-design.md §5.10): the lines OS shows the user
 // in the terminal, kept in the API ledger so the Dashboard can show them too.
@@ -105,12 +106,35 @@ export function noticeActionPath(key: string, action: NoticeAction, hours?: numb
     : `/api/notices/${encoded}/${action}`;
 }
 
-// The banner, the sidebar badge and the overview card share one query.
+// The banner, the sidebar badge and the overview card share one query. It is fetched again
+// with the lists it counts (api/refreshRules.ts), so a count and its list change together.
 export function useNoticeSummary(language: string) {
   return useQuery({
     queryKey: ['notices', 'summary', language],
     queryFn: () => apiFetch<NoticeSummary>(noticeSummaryPath(language)),
-    refetchInterval: 60_000,
+  });
+}
+
+// The lists the summary counts: the pending page's three, by query key prefix.
+const COUNTED_LISTS: QueryKey[] = [['notices', 'list'], ['briefings'], WAITING_USER_KEY];
+
+/**
+ * A count and its list change together. Writes of this service refresh both (refreshRules.ts);
+ * what no message brings (a snooze running out, another process's write) the summary's poll
+ * finds first, so any answer of it with other counts fetches the counted lists again.
+ */
+export function followWaitingCounts(client: QueryClient) {
+  const seen = new Map<string, string>();
+  return client.getQueryCache().subscribe((event) => {
+    if (event.type !== 'updated' || event.action.type !== 'success') return;
+    const { queryKey, queryHash, state } = event.query;
+    if (queryKey[0] !== 'notices' || queryKey[1] !== 'summary') return;
+    const { notices, briefings, tasks } = state.data as NoticeSummary;
+    const counts = `${notices} ${briefings} ${tasks}`;
+    const before = seen.get(queryHash);
+    seen.set(queryHash, counts);
+    if (before === undefined || before === counts) return;
+    for (const queryKey of COUNTED_LISTS) void client.invalidateQueries({ queryKey });
   });
 }
 

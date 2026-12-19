@@ -207,7 +207,9 @@ def _profile_to_list_dict(
     """P1.B layered return: summary-only fields for list endpoints.
 
     Omits shallow_summary (long text) and other large fields.
-    Use _profile_to_dict for full detail.
+    Use _profile_to_dict for full detail. Keeps what a card says of a repository's
+    fetch: gone, made private, or failing (how often, the last error in short), so the
+    list can offer the retry.
     """
     return {
         "id": p.id,
@@ -234,6 +236,10 @@ def _profile_to_list_dict(
         "stage_status": stage_status or "queued",
         "research_count": research_count,
         "needs_deep_review": p.needs_deep_review,
+        "is_deleted": p.is_deleted,
+        "is_private_now": p.is_private_now,
+        "fetch_failure_count": p.fetch_failure_count,
+        "last_fetch_error": _make_summary_excerpt(p.last_fetch_error, 200),
     }
 
 
@@ -1952,11 +1958,16 @@ async def list_shallow_batches(
     offset: int = Query(0, ge=0),
     repo: StorageRepository = Depends(get_scoped_repository),
 ) -> dict[str, Any]:
-    """列出浅扫批次（按 created_at 倒序）。"""
+    """列出浅扫批次（按 created_at 倒序）。
+
+    ``status_counts`` counts every batch of the scope by status, not only this page's,
+    the same rows ``total`` counts.
+    """
     batches, total = await repo.list_shallow_batches(limit=limit, offset=offset)
     return {
         "batches": [_batch_to_dict(b) for b in batches],
         "total": total,
+        "status_counts": await repo.count_shallow_batches_by_status(),
         "limit": limit,
         "offset": offset,
     }
@@ -2544,14 +2555,10 @@ async def retry_failed_repo(
 
     用于前端 "立即重试" 按钮。
     """
-    profile = await repo.get_ecosystem_profile_by_id(repo_id)
+    # 清失败计数 + 错误消息（不动 is_deleted/is_private_now，由 scanner 重新判定）
+    profile = await repo.reset_profile_fetch_failures(repo_id)
     if profile is None:
         raise HTTPException(status_code=404, detail="ecosystem repo not found")
-
-    # 清失败计数 + 错误消息（不动 is_deleted/is_private_now，由 scanner 重新判定）
-    profile.fetch_failure_count = 0
-    profile.last_fetch_error = ""
-    await repo.upsert_ecosystem_profile(profile)
     return {
         "success": True,
         "repo_id": repo_id,

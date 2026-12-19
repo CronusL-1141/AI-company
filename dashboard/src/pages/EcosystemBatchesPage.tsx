@@ -1,14 +1,16 @@
+import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { ChevronLeft } from 'lucide-react';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Tally } from '@/components/desk/Tally';
 import { BatchActions, BatchStatusTag } from '@/components/ecosystem/BatchActions';
+import { Pager } from '@/components/ecosystem/Pager';
 import { useToast } from '@/components/shared/useToast';
 import { useShallowBatches, useCreateShallowBatch, type ShallowBatch } from '@/api/ecosystem';
 import { useT, type Translations } from '@/i18n';
 import { formatDateTime } from '@/lib/datetime';
 
-const BATCHES_SHOWN = 50;
+const PAGE_SIZE = 50;
 
 function BatchRow({ batch, onDone, t }: { batch: ShallowBatch; onDone: (message: string) => void; t: Translations['ecosystem'] }) {
   return (
@@ -27,15 +29,20 @@ function BatchRow({ batch, onDone, t }: { batch: ShallowBatch; onDone: (message:
   );
 }
 
-/** /ecosystem/batches: the shallow scan batches, the ones waiting for approval counted first. */
+/**
+ * /ecosystem/batches: the shallow scan batches, the ones waiting for approval counted first, then a
+ * page of them at a time. The figures count every batch, as the title does, not the page.
+ */
 export function EcosystemBatchesPage() {
   const all = useT();
   const t = all.ecosystem;
-  const { data, isLoading, isFetching, error, refetch } = useShallowBatches(BATCHES_SHOWN);
+  const [page, setPage] = useState(1);
+  const { data, isLoading, isFetching, error, refetch } = useShallowBatches(PAGE_SIZE, (page - 1) * PAGE_SIZE);
   const create = useCreateShallowBatch();
   const { showToast, toastNode } = useToast();
   const batches = data?.batches ?? [];
-  const count = (status: string) => batches.filter((b) => b.status === status).length;
+  // A service from before the counts answers none: a dash, never a count of the page.
+  const count = (status: string) => (data?.status_counts ? data.status_counts[status] ?? 0 : null);
   return (
     <div className="d-page">
       {toastNode}
@@ -51,7 +58,7 @@ export function EcosystemBatchesPage() {
           )}>{create.isPending ? t.creating : t.create}</button>
         </div>
         {create.error && <p role="alert" className="d-trouble inline">{t.createFailed(create.error.message)}</p>}
-        {data && batches.length > 0 && (
+        {data && data.total > 0 && (
           <Tally label={t.batchFigures} items={[
             { key: 'pending', label: t.batchStatus.pending_approval, value: count('pending_approval'), tone: count('pending_approval') ? 'warn' : undefined },
             { key: 'running', label: t.batchStatus.running, value: count('running') },
@@ -62,6 +69,7 @@ export function EcosystemBatchesPage() {
         {error && <p role="alert" className="d-trouble inline">{all.common.loadFailed(error.message)}</p>}
         {data && batches.length === 0 && <p className="d-none">{t.noBatches}</p>}
         {batches.length > 0 && <ul className="d-rows">{batches.map((b) => <BatchRow key={b.id} batch={b} onDone={(m) => showToast(m, 8000)} t={t} />)}</ul>}
+        <Pager page={page} size={PAGE_SIZE} total={data?.total ?? 0} onPage={setPage} />
       </section>
     </div>
   );

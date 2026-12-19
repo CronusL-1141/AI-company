@@ -7880,6 +7880,24 @@ class StorageRepository:
             project_id=project_id,
         )
 
+    async def reset_profile_fetch_failures(
+        self,
+        repo_id: str,
+        *,
+        project_id: str | None = None,
+    ) -> EcosystemRepoProfile | None:
+        """Manual retry: forget the failed fetches so the next shallow scan picks the repo again.
+
+        Only the count and the last error; whether it is gone or private is the scanner's
+        to find again. None when there is no such repo.
+        """
+        return await self._update_profile_failure_state(
+            repo_id,
+            last_fetch_error="",
+            fetch_failure_count_reset=True,
+            project_id=project_id,
+        )
+
     async def _update_profile_failure_state(
         self,
         repo_id: str,
@@ -8158,6 +8176,16 @@ class StorageRepository:
             result = await session.execute(stmt)
             rows = result.scalars().all()
             return [r.to_pydantic() for r in rows], total
+
+    async def count_shallow_batches_by_status(self, project_id: str | None = None) -> dict[str, int]:
+        """How many shallow batches there are of each status, in the same scope as the list."""
+        effective_pid = self._effective_project_id(project_id)
+        async with get_session(self._db_url) as session:
+            stmt = select(EcosystemShallowBatchModel.status, func.count()).group_by(EcosystemShallowBatchModel.status)
+            if effective_pid is not None:
+                stmt = stmt.where(EcosystemShallowBatchModel.project_id == effective_pid)
+            result = await session.execute(stmt)
+            return {status: count for status, count in result.all()}
 
     async def update_shallow_batch(
         self,

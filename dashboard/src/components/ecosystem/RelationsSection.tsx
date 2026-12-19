@@ -24,12 +24,7 @@ function RelationRow({
   currentRepoFullName: string;
 }) {
   const relations = useT().ecosystem.relations;
-  const otherFullName =
-    direction === 'outgoing'
-      ? relation.target_repo_full_name
-      : relation.source_repo_full_name;
-  const otherId =
-    direction === 'outgoing' ? relation.target_repo_id : relation.source_repo_id;
+  const { repo_id: otherId, repo_full_name: otherFullName } = relation;
 
   const ArrowIcon = direction === 'outgoing' ? ArrowRight : ArrowLeft;
   const directionLabel = direction === 'outgoing' ? '指向' : '来自';

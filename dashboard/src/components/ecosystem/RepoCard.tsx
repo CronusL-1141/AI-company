@@ -1,7 +1,7 @@
 // A repository's card in the list, and the parts of it the repository page and the candidate list reuse.
 import { Link } from 'react-router-dom';
 import { Star } from 'lucide-react';
-import type { EcosystemRepoProfile } from '@/api/ecosystem';
+import type { EcosystemRepoListItem, EcosystemRepoProfile } from '@/api/ecosystem';
 import { useRetryFailedRepo, TOPIC_COLOR_PALETTE } from '@/api/ecosystem';
 import { useT, type Translations } from '@/i18n';
 import { serverTimeMs } from '@/lib/datetime';
@@ -19,8 +19,12 @@ export function formatStars(stars: number): string {
   return String(stars);
 }
 
+/** The words a repository has: the list's short ones, and on its own page the long ones too. */
+type RepoWords = Pick<EcosystemRepoListItem, 'one_line_summary' | 'description_excerpt'>
+  & Partial<Pick<EcosystemRepoProfile, 'shallow_summary' | 'description'>>;
+
 /** What a repository is for, in the best words there are: its shallow scan, its summary, its description. */
-export function repoSummary(repo: EcosystemRepoProfile): string | null {
+export function repoSummary(repo: RepoWords): string | null {
   return repo.shallow_summary || repo.one_line_summary || repo.description_excerpt || repo.description || null;
 }
 
@@ -41,7 +45,7 @@ function daysSince(iso: string | null | undefined): number | null {
 }
 
 /** Whether a repository's fetch is failing: its stage failed, or three fetches in a row did. */
-export function fetchFailing(repo: EcosystemRepoProfile): boolean {
+export function fetchFailing(repo: Pick<EcosystemRepoListItem, 'stage_status' | 'fetch_failure_count'>): boolean {
   return (repo.stage_status ?? 'queued').endsWith('_failed') || (repo.fetch_failure_count ?? 0) >= 3;
 }
 
@@ -63,7 +67,10 @@ function RetryButton({ repoId, onDone, t }: { repoId: string; onDone: (message: 
 }
 
 /** A failing fetch: how many times and the last error, with the retry beside it. */
-export function FetchFailure({ repo, onDone }: { repo: EcosystemRepoProfile; onDone: (message: string) => void }) {
+export function FetchFailure({ repo, onDone }: {
+  repo: Pick<EcosystemRepoListItem, 'id' | 'fetch_failure_count' | 'last_fetch_error'>;
+  onDone: (message: string) => void;
+}) {
   const t = useT().ecosystem;
   return (
     <div className="d-repo-fail">
@@ -81,7 +88,7 @@ export function FetchFailure({ repo, onDone }: { repo: EcosystemRepoProfile; onD
  * the summary, its topics coloured by their rank across the ecosystem, and how fresh it is.
  */
 export function RepoCard({ repo, topicRankMap, onDone }: {
-  repo: EcosystemRepoProfile;
+  repo: EcosystemRepoListItem;
   /** Each topic's rank across the ecosystem (facet counts): the colour follows the rank, not the card. */
   topicRankMap?: Record<string, number>;
   /** Says a retry went through, in the page's one live region. */

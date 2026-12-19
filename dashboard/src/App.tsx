@@ -8,6 +8,7 @@ import { NotFoundPage } from '@/components/shared/NotFoundPage';
 import { useLanguage, LanguageContext } from '@/i18n';
 import { prefetchApiVersion } from '@/api/health';
 import { pollPushedQueries } from '@/api/refreshRules';
+import { followWaitingCounts } from '@/api/notices';
 import { ProjectProvider } from '@/context/ProjectContext';
 import { useFollowScheme } from '@/hooks/useScheme';
 
@@ -53,6 +54,7 @@ const queryClient = new QueryClient({
 });
 
 pollPushedQueries(queryClient);
+followWaitingCounts(queryClient);
 void prefetchApiVersion(queryClient);
 
 function AppWithLanguage() {

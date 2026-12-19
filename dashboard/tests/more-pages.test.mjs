@@ -90,9 +90,14 @@ const briefing = (id, extra = {}) => ({ id, title: `Decide ${id}`, description: 
 function pending({ counts = summary(1, 1, 2), notices = [notice('api_version_stale:1', 'action', '服务仍在运行 v1')],
   briefings = [briefing('b1')], search = '', write = async () => ({ success: true }) } = {}) {
   const answer = (key) => {
-    if (key[0] === 'notices' && key[1] === 'summary') return { data: counts };
-    if (key[0] === 'notices' && key[1] === 'list') return { data: { items: notices, total: notices.length, limit: 20, offset: 0, language: 'zh' } };
-    if (key[0] === 'briefings') return { data: { items: briefings, total: briefings.length } };
+    // Each may be a function, read at every render: what the service answers after a refresh.
+    const now = (value) => (typeof value === 'function' ? value() : value);
+    if (key[0] === 'notices' && key[1] === 'summary') return { data: now(counts) };
+    if (key[0] === 'notices' && key[1] === 'list') {
+      const rows = now(notices);
+      return { data: { items: rows, total: Math.max(rows.length, now(counts)?.notices ?? 0), limit: 50, offset: 0, language: 'zh' } };
+    }
+    if (key[0] === 'briefings') return { data: { items: now(briefings), total: now(briefings).length } };
     if (key[0] === 'projects') return { data: { data: [{ id: 'p1', name: 'Project One', root_path: '/p1' }] } };
     if (key[0] === 'tasks' || String(key[0]).includes('waiting')) return { data: { data: [] } };
     return {};
@@ -122,6 +127,76 @@ test('pending: three figures as the rail counts them pick what the page lists', 
   const notices = pending();
   assert.ok(notices.html().includes('服务仍在运行 v1'));
   assert.deepEqual(notices.queries.filter((q) => q.queryKey[1] === 'list').map((q) => q.queryKey[2]), [{ status: 'waiting', language: 'zh' }]);
+});
+
+test('pending: a refresh of the figures keeps the view the user is writing in', () => {
+  // Given the page opened from the rail with nothing in the address, one decision and nothing else waiting
+  let counts = summary(0, 1, 0);
+  const h = pending({ counts: () => counts });
+  const t = h.t.briefings;
+  const decisionsShown = () => all(h.render(), (node) => node.props?.['aria-label'] === h.t.notices.tabDecisions).length === 1;
+  assert.ok(decisionsShown(), 'the first kind with something waiting is listed');
+  // When the user starts writing a decision
+  control(h.render(), t.resolve).props.onClick();
+  all(h.render(), (node) => node.type === 'textarea')[0].props.onChange({ target: { value: 'take A' } });
+  // And a refresh of the figures brings a new notice, then takes the decision away elsewhere
+  for (const next of [summary(1, 1, 0), summary(2, 0, 3)]) {
+    counts = next;
+    // Then the page stays on the decisions, with the dialog and the draft
+    assert.ok(decisionsShown(), JSON.stringify(next));
+    const [textarea] = all(h.render(), (node) => node.type === 'textarea');
+    assert.equal(textarea?.props.value, 'take A');
+  }
+  assert.equal(h.search().get('view'), null, 'the address is left as the user had it');
+});
+
+test('pending: the figures not read yet list nothing, and pick nothing for good', () => {
+  // Given the figures have not answered yet
+  let counts;
+  const h = pending({ counts: () => counts });
+  // Then no list is asked for on a guess
+  h.html();
+  assert.deepEqual(h.queries.filter((q) => q.enabled !== false && ['briefings', 'task-wall'].includes(q.queryKey[0])
+    || (q.queryKey[0] === 'notices' && q.queryKey[1] === 'list')), []);
+  // When they answer, Then the first kind with something waiting is listed
+  counts = summary(0, 0, 2);
+  assert.ok(h.html().includes('waiting-tasks'));
+  // And when they say otherwise later, the list stays
+  counts = summary(3, 1, 2);
+  assert.ok(h.html().includes('waiting-tasks'));
+});
+
+test('pending: a tag the user picked stays picked when a refresh takes its last decision away', () => {
+  // Given two decisions, one tagged install, and the user narrows the list to install
+  let rows = [briefing('b1'), briefing('b2', { tags: ['docs'] })];
+  const h = pending({ search: 'view=decisions', briefings: () => rows });
+  const t = h.t.briefings;
+  const tagPicker = () => all(h.render(), (node) => node.props?.['data-select'] !== undefined
+    && all(node, (child) => child.props?.['aria-label'] === t.allTags).length > 0)[0];
+  tagPicker().props.onValueChange('install');
+  assert.ok(h.html().includes('Decide b1') && !h.html().includes('Decide b2'));
+  // When a refresh shows the install decision resolved elsewhere
+  rows = [briefing('b2', { tags: ['docs'] })];
+  // Then the list says nothing is left under install, instead of quietly showing every tag again
+  const html = h.html();
+  assert.equal(tagPicker().props['data-select'], 'install');
+  assert.ok(html.includes(t.noItems) && !html.includes('Decide b2'));
+  // When the user switches the status, Then the tag they picked still narrows the list until they pick another
+  control(h.render(), t.tabResolved).props.onClick();
+  assert.equal(tagPicker().props['data-select'], 'install');
+  tagPicker().props.onValueChange('__all__');
+  assert.ok(h.html().includes('Decide b2'));
+});
+
+test('pending: a notice list cut short of the count says how many it shows', () => {
+  // Given 60 notices waiting, of which the list brings the newest 50
+  const rows = Array.from({ length: 50 }, (_, n) => notice(`api_version_stale:${n}`, 'action', `line ${n}`));
+  const h = pending({ counts: summary(60, 0, 0), notices: rows });
+  // Then the page says the list is the newest 50 of 60
+  assert.ok(h.html().includes(h.t.briefings.noticesShown(50, 60)));
+  // And a list with every row says nothing more
+  const whole = pending({ counts: summary(1, 0, 0) });
+  assert.ok(!whole.html().includes(whole.t.briefings.noticesShown(1, 1)));
 });
 
 test('pending: resolving and dismissing a decision say how it went', async () => {
@@ -259,25 +334,22 @@ test('assets: one host at a time, every fact kept, no tool names', () => {
 });
 
 const daysAgo = (n) => new Date(Date.now() - n * 86_400_000).toISOString();
-const repo = (id, name, extra = {}) => ({ id, repo_full_name: name, name: name.split('/')[1], owner: name.split('/')[0],
-  description: `${name} does things`, stars: 1234, language: 'Python', topics: ['mcp'], homepage: null, last_commit_at: daysAgo(3),
-  needs_deep_review: false, one_line_summary: null, last_scanned_at: daysAgo(1), first_seen_at: daysAgo(90), stage_status: 'shallow_done',
-  shallow_summary: `what ${name} is for`, research_count: 0, fetch_failure_count: 0, ...extra });
-const failing = repo('r1', 'acme/failing', { is_deleted: true, research_count: 2, stage_status: 'shallow_failed', fetch_failure_count: 3,
-  last_fetch_error: 'HTTP 404 from GitHub', topics: ['mcp', 'agent', 'memory', 'skills', 'claude', 'cli'], is_archived: true,
-  last_active_status: 'archived' });
-const quiet = repo('r2', 'acme/quiet', { last_commit_at: daysAgo(400), needs_deep_review: true, topics: ['agent'], last_active_status: 'active' });
-const facets = { category: {}, language: {}, archived: {}, topics: { mcp: 50, agent: 30, memory: 9 },
-  stage: { queued: 40, shallow_done: 70, architecture_done: 10, debated: 3, referenced: 1, integrated: 1 } };
+// What the service answers the ecosystem pages, recorded by tests/integration/api/test_ecosystem_page_answers.py.
+const answers = JSON.parse(readFileSync(new URL('./fixtures/ecosystem-answers.json', import.meta.url), 'utf8'));
+const listed = (id) => answers.list.profiles.find((profile) => profile.id === id);
+const daysSince = (iso) => Math.floor((Date.now() - Date.parse(iso)) / 86_400_000);
 const ecoMocks = {
   '@/components/ecosystem/EcosystemProjectFilter': { EcosystemProjectFilter: () => 'project-picker' },
   '@/context/ProjectContext': { useProject: () => ({ projectId: null, projectName: null }) },
 };
+/** The card of one repository in a rendered list. */
+const card = (tree, name) => all(tree, (node) => node.type === 'li' && String(node.props?.className).includes('d-repo')
+  && textOf(node).includes(name))[0];
 
-/** The ecosystem list against two repositories of 125; writes answer with `write`. */
+/** The ecosystem list as the service answers it, the page one of 125; writes answer with `write`. */
 function ecosystem(write = async () => ({ success: true })) {
   const answer = (key) => {
-    if (key[1] === 'profiles') return { data: { profiles: [failing, quiet], total: 125, has_more: true, facet_counts: facets } };
+    if (key[1] === 'profiles') return { data: { ...answers.list, total: 125, has_more: true } };
     if (key[1] === 'scan-runs') return { data: { total: 2, data: [
       { id: 's1', strategy: 'incremental', scan_type: 'incremental', started_at: daysAgo(1), completed_at: daysAgo(1), status: 'completed',
         repos_added: 4, repos_updated: 20, metadata_changed_count: 3 },
@@ -290,80 +362,99 @@ function ecosystem(write = async () => ({ success: true })) {
 }
 
 test('ecosystem: figures, the latest scan, topics, filters and every card fact', async () => {
-  // Given 125 repositories, of which the page holds two: one failing, deleted and researched; one archived and quiet
+  // Given 125 repositories, of which the page holds five: researched; failing three fetches while its stage has not failed;
+  // failed at the shallow scan and quiet; gone and waiting for a review; made private and archived
   let refuse = false;
   const h = ecosystem(async (path) => { if (refuse) throw new Error('rate limited'); return { success: true, repo_full_name: path, next_action: 'tick' }; });
   const t = h.t.ecosystem;
   const html = unescape(h.html());
   // Then the four figures count over every repository, the count says how many of how many are shown
-  for (const [label, value] of [[t.figTotal, 125], [t.figQueued, 40], [t.figResearched, 15], [t.figArchived, 1]]) {
+  for (const [label, value] of [[t.figTotal, 125], [t.figQueued, 3], [t.figResearched, 1], [t.figArchived, 1]]) {
     assert.match(html, new RegExp(`<dd class="num[^"]*">${value}</dd><dt[^>]*>${label}</dt>`), label);
   }
-  assert.ok(html.includes(t.count(2, 125)));
+  assert.ok(html.includes(t.count(5, 125)));
   assert.ok(html.includes(t.range(1, 100, 125)) && html.includes(t.pageOf(1, 2)));
   // And the latest scan in a line, the earlier one folded
   for (const text of [t.latestScan, t.scanStatus.completed, t.strategy.incremental, t.added(4), t.updated(20), t.changed(3), t.earlierScans(1)]) {
     assert.ok(html.includes(text), text);
   }
   assert.ok(!html.includes(t.strategy.full), 'the earlier scan is folded');
-  // And every card fact, the project picker and the links to batches and candidates
-  for (const text of ['project-picker', 'href="/ecosystem/batches"', 'href="/ecosystem/research"', 'href="/ecosystem/r1"', 'acme/failing',
-    '1.2k', 'Python', t.researched(2), t.researchedHint(2), t.deleted, t.fetchFailed, t.failures(3), 'HTTP 404 from GitHub', t.retry,
-    'what acme/failing is for', '+2', 'title="claude, cli"', t.daysAgo(3), t.archived, t.quiet, t.quietHint, t.needsReview, t.hotTopics]) {
+  // And every card fact the list carries, each on its own card; the project picker and the links to batches and candidates
+  const tree = h.render();
+  const facts = {
+    'owner/alpha': ['5.0k', 'Python', t.researched(1), 'alpha in one line', '+2', t.daysAgo(daysSince(listed('repo-alpha').last_commit_at))],
+    'owner/beta': [t.fetchFailed, t.failures(3), 'GitHub answered 502 three times', t.retry],
+    'owner/gamma': [t.fetchFailed, t.retry, t.quiet],
+    'owner/delta': [t.deleted, t.needsReview],
+    'owner/epsilon': [t.madePrivate, t.archived],
+  };
+  for (const [name, texts] of Object.entries(facts)) {
+    for (const text of texts) assert.ok(textOf(card(tree, name)).includes(text), `${name}: ${text}`);
+  }
+  for (const [name, text] of [['owner/delta', t.fetchFailed], ['owner/epsilon', t.retry], ['owner/alpha', t.retry]]) {
+    assert.ok(!textOf(card(tree, name)).includes(text), `${name} has no ${text}`);
+  }
+  for (const text of ['href="/ecosystem/repo-alpha"', t.researchedHint(1), 'title="claude, cli"', t.quietHint, 'project-picker',
+    'href="/ecosystem/batches"', 'href="/ecosystem/research"', t.hotTopics]) {
     assert.ok(html.includes(text), text);
   }
+  // And no card says what the list does not carry: the long shallow scan text is the repository page's
+  assert.ok(!html.includes('What alpha is for, at length.'));
   // When a top topic is pressed, Then the page narrows to it in the browser without asking again
   const before = h.queries.filter((q) => q.queryKey[1] === 'profiles').at(-1).queryKey;
-  all(h.render(), (node) => node.type === 'button' && textOf(node).startsWith('agent'))[0].props.onClick();
+  const topic = (name) => all(h.render(), (node) => node.type === 'button' && node.props['aria-pressed'] !== undefined
+    && textOf(node).replace(/[0-9]+$/, '') === name)[0];
+  topic('agent').props.onClick();
   let after = unescape(h.html());
-  assert.ok(after.includes(t.count(2, 125)), 'both carry agent');
-  all(h.render(), (node) => node.type === 'button' && textOf(node).startsWith('memory'))[0].props.onClick();
+  assert.ok(after.includes(t.count(2, 125)), 'two carry agent');
+  topic('memory').props.onClick();
   assert.deepEqual(h.queries.filter((q) => q.queryKey[1] === 'profiles').at(-1).queryKey, before);
   after = unescape(h.html());
   assert.ok(after.includes(t.count(2, 125)) && after.includes(t.topicsPicked(2)));
   // When the filters are cleared, Then the figures keep their counts
   control(h.render(), t.clearFilters).props.onClick();
   assert.deepEqual(h.queries.filter((q) => q.queryKey[1] === 'profiles').at(-1).queryKey[2], { limit: 100, facetCounts: true, offset: 0 });
-  // When a retry is refused, Then the reason shows on the card; when it goes through, the page says so
+  // When the retry of the repository whose fetches fail, its stage not failed, is refused, Then the reason shows on its card
   refuse = true;
-  control(h.render(), t.retry).props.onClick();
+  control(card(h.render(), 'owner/beta'), t.retry).props.onClick();
   await h.settle();
-  assert.ok(h.html().includes(t.retryFailed('rate limited')));
+  assert.ok(textOf(card(h.render(), 'owner/beta')).includes(t.retryFailed('rate limited')));
+  // When it goes through, the page says so
   refuse = false;
-  control(h.render(), t.retry).props.onClick();
+  control(card(h.render(), 'owner/beta'), t.retry).props.onClick();
   await h.settle();
-  assert.equal(h.calls.at(-1).path, '/api/ecosystem/profiles/r1/retry');
+  assert.equal(h.calls.at(-1).path, '/api/ecosystem/profiles/repo-beta/retry');
   const done = h.html();
   assert.ok(done.includes(t.retryDone) && done.includes(t.retried) && !done.includes('tick'));
 });
 
 test('ecosystem repo: one request by id, the deep archive shown, scan history read when opened', async () => {
-  // Given a repository with a review, an advice, a homepage and a failing fetch
-  const review = { id: 'd1', repo_id: 'r1', status: 'completed', stage_status: 'architecture_done', integration_recommendation: 'adopt',
-    created_at: daysAgo(2), summary: 'how it is built' };
-  const full = { profile: { ...failing, homepage: 'https://acme.dev', pushed_at: daysAgo(2) }, tags: [], deep_reviews: [review],
-    relations_from: [], relations_to: [], scan_run: null };
+  // Given the service's answer for a repository with a review, its values changed to an advice, a homepage and a failing fetch
+  const recorded = answers.repo_full;
+  const full = { ...recorded, relations_from: [], relations_to: [],
+    profile: { ...recorded.profile, homepage: 'https://acme.dev', pushed_at: daysAgo(2), description: 'alpha does things', is_deleted: true,
+      fetch_failure_count: 3, last_fetch_error: 'GitHub answered 404' },
+    deep_reviews: [{ ...recorded.deep_reviews[0], integration_recommendation: 'adopt' }] };
   const answer = (key) => {
     if (key[1] === 'repo-full') return { data: full };
     if (key[1] === 'scan-history') return { data: { entries: [], total: 7 } };
     return {};
   };
-  const h = pageHarness({ entry: 'pages/EcosystemDetailPage.tsx', exportName: 'EcosystemDetailPage', answer, params: { repoId: 'r1' },
-    path: '/ecosystem/r1', mocks: { '@/components/ecosystem/DeepReviewSection': { DeepReviewSection: () => 'deep-reviews' },
-      '@/components/ecosystem/RelationsSection': { RelationsSection: () => 'relations' },
+  const h = pageHarness({ entry: 'pages/EcosystemDetailPage.tsx', exportName: 'EcosystemDetailPage', answer, params: { repoId: 'repo-alpha' },
+    path: '/ecosystem/repo-alpha', mocks: { '@/components/ecosystem/DeepReviewSection': { DeepReviewSection: () => 'deep-reviews' },
       '@/components/ecosystem/CapabilityTags': { CapabilityTags: () => 'capabilities' },
       '@/components/ecosystem/ScanHistoryTimeline': { ScanHistoryTimeline: () => 'scan-history' } } });
   const t = h.t.ecosystem;
   const html = unescape(h.html());
   // Then the record is read once by id, never through the list
   const asked = h.queries.filter((q) => q.enabled !== false);
-  assert.deepEqual(asked.map((q) => q.queryKey), [['ecosystem', 'repo-full', 'r1']]);
+  assert.deepEqual(asked.map((q) => q.queryKey), [['ecosystem', 'repo-full', 'repo-alpha']]);
   await asked[0].queryFn();
-  assert.equal(h.calls.at(-1).path, '/api/ecosystem/profiles/r1/full');
-  for (const text of ['acme/failing', '1,234', t.stages.architecture_done, t.repoDeleted,
-    t.advice(t.recommendations.adopt), 'https://github.com/acme/failing', 'https://acme.dev', t.homepage, t.fetchFailed, t.retry,
-    t.owner, 'acme', t.language, t.lastCommit, t.lastPush, t.lastScan, t.firstSeen, t.topics, 'skills', t.description,
-    'acme/failing does things', t.deepArchive, 'capabilities', 'deep-reviews', 'relations', 'href="/ecosystem"']) {
+  assert.equal(h.calls.at(-1).path, '/api/ecosystem/profiles/repo-alpha/full');
+  for (const text of ['owner/alpha', '5,000', t.stages.architecture_done, t.repoDeleted,
+    t.advice(t.recommendations.adopt), 'https://github.com/owner/alpha', 'https://acme.dev', t.homepage, t.fetchFailed, t.retry,
+    t.owner, 'owner', t.language, t.lastCommit, t.lastPush, t.lastScan, t.firstSeen, t.topics, 'skills', t.description,
+    'alpha does things', 'What alpha is for, at length.', t.deepArchive, 'capabilities', 'deep-reviews', 'href="/ecosystem"']) {
     assert.ok(html.includes(text), text);
   }
   assert.ok(!html.includes('scan-history'));
@@ -372,7 +463,23 @@ test('ecosystem repo: one request by id, the deep archive shown, scan history re
   control(h.render(), t.tabHistory, { exact: false }).props.onClick();
   assert.equal(h.search().get('tab'), 'history');
   assert.ok(h.html().includes('scan-history'));
-  assert.deepEqual(h.queries.at(-1).queryKey, ['ecosystem', 'scan-history', 'r1', 50]);
+  assert.deepEqual(h.queries.at(-1).queryKey, ['ecosystem', 'scan-history', 'repo-alpha', 50]);
+});
+
+test('ecosystem repo: a related repository links to its own page, either way the relation points', () => {
+  // Given the service's answer for a repository that depends on one and is forked by another
+  const answer = (key) => (key[1] === 'repo-full' ? { data: answers.repo_full } : {});
+  const h = pageHarness({ entry: 'pages/EcosystemDetailPage.tsx', exportName: 'EcosystemDetailPage', answer, params: { repoId: 'repo-alpha' },
+    path: '/ecosystem/repo-alpha', mocks: { '@/components/ecosystem/DeepReviewSection': { DeepReviewSection: () => 'deep-reviews' },
+      '@/components/ecosystem/CapabilityTags': { CapabilityTags: () => 'capabilities' } } });
+  const html = unescape(h.html());
+  // Then each names the other repository and opens its page, with how it relates and how sure
+  const relations = h.t.ecosystem.relations;
+  for (const text of ['href="/ecosystem/repo-beta"', '>owner/beta<', 'href="https://github.com/owner/beta"', relations.depends_on, '80%',
+    'href="/ecosystem/repo-gamma"', '>owner/gamma<', relations.forks, '100%']) {
+    assert.ok(html.includes(text), text);
+  }
+  assert.ok(!html.includes('undefined'));
 });
 
 /** The client's HTTP failure as the page reads it: the status and the service's message. */
@@ -388,43 +495,45 @@ test('ecosystem repo: a repository that is not there says so, another failure sa
   }
 });
 
-const batch = (id, status, extra = {}) => ({ id, project_id: null, triggered_by: 'user', trigger_reason: 'weekly look', candidates_count: 30,
-  status, approved_by: null, approved_at: null, completed_at: null, new_repos_count: 2, updated_repos_count: 5, metadata_changed_count: 1,
-  failed_count: 0, created_at: daysAgo(1), updated_at: daysAgo(1), ...extra });
+/** A batch as the service answers it, with the given id, status and other values. */
+const batch = (id, status, extra = {}) => ({ ...answers.batches.batches[0], id, status, ...extra });
+
+/** The batches page against `page(offset)`, the service's answer for that page; writes answer with `api`. */
+function batchesPage(page, api = async () => ({})) {
+  const answer = (key) => (key[1] === 'shallow-batches' ? { data: page(key[3]) } : {});
+  return pageHarness({ entry: 'pages/EcosystemBatchesPage.tsx', exportName: 'EcosystemBatchesPage', answer, path: '/ecosystem/batches', api });
+}
 
 test('ecosystem batches: create, approve and cancel say how they went', async () => {
-  // Given a batch waiting for approval, one running and one done
+  // Given the service's batches: one waiting for approval, one running, two done, one cancelled
   const writes = [];
   let refuse = false;
-  const answer = (key) => (key[1] === 'shallow-batches'
-    ? { data: { total: 3, batches: [batch('b1aaaaaa-1', 'pending_approval'), batch('b2', 'running'), batch('b3', 'completed')] } } : {});
-  const h = pageHarness({ entry: 'pages/EcosystemBatchesPage.tsx', exportName: 'EcosystemBatchesPage', answer, path: '/ecosystem/batches',
-    api: async (path, options) => {
+  const h = batchesPage(() => answers.batches, async (path, options) => {
       writes.push([path, options?.body ? JSON.parse(options.body) : undefined]);
       if (refuse) throw new Error('batch status is running');
       if (path.endsWith('/approve')) return { success: true, dr_created: 28, skipped_count: 2, message: '派遣指令见 intents' };
       if (path.endsWith('/cancel')) return { success: true, message: 'ok' };
       return { success: true, candidates_count: 30, message: 'created' };
-    } });
+    });
   const t = h.t.ecosystem;
   const html = unescape(h.html());
   // Then each row names when, who, how many and why, in words; its id only on hover
-  for (const text of [t.batchStatus.pending_approval, t.batchStatus.running, t.batchStatus.completed, t.triggeredBy.user, t.candidates(30),
-    'weekly look', 'title="b1aaaaaa-1"', 'href="/ecosystem/batches/b1aaaaaa-1"', t.create, t.refresh]) {
+  for (const text of [t.batchStatus.pending_approval, t.batchStatus.running, t.batchStatus.completed, t.batchStatus.cancelled,
+    t.triggeredBy.user, t.candidates(30), 'weekly look', 'title="batch-0"', 'href="/ecosystem/batches/batch-0"', t.create, t.refresh]) {
     assert.ok(html.includes(text), text);
   }
   assert.match(html, new RegExp(`<dd class="num warn">1</dd><dt[^>]*>${t.batchStatus.pending_approval}</dt>`));
   // When approved, Then the page says how many went and that a session has to claim them, in its own words
   control(h.render(), t.approve).props.onClick();
   await h.settle();
-  assert.equal(writes.at(-1)[0], '/api/ecosystem/shallow_batches/b1aaaaaa-1/approve');
+  assert.equal(writes.at(-1)[0], '/api/ecosystem/shallow_batches/batch-0/approve');
   let after = h.html();
   assert.ok(after.includes(t.approved(28, 2)) && !after.includes('intents'));
   // When a cancel is refused, Then the reason stays beside the buttons
   refuse = true;
-  all(h.render(), (node) => node.type === 'button' && textOf(node) === t.cancel)[1].props.onClick();
+  all(h.render(), (node) => node.type === 'button' && textOf(node) === t.cancel)[0].props.onClick();
   await h.settle();
-  assert.match(writes.at(-1)[0], /b2\/cancel$/);
+  assert.match(writes.at(-1)[0], /batch-1\/cancel$/);
   assert.ok(h.html().includes(t.cancelFailed('batch status is running')));
   // When creating is refused, Then the reason shows; when it goes through, the page says how many candidates
   control(h.render(), t.create).props.onClick();
@@ -436,6 +545,31 @@ test('ecosystem batches: create, approve and cancel say how they went', async ()
   assert.deepEqual(writes.at(-1), ['/api/ecosystem/shallow_batches', { triggered_by: 'user', trigger_reason: t.createReason }]);
   after = h.html();
   assert.ok(after.includes(t.created(30)) && !after.includes(t.createFailed('batch status is running')));
+});
+
+test('ecosystem batches: the figures count every batch, the list goes a page at a time', async () => {
+  // Given 120 batches, the service's first page of them and its counts of all of them
+  const counts = { pending_approval: 4, running: 1, completed: 100, cancelled: 15 };
+  const h = batchesPage((offset) => ({ ...answers.batches, total: 120, status_counts: counts, offset }));
+  const t = h.t.ecosystem;
+  const html = unescape(h.html());
+  // Then the title and the figures count all 120, not the five rows on the page
+  assert.match(html, />120<\/i><\/h2>/);
+  for (const [status, value] of [['pending_approval', 4], ['running', 1], ['completed', 100]]) {
+    assert.match(html, new RegExp(`<dd class="num[^"]*">${value}</dd><dt[^>]*>${t.batchStatus[status]}</dt>`), status);
+  }
+  // And the page says which of them it lists, and goes to the next
+  assert.ok(html.includes(t.range(1, 50, 120)) && html.includes(t.pageOf(1, 3)));
+  control(h.render(), h.t.common.next).props.onClick();
+  const asked = h.html() && h.queries.filter((q) => q.queryKey[1] === 'shallow-batches').at(-1);
+  assert.deepEqual(asked.queryKey, ['ecosystem', 'shallow-batches', 50, 50]);
+  await asked.queryFn();
+  assert.equal(h.calls.at(-1).path, '/api/ecosystem/shallow_batches?limit=50&offset=50');
+  assert.ok(h.html().includes(t.range(51, 100, 120)));
+  // When the service is one from before the counts, Then the figures are dashes, never a count of the page
+  const { status_counts: _gone, ...older } = answers.batches;
+  const old = batchesPage(() => older);
+  assert.match(unescape(old.html()), new RegExp(`<dd class="num[^"]*">—</dd><dt[^>]*>${t.batchStatus.pending_approval}</dt>`));
 });
 
 test('ecosystem batch: facts, candidates folded past twenty, stages in words, no dead link', () => {
@@ -466,15 +600,15 @@ test('ecosystem batch: facts, candidates folded past twenty, stages in words, no
 });
 
 test('ecosystem research: dispatching says which repositories went, a refusal says why', async () => {
-  // Given two candidates for the tag "agent"
+  // Given the service's list, two of which carry the tag "agent"
   let refuse = false;
   const writes = [];
-  const answer = (key) => (key[1] === 'profiles' ? { data: { profiles: [failing, quiet], total: 2 } } : {});
+  const answer = (key) => (key[1] === 'profiles' ? { data: answers.list } : {});
   const h = pageHarness({ entry: 'pages/EcosystemResearchPage.tsx', exportName: 'EcosystemResearchPage', answer, path: '/ecosystem/research',
     api: async (path, options) => {
       writes.push([path, JSON.parse(options.body)]);
       if (refuse) throw new Error('no candidates');
-      return { dispatched: 1, intents: [{ repo_full_name: 'acme/quiet' }] };
+      return { dispatched: 1, intents: [{ repo_full_name: 'owner/gamma' }] };
     } });
   const t = h.t.ecosystem;
   assert.ok(h.html().includes(t.startWithTag) === false, 'candidates show');
@@ -482,11 +616,17 @@ test('ecosystem research: dispatching says which repositories went, a refusal sa
   input().props.onChange({ target: { value: 'agent' } });
   input().props.onKeyDown({ key: 'Enter', preventDefault() {} });
   let html = unescape(h.html());
-  for (const text of [t.goal, t.tags, t.minStars, t.removeTag('agent'), 'acme/quiet', t.stages.shallow_done, t.dispatch(0)]) {
+  for (const text of [t.goal, t.tags, t.minStars, t.removeTag('agent'), 'owner/alpha', 'owner/gamma', t.stages.shallow_failed, t.dispatch(0)]) {
     assert.ok(html.includes(text), text);
   }
+  assert.ok(!html.includes('owner/beta'), 'only the two carrying the tag');
+  // And a tag found only in what the list says of a repository keeps it
+  input().props.onChange({ target: { value: 'line' } });
+  input().props.onKeyDown({ key: 'Enter', preventDefault() {} });
+  assert.ok(unescape(h.html()).includes('owner/gamma'), 'the one-line summary carries "line"');
+  control(h.render(), t.removeTag('line')).props.onClick();
   // When one is picked and the service refuses, Then the reason shows
-  all(h.render(), (node) => node.props?.['aria-label'] === t.pick('acme/quiet'))[0].props.onChange();
+  all(h.render(), (node) => node.props?.['aria-label'] === t.pick('owner/gamma'))[0].props.onChange();
   refuse = true;
   control(h.render(), t.dispatch(1)).props.onClick();
   await h.settle();
@@ -497,7 +637,7 @@ test('ecosystem research: dispatching says which repositories went, a refusal sa
   await h.settle();
   assert.deepEqual(writes.at(-1), ['/api/ecosystem/lifecycle/request_batch', { tags: ['agent'], min_stars: 1000, limit: 1, research_goal: '' }]);
   html = unescape(h.html());
-  assert.ok(html.includes(t.dispatched(1, 'acme/quiet')));
+  assert.ok(html.includes(t.dispatched(1, 'owner/gamma')));
   assert.ok(!/intent|Leader|Agent 工具|Stage 1/.test(html));
 });
 
