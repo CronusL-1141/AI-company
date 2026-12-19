@@ -3,6 +3,7 @@ baseline (scripts/release_baseline.py)."""
 
 from __future__ import annotations
 
+import fnmatch
 import json
 import re
 import shutil
@@ -127,16 +128,40 @@ def test_a_quiet_change_turns_no_module_on(repo: Path) -> None:
 
 
 def test_the_irreversible_list_is_the_triage_standards() -> None:
-    """The script's list and docs/finding-triage-standard.md name the same places: change both together."""
+    """The script's list is read off docs/finding-triage-standard.md: each item of the rule names its place in
+    backquotes, every place is one of the script's patterns and every pattern a place (the column backfill list
+    is compared by its own name)."""
     rule = next(line for line in (ROOT / "docs" / "finding-triage-standard.md").read_text(encoding="utf-8").splitlines()
                 if line.startswith("改到下列地方默认判「含」"))
-    assert set(re.findall(r"`([^`]+)`", rule)) == {
-        "COLUMNS_TO_ENSURE", "src/aiteam/storage/connection.py", "migrations/", "scripts/migrate_*.py", "install.py",
-        "scripts/uninstall.py", "scripts/codex_adapter.py", "hook_versions.py"}
-    assert (release_facts.COLUMNS_FILE, release_facts.COLUMNS_NAME) == ("src/aiteam/storage/connection.py",
-                                                                         "COLUMNS_TO_ENSURE")
-    assert set(release_facts.IRREVERSIBLE) == {"migrations/*", "scripts/migrate_*.py", "install.py",
-                                               "scripts/uninstall.py", "scripts/codex_adapter.py", "*hook_versions.py"}
+    items = rule.split("：", 1)[1].split("。", 1)[0].split("；")
+    assert [item for item in items if not re.search(r"`[^`]+`", item)] == []
+    named = set(re.findall(r"`([^`]+)`", rule))
+    assert {release_facts.COLUMNS_FILE, release_facts.COLUMNS_NAME} <= named
+    places = named - {release_facts.COLUMNS_FILE, release_facts.COLUMNS_NAME}
+    patterns = release_facts.IRREVERSIBLE
+    assert sorted(place for place in places if not any(fnmatch.fnmatch(place, p) for p in patterns)) == []
+    assert sorted(p for p in patterns if not any(fnmatch.fnmatch(place, p) for place in places)) == []
+
+
+def test_a_candidate_that_changes_only_the_data_folder_migration_is_irreversible(repo: Path) -> None:
+    candidate = _commit(repo, {"src/aiteam/data_dir_migration.py": "MOVED = True\n"})
+    found = release_facts.facts(release_facts.Repo(repo), "v1.0.0", candidate)
+    assert found["irreversible_paths"] == ["src/aiteam/data_dir_migration.py"]
+    assert found["modules"]["irreversible"]
+
+
+def test_commands_in_a_group_within_a_group_and_extras_installed_by_users_are_facts(repo: Path) -> None:
+    """``aiteam thing deep on`` sits in a Typer app of thing_cmd itself; an optional extra other than dev is a
+    runtime dependency, as the dependency triage counts it."""
+    candidate = _commit(repo, {
+        "src/aiteam/cli/commands/thing_cmd.py": THING_CMD + '\ndeep = typer.Typer()\napp.add_typer(deep, name="deep")\n'
+                                                '\n@deep.command("on")\ndef on(): ...\n',
+        "pyproject.toml": PYPROJECT + '\n[project.optional-dependencies]\ngraph = ["langgraph>=1.0"]\n'
+                                     'dev = ["pytest>=8"]\n',
+    })
+    found = release_facts.facts(release_facts.Repo(repo), "v1.0.0", candidate)
+    assert found["cli_commands"]["added"] == ["aiteam thing deep on"]
+    assert found["dependencies"]["added"] == ["python langgraph: langgraph>=1.0"]
 
 
 def _baseline(repo: Path, *argv: str) -> subprocess.CompletedProcess:

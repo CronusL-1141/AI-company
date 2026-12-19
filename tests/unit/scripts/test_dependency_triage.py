@@ -128,6 +128,16 @@ def test_dependabot_pages_back_to_back_are_read_and_closed_alerts_dropped():
         ("GHSA-0004-bbbb-cccc", "npm", "eslint", "low", True)]
 
 
+@pytest.mark.parametrize("text", ["", "  \n"], ids=["empty", "blank"])
+def test_an_alert_file_without_a_document_is_bad_input_not_zero_alerts(tmp_path, text):
+    """What a failed ``gh api`` leaves behind (release review of e48174ca): read as no alerts, it passed."""
+    with pytest.raises(triage.InputError):
+        triage.from_dependabot(text)
+    alerts = tmp_path / "dependabot.json"
+    alerts.write_text(text, encoding="utf-8")
+    assert triage.main(["dependency_triage.py", "--dependabot", str(alerts)]) == 2
+
+
 def test_npm_audit_takes_the_advisories_not_the_pointers():
     report = {"auditReportVersion": 2, "vulnerabilities": {
         "vite": {"name": "vite", "severity": "high", "via": [

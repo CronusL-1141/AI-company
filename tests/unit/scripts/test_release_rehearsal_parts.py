@@ -1,7 +1,9 @@
 """The rehearsal's own parts: the generated release commands (release_commands.py), the real-folder
-guard (release_rehearsal.Guard), the database copy of the upgrade drill (release_drill.py) and the
-preview checks of the isolated Codex install (check_codex_isolated_install.py). Each stage end to end
-is covered by the fault-injection acceptance of the release process design, not here."""
+guard (release_rehearsal.Guard), how a stage reaches its verdict (only this run's outputs, the
+worktree snapshot, git run like every other command, the dependency triage with human judgments),
+the database copy of the upgrade drill (release_drill.py) and the preview checks of the isolated
+Codex install (check_codex_isolated_install.py). Each stage end to end is covered by the
+fault-injection acceptance of the release process design, not here."""
 
 from __future__ import annotations
 
@@ -102,14 +104,18 @@ def test_the_guard_names_a_new_file_in_the_data_folder_and_a_refused_write(tmp_p
         guard.check("refused", f"PermissionError: [Errno 1] Operation not permitted: '{data}/probe.txt'")
 
 
-def _rehearsal(tmp_path: Path, *extra: str):
+def _rehearsal(tmp_path: Path, *extra: str, started: bool = True):
+    """A rehearsal of the repository ``repo`` (made on first use) in the work folder ``work``; ``started``: its run
+    folder made, as ``execute`` makes it."""
     rehearsal = script_module("release_rehearsal")
-    _repo(tmp_path / "repo")
+    if not (tmp_path / "repo").is_dir():
+        _repo(tmp_path / "repo")
     args = rehearsal.arguments().parse_args(["--version", "9.9.9", "--previous", "v9.9.8", "--worktree",
                                               str(tmp_path / "repo"), "--workdir", str(tmp_path / "work"),
                                               "--no-sandbox", "--data-dir", str(tmp_path / "data"), *extra])
     run = rehearsal.Rehearsal(args)
-    run.logs.mkdir(parents=True)
+    if started:
+        run.logs.mkdir(parents=True)
     return rehearsal, run
 
 
@@ -140,7 +146,7 @@ def test_a_command_inherits_only_tools_locale_and_network_settings(tmp_path: Pat
 
 def test_a_stage_left_out_is_listed_as_skipped(tmp_path: Path, monkeypatch) -> None:
     """A partial rehearsal says so in its result: every stage not run has its row."""
-    rehearsal, run = _rehearsal(tmp_path, "--only", "facts")
+    rehearsal, run = _rehearsal(tmp_path, "--only", "facts", started=False)
     monkeypatch.setattr(run, "stage_trial", lambda: run.state.update(sha="0" * 40) or rehearsal.Outcome("pass", "ok"))
     monkeypatch.setattr(run, "stage_facts", lambda: rehearsal.Outcome("pass", "ok"))
     assert run.execute() == 0
@@ -165,6 +171,143 @@ def test_the_full_suite_runs_with_a_short_temporary_folder_outside_the_sandbox(t
     assert run.stage_full_tests().status == "pass"
     assert seen["sandboxed"] is False and seen["existed"] and not seen["folder"].exists()
     assert seen["folder"].parent == Path("/tmp") and " " not in str(seen["folder"])
+
+
+SCAN_WITH_A_HIT = """
+import json, sys
+args = sys.argv[1:]
+value = lambda flag: args[args.index(flag) + 1]
+with open(value("--json"), "w", encoding="utf-8") as out:
+    json.dump({"base": value("--base"), "head": value("--head"), "hits": [
+        {"term": "x", "kind": "diff", "where": "a.txt", "text": "x"}], "new_identities": []}, out)
+sys.exit(1)
+"""
+
+
+def test_a_second_run_in_the_same_work_folder_reads_nothing_the_first_run_wrote(tmp_path: Path) -> None:
+    """Found by the release review: a scan that crashed (exit 1, as for hits) passed on the first run's result."""
+    head = _repo(tmp_path / "repo")
+    (tmp_path / "words.txt").write_text("x\n", encoding="utf-8")
+    scan = tmp_path / "work" / "clone" / "scripts" / "release_scan.py"
+    scan.parent.mkdir(parents=True)
+    outcomes = []
+    for script in (SCAN_WITH_A_HIT, "raise SystemExit(1)"):
+        scan.write_text(script, encoding="utf-8")
+        _, run = _rehearsal(tmp_path, "--words", str(tmp_path / "words.txt"))
+        run.state["sha"] = head
+        outcomes.append(run.stage("public_scan")[0])
+    assert [outcome.status for outcome in outcomes] == ["pass", "fail"], outcomes
+    assert len(list((tmp_path / "work" / "runs").iterdir())) == 2
+
+
+def _codex(returncode: int, said: str) -> subprocess.CompletedProcess:
+    return subprocess.CompletedProcess(["codex"], returncode, said, "")
+
+
+@pytest.mark.parametrize(("codex_run", "status"), [
+    (_codex(2, "? Codex is not installed here: the Codex install surface is unverified\n"), "unverified"),
+    (_codex(2, "usage: check_codex_isolated_install.py [-h]\n"), "fail"),
+    (_codex(0, "ok\n"), "pass")], ids=["no-codex", "usage-error", "checked"])
+def test_a_surface_this_machine_cannot_check_is_unverified_with_what_covers_it(
+        tmp_path: Path, monkeypatch, codex_run: subprocess.CompletedProcess, status: str) -> None:
+    """The summary agrees with the details: a stage whose details mark an item not verified (``?``) is unverified,
+    and carries what covers it. Found by the release review: no Codex failed the stage, no zsh passed it."""
+    _, run = _rehearsal(tmp_path)
+    run.state["sha"] = "0" * 40
+    passed = subprocess.CompletedProcess(["lifecycle"], 0, "ok\n", "")
+    monkeypatch.setattr(run, "script", lambda name, *args, **kwargs: codex_run if name == "codex-isolated" else passed)
+    outcome = run.stage("lifecycle")[0]
+    assert outcome.status == status, outcome
+    assert ("装了 Codex 的机器上重跑本阶段" in outcome.compensation) == (status == "unverified"), outcome
+
+
+def _dirty_worktree(repo: Path) -> None:
+    """Changes of each kind: a staged deletion, an unstaged one, an edit, an untracked file, an ignored file."""
+    for name in ("staged-gone.txt", "gone.txt", ".gitignore"):
+        (repo / name).write_text("ignored.txt\n" if name == ".gitignore" else f"{name}\n", encoding="utf-8")
+    git(repo, "add", "-A")
+    subprocess.run([*GIT, "-C", str(repo), "commit", "-q", "-m", "more"], check=True)
+    git(repo, "rm", "-q", "staged-gone.txt")
+    (repo / "gone.txt").unlink()
+    (repo / "a.txt").write_text("edited\n", encoding="utf-8")
+    (repo / "new.txt").write_text("new\n", encoding="utf-8")
+    (repo / "ignored.txt").write_text("ignored\n", encoding="utf-8")
+
+
+def _trial(tmp_path: Path, monkeypatch) -> tuple:
+    rehearsal, run = _rehearsal(tmp_path, "--no-trial-commit")
+    monkeypatch.setattr(run, "link_node_modules", lambda: None)  # no dashboard in this repository
+    return rehearsal, run, run.stage("trial")[0]
+
+
+def test_the_candidate_of_a_worktree_is_what_git_add_all_sees(tmp_path: Path, monkeypatch) -> None:
+    """Found by the release review: a deletion already staged came back in the trial commit. The source's index and
+    object store are left as they were."""
+    _repo(tmp_path / "repo")
+    repo = tmp_path / "repo"
+    _dirty_worktree(repo)
+    status, objects = git(repo, "status", "--porcelain"), git(repo, "count-objects", "-v")
+    _, run, outcome = _trial(tmp_path, monkeypatch)
+    assert outcome.status == "pass", outcome
+    assert git(run.clone, "ls-tree", "-r", "--name-only", "HEAD").split() == [".gitignore", "a.txt", "new.txt"]
+    assert git(run.clone, "show", "HEAD:a.txt") == "edited\n"
+    assert (git(repo, "status", "--porcelain"), git(repo, "count-objects", "-v")) == (status, objects)
+
+
+def test_git_in_the_rehearsal_runs_no_hook_of_the_account(tmp_path: Path, monkeypatch) -> None:
+    """Found by the release review: a global ``core.hooksPath`` ran in the trial commit (git called directly, with
+    the account's configuration). The commit still names the account's configured author."""
+    home, hooks = tmp_path / "home", tmp_path / "hooks"
+    hooks.mkdir(parents=True)
+    hook = hooks / "pre-commit"
+    hook.write_text(f"#!/bin/sh\ntouch '{tmp_path / 'hook-ran'}'\nexit 1\n", encoding="utf-8")
+    hook.chmod(0o755)
+    home.mkdir()
+    (home / ".gitconfig").write_text(f"[core]\n\thooksPath = {hooks}\n[user]\n\tname = Release Person\n"
+                                     "\temail = release@example.invalid\n", encoding="utf-8")
+    _repo(tmp_path / "repo")
+    (tmp_path / "repo" / "a.txt").write_text("edited\n", encoding="utf-8")
+    monkeypatch.setenv("HOME", str(home))
+    _, run, outcome = _trial(tmp_path, monkeypatch)
+    assert outcome.status == "pass", outcome
+    assert not (tmp_path / "hook-ran").exists()
+    assert git(run.clone, "log", "-1", "--format=%an <%ae>") == "Release Person <release@example.invalid>\n"
+
+
+def _alert(number: int, package: str) -> dict:
+    ghsa = f"GHSA-{number:04d}-bbbb-cccc"
+    return {"number": number, "state": "open", "dependency": {"package": {"ecosystem": "npm", "name": package}},
+            "security_advisory": {"ghsa_id": ghsa, "summary": f"{package} issue", "severity": "high", "cwes": []},
+            "security_vulnerability": {"severity": "high"}}
+
+
+@pytest.mark.parametrize("judged", [False, True], ids=["unjudged", "judged"])
+def test_the_dependency_verdict_reads_every_page_and_rechecks_human_judgments(tmp_path: Path, judged: bool) -> None:
+    """Found by the release review: paged alerts were taken for unreadable, and a judgment given to the triage by
+    hand could not change the stage. The alerts are read by the triage's own parser; the judgment is passed on,
+    re-checked from the alerts, and named in the result."""
+    clone = tmp_path / "work" / "clone"
+    (clone / "scripts").mkdir(parents=True)
+    (clone / "dashboard").mkdir()
+    shutil.copy2(script_module("dependency_triage").__file__, clone / "scripts")
+    (clone / "dashboard" / "package-lock.json").write_text(json.dumps({"packages": {
+        "": {"name": "dashboard"}, "node_modules/eslint": {"dev": True}}}), encoding="utf-8")
+    (clone / "pyproject.toml").write_text('[project]\nname = "x"\ndependencies = []\n', encoding="utf-8")
+    inputs = {"npm-audit.json": json.dumps({"auditReportVersion": 2, "vulnerabilities": {}}),
+              "dependabot.json": json.dumps([_alert(1, "eslint")]) + "\n" + json.dumps([]),
+              "pip-audit.json": json.dumps({"dependencies": []})}
+    for name, text in inputs.items():
+        (tmp_path / name).write_text(text, encoding="utf-8")
+    judge = ["--judge", "GHSA-0001-bbbb-cccc=other"] if judged else []
+    _, run = _rehearsal(tmp_path, *[arg for name in inputs for arg in (f"--{name[:-5]}", str(tmp_path / name))],
+                        *judge)
+    run.state["sha"] = "0" * 40
+    outcome = run.stage("dependencies")[0]
+    assert outcome.status == ("pass" if judged else "fail"), outcome
+    named = [line for line in outcome.details if line.startswith("按人工判定（--judge）定级：")]
+    assert len(named) == judged, outcome
+    assert all(line.split("：", 1)[1].startswith("ok ") and " GHSA-0001-bbbb-cccc npm:eslint high judged other: "
+               in line for line in named), named
 
 
 # ---------------------------------------------------------------- release_drill.py (macOS only: copy-on-write cp)

@@ -49,12 +49,24 @@ CODEX_REGISTRATION = ("plugin/harness/codex/hooks.json", "plugin/harness/codex/h
                       "plugin/harness/codex/surface.py")
 # Changing these counts as irreversible unless a reviewer accepts written reasons
 # (docs/finding-triage-standard.md lists them; tests/unit/scripts/test_release_facts.py
-# keeps this list and that one the same).
+# reads that list and keeps this one the same).
 IRREVERSIBLE = ("migrations/*", "scripts/migrate_*.py", "install.py", "scripts/uninstall.py",
-                "scripts/codex_adapter.py", "*hook_versions.py")
+                "scripts/codex_adapter.py", "*hook_versions.py", "src/aiteam/data_dir_migration.py")
 COLUMNS_FILE, COLUMNS_NAME = "src/aiteam/storage/connection.py", "COLUMNS_TO_ENSURE"
 SCHEMA_FILES = ("src/aiteam/storage/models.py", COLUMNS_FILE, "scripts/schema_generation.json", "migrations/*")
 _METHODS = {"get", "post", "put", "delete", "patch"}
+
+
+def _load(name: str, path: Path):
+    """A script loaded from its file (scripts/ is not a package)."""
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+triage = _load("_facts_dependency_triage", Path(__file__).with_name("dependency_triage.py"))
 
 
 class Repo:
@@ -106,51 +118,65 @@ def routes(repo: Repo, rev: str) -> set[str]:
     return found
 
 
-def _decorated(tree: ast.AST, owner: str, attr: str) -> list[tuple[ast.FunctionDef, ast.Call]]:
-    pairs = []
+def _decorated(tree: ast.AST, attr: str) -> list[tuple[str, ast.FunctionDef, ast.Call]]:
+    """``(owner, function, decorator)`` for every ``@owner.<attr>(...)``."""
+    triples = []
     for node in ast.walk(tree):
         for deco in getattr(node, "decorator_list", []):
             if isinstance(deco, ast.Call) and isinstance(deco.func, ast.Attribute) and deco.func.attr == attr \
-                    and isinstance(deco.func.value, ast.Name) and deco.func.value.id == owner:
-                pairs.append((node, deco))
-    return pairs
+                    and isinstance(deco.func.value, ast.Name):
+                triples.append((deco.func.value.id, node, deco))
+    return triples
 
 
 def mcp_tools(repo: Repo, rev: str) -> set[str]:
     found = set()
     for path in (p for p in repo.files(rev, TOOLS) if p.endswith(".py")):
-        for node, deco in _decorated(ast.parse(repo.show(rev, path) or ""), "mcp", "tool"):
-            named = next((_string(k.value) for k in deco.keywords if k.arg == "name"), None)
-            found.add(named or node.name)
+        for owner, node, deco in _decorated(ast.parse(repo.show(rev, path) or ""), "tool"):
+            if owner == "mcp":
+                found.add(next((_string(k.value) for k in deco.keywords if k.arg == "name"), None) or node.name)
     return found
 
 
-def _commands(tree: ast.AST) -> set[str]:
-    """Typer commands, declared either way: ``@app.command("x")`` on a function, or ``app.command("x")(f)``."""
+def _commands(tree: ast.AST, owner: str) -> set[str]:
+    """The commands of the Typer app named ``owner``, declared either way: ``@owner.command("x")`` on a function,
+    or ``owner.command("x")(f)``."""
     declared = {(_string(deco.args[0]) if deco.args else None) or node.name.replace("_", "-")
-                for node, deco in _decorated(tree, "app", "command")}
+                for app, node, deco in _decorated(tree, "command") if app == owner}
     for node in ast.walk(tree):
         call = node.func if isinstance(node, ast.Call) else None
         if isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute) and call.func.attr == "command" \
-                and isinstance(call.func.value, ast.Name) and call.func.value.id == "app" and node.args:
+                and isinstance(call.func.value, ast.Name) and call.func.value.id == owner and node.args:
             named = _string(call.args[0]) if call.args else None
             target = node.args[0]
             declared.add(named or getattr(target, "attr", getattr(target, "id", "")).replace("_", "-"))
     return declared
 
 
+def _groups(tree: ast.AST, owner: str) -> list[tuple[str, ast.expr]]:
+    """``(name, app)`` of every ``owner.add_typer(app, name="name")``."""
+    return [(group, node.args[0]) for node in ast.walk(tree)
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "add_typer"
+            and isinstance(node.func.value, ast.Name) and node.func.value.id == owner and node.args
+            and (group := next((_string(k.value) for k in node.keywords if k.arg == "name"), None))]
+
+
 def cli_commands(repo: Repo, rev: str) -> set[str]:
-    """``aiteam <command>`` and ``aiteam <group> <command>`` as the Typer apps declare them."""
-    app = ast.parse(repo.show(rev, f"{CLI}/app.py") or "")
-    found = {f"aiteam {name}" for name in _commands(app)}
-    for node in ast.walk(app):
-        if isinstance(node, ast.Call) and getattr(node.func, "attr", None) == "add_typer" and node.args:
-            module = getattr(node.args[0].value, "id", None) if isinstance(node.args[0], ast.Attribute) else None
-            group = next((_string(k.value) for k in node.keywords if k.arg == "name"), None)
-            source = repo.show(rev, f"{CLI}/commands/{module}.py") if module and group else None
-            if source is not None:
-                found |= {f"aiteam {group} {name}" for name in _commands(ast.parse(source))} or {f"aiteam {group}"}
-    return found
+    """Every ``aiteam ...`` command as the Typer apps declare them, groups within groups included: a group is
+    another module's ``app`` (``module.app``) or an app of the same module (a name). A group with no command
+    of its own (a callback only) is listed itself."""
+    def walk(tree: ast.AST, owner: str, prefix: str) -> set[str]:
+        found = {f"{prefix} {name}" for name in _commands(tree, owner)}
+        for group, target in _groups(tree, owner):
+            if isinstance(target, ast.Name):
+                found |= walk(tree, target.id, f"{prefix} {group}") or {f"{prefix} {group}"}
+            elif isinstance(target, ast.Attribute) and isinstance(target.value, ast.Name):
+                source = repo.show(rev, f"{CLI}/commands/{target.value.id}.py")
+                found |= (walk(ast.parse(source), target.attr, f"{prefix} {group}") if source is not None
+                          else set()) or {f"{prefix} {group}"}
+        return found
+
+    return walk(ast.parse(repo.show(rev, f"{CLI}/app.py") or ""), "app", "aiteam")
 
 
 def cc_hooks(repo: Repo, rev: str) -> set[str]:
@@ -171,9 +197,10 @@ def trust_lock(repo: Repo, rev: str) -> dict[str, str]:
 
 
 def dependencies(repo: Repo, rev: str) -> dict[str, str]:
+    """The runtime dependencies: Python's as the dependency triage counts them (optional extras but dev
+    included), the dashboard's ``dependencies``."""
     found = {}
-    project = tomllib.loads(repo.show(rev, "pyproject.toml") or "").get("project", {})
-    for spec in project.get("dependencies", []):
+    for spec in triage.runtime_requirements(tomllib.loads(repo.show(rev, "pyproject.toml") or "")):
         name = re.match(r"[A-Za-z0-9_.\-\[\]]+", spec).group(0).lower()
         found[f"python {name}"] = spec
     for name, spec in json.loads(repo.show(rev, "dashboard/package.json") or "{}").get("dependencies", {}).items():
@@ -223,11 +250,7 @@ def contract_breaks(repo: Repo, previous: str, candidate: str) -> list[str] | No
     script = repo.path / "scripts" / "check_api_contract.py"
     if before is None or after is None or not script.is_file():
         return None
-    spec = importlib.util.spec_from_file_location("_contract_for_facts", script)
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = module
-    spec.loader.exec_module(module)
-    changes = module.compare(json.loads(before)["routes"], json.loads(after)["routes"])
+    changes = _load("_contract_for_facts", script).compare(json.loads(before)["routes"], json.loads(after)["routes"])
     return [change.line() for change in changes if change.breaking]
 
 

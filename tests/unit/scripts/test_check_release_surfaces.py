@@ -59,6 +59,33 @@ def test_an_environment_variable_in_one_place_fails(root: Path) -> None:
     assert result.returncode == 1 and "MCP 启动方式不一致" in result.stdout, result.stdout
 
 
+def _launch_env(root: Path, ports: tuple[int, int, int]) -> None:
+    """The API address in all four launch definitions, on the given ports (plugin, example, both installer entries)."""
+    for relative, port in zip(("plugin/.mcp.json", ".mcp.json.example"), ports, strict=False):
+        path = root / relative
+        data = json.loads(path.read_text(encoding="utf-8"))
+        data["mcpServers"]["ai-team-os"]["env"] = {"AITEAM_API_URL": f"http://127.0.0.1:{port}"}
+        path.write_text(json.dumps(data), encoding="utf-8")
+    path = root / "install.py"
+    text = path.read_text(encoding="utf-8")
+    assert text.count('"args": ["-m", "aiteam.mcp.server"],') == 2
+    path.write_text(text.replace('"args": ["-m", "aiteam.mcp.server"],', '"args": ["-m", "aiteam.mcp.server"], '
+                                 f'"env": {{"AITEAM_API_URL": "http://127.0.0.1:{ports[2]}"}},'), encoding="utf-8")
+
+
+def test_the_same_environment_everywhere_passes(root: Path) -> None:
+    _launch_env(root, (9100, 9100, 9100))
+    result = _run(root)
+    assert result.returncode == 0, result.stdout
+
+
+def test_one_variable_on_three_ports_fails(root: Path) -> None:
+    """Found by the release review: the same keys with different values passed."""
+    _launch_env(root, (9100, 9101, 9102))
+    result = _run(root)
+    assert result.returncode == 1 and "MCP 启动方式不一致" in result.stdout and ":9101" in result.stdout, result.stdout
+
+
 def test_a_lost_installer_entry_fails(root: Path) -> None:
     _edit(root / "install.py", 'entry = {"command": sys.executable, "args": ["-m", "aiteam.mcp.server"],',
           'entry = {"command": sys.executable, "args": ["-m", "aiteam.mcp.other"],')
@@ -79,6 +106,19 @@ def test_an_embedded_package_version_fails(root: Path) -> None:
     assert result.returncode == 1 and f"内嵌了版本号 {version}" in result.stdout, result.stdout
 
 
+def test_an_old_version_in_a_launch_path_fails(root: Path) -> None:
+    """Found by the release review: only this release's version was looked for, so a path through an old
+    release's folder passed."""
+    major, minor, _ = map(int, _version(root).split("."))
+    old = f"{major}.{minor - 1 if minor else minor + 1}.7"  # a release other than this one
+    path = root / "plugin/.mcp.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["mcpServers"]["ai-team-os"]["command"] = f"/opt/ai-team-os/{old}/bin/python3"
+    path.write_text(json.dumps(data), encoding="utf-8")
+    result = _run(root)
+    assert result.returncode == 1 and f"内嵌了版本号 {old}" in result.stdout, result.stdout
+
+
 def test_a_comment_or_docstring_naming_the_version_is_history_not_an_embedded_version(root: Path) -> None:
     """Found by the first rehearsal: install.py notes what a release retired, in comments."""
     version = _version(root)
@@ -88,10 +128,9 @@ def test_a_comment_or_docstring_naming_the_version_is_history_not_an_embedded_ve
     assert result.returncode == 0, result.stdout
 
 
-def test_a_longer_number_containing_the_version_is_not_an_embedded_version(root: Path) -> None:
-    version = _version(root)
+def test_a_longer_dotted_number_is_not_an_embedded_version(root: Path) -> None:
     with (root / "install.py").open("a", encoding="utf-8") as handle:
-        handle.write(f"\n# not a version: 1{version}.4\n")
+        handle.write('\nLOOPBACK = "127.0.0.1"\n')
     assert _run(root).returncode == 0
 
 

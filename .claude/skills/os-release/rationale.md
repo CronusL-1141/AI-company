@@ -52,10 +52,11 @@ tag 说明就是公开仓 Release 条目的标题，工作流取说明第一行�
 - 打包用 `uvx --from build pyproject-build`，不往系统安装 build。sdist 内容门禁 `scripts/check_sdist_contents.py` 检查实际归档成员：拒绝本地 Python 环境、node_modules 与开发缓存和构建产物，确认安装、源码、测试与 `plugin/dashboard-dist` 关键分发文件仍在，同时输出压缩字节数与成员数。构建成功或体积正常都代替不了内容门禁。
 - Codex 装机面的严格对账在每轮安装之后、打 tag 之前；I28 只警告，这里是它的严格版（failures.md「Codex 装机面」）。装进隔离 Codex 目录时数据目录也要隔离，否则更新时的安装登记会写进真实数据目录的 `installs.json`（v1.18.1 实录多出一条指向临时目录的记录）。只换 `HOME` 不够：继承来的 `AITEAM_DATA_DIR` 优先于 `HOME`，Windows 上 `~` 又由 `USERPROFILE` 决定。空白的 Codex 目录里还没有 MCP 地址，首装要显式给一个隔离的本机地址（不指向在跑的 API）。安装与更新都先预览，核对预览里的数据目录与安装登记都在临时目录下，核对不过就在写之前中止。这些从前是清单里一段 30 行的 bash，现在是 `scripts/check_codex_isolated_install.py`。它不能与生命周期验收同时跑（后者盯着真实目录，期间任何改动都判红），编排脚本按固定顺序串行跑。
 - `src/` 是开发版，`plugin/` 是分发版，两边是否同步由预检里的机检覆盖：I1（hook 副本三方逐字节，适配器入口名不污染 Claude Code 目录）、I3（双份 dist）、I6（README 数字，含机检条目数）、I8（hook 注册面在 `install.py`、`hooks.json` 与双语 README 之间一致）、I15（Codex hook 清单与注册面一一对应）、I17（授信锁与清单一致）、I20（适配器安装隔离的静态半边）。
-- 文档结构阶段的 I46 接手了三条从前逐条人眼过的：MCP 服务的启动方式在 `plugin/.mcp.json`、`.mcp.json.example`、`install.py` 的全局注册与项目级兜底四处一致（模块参数、环境变量、端口改了一处，其余同批改；解释器可以不同，插件写 `python3`，安装器写 `sys.executable`）；`plugin/.mcp.json` 与 `install.py` 不内嵌版本号；新增的技能、agent 模板与命令，目录名或文件名与 frontmatter 的 `name` 一致（`install.py` 按目录遍历复制，加目录不需要改代码，名字不一致就装成一个名字、应答另一个名字）。
+- 文档结构阶段的 I46 接手了三条从前逐条人眼过的：MCP 服务的启动方式在 `plugin/.mcp.json`、`.mcp.json.example`、`install.py` 的全局注册与项目级兜底四处一致（整份启动定义逐项比：服务名、模块参数、环境变量连同取值，端口写在哪里都算；改了一处，其余同批改；解释器可以不同，插件写 `python3`，安装器写 `sys.executable`，只有示例写 `cwd`）；`plugin/.mcp.json`、`.mcp.json.example` 与 `install.py` 不内嵌任何形如 x.y.z 的版本号（本版的、旧版的、路径里带的都算）；新增的技能、agent 模板与命令，目录名或文件名与 frontmatter 的 `name` 一致（`install.py` 按目录遍历复制，加目录不需要改代码，名字不一致就装成一个名字、应答另一个名字）。
 - PEP 668：Homebrew Python、Debian 12 及以后、Ubuntu 23.04 及以后的系统 Python 都带 EXTERNALLY-MANAGED 标记，裸 `pip install -e .` 会被拒。v1.17.0 之前，这类解释器上的新装会装不上 aiteam 包，安装仍显示完成，MCP 却起不来，开发机上一直测不出来。
 - 公开面扫描是最后一道闸。实录（批 9）：一个 agent 把私有设计文档名与内部术语写进 `types.py`、`hook_translator.py`、测试注释和提交说明，靠人工扫描抓获，最终需要维护者授权重写历史才归零。词表与扫描脚本从前每版在仓库外拷一份，现在扫描脚本在仓库里，词表仍在仓库外。
-- 真实目录守卫：开始前与每条命令之后比对解释器的包目录、真实的 Claude Code、OS 与 Codex 目录和仓库的 `git status`；有变化就停，不自行清理。
+- 真实目录守卫：开始前与每条命令之后比对解释器的包目录、真实的 Claude Code、OS 与 Codex 目录和仓库的 `git status`；有变化就停，不自行清理。git 与别的命令一样经同一个执行入口：隔离的 HOME 与环境白名单，macOS 上进内核沙箱，所以账户的 Git 配置（全局 hook 在内）进不了试发版提交与替身推送；只有要读账户配置的几处（工作树快照按账户的忽略规则、读提交作者、联网读远端）带账户环境，仍走同一入口留日志、过守卫。
+- 每次运行的日志与各阶段读的文件写进自己的 `runs/<本机时间>-<pid>/`，阶段只读本次运行写出、退出码对得上、写明了是这个候选的结果。从前固定写在 `logs/`，同一工作目录重跑时，扫描脚本崩溃也会读到上一次的结果判通过（发版流程收尾审查实录）。阶段细节里标了「?」的未验项，阶段总评就不是通过。
 
 ## 挡发版清单
 

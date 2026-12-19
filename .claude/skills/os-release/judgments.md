@@ -67,14 +67,15 @@
    - 本机监听服务（开发服务器一类）暴露开发机上的文件或可执行代码：不挡发版，当天升级或停用该服务；
    - 其余：不阻断，优先移除不用的，随常规版本升级。
 
-分桶与定级由脚本做（预演第 8 阶段）；第 4 条的影响类别由人读过告警后用 `--judge` 给出，没判类别的高危及以上构建链或开发工具告警按挡发版列出。判完用预演留下的输入再跑一遍：
+分桶与定级由脚本做（预演第 8 阶段）；第 4 条的影响类别由人读过告警后用 `--judge` 给出，没判类别的高危及以上构建链或开发工具告警按挡发版列出。判完把判定交给预演，只重跑依赖阶段，输入取上一次运行留下的三份文件（路径见 `result.md` 的「本次运行的日志与输出」）：
 
 ```bash
-python3 scripts/dependency_triage.py --npm-audit .worktrees/release-<x.y.z>/logs/npm-audit.json \
-  --dependabot .worktrees/release-<x.y.z>/logs/dependabot.json --judge GHSA-xxxx-xxxx-xxxx=devserver
+python3 scripts/release_rehearsal.py <「预演」那一步的同一组参数> --only dependencies \
+  --npm-audit <上次运行目录>/npm-audit.json --dependabot <上次运行目录>/dependabot.json \
+  --pip-audit <上次运行目录>/pip-audit.json --judge GHSA-xxxx-xxxx-xxxx=devserver
 ```
 
-每条构建链或开发工具告警给 `build`、`devserver` 或 `other`，可重复。输出里 `HOLDS` 的就是挡发版项，退出码 1；退出码 0 才算过，结论写进提交说明。
+每条构建链或开发工具告警给 `build`、`devserver` 或 `other`，可重复。阶段结论由分流脚本按原始告警加这些判定重新得出，按判定定级的条目逐条列在该阶段结果里；仍有 `HOLDS` 的就是挡发版项，阶段判失败；阶段通过才算过，结论写进提交说明。
 
 ## 公开面扫描
 

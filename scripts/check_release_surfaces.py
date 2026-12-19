@@ -3,11 +3,13 @@
 
   1. The MCP server is launched the same way in all four places a user can get it from:
      plugin/.mcp.json, .mcp.json.example, and the two entries install.py writes (the
-     global registration and the project-level fallback). The server name, module
-     arguments and environment keys must agree; the interpreter may differ (the plugin
-     says python3, the installer sys.executable) and only the example names a cwd.
-  2. Nothing that is not bumped with a release embeds the package version: the two MCP
-     files and install.py's string constants. A version written there goes stale the next
+     global registration and the project-level fallback). The whole launch definition must
+     agree: server name, arguments, environment variables with their values (an address
+     and its port among them) and any other key; only the interpreter may differ (the
+     plugin says python3, the installer sys.executable) and only the example names a cwd.
+  2. Nothing that is not bumped with a release embeds a version: the two MCP files and
+     install.py's string constants hold no x.y.z at all (this release's or an old one, a
+     path through a versioned folder included). A version written there goes stale the next
      release; comments and docstrings that name the release something was retired in are
      history and stay.
   3. Every skill folder and agent or command file is named as its frontmatter ``name``
@@ -32,35 +34,39 @@ ROOT = Path(__file__).resolve().parent.parent
 MODULE = "aiteam.mcp.server"
 MCP_FILES = ("plugin/.mcp.json", ".mcp.json.example")
 UNVERSIONED = (*MCP_FILES, "install.py")
+PER_PLACE = ("command", "cwd")  # the interpreter and the example's working folder: allowed to differ
+VERSION = re.compile(r"(?<![\d.])\d+\.\d+\.\d+(?![\d.])")  # x.y.z, not part of a longer dotted number
 NAMED_FOLDERS = ("plugin/skills", ".claude/skills")  # <folder>/<name>/SKILL.md
 NAMED_FILES = ("plugin/agents", "plugin/commands", ".claude/agents")  # <folder>/<name>.md
 
 
-def _launch(entry: dict) -> tuple[list, list]:
-    return list(entry.get("args") or []), sorted(entry.get("env") or {})
+def _launch(entry: dict) -> dict:
+    """A launch definition as compared: every key but the ones each place sets its own way."""
+    return {key: value for key, value in entry.items() if key not in PER_PLACE}
 
 
-def _installer_entries(source: str) -> tuple[str | None, list[tuple[list, list]]]:
-    """install.py's server name and every dict literal it builds to launch the MCP module."""
+def _value(node: ast.expr):
+    """A literal's value; anything computed, as its source text (it can only match the same computation)."""
+    try:
+        return ast.literal_eval(node)
+    except (ValueError, TypeError):
+        return f"<{ast.unparse(node)}>"
+
+
+def _installer_entries(source: str) -> tuple[str | None, list[dict]]:
+    """install.py's server name and every dict literal it builds to launch the MCP module (a ``**`` spread in one
+    shows as its source text)."""
     tree = ast.parse(source)
     name = next((node.value.value for node in ast.walk(tree) if isinstance(node, ast.Assign)
                  and any(isinstance(t, ast.Name) and t.id == "MCP_SERVER_NAME" for t in node.targets)
                  and isinstance(node.value, ast.Constant)), None)
     entries = []
     for node in ast.walk(tree):
-        if not isinstance(node, ast.Dict):
-            continue
-        keys = [key.value if isinstance(key, ast.Constant) else None for key in node.keys]
-        if "args" not in keys:
-            continue
-        args = node.values[keys.index("args")]
-        launches = isinstance(args, ast.List) and any(isinstance(e, ast.Constant) and e.value == MODULE
-                                                      for e in args.elts)
-        if not launches:
-            continue
-        env = node.values[keys.index("env")] if "env" in keys else None
-        env_keys = sorted(k.value for k in env.keys if isinstance(k, ast.Constant)) if isinstance(env, ast.Dict) else []
-        entries.append(([e.value for e in args.elts if isinstance(e, ast.Constant)], env_keys))
+        if isinstance(node, ast.Dict):
+            entry = {_value(key) if key is not None else f"<**{ast.unparse(value)}>": _value(value)
+                     for key, value in zip(node.keys, node.values, strict=True)}
+            if MODULE in (entry.get("args") if isinstance(entry.get("args"), list) else []):
+                entries.append(_launch(entry))
     return name, entries
 
 
@@ -73,14 +79,14 @@ def mcp_launch(root: Path) -> list[str]:
             found.append(f"{relative}: 应只登记一个 MCP 服务，实有 {sorted(servers)}")
             continue
         (name, entry), = servers.items()
-        seen[relative] = (name, *_launch(entry))
+        seen[relative] = (name, _launch(entry))
     name, entries = _installer_entries((root / "install.py").read_text(encoding="utf-8"))
     if len(entries) != 2:
         found.append(f"install.py: 应有全局登记与项目级兜底两处 MCP 启动定义，实有 {len(entries)} 处")
-    for index, (args, env) in enumerate(entries, 1):
-        seen[f"install.py 第 {index} 处"] = (name, args, env)
-    if len({value for value in map(repr, seen.values())}) > 1:
-        found.append("MCP 启动方式不一致（服务名、模块参数、环境变量名）：\n"
+    for index, entry in enumerate(entries, 1):
+        seen[f"install.py 第 {index} 处"] = (name, entry)
+    if len({json.dumps(value, sort_keys=True) for value in seen.values()}) > 1:
+        found.append("MCP 启动方式不一致（服务名、参数、环境变量及其值、其余启动键；解释器与 cwd 除外）：\n"
                      + "\n".join(f"    {where}: {value}" for where, value in seen.items()))
     return found
 
@@ -100,15 +106,10 @@ def _working_text(path: Path) -> list[tuple[int, str]]:
 
 
 def embedded_version(root: Path) -> list[str]:
-    """Files outside the version lockstep that spell the package version where it takes effect."""
-    match = re.search(r'^__version__\s*=\s*"([^"]+)"', (root / "src/aiteam/__init__.py").read_text(encoding="utf-8"),
-                      re.M)
-    if match is None:
-        return ["src/aiteam/__init__.py: 读不到 __version__"]
-    version = match.group(1)
-    pattern = re.compile(rf"(?<![\d.]){re.escape(version)}(?![\d.])")
-    return [f"{relative}:{number}: 内嵌了版本号 {version}（下一版就过时）：{text.strip()[:100]}"
-            for relative in UNVERSIONED for number, text in _working_text(root / relative) if pattern.search(text)]
+    """Files outside the version lockstep that spell a version where it takes effect."""
+    return [f"{relative}:{number}: 内嵌了版本号 {found.group(0)}（下一版就过时）：{text.strip()[:100]}"
+            for relative in UNVERSIONED for number, text in _working_text(root / relative)
+            if (found := VERSION.search(text))]
 
 
 def _frontmatter_name(path: Path) -> str | None:

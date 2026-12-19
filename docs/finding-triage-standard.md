@@ -102,7 +102,7 @@
 4. 删除路径上有只此一份的派生数据？
 5. 改了数据目录或配置目录的位置？
 
-改到下列地方默认判「含」：存储层的补列清单 `COLUMNS_TO_ENSURE`（`src/aiteam/storage/connection.py`）与 `migrations/`；`scripts/migrate_*.py`；安装器与卸载器（`install.py`、`scripts/uninstall.py`、`scripts/codex_adapter.py`）；hook 版本布局（`hook_versions.py` 各副本）；数据目录迁移。要判「不含」须写理由，由审查复核；未知按「含」。含这类改动的版本按发版清单「含无法撤销的改动」处理。
+改到下列地方默认判「含」：存储层的补列清单 `COLUMNS_TO_ENSURE`（`src/aiteam/storage/connection.py`）与 `migrations/`；`scripts/migrate_*.py`；安装器与卸载器（`install.py`、`scripts/uninstall.py`、`scripts/codex_adapter.py`）；hook 版本布局（`hook_versions.py` 各副本）；数据目录迁移（`src/aiteam/data_dir_migration.py`）。要判「不含」须写理由，由审查复核；未知按「含」。含这类改动的版本按发版清单「含无法撤销的改动」处理。
 
 ## 结论落点
 
