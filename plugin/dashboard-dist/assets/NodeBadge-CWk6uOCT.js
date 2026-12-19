@@ -1,1 +1,0 @@
-import{a,u as r,bf as d,bd as i,j as u}from"./index-CT9ykAhB.js";function m({origin:e,className:o=""}){const{data:s}=a(),t=r();if(!d(s))return null;const n=i(e,s,t);return u.jsx("span",{className:`inline-flex items-center rounded border px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground ${o}`,title:e?t.sync.originTitle(n):n,"data-origin":e??"",children:n})}export{m as N};
