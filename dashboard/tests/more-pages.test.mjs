@@ -8,7 +8,7 @@ import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { React, all, control, pageHarness, textOf } from './page-harness.mjs';
+import { React, all, control, levelTags, pageHarness, textOf } from './page-harness.mjs';
 
 const SRC = fileURLToPath(new URL('../src/', import.meta.url));
 const unescape = (html) => html.replace(/&#x27;/g, "'").replace(/&quot;/g, '"').replace(/&gt;/g, '>').replace(/&lt;/g, '<').replace(/&amp;/g, '&');
@@ -78,7 +78,7 @@ const briefing = (id, extra = {}) => ({ id, title: `Decide ${id}`, description: 
 
 /** The pending page against a summary, notices and briefings; writes answer with `write`. */
 function pending({ counts = summary(1, 1, 2), notices = [notice('api_version_stale:1', 'action', '服务仍在运行 v1')],
-  briefings = [briefing('b1')], search = '', write = async () => ({ success: true }) } = {}) {
+  briefings = [briefing('b1')], search = '', lang = 'zh', write = async () => ({ success: true }) } = {}) {
   const answer = (key) => {
     // Each may be a function, read at every render: what the service answers after a refresh.
     const now = (value) => (typeof value === 'function' ? value() : value);
@@ -95,7 +95,7 @@ function pending({ counts = summary(1, 1, 2), notices = [notice('api_version_sta
     if (key[0] === 'tasks' || String(key[0]).includes('waiting')) return { data: { data: [] } };
     return {};
   };
-  return pageHarness({ entry: 'pages/BriefingsPage.tsx', exportName: 'BriefingsPage', answer, search, path: '/briefings',
+  return pageHarness({ entry: 'pages/BriefingsPage.tsx', exportName: 'BriefingsPage', answer, search, path: '/briefings', lang,
     api: async (path, options) => (options?.method && options.method !== 'GET' ? write(path, options) : {}),
     mocks: { '@/components/tasks/WaitingUserTasks': { WaitingUserTasks: () => 'waiting-tasks' } } });
 }
@@ -220,6 +220,22 @@ test('pending: a notice list cut short of the count says how many it shows', () 
   // And a list with every row says nothing more
   const whole = pending({ counts: summary(1, 0, 0) });
   assert.ok(!whole.html().includes(whole.t.briefings.noticesShown(1, 1)));
+});
+
+test('pending: a decision says how urgent it is the way a task says its priority', () => {
+  // Given a decision of each urgency
+  const decisions = [briefing('b-high'), briefing('b-medium', { urgency: 'medium' }), briefing('b-low', { urgency: 'low' })];
+  const byText = (rows) => [...rows].sort((a, b) => a.text.localeCompare(b.text));
+  for (const lang of ['zh', 'en']) {
+    const h = pending({ search: 'view=decisions', briefings: decisions, lang });
+    const words = h.t.briefings.urgency;
+    // When the decisions show, Then urgent is the solid danger tag a critical task has, usual lights two bars, low one
+    assert.deepEqual(byText(levelTags(h.render())), byText([
+      { text: `!${words.high}`, critical: true, bars: 0, lit: 0 },
+      { text: words.medium, critical: false, bars: 3, lit: 2 },
+      { text: words.low, critical: false, bars: 3, lit: 1 },
+    ]), lang);
+  }
 });
 
 test('pending: resolving and dismissing a decision say how it went', async () => {

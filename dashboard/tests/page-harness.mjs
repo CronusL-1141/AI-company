@@ -319,6 +319,16 @@ export function textOf(node) {
   return React.Children.toArray(node.props.children).map(textOf).join('');
 }
 
+/** Every level a rendered tree shows (LevelTag: a priority, an urgency): its words, and how many of its bars there are and are lit. */
+export function levelTags(tree) {
+  const classes = (node) => String(node.props.className ?? '').split(' ');
+  return all(tree, (node) => classes(node).includes('d-level')).map((node) => {
+    const bars = all(node, (part) => part.type === 'rect');
+    return { text: textOf(node), critical: classes(node).includes('critical'),
+      bars: bars.length, lit: bars.filter((bar) => bar.props.className === 'on').length };
+  });
+}
+
 /** The one button (or link, or element with an onClick) whose text or label is `name`. */
 export function control(tree, name, { exact = true } = {}) {
   const hits = all(tree, (node) => (node.props.onClick || node.type === 'a' || node.props.type === 'submit')

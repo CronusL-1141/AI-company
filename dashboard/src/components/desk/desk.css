@@ -47,15 +47,15 @@
 .d-fold[aria-expanded="true"] svg { transform: rotate(90deg); }
 .d-tag { display: inline-flex; align-items: center; height: 20px; padding: 0 8px; border-radius: 99px; font-size: 12px; font-weight: 600; white-space: nowrap; }
 .d-tag.bad { background: var(--destructive-soft); color: var(--destructive-ink); }
-/* A task's priority (PriorityTag): signal bars lit up to the level in its colour, the rest faint, then the word in grey. */
-.d-prio { gap: 4px; padding: 0 8px 0 2px; color: var(--muted-foreground); }
-.d-prio svg { flex: none; }
-.d-prio rect { fill: var(--prio); opacity: .22; }
-.d-prio rect.on { opacity: 1; }
-.d-prio.high { --prio: var(--priority-high); }
-.d-prio.medium { --prio: var(--warning); }
-.d-prio.low { --prio: var(--muted-foreground); }
-.d-prio.critical { gap: 3px; padding: 0 8px; background: var(--destructive); color: var(--destructive-foreground); font-weight: 700; }
+/* How pressing something is (LevelTag): signal bars lit up to the level in its colour, the rest faint, then the word in grey. */
+.d-level { gap: 4px; padding: 0 8px 0 2px; color: var(--muted-foreground); }
+.d-level svg { flex: none; }
+.d-level rect { fill: var(--level); opacity: .22; }
+.d-level rect.on { opacity: 1; }
+.d-level.high { --level: var(--level-high); }
+.d-level.medium { --level: var(--warning); }
+.d-level.low { --level: var(--muted-foreground); }
+.d-level.critical { gap: 3px; padding: 0 8px; background: var(--destructive); color: var(--destructive-foreground); font-weight: 700; }
 .d-btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 30px; padding: 0 13px; border-radius: 99px; font-size: 13px; font-weight: 620; white-space: nowrap; background: var(--accent); color: var(--foreground); transition: transform .12s, background .15s; }
 .d-btn:hover:not(:disabled) { background: var(--accent-press); }
 .d-btn:active:not(:disabled) { transform: scale(.97); }
