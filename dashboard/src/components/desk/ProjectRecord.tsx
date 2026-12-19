@@ -7,18 +7,20 @@ import { activityLabel } from '@/components/tasks/TaskCard';
 import { RunStatusBadge } from '@/components/workflows/RunStatus';
 import { useT } from '@/i18n';
 import { originParam } from '@/lib/nodes';
+import { cn } from '@/lib/utils';
 import { useNodeFilter } from '@/stores/nodeFilter';
 import { ago } from './deskModel';
 
 const SHOWN = 5;
 const taskHref = (projectId: string, taskId: string) => `/tasks?${new URLSearchParams({ project: projectId, task: taskId })}`;
 
-function Feed({ title, more, children }: { title: string; more?: string; children: ReactNode }) {
+/** A titled list of rows that lead on; `two`: rows of a title and an end (when, state), not when-how-what. */
+function Feed({ title, more, two, children }: { title: string; more?: string; two?: boolean; children: ReactNode }) {
   const desk = useT().desk;
   return (
     <div className="d-block">
       <h3 className="d-phead">{title}{more && <Link className="to" to={more}>{desk.seeAll}</Link>}</h3>
-      <div className="d-feed">{children}</div>
+      <div className={cn('d-feed', two && 'two')}>{children}</div>
     </div>
   );
 }
@@ -62,9 +64,9 @@ export function ProjectWork({ projectId, now }: { projectId: string; now: number
     <div className="d-sides">
       {reports.length > 0 && (
         <div>
-          <Feed title={desk.recentReports} more={`/reports?${new URLSearchParams({ project: projectId })}`}>
+          <Feed two title={desk.recentReports} more={`/reports?${new URLSearchParams({ project: projectId })}`}>
             {reports.map((report) => (
-              <Link key={report.id} className="d-fi two" to={`/reports?${new URLSearchParams({ project: projectId, report: report.id })}`}>
+              <Link key={report.id} className="d-fi" to={`/reports?${new URLSearchParams({ project: projectId, report: report.id })}`}>
                 <span className="cut">{report.title || report.topic}</span>
                 <time className="num" dateTime={report.date}>{ago(report.date, now, desk)}</time>
               </Link>
@@ -74,9 +76,9 @@ export function ProjectWork({ projectId, now }: { projectId: string; now: number
       )}
       {runs.length > 0 && (
         <div>
-          <Feed title={desk.recentWorkflows} more={`/workflows?${new URLSearchParams({ project: projectId })}`}>
+          <Feed two title={desk.recentWorkflows} more={`/workflows?${new URLSearchParams({ project: projectId })}`}>
             {runs.map((run) => (
-              <Link key={run.id} className="d-fi two" to={`/workflows/${encodeURIComponent(run.wf_id)}`}>
+              <Link key={run.id} className="d-fi" to={`/workflows/${encodeURIComponent(run.wf_id)}`}>
                 <span className="cut">{run.name}</span>
                 <span className="d-fi-end"><RunStatusBadge status={run.status} /><time className="num" dateTime={run.updated_at}>{ago(run.updated_at, now, desk)}</time></span>
               </Link>

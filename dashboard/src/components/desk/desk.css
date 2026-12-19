@@ -170,11 +170,12 @@
 .d-phead { display: flex; align-items: center; gap: 12px; }
 .d-phead .to { margin-inline-start: auto; font-size: 12px; font-weight: 500; color: var(--muted-foreground); }
 .d-phead .to:hover { color: var(--foreground); }
-.d-feed { display: grid; gap: 2px; }
-.d-fi { display: grid; grid-template-columns: 64px 40px minmax(0, 1fr); align-items: center; gap: 8px; height: 32px; padding: 0 10px; border-radius: 9px; font-size: 13px; color: var(--muted-foreground); transition: background .15s; }
-.d-fi.two { grid-template-columns: minmax(0, 1fr) auto; gap: 12px; }
+/* The rows of a feed share its columns (subgrid): a column is as wide as its widest cell, however long a label is in either language. */
+.d-feed { display: grid; grid-template-columns: max-content max-content minmax(0, 1fr); gap: 2px 12px; }
+.d-feed.two { grid-template-columns: minmax(0, 1fr) max-content; }
+.d-fi { grid-column: 1 / -1; display: grid; grid-template-columns: subgrid; align-items: center; height: 32px; padding: 0 10px; border-radius: 9px; font-size: 13px; color: var(--muted-foreground); transition: background .15s; }
 .d-fi:hover { background: var(--accent); }
-.d-fi b { font-weight: 500; }
+.d-fi b { font-weight: 500; white-space: nowrap; }
 .d-fi .cut { color: var(--foreground); }
 .d-fi-end { display: inline-flex; align-items: center; gap: 10px; }
 .d-pusage { display: grid; gap: 12px; padding-top: 16px; border-top: 1px solid color-mix(in srgb, var(--foreground) 9%, transparent); }

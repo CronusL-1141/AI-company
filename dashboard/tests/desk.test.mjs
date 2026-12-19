@@ -281,8 +281,10 @@ test('a project picked shows its four figures (a figure not read is a dash, not 
   const full = record.render('pages/DashboardPage.tsx', 'DashboardPage');
   assert.match(full, /<p class="d-meta num"><span>近 7 天新建 3<\/span><span>关闭 2<\/span><span>停滞 1<\/span><\/p>/);
   assert.match(full, /<a href="\/tasks\?project=p1&amp;task=t9" class="d-fi"><time class="num"[^>]*>14 分钟前<\/time><b>决策<\/b><span class="cut">Coupon rules<\/span><\/a>/);
-  assert.match(full, /<a href="\/reports\?project=p1&amp;report=r1" class="d-fi two"><span class="cut">Q4 plan<\/span><time class="num"[^>]*>昨天<\/time><\/a>/);
-  assert.match(full, /<a href="\/workflows\/wf-1" class="d-fi two"><span class="cut">refund-review<\/span>/);
+  assert.match(full, /<a href="\/reports\?project=p1&amp;report=r1" class="d-fi"><span class="cut">Q4 plan<\/span><time class="num"[^>]*>昨天<\/time><\/a>/);
+  assert.match(full, /<a href="\/workflows\/wf-1" class="d-fi"><span class="cut">refund-review<\/span>/);
+  // Each feed says its shape: when-how-what rows, or rows of a title and an end.
+  assert.deepEqual([...full.matchAll(/<div class="(d-feed[^"]*)">/g)].map(([, name]) => name), ['d-feed', 'd-feed two', 'd-feed two']);
   assert.match(full, /<section class="d-pusage" aria-label="用量">[\s\S]*<a href="\/usage\/overview\?project=p1" class="to">全部<\/a>/);
   // The wall is read light: its digest, none of its to-do rows; the usage is the project's.
   const wall = record.queries.find((query) => query.queryKey[0] === 'project-task-wall');
