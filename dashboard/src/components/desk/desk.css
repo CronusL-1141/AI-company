@@ -39,7 +39,6 @@
 @keyframes d-blink { 0%, 94%, 100% { transform: none; } 97% { transform: scaleY(.1); } }
 
 /* ---------- shared parts ---------- */
-.d-card { background: var(--card); border: 1px solid var(--border); border-radius: 14px; box-shadow: var(--shadow-rest); }
 .d-head { display: flex; align-items: baseline; gap: 7px; margin: 0 0 9px; font-size: 15px; font-weight: 660; line-height: 22px; }
 .d-head i { color: var(--muted-foreground); font-weight: 500; font-style: normal; font-size: 13px; }
 .d-fold { display: inline-flex; align-items: center; gap: 4px; height: 26px; padding: 0 10px 0 8px; margin-inline-start: -8px; border-radius: 99px; font-size: 13px; color: var(--muted-foreground); white-space: nowrap; transition: background .15s; }
@@ -117,7 +116,6 @@
 .d-runs > .d-quiet .d-pname { width: 100%; }
 .d-slots { display: grid; gap: 10px; padding: 12px 8px; opacity: .5; }
 .d-slots i { height: 44px; border-radius: 12px; border: 1px dashed var(--muted-foreground); }
-.d-unknown { padding: 12px 10px; color: var(--muted-foreground); }
 .d-settings { margin-top: 4px; }
 .d-tabbar, .d-flyout { display: none; }
 

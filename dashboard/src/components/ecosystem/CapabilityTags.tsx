@@ -1,5 +1,4 @@
 import { Tag, Sparkles, ShieldAlert, Award, Info } from 'lucide-react';
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import type { EcosystemTag } from '@/api/ecosystem';
 import { categoryTag } from '@/lib/seriesColours';
@@ -55,18 +54,16 @@ const SOURCE_LABELS: Record<string, string> = {
 export function CapabilityTags({ tags }: CapabilityTagsProps) {
   if (!tags || tags.length === 0) {
     return (
-      <Card>
-        <CardHeader>
-          <CardTitle className="text-base flex items-center gap-2">
+      <section className="d-panel">
+          <h2 className="d-head">
             <Tag className="h-4 w-4" aria-hidden="true" />
             能力标签
-          </CardTitle>
-        </CardHeader>
-        <CardContent className="text-sm text-muted-foreground flex items-center gap-2">
+          </h2>
+        <div className="text-sm text-muted-foreground flex items-center gap-2">
           <Info className="h-4 w-4 shrink-0" aria-hidden="true" />
-          暂无能力标签 — 等待 ecosystem-tagger 处理。
-        </CardContent>
-      </Card>
+          暂无能力标签
+        </div>
+      </section>
     );
   }
 
@@ -85,14 +82,12 @@ export function CapabilityTags({ tags }: CapabilityTagsProps) {
   });
 
   return (
-    <Card>
-      <CardHeader>
-        <CardTitle className="text-base flex items-center gap-2">
+    <section className="d-panel">
+        <h2 className="d-head">
           <Tag className="h-4 w-4" aria-hidden="true" />
           能力标签 ({tags.length})
-        </CardTitle>
-      </CardHeader>
-      <CardContent className="space-y-3">
+        </h2>
+      <div className="space-y-3">
         {sortedCategories.map((cat) => {
           const { className, label, Icon } = categoryStyle(cat);
           return (
@@ -124,7 +119,7 @@ export function CapabilityTags({ tags }: CapabilityTagsProps) {
             </div>
           );
         })}
-      </CardContent>
-    </Card>
+      </div>
+    </section>
   );
 }

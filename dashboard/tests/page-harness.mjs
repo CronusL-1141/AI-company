@@ -59,7 +59,7 @@ function uiKit() {
       DialogClose: toggle(false), DialogTrigger: toggle(true),
     },
     '@/components/ui/select': {
-      Select: ({ value, onValueChange, children }) => h('div', { 'data-select': value, onValueChange }, children),
+      Select: ({ value, onValueChange, onOpenChange, children }) => h('div', { 'data-select': value, onValueChange, onOpenChange }, children),
       SelectTrigger: pass('div'), SelectValue: ({ children }) => h('span', null, children), SelectContent: pass('div'),
       SelectItem: ({ value, children }) => h('option', { value }, children),
     },

@@ -457,24 +457,6 @@ PRICING_FRONTEND_SURFACES: tuple[PricingFrontendSurface, ...] = (
         identifiers={
             "PricingAccount": FieldSpec(PRICING_NON_NUMERIC, note="Account identity used by monitor settings"),
             "PricingPlanCapacityPanel": FieldSpec(PRICING_NON_NUMERIC, note="Independent monetary plan panel"),
-            "PricingCatalogStatusLine": FieldSpec(PRICING_NON_NUMERIC, note="Active price list version and time"),
-            "price_catalog": FieldSpec(PRICING_NON_NUMERIC, note="Catalog identity from the account estimate"),
-        },
-    ),
-    PricingFrontendSurface(
-        "dashboard/src/api/pricingAutoUpdate.ts",
-        identifiers={
-            "PricingAutoUpdate": FieldSpec(PRICING_NON_NUMERIC, note="Read-only status of the catalog check"),
-            "PricingRefreshAttempt": FieldSpec(PRICING_NON_NUMERIC, note="Registered attempt, recorded whole"),
-            "PricingCatalogInUse": FieldSpec(PRICING_NON_NUMERIC, note="Catalog identity for each provider"),
-        },
-        interfaces=("PricingAutoUpdate", "PricingRefreshAttempt"),
-    ),
-    PricingFrontendSurface(
-        "dashboard/src/components/usage/PricingCatalogStatusLine.tsx",
-        identifiers={
-            "PricingCatalogInUse": FieldSpec(PRICING_NON_NUMERIC, note="Registered catalog in use"),
-            "PricingCatalogStatusLine": FieldSpec(PRICING_NON_NUMERIC, note="Active price list version and time"),
         },
     ),
     PricingFrontendSurface(
@@ -593,7 +575,6 @@ PRICING_I18N_FIELDS: dict[str, dict[str, dict[str, FieldSpec]]] = {
             "accountUsage.planUnpricedModels": ("price",),
             "accountUsage.planPriceListUnavailable": ("planPriceListUnavailable", "Price"),
             "accountUsage.planNoPrice": ("planNoPrice", "price"),
-            "accountUsage.catalogStatusTitle": ("Price",),
             "usageOverview.amountBasis": ("prices",),
             "usageOverview.leftOut": ("price",),
         }.items()

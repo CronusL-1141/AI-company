@@ -19,13 +19,9 @@ import {
   Lightbulb,
   Beaker,
 } from 'lucide-react';
-import { Card, CardContent } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
-import {
-  INTEGRATION_RECOMMENDATION_LABELS,
-  STAGE_STATUS_LABELS,
-  type ScanHistoryEntry,
-} from '@/api/ecosystem';
+import type { ScanHistoryEntry } from '@/api/ecosystem';
+import { useT } from '@/i18n';
 import { formatDateTimeCompact } from '@/lib/datetime';
 import { categoryTag } from '@/lib/seriesColours';
 
@@ -102,10 +98,10 @@ function getToneClass(type: string): string {
   }
 }
 
-function getLabel(type: string): string {
+function getLabel(type: string, stages: Record<string, string>): string {
   if (type.startsWith('deep_review_')) {
     const stage = type.replace('deep_review_', '');
-    const stageLabel = STAGE_STATUS_LABELS[stage as keyof typeof STAGE_STATUS_LABELS] ?? stage;
+    const stageLabel = stages[stage] ?? stage;
     return `深扫 · ${stageLabel}`;
   }
   return EVENT_LABELS[type] ?? type;
@@ -148,7 +144,8 @@ function TimelineRow({ entry }: { entry: ScanHistoryEntry }) {
     'aria-hidden': 'true',
   });
   const toneClass = getToneClass(entry.type);
-  const label = getLabel(entry.type);
+  const eco = useT().ecosystem;
+  const label = getLabel(entry.type, eco.stages);
   const hasDetails =
     (entry.payload && Object.keys(entry.payload).length > 0) ||
     (entry.expandable_md &&
@@ -175,9 +172,7 @@ function TimelineRow({ entry }: { entry: ScanHistoryEntry }) {
             )}
             {entry.integration_recommendation && (
               <Badge variant="outline" className="text-xs">
-                建议:{' '}
-                {INTEGRATION_RECOMMENDATION_LABELS[entry.integration_recommendation] ??
-                  entry.integration_recommendation}
+                {eco.advice(eco.recommendations[entry.integration_recommendation] ?? entry.integration_recommendation)}
               </Badge>
             )}
           </div>
@@ -223,15 +218,8 @@ function TimelineRow({ entry }: { entry: ScanHistoryEntry }) {
  * v1.6.0: 合并 ResearchTimeline + EventTimeline → 1 个 tab，按时间倒序。
  */
 export function ScanHistoryTimeline({ entries }: ScanHistoryTimelineProps) {
-  if (!entries || entries.length === 0) {
-    return (
-      <Card className="border-dashed">
-        <CardContent className="p-6 text-center text-sm text-muted-foreground">
-          暂无扫描或研究记录 — 在仓被扫描或深扫完成后将自动出现条目
-        </CardContent>
-      </Card>
-    );
-  }
+  const t = useT().ecosystem;
+  if (!entries || entries.length === 0) return <section className="d-panel"><p className="d-none">{t.noHistory}</p></section>;
 
   return (
     <div className="space-y-2.5">

@@ -287,3 +287,103 @@ details[open] > summary.d-fold svg { transform: rotate(90deg); }
 @media (prefers-reduced-motion: reduce) {
   .d-page *, .d-page *::before, .d-page *::after { transition: none !important; animation: none !important; }
 }
+
+/* ======================================================================================
+   Step six, batch B: analytics, pending, prompts, the ecosystem pages and the workflow assets.
+   ====================================================================================== */
+
+/* a tally: as many labelled numbers as fit a line (Tally.tsx) */
+.d-tally dl { grid-template-columns: repeat(auto-fit, minmax(118px, 1fr)); row-gap: 12px; }
+.d-tally dd.warn, .d-facts dd.warn { color: var(--warning-ink); }
+.d-tally dd.bad, .d-facts dd.bad { color: var(--destructive-ink); }
+.d-tally dd.ok, .d-facts dd.ok { color: var(--success-ink); }
+
+/* a page's own switch sits at the start of its line, as the usage faces do */
+.d-page > .d-faces { justify-self: start; }
+
+/* the workflow assets: a folder a panel, its held-back files folded */
+.d-asset-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
+.d-asset-head .d-head { margin: 0; flex: 0 1 auto; }
+.d-paths { display: grid; gap: 2px; font: 12px/1.5 ui-monospace, "SF Mono", Menlo, Consolas, monospace; color: var(--muted-foreground); overflow-wrap: anywhere; }
+.d-findings { box-shadow: var(--shadow-lift), 0 0 0 1px var(--warning-line); }
+.d-tally dl small { display: block; font-size: 12px; line-height: 17px; color: var(--muted-foreground); }
+
+/* analytics: the day an hour a column, the tools as bars */
+.d-hours { display: grid; grid-template-columns: repeat(24, minmax(0, 1fr)); gap: 3px; align-items: end; min-width: 0; }
+.d-hour { display: grid; gap: 4px; justify-items: center; min-width: 0; }
+.d-hour-bar { display: flex; align-items: flex-end; width: 100%; height: 96px; border-radius: 4px; background: var(--track); overflow: hidden; }
+.d-hour-bar i { display: block; width: 100%; min-height: 0; background: var(--info); border-radius: 4px 4px 0 0; transition: height .3s; }
+.d-hour .num { font-size: 11px; color: var(--muted-foreground); }
+.d-bars { display: grid; gap: 7px; min-width: 0; }
+.d-bars li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 3px 12px; align-items: baseline; font-size: 13px; }
+.d-bars li > i { grid-column: 1 / -1; display: block; height: 6px; border-radius: 6px; }
+.d-bars .lead { margin-inline-end: 6px; font-size: 12px; color: var(--muted-foreground); }
+.d-bars .num { color: var(--muted-foreground); }
+
+/* pending: a notice or a decision a list item, its answers under it */
+.d-brief { gap: 6px; }
+.d-brief-top { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; min-width: 0; }
+.d-brief-top strong { flex: 1 1 260px; min-width: 0; font-weight: 620; overflow-wrap: anywhere; }
+.d-brief-top .d-tag.cut { max-width: 160px; }
+.d-brief-text { font-size: 13px; line-height: 19px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.d-brief-text b { font-weight: 600; margin-inline-end: 4px; }
+.d-brief-done { padding: 6px 10px; border-radius: 10px; background: var(--success-soft); }
+.d-acts-row { display: flex; flex-wrap: wrap; gap: 8px; padding-top: 2px; }
+.d-switch { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; }
+
+/* ecosystem: repository cards, the top topics, the latest scans, the topic picker */
+.d-repos { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 10px; }
+.d-repo { position: relative; display: flex; flex-direction: column; gap: 6px; min-width: 0; padding: 12px 14px; border-radius: 14px; background: var(--muted); }
+.d-repo:hover { box-shadow: 0 0 0 1px var(--border); }
+.d-repo.bad { box-shadow: 0 0 0 1px var(--destructive-line); }
+.d-repo header { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+.d-repo-link { flex: 1; min-width: 0; font-weight: 620; font-size: 14px; }
+.d-repo-link::after { content: ''; position: absolute; inset: 0; border-radius: inherit; }
+.d-repo-link:focus-visible { outline: none; }
+.d-repo-link:focus-visible::after { box-shadow: 0 0 0 2px var(--ring); }
+.d-repo-star { display: inline-flex; align-items: center; gap: 3px; font-size: 12px; color: var(--muted-foreground); }
+.d-repo-star svg { width: 12px; height: 12px; color: var(--warning); }
+.d-repo-sum { font-size: 13px; line-height: 19px; color: var(--muted-foreground); display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+.d-repo-fail { position: relative; z-index: 1; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; font-size: 12px; color: var(--destructive-ink); }
+.d-repo-fail > [role="alert"] { flex-basis: 100%; }
+.d-repo-topics { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; min-width: 0; }
+.d-repo-topics .d-tag { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.d-topic { position: relative; display: inline-flex; gap: 5px; cursor: pointer; }
+.d-topic[aria-pressed="true"] { box-shadow: 0 0 0 1px currentColor; }
+.d-repo-foot { margin-top: auto; }
+.d-scans { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; }
+.d-scans .d-meta { flex-wrap: wrap; }
+.d-scans-rest { flex-basis: 100%; display: grid; gap: 4px; padding-inline-start: 12px; }
+.d-pager { padding-top: 4px; }
+.d-pop { position: absolute; z-index: 30; top: calc(100% + 6px); left: 0; width: 280px; display: grid; gap: 6px; padding: 8px; border-radius: 12px; background: var(--popover); color: var(--foreground); box-shadow: var(--shadow-float), 0 0 0 1px var(--border); }
+.d-pop > input { height: 30px; padding: 0 10px; border-radius: 8px; background: var(--muted); font-size: 13px; outline: none; }
+.d-pop-list { display: grid; max-height: 280px; overflow-y: auto; }
+.d-pop-list .d-row.on { background: var(--accent); }
+.d-panel.bad { box-shadow: var(--shadow-lift), 0 0 0 1px var(--destructive-line); }
+.d-phead .d-repo-star { font-size: 14px; padding-top: 6px; }
+.d-phead .d-repo-star svg { width: 15px; height: 15px; }
+/* shallow scan batches: rows with their answers, the facts, how far the scan got */
+.d-batch { flex-wrap: wrap; min-height: 48px; }
+.d-batch > .d-what { flex: 1 1 260px; display: grid; gap: 2px; min-width: 0; }
+.d-batch > .d-what:hover strong { text-decoration: underline; text-underline-offset: 3px; text-decoration-thickness: 1px; }
+.d-batch .d-meta { font-size: 12px; flex-wrap: nowrap; min-width: 0; }
+.d-facts .wide { grid-column: 1 / -1; }
+.d-progress { display: grid; gap: 6px; }
+.d-btn.icon { width: 30px; padding: 0; }
+.d-row .d-what > a.to { display: block; font-weight: 600; }
+/* finding candidates: the form, the tag box, a pickable candidate, what was sent */
+.d-form { gap: 14px; }
+.d-tags-in { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-height: 36px; padding: 4px 8px; border-radius: 10px; box-shadow: 0 0 0 1px var(--input); }
+.d-tags-in:focus-within { box-shadow: 0 0 0 2px var(--ring); }
+.d-tags-in .d-tag { gap: 4px; cursor: pointer; }
+.d-tags-in input { flex: 1 1 120px; min-width: 0; height: 26px; background: transparent; border: 0; outline: none; font-size: 14px; }
+.d-pick { display: flex; align-items: flex-start; gap: 10px; cursor: pointer; }
+.d-pick > input { margin-top: 3px; width: 16px; height: 16px; flex: none; }
+.d-pick > .d-what { display: grid; gap: 4px; flex: 1; min-width: 0; }
+.d-list-item.on { box-shadow: inset 3px 0 0 var(--primary); }
+.d-done { padding: 8px 12px; border-radius: 12px; background: var(--success-soft); color: var(--success-ink); font-size: 13px; overflow-wrap: anywhere; }
+.d-tags-in input:focus-visible { outline: none; }
+/* a phone: every other hour keeps its label, so the numbers do not run together */
+@media (max-width: 620px) {
+  .d-hour:nth-child(even) .num { visibility: hidden; }
+}

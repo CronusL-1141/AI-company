@@ -15,15 +15,10 @@ import {
   ChevronDown,
   ChevronUp,
 } from 'lucide-react';
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import {
-  DEEP_REVIEW_STATUS_LABELS,
-  INTEGRATION_RECOMMENDATION_LABELS,
-  STAGE_STATUS_LABELS,
-  stageBadgeClass,
-} from '@/api/ecosystem';
+import { stageBadgeClass } from '@/api/ecosystem';
+import { useT } from '@/i18n';
 import type { EcosystemDeepReview } from '@/api/ecosystem';
 import { useReportDetail } from '@/api/reports';
 import { formatDateTime, formatDurationMs, serverTimeDiffMs, serverTimeMs } from '@/lib/datetime';
@@ -47,7 +42,7 @@ function StatusBadge({ status }: { status: string }) {
     skipped: { className: 'bg-warning-soft text-warning-ink border-warning-line', Icon: XCircle },
   };
   const { className, Icon } = map[status] ?? map.pending;
-  const label = DEEP_REVIEW_STATUS_LABELS[status] ?? status;
+  const label = useT().ecosystem.reviewStatus[status] ?? status;
   return (
     <Badge variant="outline" className={`text-xs ${className}`}>
       <Icon className={`h-3 w-3 mr-1 ${status === 'running' ? 'animate-spin' : ''}`} aria-hidden="true" />
@@ -58,17 +53,19 @@ function StatusBadge({ status }: { status: string }) {
 
 /** 集成建议徽章 */
 function RecommendationBadge({ rec }: { rec: string | null }) {
+  const eco = useT().ecosystem;
   if (!rec) return null;
   const styles: Record<string, string> = {
+    integrate: 'bg-success-soft text-success-ink border-success-line',
     adopt: 'bg-success-soft text-success-ink border-success-line',
     experiment: 'bg-info-soft text-info-ink border-info-line',
+    skip: 'bg-warning-soft text-warning-ink border-warning-line',
     hold: 'bg-warning-soft text-warning-ink border-warning-line',
     avoid: 'bg-destructive-soft text-destructive-ink border-destructive-line',
   };
-  const label = INTEGRATION_RECOMMENDATION_LABELS[rec] ?? rec;
   return (
     <Badge variant="outline" className={`text-xs font-medium ${styles[rec] ?? ''}`}>
-      建议：{label}
+      {eco.advice(eco.recommendations[rec] ?? rec)}
     </Badge>
   );
 }
@@ -96,7 +93,7 @@ function MarkdownBlock({
       </h4>
       <div className="md-prose text-sm max-w-none pl-5">
         {isEmpty ? (
-          <p className="text-xs text-muted-foreground italic">暂无数据 — 该字段将在对应 stage 完成后填充</p>
+          <p className="text-xs text-muted-foreground italic">暂无数据</p>
         ) : (
           <ReactMarkdown remarkPlugins={[remarkGfm]}>{body}</ReactMarkdown>
         )}
@@ -140,10 +137,11 @@ function ReviewCard({
     return ms > 0 ? formatDurationMs(ms) : '—';
   };
 
+  const stages = useT().ecosystem.stages;
   const stage = (review.stage_status as string) ?? '';
   const isShallowOnly = stage === 'shallow_done' || stage === 'queued' || stage === 'shallow_failed';
   const stageLabel = stage
-    ? STAGE_STATUS_LABELS[stage as keyof typeof STAGE_STATUS_LABELS] ?? stage
+    ? stages[stage] ?? stage
     : null;
   const stageClass = stage ? stageBadgeClass(stage) : '';
 
@@ -174,7 +172,7 @@ function ReviewCard({
           {/* v1.5.2: 有 stage_status 时只显示 stage 徽章，避免 status='running'+stage='shallow_done'
               同时显示「深扫中（spinner）」+「浅扫完成」的语义冲突。失败/集成等终态下退回 status badge。 */}
           {stageLabel ? (
-            <Badge variant="outline" className={`text-xs ${stageClass}`} title="当前 stage 进度">
+            <Badge variant="outline" className={`text-xs ${stageClass}`} title="当前阶段">
               {stageLabel}
             </Badge>
           ) : (
@@ -184,7 +182,7 @@ function ReviewCard({
           <span className="text-xs text-muted-foreground" title="创建时间">
             {formatDate(review.created_at)}
           </span>
-          <span className="text-xs text-muted-foreground" title="started_at → 当前 stage 完成时间">
+          <span className="text-xs text-muted-foreground" title="从开始到这一阶段完成">
             耗时 {formatElapsed(review.started_at, elapsedEnd)}
           </span>
         </div>
@@ -217,7 +215,7 @@ function ReviewCard({
           )}
           {isShallowOnly && stage !== 'queued' && (
             <p className="text-xs text-muted-foreground italic">
-              当前为浅扫阶段。架构 / 风险 / 学习要点等字段将在进入深扫后填充。
+              深扫后才有架构、风险与学习要点
             </p>
           )}
 
@@ -228,7 +226,7 @@ function ReviewCard({
           {!hasDeepContent && !review.report_id && stage === 'queued' && (
             <div className="flex items-start gap-2 text-xs text-info-ink bg-info-soft border border-info-line rounded p-2">
               <Loader2 className="h-3.5 w-3.5 mt-0.5 shrink-0 animate-spin" aria-hidden="true" />
-              <span>评审进行中 — 当前 stage 完成后，本卡片对应字段将自动填充。可稍后刷新本页查看。</span>
+              <span>评审进行中</span>
             </div>
           )}
           {showDeepFields && (
@@ -311,17 +309,15 @@ function ReviewCard({
 export function DeepReviewSection({ reviews, shallowSummary }: DeepReviewSectionProps) {
   if (!reviews || reviews.length === 0) {
     return (
-      <Card>
-        <CardHeader>
-          <CardTitle className="text-base flex items-center gap-2">
+      <section className="d-panel">
+          <h2 className="d-head">
             <FileSearch className="h-4 w-4" aria-hidden="true" />
             评审记录
-          </CardTitle>
-        </CardHeader>
-        <CardContent className="text-sm text-muted-foreground">
-          尚未对该仓库生成评审记录。先经浅扫生成 200-400 字摘要，再按相关性进入深扫调度。
-        </CardContent>
-      </Card>
+          </h2>
+        <div className="text-sm text-muted-foreground">
+          还没有评审记录
+        </div>
+      </section>
     );
   }
 
@@ -331,18 +327,16 @@ export function DeepReviewSection({ reviews, shallowSummary }: DeepReviewSection
   );
 
   return (
-    <Card>
-      <CardHeader>
-        <CardTitle className="text-base flex items-center gap-2">
+    <section className="d-panel">
+        <h2 className="d-head">
           <FileSearch className="h-4 w-4" aria-hidden="true" />
           评审记录 ({reviews.length})
-        </CardTitle>
-      </CardHeader>
-      <CardContent className="space-y-3">
+        </h2>
+      <div className="space-y-3">
         {sorted.map((review) => (
           <ReviewCard key={review.id} review={review} shallowSummary={shallowSummary} />
         ))}
-      </CardContent>
-    </Card>
+      </div>
+    </section>
   );
 }

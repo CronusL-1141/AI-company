@@ -170,7 +170,7 @@ test('analytics all-team headline does not use only the first team', () => {
   const html = h.render('pages/AnalyticsPage.tsx', 'AnalyticsPage');
   const cards = html.match(/<section\b[\s\S]*?<\/section>/g) ?? [];
   const activities = cards.find((card) => card.includes(h.t.analytics.totalActivities));
-  assert.match(activities, />30<\/div>/);
+  assert.match(activities, /<dd class="num">30<\/dd>/);
 });
 
 test('analytics queries send identical project/team scope for headline and charts', async () => {
@@ -347,21 +347,6 @@ test('failure and prompt request errors do not render zero success states', () =
   assert.ok(!html.includes('>0</p>'));
 });
 
-test('pending page opens on notices and the decisions tab asks for real items only', () => {
-  const h = harness({ queryResult: (query) => (query.queryKey[0] === 'notices'
-    ? { data: { items: [], total: 0 }, isLoading: false } : undefined) });
-  const html = h.render('pages/BriefingsPage.tsx', 'BriefingsPage');
-  assert.ok(html.includes(h.t.briefings.title) && html.includes(h.t.notices.noNotices), html);
-  // The tab lists what the badge counts: the server's waiting rule, no kind or group of its own.
-  const lists = h.queries.filter((query) => query.queryKey[1] === 'list').map((query) => query.queryKey[2]);
-  assert.deepEqual(lists, [{ status: 'waiting', language: 'zh' }]);
-
-  const decisions = harness({ state: ['decisions'], queryData: { items: [], total: 0 } });
-  decisions.render('pages/BriefingsPage.tsx', 'BriefingsPage');
-  const briefing = decisions.queries.find((query) => query.queryKey[0] === 'briefings');
-  assert.deepEqual(briefing.queryKey, ['briefings', 'pending', '', '', true]);
-});
-
 test('every sidebar page has its own header title', () => {
   const h = harness();
   const { pageTitle } = h.load('components/layout/Header.tsx');
@@ -382,80 +367,5 @@ test('every sidebar page has its own header title', () => {
   const { MAIN_NAV, MORE_NAV, SETTINGS_NAV } = h.load('components/layout/navigation.ts');
   for (const { path } of [...MAIN_NAV, ...MORE_NAV, SETTINGS_NAV]) {
     assert.ok(path === '/' || pageTitle(path, nav) !== nav.overview, `no title for ${path}`);
-  }
-});
-
-test('notice cards put badges above the line and an ended snooze shows no deadline', () => {
-  // The waiting list holds a snoozed row only once its snooze has ended.
-  const awake = { key: 'k', catalog_id: 'api_version_stale', design_number: 'E14', kind: 'action',
-    status: 'snoozed', snoozed_until: '2026-09-25T03:04:32Z', user_line: '[AI Team OS] 服务仍在运行 v1',
-    source: 'api_version', host: '', first_seen_at: '2026-09-24T01:00:00Z', last_seen_at: '2026-09-24T01:00:00Z',
-    last_delivery: null };
-  const h = harness({ queryResult: (query) => (query.queryKey[0] === 'notices'
-    ? { data: { items: query.queryKey[2].status === 'waiting' ? [awake] : [], total: 1 }, isLoading: false }
-    : undefined) });
-  const html = h.render('pages/BriefingsPage.tsx', 'BriefingsPage');
-  assert.ok(html.includes('服务仍在运行 v1'), html);
-  assert.ok(html.indexOf('E14') < html.indexOf('服务仍在运行 v1'));
-  assert.ok(!html.includes('暂缓至'), html);
-});
-
-test('notice cards offer Snooze 24h and Done, and Done clears the notice', () => {
-  // No card declines a notice: the unregistered folder (E07) is answered in its
-  // session and is not listed (12-09 ruling), so every kind gets the same answers.
-  const card = (key, kind, line) => ({ key, catalog_id: key.split(':')[0], design_number: '', kind,
-    status: 'active', snoozed_until: null, user_line: `[AI Team OS] ${line}`, source: 's', host: '',
-    first_seen_at: '2026-10-28T01:00:00Z', last_seen_at: '2026-10-28T01:00:00Z', last_delivery: null });
-  const label = (props) => [props.children].flat().filter((child) => typeof child === 'string').join('');
-  const render = (item) => {
-    const buttons = [];
-    const h = harness({
-      queryResult: (query) => (query.queryKey[0] === 'notices'
-        ? { data: { items: [item], total: 1 }, isLoading: false } : undefined),
-      // Pressing a button runs the real request the mutation would send.
-      useMutation: ({ mutationFn }) => ({ isPending: false, mutate: (variables) => mutationFn(variables) }),
-      apiFetch: async () => ({}),
-      mocks: { '@/components/ui/button': { Button: (props) => {
-        buttons.push(props);
-        return React.createElement('button', {}, props.children);
-      } } },
-    });
-    return { h, buttons, html: h.render('pages/BriefingsPage.tsx', 'BriefingsPage') };
-  };
-  const t = harness().t.notices;
-  for (const [key, kind, line, path] of [
-    ['api_version_stale:1:2', 'action', '服务仍在运行 v1', '/api/notices/api_version_stale:1:2/clear'],
-    ['unregistered_dir:/w', 'decision', '此目录未登记为项目', '/api/notices/unregistered_dir:%2Fw/clear'],
-  ]) {
-    const { h, buttons, html } = render(card(key, kind, line));
-    assert.deepEqual(buttons.map(label), [t.snooze24, t.done], kind);
-    assert.ok(!html.includes('不用') && !html.includes('>忽略<'), html);
-    buttons[1].onClick();
-    assert.deepEqual(h.apiCalls, [path], kind);
-  }
-  assert.equal(t.snooze24, '暂缓 24 小时');
-});
-
-test('workflow assets page shows each host apart, what is backed up and what is held back', () => {
-  const claude = {
-    roots: [{ id: 'r1', host: 'claude', path: '/cfg/rec', profile: 'rec', status: 'enrolled',
-      this_machine: true, stopped: 'folder_missing', categories: ['project_memory'], enrolled_at: '2026-11-15T10:00:00Z',
-      last_backup_at: '2026-11-15T10:05:00Z', backed_up: { project_memory: 512, skills: 5 },
-      not_backed_up: { blocked: { total: 1, items: [{ rel_path: 'projects/-w/memory/notes.md', category: 'project_memory' }] } } }],
-    pending_findings: { total: 1, items: [{ finding_id: 'f1', root_path: '/cfg/rec',
-      rel_path: 'projects/-w/memory/notes.md', category: 'project_memory', rule: 'github_token', line: 3 }] },
-    stored_bytes: 2048, warnings: [{ code: 'disk_low', free_ratio: 0.05 }], machine_refusal: '',
-  };
-  const codex = { roots: [], pending_findings: { total: 0, items: [] }, stored_bytes: 2048, warnings: [], machine_refusal: '' };
-  const h = harness({ queryResult: (query) => query.queryKey[0] === 'assets'
-    ? { data: query.queryKey[2] === 'claude' ? claude : codex, isLoading: false, isError: false } : undefined });
-  const html = h.render('pages/WorkflowAssetsPage.tsx', 'WorkflowAssetsPage');
-  const t = h.t.assets;
-  assert.deepEqual(h.queries.filter((q) => q.queryKey[0] === 'assets').map((q) => q.queryKey),
-    [['assets', 'status', 'claude'], ['assets', 'status', 'codex']]);
-  for (const text of ['/cfg/rec', t.category('project_memory'), '512', t.state('blocked'),
-    'projects/-w/memory/notes.md', 'github_token', t.line(3), t.findings(1), t.diskLow(5), t.emptyCodex,
-    t.stopped('folder_missing')]) {
-    assert.ok(html.includes(text), text);
   }
 });

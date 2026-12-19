@@ -1080,6 +1080,8 @@ test('file actions stay visible and computer management appears only after an im
     assert.ok(partial.includes('Studio workstation'));
     assert.ok(partial.includes('Website'));
     assert.ok(partial.includes('Local project'));
+    // The project picker is the shared select, as every other picker of the page.
+    assert.doesNotMatch(partial, /<select\b/);
   }
 });
 
@@ -1351,8 +1353,10 @@ test('assignment writes the source project ID and removal retains the session de
   const row = findElement(ImportedComputers({ computers: [computer], projects: [project] }), ({ computer: item }) => item === computer);
   const renderedRow = row.type(row.props);
   const assignments = findElement(renderedRow, ({ entries }) => entries?.[0]?.id === 'same-web');
-  const select = findElement(assignments.type(assignments.props), (props) => props['aria-label'] === t.usageOverview.transfer.assignProject('Website'));
-  await select.props.onChange({ target: { value: project.id } });
+  // The shared select names the project it assigns on its trigger; choosing sends the change.
+  const picker = findElement(assignments.type(assignments.props), (props) => typeof props.onValueChange === 'function');
+  assert.ok(findElement(picker, (props) => props['aria-label'] === t.usageOverview.transfer.assignProject('Website')));
+  await picker.props.onValueChange(project.id);
   const remove = findElement(renderedRow, ({ children, onClick }) => onClick && children === t.usageOverview.transfer.remove);
   await remove.props.onClick();
   assert.deepEqual(requests, [
