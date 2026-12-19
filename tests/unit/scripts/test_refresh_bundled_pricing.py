@@ -1,8 +1,10 @@
-"""scripts/refresh_bundled_pricing.py: the bundled price tables regenerated from LiteLLM's table.
+"""scripts/refresh_bundled_pricing.py: the bundled price tables re-checked against LiteLLM's table.
 
 Each case copies the two bundled tables into a scratch repository and runs the script on a
-small table that names models the bundle already has, the way release prep runs it. What
-was written is read back from disk with the parsers that read the bundle in production.
+small table, the way release prep runs it. The table is rendered from the bundled records
+themselves (tests/unit/_litellm_table.py), so "the same prices" keeps meaning that after a
+refresh. What was written is read back from disk: as text, where only check dates may differ,
+and with the parsers that read the bundle in production.
 """
 
 from __future__ import annotations
@@ -20,7 +22,8 @@ import pytest
 from aiteam.config.pricing import LITELLM_TABLE_URL
 from aiteam.services import claude_pricing, pricing
 from aiteam.services.claude_tariff import Tariff
-from aiteam.types import PricingClaudeRates, PricingRates
+
+from .._litellm_table import claude_entry, openai_entry, per_token, table_text
 
 ROOT = Path(__file__).resolve().parents[3]
 SCRIPT = ROOT / "scripts" / "refresh_bundled_pricing.py"
@@ -31,28 +34,43 @@ _spec.loader.exec_module(refresh)
 BUNDLE = ROOT / "src" / "aiteam" / "data"
 OPENAI_FILE, CLAUDE_FILE = "openai_pricing.json", "claude_pricing.json"
 PARSERS = {OPENAI_FILE: pricing.parse_catalog, CLAUDE_FILE: claude_pricing.parse_catalog}
-OPENAI_MODEL = "gpt-5.4-mini"
+# Hand-written cut-offs (Ultrafast), an input limit from the model page (922000) and notes.
+CUT_OFF_MODEL = "gpt-6.2-sol"
+# Listed without its flex tier: a band the table does not list stays as it is.
+PARTLY_LISTED = "gpt-5.4-mini"
 SKIPPED_MODEL = "gpt-5.5"
-CLAUDE_MODEL = "claude-opus-5"
-# LiteLLM lists USD per token; the catalogs hold USD per million tokens.
-OPENAI_ENTRY = {
-    "litellm_provider": "openai", "mode": "chat", "max_input_tokens": 272000,
-    "input_cost_per_token": 8e-07, "cache_read_input_token_cost": 8e-08, "output_cost_per_token": 4.8e-06,
-}
-TABLE = {
-    OPENAI_MODEL: OPENAI_ENTRY,
-    # A long-context threshold the catalog cannot take: the model is left out, its bundled rates stay.
-    SKIPPED_MODEL: {**OPENAI_ENTRY, "input_cost_per_token_above_128k_tokens": 1.6e-06},
-    CLAUDE_MODEL: {
-        "litellm_provider": "anthropic", "mode": "chat",
-        "input_cost_per_token": 6e-06, "output_cost_per_token": 3e-05, "cache_creation_input_token_cost": 7.5e-06,
-        "cache_creation_input_token_cost_above_1hr": 1.2e-05, "cache_read_input_token_cost": 6e-07,
-    },
-}
-OPENAI_RATES = PricingRates(input=Decimal("0.8"), cached_input=Decimal("0.08"), cache_write=Decimal("0.8"),
-                            output=Decimal("4.8"))
-CLAUDE_RATES = PricingClaudeRates(input=Decimal(6), output=Decimal(30), cache_write_5m=Decimal("7.5"),
-                                  cache_write_1h=Decimal(12), cache_read=Decimal("0.6"))
+# Only the table lists it: a release re-checks the bundle's own models.
+NEW_MODEL = "codex-model-x"
+CLAUDE_FAST = "claude-opus-5"  # a fast speed, as the table's multiplier
+CLAUDE_BANDS = "claude-haiku-5-5"  # two input bands, the upper one without an end
+CLAUDE_PERIODS = "claude-sonnet-5-5"  # a current price period and an older one
+CHECK_DATE = '"verified_at": '
+
+
+def _records(catalog, model, *, period=None):
+    return [record for record in catalog.records if record.model == model
+            and (period is None or record.effective_from == period)]
+
+
+def confirming_table() -> dict:
+    """A table listing the bundled rates as they are, with other limits and sources than the bundle's."""
+    openai = pricing.bundled_catalog()
+    claude = claude_pricing.bundled_catalog()
+    latest = max(record.effective_from for record in _records(claude, CLAUDE_PERIODS) if record.effective_from)
+    partly = [record for record in _records(openai, PARTLY_LISTED) if record.tier != "flex"]
+    return {
+        CUT_OFF_MODEL: openai_entry(_records(openai, CUT_OFF_MODEL), max_input_tokens=1_050_000,
+                                    source="https://developers.openai.com/api/docs/models/gpt-6.2-sol"),
+        PARTLY_LISTED: openai_entry(partly, max_input_tokens=128_000),
+        # A long-context threshold the catalog cannot take: the model is left out, its bundled rates stay.
+        SKIPPED_MODEL: {**openai_entry(_records(openai, PARTLY_LISTED), max_input_tokens=400_000),
+                        "input_cost_per_token_above_128k_tokens": Decimal("1.6e-06")},
+        NEW_MODEL: openai_entry(_records(openai, PARTLY_LISTED), max_input_tokens=272_000),
+        CLAUDE_FAST: claude_entry(_records(claude, CLAUDE_FAST), max_input_tokens=1_000_000),
+        CLAUDE_BANDS: claude_entry(_records(claude, CLAUDE_BANDS), max_input_tokens=1_000_000),
+        CLAUDE_PERIODS: claude_entry(_records(claude, CLAUDE_PERIODS, period=latest), max_input_tokens=1_000_000),
+        "claude-model-x": claude_entry(_records(claude, CLAUDE_FAST), max_input_tokens=1_000_000),
+    }
 
 
 @pytest.fixture
@@ -76,9 +94,9 @@ def _bytes(repo: Path) -> dict[str, bytes]:
     return {path.name: path.read_bytes() for path in sorted(_file(repo, OPENAI_FILE).parent.iterdir())}
 
 
-def _table(repo: Path, table: object = TABLE) -> str:
+def _table(repo: Path, table: object | None = None) -> str:
     path = repo.parent / "table.json"
-    path.write_text(json.dumps(table), encoding="utf-8")
+    path.write_text(table_text(confirming_table() if table is None else table), encoding="utf-8")
     return str(path)
 
 
@@ -94,45 +112,129 @@ def _later_than_every_verification(repo: Path) -> datetime:
     return newest + timedelta(days=31)
 
 
+def _changed_lines(before: bytes, after: bytes) -> list[tuple[str, str]]:
+    """The lines that differ, pairwise: the serialization is shared and stable, so a value change
+    rewrites its own line and nothing else."""
+    old, new = before.decode().splitlines(), after.decode().splitlines()
+    assert len(old) == len(new)
+    return [(was, now) for was, now in zip(old, new) if was != now]
+
+
+def _raw(path: Path) -> dict:
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
 def _stale_keys(section: dict) -> set[tuple]:
     return {(entry["model"], entry["tier_or_speed"], entry["min_input_tokens"], entry["max_input_tokens"],
              datetime.fromisoformat(entry["verified_at"])) for entry in section["stale"]}
 
 
-def test_a_listed_model_takes_the_tables_rates_marked_fetched_and_the_rest_stay_as_bundled(repo):
-    openai_before, claude_before = _read(repo, OPENAI_FILE), _read(repo, CLAUDE_FILE)
+def test_a_table_that_confirms_the_bundle_moves_only_check_dates(repo):
+    """Release day when nothing changed: what a person wrote (limits, cut-offs, sources, notes, the very
+    digits of a rate) stays byte for byte, the OpenAI table keeps its version and only the check dates of
+    the bands the table lists move; the Claude table, its start of use included, is not touched."""
+    before = _bytes(repo)
+    openai_before = _read(repo, OPENAI_FILE)
     now = _later_than_every_verification(repo)
 
     code, report = _run(repo, "--table", _table(repo), "--now", now.isoformat())
 
     assert code == 0
-    openai, claude = _read(repo, OPENAI_FILE), _read(repo, CLAUDE_FILE)
-    listed = [record for record in openai.records if record.model == OPENAI_MODEL]
-    assert [(record.tier, record.min_input_tokens, record.max_input_tokens, record.rates) for record in listed] == [
-        ("standard", 0, 272000, OPENAI_RATES)]
-    assert all(pricing.rate_verification(record) == "fetched" and record.verified_at == now for record in listed)
-    assert ([record for record in openai.records if record.model != OPENAI_MODEL]
-            == [record for record in openai_before.records if record.model != OPENAI_MODEL])
-    assert openai.unpriced_models == openai_before.unpriced_models
+    after = _bytes(repo)
+    assert after[CLAUDE_FILE] == before[CLAUDE_FILE]
+    changed = _changed_lines(before[OPENAI_FILE], after[OPENAI_FILE])
+    assert changed and all(was.lstrip().startswith(CHECK_DATE) and now_.lstrip().startswith(CHECK_DATE)
+                           for was, now_ in changed)
+    openai = _read(repo, OPENAI_FILE)
+    assert openai.version == openai_before.version and openai.verified_at == now
+    assert pricing.checked_again(openai, openai_before)
+    rechecked = {(record.model, record.tier) for record in openai.records if record.verified_at == now}
+    assert rechecked == {(record.model, record.tier) for record in openai_before.records
+                         if record.model == CUT_OFF_MODEL or (record.model == PARTLY_LISTED
+                                                             and record.tier != "flex")}
+    # A rate a person verified and the table confirms stays the person's, checked now.
+    assert ([pricing.rate_verification(record) for record in openai.records]
+            == [pricing.rate_verification(record) for record in openai_before.records])
+    assert NEW_MODEL not in {record.model for record in openai.records}
+    assert report["openai"] | {"stale": None} == {
+        "outcome": "unchanged", "version": openai_before.version, "repriced": [],
+        "rechecked": [PARTLY_LISTED, CUT_OFF_MODEL], "skipped": {SKIPPED_MODEL: "other_threshold"},
+        "stale": None, "error": None}
+    assert (report["claude"]["outcome"], report["claude"]["repriced"], report["claude"]["rechecked"]) == (
+        "unchanged", [], [])
 
-    def listed_speed(record):
-        return (record.model, record.speed) == (CLAUDE_MODEL, "standard")
 
-    assert [(record.source_url, record.rates, record.verified_at) for record in claude.records if listed_speed(record)
-            ] == [(LITELLM_TABLE_URL, CLAUDE_RATES, now)]
-    assert ([record for record in claude.records if not listed_speed(record)]
-            == [record for record in claude_before.records if not listed_speed(record)])
-    assert claude.unpriced_models == claude_before.unpriced_models
-    # The runtime tariff reads the same bytes: a million input tokens at 6 USD per million.
-    charge = Tariff(json.loads(_file(repo, CLAUDE_FILE).read_bytes())).quote(
-        None, CLAUDE_MODEL, None, (1_000_000, 0, 0, 0), "standard", None, None)
-    assert charge.amount_pico_usd == 6 * 10**12
+def test_a_changed_openai_price_changes_that_band_only(repo):
+    """One band repriced: its rates are the table's and marked fetched, with the band's own notes after the
+    table's; its limits, cut-off and source stay as written, and every other band keeps its every byte."""
+    path = _file(repo, OPENAI_FILE)
+    raw_before = _raw(path)
+    table = confirming_table()
+    table[CUT_OFF_MODEL]["output_cost_per_token_ultrafast"] = per_token(Decimal("36"))  # 30 per million
+    now = _later_than_every_verification(repo)
 
-    assert report["openai"]["outcome"] == report["claude"]["outcome"] == "updated"
-    assert (report["openai"]["version"], report["claude"]["version"]) == (openai.version, claude.version)
-    assert report["openai"]["refreshed"] == [OPENAI_MODEL]
-    assert report["openai"]["skipped"] == {SKIPPED_MODEL: "other_threshold"}
-    assert report["claude"]["refreshed"] == [CLAUDE_MODEL]
+    code, report = _run(repo, "--table", _table(repo, table), "--now", now.isoformat())
+
+    assert code == 0 and report["openai"]["outcome"] == "updated"
+    assert report["openai"]["repriced"] == [CUT_OFF_MODEL]
+    raw_after = _raw(path)
+    assert raw_after["version"].startswith(f"litellm-{now.date().isoformat()}-")
+    assert {key: value for key, value in raw_after.items() if key not in ("version", "verified_at", "records")} == {
+        key: value for key, value in raw_before.items() if key not in ("version", "verified_at", "records")}
+    repriced = [index for index, (was, now_) in enumerate(zip(raw_before["records"], raw_after["records"]))
+                if was["rates"] != now_["rates"]]
+    assert [(raw_before["records"][index]["model"], raw_before["records"][index]["tier"],
+             raw_before["records"][index]["min_input_tokens"]) for index in repriced] == [
+        (CUT_OFF_MODEL, "ultrafast", 0)]
+    (index,) = repriced
+    was, band = raw_before["records"][index], raw_after["records"][index]
+    assert was["effective_until"] is not None  # the fixture's precondition: a hand-written cut-off
+    assert {name: Decimal(rate) for name, rate in band["rates"].items()} == {
+        **{name: Decimal(rate) for name, rate in was["rates"].items()}, "output": Decimal(36)}
+    assert band["notes"].startswith(pricing.FETCHED_RATE_MARK + " ") and band["notes"].endswith(" " + was["notes"])
+    assert {**band, "rates": was["rates"], "notes": was["notes"]} == {**was, "verified_at": band["verified_at"]}
+    for position, (old, new) in enumerate(zip(raw_before["records"], raw_after["records"])):
+        if position != index:
+            assert {**new, "verified_at": old["verified_at"]} == old
+
+
+def test_a_changed_claude_price_starts_a_new_price_list_and_keeps_the_rest(repo):
+    """Claude's start of use moves with its prices only. The repriced bands are sourced to the table, which
+    is how a Claude rate tells it was fetched; every other band keeps its limit, source and period."""
+    path = _file(repo, CLAUDE_FILE)
+    raw_before = _raw(path)
+    table = confirming_table()
+    table[CLAUDE_FAST]["output_cost_per_token"] = per_token(Decimal("30"))  # 25 per million; fast doubles it
+    now = _later_than_every_verification(repo)
+
+    code, report = _run(repo, "--table", _table(repo, table), "--now", now.isoformat())
+
+    assert code == 0
+    assert (report["claude"]["outcome"], report["claude"]["repriced"]) == ("updated", [CLAUDE_FAST])
+    raw_after = _raw(path)
+    assert raw_after["version"].startswith(f"litellm-{now.date().isoformat()}-")
+    assert datetime.fromisoformat(raw_after["in_use_from"]) == now
+    assert raw_after["unpriced_models"] == raw_before["unpriced_models"]
+    assert len(raw_after["records"]) == len(raw_before["records"])
+    # The table lists each model's current period; Sonnet 5.5's older period is a group it never lists.
+    current = max(was["effective_from"] for was in raw_before["records"]
+                  if was["model"] == CLAUDE_PERIODS and was["effective_from"])
+    confirmed = {(CLAUDE_BANDS, None), (CLAUDE_PERIODS, current)}
+    for was, band in zip(raw_before["records"], raw_after["records"]):
+        if was["model"] == CLAUDE_FAST:
+            assert band["source_url"] == LITELLM_TABLE_URL
+            assert Decimal(band["rates"]["output"]) == {"standard": 30, "fast": 60}[was["speed"]]
+            assert {**band, "rates": was["rates"], "source_url": was["source_url"]} == {
+                **was, "verified_at": band["verified_at"]}
+        elif (was["model"], was["effective_from"]) in confirmed:
+            assert band == {**was, "verified_at": band["verified_at"]}  # limits (None) and sources as written
+            assert datetime.fromisoformat(band["verified_at"]) == now
+        else:
+            assert band == was
+    # The runtime tariff reads the same bytes: a million output tokens at the new 30 USD per million.
+    charge = Tariff(json.loads(path.read_bytes())).quote(
+        None, CLAUDE_FAST, None, (0, 1_000_000, 0, 0), "standard", None, None)
+    assert charge.amount_pico_usd == 30 * 10**12
 
 
 def test_the_report_lists_every_rate_the_table_left_unverified_for_30_days(repo):
@@ -141,12 +243,16 @@ def test_the_report_lists_every_rate_the_table_left_unverified_for_30_days(repo)
 
     _, report = _run(repo, "--table", _table(repo), "--now", now.isoformat())
 
+    openai = _read(repo, OPENAI_FILE)
+    rechecked = {(record.model, record.tier, record.min_input_tokens) for record in openai.records
+                 if record.verified_at == now}
     assert _stale_keys(report["openai"]) == {
         (record.model, record.tier, record.min_input_tokens, record.max_input_tokens, record.verified_at)
-        for record in openai_before.records if record.model != OPENAI_MODEL}
+        for record in openai_before.records if (record.model, record.tier, record.min_input_tokens) not in rechecked}
+    # The same Claude prices publish nothing, so no Claude check date moves.
     assert _stale_keys(report["claude"]) == {
         (record.model, record.speed, record.min_input_tokens, record.max_input_tokens, record.verified_at)
-        for record in claude_before.records if (record.model, record.speed) != (CLAUDE_MODEL, "standard")}
+        for record in claude_before.records}
 
 
 @pytest.mark.parametrize("name, tier_of", [(OPENAI_FILE, "tier"), (CLAUDE_FILE, "speed")], ids=["openai", "claude"])
@@ -173,16 +279,18 @@ def test_stale_only_lists_rates_from_their_30th_day_and_neither_fetches_nor_writ
 
 def test_a_provider_that_rejects_the_table_keeps_its_file_and_the_other_is_still_written(repo):
     before = _bytes(repo)
-    jump = {**TABLE, OPENAI_MODEL: {**OPENAI_ENTRY, "input_cost_per_token": 7.5e-05}}  # 100 times the bundle's
+    table = confirming_table()
+    table[PARTLY_LISTED]["input_cost_per_token"] = per_token(Decimal("75"))  # 100 times the bundle's
+    table[CLAUDE_FAST]["output_cost_per_token"] = per_token(Decimal("30"))
 
-    code, report = _run(repo, "--table", _table(repo, jump), "--now", _later_than_every_verification(repo).isoformat())
+    code, report = _run(repo, "--table", _table(repo, table), "--now", _later_than_every_verification(repo).isoformat())
 
     assert code == 1
     assert _file(repo, OPENAI_FILE).read_bytes() == before[OPENAI_FILE]
     assert _file(repo, CLAUDE_FILE).read_bytes() != before[CLAUDE_FILE]
     assert report["openai"]["outcome"] == "rejected"
-    assert (report["openai"]["error"]["code"], report["openai"]["error"]["model"]) == ("rate_jump", OPENAI_MODEL)
-    assert report["openai"]["refreshed"] == []
+    assert (report["openai"]["error"]["code"], report["openai"]["error"]["model"]) == ("rate_jump", PARTLY_LISTED)
+    assert report["openai"]["repriced"] == report["openai"]["rechecked"] == []
     assert report["openai"]["stale"]  # of the file as it stands
     assert report["claude"]["outcome"] == "updated"
 
@@ -216,31 +324,11 @@ def test_a_table_no_provider_can_read_writes_neither_file(repo, monkeypatch, sou
     assert [section["error"]["code"] for section in report.values()] == [code, code]
 
 
-def test_the_same_prices_keep_the_version_and_move_only_the_check_dates_as_the_runtime_check_does(repo):
-    table, first = _table(repo), _later_than_every_verification(repo)
-    _run(repo, "--table", table, "--now", first.isoformat())
-    openai_before, claude_bytes = _read(repo, OPENAI_FILE), _file(repo, CLAUDE_FILE).read_bytes()
-    later = first + timedelta(days=1)
-
-    code, report = _run(repo, "--table", table, "--now", later.isoformat())
-
-    assert code == 0
-    openai = _read(repo, OPENAI_FILE)
-    assert openai.version == openai_before.version == report["openai"]["version"]
-    assert pricing.checked_again(openai, openai_before)
-    assert openai.verified_at == later
-    assert [record.verified_at for record in openai.records] == [
-        later if record.model == OPENAI_MODEL else record.verified_at for record in openai_before.records]
-    # A Claude check that finds the same prices publishes nothing.
-    assert _file(repo, CLAUDE_FILE).read_bytes() == claude_bytes
-    assert [(section["outcome"], section["refreshed"]) for section in report.values()] == [
-        ("unchanged", [OPENAI_MODEL]), ("unchanged", [])]
-
-
 def test_an_offset_less_now_is_local_time(repo):
     _run(repo, "--table", _table(repo), "--now", "2027-01-02T03:04:05")
 
-    (record,) = [record for record in _read(repo, OPENAI_FILE).records if record.model == OPENAI_MODEL]
+    (record,) = [record for record in _read(repo, OPENAI_FILE).records
+                 if (record.model, record.tier) == (PARTLY_LISTED, "standard")]
     assert record.verified_at == datetime(2027, 1, 2, 3, 4, 5).astimezone()
 
 

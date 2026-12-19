@@ -126,7 +126,7 @@ def test_ordinary_input_and_both_retention_times_are_charged_once():
 @pytest.mark.parametrize(("fields", "reason"), [
     ({"model": "claude-opus-5.5"}, "model_id_unverified"),
     ({"model": "claude-opus-5.5", "speed": None}, "model_id_unverified"),
-    ({"model": "claude-opus-5-5-20261001"}, "model_not_in_catalog"),
+    ({"model": "claude-model-x"}, "model_not_in_catalog"),
     ({"model": None}, "model_not_in_catalog"),
     ({"model": "claude-sonnet-5-5", "speed": "fast"}, "speed_not_in_catalog"),
     ({"model": "claude-fable-5-1", "speed": "fast"}, "speed_not_in_catalog"),

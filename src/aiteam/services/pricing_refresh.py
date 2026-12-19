@@ -45,9 +45,10 @@ from aiteam.one_shot_child import OneShotChild, OneShotChildError
 from aiteam.services import claude_litellm, claude_pricing, claude_tariff
 from aiteam.services.pricing import (
     bundled_catalog,
+    catalog_text,
     choose_catalog,
-    content_key,
     local_catalog_path,
+    publication,
     resolve_model,
 )
 from aiteam.services.pricing_litellm import CatalogRejected, build_catalog, decode_table
@@ -124,7 +125,7 @@ def _write(path: Path, text: str) -> None:
 
 
 def write_catalog(catalog: PricingCatalog, path: Path) -> None:
-    _write(path, json.dumps(catalog.model_dump(mode="json"), ensure_ascii=False, indent=2) + "\n")
+    _write(path, catalog_text(catalog))
 
 
 def _read_state_file(path: Path) -> PricingAutoUpdate:
@@ -324,13 +325,10 @@ def _reply(outcome: str, *, version: str | None = None, error: str | None = None
 def _refresh_codex(table: Mapping[str, Any], now: datetime) -> dict[str, Any]:
     choice = choose_catalog()
     merged, skipped = build_catalog(table, base=bundled_catalog(), current=choice.catalog, fetched_at=now)
-    if content_key(merged) != content_key(choice.catalog):
-        write_catalog(merged, local_catalog_path())
-        return _reply("updated", version=merged.version, skipped_models=skipped)
-    # The same prices checked again: the catalog keeps its version, so no new one comes into use
-    # (codex_usage_pricer), and only its check dates move.
-    write_catalog(merged.model_copy(update={"version": choice.catalog.version}), local_catalog_path())
-    return _reply("unchanged", version=choice.catalog.version, skipped_models=skipped)
+    # The same prices keep the version, so no new catalog comes into use (codex_usage_pricer).
+    written, changed = publication(merged, choice.catalog)
+    write_catalog(written, local_catalog_path())
+    return _reply("updated" if changed else "unchanged", version=written.version, skipped_models=skipped)
 
 
 def _refresh_claude(table: Mapping[str, Any], now: datetime) -> dict[str, Any]:
@@ -339,7 +337,8 @@ def _refresh_claude(table: Mapping[str, Any], now: datetime) -> dict[str, Any]:
     merged, skipped = claude_litellm.build_catalog(
         table, base=claude_pricing.bundled_catalog(), current=current, fetched_at=now,
     )
-    if not history.invalid and claude_litellm.content_key(merged) == claude_litellm.content_key(current):
+    _, changed = claude_litellm.publication(merged, current)
+    if not changed and not history.invalid:
         return _reply("unchanged", version=current.version, skipped_models=skipped)
     last = parse_utc(history.latest.get("in_use_from"))
     if last is not None and now <= last:

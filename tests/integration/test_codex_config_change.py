@@ -104,7 +104,7 @@ async def test_mcp_update_records_real_backups_and_persistent_consent(tmp_path, 
 async def test_successful_update_does_not_clear_an_unresolved_retired_handler(tmp_path, monkeypatch):
     install = make_installation(tmp_path, monkeypatch)
     surface = install.source / "plugin/harness/codex/surface.py"
-    retired_row = ('    ("UserPromptSubmit", "", KIND_OBSERVE, [\n'
+    retired_row = ('    ("UserPromptSubmit", "", KIND_TAKEOVER, [\n'
                    '        ("channel_unread_codex.py", "leader-codex", 3, 0),\n    ]),\n')
     assert retired_row in surface.read_text()
     surface.write_text(surface.read_text().replace(retired_row, ""))

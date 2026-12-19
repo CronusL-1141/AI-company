@@ -344,7 +344,7 @@ def _retire(source: Path, entry: str = "channel_unread_codex.py") -> None:
     """The next release no longer ships ``entry``: its row leaves the surface (the file stays in the tree)."""
     surface = source / "plugin/harness/codex/surface.py"
     text = surface.read_text(encoding="utf-8")
-    row = '''    ("UserPromptSubmit", "", KIND_OBSERVE, [
+    row = '''    ("UserPromptSubmit", "", KIND_TAKEOVER, [
         ("channel_unread_codex.py", "leader-codex", 3, 0),
     ]),
 '''

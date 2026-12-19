@@ -18,6 +18,8 @@ from importlib.resources import files
 from pathlib import Path
 from typing import Any, NamedTuple
 
+from pydantic import BaseModel
+
 from aiteam.config.pricing import pricing_directory
 from aiteam.types import (
     PricingCatalog,
@@ -227,6 +229,23 @@ def checked_again(catalog: PricingCatalog, earlier: PricingCatalog) -> bool:
     it is the same catalog in use, not one coming into use.
     """
     return catalog.version == earlier.version and content_key(catalog) == content_key(earlier)
+
+
+def publication(built: PricingCatalog, current: PricingCatalog) -> tuple[PricingCatalog, bool]:
+    """What a check that built ``built`` while ``current`` is in use writes, and whether the prices changed.
+
+    The same prices keep ``current``'s version, so no new catalog comes into use and only the
+    check dates move (``checked_again``). The automatic check (services/pricing_refresh.py) and
+    the bundled table's refresh (scripts/refresh_bundled_pricing.py) both write this.
+    """
+    if content_key(built) == content_key(current):
+        return built.model_copy(update={"version": current.version}), False
+    return built, True
+
+
+def catalog_text(catalog: BaseModel) -> str:
+    """A price catalog as its file holds it: the bundled tables and the automatic check's local file alike."""
+    return json.dumps(catalog.model_dump(mode="json"), ensure_ascii=False, indent=2) + "\n"
 
 
 def _precision(values: list[Decimal], extra_digits: int = 0) -> int:

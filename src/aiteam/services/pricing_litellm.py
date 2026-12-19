@@ -1,9 +1,10 @@
 """LiteLLM's public price table onto the OS price catalog, checked before use (task 79ba5f70).
 
 Pure: no file, network or clock access. ``build_catalog`` maps the table's
-unprefixed OpenAI chat entries, lays them over the bundled catalog (LiteLLM wins
-per model) and runs the three checks; ``CatalogRejected`` says why a result must
-be discarded. The table is read strictly: a repeated key rejects it, every rate
+unprefixed OpenAI chat entries, lays them over the bundled catalog band by band
+(``overlay_bands``: the table changes a rate only where it differs, and what a person
+wrote about a band stays) and runs the three checks; ``CatalogRejected`` says why a
+result must be discarded. The table is read strictly: a repeated key rejects it, every rate
 keeps its published digits, and a model whose input bands cannot be taken as
 listed is left out and named. Rates are compared exactly, whatever their digits.
 Design: docs/pricing-auto-maintenance-design.md.
@@ -13,14 +14,14 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Hashable, Mapping, Sequence
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
-from typing import Any, NamedTuple, get_args
+from typing import Any, NamedTuple, Protocol, TypeVar, get_args
 
 from pydantic import ValidationError
 
-from aiteam.services.pricing import FETCHED_RATE_MARK, content_key, decode_pricing_json
+from aiteam.services.pricing import FETCHED_RATE_MARK, content_key, decode_pricing_json, rate_verification
 from aiteam.types import CatalogSkipReason, PricingCatalog, PricingRateRecord, PricingRates
 
 VERSION_PREFIX = "litellm-"
@@ -222,10 +223,67 @@ def map_openai_entries(table: Mapping[str, Any], *, fetched_at: datetime) -> Map
     return MappedTable(records, skipped_models)
 
 
+class _InputBand(Protocol):
+    min_input_tokens: int
+
+
+_Band = TypeVar("_Band", bound=_InputBand)
+
+
+def overlay_bands(
+    base: Sequence[_Band], fetched: Sequence[_Band], *,
+    group: Callable[[_Band], Hashable], adopt: Callable[[_Band, _Band], _Band],
+) -> list[_Band]:
+    """``base`` with the table's records laid over it, one group of input bands at a time.
+
+    A group is one model's tier or speed (``group``). Where the table splits a group into the
+    same input bands as ``base``, each band becomes ``adopt(kept, fetched)``: the provider says
+    what of a band the table may change. Where the table splits it otherwise, or ``base`` lacks
+    the group, the table's bands are taken whole; a group the table does not list stays as it
+    is. ``base`` keeps its order, and groups new to it follow in the table's order. Shared by
+    both providers, and through ``build_catalog`` by the automatic check and the bundled tables'
+    refresh alike.
+    """
+    tables: dict[Hashable, dict[int, _Band]] = {}
+    for record in fetched:
+        tables.setdefault(group(record), {})[record.min_input_tokens] = record
+    starts: dict[Hashable, set[int]] = {}
+    for record in base:
+        starts.setdefault(group(record), set()).add(record.min_input_tokens)
+    merged: list[_Band] = []
+    for record in base:
+        key = group(record)
+        bands = tables.get(key)
+        if bands is None:
+            merged.append(record)
+        elif set(bands) == starts[key]:
+            merged.append(adopt(record, bands[record.min_input_tokens]))
+        elif record.min_input_tokens == min(starts[key]):  # split otherwise: the table's bands, in the group's place
+            merged.extend(bands.values())
+    merged.extend(band for key, bands in tables.items() if key not in starts for band in bands.values())
+    return merged
+
+
+def _adopt(kept: PricingRateRecord, fetched: PricingRateRecord) -> PricingRateRecord:
+    """One band in the catalog and the table alike: the table owns its rates and when they were checked.
+
+    A band no person wrote is the table's whole. On a band a person wrote, what the table does
+    not provide stays as written (input limits, effective dates, source, notes): rates the table
+    confirms keep the band as it is, checked now; rates that differ are the table's, marked
+    fetched, with the band's own notes after the table's.
+    """
+    if rate_verification(kept) == "fetched":
+        return fetched
+    if kept.rates.model_dump() == fetched.rates.model_dump():  # compared as numbers: 5.00 is 5
+        return kept.model_copy(update={"verified_at": fetched.verified_at})
+    notes = " ".join(part for part in (fetched.notes, kept.notes) if part)
+    return kept.model_copy(update={"rates": fetched.rates, "verified_at": fetched.verified_at, "notes": notes})
+
+
 def merge_catalog(
     base: PricingCatalog, mapped: Mapping[str, list[PricingRateRecord]], *, fetched_at: datetime,
 ) -> PricingCatalog:
-    """``base`` with each mapped model's records replaced by LiteLLM's (raises CatalogRejected).
+    """``base`` with the mapped records laid over it band by band (``overlay_bands``; raises CatalogRejected).
 
     Aliases, explicitly unpriced models and speed modes stay the base's; a model
     the table now prices leaves the unpriced list, and a table entry named like a
@@ -234,8 +292,8 @@ def merge_catalog(
     overlay = {model: records for model, records in mapped.items() if model not in base.aliases}
     if not overlay:
         raise CatalogRejected("structure", "the table lists no priced OpenAI chat model")
-    records = [record for record in base.records if record.model not in overlay]
-    records += [record for model in sorted(overlay) for record in overlay[model]]
+    fetched = [record for model in sorted(overlay) for record in overlay[model]]
+    records = overlay_bands(base.records, fetched, group=lambda record: (record.model, record.tier), adopt=_adopt)
     try:
         merged = PricingCatalog(
             schema_version=1, version=VERSION_PREFIX, currency="USD", verified_at=fetched_at, records=records,
