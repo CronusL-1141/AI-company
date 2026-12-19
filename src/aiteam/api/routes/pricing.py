@@ -50,15 +50,16 @@ def quote(request: PricingQuoteRequest) -> dict:
 
 def _status() -> dict:
     """Read each catalog independently. No account, network check or quota capture is needed."""
+    state = pricing_refresh.read_state()
     try:
         codex = pricing.catalog_in_use(pricing.choose_catalog())
     except (OSError, ValueError):
         codex = None
     try:
-        claude = claude_pricing.catalog_in_use()
+        claude = claude_pricing.catalog_in_use(last_success=state.claude_last_success_at)
     except (OSError, ValueError):
         claude = None
-    current = pricing_refresh.read_state().model_copy(update={
+    current = state.model_copy(update={
         "configured": bool(os.environ.get("AITEAM_PRICING_CATALOG")),
         "codex_catalog": codex, "claude_catalog": claude,
     })

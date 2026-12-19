@@ -1,9 +1,10 @@
 """On-demand Codex and Claude price updates from a single LiteLLM download.
 
-A read on either page can start a daily check. Price gaps, stale rates or
-unusable files allow an earlier retry. All attempts, including failures,
-share a six-hour minimum interval. There is no timer. A deployment-supplied
-catalog disables automatic downloads.
+A read on either page can start a daily check. Price gaps, prices not checked
+for a day (a failed check) or unusable files allow an earlier retry. All
+attempts, including failures, share a six-hour minimum interval. There is no
+timer. A deployment-supplied catalog disables automatic downloads. A check that
+finds the same prices only moves their check dates: no new catalog comes into use.
 
 A one-shot child downloads and decodes the table once. Each provider checks
 and publishes its own prices. The parent records both outcomes. Lifespan
@@ -43,13 +44,13 @@ from aiteam.config.pricing import LITELLM_TABLE_URL
 from aiteam.one_shot_child import OneShotChild, OneShotChildError
 from aiteam.services import claude_litellm, claude_pricing, claude_tariff
 from aiteam.services.pricing import (
-    PRICE_VERIFICATION_MAX_AGE,
     bundled_catalog,
     choose_catalog,
+    content_key,
     local_catalog_path,
     resolve_model,
 )
-from aiteam.services.pricing_litellm import CatalogRejected, build_catalog, content_key, decode_table
+from aiteam.services.pricing_litellm import CatalogRejected, build_catalog, decode_table
 from aiteam.types import (
     REFRESH_MODEL_NAME_PATTERN,
     CatalogRefreshError,
@@ -66,10 +67,9 @@ logger = logging.getLogger(__name__)
 
 TABLE_URL = LITELLM_TABLE_URL
 MIN_ATTEMPT_INTERVAL = timedelta(hours=6)
+# Prices are checked once a day; prices not checked for that long are due (after a failure, at six hours).
 CHECK_INTERVAL = timedelta(days=1)
-_EarlyReason = Callable[[], str | None]
-# A catalog in use this old is refreshed, as old applied rates are flagged (services.pricing).
-MAX_CATALOG_AGE = PRICE_VERIFICATION_MAX_AGE
+_EarlyReason = Callable[[PricingAutoUpdate], str | None]
 # The whole download, from connecting to the last byte (not the time between chunks).
 DOWNLOAD_SECONDS = 60.0
 CHILD_TIMEOUT_SECONDS = 120.0
@@ -183,7 +183,7 @@ def _begin_attempt(started: datetime, early: _EarlyReason) -> str | None:
         last = state.last_attempt.started_at if state.last_attempt is not None else None
         if last is not None and started - MIN_ATTEMPT_INTERVAL < last <= started:
             return None
-        reason = early() if last and started - CHECK_INTERVAL < last <= started else "daily"
+        reason = early(state) if last and started - CHECK_INTERVAL < last <= started else "daily"
         if not reason:
             return None
         attempt = PricingRefreshAttempt(started_at=started)
@@ -324,10 +324,13 @@ def _reply(outcome: str, *, version: str | None = None, error: str | None = None
 def _refresh_codex(table: Mapping[str, Any], now: datetime) -> dict[str, Any]:
     choice = choose_catalog()
     merged, skipped = build_catalog(table, base=bundled_catalog(), current=choice.catalog, fetched_at=now)
-    if content_key(merged) == content_key(choice.catalog) and now - choice.catalog.verified_at < MAX_CATALOG_AGE:
-        return _reply("unchanged", version=choice.catalog.version, skipped_models=skipped)
-    write_catalog(merged, local_catalog_path())
-    return _reply("updated", version=merged.version, skipped_models=skipped)
+    if content_key(merged) != content_key(choice.catalog):
+        write_catalog(merged, local_catalog_path())
+        return _reply("updated", version=merged.version, skipped_models=skipped)
+    # The same prices checked again: the catalog keeps its version, so no new one comes into use
+    # (codex_usage_pricer), and only its check dates move.
+    write_catalog(merged.model_copy(update={"version": choice.catalog.version}), local_catalog_path())
+    return _reply("unchanged", version=choice.catalog.version, skipped_models=skipped)
 
 
 def _refresh_claude(table: Mapping[str, Any], now: datetime) -> dict[str, Any]:
@@ -404,7 +407,7 @@ def refresh_reason(choice: PricingCatalogChoice, unpriced_models: Iterable[str],
 
     A configured catalog is never refreshed. Otherwise: a local file that could not
     be used, a model or tier the catalog lacks (a model it names as unpriced does
-    not count), or a catalog verified MAX_CATALOG_AGE ago.
+    not count), or a catalog not checked within CHECK_INTERVAL.
     """
     if choice.origin in ("explicit", "env"):
         return None
@@ -414,7 +417,7 @@ def refresh_reason(choice: PricingCatalogChoice, unpriced_models: Iterable[str],
     named_unpriced = {entry.model for entry in catalog.unpriced_models}
     if any(resolve_model(model, catalog) not in named_unpriced for model in unpriced_models):
         return "unpriced"
-    if now - catalog.verified_at >= MAX_CATALOG_AGE:
+    if now - catalog.verified_at >= CHECK_INTERVAL:
         return "stale"
     return None
 
@@ -492,7 +495,7 @@ def request_refresh(
     if os.environ.get("AITEAM_PRICING_CATALOG") or (choice and choice.origin in ("explicit", "env")):
         return
 
-    def early() -> str | None:
+    def early(state: PricingAutoUpdate) -> str | None:
         reason = refresh_reason(choice or choose_catalog(), unpriced_models, now=now)
         if reason:
             return reason
@@ -502,6 +505,8 @@ def request_refresh(
         excluded = {row["model"] for row in prices.latest["unpriced_models"]}
         if any(model not in excluded for model in claude_models):
             return "unpriced Claude request"
+        if now - claude_pricing.last_checked(prices, state.claude_last_success_at) >= CHECK_INTERVAL:
+            return "stale Claude catalog"
         return None
 
     global _task

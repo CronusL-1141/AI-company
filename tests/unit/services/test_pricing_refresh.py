@@ -22,7 +22,14 @@ from pydantic import ValidationError
 from aiteam import atomic_write, one_shot_child
 from aiteam.one_shot_child import OneShotChildError
 from aiteam.services import claude_tariff, pricing_refresh
-from aiteam.services.pricing import bundled_catalog, catalog_in_use, choose_catalog, load_catalog, rate_verification
+from aiteam.services.pricing import (
+    bundled_catalog,
+    catalog_in_use,
+    choose_catalog,
+    content_key,
+    load_catalog,
+    rate_verification,
+)
 from aiteam.services.pricing_litellm import decode_table
 from aiteam.types import CatalogRefreshError, PricingAutoUpdate, PricingCatalogChoice, PricingRefreshAttempt
 
@@ -169,11 +176,19 @@ def test_a_refresh_writes_a_catalog_that_reads_back_identically(data_dir):
     assert verifications["gpt-6-luna"] == "fetched" and verifications["codex-mini-latest"] == "manual"
 
 
-def test_an_unchanged_table_rewrites_nothing(data_dir):
-    refresh()
-    before = local_file(data_dir).read_bytes()
+def test_an_unchanged_table_moves_only_the_check_dates(data_dir):
+    """The same prices a day later: the version stays (no new catalog), the fetched rates are checked
+    again, and a rate LiteLLM does not list keeps the date a person verified it."""
+    first = refresh()
+    before = load_catalog()
     reply = refresh()
-    assert reply["diagnostics"]["outcome"] == "unchanged" and local_file(data_dir).read_bytes() == before
+    after = load_catalog()
+    assert reply == reply_of("unchanged", version=first["version"]) and after.version == before.version
+    assert content_key(after) == content_key(before) and after.verified_at > before.verified_at
+    dates = {(record.model, rate_verification(record)): record.verified_at for record in after.records}
+    assert dates[("gpt-6-luna", "fetched")] == after.verified_at
+    manual = next(record for record in bundled_catalog().records if record.model == "codex-mini-latest")
+    assert dates[("codex-mini-latest", "manual")] == manual.verified_at
 
 
 def test_a_replace_that_fails_leaves_the_previous_catalog_and_no_temporary_file(data_dir, monkeypatch):
@@ -318,7 +333,8 @@ def choice_of(catalog, origin="bundled", problem=None):
 
 def test_reasons_to_refresh():
     catalog = bundled_catalog()
-    young, old = catalog.verified_at + timedelta(days=29), catalog.verified_at + timedelta(days=30)
+    # A catalog not checked for a day is due: far sooner than its rates need a review (PRICE_VERIFICATION_MAX_AGE).
+    young, old = catalog.verified_at + timedelta(days=1, microseconds=-1), catalog.verified_at + timedelta(days=1)
     assert pricing_refresh.refresh_reason(choice_of(catalog), [], now=young) is None
     assert pricing_refresh.refresh_reason(choice_of(catalog), ["gpt-6-luna"], now=young) == "unpriced"
     # Alias resolution: a priced alias is no gap; the model the catalog names as unpriced is none either.
@@ -333,12 +349,14 @@ def test_reasons_to_refresh():
 class FakeChild:
     """Stands in for the one-shot child: replies like ``refresh_catalog``, checked like a real one.
 
-    ``hold`` keeps the reply back until set; ``starts`` counts the children started.
+    ``hold`` keeps the reply back until set; ``starts`` counts the children started; ``claude``,
+    when set, is Claude's reply (else both reply ``reply_with``).
     """
 
     def __init__(self, monkeypatch, reply):
         self.starts = 0
         self.reply_with = reply
+        self.claude = None
         self.hold: asyncio.Event | None = None
         monkeypatch.setattr(pricing_refresh, "_start_child", self.start)
 
@@ -353,7 +371,7 @@ class FakeChild:
             await self.hold.wait()
         if isinstance(self.reply_with, Exception):
             raise self.reply_with
-        result = {"codex": self.reply_with, "claude": self.reply_with}
+        result = {"codex": self.reply_with, "claude": self.claude or self.reply_with}
         if not keys <= result.keys():  # as OneShotChild.reply
             raise OneShotChildError("price table refresh returned a malformed result", kind="malformed")
         return result
@@ -437,6 +455,32 @@ async def test_account_checks_again_only_after_a_full_day_without_a_price_gap(da
     clock[0] += timedelta(minutes=1)
     await trigger(models=())
     assert child.starts == 2 and pricing_refresh.read_state().last_attempt.started_at == clock[0]
+
+
+async def test_a_claude_check_that_failed_is_retried_after_six_hours_while_codex_was_checked(data_dir, monkeypatch):
+    """Both are checked at most daily; a provider not checked for a day may retry after six hours."""
+    child = FakeChild(monkeypatch, UPDATED)
+    child.claude = FAILED
+    clock = [pricing_refresh.utc_now()]
+    monkeypatch.setattr(pricing_refresh, "utc_now", lambda: clock[0])
+    checked = choice_of(bundled_catalog().model_copy(update={"verified_at": clock[0]}), origin="local")
+
+    async def read():
+        pricing_refresh.request_refresh(checked, [], now=clock[0])
+        await settle()
+
+    await read()
+    assert child.starts == 1 and pricing_refresh.read_state().claude_last_success_at is None
+    clock[0] += pricing_refresh.MIN_ATTEMPT_INTERVAL - timedelta(microseconds=1)
+    await read()
+    assert child.starts == 1
+    clock[0] += timedelta(microseconds=1)
+    child.claude = UPDATED
+    await read()
+    assert child.starts == 2 and pricing_refresh.read_state().claude_last_success_at == clock[0]
+    clock[0] += pricing_refresh.MIN_ATTEMPT_INTERVAL  # both checked within the day: nothing to retry
+    await read()
+    assert child.starts == 2
 
 
 async def test_unwritable_claude_diagnostics_do_not_block_the_download_or_codex(data_dir, monkeypatch):

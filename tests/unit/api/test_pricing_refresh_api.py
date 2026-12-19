@@ -7,11 +7,13 @@ LiteLLM's real one on an ephemeral local port; nothing reaches the network.
 
 import asyncio
 import json
+import sqlite3
 import threading
 import time
 from contextlib import asynccontextmanager, contextmanager
 from datetime import timedelta
 from decimal import Decimal
+from functools import partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
@@ -26,8 +28,8 @@ from aiteam.api import deps, request_ledger
 from aiteam.api.routes import account_usage as routes
 from aiteam.api.routes import pricing as pricing_routes
 from aiteam.api.routes import pricing_usage, system
-from aiteam.clock import utc_now
-from aiteam.services import pricing_refresh
+from aiteam.clock import parse_utc, utc_now
+from aiteam.services import codex_usage_pricer, pricing_refresh
 from aiteam.services.pricing import bundled_catalog, load_catalog
 from aiteam.storage.account_monitor import MonitorRepository
 from aiteam.storage.account_usage import AccountUsageRepository
@@ -206,6 +208,66 @@ def test_overview_checks_both_catalogs_on_first_read_and_again_after_one_day(ser
 
         saved = json.loads((state.data / "pricing" / "fetch-state.json").read_bytes())
         assert set(saved) == {"last_attempt", "last_success_at"}
+
+
+def test_the_same_table_a_day_later_moves_only_the_check_dates_and_what_is_used_then_carries_them(
+    serve, table_server, monkeypatch,
+):
+    """The daily check as a user meets it: an old model priced after the first read's update needs no
+    price review; the next day's identical table keeps both versions and the history (one catalog on
+    the plan page) and moves both check dates, which what is priced from then on carries."""
+    sample = Path(__file__).resolve().parents[2] / "fixtures" / "litellm" / "anthropic_sample.json"
+    table_server.body = json.dumps(json.loads(TABLE) | json.loads(sample.read_bytes())).encode()
+    refresh_clock = [utc_now()]
+    monkeypatch.setattr(pricing_refresh, "utc_now", lambda: refresh_clock[0])
+    # The pricer dates the catalogs it notes; each comes into use well before the requests made under it.
+    now = utc_now().replace(microsecond=0)
+    pricer_clock = [now - timedelta(hours=3)]
+    monkeypatch.setattr(codex_usage_pricer, "utc_now", lambda: pricer_clock[0])
+    resets = now + WEEK - timedelta(hours=4)
+    with serve() as (connected, state):
+        log = write(state.home / "sessions" / "old-model.jsonl", session("old", now - timedelta(hours=4)))
+        connected.portal.call(partial(observe, at=now - timedelta(hours=3, minutes=30)), state.url, KEY, 1, resets)
+
+        def read_once_a_check_ran():
+            assert connected.get(PAGE).status_code == 200
+            finish_refresh(connected)
+            pricer_clock[0] += timedelta(hours=1)
+            connected.portal.call(state.recorder.run_once)  # notes what the check left in use
+            return connected.get(STATUS).json()["data"]
+
+        first = read_once_a_check_ran()  # the first read updates both from the bundled catalogs
+        assert first["last_attempt"]["outcome"] == first["claude_last_attempt"]["outcome"] == "updated"
+        write(log, served("before", now - timedelta(minutes=90), resets, thread="old", model="gpt-5.5"))
+        connected.portal.call(state.recorder.run_once)
+
+        refresh_clock[0] += timedelta(days=1)
+        second = read_once_a_check_ran()
+        assert table_server.calls == 2
+        assert second["last_attempt"]["outcome"] == second["claude_last_attempt"]["outcome"] == "unchanged"
+        for key in ("codex_catalog", "claude_catalog"):
+            assert second[key]["version"] == first[key]["version"], key
+            assert parse_utc(second[key]["verified_at"]) > parse_utc(first[key]["verified_at"]), key
+        write(log, served("after", now - timedelta(minutes=30), resets, thread="old", model="gpt-5.5"))
+        connected.portal.call(state.recorder.run_once)
+        connected.portal.call(observe, state.url, KEY, 2, resets)
+        (estimate,) = connected.get(PAGE).json()["data"]["pricing_plan_estimates"]
+
+        assert [(used["version"], used["request_count"]) for used in estimate["price_catalogs"]] == [
+            (first["codex_catalog"]["version"], 2)]
+        (signal,) = estimate["price_verification"]
+        assert (signal["model"], signal["status"], signal["verification"], signal["missing_price"]) == (
+            "gpt-5.5", "fresh", "fetched", False)
+
+    database = state.url.removeprefix("sqlite+aiosqlite:///")
+    with sqlite3.connect(database) as db:
+        periods = [version for (version,) in db.execute(
+            "SELECT version FROM pricing_catalog_periods ORDER BY in_use_from")]
+        stamps = dict(db.execute("SELECT response_id, rate_verified_at FROM codex_usage_charges"))
+    assert periods == [bundled_catalog().version, first["codex_catalog"]["version"]]
+    assert {key: parse_utc(value) for key, value in stamps.items()} == {
+        "before": parse_utc(first["codex_catalog"]["verified_at"]),
+        "after": parse_utc(second["codex_catalog"]["verified_at"])}
 
 
 def test_a_claude_gap_retries_at_six_hours_and_keeps_each_providers_last_success(serve, table_server, monkeypatch):

@@ -20,6 +20,7 @@ from sqlalchemy.exc import OperationalError
 from typer.testing import CliRunner
 
 from aiteam.cli.app import app as cli
+from aiteam.clock import parse_utc
 from aiteam.services import codex_usage_charges, codex_usage_pricer
 from aiteam.services.codex_usage_charges import LAUNCH_WAIT
 from aiteam.services.codex_usage_sources import source_namespace
@@ -144,6 +145,48 @@ async def test_a_catalog_that_returns_is_in_use_again_from_then_on(shared, clock
     assert amounts(shared) == {"at-240": Decimal("0.01"), "at-190": Decimal("0.01"), "at-140": Decimal("0.004"),
                                "at-90": Decimal("0.01")}
     assert catalogs_of(estimate) == [("one", 2), ("two", 1), ("one", 1)]
+    await recorder.stop()
+
+
+async def test_a_catalog_checked_again_stays_in_use_and_what_is_priced_after_carries_the_new_check(
+    shared, clock, prices,
+):
+    """The daily check found the same prices: the file keeps its version and only its dates move.
+
+    That is no catalog coming into use, before a restart or after one; what is priced from then
+    on carries the new date, and what was priced before keeps its own.
+    """
+    ago = lambda minutes: shared.now - timedelta(minutes=minutes)  # noqa: E731
+    prices("checked", gpt_6_astra="10")
+    first = json.loads(prices.path.read_text(encoding="utf-8"))
+    log = write(shared.sessions / "main.jsonl", session("main", ago(300)),
+                served("a", ago(290), shared.first, thread="main"))
+    recorder = new_recorder(shared.url, shared.default)
+    await recorder.run_once()
+
+    def checked_again(at: datetime) -> str:
+        moved = at.isoformat()
+        prices.path.write_text(json.dumps({**first, "verified_at": moved, "records": [
+            {**record, "verified_at": moved} for record in first["records"]]}), encoding="utf-8")
+        return moved
+
+    clock.now = ago(200)
+    second = checked_again(ago(210))
+    write(log, served("b", ago(190), shared.first, thread="main"))
+    await recorder.run_once()
+    await recorder.stop()
+    clock.now = ago(100)
+    third = checked_again(ago(110))
+    recorder = new_recorder(shared.url, shared.default)  # a restart reads the history again
+    write(log, served("c", ago(90), shared.first, thread="main"))
+    estimate = await shown(shared, recorder)
+
+    assert catalogs_of(estimate) == [("checked", 3)]
+    with sqlite3.connect(shared.path) as db:
+        assert db.execute("SELECT COUNT(*) FROM pricing_catalog_periods").fetchone() == (1,)
+        stamps = dict(db.execute("SELECT response_id, rate_verified_at FROM codex_usage_charges"))
+    assert {key: parse_utc(value) for key, value in stamps.items()} == {
+        "a": parse_utc(first["records"][0]["verified_at"]), "b": parse_utc(second), "c": parse_utc(third)}
     await recorder.stop()
 
 

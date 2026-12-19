@@ -11,7 +11,6 @@ Design: docs/pricing-auto-maintenance-design.md.
 
 from __future__ import annotations
 
-import hashlib
 import json
 import re
 from collections.abc import Mapping
@@ -21,7 +20,7 @@ from typing import Any, NamedTuple, get_args
 
 from pydantic import ValidationError
 
-from aiteam.services.pricing import FETCHED_RATE_MARK, decode_pricing_json
+from aiteam.services.pricing import FETCHED_RATE_MARK, content_key, decode_pricing_json
 from aiteam.types import CatalogSkipReason, PricingCatalog, PricingRateRecord, PricingRates
 
 VERSION_PREFIX = "litellm-"
@@ -221,17 +220,6 @@ def map_openai_entries(table: Mapping[str, Any], *, fetched_at: datetime) -> Map
         if found:
             records[model] = found
     return MappedTable(records, skipped_models)
-
-
-def content_key(catalog: PricingCatalog) -> str:
-    """What a catalog prices, without its version and verification times: equal keys price alike."""
-    data = catalog.model_dump(mode="json", exclude={"version", "verified_at"})
-    for record in data["records"]:
-        record.pop("verified_at")
-    for mode in data["speed_modes"]:
-        mode.pop("verified_at")
-    serialized = json.dumps(data, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-    return hashlib.sha256(serialized.encode("utf-8")).hexdigest()
 
 
 def merge_catalog(
