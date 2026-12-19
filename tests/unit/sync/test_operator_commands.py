@@ -109,6 +109,44 @@ def _fake_ssh(tmp_path: Path, fail_on: str = "") -> Path:
     return log
 
 
+# The commands a node runs around the update, as both the printed note and the
+# CHANGELOG's upgrade note give them; each fits on one line of either text.
+_WAKE_UPGRADE_COMMANDS = (
+    "curl -fsS $API/api/scheduler | python3 -c 'import json, sys",
+    """for t in json.load(sys.stdin)["items"]: t["enabled"] and print(t["id"])' | while read -r id; do""",
+    """curl -fsS -X PUT "$API/api/scheduler/$id" -H 'content-type: application/json' -d '{"enabled": false}'; done""",
+    "launchctl print gui/$(id -u)/com.aiteam-os.center-api",
+    "launchctl bootout gui/$(id -u)/com.aiteam-os.center-api",
+    "curl -fsS -X POST $API/api/system/shutdown",
+    "DB=$(python3 -c 'from aiteam.storage.connection import default_db_path; print(default_db_path())')",
+    'lsof "$DB"',
+    'for f in "$DB" "$DB-wal" "$DB-shm"; do [ -e "$f" ] && cp -p "$f" ',
+    "git pull --ff-only && python3 install.py --update",
+    "python3 scripts/install_center_launchd.py --apply",
+    "aiteam service start",
+    "python3 -m aiteam.sync status",
+    "queue.pending",
+)
+
+
+def _changelog_wake_upgrade_note() -> str:
+    """The CHANGELOG's upgrade note for multi-host nodes that used scheduled wakes."""
+    text = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+    start = text.index("- **Multi-host sync with scheduled wakes in use (before updating)**")
+    end = text.find("\n- **", start + 1)
+    return text[start:end]
+
+
+def test_printed_wake_upgrade_steps_match_the_changelog() -> None:
+    changelog = _changelog_wake_upgrade_note()
+    for command in _WAKE_UPGRADE_COMMANDS:
+        assert command in cli.WAKE_UPGRADE_NOTE, command
+        assert command in changelog, command
+    # The center's job comes back through the installer, which rewrites the 1.18 start command.
+    assert "launchctl bootstrap" not in cli.WAKE_UPGRADE_NOTE
+    assert "launchctl bootstrap" not in changelog
+
+
 def test_update_center_plans_then_runs_its_steps_in_order_and_stops_at_a_failure(
         tmp_path, monkeypatch, capsys) -> None:
     log = _fake_ssh(tmp_path, fail_on="install.py")
