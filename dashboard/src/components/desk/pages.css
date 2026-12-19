@@ -295,7 +295,7 @@ details[open] > summary.d-fold svg { transform: rotate(90deg); }
 /* A line of facts inside a row's or a member's small print keeps its gaps (.d-what small is a block). */
 .d-page small.d-meta { display: flex; }
 .d-evlist, .d-talk { gap: 12px; }
-.d-evlist > .d-btn, .d-page .d-block > .d-btn { justify-self: start; }
+.d-evlist > .d-btn, .d-page .d-block > .d-btn, .d-page > .d-btn { justify-self: start; }
 /* Plain figures in a row (not a project's four): as many as there are, never on top of each other. */
 .d-figs dl { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); row-gap: 12px; }
 .d-figs dd { white-space: nowrap; }

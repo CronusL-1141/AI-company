@@ -154,6 +154,8 @@ class MeetingCreate(BaseModel):
 
     topic: SingleLineText
     participants: list[SingleLineText] = Field(default_factory=list)
+    # The topic is one line; what the meeting is to settle can take several.
+    agenda: LongText = Field("", description="What the meeting is to settle, lines kept; answered as meta_json.agenda")
     meta_json: dict = Field(default_factory=dict)
 
 

@@ -45,18 +45,21 @@ export function useMeetingMessages(meetingId: string) {
 export function useCreateMeeting() {
   const qc = useQueryClient();
   return useMutation({
+    // The topic is one line; the agenda keeps its lines and comes back as meta_json.agenda.
     mutationFn: ({
       team_id,
       topic,
       participants,
+      agenda,
     }: {
       team_id: string;
       topic: string;
       participants?: string[];
+      agenda?: string;
     }) =>
       apiFetch<APIResponse<Meeting>>(`/api/teams/${team_id}/meetings`, {
         method: 'POST',
-        body: JSON.stringify({ topic, participants: participants ?? [] }),
+        body: JSON.stringify({ topic, participants: participants ?? [], ...(agenda ? { agenda } : {}) }),
       }),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ['meetings'] });

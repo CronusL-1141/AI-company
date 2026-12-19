@@ -1,15 +1,11 @@
 import type { Translations } from '@/i18n';
 import { serverTimeMs } from '@/lib/datetime';
+import type { Meeting } from '@/types';
 
-/** A meeting's name: the first line of its topic (a meeting started here puts the agenda after it). */
-export function meetingTitle(topic: string): string {
-  return topic.split('\n').find((line) => line.trim())?.trim() ?? topic;
-}
-
-/** What the topic says after its first line: the agenda, or a long topic's rest. */
-export function meetingAgenda(topic: string): string {
-  const title = meetingTitle(topic);
-  return topic.slice(topic.indexOf(title) + title.length).trim();
+/** What a meeting is to settle, as it was started with it ('' without one). */
+export function meetingAgenda(meeting: Pick<Meeting, 'meta_json'>): string {
+  const agenda = meeting.meta_json?.agenda;
+  return typeof agenda === 'string' ? agenda.trim() : '';
 }
 
 /** How long a meeting ran, or has been running. */

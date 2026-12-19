@@ -54,12 +54,16 @@ async def create_meeting(
             raise HTTPException(status_code=404, detail=f"团队 '{team_id}' 不存在")
         resolved_team_id = team.id
 
+    # An agenda comes in only through its own field, held to long text's rules.
+    meta_json = {key: value for key, value in body.meta_json.items() if key != "agenda"}
+    if body.agenda.strip():
+        meta_json["agenda"] = body.agenda.strip()
     try:
         meeting = await repo.create_meeting(
             team_id=resolved_team_id,
             topic=body.topic,
             participants=body.participants,
-            meta_json=body.meta_json,
+            meta_json=meta_json,
         )
     except Exception as exc:
         # The exception text stays in the server log: it can carry internals (paths,

@@ -6,7 +6,7 @@ import { LoadingRows } from '@/components/desk/LoadingRows';
 import { FoldBox } from '@/components/desk/Fold';
 import { LiveIndicator } from '@/components/shared/LiveIndicator';
 import { ChatMessage } from '@/components/meetings/ChatMessage';
-import { meetingAgenda, meetingDuration, meetingTitle } from '@/components/meetings/meetingText';
+import { meetingAgenda, meetingDuration } from '@/components/meetings/meetingText';
 import { useMeeting, useMeetingMessages } from '@/api/meetings';
 import { useT } from '@/i18n';
 import type { MeetingMessage } from '@/types';
@@ -51,13 +51,13 @@ export function MeetingDetailPage() {
     return <div className="d-page">{back}<p role="alert" className="d-trouble inline">{error ? d.loadFailed(error.message) : d.notFound}</p></div>;
   }
 
-  const agenda = meetingAgenda(meeting.topic);
+  const agenda = meetingAgenda(meeting);
   return (
     <div className="d-page d-meeting">
       {back}
       <header className="d-phead">
         <div className="d-ttl">
-          <h2>{meetingTitle(meeting.topic)}</h2>
+          <h2>{meeting.topic}</h2>
           <p className="d-meta num">
             {active ? <span className="d-tag ok"><LiveIndicator />{d.statusActive}</span> : <span className="d-tag mute">{d.statusEnded}</span>}
             <span title={meeting.participants.join('\n')}>{d.participants(meeting.participants.length)}</span>

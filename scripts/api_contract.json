@@ -1,6 +1,6 @@
 {
 "contract": {"current": 9, "oldest_client": 1},
-"reason": "报告列表与详情新增 title（报告开头的标题，读时取，不入库）；页面缺它时用 topic，旧服务照用，不升代号",
+"reason": "会议创建加可选的 agenda 字段（多行议程，按长文本校验，存进 meta_json.agenda）",
 "routes": {
 "DELETE /api/agents/{agent_id}": {},
 "DELETE /api/agents/{agent_id} in path:agent_id": {"required": true, "type": "string"},
@@ -3689,6 +3689,7 @@
 "POST /api/teams/{team_id}/meetings": {},
 "POST /api/teams/{team_id}/meetings in body": {"media": ["application/json"], "required": true},
 "POST /api/teams/{team_id}/meetings in body(application/json)": {"required": true, "type": "object"},
+"POST /api/teams/{team_id}/meetings in body(application/json).agenda": {"default": "", "required": false, "type": "string"},
 "POST /api/teams/{team_id}/meetings in body(application/json).meta_json": {"required": false, "type": "object"},
 "POST /api/teams/{team_id}/meetings in body(application/json).meta_json.*": {"required": false},
 "POST /api/teams/{team_id}/meetings in body(application/json).participants": {"required": false, "type": "array"},

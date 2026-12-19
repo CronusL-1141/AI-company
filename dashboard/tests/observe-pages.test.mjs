@@ -87,7 +87,9 @@ test('an exact kind from a link is asked as it is and offered by its name', () =
 
 // ---------------------------------------------------------------- meetings
 
-const meeting = (id, extra = {}) => ({ id, team_id: 't1', topic: `Topic ${id}\n\nWhat to settle`, participants: ['a', 'b'],
+/** As the service answers a meeting (Meeting): a topic is one line, an agenda is kept as meta_json.agenda. */
+const meeting = (id, extra = {}) => ({ id, team_id: 't1', topic: `Topic ${id}`, participants: ['a', 'b'], project_id: 'p1',
+  meta_json: { agenda: 'What to settle\nby Friday', expected_participants: ['a', 'b'] },
   status: 'concluded', created_at: ago(90), concluded_at: ago(60), ...extra });
 
 function meetingsPage({ search = '', meetings = [], api = async () => ({}) } = {}) {
@@ -104,12 +106,14 @@ function meetingsPage({ search = '', meetings = [], api = async () => ({}) } = {
 const dialogOf = (tree) => all(tree, (node) => node.props?.role === 'dialog')[0];
 const openDialog = (page) => all(page.render(), (node) => node.props?.className?.includes('d-btn solid'))[0].props.onClick();
 
-/** Fills the new meeting's team and topic and presses create. */
-function fillAndCreate(page, topic) {
+/** Fills the new meeting's team, topic and agenda and presses create. */
+function fillAndCreate(page, topic, agenda = '') {
   let dialog = dialogOf(page.render());
   all(dialog, (node) => node.props?.['data-select'] !== undefined)[0].props.onValueChange('t1');
-  dialog = dialogOf(page.render());
-  all(dialog, (node) => node.props?.id === 'meeting-topic')[0].props.onChange(event(topic));
+  for (const [id, value] of [['meeting-topic', topic], ['meeting-agenda', agenda]]) {
+    dialog = dialogOf(page.render());
+    all(dialog, (node) => node.props?.id === id)[0].props.onChange(event(value));
+  }
   dialog = dialogOf(page.render());
   const create = all(dialog, (node) => node.props?.onClick && textOf(node) === page.t.meetings.createMeeting);
   assert.equal(create.length, 1);
@@ -138,11 +142,13 @@ test('a started meeting closes the dialog and says so; a refused one stays open 
   openDialog(created);
   created.render();
   assert.ok(created.queries.some(({ queryKey: [key], enabled }) => key === 'team-names' && enabled !== false));
-  fillAndCreate(created, 'Pick a release day');
+  fillAndCreate(created, 'Pick a release day', '  who ships\nwho checks  ');
   await created.settle();
   const done = created.render();
   assert.equal(dialogOf(done), undefined);
-  assert.deepEqual(created.calls.at(-1), { path: '/api/teams/t1/meetings', method: 'POST', body: { topic: 'Pick a release day', participants: [] } });
+  // The agenda goes in its own field, lines kept (the service keeps a topic to one line).
+  assert.deepEqual(created.calls.at(-1), { path: '/api/teams/t1/meetings', method: 'POST',
+    body: { topic: 'Pick a release day', participants: [], agenda: 'who ships\nwho checks' } });
   assert.ok(textOf(all(done, (node) => node.props?.role === 'status')[0]).includes(created.t.meetings.created('Pick a release day')));
 
   const refused = meetingsPage({ api: async () => { throw new Error('team is gone'); } });
@@ -167,14 +173,28 @@ test('a meeting reads its title, what it is about, who and how long, then what w
   let tree = page.render();
   const d = page.t.meetingDetail;
   assert.equal(textOf(all(tree, (node) => node.type === 'h2')[0]), 'Topic m1');
+  assert.deepEqual(all(tree, (node) => node.props?.className === 'd-agenda').map(textOf), ['What to settle\nby Friday']);
   const text = textOf(tree);
-  for (const part of ['What to settle', d.participants(2), d.rounds(2), d.round(1), d.round(2), 'critic', 'advocate']) assert.ok(text.includes(part), part);
+  for (const part of [d.participants(2), d.rounds(2), d.round(1), d.round(2), 'critic', 'advocate']) assert.ok(text.includes(part), part);
   assert.equal(all(tree, (node) => node.type === 'a')[0].props.href, '/meetings');
   // A long message shows its start until it is opened.
   control(tree, d.wholeMessage).props.onClick();
   tree = page.render();
   assert.equal(all(tree, (node) => node.props?.className?.includes?.('folded')).length, 0);
   assert.ok(textOf(tree).includes(d.foldMessage));
+});
+
+test('a meeting without an agenda shows none; a long one is folded under its name', () => {
+  const detail = (meta_json) => pageHarness({
+    entry: 'pages/MeetingDetailPage.tsx', exportName: 'MeetingDetailPage', params: { meetingId: 'm1' }, mocks: markdown,
+    answer: ([, , part]) => (part === 'messages' ? { data: { data: [], total: 0 } } : { data: { data: meeting('m1', { meta_json }) } }),
+  });
+  assert.equal(all(detail({ expected_participants: ['a'] }).render(), (node) => node.props?.className === 'd-agenda').length, 0);
+  const long = 'a point to settle, '.repeat(30);
+  const page = detail({ agenda: long });
+  const folds = all(page.render(), (node) => node.type === 'details');
+  assert.equal(folds.length, 1);
+  assert.ok(textOf(folds[0]).includes(page.t.meetingDetail.agenda) && textOf(folds[0]).includes(long.trim()));
 });
 
 test('a meeting whose messages fail to load says so instead of "no messages"', () => {
@@ -233,18 +253,48 @@ test('saving a template says it was saved, or why it was not', async () => {
   assert.equal(textOf(all(refused.render(), (node) => node.props?.role === 'alert')[0]), refused.t.agents.saveFailed('read-only file'));
 });
 
+test('"saved" stands only for what the last save sent: a later edit, or one made while saving, takes it away', async () => {
+  const page = agentsPage({ search: 'template=builder.md', api: async () => ({ data: template('builder.md') }) });
+  const savedNote = () => all(page.render(), (node) => node.props?.role === 'status').map(textOf);
+  const type = (id, value) => all(page.render(), (node) => node.props?.id === id)[0].props.onChange(event(value));
+  type('agent-prompt', 'A');
+  control(page.render(), page.t.agents.save).props.onClick();
+  await page.settle();
+  assert.deepEqual(savedNote(), [page.t.agents.saveSuccess]);
+  type('agent-prompt', 'B');
+  assert.deepEqual(savedNote(), [], 'B was never sent');
+  // Back to what was sent, it is saved again.
+  type('agent-prompt', 'A');
+  assert.deepEqual(savedNote(), [page.t.agents.saveSuccess]);
+  // An edit made while the save is on its way is not part of it.
+  type('agent-prompt', 'C');
+  control(page.render(), page.t.agents.save).props.onClick();
+  type('agent-prompt', 'D');
+  await page.settle();
+  assert.equal(page.calls.at(-1).body.prompt, 'C');
+  assert.deepEqual(savedNote(), []);
+  all(page.render(), (node) => node.props?.['data-select'] === 'opus')[0].props.onValueChange('sonnet');
+  type('agent-prompt', 'C');
+  assert.deepEqual(savedNote(), [], 'the model changed since');
+});
+
 // ---------------------------------------------------------------- workflows
 
 const run = (wf_id, extra = {}) => ({ wf_id, name: wf_id, status: 'completed', source: 'hook+file', project_id: 'p1', team_id: 'team-9',
   phases: [{ title: 'Draft' }, { title: 'Review' }], agent_count: 4, planned_agent_count: 2, dynamic_nodes: 1,
   total_tokens: 41_300, live_tokens: 0, total_tool_calls: 146, duration_ms: 65 * 60_000, started_at: ago(70), completed_at: ago(5), ...extra });
 
-function workflowsPage({ runs = [], api = async () => ({}) } = {}) {
+/** The workflows page; the list answers as the service does, cut at the asked limit (50 unless asked). */
+function workflowsPage({ search = '', runs = [], api = async () => ({}) } = {}) {
   return pageHarness({
-    entry: 'pages/WorkflowsPage.tsx', exportName: 'WorkflowsPage', path: '/workflows', api,
-    answer: ([key]) => (key === 'projects' ? projects : key === 'workflows' ? { data: runs } : {}),
+    entry: 'pages/WorkflowsPage.tsx', exportName: 'WorkflowsPage', path: '/workflows', search, api,
+    answer: ([key, filters]) => (key === 'projects' ? projects
+      : key === 'workflows' ? { data: runs.filter((one) => !filters.status || one.status === filters.status).slice(0, filters.limit ?? 50) } : {}),
   });
 }
+/** What POST /api/workflows/reconcile answers (WorkflowReconcileResult). */
+const reconciled = (counts) => ({ success: true, ingested: 0, updated: 0, errors: 0, scanned: 0, ...counts });
+const toastOf = (page) => textOf(all(page.render(), (node) => node.props?.role === 'status')[0]);
 
 test('workflow runs show the running ones first, each with its phases, agents, plan, figures, all in words', () => {
   const page = workflowsPage({ runs: [run('done-1'), run('live-1', { status: 'running', live_tokens: 1200 })] });
@@ -263,18 +313,40 @@ test('workflow runs show the running ones first, each with its phases, agents, p
   for (const hint of [w.plannedDynamicHint(3), w.plannedStaticHint, w.plannedUnknownHint]) assertPlainWords(hint);
 });
 
-test('syncing the runs says what it added and updated, or why it failed', async (context) => {
+test('syncing the runs says what it added and updated, what it could not read, or why it failed', async (context) => {
   context.mock.timers.enable({ apis: ['setTimeout'] });
-  const synced = workflowsPage({ api: async () => ({ ingested: 2, updated: 1 }) });
-  control(synced.render(), synced.t.workflows.reconcile).props.onClick();
-  await synced.settle();
-  assert.deepEqual(synced.calls.at(-1), { path: '/api/workflows/reconcile', method: 'POST', body: {} });
-  assert.equal(textOf(all(synced.render(), (node) => node.props?.role === 'status')[0]), synced.t.workflows.synced(2, 1));
+  const sync = async (answer) => {
+    const page = workflowsPage({ api: async () => answer });
+    control(page.render(), page.t.workflows.reconcile).props.onClick();
+    await page.settle();
+    assert.deepEqual(page.calls.at(-1), { path: '/api/workflows/reconcile', method: 'POST', body: {} });
+    return toastOf(page);
+  };
+  const w = workflowsPage().t.workflows;
+  assert.equal(await sync(reconciled({ ingested: 2, updated: 1, scanned: 9 })), w.synced(2, 1));
+  // The service answers 200 with the files it failed on counted: they are said, not taken for "no change".
+  assert.equal(await sync(reconciled({ ingested: 1, errors: 2, scanned: 9 })), w.syncedWithErrors(1, 0, 2));
+  assert.equal(await sync(reconciled({ errors: 2, scanned: 2 })), w.syncReadNothing(2));
+  assert.equal(await sync(reconciled({})), w.noRunFiles);
 
   const failed = workflowsPage({ api: async () => { throw new Error('no run files'); } });
   control(failed.render(), failed.t.workflows.reconcile).props.onClick();
   await failed.settle();
-  assert.equal(textOf(all(failed.render(), (node) => node.props?.role === 'status')[0]), failed.t.workflows.syncFailed('no run files'));
+  assert.equal(toastOf(failed), failed.t.workflows.syncFailed('no run files'));
+});
+
+test('earlier runs are offered whenever the list came back full, whichever group its runs fall in', () => {
+  for (const status of ['interrupted', 'running', 'completed', '']) {
+    const runs = Array.from({ length: 120 }, (_, n) => run(`wf-${n}`, { status: status || (n % 2 ? 'running' : 'completed') }));
+    const page = workflowsPage({ search: status ? `status=${status}` : '', runs });
+    control(page.render(), page.t.workflows.earlier).props.onClick();
+    const tree = page.render();
+    assert.equal(all(tree, byData('data-workflow-row')).length, 100, status);
+    control(tree, page.t.workflows.earlier).props.onClick();
+    assert.equal(all(page.render(), byData('data-workflow-row')).length, 120, status);
+    // The last page was not full: nothing earlier.
+    assert.equal(all(page.render(), (node) => textOf(node) === page.t.workflows.earlier && node.props?.onClick).length, 0, status);
+  }
 });
 
 test('a workflow run opens on its status, figures and summary, and links to its project, not to a team as one', () => {

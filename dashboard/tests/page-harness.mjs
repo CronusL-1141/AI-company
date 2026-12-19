@@ -124,21 +124,21 @@ export function pageHarness({ entry, exportName, props = {}, answer = () => ({})
     useSyncExternalStore: (_subscribe, snapshot) => snapshot(),
   };
 
-  /** As TanStack's: pending until the hook's own onSuccess or onError has finished. */
+  /** As TanStack's: pending until the hook's own onSuccess or onError has finished; it keeps the last call's variables. */
   function mutation(options) {
     mutations.push(options);
-    const [state, setState] = slot({ status: 'idle', error: null, data: undefined });
+    const [state, setState] = slot({ status: 'idle', error: null, data: undefined, variables: undefined });
     const run = async (variables, callbacks = {}) => {
-      setState({ status: 'pending', error: null, data: undefined });
+      setState({ status: 'pending', error: null, data: undefined, variables });
       try {
         const data = await options.mutationFn(variables);
         await options.onSuccess?.(data, variables);
-        setState({ status: 'success', error: null, data });
+        setState({ status: 'success', error: null, data, variables });
         callbacks.onSuccess?.(data, variables);
         return data;
       } catch (error) {
         await options.onError?.(error, variables);
-        setState({ status: 'error', error, data: undefined });
+        setState({ status: 'error', error, data: undefined, variables });
         callbacks.onError?.(error, variables);
         throw error;
       }
@@ -148,7 +148,7 @@ export function pageHarness({ entry, exportName, props = {}, answer = () => ({})
       isPending: state.status === 'pending', isError: state.status === 'error', isSuccess: state.status === 'success',
       mutate: (variables, callbacks) => { pending.push(run(variables, callbacks).catch(() => {})); },
       mutateAsync: run,
-      reset: () => setState({ status: 'idle', error: null, data: undefined }),
+      reset: () => setState({ status: 'idle', error: null, data: undefined, variables: undefined }),
     };
   }
 

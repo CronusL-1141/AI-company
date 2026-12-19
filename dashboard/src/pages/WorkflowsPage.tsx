@@ -15,7 +15,7 @@ import { AgentStateBadge } from '@/components/workflows/AgentStateBadge';
 import { fmtDuration, isLiveStatus, RunStatusBadge, runStatusLabel } from '@/components/workflows/RunStatus';
 import {
   useReconcileWorkflows, useWorkflow, useWorkflowAgents, useWorkflows,
-  type WorkflowAgent, type WorkflowRun, type WorkflowStatus,
+  type ReconcileResult, type WorkflowAgent, type WorkflowRun, type WorkflowStatus,
 } from '@/api/workflows';
 import { originParam } from '@/lib/nodes';
 import { useNodeFilter } from '@/stores/nodeFilter';
@@ -76,6 +76,19 @@ function sourceName(t: Texts, source: string): string {
   return t.sources[source as keyof Texts['sources']] ?? source;
 }
 
+/**
+ * What a sync did, as the service counted it: it answers 200 with the files it could not read
+ * counted apart, and those are said, not taken for "no change".
+ */
+function syncOutcome(t: Texts, result: ReconcileResult): string {
+  if (result.errors > 0) {
+    return result.ingested + result.updated > 0
+      ? t.syncedWithErrors(result.ingested, result.updated, result.errors)
+      : t.syncReadNothing(result.errors);
+  }
+  return result.scanned > 0 ? t.synced(result.ingested, result.updated) : t.noRunFiles;
+}
+
 function phaseLine(run: WorkflowRun): string {
   return (run.phases ?? []).map((phase) => phase.title).join(' › ');
 }
@@ -128,7 +141,7 @@ export function WorkflowsPage() {
   const { showToast, toastNode } = useToast();
 
   const sync = () => reconcile.mutate(undefined, {
-    onSuccess: (result) => showToast(w.synced(result.ingested ?? 0, result.updated ?? 0)),
+    onSuccess: (result) => showToast(syncOutcome(w, result)),
     onError: (failure) => showToast(w.syncFailed(failure.message)),
   });
 
@@ -165,10 +178,11 @@ export function WorkflowsPage() {
         <section className="d-panel d-block" aria-label={w.recentSection}>
           <h3>{w.recentSection}<span className="num"> {rest.length}</span></h3>
           <div className="d-rows">{rest.map((run) => <WorkflowRow key={run.wf_id} run={run} t={w} />)}</div>
-          {runs.length >= limit && limit < MOST && (
-            <button type="button" className="d-btn" onClick={() => setLimit((n) => Math.min(n + PAGE, MOST))}>{w.earlier}</button>
-          )}
         </section>
+      )}
+      {/* A full answer may have more behind it, whichever group its runs fall in. */}
+      {runs.length >= limit && limit < MOST && (
+        <button type="button" className="d-btn" onClick={() => setLimit((n) => Math.min(n + PAGE, MOST))}>{w.earlier}</button>
       )}
     </div>
   );

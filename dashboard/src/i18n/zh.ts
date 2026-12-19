@@ -513,7 +513,6 @@ export const zh = {
     durationHoursMinutes: (h: number, m: number) => `${h}小时${m}分钟`,
     durationMinutes: (m: number) => `${m}分钟`,
     participantsCount: (n: number) => `${n} 人参与`,
-    agendaPrefix: '议程',
   },
   meetingDetail: {
     backToList: '会议',
@@ -1004,6 +1003,10 @@ export const zh = {
     reconciling: '同步中...',
     reconcileHint: '从各次运行留下的记录文件补齐这里缺的运行',
     synced: (added: number, updated: number) => `已同步：补进 ${added} 次，更新 ${updated} 次`,
+    syncedWithErrors: (added: number, updated: number, failed: number) =>
+      `已同步：补进 ${added} 次，更新 ${updated} 次；${failed} 个运行记录文件读不了`,
+    syncReadNothing: (failed: number) => `同步没读进任何运行：${failed} 个运行记录文件读不了`,
+    noRunFiles: '没有找到运行记录文件',
     syncFailed: (msg: string) => `同步失败：${msg}`,
     source: '数据来源',
     sources: { hook: '运行时上报', file: '记录文件', 'hook+file': '运行时上报与记录文件' },

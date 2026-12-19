@@ -40,7 +40,7 @@ export function NewMeetingDialog({ projectId, open, onOpenChange, onCreated }: {
     if (!ready) return;
     const name = topic.trim();
     create.mutate(
-      { team_id: teamId, topic: agenda.trim() ? `${name}\n\n${m.agendaPrefix}: ${agenda.trim()}` : name },
+      { team_id: teamId, topic: name, agenda: agenda.trim() },
       {
         onSuccess: () => {
           onCreated(name);
