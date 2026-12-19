@@ -2827,8 +2827,7 @@ class OverviewSession(BaseModel):
     """A session at work (a project summary's ``leaders``) and what it is doing.
 
     ``subagents_*`` are None when its lanes could not be read; ``subagents_working`` are
-    all the ``subagents_running`` and ``subagents_finished`` the latest of the
-    ``subagents_done``, each counted and listed from the same members.
+    all the ``subagents_running``, counted and listed from the same members.
     ``last_tool`` is None when no call was seen within the live window. ``folder`` is
     only looked for when the session has no title.
     """
@@ -2840,13 +2839,11 @@ class OverviewSession(BaseModel):
     title: str | None = None
     started_at: datetime | None = None
     last_active_at: datetime | None = None
-    leader_id: str | None = None  # the leader seen last: its calls are the session's own steps
     last_tool: str | None = None
     last_tool_running: bool = False
     subagents_running: int | None = None
     subagents_done: int | None = None
     subagents_working: list[OverviewHelper] | None = None  # in the order they were sent out
-    subagents_finished: list[OverviewHelper] | None = None  # newest first
     folder: str | None = None  # where it last wrote a file, inside its project when it can be
 
 

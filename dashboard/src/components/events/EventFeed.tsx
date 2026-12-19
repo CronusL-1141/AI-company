@@ -90,9 +90,12 @@ export function EventFeed({ projectId }: { projectId: string | undefined }) {
     ...typeQuery(type), source: source || undefined, limit, project_id: projectId, ...originParam(node),
   });
   const stored = useMemo(() => data?.data ?? [], [data?.data]);
-  // Pushed events name no machine, so a machine filter shows stored events only.
-  const events = useMemo(() => merged(stored, node === EVERY_NODE ? pushed : [], type, source, limit),
-    [stored, pushed, node, type, source, limit]);
+  // A pushed event names no machine, and its project only now and then (a status change names its
+  // task alone): narrowed to either, the list is the service's answer only, read again as the events
+  // table is written (refreshRules.ts). Every project on every machine also shows pushes as they come.
+  const live = node === EVERY_NODE && !projectId;
+  const events = useMemo(() => merged(stored, live ? pushed : [], type, source, limit),
+    [stored, pushed, live, type, source, limit]);
 
   const typeSource = (value: string) => {
     setTyped(value);

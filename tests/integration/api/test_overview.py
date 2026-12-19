@@ -152,7 +152,7 @@ async def test_twelve_sessions_in_three_projects(service):
         assert own == sorted(own)
     by_id = {row["session_id"]: row for row in sessions}
     assert {row["harness"] for row in sessions} == {"claude-code"}
-    assert all(row["leader_id"] and row["started_at"] for row in sessions)
+    assert all(row["started_at"] for row in sessions)
     assert (by_id[_session_id(0)]["subagents_running"], by_id[_session_id(0)]["subagents_done"]) == (1, 1)
     assert (by_id[_session_id(1)]["subagents_running"], by_id[_session_id(1)]["subagents_done"]) == (0, 0)
     assert (by_id[_session_id(4)]["last_tool"], by_id[_session_id(4)]["folder"]) == ("Write", "src/import")
@@ -209,30 +209,26 @@ async def test_lanes_that_cannot_be_read_leave_the_sessions(service, monkeypatch
     assert (session["subagents_running"], session["subagents_done"], session["last_tool"]) == (None, None, None)
 
 
-async def test_finished_subagents_are_listed_from_the_members_they_are_counted_from(service):
-    from aiteam.services.execution_lanes import FINISHED_LISTED
-
+async def test_a_sessions_subagents_are_counted_from_the_members_its_lanes_list(service):
     _, root = await service.project("shop")
     session = _session_id(7)
     await service.at_work(session, root)
     finished = []
-    # More than are listed, none of them with a tool call or a dispatch record to draw.
-    for n in range(FINISHED_LISTED + 2):
+    # None of them with a tool call or a dispatch record to draw.
+    for n in range(3):
         agent = (await service.hook("SubagentStart", session, root, agent_id=f"f{n}", agent_type="builder"))["agent_id"]
         assert (await service.http.put(f"/api/agents/{agent}/status", json={"status": "offline"})).status_code == 200
         finished.append(agent)
-    await service.hook("SubagentStart", session, root, agent_id="busy", agent_type="builder")
+    busy = (await service.hook("SubagentStart", session, root, agent_id="busy", agent_type="builder"))["agent_id"]
 
     [row] = (await service.overview())["sessions"]
     assert (row["subagents_running"], row["subagents_done"]) == (1, len(finished))
-    listed = row["subagents_finished"]
-    assert len(listed) == FINISHED_LISTED and {item["agent_id"] for item in listed} <= set(finished)
-    assert all(item["title"] and item["state"] in {"handed_back", "ended", "ended_unreported"} for item in listed)
-    times = [item["last_active_at"] for item in listed]
-    assert times == sorted(times, reverse=True)
+    assert [item["agent_id"] for item in row["subagents_working"]] == [busy]
+    # The done are counted, not listed: the overview names no finished helper, nor a leader of its own.
+    assert "subagents_finished" not in row and "leader_id" not in row
 
-    # Where the count's link goes: the whole session, its finished ones only. What the page is
-    # answered is the list, as it comes: as many lanes as the count, these and no other.
+    # Where the count's link goes: the whole session, its finished ones only, as many lanes as the
+    # count, these and no other.
     answer = await service.http.get("/api/execution/lanes", params={
         "session_id": session, "span": "all", "finished_only": "true", "limit": 100})
     assert answer.status_code == 200, answer.text
@@ -240,8 +236,6 @@ async def test_finished_subagents_are_listed_from_the_members_they_are_counted_f
     lanes = {lane["agent_id"]: lane for lane in body["lanes"]}
     assert len(body["lanes"]) == body["totals"]["lanes_in_window"] == row["subagents_done"]
     assert set(lanes) == set(finished)
-    assert {item["agent_id"]: item["title"] for item in listed} == {
-        item["agent_id"]: lanes[item["agent_id"]]["title"] for item in listed}
     both = await service.http.get("/api/execution/lanes", params={
         "session_id": session, "live_only": "true", "finished_only": "true"})
     assert both.status_code == 422

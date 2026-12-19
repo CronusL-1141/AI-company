@@ -107,7 +107,7 @@ const project = (id, name, counts = {}) => ({
 });
 const session = (id, projectId, extra = {}) => ({
   session_id: id, project_id: projectId, harness: 'claude-code', title: null, started_at: iso(30),
-  last_active_at: iso(1), leader_id: `leader-${id}`, last_tool: 'Bash', last_tool_running: true,
+  last_active_at: iso(1), last_tool: 'Bash', last_tool_running: true,
   subagents_running: 0, subagents_done: 0, folder: null, ...extra,
 });
 const answer = (extra = {}) => ({
@@ -268,7 +268,7 @@ test('a project picked lists its sessions at work, each on one row with its help
     harness: 'claude-code', last_tool: 'Edit', started_at: iso(9), last_active_at: iso(2), ...extra });
   const overview = answer({ projects: [project('p1', 'Shop')],
     sessions: [session('s1', 'p1', { title: 'Checkout', subagents_running: 2, subagents_done: 1,
-      subagents_working: [helper('l0'), helper('l1', { last_tool: 'Bash' })], subagents_finished: [helper('l2')] }),
+      subagents_working: [helper('l0'), helper('l1', { last_tool: 'Bash' })] }),
     session('s2', 'p1', { title: 'Refunds', harness: 'codex', subagents_running: 0, last_tool: 'Read' })] });
   // A session's address (an older link) opens the same pane: its project's.
   for (const search of ['?project=p1', '?session=s1']) {

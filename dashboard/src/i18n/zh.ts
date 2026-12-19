@@ -152,10 +152,6 @@ export const zh = {
     refreshed: (time: string) => `已刷新 ${time}`,
     monitorHow: '采样怎么进行',
   },
-  status: {
-    connected: '已连接',
-    disconnected: '未连接',
-  },
   common: {
     loading: '加载中...',
     save: '保存',
@@ -166,7 +162,6 @@ export const zh = {
     add: '添加',
     edit: '编辑',
     back: '返回',
-    noData: '暂无数据',
     loadFailed: (msg: string) => `加载失败: ${msg}`,
     submitFailed: (msg: string) => `提交失败：${msg}`,
     submitting: '提交中...',
@@ -1152,7 +1147,6 @@ export const zh = {
     cancelFailed: (reason: string) => `没能取消：${reason}`,
     noBatches: '还没有批次',
     batchFigures: '批次概况',
-    figBatches: '批次',
     batchStatus: { pending_approval: '待批准', approved: '已批准', running: '运行中', completed: '已完成', cancelled: '已取消' } as Record<string, string>,
     triggeredBy: { user: '你', manual: '手动', cron: '定时' } as Record<string, string>,
     candidates: (n: number) => `${n} 个候选仓`,

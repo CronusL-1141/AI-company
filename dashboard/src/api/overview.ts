@@ -51,8 +51,6 @@ export interface OverviewSession {
   title: string | null;
   started_at: string | null;
   last_active_at: string | null;
-  /** The leader seen last: its calls are the session's own steps. */
-  leader_id: string | null;
   /** Null: no call seen within the live window. */
   last_tool: string | null;
   last_tool_running: boolean;
@@ -61,8 +59,6 @@ export interface OverviewSession {
   subagents_done: number | null;
   /** Every one of the running, in the order they were sent out, from the members they are counted from. */
   subagents_working: OverviewHelper[] | null;
-  /** The latest of the done, newest first, from the members they are counted from. */
-  subagents_finished: OverviewHelper[] | null;
   /** Where it last wrote a file; only looked for when it has no title. */
   folder: string | null;
 }

@@ -187,5 +187,8 @@ test('work in progress is blue everywhere, and a task still to do is grey', () =
   const tone = (status) => exports.statusConfig(status, { taskCard: labels }).className;
   assert.equal(tone('pending'), 'bg-muted text-muted-foreground');
   assert.equal(tone('running'), 'bg-info-soft text-info-ink');
-  assert.ok(!/warning/.test(tone('pending')) && exports.STALE_TEXT === 'text-warning-ink');
+  assert.ok(!/warning/.test(tone('pending')));
+  // A card's warnings over the grey of its lines: amber for stale work and a stopped executor, rose for stuck work and a wait on the user.
+  assert.match(pages, /^\.d-task \.m \.warn, \.d-task \.n\.warn \{ color: var\(--warning-ink\); \}$/m);
+  assert.match(pages, /^\.d-task \.m \.bad, \.d-task \.n\.bad \{ color: var\(--destructive-ink\); \}$/m);
 });

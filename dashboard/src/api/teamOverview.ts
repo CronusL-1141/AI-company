@@ -56,8 +56,9 @@ export function useLiveTeamAgents(node: string | null, projectId?: string) {
 const OPENED_MEMBERS = 50;
 
 /**
- * The latest members of the active teams (or of one) besides the working ones. Many rows
- * that hardly change, so no event refreshes them.
+ * The latest members of the active teams (or of one) besides the working ones. Many rows that
+ * change only as members come and go, so no write is pushed to them: an answer of the working
+ * half with other members has them read again (refreshRules.ts followWorkingMembers).
  */
 export function useRecentMembers(
   node: string | null, { projectId, teamId }: { projectId?: string; teamId?: string }, enabled: boolean,

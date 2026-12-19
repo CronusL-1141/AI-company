@@ -36,10 +36,10 @@ export function LiveMember({ agent }: { agent: TeamOverviewAgent }) {
         </span>
         {on && <small className="cut" title={on}>{on}</small>}
         {step && words && (
-          // Only what it acted on gives way to a long command: the step and how long ago stay in view.
-          <small className="d-step">
-            <span>{words.doing}</span>
-            <span className="cut" title={step.target}>{words.target}</span>
+          // How long ago stays in view; what it acted on gives way first, a long tool name next (pages.css .d-step).
+          <small className="d-step" title={`${words.doing} ${step.target}`}>
+            <span className="cut tool">{words.doing}</span>
+            <span className="cut target">{words.target}</span>
             <span>· <RelativeTime date={step.at} /></span>
           </small>
         )}
