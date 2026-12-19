@@ -3,7 +3,6 @@ import { Link, useLocation } from 'react-router-dom';
 import { Ellipsis } from 'lucide-react';
 import { useNoticeSummary } from '@/api/notices';
 import { Mark } from '@/components/desk/Bot';
-import { useMinuteClock } from '@/components/desk/clock';
 import { DENSE_AFTER, picked, pickFromSearch } from '@/components/desk/deskModel';
 import { RunList } from '@/components/desk/RunList';
 import { useCutTip } from '@/components/desk/tip';
@@ -53,7 +52,6 @@ export function DeskRail() {
   const { pathname, search } = useLocation();
   const [moreOpen, setMoreOpen] = useMoreOpen();
   const overview = useDeskOverview();
-  const now = useMinuteClock();
   const tip = useCutTip();
   const data = overview.data;
   const selection = pathname === '/' && data ? picked(data, pickFromSearch(new URLSearchParams(search)), false) : null;
@@ -69,9 +67,9 @@ export function DeskRail() {
       </nav>
       <div
         className={cn('d-runs', (data?.sessions?.length ?? 0) > DENSE_AFTER && 'dense')}
-        role="group" aria-label={desk.runs} {...tip.handlers}
+        role="group" aria-label={desk.nav.projects} {...tip.handlers}
       >
-        {data ? <RunList overview={data} selection={selection} now={now} />
+        {data ? <RunList overview={data} selection={selection} />
           : overview.isPending && overview.fetchStatus === 'fetching' && <div className="d-slots"><i /><i /><i /></div>}
       </div>
       <NavLink item={SETTINGS_NAV} className="d-settings" />

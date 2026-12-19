@@ -1,1 +1,0 @@
-import{T as t,U as s}from"./index-zUxECweX.js";function r(e,i=50){return t({queryKey:["activities",e,i],queryFn:()=>s(`/api/agents/${e}/activities?limit=${i}`),enabled:!!e})}function u(e){return t({queryKey:["team-activities",e],queryFn:()=>s(`/api/teams/${e}/activities?limit=100&fields=row`),enabled:!!e,refetchInterval:3e4})}export{u as a,r as u};

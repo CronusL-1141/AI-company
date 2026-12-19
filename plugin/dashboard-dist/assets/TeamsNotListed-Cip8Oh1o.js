@@ -1,0 +1,1 @@
+import{u as s,j as o}from"./index-CT9ykAhB.js";function m({count:t}){const e=s();return t<=0?null:o.jsx("p",{className:"px-2 py-1.5 text-xs text-muted-foreground",children:e.common.teamsNotListed(t)})}export{m as T};

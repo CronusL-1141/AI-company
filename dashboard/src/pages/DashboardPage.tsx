@@ -1,12 +1,11 @@
 import { useSearchParams } from 'react-router-dom';
 import { Check } from 'lucide-react';
 import type { Overview } from '@/api/overview';
-import { Bot, hostClass } from '@/components/desk/Bot';
+import { Bot } from '@/components/desk/Bot';
 import { useMinuteClock } from '@/components/desk/clock';
 import { ago, picked, pickFromSearch, sessionsKnown, type Selection } from '@/components/desk/deskModel';
 import { ProjectPane } from '@/components/desk/ProjectPane';
 import { RunList } from '@/components/desk/RunList';
-import { SessionPane } from '@/components/desk/SessionPane';
 import { useDeskOverview } from '@/components/desk/useDeskOverview';
 import { Loading } from '@/components/shared/Loading';
 import { PHONE, useMedia } from '@/hooks/useMedia';
@@ -16,13 +15,11 @@ import { serverTimeMs } from '@/lib/datetime';
 const RECENT_SHOWN = 6;
 const NEXT_SHOWN = 6;
 
-/** Whatever is picked on the left, on a card of its own. */
+/** The project picked on the left, on a card of its own. */
 function Pane({ overview, selection, now }: { overview: Overview; selection: NonNullable<Selection>; now: number }) {
-  const session = selection.kind === 'session' ? overview.sessions?.find((s) => s.session_id === selection.id) : undefined;
   return (
-    <section className={`d-pane ${session ? hostClass(session.harness) : ''}`}>
-      {session ? <SessionPane key={session.session_id} session={session} overview={overview} now={now} />
-        : <ProjectPane projectId={selection.id} overview={overview} now={now} />}
+    <section className="d-pane">
+      <ProjectPane projectId={selection.id} overview={overview} now={now} />
     </section>
   );
 }
@@ -85,10 +82,10 @@ export function DashboardPage() {
   const selection = picked(data, pickFromSearch(search), phone);
   const pane = selection && <Pane overview={data} selection={selection} now={now} />;
   const idle = sessionsKnown(data) && data.sessions?.length === 0;
-  const projectId = selection?.kind === 'project' ? selection.id : null;
+  const projectId = selection?.id ?? null;
   // On a phone the list is on the page (there is no rail) and the picked one opens under its row.
   const main = phone && !idle
-    ? <div className="d-phone-runs"><RunList overview={data} selection={selection} now={now} inline={pane} /></div>
+    ? <div className="d-phone-runs"><RunList overview={data} selection={selection} inline={pane} /></div>
     : (!phone && pane) || <Rest overview={data} idle={idle} />;
   return (
     <div className="d-board">
