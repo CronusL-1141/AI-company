@@ -30,15 +30,3 @@ export function useEvents(filters?: EventFilters) {
     queryFn: () => apiFetch<APIListResponse<Event>>(eventsUrl(filters)),
   });
 }
-
-/** The latest 100 task failure analyses, then the latest 100 task failures. */
-export function useFailureEvents(projectId?: string) {
-  const params = new URLSearchParams({ limit: '100' });
-  for (const type of ['task.failure_analyzed', 'task.failed']) params.append('each_type', type);
-  if (projectId) params.set('project_id', projectId);
-  return useQuery({
-    queryKey: ['failure-events', projectId],
-    queryFn: () => apiFetch<APIListResponse<Event>>(`/api/events?${params}`),
-    select: (page) => page.data,
-  });
-}

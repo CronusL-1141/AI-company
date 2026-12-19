@@ -41,6 +41,7 @@ def _calls(url: str) -> dict:
         "lane_totals": lane_queries.lane_totals(url, ["a", "b"]),
         "latest_calls": lane_queries.latest_calls(url, ["a", "b"], NOW - timedelta(minutes=15)),
         "latest_written_files": lane_queries.latest_written_files(url, ["a", "b"]),
+        "latest_steps": lane_queries.latest_steps(url, ["a", "b"]),
         "compact_times": lane_queries.compact_times(url, "s", NOW - timedelta(hours=6), NOW),
         "session_workflow_runs": lane_queries.session_workflow_runs(url, "s"),
         "workflow_runs_by_wf_id": lane_queries.workflow_runs_by_wf_id(url, ["wf_1"]),

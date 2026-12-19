@@ -2898,8 +2898,34 @@ class DashboardAgent(BaseModel):
         return ctx_tier_of(self.ctx_tokens)
 
 
-class LiveAgentTeam(BaseModel):
-    """An active team's members for Agent Live; ``agents`` can hold only some of them."""
+# The longest target an AgentStep carries: one line of a card, its whole text on hover.
+AGENT_STEP_TARGET_CHARS = 200
+
+
+class AgentStep(BaseModel):
+    """A member's latest tool call: the tool, what it was called on (its input summary, cut
+    to AGENT_STEP_TARGET_CHARS) and when."""
+
+    tool: str
+    target: str
+    at: datetime
+
+
+class LiveAgent(DashboardAgent):
+    """A member as Agent Live shows it: besides its task, what it was sent to do and its latest step.
+
+    ``dispatch_title`` is the title of the dispatch that sent it, as its lane is titled
+    (aiteam.services.execution_lanes); None for a leader and wherever no dispatch was
+    recorded for it. ``last_step`` is None when no tool call of it was recorded. The
+    context fields it inherits use the ctx_watermark metric, as on DashboardAgent.
+    """
+
+    dispatch_title: str | None = None
+    last_step: AgentStep | None = None
+
+
+class TeamMembers(BaseModel):
+    """A team with its member counts; ``agents`` can hold only some of the members."""
 
     id: str
     name: str
@@ -2908,7 +2934,18 @@ class LiveAgentTeam(BaseModel):
     agents: list[DashboardAgent] = Field(default_factory=list)
 
 
-class DashboardTeamSummary(LiveAgentTeam):
+class LiveAgentTeam(TeamMembers):
+    """An active team's members for Agent Live and the project page.
+
+    ``created_at`` is when the team was formed (a session's team: when the session
+    started); Agent Live keeps its groups in that order.
+    """
+
+    created_at: datetime
+    agents: list[LiveAgent] = Field(default_factory=list)
+
+
+class DashboardTeamSummary(TeamMembers):
     """One team's contribution to Dashboard counts and cards."""
 
     project_id: str | None

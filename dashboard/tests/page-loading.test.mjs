@@ -78,7 +78,7 @@ test('pushed and stored events are one list by time, and the limit cuts its olde
   const h = harness({ answers: { projects, events: { data: stored, total: 50 } } }); // the page starts at 50 rows
   const { useWSStore } = h.load('stores/websocket.ts');
   pushed.toReversed().forEach((event) => useWSStore.getInitialState().events.unshift(event));
-  const html = h.html('pages/EventsPage.tsx', 'EventsPage');
+  const html = h.html('components/events/EventFeed.tsx', 'EventFeed');
   // Each row names its event's type on its tag.
   const shown = [...html.matchAll(/title="(pushed\.\w+|cc\.tool_use)"/g)].map(([, type]) => type);
   assert.equal(shown.length, 50);
@@ -155,7 +155,6 @@ test('every page loads its code when it is opened, and any other address has the
   assert.ok(loaded.size > 20);
   const gated = app.match(/<Route element={<NeedsCurrentService \/>}>([\s\S]*?)\n {14}<\/Route>/)[1];
   assert.deepEqual([...gated.matchAll(/<ErrorBoundary><(\w+)/g)].map(([, name]) => name).sort(), [
-    'AgentLivePage', 'AnalyticsPage', 'DashboardPage', 'EcosystemResearchPage', 'FailuresPage', 'MeetingsPage', 'ProjectDetailPage',
-    'ProjectsPage']);
+    'ActivityPage', 'AgentLivePage', 'DashboardPage', 'EcosystemResearchPage', 'MeetingsPage', 'ProjectDetailPage', 'ProjectsPage']);
   assert.match(app, /<Route path="\*" element={<NotFoundPage \/>} \/>/);
 });

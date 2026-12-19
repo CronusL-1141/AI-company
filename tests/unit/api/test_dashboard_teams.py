@@ -1,19 +1,22 @@
 """Dashboard team projections read persisted rows through their HTTP routes."""
 
 from collections.abc import AsyncIterator
-from datetime import UTC, datetime
+from contextlib import contextmanager
+from datetime import UTC, datetime, timedelta
 
 import httpx
 import pytest
 from fastapi import FastAPI
+from sqlalchemy import event
 
 from aiteam.api import deps
 from aiteam.api.routes import teams
 from aiteam.memory.store import MemoryStore
 from aiteam.orchestrator.team_manager import TeamManager
+from aiteam.storage.agent_dispatches import AgentDispatchRepository
 from aiteam.storage.connection import get_engine
 from aiteam.storage.repository import StorageRepository
-from aiteam.types import TaskStatus
+from aiteam.types import AGENT_STEP_TARGET_CHARS, AgentDispatch, DispatchKind, HarnessId, TaskStatus
 
 
 @pytest.fixture
@@ -140,7 +143,8 @@ async def test_live_agents_filter_teams_and_keep_member_origin_and_watermark(cli
     all_visible = await _get_data(http, "/dashboard/live-agents")
     assert [team["id"] for team in all_visible] == [empty.id, remote.id, selected.id]
     assert all_visible[0]["agents"] == all_visible[1]["agents"] == []
-    assert set(all_visible[2]) == {"id", "name", "agent_count", "leader_count", "agents"}
+    assert set(all_visible[2]) == {"id", "name", "created_at", "agent_count", "leader_count", "agents"}
+    assert datetime.fromisoformat(all_visible[2]["created_at"]) == selected.created_at
     assert (all_visible[2]["agent_count"], all_visible[2]["leader_count"]) == (2, 1)
     assert [agent["id"] for agent in all_visible[2]["agents"]] == [busy.id, waiting.id]
 
@@ -157,18 +161,84 @@ async def test_live_agents_filter_teams_and_keep_member_origin_and_watermark(cli
 
     old_status = await _get_data(http, f"/{selected.id}/status")
     projected = filtered[0]["agents"][0]
-    assert set(projected) == {
+    row_fields = {
         "id", "team_id", "name", "role", "status", "origin_node", "session_id", "harness",
         "last_active_at", "current_task", "ctx_pct", "ctx_tokens", "ctx_window", "ctx_tier",
         "cc_tool_use_id", "created_at",
     }
-    assert projected == {key: old_status["agents"][0][key] for key in projected}
+    assert set(projected) == row_fields | {"dispatch_title", "last_step"}
+    assert {key: projected[key] for key in row_fields} == {key: old_status["agents"][0][key] for key in row_fields}
     assert projected["ctx_tier"] == "reuse"
     assert projected["origin_node"] == "member-node"
 
     await repo.update_agent(busy.id, status="waiting")
     updated = await _get_data(http, "/dashboard/live-agents", params={"project_id": project.id})
     assert updated[0]["agents"][0]["status"] == "waiting"
+
+
+@contextmanager
+def _reads(repo: StorageRepository):
+    """The SELECT statements run on the repository's database meanwhile."""
+    statements: list[str] = []
+
+    def capture(conn, cursor, statement, parameters, context, executemany):
+        if statement.lstrip().upper().startswith(("SELECT", "WITH")):
+            statements.append(statement)
+
+    engine = get_engine(repo.db_url).sync_engine
+    event.listen(engine, "before_cursor_execute", capture)
+    try:
+        yield statements
+    finally:
+        event.remove(engine, "before_cursor_execute", capture)
+
+
+async def test_live_agents_say_what_each_member_was_sent_to_do_and_its_latest_step(client):
+    """Agent Live's cards read both off this one answer, matched as the session's lanes match
+    them, in as many reads for ten members as for four."""
+    http, repo = client
+    team = await repo.create_team("session-1234abcd", "coordinate")
+    leader = await repo.create_agent(team_id=team.id, name="cc-leader", role="leader", session_id="s1")
+    named = await repo.create_agent(
+        team_id=team.id, name="builder", role="builder", session_id="s1", cc_tool_use_id="h-named")
+    codex = await repo.create_agent(
+        team_id=team.id, name="Sagan", role="explorer", session_id="s1", cc_tool_use_id="h-codex",
+        harness=HarnessId.CODEX)
+    quiet = await repo.create_agent(
+        team_id=team.id, name="quiet", role="builder", session_id="s1", cc_tool_use_id="h-quiet")
+    dispatches = AgentDispatchRepository(repo.db_url)
+    await dispatches.record(AgentDispatch(
+        id="d-named", session_id="s1", kind=DispatchKind.DISPATCH, subject_host_id="h-named",
+        harness=HarnessId.CLAUDE_CODE, title="Write the design", occurred_at=named.created_at))
+    # A Codex spawn names no agent: it is the child born closest after it.
+    await dispatches.record(AgentDispatch(
+        id="d-codex", session_id="s1", kind=DispatchKind.DISPATCH, harness=HarnessId.CODEX,
+        title="reviewer", occurred_at=codex.created_at - timedelta(seconds=5)))
+    t0 = datetime(2026, 12, 1, 10, tzinfo=UTC)
+    await repo.create_activity(named.id, "s1", "Read", "/repo/a.py", timestamp=t0)
+    await repo.create_activity(named.id, "s1", "Edit", "/repo/src/b.py", timestamp=t0 + timedelta(minutes=2))
+    await repo.create_activity(named.id, "s1", "Grep", "older", timestamp=t0 - timedelta(days=3))
+    await repo.create_activity(codex.id, "s1", "Bash", "x" * 300, timestamp=t0 + timedelta(minutes=1))
+    await repo.create_activity(leader.id, "s1", "Bash", "git status", timestamp=t0 + timedelta(minutes=3))
+
+    with _reads(repo) as reads:
+        teams_read = await _get_data(http, "/dashboard/live-agents")
+    members = {member["id"]: member for member in teams_read[0]["agents"]}
+    assert (members[named.id]["dispatch_title"], members[named.id]["last_step"]) == (
+        "Write the design", {"tool": "Edit", "target": "/repo/src/b.py", "at": "2026-12-01T10:02:00Z"})
+    assert members[codex.id]["dispatch_title"] == "reviewer"
+    assert members[codex.id]["last_step"]["target"] == "x" * AGENT_STEP_TARGET_CHARS
+    assert (members[leader.id]["dispatch_title"], members[leader.id]["last_step"]["target"]) == (None, "git status")
+    assert (members[quiet.id]["dispatch_title"], members[quiet.id]["last_step"]) == (None, None)
+
+    # Six more members, in a session of their own, ask nothing more of the database.
+    for number in range(6):
+        more = await repo.create_agent(
+            team_id=team.id, name=f"more-{number}", role="builder", session_id="s2", cc_tool_use_id=f"h-{number}")
+        await repo.create_activity(more.id, "s2", "Read", f"/repo/{number}.py", timestamp=t0)
+    with _reads(repo) as more_reads:
+        assert len((await _get_data(http, "/dashboard/live-agents"))[0]["agents"]) == 10
+    assert len(more_reads) == len(reads)
 
 
 async def _team_with_members(repo, name: str, *, working: int, others: int, **team):

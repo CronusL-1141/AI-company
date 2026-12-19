@@ -24,7 +24,7 @@ AI Team OS 是 **Claude Code 与 Codex 共享的工作底座**。任务、项目
 [![MCP](https://img.shields.io/badge/MCP-Protocol-orange)](https://modelcontextprotocol.io)
 [![Stars](https://img.shields.io/github/stars/CronusL-1141/AI-company?style=flat)](https://github.com/CronusL-1141/AI-company)
 
-**127** 个 MCP 工具 · **289** 个 REST 端点 · **26** 个 Dashboard 页面 · **8** 个 Agent 模板 · **42** 个生态研究工具 · **44** 项红线机检不变量
+**127** 个 MCP 工具 · **289** 个 REST 端点 · **24** 个 Dashboard 页面 · **8** 个 Agent 模板 · **42** 个生态研究工具 · **44** 项红线机检不变量
 
 ---
 
@@ -129,7 +129,7 @@ OS 记录的一切——任务 memo、报告、任务——都成为可召回的
 
 - **任务墙**：待办 / 进行中 / 已完成实时看板，事件驱动 + 智能匹配 Agent + 卡死检测
 - **8 种结构化会议模板**（关键词自动匹配，基于六顶思考帽 / DACI / Design Sprint 方法论）——每次会议必须产出可执行结论，"讨论了但没决定"不是有效结果
-- **共享 React 19 Dashboard**：项目任务墙、报告、Agent 活动、事件与 Analytics，同 Claude 专属的 Workflow 和模型治理视图并列呈现。
+- **共享 React 19 Dashboard**：项目任务墙、报告、Agent 活动与「活动」页（上方是近一天的图表，下方是事件流水），同 Claude 专属的 Workflow 和模型治理视图并列呈现。
 
 ### 8. 可接续的工作
 
@@ -147,7 +147,7 @@ OS 记录的一切——任务 memo、报告、任务——都成为可召回的
 OS 将已记录事实与推断、缺失信息分开：
 
 - **宿主原生身份**：Claude 文件观测与 Codex 精确原生会话元数据各自独立。Codex 的 nickname 和父链确定成员身份，不靠角色文本或 ID 外观推断。
-- **新鲜度与归属**：当前实现结合已持久化的项目/会话关系及近期活动，将当前工作与历史行分开；事件和 Analytics 项目筛选遵循已记录归属。
+- **新鲜度与归属**：当前实现结合已持久化的项目/会话关系及近期活动，将当前工作与历史行分开；「活动」页的项目筛选遵循已记录归属。
 - **可靠工具记录**：稳定 Codex 调用 ID 跨重投与 API 重启关联开始、完成。后续 Hook 可在有界限制内补投完成元数据；缺少可信起止证据时，时长保持未知。
 - **Workflow 遥测**：Claude Workflow 视图对账落盘 journal 与持久观测，并使用精确项目路径归属。
 
@@ -304,7 +304,7 @@ Codex native agents       -> Codex MCP / hook adapter /       |
 ### 五层技术架构
 
 ```
-Layer 5: Web Dashboard    — React 19 + TypeScript + Shadcn UI（26 个页面）
+Layer 5: Web Dashboard    — React 19 + TypeScript + Shadcn UI（24 个页面）
 Layer 4: CLI + REST API   — Typer + FastAPI
 Layer 3: Team Orchestrator — LangGraph StateGraph（可选 extra — 仅 CLI 图执行需要）
 Layer 2: Memory Manager   — 内置 SQLite 存储 + 纯 Python BM25 检索
@@ -966,7 +966,7 @@ Claude Code 可将分发版安装为原生 Agent 定义，包括 Claude Code 配
 - [x] 8 种结构化会议模板，支持关键词自动匹配
 - [x] Agent 模板库与推荐引擎；2026-11 按工作形态改版为 8 个 Agent 模板，带项目槽位
 - [x] 四层防线规则体系（37 条规则）+ 行为强制
-- [x] Dashboard 指挥中心（React 19）— 26 个页面，含 `/workflows` 泳道、Workflow 详情、Ecosystem 套件、`/usage/overview` 各项目用量与走势（含 API 等值金额）、`/usage/accounts` 套餐可用量与模型治理 Settings
+- [x] Dashboard 指挥中心（React 19）— 24 个页面，含 `/workflows` 泳道、Workflow 详情、Ecosystem 套件、`/usage/overview` 各项目用量与走势（含 API 等值金额）、`/usage/accounts` 套餐可用量与模型治理 Settings
 - [x] 127 个 MCP 工具，分布在 20 个模块中
 - [x] CC Workflow 观测层（自动追踪 + /workflows Dashboard + workflow_list / workflow_get / workflow_reconcile）
 - [x] 知识层——零 LLM 引用图谱 + 三臂 RRF 统一检索（v1.8.0）
@@ -1036,7 +1036,7 @@ ai-team-os/
 │   ├── agent-templates/ — 带项目槽位的模板源（aiteam agents compose）
 │   ├── harness/codex/ — 独立 Codex 适配器、Hook 清单与 helper
 │   └── .claude-plugin/ — Claude Code 插件清单
-├── dashboard/         — React 19 前端（26 个页面）
+├── dashboard/         — React 19 前端（24 个页面）
 ├── scripts/           — 预检 + 红线不变量机检（含 README 数字机检）
 ├── docs/              — 设计文档 + 生态集成配方
 ├── tests/             — 单测、集成与端到端检查

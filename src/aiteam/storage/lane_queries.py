@@ -10,6 +10,7 @@ that with EXPLAIN QUERY PLAN.
 
 from __future__ import annotations
 
+import json
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
@@ -20,11 +21,13 @@ from aiteam.storage.connection import get_session
 from aiteam.storage.models import AgentModel, TeamModel, WorkflowRunModel
 from aiteam.storage.utc_type import UtcDateTime
 from aiteam.types import (
+    AGENT_STEP_TARGET_CHARS,
     AGENT_TASK_LINK_FROM_KIND,
     AGENT_TASK_LINK_TO_KIND,
     AGENT_TASK_LINK_TYPE,
     LANE_ACTIVE_SLOT_SECONDS,
     Agent,
+    AgentStep,
     SessionRunKind,
     Team,
     WorkflowRun,
@@ -213,6 +216,25 @@ async def latest_calls(db_url: str, agent_ids: Sequence[str], since: datetime) -
     async with get_session(db_url) as session:
         return [LatestCall(agent_id=row.agent_id, at=row.at, tool=row.tool_name, running=row.status == "running")
                 for row in await session.execute(statement)]
+
+
+async def latest_steps(db_url: str, agent_ids: Sequence[str]) -> dict[str, AgentStep]:
+    """Each agent's latest tool call, whenever it was, by agent id; an agent without one is left out.
+
+    One index seek per agent (the newest row of ix_agent_activities_agent_time), not a read
+    of its whole history.
+    """
+    if not agent_ids:
+        return {}
+    statement = text(
+        "SELECT a.agent_id, a.timestamp AS at, a.tool_name,"
+        f" substr(coalesce(a.input_summary, ''), 1, {AGENT_STEP_TARGET_CHARS}) AS target"
+        " FROM agent_activities AS a WHERE a.rowid IN (SELECT (SELECT l.rowid FROM agent_activities AS l"
+        " WHERE l.agent_id = ids.value ORDER BY l.timestamp DESC LIMIT 1) FROM json_each(:ids) AS ids)"
+    ).bindparams(bindparam("ids", json.dumps(sorted(set(agent_ids))))).columns(at=UtcDateTime)
+    async with get_session(db_url) as session:
+        return {row.agent_id: AgentStep(tool=row.tool_name, target=row.target, at=row.at)
+                for row in await session.execute(statement)}
 
 
 # Calls whose input summary is the file they write (Claude Code; a Codex patch names none there).

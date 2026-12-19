@@ -170,6 +170,30 @@ def test_history_rows_summarise_sessions_per_project(world):
     assert _request(world["api"], "GET", "/api/projects/nobody/session-runs")[0] == 404
 
 
+def _live_members(world: dict) -> dict[str, dict]:
+    """Every member Agent Live is given, by OS agent id."""
+    teams = _get(world["api"], "/api/teams/dashboard/live-agents")["data"]
+    return {member["id"]: member for team in teams for member in team["agents"]}
+
+
+def test_agent_live_says_what_each_subagent_was_sent_to_do_and_its_latest_step(world):
+    s = _busy_session(world)
+    ids = _agent_ids(world, s)
+    members = _live_members(world)
+    step = {host: (members[ids[host]]["dispatch_title"], members[ids[host]]["last_step"]["tool"],
+                   members[ids[host]]["last_step"]["target"]) for host in (CHILD_A, CHILD_B, CHILD_C, CHILD_D)}
+    assert step == {
+        # The hook records a handback's whole input (it names no field to keep).
+        CHILD_A: ("设计稿", "SubagentHandback", "{'message': '第二次交卷'}"),
+        CHILD_B: ("返回体瘦身", "Read", "/repo/b.py"),
+        CHILD_C: ("复现探针", "Grep", "x"),
+        # Its receipt was stripped: the dispatch is the one sent closest before it started.
+        CHILD_D: ("大派工", "Read", "/repo/d.py"),
+    }
+    leader = members[ids["leader"]]
+    assert leader["dispatch_title"] is None and leader["last_step"]["tool"] == "Agent"
+
+
 def _codex_observation(root: str, child: str | None = None) -> dict:
     return {"version": 1, "actor_id": child or root, "root_session_id": root,
             "parent_thread_id": root if child else None, "source_kind": "subagent" if child else "cli",
@@ -204,3 +228,7 @@ def test_codex_spawn_is_paired_with_its_child_by_time(world):
     assert sub["parent_agent_id"] == lanes["leader"]["agent_id"] and sub["state"] == "running"
     detail = _get(api, f"/api/execution/lanes/{sub['agent_id']}")
     assert detail["dispatch"]["paired_by_time"] is True and detail["handback"] is None
+    # Agent Live pairs it the same way, beside the child's latest step.
+    member = _live_members(world)[sub["agent_id"]]
+    assert (member["dispatch_title"], member["last_step"]["tool"], member["last_step"]["target"]) == (
+        "reviewer", "Bash", "true")

@@ -63,7 +63,6 @@ REQUESTS = [
     ("briefings", "/api/leader-briefings?status=pending&real_only=true"),
     ("project-task-wall", "/api/projects/PROJECT/task-wall?limit=500&fields=card"),
     ("events", "/api/events?limit=50"),
-    ("failure-events", "/api/events?limit=100&each_type=task.failure_analyzed&each_type=task.failed"),
     ("decisions", "/api/decisions?team_id=TEAM&limit=50"),
     ("workflows", "/api/workflows?fields=card"),
     ("workflows", "/api/workflows/RUN"),

@@ -4,15 +4,29 @@ import type { Agent, APIResponse } from '@/types';
 import { apiFetch } from './client';
 import { TEAM_LIVE_AGENTS, TEAM_RECENT_MEMBERS } from './teamOverviewKeys';
 
+/** A member's latest tool call (aiteam.types.AgentStep): the tool, its input summary cut short, when. */
+export interface AgentStep {
+  tool: string;
+  target: string;
+  at: string;
+}
+
 export type TeamOverviewAgent = Pick<Agent,
   | 'id' | 'team_id' | 'name' | 'role' | 'status'
   | 'origin_node' | 'session_id' | 'harness' | 'last_active_at' | 'current_task'
   | 'ctx_pct' | 'ctx_tokens' | 'ctx_window' | 'ctx_tier' | 'cc_tool_use_id' | 'created_at'
->;
+> & {
+  /** The title of the dispatch that sent it; null for a leader and where none was recorded. */
+  dispatch_title: string | null;
+  /** Null when no tool call of it was recorded. */
+  last_step: AgentStep | null;
+};
 
-interface LiveTeam {
+export interface LiveTeam {
   id: string;
   name: string;
+  /** When the team was formed: a session's team, when the session started. */
+  created_at: string;
   /** Every member, listed or not. */
   agent_count: number;
   leader_count: number;

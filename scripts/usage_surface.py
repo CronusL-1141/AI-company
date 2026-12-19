@@ -630,6 +630,13 @@ class PySurface:
     coverage_fields: tuple[str, ...] = ()
 
 
+# A member's context watermark, as every member row carries it.
+_AGENT_CONTEXT_FIELDS: dict[str, FieldSpec] = {
+    "ctx_tokens": FieldSpec("token", metric="ctx_watermark"),
+    "ctx_window": FieldSpec("token", metric="ctx_watermark"),
+    "ctx_pct": FieldSpec("percent", metric="ctx_watermark"),
+}
+
 # Original attribution surfaces plus independent native activity facts.
 PY_SURFACES: tuple[PySurface, ...] = (
     PySurface(
@@ -711,15 +718,9 @@ PY_SURFACES: tuple[PySurface, ...] = (
                       "同上：阶段 0 不改数据，未归因由覆盖率结构如实呈现。",
         },
     ),
-    PySurface(
-        model="DashboardAgent",
-        kind="row",
-        fields={
-            "ctx_tokens": FieldSpec("token", metric="ctx_watermark"),
-            "ctx_window": FieldSpec("token", metric="ctx_watermark"),
-            "ctx_pct": FieldSpec("percent", metric="ctx_watermark"),
-        },
-    ),
+    PySurface(model="DashboardAgent", kind="row", fields=_AGENT_CONTEXT_FIELDS),
+    # The same member on Agent Live, with what it was sent to do and its latest step (no numbers).
+    PySurface(model="LiveAgent", kind="row", fields=_AGENT_CONTEXT_FIELDS),
     PySurface(
         model="PlanUsageSnapshot",
         kind="row",

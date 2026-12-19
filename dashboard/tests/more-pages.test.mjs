@@ -1,4 +1,4 @@
-// The pages behind "more", second half: analytics, pending, prompts, the ecosystem and its pages,
+// The pages behind "more", second half: activity, pending, prompts, the ecosystem and its pages,
 // the workflow assets, and three small things (the plan page's price line, the imported computers'
 // project picker, the desk's unused styles). Each page keeps every fact and action it had; writes
 // say how they went; nothing on them is worded for an agent.
@@ -27,12 +27,7 @@ const todo = (what) => assert.fail(`not built yet: ${what}`);
 
 const tools = [['Bash', 900], ['Edit', 300], ['Read', 200], ['mcp__ai-team-os__task_memo_add', 120], ['Write', 90], ['Grep', 80],
   ['Glob', 60], ['WebFetch', 50], ['WebSearch', 40], ['SendMessage', 30], ['Agent', 20]].map(([tool_name, count]) => ({ tool_name, count }));
-const efficiency = { task_completion: { total_tasks: 30, completed_tasks: 12, completion_rate: 0.4, avg_completion_hours: 2.5 },
-  avg_tools_per_task: 7.5, agent_utilization: [],
-  top_agents: [{ agent_id: 'a1b2c3d4-0000-4000-8000-000000000001', agent_name: 'builder', activity_count: 50, tools_used: 4,
-    span_hours: 2, activities_per_hour: 25, first_active: null, last_active: null }] };
-
-function analytics() {
+function activity() {
   const answer = (key) => {
     if (key[0] === 'projects') return { data: { data: [] } };
     if (key[1] === 'tool-usage') return { data: tools };
@@ -40,24 +35,18 @@ function analytics() {
       data: [{ agent_id: 'a1b2c3d4-0000-4000-8000-000000000002', agent_name: 'Codex Leader', activity_count: 9, tools_used: 3,
         last_active: '2026-10-13T10:00:00+00:00' }] } };
     if (key[1] === 'timeline') return { data: [{ hour: '2026-10-13T10:00:00+00:00', count: 4 }, { hour: '2026-10-13T11:00:00+00:00', count: 6 }] };
-    if (key[1] === 'efficiency') return { data: efficiency };
     return {};
   };
-  return pageHarness({ entry: 'pages/AnalyticsPage.tsx', exportName: 'AnalyticsPage', answer, path: '/analytics' });
+  return pageHarness({ entry: 'pages/ActivityPage.tsx', exportName: 'ActivityPage', answer, path: '/events' });
 }
 
-test('analytics: one block of figures, the day, the tools and the agents, the long tool list folded', () => {
-  // Given eleven tools, one agent, two hours of activity and the efficiency figures
-  const h = analytics();
+test('activity: the day, the tools and the most active members, the long tool list folded', () => {
+  // Given eleven tools, one agent and two hours of activity
+  const h = activity();
   const t = h.t.analytics;
   // When the page opens
   const html = unescape(h.html());
-  // Then the six figures are one block, with what the completion rate is made of
-  for (const text of [t.totalActivities, '>1,890<', t.observedAgents, t.topTool, '>Bash<', t.taskCompletionRate, '>40%<',
-    t.completedOf(12, 30), t.avgCompletionTime, t.timeHours(2.5), t.avgToolsPerTask, '>7.5<']) {
-    assert.ok(html.includes(text), text);
-  }
-  // the day, each hour on this computer's clock, its count on hover
+  // Then the day shows, each hour on this computer's clock, its count on hover
   assert.ok(html.includes(t.dayTotal(10)));
   const local = new Date('2026-10-13T10:00:00+00:00').getHours();
   assert.ok(html.includes(`title="${t.timeTooltip(local, 4)}"`), 'hour hover');
@@ -67,8 +56,8 @@ test('analytics: one block of figures, the day, the tools and the agents, the lo
   assert.ok(!html.includes('>WebSearch<'), 'folded');
   control(h.render(), t.moreTools(3)).props.onClick();
   assert.ok(unescape(h.html()).includes('>Agent<'), 'unfolded');
-  // the agents, each with its activity, tools and last time; the most efficient below
-  for (const text of ['Codex Leader', t.activityCount(9), t.toolKinds(3), t.topAgents, 'builder', t.activeHours(2), t.perHour(25)]) {
+  // the most active members, each with its activity, tools and last time
+  for (const text of [t.agentRanking, 'Codex Leader', t.activityCount(9), t.toolKinds(3)]) {
     assert.ok(html.includes(text), text);
   }
   // an agent's whole id only on hover
