@@ -1,1 +1,0 @@
-import{u as t,j as s,b4 as o,d as r}from"./index-CI9MiVhz.js";function u(){const a=t().usageOverview,c=[{to:"/usage/overview",label:a.faceByDate},{to:"/usage/accounts",label:a.faceByPlan}];return s.jsx("nav",{className:"d-faces","aria-label":a.facesLabel,children:c.map(({to:e,label:n})=>s.jsx(o,{to:e,className:({isActive:l})=>r("d-face",l&&"on"),children:n},e))})}export{u as U};

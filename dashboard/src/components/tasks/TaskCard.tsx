@@ -42,10 +42,6 @@ export function activityLabel(
   return map[kind ?? 'created'] ?? '';
 }
 
-/** Amber for stale running work, rose for blocked: the two ways a task is stuck. */
-export const STALE_TEXT = 'text-warning-ink';
-export const BLOCKED_TEXT = 'text-destructive-ink';
-
 /**
  * One wall card: title (two lines) and priority, one line of "status · latest activity · who"
  * with how long it is stale or stuck, and one line of its latest word (progress, else its note).
@@ -93,13 +89,14 @@ export function TaskCard({ task, onOpenTask, staleDays }: { task: Task; onOpenTa
           {task.subtask_progress && task.subtask_progress.total > 0 && (
             <span className="num">{t.taskManage.progress} {task.subtask_progress.completed}/{task.subtask_progress.total}</span>
           )}
-          {stale && <span className={cn('end', STALE_TEXT)} title={t.tasks.staleDefinition(staleDays)}>{t.tasks.staleDays(days(task.idle_days))}</span>}
+          {stale && <span className="end warn" title={t.tasks.staleDefinition(staleDays)}>{t.tasks.staleDays(days(task.idle_days))}</span>}
           {task.status === 'blocked' && task.blocked_days != null && (
-            <span className={cn('end', BLOCKED_TEXT)}>{t.tasks.blockedDays(days(task.blocked_days))}</span>
+            <span className="end bad">{t.tasks.blockedDays(days(task.blocked_days))}</span>
           )}
         </p>
-        {task.waiting_on?.kind === 'user' && <p className={cn('n', BLOCKED_TEXT)}>{t.taskManage.waitingUser}: {task.waiting_on.reason}</p>}
-        {task.executor_stopped && task.status !== 'completed' && <p className={cn('n', STALE_TEXT)}>{t.taskManage.stopped}</p>}
+        {/* Its warnings in their tone (pages.css .d-task .warn, .bad): rose waits on the user, amber has lost its executor. */}
+        {task.waiting_on?.kind === 'user' && <p className="n bad">{t.taskManage.waitingUser}: {task.waiting_on.reason}</p>}
+        {task.executor_stopped && task.status !== 'completed' && <p className="n warn">{t.taskManage.stopped}</p>}
         {latest && <p className="n" title={latest}>{latest}</p>}
       </div>
       {waitingChildren.length > 0 && (

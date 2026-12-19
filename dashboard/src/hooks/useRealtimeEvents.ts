@@ -3,7 +3,7 @@ import useWebSocket from 'react-use-websocket';
 import { focusManager, useQueryClient } from '@tanstack/react-query';
 import { WS_URL } from '../api/client';
 import { useWSStore } from '../stores/websocket';
-import { EVENT_READERS, TABLE_READERS } from '../api/refreshRules';
+import { EVENT_READERS, polls, PUSHED_FAMILIES, TABLE_READERS } from '../api/refreshRules';
 import type { WSEvent } from '../types';
 
 const REFRESH_TIMEOUT_MS = 30_000;
@@ -155,10 +155,15 @@ export function useRealtimeEvents() {
     onOpen: () => {
       setConnected(true);
       sendJsonMessage({ type: 'subscribe', channel: '*' });
-      // Nobody told this page of the writes made while it was cut off.
+      // Nobody told this page of the writes made while it was cut off: whatever keeps itself current is
+      // read now, not at its next turn. What is pushed goes by the queue, what only polls at once; a
+      // read made once on opening (usage) stays as read.
       if (cutOff.current) {
         Object.values(TABLE_READERS).forEach(refresh);
         queue.current?.catchUp();
+        void queryClient.refetchQueries({
+          type: 'active', predicate: (query) => !PUSHED_FAMILIES.has(String(query.queryKey[0])) && polls(query),
+        });
       }
       cutOff.current = false;
     },

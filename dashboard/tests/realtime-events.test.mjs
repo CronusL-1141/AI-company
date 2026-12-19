@@ -319,6 +319,41 @@ test('a connection that comes back refreshes everything at once, for the writes 
   assert.deepEqual(h.invalidations.sort(), ['activities', 'briefings', 'decisions', 'events', 'meetings', 'notices', 'overview', 'project-task-wall', 'projects', 'reports', 'task-wall', 'tasks', 'team-live-agents', 'team-names', 'teams', 'workflows']);
 });
 
+test('a connection that comes back reads at once what polls; a read made on opening stays as read, a folded list waits', async (t) => {
+  // Given a page holding lists of each kind: one only polled, one polled only while its read failed,
+  // one read once on opening (usage), one folded, one pushed
+  const h = harness(t);
+  h.rules.pollPushedQueries(h.client);
+  const reads = [];
+  const hold = (queryKey, options = {}) => {
+    const observer = new QueryObserver(h.client, { queryKey, initialData: 'opened', ...options,
+      queryFn: async () => { reads.push(queryKey.join('/')); if (options.fails?.()) throw new Error('away'); return 'fresh'; } });
+    t.after(observer.subscribe(() => {}));
+    return observer;
+  };
+  let away = true;
+  hold(['analytics', 'timeline', 'p1'], { refetchInterval: 60_000 });
+  const plan = hold(['account-usage', 'k', 'plan'], { fails: () => away,
+    refetchInterval: (query) => (query.state.status === 'error' ? 10_000 : false) });
+  hold(['account-usage', 'k2', 'plan'], { refetchInterval: (query) => (query.state.status === 'error' ? 10_000 : false) });
+  hold(['usage', 'series', 'p1'], { refetchOnMount: 'always' });
+  hold(['team-recent-members', null, 'p1'], { refetchInterval: 30_000, enabled: false });
+  hold(['tasks', 't1']);
+  await plan.refetch();
+  assert.equal(plan.getCurrentResult().status, 'error');
+  h.open();
+  h.close();
+  reads.length = 0;
+  away = false;
+  // When the connection comes back
+  h.open();
+  t.mock.timers.tick(200);
+  await flushMicrotasks();
+  // Then what polls is read now, as is what is pushed; what was read on opening, and what is folded, is not
+  assert.deepEqual(reads.sort(), ['account-usage/k/plan', 'analytics/timeline/p1', 'tasks/t1']);
+  assert.equal(plan.getCurrentResult().data, 'fresh');
+});
+
 test("a project's reports follow its writes, come back with the connection after a failed read, and poll", async (t) => {
   const h = harness(t);
   // The latest reports of a project, as its pane asks for them: the first read fails, the service being away.

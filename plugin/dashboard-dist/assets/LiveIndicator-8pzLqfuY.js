@@ -1,1 +1,0 @@
-import{j as s,d as l}from"./index-CI9MiVhz.js";function n({className:e}){return s.jsxs("span",{className:l("relative flex h-2.5 w-2.5",e),children:[s.jsx("span",{className:"absolute inline-flex h-full w-full animate-ping rounded-full bg-success opacity-75"}),s.jsx("span",{className:"relative inline-flex h-2.5 w-2.5 rounded-full bg-success"})]})}export{n as L};

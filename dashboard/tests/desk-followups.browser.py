@@ -56,9 +56,9 @@ def overview() -> dict:
             number += 1
             sessions.append(dict(
                 session_id=f"s{number}", project_id=project_id, harness="claude-code", title=title,
-                started_at=iso(-30 - number), last_active_at=iso(-1), leader_id=f"leader-{number}",
+                started_at=iso(-30 - number), last_active_at=iso(-1),
                 last_tool="Edit", last_tool_running=True, subagents_running=0, subagents_done=0,
-                subagents_working=[], subagents_finished=[]))
+                subagents_working=[]))
     answer = dict(
         as_of=iso(0), sessions=sessions, sessions_complete=True, blocked=[], next=[], done=[],
         projects=[dict(project_id=project_id, name=name, completed_7d=3, running=len(titles), blocked=1, pending=4)

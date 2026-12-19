@@ -364,7 +364,7 @@ test('a member card says what it is on and its latest step; "no task" only when 
   assert.ok(!text('TASKED').includes('Sent to fix'));
   // Without a task: what it was sent to do, then the file it edited (the whole path on hover).
   assert.match(text('SENT'), new RegExp(`Write the design ${doing.edit} AgentLivePage.tsx · ${ago}`));
-  assert.ok(card('SENT').includes('title="/repo/src/pages/AgentLivePage.tsx"'));
+  assert.ok(card('SENT').includes(`title="${doing.edit} /repo/src/pages/AgentLivePage.tsx"`));
   // A tool with no plain word goes by its own name.
   assert.match(text('CODEX'), new RegExp(`reviewer task_memo_add progress · ${ago}`));
   assert.match(text('STEPPED'), new RegExp(`${doing.read} README.md · ${ago}`));
@@ -372,22 +372,33 @@ test('a member card says what it is on and its latest step; "no task" only when 
   assert.ok(text('BARE').includes(h.t.agentLive.cardNoTask));
 });
 
-test('a long step gives way only in what it acted on: the step and how long ago keep their own places, the whole target on hover', async () => {
-  // Given a member whose latest step is a pytest run over two long test paths
+test('a long step gives way in what it acted on and in a long tool name, never in how long ago; the whole step on hover', async () => {
+  // Given a member whose latest step is a pytest run over two long test paths, and one whose latest step is an MCP tool of a long name
   const command = 'python3 -m pytest tests/unit/api/test_dashboard_teams.py tests/unit/api/test_execution_lanes_e2e.py -n auto -q';
+  const at = new Date(Date.now() - 3 * 60_000).toISOString();
   const teams = [team('long')];
-  const h = harness({ teams, summaries: [summaryTeam(teams[0], [agent('long', 'long', { name: 'LONG', dispatch_title: 'Run the tests',
-    last_step: { tool: 'Bash', target: command, at: new Date(Date.now() - 3 * 60_000).toISOString() } })])] });
-  // When its card is drawn
+  const h = harness({ teams, summaries: [summaryTeam(teams[0], [
+    agent('long', 'long', { name: 'LONG', dispatch_title: 'Run the tests', last_step: { tool: 'Bash', target: command, at } }),
+    agent('mcp', 'long', { name: 'MCP', dispatch_title: 'Ask for reviews',
+      last_step: { tool: 'mcp__ai-team-os__ecosystem_deep_review_request_batch', target: 'repos=12', at } }),
+  ])] });
+  // When their cards are drawn
   const html = (await h.renderTeamBatch('AgentLivePage')).replace(/<!-- -->/g, '');
-  const line = html.match(/<small class="d-step">(.*?)<\/small>/s)?.[1];
-  assert.ok(line, 'the step has a line of its own');
-  // Then the step, what it acted on and how long ago sit side by side, and only the command is cut, whole on hover
-  const [, doing, hover, cut, when] = line.match(/^<span>(.*?)<\/span><span class="cut" title="([^"]*)">(.*?)<\/span><span>(.*)<\/span>$/s) ?? [];
-  assert.equal(doing, h.t.desk.doing.run, line);
-  assert.equal(hover, command);
-  assert.equal(cut, command);
-  assert.ok(when?.includes(h.t.analytics.timeMinutesAgo(3)), line);
+  const lines = [...html.matchAll(/<small class="d-step" title="([^"]*)">(.*?)<\/small>/gs)];
+  assert.equal(lines.length, 2, 'each step has a line of its own');
+  // Then the step, what it acted on and how long ago sit side by side: the first two may be cut, the whole step on hover
+  const parts = lines.map(([, hover, line]) => {
+    const [, doing, target, when] = line.match(/^<span class="cut tool">(.*?)<\/span><span class="cut target">(.*?)<\/span><span>(.*)<\/span>$/s) ?? [];
+    assert.ok(when?.includes(h.t.analytics.timeMinutesAgo(3)), line);
+    return { hover, doing, target };
+  });
+  assert.deepEqual(parts, [
+    { hover: `${h.t.desk.doing.run} ${command}`, doing: h.t.desk.doing.run, target: command },
+    { hover: 'ecosystem_deep_review_request_batch repos=12', doing: 'ecosystem_deep_review_request_batch', target: 'repos=12' },
+  ]);
+  // And how long ago keeps its width: everything else on the line can shrink, the tool's name to half of it (live-pages.browser.py measures it)
+  const css = readFileSync(resolve(SRC, 'components/desk/pages.css'), 'utf8');
+  assert.match(css, /^\.d-step > \* \{ flex: none; white-space: nowrap; \}\n\.d-step > \.tool \{ max-width: 50%; \}\n\.d-step > \.target \{ flex-shrink: 1; \}$/m);
 });
 
 test('workflow network errors reject instead of being converted to empty lists', async () => {

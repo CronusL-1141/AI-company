@@ -125,9 +125,9 @@ async def _sessions(
         doing = (work or {}).get(row["session_id"])
         # Without its lanes these stay unknown (None), never zero.
         what = {} if doing is None else {
-            "leader_id": doing.leader_id, "last_tool": doing.last_tool, "last_tool_running": doing.last_tool_running,
+            "last_tool": doing.last_tool, "last_tool_running": doing.last_tool_running,
             "subagents_running": doing.subagents_running, "subagents_done": doing.subagents_done,
-            "subagents_working": list(doing.working), "subagents_finished": list(doing.finished)}
+            "subagents_working": list(doing.working)}
         latest = max((written[a] for a in (doing.member_ids if doing else ()) if a in written), default=None)
         sessions.append(OverviewSession(
             session_id=row["session_id"], project_id=project_id, origin_node=row["origin_node"],

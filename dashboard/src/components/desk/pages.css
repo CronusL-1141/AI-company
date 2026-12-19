@@ -85,6 +85,9 @@
 .d-task .m .d-tag { height: 18px; padding: 0 7px; font-size: 11px; flex: none; }
 .d-task .m .end { flex: none; font-weight: 600; }
 .d-task .n { font-size: 12px; line-height: 17px; color: var(--muted-foreground); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Its warnings keep their tone over the grey of its lines: amber when stale or its executor stopped, rose when stuck or waiting on the user. */
+.d-task .m .warn, .d-task .n.warn { color: var(--warning-ink); }
+.d-task .m .bad, .d-task .n.bad { color: var(--destructive-ink); }
 .d-waiting { display: grid; gap: 2px; padding: 8px 12px; border-radius: 12px; border: 1px solid var(--destructive-line); background: var(--card); }
 .d-waiting h5 { font-size: 12px; font-weight: 600; color: var(--destructive-ink); }
 .d-waiting .d-row { margin-inline: -8px; padding-inline: 8px; }
@@ -172,9 +175,12 @@ details[open] > summary.d-fold svg { transform: rotate(90deg); }
 .d-member .name strong { font-weight: 620; }
 .d-member small { display: block; font-size: 12px; line-height: 17px; color: var(--muted-foreground); }
 .d-member small.intent { color: var(--success-ink); font-weight: 560; }
-/* A member's latest step: only what it acted on is cut; the step and how long ago keep their room. */
+/* A member's latest step on one line, whole on hover: how long ago keeps its room; what it acted on gives
+   way first, and the tool's name (an MCP tool's can be long) is cut at half the line. */
 .d-member small.d-step { display: flex; gap: 4px; min-width: 0; }
-.d-step > :not(.cut) { flex: none; white-space: nowrap; }
+.d-step > * { flex: none; white-space: nowrap; }
+.d-step > .tool { max-width: 50%; }
+.d-step > .target { flex-shrink: 1; }
 .d-team-folds { display: flex; flex-wrap: wrap; gap: 4px 18px; padding-top: 6px; border-top: 1px solid var(--border); }
 .d-team-log { display: grid; gap: 8px; align-content: start; min-width: 0; max-height: 19rem; overflow: auto; }
 

@@ -155,10 +155,6 @@ export const en: Translations = {
     refreshed: (time: string) => `Refreshed ${time}`,
     monitorHow: 'How sampling works',
   },
-  status: {
-    connected: 'Connected',
-    disconnected: 'Disconnected',
-  },
   common: {
     loading: 'Loading...',
     save: 'Save',
@@ -169,7 +165,6 @@ export const en: Translations = {
     add: 'Add',
     edit: 'Edit',
     back: 'Back',
-    noData: 'No data',
     loadFailed: (msg: string) => `Load failed: ${msg}`,
     submitFailed: (msg: string) => `Submit failed: ${msg}`,
     submitting: 'Submitting...',
@@ -1156,7 +1151,6 @@ export const en: Translations = {
     cancelFailed: (reason: string) => `Could not cancel: ${reason}`,
     noBatches: 'No batches yet',
     batchFigures: 'Batches at a glance',
-    figBatches: 'Batches',
     batchStatus: { pending_approval: 'Awaiting approval', approved: 'Approved', running: 'Running', completed: 'Done', cancelled: 'Cancelled' } as Record<string, string>,
     triggeredBy: { user: 'You', manual: 'By hand', cron: 'Scheduled' } as Record<string, string>,
     candidates: (n: number) => `${n} candidates`,

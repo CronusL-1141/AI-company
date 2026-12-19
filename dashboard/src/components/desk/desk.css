@@ -69,7 +69,6 @@
 .d-anon svg { width: 1em; height: 1em; margin-inline-end: .35em; vertical-align: -.13em; color: var(--muted-foreground); display: inline-block; }
 .d-done-row { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .d-done-row svg { width: 15px; height: 15px; stroke-width: 2.6; color: var(--success); flex: none; }
-.d-done-row .unreported { width: 15px; flex: none; }
 .d-done-row time { margin-inline-start: auto; font-size: 12px; color: var(--muted-foreground); white-space: nowrap; }
 .d-tip { position: fixed; z-index: 60; max-width: min(420px, calc(100vw - 16px)); padding: 7px 11px; border-radius: 10px; background: color-mix(in srgb, var(--foreground) 6%, var(--card)); color: var(--foreground); border: 1px solid var(--border); box-shadow: var(--shadow-float); font-size: 13px; line-height: 1.5; pointer-events: none; overflow-wrap: anywhere; }
 

@@ -1,0 +1,1 @@
+import{i as a}from"./index-DL7cgHq4.js";function s(t){const n=t.meta_json?.agenda;return typeof n=="string"?n.trim():""}function u(t,n,e){const r=Math.floor(((e?a(e):Date.now())-a(n))/6e4),o=Math.floor(r/60);return o>0?t.durationHoursMinutes(o,r%60):r>0?t.durationMinutes(r):t.durationJustStarted}export{s as a,u as m};
