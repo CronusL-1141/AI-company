@@ -16,6 +16,7 @@ from aiteam.api.schemas import (
 from aiteam.clock import utc_now
 from aiteam.loop.failure_alchemy import FailureAlchemist
 from aiteam.orchestrator.team_manager import TeamManager
+from aiteam.services.execution_lanes import add_member_work
 from aiteam.storage.dashboard_teams import (
     TeamFilter,
     dashboard_summary,
@@ -136,12 +137,15 @@ async def get_live_agents(
     recent_members: RecentMembers = None,
     repo: StorageRepository = Depends(get_scoped_repository),
 ) -> APIResponse[list[LiveAgentTeam]]:
-    """Read members of active teams for the Agent Live and project pages."""
+    """Read members of active teams for the Agent Live and project pages, each with what it
+    was sent to do and its latest step."""
     which = TeamFilter(
         origin=origin, project_scope=repo._project_scope, project_id=project_id or "", team_id=team_id,
         status=TeamStatus.ACTIVE,
     )
-    return APIResponse(data=await live_agents(repo.db_url, which, recent_members=recent_members))
+    teams = await live_agents(repo.db_url, which, recent_members=recent_members)
+    await add_member_work(repo.db_url, [member for team in teams for member in team.agents])
+    return APIResponse(data=teams)
 
 
 @router.get("/dashboard/names", response_model=APIListResponse[TeamName])

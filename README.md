@@ -24,7 +24,7 @@ AI Team OS is a shared operating layer for **Claude Code and Codex**. Keep tasks
 [![MCP](https://img.shields.io/badge/MCP-Protocol-orange)](https://modelcontextprotocol.io)
 [![Stars](https://img.shields.io/github/stars/CronusL-1141/AI-company?style=flat)](https://github.com/CronusL-1141/AI-company)
 
-**127** MCP tools · **289** REST endpoints · **26** dashboard pages · **8** agent templates · **42** ecosystem research tools · **44** machine-checked invariants
+**127** MCP tools · **289** REST endpoints · **24** dashboard pages · **8** agent templates · **42** ecosystem research tools · **44** machine-checked invariants
 
 ---
 
@@ -129,7 +129,7 @@ Governance ledger and panoramic visualization — everything leaves a trace:
 
 - **Task wall**: a live board of pending / in-progress / done, event-driven + intelligent Agent matching + deadlock detection
 - **8 structured meeting templates** (keyword auto-select, built on Six Thinking Hats / DACI / Design Sprint) — every meeting must produce an actionable conclusion; "we discussed but didn't decide" is not an outcome
-- **Shared React 19 Dashboard**: project task walls, reports, agent activity, events and Analytics sit alongside the Claude-specific Workflow and model-governance views.
+- **Shared React 19 Dashboard**: project task walls, reports, agent activity and the Activity page (the last day's charts above the event stream) sit alongside the Claude-specific Workflow and model-governance views.
 
 ### 8. Work That Can Be Resumed
 
@@ -147,7 +147,7 @@ Continued execution depends on the host session and the automation you enable. P
 The OS separates recorded facts from inferred or missing information:
 
 - **Host-specific identity**: Claude file observations and Codex's exact native session metadata remain distinct. Codex's nickname and parent chain determine member identity; role text and ID appearance do not.
-- **Freshness and ownership**: the implementation combines persisted project/session bindings with recent activity, keeping current work separate from historical rows. Event and Analytics project filters follow recorded ownership.
+- **Freshness and ownership**: the implementation combines persisted project/session bindings with recent activity, keeping current work separate from historical rows. The Activity page's project filter follows recorded ownership.
 - **Reliable tool records**: stable Codex call IDs pair starts and completions across retries and API restarts. Later hooks can retry completion metadata within bounded limits; absent trustworthy start/end evidence, duration stays unknown.
 - **Workflow telemetry**: the Claude Workflow view reconciles on-disk journals with persisted observations and exact project-path attribution.
 
@@ -304,7 +304,7 @@ The database holds project-scoped tasks, memory, reports, channels and observati
 ### Five-Layer Technical Architecture
 
 ```
-Layer 5: Web Dashboard    - React 19 + TypeScript + Shadcn UI (26 pages)
+Layer 5: Web Dashboard    - React 19 + TypeScript + Shadcn UI (24 pages)
 Layer 4: CLI + REST API   — Typer + FastAPI
 Layer 3: Team Orchestrator — LangGraph StateGraph (optional extra — CLI graph execution only)
 Layer 2: Memory Manager   — SQLite-backed store + pure-Python BM25 retrieval
@@ -965,7 +965,7 @@ Claude Code can install the shipped templates as native agent definitions, inclu
 - [x] 8 structured meeting templates with keyword auto-select
 - [x] Agent template library with recommendation engine, reorganized in 2026-11 into 8 agent templates by kind of work, with project slots
 - [x] 4-layer defense rule system (37 rules) + behavioral enforcement
-- [x] Dashboard Command Center (React 19) - 26 pages including the `/workflows` swimlane, Workflow detail, the Ecosystem suite, `/usage/overview` usage by project and over time with what it comes to at API prices, `/usage/accounts` plan capacity, and Settings with model governance
+- [x] Dashboard Command Center (React 19) - 24 pages including the `/workflows` swimlane, Workflow detail, the Ecosystem suite, `/usage/overview` usage by project and over time with what it comes to at API prices, `/usage/accounts` plan capacity, and Settings with model governance
 - [x] 127 MCP tools across 20 modules
 - [x] CC Workflow observability layer (auto-tracking + /workflows dashboard + workflow_list / workflow_get / workflow_reconcile)
 - [x] Knowledge layer — zero-LLM reference graph + unified 3-arm RRF search (v1.8.0)
@@ -1040,7 +1040,7 @@ ai-team-os/
 │   ├── agent-templates/ - Template sources with project slots (aiteam agents compose)
 │   ├── harness/codex/ - Independent Codex adapter, hook manifest and helpers
 │   └── .claude-plugin/ - Claude Code plugin manifest
-├── dashboard/         - React 19 frontend (26 pages)
+├── dashboard/         - React 19 frontend (24 pages)
 ├── scripts/           — preflight + machine-checked invariants (incl. README number check)
 ├── docs/              — Design documents + ecosystem recipes
 ├── tests/             - Unit, integration and end-to-end checks

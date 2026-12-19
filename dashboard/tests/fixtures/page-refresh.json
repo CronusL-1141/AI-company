@@ -26,6 +26,7 @@
       "family": "team-live-agents",
       "request": "/api/teams/dashboard/live-agents?recent_members=0",
       "tables": [
+        "agent_activities",
         "agents",
         "teams"
       ]
@@ -130,13 +131,6 @@
     {
       "family": "events",
       "request": "/api/events?limit=50",
-      "tables": [
-        "events"
-      ]
-    },
-    {
-      "family": "failure-events",
-      "request": "/api/events?limit=100&each_type=task.failure_analyzed&each_type=task.failed",
       "tables": [
         "events"
       ]

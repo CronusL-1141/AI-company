@@ -2,7 +2,6 @@ import { useMemo, useRef, useState } from 'react';
 import { Search } from 'lucide-react';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { LoadingRows } from '@/components/desk/LoadingRows';
-import { ProjectFilter } from '@/components/desk/ProjectFilter';
 import { useAddressParam } from '@/hooks/useAddressParam';
 import { EventRow, eventTypeName } from '@/components/events/EventRow';
 import { useEvents } from '@/api/events';
@@ -67,7 +66,7 @@ function TypeFilter({ value, onChange, t }: { value: string; onChange: (type: st
       <SelectContent>
         <SelectItem value={ALL}>{t.allTypes}</SelectItem>
         {FAMILIES.map((type) => <SelectItem key={type} value={type}>{name(type)}</SelectItem>)}
-        {/* An exact type comes from a link (the failures page sends tool failures here). */}
+        {/* An exact type comes from a link: offered by its name. */}
         {value.includes('.') && <SelectItem value={value}>{name(value)}</SelectItem>}
       </SelectContent>
     </Select>
@@ -75,12 +74,11 @@ function TypeFilter({ value, onChange, t }: { value: string; onChange: (type: st
 }
 
 /**
- * /events: what just happened, newest first, pushed ones as they come. The project and the type are
- * in the address; a row unfolds its whole record.
+ * The bottom of the activity page: what just happened in the project the page is on, newest first,
+ * pushed ones as they come. The type is in the address; a row unfolds its whole record.
  */
-export function EventsPage() {
+export function EventFeed({ projectId }: { projectId: string | undefined }) {
   const t = useT().events;
-  const [project, setProject] = useAddressParam('project');
   const [type, setType] = useAddressParam('type');
   const [typed, setTyped] = useState('');
   const [source, setSource] = useState('');
@@ -89,7 +87,7 @@ export function EventsPage() {
   const { connected, events: pushed } = useWSStore();
   const node = useNodeFilter((state) => state.node);
   const { data, isLoading, error } = useEvents({
-    ...typeQuery(type), source: source || undefined, limit, project_id: project || undefined, ...originParam(node),
+    ...typeQuery(type), source: source || undefined, limit, project_id: projectId, ...originParam(node),
   });
   const stored = useMemo(() => data?.data ?? [], [data?.data]);
   // Pushed events name no machine, so a machine filter shows stored events only.
@@ -103,9 +101,9 @@ export function EventsPage() {
   };
 
   return (
-    <div className="d-page d-events">
+    <section className="d-panel d-evlist" aria-labelledby="activity-events">
       <div className="d-bar">
-        <ProjectFilter value={project} onChange={setProject} />
+        <h2 id="activity-events" className="d-head">{t.listLabel}</h2>
         <TypeFilter value={type} onChange={setType} t={t} />
         <label className="d-search">
           <Search aria-hidden="true" />
@@ -117,19 +115,17 @@ export function EventsPage() {
           {connected ? <span className="d-tag ok">{t.live}</span> : <span className="d-tag bad">{t.offline}</span>}
         </span>
       </div>
-      <section className="d-panel d-evlist" aria-label={t.listLabel}>
-        {isLoading && <LoadingRows count={5} height="h-8" />}
-        {error && <p role="alert" className="d-trouble inline">{t.loadFailed(error.message)}</p>}
-        {!isLoading && !error && events.length === 0 && <p className="d-none">{t.noEvents}</p>}
-        {events.length > 0 && (
-          <ol className="d-rows">
-            {events.map((event) => <EventRow key={event.id} event={event} fresh={event.fresh} />)}
-          </ol>
-        )}
-        {!error && stored.length >= limit && limit < MOST && (
-          <button type="button" className="d-btn" onClick={() => setLimit((n) => Math.min(n + PAGE, MOST))}>{t.earlier}</button>
-        )}
-      </section>
-    </div>
+      {isLoading && <LoadingRows count={5} height="h-8" />}
+      {error && <p role="alert" className="d-trouble inline">{t.loadFailed(error.message)}</p>}
+      {!isLoading && !error && events.length === 0 && <p className="d-none">{t.noEvents}</p>}
+      {events.length > 0 && (
+        <ol className="d-rows">
+          {events.map((event) => <EventRow key={event.id} event={event} fresh={event.fresh} />)}
+        </ol>
+      )}
+      {!error && stored.length >= limit && limit < MOST && (
+        <button type="button" className="d-btn" onClick={() => setLimit((n) => Math.min(n + PAGE, MOST))}>{t.earlier}</button>
+      )}
+    </section>
   );
 }

@@ -1,6 +1,6 @@
 import type { ElementType } from 'react';
 import {
-  Activity, AlertTriangle, Archive, BarChart3, Bell, BookOpen, Boxes, ChartNoAxesColumn, Coins, Cpu, FileCode2,
+  Activity, Archive, Bell, BookOpen, Boxes, ChartNoAxesColumn, Coins, Cpu, FileCode2,
   Folder, LayoutDashboard, ListTodo, MessageSquare, Settings, Workflow,
 } from 'lucide-react';
 import type { Translations } from '@/i18n';
@@ -29,13 +29,11 @@ export const MAIN_NAV: NavItem[] = [
 export const MORE_NAV: NavItem[] = [
   { path: '/events', icon: Activity, title: 'events' },
   { path: '/meetings', icon: MessageSquare, title: 'meetings' },
-  { path: '/analytics', icon: BarChart3, title: 'analytics' },
   { path: '/agents', icon: Cpu, title: 'agents' },
   { path: '/agent-live', icon: Activity, title: 'agentLive' },
   { path: '/briefings', icon: Bell, title: 'briefings' },
   // pipeline 已整域退役（2026-07）：/pipelines 只留重定向，旧书签不断链。
   { path: '/workflows', icon: Workflow, title: 'workflows' },
-  { path: '/failures', icon: AlertTriangle, title: 'failures' },
   { path: '/prompts', icon: FileCode2, title: 'prompts' },
   { path: '/ecosystem', icon: Boxes, title: 'ecosystem' },
   { path: '/assets', icon: Archive, title: 'workflowAssets' },

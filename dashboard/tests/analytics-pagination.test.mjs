@@ -1,5 +1,5 @@
-// The analytics ranking reads the agents a bounded page at a time, back to the first page when the
-// scope changes, and back to the nearest page when a poll removes the one shown.
+// The activity page's most active members are read a bounded page at a time, back to the first page
+// when the scope changes, and back to the nearest page when a poll removes the one shown.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { all, control, pageHarness, textOf } from './page-harness.mjs';
@@ -31,7 +31,7 @@ function harness({ lang = 'zh', totals = () => 45 } = {}) {
     if (key[1] === 'timeline') return { data: [] };
     return {};
   };
-  const h = pageHarness({ entry: 'pages/AnalyticsPage.tsx', exportName: 'AnalyticsPage', answer, lang, path: '/analytics' });
+  const h = pageHarness({ entry: 'pages/ActivityPage.tsx', exportName: 'ActivityPage', answer, lang, path: '/events' });
   return { ...h, requests };
 }
 

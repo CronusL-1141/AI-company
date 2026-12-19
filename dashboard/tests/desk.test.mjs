@@ -112,15 +112,16 @@ function busyDesk() {
   return answer({ projects, sessions });
 }
 
-test('the navigation keeps five pages, puts the twelve others behind "more", and settings at the bottom', () => {
+test('the navigation keeps five pages, puts the ten others behind "more", and settings at the bottom', () => {
   const h = harness({ overview: answer() });
   const { MAIN_NAV, MORE_NAV, SETTINGS_NAV } = h.load('components/layout/navigation.ts');
   assert.deepEqual(MAIN_NAV.map((item) => item.path), ['/', '/tasks', '/projects', '/reports', '/usage/overview']);
   assert.deepEqual(MAIN_NAV.map((item) => h.desk.nav[item.short]), ['总览', '任务', '项目', '报告', '用量']);
-  assert.equal(MORE_NAV.length, 12);
-  // Every address the old sidebar had is still an entry, once.
-  const before = ['/', '/projects', '/tasks', '/events', '/meetings', '/analytics', '/agents', '/agent-live', '/reports',
-    '/briefings', '/workflows', '/failures', '/prompts', '/ecosystem', '/assets', '/usage/overview', '/usage/accounts', '/settings'];
+  assert.equal(MORE_NAV.length, 10);
+  // Every address the old sidebar had is still an entry, once; analytics is on the activity page
+  // (/events), the failures page is retired, and both old addresses lead on.
+  const before = ['/', '/projects', '/tasks', '/events', '/meetings', '/agents', '/agent-live', '/reports',
+    '/briefings', '/workflows', '/prompts', '/ecosystem', '/assets', '/usage/overview', '/usage/accounts', '/settings'];
   assert.deepEqual([...MAIN_NAV, ...MORE_NAV, SETTINGS_NAV].map((item) => item.path).sort(), before.sort());
 
   const closed = h.render('components/layout/DeskRail.tsx', 'DeskRail');
@@ -130,10 +131,10 @@ test('the navigation keeps five pages, puts the twelve others behind "more", and
   assert.match(closed, /<a href="\/settings" class="d-nav-i d-settings"><span>设置<\/span><\/a><\/aside>/);
 
   // Behind "more", on one of its pages: open by itself, that page marked.
-  const inside = harness({ overview: answer(), path: '/failures' }).render('components/layout/DeskRail.tsx', 'DeskRail');
+  const inside = harness({ overview: answer(), path: '/events' }).render('components/layout/DeskRail.tsx', 'DeskRail');
   const more = inside.match(/<div class="d-more">[\s\S]*?<\/div><\/nav>/)[0];
-  assert.equal([...more.matchAll(/<a /g)].length, 12);
-  assert.match(more, /<a href="\/failures" class="d-nav-i" aria-current="page">/);
+  assert.equal([...more.matchAll(/<a /g)].length, 10);
+  assert.match(more, /<a href="\/events" class="d-nav-i" aria-current="page"><span>活动<\/span><\/a>/);
 });
 
 test('every page is drawn in the frame, and every address of the navigation has a route', () => {
