@@ -58,6 +58,9 @@ REQUESTS = [
     ("tasks", "/api/tasks/TASK/subtasks"),
     ("tasks", "/api/tasks/TASK/memo"),
     ("task-wall", "/api/task-wall/waiting-user"),
+    ("notices", "/api/notices/summary?language=en"),
+    ("notices", "/api/notices?status=waiting&language=en&limit=50"),
+    ("briefings", "/api/leader-briefings?status=pending&real_only=true"),
     ("project-task-wall", "/api/projects/PROJECT/task-wall?limit=500&fields=card"),
     ("events", "/api/events?limit=50"),
     ("failure-events", "/api/events?limit=100&each_type=task.failure_analyzed&each_type=task.failed"),
@@ -190,6 +193,19 @@ async def _build_up(service: _Service, root: Path) -> dict[str, str]:
     await write("report an issue", "POST", f"{team_path}/issues", {"title": "broken", "description": "it broke"})
     await write("create tasks together", "POST", f"/api/projects/{project}/tasks/batch", {
         "idempotency_key": "batch-1", "tasks": [{"key": "second", "title": "second", "assigned_to": agent}]})
+
+    notice = "/api/notices/api_down:pages"
+    await write("a notice waits on the user", "POST", "/api/notices", {
+        "key": "api_down:pages", "catalog_id": "api_down"})
+    await write("snooze a notice", "POST", f"{notice}/snooze?hours=1")
+    await write("clear a notice", "POST", f"{notice}/clear")
+    # Left waiting, so the reads below are those of a list with a row in it.
+    await service.http.post("/api/notices", json={"key": "api_down:waiting", "catalog_id": "api_down"})
+    decision = (await write("ask the user to decide", "POST", "/api/leader-briefings", {
+        "title": "choose", "project_id": project}))["id"]
+    await write("resolve a decision", "PUT", f"/api/leader-briefings/{decision}/resolve", {"resolution": "A"})
+    other = (await service.http.post("/api/leader-briefings", json={"title": "another"})).json()["id"]
+    await write("dismiss a decision", "PUT", f"/api/leader-briefings/{other}/dismiss")
 
     meeting = (await write("open a meeting", "POST", f"{team_path}/meetings", {
         "topic": "review", "participants": ["reviewer"]}))["data"]["id"]

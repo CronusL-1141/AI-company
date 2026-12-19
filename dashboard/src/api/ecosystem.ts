@@ -2,7 +2,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { apiFetch } from './client';
 import { categoryTag, SERIES_SLOTS } from '@/lib/seriesColours';
 
-// 与后端 /api/ecosystem/profiles 返回格式对齐
+// A repository as GET /api/ecosystem/profiles/{id}/full answers it (`profile`, every field).
 export interface EcosystemRepoProfile {
   id: string;
   repo_full_name: string;
@@ -96,8 +96,19 @@ export interface EcosystemFacetCounts {
   topics?: Record<string, number>;
 }
 
+/**
+ * A repository as the list answers it (GET /api/ecosystem/profiles, no `detail`): what a card
+ * shows, without the long texts. The service's list projection decides it; the fields a card
+ * reads beyond these are not there.
+ */
+export type EcosystemRepoListItem = Pick<EcosystemRepoProfile,
+  | 'id' | 'repo_full_name' | 'name' | 'owner' | 'stars' | 'language' | 'topics' | 'one_line_summary'
+  | 'description_excerpt' | 'is_archived' | 'last_active_status' | 'canonical_id' | 'source_kind' | 'sources'
+  | 'primary_source' | 'last_commit_at' | 'last_scanned_at' | 'pushed_at' | 'stage_status' | 'research_count'
+  | 'needs_deep_review' | 'is_deleted' | 'is_private_now' | 'fetch_failure_count' | 'last_fetch_error'>;
+
 export interface EcosystemProfilesResponse {
-  profiles: EcosystemRepoProfile[];
+  profiles: EcosystemRepoListItem[];
   total: number;
   limit?: number;
   offset?: number;
@@ -213,17 +224,37 @@ export interface EcosystemDeepReview {
   integration_task_id?: string | null;
 }
 
-/** 仓与仓的关联关系 */
+/** A relation as the full answer gives it; the other repository's fields are named by direction. */
+interface RelationAnswer {
+  relation_id: string;
+  relation_type: string; // inspired_by / forks / extends / competes / depends_on
+  evidence: string;
+  confidence: number;
+  agent_id: string | null;
+}
+
+/** This repository -> another (`relations_from`). The other is null-named once it is gone. */
+interface OutgoingRelationAnswer extends RelationAnswer {
+  to_repo_id: string;
+  to_repo_full_name: string | null;
+  to_repo_stars: number | null;
+}
+
+/** Another repository -> this one (`relations_to`). */
+interface IncomingRelationAnswer extends RelationAnswer {
+  from_repo_id: string;
+  from_repo_full_name: string | null;
+  from_repo_stars: number | null;
+}
+
+/** A related repository as the page shows it, whichever way the relation points. */
 export interface EcosystemRelation {
   id: string;
-  source_repo_id: string;
-  target_repo_id: string;
-  source_repo_full_name?: string;
-  target_repo_full_name?: string;
-  relation_type: string; // depends_on / inspired_by / fork_of / replaces / ...
+  relation_type: string;
+  repo_id: string;
+  repo_full_name: string | null;
   confidence: number;
-  evidence: string | null;
-  created_at: string;
+  evidence: string;
 }
 
 /** 扫描运行记录（与后端 /api/ecosystem/scan-runs 返回对齐） */
@@ -269,14 +300,33 @@ interface ScanRunsApiResponse {
   total: number;
 }
 
-/** v2 全息响应 — 与后端 EcosystemRepoFullResponse 对齐 */
-export interface EcosystemRepoFullResponse {
+/** GET /api/ecosystem/profiles/{id}/full as the service answers it. */
+interface EcosystemRepoFullAnswer {
   profile: EcosystemRepoProfile;
   tags: EcosystemTag[];
   deep_reviews: EcosystemDeepReview[];
-  relations_from: EcosystemRelation[];
-  relations_to: EcosystemRelation[];
+  relations_from: OutgoingRelationAnswer[];
+  relations_to: IncomingRelationAnswer[];
   scan_run: EcosystemScanRun | null;
+}
+
+/** One repository with what belongs to it; its relations as `outgoing` and `incoming`. */
+export interface EcosystemRepoFull extends Omit<EcosystemRepoFullAnswer, 'relations_from' | 'relations_to'> {
+  outgoing: EcosystemRelation[];
+  incoming: EcosystemRelation[];
+}
+
+/** The answer's relations, named by direction, become one shape at this edge. */
+function toRepoFull({ relations_from, relations_to, ...rest }: EcosystemRepoFullAnswer): EcosystemRepoFull {
+  const related = ({ relation_id, relation_type, confidence, evidence }: RelationAnswer, repoId: string,
+    repoFullName: string | null): EcosystemRelation => ({
+    id: relation_id, relation_type, repo_id: repoId, repo_full_name: repoFullName, confidence, evidence,
+  });
+  return {
+    ...rest,
+    outgoing: relations_from.map((r) => related(r, r.to_repo_id, r.to_repo_full_name)),
+    incoming: relations_to.map((r) => related(r, r.from_repo_id, r.from_repo_full_name)),
+  };
 }
 
 /**
@@ -335,8 +385,9 @@ export function useEcosystemRepoFull(repoIdOrName: string | null) {
     queryFn: () => {
       // A name keeps its "/" (the route's path converter takes it); each part is encoded on its own.
       const encoded = repoIdOrName!.split('/').map((part) => encodeURIComponent(part)).join('/');
-      return apiFetch<EcosystemRepoFullResponse>(`/api/ecosystem/profiles/${encoded}/full`);
+      return apiFetch<EcosystemRepoFullAnswer>(`/api/ecosystem/profiles/${encoded}/full`);
     },
+    select: toRepoFull,
     enabled: !!repoIdOrName,
     retry: false,
   });
@@ -558,6 +609,10 @@ export interface ShallowBatchItem {
 export interface ShallowBatchesResponse {
   batches: ShallowBatch[];
   total: number;
+  /** Every batch of the scope by status, not only this page's; absent from a service before it. */
+  status_counts?: Record<string, number>;
+  limit: number;
+  offset: number;
 }
 
 export interface ShallowBatchResponse {
@@ -570,12 +625,12 @@ export interface ShallowBatchItemsResponse {
   total: number;
 }
 
-/** GET /api/ecosystem/shallow_batches */
-export function useShallowBatches(limit = 50) {
+/** GET /api/ecosystem/shallow_batches: a page of the batches, newest first. */
+export function useShallowBatches(limit: number, offset = 0) {
   return useQuery({
-    queryKey: ['ecosystem', 'shallow-batches', limit],
-    queryFn: () =>
-      apiFetch<ShallowBatchesResponse>(`/api/ecosystem/shallow_batches?limit=${limit}`),
+    queryKey: ['ecosystem', 'shallow-batches', limit, offset],
+    queryFn: () => apiFetch<ShallowBatchesResponse>(
+      `/api/ecosystem/shallow_batches?limit=${limit}${offset > 0 ? `&offset=${offset}` : ''}`),
     staleTime: 10_000,
   });
 }

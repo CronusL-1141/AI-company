@@ -5,17 +5,17 @@ import { repoSummary, StarCount } from '@/components/ecosystem/RepoCard';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Skeleton } from '@/components/ui/skeleton';
-import { useEcosystemProfiles, useLifecycleRequestBatch, stageBadgeClass, type EcosystemRepoProfile } from '@/api/ecosystem';
+import { useEcosystemProfiles, useLifecycleRequestBatch, stageBadgeClass, type EcosystemRepoListItem } from '@/api/ecosystem';
 import { useT } from '@/i18n';
 import { cn } from '@/lib/utils';
 
 const CANDIDATES_READ = 50;
 const TOPICS_SHOWN = 5;
 
-/** Whether a repository carries every tag, as a topic or in its name, description or summary. */
-function carriesAll(repo: EcosystemRepoProfile, tags: string[]): boolean {
+/** Whether a repository carries every tag, as a topic or in its name, description or summary (as the list gives them). */
+function carriesAll(repo: EcosystemRepoListItem, tags: string[]): boolean {
   const topics = (repo.topics ?? []).map((topic) => topic.toLowerCase());
-  const text = `${repo.repo_full_name} ${repo.description ?? ''} ${repo.shallow_summary ?? ''}`.toLowerCase();
+  const text = `${repo.repo_full_name} ${repo.description_excerpt ?? ''} ${repo.one_line_summary ?? ''}`.toLowerCase();
   return tags.every((tag) => topics.includes(tag.toLowerCase()) || text.includes(tag.toLowerCase()));
 }
 

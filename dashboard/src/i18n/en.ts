@@ -938,6 +938,7 @@ export const en: Translations = {
     cleared: 'Marked done',
     answerFailed: (reason: string) => `Could not answer this notice: ${reason}`,
     noticeDetails: 'Source and delivery',
+    noticesShown: (shown: number, total: number) => `Showing the newest ${shown} of ${total}`,
     urgency: {
       high: 'High',
       medium: 'Medium',
@@ -1242,9 +1243,9 @@ export const en: Translations = {
     recommendations: {
       integrate: 'Integrate', reference: 'Reference', learn: 'Learn from', skip: 'Skip', adopt: 'Adopt', experiment: 'Try', hold: 'Hold', avoid: 'Avoid',
     } as Record<string, string>,
+    // The kinds the service records (EcosystemRelationType); one it adds later shows as it is.
     relations: {
-      depends_on: 'Depends on', inspired_by: 'Inspired by', fork_of: 'Fork of', replaces: 'Replaces', similar_to: 'Similar to',
-      extends: 'Extends', uses: 'Uses',
+      depends_on: 'Depends on', inspired_by: 'Inspired by', forks: 'Fork of', extends: 'Extends', competes: 'Competes with',
     } as Record<string, string>,
   },
   allFilter: 'All',

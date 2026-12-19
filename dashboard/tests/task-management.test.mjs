@@ -77,7 +77,7 @@ test('successful task feedback includes current warnings and the legacy create w
   });
 });
 
-test('the waiting-user list asks for every project by default and is refetched by every task write', async () => {
+test('the waiting-user list asks for every project by default and is refetched with its count by every task write', async () => {
   const code = ts.transpileModule(readFileSync(new URL('../src/api/tasks.ts', import.meta.url), 'utf8'), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
   }).outputText;
@@ -97,8 +97,8 @@ test('the waiting-user list asks for every project by default and is refetched b
   for (const write of [exports.useWriteTask(), exports.useWriteTask(true), exports.useCreateTask()]) {
     invalidated.length = 0;
     write.onSuccess({}, { id: 't', project_id: 'p' });
-    for (const projectId of ['', 'p']) {
-      const key = exports.waitingUserKey(projectId);
+    // The list on the pending page, and the count of it in the rail and on the page (api/notices.ts).
+    for (const key of [exports.waitingUserKey(''), exports.waitingUserKey('p'), ['notices', 'summary', 'en']]) {
       assert.ok(invalidated.some(covers(key)), `${JSON.stringify(key)} not refreshed by ${JSON.stringify(invalidated)}`);
     }
   }

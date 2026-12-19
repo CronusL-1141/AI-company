@@ -41,6 +41,21 @@ function firstWaiting(summary: NoticeSummary | undefined): View {
   return summary.tasks > 0 ? 'tasks' : 'notices';
 }
 
+/**
+ * The view the page opens on when the address names none: chosen once, from the first answer of
+ * the figures (or their failure), and kept. A later refresh never moves the user off the list they
+ * are reading or writing in; before the figures answer, nothing is listed on a guess.
+ */
+function useDefaultView(summary: { data?: NoticeSummary; error: unknown }): View | null {
+  const [chosen, setChosen] = useState<View | null>(null);
+  if (chosen === null && (summary.data || summary.error)) {
+    const first = firstWaiting(summary.data);
+    setChosen(first);
+    return first;
+  }
+  return chosen;
+}
+
 function reason(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
@@ -147,11 +162,12 @@ function Decisions({ showToast }: { showToast: (message: string) => void }) {
   const items = data?.items ?? [];
   const error = briefingsError ?? projectsError;
 
-  // Tag options come from the unfiltered result, so picking one never empties the picker; a tag
-  // the new project or status no longer offers falls back to all. Same exact match as the API's ?tag=.
-  const tags = Array.from(new Set(items.flatMap((b) => b.tags ?? []))).sort();
-  const activeTag = tags.includes(tag) ? tag : ALL;
-  const briefings = activeTag === ALL ? items : items.filter((b) => (b.tags ?? []).includes(activeTag));
+  // Tag options come from the unfiltered result, so picking one never empties the picker. The
+  // picked tag stays an option until the user picks another: a refresh or another status that no
+  // longer has it lists nothing under it rather than quietly listing every tag. Same exact match
+  // as the API's ?tag=.
+  const tags = Array.from(new Set([...items.flatMap((b) => b.tags ?? []), ...(tag === ALL ? [] : [tag])])).sort();
+  const briefings = tag === ALL ? items : items.filter((b) => (b.tags ?? []).includes(tag));
   const projectNames = new Map(projects.map((p) => [p.id, p.name]));
   const statuses: Array<[BriefingStatus, string]> = [
     ['pending', t.tabPending], ['resolved', t.tabResolved], ['dismissed', t.tabDismissed], ['expired', t.tabExpired],
@@ -182,7 +198,7 @@ function Decisions({ showToast }: { showToast: (message: string) => void }) {
           </SelectContent>
         </Select>
         {tags.length > 0 && (
-          <Select value={activeTag} onValueChange={(value) => setTag(value ?? ALL)}>
+          <Select value={tag} onValueChange={(value) => setTag(value ?? ALL)}>
             <SelectTrigger size="sm" aria-label={t.allTags}><SelectValue /></SelectTrigger>
             <SelectContent>
               <SelectItem value={ALL}>{t.allTags}</SelectItem>
@@ -280,6 +296,9 @@ function Notices({ showToast }: { showToast: (message: string) => void }) {
       {items.length > 0 && (
         <ul className="d-list">{items.map((notice) => <NoticeRow key={notice.key} notice={notice} onAnswer={answer} busy={action.isPending} t={t} details={all.briefings.noticeDetails} />)}</ul>
       )}
+      {waiting.data && waiting.data.total > items.length && (
+        <p className="d-meta">{all.briefings.noticesShown(items.length, waiting.data.total)}</p>
+      )}
     </section>
   );
 }
@@ -295,7 +314,8 @@ export function BriefingsPage() {
   const summary = useNoticeSummary(lang);
   const [search, setSearch] = useSearchParams();
   const asked = search.get('view') as View | null;
-  const view: View = asked && VIEWS.includes(asked) ? asked : firstWaiting(summary.data);
+  const fallback = useDefaultView(summary);
+  const view: View | null = asked && VIEWS.includes(asked) ? asked : fallback;
   const { showToast, toastNode } = useToast();
   const counts = summary.data;
   return (

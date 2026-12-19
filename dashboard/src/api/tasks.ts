@@ -54,8 +54,10 @@ export function completedTasksKey(projectId: string) {
  * sidebar badge counts. Keyed under 'task-wall': task writes (useWriteTask,
  * useCreateTask) and task events refetch it.
  */
+export const WAITING_USER_KEY = ['task-wall', 'waiting-user'];
+
 export function waitingUserKey(projectId: string) {
-  return ['task-wall', 'waiting-user', projectId];
+  return [...WAITING_USER_KEY, projectId];
 }
 
 export function useWaitingUserTasks(projectId: string) {
@@ -117,6 +119,7 @@ export function useCreateTask() {
       void qc.invalidateQueries({ queryKey: ['project-task-wall'] });
       void qc.invalidateQueries({ queryKey: ['projects'] });
       void qc.invalidateQueries({ queryKey: ['task-wall'] });
+      void qc.invalidateQueries({ queryKey: ['notices'] });  // pending counts
     },
   });
 }
@@ -134,6 +137,7 @@ export function useWriteTask(complete = false) {
       void qc.invalidateQueries({ queryKey: ['project-task-wall'] });
       void qc.invalidateQueries({ queryKey: ['project-task-completed'] });
       void qc.invalidateQueries({ queryKey: ['task-wall'] });
+      void qc.invalidateQueries({ queryKey: ['notices'] });  // pending counts
     },
   });
 }

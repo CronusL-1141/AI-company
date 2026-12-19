@@ -142,7 +142,7 @@ export function EcosystemDetailPage() {
         <h2 className="d-head">{t.deepArchive}</h2>
         <CapabilityTags tags={record.tags} />
         <DeepReviewSection reviews={record.deep_reviews} shallowSummary={repo.shallow_summary} />
-        <RelationsSection outgoing={record.relations_from} incoming={record.relations_to} currentRepoFullName={repo.repo_full_name} />
+        <RelationsSection outgoing={record.outgoing} incoming={record.incoming} currentRepoFullName={repo.repo_full_name} />
       </>}
 
       {tab === 'history' && <>

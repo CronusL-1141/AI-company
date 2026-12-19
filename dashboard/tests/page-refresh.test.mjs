@@ -14,16 +14,8 @@ import { harness } from './realtime-harness.mjs';
 const require = createRequire(import.meta.url);
 const record = JSON.parse(readFileSync(new URL('./fixtures/page-refresh.json', import.meta.url), 'utf8'));
 
-/** Every query the hooks of src/api repeat on demand: family, address, and how often it polls. */
-async function queries() {
-  const asked = [];
-  let address;
-  const mocks = {
-    '@tanstack/react-query': { keepPreviousData: (previous) => previous,
-      useQuery: (query) => { if (query.enabled !== false) asked.push(query); return {}; } },
-    './client': { apiFetch: async (url) => { address = url; return []; } },
-    '@/api/client': { apiFetch: async (url) => { address = url; return []; } },
-  };
+/** A loader of src modules that takes the given modules in place of the real ones. */
+function loader(mocks) {
   const load = (path) => {
     const code = ts.transpileModule(readFileSync(new URL(`../src/${path}.ts`, import.meta.url), 'utf8'), {
       compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
@@ -33,6 +25,19 @@ async function queries() {
     module, module.exports);
     return module.exports;
   };
+  return load;
+}
+
+/** Every query the hooks of src/api repeat on demand: family, address, and how often it polls. */
+async function queries() {
+  const asked = [];
+  let address;
+  const load = loader({
+    '@tanstack/react-query': { keepPreviousData: (previous) => previous,
+      useQuery: (query) => { if (query.enabled !== false) asked.push(query); return {}; } },
+    './client': { apiFetch: async (url) => { address = url; return []; } },
+    '@/api/client': { apiFetch: async (url) => { address = url; return []; } },
+  });
   const { EVERY_NODE } = load('lib/nodes');
   const client = new QueryClient();
   load('api/refreshRules').pollPushedQueries(client);
@@ -48,6 +53,9 @@ async function queries() {
   load('api/tasks').useTaskSubtasks('TASK', true);
   load('api/taskMemo').useTaskMemo('TASK');
   load('api/tasks').useWaitingUserTasks('');
+  load('api/notices').useNoticeSummary('en');
+  load('api/notices').useNotices({ status: 'waiting', language: 'en' });
+  load('api/briefings').useBriefings('pending', undefined, undefined, true);
   load('api/tasks').useProjectTaskWall('PROJECT');
   load('api/events').useEvents({ limit: 50 });
   load('api/events').useFailureEvents();
@@ -89,6 +97,33 @@ test('every request polls within a minute, for what no message brings', async ()
   for (const { request, poll } of await queries()) assert.ok(poll > 0 && poll <= 60_000, `${request}: ${poll}`);
   const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
   assert.match(app, /^pollPushedQueries\(queryClient\);$/m);
+  assert.match(app, /^followWaitingCounts\(queryClient\);$/m);
+});
+
+test('what waits on the user: a count that changes, however its poll learnt it, brings its lists along', async () => {
+  // Given the pending page's lists in the cache, and the counts the rail shows
+  const { followWaitingCounts, noticeSummaryPath } = loader({ './client': { apiFetch: async () => [] } })('api/notices');
+  const client = new QueryClient();
+  followWaitingCounts(client);
+  const lists = [['notices', 'list', { status: 'waiting', language: 'en' }], ['briefings', 'pending', '', '', true],
+    ['task-wall', 'waiting-user', '']];
+  const others = [['notices', 'summary', 'zh'], ['task-wall', 'PROJECT'], ['projects']];
+  const fresh = () => [...lists, ...others].forEach((key) => client.setQueryData(key, { fresh: true }));
+  const counted = (notices, briefings, tasks) => client.fetchQuery({ queryKey: ['notices', 'summary', 'en'],
+    staleTime: 0, queryFn: () => ({ notices, briefings, tasks, total: notices + briefings + tasks, path: noticeSummaryPath('en') }) });
+  const invalidated = () => [...lists, ...others].filter((key) => client.getQueryState(key).isInvalidated);
+  fresh();
+  await counted(1, 1, 0);
+  assert.deepEqual(invalidated(), [], 'the first answer is what the lists were fetched with');
+  // When a poll brings the same counts, Then the lists are left alone
+  await counted(1, 1, 0);
+  assert.deepEqual(invalidated(), []);
+  // When a poll brings other counts (a snooze ran out, another process wrote), Then every list it counts is fetched again
+  for (const next of [[2, 1, 0], [2, 0, 0], [2, 0, 1]]) {
+    fresh();
+    await counted(...next);
+    assert.deepEqual(invalidated(), lists, JSON.stringify(next));
+  }
 });
 
 for (const [what, { changed, events, tables }] of Object.entries(record.writes)) {
