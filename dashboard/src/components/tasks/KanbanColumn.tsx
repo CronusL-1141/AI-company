@@ -30,8 +30,9 @@ function Section({ title, count, children }: { title: string; count: number; chi
 
 /**
  * One horizon column, sectioned: in progress (latest activity first, stale ones folded
- * into a count), stuck and failed, then to do by score with the tail folded.
- * Every open task is either a card or inside a fold's count.
+ * into a count), stuck, failed, then to do by score with the tail folded.
+ * Every open task is either a card or inside a fold's count. Stuck is blocked only, as the
+ * figure that filters for it counts; the failed are their own section, in the whole wall only.
  */
 export function KanbanColumn({ title, tasks, filter, staleDays, onOpenTask }: KanbanColumnProps) {
   const t = useT();
@@ -42,7 +43,8 @@ export function KanbanColumn({ title, tasks, filter, staleDays, onOpenTask }: Ka
   const active = tasks.filter((task) => task.status === 'running' && !task.stale).sort(byActivity);
   const stale = tasks.filter((task) => task.status === 'running' && task.stale)
     .sort((a, b) => (b.idle_days ?? 0) - (a.idle_days ?? 0));
-  const stuck = tasks.filter((task) => task.status === 'blocked' || task.status === 'failed');
+  const stuck = tasks.filter((task) => task.status === 'blocked');
+  const failed = tasks.filter((task) => task.status === 'failed');
   const pending = tasks.filter((task) => task.status === 'pending');
 
   const show = (slice: WallFilter) => filter === 'all' || filter === slice;
@@ -67,6 +69,9 @@ export function KanbanColumn({ title, tasks, filter, staleDays, onOpenTask }: Ka
   }
   if (show('blocked') && stuck.length) {
     sections.push(<Section key="blocked" title={t.tasks.sectionBlocked} count={stuck.length}>{stuck.map(card)}</Section>);
+  }
+  if (filter === 'all' && failed.length) {
+    sections.push(<Section key="failed" title={t.tasks.sectionFailed} count={failed.length}>{failed.map(card)}</Section>);
   }
   if (show('pending') && pending.length) {
     sections.push(

@@ -110,10 +110,11 @@ def folder_of(path: str, root_path: str) -> str | None:
 
 
 async def _sessions(
-    repo: StorageRepository, roots: dict[str, str], order: dict[str, int], now: datetime,
+    repo: StorageRepository, roots: dict[str, str], order: dict[str, int], now: datetime, origin: str | None,
 ) -> tuple[list[OverviewSession], bool]:
     live, complete = await live_sessions(repo, roots, now)
-    rows = [(project_id, row) for project_id, found in live.items() for row in found]
+    rows = [(project_id, row) for project_id, found in live.items() for row in found
+            if origin is None or row["origin_node"] == origin]
     work = await _optional("session lanes", execution_lanes.session_work(
         repo.db_url, [row["session_id"] for _, row in rows], now - LIVE_WINDOW, now=now))
     untitled = [a for _, row in rows if not row["title"] and work and row["session_id"] in work
@@ -125,17 +126,21 @@ async def _sessions(
         # Without its lanes these stay unknown (None), never zero.
         what = {} if doing is None else {
             "leader_id": doing.leader_id, "last_tool": doing.last_tool, "last_tool_running": doing.last_tool_running,
-            "subagents_running": doing.subagents_running, "subagents_done": doing.subagents_done}
+            "subagents_running": doing.subagents_running, "subagents_done": doing.subagents_done,
+            "subagents_finished": list(doing.finished)}
         latest = max((written[a] for a in (doing.member_ids if doing else ()) if a in written), default=None)
         sessions.append(OverviewSession(
-            session_id=row["session_id"], project_id=project_id, harness=row["harness"], title=row["title"],
+            session_id=row["session_id"], project_id=project_id, origin_node=row["origin_node"],
+            harness=row["harness"], title=row["title"],
             started_at=row["started_at"], last_active_at=row["last_active_at"],
             folder=folder_of(latest[1], roots[project_id]) if latest and not row["title"] else None, **what,
         ))
     return sessions, complete
 
 
-async def overview(repo: StorageRepository, now: datetime) -> Overview:
+async def overview(repo: StorageRepository, now: datetime, origin: str | None = None) -> Overview:
+    """The overview; ``origin`` keeps the sessions of that node only (empty: not recorded), the
+    task facts are every node's as before."""
     projects = await repo.list_projects()
     roots = {project.id: project.root_path or "" for project in projects}
     order = {project.id: index for index, project in enumerate(projects)}
@@ -144,7 +149,7 @@ async def overview(repo: StorageRepository, now: datetime) -> Overview:
         _optional("blocked tasks", _blocked(repo, now)),
         _optional("backlog", _next(repo, now)),
         _optional("finished tasks", _done(repo)),
-        _optional("sessions", _sessions(repo, roots, order, now)),
+        _optional("sessions", _sessions(repo, roots, order, now, origin)),
     )
     sessions, complete = observed if observed is not None else (None, False)
     return Overview(as_of=now, projects=_projects(projects, totals), sessions=sessions, sessions_complete=complete,

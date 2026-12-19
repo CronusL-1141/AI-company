@@ -13,7 +13,6 @@ import { SessionName } from './SessionName';
 import { FoldToggle } from './Fold';
 
 const STEPS = 4;
-const FINISHED_SHOWN = 6;
 
 const isLive = (lane: Lane) => lane.state === 'running' || lane.state === 'idle';
 
@@ -22,17 +21,15 @@ export function SessionPane({ session, overview, now }: { session: OverviewSessi
   const t = useT();
   const desk = t.desk;
   const [finishedOpen, setFinishedOpen] = useState(false);
-  // Its lanes only when it may have helpers to show.
-  const helped = session.subagents_running !== 0 || session.subagents_done !== 0;
-  const lanes = useSessionLanes(helped ? session.session_id : '', null);
-  const subagents = lanes.data?.pages.flatMap((page) => page.lanes).filter((lane) => lane.kind === 'subagent') ?? [];
-  const crew = subagents.filter(isLive);
-  const finished = subagents.filter((lane) => !isLive(lane))
-    .sort((a, b) => serverTimeMs(b.last_active_at) - serverTimeMs(a.last_active_at));
+  // Its lanes only when it may have helpers at work; the finished ones come with their count.
+  const lanes = useSessionLanes(session.subagents_running !== 0 ? session.session_id : '', null);
+  const crew = lanes.data?.pages.flatMap((page) => page.lanes)
+    .filter((lane) => lane.kind === 'subagent' && isLive(lane)) ?? [];
   const steps = useAgentActivities(crew.length === 0 ? session.leader_id ?? undefined : undefined, STEPS);
   const project = overview.projects.find((p) => p.project_id === session.project_id);
   const since = sinceStart(session, now, desk);
-  const finishedCount = session.subagents_done ?? finished.length;
+  const finished = session.subagents_finished ?? [];
+  const finishedCount = session.subagents_done ?? 0;
 
   return (
     <>
@@ -79,16 +76,17 @@ export function SessionPane({ session, overview, now }: { session: OverviewSessi
           <FoldToggle open={finishedOpen} onToggle={() => setFinishedOpen(!finishedOpen)}><span>{desk.finished(finishedCount)}</span></FoldToggle>
           {finishedOpen && (
             <ul className="d-gone">
-              {finished.slice(0, FINISHED_SHOWN).map((lane) => (
-                <li key={lane.agent_id} className="d-done-row">
-                  {lane.state === 'ended_unreported' ? <span className="unreported" /> : <Check aria-hidden="true" />}
-                  <span className="cut">{lane.title}</span>
-                  <time className="num" dateTime={lane.last_active_at ?? undefined}>{ago(lane.last_active_at, now, desk)}</time>
+              {finished.map((helper) => (
+                <li key={helper.agent_id} className="d-done-row">
+                  {helper.state === 'ended_unreported' ? <span className="unreported" /> : <Check aria-hidden="true" />}
+                  <span className="cut">{helper.title}</span>
+                  <time className="num" dateTime={helper.last_active_at ?? undefined}>{ago(helper.last_active_at, now, desk)}</time>
                 </li>
               ))}
-              {finishedCount > FINISHED_SHOWN && (
+              {finishedCount > finished.length && (
                 <li className="d-done-row">
-                  <Link to={`/sessions/${encodeURIComponent(session.session_id)}`}>{desk.allFinished(finishedCount)}</Link>
+                  {/* The whole session: every finished one is there, whenever it worked. */}
+                  <Link to={`/sessions/${encodeURIComponent(session.session_id)}?span=all`}>{desk.allFinished(finishedCount)}</Link>
                 </li>
               )}
             </ul>

@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 import stat
 import threading
@@ -32,6 +33,8 @@ from aiteam.clock import ensure_utc
 from aiteam.paths import codex_home, codex_state_db_path
 from aiteam.storage.partition import is_own
 from aiteam.types import Agent, HarnessId
+
+logger = logging.getLogger(__name__)
 
 TITLE_MAX_CHARS = 200
 # The newest title line was within 56 KB of the end in every transcript measured (81 of
@@ -156,13 +159,35 @@ def _stamp(info: os.stat_result) -> tuple[int, int, int, int]:
     return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
 
 
+def _open_to_read(path: Path) -> int:
+    """A descriptor to read ``path`` with, on any platform.
+
+    Non-blocking where the platform has it, so that a FIFO in its place cannot hold the
+    worker (Windows has neither the flag nor such a FIFO); binary where the platform tells
+    the two apart, so that the bytes come as written.
+    """
+    return os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0))
+
+
+def _read_at(fd: int, offset: int, size: int) -> bytes:
+    """At most ``size`` bytes from ``offset``, with the calls every platform has (Windows has no pread)."""
+    os.lseek(fd, offset, os.SEEK_SET)
+    chunks = []
+    while size > 0 and (chunk := os.read(fd, size)):
+        chunks.append(chunk)
+        size -= len(chunk)
+    return b"".join(chunks)
+
+
 def _rescan(path: Path, known: _Scan | None) -> _Scan | None:
-    """The transcript's titles; ``known`` again while the file is unchanged. None: unreadable."""
+    """The transcript's titles; ``known`` again while the file is unchanged. None: unreadable.
+
+    Any failure to reach the file only loses the title: the lists that show it answer as usual.
+    """
     try:
         if known is not None and _stamp(path.stat()) == known.stamp:
             return known
-        # Non-blocking, so that a FIFO in its place cannot hold the worker.
-        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+        fd = _open_to_read(path)
         try:
             info = os.fstat(fd)
             if not stat.S_ISREG(info.st_mode):
@@ -171,10 +196,10 @@ def _rescan(path: Path, known: _Scan | None) -> _Scan | None:
             appended = known is not None and known.stamp[:2] == _stamp(info)[:2] and info.st_size > known.stamp[2]
             floor = known.read_to if appended else 0
             start = max(floor, info.st_size - SCAN_LIMIT)
-            block = os.pread(fd, info.st_size - start, start)
+            block = _read_at(fd, start, info.st_size - start)
         finally:
             os.close(fd)
-    except OSError:
+    except (OSError, ValueError):  # ValueError: a recorded path the system cannot name (a NUL in it)
         return None
     custom, ai, whole = _last_titles(block, whole_from_start=start == floor)
     if appended:
@@ -231,7 +256,8 @@ _databases = _Bounded(_CACHED_DATABASES)
 
 
 def _database_stamp(path: Path) -> tuple | None:
-    """The database's and its WAL's identity, size and modification time; None without a database.
+    """The database's and its WAL's identity, size and modification time; None without a database
+    that can be reached (absent, or its folder or disk refuses: then there are no Codex titles).
 
     A commit changes the WAL, a checkpoint the database.
     """
@@ -241,6 +267,9 @@ def _database_stamp(path: Path) -> tuple | None:
             stamps.append(_stamp(file.stat()))
         except FileNotFoundError:
             stamps.append(None)
+        except (OSError, ValueError) as error:
+            logger.warning("Codex state file %s could not be read (%s)", file, type(error).__name__)
+            return None
     return tuple(stamps) if stamps[0] is not None else None
 
 

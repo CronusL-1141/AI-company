@@ -274,6 +274,33 @@ async def test_a_missing_or_locked_codex_state_database_answers_normally(world: 
     assert (await world.row(CODEX_SESSION))["title"] == "Named"
 
 
+async def test_a_codex_state_database_that_cannot_be_reached_drops_only_codex_titles(
+    world: World, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    path = world.state_db({CODEX_SESSION: ("Named", "prompt")})
+    await world.leader(CODEX_SESSION, HarnessId.CODEX)
+    transcript = _write(tmp_path / f"{CC_SESSION}.jsonl", [_title_line("ai-title", "Still read")])
+    await world.leader(CC_SESSION, HarnessId.CLAUDE_CODE, transcript=transcript)
+    real_stat = Path.stat
+
+    def refusing(self: Path, *args, **kwargs):
+        # The folder the database is in refuses, as an unreadable config folder or a failing disk does.
+        if self.parent == path.parent:
+            raise PermissionError(13, "Permission denied", str(self))
+        return real_stat(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", refusing)
+
+    rows = {row["session_id"]: row for row in (await world.summary())["sessions"]}
+    assert (rows[CODEX_SESSION]["title"], rows[CC_SESSION]["title"]) == (None, "Still read")
+    response = await world.client.get("/api/execution/lanes", params={"session_id": CODEX_SESSION})
+    assert response.status_code == 200, response.text
+    assert response.json()["sessions"][0]["title"] is None
+
+    monkeypatch.setattr(Path, "stat", real_stat)
+    assert (await world.row(CODEX_SESSION))["title"] == "Named"
+
+
 async def test_an_unchanged_codex_state_database_is_not_read_again(world: World) -> None:
     path = world.state_db({CODEX_SESSION: ("Name AAAA", "prompt")})
     await world.leader(CODEX_SESSION, HarnessId.CODEX)

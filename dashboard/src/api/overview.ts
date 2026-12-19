@@ -1,5 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
+import { originParam } from '@/lib/nodes';
 import { apiFetch } from './client';
+import type { LaneState } from './execution';
 import { OVERVIEW } from './overviewKeys';
 
 export interface OverviewTask {
@@ -28,9 +30,19 @@ export interface OverviewProject {
   pending: number | null;
 }
 
+/** A subagent of a session that no longer works, as its lane names it. */
+export interface OverviewHelper {
+  agent_id: string;
+  title: string;
+  state: LaneState;
+  last_active_at: string | null;
+}
+
 export interface OverviewSession {
   session_id: string;
   project_id: string;
+  /** The node whose session it is (multi-host sync); empty: not recorded. */
+  origin_node: string;
   harness: string | null;
   title: string | null;
   started_at: string | null;
@@ -43,6 +55,8 @@ export interface OverviewSession {
   /** Null: its lanes could not be read. */
   subagents_running: number | null;
   subagents_done: number | null;
+  /** The latest of the done, newest first, from the members they are counted from. */
+  subagents_finished: OverviewHelper[] | null;
   /** Where it last wrote a file; only looked for when it has no title. */
   folder: string | null;
 }
@@ -59,11 +73,15 @@ export interface Overview {
   done: OverviewDoneTask[] | null;
 }
 
-/** Refreshed by the pushes of what it reads (refreshRules), and kept through an outage. */
-export function useOverview(enabled = true) {
+/**
+ * Refreshed by the pushes of what it reads (refreshRules), and kept through an outage. ``node``
+ * keeps the sessions of one node (null: every node); the task facts are every node's.
+ */
+export function useOverview(node: string | null, enabled = true) {
+  const query = new URLSearchParams(originParam(node)).toString();
   return useQuery({
-    queryKey: [OVERVIEW],
-    queryFn: ({ signal }) => apiFetch<Overview>('/api/overview', { signal }),
+    queryKey: [OVERVIEW, node],
+    queryFn: ({ signal }) => apiFetch<Overview>(query ? `/api/overview?${query}` : '/api/overview', { signal }),
     enabled,
   });
 }

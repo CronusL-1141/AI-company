@@ -98,3 +98,33 @@ def test_a_pipe_in_place_of_the_transcript_does_not_hold_the_reader(tmp_path: Pa
     os.mkfifo(path)
 
     assert _title_of(path) is None
+
+
+class _OsWithout:
+    """The os module as a platform without some of its names has it (Windows: no O_NONBLOCK, no pread)."""
+
+    def __init__(self, *missing: str) -> None:
+        self._missing = frozenset(missing)
+
+    def __getattr__(self, name: str):
+        if name in self._missing:
+            raise AttributeError(f"module 'os' has no attribute {name!r}")
+        return getattr(os, name)
+
+
+def test_a_platform_without_non_blocking_opens_or_positioned_reads_reads_titles(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(session_titles, "os", _OsWithout("O_NONBLOCK", "pread"))
+    path = tmp_path / "t.jsonl"
+    path.write_text(_filler(10) + _title("First"), encoding="utf-8")
+    assert _title_of(path) == "First"
+
+    # A grown file is read on from where it was read to, from the middle of the file.
+    with path.open("a", encoding="utf-8") as stream:
+        stream.write(_filler(10) + _title("Appended"))
+    assert _title_of(path) == "Appended"
+
+
+def test_a_recorded_path_the_system_cannot_name_has_no_title() -> None:
+    assert _title_of(Path("held\x00name.jsonl")) is None

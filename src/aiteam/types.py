@@ -2810,16 +2810,27 @@ class OverviewProject(BaseModel):
     pending: int | None = None
 
 
+class OverviewHelper(BaseModel):
+    """A subagent of a session that no longer works, as its lane names it."""
+
+    agent_id: str
+    title: str
+    state: LaneState
+    last_active_at: datetime | None = None
+
+
 class OverviewSession(BaseModel):
     """A session at work (a project summary's ``leaders``) and what it is doing.
 
-    ``subagents_*`` are None when its lanes could not be read; ``last_tool`` is None
-    when no call was seen within the live window. ``folder`` is only looked for
-    when the session has no title.
+    ``subagents_*`` are None when its lanes could not be read; ``subagents_finished`` are
+    the latest of the ``subagents_done``, counted and listed from the same members.
+    ``last_tool`` is None when no call was seen within the live window. ``folder`` is
+    only looked for when the session has no title.
     """
 
     session_id: str
     project_id: str
+    origin_node: str = ""  # the node whose session it is (multi-host sync); empty: not recorded
     harness: HarnessId | None = None
     title: str | None = None
     started_at: datetime | None = None
@@ -2829,6 +2840,7 @@ class OverviewSession(BaseModel):
     last_tool_running: bool = False
     subagents_running: int | None = None
     subagents_done: int | None = None
+    subagents_finished: list[OverviewHelper] | None = None  # newest first
     folder: str | None = None  # where it last wrote a file, inside its project when it can be
 
 

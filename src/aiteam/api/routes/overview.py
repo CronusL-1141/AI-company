@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, Query
 
 from aiteam.api.deps import get_repository
 from aiteam.clock import utc_now
@@ -16,6 +18,11 @@ ROUTE_SURFACE = RouteSurface.session()
 
 
 @router.get("/api/overview", response_model=Overview)
-async def get_overview(repo: StorageRepository = Depends(get_repository)) -> Overview:
+async def get_overview(
+    origin: Annotated[str | None, Query(
+        max_length=64, description="Only the sessions of this node (multi-host sync); empty: not recorded; "
+                                   "the task counts and lists stay every node's")] = None,
+    repo: StorageRepository = Depends(get_repository),
+) -> Overview:
     """总览与侧栏：项目与任务计数、在跑的会话与在做什么、卡住的、接下来与刚做完；读不到的那一项为空，不是 0。"""
-    return await overview(repo, utc_now())
+    return await overview(repo, utc_now(), origin)

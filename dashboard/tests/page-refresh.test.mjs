@@ -59,7 +59,7 @@ async function queries() {
   load('api/projects').useProject('PROJECT');
   load('api/projects').useProjectBriefs();
   load('api/projects').useProjectSummary('PROJECT');
-  load('api/overview').useOverview();
+  load('api/overview').useOverview(EVERY_NODE);
   const result = [];
   for (const query of asked) {
     await query.queryFn({ signal: new AbortController().signal });

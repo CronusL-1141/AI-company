@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { React, pageHarness } from './page-harness.mjs';
+import { React, all, control, event, pageHarness } from './page-harness.mjs';
 
 const project = { id: 'project-one', name: 'Project One', description: '', created_at: '2026-10-01T10:00:00Z' };
 const session = (id, state, extra = {}) => ({ name: id, session_id: id, model: 'observed-model',
@@ -73,7 +73,7 @@ function harness(options = {}) {
       '@/components/shared/useToast': { useToast: () => ({ showToast: () => {}, toastNode: null }) },
     },
   });
-  return { t: page.t, queries: page.queries, calls, load: page.load, render: page.html };
+  return { t: page.t, queries: page.queries, calls, load: page.load, render: page.html, tree: () => page.render() };
 }
 
 /** A session's card that carries its own team: the session's name heads it, the team's name is on hover by its members. */
@@ -506,4 +506,27 @@ test('tasks no session was matched to are said when there are some and when that
     const h = harness({ summary: { sessions, session_count: 1, sessions_complete: true, unattributed_running_tasks: count } });
     assert.ok(shownText(h.render()).includes(says(h.t.projectDetail)), String(count));
   }
+});
+
+test('a team card stays itself when its session goes from busy to idle: the open dialog and its draft are kept', () => {
+  const sid = 'aaaa1111-0000-4000-8000-00000000aaaa';
+  const team = { id: 'team-s', name: 'session-aaaa1111', project_id: project.id, status: 'active',
+    config: { kind: 'session', owner_session_id: sid }, created_at: project.created_at };
+  const working = session(sid, 'busy', { harness: 'claude-code' });
+  const h = harness({ teams: [team], sessions: [working] });
+  const d = h.t.projectDetail;
+  const draftOf = (tree) => all(tree, (node) => node.type === 'input' && node.props.required)[0]?.props.value;
+  control(h.tree(), d.runTask).props.onClick();
+  all(h.tree(), (node) => node.type === 'input' && node.props.required)[0].props.onChange(event('Ship the refund export'));
+  assert.equal(draftOf(h.tree()), 'Ship the refund export');
+
+  // The next summary: the session ended its turn, the team is still at work.
+  Object.assign(working, { activity_state: 'idle', status: 'waiting', live: false });
+  const after = h.tree();
+  assert.ok(h.render().includes(`${d.currentSessions}<i class="num">0</i>`), 'the session is no longer at work');
+  assert.equal(all(after, (node) => node.props.role === 'dialog').length, 1, 'the dialog stays open');
+  assert.equal(draftOf(after), 'Ship the refund export');
+  // And back: busy again, beside its session, the same card.
+  Object.assign(working, { activity_state: 'busy', status: 'busy', live: true });
+  assert.equal(draftOf(h.tree()), 'Ship the refund export');
 });

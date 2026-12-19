@@ -21,14 +21,17 @@ const report = (id, extra = {}) => ({ id, filename: `builder_${id}.md`, author: 
   title: `Heading of ${id}`, report_type: 'analysis', date: dayAgo(0), size_bytes: 2048, ...extra });
 const project = { id: 'p1', name: 'Alpha' };
 
-/** The reports page; `listed` answers the list (cut at its limit), `found` a topic search, `detail` an opened report. */
+/** The reports page; `listed` answers the list (cut at its limit), `found` a topic search (rows, or word -> answer), `detail` an opened report. */
 function reportsPage({ search = '', listed = [], found = [], detail, phone = false, failed = null } = {}) {
   return pageHarness({
     entry: 'pages/ReportsPage.tsx', exportName: 'ReportsPage', path: '/reports', search, phone,
     answer: ([key, a, topic, limit]) => {
       if (key === 'projects') return { data: { data: [project], total: 1 } };
       if (key === 'reports' && a === 'detail') return { data: detail };
-      if (key === 'reports') return failed ? { error: failed } : { data: (topic ? found : listed).slice(0, limit) };
+      if (key === 'reports' && failed) return { error: failed };
+      // `found` is the rows a search answers, or what the service does for each word.
+      if (key === 'reports' && topic) return typeof found === 'function' ? found(topic) : { data: found.slice(0, limit) };
+      if (key === 'reports') return { data: listed.slice(0, limit) };
       return {};
     },
     mocks: {
@@ -130,6 +133,40 @@ test('no reports and a failed read are told apart', () => {
   const html = failed.html();
   assert.match(html, /role="alert"[^>]*>[^<]*service down/);
   assert.ok(!shownText(html).includes(failed.t.reports.noReports));
+});
+
+test('the search of older reports says while it asks and when it fails, and what an earlier word found never shows', (context) => {
+  context.mock.timers.enable({ apis: ['setTimeout'] });
+  const answers = {
+    beta: { data: [report('beta-0', { title: 'Old beta', date: '2026-01-02' })] },
+    gamma: { error: new Error('search is down') },
+    delta: { data: [] },
+  };
+  const page = reportsPage({ listed: [report('alpha-1', { title: 'Alpha work' })], found: (word) => answers[word] });
+  const r = page.t.reports;
+  const type = (word) => all(page.render(), (node) => node.type === 'input' && node.props.type === 'search')[0]
+    .props.onChange(event(word));
+  const said = () => shownText(page.html());
+
+  type('beta');
+  assert.ok(said().includes(r.searchingOlder) && !said().includes(r.noMatch) && !said().includes(r.noReports));
+  context.mock.timers.tick(250);
+  assert.deepEqual(rowsOf(page.render()).map(textOf), ['Old betabuilder分析']);
+  assert.ok(!said().includes(r.searchingOlder));
+
+  // A new word: until it rests, the last word's finds are not shown as its own.
+  type('gamma');
+  assert.deepEqual(rowsOf(page.render()).map(textOf), []);
+  assert.ok(said().includes(r.searchingOlder) && !said().includes(r.noMatch));
+  context.mock.timers.tick(250);
+  const failed = page.html();
+  assert.match(failed, /role="alert"[^>]*>[^<]*search is down/);
+  assert.ok(!shownText(failed).includes(r.noMatch) && !shownText(failed).includes(r.noReports) && !shownText(failed).includes(r.searchingOlder));
+
+  // Answered with nothing: said as no match, not as no reports.
+  type('delta');
+  context.mock.timers.tick(250);
+  assert.ok(said().includes(r.noMatch) && !said().includes(r.noReports));
 });
 
 // ---------------------------------------------------------------- settings

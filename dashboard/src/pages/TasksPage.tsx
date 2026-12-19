@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { Plus, X } from 'lucide-react';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
@@ -10,6 +10,7 @@ import { TaskDetailDialog } from '@/components/tasks/TaskDetailDialog';
 import { TaskWarnings } from '@/components/tasks/TaskWarnings';
 import { useTaskWriteWarnings } from '@/components/tasks/useTaskWriteWarnings';
 import { WallSummary } from '@/components/tasks/WallSummary';
+import { SHOW_DONE } from '@/components/tasks/wallAddress';
 import { useToast } from '@/components/shared/useToast';
 import { useProjects } from '@/api/projects';
 import { useProjectTaskWall, useTask, type TaskWriteResponse } from '@/api/tasks';
@@ -23,7 +24,7 @@ const HORIZONS = ['short', 'mid', 'long'] as const;
 /**
  * A project's task wall. The first screen answers what is in progress, what is stuck and what
  * comes next; the three horizon columns below hold every open task, the finished ones fold at
- * the end. The project, the filter and the open task live in the address.
+ * the end. The project, the filter, the finished tasks shown and the open task live in the address.
  */
 export function TasksPage() {
   const t = useT();
@@ -59,8 +60,17 @@ export function TasksPage() {
   const openTask = (id: string | null) => set('task', id ?? '');
 
   const [newTaskOpen, setNewTaskOpen] = useState(false);
-  const [doneOpen, setDoneOpen] = useState(false);
+  const doneOpen = search.get('show') === SHOW_DONE;
+  const setDoneOpen = (open: boolean) => set('show', open ? SHOW_DONE : '');
   const doneRef = useRef<HTMLDivElement>(null);
+  const showDone = () => { setDoneOpen(true); doneRef.current?.scrollIntoView({ block: 'start', behavior: 'smooth' }); };
+  // Arriving with the finished tasks asked for (a project's 7-day figure), the page goes to them once the wall is in.
+  const arrivedForDone = useRef(doneOpen);
+  useEffect(() => {
+    if (!arrivedForDone.current || !digest) return;
+    arrivedForDone.current = false;
+    doneRef.current?.scrollIntoView({ block: 'start' });
+  }, [digest]);
   const { showToast, toastNode } = useToast();
   const { warningNotice, recordWarnings, dismissWarnings } = useTaskWriteWarnings();
   // Every write on this page ends visibly: what the service said, or its warnings.
@@ -116,8 +126,7 @@ export function TasksPage() {
         <>
           {digest && (
             <WallSummary digest={digest} filter={filter} onFilter={(next) => set('only', next === 'all' ? '' : next)}
-              onOpen={openTask}
-              onShowDone={() => { setDoneOpen(true); doneRef.current?.scrollIntoView({ block: 'start', behavior: 'smooth' }); }} />
+              onOpen={openTask} onShowDone={showDone} />
           )}
           <div className="d-cols">
             {HORIZONS.map((horizon) => (

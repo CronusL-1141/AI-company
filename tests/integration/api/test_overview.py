@@ -207,3 +207,60 @@ async def test_lanes_that_cannot_be_read_leave_the_sessions(service, monkeypatch
     [session] = (await service.overview())["sessions"]
     assert session["session_id"] == _session_id(1)
     assert (session["subagents_running"], session["subagents_done"], session["last_tool"]) == (None, None, None)
+
+
+async def test_finished_subagents_are_listed_from_the_members_they_are_counted_from(service):
+    from aiteam.services.execution_lanes import FINISHED_LISTED
+
+    _, root = await service.project("shop")
+    session = _session_id(7)
+    await service.at_work(session, root)
+    finished = []
+    # More than are listed, none of them with a tool call or a dispatch record to draw.
+    for n in range(FINISHED_LISTED + 2):
+        agent = (await service.hook("SubagentStart", session, root, agent_id=f"f{n}", agent_type="builder"))["agent_id"]
+        assert (await service.http.put(f"/api/agents/{agent}/status", json={"status": "offline"})).status_code == 200
+        finished.append(agent)
+    await service.hook("SubagentStart", session, root, agent_id="busy", agent_type="builder")
+
+    [row] = (await service.overview())["sessions"]
+    assert (row["subagents_running"], row["subagents_done"]) == (1, len(finished))
+    listed = row["subagents_finished"]
+    assert len(listed) == FINISHED_LISTED and {item["agent_id"] for item in listed} <= set(finished)
+    assert all(item["title"] and item["state"] in {"handed_back", "ended", "ended_unreported"} for item in listed)
+    times = [item["last_active_at"] for item in listed]
+    assert times == sorted(times, reverse=True)
+
+    # The whole session, where the count's link goes, holds every one of them.
+    answer = await service.http.get("/api/execution/lanes", params={"session_id": session, "span": "all", "limit": 100})
+    assert answer.status_code == 200, answer.text
+    lanes = {lane["agent_id"]: lane for lane in answer.json()["lanes"] if lane["kind"] == "subagent"}
+    assert {agent for agent, lane in lanes.items() if lane["state"] not in {"running", "idle"}} == set(finished)
+    assert {item["agent_id"]: item["title"] for item in listed} == {
+        item["agent_id"]: lanes[item["agent_id"]]["title"] for item in listed}
+
+
+async def test_the_sessions_follow_the_chosen_node_and_the_task_facts_do_not(service):
+    shop, root = await service.project("shop")
+    await service.task(shop, "refund print")
+    await service.task(shop, "three cents off", status="blocked")
+    here, there = _session_id(1), _session_id(2)
+    await service.at_work(here, root)
+    await service.at_work(there, root)
+    repo = deps._repository
+    for leader in await repo.find_agents_by_role("leader", session_ids=[there]):
+        await repo.update_agent(leader.id, origin_node="studio-mac")
+
+    async def read(**params) -> dict:
+        answer = await service.http.get("/api/overview", params=params)
+        assert answer.status_code == 200, answer.text
+        return answer.json()
+
+    every, studio, unrecorded = await read(), await read(origin="studio-mac"), await read(origin="")
+    assert {row["session_id"]: row["origin_node"] for row in every["sessions"]} == {here: "", there: "studio-mac"}
+    assert [row["session_id"] for row in studio["sessions"]] == [there]
+    assert [row["session_id"] for row in unrecorded["sessions"]] == [here]
+    for part in ("projects", "blocked", "next", "done"):
+        assert studio[part] == unrecorded[part] == every[part], part
+    too_long = await service.http.get("/api/overview", params={"origin": "x" * 65})
+    assert too_long.status_code == 422

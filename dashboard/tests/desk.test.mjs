@@ -17,8 +17,9 @@ const NOW = Date.now();
 const iso = (minutesAgo) => new Date(NOW - minutesAgo * 60_000).toISOString();
 
 /** Render with every query answered from `answers` (by first key part); `overview` is what GET /api/overview said. */
-function harness({ overview, overviewState = {}, path = '/', search = '', phone = false, answers = {}, health = 99 } = {}) {
+function harness({ overview, overviewState = {}, path = '/', search = '', phone = false, answers = {}, health = 99, node = null } = {}) {
   const queries = [];
+  const fetched = [];
   let translations;
   const mocks = {
     'react-router-dom': {
@@ -46,10 +47,12 @@ function harness({ overview, overviewState = {}, path = '/', search = '', phone 
       useQueryClient: () => ({ refetchQueries() {} }),
     },
     '@/i18n': { useT: () => translations, useLang: () => 'zh' },
-    '@/api/client': { apiFetch: async () => ({}) },
+    '@/api/client': { apiFetch: async (path) => { fetched.push(path); return {}; } },
     '@/hooks/useMedia': { useMedia: () => phone, PHONE: '(max-width: 620px)' },
     '@/hooks/useRealtimeEvents': { useRealtimeEvents: () => ({}) },
     '@/stores/websocket': { useWSStore: (select) => select({ connected: true }) },
+    // The machine chosen in the header (null: every one).
+    '@/stores/nodeFilter': { useNodeFilter: (select) => select({ node, usageNode: null, setNode() {}, setUsageNode() {} }) },
     '@/components/layout/GlobalSearch': { GlobalSearch: () => null },
     '@/components/sync/NodeFilter': { NodeFilter: () => null },
     '@/components/layout/NoticeBanner': { NoticeBanner: () => null },
@@ -82,6 +85,7 @@ function harness({ overview, overviewState = {}, path = '/', search = '', phone 
     desk: translations.desk,
     load,
     queries,
+    fetched,
     render: (file, name, props = {}) => renderToStaticMarkup(React.createElement(load(file)[name], props)),
   };
 }
@@ -294,4 +298,49 @@ test('an older service is not asked for the overview', () => {
   h.render('components/layout/DeskRail.tsx', 'DeskRail');
   const asked = h.queries.filter((query) => query.queryKey[0] === 'overview');
   assert.ok(asked.length > 0 && asked.every((query) => query.enabled === false));
+});
+
+test("a session's finished helpers are listed from what they are counted from, the rest a link to the whole session", async () => {
+  const { pageHarness, all, control, textOf } = await import('./page-harness.mjs');
+  const finished = Array.from({ length: 6 }, (_, n) => ({ agent_id: `f${n}`, title: `Done ${n}`,
+    state: n === 0 ? 'ended_unreported' : 'handed_back', last_active_at: iso(n + 1) }));
+  const crew = { agent_id: 'l0', kind: 'subagent', state: 'running', title: 'At work', harness: 'claude-code',
+    last_tool: 'Edit', started_at: iso(9), last_active_at: iso(1) };
+  // The lanes of its last hours hold none of the finished ones: they worked a day ago, or left nothing to draw.
+  const pane = (extra) => {
+    const one = session('s1', 'p1', { subagents_running: 1, subagents_done: 8, subagents_finished: finished, ...extra });
+    return pageHarness({
+      entry: 'components/desk/SessionPane.tsx', exportName: 'SessionPane',
+      props: { session: one, overview: answer({ projects: [project('p1', 'Shop')], sessions: [one] }), now: NOW },
+      answer: ([key]) => (key === 'execution' ? { data: { pages: [{ lanes: [crew] }] } } : {}),
+    });
+  };
+  const h = pane();
+  control(h.render(), h.t.desk.finished(8)).props.onClick();
+  const tree = h.render();
+  const titles = all(tree, (node) => node.props.className === 'd-done-row')
+    .flatMap((row) => all(row, (node) => node.props.className === 'cut')).map(textOf);
+  assert.deepEqual(titles, finished.map((item) => item.title));
+  const [all8] = all(tree, (node) => node.type === 'a' && textOf(node) === h.t.desk.allFinished(8));
+  assert.equal(all8.props.to ?? all8.props.href, '/sessions/s1?span=all');
+  assert.ok(textOf(tree).includes('At work'), 'the helper at work is shown from its lane');
+
+  // As many listed as done: no link; none at work: no lanes asked for.
+  const few = pane({ subagents_running: 0, subagents_done: 2, subagents_finished: finished.slice(0, 2) });
+  control(few.render(), few.t.desk.finished(2)).props.onClick();
+  const short = few.render();
+  assert.equal(all(short, (node) => node.props.className === 'd-done-row').length, 2);
+  assert.ok(!few.queries.some((query) => query.queryKey[0] === 'execution' && query.enabled !== false));
+});
+
+test('the overview follows the machine chosen in the header: its sessions are asked for that node, the frame shares the answer', async () => {
+  for (const [node, path] of [[null, '/api/overview'], ['studio-mac', '/api/overview?origin=studio-mac'], ['', '/api/overview?origin=']]) {
+    const h = harness({ overview: answer(), node });
+    h.render('pages/DashboardPage.tsx', 'DashboardPage');
+    h.render('components/layout/DeskRail.tsx', 'DeskRail');
+    const asked = h.queries.filter((query) => query.queryKey[0] === 'overview');
+    assert.ok(asked.length >= 2 && asked.every((query) => query.queryKey[1] === node), String(node));
+    await asked[0].queryFn({ signal: new AbortController().signal });
+    assert.deepEqual(h.fetched, [path]);
+  }
 });

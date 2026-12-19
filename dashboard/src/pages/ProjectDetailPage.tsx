@@ -3,13 +3,14 @@ import { AlertTriangle, CheckCircle2, ChevronLeft, Lock } from 'lucide-react';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { figures } from '@/components/desk/deskModel';
-import { Figures, type FigureKey } from '@/components/desk/Figures';
+import { Figures } from '@/components/desk/Figures';
 import { useDeskOverview } from '@/components/desk/useDeskOverview';
 import { EcosystemSettingsPanel } from '@/components/ecosystem/EcosystemSettingsPanel';
 import { ActiveTeamCard } from '@/components/projects/ActiveTeamCard';
 import { ProjectHistory } from '@/components/projects/HistoryTeamRows';
 import { SessionCard, SessionEvidence, ShortSessionId } from '@/components/projects/SessionCard';
 import { isSessionKind, teamSessionId } from '@/components/projects/sessionTeam';
+import { wallHref } from '@/components/tasks/wallAddress';
 import { SessionLaunchButton } from '@/components/session-launch/SessionLaunchButton';
 import { UsageOverview } from '@/components/usage-overview/UsageOverview';
 import { useProjectSessionRuns } from '@/api/execution';
@@ -23,9 +24,6 @@ import { useHarnessChoice } from '@/lib/harnessChoice';
 import { withParam } from '@/lib/searchParams';
 import type { Team } from '@/types';
 import { FoldBox } from '@/components/desk/Fold';
-
-/** The wall's filter a figure of this project opens. */
-const WALL_FILTER: Record<FigureKey, string> = { done: '', doing: 'running', stuck: 'blocked', todo: 'pending' };
 
 /* ── Sessions ── */
 
@@ -98,7 +96,18 @@ function AtWork({ summary, loading, error, teams, teamsLoading, owners }: {
     if (id && current.some((session) => session.session_id === id)) teamOf.set(id, team);
   }
   const paired = new Set([...teamOf.values()].map((team) => team.id));
-  const otherTeams = (teams ?? []).filter((team) => !paired.has(team.id));
+  // One list, each team keyed by itself: a team whose session goes idle moves from beside it to
+  // the other teams as the same card, its open dialog and its draft kept.
+  const cards = [
+    ...current.map((session) => {
+      const team = teamOf.get(session.session_id);
+      return team
+        ? <ActiveTeamCard key={`team:${team.id}`} team={team} sessions={owners} session={session} />
+        : <SessionCard key={`session:${session.harness ?? ''}:${session.session_id}`} session={session} />;
+    }),
+    ...(teams ?? []).filter((team) => !paired.has(team.id))
+      .map((team) => <ActiveTeamCard key={`team:${team.id}`} team={team} sessions={owners} />),
+  ];
 
   return (
     <section className="d-work" aria-label={d.sessionsTitle}>
@@ -111,14 +120,8 @@ function AtWork({ summary, loading, error, teams, teamsLoading, owners }: {
               <UnmatchedTasks count={summary?.unattributed_running_tasks} />
             </>}
       </p>
-      {current.map((session) => {
-        const team = teamOf.get(session.session_id);
-        return team
-          ? <ActiveTeamCard key={team.id} team={team} sessions={owners} session={session} />
-          : <SessionCard key={`${session.harness ?? ''}:${session.session_id}`} session={session} />;
-      })}
       {known && current.length === 0 && <p className="d-none">{d.noLeaderYet}</p>}
-      {otherTeams.map((team) => <ActiveTeamCard key={team.id} team={team} sessions={owners} />)}
+      {cards}
       {teams?.length === 0 && current.length === 0 && <p className="d-none">{d.noActiveTeams}</p>}
       {!teams && <p className="d-none">{teamsLoading ? t.common.loading : t.common.notLoaded}</p>}
       {known && sessions!.length === 0 && <p className="d-none">{d.noSessions}</p>}
@@ -231,7 +234,7 @@ export function ProjectDetailPage() {
       </header>
 
       <section className="d-panel" aria-label={d.standing}>
-        <Figures counts={counts} onPick={(key) => navigate(`/tasks?${new URLSearchParams({ project: project.id, ...(WALL_FILTER[key] ? { only: WALL_FILTER[key] } : {}) })}`)} />
+        <Figures counts={counts} onPick={(key) => navigate(wallHref(project.id, key))} />
         <p className="d-meta num">
           <span>{d.activeTeams} {activeTeams?.length ?? '—'}</span>
           <span>{d.historyTeams} {historyPage?.total ?? '—'}</span>

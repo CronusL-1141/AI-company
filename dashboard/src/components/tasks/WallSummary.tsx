@@ -6,12 +6,12 @@ import { cn } from '@/lib/utils';
 import type { DigestItem, TaskWallDigest } from '@/types';
 import type { WallFilter } from './KanbanColumn';
 import { activityLabel, priorityConfig, statusConfig } from './TaskCard';
+import { FILTER_OF } from './wallAddress';
 import { FoldToggle } from '@/components/desk/Fold';
 
 const ROWS = 5;
 
-/** Which figure stands for a filter of the wall, and back. */
-const FILTER_OF: Partial<Record<FigureKey, WallFilter>> = { doing: 'running', stuck: 'blocked', todo: 'pending' };
+/** Which figure a filter of the wall stands for (FILTER_OF the other way). */
 const FIGURE_OF: Partial<Record<WallFilter, FigureKey>> = { running: 'doing', blocked: 'stuck', pending: 'todo' };
 
 const days = (n: number | null | undefined) => Math.floor(n ?? 0);

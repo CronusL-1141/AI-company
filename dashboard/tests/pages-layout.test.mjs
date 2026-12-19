@@ -116,6 +116,46 @@ test('a figure filters the columns, and the address keeps the project, the filte
   assert.ok(gone.queries.some((query) => query.queryKey[0] === 'project-task-wall' && query.queryKey[1] === 'p1'));
 });
 
+test('the finished figure opens the finished tasks, from the wall and from a project, and the address keeps it', () => {
+  const finishedOpen = (h) => all(h.render(), (node) => node.props.id === 'done')
+    .flatMap((section) => all(section, (node) => node.props['aria-expanded'] !== undefined))[0]?.props['aria-expanded'];
+  const asked = (h) => h.queries.some((query) => String(query.queryKey).includes('completed') && query.enabled !== false);
+  // Arriving from a project's 7-day figure: open, and read.
+  const arrived = wallPage({ search: 'project=p1&show=done' });
+  assert.equal(finishedOpen(arrived), true);
+  assert.ok(asked(arrived), 'the finished tasks are asked for');
+  // On the wall itself: the figure opens them and says so in the address; folding them takes it out.
+  const h = wallPage({ search: 'project=p1' });
+  assert.equal(finishedOpen(h), false);
+  control(h.render(), `4${h.t.desk.figures.done}`, { exact: false }).props.onClick();
+  assert.equal(h.search().get('show'), 'done');
+  const opened = wallPage({ search: h.search().toString() });
+  assert.equal(finishedOpen(opened), true);
+  all(opened.render(), (node) => node.props.id === 'done')
+    .flatMap((section) => all(section, (node) => node.props['aria-expanded'] !== undefined))[0].props.onClick();
+  assert.equal(opened.search().get('show'), null);
+});
+
+test('stuck is blocked only, as its figure counts: a failed task is in the whole wall, never under stuck', () => {
+  const failing = { ...wall, wall: { ...wall.wall, short: [...wall.wall.short, task('broke', { status: 'failed' })] } };
+  const page = (search) => pageHarness({
+    entry: 'pages/TasksPage.tsx', exportName: 'TasksPage', search, path: '/tasks',
+    answer: ([key]) => (key === 'health' ? health : key === 'projects' ? { data: { data: [project, other], total: 2 } }
+      : key === 'project-task-wall' ? { data: failing } : {}),
+  });
+  const sections = (h) => Object.fromEntries(all(h.render(), (node) => node.props.className === 'd-sec')
+    .map((node) => [node.props['aria-label'], textOf(node)]));
+  const filtered = page('project=p1&only=blocked');
+  const t = filtered.t.tasks;
+  const stuck = sections(filtered);
+  assert.deepEqual(Object.keys(stuck), [t.sectionBlocked]);
+  assert.ok(stuck[t.sectionBlocked].includes('Task held') && !stuck[t.sectionBlocked].includes('Task broke'));
+  assert.ok(stuck[t.sectionBlocked].startsWith(`${t.sectionBlocked}1`), 'counted as its figure counts');
+  const whole = sections(page('project=p1'));
+  assert.ok(!whole[t.sectionBlocked].includes('Task broke'));
+  assert.ok(whole[t.sectionFailed]?.includes('Task broke'), 'the failed task is still on the wall');
+});
+
 test('marking a task complete says so; a refusal stays in the dialog with the reason', async () => {
   for (const refuse of [false, true]) {
     const h = wallPage({ search: 'project=p1&task=first', api: async (path) => {
@@ -379,7 +419,7 @@ test("a project's page opens on how its tasks stand, and a figure opens that sli
   }
   control(tree, `1${t.desk.figures.stuck}`, { exact: false }).props.onClick();
   control(tree, `4${t.desk.figures.done}`, { exact: false }).props.onClick();
-  assert.deepEqual(h.navigations, ['/tasks?project=p1&only=blocked', '/tasks?project=p1']);
+  assert.deepEqual(h.navigations, ['/tasks?project=p1&only=blocked', '/tasks?project=p1&show=done']);
 });
 
 test("old addresses of a project's page still open: a tab that is gone, or none, opens the teams", () => {

@@ -82,12 +82,16 @@ function ReportRow({ report, open, onOpen, t }: { report: ReportMeta; open: bool
   );
 }
 
-function ReportList({ rows, openId, onOpen, loading, error, more, onMore, capped, t }: {
+/** Where the service's search for what is typed stands: not asked (nothing typed), asking, failed, or answered. */
+type Remote = { state: 'none' | 'asking' | 'answered' } | { state: 'failed'; error: Error };
+
+function ReportList({ rows, openId, onOpen, loading, error, remote, more, onMore, capped, t }: {
   rows: ReportMeta[];
   openId: string | null;
   onOpen: (id: string) => void;
   loading: boolean;
   error: Error | null;
+  remote: Remote;
   more: boolean;
   onMore: () => void;
   capped: boolean;
@@ -104,7 +108,11 @@ function ReportList({ rows, openId, onOpen, loading, error, more, onMore, capped
     <nav className="d-panel d-replist" aria-label={t.title}>
       {loading && rows.length === 0 && <div className="d-rows">{[0, 1, 2, 3].map((n) => <Skeleton key={n} className="h-10 w-full" />)}</div>}
       {error && <p role="alert" className="d-trouble inline">{t.loadFailed(error.message)}</p>}
-      {!loading && !error && rows.length === 0 && <p className="d-none">{t.noReports}</p>}
+      {remote.state === 'failed' && <p role="alert" className="d-trouble inline">{t.searchFailed(remote.error.message)}</p>}
+      {/* Nothing to show is said only once every read that could have found one has answered. */}
+      {!loading && !error && remote.state !== 'asking' && remote.state !== 'failed' && rows.length === 0 && (
+        <p className="d-none">{remote.state === 'none' ? t.noReports : t.noMatch}</p>
+      )}
       {days.map(([date, reports]) => (
         <section key={date} className="d-block" aria-label={dayHeading(date, t, today)}>
           <h3>{dayHeading(date, t, today)}<span className="num"> {reports.length}</span></h3>
@@ -115,6 +123,7 @@ function ReportList({ rows, openId, onOpen, loading, error, more, onMore, capped
           </div>
         </section>
       ))}
+      {remote.state === 'asking' && <p role="status" className="d-none">{t.searchingOlder}</p>}
       {more && <button type="button" className="d-btn" onClick={onMore}>{t.earlier}</button>}
       {capped && <p className="d-none">{t.searchForOlder}</p>}
     </nav>
@@ -173,11 +182,18 @@ export function ReportsPage() {
   // One more than is shown tells whether there are more.
   const listed = useReports({ projectId: project, limit: Math.min(shown + 1, REPORTS_MOST) });
   const found = useReports({ projectId: project, topic: query, limit: PAGE, enabled: query.length > 0 });
+  const needle = typed.trim();
+  // The service's answer counts only for what is typed now: while a new word settles, the last one's is not shown.
+  const asked = needle !== '' && query === needle;
+  let remote: Remote = { state: 'none' };
+  if (needle && !asked) remote = { state: 'asking' };
+  else if (asked && found.error) remote = { state: 'failed', error: found.error };
+  else if (asked) remote = { state: found.isPending ? 'asking' : 'answered' };
   const listedRows = listed.data ?? [];
-  const rows = inView(listedRows.slice(0, shown), found.data, typed.trim(), author);
+  const rows = inView(listedRows.slice(0, shown), asked ? found.data : undefined, needle, author);
   const authors = [...new Set(listedRows.map((report) => report.author))];
-  const more = !typed.trim() && listedRows.length > shown;
-  const capped = !typed.trim() && shown >= REPORTS_MOST && listedRows.length >= REPORTS_MOST;
+  const more = !needle && listedRows.length > shown;
+  const capped = !needle && shown >= REPORTS_MOST && listedRows.length >= REPORTS_MOST;
 
   const type = (value: string) => {
     setTyped(value);
@@ -214,7 +230,7 @@ export function ReportsPage() {
       <div className="d-read">
         {!(phone && reading) && (
           <ReportList rows={rows} openId={openId} onOpen={open} loading={listed.isLoading} error={listed.error}
-            more={more} onMore={() => setShown((n) => Math.min(n + PAGE, REPORTS_MOST))} capped={capped} t={t} />
+            remote={remote} more={more} onMore={() => setShown((n) => Math.min(n + PAGE, REPORTS_MOST))} capped={capped} t={t} />
         )}
         {reading && <Reader id={openId} onClose={() => open(null)} t={t} />}
       </div>
