@@ -50,8 +50,8 @@ export function fetchFailing(repo: Pick<EcosystemRepoListItem, 'stage_status' | 
 }
 
 /**
- * Resets a failing repository's count so the next shallow scan fetches it again. Done, it says so
- * through `onDone`; refused, the reason stays beside the button.
+ * Clears a failing repository's failure count and last error; whether a later shallow scan picks it
+ * is the queue's to decide. Done, it says so through `onDone`; refused, the reason stays beside the button.
  */
 function RetryButton({ repoId, onDone, t }: { repoId: string; onDone: (message: string) => void; t: Texts }) {
   const retry = useRetryFailedRepo();

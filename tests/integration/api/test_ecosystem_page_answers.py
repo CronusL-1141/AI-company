@@ -25,8 +25,11 @@ from aiteam.types import (
     EcosystemDeepReview,
     EcosystemRelation,
     EcosystemRepoProfile,
+    EcosystemRepoTag,
     EcosystemShallowBatch,
     EcosystemStageStatus,
+    EcosystemTag,
+    EcosystemTagCategory,
 )
 
 RECORD = Path(__file__).resolve().parents[3] / "dashboard/tests/fixtures/ecosystem-answers.json"
@@ -38,6 +41,8 @@ REQUESTS = {
     "list": "/api/ecosystem/profiles?limit=100&facet_counts=true",
     "repo_full": "/api/ecosystem/profiles/repo-alpha/full",
     "batches": "/api/ecosystem/shallow_batches?limit=50",
+    "candidates": "/api/ecosystem/lifecycle/candidates?tags=memory_system&tags=mcp&min_stars=1000&limit=50",
+    "tags": "/api/ecosystem/tags",
 }
 
 
@@ -66,7 +71,8 @@ def _profile(name: str, stars: int, **facts) -> EcosystemRepoProfile:
 async def _seed(repo: StorageRepository) -> None:
     """A researched repository related both ways; one whose fetches keep failing while its
     stage has not failed, one whose shallow scan failed and has gone quiet, one gone, one
-    made private and archived; and batches of every status."""
+    made private and archived, one due a review; batches of every status; and two tags,
+    which the researched repository and the one due a review carry."""
     for profile in (
         _profile("owner/alpha", 5000, shallow_summary="What alpha is for, at length.",
                  topics=["mcp", "agent", "memory", "skills", "claude", "cli"]),
@@ -74,8 +80,15 @@ async def _seed(repo: StorageRepository) -> None:
         _profile("owner/gamma", 3000, topics=["agent"], last_commit_at=AT - timedelta(days=400)),
         _profile("owner/delta", 2000, is_deleted=True, last_fetch_error="GitHub answered 404", needs_deep_review=True),
         _profile("owner/epsilon", 1000, is_private_now=True, is_archived=True, last_active_status="archived"),
+        _profile("owner/zeta", 1500, shallow_summary="What zeta is for, at length."),
     ):
         await repo.upsert_ecosystem_profile(profile)
+    for name in ("memory_system", "mcp"):
+        tag = EcosystemTag(id=f"tag-{name}", name=name, category=EcosystemTagCategory.CAPABILITY, created_at=AT)
+        await repo.upsert_tag(tag)
+        for repo_id in ("repo-alpha", "repo-zeta"):
+            await repo.add_repo_tag(EcosystemRepoTag(
+                id=f"{tag.id}-{repo_id}", project_id=PROJECT, repo_id=repo_id, tag_id=tag.id, created_at=AT))
     for repo_id, stage in (("repo-alpha", EcosystemStageStatus.ARCHITECTURE_DONE),
                            ("repo-gamma", EcosystemStageStatus.SHALLOW_FAILED)):
         await repo.create_deep_review(EcosystemDeepReview(
@@ -125,7 +138,11 @@ async def test_a_retry_forgets_the_failed_fetches_and_only_them(service):
     # When the user retries both
     for repo_id in ("repo-beta", "repo-delta"):
         response = await client.post(f"/api/ecosystem/profiles/{repo_id}/retry", json={"reason": "manual_retry"})
-        assert response.status_code == 200 and response.json()["success"] is True
+        # Then the answer says what was done, the failures cleared, and promises no scan: the shallow
+        # queue still leaves out inactive, deleted and private repositories
+        assert response.status_code == 200
+        assert response.json() == {"success": True, "repo_id": repo_id, "repo_full_name": f"owner/{repo_id[5:]}",
+                                   "reason": "manual_retry", "fetch_failure_count": 0, "last_fetch_error": ""}
     # Then the list and the repository page, read again, show no failure; gone stays gone (the scanner finds it again)
     listed = {row["id"]: row for row in (await client.get(REQUESTS["list"])).json()["profiles"]}
     for repo_id, gone in (("repo-beta", False), ("repo-delta", True)):

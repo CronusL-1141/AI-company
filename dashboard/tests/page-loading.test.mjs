@@ -155,6 +155,7 @@ test('every page loads its code when it is opened, and any other address has the
   assert.ok(loaded.size > 20);
   const gated = app.match(/<Route element={<NeedsCurrentService \/>}>([\s\S]*?)\n {14}<\/Route>/)[1];
   assert.deepEqual([...gated.matchAll(/<ErrorBoundary><(\w+)/g)].map(([, name]) => name).sort(), [
-    'AgentLivePage', 'AnalyticsPage', 'DashboardPage', 'FailuresPage', 'MeetingsPage', 'ProjectDetailPage', 'ProjectsPage']);
+    'AgentLivePage', 'AnalyticsPage', 'DashboardPage', 'EcosystemResearchPage', 'FailuresPage', 'MeetingsPage', 'ProjectDetailPage',
+    'ProjectsPage']);
   assert.match(app, /<Route path="\*" element={<NotFoundPage \/>} \/>/);
 });
