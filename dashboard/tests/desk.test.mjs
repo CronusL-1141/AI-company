@@ -28,12 +28,14 @@ const dateOnly = (daysBack, from = new Date(NOW)) => {
 function harness({ overview, overviewState = {}, path = '/', search = '', phone = false, answers = {}, failures = {}, health = 99, node = null, mocks: extra = {} } = {}) {
   const queries = [];
   const fetched = [];
+  const navigations = [];
   let translations;
   const mocks = {
     'react-router-dom': {
       Link: ({ children, to, className, ...rest }) => React.createElement('a', { href: to, className, ...rest }, children),
       useLocation: () => ({ pathname: path, search }),
       useSearchParams: () => [new URLSearchParams(search), () => {}],
+      useNavigate: () => (to) => navigations.push(to),
       useMatch: () => null,
       Outlet: () => React.createElement('div', { id: 'the-page' }, 'THE_PAGE'),
     },
@@ -98,6 +100,7 @@ function harness({ overview, overviewState = {}, path = '/', search = '', phone 
     load,
     queries,
     fetched,
+    navigations,
     render: (file, name, props = {}) => renderToStaticMarkup(React.createElement(load(file)[name], props)),
   };
 }
@@ -320,7 +323,7 @@ test('a project picked shows its four figures (a figure not read is a dash, not 
     workflows: [{ id: 'w1', wf_id: 'wf-1', name: 'refund-review', status: 'completed', updated_at: iso(14) }],
   } });
   const full = record.render('pages/DashboardPage.tsx', 'DashboardPage');
-  assert.match(full, /<p class="d-meta num"><span>近 7 天新建 3<\/span><span>关闭 2<\/span><span>停滞 1<\/span><\/p>/);
+  assert.match(full, /<p class="d-meta num d-to-wall"><span><span>近 7 天新建 3<\/span><span>关闭 2<\/span><span>停滞 1<\/span><\/span><a href="\/tasks\?project=p1">任务看板<\/a><\/p>/);
   assert.match(full, /<a href="\/tasks\?project=p1&amp;task=t9" class="d-fi"><time class="num"[^>]*>14 分钟前<\/time><b>决策<\/b><span class="cut">Coupon rules<\/span><\/a>/);
   assert.match(full, /<a href="\/reports\?project=p1&amp;report=r1" class="d-fi"><span class="cut">Q4 plan<\/span><time class="num"[^>]*>今天<\/time><\/a>/);
   assert.match(full, /<a href="\/workflows\/wf-1" class="d-fi"><span class="cut">refund-review<\/span>/);
@@ -353,7 +356,7 @@ test('a project picked shows its four figures (a figure not read is a dash, not 
   assert.ok(!nothing.includes('最近报告') && !nothing.includes('role="alert"'), 'none read and none there: no block');
 
   const clinic = harness({ overview, search: '?project=p2' }).render('pages/DashboardPage.tsx', 'DashboardPage');
-  assert.deepEqual([...clinic.matchAll(/<div class="nil"><dd class="num">([^<]+)<\/dd>/g)].map(([, value]) => value), ['—', '—', '—', '—']);
+  assert.deepEqual([...clinic.matchAll(/<button type="button" class="d-fig nil"[^>]*><dd class="num">([^<]+)<\/dd>/g)].map(([, value]) => value), ['—', '—', '—', '—']);
   assert.ok(!clinic.includes('d-pcs'), 'no bar from figures not read');
 });
 

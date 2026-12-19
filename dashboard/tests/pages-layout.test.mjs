@@ -429,10 +429,10 @@ test('starting a meeting or a task from a team ends visibly, in success and in r
 
 /* ---------- a project's page ---------- */
 
-function projectPage({ search = '' } = {}) {
+function projectPage({ search = '', lang = 'zh' } = {}) {
   const stub = (name) => ({ [name]: () => null });
   return pageHarness({
-    entry: 'pages/ProjectDetailPage.tsx', exportName: 'ProjectDetailPage', path: '/projects/p1', params: { projectId: 'p1' }, search,
+    entry: 'pages/ProjectDetailPage.tsx', exportName: 'ProjectDetailPage', path: '/projects/p1', params: { projectId: 'p1' }, search, lang,
     answer: ([key, id, part]) => {
       if (key === 'health') return health;
       if (key === 'overview') return { data: overview };
@@ -464,6 +464,68 @@ test("a project's page opens on how its tasks stand, and a figure opens that sli
   control(tree, `1${t.desk.figures.stuck}`, { exact: false }).props.onClick();
   control(tree, `4${t.desk.figures.done}`, { exact: false }).props.onClick();
   assert.deepEqual(h.navigations, ['/tasks?project=p1&only=blocked', '/tasks?project=p1&show=done']);
+});
+
+/** The overview with Beta picked; `pace`: the digest of Beta's wall, or none read (yet). */
+function deskPage({ lang = 'zh', pace } = {}) {
+  const desk = { ...overview, projects: [{ ...overview.projects[0], name: 'Alpha' },
+    { ...overview.projects[1], name: 'Beta', running: 2 }] };
+  return pageHarness({ entry: 'pages/DashboardPage.tsx', exportName: 'DashboardPage', search: 'project=p2', path: '/', lang,
+    answer: ([key]) => {
+      if (key === 'health') return health;
+      if (key === 'overview') return { data: desk };
+      if (key === 'project-task-wall' && pace) return { data: { wall: {}, digest: pace } };
+      return {};
+    } });
+}
+
+/** The task board opened at `href`, and the projects whose wall it asks for. */
+function boardAt(href) {
+  const [path, query] = href.split('?');
+  assert.equal(path, '/tasks');
+  const board = wallPage({ search: query });
+  board.render();
+  return { board, walls: [...new Set(board.queries.filter((q) => q.queryKey[0] === 'project-task-wall').map((q) => q.queryKey[1]))] };
+}
+
+test("the overview's project and a project's page each lead to its task board, from the line of its facts", () => {
+  /** The one link a page shows in the task board's words, and the line of facts it ends. */
+  const toWall = (h) => {
+    const title = h.load('components/layout/Header.tsx').pageTitle('/tasks', h.t.nav);
+    const named = (node) => node.type === 'a' && textOf(node) === title;
+    const lines = all(h.render(), (node) => node.type === 'p' && all(node, named).length > 0);
+    assert.equal(lines.length, 1, 'one way to the task board, in a line of facts');
+    return { href: all(lines[0], named)[0].props.href, line: textOf(lines[0]).slice(0, -title.length) };
+  };
+  for (const lang of ['zh', 'en']) {
+    // Given the overview with Beta picked, its week's pace read or not (yet)
+    for (const pace of [digest, undefined]) {
+      const h = deskPage({ lang, pace });
+      // When the way to the task board is followed, Then it ends the pace line and opens Beta's board
+      const { href, line } = toWall(h);
+      const p = h.t.desk.pace;
+      assert.equal(line, pace ? [p.created(6), p.closed(4), p.stale(1), p.failed(1)].join('') : '', `${lang}: the pace line`);
+      assert.deepEqual(boardAt(href).walls, ['p2'], lang);
+    }
+    // Given a project's page, When the way to the task board is followed, Then it ends the line of the project's facts
+    const h = projectPage({ lang });
+    const d = h.t.projectDetail;
+    const { href, line } = toWall(h);
+    assert.ok(line.startsWith(`${d.activeTeams} `) && line.endsWith(d.createdOn('2026/12/1')), `${lang}: ${line}`);
+    assert.deepEqual(boardAt(href).walls, ['p1'], lang);
+  }
+});
+
+test("the overview's figures open that slice of the project's board, as on the project's page", () => {
+  // Given the overview with Beta picked, two of its tasks in progress
+  const h = deskPage();
+  // When its in-progress figure is clicked
+  control(h.render(), `2${h.t.desk.figures.doing}`, { exact: false }).props.onClick();
+  // Then Beta's board opens, filtered to what is in progress
+  assert.deepEqual(h.navigations, ['/tasks?project=p2&only=running']);
+  const { board, walls } = boardAt(h.navigations[0]);
+  assert.deepEqual(walls, ['p2']);
+  assert.equal(all(board.render(), (node) => node.props['aria-label'] === board.t.tasks.clearFilter).length, 1, 'the filter is on');
 });
 
 test("old addresses of a project's page still open: a tab that is gone, or none, opens the teams", () => {

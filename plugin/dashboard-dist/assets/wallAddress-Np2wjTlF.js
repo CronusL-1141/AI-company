@@ -1,0 +1,1 @@
+const a={doing:"running",stuck:"blocked",todo:"pending"},o="done";function r(t,s){const n=new URLSearchParams({project:t});if(s){const e=a[s];e?n.set("only",e):n.set("show",o)}return`/tasks?${n}`}function c(t,s){return`/tasks?${new URLSearchParams({project:t,task:s})}`}export{a as F,o as S,c as t,r as w};

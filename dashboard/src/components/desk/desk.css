@@ -134,6 +134,10 @@
 /* Facts in a row, apart by space: a line that wraps starts with a fact, not a separator. */
 .d-meta { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 14px; row-gap: 2px; color: var(--muted-foreground); }
 .d-meta .to:hover { color: var(--foreground); text-decoration: underline; text-underline-offset: 3px; text-decoration-thickness: 1px; }
+/* Facts ending in the way to the project's task board (FactsToWall in ToWall.tsx): the facts wrap among themselves, the way keeps the first line's end. */
+.d-meta.d-to-wall { display: grid; grid-template-columns: minmax(0, 1fr) auto; }
+.d-to-wall > span { display: flex; flex-wrap: wrap; column-gap: 14px; row-gap: 2px; }
+.d-to-wall > span > span { white-space: nowrap; }
 .d-log { display: grid; gap: 2px; }
 .d-log li { display: grid; grid-template-columns: 46px 52px minmax(0, 1fr); align-items: center; height: 32px; padding: 0 12px; border-radius: 9px; color: var(--muted-foreground); }
 .d-log time { font-size: 13px; }
@@ -176,8 +180,9 @@
 .d-sess .to { color: inherit; text-decoration: underline; text-underline-offset: 2px; }
 /* A project's record in its pane: short rows, each a way to its own page. */
 .d-phead { display: flex; align-items: center; gap: 12px; }
-.d-phead .to { margin-inline-start: auto; font-size: 12px; font-weight: 500; color: var(--muted-foreground); }
-.d-phead .to:hover { color: var(--foreground); }
+/* A way on at the end of a line: a list's "all", a project's task board. */
+.d-phead .to, .d-to-wall > a { margin-inline-start: auto; font-size: 12px; font-weight: 500; color: var(--muted-foreground); white-space: nowrap; }
+.d-phead .to:hover, .d-to-wall > a:hover { color: var(--foreground); }
 /* The rows of a feed share its columns (subgrid): a column is as wide as its widest cell, however long a label is in either language. */
 .d-feed { display: grid; grid-template-columns: max-content max-content minmax(0, 1fr); gap: 2px 12px; }
 .d-feed.two { grid-template-columns: minmax(0, 1fr) max-content; }
