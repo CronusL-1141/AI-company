@@ -16,7 +16,7 @@ name: Release
 #
 # A new entry includes the optional VS Code extension and any verified desktop candidate
 # selected for that tag. Re-runs check the existing attachments and body without rewriting
-# them. Step 10 of the release checklist (os-release) covers mismatches and who fixes them.
+# them. The release checklist's step "Release 条目" (os-release) covers mismatches and who fixes them.
 # No command printed here names a file of this runner.
 #
 # Every write to GitHub is the user's, a rerun of this workflow included (a rerun publishes).
@@ -115,7 +115,7 @@ jobs:
           AITEAM_DESKTOP_RELEASE: ${{ vars.AITEAM_DESKTOP_RELEASE }}
         run: PYTHONPATH=src python -m desktop.release.github --readback --output "$RUNNER_TEMP/readback"
 
-      # The same check the release checklist runs at step 10: body byte for byte and the
+      # The same check as release step "Release 条目" of the checklist: body byte for byte and the
       # latest badge. --in-workflow: report only, the fix is made on the user's machine.
       - name: Check the entry online
         run: python scripts/release_notes.py --check "$TAG" --repo "$REPO" --in-workflow

@@ -1,4 +1,4 @@
-"""Commits whose message names no task: a hint, never a gate (invariant I40, release step 12).
+"""Commits whose message names no task: a hint, never a gate (invariant I40, release step "收尾对账").
 
 A task is named by the first 8 hex characters of its id, standing alone. A commit id
 of 8 hex characters reads the same, so a match is only a hint that a task is named;

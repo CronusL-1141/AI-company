@@ -36,12 +36,12 @@ Release 条目"只存在于人的记忆里。本脚本把其中**可以离线确
 标题：人用模式默认 "v<版本>"，用 --title 显式给；--title-from-tag 与 workflow 同源，
 取 annotated tag 说明的第一行，须形如 "v1.18.0 - <英文副标>"。不是 annotated tag、
 说明为空、说明里有 em dash、第一行不以 tag 名开头，都直接失败，不拿默认标题凑合。
-公开仓的 v* tag 推上去就不许删改，所以第 8 步打完 tag、第 9 步推送之前，先在本机跑
+公开仓的 v* tag 推上去就不许删改，所以发版清单「打 tag」之后、「推送」之前，先在本机跑
 一次 --title-from-tag，等于预演 workflow 会用的标题。
 
 workflow 跑失败时的兜底：在本机冻结的发版提交上执行本脚本（--title-from-tag，tag 说明
 不合格就改用 --title），由人执行它打印的 create 或 edit，再用 --check 核对。各种情形与
-谁执行什么只在发版清单（os-release）第 10 步定义一次；runner 上的两步（--workflow-output
+谁执行什么只在发版清单（os-release）「Release 条目」定义一次；runner 上的两步（--workflow-output
 与带 --in-workflow 的 --check）失败时只报差异并指向那一步，不打印引用 runner 文件的命令。
 workflow 第一次真正端到端运行要等 v1.18.0 的 tag 推上去，届时用 --check 1.18.0 核对。
 
@@ -375,11 +375,11 @@ def write_workflow_output(path: Path, **values: str) -> None:
 
 def print_runner_fallback(version: str) -> None:
     """Where every failure on the runner points. The cases and who runs each fix are the
-    release checklist's (os-release step 10), defined there once; this runner's files are
+    release checklist's (os-release step "Release 条目"), defined there once; this runner's files are
     gone with it, so nothing here names one."""
-    print(f"""   修正见发版清单（os-release）第 10 步：在本机冻结的发版提交上运行
+    print(f"""   修正见发版清单（os-release）「Release 条目」：在本机冻结的发版提交上运行
      python3 scripts/release_notes.py {version} --title-from-tag
-   生成本机的正文文件与命令，按第 10 步的情形处理，写操作由用户执行。""")
+   生成本机的正文文件与命令，按那一步的情形处理，写操作由用户执行。""")
 
 
 # ── 发布命令（打印，不执行）───────────────────────────────────────
@@ -460,7 +460,7 @@ def _build_parser() -> argparse.ArgumentParser:
         "--in-workflow",
         action="store_true",
         help="release workflow 专用，只与 --check 合用：在 runner 上只报差异，不给引用 runner 文件的"
-        "修正命令，失败时指向发版清单第 10 步",
+        "修正命令，失败时指向发版清单「Release 条目」",
     )
     parser.add_argument(
         "--workflow-output",

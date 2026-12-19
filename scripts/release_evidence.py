@@ -1,4 +1,4 @@
-"""Can the gate's verdict on a candidate commit stand for the frozen one? (release step 7b)
+"""Can the gate's verdict on a candidate commit stand for the frozen one? (release step "证据复用")
 
 The gate (the full run, and the full CI matrix for a release that cannot be undone) ran
 on a candidate; the frozen commit differs from it. The verdict carries over only when
@@ -35,6 +35,12 @@ class Entry(NamedTuple):
     why: str
 
 
+# The release checklist's five files (.claude/skills/os-release/) share their readers.
+CHECKLIST = Entry(
+    ("tests/unit/test_os_release_skill.py", "tests/unit/test_release_step_names.py"),
+    "the tests that pin the checklist's text and the step names cited elsewhere read it as UTF-8 text; "
+    "I27 and I30 scan it as text, like every Markdown file under .claude/")
+
 # path -> who reads it, and why that is the same on every platform.
 WHITELIST: dict[str, Entry] = {
     "README.md": Entry(
@@ -47,11 +53,17 @@ WHITELIST: dict[str, Entry] = {
          "tests/unit/test_readme_rule_count.py"),
         "the same checks as README.md, as UTF-8 text"),
     "CHANGELOG.md": Entry(
-        ("scripts/release_notes.py",),
-        "release_notes.py slices it as UTF-8 text, on the frozen worktree at step 8 and in the Release workflow"),
-    "CHANGELOG.zh-CN.md": Entry((), "no code reads it"),
-    ".claude/skills/os-release/SKILL.md": Entry(
-        ("tests/unit/test_os_release_skill.py",), "only the test that pins the checklist's text reads it"),
+        ("scripts/release_notes.py", "scripts/check_changelog_mirror.py"),
+        "release_notes.py slices it as UTF-8 text, on the frozen worktree at release step '打 tag' "
+        "and in the Release workflow; "
+        "I45 compares its section structure with the Chinese one, as UTF-8 text"),
+    "CHANGELOG.zh-CN.md": Entry(
+        ("scripts/check_changelog_mirror.py",), "only I45 reads it, comparing its section structure as UTF-8 text"),
+    ".claude/skills/os-release/SKILL.md": CHECKLIST,
+    ".claude/skills/os-release/judgments.md": CHECKLIST,
+    ".claude/skills/os-release/conditional.md": CHECKLIST,
+    ".claude/skills/os-release/failures.md": CHECKLIST,
+    ".claude/skills/os-release/rationale.md": CHECKLIST,
     "tests/unit/test_os_release_skill.py": Entry(
         (), "the test that only pins the checklist's text; it runs in the full run of the frozen commit"),
 }

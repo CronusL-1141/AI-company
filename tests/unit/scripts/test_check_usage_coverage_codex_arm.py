@@ -51,7 +51,7 @@ V7_TOOL_USE = "019f8b4d-1b95-7763-9625-e9b0691b5a3e"
 V4_SESSION = "3f2a91c4-5b6d-4e8f-9a1b-2c3d4e5f6a7b"  # CC 形状：版本位 4
 
 # 模型名一律用中性占位，不写任何真实型号代号：跟踪文件是要发出去的，型号代号进了
-# 树面就等于把它发布出去（发版第 5 步扫的正是这个）。夹具那边同一条纪律已有落点
+# 树面就等于把它发布出去（发版清单「公开面扫描」扫的正是这个）。夹具那边同一条纪律已有落点
 # （``scripts/redact_codex_fixture.py`` 把学到的型号映射成 ``codex-model-<x>``）。
 # 第三臂对 model 列只判空与非空，具体写什么不承载任何断言。
 PROVIDER_MODEL = "provider-main-model"  # 另一 harness 侧的行

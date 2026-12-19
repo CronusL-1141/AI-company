@@ -1,5 +1,5 @@
 """The gate's verdict carries over to the frozen commit only when every difference is listed
-(scripts/release_evidence.py, release step 7b)."""
+(scripts/release_evidence.py, release step "证据复用")."""
 
 from __future__ import annotations
 

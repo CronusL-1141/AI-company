@@ -1,4 +1,4 @@
-"""Dependency alerts sorted into buckets and steps (scripts/dependency_triage.py, release step 1b)."""
+"""Dependency alerts sorted into buckets and steps (scripts/dependency_triage.py, release step "依赖分流")."""
 
 from __future__ import annotations
 
@@ -48,7 +48,7 @@ def _alert(package: str, severity: str = "high", *, ecosystem: str = "npm", mali
 
 def test_the_build_chain_and_dev_tools_split_the_dashboards_dev_dependencies():
     """Adding or removing a dev dependency, or changing the build command, means deciding its
-    bucket in the script in the same change (release step 1b)."""
+    bucket in the script in the same change (release step "依赖分流")."""
     package = json.loads((ROOT / "dashboard" / "package.json").read_text(encoding="utf-8"))
     assert package["scripts"]["build"] == triage.BUILD_COMMAND
     assert set(triage.BUILD_CHAIN).isdisjoint(triage.DEV_TOOLS)

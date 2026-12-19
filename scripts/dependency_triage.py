@@ -1,4 +1,4 @@
-"""Which dependency alerts hold the release, and what to do with each (release step 1b).
+"""Which dependency alerts hold the release, and what to do with each (release step "依赖分流").
 
 Four steps (maintainer's governance ruling of 12-08, item 18):
 1. Each alert's package goes into one bucket:

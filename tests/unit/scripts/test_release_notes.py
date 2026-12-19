@@ -26,7 +26,7 @@ VERSION = "1.18.0"
 TAG = f"v{VERSION}"
 TITLE = "v1.18.0 - Release Entries From the Tag"
 # Where a failure on the runner points: the fix is made on the user's machine, never with a runner file.
-RUNNER_FIX = "发版清单（os-release）第 10 步"
+RUNNER_FIX = "发版清单（os-release）「Release 条目」"
 
 # Verbatim slices: leading newline, a non-version "## " heading inside, trailing
 # blank lines, non-ASCII text. The notes file must carry exactly these bytes.
@@ -261,7 +261,7 @@ def test_check_compares_with_the_online_body_and_degrades_offline(repo: Repo) ->
 )
 def test_check_on_the_runner_reports_the_difference_and_points_to_the_checklist(repo: Repo, release) -> None:
     """The workflow's last step: the entry changed between prepare and check, or the badge
-    is elsewhere. The log shows what differs; the fix is step 10, not a command naming a
+    is elsewhere. The log shows what differs; the fix is release step "Release 条目", not a command naming a
     file of this runner."""
     repo.tag(TITLE)
     repo.releases({TAG: release, **({} if release["isLatest"] else {"v1.17.1": {"isLatest": True}})})

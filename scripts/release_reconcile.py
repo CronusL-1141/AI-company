@@ -1,4 +1,4 @@
-"""Closing reconciliation of a release: read-only lists for the release report (release step 12).
+"""Closing reconciliation of a release: read-only lists for the release report (release step "收尾对账").
 
 Maintainer's governance ruling of 12-08, item 21. Reads git, the remotes and the task
 wall (the OS database, opened read-only); writes nothing. Every listed line is handled on
@@ -198,7 +198,8 @@ def main(argv: list[str]) -> int:
     except (ReadError, sqlite3.Error) as exc:
         print(f"cannot reconcile: {exc}", file=sys.stderr)
         return 2
-    lines.append("by hand: overdue deadlines; quarantined tests whose return condition is met (release step 11)")
+    lines.append("by hand: overdue deadlines; "
+                 "quarantined tests whose return condition is met (release step '负载敏感作业')")
     print("\n".join(lines))
     return 0
 

@@ -217,6 +217,35 @@ def test_i23_handwritten_project_agent_is_red(project, capsys) -> None:
     assert "手写的项目级 agent" in capsys.readouterr().out
 
 
+def _project_only(root: Path, name: str) -> None:
+    (root / ".claude" / "agents" / f"{name}.md").write_text(f"---\nname: {name}\n---\nbody\n", encoding="utf-8")
+
+
+def test_i23_listed_project_only_agent_is_green(project, capsys, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The repository's own development workflow agents (never installed for users) may be hand-written."""
+    root, i23 = project
+    monkeypatch.setattr(i23, "PROJECT_ONLY", (*i23.PROJECT_ONLY, "release-drill-helper"))
+    _project_only(root, "release-drill-helper")
+    assert i23.main() == 0, capsys.readouterr().out
+
+
+def test_i23_project_only_agent_named_as_a_shipped_template_is_red(project, capsys,
+                                                                   monkeypatch: pytest.MonkeyPatch) -> None:
+    root, i23 = project
+    monkeypatch.setattr(i23, "PROJECT_ONLY", (*i23.PROJECT_ONLY, "team-member"))
+    _project_only(root, "team-member")
+    assert i23.main() == 1
+    assert "与随包模板同名" in capsys.readouterr().out
+
+
+def test_i23_listed_project_only_agent_without_its_file_is_red(project, capsys,
+                                                               monkeypatch: pytest.MonkeyPatch) -> None:
+    _root, i23 = project
+    monkeypatch.setattr(i23, "PROJECT_ONLY", (*i23.PROJECT_ONLY, "release-drill-helper"))
+    assert i23.main() == 1
+    assert "release-drill-helper" in capsys.readouterr().out
+
+
 def test_i23_emptied_fill_directory_is_red(project, capsys) -> None:
     root, i23 = project
     shutil.rmtree(root / ".claude" / "agent-slots")

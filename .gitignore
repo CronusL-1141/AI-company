@@ -97,6 +97,8 @@ docs/*
 !docs/tool-surface-redesign.md
 # docs/desktop-update-design.md 是桌面版自动更新与内测分发的设计正本（任务 084a9266）
 !docs/desktop-update-design.md
+# 发版流程与发版预演（清单结构、预演脚本与 agent、故障注入验收）的设计正本（任务 e48174ca）
+!docs/release-process-design.md
 
 # Node (Dashboard)
 dashboard/node_modules/
