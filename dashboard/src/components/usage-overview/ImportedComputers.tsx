@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from 'react';
 import { changeUsageImport, removeUsageImport, useRefreshUsage, type UsageImportItem, type UsageImportProject } from '@/api/usageTransfer';
 import { Input } from '@/components/ui/input';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { useLang, useT, type Translations } from '@/i18n';
 import { parseServerTime } from '@/lib/datetime';
 import { importOrigin } from '@/lib/usageDevices';
@@ -28,6 +29,9 @@ function ComputerFacts({ computer }: { computer: UsageImportItem }) {
   );
 }
 
+/** The picker's value for "no local project": a select item needs a value of its own. */
+const NO_PROJECT = '__none__';
+
 function ProjectAssignments({ entries, projects, busy, onChange }: {
   entries: UsageImportProject[];
   projects: LocalProject[];
@@ -38,19 +42,19 @@ function ProjectAssignments({ entries, projects, busy, onChange }: {
   return (
     <ul className="space-y-1.5">
       {entries.map((entry) => (
-        <li key={entry.id}>
-          <label className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
-            <span className="min-w-0 break-words">{entry.name}</span>
-            <select aria-label={t.assignProject(entry.name)} disabled={busy || (entry.project_id === null && projects.length === 0)}
-              className="max-w-full rounded-md border border-input bg-background px-2 py-1 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
-              value={entry.project_id ?? ''} onChange={(event) => onChange(entry.id, event.target.value || null)}>
-              <option value="">{entry.project_id === null ? t.chooseProject : t.keepSeparate}</option>
+        <li key={entry.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
+          <span className="min-w-0 break-words">{entry.name}</span>
+          <Select value={entry.project_id ?? NO_PROJECT} disabled={busy || (entry.project_id === null && projects.length === 0)}
+            onValueChange={(value) => onChange(entry.id, !value || value === NO_PROJECT ? null : value)}>
+            <SelectTrigger size="sm" className="max-w-full" aria-label={t.assignProject(entry.name)}><SelectValue /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value={NO_PROJECT}>{entry.project_id === null ? t.chooseProject : t.keepSeparate}</SelectItem>
               {entry.project_id && !projects.some(({ id }) => id === entry.project_id) && (
-                <option value={entry.project_id}>{deletedProject(entry.project_id.slice(0, 8))}</option>
+                <SelectItem value={entry.project_id}>{deletedProject(entry.project_id.slice(0, 8))}</SelectItem>
               )}
-              {projects.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
-            </select>
-          </label>
+              {projects.map(({ id, name }) => <SelectItem key={id} value={id}>{name}</SelectItem>)}
+            </SelectContent>
+          </Select>
         </li>
       ))}
     </ul>

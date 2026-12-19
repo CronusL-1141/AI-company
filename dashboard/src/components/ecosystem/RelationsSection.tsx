@@ -1,9 +1,8 @@
 import { Link } from 'react-router-dom';
 import { Network, ArrowRight, ArrowLeft, ExternalLink } from 'lucide-react';
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
-import { RELATION_TYPE_LABELS } from '@/api/ecosystem';
 import type { EcosystemRelation } from '@/api/ecosystem';
+import { useT } from '@/i18n';
 
 interface RelationsSectionProps {
   /** 当前仓 → 其他仓 */
@@ -12,10 +11,6 @@ interface RelationsSectionProps {
   incoming: EcosystemRelation[];
   /** 当前仓的 repo_full_name（用于标记自身节点） */
   currentRepoFullName: string;
-}
-
-function relationLabel(rt: string): string {
-  return RELATION_TYPE_LABELS[rt] ?? rt;
 }
 
 /** 单条关联行 */
@@ -28,6 +23,7 @@ function RelationRow({
   direction: 'outgoing' | 'incoming';
   currentRepoFullName: string;
 }) {
+  const relations = useT().ecosystem.relations;
   const otherFullName =
     direction === 'outgoing'
       ? relation.target_repo_full_name
@@ -41,7 +37,7 @@ function RelationRow({
   return (
     <div className="flex items-center gap-2 py-1.5 text-xs border-b border-border/40 last:border-0">
       <Badge variant="outline" className="text-[10px] shrink-0">
-        {relationLabel(relation.relation_type)}
+        {relations[relation.relation_type] ?? relation.relation_type}
       </Badge>
       <ArrowIcon className="h-3 w-3 text-muted-foreground shrink-0" aria-hidden="true" />
       <Link
@@ -85,29 +81,25 @@ export function RelationsSection({
 
   if (total === 0) {
     return (
-      <Card>
-        <CardHeader>
-          <CardTitle className="text-base flex items-center gap-2">
+      <section className="d-panel">
+          <h2 className="d-head">
             <Network className="h-4 w-4" aria-hidden="true" />
             关联仓
-          </CardTitle>
-        </CardHeader>
-        <CardContent className="text-sm text-muted-foreground">
-          暂无关联记录 — 标签器/深扫尚未识别到引用、衍生或替代关系。
-        </CardContent>
-      </Card>
+          </h2>
+        <div className="text-sm text-muted-foreground">
+          暂无关联记录
+        </div>
+      </section>
     );
   }
 
   return (
-    <Card>
-      <CardHeader>
-        <CardTitle className="text-base flex items-center gap-2">
+    <section className="d-panel">
+        <h2 className="d-head">
           <Network className="h-4 w-4" aria-hidden="true" />
           关联仓 ({total})
-        </CardTitle>
-      </CardHeader>
-      <CardContent className="space-y-3">
+        </h2>
+      <div className="space-y-3">
         {outgoing && outgoing.length > 0 && (
           <div>
             <h4 className="text-xs font-medium text-muted-foreground mb-1.5">
@@ -142,7 +134,7 @@ export function RelationsSection({
             </div>
           </div>
         )}
-      </CardContent>
-    </Card>
+      </div>
+    </section>
   );
 }

@@ -6,7 +6,6 @@ import { Input } from '@/components/ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { FoldBox } from '@/components/desk/Fold';
 import { clockTime } from '@/components/desk/deskModel';
-import { PricingCatalogStatusLine } from '@/components/usage/PricingCatalogStatusLine';
 import { PricingPlanCapacityPanel } from '@/components/usage/PricingPlanCapacityPanel';
 import { UsageFaces } from '@/components/usage-overview/UsageFaces';
 import { OtherNodesPlan } from '@/components/sync/OtherNodesPlan';
@@ -201,7 +200,6 @@ export function AccountUsagePage() {
             <div className="grid gap-5 d-fold-body">
               {detail.data && <AccountLabelForm key={detail.data.account.account_key} account={detail.data.account} externalBusy={busy} onBusyChange={setPanelBusy} />}
               <MonitorSettingsPanel key={'monitor-' + accountKey} accountKey={accountKey} externalBusy={busy} onBusyChange={setPanelBusy} />
-              <PricingCatalogStatusLine accountCatalog={detail.data?.price_catalog} />
             </div>
           </FoldBox>
         </section>

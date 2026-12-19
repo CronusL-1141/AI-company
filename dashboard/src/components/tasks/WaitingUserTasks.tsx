@@ -2,12 +2,12 @@ import { useState } from 'react';
 import { useProjects } from '@/api/projects';
 import { useTask, useWaitingUserTasks } from '@/api/tasks';
 import { useT } from '@/i18n';
-import { Label } from '@/components/ui/label';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { TaskDetailDialog } from './TaskDetailDialog';
 import { TaskWarnings } from './TaskWarnings';
 import { useTaskWriteWarnings } from './useTaskWriteWarnings';
 
-const ALL_PROJECTS = '';
+const ALL_PROJECTS = '__all__';
 
 /**
  * Tasks waiting on the user's decision, every project by default or one project.
@@ -18,7 +18,7 @@ export function WaitingUserTasks() {
   const t = useT();
   const projects = useProjects();
   const [projectId, setProjectId] = useState(ALL_PROJECTS);
-  const waiting = useWaitingUserTasks(projectId);
+  const waiting = useWaitingUserTasks(projectId === ALL_PROJECTS ? '' : projectId);
   const [taskId, setTaskId] = useState('');
   const task = useTask(taskId);
   const { warningNotice, recordWarnings, dismissWarnings } = useTaskWriteWarnings();
@@ -27,27 +27,31 @@ export function WaitingUserTasks() {
     id ? names.get(id) ?? id.slice(0, 8) : t.taskManage.waitingNoProject;
   const items = waiting.data?.data ?? [];
   const error = projects.error || waiting.error;
-  return <section className="space-y-3 rounded-lg border bg-card p-4" aria-label={t.taskManage.waitingTitle}>
-    <div className="flex flex-wrap items-center justify-between gap-2">
-      <h2 className="text-sm font-semibold">{t.taskManage.waitingTitle}</h2>
-      <div className="flex min-w-0 flex-wrap items-center gap-2">
-        <Label htmlFor="waiting-project">{t.tasks.selectProject}</Label>
-        <select id="waiting-project" className="max-w-full rounded-md border bg-background p-1.5 text-sm focus-visible:ring-2 focus-visible:ring-ring" value={projectId} onChange={(e) => setProjectId(e.target.value)}>
-          <option value={ALL_PROJECTS}>{t.common.allProjects}</option>
-          {projects.data?.data.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
-        </select>
-      </div>
+  return <section className="d-panel" aria-label={t.taskManage.waitingTitle}>
+    <div className="d-bar">
+      <Select value={projectId} onValueChange={(value) => setProjectId(value ?? ALL_PROJECTS)}>
+        <SelectTrigger size="sm" aria-label={t.tasks.selectProject}><SelectValue /></SelectTrigger>
+        <SelectContent>
+          <SelectItem value={ALL_PROJECTS}>{t.common.allProjects}</SelectItem>
+          {projects.data?.data.map((p) => <SelectItem key={p.id} value={p.id}>{p.name}</SelectItem>)}
+        </SelectContent>
+      </Select>
     </div>
     <TaskWarnings notice={warningNotice} onDismiss={dismissWarnings} />
-    {(projects.isLoading || waiting.isLoading) && <p className="text-xs text-muted-foreground">{t.common.loading}</p>}
-    {error && <p role="alert" className="text-sm text-destructive-ink">{t.common.loadFailed(error.message)}</p>}
-    {waiting.data && items.length === 0 && <p className="text-xs text-muted-foreground">{t.taskManage.waitingEmpty}</p>}
-    {items.map((item) => <button key={item.id} type="button" onClick={() => setTaskId(item.id)} className="block w-full rounded-md px-2 py-2 text-left text-sm hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
-      {projectId === ALL_PROJECTS && <span className="mr-2 inline-block rounded bg-muted px-1.5 text-xs text-muted-foreground">{projectLabel(item.project_id)}</span>}
-      {item.parent_title && <span className="text-muted-foreground">{item.parent_title} / </span>}{item.title}
-      <span className="ml-2 text-xs text-destructive-ink">{t.taskManage.waitingUser}: {item.waiting_on?.reason}</span>
-    </button>)}
-    {task.error && <p role="alert" className="text-sm text-destructive-ink">{t.common.loadFailed(task.error.message)}</p>}
+    {(projects.isLoading || waiting.isLoading) && <p className="d-none">{t.common.loading}</p>}
+    {error && <p role="alert" className="d-trouble inline">{t.common.loadFailed(error.message)}</p>}
+    {waiting.data && items.length === 0 && <p className="d-none">{t.taskManage.waitingEmpty}</p>}
+    <div className="d-rows">
+      {items.map((item) => <button key={item.id} type="button" onClick={() => setTaskId(item.id)} className="d-row">
+        {projectId === ALL_PROJECTS && <span className="lead">{projectLabel(item.project_id)}</span>}
+        <span className="d-what">
+          <strong className="cut">{item.parent_title && <span className="sub">{item.parent_title} / </span>}{item.title}</strong>
+          {item.waiting_on?.reason && <small className="cut" title={item.waiting_on.reason}>{item.waiting_on.reason}</small>}
+        </span>
+        <span className="d-tag warn">{t.taskManage.waitingUser}</span>
+      </button>)}
+    </div>
+    {task.error && <p role="alert" className="d-trouble inline">{t.common.loadFailed(task.error.message)}</p>}
     <TaskDetailDialog onWritten={recordWarnings} warningNotice={warningNotice} onDismissWarnings={dismissWarnings} onOpenTask={setTaskId} key={taskId} task={task.data?.data ?? null} open={!!taskId && !!task.data?.data} onOpenChange={(open) => { if (!open) setTaskId(''); }} />
   </section>;
 }

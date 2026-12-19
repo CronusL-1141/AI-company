@@ -66,20 +66,6 @@ export const ECOSYSTEM_STAGE_STATUSES = [
 
 export type EcosystemStageStatus = (typeof ECOSYSTEM_STAGE_STATUSES)[number];
 
-/** stage 中文标签 */
-export const STAGE_STATUS_LABELS: Record<EcosystemStageStatus, string> = {
-  queued: '待浅扫',
-  shallow_done: '浅扫完成',
-  shallow_failed: '浅扫失败',
-  architecture_done: '架构已分析',
-  architecture_failed: '架构失败',
-  debated: '已辩论',
-  debated_failed: '辩论失败',
-  referenced: '✓ 参考',
-  integrated: '★ 已集成',
-};
-
-/** stage 颜色（与设计稿 §8.1 对齐：灰/蓝/黄/橙/绿/紫/红） */
 /** Stage badge classes: a failure in the danger tone, queued in grey, every other stage in a series colour of its own. */
 const FAILED = 'bg-destructive-soft text-destructive-ink border-destructive-line';
 const STAGE_BADGE: Record<EcosystemStageStatus, string> = {
@@ -172,25 +158,12 @@ export function useEcosystemProfiles(filters: EcosystemFilters = {}) {
   if (isDeleted !== null) params.set('is_deleted', String(isDeleted));
   if (stageStatus) params.set('stage_status', stageStatus);
 
+  // Topics narrow the page in the browser: picking one does not ask the service again.
+  const sent: EcosystemFilters = { ...filters };
+  delete sent.topics;
   return useQuery({
-    queryKey: ['ecosystem', 'profiles', filters],
+    queryKey: ['ecosystem', 'profiles', sent],
     queryFn: () => apiFetch<EcosystemProfilesResponse>(`/api/ecosystem/profiles?${params.toString()}`),
-  });
-}
-
-/**
- * 单仓档案 hook（基础信息）— 用于不需要深度档案的场景。
- * 通过 /profiles 列表回退查找（保持向后兼容）。
- */
-export function useEcosystemRepoDetail(repoId: string | null) {
-  return useQuery({
-    queryKey: ['ecosystem', 'repo', repoId],
-    queryFn: async (): Promise<EcosystemRepoProfile | null> => {
-      if (!repoId) return null;
-      const data = await apiFetch<EcosystemProfilesResponse>(`/api/ecosystem/profiles?limit=100`);
-      return data.profiles.find((p) => p.id === repoId) ?? null;
-    },
-    enabled: !!repoId,
   });
 }
 
@@ -306,12 +279,6 @@ export interface EcosystemRepoFullResponse {
   scan_run: EcosystemScanRun | null;
 }
 
-/** 深扫列表响应 — 用于统计真实 completed/running/failed 数 */
-export interface EcosystemDeepReviewListResponse {
-  reviews: EcosystemDeepReview[];
-  total: number;
-}
-
 /**
  * 列出深扫记录，可按 status 过滤（queued / completed / failed；'running' 仅历史行）。
  * 用于 StatsBar 计算真实"已深扫"数量（语义 = DeepReview.status='completed' 的行数；
@@ -356,115 +323,24 @@ export function useEcosystemRecentScanRuns(limit: number = 5) {
   });
 }
 
-export function useEcosystemDeepReviews(status: string = '') {
-  return useQuery({
-    queryKey: ['ecosystem', 'deep_reviews', status],
-    queryFn: () => {
-      const params = new URLSearchParams();
-      if (status) params.set('status', status);
-      params.set('limit', '100'); // 后端上限 100；当前数据量 < 100 充足
-      return apiFetch<EcosystemDeepReviewListResponse>(
-        `/api/ecosystem/deep_reviews?${params.toString()}`,
-      );
-    },
-    staleTime: 30_000,
-  });
-}
-
 /**
- * v2: GET /api/ecosystem/profiles/{repo_full_name:path}/full — 全息详情
- *
- * 接受 UUID 或 repo_full_name。若传 UUID，会先在缓存的列表里查找对应 full_name。
- * 失败时返回 null（不抛错），上层降级展示基础信息。
+ * GET /api/ecosystem/profiles/{id or owner/name}/full: one repository with its tags, reviews,
+ * relations and latest scan, in one request. The route takes the profile id as it is (an id has no
+ * "/"), so a page reached by id never pages through the list to find the name. A repository that is
+ * not there answers 404, which the page shows as not found; any other failure is shown as such.
  */
 export function useEcosystemRepoFull(repoIdOrName: string | null) {
   return useQuery({
     queryKey: ['ecosystem', 'repo-full', repoIdOrName],
-    queryFn: async (): Promise<EcosystemRepoFullResponse | null> => {
-      if (!repoIdOrName) return null;
-
-      // 判定是 UUID 还是 owner/name
-      let repoFullName = repoIdOrName;
-      const looksLikeUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
-        repoIdOrName,
-      );
-      if (looksLikeUuid) {
-        // 后端 limit 上限 200，分页拉取所有页直到命中
-        const pageSize = 200;
-        let offset = 0;
-        let hit: EcosystemRepoProfile | undefined;
-        // 防御性兜底：最多 10 页（2000 仓），避免循环
-        for (let page = 0; page < 10; page++) {
-          const list = await apiFetch<EcosystemProfilesResponse & { offset?: number }>(
-            `/api/ecosystem/profiles?limit=${pageSize}&offset=${offset}`,
-          );
-          hit = list.profiles.find((p) => p.id === repoIdOrName);
-          if (hit) break;
-          if (list.profiles.length < pageSize) break; // 末页
-          offset += pageSize;
-        }
-        if (!hit) return null;
-        repoFullName = hit.repo_full_name;
-      }
-
-      // path 参数包含斜杠：单段 encode 即可（path-converter 接受 /）
-      const encoded = repoFullName
-        .split('/')
-        .map((seg) => encodeURIComponent(seg))
-        .join('/');
-      try {
-        return await apiFetch<EcosystemRepoFullResponse>(
-          `/api/ecosystem/profiles/${encoded}/full`,
-        );
-      } catch {
-        return null;
-      }
+    queryFn: () => {
+      // A name keeps its "/" (the route's path converter takes it); each part is encoded on its own.
+      const encoded = repoIdOrName!.split('/').map((part) => encodeURIComponent(part)).join('/');
+      return apiFetch<EcosystemRepoFullResponse>(`/api/ecosystem/profiles/${encoded}/full`);
     },
     enabled: !!repoIdOrName,
     retry: false,
   });
 }
-
-/** 评审 status 中文映射 — 通用语义（v1.5.2: "深扫中" → "评审中"，因为 status 不区分浅/深 stage） */
-export const DEEP_REVIEW_STATUS_LABELS: Record<string, string> = {
-  pending: '待评审',
-  running: '评审中',
-  completed: '已完成',
-  failed: '失败',
-  skipped: '已跳过',
-};
-
-/** 集成建议中文映射 */
-export const INTEGRATION_RECOMMENDATION_LABELS: Record<string, string> = {
-  adopt: '采纳',
-  experiment: '试验',
-  hold: '观望',
-  avoid: '回避',
-};
-
-/** 关联关系类型中文映射 */
-export const RELATION_TYPE_LABELS: Record<string, string> = {
-  depends_on: '依赖',
-  inspired_by: '受启发',
-  fork_of: 'Fork 自',
-  replaces: '替代',
-  similar_to: '相似',
-  extends: '扩展',
-  uses: '使用',
-};
-
-/**
- * 类别选项 — 与后端 EcosystemRepoProfile.relevance_category 对齐。
- */
-export const RELEVANCE_CATEGORIES = [
-  'agent-framework',
-  'mcp-server',
-  'memory-system',
-  'skill-system',
-  'tooling',
-] as const;
-
-export type RelevanceCategory = (typeof RELEVANCE_CATEGORIES)[number];
 
 /**
  * v1.6.0: Topic badge 动态颜色调色板 (StatsBar + RepoCard 共享).
@@ -472,18 +348,6 @@ export type RelevanceCategory = (typeof RELEVANCE_CATEGORIES)[number];
  * 用低饱和度 (secondary variant 基础 + 柔和边框/文字色), 保持简洁不刺眼.
  */
 export const TOPIC_COLOR_PALETTE: readonly string[] = Array.from({ length: SERIES_SLOTS }, (_, index) => categoryTag(index + 1));
-
-/**
- * @deprecated v1.6.0 SST: relevance_category 启发式分类已废弃，UI 改用真实 GitHub topics。
- * 此映射保留仅作老数据回显兼容。新代码不应使用。
- */
-export const CATEGORY_LABELS: Record<string, string> = {
-  'agent-framework': 'Agent 框架',
-  'mcp-server': 'MCP 服务器',
-  'memory-system': '记忆系统',
-  'skill-system': '技能系统',
-  tooling: '开发工具',
-};
 
 // ============================================================
 // v1.5.0-E: Project Settings (决策 12.1)
@@ -608,38 +472,6 @@ export function useLifecycleRequestBatch() {
           research_goal: input.research_goal ?? '',
         }),
       }),
-  });
-}
-
-// v1.6.0 event sourcing
-
-export interface RepoEvent {
-  id: string;
-  event_type: string;
-  payload_json: Record<string, unknown>;
-  source: string;
-  scan_run_id: string | null;
-  from_status: string | null;
-  to_status: string | null;
-  reason: string | null;
-  triggered_at: string;
-}
-
-export interface RepoEventsResponse {
-  success: boolean;
-  repo_id: string;
-  events: RepoEvent[];
-  total: number;
-}
-
-/** GET /api/ecosystem/repos/{repoId}/events */
-export function useRepoEvents(repoId: string | null, limit = 50) {
-  return useQuery({
-    queryKey: ['ecosystem', 'repo-events', repoId, limit],
-    queryFn: () =>
-      apiFetch<RepoEventsResponse>(`/api/ecosystem/repos/${repoId}/events?limit=${limit}`),
-    enabled: !!repoId,
-    staleTime: 30_000,
   });
 }
 
@@ -794,7 +626,7 @@ export function useApproveBatch() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: ({ batchId, approvedBy }: { batchId: string; approvedBy: string }) =>
-      apiFetch<{ success: boolean; batch_id: string; status: string; dr_created: number; message: string }>(
+      apiFetch<{ success: boolean; batch_id: string; status: string; dr_created: number; skipped_count: number; message: string }>(
         `/api/ecosystem/shallow_batches/${batchId}/approve`,
         {
           method: 'POST',
