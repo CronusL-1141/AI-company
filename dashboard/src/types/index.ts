@@ -237,9 +237,12 @@ export interface APIListResponse<T> {
 export interface Meeting {
   id: string;
   team_id: string;
+  /** One line (the service folds newlines). */
   topic: string;
   status: 'active' | 'concluded';
   participants: string[];
+  /** Kept with the meeting: `agenda` when it was started with one, and what the meeting tools keep. */
+  meta_json: Record<string, unknown>;
   created_at: string;
   concluded_at: string | null;
 }

@@ -517,7 +517,6 @@ export const en: Translations = {
     durationHoursMinutes: (h: number, m: number) => `${h}h ${m}m`,
     durationMinutes: (m: number) => `${m}m`,
     participantsCount: (n: number) => `${n} participant${n > 1 ? 's' : ''}`,
-    agendaPrefix: 'Agenda',
   },
   meetingDetail: {
     backToList: 'Meetings',
@@ -1011,6 +1010,10 @@ export const en: Translations = {
     reconciling: 'Syncing...',
     reconcileHint: 'Fill in the runs missing here from the files each run leaves',
     synced: (added: number, updated: number) => `Synced: ${added} added, ${updated} updated`,
+    syncedWithErrors: (added: number, updated: number, failed: number) =>
+      `Synced: ${added} added, ${updated} updated; ${failed} run file${failed === 1 ? '' : 's'} could not be read`,
+    syncReadNothing: (failed: number) => `Nothing synced: ${failed} run file${failed === 1 ? '' : 's'} could not be read`,
+    noRunFiles: 'No run files found',
     syncFailed: (msg: string) => `Sync failed: ${msg}`,
     source: 'Source',
     sources: { hook: 'Reported while running', file: 'Run files', 'hook+file': 'Reported while running and run files' },

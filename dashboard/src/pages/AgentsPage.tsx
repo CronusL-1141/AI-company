@@ -7,7 +7,7 @@ import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { useAddressParam } from '@/hooks/useAddressParam';
 import { useAgentTemplates, useUpdateAgentTemplate } from '@/api/agentsConfig';
-import type { AgentTemplate } from '@/api/agentsConfig';
+import type { AgentTemplate, AgentTemplateUpdate } from '@/api/agentsConfig';
 import { useT, type Translations } from '@/i18n';
 import { cn } from '@/lib/utils';
 
@@ -70,21 +70,25 @@ function TemplateRow({ agent, open, onOpen, t }: { agent: AgentTemplate; open: b
 /** One template's fields, saved together; what the save did is said beside the button. */
 function TemplateEditor({ agent, onClose, t }: { agent: AgentTemplate; onClose: () => void; t: Texts }) {
   const save = useUpdateAgentTemplate();
-  const [description, setDescription] = useState(agent.description);
-  const [model, setModel] = useState(agent.model);
-  const [color, setColor] = useState(agent.color);
-  const [prompt, setPrompt] = useState(agent.prompt);
+  const [draft, setDraft] = useState<AgentTemplateUpdate>(() => ({
+    name: agent.name, description: agent.description, model: agent.model, color: agent.color, prompt: agent.prompt,
+  }));
+  const edit = (field: keyof AgentTemplateUpdate, value: string) => setDraft((was) => ({ ...was, [field]: value }));
 
-  const submit = () => save.mutate({ filename: agent.filename, data: { name: agent.name, description, model, color, prompt } });
+  const submit = () => save.mutate({ filename: agent.filename, data: draft });
+  // Saved is what the last save sent, while the draft still says the same.
+  const sent = save.variables?.data;
+  const saved = save.isSuccess && !!sent
+    && (Object.keys(draft) as (keyof AgentTemplateUpdate)[]).every((field) => sent[field] === draft[field]);
 
   return (
     <article className="d-panel d-tpl-edit" aria-label={agent.name}>
       <button type="button" className="d-crumb" onClick={onClose}><ChevronLeft aria-hidden="true" />{t.backToList}</button>
       <header className="d-bar">
-        <i className={cn('d-swatch big', swatch(color))} aria-hidden="true" />
+        <i className={cn('d-swatch big', swatch(draft.color))} aria-hidden="true" />
         <h2 className="cut" title={agent.filename}>{agent.name}</h2>
         <span className="d-meta end">
-          {save.isSuccess && <span role="status" className="ok">{t.saveSuccess}</span>}
+          {saved && <span role="status" className="ok">{t.saveSuccess}</span>}
           {save.isError && <span role="alert" className="bad">{t.saveFailed(save.error.message)}</span>}
         </span>
         <button type="button" className="d-btn solid" onClick={submit} disabled={save.isPending}>
@@ -95,11 +99,11 @@ function TemplateEditor({ agent, onClose, t }: { agent: AgentTemplate; onClose: 
         {/* One line: a newline would break the file's front matter. */}
         <div className="wide">
           <Label htmlFor="agent-description">{t.fieldDescription}</Label>
-          <Input id="agent-description" value={description} onChange={(e) => setDescription(e.target.value)} placeholder={t.descPlaceholder} />
+          <Input id="agent-description" value={draft.description} onChange={(e) => edit('description', e.target.value)} placeholder={t.descPlaceholder} />
         </div>
         <div>
           <Label htmlFor="agent-model">{t.fieldModel}</Label>
-          <Select value={model} onValueChange={(value) => setModel(value ?? '')}>
+          <Select value={draft.model} onValueChange={(value) => edit('model', value ?? '')}>
             <SelectTrigger id="agent-model" className="w-full">
               <SelectValue placeholder={t.fieldModel}>{(value: string) => modelName(value, t)}</SelectValue>
             </SelectTrigger>
@@ -110,7 +114,7 @@ function TemplateEditor({ agent, onClose, t }: { agent: AgentTemplate; onClose: 
         </div>
         <div>
           <Label htmlFor="agent-color">{t.fieldColor}</Label>
-          <Select value={color} onValueChange={(value) => setColor(value ?? '')}>
+          <Select value={draft.color} onValueChange={(value) => edit('color', value ?? '')}>
             <SelectTrigger id="agent-color" className="w-full"><SelectValue placeholder={t.fieldColor} /></SelectTrigger>
             <SelectContent>
               {COLOR_OPTIONS.map((option) => (
@@ -123,7 +127,7 @@ function TemplateEditor({ agent, onClose, t }: { agent: AgentTemplate; onClose: 
         </div>
         <div className="wide">
           <Label htmlFor="agent-prompt">{t.fieldPrompt}</Label>
-          <Textarea id="agent-prompt" value={prompt} onChange={(e) => setPrompt(e.target.value)} placeholder={t.promptPlaceholder}
+          <Textarea id="agent-prompt" value={draft.prompt} onChange={(e) => edit('prompt', e.target.value)} placeholder={t.promptPlaceholder}
             rows={18} className="resize-y font-mono text-sm" />
         </div>
       </div>
