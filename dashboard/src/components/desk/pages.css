@@ -172,6 +172,9 @@ details[open] > summary.d-fold svg { transform: rotate(90deg); }
 .d-member .name strong { font-weight: 620; }
 .d-member small { display: block; font-size: 12px; line-height: 17px; color: var(--muted-foreground); }
 .d-member small.intent { color: var(--success-ink); font-weight: 560; }
+/* A member's latest step: only what it acted on is cut; the step and how long ago keep their room. */
+.d-member small.d-step { display: flex; gap: 4px; min-width: 0; }
+.d-step > :not(.cut) { flex: none; white-space: nowrap; }
 .d-team-folds { display: flex; flex-wrap: wrap; gap: 4px 18px; padding-top: 6px; border-top: 1px solid var(--border); }
 .d-team-log { display: grid; gap: 8px; align-content: start; min-width: 0; max-height: 19rem; overflow: auto; }
 

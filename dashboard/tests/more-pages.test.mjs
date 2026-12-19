@@ -29,6 +29,7 @@ const tools = [['Bash', 900], ['Edit', 300], ['Read', 200], ['mcp__ai-team-os__t
   ['Glob', 60], ['WebFetch', 50], ['WebSearch', 40], ['SendMessage', 30], ['Agent', 20]].map(([tool_name, count]) => ({ tool_name, count }));
 function activity() {
   const answer = (key) => {
+    if (key[0] === 'health') return { data: { contract: { current: 99 } } };
     if (key[0] === 'projects') return { data: { data: [] } };
     if (key[1] === 'tool-usage') return { data: tools };
     if (key[1] === 'agent-productivity') return { data: { success: true, total: 1, total_activities: 9, limit: 20, offset: 0,

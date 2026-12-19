@@ -372,6 +372,24 @@ test('a member card says what it is on and its latest step; "no task" only when 
   assert.ok(text('BARE').includes(h.t.agentLive.cardNoTask));
 });
 
+test('a long step gives way only in what it acted on: the step and how long ago keep their own places, the whole target on hover', async () => {
+  // Given a member whose latest step is a pytest run over two long test paths
+  const command = 'python3 -m pytest tests/unit/api/test_dashboard_teams.py tests/unit/api/test_execution_lanes_e2e.py -n auto -q';
+  const teams = [team('long')];
+  const h = harness({ teams, summaries: [summaryTeam(teams[0], [agent('long', 'long', { name: 'LONG', dispatch_title: 'Run the tests',
+    last_step: { tool: 'Bash', target: command, at: new Date(Date.now() - 3 * 60_000).toISOString() } })])] });
+  // When its card is drawn
+  const html = (await h.renderTeamBatch('AgentLivePage')).replace(/<!-- -->/g, '');
+  const line = html.match(/<small class="d-step">(.*?)<\/small>/s)?.[1];
+  assert.ok(line, 'the step has a line of its own');
+  // Then the step, what it acted on and how long ago sit side by side, and only the command is cut, whole on hover
+  const [, doing, hover, cut, when] = line.match(/^<span>(.*?)<\/span><span class="cut" title="([^"]*)">(.*?)<\/span><span>(.*)<\/span>$/s) ?? [];
+  assert.equal(doing, h.t.desk.doing.run, line);
+  assert.equal(hover, command);
+  assert.equal(cut, command);
+  assert.ok(when?.includes(h.t.analytics.timeMinutesAgo(3)), line);
+});
+
 test('workflow network errors reject instead of being converted to empty lists', async () => {
   const h = harness({ apiFetch: async () => { throw new Error('network unavailable'); } });
   const api = h.load('api/workflows.ts');

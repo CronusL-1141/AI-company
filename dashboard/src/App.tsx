@@ -70,13 +70,13 @@ function AppWithLanguage() {
                 <Route path="projects" element={<ErrorBoundary><ProjectsPage /></ErrorBoundary>} />
                 <Route path="projects/:projectId" element={<ErrorBoundary><ProjectDetailPage /></ErrorBoundary>} />
                 <Route path="meetings" element={<ErrorBoundary><MeetingsPage /></ErrorBoundary>} />
-                {/* Its top half reads the analytics answers of this release, as the analytics page did. */}
-                <Route path="events" element={<ErrorBoundary><ActivityPage /></ErrorBoundary>} />
                 <Route path="agent-live" element={<ErrorBoundary><AgentLivePage /></ErrorBoundary>} />
                 <Route path="ecosystem/research" element={<ErrorBoundary><EcosystemResearchPage /></ErrorBoundary>} />
               </Route>
               <Route path="sessions/:sessionId" element={<ErrorBoundary><SessionLanesPage /></ErrorBoundary>} />
               <Route path="tasks" element={<ErrorBoundary><TasksPage /></ErrorBoundary>} />
+              {/* Only its top half needs this release's analytics answers: the page gates that part itself. */}
+              <Route path="events" element={<ErrorBoundary><ActivityPage /></ErrorBoundary>} />
               {/* Analytics joined the activity page and the failures page was retired (2026-12-19): old bookmarks land on their successors. */}
               <Route path="analytics" element={<MovedTo path="/events" />} />
               <Route path="failures" element={<MovedTo path="/tasks" />} />
