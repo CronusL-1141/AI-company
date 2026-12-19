@@ -1141,6 +1141,7 @@ A 的代价是多一步显式的重新合成，以及入库的生成文件。这
 | `*hooks/teardown_guard.py` | `_link_note`、`_real_dir`、`_tally`、`_describe`、`_Holdings` | judge | S4 评估要拆的 worktree 里有什么：软链接不算未保存的工作，被忽略内容按可再生清单归类；判的是 worktree 内的文件，不是受管目录，只读不写（8fd94cd7） |
 | `src/aiteam/cli/commands/external_exec_cmd.py`、`src/aiteam/feedback/service.py`、`src/aiteam/services/attribution_repair.py` | 整个文件 | write | 写数据目录：外部执行的暂存、反馈草稿、归因修复的备份与日志；Codex home 与配置目录只读（0daeae48 划界） |
 | `scripts/backfill_codex_usage.py`、`scripts/check_usage_coverage.py`、`scripts/compute_cc_hook_golden.py`、`scripts/compute_codex_golden.py`、`scripts/redact_codex_fixture.py`、`scripts/check_install_lifecycle.py` | 整个文件 | write | 开发与维护工具：写数据库、测试夹具与临时 HOME，Codex home 只读（0daeae48 划界） |
+| `scripts/demo_seed.py` | `_replace_target`、`_build_worktrees`、`write_transcripts`、`_write_codex_home`、`_write_rollout` | write | 演示数据：写入只落在开工前自检过的演示沙箱（--db 所在目录）内，即演示库、项目根与工作树、演示 Codex home 与状态库、Claude 配置目录下的会话记录；有一处解析到沙箱外、沙箱包含家目录，或 --db 是当前生效的 OS 数据库（带 --force 也一样），一律拒绝运行（86bb0463） |
 | `scripts/gen_agent_templates.py`、`scripts/check_agent_templates.py`、`scripts/check_project_agents.py`、`scripts/check_workflow_assets.py` | 整个文件 | source | 生成器与 I23、I33、I35、I36 只读写本仓库自己的模板树，不碰已装面（0daeae48） |
 | `scripts/check_codex_isolation.py`、`scripts/check_owner_title.py` | 整个文件 | judge | I20、I27 扫本仓库的源码文件，跳过链接（0daeae48） |
 | `src/aiteam/data_dir_migration.py`、`src/aiteam/diagnostics.py`、`src/aiteam/cli/commands/paths_cmd.py` | 整个文件 | judge | 数据目录的迁移、诊断日志与数据库查找，有自己的链接规则，不是受管目录（5160c89c） |

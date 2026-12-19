@@ -3,27 +3,37 @@
 Builds a self-contained SQLite database at the ``--db`` path using the project's
 own storage layer (``types`` Pydantic models + ``storage.models`` ORM +
 ``storage.connection`` async session). Everything written is generic, English and
-technology-neutral — a fictional "Aurora Web Platform" product — so the dashboard
-can be demoed without exposing any real project vocabulary.
+technology-neutral (a fictional "Aurora Web Platform" product and three projects
+beside it), so the dashboard can be demoed without exposing any real project vocabulary.
 
 What it creates (all DB-backed, portable):
-  * 1 project              "Aurora Web Platform"
+  * 4 projects             "Aurora Web Platform" (the newest, so pages open on it),
+                           a mobile app with a Codex session at work, and an analytics
+                           pipeline and a docs portal with none
   * 2 delivery teams       Platform Core + Quality Guild (active, Claude Code)
   * 1 Codex session team   Codex Leader + members with Codex-style nicknames
+  * 3 more project teams   one each beside Aurora, plus the mobile app's Codex session
   * 4 workflow teams        1 completed-rich + 1 running-inflight + 2 light completed
   * 1 session container     completed CC-session team (history)
   * 1 archived team         plain delivery squad (history)
+  * 4 sessions at work     two Claude Code and two Codex, opened hours ago, each with
+                           the title its host gives it (LIVE_SESSIONS)
   * 3 leader agents         two Claude sessions (context watermarks) + one Codex
   * 7 worker agents         varied status / trust score / model (some ctx bars)
   * 5 workflow members      members of the running workflow team
   * 21 tasks               every status and horizon; recent work, a stale running
                            task, a blocked and a failed one, dormant backlog
+  * 32 more tasks          done, running, held and waiting in each other project
   * ~40 task memos         mixed authors and types, several in the last hours
   * 4 briefings            three decisions waiting on the user, one resolved
   * 8 user notices         four queued (one snoozed; terminal deliveries) + four
                            recent blocks, written through the notice ledger itself
+  * a year of usage        ~240 finished sessions (container team + offline leader
+                           each) spread over the projects as they were worked on,
+                           in the usage ledger: Claude Code by the ledger's writer,
+                           Codex from session logs by the API's own recorder
   * 1 Codex plan account   three days of quota observations (5-hour and weekly
-                           windows) and a session log of the requests behind them
+                           windows), drawn from the Codex sessions' requests
   * 2 reports              a design doc and an analysis
   * 1 meeting + 6 messages sprint planning, two discussion rounds
   * ~130 agent activities  spread across the last ~20h (fills swimlane / analytics)
@@ -36,26 +46,39 @@ What it creates (all DB-backed, portable):
 Live state decays: the API resets busy agents on startup and its reaper takes a
 busy hook agent offline after five quiet minutes. Run with ``--refresh-live``
 against an existing demo database (API running) to put the working agents,
-the running workflow and the fixture transcripts back to "a minute ago".
+the running workflow and the fixture transcripts back to "a minute ago", and to
+open the sessions at work again as many minutes ago as LIVE_SESSIONS says.
 
-The plan's dollar amounts are read from that session log, not from the database.
-It is written to ``aurora-codex-home`` next to the project root: start the demo API
-with ``CODEX_HOME`` set to that folder to see them.
+The Codex sessions' logs and the state database their titles are read from are
+written to ``aurora-codex-home`` next to the project root: start the demo API with
+``CODEX_HOME`` set to that folder to see the Codex titles and the plan's dollar amounts.
 
 Two of the project-detail cards are LIVE probes, NOT rows in the DB (探查结论):
-  * Leaders (with context %) come from ``session_probe`` reading
-    ``~/.claude/projects/<slug>/*.jsonl`` transcripts, keyed on project.root_path.
+  * Leaders (with context %) and the Claude Code session titles come from
+    ``session_probe`` reading ``<Claude config>/projects/<slug>/*.jsonl``
+    transcripts, keyed on project.root_path.
   * Worktrees come from ``worktree_probe`` running ``git worktree list`` on
     project.root_path.
 Pass ``--fixture`` to also build a throwaway git repo (with two worktrees) and
 two synthetic session transcripts under the project's root_path, so those two
 cards render for a project-detail screenshot. Without ``--fixture`` the DB is a
-clean, portable artifact and those two cards degrade gracefully to empty. The
-fixture writes under ``~/.claude/projects``: run it with an isolated ``HOME``.
+clean, portable artifact and those two cards degrade gracefully to empty.
+
+Everything it writes stays in the demo sandbox, the folder of ``--db``: the
+database, the project root and the worktrees beside it, the demo Codex home, and
+with ``--fixture`` the transcripts in the Claude Code config folder (so point
+``CLAUDE_CONFIG_DIR`` into the sandbox). Before writing anything it checks where
+these resolve, and refuses to run when one is outside the sandbox, when the
+sandbox holds the account's home folder, or when ``--db`` is the OS database in
+effect (even with ``--force``).
 
 Usage:
-    python scripts/demo_seed.py --db /tmp/aiteam-demo.db [--force] [--fixture]
-    python scripts/demo_seed.py --db /tmp/aiteam-demo.db --refresh-live
+    mkdir -p /tmp/aiteam-demo
+    python3 scripts/demo_seed.py --db /tmp/aiteam-demo/demo.db [--force]
+    CLAUDE_CONFIG_DIR=/tmp/aiteam-demo/claude \\
+        python3 scripts/demo_seed.py --db /tmp/aiteam-demo/demo.db --force --fixture
+    CLAUDE_CONFIG_DIR=/tmp/aiteam-demo/claude \\
+        python3 scripts/demo_seed.py --db /tmp/aiteam-demo/demo.db --refresh-live
 
 Options:
     --db PATH        Target SQLite file to build (required).
@@ -69,30 +92,44 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import getpass
 import hashlib
 import json
+import math
 import os
 import random
-import re
+import shutil
 import sqlite3
 import subprocess
 import sys
 import uuid
-from collections.abc import Callable
-from datetime import datetime, timedelta
+from collections.abc import Callable, Iterable
+from contextlib import closing
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
+from typing import NamedTuple
+
+from sqlalchemy import func, select
 
 # src layout: make ``import aiteam`` resolve to THIS checkout, not any globally
-# installed copy — the seed must exercise the local storage layer under test.
+# installed copy - the seed must exercise the local storage layer under test.
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
-from aiteam.clock import utc_now
+from aiteam.api import session_probe  # noqa: E402
+from aiteam.clock import from_timestamp, utc_now  # noqa: E402
+from aiteam.database_path import default_db_path, same_database  # noqa: E402
+from aiteam.paths import DB_NAME, DataDirMissing, codex_state_db_path, os_data_dir  # noqa: E402
+from aiteam.services.claude_tariff import TariffHistory  # noqa: E402
+from aiteam.services.codex_usage_recorder import CodexUsageRecorder  # noqa: E402
 from aiteam.services.notices import ledger  # noqa: E402
 from aiteam.services.pricing import load_catalog, quote_requests  # noqa: E402
+from aiteam.services.usage_buckets import as_claude_buckets  # noqa: E402
 from aiteam.storage.account_monitor import MonitorRepository  # noqa: E402
 from aiteam.storage.account_usage import AccountUsageRepository  # noqa: E402
-from aiteam.storage.connection import get_session, init_db  # noqa: E402
+from aiteam.storage.codex_usage_journal import CodexUsageJournalRepository  # noqa: E402
+from aiteam.storage.connection import close_db, get_session, init_db  # noqa: E402
 from aiteam.storage.models import (  # noqa: E402
     AgentActivityModel,
     AgentModel,
@@ -107,10 +144,12 @@ from aiteam.storage.models import (  # noqa: E402
     TaskMemoModel,
     TaskModel,
     TeamModel,
+    UsageTimeBucketModel,
     WorkflowAgentModel,
     WorkflowRunModel,
 )
 from aiteam.storage.repository import StorageRepository  # noqa: E402
+from aiteam.storage.usage_buckets import UsageBucketStore  # noqa: E402
 from aiteam.types import (  # noqa: E402
     AGENT_TASK_LINK_FROM_KIND,
     AGENT_TASK_LINK_SOURCE,
@@ -148,12 +187,20 @@ from aiteam.types import (  # noqa: E402
     WorkflowAgent,
     WorkflowRun,
 )
+from aiteam.usage_tally import USAGE_BUCKET_SECONDS, PricedBucketRow, bucket_of  # noqa: E402
 
 # Anchor every timestamp to a single "now" so relative offsets stay coherent.
 NOW = utc_now()
 
-# The fixed production database path — the seed must NEVER build over it.
-_PROD_DB = Path.home() / ".claude" / "data" / "ai-team-os" / "aiteam.db"
+# The demo's projects. Aurora is the newest, so the overview opens on it.
+AURORA = "Aurora Web Platform"
+MOBILE = "Mobile Companion App"
+PIPELINE = "Analytics Pipeline"
+DOCS = "Developer Docs Portal"
+
+# Models the bundled price lists carry, so that the demo's usage has amounts.
+CLAUDE_MAIN, CLAUDE_HELPER, CLAUDE_LIGHT = "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"
+CODEX_MAIN, CODEX_CODE = "gpt-5.5", "gpt-5.3-codex"
 
 # Workflow run identifiers (neutral, Aurora-themed).
 WF_SDKGEN = "wf_aurora_sdkgen_01"       # completed + rich telemetry (view ②)
@@ -175,22 +222,53 @@ LEADER_CTX_TOKENS = {
 CODEX_ROOT = "0199f3a2-6c1d-7b40-8e21-5a9d0c3e7f41"
 # Codex members keep their native nicknames; role is a separate field.
 CODEX_MEMBERS = (("Hypatia", "explorer"), ("Kepler", "worker"), ("Noether", "worker"))
+# The Codex session at work in the mobile project, and its members.
+MOBILE_ROOT = "0199f3b8-2e4a-7c10-9d35-6b1e2f4a8c07"
+MOBILE_MEMBERS = (("Euclid", "explorer"), ("Galileo", "worker"))
 
-# What "working right now" looks like: name -> (status, minutes since last activity,
-# current task). Applied at build time and again by --refresh-live, because the API
-# resets busy agents when it starts and the reaper offlines quiet busy hook agents.
-LIVE_STATE: dict[str, tuple[AgentStatus, float, str | None]] = {
-    "atlas-lead": (AgentStatus.BUSY, 1, "Coordinating the authentication milestone"),
-    "nova-qa": (AgentStatus.BUSY, 3, "Reviewing the checkout test plan"),
-    "Codex Leader": (AgentStatus.BUSY, 1, "Hardening public API error responses"),
-    "orion-backend": (AgentStatus.BUSY, 2, "Adding rate limiting to the public API"),
-    "corvus-backend": (AgentStatus.WAITING, 40, "Draining the notification queue backlog"),
-    "vega-frontend": (AgentStatus.WAITING, 55, None),
-    "sirius-reviewer": (AgentStatus.BUSY, 4, "Reviewing the notification service refactor"),
-    "mira-qa-eng": (AgentStatus.BUSY, 3, "Drafting the API outage runbook"),
-    "Hypatia": (AgentStatus.BUSY, 1, "Mapping error responses across public routes"),
-    "Kepler": (AgentStatus.BUSY, 2, "Adding problem+json error bodies"),
-    "Noether": (AgentStatus.WAITING, 12, None),
+
+class LiveSession(NamedTuple):
+    """A session at work now: where, its leader, the title its host gives it, and since when."""
+
+    project: str
+    leader: str
+    harness: HarnessId
+    title: str
+    opened_minutes: float
+
+
+# Session id -> the session. The title goes where the host keeps it (the transcript's
+# ai-title line, the Codex state database); --refresh-live opens them again this long ago.
+LIVE_SESSIONS: dict[str, LiveSession] = {
+    LEADER_SESSIONS["atlas-lead"]: LiveSession(
+        AURORA, "atlas-lead", HarnessId.CLAUDE_CODE, "Plan the authentication milestone", 205),
+    LEADER_SESSIONS["nova-qa"]: LiveSession(
+        AURORA, "nova-qa", HarnessId.CLAUDE_CODE, "Review the checkout test plan", 110),
+    CODEX_ROOT: LiveSession(AURORA, "Codex Leader", HarnessId.CODEX, "Harden public API error responses", 370),
+    MOBILE_ROOT: LiveSession(MOBILE, "Codex Leader", HarnessId.CODEX, "Add offline mode to the order list", 65),
+}
+
+# What "working right now" looks like: (session, name) -> (status, minutes since last
+# activity, current task). A name is one agent within its session only: every Codex
+# session's leader is "Codex Leader". Applied at build time and again by --refresh-live,
+# because the API resets busy agents when it starts and the reaper offlines quiet busy
+# hook agents.
+_ATLAS, _NOVA = LEADER_SESSIONS["atlas-lead"], LEADER_SESSIONS["nova-qa"]
+LIVE_STATE: dict[tuple[str, str], tuple[AgentStatus, float, str | None]] = {
+    (_ATLAS, "atlas-lead"): (AgentStatus.BUSY, 1, "Coordinating the authentication milestone"),
+    (_NOVA, "nova-qa"): (AgentStatus.BUSY, 3, "Reviewing the checkout test plan"),
+    (CODEX_ROOT, "Codex Leader"): (AgentStatus.BUSY, 1, "Hardening public API error responses"),
+    (_ATLAS, "orion-backend"): (AgentStatus.BUSY, 2, "Adding rate limiting to the public API"),
+    (_ATLAS, "corvus-backend"): (AgentStatus.WAITING, 40, "Draining the notification queue backlog"),
+    (_ATLAS, "vega-frontend"): (AgentStatus.WAITING, 55, None),
+    (_NOVA, "sirius-reviewer"): (AgentStatus.BUSY, 4, "Reviewing the notification service refactor"),
+    (_NOVA, "mira-qa-eng"): (AgentStatus.BUSY, 3, "Drafting the API outage runbook"),
+    (CODEX_ROOT, "Hypatia"): (AgentStatus.BUSY, 1, "Mapping error responses across public routes"),
+    (CODEX_ROOT, "Kepler"): (AgentStatus.BUSY, 2, "Adding problem+json error bodies"),
+    (CODEX_ROOT, "Noether"): (AgentStatus.WAITING, 12, None),
+    (MOBILE_ROOT, "Codex Leader"): (AgentStatus.BUSY, 1, "Adding offline mode to the order list"),
+    (MOBILE_ROOT, "Galileo"): (AgentStatus.BUSY, 2, "Caching orders for offline reads"),
+    (MOBILE_ROOT, "Euclid"): (AgentStatus.WAITING, 25, None),
 }
 
 # Codex plan account: the capacities the simulated quota percentages are drawn
@@ -222,6 +300,226 @@ def _delta_days(ts: datetime) -> float:
     return (NOW - ts).total_seconds() / 86400.0
 
 
+def _opened(session_id: str) -> datetime:
+    """When a session at work now opened."""
+    return ago(minutes=LIVE_SESSIONS[session_id].opened_minutes)
+
+
+def _apply_live_state(agents: Iterable[Agent]) -> None:
+    """Put the agents of LIVE_STATE in their working state (the same table --refresh-live applies)."""
+    for agent in agents:
+        if (state := LIVE_STATE.get((agent.session_id or "", agent.name))) is not None:
+            agent.status, minutes, agent.current_task = state
+            agent.last_active_at = ago(minutes=minutes)
+
+
+class TaskWall:
+    """Tasks, their memos and their status changes, from task specs of one or more projects.
+
+    A spec is ``(title, team, assignee, status, priority, horizon, created, started, moved,
+    result, depends_on, memos)``: day offsets before NOW, ``moved`` being when the task
+    reached its current status (blocked / failed / completed), and each memo
+    ``(author, memo_type, content, hours_ago)``. Titles are unique across the demo.
+    """
+
+    def __init__(self) -> None:
+        self.tasks: dict[str, Task] = {}
+        self.memos: list[TaskMemo] = []
+        # (task, status it moved to, when): replayed as task.updated events.
+        self.status_changes: list[tuple[Task, TaskStatus, datetime]] = []
+
+    def add(self, pid: str, specs: list[tuple], descriptions: dict[str, str], *,
+            tags: Callable[[Team], list[str]]) -> None:
+        for (title, team, assignee, status, prio, horizon, cdays, sdays, mdays,
+             result, deps, memo_list) in specs:
+            moved_at = ago(days=mdays) if mdays is not None else None
+            task = Task(
+                id=_uuid(f"task:{title}"),
+                team_id=team.id,
+                title=title,
+                description=descriptions.get(title, ""),
+                status=status,
+                assigned_to=assignee,
+                result=result,
+                project_id=pid,
+                priority=prio,
+                horizon=horizon,
+                depends_on=[_uuid(f"task:{d}") for d in deps],
+                tags=tags(team),
+                created_at=ago(days=cdays),
+                started_at=ago(days=sdays) if sdays is not None else None,
+                completed_at=moved_at if status is TaskStatus.COMPLETED else None,
+            )
+            self.tasks[title] = task
+            if task.started_at is not None:
+                self.status_changes.append((task, TaskStatus.RUNNING, task.started_at))
+            if moved_at is not None:
+                self.status_changes.append((task, status, moved_at))
+            for author, memo_type, content, hours in memo_list:
+                self.memos.append(TaskMemo(
+                    task_id=task.id,
+                    project_id=pid,
+                    author=author,
+                    memo_type=memo_type,
+                    content=content,
+                    scope_path="/project/platform",
+                    created_at=ago(hours=hours),
+                ))
+
+
+def _codex_session(
+    project_id: str, root: str, summary: str, members: tuple[tuple[str, str], ...],
+) -> tuple[Team, dict[str, Agent]]:
+    """A Codex session at work as the adapter registers it: the team named after the root thread,
+    its "Codex Leader" and its members (native nickname, role beside it). Their working state is
+    LIVE_STATE's (_apply_live_state)."""
+    team = Team(name=f"session-{root}", mode=OrchestrationMode.COORDINATE, project_id=project_id,
+                status=TeamStatus.ACTIVE, summary=summary, config={"kind": "session", "owner_session_id": root},
+                created_at=_opened(root), updated_at=ago(minutes=1))
+
+    def agent(name: str, role: str, tool_use_id: str, created: datetime, trust: float) -> Agent:
+        return Agent(team_id=team.id, name=name, role=role, status=AgentStatus.WAITING, trust_score=trust,
+                     model=CODEX_MAIN, project_id=project_id, source="hook", harness=HarnessId.CODEX,
+                     session_id=root, cc_tool_use_id=tool_use_id, created_at=created,
+                     last_active_at=ago(minutes=30))
+
+    crew = {"Codex Leader": agent("Codex Leader", "leader", root, _opened(root), 0.8)}
+    for index, (name, role) in enumerate(members):
+        crew[name] = agent(name, role, _uuid(f"codex-member:{root}:{index}"),
+                           _opened(root) + timedelta(minutes=8 + index * 10), 0.6)
+    team.leader_agent_id = crew["Codex Leader"].id
+    return team, crew
+
+
+class SideProjects(NamedTuple):
+    """The projects beside Aurora, with what the overview's rail and figures draw from."""
+
+    projects: list[Project]
+    teams: list[Team]
+    agents: list[Agent]
+
+
+def _side_projects(parent: Path, wall: TaskWall) -> SideProjects:
+    """Three more projects, each with done, running, held and waiting tasks in its own mix.
+
+    The mobile app has a Codex session at work; the pipeline and the docs portal have none
+    (they last worked two and nine days ago, see USAGE_PATTERNS).
+    """
+    # name -> (folder, description, created days ago, team, team summary, task specs as TaskWall.add)
+    plans = {
+        MOBILE: ("mobile-app-src", "iOS and Android companion app: orders, sign-in and notifications.", 222,
+                 "Mobile Squad", "Builds and ships the companion app.", lambda t: [
+            ("Add biometric sign-in", t, "Galileo", TaskStatus.COMPLETED, TaskPriority.HIGH,
+             TaskHorizon.SHORT, 9, 7, 2,
+             "Face and fingerprint sign-in, with the passcode as fallback.", [],
+             [("Galileo", "summary", "Biometric sign-in works on both platforms.", 2 * 24 + 1)]),
+            ("Fix push notification deep links", t, "Euclid", TaskStatus.COMPLETED, TaskPriority.HIGH,
+             TaskHorizon.SHORT, 6, 5, 3,
+             "Notifications open the screen they are about.", [], []),
+            ("Cache product images on device", t, "Galileo", TaskStatus.COMPLETED, TaskPriority.MEDIUM,
+             TaskHorizon.SHORT, 8, 6, 4,
+             "Images load from the device cache after the first view.", [], []),
+            ("Ship dark mode for settings", t, "Euclid", TaskStatus.COMPLETED, TaskPriority.LOW,
+             TaskHorizon.SHORT, 7, 6, 5.5,
+             "Settings follow the system appearance.", [], []),
+            ("Set up mobile CI builds", t, "Galileo", TaskStatus.COMPLETED, TaskPriority.HIGH,
+             TaskHorizon.MID, 30, 28, 20,
+             "Every merge builds signed test apps for both stores.", [], []),
+            ("Add offline mode to the order list", t, "Galileo", TaskStatus.RUNNING, TaskPriority.HIGH,
+             TaskHorizon.SHORT, 3, 1, None, None, [],
+             [("Galileo", "progress", "Orders load from the local cache; sync conflicts next.", 0.3)]),
+            ("Reduce cold start time", t, "Euclid", TaskStatus.RUNNING, TaskPriority.MEDIUM,
+             TaskHorizon.MID, 10, 4, None, None, [],
+             [("Euclid", "progress", "Deferred analytics setup; cold start down from 2.8s to 2.1s.", 26)]),
+            ("Publish the Android beta", t, "Galileo", TaskStatus.BLOCKED, TaskPriority.HIGH,
+             TaskHorizon.SHORT, 6, 5, 3, None, ["Reduce cold start time"],
+             [("Codex Leader", "decision", "Hold the beta until cold start is under two seconds.", 3 * 24)]),
+            ("Support tablet layouts", t, "Euclid", TaskStatus.PENDING, TaskPriority.MEDIUM,
+             TaskHorizon.MID, 12, None, None, None, [], []),
+            ("Localize the checkout flow", t, "Galileo", TaskStatus.PENDING, TaskPriority.MEDIUM,
+             TaskHorizon.MID, 9, None, None, None, [], []),
+            ("Add an in-app feedback form", t, "Euclid", TaskStatus.PENDING, TaskPriority.LOW,
+             TaskHorizon.LONG, 20, None, None, None, [], []),
+            ("Migrate the analytics SDK", t, "Galileo", TaskStatus.PENDING, TaskPriority.LOW,
+             TaskHorizon.LONG, 33, None, None, None, [], []),
+        ]),
+        PIPELINE: ("analytics-pipeline-src", "Event ingestion, nightly loads and the metrics warehouse.", 332,
+                   "Data Platform", "Owns ingestion and the warehouse.", lambda t: [
+            ("Backfill March order events", t, "quasar-data", TaskStatus.COMPLETED, TaskPriority.MEDIUM,
+             TaskHorizon.SHORT, 6, 4, 2,
+             "Backfilled 41M events; counts match the source.", [], []),
+            ("Partition the events table by day", t, "quasar-data", TaskStatus.COMPLETED, TaskPriority.HIGH,
+             TaskHorizon.MID, 60, 55, 40,
+             "Queries scan one day instead of the whole table.", [], []),
+            ("Move nightly jobs to incremental loads", t, "pulsar-etl", TaskStatus.RUNNING, TaskPriority.HIGH,
+             TaskHorizon.MID, 14, 9, None, None, [],
+             [("pulsar-etl", "progress", "Orders and sessions load incrementally; payments next.", 2 * 24)]),
+            ("Rotate warehouse credentials", t, "quasar-data", TaskStatus.BLOCKED, TaskPriority.HIGH,
+             TaskHorizon.SHORT, 8, 6, 5, None, [],
+             [("quasar-data", "issue", "Waiting on the new service account from security.", 5 * 24)]),
+            ("Add EU data residency", t, "pulsar-etl", TaskStatus.BLOCKED, TaskPriority.MEDIUM,
+             TaskHorizon.LONG, 25, 20, 12, None,
+             ["Rotate warehouse credentials"], []),
+            ("Deduplicate session events", t, "pulsar-etl", TaskStatus.PENDING, TaskPriority.HIGH,
+             TaskHorizon.SHORT, 5, None, None, None, [], []),
+            ("Alert on late batches", t, "quasar-data", TaskStatus.PENDING, TaskPriority.MEDIUM,
+             TaskHorizon.SHORT, 7, None, None, None, [], []),
+            ("Build the churn dashboard", t, "quasar-data", TaskStatus.PENDING, TaskPriority.MEDIUM,
+             TaskHorizon.MID, 11, None, None, None, [], []),
+            ("Document the metrics catalog", t, "pulsar-etl", TaskStatus.PENDING, TaskPriority.LOW,
+             TaskHorizon.LONG, 30, None, None, None, [], []),
+            ("Archive raw logs after 90 days", t, "pulsar-etl", TaskStatus.PENDING, TaskPriority.LOW,
+             TaskHorizon.LONG, 45, None, None, None, [], []),
+        ]),
+        DOCS: ("docs-portal-src", "Public developer documentation: guides, API reference and samples.", 362,
+               "Docs Crew", "Writes and maintains the developer docs.", lambda t: [
+            ("Fix broken links in the API reference", t, "quill-writer", TaskStatus.COMPLETED, TaskPriority.MEDIUM,
+             TaskHorizon.SHORT, 12, 10, 6,
+             "A link check runs on every change; 37 links fixed.", [], []),
+            ("Add search to the docs site", t, "lumen-docs", TaskStatus.COMPLETED, TaskPriority.HIGH,
+             TaskHorizon.MID, 40, 35, 25,
+             "Full-text search across guides and reference.", [], []),
+            ("Write the webhooks guide", t, "lumen-docs", TaskStatus.RUNNING, TaskPriority.MEDIUM,
+             TaskHorizon.SHORT, 15, 10, None, None, [],
+             [("lumen-docs", "progress", "Drafted delivery, retries and signature checks.", 9 * 24)]),
+            ("Publish SDK reference pages", t, "quill-writer", TaskStatus.BLOCKED, TaskPriority.MEDIUM,
+             TaskHorizon.MID, 20, 15, 11, None, [],
+             [("quill-writer", "issue", "Waiting for the generated SDKs to settle their method names.", 11 * 24)]),
+            ("Add a changelog page", t, "quill-writer", TaskStatus.PENDING, TaskPriority.MEDIUM,
+             TaskHorizon.SHORT, 16, None, None, None, [], []),
+            ("Version the API reference", t, "lumen-docs", TaskStatus.PENDING, TaskPriority.MEDIUM,
+             TaskHorizon.MID, 22, None, None, None, [], []),
+            ("Improve navigation on phones", t, "lumen-docs", TaskStatus.PENDING, TaskPriority.LOW,
+             TaskHorizon.MID, 18, None, None, None, [], []),
+            ("Add Go code samples", t, "quill-writer", TaskStatus.PENDING, TaskPriority.LOW,
+             TaskHorizon.LONG, 28, None, None, None, [], []),
+            ("Translate the quick start", t, "lumen-docs", TaskStatus.PENDING, TaskPriority.LOW,
+             TaskHorizon.LONG, 50, None, None, None, [], []),
+            ("Review the style guide", t, "quill-writer", TaskStatus.PENDING, TaskPriority.LOW,
+             TaskHorizon.LONG, 64, None, None, None, [], []),
+        ]),
+    }
+    side = SideProjects([], [], [])
+    for name, (folder, description, created, team_name, summary, specs) in plans.items():
+        project = Project(name=name, root_path=str(parent / folder), description=description,
+                          config={"demo": True}, created_at=ago(days=created), updated_at=ago(days=1))
+        team = Team(name=team_name, mode=OrchestrationMode.COORDINATE, project_id=project.id,
+                    status=TeamStatus.ACTIVE, summary=summary, created_at=ago(days=created - 1),
+                    updated_at=ago(days=1))
+        wall.add(project.id, specs(team), {}, tags=lambda _team: [])
+        side.projects.append(project)
+        side.teams.append(team)
+
+    # The Codex session at work in the mobile app.
+    mobile = next(project for project in side.projects if project.name == MOBILE)
+    session, crew = _codex_session(
+        mobile.id, MOBILE_ROOT, "Codex session: offline mode for the order list.", MOBILE_MEMBERS)
+    _apply_live_state(crew.values())
+    side.teams.append(session)
+    side.agents.extend(crew.values())
+    return side
+
+
 def build_dataset(root_path: str) -> dict[str, list]:
     """Construct all demo rows as ORM instances, grouped by table.
 
@@ -229,7 +527,7 @@ def build_dataset(root_path: str) -> dict[str, list]:
     All content is neutral English; no real project vocabulary appears anywhere.
     """
     project = Project(
-        name="Aurora Web Platform",
+        name=AURORA,
         root_path=root_path,
         description=(
             "Customer-facing web platform: authentication, dashboard, public API "
@@ -261,16 +559,8 @@ def build_dataset(root_path: str) -> dict[str, list]:
         updated_at=ago(hours=6),
     )
     # A Codex session: the adapter names the team after the root thread.
-    team_codex = Team(
-        name=f"session-{CODEX_ROOT}",
-        mode=OrchestrationMode.COORDINATE,
-        project_id=pid,
-        status=TeamStatus.ACTIVE,
-        summary="Codex session: public API error handling.",
-        config={"kind": "session", "owner_session_id": CODEX_ROOT},
-        created_at=ago(hours=6),
-        updated_at=ago(minutes=1),
-    )
+    team_codex, codex_crew = _codex_session(
+        pid, CODEX_ROOT, "Codex session: public API error handling.", CODEX_MEMBERS)
     # Running workflow team (auto-tracked). Active so it shows in "Active Teams".
     wf_metrics_team = Team(
         name=f"workflow-{WF_METRICS}",
@@ -351,26 +641,26 @@ def build_dataset(root_path: str) -> dict[str, list]:
     # Claude leaders (role=leader): two parallel CC sessions with distinct watermarks.
     # (name, team, status, model, current_task, trust)
     leader_specs = [
-        ("atlas-lead", team_core, AgentStatus.BUSY, "claude-opus-4-8[1m]",
+        ("atlas-lead", team_core, AgentStatus.BUSY, f"{CLAUDE_MAIN}[1m]",
          "Coordinating the authentication milestone", 0.90),
-        ("nova-qa", team_quality, AgentStatus.WAITING, "claude-opus-4-8[1m]",
+        ("nova-qa", team_quality, AgentStatus.WAITING, f"{CLAUDE_MAIN}[1m]",
          "Reviewing the checkout test plan", 0.83),
     ]
     # Worker agents (non-leader). ctx_pct populated for the live-looking ones.
     # (name, team, role, status, trust, model, current_task, cdays, ahours, ctx_pct)
     worker_specs = [
         ("orion-backend", team_core, "backend-engineer", AgentStatus.BUSY, 0.72,
-         "claude-sonnet-4-5", "Adding rate limiting to the public API", 19, 0.05, 34.2),
+         CLAUDE_HELPER, "Adding rate limiting to the public API", 19, 0.05, 34.2),
         ("corvus-backend", team_core, "backend-engineer", AgentStatus.WAITING, 0.69,
-         "claude-sonnet-4-5", "Draining the notification queue backlog", 17, 1.2, 21.0),
+         CLAUDE_HELPER, "Draining the notification queue backlog", 17, 1.2, 21.0),
         ("vega-frontend", team_core, "frontend-engineer", AgentStatus.WAITING, 0.66,
          "", None, 17, 5, 12.4),
         ("lyra-infra", team_core, "infra-engineer", AgentStatus.OFFLINE, 0.51,
-         "claude-sonnet-4-5", None, 16, 30, None),
+         CLAUDE_HELPER, None, 16, 30, None),
         ("sirius-reviewer", team_quality, "code-reviewer", AgentStatus.BUSY, 0.64,
-         "claude-sonnet-4-5", "Reviewing the notification service refactor", 15, 0.15, 28.6),
+         CLAUDE_HELPER, "Reviewing the notification service refactor", 15, 0.15, 28.6),
         ("mira-qa-eng", team_quality, "qa-engineer", AgentStatus.WAITING, 0.58,
-         "claude-sonnet-4-5", "Preparing the checkout e2e sandbox", 14, 3, 9.1),
+         CLAUDE_HELPER, "Preparing the checkout e2e sandbox", 14, 3, 9.1),
         ("draco-docs", team_quality, "tech-writer", AgentStatus.OFFLINE, 0.47,
          "", None, 12, 48, None),
     ]
@@ -394,7 +684,7 @@ def build_dataset(root_path: str) -> dict[str, list]:
             ctx_window=1_000_000,
             ctx_pct=round(ctx_tokens / 10_000, 1),
             ctx_measured_at=ago(minutes=2),
-            created_at=ago(days=20),
+            created_at=_opened(LEADER_SESSIONS[name]),
             last_active_at=ago(minutes=2) if status is AgentStatus.BUSY else ago(hours=2),
         )
     for (name, team, role, status, trust, model, cur, cdays, ahours,
@@ -420,47 +710,12 @@ def build_dataset(root_path: str) -> dict[str, list]:
         )
     # The Codex session: the adapter names its root actor "Codex Leader" and keeps
     # each member's native nickname as the name, with the role beside it.
-    agents["Codex Leader"] = Agent(
-        team_id=team_codex.id,
-        name="Codex Leader",
-        role="leader",
-        status=AgentStatus.BUSY,
-        trust_score=0.8,
-        model="gpt-5.5",
-        current_task="Hardening public API error responses",
-        project_id=pid,
-        source="hook",
-        harness=HarnessId.CODEX,
-        session_id=CODEX_ROOT,
-        cc_tool_use_id=CODEX_ROOT,
-        created_at=ago(hours=6),
-        last_active_at=ago(minutes=1),
-    )
-    for index, (name, role) in enumerate(CODEX_MEMBERS):
-        agents[name] = Agent(
-            team_id=team_codex.id,
-            name=name,
-            role=role,
-            status=AgentStatus.WAITING,
-            trust_score=0.6,
-            model="gpt-5.5",
-            project_id=pid,
-            source="hook",
-            harness=HarnessId.CODEX,
-            session_id=CODEX_ROOT,
-            cc_tool_use_id=_uuid(f"codex-member-{index}"),
-            created_at=ago(hours=5, minutes=40 - index * 10),
-            last_active_at=ago(minutes=30),
-        )
+    agents.update(codex_crew)
     # Working state last: the same table --refresh-live applies later.
-    for name, (status, minutes, cur) in LIVE_STATE.items():
-        agents[name].status = status
-        agents[name].last_active_at = ago(minutes=minutes)
-        agents[name].current_task = cur
+    _apply_live_state(agents.values())
     # Wire each team's leader.
     team_core.leader_agent_id = agents["atlas-lead"].id
     team_quality.leader_agent_id = agents["nova-qa"].id
-    team_codex.leader_agent_id = agents["Codex Leader"].id
 
     # -- Tasks + memos ---------------------------------------------------------
     # One row per top-level task. Day offsets are before NOW; "moved" is when the
@@ -598,46 +853,10 @@ def build_dataset(root_path: str) -> dict[str, list]:
         "Remove legacy v2 REST endpoints": "Retire v2 once the last clients move to v3.",
         "Localize onboarding emails": "Translate the welcome series into the top five locales.",
     }
-    tasks: dict[str, Task] = {}
-    title_to_id = {spec[0]: _uuid(f"task:{spec[0]}") for spec in task_specs}
-    memos: list[TaskMemo] = []
-    # (task, status it moved to, when): replayed as task.updated events below.
-    status_changes: list[tuple[Task, TaskStatus, datetime]] = []
-    for (title, team, assignee, status, prio, horizon, cdays, sdays, mdays,
-         result, deps, memo_list) in task_specs:
-        moved_at = ago(days=mdays) if mdays is not None else None
-        task = Task(
-            id=title_to_id[title],
-            team_id=team.id,
-            title=title,
-            description=descriptions[title],
-            status=status,
-            assigned_to=assignee,
-            result=result,
-            project_id=pid,
-            priority=prio,
-            horizon=horizon,
-            depends_on=[title_to_id[d] for d in deps],
-            tags=["frontend"] if team is team_quality else ["backend"],
-            created_at=ago(days=cdays),
-            started_at=ago(days=sdays) if sdays is not None else None,
-            completed_at=moved_at if status is TaskStatus.COMPLETED else None,
-        )
-        tasks[title] = task
-        if task.started_at is not None:
-            status_changes.append((task, TaskStatus.RUNNING, task.started_at))
-        if moved_at is not None:
-            status_changes.append((task, status, moved_at))
-        for author, memo_type, content, hours in memo_list:
-            memos.append(TaskMemo(
-                task_id=task.id,
-                project_id=pid,
-                author=author,
-                memo_type=memo_type,
-                content=content,
-                scope_path="/project/platform",
-                created_at=ago(hours=hours),
-            ))
+    wall = TaskWall()
+    wall.add(pid, task_specs, descriptions, tags=lambda team: ["frontend"] if team is team_quality else ["backend"])
+    side = _side_projects(Path(root_path).parent, wall)
+    tasks, memos = wall.tasks, wall.memos
 
     # -- Reports ---------------------------------------------------------------
     reports = [
@@ -794,7 +1013,7 @@ def build_dataset(root_path: str) -> dict[str, list]:
     # Phase indexes are 1-based: 0 means the phase is not known yet, and the swim
     # lane files such agents under "Phase pending".
     # Agent states are the ones the workflow JSON writes (a failed agent is "error").
-    # (A) Completed-rich run — 4 phases, 7 fan-out agents, one FAILED lane.
+    # (A) Completed-rich run - 4 phases, 7 fan-out agents, one FAILED lane.
     sdk_phases = [
         {"index": 1, "title": "Analyze API surface"},
         {"index": 2, "title": "Generate service clients"},
@@ -851,7 +1070,7 @@ def build_dataset(root_path: str) -> dict[str, list]:
             run_id=WF_SDKGEN, wf_id=WF_SDKGEN, project_id=pid,
             cc_agent_id=_cc_id(WF_SDKGEN, i),
             label=label, phase_index=pidx, phase_title=ptitle,
-            model="claude-opus-4-8[1m]", state=state,
+            model=f"{CLAUDE_MAIN}[1m]", state=state,
             tokens=tokens, tool_calls=tool_calls, duration_ms=dur,
             last_tool_name="Bash" if "test" in label else "Write",
             last_tool_summary=result[:80],
@@ -866,7 +1085,7 @@ def build_dataset(root_path: str) -> dict[str, list]:
         in enumerate(sdk_agent_specs)
     ]
 
-    # (B) Running run — 3 phases, 5 fan-out agents, 4 still in-flight.
+    # (B) Running run - 3 phases, 5 fan-out agents, 4 still in-flight.
     metrics_phases = [
         {"index": 1, "title": "Collect usage metrics"},
         {"index": 2, "title": "Aggregate per-endpoint stats"},
@@ -937,7 +1156,7 @@ def build_dataset(root_path: str) -> dict[str, list]:
             cc_agent_id=_cc_id(WF_METRICS, i),
             os_agent_id=metrics_member_agents[i].id,
             label=label, phase_index=pidx, phase_title=ptitle,
-            model="claude-opus-4-8[1m]", state=state,
+            model=f"{CLAUDE_MAIN}[1m]", state=state,
             tokens=tokens, tool_calls=tool_calls, duration_ms=dur,
             last_tool_name="Bash" if state in ("running", "progress") else ("Read" if state == "done" else ""),
             last_tool_summary="aggregating..." if state in ("running", "progress") else result[:80],
@@ -969,7 +1188,7 @@ def build_dataset(root_path: str) -> dict[str, list]:
         WorkflowAgent(
             run_id=WF_FIXTURES, wf_id=WF_FIXTURES, project_id=pid,
             cc_agent_id=_cc_id(WF_FIXTURES, i), label=label,
-            phase_index=i + 1, phase_title=ptitle, model="claude-opus-4-8[1m]",
+            phase_index=i + 1, phase_title=ptitle, model=f"{CLAUDE_MAIN}[1m]",
             state="done", tokens=tokens, tool_calls=tc, duration_ms=dur,
             last_tool_name="Write", prompt_preview=prompt, result_preview=result,
             started_at=fix_start + timedelta(seconds=15 * i), queued_at=fix_start,
@@ -998,7 +1217,7 @@ def build_dataset(root_path: str) -> dict[str, list]:
         WorkflowAgent(
             run_id=WF_APIDIFF, wf_id=WF_APIDIFF, project_id=pid,
             cc_agent_id=_cc_id(WF_APIDIFF, i), label=label,
-            phase_index=pidx, phase_title=ptitle, model="claude-opus-4-8[1m]",
+            phase_index=pidx, phase_title=ptitle, model=f"{CLAUDE_MAIN}[1m]",
             state="done", tokens=tokens, tool_calls=tc, duration_ms=dur,
             last_tool_name="Write", prompt_preview=prompt, result_preview=result,
             started_at=diff_start + timedelta(seconds=15 * i), queued_at=diff_start,
@@ -1124,30 +1343,14 @@ def build_dataset(root_path: str) -> dict[str, list]:
         ))
 
     # System + team + agent lifecycle
-    ev(45, EventType.SYSTEM_STARTED, "system", {"version": "demo"})
-    ev(44, EventType.TEAM_CREATED, "api", {"name": team_core.name},
-       team_core.id, "team", {"name": team_core.name})
-    ev(40, EventType.TEAM_CREATED, "api", {"name": team_quality.name},
-       team_quality.id, "team", {"name": team_quality.name})
-    ev(15.2, EventType.TEAM_CREATED, "api", {"name": archived_team.name},
-       archived_team.id, "team", {"name": archived_team.name})
-    ev(_delta_days(team_codex.created_at), EventType.TEAM_CREATED, "hook",
-       {"name": team_codex.name, "kind": "session"}, team_codex.id, "team",
-       {"name": team_codex.name})
-    for name in ("Codex Leader", *(member for member, _ in CODEX_MEMBERS)):
-        a = agents[name]
+    ev(365, EventType.SYSTEM_STARTED, "system", {"version": "demo"})
+    for team in (team_core, team_quality, archived_team, team_codex, *side.teams):
+        ev(_delta_days(team.created_at), EventType.TEAM_CREATED, "hook" if team.config else "api",
+           {"name": team.name, **({"kind": "session"} if team.config else {})}, team.id, "team", {"name": team.name})
+    for a in [*agents.values(), *side.agents]:
+        codex = {"harness": "codex"} if a.harness is HarnessId.CODEX else {}
         ev(_delta_days(a.created_at), EventType.AGENT_CREATED, "hook",
-           {"name": name, "role": a.role, "harness": "codex"}, a.id, "agent", {"name": name})
-    for offset, name in enumerate(
-        ["atlas-lead", "orion-backend", "corvus-backend", "vega-frontend", "lyra-infra"]
-    ):
-        a = agents[name]
-        ev(20 - offset * 0.4, EventType.AGENT_CREATED, "hook",
-           {"name": name, "role": a.role}, a.id, "agent", {"name": name})
-    for offset, name in enumerate(["nova-qa", "sirius-reviewer", "mira-qa-eng", "draco-docs"]):
-        a = agents[name]
-        ev(18 - offset * 0.5, EventType.AGENT_CREATED, "hook",
-           {"name": name, "role": a.role}, a.id, "agent", {"name": name})
+           {"name": a.name, "role": a.role, **codex}, a.id, "agent", {"name": a.name})
 
     # Task lifecycle: creation, then every status change. The task wall digest
     # reads status changes from task.updated events (the repository's own event
@@ -1162,7 +1365,7 @@ def build_dataset(root_path: str) -> dict[str, list]:
         ev(_delta_days(t.created_at),
            EventType.TASK_CREATED, "api", {"title": title}, t.id, "task",
            {"title": title, "status": "pending"})
-    for t, status, at in status_changes:
+    for t, status, at in wall.status_changes:
         ev(_delta_days(at), EventType.TASK_UPDATED, "repository",
            {"task_id": t.id, "changes": ["status"]}, t.id, "task",
            {"status": status.value, "assigned_to": t.assigned_to, "title": t.title})
@@ -1197,7 +1400,7 @@ def build_dataset(root_path: str) -> dict[str, list]:
         ev(_delta_days(run.completed_at), EventType.WORKFLOW_COMPLETED, "file",
            {"wf_id": run.wf_id, "agent_count": run.agent_count, "total_tokens": run.total_tokens},
            team.id, "team", {"status": "completed"})
-    # Running workflow — planned + started only (still in flight).
+    # Running workflow - planned + started only (still in flight).
     ev(_delta_days(wf_metrics.started_at), EventType.WORKFLOW_PLANNED, "hook",
        {"wf_id": WF_METRICS, "planned_agents": 5}, wf_metrics_team.id, "team", {"status": "planned"})
     ev(_delta_days(wf_metrics.started_at) - 0.001, EventType.WORKFLOW_STARTED, "hook",
@@ -1282,7 +1485,7 @@ def build_dataset(root_path: str) -> dict[str, list]:
         ),
     ]
 
-    all_agents = list(agents.values()) + metrics_member_agents
+    all_agents = list(agents.values()) + metrics_member_agents + side.agents
 
     # -- Token usage (the usage_attribution tool) -------------------------------
     # Measured dispatches carry four-layer usage from their transcript (Claude) or
@@ -1290,7 +1493,6 @@ def build_dataset(root_path: str) -> dict[str, list]:
     # wrote a transcript, a Codex member still starting, and the queued export.
     # Memo authorship leaves the agent->task edges the attribution chain follows.
     usage_rng = random.Random(4217)
-    slug = re.sub(r"[^a-zA-Z0-9]", "-", root_path)
     unmeasured = {"draco-docs", "Noether", f"wf-{_cc_id(WF_METRICS, 4)[:10]}"}
     for agent in all_agents:
         if agent.name in unmeasured:
@@ -1305,7 +1507,7 @@ def build_dataset(root_path: str) -> dict[str, list]:
         agent.tokens_measured_at = agent.last_active_at
         if not codex and agent.role != "leader":
             agent.transcript_path = str(
-                Path.home() / ".claude" / "projects" / slug / (agent.session_id or "")
+                session_probe.project_transcripts(root_path) / (agent.session_id or "")
                 / "subagents" / f"agent-{agent.cc_tool_use_id or agent.id[:17]}.jsonl"
             )
     by_name = {agent.name: agent for agent in all_agents}
@@ -1324,8 +1526,8 @@ def build_dataset(root_path: str) -> dict[str, list]:
     ]
 
     return {
-        "projects": [ProjectModel.from_pydantic(project)],
-        "teams": [TeamModel.from_pydantic(t) for t in all_teams],
+        "projects": [ProjectModel.from_pydantic(p) for p in (project, *side.projects)],
+        "teams": [TeamModel.from_pydantic(t) for t in (*all_teams, *side.teams)],
         "agents": [AgentModel.from_pydantic(a) for a in all_agents],
         "tasks": [TaskModel.from_pydantic(t) for t in tasks.values()],
         "task_memos": [TaskMemoModel.from_pydantic(m) for m in memos],
@@ -1342,6 +1544,277 @@ def build_dataset(root_path: str) -> dict[str, list]:
     }
 
 
+# ---------------------------------------------------------------------------
+# A year of usage: the past sessions of every project and what each session used.
+# ---------------------------------------------------------------------------
+
+
+class UsagePattern(NamedTuple):
+    """How a project was used: phases ``(from, to, chance)`` in days before today, each with
+    the chance of a session on a working day; the share of its sessions run in Codex; how
+    heavy its sessions were; and the titles its Codex threads got."""
+
+    phases: tuple[tuple[int, int, float], ...]
+    codex_share: float
+    weight: float
+    titles: tuple[str, ...]
+
+
+USAGE_PATTERNS: dict[str, UsagePattern] = {
+    DOCS: UsagePattern(((360, 121, 0.12), (120, 75, 0.45), (74, 9, 0.12)), 0.15, 0.5, (
+        "Proofread the API reference", "Draft the webhooks guide", "Fix broken links", "Write the quick start")),
+    PIPELINE: UsagePattern(((330, 150, 0.55), (149, 2, 0.15)), 0.3, 1.0, (
+        "Speed up the nightly load", "Fix late-arriving events", "Add a freshness check", "Backfill missing sessions")),
+    MOBILE: UsagePattern(((220, 1, 0.45),), 0.6, 0.8, (
+        "Investigate the crash on resume", "Profile app start-up", "Add pull to refresh",
+        "Polish the settings screen")),
+    AURORA: UsagePattern(((44, 1, 0.7),), 0.25, 1.3, (
+        "Tune the rate limiter", "Fix flaky checkout tests", "Review the session store migration",
+        "Speed up dashboard queries")),
+}
+
+
+class ClaudeQuarter(NamedTuple):
+    """The like requests a Claude Code session made in one quarter hour: model, count, one request's layers."""
+
+    at: datetime
+    model: str
+    requests: int
+    layers: tuple[int, int, int, int]  # TOKEN_LAYERS order
+
+
+@dataclass(frozen=True)
+class DemoSession:
+    """One session and what it used: Claude Code by quarter hour, Codex reply by reply."""
+
+    session_id: str  # the Claude Code session, or the Codex root thread
+    project: str
+    harness: HarnessId
+    title: str
+    opened: datetime
+    closed: datetime
+    claude: tuple[ClaudeQuarter, ...] = ()
+    codex: tuple[tuple[datetime, PricingRequestLine], ...] = ()
+
+    def layers(self) -> tuple[int, int, int, int]:
+        """The four layers summed, as the session's leader row carries them."""
+        if self.harness is HarnessId.CODEX:
+            return (sum(r.input_tokens - r.cached_input_tokens for _, r in self.codex),
+                    sum(r.output_tokens for _, r in self.codex), 0,
+                    sum(r.cached_input_tokens for _, r in self.codex))
+        return tuple(sum(q.layers[i] * q.requests for q in self.claude) for i in range(4))  # type: ignore[return-value]
+
+
+def _draw(session_id: str, project: str, harness: HarnessId, title: str,
+          opened: datetime, closed: datetime) -> DemoSession:
+    """A session's requests, quarter hour by quarter hour, from a generator seeded by its id."""
+    rng = random.Random(session_id)
+    weight = USAGE_PATTERNS[project].weight
+    claude: list[ClaudeQuarter] = []
+    codex: list[tuple[datetime, PricingRequestLine]] = []
+    epoch = bucket_of(opened)
+    while epoch < closed.timestamp():
+        start, end = max(opened, from_timestamp(epoch)), min(closed, from_timestamp(epoch + USAGE_BUCKET_SECONDS))
+        epoch += USAGE_BUCKET_SECONDS
+        if rng.random() < 0.15:  # a quarter spent reading, or away
+            continue
+        if harness is HarnessId.CLAUDE_CODE:
+            model = rng.choices((CLAUDE_MAIN, CLAUDE_HELPER, CLAUDE_LIGHT), (72, 20, 8))[0]
+            layers = (rng.randint(300, 4_000), rng.randint(300, 3_500), rng.randint(800, 9_000),
+                      rng.randint(30_000, 150_000))
+            claude.append(ClaudeQuarter(start, model, max(1, round(rng.randint(8, 30) * weight)), layers))
+            continue
+        for _ in range(max(1, round(rng.randint(1, 4) * weight))):
+            input_tokens = rng.randint(40_000, 180_000)
+            codex.append((start + (end - start) * rng.random(), PricingRequestLine(
+                request_id=_uuid(f"request:{session_id}:{len(codex)}"),
+                model=CODEX_MAIN if rng.random() < 0.7 else CODEX_CODE,
+                service_tier="default",
+                input_tokens=input_tokens,
+                cached_input_tokens=int(input_tokens * rng.uniform(0.75, 0.92)),
+                output_tokens=rng.randint(900, 7_000),
+            )))
+    codex.sort(key=lambda item: item[0])
+    return DemoSession(session_id, project, harness, title, opened, closed, tuple(claude), tuple(codex))
+
+
+def past_sessions() -> list[DemoSession]:
+    """The finished sessions of the last year, by USAGE_PATTERNS: a project has one on a day or none."""
+    rng = random.Random(20261219)
+    today = NOW.astimezone().date()
+    sessions = []
+    for days in range(366, 0, -1):
+        day = today - timedelta(days=days)
+        midnight = datetime(day.year, day.month, day.day).astimezone()  # local
+        for project, pattern in USAGE_PATTERNS.items():
+            chance = next((c for first, last, c in pattern.phases if first >= days >= last), 0.0)
+            if rng.random() >= chance * (0.25 if day.weekday() >= 5 else 1):
+                continue
+            opened = midnight + timedelta(hours=rng.uniform(8.5, 16.5))
+            closed = opened + timedelta(hours=rng.uniform(0.8, 5))
+            harness = HarnessId.CODEX if rng.random() < pattern.codex_share else HarnessId.CLAUDE_CODE
+            sessions.append(_draw(_uuid(f"session:{project}:{days}"), project, harness,
+                                  rng.choice(pattern.titles), opened, closed))
+    return sessions
+
+
+def live_sessions() -> list[DemoSession]:
+    """What the sessions at work now have used since they opened."""
+    return [_draw(session_id, live.project, live.harness, live.title, _opened(session_id), ago(minutes=1))
+            for session_id, live in LIVE_SESSIONS.items()]
+
+
+def history_rows(sessions: list[DemoSession], projects: dict[str, str]) -> tuple[list[TeamModel], list[AgentModel]]:
+    """Each past session's container team and leader as the hooks leave them: finished, with what it used."""
+    teams, leaders = [], []
+    for session in sessions:
+        codex = session.harness is HarnessId.CODEX
+        team = Team(
+            # The Codex adapter names the team after the whole root thread, Claude Code after 8 characters.
+            name=f"session-{session.session_id if codex else session.session_id[:8]}",
+            mode=OrchestrationMode.COORDINATE, project_id=projects[session.project], status=TeamStatus.COMPLETED,
+            config={"kind": "session", "owner_session_id": session.session_id},
+            created_at=session.opened, updated_at=session.closed, completed_at=session.closed,
+        )
+        input_tokens, output_tokens, cache_creation, cache_read = session.layers()
+        leader = Agent(
+            team_id=team.id, name="Codex Leader" if codex else "Leader", role="leader",
+            status=AgentStatus.OFFLINE, model=CODEX_MAIN if codex else CLAUDE_MAIN,
+            project_id=projects[session.project], source="hook", harness=session.harness,
+            session_id=session.session_id, cc_tool_use_id=session.session_id if codex else None,
+            created_at=session.opened, last_active_at=session.closed,
+            input_tokens=input_tokens, output_tokens=output_tokens,
+            cache_creation_tokens=cache_creation, cache_read_tokens=cache_read,
+            tokens_source=TokenSource.CODEX_ROLLOUT if codex else TokenSource.TRANSCRIPT,
+            tokens_measured_at=session.closed,
+        )
+        team.leader_agent_id = leader.id
+        teams.append(TeamModel.from_pydantic(team))
+        leaders.append(AgentModel.from_pydantic(leader))
+    return teams, leaders
+
+
+async def seed_usage(
+    db_url: str, sessions: list[DemoSession], sources: dict[str, str], roots: dict[str, str], codex_home: Path,
+) -> int:
+    """Put what the sessions used into the usage ledger the way each host's usage gets there.
+
+    Claude Code: the priced rows a transcript parse leaves, one a quarter hour, written onto
+    the session's leader row (``sources``: session id -> agents row) by the ledger's writer.
+    Codex: each session's log and its thread in the state database under ``codex_home``,
+    read, priced and projected by the API's own recorder. Either way the rows carry the
+    project of the agents row behind them. Returns the number of ledger rows.
+    """
+    store = UsageBucketStore(db_url)
+    prices = TariffHistory([])  # the bundled rates, as on a machine that never downloaded any
+    for session in sessions:
+        if session.claude:
+            buckets, pricing = as_claude_buckets(_claude_rows(session.claude, prices))
+            await store.write_agent(sources[session.session_id], harness=HarnessId.CLAUDE_CODE,
+                                    buckets=buckets, pricing=pricing)
+    _write_codex_home(codex_home, [session for session in sessions if session.codex], roots)
+    await _record_codex(db_url, codex_home)
+    async with get_session(db_url) as session:
+        return int(await session.scalar(select(func.count()).select_from(UsageTimeBucketModel)) or 0)
+
+
+def _claude_rows(quarters: Iterable[ClaudeQuarter], prices: TariffHistory) -> list[PricedBucketRow]:
+    """The rows a parse of the transcript tallies: each quarter's requests, priced one by one."""
+    rows: list[PricedBucketRow] = []
+    for quarter in quarters:
+        key = (bucket_of(quarter.at), quarter.model, "standard")
+        # Cache writes are five-minute ones.
+        each = prices.amount(quarter.at.timestamp(), key, quarter.layers, "standard", quarter.layers[2], 0)
+        n = quarter.requests
+        rows.append((*key, *(layer * n for layer in quarter.layers), n,
+                     None if each is None else each * n, 0 if each is None else n))
+    return rows
+
+
+# Codex's own threads table (state_5.sqlite): the columns a title is read from
+# (aiteam.api._codex_state.thread_names) and the ones Codex requires, as Codex declares them.
+CODEX_THREADS_TABLE = """CREATE TABLE threads (
+    id TEXT PRIMARY KEY,
+    rollout_path TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    source TEXT NOT NULL,
+    model_provider TEXT NOT NULL,
+    cwd TEXT NOT NULL,
+    title TEXT NOT NULL,
+    sandbox_policy TEXT NOT NULL,
+    approval_mode TEXT NOT NULL,
+    archived INTEGER NOT NULL DEFAULT 0,
+    model TEXT,
+    thread_source TEXT,
+    name TEXT
+)"""
+
+
+def _write_codex_home(home: Path, sessions: list[DemoSession], roots: dict[str, str]) -> None:
+    """Each Codex session's log, and its thread in the state database the titles are read from.
+
+    Replaces what an earlier build left in this home, so that its logs are not read twice.
+    """
+    shutil.rmtree(home / "sessions", ignore_errors=True)
+    state = codex_state_db_path(home)
+    state.unlink(missing_ok=True)
+    state.parent.mkdir(parents=True, exist_ok=True)
+    threads = []
+    for session in sessions:
+        local = session.opened.astimezone()
+        name = f"rollout-{local:%Y-%m-%dT%H-%M-%S}-{session.session_id}.jsonl"
+        path = home / "sessions" / f"{local:%Y/%m/%d}" / name
+        _write_rollout(path, session, roots[session.project])
+        threads.append((
+            session.session_id, str(path), int(session.opened.timestamp()), int(session.closed.timestamp()),
+            "cli", "openai", roots[session.project], session.title, '{"type":"workspace-write"}', "on-request",
+            0, CODEX_MAIN, "user", session.title,
+        ))
+    with closing(sqlite3.connect(state)) as db, db:
+        db.execute(CODEX_THREADS_TABLE)
+        db.executemany(f"INSERT INTO threads VALUES ({', '.join('?' * 14)})", threads)
+
+
+def _write_rollout(path: Path, session: DemoSession, cwd: str) -> None:
+    """One session log: each reply's usage and the quota windows it was served under."""
+    def line(at: datetime, kind: str, payload: dict) -> str:
+        return json.dumps({"timestamp": at.isoformat(), "type": kind, "payload": payload}) + "\n"
+
+    lines = [line(session.opened, "session_meta",
+                  {"id": session.session_id, "cwd": cwd, "model_provider": "openai"})]
+    for at, request in session.codex:
+        usage = {"input_tokens": request.input_tokens, "cached_input_tokens": request.cached_input_tokens,
+                 "cache_write_input_tokens": 0, "output_tokens": request.output_tokens}
+        lines += [
+            line(at, "token_usage_record", {
+                "response_id": request.request_id, "thread_id": session.session_id, "model": request.model,
+                "service_tier": request.service_tier, "usage": usage}),
+            line(at, "event_msg", {"type": "token_count", "info": {"last_token_usage": usage}, "rate_limits": {
+                "limit_id": "codex",
+                "primary": {"window_minutes": PLAN_5H_MS // 60_000,
+                            "resets_at": int(_window_end(at, FIVE_HOUR_START, PLAN_5H_MS).timestamp())},
+                "secondary": {"window_minutes": PLAN_WEEK_MS // 60_000,
+                              "resets_at": int(_window_end(at, WEEK_START, PLAN_WEEK_MS).timestamp())}}}),
+        ]
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("".join(lines), encoding="utf-8")
+
+
+async def _record_codex(db_url: str, codex_home: Path) -> None:
+    """Read the Codex home as the API does: journal, price and project into the ledger until all is in."""
+    recorder = CodexUsageRecorder(CodexUsageJournalRepository(db_url), codex_home=codex_home,
+                                  max_scan_seconds=30, buckets=UsageBucketStore(db_url))
+    try:
+        while True:
+            result = await recorder.run_once()
+            if not (result["observations_seen"] or result.get("responses_priced")
+                    or result.get("bucket_facts_projected")):
+                break
+    finally:
+        await recorder.stop()
+
+
 # Insertion order is FK-safe: parents before children.
 _INSERT_ORDER = (
     "projects", "teams", "agents", "tasks", "task_memos", "reports",
@@ -1351,9 +1824,14 @@ _INSERT_ORDER = (
 
 
 async def seed(db_url: str, root_path: str) -> dict[str, int]:
-    """Create the schema and insert the full demo dataset. Returns row counts."""
+    """Create the schema and insert the full demo dataset and its year of usage. Returns row counts."""
     await init_db(db_url)
     dataset = build_dataset(root_path)
+    projects = {row.name: row for row in dataset["projects"]}
+    past = past_sessions()
+    teams, leaders = history_rows(past, {name: row.id for name, row in projects.items()})
+    dataset["teams"] += teams
+    dataset["agents"] += leaders
     counts: dict[str, int] = {}
     async with get_session(db_url) as session:
         for label in _INSERT_ORDER:
@@ -1361,8 +1839,17 @@ async def seed(db_url: str, root_path: str) -> dict[str, int]:
             session.add_all(rows)
             counts[label] = len(rows)
     counts["notices"] = await seed_notices(db_url)
-    counts["plan_quota_snapshots"] = await seed_plan_account(db_url, demo_session_home(root_path))
+    sessions = past + live_sessions()
+    sources = {row.session_id: row.id for row in dataset["agents"] if row.role == "leader"}
+    roots = {name: row.root_path for name, row in projects.items()}
+    counts["usage_time_buckets"] = await seed_usage(db_url, sessions, sources, roots, demo_session_home(root_path))
+    counts["plan_quota_snapshots"] = await seed_plan_account(
+        db_url, [request for session in sessions for request in session.codex])
     return counts
+
+
+async def _project_id(repo: StorageRepository, name: str) -> str:
+    return next(project.id for project in await repo.list_projects() if project.name == name)
 
 
 async def seed_notices(db_url: str) -> int:
@@ -1376,7 +1863,7 @@ async def seed_notices(db_url: str) -> int:
     from aiteam.services.notices.detectors.decisions import pending_decisions
 
     repo = StorageRepository(db_url)
-    pid = (await repo.list_projects())[0].id
+    pid = await _project_id(repo, AURORA)
     session = LEADER_SESSIONS["atlas-lead"]
 
     waiting = await pending_decisions(repo, pid, NOW)
@@ -1451,78 +1938,61 @@ async def seed_notices(db_url: str) -> int:
 
 
 def demo_session_home(root_path: str) -> Path:
-    """The Codex home holding the demo account's session log."""
+    """The demo's Codex home: the Codex sessions' logs and the state database with their titles."""
     return Path(root_path).parent / "aurora-codex-home"
 
 
-async def seed_plan_account(db_url: str, session_home: Path) -> int:
-    """Three days of Codex quota observations, and the session log the dollars come from.
+# The plan's quota windows: the week began 3 days 2 hours ago and the 5-hour window 3 hours
+# ago; the earlier ones follow each other back from there.
+WEEK_START = NOW - timedelta(days=3, hours=2)
+FIVE_HOUR_START = NOW - timedelta(hours=3)
 
-    Requests are simulated for a ten-hour working day that ends now; the 5-hour and
-    weekly percentages are what they cost at the bundled catalog, drawn from
-    PLAN_CAPACITY_*. The observations go through the repository. The requests become a
-    session log under ``session_home``: an API started with that Codex home records it and
-    prices it like any other.
+
+def _window_end(at: datetime, start: datetime, length_ms: int) -> datetime:
+    """When the quota window holding ``at`` resets, for windows of ``length_ms`` back to back from ``start``."""
+    length = timedelta(milliseconds=length_ms)
+    return start + (math.floor((at - start) / length) + 1) * length
+
+
+async def seed_plan_account(db_url: str, requests: list[tuple[datetime, PricingRequestLine]]) -> int:
+    """Three days of Codex quota observations, from what the Codex sessions used in them.
+
+    The 5-hour and weekly percentages are what the requests cost at the bundled catalog,
+    out of PLAN_CAPACITY_*. The observations go through the repository; the requests are
+    in the session logs (seed_usage), which an API started with that Codex home prices.
     """
-    import math
-
     repo = AccountUsageRepository(db_url)
     await repo.init_db()
     monitors = MonitorRepository(db_url)
     await monitors.init_db()
     catalog = load_catalog()
     account_key = hashlib.sha256(b"aurora-demo:codex-account").hexdigest()
-    rng = random.Random(20260930)
-
-    week_start = NOW - timedelta(days=3, hours=2)
-    week_resets = week_start + timedelta(milliseconds=PLAN_WEEK_MS)
+    week_resets = _window_end(NOW, WEEK_START, PLAN_WEEK_MS)
     five_hours = timedelta(milliseconds=PLAN_5H_MS)
-    current_5h = NOW - timedelta(hours=3)  # the current 5-hour window opened 3 hours ago
-    account = PricingAccount(account_key=account_key, label="Aurora team", created_at=week_start)
+    account = PricingAccount(account_key=account_key, label="Aurora team", created_at=WEEK_START)
 
     times = []
-    t = week_start
+    t = WEEK_START
     while t < NOW - timedelta(minutes=2):
         times.append(t)
         t += timedelta(minutes=30)
     times.append(NOW - timedelta(minutes=1))
 
-    requests: list[tuple[datetime, PricingRequestLine]] = []
-    for prev, cur in zip(times, times[1:]):
-        span = (cur - prev).total_seconds()
-        busy = ((NOW - cur).total_seconds() / 3600) % 24 < 10
-        count = round((rng.randint(14, 22) if busy else rng.randint(0, 1)) * span / 1800)
-        for _ in range(count):
-            input_tokens = rng.randint(40_000, 180_000)
-            requests.append((prev + timedelta(seconds=rng.uniform(1, span)), PricingRequestLine(
-                request_id=_uuid(f"request:{len(requests)}"),
-                model="gpt-5.5" if rng.random() < 0.7 else "gpt-5.3-codex",
-                service_tier="default",
-                input_tokens=input_tokens,
-                cached_input_tokens=int(input_tokens * rng.uniform(0.75, 0.92)),
-                output_tokens=rng.randint(900, 7_000),
-            )))
-    requests.sort(key=lambda item: item[0])
+    requests = sorted((item for item in requests if item[0] > WEEK_START), key=lambda item: item[0])
     amounts: dict[str, Decimal] = {}
     for offset in range(0, len(requests), 1000):
         chunk = [request for _, request in requests[offset:offset + 1000]]
         for item in quote_requests(PricingQuoteRequest(requests=chunk), catalog).items:
             amounts[item.request_id] = Decimal(item.amount_usd)
 
-    def window_start_5h(at: datetime) -> datetime:
-        if at >= current_5h:
-            return current_5h
-        return current_5h - math.ceil((current_5h - at) / five_hours) * five_hours
-
     def used(start: datetime, at: datetime, capacity: Decimal) -> int:
         spent = sum((amounts[r.request_id] for when, r in requests if start < when <= at), Decimal(0))
         return min(100, int(spent * 100 / capacity))
 
-    _write_codex_log(session_home, requests, lambda at: window_start_5h(at) + five_hours, week_resets)
     for index, at in enumerate(times):
-        start_5h = window_start_5h(at)
+        start_5h = _window_end(at, FIVE_HOUR_START, PLAN_5H_MS) - five_hours
         windows = [
-            (PLAN_WEEK_MS, week_resets, used(week_start, at, PLAN_CAPACITY_WEEK_USD)),
+            (PLAN_WEEK_MS, week_resets, used(WEEK_START, at, PLAN_CAPACITY_WEEK_USD)),
             (PLAN_5H_MS, start_5h + five_hours, used(start_5h, at, PLAN_CAPACITY_5H_USD)),
         ]
         shared = [
@@ -1547,61 +2017,33 @@ async def seed_plan_account(db_url: str, session_home: Path) -> int:
     return len(times) * 2
 
 
-def _write_codex_log(
-    session_home: Path, requests: list[tuple[datetime, PricingRequestLine]],
-    resets_5h: Callable[[datetime], datetime], week_resets: datetime,
-) -> None:
-    """One session log with each request and the quota windows it was served under."""
-    thread = _uuid("codex-thread")
-
-    def line(at: datetime, kind: str, payload: dict) -> str:
-        return json.dumps({"timestamp": at.isoformat(), "type": kind, "payload": payload}) + "\n"
-
-    lines = [line(requests[0][0], "session_meta", {"id": thread, "model_provider": "openai"})]
-    for at, request in requests:
-        usage = {"input_tokens": request.input_tokens, "cached_input_tokens": request.cached_input_tokens,
-                 "cache_write_input_tokens": 0, "output_tokens": request.output_tokens}
-        lines += [
-            line(at, "token_usage_record", {
-                "response_id": request.request_id, "thread_id": thread, "model": request.model,
-                "service_tier": request.service_tier, "usage": usage}),
-            line(at, "event_msg", {"type": "token_count", "info": {"last_token_usage": usage}, "rate_limits": {
-                "limit_id": "codex",
-                "primary": {"window_minutes": PLAN_5H_MS // 60_000, "resets_at": int(resets_5h(at).timestamp())},
-                "secondary": {"window_minutes": PLAN_WEEK_MS // 60_000, "resets_at": int(week_resets.timestamp())}}}),
-        ]
-    path = session_home / "sessions" / f"rollout-{thread}.jsonl"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text("".join(lines), encoding="utf-8")
+def _stored(moment: datetime) -> str:
+    """A moment as storage keeps it: naive UTC text (UtcDateTime)."""
+    return moment.astimezone(UTC).strftime("%Y-%m-%d %H:%M:%S.%f")
 
 
 def refresh_live(db_path: Path) -> list[str]:
-    """Put the working agents, the running workflow and the transcripts back to "just now".
+    """Put the sessions at work, the working agents, the running workflow and the transcripts back to "just now".
 
     Writes only the demo database at ``db_path`` (plain sqlite, the API may be
-    running) and touches the fixture transcripts under ``~/.claude/projects``.
+    running) and touches the fixture transcripts under the Claude Code config folder.
     """
     now = utc_now()
 
     def stamp(minutes: float) -> str:
-        # Storage keeps naive UTC text (UtcDateTime).
-        return (now - timedelta(minutes=minutes)).strftime("%Y-%m-%d %H:%M:%S.%f")
+        return _stored(now - timedelta(minutes=minutes))
 
     notes = []
+    root_path = _demo_root(db_path)
     con = sqlite3.connect(db_path)
     try:
         with con:
-            row = con.execute(
-                "SELECT id, root_path FROM projects WHERE name = ?", ("Aurora Web Platform",)
-            ).fetchone()
-            if row is None:
-                raise SystemExit(f"{db_path} is not a demo database (no Aurora Web Platform project)")
-            pid, root_path = row
-            for name, (status, minutes, cur) in LIVE_STATE.items():
+            moved = _reopen_sessions(con, now)
+            for (session_id, name), (status, minutes, cur) in LIVE_STATE.items():
                 con.execute(
                     "UPDATE agents SET status = ?, last_active_at = ?, current_task = ? "
-                    "WHERE name = ? AND project_id = ?",
-                    (status.value, stamp(minutes), cur, name, pid),
+                    "WHERE session_id = ? AND name = ?",
+                    (status.value, stamp(minutes), cur, session_id, name),
                 )
             members = con.execute(
                 "SELECT cc_agent_id, label, state FROM workflow_agents WHERE run_id = ?", (WF_METRICS,),
@@ -1623,16 +2065,42 @@ def refresh_live(db_path: Path) -> list[str]:
                 "UPDATE workflow_runs SET last_activity_at = ?, updated_at = ? WHERE wf_id = ?",
                 (stamp(1), stamp(1), WF_METRICS),
             )
-        notes.append(f"{len(LIVE_STATE) + len(members)} agents and run {WF_METRICS} set to now")
+        notes.append(f"{len(LIVE_SESSIONS)} sessions opened again ({moved} rows moved), "
+                     f"{len(LIVE_STATE) + len(members)} agents and run {WF_METRICS} set to now")
     finally:
         con.close()
-    slug = re.sub(r"[^a-zA-Z0-9]", "-", root_path)
     for sid in LEADER_SESSIONS.values():
-        transcript = Path.home() / ".claude" / "projects" / slug / f"{sid}.jsonl"
+        transcript = session_probe.main_transcript(root_path, sid)
         if transcript.exists():
             os.utime(transcript)
             notes.append(f"touched {transcript}")
     return notes
+
+
+def _reopen_sessions(con: sqlite3.Connection, now: datetime) -> int:
+    """Open each session of LIVE_SESSIONS again its minutes before ``now``; the number of rows moved.
+
+    What the session brought in since it opened moves with it by the same time: its
+    leader, its container team and the members it started. Agents it took on from
+    earlier keep their own start.
+    """
+    moved = 0
+    for session_id, live in LIVE_SESSIONS.items():
+        (opened,) = con.execute(
+            "SELECT min(created_at) FROM agents WHERE session_id = ? AND role = 'leader'", (session_id,),
+        ).fetchone()
+        if opened is None:
+            continue
+        shift = now - timedelta(minutes=live.opened_minutes) - datetime.fromisoformat(opened).replace(tzinfo=UTC)
+        for table, owned in (("agents", "session_id = ?"),
+                             ("teams", "json_extract(config, '$.owner_session_id') = ?")):
+            rows = con.execute(f"SELECT id, created_at FROM {table} WHERE {owned} AND created_at >= ?",
+                               (session_id, opened)).fetchall()
+            for row_id, created in rows:
+                later = datetime.fromisoformat(created).replace(tzinfo=UTC) + shift
+                con.execute(f"UPDATE {table} SET created_at = ? WHERE id = ?", (_stored(later), row_id))
+            moved += len(rows)
+    return moved
 
 
 # ---------------------------------------------------------------------------
@@ -1646,16 +2114,23 @@ def _git(args: list[str], cwd: Path) -> None:
 
 
 def build_fixture(root_path: str) -> list[str]:
-    """Build the throwaway git repo (+2 worktrees) and 2 session transcripts.
+    """Build the throwaway git repo (+2 worktrees) and the session transcripts.
 
     Returns a list of human-readable notes about what was created. Everything is
     machine-local and disposable; the portable DB does not depend on it.
     """
-    notes: list[str] = []
-    root = Path(root_path)
-    root.mkdir(parents=True, exist_ok=True)
+    return _build_worktrees(Path(root_path)) + write_transcripts(root_path)
 
-    # (a) git repo at root_path with an initial commit on master.
+
+def _worktrees_beside(root: Path) -> Path:
+    """Where the fixture's worktrees go: a folder beside the project root."""
+    return root.parent / "aurora-worktrees"
+
+
+def _build_worktrees(root: Path) -> list[str]:
+    """A git repo at the project root with an initial commit and two worktrees beside it."""
+    notes: list[str] = []
+    root.mkdir(parents=True, exist_ok=True)
     _git(["init", "-q", "-b", "master"], root)
     _git(["config", "user.email", "demo@aurora.local"], root)
     _git(["config", "user.name", "Aurora Demo"], root)
@@ -1663,8 +2138,7 @@ def build_fixture(root_path: str) -> list[str]:
     _git(["add", "-A"], root)
     _git(["commit", "-q", "-m", "chore: initial demo scaffold"], root)
 
-    # (b) two subordinate worktrees with neutral branch names, next to root.
-    wt_base = root.parent / "aurora-worktrees"
+    wt_base = _worktrees_beside(root)
     wt_base.mkdir(parents=True, exist_ok=True)
     wt_specs = [
         ("feature/auth-flow", wt_base / "feature-auth-flow", True),   # dirty
@@ -1677,12 +2151,15 @@ def build_fixture(root_path: str) -> list[str]:
         if make_dirty:
             (wt_path / "WORKING.md").write_text("uncommitted work in progress\n")
         notes.append(f"worktree {branch} -> {wt_path}")
+    return notes
 
-    # (c) two synthetic session transcripts so session_probe yields the two Claude
-    #     leaders with distinct context watermarks. slug mirrors CC's naming.
-    slug = re.sub(r"[^a-zA-Z0-9]", "-", root_path)
-    proj_dir = Path.home() / ".claude" / "projects" / slug
-    proj_dir.mkdir(parents=True, exist_ok=True)
+
+def write_transcripts(root_path: str) -> list[str]:
+    """The Claude leaders' main transcripts, where session_probe looks for them.
+
+    They give the two leaders distinct context watermarks and their sessions' titles.
+    """
+    notes: list[str] = []
     for name, sid in LEADER_SESSIONS.items():
         ctx = LEADER_CTX_TOKENS[name]
         # Split the total across the four usage fields the D1 reader sums.
@@ -1696,36 +2173,109 @@ def build_fixture(root_path: str) -> list[str]:
             {"type": "user", "message": {"role": "user", "content": "demo session bootstrap"}},
             {"type": "assistant", "message": {
                 "role": "assistant",
-                "model": "claude-opus-4-8[1m]",
+                "model": f"{CLAUDE_MAIN}[1m]",
                 "usage": usage,
             }},
+            # The title Claude Code gives the session, which the session lists show.
+            {"type": "ai-title", "aiTitle": LIVE_SESSIONS[sid].title, "sessionId": sid},
         ]
-        fpath = proj_dir / f"{sid}.jsonl"
+        fpath = session_probe.main_transcript(root_path, sid)
+        fpath.parent.mkdir(parents=True, exist_ok=True)
         fpath.write_text("\n".join(json.dumps(x) for x in lines) + "\n")
         notes.append(f"transcript {name} ({round(ctx/10_000, 1)}% ctx) -> {fpath}")
-
     return notes
 
 
-def _resolve_target(raw: str, force: bool) -> Path:
-    """Validate the --db target and return an absolute path to build."""
-    target = Path(raw).expanduser().resolve()
-    if target == _PROD_DB.resolve():
+# ---------------------------------------------------------------------------
+# Before anything is written: the demo stays in its sandbox and off the OS database.
+# ---------------------------------------------------------------------------
+
+_TRANSCRIPTS = "the session transcripts (CLAUDE_CONFIG_DIR, else HOME)"
+
+
+def _demo_root(db_path: Path) -> str:
+    """Aurora's root path in a demo database; exits for any other database."""
+    with closing(sqlite3.connect(db_path)) as con:
+        row = con.execute("SELECT root_path FROM projects WHERE name = ?", (AURORA,)).fetchone()
+    if row is None:
+        raise SystemExit(f"{db_path} is not a demo database (no {AURORA} project)")
+    return row[0]
+
+
+def _build_places(root_path: str, *, fixture: bool) -> dict[str, Path]:
+    """Where a build writes besides --db, each named with what decides it."""
+    home = demo_session_home(root_path)
+    places = {
+        "the demo Codex home (beside the project root)": home,
+        "its state database (CODEX_SQLITE_HOME, or sqlite_home in its config.toml)": codex_state_db_path(home),
+    }
+    if fixture:
+        root = Path(root_path)
+        places["the project root (--root-path)"] = root
+        places["the worktrees beside it"] = _worktrees_beside(root)
+        places[_TRANSCRIPTS] = session_probe.project_transcripts(root_path)
+    return places
+
+
+def _account_home() -> Path:
+    """The account's home folder, whatever HOME says: a demo run points HOME into its sandbox."""
+    return Path(os.path.expanduser(f"~{getpass.getuser()}"))
+
+
+def _check_sandbox(target: Path, places: dict[str, Path]) -> None:
+    """Exit before anything is written unless every place is inside the demo sandbox, the folder of --db.
+
+    A folder holding the account's home would hold its Claude Code config and Codex home too.
+    """
+    sandbox = target.parent.resolve()
+    if _account_home().resolve().is_relative_to(sandbox):
+        sys.exit(f"{sandbox} holds your home folder: put --db in a folder of its own for the demo.")
+    outside = [f"  {what}: {path}" for what, path in places.items() if sandbox not in path.resolve().parents]
+    if outside:
         sys.exit(
-            "Refusing to seed over the production database "
-            f"({_PROD_DB}). Pick a throwaway path such as /tmp/aiteam-demo.db."
+            f"Refusing to write outside the demo sandbox {sandbox} (the folder of --db):\n" + "\n".join(outside)
+            + "\nSet HOME and CLAUDE_CONFIG_DIR to folders inside it, leave CODEX_SQLITE_HOME unset, "
+            "and keep --root-path inside it."
         )
-    if target.exists():
-        if not force:
-            sys.exit(
-                f"Target already exists: {target}\n"
-                "Pass --force to overwrite, or choose a different --db path."
-            )
-        target.unlink()
-    return target
 
 
-def main() -> None:
+def _refuse_os_database(target: Path) -> None:
+    """Exit if --db is a database the OS uses here, through a link or not, even with --force.
+
+    That is the database in effect (AITEAM_DB_PATH, else the data folder's) and the data
+    folder's own, both as aiteam.paths resolves them.
+    """
+    for locate in (default_db_path, lambda: os_data_dir() / DB_NAME):
+        try:
+            database = locate()
+        except DataDirMissing:
+            continue  # no data folder here, so no database of the OS to keep
+        if same_database(target, database):
+            sys.exit(f"Refusing to write {database}: it is the OS database here, even with --force. "
+                     "Pick a throwaway folder such as /tmp/aiteam-demo/, and leave AITEAM_DB_PATH unset for the seed.")
+
+
+def _replace_target(target: Path, force: bool) -> None:
+    """Make way for the build at ``target``: an existing file goes only with --force."""
+    if not target.exists():
+        return
+    if not force:
+        sys.exit(
+            f"Target already exists: {target}\n"
+            "Pass --force to overwrite, or choose a different --db path."
+        )
+    target.unlink()
+
+
+async def _seed_and_close(db_url: str, root_path: str) -> dict[str, int]:
+    """seed(), with the database closed before the event loop ends."""
+    try:
+        return await seed(db_url, root_path)
+    finally:
+        await close_db()
+
+
+def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="Seed a neutral demo AI Team OS database.")
     parser.add_argument("--db", required=True, help="Target SQLite file to build.")
     parser.add_argument(
@@ -1743,21 +2293,25 @@ def main() -> None:
         "--refresh-live", action="store_true",
         help="Do not build: set the working agents, running workflow and transcripts to now.",
     )
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
+    target = Path(args.db).expanduser()
+    _refuse_os_database(target)
+    target = target.resolve()
 
     if args.refresh_live:
-        target = Path(args.db).expanduser().resolve()
-        if target == _PROD_DB.resolve() or not target.exists():
+        if not target.exists():
             sys.exit(f"--refresh-live needs an existing demo database, not {target}")
+        _check_sandbox(target, {_TRANSCRIPTS: session_probe.project_transcripts(_demo_root(target))})
         for note in refresh_live(target):
             print(note)
         return
 
-    target = _resolve_target(args.db, args.force)
     root_path = args.root_path or str(target.parent / "aurora-web-src")
+    _check_sandbox(target, _build_places(root_path, fixture=args.fixture))
+    _replace_target(target, args.force)
 
     db_url = f"sqlite+aiosqlite:///{target}"
-    counts = asyncio.run(seed(db_url, root_path))
+    counts = asyncio.run(_seed_and_close(db_url, root_path))
 
     print(f"Seeded demo database at {target}")
     print(f"  project root_path: {root_path}")
@@ -1771,9 +2325,9 @@ def main() -> None:
         try:
             for note in build_fixture(root_path):
                 print(f"  {note}")
-            print("Fixture ready — project-detail Leader/Worktree cards will render "
+            print("Fixture ready - project-detail Leader/Worktree cards will render "
                   "while the transcripts are fresh (<15min).")
-        except Exception as exc:  # noqa: BLE001 — fixture is best-effort, DB already built
+        except Exception as exc:  # noqa: BLE001 - fixture is best-effort, DB already built
             print(f"  fixture build failed (DB is still valid): {exc}")
     else:
         print("\n(No --fixture: Leader/Worktree project-detail cards are live probes "
