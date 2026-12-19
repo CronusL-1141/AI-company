@@ -230,6 +230,19 @@ details[open] > summary.d-fold svg { transform: rotate(90deg); }
 .d-usage .d-state dl { grid-template-columns: repeat(auto-fit, minmax(132px, 1fr)); row-gap: 14px; }
 .d-usage .d-state dd { white-space: nowrap; }
 .d-usage .d-state dl small { display: block; font-size: 12px; line-height: 17px; color: var(--muted-foreground); }
+/* The five figures of the last 30 days, laid out by the width of their card, never one alone on a line:
+   five in a row; narrower, the amount over the other four; narrowest, the amount over two by two. */
+.d-sum { container-type: inline-size; }
+.d-state.d-sum dl { grid-template-columns: repeat(5, minmax(0, 1fr)); row-gap: 14px; }
+.d-sum dd { white-space: nowrap; }
+.d-sum dl small { display: block; font-size: 12px; line-height: 17px; color: var(--muted-foreground); }
+@container (max-width: 640px) {
+  .d-state.d-sum dl { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .d-state.d-sum dl > :first-child { grid-column: 1 / -1; }
+}
+@container (max-width: 400px) {
+  .d-state.d-sum dl { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
 .d-chart { gap: 12px; }
 .d-chart > header { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 12px; min-width: 0; }
 .d-chart > header h2 { font-size: 15px; font-weight: 660; line-height: 22px; }

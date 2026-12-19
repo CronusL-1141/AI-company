@@ -14,13 +14,18 @@ const FIGURES = [['done', 's-done'], ['doing', 's-doing'], ['stuck', 's-stuck'],
 
 const shown = (value: number | null) => (value === null ? '—' : String(value));
 
-/** The four figures as one bar; none when a figure was not read, for a bar cannot leave one out. */
-function Pieces({ counts, label }: { counts: FigureCounts; label: string }) {
+/**
+ * The four figures as one bar, named in full for a screen reader; none when a figure was not read,
+ * for a bar cannot leave one out. `mini` is the rail's: small, its name also shown on hover.
+ */
+export function FigureBar({ counts, mini = false }: { counts: FigureCounts; mini?: boolean }) {
+  const desk = useT().desk;
   const values = FIGURES.map(([key, piece]) => [counts[key], piece] as const);
   if (values.some(([value]) => value === null)) return null;
   const parts = values.filter(([value]) => value);
+  const label = desk.figuresLabel(shown(counts.done), shown(counts.doing), shown(counts.stuck), shown(counts.todo));
   return (
-    <span className={parts.length ? 'd-pcs' : 'd-pcs empty'} role="img" aria-label={label}>
+    <span className={cn('d-pcs', mini && 'mini', !parts.length && 'empty')} role="img" aria-label={label} title={mini ? label : undefined}>
       {parts.map(([value, piece]) => <i key={piece} className={piece} style={{ flex: `${value} 0 0` }} />)}
     </span>
   );
@@ -55,10 +60,7 @@ export function Figures({ counts, onPick, picked, compact = false }: {
           ) : <div key={key} className={counts[key] ? undefined : 'nil'}>{body}</div>;
         })}
       </dl>
-      <Pieces
-        counts={counts}
-        label={desk.figuresLabel(shown(counts.done), shown(counts.doing), shown(counts.stuck), shown(counts.todo))}
-      />
+      <FigureBar counts={counts} />
     </div>
   );
 }

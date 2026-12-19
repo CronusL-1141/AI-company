@@ -59,7 +59,7 @@ export function SummaryTiles({ series, amounts }: {
   });
   const run = streaks(series.buckets.map((step) => step.active));
   return (
-    <section className="d-panel d-state" aria-label={t.last30}>
+    <section className="d-panel d-state d-sum" aria-label={t.last30}>
       <p className="d-meta">{t.last30}</p>
       <dl>
         <Tile label={amounts.name} {...amount} />

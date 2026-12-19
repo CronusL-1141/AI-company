@@ -6,7 +6,11 @@ import { formatTime, serverTimeMs } from '@/lib/datetime';
 type Desk = Translations['desk'];
 
 /** A picked session or project, as the address keeps it. */
-export type Selection = { kind: 'session'; id: string } | { kind: 'project'; id: string } | null;
+/** What the overview shows on its right: a project, its sessions at work in it. */
+export type Selection = { kind: 'project'; id: string } | null;
+
+/** What an address asks for: a project, or (an older link) a session, which opens its project. */
+export type Asked = Selection | { kind: 'session'; id: string };
 
 export interface RunGroups {
   /** Projects with a session at work, in the order of the project list, each with its sessions. */
@@ -29,24 +33,20 @@ export function sessionsKnown(overview: Overview): boolean {
   return overview.sessions !== null && (overview.sessions.length > 0 || overview.sessions_complete);
 }
 
-/** How many of a project's tasks are blocked; null when the tasks could not be read. */
-export function stuckOf(overview: Overview, projectId: string): number | null {
-  return overview.projects.find((p) => p.project_id === projectId)?.blocked ?? null;
-}
-
 /** More sessions than this and the rail draws each on one line. */
 export const DENSE_AFTER = 8;
 
 /** What is open on the right: the address's pick when it is still there; on a wide window, else the first session. */
-export function picked(overview: Overview, asked: Selection, narrow: boolean): Selection {
-  if (asked?.kind === 'session' && overview.sessions?.some((s) => s.session_id === asked.id)) return asked;
-  if (asked?.kind === 'project' && overview.projects.some((p) => p.project_id === asked.id)) return asked;
+export function picked(overview: Overview, asked: Asked, narrow: boolean): Selection {
+  // An address that names a session (an older link) opens the project it works in.
+  const id = asked?.kind === 'session' ? overview.sessions?.find((s) => s.session_id === asked.id)?.project_id : asked?.id;
+  if (id && overview.projects.some((p) => p.project_id === id)) return { kind: 'project', id };
   if (narrow) return null;
-  const first = groupRuns(overview).busy[0]?.sessions[0];
-  return first ? { kind: 'session', id: first.session_id } : null;
+  const first = groupRuns(overview).busy[0];
+  return first ? { kind: 'project', id: first.projectId } : null;
 }
 
-export function pickFromSearch(search: URLSearchParams): Selection {
+export function pickFromSearch(search: URLSearchParams): Asked {
   const session = search.get('session');
   if (session) return { kind: 'session', id: session };
   const project = search.get('project');

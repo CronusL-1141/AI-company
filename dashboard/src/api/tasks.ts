@@ -26,6 +26,16 @@ export function useProjectTaskWall(projectId: string) {
   });
 }
 
+/** A project's digest (what moved, the week's pace) without its to-do rows: for the overview's project pane. */
+export function useProjectDigest(projectId: string) {
+  return useQuery({
+    queryKey: ['project-task-wall', projectId, 'digest'],
+    queryFn: () => apiFetch<TaskWallResponse>(`/api/projects/${projectId}/task-wall?limit=0&fields=card`),
+    select: (answer) => answer.digest,
+    enabled: !!projectId,
+  });
+}
+
 /**
  * Completed tasks as short rows, newest first, 50 per page; nothing is fetched until enabled.
  * Its key is outside 'project-task-wall' on purpose: a task event refetches the wall
