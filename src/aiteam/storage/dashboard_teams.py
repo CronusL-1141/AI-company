@@ -15,8 +15,10 @@ from aiteam.types import (
     DashboardAgent,
     DashboardTeamSummary,
     DashboardTotals,
+    LiveAgent,
     LiveAgentTeam,
     TaskStatus,
+    TeamMembers,
     TeamName,
     TeamStatus,
 )
@@ -41,7 +43,7 @@ _MEMBER = Bundle(
     AgentModel.created_at,
 )
 _ACTIVE_TASKS = (TaskStatus.PENDING, TaskStatus.RUNNING)
-TeamProjection = TypeVar("TeamProjection", bound=LiveAgentTeam)
+TeamProjection = TypeVar("TeamProjection", bound=TeamMembers)
 
 
 @dataclass(frozen=True)
@@ -63,6 +65,7 @@ def _team_rows(which: TeamFilter) -> Select:
         TeamModel.project_id,
         status.label("status"),
         func.coalesce(TeamModel.origin_node, "").label("origin_node"),
+        TeamModel.created_at,
         # Keep the team list's order when teams tie on timestamp and the join adds member rows.
         func.row_number().over(order_by=TeamModel.created_at.desc()).label("team_order"),
     )
@@ -116,7 +119,7 @@ def _is_listed(recent_members: int | None, visible_ids: Select) -> ColumnElement
 
 
 async def _read_teams_with_members(
-    db_url: str, statement: Select, projection: type[TeamProjection],
+    db_url: str, statement: Select, projection: type[TeamProjection], member: type[DashboardAgent],
 ) -> list[TeamProjection]:
     teams: dict[str, TeamProjection] = {}
     async with get_session(db_url) as session:
@@ -126,7 +129,7 @@ async def _read_teams_with_members(
                 team = projection(**team_row._mapping)
                 teams[team_row.id] = team
             if agent_row.id is not None:
-                team.agents.append(DashboardAgent(**agent_row._mapping))
+                team.agents.append(member(**agent_row._mapping))
     return list(teams.values())
 
 
@@ -190,7 +193,7 @@ async def dashboard_summary(
         counted.c.status == TeamStatus.ACTIVE,
         and_(counted.c.project_id != "", AgentModel.status == AgentStatus.BUSY),
     )
-    team = Bundle("team", *(column for column in counted.c if column.name != "team_order"))
+    team = Bundle("team", *(column for column in counted.c if column.name not in ("team_order", "created_at")))
     statement = (
         select(team, _MEMBER)
         .select_from(counted)
@@ -201,16 +204,20 @@ async def dashboard_summary(
     if current_only:
         statement = statement.where(or_(
             counted.c.status == TeamStatus.ACTIVE, counted.c.active_task_count > 0, AgentModel.id.is_not(None)))
-    return await _read_teams_with_members(db_url, statement, DashboardTeamSummary)
+    return await _read_teams_with_members(db_url, statement, DashboardTeamSummary, DashboardAgent)
 
 
 async def live_agents(
     db_url: str, which: TeamFilter, *, recent_members: int | None = None,
 ) -> list[LiveAgentTeam]:
-    """Read the teams' members for Agent Live and the project page (``recent_members``: see _is_listed)."""
+    """Read the teams' members for Agent Live and the project page (``recent_members``: see _is_listed).
+
+    What each member is doing beyond its row is left for aiteam.services.execution_lanes.add_member_work.
+    """
     teams = _team_rows(which).cte("visible_teams")
     counts = _member_counts(select(teams.c.id))
-    team = Bundle("team", teams.c.id, teams.c.name, *_or_zero(counts.c.agent_count, counts.c.leader_count))
+    team = Bundle("team", teams.c.id, teams.c.name, teams.c.created_at,
+                  *_or_zero(counts.c.agent_count, counts.c.leader_count))
     statement = (
         select(team, _MEMBER)
         .select_from(teams)
@@ -219,7 +226,7 @@ async def live_agents(
             AgentModel.team_id == teams.c.id, _is_listed(recent_members, select(teams.c.id))))
         .order_by(teams.c.team_order, AgentModel.created_at)
     )
-    return await _read_teams_with_members(db_url, statement, LiveAgentTeam)
+    return await _read_teams_with_members(db_url, statement, LiveAgentTeam, LiveAgent)
 
 
 async def team_names(db_url: str, which: TeamFilter, *, limit: int) -> tuple[list[TeamName], int]:

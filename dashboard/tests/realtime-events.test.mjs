@@ -243,7 +243,7 @@ test('cc burst preserves every event and refetches the active AgentLive batch on
   assert.equal(h.invalidations.length, 0);
   t.mock.timers.tick(200);
   await Promise.resolve();
-  assert.deepEqual(h.invalidations.sort(), ['activities', 'decisions', 'events', 'failure-events', 'overview', 'team-live-agents', 'teams']);
+  assert.deepEqual(h.invalidations.sort(), ['activities', 'decisions', 'events', 'overview', 'team-live-agents', 'teams']);
   assert.equal(requests, 1);
 });
 
@@ -254,7 +254,7 @@ test('events and tables naming the same families refresh each once', (t) => {
   h.emit('task.updated');
   h.changed('tasks', 'events');
   t.mock.timers.tick(200);
-  assert.deepEqual(h.invalidations.sort(), ['activities', 'decisions', 'events', 'failure-events', 'notices', 'overview', 'project-task-wall', 'task-wall', 'tasks', 'team-live-agents', 'teams']);
+  assert.deepEqual(h.invalidations.sort(), ['activities', 'decisions', 'events', 'notices', 'overview', 'project-task-wall', 'task-wall', 'tasks', 'team-live-agents', 'teams']);
 });
 
 test('tool calls that never stop refresh the event list once per interval, the last one included', async (t) => {
@@ -297,7 +297,7 @@ test('a hidden page fetches nothing and catches up once when it is shown again',
 
   focusManager.setFocused(true);
   await flushMicrotasks();
-  assert.deepEqual(h.invalidations.sort(), ['activities', 'decisions', 'events', 'failure-events', 'overview', 'team-live-agents', 'teams']);
+  assert.deepEqual(h.invalidations.sort(), ['activities', 'decisions', 'events', 'overview', 'team-live-agents', 'teams']);
   assert.equal(requests, 1);
   t.mock.timers.tick(60_000);
   await flushMicrotasks();
@@ -316,7 +316,41 @@ test('a connection that comes back refreshes everything at once, for the writes 
   t.mock.timers.tick(3_000);
   h.invalidations.length = 0;
   h.open();
-  assert.deepEqual(h.invalidations.sort(), ['activities', 'briefings', 'decisions', 'events', 'failure-events', 'meetings', 'notices', 'overview', 'project-task-wall', 'projects', 'task-wall', 'tasks', 'team-live-agents', 'team-names', 'teams', 'workflows']);
+  assert.deepEqual(h.invalidations.sort(), ['activities', 'briefings', 'decisions', 'events', 'meetings', 'notices', 'overview', 'project-task-wall', 'projects', 'reports', 'task-wall', 'tasks', 'team-live-agents', 'team-names', 'teams', 'workflows']);
+});
+
+test("a project's reports follow its writes, come back with the connection after a failed read, and poll", async (t) => {
+  const h = harness(t);
+  // The latest reports of a project, as its pane asks for them: the first read fails, the service being away.
+  const service = { up: false, saved: ['first'] };
+  let reads = 0;
+  const observer = new QueryObserver(h.client, {
+    queryKey: ['reports', 'p1', '', 5],
+    queryFn: async () => { reads++; if (!service.up) throw new Error('Failed to fetch'); return [...service.saved]; },
+  });
+  t.after(observer.subscribe(() => {}));
+  await flushMicrotasks();
+  assert.equal(observer.getCurrentResult().status, 'error');
+  // When the service is back and the page connects again, then the list is read anew, without leaving the pane.
+  h.open();
+  h.close();
+  service.up = true;
+  h.open();
+  t.mock.timers.tick(200);
+  await flushMicrotasks();
+  assert.deepEqual(observer.getCurrentResult().data, ['first']);
+  // When a report is saved while the pane stays open, then the service's word on its table brings it.
+  service.saved.unshift('second');
+  t.mock.timers.tick(3_000);
+  h.changed('reports');
+  t.mock.timers.tick(200);
+  await flushMicrotasks();
+  assert.deepEqual(observer.getCurrentResult().data, ['second', 'first']);
+  assert.equal(reads, 3);
+  // What no message brings (another process wrote it) the minute's poll does.
+  const { pollPushedQueries, FALLBACK_REFRESH_MS } = h.rules;
+  pollPushedQueries(h.client);
+  assert.equal(h.client.getQueryDefaults(['reports', 'p1', '', 5]).refetchInterval, FALLBACK_REFRESH_MS);
 });
 
 test('a page shown again is caught up at once, however recently it was refreshed', async (t) => {
@@ -391,7 +425,6 @@ test('events are recorded and other messages passed over', (t) => {
 });
 
 for (const [type, prefixes] of Object.entries({
-  'task.updated': ['failure-events'],
   'decision.logged': ['decisions'],
   'agent.updated': ['overview', 'team-live-agents', 'teams'],
 })) {

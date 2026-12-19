@@ -23,7 +23,7 @@ export function SessionRow({ session, now }: { session: OverviewSession; now: nu
     <div className="d-cell d-sess">
       <Bot harness={session.harness} />
       <span className="d-what">
-        <strong className="cut"><SessionName session={session} /></strong>
+        <strong className="cut" data-tip=""><SessionName session={session} /></strong>
         <small className="num">
           {meta}
           {done > 0 && (

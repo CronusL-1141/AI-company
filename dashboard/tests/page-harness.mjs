@@ -1,6 +1,7 @@
 // Renders a page's source as written, with its hooks kept between renders, against answers
 // the test gives: what each query returns and what each API write answers. Clicks call the
-// handlers the page attached, and the next render shows what they changed.
+// handlers the page attached, and the next render shows what they changed. Effects run only
+// when a test asks (runEffects), after the render that set them up.
 // Not a test file itself (npm test runs tests/*.test.mjs).
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
@@ -94,6 +95,7 @@ export function pageHarness({ entry, exportName, props = {}, answer = () => ({})
   const mutations = [];
   const invalidations = [];
   const languageChoices = [];
+  let effects = [];
   let searchParams = new URLSearchParams(search);
   let translations;
   let pending = [];
@@ -117,7 +119,7 @@ export function pageHarness({ entry, exportName, props = {}, answer = () => ({})
     },
     useMemo: (make) => make(),
     useCallback: (fn) => fn,
-    useEffect: () => {},
+    useEffect: (effect) => { effects.push(effect); },
     useLayoutEffect: () => {},
     useId: () => `id-${activePath.length}-${hookIndexes.get(activePath) || 0}`,
     useContext: (context) => context._currentValue,
@@ -279,6 +281,12 @@ export function pageHarness({ entry, exportName, props = {}, answer = () => ({})
   return {
     load, render, queries, calls, navigations, mutations, invalidations, languageChoices, t: translations,
     html: (source, name) => renderToStaticMarkup(render(source, name)),
+    /** Runs the effects the renders since the last call set up, as React does after a commit. */
+    runEffects: () => {
+      const due = effects;
+      effects = [];
+      due.forEach((effect) => effect());
+    },
     search: () => searchParams,
     /** Lets every write started by a click finish. */
     settle: async () => {

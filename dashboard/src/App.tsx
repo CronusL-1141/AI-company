@@ -3,6 +3,7 @@ import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { AppLayout } from '@/components/layout/AppLayout';
 import { ErrorBoundary } from '@/components/shared/ErrorBoundary';
+import { MovedTo } from '@/components/shared/MovedTo';
 import { NeedsCurrentService } from '@/components/shared/NeedsCurrentService';
 import { NotFoundPage } from '@/components/shared/NotFoundPage';
 import { useLanguage, LanguageContext } from '@/i18n';
@@ -22,18 +23,16 @@ const ProjectsPage = page(() => import('@/pages/ProjectsPage'), 'ProjectsPage');
 const ProjectDetailPage = page(() => import('@/pages/ProjectDetailPage'), 'ProjectDetailPage');
 const SessionLanesPage = page(() => import('@/pages/SessionLanesPage'), 'SessionLanesPage');
 const TasksPage = page(() => import('@/pages/TasksPage'), 'TasksPage');
-const EventsPage = page(() => import('@/pages/EventsPage'), 'EventsPage');
+const ActivityPage = page(() => import('@/pages/ActivityPage'), 'ActivityPage');
 const MeetingsPage = page(() => import('@/pages/MeetingsPage'), 'MeetingsPage');
 const MeetingDetailPage = page(() => import('@/pages/MeetingDetailPage'), 'MeetingDetailPage');
 const SettingsPage = page(() => import('@/pages/SettingsPage'), 'SettingsPage');
-const AnalyticsPage = page(() => import('@/pages/AnalyticsPage'), 'AnalyticsPage');
 const ReportsPage = page(() => import('@/pages/ReportsPage'), 'ReportsPage');
 const AgentsPage = page(() => import('@/pages/AgentsPage'), 'AgentsPage');
 const AgentLivePage = page(() => import('@/pages/AgentLivePage'), 'AgentLivePage');
 const BriefingsPage = page(() => import('@/pages/BriefingsPage'), 'BriefingsPage');
 const WorkflowsPage = page(() => import('@/pages/WorkflowsPage'), 'WorkflowsPage');
 const WorkflowDetailPage = page(() => import('@/pages/WorkflowsPage'), 'WorkflowDetailPage');
-const FailuresPage = page(() => import('@/pages/FailuresPage'), 'FailuresPage');
 const PromptsPage = page(() => import('@/pages/PromptsPage'), 'PromptsPage');
 const EcosystemListPage = page(() => import('@/pages/EcosystemListPage'), 'EcosystemListPage');
 const EcosystemDetailPage = page(() => import('@/pages/EcosystemDetailPage'), 'EcosystemDetailPage');
@@ -71,14 +70,16 @@ function AppWithLanguage() {
                 <Route path="projects" element={<ErrorBoundary><ProjectsPage /></ErrorBoundary>} />
                 <Route path="projects/:projectId" element={<ErrorBoundary><ProjectDetailPage /></ErrorBoundary>} />
                 <Route path="meetings" element={<ErrorBoundary><MeetingsPage /></ErrorBoundary>} />
-                <Route path="analytics" element={<ErrorBoundary><AnalyticsPage /></ErrorBoundary>} />
                 <Route path="agent-live" element={<ErrorBoundary><AgentLivePage /></ErrorBoundary>} />
-                <Route path="failures" element={<ErrorBoundary><FailuresPage /></ErrorBoundary>} />
                 <Route path="ecosystem/research" element={<ErrorBoundary><EcosystemResearchPage /></ErrorBoundary>} />
               </Route>
               <Route path="sessions/:sessionId" element={<ErrorBoundary><SessionLanesPage /></ErrorBoundary>} />
               <Route path="tasks" element={<ErrorBoundary><TasksPage /></ErrorBoundary>} />
-              <Route path="events" element={<ErrorBoundary><EventsPage /></ErrorBoundary>} />
+              {/* Only its top half needs this release's analytics answers: the page gates that part itself. */}
+              <Route path="events" element={<ErrorBoundary><ActivityPage /></ErrorBoundary>} />
+              {/* Analytics joined the activity page and the failures page was retired (2026-12-19): old bookmarks land on their successors. */}
+              <Route path="analytics" element={<MovedTo path="/events" />} />
+              <Route path="failures" element={<MovedTo path="/tasks" />} />
               <Route path="meetings/:meetingId" element={<ErrorBoundary><MeetingDetailPage /></ErrorBoundary>} />
               <Route path="agents" element={<ErrorBoundary><AgentsPage /></ErrorBoundary>} />
               <Route path="briefings" element={<ErrorBoundary><BriefingsPage /></ErrorBoundary>} />

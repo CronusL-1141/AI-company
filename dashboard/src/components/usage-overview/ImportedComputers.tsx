@@ -4,8 +4,6 @@ import { Input } from '@/components/ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { useLang, useT, type Translations } from '@/i18n';
 import { parseServerTime } from '@/lib/datetime';
-import { importOrigin } from '@/lib/usageDevices';
-import { useNodeFilter } from '@/stores/nodeFilter';
 import type { Project } from '@/types';
 import { wholeCount } from './measures';
 import { TransferFeedback, transferReason, type TransferNotice } from './TransferFeedback';
@@ -144,10 +142,6 @@ export function ImportedComputers({ computers, projects, onChange }: {
       const removed = change.kind === 'remove';
       const result = removed ? await removeUsageImport(id) : await changeUsageImport(id,
         change.kind === 'rename' ? { name: change.name } : { projects: { [change.remote]: change.local } });
-      const filter = useNodeFilter.getState();
-      if (removed && filter.usageNode !== null && (filter.usageNode === importOrigin(id) || computers.length === 1)) {
-        filter.setUsageNode(null);
-      }
       onChange?.(computer, removed ? null : result);
       setNotice({ text: changeMessage(change, result, t) });
       return true;

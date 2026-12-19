@@ -15,9 +15,17 @@ const SRC = fileURLToPath(new URL('../src/', import.meta.url));
 
 const NOW = Date.now();
 const iso = (minutesAgo) => new Date(NOW - minutesAgo * 60_000).toISOString();
+/** A date as the service lists a report's: the day only, `daysBack` before `from` on this computer's calendar. */
+const dateOnly = (daysBack, from = new Date(NOW)) => {
+  const day = new Date(from.getFullYear(), from.getMonth(), from.getDate() - daysBack);
+  return [day.getFullYear(), day.getMonth() + 1, day.getDate()].map((n) => String(n).padStart(2, '0')).join('-');
+};
 
-/** Render with every query answered from `answers` (by first key part); `overview` is what GET /api/overview said. */
-function harness({ overview, overviewState = {}, path = '/', search = '', phone = false, answers = {}, health = 99, node = null } = {}) {
+/**
+ * Render with every query answered from `answers` (by first key part), or failed with `failures`; `overview` is what
+ * GET /api/overview said.
+ */
+function harness({ overview, overviewState = {}, path = '/', search = '', phone = false, answers = {}, failures = {}, health = 99, node = null, mocks: extra = {} } = {}) {
   const queries = [];
   const fetched = [];
   let translations;
@@ -37,8 +45,10 @@ function harness({ overview, overviewState = {}, path = '/', search = '', phone 
         if (query.queryKey[0] === 'overview') {
           return { data: overview, isPending: !overview, isError: false, fetchStatus: 'idle', dataUpdatedAt: NOW, ...overviewState };
         }
+        const error = failures[query.queryKey[0]] ?? null;
+        if (error) return { data: undefined, error, isError: true, isPending: false };
         const data = answers[query.queryKey[0]];
-        return { data: data !== undefined && query.select ? query.select(data) : data, isPending: false };
+        return { data: data !== undefined && query.select ? query.select(data) : data, error, isError: false, isPending: false };
       },
       useInfiniteQuery: (query) => {
         queries.push(query);
@@ -53,10 +63,11 @@ function harness({ overview, overviewState = {}, path = '/', search = '', phone 
     '@/hooks/useRealtimeEvents': { useRealtimeEvents: () => ({}) },
     '@/stores/websocket': { useWSStore: (select) => select({ connected: true }) },
     // The machine chosen in the header (null: every one).
-    '@/stores/nodeFilter': { useNodeFilter: (select) => select({ node, usageNode: null, setNode() {}, setUsageNode() {} }) },
+    '@/stores/nodeFilter': { useNodeFilter: (select) => select({ node, setNode() {} }) },
     '@/components/layout/GlobalSearch': { GlobalSearch: () => null },
-    '@/components/sync/NodeFilter': { NodeFilter: () => null },
+    '@/components/sync/NodeFilter': { NodeFilter: () => null, CenterLink: () => null },
     '@/components/layout/NoticeBanner': { NoticeBanner: () => null },
+    ...extra,
   };
   const cache = new Map();
   function load(path) {
@@ -112,15 +123,16 @@ function busyDesk() {
   return answer({ projects, sessions });
 }
 
-test('the navigation keeps five pages, puts the twelve others behind "more", and settings at the bottom', () => {
+test('the navigation keeps five pages, puts the ten others behind "more", and settings at the bottom', () => {
   const h = harness({ overview: answer() });
   const { MAIN_NAV, MORE_NAV, SETTINGS_NAV } = h.load('components/layout/navigation.ts');
   assert.deepEqual(MAIN_NAV.map((item) => item.path), ['/', '/tasks', '/projects', '/reports', '/usage/overview']);
   assert.deepEqual(MAIN_NAV.map((item) => h.desk.nav[item.short]), ['总览', '任务', '项目', '报告', '用量']);
-  assert.equal(MORE_NAV.length, 12);
-  // Every address the old sidebar had is still an entry, once.
-  const before = ['/', '/projects', '/tasks', '/events', '/meetings', '/analytics', '/agents', '/agent-live', '/reports',
-    '/briefings', '/workflows', '/failures', '/prompts', '/ecosystem', '/assets', '/usage/overview', '/usage/accounts', '/settings'];
+  assert.equal(MORE_NAV.length, 10);
+  // Every address the old sidebar had is still an entry, once; analytics is on the activity page
+  // (/events), the failures page is retired, and both old addresses lead on.
+  const before = ['/', '/projects', '/tasks', '/events', '/meetings', '/agents', '/agent-live', '/reports',
+    '/briefings', '/workflows', '/prompts', '/ecosystem', '/assets', '/usage/overview', '/usage/accounts', '/settings'];
   assert.deepEqual([...MAIN_NAV, ...MORE_NAV, SETTINGS_NAV].map((item) => item.path).sort(), before.sort());
 
   const closed = h.render('components/layout/DeskRail.tsx', 'DeskRail');
@@ -130,10 +142,10 @@ test('the navigation keeps five pages, puts the twelve others behind "more", and
   assert.match(closed, /<a href="\/settings" class="d-nav-i d-settings"><span>设置<\/span><\/a><\/aside>/);
 
   // Behind "more", on one of its pages: open by itself, that page marked.
-  const inside = harness({ overview: answer(), path: '/failures' }).render('components/layout/DeskRail.tsx', 'DeskRail');
+  const inside = harness({ overview: answer(), path: '/events' }).render('components/layout/DeskRail.tsx', 'DeskRail');
   const more = inside.match(/<div class="d-more">[\s\S]*?<\/div><\/nav>/)[0];
-  assert.equal([...more.matchAll(/<a /g)].length, 12);
-  assert.match(more, /<a href="\/failures" class="d-nav-i" aria-current="page">/);
+  assert.equal([...more.matchAll(/<a /g)].length, 10);
+  assert.match(more, /<a href="\/events" class="d-nav-i" aria-current="page"><span>活动<\/span><\/a>/);
 });
 
 test('every page is drawn in the frame, and every address of the navigation has a route', () => {
@@ -167,7 +179,7 @@ test('the rail has one row a project: the ones at work first, saying what runs, 
   // A project at work is one way in: its name, what runs in it, its bar; its sessions are on its pane.
   const rows = [...rail.matchAll(/<a href="\/\?project=(p\d)" class="d-run"[^>]*>([\s\S]*?)<\/a>/g)];
   assert.deepEqual(rows.map(([, id]) => id), ['p1', 'p2', 'p3']);
-  assert.match(rows[0][2], /<strong class="cut">Shop<\/strong><small class="cut num">4 个会话在跑<\/small><\/span><span class="d-pcs mini" role="img" aria-label="近 7 天做完 0，正在做 2，暂缓 1，待办 0" title="近 7 天做完 0，正在做 2，暂缓 1，待办 0">/);
+  assert.match(rows[0][2], /<strong class="cut" data-tip="">Shop<\/strong><small class="cut num" data-tip="">4 个会话在跑<\/small><\/span><span class="d-pcs mini" role="img" aria-label="近 7 天做完 0，正在做 2，暂缓 1，待办 0" title="近 7 天做完 0，正在做 2，暂缓 1，待办 0">/);
   assert.ok(!rail.includes('?session='), 'no row of its own for a session');
   assert.ok(!rail.includes('d-tag'), 'the rail tags no project');
   // An address naming a session marks the project it works in.
@@ -183,9 +195,9 @@ test('the rail has one row a project: the ones at work first, saying what runs, 
   const one = harness({ overview: answer({ projects: [project('p1', 'Shop'), project('p2', 'Clinic')],
     sessions: [session('s1', 'p1', { title: 'Checkout', subagents_running: 2 })] }) });
   const single = one.render('components/layout/DeskRail.tsx', 'DeskRail');
-  assert.match(single, /<strong class="cut">Shop<\/strong><small class="cut num">Checkout · 2 个在做<\/small>/);
+  assert.match(single, /<strong class="cut" data-tip="">Shop<\/strong><small class="cut num" data-tip="">Checkout · 2 个在做<\/small>/);
   // Few sessions: the quiet projects are open, one per line.
-  assert.match(single, /<div class="d-quiet"><a href="\/\?project=p2" class="d-pname"><span class="cut">Clinic<\/span>/);
+  assert.match(single, /<div class="d-quiet"><a href="\/\?project=p2" class="d-pname"><span class="cut" data-tip="">Clinic<\/span>/);
 });
 
 test('a session is named by its title, else the folder it writes in, else the time it was opened', () => {
@@ -221,6 +233,24 @@ test('what a session does is said in a few words, its helpers first', () => {
   assert.equal(ago(iso(14), NOW, h.desk), '14 分钟前');
 });
 
+test("a date without a time is a day of this computer's calendar: today all day long, never hours ago", () => {
+  const h = harness({ overview: answer() });
+  const { ago } = h.load('components/desk/deskModel.ts');
+  const en = h.load('i18n/en.ts').en.desk;
+  const today = new Date(NOW);
+  // From the first minute of the day to the last, 17:20 included (in Los Angeles already the next day in UTC).
+  for (const [hour, minute] of [[0, 0], [7, 5], [17, 20], [23, 59]]) {
+    const at = new Date(today.getFullYear(), today.getMonth(), today.getDate(), hour, minute);
+    const said = (daysBack, desk = h.desk) => ago(dateOnly(daysBack, at), at.getTime(), desk);
+    assert.deepEqual([said(0), said(1), said(3)], ['今天', '昨天', '3 天前'], `${hour}:${minute}`);
+    assert.deepEqual([said(0, en), said(1, en), said(3, en)], ['today', 'yesterday', '3 d ago'], `${hour}:${minute}`);
+  }
+  // A day ahead of this calendar (a service in a later zone) is today, as an instant ahead is just now.
+  assert.equal(ago(dateOnly(-1), NOW, h.desk), '今天');
+  // Instants keep their hours and minutes.
+  assert.equal(ago(iso(3 * 60), NOW, h.desk), '3 小时前');
+});
+
 test('the overview opens the picked project, a session\'s address its project, else the first at work; a phone picks nothing by itself', () => {
   const h = harness({ overview: answer() });
   const { picked } = h.load('components/desk/deskModel.ts');
@@ -247,12 +277,23 @@ test('a project picked lists its sessions at work, each on one row with its help
     assert.match(html, /<section class="d-pane"><header><div class="d-ttl"><h2>Shop<\/h2>/);
     const rows = [...html.matchAll(/<div class="d-cell d-sess">([\s\S]*?)<\/span><\/div>/g)].map(([, row]) => row);
     assert.equal(rows.length, 2);
-    assert.match(rows[0], /<strong class="cut">Checkout<\/strong><small class="num">Claude Code · 2 个在做 · 30 分钟 · <a href="\/sessions\/s1\?span=all&amp;only=finished" class="to">已收工 1<\/a><\/small>/);
+    assert.match(rows[0], /<strong class="cut" data-tip="">Checkout<\/strong><small class="num">Claude Code · 2 个在做 · 30 分钟 · <a href="\/sessions\/s1\?span=all&amp;only=finished" class="to">已收工 1<\/a><\/small>/);
     assert.match(rows[0], /<small class="cut d-crewline" title="Helper l0 · 改文件 · 9 分钟\nHelper l1 · 跑命令 · 9 分钟">Helper l0 · Helper l1<\/small>/);
-    assert.match(rows[1], /<strong class="cut">Refunds<\/strong><small class="num">Codex · 读代码 · 30 分钟<\/small>$/);
+    assert.match(rows[1], /<strong class="cut" data-tip="">Refunds<\/strong><small class="num">Codex · 读代码 · 30 分钟<\/small>$/);
     // The helpers come with the overview: no lanes and no steps are asked for.
     assert.ok(!h.queries.some((query) => ['execution', 'activities'].includes(query.queryKey[0])));
   }
+});
+
+test('a name cut short in the rail or on the pane shows in full on hover: both hold the desk tip, the session names carry it', () => {
+  // The tip itself (what is cut, where the card goes) is walked through in desk-followups.browser.py.
+  const tip = { useCutTip: () => ({ handlers: { 'data-tips': '' }, card: React.createElement('i', { className: 'd-tip' }) }) };
+  const overview = answer({ projects: [project('p1', 'Shop')], sessions: [session('s1', 'p1', { title: 'Checkout' })] });
+  const h = harness({ overview, search: '?project=p1', mocks: { '@/components/desk/tip': tip } });
+  const pane = h.render('pages/DashboardPage.tsx', 'DashboardPage');
+  assert.match(pane, /<section class="d-pane" data-tips="">[\s\S]*<strong class="cut" data-tip="">Checkout<\/strong>[\s\S]*<i class="d-tip"><\/i><\/section>/);
+  const rail = h.render('components/layout/DeskRail.tsx', 'DeskRail');
+  assert.match(rail, /data-tips=""[\s\S]*<strong class="cut" data-tip="">Shop<\/strong><small class="cut num" data-tip="">Checkout[^<]*<\/small>/);
 });
 
 test('a project picked shows its four figures (a figure not read is a dash, not 0) and its own record', async () => {
@@ -275,25 +316,41 @@ test('a project picked shows its four figures (a figure not read is a dash, not 
     recent: [{ id: 't9', title: 'Coupon rules', activity_at: iso(14), activity_kind: 'memo', activity_memo_type: 'decision' }] };
   const record = harness({ overview, search: '?project=p1', answers: {
     'project-task-wall': { wall: {}, digest },
-    reports: [{ id: 'r1', title: 'Q4 plan', topic: 'plan', date: iso(30 * 60) }],
+    reports: [{ id: 'r1', title: 'Q4 plan', topic: 'plan', date: dateOnly(0) }],
     workflows: [{ id: 'w1', wf_id: 'wf-1', name: 'refund-review', status: 'completed', updated_at: iso(14) }],
   } });
   const full = record.render('pages/DashboardPage.tsx', 'DashboardPage');
   assert.match(full, /<p class="d-meta num"><span>近 7 天新建 3<\/span><span>关闭 2<\/span><span>停滞 1<\/span><\/p>/);
   assert.match(full, /<a href="\/tasks\?project=p1&amp;task=t9" class="d-fi"><time class="num"[^>]*>14 分钟前<\/time><b>决策<\/b><span class="cut">Coupon rules<\/span><\/a>/);
-  assert.match(full, /<a href="\/reports\?project=p1&amp;report=r1" class="d-fi two"><span class="cut">Q4 plan<\/span><time class="num"[^>]*>昨天<\/time><\/a>/);
-  assert.match(full, /<a href="\/workflows\/wf-1" class="d-fi two"><span class="cut">refund-review<\/span>/);
+  assert.match(full, /<a href="\/reports\?project=p1&amp;report=r1" class="d-fi"><span class="cut">Q4 plan<\/span><time class="num"[^>]*>今天<\/time><\/a>/);
+  assert.match(full, /<a href="\/workflows\/wf-1" class="d-fi"><span class="cut">refund-review<\/span>/);
+  // Each feed says its shape: when-how-what rows, or rows of a title and an end.
+  assert.deepEqual([...full.matchAll(/<div class="(d-feed[^"]*)">/g)].map(([, name]) => name), ['d-feed', 'd-feed two', 'd-feed two']);
   assert.match(full, /<section class="d-pusage" aria-label="用量">[\s\S]*<a href="\/usage\/overview\?project=p1" class="to">全部<\/a>/);
   // The wall is read light: its digest, none of its to-do rows; the usage is the project's.
   const wall = record.queries.find((query) => query.queryKey[0] === 'project-task-wall');
   await wall.queryFn();
   assert.deepEqual(record.fetched, ['/api/projects/p1/task-wall?limit=0&fields=card']);
   assert.ok(record.queries.some((query) => query.queryKey.includes('p1') && query.queryKey.includes(365)), 'the year of this project');
-  // Its runs are those of the machine chosen in the header, as on the runs' own page.
+  // Its runs are those of the machine chosen in the header, as on the runs' own page; its usage is every
+  // machine's and every imported computer's together, as on the usage page.
   const onNode = harness({ overview, search: '?project=p1', node: 'studio-mac' });
   onNode.render('pages/DashboardPage.tsx', 'DashboardPage');
   assert.deepEqual(onNode.queries.find((query) => query.queryKey[0] === 'workflows').queryKey[1],
     { project_id: 'p1', limit: 5, origin: 'studio-mac' });
+  await onNode.queries.find((query) => query.queryKey[1] === 'series').queryFn();
+  const usageAsked = onNode.fetched.map((path) => new URL(path, 'http://os'));
+  assert.deepEqual(usageAsked.map(({ pathname }) => pathname), ['/api/usage/series', '/api/pricing/usage-series']);
+  assert.ok(usageAsked.every(({ searchParams }) => searchParams.get('project_id') === 'p1' && !searchParams.has('origin')));
+
+  // A list not read is not an empty one: it says so under its title, with its way to the whole list.
+  const down = harness({ overview, search: '?project=p1', failures: { reports: new Error('Failed to fetch') },
+    answers: { workflows: [{ id: 'w1', wf_id: 'wf-1', name: 'refund-review', status: 'completed', updated_at: iso(14) }] } });
+  const failed = down.render('pages/DashboardPage.tsx', 'DashboardPage');
+  assert.match(failed, /<h3 class="d-phead">最近报告<a href="\/reports\?project=p1" class="to">全部<\/a><\/h3><p role="alert"[^>]*>加载失败: Failed to fetch<\/p>/);
+  assert.match(failed, /<a href="\/workflows\/wf-1" class="d-fi">/, 'the runs read are shown beside it');
+  const nothing = harness({ overview, search: '?project=p1', answers: { reports: [], workflows: [] } }).render('pages/DashboardPage.tsx', 'DashboardPage');
+  assert.ok(!nothing.includes('最近报告') && !nothing.includes('role="alert"'), 'none read and none there: no block');
 
   const clinic = harness({ overview, search: '?project=p2' }).render('pages/DashboardPage.tsx', 'DashboardPage');
   assert.deepEqual([...clinic.matchAll(/<div class="nil"><dd class="num">([^<]+)<\/dd>/g)].map(([, value]) => value), ['—', '—', '—', '—']);
@@ -380,4 +437,44 @@ test('the overview follows the machine chosen in the header: its sessions are as
     await asked[0].queryFn({ signal: new AbortController().signal });
     assert.deepEqual(h.fetched, [path]);
   }
+});
+
+test("the pane's usage, failed while the service was away, is read again once the desk is back in touch", async () => {
+  const { pageHarness } = await import('./page-harness.mjs');
+  const service = { away: true };
+  const pane = (usage) => {
+    let reads = 0;
+    const h = pageHarness({
+      entry: 'components/desk/PaneUsage.tsx', exportName: 'PaneUsage', props: { projectId: 'p1' },
+      answer: (key) => {
+        if (key[0] === 'health') return { data: { contract: { current: 99 } } };
+        // The desk is cut off while the overview's last request failed; it keeps what it showed.
+        if (key[0] === 'overview') return { data: answer(), ...(service.away && { error: new Error('Failed to fetch') }) };
+        if (key[1] === 'series') return { ...usage, refetch: async () => { reads += 1; } };
+        return {};
+      },
+    });
+    const step = () => { const html = h.html(); h.runEffects(); return html; };
+    return { step, reads: () => reads };
+  };
+
+  // Given a project opened while the service was away: its usage failed
+  service.away = true;
+  const failed = pane({ data: undefined, error: new Error('Failed to fetch') });
+  assert.match(failed.step(), /<p role="alert"[^>]*>加载失败: Failed to fetch<\/p>/);
+  failed.step();
+  assert.equal(failed.reads(), 0, 'nothing is asked again while the service is away');
+  // When the desk is back in touch, then the usage is read again, once, without leaving the project
+  service.away = false;
+  failed.step();
+  failed.step();
+  assert.equal(failed.reads(), 1);
+
+  // A usage read that did not fail is left as read on opening, as on the usage page.
+  service.away = true;
+  const read = pane({ data: undefined, error: null });
+  read.step();
+  service.away = false;
+  read.step();
+  assert.equal(read.reads(), 0);
 });

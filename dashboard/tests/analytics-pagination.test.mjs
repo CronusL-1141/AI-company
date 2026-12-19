@@ -1,5 +1,5 @@
-// The analytics ranking reads the agents a bounded page at a time, back to the first page when the
-// scope changes, and back to the nearest page when a poll removes the one shown.
+// The activity page's most active members are read a bounded page at a time, back to the first page
+// when the scope changes, and back to the nearest page when a poll removes the one shown.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { all, control, pageHarness, textOf } from './page-harness.mjs';
@@ -17,6 +17,7 @@ const page = (total, offset, limit = PAGE) => ({ success: true, total, total_act
 function harness({ lang = 'zh', totals = () => 45 } = {}) {
   const requests = [];
   const answer = (key) => {
+    if (key[0] === 'health') return { data: { contract: { current: 99 } } };
     if (key[0] === 'projects') return { data: { data: [project('project-one'), project('project-two')] } };
     if (key[0] === 'team-names') {
       const teams = [team('team-one', 'project-one'), team('team-two', 'project-two')].filter((item) => !key[1] || item.project_id === key[1]);
@@ -31,7 +32,7 @@ function harness({ lang = 'zh', totals = () => 45 } = {}) {
     if (key[1] === 'timeline') return { data: [] };
     return {};
   };
-  const h = pageHarness({ entry: 'pages/AnalyticsPage.tsx', exportName: 'AnalyticsPage', answer, lang, path: '/analytics' });
+  const h = pageHarness({ entry: 'pages/ActivityPage.tsx', exportName: 'ActivityPage', answer, lang, path: '/events' });
   return { ...h, requests };
 }
 

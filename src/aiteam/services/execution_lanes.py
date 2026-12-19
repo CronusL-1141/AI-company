@@ -60,6 +60,7 @@ from aiteam.types import (
     LaneUsage,
     LaneWindow,
     LaneWorkflowRun,
+    LiveAgent,
     OverviewHelper,
     SessionRun,
     SessionRunKind,
@@ -260,12 +261,17 @@ def _finished(agent: Agent, state: LaneState) -> bool:
     return _lane_kind(agent) is LaneKind.SUBAGENT and state not in _LIVE_STATES
 
 
+def _dispatch_title(marks: _Marks | None) -> str | None:
+    """The title of the dispatch that sent the agent; None when none was recorded or it had none."""
+    dispatch = marks.dispatch if marks else None
+    return dispatch.title if dispatch is not None and dispatch.title else None
+
+
 def _lane_title(agent: Agent, marks: _Marks | None) -> tuple[str, LaneTitleSource]:
     """What a lane is called: its dispatch's title, else the agent's name."""
-    dispatch = marks.dispatch if marks else None
-    if dispatch is not None and dispatch.title:
-        return dispatch.title, (LaneTitleSource.DISPATCH_TIME_PAIRED if marks.paired_by_time
-                                else LaneTitleSource.DISPATCH)
+    title = _dispatch_title(marks)
+    if title is not None:
+        return title, (LaneTitleSource.DISPATCH_TIME_PAIRED if marks.paired_by_time else LaneTitleSource.DISPATCH)
     return agent.name, LaneTitleSource.AGENT_NAME
 
 
@@ -475,6 +481,22 @@ async def session_lanes(db_url: str, query: LaneQuery, *, now: datetime | None =
 # ── What sessions are doing now ──────────────────────────────────────────────
 
 
+_SessionsMarked = dict[str, tuple[list[Agent], dict[str, _Marks]]]
+
+
+async def _sessions_marked(db_url: str, session_ids: Iterable[str]) -> _SessionsMarked:
+    """Each session's lane agents and their records (assign_records), by session id; a session
+    without agents is left out. Two reads, whatever the number of sessions."""
+    members: dict[str, list[Agent]] = defaultdict(list)
+    for agent in await lane_queries.session_agents(db_url, session_ids):
+        members[agent.session_id or ""].append(agent)
+    records: dict[str, list[AgentDispatch]] = defaultdict(list)
+    for record in await AgentDispatchRepository(db_url).for_sessions(members):
+        records[record.session_id].append(record)
+    return {session_id: (found, assign_records(found, records.get(session_id, ())))
+            for session_id, found in members.items()}
+
+
 @dataclass(frozen=True)
 class SessionWork:
     """A session's subagents by whether they still work, and its latest tool call."""
@@ -499,17 +521,11 @@ async def session_work(db_url: str, session_ids: Sequence[str], since: datetime,
     ones only, holds every one of the done. The latest call is looked for since ``since`` only.
     """
     now = now or utc_now()
-    members: dict[str, list[Agent]] = defaultdict(list)
-    for agent in await lane_queries.session_agents(db_url, session_ids):
-        members[agent.session_id or ""].append(agent)
-    records: dict[str, list[AgentDispatch]] = defaultdict(list)
-    for record in await AgentDispatchRepository(db_url).for_sessions(members):
-        records[record.session_id].append(record)
+    sessions = await _sessions_marked(db_url, session_ids)
     calls = {call.agent_id: call for call in await lane_queries.latest_calls(
-        db_url, [a.id for found in members.values() for a in found], since)}
+        db_url, [a.id for found, _ in sessions.values() for a in found], since)}
     work = {}
-    for session_id, found in members.items():
-        marks = assign_records(found, records.get(session_id, ()))
+    for session_id, (found, marks) in sessions.items():
         helpers = [(a, lane_state(a, marks.get(a.id), now)[0]) for a in found if _lane_kind(a) is LaneKind.SUBAGENT]
         working = sorted(((a, state) for a, state in helpers if not _finished(a, state)),
                          key=lambda item: (item[0].created_at, item[0].id))
@@ -533,6 +549,26 @@ async def session_work(db_url: str, session_ids: Sequence[str], since: datetime,
             member_ids=tuple(a.id for a in found),
         )
     return work
+
+
+# ── What each member is doing (Agent Live) ───────────────────────────────────
+
+
+async def add_member_work(db_url: str, members: Sequence[LiveAgent]) -> None:
+    """Give each member, in place, the title of the dispatch that sent it and its latest step.
+
+    Dispatches are matched as the lanes match them, over the whole of each member's session:
+    one that names no agent goes to the child born closest after it, which may be a member
+    not listed. Three reads, whatever the number of members.
+    """
+    sent = {m.session_id for m in members if m.session_id and m.role != lane_queries.LEADER_ROLE}
+    marks: dict[str, _Marks] = {}
+    for _, session_marks in (await _sessions_marked(db_url, sent)).values():
+        marks.update(session_marks)
+    steps = await lane_queries.latest_steps(db_url, [m.id for m in members])
+    for member in members:
+        member.dispatch_title = _dispatch_title(marks.get(member.id))
+        member.last_step = steps.get(member.id)
 
 
 # ── One lane ─────────────────────────────────────────────────────────────────

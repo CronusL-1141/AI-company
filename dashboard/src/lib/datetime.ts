@@ -139,6 +139,18 @@ export function calendarDate(day: string): Date {
   return new Date(Date.UTC(year, month - 1, date));
 }
 
+const DAY_MS = 86_400_000;
+
+/**
+ * How many days such a date (`YYYY-MM-DD`) lies before today on this computer's calendar, `now` given as a
+ * Date or epoch milliseconds: 0 today, 1 yesterday; NaN when unreadable.
+ */
+export function calendarDaysAgo(day: string, now: Date | number): number {
+  const at = new Date(now);
+  const today = Date.UTC(at.getFullYear(), at.getMonth(), at.getDate());
+  return (today - calendarDate(day).getTime()) / DAY_MS;
+}
+
 /** 毫秒时长 → "12s" / "3m 5s" / "2h 7m"。负数或 NaN 返回 fallback。 */
 export function formatDurationMs(ms: number, fallback = '—'): string {
   if (!Number.isFinite(ms) || ms < 0) return fallback;

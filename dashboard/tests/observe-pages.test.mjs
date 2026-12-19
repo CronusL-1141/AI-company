@@ -1,8 +1,9 @@
-// The pages for watching and working together (events, meetings, agent templates, workflows,
-// failures, a session's lanes), as the user meets them: what the first screen answers, that every
+// The pages for watching and working together (activity, meetings, agent templates, workflows,
+// a session's lanes), as the user meets them: what the first screen answers, that every
 // item and action the pages had is still on them (folded or moved, never dropped), that every write
 // ends visibly in success and in refusal, and that no field, metric or code name stands for words.
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { React, all, control, event, pageHarness, textOf } from './page-harness.mjs';
 
@@ -27,18 +28,34 @@ const markdown = {
   'remark-gfm': { __esModule: true, default: {} },
 };
 
-// ---------------------------------------------------------------- events
+// ---------------------------------------------------------------- activity
 
 const stored = (n, extra = {}) => ({ id: `e${n}`, type: 'cc.tool_use', source: `session:${SESSION}`, timestamp: ago(n),
   data: { tool_name: 'Bash', summary: `step ${n}`, agent_name: 'builder' }, ...extra });
 
+/** As GET /api/analytics/agent-productivity answers. */
+const ranking = { success: true, total: 1, total_activities: 9, limit: 20, offset: 0,
+  data: [{ agent_id: 'a1', agent_name: 'builder', activity_count: 9, tools_used: 3, last_active: ago(5) }] };
+
 function eventsPage({ search = '', events = [] } = {}) {
   return pageHarness({
-    entry: 'pages/EventsPage.tsx', exportName: 'EventsPage', path: '/events', search,
-    answer: ([key]) => (key === 'projects' ? projects : key === 'events' ? { data: { data: events, total: events.length } } : {}),
+    entry: 'pages/ActivityPage.tsx', exportName: 'ActivityPage', path: '/events', search,
+    answer: ([key, what, teamId], query) => {
+      if (key === 'health') return { data: { contract: { current: 99 } } };
+      if (key === 'projects') return projects;
+      if (key === 'events') return { data: { data: events, total: events.length } };
+      if (key === 'team-names') return query.enabled === false ? {} : { data: { data: [{ id: 't1', name: 'Core' }], total: 1 } };
+      if (what === 'tool-usage') return { data: [{ tool_name: 'Bash', count: teamId ? 3 : 30 }] };
+      if (what === 'agent-productivity') return { data: ranking };
+      if (what === 'timeline') return { data: [{ hour: ago(60), count: 4 }] };
+      return {};
+    },
   });
 }
 const eventsQuery = (page) => page.queries.filter(({ queryKey: [key] }) => key === 'events').at(-1).queryKey[1];
+/** The scope of the last analytics read of a kind: [team, project]. */
+const analyticsScope = (page, what) => page.queries.filter(({ queryKey }) => queryKey[0] === 'analytics' && queryKey[1] === what)
+  .at(-1).queryKey.slice(2, 4);
 
 test('events read as rows of time, kind, what and who; the kind and the project are in the address', () => {
   const page = eventsPage({ search: 'type=cc&project=p1', events: [stored(1), stored(2, { type: 'cc.tool_failed', data: { tool_name: 'Read', error: 'no such file' } })] });
@@ -83,6 +100,69 @@ test('an exact kind from a link is asked as it is and offered by its name', () =
   assert.ok(all(tree, (node) => node.type === 'option' && node.props.value === 'cc.tool_failed')
     .some((option) => textOf(option) === page.t.events.types['cc.tool_failed']));
   assert.ok(textOf(tree).includes(page.t.events.noEvents));
+});
+
+test('the activity page: the last day, the tools and the most active members above the events, one project for all of it', () => {
+  // Given a project in the address, a day of activity, a tool, a member and an event
+  const page = eventsPage({ search: 'project=p1', events: [stored(1)] });
+  const a = page.t.analytics;
+  // When the page opens
+  const tree = page.render();
+  // Then the summary comes first and the events below it
+  const headings = all(tree, (node) => node.type === 'h2').map(textOf);
+  const order = [a.glance, a.activityTimeline, a.toolDistribution, a.agentRanking, page.t.events.listLabel];
+  assert.deepEqual(headings.map((heading) => order.findIndex((title) => heading.startsWith(title))), [0, 1, 2, 3, 4], headings.join(' | '));
+  const text = textOf(tree);
+  for (const part of [a.dayTotal(4), 'Bash', 'builder', a.activityCount(9), 'step 1']) assert.ok(text.includes(part), part);
+  // and the one project picker scopes both halves
+  assert.equal(all(tree, (node) => node.props?.['data-select'] === 'p1').length, 1);
+  assert.equal(eventsQuery(page).project_id, 'p1');
+  for (const what of ['tool-usage', 'agent-productivity']) assert.deepEqual(analyticsScope(page, what), [undefined, 'p1'], what);
+  assertPlainWords(page.html());
+});
+
+test('on the activity page the team narrows the top half, the kind the events, and another project starts on every team', () => {
+  const page = eventsPage({ search: 'project=p1' });
+  const pickers = () => all(page.render(), (node) => node.props?.['data-select'] !== undefined);
+  const [project, team, kind] = pickers();
+  assert.deepEqual([project, team, kind].map((picker) => picker.props['data-select']), ['p1', '__all__', '__all__']);
+  // When a team is picked: the summary is the team's, the events stay the project's
+  team.props.onOpenChange(true);
+  pickers()[1].props.onValueChange('t1');
+  page.render();
+  assert.deepEqual(analyticsScope(page, 'tool-usage'), ['t1', 'p1']);
+  assert.deepEqual(eventsQuery(page), { source: undefined, limit: 50, project_id: 'p1' });
+  // When a kind is picked: the events narrow, the summary does not move
+  pickers()[2].props.onValueChange('cc');
+  page.render();
+  assert.equal(page.search().get('type'), 'cc');
+  assert.deepEqual(eventsQuery(page), { type_prefix: 'cc.', source: undefined, limit: 50, project_id: 'p1' });
+  assert.deepEqual(analyticsScope(page, 'agent-productivity'), ['t1', 'p1']);
+  // When the project changes: a team belongs to one project, so the summary is every team's again
+  pickers()[0].props.onValueChange('__all__');
+  page.render();
+  assert.equal(page.search().has('project'), false);
+  assert.equal(page.search().get('type'), 'cc');
+  for (const what of ['tool-usage', 'agent-productivity']) assert.deepEqual(analyticsScope(page, what), [undefined, undefined], what);
+  assert.equal(pickers()[1].props['data-select'], '__all__');
+});
+
+test('old addresses lead on with their parameters: analytics to the activity page, failures to the task wall', () => {
+  // Given a bookmark of an old address with its filters
+  const seen = [];
+  const moved = pageHarness({
+    entry: 'components/shared/MovedTo.tsx', exportName: 'MovedTo', props: { path: '/events' },
+    mocks: { 'react-router-dom': { useLocation: () => ({ pathname: '/analytics', search: '?project=p1&type=cc' }),
+      Navigate: (props) => { seen.push(props); return null; } } },
+  });
+  // When it opens   Then it goes on to the new page, in place of the old one in the history, the filters kept
+  moved.render();
+  assert.deepEqual(seen, [{ to: { pathname: '/events', search: '?project=p1&type=cc' }, replace: true }]);
+  const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
+  assert.match(app, /<Route path="analytics" element={<MovedTo path="\/events" \/>} \/>/);
+  assert.match(app, /<Route path="failures" element={<MovedTo path="\/tasks" \/>} \/>/);
+  assert.match(app, /<Route path="events" element={<ErrorBoundary><ActivityPage \/><\/ErrorBoundary>} \/>/);
+  assert.doesNotMatch(app, /AnalyticsPage|FailuresPage|EventsPage/);
 });
 
 // ---------------------------------------------------------------- meetings
@@ -364,46 +444,6 @@ test('a workflow run opens on its status, figures and summary, and links to its 
   // With no agent yet the phases are what the lanes can show.
   assert.ok(text.includes('Draft › Review'));
   assertPlainWords(page.html());
-});
-
-// ---------------------------------------------------------------- failures
-
-const failure = (id, category, extra = {}) => ({ id, type: 'task.failure_analyzed', source: 'task:t1', timestamp: ago(Number(id.slice(1))),
-  data: { task_title: `Task ${id}`, root_cause: `cause of ${id}`, fix_plan: `fix for ${id}`, category, agent_template: 'builder' }, ...extra });
-
-function failuresPage({ search = '', events = [] } = {}) {
-  return pageHarness({
-    entry: 'pages/FailuresPage.tsx', exportName: 'FailuresPage', path: '/failures', search,
-    answer: ([key]) => (key === 'projects' ? projects : key === 'failure-events' ? { data: { data: events, total: events.length } } : {}),
-  });
-}
-
-test('with no task failures recorded the page says so and points to the tool failures, with no zero figures', () => {
-  const page = failuresPage();
-  const tree = page.render();
-  const text = textOf(tree);
-  assert.ok(text.includes(page.t.failures.noFailures));
-  assert.ok(all(tree, (node) => node.type === 'a').some((node) => node.props.href === '/events?type=cc.tool_failed'));
-  assert.equal(all(tree, (node) => node.type === 'dl').length, 0, 'no figures standing for "none"');
-  assert.ok(!/(^|\s)0%?(\s|$)/.test(shownText(page.html())));
-  assert.equal(all(tree, (node) => node.props?.['aria-pressed'] !== undefined).length, 0);
-});
-
-test('task failures show how many, what they became, the common causes and each record; the category is in the address', () => {
-  const page = failuresPage({ search: 'category=vaccine', events: [failure('f1', 'antibody'), failure('f2', 'vaccine'), failure('f3', 'whatever')] });
-  let tree = page.render();
-  const f = page.t.failures;
-  const figures = all(tree, (node) => node.type === 'dd').map(textOf);
-  assert.deepEqual(figures.slice(0, 2), ['3', '67%']);
-  const text = textOf(tree);
-  for (const part of [f.categoryDistribution, f.topCauses, f.catAntibody, f.catVaccine, f.catUnknown, 'cause of f1']) assert.ok(text.includes(part), part);
-  const rows = all(tree, byData('data-failure-row'));
-  assert.deepEqual(rows.map(textOf).map((row) => row.slice(0, 7)), ['Task f2']);
-  rows[0].props.onClick();
-  tree = page.render();
-  assert.ok(textOf(tree).includes('fix for f2') && textOf(tree).includes('builder'));
-  control(tree, f.allCategories).props.onClick();
-  assert.equal(page.search().has('category'), false);
 });
 
 // ---------------------------------------------------------------- a session's lanes

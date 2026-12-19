@@ -38,12 +38,13 @@ export const TABLE_READERS: Record<string, Refresh> = {
   },
   task_memos: { tasks: CHANGE_MS, 'project-task-wall': CHANGE_MS },
   events: {
-    events: BUSY_TABLE_MS, 'failure-events': BUSY_TABLE_MS, decisions: BUSY_TABLE_MS, [OVERVIEW]: BUSY_TABLE_MS,
+    events: BUSY_TABLE_MS, decisions: BUSY_TABLE_MS, [OVERVIEW]: BUSY_TABLE_MS,
   },
   meetings: { meetings: CHANGE_MS },
   meeting_messages: { meetings: CHANGE_MS },
   workflow_runs: { workflows: CHANGE_MS },
   workflow_agents: { workflows: CHANGE_MS },
+  reports: { reports: CHANGE_MS },
   projects: { projects: CHANGE_MS, 'project-task-wall': CHANGE_MS, [OVERVIEW]: CHANGE_MS },
   phases: { projects: CHANGE_MS },
   // What waits on the user: the counts (rail, banner, pending page) with the lists they count.
@@ -55,7 +56,6 @@ export const TABLE_READERS: Record<string, Refresh> = {
 export const EVENT_READERS: Record<string, Refresh> = {
   // A session that starts or stops shows in the side rail before its busy table's turn.
   'agent.': { teams: CHANGE_MS, [TEAM_LIVE_AGENTS]: CHANGE_MS, [OVERVIEW]: CHANGE_MS },
-  'task.': { 'failure-events': CHANGE_MS },
   'decision.': { decisions: CHANGE_MS },
 };
 

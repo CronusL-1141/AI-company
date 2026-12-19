@@ -1,7 +1,7 @@
 /** What the watch desk draws from one overview answer: pure, so the rail, the board and the tests agree. */
 import type { Overview, OverviewSession } from '@/api/overview';
 import type { Translations } from '@/i18n';
-import { formatTime, serverTimeMs } from '@/lib/datetime';
+import { calendarDaysAgo, formatTime, serverTimeMs } from '@/lib/datetime';
 
 type Desk = Translations['desk'];
 
@@ -98,14 +98,28 @@ export function clockTime(value: string | null): string {
   return formatTime(value, { hour: '2-digit', minute: '2-digit', hour12: false });
 }
 
-/** How long ago, for things that finished: "just now", "yesterday", "3 hours ago". */
+/** A date without a time of day: a day on a calendar, not an instant. */
+const DAY_ONLY = /^\d{4}-\d{2}-\d{2}$/;
+
+/**
+ * How long ago, for things that finished: "just now", "yesterday", "3 hours ago". A date without a time
+ * is counted in days of this computer's calendar ("today", "yesterday", "3 days ago"), never in hours.
+ */
 export function ago(at: string | null, now: number, desk: Desk): string {
+  if (at && DAY_ONLY.test(at)) return daysAgo(calendarDaysAgo(at, now), desk);
   const ms = now - serverTimeMs(at);
   if (!Number.isFinite(ms)) return '';
   const minutes = ms / 60_000;
   if (minutes < 1) return desk.span.now;
   if (minutes >= 1440 && minutes < 2880) return desk.yesterday;
   return desk.ago(span(ms, desk));
+}
+
+/** Whole days back on the calendar; a day ahead of this computer's (a service in a later zone) is today, as an instant ahead is just now. */
+function daysAgo(days: number, desk: Desk): string {
+  if (!Number.isFinite(days)) return '';
+  if (days <= 0) return desk.today;
+  return days === 1 ? desk.yesterday : desk.ago(desk.span.days(days));
 }
 
 /** The four task figures of a project, in the order the desk draws them; null ones were not read. */

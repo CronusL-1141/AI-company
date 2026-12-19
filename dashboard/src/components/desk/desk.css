@@ -91,17 +91,16 @@
 .d-pname:hover { background: var(--accent); color: var(--foreground); }
 .d-run { display: grid; grid-template-columns: 30px minmax(0, 1fr) auto; gap: 0 11px; align-items: center; width: 100%; min-height: 48px; padding: 5px 10px; border-radius: 12px; transition: background .15s; }
 .d-run .d-bot { width: 30px; }
-.d-run strong { line-height: 20px; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; font-weight: 640; }
+.d-run strong { line-height: 20px; }
 .d-run:hover { background: var(--accent); }
 :is(.d-run, .d-pname)[aria-current="true"] { background: var(--card); color: var(--foreground); box-shadow: var(--shadow-lift), 0 0 0 1px var(--edge); }
 .d-runs.dense { padding-block: 5px 14px; }
-.d-runs.dense .d-run { min-height: 32px; padding-block: 3px; grid-template-columns: 24px minmax(0, 1fr); column-gap: 10px; }
+/* Dense: robot, project name, what runs and the bar on one line; the name keeps its room, what runs gets the rest. */
+.d-runs.dense .d-run { min-height: 32px; padding-block: 3px; grid-template-columns: 24px minmax(0, 1fr) auto; column-gap: 10px; }
 .d-runs.dense .d-run .d-bot { width: 24px; }
 .d-runs.dense .d-run .d-what { display: flex; align-items: baseline; gap: 8px; }
-.d-runs.dense .d-run strong { flex: 1; min-width: 0; -webkit-line-clamp: 1; overflow-wrap: normal; word-break: break-all; }
-.d-runs.dense .d-run small { flex: none; }
-.d-runs.dense .d-run em { display: none; }
-.d-run em { font-style: normal; }
+.d-runs.dense .d-run strong { flex: 0 1 auto; }
+.d-runs.dense .d-run small { flex: 1 1 0; }
 .d-aside { margin-top: 10px; }
 .d-runs > a + .d-aside { padding-top: 8px; border-top: 1px solid color-mix(in srgb, var(--foreground) 9%, transparent); }
 .d-aside .d-fold { margin-inline-start: 2px; vertical-align: middle; }
@@ -170,11 +169,12 @@
 .d-phead { display: flex; align-items: center; gap: 12px; }
 .d-phead .to { margin-inline-start: auto; font-size: 12px; font-weight: 500; color: var(--muted-foreground); }
 .d-phead .to:hover { color: var(--foreground); }
-.d-feed { display: grid; gap: 2px; }
-.d-fi { display: grid; grid-template-columns: 64px 40px minmax(0, 1fr); align-items: center; gap: 8px; height: 32px; padding: 0 10px; border-radius: 9px; font-size: 13px; color: var(--muted-foreground); transition: background .15s; }
-.d-fi.two { grid-template-columns: minmax(0, 1fr) auto; gap: 12px; }
+/* The rows of a feed share its columns (subgrid): a column is as wide as its widest cell, however long a label is in either language. */
+.d-feed { display: grid; grid-template-columns: max-content max-content minmax(0, 1fr); gap: 2px 12px; }
+.d-feed.two { grid-template-columns: minmax(0, 1fr) max-content; }
+.d-fi { grid-column: 1 / -1; display: grid; grid-template-columns: subgrid; align-items: center; height: 32px; padding: 0 10px; border-radius: 9px; font-size: 13px; color: var(--muted-foreground); transition: background .15s; }
 .d-fi:hover { background: var(--accent); }
-.d-fi b { font-weight: 500; }
+.d-fi b { font-weight: 500; white-space: nowrap; }
 .d-fi .cut { color: var(--foreground); }
 .d-fi-end { display: inline-flex; align-items: center; gap: 10px; }
 .d-pusage { display: grid; gap: 12px; padding-top: 16px; border-top: 1px solid color-mix(in srgb, var(--foreground) 9%, transparent); }

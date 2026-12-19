@@ -100,7 +100,7 @@ export function RecentCards({ year, day, measure, only, scope, splitControl }: {
 
 /** What to say where nothing was ever metered: for everyone, for one project, or under another filter. */
 function emptyLedger(scope: SeriesScope, text: Translations['usageOverview']): { title: string; hint?: string } {
-  if (scope.node !== null || scope.harness !== '' || scope.project === UNASSIGNED) return { title: text.emptyScope };
+  if (scope.harness !== '' || scope.project === UNASSIGNED) return { title: text.emptyScope };
   if (scope.project !== '') return { title: text.emptyProject, hint: text.emptyFreshHint };
   return { title: text.emptyFresh, hint: text.emptyFreshHint };
 }

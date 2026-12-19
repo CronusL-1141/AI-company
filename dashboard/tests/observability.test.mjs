@@ -16,17 +16,17 @@ const team = (id, projectId = 'project-one') => ({ id, name: id, description: ''
 const agent = (id, teamId, extra = {}) => ({ id, team_id: teamId, name: id, role: 'worker',
   status: 'busy', model: '', system_prompt: '', config: {}, created_at: '2026-09-10T10:00:00Z',
   last_active_at: new Date().toISOString(), ...extra });
-const summaryTeam = ({ id, name, project_id, status, origin_node = '' }, agents) => ({
-  id, name, project_id, status, origin_node, agents,
+const summaryTeam = ({ id, name, project_id, status, origin_node = '', created_at }, agents) => ({
+  id, name, project_id, status, origin_node, created_at, agents,
 });
 
 const wireMember = ({
   id, team_id, name, role, status, origin_node = '', session_id = null, harness = null,
   last_active_at, current_task = null, ctx_pct = null, ctx_tokens = null, ctx_window = null,
-  ctx_tier = null, cc_tool_use_id = null, created_at,
+  ctx_tier = null, cc_tool_use_id = null, created_at, dispatch_title = null, last_step = null,
 }) => ({
   id, team_id, name, role, status, origin_node, session_id, harness, last_active_at, current_task,
-  ctx_pct, ctx_tokens, ctx_window, ctx_tier, cc_tool_use_id, created_at,
+  ctx_pct, ctx_tokens, ctx_window, ctx_tier, cc_tool_use_id, created_at, dispatch_title, last_step,
 });
 
 /** The members a batch lists with recent_members=N: the working ones and the latest N others. */
@@ -93,9 +93,9 @@ function harness(options = {}) {
         const projectId = searchParams.get('project_id');
         const active = teamsFromOrigin.filter((team) => team.status === 'active' &&
           (projectId === null || team.project_id === projectId));
-        return { success: true, data: active.map(({ id, name, agents }) => ({
-          id, name, agent_count: agents.length, leader_count: agents.filter((item) => item.role === 'leader').length,
-          agents: listedMembers(agents, recent),
+        return { success: true, data: active.map(({ id, name, created_at, agents }) => ({
+          id, name, created_at, agent_count: agents.length,
+          leader_count: agents.filter((item) => item.role === 'leader').length, agents: listedMembers(agents, recent),
         })) };
       }
       throw new Error('No test response for ' + url);
@@ -105,8 +105,8 @@ function harness(options = {}) {
       useProjectBriefs: () => snapshot(new Map(), options.projectsError) },
     '@/api/events': { useEvents: (filters) => {
       apiCalls.push(filters);
-      return snapshot({ data: options.events ?? [] }, options.eventsError);
-    }, useFailureEvents: () => snapshot(options.events ?? [], options.eventsError) },
+      return snapshot({ data: options.events ?? [] });
+    } },
     '@/stores/websocket': { useWSStore: (select) => {
       const value = { connected: false, events: [] };
       return select ? select(value) : value;
@@ -116,7 +116,6 @@ function harness(options = {}) {
       // Same envelope as GET /api/analytics/agent-productivity.
       useAgentProductivity: () => snapshot({ success: true, data: [], total: 0, total_activities: 0, limit: 20, offset: 0 }),
       useActivityTimeline: () => snapshot([]),
-      useEfficiencyMetrics: () => snapshot(undefined),
     },
     ...options.mocks,
   };
@@ -166,22 +165,13 @@ function harness(options = {}) {
   return { load, queries, apiCalls, t: translations, render, renderTeamBatch };
 }
 
-test('analytics all-team headline does not use only the first team', () => {
-  const h = harness();
-  const html = h.render('pages/AnalyticsPage.tsx', 'AnalyticsPage');
-  const cards = html.match(/<section\b[\s\S]*?<\/section>/g) ?? [];
-  const activities = cards.find((card) => card.includes(h.t.analytics.totalActivities));
-  assert.match(activities, /<dd class="num">30<\/dd>/);
-});
-
-test('analytics queries send identical project/team scope for headline and charts', async () => {
+test('analytics queries send identical project/team scope for every chart', async () => {
   const h = harness({ apiFetch: async () => ({ success: true, data: [] }) });
   const api = h.load('api/analytics.ts');
   api.useToolUsage('team-one', 'project-one');
   api.useAgentProductivity('team-one', 'project-one');
   api.useActivityTimeline('team-one', 24, 'project-one');
-  api.useEfficiencyMetrics('team-one', 'project-one');
-  assert.equal(h.queries.length, 4);
+  assert.equal(h.queries.length, 3);
   await Promise.all(h.queries.map((query) => query.queryFn()));
   for (const value of h.apiCalls) {
     const url = new URL(value, 'http://test.invalid');
@@ -193,7 +183,7 @@ test('analytics queries send identical project/team scope for headline and chart
 
 test('event family selection uses dotted type_prefix and preserves exact-type callers', async () => {
   const h = harness({ search: 'type=cc', apiFetch: async () => ({ data: [], total: 0 }) });
-  h.render('pages/EventsPage.tsx', 'EventsPage');
+  h.render('components/events/EventFeed.tsx', 'EventFeed');
   assert.equal(h.apiCalls[0].type_prefix, 'cc.');
   assert.equal(h.apiCalls[0].type, undefined);
   const api = h.load('api/events.ts');
@@ -316,6 +306,90 @@ test('current work requires valid evidence newer than fifteen minutes and folds 
   assert.equal(isFreshWorking({ status: 'busy', last_active_at: undefined }, now), false);
 });
 
+test('Agent Live keeps its order when a refresh brings other activity: sessions as they started, the leader, then as sent out', async () => {
+  const now = Date.now();
+  const at = (minutesAgo) => new Date(now - minutesAgo * 60_000).toISOString();
+  const later = { ...team('later-session'), created_at: '2026-09-10T12:00:00Z' };
+  const earlier = { ...team('earlier-session'), created_at: '2026-09-10T09:00:00Z' };
+  const sameStart = { ...team('a-same-start'), created_at: '2026-09-10T12:00:00Z' };
+  /** The members of the three sessions; `recent` is who moved last. */
+  const members = (recent) => [
+    agent('late-lead', later.id, { role: 'leader', name: 'LATE_LEAD', created_at: '2026-09-10T12:00:00Z', last_active_at: at(recent === 'late' ? 0 : 9) }),
+    agent('late-sent-second', later.id, { name: 'LATE_SECOND', created_at: '2026-09-10T12:20:00Z', last_active_at: at(recent === 'late' ? 1 : 8) }),
+    agent('late-sent-first', later.id, { name: 'LATE_FIRST', created_at: '2026-09-10T12:10:00Z', last_active_at: at(5) }),
+    // Sent out at the same instant: the id decides.
+    agent('late-tie-b', later.id, { name: 'LATE_TIE_B', created_at: '2026-09-10T12:30:00Z', last_active_at: at(recent === 'late' ? 2 : 7) }),
+    agent('late-tie-a', later.id, { name: 'LATE_TIE_A', created_at: '2026-09-10T12:30:00Z', last_active_at: at(6) }),
+    agent('early-lead', earlier.id, { role: 'leader', name: 'EARLY_LEAD', created_at: '2026-09-10T09:00:00Z', last_active_at: at(recent === 'early' ? 0 : 9) }),
+    agent('same-start-member', sameStart.id, { name: 'SAME_START', created_at: '2026-09-10T12:05:00Z', last_active_at: at(4) }),
+  ];
+  const render = async (recent) => {
+    const teams = [later, earlier, sameStart];
+    const all = members(recent);
+    return harness({ teams, summaries: teams.map((item) => summaryTeam(item, all.filter((m) => m.team_id === item.id))) })
+      .renderTeamBatch('AgentLivePage');
+  };
+  const order = (html) => ({
+    groups: [...html.matchAll(/data-team-id="([^"]+)"/g)].map((match) => match[1]),
+    members: [...html.matchAll(/>(LATE_\w+|EARLY_LEAD|SAME_START)</g)].map((match) => match[1]),
+  });
+  const first = order(await render('late'));
+  assert.deepEqual(first, {
+    // Two sessions that started at once go by id.
+    groups: ['earlier-session', 'a-same-start', 'later-session'],
+    members: ['EARLY_LEAD', 'SAME_START', 'LATE_LEAD', 'LATE_FIRST', 'LATE_SECOND', 'LATE_TIE_A', 'LATE_TIE_B'],
+  });
+  // Thirty seconds on, the other session moved last: nothing moves on the page.
+  assert.deepEqual(order(await render('early')), first);
+});
+
+test('a member card says what it is on and its latest step; "no task" only when neither is known', async () => {
+  const now = Date.now();
+  const step = (tool, target) => ({ tool, target, at: new Date(now - 3 * 60_000).toISOString() });
+  const teams = [team('cards')];
+  const h = harness({ teams, summaries: [summaryTeam(teams[0], [
+    agent('tasked', 'cards', { name: 'TASKED', current_task: 'Fix the wall', dispatch_title: 'Sent to fix', last_step: step('Bash', 'npm test') }),
+    agent('sent', 'cards', { name: 'SENT', dispatch_title: 'Write the design', last_step: step('Edit', '/repo/src/pages/AgentLivePage.tsx') }),
+    agent('codex', 'cards', { name: 'CODEX', harness: 'codex', dispatch_title: 'reviewer', last_step: step('mcp__ai-team-os__task_memo_add', 'progress') }),
+    agent('stepped', 'cards', { name: 'STEPPED', last_step: step('Read', '/repo/README.md') }),
+    agent('bare', 'cards', { name: 'BARE' }),
+  ])] });
+  const html = await h.renderTeamBatch('AgentLivePage');
+  const card = (name) => html.match(new RegExp(`<div class="d-member[^"]*"[^>]*>(?:(?!<div class="d-member).)*>${name}<(?:(?!<div class="d-member).)*`, 's'))[0];
+  const text = (name) => card(name).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ');
+  const { doing } = h.t.desk;
+  const ago = h.t.analytics.timeMinutesAgo(3);
+  // A task on the wall comes first, its dispatch is not repeated.
+  assert.match(text('TASKED'), new RegExp(`Fix the wall ${doing.run} npm test · ${ago}`));
+  assert.ok(!text('TASKED').includes('Sent to fix'));
+  // Without a task: what it was sent to do, then the file it edited (the whole path on hover).
+  assert.match(text('SENT'), new RegExp(`Write the design ${doing.edit} AgentLivePage.tsx · ${ago}`));
+  assert.ok(card('SENT').includes('title="/repo/src/pages/AgentLivePage.tsx"'));
+  // A tool with no plain word goes by its own name.
+  assert.match(text('CODEX'), new RegExp(`reviewer task_memo_add progress · ${ago}`));
+  assert.match(text('STEPPED'), new RegExp(`${doing.read} README.md · ${ago}`));
+  for (const name of ['TASKED', 'SENT', 'CODEX', 'STEPPED']) assert.ok(!text(name).includes(h.t.agentLive.cardNoTask), name);
+  assert.ok(text('BARE').includes(h.t.agentLive.cardNoTask));
+});
+
+test('a long step gives way only in what it acted on: the step and how long ago keep their own places, the whole target on hover', async () => {
+  // Given a member whose latest step is a pytest run over two long test paths
+  const command = 'python3 -m pytest tests/unit/api/test_dashboard_teams.py tests/unit/api/test_execution_lanes_e2e.py -n auto -q';
+  const teams = [team('long')];
+  const h = harness({ teams, summaries: [summaryTeam(teams[0], [agent('long', 'long', { name: 'LONG', dispatch_title: 'Run the tests',
+    last_step: { tool: 'Bash', target: command, at: new Date(Date.now() - 3 * 60_000).toISOString() } })])] });
+  // When its card is drawn
+  const html = (await h.renderTeamBatch('AgentLivePage')).replace(/<!-- -->/g, '');
+  const line = html.match(/<small class="d-step">(.*?)<\/small>/s)?.[1];
+  assert.ok(line, 'the step has a line of its own');
+  // Then the step, what it acted on and how long ago sit side by side, and only the command is cut, whole on hover
+  const [, doing, hover, cut, when] = line.match(/^<span>(.*?)<\/span><span class="cut" title="([^"]*)">(.*?)<\/span><span>(.*)<\/span>$/s) ?? [];
+  assert.equal(doing, h.t.desk.doing.run, line);
+  assert.equal(hover, command);
+  assert.equal(cut, command);
+  assert.ok(when?.includes(h.t.analytics.timeMinutesAgo(3)), line);
+});
+
 test('workflow network errors reject instead of being converted to empty lists', async () => {
   const h = harness({ apiFetch: async () => { throw new Error('network unavailable'); } });
   const api = h.load('api/workflows.ts');
@@ -325,22 +399,7 @@ test('workflow network errors reject instead of being converted to empty lists',
   await assert.rejects(h.queries.at(-1).queryFn, /network unavailable/);
 });
 
-test('failures are one request for the latest of both event types, outside the keys every event refreshes', async () => {
-  const h = harness({ apiFetch: async () => ({ data: [], total: 0 }) });
-  h.load('api/events.ts').useFailureEvents('project-one');
-  await Promise.all(h.queries.map((query) => query.queryFn()));
-  assert.equal(h.apiCalls.length, 1);
-  const url = new URL(h.apiCalls[0], 'http://test.invalid');
-  assert.equal(url.pathname, '/api/events');
-  assert.deepEqual(url.searchParams.getAll('each_type'), ['task.failure_analyzed', 'task.failed']);
-  assert.equal(url.searchParams.get('limit'), '100', 'of each, as when every type was its own request');
-  assert.equal(url.searchParams.get('project_id'), 'project-one');
-  assert.equal(h.queries[0].queryKey[0], 'failure-events');
-});
-
-test('failure and prompt request errors do not render zero success states', () => {
-  const failure = harness({ eventsError: new Error('failure feed unavailable') });
-  assert.ok(failure.render('pages/FailuresPage.tsx', 'FailuresPage').includes('role="alert"'));
+test('prompt request errors do not render zero success states', () => {
   const prompt = harness({ queryResult: () => ({ isLoading: false, error: new Error('prompt unavailable') }) });
   const html = prompt.render('pages/PromptsPage.tsx', 'PromptsPage');
   assert.ok(html.includes('role="alert"'));
@@ -355,9 +414,9 @@ test('every sidebar page has its own header title', () => {
   const expected = {
     '/': nav.overview, '/projects': nav.projects, '/projects/p1': nav.projects, '/sessions/s1': nav.projects,
     '/tasks': nav.tasks,
-    '/events': nav.events, '/meetings/m1': nav.meetings, '/analytics': nav.analytics, '/agents': nav.agents,
+    '/events': nav.events, '/meetings/m1': nav.meetings, '/agents': nav.agents,
     '/agent-live': nav.agentLive, '/reports': nav.reports, '/briefings': nav.briefings,
-    '/workflows/wf1': nav.workflows, '/failures': nav.failures, '/prompts': nav.prompts,
+    '/workflows/wf1': nav.workflows, '/prompts': nav.prompts,
     '/ecosystem/batches/b1': nav.ecosystem, '/assets': nav.workflowAssets,
     // The two faces of usage share one title; the switch on the page tells them apart.
     '/usage/accounts': nav.usage, '/usage/overview': nav.usage,

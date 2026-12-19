@@ -172,6 +172,9 @@ details[open] > summary.d-fold svg { transform: rotate(90deg); }
 .d-member .name strong { font-weight: 620; }
 .d-member small { display: block; font-size: 12px; line-height: 17px; color: var(--muted-foreground); }
 .d-member small.intent { color: var(--success-ink); font-weight: 560; }
+/* A member's latest step: only what it acted on is cut; the step and how long ago keep their room. */
+.d-member small.d-step { display: flex; gap: 4px; min-width: 0; }
+.d-step > :not(.cut) { flex: none; white-space: nowrap; }
 .d-team-folds { display: flex; flex-wrap: wrap; gap: 4px 18px; padding-top: 6px; border-top: 1px solid var(--border); }
 .d-team-log { display: grid; gap: 8px; align-content: start; min-width: 0; max-height: 19rem; overflow: auto; }
 
@@ -301,14 +304,17 @@ details[open] > summary.d-fold svg { transform: rotate(90deg); }
   .d-page *, .d-page *::before, .d-page *::after { transition: none !important; animation: none !important; }
 }
 
-/* ---------- step six, batch A: events, meetings, agent templates, live agents, failures,
+/* ---------- step six, batch A: activity, meetings, agent templates, live agents,
    workflows and a session's lanes ---------- */
 :is(.d-evlist, .d-talk, .d-tpl-list, .d-tpl-edit) { grid-template-columns: minmax(0, 1fr); }
-:is(.d-ev, .d-fail) { min-width: 0; }
+.d-ev { min-width: 0; }
 /* A line of facts inside a row's or a member's small print keeps its gaps (.d-what small is a block). */
 .d-page small.d-meta { display: flex; }
 .d-evlist, .d-talk { gap: 12px; }
 .d-evlist > .d-btn, .d-page .d-block > .d-btn, .d-page > .d-btn { justify-self: start; }
+/* The activity page: each half's heading on one line with the filters that are its own. */
+:is(.d-activity, .d-evlist) > .d-bar > .d-head { margin: 0; }
+.d-activity { gap: 16px; }
 /* Plain figures in a row (not a project's four): as many as there are, never on top of each other. */
 .d-figs dl { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); row-gap: 12px; }
 .d-figs dd { white-space: nowrap; }
@@ -359,14 +365,6 @@ details[open] > summary.d-fold svg { transform: rotate(90deg); }
 .d-tpl-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 14px 16px; }
 .d-tpl-fields > div { display: grid; gap: 6px; min-width: 0; }
 .d-tpl-fields .wide { grid-column: 1 / -1; }
-
-/* failures: how they split, the common causes, the records */
-.d-share { display: grid; gap: 4px; font-size: 13px; }
-.d-share-bar { display: block; height: 6px; border-radius: 99px; background: var(--track); overflow: hidden; }
-.d-share-bar i { display: block; height: 100%; border-radius: 99px; }
-.d-fail .d-what { display: grid; line-height: 19px; }
-.d-fail .d-row { min-height: 48px; }
-.d-fail-body { margin: 2px 0 10px 2px; }
 
 /* workflows: a run a row; a run's figures, summary and phase lanes */
 .d-wf { min-height: 56px; }
