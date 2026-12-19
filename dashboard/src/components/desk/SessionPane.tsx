@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Check, ChevronRight } from 'lucide-react';
+import { Check } from 'lucide-react';
 import { useAgentActivities } from '@/api/activities';
 import { useSessionLanes, type Lane } from '@/api/execution';
 import type { Overview, OverviewSession } from '@/api/overview';
@@ -10,6 +10,7 @@ import { serverTimeMs } from '@/lib/datetime';
 import { Bot } from './Bot';
 import { ago, clockTime, pickHref, sessionDoing, sinceStart, span, toolDoing } from './deskModel';
 import { SessionName } from './SessionName';
+import { FoldToggle } from './Fold';
 
 const STEPS = 4;
 const FINISHED_SHOWN = 6;
@@ -75,9 +76,7 @@ export function SessionPane({ session, overview, now }: { session: OverviewSessi
       )}
       {finishedCount > 0 && (
         <div className="d-wrapup">
-          <button type="button" className="d-fold" aria-expanded={finishedOpen} onClick={() => setFinishedOpen(!finishedOpen)}>
-            <ChevronRight aria-hidden="true" /><span>{desk.finished(finishedCount)}</span>
-          </button>
+          <FoldToggle open={finishedOpen} onToggle={() => setFinishedOpen(!finishedOpen)}><span>{desk.finished(finishedCount)}</span></FoldToggle>
           {finishedOpen && (
             <ul className="d-gone">
               {finished.slice(0, FINISHED_SHOWN).map((lane) => (

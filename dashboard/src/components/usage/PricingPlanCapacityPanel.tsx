@@ -2,6 +2,7 @@ import { useRef, useState } from 'react';
 import { usePricingPlanCapacity, useResetPricingPlanAnchor } from '@/api/pricingPlanUsage';
 import type { PricingPlanCapacityEstimate } from '@/api/pricingPlanUsage';
 import { Button } from '@/components/ui/button';
+import { ConfirmDialog } from '@/components/shared/ConfirmDialog';
 import { useT, type Translations } from '@/i18n';
 import { formatDateTimeSystemLocale, parseServerTime } from '@/lib/datetime';
 import { accountErrorMessage } from '@/lib/account-connection';
@@ -25,19 +26,28 @@ function canResetPlanAnchor(estimate: PricingPlanCapacityEstimate): boolean {
     && observed < resets && observed >= resets - estimate.window_duration_ms;
 }
 
-function PricingPlanAnchorResetButton({ estimate }: { estimate: PricingPlanCapacityEstimate }) {
+/**
+ * Restart the window's count from its latest sample. It asks first (the old start cannot be had
+ * back before the window ends), says when it is done, and keeps a refusal in the dialog.
+ */
+function PricingPlanAnchorResetButton({ estimate, label }: { estimate: PricingPlanCapacityEstimate; label: string }) {
   const t = useT().accountUsage;
   const reset = useResetPricingPlanAnchor(estimate.account_key);
   const pending = useRef(false);
+  const [asking, setAsking] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [done, setDone] = useState(false);
   const resetAnchor = async () => {
     if (pending.current || !canResetPlanAnchor(estimate)) return;
     pending.current = true;
     setBusy(true);
     setError('');
+    setDone(false);
     try {
       await reset.mutateAsync({ limit_id: 'codex', window_duration_ms: estimate.window_duration_ms });
+      setAsking(false);
+      setDone(true);
     } catch (error) {
       setError(accountErrorMessage(error, t.connectionUnavailable, t.planAnchorResetError));
     } finally {
@@ -46,13 +56,26 @@ function PricingPlanAnchorResetButton({ estimate }: { estimate: PricingPlanCapac
     }
   };
   if (!canResetPlanAnchor(estimate)) return null;
+  const working = busy || reset.isPending;
   return (
     <div className="mt-4">
-      <Button type="button" variant="outline" size="sm" disabled={busy || reset.isPending}
-        aria-busy={busy || reset.isPending} onClick={resetAnchor}>
-        {busy || reset.isPending ? t.planAnchorResetting : t.planAnchorReset}
+      <Button type="button" variant="outline" size="sm" disabled={working}
+        aria-busy={working} onClick={() => { setError(''); setDone(false); setAsking(true); }}>
+        {working ? t.planAnchorResetting : t.planAnchorReset}
       </Button>
-      {error && <p role="alert" className="mt-2 text-sm text-destructive-ink">{error}</p>}
+      {done && <p role="status" className="mt-2 text-sm text-success-ink">{t.planAnchorResetDone}</p>}
+      <ConfirmDialog
+        open={asking}
+        title={t.planAnchorResetConfirm}
+        lost={t.planAnchorResetLoses}
+        scope={t.planAnchorResetScope(label, formatDateTimeSystemLocale(estimate.resets_at))}
+        confirmLabel={t.planAnchorReset}
+        busyLabel={t.planAnchorResetting}
+        busy={working}
+        error={error || null}
+        onConfirm={resetAnchor}
+        onCancel={() => { setAsking(false); setError(''); }}
+      />
     </div>
   );
 }
@@ -160,7 +183,7 @@ export function PricingPlanCapacityPanel({ accountKey }: { accountKey: string })
                 </li>)}
               </ul>
             </details>}
-            <PricingPlanAnchorResetButton estimate={estimate} />
+            <PricingPlanAnchorResetButton estimate={estimate} label={limitName + ' ' + windowLabel(estimate.window_duration_ms)} />
           </article>
         );
       })}</div>

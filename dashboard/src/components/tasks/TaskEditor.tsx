@@ -34,7 +34,6 @@ export function TaskEditor({ task, onDone, onOpenTask, onWritten }: { task: Task
     <div className="space-y-1"><Label htmlFor="edit-status">{t.taskManage.status}</Label><select id="edit-status" className="h-9 w-full rounded-md border bg-background px-3 text-sm focus-visible:ring-2 focus-visible:ring-ring" value={status} onChange={(e) => setStatus(e.target.value)}>{['pending', 'running', 'blocked', 'failed', 'completed'].map((s) => <option key={s} value={s}>{statusConfig(s, t).label}</option>)}</select></div>
     <TaskManagementFields draft={draft} onChange={setDraft} prefix="edit-task" options={options} />
     <div className="space-y-1"><Label htmlFor="edit-result">{t.taskManage.result}</Label><Textarea id="edit-result" value={result} onChange={(e) => setResult(e.target.value)} /></div>
-    <p className="text-xs text-muted-foreground">{t.taskManage.clearHint}</p>
     <TaskWriteFeedback error={write.error} onOpenTask={onOpenTask} pending={write.isPending} editedFields={Object.keys(patch)} onAcceptRevision={(next) => { setRevision(next); submit(next); }} />
     <div className="flex flex-wrap gap-2"><Button type="submit" disabled={write.isPending || !title.trim() || Object.keys(patch).length === 0}>{write.isPending ? t.common.submitting : t.taskManage.save}</Button><Button type="button" variant="outline" onClick={onDone}>{t.common.cancel}</Button></div>
   </form>;

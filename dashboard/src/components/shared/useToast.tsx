@@ -18,7 +18,7 @@ export function useToast() {
   }, []);
 
   const toastNode = message ? (
-    <div className="fixed top-4 right-4 z-50 max-w-sm rounded-lg border bg-background px-4 py-3 text-sm shadow-lg ring-1 ring-foreground/10 animate-in fade-in slide-in-from-top-2">
+    <div role="status" className="fixed top-4 right-4 z-[60] max-w-sm rounded-lg border bg-background px-4 py-3 text-sm shadow-lg ring-1 ring-foreground/10 animate-in fade-in slide-in-from-top-2">
       {message}
     </div>
   ) : null;

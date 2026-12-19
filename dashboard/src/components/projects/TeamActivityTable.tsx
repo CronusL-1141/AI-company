@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { Bot, Filter, History } from 'lucide-react';
+import { Bot, Filter } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import {
   Select,
@@ -67,11 +67,8 @@ export function ActivityTable({ activities: loaded, loading, t }: ActivityTableP
   }, [filtered, groupByAgent]);
 
   return (
-    <div className="mt-4 border-t pt-4">
-      <div className="flex items-center justify-between mb-2 gap-2 flex-wrap">
-        <h4 className="text-sm font-medium flex items-center gap-2">
-          <History className="h-4 w-4" /> {t.projectDetail.activityTracking}
-        </h4>
+    <div className="d-team-log">
+      <div className="flex items-center justify-end mb-2 gap-2 flex-wrap">
         <div className="flex items-center gap-2">
           {/* Agent filter */}
           {agentNames.length > 1 && (
@@ -105,11 +102,11 @@ export function ActivityTable({ activities: loaded, loading, t }: ActivityTableP
 
       {activities.length === 0 ? (
         <p className="text-xs text-muted-foreground py-3 text-center">
-          {loaded ? t.projectDetail.noActivityHint : loading ? t.common.loading : t.common.notLoaded}
+          {loaded ? t.projectDetail.noActivity : loading ? t.common.loading : t.common.notLoaded}
         </p>
       ) : (
         <div className="rounded-md border overflow-hidden">
-          <div className="max-h-72 overflow-y-auto">
+          <div className="max-h-72 overflow-auto" data-scroll-x>
             <Table>
               <TableHeader className="sticky top-0 bg-background z-10">
                 <TableRow>

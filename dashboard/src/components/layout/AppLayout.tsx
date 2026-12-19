@@ -4,6 +4,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { Unplug } from 'lucide-react';
 import { OVERVIEW } from '@/api/overviewKeys';
 import '@/components/desk/desk.css';
+import '@/components/desk/pages.css';
 import { clockTime } from '@/components/desk/deskModel';
 import { useDeskOverview } from '@/components/desk/useDeskOverview';
 import { Loading } from '@/components/shared/Loading';

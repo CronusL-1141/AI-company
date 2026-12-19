@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { CheckSquare, ChevronDown, ChevronRight, GitBranch, MessageCircle, Star, User } from 'lucide-react';
+import { CheckSquare, ChevronDown, ChevronRight, MessageCircle, Star, User } from 'lucide-react';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useDecisions, type DecisionEvent } from '@/api/decisions';
 import { useT } from '@/i18n';
@@ -137,15 +137,12 @@ export function DecisionTimeline({ teamId }: { teamId: string }) {
 
 
   return (
-    <div className="mt-4 border-t pt-4">
-      <h4 className="text-sm font-medium mb-3 flex items-center gap-2">
-        <GitBranch className="h-4 w-4" /> {t.projectDetail.decisionTimeline}
-      </h4>
+    <div className="d-team-log">
       {isLoading ? (
         <Skeleton className="h-16 w-full" />
       ) : allEvents.length === 0 ? (
         <p className="text-xs text-muted-foreground py-3 text-center">
-          {data ? t.projectDetail.noDecisions : t.common.notLoaded}
+          {data ? t.projectDetail.noDecisionsYet : t.common.notLoaded}
         </p>
       ) : (
         <div className="max-h-72 overflow-y-auto pr-1">

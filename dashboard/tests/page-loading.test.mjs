@@ -24,6 +24,7 @@ function harness({ answers = {}, state = [], lang = 'zh', health = { data: { con
     react: { ...React, useState: (initial) => [state[stateIndex++] ?? (typeof initial === 'function' ? initial() : initial), () => {}] },
     'react-router-dom': { Link: ({ children, to }) => React.createElement('a', { href: to }, children),
       useLocation: () => ({ pathname: '/agents/live' }), useNavigate: () => () => {},
+      useSearchParams: () => [new URLSearchParams(), () => {}],
       Outlet: () => React.createElement('main', {}, 'THE_PAGE') },
     'lucide-react': new Proxy({}, { get: () => () => null }),
     '@tanstack/react-query': {
@@ -104,7 +105,8 @@ test('the projects page reads every row from one answer', async () => {
     running_tasks: 0, open_tasks: 3, completed_tasks: 1, last_activity_at: null, top_tasks: [] });
   const h = harness({ answers: { projects, 'projects/briefs': many(30, brief) } });
   const html = h.render('pages/ProjectsPage.tsx', 'ProjectsPage');
-  assert.deepEqual(await h.requests(), ['/api/projects', '/api/projects/briefs']);
+  // The overview (and the health it waits on) is the frame's own query: the side rail asks for it on every page.
+  assert.deepEqual(await h.requests(), ['/api/health', '/api/overview', '/api/projects', '/api/projects/briefs']);
   assert.ok(html.indexOf('Project 7<') < html.indexOf('Project 0<'), 'the active project comes first');
 });
 
@@ -169,13 +171,13 @@ test('the task page asks for team names only once the new-task dialog is open', 
   const closed = harness({ answers: { projects } });
   closed.render('pages/TasksPage.tsx', 'TasksPage');
   assert.ok(!(await closed.requests()).includes(names));
-  // State in order: project, filter, opened task, dialog.
-  const opened = harness({ answers: { projects }, state: ['', 'all', null, true] });
+  // State in order: the new-task dialog (project, filter and opened task are in the address).
+  const opened = harness({ answers: { projects }, state: [true] });
   opened.render('pages/TasksPage.tsx', 'TasksPage');
   assert.ok((await opened.requests()).includes(names));
   // A service from before the pages has no such endpoint; one that has not answered may not either.
   for (const health of [{ data: { contract: { current: 8 } } }, {}]) {
-    const old = harness({ answers: { projects }, state: ['', 'all', null, true], health });
+    const old = harness({ answers: { projects }, state: [true], health });
     old.render('pages/TasksPage.tsx', 'TasksPage');
     assert.ok(!(await old.requests()).includes(names));
   }

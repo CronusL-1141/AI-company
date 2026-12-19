@@ -138,6 +138,16 @@ function harness(overrides = {}) {
     } },
     '@/components/ui/button': { Button: ({ children, ...props }) => React.createElement('button', props, children) },
     '@/components/ui/input': { Input: (props) => React.createElement('input', props) },
+    '@/components/ui/dialog': {
+      Dialog: ({ open, children }) => (open ? React.createElement('div', null, children) : null),
+      // Where the focus starts is a marker holding the same ref as the element it starts on.
+      DialogContent: ({ children, initialFocus }) => React.createElement('div', { role: 'dialog' },
+        initialFocus ? React.createElement('i', { hidden: true, 'data-initial-focus': true, ref: initialFocus }) : null, children),
+      DialogHeader: ({ children }) => React.createElement('div', null, children),
+      DialogFooter: ({ children }) => React.createElement('div', null, children),
+      DialogTitle: ({ children }) => React.createElement('h2', null, children),
+      DialogDescription: ({ children }) => React.createElement('p', null, children),
+    },
   };
   function load(path) {
     let absolute = path.startsWith('@/') ? resolve(SRC, path.slice(2)) : resolve(SRC, path);
@@ -190,6 +200,17 @@ function nodes(tree, predicate) {
   }
   visit(tree);
   return result;
+}
+
+/** The reset asks first: the confirm button of its dialog. */
+function confirmButton(h) {
+  const dialog = nodes(h.render(), (node) => node.props?.role === 'dialog')[0];
+  assert.ok(dialog, 'the reset asks before it writes');
+  return nodes(dialog, (node) => node.type === 'button' && node.props.variant === 'destructive')[0];
+}
+async function confirmReset(h, trigger) {
+  await trigger.props.onClick();
+  return confirmButton(h).props.onClick();
 }
 
 function currentPricingPlan(changes = {}) {
@@ -527,7 +548,7 @@ test('reset buttons target only their current Codex window and never target Spar
     const button = nodes(articles[index], (node) => node.type === 'button')[0];
     assert.equal(button.props.disabled, false);
     assert.equal(button.props.children, h.t.planAnchorReset);
-    await button.props.onClick();
+    await confirmReset(h, button);
     assert.deepEqual(h.calls.at(-1), { path: `/api/account-usage/${KEY}/plan-anchor/reset`,
       options: { method: 'POST', body: JSON.stringify({ limit_id: 'codex', window_duration_ms: duration }) } });
   }
@@ -569,6 +590,28 @@ test('reset permits valid collecting and incomplete windows without requiring an
   }
 });
 
+test('resetting the calculation start asks first: what is lost and how far, focus on cancel, and cancel writes nothing', async () => {
+  const h = harness({ detail: planDetail([currentPricingPlan()]) });
+  const article = nodes(h.render(), (node) => node.type === 'article')[0];
+  const window = article.props['aria-label'];
+  await nodes(article, (node) => node.type === 'button')[0].props.onClick();
+  const dialog = nodes(h.render(), (node) => node.props?.role === 'dialog')[0];
+  const text = textOf(dialog);
+  for (const shown of [h.t.planAnchorResetConfirm, h.t.planAnchorResetLoses]) assert.ok(text.includes(shown), shown);
+  assert.ok(text.includes(window), 'the scope names this account\'s limit and window');
+  const cancel = nodes(dialog, (node) => node.type === 'button' && node.props.variant === 'outline')[0];
+  const focus = nodes(dialog, (node) => node.props?.['data-initial-focus'])[0];
+  assert.ok(focus && focus.props.ref && focus.props.ref === cancel.props.ref, 'the focus starts on cancel');
+  await cancel.props.onClick();
+  assert.equal(nodes(h.render(), (node) => node.props?.role === 'dialog').length, 0);
+  assert.equal(h.calls.length, 0);
+  // Asked again and confirmed: one write, and the page says it is done.
+  await confirmReset(h, nodes(nodes(h.render(), (node) => node.type === 'article')[0], (node) => node.type === 'button')[0]);
+  assert.equal(h.calls.length, 1);
+  assert.equal(nodes(h.render(), (node) => node.props?.role === 'dialog').length, 0);
+  assert.match(h.html(), new RegExp(`role="status"[^>]*>${h.t.planAnchorResetDone}<`));
+});
+
 test('reset prevents duplicate clicks and stays pending through successful plan refresh', async () => {
   let finishReset;
   let finishInvalidation;
@@ -581,8 +624,10 @@ test('reset prevents duplicate clicks and stays pending through successful plan 
     invalidationWait: new Promise((resolve) => { finishInvalidation = resolve; }) });
   const article = nodes(h.render(), (node) => node.type === 'article')[0];
   const button = nodes(article, (node) => node.type === 'button')[0];
-  const first = button.props.onClick();
   await button.props.onClick();
+  const confirm = confirmButton(h);
+  const first = confirm.props.onClick();
+  await confirm.props.onClick();
   assert.equal(h.calls.length, 1);
   let pending = nodes(h.render(), (node) => node.type === 'button' && node.props.children === h.t.planAnchorResetting)[0];
   assert.equal(pending.props.disabled, true);
@@ -608,7 +653,7 @@ test('reset prevents duplicate clicks and stays pending through successful plan 
 test('failed reset preserves the old amount, shows the error and allows retry', async () => {
   const h = harness({ detail: planDetail([currentPricingPlan()]), resetError: 'No current saved window' });
   const article = nodes(h.render(), (node) => node.type === 'article')[0];
-  await nodes(article, (node) => node.type === 'button')[0].props.onClick();
+  await confirmReset(h, nodes(article, (node) => node.type === 'button')[0]);
   assert.ok(h.html().includes('$1,234.56'));
   assert.ok(nodes(h.render(), (node) => node.props?.role === 'alert')
     .some((node) => node.props.children === 'No current saved window'));
@@ -616,7 +661,7 @@ test('failed reset preserves the old amount, shows the error and allows retry', 
   const button = nodes(h.render(), (node) => node.type === 'button' && node.props.children === h.t.planAnchorReset)[0];
   assert.equal(button.props.disabled, false);
   delete h.state.resetError;
-  await button.props.onClick();
+  await confirmButton(h).props.onClick();
   assert.ok(!h.html().includes('No current saved window'));
   assert.deepEqual(h.invalidations, [{ queryKey: ['account-usage', KEY, 'plan'], exact: true }]);
   assert.equal(h.calls.length, 2);

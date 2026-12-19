@@ -1,11 +1,11 @@
 import { Fragment, useState, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
-import { ChevronRight } from 'lucide-react';
 import type { Overview, OverviewSession } from '@/api/overview';
 import { useT } from '@/i18n';
 import { Bot } from './Bot';
 import { DENSE_AFTER, groupRuns, pickHref, sessionDoing, sessionsKnown, sinceStart, stuckOf, type Selection } from './deskModel';
 import { SessionName } from './SessionName';
+import { FoldToggle } from './Fold';
 
 interface Props {
   overview: Overview;
@@ -67,9 +67,7 @@ export function RunList({ overview, selection, now, inline }: Props) {
   const quietStuck = quiet.reduce((total, id) => total + (stuckOf(overview, id) ?? 0), 0);
   const rest = busy.length === 0 || !overview.sessions_complete ? names : quiet.length > 0 && (
     <div className="d-aside">
-      <button type="button" className="d-fold" aria-expanded={open} onClick={() => setQuietOpen(!open)}>
-        <ChevronRight aria-hidden="true" />{desk.quietProjects(quiet.length)}
-      </button>
+      <FoldToggle open={open} onToggle={() => setQuietOpen(!open)}>{desk.quietProjects(quiet.length)}</FoldToggle>
       {open ? names : quietStuck > 0 && <span className="d-tag bad">{desk.stuck(quietStuck)}</span>}
     </div>
   );

@@ -72,7 +72,7 @@ function harness(options = {}) {
     } },
     '@/api/workflows': { useWorkflowAgents: () => result(options.workflowAgents ?? []),
       useWorkflow: (wfId) => result(options.workflowRuns?.[wfId]) },
-    '@/api/agents': { useAgents: () => result({ data: [] }), useDeleteAgent: () => mutation },
+    '@/api/agents': { useAgents: () => result({ data: [] }) },
     '@/api/tasks': { useRunTask: () => mutation }, '@/api/meetings': { useCreateMeeting: () => mutation },
     '@/api/activities': { useTeamActivities: () => result(options.activitiesMissing ? undefined : { data: [] }) },
     '@/api/decisions': { useDecisions: () => result({ data: [] }), useAgentIntents: () => result({ data: [] }) },
@@ -117,6 +117,13 @@ function harness(options = {}) {
     render: () => renderToStaticMarkup(React.createElement(load('pages/ProjectDetailPage.tsx').ProjectDetailPage)) };
 }
 
+/** A session's card that carries its own team: the session's name heads it, the team's name sits by its members. */
+const merged = (html, label, teamName) => new RegExp(
+  `<div class="d-sess-head">(?:(?!</article>)[\\s\\S])*?<h3 title="[^"]*">${label}</h3>(?:(?!</article>)[\\s\\S])*?title="${teamName}">${teamName}</span>`).test(html);
+
+/** The heading of the sessions at work with its count. */
+const current = (h, n) => `${h.t.projectDetail.currentSessions}<i class="num">${n}</i>`;
+
 test('the usage tab shows this project and leads to the overview page', () => {
   const h = harness();
   const html = h.render();
@@ -133,7 +140,7 @@ for (const lang of ['zh', 'en']) {
       const html = h.render();
       assert.ok(html.includes('codex-transition-record'), state);
       assert.ok(html.includes('Codex Leader'));
-      assert.ok(html.includes(h.t.projectDetail.currentSessions(state === 'busy' ? 1 : 0)));
+      assert.ok(html.includes(current(h, state === 'busy' ? 1 : 0)));
       if (state !== 'busy') {
         assert.ok(html.includes('<details'));
         assert.ok(html.includes(h.t.projectDetail.historySessions(1)));
@@ -158,7 +165,7 @@ test('all harness records and independent session count remain visible with a co
   for (const s of sessions) assert.ok(html.includes(s.session_id));
   assert.ok(html.includes('Claude Leader') && html.includes('Codex Leader'));
   assert.ok(html.includes(h.t.projectDetail.sessionsCount));
-  assert.match(html, /已记录会话<\/span><span[^>]*>3 /);
+  assert.ok(html.includes('<span>已记录会话 3</span>'));
   assert.ok(html.includes(h.t.projectDetail.historyTeamsTitle(1)));
   assert.ok(html.includes(h.t.projectDetail.sessionSourceRegistry));
 });
@@ -170,7 +177,7 @@ test('linked tasks, known zero, unknown and unattributed project tasks have dist
   const html = h.render();
   assert.ok(html.includes(h.t.projectDetail.unattributedRunningTasks(4)));
   assert.ok(html.includes(h.t.projectDetail.sessionCurrentTaskUnrecorded));
-  assert.match(html, /已关联运行任务<\/p><p[^>]*>0<\/p>/);
+  assert.match(html, /已关联运行任务<\/dt><dd[^>]*>0<\/dd>/);
   assert.ok(html.includes('已关联运行任务: 未知'));
   assert.ok(html.includes('task-abcdef1234'));
   assert.ok(!html.includes('/tasks/task-abcdef1234'));
@@ -188,7 +195,7 @@ test('an unrecorded current-task description does not deny known or unknown runn
       assert.ok(html.includes(lang === 'zh' ? '未记录当前任务' : 'Current task not recorded'), `${lang} ${count}`);
       assert.ok(!html.includes(lang === 'zh' ? '未关联任务' : 'No linked task'), `${lang} ${count}`);
       const value = count ?? h.t.projectDetail.sessionUnknown;
-      assert.match(html, new RegExp(`${h.t.projectDetail.inFlightTasks}</p><p[^>]*>${value}</p>`), `${lang} ${count}`);
+      assert.match(html, new RegExp(`${h.t.projectDetail.inFlightTasks}</dt><dd[^>]*>${value}</dd>`), `${lang} ${count}`);
       assert.equal(html.includes('title="task-linked"'), count === 1, `${lang} ${count}`);
     }
   }
@@ -201,7 +208,7 @@ test('API failure, unsupported sessions and loading do not fabricate zero sessio
     const h = harness(options);
     const html = h.render();
     assert.ok(html.includes(options.loading ? h.t.projectDetail.sessionsLoading : h.t.projectDetail.sessionsUnavailable));
-    assert.match(html, /已记录会话<\/span><span[^>]*>– /);
+    assert.ok(html.includes('<span>已记录会话 —</span>'));
     assert.ok(!html.includes(h.t.projectDetail.noLeaderYet));
   }
 });
@@ -223,8 +230,8 @@ test('stale registry busy is retained as unconfirmed history, never current work
       })] });
       const html = h.render();
       assert.ok(html.includes('stale-registry-session'));
-      assert.ok(html.includes(h.t.projectDetail.currentSessions(0)));
-      assert.ok(!html.includes(h.t.projectDetail.currentSessions(1)));
+      assert.ok(html.includes(current(h, 0)));
+      assert.ok(!html.includes(current(h, 1)));
       assert.ok(html.includes(h.t.projectDetail.historySessions(1)));
       assert.ok(html.includes(h.t.projectDetail.sessionStaleBusy));
       assert.ok(html.includes(h.t.projectDetail.sessionSourceRegistry));
@@ -232,7 +239,7 @@ test('stale registry busy is retained as unconfirmed history, never current work
     }
   }
   const missing = harness({ sessions: [session('missing-live-evidence', 'busy', { live: undefined })] });
-  assert.ok(missing.render().includes(missing.t.projectDetail.currentSessions(0)));
+  assert.ok(missing.render().includes(current(missing, 0)));
 });
 
 test('summary hook remains project scoped and periodically refreshes state transitions', async () => {
@@ -287,8 +294,8 @@ test('what could not be fetched is not shown as none', () => {
   for (const lang of ['zh', 'en']) {
     const lost = harness({ lang, teams, liveMissing: true, activitiesMissing: true });
     const html = lost.render();
-    assert.equal(html.split(lost.t.common.notLoaded).length - 1, 2, 'the members and the activity table');
-    for (const none of [lost.t.projectDetail.noMembers, lost.t.projectDetail.noActivityHint, lost.t.projectDetail.memberCount(0)]) {
+    assert.equal(html.split(lost.t.common.notLoaded).length - 1, 1, 'the members (the activity table is folded)');
+    for (const none of [lost.t.projectDetail.noMembers, lost.t.projectDetail.noActivity, lost.t.projectDetail.memberCount(0)]) {
       assert.ok(!html.includes(none), none);
     }
     const noTeams = harness({ lang, teamsMissing: true });
@@ -320,7 +327,9 @@ test('session team titles resolve the owner from all recorded sessions, not only
   const owner = '0b0b0b0b-0000-4000-8000-00000000b0b0';
   const sessionTeam = (status) => ({ id: `team-${status}`, name: 'session-0b0b0b0b', project_id: project.id,
     status, config: { kind: 'session', owner_session_id: owner }, created_at: project.created_at });
-  const titled = (html) => /<span class="inline-flex flex-col leading-tight"><span[^>]*>CEO-bravo<\/span><span[^>]*>session-0b0b0b0b<\/span>/.test(html);
+  const teamTitled = (html) => /<span class="inline-flex flex-col leading-tight"><span[^>]*>CEO-bravo<\/span><span[^>]*>session-0b0b0b0b<\/span>/.test(html);
+  // A current session's own team is drawn inside the session's card: the session's name heads it, the team name stays beside its members.
+  const titled = (html) => teamTitled(html) || merged(html, 'CEO-bravo', 'session-0b0b0b0b');
   for (const lang of ['zh', 'en']) {
     for (const state of ['busy', 'idle', 'offline']) {
       for (const status of ['active', 'completed']) {
@@ -343,7 +352,7 @@ test('session team titles resolve the owner from all recorded sessions, not only
   assert.ok(html.includes('session-0b0b0b0b'));
 });
 
-const historySection = (html) => html.match(/<details[\s\S]*?<\/details>/)?.[0] ?? '';
+const historySection = (html) => html.match(/<details[^>]*data-section="session-history"[\s\S]*?<\/details>/)?.[0] ?? '';
 
 test('a live busy session is shown as current work and never repeated in the history section', () => {
   for (const lang of ['zh', 'en']) {
@@ -352,8 +361,8 @@ test('a live busy session is shown as current work and never repeated in the his
     const h = harness({ lang, sessions });
     const html = h.render();
     const history = historySection(html);
-    assert.ok(html.includes(h.t.projectDetail.currentSessions(1)));
-    assert.ok(html.indexOf('live-busy-session') < html.indexOf('<details'));
+    assert.ok(html.includes(current(h, 1)));
+    assert.ok(html.indexOf('live-busy-session') < html.indexOf('data-section="session-history"'));
     assert.ok(history.includes(h.t.projectDetail.historySessions(1)));
     assert.ok(history.includes('idle-history-session'));
     assert.ok(!history.includes('live-busy-session'));
@@ -371,10 +380,10 @@ test('a capped session list shows the latest history records out of the pre-cap 
       unattributed_running_tasks: 0, leaders: live } });
     const html = h.render();
     const history = historySection(html);
-    assert.ok(html.includes(h.t.projectDetail.currentSessions(2)));
+    assert.ok(html.includes(current(h, 2)));
     assert.ok(history.includes(h.t.projectDetail.historySessionsTruncated(18, 33)), lang);
     assert.ok(!history.includes(h.t.projectDetail.historySessions(18)));
-    assert.match(html, new RegExp(`${h.t.projectDetail.sessionsCount}</span><span[^>]*>35 `));
+    assert.ok(html.includes(`<span>${h.t.projectDetail.sessionsCount} 35</span>`));
     for (const s of recent) assert.ok(history.includes(s.session_id));
   }
   const zh = harness({ summary: { sessions, session_count: 35, sessions_truncated: true, sessions_complete: true,
@@ -445,7 +454,7 @@ test('session history rows show the summary, last activity and the lane entry in
     assert.ok(!html.includes(h.t.projectDetail.sessionTimeUnknownEnd));
     assert.ok(html.includes(`title="${h.t.projectDetail.sessionTimeRangeHint}"`));
     assert.ok(html.includes(h.t.projectDetail.historyTeamsTitle(37)));
-    assert.match(html, new RegExp(`${h.t.projectDetail.historyTeams}</span><span[^>]*>37 `));
+    assert.ok(html.includes(`<span>${h.t.projectDetail.historyTeams} 37</span>`));
     assert.ok(html.includes(h.t.execution.onlyWithSubagents) && html.includes(h.t.execution.nextPage));
   }
   const queried = harness({ sessionRuns });
@@ -475,13 +484,13 @@ test('sessions are named by their host title, and keep their previous name witho
   ] };
   const named = (html, label, teamName) =>
     new RegExp(`<span class="inline-flex flex-col leading-tight"><span[^>]*>${label}</span><span[^>]*>${teamName}</span>`)
-      .test(html);
+      .test(html) || merged(html, label, teamName);
   for (const lang of ['zh', 'en']) {
     const h = harness({ lang, sessions, teams: [team(titled, 'active')], sessionRuns });
     const html = h.render();
     const history = historySection(html);
     // The current session's card.
-    assert.ok(html.indexOf('Fix the import path') < html.indexOf('<details'), lang);
+    assert.ok(html.indexOf('Fix the import path') < html.indexOf('data-section="session-history"'), lang);
     assert.ok(html.includes('title="Fix the import path"'), lang);
     assert.ok(!html.includes(`${h.t.agentLive.sessionLeader} · aaaa0000`), lang);
     // The history list: a title where the host has one, the previous name where it has none.

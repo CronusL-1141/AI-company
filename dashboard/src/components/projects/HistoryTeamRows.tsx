@@ -18,6 +18,7 @@ import { MiniActivityStrip } from '@/components/execution/MiniActivityStrip';
 import { sessionSummaryText } from '@/components/execution/laneFormat';
 import { TeamStatusBadge } from './statusBadges';
 import { SessionTeamDisplayName, teamWfId } from './sessionTeam';
+import { FoldBox } from '@/components/desk/Fold';
 
 /* ── Completed Team Row (collapsible) ── */
 
@@ -199,36 +200,39 @@ export function ProjectHistory({ projectId, sessions }: { projectId: string; ses
   const items = page?.items ?? [];
   if (!error && page && page.total === 0 && !onlyWithSubagents) return null;
   return (
-    <div className="space-y-3">
-      <div className="flex flex-wrap items-center gap-2 text-muted-foreground">
-        <History className="h-4 w-4" />
-        <h3 className="text-sm font-medium">{t.projectDetail.historyTeamsTitle(page?.total ?? '–')}</h3>
-        <label className="ml-auto flex items-center gap-1.5 text-xs">
-          <input type="checkbox" checked={onlyWithSubagents}
-            onChange={(event) => { setOnlyWithSubagents(event.target.checked); setCursors([]); }} />
-          {t.execution.onlyWithSubagents}
-        </label>
-      </div>
-      {error && <p role="alert" className="text-xs text-muted-foreground">{t.execution.loadFailed}</p>}
-      {page && !page.complete && <p role="alert" className="text-xs text-warning-ink">{t.execution.historyIncomplete}</p>}
-      <div className="space-y-2">
-        {items.map((item) =>
-          item.kind === 'session' ? (
-            <CompletedSessionRow key={item.team.id} team={item.team} sessions={sessions} summary={item.session} />
-          ) : (
-            <CompletedTeamRow key={item.team.id} team={item.team} run={item.run ?? undefined} />
-          ),
+    <FoldBox section="history-teams" label={<>
+      <History className="h-4 w-4" aria-hidden="true" />
+      <span className="num">{t.projectDetail.historyTeamsTitle(page?.total ?? '—')}</span>
+    </>}>
+      <div className="d-fold-body space-y-3">
+        <div className="flex flex-wrap items-center gap-2">
+          <label className="ml-auto flex items-center gap-1.5 text-xs text-muted-foreground">
+            <input type="checkbox" checked={onlyWithSubagents}
+              onChange={(event) => { setOnlyWithSubagents(event.target.checked); setCursors([]); }} />
+            {t.execution.onlyWithSubagents}
+          </label>
+        </div>
+        {error && <p role="alert" className="text-xs text-muted-foreground">{t.execution.loadFailed}</p>}
+        {page && !page.complete && <p role="alert" className="text-xs text-warning-ink">{t.execution.historyIncomplete}</p>}
+        <div className="space-y-2">
+          {items.map((item) =>
+            item.kind === 'session' ? (
+              <CompletedSessionRow key={item.team.id} team={item.team} sessions={sessions} summary={item.session} />
+            ) : (
+              <CompletedTeamRow key={item.team.id} team={item.team} run={item.run ?? undefined} />
+            ),
+          )}
+        </div>
+        {(cursors.length > 0 || page?.next_cursor) && (
+          <div className="flex items-center justify-end gap-2">
+            <Button size="sm" variant="outline" disabled={cursors.length === 0}
+              onClick={() => setCursors(cursors.slice(0, -1))}>{t.execution.prevPage}</Button>
+            <span className="text-xs tabular-nums text-muted-foreground">{cursors.length + 1}</span>
+            <Button size="sm" variant="outline" disabled={!page?.next_cursor}
+              onClick={() => page?.next_cursor && setCursors([...cursors, page.next_cursor])}>{t.execution.nextPage}</Button>
+          </div>
         )}
       </div>
-      {(cursors.length > 0 || page?.next_cursor) && (
-        <div className="flex items-center justify-end gap-2">
-          <Button size="sm" variant="outline" disabled={cursors.length === 0}
-            onClick={() => setCursors(cursors.slice(0, -1))}>{t.execution.prevPage}</Button>
-          <span className="text-xs tabular-nums text-muted-foreground">{cursors.length + 1}</span>
-          <Button size="sm" variant="outline" disabled={!page?.next_cursor}
-            onClick={() => page?.next_cursor && setCursors([...cursors, page.next_cursor])}>{t.execution.nextPage}</Button>
-        </div>
-      )}
-    </div>
+    </FoldBox>
   );
 }

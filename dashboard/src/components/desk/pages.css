@@ -1,0 +1,197 @@
+/* The pages that sit on the desk's sheet beside the overview: the task wall, the project list and a
+   project's page. They speak the overview's language (desk.css: cards, figures, tags, folds) and
+   add the few parts a page of their own needs. Colours are the shared ones of src/theme.css. */
+
+.d-page { display: grid; gap: 20px; align-content: start; font-size: 14px; line-height: 1.5; -webkit-font-smoothing: antialiased; min-width: 0; }
+.d-page :focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+.d-page .num { font-variant-numeric: tabular-nums; }
+.d-page .cut { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.d-page button { cursor: pointer; text-align: start; }
+.d-page button:disabled { cursor: default; opacity: .55; }
+.d-page .end { margin-inline-start: auto; }
+
+/* A grid's one column never grows past its box: long unbroken text is cut, not spilled. */
+:is(.d-panel, .d-task, .d-proj, .d-member, .d-list-item, .d-sec, .d-col, .d-task-wrap, .d-team, .d-work, .d-tab, .d-done-days) { grid-template-columns: minmax(0, 1fr); }
+
+/* ---------- one row of controls above a page ---------- */
+.d-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; min-width: 0; }
+.d-chip { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 8px 0 12px; border-radius: 99px; font-size: 13px; font-weight: 600; background: var(--primary); color: var(--primary-foreground); }
+.d-chip svg { width: 14px; height: 14px; }
+.d-none { color: var(--muted-foreground); font-size: 13px; padding: 4px 2px; }
+.d-trouble.inline { margin: 0; }
+
+/* ---------- a card with room inside, as the overview's panes ---------- */
+.d-panel { display: grid; gap: 16px; min-width: 0; padding: 20px 22px; border-radius: 20px; background: var(--card); box-shadow: var(--shadow-lift), 0 0 0 1px var(--edge); }
+.d-panel > .d-meta { margin-top: -6px; font-size: 13px; }
+.d-meta button.to { color: inherit; }
+.d-meta button.to:hover { color: var(--foreground); text-decoration: underline; text-underline-offset: 3px; text-decoration-thickness: 1px; }
+.d-meta button[aria-pressed="true"] { color: var(--foreground); font-weight: 640; }
+.d-meta .warn { color: var(--warning-ink); }
+.d-meta .bad { color: var(--destructive-ink); }
+.d-sides.three { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+
+/* The figures as filters: each one a button that keeps the figure's look. */
+.d-fig { display: block; margin: -6px -10px; padding: 6px 10px; border-radius: 12px; transition: background .15s; }
+.d-fig:hover { background: var(--accent); }
+.d-fig[aria-pressed="true"] { background: var(--muted); box-shadow: inset 0 0 0 1px var(--border); }
+.d-state .d-fig.nil dd { color: var(--muted-foreground); font-weight: 500; }
+.d-state.compact { gap: 10px; }
+.d-state.compact dd { font-size: 19px; line-height: 24px; }
+.d-state.compact dt { font-size: 12px; gap: 5px; }
+.d-state.compact .d-pcs { height: 6px; }
+
+/* ---------- rows: a list item that opens what it names ---------- */
+.d-rows { display: grid; gap: 1px; min-width: 0; }
+.d-rows.grid { grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); column-gap: 18px; }
+.d-row { display: flex; align-items: center; gap: 10px; width: 100%; min-width: 0; min-height: 34px; padding: 4px 10px; margin-inline: -10px; border-radius: 9px; transition: background .15s; }
+.d-row:hover { background: var(--accent); }
+.d-row .d-what { flex: 1; }
+.d-row strong { font-weight: 560; }
+.d-row .lead { flex: none; min-width: 0; max-width: 132px; font-size: 12px; color: var(--muted-foreground); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.d-row .lead.end { max-width: none; }
+.d-row .d-tag { flex: none; }
+.d-block > h3 .num { color: var(--muted-foreground); font-weight: 500; }
+
+/* ---------- tags in every tone ---------- */
+.d-tag.warn { background: var(--warning-soft); color: var(--warning-ink); }
+.d-tag.ok { background: var(--success-soft); color: var(--success-ink); }
+.d-tag.mute { background: var(--muted); color: var(--muted-foreground); }
+.d-fold.warn { color: var(--warning-ink); }
+
+/* ---------- the task wall: three horizon columns of cards ---------- */
+.d-cols { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 22px; align-items: start; min-width: 0; }
+.d-col { display: grid; gap: 14px; min-width: 0; }
+.d-col > .d-head { margin: 0; }
+.d-sec { display: grid; gap: 8px; min-width: 0; }
+.d-sec > h4 { display: flex; gap: 6px; font-size: 12px; font-weight: 600; color: var(--muted-foreground); letter-spacing: .02em; }
+.d-sec > h4 .num { font-weight: 500; }
+.d-task-wrap { display: grid; gap: 3px; min-width: 0; }
+.d-parent { font-size: 12px; color: var(--muted-foreground); padding: 0 4px; border-radius: 6px; }
+.d-parent:hover { color: var(--foreground); }
+.d-task { display: grid; gap: 5px; min-width: 0; padding: 10px 12px 11px; border-radius: 14px; background: var(--card); box-shadow: var(--shadow-rest), 0 0 0 1px var(--edge); cursor: pointer; transition: box-shadow .15s, transform .12s; }
+.d-task:hover { box-shadow: var(--shadow-lift), 0 0 0 1px var(--border); }
+.d-task:active { transform: scale(.995); }
+.d-task.doing { box-shadow: inset 3px 0 0 var(--info), var(--shadow-rest), 0 0 0 1px var(--edge); }
+.d-task.stale { background: var(--muted); box-shadow: inset 3px 0 0 var(--warning), 0 0 0 1px var(--edge); }
+.d-task.stuck { box-shadow: inset 3px 0 0 var(--destructive), var(--shadow-rest), 0 0 0 1px var(--edge); }
+.d-task .top { display: flex; align-items: flex-start; gap: 8px; min-width: 0; }
+.d-task .top strong { flex: 1; min-width: 0; font-weight: 620; line-height: 20px; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
+.d-task .top .d-tag { margin-top: 0; }
+.d-task .m { display: flex; align-items: center; gap: 6px; min-width: 0; font-size: 12px; color: var(--muted-foreground); }
+.d-task .m .d-tag { height: 18px; padding: 0 7px; font-size: 11px; flex: none; }
+.d-task .m .end { flex: none; font-weight: 600; }
+.d-task .n { font-size: 12px; line-height: 17px; color: var(--muted-foreground); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.d-waiting { display: grid; gap: 2px; padding: 8px 12px; border-radius: 12px; border: 1px solid var(--destructive-line); background: var(--card); }
+.d-waiting h5 { font-size: 12px; font-weight: 600; color: var(--destructive-ink); }
+.d-waiting .d-row { margin-inline: -8px; padding-inline: 8px; }
+.d-waiting small { white-space: normal; }
+
+/* finished tasks, folded at the end of the wall */
+.d-done { display: grid; gap: 10px; scroll-margin-top: 12px; }
+.d-done .d-fold { font-size: 14px; color: var(--foreground); font-weight: 560; }
+.d-done .d-fold .ok { color: var(--success); width: 16px; height: 16px; }
+.d-done-days { display: grid; gap: 14px; }
+.d-done-days h4 { font-size: 12px; font-weight: 600; color: var(--muted-foreground); margin-bottom: 2px; }
+.d-done-days > .d-btn { justify-self: start; }
+
+/* a task opened: facts as a small table */
+.d-facts { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px 16px; margin: 0; font-size: 13px; }
+.d-facts dt { font-size: 12px; color: var(--muted-foreground); }
+.d-facts dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.d-facts.times { grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); padding-top: 8px; border-top: 1px solid var(--border); }
+.d-task-dialog .d-block > h3 { font-size: 13px; }
+.d-task-dialog .d-row { margin-inline: 0; }
+
+/* ---------- the project list: one card a project ---------- */
+.d-projects { display: grid; grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); gap: 16px; align-items: start; }
+.d-proj { display: grid; gap: 12px; min-width: 0; padding: 16px 18px 14px; border-radius: 18px; background: var(--card); box-shadow: var(--shadow-rest), 0 0 0 1px var(--edge); }
+.d-proj > header { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.d-proj .name { font-size: 16px; font-weight: 660; letter-spacing: -.01em; color: var(--foreground); }
+.d-proj .name:hover { text-decoration: underline; text-underline-offset: 3px; text-decoration-thickness: 1px; }
+.d-proj .desc { font-size: 13px; line-height: 19px; color: var(--muted-foreground); display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; min-height: 38px; }
+.d-proj > .d-meta { font-size: 12px; }
+.d-proj-run { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+.d-proj-run .bots { display: flex; }
+.d-proj-run .d-bot { width: 22px; }
+.d-proj-run .d-bot + .d-bot { margin-inline-start: -5px; }
+.d-proj-more { display: grid; gap: 6px; padding-top: 4px; border-top: 1px solid var(--border); }
+.d-proj-more .d-fold { margin-top: 4px; }
+.d-icon { display: inline-grid; place-items: center; width: 28px; height: 28px; border-radius: 99px; color: var(--muted-foreground); flex: none; transition: background .15s, color .15s; }
+.d-icon:hover { background: var(--destructive-soft); color: var(--destructive-ink); }
+.d-icon svg { width: 15px; height: 15px; }
+
+/* ---------- a project's page ---------- */
+.d-phead { display: flex; align-items: flex-start; gap: 16px; min-width: 0; }
+.d-phead .d-ttl { display: grid; gap: 4px; min-width: 0; flex: 1; }
+.d-phead h2 { font-size: 22px; font-weight: 680; letter-spacing: -.015em; line-height: 30px; overflow-wrap: anywhere; }
+.d-phead .desc { color: var(--muted-foreground); white-space: pre-wrap; overflow-wrap: anywhere; max-width: 78ch; }
+.d-crumb { display: inline-flex; align-items: center; gap: 2px; justify-self: start; font-size: 13px; color: var(--muted-foreground); border-radius: 6px; margin-inline-start: -4px; padding-inline-end: 4px; }
+.d-crumb:hover { color: var(--foreground); }
+.d-crumb svg { width: 16px; height: 16px; }
+.d-tab { display: grid; gap: 18px; margin-top: 16px; min-width: 0; }
+.d-work { display: grid; gap: 14px; min-width: 0; }
+.d-work > .d-head { margin: 0; }
+.d-work > .d-meta { margin-top: -8px; font-size: 13px; }
+.d-fold-body { margin-top: 8px; }
+summary.d-fold { list-style: none; cursor: pointer; width: fit-content; }
+summary.d-fold::-webkit-details-marker { display: none; }
+details[open] > summary.d-fold svg { transform: rotate(90deg); }
+.d-list { display: grid; border-radius: 14px; background: var(--card); box-shadow: 0 0 0 1px var(--edge); }
+.d-list-item { display: grid; gap: 3px; padding: 10px 14px; min-width: 0; }
+.d-list-item + .d-list-item { border-top: 1px solid var(--border); }
+.d-list-item.row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.d-page .sub { font-size: 12px; line-height: 17px; color: var(--muted-foreground); }
+.d-evidence { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 16px; padding-top: 6px; font-size: 12px; color: var(--muted-foreground); }
+
+/* a session at work, with its team inside: the overview's pane */
+.d-sess > header, .d-team > header { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 16px; min-width: 0; }
+.d-sess-head { display: flex; align-items: center; gap: 14px; min-width: 0; flex: 1 1 320px; }
+.d-sess-head .d-bot { width: 44px; }
+.d-sess-head h3 { font-size: 18px; font-weight: 680; letter-spacing: -.01em; line-height: 25px; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.d-sess-head .d-meta { font-size: 13px; }
+.d-sess .d-facts { font-size: 14px; }
+.d-sess .d-facts .wide { grid-column: span 2; }
+.d-team .acts { display: flex; flex-wrap: wrap; gap: 8px; margin-inline-start: auto; }
+.d-team:not(.d-pane) { display: grid; gap: 14px; padding: 18px 20px; border-radius: 20px; background: var(--card); box-shadow: var(--shadow-rest), 0 0 0 1px var(--edge); min-width: 0; }
+.d-team-name { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; flex: 1 1 320px; }
+.d-team-name h3 { font-size: 16px; font-weight: 660; min-width: 0; overflow-wrap: anywhere; }
+.d-team-name .d-ic { color: var(--muted-foreground); }
+.d-block > h3 .team-id { margin-inline-start: 10px; font-size: 11px; font-weight: 400; color: var(--muted-foreground); }
+.d-sub-head { font-size: 12px; font-weight: 600; color: var(--muted-foreground); }
+.d-members { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 10px; }
+.d-member { display: grid; gap: 3px; min-width: 0; overflow: hidden; padding: 10px 12px; border-radius: 12px; background: var(--muted); }
+.d-member.busy { background: color-mix(in srgb, var(--success) 9%, var(--muted)); box-shadow: inset 3px 0 0 var(--success); }
+.d-member .top { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.d-member .top .d-bot { width: 22px; }
+.d-member .name { display: grid; min-width: 0; flex: 1; line-height: 18px; }
+.d-member .name strong { font-weight: 620; }
+.d-member .name small { font-size: 10px; color: var(--muted-foreground); }
+.d-member .intent { margin-top: 2px; padding: 4px 8px; border-radius: 8px; background: var(--success-soft); color: var(--success-ink); font-size: 12px; font-weight: 560; }
+.d-team-folds { display: flex; flex-wrap: wrap; gap: 4px 18px; padding-top: 6px; border-top: 1px solid var(--border); }
+.d-team-log { min-width: 0; }
+
+@media (max-width: 1280px) {
+  .d-sides.three { grid-template-columns: 1fr 1fr; }
+}
+@media (max-width: 1040px) {
+  .d-cols { grid-template-columns: 1fr 1fr; }
+  .d-panel { padding: 18px; }
+}
+@media (max-width: 760px) {
+  .d-cols, .d-sides.three { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 620px) {
+  .d-page { gap: 16px; }
+  .d-phead { flex-direction: column; }
+  .d-sess .d-facts .wide { grid-column: auto; }
+  .d-team:not(.d-pane) { padding: 16px 14px; }
+  .d-team .acts { margin-inline-start: 0; }
+  .d-projects { grid-template-columns: minmax(0, 1fr); }
+  .d-panel { padding: 16px 14px; border-radius: 18px; }
+  .d-state dd { font-size: 21px; line-height: 28px; }
+  .d-state dt { font-size: 12px; gap: 5px; }
+  .d-row .lead { max-width: 96px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .d-page *, .d-page *::before, .d-page *::after { transition: none !important; animation: none !important; }
+}
