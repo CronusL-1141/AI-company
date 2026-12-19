@@ -93,6 +93,7 @@ export function pageHarness({ entry, exportName, props = {}, answer = () => ({})
   const navigations = [];
   const mutations = [];
   const invalidations = [];
+  const languageChoices = [];
   let searchParams = new URLSearchParams(search);
   let translations;
   let pending = [];
@@ -164,6 +165,13 @@ export function pageHarness({ entry, exportName, props = {}, answer = () => ({})
     'lucide-react': new Proxy({}, { get: (_, name) => (name === '__esModule' ? false : () => null) }),
     'react-router-dom': {
       Link: ({ children, to, ...rest }) => h('a', { href: typeof to === 'string' ? to : String(to), ...rest }, children),
+      // As the router's: active on its own path and below it, marked as the current page.
+      NavLink: ({ children, to, className, ...rest }) => {
+        const isActive = path === to || path.startsWith(`${to}/`);
+        return h('a', { href: to, 'aria-current': isActive ? 'page' : undefined, ...rest,
+          className: typeof className === 'function' ? className({ isActive }) : className },
+        typeof children === 'function' ? children({ isActive }) : children);
+      },
       useParams: () => params,
       useSearchParams: () => [searchParams, (next) => {
         searchParams = new URLSearchParams(typeof next === 'function' ? next(searchParams) : next);
@@ -193,13 +201,18 @@ export function pageHarness({ entry, exportName, props = {}, answer = () => ({})
       useMutation: mutation,
       useQueryClient: () => client,
     },
-    '@/i18n': { useT: () => translations, useLang: () => lang },
+    // The language as the provider gives it; a choice is recorded, as the provider would save it.
+    '@/i18n': { useT: () => translations, useLang: () => lang, LanguageContext: React.createContext({
+      lang, mode: lang, switchLang: (mode) => languageChoices.push(mode), isLoading: false, isSaving: false, error: null }) },
     '@/api/client': {
       apiFetch: async (apiPath, options) => {
         calls.push({ path: apiPath, method: options?.method ?? 'GET', body: options?.body ? JSON.parse(options.body) : undefined });
         return api(apiPath, options);
       },
       ApiHttpError: class ApiHttpError extends Error {},
+      ApiConnectionError: class ApiConnectionError extends Error {},
+      ApiRefusedError: class ApiRefusedError extends Error {},
+      API_BASE: '',
     },
     '@/hooks/useMedia': { useMedia: () => phone, PHONE: '(max-width: 620px)' },
     '@/components/desk/clock': { useMinuteClock: () => Date.now() },
@@ -264,7 +277,7 @@ export function pageHarness({ entry, exportName, props = {}, answer = () => ({})
   if (entry) element(); // a missing page fails at construction, before any test step
   const render = (source, name) => expand(element(source, name));
   return {
-    load, render, queries, calls, navigations, mutations, invalidations, t: translations,
+    load, render, queries, calls, navigations, mutations, invalidations, languageChoices, t: translations,
     html: (source, name) => renderToStaticMarkup(render(source, name)),
     search: () => searchParams,
     /** Lets every write started by a click finish. */

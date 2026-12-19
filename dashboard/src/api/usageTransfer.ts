@@ -58,12 +58,12 @@ export function useUsageImports(enabled = true) {
   });
 }
 
-/** Brings everything the usage page shows up to date: the numbers, and the computers they came from. */
+/** Brings everything the usage page shows up to date: the numbers, and the computers they came from; `throwOnError` makes a failed read reject. */
 export function useRefreshUsage() {
   const client = useQueryClient();
-  return () => Promise.all([
-    client.invalidateQueries(importsQuery),
-    client.invalidateQueries(seriesQueries),
+  return (options?: { throwOnError?: boolean }) => Promise.all([
+    client.invalidateQueries(importsQuery, options),
+    client.invalidateQueries(seriesQueries, options),
   ]);
 }
 

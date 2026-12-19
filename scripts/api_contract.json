@@ -1,6 +1,6 @@
 {
 "contract": {"current": 9, "oldest_client": 1},
-"reason": "新增总览合并接口 GET /api/overview，每页左栏都读它，接口升到第 9 代，最低仍接受第 1 代（任务 9ff715f0）",
+"reason": "报告列表与详情新增 title（报告开头的标题，读时取，不入库）；页面缺它时用 topic，旧服务照用，不升代号",
 "routes": {
 "DELETE /api/agents/{agent_id}": {},
 "DELETE /api/agents/{agent_id} in path:agent_id": {"required": true, "type": "string"},
@@ -1350,6 +1350,7 @@
 "GET /api/reports out 200(application/json)[].size_bytes": {"required": true, "type": "integer"},
 "GET /api/reports out 200(application/json)[].task_id": {"default": "", "required": false, "type": "string"},
 "GET /api/reports out 200(application/json)[].team_id": {"default": "", "required": false, "type": "string"},
+"GET /api/reports out 200(application/json)[].title": {"default": "", "required": false, "type": "string"},
 "GET /api/reports out 200(application/json)[].topic": {"required": true, "type": "string"},
 "GET /api/reports/{report_id}": {},
 "GET /api/reports/{report_id} in path:report_id": {"required": true, "type": "string"},
@@ -1365,6 +1366,7 @@
 "GET /api/reports/{report_id} out 200(application/json).size_bytes": {"required": true, "type": "integer"},
 "GET /api/reports/{report_id} out 200(application/json).task_id": {"default": "", "required": false, "type": "string"},
 "GET /api/reports/{report_id} out 200(application/json).team_id": {"default": "", "required": false, "type": "string"},
+"GET /api/reports/{report_id} out 200(application/json).title": {"default": "", "required": false, "type": "string"},
 "GET /api/reports/{report_id} out 200(application/json).topic": {"required": true, "type": "string"},
 "GET /api/search": {},
 "GET /api/search in query:limit": {"default": 10, "maximum": 50, "minimum": 1, "required": false, "type": "integer"},
@@ -3395,6 +3397,7 @@
 "POST /api/reports out 201(application/json).size_bytes": {"required": true, "type": "integer"},
 "POST /api/reports out 201(application/json).task_id": {"default": "", "required": false, "type": "string"},
 "POST /api/reports out 201(application/json).team_id": {"default": "", "required": false, "type": "string"},
+"POST /api/reports out 201(application/json).title": {"default": "", "required": false, "type": "string"},
 "POST /api/reports out 201(application/json).topic": {"required": true, "type": "string"},
 "POST /api/session-launches": {},
 "POST /api/session-launches in body": {"media": ["application/json"], "required": true},

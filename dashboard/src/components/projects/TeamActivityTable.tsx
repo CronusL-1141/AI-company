@@ -1,6 +1,5 @@
 import { useMemo, useState } from 'react';
-import { Bot, Filter } from 'lucide-react';
-import { Button } from '@/components/ui/button';
+import { Filter } from 'lucide-react';
 import {
   Select,
   SelectContent,
@@ -8,14 +7,6 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from '@/components/ui/table';
 import { StatusIcon, formatDuration } from '@/components/agents/ActivityLog';
 import type { useT } from '@/i18n';
 import { formatTime } from '@/lib/datetime';
@@ -30,138 +21,70 @@ interface ActivityTableProps {
   t: ReturnType<typeof useT>;
 }
 
+const who = (activity: ActivityRow) => activity.agent_name ?? activity.agent_id;
+/** A member as people read it: its name, else the first eight characters of its id (the whole on hover). */
+const shown = (name: string) => (/^[0-9a-f]{8}-[0-9a-f-]{27,}$/i.test(name) ? name.slice(0, 8) : name);
+
+/** A team's latest tool calls, a row each as the overview's steps: when, who, which tool, on what, how long, how it ended. */
 export function ActivityTable({ activities: loaded, loading, t }: ActivityTableProps) {
+  const d = t.projectDetail;
   const activities = useMemo(() => loaded ?? [], [loaded]);
   const [agentFilter, setAgentFilter] = useState('__all__');
   const [groupByAgent, setGroupByAgent] = useState(false);
 
-  // Unique agent names for the filter dropdown
-  const agentNames = useMemo(() => {
-    const names = new Set<string>();
-    for (const a of activities) {
-      const name = a.agent_name ?? a.agent_id;
-      if (name) names.add(name);
-    }
-    return Array.from(names).sort();
-  }, [activities]);
-
-  const filtered = useMemo(() => {
-    if (agentFilter === '__all__') return activities;
-    return activities.filter((a) => (a.agent_name ?? a.agent_id) === agentFilter);
-  }, [activities, agentFilter]);
-
-  // Group rows by agent name when groupByAgent is true
-  const groups = useMemo<Map<string, ActivityRow[]>>(() => {
-    if (!groupByAgent) {
-      const map = new Map<string, ActivityRow[]>();
-      map.set('__all__', filtered.slice(0, 50));
-      return map;
-    }
+  const agentNames = useMemo(() => [...new Set(activities.map(who).filter(Boolean))].sort(), [activities]);
+  const filtered = useMemo(
+    () => (agentFilter === '__all__' ? activities : activities.filter((a) => who(a) === agentFilter)),
+    [activities, agentFilter],
+  );
+  // Grouped, each member's rows together; else the newest fifty as they came.
+  const groups = useMemo(() => {
+    if (!groupByAgent) return new Map([['__all__', filtered.slice(0, 50)]]);
     const map = new Map<string, ActivityRow[]>();
-    for (const a of filtered.slice(0, 100)) {
-      const key = a.agent_name ?? a.agent_id;
-      if (!map.has(key)) map.set(key, []);
-      map.get(key)!.push(a);
-    }
+    for (const a of filtered.slice(0, 100)) map.set(who(a), [...(map.get(who(a)) ?? []), a]);
     return map;
   }, [filtered, groupByAgent]);
 
+  if (activities.length === 0) {
+    let empty = t.common.notLoaded;
+    if (loaded) empty = d.noActivity;
+    else if (loading) empty = t.common.loading;
+    return <p className="d-none">{empty}</p>;
+  }
   return (
     <div className="d-team-log">
-      <div className="flex items-center justify-end mb-2 gap-2 flex-wrap">
-        <div className="flex items-center gap-2">
-          {/* Agent filter */}
-          {agentNames.length > 1 && (
-            <Select value={agentFilter} onValueChange={(v) => setAgentFilter(v ?? '__all__')}>
-              <SelectTrigger className="h-7 text-xs w-[140px]">
-                <Filter className="h-3 w-3 mr-1 text-muted-foreground" />
-                <SelectValue placeholder={t.projectDetail.allAgents} />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="__all__">{t.projectDetail.allAgents}</SelectItem>
-                {agentNames.map((name) => (
-                  <SelectItem key={name} value={name}>{name}</SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          )}
-          {/* Group by agent toggle */}
-          {agentNames.length > 1 && (
-            <Button
-              size="sm"
-              variant={groupByAgent ? 'default' : 'outline'}
-              className="h-7 text-xs px-2"
-              onClick={() => setGroupByAgent((v) => !v)}
-              type="button"
-            >
-              Group
-            </Button>
-          )}
-        </div>
-      </div>
-
-      {activities.length === 0 ? (
-        <p className="text-xs text-muted-foreground py-3 text-center">
-          {loaded ? t.projectDetail.noActivity : loading ? t.common.loading : t.common.notLoaded}
-        </p>
-      ) : (
-        <div className="rounded-md border overflow-hidden">
-          <div className="max-h-72 overflow-auto" data-scroll-x>
-            <Table>
-              <TableHeader className="sticky top-0 bg-background z-10">
-                <TableRow>
-                  <TableHead className="text-xs py-1.5 h-auto">{t.projectDetail.colTime}</TableHead>
-                  <TableHead className="text-xs py-1.5 h-auto">{t.projectDetail.colAgent}</TableHead>
-                  <TableHead className="text-xs py-1.5 h-auto">{t.projectDetail.colTool}</TableHead>
-                  <TableHead className="text-xs py-1.5 h-auto">{t.projectDetail.colSummary}</TableHead>
-                  <TableHead className="text-xs py-1.5 h-auto text-right">{t.projectDetail.colDuration}</TableHead>
-                  <TableHead className="text-xs py-1.5 h-auto text-center">{t.projectDetail.colStatus}</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {Array.from(groups.entries()).map(([groupKey, rows]) => (
-                  <>
-                    {/* Group header row when grouping is active */}
-                    {groupByAgent && (
-                      <TableRow key={`group-${groupKey}`} className="bg-muted/50 hover:bg-muted/50">
-                        <TableCell colSpan={6} className="text-xs font-semibold py-1 text-muted-foreground">
-                          <Bot className="h-3 w-3 inline mr-1" />
-                          {groupKey}
-                          <span className="ml-1 font-normal">({rows.length})</span>
-                        </TableCell>
-                      </TableRow>
-                    )}
-                    {rows.map((a) => (
-                      <ActivityLine key={a.id} activity={a} />
-                    ))}
-                  </>
-                ))}
-              </TableBody>
-            </Table>
-          </div>
+      {agentNames.length > 1 && (
+        <div className="d-bar">
+          <Select value={agentFilter} onValueChange={(v) => setAgentFilter(v ?? '__all__')}>
+            <SelectTrigger size="sm" className="w-[150px]" aria-label={d.allAgents}>
+              <Filter className="h-3 w-3 text-muted-foreground" aria-hidden="true" />
+              <SelectValue placeholder={d.allAgents} />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="__all__">{d.allAgents}</SelectItem>
+              {agentNames.map((name) => <SelectItem key={name} value={name}>{shown(name)}</SelectItem>)}
+            </SelectContent>
+          </Select>
+          <button type="button" className="d-btn" aria-pressed={groupByAgent} onClick={() => setGroupByAgent((v) => !v)}>
+            {d.groupByAgent}
+          </button>
         </div>
       )}
+      <ol className="d-log d-acts" aria-label={d.activityTracking}>
+        {[...groups.entries()].flatMap(([name, rows]) => [
+          ...(groupByAgent ? [<li key={`group-${name}`} className="grp" title={name}>{shown(name)}<span className="num"> {rows.length}</span></li>] : []),
+          ...rows.map((a) => (
+            <li key={a.id}>
+              <time className="num" dateTime={a.timestamp}>{formatTime(a.timestamp, { hour12: false })}</time>
+              <span className="cut" title={who(a)}>{shown(who(a))}</span>
+              <b className="cut font-mono">{a.tool_name}</b>
+              <code className="cut" title={a.input_summary}>{a.input_summary || '-'}</code>
+              <span className="num">{formatDuration(a.duration_ms)}</span>
+              <StatusIcon status={a.status} />
+            </li>
+          )),
+        ])}
+      </ol>
     </div>
-  );
-}
-
-function ActivityLine({ activity: a }: { activity: ActivityRow }) {
-  return (
-    <TableRow className="text-xs">
-      <TableCell className="py-1 text-muted-foreground whitespace-nowrap">
-        {formatTime(a.timestamp, { hour12: false })}
-      </TableCell>
-      <TableCell className="py-1 max-w-[80px]">
-        <span className="truncate block" title={a.agent_name ?? a.agent_id}>
-          {a.agent_name ?? a.agent_id}
-        </span>
-      </TableCell>
-      <TableCell className="py-1 font-mono">{a.tool_name}</TableCell>
-      <TableCell className="py-1 max-w-[200px] text-muted-foreground">
-        <span className="truncate block" title={a.input_summary}>{a.input_summary || '-'}</span>
-      </TableCell>
-      <TableCell className="py-1 text-right whitespace-nowrap">{formatDuration(a.duration_ms)}</TableCell>
-      <TableCell className="py-1 text-center"><StatusIcon status={a.status} /></TableCell>
-    </TableRow>
   );
 }

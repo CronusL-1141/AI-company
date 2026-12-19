@@ -1,10 +1,10 @@
 import { useState, type ReactNode } from 'react';
 import { RefreshCw } from 'lucide-react';
+import { clockTime } from '@/components/desk/deskModel';
 import { useSyncNodes } from '@/api/sync';
 import { useRefreshUsage, useUsageImports } from '@/api/usageTransfer';
 import { LAYER_KEYS, useUsageSeries, type LayerKey, type SeriesAnswer, type SeriesSplit } from '@/api/usageSeries';
 import { SegmentedControl, type SegmentedOption } from '@/components/shared/SegmentedControl';
-import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useT, type Translations } from '@/i18n';
 import { useHarnessChoice } from '@/lib/harnessChoice';
@@ -23,6 +23,9 @@ import { shownGroups } from './seriesView';
 import { SummaryTiles } from './SummaryTiles';
 import { YearCard } from './YearCard';
 
+/** How the last reload by hand ended: not yet (or under way), failed, or read anew at a time. */
+type Reloaded = 'not yet' | 'failed' | { at: string };
+
 /**
  * Usage over time: the overview page and a project's usage tab
  * (docs/usage-overview-design.md section 3). `project` is whose usage: '' for all of it,
@@ -35,12 +38,14 @@ import { YearCard } from './YearCard';
  * project's has a row of its own, read apart from those two but along with them.
  *
  * Nothing here tells where this computer's data came from: a text stays only if it holds
- * for any user on any day (docs/usage-overview-design.md section 3.3).
+ * for any user on any day (docs/usage-overview-design.md section 3.3). The one line on what
+ * an amount is sits under the bar; the page's title is the frame's.
  */
-export function UsageOverview({ project, onProject, heading, controls, beforeCharts, afterCharts }: {
+export function UsageOverview({ project, onProject, lead, controls, beforeCharts, afterCharts }: {
   project: string;
   onProject?: (key: string) => void;
-  heading: ReactNode;
+  /** First in the bar: the faces of usage on the page, the way to the page on a project's tab. */
+  lead: ReactNode;
   controls?: ReactNode;
   beforeCharts?: ReactNode;
   afterCharts?: ReactNode;
@@ -58,6 +63,17 @@ export function UsageOverview({ project, onProject, heading, controls, beforeCha
   const [wantedSplit, setWantedSplit] = useState<SeriesSplit>('model');
   const [wantedOnly, setWantedOnly] = useState<string | null>(null);
   const [period, setPeriod] = useState<Period>('year');
+  const [reloaded, setReloaded] = useState<Reloaded>('not yet');
+  const reload = async () => {
+    setReloaded('not yet');
+    try {
+      await refresh({ throwOnError: true });
+      setReloaded({ at: new Date().toISOString() });
+    } catch (error) {
+      console.warn('usage reload failed', error);
+      setReloaded('failed');
+    }
+  };
 
   const splits = splitOptions(project === '', hasUsageDeviceFilter(nodes, computers), text);
   const split = splits.some(({ value }) => value === wantedSplit) ? wantedSplit : 'model';
@@ -116,24 +132,26 @@ export function UsageOverview({ project, onProject, heading, controls, beforeCha
   }
 
   return (
-    <div className="mx-auto max-w-[1180px] space-y-3">
-      <header className="flex flex-wrap items-start justify-between gap-3">
-        <div className="min-w-0 flex-1 basis-80">{heading}</div>
-        <div className="flex flex-wrap items-center gap-2">
-          {controls}
-          <ProviderSwitch />
-          <SegmentedControl label={text.measureLabel} value={measure.id} onChange={setMeasureId}
-            options={measures.map(({ id, label }) => ({ value: id, label }))} />
-          {measure.id === 'tokens' && (
-            <SegmentedControl small label={text.layerLabel} value={layer} onChange={setLayer}
-              options={LAYER_KEYS.map((key) => ({ value: key, label: layerName(t, key) }))} />
-          )}
-          <Button variant="outline" size="sm" aria-label={text.refresh} title={text.refresh}
-            onClick={() => void refresh()}>
-            <RefreshCw className="h-3.5 w-3.5" aria-hidden />
-          </Button>
-        </div>
-      </header>
+    <div className="d-page d-usage">
+      <div className="d-bar">
+        {lead}
+        {controls}
+        <ProviderSwitch />
+        <SegmentedControl label={text.measureLabel} value={measure.id} onChange={setMeasureId}
+          options={measures.map(({ id, label }) => ({ value: id, label }))} />
+        {measure.id === 'tokens' && (
+          <SegmentedControl small label={text.layerLabel} value={layer} onChange={setLayer}
+            options={LAYER_KEYS.map((key) => ({ value: key, label: layerName(t, key) }))} />
+        )}
+        <span className="d-meta end num">
+          {typeof reloaded === 'object' && <span role="status">{text.refreshed(clockTime(reloaded.at))}</span>}
+          {reloaded === 'failed' && <span role="alert" className="bad">{text.refreshFailed}</span>}
+        </span>
+        <button type="button" className="d-btn" aria-label={text.refresh} title={text.refresh} onClick={() => void reload()}>
+          <RefreshCw className="d-ic" aria-hidden="true" />
+        </button>
+      </div>
+      <p className="d-meta d-basis">{text.amountBasis}</p>
       {beforeCharts}
       {body}
       {afterCharts}

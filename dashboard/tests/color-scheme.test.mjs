@@ -202,6 +202,8 @@ function settings(lang, tab) {
       useSetDefaultModel: () => ({ mutate: () => {}, isSuccess: false }),
     },
     '@/api/health': { useApiVersion: () => ({ isLoading: false, data: { version: '0.0.0' } }) },
+    '@/components/desk/Fold': { FoldBox: box, FoldToggle: passthrough('button') },
+    '@/components/settings/ServiceFacts': { ServiceFacts: () => null },
     '@/components/settings/DesktopSettingsCard': { DesktopSettingsCard: () => null },
     '@/components/settings/WakePushCard': { WakePushCard: () => null },
     '@/components/settings/SessionLaunchCard': { SessionLaunchCard: () => null },

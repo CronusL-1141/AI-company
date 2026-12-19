@@ -135,6 +135,22 @@ test('marking a task complete says so; a refusal stays in the dialog with the re
   }
 });
 
+test("a write's result is told in a live region that is on the page before it is told, outside any dialog", async () => {
+  // A modal dialog leaves out of what it makes inert only the live regions there when it opens: the
+  // region must be there, empty, before anything is told, and never inside the dialog itself.
+  const region = /<div role="status" aria-live="polite" class="d-toast[^"]*">([^<]*)<\/div>/;
+  const h = wallPage({ search: 'project=p1&task=first', api: async () => ({ data: task('first', { status: 'completed' }), message: 'Task completed' }) });
+  const before = h.html();
+  assert.equal(before.match(region)?.[1], '');
+  assert.ok(before.indexOf('role="dialog"') > -1 && before.indexOf('aria-live="polite"') < before.indexOf('role="dialog"'));
+  control(h.render(), h.t.taskManage.complete).props.onClick();
+  await h.settle();
+  const after = h.html();
+  assert.equal(after.match(region)?.[1], 'Task completed');
+  assert.ok(after.includes('role="dialog"'), 'told while the task stays open');
+  assert.equal(after.match(/aria-live="polite"/g).length, 1, 'one region per page');
+});
+
 test('creating a task says so; a refusal stays in the dialog with the reason', async () => {
   for (const refuse of [false, true]) {
     const h = wallPage({ search: 'project=p1', api: async (path, options) => {

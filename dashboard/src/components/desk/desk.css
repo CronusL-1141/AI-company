@@ -131,8 +131,8 @@
 .d-pane > header .d-bot { width: 58px; }
 .d-ttl { flex: 1; min-width: 0; }
 .d-pane h2 { font-size: 21px; font-weight: 680; letter-spacing: -.015em; line-height: 29px; text-wrap: pretty; overflow-wrap: anywhere; }
-.d-meta { display: flex; flex-wrap: wrap; align-items: baseline; color: var(--muted-foreground); }
-.d-meta > * + *::before { content: "·"; margin-inline: 6px; color: var(--muted-foreground); }
+/* Facts in a row, apart by space: a line that wraps starts with a fact, not a separator. */
+.d-meta { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 14px; row-gap: 2px; color: var(--muted-foreground); }
 .d-meta .to:hover { color: var(--foreground); text-decoration: underline; text-underline-offset: 3px; text-decoration-thickness: 1px; }
 .d-log { display: grid; gap: 2px; }
 .d-log li { display: grid; grid-template-columns: 46px 52px minmax(0, 1fr); align-items: center; height: 32px; padding: 0 12px; border-radius: 9px; color: var(--muted-foreground); }

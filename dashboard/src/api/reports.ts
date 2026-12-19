@@ -6,6 +6,8 @@ export interface ReportMeta {
   filename: string;
   author: string;
   topic: string;
+  /** The heading the report opens with; empty (or absent from an older service) when it opens with anything else. */
+  title?: string;
   report_type: string;
   date: string;
   size_bytes: number;
@@ -18,15 +20,23 @@ export interface ReportDetail extends ReportMeta {
   content: string;
 }
 
-export function useReports(reportType?: string, author?: string, projectId?: string) {
-  const params = new URLSearchParams();
-  if (reportType) params.set('report_type', reportType);
-  if (author) params.set('author', author);
+/** The most the service lists in one answer (GET /api/reports, limit le=200). */
+export const REPORTS_MOST = 200;
+
+/** The newest reports, of one project or all; `topic` keeps those whose topic contains it. */
+export function useReports({ projectId = '', topic = '', limit, enabled = true }: {
+  projectId?: string; topic?: string; limit: number; enabled?: boolean;
+}) {
+  const params = new URLSearchParams({ limit: String(limit) });
   if (projectId) params.set('project_id', projectId);
-  const qs = params.toString();
+  if (topic) params.set('topic', topic);
   return useQuery({
-    queryKey: ['reports', reportType, author, projectId],
-    queryFn: () => apiFetch<ReportMeta[]>(`/api/reports${qs ? `?${qs}` : ''}`),
+    queryKey: ['reports', projectId, topic, limit],
+    queryFn: () => apiFetch<ReportMeta[]>(`/api/reports?${params}`),
+    enabled,
+    // Asking for more keeps the rows already shown in place; another project's or search's never stand in.
+    placeholderData: (previous, query) => (
+      query?.queryKey[1] === projectId && query.queryKey[2] === topic ? previous : undefined),
   });
 }
 

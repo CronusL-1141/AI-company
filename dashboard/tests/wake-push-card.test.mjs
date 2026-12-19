@@ -36,6 +36,7 @@ let status;
 
 const { WakePushCard } = compile('../src/components/settings/WakePushCard.tsx', {
   '@/components/ui/switch': compile('../src/components/ui/switch.tsx', { '@/lib/utils': { cn } }),
+  '@/components/desk/Fold': compile('../src/components/desk/Fold.tsx', { '@/lib/utils': { cn }, 'lucide-react': { ChevronRight: () => null } }),
   '@/components/ui/card': Object.fromEntries(
     ['Card', 'CardContent', 'CardHeader', 'CardTitle', 'CardDescription'].map((key) => [key, box]),
   ),

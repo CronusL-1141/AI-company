@@ -1,4 +1,5 @@
-const API_BASE = import.meta.env.VITE_API_URL || '';
+/** Where the pages send their requests: the service that served them, unless the build names another. */
+export const API_BASE = import.meta.env.VITE_API_URL || '';
 
 export class ApiConnectionError extends Error {
   constructor() {

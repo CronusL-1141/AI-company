@@ -92,12 +92,9 @@ export function LaunchHistory({ onRefresh }: { onRefresh: () => void }) {
   const [status, setStatus] = useState<LaunchStatus | ''>('');
   const history = useSessionLaunchHistory(status);
   return (
-    <section aria-label={text.historyTitle} className="space-y-3 border-t pt-4">
+    <section aria-label={text.historyTitle} className="space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div>
-          <h3 className="text-sm font-medium">{text.historyTitle}</h3>
-          <p className="text-xs text-muted-foreground">{text.historyLimit}</p>
-        </div>
+        <p className="text-xs text-muted-foreground">{text.historyLimit}</p>
         <div className="flex flex-wrap items-center gap-2">
           <select
             aria-label={text.filter}

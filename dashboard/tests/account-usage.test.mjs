@@ -57,7 +57,7 @@ function harness(overrides = {}) {
     } }),
   };
   const page = pageHarness({
-    entry: 'pages/AccountUsagePage.tsx', exportName: 'AccountUsagePage', lang: state.lang ?? 'zh',
+    entry: 'pages/AccountUsagePage.tsx', exportName: 'AccountUsagePage', lang: state.lang ?? 'zh', path: '/usage/accounts',
     answer: (key) => (key[1] === 'pricing-auto-update'
       ? { data: state.autoUpdate, error: state.autoUpdateError, isError: Boolean(state.autoUpdateError) } : {}),
     api: async (path, options) => {
@@ -76,6 +76,7 @@ function harness(overrides = {}) {
     client: {
       invalidateQueries: async (query) => {
         if (state.invalidationWait) await state.invalidationWait;
+        if (state.readFails) throw new Error('read failed');
         if (state.resetDetail && query.queryKey[2] === 'plan') state.detail = state.resetDetail;
       },
       getQueryData: (key) => key.length === 1 ? state.cachedAccounts : state.cachedMonitor,
@@ -85,8 +86,6 @@ function harness(overrides = {}) {
       },
     },
     mocks: {
-      // The window note is matched below as `<a href="/usage/overview">`: the link renders bare.
-      'react-router-dom': { Link: ({ to, children }) => React.createElement('a', { href: to }, children) },
       '@/api/accountUsage': apiMock,
       '@/api/usageTransfer': { useUsageImports: () => ({ data: state.imports }) },
       '@/api/pricingPlanUsage': {
@@ -99,7 +98,7 @@ function harness(overrides = {}) {
     },
   });
   return { load: page.load, state, calls, queries: page.queries, mutations: page.mutations,
-    invalidations: page.invalidations, detailReads, t: page.t.accountUsage, render: page.render, html: page.html };
+    invalidations: page.invalidations, detailReads, t: page.t.accountUsage, faces: page.t.usageOverview, render: page.render, html: page.html };
 }
 
 /** The reset asks first: the confirm button of its dialog. */
@@ -156,8 +155,11 @@ test('plan page shows standard API-equivalent dollars and usage without Token or
 
 // The amount carries one neutral basis note. Tier composition (logged, assumed or
 // launch-requested counts) stays in the API for our records and is never shown.
-const amountCell = (h) => nodes(nodes(h.render(), (node) => node.type === 'article')[0], (node) => node.type === 'dd')[0];
-const amountNotes = (cell) => nodes(cell, (node) => node.type === 'p').map((node) => renderToStaticMarkup(node).replace(/<[^>]+>/g, ''));
+/** The amount's figure: its number, what it is, and its note. */
+const figureOf = (article) => nodes(article, (node) => node.type === 'div'
+  && React.Children.toArray(node.props.children).some((child) => child?.props?.['data-dimension'] === 'money_usd'))[0];
+const amountCell = (h) => figureOf(nodes(h.render(), (node) => node.type === 'article')[0]);
+const amountNotes = (cell) => nodes(cell, (node) => node.type === 'small').map((node) => renderToStaticMarkup(node).replace(/<[^>]+>/g, ''));
 const TIER_WORDING = { zh: /档位|标准|Fast|启动参数|按日志|次按/, en: /tier|standard|fast|launch|requests/i };
 
 test('every displayed amount carries only the neutral API-equivalent note, never its tier composition', () => {
@@ -325,7 +327,7 @@ test('cycle predictions with incomplete pricing keep the amount beside price ver
     const h = harness({ lang, detail: planDetail([planFixtures.cycle_incomplete_review]) });
     const article = nodes(h.render(), (node) => node.type === 'article')[0];
     const html = renderToStaticMarkup(article);
-    const amount = renderToStaticMarkup(nodes(article, (node) => node.type === 'dd')[0]);
+    const amount = renderToStaticMarkup(figureOf(article));
     assert.ok(amount.includes('$82.30') && amount.includes(h.t.planApiEquivalent), lang);
     assert.ok(!amount.includes(h.t.planUnavailable));
     assert.ok(html.includes('25%'));
@@ -358,7 +360,24 @@ test('usage from models without a price is named beside the amount in both langu
 test('the plan page says it covers one limit window and leads to usage by date', () => {
   for (const lang of ['zh', 'en']) {
     const h = harness({ lang, detail: planDetail([planFixtures.shown_standard]) });
-    assert.match(h.html(), new RegExp(`${h.t.planWindowOnly} <a href="/usage/overview">[^<]+</a>`));
+    const markup = h.html();
+    assert.ok(markup.includes(h.t.planWindowOnly));
+    // The faces of usage on the page: this one current, the one by date a link away.
+    const by = h.faces;
+    assert.match(markup, new RegExp(`<a href="/usage/overview"[^>]*>${by.faceByDate}</a>`));
+    assert.match(markup, new RegExp(`<a href="/usage/accounts" aria-current="page"[^>]*>${by.faceByPlan.replace(/[()（）]/g, '.')}</a>`));
+  }
+});
+
+test('refreshing the records says when it read, and says nothing of the kind when the read failed', async () => {
+  for (const readFails of [false, true]) {
+    const h = harness({ readFails });
+    nodes(h.render(), (node) => node.type === 'button' && textOf(node) === h.t.refresh)[0].props.onClick();
+    await new Promise((done) => setImmediate(done));
+    assert.deepEqual(h.invalidations.at(-1), { queryKey: ['account-usage'] });
+    const told = h.html().match(/<span role="status">([^<]*)<\/span>/)?.[1];
+    if (readFails) assert.equal(told, undefined);
+    else assert.match(told, new RegExp(`^${h.t.refreshed('\\d{2}:\\d{2}')}$`));
   }
 });
 
@@ -818,27 +837,30 @@ test('a monitor completion arriving with a settings response also refreshes its 
   assert.equal(h.state.cachedMonitor, result);
 });
 
+/** The account picker: which account it shows, and choosing another. */
+const accountPicker = (h) => nodes(h.render(), (node) => node.props?.['data-select'] !== undefined)[0];
+
 test('confirmed login changes select existing accounts until the user chooses history', () => {
   const other = { ...account, account_key: 'b'.repeat(64), label: 'Other' };
   const h = harness({ accounts: [account, other], currentAccountKey: other.account_key });
-  const select = () => nodes(h.render(), (node) => node.type === 'select')[0];
-  assert.equal(select().props.value, other.account_key);
+  const select = () => accountPicker(h);
+  assert.equal(select().props['data-select'], other.account_key);
   h.state.currentAccountKey = KEY;
-  assert.equal(select().props.value, KEY);
-  select().props.onChange({ target: { value: other.account_key } });
-  assert.equal(select().props.value, other.account_key);
+  assert.equal(select().props['data-select'], KEY);
+  select().props.onValueChange(other.account_key);
+  assert.equal(select().props['data-select'], other.account_key);
   assert.equal(h.calls.length, 0);
 });
 
 test('capturing the current account continues following later confirmed logins', () => {
   const other = { ...account, account_key: 'b'.repeat(64), label: 'Other' };
   const h = harness({ accounts: [account, other], currentAccountKey: KEY });
-  const select = () => nodes(h.render(), (node) => node.type === 'select')[0];
+  const select = () => accountPicker(h);
   nodes(h.render(), (node) => node.type === 'button'
     && node.props.children?.includes?.(h.t.capture))[0].props.onClick();
-  assert.equal(select().props.value, KEY);
+  assert.equal(select().props['data-select'], KEY);
   h.state.currentAccountKey = other.account_key;
-  assert.equal(select().props.value, other.account_key);
+  assert.equal(select().props['data-select'], other.account_key);
   assert.deepEqual(h.calls, [{ capture: true }]);
 });
 
@@ -859,14 +881,14 @@ test('capture publishes its verified account before a list refresh and retains e
 test('choosing history after a capture preserves the explicit choice across login changes', () => {
   const other = { ...account, account_key: 'b'.repeat(64), label: 'Other' };
   const h = harness({ accounts: [account, other], currentAccountKey: KEY });
-  const select = () => nodes(h.render(), (node) => node.type === 'select')[0];
+  const select = () => accountPicker(h);
   nodes(h.render(), (node) => node.type === 'button'
     && node.props.children?.includes?.(h.t.capture))[0].props.onClick();
-  select().props.onChange({ target: { value: other.account_key } });
+  select().props.onValueChange(other.account_key);
   h.state.currentAccountKey = other.account_key;
-  assert.equal(select().props.value, other.account_key);
+  assert.equal(select().props['data-select'], other.account_key);
   h.state.currentAccountKey = KEY;
-  assert.equal(select().props.value, other.account_key);
+  assert.equal(select().props['data-select'], other.account_key);
   assert.deepEqual(h.calls, [{ capture: true }]);
 });
 

@@ -25,6 +25,24 @@ const TEXT_COLOR: Record<CtxTier, string> = {
 };
 
 /**
+ * The reading as a short phrase, coloured by tier, named where nothing else names it: what it
+ * measures and the tokens are on hover. Nothing when unmeasured.
+ */
+export function ContextWatermarkText({ watermark, named = false }: { watermark: ContextWatermark; named?: boolean }) {
+  const t = useT();
+  const { ctx_pct: pct, ctx_tokens: tokens, ctx_tier: tier } = watermark;
+  if (pct === null || pct === undefined) return null;
+  const clamped = Math.min(100, Math.max(0, pct));
+  const reading = tokens !== null && tokens !== undefined ? t.contextWatermark.tooltip(Math.round(clamped * 10) / 10, tokens) : '';
+  return (
+    <span className={tier ? TEXT_COLOR[tier] : undefined} data-ctx-tier={tier ?? undefined}
+      title={[reading, t.metricBadge.ctxWatermarkWhat].filter(Boolean).join('\n')}>
+      {named && `${t.contextWatermark.label} `}{clamped.toFixed(1)}%
+    </span>
+  );
+}
+
+/**
  * Small context-window usage bar for agent/session cards. Renders nothing
  * when no watermark has been captured yet - a missing bar means "not
  * measured", not "0%", so it must not be drawn as an empty bar.

@@ -66,20 +66,19 @@ function harness(options = {}) {
       '@/components/tasks/useTaskWriteWarnings': { useTaskWriteWarnings: () => ({
         warningNotice: null, recordWarnings: () => {}, dismissWarnings: () => {} }) },
       '@/components/ecosystem/EcosystemSettingsPanel': { EcosystemSettingsPanel: () => null },
-      '@/components/usage-overview/UsageOverview': { UsageOverview: ({ project: whose, heading }) =>
-        React.createElement('div', { 'data-usage-of': whose }, heading) },
+      '@/components/usage-overview/UsageOverview': { UsageOverview: ({ project: whose, lead }) =>
+        React.createElement('div', { 'data-usage-of': whose }, lead) },
       '@/pages/WorkflowsPage': { fmtDuration: () => '', StatusBadge: () => null },
       '@/components/agents/ActivityLog': {}, '@/components/shared/LiveIndicator': { LiveIndicator: () => null },
-      '@/components/shared/ContextWatermarkBar': { ContextWatermarkBar: () => null },
       '@/components/shared/useToast': { useToast: () => ({ showToast: () => {}, toastNode: null }) },
     },
   });
   return { t: page.t, queries: page.queries, calls, load: page.load, render: page.html };
 }
 
-/** A session's card that carries its own team: the session's name heads it, the team's name sits by its members. */
+/** A session's card that carries its own team: the session's name heads it, the team's name is on hover by its members. */
 const merged = (html, label, teamName) => new RegExp(
-  `<div class="d-sess-head">(?:(?!</article>)[\\s\\S])*?<h3 title="[^"]*">${label}</h3>(?:(?!</article>)[\\s\\S])*?title="${teamName}">${teamName}</span>`).test(html);
+  `<div class="d-sess-head">(?:(?!</article>)[\\s\\S])*?<h3 title="[^"]*">${label}</h3>(?:(?!</article>)[\\s\\S])*?<h3 title="${teamName}">`).test(html);
 
 /** The heading of the sessions at work with its count. */
 const current = (h, n) => `${h.t.projectDetail.currentSessions}<i class="num">${n}</i>`;
@@ -137,12 +136,16 @@ test('linked tasks, known zero, unknown and unattributed project tasks have dist
   const html = h.render();
   assert.ok(html.includes(h.t.projectDetail.unattributedRunningTasks(4)));
   assert.ok(html.includes(h.t.projectDetail.sessionCurrentTaskUnrecorded));
-  assert.match(html, /已关联运行任务<\/dt><dd[^>]*>0<\/dd>/);
-  assert.ok(html.includes('已关联运行任务: 未知'));
+  const d = h.t.projectDetail;
+  assert.match(html, new RegExp(`${d.inFlightTasks}</dt><dd[^>]*>0</dd>`));
+  assert.ok(html.includes(`${d.inFlightTasks}: ${d.sessionUnknown}`));
   assert.ok(html.includes('task-abcdef1234'));
   assert.ok(!html.includes('/tasks/task-abcdef1234'));
   const missing = harness({ summary: { sessions, session_count: 3, sessions_complete: true } });
   assert.ok(missing.render().includes(missing.t.projectDetail.unattributedRunningTasksUnknown));
+  // None unmatched is nothing to tell, and not the same as not knowing.
+  const none = harness({ summary: { sessions, session_count: 3, sessions_complete: true, unattributed_running_tasks: 0 } }).render();
+  assert.ok(!none.includes(d.unattributedRunningTasksUnknown) && !none.includes(d.unattributedRunningTasks(0)));
 });
 
 test('an unrecorded current-task description does not deny known or unknown running-task attribution', () => {
@@ -287,8 +290,9 @@ test('session team titles resolve the owner from all recorded sessions, not only
   const owner = '0b0b0b0b-0000-4000-8000-00000000b0b0';
   const sessionTeam = (status) => ({ id: `team-${status}`, name: 'session-0b0b0b0b', project_id: project.id,
     status, config: { kind: 'session', owner_session_id: owner }, created_at: project.created_at });
-  const teamTitled = (html) => /<span class="inline-flex flex-col leading-tight"><span[^>]*>CEO-bravo<\/span><span[^>]*>session-0b0b0b0b<\/span>/.test(html);
-  // A current session's own team is drawn inside the session's card: the session's name heads it, the team name stays beside its members.
+  // The session's name is shown; the team's own name only on hover.
+  const teamTitled = (html) => /<span class="line-clamp-2 break-words" title="CEO-bravo\ssession-0b0b0b0b">CEO-bravo<\/span>/.test(html);
+  // A current session's own team is drawn inside the session's card: the session's name heads it, the team name is on hover by its members.
   const titled = (html) => teamTitled(html) || merged(html, 'CEO-bravo', 'session-0b0b0b0b');
   for (const lang of ['zh', 'en']) {
     for (const state of ['busy', 'idle', 'offline']) {
@@ -443,7 +447,7 @@ test('sessions are named by their host title, and keep their previous name witho
         started_at: null, last_active_at: null, strip: [], strip_buckets: 24 } },
   ] };
   const named = (html, label, teamName) =>
-    new RegExp(`<span class="inline-flex flex-col leading-tight"><span[^>]*>${label}</span><span[^>]*>${teamName}</span>`)
+    new RegExp(`<span class="line-clamp-2 break-words" title="${label}\\s${teamName}">${label}</span>`)
       .test(html) || merged(html, label, teamName);
   for (const lang of ['zh', 'en']) {
     const h = harness({ lang, sessions, teams: [team(titled, 'active')], sessionRuns });
@@ -459,5 +463,47 @@ test('sessions are named by their host title, and keep their previous name witho
     // The session team's card and a finished session row older than the summary's list.
     assert.ok(named(html, 'Fix the import path', 'session-aaaa0000'), lang);
     assert.ok(named(html, 'An older session', 'session-dddd0000'), lang);
+  }
+});
+
+/** What a page shows as text: no markup, no attributes (a tooltip is not on the page until pointed at). */
+const shownText = (html) => html.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ');
+
+test('a session and its members are told in plain words: no field names, whole ids or technical team names, each still on hover', () => {
+  const sid = 'aaaa0000-0000-4000-8000-00000000aaaa';
+  const quiet = 'bbbb0000-0000-4000-8000-00000000bbbb';
+  const team = { id: 'team-s', name: 'session-aaaa0000', project_id: project.id, status: 'active',
+    config: { kind: 'session', owner_session_id: sid }, created_at: project.created_at };
+  const member = { id: 'm1', team_id: 'team-s', name: 'reviewer', role: 'builder', status: 'busy', harness: 'claude-code',
+    current_task: 'Check the diff', last_active_at: new Date().toISOString(), created_at: project.created_at,
+    ctx_pct: 42.5, ctx_tokens: 85000, ctx_tier: 'warn' };
+  for (const lang of ['zh', 'en']) {
+    const h = harness({ lang, teams: [team],
+      sessions: [session(sid, 'busy', { name: 'Leader', harness: 'claude-code', title: 'Fix the import path',
+        ctx_pct: 61.2, ctx_tokens: 122000, ctx_tier: 'warn' }), session(quiet, 'offline', { name: 'Codex Leader' })],
+      summary: undefined,
+      liveTeams: [{ id: 'team-s', name: 'session-aaaa0000', agent_count: 2, leader_count: 1, agents: [member] }] });
+    const html = h.render();
+    const text = shownText(html);
+    for (const inner of ['ctx_watermark', 'ctx_', 'session-aaaa0000', sid, quiet, '记录依据', 'Where this comes from',
+      '未归属会话的运行任务', 'Running tasks without a session', 'db_observation']) {
+      assert.ok(!text.includes(inner), `${lang}: "${inner}" is on the page`);
+    }
+    // The short id is what is shown; the whole one, the team's own name and where the state came from are on hover.
+    assert.ok(text.includes('aaaa0000') && text.includes('bbbb0000'), lang);
+    assert.ok(html.includes(`title="${sid}"`) && html.includes(`title="${quiet}"`), lang);
+    assert.match(html, /title="session-aaaa0000"/);
+    assert.match(html, new RegExp(`title="${h.t.projectDetail.sessionStateSource}: [^"]+"`));
+    // The context reading as words, coloured by its tier, with what it measures on hover.
+    assert.ok(text.includes('61.2%') && text.includes(`${h.t.contextWatermark.label} 42.5%`), lang);
+    assert.match(html, /data-ctx-tier="warn"[^>]*>/);
+  }
+});
+
+test('tasks no session was matched to are said when there are some and when that is unknown, never as a zero', () => {
+  const sessions = [session('one', 'busy')];
+  for (const [count, says] of [[3, (d) => d.unattributedRunningTasks(3)], [null, (d) => d.unattributedRunningTasksUnknown]]) {
+    const h = harness({ summary: { sessions, session_count: 1, sessions_complete: true, unattributed_running_tasks: count } });
+    assert.ok(shownText(h.render()).includes(says(h.t.projectDetail)), String(count));
   }
 });

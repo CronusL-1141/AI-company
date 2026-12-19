@@ -1,7 +1,6 @@
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Bot, ChevronDown, ChevronRight, History } from 'lucide-react';
-import { Button } from '@/components/ui/button';
+import { ChevronRight, History } from 'lucide-react';
 import { TeamDisplayName } from '@/components/teams/TeamDisplayName';
 import { fmtDuration, StatusBadge as WorkflowStatusBadge } from '@/pages/WorkflowsPage';
 import { useAgents } from '@/api/agents';
@@ -11,7 +10,7 @@ import type { WorkflowRun } from '@/api/workflows';
 import { agentKindLabel, readableAgentName, readableMemberName } from '@/lib/agentPresentation';
 import { formatDateTime } from '@/lib/datetime';
 import { useT } from '@/i18n';
-import type { Team } from '@/types';
+import type { Agent, Team } from '@/types';
 import { useProjectSessionRuns } from '@/api/execution';
 import type { SessionRunSummary } from '@/api/execution';
 import { MiniActivityStrip } from '@/components/execution/MiniActivityStrip';
@@ -19,6 +18,34 @@ import { sessionSummaryText } from '@/components/execution/laneFormat';
 import { TeamStatusBadge } from './statusBadges';
 import { SessionTeamDisplayName, teamWfId } from './sessionTeam';
 import { FoldBox } from '@/components/desk/Fold';
+
+/** A finished team's time: month, day and minute. */
+const SHORT: Intl.DateTimeFormatOptions = { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' };
+
+/**
+ * What a finished team did and who was in it, under its row once opened: each member by name (with
+ * its own id beside a run's label for it), role and kind.
+ */
+function FinishedTeamBody({ summary, members }: {
+  summary?: string | null;
+  members: Array<{ agent: Agent; name: string; own?: string }>;
+}) {
+  const t = useT();
+  return (
+    <div className="d-hist-body">
+      {summary && <p>{summary}</p>}
+      {members.map(({ agent, name, own }) => (
+        <p key={agent.id} className="d-meta">
+          <span className="text-foreground">{name}</span>
+          {own && <span className="font-mono">{own}</span>}
+          <span>{t.projectDetail.agentRole} {agent.role}</span>
+          <span>{agentKindLabel(agent, t.agentLive.harnessUnknown)}</span>
+        </p>
+      ))}
+      {members.length === 0 && !summary && <p>{t.projectDetail.noDetailRecord}</p>}
+    </div>
+  );
+}
 
 /* ── Completed Team Row (collapsible) ── */
 
@@ -39,71 +66,28 @@ export function CompletedTeamRow({ team, run }: { team: Team; run?: WorkflowRun 
 
   const completedAt = run?.completed_at ?? team.completed_at;
   return (
-    <div className="border rounded-lg">
-      <div className="w-full flex items-center gap-3 px-4 py-3 hover:bg-muted/50 transition-colors">
-        <button
-          className="flex flex-1 min-w-0 items-center gap-3 text-left"
-          onClick={() => setExpanded(!expanded)}
-        >
-          {expanded ? <ChevronDown className="h-4 w-4 shrink-0" /> : <ChevronRight className="h-4 w-4 shrink-0" />}
-          <span className="font-medium text-sm truncate">
-            <TeamDisplayName team={team} />
+    <li>
+      <div className="d-hist-line">
+        <button type="button" className="d-row d-hist-row" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+          <span className="d-what">
+            <ChevronRight className="d-ic" aria-hidden="true" />
+            <strong className="cut"><TeamDisplayName team={team} /></strong>
+            {/* 方案 A（用户 2026-07-07 拍板）：workflow 团队行内摘要——run 状态/agent 数/耗时 */}
+            {run ? <WorkflowStatusBadge status={run.status} /> : <TeamStatusBadge status={team.status} />}
+            {run && <span className="lead num">{t.projectDetail.agentsCount(run.agent_count)} · {fmtDuration(run.duration_ms)}</span>}
           </span>
-          {/* 方案 A（用户 2026-07-07 拍板）：workflow 团队行内摘要——run 状态/agent 数/耗时 */}
-          {run ? <WorkflowStatusBadge status={run.status} /> : <TeamStatusBadge status={team.status} />}
-          {run && (
-            <span className="text-xs text-muted-foreground tabular-nums whitespace-nowrap">
-              {run.agent_count} agents · {fmtDuration(run.duration_ms)}
-            </span>
-          )}
-          {completedAt && (
-            <span className="text-xs text-muted-foreground ml-auto whitespace-nowrap">
-              {formatDateTime(completedAt, {
-                month: '2-digit',
-                day: '2-digit',
-                hour: '2-digit',
-                minute: '2-digit',
-              })}
-            </span>
-          )}
+          {completedAt && <span className="lead end num">{formatDateTime(completedAt, SHORT)}</span>}
         </button>
-        {run && (
-          <Link
-            to={`/workflows/${run.wf_id}`}
-            className="text-xs text-primary hover:underline whitespace-nowrap shrink-0"
-          >
-            {t.projectDetail.viewSwimlane}
-          </Link>
-        )}
+        {run && <Link to={`/workflows/${run.wf_id}`} className="d-btn">{t.projectDetail.viewSwimlane}</Link>}
       </div>
       {expanded && (
-        <div className="px-4 pb-3 border-t">
-          {team.summary && (
-            <p className="text-sm text-muted-foreground py-2">{team.summary}</p>
-          )}
-          {agents.length > 0 && (
-            <div className="text-xs text-muted-foreground space-y-1 pt-1">
-              {agents.map((a) => (
-                <div key={a.id} className="flex items-center gap-2">
-                  <Bot className="h-3 w-3" />
-                  <span>{readableMemberName(a, a.cc_tool_use_id ? labelByCc[a.cc_tool_use_id] : undefined, t.agentLive.sessionLeader, t.agentLive.unnamedAgent)}</span>
-                  {a.harness !== 'codex' && a.cc_tool_use_id && labelByCc[a.cc_tool_use_id] && (
-                    <span className="font-mono text-[10px] text-muted-foreground">
-                      {a.name}
-                    </span>
-                  )}
-                  <span className="text-muted-foreground">({a.role})</span>
-                  <span>{agentKindLabel(a, t.agentLive.harnessUnknown)}</span>
-                </div>
-              ))}
-            </div>
-          )}
-          {agents.length === 0 && !team.summary && (
-            <p className="text-xs text-muted-foreground py-2">{t.projectDetail.noDetailRecord}</p>
-          )}
-        </div>
+        <FinishedTeamBody summary={team.summary} members={agents.map((agent) => {
+          const label = agent.cc_tool_use_id ? labelByCc[agent.cc_tool_use_id] : undefined;
+          return { agent, name: readableMemberName(agent, label, t.agentLive.sessionLeader, t.agentLive.unnamedAgent),
+            own: agent.harness !== 'codex' && label ? agent.name : undefined };
+        })} />
       )}
-    </div>
+    </li>
   );
 }
 
@@ -125,66 +109,29 @@ export function CompletedSessionRow({
   const { data: agentsData } = useAgents(expanded ? team.id : '');
   const agents = (agentsData?.data ?? []).filter((a) => a.role !== 'leader');
 
-  const fmt = (iso: string) =>
-    formatDateTime(iso, {
-      month: '2-digit',
-      day: '2-digit',
-      hour: '2-digit',
-      minute: '2-digit',
-    });
-  const startLabel = fmt(summary?.started_at ?? team.created_at);
-  const endLabel = summary?.last_active_at ? fmt(summary.last_active_at) : t.projectDetail.sessionTimeUnknownEnd;
+  const startLabel = formatDateTime(summary?.started_at ?? team.created_at, SHORT);
+  const endLabel = summary?.last_active_at ? formatDateTime(summary.last_active_at, SHORT) : t.projectDetail.sessionTimeUnknownEnd;
 
   return (
-    <div className="border rounded-lg">
-      <div className="w-full flex items-center gap-3 px-4 py-3 hover:bg-muted/50 transition-colors">
-        <button
-          className="flex flex-1 min-w-0 items-center gap-3 text-left"
-          onClick={() => setExpanded(!expanded)}
-        >
-          {expanded ? <ChevronDown className="h-4 w-4 shrink-0" /> : <ChevronRight className="h-4 w-4 shrink-0" />}
-          <span className="font-medium text-sm truncate">
-            <SessionTeamDisplayName team={team} sessions={sessions} title={summary?.title} />
+    <li>
+      <div className="d-hist-line">
+        <button type="button" className="d-row d-hist-row" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+          <span className="d-what">
+            <ChevronRight className="d-ic" aria-hidden="true" />
+            <strong className="cut"><SessionTeamDisplayName team={team} sessions={sessions} title={summary?.title} /></strong>
+            <TeamStatusBadge status={team.status} />
+            {summary && <span className="lead num">{sessionSummaryText(t, summary)}</span>}
+            {summary && summary.strip.length > 0 && <MiniActivityStrip strip={summary.strip} buckets={summary.strip_buckets} />}
           </span>
-          <TeamStatusBadge status={team.status} />
-          {summary && (
-            <span className="text-xs text-muted-foreground whitespace-nowrap tabular-nums">{sessionSummaryText(t, summary)}</span>
-          )}
-          {summary && summary.strip.length > 0 && <MiniActivityStrip strip={summary.strip} buckets={summary.strip_buckets} />}
-          <span className="text-xs text-muted-foreground ml-auto whitespace-nowrap tabular-nums"
-            title={t.projectDetail.sessionTimeRangeHint}>
-            {t.projectDetail.sessionTimeRange(startLabel, endLabel)}
-          </span>
+          <span className="lead end num" title={t.projectDetail.sessionTimeRangeHint}>{t.projectDetail.sessionTimeRange(startLabel, endLabel)}</span>
         </button>
-        {summary?.session_id && (
-          <Link to={`/sessions/${summary.session_id}`} className="text-xs text-primary hover:underline whitespace-nowrap shrink-0">
-            {t.projectDetail.viewSwimlane}
-          </Link>
-        )}
+        {summary?.session_id && <Link to={`/sessions/${summary.session_id}`} className="d-btn">{t.projectDetail.viewSwimlane}</Link>}
       </div>
       {expanded && (
-        <div className="px-4 pb-3 border-t">
-          {team.summary && (
-            <p className="text-sm text-muted-foreground py-2">{team.summary}</p>
-          )}
-          {agents.length > 0 && (
-            <div className="text-xs text-muted-foreground space-y-1 pt-1">
-              {agents.map((a) => (
-                <div key={a.id} className="flex items-center gap-2">
-                  <Bot className="h-3 w-3" />
-                  <span>{readableAgentName(a, t.agentLive.sessionLeader, t.agentLive.unnamedAgent)}</span>
-                  <span className="text-muted-foreground">({a.role})</span>
-                  <span>{agentKindLabel(a, t.agentLive.harnessUnknown)}</span>
-                </div>
-              ))}
-            </div>
-          )}
-          {agents.length === 0 && !team.summary && (
-            <p className="text-xs text-muted-foreground py-2">{t.projectDetail.noDetailRecord}</p>
-          )}
-        </div>
+        <FinishedTeamBody summary={team.summary} members={agents.map((agent) => (
+          { agent, name: readableAgentName(agent, t.agentLive.sessionLeader, t.agentLive.unnamedAgent) }))} />
       )}
-    </div>
+    </li>
   );
 }
 
@@ -204,17 +151,17 @@ export function ProjectHistory({ projectId, sessions }: { projectId: string; ses
       <History className="h-4 w-4" aria-hidden="true" />
       <span className="num">{t.projectDetail.historyTeamsTitle(page?.total ?? '—')}</span>
     </>}>
-      <div className="d-fold-body space-y-3">
-        <div className="flex flex-wrap items-center gap-2">
-          <label className="ml-auto flex items-center gap-1.5 text-xs text-muted-foreground">
+      <div className="d-fold-body grid gap-3">
+        <div className="d-bar">
+          <label className="end flex items-center gap-1.5 text-xs text-muted-foreground">
             <input type="checkbox" checked={onlyWithSubagents}
               onChange={(event) => { setOnlyWithSubagents(event.target.checked); setCursors([]); }} />
             {t.execution.onlyWithSubagents}
           </label>
         </div>
-        {error && <p role="alert" className="text-xs text-muted-foreground">{t.execution.loadFailed}</p>}
-        {page && !page.complete && <p role="alert" className="text-xs text-warning-ink">{t.execution.historyIncomplete}</p>}
-        <div className="space-y-2">
+        {error && <p role="alert" className="d-none">{t.execution.loadFailed}</p>}
+        {page && !page.complete && <p role="alert" className="d-none warn">{t.execution.historyIncomplete}</p>}
+        <ul className="d-rows">
           {items.map((item) =>
             item.kind === 'session' ? (
               <CompletedSessionRow key={item.team.id} team={item.team} sessions={sessions} summary={item.session} />
@@ -222,14 +169,14 @@ export function ProjectHistory({ projectId, sessions }: { projectId: string; ses
               <CompletedTeamRow key={item.team.id} team={item.team} run={item.run ?? undefined} />
             ),
           )}
-        </div>
+        </ul>
         {(cursors.length > 0 || page?.next_cursor) && (
-          <div className="flex items-center justify-end gap-2">
-            <Button size="sm" variant="outline" disabled={cursors.length === 0}
-              onClick={() => setCursors(cursors.slice(0, -1))}>{t.execution.prevPage}</Button>
-            <span className="text-xs tabular-nums text-muted-foreground">{cursors.length + 1}</span>
-            <Button size="sm" variant="outline" disabled={!page?.next_cursor}
-              onClick={() => page?.next_cursor && setCursors([...cursors, page.next_cursor])}>{t.execution.nextPage}</Button>
+          <div className="d-bar">
+            <button type="button" className="d-btn end" disabled={cursors.length === 0}
+              onClick={() => setCursors(cursors.slice(0, -1))}>{t.execution.prevPage}</button>
+            <span className="sub num">{cursors.length + 1}</span>
+            <button type="button" className="d-btn" disabled={!page?.next_cursor}
+              onClick={() => page?.next_cursor && setCursors([...cursors, page.next_cursor])}>{t.execution.nextPage}</button>
           </div>
         )}
       </div>

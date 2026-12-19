@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { Clock, MessageSquare, Play, UserPlus, Users } from 'lucide-react';
+import { MessageSquare, Play, UserPlus, Users } from 'lucide-react';
 import { Bot as BotIcon, hostClass } from '@/components/desk/Bot';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -20,7 +20,7 @@ import { TeamDisplayName } from '@/components/teams/TeamDisplayName';
 import { NodeBadge } from '@/components/sync/NodeBadge';
 import { LiveIndicator } from '@/components/shared/LiveIndicator';
 import { RelativeTime } from '@/components/shared/RelativeTime';
-import { ContextWatermarkBar } from '@/components/shared/ContextWatermarkBar';
+import { ContextWatermarkText } from '@/components/shared/ContextWatermarkBar';
 import { useToast } from '@/components/shared/useToast';
 import { StatusBadge as WorkflowStatusBadge } from '@/pages/WorkflowsPage';
 import { useRunTask } from '@/api/tasks';
@@ -74,43 +74,38 @@ interface MemberCardProps {
   intent?: AgentIntent;
 }
 
-/** One member: who, on what, what it is doing this minute, when it last moved. Members are never deleted here. */
+/**
+ * One member as the overview's helper cell: who, what it is doing this minute (else its task), how it
+ * stands and when it last moved. Its kind, role, task and the call it is making are on hover. Members
+ * are never deleted here.
+ */
 function MemberCard({ agent, status, wfLabel, intent }: MemberCardProps) {
   const t = useT();
+  const d = t.projectDetail;
   const isBusy = status === 'busy';
+  const name = wfLabel && agent.harness !== 'codex' ? wfLabel : readableAgentName(agent, t.agentLive.sessionLeader, t.agentLive.unnamedAgent);
+  const doing = isBusy && intent?.tool_name ? intent.intent_summary : null;
+  const about = [
+    `${agentKindLabel(agent, t.agentLive.harnessUnknown)} · ${d.agentRole} ${agent.role}`,
+    wfLabel && (agent.harness === 'codex' ? `${t.agentLive.roleTemplate}: ${wfLabel}` : agent.name),
+    `${d.agentTask} ${agent.current_task || d.agentPending}`,
+    isBusy && intent?.input_preview,
+  ].filter(Boolean).join('\n');
   return (
-    <div className={cn('d-member', isBusy && 'busy')}>
-      <div className="top">
-        <BotIcon harness={agent.harness} mood={isBusy ? 'open' : 'shut'} />
-        {wfLabel && agent.harness !== 'codex' ? (
-          <span className="name">
-            <strong className="cut">{wfLabel}</strong>
-            <small className="cut font-mono">{agent.name}</small>
-          </span>
-        ) : (
-          <span className="name"><strong className="cut">{readableAgentName(agent, t.agentLive.sessionLeader, t.agentLive.unnamedAgent)}</strong></span>
-        )}
-        <AgentStatusBadge status={status} context="member" />
-        {isBusy && <LiveIndicator />}
+    <div className={cn('d-member', isBusy && 'busy')} title={about}>
+      <BotIcon harness={agent.harness} mood={isBusy ? 'open' : 'shut'} />
+      <div>
+        <span className="name">
+          <strong className="cut">{name}</strong>
+          {isBusy ? <LiveIndicator /> : <AgentStatusBadge status={status} context="member" />}
+        </span>
+        {doing ? <small className="cut intent">{doing}</small>
+          : <small className="cut">{agent.current_task || <span className="italic">{d.agentPending}</span>}</small>}
+        <small className="d-meta num">
+          <span>{agent.last_active_at ? <RelativeTime date={agent.last_active_at} /> : <span className="italic">{d.agentNoActivity}</span>}</span>
+          <ContextWatermarkText watermark={agent} named />
+        </small>
       </div>
-      <p className="sub">
-        {agentKindLabel(agent, t.agentLive.harnessUnknown)} · {t.projectDetail.agentRole} {agent.role}
-        {wfLabel && agent.harness === 'codex' && <> · {t.agentLive.roleTemplate}: {wfLabel}</>}
-      </p>
-      <p className="sub cut">
-        {t.projectDetail.agentTask} {agent.current_task || <span className="italic">{t.projectDetail.agentPending}</span>}
-      </p>
-      {isBusy && intent?.tool_name && (
-        <div className="intent">
-          <p className="cut">{intent.intent_summary}</p>
-          {intent.input_preview && <p className="cut sub" title={intent.input_preview}>{intent.input_preview}</p>}
-        </div>
-      )}
-      <p className="sub flex items-center gap-1">
-        <Clock className="h-3 w-3" />
-        {agent.last_active_at ? <RelativeTime date={agent.last_active_at} /> : <span className="italic">{t.projectDetail.agentNoActivity}</span>}
-      </p>
-      <ContextWatermarkBar watermark={agent} />
     </div>
   );
 }
@@ -280,12 +275,11 @@ export function ActiveTeamCard({
       {run?.summary && <p className="text-xs text-muted-foreground line-clamp-2">{run.summary}</p>}
 
       <section className="d-block" aria-label={t.projectDetail.members}>
-        <h3>
+        <h3 title={session ? team.name : undefined}>
           {t.projectDetail.members}
           {memberCount !== undefined && <span className="num"> {isSession
             ? t.projectDetail.memberCountSession(busyAgentCount, memberCount)
             : t.projectDetail.memberCount(memberCount)}</span>}
-          {session && <span className="team-id font-mono" title={team.name}>{team.name}</span>}
         </h3>
         {isLoading ? (
           <Skeleton className="h-20 w-full" />
@@ -348,7 +342,7 @@ export function ActiveTeamCard({
                   setTaskTitle('');
                   setTaskDesc('');
                   recordWarnings(res);
-                  showToast(res._hint ?? (res.message || t.common.saved));
+                  showToast(res.message || t.common.saved);
                 },
               },
             );

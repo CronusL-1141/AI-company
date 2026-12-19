@@ -1,299 +1,222 @@
-import { useState, useMemo } from 'react';
+import { useMemo, useRef, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import { Input } from '@/components/ui/input';
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select';
-import { Card, CardContent } from '@/components/ui/card';
+import { ChevronLeft, Search } from 'lucide-react';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Skeleton } from '@/components/ui/skeleton';
-import { Badge } from '@/components/ui/badge';
-import { FileText, Search, AlertCircle, FolderOpen } from 'lucide-react';
-import { useReports, useReportDetail } from '@/api/reports';
-import type { ReportMeta } from '@/api/reports';
+import { REPORTS_MOST, useReportDetail, useReports, type ReportMeta } from '@/api/reports';
 import { useProjects } from '@/api/projects';
-import { useT } from '@/i18n';
-import { categoryTag } from '@/lib/seriesColours';
+import { PHONE, useMedia } from '@/hooks/useMedia';
+import { useT, type Translations } from '@/i18n';
+import { calendarDate } from '@/lib/datetime';
+import { withParam } from '@/lib/searchParams';
+import { categoryTag, OTHER_TAG } from '@/lib/seriesColours';
+import { cn } from '@/lib/utils';
 
-function formatSize(bytes: number, t: ReturnType<typeof useT>): string {
-  if (bytes >= 1024) {
-    return `${(bytes / 1024).toFixed(1)} ${t.reports.kb}`;
-  }
-  return `${bytes} ${t.reports.bytes}`;
+const PAGE = 50;
+const ALL = '__all__';
+/** How long typing rests before the search goes to the service. */
+const SETTLE_MS = 250;
+/** Each kind of report keeps its series slot (src/lib/seriesColours.ts). */
+const TYPE_SLOT: Record<string, number> = { research: 1, design: 7, analysis: 6, 'meeting-minutes': 2 };
+
+type Texts = Translations['reports'];
+
+function sizeOf(bytes: number, t: Texts): string {
+  return bytes >= 1024 ? `${(bytes / 1024).toFixed(1)} ${t.kb}` : `${bytes} ${t.bytes}`;
 }
 
-function typeBadgeColor(type: string): string {
-  switch (type) {
-    case 'research':
-      return categoryTag(1);
-    case 'design':
-      return categoryTag(7);
-    case 'analysis':
-      return categoryTag(6);
-    case 'meeting-minutes':
-      return categoryTag(2);
-    default:
-      return '';
-  }
+function typeName(type: string, t: Texts): string {
+  return t.types[type as keyof Texts['types']] ?? type;
 }
 
-function ReportCard({
-  report,
-  selected,
-  onClick,
-  t,
-}: {
-  report: ReportMeta;
-  selected: boolean;
-  onClick: () => void;
-  t: ReturnType<typeof useT>;
-}) {
+/** What a person calls a report: the heading it opens with, else the topic it was saved under. */
+function reportName(report: ReportMeta): string {
+  return report.title || report.topic;
+}
+
+const DAY_MS = 86_400_000;
+
+/** A day's heading in the list: today, yesterday (on this computer's calendar), else the date as stored. */
+function dayHeading(date: string, t: Texts, now: Date): string {
+  if (!date) return t.undated;
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const today = calendarDate(`${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`);
+  const daysAgo = (today.getTime() - calendarDate(date).getTime()) / DAY_MS;
+  if (daysAgo === 0) return t.today;
+  if (daysAgo === 1) return t.yesterday;
+  return date;
+}
+
+/** The reports in view, newest first: what was listed and what the service found for the search, once each. */
+function inView(listed: ReportMeta[], found: ReportMeta[] | undefined, query: string, author: string): ReportMeta[] {
+  const needle = query.toLowerCase();
+  const matches = (report: ReportMeta) => !needle
+    || [report.title ?? '', report.topic, report.author].some((text) => text.toLowerCase().includes(needle));
+  const seen = new Set<string>();
+  const rows = [...listed.filter(matches), ...(needle ? found ?? [] : [])].filter((report) => {
+    if (seen.has(report.id)) return false;
+    seen.add(report.id);
+    return author === ALL || report.author === author;
+  });
+  // The service lists by when each was saved; a found one older than the listed goes after them, by day.
+  return rows.sort((a, b) => b.date.localeCompare(a.date));
+}
+
+function TypeTag({ type, t }: { type: string; t: Texts }) {
+  const slot = TYPE_SLOT[type];
+  return <span className={cn('d-tag', slot ? categoryTag(slot) : OTHER_TAG)}>{typeName(type, t)}</span>;
+}
+
+function ReportRow({ report, open, onOpen, t }: { report: ReportMeta; open: boolean; onOpen: () => void; t: Texts }) {
   return (
-    <button
-      type="button"
-      onClick={onClick}
-      className={`w-full text-left rounded-lg border p-3 transition-colors hover:bg-accent focus:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
-        selected ? 'border-primary bg-accent' : 'border-border'
-      }`}
-      aria-pressed={selected}
-      aria-label={report.topic}
-    >
-      <div className="flex items-start gap-2">
-        <FileText className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" />
-        <div className="min-w-0 flex-1">
-          <p className="truncate font-medium text-sm leading-snug">{report.topic}</p>
-          <div className="mt-1 flex flex-wrap items-center gap-1.5">
-            <Badge variant="secondary" className="text-[10px] px-1.5 py-0">
-              {report.author}
-            </Badge>
-            {report.report_type && (
-              <span
-                className={`inline-flex items-center rounded px-1.5 py-0 text-[10px] font-medium ${typeBadgeColor(report.report_type)}`}
-              >
-                {t.reports.types?.[report.report_type as keyof typeof t.reports.types] ?? report.report_type}
-              </span>
-            )}
-            {report.date && (
-              <span className="text-[11px] text-muted-foreground">{report.date}</span>
-            )}
-            <span className="text-[11px] text-muted-foreground ml-auto">
-              {formatSize(report.size_bytes, t)}
-            </span>
-          </div>
-        </div>
-      </div>
+    <button type="button" className="d-row d-rep" data-report-row aria-pressed={open} onClick={onOpen}
+      title={report.title ? report.topic : undefined}>
+      <span className="d-what">
+        <strong className="cut">{reportName(report)}</strong>
+        <small className="cut">{report.author}</small>
+      </span>
+      {report.report_type && <TypeTag type={report.report_type} t={t} />}
     </button>
   );
 }
 
-function ReportContent({
-  reportId,
-  t,
-}: {
-  reportId: string | null;
-  t: ReturnType<typeof useT>;
+function ReportList({ rows, openId, onOpen, loading, error, more, onMore, capped, t }: {
+  rows: ReportMeta[];
+  openId: string | null;
+  onOpen: (id: string) => void;
+  loading: boolean;
+  error: Error | null;
+  more: boolean;
+  onMore: () => void;
+  capped: boolean;
+  t: Texts;
 }) {
-  const { data, isLoading, error } = useReportDetail(reportId);
-
-  if (!reportId) {
-    return (
-      <div className="flex h-full items-center justify-center text-muted-foreground">
-        <div className="text-center space-y-2">
-          <FileText className="mx-auto h-10 w-10 opacity-30" />
-          <p className="text-sm">{t.reports.selectReport}</p>
-        </div>
-      </div>
-    );
+  const today = useMemo(() => new Date(), []);
+  const days: Array<[string, ReportMeta[]]> = [];
+  for (const report of rows) {
+    const last = days[days.length - 1];
+    if (last && last[0] === report.date) last[1].push(report);
+    else days.push([report.date, [report]]);
   }
-
-  if (isLoading) {
-    return (
-      <div className="space-y-3 p-4">
-        <Skeleton className="h-6 w-1/2" />
-        <Skeleton className="h-4 w-full" />
-        <Skeleton className="h-4 w-full" />
-        <Skeleton className="h-4 w-4/5" />
-      </div>
-    );
-  }
-
-  if (error || !data) {
-    return (
-      <div className="flex h-full items-center justify-center text-destructive-ink">
-        <div className="flex items-center gap-2 text-sm">
-          <AlertCircle className="h-4 w-4" />
-          <span>{t.reports.loadFailed(error?.message ?? '')}</span>
-        </div>
-      </div>
-    );
-  }
-
   return (
-    <div className="flex flex-col h-full overflow-hidden">
-      <div className="border-b px-4 py-3 shrink-0">
-        <h2 className="font-semibold text-base leading-snug">{data.topic}</h2>
-        <div className="mt-1 flex gap-3 text-xs text-muted-foreground">
-          <span>
-            {t.reports.author}: {data.author}
-          </span>
-          {data.report_type && (
-            <span>
-              {t.reports.type}: {t.reports.types?.[data.report_type as keyof typeof t.reports.types] ?? data.report_type}
-            </span>
-          )}
-          {data.date && (
-            <span>
-              {t.reports.date}: {data.date}
-            </span>
-          )}
-          <span>
-            {t.reports.size}: {formatSize(data.size_bytes, t)}
-          </span>
-        </div>
-      </div>
-      <div className="flex-1 overflow-auto p-6">
-        <div className="md-prose max-w-none">
-          <ReactMarkdown remarkPlugins={[remarkGfm]}>
-            {data.content}
-          </ReactMarkdown>
-        </div>
-      </div>
-    </div>
+    <nav className="d-panel d-replist" aria-label={t.title}>
+      {loading && rows.length === 0 && <div className="d-rows">{[0, 1, 2, 3].map((n) => <Skeleton key={n} className="h-10 w-full" />)}</div>}
+      {error && <p role="alert" className="d-trouble inline">{t.loadFailed(error.message)}</p>}
+      {!loading && !error && rows.length === 0 && <p className="d-none">{t.noReports}</p>}
+      {days.map(([date, reports]) => (
+        <section key={date} className="d-block" aria-label={dayHeading(date, t, today)}>
+          <h3>{dayHeading(date, t, today)}<span className="num"> {reports.length}</span></h3>
+          <div className="d-rows">
+            {reports.map((report) => (
+              <ReportRow key={report.id} report={report} open={report.id === openId} onOpen={() => onOpen(report.id)} t={t} />
+            ))}
+          </div>
+        </section>
+      ))}
+      {more && <button type="button" className="d-btn" onClick={onMore}>{t.earlier}</button>}
+      {capped && <p className="d-none">{t.searchForOlder}</p>}
+    </nav>
   );
 }
 
+function Reader({ id, onClose, t }: { id: string; onClose: () => void; t: Texts }) {
+  const { data, isLoading, error } = useReportDetail(id);
+  const back = (
+    <button type="button" className="d-crumb" onClick={onClose}><ChevronLeft aria-hidden="true" />{t.backToList}</button>
+  );
+  if (isLoading) {
+    return <article className="d-panel d-reader">{back}<Skeleton className="h-6 w-1/2" /><Skeleton className="h-4 w-full" /><Skeleton className="h-4 w-4/5" /></article>;
+  }
+  if (error || !data) {
+    return <article className="d-panel d-reader">{back}<p role="alert" className="d-trouble inline">{t.loadFailed(error?.message ?? '')}</p></article>;
+  }
+  return (
+    <article className="d-panel d-reader" aria-label={reportName(data)}>
+      {back}
+      <p className="d-meta num">
+        <span>{data.author}</span>
+        {data.report_type && <span><TypeTag type={data.report_type} t={t} /></span>}
+        {data.date && <span>{data.date}</span>}
+        <span>{sizeOf(data.size_bytes, t)}</span>
+        {data.title && <span className="font-mono cut" title={data.topic}>{data.topic}</span>}
+      </p>
+      {/* A report that opens with its heading shows it once, as written. */}
+      {!data.title && <h2 className="d-reader-title">{data.topic}</h2>}
+      <div className="md-prose max-w-none">
+        <ReactMarkdown remarkPlugins={[remarkGfm]}>{data.content}</ReactMarkdown>
+      </div>
+    </article>
+  );
+}
+
+/**
+ * /reports: the newest reports, by day, and the one opened beside them. The open report and the
+ * project are in the address. Typing narrows what is listed at once; resting on it also asks the
+ * service, so a report older than the list is found by its topic.
+ */
 export function ReportsPage() {
-  const t = useT();
+  const t = useT().reports;
+  const phone = useMedia(PHONE);
+  const [search, setSearch] = useSearchParams();
   const { data: projectsData } = useProjects();
   const projects = projectsData?.data ?? [];
+  const project = search.get('project') ?? '';
+  const openId = search.get('report');
+  const [typed, setTyped] = useState('');
+  const [query, setQuery] = useState('');
+  const settle = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [author, setAuthor] = useState(ALL);
+  const [shown, setShown] = useState(PAGE);
 
-  const [search, setSearch] = useState('');
-  const [authorFilter, setAuthorFilter] = useState('__all__');
-  const [projectFilter, setProjectFilter] = useState('__all__');
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  // One more than is shown tells whether there are more.
+  const listed = useReports({ projectId: project, limit: Math.min(shown + 1, REPORTS_MOST) });
+  const found = useReports({ projectId: project, topic: query, limit: PAGE, enabled: query.length > 0 });
+  const listedRows = listed.data ?? [];
+  const rows = inView(listedRows.slice(0, shown), found.data, typed.trim(), author);
+  const authors = [...new Set(listedRows.map((report) => report.author))];
+  const more = !typed.trim() && listedRows.length > shown;
+  const capped = !typed.trim() && shown >= REPORTS_MOST && listedRows.length >= REPORTS_MOST;
 
-  // API params
-  const apiProjectId = projectFilter === '__all__' ? undefined : projectFilter;
-  const { data: reports = [], isLoading, error } = useReports(undefined, undefined, apiProjectId);
-
-  const authors = useMemo(() => {
-    const seen = new Set<string>();
-    return reports.filter((r) => {
-      if (seen.has(r.author)) return false;
-      seen.add(r.author);
-      return true;
-    });
-  }, [reports]);
-
-  const filtered = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    return reports.filter((r) => {
-      const matchesAuthor = authorFilter === '__all__' || r.author === authorFilter;
-      const matchesSearch =
-        !q || r.topic.toLowerCase().includes(q) || r.author.toLowerCase().includes(q);
-      return matchesAuthor && matchesSearch;
-    });
-  }, [reports, search, authorFilter]);
+  const type = (value: string) => {
+    setTyped(value);
+    if (settle.current) clearTimeout(settle.current);
+    settle.current = setTimeout(() => setQuery(value.trim()), SETTLE_MS);
+  };
+  const open = (id: string | null) => setSearch(withParam('report', id ?? ''));
+  const reading = openId !== null;
 
   return (
-    <div className="flex h-full flex-col gap-0">
-      {/* Header: title + project selector */}
-      <div className="border-b px-6 py-4">
-        <div className="flex items-center justify-between">
-          <h1 className="text-xl font-semibold">{t.reports.title}</h1>
-          <Select value={projectFilter} onValueChange={(v) => setProjectFilter(v ?? '__all__')}>
-            <SelectTrigger className="h-8 w-[200px] text-sm">
-              <FolderOpen className="mr-1.5 h-3.5 w-3.5" />
-              <SelectValue placeholder={t.reports.allProjects} />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="__all__">{t.reports.allProjects}</SelectItem>
-              {projects.map((p) => (
-                <SelectItem key={p.id} value={p.id}>
-                  {p.name}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </div>
-      </div>
-
-      {/* Main two-panel layout */}
-      <div className="flex flex-1 overflow-hidden">
-        {/* Left: report list */}
-        <aside className="flex w-72 shrink-0 flex-col border-r">
-          {/* Search + author filter in one row */}
-          <div className="flex items-center gap-2 border-b p-3">
-            <div className="relative flex-1">
-              <Search className="absolute left-2.5 top-2.5 h-3.5 w-3.5 text-muted-foreground" />
-              <Input
-                placeholder={t.reports.searchPlaceholder}
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                className="pl-8 h-8 text-sm"
-                aria-label={t.reports.searchPlaceholder}
-              />
-            </div>
-            <Select value={authorFilter} onValueChange={(v) => setAuthorFilter(v ?? '__all__')}>
-              <SelectTrigger className="h-8 w-[120px] shrink-0 text-sm" aria-label={t.reports.filterAuthor}>
-                <SelectValue placeholder={t.reports.filterAuthor} />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="__all__">{t.reports.filterAuthor}</SelectItem>
-                {authors.map((r) => (
-                  <SelectItem key={r.author} value={r.author}>
-                    {r.author}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
-
-          {/* List */}
-          <div className="flex-1 overflow-y-auto p-2 space-y-1">
-            {isLoading && (
-              <div className="space-y-1">
-                <Skeleton className="h-16 w-full rounded-lg" />
-                <Skeleton className="h-16 w-full rounded-lg" />
-                <Skeleton className="h-16 w-full rounded-lg" />
-              </div>
-            )}
-            {error && (
-              <div className="flex items-center gap-2 p-3 text-destructive-ink text-sm">
-                <AlertCircle className="h-4 w-4 shrink-0" />
-                <span>{t.reports.loadFailed(error.message)}</span>
-              </div>
-            )}
-            {!isLoading && !error && filtered.length === 0 && (
-              <div className="p-4 text-center text-sm text-muted-foreground space-y-1">
-                <p>{t.reports.noReports}</p>
-                <p className="text-xs">{t.reports.noReportsHint}</p>
-              </div>
-            )}
-            {filtered.map((report) => (
-              <ReportCard
-                key={report.id}
-                report={report}
-                selected={selectedId === report.id}
-                onClick={() => setSelectedId(report.id)}
-                t={t}
-              />
-            ))}
-          </div>
-        </aside>
-
-        {/* Right: content preview */}
-        <main className="flex-1 overflow-hidden">
-          <Card className="h-full rounded-none border-0 shadow-none">
-            <CardContent className="h-full p-0">
-              <ReportContent reportId={selectedId} t={t} />
-            </CardContent>
-          </Card>
-        </main>
+    <div className={cn('d-page d-reports', reading && 'reading')}>
+      <form role="search" className="d-bar" onSubmit={(event) => { event.preventDefault(); setQuery(typed.trim()); }}>
+        <label className="d-search">
+          <Search aria-hidden="true" />
+          <input type="search" value={typed} placeholder={t.searchPlaceholder} aria-label={t.searchPlaceholder}
+            onChange={(event) => type(event.target.value)} />
+        </label>
+        <Select value={project || ALL} onValueChange={(value) => { setShown(PAGE); setSearch(withParam('project', value === ALL || !value ? '' : value), { replace: true }); }}>
+          <SelectTrigger size="sm" aria-label={t.allProjects}><SelectValue>{(value: string) => (value === ALL ? t.allProjects : projects.find((p) => p.id === value)?.name ?? value)}</SelectValue></SelectTrigger>
+          <SelectContent>
+            <SelectItem value={ALL}>{t.allProjects}</SelectItem>
+            {projects.map((p) => <SelectItem key={p.id} value={p.id}>{p.name}</SelectItem>)}
+          </SelectContent>
+        </Select>
+        <Select value={author} onValueChange={(value) => setAuthor(value ?? ALL)}>
+          <SelectTrigger size="sm" aria-label={t.filterAuthor}><SelectValue>{(value: string) => (value === ALL ? t.filterAuthor : value)}</SelectValue></SelectTrigger>
+          <SelectContent>
+            <SelectItem value={ALL}>{t.filterAuthor}</SelectItem>
+            {authors.map((name) => <SelectItem key={name} value={name}>{name}</SelectItem>)}
+          </SelectContent>
+        </Select>
+        <span className="d-meta num end">{t.count(rows.length)}</span>
+      </form>
+      <div className="d-read">
+        {!(phone && reading) && (
+          <ReportList rows={rows} openId={openId} onOpen={open} loading={listed.isLoading} error={listed.error}
+            more={more} onMore={() => setShown((n) => Math.min(n + PAGE, REPORTS_MOST))} capped={capped} t={t} />
+        )}
+        {reading && <Reader id={openId} onClose={() => open(null)} t={t} />}
       </div>
     </div>
   );

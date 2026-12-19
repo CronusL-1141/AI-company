@@ -205,15 +205,17 @@ test('event family selection uses dotted type_prefix and preserves exact-type ca
   assert.equal(new URL(h.apiCalls.at(-1), 'http://test.invalid').searchParams.get('type'), 'task.failed');
 });
 
-test('settings uses health version and clearly labels example values and CC-only governance', () => {
+test('settings shows the service as it reports itself, offers no example values, and scopes the model to Claude Code', () => {
   const h = harness({ queryResult: (query) => ({ isLoading: false, error: null,
-    data: query.queryKey[0] === 'health' ? { status: 'ok', version: '9.9.9-test' } : undefined }) });
+    data: query.queryKey[0] === 'health' ? { status: 'ok', version: '9.9.9-test', db_path: '/data/aiteam.db' } : undefined }) });
   const html = h.render('pages/SettingsPage.tsx', 'SettingsPage');
   assert.ok(html.includes('v9.9.9-test'));
+  assert.ok(html.includes('/data/aiteam.db'));
   assert.ok(!html.includes('v1.6.2'));
-  assert.ok(html.includes(h.t.settings.infraExampleNotice));
-  assert.ok(html.includes(h.t.settings.modelGovTitle));
-  assert.ok(h.t.settings.modelGovDesc.includes('Codex'));
+  // Nothing on the page stands for a setting it does not keep.
+  assert.doesNotMatch(html, /演示|PostgreSQL|Redis|redis:\/\//);
+  assert.ok(html.includes(h.t.settings.modelTitle));
+  assert.ok(h.t.settings.modelScope.includes('Codex'));
   assert.ok(h.queries.some((q) => q.queryKey[0] === 'health'));
 });
 
@@ -222,6 +224,7 @@ test('failed health version is visible instead of a fabricated version', () => {
     error: query.queryKey[0] === 'health' ? new Error('health unavailable') : null }) });
   const html = h.render('pages/SettingsPage.tsx', 'SettingsPage');
   assert.ok(html.includes('health unavailable'));
+  assert.ok(html.includes(h.t.settings.unreadable));
   assert.ok(!html.includes('v1.6.2'));
 });
 
@@ -370,7 +373,8 @@ test('every sidebar page has its own header title', () => {
     '/agent-live': nav.agentLive, '/reports': nav.reports, '/briefings': nav.briefings,
     '/workflows/wf1': nav.workflows, '/failures': nav.failures, '/prompts': nav.prompts,
     '/ecosystem/batches/b1': nav.ecosystem, '/assets': nav.workflowAssets,
-    '/usage/accounts': nav.accountUsage, '/usage/overview': nav.usageOverview,
+    // The two faces of usage share one title; the switch on the page tells them apart.
+    '/usage/accounts': nav.usage, '/usage/overview': nav.usage,
     '/settings': nav.settings,
   };
   for (const [path, title] of Object.entries(expected)) assert.equal(pageTitle(path, nav), title, path);

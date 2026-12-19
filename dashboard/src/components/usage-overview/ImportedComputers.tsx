@@ -1,6 +1,5 @@
 import { useState, type FormEvent } from 'react';
 import { changeUsageImport, removeUsageImport, useRefreshUsage, type UsageImportItem, type UsageImportProject } from '@/api/usageTransfer';
-import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { useLang, useT, type Translations } from '@/i18n';
 import { parseServerTime } from '@/lib/datetime';
@@ -20,12 +19,12 @@ function ComputerFacts({ computer }: { computer: UsageImportItem }) {
     parseServerTime(value)?.toLocaleString(locale, { dateStyle: 'medium', ...(withTime && { timeStyle: 'short' }) }) ?? value;
   const { first_bucket: first, last_bucket: last } = computer;
   return (
-    <ul className="flex flex-wrap gap-x-3 gap-y-0.5 text-xs tabular-nums text-muted-foreground">
-      {first && last && <li>{t.transfer.dateRange(date(first), date(last))}</li>}
-      <li>{t.transfer.times(wholeCount(computer.requests))}</li>
-      <li><time dateTime={computer.exported_at}>{t.transfer.exportedAt(date(computer.exported_at, true))}</time></li>
-      <li><time dateTime={computer.imported_at}>{t.transfer.importedAt(date(computer.imported_at, true))}</time></li>
-    </ul>
+    <p className="d-meta num text-xs">
+      {first && last && <span>{t.transfer.dateRange(date(first), date(last))}</span>}
+      <span>{t.transfer.times(wholeCount(computer.requests))}</span>
+      <time dateTime={computer.exported_at}>{t.transfer.exportedAt(date(computer.exported_at, true))}</time>
+      <time dateTime={computer.imported_at}>{t.transfer.importedAt(date(computer.imported_at, true))}</time>
+    </p>
   );
 }
 
@@ -78,7 +77,7 @@ function ComputerRow({ computer, projects, busy, onChange }: {
 
   const assign = (remote: string, local: string | null) => void onChange({ kind: 'project', remote, local });
   return (
-    <li className="space-y-2 p-3 sm:px-4">
+    <li className="d-list-item">
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div className="min-w-0 space-y-1">
           <h3 className="break-words text-sm font-semibold">{computer.name}</h3>
@@ -86,16 +85,16 @@ function ComputerRow({ computer, projects, busy, onChange }: {
           {!computer.complete && <p className="text-sm font-medium">{t.incompleteImport}</p>}
         </div>
         <div className="flex flex-wrap items-center gap-1">
-          {name === null && <Button variant="outline" size="sm" disabled={busy} onClick={() => setName(computer.name)}>{t.rename}</Button>}
-          <Button variant="ghost" size="sm" disabled={busy} onClick={() => void onChange({ kind: 'remove' })}>{t.remove}</Button>
+          {name === null && <button type="button" className="d-btn" disabled={busy} onClick={() => setName(computer.name)}>{t.rename}</button>}
+          <button type="button" className="d-btn" disabled={busy} onClick={() => void onChange({ kind: 'remove' })}>{t.remove}</button>
         </div>
       </div>
       {name !== null && (
         <form className="flex flex-wrap items-center gap-2" onSubmit={(event) => void rename(event)}>
           <Input aria-label={t.nameLabel} className="max-w-72" required maxLength={255} autoFocus
             disabled={busy} value={name} onChange={(event) => setName(event.target.value)} />
-          <Button size="sm" type="submit" disabled={busy || !name.trim() || name.trim() === computer.name}>{all.common.save}</Button>
-          <Button size="sm" variant="ghost" type="button" disabled={busy} onClick={() => setName(null)}>{t.cancel}</Button>
+          <button type="submit" className="d-btn solid" disabled={busy || !name.trim() || name.trim() === computer.name}>{all.common.save}</button>
+          <button type="button" className="d-btn" disabled={busy} onClick={() => setName(null)}>{t.cancel}</button>
         </form>
       )}
       {unmatched.length > 0 && (
@@ -160,9 +159,9 @@ export function ImportedComputers({ computers, projects, onChange }: {
   return (
     <>
       {computers.length > 0 && (
-        <section aria-label={t.computers} className="rounded-lg border">
-          <h2 className="border-b px-3 py-2 text-sm font-semibold sm:px-4">{t.computers}</h2>
-          <ul className="divide-y">
+        <section aria-labelledby="usage-computers" className="grid gap-2">
+          <h2 id="usage-computers" className="d-head">{t.computers}</h2>
+          <ul className="d-list">
             {computers.map((computer) => (
               <ComputerRow key={computer.computer_id} computer={computer} projects={projects}
                 busy={busy} onChange={(change) => changeImport(computer, change)} />

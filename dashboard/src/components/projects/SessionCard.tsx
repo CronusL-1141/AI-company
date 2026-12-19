@@ -1,7 +1,7 @@
 import { Link } from 'react-router-dom';
 import type { SummarySession } from '@/api/projects';
 import { Bot, hostClass } from '@/components/desk/Bot';
-import { ContextWatermarkBar } from '@/components/shared/ContextWatermarkBar';
+import { ContextWatermarkText } from '@/components/shared/ContextWatermarkBar';
 import { LiveIndicator } from '@/components/shared/LiveIndicator';
 import { NodeBadge } from '@/components/sync/NodeBadge';
 import { useT } from '@/i18n';
@@ -9,9 +9,8 @@ import { agentKindLabel, sessionName } from '@/lib/agentPresentation';
 import { formatDateTime } from '@/lib/datetime';
 import { cn } from '@/lib/utils';
 import { AgentStatusBadge } from './statusBadges';
-import { FoldBox } from '@/components/desk/Fold';
 
-/** Where what is shown about a session comes from: first and last record, the source of its state, its tasks. */
+/** When a session was first and last seen, its tasks by short id; where its state was read from on hover. */
 export function SessionEvidence({ session }: { session: SummarySession }) {
   const t = useT();
   const d = t.projectDetail;
@@ -25,11 +24,10 @@ export function SessionEvidence({ session }: { session: SummarySession }) {
               session.last_active_at ? formatDateTime(session.last_active_at) : d.sessionUnknown)
               : d.sessionUnknown;
   return (
-    <div className="d-evidence">
+    <div className="d-evidence" title={`${d.sessionStateSource}: ${sourceLabel}`}>
       {session.origin_node !== undefined && <NodeBadge origin={session.origin_node} />}
       <span>{d.sessionFirstObserved}: {session.started_at ? formatDateTime(session.started_at) : d.sessionUnknown}</span>
       <span>{d.sessionLastActivity}: {session.last_active_at ? formatDateTime(session.last_active_at) : d.sessionUnknown}</span>
-      <span>{d.sessionStateSource}: {sourceLabel}</span>
       {session.in_flight_task_ids?.map((id) => <span key={id} className="font-mono" title={id}>{id.slice(0, 8)}</span>)}
     </div>
   );
@@ -54,7 +52,12 @@ export function SessionHead({ session }: { session: SummarySession }) {
   );
 }
 
-/** What the session is on (its current task, the running tasks tied to it), its id and context, and its evidence folded. */
+/** A session's id as people read one: its first eight characters, the whole on hover. */
+export function ShortSessionId({ id }: { id: string }) {
+  return <span className="font-mono" title={id}>{id.slice(0, 8)}</span>;
+}
+
+/** What the session is on (its current task, the tasks it is doing), its short id and context, and when it was seen. */
 export function SessionFacts({ session }: { session: SummarySession }) {
   const t = useT();
   const d = t.projectDetail;
@@ -63,10 +66,11 @@ export function SessionFacts({ session }: { session: SummarySession }) {
       <dl className="d-facts">
         <div><dt>{d.agentCurrentTask}</dt><dd>{session.current_task || d.sessionCurrentTaskUnrecorded}</dd></div>
         <div><dt title={d.linkedTasksHint}>{d.inFlightTasks}</dt><dd className="num">{session.in_flight_tasks ?? d.sessionUnknown}</dd></div>
-        <div className="wide"><dt>{d.agentSession}</dt><dd className="font-mono text-xs break-all">{session.session_id || d.noActiveSession}</dd></div>
+        <div><dt>{d.agentSession}</dt><dd>{session.session_id ? <ShortSessionId id={session.session_id} /> : d.noActiveSession}</dd></div>
+        {/* Unmeasured, as before: no reading rather than an empty one. */}
+        {session.ctx_pct != null && <div><dt>{t.contextWatermark.label}</dt><dd className="num"><ContextWatermarkText watermark={session} /></dd></div>}
       </dl>
-      <ContextWatermarkBar watermark={session} className="max-w-xs" />
-      <FoldBox label={d.sessionEvidence}><SessionEvidence session={session} /></FoldBox>
+      <SessionEvidence session={session} />
     </>
   );
 }

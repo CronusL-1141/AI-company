@@ -8,7 +8,7 @@ import { useDeskOverview } from '@/components/desk/useDeskOverview';
 import { EcosystemSettingsPanel } from '@/components/ecosystem/EcosystemSettingsPanel';
 import { ActiveTeamCard } from '@/components/projects/ActiveTeamCard';
 import { ProjectHistory } from '@/components/projects/HistoryTeamRows';
-import { SessionCard, SessionEvidence } from '@/components/projects/SessionCard';
+import { SessionCard, SessionEvidence, ShortSessionId } from '@/components/projects/SessionCard';
 import { isSessionKind, teamSessionId } from '@/components/projects/sessionTeam';
 import { SessionLaunchButton } from '@/components/session-launch/SessionLaunchButton';
 import { UsageOverview } from '@/components/usage-overview/UsageOverview';
@@ -42,24 +42,22 @@ function SessionHistory({ summary, history, currentCount }: { summary: ProjectSu
       ? d.sessionOffline
       : (session.activity_state === 'busy' || session.activity_state === 'unknown') && session.status === 'busy' && session.live !== true
         ? d.sessionStaleBusy : d.sessionUnknown;
+  const name = (session: SummarySession) => sessionName(session, t.agentLive.sessionLeader, t.agentLive.unnamedAgent);
+  const kind = (session: SummarySession) => agentKindLabel({ ...session, role: 'leader' }, t.agentLive.harnessUnknown);
   return (
     <FoldBox section="session-history" label={<span className="num" title={d.sessionHistoryHint}>{historyTotal !== null
       ? d.historySessionsTruncated(history.length, historyTotal) : d.historySessions(history.length)}</span>}>
       <div className="d-list d-fold-body">
         {history.map((session) => (
           <div key={`${session.harness ?? ''}:${session.session_id}`} className="d-list-item">
-            <p className="flex flex-wrap items-center gap-2">
-              <strong className="line-clamp-2 break-words" title={session.title || session.name}>
-                {sessionName(session, t.agentLive.sessionLeader, t.agentLive.unnamedAgent)}
-              </strong>
+            <p className="d-meta num">
+              <strong className="line-clamp-1 break-all text-foreground" title={session.title || session.name}>{name(session)}</strong>
               <span className="d-tag mute">{stateLabel(session)}</span>
-              <span className="sub">{agentKindLabel({ ...session, role: 'leader' }, t.agentLive.harnessUnknown)}</span>
-              <span className="sub">{d.agentModel}: {session.model || d.sessionUnknown}</span>
-            </p>
-            <p className="sub font-mono break-all">{session.session_id}</p>
-            <p className="sub">
-              {d.inFlightTasks}: {session.in_flight_tasks ?? d.sessionUnknown}
-              {session.current_task && <> · {d.agentCurrentTask}: {session.current_task}</>}
+              {kind(session) !== name(session) && <span>{kind(session)}</span>}
+              <span>{d.agentModel}: {session.model || d.sessionUnknown}</span>
+              <span>{d.agentSession} <ShortSessionId id={session.session_id} /></span>
+              <span>{d.inFlightTasks}: {session.in_flight_tasks ?? d.sessionUnknown}</span>
+              {session.current_task && <span className="cut">{d.agentCurrentTask}: {session.current_task}</span>}
             </p>
             <SessionEvidence session={session} />
           </div>
@@ -67,6 +65,13 @@ function SessionHistory({ summary, history, currentCount }: { summary: ProjectSu
       </div>
     </FoldBox>
   );
+}
+
+/** Tasks in progress that no session could be matched to: said when there are some, and when that is not known. */
+function UnmatchedTasks({ count }: { count: number | null | undefined }) {
+  const d = useT().projectDetail;
+  if (count === 0) return null;
+  return <span title={d.linkedTasksHint}>{count == null ? d.unattributedRunningTasksUnknown : d.unattributedRunningTasks(count)}</span>;
 }
 
 /** Who is at work in the project: each current session with its own team, then the other teams at work. */
@@ -103,8 +108,7 @@ function AtWork({ summary, loading, error, teams, teamsLoading, owners }: {
           : !known ? <span role="alert" className="bad">{d.sessionsUnavailable}{error && ` ${error.message}`}</span>
             : <>
               {summary?.sessions_complete !== true && <span role="alert" className="warn">{d.sessionsIncomplete}</span>}
-              <span title={d.linkedTasksHint}>{summary?.unattributed_running_tasks == null
-                ? d.unattributedRunningTasksUnknown : d.unattributedRunningTasks(summary.unattributed_running_tasks)}</span>
+              <UnmatchedTasks count={summary?.unattributed_running_tasks} />
             </>}
       </p>
       {current.map((session) => {
@@ -252,14 +256,11 @@ export function ProjectDetailPage() {
         <TabsContent value="usage" className="d-tab">
           <UsageOverview
             project={project.id}
-            heading={(
-              <p className="flex flex-wrap gap-x-3 text-sm text-muted-foreground">
-                {t.usageOverview.amountBasis}
-                <Link to={`/usage/overview?${withParam('harness', harness)(new URLSearchParams({ project: project.id }))}`}
-                  className="text-primary underline underline-offset-2">
-                  {t.usageOverview.openPage}
-                </Link>
-              </p>
+            lead={(
+              <Link to={`/usage/overview?${withParam('harness', harness)(new URLSearchParams({ project: project.id }))}`}
+                className="d-btn">
+                {t.usageOverview.openPage}
+              </Link>
             )}
           />
         </TabsContent>

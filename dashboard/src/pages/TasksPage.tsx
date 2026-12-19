@@ -66,7 +66,7 @@ export function TasksPage() {
   // Every write on this page ends visibly: what the service said, or its warnings.
   const written = (response: TaskWriteResponse) => {
     recordWarnings(response);
-    showToast(response._hint ?? (response.message || t.common.saved));
+    showToast(response.message || t.common.saved);
   };
   const filterLabel: Record<WallFilter, string> = {
     all: '', running: t.desk.figures.doing, stale: t.tasks.sectionStale, blocked: t.desk.figures.stuck, pending: t.desk.figures.todo,
