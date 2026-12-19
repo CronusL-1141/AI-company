@@ -16,10 +16,10 @@
         "output": "50.00"
       },
       "source_url": "https://developers.openai.com/api/docs/pricing",
+      "verified_at": "2026-10-22T08:43:46.981407Z",
       "effective_from": null,
       "effective_until": null,
-      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。",
-      "verified_at": "2026-10-22T08:43:46.981407Z"
+      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。"
     },
     {
       "model": "gpt-6-astra",
@@ -33,10 +33,10 @@
         "output": "75.00"
       },
       "source_url": "https://developers.openai.com/api/docs/pricing",
+      "verified_at": "2026-10-22T08:43:46.981407Z",
       "effective_from": null,
       "effective_until": null,
-      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。",
-      "verified_at": "2026-10-22T08:43:46.981407Z"
+      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。"
     },
     {
       "model": "gpt-6-astra",
@@ -50,10 +50,10 @@
         "output": "100.00"
       },
       "source_url": "https://developers.openai.com/api/docs/pricing",
+      "verified_at": "2026-10-22T08:43:46.981407Z",
       "effective_from": null,
       "effective_until": null,
-      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。 官方不支持 EU 数据驻留的 Astra Fast；目录价格不确认地域可用性。",
-      "verified_at": "2026-10-22T08:43:46.981407Z"
+      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。 官方不支持 EU 数据驻留的 Astra Fast；目录价格不确认地域可用性。"
     },
     {
       "model": "gpt-6-astra",
@@ -67,10 +67,10 @@
         "output": "150.00"
       },
       "source_url": "https://developers.openai.com/api/docs/pricing",
+      "verified_at": "2026-10-22T08:43:46.981407Z",
       "effective_from": null,
       "effective_until": null,
-      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。 官方不支持 EU 数据驻留的 Astra Fast；目录价格不确认地域可用性。",
-      "verified_at": "2026-10-22T08:43:46.981407Z"
+      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。 官方不支持 EU 数据驻留的 Astra Fast；目录价格不确认地域可用性。"
     },
     {
       "model": "gpt-6-astra",
@@ -84,10 +84,10 @@
         "output": "25.00"
       },
       "source_url": "https://developers.openai.com/api/docs/pricing",
+      "verified_at": "2026-10-22T08:43:46.981407Z",
       "effective_from": null,
       "effective_until": null,
-      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。",
-      "verified_at": "2026-10-22T08:43:46.981407Z"
+      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。"
     },
     {
       "model": "gpt-6-astra",
@@ -101,10 +101,10 @@
         "output": "37.50"
       },
       "source_url": "https://developers.openai.com/api/docs/pricing",
+      "verified_at": "2026-10-22T08:43:46.981407Z",
       "effective_from": null,
       "effective_until": null,
-      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。",
-      "verified_at": "2026-10-22T08:43:46.981407Z"
+      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。"
     },
     {
       "model": "gpt-6-astra",
@@ -118,10 +118,10 @@
         "output": "25.00"
       },
       "source_url": "https://developers.openai.com/api/docs/pricing",
+      "verified_at": "2026-10-22T08:43:46.981407Z",
       "effective_from": null,
       "effective_until": null,
-      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。",
-      "verified_at": "2026-10-22T08:43:46.981407Z"
+      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。"
     },
     {
       "model": "gpt-6-astra",
@@ -135,10 +135,10 @@
         "output": "37.50"
       },
       "source_url": "https://developers.openai.com/api/docs/pricing",
+      "verified_at": "2026-10-22T08:43:46.981407Z",
       "effective_from": null,
       "effective_until": null,
-      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。",
-      "verified_at": "2026-10-22T08:43:46.981407Z"
+      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。"
     },
     {
       "model": "gpt-6.1-sol",
@@ -152,10 +152,10 @@
         "output": "10.00"
       },
       "source_url": "https://developers.openai.com/api/docs/pricing",
+      "verified_at": "2026-10-22T08:43:46.981407Z",
       "effective_from": null,
       "effective_until": null,
-      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。",
-      "verified_at": "2026-10-22T08:43:46.981407Z"
+      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。"
     },
     {
       "model": "gpt-6.1-sol",
@@ -169,10 +169,10 @@
         "output": "15.00"
       },
       "source_url": "https://developers.openai.com/api/docs/pricing",
+      "verified_at": "2026-10-22T08:43:46.981407Z",
       "effective_from": null,
       "effective_until": null,
-      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。",
-      "verified_at": "2026-10-22T08:43:46.981407Z"
+      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。"
     },
     {
       "model": "gpt-6.1-sol",
@@ -186,10 +186,10 @@
         "output": "20.00"
       },
       "source_url": "https://developers.openai.com/api/docs/pricing",
+      "verified_at": "2026-10-22T08:43:46.981407Z",
       "effective_from": null,
       "effective_until": null,
-      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。",
-      "verified_at": "2026-10-22T08:43:46.981407Z"
+      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。"
     },
     {
       "model": "gpt-6.1-sol",
@@ -203,10 +203,10 @@
         "output": "30.00"
       },
       "source_url": "https://developers.openai.com/api/docs/pricing",
+      "verified_at": "2026-10-22T08:43:46.981407Z",
       "effective_from": null,
       "effective_until": null,
-      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。",
-      "verified_at": "2026-10-22T08:43:46.981407Z"
+      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。"
     },
     {
       "model": "gpt-6.1-sol",
@@ -220,10 +220,10 @@
         "output": "5.00"
       },
       "source_url": "https://developers.openai.com/api/docs/pricing",
+      "verified_at": "2026-10-22T08:43:46.981407Z",
       "effective_from": null,
       "effective_until": null,
-      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。",
-      "verified_at": "2026-10-22T08:43:46.981407Z"
+      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。"
     },
     {
       "model": "gpt-6.1-sol",
@@ -237,10 +237,10 @@
         "output": "7.50"
       },
       "source_url": "https://developers.openai.com/api/docs/pricing",
+      "verified_at": "2026-10-22T08:43:46.981407Z",
       "effective_from": null,
       "effective_until": null,
-      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。",
-      "verified_at": "2026-10-22T08:43:46.981407Z"
+      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。"
     },
     {
       "model": "gpt-6.1-sol",
@@ -254,10 +254,10 @@
         "output": "5.00"
       },
       "source_url": "https://developers.openai.com/api/docs/pricing",
+      "verified_at": "2026-10-22T08:43:46.981407Z",
       "effective_from": null,
       "effective_until": null,
-      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。",
-      "verified_at": "2026-10-22T08:43:46.981407Z"
+      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。"
     },
     {
       "model": "gpt-6.1-sol",
@@ -271,10 +271,10 @@
         "output": "7.50"
       },
       "source_url": "https://developers.openai.com/api/docs/pricing",
+      "verified_at": "2026-10-22T08:43:46.981407Z",
       "effective_from": null,
       "effective_until": null,
-      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。",
-      "verified_at": "2026-10-22T08:43:46.981407Z"
+      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。"
     },
     {
       "model": "gpt-5.6-sol",
@@ -288,10 +288,10 @@
         "output": "30.00"
       },
       "source_url": "https://developers.openai.com/api/docs/pricing",
+      "verified_at": "2026-12-09T11:48:06Z",
       "effective_from": null,
       "effective_until": null,
-      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。 官方优惠价已于 2026-11-30 结束，本条为 2026-12-01 起的原价（list 价）。",
-      "verified_at": "2026-12-09T11:48:06Z"
+      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。 官方优惠价已于 2026-11-30 结束，本条为 2026-12-01 起的原价（list 价）。"
     },
     {
       "model": "gpt-5.6-sol",
@@ -305,10 +305,10 @@
         "output": "45.00"
       },
       "source_url": "https://developers.openai.com/api/docs/pricing",
+      "verified_at": "2026-12-09T11:48:06Z",
       "effective_from": null,
       "effective_until": null,
-      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。 官方优惠价已于 2026-11-30 结束，本条为 2026-12-01 起的原价（list 价）。",
-      "verified_at": "2026-12-09T11:48:06Z"
+      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。 官方优惠价已于 2026-11-30 结束，本条为 2026-12-01 起的原价（list 价）。"
     },
     {
       "model": "gpt-5.6-sol",
@@ -322,10 +322,10 @@
         "output": "60.00"
       },
       "source_url": "https://developers.openai.com/api/docs/pricing",
+      "verified_at": "2026-12-09T11:48:06Z",
       "effective_from": null,
       "effective_until": null,
-      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。 官方优惠价已于 2026-11-30 结束，本条为 2026-12-01 起的原价（list 价）。",
-      "verified_at": "2026-12-09T11:48:06Z"
+      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。 官方优惠价已于 2026-11-30 结束，本条为 2026-12-01 起的原价（list 价）。"
     },
     {
       "model": "gpt-5.6-sol",
@@ -339,10 +339,10 @@
         "output": "90.00"
       },
       "source_url": "https://developers.openai.com/api/docs/pricing",
+      "verified_at": "2026-12-09T11:48:06Z",
       "effective_from": null,
       "effective_until": null,
-      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。 官方优惠价已于 2026-11-30 结束，本条为 2026-12-01 起的原价（list 价）。",
-      "verified_at": "2026-12-09T11:48:06Z"
+      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。 官方优惠价已于 2026-11-30 结束，本条为 2026-12-01 起的原价（list 价）。"
     },
     {
       "model": "gpt-5.6-sol",
@@ -356,10 +356,10 @@
         "output": "15.00"
       },
       "source_url": "https://developers.openai.com/api/docs/pricing",
+      "verified_at": "2026-12-09T11:48:06Z",
       "effective_from": null,
       "effective_until": null,
-      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。 官方优惠价已于 2026-11-30 结束，本条为 2026-12-01 起的原价（list 价）。",
-      "verified_at": "2026-12-09T11:48:06Z"
+      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。 官方优惠价已于 2026-11-30 结束，本条为 2026-12-01 起的原价（list 价）。"
     },
     {
       "model": "gpt-5.6-sol",
@@ -373,10 +373,10 @@
         "output": "22.50"
       },
       "source_url": "https://developers.openai.com/api/docs/pricing",
+      "verified_at": "2026-12-09T11:48:06Z",
       "effective_from": null,
       "effective_until": null,
-      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。 官方优惠价已于 2026-11-30 结束，本条为 2026-12-01 起的原价（list 价）。",
-      "verified_at": "2026-12-09T11:48:06Z"
+      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。 官方优惠价已于 2026-11-30 结束，本条为 2026-12-01 起的原价（list 价）。"
     },
     {
       "model": "gpt-5.6-sol",
@@ -390,10 +390,10 @@
         "output": "15.00"
       },
       "source_url": "https://developers.openai.com/api/docs/pricing",
+      "verified_at": "2026-12-09T11:48:06Z",
       "effective_from": null,
       "effective_until": null,
-      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。 官方优惠价已于 2026-11-30 结束，本条为 2026-12-01 起的原价（list 价）。",
-      "verified_at": "2026-12-09T11:48:06Z"
+      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。 官方优惠价已于 2026-11-30 结束，本条为 2026-12-01 起的原价（list 价）。"
     },
     {
       "model": "gpt-5.6-sol",
@@ -407,10 +407,10 @@
         "output": "22.50"
       },
       "source_url": "https://developers.openai.com/api/docs/pricing",
+      "verified_at": "2026-12-09T11:48:06Z",
       "effective_from": null,
       "effective_until": null,
-      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。 官方优惠价已于 2026-11-30 结束，本条为 2026-12-01 起的原价（list 价）。",
-      "verified_at": "2026-12-09T11:48:06Z"
+      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。 官方优惠价已于 2026-11-30 结束，本条为 2026-12-01 起的原价（list 价）。"
     },
     {
       "model": "gpt-5.6-terra",
@@ -424,10 +424,10 @@
         "output": "12.00"
       },
       "source_url": "https://developers.openai.com/api/docs/pricing",
+      "verified_at": "2026-09-14T04:55:51Z",
       "effective_from": null,
       "effective_until": null,
-      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。",
-      "verified_at": "2026-09-14T04:55:51Z"
+      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。"
     },
     {
       "model": "gpt-5.6-terra",
@@ -441,10 +441,10 @@
         "output": "18.00"
       },
       "source_url": "https://developers.openai.com/api/docs/pricing",
+      "verified_at": "2026-09-14T04:55:51Z",
       "effective_from": null,
       "effective_until": null,
-      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。",
-      "verified_at": "2026-09-14T04:55:51Z"
+      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。"
     },
     {
       "model": "gpt-5.6-terra",
@@ -458,10 +458,10 @@
         "output": "24.00"
       },
       "source_url": "https://developers.openai.com/api/docs/pricing",
+      "verified_at": "2026-09-14T04:55:51Z",
       "effective_from": null,
       "effective_until": null,
-      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。",
-      "verified_at": "2026-09-14T04:55:51Z"
+      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。"
     },
     {
       "model": "gpt-5.6-terra",
@@ -475,10 +475,10 @@
         "output": "36.00"
       },
       "source_url": "https://developers.openai.com/api/docs/pricing",
+      "verified_at": "2026-09-14T04:55:51Z",
       "effective_from": null,
       "effective_until": null,
-      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。",
-      "verified_at": "2026-09-14T04:55:51Z"
+      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。"
     },
     {
       "model": "gpt-5.6-terra",
@@ -492,10 +492,10 @@
         "output": "6.00"
       },
       "source_url": "https://developers.openai.com/api/docs/pricing",
+      "verified_at": "2026-09-14T04:55:51Z",
       "effective_from": null,
       "effective_until": null,
-      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。",
-      "verified_at": "2026-09-14T04:55:51Z"
+      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。"
     },
     {
       "model": "gpt-5.6-terra",
@@ -509,10 +509,10 @@
         "output": "9.00"
       },
       "source_url": "https://developers.openai.com/api/docs/pricing",
+      "verified_at": "2026-09-14T04:55:51Z",
       "effective_from": null,
       "effective_until": null,
-      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。",
-      "verified_at": "2026-09-14T04:55:51Z"
+      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。"
     },
     {
       "model": "gpt-5.6-terra",
@@ -526,10 +526,10 @@
         "output": "6.00"
       },
       "source_url": "https://developers.openai.com/api/docs/pricing",
+      "verified_at": "2026-09-14T04:55:51Z",
       "effective_from": null,
       "effective_until": null,
-      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。",
-      "verified_at": "2026-09-14T04:55:51Z"
+      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。"
     },
     {
       "model": "gpt-5.6-terra",
@@ -543,10 +543,10 @@
         "output": "9.00"
       },
       "source_url": "https://developers.openai.com/api/docs/pricing",
+      "verified_at": "2026-09-14T04:55:51Z",
       "effective_from": null,
       "effective_until": null,
-      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。",
-      "verified_at": "2026-09-14T04:55:51Z"
+      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。"
     },
     {
       "model": "gpt-5.6-luna",
@@ -560,10 +560,10 @@
         "output": "1.20"
       },
       "source_url": "https://developers.openai.com/api/docs/pricing",
+      "verified_at": "2026-09-14T04:55:51Z",
       "effective_from": null,
       "effective_until": null,
-      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。",
-      "verified_at": "2026-09-14T04:55:51Z"
+      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。"
     },
     {
       "model": "gpt-5.6-luna",
@@ -577,10 +577,10 @@
         "output": "1.80"
       },
       "source_url": "https://developers.openai.com/api/docs/pricing",
+      "verified_at": "2026-09-14T04:55:51Z",
       "effective_from": null,
       "effective_until": null,
-      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。",
-      "verified_at": "2026-09-14T04:55:51Z"
+      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。"
     },
     {
       "model": "gpt-5.6-luna",
@@ -594,10 +594,10 @@
         "output": "2.40"
       },
       "source_url": "https://developers.openai.com/api/docs/pricing",
+      "verified_at": "2026-09-14T04:55:51Z",
       "effective_from": null,
       "effective_until": null,
-      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。",
-      "verified_at": "2026-09-14T04:55:51Z"
+      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。"
     },
     {
       "model": "gpt-5.6-luna",
@@ -611,10 +611,10 @@
         "output": "3.60"
       },
       "source_url": "https://developers.openai.com/api/docs/pricing",
+      "verified_at": "2026-09-14T04:55:51Z",
       "effective_from": null,
       "effective_until": null,
-      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。",
-      "verified_at": "2026-09-14T04:55:51Z"
+      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。"
     },
     {
       "model": "gpt-5.6-luna",
@@ -628,10 +628,10 @@
         "output": "0.60"
       },
       "source_url": "https://developers.openai.com/api/docs/pricing",
+      "verified_at": "2026-09-14T04:55:51Z",
       "effective_from": null,
       "effective_until": null,
-      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。",
-      "verified_at": "2026-09-14T04:55:51Z"
+      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。"
     },
     {
       "model": "gpt-5.6-luna",
@@ -645,10 +645,10 @@
         "output": "0.90"
       },
       "source_url": "https://developers.openai.com/api/docs/pricing",
+      "verified_at": "2026-09-14T04:55:51Z",
       "effective_from": null,
       "effective_until": null,
-      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。",
-      "verified_at": "2026-09-14T04:55:51Z"
+      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。"
     },
     {
       "model": "gpt-5.6-luna",
@@ -662,10 +662,10 @@
         "output": "0.60"
       },
       "source_url": "https://developers.openai.com/api/docs/pricing",
+      "verified_at": "2026-09-14T04:55:51Z",
       "effective_from": null,
       "effective_until": null,
-      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。",
-      "verified_at": "2026-09-14T04:55:51Z"
+      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。"
     },
     {
       "model": "gpt-5.6-luna",
@@ -679,10 +679,10 @@
         "output": "0.90"
       },
       "source_url": "https://developers.openai.com/api/docs/pricing",
+      "verified_at": "2026-09-14T04:55:51Z",
       "effective_from": null,
       "effective_until": null,
-      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。",
-      "verified_at": "2026-09-14T04:55:51Z"
+      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。"
     },
     {
       "model": "gpt-5.5",
@@ -696,10 +696,10 @@
         "output": "30.00"
       },
       "source_url": "https://developers.openai.com/api/docs/pricing",
+      "verified_at": "2026-09-14T04:55:51Z",
       "effective_from": null,
       "effective_until": null,
-      "notes": "缓存写入无额外收费，写入 token 按普通输入单价计；cache_write 与 input 相同，不表示免费。 官方模型页仅列上下文窗口 1050000；报价覆盖不超过此窗口，不将其视为 API 最大可用输入承诺。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。 官方将 Standard/Batch/Flex 长上下文描述为 full session；本目录只提供当前所选费率的估算，不重建历史 session 账单；Fast 长上下文未公布，不推算。",
-      "verified_at": "2026-09-14T04:55:51Z"
+      "notes": "缓存写入无额外收费，写入 token 按普通输入单价计；cache_write 与 input 相同，不表示免费。 官方模型页仅列上下文窗口 1050000；报价覆盖不超过此窗口，不将其视为 API 最大可用输入承诺。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。 官方将 Standard/Batch/Flex 长上下文描述为 full session；本目录只提供当前所选费率的估算，不重建历史 session 账单；Fast 长上下文未公布，不推算。"
     },
     {
       "model": "gpt-5.5",
@@ -713,10 +713,10 @@
         "output": "45.00"
       },
       "source_url": "https://developers.openai.com/api/docs/pricing",
+      "verified_at": "2026-09-14T04:55:51Z",
       "effective_from": null,
       "effective_until": null,
-      "notes": "缓存写入无额外收费，写入 token 按普通输入单价计；cache_write 与 input 相同，不表示免费。 官方模型页仅列上下文窗口 1050000；报价覆盖不超过此窗口，不将其视为 API 最大可用输入承诺。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。 官方将 Standard/Batch/Flex 长上下文描述为 full session；本目录只提供当前所选费率的估算，不重建历史 session 账单；Fast 长上下文未公布，不推算。",
-      "verified_at": "2026-09-14T04:55:51Z"
+      "notes": "缓存写入无额外收费，写入 token 按普通输入单价计；cache_write 与 input 相同，不表示免费。 官方模型页仅列上下文窗口 1050000；报价覆盖不超过此窗口，不将其视为 API 最大可用输入承诺。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。 官方将 Standard/Batch/Flex 长上下文描述为 full session；本目录只提供当前所选费率的估算，不重建历史 session 账单；Fast 长上下文未公布，不推算。"
     },
     {
       "model": "gpt-5.5",
@@ -730,10 +730,10 @@
         "output": "75.00"
       },
       "source_url": "https://developers.openai.com/api/docs/pricing",
+      "verified_at": "2026-09-14T04:55:51Z",
       "effective_from": null,
       "effective_until": null,
-      "notes": "缓存写入无额外收费，写入 token 按普通输入单价计；cache_write 与 input 相同，不表示免费。 官方模型页仅列上下文窗口 1050000；报价覆盖不超过此窗口，不将其视为 API 最大可用输入承诺。 官方将 Standard/Batch/Flex 长上下文描述为 full session；本目录只提供当前所选费率的估算，不重建历史 session 账单；Fast 长上下文未公布，不推算。",
-      "verified_at": "2026-09-14T04:55:51Z"
+      "notes": "缓存写入无额外收费，写入 token 按普通输入单价计；cache_write 与 input 相同，不表示免费。 官方模型页仅列上下文窗口 1050000；报价覆盖不超过此窗口，不将其视为 API 最大可用输入承诺。 官方将 Standard/Batch/Flex 长上下文描述为 full session；本目录只提供当前所选费率的估算，不重建历史 session 账单；Fast 长上下文未公布，不推算。"
     },
     {
       "model": "gpt-5.5",
@@ -747,10 +747,10 @@
         "output": "15.00"
       },
       "source_url": "https://developers.openai.com/api/docs/pricing",
+      "verified_at": "2026-09-14T04:55:51Z",
       "effective_from": null,
       "effective_until": null,
-      "notes": "缓存写入无额外收费，写入 token 按普通输入单价计；cache_write 与 input 相同，不表示免费。 官方模型页仅列上下文窗口 1050000；报价覆盖不超过此窗口，不将其视为 API 最大可用输入承诺。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。 官方将 Standard/Batch/Flex 长上下文描述为 full session；本目录只提供当前所选费率的估算，不重建历史 session 账单；Fast 长上下文未公布，不推算。",
-      "verified_at": "2026-09-14T04:55:51Z"
+      "notes": "缓存写入无额外收费，写入 token 按普通输入单价计；cache_write 与 input 相同，不表示免费。 官方模型页仅列上下文窗口 1050000；报价覆盖不超过此窗口，不将其视为 API 最大可用输入承诺。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。 官方将 Standard/Batch/Flex 长上下文描述为 full session；本目录只提供当前所选费率的估算，不重建历史 session 账单；Fast 长上下文未公布，不推算。"
     },
     {
       "model": "gpt-5.5",
@@ -764,10 +764,10 @@
         "output": "22.50"
       },
       "source_url": "https://developers.openai.com/api/docs/pricing",
+      "verified_at": "2026-09-14T04:55:51Z",
       "effective_from": null,
       "effective_until": null,
-      "notes": "缓存写入无额外收费，写入 token 按普通输入单价计；cache_write 与 input 相同，不表示免费。 官方模型页仅列上下文窗口 1050000；报价覆盖不超过此窗口，不将其视为 API 最大可用输入承诺。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。 官方将 Standard/Batch/Flex 长上下文描述为 full session；本目录只提供当前所选费率的估算，不重建历史 session 账单；Fast 长上下文未公布，不推算。",
-      "verified_at": "2026-09-14T04:55:51Z"
+      "notes": "缓存写入无额外收费，写入 token 按普通输入单价计；cache_write 与 input 相同，不表示免费。 官方模型页仅列上下文窗口 1050000；报价覆盖不超过此窗口，不将其视为 API 最大可用输入承诺。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。 官方将 Standard/Batch/Flex 长上下文描述为 full session；本目录只提供当前所选费率的估算，不重建历史 session 账单；Fast 长上下文未公布，不推算。"
     },
     {
       "model": "gpt-5.5",
@@ -781,10 +781,10 @@
         "output": "15.00"
       },
       "source_url": "https://developers.openai.com/api/docs/pricing",
+      "verified_at": "2026-09-14T04:55:51Z",
       "effective_from": null,
       "effective_until": null,
-      "notes": "缓存写入无额外收费，写入 token 按普通输入单价计；cache_write 与 input 相同，不表示免费。 官方模型页仅列上下文窗口 1050000；报价覆盖不超过此窗口，不将其视为 API 最大可用输入承诺。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。 官方将 Standard/Batch/Flex 长上下文描述为 full session；本目录只提供当前所选费率的估算，不重建历史 session 账单；Fast 长上下文未公布，不推算。",
-      "verified_at": "2026-09-14T04:55:51Z"
+      "notes": "缓存写入无额外收费，写入 token 按普通输入单价计；cache_write 与 input 相同，不表示免费。 官方模型页仅列上下文窗口 1050000；报价覆盖不超过此窗口，不将其视为 API 最大可用输入承诺。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。 官方将 Standard/Batch/Flex 长上下文描述为 full session；本目录只提供当前所选费率的估算，不重建历史 session 账单；Fast 长上下文未公布，不推算。"
     },
     {
       "model": "gpt-5.5",
@@ -798,10 +798,10 @@
         "output": "22.50"
       },
       "source_url": "https://developers.openai.com/api/docs/pricing",
+      "verified_at": "2026-09-14T04:55:51Z",
       "effective_from": null,
       "effective_until": null,
-      "notes": "缓存写入无额外收费，写入 token 按普通输入单价计；cache_write 与 input 相同，不表示免费。 官方模型页仅列上下文窗口 1050000；报价覆盖不超过此窗口，不将其视为 API 最大可用输入承诺。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。 官方将 Standard/Batch/Flex 长上下文描述为 full session；本目录只提供当前所选费率的估算，不重建历史 session 账单；Fast 长上下文未公布，不推算。",
-      "verified_at": "2026-09-14T04:55:51Z"
+      "notes": "缓存写入无额外收费，写入 token 按普通输入单价计；cache_write 与 input 相同，不表示免费。 官方模型页仅列上下文窗口 1050000；报价覆盖不超过此窗口，不将其视为 API 最大可用输入承诺。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。 官方将 Standard/Batch/Flex 长上下文描述为 full session；本目录只提供当前所选费率的估算，不重建历史 session 账单；Fast 长上下文未公布，不推算。"
     },
     {
       "model": "gpt-5.4",
@@ -815,10 +815,10 @@
         "output": "15.00"
       },
       "source_url": "https://developers.openai.com/api/docs/pricing",
+      "verified_at": "2026-09-14T04:55:51Z",
       "effective_from": null,
       "effective_until": null,
-      "notes": "缓存写入无额外收费，写入 token 按普通输入单价计；cache_write 与 input 相同，不表示免费。 官方模型页仅列上下文窗口 1050000；报价覆盖不超过此窗口，不将其视为 API 最大可用输入承诺。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。 官方将 Standard/Batch/Flex 长上下文描述为 full session；本目录只提供当前所选费率的估算，不重建历史 session 账单；Fast 长上下文未公布，不推算。",
-      "verified_at": "2026-09-14T04:55:51Z"
+      "notes": "缓存写入无额外收费，写入 token 按普通输入单价计；cache_write 与 input 相同，不表示免费。 官方模型页仅列上下文窗口 1050000；报价覆盖不超过此窗口，不将其视为 API 最大可用输入承诺。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。 官方将 Standard/Batch/Flex 长上下文描述为 full session；本目录只提供当前所选费率的估算，不重建历史 session 账单；Fast 长上下文未公布，不推算。"
     },
     {
       "model": "gpt-5.4",
@@ -832,10 +832,10 @@
         "output": "22.50"
       },
       "source_url": "https://developers.openai.com/api/docs/pricing",
+      "verified_at": "2026-09-14T04:55:51Z",
       "effective_from": null,
       "effective_until": null,
-      "notes": "缓存写入无额外收费，写入 token 按普通输入单价计；cache_write 与 input 相同，不表示免费。 官方模型页仅列上下文窗口 1050000；报价覆盖不超过此窗口，不将其视为 API 最大可用输入承诺。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。 官方将 Standard/Batch/Flex 长上下文描述为 full session；本目录只提供当前所选费率的估算，不重建历史 session 账单；Fast 长上下文未公布，不推算。",
-      "verified_at": "2026-09-14T04:55:51Z"
+      "notes": "缓存写入无额外收费，写入 token 按普通输入单价计；cache_write 与 input 相同，不表示免费。 官方模型页仅列上下文窗口 1050000；报价覆盖不超过此窗口，不将其视为 API 最大可用输入承诺。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。 官方将 Standard/Batch/Flex 长上下文描述为 full session；本目录只提供当前所选费率的估算，不重建历史 session 账单；Fast 长上下文未公布，不推算。"
     },
     {
       "model": "gpt-5.4",
@@ -849,10 +849,10 @@
         "output": "30.00"
       },
       "source_url": "https://developers.openai.com/api/docs/pricing",
+      "verified_at": "2026-09-14T04:55:51Z",
       "effective_from": null,
       "effective_until": null,
-      "notes": "缓存写入无额外收费，写入 token 按普通输入单价计；cache_write 与 input 相同，不表示免费。 官方模型页仅列上下文窗口 1050000；报价覆盖不超过此窗口，不将其视为 API 最大可用输入承诺。 官方将 Standard/Batch/Flex 长上下文描述为 full session；本目录只提供当前所选费率的估算，不重建历史 session 账单；Fast 长上下文未公布，不推算。",
-      "verified_at": "2026-09-14T04:55:51Z"
+      "notes": "缓存写入无额外收费，写入 token 按普通输入单价计；cache_write 与 input 相同，不表示免费。 官方模型页仅列上下文窗口 1050000；报价覆盖不超过此窗口，不将其视为 API 最大可用输入承诺。 官方将 Standard/Batch/Flex 长上下文描述为 full session；本目录只提供当前所选费率的估算，不重建历史 session 账单；Fast 长上下文未公布，不推算。"
     },
     {
       "model": "gpt-5.4",
@@ -866,10 +866,10 @@
         "output": "7.50"
       },
       "source_url": "https://developers.openai.com/api/docs/pricing",
+      "verified_at": "2026-09-14T04:55:51Z",
       "effective_from": null,
       "effective_until": null,
-      "notes": "缓存写入无额外收费，写入 token 按普通输入单价计；cache_write 与 input 相同，不表示免费。 官方模型页仅列上下文窗口 1050000；报价覆盖不超过此窗口，不将其视为 API 最大可用输入承诺。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。 官方将 Standard/Batch/Flex 长上下文描述为 full session；本目录只提供当前所选费率的估算，不重建历史 session 账单；Fast 长上下文未公布，不推算。 cached_input 忠实采用官网显示值 0.13，未以 Standard 单价推算为 0.125。",
-      "verified_at": "2026-09-14T04:55:51Z"
+      "notes": "缓存写入无额外收费，写入 token 按普通输入单价计；cache_write 与 input 相同，不表示免费。 官方模型页仅列上下文窗口 1050000；报价覆盖不超过此窗口，不将其视为 API 最大可用输入承诺。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。 官方将 Standard/Batch/Flex 长上下文描述为 full session；本目录只提供当前所选费率的估算，不重建历史 session 账单；Fast 长上下文未公布，不推算。 cached_input 忠实采用官网显示值 0.13，未以 Standard 单价推算为 0.125。"
     },
     {
       "model": "gpt-5.4",
@@ -883,10 +883,10 @@
         "output": "11.25"
       },
       "source_url": "https://developers.openai.com/api/docs/pricing",
+      "verified_at": "2026-09-14T04:55:51Z",
       "effective_from": null,
       "effective_until": null,
-      "notes": "缓存写入无额外收费，写入 token 按普通输入单价计；cache_write 与 input 相同，不表示免费。 官方模型页仅列上下文窗口 1050000；报价覆盖不超过此窗口，不将其视为 API 最大可用输入承诺。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。 官方将 Standard/Batch/Flex 长上下文描述为 full session；本目录只提供当前所选费率的估算，不重建历史 session 账单；Fast 长上下文未公布，不推算。",
-      "verified_at": "2026-09-14T04:55:51Z"
+      "notes": "缓存写入无额外收费，写入 token 按普通输入单价计；cache_write 与 input 相同，不表示免费。 官方模型页仅列上下文窗口 1050000；报价覆盖不超过此窗口，不将其视为 API 最大可用输入承诺。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。 官方将 Standard/Batch/Flex 长上下文描述为 full session；本目录只提供当前所选费率的估算，不重建历史 session 账单；Fast 长上下文未公布，不推算。"
     },
     {
       "model": "gpt-5.4",
@@ -900,10 +900,10 @@
         "output": "7.50"
       },
       "source_url": "https://developers.openai.com/api/docs/pricing",
+      "verified_at": "2026-09-14T04:55:51Z",
       "effective_from": null,
       "effective_until": null,
-      "notes": "缓存写入无额外收费，写入 token 按普通输入单价计；cache_write 与 input 相同，不表示免费。 官方模型页仅列上下文窗口 1050000；报价覆盖不超过此窗口，不将其视为 API 最大可用输入承诺。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。 官方将 Standard/Batch/Flex 长上下文描述为 full session；本目录只提供当前所选费率的估算，不重建历史 session 账单；Fast 长上下文未公布，不推算。 cached_input 忠实采用官网显示值 0.13，未以 Standard 单价推算为 0.125。",
-      "verified_at": "2026-09-14T04:55:51Z"
+      "notes": "缓存写入无额外收费，写入 token 按普通输入单价计；cache_write 与 input 相同，不表示免费。 官方模型页仅列上下文窗口 1050000；报价覆盖不超过此窗口，不将其视为 API 最大可用输入承诺。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。 官方将 Standard/Batch/Flex 长上下文描述为 full session；本目录只提供当前所选费率的估算，不重建历史 session 账单；Fast 长上下文未公布，不推算。 cached_input 忠实采用官网显示值 0.13，未以 Standard 单价推算为 0.125。"
     },
     {
       "model": "gpt-5.4",
@@ -917,10 +917,10 @@
         "output": "11.25"
       },
       "source_url": "https://developers.openai.com/api/docs/pricing",
+      "verified_at": "2026-09-14T04:55:51Z",
       "effective_from": null,
       "effective_until": null,
-      "notes": "缓存写入无额外收费，写入 token 按普通输入单价计；cache_write 与 input 相同，不表示免费。 官方模型页仅列上下文窗口 1050000；报价覆盖不超过此窗口，不将其视为 API 最大可用输入承诺。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。 官方将 Standard/Batch/Flex 长上下文描述为 full session；本目录只提供当前所选费率的估算，不重建历史 session 账单；Fast 长上下文未公布，不推算。",
-      "verified_at": "2026-09-14T04:55:51Z"
+      "notes": "缓存写入无额外收费，写入 token 按普通输入单价计；cache_write 与 input 相同，不表示免费。 官方模型页仅列上下文窗口 1050000；报价覆盖不超过此窗口，不将其视为 API 最大可用输入承诺。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。 官方将 Standard/Batch/Flex 长上下文描述为 full session；本目录只提供当前所选费率的估算，不重建历史 session 账单；Fast 长上下文未公布，不推算。"
     },
     {
       "model": "gpt-5.4-mini",
@@ -934,10 +934,10 @@
         "output": "4.50"
       },
       "source_url": "https://developers.openai.com/api/docs/pricing",
+      "verified_at": "2026-09-14T04:55:51Z",
       "effective_from": null,
       "effective_until": null,
-      "notes": "缓存写入无额外收费，写入 token 按普通输入单价计；cache_write 与 input 相同，不表示免费。 官方模型页最大输入 272000 tokens。",
-      "verified_at": "2026-09-14T04:55:51Z"
+      "notes": "缓存写入无额外收费，写入 token 按普通输入单价计；cache_write 与 input 相同，不表示免费。 官方模型页最大输入 272000 tokens。"
     },
     {
       "model": "gpt-5.4-mini",
@@ -951,10 +951,10 @@
         "output": "9.00"
       },
       "source_url": "https://developers.openai.com/api/docs/pricing",
+      "verified_at": "2026-09-14T04:55:51Z",
       "effective_from": null,
       "effective_until": null,
-      "notes": "缓存写入无额外收费，写入 token 按普通输入单价计；cache_write 与 input 相同，不表示免费。 官方模型页最大输入 272000 tokens。",
-      "verified_at": "2026-09-14T04:55:51Z"
+      "notes": "缓存写入无额外收费，写入 token 按普通输入单价计；cache_write 与 input 相同，不表示免费。 官方模型页最大输入 272000 tokens。"
     },
     {
       "model": "gpt-5.4-mini",
@@ -968,10 +968,10 @@
         "output": "2.25"
       },
       "source_url": "https://developers.openai.com/api/docs/pricing",
+      "verified_at": "2026-09-14T04:55:51Z",
       "effective_from": null,
       "effective_until": null,
-      "notes": "缓存写入无额外收费，写入 token 按普通输入单价计；cache_write 与 input 相同，不表示免费。 官方模型页最大输入 272000 tokens。",
-      "verified_at": "2026-09-14T04:55:51Z"
+      "notes": "缓存写入无额外收费，写入 token 按普通输入单价计；cache_write 与 input 相同，不表示免费。 官方模型页最大输入 272000 tokens。"
     },
     {
       "model": "gpt-5.4-mini",
@@ -985,10 +985,10 @@
         "output": "2.25"
       },
       "source_url": "https://developers.openai.com/api/docs/pricing",
+      "verified_at": "2026-09-14T04:55:51Z",
       "effective_from": null,
       "effective_until": null,
-      "notes": "缓存写入无额外收费，写入 token 按普通输入单价计；cache_write 与 input 相同，不表示免费。 官方模型页最大输入 272000 tokens。",
-      "verified_at": "2026-09-14T04:55:51Z"
+      "notes": "缓存写入无额外收费，写入 token 按普通输入单价计；cache_write 与 input 相同，不表示免费。 官方模型页最大输入 272000 tokens。"
     },
     {
       "model": "gpt-5.4-nano",
@@ -1002,10 +1002,10 @@
         "output": "1.25"
       },
       "source_url": "https://developers.openai.com/api/docs/pricing",
+      "verified_at": "2026-09-14T04:55:51Z",
       "effective_from": null,
       "effective_until": null,
-      "notes": "缓存写入无额外收费，写入 token 按普通输入单价计；cache_write 与 input 相同，不表示免费。 官方模型页最大输入 272000 tokens。",
-      "verified_at": "2026-09-14T04:55:51Z"
+      "notes": "缓存写入无额外收费，写入 token 按普通输入单价计；cache_write 与 input 相同，不表示免费。 官方模型页最大输入 272000 tokens。"
     },
     {
       "model": "gpt-5.4-nano",
@@ -1019,10 +1019,10 @@
         "output": "0.625"
       },
       "source_url": "https://developers.openai.com/api/docs/pricing",
+      "verified_at": "2026-09-14T04:55:51Z",
       "effective_from": null,
       "effective_until": null,
-      "notes": "缓存写入无额外收费，写入 token 按普通输入单价计；cache_write 与 input 相同，不表示免费。 官方模型页最大输入 272000 tokens。",
-      "verified_at": "2026-09-14T04:55:51Z"
+      "notes": "缓存写入无额外收费，写入 token 按普通输入单价计；cache_write 与 input 相同，不表示免费。 官方模型页最大输入 272000 tokens。"
     },
     {
       "model": "gpt-5.4-nano",
@@ -1036,10 +1036,10 @@
         "output": "0.625"
       },
       "source_url": "https://developers.openai.com/api/docs/pricing",
+      "verified_at": "2026-09-14T04:55:51Z",
       "effective_from": null,
       "effective_until": null,
-      "notes": "缓存写入无额外收费，写入 token 按普通输入单价计；cache_write 与 input 相同，不表示免费。 官方模型页最大输入 272000 tokens。",
-      "verified_at": "2026-09-14T04:55:51Z"
+      "notes": "缓存写入无额外收费，写入 token 按普通输入单价计；cache_write 与 input 相同，不表示免费。 官方模型页最大输入 272000 tokens。"
     },
     {
       "model": "gpt-5.2",
@@ -1053,10 +1053,10 @@
         "output": "14.00"
       },
       "source_url": "https://developers.openai.com/api/docs/pricing",
+      "verified_at": "2026-09-14T04:55:51Z",
       "effective_from": null,
       "effective_until": null,
-      "notes": "缓存写入无额外收费，写入 token 按普通输入单价计；cache_write 与 input 相同，不表示免费。 官方模型页仅列上下文窗口 400000；报价覆盖不超过此窗口，不将其视为 API 最大可用输入承诺。",
-      "verified_at": "2026-09-14T04:55:51Z"
+      "notes": "缓存写入无额外收费，写入 token 按普通输入单价计；cache_write 与 input 相同，不表示免费。 官方模型页仅列上下文窗口 400000；报价覆盖不超过此窗口，不将其视为 API 最大可用输入承诺。"
     },
     {
       "model": "gpt-5.2",
@@ -1070,10 +1070,10 @@
         "output": "28.00"
       },
       "source_url": "https://developers.openai.com/api/docs/pricing",
+      "verified_at": "2026-09-14T04:55:51Z",
       "effective_from": null,
       "effective_until": null,
-      "notes": "缓存写入无额外收费，写入 token 按普通输入单价计；cache_write 与 input 相同，不表示免费。 官方模型页仅列上下文窗口 400000；报价覆盖不超过此窗口，不将其视为 API 最大可用输入承诺。",
-      "verified_at": "2026-09-14T04:55:51Z"
+      "notes": "缓存写入无额外收费，写入 token 按普通输入单价计；cache_write 与 input 相同，不表示免费。 官方模型页仅列上下文窗口 400000；报价覆盖不超过此窗口，不将其视为 API 最大可用输入承诺。"
     },
     {
       "model": "gpt-5.2",
@@ -1087,10 +1087,10 @@
         "output": "7.00"
       },
       "source_url": "https://developers.openai.com/api/docs/pricing",
+      "verified_at": "2026-09-14T04:55:51Z",
       "effective_from": null,
       "effective_until": null,
-      "notes": "缓存写入无额外收费，写入 token 按普通输入单价计；cache_write 与 input 相同，不表示免费。 官方模型页仅列上下文窗口 400000；报价覆盖不超过此窗口，不将其视为 API 最大可用输入承诺。",
-      "verified_at": "2026-09-14T04:55:51Z"
+      "notes": "缓存写入无额外收费，写入 token 按普通输入单价计；cache_write 与 input 相同，不表示免费。 官方模型页仅列上下文窗口 400000；报价覆盖不超过此窗口，不将其视为 API 最大可用输入承诺。"
     },
     {
       "model": "gpt-5.2",
@@ -1104,10 +1104,10 @@
         "output": "7.00"
       },
       "source_url": "https://developers.openai.com/api/docs/pricing",
+      "verified_at": "2026-09-14T04:55:51Z",
       "effective_from": null,
       "effective_until": null,
-      "notes": "缓存写入无额外收费，写入 token 按普通输入单价计；cache_write 与 input 相同，不表示免费。 官方模型页仅列上下文窗口 400000；报价覆盖不超过此窗口，不将其视为 API 最大可用输入承诺。",
-      "verified_at": "2026-09-14T04:55:51Z"
+      "notes": "缓存写入无额外收费，写入 token 按普通输入单价计；cache_write 与 input 相同，不表示免费。 官方模型页仅列上下文窗口 400000；报价覆盖不超过此窗口，不将其视为 API 最大可用输入承诺。"
     },
     {
       "model": "gpt-5.1",
@@ -1121,10 +1121,10 @@
         "output": "10.00"
       },
       "source_url": "https://developers.openai.com/api/docs/pricing",
+      "verified_at": "2026-09-14T04:55:51Z",
       "effective_from": null,
       "effective_until": null,
-      "notes": "缓存写入无额外收费，写入 token 按普通输入单价计；cache_write 与 input 相同，不表示免费。 官方模型页仅列上下文窗口 400000；报价覆盖不超过此窗口，不将其视为 API 最大可用输入承诺。",
-      "verified_at": "2026-09-14T04:55:51Z"
+      "notes": "缓存写入无额外收费，写入 token 按普通输入单价计；cache_write 与 input 相同，不表示免费。 官方模型页仅列上下文窗口 400000；报价覆盖不超过此窗口，不将其视为 API 最大可用输入承诺。"
     },
     {
       "model": "gpt-5.1",
@@ -1138,10 +1138,10 @@
         "output": "20.00"
       },
       "source_url": "https://developers.openai.com/api/docs/pricing",
+      "verified_at": "2026-09-14T04:55:51Z",
       "effective_from": null,
       "effective_until": null,
-      "notes": "缓存写入无额外收费，写入 token 按普通输入单价计；cache_write 与 input 相同，不表示免费。 官方模型页仅列上下文窗口 400000；报价覆盖不超过此窗口，不将其视为 API 最大可用输入承诺。",
-      "verified_at": "2026-09-14T04:55:51Z"
+      "notes": "缓存写入无额外收费，写入 token 按普通输入单价计；cache_write 与 input 相同，不表示免费。 官方模型页仅列上下文窗口 400000；报价覆盖不超过此窗口，不将其视为 API 最大可用输入承诺。"
     },
     {
       "model": "gpt-5.1",
@@ -1155,10 +1155,10 @@
         "output": "5.00"
       },
       "source_url": "https://developers.openai.com/api/docs/pricing",
+      "verified_at": "2026-09-14T04:55:51Z",
       "effective_from": null,
       "effective_until": null,
-      "notes": "缓存写入无额外收费，写入 token 按普通输入单价计；cache_write 与 input 相同，不表示免费。 官方模型页仅列上下文窗口 400000；报价覆盖不超过此窗口，不将其视为 API 最大可用输入承诺。",
-      "verified_at": "2026-09-14T04:55:51Z"
+      "notes": "缓存写入无额外收费，写入 token 按普通输入单价计；cache_write 与 input 相同，不表示免费。 官方模型页仅列上下文窗口 400000；报价覆盖不超过此窗口，不将其视为 API 最大可用输入承诺。"
     },
     {
       "model": "gpt-5.1",
@@ -1172,10 +1172,10 @@
         "output": "5.00"
       },
       "source_url": "https://developers.openai.com/api/docs/pricing",
+      "verified_at": "2026-09-14T04:55:51Z",
       "effective_from": null,
       "effective_until": null,
-      "notes": "缓存写入无额外收费，写入 token 按普通输入单价计；cache_write 与 input 相同，不表示免费。 官方模型页仅列上下文窗口 400000；报价覆盖不超过此窗口，不将其视为 API 最大可用输入承诺。",
-      "verified_at": "2026-09-14T04:55:51Z"
+      "notes": "缓存写入无额外收费，写入 token 按普通输入单价计；cache_write 与 input 相同，不表示免费。 官方模型页仅列上下文窗口 400000；报价覆盖不超过此窗口，不将其视为 API 最大可用输入承诺。"
     },
     {
       "model": "gpt-5",
@@ -1189,10 +1189,10 @@
         "output": "10.00"
       },
       "source_url": "https://developers.openai.com/api/docs/pricing",
+      "verified_at": "2026-09-14T04:55:51Z",
       "effective_from": null,
       "effective_until": null,
-      "notes": "缓存写入无额外收费，写入 token 按普通输入单价计；cache_write 与 input 相同，不表示免费。 官方模型页最大输入 272000 tokens。",
-      "verified_at": "2026-09-14T04:55:51Z"
+      "notes": "缓存写入无额外收费，写入 token 按普通输入单价计；cache_write 与 input 相同，不表示免费。 官方模型页最大输入 272000 tokens。"
     },
     {
       "model": "gpt-5",
@@ -1206,10 +1206,10 @@
         "output": "20.00"
       },
       "source_url": "https://developers.openai.com/api/docs/pricing",
+      "verified_at": "2026-09-14T04:55:51Z",
       "effective_from": null,
       "effective_until": null,
-      "notes": "缓存写入无额外收费，写入 token 按普通输入单价计；cache_write 与 input 相同，不表示免费。 官方模型页最大输入 272000 tokens。",
-      "verified_at": "2026-09-14T04:55:51Z"
+      "notes": "缓存写入无额外收费，写入 token 按普通输入单价计；cache_write 与 input 相同，不表示免费。 官方模型页最大输入 272000 tokens。"
     },
     {
       "model": "gpt-5",
@@ -1223,10 +1223,10 @@
         "output": "5.00"
       },
       "source_url": "https://developers.openai.com/api/docs/pricing",
+      "verified_at": "2026-09-14T04:55:51Z",
       "effective_from": null,
       "effective_until": null,
-      "notes": "缓存写入无额外收费，写入 token 按普通输入单价计；cache_write 与 input 相同，不表示免费。 官方模型页最大输入 272000 tokens。",
-      "verified_at": "2026-09-14T04:55:51Z"
+      "notes": "缓存写入无额外收费，写入 token 按普通输入单价计；cache_write 与 input 相同，不表示免费。 官方模型页最大输入 272000 tokens。"
     },
     {
       "model": "gpt-5",
@@ -1240,10 +1240,10 @@
         "output": "5.00"
       },
       "source_url": "https://developers.openai.com/api/docs/pricing",
+      "verified_at": "2026-09-14T04:55:51Z",
       "effective_from": null,
       "effective_until": null,
-      "notes": "缓存写入无额外收费，写入 token 按普通输入单价计；cache_write 与 input 相同，不表示免费。 官方模型页最大输入 272000 tokens。",
-      "verified_at": "2026-09-14T04:55:51Z"
+      "notes": "缓存写入无额外收费，写入 token 按普通输入单价计；cache_write 与 input 相同，不表示免费。 官方模型页最大输入 272000 tokens。"
     },
     {
       "model": "gpt-5-mini",
@@ -1257,10 +1257,10 @@
         "output": "2.00"
       },
       "source_url": "https://developers.openai.com/api/docs/pricing",
+      "verified_at": "2026-09-14T04:55:51Z",
       "effective_from": null,
       "effective_until": null,
-      "notes": "缓存写入无额外收费，写入 token 按普通输入单价计；cache_write 与 input 相同，不表示免费。 官方模型页最大输入 272000 tokens。",
-      "verified_at": "2026-09-14T04:55:51Z"
+      "notes": "缓存写入无额外收费，写入 token 按普通输入单价计；cache_write 与 input 相同，不表示免费。 官方模型页最大输入 272000 tokens。"
     },
     {
       "model": "gpt-5-mini",
@@ -1274,10 +1274,10 @@
         "output": "3.60"
       },
       "source_url": "https://developers.openai.com/api/docs/pricing",
+      "verified_at": "2026-09-14T04:55:51Z",
       "effective_from": null,
       "effective_until": null,
-      "notes": "缓存写入无额外收费，写入 token 按普通输入单价计；cache_write 与 input 相同，不表示免费。 官方模型页最大输入 272000 tokens。",
-      "verified_at": "2026-09-14T04:55:51Z"
+      "notes": "缓存写入无额外收费，写入 token 按普通输入单价计；cache_write 与 input 相同，不表示免费。 官方模型页最大输入 272000 tokens。"
     },
     {
       "model": "gpt-5-mini",
@@ -1291,10 +1291,10 @@
         "output": "1.00"
       },
       "source_url": "https://developers.openai.com/api/docs/pricing",
+      "verified_at": "2026-09-14T04:55:51Z",
       "effective_from": null,
       "effective_until": null,
-      "notes": "缓存写入无额外收费，写入 token 按普通输入单价计；cache_write 与 input 相同，不表示免费。 官方模型页最大输入 272000 tokens。",
-      "verified_at": "2026-09-14T04:55:51Z"
+      "notes": "缓存写入无额外收费，写入 token 按普通输入单价计；cache_write 与 input 相同，不表示免费。 官方模型页最大输入 272000 tokens。"
     },
     {
       "model": "gpt-5-mini",
@@ -1308,10 +1308,10 @@
         "output": "1.00"
       },
       "source_url": "https://developers.openai.com/api/docs/pricing",
+      "verified_at": "2026-09-14T04:55:51Z",
       "effective_from": null,
       "effective_until": null,
-      "notes": "缓存写入无额外收费，写入 token 按普通输入单价计；cache_write 与 input 相同，不表示免费。 官方模型页最大输入 272000 tokens。",
-      "verified_at": "2026-09-14T04:55:51Z"
+      "notes": "缓存写入无额外收费，写入 token 按普通输入单价计；cache_write 与 input 相同，不表示免费。 官方模型页最大输入 272000 tokens。"
     },
     {
       "model": "gpt-5-nano",
@@ -1325,10 +1325,10 @@
         "output": "0.40"
       },
       "source_url": "https://developers.openai.com/api/docs/pricing",
+      "verified_at": "2026-09-14T04:55:51Z",
       "effective_from": null,
       "effective_until": null,
-      "notes": "缓存写入无额外收费，写入 token 按普通输入单价计；cache_write 与 input 相同，不表示免费。 官方模型页最大输入 272000 tokens。",
-      "verified_at": "2026-09-14T04:55:51Z"
+      "notes": "缓存写入无额外收费，写入 token 按普通输入单价计；cache_write 与 input 相同，不表示免费。 官方模型页最大输入 272000 tokens。"
     },
     {
       "model": "gpt-5-nano",
@@ -1342,10 +1342,10 @@
         "output": "0.20"
       },
       "source_url": "https://developers.openai.com/api/docs/pricing",
+      "verified_at": "2026-09-14T04:55:51Z",
       "effective_from": null,
       "effective_until": null,
-      "notes": "缓存写入无额外收费，写入 token 按普通输入单价计；cache_write 与 input 相同，不表示免费。 官方模型页最大输入 272000 tokens。",
-      "verified_at": "2026-09-14T04:55:51Z"
+      "notes": "缓存写入无额外收费，写入 token 按普通输入单价计；cache_write 与 input 相同，不表示免费。 官方模型页最大输入 272000 tokens。"
     },
     {
       "model": "gpt-5-nano",
@@ -1359,10 +1359,10 @@
         "output": "0.20"
       },
       "source_url": "https://developers.openai.com/api/docs/pricing",
+      "verified_at": "2026-09-14T04:55:51Z",
       "effective_from": null,
       "effective_until": null,
-      "notes": "缓存写入无额外收费，写入 token 按普通输入单价计；cache_write 与 input 相同，不表示免费。 官方模型页最大输入 272000 tokens。",
-      "verified_at": "2026-09-14T04:55:51Z"
+      "notes": "缓存写入无额外收费，写入 token 按普通输入单价计；cache_write 与 input 相同，不表示免费。 官方模型页最大输入 272000 tokens。"
     },
     {
       "model": "gpt-5.3-codex",
@@ -1376,10 +1376,10 @@
         "output": "14"
       },
       "source_url": "https://developers.openai.com/api/docs/models/gpt-5.3-codex",
+      "verified_at": "2026-09-14T04:55:51Z",
       "effective_from": null,
       "effective_until": null,
-      "notes": "缓存写入无额外收费，写入 token 按普通输入单价计；cache_write 与 input 相同，不表示免费。 官方模型页最大输入 272000 tokens。 仅列有官方单价的服务档位；缺失档位不由 Standard 倍率推算。",
-      "verified_at": "2026-09-14T04:55:51Z"
+      "notes": "缓存写入无额外收费，写入 token 按普通输入单价计；cache_write 与 input 相同，不表示免费。 官方模型页最大输入 272000 tokens。 仅列有官方单价的服务档位；缺失档位不由 Standard 倍率推算。"
     },
     {
       "model": "gpt-5.3-codex",
@@ -1393,10 +1393,10 @@
         "output": "28.00"
       },
       "source_url": "https://developers.openai.com/api/docs/pricing",
+      "verified_at": "2026-09-14T04:55:51Z",
       "effective_from": null,
       "effective_until": null,
-      "notes": "缓存写入无额外收费，写入 token 按普通输入单价计；cache_write 与 input 相同，不表示免费。 官方模型页最大输入 272000 tokens。 仅列有官方单价的服务档位；缺失档位不由 Standard 倍率推算。",
-      "verified_at": "2026-09-14T04:55:51Z"
+      "notes": "缓存写入无额外收费，写入 token 按普通输入单价计；cache_write 与 input 相同，不表示免费。 官方模型页最大输入 272000 tokens。 仅列有官方单价的服务档位；缺失档位不由 Standard 倍率推算。"
     },
     {
       "model": "gpt-5.2-codex",
@@ -1410,10 +1410,10 @@
         "output": "14"
       },
       "source_url": "https://developers.openai.com/api/docs/models/gpt-5.2-codex",
+      "verified_at": "2026-09-14T04:55:51Z",
       "effective_from": null,
       "effective_until": null,
-      "notes": "缓存写入无额外收费，写入 token 按普通输入单价计；cache_write 与 input 相同，不表示免费。 官方模型页最大输入 272000 tokens。 仅列有官方单价的服务档位；缺失档位不由 Standard 倍率推算。",
-      "verified_at": "2026-09-14T04:55:51Z"
+      "notes": "缓存写入无额外收费，写入 token 按普通输入单价计；cache_write 与 input 相同，不表示免费。 官方模型页最大输入 272000 tokens。 仅列有官方单价的服务档位；缺失档位不由 Standard 倍率推算。"
     },
     {
       "model": "gpt-5.1-codex-max",
@@ -1427,10 +1427,10 @@
         "output": "10"
       },
       "source_url": "https://developers.openai.com/api/docs/models/gpt-5.1-codex-max",
+      "verified_at": "2026-09-14T04:55:51Z",
       "effective_from": null,
       "effective_until": null,
-      "notes": "缓存写入无额外收费，写入 token 按普通输入单价计；cache_write 与 input 相同，不表示免费。 官方模型页仅列上下文窗口 400000；报价覆盖不超过此窗口，不将其视为 API 最大可用输入承诺。 仅列有官方单价的服务档位；缺失档位不由 Standard 倍率推算。",
-      "verified_at": "2026-09-14T04:55:51Z"
+      "notes": "缓存写入无额外收费，写入 token 按普通输入单价计；cache_write 与 input 相同，不表示免费。 官方模型页仅列上下文窗口 400000；报价覆盖不超过此窗口，不将其视为 API 最大可用输入承诺。 仅列有官方单价的服务档位；缺失档位不由 Standard 倍率推算。"
     },
     {
       "model": "gpt-5.1-codex",
@@ -1444,10 +1444,10 @@
         "output": "10"
       },
       "source_url": "https://developers.openai.com/api/docs/models/gpt-5.1-codex",
+      "verified_at": "2026-09-14T04:55:51Z",
       "effective_from": null,
       "effective_until": null,
-      "notes": "缓存写入无额外收费，写入 token 按普通输入单价计；cache_write 与 input 相同，不表示免费。 官方模型页仅列上下文窗口 400000；报价覆盖不超过此窗口，不将其视为 API 最大可用输入承诺。 仅列有官方单价的服务档位；缺失档位不由 Standard 倍率推算。",
-      "verified_at": "2026-09-14T04:55:51Z"
+      "notes": "缓存写入无额外收费，写入 token 按普通输入单价计；cache_write 与 input 相同，不表示免费。 官方模型页仅列上下文窗口 400000；报价覆盖不超过此窗口，不将其视为 API 最大可用输入承诺。 仅列有官方单价的服务档位；缺失档位不由 Standard 倍率推算。"
     },
     {
       "model": "gpt-5.1-codex-mini",
@@ -1461,10 +1461,10 @@
         "output": "2"
       },
       "source_url": "https://developers.openai.com/api/docs/models/gpt-5.1-codex-mini",
+      "verified_at": "2026-09-14T04:55:51Z",
       "effective_from": null,
       "effective_until": null,
-      "notes": "缓存写入无额外收费，写入 token 按普通输入单价计；cache_write 与 input 相同，不表示免费。 官方模型页仅列上下文窗口 400000；报价覆盖不超过此窗口，不将其视为 API 最大可用输入承诺。 仅列有官方单价的服务档位；缺失档位不由 Standard 倍率推算。",
-      "verified_at": "2026-09-14T04:55:51Z"
+      "notes": "缓存写入无额外收费，写入 token 按普通输入单价计；cache_write 与 input 相同，不表示免费。 官方模型页仅列上下文窗口 400000；报价覆盖不超过此窗口，不将其视为 API 最大可用输入承诺。 仅列有官方单价的服务档位；缺失档位不由 Standard 倍率推算。"
     },
     {
       "model": "gpt-5-codex",
@@ -1478,10 +1478,10 @@
         "output": "10"
       },
       "source_url": "https://developers.openai.com/api/docs/models/gpt-5-codex",
+      "verified_at": "2026-09-14T04:55:51Z",
       "effective_from": null,
       "effective_until": null,
-      "notes": "缓存写入无额外收费，写入 token 按普通输入单价计；cache_write 与 input 相同，不表示免费。 官方模型页最大输入 272000 tokens。 仅列有官方单价的服务档位；缺失档位不由 Standard 倍率推算。",
-      "verified_at": "2026-09-14T04:55:51Z"
+      "notes": "缓存写入无额外收费，写入 token 按普通输入单价计；cache_write 与 input 相同，不表示免费。 官方模型页最大输入 272000 tokens。 仅列有官方单价的服务档位；缺失档位不由 Standard 倍率推算。"
     },
     {
       "model": "codex-mini-latest",
@@ -1495,10 +1495,10 @@
         "output": "6"
       },
       "source_url": "https://developers.openai.com/api/docs/models/codex-mini-latest",
+      "verified_at": "2026-09-14T04:55:51Z",
       "effective_from": null,
       "effective_until": null,
-      "notes": "缓存写入无额外收费，写入 token 按普通输入单价计；cache_write 与 input 相同，不表示免费。 官方模型页仅列上下文窗口 200000；报价覆盖不超过此窗口，不将其视为 API 最大可用输入承诺。 仅列有官方单价的服务档位；缺失档位不由 Standard 倍率推算。",
-      "verified_at": "2026-09-14T04:55:51Z"
+      "notes": "缓存写入无额外收费，写入 token 按普通输入单价计；cache_write 与 input 相同，不表示免费。 官方模型页仅列上下文窗口 200000；报价覆盖不超过此窗口，不将其视为 API 最大可用输入承诺。 仅列有官方单价的服务档位；缺失档位不由 Standard 倍率推算。"
     },
     {
       "model": "gpt-6-astra",
@@ -1512,10 +1512,10 @@
         "output": "300.00"
       },
       "source_url": "https://developers.openai.com/api/docs/pricing",
+      "verified_at": "2026-10-22T08:43:46.981407Z",
       "effective_from": null,
       "effective_until": null,
-      "notes": "官方 Ultrafast API 独立费率；cache_write 对应 30m 写入。输入超过 272000 时整次请求使用长上下文费率。套餐包含额度 8 倍及 credits 6 倍不参与此 USD 报价。",
-      "verified_at": "2026-10-22T08:43:46.981407Z"
+      "notes": "官方 Ultrafast API 独立费率；cache_write 对应 30m 写入。输入超过 272000 时整次请求使用长上下文费率。套餐包含额度 8 倍及 credits 6 倍不参与此 USD 报价。"
     },
     {
       "model": "gpt-6-astra",
@@ -1529,10 +1529,10 @@
         "output": "450.00"
       },
       "source_url": "https://developers.openai.com/api/docs/pricing",
+      "verified_at": "2026-10-22T08:43:46.981407Z",
       "effective_from": null,
       "effective_until": null,
-      "notes": "官方 Ultrafast API 独立费率；cache_write 对应 30m 写入。输入超过 272000 时整次请求使用长上下文费率。套餐包含额度 8 倍及 credits 6 倍不参与此 USD 报价。",
-      "verified_at": "2026-10-22T08:43:46.981407Z"
+      "notes": "官方 Ultrafast API 独立费率；cache_write 对应 30m 写入。输入超过 272000 时整次请求使用长上下文费率。套餐包含额度 8 倍及 credits 6 倍不参与此 USD 报价。"
     },
     {
       "model": "gpt-6.1-sol",
@@ -1546,10 +1546,10 @@
         "output": "60.00"
       },
       "source_url": "https://developers.openai.com/api/docs/pricing",
+      "verified_at": "2026-10-22T08:43:46.981407Z",
       "effective_from": null,
       "effective_until": null,
-      "notes": "官方 Ultrafast API 独立费率；cache_write 对应 30m 写入。输入超过 272000 时整次请求使用长上下文费率。套餐包含额度 8 倍及 credits 6 倍不参与此 USD 报价。",
-      "verified_at": "2026-10-22T08:43:46.981407Z"
+      "notes": "官方 Ultrafast API 独立费率；cache_write 对应 30m 写入。输入超过 272000 时整次请求使用长上下文费率。套餐包含额度 8 倍及 credits 6 倍不参与此 USD 报价。"
     },
     {
       "model": "gpt-6.1-sol",
@@ -1563,10 +1563,10 @@
         "output": "90.00"
       },
       "source_url": "https://developers.openai.com/api/docs/pricing",
+      "verified_at": "2026-10-22T08:43:46.981407Z",
       "effective_from": null,
       "effective_until": null,
-      "notes": "官方 Ultrafast API 独立费率；cache_write 对应 30m 写入。输入超过 272000 时整次请求使用长上下文费率。套餐包含额度 8 倍及 credits 6 倍不参与此 USD 报价。",
-      "verified_at": "2026-10-22T08:43:46.981407Z"
+      "notes": "官方 Ultrafast API 独立费率；cache_write 对应 30m 写入。输入超过 272000 时整次请求使用长上下文费率。套餐包含额度 8 倍及 credits 6 倍不参与此 USD 报价。"
     },
     {
       "model": "gpt-6.2-astra",
@@ -1580,10 +1580,10 @@
         "output": "40.00"
       },
       "source_url": "https://developers.openai.com/api/docs/pricing",
+      "verified_at": "2026-12-09T08:22:22Z",
       "effective_from": null,
       "effective_until": null,
-      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。 cache_write 为 30m 写入价；12h 写入另价（官方为同档普通输入的 2.5 倍），本目录不覆盖。",
-      "verified_at": "2026-12-09T08:22:22Z"
+      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。 cache_write 为 30m 写入价；12h 写入另价（官方为同档普通输入的 2.5 倍），本目录不覆盖。"
     },
     {
       "model": "gpt-6.2-astra",
@@ -1597,10 +1597,10 @@
         "output": "60.00"
       },
       "source_url": "https://developers.openai.com/api/docs/pricing",
+      "verified_at": "2026-12-09T08:22:22Z",
       "effective_from": null,
       "effective_until": null,
-      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。 cache_write 为 30m 写入价；12h 写入另价（官方为同档普通输入的 2.5 倍），本目录不覆盖。",
-      "verified_at": "2026-12-09T08:22:22Z"
+      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。 cache_write 为 30m 写入价；12h 写入另价（官方为同档普通输入的 2.5 倍），本目录不覆盖。"
     },
     {
       "model": "gpt-6.2-astra",
@@ -1614,10 +1614,10 @@
         "output": "80.00"
       },
       "source_url": "https://developers.openai.com/api/docs/pricing",
+      "verified_at": "2026-12-09T08:22:22Z",
       "effective_from": null,
       "effective_until": null,
-      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。 cache_write 为 30m 写入价；12h 写入另价（官方为同档普通输入的 2.5 倍），本目录不覆盖。 Fast 为同上下文长度 Standard 的 2 倍。",
-      "verified_at": "2026-12-09T08:22:22Z"
+      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。 cache_write 为 30m 写入价；12h 写入另价（官方为同档普通输入的 2.5 倍），本目录不覆盖。 Fast 为同上下文长度 Standard 的 2 倍。"
     },
     {
       "model": "gpt-6.2-astra",
@@ -1631,10 +1631,10 @@
         "output": "120.00"
       },
       "source_url": "https://developers.openai.com/api/docs/pricing",
+      "verified_at": "2026-12-09T08:22:22Z",
       "effective_from": null,
       "effective_until": null,
-      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。 cache_write 为 30m 写入价；12h 写入另价（官方为同档普通输入的 2.5 倍），本目录不覆盖。 Fast 为同上下文长度 Standard 的 2 倍。",
-      "verified_at": "2026-12-09T08:22:22Z"
+      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。 cache_write 为 30m 写入价；12h 写入另价（官方为同档普通输入的 2.5 倍），本目录不覆盖。 Fast 为同上下文长度 Standard 的 2 倍。"
     },
     {
       "model": "gpt-6.2-astra",
@@ -1648,10 +1648,10 @@
         "output": "120.00"
       },
       "source_url": "https://developers.openai.com/api/docs/pricing",
+      "verified_at": "2026-12-09T08:22:22Z",
       "effective_from": null,
       "effective_until": "2027-02-28T23:59:59.999999-08:00",
-      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。 cache_write 为 30m 写入价；12h 写入另价（官方为同档普通输入的 2.5 倍），本目录不覆盖。 官方 GPT-6.2 Ultrafast 推广价：至 2027-02-28（太平洋时间）为 Standard 的 3 倍；2027-03-01（太平洋时间）起为 6 倍的 list 价（本记录不含 list 价，schema v1 无法与本记录并存）。 报价逻辑不按 effective_until 切换，2027-03-01 前须换目录版本。官方 Ultrafast 仅 US 数据驻留。",
-      "verified_at": "2026-12-09T08:22:22Z"
+      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。 cache_write 为 30m 写入价；12h 写入另价（官方为同档普通输入的 2.5 倍），本目录不覆盖。 官方 GPT-6.2 Ultrafast 推广价：至 2027-02-28（太平洋时间）为 Standard 的 3 倍；2027-03-01（太平洋时间）起为 6 倍的 list 价（本记录不含 list 价，schema v1 无法与本记录并存）。 报价逻辑不按 effective_until 切换，2027-03-01 前须换目录版本。官方 Ultrafast 仅 US 数据驻留。"
     },
     {
       "model": "gpt-6.2-astra",
@@ -1665,10 +1665,10 @@
         "output": "180.00"
       },
       "source_url": "https://developers.openai.com/api/docs/pricing",
+      "verified_at": "2026-12-09T08:22:22Z",
       "effective_from": null,
       "effective_until": "2027-02-28T23:59:59.999999-08:00",
-      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。 cache_write 为 30m 写入价；12h 写入另价（官方为同档普通输入的 2.5 倍），本目录不覆盖。 官方 GPT-6.2 Ultrafast 推广价：至 2027-02-28（太平洋时间）为 Standard 的 3 倍；2027-03-01（太平洋时间）起为 6 倍的 list 价（本记录不含 list 价，schema v1 无法与本记录并存）。 报价逻辑不按 effective_until 切换，2027-03-01 前须换目录版本。官方 Ultrafast 仅 US 数据驻留。",
-      "verified_at": "2026-12-09T08:22:22Z"
+      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。 cache_write 为 30m 写入价；12h 写入另价（官方为同档普通输入的 2.5 倍），本目录不覆盖。 官方 GPT-6.2 Ultrafast 推广价：至 2027-02-28（太平洋时间）为 Standard 的 3 倍；2027-03-01（太平洋时间）起为 6 倍的 list 价（本记录不含 list 价，schema v1 无法与本记录并存）。 报价逻辑不按 effective_until 切换，2027-03-01 前须换目录版本。官方 Ultrafast 仅 US 数据驻留。"
     },
     {
       "model": "gpt-6.2-astra",
@@ -1682,10 +1682,10 @@
         "output": "20.00"
       },
       "source_url": "https://developers.openai.com/api/docs/pricing",
+      "verified_at": "2026-12-09T08:22:22Z",
       "effective_from": null,
       "effective_until": null,
-      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。 cache_write 为 30m 写入价；12h 写入另价（官方为同档普通输入的 2.5 倍），本目录不覆盖。 Batch 为 Standard 的 50%。",
-      "verified_at": "2026-12-09T08:22:22Z"
+      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。 cache_write 为 30m 写入价；12h 写入另价（官方为同档普通输入的 2.5 倍），本目录不覆盖。 Batch 为 Standard 的 50%。"
     },
     {
       "model": "gpt-6.2-astra",
@@ -1699,10 +1699,10 @@
         "output": "30.00"
       },
       "source_url": "https://developers.openai.com/api/docs/pricing",
+      "verified_at": "2026-12-09T08:22:22Z",
       "effective_from": null,
       "effective_until": null,
-      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。 cache_write 为 30m 写入价；12h 写入另价（官方为同档普通输入的 2.5 倍），本目录不覆盖。 Batch 为 Standard 的 50%。",
-      "verified_at": "2026-12-09T08:22:22Z"
+      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。 cache_write 为 30m 写入价；12h 写入另价（官方为同档普通输入的 2.5 倍），本目录不覆盖。 Batch 为 Standard 的 50%。"
     },
     {
       "model": "gpt-6.2-sol",
@@ -1716,10 +1716,10 @@
         "output": "10.00"
       },
       "source_url": "https://developers.openai.com/api/docs/pricing",
+      "verified_at": "2026-12-09T08:22:22Z",
       "effective_from": null,
       "effective_until": null,
-      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。 cache_write 为 30m 写入价；12h 写入另价（官方为同档普通输入的 2.5 倍），本目录不覆盖。",
-      "verified_at": "2026-12-09T08:22:22Z"
+      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。 cache_write 为 30m 写入价；12h 写入另价（官方为同档普通输入的 2.5 倍），本目录不覆盖。"
     },
     {
       "model": "gpt-6.2-sol",
@@ -1733,10 +1733,10 @@
         "output": "15.00"
       },
       "source_url": "https://developers.openai.com/api/docs/pricing",
+      "verified_at": "2026-12-09T08:22:22Z",
       "effective_from": null,
       "effective_until": null,
-      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。 cache_write 为 30m 写入价；12h 写入另价（官方为同档普通输入的 2.5 倍），本目录不覆盖。",
-      "verified_at": "2026-12-09T08:22:22Z"
+      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。 cache_write 为 30m 写入价；12h 写入另价（官方为同档普通输入的 2.5 倍），本目录不覆盖。"
     },
     {
       "model": "gpt-6.2-sol",
@@ -1750,10 +1750,10 @@
         "output": "20.00"
       },
       "source_url": "https://developers.openai.com/api/docs/pricing",
+      "verified_at": "2026-12-09T08:22:22Z",
       "effective_from": null,
       "effective_until": null,
-      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。 cache_write 为 30m 写入价；12h 写入另价（官方为同档普通输入的 2.5 倍），本目录不覆盖。 Fast 为同上下文长度 Standard 的 2 倍。",
-      "verified_at": "2026-12-09T08:22:22Z"
+      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。 cache_write 为 30m 写入价；12h 写入另价（官方为同档普通输入的 2.5 倍），本目录不覆盖。 Fast 为同上下文长度 Standard 的 2 倍。"
     },
     {
       "model": "gpt-6.2-sol",
@@ -1767,10 +1767,10 @@
         "output": "30.00"
       },
       "source_url": "https://developers.openai.com/api/docs/pricing",
+      "verified_at": "2026-12-09T08:22:22Z",
       "effective_from": null,
       "effective_until": null,
-      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。 cache_write 为 30m 写入价；12h 写入另价（官方为同档普通输入的 2.5 倍），本目录不覆盖。 Fast 为同上下文长度 Standard 的 2 倍。",
-      "verified_at": "2026-12-09T08:22:22Z"
+      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。 cache_write 为 30m 写入价；12h 写入另价（官方为同档普通输入的 2.5 倍），本目录不覆盖。 Fast 为同上下文长度 Standard 的 2 倍。"
     },
     {
       "model": "gpt-6.2-sol",
@@ -1784,10 +1784,10 @@
         "output": "30.00"
       },
       "source_url": "https://developers.openai.com/api/docs/pricing",
+      "verified_at": "2026-12-09T08:22:22Z",
       "effective_from": null,
       "effective_until": "2027-02-28T23:59:59.999999-08:00",
-      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。 cache_write 为 30m 写入价；12h 写入另价（官方为同档普通输入的 2.5 倍），本目录不覆盖。 官方 GPT-6.2 Ultrafast 推广价：至 2027-02-28（太平洋时间）为 Standard 的 3 倍；2027-03-01（太平洋时间）起为 6 倍的 list 价（本记录不含 list 价，schema v1 无法与本记录并存）。 报价逻辑不按 effective_until 切换，2027-03-01 前须换目录版本。官方 Ultrafast 仅 US 数据驻留。",
-      "verified_at": "2026-12-09T08:22:22Z"
+      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。 cache_write 为 30m 写入价；12h 写入另价（官方为同档普通输入的 2.5 倍），本目录不覆盖。 官方 GPT-6.2 Ultrafast 推广价：至 2027-02-28（太平洋时间）为 Standard 的 3 倍；2027-03-01（太平洋时间）起为 6 倍的 list 价（本记录不含 list 价，schema v1 无法与本记录并存）。 报价逻辑不按 effective_until 切换，2027-03-01 前须换目录版本。官方 Ultrafast 仅 US 数据驻留。"
     },
     {
       "model": "gpt-6.2-sol",
@@ -1801,10 +1801,10 @@
         "output": "45.00"
       },
       "source_url": "https://developers.openai.com/api/docs/pricing",
+      "verified_at": "2026-12-09T08:22:22Z",
       "effective_from": null,
       "effective_until": "2027-02-28T23:59:59.999999-08:00",
-      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。 cache_write 为 30m 写入价；12h 写入另价（官方为同档普通输入的 2.5 倍），本目录不覆盖。 官方 GPT-6.2 Ultrafast 推广价：至 2027-02-28（太平洋时间）为 Standard 的 3 倍；2027-03-01（太平洋时间）起为 6 倍的 list 价（本记录不含 list 价，schema v1 无法与本记录并存）。 报价逻辑不按 effective_until 切换，2027-03-01 前须换目录版本。官方 Ultrafast 仅 US 数据驻留。",
-      "verified_at": "2026-12-09T08:22:22Z"
+      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。 cache_write 为 30m 写入价；12h 写入另价（官方为同档普通输入的 2.5 倍），本目录不覆盖。 官方 GPT-6.2 Ultrafast 推广价：至 2027-02-28（太平洋时间）为 Standard 的 3 倍；2027-03-01（太平洋时间）起为 6 倍的 list 价（本记录不含 list 价，schema v1 无法与本记录并存）。 报价逻辑不按 effective_until 切换，2027-03-01 前须换目录版本。官方 Ultrafast 仅 US 数据驻留。"
     },
     {
       "model": "gpt-6.2-sol",
@@ -1818,10 +1818,10 @@
         "output": "5.00"
       },
       "source_url": "https://developers.openai.com/api/docs/pricing",
+      "verified_at": "2026-12-09T08:22:22Z",
       "effective_from": null,
       "effective_until": null,
-      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。 cache_write 为 30m 写入价；12h 写入另价（官方为同档普通输入的 2.5 倍），本目录不覆盖。 Batch 为 Standard 的 50%。",
-      "verified_at": "2026-12-09T08:22:22Z"
+      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。 cache_write 为 30m 写入价；12h 写入另价（官方为同档普通输入的 2.5 倍），本目录不覆盖。 Batch 为 Standard 的 50%。"
     },
     {
       "model": "gpt-6.2-sol",
@@ -1835,10 +1835,10 @@
         "output": "7.50"
       },
       "source_url": "https://developers.openai.com/api/docs/pricing",
+      "verified_at": "2026-12-09T08:22:22Z",
       "effective_from": null,
       "effective_until": null,
-      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。 cache_write 为 30m 写入价；12h 写入另价（官方为同档普通输入的 2.5 倍），本目录不覆盖。 Batch 为 Standard 的 50%。",
-      "verified_at": "2026-12-09T08:22:22Z"
+      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。 cache_write 为 30m 写入价；12h 写入另价（官方为同档普通输入的 2.5 倍），本目录不覆盖。 Batch 为 Standard 的 50%。"
     },
     {
       "model": "gpt-6.3-astra",
@@ -1852,10 +1852,10 @@
         "output": "40.00"
       },
       "source_url": "https://developers.openai.com/api/docs/pricing",
+      "verified_at": "2026-12-12T19:32:00Z",
       "effective_from": null,
       "effective_until": null,
-      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。 cache_write 为 30m 写入价；12h 写入另价（官方为同档普通输入的 2.5 倍），本目录不覆盖。",
-      "verified_at": "2026-12-12T19:32:00Z"
+      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。 cache_write 为 30m 写入价；12h 写入另价（官方为同档普通输入的 2.5 倍），本目录不覆盖。"
     },
     {
       "model": "gpt-6.3-astra",
@@ -1869,10 +1869,10 @@
         "output": "60.00"
       },
       "source_url": "https://developers.openai.com/api/docs/pricing",
+      "verified_at": "2026-12-12T19:32:00Z",
       "effective_from": null,
       "effective_until": null,
-      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。 cache_write 为 30m 写入价；12h 写入另价（官方为同档普通输入的 2.5 倍），本目录不覆盖。",
-      "verified_at": "2026-12-12T19:32:00Z"
+      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。 cache_write 为 30m 写入价；12h 写入另价（官方为同档普通输入的 2.5 倍），本目录不覆盖。"
     },
     {
       "model": "gpt-6.3-astra",
@@ -1886,10 +1886,10 @@
         "output": "80.00"
       },
       "source_url": "https://developers.openai.com/api/docs/pricing",
+      "verified_at": "2026-12-12T19:32:00Z",
       "effective_from": null,
       "effective_until": null,
-      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。 cache_write 为 30m 写入价；12h 写入另价（官方为同档普通输入的 2.5 倍），本目录不覆盖。 Fast 为同上下文长度 Standard 的 2 倍。",
-      "verified_at": "2026-12-12T19:32:00Z"
+      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。 cache_write 为 30m 写入价；12h 写入另价（官方为同档普通输入的 2.5 倍），本目录不覆盖。 Fast 为同上下文长度 Standard 的 2 倍。"
     },
     {
       "model": "gpt-6.3-astra",
@@ -1903,10 +1903,10 @@
         "output": "120.00"
       },
       "source_url": "https://developers.openai.com/api/docs/pricing",
+      "verified_at": "2026-12-12T19:32:00Z",
       "effective_from": null,
       "effective_until": null,
-      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。 cache_write 为 30m 写入价；12h 写入另价（官方为同档普通输入的 2.5 倍），本目录不覆盖。 Fast 为同上下文长度 Standard 的 2 倍。",
-      "verified_at": "2026-12-12T19:32:00Z"
+      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。 cache_write 为 30m 写入价；12h 写入另价（官方为同档普通输入的 2.5 倍），本目录不覆盖。 Fast 为同上下文长度 Standard 的 2 倍。"
     },
     {
       "model": "gpt-6.3-astra",
@@ -1920,10 +1920,10 @@
         "output": "20.00"
       },
       "source_url": "https://developers.openai.com/api/docs/pricing",
+      "verified_at": "2026-12-12T19:32:00Z",
       "effective_from": null,
       "effective_until": null,
-      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。 cache_write 为 30m 写入价；12h 写入另价（官方为同档普通输入的 2.5 倍），本目录不覆盖。 Batch 为 Standard 的 50%。",
-      "verified_at": "2026-12-12T19:32:00Z"
+      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。 cache_write 为 30m 写入价；12h 写入另价（官方为同档普通输入的 2.5 倍），本目录不覆盖。 Batch 为 Standard 的 50%。"
     },
     {
       "model": "gpt-6.3-astra",
@@ -1937,10 +1937,10 @@
         "output": "30.00"
       },
       "source_url": "https://developers.openai.com/api/docs/pricing",
+      "verified_at": "2026-12-12T19:32:00Z",
       "effective_from": null,
       "effective_until": null,
-      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。 cache_write 为 30m 写入价；12h 写入另价（官方为同档普通输入的 2.5 倍），本目录不覆盖。 Batch 为 Standard 的 50%。",
-      "verified_at": "2026-12-12T19:32:00Z"
+      "notes": "缓存写入费率替代普通输入费率，不是附加费；普通输入 token = input - cached - cache_write。 官方模型页最大输入 922000 tokens。 输入超过 272000 tokens 时整次请求使用长上下文费率，不作累进分段计价。 cache_write 为 30m 写入价；12h 写入另价（官方为同档普通输入的 2.5 倍），本目录不覆盖。 Batch 为 Standard 的 50%。"
     }
   ],
   "aliases": {

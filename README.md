@@ -24,7 +24,7 @@ AI Team OS is a shared operating layer for **Claude Code and Codex**. Keep tasks
 [![MCP](https://img.shields.io/badge/MCP-Protocol-orange)](https://modelcontextprotocol.io)
 [![Stars](https://img.shields.io/github/stars/CronusL-1141/AI-company?style=flat)](https://github.com/CronusL-1141/AI-company)
 
-**127** MCP tools · **289** REST endpoints · **24** dashboard pages · **8** agent templates · **42** ecosystem research tools · **44** machine-checked invariants
+**127** MCP tools · **289** REST endpoints · **24** dashboard pages · **8** agent templates · **42** ecosystem research tools · **46** machine-checked invariants
 
 ---
 

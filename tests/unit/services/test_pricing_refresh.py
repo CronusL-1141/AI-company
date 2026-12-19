@@ -21,10 +21,11 @@ from pydantic import ValidationError
 
 from aiteam import atomic_write, one_shot_child
 from aiteam.one_shot_child import OneShotChildError
-from aiteam.services import claude_tariff, pricing_refresh
+from aiteam.services import claude_pricing, claude_tariff, pricing_refresh
 from aiteam.services.pricing import (
     bundled_catalog,
     catalog_in_use,
+    catalog_text,
     choose_catalog,
     content_key,
     load_catalog,
@@ -34,6 +35,7 @@ from aiteam.services.pricing_litellm import decode_table
 from aiteam.types import CatalogRefreshError, PricingAutoUpdate, PricingCatalogChoice, PricingRefreshAttempt
 
 from .._child_probes import exists, open_fds
+from .._litellm_table import claude_entry, table_text
 
 FIXTURE = Path(__file__).resolve().parents[2] / "fixtures" / "litellm" / "model_prices_sample.json"
 TABLE = FIXTURE.read_bytes()
@@ -189,6 +191,38 @@ def test_an_unchanged_table_moves_only_the_check_dates(data_dir):
     assert dates[("gpt-6-luna", "fetched")] == after.verified_at
     manual = next(record for record in bundled_catalog().records if record.model == "codex-mini-latest")
     assert dates[("codex-mini-latest", "manual")] == manual.verified_at
+
+
+def test_a_check_keeps_what_a_person_wrote_on_each_band_the_table_confirms(data_dir):
+    """Review of release prep (task e48174ca): the check replaced each listed model whole, so the local
+    catalog lost the bundled Ultrafast cut-off, input limits, sources and notes, and read "fetched".
+    The slice confirms every bundled GPT-6.2 Sol rate: read back from the data directory, each band is
+    the bundled one with only its check date moved."""
+    refresh()
+    written = json.loads(local_file(data_dir).read_text(encoding="utf-8"))
+    bundled = json.loads(catalog_text(bundled_catalog()))
+    sol = [band for band in written["records"] if band["model"] == "gpt-6.2-sol"]
+    was = [band for band in bundled["records"] if band["model"] == "gpt-6.2-sol"]
+    assert any(band["effective_until"] for band in was)  # the precondition: a hand-written cut-off
+    assert sol == [{**band, "verified_at": written["verified_at"]} for band in was]
+
+
+def test_a_claude_table_that_confirms_the_bundled_prices_publishes_nothing(data_dir):
+    """The table gives an input limit (1000000) where the bundle writes none: before, that alone made a new
+    price list whose start of use was the check. The same prices now publish nothing."""
+    bundled = claude_pricing.bundled_catalog()
+    models = {row.model for row in bundled.records}
+    current = {model: claude_entry([row for row in bundled.records if row.model == model and row.effective_from
+                                    == max((other.effective_from for other in bundled.records
+                                            if other.model == model and other.effective_from), default=None)],
+                                   max_input_tokens=1_000_000) for model in models}
+    table = table_text(json.loads(TABLE) | current).encode()
+
+    reply = pricing_refresh.refresh_catalog("https://example.invalid/table", download=lambda url: table)["claude"]
+
+    assert reply == reply_of("unchanged", version=bundled.version)
+    assert not list(claude_tariff.catalog_directory().glob("*.json"))
+    assert claude_tariff.history().latest["in_use_from"] == claude_tariff.first_catalog()["in_use_from"]
 
 
 def test_a_replace_that_fails_leaves_the_previous_catalog_and_no_temporary_file(data_dir, monkeypatch):
@@ -667,8 +701,9 @@ async def test_a_model_name_from_the_table_is_passed_on_only_when_it_is_a_model_
     marked = f"gpt-6 <{CANARY}>"
     table = json.dumps({
         **json.loads(TABLE),
-        f"gpt-7 {CANARY}": _priced_entry(max_input_tokens=272000, input_cost_per_token_above_272k_tokens=0.000002,
-                                         output_cost_per_token_above_272k_tokens=0.000004),  # left out
+        f"codex-model-x {CANARY}": _priced_entry(
+            max_input_tokens=272000, input_cost_per_token_above_272k_tokens=0.000002,
+            output_cost_per_token_above_272k_tokens=0.000004),  # left out
         marked: _priced_entry(input_cost_per_token="cheap"),  # rejects the table, naming this model
     }).encode()
     reply = refresh(table)

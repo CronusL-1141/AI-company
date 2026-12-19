@@ -2,7 +2,7 @@
   "schema": "codex-hook-trust-baseline/1",
   "meaning": "the declaration set as of the last published release - what installed users have already trusted",
   "released_version": "1.18.2",
-  "advance_when": "a release publishes; see step 6b of the release checklist (the os-release skill)",
+  "advance_when": "a release publishes; see release step \"发版后登记\" (the os-release skill)",
   "entries": [
     {
       "key": "pre_tool_use:0:0",

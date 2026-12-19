@@ -18,6 +18,8 @@ from importlib.resources import files
 from pathlib import Path
 from typing import Any, NamedTuple
 
+from pydantic import BaseModel
+
 from aiteam.config.pricing import pricing_directory
 from aiteam.types import (
     PricingCatalog,
@@ -43,7 +45,11 @@ PRICE_VERIFICATION_MAX_AGE = timedelta(days=30)
 # opening reads as fetched, so a later version may write another without an older one
 # taking its rates for verified by a person.
 _FETCHED_MARK_OPENING = "[aiteam:fetched:"
+# A band the table wrote whole: no person wrote its limits, dates, source or notes.
 FETCHED_RATE_MARK = f"{_FETCHED_MARK_OPENING}litellm:v1]"
+# A band a person wrote, whose rates the table changed: the notes the person wrote follow
+# the mark unchanged, and every other field stays theirs on later checks.
+REPRICED_MARK = f"{_FETCHED_MARK_OPENING}litellm:v1:rates]"
 # What the refresh's notes opened with before the mark (task 79ba5f70, never released);
 # still read as fetched.
 _FETCHED_RATE_SENTENCE = (
@@ -54,6 +60,12 @@ _FETCHED_RATE_SENTENCE = (
 def rate_verification(record: PricingRateRecord) -> RateVerification:
     """Whether a rate was fetched from LiteLLM's table, unreviewed, or verified by a person."""
     return "fetched" if record.notes.startswith((_FETCHED_MARK_OPENING, _FETCHED_RATE_SENTENCE)) else "manual"
+
+
+def written_by_table(record: PricingRateRecord) -> bool:
+    """Whether the table wrote the whole band. A mark this version does not know counts as a band a
+    person wrote: a later check then keeps its fields rather than drop what a person may have written."""
+    return record.notes.startswith((FETCHED_RATE_MARK, _FETCHED_RATE_SENTENCE))
 
 
 class AppliedRate(NamedTuple):
@@ -227,6 +239,23 @@ def checked_again(catalog: PricingCatalog, earlier: PricingCatalog) -> bool:
     it is the same catalog in use, not one coming into use.
     """
     return catalog.version == earlier.version and content_key(catalog) == content_key(earlier)
+
+
+def publication(built: PricingCatalog, current: PricingCatalog) -> tuple[PricingCatalog, bool]:
+    """What a check that built ``built`` while ``current`` is in use writes, and whether the prices changed.
+
+    The same prices keep ``current``'s version, so no new catalog comes into use and only the
+    check dates move (``checked_again``). The automatic check (services/pricing_refresh.py) and
+    the bundled table's refresh (scripts/refresh_bundled_pricing.py) both write this.
+    """
+    if content_key(built) == content_key(current):
+        return built.model_copy(update={"version": current.version}), False
+    return built, True
+
+
+def catalog_text(catalog: BaseModel) -> str:
+    """A price catalog as its file holds it: the bundled tables and the automatic check's local file alike."""
+    return json.dumps(catalog.model_dump(mode="json"), ensure_ascii=False, indent=2) + "\n"
 
 
 def _precision(values: list[Decimal], extra_digits: int = 0) -> int:

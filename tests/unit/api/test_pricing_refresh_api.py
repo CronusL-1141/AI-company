@@ -256,8 +256,9 @@ def test_the_same_table_a_day_later_moves_only_the_check_dates_and_what_is_used_
         assert [(used["version"], used["request_count"]) for used in estimate["price_catalogs"]] == [
             (first["codex_catalog"]["version"], 2)]
         (signal,) = estimate["price_verification"]
+        # The table confirms the bundled gpt-5.5 rates: they stay the ones a person verified, checked now.
         assert (signal["model"], signal["status"], signal["verification"], signal["missing_price"]) == (
-            "gpt-5.5", "fresh", "fetched", False)
+            "gpt-5.5", "fresh", "manual", False)
 
     database = state.url.removeprefix("sqlite+aiosqlite:///")
     with sqlite3.connect(database) as db:

@@ -1206,7 +1206,7 @@ fi
 # ── I40: 提交说明带任务号（维护者 12-08 治理裁定第 21 项；事故: 一次合并没写任务号，三条任务的
 #        状态与代码对不上）。只提示，不改退出码：外部贡献、纯文档提交照常放行，合并提交与
 #        release:、chore: 提交豁免。看的是还没推到任何远端跟踪分支的提交；判定只在
-#        scripts/commit_task_ids.py，发版对账（第 12 步）用同一份判定再列一次。──
+#        scripts/commit_task_ids.py，发版清单「收尾对账」用同一份判定再列一次。──
 I40_OUT="$(python3 scripts/commit_task_ids.py 2>&1)"
 case $? in
   0) ok I40 "未推送的提交都带任务号" ;;
@@ -1261,6 +1261,28 @@ if [ $? -eq 0 ]; then
 else
   fail I44 "REST 接口与接口代号不同步:
 $I44_OUT"
+fi
+
+# ── I45: 中英 CHANGELOG 互为镜像（事故: 中文版从 1.9.0 起停更六版，1.10.0 到 1.11.1，07-30 才回补；用户 07-30
+#        裁定中文版是全译镜像）。逐段比版本段集合与顺序（[Unreleased] 对 [未发布]）、标题日期、各小节顺序与每节的
+#        顶层条目数；意思是否一致由发版预演判断，不在这里。实现在 scripts/check_changelog_mirror.py。──
+I45_OUT="$(python3 scripts/check_changelog_mirror.py 2>&1)"
+if [ $? -eq 0 ]; then
+  ok I45 "$I45_OUT"
+else
+  fail I45 "中文 CHANGELOG 没有镜像英文版:
+$I45_OUT"
+fi
+
+# ── I46: 发版人审里三条可以机检的（任务 e48174ca）：MCP 服务的启动方式在 plugin/.mcp.json、.mcp.json.example 与
+#        install.py 的两处登记里一致（服务名、模块参数、环境变量名；解释器可以不同）；不随发版改的这三个文件不内嵌
+#        包版本号；技能目录名与 agent、命令文件名等于 frontmatter 的 name。实现在 scripts/check_release_surfaces.py。──
+I46_OUT="$(python3 scripts/check_release_surfaces.py 2>&1)"
+if [ $? -eq 0 ]; then
+  ok I46 "MCP 启动方式、版本号与 frontmatter 名一致"
+else
+  fail I46 "发版面不一致:
+$I46_OUT"
 fi
 
 echo

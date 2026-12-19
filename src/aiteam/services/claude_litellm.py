@@ -14,6 +14,7 @@ from pydantic import ValidationError
 from aiteam.config.pricing import LITELLM_TABLE_URL
 from aiteam.services.pricing_litellm import (
     CatalogRejected,
+    overlay_bands,
     rate_move_exceeds_limit,
     read_rate,
     read_table_decimal,
@@ -147,18 +148,38 @@ def _map_entries(
     return mapped, skipped
 
 
+def _adopt(kept: PricingClaudeRateRecord, fetched: PricingClaudeRateRecord) -> PricingClaudeRateRecord:
+    """One band in the catalog and the table alike: the table owns its rates and when they were checked.
+
+    A band the table wrote whole (sourced to the table) is the table's again. On a band a person
+    wrote, the input limits and source stay as written, however often its rates have changed: rates
+    the table confirms keep the band as it is, checked now; rates that differ are the table's. A
+    Claude rate records no notes, and whether its prices were fetched is told per catalog
+    (claude_pricing.catalog_in_use), so the source keeps saying who wrote the band.
+    """
+    if kept.source_url == LITELLM_TABLE_URL:
+        return fetched
+    if kept.rates.model_dump() == fetched.rates.model_dump():  # compared as numbers: 12.50 is 12.5
+        return kept.model_copy(update={"verified_at": fetched.verified_at})
+    return kept.model_copy(update={"rates": fetched.rates, "verified_at": fetched.verified_at})
+
+
 def _merge(
     base: PricingClaudeCatalog, mapped: list[PricingClaudeRateRecord], fetched_at: datetime,
 ) -> PricingClaudeCatalog:
+    """``base`` with the mapped rates laid over its current periods band by band (``overlay_bands``).
+
+    Older periods of a speed are a group of their own, which the table never lists, so they stay.
+    """
     if not mapped:
         raise CatalogRejected("structure", "the table lists no priced Anthropic chat model")
-    replaced = {(row.model, row.speed, row.effective_from) for row in mapped}
     priced = {row.model for row in mapped}
-    carried = [row for row in base.records if (row.model, row.speed, row.effective_from) not in replaced]
+    records = overlay_bands(base.records, mapped, group=lambda row: (row.model, row.speed, row.effective_from),
+                            adopt=_adopt)
     try:
         return PricingClaudeCatalog(
             schema_version=base.schema_version, version=_VERSION_PREFIX, currency=base.currency,
-            records=carried + mapped,
+            records=records,
             unpriced_models=[entry for entry in base.unpriced_models if entry.model not in priced],
             in_use_from=fetched_at,
         )
@@ -225,10 +246,24 @@ def content_key(catalog: PricingClaudeCatalog) -> str:
     return hashlib.sha256(serialized.encode("utf-8")).hexdigest()
 
 
+def publication(
+    built: PricingClaudeCatalog, current: PricingClaudeCatalog,
+) -> tuple[PricingClaudeCatalog | None, bool]:
+    """What a check that built ``built`` while ``current`` is in use publishes, and whether the prices changed.
+
+    The same prices publish nothing: a Claude catalog holds no check date of its own (the check's
+    state keeps it, claude_pricing.last_checked), and its start of use moves only with its prices.
+    The automatic check and the bundled table's refresh both follow this.
+    """
+    if content_key(built) == content_key(current):
+        return None, False
+    return built, True
+
+
 def build_catalog(
     table: Mapping[str, Any], *, base: PricingClaudeCatalog, current: PricingClaudeCatalog, fetched_at: datetime,
 ) -> tuple[PricingClaudeCatalog, dict[str, CatalogSkipReason]]:
-    """Overlay the bundled Claude catalog by speed, keeping its older effective periods.
+    """Overlay the bundled Claude catalog band by band, keeping its older effective periods.
 
     The structure, tenfold rate bound and price order must pass before use.
     """

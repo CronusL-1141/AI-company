@@ -1,5 +1,5 @@
 """The closing reconciliation lists, read-only, what a release leaves to settle
-(scripts/release_reconcile.py, release step 12). The database is built from the
+(scripts/release_reconcile.py, release step "收尾对账"). The database is built from the
 production models; the repository is a scratch one with a previous tag."""
 
 from __future__ import annotations

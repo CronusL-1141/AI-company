@@ -4,7 +4,8 @@ The API runs from a copy of this package laid out as a wheel installs it, the te
 sources beside it in aiteam/_shipped/ (pyproject's force-include), so an installed
 template source can change the way an OS update changes it without touching the
 checkout. The project is this repo's own: its fill files composed for Claude and Codex,
-the Claude side byte for byte the committed .claude/agents. One template source
+the Claude side byte for byte the committed .claude/agents (less the hand-written
+project-only agents, which nothing composes). One template source
 changes and nobody recomposes: the next session start in the project says so, once
 across sessions, starts, resumes and prompts; the delivery is read back from a new API
 process; recomposing clears the notice. Claude Code and Codex each run their own hooks.
@@ -19,12 +20,14 @@ import shutil
 from pathlib import Path
 
 import pytest
+from testlib import script_module
 
 from aiteam.services import agent_compose
 from tests.integration.test_codex_notice_hooks_live import hook as codex_hook
 from tests.integration.test_user_notice_hooks_live import ROOT, LiveAPI, _context, _lines, _plain
 
 CATALOG_ID = "project_agents_behind"
+PROJECT_ONLY = frozenset(script_module("check_project_agents").PROJECT_ONLY)  # hand-written, never composed (I23)
 # pyproject's wheel force-include: what aiteam/_shipped/ carries.
 WHEEL_ASSETS = ("agents", "agent-templates", "config/agent-template-ledger.json",
                 "config/agent-template-aliases.json")
@@ -85,10 +88,10 @@ def _this_repo(api: LiveAPI, templates: Path) -> Path:
     (project / ".codex").mkdir()
     agent_compose.write_project_plan(agent_compose.plan_project(project, templates))
     composed = project / ".claude" / "agents"
-    assert sorted(path.name for path in composed.iterdir()) == sorted(
-        path.name for path in (ROOT / ".claude" / "agents").iterdir())
+    committed = [path for path in (ROOT / ".claude" / "agents").iterdir() if path.stem not in PROJECT_ONLY]
+    assert sorted(path.name for path in composed.iterdir()) == sorted(path.name for path in committed)
     assert all((composed / path.name).read_bytes() == path.read_bytes()
-               for path in (ROOT / ".claude" / "agents").iterdir()), "the committed composition, byte for byte"
+               for path in committed), "the committed composition, byte for byte"
     created = api.client.post("/api/projects", json={"name": "this-repo", "root_path": str(project)})
     assert created.status_code == 201, created.text
     return project

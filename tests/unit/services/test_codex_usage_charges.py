@@ -49,7 +49,7 @@ from .._codex_plan import (
 )
 
 FIRST, SECOND = account_key("first"), account_key("second")
-NEW_MODEL = "gpt-9-nova"  # a model only some of the catalogs here know
+NEW_MODEL = "codex-model-x"  # a model only some of the catalogs here know
 # A catalog an earlier version shipped, frozen here, and its digest as that version computed it.
 SHIPPED_BEFORE = Path(__file__).parents[2] / "fixtures/pricing/openai_pricing_openai-2026-12-09.2.json"
 SHIPPED_BEFORE_DIGEST = "80100151a8df0b6da6f7c8bbdedd7c4d4905e57c921b5db95daf5d2d6112a0ae"
@@ -636,7 +636,7 @@ async def test_a_launch_counts_for_a_session_the_home_does_not_list(shared, cloc
 async def test_a_tier_a_launch_asked_for_is_kept_until_it_has_a_price(shared, clock, prices, tiers):
     """The launch is known while no catalog has the model; the price comes days later, to another home."""
     ago = lambda hours: shared.now - timedelta(hours=hours)  # noqa: E731
-    prices("lacks it", gpt_9_nova="10")
+    prices("lacks it", **{NEW_MODEL: "10"})
     clock.now = ago(46)
     thread = str(uuid4())
     exec_run(shared, thread, "run", ago(47))

@@ -1,4 +1,4 @@
-"""Dependency alerts sorted into buckets and steps (scripts/dependency_triage.py, release step 1b)."""
+"""Dependency alerts sorted into buckets and steps (scripts/dependency_triage.py, release step "依赖分流")."""
 
 from __future__ import annotations
 
@@ -48,7 +48,7 @@ def _alert(package: str, severity: str = "high", *, ecosystem: str = "npm", mali
 
 def test_the_build_chain_and_dev_tools_split_the_dashboards_dev_dependencies():
     """Adding or removing a dev dependency, or changing the build command, means deciding its
-    bucket in the script in the same change (release step 1b)."""
+    bucket in the script in the same change (release step "依赖分流")."""
     package = json.loads((ROOT / "dashboard" / "package.json").read_text(encoding="utf-8"))
     assert package["scripts"]["build"] == triage.BUILD_COMMAND
     assert set(triage.BUILD_CHAIN).isdisjoint(triage.DEV_TOOLS)
@@ -126,6 +126,16 @@ def test_dependabot_pages_back_to_back_are_read_and_closed_alerts_dropped():
         ("GHSA-0001-bbbb-cccc", "npm", "react", "high", False),
         ("GHSA-0003-bbbb-cccc", "pip", "Pytest", "medium", True),
         ("GHSA-0004-bbbb-cccc", "npm", "eslint", "low", True)]
+
+
+@pytest.mark.parametrize("text", ["", "  \n"], ids=["empty", "blank"])
+def test_an_alert_file_without_a_document_is_bad_input_not_zero_alerts(tmp_path, text):
+    """What a failed ``gh api`` leaves behind (release review of e48174ca): read as no alerts, it passed."""
+    with pytest.raises(triage.InputError):
+        triage.from_dependabot(text)
+    alerts = tmp_path / "dependabot.json"
+    alerts.write_text(text, encoding="utf-8")
+    assert triage.main(["dependency_triage.py", "--dependabot", str(alerts)]) == 2
 
 
 def test_npm_audit_takes_the_advisories_not_the_pointers():

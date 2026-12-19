@@ -20,7 +20,7 @@ from aiteam.usage_tally import bucket_of
 
 from .._codex_plan import exec_run, launched_fast, new_database, new_recorder, response, served, session, write
 
-NEW_MODEL = "gpt-9-nova"  # a model only some of the catalogs here know
+NEW_MODEL = "codex-model-x"  # a model only some of the catalogs here know
 USD = 10**12
 
 
@@ -73,7 +73,7 @@ async def test_a_sync_node_settles_several_quarters_in_one_pass(shared, clock, p
 
 async def test_a_priced_response_is_in_the_sum_of_its_session_and_quarter_hour(shared, clock, prices):
     quarter = datetime.fromtimestamp(bucket_of(shared.now) - 3 * 3600, tz=shared.now.tzinfo)
-    prices("only", gpt_6_astra="10", gpt_9_nova="4")
+    prices("only", gpt_6_astra="10", **{NEW_MODEL: "4"})
     write(shared.sessions / "main.jsonl", session("main", quarter),
           served("a", quarter, shared.first, thread="main", tokens=1000),
           served("b", quarter + timedelta(minutes=14, seconds=59, microseconds=999_900), shared.first, thread="main",
@@ -128,14 +128,14 @@ async def test_the_sum_follows_when_a_later_catalog_has_the_price(shared, clock,
     before = {key: cell for key, cell in (await cells(shared)).items() if key[2] == "gpt-6-astra"}
 
     clock.now = shared.now - timedelta(minutes=100)
-    prices("has it", gpt_6_astra="99", gpt_9_nova="7")
+    prices("has it", gpt_6_astra="99", **{NEW_MODEL: "7"})
     await recorder.run_once()
     after = await cells(shared)
     assert [cell for key, cell in after.items() if key[2] == NEW_MODEL] == [Cell(14 * USD // 1000, 2, 0)]
     assert {key: after[key] for key in before} == before  # settled at 10, and stays so
 
     clock.now = shared.now - timedelta(minutes=50)
-    prices("changed both", gpt_6_astra="1", gpt_9_nova="1")
+    prices("changed both", gpt_6_astra="1", **{NEW_MODEL: "1"})
     await recorder.run_once()
     assert await cells(shared) == after
     await recorder.stop()

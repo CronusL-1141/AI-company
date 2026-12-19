@@ -90,9 +90,10 @@ def test_legacy_registration_digests_and_order_are_unchanged(surface: ModuleType
     assert entries[-1]["key"] == "user_prompt_submit:0:0"
 
 
-def test_unread_handler_is_observe_only_and_appended(surface: ModuleType) -> None:
+def test_unread_handler_is_a_takeover_and_appended(surface: ModuleType) -> None:
+    """It stops the turn a queued wake started once that wake's messages were all acknowledged."""
     assert surface.CODEX_HOOK_SURFACE[-1] == (
-        "UserPromptSubmit", "", surface.KIND_OBSERVE,
+        "UserPromptSubmit", "", surface.KIND_TAKEOVER,
         [(UNREAD_SCRIPT, "leader-codex", 3, 0)],
     )
     manifest = surface.render_manifest()

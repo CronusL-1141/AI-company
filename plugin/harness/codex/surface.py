@@ -345,7 +345,9 @@ CODEX_HOOK_SURFACE: Final[list[tuple[str, str, str, list[tuple[str, str, int, in
         ("send_event_codex.py", "Stop", 5, None),
     ]),
     # Append only: existing declaration indices and trust digests stay stable.
-    ("UserPromptSubmit", "", KIND_OBSERVE, [
+    # Takeover: a prompt carrying the receipt of a queued wake whose messages were all
+    # acknowledged is stopped ({"continue": false}). The kind is not part of a trust key.
+    ("UserPromptSubmit", "", KIND_TAKEOVER, [
         ("channel_unread_codex.py", "leader-codex", 3, 0),
     ]),
 ]

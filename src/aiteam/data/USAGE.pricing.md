@@ -62,7 +62,7 @@ Dashboard 账号展示消费独立结果，不能把金额塞回已有 Token 归
 
 打开用量概览读取金额，或打开账号用量页读取估算，都会检查是否该更新。价格一天最多核对一次：首次读取、或距上次尝试满 24 小时，API 在后台下载一次 [LiteLLM 公共价格表](https://github.com/BerriAI/litellm/blob/main/model_prices_and_context_window.json)。缺价、某一家上次没核对成功或本机文件不可用时可以提前检查。两次尝试至少间隔 6 小时，失败也计入。离开页面后没有定时检查，命令行与报价接口也不触发下载。
 
-- Codex 和 Claude 共用一次下载，分别校验和保存。Codex 延续按型号覆盖内置目录的规则，Claude 取 Anthropic 直连对话条目，区分标准和快速模式、缓存读取与两种写入时长。自动拉取的价格未经人工核对。
+- Codex 和 Claude 共用一次下载，分别校验和保存。两家都按型号、档位、输入区间逐档叠在内置目录上：价格相同的档保留内置所写、只更新核对时间，价格不同的档换成 LiteLLM 的费率并标为自动拉取，内置写的输入上限、生效起止、来源与备注保留。Claude 取 Anthropic 直连对话条目，区分标准和快速模式、缓存读取与两种写入时长。自动拉取的价格未经人工核对。
 - 价格没变时不出新版本，只更新核对时间：Codex 目录保留版本号，重写拉取时间；Claude 不写新快照，核对时间取这次成功的时刻。套餐用量页的「所用价格表」不会因此每天多一条。
 - 套餐用量页只列现用价目的版本和时间。更新失败的原因记入日志。配置 `AITEAM_PRICING_CATALOG` 后两家均不自动下载。只读状态接口保留 Codex 的 `last_attempt` 和 `last_success_at`，Claude 对应 `claude_last_attempt` 和 `claude_last_success_at`。检查失败的一方继续使用上次可用的价格表。
 - 本次读取照常返回已有金额。新价格从本机启用时起适用。过去没有可用价格的 Claude 型号，在再次采集、重测或手工补算时取首份适用价格。可先用 `aiteam usage backfill` 预览，再运行 `aiteam usage backfill --apply`。能核实原件且整格没有金额时才补，部分已有金额的格保留旧小计。复制非默认数据库时同时保留同目录的 `pricing/claude/`。

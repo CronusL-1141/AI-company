@@ -12,6 +12,8 @@ from aiteam.services.claude_pricing import bundled_catalog
 from aiteam.services.pricing_litellm import CatalogRejected, decode_table
 from aiteam.types import PricingClaudeCatalog
 
+from .._litellm_table import claude_entry, per_token
+
 _SAMPLE = Path(__file__).parents[2] / "fixtures" / "litellm" / "anthropic_sample.json"
 _FETCHED_AT = datetime(2026, 12, 17, 2, tzinfo=UTC)
 _MODEL = "claude-example"
@@ -102,6 +104,44 @@ def test_overlay_keeps_bundled_history_and_unlisted_speeds_and_marks_new_rates(t
     assert all(row.effective_from == starts and row.speed == "standard" for row in refreshed)
     assert next(row for row in refreshed if row.min_input_tokens == 0).rates.output == Decimal("11")
     assert "claude-example-20261201" not in {row.model for row in merged.unpriced_models}
+
+
+def test_bundled_bands_keep_their_limits_and_sources_and_only_a_changed_price_is_the_tables():
+    """Review of release prep (task e48174ca): a refresh replaced each bundled band whole, so a band without
+    an input limit took the table's 1000000 and the price list "changed" with no price changing, which moved
+    its start of use. Now the same prices publish nothing; a changed price is the table's, and only the price.
+    Re-check: the repriced band was sourced to the table, so the next check of the same table took it for a band
+    nobody wrote, gave it the table's limit and opened another price list. It keeps its source, and checked
+    again it publishes nothing."""
+    base = bundled_catalog()
+    model = "claude-opus-5"
+    listed = [row for row in base.records if row.model == model]
+    assert {row.max_input_tokens for row in listed} == {None}  # the fixture's precondition: no written limit
+    same = {model: claude_entry(listed, max_input_tokens=1_000_000)}
+
+    confirmed, _ = _build(same)
+
+    assert confirmed.records == [row.model_copy(update={"verified_at": _FETCHED_AT}) if row.model == model else row
+                                 for row in base.records]
+    assert claude_litellm.publication(confirmed, base) == (None, False)
+
+    repriced, _ = _build({model: {**same[model], "output_cost_per_token": per_token(Decimal(30))}})
+
+    published, changed = claude_litellm.publication(repriced, base)
+    assert changed and published is repriced and repriced.in_use_from == _FETCHED_AT
+    for was, row in zip(base.records, repriced.records):
+        if was.model != model:
+            assert row == was
+            continue
+        assert row.rates.output == {"standard": 30, "fast": 60}[row.speed]
+        assert row == was.model_copy(update={"rates": row.rates, "verified_at": _FETCHED_AT})
+
+    table = {model: {**same[model], "output_cost_per_token": per_token(Decimal(30))}}
+    for later in (_FETCHED_AT + timedelta(days=1), _FETCHED_AT + timedelta(days=2)):
+        again, _ = _build(table, base=repriced, fetched_at=later)
+        assert claude_litellm.publication(again, repriced) == (None, False)
+        assert again.records == [row.model_copy(update={"verified_at": later}) if row.model == model else row
+                                 for row in repriced.records]
 
 
 def test_absent_cache_fields_stay_null_in_each_speed_instead_of_inheriting_a_price(table):

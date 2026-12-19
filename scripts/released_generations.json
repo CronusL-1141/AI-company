@@ -1,0 +1,6 @@
+{
+  "released_version": "1.18.2",
+  "api_contract": null,
+  "schema_generation": null,
+  "advance_when": "a release publishes: run scripts/release_baseline.py --advance <version> (release step \"发版后登记\")"
+}

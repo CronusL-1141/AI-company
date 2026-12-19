@@ -1,4 +1,4 @@
-"""Which dependency alerts hold the release, and what to do with each (release step 1b).
+"""Which dependency alerts hold the release, and what to do with each (release step "依赖分流").
 
 Four steps (maintainer's governance ruling of 12-08, item 18):
 1. Each alert's package goes into one bucket:
@@ -71,6 +71,10 @@ class InputError(Exception):
     pass
 
 
+# What reading an alert file can raise: the file is not what the parsers take (unreadable, not JSON, another shape).
+INPUT_ERRORS = (OSError, ValueError, KeyError, TypeError, AttributeError, InputError)
+
+
 def _pep503(name: str) -> str:
     return re.sub(r"[-_.]+", "-", name).lower()
 
@@ -79,21 +83,26 @@ def _requirement_name(requirement: str) -> str:
     return _pep503(re.match(r"\s*([A-Za-z0-9][A-Za-z0-9._-]*)", requirement).group(1))
 
 
+def runtime_requirements(pyproject: dict) -> list[str]:
+    """The Python requirements a user's install can run: the dependencies and every optional
+    extra but ``dev`` (an extra is installable on users' machines)."""
+    project = pyproject.get("project", {})
+    extras = project.get("optional-dependencies", {})
+    return [*project.get("dependencies", []),
+            *(requirement for extra, reqs in extras.items() if extra != "dev" for requirement in reqs)]
+
+
 class Buckets:
     """runtime / build / dev for every package the manifests know."""
 
     def __init__(self, lockfile: dict, pyproject: dict):
         self.npm = self._npm(lockfile.get("packages", {}))
-        project = pyproject.get("project", {})
-        extras = project.get("optional-dependencies", {})
         self.pip: dict[str, str] = {}
-        for requirement in extras.get("dev", []):
+        for requirement in pyproject.get("project", {}).get("optional-dependencies", {}).get("dev", []):
             self.pip[_requirement_name(requirement)] = "dev"
         for requirement in pyproject.get("build-system", {}).get("requires", []):
             self.pip[_requirement_name(requirement)] = "build"
-        runtime = list(project.get("dependencies", []))
-        runtime += [req for extra, reqs in extras.items() if extra != "dev" for req in reqs]
-        for requirement in runtime:
+        for requirement in runtime_requirements(pyproject):
             self.pip[_requirement_name(requirement)] = "runtime"
 
     @staticmethod
@@ -129,7 +138,10 @@ class Buckets:
 
 
 def _documents(text: str) -> list:
-    """One JSON document, or several back to back (``gh api --paginate`` prints one per page)."""
+    """One JSON document, or several back to back (``gh api --paginate`` prints one per page).
+
+    No document at all is not an empty list of alerts: it is what a failed ``gh api`` leaves behind.
+    """
     decoder, position, found = json.JSONDecoder(), 0, []
     text = text.strip()
     while position < len(text):
@@ -137,6 +149,8 @@ def _documents(text: str) -> list:
         found.append(document)
         while position < len(text) and text[position].isspace():
             position += 1
+    if not found:
+        raise InputError("no JSON document: the alerts were not read")
     return found
 
 
@@ -229,7 +243,7 @@ def report(alerts: list[Alert], buckets: Buckets, judgments: dict[str, str]) -> 
     return "\n".join(lines), holding
 
 
-def _judgment(value: str) -> tuple[str, str]:
+def judgment(value: str) -> tuple[str, str]:
     ghsa, _, impact = value.partition("=")
     if not GHSA.fullmatch(ghsa) or impact not in CLASSES:
         raise argparse.ArgumentTypeError(f"expected GHSA-xxxx-xxxx-xxxx=<{'|'.join(CLASSES)}>, got {value!r}")
@@ -240,7 +254,7 @@ def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--npm-audit", type=Path, help="npm --prefix dashboard audit --json output")
     parser.add_argument("--dependabot", type=Path, help="gh api --paginate .../dependabot/alerts?state=open output")
-    parser.add_argument("--judge", type=_judgment, action="append", default=[],
+    parser.add_argument("--judge", type=judgment, action="append", default=[],
                         help="impact class of a build or dev alert: GHSA-...=build|devserver|other")
     args = parser.parse_args(argv[1:])
     if not (args.npm_audit or args.dependabot):
@@ -253,7 +267,7 @@ def main(argv: list[str]) -> int:
             alerts += from_dependabot(args.dependabot.read_text(encoding="utf-8"))
         buckets = Buckets(json.loads((ROOT / "dashboard" / "package-lock.json").read_text(encoding="utf-8")),
                           tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8")))
-    except (OSError, ValueError, KeyError, TypeError, InputError) as exc:
+    except INPUT_ERRORS as exc:
         print(f"cannot read the input: {exc!r}", file=sys.stderr)
         return 2
     text, holding = report(merge(alerts), buckets, dict(args.judge))
