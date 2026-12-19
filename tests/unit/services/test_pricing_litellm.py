@@ -14,6 +14,7 @@ import pytest
 from aiteam.services import pricing_litellm as litellm
 from aiteam.services.pricing import (
     FETCHED_RATE_MARK,
+    REPRICED_MARK,
     bundled_catalog,
     catalog_digest,
     content_key,
@@ -194,13 +195,60 @@ def test_a_repriced_band_takes_the_tables_rates_and_keeps_what_a_person_wrote(ta
     was_short, was_long = _sol_bands(base, "ultrafast")
     assert was_short.effective_until is not None and was_long.max_input_tokens == 922000  # what a person wrote
     assert short.rates.output == Decimal(36) and short.verified_at == FETCHED
-    assert rate_verification(short) == "fetched" and short.notes.endswith(" " + was_short.notes)
+    assert rate_verification(short) == "fetched" and short.notes == f"{REPRICED_MARK} {was_short.notes}"
     assert short.model_copy(update={"rates": was_short.rates, "notes": was_short.notes, "verified_at":
                                     was_short.verified_at}) == was_short
     assert long == was_long.model_copy(update={"verified_at": FETCHED})  # confirmed: checked now, as written
     assert [record for record in merged.records if record.model != "gpt-6.2-sol" or record.tier != "ultrafast"
             ] == [record for record in merged_at(base, merged_table(), FETCHED).records
                   if record.model != "gpt-6.2-sol" or record.tier != "ultrafast"]
+
+
+def test_a_repriced_band_keeps_what_a_person_wrote_on_every_later_check(table):
+    """Re-check of release prep (task e48174ca): the repriced band's mark was read as "nobody wrote this
+    band", so the next check of the same table took the table's limit (1050000 for 922000) and dropped
+    the Ultrafast cut-off. Checked again, and repriced again, the band stays the person's but for its
+    rates, with the person's notes after one mark."""
+    base = bundled_catalog()
+    table = copy.deepcopy(table)
+    table["gpt-6.2-sol"]["max_input_tokens"] = 1_050_000
+    table["gpt-6.2-sol"]["output_cost_per_token_ultrafast"] = Decimal("3.6e-05")  # 30 -> 36 per million
+    table["gpt-6.2-sol"]["output_cost_per_token_above_272k_tokens_ultrafast"] = Decimal("5.4e-05")  # 45 -> 54
+    once = merged_at(base, table, FETCHED)
+    again = merged_at(once, table, datetime(2026, 12, 11, tzinfo=UTC))
+    table["gpt-6.2-sol"]["output_cost_per_token_ultrafast"] = Decimal("3.7e-05")
+    repriced_again = merged_at(again, table, datetime(2026, 12, 12, tzinfo=UTC))
+
+    for was, now in zip(_sol_bands(base, "ultrafast"), _sol_bands(again, "ultrafast"), strict=True):
+        assert was.effective_until is not None  # what a person wrote: a cut-off, the 922000 limit
+        assert now.model_copy(update={"rates": was.rates, "notes": was.notes, "verified_at": was.verified_at}) == was
+        assert now.notes == f"{REPRICED_MARK} {was.notes}" and now.rates == next(
+            band for band in _sol_bands(once, "ultrafast") if band.min_input_tokens == was.min_input_tokens).rates
+    assert content_key(again) == content_key(once)  # the same prices: the version stays (publication)
+    short, _ = _sol_bands(repriced_again, "ultrafast")
+    was_short, _ = _sol_bands(base, "ultrafast")
+    assert short.rates.output == Decimal(37) and short.notes == f"{REPRICED_MARK} {was_short.notes}"
+    assert short.effective_until == was_short.effective_until
+
+
+@pytest.mark.parametrize("notes, whole", [
+    (f"{FETCHED_RATE_MARK} 费率取自 LiteLLM 公共价格表。", True),
+    ("费率取自 LiteLLM 公共价格表（BerriAI/litellm 的 model_prices_and_context_window.json），未经人工核对。", True),
+    (f"{REPRICED_MARK} 官方定价页核对。", False),
+    ("[aiteam:fetched:litellm:v2] 后来的版本写的标记。", False),
+    ("官方定价页核对。", False),
+], ids=["table-band", "sentence-before-the-mark", "repriced", "unknown-mark", "person"])
+def test_only_a_band_the_table_wrote_whole_takes_the_tables_fields(table, notes, whole):
+    """An unknown mark keeps the band's fields: dropping what a person wrote cannot be undone."""
+    base = bundled_catalog()
+    (kept,) = (band for band in _sol_bands(base, "ultrafast") if band.min_input_tokens == 0)
+    table = copy.deepcopy(table)
+    table["gpt-6.2-sol"]["max_input_tokens"] = 1_050_000
+    marked = base.model_copy(update={"records": [band.model_copy(update={"notes": notes}) if band == kept else band
+                                                 for band in base.records]})
+    (band,) = (band for band in _sol_bands(merged_at(marked, table, FETCHED), "ultrafast")
+               if band.min_input_tokens == 0)
+    assert (band.effective_until is None) == whole and (band.notes == notes) == (not whole)
 
 
 def merged_table():

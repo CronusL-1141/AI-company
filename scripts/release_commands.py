@@ -3,13 +3,20 @@
 
     python3 scripts/release_commands.py <state.json> [--section tag|push|verify] [--out FILE]
     python3 scripts/release_commands.py <state.json> --verify [--repo DIR]
+    python3 scripts/release_commands.py <state.json> --scanned-sha
 
 The state file (written by scripts/release_rehearsal.py, then by the Leader when the
 release commit and tag are frozen) holds the fixed values of one release: ``version``,
 ``previous``, ``title`` (the tag message's first line), ``sha`` (the frozen commit) and
-``tag_object`` (the frozen annotated tag, once it exists). Every command is generated from
-them, so nobody copies a commit id by hand, and the rehearsal runs exactly these commands,
-in zsh and in bash, against stand-in remotes before the maintainer runs them for real.
+``tag_object`` (the frozen annotated tag, once it exists), and ``passed``, the commit each
+rehearsal stage last passed on. Every command is generated from them, so nobody copies a
+commit id by hand, and the rehearsal runs exactly these commands, in zsh and in bash,
+against stand-in remotes before the maintainer runs them for real.
+
+``--scanned-sha`` prints ``sha`` only when the public-surface scan passed on that very commit,
+its message included; otherwise it says which commit the scan passed on and exits 1. The full
+matrix takes the commit it pushes to the public test repository from it (registry 6d73ccdb),
+so a trial commit made again with another message is never pushed unscanned.
 
 Sections:
   tag     make the annotated tag on the frozen commit and print its object id; fails when
@@ -23,7 +30,7 @@ Sections:
 A variable followed by ``:`` is always braced: zsh reads ``$SHA:r`` as a modifier and
 eats the ``r`` of ``refs`` (v1.18.0, the first push failed).
 Exit: 0 written (or verified), 1 the state lacks a value a section needs / verify found a
-mismatch, 2 usage error.
+mismatch / the scan did not pass on ``sha``, 2 usage error.
 """
 
 from __future__ import annotations
@@ -79,6 +86,17 @@ def render_all(state: dict) -> str:
     return "\n".join(parts)
 
 
+def scanned_sha(state: dict) -> str:
+    """The state's commit, when the public-surface scan passed on exactly that object (raises ValueError)."""
+    sha, scanned = state.get("sha"), (state.get("passed") or {}).get("public_scan")
+    if not sha:
+        raise ValueError("状态文件缺 sha")
+    if scanned != sha:
+        raise ValueError(f"公开面扫描{f'通过的是 {scanned}' if scanned else '没有通过记录'}，不是状态文件的 sha {sha}："
+                         "这个提交没扫过，重跑预演的公开面阶段")
+    return sha
+
+
 def verify(state: dict, repo: Path) -> list[str]:
     """What the two remotes say that differs from the frozen commit and tag; empty when they agree."""
     tag = f"refs/tags/v{state['version']}"
@@ -103,8 +121,16 @@ def main() -> int:
     parser.add_argument("--out", type=Path, help="write the commands to this file")
     parser.add_argument("--verify", action="store_true", help="read both remotes and compare")
     parser.add_argument("--repo", type=Path, default=Path.cwd(), help="repository whose remotes to read (verify)")
+    parser.add_argument("--scanned-sha", action="store_true", help="print sha if the public scan passed on it")
     args = parser.parse_args()
     state = json.loads(args.state.read_text(encoding="utf-8"))
+    if args.scanned_sha:
+        try:
+            print(scanned_sha(state))
+        except ValueError as exc:
+            print(f"✗ {exc}", file=sys.stderr)  # stdout is the commit a shell assigns
+            return 1
+        return 0
     if args.verify:
         found = verify(state, args.repo)
         print("\n".join(found) if found else "✓ 两个远端的 master、tag 与解引用都对得上冻结的提交与 tag")

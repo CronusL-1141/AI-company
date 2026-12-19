@@ -38,7 +38,11 @@ that exited as it should, about this candidate. Every stage ends pass, fail or u
 why and what covers it later); a pass whose details carry an item marked ``?`` (not verified,
 with what covers it) is unverified, and a stage that crashes fails. A stage that does not apply
 is skipped, with why. The results go to ``result.json`` and ``result.md``, the release's fixed
-values to ``state.json`` (read by scripts/release_commands.py); the clone, stand-ins and
+values to ``state.json`` (read by scripts/release_commands.py), with the commit each stage last
+passed on (``passed``): a pass holds for that commit only. The trial commit takes the candidate's
+commit date, so the same input makes the same commit and a run of some stages (``--only``) keeps
+the passes of the others; a changed draft makes another commit, which the stages not rerun have
+not passed on (release_commands.py --scanned-sha refuses it). The clone, stand-ins and
 isolated folders are removed at the end unless ``--keep``. Judging the results (CHANGELOG,
 upgrade notes, scan hits, failures) is the rehearsal agent's work; this script decides nothing
 it can only guess.
@@ -171,6 +175,7 @@ class Rehearsal:
         self.logs = self.work / "runs" / f"{utc_now().astimezone():%Y%m%d-%H%M%S-%f}-{os.getpid()}"
         self.state_path = self.work / "state.json"
         self.state: dict = {"version": args.version, "previous": args.previous, "title": args.title}
+        self.state["passed"] = self.earlier_passes()
         self.results: list[dict] = []
         self.sandbox = sys.platform == "darwin" and not args.no_sandbox
         resolved = core.resolve_data_dir()
@@ -254,6 +259,32 @@ class Rehearsal:
     def save_state(self) -> None:
         self.state_path.write_text(json.dumps(self.state, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
+    def earlier_passes(self) -> dict[str, str]:
+        """The commit each stage last passed on in earlier runs of this release here; none once its version,
+        previous release or tag title changed."""
+        earlier = _json(self.state_path)
+        if not isinstance(earlier, dict) or any(earlier.get(key) != self.state[key]
+                                                for key in ("version", "previous", "title")):
+            return {}
+        passed = earlier.get("passed")
+        return dict(passed) if isinstance(passed, dict) else {}
+
+    def record(self, name: str, status: str) -> None:
+        """Bind a stage's pass to the commit it ran on; a stage that ran and did not pass has no pass left."""
+        if status == PASS and self.state.get("sha"):
+            self.state["passed"][name] = self.state["sha"]
+        else:
+            self.state["passed"].pop(name, None)
+
+    def left_out(self, name: str) -> str:
+        """Why a stage did not run, and whether its last pass holds for this run's commit."""
+        passed = self.state["passed"].get(name)
+        if passed is None:
+            return "按 --only/--skip 没跑"
+        if passed == self.state.get("sha"):
+            return f"按 --only/--skip 没跑；上次在同一个发版提交 {passed[:12]} 上通过"
+        return f"按 --only/--skip 没跑；上次通过是在 {passed[:12]}，不是本次的发版提交"
+
     def facts(self) -> dict:
         """The upgrade fact table, previous release against the trial commit (computed once)."""
         if self._facts is None:
@@ -297,7 +328,8 @@ class Rehearsal:
             message = self.args.message or self.logs / "commit-message.txt"
             if not self.args.message:
                 message.write_text(f"release: v{self.args.version} (rehearsal trial commit)\n", encoding="utf-8")
-            self.git(self.clone, "commit", "-q", "-F", str(message), env=self.env(**self.identity()))
+            self.git(self.clone, "commit", "-q", "-F", str(message),
+                     env=self.env(**self.identity(), **self.dated(base)))
             details.append("试发版提交的说明取" + (f"草稿 {self.args.message}" if self.args.message else "占位文字"))
         self.state["sha"] = self.git(self.clone, "rev-parse", "HEAD")
         self.state["tree"] = self.git(self.clone, "rev-parse", "HEAD^{tree}")
@@ -313,6 +345,12 @@ class Rehearsal:
         self.git(self.source, "read-tree", base, env=env)
         self.git(self.source, "add", "-A", env=env)
         return self.git(self.source, "write-tree", env=env)
+
+    def dated(self, base: str) -> dict[str, str]:
+        """The candidate's commit date as the trial commit's: the same input makes the same commit, so a rerun of
+        some stages keeps the passes of the others (``passed``), and a changed draft makes a new commit."""
+        when = self.git(self.clone, "log", "-1", "--format=%cd", "--date=raw", base)
+        return {"GIT_AUTHOR_DATE": when, "GIT_COMMITTER_DATE": when}
 
     def identity(self) -> dict[str, str]:
         """The author and committer a commit made in the source would name (its configured user, read only)."""
@@ -722,14 +760,16 @@ class Rehearsal:
         self.guard = Guard(self.source, self.data_dir, self.work)
         started, tripped = utc_now().astimezone(), None
         for number, (name, title) in enumerate(self.STAGES, 1):
-            began = time.monotonic()
+            began, ran_on = time.monotonic(), None
             if not self.wanted(name):
-                outcome = Outcome(SKIPPED, "按 --only/--skip 没跑")
+                outcome = Outcome(SKIPPED, self.left_out(name))
             else:
                 print(f"[{number:>2}] {title} …", flush=True)
                 outcome, tripped = self.stage(name)
+                ran_on = self.state.get("sha")
+                self.record(name, outcome.status)
                 print(f"     {outcome.status}: {outcome.summary}", flush=True)
-            self.results.append({"number": number, "stage": name, "title": title, **outcome._asdict(),
+            self.results.append({"number": number, "stage": name, "title": title, **outcome._asdict(), "sha": ran_on,
                                  "seconds": round(time.monotonic() - began, 1)})
             if tripped:
                 break

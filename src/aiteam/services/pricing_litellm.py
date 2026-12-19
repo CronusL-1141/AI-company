@@ -21,7 +21,13 @@ from typing import Any, NamedTuple, Protocol, TypeVar, get_args
 
 from pydantic import ValidationError
 
-from aiteam.services.pricing import FETCHED_RATE_MARK, content_key, decode_pricing_json, rate_verification
+from aiteam.services.pricing import (
+    FETCHED_RATE_MARK,
+    REPRICED_MARK,
+    content_key,
+    decode_pricing_json,
+    written_by_table,
+)
 from aiteam.types import CatalogSkipReason, PricingCatalog, PricingRateRecord, PricingRates
 
 VERSION_PREFIX = "litellm-"
@@ -267,17 +273,24 @@ def overlay_bands(
 def _adopt(kept: PricingRateRecord, fetched: PricingRateRecord) -> PricingRateRecord:
     """One band in the catalog and the table alike: the table owns its rates and when they were checked.
 
-    A band no person wrote is the table's whole. On a band a person wrote, what the table does
-    not provide stays as written (input limits, effective dates, source, notes): rates the table
-    confirms keep the band as it is, checked now; rates that differ are the table's, marked
-    fetched, with the band's own notes after the table's.
+    A band the table wrote whole (``written_by_table``) is the table's again. On a band a person
+    wrote, what the table does not provide stays as written (input limits, effective dates, source,
+    notes), however often its rates have changed: rates the table confirms keep the band as it is,
+    checked now; rates that differ are the table's, marked repriced in front of the person's notes.
     """
-    if rate_verification(kept) == "fetched":
+    if written_by_table(kept):
         return fetched
     if kept.rates.model_dump() == fetched.rates.model_dump():  # compared as numbers: 5.00 is 5
         return kept.model_copy(update={"verified_at": fetched.verified_at})
-    notes = " ".join(part for part in (fetched.notes, kept.notes) if part)
+    notes = " ".join(part for part in (REPRICED_MARK, _written_notes(kept)) if part)
     return kept.model_copy(update={"rates": fetched.rates, "verified_at": fetched.verified_at, "notes": notes})
+
+
+def _written_notes(band: PricingRateRecord) -> str:
+    """The notes a person wrote on a band, as written: an earlier repricing's mark taken off."""
+    if band.notes.startswith(REPRICED_MARK):
+        return band.notes[len(REPRICED_MARK):].removeprefix(" ")
+    return band.notes
 
 
 def merge_catalog(

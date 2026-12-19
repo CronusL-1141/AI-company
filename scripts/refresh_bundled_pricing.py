@@ -8,7 +8,8 @@ current, and the table narrowed to the models the bundled table prices: a releas
 the bundle's own models, and a model only the table lists reaches users through the runtime
 check. The merge is the runtime's (``overlay_bands``): a band's rates change only where the
 table's differ, and then are marked fetched; what a person wrote about a band (input limits,
-effective dates, source, notes) stays; a band the table does not list stays as it is.
+effective dates, source, notes) stays, on every later check too, as the repriced bands are this
+file's from then on; a band the table does not list stays as it is.
 
 Each provider is checked and written on its own: a provider whose build rejects the table
 (``CatalogRejected``) keeps its file untouched while the other may still be written; a failed
@@ -70,7 +71,6 @@ class Provider(NamedTuple):
     # What a check writes (None: nothing) and whether the prices changed, given the rebuilt table and the file's.
     publication: Callable[[Any, Any], tuple[Any | None, bool]]
     tier_or_speed: Callable[[Any], str]
-    fetched: Callable[[Any], bool]
     # One input band of one price period: what a rate record prices.
     band: Callable[[Any], tuple[Any, ...]]
 
@@ -80,15 +80,12 @@ PROVIDERS = (
         name="openai", file_name="openai_pricing.json", parse=pricing.parse_catalog,
         build=pricing_litellm.build_catalog, publication=pricing.publication,
         tier_or_speed=lambda record: record.tier,
-        fetched=lambda record: pricing.rate_verification(record) == "fetched",
         band=lambda record: (record.model, record.tier, record.min_input_tokens),
     ),
     Provider(
         name="claude", file_name="claude_pricing.json", parse=claude_pricing.parse_catalog,
         build=claude_litellm.build_catalog, publication=claude_litellm.publication,
         tier_or_speed=lambda record: record.speed,
-        # A Claude rate records no notes; the table's URL as its source is what tells it fetched.
-        fetched=lambda record: record.source_url == LITELLM_TABLE_URL,
         band=lambda record: (record.model, record.speed, record.min_input_tokens, record.effective_from),
     ),
 )
@@ -107,8 +104,7 @@ def _stale_rates(provider: Provider, catalog: Any, now: datetime) -> list[dict[s
     stale = []
     for record in catalog.records:
         # One rate at a time: the signal is the production verdict on a rate's age.
-        rate = pricing.AppliedRate(record.model, record.model, record.verified_at,
-                                   "fetched" if provider.fetched(record) else "manual")
+        rate = pricing.AppliedRate(record.model, record.model, record.verified_at)
         (signal,) = pricing.price_verification_signals([rate], now=now)
         if signal.status == "stale":
             stale.append({

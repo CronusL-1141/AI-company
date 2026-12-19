@@ -70,7 +70,7 @@ description: 发布 AI Team OS 新版本的清单：定号段与升级事实表�
 
 `python3 scripts/refresh_bundled_pricing.py`
 
-通过：退出码 0，两张随包价格表的自有型号按 LiteLLM 公开价格表核对完。价格没变时版本不变、diff 只有 `verified_at` 行；报告的 repriced 列出改价的型号，那几档标为自动拉取，人工写的上限、截止日、来源与备注保留，提交前人眼过一遍这几档。核对超过 30 天的条目只是提醒，不挡发版；退出码 1 是下载失败或某一家被拒收，那一家的文件没动，联网后重跑。附录：rationale.md「随包价目」。
+通过：退出码 0，两张随包价格表的自有型号按 LiteLLM 公开价格表核对完。价格没变时版本不变、diff 只有 `verified_at` 行；报告的 repriced 列出改价的型号，那几档标为自动拉取，人工写的上限、截止日、来源与备注保留（以后再核对也保留），提交前人眼过一遍这几档。核对超过 30 天的条目只是提醒，不挡发版；退出码 1 是下载失败或某一家被拒收，那一家的文件没动，联网后重跑。附录：rationale.md「随包价目」。
 
 ### 7 提交说明与 tag 标题
 
@@ -118,13 +118,13 @@ python3 scripts/release_rehearsal.py --version <x.y.z> --previous v<上一版> -
 
 ```bash
 # Leader 执行（见执行分工）：只推挡发版清单里没有公开面挡发版项的候选
-SHA=<状态文件的 sha>
-git -C .worktrees/release-<x.y.z>/clone push <测试仓地址> "${SHA}:refs/heads/ci/v<x.y.z>"
-python3 scripts/release_ci.py --repo <测试仓 owner/name> --sha "$SHA" --branch ci/v<x.y.z> --event push --workflow "AI Team OS CI"
+SHA=$(python3 scripts/release_commands.py <状态文件> --scanned-sha) \
+  && git -C .worktrees/release-<x.y.z>/clone push <测试仓地址> "${SHA}:refs/heads/ci/v<x.y.z>" \
+  && python3 scripts/release_ci.py --repo <测试仓 owner/name> --sha "$SHA" --branch ci/v<x.y.z> --event push --workflow "AI Team OS CI"
 git -C .worktrees/release-<x.y.z>/clone push <测试仓地址> --delete ci/v<x.y.z>
 ```
 
-通过：`release_ci.py` 退出码 0，完整矩阵（Windows、macOS、多个 Python 版本、三平台生命周期）全绿后才请维护者批准；读完即删测试分支。红了：回到阶段二修，重跑预演，再推一次。附录：failures.md「CI 结论」、rationale.md「完整矩阵」。
+通过：`release_ci.py` 退出码 0，完整矩阵（Windows、macOS、多个 Python 版本、三平台生命周期）全绿后才请维护者批准；读完即删测试分支。第一行只在公开面扫描对状态文件里这个提交（含提交说明）通过过时给出提交号；它报「没扫过」时什么也不推，重跑预演的公开面阶段再来。红了：回到阶段二修，重跑预演，再推一次。附录：failures.md「CI 结论」、rationale.md「完整矩阵」。
 
 ## 阶段四 冻结与放行
 

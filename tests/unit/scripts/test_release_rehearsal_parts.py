@@ -82,6 +82,20 @@ def test_the_generated_commands_tag_push_and_verify(tmp_path: Path, shell: str) 
     assert len(commands.verify(state, repo)) == 4  # master and the peeled tag, on both remotes
 
 
+@pytest.mark.parametrize(("passed", "prints"), [
+    ({"public_scan": "a" * 40}, True), ({}, False), ({"public_scan": "c" * 40}, False),
+], ids=["scanned", "never-scanned", "scanned-another"])
+def test_the_matrix_gets_only_a_commit_the_scan_passed_on(tmp_path: Path, passed: dict, prints: bool) -> None:
+    """What the full matrix pushes to the public test repository: stdout is the commit a shell assigns, or
+    nothing at all, the why on stderr."""
+    state = tmp_path / "state.json"
+    state.write_text(json.dumps({"version": "9.9.9", "sha": "a" * 40, "passed": passed}), encoding="utf-8")
+    run = subprocess.run([sys.executable, commands.__file__, str(state), "--scanned-sha"], capture_output=True,
+                         text=True, encoding="utf-8", check=False)
+    assert (run.returncode, run.stdout) == ((0, "a" * 40 + "\n") if prints else (1, ""))
+    assert ("没扫过" in run.stderr) != prints
+
+
 # ---------------------------------------------------------------- the guard
 
 
@@ -198,6 +212,56 @@ def test_a_second_run_in_the_same_work_folder_reads_nothing_the_first_run_wrote(
         outcomes.append(run.stage("public_scan")[0])
     assert [outcome.status for outcome in outcomes] == ["pass", "fail"], outcomes
     assert len(list((tmp_path / "work" / "runs").iterdir())) == 2
+
+
+def _stages(tmp_path: Path, monkeypatch, *only: str) -> tuple[dict, dict]:
+    """One run of ``only`` (and the trial commit) on the worktree ``repo`` with the draft ``message.txt``, in the
+    same work folder each time; its dependency and scan stages pass. The state and the result it leaves."""
+    rehearsal, run = _rehearsal(tmp_path, "--no-trial-commit", "--message", str(tmp_path / "message.txt"),
+                                "--only", *only, started=False)
+    monkeypatch.setattr(run, "link_node_modules", lambda: None)  # no dashboard in this repository
+    for name in ("dependencies", "public_scan"):
+        monkeypatch.setattr(run, f"stage_{name}", lambda: rehearsal.Outcome(rehearsal.PASS, "ok"))
+    # Each run a minute after the one before, as a rerun comes later: git dates a commit to the second.
+    later = f"{1_800_000_000 + 60 * len(list((run.work / 'runs').glob('*')))} +0000"
+    env = run.env
+    monkeypatch.setattr(run, "env", lambda **extra: env(**{"GIT_AUTHOR_DATE": later, "GIT_COMMITTER_DATE": later,
+                                                          **extra}))
+    assert run.execute() == 0
+    return (json.loads(run.state_path.read_text(encoding="utf-8")),
+            {row["stage"]: row for row in json.loads((run.work / "result.json").read_text(encoding="utf-8"))["stages"]})
+
+
+def _scanned_then_rejudged(tmp_path: Path, monkeypatch, draft: str) -> tuple[dict, dict, dict]:
+    """Found by the re-check of the release process: a run of the dependency stage alone (to pass on a judgment)
+    made the trial commit again, a new commit id in the state file, while the scan was skipped."""
+    _repo(tmp_path / "repo")
+    (tmp_path / "repo" / "a.txt").write_text("edited\n", encoding="utf-8")
+    (tmp_path / "message.txt").write_text("Prepare release for review\n", encoding="utf-8")
+    scanned, _ = _stages(tmp_path, monkeypatch, "dependencies", "public_scan")
+    (tmp_path / "message.txt").write_text(draft, encoding="utf-8")
+    state, stages = _stages(tmp_path, monkeypatch, "dependencies")
+    return scanned, state, stages
+
+
+def test_a_rejudge_with_the_same_input_keeps_the_commit_the_scan_passed_on(tmp_path: Path, monkeypatch) -> None:
+    scanned, state, stages = _scanned_then_rejudged(tmp_path, monkeypatch, "Prepare release for review\n")
+    assert state["sha"] == scanned["sha"] and state["tree"] == scanned["tree"]
+    assert commands.scanned_sha(state) == scanned["sha"]
+    assert stages["dependencies"]["sha"] == state["sha"] and stages["public_scan"]["sha"] is None
+    assert stages["public_scan"]["summary"].endswith(f"上次在同一个发版提交 {state['sha'][:12]} 上通过")
+
+
+def test_a_rejudge_with_another_message_is_not_pushed_until_scanned_again(tmp_path: Path, monkeypatch) -> None:
+    """The same tree under another message is another commit: the matrix gets no commit to push until the scan
+    has run on it."""
+    scanned, state, stages = _scanned_then_rejudged(tmp_path, monkeypatch, "Prepare release - a word to scan\n")
+    assert state["sha"] != scanned["sha"] and state["tree"] == scanned["tree"]
+    with pytest.raises(ValueError, match=f"通过的是 {scanned['sha']}"):
+        commands.scanned_sha(state)
+    assert stages["public_scan"]["summary"].endswith(f"上次通过是在 {scanned['sha'][:12]}，不是本次的发版提交")
+    rescanned, _ = _stages(tmp_path, monkeypatch, "public_scan")
+    assert commands.scanned_sha(rescanned) == state["sha"]
 
 
 def _codex(returncode: int, said: str) -> subprocess.CompletedProcess:

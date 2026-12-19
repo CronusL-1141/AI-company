@@ -151,18 +151,17 @@ def _map_entries(
 def _adopt(kept: PricingClaudeRateRecord, fetched: PricingClaudeRateRecord) -> PricingClaudeRateRecord:
     """One band in the catalog and the table alike: the table owns its rates and when they were checked.
 
-    A band no person wrote (sourced to the table) is the table's whole. On a band a person wrote,
-    the input limits and source stay as written: rates the table confirms keep the band as it is,
-    checked now; rates that differ are the table's, sourced to the table, which is how a Claude
-    rate tells it was fetched.
+    A band the table wrote whole (sourced to the table) is the table's again. On a band a person
+    wrote, the input limits and source stay as written, however often its rates have changed: rates
+    the table confirms keep the band as it is, checked now; rates that differ are the table's. A
+    Claude rate records no notes, and whether its prices were fetched is told per catalog
+    (claude_pricing.catalog_in_use), so the source keeps saying who wrote the band.
     """
     if kept.source_url == LITELLM_TABLE_URL:
         return fetched
     if kept.rates.model_dump() == fetched.rates.model_dump():  # compared as numbers: 12.50 is 12.5
         return kept.model_copy(update={"verified_at": fetched.verified_at})
-    return kept.model_copy(update={
-        "rates": fetched.rates, "source_url": fetched.source_url, "verified_at": fetched.verified_at,
-    })
+    return kept.model_copy(update={"rates": fetched.rates, "verified_at": fetched.verified_at})
 
 
 def _merge(

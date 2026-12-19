@@ -109,7 +109,10 @@ def test_overlay_keeps_bundled_history_and_unlisted_speeds_and_marks_new_rates(t
 def test_bundled_bands_keep_their_limits_and_sources_and_only_a_changed_price_is_the_tables():
     """Review of release prep (task e48174ca): a refresh replaced each bundled band whole, so a band without
     an input limit took the table's 1000000 and the price list "changed" with no price changing, which moved
-    its start of use. Now the same prices publish nothing; a changed price is the table's, sourced to it."""
+    its start of use. Now the same prices publish nothing; a changed price is the table's, and only the price.
+    Re-check: the repriced band was sourced to the table, so the next check of the same table took it for a band
+    nobody wrote, gave it the table's limit and opened another price list. It keeps its source, and checked
+    again it publishes nothing."""
     base = bundled_catalog()
     model = "claude-opus-5"
     listed = [row for row in base.records if row.model == model]
@@ -130,10 +133,15 @@ def test_bundled_bands_keep_their_limits_and_sources_and_only_a_changed_price_is
         if was.model != model:
             assert row == was
             continue
-        assert row.source_url == LITELLM_TABLE_URL and row.verified_at == _FETCHED_AT
         assert row.rates.output == {"standard": 30, "fast": 60}[row.speed]
-        assert (row.max_input_tokens, row.effective_from, row.min_input_tokens) == (
-            was.max_input_tokens, was.effective_from, was.min_input_tokens)
+        assert row == was.model_copy(update={"rates": row.rates, "verified_at": _FETCHED_AT})
+
+    table = {model: {**same[model], "output_cost_per_token": per_token(Decimal(30))}}
+    for later in (_FETCHED_AT + timedelta(days=1), _FETCHED_AT + timedelta(days=2)):
+        again, _ = _build(table, base=repriced, fetched_at=later)
+        assert claude_litellm.publication(again, repriced) == (None, False)
+        assert again.records == [row.model_copy(update={"verified_at": later}) if row.model == model else row
+                                 for row in repriced.records]
 
 
 def test_absent_cache_fields_stay_null_in_each_speed_instead_of_inheriting_a_price(table):

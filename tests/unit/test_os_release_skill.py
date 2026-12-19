@@ -300,10 +300,13 @@ def test_the_rehearsal_table_is_the_scripts_stages_and_holds_the_full_run():
 def test_every_release_runs_the_full_matrix_on_the_public_test_repository_before_approval():
     """Ruling of 2026-12-19 (item 3, registry 6d73ccdb): the candidate goes to a ci/** branch of the
     public test repository, whose push runs the full matrix (a public repository runs ci.yml's full
-    job on every push), and the verdict is read for that commit before the maintainer is asked."""
+    job on every push), and the verdict is read for that commit before the maintainer is asked. The commit is
+    the generator's, and only one the public-surface scan passed on: nothing is pushed otherwise."""
     commands = _commands(_step("完整矩阵"))
     assert TEST_PUSH in commands and TEST_DELETE in commands
-    query = next(command for command in commands if "release_ci.py" in command)
+    (chain,) = [_chain(line) for line in _lines(_step("完整矩阵")) if TEST_PUSH in line]
+    assert chain[:2] == ["SHA=$(python3 scripts/release_commands.py <状态文件> --scanned-sha)", TEST_PUSH]
+    query = next(command for command in chain if "release_ci.py" in command)
     ci = _workflow("ci.yml")
     for part in ("--branch ci/v<x.y.z>", '--sha "$SHA"', "--event push", f'--workflow "{ci["name"]}"'):
         assert part in query, query
