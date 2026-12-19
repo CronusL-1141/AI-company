@@ -43,6 +43,7 @@ PROJECTS = {seed_module.AURORA, seed_module.MOBILE, seed_module.PIPELINE, seed_m
 class _Seeded:
     folder: Path  # the projects' folders, the Claude Code config folder and the Codex home
     db_path: Path
+    at: datetime  # when the seed ran: its sessions' ages count from here, however late a test reads them
 
     @property
     def root(self) -> str:
@@ -68,7 +69,7 @@ def seeded(tmp_path_factory: pytest.TempPathFactory) -> _Seeded:
     """One seed for the module, from the command line as a demo is built (it takes seconds);
     every test reads and changes a copy of its database."""
     folder = tmp_path_factory.mktemp("demo")
-    seeded = _Seeded(folder, folder / "demo.db")
+    seeded = _Seeded(folder, folder / "demo.db", datetime.now(UTC))
     with pytest.MonkeyPatch.context() as patch:
         _host_folders(patch, seeded)
         seed_module.main(["--db", str(seeded.db_path), "--root-path", seeded.root, "--fixture"])
@@ -197,7 +198,7 @@ async def test_seed_reads_back_as_the_pages_show_it(demo: _Demo) -> None:
             assert abs(now - _aware(teams[session_id]) - ago) < timedelta(minutes=5), session_id
 
 
-async def test_the_overview_shows_titled_sessions_across_projects(api: httpx.AsyncClient) -> None:
+async def test_the_overview_shows_titled_sessions_across_projects(api: httpx.AsyncClient, seeded: _Seeded) -> None:
     """The rail has several projects, some at work and some not, each with its own mix of tasks,
     and every session at work has the title its host gave it and opened hours ago."""
     answer = await _get(api, "/api/overview")
@@ -208,9 +209,8 @@ async def test_the_overview_shows_titled_sessions_across_projects(api: httpx.Asy
     assert {sid: (names[row["project_id"]], row["title"]) for sid, row in sessions.items()} == {
         sid: (live.project, live.title) for sid, live in seed_module.LIVE_SESSIONS.items()
     }
-    now = datetime.now(UTC)
     for sid, live in seed_module.LIVE_SESSIONS.items():
-        opened = now - _aware(sessions[sid]["started_at"])
+        opened = seeded.at - _aware(sessions[sid]["started_at"])
         assert abs(opened - timedelta(minutes=live.opened_minutes)) < timedelta(minutes=5), sid
     assert {names[row["project_id"]] for row in answer["sessions"]} == {seed_module.AURORA, seed_module.MOBILE}
     bars = [(row["completed_7d"], row["running"], row["blocked"], row["pending"]) for row in answer["projects"]]
