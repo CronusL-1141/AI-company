@@ -4,12 +4,12 @@ from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Iterable
-from itertools import batched
 
 from sqlalchemy import Select, delete, or_, select, tuple_, union
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.engine import Connection
 
+from aiteam.backports import batched
 from aiteam.storage.models import AgentModel, PricingUsageBucketModel, UsageSourceAliasModel, UsageTimeBucketModel
 from aiteam.storage.partition import Origins, claude_agent_source, imported, within
 from aiteam.types import HarnessId

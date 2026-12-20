@@ -515,16 +515,29 @@ def test_counter_lock_wait_survives_heavy_contention(tmp_path, receiver):
 
     上面的 test_concurrent_invocations 用 8 路并发，在开发机上永远跑得过，抓不到这条。
     这里把并发拉到 48 路，实测足以让 0.25s 稳定翻车（64 路时 256 次丢 98 次）。
+
+    首笔被跳过、末笔补记的调用，账是全的，不算丢：v1.19.0 候选在 4 核的公开仓 runner 上
+    96 次里有 2 到 4 次就是这样（stderr 依次是 invoked、counter_write_skipped invoked busy、
+    posted），当时的断言把它们算成了没写进计数器。丢账看末笔：末笔写失败或被跳过，或者
+    库里的计数与调用行对不上。
     """
     url, bodies = receiver
     total = 96
     with ThreadPoolExecutor(max_workers=48) as pool:
         results = list(pool.map(lambda _: _run(tmp_path, url, "{}"), range(total)))
 
-    failed = [r for r in results if "counter_write_failed" in r.stderr or "counter_write_skipped" in r.stderr]
-    assert not failed, f"{len(failed)}/{total} 次调用没写进计数器"
+    lost = [r.stderr for r in results if _lost_counter_writes(r.stderr)]
+    assert not lost, f"{len(lost)}/{total} 次调用的账没记全：{lost[:3]}"
     counts = _counts(tmp_path)
     assert counts["invoked"] == total
+    assert sum(counts.values()) - counts["invoked"] == total  # every call's terminal state, once
     rows = _invocations(tmp_path)
     assert len({row["call_id"] for row in rows}) == total
     assert all(row["status"] != "pending" for row in rows)
+
+
+def _lost_counter_writes(stderr: str) -> list[str]:
+    """The counter writes a call reports lost: a failed one, or a skipped one other than the first
+    (the terminal write records a skipped first one)."""
+    return [line for line in stderr.splitlines() if "counter_write_failed" in line
+            or ("counter_write_skipped" in line and "counter_write_skipped invoked " not in line)]

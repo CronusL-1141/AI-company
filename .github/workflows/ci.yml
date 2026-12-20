@@ -37,6 +37,26 @@ jobs:
       - name: Check invariants
         run: bash scripts/check_invariants.sh
 
+  python-floor:
+    # The oldest Python requires-python admits (pyproject.toml; tests/unit/test_ci_workflows.py
+    # keeps the two equal). A module importing a newer standard library name stops the CLI, the
+    # API and the MCP server there, and the full matrix below, the first to run the tests on it,
+    # does not run on a private push. Runtime dependencies only (task e1133bf5).
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: pip install -e .
+
+      - name: Compile and import the package
+        run: python scripts/check_package_imports.py
+
   dashboard-typecheck:
     runs-on: ubuntu-latest
     steps:

@@ -17,10 +17,10 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
 from datetime import datetime, timedelta
-from itertools import batched
 
 from pydantic import ValidationError
 
+from aiteam.backports import batched
 from aiteam.services.codex_local_usage import _FIELDS
 from aiteam.services.codex_usage_rules import charged_thread, ledger_usage
 from aiteam.services.pricing import quote_requests, rate_verification

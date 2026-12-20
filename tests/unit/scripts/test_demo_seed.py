@@ -69,6 +69,10 @@ def _host_folders(patch: pytest.MonkeyPatch, seeded: _Seeded) -> None:
 def seeded(tmp_path_factory: pytest.TempPathFactory) -> _Seeded:
     """One seed for the module, from the command line as a demo is built (it takes seconds);
     every test reads and changes a copy of its database."""
+    # The seed reads its clock (NOW) when it is loaded, and the command line builds right after.
+    # This module loaded it at collection: on a busy runner many minutes ago (15 on a GitHub
+    # runner, past the 15 minutes a session counts as live), so load it again to build.
+    seed_module.__spec__.loader.exec_module(seed_module)
     folder = tmp_path_factory.mktemp("demo")
     seeded = _Seeded(folder, folder / "demo.db")
     with pytest.MonkeyPatch.context() as patch:
@@ -210,8 +214,8 @@ async def test_the_overview_shows_titled_sessions_across_projects(api: httpx.Asy
     assert {sid: (names[row["project_id"]], row["title"]) for sid, row in sessions.items()} == {
         sid: (live.project, live.title) for sid, live in seed_module.LIVE_SESSIONS.items()
     }
-    # The seed reads its clock once, on import (``NOW``): under load that is minutes before the
-    # fixture builds the demo, so the sessions' ages count from it, not from when this test asks.
+    # The sessions' ages count from the seed's clock (``NOW``, read as the fixture built the demo),
+    # not from when this test asks.
     for sid, live in seed_module.LIVE_SESSIONS.items():
         opened = seed_module.NOW - _aware(sessions[sid]["started_at"])
         assert abs(opened - timedelta(minutes=live.opened_minutes)) < timedelta(minutes=5), sid

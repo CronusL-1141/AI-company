@@ -64,9 +64,13 @@ if [[ "$FAST" == "0" ]]; then
   run "Codex 安装/更新/数据库迁移与运行恢复" python3 -m pytest -q -rs -n auto --dist loadfile \
     tests/integration/test_codex_adapter_start.py \
     tests/integration/test_codex_runtime.py \
+    --deselect tests/integration/test_codex_runtime.py::test_48_competing_cold_helpers_launch_one_api \
     tests/integration/test_codex_release_lifecycle.py \
-    tests/integration/test_codex_release_database.py \
-    tests/integration/test_mcp_concurrency.py
+    tests/integration/test_codex_release_database.py
+  # 48 路并发用例单独串行跑，不和上面的限时用例抢核（与 ci-full.yml 同一分法，任务 e1133bf5）。
+  run "48 路并发" python3 -m pytest -q -rs -n 0 \
+    tests/integration/test_mcp_concurrency.py \
+    tests/integration/test_codex_runtime.py::test_48_competing_cold_helpers_launch_one_api
 else
   printf '\033[33m⏭  单测已跳过（--fast）\033[0m\n\n'
 fi
