@@ -70,9 +70,16 @@ def sandboxed_check(machine):
 
 
 def _refused(port: int) -> bool:
+    """Whether a connection to ``port`` is refused, as it is with nothing listening there.
+
+    On Linux a listener that closes with connections still in its queue resets them, and a
+    probe caught in that queue fails with a reset: not refused yet, the next probe is.
+    """
     try:
         with socket.create_connection(("127.0.0.1", port), timeout=1):
             return False
+    except ConnectionResetError:
+        return False
     except ConnectionRefusedError:
         return True
 

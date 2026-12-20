@@ -9,7 +9,6 @@ from uuid import uuid4
 import pytest
 from fastmcp import FastMCP
 
-from aiteam.api.routes import channels as channel_routes
 from aiteam.api.wake_push.receipts import receipt
 from aiteam.api.wake_push.transport import TransportResult
 from aiteam.mcp import _base
@@ -102,8 +101,6 @@ def test_pending_route_can_age_into_unknown_without_claiming_native_queueing():
 
 async def test_mcp_send_and_lookup_share_the_persisted_merged_wake(wake, monkeypatch):
     # Given the synchronous MCP tools over a real API with an isolated wake transport.
-    # Assert the inline merge contract even when a loaded runner delays a database read.
-    monkeypatch.setattr(channel_routes, "_WAKE_RECEIPT_SECONDS", 3.0)
     loop = asyncio.get_running_loop()
 
     def open_api(request, timeout):

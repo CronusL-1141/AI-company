@@ -7,6 +7,7 @@ from datetime import timedelta
 
 import pytest
 from sqlalchemy import event, text
+from testlib import UNHURRIED_S, unhurried_wake_push
 
 from aiteam.storage import wake_push
 from aiteam.storage.channel_identities import ChannelIdentityStore
@@ -18,6 +19,7 @@ from aiteam.types import ChannelSessionIdentity, HarnessId, WakeDelivery, WakeSt
 PROJECT = "project"
 THREAD = "thread"
 WINDOW = "orca-window"
+LOCK_WAIT_S = wake_push._HINT_LOCK_WAIT_S
 
 
 @pytest.fixture
@@ -30,9 +32,8 @@ async def ledger(tmp_path):
 
 @pytest.fixture
 def unregistered_claim(ledger, monkeypatch):
-    # A loaded runner can spend the 80 ms optional lookup budget between
-    # awaits. Keep the data assertions separate from the timeout test below.
-    monkeypatch.setattr(wake_push, "_HINT_QUERY_TIMEOUT_S", 2.0)
+    # A busy machine changes no answer here: the limits have tests of their own.
+    unhurried_wake_push(monkeypatch)
     return ledger
 
 
@@ -224,15 +225,11 @@ async def test_tool_hint_drops_an_abandoned_reservation_and_honors_native_intake
     assert await WakePushStore(url).claim_codex_hint(PROJECT, THREAD, now=later, window_id=WINDOW) is None
 
 
-async def test_concurrent_tool_hints_only_claim_once_even_after_restart(claim_rules, monkeypatch):
+async def test_concurrent_tool_hints_only_claim_once_even_after_restart(claim_rules):
     url, store = claim_rules
     root = await _mention(url, mentions=("target", "alias"))
     await store.reserve_codex(root)
     await get_engine(url).dispose()
-
-    # Deadline behavior has its own test. Here both contenders must reach SQLite
-    # before the blocker releases, even if a loaded runner delays their reads.
-    monkeypatch.setattr(wake_push, "_HINT_LOCK_WAIT_S", 1)
     sync_engine = get_engine(url).sync_engine
     contenders = asyncio.Event()
     attempts = 0
@@ -261,7 +258,7 @@ async def test_concurrent_tool_hints_only_claim_once_even_after_restart(claim_ru
                     ))
                     for project in [PROJECT, None] * 24
                 ]
-                await asyncio.wait_for(contenders.wait(), timeout=2)
+                await asyncio.wait_for(contenders.wait(), timeout=UNHURRIED_S)
             finally:
                 event.remove(sync_engine, "before_cursor_execute", observe_write)
 
@@ -298,8 +295,9 @@ async def test_default_deadline_cancels_a_stalled_read_without_spending_the_hint
     assert pending.codex_hint_pending is True
 
 
-async def test_lock_timeout_keeps_hint_available_and_empty_query_never_takes_write_lock(claim_rules):
+async def test_lock_timeout_keeps_hint_available_and_empty_query_never_takes_write_lock(claim_rules, monkeypatch):
     url, store = claim_rules
+    monkeypatch.setattr(wake_push, "_HINT_LOCK_WAIT_S", LOCK_WAIT_S)  # the blocker outlasts it
     root, = await _mention(url)
     await store.reserve_codex([root])
     statements = []

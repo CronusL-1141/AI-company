@@ -2,7 +2,8 @@
 
 Every test gets an isolated HOME (Claude Code config, OS data folder, release
 cache), a fresh per-process ledger memory and a file-backed SQLite database, so
-nothing here can read or write the real ~/.claude or the real database.
+nothing here can read or write the real ~/.claude or the real database. The
+registered detectors run without the production deadlines (testlib.unhurried_detectors).
 """
 
 from __future__ import annotations
@@ -12,7 +13,7 @@ from pathlib import Path
 
 import pytest
 import pytest_asyncio
-from testlib import use_home
+from testlib import unhurried_detectors, use_home
 
 from aiteam.services.notices import ledger
 from aiteam.services.notices.detectors import DetectContext, Finding, Scope
@@ -53,24 +54,13 @@ def isolated_home(tmp_path, monkeypatch):
     monkeypatch.setattr(release_updates, "release_checker", release_updates.ReleaseChecker(
         tmp_path / "cache" / "release-check.json", transport=httpx.MockTransport(offline),
     ))
+    # A busy machine changes no answer here: a case tests a deadline through a StubDetector's own timeout.
+    unhurried_detectors(monkeypatch)
     ledger.reset_memory()
     decisions_module._last_expiry.clear()
     registration_module._last_sweep.clear()
     yield home
     ledger.reset_memory()
-
-
-# For cases that need the registration offer at a session start as a step, not as
-# the thing under test. With the production budgets (0.3s for the detector, 1.5s
-# for the whole SessionStart fetch) a busy machine times the detector out and the
-# session start offers nothing. A timed-out run is "no data", so nothing else changes.
-UNHURRIED_DETECTOR_S = 10.0
-
-
-@pytest.fixture()
-def unhurried_registration(monkeypatch):
-    monkeypatch.setattr(registration_module.RegistrationDetector, "timeout_s", UNHURRIED_DETECTOR_S)
-    monkeypatch.setitem(ledger.DEADLINE_S, "SessionStart", UNHURRIED_DETECTOR_S)
 
 
 @pytest_asyncio.fixture()

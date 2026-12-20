@@ -8,7 +8,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 import pytest
-from testlib import use_home
+from testlib import unhurried_detectors, use_home
 
 from aiteam.api import cc_config_scope
 from aiteam.api.app import create_app
@@ -52,7 +52,7 @@ async def api(tmp_path, monkeypatch, template, app):
     use_home(monkeypatch, home)
     monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
     monkeypatch.setenv("AITEAM_TOOLSETS", "default")  # no feedback introduction at the prompts
-    monkeypatch.setitem(ledger.DEADLINE_S, "UserPromptSubmit", 10.0)  # a busy machine's detectors
+    unhurried_detectors(monkeypatch)  # a busy machine changes no answer (world.py)
     ledger.reset_memory()
     cc_config_scope.forget_all()
     shutil.copyfile(template, tmp_path / "identity.db")

@@ -2,6 +2,8 @@
 
 import asyncio
 
+from testlib import UNHURRIED_S, jump_loop_clock
+
 from aiteam.types import HarnessId, WakeReason
 
 from ..identity.world import codex_thread
@@ -31,9 +33,14 @@ async def test_send_receipt_says_which_present_mention_has_no_queue_home(wake, t
 async def test_delayed_decision_does_not_hold_the_reply_or_cancel_the_job(wake, transports):
     name = await wake.codex_session(codex_thread("0111"))
     release = asyncio.Event()
-    transports[HarnessId.CODEX].before_deliver = release.wait
+
+    async def past_the_reply_wait():
+        await jump_loop_clock(UNHURRIED_S + 1)
+        await release.wait()
+
+    transports[HarnessId.CODEX].before_deliver = past_the_reply_wait
     try:
-        response = await asyncio.wait_for(wake.send([name]), 5)
+        response = await asyncio.wait_for(wake.send([name]), 3 * UNHURRIED_S)
         assert response.status_code == 201
         assert response.json()["wake_pending"] is True
         assert response.json()["wake_skipped"] == []

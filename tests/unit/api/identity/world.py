@@ -14,6 +14,11 @@ at (``transcript_path``), outside the API's own folder, and the pid is this test
 process. A Codex thread is present while its Leader row saw activity in the last
 12 hours.
 
+The notice detectors run without the production deadlines (testlib.unhurried_detectors):
+on a busy machine the inbox count outlasts its 0.3s, the prompt carries no mention
+and the ack clears nothing, where an idle machine's would. ``slow_inbox_count`` makes
+the count that slow, with no real wait.
+
 The fixtures (``api`` and what it is built from) are in this package's conftest.py.
 """
 
@@ -27,6 +32,7 @@ import uuid
 from pathlib import Path
 
 import httpx
+from testlib import jump_loop_clock
 
 from aiteam.api import cc_config_scope, codex_windows, deps
 from aiteam.api.event_bus import EventBus
@@ -53,6 +59,20 @@ def cc_session(prefix: str = "") -> str:
 def codex_thread(tail: str) -> str:
     """A Codex thread id (version 7: a millisecond clock first, ``tail`` in its random last group)."""
     return f"01a24fba-1475-7cb0-b0dd-{tail:0>12}"
+
+
+def slow_inbox_count(monkeypatch, seconds: float) -> None:
+    """Every session inbox count takes ``seconds`` of the event loop's time, with no real wait.
+
+    Every timer due by then (a detector's deadline among them) fires as on a machine that slow.
+    """
+    count = StorageRepository.count_inbox_unread
+
+    async def slow(self, *args, **kwargs):
+        await jump_loop_clock(seconds)
+        return await count(self, *args, **kwargs)
+
+    monkeypatch.setattr(StorageRepository, "count_inbox_unread", slow)
 
 
 class Api:

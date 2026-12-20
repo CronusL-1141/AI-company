@@ -9,6 +9,9 @@
 * 4xx：API 前缀写错的装机，真服务对这条路径回 405，记 http_4xx。
 
 PermissionDenied 的自有 POST 已改走同一出口（I25），拒连场景对它也跑一遍。
+
+除了超时那一条，对着真服务跑的用例都把 hook 自己的 POST 超时抬高（testlib.unhurried_hook）：
+机器一忙，服务端回得慢，分类就成了 timeout_after_send。
 """
 
 from __future__ import annotations
@@ -24,6 +27,7 @@ import uuid
 from pathlib import Path
 
 import pytest
+from testlib import unhurried_hook
 
 from aiteam.api.hook_translator import HookTranslator
 from tests.unit.api.conftest import hook_server  # noqa: F401 - pytest fixture
@@ -41,12 +45,13 @@ def _closed_port() -> int:
     return port
 
 
-def _run_hook(script: Path, event: str, payload: dict, api_url: str, home: Path):
+def _run_hook(script: Path, event: str, payload: dict, api_url: str, home: Path, *, unhurried: bool = False):
     env = {**os.environ, "AITEAM_API_URL": api_url, "HOME": str(home)}
     env.pop("CLAUDE_PLUGIN_ROOT", None)
+    command = unhurried_hook(script, event) if unhurried else [sys.executable, str(script), event]
     started = time.monotonic()
     proc = subprocess.run(
-        [sys.executable, str(script), event], input=json.dumps(payload),
+        command, input=json.dumps(payload),
         capture_output=True, text=True, timeout=30, env=env, cwd=str(home),
     )
     return proc, time.monotonic() - started
@@ -126,7 +131,7 @@ def test_server_error_is_classified_as_5xx(hook_server, tmp_path, monkeypatch): 
 
     monkeypatch.setattr(HookTranslator, "handle_event", explode)
     proc, _ = _run_hook(SEND_EVENT, "PreToolUse", _pre_tool_use(marker),
-                        f"http://127.0.0.1:{port}", tmp_path)
+                        f"http://127.0.0.1:{port}", tmp_path, unhurried=True)
     assert proc.returncode == 0
     assert [(e["cls"], e["status"]) for e in _ledger(tmp_path)] == [("http_5xx", 500)]
     assert _landed(database, marker) == 0
@@ -137,7 +142,7 @@ def test_server_error_is_classified_as_5xx(hook_server, tmp_path, monkeypatch): 
 def test_client_error_is_classified_as_4xx(hook_server, tmp_path):  # noqa: F811
     port, _, _ = hook_server
     proc, _ = _run_hook(SEND_EVENT, "Stop", {"session_id": "s-404", "cwd": "/w"},
-                        f"http://127.0.0.1:{port}/wrong-prefix", tmp_path)
+                        f"http://127.0.0.1:{port}/wrong-prefix", tmp_path, unhurried=True)
     assert proc.returncode == 0
     assert [(e["cls"], e["status"]) for e in _ledger(tmp_path)] == [("http_4xx", 405)]
 
@@ -146,7 +151,7 @@ def test_success_leaves_no_ledger_line(hook_server, tmp_path):  # noqa: F811
     port, database, _ = hook_server
     marker = f"ok-{uuid.uuid4().hex[:12]}"
     proc, _ = _run_hook(SEND_EVENT, "PreToolUse", _pre_tool_use(marker),
-                        f"http://127.0.0.1:{port}", tmp_path)
+                        f"http://127.0.0.1:{port}", tmp_path, unhurried=True)
     assert proc.returncode == 0 and proc.stderr == ""
     assert _ledger(tmp_path) == []
     assert _landed(database, marker) == 1

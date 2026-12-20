@@ -7,6 +7,7 @@ from datetime import timedelta
 from uuid import UUID, uuid4
 
 import psutil
+from testlib import UNHURRIED_S, jump_loop_clock
 
 from aiteam.api import codex_windows
 from aiteam.api.routes import channels
@@ -161,12 +162,9 @@ async def test_sender_and_roster_distinguish_pending_from_overdue(wake, monkeypa
     transport = wake.transports[HarnessId.CODEX]
     item_id = str(uuid4())
     transport.result = TransportResult(WakeStage.WRITTEN, queue_item_id=item_id)
-    # This case needs the inline response. Test its real deadline separately below.
-    with monkeypatch.context() as inline:
-        inline.setattr(channels, "_WAKE_RECEIPT_SECONDS", 3.0)
-        sent = await wake.send([name], channel="team:wake")
-        assert sent.status_code == 201, sent.text
-        response = sent.json()
+    sent = await wake.send([name], channel="team:wake")
+    assert sent.status_code == 201, sent.text
+    response = sent.json()
     message = response["data"]["id"]
     assert response["wake_lookup"] == {"message_id": message, "project_id": wake.project_id}
     assert response["codex_wakes"]["items"][0]["state"] in {"submitting", "queued"}
@@ -216,18 +214,19 @@ async def test_sender_and_roster_distinguish_pending_from_overdue(wake, monkeypa
 
 
 async def test_expired_inline_receipt_still_resolves_by_message_id(wake, monkeypatch):
-    # Given a slow receipt query, the real send budget can expire after storage.
+    # Given a receipt query slower than the send's wait, the wait runs out after storage.
     name = await wake.codex_session(codex_thread("99af"))
     item_id = str(uuid4())
     transport = wake.transports[HarnessId.CODEX]
     transport.result = TransportResult(WakeStage.WRITTEN, queue_item_id=item_id)
 
     async def blocked(*args, **kwargs):
+        await jump_loop_clock(UNHURRIED_S + 1)
         await asyncio.Event().wait()
 
     with monkeypatch.context() as slow:
         slow.setattr(channels.receipts, "inventory", blocked)
-        async with asyncio.timeout(5):
+        async with asyncio.timeout(3 * UNHURRIED_S):
             result = (await wake.send([name])).json()
     assert result["codex_wakes"] is None
     assert result["wake_lookup"] == {"message_id": result["data"]["id"], "project_id": wake.project_id}

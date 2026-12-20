@@ -8,7 +8,7 @@ from __future__ import annotations
 import shutil
 
 import pytest
-from testlib import use_home
+from testlib import unhurried_detectors, unhurried_wake_push, use_home
 
 from aiteam.api import cc_config_scope, settings_file
 from aiteam.api.wake_push import registry, switches
@@ -42,7 +42,8 @@ async def wake(tmp_path, monkeypatch, template, app, transports):  # noqa: F811 
     monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
     monkeypatch.setenv("AITEAM_TOOLSETS", "default")
     monkeypatch.setattr(settings_file, "config_path", lambda: tmp_path / "wake_config.json")
-    monkeypatch.setitem(ledger.DEADLINE_S, "UserPromptSubmit", 10.0)
+    unhurried_detectors(monkeypatch)
+    unhurried_wake_push(monkeypatch)
     # Availability reads the launch: a plain loopback one, whatever runs these tests.
     monkeypatch.setattr(switches, "_command_lines", lambda: [["python3", "-m", "aiteam", "up"]])
     for name in ("UVICORN_HOST", "WEB_CONCURRENCY"):

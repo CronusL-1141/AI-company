@@ -13,7 +13,6 @@ from uuid import uuid4
 import pytest
 
 from aiteam.api import codex_turn, codex_windows, session_presence
-from aiteam.api.routes import channels
 from aiteam.api.wake_push.transport import TransportResult
 from aiteam.clock import utc_now
 from aiteam.types import HarnessId, WakeStage
@@ -219,9 +218,7 @@ async def test_steer_receipt_explains_the_append_while_waiting_for_intake(wake, 
     assert f"已等待 {delivery['age_seconds']} 秒" in delivery["notice"]
 
 
-async def test_send_reports_a_live_turn_before_confirmation(wake, native_record, monkeypatch):
-    # Receipt expiry is tested separately. Here the first response must reuse the selected writer.
-    monkeypatch.setattr(channels, "_WAKE_RECEIPT_SECONDS", 3)
+async def test_send_reports_a_live_turn_before_confirmation(wake, native_record):
     writer, path = native_record
     wake.windows[writer.thread_id] = (replace(writer, cwd=wake.root),)
     _write_record(path, writer.thread_id, _lifecycle("task_started", _NOW - timedelta(minutes=2)), _sleep_call())

@@ -66,18 +66,6 @@ def _record_shown(path, answer, source):
         }) + "\n")
 
 
-@pytest.fixture()
-def unhurried_decisions(monkeypatch, unhurried_registration):
-    """Production deadlines would let a busy machine time the detector out: no data, no line."""
-    from aiteam.services.notices.detectors.decisions import DecisionsDetector
-
-    from .conftest import UNHURRIED_DETECTOR_S
-
-    monkeypatch.setattr(DecisionsDetector, "timeout_s", UNHURRIED_DETECTOR_S)
-    monkeypatch.setitem(ledger.DEADLINE_S, "UserPromptSubmit", UNHURRIED_DETECTOR_S)
-
-
-@pytest.mark.usefixtures("unhurried_decisions")
 async def test_a_pending_decision_is_said_again_after_clear_and_compact_not_on_resume(db_url, tmp_path, isolated_home):
     """Injected: no real pending decision was ever registered on the maintainer's machine (§17.9 E08)."""
     import json
