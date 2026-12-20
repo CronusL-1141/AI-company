@@ -8,11 +8,11 @@ from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Iterator
-from itertools import batched
 
 from sqlalchemy import or_, select
 from sqlalchemy.engine import Connection
 
+from aiteam.backports import batched
 from aiteam.clock import parse_utc, to_naive_utc
 from aiteam.storage.models import AgentModel
 from aiteam.storage.partition import claude_agent_source, claude_source

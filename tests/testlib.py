@@ -88,6 +88,19 @@ def host_stdin(text: str) -> io.TextIOWrapper:
     return io.TextIOWrapper(io.BytesIO(text.encode("utf-8")), encoding="utf-8")
 
 
+#: The CLI's environment in a terminal that shows styles. typer styles its help and errors there, and
+#: wherever GITHUB_ACTIONS, FORCE_COLOR or PY_COLORS is set: on a GitHub runner "--json" comes out as
+#: a styled "-" and a styled "-json". A test of what the CLI says runs it so
+#: (``CliRunner(env=STYLED_TERMINAL)``) and reads ``plain(...)``, on every machine alike.
+STYLED_TERMINAL = {"FORCE_COLOR": "1"}
+_ANSI_ESCAPE = re.compile(r"\x1b\[[;?0-9]*[A-Za-z]")
+
+
+def plain(text: str) -> str:
+    """``text`` as the reader of a terminal sees it: the ANSI styling removed."""
+    return _ANSI_ESCAPE.sub("", text)
+
+
 #: On-disk Codex evidence fixtures (see tests/fixtures/codex/README.md).
 CODEX_FIXTURES = Path(__file__).parent / "fixtures" / "codex"
 

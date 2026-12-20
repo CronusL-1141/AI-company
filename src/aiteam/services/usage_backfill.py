@@ -34,12 +34,12 @@ from collections import Counter, defaultdict
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import date, datetime
-from itertools import batched
 from pathlib import Path
 
 from sqlalchemy import func, or_, select, text
 from sqlalchemy.engine import URL
 
+from aiteam.backports import batched
 from aiteam.clock import from_timestamp, utc_now
 from aiteam.services import claude_tariff
 from aiteam.services.claude_backfill_sources import TranscriptFiles, TranscriptIndex

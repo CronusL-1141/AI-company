@@ -17,13 +17,13 @@ An imported quarter hour yields when this node has charges to sum for the same s
 from __future__ import annotations
 
 from collections.abc import Iterable
-from itertools import batched
 
 from sqlalchemy import ColumnElement, Integer, Select, and_, bindparam, case, cast, func, or_, select
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.base import ReadOnlyColumnCollection
 
+from aiteam.backports import batched
 from aiteam.clock import from_timestamp
 from aiteam.storage.codex_usage_facts import recorded_here
 from aiteam.storage.models import CodexUsageChargeModel, PricingUsageBucketModel, UsageTimeBucketModel

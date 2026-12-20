@@ -16,11 +16,21 @@ import sys
 from pathlib import Path
 
 import pytest
-from testlib import GIT, git, script_module
+from testlib import GIT, git, script_module, use_home
 
 commands = script_module("release_commands")
 drill = script_module("release_drill")
 codex = script_module("check_codex_isolated_install")
+
+
+def _account(tmp_path: Path, monkeypatch, config: str = "") -> None:
+    """The account the rehearsal runs as: its home's git configuration names its user, as a release
+    machine's does (a test's own home names none, and a GitHub runner makes none up), plus ``config``."""
+    home = tmp_path / "home"
+    home.mkdir(exist_ok=True)
+    (home / ".gitconfig").write_text("[user]\n\tname = Release Person\n\temail = release@example.invalid\n" + config,
+                                     encoding="utf-8")
+    use_home(monkeypatch, home)
 
 
 def _repo(path: Path) -> str:
@@ -238,6 +248,7 @@ def test_a_rejudge_passes_on_no_scan_but_its_own_made_with_the_word_list_as_it_i
     """Re-check of the release process: once a run took the passes of earlier runs of the same commit, a rejudge of
     the dependencies after the word list gained a word still handed out the commit, scanned with the old list. A
     run now passes on nothing it did not run; the rejudge with the scan finds the new word."""
+    _account(tmp_path, monkeypatch)
     repo = tmp_path / "repo"
     _repo(repo)
     (repo / "scripts").mkdir()
@@ -306,6 +317,7 @@ def _trial(tmp_path: Path, monkeypatch) -> tuple:
 def test_the_candidate_of_a_worktree_is_what_git_add_all_sees(tmp_path: Path, monkeypatch) -> None:
     """Found by the release review: a deletion already staged came back in the trial commit. The source's index and
     object store are left as they were."""
+    _account(tmp_path, monkeypatch)
     _repo(tmp_path / "repo")
     repo = tmp_path / "repo"
     _dirty_worktree(repo)
@@ -320,17 +332,14 @@ def test_the_candidate_of_a_worktree_is_what_git_add_all_sees(tmp_path: Path, mo
 def test_git_in_the_rehearsal_runs_no_hook_of_the_account(tmp_path: Path, monkeypatch) -> None:
     """Found by the release review: a global ``core.hooksPath`` ran in the trial commit (git called directly, with
     the account's configuration). The commit still names the account's configured author."""
-    home, hooks = tmp_path / "home", tmp_path / "hooks"
+    hooks = tmp_path / "hooks"
     hooks.mkdir(parents=True)
     hook = hooks / "pre-commit"
     hook.write_text(f"#!/bin/sh\ntouch '{tmp_path / 'hook-ran'}'\nexit 1\n", encoding="utf-8")
     hook.chmod(0o755)
-    home.mkdir()
-    (home / ".gitconfig").write_text(f"[core]\n\thooksPath = {hooks}\n[user]\n\tname = Release Person\n"
-                                     "\temail = release@example.invalid\n", encoding="utf-8")
     _repo(tmp_path / "repo")
     (tmp_path / "repo" / "a.txt").write_text("edited\n", encoding="utf-8")
-    monkeypatch.setenv("HOME", str(home))
+    _account(tmp_path, monkeypatch, f"[core]\n\thooksPath = {hooks}\n")
     _, run, outcome = _trial(tmp_path, monkeypatch)
     assert outcome.status == "pass", outcome
     assert not (tmp_path / "hook-ran").exists()

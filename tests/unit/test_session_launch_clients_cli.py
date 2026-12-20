@@ -9,6 +9,7 @@ from urllib.error import HTTPError
 from urllib.parse import unquote
 
 import pytest
+from testlib import STYLED_TERMINAL, plain
 from typer.testing import CliRunner
 
 from aiteam import paths, runtime
@@ -66,10 +67,10 @@ def test_launch_signature_avoids_literal_parameters_for_minimum_typer():
     ],
 )
 def test_cli_help_renders_with_launch_registered(args, expected):
-    result = CliRunner().invoke(app, args)
+    result = CliRunner(env=STYLED_TERMINAL).invoke(app, args)
     assert result.exit_code == 0, result.exception or result.output
     for text in expected:
-        assert text in result.stdout
+        assert text in plain(result.stdout)
 
 
 def test_paths_reports_isolated_directories_with_launch_registered(tmp_path):
@@ -91,12 +92,13 @@ def test_paths_reports_isolated_directories_with_launch_registered(tmp_path):
     ],
 )
 def test_launch_cli_rejects_invalid_choices(args, parameter, choices):
-    result = CliRunner().invoke(app, ["launch", *args, "--prompt", "开始"])
+    result = CliRunner(env=STYLED_TERMINAL).invoke(app, ["launch", *args, "--prompt", "开始"])
     assert result.exit_code == 2, result.exception or result.output
-    assert "Invalid value for" in result.stderr
-    assert parameter.lower() in result.stderr.lower()
+    said = plain(result.stderr)
+    assert "Invalid value for" in said
+    assert parameter.lower() in said.lower()
     for choice in choices:
-        assert choice in result.stderr
+        assert choice in said
 
 
 def test_launch_cli_uses_shell_cwd_and_prints_opened_receipt(monkeypatch, tmp_path):

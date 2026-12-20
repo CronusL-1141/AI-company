@@ -2,11 +2,11 @@
 
 Read from .github/workflows (no GitHub run is involved): the light checks start on
 every branch a release is pushed to, a release commit's run on master or main is
-never cancelled or displaced by a later trigger, a serial diagnosis run installs
-what the parallel job on the same Python installs, and the known load-sensitive
-tests run outside the full matrix's gate, in a job whose failure stays visible but
-does not fail the run. The public tag job publishes the VSIX with or without
-a selected desktop candidate.
+never cancelled or displaced by a later trigger, every push imports the package on
+the oldest Python it supports, a serial diagnosis run installs what the parallel job
+on the same Python installs, and the known load-sensitive tests run outside the full
+matrix's gate, in a job whose failure stays visible but does not fail the run. The
+public tag job publishes the VSIX with or without a selected desktop candidate.
 """
 
 import re
@@ -19,6 +19,7 @@ from pathlib import Path
 
 import pytest
 import yaml
+from testlib import script_module
 
 from aiteam.desktop.downloads import names
 
@@ -62,6 +63,18 @@ def test_every_trunk_run_has_its_own_group_and_other_branches_cancel():
     assert concurrency["cancel-in-progress"] == CANCEL_OFF_TRUNK
 
 
+def test_every_push_compiles_and_imports_the_package_on_the_oldest_supported_python():
+    """The light checks run on every push, the private repository's included, which the full matrix (its
+    3.11 job the first to run the tests there) does not: one of them imports the package on the Python
+    requires-python names as the oldest, with the runtime dependencies only."""
+    job = _workflow("ci.yml")["jobs"]["python-floor"]
+    assert "if" not in job
+    [setup] = [step for step in job["steps"] if str(step.get("uses", "")).startswith("actions/setup-python")]
+    assert setup["with"]["python-version"] == script_module("check_package_imports").floor_version()
+    runs = [step["run"] for step in job["steps"] if "run" in step]
+    assert runs == ["pip install -e .", "python scripts/check_package_imports.py"]
+
+
 def _unit_test_jobs() -> dict[str, dict]:
     jobs = {f"{file}:{name}": job for file in ("ci-full.yml", "serial-diagnosis.yml")
             for name, job in _workflow(file)["jobs"].items()}
@@ -77,6 +90,40 @@ def test_every_unit_test_job_installs_through_the_one_script():
                     or "ci_test_env.sh" in str(step.get("run", ""))]
         assert len(installs) == 1 and installs[0].startswith("bash scripts/ci_test_env.sh "), (name, installs)
         assert "env" not in job, (name, "set the environment in scripts/ci_test_env.sh")
+
+
+# The tests that start 48 processes or 48 calls at once (task e1133bf5). Run beside other files'
+# time-bound tests on a 4-core runner, they pushed one over its budget: public run 50641838846,
+# test job, test_codex_release_lifecycle [git-checkout], whose 15 s HTTP MCP preflight timed out.
+# The full matrix runs them in a step of their own, one after another.
+SATURATING = ("tests/integration/test_mcp_concurrency.py",
+              "tests/integration/test_codex_runtime.py::test_48_competing_cold_helpers_launch_one_api")
+
+
+def _named_and_deselected(args: list[str]) -> tuple[list[str], set[str]]:
+    """The test paths a pytest call names, and those it deselects."""
+    deselected = {args[i + 1] for i, arg in enumerate(args[:-1]) if arg == "--deselect"}
+    named = [arg for i, arg in enumerate(args) if arg.startswith("tests/") and (i == 0 or args[i - 1] != "--deselect")]
+    return named, deselected
+
+
+def test_the_48_way_concurrency_tests_run_in_a_step_of_their_own():
+    calls = _pytest_calls(_workflow("ci-full.yml")["jobs"]["test"])
+    [own] = [args for args in calls if set(_named_and_deselected(args)[0]) & set(SATURATING)]
+    assert sorted(_named_and_deselected(own)[0]) == sorted(SATURATING)
+    assert own[own.index("-n") + 1] == "0"
+    for args in calls:
+        if args is own:
+            continue
+        named, deselected = _named_and_deselected(args)
+        for test in SATURATING:
+            file = test.partition("::")[0]
+            assert file not in named or test in deselected, (test, args)
+    # A renamed test would leave the deselection above matching nothing: each still collects.
+    collected = subprocess.run([sys.executable, "-m", "pytest", "--collect-only", "-q", "-p", "no:cacheprovider",
+                                *SATURATING], cwd=ROOT, capture_output=True, text=True, timeout=300)
+    assert collected.returncode == 0, collected.stdout[-2000:] + collected.stderr[-2000:]
+    assert SATURATING[1] in collected.stdout.splitlines()
 
 
 # The known load-sensitive tests: each has been red on a GitHub runner, and only by the hook
