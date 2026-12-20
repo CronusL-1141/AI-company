@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import shutil
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -66,3 +67,22 @@ def test_conflicting_build_id_is_rejected_before_any_assembly(tmp_path):
         build(target="aarch64-apple-darwin", build_id="../release", assets=tmp_path, dashboard=tmp_path,
               output=tmp_path / "program")
     assert not (tmp_path / "program").exists()
+
+
+def test_only_the_launchers_enter_the_payload_root(tmp_path, monkeypatch):
+    """rustc for Windows writes aiteam.pdb next to aiteam.exe. The update format allows no other root file."""
+    from aiteam.desktop import layout
+    from desktop import build
+
+    def compile_with_debug_symbols(command, **_):
+        output = Path(command[command.index("-o") + 1])
+        output.write_bytes(b"launcher")
+        output.with_suffix(".pdb").write_bytes(b"symbols")
+
+    monkeypatch.setattr(build, "subprocess", SimpleNamespace(run=compile_with_debug_symbols))
+    root = tmp_path / "payload"
+    root.mkdir()
+    build._launcher(root, "rustc")
+    entries = [layout.executable(root, name) for name in layout.ENTRIES]
+    assert sorted(root.iterdir()) == sorted(entries)
+    assert {entry.read_bytes() for entry in entries} == {b"launcher"}

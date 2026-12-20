@@ -13,33 +13,35 @@ from desktop_webkit_fixture import compile_probe, sandbox_environment
 from websockets.exceptions import ConnectionClosed
 from websockets.sync.server import serve
 
+from aiteam.api.ws.protocol import WSAck
+
 pytestmark = pytest.mark.skipif(sys.platform != "darwin", reason="requires macOS WebKit")
 
 PAGE = """<!doctype html>
 <meta charset="utf-8">
-<div data-slot="sidebar-footer"><span>Disconnected</span></div>
 <main>
   <span data-slot="select-value">Desktop shared project</span>
-  <div data-slot="card-title">prefix-cross-view-created</div>
+  <div role="button" aria-label="prefix-cross-view-created"><strong>prefix-cross-view-created</strong></div>
   <button aria-expanded="false">Completed 10</button>
 </main>
 <script>
 let restrictions = Promise.resolve();
-const socket = new WebSocket(`ws://${location.host}/ws/events`);
-socket.addEventListener('open', () => socket.send(JSON.stringify({type: 'subscribe', channel: '*'})));
-socket.addEventListener('message', async ({data}) => {
-  const card = document.querySelector('[data-slot="card-title"]');
-  const completed = document.querySelector('button');
-  if (data === 'subscribed') {
-    await restrictions;
-    document.querySelector('[data-slot="sidebar-footer"] span').textContent = 'Connected';
-  } else if (data === 'complete') {
-    card.remove();
-    completed.textContent = 'Completed 1 · last 7 days 1';
-  } else {
-    card.textContent = data;
-  }
-});
+document.addEventListener('DOMContentLoaded', () => restrictions.then(() => {
+  const socket = new WebSocket(`ws://${location.host}/ws/events`);
+  socket.addEventListener('open', () => socket.send(JSON.stringify({type: 'subscribe', channel: '*'})));
+  socket.addEventListener('message', ({data}) => {
+    // Like the Dashboard, a hidden page applies no pushed change.
+    if (document.visibilityState !== 'visible' || data.startsWith('{')) return;
+    const card = document.querySelector('[role="button"]');
+    if (data === 'complete') {
+      card.remove();
+      document.querySelector('button').textContent = 'Completed 1 · last 7 days 1';
+    } else {
+      card.setAttribute('aria-label', data);
+      card.firstElementChild.textContent = data;
+    }
+  });
+}));
 </script>
 """
 
@@ -144,7 +146,7 @@ def test_observes_task_card_lifecycle_without_leaving_its_origin(compiled_probe,
                         pytest.fail("The task wall fixture never received its subscription")
                     assert json.loads(subscribe) == {"type": "subscribe", "channel": "*"}
                     for command, signal in (
-                        ("subscribed", "READY"),
+                        (WSAck(action="subscribe", detail="*").model_dump_json(), "READY"),
                         ("cross-view-created", "CREATED"),
                         ("cross-view-renamed", "RENAMED"),
                         ("complete", "COMPLETED"),

@@ -85,13 +85,15 @@ def hook_releases(materials: Path, python: Path) -> dict[str, str]:
 
 
 def _launcher(root: Path, rustc: str) -> None:
-    entry = layout.executable(root, "aiteam")
-    subprocess.run(
-        [rustc, "--edition=2021", "-D", "warnings", "-C", "opt-level=2",
-         str(ROOT / "desktop/launcher/main.rs"), "-o", str(entry)], check=True,
-    )
-    for name in layout.ENTRIES[1:]:
-        shutil.copy2(entry, layout.executable(root, name))
+    # The compiler leaves side files next to its output, aiteam.pdb on Windows. Only the program ships.
+    with tempfile.TemporaryDirectory(prefix=".launcher-", dir=root.parent) as temporary:
+        program = Path(temporary) / layout.executable(root, "aiteam").name
+        subprocess.run(
+            [rustc, "--edition=2021", "-D", "warnings", "-C", "opt-level=2",
+             str(ROOT / "desktop/launcher/main.rs"), "-o", str(program)], check=True,
+        )
+        for name in layout.ENTRIES:
+            shutil.copy2(program, layout.executable(root, name))
 
 
 def _wheel(directory: Path) -> Path:
