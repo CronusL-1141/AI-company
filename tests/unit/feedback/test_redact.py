@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import time
+from collections.abc import Callable
 
 import pytest
 
+from aiteam.assets.secret_scan import MAX_LINE_CHARS
 from aiteam.feedback import redact
+from aiteam.feedback.service import MAX_TEXT_CHARS
 
 CONTEXT = redact.Context(
     roots=(("/work/acme/app", "<project>"), ("/Users/alice/.claude", "<claude-config>"),
@@ -86,18 +89,35 @@ def test_the_term_file(tmp_path) -> None:
         redact.load_terms(path)
 
 
-def test_the_largest_input_is_checked_in_milliseconds() -> None:
-    """20,000 characters against 500 terms: the bounds that keep this in a worker thread.
+def _cpu_seconds(work: Callable[[], object]) -> float:
+    """The CPU time ``work`` takes in this thread: a busy machine adds none, whoever holds the GIL."""
+    started = time.thread_time()
+    work()
+    return time.thread_time() - started
 
-    If a bound is raised (text, terms, line length), this is the test that should go red.
+
+def _yardstick() -> None:
+    """A fixed amount of plain Python work, about what the largest input costs today."""
+    sum(n * n % 7 for n in range(3_000_000))
+
+
+def test_the_largest_input_is_checked_in_milliseconds() -> None:
+    """The largest text against the most terms: the bounds that keep this in a worker thread.
+
+    Its cost is measured against the yardstick, both in this thread's CPU time, so a slower
+    machine slows both and a busy one adds to neither. If a bound is raised (text, terms,
+    line length), this is the test that should go red.
     """
     terms = tuple(f"secretword{n}" for n in range(redact.MAX_TERMS))
     context = redact.Context(roots=CONTEXT.roots, home=CONTEXT.home, login="alice",
                              hostnames=CONTEXT.hostnames, project_names=tuple(f"p{n}" for n in range(50)),
                              terms=terms)
-    line = "word /Users/alice/x https://example.com/a?b=c alice@example.com " * 60
-    text = "\n".join([line[:4000]] * 5)[:20_000]
-    started = time.perf_counter()
-    cleaned = redact.clean({"body": text}, context)
-    redact.secret_hits({"body": cleaned.fields["body"]})
-    assert time.perf_counter() - started < 1.0
+    line = ("word /Users/alice/x https://example.com/a?b=c alice@example.com " * 100)[:MAX_LINE_CHARS]
+    text = "\n".join([line] * (MAX_TEXT_CHARS // len(line) + 1))[:MAX_TEXT_CHARS]
+
+    def check() -> None:
+        cleaned = redact.clean({"body": text}, context)
+        redact.secret_hits({"body": cleaned.fields["body"]})
+
+    yardstick, cost = _cpu_seconds(_yardstick), _cpu_seconds(check)
+    assert cost < 4 * yardstick, f"{cost * 1000:.0f} ms of CPU, the yardstick {yardstick * 1000:.0f} ms"

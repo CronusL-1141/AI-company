@@ -7,7 +7,7 @@ from datetime import timedelta
 
 import httpx
 import pytest
-from testlib import UNHURRIED_DETECTOR_S, channel_framing
+from testlib import UNHURRIED_S, channel_framing
 
 from aiteam.api import channel_identity_observer
 from aiteam.clock import utc_now
@@ -192,7 +192,7 @@ async def test_a_count_past_its_deadline_holds_the_mention_for_the_next_prompt(a
     session = await codex_session(api, "5105e1", name="late-reader")
     await api.send(["late-reader"])
     with monkeypatch.context() as late:
-        slow_inbox_count(late, UNHURRIED_DETECTOR_S + 1)  # past any deadline, the production one included
+        slow_inbox_count(late, UNHURRIED_S + 1)  # past any deadline, the production one included
         held = await api.prompt(session, "codex", reader="leader-codex")
     assert clear_call("late-reader") not in held["model_text"]
     assert await mention_notices(api) == []

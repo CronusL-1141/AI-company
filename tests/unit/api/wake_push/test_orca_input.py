@@ -12,7 +12,6 @@ from uuid import uuid4
 import pytest
 
 from aiteam.api import codex_turn, codex_windows
-from aiteam.api.routes import channels
 from aiteam.api.wake_push import codex, registry, template
 from aiteam.clock import utc_now
 from aiteam.types import HarnessId, WakeStage
@@ -102,8 +101,6 @@ async def test_orca_uses_the_observed_turn(orca_surface, profile_home, monkeypat
 
 
 async def test_initial_send_shares_the_target_observation_with_the_receipt(wake, orca_window, monkeypatch):
-    # Deadline expiry has its own test in test_codex_receipts. This one checks the observation.
-    monkeypatch.setattr(channels, "_WAKE_RECEIPT_SECONDS", 3)
     now = utc_now()
     ongoing = codex_turn.Turn(str(uuid4()), "running", now, now)
     monkeypatch.setattr(codex_turn, "observe", lambda writer: ongoing)

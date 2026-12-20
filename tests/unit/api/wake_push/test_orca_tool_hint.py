@@ -9,7 +9,6 @@ import pytest
 from aiteam.api import session_presence
 from aiteam.api.wake_push import observer
 from aiteam.clock import utc_now
-from aiteam.storage import wake_push as wake_push_store
 from aiteam.storage.wake_push import WakePushStore
 from aiteam.types import HarnessId
 
@@ -21,14 +20,6 @@ _PID = 10874
 _START = 12.0
 _HEADERS = {"X-Aiteam-Codex-Unread": "1"}
 _BUDGET_S = observer._HINT_BUDGET_S
-
-
-@pytest.fixture(autouse=True)
-def _a_busy_machine_is_not_a_late_hint(monkeypatch):
-    """The hint's real time limits are for the tests about being late; a loaded test run exceeds them."""
-    monkeypatch.setattr(observer, "_HINT_BUDGET_S", 60)
-    monkeypatch.setattr(observer, "_HINT_MAX_AGE_S", 60)
-    monkeypatch.setattr(wake_push_store, "_HINT_QUERY_TIMEOUT_S", 60)
 
 
 async def _window(wake, monkeypatch, source="orca"):

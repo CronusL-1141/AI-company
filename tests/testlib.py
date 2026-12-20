@@ -245,23 +245,79 @@ def channel_framing(text: str) -> list[str]:
     return [phrase for phrase in CHANNEL_FRAMING if phrase in text]
 
 
-# In production a notice detector races two wall clocks: its own ``timeout_s`` and the
-# deadline of the hook event that asked (aiteam.services.notices.ledger.DEADLINE_S). One
-# that runs out is "no data": its notices are neither given nor cleared that time. A busy
-# machine runs them out, so a case that only uses a detector as a step would answer
-# differently under load. The deadlines themselves are covered by cases that run a
-# detector past them on purpose.
-UNHURRIED_DETECTOR_S = 10.0
+# Production races some steps against a wall clock, and one that runs out answers
+# differently: a notice detector against its own ``timeout_s`` and its hook event's deadline
+# ("no data": nothing given or cleared), a channel send's reply against the wake decisions
+# ("pending"), a Codex tool hint against its lookup (no hint), a hook against its POST timeout
+# (timeout_after_send). A busy machine runs them out, so a case that only uses such a step
+# would answer differently under load. Its test world lifts them to UNHURRIED_S; the limits
+# themselves are covered by cases that run past them on purpose.
+UNHURRIED_S = 10.0
 
 
 def unhurried_detectors(monkeypatch) -> None:
-    """Lift every registered detector's timeout and every event deadline to ``UNHURRIED_DETECTOR_S``."""
+    """Lift every registered detector's timeout and every event deadline to ``UNHURRIED_S``."""
     from aiteam.services.notices import detectors, ledger
 
     for detector in detectors.REGISTRY:
-        monkeypatch.setattr(type(detector), "timeout_s", UNHURRIED_DETECTOR_S)
+        monkeypatch.setattr(type(detector), "timeout_s", UNHURRIED_S)
     for event in ledger.DEADLINE_S:
-        monkeypatch.setitem(ledger.DEADLINE_S, event, UNHURRIED_DETECTOR_S)
+        monkeypatch.setitem(ledger.DEADLINE_S, event, UNHURRIED_S)
+
+
+def unhurried_wake_push(monkeypatch) -> None:
+    """Lift the send reply's wait for wake decisions, its turn lookup and the tool hint's limits to ``UNHURRIED_S``."""
+    from aiteam.api.routes import channels
+    from aiteam.api.wake_push import observer, receipts
+    from aiteam.storage import wake_push
+
+    for module, name in ((channels, "_WAKE_RECEIPT_SECONDS"), (receipts, "_TURN_LOOKUP_SECONDS"),
+                         (observer, "_HINT_BUDGET_S"), (observer, "_HINT_MAX_AGE_S"),
+                         (wake_push, "_HINT_QUERY_TIMEOUT_S"), (wake_push, "_HINT_LOCK_WAIT_S")):
+        monkeypatch.setattr(module, name, UNHURRIED_S)
+
+
+async def jump_loop_clock(seconds: float) -> None:
+    """The event loop's clock moves ``seconds`` ahead while this waits, with no real wait.
+
+    Every timer due by then (a time limit among them) fires, and a cancellation it sends to
+    this task lands here, as in a coroutine that slept that long; later timers keep their
+    distance. Concurrent jumps add up.
+    """
+    loop = asyncio.get_running_loop()
+    clock = loop.time
+    if not hasattr(clock, "jumped"):  # the first jump on this loop puts a movable clock in front
+        real = clock
+
+        def clock() -> float:
+            return real() + clock.jumped
+
+        clock.jumped = 0.0
+        loop.time = clock
+    clock.jumped += seconds
+    await asyncio.sleep(0)  # the loop's next turn runs the timers now due
+    await asyncio.sleep(0)  # and a cancellation from them lands here
+
+
+# Runs a hook script as ``python <script> <args>`` does, with hook_delivery's POST timeout
+# raised to argv[2] seconds.
+_UNHURRIED_HOOK = """
+import importlib.util, os, runpy, sys
+script, lift = sys.argv[1], float(sys.argv[2])
+folder = os.path.dirname(os.path.abspath(script))
+sys.argv, sys.path[0] = [script, *sys.argv[3:]], folder
+spec = importlib.util.spec_from_file_location("hook_delivery", os.path.join(folder, "hook_delivery.py"))
+delivery = sys.modules["hook_delivery"] = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(delivery)
+post = delivery._post
+delivery._post = lambda data, url, timeout: post(data, url, max(timeout, lift))
+runpy.run_path(script, run_name="__main__")
+"""
+
+
+def unhurried_hook(script: Path, *args: str) -> list[str]:
+    """The command running hook ``script`` with ``args`` as a host does, its POST timeout lifted to UNHURRIED_S."""
+    return [sys.executable, "-c", _UNHURRIED_HOOK, str(script), str(UNHURRIED_S), *args]
 
 
 # The config folder, Codex home and data directory of whoever runs the tests: tests/conftest.py

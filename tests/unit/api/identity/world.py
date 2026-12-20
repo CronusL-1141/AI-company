@@ -24,7 +24,6 @@ The fixtures (``api`` and what it is built from) are in this package's conftest.
 
 from __future__ import annotations
 
-import asyncio
 import json
 import os
 import sqlite3
@@ -33,6 +32,7 @@ import uuid
 from pathlib import Path
 
 import httpx
+from testlib import jump_loop_clock
 
 from aiteam.api import cc_config_scope, codex_windows, deps
 from aiteam.api.event_bus import EventBus
@@ -64,19 +64,12 @@ def codex_thread(tail: str) -> str:
 def slow_inbox_count(monkeypatch, seconds: float) -> None:
     """Every session inbox count takes ``seconds`` of the event loop's time, with no real wait.
 
-    The loop's clock is ``seconds`` ahead while the count yields once, so every timer
-    due by then (a detector's deadline among them) fires as it would on a machine that slow.
+    Every timer due by then (a detector's deadline among them) fires as on a machine that slow.
     """
     count = StorageRepository.count_inbox_unread
 
     async def slow(self, *args, **kwargs):
-        loop = asyncio.get_running_loop()
-        clock = loop.time
-        loop.time = lambda: clock() + seconds
-        try:
-            await asyncio.sleep(0)
-        finally:
-            del loop.time
+        await jump_loop_clock(seconds)
         return await count(self, *args, **kwargs)
 
     monkeypatch.setattr(StorageRepository, "count_inbox_unread", slow)
