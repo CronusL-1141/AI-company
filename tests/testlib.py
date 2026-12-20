@@ -245,6 +245,25 @@ def channel_framing(text: str) -> list[str]:
     return [phrase for phrase in CHANNEL_FRAMING if phrase in text]
 
 
+# In production a notice detector races two wall clocks: its own ``timeout_s`` and the
+# deadline of the hook event that asked (aiteam.services.notices.ledger.DEADLINE_S). One
+# that runs out is "no data": its notices are neither given nor cleared that time. A busy
+# machine runs them out, so a case that only uses a detector as a step would answer
+# differently under load. The deadlines themselves are covered by cases that run a
+# detector past them on purpose.
+UNHURRIED_DETECTOR_S = 10.0
+
+
+def unhurried_detectors(monkeypatch) -> None:
+    """Lift every registered detector's timeout and every event deadline to ``UNHURRIED_DETECTOR_S``."""
+    from aiteam.services.notices import detectors, ledger
+
+    for detector in detectors.REGISTRY:
+        monkeypatch.setattr(type(detector), "timeout_s", UNHURRIED_DETECTOR_S)
+    for event in ledger.DEADLINE_S:
+        monkeypatch.setitem(ledger.DEADLINE_S, event, UNHURRIED_DETECTOR_S)
+
+
 # The config folder, Codex home and data directory of whoever runs the tests: tests/conftest.py
 # drops them before any test, so a run inside a session behaves like one in a plain terminal.
 HOST_LOCATION_ENV = ("CLAUDE_CONFIG_DIR", "CODEX_HOME", "AITEAM_DATA_DIR")

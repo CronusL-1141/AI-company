@@ -7,15 +7,17 @@ from datetime import timedelta
 
 import httpx
 import pytest
-from testlib import channel_framing
+from testlib import UNHURRIED_DETECTOR_S, channel_framing
 
 from aiteam.api import channel_identity_observer
 from aiteam.clock import utc_now
 from aiteam.services.notices import delivery, ledger
 
-from .world import CC_TOOL, Api, cc_session, codex_thread
+from .world import CC_TOOL, Api, cc_session, codex_thread, slow_inbox_count
 
 CHANNEL = "team:identity"
+# A machine this slow runs the inbox count past its production deadline (0.3s), not past this world's.
+SLOW_COUNT_S = 1.0
 CC_ACK = "mcp__ai-team-os__channel_read_ack"
 CODEX_ACK = "mcp__ai_team_os__channel_read_ack"
 
@@ -178,6 +180,41 @@ async def test_prompt_with_failed_recount_does_not_expose_mail_after_takeover(ap
 
     prompted = await api.prompt(former, reader="leader-cc")
     assert "channel_read_ack(" not in prompted["model_text"]
+    assert await mention_notices(api) == []
+
+
+async def test_a_count_past_its_deadline_holds_the_mention_for_the_next_prompt(api, monkeypatch):
+    """A late count is no data: that prompt says nothing of the mail and registers nothing.
+
+    The mail stays unread, so the next prompt counts it again and gives the notice: one
+    prompt late, not lost (docs/user-notice-design.md, E10).
+    """
+    session = await codex_session(api, "5105e1", name="late-reader")
+    await api.send(["late-reader"])
+    with monkeypatch.context() as late:
+        slow_inbox_count(late, UNHURRIED_DETECTOR_S + 1)  # past any deadline, the production one included
+        held = await api.prompt(session, "codex", reader="leader-codex")
+    assert clear_call("late-reader") not in held["model_text"]
+    assert await mention_notices(api) == []
+
+    given = await api.prompt(session, "codex", reader="leader-codex")
+    assert clear_call("late-reader") in given["model_text"]
+    await api.restart()
+    assert [row["session_id"] for row in await mention_notices(api)] == [session]
+
+
+async def test_a_busy_machine_changes_no_answer_in_this_world(api, monkeypatch):
+    """The world lifts the detector deadlines, so a count slower than the production one still lands.
+
+    The prompt carries the mention and the ack's recount closes it, as on an idle machine.
+    """
+    slow_inbox_count(monkeypatch, SLOW_COUNT_S)
+    session = await codex_session(api, "b05e01", name="busy-reader")
+    await api.send(["busy-reader"])
+
+    assert clear_call("busy-reader") in (await api.prompt(session, "codex", reader="leader-codex"))["model_text"]
+    await ack(api, "busy-reader")
+    await api.restart()
     assert await mention_notices(api) == []
 
 

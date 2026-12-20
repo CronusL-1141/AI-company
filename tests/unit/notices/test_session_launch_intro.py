@@ -30,8 +30,6 @@ def launch_on_mac(monkeypatch):
     enabled, unavailable = settings.agent_enabled(), settings.unavailable_reason()
     settings.start({}, None)
     monkeypatch.setattr(session_launch_intro, "platform", "darwin")
-    monkeypatch.setattr(session_launch_intro.SessionLaunchIntroDetector, "timeout_s", 10.0)
-    monkeypatch.setitem(ledger.DEADLINE_S, "SessionStart", 10.0)
     yield
     settings.start({settings.KEY: enabled}, unavailable)
 

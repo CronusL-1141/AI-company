@@ -13,7 +13,7 @@ import os
 from pathlib import Path
 
 import pytest
-from testlib import use_home
+from testlib import unhurried_detectors, use_home
 
 from aiteam import paths
 from aiteam.cli.commands.external_exec_cmd import _spool_path
@@ -76,7 +76,8 @@ def test_install_kind_reads_the_receipt_in_the_resolved_home(home):
     assert result.kind == "codex" and result.version == "9.8.7"
 
 
-async def test_explicit_notice_check_uses_the_registered_observer_in_the_resolved_home(home, tmp_path):
+async def test_explicit_notice_check_uses_the_registered_observer_in_the_resolved_home(home, tmp_path, monkeypatch):
+    unhurried_detectors(monkeypatch)
     _codex(home, "9.8.7", NEWER)
     repo = StorageRepository(f"sqlite+aiosqlite:///{tmp_path / 'notices.db'}")
     await repo.init_db()

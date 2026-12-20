@@ -42,14 +42,6 @@ WHEEL_ASSETS = ("agents", "agent-templates", "config/agent-template-ledger.json"
                 "config/agent-template-aliases.json")
 
 
-@pytest.fixture(autouse=True)
-def unhurried(monkeypatch):
-    # Under test load the production budgets (0.3 s detector, 1.5 s fetch) may time out,
-    # which reads as "no data": the line under test would just not appear.
-    monkeypatch.setattr(ProjectAgentsDetector, "timeout_s", 10.0)
-    monkeypatch.setitem(ledger.DEADLINE_S, "SessionStart", 10.0)
-
-
 @pytest.fixture()
 def templates(tmp_path, monkeypatch) -> Path:
     """The installed template sources, as a wheel carries them; returns its agent-templates folder."""

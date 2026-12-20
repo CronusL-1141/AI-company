@@ -8,9 +8,7 @@ from __future__ import annotations
 
 import pytest
 
-from aiteam.services.notices import ledger
 from aiteam.services.notices.catalog import CATALOG
-from aiteam.services.notices.detectors.feedback_intro import FeedbackIntroDetector
 
 from .conftest import api_client
 
@@ -23,11 +21,8 @@ def db_url(tmp_path):
 
 
 @pytest.fixture(autouse=True)
-def unhurried(monkeypatch):
-    # Under test load the production budgets (0.3 s detector, 1.5 s fetch) may time out,
-    # which reads as "no data": the line under test would just not appear.
-    monkeypatch.setattr(FeedbackIntroDetector, "timeout_s", 10.0)
-    monkeypatch.setitem(ledger.DEADLINE_S, "SessionStart", 10.0)
+def full_tool_profile(monkeypatch):
+    """The product's default tool profile, writable (the package sets the core one); a case narrows it itself."""
     monkeypatch.delenv("AITEAM_TOOLSETS", raising=False)
     monkeypatch.delenv("AITEAM_READONLY", raising=False)
 

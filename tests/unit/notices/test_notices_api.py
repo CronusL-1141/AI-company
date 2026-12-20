@@ -17,10 +17,6 @@ from aiteam.storage.connection import close_db
 
 from .conftest import api_client, row_ids
 
-# The registration offer is a step here (a notice to claim and read back), not the
-# thing under test.
-pytestmark = pytest.mark.usefixtures("unhurried_registration")
-
 
 @pytest.fixture()
 def db_url(tmp_path):

@@ -20,9 +20,6 @@ from aiteam.services.notices.detectors import registration
 
 from .conftest import api_client
 
-# What these cases pin is the E07 lifecycle, not how fast the detector is.
-pytestmark = pytest.mark.usefixtures("unhurried_registration")
-
 
 @pytest.fixture()
 def db_url(tmp_path):

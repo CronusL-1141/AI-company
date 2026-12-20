@@ -34,8 +34,6 @@ NEWER = SERVED + 1
 def contract_detector_only(isolated_home, monkeypatch):
     monkeypatch.setenv("CODEX_HOME", str(isolated_home / ".codex"))
     monkeypatch.setattr(detectors, "REGISTRY", (HostVersionsDetector(),))
-    monkeypatch.setattr(HostVersionsDetector, "timeout_s", 10.0)
-    monkeypatch.setitem(ledger.DEADLINE_S, "SessionStart", 10.0)
 
 
 def _core(generation: int) -> bytes:
