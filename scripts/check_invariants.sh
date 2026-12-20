@@ -942,10 +942,10 @@ else
 fi
 
 # ── I29: Dashboard 英文文案不使用 em dash 标点。只扫 en.ts，零例外（缺失数据占位符
-#        也用「-」）；中文与 README/CHANGELOG 不在本项范围。原字及 TS Unicode
-#        转义均检查，范围缺失或空文件也报红，防止扫描失效时假绿。──
-if [ -f scripts/check_dashboard_english.py ]; then
-  I29_OUT="$(python3 scripts/check_dashboard_english.py 2>&1)"
+#        也用「-」）；中文不在本项范围。原字及 TS Unicode 转义均检查，范围缺失或空文件
+#        也报红，防止扫描失效时假绿。──
+if [ -f scripts/check_english_dashes.py ]; then
+  I29_OUT="$(python3 scripts/check_english_dashes.py dashboard 2>&1)"
   if [ $? -eq 0 ]; then
     ok I29 "Dashboard 英文标点（${I29_OUT}）"
   else
@@ -953,7 +953,22 @@ if [ -f scripts/check_dashboard_english.py ]; then
 $I29_OUT"
   fi
 else
-  fail I29 "scripts/check_dashboard_english.py 缺失 —— Dashboard 英文标点失去机检"
+  fail I29 "scripts/check_english_dashes.py 缺失 —— Dashboard 英文标点失去机检"
+fi
+
+# ── I29b: 英文 README 与 CHANGELOG 不使用 em dash 标点（任务 070c1677）。
+#        README.md 全文；CHANGELOG.md 只查 1.18.2 段之前的部分：1.18.2 及更早的段保持已发布
+#        的原文，发版核对会逐字节对照 GitHub Release 正文。中文版不在本项范围。──
+if [ -f scripts/check_english_dashes.py ]; then
+  I29B_OUT="$(python3 scripts/check_english_dashes.py docs 2>&1)"
+  if [ $? -eq 0 ]; then
+    ok I29b "英文文档标点（${I29B_OUT}）"
+  else
+    fail I29b "英文 README 或 CHANGELOG 出现 em dash 标点，或检查范围不可读:
+$I29B_OUT"
+  fi
+else
+  fail I29b "scripts/check_english_dashes.py 缺失 —— 英文文档标点失去机检"
 fi
 
 # ── I30: 宿主/数据目录路径只许在 hook_core.py 拼写（事故: 2026-10-22 外部工具把 Claude 配置目录

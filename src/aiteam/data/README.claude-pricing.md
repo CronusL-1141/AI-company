@@ -65,7 +65,7 @@ assert quote.amount_pico_usd == 355_200_000
 
 ### 按需更新
 
-账号页和用量概览页读金额时共用一次 [LiteLLM 公开表](https://github.com/BerriAI/litellm/blob/main/model_prices_and_context_window.json) 下载。首次读取或距上次尝试满一天可更新，缺价等情形最早 6 小时重试。若部署者已指定 `AITEAM_PRICING_CATALOG`，两家均不自动下载。套餐页只列现用价目的版本和时间。下载内容未逐条人工核对，型号、区间、十倍变价和费率大小关系都按两家各自的规则验证，各自记录成功或失败。
+账号页和用量概览页读金额时共用一次 [LiteLLM 公开表](https://github.com/BerriAI/litellm/blob/main/model_prices_and_context_window.json) 下载。首次读取或距上次尝试满一天可更新，缺价等情形最早 6 小时重试。若部署者已指定 `AITEAM_PRICING_CATALOG`，两家均不自动下载。下载内容未逐条人工核对，型号、区间、十倍变价和费率大小关系都按两家各自的规则验证，各自记录成功或失败。
 
 - 取没有路径前缀的 `litellm_provider=anthropic`、`mode=chat` 条目，日期版和无日期版分别收录。按型号、速度覆盖随包现行档，保留未列的型号、速度和 Sonnet 旧档。
 - 普通输入、输出、5 分钟写入、1 小时写入和缓存读取分别取 `input_cost_per_token`、`output_cost_per_token`、`cache_creation_input_token_cost`、`cache_creation_input_token_cost_above_1hr`、`cache_read_input_token_cost`。按十进制精确换算。缺缓存费率时只有实际用到这一层的请求缺价。输入、输出缺失或非法时该方目录未通过结构检查，保留原目录。
