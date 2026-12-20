@@ -10,7 +10,7 @@ import tarfile
 import tempfile
 import unicodedata
 from dataclasses import dataclass
-from pathlib import Path, PureWindowsPath
+from pathlib import Path
 from typing import BinaryIO
 
 from aiteam.desktop import layout, resources
@@ -19,6 +19,11 @@ from aiteam.desktop.downloads import TARGETS, valid_version
 _CHUNK_SIZE = 64 * 1024
 _METADATA_LIMIT = 4 * 1024 * 1024
 _ZERO_BLOCK = bytes(tarfile.BLOCKSIZE)
+# The device names of Microsoft's file naming rules, with the superscript port digits, plus the
+# console names CreateFile opens. The same list as ntpath.isreserved on Python 3.13 and later.
+_WINDOWS_DEVICES = frozenset({"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"} | {
+    port + digit for port in ("COM", "LPT") for digit in "123456789\xb9\xb2\xb3"
+})
 
 
 class _XZStream:
@@ -45,28 +50,53 @@ class _XZStream:
         return b""
 
 
-class _ArchiveMember(tarfile.TarInfo):
-    """Require valid headers, with only GNU long names as metadata extensions."""
+class _CheckedHeaders:
+    """Pass the tar stream through, refusing any header but a file, a directory or one GNU long name before them.
 
-    @classmethod
-    def frombuf(cls, buf: bytes, encoding: str, errors: str) -> _ArchiveMember:
-        member = super().frombuf(buf, encoding, errors)
-        if member.type == tarfile.GNUTYPE_LONGNAME and 0 < member.size <= 16 * 1024:
-            return member
-        if member.type not in {tarfile.REGTYPE, tarfile.AREGTYPE, tarfile.DIRTYPE}:
-            raise tarfile.ReadError(f"Unexpected update archive entry: {member.name}")
-        if member.size < 0 or (member.isdir() and member.size) or member.mode & ~0o777:
-            raise tarfile.ReadError(f"Invalid update archive member header: {member.name}")
-        return member
+    Each raw header is read here with the public TarInfo.frombuf. tarfile consumes extension headers
+    before it returns a member, through hooks that differ between Python patch releases.
+    """
 
-    @classmethod
-    def fromtarfile(cls, contents: tarfile.TarFile) -> _ArchiveMember:
+    def __init__(self, source: _XZStream) -> None:
+        self.source = source
+        self.header = b""
+        self.data_left = 0
+        self.long_name = False
+        self.ended = False
+
+    def read(self, size: int) -> bytes:
+        data = self.source.read(size)
+        position = 0
+        while position < len(data) and not self.ended:
+            if self.data_left:
+                taken = min(self.data_left, len(data) - position)
+                self.data_left -= taken
+            else:
+                taken = min(tarfile.BLOCKSIZE - len(self.header), len(data) - position)
+                self.header += data[position:position + taken]
+                if len(self.header) == tarfile.BLOCKSIZE:
+                    self.data_left = self._check_header(self.header)
+                    self.header = b""
+            position += taken
+        return data
+
+    def _check_header(self, header: bytes) -> int:
+        """Return the length of the data blocks that follow the header."""
+        if header == _ZERO_BLOCK:
+            self.ended = True
+            return 0
         try:
-            return super().fromtarfile(contents)
-        except tarfile.EOFHeaderError:
-            raise
-        except (tarfile.HeaderError, RecursionError) as error:
+            member = tarfile.TarInfo.frombuf(header, "utf-8", "surrogateescape")
+        except tarfile.HeaderError as error:
             raise tarfile.ReadError("Malformed or missing tar header") from error
+        follows_long_name, self.long_name = self.long_name, False
+        if member.type == tarfile.GNUTYPE_LONGNAME and not follows_long_name and 0 < member.size <= 16 * 1024:
+            self.long_name = True
+        elif member.type not in {tarfile.REGTYPE, tarfile.AREGTYPE, tarfile.DIRTYPE}:
+            raise tarfile.ReadError(f"Unexpected update archive entry: {member.name}")
+        elif member.size < 0 or (member.isdir() and member.size) or member.mode & ~0o777:
+            raise tarfile.ReadError(f"Invalid update archive member header: {member.name}")
+        return (member.size + tarfile.BLOCKSIZE - 1) // tarfile.BLOCKSIZE * tarfile.BLOCKSIZE
 
 
 @dataclass(frozen=True)
@@ -130,6 +160,11 @@ def _normalize_header(member: tarfile.TarInfo) -> tarfile.TarInfo:
     return member
 
 
+def _windows_device(part: str) -> bool:
+    """Windows reserves these names in every directory, also with an extension or spaces before it (NUL .txt)."""
+    return part.partition(".")[0].rstrip(" ").upper() in _WINDOWS_DEVICES
+
+
 def _check_member_path(name: str, *, windows: bool) -> None:
     parts = name.split("/")
     if any(part in {"", ".", ".."} for part in parts) or any(
@@ -137,7 +172,7 @@ def _check_member_path(name: str, *, windows: bool) -> None:
     ):
         raise ValueError(f"Unsafe update archive path: {name!r}")
     if windows and (any(char in '<>"|?*' for char in name) or any(
-        part.endswith((" ", ".")) or PureWindowsPath(part).is_reserved() for part in parts
+        part.endswith((" ", ".")) or _windows_device(part) for part in parts
     )):
         raise ValueError(f"Unsafe Windows update archive path: {name!r}")
 
@@ -206,8 +241,7 @@ def validate(path: Path, *, target: str, version: str, build_id: str) -> int:
     release = _Layout(target, version, build_id)
     try:
         with path.open("rb") as source, tarfile.open(
-            fileobj=_XZStream(source), mode="r|", tarinfo=_ArchiveMember, bufsize=_CHUNK_SIZE,
-            encoding="utf-8",
+            fileobj=_CheckedHeaders(_XZStream(source)), mode="r|", bufsize=_CHUNK_SIZE, encoding="utf-8",
         ) as contents:
             size = _read_payload(contents, release)
             # The tar reader stops on the first zero block. The writer adds a

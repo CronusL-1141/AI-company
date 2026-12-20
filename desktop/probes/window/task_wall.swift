@@ -71,6 +71,11 @@ private final class TaskWallProbe: NSObject, WKNavigationDelegate, WKUIDelegate,
         let controller = config.userContentController
         controller.add(rules)
         controller.add(self, contentWorld: .defaultClient, name: "taskWall")
+        for script in [Self.reportVisible, Self.markSubscription] {
+            controller.addUserScript(WKUserScript(
+                source: script, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: .page
+            ))
+        }
         controller.addUserScript(WKUserScript(
             source: Self.observeTaskWall, injectionTime: .atDocumentStart,
             forMainFrameOnly: true, in: .defaultClient
@@ -90,19 +95,46 @@ private final class TaskWallProbe: NSObject, WKNavigationDelegate, WKUIDelegate,
         view.load(URLRequest(url: page, cachePolicy: .reloadIgnoringLocalCacheData))
     }
 
+    // Outside a window WebKit reports the page hidden, and the Dashboard holds pushed refreshes for a
+    // hidden page until it is shown. Observe it as the open desktop window the user looks at.
+    private static let reportVisible = #"""
+        Object.defineProperty(document, 'visibilityState', {get: () => 'visible'});
+        Object.defineProperty(document, 'hidden', {get: () => false});
+        """#
+
+    // The Dashboard shows no connection state. The page's own event stream marks the document
+    // while the service acknowledges its subscription to every event.
+    private static let markSubscription = #"""
+        window.WebSocket = class extends window.WebSocket {
+            constructor(...args) {
+                super(...args);
+                const mark = subscribed => document.documentElement.toggleAttribute('data-probe-subscribed', subscribed);
+                this.addEventListener('message', event => {
+                    try {
+                        const reply = JSON.parse(event.data);
+                        if (reply.action === 'subscribe' && reply.detail === '*') mark(true);
+                    } catch {}
+                });
+                this.addEventListener('close', () => mark(false));
+            }
+        };
+        """#
+
     private static let observeTaskWall = #"""
         let lastSnapshot = '';
         const text = node => node.textContent.trim();
         const matches = (selector, test) => Array.from(document.querySelectorAll(selector))
             .some(node => test(text(node)));
+        const card = title => Array.from(document.querySelectorAll('main [role="button"][aria-label]'))
+            .some(node => node.getAttribute('aria-label') === title);
 
         function inspect() {
             const project = matches('main [data-slot="select-value"]', value => value === 'Desktop shared project');
-            const connected = matches('[data-slot="sidebar-footer"] span', value => value === 'Connected' || value === '已连接');
-            const created = matches('main [data-slot="card-title"]', value => value === 'cross-view-created');
-            const renamed = matches('main [data-slot="card-title"]', value => value === 'cross-view-renamed');
+            const subscribed = document.documentElement.hasAttribute('data-probe-subscribed');
+            const created = card('cross-view-created');
+            const renamed = card('cross-view-renamed');
             const completed = matches('main button[aria-expanded]', value => /^(?:Completed|已完成) 1(?:$| · )/.test(value));
-            const snapshot = {project, connected, created, renamed, completed};
+            const snapshot = {project, subscribed, created, renamed, completed};
             const serialized = JSON.stringify(snapshot);
             if (serialized !== lastSnapshot) {
                 lastSnapshot = serialized;
@@ -110,7 +142,10 @@ private final class TaskWallProbe: NSObject, WKNavigationDelegate, WKUIDelegate,
             }
         }
 
-        new MutationObserver(inspect).observe(document, {childList: true, subtree: true, characterData: true});
+        new MutationObserver(inspect).observe(document, {
+            childList: true, subtree: true, characterData: true,
+            attributes: true, attributeFilter: ['data-probe-subscribed', 'aria-label'],
+        });
         inspect();
         """#
 
@@ -120,14 +155,14 @@ private final class TaskWallProbe: NSObject, WKNavigationDelegate, WKUIDelegate,
               let next = remaining.first else { return }
         let reached: Bool
         switch next {
-        case .ready: reached = state["connected"] == true
+        case .ready: reached = state["subscribed"] == true
         case .created: reached = state["created"] == true
         case .renamed: reached = state["created"] == false && state["renamed"] == true
         case .completed:
             reached = state["created"] == false && state["renamed"] == false && state["completed"] == true
         }
         guard reached else {
-            let flags = ["connected", "created", "renamed", "completed"].map { state[$0] == true ? "1" : "0" }
+            let flags = ["subscribed", "created", "renamed", "completed"].map { state[$0] == true ? "1" : "0" }
             FileHandle.standardError.write(Data("Awaiting \(next.rawValue), DOM flags \(flags.joined())\n".utf8))
             return
         }

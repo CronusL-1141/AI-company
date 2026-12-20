@@ -58,6 +58,26 @@ def test_update_archive_preserves_the_payload_and_is_reproducible(tmp_path, targ
     assert second.read_bytes() == package.read_bytes()
 
 
+def member(name, kind=tarfile.REGTYPE, **fields):
+    extra = tarfile.TarInfo(name)
+    extra.type = kind
+    for field, value in fields.items():
+        setattr(extra, field, value)
+    return extra
+
+
+def with_member(package, tmp_path, extra, *, tar_format=tarfile.GNU_FORMAT):
+    """Copy the package and append one entry without data."""
+    modified = tmp_path / "modified.tar.xz"
+    with tarfile.open(package, "r:xz") as source, tarfile.open(
+        modified, "w:xz", format=tar_format, encoding="utf-8",
+    ) as target:
+        for entry in source:
+            target.addfile(entry, source.extractfile(entry) if entry.isfile() else None)
+        target.addfile(extra)
+    return modified
+
+
 @pytest.fixture
 def windows_package(tmp_path):
     args = identity(WINDOWS_TARGET)
@@ -79,6 +99,9 @@ def windows_package(tmp_path):
         (f"{VERSION_DIR}/python/C:drive", tarfile.REGTYPE, "Unsafe"),
         (f"{VERSION_DIR}/python/x\\escape", tarfile.REGTYPE, "Unsafe"),
         (f"{VERSION_DIR}/python/COM1.txt", tarfile.REGTYPE, "Unsafe"),
+        (f"{VERSION_DIR}/python/nul .txt", tarfile.REGTYPE, "Unsafe"),
+        (f"{VERSION_DIR}/python/lpt\N{SUPERSCRIPT THREE}", tarfile.REGTYPE, "Unsafe"),
+        (f"{VERSION_DIR}/python/CONOUT$.log", tarfile.DIRTYPE, "Unsafe"),
         (f"{VERSION_DIR}/python/trailing.", tarfile.REGTYPE, "Unsafe"),
         (f"{VERSION_DIR}/python/PYTHON.EXE", tarfile.REGTYPE, "Duplicate"),
         (f"{VERSION_DIR}/python/python.exe/data", tarfile.REGTYPE, "directory"),
@@ -89,16 +112,43 @@ def windows_package(tmp_path):
     ],
 )
 def test_validate_refuses_unsafe_members(windows_package, tmp_path, path, kind, message):
-    modified = tmp_path / "unsafe.tar.xz"
-    with tarfile.open(windows_package, "r:xz") as source, tarfile.open(modified, "w:xz") as target:
-        for member in source:
-            target.addfile(member, source.extractfile(member) if member.isfile() else None)
-        extra = tarfile.TarInfo(path)
-        extra.type = kind
-        extra.linkname = "CURRENT" if kind in {tarfile.SYMTYPE, tarfile.LNKTYPE} else ""
-        target.addfile(extra)
+    extra = member(path, kind, linkname="CURRENT" if kind in {tarfile.SYMTYPE, tarfile.LNKTYPE} else "")
     with pytest.raises(ValueError, match=message):
-        archive.validate(modified, **identity(WINDOWS_TARGET))
+        archive.validate(with_member(windows_package, tmp_path, extra), **identity(WINDOWS_TARGET))
+
+
+@pytest.mark.parametrize("name", ["COM10.txt", "auxiliary.py", "x.nul", "console", "lpt"])
+def test_validate_accepts_names_next_to_windows_devices(windows_package, tmp_path, name):
+    package = with_member(windows_package, tmp_path, member(f"{VERSION_DIR}/python/{name}", tarfile.DIRTYPE))
+    assert archive.validate(package, **identity(WINDOWS_TARGET)) == archive.validate(
+        windows_package, **identity(WINDOWS_TARGET))
+
+
+@pytest.mark.parametrize(("extra", "tar_format", "message"), [
+    pytest.param(member(f"{VERSION_DIR}/python/pax", pax_headers={"comment": "metadata"}), tarfile.PAX_FORMAT,
+                 "Unexpected", id="pax-header"),
+    pytest.param(member(f"{VERSION_DIR}/python/" + "n" * 17_000), tarfile.GNU_FORMAT, "Unexpected",
+                 id="long-name-over-16KiB"),
+    pytest.param(member(f"{VERSION_DIR}/python/setuid", mode=0o4755), tarfile.GNU_FORMAT, "member header",
+                 id="setuid-mode"),
+    pytest.param(member(f"{VERSION_DIR}/python/sized", tarfile.DIRTYPE, size=1), tarfile.GNU_FORMAT,
+                 "member header", id="directory-with-size"),
+])
+def test_validate_refuses_headers_the_writer_never_makes(windows_package, tmp_path, extra, tar_format, message):
+    package = with_member(windows_package, tmp_path, extra, tar_format=tar_format)
+    with pytest.raises(ValueError, match=message):
+        archive.validate(package, **identity(WINDOWS_TARGET))
+
+
+def test_validate_refuses_a_damaged_member_header(windows_package, tmp_path):
+    with tarfile.open(windows_package, "r:xz") as contents:
+        second = contents.getmembers()[1].offset
+    plain = bytearray(lzma.decompress(windows_package.read_bytes()))
+    plain[second] ^= 1
+    damaged = tmp_path / "damaged.tar.xz"
+    damaged.write_bytes(lzma.compress(bytes(plain)))
+    with pytest.raises(ValueError, match="Malformed"):
+        archive.validate(damaged, **identity(WINDOWS_TARGET))
 
 
 def test_validate_refuses_wrong_release_identity(windows_package):
