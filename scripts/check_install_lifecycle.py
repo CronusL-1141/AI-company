@@ -34,10 +34,11 @@ run compares the interpreter's site-packages, the real Claude Code, OS and Codex
 and ``git status`` of the repository, and fails if any changed.
 
 ``--autostart`` is for throwaway machines (CI runners, containers): the MCP server starts
-the API itself, as it does for a user. It never touches port 8000 either: the check holds
-8000 with a listener that answers nothing, so the MCP server picks a free port, as it does
-when 8000 belongs to another program; when 8000 is already taken the check refuses. The
-macOS sandbox then only confines writes: the MCP server has to reach that listener.
+the API itself, as it does for a user. It never touches port 8000 either: the check starts
+another program on 8000, a listener that answers nothing and names nothing of the OS on its
+command line, so the MCP server picks a free port, as it does when 8000 belongs to another
+program; when 8000 is already taken the check refuses. The macOS sandbox then only confines
+writes: the MCP server has to reach that listener.
 
     python3 scripts/check_install_lifecycle.py                 # HEAD against the previous release
     python3 scripts/check_install_lifecycle.py --old v1.16.0   # update from another release
@@ -116,6 +117,22 @@ import sys, time
 with open(sys.argv[1], "rb"):
     print("held", flush=True)
     time.sleep(float(sys.argv[2]))
+"""
+
+# Another program's listener: completes connections, answers nothing, exits when stdin closes.
+SILENT_LISTENER = r"""
+import os, socket, sys, threading
+guard = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+try:
+    guard.bind(("127.0.0.1", int(sys.argv[1])))
+except OSError as exc:
+    print(ascii(exc), flush=True)
+    sys.exit(1)
+guard.listen(16)
+threading.Thread(target=lambda: (sys.stdin.read(), os._exit(0)), daemon=True).start()
+print("listening", flush=True)
+while True:
+    guard.accept()[0].close()
 """
 
 
@@ -708,7 +725,7 @@ def make_origin(machine: Machine, repo: Path, ref: str, old: str) -> tuple[Path,
 def sandboxed(argv: list[str], root: Path, *, autostart: bool) -> list[str]:
     """macOS: run this check under a kernel sandbox that allows writes only below ``root`` and never port 8000.
 
-    With ``autostart`` the check holds 8000 itself, and the MCP server must see it taken
+    With ``autostart`` the check's stand-in holds 8000, and the MCP server must see it taken
     (a refused connection reads as a free port): the sandbox leaves connections alone.
     """
     profile = (f'(version 1)(allow default)(deny file-write* (subpath "/"))'
@@ -718,26 +735,21 @@ def sandboxed(argv: list[str], root: Path, *, autostart: bool) -> list[str]:
     return ["sandbox-exec", "-p", profile, *argv]
 
 
-def hold_forbidden_port() -> socket.socket:
-    """--autostart: answer nothing on 8000, so the MCP server takes a free port; refuse when 8000 is taken."""
-    guard = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    try:
-        guard.bind(("127.0.0.1", FORBIDDEN_PORT))
-    except OSError as exc:
-        raise RuntimeError(f"--autostart needs port {FORBIDDEN_PORT} free (it holds it so the API never runs "
-                           f"there): {exc}") from None
-    guard.listen(16)
+def hold_forbidden_port(port: int = FORBIDDEN_PORT) -> subprocess.Popen:
+    """--autostart: another program answers nothing on 8000, so the MCP server takes a free port.
 
-    def serve() -> None:
-        while True:
-            try:
-                connection, _ = guard.accept()
-            except OSError:
-                return
-            connection.close()
-
-    threading.Thread(target=serve, daemon=True).start()
-    return guard
+    A process of its own, its command line naming nothing of the OS: the MCP server starts
+    nothing beside a silent listener that may be its own API (docs/shared-local-service-design.md
+    4.4), and on macOS the check's own command line carries its aiteam-lifecycle-* folder.
+    Refuses when the port is taken.
+    """
+    process = subprocess.Popen([sys.executable, "-c", SILENT_LISTENER, str(port)], stdin=subprocess.PIPE,
+                               stdout=subprocess.PIPE, encoding="ascii", errors="replace")
+    said = process.stdout.readline().strip()
+    if said != "listening":
+        stop(process)
+        raise RuntimeError(f"--autostart needs port {port} free (it holds it so the API never runs there): {said}")
+    return process
 
 
 RESULTS = Results()
@@ -791,7 +803,7 @@ def main() -> int:
     finally:
         machine.stop_all()
         if guard is not None:
-            guard.close()
+            stop(guard)
     moved = changed(before, snapshot(repo))
     RESULTS.check("nothing outside the temporary folder changed (site-packages, real install surfaces, repository)",
                   not moved, "\n".join(moved))
