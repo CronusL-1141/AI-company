@@ -19,6 +19,7 @@ import socket
 import sqlite3
 import threading
 import time
+import urllib.request
 import uuid
 
 from aiteam.api import middleware as middleware_module
@@ -44,17 +45,29 @@ def _post_and_give_up(port: int, payload: dict) -> str:
             return "timeout"
 
 
+def _project(port: int, root) -> str:
+    """A registered project at ``root``, the hooks' cwd: its session gets a Leader, whose calls are recorded."""
+    request = urllib.request.Request(
+        f"http://127.0.0.1:{port}/api/projects", method="POST", headers={"Content-Type": "application/json"},
+        data=json.dumps({"name": "preread", "root_path": str(root)}).encode(),
+    )
+    with urllib.request.urlopen(request, timeout=10) as response:
+        assert response.status == 201
+    return str(root)
+
+
 def _landed(database, markers: list[str]) -> set[str]:
+    """The markers whose tool call has its activity row."""
     con = sqlite3.connect(f"file:{database}?mode=ro", uri=True)
     try:
-        rows = con.execute("SELECT data FROM events WHERE type = 'cc.tool_use'").fetchall()
+        rows = con.execute("SELECT input_summary FROM agent_activities").fetchall()
     finally:
         con.close()
     blob = "\n".join(row[0] for row in rows)
     return {marker for marker in markers if marker in blob}
 
 
-def _run_burst(port: int, database) -> tuple[list[str], set[str], list[str]]:
+def _run_burst(port: int, database, cwd: str) -> tuple[list[str], set[str], list[str]]:
     locker = sqlite3.connect(database, isolation_level=None, timeout=5)
     locker.execute("BEGIN IMMEDIATE")
     markers = [f"preread-{uuid.uuid4().hex[:12]}" for _ in range(BURST)]
@@ -64,6 +77,7 @@ def _run_burst(port: int, database) -> tuple[list[str], set[str], list[str]]:
         outcomes[index] = _post_and_give_up(port, {
             "hook_event_name": "PreToolUse",
             "session_id": "synthetic-preread-session",
+            "cwd": cwd,
             "tool_name": "Bash",
             "tool_input": {"command": f"echo {markers[index]}", "description": markers[index]},
             "tool_use_id": f"toolu_{markers[index]}",
@@ -94,11 +108,12 @@ def _run_burst(port: int, database) -> tuple[list[str], set[str], list[str]]:
     return markers, landed, outcomes
 
 
-def test_queued_events_land_after_their_clients_left(hook_server):
+def test_queued_events_land_after_their_clients_left(hook_server, tmp_path):
     port, database, slots = hook_server
+    cwd = _project(port, tmp_path)
     gone_before = middleware_module.hook_ingest_stats["client_gone"]
 
-    markers, landed, outcomes = _run_burst(port, database)
+    markers, landed, outcomes = _run_burst(port, database, cwd)
 
     assert outcomes == ["timeout"] * BURST  # every receipt was lost...
     assert landed == set(markers)  # ...and every event still landed
@@ -106,9 +121,10 @@ def test_queued_events_land_after_their_clients_left(hook_server):
     assert middleware_module.hook_ingest_stats["client_gone"] - gone_before >= BURST - 5
 
 
-def test_without_the_preread_queued_events_are_lost(hook_server, monkeypatch):
+def test_without_the_preread_queued_events_are_lost(hook_server, monkeypatch, tmp_path):
     """Reverse check: the same burst with the pre-read disabled loses the queued events."""
     port, database, slots = hook_server
+    cwd = _project(port, tmp_path)
 
     async def no_preread(request):
         return None, False
@@ -117,7 +133,7 @@ def test_without_the_preread_queued_events_are_lost(hook_server, monkeypatch):
         middleware_module.SQLiteConcurrencyMiddleware, "_preread_body", staticmethod(no_preread),
     )
 
-    markers, landed, outcomes = _run_burst(port, database)
+    markers, landed, outcomes = _run_burst(port, database, cwd)
 
     assert outcomes == ["timeout"] * BURST
     # Only the events already holding a DB slot when their clients left survive;
@@ -125,13 +141,14 @@ def test_without_the_preread_queued_events_are_lost(hook_server, monkeypatch):
     assert len(landed) <= slots, f"{len(landed)} landed, more than the {slots} DB slots"
 
 
-def test_duplicate_delivery_after_a_lost_receipt_is_answered_not_reprocessed(hook_server):
+def test_duplicate_delivery_after_a_lost_receipt_is_answered_not_reprocessed(hook_server, tmp_path):
     """A client that retries after a lost receipt must not record the event twice."""
     port, database, slots = hook_server
     marker = f"retry-{uuid.uuid4().hex[:12]}"
     payload = {
         "hook_event_name": "PreToolUse",
         "session_id": "synthetic-preread-session",
+        "cwd": _project(port, tmp_path),
         "tool_name": "Bash",
         "tool_input": {"command": f"echo {marker}", "description": marker},
         "tool_use_id": f"toolu_{marker}",
@@ -142,7 +159,7 @@ def test_duplicate_delivery_after_a_lost_receipt_is_answered_not_reprocessed(hoo
     con = sqlite3.connect(f"file:{database}?mode=ro", uri=True)
     try:
         rows = con.execute(
-            "SELECT COUNT(*) FROM events WHERE type = 'cc.tool_use' AND data LIKE ?", (f"%{marker}%",),
+            "SELECT COUNT(*) FROM agent_activities WHERE input_summary LIKE ?", (f"%{marker}%",),
         ).fetchone()
     finally:
         con.close()

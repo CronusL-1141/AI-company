@@ -10,6 +10,8 @@ export interface EventFilters {
   project_id?: string;
   /** Only events of this node (multi-host sync); '' for those from before the cut-over. */
   origin?: string;
+  /** Tool calls too, read from the activity table where each call is recorded. */
+  tool_calls?: boolean;
 }
 
 function eventsUrl(filters?: EventFilters) {
@@ -17,6 +19,7 @@ function eventsUrl(filters?: EventFilters) {
   if (filters?.type_prefix) params.set('type_prefix', filters.type_prefix);
   else if (filters?.type) params.set('type', filters.type);
   if (filters?.source) params.set('source', filters.source);
+  if (filters?.tool_calls) params.set('tool_calls', 'true');
   if (filters?.limit) params.set('limit', String(filters.limit));
   if (filters?.project_id) params.set('project_id', filters.project_id);
   if (filters?.origin !== undefined) params.set('origin', filters.origin);

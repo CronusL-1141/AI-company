@@ -128,12 +128,13 @@ def _handshake(port: int, headers: dict[str, str]) -> int:
 
 
 def _landed(database: Path, marker: str, timeout: float = 10.0) -> bool:
-    """Whether a hook event carrying ``marker`` is in the database (ingest may finish after the answer)."""
+    """Whether a tool call carrying ``marker`` is recorded (ingest may finish after the answer)."""
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         con = sqlite3.connect(f"file:{database}?mode=ro", uri=True)
         try:
-            if con.execute("SELECT count(*) FROM events WHERE data LIKE ?", (f"%{marker}%",)).fetchone()[0]:
+            if con.execute("SELECT count(*) FROM agent_activities WHERE input_summary LIKE ?",
+                           (f"%{marker}%",)).fetchone()[0]:
                 return True
         finally:
             con.close()
@@ -163,7 +164,10 @@ def _mcp(port: int, headers: dict[str, str], message: dict) -> tuple[int, dict, 
 def test_hook_post_without_origin_lands(server):
     port, database, _ = server
     marker = f"boundary-{uuid.uuid4().hex[:12]}"
-    event = {"hook_event_name": "PreToolUse", "session_id": marker, "cwd": "/work/boundary",
+    # A session in a registered project has a Leader, whose tool calls are recorded.
+    status, _, body = _request(port, "POST", "/api/projects", {}, {"name": marker, "root_path": f"/work/{marker}"})
+    assert status == 201, body
+    event = {"hook_event_name": "PreToolUse", "session_id": marker, "cwd": f"/work/{marker}",
              "tool_name": "Bash", "tool_input": {"command": f"echo {marker}"}, "tool_use_id": marker}
     status, _, body = _request(port, "POST", "/api/hooks/event", {}, event)
     assert status == 200, body

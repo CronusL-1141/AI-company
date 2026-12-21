@@ -1455,6 +1455,9 @@ class AgentActivity(BaseModel):
     # 侧用它把"没有 agent_id 又不属于本会话主轮"的工具调用标出来，而不是默默挂到
     # Leader 头上（r5 §4.1 turn_attribution / §6.2）。
     turn_id: str | None = None
+    # When a Codex call was seen to end: its completion's arrival, or the time the
+    # host observed it for a redelivered one. None on CC rows (start + duration_ms).
+    ended_at: datetime | None = None
 
 
 class ActivityRow(BaseModel):
@@ -4632,6 +4635,10 @@ class CodexUsageContext(BaseModel):
     # thread level and frozen into the current turn.
     thread_service_tier_present: bool | None = Field(default=None, strict=True)
     service_tier_present: bool | None = Field(default=None, strict=True)
+    # Whether the file has stated a response record: from then on its token counts
+    # repeat what the records say and are kept only for their quota windows. Stored
+    # beside the cursor payload, not in it (storage.codex_usage_journal).
+    ledger_seen: bool | None = Field(default=None, strict=True)
     # This session's responses no token count has accounted for yet.
     awaiting_window: list[CodexUsagePendingResponse] = Field(default_factory=list)
 

@@ -432,21 +432,25 @@ class TestFleetIdentityP1:
         assert len(l1) == 1 and len(l2) == 1
         assert l1[0].id != l2[0].id, "each session must own its own leader row"
 
-    def test_team_owned_by_session_helper(self, translator):
-        from types import SimpleNamespace
-
-        ht, _ = translator
+    @pytest.mark.asyncio
+    async def test_the_teams_a_session_end_closes(self, translator):
+        _, repo = translator
         # owner_session_id match is authoritative
-        t1 = SimpleNamespace(config={"owner_session_id": "s1"}, name="whatever")
-        assert ht._team_owned_by_session(t1, "s1") is True
-        assert ht._team_owned_by_session(t1, "s2") is False
-        # legacy fallback: container name encodes the session id8
-        t2 = SimpleNamespace(config={}, name="session-abcd1234")
-        assert ht._team_owned_by_session(t2, "abcd1234ffff") is True
-        # unknown ownership -> conservative False (never cross-session clobber)
-        t3 = SimpleNamespace(config={}, name="random-team")
-        assert ht._team_owned_by_session(t3, "s1") is False
-        assert ht._team_owned_by_session(t3, "") is False
+        stamped = await repo.create_team("whatever", mode="coordinate", config={"owner_session_id": "s1"})
+        # legacy fallback: container name encodes the session id8, only when unstamped
+        legacy = await repo.create_team("session-abcd1234", mode="coordinate")
+        claimed = await repo.create_team("session-s1", mode="coordinate", config={"owner_session_id": "other"})
+        # unknown ownership -> conservative: never cross-session clobber
+        await repo.create_team("random-team", mode="coordinate")
+        # workflow teams follow their run; finished teams stay finished
+        await repo.create_team("wf", mode="coordinate", config={"owner_session_id": "s1", "kind": "workflow"})
+        done = await repo.create_team("done", mode="coordinate", config={"owner_session_id": "s1"})
+        await repo.update_team(done.id, status="completed")
+
+        assert [t.id for t in await repo.list_active_session_teams("s1")] == [stamped.id]
+        assert [t.id for t in await repo.list_active_session_teams("abcd1234ffff")] == [legacy.id]
+        assert claimed.id not in [t.id for t in await repo.list_active_session_teams("s1xxxxxx")]
+        assert await repo.list_active_session_teams("") == []
 
 
 class TestTeamlessAutoAdoption:

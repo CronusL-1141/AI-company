@@ -42,12 +42,12 @@ _GUARDRAIL_SKIP_PREFIXES = ("/assets", "/docs", "/openapi", "/favicon")
 # Legitimate large payloads (reports, meeting minutes) stay well under 2 MB.
 _MAX_BODY_BYTES = 2 * 1024 * 1024
 
-# 命中规则只标记、不拦的入口（用户 2026-09-23 裁定，任务墙 d3e0d6bb）：hook 事件接收端。
-# 载荷来自本机 hook 进程，工具输入/输出里正常出现的上跳路径、执行调用等字样一命中就整条
-# 400，Pre/Post 事件随之丢失、span 卡在 running。这里照扫、照记日志，把规则 ID 放进
-# request.state.guardrail_flags 由路由记进事件，然后放行；2MB 上限照旧 413。
+# 不过规则扫描、只守 2MB 上限的入口：hook 事件接收端。载荷来自本机 hook 进程，工具
+# 输入/输出里正常出现的上跳路径、执行调用等字样一命中就整条 400，事件随之丢失，所以这里
+# 早已只标记不拦（用户 2026-09-23 裁定，任务墙 d3e0d6bb）；标记一直没有读者，扫描连同
+# 第二次解析请求体一起去掉（架构优化第 3 批，任务 c1ab91a7）。2MB 上限照旧 413。
 # 方法与路径都精确匹配：GET/PUT/PATCH、/api/hooks/eventx、/api/hooks/diagnose_denial 不在内。
-_FLAG_ONLY_ROUTES = frozenset({("POST", "/api/hooks/event")})
+_UNSCANNED_ROUTES = frozenset({("POST", "/api/hooks/event")})
 
 # Routes the hooks POST to. A lone surrogate in their body is replaced by U+FFFD in
 # the request model (aiteam.types.SurrogateTolerantBody; the consent route, which has
@@ -195,33 +195,12 @@ def _is_json_body(content_type: str) -> bool:
     return subtype == "json" or subtype.endswith("+json")
 
 
-def _rule_id(label: str) -> str:
-    """Stable snake_case ID for a guardrail rule label, e.g. "path traversal" -> "path_traversal".
-
-    落库的标记用 ID 不用显示名：删表规则的显示名本身就命中删表正则，事件 data 一旦被引用
-    或转发到其它受 guardrail 保护的入口（memo/report/channel），标记字段自己就会把整条请求
-    拦成 400。ID 只含 [a-z0-9_]，现有规则一条都匹配不上（test_middleware 对全部规则机检）。
-    """
-    return re.sub(r"[^a-z0-9]+", "_", label.lower()).strip("_")
-
-
-def _rule_ids(violations: list[str]) -> list[str]:
-    """Rule IDs from check_dict entries ("<field path>: <rule label>"), de-duplicated in order."""
-    ids: list[str] = []
-    for entry in violations:
-        rule_id = _rule_id(entry.rsplit(": ", 1)[-1])
-        if rule_id not in ids:
-            ids.append(rule_id)
-    return ids
-
-
 class InputGuardrailMiddleware(BaseHTTPMiddleware):
     """L1 input validation — reject requests containing dangerous patterns.
 
     Only inspects POST/PUT/PATCH JSON bodies on /api/* paths.
     PII detections are logged but never block the request.
-    Routes in ``_FLAG_ONLY_ROUTES`` are scanned and logged the same way, but a
-    match only sets ``request.state.guardrail_flags`` instead of returning 400.
+    Routes in ``_UNSCANNED_ROUTES`` only get the size cap: their body is not parsed here.
     """
 
     async def dispatch(self, request: Request, call_next) -> Response:
@@ -247,6 +226,8 @@ class InputGuardrailMiddleware(BaseHTTPMiddleware):
 
         if len(raw) > _MAX_BODY_BYTES:
             return _oversized_body_response(request, len(raw))
+        if (request.method, path) in _UNSCANNED_ROUTES:
+            return await call_next(request)
 
         try:
             payload = json.loads(raw)
@@ -267,14 +248,6 @@ class InputGuardrailMiddleware(BaseHTTPMiddleware):
         result = check_dict(payload)
         if not result["safe"]:
             violations = result["violations"]
-            if (request.method, path) in _FLAG_ONLY_ROUTES:
-                # 与拦截那条同前缀、同 violations 格式，grep "Guardrail L1" 两种都能捞到。
-                logger.warning(
-                    "Guardrail L1 flagged, not blocked: request %s %s - violations: %s",
-                    request.method, path, violations,
-                )
-                request.state.guardrail_flags = _rule_ids(violations)
-                return await call_next(request)
             logger.warning(
                 "Guardrail L1 blocked request %s %s — violations: %s",
                 request.method, path, violations,

@@ -829,6 +829,8 @@
     "output_summary",
     "status",
     "error",
+    "ended_at",
+    "tool_events",
     "origin_node"
    ],
    "excluded": {
@@ -846,6 +848,12 @@
      "output_summary": {},
      "status": "completed",
      "error": null,
+     "ended_at": null,
+     "tool_events": {
+      "end": {
+       "agent_name": "backend-architect"
+      }
+     },
      "origin_node": ""
     },
     {
@@ -856,6 +864,11 @@
      "output_summary": "total 0",
      "status": "completed",
      "error": null,
+     "ended_at": null,
+     "tool_events": {
+      "end": {},
+      "start": {}
+     },
      "origin_node": ""
     },
     {
@@ -866,6 +879,11 @@
      "output_summary": "built a",
      "status": "completed",
      "error": null,
+     "ended_at": null,
+     "tool_events": {
+      "end": {},
+      "start": {}
+     },
      "origin_node": ""
     },
     {
@@ -876,6 +894,11 @@
      "output_summary": "built b",
      "status": "completed",
      "error": null,
+     "ended_at": null,
+     "tool_events": {
+      "end": {},
+      "start": {}
+     },
      "origin_node": ""
     },
     {
@@ -886,10 +909,15 @@
      "output_summary": "",
      "status": "error",
      "error": "Exit code 3",
+     "ended_at": null,
+     "tool_events": {
+      "end": {},
+      "start": {}
+     },
      "origin_node": ""
     }
    ],
-   "sha256": "cc8a41b4ac582477201603833acc61450d3d8a3ab35bc5a83d324b3cb69cdaf2"
+   "sha256": "93990b5602ea1e6c0c02b53fb2dc60eb857403473c3467d9956eff416bfbd6ab"
   },
   "events": {
    "columns": [
@@ -905,7 +933,7 @@
     "id": "random UUID, replaced by an ordinal in the shared id map",
     "timestamp": "wall clock"
    },
-   "row_count": 30,
+   "row_count": 18,
    "rows": [
     {
      "type": "cc.session_start",
@@ -986,51 +1014,12 @@
      "origin_node": ""
     },
     {
-     "type": "cc.tool_complete",
-     "source": "session:00000000-0000-4000-8000-000000000001",
-     "data": {
-      "agent_name": "",
-      "session_id": "00000000-0000-4000-8000-000000000001",
-      "tool_name": "Bash"
-     },
-     "entity_id": null,
-     "entity_type": null,
-     "state_snapshot": "null",
-     "origin_node": ""
-    },
-    {
      "type": "session.compact_completed",
      "source": "session:00000000-0000-4000-8000-000000000001",
      "data": {
       "session_id": "00000000-0000-4000-8000-000000000001",
       "summary_chars": 3000,
       "trigger": "auto"
-     },
-     "entity_id": null,
-     "entity_type": null,
-     "state_snapshot": "null",
-     "origin_node": ""
-    },
-    {
-     "type": "cc.tool_complete",
-     "source": "session:00000000-0000-4000-8000-000000000001",
-     "data": {
-      "agent_name": "",
-      "session_id": "00000000-0000-4000-8000-000000000001",
-      "tool_name": "Bash"
-     },
-     "entity_id": null,
-     "entity_type": null,
-     "state_snapshot": "null",
-     "origin_node": ""
-    },
-    {
-     "type": "cc.tool_complete",
-     "source": "session:00000000-0000-4000-8000-000000000001",
-     "data": {
-      "agent_name": "",
-      "session_id": "00000000-0000-4000-8000-000000000001",
-      "tool_name": "Bash"
      },
      "entity_id": null,
      "entity_type": null,
@@ -1102,19 +1091,6 @@
      "origin_node": ""
     },
     {
-     "type": "cc.tool_complete",
-     "source": "session:00000000-0000-4000-8000-000000000001",
-     "data": {
-      "agent_name": "backend-architect",
-      "session_id": "00000000-0000-4000-8000-000000000001",
-      "tool_name": "Bash"
-     },
-     "entity_id": null,
-     "entity_type": null,
-     "state_snapshot": "null",
-     "origin_node": ""
-    },
-    {
      "type": "agent.updated",
      "source": "repository",
      "data": {
@@ -1130,116 +1106,6 @@
       "name": "backend-architect",
       "status": "busy"
      },
-     "origin_node": ""
-    },
-    {
-     "type": "cc.tool_use",
-     "source": "session:00000000-0000-4000-8000-000000000001",
-     "data": {
-      "agent_name": "",
-      "session_id": "00000000-0000-4000-8000-000000000001",
-      "tool_input_summary": "list files",
-      "tool_name": "Bash"
-     },
-     "entity_id": null,
-     "entity_type": null,
-     "state_snapshot": "null",
-     "origin_node": ""
-    },
-    {
-     "type": "cc.tool_complete",
-     "source": "session:00000000-0000-4000-8000-000000000001",
-     "data": {
-      "agent_name": "",
-      "session_id": "00000000-0000-4000-8000-000000000001",
-      "tool_name": "Bash"
-     },
-     "entity_id": null,
-     "entity_type": null,
-     "state_snapshot": "null",
-     "origin_node": ""
-    },
-    {
-     "type": "cc.tool_use",
-     "source": "session:00000000-0000-4000-8000-000000000001",
-     "data": {
-      "agent_name": "",
-      "session_id": "00000000-0000-4000-8000-000000000001",
-      "tool_input_summary": "make a",
-      "tool_name": "Bash"
-     },
-     "entity_id": null,
-     "entity_type": null,
-     "state_snapshot": "null",
-     "origin_node": ""
-    },
-    {
-     "type": "cc.tool_use",
-     "source": "session:00000000-0000-4000-8000-000000000001",
-     "data": {
-      "agent_name": "",
-      "session_id": "00000000-0000-4000-8000-000000000001",
-      "tool_input_summary": "make b",
-      "tool_name": "Bash"
-     },
-     "entity_id": null,
-     "entity_type": null,
-     "state_snapshot": "null",
-     "origin_node": ""
-    },
-    {
-     "type": "cc.tool_complete",
-     "source": "session:00000000-0000-4000-8000-000000000001",
-     "data": {
-      "agent_name": "",
-      "session_id": "00000000-0000-4000-8000-000000000001",
-      "tool_name": "Bash"
-     },
-     "entity_id": null,
-     "entity_type": null,
-     "state_snapshot": "null",
-     "origin_node": ""
-    },
-    {
-     "type": "cc.tool_complete",
-     "source": "session:00000000-0000-4000-8000-000000000001",
-     "data": {
-      "agent_name": "",
-      "session_id": "00000000-0000-4000-8000-000000000001",
-      "tool_name": "Bash"
-     },
-     "entity_id": null,
-     "entity_type": null,
-     "state_snapshot": "null",
-     "origin_node": ""
-    },
-    {
-     "type": "cc.tool_use",
-     "source": "session:00000000-0000-4000-8000-000000000001",
-     "data": {
-      "agent_name": "",
-      "session_id": "00000000-0000-4000-8000-000000000001",
-      "tool_input_summary": "exit 3",
-      "tool_name": "Bash"
-     },
-     "entity_id": null,
-     "entity_type": null,
-     "state_snapshot": "null",
-     "origin_node": ""
-    },
-    {
-     "type": "cc.tool_failed",
-     "source": "session:00000000-0000-4000-8000-000000000001",
-     "data": {
-      "agent_name": "",
-      "error": "Exit code 3",
-      "interrupted": false,
-      "session_id": "00000000-0000-4000-8000-000000000001",
-      "tool_name": "Bash"
-     },
-     "entity_id": null,
-     "entity_type": null,
-     "state_snapshot": "null",
      "origin_node": ""
     },
     {
@@ -1353,7 +1219,7 @@
      "origin_node": ""
     }
    ],
-   "sha256": "0a7ec29a1ab896874e9c5ce37d7b8460232505c5eb7a403baa0dc354ccb473c7"
+   "sha256": "7df90669207298e4829d6dc010b07466e9010f02702cae10be3f36d2356e276f"
   }
  }
 }

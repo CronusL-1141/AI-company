@@ -149,6 +149,14 @@ def _dynamic_shell(command: str) -> bool:
     return False
 
 
+def cc_bash_launches(payload: dict) -> list[BashLaunch]:
+    """The Codex launches in a Claude Code Bash call's command; none for any other tool call."""
+    if payload.get("harness") == "codex" or payload.get("tool_name") != "Bash":
+        return []
+    tool_input = payload.get("tool_input")
+    return classify_bash_launches(tool_input.get("command")) if isinstance(tool_input, dict) else []
+
+
 def classify_bash_launches(command: object) -> list[BashLaunch]:
     """Classify direct simple command nodes; scripts and heredocs remain opaque."""
     if (not isinstance(command, str) or "codex" not in command or len(command) > 131072

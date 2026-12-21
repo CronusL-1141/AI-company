@@ -77,7 +77,8 @@ def test_an_edge_session_shows_on_the_center_within_seconds_tagged_with_its_node
             teams = center.get("/api/teams", params={"origin": EDGE_ID}).json().get("data") or []
             agents = center.get(f"/api/teams/{team}/agents").json().get("data") or []
             activities = center.get(f"/api/teams/{team}/activities").json().get("data") or []
-            events = center.get("/api/events", params={"origin": EDGE_ID, "limit": 200}).json().get("data") or []
+            events = center.get("/api/events", params={  # the activity page's "all machines" list
+                "origin": EDGE_ID, "limit": 200, "tool_calls": "true"}).json().get("data") or []
             return (any(t["id"] == team for t in teams) and len(agents) >= 3 and activities
                     and any(e["type"] == "cc.tool_use" for e in events))
         wait_for(seen, timeout=5, interval=0.1, what="the edge's session on the center")

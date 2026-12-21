@@ -35,6 +35,7 @@ from aiteam.paths import API_CONTRACT, CONTRACT_HEADER
 from aiteam.storage import repository as repository_module
 from aiteam.storage.connection import close_db
 from aiteam.storage.repository import StorageRepository
+from aiteam.storage.tool_call_events import list_tool_call_events
 from tests.integration.install_box import archive
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -272,8 +273,11 @@ async def test_delayed_replay_preserves_observation_not_fabricated_duration(repo
                         if item.id == before.id)
         assert activity.status == "completed"
         assert activity.duration_ms is None
-        completion, = await repo.list_events(event_type="cc.tool_complete")
-        assert completion.data["completion_observed_at"] == original_observation
+        # The end recorded, and listed on the activity page, is the validated
+        # observation the sender kept, not the delayed arrival.
+        assert activity.ended_at == observed_at
+        completion, = await list_tool_call_events(repo.db_url, types={"cc.tool_complete"}, limit=10)
+        assert completion.timestamp == observed_at
 
 
 def _hooks_of_generation(directory: Path, contract: int) -> Path:

@@ -88,11 +88,12 @@ export function EventFeed({ projectId }: { projectId: string | undefined }) {
   const node = useNodeFilter((state) => state.node);
   const { data, isLoading, error } = useEvents({
     ...typeQuery(type), source: source || undefined, limit, project_id: projectId, ...originParam(node),
+    tool_calls: true,
   });
   const stored = useMemo(() => data?.data ?? [], [data?.data]);
   // A pushed event names no machine, and its project only now and then (a status change names its
   // task alone): narrowed to either, the list is the service's answer only, read again as the events
-  // table is written (refreshRules.ts). Every project on every machine also shows pushes as they come.
+  // and activity tables are written (refreshRules.ts; tool calls are listed from the activity table). Every project on every machine also shows pushes as they come.
   const live = node === EVERY_NODE && !projectId;
   const events = useMemo(() => merged(stored, live ? pushed : [], type, source, limit),
     [stored, pushed, live, type, source, limit]);

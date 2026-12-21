@@ -19,7 +19,7 @@ from aiteam.api import background_jobs, cc_config_scope, hook_receipts
 from aiteam.api import request_ledger as request_ledger_module
 from aiteam.api.contract import declared_answer
 from aiteam.api.deps import asset_backup_if_started, get_hook_translator, get_repository
-from aiteam.api.hook_translator import CODEX_UNREAD_CAPABLE, GUARDRAIL_FLAGS_FIELD, HOOK_REPLAY_FIELD, HookTranslator
+from aiteam.api.hook_translator import CODEX_UNREAD_CAPABLE, HOOK_REPLAY_FIELD, HookTranslator
 from aiteam.api.middleware import note_hook_ingest
 from aiteam.clock import utc_now
 from aiteam.paths import DEFAULT_DATA_DIR
@@ -276,11 +276,11 @@ async def receive_hook_event(
     ``AITEAM_HOOK_RAW_DUMP`` 置位时先把请求体原样录一行再照常处理（见
     ``_dump_raw_hook_payload``）；不置位时行为与录制上线前完全一致。
 
-    入口 guardrail 对本路由只标记不拦（``middleware._FLAG_ONLY_ROUTES``）：命中的规则 ID
-    随载荷交给 translator 记进事件。标记只认服务端扫描结果，请求体自带的同名字段丢弃。
+    入口 guardrail 不扫本路由的请求体，只守大小上限（``middleware._UNSCANNED_ROUTES``）。
 
-    带 ``tool_use_id`` 的事件按 (session_id, hook_event_name, tool_use_id) 去重：重投只回
-    首投的响应，不再处理一遍（见 ``hook_receipts``）。
+    一个事件的全部写入与它的回执在同一个事务里提交。带 ``tool_use_id`` 的事件按
+    (session_id, hook_event_name, tool_use_id) 去重：重投只回首投的响应，不再处理一遍
+    （见 ``hook_receipts``）。
 
     带 ``_hook_replay`` 标记的是客户端补投：去重键不看它；处理语义见
     ``hook_translator.HOOK_REPLAY_FIELD``；计数经 ``middleware.note_hook_ingest`` 进进程计数
@@ -295,14 +295,10 @@ async def receive_hook_event(
         # replaced any lone surrogate with U+FFFD: for that one input the line differs
         # from the bytes the hook sent. Every other payload is recorded as sent.
         _dump_raw_hook_payload(dump_path, data)
-    data.pop(GUARDRAIL_FLAGS_FIELD, None)
     # Only a sender that can display the live reply may consume a reminder.
     data.pop(CODEX_UNREAD_CAPABLE, None)
     if request.headers.get("X-Aiteam-Codex-Unread") == "1":
         data[CODEX_UNREAD_CAPABLE] = True
-    flags = getattr(request.state, "guardrail_flags", None)
-    if flags:
-        data[GUARDRAIL_FLAGS_FIELD] = list(flags)
     replayed = isinstance(data.get(HOOK_REPLAY_FIELD), dict)
     # The event's files (transcripts, session registry) are in its session's config
     # folder: where its transcript is, else what the session reported (cc_config_scope).
@@ -312,7 +308,8 @@ async def receive_hook_event(
         data.get("session_id"), cc_config_scope.folder_of_transcript(data.get("transcript_path")),
     )
     with cc_config_scope.bound(folder):
-        result = await hook_receipts.handle_once(translator.repo, data, translator.handle_event)
+        result = await hook_receipts.handle_once(translator.repo, data, translator.handle_event,
+                                                 whole=translator.handles_whole(data))
     _note_for_backup(lambda backup: backup.note_hook_event(data, folder))
     if replayed:
         note_hook_ingest("replayed")

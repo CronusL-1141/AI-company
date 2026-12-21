@@ -71,10 +71,11 @@ async def test_raw_native_tool_event_appears_in_its_persisted_project(session_ap
         "tool_name": "Bash", "tool_input": {"command": "true"},
     })
     assert response.status_code == 200, response.text
-    raw = await _feed(client, source=f"session:{sid}", type="cc.tool_use")
+    # The call is listed from the activity table (tool_calls), scoped like a stored event.
+    raw = await _feed(client, source=f"session:{sid}", type="cc.tool_use", tool_calls=True)
     assert len(raw) == 1 and raw[0]["entity_id"] is None
-    assert await _feed(client, project_id=owner.id, type="cc.tool_use") == raw
-    assert await _feed(client, project_id=other.id, type="cc.tool_use") == []
+    assert await _feed(client, project_id=owner.id, type="cc.tool_use", tool_calls=True) == raw
+    assert await _feed(client, project_id=other.id, type="cc.tool_use", tool_calls=True) == []
 
 
 @pytest.mark.parametrize("entity_id", [None, ""])

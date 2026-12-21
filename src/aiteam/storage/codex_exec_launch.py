@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import hashlib
 
-from sqlalchemy import func, select, text
+from sqlalchemy import func, select
 
-from aiteam.storage.connection import get_session
+from aiteam.storage.connection import begin_write, get_session
 from aiteam.storage.engine_pool import engine_pool
 from aiteam.storage.models import Base, CodexExecLaunchModel
 from aiteam.types import CodexExecLaunchObservation
@@ -28,7 +28,7 @@ class CodexExecLaunchRepository:
     async def record(self, incoming: CodexExecLaunchObservation, phase: str) -> CodexExecLaunchObservation:
         incoming = CodexExecLaunchObservation.model_validate(incoming.model_dump())
         async with get_session(self._db_url) as session:
-            await session.execute(text("BEGIN IMMEDIATE"))
+            await begin_write(session)
             row = await session.get(CodexExecLaunchModel, incoming.launch_id)
             if row is None:
                 value = incoming

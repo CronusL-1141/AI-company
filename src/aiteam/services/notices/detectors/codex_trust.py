@@ -26,7 +26,7 @@ import re
 import shlex
 import time
 import tomllib
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import NamedTuple
 
@@ -46,7 +46,7 @@ from aiteam.services.notices.detectors.codex_copies import (
     read_receipt,
 )
 from aiteam.storage.connection import get_session
-from aiteam.storage.models import AgentModel, EventModel
+from aiteam.storage.models import AgentActivityModel, AgentModel, EventModel
 
 _CACHE_SECONDS = 600
 _MAX_CONFIG_BYTES = 1024 * 1024
@@ -327,23 +327,40 @@ class CodexTrustDetector:
             )
             if any(not row.variant for row in existing):
                 raise NoDataError  # weak evidence cannot downgrade a confirmed issue
-            # Direct SQL keeps this bounded even when other hosts dominate the
-            # event stream; taking the latest N events can give a false absence.
-            async with get_session(ctx.repo._db_url) as session:
-                recent = await session.scalar(select(EventModel.id).where(
-                    EventModel.timestamp >= ctx.now - timedelta(days=7),
-                    EventModel.timestamp <= ctx.now,
-                    or_(
-                        EventModel.data["harness"].as_string() == "codex",
-                        exists(select(AgentModel.id).where(
-                            AgentModel.harness == "codex",
-                            AgentModel.session_id == EventModel.data["session_id"].as_string(),
-                            EventModel.source == "session:" + AgentModel.session_id,
-                        )),
-                    ),
-                    EventModel.type.startswith("cc.", autoescape=True),
-                ).limit(1))
-            if recent is not None:
+            if await _codex_hooks_arrived(ctx.repo.db_url, since=ctx.now - timedelta(days=7), until=ctx.now):
                 raise NoDataError  # event arrival does not prove all hooks are trusted
         return [Finding(catalog_id="codex_untrusted", key=key,
                         variant="unverified" if state == "unverified" else "")]
+
+
+async def _codex_hooks_arrived(db_url: str, *, since: datetime, until: datetime) -> bool:
+    """Whether a Codex session's hook was handled in this window: a tool call it
+    recorded, or another session event of it stored.
+
+    Direct SQL keeps this bounded even when other hosts dominate; taking the latest
+    N rows can give a false absence. Tool calls are activity rows (their events are
+    not stored); the stored ``cc.`` events cover the rest and tool events of before.
+    """
+    codex_agents = select(AgentModel.id).where(AgentModel.harness == "codex")
+    tool_call = select(AgentActivityModel.id).where(
+        AgentActivityModel.agent_id.in_(codex_agents),
+        AgentActivityModel.timestamp >= since, AgentActivityModel.timestamp <= until,
+    )
+    session_event = select(EventModel.id).where(
+        EventModel.timestamp >= since,
+        EventModel.timestamp <= until,
+        or_(
+            EventModel.data["harness"].as_string() == "codex",
+            exists(select(AgentModel.id).where(
+                AgentModel.harness == "codex",
+                AgentModel.session_id == EventModel.data["session_id"].as_string(),
+                EventModel.source == "session:" + AgentModel.session_id,
+            )),
+        ),
+        EventModel.type.startswith("cc.", autoescape=True),
+    )
+    async with get_session(db_url) as session:
+        for probe in (tool_call, session_event):
+            if await session.scalar(probe.limit(1)) is not None:
+                return True
+    return False

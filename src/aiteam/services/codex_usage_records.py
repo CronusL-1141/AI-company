@@ -124,6 +124,7 @@ def _session_context(row: dict, payload: dict, context: CodexUsageContext) -> Co
         session_started_at=started_at,
         first_turn_seen=False,
         thread_service_tier_present="service_tier" in payload,
+        ledger_seen=context.ledger_seen,
     )
 
 
@@ -182,7 +183,7 @@ def _settings_context(
 
 def _response_record(row: dict, payload: dict, context: CodexUsageContext) -> tuple[CodexUsageContext, DecodedLine]:
     """A response with its own ID and usage; its quota window follows in the next token count."""
-    context = context.model_copy(update={"usage_seen": True})
+    context = context.model_copy(update={"usage_seen": True, "ledger_seen": True})
     observation, diagnostics = _usage_fields("ledger", row, payload, context)
     observation["usage"] = _tokens(payload.get("usage"), diagnostics)
     if observation["response_id"] is None:
@@ -192,11 +193,15 @@ def _response_record(row: dict, payload: dict, context: CodexUsageContext) -> tu
 
 
 def _token_count(row: dict, payload: dict, context: CodexUsageContext) -> tuple[CodexUsageContext, DecodedLine]:
-    """A cumulative count, which also states the quota windows its session is served under."""
+    """A cumulative count, which also states the quota windows its session is served under.
+
+    Once the file has stated response records, the count repeats their usage: only
+    its windows are kept. A file that never stated one keeps its counts as usage.
+    """
     context = context.model_copy(update={"usage_seen": True})
     info = payload.get("info")
     context, windows = _stated_windows(row, payload, context)
-    if info is None:
+    if info is None or context.ledger_seen:
         return context, DecodedLine(windows=windows)
     observation, diagnostics = _usage_fields("legacy", row, payload, context)
     if isinstance(info, dict):

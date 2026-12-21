@@ -77,14 +77,15 @@ def _queued(data_dir: Path) -> list[str]:
     return [name for box in ("new", "cur") if (spool / box).is_dir() for name in os.listdir(spool / box)]
 
 
-def _tool_events(data_dir: Path) -> list[dict]:
-    """cc.tool_use events for this test's tool call, straight from the API's database."""
+def _tool_calls(data_dir: Path) -> list[tuple]:
+    """The activity rows of this test's tool call, straight from the API's database."""
     connection = sqlite3.connect(f"file:{data_dir / 'aiteam.db'}?mode=ro", uri=True)
     try:
-        rows = connection.execute("SELECT data FROM events WHERE type = 'cc.tool_use'").fetchall()
+        return connection.execute(
+            "SELECT tool_name, status FROM agent_activities WHERE input_summary LIKE ?", (f"%{COMMAND}%",),
+        ).fetchall()
     finally:
         connection.close()
-    return [data for data in (json.loads(row[0]) for row in rows) if data.get("tool_input_summary") == COMMAND]
 
 
 def _wait_for(check, seconds: float = 15) -> None:
@@ -123,13 +124,12 @@ def test_failed_post_is_ledgered_and_replayed_from_the_data_directory(machine, m
     assert _tree(old_place) == ["api_port.txt"]
 
     machine.start()
-    assert _tool_events(data_dir) == []
+    assert _tool_calls(data_dir) == []
     for _ in range(10):  # a hook drains only when its own POST came back quickly
         _send(machine, profile, "Stop", {"stop_hook_active": False})
         if not _queued(data_dir):
             break
     assert _queued(data_dir) == []
     assert [e["replay"] for e in _ledger(data_dir) if "replay" in e] == ["delivered"]
-    _wait_for(lambda: len(_tool_events(data_dir)) == 1)  # ingestion finishes after the receipt
-    assert _tool_events(data_dir)[0]["hook_replay"]["attempt"] == 1  # it arrived as the redelivery
+    _wait_for(lambda: len(_tool_calls(data_dir)) == 1)  # ingestion finishes after the receipt
     assert _tree(old_place) == ["api_port.txt"]

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import time
 
 import aiosqlite
@@ -36,6 +35,8 @@ async def hook_app(tmp_path, monkeypatch, migrated_db):
     database_url = migrated_db(database)
     repo = StorageRepository(db_url=database_url)
     await repo.init_db()
+    # The hook's cwd is a registered project: its session gets a Leader, whose calls are recorded.
+    await repo.create_project(name="capacity", root_path=str(tmp_path))
     bus = EventBus(repo=repo)
     translator = HookTranslator(repo=repo, event_bus=bus)
     app.dependency_overrides.update({
@@ -51,7 +52,7 @@ async def hook_app(tmp_path, monkeypatch, migrated_db):
     monkeypatch.setattr(event_bus_module.cfg, "SLACK_WEBHOOK_URL", "")
     monkeypatch.delenv(hooks.HOOK_RAW_DUMP_ENV, raising=False)
     try:
-        yield app, database
+        yield app, database, tmp_path
     finally:
         app.dependency_overrides.clear()
         await get_engine(database_url).dispose()
@@ -59,9 +60,9 @@ async def hook_app(tmp_path, monkeypatch, migrated_db):
 
 @pytest.mark.asyncio
 async def test_hook_capacity_stack_enforces_input_guardrail(hook_app):
-    # POST /api/hooks/event 命中规则只标记不拦（d3e0d6bb，见 test_hook_guardrail_flags）；
+    # POST /api/hooks/event 不扫描（见 test_hook_route_unscanned）；
     # 同一整栈上的兄弟路由仍按原样拦截、零写库。
-    app, database = hook_app
+    app, database, _ = hook_app
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1"
     ) as client:
@@ -99,7 +100,8 @@ async def test_hook_capacity_stack_enforces_input_guardrail(hook_app):
 ], ids=["synthetic-cc", "synthetic-codex"])
 async def test_hook_ack_during_slow_page_queries(hook_app, payload, reserved):
     """Synthetic ingress bodies, not host captures; production schema through DB."""
-    app, database = hook_app
+    app, database, cwd = hook_app
+    payload = {**payload, "cwd": str(cwd)}
     concurrency = next(m for m in app.user_middleware if m.cls is SQLiteConcurrencyMiddleware)
     concurrency.kwargs["reserved"] = reserved
     entered = 0
@@ -134,16 +136,14 @@ async def test_hook_ack_during_slow_page_queries(hook_app, payload, reserved):
             assert "queue;dur=" in response.headers["server-timing"]
             assert "handler;dur=" in response.headers["server-timing"]
             async with aiosqlite.connect(database) as db:
-                async with db.execute("SELECT type, source, data FROM events") as cursor:
+                async with db.execute(
+                    "SELECT tool_name, session_id, input_summary FROM agent_activities"
+                ) as cursor:
                     rows = await cursor.fetchall()
             assert len(rows) == 1
-            event_type, source, data = rows[0]
-            assert event_type == "cc.tool_use"
-            assert source == f"session:{payload['session_id']}"
-            stored = json.loads(data)
-            assert stored["tool_name"] == payload["tool_name"]
-            assert stored["session_id"] == payload["session_id"]
-            assert "capacity-probe" in stored["tool_input_summary"]
+            tool_name, session_id, input_summary = rows[0]
+            assert (tool_name, session_id) == (payload["tool_name"], payload["session_id"])
+            assert "capacity-probe" in input_summary
             if reserved:
                 assert elapsed < 1.5
             else:

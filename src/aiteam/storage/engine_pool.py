@@ -26,6 +26,14 @@ from aiteam.surrogates import json_dumps
 logger = logging.getLogger(__name__)
 
 
+# SQLite's page cache is bounded for the whole process, not per connection: a
+# per-connection 20,000 pages (about 78 MB) times a pool of 30 connections was what
+# the API's peak memory came to. The soft heap limit is process-wide
+# (sqlite3_soft_heap_limit64): past it SQLite recycles cached pages instead of
+# taking more memory, whichever connection asks. Each connection may use all of it.
+PAGE_CACHE_BUDGET_KIB = 128 * 1024
+
+
 def _prepare_sqlite_connection(dbapi_conn: Any, _connection_record: Any, *, readonly: bool = False) -> None:
     """Set the pragmas every new SQLite connection runs with."""
     cursor = dbapi_conn.cursor()
@@ -35,7 +43,8 @@ def _prepare_sqlite_connection(dbapi_conn: Any, _connection_record: Any, *, read
         cursor.execute("PRAGMA journal_mode=WAL")
     cursor.execute("PRAGMA busy_timeout=30000")
     cursor.execute("PRAGMA synchronous=NORMAL")
-    cursor.execute("PRAGMA cache_size=20000")
+    cursor.execute(f"PRAGMA soft_heap_limit={PAGE_CACHE_BUDGET_KIB * 1024}")
+    cursor.execute(f"PRAGMA cache_size=-{PAGE_CACHE_BUDGET_KIB}")
     cursor.close()
 
 

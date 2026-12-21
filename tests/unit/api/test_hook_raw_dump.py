@@ -56,6 +56,10 @@ class _RecordingTranslator:
         self.seen.append(payload)
         return dict(SENTINEL)
 
+    def handles_whole(self, payload: dict) -> bool:
+        """As a production translator that knows no session yet: every event is handled in steps."""
+        return False
+
 
 class _Harness:
     def __init__(self, app, client: TestClient, stub: _RecordingTranslator) -> None:

@@ -4,6 +4,9 @@ A redelivered event (same session, hook_event_name and tool_use_id) must be
 answered with the first delivery's response and must not be recorded again, also
 after a restart (new repository on the same file). Events without a tool_use_id
 keep their old behaviour: every delivery is handled.
+
+The tool call used is TaskStop: its PreToolUse stores a cc.task_stopped event
+whether or not the session has an agent, which makes each handling countable.
 """
 
 from __future__ import annotations
@@ -33,8 +36,8 @@ def _pre(tool_use_id: str | None, marker: str, event: str = "PreToolUse") -> dic
     payload = {
         "hook_event_name": event,
         "session_id": SESSION,
-        "tool_name": "Bash",
-        "tool_input": {"command": f"echo {marker}", "description": marker},
+        "tool_name": "TaskStop",
+        "tool_input": {"taskId": marker, "reason": "receipt test"},
     }
     if tool_use_id is not None:
         payload["tool_use_id"] = tool_use_id
@@ -73,9 +76,10 @@ class _Env:
         finally:
             con.close()
 
-    def tool_use_events(self, marker: str) -> int:
+    def handled(self, marker: str) -> int:
+        """How many times a TaskStop PreToolUse with this marker was handled, by its stored event."""
         return self.count(
-            "SELECT COUNT(*) FROM events WHERE type = 'cc.tool_use' AND data LIKE ?", f"%{marker}%",
+            "SELECT COUNT(*) FROM events WHERE type = 'cc.task_stopped' AND data LIKE ?", f"%{marker}%",
         )
 
 
@@ -103,7 +107,7 @@ async def test_redelivery_is_answered_from_the_receipt_across_requests_and_resta
     assert first.status_code == second.status_code == 200
     assert "duplicate" not in first.json()
     assert second.json() == {**first.json(), "duplicate": True}
-    assert env.tool_use_events("mk-dup-1") == 1
+    assert env.handled("mk-dup-1") == 1
     assert env.count(
         "SELECT COUNT(*) FROM hook_event_receipts WHERE session_id = ? AND tool_use_id = ? "
         "AND hook_event_name = 'PreToolUse' AND response IS NOT NULL AND completed_at IS NOT NULL",
@@ -114,7 +118,7 @@ async def test_redelivery_is_answered_from_the_receipt_across_requests_and_resta
     async with await env.client() as client:
         third = await client.post("/api/hooks/event", json=_pre("toolu_dup_1", "mk-dup-1"))
     assert third.json() == {**first.json(), "duplicate": True}
-    assert env.tool_use_events("mk-dup-1") == 1
+    assert env.handled("mk-dup-1") == 1
 
 
 @pytest.mark.asyncio
@@ -127,7 +131,7 @@ async def test_key_is_session_event_and_tool_use_id(env):
     assert "duplicate" not in post.json()
     assert "duplicate" not in other.json()
     assert env.count("SELECT COUNT(*) FROM hook_event_receipts WHERE tool_use_id = 'toolu_k'") == 3
-    assert env.tool_use_events("mk-key") == 2  # one Pre per session; Post records no cc.tool_use
+    assert env.handled("mk-key") == 2  # one Pre per session; Post records no cc.task_stopped
 
 
 @pytest.mark.asyncio
@@ -138,7 +142,7 @@ async def test_events_without_tool_use_id_are_not_deduplicated(env):
             assert "duplicate" not in response.json()
         blank = await client.post("/api/hooks/event", json=_pre("", "mk-noid"))
         assert "duplicate" not in blank.json()
-    assert env.tool_use_events("mk-noid") == 3
+    assert env.handled("mk-noid") == 3
     assert env.count("SELECT COUNT(*) FROM hook_event_receipts") == 0
 
 
@@ -161,7 +165,7 @@ async def test_failed_delivery_releases_its_claim_so_a_retry_is_handled(env, mon
         assert env.count("SELECT COUNT(*) FROM hook_event_receipts WHERE tool_use_id = 'toolu_fail'") == 0
         retry = await client.post("/api/hooks/event", json=_pre("toolu_fail", "mk-fail"))
     assert retry.status_code == 200 and "duplicate" not in retry.json()
-    assert env.tool_use_events("mk-fail") == 1
+    assert env.handled("mk-fail") == 1
 
 
 @pytest.mark.asyncio
@@ -174,7 +178,7 @@ async def test_in_flight_claim_answers_duplicate_and_a_stale_one_is_taken_over(e
         assert fresh.claimed
         busy = await client.post("/api/hooks/event", json=_pre("toolu_inflight", "mk-inflight"))
         assert busy.json() == {"status": "duplicate", "reason": "in_flight", "duplicate": True}
-        assert env.tool_use_events("mk-inflight") == 0
+        assert env.handled("mk-inflight") == 0
 
         # The owner died: once the claim is older than the stale window it is taken over.
         taken = await repo.claim_hook_receipt(
@@ -220,7 +224,7 @@ async def test_prune_removes_only_expired_receipts_in_bounded_batches(env):
     assert env.count("SELECT COUNT(*) FROM hook_event_receipts") == 3
     assert await env.repo.prune_hook_receipts(future, limit=100) == 3
     assert env.count("SELECT COUNT(*) FROM hook_event_receipts") == 0
-    assert env.tool_use_events("mk-keep-0") == 1  # the events themselves are untouched
+    assert env.handled("mk-keep-0") == 1  # the events themselves are untouched
 
 
 @pytest.mark.asyncio

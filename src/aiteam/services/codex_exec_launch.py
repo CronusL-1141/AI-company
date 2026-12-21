@@ -21,7 +21,7 @@ from pydantic import ValidationError
 from sqlalchemy import func, select, text
 
 from aiteam.paths import codex_state_db_path
-from aiteam.services.codex_exec_launch_parser import classify_bash_launches
+from aiteam.services.codex_exec_launch_parser import cc_bash_launches
 from aiteam.services.codex_local_usage import parse_usage_time
 from aiteam.services.codex_rollout_usage import resolve_codex_home
 from aiteam.services.codex_usage_sources import source_namespace
@@ -168,17 +168,13 @@ async def observe_cc_bash_launch(db_url: str, payload: dict, *, at: datetime, pr
     Returns True after a completion was recorded: the caller then schedules
     :func:`reconcile_output_launches` off the hook response path.
     """
-    if payload.get("harness") == "codex" or payload.get("tool_name") != "Bash":
+    launches = cc_bash_launches(payload)
+    if not launches:
         return False
     session_id, tool_id = payload.get("session_id"), payload.get("tool_use_id")
     if not isinstance(session_id, str) or not isinstance(tool_id, str) or not session_id or not tool_id:
         return False
-    tool_input = payload.get("tool_input")
-    if not isinstance(tool_input, dict):
-        return False
-    launches = classify_bash_launches(tool_input.get("command"))
-    if not launches:
-        return False
+    tool_input = payload["tool_input"]
     event = payload.get("hook_event_name")
     phase = {"PreToolUse": "pre", "PostToolUse": "post", "PostToolUseFailure": "fail"}.get(event)
     if phase is None:
