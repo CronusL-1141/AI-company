@@ -352,17 +352,19 @@ async def test_shutdown_keeps_startup_ancestry(lifecycle, application):
     assert all(event["startup_process"] == startup for event in lifecycle.events)
 
 
-def test_request_observer_is_outside_business_middleware(application):
+def test_request_observers_are_outside_business_middleware(application):
     from fastapi.middleware.cors import CORSMiddleware
 
     from aiteam.api.local_boundary import LocalBoundaryMiddleware
     from aiteam.api.request_diagnostics import RequestDiagnosticsMiddleware
+    from aiteam.api.request_ledger import CpuMeterMiddleware
 
     module, _ = application
     app = module.create_app()
-    assert app.user_middleware[0].cls is RequestDiagnosticsMiddleware
-    assert app.user_middleware[1].cls is LocalBoundaryMiddleware
-    assert app.user_middleware[2].cls is CORSMiddleware
+    assert app.user_middleware[0].cls is CpuMeterMiddleware
+    assert app.user_middleware[1].cls is RequestDiagnosticsMiddleware
+    assert app.user_middleware[2].cls is LocalBoundaryMiddleware
+    assert app.user_middleware[3].cls is CORSMiddleware
 
 
 @pytest.fixture
